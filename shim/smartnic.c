@@ -122,7 +122,7 @@ int32_t wing_smartnic_probe(void) {
 }
 
 int32_t wing_smartnic_enable_ktls(int64_t fd) {
-    if (fd <= 0) {
+    if (fd < 0) {
         return -EINVAL;
     }
     if (setsockopt((int)fd, SOL_TCP, TCP_ULP, "tls", sizeof("tls")) < 0) {
@@ -140,7 +140,7 @@ static void wing_zeroize_mem(void *ptr, size_t len) {
 
 static int wing_has_valid_ktls_params(int64_t fd, wing_bytes_ro key, int64_t req_key_len, wing_bytes_ro iv,
                                       wing_bytes_ro salt, wing_bytes_ro rec_seq) {
-    return fd > 0 && key.data != NULL && key.len == req_key_len && iv.data != NULL && iv.len >= 4 &&
+    return fd >= 0 && key.data != NULL && key.len == req_key_len && iv.data != NULL && iv.len >= 4 &&
            salt.data != NULL && salt.len >= 4 && rec_seq.data != NULL && rec_seq.len >= 8;
 }
 
@@ -184,12 +184,12 @@ int32_t wing_smartnic_recv_record(int64_t fd, wing_bytes_mut dst, wing_bytes_mut
     if (out_rt.data != NULL && out_rt.len > 0) {
         out_rt.data[0] = 0;
     }
-    if (fd <= 0 || dst.data == NULL || dst.len <= 0) {
+    if (fd < 0 || dst.data == NULL || dst.len <= 0) {
         return -EINVAL;
     }
     struct iovec iov;
     iov.iov_base = dst.data;
-    iov.iov_len = (size_t)dst.len;
+    iov.iov_len = dst.len > (int64_t)INT32_MAX ? (size_t)INT32_MAX : (size_t)dst.len;
 
     union {
         char buf[CMSG_SPACE(sizeof(uint8_t))];
@@ -204,7 +204,10 @@ int32_t wing_smartnic_recv_record(int64_t fd, wing_bytes_mut dst, wing_bytes_mut
     msg.msg_control = ctrl.buf;
     msg.msg_controllen = sizeof(ctrl.buf);
 
-    ssize_t n = recvmsg((int)fd, &msg, MSG_DONTWAIT);
+    ssize_t n = 0;
+    do {
+        n = recvmsg((int)fd, &msg, MSG_DONTWAIT);
+    } while (n < 0 && errno == EINTR);
     if (n < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             return -2;
@@ -232,7 +235,7 @@ int32_t wing_smartnic_recv_record(int64_t fd, wing_bytes_mut dst, wing_bytes_mut
     if (out_rt.data != NULL && out_rt.len > 0) {
         out_rt.data[0] = rt;
     }
-    return (int32_t)n;
+    return n > (ssize_t)INT32_MAX ? INT32_MAX : (int32_t)n;
 }
 
 static uint64_t wing_smartnic_now_ms(void) {
@@ -278,12 +281,12 @@ int32_t wing_smartnic_recv_record_timeout(int64_t fd, wing_bytes_mut dst, wing_b
 }
 
 int32_t wing_smartnic_send_record(int64_t fd, wing_bytes_ro src, uint8_t record_type) {
-    if (fd <= 0 || src.data == NULL || src.len <= 0) {
+    if (fd < 0 || src.data == NULL || src.len <= 0) {
         return -EINVAL;
     }
     struct iovec iov;
     iov.iov_base = (void *)(uintptr_t)src.data;
-    iov.iov_len = (size_t)src.len;
+    iov.iov_len = src.len > (int64_t)INT32_MAX ? (size_t)INT32_MAX : (size_t)src.len;
 
     union {
         char buf[CMSG_SPACE(sizeof(uint8_t))];
@@ -309,14 +312,17 @@ int32_t wing_smartnic_send_record(int64_t fd, wing_bytes_ro src, uint8_t record_
 #ifdef MSG_NOSIGNAL
     flags |= MSG_NOSIGNAL;
 #endif
-    ssize_t sent = sendmsg((int)fd, &msg, flags);
+    ssize_t sent = 0;
+    do {
+        sent = sendmsg((int)fd, &msg, flags);
+    } while (sent < 0 && errno == EINTR);
     if (sent < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             return -2;
         }
         return -errno;
     }
-    return (int32_t)sent;
+    return sent > (ssize_t)INT32_MAX ? INT32_MAX : (int32_t)sent;
 }
 
 #elif defined(_WIN32)
@@ -325,12 +331,17 @@ int32_t wing_smartnic_send_record(int64_t fd, wing_bytes_ro src, uint8_t record_
 
 // Windows SmartNIC & Hardware Chimney Offload probing
 int32_t wing_smartnic_probe(void) {
-    // Windows RIO and Winsock Chimney Offload probe
+    WSADATA wsa_data;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) {
+        return -1;
+    }
     SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED);
     if (s == INVALID_SOCKET) {
+        WSACleanup();
         return -1;
     }
     closesocket(s);
+    WSACleanup();
     return 0;
 }
 

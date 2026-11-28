@@ -125,7 +125,7 @@ fn server_cork_write_response<Res>(sc: ServerCork&, res: const Res&, server_name
     }
 
     var hdr_buf: u8[..8192] = [];
-    serialize_http1_headers(res, server_name, hdr_buf);
+    guard server_internal::try_serialize_http1_headers(res, server_name, hdr_buf) else { return -1; }
     if res.body.len == 0 || is_empty_status {
         return server_cork_write(sc, hdr_buf[..]);
     }
@@ -169,8 +169,11 @@ fn cork_begin_http1_chunked(
     }
     http::set_header(res, rfc::HEADER_TRANSFER_ENCODING, "chunked");
     http::remove_header(res, rfc::HEADER_CONTENT_LENGTH);
+    res.body.clear();
     var hdr_wire: u8[..8192] = [];
-    server_internal::serialize_http1_chunked_response(res, server_name, 4096, hdr_wire);
+    guard server_internal::try_serialize_http1_chunked_response(res, server_name, 4096, hdr_wire) else {
+        return -1;
+    }
     let term_idx = core::fast_find_crlfcrlf(hdr_wire[..]);
     guard term_idx >= 0 else { return -1; }
     let hdr_end = core::add_sat_i64(term_idx, 4);
@@ -185,8 +188,9 @@ fn cork_write_http1_chunk(sc: ServerCork&, payload: const u8[:]) -> i32 {
     guard payload.len > 0 else { return 0; }
     var chunk_hdr: u8[..24] = [];
     (payload.len as u64).format_u64_hex(chunk_hdr, false);
-    chunk_hdr.append("\r\n");
-    let frame_len = core::add_sat_i64(core::add_sat_i64(chunk_hdr.len, payload.len), 2);
+    guard chunk_hdr.try_append("\r\n") else { return -1; }
+    let head_body_len = core::add_sat_i64(chunk_hdr.len, payload.len);
+    let frame_len = core::add_sat_i64(head_body_len, 2);
     if frame_len <= sc.buffer.cork_available() {
         let _ = sc.buffer.cork_write(chunk_hdr[..]);
         let _ = sc.buffer.cork_write(payload);
@@ -205,9 +209,21 @@ fn cork_write_http1_chunk(sc: ServerCork&, payload: const u8[:]) -> i32 {
     }
     let w1 = cork_send_raw2(sc.sock_fd, chunk_hdr[..], payload);
     guard w1 >= 0 else { return w1; }
+    guard w1 == head_body_len else { return -1; }
     let w2 = cork_send_raw(sc.sock_fd, "\r\n");
-    guard w2 >= 0 else { return w2; }
-    return core::add_sat_i64(w1, w2) as i32;
+    if w2 == 2 {
+        return core::add_sat_i64(w1, 2) as i32;
+    }
+    if w2 == CORK_WOULD_BLOCK {
+        // sc.buffer was flushed empty above; queue closing CRLF so retries never duplicate the chunk.
+        let _ = sc.buffer.cork_write("\r\n");
+        return frame_len as i32;
+    }
+    if w2 == 1 {
+        let _ = sc.buffer.cork_write("\n");
+        return frame_len as i32;
+    }
+    return -1;
 }
 
 // RFC 9112 Section 7.1: Chunked Transfer Coding - writes terminating `0\r\n\r\n` and flushes `sc`.

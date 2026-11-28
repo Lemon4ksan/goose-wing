@@ -12,10 +12,15 @@
 #include <stddef.h>
 #include <string.h>
 
+#pragma pack(push, 1)
 typedef struct {
     uint8_t *ptr;
     int64_t len;
 } wing_slice;
+#pragma pack(pop)
+
+_Static_assert(sizeof(wing_slice) == sizeof(uint8_t *) + sizeof(int64_t), "wing_slice must be packed");
+_Static_assert(offsetof(wing_slice, len) == sizeof(uint8_t *), "wing_slice.len must follow ptr");
 
 #define WING_AES_GCM_MAX_PLAINTEXT 0xFFFFFFFE0LL
 #define WING_AES_GCM_MAX_AAD 0x1FFFFFFFFFFFFFFFLL

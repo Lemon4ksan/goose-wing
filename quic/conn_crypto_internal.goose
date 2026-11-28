@@ -393,7 +393,7 @@ inline fn is_valid_inbound_dcid(conn: const quic::QuicConnection&, hdr: const qu
     if conn.scid.len == 0 {
         return hdr.dcid.len == 0;
     }
-    if core::ct_eq_bytes(hdr.dcid, conn.scid[..]) {
+    if !conn.scid_retired && core::ct_eq_bytes(hdr.dcid, conn.scid[..]) {
         return true;
     }
     for i in conn.alt_scids.len {
@@ -970,7 +970,7 @@ fn process_single_coalesced_packet_with_plain(
         return 0, quic::ProcessResult { handled: false, needs_ack: false };
     }
 
-    let res_frames = quic::process_payload(conn, out_plain[..], hdr.header_type, now_us);
+    let res_frames = quic::process_payload(conn, out_plain[..], hdr.header_type, now_us, hdr.dcid);
     guard res_frames.handled else {
         core::secure_zeroize_slice(out_plain[..]);
         out_plain.clear();

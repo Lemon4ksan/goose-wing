@@ -718,8 +718,8 @@ inline fn validate_ticket_age(
     guard expected_age_ms <= rfc::MAX_TICKET_LIFETIME_MS else { return false; }
 
     // RFC 8446 Section 4.2.11.1: ticket age is obfuscated via wrapping addition mod 2^32.
-    // Unobfuscation performs wrapping unsigned subtraction mod 2^32.
-    let raw_age_u32: u32 = obfuscated_ticket_age - ticket_age_add;
+    // Unobfuscation performs explicit mod-2^32 subtraction in u64 to avoid debug underflow traps.
+    let raw_age_u32: u32 = ((((obfuscated_ticket_age as u64) + 0x100000000) - ticket_age_add) & 0xFFFFFFFF) as u32;
     let raw_age = raw_age_u32 as i64;
     guard raw_age <= rfc::MAX_TICKET_LIFETIME_MS else { return false; }
 

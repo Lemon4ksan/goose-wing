@@ -261,24 +261,6 @@ fn stage_server_ratelimit_subject<Limiter>(
     return wire::StageVerdict.Continue;
 }
 
-// RFC 6265 Section 4.2.1: Syntax - Extracts value of session cookie parameter.
-//
-// Example:
-//   cookie_hdr = "id=123; session=abc456; theme=dark"
-//   returns: "abc456"
-fn extract_session_cookie_value(cookie_hdr: const u8[:]) -> const u8[:] {
-    var tok = core::make_byte_tokenizer(cookie_hdr, ';');
-    loop {
-        let pair, ok = core::token_next(tok);
-        guard ok else { break; }
-        let k, v, has_eq = pair.split_once_byte('=');
-        if has_eq && k.trim_lws() == "session" {
-            return v.trim_lws();
-        }
-    }
-    return "";
-}
-
 // RFC 6750 Section 2.1: Authorization Request Header Field - "Bearer" 1*SP b64token
 fn is_b64token_slice(tok: const u8[:]) -> bool {
     guard tok.len > 0 && tok[0] != '=' else { return false; }
@@ -538,6 +520,8 @@ fn stage_server_csrf(
     };
 }
 
+const MAX_SESSION_COOKIE_ATTEMPTS: i64 = 4;
+
 // Stage 8 (Server Ingress): Authenticated session cookie decryption via UFCS `jar.open(...)`.
 fn stage_server_auth_cookie<Jar>(
     jar:    const Jar&,
@@ -551,20 +535,25 @@ fn stage_server_auth_cookie<Jar>(
     let _prof = server_prof::lit_prof_enter("stage.auth_cookie");
     defer server_prof::lit_prof_leave(_prof);
     let now_sec = if now_ns > 0 { div_euclid(now_ns, 1000000000) as i64 } else { core::now().wall_sec };
+    var attempts: i64 = 0;
     for &e in req.headers.entries {
+        guard attempts < MAX_SESSION_COOKIE_ATTEMPTS else { break; }
         guard http::entry_name(req.headers, e).eq_ascii_fold(rfc::HEADER_COOKIE) else { continue; }
-        var rem = http::entry_value(req.headers, e);
-        while rem.len > 0 {
-            let session_val = extract_session_cookie_value(rem);
-            guard session_val.len > 0 else { break; }
+        var tok = core::make_byte_tokenizer(http::entry_value(req.headers, e), ';');
+        loop {
+            let pair, ok = core::token_next(tok);
+            guard ok else { break; }
+            let k, v, has_eq = pair.split_once_byte('=');
+            guard has_eq && k.trim_lws() == "session" else { continue; }
+            let session_val = v.trim_lws();
+            guard session_val.len > 0 else { continue; }
+            attempts = core::add_sat_i64(attempts, 1);
             ext.session_data.clear();
             if jar.open("session", session_val, now_sec, ext.session_data) {
                 ext.populated_entries |= ENTRY_COOKIES;
                 return wire::StageVerdict.Continue;
             }
-            let semi = rem.index_of_byte(';');
-            guard semi >= 0 else { break; }
-            rem = rem[core::add_sat_i64(semi, 1)..];
+            guard attempts < MAX_SESSION_COOKIE_ATTEMPTS else { return wire::StageVerdict.Continue; }
         }
     }
     return wire::StageVerdict.Continue;

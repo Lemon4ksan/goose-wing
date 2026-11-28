@@ -215,7 +215,7 @@ fn split_http_url(raw_url: const u8[:]) -> const u8[:], const u8[:], const u8[:]
 }
 
 // Automatically upgrades `http://` URL to `https://` if the host is a Known HSTS Host.
-// Returns true if URL was upgraded, false if left unchanged.
+// Returns true if URL was upgraded, false if left unchanged or output buffer capacity exceeded.
 fn hsts_upgrade_url<B>(
     cache:   const HstsCache&,
     raw_url: const u8[:],
@@ -223,7 +223,6 @@ fn hsts_upgrade_url<B>(
     out_url: B&,
 ) -> bool {
     guard raw_url.len >= 7 && raw_url.starts_with_fold("http://") else { return false; }
-    guard raw_url.len + 1 <= out_url.cap else { return false; }
     let auth_end = http_internal::find_authority_end(raw_url);
     let auth = raw_url[7..auth_end];
     let userinfo, host, port, ok = http_internal::split_authority_components(auth);
@@ -232,17 +231,19 @@ fn hsts_upgrade_url<B>(
     let rem = if auth_end < raw_url.len { raw_url[auth_end..] } else { "" };
 
     out_url.clear();
-    out_url.append("https://");
+    var committed = false;
+    defer if !committed { out_url.clear(); };
+    guard out_url.try_append("https://") else { return false; }
     if userinfo.len > 0 {
-        out_url.append(userinfo);
+        guard out_url.try_append(userinfo) else { return false; }
     }
-    out_url.append(host);
+    guard out_url.try_append(host) else { return false; }
     if port.len > 0 && port != "80" {
-        out_url.push(':');
-        out_url.append(port);
+        guard out_url.try_push(':') && out_url.try_append(port) else { return false; }
     }
     if rem.len > 0 {
-        out_url.append(rem);
+        guard out_url.try_append(rem) else { return false; }
     }
+    committed = true;
     return true;
 }

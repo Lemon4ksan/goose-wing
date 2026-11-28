@@ -238,6 +238,26 @@ fn send_plaintext_handshake_record(
     return tls_write_all(fd, rec_buf[..]);
 }
 
+fn verify_ocsp_with_anchor(
+    ocsp_parsed: const tls::ParsedOcspResponse&,
+    leaf_ocsp:   const u8[:],
+    anchor:      const tls::TrustAnchor&,
+    eff_clock:   i64,
+) -> bool {
+    guard x509_verify_ocsp_cert_id_material(
+        ocsp_parsed, leaf_ocsp, anchor.subject_raw[..], anchor.spki_pubkey[..],
+    ) else {
+        return false;
+    }
+    var sig_alert = x509_verify_ocsp_signature_with_pubkey(ocsp_parsed, leaf_ocsp, anchor.spki_pubkey[..]);
+    if sig_alert != tls::Alert.CloseNotify && ocsp_parsed.responder_cert_der.length > 0 {
+        sig_alert = verify_delegated_ocsp_responder_with_material(
+            ocsp_parsed, leaf_ocsp, anchor.subject_raw[..], anchor.spki_pubkey[..], eff_clock,
+        );
+    }
+    return sig_alert == tls::Alert.CloseNotify;
+}
+
 fn verify_ocsp_against_trust_store(
     leaf_ocsp:   const u8[:],
     leaf_cert:   const tls::ParsedCert&,
@@ -248,36 +268,54 @@ fn verify_ocsp_against_trust_store(
     let leaf_issuer_dn = tls::span_slice(leaf_raw, leaf_cert.issuer_raw);
     let leaf_serial = tls::span_slice(leaf_raw, leaf_cert.serial_number);
     guard leaf_issuer_dn.len > 0 && leaf_serial.len > 0 else { return false, false; }
-    var matched_idx: i64 = -1;
+    var has_subject_match = false;
     for i in trust_store.anchors.len {
         let a .= trust_store.anchors[i];
         if a.is_valid && a.has_pub_material && a.subject_raw[..] == leaf_issuer_dn {
-            matched_idx = i;
+            has_subject_match = true;
             break;
         }
     }
-    guard matched_idx >= 0 else { return false, false; }
-    let a .= trust_store.anchors[matched_idx];
+    guard has_subject_match else { return false, false; }
+
     var ocsp_parsed = tls::ParsedOcspResponse { .. };
     guard parse_ocsp_response_for_serial(leaf_ocsp, leaf_serial, ocsp_parsed) &&
         ocsp_parsed.status == tls::OcspResponseStatus.Successful &&
         ocsp_parsed.cert_status == tls::OcspCertStatus.Good &&
         ocsp_parsed.signature.length > 0 &&
-        ocsp_parsed.sig_alg_oid.length > 0 else {
+        ocsp_parsed.sig_alg_oid.length > 0 &&
+        x509_validate_ocsp_cert_id_alg(ocsp_parsed, leaf_ocsp) else {
         return true, false;
     }
-    guard x509_validate_ocsp_cert_id_alg(ocsp_parsed, leaf_ocsp) &&
-        x509_verify_ocsp_cert_id_material(ocsp_parsed, leaf_ocsp, a.subject_raw[..], a.spki_pubkey[..]) else {
-        return true, false;
-    }
-    var sig_alert = x509_verify_ocsp_signature_with_pubkey(ocsp_parsed, leaf_ocsp, a.spki_pubkey[..]);
-    if sig_alert != tls::Alert.CloseNotify && ocsp_parsed.responder_cert_der.length > 0 {
-        sig_alert = verify_delegated_ocsp_responder_with_material(
-            ocsp_parsed, leaf_ocsp, a.subject_raw[..], a.spki_pubkey[..], eff_clock,
+
+    let leaf_sig_oid = tls::span_slice(leaf_raw, leaf_cert.sig_alg_oid);
+    let leaf_tbs = tls::span_slice(leaf_raw, leaf_cert.tbs_cert);
+    let leaf_sig_bytes = tls::span_slice(leaf_raw, leaf_cert.signature_value);
+
+    for i in trust_store.anchors.len {
+        let a .= trust_store.anchors[i];
+        if !a.is_valid || !a.has_pub_material || a.subject_raw[..] != leaf_issuer_dn {
+            continue;
+        }
+        if x509_validate_anchor_validity(a, eff_clock) != tls::Alert.CloseNotify {
+            continue;
+        }
+        let leaf_sig_alert = x509_verify_signature_by_oid(
+            leaf_sig_oid,
+            leaf_tbs,
+            leaf_sig_bytes,
+            a.spki_pubkey[..],
+            tls::Alert.BadCertificate,
+            leaf_cert.pss_hash_id,
         );
+        if leaf_sig_alert != tls::Alert.CloseNotify {
+            continue;
+        }
+        if verify_ocsp_with_anchor(ocsp_parsed, leaf_ocsp, a, eff_clock) {
+            return true, x509_validate_ocsp_temporal(ocsp_parsed, eff_clock) == tls::Alert.CloseNotify;
+        }
     }
-    guard sig_alert == tls::Alert.CloseNotify else { return true, false; }
-    return true, x509_validate_ocsp_temporal(ocsp_parsed, eff_clock) == tls::Alert.CloseNotify;
+    return true, false;
 }
 
 fn verify_stapled_ocsp_for_chain(

@@ -149,7 +149,6 @@ fn try_match_mock_route(
     }
 
     resolve_mock_protocol_racing(session, route, is_https, origin_buf, has_h3, now_sec, out_resp);
-    ingest_transport_response_headers(session, current_url, is_https, origin_buf, curr_path, now_sec, out_resp);
     return true;
 }
 
@@ -277,6 +276,17 @@ fn build_live_hop_pool_key(
     );
 }
 
+inline fn make_pooled_exchange_error(resp: const http::Response&, fallback_msg: const u8[:]) -> http::Error {
+    if resp.body_limit_exceeded {
+        return http::make_error(
+            rfc::STATUS_CONTENT_TOO_LARGE,
+            "protocol",
+            "ERR_RESPONSE_BODY_TOO_LARGE: response body exceeds max_response_body_bytes",
+        );
+    }
+    return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", fallback_msg);
+}
+
 fn dispatch_acquired_pooled_hop(
     session:     client::Session&,
     conn_id:     i32,
@@ -298,7 +308,7 @@ fn dispatch_acquired_pooled_hop(
             origin_buf, curr_path, now_sec, now_ns, resp,
         );
         guard ok_h2 else {
-            return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "HTTP/2 exchange failed");
+            return make_pooled_exchange_error(resp, "HTTP/2 exchange failed");
         }
         return http::Error { .. };
     }
@@ -313,7 +323,7 @@ fn dispatch_acquired_pooled_hop(
     );
     ctx.timeout_ms = saved_h1_t;
     guard ok_hop else {
-        return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "HTTP/1.1 exchange failed");
+        return make_pooled_exchange_error(resp, "HTTP/1.1 exchange failed");
     }
     return http::Error { .. };
 }
@@ -396,8 +406,10 @@ fn execute_mock_or_echo_hop(
     ctx:         RequestExecutionContext&,
     current_url: const core::Url&,
 ) -> http::Response, http::Error {
-    var origin_buf: u8[..128] = [];
-    format_url_origin(current_url, origin_buf);
+    var origin_buf: u8[..280] = [];
+    guard format_url_origin(current_url, origin_buf) else {
+        return http::Response { .. }, http::make_error(rfc::STATUS_BAD_REQUEST, "url_parse", "origin exceeds capacity");
+    }
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
     let is_https = current_url.is_secure_scheme();
 

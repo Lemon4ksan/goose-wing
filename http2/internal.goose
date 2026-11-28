@@ -18,6 +18,9 @@ const DEFAULT_RESET_RATE:          u64 = 33;             // Tokens per second
 const MAX_HEADER_BLOCK_SIZE_LIMIT: u32 = 65536;          // Hard 64 KB ceiling for any CONTINUATION / HEADERS block
 const MAX_CONCURRENCY_VIOLATIONS:  u32 = 5;              // Rapid Reset non-cancelling variant defense
 const MAX_HIGH_URGENCY_STREAK:     u32 = 16;             // Max consecutive frames before lower-urgency credit yield
+const H2_TINY_DATA_THRESHOLD:      u32 = 16;             // Unpadded bytes below which non-FIN DATA counts as tiny
+const DEFAULT_TINY_DATA_BURST:     u64 = 2048;           // Burst budget for legitimate streaming / gRPC tiny DATA
+const DEFAULT_TINY_DATA_RATE:      u64 = 512;            // Sustained tiny DATA frames per second before calm close
 
 // Checks if the connection has capacity to store an additional active stream descriptor.
 fn has_free_stream_slot(s: const http2::Connection&) -> bool {
@@ -153,7 +156,7 @@ inline fn is_empty_frame_payload(hdr: const http2::FrameHeader&) -> bool {
 
 fn validate_h2_empty_frame_streak(s: http2::Connection&, hdr: const http2::FrameHeader&) -> u32 {
     if is_empty_frame_payload(hdr) {
-        s.empty_frame_streak++;
+        s.empty_frame_streak = core::add_sat_u32(s.empty_frame_streak, 1);
         if s.empty_frame_streak > http2::MAX_EMPTY_FRAME_STREAK {
             return rfc::H2_ERR_ENHANCE_YOUR_CALM;
         }

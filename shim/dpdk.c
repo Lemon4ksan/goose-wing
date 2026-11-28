@@ -28,6 +28,7 @@ _Static_assert(sizeof(wing_dpdk_rw_slice) == sizeof(void *) + sizeof(int64_t), "
 _Static_assert(offsetof(wing_dpdk_rw_slice, len) == sizeof(void *), "wing_dpdk_rw_slice.len must follow data");
 
 #ifdef WING_ENABLE_DPDK
+#include <pthread.h>
 #include <rte_eal.h>
 #include <rte_ethdev.h>
 #include <rte_mbuf.h>
@@ -37,9 +38,11 @@ _Static_assert(offsetof(wing_dpdk_rw_slice, len) == sizeof(void *), "wing_dpdk_r
 static struct rte_mempool *g_dpdk_mbuf_pool = NULL;
 static uint32_t g_dpdk_mbuf_elem_size = 0;
 static int g_dpdk_eal_ready = 0;
+static pthread_mutex_t g_dpdk_init_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static struct rte_mbuf *g_dpdk_mbufs[WING_DPDK_MAX_HANDLES];
 static uint32_t g_dpdk_mbuf_gen[WING_DPDK_MAX_HANDLES];
+static uint8_t g_dpdk_mbuf_inflight[WING_DPDK_MAX_HANDLES];
 static uint32_t g_dpdk_mbuf_cursor = 0;
 static uint32_t g_dpdk_next_gen = 0;
 static volatile int g_dpdk_handle_lock = 0;
@@ -57,7 +60,7 @@ static uint64_t dpdk_register_mbuf(struct rte_mbuf *m) {
     uint64_t handle = 0;
     for (uint32_t step = 0; step < WING_DPDK_MAX_HANDLES; step++) {
         uint32_t idx = (g_dpdk_mbuf_cursor + step) % WING_DPDK_MAX_HANDLES;
-        if (g_dpdk_mbufs[idx] == NULL) {
+        if (g_dpdk_mbufs[idx] == NULL && g_dpdk_mbuf_inflight[idx] == 0) {
             g_dpdk_next_gen = (g_dpdk_next_gen + 1U) & 0x7FFFFFFFU;
             if (g_dpdk_next_gen == 0U) g_dpdk_next_gen = 1U;
             g_dpdk_mbufs[idx] = m;
@@ -94,6 +97,19 @@ static struct rte_mbuf *dpdk_take_mbuf(uint64_t handle) {
     return m;
 }
 
+static int32_t dpdk_eal_init_locked(void) {
+    if (__atomic_load_n(&g_dpdk_eal_ready, __ATOMIC_ACQUIRE)) {
+        return 0;
+    }
+    char *argv[] = {"goose-wing", "--no-huge", "--no-pci", NULL};
+    int rc = rte_eal_init(3, argv);
+    if (rc < 0) {
+        return -1;
+    }
+    __atomic_store_n(&g_dpdk_eal_ready, 1, __ATOMIC_RELEASE);
+    return 0;
+}
+
 int32_t wing_dpdk_probe(void) {
 #if defined(__linux__)
     return 0;
@@ -103,36 +119,37 @@ int32_t wing_dpdk_probe(void) {
 }
 
 int32_t wing_dpdk_eal_init(void) {
-    if (g_dpdk_eal_ready) {
+    if (__atomic_load_n(&g_dpdk_eal_ready, __ATOMIC_ACQUIRE)) {
         return 0;
     }
-    char *argv[] = {"goose-wing", "--no-huge", "--no-pci", NULL};
-    int rc = rte_eal_init(3, argv);
-    if (rc < 0) {
-        return -1;
-    }
-    g_dpdk_eal_ready = 1;
-    return 0;
+    pthread_mutex_lock(&g_dpdk_init_lock);
+    int32_t rc = dpdk_eal_init_locked();
+    pthread_mutex_unlock(&g_dpdk_init_lock);
+    return rc;
 }
 
 uint64_t wing_dpdk_pktmbuf_pool_create(uint32_t n_elements, uint32_t element_size, int32_t socket_id) {
     if (n_elements == 0 || element_size < 256U || element_size > 65535U) {
         return 0;
     }
-    if (!g_dpdk_eal_ready && wing_dpdk_eal_init() != 0) {
+    pthread_mutex_lock(&g_dpdk_init_lock);
+    if (dpdk_eal_init_locked() != 0) {
+        pthread_mutex_unlock(&g_dpdk_init_lock);
         return 0;
     }
-    if (g_dpdk_mbuf_pool != NULL) {
-        if (element_size != g_dpdk_mbuf_elem_size) {
-            return 0;
-        }
-        return (uint64_t)(uintptr_t)g_dpdk_mbuf_pool;
+    struct rte_mempool *pool = __atomic_load_n(&g_dpdk_mbuf_pool, __ATOMIC_ACQUIRE);
+    if (pool != NULL) {
+        uint64_t res = (element_size == g_dpdk_mbuf_elem_size) ? (uint64_t)(uintptr_t)pool : 0;
+        pthread_mutex_unlock(&g_dpdk_init_lock);
+        return res;
     }
-    g_dpdk_mbuf_pool = rte_pktmbuf_pool_create("wing_mbuf_pool", n_elements, 256, 0, (uint16_t)element_size, socket_id);
-    if (g_dpdk_mbuf_pool != NULL) {
+    pool = rte_pktmbuf_pool_create("wing_mbuf_pool", n_elements, 256, 0, (uint16_t)element_size, socket_id);
+    if (pool != NULL) {
         g_dpdk_mbuf_elem_size = element_size;
+        __atomic_store_n(&g_dpdk_mbuf_pool, pool, __ATOMIC_RELEASE);
     }
-    return (uint64_t)(uintptr_t)g_dpdk_mbuf_pool;
+    pthread_mutex_unlock(&g_dpdk_init_lock);
+    return (uint64_t)(uintptr_t)pool;
 }
 
 void wing_dpdk_pktmbuf_free(uint64_t mbuf_ptr) {
@@ -147,13 +164,17 @@ int32_t wing_dpdk_eth_dev_configure(uint16_t port_id, uint16_t rx_queues, uint16
     if (rx_queues == 0 || tx_queues == 0) {
         return -1;
     }
-    if (!g_dpdk_eal_ready && wing_dpdk_eal_init() != 0) {
+    if (wing_dpdk_eal_init() != 0) {
         return -1;
     }
     int32_t sock_id = rte_eth_dev_socket_id(port_id);
     if (sock_id < 0) sock_id = 0;
-    if (g_dpdk_mbuf_pool == NULL && wing_dpdk_pktmbuf_pool_create(8192, 2048, sock_id) == 0) {
-        return -1;
+    struct rte_mempool *pool = __atomic_load_n(&g_dpdk_mbuf_pool, __ATOMIC_ACQUIRE);
+    if (pool == NULL) {
+        pool = (struct rte_mempool *)(uintptr_t)wing_dpdk_pktmbuf_pool_create(8192, 2048, sock_id);
+        if (pool == NULL) {
+            return -1;
+        }
     }
     struct rte_eth_conf port_conf;
     memset(&port_conf, 0, sizeof(port_conf));
@@ -164,7 +185,7 @@ int32_t wing_dpdk_eth_dev_configure(uint16_t port_id, uint16_t rx_queues, uint16
     uint16_t rx_desc = rx_ring_size > 0 ? rx_ring_size : 1024;
     uint16_t tx_desc = tx_ring_size > 0 ? tx_ring_size : 1024;
     for (uint16_t q = 0; q < rx_queues; q++) {
-        rc = rte_eth_rx_queue_setup(port_id, q, rx_desc, (unsigned int)sock_id, NULL, g_dpdk_mbuf_pool);
+        rc = rte_eth_rx_queue_setup(port_id, q, rx_desc, (unsigned int)sock_id, NULL, pool);
         if (rc < 0) return rc;
     }
     for (uint16_t q = 0; q < tx_queues; q++) {
@@ -214,6 +235,8 @@ uint16_t wing_dpdk_tx_burst(uint16_t port_id, uint16_t queue_id, const uint64_t 
         return 0;
     }
     struct rte_mbuf *bufs[64];
+    uint32_t idxs[64];
+    uint32_t gens[64];
     uint16_t total = 0;
     while (total < nb_pkts) {
         uint16_t batch = (uint16_t)(nb_pkts - total);
@@ -221,18 +244,33 @@ uint16_t wing_dpdk_tx_burst(uint16_t port_id, uint16_t queue_id, const uint64_t 
         uint16_t valid = 0;
         dpdk_lock_handles();
         for (uint16_t i = 0; i < batch; i++) {
-            struct rte_mbuf *m = dpdk_lookup_mbuf_locked(pkts_in[total + i], NULL);
+            uint32_t idx = 0;
+            struct rte_mbuf *m = dpdk_lookup_mbuf_locked(pkts_in[total + i], &idx);
             if (m == NULL) {
                 break;
             }
-            bufs[valid++] = m;
+            bufs[valid] = m;
+            idxs[valid] = idx;
+            gens[valid] = g_dpdk_mbuf_gen[idx];
+            g_dpdk_mbufs[idx] = NULL;
+            g_dpdk_mbuf_gen[idx] = 0;
+            g_dpdk_mbuf_inflight[idx] = 1;
+            valid++;
         }
         dpdk_unlock_handles();
         if (valid == 0) break;
         uint16_t sent = rte_eth_tx_burst(port_id, queue_id, bufs, valid);
+        dpdk_lock_handles();
         for (uint16_t i = 0; i < sent; i++) {
-            (void)dpdk_take_mbuf(pkts_in[total + i]);
+            g_dpdk_mbuf_inflight[idxs[i]] = 0;
         }
+        for (uint16_t i = sent; i < valid; i++) {
+            uint32_t idx = idxs[i];
+            g_dpdk_mbufs[idx] = bufs[i];
+            g_dpdk_mbuf_gen[idx] = gens[i];
+            g_dpdk_mbuf_inflight[idx] = 0;
+        }
+        dpdk_unlock_handles();
         total = (uint16_t)(total + sent);
         if (sent < batch) break;
     }
@@ -243,10 +281,14 @@ int32_t wing_dpdk_tx_packet_push(uint16_t port_id, uint16_t queue_id, wing_dpdk_
     if (!frame.data || frame.len <= 0 || frame.len > 2048) {
         return 0;
     }
-    if (g_dpdk_mbuf_pool == NULL && wing_dpdk_pktmbuf_pool_create(8192, 2048, 0) == 0) {
-        return 0;
+    struct rte_mempool *pool = __atomic_load_n(&g_dpdk_mbuf_pool, __ATOMIC_ACQUIRE);
+    if (pool == NULL) {
+        pool = (struct rte_mempool *)(uintptr_t)wing_dpdk_pktmbuf_pool_create(8192, 2048, 0);
+        if (pool == NULL) {
+            return 0;
+        }
     }
-    struct rte_mbuf *m = rte_pktmbuf_alloc(g_dpdk_mbuf_pool);
+    struct rte_mbuf *m = rte_pktmbuf_alloc(pool);
     if (!m) {
         return 0;
     }

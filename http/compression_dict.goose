@@ -359,14 +359,18 @@ fn decompress_dcz_payload<B>(
     compressed_payload: const u8[:],
     dictionary_content: const u8[:],
     out_buf:            B&,
+    max_output_bytes:   i64 = 10485760,
 ) -> bool {
+    let eff_limit = if max_output_bytes > 0 { max_output_bytes } else { 10485760 };
     if out_buf.len == 0 {
-        let ok_z, _ = core::zstd_decompress_with_dict(compressed_payload, dictionary_content, out_buf, 10485760);
+        let ok_z, _ = core::zstd_decompress_with_dict(compressed_payload, dictionary_content, out_buf, eff_limit);
         if !ok_z { out_buf.clear(); }
         return ok_z;
     }
     var decompressed: u8[..16384] = [];
-    let ok_z, _ = core::zstd_decompress_with_dict(compressed_payload, dictionary_content, decompressed, 16384);
+    let ok_z, _ = core::zstd_decompress_with_dict(
+        compressed_payload, dictionary_content, decompressed, min(eff_limit, 16384),
+    );
     guard ok_z else { return false; }
     return out_buf.try_append(decompressed[..]);
 }
@@ -398,14 +402,18 @@ fn decompress_dcb_payload<B>(
     compressed_payload: const u8[:],
     dictionary_content: const u8[:],
     out_buf:            B&,
+    max_output_bytes:   i64 = 10485760,
 ) -> bool {
+    let eff_limit = if max_output_bytes > 0 { max_output_bytes } else { 10485760 };
     if out_buf.len == 0 {
-        let ok_b, _ = core::brotli_decompress_with_dict(compressed_payload, dictionary_content, out_buf, 10485760);
+        let ok_b, _ = core::brotli_decompress_with_dict(compressed_payload, dictionary_content, out_buf, eff_limit);
         if !ok_b { out_buf.clear(); }
         return ok_b;
     }
     var decompressed: u8[..16384] = [];
-    let ok_b, _ = core::brotli_decompress_with_dict(compressed_payload, dictionary_content, decompressed, 16384);
+    let ok_b, _ = core::brotli_decompress_with_dict(
+        compressed_payload, dictionary_content, decompressed, min(eff_limit, 16384),
+    );
     guard ok_b else { return false; }
     return out_buf.try_append(decompressed[..]);
 }

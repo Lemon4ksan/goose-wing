@@ -43,7 +43,7 @@ var g_reactor_tls_plain_bufs: u8[..32768][>..] = [];
 
 var g_reactor_tls_seal_bufs: u8[..65536][>..] = [];
 
-var g_reactor_tls_rx_bufs: u8[16384][>..] = [];
+var g_reactor_tls_rx_bufs: u8[16648][>..] = [];
 
 var g_reactor_conn_pool: server_internal::ReactorConnectionPool = server_internal::ReactorConnectionPool { .. };
 
@@ -204,19 +204,19 @@ inline fn step_plain_reactor_turn<Stage>(
         server_internal::reactor_dispatch_events(
             server, epfd, listener_fd, table, leftover_pool,
             slot_pool, timer_wheel, ready_udata[..n_ready], cached_now_ns,
-            g_reactor_chunk, g_reactor_cork_bufs[0], total_served, stage,
+            g_reactor_chunk, server_internal::g_reactor_wire_cork, total_served, stage,
         );
     }
     let accel_wait_ms = resolve_accel_wait_ms(n_ready, wait_ms);
     let n_rio = server_internal::reactor_step_rio_completions(
         server, draining, dummy_tls_cfg, false, table, leftover_pool,
         slot_pool, timer_wheel, accel_wait_ms, cached_now_ns,
-        g_reactor_chunk, g_reactor_cork_bufs[0], total_served, stage,
+        g_reactor_chunk, server_internal::g_reactor_wire_cork, total_served, stage,
     );
     let n_uring = server_internal::reactor_step_uring_completions(
         server, listener_fd, draining, dummy_tls_cfg, false, accel_wait_ms, table, leftover_pool,
         slot_pool, timer_wheel, cached_now_ns,
-        g_reactor_chunk, g_reactor_cork_bufs[0], total_served, stage,
+        g_reactor_chunk, server_internal::g_reactor_wire_cork, total_served, stage,
     );
     prev_had_work = n_ready > 0 || n_rio > 0 || n_uring > 0;
 }
@@ -252,7 +252,7 @@ fn serve_reactor_with_stage<Stage>(
     while max_connections == 0 || total_served < max_connections {
         let epfd = g_reactor_accel.epfd;
         if server_internal::reactor_step_drain_gate(
-            server, epfd, listener_fd, table, g_reactor_cork_bufs[0], draining, drain_deadline_ns,
+            server, epfd, listener_fd, table, server_internal::g_reactor_wire_cork, draining, drain_deadline_ns,
         ) { break; }
         step_plain_reactor_turn(
             server, epfd, listener_fd, draining, table, leftover_pool, slot_pool, timer_wheel, dummy_tls_cfg,
@@ -303,20 +303,20 @@ inline fn step_tls_reactor_turn<Stage>(
         server_internal::reactor_dispatch_tls_events(
             server, epfd, listener_fd, table, leftover_pool,
             slot_pool, timer_wheel, tls_config, ready_udata[..n_ready as i64],
-            cached_now_ns, g_reactor_chunk, g_reactor_cork_bufs[0], total_served, stage,
+            cached_now_ns, g_reactor_chunk, server_internal::g_reactor_wire_cork, total_served, stage,
         );
     }
     let accel_wait_ms = resolve_accel_wait_ms(n_ready, 10);
     let n_rio = server_internal::reactor_step_rio_completions(
         server, draining, tls_config, true, table, leftover_pool,
         slot_pool, timer_wheel, accel_wait_ms, cached_now_ns,
-        g_reactor_chunk, g_reactor_cork_bufs[0], total_served, stage,
+        g_reactor_chunk, server_internal::g_reactor_wire_cork, total_served, stage,
     );
     let n_uring = server_internal::reactor_step_uring_completions(
         server, listener_fd, draining, tls_config, true, accel_wait_ms,
         table, leftover_pool,
         slot_pool, timer_wheel, cached_now_ns,
-        g_reactor_chunk, g_reactor_cork_bufs[0], total_served, stage,
+        g_reactor_chunk, server_internal::g_reactor_wire_cork, total_served, stage,
     );
     prev_had_work = n_ready > 0 || n_rio > 0 || n_uring > 0;
 }
@@ -352,7 +352,7 @@ fn serve_reactor_tls_with_stage<Stage>(
     while max_connections == 0 || total_served < max_connections {
         let epfd = g_reactor_accel.epfd;
         if server_internal::reactor_step_drain_gate(
-            server, epfd, listener_fd, table, g_reactor_cork_bufs[0], draining, drain_deadline_ns,
+            server, epfd, listener_fd, table, server_internal::g_reactor_wire_cork, draining, drain_deadline_ns,
         ) {
             break;
         }
@@ -453,17 +453,29 @@ fn serve_h3(server: HttpServer&, udp_fd: i64, max_datagrams: i64 = 1) -> i64 {
     guard udp_fd > 0 else { return 0; }
     let h3_settings = fingerprint::H3Settings { .. };
     var h3_conn = http3::new_server_connection(h3_settings);
+    h3_conn.qpack_table.capacity_bytes = 0;
     var rx_queue = net::UdpBatchQueue { .. };
     var tx_queue = net::UdpBatchQueue { .. };
     var tx_wire:    u8[..1472] = [];
     var served:     i64        = 0;
     var idle_spins: i64        = 0;
 
-    while max_datagrams == 0 || served < max_datagrams {
+    let epfd = net::epoll_create();
+    let has_poll = epfd >= 0 && net::epoll_add(epfd, udp_fd, net::EPOLL_READ, 1);
+    defer if epfd >= 0 { net::epoll_close(epfd); };
+    var poll_fds:   i64[4] = [0; 4];
+    var poll_udata: u64[4] = [0; 4];
+
+    while !should_stop(server) && (max_datagrams == 0 || served < max_datagrams) {
         let recvd, ok_rx = net::batch_recv_messages(rx_queue, udp_fd as i32);
         if !ok_rx || recvd <= 0 {
             idle_spins = core::add_sat_i64(idle_spins, 1);
             if max_datagrams > 0 && idle_spins >= 25 { break; }
+            if has_poll {
+                let _ = net_internal::epoll_wait_direct(epfd, poll_fds[..], poll_udata[..], 20);
+            } else {
+                sleep_ms(5);
+            }
             continue;
         }
         idle_spins = 0;

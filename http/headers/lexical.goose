@@ -65,6 +65,7 @@ struct HeaderPresenceTracker {
     has_duplicate_cl:       bool = false,
     has_duplicate_te:       bool = false,
     has_smuggling_conflict: bool = false,
+    has_capacity_overflow:  bool = false,
 }
 
 // Tracks header presence and detects duplicates/smuggling in O(1) via bitmask (uWebSockets pattern)

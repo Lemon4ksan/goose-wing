@@ -61,6 +61,9 @@ typedef int SOCKET;
 #include <pthread.h>
 #include <sched.h>
 #if defined(__linux__)
+#ifndef MSG_WAITFORONE
+#define MSG_WAITFORONE 0x10000
+#endif
 #ifndef SO_ORIGINAL_DST
 #define SO_ORIGINAL_DST 80
 #endif
@@ -180,9 +183,29 @@ static inline int wing_clamp_win_len(int64_t len) {
 }
 
 #ifdef _WIN32
-static inline ULONG wing_clamp_win_ulong(int64_t len) {
+static inline ULONG wing_clamp_win_ulong(int64_t len, ULONG max_len) {
     if (len <= 0) return 0;
-    return len > (int64_t)INT_MAX ? (ULONG)INT_MAX : (ULONG)len;
+    return len > (int64_t)max_len ? max_len : (ULONG)len;
+}
+#elif !defined(__wasm__)
+// Avoid returning POSIX fd 0 (stdin), which callers treat as the "no fd / timeout" sentinel.
+static int wing_avoid_fd_zero(int fd) {
+    if (fd != 0) return fd;
+#ifdef F_DUPFD_CLOEXEC
+    int dup_fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+#else
+    int dup_fd = fcntl(fd, F_DUPFD, 3);
+    if (dup_fd >= 0) {
+        int fl = fcntl(dup_fd, F_GETFD, 0);
+        if (fl >= 0) (void)fcntl(dup_fd, F_SETFD, fl | FD_CLOEXEC);
+    }
+#endif
+    if (dup_fd >= 0) {
+        close(fd);
+        return dup_fd;
+    }
+    close(fd);
+    return -1;
 }
 #endif
 
@@ -728,6 +751,10 @@ int64_t wing_tcp_listen(wing_bytes_ro host, uint16_t port, int32_t backlog) {
 
     SOCKET s = socket(family, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return -1;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
     wing_set_nosigpipe(s);
 #ifdef _WIN32
     // uSockets #263 / #101: Non-inheritable + SO_EXCLUSIVEADDRUSE on Windows prevents port hijacking (CWE-200).
@@ -776,6 +803,10 @@ static int64_t wing_unix_connect_impl(wing_bytes_ro path, int nonblocking, int32
     }
     SOCKET s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s == INVALID_SOCKET) return -1;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
     wing_set_nosigpipe(s);
 #ifdef _WIN32
     SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
@@ -818,8 +849,12 @@ static int64_t wing_unix_connect_impl(wing_bytes_ro path, int nonblocking, int32
 // Unix Domain Sockets (AF_UNIX) Listener (uWebSockets us_socket_context_listen_unix pattern).
 int64_t wing_tcp_listen_unix(wing_bytes_ro path, int32_t backlog) {
     wing_tcp_init();
-    char path_str[108];
-    if (slice_to_cstr(path, path_str, sizeof(path_str)) != 0 || path_str[0] == '\0') return -1;
+    struct sockaddr_un addr;
+    char path_str[128];
+    if (path.data == NULL || path.len <= 0 || (size_t)path.len >= sizeof(addr.sun_path) ||
+        slice_to_cstr(path, path_str, sizeof(path_str)) != 0 || path_str[0] == '\0') {
+        return -1;
+    }
 #ifdef _WIN32
     DeleteFileA(path_str);
 #else
@@ -827,14 +862,17 @@ int64_t wing_tcp_listen_unix(wing_bytes_ro path, int32_t backlog) {
 #endif
     SOCKET s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s == INVALID_SOCKET) return -1;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
     wing_set_nosigpipe(s);
 #ifdef _WIN32
     SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
 #endif
-    struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    memcpy(addr.sun_path, path_str, strlen(path_str));
+    memcpy(addr.sun_path, path_str, (size_t)path.len);
     if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR ||
         listen(s, backlog > 0 ? backlog : 128) == SOCKET_ERROR) {
         closesocket(s);
@@ -851,9 +889,18 @@ int64_t wing_tcp_connect_unix_begin(wing_bytes_ro path, int32_t *out_state) {
 
 // Adopts an externally accepted or inherited socket descriptor (uWebSockets us_adopt_accepted_socket pattern).
 int64_t wing_adopt_socket(int64_t raw_fd) {
+#ifdef _WIN32
     if (raw_fd <= 0) return -1;
+#else
+    if (raw_fd < 0) return -1;
+#endif
     wing_tcp_init();
     SOCKET s = (SOCKET)raw_fd;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+    raw_fd = (int64_t)s;
+#endif
     wing_set_nosigpipe(s);
     wing_tcp_set_nonblocking(raw_fd, 1);
 #ifdef _WIN32
@@ -866,7 +913,11 @@ int64_t wing_adopt_socket(int64_t raw_fd) {
 
 // Retrieves the locally bound port for an IPv4 or IPv6 socket.
 uint16_t wing_tcp_getsockname_port(int64_t sock_fd) {
+#ifdef _WIN32
     if (sock_fd <= 0) return 0;
+#else
+    if (sock_fd < 0) return 0;
+#endif
     struct sockaddr_storage ss;
 #ifdef _WIN32
     int len = (int)sizeof(ss);
@@ -881,28 +932,32 @@ uint16_t wing_tcp_getsockname_port(int64_t sock_fd) {
 
 int32_t wing_tcp_get_peer_ip(int64_t sock_fd, wing_bytes_rw out_ip) {
     if (out_ip.data == NULL || out_ip.len <= 0) return -1;
-    if (sock_fd > 0) {
-        struct sockaddr_storage ss;
 #ifdef _WIN32
-        int len = (int)sizeof(ss);
+    if (sock_fd <= 0) return -1;
 #else
-        socklen_t len = (socklen_t)sizeof(ss);
+    if (sock_fd < 0) return -1;
 #endif
-        memset(&ss, 0, sizeof(ss));
-        if (getpeername((SOCKET)sock_fd, (struct sockaddr *)&ss, &len) == 0) {
-            int32_t n = wing_format_sockaddr_ip_port(&ss, out_ip, NULL);
-            if (n > 0) return n;
-        }
+    struct sockaddr_storage ss;
+#ifdef _WIN32
+    int len = (int)sizeof(ss);
+#else
+    socklen_t len = (socklen_t)sizeof(ss);
+#endif
+    memset(&ss, 0, sizeof(ss));
+    if (getpeername((SOCKET)sock_fd, (struct sockaddr *)&ss, &len) == 0) {
+        int32_t n = wing_format_sockaddr_ip_port(&ss, out_ip, NULL);
+        if (n > 0) return n;
     }
-    const char *fallback = "127.0.0.1";
-    int64_t fb_len = 9 < out_ip.len ? 9 : out_ip.len;
-    memcpy(out_ip.data, fallback, (size_t)fb_len);
-    return (int32_t)fb_len;
+    return -1;
 }
 
 // Accepts an incoming connection with an optional timeout in milliseconds.
 int64_t wing_tcp_accept(int64_t listener_fd, uint32_t timeout_ms) {
+#ifdef _WIN32
     if (listener_fd <= 0) return -1;
+#else
+    if (listener_fd < 0) return -1;
+#endif
     SOCKET l = (SOCKET)listener_fd;
 
     if (timeout_ms > 0) {
@@ -922,6 +977,10 @@ int64_t wing_tcp_accept(int64_t listener_fd, uint32_t timeout_ms) {
     if (client_sock == INVALID_SOCKET) {
         return -1;
     }
+#if !defined(_WIN32)
+    client_sock = wing_avoid_fd_zero(client_sock);
+    if (client_sock == INVALID_SOCKET) return -1;
+#endif
     wing_set_nosigpipe(client_sock);
 #ifdef _WIN32
     // uSockets #263: Do not inherit accepted socket handles into child processes
@@ -1082,6 +1141,10 @@ static int64_t wing_tcp_connect_sockaddr(const struct sockaddr_storage *ss, int 
     if (s == INVALID_SOCKET) {
         return -1;
     }
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
     wing_set_nosigpipe(s);
 #ifdef _WIN32
     // uSockets #263: Do not inherit socket handles into child processes (prevents keep-alive hangs)
@@ -1239,6 +1302,10 @@ int64_t wing_tcp_connect_begin(wing_bytes_ro host, uint16_t port, int32_t *out_s
 
     SOCKET s = socket(family, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return -1;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
     wing_prepare_nonblocking_cloexec(s);
     wing_setsockopt_int(s, IPPROTO_TCP, TCP_NODELAY, 1);
 
@@ -1353,9 +1420,15 @@ int32_t wing_tcp_recv(int64_t sock_fd, wing_bytes_rw buf, uint32_t timeout_ms) {
 
 // Closes socket handle.
 void wing_tcp_close(int64_t sock_fd) {
+#ifdef _WIN32
     if (sock_fd > 0) {
         closesocket((SOCKET)sock_fd);
     }
+#else
+    if (sock_fd >= 0) {
+        closesocket((SOCKET)sock_fd);
+    }
+#endif
 }
 
 // Shuts down socket send/receive channels (how: 0=SHUT_RD, 1=SHUT_WR, 2=SHUT_RDWR).
@@ -1386,15 +1459,27 @@ int32_t wing_tcp_shutdown(int64_t sock_fd, int32_t how) {
 
 // Configures SO_LINGER on socket (onoff: 0/1, linger_sec: timeout in seconds).
 int32_t wing_tcp_set_linger(int64_t sock_fd, int32_t onoff, int32_t linger_sec) {
+#ifdef _WIN32
     if (sock_fd <= 0) return -1;
+#else
+    if (sock_fd < 0) return -1;
+#endif
 #if defined(__wasm__)
     (void)onoff;
     (void)linger_sec;
     return 0;
 #else
+    int32_t clamped = linger_sec;
+    if (clamped < 0) clamped = 0;
+    if (clamped > 65535) clamped = 65535;
     struct linger l;
+#ifdef _WIN32
     l.l_onoff = (u_short)(onoff ? 1 : 0);
-    l.l_linger = (u_short)(linger_sec > 0 ? linger_sec : 0);
+    l.l_linger = (u_short)clamped;
+#else
+    l.l_onoff = onoff ? 1 : 0;
+    l.l_linger = clamped;
+#endif
     return setsockopt((SOCKET)sock_fd, SOL_SOCKET, SO_LINGER, (const char *)&l, sizeof(l)) == 0 ? 0 : -1;
 #endif
 }
@@ -1626,26 +1711,32 @@ int64_t wing_tcp_get_readable_bytes(int64_t sock_fd) {
 // Sends two slices (e.g. HTTP header and body) via vectored I/O in 1 syscall.
 // Eliminates buffer concatenation in user space, matching uWebSockets bsd_write2.
 int32_t wing_tcp_send2(int64_t sock_fd, wing_bytes_ro hdr, wing_bytes_ro payload) {
-    if (sock_fd <= 0) return 0;
 #ifdef _WIN32
+    if (sock_fd <= 0) return 0;
     WSABUF bufs[2];
     DWORD count = 0;
+    ULONG budget = (ULONG)INT32_MAX;
     if (hdr.data != NULL && hdr.len > 0) {
+        ULONG hlen = wing_clamp_win_ulong(hdr.len, budget);
         bufs[count].buf = (char *)hdr.data;
-        bufs[count].len = wing_clamp_win_ulong(hdr.len);
+        bufs[count].len = hlen;
+        budget -= hlen;
         count++;
     }
-    if (payload.data != NULL && payload.len > 0) {
+    if (budget > 0 && payload.data != NULL && payload.len > 0) {
+        ULONG plen = wing_clamp_win_ulong(payload.len, budget);
         bufs[count].buf = (char *)payload.data;
-        bufs[count].len = wing_clamp_win_ulong(payload.len);
+        bufs[count].len = plen;
         count++;
     }
     if (count == 0) return 0;
     DWORD sent = 0;
     int res = WSASend((SOCKET)sock_fd, bufs, count, &sent, 0, NULL, NULL);
-    if (res == 0) return (int32_t)sent;
+    if (res == 0) return sent > (DWORD)INT32_MAX ? INT32_MAX : (int32_t)sent;
+    if (WSAGetLastError() == WSAEWOULDBLOCK) return -2;
     return -1;
 #else
+    if (sock_fd < 0) return 0;
     struct iovec bufs[2];
     int count = 0;
     if (hdr.data != NULL && hdr.len > 0) {
@@ -1703,7 +1794,11 @@ int32_t wing_tcp_set_nonblocking(int64_t sock_fd, int32_t nonblocking) {
 // Accepts an incoming connection immediately in non-blocking mode without timeout.
 // Returns socket fd (> 0), 0 if no pending connections (EAGAIN/EWOULDBLOCK), or -1 on error.
 int64_t wing_tcp_accept_nonblocking(int64_t listener_fd) {
+#ifdef _WIN32
     if (listener_fd <= 0) return -1;
+#else
+    if (listener_fd < 0) return -1;
+#endif
     SOCKET l = (SOCKET)listener_fd;
 
 #if defined(__linux__) && defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
@@ -1712,6 +1807,8 @@ int64_t wing_tcp_accept_nonblocking(int64_t listener_fd) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
         return -1;
     }
+    client_sock = wing_avoid_fd_zero(client_sock);
+    if (client_sock < 0) return -1;
 #else
     SOCKET client_sock = accept(l, NULL, NULL);
     if (client_sock == INVALID_SOCKET) {
@@ -1728,6 +1825,8 @@ int64_t wing_tcp_accept_nonblocking(int64_t listener_fd) {
     u_long mode = 1;
     ioctlsocket(client_sock, FIONBIO, &mode);
 #else
+    client_sock = wing_avoid_fd_zero(client_sock);
+    if (client_sock == INVALID_SOCKET) return -1;
     int flags = fcntl(client_sock, F_GETFL, 0);
     fcntl(client_sock, F_SETFL, flags | O_NONBLOCK);
 #endif
@@ -1934,10 +2033,7 @@ static int32_t wing_epoll_wait_impl(int64_t epfd, wing_slice_i64 out_fds, wing_s
         pfd[i].events = (short)((ctx->events[i] & 1 ? POLLIN : 0) | (ctx->events[i] & 4 ? POLLOUT : 0));
         pfd[i].revents = 0;
     }
-    int res;
-    do {
-        res = poll(pfd, (nfds_t)count, timeout_ms);
-    } while (res < 0 && errno == EINTR);
+    int res = poll(pfd, (nfds_t)count, timeout_ms);
 #endif
     if (res <= 0) return 0;
 
@@ -2066,9 +2162,10 @@ int64_t wing_udp_bind(wing_bytes_ro host, uint16_t port) {
     if (host_str[0] == '\0' || strcmp(host_str, "0.0.0.0") == 0) {
         addr.sin_addr.s_addr = INADDR_ANY;
     } else if (strcmp(host_str, "127.0.0.1") == 0 || strcmp(host_str, "localhost") == 0) {
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1");
-    } else {
-        addr.sin_addr.s_addr = inet_addr(host_str);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    } else if (inet_pton(AF_INET, host_str, &addr.sin_addr) != 1) {
+        closesocket(s);
+        return -1;
     }
 
     if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR) {
@@ -2076,6 +2173,10 @@ int64_t wing_udp_bind(wing_bytes_ro host, uint16_t port) {
         return -1;
     }
 
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
     return (int64_t)s;
 }
 
@@ -2096,25 +2197,22 @@ int32_t wing_udp_sendto(int64_t sock_fd, wing_bytes_ro data, wing_bytes_ro host,
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
     if (host_str[0] == '\0' || strcmp(host_str, "127.0.0.1") == 0 || strcmp(host_str, "localhost") == 0) {
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1");
-    } else {
-        addr.sin_addr.s_addr = inet_addr(host_str);
-        if (addr.sin_addr.s_addr == INADDR_NONE) {
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    } else if (inet_pton(AF_INET, host_str, &addr.sin_addr) != 1) {
 #if !defined(__wasm__)
-            struct addrinfo hints;
-            struct addrinfo *res_info = NULL;
-            memset(&hints, 0, sizeof(hints));
-            hints.ai_family = AF_INET;
-            hints.ai_socktype = SOCK_DGRAM;
-            if (getaddrinfo(host_str, NULL, &hints, &res_info) != 0 || res_info == NULL) {
-                return -1;
-            }
-            addr.sin_addr = ((struct sockaddr_in *)res_info->ai_addr)->sin_addr;
-            freeaddrinfo(res_info);
-#else
+        struct addrinfo hints;
+        struct addrinfo *res_info = NULL;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        if (getaddrinfo(host_str, NULL, &hints, &res_info) != 0 || res_info == NULL) {
             return -1;
-#endif
         }
+        addr.sin_addr = ((struct sockaddr_in *)res_info->ai_addr)->sin_addr;
+        freeaddrinfo(res_info);
+#else
+        return -1;
+#endif
     }
 
     int res = sendto(s, (const char *)data.data, wing_clamp_win_len(data.len), MSG_NOSIGNAL, (struct sockaddr *)&addr,
@@ -2246,16 +2344,25 @@ int32_t wing_udp_recvmmsg(int64_t sock_fd, wing_bytes_rw payloads, wing_slice_i3
         msgs[i].msg_hdr.msg_iov = &iovecs[i];
         msgs[i].msg_hdr.msg_iovlen = 1;
     }
-    struct timespec ts;
-    struct timespec *ts_ptr = NULL;
     if (timeout_ms > 0) {
-        ts.tv_sec = timeout_ms / 1000;
-        ts.tv_nsec = (timeout_ms % 1000) * 1000000L;
-        ts_ptr = &ts;
+        int ms = timeout_ms > 2147483647U ? 2147483647 : (int)timeout_ms;
+        struct pollfd pfd;
+        pfd.fd = (int)sock_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = 0;
+        do {
+            pr = poll(&pfd, 1, ms);
+        } while (pr < 0 && errno == EINTR && !g_wing_stop_requested);
+        if (pr == 0 || (pr < 0 && errno == EINTR)) return 0;
+        if (pr < 0) return -1;
     }
-    int res = recvmmsg((int)sock_fd, msgs, (unsigned int)max_count, MSG_DONTWAIT, ts_ptr);
+    int res = 0;
+    do {
+        res = recvmmsg((int)sock_fd, msgs, (unsigned int)max_count, MSG_DONTWAIT, NULL);
+    } while (res < 0 && errno == EINTR && !g_wing_stop_requested);
     if (res < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return 0;
         return -1;
     }
     for (int i = 0; i < res; i++) {
@@ -2409,6 +2516,10 @@ int64_t wing_tcp_listen_dual(wing_bytes_ro host, uint16_t port, int32_t backlog,
 
     SOCKET s = socket(family, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return -1;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
 
     wing_prepare_nonblocking_cloexec(s);
 
@@ -2483,6 +2594,8 @@ int64_t wing_tcp_accept_info(int64_t listener_fd, int32_t mode_flags, wing_bytes
     if (c == INVALID_SOCKET) {
         return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
     }
+    c = wing_avoid_fd_zero(c);
+    if (c == INVALID_SOCKET) return -1;
 #endif
 
     wing_prepare_nonblocking_cloexec(c);
@@ -2590,6 +2703,10 @@ int64_t wing_tcp_connect_opts_begin(wing_bytes_ro src_ip, wing_bytes_ro dst_ip, 
 
     SOCKET s = socket(family, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return -1;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
 
     wing_prepare_nonblocking_cloexec(s);
     int opt = 1;
@@ -2760,10 +2877,16 @@ void wing_pipe_close(int64_t read_fd, int64_t write_fd) {
 int64_t wing_tcp_splice_chunk(int64_t src_fd, int64_t dst_fd, int64_t pipe_r, int64_t pipe_w, int64_t max_bytes,
                               int64_t *in_pipe_bytes) {
 #ifdef __linux__
-    if (src_fd <= 0 || dst_fd <= 0 || pipe_r < 0 || pipe_w < 0 || max_bytes <= 0 || in_pipe_bytes == NULL) return -1;
+    if (src_fd < 0 || dst_fd < 0 || pipe_r < 0 || pipe_w < 0 || max_bytes <= 0 || in_pipe_bytes == NULL ||
+        *in_pipe_bytes < 0) {
+        return -1;
+    }
     if (*in_pipe_bytes == 0) {
         int64_t chunk = max_bytes < 65536 ? max_bytes : 65536;
-        ssize_t pulled = splice((int)src_fd, NULL, (int)pipe_w, NULL, (size_t)chunk, SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
+        ssize_t pulled = 0;
+        do {
+            pulled = splice((int)src_fd, NULL, (int)pipe_w, NULL, (size_t)chunk, SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
+        } while (pulled < 0 && errno == EINTR);
         if (pulled == 0) return 0;
         if (pulled < 0) {
             return (errno == EAGAIN || errno == EWOULDBLOCK) ? -2 : -1;
@@ -2772,8 +2895,11 @@ int64_t wing_tcp_splice_chunk(int64_t src_fd, int64_t dst_fd, int64_t pipe_r, in
     }
     int64_t total_out = 0;
     while (*in_pipe_bytes > 0) {
-        ssize_t pushed =
-            splice((int)pipe_r, NULL, (int)dst_fd, NULL, (size_t)(*in_pipe_bytes), SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
+        ssize_t pushed = 0;
+        do {
+            pushed = splice((int)pipe_r, NULL, (int)dst_fd, NULL, (size_t)(*in_pipe_bytes),
+                            SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
+        } while (pushed < 0 && errno == EINTR);
         if (pushed > 0) {
             *in_pipe_bytes -= (int64_t)pushed;
             total_out += (int64_t)pushed;
@@ -2886,6 +3012,10 @@ int64_t wing_udp_open_dual(wing_bytes_ro bind_ip, uint16_t bind_port, int32_t fl
 
     SOCKET s = socket(family, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) return -1;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
 
     wing_prepare_nonblocking_cloexec(s);
     int opt = 1;

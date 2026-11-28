@@ -914,8 +914,11 @@ fn do_https_get_with_trust(
     assert(ok_hs);
     defer tls::transport_close(fd, slot);
 
-    let req = "GET /sni HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    assert(tls::transport_send(fd, slot, req) == req.len as i32);
+    var req: u8[..512] = [];
+    req.append("GET /sni HTTP/1.1\r\nHost: ");
+    req.append(sni_host);
+    req.append("\r\nConnection: close\r\n\r\n");
+    assert(tls::transport_send(fd, slot, req[..]) == req.len as i32);
     var rx: u8[2048] = [0; 2048];
     let nr = tls::transport_recv_slice(fd, slot, rx[..], 5000);
     assert(nr > 0 && core::contains(rx[..nr], "sni-route-ok"));

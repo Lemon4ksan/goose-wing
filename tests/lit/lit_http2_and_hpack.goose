@@ -1154,7 +1154,7 @@ fn run_08_verify_h2_spill_lane() {
 // CHECK: SLABS_IN_USE_INLINE: 0
 // CHECK: PROMOTION_INGRESS_OK: YES
 // CHECK: PROMOTION_WINDOW_UPDATE_EMITTED: YES
-// CHECK: PROMOTION_WINDOW_UPDATE_CREDIT: 57344
+// CHECK: PROMOTION_WINDOW_UPDATE_CREDIT: 49152
 // CHECK: COMPLETION_INGRESS_OK: YES
 // CHECK: SLABS_IN_USE_AFTER_DISPATCH: 0
 // CHECK: OVERFLOW_RST_EMITTED: YES
@@ -2064,6 +2064,8 @@ fn test_rfc9218_and_client_h2_edge_cases() {
     assert(found && sess.conn.streams[s_idx].priority.urgency == 1 && sess.conn.streams[s_idx].priority.incremental);
 
     // 2. Client H2 padded DATA frame WINDOW_UPDATE must credit full hdr.length (10), not unpadded len (5)
+    var dummy_conn = net::PooledConnection { .. };
+    var enc_dt = http2::new_dynamic_table(4096);
     var dec_dt = http2::new_dynamic_table(4096);
     var resp = http::Response { .. };
     var out_ctrl: u8[>..] = [];
@@ -2075,7 +2077,9 @@ fn test_rfc9218_and_client_h2_edge_cases() {
         stream_id:  1,
     };
     let pad_payload: u8[10] = [4, 'h', 'e', 'l', 'l', 'o', 0, 0, 0, 0];
-    let st_pad = client_internal::process_h2_response_frame(pad_hdr, pad_payload[..], 1, false, dec_dt, resp, st_d, out_ctrl);
+    let st_pad = client_internal::process_h2_response_frame(
+        pad_hdr, pad_payload[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, st_d, out_ctrl,
+    );
     assert(st_pad == client_internal::H2RecvStatus.Complete);
     assert(out_ctrl.len >= 13 && core::read_be_u32(out_ctrl[..], 9) == 10);
 
@@ -2088,7 +2092,9 @@ fn test_rfc9218_and_client_h2_edge_cases() {
         stream_id:  1,
     };
     let payload_100: u8[5] = [0x08, 0x03, '1', '0', '0']; // :status: 100
-    let st_res_100 = client_internal::process_h2_response_frame(hdr_100, payload_100[..], 1, false, dec_dt, resp, st_1xx, out_ctrl);
+    let st_res_100 = client_internal::process_h2_response_frame(
+        hdr_100, payload_100[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, st_1xx, out_ctrl,
+    );
     assert(st_res_100 == client_internal::H2RecvStatus.Error);
     print("TEST_5_6_RFC9218_AND_CLIENT_H2: OK\n");
 }

@@ -1393,11 +1393,15 @@ fn test_f005_serialize_h1_request_overflow_rejected() {
 // F006: drain_h2_response_frames must fail immediately on H2_ERR_FRAME_SIZE_ERROR and process_h2_response_frame must reject RST_STREAM.
 fn test_f006_h2_oversize_frame_and_rst_stream() {
     var rx_oversize: u8[..64] = [0x00, 0x40, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01];
+    var dummy_conn = net::PooledConnection { .. };
+    var enc_dt = http2::new_dynamic_table(4096);
     var dec_dt = http2::new_dynamic_table(4096);
     var resp = http::Response { .. };
     var h2_state = client_internal::H2RecvState { .. };
     var ctrl_out: u8[..256] = [];
-    let st_f = client_internal::drain_h2_response_frames(rx_oversize, 1, false, dec_dt, resp, h2_state, ctrl_out);
+    let st_f = client_internal::drain_h2_response_frames(
+        rx_oversize, 1, false, dummy_conn, enc_dt, dec_dt, resp, h2_state, ctrl_out,
+    );
     assert(st_f == client_internal::H2RecvStatus.Error);
 
     let rst_hdr = http2::FrameHeader {
@@ -1408,7 +1412,7 @@ fn test_f006_h2_oversize_frame_and_rst_stream() {
     };
     let rst_payload: u8[4] = [0x00, 0x00, 0x00, 0x08];
     let st_rst = client_internal::process_h2_response_frame(
-        rst_hdr, rst_payload[..], 1, false, dec_dt, resp, h2_state, ctrl_out,
+        rst_hdr, rst_payload[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, h2_state, ctrl_out,
     );
     assert(st_rst == client_internal::H2RecvStatus.Error);
     print("F006_H2_FRAME_VALIDATION: OK");

@@ -46,42 +46,56 @@ struct HarEntry {
     timings:         RequestTimings = RequestTimings { .. },
 }
 
-// Serializes a single entry object conforming to HTTP Archive (HAR 1.2) specification.
-fn serialize_har_entry_json<B>(entry: const HarEntry&, out: B&) {
-    out.append("{\"startedDateTime\":");
-    core::format_json_string(out, entry.started_iso8601[..]);
-    out.append(",\"time\":");
+// Fallibly serializes a single HAR 1.2 entry object into `out`, leaving `out` unchanged on capacity overflow.
+fn try_serialize_har_entry_json<B>(entry: const HarEntry&, out: B&) -> bool {
+    var tmp: u8[..16384] = [];
+    tmp.append("{\"startedDateTime\":");
+    core::format_json_string(tmp, entry.started_iso8601[..]);
+    tmp.append(",\"time\":");
     let total_us = compute_total_timing_us(entry.timings);
-    client_internal::format_us_as_ms(total_us, out);
+    client_internal::format_us_as_ms(total_us, tmp);
 
-    out.append(",\"request\":{\"method\":");
-    core::format_json_string(out, entry.method[..]);
-    out.append(",\"url\":");
-    core::format_json_string(out, entry.url[..]);
-    out.append(",\"httpVersion\":");
-    core::format_json_string(out, entry.http_version[..]);
-    out.append(",\"bodySize\":");
-    entry.request_bytes.format_i64_dec(out);
-    out.append("}");
+    tmp.append(",\"request\":{\"method\":");
+    core::format_json_string(tmp, entry.method[..]);
+    tmp.append(",\"url\":");
+    core::format_json_string(tmp, entry.url[..]);
+    tmp.append(",\"httpVersion\":");
+    core::format_json_string(tmp, entry.http_version[..]);
+    tmp.append(",\"bodySize\":");
+    entry.request_bytes.format_i64_dec(tmp);
+    tmp.append("}");
 
-    out.append(",\"response\":{\"status\":");
-    entry.status.format_i64_dec(out);
-    out.append(",\"statusText\":");
-    core::format_json_string(out, entry.status_text[..]);
-    out.append(",\"httpVersion\":");
-    core::format_json_string(out, entry.http_version[..]);
-    out.append(",\"bodySize\":");
-    entry.response_bytes.format_i64_dec(out);
-    out.append("}");
+    tmp.append(",\"response\":{\"status\":");
+    entry.status.format_i64_dec(tmp);
+    tmp.append(",\"statusText\":");
+    core::format_json_string(tmp, entry.status_text[..]);
+    tmp.append(",\"httpVersion\":");
+    core::format_json_string(tmp, entry.http_version[..]);
+    tmp.append(",\"bodySize\":");
+    entry.response_bytes.format_i64_dec(tmp);
+    tmp.append("}");
 
-    out.append(",\"timings\":{");
+    tmp.append(",\"timings\":{");
     var first = true;
     const for <N, A> in fields<RequestTimings> {
-        if !first { out.push(','); }
+        if !first { tmp.push(','); }
         first = false;
         let key, _ = N.strip_suffix("_us");
-        core::format_json_key(out, key);
-        client_internal::format_us_as_ms(entry.timings.A, out);
+        core::format_json_key(tmp, key);
+        client_internal::format_us_as_ms(entry.timings.A, tmp);
     }
-    out.append("}}");
+    tmp.append("}}");
+    return out.try_append(tmp[..]);
+}
+
+// Serializes a single entry object conforming to HTTP Archive (HAR 1.2) specification.
+// Falls back to a truncated URL if `out` has insufficient capacity for the full escaped URL.
+fn serialize_har_entry_json<B>(entry: const HarEntry&, out: B&) {
+    if try_serialize_har_entry_json(entry, out) {
+        return;
+    }
+    var short_entry = entry;
+    let url_cap = min(short_entry.url.len, 256);
+    short_entry.url.resize(url_cap);
+    let _ = try_serialize_har_entry_json(short_entry, out);
 }

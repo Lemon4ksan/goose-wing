@@ -75,6 +75,7 @@ fn execute_serve_cmd(cfg: const CliConfig&) -> i64 {
     let _ = server.server_name.try_set("goose-wing-cli/1.0");
     server.pipeline.enable_csrf_guard = false;
     server.pipeline.enable_rate_limiter = false;
+    server.allow_shutdown_route = true;
     server.add_static_get_route("/shutdown", "text/plain", "BYE\n", 99);
 
     var banner: u8[>..] = [];
@@ -96,7 +97,6 @@ fn execute_serve_cmd(cfg: const CliConfig&) -> i64 {
     var in_buf:      u8[..65536] = [];
     var ws_frag_buf: u8[..65536] = [];
     var out_wire:    u8[..65536] = [];
-
     server.handle_os_signals = true;
     server::init_run_state(server);
     while !server::should_stop(server) {

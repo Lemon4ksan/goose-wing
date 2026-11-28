@@ -770,30 +770,48 @@ inline fn handle_new_connection_id_frame(
     return quic::ProcessResult { handled: true, needs_ack: true };
 }
 
-inline fn dispatch_conn_id_frame(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
+inline fn dispatch_conn_id_frame(
+    conn:     quic::QuicConnection&,
+    frame:    const quic::QuicFrame&,
+    pkt_dcid: const u8[:] = "",
+) -> quic::ProcessResult {
     if frame.frame_type == quic::QuicFrameType.NewConnectionId {
         return handle_new_connection_id_frame(conn, frame);
     }
     if frame.frame_type == quic::QuicFrameType.RetireConnectionId {
-        // RFC 9000 Section 19.16: RETIRE_CONNECTION_ID Frames - Zero-length SCID or unissued sequence
-        // number MUST be treated as PROTOCOL_VIOLATION.
+        // RFC 9000 Section 19.16: RETIRE_CONNECTION_ID Frames - Zero-length SCID, unissued sequence
+        // number, or retiring the active packet DCID MUST be treated as PROTOCOL_VIOLATION.
         if conn.scid.len == 0 || frame.stream_id > (conn.alt_scids.len as u64) {
             quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
             return quic::ProcessResult { handled: false, needs_ack: false };
         }
-        evict_peer_reset_token_by_seq(conn, frame.stream_id);
-        if frame.stream_id >= 1 {
-            let alt_i = (frame.stream_id - 1) as i64;
-            if alt_i >= 0 && alt_i < conn.alt_scids.len {
-                conn.alt_scids[alt_i].clear();
+        if frame.stream_id == 0 {
+            if pkt_dcid.len > 0 && core::ct_eq_bytes(pkt_dcid, conn.scid[..]) {
+                quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+                return quic::ProcessResult { handled: false, needs_ack: false };
             }
+            conn.scid_retired = true;
+            return quic::ProcessResult { handled: true, needs_ack: true };
+        }
+        let alt_i = (frame.stream_id - 1) as i64;
+        if alt_i >= 0 && alt_i < conn.alt_scids.len {
+            let cur = conn.alt_scids[alt_i][..];
+            if cur.len > 0 && pkt_dcid.len > 0 && core::ct_eq_bytes(pkt_dcid, cur) {
+                quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+                return quic::ProcessResult { handled: false, needs_ack: false };
+            }
+            conn.alt_scids[alt_i].clear();
         }
         return quic::ProcessResult { handled: true, needs_ack: true };
     }
     return quic::ProcessResult { handled: true, needs_ack: true };
 }
 
-fn dispatch_session_frame(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
+fn dispatch_session_frame(
+    conn:     quic::QuicConnection&,
+    frame:    const quic::QuicFrame&,
+    pkt_dcid: const u8[:] = "",
+) -> quic::ProcessResult {
     if frame.frame_type == quic::QuicFrameType.ConnectionClose
         || frame.frame_type == quic::QuicFrameType.ConnectionCloseApp {
         // RFC 9000 Section 10.2.2: Draining Connection State - Receipt of CONNECTION_CLOSE enters Draining state.
@@ -833,7 +851,7 @@ fn dispatch_session_frame(conn: quic::QuicConnection&, frame: const quic::QuicFr
     }
     if frame.frame_type == quic::QuicFrameType.NewConnectionId
         || frame.frame_type == quic::QuicFrameType.RetireConnectionId {
-        return dispatch_conn_id_frame(conn, frame);
+        return dispatch_conn_id_frame(conn, frame, pkt_dcid);
     }
     if frame.frame_type == quic::QuicFrameType.DataBlocked
         || frame.frame_type == quic::QuicFrameType.StreamsBlockedBidi
@@ -872,9 +890,10 @@ fn dispatch_crypto_inbound(
 }
 
 fn dispatch_inbound_frame(
-    conn:  quic::QuicConnection&,
-    frame: const quic::QuicFrame&,
-    htype: quic::QuicHeaderType = quic::QuicHeaderType.OneRtt,
+    conn:     quic::QuicConnection&,
+    frame:    const quic::QuicFrame&,
+    htype:    quic::QuicHeaderType = quic::QuicHeaderType.OneRtt,
+    pkt_dcid: const u8[:]          = "",
 ) -> quic::ProcessResult {
     if frame.frame_type == quic::QuicFrameType.Padding {
         return quic::ProcessResult { handled: true, needs_ack: false };
@@ -904,7 +923,7 @@ fn dispatch_inbound_frame(
         || frame.frame_type == quic::QuicFrameType.MaxStreamsUni {
         return dispatch_flow_control_inbound(conn, frame);
     }
-    return dispatch_session_frame(conn, frame);
+    return dispatch_session_frame(conn, frame, pkt_dcid);
 }
 
 inline fn header_type_to_space_id(htype: quic::QuicHeaderType) -> quic::PnSpaceId {

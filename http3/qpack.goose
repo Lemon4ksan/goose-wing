@@ -431,7 +431,7 @@ fn decode_qpack_section<F>(
         }
     }
 
-    let min_ric = if used_any_dyn { max_dyn_abs_used + 1 } else { 0 };
+    let min_ric = if used_any_dyn { core::add_sat_u64(max_dyn_abs_used, 1) } else { 0 };
     guard ric >= min_ric && ric <= tbl.insert_count else {
         out_fields.clear();
         return QpackError.DecompressionFailed;

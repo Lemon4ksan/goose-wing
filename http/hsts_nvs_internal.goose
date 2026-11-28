@@ -238,7 +238,7 @@ fn upsert_hsts_entry(cache: http::HstsCache&, entry: const http::HstsEntry&, now
 fn find_authority_end(url: const u8[:]) -> i64 {
     for i in 7..url.len {
         let b = url[i];
-        if b == '/' || b == '?' || b == '#' {
+        if b == '/' || b == '\\' || b == '?' || b == '#' {
             return i;
         }
     }
@@ -545,17 +545,20 @@ fn parse_and_filter_query_params(
     return true;
 }
 
-fn serialize_normalized_query<B>(params: const http::QueryParam[:], out: B&) {
+fn serialize_normalized_query<B>(params: const http::QueryParam[:], out: B&) -> bool {
+    var committed = false;
+    defer if !committed { out.clear(); };
     for &p, i in params {
         if i > 0 {
-            out.push('&');
+            guard out.try_push('&') else { return false; }
         }
-        out.append(p.key[..]);
+        guard out.try_append(p.key[..]) else { return false; }
         if p.val.len > 0 {
-            out.push('=');
-            out.append(p.val[..]);
+            guard out.try_push('=') && out.try_append(p.val[..]) else { return false; }
         }
     }
+    committed = true;
+    return true;
 }
 
 fn try_normalize_query_for_cache<B>(raw_query: const u8[:], nvs: const http::NoVarySearch&, out: B&) -> bool {
@@ -568,6 +571,5 @@ fn try_normalize_query_for_cache<B>(raw_query: const u8[:], nvs: const http::NoV
         sort(params) { a, b => bytes_less_than(a.key[..], b.key[..]) };
     }
 
-    serialize_normalized_query(params[..], out);
-    return true;
+    return serialize_normalized_query(params[..], out);
 }

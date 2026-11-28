@@ -577,9 +577,11 @@ inline fn freshen_scalable_304_entry(
         resolve_target_cache_name(cache.options),
         http::CacheControlParseOptions { is_request: false, ignore_cargo_cult: cache.options.ignore_cargo_cult },
     );
+    let merged_hdrs = copy(entry.headers);
+    http::sanitize_for_storage(merged_hdrs, entry.headers, cache.options.shared, entry.cc);
     let evicted_by_cc = entry.cc.is_no_store() ||
         (cache.options.shared && entry.cc.is_private() && !cache.options.cache_private &&
-         entry.cc.private_fields.len == 0);
+         (entry.cc.private_fields.len == 0 || entry.cc.private_overflow));
     if !refresh_entry_vary_and_nvs(entry, req.headers) || evicted_by_cc {
         entry.is_valid = false;
         entry.security_zeroed = true;

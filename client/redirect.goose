@@ -268,9 +268,15 @@ fn sanitize_headers_on_redirect(
         client_internal::remove_sec_headers_on_downgrade(headers, redirect_info.new_url);
     }
 
-    // Strip payload and representation headers when mutating to GET.
+    // Strip payload and representation headers when mutating to GET, and always strip conditional validators.
     if redirect_info.clear_body {
         client_internal::remove_payload_and_conditional_headers(headers);
+    } else {
+        http::remove_header_by_name(headers, "If-None-Match");
+        http::remove_header_by_name(headers, "If-Modified-Since");
+        http::remove_header_by_name(headers, "If-Match");
+        http::remove_header_by_name(headers, "If-Unmodified-Since");
+        http::remove_header_by_name(headers, "If-Range");
     }
 
     // Origin header sanitization (WHATWG Fetch).

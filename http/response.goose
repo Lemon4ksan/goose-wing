@@ -65,19 +65,20 @@ const RES_PRESENCE_TRANSFER_ENCODING: u16 = 1 << 4;
 const RES_PRESENCE_SERVER:            u16 = 1 << 5;
 
 struct Response {
-    status_code:        i32                = 0,
-    effective_url:      u8[..2048]         = [],
-    headers:            HeaderMap          = HeaderMap { .. },
-    trailers:           HeaderMap          = HeaderMap { .. },
-    presence_mask:      u16                = 0,
-    redirect_count:     i64                = 0,
-    url_chain:          u8[..256][..16]    = [],
-    final_method:       u8[..16]           = "GET",
-    protocol:           u8[..16]           = "HTTP/1.1",
-    sent_headers:       HeaderMap          = HeaderMap { .. },
-    early_hints:        EarlyHintsResponse = EarlyHintsResponse { .. },
-    had_te_cl_conflict: bool               = false,
-    body:               u8[>..]            = [],
+    status_code:         i32                = 0,
+    effective_url:       u8[..2048]         = [],
+    headers:             HeaderMap          = HeaderMap { .. },
+    trailers:            HeaderMap          = HeaderMap { .. },
+    presence_mask:       u16                = 0,
+    redirect_count:      i64                = 0,
+    url_chain:           u8[..256][..16]    = [],
+    final_method:        u8[..16]           = "GET",
+    protocol:            u8[..16]           = "HTTP/1.1",
+    sent_headers:        HeaderMap          = HeaderMap { .. },
+    early_hints:         EarlyHintsResponse = EarlyHintsResponse { .. },
+    had_te_cl_conflict:  bool               = false,
+    body_limit_exceeded: bool               = false,
+    body:                u8[>..]            = [],
 }
 
 fn reset_response(res: Response&) {
@@ -93,6 +94,7 @@ fn reset_response(res: Response&) {
     let _ = res.protocol.try_set("HTTP/1.1");
     res.sent_headers.clear();
     res.had_te_cl_conflict = false;
+    res.body_limit_exceeded = false;
     res.body.clear();
 }
 
@@ -250,13 +252,14 @@ fn find_matching_dict_entry(
 }
 
 // Automatically decompresses response.body across single or multi-token Content-Encoding chains
-// in reverse application order (RFC 9110 §8.4: gzip, x-gzip, deflate, br, zstd, identity).
+// in reverse application order (RFC 9110 §8.4: gzip, x-gzip, deflate, br, zstd, identity),
+// enforcing `max_decompressed_bytes` on every stacked layer (default 16 MiB).
 // Replaces res.body in-place with decompressed bytes and clears the Content-Encoding header.
 //
 // Example:
 //   res.headers = [("content-encoding", "gzip")], res.body = <gzip_bytes>
 //   returns: true, res.body = <decompressed_bytes>
-fn decode_body(res: Response&) -> bool {
+fn decode_body(res: Response&, max_decompressed_bytes: i64 = 16777216) -> bool {
     let enc = header(res, "content-encoding");
     guard enc.len > 0 else { return true; }
     if res.body.len == 0 && rfc::is_empty_body_status(res.status_code) {
@@ -271,11 +274,51 @@ fn decode_body(res: Response&) -> bool {
     var rev_idx = tokens.len;
     while rev_idx > 0 {
         rev_idx = core::sub_sat_i64(rev_idx, 1);
-        guard http_internal::decode_single_standard_encoding(tokens[rev_idx][..], res) else { return false; }
+        let ok_layer, _ = http_internal::decode_single_standard_encoding(
+            tokens[rev_idx][..], res, max_decompressed_bytes,
+        );
+        guard ok_layer else { return false; }
     }
     committed = true;
     clear_decompressed_headers(res);
     return true;
+}
+
+// Automatically decompresses response.body across single or multi-token Content-Encoding chains,
+// supporting standard encodings (gzip, deflate, br, zstd) and shared dictionary encodings (dcz, dcb)
+// in reverse application order (RFC 9110 §8.4, RFC 9842). Returns `(ok, limit_exceeded)`.
+//
+// Example:
+//   res.headers = [("content-encoding", "dcz")], res.body = <dcz_payload>
+//   returns: true, false (res.body = <decompressed_bytes>)
+fn decode_body_with_dictionary_checked(
+    res:                    Response&,
+    dict_cache:             const DictionaryCache&,
+    now_sec:                i64 = 0,
+    max_decompressed_bytes: i64 = 16777216,
+) -> bool, bool {
+    let enc = header(res, "content-encoding");
+    guard enc.len > 0 else { return true, false; }
+    if res.body.len == 0 && rfc::is_empty_body_status(res.status_code) {
+        clear_decompressed_headers(res);
+        return true, false;
+    }
+    var tokens: u8[..16][..4] = [];
+    guard parse_content_encoding_chain(enc, tokens) else { return false, false; }
+    let saved_body = copy(res.body);
+    var committed = false;
+    defer if !committed { res.body = copy(saved_body); };
+    var rev_idx = tokens.len;
+    while rev_idx > 0 {
+        rev_idx = core::sub_sat_i64(rev_idx, 1);
+        let ok_layer, limit_hit = http_internal::decode_single_dict_encoding(
+            tokens[rev_idx][..], res, dict_cache, now_sec, max_decompressed_bytes,
+        );
+        guard ok_layer else { return false, limit_hit; }
+    }
+    committed = true;
+    clear_decompressed_headers(res);
+    return true, false;
 }
 
 // Automatically decompresses response.body across single or multi-token Content-Encoding chains,
@@ -286,33 +329,13 @@ fn decode_body(res: Response&) -> bool {
 //   res.headers = [("content-encoding", "dcz")], res.body = <dcz_payload>
 //   returns: true, res.body = <decompressed_bytes>
 fn decode_body_with_dictionary(
-    res:        Response&,
-    dict_cache: const DictionaryCache&,
-    now_sec:    i64 = 0,
+    res:                    Response&,
+    dict_cache:             const DictionaryCache&,
+    now_sec:                i64 = 0,
+    max_decompressed_bytes: i64 = 16777216,
 ) -> bool {
-    let enc = header(res, "content-encoding");
-    guard enc.len > 0 else { return true; }
-    if res.body.len == 0 && rfc::is_empty_body_status(res.status_code) {
-        clear_decompressed_headers(res);
-        return true;
-    }
-    var tokens: u8[..16][..4] = [];
-    guard parse_content_encoding_chain(enc, tokens) else { return false; }
-    let saved_body = copy(res.body);
-    var committed = false;
-    defer if !committed { res.body = copy(saved_body); };
-    var rev_idx = tokens.len;
-    while rev_idx > 0 {
-        rev_idx = core::sub_sat_i64(rev_idx, 1);
-        guard http_internal::decode_single_dict_encoding(
-            tokens[rev_idx][..], res, dict_cache, now_sec,
-        ) else {
-            return false;
-        }
-    }
-    committed = true;
-    clear_decompressed_headers(res);
-    return true;
+    let ok_dec, _ = decode_body_with_dictionary_checked(res, dict_cache, now_sec, max_decompressed_bytes);
+    return ok_dec;
 }
 
 enum ErrorBodyDecompressMode {

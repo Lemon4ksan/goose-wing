@@ -166,7 +166,9 @@ static wing_rio_cq_slot g_rio_cqs[WING_RIO_MAX_CQS];
 static wing_rio_reg_buf_entry g_rio_reg_bufs[WING_RIO_MAX_REG_BUFS];
 static SRWLOCK g_rio_cqs_lock = SRWLOCK_INIT;
 static SRWLOCK g_rio_reg_lock = SRWLOCK_INIT;
-static int g_rio_initialized = 0;
+static SRWLOCK g_rio_listeners_lock = SRWLOCK_INIT;
+static SRWLOCK g_rio_accept_lock = SRWLOCK_INIT;
+static INIT_ONCE g_rio_once = INIT_ONCE_STATIC_INIT;
 static int g_rio_available = 0;
 
 static int record_rio_reg_buf(uint64_t buf_id, uint32_t len) {
@@ -275,28 +277,29 @@ static void release_rio_cq_slot(wing_rio_cq_slot *slot) {
         slot->closing = 0;
     }
     ReleaseSRWLockExclusive(&g_rio_cqs_lock);
-    if (close_ev != NULL) CloseHandle(close_ev);
     if (close_cq != NULL && g_rio.RIOCloseCompletionQueue) {
         g_rio.RIOCloseCompletionQueue(close_cq);
     }
+    if (close_ev != NULL) CloseHandle(close_ev);
 }
 
-static int init_rio_table(void) {
-    if (g_rio_initialized) {
-        return g_rio_available ? 0 : -1;
-    }
-    g_rio_initialized = 1;
+static BOOL CALLBACK init_rio_table_once_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
 
     WSADATA wsa_data;
     if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) {
-        return -1;
+        g_rio_available = 0;
+        return TRUE;
     }
 
     SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_REGISTERED_IO | WSA_FLAG_OVERLAPPED);
     if (s == INVALID_SOCKET) {
         s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, 0);
         if (s == INVALID_SOCKET) {
-            return -1;
+            g_rio_available = 0;
+            return TRUE;
         }
     }
 
@@ -317,11 +320,15 @@ static int init_rio_table(void) {
 
     if (rc == 0 && g_rio.cbSize >= sizeof(g_rio) && g_rio.RIORegisterBuffer != NULL) {
         g_rio_available = 1;
-        return 0;
+    } else {
+        g_rio_available = 0;
     }
+    return TRUE;
+}
 
-    g_rio_available = 0;
-    return -1;
+static int init_rio_table(void) {
+    InitOnceExecuteOnce(&g_rio_once, init_rio_table_once_cb, NULL, NULL);
+    return g_rio_available ? 0 : -1;
 }
 
 #ifndef ENOSYS
@@ -344,7 +351,7 @@ int32_t wing_rio_available(void) {
 }
 
 static uint64_t wing_rio_register_buffer(void *buf, uint32_t len) {
-    if (!g_rio_available && init_rio_table() != 0) {
+    if (init_rio_table() != 0) {
         return 0;
     }
     if (!buf || len == 0 || !g_rio.RIORegisterBuffer) {
@@ -373,8 +380,8 @@ uint64_t wing_rio_register_slice(wing_rio_bytes_rw buf) {
 
 void wing_rio_deregister_buffer(uint64_t buf_id) {
     uintptr_t raw = (uintptr_t)buf_id;
-    if (!g_rio_available || raw == 0 || raw == WING_RIO_INVALID_BUFFERID_32 || raw == WING_RIO_INVALID_BUFFERID_64 ||
-        !g_rio.RIODeregisterBuffer) {
+    if (init_rio_table() != 0 || raw == 0 || raw == WING_RIO_INVALID_BUFFERID_32 ||
+        raw == WING_RIO_INVALID_BUFFERID_64 || !g_rio.RIODeregisterBuffer) {
         return;
     }
     int should_deregister = 0;
@@ -398,7 +405,7 @@ void wing_rio_deregister_buffer(uint64_t buf_id) {
 }
 
 uint64_t wing_rio_create_cq(uint32_t queue_size) {
-    if (!g_rio_available && init_rio_table() != 0) {
+    if (init_rio_table() != 0) {
         return 0;
     }
     if (queue_size == 0 || !g_rio.RIOCreateCompletionQueue) {
@@ -448,7 +455,7 @@ uint64_t wing_rio_create_cq(uint32_t queue_size) {
 }
 
 void wing_rio_close_cq(uint64_t cq_id) {
-    if (!g_rio_available || cq_id == 0 || !g_rio.RIOCloseCompletionQueue) {
+    if (init_rio_table() != 0 || cq_id == 0 || !g_rio.RIOCloseCompletionQueue) {
         return;
     }
     WING_RIO_CQ cq = (WING_RIO_CQ)(uintptr_t)cq_id;
@@ -473,12 +480,12 @@ void wing_rio_close_cq(uint64_t cq_id) {
         }
     }
     ReleaseSRWLockExclusive(&g_rio_cqs_lock);
-    if (close_ev != NULL) CloseHandle(close_ev);
     if (close_cq != NULL) g_rio.RIOCloseCompletionQueue(close_cq);
+    if (close_ev != NULL) CloseHandle(close_ev);
 }
 
 int32_t wing_rio_wait_cq(uint64_t cq_id, int32_t timeout_ms) {
-    if (!g_rio_available || cq_id == 0 || !g_rio.RIONotify) {
+    if (init_rio_table() != 0 || cq_id == 0 || !g_rio.RIONotify) {
         return -1;
     }
     WING_RIO_CQ cq = (WING_RIO_CQ)(uintptr_t)cq_id;
@@ -531,7 +538,7 @@ int32_t wing_rio_wait_cq(uint64_t cq_id, int32_t timeout_ms) {
 }
 
 int32_t wing_rio_dequeue_slice(uint64_t cq_id, wing_rio_results_rw dst) {
-    if (!g_rio_available && init_rio_table() != 0) {
+    if (init_rio_table() != 0) {
         return 0;
     }
     if (!cq_id || !dst.data || dst.len <= 0 || !g_rio.RIODequeueCompletion) {
@@ -580,7 +587,7 @@ int32_t wing_rio_dequeue_slice(uint64_t cq_id, wing_rio_results_rw dst) {
 
 uint64_t wing_rio_create_rq_ctx(int64_t sock_fd, uint32_t max_recv, uint32_t max_send, uint64_t recv_cq,
                                 uint64_t send_cq, uint64_t sock_ctx) {
-    if (!g_rio_available && init_rio_table() != 0) {
+    if (init_rio_table() != 0) {
         return 0;
     }
     if (sock_fd <= 0 || recv_cq == 0 || send_cq == 0 || !g_rio.RIOCreateRequestQueue) {
@@ -596,7 +603,7 @@ uint64_t wing_rio_create_rq_ctx(int64_t sock_fd, uint32_t max_recv, uint32_t max
 }
 
 int32_t wing_rio_post_recv(uint64_t rq_id, uint64_t buf_id, uint32_t offset, uint32_t length, uint64_t req_ctx) {
-    if (!g_rio_available || rq_id == 0 || buf_id == 0 || !g_rio.RIOReceive) {
+    if (init_rio_table() != 0 || rq_id == 0 || buf_id == 0 || !g_rio.RIOReceive) {
         return -1;
     }
     uint32_t reg_len = 0;
@@ -618,7 +625,7 @@ int32_t wing_rio_post_recv(uint64_t rq_id, uint64_t buf_id, uint32_t offset, uin
 }
 
 int32_t wing_rio_post_send(uint64_t rq_id, uint64_t buf_id, uint32_t offset, uint32_t length, uint64_t req_ctx) {
-    if (!g_rio_available || rq_id == 0 || buf_id == 0 || !g_rio.RIOSend) {
+    if (init_rio_table() != 0 || rq_id == 0 || buf_id == 0 || !g_rio.RIOSend) {
         return -1;
     }
     uint32_t reg_len = 0;
@@ -648,10 +655,12 @@ typedef struct {
 static wing_rio_listener_entry g_rio_listeners[WING_RIO_MAX_LISTENERS];
 
 static void record_rio_listener(SOCKET s, int family) {
+    AcquireSRWLockExclusive(&g_rio_listeners_lock);
     int free_idx = -1;
     for (int i = 0; i < WING_RIO_MAX_LISTENERS; i++) {
         if (g_rio_listeners[i].active && g_rio_listeners[i].lsock == s) {
             g_rio_listeners[i].family = family;
+            ReleaseSRWLockExclusive(&g_rio_listeners_lock);
             return;
         }
         if (!g_rio_listeners[i].active && free_idx < 0) {
@@ -663,9 +672,11 @@ static void record_rio_listener(SOCKET s, int family) {
         g_rio_listeners[free_idx].family = family;
         g_rio_listeners[free_idx].active = 1;
     }
+    ReleaseSRWLockExclusive(&g_rio_listeners_lock);
 }
 
 static void remove_rio_listener(SOCKET s) {
+    AcquireSRWLockExclusive(&g_rio_listeners_lock);
     for (int i = 0; i < WING_RIO_MAX_LISTENERS; i++) {
         if (g_rio_listeners[i].active && g_rio_listeners[i].lsock == s) {
             g_rio_listeners[i].active = 0;
@@ -673,6 +684,7 @@ static void remove_rio_listener(SOCKET s) {
             g_rio_listeners[i].family = 0;
         }
     }
+    ReleaseSRWLockExclusive(&g_rio_listeners_lock);
 }
 
 int64_t wing_rio_listen(wing_rio_str_ro host, uint16_t port, int32_t backlog) {
@@ -764,11 +776,15 @@ int64_t wing_rio_listen(wing_rio_str_ro host, uint16_t port, int32_t backlog) {
 }
 
 static int query_socket_family(SOCKET s) {
+    AcquireSRWLockShared(&g_rio_listeners_lock);
     for (int i = 0; i < WING_RIO_MAX_LISTENERS; i++) {
         if (g_rio_listeners[i].active && g_rio_listeners[i].lsock == s) {
-            return g_rio_listeners[i].family;
+            int fam = g_rio_listeners[i].family;
+            ReleaseSRWLockShared(&g_rio_listeners_lock);
+            return fam;
         }
     }
+    ReleaseSRWLockShared(&g_rio_listeners_lock);
     struct sockaddr_storage ss;
     int len = (int)sizeof(ss);
     memset(&ss, 0, sizeof(ss));
@@ -793,7 +809,10 @@ typedef struct {
     HANDLE ev;
     OVERLAPPED ov;
     uint8_t addr_buf[WING_RIO_ACCEPT_ADDR_LEN * 2];
+    int in_use;
     int pending;
+    int busy;
+    int cancel_req;
 } wing_rio_accept_slot;
 
 static wing_rio_accept_slot g_rio_accept_slots[WING_RIO_MAX_LISTENERS];
@@ -827,43 +846,77 @@ int32_t wing_rio_is_listener(int64_t sock_fd) {
     return 0;
 }
 
-static int32_t cleanup_rio_accept_slot(wing_rio_accept_slot *slot, int cancel_io) {
-    if (!slot || !slot->pending) {
-        return 0;
-    }
-    if (cancel_io && slot->lsock != INVALID_SOCKET && slot->lsock != 0) {
-        CancelIoEx((HANDLE)slot->lsock, &slot->ov);
+// Tears down an accept slot that the caller exclusively owns (slot->busy == 1).
+// Cancels in-flight AcceptEx I/O if requested and waits for kernel retirement before zeroing the slot.
+static void retire_rio_accept_slot_owned(wing_rio_accept_slot *slot, int cancel_io) {
+    SOCKET lsock = slot->lsock;
+    int was_pending = slot->pending;
+    if (cancel_io && was_pending && lsock != INVALID_SOCKET && lsock != 0) {
+        CancelIoEx((HANDLE)lsock, &slot->ov);
         DWORD bytes = 0;
         DWORD flags = 0;
-        (void)WSAGetOverlappedResult(slot->lsock, &slot->ov, &bytes, TRUE, &flags);
+        while (!HasOverlappedIoCompleted(&slot->ov)) {
+            if (!WSAGetOverlappedResult(lsock, &slot->ov, &bytes, TRUE, &flags)) {
+                int err = WSAGetLastError();
+                if (err != WSA_IO_INCOMPLETE && err != WSA_IO_PENDING) {
+                    break;
+                }
+                SwitchToThread();
+            }
+        }
     }
-    if (slot->ev != NULL) {
-        CloseHandle(slot->ev);
-        slot->ev = NULL;
+    HANDLE ev = slot->ev;
+    SOCKET asock = slot->asock;
+    AcquireSRWLockExclusive(&g_rio_accept_lock);
+    memset(slot, 0, sizeof(*slot));
+    ReleaseSRWLockExclusive(&g_rio_accept_lock);
+    if (ev != NULL) {
+        CloseHandle(ev);
     }
-    if (slot->asock != INVALID_SOCKET && slot->asock != 0) {
-        closesocket(slot->asock);
-        slot->asock = INVALID_SOCKET;
+    if (asock != INVALID_SOCKET && asock != 0) {
+        closesocket(asock);
     }
-    slot->lsock = 0;
-    slot->pending = 0;
-    return 1;
 }
 
 int32_t wing_rio_cancel_accept(int64_t listen_fd) {
     int32_t cancelled = 0;
-    if (listen_fd <= 0) {
-        for (int i = 0; i < WING_RIO_MAX_LISTENERS; i++) {
-            cancelled += cleanup_rio_accept_slot(&g_rio_accept_slots[i], 1);
-            g_rio_listeners[i].active = 0;
-        }
-        return cancelled;
+    int cancel_all = (listen_fd <= 0);
+    SOCKET lsock = cancel_all ? 0 : (SOCKET)listen_fd;
+
+    if (cancel_all) {
+        AcquireSRWLockExclusive(&g_rio_listeners_lock);
+        memset(g_rio_listeners, 0, sizeof(g_rio_listeners));
+        ReleaseSRWLockExclusive(&g_rio_listeners_lock);
+    } else {
+        remove_rio_listener(lsock);
     }
-    SOCKET lsock = (SOCKET)listen_fd;
-    remove_rio_listener(lsock);
+
     for (int i = 0; i < WING_RIO_MAX_LISTENERS; i++) {
-        if (g_rio_accept_slots[i].pending && g_rio_accept_slots[i].lsock == lsock) {
-            cancelled += cleanup_rio_accept_slot(&g_rio_accept_slots[i], 1);
+        wing_rio_accept_slot *slot = &g_rio_accept_slots[i];
+        int waited_poller = 0;
+        for (;;) {
+            AcquireSRWLockExclusive(&g_rio_accept_lock);
+            if (!slot->in_use || (!cancel_all && slot->lsock != lsock)) {
+                ReleaseSRWLockExclusive(&g_rio_accept_lock);
+                if (waited_poller) cancelled++;
+                break;
+            }
+            if (slot->busy) {
+                slot->cancel_req = 1;
+                if (slot->pending && slot->lsock != INVALID_SOCKET && slot->lsock != 0) {
+                    CancelIoEx((HANDLE)slot->lsock, &slot->ov);
+                }
+                waited_poller = 1;
+                ReleaseSRWLockExclusive(&g_rio_accept_lock);
+                SwitchToThread();
+                continue;
+            }
+            slot->busy = 1;
+            slot->cancel_req = 1;
+            ReleaseSRWLockExclusive(&g_rio_accept_lock);
+            retire_rio_accept_slot_owned(slot, 1);
+            cancelled++;
+            break;
         }
     }
     return cancelled;
@@ -878,98 +931,182 @@ int64_t wing_rio_poll_accept(int64_t listen_fd, int32_t timeout_ms) {
 
     for (int attempt = 0; attempt < 2; attempt++) {
         wing_rio_accept_slot *slot = NULL;
+        int already_pending = 0;
+        int contended = 0;
+
+        AcquireSRWLockExclusive(&g_rio_accept_lock);
         for (int i = 0; i < WING_RIO_MAX_LISTENERS; i++) {
-            if (g_rio_accept_slots[i].pending && g_rio_accept_slots[i].lsock == lsock) {
+            if (g_rio_accept_slots[i].in_use && g_rio_accept_slots[i].lsock == lsock) {
                 slot = &g_rio_accept_slots[i];
+                if (slot->busy || slot->cancel_req) {
+                    contended = slot->cancel_req ? -1 : 1;
+                    slot = NULL;
+                } else {
+                    slot->busy = 1;
+                    already_pending = slot->pending;
+                }
                 break;
             }
         }
-        if (!slot) {
+        if (!slot && contended == 0) {
             for (int i = 0; i < WING_RIO_MAX_LISTENERS; i++) {
-                if (!g_rio_accept_slots[i].pending) {
+                if (!g_rio_accept_slots[i].in_use) {
                     slot = &g_rio_accept_slots[i];
+                    memset(slot, 0, sizeof(*slot));
+                    slot->in_use = 1;
+                    slot->busy = 1;
+                    slot->lsock = lsock;
+                    slot->asock = INVALID_SOCKET;
                     break;
                 }
             }
-            if (!slot) {
-                return -1;
-            }
+        }
+        ReleaseSRWLockExclusive(&g_rio_accept_lock);
+
+        if (contended < 0) return -1;
+        if (contended > 0) return 0;
+        if (!slot) return -1;
+
+        if (!already_pending) {
             if (family == 0) {
                 family = query_socket_family(lsock);
             }
             SOCKET asock =
                 WSASocketW(family, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_REGISTERED_IO | WSA_FLAG_OVERLAPPED);
             if (asock == INVALID_SOCKET) {
+                retire_rio_accept_slot_owned(slot, 0);
                 return -1;
             }
             SetHandleInformation((HANDLE)asock, HANDLE_FLAG_INHERIT, 0);
             HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
             if (ev == NULL) {
                 closesocket(asock);
+                retire_rio_accept_slot_owned(slot, 0);
                 return -1;
             }
-            memset(slot, 0, sizeof(*slot));
-            slot->lsock = lsock;
-            slot->asock = asock;
-            slot->ev = ev;
-            slot->ov.hEvent = ev;
+
+            AcquireSRWLockExclusive(&g_rio_accept_lock);
+            int cancelled_early = slot->cancel_req;
+            if (!cancelled_early) {
+                slot->asock = asock;
+                slot->ev = ev;
+                slot->ov.hEvent = ev;
+            }
+            ReleaseSRWLockExclusive(&g_rio_accept_lock);
+            if (cancelled_early) {
+                CloseHandle(ev);
+                closesocket(asock);
+                retire_rio_accept_slot_owned(slot, 0);
+                return -1;
+            }
+
             DWORD bytes = 0;
             BOOL ok = g_acceptex(lsock, asock, slot->addr_buf, 0, WING_RIO_ACCEPT_ADDR_LEN, WING_RIO_ACCEPT_ADDR_LEN,
                                  &bytes, &slot->ov);
             if (ok) {
+                AcquireSRWLockExclusive(&g_rio_accept_lock);
+                int was_cancelled = slot->cancel_req;
+                memset(slot, 0, sizeof(*slot));
+                ReleaseSRWLockExclusive(&g_rio_accept_lock);
                 CloseHandle(ev);
-                slot->ev = NULL;
-                slot->asock = INVALID_SOCKET;
-                slot->pending = 0;
+                if (was_cancelled) {
+                    closesocket(asock);
+                    return -1;
+                }
                 return finalize_rio_accepted_socket(lsock, asock);
             }
             int err = WSAGetLastError();
             if (err == WSAECONNRESET) {
-                CloseHandle(ev);
-                closesocket(asock);
-                memset(slot, 0, sizeof(*slot));
+                AcquireSRWLockExclusive(&g_rio_accept_lock);
+                int was_cancelled = slot->cancel_req;
+                ReleaseSRWLockExclusive(&g_rio_accept_lock);
+                retire_rio_accept_slot_owned(slot, 0);
+                if (was_cancelled) return -1;
                 continue;
             }
             if (err != WSA_IO_PENDING) {
-                CloseHandle(ev);
-                closesocket(asock);
-                memset(slot, 0, sizeof(*slot));
+                retire_rio_accept_slot_owned(slot, 0);
                 return -1;
             }
+            AcquireSRWLockExclusive(&g_rio_accept_lock);
             slot->pending = 1;
+            int cancel_now = slot->cancel_req;
+            ReleaseSRWLockExclusive(&g_rio_accept_lock);
+            if (cancel_now) {
+                retire_rio_accept_slot_owned(slot, 1);
+                return -1;
+            }
         }
 
         DWORD wait_ms = (timeout_ms < 0) ? 0 : (DWORD)timeout_ms;
         if (wait_ms == 0) {
             if (!HasOverlappedIoCompleted(&slot->ov)) {
+                AcquireSRWLockExclusive(&g_rio_accept_lock);
+                int cancel_now = slot->cancel_req;
+                if (!cancel_now) slot->busy = 0;
+                ReleaseSRWLockExclusive(&g_rio_accept_lock);
+                if (cancel_now) {
+                    retire_rio_accept_slot_owned(slot, 1);
+                    return -1;
+                }
                 return 0;
             }
         } else {
             DWORD w = WaitForSingleObject(slot->ev, wait_ms);
             if (w == WAIT_TIMEOUT) {
+                AcquireSRWLockExclusive(&g_rio_accept_lock);
+                int cancel_now = slot->cancel_req;
+                if (!cancel_now) slot->busy = 0;
+                ReleaseSRWLockExclusive(&g_rio_accept_lock);
+                if (cancel_now) {
+                    retire_rio_accept_slot_owned(slot, 1);
+                    return -1;
+                }
                 return 0;
             }
             if (w != WAIT_OBJECT_0) {
-                cleanup_rio_accept_slot(slot, 1);
+                retire_rio_accept_slot_owned(slot, 1);
                 return -1;
             }
         }
+
         DWORD bytes = 0;
         DWORD flags = 0;
         if (!WSAGetOverlappedResult(lsock, &slot->ov, &bytes, FALSE, &flags)) {
             int oerr = WSAGetLastError();
-            cleanup_rio_accept_slot(slot, 0);
-            if (oerr == WSAECONNRESET) {
+            if (oerr == WSA_IO_INCOMPLETE) {
+                AcquireSRWLockExclusive(&g_rio_accept_lock);
+                int cancel_now = slot->cancel_req;
+                if (!cancel_now) slot->busy = 0;
+                ReleaseSRWLockExclusive(&g_rio_accept_lock);
+                if (cancel_now) {
+                    retire_rio_accept_slot_owned(slot, 1);
+                    return -1;
+                }
+                return 0;
+            }
+            AcquireSRWLockExclusive(&g_rio_accept_lock);
+            int was_cancelled = slot->cancel_req;
+            ReleaseSRWLockExclusive(&g_rio_accept_lock);
+            retire_rio_accept_slot_owned(slot, 0);
+            if (oerr == WSAECONNRESET && !was_cancelled) {
                 continue;
             }
             return -1;
         }
+
+        AcquireSRWLockExclusive(&g_rio_accept_lock);
         SOCKET accepted = slot->asock;
-        CloseHandle(slot->ev);
-        slot->ev = NULL;
-        slot->asock = INVALID_SOCKET;
-        slot->lsock = 0;
-        slot->pending = 0;
+        HANDLE done_ev = slot->ev;
+        int was_cancelled = slot->cancel_req;
+        memset(slot, 0, sizeof(*slot));
+        ReleaseSRWLockExclusive(&g_rio_accept_lock);
+
+        if (done_ev != NULL) CloseHandle(done_ev);
+        if (was_cancelled) {
+            if (accepted != INVALID_SOCKET && accepted != 0) closesocket(accepted);
+            return -1;
+        }
         return finalize_rio_accepted_socket(lsock, accepted);
     }
     return -1;

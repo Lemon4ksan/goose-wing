@@ -121,8 +121,18 @@ int32_t wing_mmap_file_open(wing_bytes_ro path, uint64_t *out_handle, uint64_t *
         return -5;
     }
     if (sz > 0) {
-        size_t read_bytes = fread(mf->base, 1, (size_t)sz, f);
-        (void)read_bytes;
+        size_t want = (size_t)sz;
+        size_t done = 0;
+        while (done < want) {
+            size_t n = fread(mf->base + done, 1, want - done, f);
+            if (n == 0) {
+                free(mf->base);
+                fclose(f);
+                free(mf);
+                return -6;
+            }
+            done += n;
+        }
     }
     fclose(f);
     mf->is_malloc = 1;
@@ -245,7 +255,7 @@ int32_t wing_mmap_file_send(uint64_t handle, uint64_t offset, uint32_t len, int6
     if (mf->file_fd < 0) return -1;
 #endif
 
-    if (offset >= mf->file_size) return -2;
+    if (offset >= mf->file_size) return -1;
 
     uint64_t available = mf->file_size - offset;
     uint64_t req = (uint64_t)len;
@@ -261,7 +271,8 @@ int32_t wing_mmap_file_send(uint64_t handle, uint64_t offset, uint32_t len, int6
 #elif defined(_WIN32)
     if (!mf->base) return 0;
     int sent = send((SOCKET)sock_fd, (const char *)(mf->base + offset), (int)to_send, 0);
-    return (sent >= 0) ? sent : -1;
+    if (sent >= 0) return sent;
+    return (WSAGetLastError() == WSAEWOULDBLOCK) ? -2 : -1;
 #else
 #ifdef MSG_NOSIGNAL
     int send_flags = MSG_NOSIGNAL;
@@ -286,6 +297,9 @@ int32_t wing_mmap_file_send(uint64_t handle, uint64_t offset, uint32_t len, int6
             ssize_t sent = send((int)sock_fd, chunk_buf + off, (size_t)nread - off, send_flags);
             if (sent < 0) {
                 if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    return total_sent > 0 ? (int32_t)total_sent : -2;
+                }
                 return total_sent > 0 ? (int32_t)total_sent : -1;
             }
             if (sent == 0) return (int32_t)total_sent;

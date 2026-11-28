@@ -97,11 +97,17 @@ struct Connection {
     max_header_block_duration_ms: u64 = 10000,
 
     // Anti-DoS resource limiters
-    reset_limiter:               core::TokenBucket = core::TokenBucket { .. },
-    empty_frame_streak:          u32               = 0,
-    pending_control_frames:      u32               = 0,
-    concurrency_violations:      u32               = 0,
-    initial_window_update_count: u32               = 0,
+    reset_limiter: core::TokenBucket = core::TokenBucket { .. },
+    tiny_data_limiter: core::TokenBucket = core::TokenBucket {
+        tokens:         h2_internal::DEFAULT_TINY_DATA_BURST,
+        burst:          h2_internal::DEFAULT_TINY_DATA_BURST,
+        rate_per_sec:   h2_internal::DEFAULT_TINY_DATA_RATE,
+        last_refill_ms: 0,
+    },
+    empty_frame_streak:          u32 = 0,
+    pending_control_frames:      u32 = 0,
+    concurrency_violations:      u32 = 0,
+    initial_window_update_count: u32 = 0,
 
     // RFC 9218 prioritization flags
     client_sent_priority:  bool = false,
@@ -139,6 +145,12 @@ fn new_h2_connection(
             tokens:         h2_internal::DEFAULT_RESET_BURST,
             burst:          h2_internal::DEFAULT_RESET_BURST,
             rate_per_sec:   h2_internal::DEFAULT_RESET_RATE,
+            last_refill_ms: now_ms,
+        },
+        tiny_data_limiter: core::TokenBucket {
+            tokens:         h2_internal::DEFAULT_TINY_DATA_BURST,
+            burst:          h2_internal::DEFAULT_TINY_DATA_BURST,
+            rate_per_sec:   h2_internal::DEFAULT_TINY_DATA_RATE,
             last_refill_ms: now_ms,
         },
         max_header_list_size: max_header_list,

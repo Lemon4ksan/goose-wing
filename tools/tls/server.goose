@@ -712,6 +712,7 @@ fn main() {
     let _ = server.server_name.try_set("goose-tls/1.3");
     server::add_static_get_route(server, "/secure-hello", "text/plain", "Hello over TLS 1.3!", 1);
     let _ = server::add_static_route(server.pipeline.router, "POST", "/secure-echo", "text/plain", "TLS_ECHO_OK", 2);
+    server.allow_shutdown_route = true;
     server::add_static_get_route(server, "/shutdown", "text/plain", "BYE\n", 99);
 
     var sni_count: i64 = 0;

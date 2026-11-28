@@ -18,6 +18,7 @@ import .cork;
 import .edge_filter;
 import .h1_codec;
 import .h1_codec_internal;
+import .h1_serialize_internal;
 import .sni;
 import .soa_timer;
 import .stream_consumer;
@@ -72,13 +73,13 @@ inline fn route_entry_matches(
     url_key:    const u8[:],
 ) -> bool {
     guard e.is_valid && e.wire.len > 0 else { return false; }
-    if handler_id >= 0 && e.handler_id >= 0 && e.handler_id != handler_id {
-        return false;
+    if e.handler_id >= 0 {
+        return handler_id == e.handler_id && e.url_key[..] == url_key;
     }
-    if url_key.len > 0 && e.url_key.len > 0 && e.url_key[..] != url_key {
-        return false;
+    if e.url_key.len > 0 || url_key.len > 0 {
+        return e.url_key[..] == url_key;
     }
-    return true;
+    return handler_id < 0;
 }
 
 inline fn sync_active_cache_entry(c: server::HttpRouteCache&, e: const server::CacheEntry&) {
@@ -145,9 +146,9 @@ fn cork_write_chunk_frame(sc: server::ServerCork&, chunk_hdr: const u8[:], paylo
     }
 
     let w1 = net::tcp_send2(sc.sock_fd, chunk_hdr, payload);
-    guard w1 >= 0 else { return -1; }
+    guard w1 >= 0 && w1 == head_body_len else { return -1; }
     let w2 = net::tcp_send(sc.sock_fd, "\r\n");
-    guard w2 >= 0 else { return -1; }
+    guard w2 == 2 else { return -1; }
     return core::add_sat_i64(w1, w2) as i32;
 }
 
@@ -160,8 +161,9 @@ fn write_cork_chunked_response_stream<Res>(sc: server::ServerCork&, res: const R
     }
     if res.body.len <= 8192 {
         var wire_out: u8[..16384] = [];
-        serialize_http1_chunked_response(res, server_name, 4096, wire_out);
-        return server::server_cork_write(sc, wire_out[..]);
+        if try_serialize_http1_chunked_response(res, server_name, 4096, wire_out) {
+            return server::server_cork_write(sc, wire_out[..]);
+        }
     }
     var empty_res = http::Response {
         status_code:   res.status_code,
@@ -171,7 +173,9 @@ fn write_cork_chunked_response_stream<Res>(sc: server::ServerCork&, res: const R
         ..
     };
     var hdr_wire: u8[..8192] = [];
-    serialize_http1_chunked_response(empty_res, server_name, 4096, hdr_wire);
+    guard try_serialize_http1_chunked_response(empty_res, server_name, 4096, hdr_wire) else {
+        return -1;
+    }
     let term_idx = core::fast_find_crlfcrlf(hdr_wire[..]);
     guard term_idx >= 0 else { return -1; }
     let hdr_end = core::add_sat_i64(term_idx, 4);
@@ -399,6 +403,7 @@ fn push_inactive_soa_slot(table: server::SoAConnTable&) {
     table.timeout_ticks.push(server::SOA_INVALID_TICK);
     table.half_close_deadlines_ms.push(0);
     table.tx_stall_deadlines_ms.push(0);
+    table.phase_deadlines_ms.push(0);
     table.leftover_lens.push(0);
     table.leftover_offs.push(-1);
     table.tls_ct_lens.push(0);
@@ -432,6 +437,7 @@ inline fn reset_soa_slot_fields(table: server::SoAConnTable&, slot: i64, fd: i64
     }
     table.half_close_deadlines_ms[slot] = 0;
     table.tx_stall_deadlines_ms[slot] = 0;
+    table.phase_deadlines_ms[slot] = 0;
     table.leftover_lens[slot] = 0;
     table.leftover_offs[slot] = -1;
     table.tls_ct_lens[slot] = 0;

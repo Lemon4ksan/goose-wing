@@ -1265,10 +1265,23 @@ fn udp_recvfrom_dual(
     return net_internal::native_udp_recvfrom_dual(sock_fd, out_buf, out_peer_ip, out_peer_ip_len, out_peer_port);
 }
 
-// Normalizes an IPv4 or IPv4-mapped IPv6 literal for peer comparison.
-inline fn normalize_udp_peer_ip(ip: const u8[:]) -> const u8[:] {
-    let rest, is_mapped = ip.strip_prefix_fold("::ffff:");
-    return if is_mapped { rest } else { ip };
+// Canonicalizes an IPv4 or IPv6 literal, collapsing IPv4-mapped IPv6 (`::ffff:a.b.c.d`) to IPv4.
+inline fn canonicalize_udp_peer_ip(raw: const u8[:]) -> core::IpAddr, bool {
+    let addr, ok = core::parse_ip_addr(raw);
+    guard ok else { return addr, false; }
+    guard addr.family == core::IpFamily.V6 else { return addr, true; }
+    var is_v4_mapped = addr.bytes[10] == 0xFF && addr.bytes[11] == 0xFF;
+    for i in 10 {
+        if addr.bytes[i] != 0 {
+            is_v4_mapped = false;
+        }
+    }
+    guard is_v4_mapped else { return addr, true; }
+    var v4 = core::IpAddr { family: core::IpFamily.V4, .. };
+    for i in 4 {
+        v4.bytes[i] = addr.bytes[12 + i];
+    }
+    return v4, true;
 }
 
 // Executes a bounded-timeout synchronous UDP request/response to an IPv4 or IPv6 server.
@@ -1282,13 +1295,20 @@ fn udp_exchange_dual(
     guard server_ip.len > 0 && server_ip.len < 128 && server_port != 0 && query.len > 0 && out_resp.len > 0 else {
         return -1;
     }
+    let send_ip = if server_ip.len >= 2 && server_ip[0] == '[' && server_ip[server_ip.len - 1] == ']' {
+        server_ip[1..^1]
+    } else {
+        server_ip
+    };
+    let expected_addr, ok_expected = canonicalize_udp_peer_ip(send_ip);
+    guard ok_expected else { return -1; }
     guard tcp_init() else { return -1; }
-    let flags: i32 = if core::contains_byte(server_ip, ':') { 2 } else { 0 };
+    let flags: i32 = if core::contains_byte(send_ip, ':') { 2 } else { 0 };
     let sock_fd = udp_open_dual("", 0, flags);
     guard sock_fd > 0 else { return -1; }
     defer tcp_close(sock_fd);
 
-    let sent = udp_sendto_dual(sock_fd, query, server_ip, server_port);
+    let sent = udp_sendto_dual(sock_fd, query, send_ip, server_port);
     guard sent == query.len else { return -1; }
 
     let ep = epoll_create();
@@ -1296,7 +1316,6 @@ fn udp_exchange_dual(
     defer epoll_close(ep);
     guard epoll_add(ep, sock_fd, EPOLL_READ, 1) else { return -1; }
 
-    let expected_ip = normalize_udp_peer_ip(server_ip);
     let deadline_ns = core::add_sat_i64(clock_ns(), (timeout_ms as i64) * 1000000);
     var efds:      i64[4]  = [0; 4];
     var eud:       u64[4]  = [0; 4];
@@ -1322,8 +1341,8 @@ fn udp_exchange_dual(
         if got == 0 || peer_port != server_port || peer_len <= 0 || peer_len > 128 {
             continue;
         }
-        let actual_ip = normalize_udp_peer_ip(peer_ip[..peer_len]);
-        if actual_ip == expected_ip {
+        let actual_addr, ok_actual = canonicalize_udp_peer_ip(peer_ip[..peer_len]);
+        if ok_actual && core::ip_addr_equals(actual_addr, expected_addr) {
             return got;
         }
     }

@@ -201,6 +201,7 @@ fn main() {
     server::add_static_get_route(server, "/ping", "text/plain", "OK", 101);
     server::add_static_route(server.pipeline.router, "POST", "/echo", "text/plain", "ECHO:H2ClientSlicedPayload_777", 202);
     server::add_static_route(server.pipeline.router, "POST", "/h2-large", "text/plain", "H2_LARGE_MULTIFRAME_OK", 203);
+    server.allow_shutdown_route = true;
     server::add_static_get_route(server, "/shutdown", "text/plain", "BYE\n", 99);
 
     var echo_stage = ChaosEchoStage { .. };

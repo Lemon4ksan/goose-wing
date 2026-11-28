@@ -165,8 +165,9 @@ fn parse_http1_headers_stream<Req>(
             base_offset,
         );
         guard ok_hdr else {
+            let cap_ovf = presence_tracker.has_capacity_overflow;
             server_internal::clear_request_headers_state(out_req);
-            presence_tracker = http::HeaderPresenceTracker { .. };
+            presence_tracker = http::HeaderPresenceTracker { has_capacity_overflow: cap_ovf, .. };
             return false;
         }
     }
@@ -269,13 +270,18 @@ fn parse_http1_wire_request_with_limits<Req>(
     max_header_bytes: i64 = 16384,
     max_body_bytes:   i64 = MAX_SERVER_BODY_LIMIT,
 ) -> H1WireParseStatus, i64 {
-    let pre_st = server_internal::inspect_h1_wire_header_limit(wire, max_header_bytes);
+    let eff_hdr = if max_header_bytes > 0 { max_header_bytes } else { 16384 };
+    let pre_st = server_internal::inspect_h1_wire_header_limit(wire, eff_hdr);
     guard pre_st == H1WireParseStatus.Ok else { return pre_st, 0; }
 
     var presence_tracker = http::HeaderPresenceTracker { .. };
     var body_start_idx: i64 = 0;
-    guard server_internal::parse_http1_request_headers(wire, out_req, presence_tracker, body_start_idx) else {
-        return H1WireParseStatus.BadRequest, 0;
+    guard server_internal::parse_http1_request_headers(wire, out_req, presence_tracker, body_start_idx, eff_hdr) else {
+        return if presence_tracker.has_capacity_overflow {
+            H1WireParseStatus.HeadersTooLarge
+        } else {
+            H1WireParseStatus.BadRequest
+        }, 0;
     }
     let eff_body = if max_body_bytes >= 0 { max_body_bytes } else { MAX_SERVER_BODY_LIMIT };
     if (presence_tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0 {
@@ -432,36 +438,9 @@ fn serialize_http1_headers<Res, B>(
     override_body_len: i64                = -1,
     header_policy:     ServerHeaderPolicy = ServerHeaderPolicy.Standard,
 ) {
-    let date_hdr = get_cached_http_date_header(now_sec);
-    let eff_body_len = if override_body_len >= 0 { override_body_len } else { res.body.len };
-
-    var mask = res.presence_mask;
-    if mask == 0 && res.headers.entries.len > 0 {
-        mask = server_internal::detect_response_presence_mask(res.headers);
-    }
-    if header_policy == ServerHeaderPolicy.Standard
-        && server_internal::serialize_http1_fast_single_ct(res, server_name, eff_body_len, mask, out_wire) {
-        return;
-    }
-
-    server_internal::serialize_http1_status_and_meta(
-        res.status_code, server_name, date_hdr, mask, header_policy, out_wire,
+    let _ = server_internal::try_serialize_http1_headers(
+        res, server_name, out_wire, now_sec, override_body_len, header_policy,
     );
-
-    let is_empty_status = rfc::is_empty_body_status(res.status_code);
-    let has_te = (mask & http::RES_PRESENCE_TRANSFER_ENCODING) != 0;
-    if !is_empty_status && (mask & http::RES_PRESENCE_CONTENT_LENGTH) == 0 && !has_te {
-        server_internal::serialize_content_length_header(eff_body_len, out_wire);
-    }
-
-    server_internal::serialize_response_headers_list(res.headers, res.status_code, has_te, out_wire);
-
-    let has_conn = (mask & http::RES_PRESENCE_CONNECTION) != 0;
-    if !has_conn {
-        out_wire.append(rfc::HTTP1_CONN_KEEP_ALIVE);
-    } else {
-        out_wire.append("\r\n");
-    }
 }
 
 // Serializes a complete HTTP/1.1 response into raw wire bytes.
@@ -475,31 +454,7 @@ fn serialize_http1_response<Res, B>(
 ) {
     let _prof = server_prof::lit_prof_enter("http1.resp_serialize");
     defer server_prof::lit_prof_leave(_prof);
-    let is_empty_status = rfc::is_empty_body_status(res.status_code);
-    if !is_empty_status {
-        if res.trailers.entries.len > 0 {
-            server_internal::serialize_http1_chunked_with_policy(res, server_name, 4096, out_wire, header_policy);
-            return;
-        }
-        let has_te = if res.presence_mask != 0 {
-            (res.presence_mask & http::RES_PRESENCE_TRANSFER_ENCODING) != 0
-        } else if res.headers.entries.len > 0 {
-            (server_internal::detect_response_presence_mask(res.headers) & http::RES_PRESENCE_TRANSFER_ENCODING) != 0
-        } else {
-            false
-        };
-        if has_te && http::header(res, "transfer-encoding").eq_ascii_fold("chunked") {
-            server_internal::serialize_http1_chunked_with_policy(res, server_name, 4096, out_wire, header_policy);
-            return;
-        }
-    }
-
-    serialize_http1_headers(res, server_name, out_wire, now_sec, -1, header_policy);
-
-    // RFC 9110 §8.6 & Go #81642 / uWS #1370: Status 204, 304, and 1xx MUST NOT emit a message body on wire
-    if res.body.len > 0 && !is_empty_status {
-        out_wire.append(res.body[..]);
-    }
+    let _ = server_internal::try_serialize_http1_response(res, server_name, out_wire, now_sec, header_policy);
 }
 
 // Sends an HTTP/1.1 response over a TCP socket using zero-copy Vectored I/O (tcp_send2 / WSASend / writev).
