@@ -20,6 +20,10 @@ services:
   autobahn-fuzzer:
     image: crossbario/autobahn-testsuite
     container_name: goose-wing-autobahn-fuzzer
+    environment:
+      - PYPY_GC_MAX=2GB
+      - PYPY_GC_MAX_DELTA=256MB
+      - PYTHONUNBUFFERED=1
     depends_on:
       autobahn-server:
         condition: service_healthy
