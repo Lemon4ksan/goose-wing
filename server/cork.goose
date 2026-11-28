@@ -211,8 +211,19 @@ fn cork_write_http1_chunk(sc: ServerCork&, payload: const u8[:]) -> i32 {
     guard w1 >= 0 else { return w1; }
     guard w1 == head_body_len else { return -1; }
     let w2 = cork_send_raw(sc.sock_fd, "\r\n");
-    guard w2 == 2 else { return if w2 < 0 { w2 } else { -1 }; }
-    return core::add_sat_i64(w1, w2) as i32;
+    if w2 == 2 {
+        return core::add_sat_i64(w1, 2) as i32;
+    }
+    if w2 == CORK_WOULD_BLOCK {
+        // sc.buffer was flushed empty above; queue closing CRLF so retries never duplicate the chunk.
+        let _ = sc.buffer.cork_write("\r\n");
+        return frame_len as i32;
+    }
+    if w2 == 1 {
+        let _ = sc.buffer.cork_write("\n");
+        return frame_len as i32;
+    }
+    return -1;
 }
 
 // RFC 9112 Section 7.1: Chunked Transfer Coding - writes terminating `0\r\n\r\n` and flushes `sc`.

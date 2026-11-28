@@ -557,7 +557,47 @@ fn reactor_drain_rio_tx_cq(accel: ReactorAccelRuntime&) -> i32 {
     return n;
 }
 
+inline fn uring_tx_buf_span(bid: i16) -> i64, i64 {
+    let bid_i = bid as i64;
+    if bid_i >= 0 && bid_i < REACTOR_URING_SMALL_TX_COUNT {
+        return core::shl_sat_u64(bid_i as u64, 12) as i64, REACTOR_URING_SMALL_TX_SIZE;
+    }
+    let lidx = core::sub_sat_i64(bid_i, REACTOR_URING_SMALL_TX_COUNT);
+    if lidx >= 0 && lidx < REACTOR_URING_LARGE_TX_COUNT {
+        let base = core::add_sat_i64(REACTOR_URING_LARGE_TX_BASE, core::shl_sat_u64(lidx as u64, 15) as i64);
+        return base, REACTOR_URING_LARGE_TX_SIZE;
+    }
+    return 0, 0;
+}
+
+inline fn try_coalesce_staged_uring_tx(accel: ReactorAccelRuntime&, slot: i64, wire: const u8[:]) -> bool {
+    guard accel.slot_tx_inflight[slot] && !accel.slot_tx_notif_pending[slot] else { return false; }
+    let bid = accel.slot_tx_buf_id[slot];
+    guard bid >= 0 else { return false; }
+    let base_off, buf_cap = uring_tx_buf_span(bid);
+    guard buf_cap > 0 else { return false; }
+    let want_udata = REACTOR_URING_TAG_SEND | reactor_accel_slot_token(accel, slot);
+    var i = core::sub_sat_i64(accel.uring_sqe_batch.len, 1);
+    while i >= 0 {
+        if accel.uring_sqe_batch[i].user_data == want_udata {
+            let cur_len = accel.uring_sqe_batch[i].len as i64;
+            let new_len = core::add_sat_i64(cur_len, wire.len);
+            let dst_off = core::add_sat_i64(base_off, cur_len);
+            let dst_end = core::add_sat_i64(base_off, new_len);
+            guard new_len <= buf_cap && dst_end <= accel.slab.len else { return false; }
+            copy_bytes_to_slab(accel.slab[dst_off..dst_end], wire);
+            accel.uring_sqe_batch[i].len = new_len as u32;
+            return true;
+        }
+        i = core::sub_sat_i64(i, 1);
+    }
+    return false;
+}
+
 inline fn try_submit_uring_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64, wire: const u8[:]) -> bool {
+    if try_coalesce_staged_uring_tx(accel, slot, wire) {
+        return true;
+    }
     guard wire.len <= REACTOR_URING_TX_BUF_SIZE &&
         !accel.slot_tx_inflight[slot] &&
         !accel.slot_tx_notif_pending[slot] else {
@@ -592,6 +632,10 @@ fn reactor_submit_accel_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64, wi
     let can_uring = accel.mode == ReactorAccelMode.IoUring && accel.uring_fd >= 0;
     if can_uring && try_submit_uring_tx(accel, slot, conn, wire) {
         return true;
+    }
+    if can_uring && (accel.slot_tx_inflight[slot] || accel.slot_tx_notif_pending[slot]) {
+        // Never issue an out-of-order synchronous send while an async io_uring SEND is in flight.
+        return false;
     }
     if can_uring && accel.uring_sqe_batch.len > 0 {
         let _ = reactor_flush_uring_sqes(accel);

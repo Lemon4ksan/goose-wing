@@ -277,12 +277,12 @@ fn alloc_reactor_tls_hs_slot(ep: tls::TlsEndpoint, rsa_slot: i32 = -1, rsa_gen: 
     return -1;
 }
 
-inline fn reactor_release_tls_hs_rsa(hs_i: i64) {
+inline fn reactor_release_tls_hs_rsa(state: ReactorState&, hs_i: i64) {
     guard hs_i >= 0 && hs_i < REACTOR_MAX_TLS_HANDSHAKES else { return; }
-    let r_slot = server::g_default_reactor.tls_hs_rsa_slots[hs_i];
-    let r_gen = server::g_default_reactor.tls_hs_rsa_gens[hs_i];
-    server::g_default_reactor.tls_hs_rsa_slots[hs_i] = -1;
-    server::g_default_reactor.tls_hs_rsa_gens[hs_i] = 0;
+    let r_slot = state.tls_hs_rsa_slots[hs_i];
+    let r_gen = state.tls_hs_rsa_gens[hs_i];
+    state.tls_hs_rsa_slots[hs_i] = -1;
+    state.tls_hs_rsa_gens[hs_i] = 0;
     if r_slot >= 0 {
         tls::release_rsa_key_slot(r_slot, r_gen);
     }
@@ -295,12 +295,14 @@ inline fn reactor_release_slot_tls_hs(table: server::SoAConnTable&, slot: i64) {
     guard hs_i >= 0 && hs_i < REACTOR_MAX_TLS_HANDSHAKES else { return; }
     if server::g_default_reactor.tls_hs_in_use[hs_i] {
         tls::tls_endpoint_close(server::g_default_reactor.tls_hs_eps[hs_i]);
-        reactor_release_tls_hs_rsa(hs_i);
+        reactor_release_tls_hs_rsa(server::g_default_reactor, hs_i);
         server::g_default_reactor.tls_hs_in_use[hs_i] = false;
     }
 }
 
 const REACTOR_ZERO_PAD: u8[1024] = [0; 1024];
+
+var g_reactor_wire_cork: u8[>..] = [];
 
 inline fn ensure_reactor_ingress_buf(chunk: ReactorIngressBuf&) {
     while chunk.bytes.len < REACTOR_INGRESS_CAP {
@@ -310,7 +312,7 @@ inline fn ensure_reactor_ingress_buf(chunk: ReactorIngressBuf&) {
 }
 
 inline fn ensure_reactor_cork_buf() {
-    server::g_reactor_cork_buf.clear();
+    g_reactor_wire_cork.clear();
 }
 
 inline fn reactor_tls_plain_scratch() -> u8[..32768]& {
@@ -327,9 +329,9 @@ inline fn reactor_tls_seal_scratch() -> u8[..65536]& {
     return server::g_reactor_tls_seal_bufs[0];
 }
 
-inline fn reactor_tls_rx_scratch() -> u8[16384]& {
+inline fn reactor_tls_rx_scratch() -> u8[16648]& {
     if server::g_reactor_tls_rx_bufs.len == 0 {
-        server::g_reactor_tls_rx_bufs.push([0; 16384]);
+        server::g_reactor_tls_rx_bufs.push([0; 16648]);
     }
     return server::g_reactor_tls_rx_bufs[0];
 }
@@ -826,7 +828,7 @@ inline fn reset_reactor_state(state: ReactorState&) {
     for i in REACTOR_MAX_TLS_HANDSHAKES {
         if state.tls_hs_in_use[i] {
             tls::tls_endpoint_close(state.tls_hs_eps[i]);
-            reactor_release_tls_hs_rsa(i);
+            reactor_release_tls_hs_rsa(state, i);
             state.tls_hs_in_use[i] = false;
         }
     }
@@ -877,7 +879,8 @@ inline fn resolve_slot_phase_timeout_sec(
 ) -> u8 {
     let reading_hs = slot < table.tls_hs_map.len && table.tls_hs_map[slot] != -1;
     let partial_rx = slot < table.leftover_lens.len && table.leftover_lens[slot] > 0;
-    if reading_hs || partial_rx {
+    let partial_tls = slot < table.tls_ct_lens.len && table.tls_ct_lens[slot] > 0;
+    if reading_hs || partial_rx || partial_tls {
         return resolve_reactor_header_sec(server);
     }
     return resolve_reactor_idle_sec(server);

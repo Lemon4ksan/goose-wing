@@ -2338,9 +2338,13 @@ fn test_srv_reg3_r2_pipeline_and_pool(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_srv_reg3_r3_h2_and_router(t: lit::T&) {
     t.run("3. H2 rejected HEADERS HPACK sync, 8192 initial window & Router OPTIONS *, >512B path, suffix param") { sub =>
-        // F007a: local_initial_window_size must match advertised H2_SERVER_INITIAL_STREAM_WINDOW (8192)
+        // F007a: local_initial_window_size must match advertised H2_SERVER_INITIAL_STREAM_WINDOW (16384)
         var sess = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
-        sub.assert_eq(sess.conn.local_initial_window_size as i64, 8192, "H2 session local_initial_window_size matches advertised 8192");
+        sub.assert_eq(
+            sess.conn.local_initial_window_size as i64,
+            server_internal::H2_SERVER_INITIAL_STREAM_WINDOW as i64,
+            "H2 session local_initial_window_size matches advertised H2_SERVER_INITIAL_STREAM_WINDOW",
+        );
 
         // F007b: Self-dependent HEADERS (stream 1 depends on stream 1) with PRIORITY (0x20) + END_HEADERS (0x04)
         // must still decode HPACK incremental indexing so subsequent stream 3 referencing that dynamic entry succeeds!

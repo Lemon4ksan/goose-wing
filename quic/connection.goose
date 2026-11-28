@@ -41,6 +41,7 @@ struct QuicConnection {
     state:                      QuicConnState         = QuicConnState.Initial,
     version:                    u32                   = rfc::QUIC_VERSION_1,
     scid:                       u8[..20]              = [],
+    scid_retired:               bool                  = false,
     dcid:                       u8[..20]              = [],
     original_dcid:              u8[..20]              = [],
     initial_space:              PnSpaceState          = PnSpaceState { space_id: PnSpaceId.Initial, .. },

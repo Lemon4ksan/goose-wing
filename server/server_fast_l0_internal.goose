@@ -364,7 +364,9 @@ fn drain_identical_l0_pipelined_batch<B>(
         server.cached_date.fast_prefix.len,
         server.pipeline.router.static_payloads[sp_i64].payload_keep.len,
     );
-    while stream.len >= step && wire_buf_avail(wire_out) >= frame_need {
+    while stream.len >= step
+        && wire_buf_avail(wire_out) >= frame_need
+        && wire_buf_pipeline_can_continue(wire_out, total_handled) {
         guard stream[..step] == prev_req else { break; }
         let saved_len = wire_out.len;
         if !wire_buf_try_append(wire_out, server.cached_date.fast_prefix[..])
@@ -415,6 +417,9 @@ fn drain_fast_l0_static_stream<B>(
     var stream = stream_in;
     let now_sec = nanos_to_http_date_sec(now_ns);
     while stream.len > 0 {
+        guard wire_buf_pipeline_can_continue(wire_out, total_handled) else {
+            return stream, true;
+        }
         stream = strip_pipelined_crlf(stream, total_consumed);
         if stream.len == 0 {
             return stream, true;
@@ -486,7 +491,9 @@ fn process_pipelined_stream_turn<Stage, B>(
     stage:            Stage&,
     tls_sni:          const u8[:] = "",
 ) -> StreamTurnResult, i64 {
-    guard wire_buf_avail(wire_out) >= 256 else { return StreamTurnResult.Stop, 0; }
+    guard wire_buf_pipeline_can_continue(wire_out, total_handled) && wire_buf_avail(wire_out) >= 256 else {
+        return StreamTurnResult.Stop, 0;
+    }
 
     server::reset_server_request_fast(req);
     let parse_st, consumed = server::parse_http1_wire_request_with_limits(
@@ -494,6 +501,19 @@ fn process_pipelined_stream_turn<Stage, B>(
     );
     guard parse_st == server::H1WireParseStatus.Ok && consumed > 0 else {
         return classify_h1_stream_parse_failure(server, parse_st, stream, wire_out), 0;
+    }
+
+    let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, req, wire_out);
+    if sni_mismatch {
+        guard sni_ok else {
+            if total_handled > 0 { return StreamTurnResult.Stop, 0; }
+            conn_wants_close = true;
+            return StreamTurnResult.ParseFail, 0;
+        }
+        conn_wants_close = true;
+        total_handled = core::add_sat_i64(total_handled, 1);
+        total_consumed = core::add_sat_i64(total_consumed, consumed);
+        return StreamTurnResult.Stop, consumed;
     }
 
     if try_handle_pipelined_websocket_with_stage(server, req, now_ns, res, wire_out, stage) {
@@ -627,6 +647,7 @@ fn finish_single_pipeline_turn<Stage, B>(
     server:           server::HttpServer&,
     local_ip:         const u8[:],
     wire_in_len:      i64,
+    saved_consumed:   i64,
     now_ns:           u64,
     wire_out:         B&,
     total_handled:    i64&,
@@ -634,27 +655,37 @@ fn finish_single_pipeline_turn<Stage, B>(
     conn_wants_close: bool&,
     stage:            Stage&,
     tls_sni:          const u8[:] = "",
-) {
-    total_handled = core::add_sat_i64(total_handled, 1);
+) -> bool {
     acquire_turn_scratch(server);
     defer release_turn_scratch(server);
-    if try_reject_sni_host_mismatch(server, tls_sni, g_turn_req, wire_out) {
+    let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, g_turn_req, wire_out);
+    if sni_mismatch {
         conn_wants_close = true;
-        return;
+        guard sni_ok else {
+            total_consumed = saved_consumed;
+            return total_handled > 0;
+        }
+        total_handled = core::add_sat_i64(total_handled, 1);
+        return true;
     }
     if try_reject_disallowed_trace(server, g_turn_req.method[..], wire_out) {
         conn_wants_close = true;
-        return;
+        total_handled = core::add_sat_i64(total_handled, 1);
+        return true;
     }
     if try_handle_pipelined_websocket_with_stage(server, g_turn_req, now_ns, g_turn_res, wire_out, stage) {
         conn_wants_close = true;
-        return;
+        total_handled = core::add_sat_i64(total_handled, 1);
+        return true;
     }
 
     var future = server_internal::new_inline_handler_future(0);
     let _ = server::execute_server_pipeline_with_stage(
         server.pipeline, server.timer, local_ip, g_turn_req, now_ns, g_turn_res, future, stage,
     );
+    if server.allow_shutdown_route && g_turn_req.url[..] == "/shutdown" {
+        server.is_running = false;
+    }
 
     let wants_close = check_and_apply_connection_close(g_turn_req, g_turn_res);
     let ok_ser = try_serialize_http1_response(
@@ -664,10 +695,17 @@ fn finish_single_pipeline_turn<Stage, B>(
         nanos_to_http_date_sec(now_ns),
         resolve_server_header_policy(server),
     );
+    guard ok_ser else {
+        total_consumed = saved_consumed;
+        conn_wants_close = true;
+        return total_handled > 0;
+    }
+    total_handled = core::add_sat_i64(total_handled, 1);
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
 
-    if !ok_ser || wants_close || g_turn_req.method[..] == "CONNECT" {
+    if wants_close || g_turn_req.method[..] == "CONNECT" {
         conn_wants_close = true;
         if g_turn_req.method[..] == "CONNECT" { total_consumed = wire_in_len; }
     }
+    return true;
 }

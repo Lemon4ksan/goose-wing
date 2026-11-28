@@ -42,7 +42,7 @@ fn has_live_header_ctl(s: const u8[:]) -> bool {
 inline fn is_valid_live_request_target(target: const u8[:]) -> bool {
     guard target.len > 0 && target[0] == '/' else { return false; }
     for b in target {
-        guard b > 0x20 && b != 0x7F else { return false; }
+        guard core::is_ascii_vchar(b) else { return false; }
     }
     return true;
 }
@@ -50,9 +50,17 @@ inline fn is_valid_live_request_target(target: const u8[:]) -> bool {
 inline fn is_valid_live_host(host: const u8[:]) -> bool {
     guard host.len > 0 else { return false; }
     for b in host {
-        guard b > 0x20 && b != 0x7F && b != '/' && b != '\\' && b != '?' && b != '#' else {
+        guard core::is_ascii_vchar(b) && b != '/' && b != '\\' && b != '?' && b != '#' && b != '@' else {
             return false;
         }
+    }
+    return true;
+}
+
+inline fn is_valid_live_ws_key(key: const u8[:]) -> bool {
+    guard key.len > 0 else { return false; }
+    for b in key {
+        guard core::is_ascii_vchar(b) else { return false; }
     }
     return true;
 }
@@ -297,7 +305,7 @@ fn build_ws_client_upgrade_wire(
     var committed = false;
     defer if !committed { core::secure_zeroize_slice(out[..]); out.clear(); };
     guard is_valid_live_host(host) && is_valid_live_request_target(target) &&
-        !has_live_header_ctl(client_key) && !has_live_header_ctl(auth_header) &&
+        is_valid_live_ws_key(client_key) && !has_live_header_ctl(auth_header) &&
         !has_live_header_ctl(subprotocol) else {
         return false;
     }

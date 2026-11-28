@@ -1280,18 +1280,23 @@ fn test_client_h2_trailers_and_incremental_drain() {
     assert(wire::encode_h2_headers_frame_from_map(enc_dt, 1, trail_pseudo, trail_hdrs, true, chunk2, 16384));
 
     // Feed chunk1 then chunk2 into rx_accum (simulating 2 socket reads in recv_h2_response_loop)
+    var dummy_conn = net::PooledConnection { .. };
     var rx_accum: u8[..4096] = [];
     var resp = http::Response { .. };
     var h2_state = client_internal::H2RecvState { .. };
     var ctrl_out: u8[..256] = [];
 
     rx_accum.append(chunk1[..]);
-    let st1 = client_internal::drain_h2_response_frames(rx_accum, 1, false, dec_dt, resp, h2_state, ctrl_out);
+    let st1 = client_internal::drain_h2_response_frames(
+        rx_accum, 1, false, dummy_conn, enc_dt, dec_dt, resp, h2_state, ctrl_out,
+    );
     assert(st1 == client_internal::H2RecvStatus.Continue && h2_state.got_hdrs);
     assert(rx_accum.len == 0); // Must drain consumed frame bytes so read 2 does not re-decode chunk1!
 
     rx_accum.append(chunk2[..]);
-    let st2 = client_internal::drain_h2_response_frames(rx_accum, 1, false, dec_dt, resp, h2_state, ctrl_out);
+    let st2 = client_internal::drain_h2_response_frames(
+        rx_accum, 1, false, dummy_conn, enc_dt, dec_dt, resp, h2_state, ctrl_out,
+    );
     assert(st2 == client_internal::H2RecvStatus.Complete);
     assert(resp.status_code == 200);
     assert(http::header(resp, "content-type") == "application/grpc");
@@ -1521,6 +1526,7 @@ fn test_h2_client_sliced_stream_recv_seam() {
     let srv_fd = net::udp_bind("127.0.0.1", 0);
     assert(cli_fd > 0 && srv_fd > 0);
     let cli_port = net::tcp_getsockname_port(cli_fd);
+    let srv_port = net::tcp_getsockname_port(srv_fd);
 
     var srv_enc = http2::new_dynamic_table(rfc::HPACK_DEFAULT_MAX_DYN_SIZE);
     var hblock: u8[..128] = [];
@@ -1552,7 +1558,7 @@ fn test_h2_client_sliced_stream_recv_seam() {
     }
 
     var conn = net::PooledConnection {
-        transport: net::Transport.Udp { fd: cli_fd, peer_ip4: 0x7F000001, peer_port: 9999 },
+        transport: net::Transport.Udp { fd: cli_fd, peer_ip4: 0x0100007F, peer_port: srv_port },
         ..
     };
     defer net::release_hpack_slot(conn);

@@ -276,6 +276,17 @@ fn build_live_hop_pool_key(
     );
 }
 
+inline fn make_pooled_exchange_error(resp: const http::Response&, fallback_msg: const u8[:]) -> http::Error {
+    if resp.body_limit_exceeded {
+        return http::make_error(
+            rfc::STATUS_CONTENT_TOO_LARGE,
+            "protocol",
+            "ERR_RESPONSE_BODY_TOO_LARGE: response body exceeds max_response_body_bytes",
+        );
+    }
+    return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", fallback_msg);
+}
+
 fn dispatch_acquired_pooled_hop(
     session:     client::Session&,
     conn_id:     i32,
@@ -297,7 +308,7 @@ fn dispatch_acquired_pooled_hop(
             origin_buf, curr_path, now_sec, now_ns, resp,
         );
         guard ok_h2 else {
-            return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "HTTP/2 exchange failed");
+            return make_pooled_exchange_error(resp, "HTTP/2 exchange failed");
         }
         return http::Error { .. };
     }
@@ -312,7 +323,7 @@ fn dispatch_acquired_pooled_hop(
     );
     ctx.timeout_ms = saved_h1_t;
     guard ok_hop else {
-        return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "HTTP/1.1 exchange failed");
+        return make_pooled_exchange_error(resp, "HTTP/1.1 exchange failed");
     }
     return http::Error { .. };
 }

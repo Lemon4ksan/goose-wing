@@ -393,7 +393,7 @@ inline fn is_valid_inbound_dcid(conn: const quic::QuicConnection&, hdr: const qu
     if conn.scid.len == 0 {
         return hdr.dcid.len == 0;
     }
-    if core::ct_eq_bytes(hdr.dcid, conn.scid[..]) {
+    if !conn.scid_retired && core::ct_eq_bytes(hdr.dcid, conn.scid[..]) {
         return true;
     }
     for i in conn.alt_scids.len {

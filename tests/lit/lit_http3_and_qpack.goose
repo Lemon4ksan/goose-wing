@@ -755,29 +755,34 @@ fn test_qpack_never_index_flag_on_duplicate_header_name() {
 
 fn test_server_rejects_goaway_with_non_client_bidi_stream_id() {
     let settings = fingerprint::H3Settings { .. };
-    var conn = http3::new_server_connection(settings);
 
-    // Initialize peer control stream
+    // RFC 9114 Section 7.2.6: GOAWAY - Server GOAWAY sent to a client carries a client-initiated
+    // bidi stream ID (divisible by 4); non-client-bidi IDs (1, 2) MUST trigger H3_ERR_ID_ERROR.
+    var cli = http3::new_client_connection(settings);
     var init_ctrl: u8[..64] = [];
     quic::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl);
     assert(http3::encode_settings_frame(init_ctrl, settings));
-    let err_init = http3::handle_stream_data(conn, 2, false, init_ctrl[..], false);
+    let err_init = http3::handle_stream_data(cli, 3, false, init_ctrl[..], false);
     assert(err_init == rfc::H3_ERR_NO_ERROR);
 
-    // Client sends GOAWAY with stream ID 1 (server-initiated bidirectional -> invalid in GOAWAY)
     var ga_wire: u8[..64] = [];
     assert(http3::encode_goaway_frame(ga_wire, 1));
-    let err_ga1 = http3::handle_stream_data(conn, 2, false, ga_wire[..], false);
-    // RFC 9114 §7.2.6: Must be rejected with H3_ERR_ID_ERROR
+    let err_ga1 = http3::handle_stream_data(cli, 3, false, ga_wire[..], false);
     assert(err_ga1 == rfc::H3_ERR_ID_ERROR);
 
-    // Client sends GOAWAY with stream ID 2 (client-initiated unidirectional -> invalid in GOAWAY)
-    conn = http3::new_server_connection(settings);
-    http3::handle_stream_data(conn, 2, false, init_ctrl[..], false);
+    cli = http3::new_client_connection(settings);
+    assert(http3::handle_stream_data(cli, 3, false, init_ctrl[..], false) == rfc::H3_ERR_NO_ERROR);
     ga_wire.clear();
     assert(http3::encode_goaway_frame(ga_wire, 2));
-    let err_ga2 = http3::handle_stream_data(conn, 2, false, ga_wire[..], false);
+    let err_ga2 = http3::handle_stream_data(cli, 3, false, ga_wire[..], false);
     assert(err_ga2 == rfc::H3_ERR_ID_ERROR);
+
+    // Client GOAWAY sent to a server carries a Push ID (any 62-bit integer, including 1 and 2).
+    var srv = http3::new_server_connection(settings);
+    assert(http3::handle_stream_data(srv, 2, false, init_ctrl[..], false) == rfc::H3_ERR_NO_ERROR);
+    ga_wire.clear();
+    assert(http3::encode_goaway_frame(ga_wire, 1));
+    assert(http3::handle_stream_data(srv, 2, false, ga_wire[..], false) == rfc::H3_ERR_NO_ERROR);
 
     print("REGRESS_GOAWAY_INVALID_ID: OK");
 }

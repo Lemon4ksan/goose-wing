@@ -74,13 +74,12 @@ inline fn route_entry_matches(
 ) -> bool {
     guard e.is_valid && e.wire.len > 0 else { return false; }
     if e.handler_id >= 0 {
-        guard handler_id == e.handler_id else { return false; }
-        return e.url_key.len > 0 && url_key.len > 0 && e.url_key[..] == url_key;
+        return handler_id == e.handler_id && e.url_key[..] == url_key;
     }
-    if e.url_key.len > 0 {
-        return url_key.len > 0 && e.url_key[..] == url_key;
+    if e.url_key.len > 0 || url_key.len > 0 {
+        return e.url_key[..] == url_key;
     }
-    return true;
+    return handler_id < 0;
 }
 
 inline fn sync_active_cache_entry(c: server::HttpRouteCache&, e: const server::CacheEntry&) {

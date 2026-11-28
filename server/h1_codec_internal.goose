@@ -385,6 +385,7 @@ fn parse_http1_wire_header_line<Req>(
 
     guard store_parsed_header_item(out_req, hname, hval) else {
         presence_tracker = saved_tracker;
+        presence_tracker.has_capacity_overflow = true;
         out_req.presence_mask = saved_mask;
         return false;
     }

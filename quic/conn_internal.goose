@@ -790,6 +790,7 @@ inline fn dispatch_conn_id_frame(
                 quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
                 return quic::ProcessResult { handled: false, needs_ack: false };
             }
+            conn.scid_retired = true;
             return quic::ProcessResult { handled: true, needs_ack: true };
         }
         let alt_i = (frame.stream_id - 1) as i64;

@@ -275,6 +275,7 @@ fn pump_h1_fixed_body(
         guard recvd > 0 else { return false; }
         let next_len = core::add_sat_u64(resp.body.len as u64, recvd as u64);
         guard next_len <= eff_max else {
+            resp.body_limit_exceeded = true;
             resp.body.clear();
             return false;
         }
@@ -319,6 +320,7 @@ fn feed_chunk_slice(
         if chunk.len > 0 {
             let next_len = core::add_sat_u64(resp.body.len as u64, chunk.len as u64);
             guard next_len <= eff_max else {
+                resp.body_limit_exceeded = true;
                 resp.body.clear();
                 return true, false;
             }
@@ -475,7 +477,11 @@ fn pump_cl_body(
 ) -> bool {
     let eff_max = resolve_max_body_bytes(max_body_bytes);
     let cl_val, ok_cl = cl_str.parse_u64_dec();
-    guard ok_cl && cl_val <= 0x7FFFFFFFFFFFFFFF && cl_val <= eff_max else { return false; }
+    guard ok_cl && cl_val <= 0x7FFFFFFFFFFFFFFF else { return false; }
+    guard cl_val <= eff_max else {
+        resp.body_limit_exceeded = true;
+        return false;
+    }
 
     let init_bytes = min(leftover.len, cl_val as i64);
     if init_bytes > 0 {
@@ -571,7 +577,10 @@ fn pump_eof_response_body(
     let eff_max = resolve_max_body_bytes(max_body_bytes);
     let eff_deadline = if deadline_ns > 0 { deadline_ns } else { calc_body_deadline_ns(timeout_ms) };
     if leftover.len > 0 {
-        guard (leftover.len as u64) <= eff_max else { return false; }
+        guard (leftover.len as u64) <= eff_max else {
+            resp.body_limit_exceeded = true;
+            return false;
+        }
         resp.body.append(leftover);
     }
     var raw_recv: u8[4096] = [0; 4096];
@@ -586,6 +595,7 @@ fn pump_eof_response_body(
         guard recvd > 0 && recvd <= raw_recv.len else { return false; }
         let next_len = core::add_sat_u64(resp.body.len as u64, recvd as u64);
         guard next_len <= eff_max else {
+            resp.body_limit_exceeded = true;
             resp.body.clear();
             return false;
         }

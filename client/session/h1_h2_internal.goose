@@ -84,16 +84,21 @@ enum H2RecvStatus {
     Continue,
     Complete,
     Error,
+    BodyTooLarge,
 }
 
 struct H2RecvState {
-    got_hdrs:       bool               = false,
-    saw_goaway:     bool               = false,
-    retire_conn:    bool               = false,
-    await_cont:     bool               = false,
-    max_body_bytes: u64                = wing::DEFAULT_MAX_RESPONSE_BODY_BYTES,
-    cont_hdr:       http2::FrameHeader = http2::FrameHeader { .. },
-    cont_buf:       u8[..16384]        = [],
+    got_hdrs:             bool               = false,
+    saw_goaway:           bool               = false,
+    retire_conn:          bool               = false,
+    await_cont:           bool               = false,
+    defer_window_updates: bool               = false,
+    body_limit_exceeded:  bool               = false,
+    pending_conn_wu:      u32                = 0,
+    pending_stream_wu:    u32                = 0,
+    max_body_bytes:       u64                = wing::DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    cont_hdr:             http2::FrameHeader = http2::FrameHeader { .. },
+    cont_buf:             u8[..16384]        = [],
 }
 
 fn build_h2_request_pseudo_headers(
@@ -185,7 +190,9 @@ inline fn apply_h2_server_setting(
     state:  H2RecvState&,
 ) -> bool {
     if id == rfc::H2_SETTING_ENABLE_PUSH {
-        return val <= 1;
+        // RFC 9113 Section 6.5.2: Defined Settings - A client MUST treat receipt of
+        // SETTINGS_ENABLE_PUSH with any value other than 0 as a connection error of type PROTOCOL_ERROR.
+        return val == 0;
     }
     if id == rfc::H2_SETTING_INITIAL_WINDOW_SIZE {
         guard val <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
@@ -281,30 +288,31 @@ inline fn apply_initial_h2_response_headers(
     dec_dt:  http2::DynamicTable&,
     resp:    http::Response&,
     state:   H2RecvState&,
-) -> bool {
+) -> H2RecvStatus {
     var pseudo = http2::PseudoHeaders { .. };
     let d_err = wire::decode_hpack_to_map(dec_dt, frag, pseudo, resp.headers, 8192, true);
     guard d_err == rfc::H2_ERR_NO_ERROR && pseudo.has_status &&
         pseudo.status != rfc::STATUS_SWITCHING_PROTOCOLS else {
-        return false;
+        return H2RecvStatus.Error;
     }
     resp.status_code = pseudo.status;
     for &e in resp.headers.entries { http::update_response_presence(resp, http::entry_name(resp.headers, e)); }
     if pseudo.status >= 100 && pseudo.status < 200 {
-        guard (hdr.flags & rfc::H2_FLAG_END_STREAM) == 0 else { return false; }
+        guard (hdr.flags & rfc::H2_FLAG_END_STREAM) == 0 else { return H2RecvStatus.Error; }
         resp.headers.clear();
         resp.presence_mask = 0;
-        return true;
+        return H2RecvStatus.Continue;
     }
     if !is_head && !rfc::is_empty_body_status(resp.status_code) {
         let cl_hdr = http::header(resp, "Content-Length").trim_lws();
         if cl_hdr.len > 0 {
             let cl_val, ok_cl = cl_hdr.parse_u64_dec();
-            guard ok_cl && cl_val <= state.max_body_bytes else { return false; }
+            guard ok_cl else { return H2RecvStatus.Error; }
+            guard cl_val <= state.max_body_bytes else { return H2RecvStatus.BodyTooLarge; }
         }
     }
     state.got_hdrs = true;
-    return true;
+    return H2RecvStatus.Continue;
 }
 
 fn finish_h2_response_header_block(
@@ -316,9 +324,8 @@ fn finish_h2_response_header_block(
     state:   H2RecvState&,
 ) -> H2RecvStatus {
     if !state.got_hdrs {
-        guard apply_initial_h2_response_headers(hdr, frag, is_head, dec_dt, resp, state) else {
-            return H2RecvStatus.Error;
-        }
+        let init_st = apply_initial_h2_response_headers(hdr, frag, is_head, dec_dt, resp, state);
+        guard init_st == H2RecvStatus.Continue else { return init_st; }
     } else {
         guard (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 else { return H2RecvStatus.Error; }
         var pseudo = http2::PseudoHeaders { is_trailer: true, .. };
@@ -380,13 +387,62 @@ fn process_h2_continuation_frame(
     );
 }
 
+inline fn flush_h2_pending_window_updates<B>(
+    stream_id: u32,
+    state:     H2RecvState&,
+    out_ctrl:  B&,
+) -> bool {
+    if state.pending_conn_wu > 0 {
+        guard wire::encode_window_update_frame(0, state.pending_conn_wu, out_ctrl) else {
+            return false;
+        }
+        state.pending_conn_wu = 0;
+    }
+    if state.pending_stream_wu > 0 {
+        guard wire::encode_window_update_frame(stream_id, state.pending_stream_wu, out_ctrl) else {
+            return false;
+        }
+        state.pending_stream_wu = 0;
+    }
+    return true;
+}
+
+inline fn credit_h2_data_window<B>(
+    stream_id: u32,
+    frame_len: u32,
+    end_d:     bool,
+    state:     H2RecvState&,
+    out_ctrl:  B&,
+) -> bool {
+    guard frame_len > 0 else { return true; }
+    if !state.defer_window_updates {
+        guard wire::encode_window_update_frame(0, frame_len, out_ctrl) else { return false; }
+        if !end_d {
+            guard wire::encode_window_update_frame(stream_id, frame_len, out_ctrl) else { return false; }
+        }
+        return true;
+    }
+    let next_conn = core::add_sat_u64(state.pending_conn_wu as u64, frame_len as u64);
+    let next_stream = if end_d { 0 } else { core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) };
+    if next_conn > (rfc::H2_MAX_WINDOW_SIZE as u64) || next_stream > (rfc::H2_MAX_WINDOW_SIZE as u64) {
+        guard flush_h2_pending_window_updates(stream_id, state, out_ctrl) else { return false; }
+    }
+    state.pending_conn_wu = core::add_sat_u64(state.pending_conn_wu as u64, frame_len as u64) as u32;
+    state.pending_stream_wu = if end_d {
+        0
+    } else {
+        core::add_sat_u64(state.pending_stream_wu as u64, frame_len as u64) as u32
+    };
+    return true;
+}
+
 fn process_h2_data_frame<B>(
     hdr:       const http2::FrameHeader&,
     payload:   const u8[:],
     stream_id: u32,
     is_head:   bool,
     resp:      http::Response&,
-    state:     const H2RecvState&,
+    state:     H2RecvState&,
     out_ctrl:  B&,
 ) -> H2RecvStatus {
     guard state.got_hdrs else { return H2RecvStatus.Error; }
@@ -395,17 +451,12 @@ fn process_h2_data_frame<B>(
     let next_len = core::add_sat_u64(resp.body.len as u64, d_slice.len as u64);
     guard next_len <= state.max_body_bytes else {
         resp.body.clear();
-        return H2RecvStatus.Error;
+        return H2RecvStatus.BodyTooLarge;
     }
     resp.body.append(d_slice);
     let end_d = (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0;
-    if hdr.length > 0 {
-        guard wire::encode_window_update_frame(0, hdr.length, out_ctrl) else { return H2RecvStatus.Error; }
-        if !end_d {
-            guard wire::encode_window_update_frame(stream_id, hdr.length, out_ctrl) else {
-                return H2RecvStatus.Error;
-            }
-        }
+    guard credit_h2_data_window(stream_id, hdr.length, end_d, state, out_ctrl) else {
+        return H2RecvStatus.Error;
     }
     if end_d {
         guard verify_h2_response_content_length(resp, is_head) else { return H2RecvStatus.Error; }
@@ -497,7 +548,7 @@ fn process_h2_response_frame<B>(
     } else {
         H2RecvStatus.Continue
     };
-    guard st != H2RecvStatus.Error else { return H2RecvStatus.Error; }
+    guard st != H2RecvStatus.Error && st != H2RecvStatus.BodyTooLarge else { return st; }
     committed = true;
     return st;
 }
@@ -515,6 +566,9 @@ fn drain_h2_response_frames<B1, B2>(
 ) -> H2RecvStatus {
     var consumed: i64 = 0;
     defer rx_accum.compact_wire_buffer(consumed);
+    let prev_defer = state.defer_window_updates;
+    state.defer_window_updates = true;
+    defer state.defer_window_updates = prev_defer;
     while core::sub_sat_i64(rx_accum.len, consumed) >= 9 {
         let hdr, h_err = http2::parse_frame_header(rx_accum[consumed..], 16384);
         guard h_err == rfc::H2_ERR_NO_ERROR else { return H2RecvStatus.Error; }
@@ -528,19 +582,30 @@ fn drain_h2_response_frames<B1, B2>(
         let st = process_h2_response_frame(
             hdr, payload, stream_id, is_head, conn, enc_dt, dec_dt, resp, state, out_ctrl,
         );
-        guard st != H2RecvStatus.Error else { return H2RecvStatus.Error; }
+        guard st != H2RecvStatus.Error && st != H2RecvStatus.BodyTooLarge else { return st; }
         if st == H2RecvStatus.Complete {
+            guard flush_h2_pending_window_updates(stream_id, state, out_ctrl) else {
+                return H2RecvStatus.Error;
+            }
             return H2RecvStatus.Complete;
         }
+    }
+    guard flush_h2_pending_window_updates(stream_id, state, out_ctrl) else {
+        return H2RecvStatus.Error;
     }
     return H2RecvStatus.Continue;
 }
 
-inline fn rollback_h2_response_preserving_rst(resp: http::Response&, saved_resp: const http::Response&) {
+inline fn rollback_h2_response_preserving_rst(
+    resp:                http::Response&,
+    saved_resp:          const http::Response&,
+    body_limit_exceeded: bool = false,
+) {
     let rst_val = http::trailer(resp, "x-wing-h2-rst-code");
     var rst_copy: u8[..16] = [];
     let has_rst = rst_val.len > 0 && rst_copy.try_set(rst_val);
     resp = copy(saved_resp);
+    resp.body_limit_exceeded = body_limit_exceeded;
     if has_rst {
         let _ = http::append_header(resp.trailers, "x-wing-h2-rst-code", rst_copy[..]);
     }
@@ -561,10 +626,13 @@ fn pump_h2_response_frames(
     let st = drain_h2_response_frames(
         rx_accum, stream_id, is_head, conn, hpack_enc, hpack_dec, resp, state, ctrl_out,
     );
-    guard st != H2RecvStatus.Error else { return H2RecvStatus.Error; }
+    guard st != H2RecvStatus.Error && st != H2RecvStatus.BodyTooLarge else { return st; }
     if ctrl_out.len > 0 {
-        guard wing::send_all(conn.transport, ctrl_out[..]) else {
-            return H2RecvStatus.Error;
+        if !wing::send_all(conn.transport, ctrl_out[..]) {
+            guard st == H2RecvStatus.Complete else {
+                return H2RecvStatus.Error;
+            }
+            state.retire_conn = true;
         }
     }
     return st;
@@ -589,6 +657,10 @@ fn run_h2_recv_frame_loop(
             let st_pre = pump_h2_response_frames(
                 conn, rx_accum, stream_id, is_head, hpack_enc, hpack_dec, resp, state, ctrl_out,
             );
+            if st_pre == H2RecvStatus.BodyTooLarge {
+                state.body_limit_exceeded = true;
+                return false;
+            }
             guard st_pre != H2RecvStatus.Error else { return false; }
             if st_pre == H2RecvStatus.Complete { return true; }
         }
@@ -601,6 +673,10 @@ fn run_h2_recv_frame_loop(
         let st = pump_h2_response_frames(
             conn, rx_accum, stream_id, is_head, hpack_enc, hpack_dec, resp, state, ctrl_out,
         );
+        if st == H2RecvStatus.BodyTooLarge {
+            state.body_limit_exceeded = true;
+            return false;
+        }
         guard st != H2RecvStatus.Error else { return false; }
         if st == H2RecvStatus.Complete { return true; }
         if n <= 0 { return false; }
@@ -613,8 +689,8 @@ fn recv_h2_response_loop(
     stream_id:      u32,
     is_head:        bool,
     eff_timeout:    u32,
-    max_body_bytes: u64,
     resp:           http::Response&,
+    max_body_bytes: u64 = wing::DEFAULT_MAX_RESPONSE_BODY_BYTES,
 ) -> bool {
     let hpack_idx = net::ensure_hpack_slot(conn);
     guard hpack_idx >= 0 else { return false; }
@@ -622,9 +698,10 @@ fn recv_h2_response_loop(
     let hpack_dec .= net::hpack_dec_slot(hpack_idx);
     let saved_resp = copy(resp);
     let saved_dt = copy(hpack_dec);
+    var state = H2RecvState { max_body_bytes: wing::resolve_max_body_bytes(max_body_bytes), .. };
     var committed = false;
     defer if !committed {
-        rollback_h2_response_preserving_rst(resp, saved_resp);
+        rollback_h2_response_preserving_rst(resp, saved_resp, state.body_limit_exceeded);
         hpack_dec = copy(saved_dt);
     };
     var rx_accum: u8[..65536] = [];
@@ -632,7 +709,6 @@ fn recv_h2_response_loop(
         guard rx_accum.try_append(conn.rx_buf[..]) else { return false; }
         conn.rx_buf.clear();
     }
-    var state = H2RecvState { max_body_bytes: wing::resolve_max_body_bytes(max_body_bytes), .. };
     let is_done = run_h2_recv_frame_loop(
         conn, rx_accum, stream_id, is_head, eff_timeout, hpack_enc, hpack_dec, resp, state,
     );
@@ -699,7 +775,7 @@ fn dispatch_pooled_h2_hop(
         wing::DEFAULT_MAX_RESPONSE_BODY_BYTES
     };
     let is_head = curr_method == "HEAD";
-    guard recv_h2_response_loop(conn, stream_id, is_head, eff_timeout, max_body_bytes, resp) else {
+    guard recv_h2_response_loop(conn, stream_id, is_head, eff_timeout, resp, max_body_bytes) else {
         return false;
     }
     resp.effective_url = copy(current_url.href);

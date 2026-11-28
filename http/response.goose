@@ -65,19 +65,20 @@ const RES_PRESENCE_TRANSFER_ENCODING: u16 = 1 << 4;
 const RES_PRESENCE_SERVER:            u16 = 1 << 5;
 
 struct Response {
-    status_code:        i32                = 0,
-    effective_url:      u8[..2048]         = [],
-    headers:            HeaderMap          = HeaderMap { .. },
-    trailers:           HeaderMap          = HeaderMap { .. },
-    presence_mask:      u16                = 0,
-    redirect_count:     i64                = 0,
-    url_chain:          u8[..256][..16]    = [],
-    final_method:       u8[..16]           = "GET",
-    protocol:           u8[..16]           = "HTTP/1.1",
-    sent_headers:       HeaderMap          = HeaderMap { .. },
-    early_hints:        EarlyHintsResponse = EarlyHintsResponse { .. },
-    had_te_cl_conflict: bool               = false,
-    body:               u8[>..]            = [],
+    status_code:         i32                = 0,
+    effective_url:       u8[..2048]         = [],
+    headers:             HeaderMap          = HeaderMap { .. },
+    trailers:            HeaderMap          = HeaderMap { .. },
+    presence_mask:       u16                = 0,
+    redirect_count:      i64                = 0,
+    url_chain:           u8[..256][..16]    = [],
+    final_method:        u8[..16]           = "GET",
+    protocol:            u8[..16]           = "HTTP/1.1",
+    sent_headers:        HeaderMap          = HeaderMap { .. },
+    early_hints:         EarlyHintsResponse = EarlyHintsResponse { .. },
+    had_te_cl_conflict:  bool               = false,
+    body_limit_exceeded: bool               = false,
+    body:                u8[>..]            = [],
 }
 
 fn reset_response(res: Response&) {
@@ -93,6 +94,7 @@ fn reset_response(res: Response&) {
     let _ = res.protocol.try_set("HTTP/1.1");
     res.sent_headers.clear();
     res.had_te_cl_conflict = false;
+    res.body_limit_exceeded = false;
     res.body.clear();
 }
 

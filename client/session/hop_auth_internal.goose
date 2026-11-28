@@ -606,20 +606,26 @@ fn process_dictionary_response<B>(
 }
 
 fn ingest_compression_dict_header(
-    dict_cache: http::DictionaryCache&,
-    origin_buf: const u8[:],
-    curr_path:  const u8[:],
-    now_sec:    i64,
-    resp:       http::Response&,
+    dict_cache:      http::DictionaryCache&,
+    origin_buf:      const u8[:],
+    curr_path:       const u8[:],
+    now_sec:         i64,
+    resp:            http::Response&,
+    max_dict_bytes:  i64  = 2048,
+    auto_decompress: bool = true,
 ) {
     let dict_hdr = http::header(resp, "Use-As-Dictionary");
     guard dict_hdr.len > 0 else { return; }
     let d_params, ok_p = http::parse_use_as_dictionary_header(dict_hdr);
     guard ok_p else { return; }
-    let enc = http::header(resp, "Content-Encoding");
-    if enc.len > 0 {
-        guard http::decode_body_with_dictionary(resp, dict_cache, now_sec) else { return; }
+    let eff_max = if max_dict_bytes > 0 { min(max_dict_bytes, 2048) } else { 2048 };
+    let enc = http::header(resp, "Content-Encoding").trim_lws();
+    if enc.len > 0 && !enc.eq_ascii_fold("identity") {
+        guard auto_decompress else { return; }
+        let ok_dec, _ = http::decode_body_with_dictionary_checked(resp, dict_cache, now_sec, eff_max);
+        guard ok_dec else { return; }
     }
+    guard resp.body.len <= eff_max else { return; }
     let pat = if d_params.match_pattern.len > 0 {
         d_params.match_pattern[..]
     } else {
@@ -643,11 +649,19 @@ fn ingest_session_dictionary_response(
     resp:       const http::Response&,
 ) {
     let use_dict_hdr = http::header(resp, "Use-As-Dictionary");
-    guard session.enable_compression_dict && is_https && use_dict_hdr.len > 0 && resp.body.len <= 2048 else {
+    let max_dict = if session.max_response_body_bytes > 0 {
+        min(session.max_response_body_bytes, 2048)
+    } else {
+        2048
+    };
+    guard session.enable_compression_dict && is_https && use_dict_hdr.len > 0 && resp.body.len <= max_dict else {
+        return;
+    }
+    let enc_hdr = http::header(resp, "Content-Encoding").trim_lws();
+    if enc_hdr.len > 0 && !enc_hdr.eq_ascii_fold("identity") && !session.auto_decompress {
         return;
     }
     var decoded_dict: u8[..2048] = [];
-    let enc_hdr = http::header(resp, "Content-Encoding");
     let _ = process_dictionary_response(
         session,
         origin_buf,

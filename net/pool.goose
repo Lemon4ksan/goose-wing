@@ -606,6 +606,7 @@ fn register_connection(
     respect_limits: RespectLimits = RespectLimits.Enabled,
 ) -> i32 {
     guard resolved_ip.len <= 64 else { return -1; }
+    guard can_allocate_group_socket(pool, key, respect_limits) else { return -1; }
     if pool.find_group_index(key) < 0 && pool.groups.len >= pool.groups.cap {
         let _ = reclaim_idle_origin_groups(pool);
         while pool.groups.len >= pool.groups.cap {
@@ -614,7 +615,6 @@ fn register_connection(
         }
     }
     guard pool.find_group_index(key) >= 0 || pool.groups.len < pool.groups.cap else { return -1; }
-    guard can_allocate_group_socket(pool, key, respect_limits) else { return -1; }
     if respect_limits == RespectLimits.Enabled && pool.conns.len >= pool.socket_soft_cap {
         let _ = net_internal::evict_oldest_idle_connection(pool, now_ns);
     }

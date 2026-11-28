@@ -204,7 +204,8 @@ static int wing_avoid_fd_zero(int fd) {
         close(fd);
         return dup_fd;
     }
-    return fd;
+    close(fd);
+    return -1;
 }
 #endif
 
@@ -752,6 +753,7 @@ int64_t wing_tcp_listen(wing_bytes_ro host, uint16_t port, int32_t backlog) {
     if (s == INVALID_SOCKET) return -1;
 #if !defined(_WIN32)
     s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
 #endif
     wing_set_nosigpipe(s);
 #ifdef _WIN32
@@ -801,6 +803,10 @@ static int64_t wing_unix_connect_impl(wing_bytes_ro path, int nonblocking, int32
     }
     SOCKET s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s == INVALID_SOCKET) return -1;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
     wing_set_nosigpipe(s);
 #ifdef _WIN32
     SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
@@ -858,6 +864,7 @@ int64_t wing_tcp_listen_unix(wing_bytes_ro path, int32_t backlog) {
     if (s == INVALID_SOCKET) return -1;
 #if !defined(_WIN32)
     s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
 #endif
     wing_set_nosigpipe(s);
 #ifdef _WIN32
@@ -891,6 +898,7 @@ int64_t wing_adopt_socket(int64_t raw_fd) {
     SOCKET s = (SOCKET)raw_fd;
 #if !defined(_WIN32)
     s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
     raw_fd = (int64_t)s;
 #endif
     wing_set_nosigpipe(s);
@@ -971,6 +979,7 @@ int64_t wing_tcp_accept(int64_t listener_fd, uint32_t timeout_ms) {
     }
 #if !defined(_WIN32)
     client_sock = wing_avoid_fd_zero(client_sock);
+    if (client_sock == INVALID_SOCKET) return -1;
 #endif
     wing_set_nosigpipe(client_sock);
 #ifdef _WIN32
@@ -1132,6 +1141,10 @@ static int64_t wing_tcp_connect_sockaddr(const struct sockaddr_storage *ss, int 
     if (s == INVALID_SOCKET) {
         return -1;
     }
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
     wing_set_nosigpipe(s);
 #ifdef _WIN32
     // uSockets #263: Do not inherit socket handles into child processes (prevents keep-alive hangs)
@@ -1289,6 +1302,10 @@ int64_t wing_tcp_connect_begin(wing_bytes_ro host, uint16_t port, int32_t *out_s
 
     SOCKET s = socket(family, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return -1;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
     wing_prepare_nonblocking_cloexec(s);
     wing_setsockopt_int(s, IPPROTO_TCP, TCP_NODELAY, 1);
 
@@ -1403,9 +1420,15 @@ int32_t wing_tcp_recv(int64_t sock_fd, wing_bytes_rw buf, uint32_t timeout_ms) {
 
 // Closes socket handle.
 void wing_tcp_close(int64_t sock_fd) {
+#ifdef _WIN32
     if (sock_fd > 0) {
         closesocket((SOCKET)sock_fd);
     }
+#else
+    if (sock_fd >= 0) {
+        closesocket((SOCKET)sock_fd);
+    }
+#endif
 }
 
 // Shuts down socket send/receive channels (how: 0=SHUT_RD, 1=SHUT_WR, 2=SHUT_RDWR).
@@ -1785,6 +1808,7 @@ int64_t wing_tcp_accept_nonblocking(int64_t listener_fd) {
         return -1;
     }
     client_sock = wing_avoid_fd_zero(client_sock);
+    if (client_sock < 0) return -1;
 #else
     SOCKET client_sock = accept(l, NULL, NULL);
     if (client_sock == INVALID_SOCKET) {
@@ -1802,6 +1826,7 @@ int64_t wing_tcp_accept_nonblocking(int64_t listener_fd) {
     ioctlsocket(client_sock, FIONBIO, &mode);
 #else
     client_sock = wing_avoid_fd_zero(client_sock);
+    if (client_sock == INVALID_SOCKET) return -1;
     int flags = fcntl(client_sock, F_GETFL, 0);
     fcntl(client_sock, F_SETFL, flags | O_NONBLOCK);
 #endif
@@ -2150,6 +2175,7 @@ int64_t wing_udp_bind(wing_bytes_ro host, uint16_t port) {
 
 #if !defined(_WIN32)
     s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
 #endif
     return (int64_t)s;
 }
@@ -2318,18 +2344,22 @@ int32_t wing_udp_recvmmsg(int64_t sock_fd, wing_bytes_rw payloads, wing_slice_i3
         msgs[i].msg_hdr.msg_iov = &iovecs[i];
         msgs[i].msg_hdr.msg_iovlen = 1;
     }
-    struct timespec ts;
-    struct timespec *ts_ptr = NULL;
-    unsigned int flags = MSG_DONTWAIT;
     if (timeout_ms > 0) {
-        ts.tv_sec = timeout_ms / 1000;
-        ts.tv_nsec = (timeout_ms % 1000) * 1000000L;
-        ts_ptr = &ts;
-        flags = MSG_WAITFORONE;
+        int ms = timeout_ms > 2147483647U ? 2147483647 : (int)timeout_ms;
+        struct pollfd pfd;
+        pfd.fd = (int)sock_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = 0;
+        do {
+            pr = poll(&pfd, 1, ms);
+        } while (pr < 0 && errno == EINTR && !g_wing_stop_requested);
+        if (pr == 0 || (pr < 0 && errno == EINTR)) return 0;
+        if (pr < 0) return -1;
     }
     int res = 0;
     do {
-        res = recvmmsg((int)sock_fd, msgs, (unsigned int)max_count, flags, ts_ptr);
+        res = recvmmsg((int)sock_fd, msgs, (unsigned int)max_count, MSG_DONTWAIT, NULL);
     } while (res < 0 && errno == EINTR && !g_wing_stop_requested);
     if (res < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return 0;
@@ -2486,6 +2516,10 @@ int64_t wing_tcp_listen_dual(wing_bytes_ro host, uint16_t port, int32_t backlog,
 
     SOCKET s = socket(family, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return -1;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
 
     wing_prepare_nonblocking_cloexec(s);
 
@@ -2560,6 +2594,8 @@ int64_t wing_tcp_accept_info(int64_t listener_fd, int32_t mode_flags, wing_bytes
     if (c == INVALID_SOCKET) {
         return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
     }
+    c = wing_avoid_fd_zero(c);
+    if (c == INVALID_SOCKET) return -1;
 #endif
 
     wing_prepare_nonblocking_cloexec(c);
@@ -2667,6 +2703,10 @@ int64_t wing_tcp_connect_opts_begin(wing_bytes_ro src_ip, wing_bytes_ro dst_ip, 
 
     SOCKET s = socket(family, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return -1;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
 
     wing_prepare_nonblocking_cloexec(s);
     int opt = 1;
@@ -2972,6 +3012,10 @@ int64_t wing_udp_open_dual(wing_bytes_ro bind_ip, uint16_t bind_port, int32_t fl
 
     SOCKET s = socket(family, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) return -1;
+#if !defined(_WIN32)
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#endif
 
     wing_prepare_nonblocking_cloexec(s);
     int opt = 1;

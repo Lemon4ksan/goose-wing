@@ -34,7 +34,7 @@ inline fn count_active_conn_spill_slabs(sess: const H2ServerSession&) -> i64 {
 }
 
 // Emits RST_STREAM while debiting `sess.conn.reset_limiter` (MadeYouReset defense).
-// Sends GOAWAY(ENHANCE_YOUR_CALM) and returns false when the reset budget is exhausted.
+// Sends GOAWAY(ENHANCE_YOUR_CALM) and returns false when the reset budget is exhausted or `out_wire` is full.
 fn emit_rate_limited_rst_stream<B>(
     sess:       H2ServerSession&,
     stream_id:  u32,
@@ -43,11 +43,10 @@ fn emit_rate_limited_rst_stream<B>(
 ) -> bool {
     let now_ms = (max(0, core::sim_now_ns()) as u64) / 1000000;
     guard core::token_bucket_consume(sess.conn.reset_limiter, now_ms) else {
-        emit_goaway(sess, rfc::H2_ERR_ENHANCE_YOUR_CALM, out_wire);
+        let _ = emit_goaway(sess, rfc::H2_ERR_ENHANCE_YOUR_CALM, out_wire);
         return false;
     }
-    emit_rst_stream(stream_id, error_code, out_wire);
-    return true;
+    return emit_rst_stream(stream_id, error_code, out_wire);
 }
 
 inline fn validate_request_pseudo_headers(
@@ -161,6 +160,17 @@ fn check_ingress_settings_frame(sess: const H2ServerSession&, frame_payload: con
     return rfc::H2_ERR_NO_ERROR;
 }
 
+// RFC 9113 Section 6.9.2: Initial Flow-Control Window Size - Applies the delta between
+// the server's advertised window and the 65,535 default to streams opened before SETTINGS ACK.
+inline fn apply_pre_ack_stream_window_delta(sess: H2ServerSession&) {
+    let win_delta = core::sub_sat_i64(sess.conn.local_initial_window_size, rfc::H2_DEFAULT_WINDOW_SIZE);
+    for i in sess.conn.streams.len {
+        if sess.conn.streams[i].active && sess.conn.streams[i].state != http2::StreamState.Closed {
+            sess.conn.streams[i].recv_window = core::add_sat_i64(sess.conn.streams[i].recv_window, win_delta);
+        }
+    }
+}
+
 fn process_ingress_settings<B>(
     sess:          H2ServerSession&,
     hdr:           const http2::FrameHeader&,
@@ -169,22 +179,25 @@ fn process_ingress_settings<B>(
 ) -> bool {
     if (hdr.flags & rfc::H2_FLAG_ACK) != 0 {
         guard hdr.length == 0 else {
-            emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_FRAME_SIZE_ERROR, out_wire);
+            let _ = emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_FRAME_SIZE_ERROR, out_wire);
             return false;
         }
         guard sess.pending_settings_ack else {
-            emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
+            let _ = emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
             return false;
         }
         sess.pending_settings_ack = false;
-        sess.client_settings_acked = true;
+        if !sess.client_settings_acked {
+            sess.client_settings_acked = true;
+            apply_pre_ack_stream_window_delta(sess);
+        }
         http2::ack_control_frame_flushed(sess.conn);
         return true;
     }
 
     let pre_err = check_ingress_settings_frame(sess, frame_payload);
     guard pre_err == rfc::H2_ERR_NO_ERROR else {
-        emit_goaway(sess.conn.last_peer_stream_id, pre_err, out_wire);
+        let _ = emit_goaway(sess.conn.last_peer_stream_id, pre_err, out_wire);
         return false;
     }
     var rem = frame_payload;
@@ -204,8 +217,7 @@ fn process_ingress_settings<B>(
         }
     }
     sess.conn.peer_no_rfc7540_set = true;
-    emit_settings_ack(out_wire);
-    return true;
+    return emit_settings_ack(out_wire);
 }
 
 inline fn apply_request_priority_header(
@@ -343,10 +355,18 @@ inline fn apply_h2_request_block<B>(
     }
     http::append_all_headers(dec_headers, sess.streams[s_idx].headers);
     apply_request_priority_header(sess.conn, stream_id, dec_headers);
+    let c_idx, c_found = http2::find_stream_idx(sess.conn, stream_id);
+    if c_found {
+        // RFC 9113 Section 6.9.2: Before client ACKs server SETTINGS, allow default 65,535B stream window.
+        if !sess.client_settings_acked {
+            sess.conn.streams[c_idx].recv_window = rfc::H2_DEFAULT_WINDOW_SIZE;
+        }
+        if pseudo.has_content_length {
+            sess.conn.streams[c_idx].declared_content_length = pseudo.content_length_val;
+        }
+    }
     if pseudo.has_content_length {
         sess.streams[s_idx].declared_content_length = pseudo.content_length_val;
-        let c_idx, c_found = http2::find_stream_idx(sess.conn, stream_id);
-        if c_found { sess.conn.streams[c_idx].declared_content_length = pseudo.content_length_val; }
     }
     if flags.end_stream {
         sess.streams[s_idx].body_received = true;
@@ -460,16 +480,15 @@ fn process_ingress_continuation<B>(
     );
 }
 
-// RFC 9113 Section 6.9: WINDOW_UPDATE - Window credit increment when promoting 8 KiB inline body to 64 KiB spill slab
-const H2_SLAB_WINDOW_INCREMENT: u32 = 57344;
+// RFC 9113 Section 6.9: WINDOW_UPDATE - Window credit increment when promoting 16 KiB stream to 64 KiB spill slab
+const H2_SLAB_WINDOW_INCREMENT: u32 = 49152;
 
 // RFC 9113 Section 6.1: DATA - Reassembles ingress stream payload with dynamic slab promotion.
 // If payload exceeds inline 8 KiB capacity, leases a 64 KiB slab from the worker pool.
-// Emits WINDOW_UPDATE to replenish credit when leasing slab.
 //
 // Example:
 //   sess.streams[s_idx].spill_slab_idx = -1, payload.len = 16384, stream_id = 1
-//   returns: true, promoted to slab with WINDOW_UPDATE emitted
+//   returns: true, true (promoted to slab)
 // Returns (stream_ok, conn_ok): conn_ok=false means rate limit triggered GOAWAY.
 fn process_stream_data_ingress<B>(
     sess:      H2ServerSession&,
@@ -508,7 +527,6 @@ fn process_stream_data_ingress<B>(
         guard slab_slot >= 0 && slab_slot < pool.slabs.len else { return false, true; }
         pool.slabs[slab_slot].data.append(sess.streams[st_idx].body[..]);
         sess.streams[st_idx].body.clear();
-        emit_window_update(stream_id, H2_SLAB_WINDOW_INCREMENT, out_wire);
     }
 
     let now_ns = core::monotonic_now().as_nanos();
@@ -534,12 +552,15 @@ inline fn replenish_closed_stream_conn_window<B>(
     let dl = data_len as i64;
     sess.conn.conn_recv_window = core::sub_sat_i64(sess.conn.conn_recv_window, dl);
     guard sess.conn.conn_recv_window >= 0 else {
-        emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_FLOW_CONTROL_ERROR, out_wire);
+        let _ = emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_FLOW_CONTROL_ERROR, out_wire);
         return false;
     }
     if data_len > 0 {
-        emit_window_update(0, data_len, out_wire);
-        sess.conn.conn_recv_window = core::add_sat_i64(sess.conn.conn_recv_window, dl);
+        if emit_window_update(0, data_len, out_wire) {
+            sess.conn.conn_recv_window = core::add_sat_i64(sess.conn.conn_recv_window, dl);
+        } else {
+            sess.conn.unclaimed_recv_window = core::add_sat_i64(sess.conn.unclaimed_recv_window, dl);
+        }
     }
     return true;
 }
@@ -562,9 +583,10 @@ inline fn replenish_ingress_data_windows<B>(
     sess.conn.unclaimed_recv_window = core::add_sat_i64(sess.conn.unclaimed_recv_window, f_len);
     if sess.conn.unclaimed_recv_window >= threshold {
         let conn_inc = sess.conn.unclaimed_recv_window;
-        emit_window_update(0, conn_inc as u32, out_wire);
-        sess.conn.conn_recv_window = core::add_sat_i64(sess.conn.conn_recv_window, conn_inc);
-        sess.conn.unclaimed_recv_window = 0;
+        if emit_window_update(0, conn_inc as u32, out_wire) {
+            sess.conn.conn_recv_window = core::add_sat_i64(sess.conn.conn_recv_window, conn_inc);
+            sess.conn.unclaimed_recv_window = 0;
+        }
     }
     guard !skip_stream_window else { return; }
     let st_idx = s_idx as i64;
@@ -574,7 +596,7 @@ inline fn replenish_ingress_data_windows<B>(
     );
     guard sess.streams[st_idx].unclaimed_local_window >= threshold else { return; }
     let st_inc = sess.streams[st_idx].unclaimed_local_window;
-    emit_window_update(stream_id, st_inc as u32, out_wire);
+    guard emit_window_update(stream_id, st_inc as u32, out_wire) else { return; }
     sess.streams[st_idx].unclaimed_local_window = 0;
     let c_idx, c_found = http2::find_stream_idx(sess.conn, stream_id);
     guard c_found else { return; }
@@ -599,12 +621,12 @@ inline fn extract_h2_data_payload_slice<B>(
 ) -> const u8[:], bool {
     guard (hdr.flags & rfc::H2_FLAG_PADDED) != 0 else { return frame_payload, true; }
     guard frame_payload.len >= 1 else {
-        emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_FRAME_SIZE_ERROR, out_wire);
+        let _ = emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_FRAME_SIZE_ERROR, out_wire);
         return "", false;
     }
     let pad_len = frame_payload[0] as i64;
     guard pad_len < frame_payload.len else {
-        emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
+        let _ = emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
         return "", false;
     }
     let d_end = core::sub_sat_i64(frame_payload.len, pad_len);
@@ -614,8 +636,11 @@ inline fn extract_h2_data_payload_slice<B>(
 
 inline fn replenish_conn_window_direct<B>(sess: H2ServerSession&, length: u32, out_wire: B&) {
     guard length > 0 else { return; }
-    emit_window_update(0, length, out_wire);
-    sess.conn.conn_recv_window = core::add_sat_i64(sess.conn.conn_recv_window, length as i64);
+    if emit_window_update(0, length, out_wire) {
+        sess.conn.conn_recv_window = core::add_sat_i64(sess.conn.conn_recv_window, length as i64);
+    } else {
+        sess.conn.unclaimed_recv_window = core::add_sat_i64(sess.conn.unclaimed_recv_window, length as i64);
+    }
 }
 
 inline fn finalize_h2_data_end_stream<B>(
@@ -720,15 +745,14 @@ fn process_ingress_data<B>(
         }
     }
     let promoted_now = !had_slab && sess.streams[s_idx].spill_slab_idx >= 0;
-    if promoted_now {
+    let is_end_stream = (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0;
+    if promoted_now && !is_end_stream && emit_window_update(hdr.stream_id, H2_SLAB_WINDOW_INCREMENT, out_wire) {
         let c_idx, c_found = http2::find_stream_idx(sess.conn, hdr.stream_id);
         if c_found {
-            sess.conn.streams[c_idx].recv_window = core::add_sat_i64(
-                sess.conn.streams[c_idx].recv_window, H2_SLAB_WINDOW_INCREMENT as i64,
-            );
+            let cur_w = sess.conn.streams[c_idx].recv_window;
+            sess.conn.streams[c_idx].recv_window = core::add_sat_i64(cur_w, H2_SLAB_WINDOW_INCREMENT);
         }
     }
-    let is_end_stream = (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0;
     replenish_ingress_data_windows(sess, s_idx, hdr.stream_id, hdr.length, promoted_now || is_end_stream, out_wire);
     if is_end_stream {
         return finalize_h2_data_end_stream(sess, pipeline, s_idx, hdr.stream_id, out_wire);

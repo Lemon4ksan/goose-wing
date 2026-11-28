@@ -43,6 +43,16 @@ inline fn wire_buf_try_append<B>(out: B&, data: const u8[:]) -> bool {
     return out.try_append(data);
 }
 
+// Soft per-turn response flush ceiling for HTTP/1.1 pipelined batches on grow-only `u8[>..]` buffers.
+// A single large response (`total_handled == 0`) still bypasses this cap without truncation.
+const PIPELINE_WIRE_SOFT_FLUSH_LIMIT: i64 = 65536;
+
+inline fn wire_buf_pipeline_can_continue<B>(out: const B&, total_handled: i64) -> bool {
+    guard total_handled > 0 else { return true; }
+    return out.len < PIPELINE_WIRE_SOFT_FLUSH_LIMIT;
+}
+
+// Grow-only `u8[>..]` never fails `wire_buf_try_append`; omitting `.resize` preserves Goose §5.1 slice aliasing.
 inline fn wire_buf_rollback(out: u8[>..]&, saved_len: i64) {
     let _ = out;
     let _ = saved_len;
@@ -76,11 +86,6 @@ fn try_serialize_status_line<B>(status_code: i32, out: B&) -> bool {
     }
     wire_buf_rollback(out, saved_len);
     return false;
-}
-
-// Serializes an HTTP/1.1 response status line (RFC 9112 Section 4).
-fn serialize_status_line<B>(status_code: i32, out: B&) {
-    let _ = try_serialize_status_line(status_code, out);
 }
 
 fn try_serialize_server_header<B>(server_name: const u8[:], out: B&) -> bool {
@@ -271,10 +276,6 @@ fn try_serialize_content_length_header<B>(body_len: i64, out: B&) -> bool {
     return wire_buf_try_append(out, buf[..core::add_sat_i64(pos, 2)]);
 }
 
-fn serialize_content_length_header<B>(body_len: i64, out: B&) {
-    let _ = try_serialize_content_length_header(body_len, out);
-}
-
 inline fn response_header_presence_bit(hname: const u8[:]) -> u16 {
     if hname.eq_ascii_fold("date") { return http::RES_PRESENCE_DATE; }
     if hname.eq_ascii_fold("server") { return http::RES_PRESENCE_SERVER; }
@@ -346,10 +347,6 @@ fn try_serialize_response_headers_list<B>(
         }
     }
     return true;
-}
-
-fn serialize_response_headers_list<B>(headers: const http::HeaderMap&, status_code: i32, has_te: bool, out: B&) {
-    let _ = try_serialize_response_headers_list(headers, status_code, has_te, out);
 }
 
 fn serialize_payload_too_large_error<B>(server_name: const u8[:], wire_out: B&) {
@@ -517,16 +514,6 @@ fn try_serialize_http1_chunked_with_policy<Res, B>(
         return false;
     }
     return true;
-}
-
-fn serialize_http1_chunked_with_policy<Res, B>(
-    res:           const Res&,
-    server_name:   const u8[:],
-    chunk_size:    i64,
-    out_wire:      B&,
-    header_policy: server::ServerHeaderPolicy,
-) {
-    let _ = try_serialize_http1_chunked_with_policy(res, server_name, chunk_size, out_wire, header_policy);
 }
 
 fn try_serialize_http1_headers<Res, B>(

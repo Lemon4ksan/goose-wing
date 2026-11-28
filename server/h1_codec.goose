@@ -165,8 +165,9 @@ fn parse_http1_headers_stream<Req>(
             base_offset,
         );
         guard ok_hdr else {
+            let cap_ovf = presence_tracker.has_capacity_overflow;
             server_internal::clear_request_headers_state(out_req);
-            presence_tracker = http::HeaderPresenceTracker { .. };
+            presence_tracker = http::HeaderPresenceTracker { has_capacity_overflow: cap_ovf, .. };
             return false;
         }
     }
@@ -276,7 +277,11 @@ fn parse_http1_wire_request_with_limits<Req>(
     var presence_tracker = http::HeaderPresenceTracker { .. };
     var body_start_idx: i64 = 0;
     guard server_internal::parse_http1_request_headers(wire, out_req, presence_tracker, body_start_idx, eff_hdr) else {
-        return H1WireParseStatus.BadRequest, 0;
+        return if presence_tracker.has_capacity_overflow {
+            H1WireParseStatus.HeadersTooLarge
+        } else {
+            H1WireParseStatus.BadRequest
+        }, 0;
     }
     let eff_body = if max_body_bytes >= 0 { max_body_bytes } else { MAX_SERVER_BODY_LIMIT };
     if (presence_tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0 {

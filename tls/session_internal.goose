@@ -288,9 +288,27 @@ fn verify_ocsp_against_trust_store(
         return true, false;
     }
 
+    let leaf_sig_oid = tls::span_slice(leaf_raw, leaf_cert.sig_alg_oid);
+    let leaf_tbs = tls::span_slice(leaf_raw, leaf_cert.tbs_cert);
+    let leaf_sig_bytes = tls::span_slice(leaf_raw, leaf_cert.signature_value);
+
     for i in trust_store.anchors.len {
         let a .= trust_store.anchors[i];
         if !a.is_valid || !a.has_pub_material || a.subject_raw[..] != leaf_issuer_dn {
+            continue;
+        }
+        if x509_validate_anchor_validity(a, eff_clock) != tls::Alert.CloseNotify {
+            continue;
+        }
+        let leaf_sig_alert = x509_verify_signature_by_oid(
+            leaf_sig_oid,
+            leaf_tbs,
+            leaf_sig_bytes,
+            a.spki_pubkey[..],
+            tls::Alert.BadCertificate,
+            leaf_cert.pss_hash_id,
+        );
+        if leaf_sig_alert != tls::Alert.CloseNotify {
             continue;
         }
         if verify_ocsp_with_anchor(ocsp_parsed, leaf_ocsp, a, eff_clock) {

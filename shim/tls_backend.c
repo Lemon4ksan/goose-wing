@@ -1299,7 +1299,7 @@ static int64_t schannel_write_app(wing_tls_ep_t *ep, wing_tls_ro plain, int32_t 
     if (ep->renegotiating) {
         int32_t hst = schannel_step_hs(ep);
         if (hst != WING_TLS_ST_OK) {
-            *out_st = hst;
+            *out_st = (hst == WING_TLS_ST_WANT_READ && ep->sch_out.len > 0) ? WING_TLS_ST_WANT_WRITE : hst;
             return 0;
         }
     }
@@ -1356,7 +1356,7 @@ static int64_t schannel_read_app(wing_tls_ep_t *ep, wing_tls_rw dst, int32_t *ou
     if (ep->renegotiating) {
         int32_t hst = schannel_step_hs(ep);
         if (hst != WING_TLS_ST_OK) {
-            *out_st = hst;
+            *out_st = (hst == WING_TLS_ST_WANT_READ && ep->sch_out.len > 0) ? WING_TLS_ST_WANT_WRITE : hst;
             return 0;
         }
     }
@@ -1395,7 +1395,7 @@ static int64_t schannel_read_app(wing_tls_ep_t *ep, wing_tls_rw dst, int32_t *ou
             if (hst == WING_TLS_ST_OK) {
                 continue;
             }
-            *out_st = hst;
+            *out_st = (hst == WING_TLS_ST_WANT_READ && ep->sch_out.len > 0) ? WING_TLS_ST_WANT_WRITE : hst;
             return 0;
         }
         if (ss != SEC_E_OK) {
@@ -1423,7 +1423,7 @@ static int64_t schannel_read_app(wing_tls_ep_t *ep, wing_tls_rw dst, int32_t *ou
         }
     }
     if (ep->sch_app.len == 0) {
-        *out_st = WING_TLS_ST_WANT_READ;
+        *out_st = ep->sch_out.len > 0 ? WING_TLS_ST_WANT_WRITE : WING_TLS_ST_WANT_READ;
         return 0;
     }
     size_t take = ep->sch_app.len < (size_t)dst.len ? ep->sch_app.len : (size_t)dst.len;
@@ -1435,6 +1435,9 @@ static int64_t schannel_read_app(wing_tls_ep_t *ep, wing_tls_rw dst, int32_t *ou
 
 static int32_t schannel_shutdown(wing_tls_ep_t *ep) {
     if (!ep->has_ctxt || g_sch.ApplyControlToken == NULL) return WING_TLS_ST_OK;
+    if (ep->sch_out.len > WING_TLS_MAX_BUF_CAP - 256) {
+        return WING_TLS_ST_WANT_WRITE;
+    }
     DWORD shut_type = SCHANNEL_SHUTDOWN;
     SecBuffer tok_buf;
     tok_buf.BufferType = SECBUFFER_TOKEN;
@@ -1462,8 +1465,11 @@ static int32_t schannel_shutdown(wing_tls_ep_t *ep) {
     SEC_CHAR *target = ep->sni[0] != '\0' ? (SEC_CHAR *)ep->sni : NULL;
     SECURITY_STATUS ss = g_sch.InitializeSecurityContextA(&ep->cred, &ep->ctxt, target, flags, 0, 0, NULL, 0, &ep->ctxt,
                                                           &out_desc, &out_flags, &ts);
-    if (out_buf.pvBuffer != NULL && out_buf.cbBuffer > 0) {
-        int app_ok = tls_buf_append(&ep->sch_out, (const uint8_t *)out_buf.pvBuffer, out_buf.cbBuffer);
+    if (out_buf.pvBuffer != NULL) {
+        int app_ok = 1;
+        if (out_buf.cbBuffer > 0) {
+            app_ok = tls_buf_append(&ep->sch_out, (const uint8_t *)out_buf.pvBuffer, out_buf.cbBuffer);
+        }
         g_sch.FreeContextBuffer(out_buf.pvBuffer);
         if (!app_ok) return WING_TLS_ST_WANT_WRITE;
     }

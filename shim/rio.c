@@ -855,7 +855,15 @@ static void retire_rio_accept_slot_owned(wing_rio_accept_slot *slot, int cancel_
         CancelIoEx((HANDLE)lsock, &slot->ov);
         DWORD bytes = 0;
         DWORD flags = 0;
-        (void)WSAGetOverlappedResult(lsock, &slot->ov, &bytes, TRUE, &flags);
+        while (!HasOverlappedIoCompleted(&slot->ov)) {
+            if (!WSAGetOverlappedResult(lsock, &slot->ov, &bytes, TRUE, &flags)) {
+                int err = WSAGetLastError();
+                if (err != WSA_IO_INCOMPLETE && err != WSA_IO_PENDING) {
+                    break;
+                }
+                SwitchToThread();
+            }
+        }
     }
     HANDLE ev = slot->ev;
     SOCKET asock = slot->asock;
@@ -897,9 +905,6 @@ int32_t wing_rio_cancel_accept(int64_t listen_fd) {
                 slot->cancel_req = 1;
                 if (slot->pending && slot->lsock != INVALID_SOCKET && slot->lsock != 0) {
                     CancelIoEx((HANDLE)slot->lsock, &slot->ov);
-                }
-                if (slot->ev != NULL) {
-                    (void)SetEvent(slot->ev);
                 }
                 waited_poller = 1;
                 ReleaseSRWLockExclusive(&g_rio_accept_lock);

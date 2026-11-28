@@ -321,18 +321,20 @@ fn stage_client_cookie_store<Jar>(
 }
 
 fn stage_client_alt_svc(
-    resp:          http::Response&,
-    current_url:   const core::Url&,
-    is_https:      bool,
-    origin_buf:    const u8[:],
-    curr_path:     const u8[:],
-    now_sec:       i64,
-    altsvc:        http::AltSvcCache&,
-    enable_altsvc: bool,
-    hsts:          http::HstsCache&,
-    enable_hsts:   bool,
-    dict_cache:    http::DictionaryCache&,
-    enable_dict:   bool,
+    resp:            http::Response&,
+    current_url:     const core::Url&,
+    is_https:        bool,
+    origin_buf:      const u8[:],
+    curr_path:       const u8[:],
+    now_sec:         i64,
+    altsvc:          http::AltSvcCache&,
+    enable_altsvc:   bool,
+    hsts:            http::HstsCache&,
+    enable_hsts:     bool,
+    dict_cache:      http::DictionaryCache&,
+    enable_dict:     bool,
+    max_dict_bytes:  i64  = 2048,
+    auto_decompress: bool = true,
 ) -> wire::StageVerdict {
     let link_val = http::header(resp, "Link");
     if link_val.len > 0 {
@@ -360,7 +362,9 @@ fn stage_client_alt_svc(
     }
     if enable_dict && is_https && http::header(resp, "Use-As-Dictionary").len > 0 {
         var mut_resp = copy(resp);
-        ingest_compression_dict_header(dict_cache, origin_buf, curr_path, now_sec, mut_resp);
+        ingest_compression_dict_header(
+            dict_cache, origin_buf, curr_path, now_sec, mut_resp, max_dict_bytes, auto_decompress,
+        );
     }
     return wire::StageVerdict.Continue;
 }

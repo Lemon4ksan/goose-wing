@@ -483,6 +483,9 @@ fn sign_response_ed25519(
     private_key: const u8[:],
     now_sec:     i64 = 0,
 ) -> bool {
+    let saved_headers = copy(res.headers);
+    var committed = false;
+    defer if !committed { res.headers = copy(saved_headers); };
     if header(res, rfc::HEADER_CONTENT_DIGEST).len == 0 {
         guard set_response_content_digest(res) else { return false; }
     }
@@ -501,7 +504,9 @@ fn sign_response_ed25519(
     params.components.push("@status");
     params.components.push("content-type");
     params.components.push("content-digest");
-    return sign_response(res, req, params, private_key);
+    guard sign_response(res, req, params, private_key) else { return false; }
+    committed = true;
+    return true;
 }
 
 // Verifies response signature using Ed25519 public key, key_id, Content-Digest,
@@ -527,6 +532,9 @@ fn verify_response_ed25519(
     params.components.push("content-digest");
     guard verify_response_signature(res, req, "sig1", params, public_key, now_sec) else {
         return false;
+    }
+    if req.method[..].eq_ascii_fold("HEAD") || rfc::is_empty_body_status(res.status_code) {
+        return true;
     }
     return verify_response_content_digest(res);
 }

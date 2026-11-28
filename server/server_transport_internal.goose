@@ -161,13 +161,14 @@ fn populate_server_tls_backend_config(
 }
 
 // Emits the initial HTTP/2 server SETTINGS frame reflecting `server.max_h2_concurrent_streams`
-// and `server.max_header_bytes`, returning 24 if the client preface was consumed.
+// and `server.max_header_bytes`, returning `(24, true)` if the client preface was consumed,
+// `(0, true)` if already handled / not a preface, or `(0, false)` if `out_wire` lacks space.
 fn prepare_h2_server_preface<B>(
     sess:       H2ServerSession&,
     server:     const server::HttpServer&,
     raw_stream: const u8[:],
     out_wire:   B&,
-) -> i64 {
+) -> i64, bool {
     let req_streams = if server.max_h2_concurrent_streams > 0 {
         server.max_h2_concurrent_streams
     } else {
@@ -182,9 +183,9 @@ fn prepare_h2_server_preface<B>(
         sess.server_name.clear();
     }
     guard !sess.preface_handled && server::is_h2_client_preface(raw_stream) else {
-        return 0;
+        return 0, true;
     }
-    guard wire_out_has_space(out_wire, 33) else { return 0; }
+    guard wire_out_has_space(out_wire, 33) else { return 0, false; }
     sess.preface_handled = true;
     let hdr = http2::FrameHeader {
         length:     24,
@@ -196,14 +197,14 @@ fn prepare_h2_server_preface<B>(
     out_wire.append_u16_be(rfc::H2_SETTING_MAX_CONCURRENT_STREAMS);
     out_wire.append_u32_be(max_streams);
     out_wire.append_u16_be(rfc::H2_SETTING_INITIAL_WINDOW_SIZE);
-    out_wire.append_u32_be(8192);
+    out_wire.append_u32_be(H2_SERVER_INITIAL_STREAM_WINDOW);
     out_wire.append_u16_be(rfc::H2_SETTING_MAX_FRAME_SIZE);
     out_wire.append_u32_be(16384);
     out_wire.append_u16_be(rfc::H2_SETTING_ENABLE_CONNECT_PROTO);
     out_wire.append_u32_be(1);
     sess.server_settings_sent = true;
     sess.pending_settings_ack = true;
-    return 24;
+    return 24, true;
 }
 
 inline fn is_valid_alpn_wire(alpn_wire: const u8[:]) -> bool {
@@ -228,7 +229,8 @@ inline fn handle_h2_pipe_ingress<Stage, B>(
     stage:      Stage&,
 ) -> i64, bool {
     let stream = pipe.readable_slice();
-    let pref_len = prepare_h2_server_preface(h2_sess, server, stream, wire_out);
+    let pref_len, pref_ok = prepare_h2_server_preface(h2_sess, server, stream, wire_out);
+    guard pref_ok else { return 0, false; }
     let consumed_body, ok_h2 = server_internal::handle_h2_server_ingress(
         h2_sess, server.pipeline, server.timer, client_ip, stream[pref_len..],
         div_euclid(now_ns, 1000000), wire_out, stage,
@@ -254,9 +256,10 @@ inline fn step_h2_server_session_buf<InBuf, OutBuf>(
     out_wire: OutBuf&,
 ) -> bool {
     out_wire.clear();
-    let pref_len = prepare_h2_server_preface(
+    let pref_len, pref_ok = prepare_h2_server_preface(
         server::g_default_reactor.h2_sessions[h2_idx], server, h2_in[..], out_wire,
     );
+    guard pref_ok else { return false; }
     let consumed_body, ok = server_internal::handle_h2_server_ingress(
         server::g_default_reactor.h2_sessions[h2_idx],
         server.pipeline,

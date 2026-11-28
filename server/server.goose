@@ -529,6 +529,7 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
     }
 
     let rem_off = min(total_consumed, raw_in.len);
+    let saved_consumed = total_consumed;
     var has_fast_req = false;
     let is_fast = server_internal::try_prepare_single_pipeline_turn(
         server, raw_in[rem_off..], wire_out, total_consumed, has_fast_req,
@@ -546,10 +547,11 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
         return total_handled, total_consumed, ok, conn_wants_close;
     }
     if has_fast_req {
-        server_internal::finish_single_pipeline_turn(
-            server, local_ip[..], wire_in_len, now_ns, wire_out,
+        let ok_fast = server_internal::finish_single_pipeline_turn(
+            server, local_ip[..], wire_in_len, saved_consumed, now_ns, wire_out,
             total_handled, total_consumed, conn_wants_close, stage, tls_sni,
         );
+        return total_handled, total_consumed, ok_fast, conn_wants_close;
     }
     return total_handled, total_consumed, true, conn_wants_close;
 }

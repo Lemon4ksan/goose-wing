@@ -18,8 +18,9 @@ const DEFAULT_RESET_RATE:          u64 = 33;             // Tokens per second
 const MAX_HEADER_BLOCK_SIZE_LIMIT: u32 = 65536;          // Hard 64 KB ceiling for any CONTINUATION / HEADERS block
 const MAX_CONCURRENCY_VIOLATIONS:  u32 = 5;              // Rapid Reset non-cancelling variant defense
 const MAX_HIGH_URGENCY_STREAK:     u32 = 16;             // Max consecutive frames before lower-urgency credit yield
-const H2_TINY_DATA_THRESHOLD:      u32 = 16;             // Payload bytes below which non-FIN DATA counts as tiny
-const MAX_TINY_DATA_STREAK:        u32 = 128;            // Max consecutive tiny non-FIN DATA frames before calm close
+const H2_TINY_DATA_THRESHOLD:      u32 = 16;             // Unpadded bytes below which non-FIN DATA counts as tiny
+const DEFAULT_TINY_DATA_BURST:     u64 = 2048;           // Burst budget for legitimate streaming / gRPC tiny DATA
+const DEFAULT_TINY_DATA_RATE:      u64 = 512;            // Sustained tiny DATA frames per second before calm close
 
 // Checks if the connection has capacity to store an additional active stream descriptor.
 fn has_free_stream_slot(s: const http2::Connection&) -> bool {
@@ -153,14 +154,6 @@ inline fn is_empty_frame_payload(hdr: const http2::FrameHeader&) -> bool {
     return false;
 }
 
-inline fn is_tiny_data_frame_payload(hdr: const http2::FrameHeader&) -> bool {
-    guard hdr.frame_type == rfc::H2_FRAME_DATA && (hdr.flags & rfc::H2_FLAG_END_STREAM) == 0 else {
-        return false;
-    }
-    let pad_len: u32 = if (hdr.flags & rfc::H2_FLAG_PADDED) != 0 { 1 } else { 0 };
-    return hdr.length < core::add_sat_u32(pad_len, H2_TINY_DATA_THRESHOLD);
-}
-
 fn validate_h2_empty_frame_streak(s: http2::Connection&, hdr: const http2::FrameHeader&) -> u32 {
     if is_empty_frame_payload(hdr) {
         s.empty_frame_streak = core::add_sat_u32(s.empty_frame_streak, 1);
@@ -169,14 +162,6 @@ fn validate_h2_empty_frame_streak(s: http2::Connection&, hdr: const http2::Frame
         }
     } else {
         s.empty_frame_streak = 0;
-    }
-    if is_tiny_data_frame_payload(hdr) {
-        s.tiny_data_streak = core::add_sat_u32(s.tiny_data_streak, 1);
-        if s.tiny_data_streak > MAX_TINY_DATA_STREAK {
-            return rfc::H2_ERR_ENHANCE_YOUR_CALM;
-        }
-    } else if hdr.frame_type == rfc::H2_FRAME_DATA {
-        s.tiny_data_streak = 0;
     }
     return rfc::H2_ERR_NO_ERROR;
 }

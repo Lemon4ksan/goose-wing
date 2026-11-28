@@ -69,6 +69,7 @@ typedef PVOID(WINAPI *pfnMapViewOfFile3)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T,
 #include <sys/socket.h>
 #include <poll.h>
 #include <errno.h>
+#include <time.h>
 #include <unistd.h>
 #else
 // Linux / POSIX
@@ -78,6 +79,7 @@ typedef PVOID(WINAPI *pfnMapViewOfFile3)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T,
 #include <sys/socket.h>
 #include <poll.h>
 #include <errno.h>
+#include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
 #endif
@@ -360,15 +362,34 @@ int32_t wing_page_ring_recv(uint64_t handle, uint64_t tail_offset, uint32_t max_
     return (int32_t)res;
 #else
     if (timeout_ms > 0) {
-        struct pollfd pfd;
-        pfd.fd = (int)sock_fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        int ms = timeout_ms > (uint32_t)INT_MAX ? INT_MAX : (int)timeout_ms;
+        struct timespec ts_start;
+        int has_clock = (clock_gettime(CLOCK_MONOTONIC, &ts_start) == 0);
+        int64_t deadline_ms =
+            has_clock ? (int64_t)ts_start.tv_sec * 1000 + (int64_t)(ts_start.tv_nsec / 1000000L) + (int64_t)timeout_ms
+                      : 0;
         int pr = 0;
-        do {
-            pr = poll(&pfd, 1, ms);
-        } while (pr < 0 && errno == EINTR);
+        for (;;) {
+            int rem_ms = timeout_ms > (uint32_t)INT_MAX ? INT_MAX : (int)timeout_ms;
+            if (has_clock) {
+                struct timespec ts_now;
+                if (clock_gettime(CLOCK_MONOTONIC, &ts_now) == 0) {
+                    int64_t now_ms = (int64_t)ts_now.tv_sec * 1000 + (int64_t)(ts_now.tv_nsec / 1000000L);
+                    int64_t diff = deadline_ms - now_ms;
+                    if (diff <= 0) return -2;
+                    rem_ms = diff > (int64_t)INT_MAX ? INT_MAX : (int)diff;
+                }
+            }
+            struct pollfd pfd;
+            pfd.fd = (int)sock_fd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            pr = poll(&pfd, 1, rem_ms);
+            if (pr < 0 && errno == EINTR) {
+                if (!has_clock) return -2;
+                continue;
+            }
+            break;
+        }
         if (pr == 0) return -2;
         if (pr < 0) return -1;
     }

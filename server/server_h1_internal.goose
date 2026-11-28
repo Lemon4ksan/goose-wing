@@ -78,17 +78,19 @@ inline fn try_reject_sni_host_mismatch<B>(
     tls_sni:  const u8[:],
     req:      const http::Request&,
     wire_out: B&,
-) -> bool {
+) -> bool, bool {
     guard tls_sni.len > 0 && h2_stream_conflicts_with_sni(tls_sni, "", req.headers) else {
-        return false;
+        return false, true;
     }
     var err_resp = http::Response { status_code: rfc::STATUS_MISDIRECTED_REQUEST, .. };
     http::set_header(err_resp, "Connection", "close");
-    let _ = try_serialize_http1_response(
+    let ok_ser = try_serialize_http1_response(
         err_resp, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
     );
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-    return true;
+    if ok_ser {
+        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    }
+    return true, ok_ser;
 }
 
 inline fn try_reject_disallowed_trace<B>(
@@ -638,8 +640,9 @@ fn dispatch_pipelined_request<Stage, B>(
     stage:     Stage&,
     tls_sni:   const u8[:] = "",
 ) -> bool, bool {
-    if try_reject_sni_host_mismatch(server, tls_sni, req, wire_out) {
-        return true, true;
+    let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, req, wire_out);
+    if sni_mismatch {
+        return true, sni_ok;
     }
     if try_reject_disallowed_trace(server, req.method[..], wire_out) {
         return true, true;
@@ -649,6 +652,9 @@ fn dispatch_pipelined_request<Stage, B>(
     let _ = server::execute_server_pipeline_with_stage(
         server.pipeline, server.timer, client_ip, req, now_ns, res, future, stage,
     );
+    if server.allow_shutdown_route && req.url[..] == "/shutdown" {
+        server.is_running = false;
+    }
 
     let wants_close = check_and_apply_connection_close(req, res);
     let ok_ser = try_serialize_http1_response(
@@ -698,6 +704,17 @@ fn process_pipelined_pipe_step<Stage, B>(
 
     if parse_st != server::H1WireParseStatus.Ok || consumed <= 0 {
         return classify_h1_pipe_parse_failure(server, parse_st, stream, pipe, wire_out);
+    }
+
+    let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, req, wire_out);
+    if sni_mismatch {
+        guard sni_ok else {
+            return if total_handled > 0 { PipeStepResult.Stop } else { PipeStepResult.Error };
+        }
+        total_handled = core::add_sat_i64(total_handled, 1);
+        pipe.advance_to(consumed, consumed);
+        pipe.advance_to(pipe.readable_len(), pipe.readable_len());
+        return PipeStepResult.Stop;
     }
 
     if try_handle_pipelined_websocket_with_stage(server, req, now_ns, res, wire_out, stage) {

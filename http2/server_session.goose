@@ -888,13 +888,23 @@ fn flush_edge_stream_recv_window(slot: H2EdgeSlot&, stream_id: u32) {
     guard found && s_idx >= 0 && s_idx < 128 else { return; }
     guard slot.stream_unclaimed_id[s_idx] == stream_id else { return; }
     let st_state = slot.conn.streams[s_idx].state;
-    guard st_state == StreamState.Open || st_state == StreamState.ReservedLocal else { return; }
+    guard st_state == StreamState.Open || st_state == StreamState.HalfClosedLocal else { return; }
     let next_u = slot.stream_unclaimed_rx[s_idx];
     guard next_u >= thresh else { return; }
     let s_upd = min(next_u, max_win);
     if s_upd > 0 && emit_edge_window_update(slot, stream_id, s_upd as u32) {
         slot.conn.streams[s_idx].recv_window = core::add_sat_i64(slot.conn.streams[s_idx].recv_window, s_upd);
         slot.stream_unclaimed_rx[s_idx] = core::sub_sat_i64(next_u, s_upd);
+    }
+}
+
+fn flush_deferred_edge_recv_windows(slot: H2EdgeSlot&) {
+    flush_edge_conn_recv_window(slot);
+    let lim = min(slot.conn.streams.len, 128);
+    for s_idx in 0..lim {
+        if slot.conn.streams[s_idx].active && slot.stream_unclaimed_rx[s_idx] > 0 {
+            flush_edge_stream_recv_window(slot, slot.stream_unclaimed_id[s_idx]);
+        }
     }
 }
 
@@ -924,6 +934,11 @@ fn ingest_edge_data_frame(slot: H2EdgeSlot&, hdr: const FrameHeader&, payload: c
     let data_bytes, pad_err = extract_padded_frame_payload(hdr, payload);
     if pad_err != rfc::H2_ERR_NO_ERROR {
         return fail_edge_connection(slot, pad_err);
+    }
+    if (hdr.flags & rfc::H2_FLAG_END_STREAM) == 0 && (data_bytes.len as u32) < h2_internal::H2_TINY_DATA_THRESHOLD {
+        guard core::token_bucket_consume(slot.conn.tiny_data_limiter, current_edge_ms()) else {
+            return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
+        }
     }
 
     let is_odd = (hdr.stream_id & 1) == 1;
@@ -1586,8 +1601,7 @@ fn pop_edge_event_head(
         slot.queued_data_chunks = core::sub_sat_i64(slot.queued_data_chunks, 1);
         slot.pending_data_bytes = core::sub_sat_i64(slot.pending_data_bytes, chunk_len);
         if !slot.conn_failed && slot.pending_data_bytes <= H2_EDGE_MAX_UNPOLLED_REPLENISH_BYTES {
-            flush_edge_conn_recv_window(slot);
-            flush_edge_stream_recv_window(slot, node.stream_id);
+            flush_deferred_edge_recv_windows(slot);
         }
     }
     slot.ev_hdr_entries.clear();
@@ -1647,6 +1661,7 @@ fn can_legacy_poll_head(sess: const H2EdgeSession&) -> bool {
 // Pops the next event into `out_ev` when headers fit `HeaderMap` (<= 8192 B / 128 entries).
 // Leaves oversized events queued and returns `false` (use `_spill` or `_view`).
 // Any `out_ev.data` slice remains valid until the next poll, feed, or close on `sess`.
+// Polling `RequestData` may queue deferred `WINDOW_UPDATE` frames; drain with `h2_edge_drain_wire`.
 fn h2_edge_poll_event(sess: H2EdgeSession&, out_ev: H2EdgeEvent&) -> bool {
     out_ev = H2EdgeEvent { .. };
     guard can_legacy_poll_head(sess) else { return false; }
@@ -1675,6 +1690,7 @@ fn h2_edge_poll_event(sess: H2EdgeSession&, out_ev: H2EdgeEvent&) -> bool {
 }
 
 // Pops the next event into `out_ev` + `out_arena`, spilling headers up to 64 KiB / 512 entries when needed.
+// Polling `RequestData` may queue deferred `WINDOW_UPDATE` frames; drain with `h2_edge_drain_wire`.
 fn h2_edge_poll_event_spill(
     sess:      H2EdgeSession&,
     out_ev:    H2EdgeEvent&,
@@ -1711,6 +1727,7 @@ fn h2_edge_poll_event_spill(
 
 // Pops the next event into `out_ev` with a zero-copy `http::HeaderView` into slot staging.
 // Both `out_ev.headers` and `out_ev.data` remain valid until the next poll, feed, or close.
+// Polling `RequestData` may queue deferred `WINDOW_UPDATE` frames; drain with `h2_edge_drain_wire`.
 fn h2_edge_poll_event_view(sess: H2EdgeSession&, out_ev: H2EdgeEventView&) -> bool {
     out_ev = H2EdgeEventView { .. };
     var slot_idx: i64 = -1;

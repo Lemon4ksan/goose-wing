@@ -44,7 +44,8 @@ const H3_EDGE_MAX_GLOBAL_EVENTS:             i64 = 65536;
 const H3_EDGE_MAX_GLOBAL_CHUNKS:             i64 = 4096;
 const H3_EDGE_MAX_GLOBAL_HDR_BUFS:           i64 = 4096;
 const H3_EDGE_TINY_DATA_THRESHOLD:           u64 = 16;
-const H3_EDGE_MAX_TINY_DATA_STREAK:          u32 = 128;
+const H3_EDGE_TINY_DATA_BURST:               u64 = 2048;
+const H3_EDGE_TINY_DATA_RATE:                u64 = 512;
 
 enum H3EdgeEventKind {
     None,
@@ -164,7 +165,6 @@ struct H3EdgeStreamSlot {
     hdr_accum_idx:           i64             = -1,
     frame_remaining:         u64             = 0,
     empty_streak:            u32             = 0,
-    tiny_data_streak:        u32             = 0,
     has_content_length:      bool            = false,
     expected_content_length: u64             = 0,
     body_bytes_received:     u64             = 0,
@@ -222,6 +222,12 @@ struct H3EdgeSlot {
     ev_hdr_entries:         http::HeaderEntry[..512] = [],
     ev_hdr_raw:             u8[..65536]              = [],
     tls_sni:                u8[..255]                = [],
+    tiny_data_limiter: core::TokenBucket = core::TokenBucket {
+        tokens:         H3_EDGE_TINY_DATA_BURST,
+        burst:          H3_EDGE_TINY_DATA_BURST,
+        rate_per_sec:   H3_EDGE_TINY_DATA_RATE,
+        last_refill_ms: 0,
+    },
 }
 
 var g_h3_edge_slots:      H3EdgeSlot[>..] = [];
@@ -487,10 +493,11 @@ fn cleanup_h3_stream_resources(slot_idx: i64, st_idx: i64) {
     let _ = qpack_unblock_stream(slot.qpack_dec_table, st.stream_id);
 }
 
-fn emit_h3_stream_reset(slot_idx: i64, st_idx: i64, error_code: u64) {
+fn emit_h3_stream_reset(slot_idx: i64, st_idx: i64, error_code: u64) -> bool {
+    let slot .= g_h3_edge_slots[slot_idx];
     let st .= g_h3_edge_streams[st_idx];
     if st.errored {
-        return;
+        return !slot.conn_failed;
     }
     st.errored = true;
     st.finished = true;
@@ -504,8 +511,9 @@ fn emit_h3_stream_reset(slot_idx: i64, st_idx: i64, error_code: u64) {
         true,
         error_code,
     ) {
-        let _ = emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
+        return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
+    return !slot.conn_failed;
 }
 
 inline fn reset_qpack_table_in_place(tbl: QpackTable&, max_cap: u64, max_blk: u32, init_cap: u64) {
@@ -572,6 +580,12 @@ fn reset_h3_edge_slot(slot_idx: i64, gen: u64) {
     slot.ev_data_buf.clear();
     slot.ev_hdr_entries.clear();
     slot.ev_hdr_raw.clear();
+    slot.tiny_data_limiter = core::TokenBucket {
+        tokens:         H3_EDGE_TINY_DATA_BURST,
+        burst:          H3_EDGE_TINY_DATA_BURST,
+        rate_per_sec:   H3_EDGE_TINY_DATA_RATE,
+        last_refill_ms: current_h3_edge_ms(),
+    };
 }
 
 fn free_h3_stream_slot(st_idx: i64) {
@@ -620,7 +634,9 @@ fn reap_oldest_finished_stream(slot_idx: i64) {
     if target < 0 {
         return;
     }
+    let target_sid = g_h3_edge_streams[target].stream_id;
     unlink_h3_stream_node(slot, target_prev, target);
+    let _ = record_reset_bidi_stream(slot, target_sid);
 }
 
 fn find_h3_stream(slot_idx: i64, stream_id: u64) -> i64 {
@@ -699,9 +715,9 @@ fn advance_reset_bidi_floor(slot: H3EdgeSlot&) {
     }
 }
 
-fn record_reset_bidi_stream(slot: H3EdgeSlot&, stream_id: u64) {
+fn record_reset_bidi_stream(slot: H3EdgeSlot&, stream_id: u64) -> bool {
     if is_reset_bidi_stream(slot, stream_id) {
-        return;
+        return true;
     }
     let min_active, has_active = lowest_active_h3_stream_id(slot);
     let can_advance = !slot.has_reset_bidi_floor
@@ -711,28 +727,14 @@ fn record_reset_bidi_stream(slot: H3EdgeSlot&, stream_id: u64) {
         slot.reset_bidi_floor = stream_id;
         slot.has_reset_bidi_floor = true;
         advance_reset_bidi_floor(slot);
-        return;
+        return true;
     }
     if slot.reset_bidi_ids.try_push(stream_id) {
         advance_reset_bidi_floor(slot);
-        return;
+        return true;
     }
     advance_reset_bidi_floor(slot);
-    if slot.reset_bidi_ids.try_push(stream_id) {
-        return;
-    }
-    var min_idx: i64 = 0;
-    var min_id = slot.reset_bidi_ids[0];
-    for i in 1..slot.reset_bidi_ids.len {
-        if slot.reset_bidi_ids[i] < min_id {
-            min_id = slot.reset_bidi_ids[i];
-            min_idx = i;
-        }
-    }
-    if stream_id > min_id {
-        slot.reset_bidi_ids.remove_at(min_idx);
-        let _ = slot.reset_bidi_ids.try_push(stream_id);
-    }
+    return slot.reset_bidi_ids.try_push(stream_id);
 }
 
 fn find_or_create_h3_stream(slot_idx: i64, stream_id: u64) -> i64, bool {
@@ -1014,13 +1016,14 @@ fn update_h3_empty_streak(streak: u32&, payload_len: u64) -> bool {
     return true;
 }
 
-fn update_h3_tiny_data_streak(streak: u32&, payload_len: u64, is_final_frame: bool) -> bool {
-    if !is_final_frame && payload_len < H3_EDGE_TINY_DATA_THRESHOLD {
-        streak = core::add_sat_u32(streak, 1);
-        return streak <= H3_EDGE_MAX_TINY_DATA_STREAK;
-    }
-    streak = 0;
-    return true;
+fn current_h3_edge_ms() -> u64 {
+    let dur = core::Duration { nanos: max(0, core::sim_now_ns()) };
+    return max(0, dur.as_millis()) as u64;
+}
+
+fn check_h3_tiny_data_budget(slot: H3EdgeSlot&, payload_len: u64, is_final_frame: bool) -> bool {
+    guard !is_final_frame && payload_len < H3_EDGE_TINY_DATA_THRESHOLD else { return true; }
+    return core::token_bucket_consume(slot.tiny_data_limiter, current_h3_edge_ms());
 }
 
 // Begins decoding a uni stream type varint from `data[pos..]`, buffering partial bytes.
@@ -1693,14 +1696,12 @@ fn deliver_edge_request_head(
     );
     if build_err != rfc::H3_ERR_NO_ERROR {
         free_h3_hdr_buf(h_idx);
-        emit_h3_stream_reset(slot_idx, st_idx, build_err);
-        return !slot.conn_failed;
+        return emit_h3_stream_reset(slot_idx, st_idx, build_err);
     }
     let end_now = at_msg_end == H3EdgeEndFlag.Fin;
     if end_now && st.has_content_length && st.expected_content_length != 0 {
         free_h3_hdr_buf(h_idx);
-        emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
-        return !slot.conn_failed;
+        return emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
     }
     guard enqueue_h3_event(
         slot_idx,
@@ -1742,14 +1743,12 @@ fn deliver_edge_trailers(
     );
     if tr_err != rfc::H3_ERR_NO_ERROR {
         free_h3_hdr_buf(h_idx);
-        emit_h3_stream_reset(slot_idx, st_idx, tr_err);
-        return !slot.conn_failed;
+        return emit_h3_stream_reset(slot_idx, st_idx, tr_err);
     }
     // RFC 9114 Section 4.1: HTTP Message Framing - No DATA may follow trailers, so Content-Length is final now.
     if st.has_content_length && st.body_bytes_received != st.expected_content_length {
         free_h3_hdr_buf(h_idx);
-        emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
-        return !slot.conn_failed;
+        return emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
     }
     st.msg_phase = H3EdgeMsgPhase.ExpectEofAfterTrailers;
     if at_msg_end == H3EdgeEndFlag.Fin {
@@ -1800,12 +1799,10 @@ fn decode_and_deliver_headers_section(
         return true, true;
     }
     if qerr == QpackError.MessageError {
-        emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
-        return false, true;
+        return false, emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
     }
     if qerr == QpackError.HeaderListTooLarge {
-        emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_EXCESSIVE_LOAD);
-        return false, true;
+        return false, emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
     if qerr != QpackError.None {
         return false, emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED);
@@ -1900,8 +1897,7 @@ fn start_bidi_headers_frame(
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_FRAME_UNEXPECTED);
     }
     if payload_len > H3_EDGE_HDR_SECTION_CAP {
-        emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_EXCESSIVE_LOAD);
-        return true;
+        return emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
     let role = if st.msg_phase == H3EdgeMsgPhase.ExpectHeaders {
         H3EdgeSectionRole.Request
@@ -1975,7 +1971,7 @@ fn parse_bidi_frame_header_step(
         }
         let rem_avail = core::sub_sat_i64(data.len, pos) as u64;
         let is_final_frame = end_flag == H3EdgeEndFlag.Fin && hdr.payload_len >= rem_avail;
-        if !update_h3_tiny_data_streak(st.tiny_data_streak, hdr.payload_len, is_final_frame) {
+        if !check_h3_tiny_data_budget(g_h3_edge_slots[slot_idx], hdr.payload_len, is_final_frame) {
             return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
         }
         st.frame_remaining = hdr.payload_len;
@@ -2006,8 +2002,7 @@ fn coalesce_h3_tail_data_chunk(slot_idx: i64, st_idx: i64, chunk: const u8[:]) -
     let take = min(free_space, chunk.len);
     st.body_bytes_received = core::add_sat_u64(st.body_bytes_received, take as u64);
     if st.has_content_length && st.body_bytes_received > st.expected_content_length {
-        emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
-        return -1, !slot.conn_failed;
+        return -1, emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
     }
     guard tail_ch.buf.try_append(chunk[..take]) else {
         return 0, emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_INTERNAL);
@@ -2032,8 +2027,7 @@ fn stream_data_payload_chunks(slot_idx: i64, st_idx: i64, payload: const u8[:]) 
         let next_off = core::add_sat_i64(off, take);
         st.body_bytes_received = core::add_sat_u64(st.body_bytes_received, take as u64);
         if st.has_content_length && st.body_bytes_received > st.expected_content_length {
-            emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
-            return !slot.conn_failed;
+            return emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
         }
         guard slot.queued_data_chunks < H3_EDGE_MAX_QUEUED_CHUNKS_PER_SESSION else {
             return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
@@ -2069,13 +2063,12 @@ fn handle_bidi_fin(slot_idx: i64, st_idx: i64) -> bool {
     }
     if st.msg_phase == H3EdgeMsgPhase.ExpectHeaders {
         if !st.finished {
-            emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_REQUEST_INCOMPLETE);
+            return emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_REQUEST_INCOMPLETE);
         }
         return !slot.conn_failed;
     }
     if st.has_content_length && st.body_bytes_received != st.expected_content_length {
-        emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
-        return !slot.conn_failed;
+        return emit_h3_stream_reset(slot_idx, st_idx, rfc::H3_ERR_MESSAGE_ERROR);
     }
     if !st.finished {
         if st.msg_phase == H3EdgeMsgPhase.ReadingBody {
@@ -2670,7 +2663,9 @@ fn h3_edge_reset_stream(sess: H3EdgeSession&, stream_id: u64) {
         prev = curr;
         curr = g_h3_edge_streams[curr].next_stream;
     }
-    record_reset_bidi_stream(slot, stream_id);
+    if !record_reset_bidi_stream(slot, stream_id) {
+        let _ = emit_h3_protocol_error(slot_idx, stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
+    }
 }
 
 fn pop_h3_event_for_poll(sess: H3EdgeSession&) -> i64, i64, bool {

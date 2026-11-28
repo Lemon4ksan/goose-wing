@@ -261,24 +261,6 @@ fn stage_server_ratelimit_subject<Limiter>(
     return wire::StageVerdict.Continue;
 }
 
-// RFC 6265 Section 4.2.1: Syntax - Extracts value of session cookie parameter.
-//
-// Example:
-//   cookie_hdr = "id=123; session=abc456; theme=dark"
-//   returns: "abc456"
-fn extract_session_cookie_value(cookie_hdr: const u8[:]) -> const u8[:] {
-    var tok = core::make_byte_tokenizer(cookie_hdr, ';');
-    loop {
-        let pair, ok = core::token_next(tok);
-        guard ok else { break; }
-        let k, v, has_eq = pair.split_once_byte('=');
-        if has_eq && k.trim_lws() == "session" {
-            return v.trim_lws();
-        }
-    }
-    return "";
-}
-
 // RFC 6750 Section 2.1: Authorization Request Header Field - "Bearer" 1*SP b64token
 fn is_b64token_slice(tok: const u8[:]) -> bool {
     guard tok.len > 0 && tok[0] != '=' else { return false; }

@@ -46,7 +46,7 @@ struct HarEntry {
     timings:         RequestTimings = RequestTimings { .. },
 }
 
-// Fallibly serializes a single HAR 1.2 entry object into `out`, clearing `out` on capacity overflow.
+// Fallibly serializes a single HAR 1.2 entry object into `out`, leaving `out` unchanged on capacity overflow.
 fn try_serialize_har_entry_json<B>(entry: const HarEntry&, out: B&) -> bool {
     var tmp: u8[..16384] = [];
     tmp.append("{\"startedDateTime\":");
@@ -85,11 +85,7 @@ fn try_serialize_har_entry_json<B>(entry: const HarEntry&, out: B&) -> bool {
         client_internal::format_us_as_ms(entry.timings.A, tmp);
     }
     tmp.append("}}");
-    guard out.try_append(tmp[..]) else {
-        out.clear();
-        return false;
-    }
-    return true;
+    return out.try_append(tmp[..]);
 }
 
 // Serializes a single entry object conforming to HTTP Archive (HAR 1.2) specification.

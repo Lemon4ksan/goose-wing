@@ -227,25 +227,6 @@ fn load_crl_der_file(path: const u8[:], out_crl_der: u8[..4096]&) -> bool {
 }
 
 fn stage_client_url_hsts(
-    url_buf:     u8[..2048]&,
-    hsts:        const http::HstsCache&,
-    enable_hsts: bool,
-    now_sec:     i64,
-) -> wire::StageVerdict {
-    guard enable_hsts else { return wire::StageVerdict.Continue; }
-    let host, _, _, is_http = http::split_http_url(url_buf[..]);
-    guard is_http && http::is_hsts_host(hsts, host, now_sec) else {
-        return wire::StageVerdict.Continue;
-    }
-    var upgraded_url: u8[..2048] = [];
-    guard http::hsts_upgrade_url(hsts, url_buf[..], now_sec, upgraded_url) &&
-        url_buf.try_set(upgraded_url[..]) else {
-        return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_REQUEST };
-    }
-    return wire::StageVerdict.Continue;
-}
-
-fn stage_client_url_hsts(
     current_url: core::Url&,
     hsts:        const http::HstsCache&,
     enable_hsts: bool,
