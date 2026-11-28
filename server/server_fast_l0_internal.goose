@@ -683,7 +683,7 @@ fn finish_single_pipeline_turn<Stage, B>(
     let _ = server::execute_server_pipeline_with_stage(
         server.pipeline, server.timer, local_ip, g_turn_req, now_ns, g_turn_res, future, stage,
     );
-    if server.allow_shutdown_route && g_turn_req.url[..] == "/shutdown" {
+    if server.allow_shutdown_route && g_turn_req.url[..] == "/shutdown" && g_turn_res.status_code == rfc::STATUS_OK {
         server.is_running = false;
     }
 

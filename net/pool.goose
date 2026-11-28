@@ -183,26 +183,28 @@ var g_hpack_slots: PooledHpackState[64] = [PooledHpackState { .. }; 64];
 
 // Active or idle pooled TCP/TLS/QUIC connection representation.
 struct PooledConnection {
-    conn_id:                i32                = -1,
-    key:                    PoolKey            = PoolKey { .. },
-    protocol:               NegotiatedProtocol = NegotiatedProtocol.Http11,
-    transport:              Transport          = Transport.Disconnected,
-    rx_buf:                 u8[..2048]         = [],
-    resolved_ip:            u8[..64]           = [],
-    san_hosts:              u8[..128][..4]     = [],
-    cert_valid:             bool               = true,
-    active_allocations:     i32                = 0,
-    max_concurrent_streams: i32                = 1,
-    idle_at_ns:             i64                = 0,
-    created_at_ns:          i64                = 0,
-    use_count:              i64                = 0,
-    source_exhausted:       bool               = false, // Simulates MSG_PEEK | MSG_DONTWAIT detection of EOF/FIN
-    remote_rst:             bool               = false,
-    no_new_exchanges:       bool               = false,
-    closed:                 bool               = false,
-    hpack_slot:             i16                = -1,
-    next_h2_stream_id:      u32                = 1,
-    h2_preface_sent:        bool               = false,
+    conn_id:                     i32                = -1,
+    key:                         PoolKey            = PoolKey { .. },
+    protocol:                    NegotiatedProtocol = NegotiatedProtocol.Http11,
+    transport:                   Transport          = Transport.Disconnected,
+    rx_buf:                      u8[..2048]         = [],
+    resolved_ip:                 u8[..64]           = [],
+    san_hosts:                   u8[..128][..4]     = [],
+    cert_valid:                  bool               = true,
+    active_allocations:          i32                = 0,
+    max_concurrent_streams:      i32                = 1,
+    idle_at_ns:                  i64                = 0,
+    created_at_ns:               i64                = 0,
+    use_count:                   i64                = 0,
+    source_exhausted:            bool               = false, // Simulates MSG_PEEK | MSG_DONTWAIT detection of EOF/FIN
+    remote_rst:                  bool               = false,
+    no_new_exchanges:            bool               = false,
+    closed:                      bool               = false,
+    hpack_slot:                  i16                = -1,
+    next_h2_stream_id:           u32                = 1,
+    h2_preface_sent:             bool               = false,
+    h2_peer_initial_window_size: u32                = 65535,
+    h2_peer_conn_send_window:    i64                = 65535,
 }
 
 // Lazily allocates or returns the active global HPACK dynamic table slot for an HTTP/2 connection.

@@ -476,11 +476,13 @@ fn try_dispatch_connection_turn<
     guard server::has_ready_http1_request(in_buf, hdr_scan_cursor) else {
         return false;
     }
-    if server.allow_shutdown_route && core::starts_with(in_buf, "GET /shutdown") {
+    if server.allow_shutdown_route && core::starts_with(in_buf, "GET /shutdown ") {
         var out_wire: u8[..4096] = [];
         let _, _ = server::handle_connection_wire(server, "127.0.0.1", in_buf, 0, out_wire);
         let _ = net::tcp_send(conn_fd, out_wire[..]);
-        server.is_running = false;
+        if core::starts_with(out_wire[..], "HTTP/1.1 200 ") {
+            server.is_running = false;
+        }
         return true;
     }
     serve_web_http1(server, d, conn_fd, in_buf, HandlerFn);

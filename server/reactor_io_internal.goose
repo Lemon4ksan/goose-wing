@@ -847,9 +847,12 @@ fn reactor_reassemble_client_hello(ct: const u8[:], out_ch: u8[..16384]&) -> i32
         guard out_ch.try_append(ct[body_start..next_pos]) else { return -1; }
         pos = next_pos;
         if out_ch.len >= 4 {
+            guard out_ch[0] == 0x01 else { return -1; }
             let msg_len = core::read_be_u24(out_ch[..], 1) as i64;
             guard msg_len <= 16380 else { return -1; }
-            if out_ch.len >= core::add_sat_i64(4, msg_len) {
+            let ch_total = core::add_sat_i64(4, msg_len);
+            if out_ch.len >= ch_total {
+                out_ch.resize(ch_total);
                 return 1;
             }
         }

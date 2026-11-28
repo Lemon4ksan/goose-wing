@@ -140,16 +140,17 @@ fn build_h2_request_pseudo_headers(
 }
 
 fn encode_h2_request<B>(
-    curr_method:  const u8[:],
-    current_url:  const core::Url&,
-    is_https:     bool,
-    ctx:          const RequestExecutionContext&,
-    enc_dt:       http2::DynamicTable&,
-    stream_id:    u32,
-    send_preface: bool,
-    out:          B&,
+    curr_method:     const u8[:],
+    current_url:     const core::Url&,
+    is_https:        bool,
+    ctx:             const RequestExecutionContext&,
+    enc_dt:          http2::DynamicTable&,
+    stream_id:       u32,
+    send_preface:    bool,
+    out:             B&,
+    max_send_window: i64 = rfc::H2_DEFAULT_WINDOW_SIZE,
 ) -> bool {
-    guard ctx.body.len <= (rfc::H2_DEFAULT_WINDOW_SIZE as i64) else { return false; }
+    guard ctx.body.len <= max_send_window else { return false; }
     let pseudo, ok_pseudo = build_h2_request_pseudo_headers(
         curr_method, current_url, is_https, ctx.headers,
     );
@@ -196,9 +197,7 @@ inline fn apply_h2_server_setting(
     }
     if id == rfc::H2_SETTING_INITIAL_WINDOW_SIZE {
         guard val <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
-        if val < rfc::H2_DEFAULT_WINDOW_SIZE {
-            state.retire_conn = true;
-        }
+        conn.h2_peer_initial_window_size = val;
         return true;
     }
     if id == rfc::H2_SETTING_MAX_FRAME_SIZE {
@@ -498,8 +497,15 @@ fn process_h2_non_stream_frame<B>(
         return H2RecvStatus.Continue, true;
     }
     if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
-        guard payload.len == 4 && (core::read_be_u32(payload, 0) & 0x7FFFFFFF) > 0 else {
-            return H2RecvStatus.Error, true;
+        guard payload.len == 4 else { return H2RecvStatus.Error, true; }
+        let inc = (core::read_be_u32(payload, 0) & 0x7FFFFFFF) as i64;
+        guard inc > 0 else { return H2RecvStatus.Error, true; }
+        if hdr.stream_id == 0 {
+            let next_win = core::add_sat_i64(conn.h2_peer_conn_send_window, inc);
+            guard next_win <= rfc::H2_MAX_WINDOW_SIZE else {
+                return H2RecvStatus.Error, true;
+            }
+            conn.h2_peer_conn_send_window = next_win;
         }
         return H2RecvStatus.Continue, true;
     }
@@ -749,15 +755,18 @@ fn dispatch_pooled_h2_hop(
     guard hpack_idx >= 0 else { return false; }
     let hpack_enc .= net::hpack_enc_slot(hpack_idx);
     let send_preface = !conn.h2_preface_sent;
+    let peer_stream_win: i64 = conn.h2_peer_initial_window_size;
+    let max_send_win = min(peer_stream_win, conn.h2_peer_conn_send_window);
     var wire_out: u8[..65536] = [];
     guard encode_h2_request(
-        curr_method, current_url, is_https, ctx, hpack_enc, stream_id, send_preface, wire_out,
+        curr_method, current_url, is_https, ctx, hpack_enc, stream_id, send_preface, wire_out, max_send_win,
     ) else {
         return false;
     }
     guard wing::send_all(conn.transport, wire_out[..]) else {
         return false;
     }
+    conn.h2_peer_conn_send_window = core::sub_sat_i64(conn.h2_peer_conn_send_window, ctx.body.len);
     conn.h2_preface_sent = true;
     let next_sid = core::add_sat_u64(stream_id, 2);
     if next_sid > rfc::H2_MAX_STREAM_ID {

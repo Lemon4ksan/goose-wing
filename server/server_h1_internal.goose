@@ -652,7 +652,7 @@ fn dispatch_pipelined_request<Stage, B>(
     let _ = server::execute_server_pipeline_with_stage(
         server.pipeline, server.timer, client_ip, req, now_ns, res, future, stage,
     );
-    if server.allow_shutdown_route && req.url[..] == "/shutdown" {
+    if server.allow_shutdown_route && req.url[..] == "/shutdown" && res.status_code == rfc::STATUS_OK {
         server.is_running = false;
     }
 

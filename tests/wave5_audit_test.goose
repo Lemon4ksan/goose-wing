@@ -10,9 +10,23 @@ import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
 fn test_wave5_server_hardening(sub: lit::T&) {
-    // SRV-14: Built-in /shutdown route is opt-in and disabled by default.
-    let srv = server::new_http_server("127.0.0.1", 0);
+    // SRV-14: Built-in /shutdown route is opt-in and rejected requests never stop the server.
+    var srv = server::new_http_server("127.0.0.1", 0);
     sub.assert_false(srv.allow_shutdown_route, "SRV-14 allow_shutdown_route defaults false");
+    srv.allow_shutdown_route = true;
+    srv.is_running = true;
+    var sd_out: u8[..4096] = [];
+    let _, _, _, _ = server::handle_connection_wire_pipelined_stream(
+        srv, "127.0.0.1", "GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n", 1000, sd_out,
+    );
+    sub.assert_true(srv.is_running, "SRV-14 404 /shutdown must not stop server");
+
+    // Async TLS SNI reassembly truncates coalesced trailing bytes after ClientHello.
+    var ch_coalesced: u8[..64] = [];
+    ch_coalesced.append("\x16\x03\x01\x00\x09\x01\x00\x00\x02\xAA\xBB\x14\x00\x00");
+    var ch_out: u8[..16384] = [];
+    let ch_rc = server_internal::reactor_reassemble_client_hello(ch_coalesced[..], ch_out);
+    sub.assert_true(ch_rc == 1 && ch_out.len == 6, "SNI reassembly truncates trailing bytes to 4+msg_len");
 
     // SRV-06: Route cache distinguishes identical paths with different query strings.
     var cache = server::new_http_route_cache(60000, 60000);
@@ -218,6 +232,18 @@ fn test_wave5_h2_and_h1_client_hardening(sub: lit::T&) {
         push_hdr, push_pay[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, state, ctrl_out,
     );
     sub.assert_true(st_push == client_internal::H2RecvStatus.Error, "M10 server ENABLE_PUSH=1 rejected");
+
+    // Server SETTINGS_INITIAL_WINDOW_SIZE=16384 updates conn peer window without retiring pooled H2 conn.
+    let win_hdr = http2::FrameHeader { length: 6, frame_type: rfc::H2_FRAME_SETTINGS, flags: 0, stream_id: 0 };
+    let win_pay: u8[6] = [0x00, 0x04, 0x00, 0x00, 0x40, 0x00];
+    ctrl_out.clear();
+    let st_win = client_internal::process_h2_response_frame(
+        win_hdr, win_pay[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, state, ctrl_out,
+    );
+    sub.assert_true(
+        st_win == client_internal::H2RecvStatus.Continue && !state.retire_conn && dummy_conn.h2_peer_initial_window_size == 16384,
+        "H2 peer INITIAL_WINDOW_SIZE=16384 preserves pooled reuse",
+    );
 
     // H12: 200x 1-byte H2 DATA frames coalesce WINDOW_UPDATE without overflowing ctrl_out.
     var rx_many: u8[..4096] = [];

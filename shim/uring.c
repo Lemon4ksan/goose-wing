@@ -937,14 +937,29 @@ static void free_pbuf_slot_internal(wing_pbuf_slot *ps, int ignore_busy) {
 void wing_uring_free_pbuf_ring(uint64_t handle) {
     if (handle == 0 || handle > WING_URING_MAX_PBUF_RINGS) return;
     wing_pbuf_slot *ps = &g_pbuf_rings[handle - 1];
+    wing_uring_mmap_ctx *uctx = NULL;
     pthread_mutex_lock(&g_uring_lifecycle_lock);
     if (__atomic_load_n(&ps->active, __ATOMIC_ACQUIRE) != 2) {
+        pthread_mutex_unlock(&g_uring_lifecycle_lock);
+        return;
+    }
+    for (int i = 0; i < WING_URING_MAX_RINGS; i++) {
+        if (__atomic_load_n(&g_uring_rings[i].active, __ATOMIC_ACQUIRE) == 2 &&
+            g_uring_rings[i].ring_id == ps->ring_id) {
+            uctx = &g_uring_rings[i];
+            __atomic_add_fetch(&uctx->refcount, 1, __ATOMIC_ACQ_REL);
+            break;
+        }
+    }
+    if (!uctx) {
+        // Owning ring is already closing; wing_uring_close will reclaim this slot after draining refcount.
         pthread_mutex_unlock(&g_uring_lifecycle_lock);
         return;
     }
     __atomic_store_n(&ps->active, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_uring_lifecycle_lock);
     free_pbuf_slot_internal(ps, 0);
+    release_uring_ctx(uctx);
 }
 
 int32_t wing_uring_read_pbuf(uint64_t handle, uint16_t bid, int32_t len, wing_uring_bytes_rw dst) {
@@ -1006,7 +1021,23 @@ void wing_uring_close(int64_t ring_fd) {
             break;
         }
     }
+    pthread_mutex_unlock(&g_uring_lifecycle_lock);
+
+    if (already_closing) {
+        return;
+    }
+
+    // Drain all active callers referencing closing_ctx (including concurrent pbuf alloc/free)
+    // BEFORE claiming remaining PBUF_RING slots, touching SQ/CQ rings, or closing ring_fd.
+    if (closing_ctx != NULL) {
+        (void)__atomic_add_fetch(&g_uring_close_gen, 1, __ATOMIC_ACQ_REL);
+        while (__atomic_load_n(&closing_ctx->refcount, __ATOMIC_ACQUIRE) != 0) {
+            wing_cpu_pause();
+        }
+    }
+
     if (closing_ring_id != 0) {
+        pthread_mutex_lock(&g_uring_lifecycle_lock);
         for (int i = 0; i < WING_URING_MAX_PBUF_RINGS; i++) {
             if (__atomic_load_n(&g_pbuf_rings[i].active, __ATOMIC_ACQUIRE) == 2 &&
                 g_pbuf_rings[i].ring_id == closing_ring_id) {
@@ -1014,19 +1045,7 @@ void wing_uring_close(int64_t ring_fd) {
                 claimed_pbuf_mask |= (1ULL << i);
             }
         }
-    }
-    pthread_mutex_unlock(&g_uring_lifecycle_lock);
-
-    if (already_closing) {
-        return;
-    }
-
-    // Drain all active callers referencing closing_ctx BEFORE touching SQ/CQ rings or closing ring_fd.
-    if (closing_ctx != NULL) {
-        (void)__atomic_add_fetch(&g_uring_close_gen, 1, __ATOMIC_ACQ_REL);
-        while (__atomic_load_n(&closing_ctx->refcount, __ATOMIC_ACQUIRE) != 0) {
-            wing_cpu_pause();
-        }
+        pthread_mutex_unlock(&g_uring_lifecycle_lock);
     }
 
     if (closing_ctx != NULL && closing_ctx->sqes_ptr != NULL && closing_ctx->sqes_ptr != MAP_FAILED) {

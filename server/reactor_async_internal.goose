@@ -74,6 +74,7 @@ struct AsyncHttpConn {
     tx_len:             i32          = 0,
     last_active_ns:     u64          = 0,
     header_deadline_ns: u64          = 0,
+    body_deadline_ns:   u64          = 0,
     parked_count:       u16          = 0,
     in_use:             bool         = false,
     is_h2:              bool         = false,
@@ -611,6 +612,7 @@ fn step_async_h1_request<H, App>(
 
     pooled_buf_consume(reactor.buf_items, reactor.buf_free, conn.rx_off, conn.rx_cap, conn.rx_len, consumed);
     conn.header_deadline_ns = 0;
+    conn.body_deadline_ns = 0;
     if conn.rx_len > 0 &&
         core::fast_find_crlfcrlf(pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len)) < 0 {
         arm_async_conn_header_deadline(conn, server, reactor.cur_now_ns);
@@ -670,8 +672,8 @@ inline fn arm_async_conn_header_deadline(conn: AsyncHttpConn&, server: const ser
 }
 
 inline fn arm_async_conn_body_deadline(conn: AsyncHttpConn&, server: const server::HttpServer&, now_ns: u64) {
-    if conn.header_deadline_ns == 0 && server.read_body_timeout_ms > 0 {
-        conn.header_deadline_ns = core::add_sat_u64(
+    if conn.body_deadline_ns == 0 && server.read_body_timeout_ms > 0 {
+        conn.body_deadline_ns = core::add_sat_u64(
             now_ns, core::mul_sat_u64(server.read_body_timeout_ms, 1000000),
         );
     }
@@ -716,6 +718,7 @@ fn handle_http_data_event<H, App>(
             conn.is_h2 = true;
             conn.h2_init = true;
             conn.header_deadline_ns = 0;
+            conn.body_deadline_ns = 0;
         } else if core::fast_find_crlfcrlf(
             pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len),
         ) >= 0 {
@@ -781,7 +784,9 @@ fn sweep_async_reactor_timeouts<H>(
         sweep_async_h2_conn_slabs(host, server, reactor, c_idx, now_ns);
         guard reactor.conns[c_idx].in_use && server.pipeline.enable_slowloris_timer else { continue; }
         let hdr_dl = reactor.conns[c_idx].header_deadline_ns;
-        if !reactor.conns[c_idx].pending_h1_sync && hdr_dl > 0 && now_ns >= hdr_dl {
+        let body_dl = reactor.conns[c_idx].body_deadline_ns;
+        let dl_expired = (hdr_dl > 0 && now_ns >= hdr_dl) || (body_dl > 0 && now_ns >= body_dl);
+        if !reactor.conns[c_idx].pending_h1_sync && dl_expired {
             close_async_http_conn(host, server, reactor, c_idx);
             continue;
         }
