@@ -36,28 +36,33 @@ def unhex(tok: str) -> bytes:
     return bytes.fromhex(tok)
 
 
-def build_binaries(build_dir: str) -> tuple[str, str]:
+def build_binaries(build_dir: str, reuse: bool = False) -> tuple[str, str]:
+    os.makedirs(build_dir, exist_ok=True)
     go_bin = os.path.join(build_dir, "urloracle.exe" if os.name == "nt" else "urloracle")
     wing_bin = os.path.join(build_dir, "url_verdict.exe" if os.name == "nt" else "url_verdict")
 
-    res_go = subprocess.run(
-        ["go", "build", "-o", go_bin, os.path.join(REPO_ROOT, "tests", "fuzz", "urloracle.go")],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-    )
-    if res_go.returncode != 0:
-        raise RuntimeError(f"go build urloracle failed:\n{res_go.stderr}")
+    if not (reuse and os.path.exists(go_bin)):
+        res_go = subprocess.run(
+            ["go", "build", "-o", go_bin, os.path.join(REPO_ROOT, "tests", "fuzz", "urloracle.go")],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if res_go.returncode != 0:
+            raise RuntimeError(f"go build urloracle failed:\n{res_go.stderr}")
 
-    goose_cmd = ["goose", "build"]
-    if os.name == "nt":
-        goose_cmd.extend(["--cc", "gcc"])
-    goose_cmd.extend(
-        ["-O2", os.path.join(REPO_ROOT, "tests", "fuzz", "url_verdict.goose"), "-o", wing_bin]
-    )
-    res_wing = subprocess.run(goose_cmd, cwd=REPO_ROOT, capture_output=True, text=True)
-    if res_wing.returncode != 0:
-        raise RuntimeError(f"goose build url_verdict failed:\n{res_wing.stderr}\n{res_wing.stdout}")
+    if not (reuse and os.path.exists(wing_bin)):
+        goose_cmd = ["goose", "build"]
+        if os.name == "nt":
+            goose_cmd.extend(["--cc", "gcc"])
+        goose_cmd.extend(
+            ["-O2", os.path.join(REPO_ROOT, "tests", "fuzz", "url_verdict.goose"), "-o", wing_bin]
+        )
+        res_wing = subprocess.run(goose_cmd, cwd=REPO_ROOT, capture_output=True, text=True)
+        if res_wing.returncode != 0:
+            raise RuntimeError(
+                f"goose build url_verdict failed:\n{res_wing.stderr}\n{res_wing.stdout}"
+            )
 
     return go_bin, wing_bin
 
@@ -358,64 +363,70 @@ def classify_case(
         and op == "P"
     ):
         return "expected_spec_diff", "special_scheme_without_slashes"
-    # 2. Standalone parse dot-segment normalization or %2e (WHATWG collapses on Parse; Go leaves raw)
-    if (
-        sch_str in SPECIAL_SCHEMES
-        and go_path.replace(b"%2e", b".").replace(b"%2E", b".") != wg_path
-        and rfc3986_remove_dot_segments(go_path.replace(b"%2e", b".").replace(b"%2E", b"."))
-        == wg_path
-        and all(d.startswith("path:") for d in diffs)
-    ):
-        return "expected_spec_diff", "whatwg_dot_segment_normalization"
-    # Same dot-segment + space-in-path normalization combined
-    go_path_norm = rfc3986_remove_dot_segments(go_path.replace(b"%2e", b".").replace(b"%2E", b"."))
-    if go_path_norm.replace(b"%20", b" ") == wg_path and all(d.startswith("path:") for d in diffs):
-        return "expected_spec_diff", "path_dot_or_space_repr"
-    # 3. Special scheme backslash -> slash in WHATWG
+    # 2. Special scheme backslash -> slash in WHATWG
     if b"\\" in raw and sch_str in SPECIAL_SCHEMES:
         return "expected_spec_diff", "backslash_in_special_scheme"
-    # 4. Same-scheme relative reference like "http:g" against http base
+    # 3. Same-scheme relative reference like "http:g" against http base
     if op == "R" and b":" in inp_b and b"://" not in inp_b:
         return "expected_spec_diff", "same_scheme_relative_ref"
-    # 5. Trailing empty ? or # or unescaped # in fragment (Go %23 vs WHATWG #)
-    if (b"?" in raw or b"#" in raw) and all(d.startswith(("query:", "frag:")) for d in diffs):
-        if go["frag"].replace(b"%23", b"#") == wg_f and go["query"] == wg_q:
-            return "expected_spec_diff", "fragment_hash_encoding"
-        if (go["query"] == b"" and wg["query"] == b"?") or (
-            go["frag"] == b"" and wg["frag"] == b"#"
-        ):
-            return "expected_spec_diff", "empty_query_or_hash_delimiter"
-    # 5b. RFC 3986 §5.2.2 / WHATWG empty or '#' relative reference drops base fragment (Go keeps base #frag)
-    if op == "R" and inp_b in (b"", b"#") and diffs == [f"frag:{go['frag']!r}!={wg_f!r}"] and wg_f == b"":
-        return "expected_spec_diff", "rfc3986_empty_ref_drops_base_frag"
-    # 6. Non-special opaque schemes
+    # 4. Non-special opaque schemes
     if sch_str not in SPECIAL_SCHEMES and all(
         d.startswith(("path:", "host:", "auth:", "frag:")) for d in diffs
     ):
         return "expected_spec_diff", "non_special_opaque_scheme"
-    # 7. Percent-encoded credentials/paths
+    # 5. Percent-encoded credentials/paths
     if b"%" in raw and all(d.startswith(("auth:", "path:", "host:")) for d in diffs):
         return "expected_spec_diff", "percent_encoding_repr"
-    # 7a. WHATWG §4.3 embedded '@' in userinfo percent-encoded as '%40' (Go keeps raw '@')
-    if (
-        raw.count(b"@") >= 2
-        and all(d.startswith("auth:") for d in diffs)
-        and go["user"].replace(b"@", b"%40") == wg["user"]
-        and go["pass"].replace(b"@", b"%40") == wg["pass"]
-    ):
-        return "expected_spec_diff", "whatwg_userinfo_at_escape"
-    # 7b. WHATWG §3.5 decimal/partial IPv4 host normalization (e.g. '12' -> '0.0.0.12', '127.0.' -> '127.0.0.0')
-    if sch_str in SPECIAL_SCHEMES and all(d.startswith("host:") for d in diffs):
-        expected_ipv4 = _whatwg_expected_ipv4(go["host"])
-        if expected_ipv4 is not None and expected_ipv4 == wg["host"]:
-            return "expected_spec_diff", "whatwg_ipv4_host_normalization"
-    # 8. Space / unescaped ASCII in path/query/frag
+    # 6. Space / unescaped ASCII in path/query/frag
     if any(b < 0x21 or b >= 0x7F for b in raw) and all(
         d.startswith(("path:", "query:", "frag:", "auth:")) for d in diffs
     ):
         return "expected_spec_diff", "whatwg_percent_encode_or_trim"
 
-    return "unexpected_mismatch", "; ".join(diffs)
+    # 7. Component-wise known WHATWG vs Go net/url differences (composable when multiple occur together)
+    go_path_norm = rfc3986_remove_dot_segments(go_path.replace(b"%2e", b".").replace(b"%2E", b"."))
+    remaining: list[str] = []
+    reasons: list[str] = []
+    for d in diffs:
+        if d.startswith("host:") and sch_str in SPECIAL_SCHEMES:
+            expected_ipv4 = _whatwg_expected_ipv4(go["host"])
+            if expected_ipv4 is not None and expected_ipv4 == wg["host"]:
+                reasons.append("whatwg_ipv4_host_normalization")
+                continue
+        elif d.startswith("path:") and sch_str in SPECIAL_SCHEMES:
+            if go_path_norm == wg_path:
+                reasons.append("whatwg_dot_segment_normalization")
+                continue
+            if go_path_norm.replace(b"%20", b" ") == wg_path:
+                reasons.append("path_dot_or_space_repr")
+                continue
+        elif d.startswith("auth:") and raw.count(b"@") >= 2:
+            if (
+                go["user"].replace(b"@", b"%40") == wg["user"]
+                and go["pass"].replace(b"@", b"%40") == wg["pass"]
+            ):
+                reasons.append("whatwg_userinfo_at_escape")
+                continue
+        elif d.startswith("frag:"):
+            if (b"?" in raw or b"#" in raw) and go["frag"].replace(b"%23", b"#") == wg_f:
+                reasons.append("fragment_hash_encoding")
+                continue
+            if b"#" in raw and go["frag"] == b"" and wg["frag"] == b"#":
+                reasons.append("empty_query_or_hash_delimiter")
+                continue
+            if op == "R" and inp_b in (b"", b"#") and wg_f == b"":
+                reasons.append("rfc3986_empty_ref_drops_base_frag")
+                continue
+        elif d.startswith("query:"):
+            if b"?" in raw and go["query"] == b"" and wg["query"] == b"?":
+                reasons.append("empty_query_or_hash_delimiter")
+                continue
+        remaining.append(d)
+
+    if not remaining and reasons:
+        return "expected_spec_diff", "+".join(reasons)
+
+    return "unexpected_mismatch", "; ".join(remaining)
 
 
 def _whatwg_expected_ipv4(host_b: bytes) -> bytes | None:
@@ -456,6 +467,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="URL differential harness (wing vs Go net/url)")
     ap.add_argument("--random", type=int, default=1000, help="Number of random URL cases")
     ap.add_argument("--seed", type=int, default=20261113, help="PRNG seed")
+    ap.add_argument(
+        "--bin-dir", default="", help="Optional cache directory to reuse compiled oracle binaries"
+    )
     ap.add_argument("-v", "--verbose", action="store_true", help="Print sample diffs")
     args = ap.parse_args()
 
@@ -463,7 +477,7 @@ def main() -> int:
     cases = curated_cases() + random_cases(args.random, args.seed)
 
     with tempfile.TemporaryDirectory(prefix="wing_url_diff_") as tmpdir:
-        go_bin, wing_bin = build_binaries(tmpdir)
+        go_bin, wing_bin = build_binaries(args.bin_dir or tmpdir, reuse=bool(args.bin_dir))
         batch_path = os.path.join(tmpdir, "batch.txt")
         with open(batch_path, "w", encoding="ascii", newline="\n") as f:
             for op, a, b, _ in cases:

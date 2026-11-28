@@ -29,11 +29,13 @@ from pathlib import Path
 VectorTuple = tuple[str, list[bytes], str]
 
 
-def build_oracle(root: Path, cc: str) -> Path:
+def build_oracle(root: Path, cc: str, reuse: bool = False) -> Path:
     cache_dir = root / ".lit" / "cache" / "fuzz"
     cache_dir.mkdir(parents=True, exist_ok=True)
     exe_name = "diff_oracle.exe" if os.name == "nt" else "diff_oracle"
     exe_path = cache_dir / exe_name
+    if reuse and exe_path.exists():
+        return exe_path
     src_path = root / "tests" / "fuzz" / "diff_oracle.goose"
 
     cmd = ["goose", "build", "--cc", cc, "-O2", "-o", str(exe_path), str(src_path)]
@@ -213,7 +215,9 @@ def load_wycheproof_vectors(wycheproof_dir: Path) -> list[VectorTuple]:
                     continue
                 msg = bytes.fromhex(tc["msg"])
                 sig = bytes.fromhex(tc["sig"])
-                vectors.append((ecdsa_op, [pub, msg, sig], "OK" if tc["result"] == "valid" else "ERR"))
+                vectors.append(
+                    (ecdsa_op, [pub, msg, sig], "OK" if tc["result"] == "valid" else "ERR")
+                )
 
     # 8. RSA PKCS#1 v1.5 and RSASSA-PSS verification
     rsa_files = (
@@ -249,7 +253,9 @@ def load_wycheproof_vectors(wycheproof_dir: Path) -> list[VectorTuple]:
                 sig = bytes.fromhex(tc["sig"])
                 if len(msg) > 8192 or len(sig) > 8192:
                     continue
-                vectors.append((rsa_op, [packed_ne, msg, sig], "OK" if tc["result"] == "valid" else "ERR"))
+                vectors.append(
+                    (rsa_op, [packed_ne, msg, sig], "OK" if tc["result"] == "valid" else "ERR")
+                )
 
     # 9. ML-KEM-768 (FIPS 203)
     mlkem_file = wycheproof_dir / "mlkem_768_test.json"
@@ -442,27 +448,28 @@ def main() -> int:
         default="",
         help="Optional path to Google Wycheproof JSON testvectors directory",
     )
+    parser.add_argument(
+        "--reuse-oracle",
+        action="store_true",
+        help="Reuse existing .lit/cache/fuzz/diff_oracle binary if already built",
+    )
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
     try:
-        oracle_exe = build_oracle(root, args.cc)
+        oracle_exe = build_oracle(root, args.cc, reuse=args.reuse_oracle)
     except RuntimeError:
         return 1
 
-    wp_dir = (
-        Path(args.wycheproof_dir)
-        if args.wycheproof_dir
-        else (
-            root
-            / "vendor"
-            / "uWebSockets"
-            / "uSockets"
-            / "boringssl"
-            / "third_party"
-            / "wycheproof_testvectors"
-        )
+    wp_rel = (
+        Path("uWebSockets") / "uSockets" / "boringssl" / "third_party" / "wycheproof_testvectors"
     )
+    if args.wycheproof_dir:
+        wp_dir = Path(args.wycheproof_dir)
+    elif (root / "vendor" / wp_rel).exists():
+        wp_dir = root / "vendor" / wp_rel
+    else:
+        wp_dir = root / ".lit" / "cache" / "fuzz" / "vendor" / wp_rel
 
     rng = random.Random(args.seed)
     vectors, wp_count = generate_vectors(rng, args.rounds, wp_dir)

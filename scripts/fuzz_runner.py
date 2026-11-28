@@ -48,7 +48,15 @@ STATUS_FILE = LIT_DIR / "fuzz_status.json"
 STOP_SIGNAL_FILE = LIT_DIR / "fuzz_stop.signal"
 LOG_FILE = LIT_DIR / "fuzz_background.log"
 
-MAX_EVOLVED_PER_TARGET = 512
+MAX_EVOLVED_PER_TARGET = 1024
+MAX_NATIVE_EVOLVED_SAMPLE = 32
+MAX_NATIVE_BATCH_FILES = 64
+
+VENDOR_ROOT = (
+    Path(os.environ["WING_VENDOR_DIR"])
+    if os.environ.get("WING_VENDOR_DIR")
+    else (ROOT / "vendor" if (ROOT / "vendor").exists() else (LIT_DIR / "vendor"))
+)
 
 # Windows process creation flags for zero-console, zero-lag background execution:
 # CREATE_NO_WINDOW (0x08000000) prevents flashing console windows.
@@ -57,7 +65,11 @@ MAX_EVOLVED_PER_TARGET = 512
 # peer jobs (e.g. compilers) do not starve wall-clock DoS timers.
 _MANAGED_BY_LAPTOPD = bool(os.environ.get("LAPTOP_JOB_ID"))
 WIN_HEADLESS_IDLE_FLAGS = (
-    (subprocess.CREATE_NO_WINDOW if _MANAGED_BY_LAPTOPD else (subprocess.CREATE_NO_WINDOW | 0x00000040))
+    (
+        subprocess.CREATE_NO_WINDOW
+        if _MANAGED_BY_LAPTOPD
+        else (subprocess.CREATE_NO_WINDOW | 0x00000040)
+    )
     if os.name == "nt"
     else 0
 )
@@ -93,38 +105,38 @@ ALL_TARGETS = [
     "x509_pki_quic_retry",
 ]
 
-BORINGSSL_FUZZ = ROOT / "vendor" / "uWebSockets" / "uSockets" / "boringssl" / "fuzz"
-S2N_FUZZ = ROOT / "vendor" / "s2n-tls" / "tests" / "fuzz" / "corpus"
+BORINGSSL_FUZZ = VENDOR_ROOT / "uWebSockets" / "uSockets" / "boringssl" / "fuzz"
+S2N_FUZZ = VENDOR_ROOT / "s2n-tls" / "tests" / "fuzz" / "corpus"
 
 CORPUS_ROOTS: dict[str, list[Path]] = {
     "h3_conn": [
-        ROOT / "vendor" / "nghttp3" / "fuzz" / "corpus" / "fuzz_http3serverreq",
-        ROOT / "vendor" / "h2o" / "fuzz" / "http3-corpus",
-        ROOT / "vendor" / "quiche" / "fuzz" / "corpus" / "qpack_decode",
+        VENDOR_ROOT / "nghttp3" / "fuzz" / "corpus" / "fuzz_http3serverreq",
+        VENDOR_ROOT / "h2o" / "fuzz" / "http3-corpus",
+        VENDOR_ROOT / "quiche" / "fuzz" / "corpus" / "qpack_decode",
     ],
     "h3_qpack": [
-        ROOT / "vendor" / "nghttp3" / "fuzz" / "corpus" / "fuzz_qpackdecoder",
-        ROOT / "vendor" / "quiche" / "fuzz" / "corpus" / "qpack_decode",
+        VENDOR_ROOT / "nghttp3" / "fuzz" / "corpus" / "fuzz_qpackdecoder",
+        VENDOR_ROOT / "quiche" / "fuzz" / "corpus" / "qpack_decode",
     ],
     "quic_pkt": [
-        ROOT / "vendor" / "ngtcp2" / "fuzz" / "corpus",
-        ROOT / "vendor" / "h2o" / "deps" / "quicly" / "fuzz" / "packet-corpus",
-        ROOT / "vendor" / "quiche" / "fuzz" / "corpus" / "packet_recv_server",
-        ROOT / "vendor" / "quiche" / "fuzz" / "corpus" / "packet_recv_client",
+        VENDOR_ROOT / "ngtcp2" / "fuzz" / "corpus",
+        VENDOR_ROOT / "h2o" / "deps" / "quicly" / "fuzz" / "packet-corpus",
+        VENDOR_ROOT / "quiche" / "fuzz" / "corpus" / "packet_recv_server",
+        VENDOR_ROOT / "quiche" / "fuzz" / "corpus" / "packet_recv_client",
     ],
     "quic_rob": [
-        ROOT / "vendor" / "ngtcp2" / "fuzz" / "corpus",
-        ROOT / "vendor" / "h2o" / "deps" / "quicly" / "fuzz" / "packet-corpus",
+        VENDOR_ROOT / "ngtcp2" / "fuzz" / "corpus",
+        VENDOR_ROOT / "h2o" / "deps" / "quicly" / "fuzz" / "packet-corpus",
     ],
     "quic_conn": [
-        ROOT / "vendor" / "ngtcp2" / "fuzz" / "corpus",
-        ROOT / "vendor" / "quiche" / "fuzz" / "corpus" / "packet_recv_server",
-        ROOT / "vendor" / "quiche" / "fuzz" / "corpus" / "packets_posths_server",
+        VENDOR_ROOT / "ngtcp2" / "fuzz" / "corpus",
+        VENDOR_ROOT / "quiche" / "fuzz" / "corpus" / "packet_recv_server",
+        VENDOR_ROOT / "quiche" / "fuzz" / "corpus" / "packets_posths_server",
     ],
     "tls13": [
-        ROOT / "vendor" / "rustls" / "fuzz" / "corpus",
-        ROOT / "vendor" / "picotls" / "fuzz" / "fuzz-client-hello-corpus",
-        ROOT / "vendor" / "picotls" / "fuzz" / "fuzz-server-hello-corpus",
+        VENDOR_ROOT / "rustls" / "fuzz" / "corpus",
+        VENDOR_ROOT / "picotls" / "fuzz" / "fuzz-client-hello-corpus",
+        VENDOR_ROOT / "picotls" / "fuzz" / "fuzz-server-hello-corpus",
         S2N_FUZZ / "s2n_client_hello_recv_fuzz_test",
         S2N_FUZZ / "s2n_server_hello_recv_test",
         BORINGSSL_FUZZ / "client_corpus",
@@ -137,10 +149,9 @@ CORPUS_ROOTS: dict[str, list[Path]] = {
         BORINGSSL_FUZZ / "verify_name_match_fuzzer_corpus",
     ],
     "ws_grpc": [
-        ROOT / "vendor" / "tungstenite" / "fuzz" / "seeds" / "read_message_server",
-        ROOT / "vendor" / "uWebSockets" / "fuzzing" / "WebSocket_seed_corpus",
-        ROOT
-        / "vendor"
+        VENDOR_ROOT / "tungstenite" / "fuzz" / "seeds" / "read_message_server",
+        VENDOR_ROOT / "uWebSockets" / "fuzzing" / "WebSocket_seed_corpus",
+        VENDOR_ROOT
         / "libwebsockets"
         / "minimal-examples-lowlevel"
         / "raw"
@@ -148,76 +159,76 @@ CORPUS_ROOTS: dict[str, list[Path]] = {
         / "fuzz",
     ],
     "url_cookie_sfv": [
-        ROOT / "vendor" / "sfparse" / "fuzz" / "corpus",
-        ROOT / "vendor" / "h2o" / "fuzz" / "url-corpus",
-        ROOT / "vendor" / "uWebSockets" / "fuzzing" / "TopicTree_seed_corpus",
+        VENDOR_ROOT / "sfparse" / "fuzz" / "corpus",
+        VENDOR_ROOT / "h2o" / "fuzz" / "url-corpus",
+        VENDOR_ROOT / "uWebSockets" / "fuzzing" / "TopicTree_seed_corpus",
     ],
     "http1": [
-        ROOT / "vendor" / "sfparse" / "fuzz" / "corpus",
-        ROOT / "vendor" / "h2o" / "fuzz" / "http1-corpus",
-        ROOT / "vendor" / "uWebSockets" / "fuzzing" / "Http_seed_corpus",
+        VENDOR_ROOT / "sfparse" / "fuzz" / "corpus",
+        VENDOR_ROOT / "h2o" / "fuzz" / "http1-corpus",
+        VENDOR_ROOT / "uWebSockets" / "fuzzing" / "Http_seed_corpus",
     ],
     "h2_hpack": [
-        ROOT / "vendor" / "nghttp3" / "fuzz" / "corpus" / "fuzz_qpackdecoder",
-        ROOT / "vendor" / "nghttp2" / "fuzz" / "corpus",
-        ROOT / "vendor" / "h2o" / "fuzz" / "http2-corpus",
+        VENDOR_ROOT / "nghttp3" / "fuzz" / "corpus" / "fuzz_qpackdecoder",
+        VENDOR_ROOT / "nghttp2" / "fuzz" / "corpus",
+        VENDOR_ROOT / "h2o" / "fuzz" / "http2-corpus",
     ],
     "h2_session": [
-        ROOT / "vendor" / "nghttp3" / "fuzz" / "corpus" / "fuzz_http3serverreq",
-        ROOT / "vendor" / "h2o" / "fuzz" / "http2-corpus",
-        ROOT / "vendor" / "nghttp2" / "fuzz" / "corpus",
+        VENDOR_ROOT / "nghttp3" / "fuzz" / "corpus" / "fuzz_http3serverreq",
+        VENDOR_ROOT / "h2o" / "fuzz" / "http2-corpus",
+        VENDOR_ROOT / "nghttp2" / "fuzz" / "corpus",
     ],
     "compress_decoders": [
-        ROOT / "vendor" / "h2o" / "fuzz" / "http1-corpus",
-        ROOT / "vendor" / "sfparse" / "fuzz" / "corpus",
+        VENDOR_ROOT / "h2o" / "fuzz" / "http1-corpus",
+        VENDOR_ROOT / "sfparse" / "fuzz" / "corpus",
     ],
     "dict_roundtrip": [
-        ROOT / "vendor" / "sfparse" / "fuzz" / "corpus",
-        ROOT / "vendor" / "h2o" / "fuzz" / "url-corpus",
+        VENDOR_ROOT / "sfparse" / "fuzz" / "corpus",
+        VENDOR_ROOT / "h2o" / "fuzz" / "url-corpus",
     ],
     "crypto_aead_kdf": [
-        ROOT / "vendor" / "picotls" / "fuzz" / "fuzz-client-hello-corpus",
+        VENDOR_ROOT / "picotls" / "fuzz" / "fuzz-client-hello-corpus",
         S2N_FUZZ / "s2n_tls13_client_finished_recv_test",
         S2N_FUZZ / "s2n_tls13_server_finished_recv_test",
     ],
     "jose_jwt_jwe_oauth": [
-        ROOT / "vendor" / "sfparse" / "fuzz" / "corpus",
-        ROOT / "vendor" / "h2o" / "fuzz" / "url-corpus",
-        ROOT / "vendor" / "cjose" / "test",
+        VENDOR_ROOT / "sfparse" / "fuzz" / "corpus",
+        VENDOR_ROOT / "h2o" / "fuzz" / "url-corpus",
+        VENDOR_ROOT / "cjose" / "test",
     ],
     "idna_psl_url_ip": [
-        ROOT / "vendor" / "libpsl" / "fuzz" / "libpsl_load_dafsa_fuzzer.in",
-        ROOT / "vendor" / "libpsl" / "fuzz" / "libpsl_fuzzer.in",
-        ROOT / "vendor" / "h2o" / "fuzz" / "url-corpus",
+        VENDOR_ROOT / "libpsl" / "fuzz" / "libpsl_load_dafsa_fuzzer.in",
+        VENDOR_ROOT / "libpsl" / "fuzz" / "libpsl_fuzzer.in",
+        VENDOR_ROOT / "h2o" / "fuzz" / "url-corpus",
     ],
     "http_ext_headers_trace": [
-        ROOT / "vendor" / "sfparse" / "fuzz" / "corpus",
-        ROOT / "vendor" / "h2o" / "fuzz" / "http1-corpus",
+        VENDOR_ROOT / "sfparse" / "fuzz" / "corpus",
+        VENDOR_ROOT / "h2o" / "fuzz" / "http1-corpus",
     ],
     "multipart_writer": [
-        ROOT / "vendor" / "h2o" / "fuzz" / "http1-corpus",
-        ROOT / "vendor" / "uWebSockets" / "fuzzing" / "Http_seed_corpus",
+        VENDOR_ROOT / "h2o" / "fuzz" / "http1-corpus",
+        VENDOR_ROOT / "uWebSockets" / "fuzzing" / "Http_seed_corpus",
     ],
     "tls_endpoint": [
-        ROOT / "vendor" / "rustls" / "fuzz" / "corpus",
+        VENDOR_ROOT / "rustls" / "fuzz" / "corpus",
         BORINGSSL_FUZZ / "client_corpus",
         BORINGSSL_FUZZ / "server_corpus",
         S2N_FUZZ / "s2n_client_fuzz_test",
         S2N_FUZZ / "s2n_server_fuzz_test",
     ],
     "stream_flow_control": [
-        ROOT / "vendor" / "ngtcp2" / "fuzz" / "corpus",
-        ROOT / "vendor" / "quiche" / "fuzz" / "corpus" / "packets_posths_server",
-        ROOT / "vendor" / "h2o" / "fuzz" / "http2-corpus",
+        VENDOR_ROOT / "ngtcp2" / "fuzz" / "corpus",
+        VENDOR_ROOT / "quiche" / "fuzz" / "corpus" / "packets_posths_server",
+        VENDOR_ROOT / "h2o" / "fuzz" / "http2-corpus",
     ],
     "dst_world": [
-        ROOT / "vendor" / "ngtcp2" / "fuzz" / "corpus",
-        ROOT / "vendor" / "quiche" / "fuzz" / "corpus" / "packet_recv_server",
+        VENDOR_ROOT / "ngtcp2" / "fuzz" / "corpus",
+        VENDOR_ROOT / "quiche" / "fuzz" / "corpus" / "packet_recv_server",
     ],
     "ingress_budget": [
-        ROOT / "vendor" / "h2o" / "fuzz" / "http1-corpus",
-        ROOT / "vendor" / "h2o" / "fuzz" / "http2-corpus",
-        ROOT / "vendor" / "uWebSockets" / "fuzzing" / "Http_seed_corpus",
+        VENDOR_ROOT / "h2o" / "fuzz" / "http1-corpus",
+        VENDOR_ROOT / "h2o" / "fuzz" / "http2-corpus",
+        VENDOR_ROOT / "uWebSockets" / "fuzzing" / "Http_seed_corpus",
     ],
     "crypto_pk_kem": [
         BORINGSSL_FUZZ / "spki_corpus",
@@ -230,14 +241,14 @@ CORPUS_ROOTS: dict[str, list[Path]] = {
     ],
     "hpke_ohttp_privacypass": [
         BORINGSSL_FUZZ / "decode_client_hello_inner_corpus",
-        ROOT / "vendor" / "sfparse" / "fuzz" / "corpus",
-        ROOT / "vendor" / "h2o" / "fuzz" / "http1-corpus",
-        ROOT / "vendor" / "quiche" / "fuzz" / "corpus" / "packet_recv_client",
+        VENDOR_ROOT / "sfparse" / "fuzz" / "corpus",
+        VENDOR_ROOT / "h2o" / "fuzz" / "http1-corpus",
+        VENDOR_ROOT / "quiche" / "fuzz" / "corpus" / "packet_recv_client",
     ],
     "http_sig_digest_auth": [
-        ROOT / "vendor" / "sfparse" / "fuzz" / "corpus",
-        ROOT / "vendor" / "h2o" / "fuzz" / "http1-corpus",
-        ROOT / "vendor" / "uWebSockets" / "fuzzing" / "Http_seed_corpus",
+        VENDOR_ROOT / "sfparse" / "fuzz" / "corpus",
+        VENDOR_ROOT / "h2o" / "fuzz" / "http1-corpus",
+        VENDOR_ROOT / "uWebSockets" / "fuzzing" / "Http_seed_corpus",
     ],
     "x509_pki_quic_retry": [
         BORINGSSL_FUZZ / "read_pem_corpus",
@@ -247,9 +258,9 @@ CORPUS_ROOTS: dict[str, list[Path]] = {
         BORINGSSL_FUZZ / "ocsp_parse_ocsp_response_data_fuzzer_corpus",
         S2N_FUZZ / "s2n_openssl_diff_pem_parsing_test",
         S2N_FUZZ / "s2n_stuffer_pem_fuzz_test",
-        ROOT / "vendor" / "grpc-go" / "security" / "advancedtls" / "testdata" / "crl",
-        ROOT / "vendor" / "quiche" / "fuzz" / "corpus" / "packet_recv_server",
-        ROOT / "vendor" / "ngtcp2" / "fuzz" / "corpus",
+        VENDOR_ROOT / "grpc-go" / "security" / "advancedtls" / "testdata" / "crl",
+        VENDOR_ROOT / "quiche" / "fuzz" / "corpus" / "packet_recv_server",
+        VENDOR_ROOT / "ngtcp2" / "fuzz" / "corpus",
     ],
 }
 
@@ -399,7 +410,7 @@ def isolate_native_crash(
         f"RNG Seed: {rng_seed}\n"
         f"Iterations: {iters}\n"
         f"Exit Code: {returncode}\n"
-        f"Reproduce: \"{exe}\" {target} {iters} {rng_seed}\n"
+        f'Reproduce: "{exe}" {target} {iters} {rng_seed}\n'
         f"\n--- Stdout ---\n{stdout}\n"
         f"\n--- Stderr ---\n{stderr}\n",
         encoding="utf-8",
@@ -445,7 +456,16 @@ def record_sancov_crash(
 def run_native_batch(
     exe: Path, target: str, batch_files: list[str], iters: int, rng_seed: int
 ) -> dict:
-    cmd = [str(exe), target, str(iters), str(rng_seed), *batch_files]
+    evolved_target_dir = EVOLVED_DIR / target
+    evolved_files: list[str] = []
+    if evolved_target_dir.exists():
+        all_evolved = [str(p) for p in evolved_target_dir.iterdir() if p.is_file()]
+        if len(all_evolved) > MAX_NATIVE_EVOLVED_SAMPLE:
+            evolved_files = random.sample(all_evolved, MAX_NATIVE_EVOLVED_SAMPLE)
+        else:
+            evolved_files = all_evolved
+    combined_files = list(dict.fromkeys([*evolved_files, *batch_files]))[:MAX_NATIVE_BATCH_FILES]
+    cmd = [str(exe), target, str(iters), str(rng_seed), *combined_files]
     res = None
     for attempt in range(3):
         try:
@@ -463,7 +483,7 @@ def run_native_batch(
                 "ok": False,
                 "target": target,
                 "rng_seed": rng_seed,
-                "batch_files": batch_files,
+                "batch_files": combined_files,
                 "returncode": -1,
                 "stdout": "",
                 "stderr": "TimeoutExpired",
@@ -479,7 +499,7 @@ def run_native_batch(
             "ok": False,
             "target": target,
             "rng_seed": rng_seed,
-            "batch_files": batch_files,
+            "batch_files": combined_files,
             "returncode": -1 if res is None else res.returncode,
             "stdout": "" if res is None else res.stdout,
             "stderr": "" if res is None else res.stderr,
@@ -525,8 +545,8 @@ def run_sancov_batch(
     MANIFEST_DIR.mkdir(parents=True, exist_ok=True)
 
     evolved_files = [str(p) for p in evolved_target_dir.iterdir() if p.is_file()]
-    if len(evolved_files) > 64:
-        evolved_files = random.sample(evolved_files, 64)
+    if len(evolved_files) > MAX_EVOLVED_PER_TARGET:
+        evolved_files = random.sample(evolved_files, MAX_EVOLVED_PER_TARGET)
     manifest_files = list(dict.fromkeys([*evolved_files, *batch_files]))
 
     manifest_path = MANIFEST_DIR / f"batch_{batch_num}_{target}.txt"

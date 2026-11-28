@@ -270,6 +270,9 @@ def main() -> int:
     ap.add_argument("--cc", default="gcc", help="C compiler for goose build")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--random", type=int, default=2000)
+    ap.add_argument(
+        "--bin-dir", default="", help="Optional cache directory to reuse compiled oracle binaries"
+    )
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
 
@@ -289,15 +292,20 @@ def main() -> int:
                 fg.write(hx + "\n")
                 fw.write(f"http1_verdict {hx}\n")
 
-        h1_oracle_bin = os.path.join(tmp, "h1oracle" + exe_ext)
-        diff_oracle_bin = os.path.join(tmp, "diff_oracle" + exe_ext)
+        bin_root = args.bin_dir or tmp
+        if args.bin_dir:
+            os.makedirs(bin_root, exist_ok=True)
+        h1_oracle_bin = os.path.join(bin_root, "h1oracle" + exe_ext)
+        diff_oracle_bin = os.path.join(bin_root, "diff_oracle" + exe_ext)
 
-        subprocess.run([args.go, "build", "-o", h1_oracle_bin, H1_ORACLE_GO], check=True)
-        subprocess.run(
-            [args.goose, "build", "--cc", args.cc, "-O2", "-o", diff_oracle_bin, DIFF_ORACLE],
-            cwd=ROOT,
-            check=True,
-        )
+        if not (args.bin_dir and os.path.exists(h1_oracle_bin)):
+            subprocess.run([args.go, "build", "-o", h1_oracle_bin, H1_ORACLE_GO], check=True)
+        if not (args.bin_dir and os.path.exists(diff_oracle_bin)):
+            subprocess.run(
+                [args.goose, "build", "--cc", args.cc, "-O2", "-o", diff_oracle_bin, DIFF_ORACLE],
+                cwd=ROOT,
+                check=True,
+            )
 
         go_out = subprocess.run(
             [h1_oracle_bin, "-cases", go_cases], capture_output=True, text=True, check=True
