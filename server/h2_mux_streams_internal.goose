@@ -276,7 +276,9 @@ fn flush_pending_server_stream<B>(
         sess.streams[stream_idx].body.clear();
     }
     if has_trailers {
-        emit_response_trailers(sess, target_stream_id, sess.streams[stream_idx].trailers, out_wire);
+        guard try_emit_response_trailers(sess, target_stream_id, sess.streams[stream_idx].trailers, out_wire) else {
+            return;
+        }
     }
     complete_server_stream_response(sess, stream_idx, target_stream_id);
 }
@@ -336,7 +338,11 @@ fn emit_h2_stream_response<B>(
     let has_body = res.body.len > 0 && !rfc::is_empty_body_status(res.status_code);
     let has_trailers = res.trailers.entries.len > 0;
     let end_headers = !has_body && !has_trailers;
-    emit_response_headers(sess, target_stream_id, res, end_headers, out_wire);
+    guard try_emit_response_headers(sess, target_stream_id, res, end_headers, out_wire) else {
+        let _ = emit_rate_limited_rst_stream(sess, target_stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
+        terminate_server_stream(sess, pipeline, target_stream_id);
+        return;
+    }
     sess.streams[stream_idx].headers_sent = true;
     if has_body {
         let end_data = !has_trailers;
@@ -351,7 +357,12 @@ fn emit_h2_stream_response<B>(
         }
     }
     if has_trailers {
-        emit_response_trailers(sess, target_stream_id, res.trailers, out_wire);
+        if !try_emit_response_trailers(sess, target_stream_id, res.trailers, out_wire) {
+            sess.streams[stream_idx].trailers.clear();
+            http::append_all_headers(res.trailers, sess.streams[stream_idx].trailers);
+            sess.streams[stream_idx].pending_has_trailers = true;
+            return;
+        }
     }
     complete_server_stream_response(sess, stream_idx, target_stream_id);
 }

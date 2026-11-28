@@ -70,7 +70,11 @@ inline fn can_try_fast_l0_static<Stage>(server: const server::HttpServer&, stage
         && !server.pipeline.enable_csrf_guard
         && !server.pipeline.enable_cors
         && server.pipeline.edge_filter.rules.len == 0
-        && !server.pipeline.route_cache.is_valid;
+        && !server.pipeline.route_cache.is_valid
+        && !server.pipeline.wire_pipeline.has_custom_order
+        && server.pipeline.dpop_public_key.len == 0
+        && server.pipeline.sig_public_key.len == 0
+        && !server.pipeline.verify_request_digest;
 }
 
 // Validates a `Host` header slice, optionally memoizing the last valid value on `pipeline`.
@@ -225,20 +229,24 @@ fn scan_fast_l0_static_headers(
 }
 
 // Appends the status line, Server header, Date header, and pre-rendered static payload frame.
-inline fn append_fast_l0_static_response<B>(
+inline fn try_append_fast_l0_static_response<B>(
     server:      server::HttpServer&,
     sp:          const server::StaticRoutePayload&,
     now_sec:     i64,
     wants_close: bool,
     wire_out:    B&,
-) {
+) -> bool {
     refresh_http_server_date(server, now_sec);
-    wire_out.append(server.cached_date.fast_prefix[..]);
-    if wants_close {
-        wire_out.append(sp.payload_close[..]);
-    } else {
-        wire_out.append(sp.payload_keep[..]);
+    let body_slice = if wants_close { sp.payload_close[..] } else { sp.payload_keep[..] };
+    let need = core::add_sat_i64(server.cached_date.fast_prefix.len, body_slice.len);
+    guard wire_buf_avail(wire_out) >= need else { return false; }
+    let saved_len = wire_out.len;
+    if wire_buf_try_append(wire_out, server.cached_date.fast_prefix[..])
+        && wire_buf_try_append(wire_out, body_slice) {
+        return true;
     }
+    wire_buf_rollback(wire_out, saved_len);
+    return false;
 }
 
 inline fn is_valid_fast_static_path(path: const u8[:]) -> bool {
@@ -300,7 +308,6 @@ fn try_fast_l0_static_turn<B>(
     let header_end_idx = core::add_sat_i64(hdr_end, 4);
     let hdr_limit = if server.max_header_bytes > 0 { min(8192, server.max_header_bytes) } else { 8192 };
     guard hdr_end >= 14 && header_end_idx <= hdr_limit else { return false; }
-    guard core::add_sat_i64(wire_out.len, 768) <= wire_out.cap else { return false; }
 
     let header_bytes = stream[..header_end_idx];
     let path, rest_offset, ok_line = parse_fast_l0_get_request_line(header_bytes);
@@ -313,16 +320,18 @@ fn try_fast_l0_static_turn<B>(
         return false;
     }
 
-    if path == "/shutdown" {
-        server.is_running = false;
-    }
-    append_fast_l0_static_response(
+    guard try_append_fast_l0_static_response(
         server,
         server.pipeline.router.static_payloads[sp_idx as i64],
         now_sec,
         out_close,
         wire_out,
-    );
+    ) else {
+        return false;
+    }
+    if server.allow_shutdown_route && path == "/shutdown" {
+        server.is_running = false;
+    }
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
     out_consumed = header_end_idx;
     out_sp_idx = sp_idx;
@@ -351,10 +360,18 @@ fn drain_identical_l0_pipelined_batch<B>(
         return stream;
     }
     let sp_i64 = sp_idx as i64;
-    while stream.len >= step && core::add_sat_i64(wire_out.len, 768) <= wire_out.cap {
+    let frame_need = core::add_sat_i64(
+        server.cached_date.fast_prefix.len,
+        server.pipeline.router.static_payloads[sp_i64].payload_keep.len,
+    );
+    while stream.len >= step && wire_buf_avail(wire_out) >= frame_need {
         guard stream[..step] == prev_req else { break; }
-        wire_out.append(server.cached_date.fast_prefix[..]);
-        wire_out.append(server.pipeline.router.static_payloads[sp_i64].payload_keep[..]);
+        let saved_len = wire_out.len;
+        if !wire_buf_try_append(wire_out, server.cached_date.fast_prefix[..])
+            || !wire_buf_try_append(wire_out, server.pipeline.router.static_payloads[sp_i64].payload_keep[..]) {
+            wire_buf_rollback(wire_out, saved_len);
+            break;
+        }
         server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
         total_handled = core::add_sat_i64(total_handled, 1);
         total_consumed = core::add_sat_i64(total_consumed, step);
@@ -467,8 +484,9 @@ fn process_pipelined_stream_turn<Stage, B>(
     total_consumed:   i64&,
     conn_wants_close: bool&,
     stage:            Stage&,
+    tls_sni:          const u8[:] = "",
 ) -> StreamTurnResult, i64 {
-    guard core::add_sat_i64(wire_out.len, 256) <= wire_out.cap else { return StreamTurnResult.Stop, 0; }
+    guard wire_buf_avail(wire_out) >= 256 else { return StreamTurnResult.Stop, 0; }
 
     server::reset_server_request_fast(req);
     let parse_st, consumed = server::parse_http1_wire_request_with_limits(
@@ -485,7 +503,16 @@ fn process_pipelined_stream_turn<Stage, B>(
         return StreamTurnResult.Stop, consumed;
     }
 
-    let wants_close = dispatch_pipelined_request(server, client_ip, req, res, now_ns, wire_out, stage);
+    let wants_close, ok_ser = dispatch_pipelined_request(
+        server, client_ip, req, res, now_ns, wire_out, stage, tls_sni,
+    );
+    guard ok_ser else {
+        if total_handled > 0 {
+            return StreamTurnResult.Stop, 0;
+        }
+        conn_wants_close = true;
+        return StreamTurnResult.ParseFail, 0;
+    }
     total_handled = core::add_sat_i64(total_handled, 1);
     total_consumed = core::add_sat_i64(total_consumed, consumed);
 
@@ -511,6 +538,7 @@ fn drain_pipelined_stream_turns<Stage, B>(
     total_consumed:   i64&,
     conn_wants_close: bool&,
     stage:            Stage&,
+    tls_sni:          const u8[:] = "",
 ) -> bool {
     var offset: i64 = 0;
     while offset < stream_in.len {
@@ -524,7 +552,7 @@ fn drain_pipelined_stream_turns<Stage, B>(
 
         let turn_res, step_consumed = process_pipelined_stream_turn(
             server, client_ip, cur, now_ns, req, res,
-            wire_out, wire_in_len, total_handled, total_consumed, conn_wants_close, stage,
+            wire_out, wire_in_len, total_handled, total_consumed, conn_wants_close, stage, tls_sni,
         );
         match turn_res {
             Continue => {
@@ -553,7 +581,7 @@ fn try_prepare_single_pipeline_turn<B>(
     total_consumed: i64&,
     out_has_req:    bool&,
 ) -> bool {
-    guard is_turn_scratch_ready(server) && core::add_sat_i64(wire_out.len, 256) <= wire_out.cap else {
+    guard is_turn_scratch_ready(server) && wire_buf_avail(wire_out) >= 256 else {
         return false;
     }
 
@@ -568,10 +596,10 @@ fn try_prepare_single_pipeline_turn<B>(
     reset_server_request_fixed(g_turn_req);
     var presence_tracker = http::HeaderPresenceTracker { .. };
     var body_start_idx: i64 = 0;
-    guard parse_http1_request_headers_fixed(stream, g_turn_req, presence_tracker, body_start_idx) else {
+    let hdr_cap = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
+    guard parse_http1_request_headers_fixed(stream, g_turn_req, presence_tracker, body_start_idx, hdr_cap) else {
         return false;
     }
-    let hdr_cap = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
     guard body_start_idx <= hdr_cap else { return false; }
 
     let has_te = (presence_tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0;
@@ -605,10 +633,15 @@ fn finish_single_pipeline_turn<Stage, B>(
     total_consumed:   i64&,
     conn_wants_close: bool&,
     stage:            Stage&,
+    tls_sni:          const u8[:] = "",
 ) {
     total_handled = core::add_sat_i64(total_handled, 1);
     acquire_turn_scratch(server);
     defer release_turn_scratch(server);
+    if try_reject_sni_host_mismatch(server, tls_sni, g_turn_req, wire_out) {
+        conn_wants_close = true;
+        return;
+    }
     if try_reject_disallowed_trace(server, g_turn_req.method[..], wire_out) {
         conn_wants_close = true;
         return;
@@ -624,7 +657,7 @@ fn finish_single_pipeline_turn<Stage, B>(
     );
 
     let wants_close = check_and_apply_connection_close(g_turn_req, g_turn_res);
-    server::serialize_http1_response(
+    let ok_ser = try_serialize_http1_response(
         g_turn_res,
         server.server_name[..],
         wire_out,
@@ -633,7 +666,7 @@ fn finish_single_pipeline_turn<Stage, B>(
     );
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
 
-    if wants_close || g_turn_req.method[..] == "CONNECT" {
+    if !ok_ser || wants_close || g_turn_req.method[..] == "CONNECT" {
         conn_wants_close = true;
         if g_turn_req.method[..] == "CONNECT" { total_consumed = wire_in_len; }
     }

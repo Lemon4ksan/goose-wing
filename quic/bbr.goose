@@ -291,8 +291,10 @@ fn on_ack(
         let d3 = diff_ms * diff_ms * diff_ms;
         delta = (4 * d3) / 10000000000;
     } else {
-        let diff_sec = diff_ms / 1000;
-        delta = (4 * diff_sec * diff_sec * diff_sec) / 10;
+        let diff_sec = min(diff_ms / 1000, 1664000);
+        let d2 = core::mul_sat_u64(diff_sec, diff_sec);
+        let d3 = core::mul_sat_u64(d2, diff_sec);
+        delta = core::mul_sat_u64(4, d3) / 10;
     }
 
     if t_ms < cubic.k_ms {
@@ -302,13 +304,15 @@ fn on_ack(
             w_cubic = 1;
         }
     } else {
-        w_cubic = cubic.w_max_segments + delta;
+        w_cubic = core::add_sat_u64(cubic.w_max_segments, delta);
     }
 
     // Reno-friendly region calculation: W_est(t) = W_max * 0.7 + (9/17) * (t / RTT)
     let rtt_ms = max(rtt_us / 1000, 1);
-    let reno_inc = (9 * t_ms) / (17 * rtt_ms);
-    let w_est = ((cubic.w_max_segments * 7) / 10) + reno_inc;
+    let reno_num = core::mul_sat_u64(9, t_ms);
+    let reno_den = max(core::mul_sat_u64(17, rtt_ms), 1);
+    let reno_inc = reno_num / reno_den;
+    let w_est = core::add_sat_u64(core::mul_sat_u64(cubic.w_max_segments, 7) / 10, reno_inc);
 
     let target_segments = max(w_cubic, w_est);
     var next_segments = max(target_segments, 2);
@@ -343,7 +347,7 @@ fn on_loss(cubic: CubicState&, now_us: u64, pkt_sent_us: u64 = 0) {
     }
     cubic.recovery_start_us = max(now_us, 1);
     cubic.w_max_segments = cubic.cwnd_segments;
-    cubic.cwnd_segments = max((cubic.cwnd_segments * 7) / 10, 2); // beta = 0.7
+    cubic.cwnd_segments = max(core::mul_sat_u64(cubic.cwnd_segments, 7) / 10, 2); // beta = 0.7
     cubic.epoch_start_us = now_us;
     cubic.k_ms = quic_internal::cubic_compute_k(cubic.w_max_segments);
     cubic.last_update_us = now_us;

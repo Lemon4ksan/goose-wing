@@ -744,7 +744,14 @@ fn resume_server_pipeline_egress<UserStage>(
             server_internal::apply_route_payload(cfg, sctx.handler_id, res);
         }
     }
-    server_internal::maybe_store_server_route_cache(cfg, req, now_ns, res, sctx.handler_id, sctx.egress_mask);
+    var canon_url: u8[..2048] = [];
+    if canonicalize_route_path(req.url[..], canon_url) {
+        server_internal::maybe_store_server_route_cache(
+            cfg, req, now_ns, res, sctx.handler_id, sctx.egress_mask, canon_url[..],
+        );
+    } else {
+        cfg.route_cache.is_updating = false;
+    }
     return server_internal::complete_pipeline_egress_and_hooks(
         cfg, req, now_ns, res, -1, sctx.pso_mask, outcome, sctx, user_stage,
     );
@@ -860,20 +867,18 @@ fn execute_server_pipeline_async<UserStage>(
     cfg.ext_pool.slots[e_idx].effective_pso = effective_pso;
     sctx.pso_mask = effective_pso;
 
-    if effective_pso != 0 {
-        let ingress_outcome, is_terminal = server_internal::dispatch_ingress_pipeline(
-            cfg,
-            req,
-            res,
-            cfg.ext_pool.slots[e_idx],
-            effective_pso,
-            now_ns,
-            sctx,
-            user_stage,
-        );
-        if is_terminal {
-            return ingress_outcome;
-        }
+    let ingress_outcome, is_terminal = server_internal::dispatch_ingress_pipeline(
+        cfg,
+        req,
+        res,
+        cfg.ext_pool.slots[e_idx],
+        effective_pso,
+        now_ns,
+        sctx,
+        user_stage,
+    );
+    if is_terminal {
+        return ingress_outcome;
     }
 
     return server_internal::finalize_post_auth_and_egress(

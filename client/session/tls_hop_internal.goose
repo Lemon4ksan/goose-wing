@@ -232,11 +232,15 @@ fn stage_client_url_hsts(
     enable_hsts: bool,
     now_sec:     i64,
 ) -> wire::StageVerdict {
-    if enable_hsts {
-        var upgraded_url: u8[..2048] = [];
-        if http::hsts_upgrade_url(hsts, url_buf[..], now_sec, upgraded_url) {
-            let _ = url_buf.try_set(upgraded_url[..]);
-        }
+    guard enable_hsts else { return wire::StageVerdict.Continue; }
+    let host, _, _, is_http = http::split_http_url(url_buf[..]);
+    guard is_http && http::is_hsts_host(hsts, host, now_sec) else {
+        return wire::StageVerdict.Continue;
+    }
+    var upgraded_url: u8[..2048] = [];
+    guard http::hsts_upgrade_url(hsts, url_buf[..], now_sec, upgraded_url) &&
+        url_buf.try_set(upgraded_url[..]) else {
+        return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_REQUEST };
     }
     return wire::StageVerdict.Continue;
 }
@@ -247,15 +251,21 @@ fn stage_client_url_hsts(
     enable_hsts: bool,
     now_sec:     i64,
 ) -> wire::StageVerdict {
-    if enable_hsts && !current_url.is_secure_scheme() {
-        var upgraded_url: u8[..2048] = [];
-        if http::hsts_upgrade_url(hsts, current_url.href[..], now_sec, upgraded_url) {
-            let parsed_upgraded, _ = core::parse_url(upgraded_url[..]);
-            if parsed_upgraded.valid {
-                current_url = parsed_upgraded;
-            }
-        }
+    guard enable_hsts && current_url.scheme() == "http" else {
+        return wire::StageVerdict.Continue;
     }
+    guard http::is_hsts_host(hsts, current_url.hostname(), now_sec) else {
+        return wire::StageVerdict.Continue;
+    }
+    var upgraded_url: u8[..2048] = [];
+    guard http::hsts_upgrade_url(hsts, current_url.href[..], now_sec, upgraded_url) else {
+        return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_REQUEST };
+    }
+    let parsed_upgraded, _ = core::parse_url(upgraded_url[..]);
+    guard parsed_upgraded.valid && parsed_upgraded.is_secure_scheme() else {
+        return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_REQUEST };
+    }
+    current_url = parsed_upgraded;
     return wire::StageVerdict.Continue;
 }
 

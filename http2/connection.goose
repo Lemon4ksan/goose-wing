@@ -99,6 +99,7 @@ struct Connection {
     // Anti-DoS resource limiters
     reset_limiter:               core::TokenBucket = core::TokenBucket { .. },
     empty_frame_streak:          u32               = 0,
+    tiny_data_streak:            u32               = 0,
     pending_control_frames:      u32               = 0,
     concurrency_violations:      u32               = 0,
     initial_window_update_count: u32               = 0,

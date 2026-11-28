@@ -82,11 +82,15 @@ fn cache_lookup(
     guard c.entries.len == 0 && c.is_valid && c.wire.len > 0 else {
         return CacheLookup.Miss;
     }
-    if handler_id >= 0 && c.handler_id >= 0 && c.handler_id != handler_id {
-        return CacheLookup.Miss;
-    }
-    if url_key.len > 0 && c.url_key.len > 0 && c.url_key[..] != url_key {
-        return CacheLookup.Miss;
+    if c.handler_id >= 0 {
+        guard handler_id == c.handler_id else { return CacheLookup.Miss; }
+        guard c.url_key.len > 0 && url_key.len > 0 && c.url_key[..] == url_key else {
+            return CacheLookup.Miss;
+        }
+    } else if c.url_key.len > 0 {
+        guard url_key.len > 0 && c.url_key[..] == url_key else {
+            return CacheLookup.Miss;
+        }
     }
     return server_internal::classify_cache_age(c, c.created_ms, now_ms);
 }

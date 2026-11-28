@@ -970,7 +970,7 @@ fn process_single_coalesced_packet_with_plain(
         return 0, quic::ProcessResult { handled: false, needs_ack: false };
     }
 
-    let res_frames = quic::process_payload(conn, out_plain[..], hdr.header_type, now_us);
+    let res_frames = quic::process_payload(conn, out_plain[..], hdr.header_type, now_us, hdr.dcid);
     guard res_frames.handled else {
         core::secure_zeroize_slice(out_plain[..]);
         out_plain.clear();

@@ -21,9 +21,16 @@ const H2_EDGE_MAX_STREAMS:        u32 = 128;
 const H2_EDGE_WIRE_IN_CAP:        i64 = 16393;  // 9-byte header + 16384-byte default MAX_FRAME_SIZE
 const H2_EDGE_WIRE_OUT_CAP:       i64 = 147456; // 144 KiB outbound framing buffer (HEADERS + CONTINUATION + DATA)
 const H2_EDGE_EV_DATA_CAP:        i64 = 16384;  // Max single DATA frame payload per RFC 9113 Section 4.2 default
-const H2_EDGE_MAX_HEADER_LIST:    u32 = 65535;    // Bounded by http::OverflowArena u16 offsets (RFC 9113 Section 6.5.2)
-const H2_EDGE_MAX_HEADER_ENTRIES: i64 = 512;      // Max decoded header entries queued per request/trailer event
+const H2_EDGE_MAX_HEADER_LIST:    u32 = 65535;  // Bounded by http::OverflowArena u16 offsets (RFC 9113 Section 6.5.2)
+const H2_EDGE_MAX_HEADER_ENTRIES: i64 = 512;    // Max decoded header entries queued per request/trailer event
 const H2_EDGE_MIN_REPLENISH:      i64 = 16384;
+
+const H2_EDGE_MAX_QUEUED_EVENTS_PER_SESSION: i64 = 1024;
+const H2_EDGE_MAX_QUEUED_CHUNKS_PER_SESSION: i64 = 128;
+const H2_EDGE_MAX_UNPOLLED_REPLENISH_BYTES:  i64 = 131072;
+const H2_EDGE_MAX_GLOBAL_EVENTS:             i64 = 65536;
+const H2_EDGE_MAX_GLOBAL_CHUNKS:             i64 = 4096;
+const H2_EDGE_MAX_GLOBAL_HDR_BUFS:           i64 = 4096;
 
 // ---- Public Streaming Event & Session Handle Types -----------------------
 
@@ -108,6 +115,9 @@ struct H2EdgeSlot {
     hdr_reject_err:                u32                      = 0,
     ev_head:                       i64                      = -1,
     ev_tail:                       i64                      = -1,
+    queued_events:                 i64                      = 0,
+    queued_data_chunks:            i64                      = 0,
+    pending_data_bytes:            i64                      = 0,
     conn:                          Connection               = Connection { .. },
     hpack_enc:                     DynamicTable             = DynamicTable { .. },
     stream_unclaimed_id:           u32[128]                 = [0; 128],
@@ -126,10 +136,13 @@ var g_h2_edge_active_count:  i64                  = 0;
 var g_h2_edge_next_gen:      u64                  = 0;
 var g_h2_edge_events:        H2EdgeEventNode[>..] = [];
 var g_h2_edge_free_event:    i64                  = -1;
+var g_h2_edge_live_events:   i64                  = 0;
 var g_h2_edge_hdr_bufs:      H2EdgeHdrBuf[>..]    = [];
 var g_h2_edge_free_hdr:      i64                  = -1;
+var g_h2_edge_live_hdrs:     i64                  = 0;
 var g_h2_edge_data_chunks:   H2EdgeDataChunk[>..] = [];
 var g_h2_edge_free_chunk:    i64                  = -1;
+var g_h2_edge_live_chunks:   i64                  = 0;
 var g_h2_edge_hpack_scratch: u8[>..]              = [];
 
 // ---- Slot & Arena Lifecycle Helpers --------------------------------------
@@ -146,6 +159,7 @@ fn lookup_live_edge_slot_idx(sess: const H2EdgeSession&) -> i64 {
 }
 
 fn alloc_edge_hdr_buf() -> i64 {
+    guard g_h2_edge_live_hdrs < H2_EDGE_MAX_GLOBAL_HDR_BUFS else { return -1; }
     if g_h2_edge_free_hdr >= 0 {
         let idx = g_h2_edge_free_hdr;
         let hb .= g_h2_edge_hdr_bufs[idx];
@@ -154,10 +168,12 @@ fn alloc_edge_hdr_buf() -> i64 {
         hb.in_use = true;
         hb.entries.clear();
         hb.raw.clear();
+        g_h2_edge_live_hdrs = core::add_sat_i64(g_h2_edge_live_hdrs, 1);
         return idx;
     }
     let idx = g_h2_edge_hdr_bufs.len;
     g_h2_edge_hdr_bufs.push(H2EdgeHdrBuf { in_use: true, .. });
+    g_h2_edge_live_hdrs = core::add_sat_i64(g_h2_edge_live_hdrs, 1);
     return idx;
 }
 
@@ -173,6 +189,7 @@ fn free_edge_hdr_buf(h_idx: i64) {
     hb.in_use = false;
     hb.next_idx = g_h2_edge_free_hdr;
     g_h2_edge_free_hdr = h_idx;
+    g_h2_edge_live_hdrs = core::sub_sat_i64(g_h2_edge_live_hdrs, 1);
 }
 
 fn free_edge_data_chunk(c_idx: i64) {
@@ -183,10 +200,12 @@ fn free_edge_data_chunk(c_idx: i64) {
     ch.in_use = false;
     ch.next_idx = g_h2_edge_free_chunk;
     g_h2_edge_free_chunk = c_idx;
+    g_h2_edge_live_chunks = core::sub_sat_i64(g_h2_edge_live_chunks, 1);
 }
 
 fn alloc_edge_data_chunk(payload: const u8[:]) -> i64 {
     guard payload.len <= H2_EDGE_EV_DATA_CAP else { return -1; }
+    guard g_h2_edge_live_chunks < H2_EDGE_MAX_GLOBAL_CHUNKS else { return -1; }
     var c_idx: i64 = -1;
     if g_h2_edge_free_chunk >= 0 {
         c_idx = g_h2_edge_free_chunk;
@@ -199,6 +218,7 @@ fn alloc_edge_data_chunk(payload: const u8[:]) -> i64 {
         c_idx = g_h2_edge_data_chunks.len;
         g_h2_edge_data_chunks.push(H2EdgeDataChunk { in_use: true, .. });
     }
+    g_h2_edge_live_chunks = core::add_sat_i64(g_h2_edge_live_chunks, 1);
     guard g_h2_edge_data_chunks[c_idx].buf.try_set(payload) else {
         free_edge_data_chunk(c_idx);
         return -1;
@@ -206,21 +226,27 @@ fn alloc_edge_data_chunk(payload: const u8[:]) -> i64 {
     return c_idx;
 }
 
-fn alloc_edge_event_node() -> i64 {
+fn alloc_edge_event_node(allow_fatal: bool = false) -> i64 {
+    if !allow_fatal && g_h2_edge_live_events >= H2_EDGE_MAX_GLOBAL_EVENTS {
+        return -1;
+    }
     if g_h2_edge_free_event >= 0 {
         let idx = g_h2_edge_free_event;
         g_h2_edge_free_event = g_h2_edge_events[idx].next_idx;
         g_h2_edge_events[idx] = H2EdgeEventNode { active: true, .. };
+        g_h2_edge_live_events = core::add_sat_i64(g_h2_edge_live_events, 1);
         return idx;
     }
     let idx = g_h2_edge_events.len;
     g_h2_edge_events.push(H2EdgeEventNode { active: true, .. });
+    g_h2_edge_live_events = core::add_sat_i64(g_h2_edge_live_events, 1);
     return idx;
 }
 
 fn free_edge_event_node(ev_idx: i64) {
     guard ev_idx >= 0 && ev_idx < g_h2_edge_events.len else { return; }
     let node .= g_h2_edge_events[ev_idx];
+    guard node.active else { return; }
     if node.header_slot >= 0 {
         free_edge_hdr_buf(node.header_slot);
     }
@@ -229,6 +255,7 @@ fn free_edge_event_node(ev_idx: i64) {
     }
     g_h2_edge_events[ev_idx] = H2EdgeEventNode { next_idx: g_h2_edge_free_event, .. };
     g_h2_edge_free_event = ev_idx;
+    g_h2_edge_live_events = core::sub_sat_i64(g_h2_edge_live_events, 1);
 }
 
 fn clear_slot_event_queue(slot: H2EdgeSlot&) {
@@ -240,6 +267,9 @@ fn clear_slot_event_queue(slot: H2EdgeSlot&) {
     }
     slot.ev_head = -1;
     slot.ev_tail = -1;
+    slot.queued_events = 0;
+    slot.queued_data_chunks = 0;
+    slot.pending_data_bytes = 0;
 }
 
 fn enqueue_edge_event(
@@ -251,8 +281,17 @@ fn enqueue_edge_event(
     end_stream:  bool,
     error_code:  u32,
 ) -> bool {
+    let is_fatal = kind == H2EdgeEventKind.ProtocolError;
+    if !is_fatal && slot.queued_events >= H2_EDGE_MAX_QUEUED_EVENTS_PER_SESSION {
+        free_edge_hdr_buf(header_slot);
+        return false;
+    }
     var chunk_idx: i64 = -1;
     if payload.len > 0 {
+        guard slot.queued_data_chunks < H2_EDGE_MAX_QUEUED_CHUNKS_PER_SESSION else {
+            free_edge_hdr_buf(header_slot);
+            return false;
+        }
         chunk_idx = alloc_edge_data_chunk(payload);
         guard chunk_idx >= 0 else {
             free_edge_hdr_buf(header_slot);
@@ -260,7 +299,12 @@ fn enqueue_edge_event(
         }
     }
 
-    let ev_idx = alloc_edge_event_node();
+    let ev_idx = alloc_edge_event_node(is_fatal);
+    guard ev_idx >= 0 else {
+        free_edge_hdr_buf(header_slot);
+        free_edge_data_chunk(chunk_idx);
+        return false;
+    }
     let node .= g_h2_edge_events[ev_idx];
     node.kind = kind;
     node.stream_id = stream_id;
@@ -276,6 +320,49 @@ fn enqueue_edge_event(
         slot.ev_head = ev_idx;
     }
     slot.ev_tail = ev_idx;
+    slot.queued_events = core::add_sat_i64(slot.queued_events, 1);
+    if chunk_idx >= 0 {
+        slot.queued_data_chunks = core::add_sat_i64(slot.queued_data_chunks, 1);
+        slot.pending_data_bytes = core::add_sat_i64(slot.pending_data_bytes, payload.len);
+    }
+    return true;
+}
+
+fn coalesce_h2_tail_data_chunk(slot: H2EdgeSlot&, stream_id: u32, payload: const u8[:]) -> i64 {
+    guard slot.ev_tail >= 0 && payload.len > 0 else { return 0; }
+    let tail .= g_h2_edge_events[slot.ev_tail];
+    guard tail.kind == H2EdgeEventKind.RequestData
+        && tail.stream_id == stream_id
+        && tail.chunk_idx >= 0 else {
+        return 0;
+    }
+    let ch .= g_h2_edge_data_chunks[tail.chunk_idx];
+    let free_space = core::sub_sat_i64(ch.buf.cap, ch.buf.len);
+    guard free_space > 0 else { return 0; }
+    let take = min(free_space, payload.len);
+    guard ch.buf.try_append(payload[..take]) else { return 0; }
+    slot.pending_data_bytes = core::add_sat_i64(slot.pending_data_bytes, take);
+    return take;
+}
+
+fn enqueue_edge_request_data(slot: H2EdgeSlot&, stream_id: u32, payload: const u8[:]) -> bool {
+    var off: i64 = 0;
+    while off < payload.len {
+        let coalesced = coalesce_h2_tail_data_chunk(slot, stream_id, payload[off..]);
+        if coalesced > 0 {
+            off = core::add_sat_i64(off, coalesced);
+            continue;
+        }
+        let rem = core::sub_sat_i64(payload.len, off);
+        let take = min(H2_EDGE_EV_DATA_CAP, rem);
+        let next_off = core::add_sat_i64(off, take);
+        guard enqueue_edge_event(
+            slot, H2EdgeEventKind.RequestData, stream_id, -1, payload[off..next_off], false, 0,
+        ) else {
+            return false;
+        }
+        off = next_off;
+    }
     return true;
 }
 
@@ -403,7 +490,9 @@ fn reject_edge_stream(slot: H2EdgeSlot&, stream_id: u32, error_code: u32) -> boo
     guard emit_edge_rst_stream(slot, stream_id, error_code) else {
         return fail_edge_connection(slot, rfc::H2_ERR_INTERNAL_ERROR);
     }
-    let _ = enqueue_edge_event(slot, H2EdgeEventKind.StreamReset, stream_id, -1, "", false, error_code);
+    guard enqueue_edge_event(slot, H2EdgeEventKind.StreamReset, stream_id, -1, "", false, error_code) else {
+        return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
+    }
     return true;
 }
 
@@ -609,11 +698,17 @@ fn finalize_edge_header_block(slot: H2EdgeSlot&) -> bool {
 
     if is_trailer {
         let h_slot = alloc_edge_hdr_buf();
+        guard h_slot >= 0 else {
+            return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
+        }
         guard copy_decoded_headers_to_hdr_buf(decoded, decoded_arena, g_h2_edge_hdr_bufs[h_slot]) else {
             free_edge_hdr_buf(h_slot);
             return reject_edge_stream(slot, sid, rfc::H2_ERR_ENHANCE_YOUR_CALM);
         }
-        return enqueue_edge_event(slot, H2EdgeEventKind.RequestEnd, sid, h_slot, "", true, 0);
+        guard enqueue_edge_event(slot, H2EdgeEventKind.RequestEnd, sid, h_slot, "", true, 0) else {
+            return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
+        }
+        return true;
     }
 
     // RFC 9113 Section 8.3.1: Request Pseudo-Header Fields - Requests must omit :status and carry :method.
@@ -634,11 +729,17 @@ fn finalize_edge_header_block(slot: H2EdgeSlot&) -> bool {
     }
 
     let h_slot = alloc_edge_hdr_buf();
+    guard h_slot >= 0 else {
+        return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
+    }
     guard build_request_event_hdr_buf(pseudo, decoded, decoded_arena, g_h2_edge_hdr_bufs[h_slot]) else {
         free_edge_hdr_buf(h_slot);
         return reject_edge_stream(slot, sid, rfc::H2_ERR_ENHANCE_YOUR_CALM);
     }
-    return enqueue_edge_event(slot, H2EdgeEventKind.RequestHead, sid, h_slot, "", end_stream, 0);
+    guard enqueue_edge_event(slot, H2EdgeEventKind.RequestHead, sid, h_slot, "", end_stream, 0) else {
+        return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
+    }
+    return true;
 }
 
 // RFC 7540 Section 5.3.1: Stream Dependencies - Returns PROTOCOL_ERROR if HEADERS+PRIORITY depends on itself.
@@ -769,11 +870,9 @@ fn ingest_edge_window_update(slot: H2EdgeSlot&, hdr: const FrameHeader&, payload
     return reject_edge_stream(slot, hdr.stream_id, wu_err);
 }
 
-fn replenish_edge_conn_recv_window(slot: H2EdgeSlot&, consumed_len: u32) {
-    guard consumed_len > 0 else { return; }
+fn flush_edge_conn_recv_window(slot: H2EdgeSlot&) {
     let thresh = max(1, min(H2_EDGE_MIN_REPLENISH, slot.conn.local_initial_window_size >> 1));
     let max_win: i64 = rfc::H2_MAX_WINDOW_SIZE;
-    slot.conn.unclaimed_recv_window = core::add_sat_i64(slot.conn.unclaimed_recv_window, consumed_len);
     guard slot.conn.unclaimed_recv_window >= thresh else { return; }
     let upd_i64 = min(slot.conn.unclaimed_recv_window, max_win);
     if upd_i64 > 0 && emit_edge_window_update(slot, 0, upd_i64 as u32) {
@@ -782,27 +881,43 @@ fn replenish_edge_conn_recv_window(slot: H2EdgeSlot&, consumed_len: u32) {
     }
 }
 
+fn flush_edge_stream_recv_window(slot: H2EdgeSlot&, stream_id: u32) {
+    let thresh = max(1, min(H2_EDGE_MIN_REPLENISH, slot.conn.local_initial_window_size >> 1));
+    let max_win: i64 = rfc::H2_MAX_WINDOW_SIZE;
+    let s_idx, found = find_stream_idx(slot.conn, stream_id);
+    guard found && s_idx >= 0 && s_idx < 128 else { return; }
+    guard slot.stream_unclaimed_id[s_idx] == stream_id else { return; }
+    let st_state = slot.conn.streams[s_idx].state;
+    guard st_state == StreamState.Open || st_state == StreamState.ReservedLocal else { return; }
+    let next_u = slot.stream_unclaimed_rx[s_idx];
+    guard next_u >= thresh else { return; }
+    let s_upd = min(next_u, max_win);
+    if s_upd > 0 && emit_edge_window_update(slot, stream_id, s_upd as u32) {
+        slot.conn.streams[s_idx].recv_window = core::add_sat_i64(slot.conn.streams[s_idx].recv_window, s_upd);
+        slot.stream_unclaimed_rx[s_idx] = core::sub_sat_i64(next_u, s_upd);
+    }
+}
+
+fn replenish_edge_conn_recv_window(slot: H2EdgeSlot&, consumed_len: u32) {
+    guard consumed_len > 0 else { return; }
+    slot.conn.unclaimed_recv_window = core::add_sat_i64(slot.conn.unclaimed_recv_window, consumed_len);
+    guard slot.pending_data_bytes <= H2_EDGE_MAX_UNPOLLED_REPLENISH_BYTES else { return; }
+    flush_edge_conn_recv_window(slot);
+}
+
 fn replenish_edge_recv_windows(slot: H2EdgeSlot&, hdr: const FrameHeader&) {
     replenish_edge_conn_recv_window(slot, hdr.length);
 
     guard (hdr.flags & rfc::H2_FLAG_END_STREAM) == 0 else { return; }
-    let thresh = max(1, min(H2_EDGE_MIN_REPLENISH, slot.conn.local_initial_window_size >> 1));
-    let max_win: i64 = rfc::H2_MAX_WINDOW_SIZE;
     let s_idx, found = find_stream_idx(slot.conn, hdr.stream_id);
     guard found && s_idx >= 0 && s_idx < 128 else { return; }
     if slot.stream_unclaimed_id[s_idx] != hdr.stream_id {
         slot.stream_unclaimed_id[s_idx] = hdr.stream_id;
         slot.stream_unclaimed_rx[s_idx] = 0;
     }
-    let next_u = core::add_sat_i64(slot.stream_unclaimed_rx[s_idx], hdr.length);
-    slot.stream_unclaimed_rx[s_idx] = next_u;
-    if next_u >= thresh {
-        let s_upd = min(next_u, max_win);
-        if s_upd > 0 && emit_edge_window_update(slot, hdr.stream_id, s_upd as u32) {
-            slot.conn.streams[s_idx].recv_window = core::add_sat_i64(slot.conn.streams[s_idx].recv_window, s_upd);
-            slot.stream_unclaimed_rx[s_idx] = core::sub_sat_i64(next_u, s_upd);
-        }
-    }
+    slot.stream_unclaimed_rx[s_idx] = core::add_sat_i64(slot.stream_unclaimed_rx[s_idx], hdr.length);
+    guard slot.pending_data_bytes <= H2_EDGE_MAX_UNPOLLED_REPLENISH_BYTES else { return; }
+    flush_edge_stream_recv_window(slot, hdr.stream_id);
 }
 
 fn ingest_edge_data_frame(slot: H2EdgeSlot&, hdr: const FrameHeader&, payload: const u8[:]) -> bool {
@@ -823,17 +938,15 @@ fn ingest_edge_data_frame(slot: H2EdgeSlot&, hdr: const FrameHeader&, payload: c
     }
 
     if data_bytes.len > 0 {
-        guard enqueue_edge_event(
-            slot, H2EdgeEventKind.RequestData, hdr.stream_id, -1, data_bytes, false, 0,
-        ) else {
-            return fail_edge_connection(slot, rfc::H2_ERR_INTERNAL_ERROR);
+        guard enqueue_edge_request_data(slot, hdr.stream_id, data_bytes) else {
+            return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
         }
     }
     if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
         guard enqueue_edge_event(
             slot, H2EdgeEventKind.RequestEnd, hdr.stream_id, -1, "", true, 0,
         ) else {
-            return fail_edge_connection(slot, rfc::H2_ERR_INTERNAL_ERROR);
+            return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
         }
     }
     replenish_edge_recv_windows(slot, hdr);
@@ -847,7 +960,12 @@ fn ingest_edge_goaway_frame(slot: H2EdgeSlot&, payload: const u8[:]) -> bool {
     if g_err != rfc::H2_ERR_NO_ERROR {
         return fail_edge_connection(slot, g_err);
     }
-    return enqueue_edge_event(slot, H2EdgeEventKind.GoAway, last_sid & 0x7FFFFFFF, -1, "", false, err_code);
+    guard enqueue_edge_event(
+        slot, H2EdgeEventKind.GoAway, last_sid & 0x7FFFFFFF, -1, "", false, err_code,
+    ) else {
+        return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
+    }
+    return true;
 }
 
 fn finish_refused_hpack_sync(slot: H2EdgeSlot&, stream_id: u32) -> bool {
@@ -871,7 +989,7 @@ fn finish_refused_hpack_sync(slot: H2EdgeSlot&, stream_id: u32) -> bool {
     slot.header_accum.clear();
     slot.refused_cont_stream_id = 0;
     slot.refused_cont_frames_cnt = 0;
-    if dec_err == rfc::H2_ERR_COMPRESSION_ERROR {
+    if dec_err == rfc::H2_ERR_COMPRESSION_ERROR || dec_err == rfc::H2_ERR_ENHANCE_YOUR_CALM {
         return fail_edge_connection(slot, dec_err);
     }
     return reject_edge_stream(slot, stream_id, rfc::H2_ERR_REFUSED_STREAM);
@@ -1049,9 +1167,12 @@ fn dispatch_edge_frame(slot: H2EdgeSlot&, raw_frame: const u8[:], now_ms: u64) -
         return ingest_edge_headers_or_continuation(slot, hdr, payload, is_trailer_hdr);
     }
     if hdr.frame_type == rfc::H2_FRAME_RST_STREAM {
-        return enqueue_edge_event(
+        guard enqueue_edge_event(
             slot, H2EdgeEventKind.StreamReset, hdr.stream_id, -1, "", false, core::read_be_u32(payload, 0),
-        );
+        ) else {
+            return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
+        }
+        return true;
     }
     return dispatch_edge_control_frame(slot, hdr, payload, now_ms);
 }
@@ -1458,6 +1579,16 @@ fn pop_edge_event_head(
     slot.ev_head = node.next_idx;
     if slot.ev_head < 0 {
         slot.ev_tail = -1;
+    }
+    slot.queued_events = core::sub_sat_i64(slot.queued_events, 1);
+    if node.chunk_idx >= 0 {
+        let chunk_len = g_h2_edge_data_chunks[node.chunk_idx].buf.len;
+        slot.queued_data_chunks = core::sub_sat_i64(slot.queued_data_chunks, 1);
+        slot.pending_data_bytes = core::sub_sat_i64(slot.pending_data_bytes, chunk_len);
+        if !slot.conn_failed && slot.pending_data_bytes <= H2_EDGE_MAX_UNPOLLED_REPLENISH_BYTES {
+            flush_edge_conn_recv_window(slot);
+            flush_edge_stream_recv_window(slot, node.stream_id);
+        }
     }
     slot.ev_hdr_entries.clear();
     if slot.ev_hdr_raw.len > 0 {

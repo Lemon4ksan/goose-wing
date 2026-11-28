@@ -382,10 +382,6 @@ fn freshen_cached_entry_304(
     }
     let resp_304_headers = http_internal::response_headers_to_map(resp);
     entry.headers.merge_cached_headers_304(resp_304_headers);
-    if !http_internal::refresh_entry_vary_and_nvs(entry, req_headers) {
-        entry.is_valid = false;
-        http_internal::lru_detach(cache, revalidate_entry_idx as i32);
-    }
 
     entry.timestamps.request_sec = ts.request_sec;
     entry.timestamps.request_mono_ns = ts.request_mono_ns;
@@ -406,10 +402,12 @@ fn freshen_cached_entry_304(
         target_cc,
         CacheControlParseOptions { is_request: false, ignore_cargo_cult: cache.options.ignore_cargo_cult },
     );
+    let merged_hdrs = copy(entry.headers);
+    sanitize_for_storage(merged_hdrs, entry.headers, cache.options.shared, entry.cc);
     let evicted_by_cc = entry.cc.is_no_store() ||
         (cache.options.shared && entry.cc.is_private() && !cache.options.cache_private &&
-         entry.cc.private_fields.len == 0);
-    if evicted_by_cc {
+         (entry.cc.private_fields.len == 0 || entry.cc.private_overflow));
+    if !http_internal::refresh_entry_vary_and_nvs(entry, req_headers) || evicted_by_cc {
         entry.is_valid = false;
         entry.security_zeroed = true;
         http_internal::lru_detach(cache, revalidate_entry_idx as i32);

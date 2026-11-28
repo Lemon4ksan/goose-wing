@@ -18,6 +18,7 @@ import net.transport;
 import net.poller;
 import net.accel;
 import net.io_host;
+import net.io_host_internal;
 import net.driver;
 import tls.session;
 import tls.handshake;
@@ -61,21 +62,43 @@ const ASYNC_REACTOR_MIN_RX_CAP: i64 = 512;
 const ASYNC_REACTOR_MIN_TX_CAP: i64 = 1024;
 
 struct AsyncHttpConn {
-    link:            core::IoLink = core::IoLink { .. },
-    h2_session_idx:  i32          = -1,
-    req_seq:         u32          = 1,
-    rx_off:          i32          = -1,
-    rx_cap:          i32          = 0,
-    rx_len:          i32          = 0,
-    tx_off:          i32          = -1,
-    tx_cap:          i32          = 0,
-    tx_len:          i32          = 0,
-    parked_count:    u16          = 0,
-    in_use:          bool         = false,
-    is_h2:           bool         = false,
-    h2_init:         bool         = false,
-    close_after_tx:  bool         = false,
-    pending_h1_sync: bool         = false,
+    link:               core::IoLink = core::IoLink { .. },
+    peer_ip:            u8[..46]     = "0.0.0.0",
+    h2_session_idx:     i32          = -1,
+    req_seq:            u32          = 1,
+    rx_off:             i32          = -1,
+    rx_cap:             i32          = 0,
+    rx_len:             i32          = 0,
+    tx_off:             i32          = -1,
+    tx_cap:             i32          = 0,
+    tx_len:             i32          = 0,
+    last_active_ns:     u64          = 0,
+    header_deadline_ns: u64          = 0,
+    parked_count:       u16          = 0,
+    in_use:             bool         = false,
+    is_h2:              bool         = false,
+    h2_init:            bool         = false,
+    close_after_tx:     bool         = false,
+    pending_h1_sync:    bool         = false,
+}
+
+inline fn resolve_host_link_peer_ip(host: const net::Host&, link: core::IoLink, out_ip: u8[..46]&) {
+    out_ip.clear();
+    let slot, ok = net_internal::host_match_link(host, link);
+    if ok && host.links[slot].kind == net_internal::LinkKind.Tcp && host.links[slot].fd > 0 {
+        var tmp: u8[..64] = [];
+        net::tcp_get_peer_ip(host.links[slot].fd, tmp);
+        if tmp.len > 0 && out_ip.try_set(tmp[..]) {
+            return;
+        }
+    }
+    let _ = out_ip.try_set("0.0.0.0");
+}
+
+inline fn resolve_host_link_peer_ip<H>(host: const H&, link: core::IoLink, out_ip: u8[..46]&) {
+    let _ = host;
+    let _ = link;
+    let _ = out_ip.try_set("0.0.0.0");
 }
 
 struct ParkedHttpRequest {
@@ -135,6 +158,39 @@ fn free_async_h2_session(reactor: server::AsyncServerReactor&, server: server::H
     }
 }
 
+fn reclaim_conn_parked_slots(reactor: server::AsyncServerReactor&, conn_idx: i64, stream_id: u32 = 0) {
+    guard conn_idx >= 0 && conn_idx < reactor.conns.len else { return; }
+    let target_link = reactor.conns[conn_idx].link.raw;
+    let target_seq = reactor.conns[conn_idx].req_seq;
+    for i in reactor.parked.len {
+        guard reactor.parked[i].in_use else { continue; }
+        guard reactor.parked[i].conn_idx == (conn_idx as i32) &&
+            reactor.parked[i].link.raw == target_link &&
+            reactor.parked[i].conn_seq == target_seq else { continue; }
+        if stream_id != 0 && (!reactor.parked[i].is_h2 || reactor.parked[i].stream_id != stream_id) {
+            continue;
+        }
+        release_parked_http_slot(reactor, i);
+    }
+}
+
+fn reclaim_inactive_h2_parked_slots(reactor: server::AsyncServerReactor&, conn_idx: i64, h2_idx: i64) {
+    guard conn_idx >= 0 && conn_idx < reactor.conns.len && reactor.conns[conn_idx].parked_count > 0 else { return; }
+    guard h2_idx >= 0 && h2_idx < reactor.h2_sessions.len else { return; }
+    let target_link = reactor.conns[conn_idx].link.raw;
+    let target_seq = reactor.conns[conn_idx].req_seq;
+    for i in reactor.parked.len {
+        guard reactor.parked[i].in_use && reactor.parked[i].is_h2 else { continue; }
+        guard reactor.parked[i].conn_idx == (conn_idx as i32) &&
+            reactor.parked[i].link.raw == target_link &&
+            reactor.parked[i].conn_seq == target_seq else { continue; }
+        let sid = reactor.parked[i].stream_id;
+        if server_internal::find_active_h2_stream_by_id(reactor.h2_sessions[h2_idx], sid) < 0 {
+            release_parked_http_slot(reactor, i);
+        }
+    }
+}
+
 fn close_async_http_conn<H>(
     host:     H&,
     server:   server::HttpServer&,
@@ -142,6 +198,7 @@ fn close_async_http_conn<H>(
     conn_idx: i64,
 ) {
     guard conn_idx >= 0 && conn_idx < reactor.conns.len && reactor.conns[conn_idx].in_use else { return; }
+    reclaim_conn_parked_slots(reactor, conn_idx, 0);
     let link = reactor.conns[conn_idx].link;
     let lslot = core::io_link_slot(link);
     if lslot >= 0 && lslot < reactor.link_to_conn.len && reactor.link_to_conn[lslot] == (conn_idx as i32) {
@@ -355,12 +412,13 @@ fn step_async_h2_ready_stream<H, App>(
     guard p_slot >= 0 else { return false; }
 
     reactor.tx_scratch.clear();
+    let peer_ip = if reactor.conns[conn_idx].peer_ip.len > 0 { reactor.conns[conn_idx].peer_ip[..] } else { "0.0.0.0" };
     let outcome = server_internal::execute_h2_stream_async(
         reactor.h2_sessions[h2_idx],
         st_idx,
         server.pipeline,
         server.timer,
-        "127.0.0.1",
+        peer_ip,
         now_ms,
         tok,
         reactor.req_scratch,
@@ -427,6 +485,7 @@ fn process_async_h2_conn<H, App>(
         close_async_http_conn(host, server, reactor, conn_idx);
         return;
     }
+    reclaim_inactive_h2_parked_slots(reactor, conn_idx, h2_idx);
 
     reactor.tx_scratch.clear();
     server_internal::flush_h2_stream_tails(reactor.h2_sessions[h2_idx], server.pipeline, reactor.tx_scratch);
@@ -443,15 +502,22 @@ fn process_async_h2_conn<H, App>(
     }
 }
 
-fn send_async_h1_400_bad_request<H>(
-    host:     H&,
-    server:   server::HttpServer&,
-    reactor:  server::AsyncServerReactor&,
-    conn_idx: i64,
+fn send_async_h1_error<H>(
+    host:        H&,
+    server:      server::HttpServer&,
+    reactor:     server::AsyncServerReactor&,
+    conn_idx:    i64,
+    status_code: i32,
 ) {
     reactor.tx_scratch.clear();
-    reactor.res_scratch = http::Response { status_code: rfc::STATUS_BAD_REQUEST, .. };
-    http::respond_problem(reactor.res_scratch, rfc::STATUS_BAD_REQUEST, "Bad Request", "Malformed HTTP request");
+    reactor.res_scratch = http::Response { status_code: status_code, .. };
+    if status_code == rfc::STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE {
+        http::respond_problem(reactor.res_scratch, status_code, "Request Header Fields Too Large", "Headers too large");
+    } else if status_code == rfc::STATUS_CONTENT_TOO_LARGE {
+        http::respond_problem(reactor.res_scratch, status_code, "Content Too Large", "Request body too large");
+    } else {
+        http::respond_problem(reactor.res_scratch, rfc::STATUS_BAD_REQUEST, "Bad Request", "Malformed HTTP request");
+    }
     server::serialize_http1_response(reactor.res_scratch, server.server_name[..], reactor.tx_scratch);
     let _ = send_async_http_bytes(host, server, reactor, conn_idx, reactor.tx_scratch[..]);
     guard reactor.conns[conn_idx].in_use else { return; }
@@ -497,11 +563,16 @@ fn step_async_h1_request<H, App>(
     let conn .= reactor.conns[conn_idx];
     guard conn.rx_len > 0 && !conn.pending_h1_sync && !conn.close_after_tx else { return false; }
 
+    let eff_hdr = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
     let hdr_end = core::fast_find_crlfcrlf(pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len));
     if hdr_end < 0 {
-        if conn.rx_len > 8192 {
-            close_async_http_conn(host, server, reactor, conn_idx);
+        if conn.rx_len > eff_hdr {
+            send_async_h1_error(host, server, reactor, conn_idx, rfc::STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE);
         }
+        return false;
+    }
+    if core::add_sat_i64(hdr_end, 4) > eff_hdr {
+        send_async_h1_error(host, server, reactor, conn_idx, rfc::STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE);
         return false;
     }
     guard server::is_http1_request_ready(
@@ -513,16 +584,38 @@ fn step_async_h1_request<H, App>(
     let p_slot, tok = reserve_parked_http_slot(reactor, conn_idx, false, 0);
     guard p_slot >= 0 else { return false; }
     server::reset_server_request_fast(reactor.req_scratch);
-    let ok_parse, consumed = server::parse_http1_wire_request(
-        pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len), reactor.req_scratch,
+    let parse_st, consumed = server::parse_http1_wire_request_with_limits(
+        pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len),
+        reactor.req_scratch,
+        eff_hdr,
+        server.max_body_bytes,
     );
-    if !ok_parse || consumed <= 0 {
+    if parse_st == server::H1WireParseStatus.Incomplete {
         release_parked_http_slot(reactor, p_slot);
-        send_async_h1_400_bad_request(host, server, reactor, conn_idx);
+        return false;
+    }
+    if parse_st != server::H1WireParseStatus.Ok || consumed <= 0 {
+        release_parked_http_slot(reactor, p_slot);
+        let err_status = if parse_st == server::H1WireParseStatus.HeadersTooLarge {
+            rfc::STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE
+        } else if parse_st == server::H1WireParseStatus.ContentTooLarge {
+            rfc::STATUS_CONTENT_TOO_LARGE
+        } else {
+            rfc::STATUS_BAD_REQUEST
+        };
+        send_async_h1_error(host, server, reactor, conn_idx, err_status);
         return false;
     }
 
     pooled_buf_consume(reactor.buf_items, reactor.buf_free, conn.rx_off, conn.rx_cap, conn.rx_len, consumed);
+    if conn.rx_len == 0 {
+        conn.header_deadline_ns = 0;
+    } else if core::fast_find_crlfcrlf(pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len)) < 0 &&
+        server.read_header_timeout_ms > 0 {
+        conn.header_deadline_ns = core::add_sat_u64(
+            reactor.cur_now_ns, core::mul_sat_u64(server.read_header_timeout_ms, 1000000),
+        );
+    }
     reactor.res_scratch = http::Response { .. };
     var future = server_internal::new_inline_handler_future(0);
     reactor.parked[p_slot].sctx = server::ServerStageCtx {
@@ -530,10 +623,11 @@ fn step_async_h1_request<H, App>(
         now_ns:     reactor.cur_now_ns,
         ..
     };
+    let peer_ip = if conn.peer_ip.len > 0 { conn.peer_ip[..] } else { "0.0.0.0" };
     let outcome = server::execute_server_pipeline_async(
         server.pipeline,
         server.timer,
-        "127.0.0.1",
+        peer_ip,
         reactor.req_scratch,
         reactor.cur_now_ns,
         reactor.res_scratch,
@@ -568,6 +662,14 @@ fn drain_async_h1_requests<H, App>(
     }
 }
 
+inline fn arm_async_conn_header_deadline(conn: AsyncHttpConn&, server: const server::HttpServer&, now_ns: u64) {
+    if conn.header_deadline_ns == 0 && server.read_header_timeout_ms > 0 {
+        conn.header_deadline_ns = core::add_sat_u64(
+            now_ns, core::mul_sat_u64(server.read_header_timeout_ms, 1000000),
+        );
+    }
+}
+
 fn handle_http_data_event<H, App>(
     host:    H&,
     server:  server::HttpServer&,
@@ -579,6 +681,7 @@ fn handle_http_data_event<H, App>(
     let conn_idx = find_conn_idx_by_link(reactor, link);
     guard conn_idx >= 0 else { return; }
     let conn .= reactor.conns[conn_idx];
+    conn.last_active_ns = reactor.cur_now_ns;
     let ok_rx = pooled_buf_append(
         reactor.buf_items,
         reactor.buf_free,
@@ -597,6 +700,7 @@ fn handle_http_data_event<H, App>(
         if conn.rx_len < 24 && server::is_partial_h2_client_preface(
             pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len),
         ) {
+            arm_async_conn_header_deadline(conn, server, reactor.cur_now_ns);
             return;
         }
         if conn.rx_len >= 24 && server::is_h2_client_preface(
@@ -604,6 +708,7 @@ fn handle_http_data_event<H, App>(
         ) {
             conn.is_h2 = true;
             conn.h2_init = true;
+            conn.header_deadline_ns = 0;
         } else if core::fast_find_crlfcrlf(
             pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len),
         ) >= 0 {
@@ -614,7 +719,64 @@ fn handle_http_data_event<H, App>(
         process_async_h2_conn(host, server, reactor, app, conn_idx);
         return;
     }
+    if conn.rx_len > 0 &&
+        core::fast_find_crlfcrlf(pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len)) < 0 {
+        arm_async_conn_header_deadline(conn, server, reactor.cur_now_ns);
+    }
     drain_async_h1_requests(host, server, reactor, app, conn_idx);
+}
+
+fn sweep_async_h2_conn_slabs<H>(
+    host:     H&,
+    server:   server::HttpServer&,
+    reactor:  server::AsyncServerReactor&,
+    conn_idx: i64,
+    now_ns:   u64,
+) {
+    guard conn_idx >= 0 && conn_idx < reactor.conns.len && reactor.conns[conn_idx].in_use else { return; }
+    guard reactor.conns[conn_idx].is_h2 && reactor.conns[conn_idx].h2_session_idx >= 0 else { return; }
+    let h2_idx = reactor.conns[conn_idx].h2_session_idx as i64;
+    guard h2_idx >= 0 && h2_idx < reactor.h2_sessions.len else { return; }
+    for i in reactor.h2_sessions[h2_idx].streams.len {
+        let st_active = reactor.h2_sessions[h2_idx].streams[i].active;
+        let slab_idx = reactor.h2_sessions[h2_idx].streams[i].spill_slab_idx;
+        let lease_dl = reactor.h2_sessions[h2_idx].streams[i].slab_lease_deadline_ns;
+        if st_active && slab_idx >= 0 && lease_dl > 0 && now_ns > lease_dl {
+            let sid = reactor.h2_sessions[h2_idx].streams[i].stream_id;
+            var rst_wire: u8[..16] = [];
+            emit_rst_stream(sid, rfc::H2_ERR_CANCEL, rst_wire);
+            let _ = send_async_http_bytes(host, server, reactor, conn_idx, rst_wire[..]);
+            if reactor.conns[conn_idx].in_use && h2_idx < reactor.h2_sessions.len {
+                reclaim_conn_parked_slots(reactor, conn_idx, sid);
+                terminate_server_stream(reactor.h2_sessions[h2_idx], server.pipeline, sid);
+            }
+        }
+    }
+}
+
+fn sweep_async_reactor_timeouts<H>(
+    host:    H&,
+    server:  server::HttpServer&,
+    reactor: server::AsyncServerReactor&,
+    now_ns:  u64,
+) {
+    guard now_ns > 0 else { return; }
+    let idle_ns = core::mul_sat_u64(server.idle_timeout_ms, 1000000);
+    for c_idx in reactor.conns.len {
+        guard reactor.conns[c_idx].in_use else { continue; }
+        sweep_async_h2_conn_slabs(host, server, reactor, c_idx, now_ns);
+        guard reactor.conns[c_idx].in_use && server.pipeline.enable_slowloris_timer else { continue; }
+        let hdr_dl = reactor.conns[c_idx].header_deadline_ns;
+        if hdr_dl > 0 && now_ns >= hdr_dl {
+            close_async_http_conn(host, server, reactor, c_idx);
+            continue;
+        }
+        let can_idle = !reactor.conns[c_idx].pending_h1_sync && reactor.conns[c_idx].parked_count == 0;
+        let last_ns = reactor.conns[c_idx].last_active_ns;
+        if can_idle && idle_ns > 0 && last_ns > 0 && now_ns >= core::add_sat_u64(last_ns, idle_ns) {
+            close_async_http_conn(host, server, reactor, c_idx);
+        }
+    }
 }
 
 fn handle_stale_http_wake<App>(
@@ -702,6 +864,31 @@ fn resume_parked_h1_wake<H, App>(
     }
 }
 
+fn notify_reclaimed_stale_wake<App>(
+    server:  server::HttpServer&,
+    reactor: server::AsyncServerReactor&,
+    app:     App&,
+    token:   core::WakeToken,
+    now_ns:  u64,
+) {
+    reactor.total_stale_wakes = core::add_sat_i64(reactor.total_stale_wakes, 1);
+    server::reset_server_request_fast(reactor.req_scratch);
+    reactor.res_scratch = http::Response { .. };
+    var stale_sctx = server::ServerStageCtx {
+        wake_token: token,
+        now_ns:     now_ns,
+        ..
+    };
+    let _ = server::on_server_stage(
+        app,
+        wire::ServerHookPhase.ResumeHandler,
+        server.pipeline,
+        reactor.req_scratch,
+        stale_sctx,
+        reactor.res_scratch,
+    );
+}
+
 fn handle_http_wake_event<H, App>(
     host:    H&,
     server:  server::HttpServer&,
@@ -712,11 +899,11 @@ fn handle_http_wake_event<H, App>(
 ) {
     let p_slot = token.slot as i64;
     guard p_slot >= 0 && p_slot < reactor.parked.len else {
-        reactor.total_stale_wakes = core::add_sat_i64(reactor.total_stale_wakes, 1);
+        notify_reclaimed_stale_wake(server, reactor, app, token, now_ns);
         return;
     }
     guard reactor.parked[p_slot].in_use && reactor.parked[p_slot].gen == token.gen else {
-        reactor.total_stale_wakes = core::add_sat_i64(reactor.total_stale_wakes, 1);
+        notify_reclaimed_stale_wake(server, reactor, app, token, now_ns);
         return;
     }
     let c_idx = reactor.parked[p_slot].conn_idx as i64;
@@ -766,8 +953,11 @@ fn handle_http_owner_link_event<H, App>(
 ) {
     match ev.kind {
         Accepted => {
-            if server::async_reactor_register_client_link(reactor, ev.link) < 0 {
+            let c_idx = server::async_reactor_register_client_link(reactor, ev.link);
+            if c_idx < 0 {
                 let _ = core::host_close(host, ev.link);
+            } else {
+                resolve_host_link_peer_ip(host, ev.link, reactor.conns[c_idx].peer_ip);
             }
         },
         Data => {

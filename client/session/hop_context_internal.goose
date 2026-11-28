@@ -56,16 +56,22 @@ struct RequestExecutionContext {
 }
 
 // Extracts origin string from parsed Url, including scheme prefix for secure schemes.
-fn format_url_origin<B>(url_val: const core::Url&, out: B&) {
+fn format_url_origin<B>(url_val: const core::Url&, out: B&) -> bool {
+    out.clear();
+    var committed = false;
+    defer if !committed { out.clear(); };
     if url_val.is_secure_scheme() {
-        out.append(url_val.scheme());
-        out.append("://");
+        guard out.try_append(url_val.scheme()) && out.try_append("://") else { return false; }
     }
     let host = url_val.hostname();
     let port = url_val.effective_port();
-    out.append(host);
-    out.push(':');
-    format(out, port);
+    var port_buf: u8[..16] = [];
+    port.format_i64_dec(port_buf);
+    guard out.try_append(host) && out.try_push(':') && out.try_append(port_buf[..]) else {
+        return false;
+    }
+    committed = true;
+    return true;
 }
 
 fn target_has_scheme(target: const u8[:]) -> bool {
@@ -73,17 +79,23 @@ fn target_has_scheme(target: const u8[:]) -> bool {
     return core::find(target, "://") >= 0;
 }
 
-fn resolve_target_origin<B>(target: const u8[:], out: B&) {
+fn resolve_target_origin<B>(target: const u8[:], out: B&) -> bool {
+    out.clear();
+    var committed = false;
+    defer if !committed { out.clear(); };
     if target_has_scheme(target) {
         let parsed, _ = core::parse_url(target);
         if parsed.valid {
-            format_url_origin(parsed, out);
-            return;
+            guard format_url_origin(parsed, out) else { return false; }
+            committed = true;
+            return true;
         }
     } else if target.len > 0 {
-        out.append("https://");
+        guard out.try_append("https://") else { return false; }
     }
-    out.append(target);
+    guard out.try_append(target) else { return false; }
+    committed = true;
+    return true;
 }
 
 inline fn format_h2_request_target_path<B>(current_url: const core::Url&, out_path: B&) -> bool {
@@ -587,6 +599,26 @@ fn has_conflicting_location_headers(headers: const http::HeaderMap&, loc_hdr: co
     return false;
 }
 
+inline fn try_upgrade_hsts_redirect_target(
+    session:          const client::Session&,
+    current_url:      const core::Url&,
+    loc_hdr:          const u8[:],
+    upgraded_loc_buf: u8[..2048]&,
+) -> bool, bool {
+    let hsts_stage_on = wire::is_ingress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_IN_URL_HSTS);
+    guard session.enable_hsts && hsts_stage_on && loc_hdr.len > 0 else { return false, true; }
+    let prelim_target, prelim_err = core::parse_url_with_base(loc_hdr.trim_lws(), current_url);
+    guard prelim_err == core::UrlParseError.None && prelim_target.valid && prelim_target.scheme() == "http" else {
+        return false, true;
+    }
+    let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
+    guard http::is_hsts_host(session.hsts, prelim_target.hostname(), now_sec) else {
+        return false, true;
+    }
+    let ok_up = http::hsts_upgrade_url(session.hsts, prelim_target.href[..], now_sec, upgraded_loc_buf);
+    return ok_up, ok_up;
+}
+
 fn process_redirect_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
@@ -610,14 +642,11 @@ fn process_redirect_hop(
 
     // RFC 6797 Section 8.3: URI Loading and Port Mapping - Upgrade http:// redirect target for known HSTS hosts.
     var upgraded_loc_buf: u8[..2048] = [];
-    var hsts_upgraded = false;
-    let hsts_stage_on = wire::is_ingress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_IN_URL_HSTS);
-    if session.enable_hsts && hsts_stage_on && loc_hdr.len > 0 {
-        let prelim_target, prelim_err = core::parse_url_with_base(loc_hdr.trim_lws(), current_url);
-        if prelim_err == core::UrlParseError.None && prelim_target.valid && !prelim_target.is_secure_scheme() {
-            let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
-            hsts_upgraded = http::hsts_upgrade_url(session.hsts, prelim_target.href[..], now_sec, upgraded_loc_buf);
-        }
+    let hsts_upgraded, hsts_ok = try_upgrade_hsts_redirect_target(session, current_url, loc_hdr, upgraded_loc_buf);
+    guard hsts_ok else {
+        return false, http::make_error(
+            rfc::STATUS_BAD_REQUEST, "hsts", "ERR_HSTS_UPGRADE_FAILED: redirect target exceeds HSTS upgrade capacity",
+        );
     }
     let eff_loc = if hsts_upgraded { upgraded_loc_buf[..] } else { loc_hdr };
 

@@ -355,13 +355,44 @@ fn build_route_cache_key(
     canon_url: const u8[:] = "",
 ) -> bool {
     out.clear();
-    let eff_url = if canon_url.len > 0 { canon_url } else { req.url[..] };
-    guard !is_bad_route_cache_target(eff_url) else { return false; }
+    let raw_url = req.url[..];
+    guard !is_bad_route_cache_target(raw_url) else { return false; }
+
+    var canon_buf: u8[..256] = [];
+    let eff_path = if canon_url.len > 0 {
+        canon_url
+    } else if server::canonicalize_route_path(raw_url, canon_buf) {
+        canon_buf[..]
+    } else {
+        return false;
+    };
+    guard !is_bad_route_cache_target(eff_path) else { return false; }
+
+    let q_idx = raw_url.index_of_byte('?');
+    let query_part: const u8[:] = if q_idx >= 0 {
+        let q_slice = raw_url[q_idx..];
+        let hash_idx = q_slice.index_of_byte('#');
+        if hash_idx >= 0 { q_slice[..hash_idx] } else { q_slice }
+    } else {
+        raw_url[..0]
+    };
+    if query_part.len > 0 {
+        guard !is_bad_route_cache_target(query_part) else { return false; }
+    }
+
     let raw_host = http::header(req, rfc::HEADER_HOST).trim_lws();
     var host_lower: u8[..256] = [];
     guard raw_host.len <= host_lower.cap else { return false; }
     raw_host.to_lower_ascii(host_lower);
-    return out.try_append(host_lower[..]) && out.try_push(0) && out.try_append(eff_url);
+    let ok = out.try_append(host_lower[..])
+        && out.try_push(0)
+        && out.try_append(eff_path)
+        && (query_part.len == 0 || out.try_append(query_part));
+    if !ok {
+        out.clear();
+        return false;
+    }
+    return true;
 }
 
 // Stage 10 (Server Ingress): Coalescing route cache lookup via UFCS `cache.cache_lookup(now_ms)`.
@@ -519,7 +550,8 @@ fn stage_server_cache_store(
         || res_cc.is_private()
         || res_cc.is_no_store()
         || res_cc.is_no_cache();
-    if !skip_priv && res.status_code == 200 && res.body.len > 0 && !http::has_header(res.headers, rfc::HEADER_VARY) {
+    if !skip_priv && res.status_code == 200 && res.body.len > 0 && url_key.len > 0 &&
+        !http::has_header(res.headers, rfc::HEADER_VARY) {
         let ctype = http::get_inline(res.headers, http::WellKnownHeader.ContentType);
         let existing_etag = http::get_inline(res.headers, http::WellKnownHeader.ETag);
         if existing_etag.len > 0 {

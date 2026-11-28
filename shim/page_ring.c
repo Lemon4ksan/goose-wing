@@ -67,6 +67,8 @@ typedef PVOID(WINAPI *pfnMapViewOfFile3)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T,
 #include <mach/vm_map.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <poll.h>
+#include <errno.h>
 #include <unistd.h>
 #else
 // Linux / POSIX
@@ -74,6 +76,8 @@ typedef PVOID(WINAPI *pfnMapViewOfFile3)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T,
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/socket.h>
+#include <poll.h>
+#include <errno.h>
 #include <unistd.h>
 #include <fcntl.h>
 #endif
@@ -200,19 +204,16 @@ int32_t wing_page_ring_create(uint32_t min_capacity, uint64_t *out_handle, uint3
     vm_address_t addr = 0;
     kern_return_t kr = vm_allocate(self, &addr, 2 * (vm_size_t)cap, VM_FLAGS_ANYWHERE);
     if (kr == KERN_SUCCESS) {
-        kr = vm_deallocate(self, addr + cap, cap);
-        if (kr == KERN_SUCCESS) {
-            vm_address_t target = addr + cap;
-            vm_prot_t cur_prot, max_prot;
-            kr = vm_remap(self, &target, cap, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, self, addr, FALSE, &cur_prot,
-                          &max_prot, VM_INHERIT_SHARE);
-            if (kr == KERN_SUCCESS && target == addr + cap) {
-                ring->base = (uint8_t *)addr;
-                ring->is_mach_vm = 1;
-                *out_handle = (uint64_t)(uintptr_t)ring;
-                *out_capacity = cap;
-                return 0;
-            }
+        vm_address_t target = addr + cap;
+        vm_prot_t cur_prot, max_prot;
+        kr = vm_remap(self, &target, cap, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, self, addr, FALSE, &cur_prot,
+                      &max_prot, VM_INHERIT_SHARE);
+        if (kr == KERN_SUCCESS && target == addr + cap) {
+            ring->base = (uint8_t *)addr;
+            ring->is_mach_vm = 1;
+            *out_handle = (uint64_t)(uintptr_t)ring;
+            *out_capacity = cap;
+            return 0;
         }
         vm_deallocate(self, addr, 2 * (vm_size_t)cap);
     }
@@ -337,21 +338,49 @@ int32_t wing_page_ring_recv(uint64_t handle, uint64_t tail_offset, uint32_t max_
     }
     return res;
 #elif defined(_WIN32)
+    SOCKET s = (SOCKET)sock_fd;
     if (timeout_ms > 0) {
-        DWORD tv = timeout_ms;
-        setsockopt((SOCKET)sock_fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(s, &rfds);
+        struct timeval tv;
+        tv.tv_sec = (long)(timeout_ms / 1000U);
+        tv.tv_usec = (long)((timeout_ms % 1000U) * 1000U);
+        int sel = select(0, &rfds, NULL, NULL, &tv);
+        if (sel == 0) return -2;
+        if (sel < 0) return -1;
     }
     int win_len = (to_recv > (uint32_t)INT_MAX) ? INT_MAX : (int)to_recv;
-    int res = recv((SOCKET)sock_fd, (char *)dst, win_len, 0);
+    int res = recv(s, (char *)dst, win_len, 0);
+    if (res < 0) {
+        int err = WSAGetLastError();
+        if (err == WSAEWOULDBLOCK || err == WSAETIMEDOUT) return -2;
+        return -1;
+    }
     return (int32_t)res;
 #else
     if (timeout_ms > 0) {
-        struct timeval tv;
-        tv.tv_sec = timeout_ms / 1000;
-        tv.tv_usec = (timeout_ms % 1000) * 1000;
-        setsockopt((int)sock_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        struct pollfd pfd;
+        pfd.fd = (int)sock_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int ms = timeout_ms > (uint32_t)INT_MAX ? INT_MAX : (int)timeout_ms;
+        int pr = 0;
+        do {
+            pr = poll(&pfd, 1, ms);
+        } while (pr < 0 && errno == EINTR);
+        if (pr == 0) return -2;
+        if (pr < 0) return -1;
     }
-    ssize_t res = recv((int)sock_fd, dst, (size_t)to_recv, 0);
+    size_t req_len = (to_recv > (uint32_t)INT32_MAX) ? (size_t)INT32_MAX : (size_t)to_recv;
+    ssize_t res = 0;
+    do {
+        res = recv((int)sock_fd, dst, req_len, 0);
+    } while (res < 0 && errno == EINTR);
+    if (res < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+        return -1;
+    }
     return (int32_t)res;
 #endif
 }

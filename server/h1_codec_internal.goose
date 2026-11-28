@@ -454,9 +454,10 @@ fn save_cached_headers_stream<Req>(
 //   wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
 //   returns: rest_headers = "Host: a\r\n\r\n", base_offset = 16, ok = true, body_start_idx = 27
 fn parse_http1_request_preamble<Req>(
-    wire:           const u8[:],
-    out_req:        Req&,
-    body_start_idx: i64&,
+    wire:             const u8[:],
+    out_req:          Req&,
+    body_start_idx:   i64&,
+    max_header_bytes: i64 = 8192,
 ) -> const u8[:], i64, bool {
     guard wire.len >= 4 else { return "", 0, false; }
 
@@ -475,18 +476,19 @@ fn parse_http1_request_preamble<Req>(
     }
 
     let active_wire = wire[req_offset..];
+    let eff_hdr_limit = if max_header_bytes > 0 { max_header_bytes } else { 8192 };
 
     // Find end of headers (\r\n\r\n) via AVX2 / 32-bit fast scanner
     let _pf = server_prof::lit_prof_enter("http1.framing");
     let hdr_end = core::fast_find_crlfcrlf(active_wire);
     server_prof::lit_prof_leave(_pf);
-    // RFC 9112 Section 2.1 & uWS #1658: Total header block must not exceed 8192 bytes
-    if hdr_end > 8192 || (hdr_end < 0 && active_wire.len > 8192) {
+    // RFC 9112 Section 2.1: Total header block must not exceed configured limit
+    if hdr_end > eff_hdr_limit || (hdr_end < 0 && active_wire.len > eff_hdr_limit) {
         return "", 0, false;
     }
     guard hdr_end >= 0 else { return "", 0, false; }
     let header_end_idx = core::add_sat_i64(hdr_end, 4);
-    guard header_end_idx <= 8192 else { return "", 0, false; }
+    guard header_end_idx <= eff_hdr_limit else { return "", 0, false; }
     let header_bytes = active_wire[..header_end_idx];
 
     // Find end of request line
@@ -510,9 +512,12 @@ fn parse_http1_request_headers_fixed<Req>(
     out_req:          Req&,
     presence_tracker: http::HeaderPresenceTracker&,
     body_start_idx:   i64&,
+    max_header_bytes: i64 = 8192,
 ) -> bool {
     var next_body_start: i64 = 0;
-    let rest_headers, base_offset, ok_pre = parse_http1_request_preamble(wire, out_req, next_body_start);
+    let rest_headers, base_offset, ok_pre = parse_http1_request_preamble(
+        wire, out_req, next_body_start, max_header_bytes,
+    );
     guard ok_pre else {
         clear_request_headers_state(out_req);
         return false;
@@ -567,8 +572,9 @@ fn parse_http1_request_headers<Req>(
     out_req:          Req&,
     presence_tracker: http::HeaderPresenceTracker&,
     body_start_idx:   i64&,
+    max_header_bytes: i64 = 8192,
 ) -> bool {
-    guard parse_http1_request_headers_fixed(wire, out_req, presence_tracker, body_start_idx) else {
+    guard parse_http1_request_headers_fixed(wire, out_req, presence_tracker, body_start_idx, max_header_bytes) else {
         return false;
     }
     out_req.body.clear();
@@ -820,19 +826,14 @@ inline fn strip_leading_h1_wire_crlf(wire: const u8[:]) -> const u8[:], server::
 fn inspect_h1_wire_header_limit(wire: const u8[:], max_header_bytes: i64) -> server::H1WireParseStatus {
     let active, pre_st = strip_leading_h1_wire_crlf(wire);
     guard pre_st == server::H1WireParseStatus.Ok else { return pre_st; }
+    let eff_limit = if max_header_bytes > 0 { max_header_bytes } else { 16384 };
     let hdr_end = core::fast_find_crlfcrlf(active);
-    if max_header_bytes > 0 {
-        let measured = if hdr_end >= 0 { core::add_sat_i64(hdr_end, 4) } else { active.len };
-        if measured > max_header_bytes {
-            return server::H1WireParseStatus.HeadersTooLarge;
-        }
+    let measured = if hdr_end >= 0 { core::add_sat_i64(hdr_end, 4) } else { active.len };
+    if measured > eff_limit {
+        return server::H1WireParseStatus.HeadersTooLarge;
     }
     if hdr_end < 0 {
-        return if active.len > 8192 {
-            server::H1WireParseStatus.BadRequest
-        } else {
-            server::H1WireParseStatus.Incomplete
-        };
+        return server::H1WireParseStatus.Incomplete;
     }
     return server::H1WireParseStatus.Ok;
 }

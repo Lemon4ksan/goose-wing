@@ -513,16 +513,16 @@ fn enable_protocol_racing(session: Session&, enabled: bool = true, quic_delay_ms
 }
 
 fn has_altsvc_h3(session: const Session&, target: const u8[:]) -> bool {
-    var origin_buf: u8[..128] = [];
-    client_internal::resolve_target_origin(target, origin_buf);
+    var origin_buf: u8[..280] = [];
+    guard client_internal::resolve_target_origin(target, origin_buf) else { return false; }
     let now_sec = div_euclid(effective_clock_us(session), 1000000);
     var ep = http::AltSvcEndpoint { .. };
     return http::lookup_h3(session.altsvc, origin_buf[..], now_sec, ep);
 }
 
 fn is_altsvc_broken(session: const Session&, target: const u8[:]) -> bool {
-    var origin_buf: u8[..128] = [];
-    client_internal::resolve_target_origin(target, origin_buf);
+    var origin_buf: u8[..280] = [];
+    guard client_internal::resolve_target_origin(target, origin_buf) else { return false; }
     let now_sec = div_euclid(effective_clock_us(session), 1000000);
     return http::is_broken(session.altsvc, origin_buf[..], now_sec);
 }
@@ -534,8 +534,8 @@ fn enable_compression_dict(session: Session&, enabled: bool = true) {
 }
 
 fn has_dictionary_for(session: const Session&, target_url: const u8[:]) -> bool {
-    var origin_buf: u8[..128] = [];
-    client_internal::resolve_target_origin(target_url, origin_buf);
+    var origin_buf: u8[..280] = [];
+    guard client_internal::resolve_target_origin(target_url, origin_buf) else { return false; }
     var path_buf: u8[..256] = [];
     let parsed, _ = core::parse_url(target_url);
     if parsed.valid {

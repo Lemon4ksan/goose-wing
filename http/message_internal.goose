@@ -397,55 +397,66 @@ inline fn is_valid_coding_token(tok: const u8[:]) -> bool {
     return true;
 }
 
-// Decodes a single standard Content-Encoding layer (`identity`, `zstd`, `gzip`, `br`, `deflate`) in place.
+const DEFAULT_MAX_DECOMPRESSED_BYTES: i64 = 16777216;
+
+// Decodes a single standard Content-Encoding layer (`identity`, `zstd`, `gzip`, `br`, `deflate`) in place
+// while enforcing a hard decompressed output cap (`max_decompressed_bytes`).
+// Returns `(ok, limit_exceeded)`.
 //
 // Example:
-//   tok = "gzip", res.body = <gzipped "ok">
-//   returns: true, res.body = "ok"
-fn decode_single_standard_encoding(tok: const u8[:], res: http::Response&) -> bool {
+//   tok = "gzip", res.body = <gzipped "ok">, max_decompressed_bytes = 16777216
+//   returns: true, false (res.body = "ok")
+fn decode_single_standard_encoding(
+    tok:                    const u8[:],
+    res:                    http::Response&,
+    max_decompressed_bytes: i64 = DEFAULT_MAX_DECOMPRESSED_BYTES,
+) -> bool, bool {
+    let eff_limit = if max_decompressed_bytes > 0 { max_decompressed_bytes } else { DEFAULT_MAX_DECOMPRESSED_BYTES };
     if tok.eq_ascii_fold("identity") {
-        return true;
+        guard res.body.len <= eff_limit else { return false, true; }
+        return true, false;
     }
     if tok.eq_ascii_fold("zstd") {
         var uncompressed: u8[>..] = [];
-        let ok_z, _ = core::zstd_decompress(res.body[..], uncompressed);
-        guard ok_z else { return false; }
+        let ok_z, z_err = core::zstd_decompress_with_limit(res.body[..], uncompressed, eff_limit);
+        guard ok_z else { return false, z_err == core::CompressError.OutputBufferOverflow; }
         res.body.clear();
         res.body.append(uncompressed[..]);
-        return true;
+        return true, false;
     }
     if tok.eq_ascii_fold("gzip") || tok.eq_ascii_fold("x-gzip") {
         var uncompressed: u8[>..] = [];
-        let ok_d, _ = core::gzip_decompress(res.body[..], uncompressed);
-        guard ok_d else { return false; }
+        let ok_d, g_err = core::gzip_decompress_with_limit(res.body[..], uncompressed, eff_limit);
+        guard ok_d else { return false, g_err == core::CompressError.OutputBufferOverflow; }
         res.body.clear();
         res.body.append(uncompressed[..]);
-        return true;
+        return true, false;
     }
     if tok.eq_ascii_fold("br") {
         var uncompressed: u8[>..] = [];
-        let ok_b, _ = core::brotli_decompress(res.body[..], uncompressed);
-        guard ok_b else { return false; }
+        let ok_b, b_err = core::brotli_decompress_with_limit(res.body[..], uncompressed, eff_limit);
+        guard ok_b else { return false, b_err == core::CompressError.OutputBufferOverflow; }
         res.body.clear();
         res.body.append(uncompressed[..]);
-        return true;
+        return true, false;
     }
     if tok.eq_ascii_fold("deflate") {
         var uncompressed: u8[>..] = [];
-        let ok_z, _ = core::zlib_decompress(res.body[..], uncompressed);
+        let ok_z, z_err = core::zlib_decompress_with_limit(res.body[..], uncompressed, eff_limit);
         if ok_z {
             res.body.clear();
             res.body.append(uncompressed[..]);
-            return true;
+            return true, false;
         }
+        guard z_err != core::CompressError.OutputBufferOverflow else { return false, true; }
         uncompressed.clear();
-        let ok_d, _ = core::inflate(res.body[..], uncompressed);
-        guard ok_d else { return false; }
+        let ok_d, d_err = core::inflate_with_limit(res.body[..], uncompressed, eff_limit);
+        guard ok_d else { return false, d_err == core::CompressError.OutputBufferOverflow; }
         res.body.clear();
         res.body.append(uncompressed[..]);
-        return true;
+        return true, false;
     }
-    return false;
+    return false, false;
 }
 
 inline fn is_secure_dict_response_url(url_val: const core::Url&) -> bool {
@@ -491,50 +502,52 @@ fn dict_entry_matches_response_origin(
     return entry.origin[..].eq_ascii_fold(hp_buf[..]);
 }
 
-// Decodes a single RFC 9842 shared-dictionary Content-Encoding layer (`dcz` or `dcb`) in place.
+// Decodes a single RFC 9842 shared-dictionary Content-Encoding layer (`dcz` or `dcb`) in place
+// while enforcing a hard decompressed output cap (`max_decompressed_bytes`).
+// Returns `(ok, limit_exceeded)`.
 //
 // Example:
 //   tok = "dcz", res.body = <40-byte DCZ header + zstd frame>
-//   returns: true, res.body = <decompressed payload>
+//   returns: true, false (res.body = <decompressed payload>)
 fn decode_single_dict_encoding(
-    tok:        const u8[:],
-    res:        http::Response&,
-    dict_cache: const http::DictionaryCache&,
-    now_sec:    i64 = 0,
-) -> bool {
+    tok:                    const u8[:],
+    res:                    http::Response&,
+    dict_cache:             const http::DictionaryCache&,
+    now_sec:                i64 = 0,
+    max_decompressed_bytes: i64 = DEFAULT_MAX_DECOMPRESSED_BYTES,
+) -> bool, bool {
+    let eff_limit = if max_decompressed_bytes > 0 { max_decompressed_bytes } else { DEFAULT_MAX_DECOMPRESSED_BYTES };
     if tok.eq_ascii_fold("dcz") {
         var dict_hash: u8[32] = [0; 32];
         let p_slice, ok_hdr = http::decode_dcz_header(res.body[..], dict_hash);
-        guard ok_hdr else { return false; }
+        guard ok_hdr else { return false, false; }
         let idx = http::find_matching_dict_entry(dict_cache, dict_hash[..], res.effective_url[..], now_sec);
-        guard idx >= 0 && idx < dict_cache.entries.len else { return false; }
+        guard idx >= 0 && idx < dict_cache.entries.len else { return false, false; }
         var decompressed: u8[>..] = [];
-        guard http::decompress_dcz_payload(
-            p_slice, dict_cache.entries[idx].content[..], decompressed,
-        ) else {
-            return false;
-        }
+        let ok_z, z_err = core::zstd_decompress_with_dict(
+            p_slice, dict_cache.entries[idx].content[..], decompressed, eff_limit,
+        );
+        guard ok_z else { return false, z_err == core::CompressError.OutputBufferOverflow; }
         res.body.clear();
         res.body.append(decompressed[..]);
-        return true;
+        return true, false;
     }
     if tok.eq_ascii_fold("dcb") {
         var dict_hash: u8[32] = [0; 32];
         let p_slice, ok_hdr = http::decode_dcb_header(res.body[..], dict_hash);
-        guard ok_hdr else { return false; }
+        guard ok_hdr else { return false, false; }
         let idx = http::find_matching_dict_entry(dict_cache, dict_hash[..], res.effective_url[..], now_sec);
-        guard idx >= 0 && idx < dict_cache.entries.len else { return false; }
+        guard idx >= 0 && idx < dict_cache.entries.len else { return false, false; }
         var decompressed: u8[>..] = [];
-        guard http::decompress_dcb_payload(
-            p_slice, dict_cache.entries[idx].content[..], decompressed,
-        ) else {
-            return false;
-        }
+        let ok_b, b_err = core::brotli_decompress_with_dict(
+            p_slice, dict_cache.entries[idx].content[..], decompressed, eff_limit,
+        );
+        guard ok_b else { return false, b_err == core::CompressError.OutputBufferOverflow; }
         res.body.clear();
         res.body.append(decompressed[..]);
-        return true;
+        return true, false;
     }
-    return decode_single_standard_encoding(tok, res);
+    return decode_single_standard_encoding(tok, res, eff_limit);
 }
 
 inline fn vary_list_contains_token(existing: const u8[:], needle: const u8[:]) -> bool {

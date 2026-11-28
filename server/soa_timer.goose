@@ -30,6 +30,7 @@ root struct SoAConnTable {
     timeout_ticks:           u8[>..]           = [],
     half_close_deadlines_ms: i64[>..]          = [],
     tx_stall_deadlines_ms:   i64[>..]          = [],
+    phase_deadlines_ms:      i64[>..]          = [],
     leftover_lens:           u16[>..]          = [],
     leftover_offs:           i64[>..]          = [],
     tls_ct_lens:             u16[>..]          = [],

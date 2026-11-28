@@ -872,9 +872,8 @@ fn establish_pooled_connection(
         t = net::Transport.Tcp { fd: sock };
     }
     let max_streams: i32 = if neg_proto == net::NegotiatedProtocol.Http2 { 100 } else { 1 };
-    let conn_id = net::register_connection(session.pool, pool_key, neg_proto, t, dial_res.ip[..], max_streams, now_ns);
+    let conn_id = net::register_transport(session.pool, pool_key, neg_proto, t, dial_res.ip[..], max_streams, now_ns);
     guard conn_id > 0 else {
-        t.close();
         return -1, http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "connection pool registration failed");
     }
     return conn_id, http::Error { .. };

@@ -73,6 +73,24 @@ inline fn resolve_server_recv_timeout_ms(server: const server::HttpServer&, has_
     return if ms > 0 { ms } else { 5000 };
 }
 
+inline fn try_reject_sni_host_mismatch<B>(
+    server:   server::HttpServer&,
+    tls_sni:  const u8[:],
+    req:      const http::Request&,
+    wire_out: B&,
+) -> bool {
+    guard tls_sni.len > 0 && h2_stream_conflicts_with_sni(tls_sni, "", req.headers) else {
+        return false;
+    }
+    var err_resp = http::Response { status_code: rfc::STATUS_MISDIRECTED_REQUEST, .. };
+    http::set_header(err_resp, "Connection", "close");
+    let _ = try_serialize_http1_response(
+        err_resp, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
+    );
+    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    return true;
+}
+
 inline fn try_reject_disallowed_trace<B>(
     server:   server::HttpServer&,
     method:   const u8[:],
@@ -111,7 +129,8 @@ inline fn is_http1_ingress_ready_or_over_limit(server: server::HttpServer&, in_b
         var tracker = http::HeaderPresenceTracker { .. };
         var body_start: i64 = 0;
         var probe = http::Request { .. };
-        if parse_http1_request_headers(in_buf, probe, tracker, body_start)
+        let eff_hdr = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
+        if parse_http1_request_headers(in_buf, probe, tracker, body_start, eff_hdr)
             && (tracker.mask & http::HDR_PRESENCE_CONTENT_LENGTH) != 0
             && tracker.parsed_cl > server.max_body_bytes {
             return true;
@@ -228,10 +247,10 @@ fn try_prepare_single_h1_wire_turn(
     reset_server_request_fixed(g_turn_req);
     var presence_tracker = http::HeaderPresenceTracker { .. };
     var body_start_idx: i64 = 0;
-    guard parse_http1_request_headers_fixed(raw_stream, g_turn_req, presence_tracker, body_start_idx) else {
+    let hdr_cap = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
+    guard parse_http1_request_headers_fixed(raw_stream, g_turn_req, presence_tracker, body_start_idx, hdr_cap) else {
         return false;
     }
-    let hdr_cap = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
     guard body_start_idx <= hdr_cap else { return false; }
 
     let has_te = (presence_tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0;
@@ -452,10 +471,7 @@ fn execute_single_h1_wire_turn<Stage, B>(
     return outcome, true;
 }
 
-const H1_KNOWN_METHODS: (const u8[:])[9] = [
-    "GET", "POST", "HEAD", "PUT", "DELETE", "OPTIONS", "PATCH", "CONNECT", "TRACE",
-];
-
+// RFC 9110 Section 9.1: Methods - accepts any valid 1..=16 byte `tchar` HTTP method prefix.
 fn is_possible_http_method_prefix(stream_in: const u8[:]) -> bool {
     guard stream_in.len > 0 else { return true; }
     var stream = stream_in;
@@ -464,11 +480,17 @@ fn is_possible_http_method_prefix(stream_in: const u8[:]) -> bool {
         stream = stream[2..];
         guard stream.len > 0 else { return true; }
     }
-    for m in H1_KNOWN_METHODS {
-        if core::starts_with(stream, m) { return true; }
-        if stream.len < m.len && m[..stream.len] == stream { return true; }
+    var method_len: i64 = 0;
+    for i in stream.len {
+        let b = stream[i];
+        if b == ' ' {
+            return method_len > 0 && method_len <= 16;
+        }
+        guard core::is_tchar(b) else { return false; }
+        method_len = core::add_sat_i64(method_len, 1);
+        guard method_len <= 16 else { return false; }
     }
-    return false;
+    return method_len > 0;
 }
 
 // Checks if pipelined stream body with Content-Length is incomplete or exceeds payload limits.
@@ -614,9 +636,13 @@ fn dispatch_pipelined_request<Stage, B>(
     now_ns:    u64,
     wire_out:  B&,
     stage:     Stage&,
-) -> bool {
+    tls_sni:   const u8[:] = "",
+) -> bool, bool {
+    if try_reject_sni_host_mismatch(server, tls_sni, req, wire_out) {
+        return true, true;
+    }
     if try_reject_disallowed_trace(server, req.method[..], wire_out) {
-        return true;
+        return true, true;
     }
     reset_server_response_fast(res);
     var future = server_internal::new_inline_handler_future(0);
@@ -625,15 +651,16 @@ fn dispatch_pipelined_request<Stage, B>(
     );
 
     let wants_close = check_and_apply_connection_close(req, res);
-    server::serialize_http1_response(
+    let ok_ser = try_serialize_http1_response(
         res,
         server.server_name[..],
         wire_out,
         nanos_to_http_date_sec(now_ns),
         resolve_server_header_policy(server),
     );
+    guard ok_ser else { return true, false; }
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-    return wants_close;
+    return wants_close, true;
 }
 
 inline fn classify_h1_pipe_parse_failure<B>(
@@ -661,6 +688,7 @@ fn process_pipelined_pipe_step<Stage, B>(
     total_handled: i64&,
     wire_out:      B&,
     stage:         Stage&,
+    tls_sni:       const u8[:] = "",
 ) -> PipeStepResult {
     let stream = pipe.readable_slice();
     server::reset_server_request_fast(req);
@@ -679,7 +707,12 @@ fn process_pipelined_pipe_step<Stage, B>(
         return PipeStepResult.Stop;
     }
 
-    let wants_close = dispatch_pipelined_request(server, client_ip, req, res, now_ns, wire_out, stage);
+    let wants_close, ok_ser = dispatch_pipelined_request(
+        server, client_ip, req, res, now_ns, wire_out, stage, tls_sni,
+    );
+    guard ok_ser else {
+        return if total_handled > 0 { PipeStepResult.Stop } else { PipeStepResult.Error };
+    }
     total_handled = core::add_sat_i64(total_handled, 1);
     pipe.advance_to(consumed, consumed);
 

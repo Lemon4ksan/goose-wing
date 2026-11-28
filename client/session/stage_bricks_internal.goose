@@ -366,10 +366,11 @@ fn stage_client_alt_svc(
 }
 
 fn stage_client_decompress(
-    resp:        http::Response&,
-    dict_cache:  const http::DictionaryCache&,
-    strict_mode: bool = false,
-    now_sec:     i64  = 0,
+    resp:                   http::Response&,
+    dict_cache:             const http::DictionaryCache&,
+    strict_mode:            bool = false,
+    now_sec:                i64  = 0,
+    max_decompressed_bytes: i64  = 16777216,
 ) -> wire::StageVerdict {
     let has_cd = http::header(resp, rfc::HEADER_CONTENT_DIGEST).len > 0;
     if strict_mode && has_cd && !http::verify_response_content_digest(resp) {
@@ -379,7 +380,17 @@ fn stage_client_decompress(
     let enc = http::header(resp, "Content-Encoding");
     if enc.len > 0 {
         let ok_magic = verify_dict_encoding_precheck(resp.body[..], enc, dict_cache, resp.effective_url[..], now_sec);
-        let ok_dec = ok_magic && http::decode_body_with_dictionary(resp, dict_cache, now_sec);
+        var ok_dec = false;
+        var limit_hit = false;
+        if ok_magic {
+            ok_dec, limit_hit = http::decode_body_with_dictionary_checked(
+                resp, dict_cache, now_sec, max_decompressed_bytes,
+            );
+        }
+        if limit_hit {
+            resp.body.clear();
+            return wire::StageVerdict.Abort { err_code: rfc::STATUS_CONTENT_TOO_LARGE };
+        }
         if !ok_dec && strict_mode {
             return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_GATEWAY };
         }
@@ -481,16 +492,6 @@ fn run_client_decompress_and_limit_stage(
     out_resp:    http::Response&,
     out_err:     http::Error&,
 ) -> wire::StageVerdict {
-    if !verify_response_signature(
-        session, req, current_url, ctx.current_method[..], ctx.headers, out_resp,
-    ) {
-        out_err = http::make_error(
-            rfc::STATUS_BAD_GATEWAY,
-            "protocol",
-            "ERR_SIGNATURE_VERIFICATION_FAILED: HTTP response signature verification failed",
-        );
-        return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_GATEWAY };
-    }
     guard check_response_body_size_limit(session, out_resp, out_err) else {
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_CONTENT_TOO_LARGE };
     }
@@ -506,58 +507,31 @@ fn run_client_decompress_and_limit_stage(
         }
         return wire::StageVerdict.Continue;
     }
+    let max_decomp = if session.max_response_body_bytes > 0 { session.max_response_body_bytes } else { 16777216 };
     let dec_v = stage_client_decompress(
         out_resp,
         session.dict_cache,
         strict_dec,
         div_euclid(client::effective_clock_us(session), 1000000),
+        max_decomp,
     );
-    match dec_v {
-        Abort ab => {
+    let dec_abort_code = match dec_v { Abort ab => ab.err_code, _ => 0 };
+    if dec_abort_code != 0 {
+        if dec_abort_code == rfc::STATUS_CONTENT_TOO_LARGE {
+            out_resp.body.clear();
+            out_err = http::make_error(
+                rfc::STATUS_CONTENT_TOO_LARGE,
+                "protocol",
+                "ERR_RESPONSE_BODY_TOO_LARGE: response body exceeds max_response_body_bytes",
+            );
+        } else {
             let dec_msg = "ERR_CONTENT_DECODING_FAILED: content-encoding decompression failed";
-            out_err = http::make_error(ab.err_code, "protocol", dec_msg);
-            return dec_v;
-        },
-        _ => {},
-    };
+            out_err = http::make_error(dec_abort_code, "protocol", dec_msg);
+        }
+        return dec_v;
+    }
     guard check_response_body_size_limit(session, out_resp, out_err) else {
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_CONTENT_TOO_LARGE };
     }
     return dec_v;
-}
-
-fn ingest_transport_response_headers(
-    session:     client::Session&,
-    current_url: const core::Url&,
-    is_https:    bool,
-    origin_buf:  const u8[:],
-    curr_path:   const u8[:],
-    now_sec:     i64,
-    resp:        http::Response&,
-) {
-    let defer_to_strict_stage = session.strict_content_decoding
-        || session.verify_content_digest
-        || session.max_response_body_bytes > 0;
-    if session.auto_decompress &&
-        !defer_to_strict_stage &&
-        wire::is_egress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_OUT_DECOMPRESS) {
-        let _ = stage_client_decompress(resp, session.dict_cache, false, now_sec);
-    }
-
-    if wire::is_egress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_OUT_ALT_SVC) {
-        let _ = stage_client_alt_svc(
-            resp,
-            current_url,
-            is_https,
-            origin_buf,
-            curr_path,
-            now_sec,
-            session.altsvc,
-            session.enable_altsvc,
-            session.hsts,
-            session.enable_hsts,
-            session.dict_cache,
-            session.enable_compression_dict,
-        );
-    }
 }

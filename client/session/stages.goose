@@ -160,9 +160,12 @@ fn execute_pipeline_with_stage<UserStage>(
         cache_revalidate_idx,
         user_stage,
     );
-    var pre_p = wire::begin_pipeline();
-    if !pre_p.step(pre_verdict) {
-        return pre_resp, pre_err;
+    let is_pre_redir = match pre_verdict { FollowRedirect => true, _ => false };
+    if !is_pre_redir {
+        var pre_p = wire::begin_pipeline();
+        if !pre_p.step(pre_verdict) {
+            return pre_resp, pre_err;
+        }
     }
 
     while ctx.redirect_count <= ctx.max_redirects {

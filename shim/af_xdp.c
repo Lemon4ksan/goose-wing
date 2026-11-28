@@ -89,6 +89,8 @@ static int validate_umem_fill_offset(const uint8_t *base, uint64_t umem_len, uin
     return 1;
 }
 #include <unistd.h>
+#include <pthread.h>
+#include <sched.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/mman.h>
@@ -192,6 +194,9 @@ typedef struct {
 
 typedef struct {
     int64_t xsk_fd;
+    int32_t in_use;
+    int32_t closing;
+    uint32_t refcount;
     int32_t mapped;
     int32_t need_wakeup;
     uint8_t *umem_base;
@@ -208,28 +213,50 @@ typedef struct {
 } wing_xsk_ctx;
 
 static wing_xsk_ctx g_xsk_sockets[WING_XSK_MAX_SOCKETS];
+static pthread_mutex_t g_xsk_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static wing_xsk_ctx *find_xsk_ctx(int64_t xsk_fd) {
+static wing_xsk_ctx *find_xsk_ctx_locked(int64_t xsk_fd) {
     if (xsk_fd < 0 || xsk_fd >= WING_XSK_LOOPBACK_FD_BASE) return NULL;
     for (int i = 0; i < WING_XSK_MAX_SOCKETS; i++) {
-        if (g_xsk_sockets[i].xsk_fd == xsk_fd && (g_xsk_sockets[i].mapped || g_xsk_sockets[i].umem_base != NULL)) {
+        if (g_xsk_sockets[i].in_use && !g_xsk_sockets[i].closing && g_xsk_sockets[i].xsk_fd == xsk_fd) {
             return &g_xsk_sockets[i];
         }
     }
     return NULL;
 }
 
-static wing_xsk_ctx *ensure_xsk_ctx(int64_t xsk_fd) {
-    wing_xsk_ctx *existing = find_xsk_ctx(xsk_fd);
+static wing_xsk_ctx *ensure_xsk_ctx_locked(int64_t xsk_fd) {
+    if (xsk_fd < 0 || xsk_fd >= WING_XSK_LOOPBACK_FD_BASE) return NULL;
+    wing_xsk_ctx *existing = find_xsk_ctx_locked(xsk_fd);
     if (existing) return existing;
     for (int i = 0; i < WING_XSK_MAX_SOCKETS; i++) {
-        if (!g_xsk_sockets[i].mapped && g_xsk_sockets[i].umem_base == NULL) {
+        if (!g_xsk_sockets[i].in_use && g_xsk_sockets[i].refcount == 0) {
             memset(&g_xsk_sockets[i], 0, sizeof(g_xsk_sockets[i]));
             g_xsk_sockets[i].xsk_fd = xsk_fd;
+            g_xsk_sockets[i].in_use = 1;
             return &g_xsk_sockets[i];
         }
     }
     return NULL;
+}
+
+static wing_xsk_ctx *acquire_xsk_ctx(int64_t xsk_fd) {
+    pthread_mutex_lock(&g_xsk_lock);
+    wing_xsk_ctx *ctx = find_xsk_ctx_locked(xsk_fd);
+    if (ctx && ctx->refcount < UINT32_MAX) {
+        ctx->refcount++;
+    } else {
+        ctx = NULL;
+    }
+    pthread_mutex_unlock(&g_xsk_lock);
+    return ctx;
+}
+
+static void release_xsk_ctx(wing_xsk_ctx *ctx) {
+    if (!ctx) return;
+    pthread_mutex_lock(&g_xsk_lock);
+    if (ctx->refcount > 0) ctx->refcount--;
+    pthread_mutex_unlock(&g_xsk_lock);
 }
 
 static void unmap_xsk_ring(wing_xsk_ring_view *r) {
@@ -283,13 +310,25 @@ int32_t wing_af_xdp_mmap_rings(int64_t xsk_fd, uint32_t entries) {
     if (getsockopt((int)xsk_fd, SOL_XDP, XDP_MMAP_OFFSETS, &off, &optlen) < 0) {
         return -errno;
     }
-    int has_flags = (optlen >= (socklen_t)sizeof(off));
-    wing_xsk_ctx *ctx = ensure_xsk_ctx(xsk_fd);
-    if (!ctx) return -ENOMEM;
-    if (ctx->mapped) return -EBUSY;
+    if (optlen < (socklen_t)sizeof(off)) {
+        return -ENOSYS;
+    }
+    int has_flags = 1;
+
+    pthread_mutex_lock(&g_xsk_lock);
+    wing_xsk_ctx *ctx = ensure_xsk_ctx_locked(xsk_fd);
+    if (!ctx) {
+        pthread_mutex_unlock(&g_xsk_lock);
+        return -ENOMEM;
+    }
+    if (ctx->mapped) {
+        pthread_mutex_unlock(&g_xsk_lock);
+        return -EBUSY;
+    }
     if ((ctx->fill_entries != 0 && ctx->fill_entries != entries) ||
         (ctx->comp_entries != 0 && ctx->comp_entries != entries) ||
         (ctx->rx_entries != 0 && ctx->rx_entries != entries) || (ctx->tx_entries != 0 && ctx->tx_entries != entries)) {
+        pthread_mutex_unlock(&g_xsk_lock);
         return -EINVAL;
     }
 
@@ -305,77 +344,111 @@ int32_t wing_af_xdp_mmap_rings(int64_t xsk_fd, uint32_t entries) {
         unmap_xsk_ring(&ctx->comp);
         unmap_xsk_ring(&ctx->rx);
         unmap_xsk_ring(&ctx->tx);
+        pthread_mutex_unlock(&g_xsk_lock);
         return -ENOMEM;
     }
     ctx->mapped = 1;
+    pthread_mutex_unlock(&g_xsk_lock);
     return 0;
 }
 
 int32_t wing_af_xdp_fill_push(int64_t xsk_fd, uint64_t umem_offset) {
-    wing_xsk_ctx *ctx = find_xsk_ctx(xsk_fd);
-    if (!ctx || !ctx->mapped) return -EBADF;
+    wing_xsk_ctx *ctx = acquire_xsk_ctx(xsk_fd);
+    if (!ctx || !ctx->mapped) {
+        release_xsk_ctx(ctx);
+        return -EBADF;
+    }
     if (!validate_umem_fill_offset(ctx->umem_base, ctx->umem_len, ctx->chunk_size, umem_offset)) {
+        release_xsk_ctx(ctx);
         return -EINVAL;
     }
     uint32_t prod = *ctx->fill.producer;
     uint32_t cons = __atomic_load_n(ctx->fill.consumer, __ATOMIC_ACQUIRE);
-    if ((prod - cons) > ctx->fill.mask) return -EBUSY;
+    if ((prod - cons) > ctx->fill.mask) {
+        release_xsk_ctx(ctx);
+        return -EBUSY;
+    }
     uint64_t *ring = (uint64_t *)ctx->fill.descs;
     ring[prod & ctx->fill.mask] = umem_offset;
     __atomic_store_n(ctx->fill.producer, prod + 1, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (ctx->need_wakeup && ctx->fill.flags &&
         (__atomic_load_n(ctx->fill.flags, __ATOMIC_RELAXED) & XDP_RING_NEED_WAKEUP) != 0) {
         (void)recvfrom((int)xsk_fd, NULL, 0, MSG_DONTWAIT, NULL, NULL);
     }
+    release_xsk_ctx(ctx);
     return 0;
 }
 
 int32_t wing_af_xdp_tx_submit(int64_t xsk_fd, uint64_t addr, uint32_t len, uint32_t options) {
-    wing_xsk_ctx *ctx = find_xsk_ctx(xsk_fd);
-    if (!ctx || !ctx->mapped) return -EBADF;
+    wing_xsk_ctx *ctx = acquire_xsk_ctx(xsk_fd);
+    if (!ctx || !ctx->mapped) {
+        release_xsk_ctx(ctx);
+        return -EBADF;
+    }
     if (!validate_umem_span(ctx->umem_base, ctx->umem_len, ctx->chunk_size, addr, (uint64_t)len)) {
+        release_xsk_ctx(ctx);
         return -EINVAL;
     }
     uint32_t prod = *ctx->tx.producer;
     uint32_t cons = __atomic_load_n(ctx->tx.consumer, __ATOMIC_ACQUIRE);
-    if ((prod - cons) > ctx->tx.mask) return -EBUSY;
+    if ((prod - cons) > ctx->tx.mask) {
+        release_xsk_ctx(ctx);
+        return -EBUSY;
+    }
     struct wing_xdp_desc *ring = (struct wing_xdp_desc *)ctx->tx.descs;
     uint32_t idx = prod & ctx->tx.mask;
     ring[idx].addr = addr;
     ring[idx].len = len;
     ring[idx].options = options;
     __atomic_store_n(ctx->tx.producer, prod + 1, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (!ctx->need_wakeup || !ctx->tx.flags ||
         (__atomic_load_n(ctx->tx.flags, __ATOMIC_RELAXED) & XDP_RING_NEED_WAKEUP) != 0) {
         (void)sendto((int)xsk_fd, NULL, 0, MSG_DONTWAIT, NULL, 0);
     }
+    release_xsk_ctx(ctx);
     return 0;
 }
 
 int32_t wing_af_xdp_rx_poll(int64_t xsk_fd, uint64_t *addr_out, uint32_t *len_out, uint32_t *options_out) {
-    wing_xsk_ctx *ctx = find_xsk_ctx(xsk_fd);
-    if (!ctx || !ctx->mapped || !addr_out || !len_out || !options_out) return 0;
+    wing_xsk_ctx *ctx = acquire_xsk_ctx(xsk_fd);
+    if (!ctx || !ctx->mapped || !addr_out || !len_out || !options_out) {
+        release_xsk_ctx(ctx);
+        return 0;
+    }
     uint32_t cons = *ctx->rx.consumer;
     uint32_t prod = __atomic_load_n(ctx->rx.producer, __ATOMIC_ACQUIRE);
-    if (cons == prod) return 0;
+    if (cons == prod) {
+        release_xsk_ctx(ctx);
+        return 0;
+    }
     struct wing_xdp_desc *ring = (struct wing_xdp_desc *)ctx->rx.descs;
     uint32_t idx = cons & ctx->rx.mask;
     *addr_out = ring[idx].addr;
     *len_out = ring[idx].len;
     *options_out = ring[idx].options;
     __atomic_store_n(ctx->rx.consumer, cons + 1, __ATOMIC_RELEASE);
+    release_xsk_ctx(ctx);
     return 1;
 }
 
 int32_t wing_af_xdp_complete_pop(int64_t xsk_fd, uint64_t *addr_out) {
-    wing_xsk_ctx *ctx = find_xsk_ctx(xsk_fd);
-    if (!ctx || !ctx->mapped || !addr_out) return 0;
+    wing_xsk_ctx *ctx = acquire_xsk_ctx(xsk_fd);
+    if (!ctx || !ctx->mapped || !addr_out) {
+        release_xsk_ctx(ctx);
+        return 0;
+    }
     uint32_t cons = *ctx->comp.consumer;
     uint32_t prod = __atomic_load_n(ctx->comp.producer, __ATOMIC_ACQUIRE);
-    if (cons == prod) return 0;
+    if (cons == prod) {
+        release_xsk_ctx(ctx);
+        return 0;
+    }
     uint64_t *ring = (uint64_t *)ctx->comp.descs;
     *addr_out = ring[cons & ctx->comp.mask];
     __atomic_store_n(ctx->comp.consumer, cons + 1, __ATOMIC_RELEASE);
+    release_xsk_ctx(ctx);
     return 1;
 }
 
@@ -404,8 +477,10 @@ int32_t wing_af_xdp_register_umem(int64_t xsk_fd, uint64_t addr, uint64_t len, u
         (len % (uint64_t)chunk_size) != 0 || addr > (uint64_t)UINTPTR_MAX) {
         return -EINVAL;
     }
-    wing_xsk_ctx *ctx = ensure_xsk_ctx(xsk_fd);
+    pthread_mutex_lock(&g_xsk_lock);
+    wing_xsk_ctx *ctx = ensure_xsk_ctx_locked(xsk_fd);
     if (!ctx) {
+        pthread_mutex_unlock(&g_xsk_lock);
         return -ENOMEM;
     }
 
@@ -417,11 +492,14 @@ int32_t wing_af_xdp_register_umem(int64_t xsk_fd, uint64_t addr, uint64_t len, u
     mr.headroom = headroom;
 
     if (setsockopt((int)xsk_fd, SOL_XDP, XDP_UMEM_REG, &mr, sizeof(mr)) < 0) {
-        return -errno;
+        int err = errno;
+        pthread_mutex_unlock(&g_xsk_lock);
+        return -err;
     }
     ctx->umem_base = (uint8_t *)(uintptr_t)addr;
     ctx->umem_len = len;
     ctx->chunk_size = chunk_size;
+    pthread_mutex_unlock(&g_xsk_lock);
     return 0;
 }
 
@@ -436,17 +514,22 @@ int32_t wing_af_xdp_set_ring_size(int64_t xsk_fd, int32_t ring_opt, uint32_t ent
         ring_opt != XDP_UMEM_COMPLETION_RING) {
         return -EINVAL;
     }
-    wing_xsk_ctx *ctx = ensure_xsk_ctx(xsk_fd);
+    pthread_mutex_lock(&g_xsk_lock);
+    wing_xsk_ctx *ctx = ensure_xsk_ctx_locked(xsk_fd);
     if (!ctx) {
+        pthread_mutex_unlock(&g_xsk_lock);
         return -ENOMEM;
     }
     if (setsockopt((int)xsk_fd, SOL_XDP, ring_opt, &entries, sizeof(entries)) < 0) {
-        return -errno;
+        int err = errno;
+        pthread_mutex_unlock(&g_xsk_lock);
+        return -err;
     }
     if (ring_opt == XDP_RX_RING) ctx->rx_entries = entries;
     if (ring_opt == XDP_TX_RING) ctx->tx_entries = entries;
     if (ring_opt == XDP_UMEM_FILL_RING) ctx->fill_entries = entries;
     if (ring_opt == XDP_UMEM_COMPLETION_RING) ctx->comp_entries = entries;
+    pthread_mutex_unlock(&g_xsk_lock);
     return 0;
 }
 
@@ -454,8 +537,10 @@ int32_t wing_af_xdp_bind(int64_t xsk_fd, uint32_t ifindex, uint32_t queue_id, ui
     if (xsk_fd < 0) {
         return -EBADF;
     }
-    wing_xsk_ctx *ctx = find_xsk_ctx(xsk_fd);
+    pthread_mutex_lock(&g_xsk_lock);
+    wing_xsk_ctx *ctx = find_xsk_ctx_locked(xsk_fd);
     if (!ctx) {
+        pthread_mutex_unlock(&g_xsk_lock);
         return -ENOMEM;
     }
     struct wing_sockaddr_xdp sxdp;
@@ -466,46 +551,60 @@ int32_t wing_af_xdp_bind(int64_t xsk_fd, uint32_t ifindex, uint32_t queue_id, ui
     sxdp.sxdp_queue_id = queue_id;
 
     if (bind((int)xsk_fd, (struct sockaddr *)&sxdp, sizeof(sxdp)) < 0) {
-        return -errno;
+        int err = errno;
+        pthread_mutex_unlock(&g_xsk_lock);
+        return -err;
     }
     ctx->need_wakeup = (flags & XDP_USE_NEED_WAKEUP) != 0 ? 1 : 0;
+    pthread_mutex_unlock(&g_xsk_lock);
     return 0;
 }
 
 int32_t wing_af_xdp_umem_write(int64_t xsk_fd, uint64_t addr, wing_xdp_ro_slice src) {
     if (!src.data || src.len < 0) return -EINVAL;
-    wing_xsk_ctx *ctx = find_xsk_ctx(xsk_fd);
+    wing_xsk_ctx *ctx = acquire_xsk_ctx(xsk_fd);
     uint8_t *base = ctx ? ctx->umem_base : NULL;
     uint64_t umem_len = ctx ? ctx->umem_len : 0;
     uint32_t chunk_size = ctx ? ctx->chunk_size : 0;
     if (!validate_umem_span(base, umem_len, chunk_size, addr, (uint64_t)src.len)) {
+        release_xsk_ctx(ctx);
         return -EINVAL;
     }
     if (src.len > 0) {
         memcpy(base + addr, src.data, (size_t)src.len);
     }
+    release_xsk_ctx(ctx);
     return 0;
 }
 
 int32_t wing_af_xdp_umem_read(int64_t xsk_fd, uint64_t addr, uint32_t frame_len, wing_xdp_rw_slice dst) {
     if (!dst.data || dst.len < (int64_t)frame_len) return -EINVAL;
-    wing_xsk_ctx *ctx = find_xsk_ctx(xsk_fd);
+    wing_xsk_ctx *ctx = acquire_xsk_ctx(xsk_fd);
     uint8_t *base = ctx ? ctx->umem_base : NULL;
     uint64_t umem_len = ctx ? ctx->umem_len : 0;
     uint32_t chunk_size = ctx ? ctx->chunk_size : 0;
     if (!validate_umem_span(base, umem_len, chunk_size, addr, (uint64_t)frame_len)) {
+        release_xsk_ctx(ctx);
         return -EINVAL;
     }
     if (frame_len > 0) {
         memcpy(dst.data, base + addr, (size_t)frame_len);
     }
+    release_xsk_ctx(ctx);
     return (int32_t)frame_len;
 }
 
 void wing_af_xdp_close(int64_t xsk_fd) {
     if (xsk_fd >= 0) {
-        wing_xsk_ctx *ctx = find_xsk_ctx(xsk_fd);
+        pthread_mutex_lock(&g_xsk_lock);
+        wing_xsk_ctx *ctx = find_xsk_ctx_locked(xsk_fd);
         if (ctx) {
+            ctx->closing = 1;
+            while (ctx->refcount > 0) {
+                pthread_mutex_unlock(&g_xsk_lock);
+                sched_yield();
+                pthread_mutex_lock(&g_xsk_lock);
+            }
             unmap_xsk_ring(&ctx->fill);
             unmap_xsk_ring(&ctx->comp);
             unmap_xsk_ring(&ctx->rx);
@@ -513,6 +612,7 @@ void wing_af_xdp_close(int64_t xsk_fd) {
             memset(ctx, 0, sizeof(*ctx));
             ctx->xsk_fd = -1;
         }
+        pthread_mutex_unlock(&g_xsk_lock);
         close((int)xsk_fd);
     }
 }

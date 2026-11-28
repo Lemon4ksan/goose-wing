@@ -20,6 +20,7 @@ import quic.flow_control;
 import http3.framing;
 import http3.qpack;
 import .h1_codec;
+import .h1_serialize_internal;
 import .cork;
 import .stream;
 import .stream_consumer;
@@ -79,11 +80,10 @@ fn stream_emit_wire_parts(
     }
     let w = server::server_cork_write2(stream.cork, head, payload);
     if w == server::CORK_WOULD_BLOCK { return server::StreamWriteStatus.WouldBlock; }
-    if w < 0 {
+    if w < 0 || w < total {
         stream.closed = true;
         return server::StreamWriteStatus.Error;
     }
-    if w < total { return server::StreamWriteStatus.WouldBlock; }
     return server::StreamWriteStatus.Ok;
 }
 
@@ -96,7 +96,9 @@ fn stream_begin_http1(stream: server::ResponseStream&, res: http::Response&) -> 
     if is_empty {
         stream.h1_chunked = false;
         stream.h1_content_length = 0;
-        server::serialize_http1_headers(res, stream.server_name[..], hdr_buf, 0, 0);
+        guard try_serialize_http1_headers(res, stream.server_name[..], hdr_buf, 0, 0) else {
+            return server::StreamWriteStatus.Error;
+        }
     } else {
         let te = http::header(res, rfc::HEADER_TRANSFER_ENCODING);
         let cl_raw = http::header(res, rfc::HEADER_CONTENT_LENGTH);
@@ -105,7 +107,9 @@ fn stream_begin_http1(stream: server::ResponseStream&, res: http::Response&) -> 
             guard ok_cl && cl_val >= 0 else { return server::StreamWriteStatus.Error; }
             stream.h1_chunked = false;
             stream.h1_content_length = cl_val;
-            server::serialize_http1_headers(res, stream.server_name[..], hdr_buf, 0, cl_val);
+            guard try_serialize_http1_headers(res, stream.server_name[..], hdr_buf, 0, cl_val) else {
+                return server::StreamWriteStatus.Error;
+            }
         } else {
             // RFC 9112 Section 6.1: Transfer-Encoding - forbidden in HTTP/1.0 responses.
             guard res.protocol[..] != "HTTP/1.0" else { return server::StreamWriteStatus.Error; }
@@ -113,7 +117,9 @@ fn stream_begin_http1(stream: server::ResponseStream&, res: http::Response&) -> 
             let _ = http::remove_header(res, rfc::HEADER_CONTENT_LENGTH);
             stream.h1_chunked = true;
             stream.h1_content_length = -1;
-            server::serialize_http1_headers(res, stream.server_name[..], hdr_buf, 0, 0);
+            guard try_serialize_http1_headers(res, stream.server_name[..], hdr_buf, 0, 0) else {
+                return server::StreamWriteStatus.Error;
+            }
         }
     }
     let st = stream_emit_wire_parts(stream, hdr_buf[..], "");
@@ -384,7 +390,8 @@ fn stream_write_http1(stream: server::ResponseStream&, chunk: const u8[:]) -> i6
 fn stream_write_http2(stream: server::ResponseStream&, chunk: const u8[:]) -> i64, server::StreamWriteStatus {
     let total = chunk.len;
     var offset: i64 = 0;
-    let max_frame = clamp(stream.h2_max_frame_size as i64, 16384, 16777215);
+    let max_cork_h2 = core::sub_sat_i64(core::sub_sat_i64(core::CORK_BUFFER_CAP, 1), rfc::H2_FRAME_HEADER_LEN);
+    let max_frame = min(clamp(stream.h2_max_frame_size as i64, 16384, 16777215), max_cork_h2);
     while offset < total {
         let quota = min(max(0, stream.h2_conn_send_window), max(0, stream.h2_stream_send_window));
         if quota <= 0 { return offset, server::StreamWriteStatus.WouldBlock; }
@@ -420,12 +427,13 @@ fn stream_write_http2(stream: server::ResponseStream&, chunk: const u8[:]) -> i6
 fn stream_write_http3(stream: server::ResponseStream&, chunk: const u8[:]) -> i64, server::StreamWriteStatus {
     let total = chunk.len;
     var offset: i64 = 0;
+    let max_cork_h3 = core::sub_sat_i64(core::sub_sat_i64(core::CORK_BUFFER_CAP, 1), 10);
     while offset < total {
         let conn_cr = quic::remaining_conn_credit(stream.quic_flow);
         let strm_cr = quic::remaining_stream_credit(stream.quic_stream);
         let credit = min(min(conn_cr, strm_cr), 0x7FFFFFFF) as i64;
         if credit <= 0 { return offset, server::StreamWriteStatus.WouldBlock; }
-        var flen = min(total - offset, credit);
+        var flen = min(min(total - offset, credit), max_cork_h3);
         if stream.cork.sock_fd <= 0 {
             let avail = stream.cork.buffer.cork_available();
             // Reserve up to 10 bytes for H3_FRAME_DATA type + length VarInts.

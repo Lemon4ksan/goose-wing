@@ -184,6 +184,7 @@ fn prepare_h2_server_preface<B>(
     guard !sess.preface_handled && server::is_h2_client_preface(raw_stream) else {
         return 0;
     }
+    guard wire_out_has_space(out_wire, 33) else { return 0; }
     sess.preface_handled = true;
     let hdr = http2::FrameHeader {
         length:     24,
@@ -295,10 +296,10 @@ fn serve_h2_connection_buf<InBuf>(
     var peer_ip: u8[..64] = [];
     net::tcp_get_peer_ip(conn_fd, peer_ip);
 
-    var out_wire:   u8[..65536] = [];
-    var chunk:      u8[..4096]  = [];
-    var now_ns:     u64         = 1000000000;
-    var idle_ticks: u64         = 0;
+    var out_wire:   u8[>..]    = [];
+    var chunk:      u8[..4096] = [];
+    var now_ns:     u64        = 1000000000;
+    var idle_ticks: u64        = 0;
     loop {
         guard step_h2_server_session_buf(conn_fd, server, h2_idx, peer_ip[..], h2_in, now_ns, out_wire) else {
             chunk.clear();
@@ -418,7 +419,7 @@ fn dispatch_http1_connection_turn<Stage, OutBuf>(
     var res = http::Response { .. };
     let now_ns = core::monotonic_now().as_nanos();
     let _ = server::dispatch_server_request_with_stage(server, peer_ip, req, now_ns, res, stage);
-    if req.url[..] == "/shutdown" && res.status_code == 200 {
+    if server.allow_shutdown_route && req.url[..] == "/shutdown" && res.status_code == 200 {
         server.is_running = false;
     }
     if server.honor_shutdown_flag && net::shutdown_requested() {
@@ -960,7 +961,7 @@ inline fn init_listener_peer_and_proxy<OutBuf>(
     if need_peer_ip {
         net::tcp_get_peer_ip(conn_fd, peer_ip);
     } else {
-        let _ = peer_ip.try_set("127.0.0.1");
+        let _ = peer_ip.try_set("0.0.0.0");
     }
     if server.accept_proxy_protocol && !server::is_trusted_proxy_protocol_peer(server, peer_ip[..]) {
         server::serialize_bad_request_error(server.server_name[..], out_wire);

@@ -197,7 +197,7 @@ fn matches_vary(snap: const VarySnapshot&, incoming_req_headers: const HeaderMap
         guard ok_c else { return false; }
         let incoming_val = incoming_buf[..].trim_lws();
 
-        if !incoming_val.eq_ascii_fold(item.value[..]) { return false; }
+        if incoming_val != item.value[..] { return false; }
     }
 
     return true;

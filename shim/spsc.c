@@ -204,10 +204,12 @@ uint32_t wing_spsc_count(uint64_t handle) {
     wing_spsc_ring_t *ring = (wing_spsc_ring_t *)(uintptr_t)handle;
     if (!ring) return 0;
 
-    uint64_t tail = spsc_load_acquire(&ring->tail);
     uint64_t head = spsc_load_acquire(&ring->head);
+    uint64_t tail = spsc_load_acquire(&ring->tail);
+    if (tail <= head) return 0;
 
-    return (uint32_t)(tail - head);
+    uint64_t diff = tail - head;
+    return (diff > (uint64_t)ring->capacity) ? ring->capacity : (uint32_t)diff;
 }
 
 uint32_t wing_spsc_available(uint64_t handle) {

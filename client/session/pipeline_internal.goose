@@ -22,6 +22,32 @@ import .hop_auth_internal;
 import .stage_bricks_internal;
 import .hop_dispatch_internal;
 
+inline fn handle_cached_redirect_hit(
+    session:              client::Client&,
+    parsed_initial:       const core::Url&,
+    ctx:                  RequestExecutionContext&,
+    out_resp:             http::Response&,
+    out_err:              http::Error&,
+    cache_revalidate_idx: i64&,
+    v_cache:              wire::StageVerdict,
+) -> wire::StageVerdict {
+    out_err = http::Error { .. };
+    let can_redir = http::is_redirect(out_resp) &&
+        wire::is_egress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_OUT_REDIRECT);
+    guard can_redir else { return v_cache; }
+    let redir_v = stage_client_redirect(session, ctx, out_resp, parsed_initial, out_err);
+    let is_follow = match redir_v { FollowRedirect => true, _ => false };
+    if is_follow {
+        cache_revalidate_idx = -1;
+        return wire::StageVerdict.FollowRedirect;
+    }
+    let is_abort = match redir_v { Abort _ => true, _ => false };
+    if is_abort {
+        return redir_v;
+    }
+    return v_cache;
+}
+
 fn run_preflight_cache_lookup(
     session:              client::Client&,
     req:                  const http::Request&,
@@ -59,8 +85,9 @@ fn run_preflight_cache_lookup(
     }
     match v_cache {
         ShortCircuit _ => {
-            out_err = http::Error { .. };
-            return v_cache;
+            return handle_cached_redirect_hit(
+                session, parsed_initial, ctx, out_resp, out_err, cache_revalidate_idx, v_cache,
+            );
         },
         Abort ab => {
             out_err = http::make_error(ab.err_code, "cache", "504 Gateway Timeout (only-if-cached miss)");
@@ -127,7 +154,14 @@ fn run_client_preflight_stages<UserStage>(
 ) -> wire::StageVerdict {
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
     if wire::is_ingress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_IN_URL_HSTS) {
-        let _ = stage_client_url_hsts(raw_eff_url, session.hsts, session.enable_hsts, now_sec);
+        let v_hsts = stage_client_url_hsts(raw_eff_url, session.hsts, session.enable_hsts, now_sec);
+        var hp = wire::begin_pipeline();
+        if !hp.step(v_hsts) {
+            out_err = http::make_error(
+                rfc::STATUS_BAD_REQUEST, "hsts", "ERR_HSTS_UPGRADE_FAILED: URL exceeds HSTS upgrade capacity",
+            );
+            return v_hsts;
+        }
     }
 
     let parsed_initial, _ = core::parse_url(raw_eff_url[..]);
@@ -182,8 +216,10 @@ fn dispatch_ingress_dict_stage(
     current_url: const core::Url&,
     now_sec:     i64,
 ) -> wire::StageVerdict {
-    var origin_buf: u8[..128] = [];
-    format_url_origin(current_url, origin_buf);
+    var origin_buf: u8[..280] = [];
+    guard format_url_origin(current_url, origin_buf) else {
+        return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_REQUEST };
+    }
     let is_https = current_url.is_secure_scheme();
     let curr_path = current_url.pathname();
     if is_https && session.enable_compression_dict {
@@ -215,6 +251,13 @@ fn dispatch_client_ingress_stage(
 ) -> wire::StageVerdict {
     if stage_id == wire::STAGE_ID_CLI_IN_URL_HSTS {
         let v = stage_client_url_hsts(current_url, session.hsts, session.enable_hsts, now_sec);
+        let is_abort = match v { Abort _ => true, _ => false };
+        if is_abort {
+            out_err = http::make_error(
+                rfc::STATUS_BAD_REQUEST, "hsts", "ERR_HSTS_UPGRADE_FAILED: HSTS upgrade failed",
+            );
+            return v;
+        }
         let last_idx = core::sub_sat_i64(ctx.url_chain.len, 1);
         if ctx.url_chain.len > 0 && last_idx < ctx.url_chain.len {
             ctx.url_chain[last_idx] = current_url;
@@ -370,8 +413,10 @@ fn dispatch_client_egress_stage(
     }
     if stage_id == wire::STAGE_ID_CLI_OUT_ALT_SVC {
         let is_https = current_url.is_secure_scheme();
-        var origin_buf: u8[..128] = [];
-        format_url_origin(current_url, origin_buf);
+        var origin_buf: u8[..280] = [];
+        guard format_url_origin(current_url, origin_buf) else {
+            return wire::StageVerdict.Continue;
+        }
         let curr_path = current_url.pathname();
         let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
         ingest_session_dictionary_response(session, is_https, origin_buf[..], out_resp);
@@ -446,6 +491,16 @@ fn run_client_post_hop_stages<UserStage>(
             }
             return p.verdict;
         }
+    }
+    if !verify_response_signature(
+        session, req, current_url, ctx.current_method[..], ctx.headers, out_resp,
+    ) {
+        out_err = http::make_error(
+            rfc::STATUS_BAD_GATEWAY,
+            "protocol",
+            "ERR_SIGNATURE_VERIFICATION_FAILED: HTTP response signature verification failed",
+        );
+        return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_GATEWAY };
     }
     for i in session.wire_pipeline.egress_stages.len {
         let stage_id = session.wire_pipeline.egress_stages[i];
@@ -627,6 +682,12 @@ fn execute_single_client_hop_iteration<UserStage>(
         );
         hop_reval_idx = r_idx;
         if !pre_p.step(v_redir_cache) {
+            let is_sc = match v_redir_cache { ShortCircuit _ => true, _ => false };
+            if is_sc && http::is_redirect(resp) &&
+                wire::is_egress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_OUT_REDIRECT) {
+                let redir_v = stage_client_redirect(session, ctx, resp, current_url, hop_err);
+                return resolve_client_verdict_outcome(redir_v, resp, hop_err, "aborted by client redirect stage");
+            }
             finalize_success_response(ctx, resp);
             let _ = resolve_client_verdict_outcome(
                 v_redir_cache, resp, hop_err, "504 Gateway Timeout (only-if-cached miss)",

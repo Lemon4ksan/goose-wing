@@ -682,12 +682,12 @@ fn reset_conn_slot_for_initial(
         max_streams_uni_tx_val:  QUIC_SRV_INIT_MAX_STREAMS_UNI,
         ..
     };
+    eslot.active_conns = core::add_sat_u32(eslot.active_conns, 1);
     init_conn_inplace(cslot.conn, scid[..], hdr.version);
     guard cslot.peer_ip.try_set(peer_ip) && install_initial_keys(cslot.conn, hdr.dcid[..], hdr.version) else {
         zeroize_and_free_conn_slot(c_idx);
         return false;
     }
-    eslot.active_conns = core::add_sat_u32(eslot.active_conns, 1);
     return true;
 }
 
@@ -1215,21 +1215,13 @@ fn handle_retire_conn_id_frame(
         cslot.conn.alt_scids[alt_i].clear();
     }
     if seq == 1 {
+        if cslot.alt_cid.len > 0 && pkt_dcid.len > 0 && core::ct_eq_bytes(pkt_dcid, cslot.alt_cid[..]) {
+            close_conn_with_error(
+                eslot, cslot, rfc::QUIC_ERR_PROTOCOL_VIOLATION, "retire active alt cid", false, now_ns,
+            );
+            return false;
+        }
         cslot.alt_cid.clear();
-    }
-    return true;
-}
-
-fn handle_srv_new_conn_id_frame(
-    eslot:  QuicSrvEndpointSlot&,
-    cslot:  QuicSrvConnSlot&,
-    frame:  const QuicFrame&,
-    now_ns: u64,
-) -> bool {
-    let res = quic_internal::dispatch_conn_id_frame(cslot.conn, frame);
-    guard res.handled else {
-        close_conn_with_error(eslot, cslot, cslot.conn.close_code, "invalid new cid", false, now_ns);
-        return false;
     }
     return true;
 }
@@ -1259,8 +1251,6 @@ fn handle_decrypted_plain_frames(
             handle_reset_stream_frame(eslot, cslot, c_idx, frame.stream_id, frame.error_code);
         } else if frame.frame_type == QuicFrameType.StopSending {
             handle_stop_sending_frame(eslot, cslot, c_idx, frame.stream_id);
-        } else if frame.frame_type == QuicFrameType.NewConnectionId {
-            guard handle_srv_new_conn_id_frame(eslot, cslot, frame, now_ns) else { return; }
         } else if frame.frame_type == QuicFrameType.RetireConnectionId {
             guard handle_retire_conn_id_frame(eslot, cslot, pkt_dcid, frame.stream_id, now_ns) else { return; }
         } else if frame.frame_type == QuicFrameType.PathChallenge && frame.payload.len == 8 {

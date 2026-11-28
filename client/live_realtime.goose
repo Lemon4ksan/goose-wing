@@ -28,6 +28,7 @@ import .session.tls_hop_internal;
 import .session.dns_dial_internal;
 
 const LIVE_DEFAULT_TIMEOUT_MS: u32 = 10000;
+const LIVE_MAX_TIMEOUT_MS:     i64 = 600000;
 const SSE_MAX_CHUNK_BYTES:     u64 = 65536;
 const SSE_MAX_CHUNK_BUF_BYTES: i64 = 131072;
 
@@ -38,15 +39,41 @@ fn has_live_header_ctl(s: const u8[:]) -> bool {
     return core::swar_find_ctl(s) < s.len || s.contains_byte(0x7F);
 }
 
+inline fn is_valid_live_request_target(target: const u8[:]) -> bool {
+    guard target.len > 0 && target[0] == '/' else { return false; }
+    for b in target {
+        guard b > 0x20 && b != 0x7F else { return false; }
+    }
+    return true;
+}
+
+inline fn is_valid_live_host(host: const u8[:]) -> bool {
+    guard host.len > 0 else { return false; }
+    for b in host {
+        guard b > 0x20 && b != 0x7F && b != '/' && b != '\\' && b != '?' && b != '#' else {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn resolve_live_connect_timeout_ms(sess: const Session&) -> u32 {
-    if sess.connect_timeout_ms > 0 { return sess.connect_timeout_ms as u32; }
-    if sess.timeout_ms > 0 { return sess.timeout_ms as u32; }
+    if sess.connect_timeout_ms > 0 {
+        return min(max(sess.connect_timeout_ms, 1), LIVE_MAX_TIMEOUT_MS) as u32;
+    }
+    if sess.timeout_ms > 0 {
+        return min(max(sess.timeout_ms, 1), LIVE_MAX_TIMEOUT_MS) as u32;
+    }
     return LIVE_DEFAULT_TIMEOUT_MS;
 }
 
 fn resolve_live_read_timeout_ms(sess: const Session&) -> u32 {
-    if sess.read_timeout_ms > 0 { return sess.read_timeout_ms as u32; }
-    if sess.timeout_ms > 0 { return sess.timeout_ms as u32; }
+    if sess.read_timeout_ms > 0 {
+        return min(max(sess.read_timeout_ms, 1), LIVE_MAX_TIMEOUT_MS) as u32;
+    }
+    if sess.timeout_ms > 0 {
+        return min(max(sess.timeout_ms, 1), LIVE_MAX_TIMEOUT_MS) as u32;
+    }
     return LIVE_DEFAULT_TIMEOUT_MS;
 }
 
@@ -269,8 +296,9 @@ fn build_ws_client_upgrade_wire(
     out.clear();
     var committed = false;
     defer if !committed { core::secure_zeroize_slice(out[..]); out.clear(); };
-    guard !has_live_header_ctl(host) && !has_live_header_ctl(target) &&
-        !has_live_header_ctl(auth_header) && !has_live_header_ctl(subprotocol) else {
+    guard is_valid_live_host(host) && is_valid_live_request_target(target) &&
+        !has_live_header_ctl(client_key) && !has_live_header_ctl(auth_header) &&
+        !has_live_header_ctl(subprotocol) else {
         return false;
     }
     guard out.try_append("GET ") && out.try_append(target) &&
@@ -519,7 +547,10 @@ fn build_sse_request_wire(
     out.clear();
     var committed = false;
     defer if !committed { core::secure_zeroize_slice(out[..]); out.clear(); };
-    guard !has_live_header_ctl(bearer_token) && !has_live_header_ctl(last_event_id) else { return false; }
+    guard is_valid_live_host(host) && is_valid_live_request_target(target) &&
+        !has_live_header_ctl(bearer_token) && !has_live_header_ctl(last_event_id) else {
+        return false;
+    }
     guard out.try_append("GET ") && out.try_append(target) &&
         out.try_append(" HTTP/1.1\r\nHost: ") && out.try_append(host) &&
         out.try_append("\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close") else {

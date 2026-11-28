@@ -231,19 +231,53 @@ fn parse_response_headers(header_block: const u8[:], resp: Response&) -> bool {
 
 // ---- 4. Body Streaming Pumps ------------------------------------------------
 
+const DEFAULT_MAX_RESPONSE_BODY_BYTES: u64 = 67108864;
+
+inline fn resolve_max_body_bytes(max_body_bytes: u64) -> u64 {
+    return if max_body_bytes > 0 { max_body_bytes } else { DEFAULT_MAX_RESPONSE_BODY_BYTES };
+}
+
+inline fn calc_body_deadline_ns(timeout_ms: u32) -> i64 {
+    let now_ns = (core::as_nanos(core::monotonic_now()) & 0x7FFFFFFFFFFFFFFF) as i64;
+    let eff_ms: u64 = if timeout_ms > 0 { timeout_ms } else { 30000 };
+    let budget_ns = min(core::mul_sat_u64(eff_ms, 1000000), 600000000000) as i64;
+    return core::add_sat_i64(now_ns, budget_ns);
+}
+
+inline fn next_body_step_timeout_ms(deadline_ns: i64, timeout_ms: u32) -> u32, bool {
+    let now_ns = (core::as_nanos(core::monotonic_now()) & 0x7FFFFFFFFFFFFFFF) as i64;
+    let rem_ms, ok_t = remaining_deadline_ms(deadline_ns, now_ns);
+    guard ok_t else { return 0, false; }
+    return if timeout_ms > 0 { min(timeout_ms, rem_ms) } else { rem_ms }, true;
+}
+
 fn pump_h1_fixed_body(
-    conn:       net::PooledConnection&,
-    bytes_left: u64&,
-    resp:       Response&,
-    timeout_ms: u32,
+    conn:           net::PooledConnection&,
+    bytes_left:     u64&,
+    resp:           Response&,
+    timeout_ms:     u32,
+    max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    deadline_ns:    i64 = 0,
 ) -> bool {
+    let eff_max = resolve_max_body_bytes(max_body_bytes);
+    let eff_deadline = if deadline_ns > 0 { deadline_ns } else { calc_body_deadline_ns(timeout_ms) };
     var raw_chunk: u8[4096] = [0; 4096];
     while bytes_left > 0 {
+        let step_tmo, ok_tmo = next_body_step_timeout_ms(eff_deadline, timeout_ms);
+        guard ok_tmo else {
+            resp.body.clear();
+            return false;
+        }
         let chunk_cap: u64 = 4096;
         let to_read_u64 = min(bytes_left, chunk_cap);
         let to_read = to_read_u64 as i64;
-        let recvd = conn.transport.recv_slice(raw_chunk[..to_read], timeout_ms);
+        let recvd = conn.transport.recv_slice(raw_chunk[..to_read], step_tmo);
         guard recvd > 0 else { return false; }
+        let next_len = core::add_sat_u64(resp.body.len as u64, recvd as u64);
+        guard next_len <= eff_max else {
+            resp.body.clear();
+            return false;
+        }
         resp.body.append(raw_chunk[..recvd]);
         let recvd_u64 = recvd as u64;
         bytes_left = if bytes_left > recvd_u64 { bytes_left - recvd_u64 } else { 0 };
@@ -262,12 +296,14 @@ inline fn record_chunk_trailers(
 }
 
 fn feed_chunk_slice(
-    dec:         http_internal::ChunkFsmDecoder&,
-    buf:         const u8[:],
-    resp:        Response&,
-    trailer_buf: u8[..4096]&,
-    out_cursor:  i64&,
+    dec:            http_internal::ChunkFsmDecoder&,
+    buf:            const u8[:],
+    resp:           Response&,
+    trailer_buf:    u8[..4096]&,
+    out_cursor:     i64&,
+    max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
 ) -> bool, bool {
+    let eff_max = resolve_max_body_bytes(max_body_bytes);
     out_cursor = 0;
     while out_cursor < buf.len {
         let is_tr = (dec.state & 0x1000000000000000) != 0;
@@ -281,6 +317,11 @@ fn feed_chunk_slice(
         }
         out_cursor += consumed;
         if chunk.len > 0 {
+            let next_len = core::add_sat_u64(resp.body.len as u64, chunk.len as u64);
+            guard next_len <= eff_max else {
+                resp.body.clear();
+                return true, false;
+            }
             resp.body.append(chunk);
         }
         if st == http_internal::ChunkFsmStatus.Complete {
@@ -299,16 +340,20 @@ fn feed_chunk_slice(
 }
 
 fn pump_h1_chunked_body(
-    conn:       net::PooledConnection&,
-    dec:        http_internal::ChunkFsmDecoder&,
-    leftover:   const u8[:],
-    resp:       Response&,
-    timeout_ms: u32,
+    conn:           net::PooledConnection&,
+    dec:            http_internal::ChunkFsmDecoder&,
+    leftover:       const u8[:],
+    resp:           Response&,
+    timeout_ms:     u32,
+    max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    deadline_ns:    i64 = 0,
 ) -> bool {
+    let eff_max = resolve_max_body_bytes(max_body_bytes);
+    let eff_deadline = if deadline_ns > 0 { deadline_ns } else { calc_body_deadline_ns(timeout_ms) };
     var trailer_buf:  u8[..4096] = [];
     var consumed_cur: i64        = 0;
     if leftover.len > 0 {
-        let done, ok = feed_chunk_slice(dec, leftover, resp, trailer_buf, consumed_cur);
+        let done, ok = feed_chunk_slice(dec, leftover, resp, trailer_buf, consumed_cur, eff_max);
         if done {
             if ok && consumed_cur < leftover.len {
                 guard conn.rx_buf.try_append(leftover[consumed_cur..]) else { return false; }
@@ -319,9 +364,14 @@ fn pump_h1_chunked_body(
 
     var wire_buf: u8[4096] = [0; 4096];
     loop {
-        let recvd = conn.transport.recv_slice(wire_buf[..], timeout_ms);
+        let step_tmo, ok_tmo = next_body_step_timeout_ms(eff_deadline, timeout_ms);
+        guard ok_tmo else {
+            resp.body.clear();
+            return false;
+        }
+        let recvd = conn.transport.recv_slice(wire_buf[..], step_tmo);
         guard recvd > 0 else { return false; }
-        let done, ok = feed_chunk_slice(dec, wire_buf[..recvd], resp, trailer_buf, consumed_cur);
+        let done, ok = feed_chunk_slice(dec, wire_buf[..recvd], resp, trailer_buf, consumed_cur, eff_max);
         if done {
             if ok && consumed_cur < recvd {
                 guard conn.rx_buf.try_append(wire_buf[consumed_cur..recvd]) else { return false; }
@@ -415,14 +465,17 @@ fn read_response_headers(conn: net::PooledConnection&, timeout_ms: u32) -> i64, 
 }
 
 fn pump_cl_body(
-    conn:       net::PooledConnection&,
-    resp:       Response&,
-    leftover:   const u8[:],
-    cl_str:     const u8[:],
-    timeout_ms: u32,
+    conn:           net::PooledConnection&,
+    resp:           Response&,
+    leftover:       const u8[:],
+    cl_str:         const u8[:],
+    timeout_ms:     u32,
+    max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    deadline_ns:    i64 = 0,
 ) -> bool {
+    let eff_max = resolve_max_body_bytes(max_body_bytes);
     let cl_val, ok_cl = cl_str.parse_u64_dec();
-    guard ok_cl && cl_val <= 0x7FFFFFFFFFFFFFFF else { return false; }
+    guard ok_cl && cl_val <= 0x7FFFFFFFFFFFFFFF && cl_val <= eff_max else { return false; }
 
     let init_bytes = min(leftover.len, cl_val as i64);
     if init_bytes > 0 {
@@ -433,7 +486,7 @@ fn pump_cl_body(
     }
     let init_u64 = init_bytes as u64;
     var remaining_cl = if cl_val > init_u64 { cl_val - init_u64 } else { 0 };
-    return pump_h1_fixed_body(conn, remaining_cl, resp, timeout_ms);
+    return pump_h1_fixed_body(conn, remaining_cl, resp, timeout_ms, eff_max, deadline_ns);
 }
 
 // RFC 9112 Section 6.3: Message Body Length - 204 and 304 responses are always terminated by the
@@ -508,31 +561,49 @@ fn classify_h1_transfer_encoding(te: const u8[:]) -> i32 {
 }
 
 fn pump_eof_response_body(
-    conn:       net::PooledConnection&,
-    resp:       Response&,
-    leftover:   const u8[:],
-    timeout_ms: u32,
+    conn:           net::PooledConnection&,
+    resp:           Response&,
+    leftover:       const u8[:],
+    timeout_ms:     u32,
+    max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    deadline_ns:    i64 = 0,
 ) -> bool {
+    let eff_max = resolve_max_body_bytes(max_body_bytes);
+    let eff_deadline = if deadline_ns > 0 { deadline_ns } else { calc_body_deadline_ns(timeout_ms) };
     if leftover.len > 0 {
+        guard (leftover.len as u64) <= eff_max else { return false; }
         resp.body.append(leftover);
     }
     var raw_recv: u8[4096] = [0; 4096];
     loop {
-        let recvd = conn.transport.recv_slice(raw_recv[..], timeout_ms);
+        let step_tmo, ok_tmo = next_body_step_timeout_ms(eff_deadline, timeout_ms);
+        guard ok_tmo else {
+            resp.body.clear();
+            return false;
+        }
+        let recvd = conn.transport.recv_slice(raw_recv[..], step_tmo);
         if recvd == 0 { return true; }
         guard recvd > 0 && recvd <= raw_recv.len else { return false; }
+        let next_len = core::add_sat_u64(resp.body.len as u64, recvd as u64);
+        guard next_len <= eff_max else {
+            resp.body.clear();
+            return false;
+        }
         resp.body.append(raw_recv[..recvd]);
     }
     return false;
 }
 
 fn pump_response_body(
-    conn:       net::PooledConnection&,
-    req:        const Request&,
-    resp:       Response&,
-    leftover:   const u8[:],
-    timeout_ms: u32,
+    conn:           net::PooledConnection&,
+    req:            const Request&,
+    resp:           Response&,
+    leftover:       const u8[:],
+    timeout_ms:     u32,
+    max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
 ) -> bool, bool {
+    let eff_max = resolve_max_body_bytes(max_body_bytes);
+    let body_deadline_ns = calc_body_deadline_ns(timeout_ms);
     let is_conn_close = headers_have_connection_token(resp.headers, "close") ||
         headers_have_connection_token(req.headers, "close");
     let keep_alive = !is_conn_close && !resp.had_te_cl_conflict &&
@@ -571,32 +642,35 @@ fn pump_response_body(
         guard te_mode != 0 else { return false, false; }
         if te_mode == 1 {
             var dec = http_internal::new_chunk_fsm_decoder();
-            let ok_chunk = pump_h1_chunked_body(conn, dec, leftover, resp, timeout_ms);
+            let ok_chunk = pump_h1_chunked_body(
+                conn, dec, leftover, resp, timeout_ms, eff_max, body_deadline_ns,
+            );
             if ok_chunk {
                 http::remove_header_by_name(resp.headers, "transfer-encoding");
                 resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
             }
             return ok_chunk, keep_alive;
         }
-        return pump_eof_response_body(conn, resp, leftover, timeout_ms), false;
+        return pump_eof_response_body(conn, resp, leftover, timeout_ms, eff_max, body_deadline_ns), false;
     }
 
     let cl_str = resp.header("Content-Length");
     if cl_str.len > 0 {
-        let ok_fixed = pump_cl_body(conn, resp, leftover, cl_str, timeout_ms);
+        let ok_fixed = pump_cl_body(conn, resp, leftover, cl_str, timeout_ms, eff_max, body_deadline_ns);
         return ok_fixed, keep_alive;
     }
 
-    return pump_eof_response_body(conn, resp, leftover, timeout_ms), false;
+    return pump_eof_response_body(conn, resp, leftover, timeout_ms, eff_max, body_deadline_ns), false;
 }
 
 // Executes an end-to-end HTTP/1.1 exchange over a pooled connection with zero heap allocation.
 fn execute_h1_exchange(
-    conn:       net::PooledConnection&,
-    req:        const Request&,
-    url_val:    const core::Url&,
-    resp:       Response&,
-    timeout_ms: u32 = 5000,
+    conn:           net::PooledConnection&,
+    req:            const Request&,
+    url_val:        const core::Url&,
+    resp:           Response&,
+    timeout_ms:     u32 = 5000,
+    max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
 ) -> bool, bool {
     http::reset_response(resp);
     guard send_h1_request(conn, req, url_val) else { return false, false; }
@@ -629,7 +703,7 @@ fn execute_h1_exchange(
             continue;
         }
 
-        return pump_response_body(conn, req, resp, hdr_buf[leftover_start..], timeout_ms);
+        return pump_response_body(conn, req, resp, hdr_buf[leftover_start..], timeout_ms, max_body_bytes);
     }
     return false, false;
 }

@@ -54,6 +54,8 @@ import .reactor;
 import .async_reactor;
 import .reactor_conn_internal;
 
+const REACTOR_TLS_HS_WAIT_SNI: i16 = -2;
+
 inline fn reactor_read_single_turn(conn: i64, chunk: ReactorIngressBuf&, available: i64) -> i32 {
     let offset = chunk.len;
     let end = core::add_sat_i64(offset, available);
@@ -140,6 +142,29 @@ fn reactor_save_leftover(
     return true;
 }
 
+fn reactor_send_accel_tls_wire(
+    table: const server::SoAConnTable&,
+    slot:  i64,
+    conn:  i64,
+    wire:  const u8[:],
+) -> bool {
+    let seal_buf .= reactor_tls_seal_scratch();
+    var off: i64 = 0;
+    while off < wire.len {
+        let take = min(core::sub_sat_i64(wire.len, off), 32768);
+        let end = core::add_sat_i64(off, take);
+        seal_buf.clear();
+        guard tls::cipher_slot_seal_app_data(table.tls_slots[slot], wire[off..end], seal_buf) else {
+            return false;
+        }
+        guard net::reactor_submit_accel_tx(server::g_reactor_accel, slot, conn, seal_buf[..]) else {
+            return false;
+        }
+        off = end;
+    }
+    return true;
+}
+
 fn reactor_send_slot_wire(table: const server::SoAConnTable&, slot: i64, conn: i64, wire: const u8[:]) -> bool {
     let in_accel_range = slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS;
     if in_accel_range && server::g_reactor_accel.slot_ktls_rx[slot] {
@@ -147,12 +172,7 @@ fn reactor_send_slot_wire(table: const server::SoAConnTable&, slot: i64, conn: i
     }
     if in_accel_range && server::g_reactor_accel.slot_accel[slot] {
         if table.has_tls[slot] && table.tls_slots[slot] != 0xFFFF {
-            let seal_buf .= reactor_tls_seal_scratch();
-            seal_buf.clear();
-            if !tls::cipher_slot_seal_app_data(table.tls_slots[slot], wire, seal_buf) {
-                return false;
-            }
-            return net::reactor_submit_accel_tx(server::g_reactor_accel, slot, conn, seal_buf[..]);
+            return reactor_send_accel_tls_wire(table, slot, conn, wire);
         }
         return net::reactor_submit_accel_tx(server::g_reactor_accel, slot, conn, wire);
     }
@@ -171,7 +191,7 @@ fn reactor_handle_h2_ingress<Stage>(
     slot:          i64,
     now_ns:        u64,
     chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[..65536]&,
+    cork_wire:     u8[>..]&,
     stage:         Stage&,
 ) -> bool {
     let now_ms = div_euclid(now_ns, 1000000);
@@ -259,22 +279,9 @@ fn reactor_read_slot_turns(
     conn:  i64,
     chunk: ReactorIngressBuf&,
 ) -> bool, bool {
+    let _ = table;
     if slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS && server::g_reactor_accel.slot_ktls_rx[slot] {
         return reactor_read_ktls_slot(conn, chunk);
-    }
-    if table.has_tls[slot] && table.tls_slots[slot] != 0xFFFF {
-        let available = core::sub_sat_i64(REACTOR_INGRESS_CAP, chunk.len);
-        guard available > 0 && chunk.len < chunk.bytes.len else { return false, false; }
-        let tr = table.slot_transport(slot);
-        let recvd = tr.recv_slice(chunk.bytes[chunk.len..REACTOR_INGRESS_CAP], 50);
-        if recvd == 0 || recvd == -1 {
-            return chunk.len > 0, chunk.len == 0;
-        }
-        if recvd < 0 {
-            return chunk.len > 0, false;
-        }
-        chunk.len = core::add_sat_i64(chunk.len, recvd);
-        return true, false;
     }
     return reactor_read_bounded_turns(conn, chunk);
 }
@@ -288,7 +295,7 @@ fn reactor_select_slot_peer_ip(
     if server.pipeline.enable_rate_limiter || server.trust_proxy_headers || server.pipeline.trust_proxy_headers {
         return reactor_resolve_slot_peer_ip(table, slot, conn);
     }
-    return "127.0.0.1";
+    return "0.0.0.0";
 }
 
 fn reactor_process_slot_plaintext<Stage>(
@@ -301,17 +308,20 @@ fn reactor_process_slot_plaintext<Stage>(
     slot_pool:     ReactorSlotPool&,
     now_ns:        u64,
     chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[..65536]&,
+    cork_wire:     u8[>..]&,
     total_served:  i64&,
     stage:         Stage&,
 ) {
     if table.is_h2[slot] || server::is_h2_client_preface(chunk.bytes[..chunk.len]) {
+        clear_slot_phase_deadline(table, slot);
         if !reactor_handle_h2_ingress(server, conn, table, leftover_pool, slot, now_ns, chunk, cork_wire, stage) {
             reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         }
         return;
     }
     if server::is_partial_h2_client_preface(chunk.bytes[..chunk.len]) {
+        let now_ms = (now_ns / 1000000) as i64;
+        arm_slot_phase_deadline(table, slot, now_ms, server.read_header_timeout_ms);
         if !reactor_save_leftover(table, leftover_pool, slot, chunk.bytes[..chunk.len]) {
             reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         }
@@ -319,9 +329,10 @@ fn reactor_process_slot_plaintext<Stage>(
     }
 
     let client_ip_slice = reactor_select_slot_peer_ip(server, table, slot, conn);
+    let slot_sni = if slot < table.tls_snis.len { table.tls_snis[slot][..] } else { "" };
     cork_wire.clear();
-    let _, consumed, ok, wants_close = server::handle_connection_wire_pipelined_stream(
-        server, client_ip_slice, chunk.bytes[..chunk.len], now_ns, cork_wire, stage,
+    let handled, consumed, ok, wants_close = server::handle_connection_wire_pipelined_stream(
+        server, client_ip_slice, chunk.bytes[..chunk.len], now_ns, cork_wire, stage, slot_sni,
     );
     if cork_wire.len > 0 && !reactor_send_slot_wire(table, slot, conn, cork_wire[..]) {
         reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
@@ -331,9 +342,59 @@ fn reactor_process_slot_plaintext<Stage>(
         reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
-    if consumed < chunk.len &&
-        !reactor_save_leftover(table, leftover_pool, slot, chunk.bytes[consumed..chunk.len]) {
-        reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+    if consumed < chunk.len {
+        let now_ms = (now_ns / 1000000) as i64;
+        arm_slot_phase_deadline(table, slot, now_ms, server.read_header_timeout_ms);
+        if !reactor_save_leftover(table, leftover_pool, slot, chunk.bytes[consumed..chunk.len]) {
+            reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        }
+        return;
+    }
+    if handled > 0 {
+        clear_slot_phase_deadline(table, slot);
+    }
+}
+
+fn reactor_handle_nonblocking_tls_ingress<Stage>(
+    server:        server::HttpServer&,
+    epfd:          i64,
+    table:         server::SoAConnTable&,
+    leftover_pool: slice_pool<u8>&,
+    slot:          i64,
+    conn:          i64,
+    slot_pool:     ReactorSlotPool&,
+    now_ns:        u64,
+    chunk:         ReactorIngressBuf&,
+    cork_wire:     u8[>..]&,
+    total_served:  i64&,
+    stage:         Stage&,
+) {
+    let rx_tmp .= reactor_tls_rx_scratch();
+    let recvd = net::tcp_recv_nonblocking_slice(conn, rx_tmp[..]);
+    if recvd == 0 || recvd == -1 {
+        if chunk.len > 0 {
+            reactor_process_slot_plaintext(
+                server, epfd, table, leftover_pool, slot, conn, slot_pool,
+                now_ns, chunk, cork_wire, total_served, stage,
+            );
+        }
+        if is_active_slot(table, slot) {
+            reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        }
+        return;
+    }
+    if recvd > 0 {
+        reactor_unseal_completed_tls_rx(
+            server, epfd, table, leftover_pool, slot, conn, rx_tmp[..recvd as i64],
+            slot_pool, now_ns, chunk, cork_wire, total_served, stage,
+        );
+        return;
+    }
+    if chunk.len > 0 {
+        reactor_process_slot_plaintext(
+            server, epfd, table, leftover_pool, slot, conn, slot_pool,
+            now_ns, chunk, cork_wire, total_served, stage,
+        );
     }
 }
 
@@ -346,9 +407,10 @@ fn reactor_handle_ingress<Stage>(
     slot:          i64,
     slot_pool:     ReactorSlotPool&,
     timer_wheel:   core::TickTimerWheel&,
+    tls_config:    const tls::ServerHandshakeConfig&,
     now_ns:        u64,
     chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[..65536]&,
+    cork_wire:     u8[>..]&,
     total_served:  i64&,
     stage:         Stage&,
 ) {
@@ -362,13 +424,23 @@ fn reactor_handle_ingress<Stage>(
     chunk.len = 0;
     reactor_load_leftover(table, leftover_pool, slot, chunk);
 
+    let is_ktls = slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS && server::g_reactor_accel.slot_ktls_rx[slot];
+    if !is_ktls && slot < table.has_tls.len && slot < table.tls_slots.len &&
+        table.has_tls[slot] && table.tls_slots[slot] != 0xFFFF {
+        reactor_handle_nonblocking_tls_ingress(
+            server, epfd, table, leftover_pool, slot, conn, slot_pool,
+            now_ns, chunk, cork_wire, total_served, stage,
+        );
+        return;
+    }
+
     let any_recvd, is_closed = reactor_read_slot_turns(table, slot, conn, chunk);
     if is_closed {
         reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
     guard any_recvd || prev_len > 0 else { return; }
-    if slot < table.tls_hs_map.len && table.tls_hs_map[slot] >= 0 {
+    if slot < table.tls_hs_map.len && table.tls_hs_map[slot] != -1 {
         let rx_tmp .= reactor_tls_rx_scratch();
         guard chunk.len > 0 && chunk.len <= rx_tmp.len else {
             reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
@@ -377,10 +449,17 @@ fn reactor_handle_ingress<Stage>(
         let rx_len = chunk.len;
         core::copy_bytes_fast(rx_tmp[..], 0, chunk.bytes[..rx_len]);
         chunk.len = 0;
-        reactor_step_async_tls_handshake(
-            server, epfd, table, leftover_pool, slot, conn, rx_tmp[..rx_len],
-            slot_pool, now_ns, chunk, cork_wire, total_served, stage,
-        );
+        if table.tls_hs_map[slot] == REACTOR_TLS_HS_WAIT_SNI {
+            reactor_step_async_tls_sni_wait(
+                server, epfd, table, leftover_pool, slot, conn, rx_tmp[..rx_len], tls_config,
+                slot_pool, now_ns, chunk, cork_wire, total_served, stage,
+            );
+        } else {
+            reactor_step_async_tls_handshake(
+                server, epfd, table, leftover_pool, slot, conn, rx_tmp[..rx_len],
+                slot_pool, now_ns, chunk, cork_wire, total_served, stage,
+            );
+        }
         return;
     }
     reactor_process_slot_plaintext(
@@ -450,7 +529,7 @@ fn reactor_unseal_completed_tls_rx<Stage>(
     slot_pool:     ReactorSlotPool&,
     now_ns:        u64,
     chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[..65536]&,
+    cork_wire:     u8[>..]&,
     total_served:  i64&,
     stage:         Stage&,
 ) {
@@ -470,6 +549,11 @@ fn reactor_unseal_completed_tls_rx<Stage>(
             server, epfd, table, leftover_pool, slot, conn, slot_pool,
             now_ns, chunk, cork_wire, total_served, stage,
         );
+    } else if chunk.len > 0 {
+        if !reactor_save_leftover(table, leftover_pool, slot, chunk.bytes[..chunk.len]) {
+            reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+            return;
+        }
     }
     if st == tls::SliceUnsealStatus.Closed && table.fds[slot] > 0 {
         reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
@@ -528,7 +612,7 @@ inline fn reactor_finish_async_tls_hs<Stage>(
     slot_pool:     ReactorSlotPool&,
     now_ns:        u64,
     chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[..65536]&,
+    cork_wire:     u8[>..]&,
     total_served:  i64&,
     stage:         Stage&,
 ) {
@@ -536,8 +620,10 @@ inline fn reactor_finish_async_tls_hs<Stage>(
     trailing_buf.resize(16648, 0);
     let sni_host = tls::tls_endpoint_client_sni(ep);
     let tls_slot, trailing_len, ok_fin = tls::server_handshake_finish_slot(ep, trailing_buf[..]);
+    reactor_release_tls_hs_rsa(hs_i);
     server::g_default_reactor.tls_hs_in_use[hs_i] = false;
     table.tls_hs_map[slot] = -1;
+    clear_slot_phase_deadline(table, slot);
     guard ok_fin else {
         trailing_buf.clear();
         reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
@@ -550,6 +636,8 @@ inline fn reactor_finish_async_tls_hs<Stage>(
     }
     if trailing_len == 0 && rem.len == 0 {
         trailing_buf.clear();
+        let now_ms = (now_ns / 1000000) as i64;
+        arm_slot_phase_deadline(table, slot, now_ms, server.read_header_timeout_ms);
         reactor_try_attach_ktls(server, slot, conn, tls_slot);
         return;
     }
@@ -571,6 +659,22 @@ inline fn reactor_finish_async_tls_hs<Stage>(
     );
 }
 
+inline fn reactor_load_tls_hs_input(
+    table:         server::SoAConnTable&,
+    leftover_pool: slice_pool<u8>&,
+    slot:          i64,
+    rx_raw:        const u8[:],
+    hs_in:         u8[..32768]&,
+) -> bool {
+    if slot < table.tls_ct_lens.len && table.tls_ct_lens[slot] > 0 {
+        let prev_ct = reactor_slot_tls_ct_view(table, leftover_pool, slot);
+        let ok_prev = hs_in.try_append(prev_ct);
+        reactor_free_slot_tls_ct(table, leftover_pool, slot);
+        guard ok_prev else { return false; }
+    }
+    return hs_in.try_append(rx_raw);
+}
+
 fn reactor_step_async_tls_handshake<Stage>(
     server:        server::HttpServer&,
     epfd:          i64,
@@ -582,7 +686,7 @@ fn reactor_step_async_tls_handshake<Stage>(
     slot_pool:     ReactorSlotPool&,
     now_ns:        u64,
     chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[..65536]&,
+    cork_wire:     u8[>..]&,
     total_served:  i64&,
     stage:         Stage&,
 ) {
@@ -593,7 +697,7 @@ fn reactor_step_async_tls_handshake<Stage>(
         return;
     }
     var hs_in: u8[..32768] = [];
-    guard hs_in.try_set(rx_raw) else {
+    guard reactor_load_tls_hs_input(table, leftover_pool, slot, rx_raw, hs_in) else {
         reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
@@ -629,6 +733,88 @@ fn reactor_step_async_tls_handshake<Stage>(
         reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
+    if rem.len > 0 && !reactor_append_slot_tls_ct(table, leftover_pool, slot, rem) {
+        reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+    }
+}
+
+fn reactor_open_sni_tls_hs_slot(
+    server:     const server::HttpServer&,
+    ch_payload: const u8[:],
+    tls_config: const tls::ServerHandshakeConfig&,
+) -> i16 {
+    var sni_host: u8[..255] = [];
+    var creds = server::SniCredentials { .. };
+    var ok_sni = false;
+    if tls::extract_client_hello_sni(ch_payload, sni_host) {
+        creds, ok_sni = server::resolve_sni_credentials(server, sni_host[..]);
+    }
+    if ok_sni {
+        var sni_cfg = build_sni_server_handshake_config(server, sni_host[..], tls_config);
+        defer tls::release_server_credentials(sni_cfg);
+        guard tls::load_server_credentials_pem(creds.cert_pem, creds.key_pem, sni_cfg) else {
+            return -1;
+        }
+        var ep, ok_start = tls::server_handshake_start(sni_cfg);
+        guard ok_start else { return -1; }
+        let hs_idx = alloc_reactor_tls_hs_slot(ep, sni_cfg.rsa_key_slot, sni_cfg.rsa_key_gen);
+        guard hs_idx >= 0 else {
+            tls::tls_endpoint_close(ep);
+            return -1;
+        }
+        sni_cfg.rsa_key_slot = -1;
+        sni_cfg.rsa_key_gen = 0;
+        return hs_idx;
+    }
+    var ep, ok_start = tls::server_handshake_start(tls_config);
+    guard ok_start else { return -1; }
+    let hs_idx = alloc_reactor_tls_hs_slot(ep);
+    guard hs_idx >= 0 else {
+        tls::tls_endpoint_close(ep);
+        return -1;
+    }
+    return hs_idx;
+}
+
+fn reactor_step_async_tls_sni_wait<Stage>(
+    server:        server::HttpServer&,
+    epfd:          i64,
+    table:         server::SoAConnTable&,
+    leftover_pool: slice_pool<u8>&,
+    slot:          i64,
+    conn:          i64,
+    rx_raw:        const u8[:],
+    tls_config:    const tls::ServerHandshakeConfig&,
+    slot_pool:     ReactorSlotPool&,
+    now_ns:        u64,
+    chunk:         ReactorIngressBuf&,
+    cork_wire:     u8[>..]&,
+    total_served:  i64&,
+    stage:         Stage&,
+) {
+    guard reactor_append_slot_tls_ct(table, leftover_pool, slot, rx_raw) else {
+        reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        return;
+    }
+    let ct = reactor_slot_tls_ct_view(table, leftover_pool, slot);
+    guard ct.len >= 5 else { return; }
+    let rec_len = ((ct[3] as i64) << 8) | (ct[4] as i64);
+    guard ct[0] == rfc::TLS_CONTENT_HANDSHAKE && rec_len > 0 && rec_len <= 16384 else {
+        reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        return;
+    }
+    let total_rec = core::add_sat_i64(5, rec_len);
+    guard ct.len >= total_rec else { return; }
+    let hs_idx = reactor_open_sni_tls_hs_slot(server, ct[5..total_rec], tls_config);
+    guard hs_idx >= 0 else {
+        reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        return;
+    }
+    table.tls_hs_map[slot] = hs_idx;
+    reactor_step_async_tls_handshake(
+        server, epfd, table, leftover_pool, slot, conn, "",
+        slot_pool, now_ns, chunk, cork_wire, total_served, stage,
+    );
 }
 
 fn reactor_handle_completed_rx<Stage>(
@@ -638,11 +824,12 @@ fn reactor_handle_completed_rx<Stage>(
     leftover_pool: slice_pool<u8>&,
     slot:          i64,
     rx_raw:        const u8[:],
+    tls_config:    const tls::ServerHandshakeConfig&,
     slot_pool:     ReactorSlotPool&,
     timer_wheel:   core::TickTimerWheel&,
     now_ns:        u64,
     chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[..65536]&,
+    cork_wire:     u8[>..]&,
     total_served:  i64&,
     stage:         Stage&,
 ) {
@@ -652,6 +839,13 @@ fn reactor_handle_completed_rx<Stage>(
     if server.pipeline.enable_slowloris_timer {
         let phase_sec = resolve_slot_phase_timeout_sec(server, table, slot);
         table.soa_table_touch(slot, core::tick_timer_arm(timer_wheel, phase_sec));
+    }
+    if slot < table.tls_hs_map.len && table.tls_hs_map[slot] == REACTOR_TLS_HS_WAIT_SNI {
+        reactor_step_async_tls_sni_wait(
+            server, epfd, table, leftover_pool, slot, conn, rx_raw, tls_config,
+            slot_pool, now_ns, chunk, cork_wire, total_served, stage,
+        );
+        return;
     }
     if slot < table.tls_hs_map.len && table.tls_hs_map[slot] >= 0 {
         reactor_step_async_tls_handshake(
@@ -695,10 +889,11 @@ fn reactor_dispatch_events<Stage>(
     ready_udata:   const u64[:],
     now_ns:        u64,
     chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[..65536]&,
+    cork_wire:     u8[>..]&,
     total_served:  i64&,
     stage:         Stage&,
 ) {
+    let dummy_tls = tls::ServerHandshakeConfig { .. };
     for i in ready_udata.len {
         let udata = ready_udata[i];
         if udata == net::EPOLL_LISTENER_TAG {
@@ -724,6 +919,7 @@ fn reactor_dispatch_events<Stage>(
             slot,
             slot_pool,
             timer_wheel,
+            dummy_tls,
             now_ns,
             chunk,
             cork_wire,
@@ -745,6 +941,23 @@ inline fn reactor_try_start_async_tls_hs(
     hdr_sec:       u8,
     total_served:  i64&,
 ) -> bool {
+    let _ = net::tcp_set_nonblocking(client_fd, true);
+    let now_ms = (core::monotonic_now().as_nanos() / 1000000) as i64;
+    if server::sni_registry_count(server.sni_registry) > 0 {
+        var slot = alloc_reactor_conn_slot(slot_pool, table);
+        if slot < 0 {
+            slot = reactor_evict_stale_slot(
+                epfd, table, leftover_pool, slot_pool, server.pipeline, timer_wheel, total_served,
+            );
+        }
+        guard slot >= 0 else { return false; }
+        reactor_init_slot_record(table, leftover_pool, client_fd, slot, timer_wheel, hdr_sec);
+        table.tls_hs_map[slot] = REACTOR_TLS_HS_WAIT_SNI;
+        arm_slot_phase_deadline(table, slot, now_ms, server.tls_handshake_timeout_ms);
+        net::reactor_bind_slot_backend(server::g_reactor_accel, slot, client_fd);
+        return true;
+    }
+
     var ep, ok_start = tls::server_handshake_start(tls_config);
     guard ok_start else { return false; }
     let hs_idx = alloc_reactor_tls_hs_slot(ep);
@@ -761,13 +974,13 @@ inline fn reactor_try_start_async_tls_hs(
     if slot >= 0 {
         reactor_init_slot_record(table, leftover_pool, client_fd, slot, timer_wheel, hdr_sec);
         table.tls_hs_map[slot] = hs_idx;
+        arm_slot_phase_deadline(table, slot, now_ms, server.tls_handshake_timeout_ms);
         net::reactor_bind_slot_backend(server::g_reactor_accel, slot, client_fd);
         return true;
     }
     server::g_default_reactor.tls_hs_in_use[hs_idx as i64] = false;
     tls::tls_endpoint_close(ep);
-    net::tcp_close(client_fd);
-    return true;
+    return false;
 }
 
 fn reactor_accept_single_tls_fd(
@@ -791,29 +1004,8 @@ fn reactor_accept_single_tls_fd(
     ) {
         return;
     }
-
-    let tls_slot, ok_hs = tls::server_handshake(client_fd, tls_config);
-    if !ok_hs {
-        net::tcp_close(client_fd);
-        total_served = core::add_sat_i64(total_served, 1);
-        return;
-    }
-    var slot = alloc_reactor_conn_slot(slot_pool, table);
-    if slot < 0 {
-        slot = reactor_evict_stale_slot(
-            epfd, table, leftover_pool, slot_pool, server.pipeline, timer_wheel, total_served,
-        );
-    }
-    if slot >= 0 {
-        reactor_init_slot_record(table, leftover_pool, client_fd, slot, timer_wheel, hdr_sec);
-        table.has_tls[slot] = true;
-        table.tls_slots[slot] = tls_slot;
-        reactor_try_attach_ktls(server, slot, client_fd, tls_slot);
-        net::reactor_bind_slot_backend(server::g_reactor_accel, slot, client_fd);
-    } else {
-        tls::transport_close(client_fd, tls_slot);
-        total_served = core::add_sat_i64(total_served, 1);
-    }
+    net::tcp_close(client_fd);
+    total_served = core::add_sat_i64(total_served, 1);
 }
 
 fn reactor_accept_tls_client(
@@ -848,7 +1040,7 @@ fn reactor_dispatch_tls_events<Stage>(
     ready_udata:   const u64[:],
     now_ns:        u64,
     chunk:         ReactorIngressBuf&,
-    cork_wire:     u8[..65536]&,
+    cork_wire:     u8[>..]&,
     total_served:  i64&,
     stage:         Stage&,
 ) {
@@ -868,7 +1060,7 @@ fn reactor_dispatch_tls_events<Stage>(
         if is_active_slot(table, slot) {
             reactor_handle_ingress(
                 server, epfd, table, leftover_pool, slot, slot_pool,
-                timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
+                timer_wheel, tls_config, now_ns, chunk, cork_wire, total_served, stage,
             );
         }
     }

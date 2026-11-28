@@ -155,8 +155,19 @@ fn find_or_alloc_stream(sess: H2ServerSession&, stream_id: u32) -> i32, bool {
 
 // ---- Protocol Frame Serialization Helpers --------------------------------
 
+inline fn wire_out_has_space(out: const u8[>..]&, need: i64) -> bool {
+    let _ = out;
+    let _ = need;
+    return true;
+}
+
+inline fn wire_out_has_space<B>(out: const B&, need: i64) -> bool {
+    return core::sub_sat_i64(out.cap, out.len) >= need;
+}
+
 // Emits the server's initial SETTINGS frame (RFC 9113 Section 6.5)
 fn emit_server_settings<B>(out: B&) {
+    guard wire_out_has_space(out, 33) else { return; }
     let hdr = http2::FrameHeader {
         length:     24, // 4 settings * 6 bytes
         frame_type: rfc::H2_FRAME_SETTINGS,
@@ -180,6 +191,7 @@ fn emit_server_settings<B>(out: B&) {
 
 // Emits a SETTINGS ACK frame
 fn emit_settings_ack<B>(out: B&) {
+    guard wire_out_has_space(out, 9) else { return; }
     let hdr = http2::FrameHeader {
         length:     0,
         frame_type: rfc::H2_FRAME_SETTINGS,
@@ -191,6 +203,7 @@ fn emit_settings_ack<B>(out: B&) {
 
 // Emits a PING ACK frame echoing the client's 8-byte opaque payload
 fn emit_ping_ack<B>(opaque: const u8[8]&, out: B&) {
+    guard wire_out_has_space(out, 17) else { return; }
     let hdr = http2::FrameHeader {
         length:     8,
         frame_type: rfc::H2_FRAME_PING,
@@ -205,6 +218,7 @@ fn emit_ping_ack<B>(opaque: const u8[8]&, out: B&) {
 
 // Emits a WINDOW_UPDATE frame
 fn emit_window_update<B>(stream_id: u32, increment: u32, out: B&) {
+    guard wire_out_has_space(out, 13) else { return; }
     let hdr = http2::FrameHeader {
         length:     4,
         frame_type: rfc::H2_FRAME_WINDOW_UPDATE,
@@ -217,6 +231,7 @@ fn emit_window_update<B>(stream_id: u32, increment: u32, out: B&) {
 
 // Emits a RST_STREAM frame
 fn emit_rst_stream<B>(stream_id: u32, error_code: u32, out: B&) {
+    guard wire_out_has_space(out, 13) else { return; }
     let hdr = http2::FrameHeader {
         length:     4,
         frame_type: rfc::H2_FRAME_RST_STREAM,
@@ -229,6 +244,7 @@ fn emit_rst_stream<B>(stream_id: u32, error_code: u32, out: B&) {
 
 // Emits a GOAWAY frame
 fn emit_goaway<B>(last_stream_id: u32, error_code: u32, out: B&) {
+    guard wire_out_has_space(out, 17) else { return; }
     let hdr = http2::FrameHeader {
         length:     8,
         frame_type: rfc::H2_FRAME_GOAWAY,
@@ -252,6 +268,7 @@ fn emit_goaway<B>(sess: H2ServerSession&, error_code: u32, out: B&) {
 // followed by a non-ACK PING frame carrying `shutdown_ping_opaque`.
 fn initiate_graceful_shutdown<B>(sess: H2ServerSession&, out: B&) {
     guard !sess.conn.shutdown_notice_sent && !sess.conn.goaway_sent else { return; }
+    guard wire_out_has_space(out, 34) else { return; }
     emit_goaway(0x7FFFFFFF, rfc::H2_ERR_NO_ERROR, out);
     let ping_hdr = http2::FrameHeader {
         length:     8,
@@ -284,15 +301,11 @@ inline fn emit_pending_dyn_size_updates<B>(sess: H2ServerSession&, hpack_block: 
     sess.min_pending_max_size = sess.hpack_enc.current_max_size as i64;
 }
 
-// Encodes HTTP/2 Response HEADERS using HPACK
-fn emit_response_headers<B>(
-    sess:       H2ServerSession&,
-    stream_id:  u32,
-    res:        const http::Response&,
-    end_stream: bool,
-    out:        B&,
+fn encode_h2_response_headers_block(
+    sess:        H2ServerSession&,
+    res:         const http::Response&,
+    hpack_block: u8[..16384]&,
 ) {
-    var hpack_block: u8[..16384] = [];
     emit_pending_dyn_size_updates(sess, hpack_block);
     let max_tbl = sess.hpack_enc.current_max_size as i64;
 
@@ -329,6 +342,31 @@ fn emit_response_headers<B>(
             sess.hpack_enc, hpack_block, lower_name[..], val_slice, hdr_idx_mode, true,
         );
     }
+}
+
+// Encodes HTTP/2 Response HEADERS using HPACK, returning false without emitting when `out` lacks capacity.
+fn try_emit_response_headers<B>(
+    sess:       H2ServerSession&,
+    stream_id:  u32,
+    res:        const http::Response&,
+    end_stream: bool,
+    out:        B&,
+) -> bool {
+    let saved_hpack = sess.hpack_enc;
+    let saved_dyn_flag = sess.pending_dyn_size_update;
+    let saved_min_dyn = sess.pending_min_dyn_size;
+    let saved_min_max = sess.min_pending_max_size;
+    var hpack_block: u8[..16384] = [];
+    encode_h2_response_headers_block(sess, res, hpack_block);
+
+    let frame_total = core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, hpack_block.len);
+    guard wire_out_has_space(out, frame_total) else {
+        sess.hpack_enc = saved_hpack;
+        sess.pending_dyn_size_update = saved_dyn_flag;
+        sess.pending_min_dyn_size = saved_min_dyn;
+        sess.min_pending_max_size = saved_min_max;
+        return false;
+    }
 
     var flags: u8 = rfc::H2_FLAG_END_HEADERS;
     if end_stream { flags |= rfc::H2_FLAG_END_STREAM; }
@@ -340,6 +378,18 @@ fn emit_response_headers<B>(
     };
     http2::encode_frame_header_to(frame_hdr, out);
     out.append(hpack_block[..]);
+    return true;
+}
+
+// Encodes HTTP/2 Response HEADERS using HPACK
+fn emit_response_headers<B>(
+    sess:       H2ServerSession&,
+    stream_id:  u32,
+    res:        const http::Response&,
+    end_stream: bool,
+    out:        B&,
+) {
+    let _ = try_emit_response_headers(sess, stream_id, res, end_stream, out);
 }
 
 inline fn deduct_send_windows(
@@ -434,34 +484,55 @@ fn emit_response_data<B>(
     return offset;
 }
 
-// Encodes HTTP/2 Response Trailing HEADERS using HPACK
-fn emit_response_trailers<B>(
-    sess:      H2ServerSession&,
-    stream_id: u32,
-    trailers:  const http::HeaderMap&,
-    out:       B&,
+fn encode_h2_response_trailers_block(
+    sess:        H2ServerSession&,
+    trailers:    const http::HeaderMap&,
+    hpack_block: u8[..4096]&,
 ) {
-    guard trailers.entries.len > 0 else { return; }
-    var hpack_block: u8[..4096] = [];
-
     for &e in trailers.entries {
         let name_slice = http::entry_name(trailers, e);
         let val_slice = http::entry_value(trailers, e);
         // RFC 9113 §8.1 / §8.2.2 & RFC 9110 §6.5.1: Trailers MUST NOT include pseudo-headers,
         // hop-by-hop connection headers, or disallowed framing/routing trailer fields.
-        if name_slice.len > 0 && name_slice[0] != ':' &&
-           !is_h2_forbidden_hop_header(name_slice) &&
-           !rfc::is_disallowed_trailer_field(name_slice) {
-            var lower_name: u8[..256] = [];
-            guard name_slice.len <= lower_name.cap else { continue; }
-            name_slice.to_lower_ascii(lower_name);
-            if sess.pending_dyn_size_update && hpack_block.len == 0 {
-                emit_pending_dyn_size_updates(sess, hpack_block);
-            }
-            http2::encode_hpack_field(
-                sess.hpack_enc, hpack_block, lower_name[..], val_slice, http2::HpackIndexing.Incremental, false,
-            );
+        guard name_slice.len > 0 && name_slice[0] != ':' &&
+            !is_h2_forbidden_hop_header(name_slice) &&
+            !rfc::is_disallowed_trailer_field(name_slice) else {
+            continue;
         }
+        var lower_name: u8[..256] = [];
+        guard name_slice.len <= lower_name.cap else { continue; }
+        name_slice.to_lower_ascii(lower_name);
+        if sess.pending_dyn_size_update && hpack_block.len == 0 {
+            emit_pending_dyn_size_updates(sess, hpack_block);
+        }
+        http2::encode_hpack_field(
+            sess.hpack_enc, hpack_block, lower_name[..], val_slice, http2::HpackIndexing.Incremental, false,
+        );
+    }
+}
+
+// Encodes HTTP/2 Response Trailing HEADERS using HPACK, returning false without mutation when `out` lacks capacity.
+fn try_emit_response_trailers<B>(
+    sess:      H2ServerSession&,
+    stream_id: u32,
+    trailers:  const http::HeaderMap&,
+    out:       B&,
+) -> bool {
+    guard trailers.entries.len > 0 else { return true; }
+    let saved_hpack = sess.hpack_enc;
+    let saved_dyn_flag = sess.pending_dyn_size_update;
+    let saved_min_dyn = sess.pending_min_dyn_size;
+    let saved_min_max = sess.min_pending_max_size;
+    var hpack_block: u8[..4096] = [];
+    encode_h2_response_trailers_block(sess, trailers, hpack_block);
+
+    let frame_total = core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, hpack_block.len);
+    guard wire_out_has_space(out, frame_total) else {
+        sess.hpack_enc = saved_hpack;
+        sess.pending_dyn_size_update = saved_dyn_flag;
+        sess.pending_min_dyn_size = saved_min_dyn;
+        sess.min_pending_max_size = saved_min_max;
+        return false;
     }
 
     if hpack_block.len == 0 {
@@ -472,7 +543,7 @@ fn emit_response_trailers<B>(
             stream_id:  stream_id,
         };
         http2::encode_frame_header_to(empty_data, out);
-        return;
+        return true;
     }
 
     let frame_hdr = http2::FrameHeader {
@@ -483,6 +554,17 @@ fn emit_response_trailers<B>(
     };
     http2::encode_frame_header_to(frame_hdr, out);
     out.append(hpack_block[..]);
+    return true;
+}
+
+// Encodes HTTP/2 Response Trailing HEADERS using HPACK
+fn emit_response_trailers<B>(
+    sess:      H2ServerSession&,
+    stream_id: u32,
+    trailers:  const http::HeaderMap&,
+    out:       B&,
+) {
+    let _ = try_emit_response_trailers(sess, stream_id, trailers, out);
 }
 
 fn apply_decoded_pseudo_to_stream(st: H2ServerStream&, pseudo: const http2::PseudoHeaders&) -> bool {

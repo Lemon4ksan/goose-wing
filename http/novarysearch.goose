@@ -108,8 +108,8 @@ fn are_urls_nvs_equivalent(url_a: const u8[:], url_b: const u8[:], nvs: const No
     let base_a, query_a, _ = url_a.split_once_byte('?');
     let base_b, query_b, _ = url_b.split_once_byte('?');
     guard base_a == base_b else { return false; }
-    var norm_a: u8[..1024] = [];
-    var norm_b: u8[..1024] = [];
+    var norm_a: u8[..2048] = [];
+    var norm_b: u8[..2048] = [];
     guard http_internal::try_normalize_query_for_cache(query_a, nvs, norm_a) else { return false; }
     guard http_internal::try_normalize_query_for_cache(query_b, nvs, norm_b) else { return false; }
     return norm_a[..] == norm_b[..];

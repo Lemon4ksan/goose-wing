@@ -256,7 +256,7 @@ fn dispatch_ingress_pipeline<UserStage>(
     }
 
     // Stage: EdgeFilter L7 inspection
-    match stage_server_edge_filter(cfg.edge_filter, req, res) {
+    match stage_server_edge_filter(cfg.edge_filter, req, res, ext.canon_url[..]) {
         ShortCircuit sc => {
             if sc.status_code == 429 {
                 return server::PipelineOutcome.RateLimited, true;

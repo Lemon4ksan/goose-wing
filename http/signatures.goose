@@ -11,6 +11,7 @@ import std;
 import core;
 import .request;
 import .response;
+import .digest_fields;
 import .sfv;
 import http.sig_internal;
 
@@ -470,25 +471,41 @@ fn verify_request_ed25519(
     return verify_signature(req, "sig1", params, public_key, now_sec);
 }
 
+const DEFAULT_RESPONSE_SIG_MAX_AGE_SEC: i64 = 300;
+
 // Signs response with RFC 9421 HTTP Message Signatures using Ed25519.
-// Automatically configures standard component identifiers (@status, content-type).
+// Automatically attaches SHA-256 Content-Digest if absent, binds @status, content-type,
+// and content-digest, and stamps created/expires timestamps.
 fn sign_response_ed25519(
     res:         Response&,
     req:         const Request&,
     key_id:      const u8[:],
     private_key: const u8[:],
+    now_sec:     i64 = 0,
 ) -> bool {
-    var params = SignatureParams { .. };
+    if header(res, rfc::HEADER_CONTENT_DIGEST).len == 0 {
+        guard set_response_content_digest(res) else { return false; }
+    }
+    let ts_now = http_internal::resolve_sig_verify_now_sec(now_sec);
+    guard ts_now > 0 else { return false; }
+    var params = SignatureParams {
+        created:            ts_now,
+        expires:            core::add_sat_i64(ts_now, DEFAULT_RESPONSE_SIG_MAX_AGE_SEC),
+        require_timestamps: true,
+        ..
+    };
     if key_id.len > 0 {
         guard params.key_id.try_set(key_id) else { return false; }
     }
     let _ = params.alg.try_set(rfc::SIG_ALG_ED25519);
     params.components.push("@status");
     params.components.push("content-type");
+    params.components.push("content-digest");
     return sign_response(res, req, params, private_key);
 }
 
-// Verifies response signature using Ed25519 public key, key_id, and timestamp (`now_sec == 0` uses wall clock).
+// Verifies response signature using Ed25519 public key, key_id, Content-Digest,
+// and timestamp window (`now_sec == 0` uses wall clock).
 fn verify_response_ed25519(
     res:        const Response&,
     req:        const Request&,
@@ -496,12 +513,20 @@ fn verify_response_ed25519(
     public_key: const u8[:],
     now_sec:    i64 = 0,
 ) -> bool {
-    var params = SignatureParams { .. };
+    var params = SignatureParams {
+        max_age_sec:        DEFAULT_RESPONSE_SIG_MAX_AGE_SEC,
+        require_timestamps: true,
+        ..
+    };
     if key_id.len > 0 {
         guard params.key_id.try_set(key_id) else { return false; }
     }
     let _ = params.alg.try_set(rfc::SIG_ALG_ED25519);
     params.components.push("@status");
     params.components.push("content-type");
-    return verify_response_signature(res, req, "sig1", params, public_key, now_sec);
+    params.components.push("content-digest");
+    guard verify_response_signature(res, req, "sig1", params, public_key, now_sec) else {
+        return false;
+    }
+    return verify_response_content_digest(res);
 }

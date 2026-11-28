@@ -245,10 +245,11 @@ inline fn is_frame_allowed_in_packet(ftype: QuicFrameType, htype: QuicHeaderType
 }
 
 fn process_payload(
-    conn:    QuicConnection&,
-    payload: const u8[:],
-    htype:   QuicHeaderType = QuicHeaderType.OneRtt,
-    now_us:  u64            = 100000,
+    conn:     QuicConnection&,
+    payload:  const u8[:],
+    htype:    QuicHeaderType = QuicHeaderType.OneRtt,
+    now_us:   u64            = 100000,
+    pkt_dcid: const u8[:]    = "",
 ) -> ProcessResult {
     guard !quic_internal::quic_conn_is_closing_or_closed(conn.state) else {
         return ProcessResult { handled: false, needs_ack: false };
@@ -279,7 +280,7 @@ fn process_payload(
             }
         }
 
-        let res = quic_internal::dispatch_inbound_frame(conn, frame, htype);
+        let res = quic_internal::dispatch_inbound_frame(conn, frame, htype, pkt_dcid);
         guard res.handled else { return ProcessResult { handled: false, needs_ack: false }; }
         if quic_internal::quic_conn_is_closing_or_closed(conn.state) {
             return ProcessResult { handled: true, needs_ack: false };

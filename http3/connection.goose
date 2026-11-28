@@ -365,7 +365,8 @@ fn handle_peer_control_frame(conn: Connection&, hdr: const FrameHeader&, payload
             conn.error_code = rfc::H3_ERR_FRAME_ERROR;
             return rfc::H3_ERR_FRAME_ERROR;
         }
-        if (max_sid & 0x03) != 0 {
+        // RFC 9114 Section 7.2.6: GOAWAY - Clients receive client-bidi stream IDs; servers receive push IDs.
+        if conn.role == ConnRole.Client && (max_sid & 0x03) != 0 {
             conn.state = ConnState.Closed;
             conn.error_code = rfc::H3_ERR_ID_ERROR;
             return rfc::H3_ERR_ID_ERROR;

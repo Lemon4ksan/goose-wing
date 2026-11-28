@@ -231,6 +231,7 @@ void wing_ct_copy_bytes(wing_bytes_rw dst, wing_bytes_ro src) {
 #define WING_CAP_PCLMUL (1 << 1)
 #define WING_CAP_AVX2 (1 << 2)
 #define WING_CAP_VPCLMUL (1 << 3)
+#define WING_CAP_BMI1 (1 << 4)
 
 #if defined(__x86_64__) || defined(_M_X64)
 static inline int wing_compress_cpu_caps(void) {
@@ -242,6 +243,7 @@ static inline int wing_compress_cpu_caps(void) {
 #if defined(__x86_64__) || defined(_M_X64)
     if (__builtin_cpu_supports("ssse3")) caps |= WING_CAP_SSSE3;
     if (__builtin_cpu_supports("sse4.1") && __builtin_cpu_supports("pclmul")) caps |= WING_CAP_PCLMUL;
+    if (__builtin_cpu_supports("bmi")) caps |= WING_CAP_BMI1;
     if (__builtin_cpu_supports("avx2")) {
         caps |= WING_CAP_AVX2;
         if (__builtin_cpu_supports("vpclmulqdq") && (caps & WING_CAP_PCLMUL)) {
@@ -269,15 +271,18 @@ static inline int wing_compress_cpu_caps(void) {
         int has_pclmul = (info[2] & (1 << 1)) != 0;
         if (has_ssse3) caps |= WING_CAP_SSSE3;
         if (has_sse41 && has_pclmul) caps |= WING_CAP_PCLMUL;
-        if (has_xsave && has_osxsave && has_avx && max_leaf >= 7) {
-            uint64_t xcr0 = _xgetbv(0);
-            if ((xcr0 & 0x6ULL) == 0x6ULL) {
-                int info7[4] = {0};
-                __cpuidex(info7, 7, 0);
-                if (info7[1] & (1 << 5)) caps |= WING_CAP_AVX2;
-                if ((caps & (WING_CAP_AVX2 | WING_CAP_PCLMUL)) == (WING_CAP_AVX2 | WING_CAP_PCLMUL) &&
-                    (info7[2] & (1 << 10))) {
-                    caps |= WING_CAP_VPCLMUL;
+        if (max_leaf >= 7) {
+            int info7[4] = {0};
+            __cpuidex(info7, 7, 0);
+            if (info7[1] & (1 << 3)) caps |= WING_CAP_BMI1;
+            if (has_xsave && has_osxsave && has_avx) {
+                uint64_t xcr0 = _xgetbv(0);
+                if ((xcr0 & 0x6ULL) == 0x6ULL) {
+                    if (info7[1] & (1 << 5)) caps |= WING_CAP_AVX2;
+                    if ((caps & (WING_CAP_AVX2 | WING_CAP_PCLMUL)) == (WING_CAP_AVX2 | WING_CAP_PCLMUL) &&
+                        (info7[2] & (1 << 10))) {
+                        caps |= WING_CAP_VPCLMUL;
+                    }
                 }
             }
         }
@@ -305,14 +310,8 @@ static inline int wing_compress_cpu_caps(void) {
 #define WING_CRC32_RK1056 0x1e88ef372ULL
 
 static uint32_t wing_crc32_tables[8][256];
-static int wing_crc32_tables_ready = 0;
 
-static inline void wing_crc32_ensure_tables(void) {
-#if defined(__GNUC__) || defined(__clang__)
-    if (__atomic_load_n(&wing_crc32_tables_ready, __ATOMIC_ACQUIRE)) return;
-#else
-    if (wing_crc32_tables_ready) return;
-#endif
+static void wing_populate_crc32_tables(void) {
     for (uint32_t i = 0; i < 256; i++) {
         uint32_t c = i;
         for (int k = 0; k < 8; k++)
@@ -326,10 +325,43 @@ static inline void wing_crc32_ensure_tables(void) {
             wing_crc32_tables[t][i] = c;
         }
     }
-#if defined(__GNUC__) || defined(__clang__)
-    __atomic_store_n(&wing_crc32_tables_ready, 1, __ATOMIC_RELEASE);
+}
+
+#if defined(_WIN32)
+static INIT_ONCE wing_crc32_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK wing_crc32_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    wing_populate_crc32_tables();
+    return TRUE;
+}
+#elif defined(__GNUC__) || defined(__clang__)
+static volatile int wing_crc32_tables_ready = 0;
 #else
-    wing_crc32_tables_ready = 1;
+static int wing_crc32_tables_ready = 0;
+#endif
+
+static inline void wing_crc32_ensure_tables(void) {
+#if defined(_WIN32)
+    (void)InitOnceExecuteOnce(&wing_crc32_once, wing_crc32_init_cb, NULL, NULL);
+#elif defined(__GNUC__) || defined(__clang__)
+    if (__atomic_load_n(&wing_crc32_tables_ready, __ATOMIC_ACQUIRE) == 2) return;
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&wing_crc32_tables_ready, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        wing_populate_crc32_tables();
+        __atomic_store_n(&wing_crc32_tables_ready, 2, __ATOMIC_RELEASE);
+        return;
+    }
+    while (__atomic_load_n(&wing_crc32_tables_ready, __ATOMIC_ACQUIRE) != 2) {
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause();
+#endif
+    }
+#else
+    if (wing_crc32_tables_ready == 2) return;
+    wing_populate_crc32_tables();
+    wing_crc32_tables_ready = 2;
 #endif
 }
 
@@ -1029,7 +1061,7 @@ int64_t wing_simd_deflate_l1_chunk(wing_bytes_ro src, int64_t chunk_start, int64
     if (chunk_start < 0 || chunk_end < chunk_start || chunk_end > src.len) return -1;
     if (chunk_end > chunk_start && !src.data) return -1;
 #if defined(__x86_64__) || defined(_M_X64)
-    if (wing_compress_cpu_caps() & WING_CAP_AVX2) {
+    if ((wing_compress_cpu_caps() & (WING_CAP_AVX2 | WING_CAP_BMI1)) == (WING_CAP_AVX2 | WING_CAP_BMI1)) {
         wing_init_fix_enc_tables();
         return wing_deflate_l1_chunk_avx2(src.data, chunk_start, chunk_end, is_final, head.data, head.len,
                                           bit_state.data, dst.data, dst.len);

@@ -192,6 +192,7 @@ typedef struct {
     uint32_t refcount;
     int32_t single_mmap;
     int64_t ring_fd;
+    uint64_t ring_id;
     uint32_t setup_flags;
     uint32_t features;
     void *sq_ring_ptr;
@@ -237,6 +238,7 @@ typedef struct {
     int32_t active;
     uint32_t refcount;
     int64_t ring_fd;
+    uint64_t ring_id;
     uint16_t bgid;
     uint32_t entries;
     uint32_t buf_size;
@@ -257,6 +259,7 @@ struct wing_uring_buf_reg {
 static wing_uring_mmap_ctx g_uring_rings[WING_URING_MAX_RINGS];
 static wing_pbuf_slot g_pbuf_rings[WING_URING_MAX_PBUF_RINGS];
 static uint64_t g_uring_close_gen = 0;
+static uint64_t g_uring_next_id = 0;
 
 static __thread int64_t tls_ring_fd = -1;
 static __thread wing_uring_mmap_ctx *tls_ring_ctx = NULL;
@@ -383,6 +386,7 @@ int64_t wing_uring_create(uint32_t entries, uint32_t flags) {
     size_t zero_off = offsetof(wing_uring_mmap_ctx, single_mmap);
     __builtin_memset((uint8_t *)ctx + zero_off, 0, sizeof(*ctx) - zero_off);
     ctx->ring_fd = (int64_t)fd;
+    ctx->ring_id = __atomic_add_fetch(&g_uring_next_id, 1, __ATOMIC_RELAXED);
     ctx->setup_flags = params.flags;
     ctx->features = params.features;
 
@@ -500,7 +504,8 @@ static int32_t flush_sq_ring(wing_uring_mmap_ctx *ctx) {
     return wing_uring_enter_ext(ctx->ring_fd, to_submit, 0, enter_flags, NULL, (size_t)(_NSIG / 8));
 }
 
-static int32_t stage_sqes_ctx(wing_uring_mmap_ctx *ctx, wing_sqes_ro sqes) {
+static int32_t stage_sqes_ctx(wing_uring_mmap_ctx *ctx, wing_sqes_ro sqes, int32_t *out_flushed) {
+    if (out_flushed) *out_flushed = 0;
     if (sqes.data == NULL || sqes.len <= 0) {
         return 0;
     }
@@ -510,14 +515,19 @@ static int32_t stage_sqes_ctx(wing_uring_mmap_ctx *ctx, wing_sqes_ro sqes) {
     uint32_t mask = *ctx->sq_ring_mask;
     uint32_t ring_entries = *ctx->sq_ring_entries;
     int32_t total_staged = 0;
+    int64_t flushed_acc = 0;
 
     for (int64_t i = 0; i < sqes.len; i++) {
         if ((tail - head) >= ring_entries) {
             __atomic_store_n(ctx->sq_tail, tail, __ATOMIC_RELEASE);
             int32_t frc = flush_sq_ring(ctx);
             if (frc < 0) {
+                if (out_flushed) {
+                    *out_flushed = flushed_acc > INT32_MAX ? INT32_MAX : (int32_t)flushed_acc;
+                }
                 return total_staged > 0 ? total_staged : frc;
             }
+            flushed_acc += (int64_t)frc;
             head = load_sq_head(ctx);
             if ((tail - head) >= ring_entries) {
                 break;
@@ -543,6 +553,9 @@ static int32_t stage_sqes_ctx(wing_uring_mmap_ctx *ctx, wing_sqes_ro sqes) {
     }
 
     __atomic_store_n(ctx->sq_tail, tail, __ATOMIC_RELEASE);
+    if (out_flushed) {
+        *out_flushed = flushed_acc > INT32_MAX ? INT32_MAX : (int32_t)flushed_acc;
+    }
     return total_staged;
 }
 
@@ -551,7 +564,7 @@ int32_t wing_uring_stage_sqes(int64_t ring_fd, wing_sqes_ro sqes) {
     if (!ctx) {
         return -EBADF;
     }
-    int32_t staged = stage_sqes_ctx(ctx, sqes);
+    int32_t staged = stage_sqes_ctx(ctx, sqes, NULL);
     release_uring_ctx(ctx);
     return staged;
 }
@@ -571,21 +584,27 @@ int32_t wing_uring_submit_sqes(int64_t ring_fd, wing_sqes_ro sqes) {
     int can_rollback = ((ctx->setup_flags & IORING_SETUP_SQPOLL) == 0) &&
                        ((uint64_t)(saved_tail - saved_head) + (uint64_t)sqes.len <= (uint64_t)ring_entries);
 
-    int32_t staged = stage_sqes_ctx(ctx, sqes);
+    int32_t mid_flushed = 0;
+    int32_t staged = stage_sqes_ctx(ctx, sqes, &mid_flushed);
     if (staged <= 0) {
         release_uring_ctx(ctx);
         return staged;
     }
     int32_t rc = flush_sq_ring(ctx);
     if (rc < 0) {
+        if (mid_flushed > 0) {
+            release_uring_ctx(ctx);
+            return mid_flushed < staged ? mid_flushed : staged;
+        }
         if (can_rollback) {
             __atomic_store_n(ctx->sq_tail, saved_tail, __ATOMIC_RELEASE);
         }
         release_uring_ctx(ctx);
         return rc;
     }
+    int64_t total_submitted = (int64_t)mid_flushed + (int64_t)rc;
     release_uring_ctx(ctx);
-    return rc < staged ? rc : staged;
+    return total_submitted < (int64_t)staged ? (int32_t)total_submitted : staged;
 }
 
 static inline int cq_ring_needs_flush(const wing_uring_mmap_ctx *ctx) {
@@ -800,6 +819,15 @@ int32_t wing_uring_alloc_pbuf_ring(int64_t ring_fd, uint16_t bgid, uint32_t entr
         return -EINVAL;
     }
     *out_handle = 0;
+    if ((size_t)entries > SIZE_MAX / (size_t)buf_size || (size_t)entries > SIZE_MAX / sizeof(wing_pbuf_desc)) {
+        return -ENOMEM;
+    }
+    wing_uring_mmap_ctx *uctx = acquire_uring_ctx(ring_fd);
+    if (!uctx) {
+        return -EBADF;
+    }
+    uint64_t owner_ring_id = uctx->ring_id;
+
     int slot = -1;
     for (int i = 0; i < WING_URING_MAX_PBUF_RINGS; i++) {
         int32_t expected = 0;
@@ -809,6 +837,7 @@ int32_t wing_uring_alloc_pbuf_ring(int64_t ring_fd, uint16_t bgid, uint32_t entr
         }
     }
     if (slot < 0) {
+        release_uring_ctx(uctx);
         return -ENOMEM;
     }
 
@@ -819,12 +848,14 @@ int32_t wing_uring_alloc_pbuf_ring(int64_t ring_fd, uint16_t bgid, uint32_t entr
     void *ring_mem = mmap(NULL, ring_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (ring_mem == MAP_FAILED) {
         __atomic_store_n(&g_pbuf_rings[slot].active, 0, __ATOMIC_RELEASE);
+        release_uring_ctx(uctx);
         return -ENOMEM;
     }
     void *slab_mem = mmap(NULL, slab_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (slab_mem == MAP_FAILED) {
         munmap(ring_mem, ring_sz);
         __atomic_store_n(&g_pbuf_rings[slot].active, 0, __ATOMIC_RELEASE);
+        release_uring_ctx(uctx);
         return -ENOMEM;
     }
 
@@ -843,11 +874,13 @@ int32_t wing_uring_alloc_pbuf_ring(int64_t ring_fd, uint16_t bgid, uint32_t entr
         munmap(slab_mem, slab_sz);
         munmap(ring_mem, ring_sz);
         __atomic_store_n(&g_pbuf_rings[slot].active, 0, __ATOMIC_RELEASE);
+        release_uring_ctx(uctx);
         return rc;
     }
 
     wing_pbuf_slot *ps = &g_pbuf_rings[slot];
     ps->ring_fd = ring_fd;
+    ps->ring_id = owner_ring_id;
     ps->bgid = bgid;
     ps->entries = entries;
     ps->buf_size = buf_size;
@@ -856,6 +889,7 @@ int32_t wing_uring_alloc_pbuf_ring(int64_t ring_fd, uint16_t bgid, uint32_t entr
     ps->slab_ptr = slab;
     ps->slab_map_sz = slab_sz;
     __atomic_store_n(&ps->active, 2, __ATOMIC_RELEASE);
+    release_uring_ctx(uctx);
     *out_handle = (uint64_t)(slot + 1);
     return 0;
 }
@@ -942,13 +976,23 @@ void wing_uring_close(int64_t ring_fd) {
     if (ring_fd < 0) return;
 
     wing_uring_mmap_ctx *closing_ctx = NULL;
+    uint64_t closing_ring_id = 0;
     for (int i = 0; i < WING_URING_MAX_RINGS; i++) {
         int32_t expected = 2;
         if (__atomic_load_n(&g_uring_rings[i].active, __ATOMIC_ACQUIRE) == 2 && g_uring_rings[i].ring_fd == ring_fd &&
             __atomic_compare_exchange_n(&g_uring_rings[i].active, &expected, 1, 0, __ATOMIC_ACQ_REL,
                                         __ATOMIC_RELAXED)) {
             closing_ctx = &g_uring_rings[i];
+            closing_ring_id = closing_ctx->ring_id;
             break;
+        }
+    }
+
+    // Drain all active callers referencing closing_ctx BEFORE touching SQ/CQ rings or closing ring_fd.
+    if (closing_ctx != NULL) {
+        (void)__atomic_add_fetch(&g_uring_close_gen, 1, __ATOMIC_ACQ_REL);
+        while (__atomic_load_n(&closing_ctx->refcount, __ATOMIC_ACQUIRE) != 0) {
+            wing_cpu_pause();
         }
     }
 
@@ -977,12 +1021,25 @@ void wing_uring_close(int64_t ring_fd) {
         }
     }
 
-    for (int i = 0; i < WING_URING_MAX_PBUF_RINGS; i++) {
-        if (__atomic_load_n(&g_pbuf_rings[i].active, __ATOMIC_ACQUIRE) == 2 && g_pbuf_rings[i].ring_fd == ring_fd) {
-            struct wing_uring_buf_reg reg;
-            __builtin_memset(&reg, 0, sizeof(reg));
-            reg.bgid = g_pbuf_rings[i].bgid;
-            (void)wing_uring_register(ring_fd, IORING_UNREGISTER_PBUF_RING, &reg, 1);
+    // Claim and unregister PBUF_RING slots owned strictly by closing_ring_id BEFORE closing ring_fd.
+    uint64_t claimed_pbuf_mask = 0;
+    if (closing_ring_id != 0) {
+        for (int i = 0; i < WING_URING_MAX_PBUF_RINGS; i++) {
+            int32_t expected = 2;
+            if (__atomic_load_n(&g_pbuf_rings[i].active, __ATOMIC_ACQUIRE) == 2 &&
+                g_pbuf_rings[i].ring_id == closing_ring_id &&
+                __atomic_compare_exchange_n(&g_pbuf_rings[i].active, &expected, 1, 0, __ATOMIC_ACQ_REL,
+                                            __ATOMIC_RELAXED)) {
+                if (g_pbuf_rings[i].ring_id == closing_ring_id) {
+                    struct wing_uring_buf_reg reg;
+                    __builtin_memset(&reg, 0, sizeof(reg));
+                    reg.bgid = g_pbuf_rings[i].bgid;
+                    (void)wing_uring_register(ring_fd, IORING_UNREGISTER_PBUF_RING, &reg, 1);
+                    claimed_pbuf_mask |= (1ULL << i);
+                } else {
+                    __atomic_store_n(&g_pbuf_rings[i].active, 2, __ATOMIC_RELEASE);
+                }
+            }
         }
     }
 
@@ -990,10 +1047,9 @@ void wing_uring_close(int64_t ring_fd) {
     // kernel tears down internal ring references first.
     close((int)ring_fd);
 
-    for (int i = 0; i < WING_URING_MAX_PBUF_RINGS; i++) {
-        int32_t expected = 2;
-        if (__atomic_load_n(&g_pbuf_rings[i].active, __ATOMIC_ACQUIRE) == 2 && g_pbuf_rings[i].ring_fd == ring_fd &&
-            __atomic_compare_exchange_n(&g_pbuf_rings[i].active, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+    if (claimed_pbuf_mask != 0) {
+        for (int i = 0; i < WING_URING_MAX_PBUF_RINGS; i++) {
+            if ((claimed_pbuf_mask & (1ULL << i)) == 0) continue;
             while (__atomic_load_n(&g_pbuf_rings[i].refcount, __ATOMIC_ACQUIRE) != 0) {
                 wing_cpu_pause();
             }
@@ -1006,10 +1062,6 @@ void wing_uring_close(int64_t ring_fd) {
     }
 
     if (closing_ctx != NULL) {
-        (void)__atomic_add_fetch(&g_uring_close_gen, 1, __ATOMIC_ACQ_REL);
-        while (__atomic_load_n(&closing_ctx->refcount, __ATOMIC_ACQUIRE) != 0) {
-            wing_cpu_pause();
-        }
         unmap_uring_ctx(closing_ctx);
     }
 }

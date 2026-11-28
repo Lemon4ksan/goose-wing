@@ -149,7 +149,6 @@ fn try_match_mock_route(
     }
 
     resolve_mock_protocol_racing(session, route, is_https, origin_buf, has_h3, now_sec, out_resp);
-    ingest_transport_response_headers(session, current_url, is_https, origin_buf, curr_path, now_sec, out_resp);
     return true;
 }
 
@@ -396,8 +395,10 @@ fn execute_mock_or_echo_hop(
     ctx:         RequestExecutionContext&,
     current_url: const core::Url&,
 ) -> http::Response, http::Error {
-    var origin_buf: u8[..128] = [];
-    format_url_origin(current_url, origin_buf);
+    var origin_buf: u8[..280] = [];
+    guard format_url_origin(current_url, origin_buf) else {
+        return http::Response { .. }, http::make_error(rfc::STATUS_BAD_REQUEST, "url_parse", "origin exceeds capacity");
+    }
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
     let is_https = current_url.is_secure_scheme();
 

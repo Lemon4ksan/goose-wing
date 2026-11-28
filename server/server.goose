@@ -86,6 +86,7 @@ struct HttpServer {
     listen_backlog:               i32                              = 128,
     tcp_nodelay:                  bool                             = true,
     allow_trace:                  bool                             = false,
+    allow_shutdown_route:         bool                             = false,
     tcp_user_timeout_ms:          u32                              = 30000,
     half_close_timeout_ms:        i64                              = 15000,
     zero_window_stall_timeout_ms: i64                              = 10000,
@@ -511,13 +512,14 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
     now_ns:    u64,
     wire_out:  B&,
     stage:     Stage&,
+    tls_sni:   const u8[:] = "",
 ) -> i64, i64, bool, bool {
     let wire_in_len = raw_in.len;
     var total_handled:    i64  = 0;
     var total_consumed:   i64  = 0;
     var conn_wants_close: bool = false;
 
-    if server_internal::can_try_fast_l0_static(server, stage) {
+    if tls_sni.len == 0 && server_internal::can_try_fast_l0_static(server, stage) {
         let _, fast_done = server_internal::drain_fast_l0_static_stream(
             server, raw_in, now_ns, wire_out, total_handled, total_consumed, conn_wants_close,
         );
@@ -539,14 +541,14 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
         let ok = server_internal::drain_pipelined_stream_turns(
             server, local_ip[..], raw_in[rem_off..], wire_in_len, now_ns,
             req, res, wire_out,
-            total_handled, total_consumed, conn_wants_close, stage,
+            total_handled, total_consumed, conn_wants_close, stage, tls_sni,
         );
         return total_handled, total_consumed, ok, conn_wants_close;
     }
     if has_fast_req {
         server_internal::finish_single_pipeline_turn(
             server, local_ip[..], wire_in_len, now_ns, wire_out,
-            total_handled, total_consumed, conn_wants_close, stage,
+            total_handled, total_consumed, conn_wants_close, stage, tls_sni,
         );
     }
     return total_handled, total_consumed, true, conn_wants_close;
@@ -561,6 +563,7 @@ fn handle_connection_wire_pipelined_stream<Stage, B>(
     now_ns:    u64,
     wire_out:  B&,
     stage:     Stage&,
+    tls_sni:   const u8[:] = "",
 ) -> i64, i64, bool, bool {
     g_h1_parse_cache.enabled = server.enable_header_memoization;
     if server.trust_proxy_headers { server.pipeline.trust_proxy_headers = true; }
@@ -587,7 +590,7 @@ fn handle_connection_wire_pipelined_stream<Stage, B>(
     }
 
     let handled, consumed, ok, wants_close = handle_wire_pipelined_stream_inner(
-        server, eff_ip[..], raw_in, now_ns, wire_out, stage,
+        server, eff_ip[..], raw_in, now_ns, wire_out, stage, tls_sni,
     );
     return handled, core::add_sat_i64(proxy_prefix_len, consumed), ok, wants_close;
 }
@@ -670,12 +673,13 @@ inline fn drain_pipelined_pipe_http1<Stage, B>(
     total_handled: i64&,
     wire_out:      B&,
     stage:         Stage&,
+    tls_sni:       const u8[:] = "",
 ) -> bool {
     var req = http::new_request("GET", "");
     var res = http::Response { .. };
     while pipe.readable_len() > 0 {
         let res_step = server_internal::process_pipelined_pipe_step(
-            server, eff_ip, pipe, req, res, now_ns, total_handled, wire_out, stage,
+            server, eff_ip, pipe, req, res, now_ns, total_handled, wire_out, stage, tls_sni,
         );
         if res_step == server_internal::PipeStepResult.Error {
             return false;
@@ -739,7 +743,7 @@ fn handle_connection_pipe<Stage, B>(
     }
 
     let ok_pipe = drain_pipelined_pipe_http1(
-        server, eff_ip[..], pipe, now_ns, total_handled, wire_out, stage,
+        server, eff_ip[..], pipe, now_ns, total_handled, wire_out, stage, h2_sess.tls_sni[..],
     );
     return total_handled, ok_pipe;
 }
@@ -831,7 +835,8 @@ fn is_http1_request_ready(in_buf: const u8[:], hdr_end: i64) -> bool {
     var tracker = http::HeaderPresenceTracker { .. };
     var parsed_start: i64 = 0;
     var probe_req = http::Request { .. };
-    guard server_internal::parse_http1_request_headers(in_buf, probe_req, tracker, parsed_start) else {
+    let probe_hdr_limit = max(body_start, 16384);
+    guard server_internal::parse_http1_request_headers(in_buf, probe_req, tracker, parsed_start, probe_hdr_limit) else {
         return true;
     }
     let has_te = (tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0;
@@ -999,7 +1004,7 @@ fn serve_http_listener<Stage>(
 ) {
     var in_buf:      u8[..65536] = [];
     var ws_frag_buf: u8[..65536] = [];
-    var out_wire:    u8[..65536] = [];
+    var out_wire:    u8[>..]     = [];
     serve_http_listener_buf(listener_fd, server, stage, in_buf, ws_frag_buf, out_wire, recv_timeout_ms);
 }
 

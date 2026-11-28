@@ -47,7 +47,7 @@ root struct AsyncServerReactor {
     h2_in_use:             bool[>..]                               = [],
     parked:                server_internal::ParkedHttpRequest[>..] = [],
     free_parked:           i32[>..<]                               = [],
-    tx_scratch:            u8[..65536]                             = [],
+    tx_scratch:            u8[>..]                                 = [],
     req_scratch:           http::Request                           = http::Request { .. },
     res_scratch:           http::Response                          = http::Response { .. },
     total_served:          i64                                     = 0,
@@ -104,9 +104,10 @@ fn async_reactor_register_client_link(reactor: AsyncServerReactor&, link: core::
     let seq = server_internal::next_non_zero_seq_u32(reactor.next_conn_seq);
     reactor.next_conn_seq = seq;
     reactor.conns[idx] = server_internal::AsyncHttpConn {
-        link:    link,
-        req_seq: seq,
-        in_use:  true,
+        link:           link,
+        req_seq:        seq,
+        last_active_ns: reactor.cur_now_ns,
+        in_use:         true,
         ..
     };
     reactor.link_to_conn[lslot] = idx as i32;
@@ -149,6 +150,7 @@ fn async_reactor_step<App>(
         server.pipeline.trust_proxy_headers = true;
     }
     reactor.cur_now_ns = now_ns;
+    server_internal::sweep_async_reactor_timeouts(host, server, reactor, now_ns);
     server_internal::emit_app_pump(host, app);
     return net::link_poll_dispatch_ctx(host, reactor, server, app, timeout_ms, now_ns);
 }

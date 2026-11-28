@@ -485,7 +485,7 @@ fn find_group_index(pool: const StreamPool&, key: const PoolKey&) -> i32 {
 // Finds an existing connection group or creates a new one using single-pass GetOrPut.
 fn find_or_create_group(pool: StreamPool&, key: const PoolKey&) -> i32 {
     let kh = pool_key_hash(key);
-    let probe = core::flat_index_get_or_put(pool.group_index[..], kh);
+    var probe = core::flat_index_get_or_put(pool.group_index[..], kh);
     if probe.found {
         if probe.slot_idx >= 0 && probe.slot_idx < pool.groups.len {
             if pool.groups[probe.slot_idx].key.pool_key_equals(key) {
@@ -497,6 +497,9 @@ fn find_or_create_group(pool: StreamPool&, key: const PoolKey&) -> i32 {
                 return idx as i32;
             }
         }
+    }
+    if pool.groups.len >= pool.groups.cap && reclaim_idle_origin_groups(pool) > 0 {
+        probe = core::flat_index_get_or_put(pool.group_index[..], kh);
     }
     let grp = ConnectionGroup {
         key:        copy(key),
@@ -603,6 +606,13 @@ fn register_connection(
     respect_limits: RespectLimits = RespectLimits.Enabled,
 ) -> i32 {
     guard resolved_ip.len <= 64 else { return -1; }
+    if pool.find_group_index(key) < 0 && pool.groups.len >= pool.groups.cap {
+        let _ = reclaim_idle_origin_groups(pool);
+        while pool.groups.len >= pool.groups.cap {
+            guard net_internal::evict_oldest_idle_connection(pool, now_ns) else { break; }
+            let _ = reclaim_idle_origin_groups(pool);
+        }
+    }
     guard pool.find_group_index(key) >= 0 || pool.groups.len < pool.groups.cap else { return -1; }
     guard can_allocate_group_socket(pool, key, respect_limits) else { return -1; }
     if respect_limits == RespectLimits.Enabled && pool.conns.len >= pool.socket_soft_cap {
@@ -653,12 +663,14 @@ fn find_connection_index(pool: const StreamPool&, conn_id: i32) -> i32 {
     return -1;
 }
 
-// Registers a newly established transport into the pool.
-fn register_connection(
+// Registers a newly established transport into the pool, transferring ownership from `t`.
+// `t` is unconditionally transitioned to `Transport.Disconnected` (either moved into the pool
+// slot or closed on registration failure), preventing double-close of OS FDs and TLS slots.
+fn register_transport(
     pool:           StreamPool&,
     key:            const PoolKey&,
     proto:          NegotiatedProtocol,
-    t:              Transport,
+    t:              Transport&,
     resolved_ip:    const u8[:],
     max_streams:    i32,
     now_ns:         i64,
@@ -669,15 +681,30 @@ fn register_connection(
     if idx >= 0 {
         let conn .= pool.conns[idx];
         conn.transport = t;
-        match t {
+        t = Transport.Disconnected;
+        match conn.transport {
             Tls tl => tls::copy_slot_san_hosts(tl.cipher_slot, conn.san_hosts),
             _ => {},
         };
         return cid;
     }
-    var t_cleanup = t;
-    t_cleanup.close();
+    t.close();
     return cid;
+}
+
+// Registers a newly established transport into the pool (by-value overload preserved for API compatibility).
+fn register_connection(
+    pool:           StreamPool&,
+    key:            const PoolKey&,
+    proto:          NegotiatedProtocol,
+    t:              Transport,
+    resolved_ip:    const u8[:],
+    max_streams:    i32,
+    now_ns:         i64,
+    respect_limits: RespectLimits = RespectLimits.Enabled,
+) -> i32 {
+    var owned = t;
+    return register_transport(pool, key, proto, owned, resolved_ip, max_streams, now_ns, respect_limits);
 }
 
 // Enqueues a waiter into the ConnectionGroup's `WantQueue` when per-group socket limits are reached.

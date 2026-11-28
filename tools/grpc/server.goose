@@ -63,6 +63,7 @@ fn main() {
     let port_env = net::get_env_port(0);
     var server = server::new_http_server("0.0.0.0", port_env);
     let _ = server.server_name.try_set("goose-grpc-web/1.0");
+    server.allow_shutdown_route = true;
     server::add_static_get_route(server, "/shutdown", "text/plain", "BYE\n", 99);
     server::add_post_route(server, "/helloworld.Greeter/SayHello", 1);
     server::add_post_route(server, "/echo.EchoService/Echo", 2);

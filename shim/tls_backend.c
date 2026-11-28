@@ -547,6 +547,9 @@ static int ossl_probe(void) { return 0; }
 #ifndef SP_PROT_TLS1_3_CLIENT
 #define SP_PROT_TLS1_3_CLIENT 0x00002000
 #endif
+#ifndef SCHANNEL_SHUTDOWN
+#define SCHANNEL_SHUTDOWN 1
+#endif
 
 typedef struct {
     DWORD cAlpnIds;
@@ -582,6 +585,7 @@ typedef struct {
     QUERY_CONTEXT_ATTRIBUTES_FN_A QueryContextAttributesA;
     ENCRYPT_MESSAGE_FN EncryptMessage;
     DECRYPT_MESSAGE_FN DecryptMessage;
+    SECURITY_STATUS(SEC_ENTRY *ApplyControlToken)(PCtxtHandle, PSecBufferDesc);
 } schannel_api_t;
 
 static schannel_api_t g_sch;
@@ -604,6 +608,7 @@ static BOOL CALLBACK schannel_probe_once_cb(PINIT_ONCE once, PVOID param, PVOID 
     ok &= load_fn_sym(&g_sch.QueryContextAttributesA, dyn_sym(lib, "QueryContextAttributesA"));
     ok &= load_fn_sym(&g_sch.EncryptMessage, dyn_sym(lib, "EncryptMessage"));
     ok &= load_fn_sym(&g_sch.DecryptMessage, dyn_sym(lib, "DecryptMessage"));
+    (void)load_fn_sym(&g_sch.ApplyControlToken, dyn_sym(lib, "ApplyControlToken"));
     if (!ok) dyn_close_lib(lib);
     g_sch.available = ok;
     return TRUE;
@@ -733,6 +738,7 @@ typedef struct {
     CtxtHandle ctxt;
     int has_cred;
     int has_ctxt;
+    int renegotiating;
     SecPkgContext_StreamSizes stream_sizes;
     tls_buf_t sch_in;
     tls_buf_t sch_out;
@@ -741,6 +747,7 @@ typedef struct {
 #ifdef __APPLE__
     /* SecureTransport state */
     void *st_ctx;
+    int st_write_blocked;
     tls_buf_t st_in;
     tls_buf_t st_out;
 #endif
@@ -1164,11 +1171,12 @@ static int schannel_open_ep(wing_tls_ep_t *ep) {
 }
 
 static int32_t schannel_step_hs(wing_tls_ep_t *ep) {
-    if (ep->established) return WING_TLS_ST_OK;
+    if (ep->established && !ep->renegotiating) return WING_TLS_ST_OK;
     SecBuffer in_bufs[2];
     SecBufferDesc in_desc;
     SecBufferDesc *in_ptr = NULL;
     uint8_t alpn_ext[80];
+    int used_in_token = 0;
 
     if (!ep->has_ctxt) {
         if (ep->alpn_wire_len > 0 && ep->alpn_wire_len <= 64) {
@@ -1189,17 +1197,33 @@ static int32_t schannel_step_hs(wing_tls_ep_t *ep) {
             in_ptr = &in_desc;
         }
     } else {
-        if (ep->sch_in.len == 0) return WING_TLS_ST_WANT_READ;
-        in_bufs[0].BufferType = SECBUFFER_TOKEN;
-        in_bufs[0].cbBuffer = (unsigned long)ep->sch_in.len;
-        in_bufs[0].pvBuffer = ep->sch_in.data;
-        in_bufs[1].BufferType = SECBUFFER_EMPTY;
-        in_bufs[1].cbBuffer = 0;
-        in_bufs[1].pvBuffer = NULL;
-        in_desc.ulVersion = SECBUFFER_VERSION;
-        in_desc.cBuffers = 2;
-        in_desc.pBuffers = in_bufs;
-        in_ptr = &in_desc;
+        if (ep->sch_in.len == 0) {
+            if (ep->renegotiating != 1) return WING_TLS_ST_WANT_READ;
+            in_bufs[0].BufferType = SECBUFFER_EMPTY;
+            in_bufs[0].cbBuffer = 0;
+            in_bufs[0].pvBuffer = NULL;
+            in_bufs[1].BufferType = SECBUFFER_EMPTY;
+            in_bufs[1].cbBuffer = 0;
+            in_bufs[1].pvBuffer = NULL;
+            in_desc.ulVersion = SECBUFFER_VERSION;
+            in_desc.cBuffers = 2;
+            in_desc.pBuffers = in_bufs;
+            in_ptr = &in_desc;
+            ep->renegotiating = 2;
+        } else {
+            in_bufs[0].BufferType = SECBUFFER_TOKEN;
+            in_bufs[0].cbBuffer = (unsigned long)ep->sch_in.len;
+            in_bufs[0].pvBuffer = ep->sch_in.data;
+            in_bufs[1].BufferType = SECBUFFER_EMPTY;
+            in_bufs[1].cbBuffer = 0;
+            in_bufs[1].pvBuffer = NULL;
+            in_desc.ulVersion = SECBUFFER_VERSION;
+            in_desc.cBuffers = 2;
+            in_desc.pBuffers = in_bufs;
+            in_ptr = &in_desc;
+            used_in_token = 1;
+            if (ep->renegotiating == 1) ep->renegotiating = 2;
+        }
     }
 
     SecBuffer out_buf;
@@ -1231,7 +1255,7 @@ static int32_t schannel_step_hs(wing_tls_ep_t *ep) {
         g_sch.FreeContextBuffer(out_buf.pvBuffer);
         if (!app_ok) return WING_TLS_ST_ERR;
     }
-    if (in_ptr != NULL && ep->has_ctxt && in_desc.cBuffers == 2 && ss != SEC_E_INCOMPLETE_MESSAGE) {
+    if (used_in_token && ss != SEC_E_INCOMPLETE_MESSAGE) {
         size_t extra = (in_bufs[1].BufferType == SECBUFFER_EXTRA) ? (size_t)in_bufs[1].cbBuffer : 0;
         if (extra <= ep->sch_in.len) tls_buf_consume(&ep->sch_in, ep->sch_in.len - extra);
     }
@@ -1245,6 +1269,7 @@ static int32_t schannel_step_hs(wing_tls_ep_t *ep) {
             }
         }
         ep->established = 1;
+        ep->renegotiating = 0;
         (void)g_sch.QueryContextAttributesA(&ep->ctxt, SECPKG_ATTR_STREAM_SIZES, &ep->stream_sizes);
         uint8_t proto_info[272];
         memset(proto_info, 0, sizeof(proto_info));
@@ -1271,9 +1296,20 @@ static int64_t schannel_write_app(wing_tls_ep_t *ep, wing_tls_ro plain, int32_t 
         *out_st = WING_TLS_ST_ERR;
         return 0;
     }
+    if (ep->renegotiating) {
+        int32_t hst = schannel_step_hs(ep);
+        if (hst != WING_TLS_ST_OK) {
+            *out_st = hst;
+            return 0;
+        }
+    }
     size_t chunk = (size_t)plain.len;
     if (chunk > ep->stream_sizes.cbMaximumMessage) chunk = ep->stream_sizes.cbMaximumMessage;
-    size_t total = ep->stream_sizes.cbHeader + chunk + ep->stream_sizes.cbTrailer;
+    size_t total = (size_t)ep->stream_sizes.cbHeader + chunk + (size_t)ep->stream_sizes.cbTrailer;
+    if (total > WING_TLS_MAX_BUF_CAP || ep->sch_out.len > WING_TLS_MAX_BUF_CAP - total) {
+        *out_st = WING_TLS_ST_WANT_WRITE;
+        return 0;
+    }
     uint8_t *msg = (uint8_t *)malloc(total);
     if (msg == NULL) {
         *out_st = WING_TLS_ST_ERR;
@@ -1317,72 +1353,75 @@ static int64_t schannel_read_app(wing_tls_ep_t *ep, wing_tls_rw dst, int32_t *ou
         *out_st = WING_TLS_ST_OK;
         return (int64_t)take;
     }
-    if (ep->sch_in.len == 0) {
-        *out_st = WING_TLS_ST_WANT_READ;
-        return 0;
+    if (ep->renegotiating) {
+        int32_t hst = schannel_step_hs(ep);
+        if (hst != WING_TLS_ST_OK) {
+            *out_st = hst;
+            return 0;
+        }
     }
-    SecBuffer bufs[4];
-    memset(bufs, 0, sizeof(bufs));
-    bufs[0].BufferType = SECBUFFER_DATA;
-    bufs[0].cbBuffer = (unsigned long)ep->sch_in.len;
-    bufs[0].pvBuffer = ep->sch_in.data;
-    bufs[1].BufferType = SECBUFFER_EMPTY;
-    bufs[2].BufferType = SECBUFFER_EMPTY;
-    bufs[3].BufferType = SECBUFFER_EMPTY;
-    SecBufferDesc desc = {SECBUFFER_VERSION, 4, bufs};
+    while (ep->sch_in.len > 0 && ep->sch_app.len == 0) {
+        size_t before_len = ep->sch_in.len;
+        SecBuffer bufs[4];
+        memset(bufs, 0, sizeof(bufs));
+        bufs[0].BufferType = SECBUFFER_DATA;
+        bufs[0].cbBuffer = (unsigned long)ep->sch_in.len;
+        bufs[0].pvBuffer = ep->sch_in.data;
+        bufs[1].BufferType = SECBUFFER_EMPTY;
+        bufs[2].BufferType = SECBUFFER_EMPTY;
+        bufs[3].BufferType = SECBUFFER_EMPTY;
+        SecBufferDesc desc = {SECBUFFER_VERSION, 4, bufs};
 
-    SECURITY_STATUS ss = g_sch.DecryptMessage(&ep->ctxt, &desc, 0, NULL);
-    if (ss == SEC_E_INCOMPLETE_MESSAGE) {
-        *out_st = WING_TLS_ST_WANT_READ;
-        return 0;
-    }
-    if (ss == SEC_I_CONTEXT_EXPIRED) {
-        ep->closed = 1;
-        *out_st = WING_TLS_ST_CLOSED;
-        return 0;
-    }
-    if (ss == SEC_I_RENEGOTIATE) {
+        SECURITY_STATUS ss = g_sch.DecryptMessage(&ep->ctxt, &desc, 0, NULL);
+        if (ss == SEC_E_INCOMPLETE_MESSAGE) {
+            *out_st = WING_TLS_ST_WANT_READ;
+            return 0;
+        }
+        if (ss == SEC_I_CONTEXT_EXPIRED) {
+            ep->closed = 1;
+            *out_st = WING_TLS_ST_CLOSED;
+            return 0;
+        }
+        if (ss == SEC_I_RENEGOTIATE) {
+            size_t extra_len = 0;
+            for (int i = 0; i < 4; i++) {
+                if (bufs[i].BufferType == SECBUFFER_EXTRA) {
+                    extra_len = bufs[i].cbBuffer;
+                }
+            }
+            if (extra_len <= ep->sch_in.len) tls_buf_consume(&ep->sch_in, ep->sch_in.len - extra_len);
+            ep->renegotiating = 1;
+            int32_t hst = schannel_step_hs(ep);
+            if (hst == WING_TLS_ST_OK) {
+                continue;
+            }
+            *out_st = hst;
+            return 0;
+        }
+        if (ss != SEC_E_OK) {
+            *out_st = WING_TLS_ST_ERR;
+            return 0;
+        }
+
         size_t extra_len = 0;
         for (int i = 0; i < 4; i++) {
-            if (bufs[i].BufferType == SECBUFFER_EXTRA) {
+            if (bufs[i].BufferType == SECBUFFER_DATA && bufs[i].cbBuffer > 0) {
+                int ok_app = tls_buf_append(&ep->sch_app, (const uint8_t *)bufs[i].pvBuffer, bufs[i].cbBuffer);
+                wing_tls_zeroize(bufs[i].pvBuffer, bufs[i].cbBuffer);
+                if (!ok_app) {
+                    tls_buf_consume(&ep->sch_in, ep->sch_in.len);
+                    *out_st = WING_TLS_ST_ERR;
+                    return 0;
+                }
+            } else if (bufs[i].BufferType == SECBUFFER_EXTRA) {
                 extra_len = bufs[i].cbBuffer;
             }
         }
         if (extra_len <= ep->sch_in.len) tls_buf_consume(&ep->sch_in, ep->sch_in.len - extra_len);
-        ep->established = 0;
-        int32_t hst = schannel_step_hs(ep);
-        if (hst == WING_TLS_ST_OK) {
-            ep->established = 1;
-            *out_st = WING_TLS_ST_WANT_READ;
-            return 0;
-        }
-        if (hst == WING_TLS_ST_WANT_READ || hst == WING_TLS_ST_WANT_WRITE) {
-            *out_st = hst;
-            return 0;
-        }
-        *out_st = hst;
-        return 0;
-    }
-    if (ss != SEC_E_OK) {
-        *out_st = WING_TLS_ST_ERR;
-        return 0;
-    }
-
-    size_t extra_len = 0;
-    for (int i = 0; i < 4; i++) {
-        if (bufs[i].BufferType == SECBUFFER_DATA && bufs[i].cbBuffer > 0) {
-            int ok_app = tls_buf_append(&ep->sch_app, (const uint8_t *)bufs[i].pvBuffer, bufs[i].cbBuffer);
-            wing_tls_zeroize(bufs[i].pvBuffer, bufs[i].cbBuffer);
-            if (!ok_app) {
-                tls_buf_consume(&ep->sch_in, ep->sch_in.len);
-                *out_st = WING_TLS_ST_ERR;
-                return 0;
-            }
-        } else if (bufs[i].BufferType == SECBUFFER_EXTRA) {
-            extra_len = bufs[i].cbBuffer;
+        if (ep->sch_app.len == 0 && ep->sch_in.len == before_len) {
+            break;
         }
     }
-    if (extra_len <= ep->sch_in.len) tls_buf_consume(&ep->sch_in, ep->sch_in.len - extra_len);
     if (ep->sch_app.len == 0) {
         *out_st = WING_TLS_ST_WANT_READ;
         return 0;
@@ -1392,6 +1431,46 @@ static int64_t schannel_read_app(wing_tls_ep_t *ep, wing_tls_rw dst, int32_t *ou
     tls_buf_consume(&ep->sch_app, take);
     *out_st = WING_TLS_ST_OK;
     return (int64_t)take;
+}
+
+static int32_t schannel_shutdown(wing_tls_ep_t *ep) {
+    if (!ep->has_ctxt || g_sch.ApplyControlToken == NULL) return WING_TLS_ST_OK;
+    DWORD shut_type = SCHANNEL_SHUTDOWN;
+    SecBuffer tok_buf;
+    tok_buf.BufferType = SECBUFFER_TOKEN;
+    tok_buf.cbBuffer = sizeof(shut_type);
+    tok_buf.pvBuffer = &shut_type;
+    SecBufferDesc tok_desc;
+    tok_desc.ulVersion = SECBUFFER_VERSION;
+    tok_desc.cBuffers = 1;
+    tok_desc.pBuffers = &tok_buf;
+    if (g_sch.ApplyControlToken(&ep->ctxt, &tok_desc) != SEC_E_OK) {
+        return WING_TLS_ST_ERR;
+    }
+    SecBuffer out_buf;
+    out_buf.BufferType = SECBUFFER_TOKEN;
+    out_buf.cbBuffer = 0;
+    out_buf.pvBuffer = NULL;
+    SecBufferDesc out_desc;
+    out_desc.ulVersion = SECBUFFER_VERSION;
+    out_desc.cBuffers = 1;
+    out_desc.pBuffers = &out_buf;
+    ULONG flags = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY | ISC_REQ_EXTENDED_ERROR |
+                  ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM;
+    ULONG out_flags = 0;
+    TimeStamp ts;
+    SEC_CHAR *target = ep->sni[0] != '\0' ? (SEC_CHAR *)ep->sni : NULL;
+    SECURITY_STATUS ss = g_sch.InitializeSecurityContextA(&ep->cred, &ep->ctxt, target, flags, 0, 0, NULL, 0, &ep->ctxt,
+                                                          &out_desc, &out_flags, &ts);
+    if (out_buf.pvBuffer != NULL && out_buf.cbBuffer > 0) {
+        int app_ok = tls_buf_append(&ep->sch_out, (const uint8_t *)out_buf.pvBuffer, out_buf.cbBuffer);
+        g_sch.FreeContextBuffer(out_buf.pvBuffer);
+        if (!app_ok) return WING_TLS_ST_WANT_WRITE;
+    }
+    if (ss == SEC_E_OK || ss == SEC_I_CONTEXT_EXPIRED) {
+        return WING_TLS_ST_OK;
+    }
+    return WING_TLS_ST_ERR;
 }
 #endif
 
@@ -1416,15 +1495,18 @@ static st_osstatus_t st_io_write(const void *conn, const void *data, size_t *dat
     size_t n = *data_len;
     if (n == 0) return ST_ERR_SUCCESS;
     if (ep == NULL || !tls_buf_append(&ep->st_out, (const uint8_t *)data, n)) {
+        if (ep != NULL) ep->st_write_blocked = 1;
         *data_len = 0;
         return ST_ERR_WOULD_BLOCK;
     }
     return ST_ERR_SUCCESS;
 }
 
-static int32_t st_map_err(st_osstatus_t st, int is_hs) {
+static int32_t st_map_err(const wing_tls_ep_t *ep, st_osstatus_t st, int is_hs) {
     if (st == ST_ERR_SUCCESS) return WING_TLS_ST_OK;
-    if (st == ST_ERR_WOULD_BLOCK) return WING_TLS_ST_WANT_READ;
+    if (st == ST_ERR_WOULD_BLOCK) {
+        return (ep != NULL && ep->st_write_blocked) ? WING_TLS_ST_WANT_WRITE : WING_TLS_ST_WANT_READ;
+    }
     if (st == ST_ERR_CLOSED_GRACEFUL) return WING_TLS_ST_CLOSED;
     if (st == ST_ERR_CLOSED_NO_NOTIFY) return WING_TLS_ST_ERR;
     if (st == ST_ERR_XCERT_CHAIN_INVALID || st == ST_ERR_UNKNOWN_ROOT_CERT || st == ST_ERR_NO_ROOT_CERT ||
@@ -1473,37 +1555,40 @@ static int st_open_ep(wing_tls_ep_t *ep) {
 static int32_t st_step_hs(wing_tls_ep_t *ep) {
     if (ep->established) return WING_TLS_ST_OK;
     for (int i = 0; i < 4; i++) {
+        ep->st_write_blocked = 0;
         st_osstatus_t st = g_st.SSLHandshake(ep->st_ctx);
         if (st == ST_ERR_PEER_AUTH_COMPLETED && ep->insecure_skip_verify) continue;
         if (st == ST_ERR_SUCCESS) {
             ep->established = 1;
             return WING_TLS_ST_OK;
         }
-        return st_map_err(st, 1);
+        return st_map_err(ep, st, 1);
     }
     return WING_TLS_ST_WANT_READ;
 }
 
 static int64_t st_write_app(wing_tls_ep_t *ep, wing_tls_ro plain, int32_t *out_st) {
     size_t processed = 0;
+    ep->st_write_blocked = 0;
     st_osstatus_t st = g_st.SSLWrite(ep->st_ctx, plain.data, (size_t)plain.len, &processed);
     if (processed > 0) {
         *out_st = WING_TLS_ST_OK;
         return (int64_t)processed;
     }
-    *out_st = st_map_err(st, 0);
+    *out_st = st_map_err(ep, st, 0);
     return 0;
 }
 
 static int64_t st_read_app(wing_tls_ep_t *ep, wing_tls_rw dst, int32_t *out_st) {
     size_t processed = 0;
+    ep->st_write_blocked = 0;
     st_osstatus_t st = g_st.SSLRead(ep->st_ctx, dst.data, (size_t)dst.len, &processed);
     if (processed > 0) {
         *out_st = WING_TLS_ST_OK;
         return (int64_t)processed;
     }
     if (st == ST_ERR_CLOSED_GRACEFUL) ep->closed = 1;
-    *out_st = st_map_err(st, 0);
+    *out_st = st_map_err(ep, st, 0);
     return 0;
 }
 #endif
@@ -1768,7 +1853,11 @@ int32_t wing_tls_backend_step_handshake(int64_t handle) {
     ep_io_lock(ep);
     if (ep->closed) {
         st = WING_TLS_ST_CLOSED;
-    } else if (ep->established) {
+    } else if (ep->established
+#ifdef _WIN32
+               && !(ep->kind == WING_TLS_KIND_SCHANNEL && ep->renegotiating)
+#endif
+    ) {
         st = WING_TLS_ST_OK;
     } else if (ep->kind == WING_TLS_KIND_OPENSSL) {
         if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
@@ -1944,9 +2033,25 @@ int32_t wing_tls_backend_shutdown(int64_t handle) {
     if (ep->closed) {
         st = WING_TLS_ST_CLOSED;
     } else if (ep->established && ep->kind == WING_TLS_KIND_OPENSSL && g_ossl.SSL_shutdown != NULL) {
+        if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
         int r = g_ossl.SSL_shutdown(ep->ossl_ssl);
         if (r < 0) st = ossl_map_err(ep, r, 0);
     }
+#ifdef _WIN32
+    else if (ep->established && ep->kind == WING_TLS_KIND_SCHANNEL) {
+        st = schannel_shutdown(ep);
+    }
+#endif
+#ifdef __APPLE__
+    else if (ep->established && ep->kind == WING_TLS_KIND_SECURE_TRANSPORT && ep->st_ctx != NULL &&
+             g_st.SSLClose != NULL) {
+        ep->st_write_blocked = 0;
+        st_osstatus_t sst = g_st.SSLClose(ep->st_ctx);
+        if (sst != ST_ERR_SUCCESS && sst != ST_ERR_CLOSED_GRACEFUL) {
+            st = st_map_err(ep, sst, 0);
+        }
+    }
+#endif
     ep_io_unlock(ep);
     release_ep(ep);
     return st;

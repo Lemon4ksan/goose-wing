@@ -702,15 +702,6 @@ fn process_ingress_data<B>(
     guard ready else { return conn_ok; }
 
     let d_len = data_slice.len;
-    if sess.streams[s_idx].spill_slab_idx < 0 && core::add_sat_i64(sess.streams[s_idx].body.len, d_len) > 8192 {
-        let c_idx, c_found = http2::find_stream_idx(sess.conn, hdr.stream_id);
-        if c_found {
-            sess.conn.streams[c_idx].recv_window = core::add_sat_i64(
-                sess.conn.streams[c_idx].recv_window, H2_SLAB_WINDOW_INCREMENT as i64,
-            );
-        }
-    }
-
     let flow_err = http2::on_data_frame_received(sess.conn, hdr, d_len as u32);
     if flow_err != rfc::H2_ERR_NO_ERROR {
         return handle_h2_data_flow_error(sess, pipeline, hdr, flow_err, out_wire);
@@ -729,6 +720,14 @@ fn process_ingress_data<B>(
         }
     }
     let promoted_now = !had_slab && sess.streams[s_idx].spill_slab_idx >= 0;
+    if promoted_now {
+        let c_idx, c_found = http2::find_stream_idx(sess.conn, hdr.stream_id);
+        if c_found {
+            sess.conn.streams[c_idx].recv_window = core::add_sat_i64(
+                sess.conn.streams[c_idx].recv_window, H2_SLAB_WINDOW_INCREMENT as i64,
+            );
+        }
+    }
     let is_end_stream = (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0;
     replenish_ingress_data_windows(sess, s_idx, hdr.stream_id, hdr.length, promoted_now || is_end_stream, out_wire);
     if is_end_stream {

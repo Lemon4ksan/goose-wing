@@ -131,6 +131,7 @@ fn alloc_from_buf_pool(
     free_spans: PooledBufSpan[>..<]&,
     need_cap:   i64,
 ) -> i32 {
+    guard need_cap > 0 && need_cap <= 0x7FFFFFFF else { return -1; }
     for i in free_spans.len {
         let span_cap: i64 = free_spans[i].cap;
         if span_cap >= need_cap {
@@ -145,6 +146,7 @@ fn alloc_from_buf_pool(
             return out_off;
         }
     }
+    guard core::add_sat_i64(items.len, need_cap) <= 0x7FFFFFFF else { return -1; }
     let out_off = items.len as i32;
     push_n(items, 0 as u8, need_cap);
     return out_off;
@@ -157,20 +159,26 @@ fn grow_pooled_buf_cap(
     cap:        i32&,
     used_len:   i64,
     new_cap:    i64,
-) {
+) -> bool {
+    guard new_cap > 0 && new_cap <= 0x7FFFFFFF else { return false; }
     let cur_cap: i64 = cap;
     if cur_cap <= 0 || off < 0 {
-        off = alloc_from_buf_pool(items, free_spans, new_cap);
+        let fresh = alloc_from_buf_pool(items, free_spans, new_cap);
+        guard fresh >= 0 else { return false; }
+        off = fresh;
         cap = new_cap as i32;
-        return;
+        return true;
     }
     let old_off: i64 = off;
     if core::add_sat_i64(old_off, cur_cap) == items.len {
-        push_n(items, 0 as u8, core::sub_sat_i64(new_cap, cur_cap));
+        let delta = core::sub_sat_i64(new_cap, cur_cap);
+        guard core::add_sat_i64(items.len, delta) <= 0x7FFFFFFF else { return false; }
+        push_n(items, 0 as u8, delta);
         cap = new_cap as i32;
-        return;
+        return true;
     }
     let new_off = alloc_from_buf_pool(items, free_spans, new_cap);
+    guard new_off >= 0 else { return false; }
     for i in used_len {
         items[core::add_sat_i64(new_off, i)] = items[core::add_sat_i64(old_off, i)];
     }
@@ -178,6 +186,7 @@ fn grow_pooled_buf_cap(
     pooled_buf_free(items, free_spans, off, cap, unused_len);
     off = new_off;
     cap = new_cap as i32;
+    return true;
 }
 
 fn pooled_buf_append(
@@ -196,7 +205,7 @@ fn pooled_buf_append(
     guard needed <= max_cap else { return false; }
     if needed > cap {
         let new_cap = min(max(next_pow2(needed), min_cap), max_cap);
-        grow_pooled_buf_cap(items, free_spans, off, cap, cur_len, new_cap);
+        guard grow_pooled_buf_cap(items, free_spans, off, cap, cur_len, new_cap) else { return false; }
     }
     let write_off = core::add_sat_i64(off, cur_len);
     for i in data.len {
@@ -245,6 +254,8 @@ const REACTOR_MAX_TLS_HANDSHAKES: i64 = 512;
 struct ReactorState {
     h2_in_use:             bool[128]                             = [false; 128],
     tls_hs_in_use:         bool[512]                             = [false; 512],
+    tls_hs_rsa_slots:      i32[512]                              = [-1; 512],
+    tls_hs_rsa_gens:       u32[512]                              = [0; 512],
     ktls_probe_state:      i8                                    = 0,
     leftover_leased_bytes: i64                                   = 0,
     leftover_leased_slots: i64                                   = 0,
@@ -253,15 +264,28 @@ struct ReactorState {
     h2_sessions:           server_internal::H2ServerSession[>..] = [],
 }
 
-fn alloc_reactor_tls_hs_slot(ep: tls::TlsEndpoint) -> i16 {
+fn alloc_reactor_tls_hs_slot(ep: tls::TlsEndpoint, rsa_slot: i32 = -1, rsa_gen: u32 = 0) -> i16 {
     for i in REACTOR_MAX_TLS_HANDSHAKES {
         if !server::g_default_reactor.tls_hs_in_use[i] {
             server::g_default_reactor.tls_hs_in_use[i] = true;
             server::g_default_reactor.tls_hs_eps[i] = ep;
+            server::g_default_reactor.tls_hs_rsa_slots[i] = rsa_slot;
+            server::g_default_reactor.tls_hs_rsa_gens[i] = rsa_gen;
             return i as i16;
         }
     }
     return -1;
+}
+
+inline fn reactor_release_tls_hs_rsa(hs_i: i64) {
+    guard hs_i >= 0 && hs_i < REACTOR_MAX_TLS_HANDSHAKES else { return; }
+    let r_slot = server::g_default_reactor.tls_hs_rsa_slots[hs_i];
+    let r_gen = server::g_default_reactor.tls_hs_rsa_gens[hs_i];
+    server::g_default_reactor.tls_hs_rsa_slots[hs_i] = -1;
+    server::g_default_reactor.tls_hs_rsa_gens[hs_i] = 0;
+    if r_slot >= 0 {
+        tls::release_rsa_key_slot(r_slot, r_gen);
+    }
 }
 
 inline fn reactor_release_slot_tls_hs(table: server::SoAConnTable&, slot: i64) {
@@ -271,6 +295,7 @@ inline fn reactor_release_slot_tls_hs(table: server::SoAConnTable&, slot: i64) {
     guard hs_i >= 0 && hs_i < REACTOR_MAX_TLS_HANDSHAKES else { return; }
     if server::g_default_reactor.tls_hs_in_use[hs_i] {
         tls::tls_endpoint_close(server::g_default_reactor.tls_hs_eps[hs_i]);
+        reactor_release_tls_hs_rsa(hs_i);
         server::g_default_reactor.tls_hs_in_use[hs_i] = false;
     }
 }
@@ -285,9 +310,7 @@ inline fn ensure_reactor_ingress_buf(chunk: ReactorIngressBuf&) {
 }
 
 inline fn ensure_reactor_cork_buf() {
-    if server::g_reactor_cork_bufs.len == 0 {
-        server::g_reactor_cork_bufs.push([]);
-    }
+    server::g_reactor_cork_buf.clear();
 }
 
 inline fn reactor_tls_plain_scratch() -> u8[..32768]& {
@@ -491,11 +514,51 @@ fn reactor_cleanup_slot(
     reactor_release_slot_tls_hs(table, slot_idx);
     let fd = table.fds[slot_idx];
     if fd <= 0 {
-        table.soa_table_free(slot_idx);
-        free_reactor_conn_slot(slot_pool, slot_idx);
         return;
     }
     reactor_cleanup_slot_tail(epfd, table, leftover_pool, slot_idx, slot_pool, pipeline);
+}
+
+inline fn arm_slot_phase_deadline(
+    table:      server::SoAConnTable&,
+    slot:       i64,
+    now_ms:     i64,
+    timeout_ms: u32,
+) {
+    guard slot >= 0 && slot < table.phase_deadlines_ms.len && timeout_ms > 0 else { return; }
+    if table.phase_deadlines_ms[slot] == 0 {
+        table.phase_deadlines_ms[slot] = core::add_sat_i64(now_ms, timeout_ms);
+    }
+}
+
+inline fn clear_slot_phase_deadline(table: server::SoAConnTable&, slot: i64) {
+    guard slot >= 0 && slot < table.phase_deadlines_ms.len else { return; }
+    table.phase_deadlines_ms[slot] = 0;
+}
+
+inline fn sweep_expired_h2_slot_slabs(
+    table:    const server::SoAConnTable&,
+    slot:     i64,
+    pipeline: server::ServerPipelineConfig&,
+    now_ns:   u64,
+) {
+    guard table.is_h2[slot] else { return; }
+    let h2_idx = table.h2_slot_map[slot] as i64;
+    guard h2_idx >= 0 && h2_idx < server::g_default_reactor.h2_sessions.len else { return; }
+    let sess .= server::g_default_reactor.h2_sessions[h2_idx];
+    let fd = table.fds[slot];
+    for i in sess.streams.len {
+        let st_active = sess.streams[i].active;
+        let slab_idx = sess.streams[i].spill_slab_idx;
+        let lease_dl = sess.streams[i].slab_lease_deadline_ns;
+        if st_active && slab_idx >= 0 && lease_dl > 0 && now_ns > lease_dl {
+            let sid = sess.streams[i].stream_id;
+            var rst_wire: u8[..16] = [];
+            emit_rst_stream(sid, rfc::H2_ERR_CANCEL, rst_wire);
+            let _ = reactor_send_slot_wire(table, slot, fd, rst_wire[..]);
+            terminate_server_stream(sess, pipeline, sid);
+        }
+    }
 }
 
 inline fn sweep_slot_deadlines(
@@ -508,17 +571,22 @@ inline fn sweep_slot_deadlines(
     total_served:  i64&,
 ) {
     guard now_ms > 0 else { return; }
+    let now_ns = core::mul_sat_u64(now_ms as u64, 1000000);
     let limit = min(max(table.count, 0), table.fds.len);
     for s in limit {
         guard is_active_slot(table, s) else { continue; }
         let hc_dl = table.half_close_deadlines_ms[s];
         let tx_dl = table.tx_stall_deadlines_ms[s];
+        let ph_dl = table.phase_deadlines_ms[s];
         let hc_exp = hc_dl > 0 && now_ms >= hc_dl;
         let tx_exp = tx_dl > 0 && now_ms >= tx_dl;
-        if hc_exp || tx_exp {
+        let ph_exp = ph_dl > 0 && now_ms >= ph_dl;
+        if hc_exp || tx_exp || ph_exp {
             reactor_cleanup_slot(epfd, table, leftover_pool, s, slot_pool, pipeline);
             total_served = core::add_sat_i64(total_served, 1);
+            continue;
         }
+        sweep_expired_h2_slot_slabs(table, s, pipeline, now_ns);
     }
 }
 
@@ -646,6 +714,8 @@ fn reactor_accept_plain_fd(
     if slot >= 0 {
         let hdr_sec = resolve_reactor_header_sec(server);
         reactor_register_client_slot(epfd, table, leftover_pool, client_fd, slot, timer_wheel, hdr_sec);
+        let now_ms = (core::monotonic_now().as_nanos() / 1000000) as i64;
+        arm_slot_phase_deadline(table, slot, now_ms, server.read_header_timeout_ms);
     } else {
         net::tcp_close(client_fd);
     }
@@ -671,7 +741,7 @@ fn reactor_drain_listener(
     }
 }
 
-inline fn reactor_emit_slot_goaway(table: const server::SoAConnTable&, slot: i64, cork_wire: u8[..65536]&) {
+inline fn reactor_emit_slot_goaway(table: const server::SoAConnTable&, slot: i64, cork_wire: u8[>..]&) {
     guard is_active_slot(table, slot) && table.is_h2[slot] else { return; }
     let fd = table.fds[slot];
     let h2_idx = table.h2_slot_map[slot] as i64;
@@ -687,7 +757,7 @@ fn reactor_step_drain_gate(
     epfd:              i64,
     listener_fd:       i64,
     table:             const server::SoAConnTable&,
-    cork_wire:         u8[..65536]&,
+    cork_wire:         u8[>..]&,
     draining:          bool&,
     drain_deadline_ns: u64&,
 ) -> bool {
@@ -756,6 +826,7 @@ inline fn reset_reactor_state(state: ReactorState&) {
     for i in REACTOR_MAX_TLS_HANDSHAKES {
         if state.tls_hs_in_use[i] {
             tls::tls_endpoint_close(state.tls_hs_eps[i]);
+            reactor_release_tls_hs_rsa(i);
             state.tls_hs_in_use[i] = false;
         }
     }
@@ -767,7 +838,6 @@ inline fn reset_reactor_state(state: ReactorState&) {
     ensure_reactor_ingress_buf(server::g_reactor_chunk);
     server::g_reactor_chunk.len = 0;
     ensure_reactor_cork_buf();
-    server::g_reactor_cork_bufs[0].clear();
 }
 
 inline fn reactor_prepare_loop(server: server::HttpServer&, listener_fd: i64) -> bool {
@@ -805,7 +875,7 @@ inline fn resolve_slot_phase_timeout_sec(
     table:  const server::SoAConnTable&,
     slot:   i64,
 ) -> u8 {
-    let reading_hs = slot < table.tls_hs_map.len && table.tls_hs_map[slot] >= 0;
+    let reading_hs = slot < table.tls_hs_map.len && table.tls_hs_map[slot] != -1;
     let partial_rx = slot < table.leftover_lens.len && table.leftover_lens[slot] > 0;
     if reading_hs || partial_rx {
         return resolve_reactor_header_sec(server);

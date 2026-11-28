@@ -106,24 +106,16 @@ fn execute_live_h3_hop(
     let _, ok_ip = core::parse_ip_addr(chosen_ip);
     guard ok_ip else { return false; }
 
-    let is_v6 = chosen_ip.contains_byte(':');
-    let udp_fd = if is_v6 { net::udp_open_dual("::", 0, 2) } else { net::udp_bind("0.0.0.0", 0) };
-    guard udp_fd > 0 else { return false; }
-    defer net::tcp_close(udp_fd);
-
     let h3_settings = fingerprint::H3Settings { .. };
     var h3_conn = http3::new_client_connection(h3_settings);
     let sid, ok_s = http3::open_request_stream(h3_conn);
     guard ok_s else { return false; }
     var req_wire: u8[..4096] = [];
     guard encode_h3_request(h3_conn, sid, ctx, current_url, req_wire) else { return false; }
-    let sent = net::udp_sendto_dual(udp_fd, req_wire[..], chosen_ip, target_port);
-    guard sent > 0 else { return false; }
-    var rx_buf:    u8[1472] = [0; 1472];
-    var peer_ip4:  u32      = 0;
-    var peer_port: u16      = 0;
+
+    var rx_buf: u8[1472] = [0; 1472];
     let eff_timeout = calc_effective_timeout_ms(session.timeout_ms, ctx.timeout_ms);
-    let recvd = net::udp_recvfrom(udp_fd, rx_buf[..], min(eff_timeout, 250), peer_ip4, peer_port);
+    let recvd = net::udp_exchange_dual(chosen_ip, target_port, req_wire[..], rx_buf[..], min(eff_timeout, 250));
     guard recvd > 0 else { return false; }
 
     let h_err = http3::handle_stream_data(h3_conn, sid, true, rx_buf[..recvd], true);
@@ -132,8 +124,5 @@ fn execute_live_h3_hop(
     guard ok_sc else { return false; }
 
     populate_h3_response_from_stream(h3_conn, sid, sc, current_url, ctx.headers, resp);
-    ingest_transport_response_headers(
-        session, current_url, false, origin_buf, current_url.pathname(), now_sec, resp,
-    );
     return true;
 }

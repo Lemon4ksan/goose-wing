@@ -385,8 +385,9 @@ fn log_interceptor_request(
 ) {
     guard lvl != client::LogLevel.None else { return; }
     var line: u8[..256] = [];
+    let m_len = min(req.method.len, 32);
     let u_len = min(req.url.len, 180);
-    format(line, "--> ", req.method[..], " ", req.url[..u_len]);
+    format(line, "--> ", req.method[..m_len], " ", req.url[..u_len]);
     push_log(pipeline, line[..]);
 
     if lvl == client::LogLevel.Headers || lvl == client::LogLevel.Body {
@@ -398,9 +399,11 @@ fn log_interceptor_request(
             } else {
                 http::entry_value(req.headers, e)
             };
-            let v_len = min(h_val.len, 160);
+            let n_len = min(h_name.len, 96);
+            let rem_cap = core::sub_sat_i64(h_line.cap, core::add_sat_i64(n_len, 6));
+            let v_len = min(h_val.len, min(160, rem_cap));
             h_line.clear();
-            format(h_line, "--> ", h_name, ": ", h_val[..v_len]);
+            format(h_line, "--> ", h_name[..n_len], ": ", h_val[..v_len]);
             push_log(pipeline, h_line[..]);
         }
     }
@@ -437,9 +440,11 @@ fn log_interceptor_response(
             } else {
                 http::entry_value(resp.headers, e)
             };
-            let v_len = min(h_val.len, 160);
+            let n_len = min(h_name.len, 96);
+            let rem_cap = core::sub_sat_i64(h_line.cap, core::add_sat_i64(n_len, 6));
+            let v_len = min(h_val.len, min(160, rem_cap));
             h_line.clear();
-            format(h_line, "<-- ", h_name, ": ", h_val[..v_len]);
+            format(h_line, "<-- ", h_name[..n_len], ": ", h_val[..v_len]);
             push_log(pipeline, h_line[..]);
         }
     }
@@ -460,8 +465,9 @@ fn log_network_interceptor_request(
 ) {
     guard lvl != client::LogLevel.None else { return; }
     var line: u8[..256] = [];
+    let m_len = min(method.len, 32);
     let u_len = min(target_url.len, 160);
-    format(line, "--> (net hop ", hop_index, ") ", method, " ", target_url[..u_len]);
+    format(line, "--> (net hop ", hop_index, ") ", method[..m_len], " ", target_url[..u_len]);
     push_log(pipeline, line[..]);
 
     if lvl == client::LogLevel.Headers || lvl == client::LogLevel.Body {
@@ -473,9 +479,11 @@ fn log_network_interceptor_request(
             } else {
                 http::entry_value(headers, e)
             };
-            let v_len = min(h_val.len, 150);
+            let n_len = min(h_name.len, 96);
+            let rem_cap = core::sub_sat_i64(h_line.cap, core::add_sat_i64(n_len, 12));
+            let v_len = min(h_val.len, min(150, rem_cap));
             h_line.clear();
-            format(h_line, "--> (net) ", h_name, ": ", h_val[..v_len]);
+            format(h_line, "--> (net) ", h_name[..n_len], ": ", h_val[..v_len]);
             push_log(pipeline, h_line[..]);
         }
     }

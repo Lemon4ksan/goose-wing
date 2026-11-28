@@ -22,6 +22,7 @@ fn main() {
     server::add_static_get_route(g_h2spec_server, "/ping", "text/plain", "PONG_H2SPEC_DATA", 101);
     server::add_post_route(g_h2spec_server, "/ping", 102);
     server::add_post_route(g_h2spec_server, "/echo", 202);
+    g_h2spec_server.allow_shutdown_route = true;
     server::add_static_get_route(g_h2spec_server, "/shutdown", "text/plain", "BYE\n", 999);
 
     print("READY_PORT:", port, "\n");

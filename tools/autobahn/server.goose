@@ -24,6 +24,7 @@ fn main() {
         ..
     };
     let _ = server::add_ws_route(server, "/", ws_behavior);
+    server.allow_shutdown_route = true;
     server::add_static_get_route(server, "/shutdown", "text/plain", "BYE\n", 99);
 
     print("READY_PORT:", port, "\n");
