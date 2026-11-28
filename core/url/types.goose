@@ -297,78 +297,61 @@ fn is_secure_scheme(url_val: const Url&) -> bool {
     return scheme_str == "https" || scheme_str == "wss";
 }
 
-// Scans URI delimiter boundaries up to `?` or `#`, rejecting backslashes, double quotes,
-// spaces, and control characters (RFC 9449 §4.2).
-//
-// Example:
-//   raw_uri = "https://example.com:443/resource?query=1#frag"
-//   returns: end_idx = 32, path_start = 23, ok = true (end before '?', path at '/')
-inline fn scan_http_target_uri_bounds(raw_uri: const u8[:]) -> i64, i64, bool {
-    var end_idx = raw_uri.len;
-    var slash_cnt:  i64 = 0;
-    var path_start: i64 = -1;
-    for b, i in raw_uri {
-        if b == '?' || b == '#' {
-            end_idx = i;
-            break;
-        }
-        guard b != '\\' && b != '"' && is_ascii_vchar(b) else { return 0, 0, false; }
-        if b == '/' && path_start == -1 {
-            slash_cnt = add_sat_i64(slash_cnt, 1);
-            if slash_cnt == 3 {
-                path_start = i;
-            }
-        }
+// Returns true when all bytes are ASCII VCHAR excluding `\` and `"`.
+fn is_valid_http_target_uri_chars(s: const u8[:]) -> bool {
+    for b in s {
+        guard b != '\\' && b != '"' && is_ascii_vchar(b) else { return false; }
     }
-    return end_idx, path_start, true;
+    return true;
 }
 
-// Strips explicit default port (:80 for http, :443 for https) from a lowercased scheme://authority slice.
-inline fn trim_default_http_port_len(sh_buf: const u8[:], scheme_len: i64, is_https: bool) -> i64 {
-    guard scheme_len >= 0 && scheme_len <= sh_buf.len else { return sh_buf.len; }
-    let auth = sh_buf[scheme_len..];
-    let colon_idx = last_index_of_byte(auth, ':');
-    guard colon_idx >= 0 else { return sh_buf.len; }
-    let close_bracket = last_index_of_byte(auth, ']');
-    guard close_bracket == -1 || colon_idx > close_bracket else { return sh_buf.len; }
-    let port_pos = add_sat_i64(scheme_len, colon_idx);
-    guard port_pos >= 0 && port_pos <= sh_buf.len else { return sh_buf.len; }
-    let port_str = sh_buf[port_pos..];
-    if port_str == ":" || (!is_https && port_str == ":80") || (is_https && port_str == ":443") {
-        return port_pos;
+// Formats a validated HTTP/HTTPS UrlView into `out` with lowercase scheme/host and default port stripped.
+fn format_http_target_uri<B>(is_https: bool, view: const UrlView&, out: B&) -> bool {
+    let path_slice: const u8[:] = if view.pathname.len > 0 { view.pathname } else { "/" };
+    guard is_valid_http_target_uri_chars(view.host) && is_valid_http_target_uri_chars(path_slice) else {
+        return false;
     }
-    return sh_buf.len;
+
+    var host_lower: u8[..240] = [];
+    to_lower_ascii(view.host, host_lower);
+    let default_port: i32 = if is_https { 443 } else { 80 };
+    var port_buf: u8[..8] = [];
+    if view.port >= 0 && view.port != default_port {
+        port_buf.push(':');
+        format_u32_dec(view.port as u32, port_buf);
+    }
+
+    let scheme_str: const u8[:] = if is_https { "https://" } else { "http://" };
+    let total_len = add_sat_i64(add_sat_i64(scheme_str.len, host_lower.len), add_sat_i64(port_buf.len, path_slice.len));
+    guard total_len <= out.cap else { return false; }
+    out.append(scheme_str);
+    out.append(host_lower[..]);
+    out.append(port_buf[..]);
+    out.append(path_slice);
+    return true;
 }
 
 // Normalizes an HTTP/HTTPS target URI by lowercasing scheme and host, removing default ports
 // (:80 for http, :443 for https), and stripping query and fragment components (RFC 9449 §4.2).
-// Rejects userinfo (`@`), backslashes, double quotes, spaces, and control characters.
+// Rejects userinfo (`@`), malformed authorities/ports, backslashes, double quotes, spaces, and controls.
 fn normalize_http_target_uri<B>(raw_uri: const u8[:], out: B&) -> bool {
     out.clear();
     let is_https = starts_with_fold(raw_uri, "https://");
-    let is_http = starts_with_fold(raw_uri, "http://");
-    guard is_https || is_http else { return false; }
+    guard is_https || starts_with_fold(raw_uri, "http://") else { return false; }
     let scheme_len: i64 = if is_https { 8 } else { 7 };
+    guard raw_uri.len > scheme_len && raw_uri[scheme_len] != '/' else { return false; }
 
-    let end_idx, path_start, ok = scan_http_target_uri_bounds(raw_uri);
-    guard ok else { return false; }
-    let scheme_host_end = if path_start != -1 { path_start } else { end_idx };
-    guard scheme_host_end > scheme_len && scheme_host_end <= 256 else { return false; }
-    guard !contains_byte(raw_uri[..scheme_host_end], '@') else { return false; }
-
-    var sh_buf: u8[..256] = [];
-    to_lower_ascii(raw_uri[..scheme_host_end], sh_buf);
-    guard sh_buf[scheme_len] != ':' else { return false; }
-    let emit_len = trim_default_http_port_len(sh_buf[..], scheme_len, is_https);
-    guard emit_len > scheme_len else { return false; }
-    let path_slice: const u8[:] = if path_start >= 0 && path_start <= end_idx && end_idx <= raw_uri.len {
-        raw_uri[path_start..end_idx]
+    let auth_end = find_any(raw_uri[scheme_len..], URL_AUTH_SPECIAL_DELIM_SET);
+    let auth_slice = if auth_end >= 0 {
+        raw_uri[scheme_len..add_sat_i64(scheme_len, auth_end)]
     } else {
-        "/"
+        raw_uri[scheme_len..]
     };
+    guard !contains_byte(auth_slice, '@') else { return false; }
 
-    guard add_sat_i64(emit_len, path_slice.len) <= out.cap else { return false; }
-    out.append(sh_buf[..emit_len]);
-    out.append(path_slice);
-    return true;
+    let view, err = parse_url_view(raw_uri);
+    guard err == UrlParseError.None && view.host.len > 0 && view.host.len <= 240 else {
+        return false;
+    }
+    return format_http_target_uri(is_https, view, out);
 }

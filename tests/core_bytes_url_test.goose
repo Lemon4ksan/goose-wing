@@ -223,6 +223,19 @@ fn test_url_full_edges(t: lit::T&) {
         var norm_u: u8[..512] = [];
         sub.assert_true(core::normalize_http_target_uri("https://Example.COM:443/p?a=1", norm_u));
         sub.assert_bytes_eq(norm_u[..], "https://example.com/p");
+        sub.assert_true(core::normalize_http_target_uri("http://[::1]:80/v6?x=1", norm_u));
+        sub.assert_bytes_eq(norm_u[..], "http://[::1]/v6");
+        sub.assert_true(core::normalize_http_target_uri("https://[2001:db8::1]:8443/v6", norm_u));
+        sub.assert_bytes_eq(norm_u[..], "https://[2001:db8::1]:8443/v6");
+        sub.assert_true(core::normalize_http_target_uri("http://example.com:/p", norm_u));
+        sub.assert_bytes_eq(norm_u[..], "http://example.com/p");
+        sub.assert_false(core::normalize_http_target_uri("http://example.com:80:80/p", norm_u));
+        sub.assert_false(core::normalize_http_target_uri("http://example.com:80:/p", norm_u));
+        sub.assert_false(core::normalize_http_target_uri("https://example.com:443:443/p", norm_u));
+        sub.assert_false(core::normalize_http_target_uri("http://example.com::/p", norm_u));
+        sub.assert_false(core::normalize_http_target_uri("http://example.com:abc/p", norm_u));
+        sub.assert_false(core::normalize_http_target_uri("http://example.com:70000/p", norm_u));
+        sub.assert_false(core::normalize_http_target_uri("http://[bad]:80/p", norm_u));
         var norm_tiny: u8[..10] = [];
         sub.assert_false(core::normalize_http_target_uri("https://example.com/very/long/path", norm_tiny));
 

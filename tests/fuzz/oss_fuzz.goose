@@ -1091,20 +1091,22 @@ fn fuzz_target_url_cookie_sfv_compress(data: const u8[:]) -> u64 {
     }
 
     var decomp_buf: u8[>..] = [];
-    let _, err_inf = core::inflate(data, decomp_buf);
+    let _, err_inf = core::inflate_with_limit(data, decomp_buf, 16384);
     if err_inf == core::CompressError.None { sig = fuzz_mix_state(sig, 0xC030 ^ (decomp_buf.len as u64)); }
     decomp_buf.clear();
-    let _, err_gz = core::gzip_decompress(data, decomp_buf);
+    let _, err_gz = core::gzip_decompress_with_limit(data, decomp_buf, 16384);
     if err_gz == core::CompressError.None { sig = fuzz_mix_state(sig, 0xC031 ^ (decomp_buf.len as u64)); }
     decomp_buf.clear();
-    let ok_z, _ = core::zlib_decompress(data, decomp_buf);
+    let ok_z, _ = core::zlib_decompress_with_limit(data, decomp_buf, 16384);
     if ok_z { sig = fuzz_mix_state(sig, 0xC032 ^ (decomp_buf.len as u64)); }
     decomp_buf.clear();
-    if core::brotli_decompress(data, decomp_buf) {
+    let ok_br, _ = core::brotli_decompress_with_limit(data, decomp_buf, 16384);
+    if ok_br {
         sig = fuzz_mix_state(sig, 0xC033 ^ (decomp_buf.len as u64));
     }
     decomp_buf.clear();
-    if core::zstd_decompress(data, decomp_buf) {
+    let ok_zs, _ = core::zstd_decompress_with_limit(data, decomp_buf, 16384);
+    if ok_zs {
         sig = fuzz_mix_state(sig, 0xC034 ^ (decomp_buf.len as u64));
     }
 

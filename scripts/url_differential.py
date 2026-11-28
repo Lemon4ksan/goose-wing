@@ -400,13 +400,14 @@ def classify_case(
             if go_path_norm.replace(b"%20", b" ") == wg_path:
                 reasons.append("path_dot_or_space_repr")
                 continue
-        elif d.startswith("auth:") and raw.count(b"@") >= 2:
-            if (
-                go["user"].replace(b"@", b"%40") == wg["user"]
-                and go["pass"].replace(b"@", b"%40") == wg["pass"]
-            ):
-                reasons.append("whatwg_userinfo_at_escape")
-                continue
+        elif (
+            d.startswith("auth:")
+            and raw.count(b"@") >= 2
+            and go["user"].replace(b"@", b"%40") == wg["user"]
+            and go["pass"].replace(b"@", b"%40") == wg["pass"]
+        ):
+            reasons.append("whatwg_userinfo_at_escape")
+            continue
         elif d.startswith("frag:"):
             if (b"?" in raw or b"#" in raw) and go["frag"].replace(b"%23", b"#") == wg_f:
                 reasons.append("fragment_hash_encoding")
@@ -417,10 +418,9 @@ def classify_case(
             if op == "R" and inp_b in (b"", b"#") and wg_f == b"":
                 reasons.append("rfc3986_empty_ref_drops_base_frag")
                 continue
-        elif d.startswith("query:"):
-            if b"?" in raw and go["query"] == b"" and wg["query"] == b"?":
-                reasons.append("empty_query_or_hash_delimiter")
-                continue
+        elif d.startswith("query:") and b"?" in raw and go["query"] == b"" and wg["query"] == b"?":
+            reasons.append("empty_query_or_hash_delimiter")
+            continue
         remaining.append(d)
 
     if not remaining and reasons:
