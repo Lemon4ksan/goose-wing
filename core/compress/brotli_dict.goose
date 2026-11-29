@@ -160,6 +160,30 @@ const BROTLI_TRANSFORMS: BrotliTransform[121] = [
     BrotliTransform { prefix: " ", transform_type: 10, suffix: "='" },
 ];
 
+// RFC 7932 Section 8: Static Dictionary - Ferment elementary UTF-8 uppercase step.
+inline fn ferment_brotli_word_at(buf: u8[:], pos: i64) -> i64 {
+    guard pos >= 0 && pos < buf.len else { return 1; }
+    let b = buf[pos];
+    if b < 192 {
+        if b >= 'a' && b <= 'z' {
+            buf[pos] = b ^ 32;
+        }
+        return 1;
+    }
+    if b < 224 {
+        let p1 = add_sat_i64(pos, 1);
+        if p1 < buf.len {
+            buf[p1] = buf[p1] ^ 32;
+        }
+        return 2;
+    }
+    let p2 = add_sat_i64(pos, 2);
+    if p2 < buf.len {
+        buf[p2] = buf[p2] ^ 5;
+    }
+    return 3;
+}
+
 fn emit_transformed_word_body<B>(word: const u8[:], tt: u8, out: B&) -> bool {
     var start: i64 = 0;
     var len = word.len;
@@ -179,22 +203,19 @@ fn emit_transformed_word_body<B>(word: const u8[:], tt: u8, out: B&) -> bool {
 
     guard len > 0 else { return true; }
     let sub = word[start..(start + len)];
-    if tt == TRANSFORM_UPPERCASE_FIRST {
-        var first = sub[0];
-        if first >= 'a' && first <= 'z' { first -= 32; }
-        guard comp_try_push(out, first) else { return false; }
-        if sub.len > 1 {
-            guard comp_try_append(out, sub[1..sub.len]) else { return false; }
+    if tt == TRANSFORM_UPPERCASE_FIRST || tt == TRANSFORM_UPPERCASE_ALL {
+        var tmp: u8[..32] = [];
+        guard tmp.try_set(sub) else { return false; }
+        if tt == TRANSFORM_UPPERCASE_FIRST {
+            let _ = ferment_brotli_word_at(tmp[..], 0);
+        } else {
+            let tmp_len = tmp.len;
+            var pos: i64 = 0;
+            while pos < tmp_len {
+                pos += ferment_brotli_word_at(tmp[..], pos);
+            }
         }
-        return true;
-    }
-    if tt == TRANSFORM_UPPERCASE_ALL {
-        for b in sub {
-            var c = b;
-            if c >= 'a' && c <= 'z' { c -= 32; }
-            guard comp_try_push(out, c) else { return false; }
-        }
-        return true;
+        return comp_try_append(out, tmp[..]);
     }
     return comp_try_append(out, sub);
 }

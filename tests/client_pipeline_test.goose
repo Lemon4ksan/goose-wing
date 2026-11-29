@@ -2099,6 +2099,74 @@ fn test_client_overflow_arena_headers(t: lit::T&) {
         let csp = http::header_spill(resp, arena, "Content-Security-Policy");
         sub.assert_eq(csp.len, 10240, "10 KB CSP value preserved in OverflowArena");
     };
+
+    t.run("decode_body_with_dictionary_checked_spill strips spilled Content-Encoding: br and preserves arena headers") { sub =>
+        var br_css: u8[97] = [
+            0x1B, 0x07, 0x04, 0x40, 0x64, 0x70, 0x5E, 0xAA, 0x0B, 0x85, 0x68, 0x09, 0x07, 0xA8,
+            0x93, 0x03, 0xF6, 0x6F, 0x57, 0x38, 0xB4, 0x95, 0x66, 0x01, 0x06, 0x9A, 0x70, 0x0A,
+            0xB9, 0xE4, 0x31, 0x76, 0x1E, 0x05, 0xE5, 0x01, 0x9A, 0xBF, 0x60, 0x21, 0x9E, 0xF3,
+            0xC6, 0x5C, 0x77, 0xA7, 0x94, 0x7A, 0x61, 0x53, 0x14, 0x3F, 0x1A, 0xC2, 0xF1, 0x5A,
+            0x9E, 0x5C, 0xD1, 0xE5, 0x97, 0x2F, 0xC3, 0xE4, 0x28, 0x6B, 0xB1, 0x39, 0x33, 0x5D,
+            0x80, 0xAA, 0xE9, 0xFA, 0x51, 0xDC, 0x86, 0x37, 0x9C, 0xC0, 0x25, 0x64, 0xF5, 0xBE,
+            0x3A, 0x22, 0x8A, 0x0E, 0x48, 0xA6, 0xF2, 0x22, 0x7B, 0x7A, 0xDE, 0x62, 0x5A,
+        ];
+        var raw: u8[>..] = [];
+        raw.append("HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Security-Policy: ");
+        for _ in 10240 { raw.push('p'); }
+        raw.append("\r\nContent-Encoding: br\r\nContent-Length: 97\r\n\r\n");
+
+        var resp = http::Response { .. };
+        var arena = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw[..], resp, arena), "parse spilled CSS response headers");
+        resp.body.append(br_css[..]);
+
+        var dict_cache = http::DictionaryCache { .. };
+        let ok_dec, limit_hit = http::decode_body_with_dictionary_checked_spill(resp, arena, dict_cache, 0, 16777216);
+        sub.assert_true(ok_dec && !limit_hit, "spilled Content-Encoding: br CSS decodes cleanly");
+        sub.assert_eq(resp.body.len, 1032, "decompressed CSS body is 1032 bytes");
+        sub.assert_true(core::starts_with(resp.body[..], "body{margin:0;"), "decoded CSS begins with expected rule");
+        sub.assert_eq(
+            http::header_spill(resp, arena, "Content-Encoding").len,
+            0,
+            "Content-Encoding removed from both stack HeaderMap and OverflowArena",
+        );
+        sub.assert_eq(
+            http::header_spill(resp, arena, "Content-Length").len,
+            0,
+            "Content-Length removed after decompression",
+        );
+        sub.assert_eq(
+            http::header_spill(resp, arena, "Content-Security-Policy").len,
+            10240,
+            "10 KB Content-Security-Policy remains readable in OverflowArena",
+        );
+
+        var raw2: u8[>..] = [];
+        raw2.append("HTTP/1.1 200 OK\r\n");
+        for p_idx in 3 {
+            raw2.append("X-Pad-");
+            raw2.push(('0' + p_idx) as u8);
+            raw2.append(": ");
+            for _ in 2750 { raw2.push('a'); }
+            raw2.append("\r\n");
+        }
+        raw2.append("Content-Encoding: br\r\nContent-Length: 97\r\n\r\n");
+
+        var resp2 = http::Response { .. };
+        var arena2 = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw2[..], resp2, arena2), "parse headers with spilled Content-Encoding");
+        sub.assert_eq(http::header(resp2, "Content-Encoding").len, 0, "Content-Encoding spilled out of stack raw_buf");
+        sub.assert_bytes_eq(http::header_spill(resp2, arena2, "Content-Encoding"), "br", "Content-Encoding resolved from arena");
+        resp2.body.append(br_css[..]);
+        let ok_dec2, limit_hit2 = http::decode_body_with_dictionary_checked_spill(resp2, arena2, dict_cache, 0, 16777216);
+        sub.assert_true(ok_dec2 && !limit_hit2, "arena-spilled Content-Encoding: br decodes cleanly");
+        sub.assert_eq(resp2.body.len, 1032, "arena-spilled br CSS decoded to 1032 bytes");
+        sub.assert_eq(
+            http::header_spill(resp2, arena2, "Content-Encoding").len,
+            0,
+            "arena-spilled Content-Encoding removed from OverflowArena",
+        );
+    };
 }
 
 fn main() {

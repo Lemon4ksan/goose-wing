@@ -153,6 +153,12 @@ fn strip_conflicting_content_length_spill(resp: Response&, arena: http::Overflow
     resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_CONTENT_LENGTH);
 }
 
+// Extracts the next CRLF-terminated header line from `hb` starting at `offset`,
+// advancing `offset` past `\r\n` (or to `hb.len` on the final line).
+//
+// Example:
+//   hb = "Host: a\r\nContent-Length: 0", offset = 0
+//   returns: "Host: a", ok = true, offset = 9
 inline fn split_next_strict_crlf_line(hb: const u8[:], offset: i64&) -> const u8[:], bool {
     let rem = hb[offset..];
     let rel_nl = rem.index_of_byte('\n');
@@ -800,22 +806,19 @@ fn pump_te_response_body(
     eff_max:          u64,
     body_deadline_ns: i64,
     keep_alive:       bool,
-) -> bool, bool {
-    guard resp.protocol != "HTTP/1.0" else { return false, false; }
+) -> bool, bool, bool {
+    guard resp.protocol != "HTTP/1.0" else { return false, false, false; }
     let te_mode = classify_h1_transfer_encoding(te_combined);
-    guard te_mode != 0 else { return false, false; }
+    guard te_mode != 0 else { return false, false, false; }
     if te_mode == 1 {
         var dec = http_internal::new_chunk_fsm_decoder();
         let ok_chunk = pump_h1_chunked_body(
             conn, dec, leftover, resp, timeout_ms, eff_max, body_deadline_ns,
         );
-        if ok_chunk {
-            http::remove_header_by_name(resp.headers, "transfer-encoding");
-            resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
-        }
-        return ok_chunk, keep_alive;
+        return ok_chunk, keep_alive, ok_chunk;
     }
-    return pump_eof_response_body(conn, resp, leftover, timeout_ms, eff_max, body_deadline_ns), false;
+    let ok_eof = pump_eof_response_body(conn, resp, leftover, timeout_ms, eff_max, body_deadline_ns);
+    return ok_eof, false, false;
 }
 
 fn pump_response_body_resolved(
@@ -828,7 +831,7 @@ fn pump_response_body_resolved(
     framing:        H1ResponseFraming,
     te_combined:    const u8[:],
     cl_str:         const u8[:],
-) -> bool, bool {
+) -> bool, bool, bool {
     let eff_max = resolve_max_body_bytes(max_body_bytes);
     let body_deadline_ns = calc_body_deadline_ns(timeout_ms);
     let is_conn_close = framing.resp_conn_close || headers_have_connection_token(req.headers, "close");
@@ -839,7 +842,7 @@ fn pump_response_body_resolved(
     if is_upgrade {
         let req_upgrades = headers_have_connection_token(req.headers, "upgrade") &&
             req.headers.find_header("Upgrade").trim_lws().len > 0;
-        guard req_upgrades else { return false, false; }
+        guard req_upgrades else { return false, false, false; }
     }
     let is_connect_2xx = req.method[..].eq_ascii_fold("CONNECT") &&
         resp.status_code >= rfc::STATUS_OK && resp.status_code < 300;
@@ -848,19 +851,21 @@ fn pump_response_body_resolved(
         var resolved_framing = framing;
         resolved_framing.keep_alive = keep_alive;
         resolved_framing.is_tunnel_open = is_tunnel_open;
-        return pump_empty_or_upgrade_response(conn, resp.status_code, leftover, resolved_framing);
+        let ok_e, ka_e = pump_empty_or_upgrade_response(conn, resp.status_code, leftover, resolved_framing);
+        return ok_e, ka_e, false;
     }
     if framing.has_te {
-        guard framing.te_ok else { return false, false; }
+        guard framing.te_ok else { return false, false, false; }
         return pump_te_response_body(
             conn, resp, leftover, te_combined, timeout_ms, eff_max, body_deadline_ns, keep_alive,
         );
     }
     if cl_str.len > 0 {
         let ok_fixed = pump_cl_body(conn, resp, leftover, cl_str, timeout_ms, eff_max, body_deadline_ns);
-        return ok_fixed, keep_alive;
+        return ok_fixed, keep_alive, false;
     }
-    return pump_eof_response_body(conn, resp, leftover, timeout_ms, eff_max, body_deadline_ns), false;
+    let ok_eof = pump_eof_response_body(conn, resp, leftover, timeout_ms, eff_max, body_deadline_ns);
+    return ok_eof, false, false;
 }
 
 fn copy_cl_header_token(cl_str: const u8[:], out: u8[..64]&) {
@@ -889,9 +894,14 @@ fn pump_response_body(
     };
     var cl_buf: u8[..64] = [];
     copy_cl_header_token(http::header(resp, "Content-Length"), cl_buf);
-    return pump_response_body_resolved(
+    let ok_b, ka, strip_te = pump_response_body_resolved(
         conn, req, resp, leftover, timeout_ms, max_body_bytes, framing, te_combined[..], cl_buf[..],
     );
+    if strip_te {
+        http::remove_header_by_name(resp.headers, "transfer-encoding");
+        resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
+    }
+    return ok_b, ka;
 }
 
 fn pump_response_body_spill(
@@ -901,7 +911,7 @@ fn pump_response_body_spill(
     leftover:       const u8[:],
     timeout_ms:     u32,
     max_body_bytes: u64,
-    arena:          const http::OverflowArena&,
+    arena:          http::OverflowArena&,
 ) -> bool, bool {
     let has_te = http::has_header_spill(resp.headers, arena, "Transfer-Encoding");
     var te_combined: u8[..256] = [];
@@ -914,9 +924,14 @@ fn pump_response_body_spill(
     };
     var cl_buf: u8[..64] = [];
     copy_cl_header_token(http::header_spill(resp, arena, "Content-Length"), cl_buf);
-    return pump_response_body_resolved(
+    let ok_b, ka, strip_te = pump_response_body_resolved(
         conn, req, resp, leftover, timeout_ms, max_body_bytes, framing, te_combined[..], cl_buf[..],
     );
+    if strip_te {
+        let _ = http::remove_header_spill(resp.headers, arena, "transfer-encoding");
+        resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
+    }
+    return ok_b, ka;
 }
 
 // Executes an end-to-end HTTP/1.1 exchange over a pooled connection with zero heap allocation.

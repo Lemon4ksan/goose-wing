@@ -412,7 +412,7 @@ fn stage_client_decompress(
     strict_mode:            bool,
     now_sec:                i64,
     max_decompressed_bytes: i64,
-    arena:                  const http::OverflowArena&,
+    arena:                  http::OverflowArena&,
 ) -> wire::StageVerdict {
     let has_cd = http::header_spill(resp, arena, rfc::HEADER_CONTENT_DIGEST).len > 0;
     if strict_mode && has_cd && !http::verify_response_content_digest(resp) {
@@ -535,7 +535,7 @@ fn run_client_decompress_and_limit_stage(
     ctx:         const RequestExecutionContext&,
     out_resp:    http::Response&,
     out_err:     http::Error&,
-    arena:       const http::OverflowArena&,
+    arena:       http::OverflowArena&,
 ) -> wire::StageVerdict {
     guard check_response_body_size_limit(session, out_resp, out_err) else {
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_CONTENT_TOO_LARGE };

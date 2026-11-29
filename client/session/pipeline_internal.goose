@@ -396,7 +396,7 @@ fn dispatch_client_egress_stage(
     cache_revalidate_idx: i64,
     out_resp:             http::Response&,
     out_err:              http::Error&,
-    out_arena:            const http::OverflowArena&,
+    out_arena:            http::OverflowArena&,
 ) -> wire::StageVerdict {
     if stage_id == wire::STAGE_ID_CLI_OUT_AUTH_CHALLENGE {
         let auth_v = stage_client_auth_challenge(session, ctx, current_url, samesite_eval, safe_method, out_resp);
@@ -487,7 +487,7 @@ fn run_client_post_hop_stages<UserStage>(
     out_resp:             http::Response&,
     out_err:              http::Error&,
     user_stage:           UserStage&,
-    out_arena:            const http::OverflowArena&,
+    out_arena:            http::OverflowArena&,
 ) -> wire::StageVerdict {
     var p = wire::begin_pipeline();
     if !client::is_noop_stage(user_stage) {

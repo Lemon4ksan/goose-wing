@@ -1420,10 +1420,11 @@ fn test_f006_h2_oversize_frame_and_rst_stream() {
     var enc_dt = http2::new_dynamic_table(4096);
     var dec_dt = http2::new_dynamic_table(4096);
     var resp = http::Response { .. };
+    var arena = http::OverflowArena { .. };
     var h2_state = client_internal::H2RecvState { .. };
     var ctrl_out: u8[..256] = [];
     let st_f = client_internal::drain_h2_response_frames(
-        rx_oversize, 1, false, dummy_conn, enc_dt, dec_dt, resp, h2_state, ctrl_out,
+        rx_oversize, 1, false, dummy_conn, enc_dt, dec_dt, resp, arena, h2_state, ctrl_out,
     );
     assert(st_f == client_internal::H2RecvStatus.Error);
 
@@ -1435,7 +1436,7 @@ fn test_f006_h2_oversize_frame_and_rst_stream() {
     };
     let rst_payload: u8[4] = [0x00, 0x00, 0x00, 0x08];
     let st_rst = client_internal::process_h2_response_frame(
-        rst_hdr, rst_payload[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, h2_state, ctrl_out,
+        rst_hdr, rst_payload[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, arena, h2_state, ctrl_out,
     );
     assert(st_rst == client_internal::H2RecvStatus.Error);
     print("F006_H2_FRAME_VALIDATION: OK");

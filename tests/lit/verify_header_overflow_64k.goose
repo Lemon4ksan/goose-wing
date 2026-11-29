@@ -627,11 +627,14 @@ fn test_http3_64k_spill_and_view() {
 }
 
 fn test_overflow_64k_exact_boundaries() {
-    // 1. append_header_spill: fill stack (8192 B), then exact 65535 B spill passes while +1 B fails.
+    // 1. append_header_spill: fill stack (8192 B using <= 2048 B fields), then exact 65535 B spill passes while +1 B fails.
     var exact_map = http::HeaderMap { .. };
     var exact_arena = http::OverflowArena { .. };
-    var stack_fill: u8[8185] = ['S'; 8185];
-    assert(http::append_header_spill(exact_map, exact_arena, "x-stack", stack_fill[..]));
+    var stack_chunk: u8[2041] = ['S'; 2041];
+    assert(http::append_header_spill(exact_map, exact_arena, "x-stk-0", stack_chunk[..]));
+    assert(http::append_header_spill(exact_map, exact_arena, "x-stk-1", stack_chunk[..]));
+    assert(http::append_header_spill(exact_map, exact_arena, "x-stk-2", stack_chunk[..]));
+    assert(http::append_header_spill(exact_map, exact_arena, "x-stk-3", stack_chunk[..]));
     assert(exact_map.raw_buf.len == 8192 && exact_arena.spill_raw.len == 0);
     var val65525: u8[65525] = ['B'; 65525];
     assert(http::append_header_spill(exact_map, exact_arena, "x-exact-64", val65525[..]));

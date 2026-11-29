@@ -1283,19 +1283,20 @@ fn test_client_h2_trailers_and_incremental_drain() {
     var dummy_conn = net::PooledConnection { .. };
     var rx_accum: u8[..4096] = [];
     var resp = http::Response { .. };
+    var arena = http::OverflowArena { .. };
     var h2_state = client_internal::H2RecvState { .. };
     var ctrl_out: u8[..256] = [];
 
     rx_accum.append(chunk1[..]);
     let st1 = client_internal::drain_h2_response_frames(
-        rx_accum, 1, false, dummy_conn, enc_dt, dec_dt, resp, h2_state, ctrl_out,
+        rx_accum, 1, false, dummy_conn, enc_dt, dec_dt, resp, arena, h2_state, ctrl_out,
     );
     assert(st1 == client_internal::H2RecvStatus.Continue && h2_state.got_hdrs);
     assert(rx_accum.len == 0); // Must drain consumed frame bytes so read 2 does not re-decode chunk1!
 
     rx_accum.append(chunk2[..]);
     let st2 = client_internal::drain_h2_response_frames(
-        rx_accum, 1, false, dummy_conn, enc_dt, dec_dt, resp, h2_state, ctrl_out,
+        rx_accum, 1, false, dummy_conn, enc_dt, dec_dt, resp, arena, h2_state, ctrl_out,
     );
     assert(st2 == client_internal::H2RecvStatus.Complete);
     assert(resp.status_code == 200);
@@ -1563,7 +1564,8 @@ fn test_h2_client_sliced_stream_recv_seam() {
     };
     defer net::release_hpack_slot(conn);
     var resp = http::Response { .. };
-    let ok_h2 = client_internal::recv_h2_response_loop(conn, 1, false, 200, resp);
+    var arena = http::OverflowArena { .. };
+    let ok_h2 = client_internal::recv_h2_response_loop(conn, 1, false, 200, resp, arena);
     net::tcp_close(cli_fd);
     net::tcp_close(srv_fd);
 
@@ -1616,7 +1618,10 @@ fn test_h1_client_last_response_header_preserved_seam() {
     var ctx = client_internal::RequestExecutionContext { .. };
     let u = core::new_url("http://127.0.0.1/head-check");
     var hop_resp = http::Response { .. };
-    let ok_hop = client_internal::dispatch_pooled_h1_hop(g_seam_session, cid, "HEAD", ctx, u, false, "http://127.0.0.1", "/head-check", 1, 1000, hop_resp);
+    var hop_arena = http::OverflowArena { .. };
+    let ok_hop = client_internal::dispatch_pooled_h1_hop(
+        g_seam_session, cid, "HEAD", ctx, u, false, "http://127.0.0.1", "/head-check", 1, 1000, hop_resp, hop_arena,
+    );
     var wire_req: u8[..512] = [];
     let n_req = net::tcp_recv(srv_fd, wire_req, 512, 100);
     net::tcp_close(srv_fd);

@@ -224,12 +224,13 @@ fn test_wave5_h2_and_h1_client_hardening(sub: lit::T&) {
     var enc_dt = http2::new_dynamic_table(4096);
     var dec_dt = http2::new_dynamic_table(4096);
     var resp = http::Response { .. };
+    var arena = http::OverflowArena { .. };
     var state = client_internal::H2RecvState { .. };
     var ctrl_out: u8[..4096] = [];
     let push_hdr = http2::FrameHeader { length: 6, frame_type: rfc::H2_FRAME_SETTINGS, flags: 0, stream_id: 0 };
     let push_pay: u8[6] = [0x00, 0x02, 0x00, 0x00, 0x00, 0x01];
     let st_push = client_internal::process_h2_response_frame(
-        push_hdr, push_pay[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, state, ctrl_out,
+        push_hdr, push_pay[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, arena, state, ctrl_out,
     );
     sub.assert_true(st_push == client_internal::H2RecvStatus.Error, "M10 server ENABLE_PUSH=1 rejected");
 
@@ -238,7 +239,7 @@ fn test_wave5_h2_and_h1_client_hardening(sub: lit::T&) {
     let win_pay: u8[6] = [0x00, 0x04, 0x00, 0x00, 0x40, 0x00];
     ctrl_out.clear();
     let st_win = client_internal::process_h2_response_frame(
-        win_hdr, win_pay[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, state, ctrl_out,
+        win_hdr, win_pay[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, arena, state, ctrl_out,
     );
     sub.assert_true(
         st_win == client_internal::H2RecvStatus.Continue && !state.retire_conn && dummy_conn.h2_peer_initial_window_size == 16384,
@@ -253,9 +254,10 @@ fn test_wave5_h2_and_h1_client_hardening(sub: lit::T&) {
     }
     var state_many = client_internal::H2RecvState { got_hdrs: true, .. };
     var resp_many = http::Response { .. };
+    var arena_many = http::OverflowArena { .. };
     ctrl_out.clear();
     let st_many = client_internal::drain_h2_response_frames(
-        rx_many, 1, false, dummy_conn, enc_dt, dec_dt, resp_many, state_many, ctrl_out,
+        rx_many, 1, false, dummy_conn, enc_dt, dec_dt, resp_many, arena_many, state_many, ctrl_out,
     );
     sub.assert_true(st_many == client_internal::H2RecvStatus.Complete, "H12 200x 1B DATA succeeds");
     sub.assert_true(resp_many.body.len == 200, "H12 all 200 bytes collected");
@@ -266,9 +268,10 @@ fn test_wave5_h2_and_h1_client_hardening(sub: lit::T&) {
     sub.assert_true(wire::encode_data_frame(1, "0123456789", true, rx_over), "H13 encode H2 DATA");
     var state_over = client_internal::H2RecvState { got_hdrs: true, max_body_bytes: 5, .. };
     var resp_over = http::Response { .. };
+    var arena_over = http::OverflowArena { .. };
     ctrl_out.clear();
     let st_over = client_internal::drain_h2_response_frames(
-        rx_over, 1, false, dummy_conn, enc_dt, dec_dt, resp_over, state_over, ctrl_out,
+        rx_over, 1, false, dummy_conn, enc_dt, dec_dt, resp_over, arena_over, state_over, ctrl_out,
     );
     sub.assert_true(st_over == client_internal::H2RecvStatus.BodyTooLarge, "H13 H2 returns BodyTooLarge");
 

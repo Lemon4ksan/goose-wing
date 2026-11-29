@@ -2068,6 +2068,7 @@ fn test_rfc9218_and_client_h2_edge_cases() {
     var enc_dt = http2::new_dynamic_table(4096);
     var dec_dt = http2::new_dynamic_table(4096);
     var resp = http::Response { .. };
+    var arena = http::OverflowArena { .. };
     var out_ctrl: u8[>..] = [];
     var st_d = client_internal::H2RecvState { got_hdrs: true, .. };
     let pad_hdr = http2::FrameHeader {
@@ -2078,7 +2079,7 @@ fn test_rfc9218_and_client_h2_edge_cases() {
     };
     let pad_payload: u8[10] = [4, 'h', 'e', 'l', 'l', 'o', 0, 0, 0, 0];
     let st_pad = client_internal::process_h2_response_frame(
-        pad_hdr, pad_payload[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, st_d, out_ctrl,
+        pad_hdr, pad_payload[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, arena, st_d, out_ctrl,
     );
     assert(st_pad == client_internal::H2RecvStatus.Complete);
     assert(out_ctrl.len >= 13 && core::read_be_u32(out_ctrl[..], 9) == 10);
@@ -2093,7 +2094,7 @@ fn test_rfc9218_and_client_h2_edge_cases() {
     };
     let payload_100: u8[5] = [0x08, 0x03, '1', '0', '0']; // :status: 100
     let st_res_100 = client_internal::process_h2_response_frame(
-        hdr_100, payload_100[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, st_1xx, out_ctrl,
+        hdr_100, payload_100[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, arena, st_1xx, out_ctrl,
     );
     assert(st_res_100 == client_internal::H2RecvStatus.Error);
     print("TEST_5_6_RFC9218_AND_CLIENT_H2: OK\n");

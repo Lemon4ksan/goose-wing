@@ -213,6 +213,12 @@ fn clear_decompressed_headers(res: Response&) {
     res.presence_mask = res.presence_mask & (~RES_PRESENCE_CONTENT_LENGTH);
 }
 
+fn clear_decompressed_headers_spill(res: Response&, arena: OverflowArena&) {
+    let _ = remove_header_spill(res.headers, arena, "content-encoding");
+    let _ = remove_header_spill(res.headers, arena, "content-length");
+    res.presence_mask = res.presence_mask & (~RES_PRESENCE_CONTENT_LENGTH);
+}
+
 // Parses a comma-separated Content-Encoding header into up to 4 ordered tokens (RFC 9110 §8.4).
 //
 // Example:
@@ -293,7 +299,8 @@ fn decode_body(res: Response&, max_decompressed_bytes: i64 = 16777216) -> bool {
 }
 
 // Decompresses `res.body` according to a resolved `Content-Encoding` header value `enc`,
-// enforcing `max_decompressed_bytes`. Returns `(ok, limit_exceeded)`.
+// enforcing `max_decompressed_bytes`. Callers clear `Content-Encoding` and `Content-Length`
+// after a successful decode. Returns `(ok, limit_exceeded)`.
 //
 // Example:
 //   enc = "gzip", res.body = <gzip_bytes>
@@ -307,7 +314,6 @@ fn decode_body_with_enc_checked(
 ) -> bool, bool {
     guard enc.len > 0 else { return true, false; }
     if res.body.len == 0 && rfc::is_empty_body_status(res.status_code) {
-        clear_decompressed_headers(res);
         return true, false;
     }
     var tokens: u8[..16][..4] = [];
@@ -324,7 +330,6 @@ fn decode_body_with_enc_checked(
         guard ok_layer else { return false, limit_hit; }
     }
     committed = true;
-    clear_decompressed_headers(res);
     return true, false;
 }
 
@@ -342,19 +347,37 @@ fn decode_body_with_dictionary_checked(
     max_decompressed_bytes: i64 = 16777216,
 ) -> bool, bool {
     let enc = header(res, "content-encoding");
-    return decode_body_with_enc_checked(res, enc, dict_cache, now_sec, max_decompressed_bytes);
+    let has_enc = enc.len > 0;
+    let ok_dec, limit_hit = decode_body_with_enc_checked(
+        res, enc, dict_cache, now_sec, max_decompressed_bytes,
+    );
+    if ok_dec && has_enc {
+        clear_decompressed_headers(res);
+    }
+    return ok_dec, limit_hit;
 }
 
 // OverflowArena-aware counterpart to `decode_body_with_dictionary_checked`.
+//
+// Example:
+//   res.headers / arena contain ("content-encoding", "br"), res.body = <br_payload>
+//   returns: true, false (res.body = <decompressed_bytes>, Content-Encoding stripped from both map and arena)
 fn decode_body_with_dictionary_checked_spill(
     res:                    Response&,
-    arena:                  const OverflowArena&,
+    arena:                  OverflowArena&,
     dict_cache:             const DictionaryCache&,
     now_sec:                i64 = 0,
     max_decompressed_bytes: i64 = 16777216,
 ) -> bool, bool {
     let enc = header_spill(res, arena, "content-encoding");
-    return decode_body_with_enc_checked(res, enc, dict_cache, now_sec, max_decompressed_bytes);
+    let has_enc = enc.len > 0;
+    let ok_dec, limit_hit = decode_body_with_enc_checked(
+        res, enc, dict_cache, now_sec, max_decompressed_bytes,
+    );
+    if ok_dec && has_enc {
+        clear_decompressed_headers_spill(res, arena);
+    }
+    return ok_dec, limit_hit;
 }
 
 // Automatically decompresses response.body across single or multi-token Content-Encoding chains,

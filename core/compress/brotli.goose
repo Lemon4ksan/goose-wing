@@ -1411,8 +1411,8 @@ fn decode_brotli_window_bits(r: BrotliBitReader&, out_wbits: u32&) -> CompressEr
 root struct BrotliBlockState {
     num_block_types: u32[3]                  = [1, 1, 1],
     block_type:      u32[3]                  = [0, 0, 0],
-    prev_type0:      u32[3]                  = [0, 0, 0],
-    prev_type1:      u32[3]                  = [1, 1, 1],
+    prev_type0:      u32[3]                  = [1, 1, 1],
+    prev_type1:      u32[3]                  = [0, 0, 0],
     block_len:       u32[3]                  = [0, 0, 0],
     context_modes:   u8[256]                 = [0; 256],
     num_lit_htrees:  u32                     = 1,
@@ -1490,10 +1490,11 @@ fn read_brotli_block_types(r: BrotliBitReader&, bs: BrotliBlockState&) -> Compre
     for i in 3 {
         let nbt = add_sat_u32(decode_varlen_uint8(r), 1);
         guard !r.underflow else { return CompressError.InputBufferTruncated; }
+        // RFC 7932 Section 6: Encoding of Block-Switch Commands - previous and current block types initialize to 1 and 0.
         bs.num_block_types[i] = nbt;
         bs.block_type[i] = 0;
-        bs.prev_type0[i] = 0;
-        bs.prev_type1[i] = 1;
+        bs.prev_type0[i] = 1;
+        bs.prev_type1[i] = 0;
         if nbt < 2 {
             bs.block_len[i] = 0x10000000;
             continue;
@@ -1570,7 +1571,7 @@ fn decode_context_map_entries(
             out_map[i] = 0;
             i = add_sat_i64(i, 1);
         } else if c <= rlemax {
-            let base_rep = (shl_sat_u64(1, c) & 0xFFFF) as u32;
+            let base_rep = shl_sat_u64(1, c) as u32;
             let reps = add_sat_u32(base_rep, brotli_read_bits(r, c)) as i64;
             guard !r.underflow && add_sat_i64(i, reps) <= map_size else { return false; }
             for _ in reps {
@@ -1649,7 +1650,7 @@ inline fn resolve_literal_htree_idx(bs: const BrotliBlockState&, p1: u8, p2: u8)
     let ctx = compute_brotli_literal_context(p1, p2, mode) & 63;
     let map_idx = (btype << 6) | ctx;
     guard map_idx >= 0 && map_idx < bs.c_map_lit.len else { return -1; }
-    let htree_idx = (bs.c_map_lit[map_idx] & 63) as i64;
+    let htree_idx = bs.c_map_lit[map_idx] as i64;
     guard htree_idx == 0 || (htree_idx - 1) < bs.lit_descs.len else { return -1; }
     return htree_idx;
 }
@@ -1663,7 +1664,7 @@ inline fn resolve_distance_htree_idx(bs: const BrotliBlockState&, copy_len: u32)
     guard btype >= 0 && btype < 256 else { return -1; }
     let map_idx = (btype << 2) | dctx;
     guard map_idx >= 0 && map_idx < bs.c_map_dist.len else { return -1; }
-    let htree_idx = (bs.c_map_dist[map_idx] & 63) as i64;
+    let htree_idx = bs.c_map_dist[map_idx] as i64;
     guard htree_idx == 0 || (htree_idx - 1) < bs.dist_descs.len else { return -1; }
     return htree_idx;
 }
@@ -1698,7 +1699,8 @@ fn read_brotli_tree_arrays(
     npostfix: u32,
     bs:       BrotliBlockState&,
 ) -> bool {
-    guard bs.num_lit_htrees <= 64 && bs.num_block_types[1] <= 64 && bs.num_dist_htrees <= 64 else {
+    // RFC 7932 Section 7.3: Encoding of the Context Map - prefix tree counts range from 1 to 256.
+    guard bs.num_lit_htrees <= 256 && bs.num_block_types[1] <= 256 && bs.num_dist_htrees <= 256 else {
         return false;
     }
     var scratch_lens: u8[704] = [0; 704];
