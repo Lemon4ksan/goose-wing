@@ -233,19 +233,6 @@ fn host_matches_noproxy_token(host: const u8[:], token: const u8[:]) -> bool {
     return false;
 }
 
-fn is_host_bypassed_by_no_proxy(host: const u8[:], no_proxy_list: const u8[:]) -> bool {
-    guard host.len > 0 && no_proxy_list.len > 0 else { return false; }
-    var rem = no_proxy_list;
-    while rem.len > 0 {
-        let item, tail, _ = rem.split_once_byte(',');
-        rem = tail;
-        if host_matches_noproxy_token(host, item) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // Parses curl-style `--resolve host:port:ip` entry.
 //
 // Example:

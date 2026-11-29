@@ -9,8 +9,6 @@ import args;
 import rules;
 import term;
 
-const MULTIPART_BOUNDARY: const u8[:] = "------------------------WingFormBoundary7MA4YWxkTrZu0gW";
-
 fn apply_resolve_overrides(sess: client::Client&, cfg: const CliConfig&) {
     let now_sec = core::micros(max(0, client::effective_clock_us(sess))).as_secs();
     for &r in cfg.resolves {
@@ -30,43 +28,44 @@ fn apply_resolve_overrides(sess: client::Client&, cfg: const CliConfig&) {
     }
 }
 
-fn resolve_effective_proxy(cfg: const CliConfig&) -> u8[..256] {
-    var out_proxy: u8[..256] = [];
-    let parsed_u, _ = core::parse_url(cfg.url[..]);
-    let host = parsed_u.hostname();
-    let is_https = parsed_u.is_secure_scheme();
+fn apply_cli_no_proxy_rules(sess: client::Client&, cfg: const CliConfig&) -> bool {
+    guard cfg.no_proxy.len > 0 else { return true; }
+    var tok = core::make_byte_tokenizer(cfg.no_proxy[..], ',');
+    loop {
+        let item, has_item = core::token_next(tok);
+        guard has_item else { break; }
+        let clean = item.trim_ascii_space();
+        if clean.len > 0 {
+            guard sess.add_no_proxy(clean) else {
+                if !cfg.silent { write_stderr("wing: invalid or too many --noproxy rules\n"); }
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
-    var noproxy_buf: u8[>..] = [];
-    if cfg.no_proxy.len > 0 {
-        noproxy_buf.append(cfg.no_proxy[..]);
-    } else if !env("NO_PROXY", noproxy_buf) {
-        let _ = env("no_proxy", noproxy_buf);
+fn load_cli_cacert(sess: client::Client&, cfg: const CliConfig&) -> bool {
+    guard cfg.cacert_file.len > 0 else { return true; }
+    var ca_pem: u8[>..] = [];
+    guard read_file(cfg.cacert_file[..], ca_pem) else {
+        var err_out: u8[>..] = [];
+        err_out.append("wing: cannot read cacert file: ");
+        sanitize_terminal_text(cfg.cacert_file[..], err_out);
+        err_out.push('\n');
+        write_stderr(err_out);
+        return false;
     }
-
-    if is_host_bypassed_by_no_proxy(host, noproxy_buf[..]) {
-        return out_proxy;
+    let _, ok_ca = tls::add_trust_anchors_pem(sess.trust_store, ca_pem[..]);
+    guard ok_ca else {
+        var err_out: u8[>..] = [];
+        err_out.append("wing: invalid CA PEM bundle: ");
+        sanitize_terminal_text(cfg.cacert_file[..], err_out);
+        err_out.push('\n');
+        write_stderr(err_out);
+        return false;
     }
-
-    if cfg.proxy_url.len > 0 {
-        let _ = out_proxy.try_set(cfg.proxy_url[..]);
-        return out_proxy;
-    }
-
-    var env_p: u8[>..] = [];
-    let found_scheme_proxy = if is_https {
-        env("HTTPS_PROXY", env_p) || env("https_proxy", env_p)
-    } else {
-        env("HTTP_PROXY", env_p) || env("http_proxy", env_p)
-    };
-    if found_scheme_proxy {
-        let _ = out_proxy.try_set(env_p[..]);
-        return out_proxy;
-    }
-    env_p.clear();
-    if env("ALL_PROXY", env_p) || env("all_proxy", env_p) {
-        let _ = out_proxy.try_set(env_p[..]);
-    }
-    return out_proxy;
+    return true;
 }
 
 fn infer_upload_mime_type(filename: const u8[:], explicit_ct: const u8[:]) -> const u8[:] {
@@ -80,27 +79,10 @@ fn infer_upload_mime_type(filename: const u8[:], explicit_ct: const u8[:]) -> co
 }
 
 fn append_multipart_field_part(
-    f:        const FormFieldSpec&,
-    silent:   bool,
-    body_out: u8[>..]&,
+    f:      const FormFieldSpec&,
+    silent: bool,
+    mw:     http::MultipartWriter&,
 ) -> bool {
-    body_out.append("--");
-    body_out.append(MULTIPART_BOUNDARY);
-    body_out.append("\r\nContent-Disposition: ");
-    var disp: u8[..1024] = [];
-    let fn_slice = if f.filename.len > 0 { f.filename[..] } else { "" };
-    guard http::format_content_disposition(f.name[..], fn_slice, disp) else { return false; }
-    body_out.append(disp[..]);
-    body_out.append("\r\n");
-
-    if f.is_file || f.content_type.len > 0 {
-        let ct = infer_upload_mime_type(f.filename[..], f.content_type[..]);
-        body_out.append("Content-Type: ");
-        body_out.append(ct);
-        body_out.append("\r\n");
-    }
-    body_out.append("\r\n");
-
     if f.is_file {
         var f_bytes: u8[>..] = [];
         let ok_read = if f.value[..] == "-" {
@@ -115,27 +97,24 @@ fn append_multipart_field_part(
             }
             return false;
         }
-        body_out.append(f_bytes[..]);
-    } else {
-        body_out.append(f.value[..]);
+        let fname = if f.filename.len > 0 { f.filename[..] } else { "file" };
+        let ct = infer_upload_mime_type(fname, f.content_type[..]);
+        return http::write_file(mw, f.name[..], fname, ct, f_bytes[..]);
     }
-    body_out.append("\r\n");
-    return true;
+    return http::write_field(mw, f.name[..], f.value[..], f.content_type[..]);
 }
 
 fn build_multipart_form_body(cfg: const CliConfig&, req: http::Request&) -> bool {
-    var body_out: u8[>..] = [];
+    var mw, ok_mw = http::new_multipart_writer();
+    guard ok_mw else { return false; }
     for &f in cfg.form_fields {
-        guard append_multipart_field_part(f, cfg.silent, body_out) else { return false; }
+        guard append_multipart_field_part(f, cfg.silent, mw) else { return false; }
     }
-    body_out.append("--");
-    body_out.append(MULTIPART_BOUNDARY);
-    body_out.append("--\r\n");
-
-    var ct_hdr: u8[..128] = "multipart/form-data; boundary=";
-    let _ = ct_hdr.try_append(MULTIPART_BOUNDARY);
+    guard http::finish(mw) else { return false; }
+    let ct_hdr = http::multipart_content_type(mw);
+    guard ct_hdr.len > 0 else { return false; }
     req.set_header("Content-Type", ct_hdr[..]);
-    req.set_stream_body(body_out[..], true);
+    req.set_stream_body(mw.body[..], true);
     return true;
 }
 
@@ -322,11 +301,10 @@ fn load_and_save_cookie_jars(sess: client::Client&, cfg: const CliConfig&, save_
 }
 
 fn execute_client_cmd(cfg: const CliConfig&) -> i64 {
-    let eff_proxy = resolve_effective_proxy(cfg);
-
     var sess = client::new_client(client::Config {
         profile:              if cfg.raw_profile { fingerprint::Profile.None } else { fingerprint::Profile.Wing },
-        proxy_url:            eff_proxy[..],
+        proxy_url:            cfg.proxy_url[..],
+        use_env_proxy:        true,
         timeout_ms:           cfg.timeout_ms,
         follow_redirects:     cfg.follow_redirects,
         cookie_jar:           true,
@@ -335,6 +313,7 @@ fn execute_client_cmd(cfg: const CliConfig&) -> i64 {
     });
     defer sess.close();
     defer sess.zeroize_auth();
+    guard apply_cli_no_proxy_rules(sess, cfg) else { return 2; }
     let real_now_us = core::now().unix_micro();
     if real_now_us > 0 {
         sess.virtual_clock_us = real_now_us;
@@ -349,26 +328,7 @@ fn execute_client_cmd(cfg: const CliConfig&) -> i64 {
     }
     sess.max_redirects = cfg.max_redirects;
     if cfg.insecure_tls { sess.enable_hsts = false; }
-    if cfg.cacert_file.len > 0 {
-        var ca_pem: u8[>..] = [];
-        guard read_file(cfg.cacert_file[..], ca_pem) else {
-            var err_out: u8[>..] = [];
-            err_out.append("wing: cannot read cacert file: ");
-            sanitize_terminal_text(cfg.cacert_file[..], err_out);
-            err_out.push('\n');
-            write_stderr(err_out);
-            return 77;
-        }
-        let _, ok_ca = tls::add_trust_anchors_pem(sess.trust_store, ca_pem[..]);
-        if !ok_ca {
-            var err_out: u8[>..] = [];
-            err_out.append("wing: invalid CA PEM bundle: ");
-            sanitize_terminal_text(cfg.cacert_file[..], err_out);
-            err_out.push('\n');
-            write_stderr(err_out);
-            return 77;
-        }
-    }
+    guard load_cli_cacert(sess, cfg) else { return 77; }
     sess.http2_prior_knowledge = cfg.http2_prior;
     if cfg.http1_1_only {
         let _ = sess.set_tls_alpn("http/1.1");

@@ -252,6 +252,7 @@ struct Client {
     allow_legacy_md5_digest:    bool                     = false,
     has_invalid_tls_config:     bool                     = false,
     has_invalid_sig_config:     bool                     = false,
+    has_invalid_proxy_config:   bool                     = false,
 
     // Resizable field must be final
     jar: cookie::CanonicalCookieJar = cookie::CanonicalCookieJar { .. },
@@ -293,42 +294,43 @@ fn new_client(cfg: Config) -> Client {
     var proxy_buf:   u8[..256] = [];
     var ca_file_buf: u8[..256] = [];
     let _ = base_buf.try_set(cfg.base_url);
-    let _ = proxy_buf.try_set(cfg.proxy_url);
+    let bad_proxy_cfg = cfg.proxy_url.len > 0 && !proxy_buf.try_set(cfg.proxy_url);
     let bad_ca_cfg = cfg.tls_ca_file.len > 0 && !ca_file_buf.try_set(cfg.tls_ca_file);
 
     let prof_spec = client_internal::resolve_profile_spec(cfg.profile);
     let def_hdrs = client_internal::build_profile_headers(prof_spec);
 
     var c = Client {
-        base_url:                base_buf,
-        profile:                 prof_spec.kind,
-        profile_spec:            prof_spec,
-        proxy_url:               proxy_buf,
-        timeout_ms:              cfg.timeout_ms,
-        default_headers:         def_hdrs,
-        ssrf_guard:              security::SsrfGuardPolicy { enabled: true, .. },
-        cache:                   http::Cache { options: cfg.cache_options, .. },
-        enable_cache:            cfg.enable_cache,
-        altsvc:                  http::AltSvcCache { .. },
-        enable_altsvc:           cfg.enable_altsvc,
-        enable_protocol_racing:  cfg.enable_protocol_racing,
-        quic_race_delay_ms:      cfg.quic_race_delay_ms,
-        dict_cache:              http::DictionaryCache { .. },
-        enable_compression_dict: cfg.enable_compression_dict,
-        pipeline:                InterceptorPipeline { .. },
-        wire_pipeline:           wire::default_client_pipeline(),
-        hsts:                    http::HstsCache { .. },
-        pool:                    net::new_stream_pool(),
-        enable_cookie_jar:       cfg.cookie_jar,
-        strict_content_decoding: cfg.strict_content_decoding,
-        insecure_skip_verify:    cfg.insecure_skip_verify,
-        tls_backend:             cfg.tls_backend,
-        tls_min_version:         cfg.tls_min_version,
-        tls_ca_file:             ca_file_buf,
-        tls_use_system_roots:    cfg.tls_use_system_roots,
-        allow_legacy_md5_digest: cfg.allow_legacy_md5_digest,
-        has_invalid_tls_config:  bad_ca_cfg,
-        jar:                     cookie::CanonicalCookieJar { .. },
+        base_url:                 base_buf,
+        profile:                  prof_spec.kind,
+        profile_spec:             prof_spec,
+        proxy_url:                proxy_buf,
+        timeout_ms:               cfg.timeout_ms,
+        default_headers:          def_hdrs,
+        ssrf_guard:               security::SsrfGuardPolicy { enabled: true, .. },
+        cache:                    http::Cache { options: cfg.cache_options, .. },
+        enable_cache:             cfg.enable_cache,
+        altsvc:                   http::AltSvcCache { .. },
+        enable_altsvc:            cfg.enable_altsvc,
+        enable_protocol_racing:   cfg.enable_protocol_racing,
+        quic_race_delay_ms:       cfg.quic_race_delay_ms,
+        dict_cache:               http::DictionaryCache { .. },
+        enable_compression_dict:  cfg.enable_compression_dict,
+        pipeline:                 InterceptorPipeline { .. },
+        wire_pipeline:            wire::default_client_pipeline(),
+        hsts:                     http::HstsCache { .. },
+        pool:                     net::new_stream_pool(),
+        enable_cookie_jar:        cfg.cookie_jar,
+        strict_content_decoding:  cfg.strict_content_decoding,
+        insecure_skip_verify:     cfg.insecure_skip_verify,
+        tls_backend:              cfg.tls_backend,
+        tls_min_version:          cfg.tls_min_version,
+        tls_ca_file:              ca_file_buf,
+        tls_use_system_roots:     cfg.tls_use_system_roots,
+        allow_legacy_md5_digest:  cfg.allow_legacy_md5_digest,
+        has_invalid_tls_config:   bad_ca_cfg,
+        has_invalid_proxy_config: bad_proxy_cfg,
+        jar:                      cookie::CanonicalCookieJar { .. },
         ..
     };
     let has_sig = cfg.sig_private_key.len > 0 || cfg.sig_public_key.len > 0;
@@ -457,6 +459,7 @@ fn set_proxy(session: Session&, proxy_url: const u8[:]) -> bool {
     if proxy_url.len == 0 {
         core::secure_zeroize_slice(session.proxy_url[..]);
         session.proxy_url.clear();
+        session.has_invalid_proxy_config = false;
         net::drain_stream_pool(session.pool);
         return true;
     }
@@ -468,6 +471,7 @@ fn set_proxy(session: Session&, proxy_url: const u8[:]) -> bool {
     guard valid_scheme else { return false; }
     core::secure_zeroize_slice(session.proxy_url[..]);
     guard session.proxy_url.try_set(proxy_url) else { return false; }
+    session.has_invalid_proxy_config = false;
     net::drain_stream_pool(session.pool);
     return true;
 }

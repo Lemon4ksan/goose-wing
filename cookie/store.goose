@@ -215,7 +215,7 @@ fn parse_server_cookie_header<C>(
     loop {
         let pair_slice, ok = core::token_next(tok);
         guard ok && out.len < max_cookies else { break; }
-        cookie_internal::parse_single_server_cookie_pair(pair_slice, now_us, out);
+        guard cookie_internal::parse_single_server_cookie_pair(pair_slice, now_us, out) else { break; }
     }
 }
 
@@ -687,45 +687,61 @@ fn cookie_internal::are_cookies_store_identical(
     return clean_dom_a.eq_ascii_fold(clean_dom_b);
 }
 
+inline fn cookie_internal::push_server_cookie(
+    out: cookie::CanonicalCookie[>..]&,
+    c:   const cookie::CanonicalCookie&,
+) -> bool {
+    out.push(c);
+    return true;
+}
+
+inline fn cookie_internal::push_server_cookie<C>(
+    out: C&,
+    c:   const cookie::CanonicalCookie&,
+) -> bool {
+    return out.try_push(c);
+}
+
 // Parses a single name=value cookie pair into out if valid and not already present.
+// Returns false only when `out` reached capacity and cannot accept more cookies.
 //
 // Example:
 //   pair_slice = "user=alice", now_us = 1000
-//   appends: CanonicalCookie{name="user", value="alice"}
+//   returns: true (appends CanonicalCookie{name="user", value="alice"})
 fn cookie_internal::parse_single_server_cookie_pair<C>(
     pair_slice: const u8[:],
     now_us:     i64,
     out:        C&,
-) {
-    if cookie_internal::has_prohibited_ctl(pair_slice) { return; }
+) -> bool {
+    if cookie_internal::has_prohibited_ctl(pair_slice) { return true; }
     let clean_pair = pair_slice.trim_lws();
-    guard clean_pair.len > 0 else { return; }
+    guard clean_pair.len > 0 else { return true; }
 
     let lhs, rhs, has_eq = clean_pair.split_once_byte('=');
-    guard has_eq else { return; }
+    guard has_eq else { return true; }
     let cookie_name = lhs.trim_lws();
     let cookie_val = rhs.trim_lws();
-    guard cookie_name.len > 0 else { return; }
+    guard cookie_name.len > 0 else { return true; }
     if core::add_sat_i64(cookie_name.len, cookie_val.len) > cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN {
-        return;
+        return true;
     }
     guard cookie_internal::is_valid_cookie_name(cookie_name)
         && cookie_internal::is_valid_cookie_val(cookie_val) else {
-        return;
+        return true;
     }
 
     for &existing in out {
         if existing.name[..] == cookie_name {
-            return;
+            return true;
         }
     }
 
     var new_cookie = cookie::CanonicalCookie { .. };
-    guard new_cookie.name.try_set(cookie_name) && new_cookie.value.try_set(cookie_val) else { return; }
+    guard new_cookie.name.try_set(cookie_name) && new_cookie.value.try_set(cookie_val) else { return true; }
     new_cookie.creation_utc = now_us;
     new_cookie.last_access_utc = now_us;
     new_cookie.last_update_utc = now_us;
-    out.push(new_cookie);
+    return cookie_internal::push_server_cookie(out, new_cookie);
 }
 
 fn cookie_internal::populate_netscape_cookie_fields(

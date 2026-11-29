@@ -240,12 +240,20 @@ fn multipart_content_type(w: const MultipartWriter&) -> u8[..128] {
 }
 
 // Appends a text form field part to `w` (RFC 7578 Section 4.2).
-// Rolls back `w.body` on invalid field name or if `w` is already finished.
+// Rejects boundary collisions in `value`, CRLF/NUL in `content_type`, invalid field names, or finished writers.
+// Rolls back `w.body` on failure.
 //
 // Example:
 //   write_field(w, "chat_id", "42") -> true
-fn write_field(w: MultipartWriter&, name: const u8[:], value: const u8[:]) -> bool {
+fn write_field(
+    w:            MultipartWriter&,
+    name:         const u8[:],
+    value:        const u8[:],
+    content_type: const u8[:] = "",
+) -> bool {
     guard !w.finished && w.boundary.len > 0 else { return false; }
+    guard !core::contains(value, w.boundary[..]) else { return false; }
+    guard content_type.len == 0 || !has_crlf_or_nul(content_type) else { return false; }
     let saved_len = w.body.len;
     var committed = false;
     defer if !committed { w.body.resize(saved_len); };
@@ -254,6 +262,10 @@ fn write_field(w: MultipartWriter&, name: const u8[:], value: const u8[:]) -> bo
     w.body.append(w.boundary[..]);
     w.body.append("\r\nContent-Disposition: ");
     guard format_content_disposition(name, "", w.body) else { return false; }
+    if content_type.len > 0 {
+        w.body.append("\r\nContent-Type: ");
+        w.body.append(content_type);
+    }
     w.body.append("\r\n\r\n");
     w.body.append(value);
     w.body.append("\r\n");
@@ -264,7 +276,7 @@ fn write_field(w: MultipartWriter&, name: const u8[:], value: const u8[:]) -> bo
 
 // Appends a binary or file upload part to `w` (RFC 7578 Section 4.2, Section 4.4).
 // Empty `content_type` defaults to `application/octet-stream`.
-// Rejects CR, LF, or NUL in `field_name`, `filename`, or `content_type`.
+// Rejects CR, LF, or NUL in `field_name`, `filename`, or `content_type`, and boundary collisions in `data`.
 //
 // Example:
 //   write_file(w, "document", "report.pdf", "application/pdf", pdf_bytes) -> true
@@ -276,6 +288,7 @@ fn write_file(
     data:         const u8[:],
 ) -> bool {
     guard !w.finished && w.boundary.len > 0 && filename.len > 0 else { return false; }
+    guard !core::contains(data, w.boundary[..]) else { return false; }
     let eff_ct = if content_type.len > 0 { content_type } else { "application/octet-stream" };
     guard !has_crlf_or_nul(eff_ct) else { return false; }
 

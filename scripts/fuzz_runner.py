@@ -51,6 +51,11 @@ LOG_FILE = LIT_DIR / "fuzz_background.log"
 MAX_EVOLVED_PER_TARGET = 1024
 MAX_NATIVE_EVOLVED_SAMPLE = 32
 MAX_NATIVE_BATCH_FILES = 64
+# Heavy public-key/KEM targets execute expensive big-integer/lattice math per seed (~150ms in debug+sancov),
+# so cap per-batch manifest preload to prevent hitting the 4x batch_seconds subprocess timeout during seed load.
+HEAVY_SANCOV_TARGETS: dict[str, tuple[int, int]] = {
+    "crypto_pk_kem": (64, 16),
+}
 
 VENDOR_ROOT = (
     Path(os.environ["WING_VENDOR_DIR"])
@@ -385,6 +390,7 @@ def isolate_native_crash(
         if res.returncode != 0:
             raw = Path(fpath).read_bytes()
             digest = hashlib.sha1(raw).hexdigest()[:12]
+            CRASH_DIR.mkdir(parents=True, exist_ok=True)
             crash_bin = CRASH_DIR / f"crash_{target}_{digest}.bin"
             crash_meta = CRASH_DIR / f"crash_{target}_{digest}.txt"
             crash_bin.write_bytes(raw)
@@ -403,6 +409,7 @@ def isolate_native_crash(
             print(f"\n[!] CRASH ISOLATED in target '{target}' -> {crash_bin}", flush=True)
             return
 
+    CRASH_DIR.mkdir(parents=True, exist_ok=True)
     crash_meta = CRASH_DIR / f"crash_native_{target}_{rng_seed}.txt"
     crash_meta.write_text(
         f"Mode: native\n"
@@ -544,10 +551,14 @@ def run_sancov_batch(
     evolved_target_dir.mkdir(parents=True, exist_ok=True)
     MANIFEST_DIR.mkdir(parents=True, exist_ok=True)
 
+    max_evolved, max_vendor = HEAVY_SANCOV_TARGETS.get(
+        target, (MAX_EVOLVED_PER_TARGET, len(batch_files))
+    )
     evolved_files = [str(p) for p in evolved_target_dir.iterdir() if p.is_file()]
-    if len(evolved_files) > MAX_EVOLVED_PER_TARGET:
-        evolved_files = random.sample(evolved_files, MAX_EVOLVED_PER_TARGET)
-    manifest_files = list(dict.fromkeys([*evolved_files, *batch_files]))
+    if len(evolved_files) > max_evolved:
+        evolved_files = random.sample(evolved_files, max_evolved)
+    vendor_slice = batch_files[:max_vendor]
+    manifest_files = list(dict.fromkeys([*evolved_files, *vendor_slice]))
 
     manifest_path = MANIFEST_DIR / f"batch_{batch_num}_{target}.txt"
     manifest_path.write_text("\n".join(manifest_files) + "\n", encoding="utf-8")

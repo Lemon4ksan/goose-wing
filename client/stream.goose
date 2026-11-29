@@ -152,6 +152,45 @@ fn has_error(dec: const ChunkedStreamDecoder&) -> bool {
 
 // Feeds incoming wire slice into incremental decoder and emits decoded payload bytes into `out`.
 // When `max_emit >= 0`, pauses consumption once `max_emit` bytes have been emitted.
+// Leaves `cursor` unchanged when `out.try_append` fails; sets `dec.state = Error`.
+//
+// Example:
+//   input = "Hello\r\n", cursor = 0, dec.chunk_bytes_remaining = 5
+//   returns: ok = true, cursor = 5 (out receives "Hello", dec.state = ChunkDataCrlf)
+fn step_chunk_data<B>(
+    dec:             ChunkedStreamDecoder&,
+    input:           const u8[:],
+    cursor:          i64&,
+    out:             B&,
+    initial_out_len: i64,
+    max_emit:        i64,
+) -> bool {
+    let avail = core::sub_sat_i64(input.len, cursor);
+    let needed = dec.chunk_bytes_remaining as i64;
+    var to_take = min(avail, needed);
+    if max_emit >= 0 {
+        let emitted = core::sub_sat_i64(out.len, initial_out_len);
+        let cap_rem = core::sub_sat_i64(max_emit, emitted);
+        to_take = min(to_take, cap_rem);
+    }
+
+    let end_pos = core::add_sat_i64(cursor, to_take);
+    guard out.try_append(input[cursor..end_pos]) else {
+        dec.state = ChunkedStreamState.Error;
+        return false;
+    }
+    cursor = end_pos;
+    dec.bytes_consumed_total = core::add_sat_u64(dec.bytes_consumed_total, to_take as! u64);
+    dec.chunk_bytes_remaining = core::sub_sat_u64(dec.chunk_bytes_remaining, to_take as! u64);
+
+    if dec.chunk_bytes_remaining == 0 {
+        dec.state = ChunkedStreamState.ChunkDataCrlf;
+        dec.crlf_step = 0;
+    }
+    return true;
+}
+
+// Feeds wire bytes into the streaming chunked decoder, writing decoded body bytes into `out`.
 // Returns `(bytes_consumed_from_input, ok)`.
 //
 // Example:
@@ -190,23 +229,8 @@ fn feed_chunked_stream<B>(
             cursor++;
             guard client_internal::step_chunk_trailer(dec, b) else { return cursor, false; }
         } else if dec.state == ChunkedStreamState.ChunkData {
-            let avail = input.len - cursor;
-            let needed = dec.chunk_bytes_remaining as i64;
-            var to_take = min(avail, needed);
-            if max_emit >= 0 {
-                let emitted = out.len - initial_out_len;
-                let cap_rem = max_emit - emitted;
-                to_take = min(to_take, cap_rem);
-            }
-
-            out.append(input[cursor..(cursor + to_take)]);
-            cursor += to_take;
-            dec.bytes_consumed_total += to_take as! u64;
-            dec.chunk_bytes_remaining -= to_take as! u64;
-
-            if dec.chunk_bytes_remaining == 0 {
-                dec.state = ChunkedStreamState.ChunkDataCrlf;
-                dec.crlf_step = 0;
+            guard step_chunk_data(dec, input, cursor, out, initial_out_len, max_emit) else {
+                return cursor, false;
             }
         }
     }
@@ -324,7 +348,10 @@ fn read_all<B>(reader: StreamReader&, out: B&) -> u64 {
         return emitted;
     }
 
-    out.append(reader.raw_data[reader.cursor..]);
+    guard out.try_append(reader.raw_data[reader.cursor..]) else {
+        reader.finished = true;
+        return 0;
+    }
     reader.cursor = reader.raw_data.len;
     reader.bytes_read = core::add_sat_u64(reader.bytes_read, remaining as! u64);
     reader.finished = true;

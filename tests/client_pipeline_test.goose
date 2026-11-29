@@ -51,15 +51,25 @@ fn test_site_for_cookies_and_rfc6265bis(t: lit::T&) {
         sub.assert_bytes_eq(sfc.registrable_domain[..], "example.com", "registrable domain is example.com");
 
         var netlog: u8[..128] = [];
-        cookie::format_site_for_cookies(sfc, netlog);
+        sub.assert_true(cookie::format_site_for_cookies(sfc, netlog), "format_site_for_cookies fits u8[..128]");
         sub.assert_contains(netlog[..], "https://example.com", "netlog contains site");
         sub.assert_contains(netlog[..], "schemefully_same=true", "netlog indicates schemefully same");
 
         let null_sfc = cookie::null_site_for_cookies();
         sub.assert_true(null_sfc.is_null, "null SFC");
         var null_netlog: u8[..128] = [];
-        cookie::format_site_for_cookies(null_sfc, null_netlog);
+        sub.assert_true(cookie::format_site_for_cookies(null_sfc, null_netlog), "null SFC formats cleanly");
         sub.assert_contains(null_netlog[..], "null; schemefully_same=false", "null SFC formats properly");
+
+        var long_sfc = http::SiteForCookies { is_null: false, schemefully_same: true, .. };
+        let _ = long_sfc.scheme.try_set("https");
+        for _ in 240 { let _ = long_sfc.registrable_domain.try_push('a'); }
+        var tiny_netlog: u8[..128] = "keep:";
+        sub.assert_false(
+            cookie::format_site_for_cookies(long_sfc, tiny_netlog),
+            "Alert #16: format_site_for_cookies fails closed on small fixed buffer",
+        );
+        sub.assert_bytes_eq(tiny_netlog[..], "keep:", "Alert #16: format_site_for_cookies rolls back out on overflow");
     };
 
     t.run("Schemeful First-Party Evaluation") { sub =>
@@ -1854,6 +1864,67 @@ fn test_goose2rfc_client_audit_regressions(t: lit::T&) {
     };
 }
 
+fn check_wave7_invalid_tls_and_sig(t: lit::T&) {
+    var long_path: u8[..300] = [];
+    for _ in 270 { long_path.push('a'); }
+    var bad_tls_cli = client::new_client(client::Config { tls_ca_file: long_path[..], .. });
+    t.assert_true(bad_tls_cli.has_invalid_tls_config, "Oversize tls_ca_file flags has_invalid_tls_config (EDGE-08)");
+
+    var bad_sig_cli = client::new_client(client::Config { sig_key_id: "k", sig_public_key: "short", .. });
+    t.assert_true(bad_sig_cli.has_invalid_sig_config, "Malformed sig_public_key flags has_invalid_sig_config");
+    let req_s = http::new_get("https://api.example.com/v1");
+    let u_s = core::new_url("https://api.example.com/v1");
+    let resp_s = http::Response { status_code: 200, .. };
+    t.assert_false(
+        client_internal::verify_response_signature(bad_sig_cli, req_s, u_s, "GET", req_s.headers, resp_s),
+        "Malformed sig_public_key fails closed in verify_response_signature",
+    );
+}
+
+fn check_wave7_doh_clone_and_https_only(t: lit::T&) {
+    var parent_cli = client::new_client(client::Config {
+        https_only:                true,
+        tls_use_system_roots:      false,
+        tls_require_ocsp_stapling: true,
+        tls_ca_file:               "/etc/ca.pem",
+        tls_crl_file:              "/etc/crl.der",
+        tls_client_cert_file:      "/etc/client.pem",
+        tls_client_key_file:       "/etc/client.key",
+        ..
+    });
+    let cloned = client_internal::clone_isolated_transport_client(parent_cli);
+    t.assert_true(cloned.https_only, "DoH clone preserves https_only");
+    t.assert_false(cloned.tls_use_system_roots, "DoH clone preserves tls_use_system_roots");
+    t.assert_true(cloned.tls_require_ocsp_stapling, "DoH clone preserves tls_require_ocsp_stapling");
+    t.assert_bytes_eq(cloned.tls_ca_file[..], "/etc/ca.pem", "DoH clone preserves tls_ca_file");
+    t.assert_bytes_eq(cloned.tls_crl_file[..], "/etc/crl.der", "DoH clone preserves tls_crl_file");
+    t.assert_bytes_eq(cloned.tls_client_cert_file[..], "/etc/client.pem", "DoH clone preserves mTLS cert");
+    t.assert_bytes_eq(cloned.tls_client_key_file[..], "/etc/client.key", "DoH clone preserves mTLS key");
+
+    var ws_conn = client::WsConn { .. };
+    var sse_conn = client::SseConn { .. };
+    t.assert_false(client::dial_ws(parent_cli, "ws://example.com/ws", ws_conn), "dial_ws enforces https_only (EDGE-08)");
+    t.assert_false(client::dial_sse(parent_cli, "http://example.com/ev", sse_conn), "dial_sse enforces https_only (EDGE-08)");
+}
+
+fn check_wave7_ssrf_hsts_and_boundary(t: lit::T&) {
+    var ws_conn = client::WsConn { .. };
+    var sse_conn = client::SseConn { .. };
+    var ssrf_cli = client::new_client();
+    ssrf_cli.ssrf_guard.enabled = true;
+    t.assert_false(client::dial_ws(ssrf_cli, "ws://169.254.169.254/latest", ws_conn), "dial_ws enforces ssrf_guard (EDGE-08)");
+    t.assert_false(client::dial_sse(ssrf_cli, "http://127.0.0.1:8080/ev", sse_conn), "dial_sse enforces ssrf_guard (EDGE-08)");
+
+    var hsts_cli = client::new_client();
+    http::hsts_cache_update(hsts_cli.hsts, "strict.example.com", "max-age=31536000", div_euclid(client::effective_clock_us(hsts_cli), 1000000));
+    t.assert_false(client::dial_ws(hsts_cli, "ws://strict.example.com/ws", ws_conn), "dial_ws rejects plaintext on HSTS host (EDGE-08)");
+    t.assert_false(client::dial_sse(hsts_cli, "http://strict.example.com/ev", sse_conn), "dial_sse rejects plaintext on HSTS host (EDGE-08)");
+
+    let b1, ok_b1 = http::generate_multipart_boundary();
+    let b2, ok_b2 = http::generate_multipart_boundary();
+    t.assert_true(ok_b1 && ok_b2 && b1.len == 45 && b1[..] != b2[..], "generate_multipart_boundary checked CSPRNG (EDGE-05)");
+}
+
 // ----------------------------------------------------------------------------
 // 32. Wave 7 Cryptographic Audit Regressions
 // ----------------------------------------------------------------------------
@@ -1900,59 +1971,73 @@ fn test_wave7_client_audit_regressions(t: lit::T&) {
     };
 
     t.run("Invalid TLS/sig config fail-closed, DoH clone TLS propagation, and live WS/SSE guards") { sub =>
-        var long_path: u8[..300] = [];
-        for _ in 270 { long_path.push('a'); }
-        var bad_tls_cli = client::new_client(client::Config { tls_ca_file: long_path[..], .. });
-        sub.assert_true(bad_tls_cli.has_invalid_tls_config, "Oversize tls_ca_file flags has_invalid_tls_config (EDGE-08)");
-
-        var bad_sig_cli = client::new_client(client::Config { sig_key_id: "k", sig_public_key: "short", .. });
-        sub.assert_true(bad_sig_cli.has_invalid_sig_config, "Malformed sig_public_key flags has_invalid_sig_config");
-        let req_s = http::new_get("https://api.example.com/v1");
-        let u_s = core::new_url("https://api.example.com/v1");
-        let resp_s = http::Response { status_code: 200, .. };
-        sub.assert_false(
-            client_internal::verify_response_signature(bad_sig_cli, req_s, u_s, "GET", req_s.headers, resp_s),
-            "Malformed sig_public_key fails closed in verify_response_signature",
-        );
-
-        var parent_cli = client::new_client(client::Config {
-            https_only:                true,
-            tls_use_system_roots:      false,
-            tls_require_ocsp_stapling: true,
-            tls_ca_file:               "/etc/ca.pem",
-            tls_crl_file:              "/etc/crl.der",
-            tls_client_cert_file:      "/etc/client.pem",
-            tls_client_key_file:       "/etc/client.key",
-            ..
-        });
-        let cloned = client_internal::clone_isolated_transport_client(parent_cli);
-        sub.assert_true(cloned.https_only, "DoH clone preserves https_only");
-        sub.assert_false(cloned.tls_use_system_roots, "DoH clone preserves tls_use_system_roots");
-        sub.assert_true(cloned.tls_require_ocsp_stapling, "DoH clone preserves tls_require_ocsp_stapling");
-        sub.assert_bytes_eq(cloned.tls_ca_file[..], "/etc/ca.pem", "DoH clone preserves tls_ca_file");
-        sub.assert_bytes_eq(cloned.tls_crl_file[..], "/etc/crl.der", "DoH clone preserves tls_crl_file");
-        sub.assert_bytes_eq(cloned.tls_client_cert_file[..], "/etc/client.pem", "DoH clone preserves mTLS cert");
-        sub.assert_bytes_eq(cloned.tls_client_key_file[..], "/etc/client.key", "DoH clone preserves mTLS key");
-
-        var ws_conn = client::WsConn { .. };
-        var sse_conn = client::SseConn { .. };
-        sub.assert_false(client::dial_ws(parent_cli, "ws://example.com/ws", ws_conn), "dial_ws enforces https_only (EDGE-08)");
-        sub.assert_false(client::dial_sse(parent_cli, "http://example.com/ev", sse_conn), "dial_sse enforces https_only (EDGE-08)");
-
-        var ssrf_cli = client::new_client();
-        ssrf_cli.ssrf_guard.enabled = true;
-        sub.assert_false(client::dial_ws(ssrf_cli, "ws://169.254.169.254/latest", ws_conn), "dial_ws enforces ssrf_guard (EDGE-08)");
-        sub.assert_false(client::dial_sse(ssrf_cli, "http://127.0.0.1:8080/ev", sse_conn), "dial_sse enforces ssrf_guard (EDGE-08)");
-
-        var hsts_cli = client::new_client();
-        http::hsts_cache_update(hsts_cli.hsts, "strict.example.com", "max-age=31536000", div_euclid(client::effective_clock_us(hsts_cli), 1000000));
-        sub.assert_false(client::dial_ws(hsts_cli, "ws://strict.example.com/ws", ws_conn), "dial_ws rejects plaintext on HSTS host (EDGE-08)");
-        sub.assert_false(client::dial_sse(hsts_cli, "http://strict.example.com/ev", sse_conn), "dial_sse rejects plaintext on HSTS host (EDGE-08)");
-
-        let b1, ok_b1 = http::generate_multipart_boundary();
-        let b2, ok_b2 = http::generate_multipart_boundary();
-        sub.assert_true(ok_b1 && ok_b2 && b1.len == 45 && b1[..] != b2[..], "generate_multipart_boundary checked CSPRNG (EDGE-05)");
+        check_wave7_invalid_tls_and_sig(sub);
+        check_wave7_doh_clone_and_https_only(sub);
+        check_wave7_ssrf_hsts_and_boundary(sub);
     };
+}
+
+fn check_alert11_multipart_collision(t: lit::T&) {
+    var mw, ok_mw = http::new_multipart_writer("FixedTestBoundary123");
+    t.assert_true(ok_mw, "new_multipart_writer accepts valid boundary");
+    t.assert_true(http::write_field(mw, "meta", "{\"a\":1}", "application/json"), "write_field accepts explicit content_type");
+    let len_before_inj = mw.body.len;
+    t.assert_false(
+        http::write_field(mw, "evil", "x\r\n--FixedTestBoundary123\r\nContent-Disposition: form-data; name=\"admin\""),
+        "Alert #11: write_field rejects boundary collision payload",
+    );
+    t.assert_eq(mw.body.len, len_before_inj, "Alert #11: write_field rolls back on boundary collision");
+    t.assert_false(
+        http::write_file(mw, "f", "a.txt", "text/plain", "abc--FixedTestBoundary123--"),
+        "Alert #11: write_file rejects boundary collision payload",
+    );
+    t.assert_eq(mw.body.len, len_before_inj, "Alert #11: write_file rolls back on boundary collision");
+}
+
+fn check_alert13_stream_fixed_capacity(t: lit::T&) {
+    var dec_ovf = client::ChunkedStreamDecoder { .. };
+    var tiny_chunk_out: u8[..4] = "ok";
+    let _, ok_ovf = client::feed_chunked_stream(dec_ovf, "6\r\n123456\r\n0\r\n\r\n", tiny_chunk_out);
+    t.assert_false(ok_ovf, "Alert #13: feed_chunked_stream fails closed on u8[..4] overflow");
+    t.assert_bytes_eq(tiny_chunk_out[..], "ok", "Alert #13: feed_chunked_stream rolls back out on overflow");
+
+    var resp_id = http::Response { status_code: 200, .. };
+    resp_id.body.append("0123456789");
+    var r_all = client::new_stream_reader(resp_id);
+    var tiny_all: u8[..4] = "hi";
+    t.assert_eq(client::read_all(r_all, tiny_all), 0, "Alert #13: read_all returns 0 on u8[..4] overflow");
+    t.assert_bytes_eq(tiny_all[..], "hi", "Alert #13: read_all preserves out on overflow");
+
+    var r_chk = client::new_stream_reader(resp_id);
+    var tiny_chk: u8[..4] = [];
+    let st_chk, eof_chk = client::read_chunk(r_chk, 10, tiny_chk);
+    t.assert_true(
+        st_chk == client::StreamReadStatus.Error && !eof_chk,
+        "Alert #13: read_chunk returns Error on u8[..4] identity overflow",
+    );
+}
+
+fn check_alert14_invalid_proxy_fail_closed(t: lit::T&) {
+    var long_proxy: u8[..300] = "http://";
+    for _ in 260 { let _ = long_proxy.try_push('p'); }
+    let _ = long_proxy.try_append(".example:8080");
+    var bad_proxy_cli = client::new_client(client::Config { proxy_url: long_proxy[..], .. });
+    t.assert_true(bad_proxy_cli.has_invalid_proxy_config, "Alert #14: oversized proxy_url sets has_invalid_proxy_config");
+    var eff_p: u8[..256] = [];
+    let _, ok_hp = client_internal::resolve_effective_hop_proxy(bad_proxy_cli, "example.com", true, eff_p);
+    t.assert_false(ok_hp, "Alert #14: resolve_effective_hop_proxy fails closed on invalid proxy config");
+    let cloned_bp = client_internal::clone_isolated_transport_client(bad_proxy_cli);
+    t.assert_true(cloned_bp.has_invalid_proxy_config, "Alert #14: DoH clone preserves has_invalid_proxy_config");
+    var ws_conn = client::WsConn { .. };
+    t.assert_false(client::dial_ws(bad_proxy_cli, "wss://example.com/ws", ws_conn), "Alert #14: dial_ws fails closed on invalid proxy config");
+    t.assert_true(client::set_proxy(bad_proxy_cli, ""), "Alert #14: set_proxy(\"\") clears invalid proxy state");
+    t.assert_false(bad_proxy_cli.has_invalid_proxy_config, "Alert #14: has_invalid_proxy_config cleared after set_proxy");
+}
+
+fn test_security_alerts_11_16_regressions(t: lit::T&) {
+    check_alert11_multipart_collision(t);
+    check_alert13_stream_fixed_capacity(t);
+    check_alert14_invalid_proxy_fail_closed(t);
 }
 
 fn main() {
@@ -1990,6 +2075,7 @@ fn main() {
     lit::run_case(runner, "30. Chromium-Style Multi-Component Pipeline Integration", test_chromium_multi_component_pipeline_integration);
     lit::run_case(runner, "31. goose2rfc Client Pipeline Audit Regressions", test_goose2rfc_client_audit_regressions);
     lit::run_case(runner, "32. Wave 7 Cryptographic Audit Regressions", test_wave7_client_audit_regressions);
+    lit::run_case(runner, "33. Security Alerts #11-#16 Regressions", test_security_alerts_11_16_regressions);
 
     let ok = lit::finish(runner);
     assert(ok);
