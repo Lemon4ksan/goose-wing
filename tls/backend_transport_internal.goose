@@ -114,7 +114,7 @@ recursive fn endpoint_feed_slot_rx(slot: TlsBackendTransportSlot&, fd: i64, time
         if fed0 > 0 || fst0 == tls::TlsBackendStatus.WantWrite { return 1; }
     }
     var rx: u8[16640] = [0; 16640];
-    let recvd = net::fd_recv(fd, rx[..], timeout_ms);
+    let recvd = tls_fd_recv_deadline(fd, rx[..], core::monotonic_now(), timeout_ms);
     if recvd == -2 { return -2; }
     // RFC 8446 Section 6.1: Closure Alerts - TCP EOF before close_notify is a truncation/error, not clean close.
     guard recvd > 0 && recvd <= rx.len else { return -1; }
@@ -325,9 +325,7 @@ recursive fn pure_read_exact_deadline(
     guard fd > 0 && dst.len > 0 else { return false; }
     var total_read: i64 = 0;
     while total_read < dst.len {
-        let rem_ms, ok_t = pure_remaining_timeout_ms(start_inst, timeout_ms);
-        guard ok_t else { return false; }
-        let recvd = net::fd_recv(fd, dst[total_read..], rem_ms);
+        let recvd = tls_fd_recv_deadline(fd, dst[total_read..], start_inst, timeout_ms);
         guard recvd > 0 else { return false; }
         total_read = core::add_sat_i64(total_read, recvd);
     }

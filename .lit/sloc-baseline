@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 428 171617 121792 1380492 15033 -1 1664
+TOTAL 428 171635 121804 1380629 15034 -1 1664
 DIR . 4 396 401 2160 31 0
 DIR auth 23 5761 4581 47354 617 33
 DIR cli 6 2319 1799 18892 119 30
@@ -20,7 +20,7 @@ DIR realtime 10 4649 3334 36498 557 49
 DIR rfc 7 1488 1102 12216 204 0
 DIR security 15 4927 3549 39027 432 45
 DIR server 37 20049 12632 152256 1062 166
-DIR tls 45 19670 14941 162801 1725 205
+DIR tls 45 19688 14953 162938 1726 205
 DIR wire 9 3057 2019 22732 338 26
 FILE core.goose 12 12 56 3 100 -1 0
 FILE rfc.goose 10 10 44 4 100 -1 0
@@ -305,7 +305,7 @@ FILE tls/backend.goose 438 370 3763 35 84 -1 3
 FILE tls/backend_native_internal.goose 176 109 1335 11 62 -1 1
 FILE tls/backend_pure_hs_internal.goose 1066 768 9551 12 72 -1 0
 FILE tls/backend_pure_internal.goose 622 427 5053 19 69 -1 8
-FILE tls/backend_transport_internal.goose 363 301 2910 4 83 -1 6
+FILE tls/backend_transport_internal.goose 361 298 2894 4 83 -1 6
 FILE tls/cert_compression.goose 132 89 899 18 67 -1 0
 FILE tls/client_handshake.goose 28 33 191 4 118 -1 0
 FILE tls/crl.goose 156 124 1296 24 79 -1 3
@@ -335,7 +335,7 @@ FILE tls/sct.goose 199 151 1789 30 76 -1 5
 FILE tls/server_handshake.goose 93 81 696 20 87 -1 0
 FILE tls/session.goose 565 486 4575 38 86 -1 4
 FILE tls/session_codec_internal.goose 685 559 5742 58 82 -1 9
-FILE tls/session_internal.goose 551 405 4376 25 74 -1 11
+FILE tls/session_internal.goose 571 420 4529 26 74 -1 11
 FILE tls/session_slot_internal.goose 783 590 6176 17 75 -1 16
 FILE tls/session_wire_internal.goose 593 438 4415 59 74 -1 1
 FILE tls/stream.goose 215 201 1935 24 93 -1 1
