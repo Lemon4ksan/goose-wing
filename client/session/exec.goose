@@ -9,6 +9,7 @@ import core;
 import rfc.http;
 import http.request;
 import http.response;
+import http.headers;
 import net.retry;
 import client.interceptor;
 import client.client;
@@ -25,8 +26,13 @@ fn zeroize_secret_request_bufs(req: http::Request&, is_secret: bool) {
 }
 
 // Executes an HTTP request through application interceptors, retry budgets, circuit breakers,
-// and the composable L7 client stage pipeline.
-fn execute_request(session: Client&, req: const http::Request&) -> http::Response, http::Error {
+// and the composable L7 client stage pipeline, spilling oversized (> 8 KB) response headers
+// into caller-owned `out_arena`.
+fn execute_request_with_arena(
+    session:   Client&,
+    req:       const http::Request&,
+    out_arena: http::OverflowArena&,
+) -> http::Response, http::Error {
     let start_us = effective_clock_us(session);
     let now_ns = core::mul_sat_i64(start_us, 1000);
 
@@ -69,7 +75,7 @@ fn execute_request(session: Client&, req: const http::Request&) -> http::Respons
             session.base_url[..],
         );
 
-        let resp, err = client_internal::execute_request_inner(session, final_req);
+        let resp, err = client_internal::execute_request_inner_with_arena(session, final_req, out_arena);
         final_resp = copy(resp);
         final_err = err;
         client_internal::evaluate_response_retry_after(session, target_host, final_resp, now_ns);
@@ -97,4 +103,11 @@ fn execute_request(session: Client&, req: const http::Request&) -> http::Respons
     client_internal::apply_app_interceptors_response(session.pipeline, final_req, final_resp, final_err, total_dur_us);
     client_internal::record_client_har_telemetry(session, final_req, final_resp, total_dur_us);
     return final_resp, final_err;
+}
+
+// Executes an HTTP request through application interceptors, retry budgets, circuit breakers,
+// and the composable L7 client stage pipeline.
+fn execute_request(session: Client&, req: const http::Request&) -> http::Response, http::Error {
+    var scratch_arena = http::OverflowArena { .. };
+    return execute_request_with_arena(session, req, scratch_arena);
 }

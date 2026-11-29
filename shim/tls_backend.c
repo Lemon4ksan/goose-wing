@@ -1121,17 +1121,20 @@ static int ossl_open_ep(wing_tls_ep_t *ep, wing_tls_ro ca_file, wing_tls_ro cert
 }
 
 #ifdef _WIN32
+#ifndef SCH_CRED_REVOCATION_CHECK_CACHE_ONLY
+#define SCH_CRED_REVOCATION_CHECK_CACHE_ONLY 0x00004000
+#endif
 static int schannel_open_ep(wing_tls_ep_t *ep) {
     if (!schannel_probe()) return WING_TLS_ST_UNAVAILABLE;
     if (ep->is_server) return WING_TLS_ST_UNAVAILABLE;
     if (!ep->insecure_skip_verify && !ep->use_system_roots) return WING_TLS_ST_VERIFY_ERR;
     if (!ep->insecure_skip_verify && ep->sni[0] == '\0') return WING_TLS_ST_VERIFY_ERR;
     DWORD flags = SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
-    flags |=
-        ep->insecure_skip_verify
-            ? (SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_IGNORE_NO_REVOCATION_CHECK |
-               SCH_CRED_IGNORE_REVOCATION_OFFLINE)
-            : (SCH_CRED_AUTO_CRED_VALIDATION | SCH_CRED_REVOCATION_CHECK_CHAIN | SCH_CRED_IGNORE_NO_REVOCATION_CHECK);
+    flags |= ep->insecure_skip_verify ? (SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_IGNORE_NO_REVOCATION_CHECK |
+                                         SCH_CRED_IGNORE_REVOCATION_OFFLINE)
+                                      : (SCH_CRED_AUTO_CRED_VALIDATION | SCH_CRED_REVOCATION_CHECK_CHAIN |
+                                         SCH_CRED_REVOCATION_CHECK_CACHE_ONLY | SCH_CRED_IGNORE_NO_REVOCATION_CHECK |
+                                         SCH_CRED_IGNORE_REVOCATION_OFFLINE);
 
     wing_sch_tls_params_t tp;
     memset(&tp, 0, sizeof(tp));

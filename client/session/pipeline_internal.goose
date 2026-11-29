@@ -30,12 +30,13 @@ inline fn handle_cached_redirect_hit(
     out_err:              http::Error&,
     cache_revalidate_idx: i64&,
     v_cache:              wire::StageVerdict,
+    out_arena:            const http::OverflowArena&,
 ) -> wire::StageVerdict {
     out_err = http::Error { .. };
     let can_redir = http::is_redirect(out_resp) &&
         wire::is_egress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_OUT_REDIRECT);
     guard can_redir else { return v_cache; }
-    let redir_v = stage_client_redirect(session, ctx, out_resp, parsed_initial, out_err);
+    let redir_v = stage_client_redirect(session, ctx, out_resp, parsed_initial, out_err, out_arena);
     let is_follow = match redir_v { FollowRedirect => true, _ => false };
     if is_follow {
         cache_revalidate_idx = -1;
@@ -57,6 +58,7 @@ fn run_preflight_cache_lookup(
     out_resp:             http::Response&,
     out_err:              http::Error&,
     cache_revalidate_idx: i64&,
+    out_arena:            const http::OverflowArena&,
 ) -> wire::StageVerdict {
     var cache_hdrs = copy(ctx.headers);
     let cookie_stage_on = wire::is_ingress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_IN_COOKIE_LOAD);
@@ -86,7 +88,7 @@ fn run_preflight_cache_lookup(
     match v_cache {
         ShortCircuit _ => {
             return handle_cached_redirect_hit(
-                session, parsed_initial, ctx, out_resp, out_err, cache_revalidate_idx, v_cache,
+                session, parsed_initial, ctx, out_resp, out_err, cache_revalidate_idx, v_cache, out_arena,
             );
         },
         Abort ab => {
@@ -151,6 +153,7 @@ fn run_client_preflight_stages<UserStage>(
     out_err:              http::Error&,
     cache_revalidate_idx: i64&,
     user_stage:           UserStage&,
+    out_arena:            const http::OverflowArena&,
 ) -> wire::StageVerdict {
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
     var parsed_initial, _ = core::parse_url(raw_eff_url[..]);
@@ -178,7 +181,7 @@ fn run_client_preflight_stages<UserStage>(
     }
     if wire::is_ingress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_IN_CACHE_LOOKUP) {
         let v_cache = run_preflight_cache_lookup(
-            session, req, parsed_initial, cache_ts, ctx, out_resp, out_err, cache_revalidate_idx,
+            session, req, parsed_initial, cache_ts, ctx, out_resp, out_err, cache_revalidate_idx, out_arena,
         );
         var cp = wire::begin_pipeline();
         if !cp.step(v_cache) {
@@ -393,6 +396,7 @@ fn dispatch_client_egress_stage(
     cache_revalidate_idx: i64,
     out_resp:             http::Response&,
     out_err:              http::Error&,
+    out_arena:            const http::OverflowArena&,
 ) -> wire::StageVerdict {
     if stage_id == wire::STAGE_ID_CLI_OUT_AUTH_CHALLENGE {
         let auth_v = stage_client_auth_challenge(session, ctx, current_url, samesite_eval, safe_method, out_resp);
@@ -414,6 +418,7 @@ fn dispatch_client_egress_stage(
             client::effective_clock_us(session),
             session.jar,
             session.enable_cookie_jar,
+            out_arena,
         );
     }
     if stage_id == wire::STAGE_ID_CLI_OUT_ALT_SVC {
@@ -445,10 +450,11 @@ fn dispatch_client_egress_stage(
             session.enable_compression_dict,
             max_dict,
             session.auto_decompress,
+            out_arena,
         );
     }
     if stage_id == wire::STAGE_ID_CLI_OUT_DECOMPRESS {
-        return run_client_decompress_and_limit_stage(session, req, current_url, ctx, out_resp, out_err);
+        return run_client_decompress_and_limit_stage(session, req, current_url, ctx, out_resp, out_err, out_arena);
     }
     if stage_id == wire::STAGE_ID_CLI_OUT_CACHE_STORE {
         return stage_cache_store(
@@ -464,7 +470,7 @@ fn dispatch_client_egress_stage(
         );
     }
     if stage_id == wire::STAGE_ID_CLI_OUT_REDIRECT {
-        return stage_client_redirect(session, ctx, out_resp, current_url, out_err);
+        return stage_client_redirect(session, ctx, out_resp, current_url, out_err, out_arena);
     }
     return wire::StageVerdict.Continue;
 }
@@ -481,6 +487,7 @@ fn run_client_post_hop_stages<UserStage>(
     out_resp:             http::Response&,
     out_err:              http::Error&,
     user_stage:           UserStage&,
+    out_arena:            const http::OverflowArena&,
 ) -> wire::StageVerdict {
     var p = wire::begin_pipeline();
     if !client::is_noop_stage(user_stage) {
@@ -522,7 +529,7 @@ fn run_client_post_hop_stages<UserStage>(
         } else {
             dispatch_client_egress_stage(
                 stage_id, session, ctx, req, current_url, samesite_eval, safe_method,
-                cache_ts, cache_revalidate_idx, out_resp, out_err,
+                cache_ts, cache_revalidate_idx, out_resp, out_err, out_arena,
             )
         };
         if !p.step(v) {
@@ -572,6 +579,7 @@ fn execute_client_auth_retry_hop<UserStage>(
     resp:                 http::Response&,
     hop_err:              http::Error&,
     user_stage:           UserStage&,
+    out_arena:            http::OverflowArena&,
 ) -> wire::StageVerdict, bool {
     let retry_start_us = client::effective_clock_us(session);
     if wire::is_ingress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_IN_INTERCEPTOR_AUTH) {
@@ -582,7 +590,7 @@ fn execute_client_auth_retry_hop<UserStage>(
         );
         apply_client_request_signature(session, ctx, current_url);
     }
-    resp, hop_err = execute_mock_or_echo_hop(session, ctx, current_url);
+    resp, hop_err = execute_mock_or_echo_hop(session, ctx, current_url, out_arena);
     let retry_dur_us = core::sub_sat_i64(client::effective_clock_us(session), retry_start_us);
     apply_network_interceptors_response(session.pipeline, resp, ctx.redirect_count, retry_dur_us);
     guard http::ok(hop_err) else { return wire::StageVerdict.Abort { err_code: hop_err.code }, false; }
@@ -592,7 +600,7 @@ fn execute_client_auth_retry_hop<UserStage>(
 
     let post_v = run_client_post_hop_stages(
         session, ctx, req, current_url, samesite_eval, safe_method,
-        cache_ts, cache_revalidate_idx, resp, hop_err, user_stage,
+        cache_ts, cache_revalidate_idx, resp, hop_err, user_stage, out_arena,
     );
     return post_v, true;
 }
@@ -641,13 +649,14 @@ fn run_client_auth_retry_loop<UserStage>(
     hop_err:       http::Error&,
     user_stage:    UserStage&,
     post_v:        wire::StageVerdict&,
+    out_arena:     http::OverflowArena&,
 ) -> bool {
     for _ in 2 {
         let is_retry_auth = match post_v { RetryAuth => true, _ => false };
         guard is_retry_auth else { break; }
         let next_v, retry_ok = execute_client_auth_retry_hop(
             session, ctx, req, current_url, samesite_eval, safe_method,
-            cache_ts, hop_reval_idx, resp, hop_err, user_stage,
+            cache_ts, hop_reval_idx, resp, hop_err, user_stage, out_arena,
         );
         guard retry_ok else { return false; }
         post_v = next_v;
@@ -662,12 +671,13 @@ fn resolve_redirect_hop_cache_verdict(
     v_redir_cache: wire::StageVerdict,
     resp:          http::Response&,
     hop_err:       http::Error&,
+    out_arena:     const http::OverflowArena&,
 ) -> bool {
     let is_sc = match v_redir_cache { ShortCircuit _ => true, _ => false };
     let can_follow = is_sc && http::is_redirect(resp) &&
         wire::is_egress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_OUT_REDIRECT);
     if can_follow {
-        let redir_v = stage_client_redirect(session, ctx, resp, current_url, hop_err);
+        let redir_v = stage_client_redirect(session, ctx, resp, current_url, hop_err, out_arena);
         let redir_done = resolve_client_verdict_outcome(
             redir_v, resp, hop_err, "aborted by client redirect stage",
         );
@@ -692,6 +702,7 @@ fn execute_single_client_hop_iteration<UserStage>(
     resp:                 http::Response&,
     hop_err:              http::Error&,
     user_stage:           UserStage&,
+    out_arena:            http::OverflowArena&,
 ) -> bool {
     let chain_len = ctx.url_chain.len;
     let last_idx = core::sub_sat_i64(chain_len, 1);
@@ -722,12 +733,14 @@ fn execute_single_client_hop_iteration<UserStage>(
         );
         hop_reval_idx = r_idx;
         if !pre_p.step(v_redir_cache) {
-            return resolve_redirect_hop_cache_verdict(session, ctx, current_url, v_redir_cache, resp, hop_err);
+            return resolve_redirect_hop_cache_verdict(
+                session, ctx, current_url, v_redir_cache, resp, hop_err, out_arena,
+            );
         }
     }
 
     let hop_start_us = client::effective_clock_us(session);
-    resp, hop_err = execute_mock_or_echo_hop(session, ctx, current_url);
+    resp, hop_err = execute_mock_or_echo_hop(session, ctx, current_url, out_arena);
     guard http::ok(hop_err) else { return true; }
     guard check_response_body_size_limit(session, resp, hop_err) else { return true; }
     ctx.body_consumed = true;
@@ -737,16 +750,25 @@ fn execute_single_client_hop_iteration<UserStage>(
 
     var post_v = run_client_post_hop_stages(
         session, ctx, req, current_url, samesite_eval, safe_method,
-        cache_ts, hop_reval_idx, resp, hop_err, user_stage,
+        cache_ts, hop_reval_idx, resp, hop_err, user_stage, out_arena,
     );
     guard run_client_auth_retry_loop(
         session, ctx, req, current_url, samesite_eval, safe_method,
-        cache_ts, hop_reval_idx, resp, hop_err, user_stage, post_v,
+        cache_ts, hop_reval_idx, resp, hop_err, user_stage, post_v, out_arena,
     ) else {
         return true;
     }
 
     return resolve_client_verdict_outcome(post_v, resp, hop_err, "aborted by client egress stage");
+}
+
+fn execute_request_inner_with_arena(
+    session:   client::Client&,
+    req:       const http::Request&,
+    out_arena: http::OverflowArena&,
+) -> http::Response, http::Error {
+    var noop = wire::NoOpStage {};
+    return client::execute_pipeline_with_stage_and_arena(session, req, noop, out_arena);
 }
 
 fn execute_request_inner(session: client::Client&, req: const http::Request&) -> http::Response, http::Error {

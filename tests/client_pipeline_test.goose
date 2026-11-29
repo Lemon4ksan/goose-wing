@@ -2057,6 +2057,50 @@ fn test_security_alerts_11_16_regressions(t: lit::T&) {
     check_tls_fd_recv_deadline_virtual_and_dst(t);
 }
 
+fn test_client_overflow_arena_headers(t: lit::T&) {
+    t.run("client::do_with_arena executes requests and populates caller arena") { sub =>
+        var session = client::new_session(client::Config { .. });
+        client::mock_route(session, "GET", "https://arena.example/page", 200, "ok-body");
+        client::add_mock_header(session, "Content-Type", "text/html");
+        var arena = http::OverflowArena { .. };
+        let req = http::new_get("https://arena.example/page");
+        let resp, err = client::do_with_arena(session, req, arena);
+        sub.assert_true(http::ok(err), "do_with_arena succeeds");
+        sub.assert_eq(resp.status_code, 200, "do_with_arena returns 200");
+        sub.assert_bytes_eq(resp.body[..], "ok-body", "do_with_arena body preserved");
+        sub.assert_bytes_eq(
+            http::header_spill(resp, arena, "Content-Type"),
+            "text/html",
+            "header_spill resolves stack header",
+        );
+    };
+
+    t.run("parse_response_headers_spill handles >8 KB CSP while keeping core headers on stack") { sub =>
+        var raw: u8[>..] = [];
+        raw.append("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: ");
+        for _ in 10240 { raw.push('x'); }
+        raw.append("\r\nContent-Length: 5\r\n\r\n");
+
+        var resp = http::Response { .. };
+        var arena = http::OverflowArena { .. };
+        let ok = wing::parse_response_headers_spill(raw[..], resp, arena);
+        sub.assert_true(ok, "10 KB CSP header block parses via OverflowArena");
+        sub.assert_eq(resp.status_code, 200, "status 200 parsed");
+        sub.assert_bytes_eq(
+            http::header(resp, "Content-Type"),
+            "text/html; charset=utf-8",
+            "Content-Type stays in fast stack HeaderMap",
+        );
+        sub.assert_bytes_eq(
+            http::header(resp, "Content-Length"),
+            "5",
+            "Content-Length stays in fast stack HeaderMap",
+        );
+        let csp = http::header_spill(resp, arena, "Content-Security-Policy");
+        sub.assert_eq(csp.len, 10240, "10 KB CSP value preserved in OverflowArena");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("HTTP Client, Interceptors, and Pipeline Verification Suite", lit::Verbosity.Verbose);
 
@@ -2093,6 +2137,7 @@ fn main() {
     lit::run_case(runner, "31. goose2rfc Client Pipeline Audit Regressions", test_goose2rfc_client_audit_regressions);
     lit::run_case(runner, "32. Wave 7 Cryptographic Audit Regressions", test_wave7_client_audit_regressions);
     lit::run_case(runner, "33. Security Alerts #11-#16 Regressions", test_security_alerts_11_16_regressions);
+    lit::run_case(runner, "34. Client OverflowArena (>8 KB Headers) & do_with_arena", test_client_overflow_arena_headers);
 
     let ok = lit::finish(runner);
     assert(ok);

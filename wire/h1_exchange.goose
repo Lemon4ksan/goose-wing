@@ -143,6 +143,16 @@ fn strip_conflicting_content_length(resp: Response&) {
     resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_CONTENT_LENGTH);
 }
 
+fn strip_conflicting_content_length_spill(resp: Response&, arena: http::OverflowArena&) {
+    guard http::has_header_spill(resp.headers, arena, "Transfer-Encoding") &&
+        http::has_header_spill(resp.headers, arena, "Content-Length") else {
+        return;
+    }
+    resp.had_te_cl_conflict = true;
+    let _ = http::remove_header_spill(resp.headers, arena, "content-length");
+    resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_CONTENT_LENGTH);
+}
+
 inline fn split_next_strict_crlf_line(hb: const u8[:], offset: i64&) -> const u8[:], bool {
     let rem = hb[offset..];
     let rel_nl = rem.index_of_byte('\n');
@@ -171,8 +181,9 @@ fn parse_h1_header_block(
     resp.had_te_cl_conflict = false;
 
     let hb = if core::ends_with(header_bytes, "\r\n") { header_bytes[..^2] } else { header_bytes };
+    let hb_len = hb.len;
     var offset: i64 = 0;
-    while offset < hb.len {
+    while offset < hb_len {
         let line, line_ok = split_next_strict_crlf_line(hb, offset);
         guard line_ok else { return false; }
         let col = line.index_of_byte(':');
@@ -202,6 +213,54 @@ fn parse_h1_header_block(
     return true;
 }
 
+// Parses HTTP/1.x response headers into `resp.headers` with up to 64 KB spill into `arena`.
+//
+// Example:
+//   header_bytes = "Content-Type: text/html\r\nContent-Length: 4\r\n"
+//   returns: true, populates resp.headers (and arena if > 8 KB)
+fn parse_h1_header_block_spill(
+    header_bytes: const u8[:],
+    resp:         Response&,
+    arena:        http::OverflowArena&,
+) -> bool {
+    resp.headers.clear();
+    http::reset_overflow_arena(arena);
+    resp.presence_mask = 0;
+    resp.had_te_cl_conflict = false;
+
+    let hb = if core::ends_with(header_bytes, "\r\n") { header_bytes[..^2] } else { header_bytes };
+    let hb_len = hb.len;
+    var offset: i64 = 0;
+    while offset < hb_len {
+        let line, line_ok = split_next_strict_crlf_line(hb, offset);
+        guard line_ok else { return false; }
+        let col = line.index_of_byte(':');
+        guard col > 0 else { return false; }
+
+        let hname = line[..col];
+        let raw_val = line[(col + 1)..];
+        let v_lead = raw_val.trim_lws_start();
+        let v_trim = v_lead.trim_lws_end();
+        let lead_spaces = raw_val.len - v_lead.len;
+        let v_start = col + 1 + lead_spaces;
+        let v_len = v_trim.len;
+        let hval = line[v_start..(v_start + v_len)];
+
+        guard http::is_valid_header_name(hname) && http::is_valid_header_value(hval) else { return false; }
+        if hname.eq_ascii_fold("content-length") {
+            let cl_u, cl_ok = hval.parse_u64_dec();
+            let prev_cl = http::header_spill(resp, arena, "Content-Length");
+            guard cl_ok && cl_u <= 0x7FFFFFFFFFFFFFFF && (prev_cl.len == 0 || prev_cl == hval) else {
+                return false;
+            }
+        }
+        guard http::append_header_spill(resp.headers, arena, hname, hval) else { return false; }
+        http::update_response_presence(resp, hname);
+    }
+    strip_conflicting_content_length_spill(resp, arena);
+    return true;
+}
+
 // Splits response header block into status line and headers, parsing both into resp.
 //
 // Example:
@@ -227,6 +286,38 @@ fn parse_response_headers(header_block: const u8[:], resp: Response&) -> bool {
     guard has_cr && status_line.len >= 12 && !status_line.contains_byte('\r') else { return false; }
     guard parse_h1_status_line(status_line, resp) && headers_part.len > 0 else { return false; }
     return parse_h1_header_block(headers_part, resp);
+}
+
+// Splits a response header block into status line and headers, spilling oversized fields into `arena`.
+//
+// Example:
+//   header_block = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+//   returns: true, resp.status_code = 200
+fn parse_response_headers_spill(
+    header_block: const u8[:],
+    resp:         Response&,
+    arena:        http::OverflowArena&,
+) -> bool {
+    let trimmed_4, had_4 = header_block.strip_suffix("\r\n\r\n");
+    let raw_block = if had_4 {
+        trimmed_4
+    } else {
+        let trimmed_2, had_2 = header_block.strip_suffix("\r\n");
+        if had_2 { trimmed_2 } else { header_block }
+    };
+    let status_cr, headers_part, has_lf = raw_block.split_once_byte('\n');
+    if !has_lf {
+        guard !raw_block.contains_byte('\r') else { return false; }
+        resp.headers.clear();
+        http::reset_overflow_arena(arena);
+        resp.presence_mask = 0;
+        resp.had_te_cl_conflict = false;
+        return parse_h1_status_line(raw_block, resp);
+    }
+    let status_line, has_cr = status_cr.strip_suffix("\r");
+    guard has_cr && status_line.len >= 12 && !status_line.contains_byte('\r') else { return false; }
+    guard parse_h1_status_line(status_line, resp) && headers_part.len > 0 else { return false; }
+    return parse_h1_header_block_spill(headers_part, resp, arena);
 }
 
 // ---- 4. Body Streaming Pumps ------------------------------------------------
@@ -509,6 +600,22 @@ fn has_rogue_empty_status_framing(method: const u8[:], status: i32, headers: con
     return !ok_cl || cl_val > 0;
 }
 
+fn has_rogue_empty_status_framing_spill(
+    method:  const u8[:],
+    status:  i32,
+    headers: const HeaderMap&,
+    arena:   const http::OverflowArena&,
+) -> bool {
+    guard !method.eq_ascii_fold("HEAD") && (status == 204 || status == 304) else { return false; }
+    if http::has_header_spill(headers, arena, "Transfer-Encoding") {
+        return true;
+    }
+    let cl = http::get_header_spill(headers, arena, "Content-Length").trim_lws();
+    guard cl.len > 0 else { return false; }
+    let cl_val, ok_cl = cl.parse_u64_dec();
+    return !ok_cl || cl_val > 0;
+}
+
 fn headers_have_connection_token(headers: const HeaderMap&, token: const u8[:]) -> bool {
     for &hdr in headers.entries {
         if http::entry_name(headers, hdr).eq_ascii_fold("connection") {
@@ -520,18 +627,70 @@ fn headers_have_connection_token(headers: const HeaderMap&, token: const u8[:]) 
     return false;
 }
 
+fn headers_have_connection_token_spill(
+    headers: const HeaderMap&,
+    token:   const u8[:],
+    arena:   const http::OverflowArena&,
+) -> bool {
+    for &hdr in headers.entries {
+        if http::entry_name_spill(headers, arena, hdr).eq_ascii_fold("connection") {
+            if client::header_has_token(http::entry_value_spill(headers, arena, hdr), token) {
+                return true;
+            }
+        }
+    }
+    for &hdr in arena.spill_entries {
+        if http::entry_name_spill(headers, arena, hdr).eq_ascii_fold("connection") {
+            if client::header_has_token(http::entry_value_spill(headers, arena, hdr), token) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn append_te_header_value(raw_val: const u8[:], out_te: u8[..256]&) -> bool {
+    let val = raw_val.trim_lws();
+    guard val.len > 0 else { return false; }
+    if out_te.len > 0 {
+        guard out_te.try_append(", ") else { return false; }
+    }
+    return out_te.try_append(val);
+}
+
 fn collect_h1_response_te(headers: const HeaderMap&, out_te: u8[..256]&) -> bool {
     out_te.clear();
     var committed = false;
     defer if !committed { out_te.clear(); };
     for &hdr in headers.entries {
         if http::entry_name(headers, hdr).eq_ascii_fold("transfer-encoding") {
-            let val = http::entry_value(headers, hdr).trim_lws();
-            guard val.len > 0 else { return false; }
-            if out_te.len > 0 {
-                guard out_te.try_append(", ") else { return false; }
+            guard append_te_header_value(http::entry_value(headers, hdr), out_te) else { return false; }
+        }
+    }
+    committed = true;
+    return out_te.len > 0;
+}
+
+fn collect_h1_response_te_spill(
+    headers: const HeaderMap&,
+    out_te:  u8[..256]&,
+    arena:   const http::OverflowArena&,
+) -> bool {
+    out_te.clear();
+    var committed = false;
+    defer if !committed { out_te.clear(); };
+    for &hdr in headers.entries {
+        if http::entry_name_spill(headers, arena, hdr).eq_ascii_fold("transfer-encoding") {
+            guard append_te_header_value(http::entry_value_spill(headers, arena, hdr), out_te) else {
+                return false;
             }
-            guard out_te.try_append(val) else { return false; }
+        }
+    }
+    for &hdr in arena.spill_entries {
+        if http::entry_name_spill(headers, arena, hdr).eq_ascii_fold("transfer-encoding") {
+            guard append_te_header_value(http::entry_value_spill(headers, arena, hdr), out_te) else {
+                return false;
+            }
         }
     }
     committed = true;
@@ -604,18 +763,75 @@ fn pump_eof_response_body(
     return false;
 }
 
-fn pump_response_body(
+struct H1ResponseFraming {
+    resp_conn_close: bool = false,
+    rogue_empty:     bool = false,
+    has_te:          bool = false,
+    te_ok:           bool = false,
+    keep_alive:      bool = false,
+    is_tunnel_open:  bool = false,
+}
+
+fn pump_empty_or_upgrade_response(
+    conn:     net::PooledConnection&,
+    status:   i32,
+    leftover: const u8[:],
+    framing:  H1ResponseFraming,
+) -> bool, bool {
+    if status == 204 || status == 304 {
+        let ok_ka = framing.keep_alive && !framing.rogue_empty;
+        let appended = !ok_ka || leftover.len == 0 || conn.rx_buf.try_append(leftover);
+        return true, ok_ka && appended;
+    }
+    // RFC 9110 §9.3.6 / §15.2.2: 101 Switching Protocols and CONNECT 2xx leave HTTP/1.1 framing.
+    let eff_keep_alive = framing.keep_alive && !framing.is_tunnel_open;
+    if (eff_keep_alive || framing.is_tunnel_open) && leftover.len > 0 {
+        guard conn.rx_buf.try_append(leftover) else { return false, false; }
+    }
+    return true, eff_keep_alive;
+}
+
+fn pump_te_response_body(
+    conn:             net::PooledConnection&,
+    resp:             Response&,
+    leftover:         const u8[:],
+    te_combined:      const u8[:],
+    timeout_ms:       u32,
+    eff_max:          u64,
+    body_deadline_ns: i64,
+    keep_alive:       bool,
+) -> bool, bool {
+    guard resp.protocol != "HTTP/1.0" else { return false, false; }
+    let te_mode = classify_h1_transfer_encoding(te_combined);
+    guard te_mode != 0 else { return false, false; }
+    if te_mode == 1 {
+        var dec = http_internal::new_chunk_fsm_decoder();
+        let ok_chunk = pump_h1_chunked_body(
+            conn, dec, leftover, resp, timeout_ms, eff_max, body_deadline_ns,
+        );
+        if ok_chunk {
+            http::remove_header_by_name(resp.headers, "transfer-encoding");
+            resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
+        }
+        return ok_chunk, keep_alive;
+    }
+    return pump_eof_response_body(conn, resp, leftover, timeout_ms, eff_max, body_deadline_ns), false;
+}
+
+fn pump_response_body_resolved(
     conn:           net::PooledConnection&,
     req:            const Request&,
     resp:           Response&,
     leftover:       const u8[:],
     timeout_ms:     u32,
-    max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    max_body_bytes: u64,
+    framing:        H1ResponseFraming,
+    te_combined:    const u8[:],
+    cl_str:         const u8[:],
 ) -> bool, bool {
     let eff_max = resolve_max_body_bytes(max_body_bytes);
     let body_deadline_ns = calc_body_deadline_ns(timeout_ms);
-    let is_conn_close = headers_have_connection_token(resp.headers, "close") ||
-        headers_have_connection_token(req.headers, "close");
+    let is_conn_close = framing.resp_conn_close || headers_have_connection_token(req.headers, "close");
     let keep_alive = !is_conn_close && !resp.had_te_cl_conflict &&
         (resp.protocol == "HTTP/1.1" || resp.protocol == "h1");
 
@@ -627,50 +843,80 @@ fn pump_response_body(
     }
     let is_connect_2xx = req.method[..].eq_ascii_fold("CONNECT") &&
         resp.status_code >= rfc::STATUS_OK && resp.status_code < 300;
-    if req.method[..].eq_ascii_fold("HEAD") || is_connect_2xx || is_upgrade ||
-        rfc::is_empty_body_status(resp.status_code) {
-        let status = resp.status_code;
-        if status == 204 || status == 304 {
-            let ok_ka = keep_alive && !has_rogue_empty_status_framing(req.method[..], status, resp.headers);
-            let appended = !ok_ka || leftover.len == 0 || conn.rx_buf.try_append(leftover);
-            return true, ok_ka && appended;
-        }
-        // RFC 9110 §9.3.6 / §15.2.2: 101 Switching Protocols and CONNECT 2xx leave HTTP/1.1 framing.
-        let eff_keep_alive = keep_alive && !is_upgrade && !is_connect_2xx;
-        let can_preserve = eff_keep_alive || is_upgrade || is_connect_2xx;
-        if can_preserve && leftover.len > 0 {
-            guard conn.rx_buf.try_append(leftover) else { return false, false; }
-        }
-        return true, eff_keep_alive;
+    let is_tunnel_open = is_upgrade || is_connect_2xx;
+    if req.method[..].eq_ascii_fold("HEAD") || is_tunnel_open || rfc::is_empty_body_status(resp.status_code) {
+        var resolved_framing = framing;
+        resolved_framing.keep_alive = keep_alive;
+        resolved_framing.is_tunnel_open = is_tunnel_open;
+        return pump_empty_or_upgrade_response(conn, resp.status_code, leftover, resolved_framing);
     }
-
-    if http::has_header(resp.headers, "Transfer-Encoding") {
-        guard resp.protocol != "HTTP/1.0" else { return false, false; }
-        var te_combined: u8[..256] = [];
-        guard collect_h1_response_te(resp.headers, te_combined) else { return false, false; }
-        let te_mode = classify_h1_transfer_encoding(te_combined[..]);
-        guard te_mode != 0 else { return false, false; }
-        if te_mode == 1 {
-            var dec = http_internal::new_chunk_fsm_decoder();
-            let ok_chunk = pump_h1_chunked_body(
-                conn, dec, leftover, resp, timeout_ms, eff_max, body_deadline_ns,
-            );
-            if ok_chunk {
-                http::remove_header_by_name(resp.headers, "transfer-encoding");
-                resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_TRANSFER_ENCODING);
-            }
-            return ok_chunk, keep_alive;
-        }
-        return pump_eof_response_body(conn, resp, leftover, timeout_ms, eff_max, body_deadline_ns), false;
+    if framing.has_te {
+        guard framing.te_ok else { return false, false; }
+        return pump_te_response_body(
+            conn, resp, leftover, te_combined, timeout_ms, eff_max, body_deadline_ns, keep_alive,
+        );
     }
-
-    let cl_str = resp.header("Content-Length");
     if cl_str.len > 0 {
         let ok_fixed = pump_cl_body(conn, resp, leftover, cl_str, timeout_ms, eff_max, body_deadline_ns);
         return ok_fixed, keep_alive;
     }
-
     return pump_eof_response_body(conn, resp, leftover, timeout_ms, eff_max, body_deadline_ns), false;
+}
+
+fn copy_cl_header_token(cl_str: const u8[:], out: u8[..64]&) {
+    if cl_str.len == 0 { return; }
+    if !out.try_set(cl_str) {
+        let _ = out.try_set("!");
+    }
+}
+
+fn pump_response_body(
+    conn:           net::PooledConnection&,
+    req:            const Request&,
+    resp:           Response&,
+    leftover:       const u8[:],
+    timeout_ms:     u32,
+    max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
+) -> bool, bool {
+    let has_te = http::has_header(resp.headers, "Transfer-Encoding");
+    var te_combined: u8[..256] = [];
+    let framing = H1ResponseFraming {
+        resp_conn_close: headers_have_connection_token(resp.headers, "close"),
+        rogue_empty:     has_rogue_empty_status_framing(req.method[..], resp.status_code, resp.headers),
+        has_te:          has_te,
+        te_ok:           if has_te { collect_h1_response_te(resp.headers, te_combined) } else { false },
+        ..
+    };
+    var cl_buf: u8[..64] = [];
+    copy_cl_header_token(http::header(resp, "Content-Length"), cl_buf);
+    return pump_response_body_resolved(
+        conn, req, resp, leftover, timeout_ms, max_body_bytes, framing, te_combined[..], cl_buf[..],
+    );
+}
+
+fn pump_response_body_spill(
+    conn:           net::PooledConnection&,
+    req:            const Request&,
+    resp:           Response&,
+    leftover:       const u8[:],
+    timeout_ms:     u32,
+    max_body_bytes: u64,
+    arena:          const http::OverflowArena&,
+) -> bool, bool {
+    let has_te = http::has_header_spill(resp.headers, arena, "Transfer-Encoding");
+    var te_combined: u8[..256] = [];
+    let framing = H1ResponseFraming {
+        resp_conn_close: headers_have_connection_token_spill(resp.headers, "close", arena),
+        rogue_empty:     has_rogue_empty_status_framing_spill(req.method[..], resp.status_code, resp.headers, arena),
+        has_te:          has_te,
+        te_ok:           if has_te { collect_h1_response_te_spill(resp.headers, te_combined, arena) } else { false },
+        ..
+    };
+    var cl_buf: u8[..64] = [];
+    copy_cl_header_token(http::header_spill(resp, arena, "Content-Length"), cl_buf);
+    return pump_response_body_resolved(
+        conn, req, resp, leftover, timeout_ms, max_body_bytes, framing, te_combined[..], cl_buf[..],
+    );
 }
 
 // Executes an end-to-end HTTP/1.1 exchange over a pooled connection with zero heap allocation.
@@ -714,6 +960,52 @@ fn execute_h1_exchange(
         }
 
         return pump_response_body(conn, req, resp, hdr_buf[leftover_start..], timeout_ms, max_body_bytes);
+    }
+    return false, false;
+}
+
+// Executes an HTTP/1.1 exchange supporting up to 64 KB response headers by spilling
+// oversized header blocks into caller-owned `arena`.
+fn execute_h1_exchange_spill(
+    conn:           net::PooledConnection&,
+    req:            const Request&,
+    url_val:        const core::Url&,
+    resp:           Response&,
+    arena:          http::OverflowArena&,
+    timeout_ms:     u32 = 5000,
+    max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
+) -> bool, bool {
+    http::reset_response(resp);
+    http::reset_overflow_arena(arena);
+    guard send_h1_request(conn, req, url_val) else { return false, false; }
+
+    var hdr_buf: u8[..65536] = [];
+    if conn.rx_buf.len > 0 {
+        guard hdr_buf.try_append(conn.rx_buf[..]) else { return false, false; }
+        conn.rx_buf.clear();
+    }
+
+    for interim_step in 6 {
+        let hdr_end_idx, ok_hdr = read_response_headers_into(conn, hdr_buf, timeout_ms);
+        guard ok_hdr && hdr_end_idx >= 0 else { return false, false; }
+
+        guard parse_response_headers_spill(hdr_buf[..hdr_end_idx], resp, arena) else { return false, false; }
+        let leftover_start = hdr_end_idx + 4;
+
+        let is_interim = resp.status_code >= rfc::STATUS_CONTINUE &&
+            resp.status_code < rfc::STATUS_OK &&
+            resp.status_code != rfc::STATUS_SWITCHING_PROTOCOLS;
+        if is_interim {
+            guard !resp.had_te_cl_conflict &&
+                !http::has_header_spill(resp.headers, arena, "Transfer-Encoding") &&
+                !http::has_header_spill(resp.headers, arena, "Content-Length") else {
+                return false, false;
+            }
+            hdr_buf.compact_wire_buffer(leftover_start);
+            continue;
+        }
+
+        return pump_response_body_spill(conn, req, resp, hdr_buf[leftover_start..], timeout_ms, max_body_bytes, arena);
     }
     return false, false;
 }

@@ -505,64 +505,125 @@ fn handle_obs_fold_arena(
     return HeaderParseError.None;
 }
 
+struct HeaderFramingState {
+    has_te:   bool = false,
+    has_cl:   bool = false,
+    has_host: bool = false,
+}
+
+fn validate_content_length_conflict(
+    map:             HeaderMap&,
+    val_trimmed:     const u8[:],
+    is_dup_cl:       bool&,
+    existing_cl_str: const u8[:],
+    state:           HeaderFramingState,
+) -> HeaderParseError {
+    if state.has_te {
+        map.valid = false;
+        return HeaderParseError.InvalidContentLength;
+    }
+    let parsed_cl, ok_cl = validate_content_length_value(val_trimmed);
+    guard ok_cl else {
+        map.valid = false;
+        return HeaderParseError.InvalidContentLength;
+    }
+    guard state.has_cl else { return HeaderParseError.None; }
+    let existing_cl, ok_existing = validate_content_length_value(existing_cl_str);
+    guard ok_existing && parsed_cl == existing_cl else {
+        map.valid = false;
+        return HeaderParseError.InvalidContentLength;
+    }
+    is_dup_cl = true;
+    return HeaderParseError.None;
+}
+
+fn validate_host_header_conflict(
+    map:         HeaderMap&,
+    val_trimmed: const u8[:],
+    has_host:    bool,
+) -> HeaderParseError {
+    // RFC 9112 Section 7.2: Duplicate Host header is forbidden (request smuggling protection)
+    if has_host {
+        map.valid = false;
+        return HeaderParseError.InvalidHeaderName;
+    }
+    // RFC 9112 Section 7.2, RFC 3986 Section 3.2.2 & uWS #1949:
+    // Host MUST NOT contain path ('/'), query ('?'), fragment ('#'), userinfo ('@'),
+    // whitespace, DEL (0x7F), or comma (',')
+    for b in val_trimmed {
+        if b <= 0x20 || b == 0x7F || b == '/' || b == '?' || b == '#' || b == '@' || b == ',' {
+            map.valid = false;
+            return HeaderParseError.InvalidHeaderValue;
+        }
+    }
+    return HeaderParseError.None;
+}
+
+fn validate_header_framing_conflicts_resolved(
+    map:             HeaderMap&,
+    wk_id:           WellKnownHeader,
+    val_trimmed:     const u8[:],
+    is_dup_cl:       bool&,
+    existing_cl_str: const u8[:],
+    state:           HeaderFramingState,
+) -> HeaderParseError {
+    if wk_id == WellKnownHeader.ContentLength {
+        return validate_content_length_conflict(map, val_trimmed, is_dup_cl, existing_cl_str, state);
+    }
+    if wk_id == WellKnownHeader.TransferEncoding {
+        if state.has_cl || state.has_te || !validate_transfer_encoding_value(val_trimmed) {
+            map.valid = false;
+            return HeaderParseError.InvalidContentLength;
+        }
+        return HeaderParseError.None;
+    }
+    if wk_id == WellKnownHeader.Host {
+        return validate_host_header_conflict(map, val_trimmed, state.has_host);
+    }
+    return HeaderParseError.None;
+}
+
 fn validate_header_framing_conflicts(
     map:         HeaderMap&,
     wk_id:       WellKnownHeader,
     val_trimmed: const u8[:],
     is_dup_cl:   bool&,
-    arena:       const OverflowArena& = EMPTY_OVERFLOW_ARENA,
 ) -> HeaderParseError {
     is_dup_cl = false;
-    if wk_id == WellKnownHeader.ContentLength {
-        if has_header_spill(map, arena, "transfer-encoding") {
-            map.valid = false;
-            return HeaderParseError.InvalidContentLength;
-        }
-        let parsed_cl, ok_cl = validate_content_length_value(val_trimmed);
-        guard ok_cl else {
-            map.valid = false;
-            return HeaderParseError.InvalidContentLength;
-        }
-        if has_header_spill(map, arena, "content-length") {
-            let existing_str = get_header_spill(map, arena, "content-length");
-            let existing_cl, ok_existing = validate_content_length_value(existing_str);
-            guard ok_existing else {
-                map.valid = false;
-                return HeaderParseError.InvalidContentLength;
-            }
-            if parsed_cl != existing_cl {
-                map.valid = false;
-                return HeaderParseError.InvalidContentLength;
-            }
-            is_dup_cl = true;
-            return HeaderParseError.None;
-        }
-    } else if wk_id == WellKnownHeader.TransferEncoding {
-        if has_header_spill(map, arena, "content-length") || has_header_spill(map, arena, "transfer-encoding") {
-            map.valid = false;
-            return HeaderParseError.InvalidContentLength;
-        }
-        guard validate_transfer_encoding_value(val_trimmed) else {
-            map.valid = false;
-            return HeaderParseError.InvalidContentLength;
-        }
-    } else if wk_id == WellKnownHeader.Host {
-        // RFC 9112 Section 7.2: Duplicate Host header is forbidden (request smuggling protection)
-        if has_header_spill(map, arena, "host") {
-            map.valid = false;
-            return HeaderParseError.InvalidHeaderName;
-        }
-        // RFC 9112 Section 7.2, RFC 3986 Section 3.2.2 & uWS #1949:
-        // Host MUST NOT contain path ('/'), query ('?'), fragment ('#'), userinfo ('@'),
-        // whitespace, DEL (0x7F), or comma (',')
-        for b in val_trimmed {
-            if b <= 0x20 || b == 0x7F || b == '/' || b == '?' || b == '#' || b == '@' || b == ',' {
-                map.valid = false;
-                return HeaderParseError.InvalidHeaderValue;
-            }
-        }
+    if wk_id != WellKnownHeader.ContentLength &&
+        wk_id != WellKnownHeader.TransferEncoding &&
+        wk_id != WellKnownHeader.Host {
+        return HeaderParseError.None;
     }
-    return HeaderParseError.None;
+    let state = HeaderFramingState {
+        has_te:   has_header(map, "transfer-encoding"),
+        has_cl:   has_header(map, "content-length"),
+        has_host: wk_id == WellKnownHeader.Host && has_header(map, "host"),
+    };
+    let existing_cl_str = if state.has_cl { get_header(map, "content-length") } else { "" };
+    return validate_header_framing_conflicts_resolved(map, wk_id, val_trimmed, is_dup_cl, existing_cl_str, state);
+}
+
+fn validate_header_framing_conflicts_spill(
+    map:         HeaderMap&,
+    wk_id:       WellKnownHeader,
+    val_trimmed: const u8[:],
+    is_dup_cl:   bool&,
+    arena:       const OverflowArena&,
+) -> HeaderParseError {
+    is_dup_cl = false;
+    if wk_id != WellKnownHeader.ContentLength &&
+        wk_id != WellKnownHeader.TransferEncoding &&
+        wk_id != WellKnownHeader.Host {
+        return HeaderParseError.None;
+    }
+    let state = HeaderFramingState {
+        has_te:   has_header_spill(map, arena, "transfer-encoding"),
+        has_cl:   has_header_spill(map, arena, "content-length"),
+        has_host: wk_id == WellKnownHeader.Host && has_header_spill(map, arena, "host"),
+    };
+    let existing_cl_str = if state.has_cl { get_header_spill(map, arena, "content-length") } else { "" };
+    return validate_header_framing_conflicts_resolved(map, wk_id, val_trimmed, is_dup_cl, existing_cl_str, state);
 }
 
 enum H1ResponseParseMode {
@@ -1113,7 +1174,9 @@ fn append_validated_header_spill(
     extra_flags: u8,
 ) -> bool {
     let needed = core::add_sat_i64(name.len, trimmed.len);
-    if arena.spill_entries.len == 0 && map.entries.len < 128 && core::add_sat_i64(map.raw_buf.len, needed) <= 8192 {
+    let direct_spill = needed > 2048;
+    if !direct_spill && arena.spill_entries.len == 0 && map.entries.len < 128 &&
+        core::add_sat_i64(map.raw_buf.len, needed) <= 8192 {
         append_to_stack_raw(map, arena.spill_raw[..], name, trimmed, extra_flags);
         return true;
     }

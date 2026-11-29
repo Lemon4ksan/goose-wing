@@ -263,8 +263,60 @@ fn lookup_dns_https_h3_endpoint(
     return ep, true;
 }
 
+fn append_resolved_ip_hint(
+    ip:         const u8[:],
+    a_entry:    dns::CacheEntry&,
+    aaaa_entry: dns::CacheEntry&,
+) {
+    if ip.contains_byte(':') {
+        let oct6, ok6 = core::parse_ipv6_octets(ip);
+        if ok6 { let _ = aaaa_entry.ipv6_hints.try_push(oct6); }
+        return;
+    }
+    let ip4, ok4 = core::parse_ipv4_u32(ip);
+    if ok4 { let _ = a_entry.ipv4_hints.try_push(ip4); }
+}
+
+fn cache_resolved_system_dns(
+    dns_cache:    dns::Cache&,
+    host_str:     const u8[:],
+    resolved_ips: const u8[..64][:],
+    now_sec:      i64,
+) {
+    guard host_str.len > 0 && host_str.len <= 255 else { return; }
+    let _, is_ip_lit = core::parse_ip_addr(host_str);
+    guard !is_ip_lit else { return; }
+
+    var a_entry = dns::CacheEntry {
+        qtype:           rfc::DNS_QTYPE_A,
+        inserted_at_sec: now_sec,
+        ttl_sec:         60,
+        stale_ttl_sec:   0,
+        valid:           true,
+        ..
+    };
+    var aaaa_entry = dns::CacheEntry {
+        qtype:           rfc::DNS_QTYPE_AAAA,
+        inserted_at_sec: now_sec,
+        ttl_sec:         60,
+        stale_ttl_sec:   0,
+        valid:           true,
+        ..
+    };
+    guard a_entry.domain.try_set(host_str) && aaaa_entry.domain.try_set(host_str) else { return; }
+    for &ip in resolved_ips {
+        append_resolved_ip_hint(ip[..], a_entry, aaaa_entry);
+    }
+    if a_entry.ipv4_hints.len > 0 {
+        dns_cache.insert(a_entry);
+    }
+    if aaaa_entry.ipv6_hints.len > 0 {
+        dns_cache.insert(aaaa_entry);
+    }
+}
+
 fn resolve_system_dns_candidates(
-    session:        const client::Session&,
+    session:        client::Session&,
     host_str:       const u8[:],
     port_num:       u16,
     now_sec:        i64,
@@ -298,6 +350,7 @@ fn resolve_system_dns_candidates(
     guard out_candidates.len > 0 else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "DNS resolution returned no usable IP");
     }
+    cache_resolved_system_dns(session.dns_cache, host_str, resolved_ips[..], now_sec);
     return http::Error { .. };
 }
 

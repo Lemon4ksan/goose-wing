@@ -146,6 +146,14 @@ fn has_header(res: const Response&, name: const u8[:]) -> bool {
     return has_header(res.headers, name);
 }
 
+fn header_spill(res: const Response&, arena: const OverflowArena&, name: const u8[:]) -> const u8[:] {
+    return get_header_spill(res.headers, arena, name);
+}
+
+fn has_header_spill(res: const Response&, arena: const OverflowArena&, name: const u8[:]) -> bool {
+    return has_header_spill(res.headers, arena, name);
+}
+
 // Returns the value of a response trailer by name (case-insensitive lookup)
 fn trailer(res: const Response&, name: const u8[:]) -> const u8[:] {
     return get_header(res.trailers, name);
@@ -284,20 +292,19 @@ fn decode_body(res: Response&, max_decompressed_bytes: i64 = 16777216) -> bool {
     return true;
 }
 
-// Automatically decompresses response.body across single or multi-token Content-Encoding chains,
-// supporting standard encodings (gzip, deflate, br, zstd) and shared dictionary encodings (dcz, dcb)
-// in reverse application order (RFC 9110 §8.4, RFC 9842). Returns `(ok, limit_exceeded)`.
+// Decompresses `res.body` according to a resolved `Content-Encoding` header value `enc`,
+// enforcing `max_decompressed_bytes`. Returns `(ok, limit_exceeded)`.
 //
 // Example:
-//   res.headers = [("content-encoding", "dcz")], res.body = <dcz_payload>
-//   returns: true, false (res.body = <decompressed_bytes>)
-fn decode_body_with_dictionary_checked(
+//   enc = "gzip", res.body = <gzip_bytes>
+//   returns: true, false (res.body = <plain_bytes>)
+fn decode_body_with_enc_checked(
     res:                    Response&,
+    enc:                    const u8[:],
     dict_cache:             const DictionaryCache&,
-    now_sec:                i64 = 0,
-    max_decompressed_bytes: i64 = 16777216,
+    now_sec:                i64,
+    max_decompressed_bytes: i64,
 ) -> bool, bool {
-    let enc = header(res, "content-encoding");
     guard enc.len > 0 else { return true, false; }
     if res.body.len == 0 && rfc::is_empty_body_status(res.status_code) {
         clear_decompressed_headers(res);
@@ -319,6 +326,35 @@ fn decode_body_with_dictionary_checked(
     committed = true;
     clear_decompressed_headers(res);
     return true, false;
+}
+
+// Automatically decompresses response.body across single or multi-token Content-Encoding chains,
+// supporting standard encodings (gzip, deflate, br, zstd) and shared dictionary encodings (dcz, dcb)
+// in reverse application order (RFC 9110 §8.4, RFC 9842). Returns `(ok, limit_exceeded)`.
+//
+// Example:
+//   res.headers = [("content-encoding", "dcz")], res.body = <dcz_payload>
+//   returns: true, false (res.body = <decompressed_bytes>)
+fn decode_body_with_dictionary_checked(
+    res:                    Response&,
+    dict_cache:             const DictionaryCache&,
+    now_sec:                i64 = 0,
+    max_decompressed_bytes: i64 = 16777216,
+) -> bool, bool {
+    let enc = header(res, "content-encoding");
+    return decode_body_with_enc_checked(res, enc, dict_cache, now_sec, max_decompressed_bytes);
+}
+
+// OverflowArena-aware counterpart to `decode_body_with_dictionary_checked`.
+fn decode_body_with_dictionary_checked_spill(
+    res:                    Response&,
+    arena:                  const OverflowArena&,
+    dict_cache:             const DictionaryCache&,
+    now_sec:                i64 = 0,
+    max_decompressed_bytes: i64 = 16777216,
+) -> bool, bool {
+    let enc = header_spill(res, arena, "content-encoding");
+    return decode_body_with_enc_checked(res, enc, dict_cache, now_sec, max_decompressed_bytes);
 }
 
 // Automatically decompresses response.body across single or multi-token Content-Encoding chains,

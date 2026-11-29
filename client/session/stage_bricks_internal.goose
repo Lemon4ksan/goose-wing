@@ -283,6 +283,30 @@ fn stage_client_auth_header(
     return wire::StageVerdict.Continue;
 }
 
+fn ingest_set_cookie_header_entry<Jar>(
+    jar:           Jar&,
+    current_url:   const core::Url&,
+    def_path:      const u8[:],
+    samesite_eval: const cookie::SameSiteCookieContext&,
+    opts:          cookie::InclusionOptions,
+    now_us:        i64,
+    part_key:      const u8[:],
+    ename:         const u8[:],
+    eval:          const u8[:],
+) {
+    guard ename.eq_ascii_fold("set-cookie") else { return; }
+    var parsed_cookie, _, cookie_ok = cookie::parse_canonical_set_cookie(
+        eval,
+        current_url.hostname(),
+        def_path,
+        now_us,
+    );
+    guard cookie_ok else { return; }
+    let _, can_write = cookie::can_set_for_context(parsed_cookie, samesite_eval, opts);
+    guard can_write else { return; }
+    jar.set_cookie_header(current_url.href[..], eval, now_us, part_key);
+}
+
 fn stage_client_cookie_store<Jar>(
     resp_headers:  const http::HeaderMap&,
     current_url:   const core::Url&,
@@ -292,6 +316,7 @@ fn stage_client_cookie_store<Jar>(
     now_us:        i64,
     jar:           Jar&,
     enable_jar:    bool,
+    arena:         const http::OverflowArena&,
 ) -> wire::StageVerdict {
     guard enable_jar else { return wire::StageVerdict.Continue; }
     var def_path: u8[..256] = [];
@@ -303,19 +328,30 @@ fn stage_client_cookie_store<Jar>(
         is_secure_channel: is_sec_channel,
     };
     for &e in resp_headers.entries {
-        let ename = http::entry_name(resp_headers, e);
-        guard ename.eq_ascii_fold("set-cookie") else { continue; }
-        let set_cookie_str = http::entry_value(resp_headers, e);
-        var parsed_cookie, _, cookie_ok = cookie::parse_canonical_set_cookie(
-            set_cookie_str,
-            current_url.hostname(),
+        ingest_set_cookie_header_entry(
+            jar,
+            current_url,
             def_path[..],
+            samesite_eval,
+            opts,
             now_us,
+            part_key,
+            http::entry_name_spill(resp_headers, arena, e),
+            http::entry_value_spill(resp_headers, arena, e),
         );
-        guard cookie_ok else { continue; }
-        let _, can_write = cookie::can_set_for_context(parsed_cookie, samesite_eval, opts);
-        guard can_write else { continue; }
-        jar.set_cookie_header(current_url.href[..], set_cookie_str, now_us, part_key);
+    }
+    for &e in arena.spill_entries {
+        ingest_set_cookie_header_entry(
+            jar,
+            current_url,
+            def_path[..],
+            samesite_eval,
+            opts,
+            now_us,
+            part_key,
+            http::entry_name_spill(resp_headers, arena, e),
+            http::entry_value_spill(resp_headers, arena, e),
+        );
     }
     return wire::StageVerdict.Continue;
 }
@@ -333,10 +369,11 @@ fn stage_client_alt_svc(
     enable_hsts:     bool,
     dict_cache:      http::DictionaryCache&,
     enable_dict:     bool,
-    max_dict_bytes:  i64  = 2048,
-    auto_decompress: bool = true,
+    max_dict_bytes:  i64,
+    auto_decompress: bool,
+    arena:           const http::OverflowArena&,
 ) -> wire::StageVerdict {
-    let link_val = http::header(resp, "Link");
+    let link_val = http::header_spill(resp, arena, "Link");
     if link_val.len > 0 {
         let early_hints_status: u16 = 103;
         let eh, ok_eh = http::parse_early_hints(early_hints_status, link_val);
@@ -348,19 +385,19 @@ fn stage_client_alt_svc(
         if resp.status_code == rfc::STATUS_MISDIRECTED_REQUEST {
             http::update(altsvc, origin_buf, "clear", now_sec);
         } else if is_https {
-            let alt_svc_val = http::header(resp, "Alt-Svc");
+            let alt_svc_val = http::header_spill(resp, arena, "Alt-Svc");
             if alt_svc_val.len > 0 {
                 http::update(altsvc, origin_buf, alt_svc_val, now_sec);
             }
         }
     }
     if enable_hsts && is_https {
-        let hsts_val = http::header(resp, "Strict-Transport-Security");
+        let hsts_val = http::header_spill(resp, arena, "Strict-Transport-Security");
         if hsts_val.len > 0 {
             http::hsts_cache_update(hsts, current_url.hostname(), hsts_val, now_sec);
         }
     }
-    if enable_dict && is_https && http::header(resp, "Use-As-Dictionary").len > 0 {
+    if enable_dict && is_https && http::header_spill(resp, arena, "Use-As-Dictionary").len > 0 {
         var mut_resp = copy(resp);
         ingest_compression_dict_header(
             dict_cache, origin_buf, curr_path, now_sec, mut_resp, max_dict_bytes, auto_decompress,
@@ -372,23 +409,24 @@ fn stage_client_alt_svc(
 fn stage_client_decompress(
     resp:                   http::Response&,
     dict_cache:             const http::DictionaryCache&,
-    strict_mode:            bool = false,
-    now_sec:                i64  = 0,
-    max_decompressed_bytes: i64  = 16777216,
+    strict_mode:            bool,
+    now_sec:                i64,
+    max_decompressed_bytes: i64,
+    arena:                  const http::OverflowArena&,
 ) -> wire::StageVerdict {
-    let has_cd = http::header(resp, rfc::HEADER_CONTENT_DIGEST).len > 0;
+    let has_cd = http::header_spill(resp, arena, rfc::HEADER_CONTENT_DIGEST).len > 0;
     if strict_mode && has_cd && !http::verify_response_content_digest(resp) {
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_GATEWAY };
     }
 
-    let enc = http::header(resp, "Content-Encoding");
+    let enc = http::header_spill(resp, arena, "Content-Encoding");
     if enc.len > 0 {
         let ok_magic = verify_dict_encoding_precheck(resp.body[..], enc, dict_cache, resp.effective_url[..], now_sec);
         var ok_dec = false;
         var limit_hit = false;
         if ok_magic {
-            ok_dec, limit_hit = http::decode_body_with_dictionary_checked(
-                resp, dict_cache, now_sec, max_decompressed_bytes,
+            ok_dec, limit_hit = http::decode_body_with_dictionary_checked_spill(
+                resp, arena, dict_cache, now_sec, max_decompressed_bytes,
             );
         }
         if limit_hit {
@@ -400,7 +438,8 @@ fn stage_client_decompress(
         }
     }
 
-    if strict_mode && http::header(resp, rfc::HEADER_REPR_DIGEST).len > 0 && !http::verify_response_repr_digest(resp) {
+    let has_repr_digest = http::header_spill(resp, arena, rfc::HEADER_REPR_DIGEST).len > 0;
+    if strict_mode && has_repr_digest && !http::verify_response_repr_digest(resp) {
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_GATEWAY };
     }
     return wire::StageVerdict.Continue;
@@ -438,13 +477,14 @@ fn stage_client_redirect(
     resp:        http::Response&,
     current_url: const core::Url&,
     out_err:     http::Error&,
+    arena:       const http::OverflowArena&,
 ) -> wire::StageVerdict {
     let cors_err = validate_cors_and_corp_response(ctx, current_url, resp);
     if !http::ok(cors_err) {
         out_err = cors_err;
         return wire::StageVerdict.Abort { err_code: cors_err.code };
     }
-    let loc_hdr = http::header(resp, "Location");
+    let loc_hdr = http::header_spill(resp, arena, "Location");
     if !http::is_redirect(resp) {
         finalize_success_response(ctx, resp);
         return wire::StageVerdict.Continue;
@@ -495,6 +535,7 @@ fn run_client_decompress_and_limit_stage(
     ctx:         const RequestExecutionContext&,
     out_resp:    http::Response&,
     out_err:     http::Error&,
+    arena:       const http::OverflowArena&,
 ) -> wire::StageVerdict {
     guard check_response_body_size_limit(session, out_resp, out_err) else {
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_CONTENT_TOO_LARGE };
@@ -518,6 +559,7 @@ fn run_client_decompress_and_limit_stage(
         strict_dec,
         div_euclid(client::effective_clock_us(session), 1000000),
         max_decomp,
+        arena,
     );
     let dec_abort_code = match dec_v { Abort ab => ab.err_code, _ => 0 };
     if dec_abort_code != 0 {

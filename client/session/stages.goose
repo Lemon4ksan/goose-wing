@@ -124,21 +124,20 @@ inline fn on_custom_slot<Stage>(
 
 // ---- 2. Top-Level Programmable Pipeline Entrypoint --------------------------
 
-// Executes a client request through `session.wire_pipeline` with an injected compile-time `<UserStage>` hook.
-fn execute_pipeline_with_stage<UserStage>(
+// Executes a client request through `session.wire_pipeline` with an injected compile-time `<UserStage>` hook
+// and a caller-owned `OverflowArena` for oversized (> 8 KB, up to 64 KB) response headers.
+fn execute_pipeline_with_stage_and_arena<UserStage>(
     session:    Client&,
     req:        const http::Request&,
     user_stage: UserStage&,
+    out_arena:  http::OverflowArena&,
 ) -> http::Response, http::Error {
+    http::reset_overflow_arena(out_arena);
     var raw_eff_url: u8[..2048] = [];
     client_internal::build_effective_url(session.base_url[..], req.url[..], req.query_params[..], raw_eff_url);
 
     let req_sec = div_euclid(effective_clock_us(session), 1000000);
-    var cache_ts = http::CacheTimestamps {
-        request_sec: req_sec,
-        now_sec:     req_sec,
-        ..
-    };
+    var cache_ts = http::CacheTimestamps { request_sec: req_sec, now_sec: req_sec, .. };
 
     var ctx = client_internal::RequestExecutionContext { .. };
     defer if req.is_secret_body {
@@ -150,15 +149,8 @@ fn execute_pipeline_with_stage<UserStage>(
     var cache_revalidate_idx: i64 = -1;
 
     let pre_verdict = client_internal::run_client_preflight_stages(
-        session,
-        req,
-        raw_eff_url,
-        cache_ts,
-        ctx,
-        pre_resp,
-        pre_err,
-        cache_revalidate_idx,
-        user_stage,
+        session, req, raw_eff_url, cache_ts, ctx, pre_resp, pre_err,
+        cache_revalidate_idx, user_stage, out_arena,
     );
     let is_pre_redir = match pre_verdict { FollowRedirect => true, _ => false };
     if !is_pre_redir {
@@ -171,15 +163,10 @@ fn execute_pipeline_with_stage<UserStage>(
     while ctx.redirect_count <= ctx.max_redirects {
         var resp = http::Response { .. };
         var hop_err = http::Error { .. };
+        http::reset_overflow_arena(out_arena);
         let done = client_internal::execute_single_client_hop_iteration(
-            session,
-            ctx,
-            req,
-            cache_ts,
-            cache_revalidate_idx,
-            resp,
-            hop_err,
-            user_stage,
+            session, ctx, req, cache_ts, cache_revalidate_idx,
+            resp, hop_err, user_stage, out_arena,
         );
         if done {
             return resp, hop_err;
@@ -188,4 +175,14 @@ fn execute_pipeline_with_stage<UserStage>(
 
     let err_max = http::make_error(rfc::STATUS_BAD_REQUEST, "redirect", "maximum redirect hops exceeded");
     return http::Response { .. }, err_max;
+}
+
+// Executes a client request through `session.wire_pipeline` with an injected compile-time `<UserStage>` hook.
+fn execute_pipeline_with_stage<UserStage>(
+    session:    Client&,
+    req:        const http::Request&,
+    user_stage: UserStage&,
+) -> http::Response, http::Error {
+    var scratch_arena = http::OverflowArena { .. };
+    return execute_pipeline_with_stage_and_arena(session, req, user_stage, scratch_arena);
 }

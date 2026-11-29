@@ -297,6 +297,7 @@ fn dispatch_acquired_pooled_hop(
     now_sec:     i64,
     now_ns:      i64,
     resp:        http::Response&,
+    out_arena:   http::OverflowArena&,
 ) -> http::Error {
     let curr_path = current_url.pathname();
     let c_idx = session.pool.find_connection_index(conn_id);
@@ -305,7 +306,7 @@ fn dispatch_acquired_pooled_hop(
     if is_h2 {
         let ok_h2 = dispatch_pooled_h2_hop(
             session, conn_id, ctx.current_method[..], ctx, current_url, is_https,
-            origin_buf, curr_path, now_sec, now_ns, resp,
+            origin_buf, curr_path, now_sec, now_ns, resp, out_arena,
         );
         guard ok_h2 else {
             return make_pooled_exchange_error(resp, "HTTP/2 exchange failed");
@@ -319,7 +320,7 @@ fn dispatch_acquired_pooled_hop(
     }
     let ok_hop = dispatch_pooled_h1_hop(
         session, conn_id, ctx.current_method[..], ctx, current_url, is_https,
-        origin_buf, curr_path, now_sec, now_ns, resp,
+        origin_buf, curr_path, now_sec, now_ns, resp, out_arena,
     );
     ctx.timeout_ms = saved_h1_t;
     guard ok_hop else {
@@ -337,6 +338,7 @@ fn execute_live_network_hop(
     has_h3:      bool,
     h3_ep:       const http::AltSvcEndpoint&,
     resp:        http::Response&,
+    out_arena:   http::OverflowArena&,
 ) -> http::Error {
     let now_us = client::effective_clock_us(session);
     let now_ns = core::mul_sat_i64(now_us, 1000);
@@ -384,18 +386,19 @@ fn execute_live_network_hop(
         conn_id = new_id;
     }
     let hop_err = dispatch_acquired_pooled_hop(
-        session, conn_id, ctx, current_url, is_https, origin_buf, now_sec, now_ns, resp,
+        session, conn_id, ctx, current_url, is_https, origin_buf, now_sec, now_ns, resp, out_arena,
     );
     if has_pooled && http::ok(hop_err) && resp.status_code == rfc::STATUS_MISDIRECTED_REQUEST {
         // RFC 9113 Section 9.1.1: Connection Reuse - Retry once on a fresh dedicated uncoalesced socket with exact target SNI.
         http::reset_response(resp);
+        http::reset_overflow_arena(out_arena);
         let ded_id, ded_err = establish_pooled_connection(
             session, pool_key, eff_proxy_url[..], proxy_chain, host_str, port_num, is_https,
             dns_candidates[..], ech_list[..], conn_t, tls_t, now_sec, now_ms, now_ns,
         );
         guard http::ok(ded_err) else { return ded_err; }
         return dispatch_acquired_pooled_hop(
-            session, ded_id, ctx, current_url, is_https, origin_buf, now_sec, now_ns, resp,
+            session, ded_id, ctx, current_url, is_https, origin_buf, now_sec, now_ns, resp, out_arena,
         );
     }
     return hop_err;
@@ -405,6 +408,7 @@ fn execute_mock_or_echo_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
     current_url: const core::Url&,
+    out_arena:   http::OverflowArena&,
 ) -> http::Response, http::Error {
     var origin_buf: u8[..280] = [];
     guard format_url_origin(current_url, origin_buf) else {
@@ -458,7 +462,7 @@ fn execute_mock_or_echo_hop(
 
     if session.mock_routes.len == 0 {
         let live_err = execute_live_network_hop(
-            session, ctx, current_url, is_https, origin_buf[..], has_h3, candidate_h3_ep, resp,
+            session, ctx, current_url, is_https, origin_buf[..], has_h3, candidate_h3_ep, resp, out_arena,
         );
         return resp, live_err;
     }

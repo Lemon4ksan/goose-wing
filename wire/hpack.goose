@@ -440,6 +440,41 @@ fn decode_hpack_to_map(
     return rfc::H2_ERR_NO_ERROR;
 }
 
+// Decodes an HPACK header block up to `max_header_list_size` (<= 65535 bytes) into `out_pseudo`,
+// `out_headers`, and `out_arena` (RFC 7541, RFC 9113 §8.2).
+//
+// Example:
+//   src = [0x88], decode_hpack_to_map_spill(dt, src, out_pseudo, out_headers, out_arena)
+//   returns: rfc::H2_ERR_NO_ERROR, out_pseudo.status = 200
+fn decode_hpack_to_map_spill(
+    dt:                   http2::DynamicTable&,
+    src:                  const u8[:],
+    out_pseudo:           http2::PseudoHeaders&,
+    out_headers:          http::HeaderMap&,
+    out_arena:            http::OverflowArena&,
+    max_header_list_size: u32  = 65535,
+    validate_http2_rules: bool = true,
+) -> u32 {
+    let err = http2::decode_hpack_to_map_spill(
+        dt,
+        src,
+        out_pseudo,
+        out_headers,
+        out_arena,
+        max_header_list_size,
+        validate_http2_rules,
+    );
+    guard err == rfc::H2_ERR_NO_ERROR else { return err; }
+    if validate_http2_rules && !out_pseudo.is_trailer && out_pseudo.has_status &&
+        http::has_header_spill(out_headers, out_arena, "te") {
+        http2::clear_pseudo_headers(out_pseudo, true);
+        out_headers.clear();
+        http::reset_overflow_arena(out_arena);
+        return rfc::H2_ERR_PROTOCOL_ERROR;
+    }
+    return rfc::H2_ERR_NO_ERROR;
+}
+
 // Public HTTP/2 pseudo-header set (RFC 9113 Section 8.3).
 struct WireH2PseudoHeaders {
     method:             u8[..16]   = [],

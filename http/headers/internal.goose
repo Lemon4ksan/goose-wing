@@ -252,7 +252,7 @@ fn parse_single_overflow_header_line(
 
     let wk_id = http::classify_well_known_header(raw_name);
     var dup_cl_bool = false;
-    let conflict_err = http::validate_header_framing_conflicts(map, wk_id, val_trimmed, dup_cl_bool, arena);
+    let conflict_err = http::validate_header_framing_conflicts_spill(map, wk_id, val_trimmed, dup_cl_bool, arena);
     guard http::is_ok(conflict_err) else { return conflict_err; }
 
     if dup_cl_bool {

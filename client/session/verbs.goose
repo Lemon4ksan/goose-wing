@@ -24,6 +24,15 @@ fn do(session: Session&, req: const http::Request&) -> http::Response, http::Err
     return execute_request(session, req);
 }
 
+// Dispatches `req` spilling oversized (> 8 KB, up to 64 KB) response headers into caller-owned `out_arena`.
+fn do_with_arena(
+    session:   Session&,
+    req:       const http::Request&,
+    out_arena: http::OverflowArena&,
+) -> http::Response, http::Error {
+    return execute_request_with_arena(session, req, out_arena);
+}
+
 // Last-mile closure overload: clones `req`, applies `F(&copy_req)`, and dispatches.
 fn do<F: fn(http::Request&)>(session: Session&, req: const http::Request&) -> http::Response, http::Error {
     var modified = copy(req);

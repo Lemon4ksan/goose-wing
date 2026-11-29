@@ -36,6 +36,7 @@ fn dispatch_pooled_h1_hop(
     now_sec:     i64,
     now_ns:      i64,
     resp:        http::Response&,
+    out_arena:   http::OverflowArena&,
 ) -> bool {
     let c_idx = session.pool.find_connection_index(conn_id);
     guard c_idx >= 0 else { return false; }
@@ -55,11 +56,12 @@ fn dispatch_pooled_h1_hop(
     } else {
         wing::DEFAULT_MAX_RESPONSE_BODY_BYTES
     };
-    let ok_ex, keep_alive = wing::execute_h1_exchange(
+    let ok_ex, keep_alive = wing::execute_h1_exchange_spill(
         session.pool.conns[c_idx],
         hop_req,
         current_url,
         resp,
+        out_arena,
         eff_timeout,
         max_body_bytes,
     );
@@ -268,11 +270,15 @@ inline fn record_h2_rst_stream_error(payload: const u8[:], resp: http::Response&
     let _ = http::append_header(resp.trailers, "x-wing-h2-rst-code", rst_buf[..]);
 }
 
-inline fn verify_h2_response_content_length(resp: const http::Response&, is_head: bool) -> bool {
+inline fn verify_h2_response_content_length(
+    resp:      const http::Response&,
+    is_head:   bool,
+    out_arena: const http::OverflowArena&,
+) -> bool {
     if is_head || rfc::is_empty_body_status(resp.status_code) {
         return true;
     }
-    let cl_hdr = http::header(resp, "Content-Length").trim_lws();
+    let cl_hdr = http::header_spill(resp, out_arena, "Content-Length").trim_lws();
     if cl_hdr.len == 0 {
         return true;
     }
@@ -280,30 +286,41 @@ inline fn verify_h2_response_content_length(resp: const http::Response&, is_head
     return ok_cl && (resp.body.len as u64) == cl_val;
 }
 
+inline fn update_response_presence_spill(resp: http::Response&, out_arena: const http::OverflowArena&) {
+    for &e in resp.headers.entries {
+        http::update_response_presence(resp, http::entry_name_spill(resp.headers, out_arena, e));
+    }
+    for &e in out_arena.spill_entries {
+        http::update_response_presence(resp, http::entry_name_spill(resp.headers, out_arena, e));
+    }
+}
+
 inline fn apply_initial_h2_response_headers(
-    hdr:     const http2::FrameHeader&,
-    frag:    const u8[:],
-    is_head: bool,
-    dec_dt:  http2::DynamicTable&,
-    resp:    http::Response&,
-    state:   H2RecvState&,
+    hdr:       const http2::FrameHeader&,
+    frag:      const u8[:],
+    is_head:   bool,
+    dec_dt:    http2::DynamicTable&,
+    resp:      http::Response&,
+    out_arena: http::OverflowArena&,
+    state:     H2RecvState&,
 ) -> H2RecvStatus {
     var pseudo = http2::PseudoHeaders { .. };
-    let d_err = wire::decode_hpack_to_map(dec_dt, frag, pseudo, resp.headers, 8192, true);
+    let d_err = wire::decode_hpack_to_map_spill(dec_dt, frag, pseudo, resp.headers, out_arena, 65535, true);
     guard d_err == rfc::H2_ERR_NO_ERROR && pseudo.has_status &&
         pseudo.status != rfc::STATUS_SWITCHING_PROTOCOLS else {
         return H2RecvStatus.Error;
     }
     resp.status_code = pseudo.status;
-    for &e in resp.headers.entries { http::update_response_presence(resp, http::entry_name(resp.headers, e)); }
+    update_response_presence_spill(resp, out_arena);
     if pseudo.status >= 100 && pseudo.status < 200 {
         guard (hdr.flags & rfc::H2_FLAG_END_STREAM) == 0 else { return H2RecvStatus.Error; }
         resp.headers.clear();
+        http::reset_overflow_arena(out_arena);
         resp.presence_mask = 0;
         return H2RecvStatus.Continue;
     }
     if !is_head && !rfc::is_empty_body_status(resp.status_code) {
-        let cl_hdr = http::header(resp, "Content-Length").trim_lws();
+        let cl_hdr = http::header_spill(resp, out_arena, "Content-Length").trim_lws();
         if cl_hdr.len > 0 {
             let cl_val, ok_cl = cl_hdr.parse_u64_dec();
             guard ok_cl else { return H2RecvStatus.Error; }
@@ -315,15 +332,16 @@ inline fn apply_initial_h2_response_headers(
 }
 
 fn finish_h2_response_header_block(
-    hdr:     const http2::FrameHeader&,
-    frag:    const u8[:],
-    is_head: bool,
-    dec_dt:  http2::DynamicTable&,
-    resp:    http::Response&,
-    state:   H2RecvState&,
+    hdr:       const http2::FrameHeader&,
+    frag:      const u8[:],
+    is_head:   bool,
+    dec_dt:    http2::DynamicTable&,
+    resp:      http::Response&,
+    out_arena: http::OverflowArena&,
+    state:     H2RecvState&,
 ) -> H2RecvStatus {
     if !state.got_hdrs {
-        let init_st = apply_initial_h2_response_headers(hdr, frag, is_head, dec_dt, resp, state);
+        let init_st = apply_initial_h2_response_headers(hdr, frag, is_head, dec_dt, resp, out_arena, state);
         guard init_st == H2RecvStatus.Continue else { return init_st; }
     } else {
         guard (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 else { return H2RecvStatus.Error; }
@@ -335,7 +353,7 @@ fn finish_h2_response_header_block(
     let end_s = saw_end_stream ||
         (state.got_hdrs && (is_head || rfc::is_empty_body_status(resp.status_code)));
     if end_s {
-        guard verify_h2_response_content_length(resp, is_head) else { return H2RecvStatus.Error; }
+        guard verify_h2_response_content_length(resp, is_head, out_arena) else { return H2RecvStatus.Error; }
         if !saw_end_stream {
             state.retire_conn = true;
         }
@@ -345,12 +363,13 @@ fn finish_h2_response_header_block(
 }
 
 fn process_h2_response_headers_frame(
-    hdr:     const http2::FrameHeader&,
-    payload: const u8[:],
-    is_head: bool,
-    dec_dt:  http2::DynamicTable&,
-    resp:    http::Response&,
-    state:   H2RecvState&,
+    hdr:       const http2::FrameHeader&,
+    payload:   const u8[:],
+    is_head:   bool,
+    dec_dt:    http2::DynamicTable&,
+    resp:      http::Response&,
+    out_arena: http::OverflowArena&,
+    state:     H2RecvState&,
 ) -> H2RecvStatus {
     let frag, f_err = http2::extract_headers_frame_payload(hdr, payload);
     guard f_err == rfc::H2_ERR_NO_ERROR else { return H2RecvStatus.Error; }
@@ -361,7 +380,7 @@ fn process_h2_response_headers_frame(
         state.await_cont = true;
         return H2RecvStatus.Continue;
     }
-    return finish_h2_response_header_block(hdr, frag, is_head, dec_dt, resp, state);
+    return finish_h2_response_header_block(hdr, frag, is_head, dec_dt, resp, out_arena, state);
 }
 
 fn process_h2_continuation_frame(
@@ -371,6 +390,7 @@ fn process_h2_continuation_frame(
     is_head:   bool,
     dec_dt:    http2::DynamicTable&,
     resp:      http::Response&,
+    out_arena: http::OverflowArena&,
     state:     H2RecvState&,
 ) -> H2RecvStatus {
     guard state.await_cont && hdr.frame_type == rfc::H2_FRAME_CONTINUATION && hdr.stream_id == stream_id else {
@@ -382,7 +402,7 @@ fn process_h2_continuation_frame(
     }
     state.await_cont = false;
     return finish_h2_response_header_block(
-        state.cont_hdr, state.cont_buf[..], is_head, dec_dt, resp, state,
+        state.cont_hdr, state.cont_buf[..], is_head, dec_dt, resp, out_arena, state,
     );
 }
 
@@ -441,6 +461,7 @@ fn process_h2_data_frame<B>(
     stream_id: u32,
     is_head:   bool,
     resp:      http::Response&,
+    out_arena: const http::OverflowArena&,
     state:     H2RecvState&,
     out_ctrl:  B&,
 ) -> H2RecvStatus {
@@ -458,7 +479,7 @@ fn process_h2_data_frame<B>(
         return H2RecvStatus.Error;
     }
     if end_d {
-        guard verify_h2_response_content_length(resp, is_head) else { return H2RecvStatus.Error; }
+        guard verify_h2_response_content_length(resp, is_head, out_arena) else { return H2RecvStatus.Error; }
     }
     return if end_d { H2RecvStatus.Complete } else { H2RecvStatus.Continue };
 }
@@ -520,6 +541,51 @@ fn process_h2_non_stream_frame<B>(
     return H2RecvStatus.Continue, false;
 }
 
+fn process_h2_data_frame_tx<B>(
+    hdr:       const http2::FrameHeader&,
+    payload:   const u8[:],
+    stream_id: u32,
+    is_head:   bool,
+    resp:      http::Response&,
+    out_arena: const http::OverflowArena&,
+    state:     H2RecvState&,
+    out_ctrl:  B&,
+) -> H2RecvStatus {
+    let saved_body_len = resp.body.len;
+    let saved_state = state;
+    var committed = false;
+    defer if !committed { resp.body.resize(saved_body_len); state = saved_state; };
+    let st = process_h2_data_frame(hdr, payload, stream_id, is_head, resp, out_arena, state, out_ctrl);
+    guard st != H2RecvStatus.Error && st != H2RecvStatus.BodyTooLarge else { return st; }
+    committed = true;
+    return st;
+}
+
+fn process_h2_headers_frame_tx(
+    hdr:       const http2::FrameHeader&,
+    payload:   const u8[:],
+    is_head:   bool,
+    dec_dt:    http2::DynamicTable&,
+    resp:      http::Response&,
+    out_arena: http::OverflowArena&,
+    state:     H2RecvState&,
+) -> H2RecvStatus {
+    let saved_resp = copy(resp);
+    let saved_state = state;
+    let saved_dt = copy(dec_dt);
+    var committed = false;
+    defer if !committed {
+        resp = copy(saved_resp);
+        state = saved_state;
+        dec_dt = copy(saved_dt);
+        http::reset_overflow_arena(out_arena);
+    };
+    let st = process_h2_response_headers_frame(hdr, payload, is_head, dec_dt, resp, out_arena, state);
+    guard st != H2RecvStatus.Error && st != H2RecvStatus.BodyTooLarge else { return st; }
+    committed = true;
+    return st;
+}
+
 fn process_h2_response_frame<B>(
     hdr:       const http2::FrameHeader&,
     payload:   const u8[:],
@@ -529,11 +595,12 @@ fn process_h2_response_frame<B>(
     enc_dt:    http2::DynamicTable&,
     dec_dt:    http2::DynamicTable&,
     resp:      http::Response&,
+    out_arena: http::OverflowArena&,
     state:     H2RecvState&,
     out_ctrl:  B&,
 ) -> H2RecvStatus {
     if state.await_cont {
-        return process_h2_continuation_frame(hdr, payload, stream_id, is_head, dec_dt, resp, state);
+        return process_h2_continuation_frame(hdr, payload, stream_id, is_head, dec_dt, resp, out_arena, state);
     }
     guard hdr.frame_type != rfc::H2_FRAME_CONTINUATION else { return H2RecvStatus.Error; }
     let ctrl_st, handled = process_h2_non_stream_frame(
@@ -542,21 +609,13 @@ fn process_h2_response_frame<B>(
     if handled {
         return ctrl_st;
     }
-    let saved_resp = copy(resp);
-    let saved_state = state;
-    let saved_dt = copy(dec_dt);
-    var committed = false;
-    defer if !committed { resp = copy(saved_resp); state = saved_state; dec_dt = copy(saved_dt); };
-    let st = if hdr.frame_type == rfc::H2_FRAME_HEADERS {
-        process_h2_response_headers_frame(hdr, payload, is_head, dec_dt, resp, state)
-    } else if hdr.frame_type == rfc::H2_FRAME_DATA {
-        process_h2_data_frame(hdr, payload, stream_id, is_head, resp, state, out_ctrl)
-    } else {
-        H2RecvStatus.Continue
-    };
-    guard st != H2RecvStatus.Error && st != H2RecvStatus.BodyTooLarge else { return st; }
-    committed = true;
-    return st;
+    if hdr.frame_type == rfc::H2_FRAME_DATA {
+        return process_h2_data_frame_tx(hdr, payload, stream_id, is_head, resp, out_arena, state, out_ctrl);
+    }
+    if hdr.frame_type == rfc::H2_FRAME_HEADERS {
+        return process_h2_headers_frame_tx(hdr, payload, is_head, dec_dt, resp, out_arena, state);
+    }
+    return H2RecvStatus.Continue;
 }
 
 fn drain_h2_response_frames<B1, B2>(
@@ -567,6 +626,7 @@ fn drain_h2_response_frames<B1, B2>(
     enc_dt:    http2::DynamicTable&,
     dec_dt:    http2::DynamicTable&,
     resp:      http::Response&,
+    out_arena: http::OverflowArena&,
     state:     H2RecvState&,
     out_ctrl:  B2&,
 ) -> H2RecvStatus {
@@ -586,7 +646,7 @@ fn drain_h2_response_frames<B1, B2>(
         let payload = rx_accum[pay_start..pay_end];
         consumed = pay_end;
         let st = process_h2_response_frame(
-            hdr, payload, stream_id, is_head, conn, enc_dt, dec_dt, resp, state, out_ctrl,
+            hdr, payload, stream_id, is_head, conn, enc_dt, dec_dt, resp, out_arena, state, out_ctrl,
         );
         guard st != H2RecvStatus.Error && st != H2RecvStatus.BodyTooLarge else { return st; }
         if st == H2RecvStatus.Complete {
@@ -625,12 +685,13 @@ fn pump_h2_response_frames(
     hpack_enc: http2::DynamicTable&,
     hpack_dec: http2::DynamicTable&,
     resp:      http::Response&,
+    out_arena: http::OverflowArena&,
     state:     H2RecvState&,
     ctrl_out:  u8[..4096]&,
 ) -> H2RecvStatus {
     ctrl_out.clear();
     let st = drain_h2_response_frames(
-        rx_accum, stream_id, is_head, conn, hpack_enc, hpack_dec, resp, state, ctrl_out,
+        rx_accum, stream_id, is_head, conn, hpack_enc, hpack_dec, resp, out_arena, state, ctrl_out,
     );
     guard st != H2RecvStatus.Error && st != H2RecvStatus.BodyTooLarge else { return st; }
     if ctrl_out.len > 0 {
@@ -653,6 +714,7 @@ fn run_h2_recv_frame_loop(
     hpack_enc:   http2::DynamicTable&,
     hpack_dec:   http2::DynamicTable&,
     resp:        http::Response&,
+    out_arena:   http::OverflowArena&,
     state:       H2RecvState&,
 ) -> bool {
     let deadline_ns = wing::calc_body_deadline_ns(eff_timeout);
@@ -661,7 +723,7 @@ fn run_h2_recv_frame_loop(
     for _ in 4096 {
         if rx_accum.len >= 9 {
             let st_pre = pump_h2_response_frames(
-                conn, rx_accum, stream_id, is_head, hpack_enc, hpack_dec, resp, state, ctrl_out,
+                conn, rx_accum, stream_id, is_head, hpack_enc, hpack_dec, resp, out_arena, state, ctrl_out,
             );
             if st_pre == H2RecvStatus.BodyTooLarge {
                 state.body_limit_exceeded = true;
@@ -677,7 +739,7 @@ fn run_h2_recv_frame_loop(
             guard rx_accum.try_append(chunk[..n]) else { return false; }
         }
         let st = pump_h2_response_frames(
-            conn, rx_accum, stream_id, is_head, hpack_enc, hpack_dec, resp, state, ctrl_out,
+            conn, rx_accum, stream_id, is_head, hpack_enc, hpack_dec, resp, out_arena, state, ctrl_out,
         );
         if st == H2RecvStatus.BodyTooLarge {
             state.body_limit_exceeded = true;
@@ -696,6 +758,7 @@ fn recv_h2_response_loop(
     is_head:        bool,
     eff_timeout:    u32,
     resp:           http::Response&,
+    out_arena:      http::OverflowArena&,
     max_body_bytes: u64 = wing::DEFAULT_MAX_RESPONSE_BODY_BYTES,
 ) -> bool {
     let hpack_idx = net::ensure_hpack_slot(conn);
@@ -709,6 +772,7 @@ fn recv_h2_response_loop(
     defer if !committed {
         rollback_h2_response_preserving_rst(resp, saved_resp, state.body_limit_exceeded);
         hpack_dec = copy(saved_dt);
+        http::reset_overflow_arena(out_arena);
     };
     var rx_accum: u8[..65536] = [];
     if conn.rx_buf.len > 0 {
@@ -716,7 +780,7 @@ fn recv_h2_response_loop(
         conn.rx_buf.clear();
     }
     let is_done = run_h2_recv_frame_loop(
-        conn, rx_accum, stream_id, is_head, eff_timeout, hpack_enc, hpack_dec, resp, state,
+        conn, rx_accum, stream_id, is_head, eff_timeout, hpack_enc, hpack_dec, resp, out_arena, state,
     );
     guard state.got_hdrs && is_done && !state.await_cont else { return false; }
     guard conn.rx_buf.try_set(rx_accum[..]) else { return false; }
@@ -739,6 +803,7 @@ fn dispatch_pooled_h2_hop(
     now_sec:     i64,
     now_ns:      i64,
     resp:        http::Response&,
+    out_arena:   http::OverflowArena&,
 ) -> bool {
     let c_idx = session.pool.find_connection_index(conn_id);
     guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
@@ -776,6 +841,7 @@ fn dispatch_pooled_h2_hop(
         conn.next_h2_stream_id = next_sid as u32;
     }
     http::reset_response(resp);
+    http::reset_overflow_arena(out_arena);
     let _ = resp.protocol.try_set("HTTP/2");
     let eff_timeout = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, ctx.timeout_ms);
     let max_body_bytes: u64 = if session.max_response_body_bytes > 0 {
@@ -784,7 +850,7 @@ fn dispatch_pooled_h2_hop(
         wing::DEFAULT_MAX_RESPONSE_BODY_BYTES
     };
     let is_head = curr_method == "HEAD";
-    guard recv_h2_response_loop(conn, stream_id, is_head, eff_timeout, resp, max_body_bytes) else {
+    guard recv_h2_response_loop(conn, stream_id, is_head, eff_timeout, resp, out_arena, max_body_bytes) else {
         return false;
     }
     resp.effective_url = copy(current_url.href);
