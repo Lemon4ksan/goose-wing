@@ -248,18 +248,25 @@ fn null_site_for_cookies() -> http::SiteForCookies {
     return http::SiteForCookies { is_null: true, schemefully_same: false };
 }
 
-fn format_site_for_cookies<B>(site: const http::SiteForCookies&, out: B&) {
-    out.append("SiteForCookies: {site=");
+fn format_site_for_cookies<B>(site: const http::SiteForCookies&, out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+
+    guard out.try_append("SiteForCookies: {site=") else { return false; }
     if site.is_null {
-        out.append("null; schemefully_same=false}");
-    } else {
-        out.append(site.scheme[..]);
-        out.append("://");
-        out.append(site.registrable_domain[..]);
-        out.append("; schemefully_same=");
-        out.append(if site.schemefully_same { "true" } else { "false" });
-        out.push('}');
+        guard out.try_append("null; schemefully_same=false}") else { return false; }
+        committed = true;
+        return true;
     }
+    let same_str: const u8[:] = if site.schemefully_same { "true" } else { "false" };
+    guard out.try_append(site.scheme[..]) && out.try_append("://") &&
+        out.try_append(site.registrable_domain[..]) && out.try_append("; schemefully_same=") &&
+        out.try_append(same_str) && out.try_push('}') else {
+        return false;
+    }
+    committed = true;
+    return true;
 }
 
 fn compare_with_frame_tree_site_and_revise(site: http::SiteForCookies&, frame_url: const u8[:]) {

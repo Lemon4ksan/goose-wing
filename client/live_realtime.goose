@@ -194,11 +194,12 @@ fn dial_live_socks5_proxy(
 
 fn dial_live_via_proxy(
     sess:        const Session&,
+    proxy_url:   const u8[:],
     target_host: const u8[:],
     target_port: u16,
     timeout_ms:  u32,
 ) -> i64, bool {
-    let purl, _ = core::parse_url(sess.proxy_url[..]);
+    let purl, _ = core::parse_url(proxy_url);
     let pscheme = purl.scheme();
     let is_socks = pscheme == "socks5" || pscheme == "socks5h";
     let is_http = pscheme == "http" || pscheme == "https";
@@ -252,6 +253,23 @@ fn dial_live_direct_fd(
     return net::tcp_connect(resolved_ips[0][..], target_port, timeout_ms);
 }
 
+fn dial_live_hop_fd(
+    sess:        const Session&,
+    target_host: const u8[:],
+    target_port: u16,
+    use_tls:     bool,
+    timeout_ms:  u32,
+) -> i64 {
+    var eff_proxy: u8[..256] = [];
+    let _, ok_proxy = client_internal::resolve_effective_hop_proxy(sess, target_host, use_tls, eff_proxy);
+    guard ok_proxy else { return -1; }
+    if eff_proxy.len > 0 {
+        let pfd, ok_p = dial_live_via_proxy(sess, eff_proxy[..], target_host, target_port, timeout_ms);
+        return if ok_p { pfd } else { -1 };
+    }
+    return dial_live_direct_fd(sess, target_host, target_port, timeout_ms);
+}
+
 fn dial_live_transport(
     sess:         const Session&,
     target_host:  const u8[:],
@@ -275,15 +293,8 @@ fn dial_live_transport(
         }
     }
     let timeout_ms = resolve_live_connect_timeout_ms(sess);
-    var fd: i64 = -1;
-    if sess.proxy_url.len > 0 {
-        let pfd, ok_p = dial_live_via_proxy(sess, target_host, target_port, timeout_ms);
-        guard ok_p && pfd > 0 else { return net::Transport.Disconnected, false; }
-        fd = pfd;
-    } else {
-        fd = dial_live_direct_fd(sess, target_host, target_port, timeout_ms);
-        guard fd > 0 else { return net::Transport.Disconnected, false; }
-    }
+    let fd = dial_live_hop_fd(sess, target_host, target_port, use_tls, timeout_ms);
+    guard fd > 0 else { return net::Transport.Disconnected, false; }
     if !use_tls {
         return net::Transport.Tcp { fd: fd }, true;
     }

@@ -180,6 +180,19 @@ fn test_b10_multipart_form_edge_cases() {
     var cfg2 = CliConfig { .. };
     let argv2 = ["wing", "-F", "f=val;type=text/plain\r\nX-Inj: 1", "http://example.com"];
     assert(!parse_cli_args(argv2[..], cfg2));
+
+    // Alert #11: Default MultipartWriter generates a unique CSPRNG boundary per request.
+    var mw1, ok_mw1 = http::new_multipart_writer();
+    var mw2, ok_mw2 = http::new_multipart_writer();
+    assert(ok_mw1 && ok_mw2);
+    assert(http::write_field(mw1, "msg", cfg1.form_fields[0].value[..], "text/plain"));
+    assert(http::write_field(mw2, "msg", cfg1.form_fields[0].value[..], "text/plain"));
+    assert(http::finish(mw1) && http::finish(mw2));
+    let ct1 = http::multipart_content_type(mw1);
+    let ct2 = http::multipart_content_type(mw2);
+    assert(core::starts_with(ct1[..], "multipart/form-data; boundary="));
+    assert(core::starts_with(ct2[..], "multipart/form-data; boundary="));
+    assert(ct1[..] != ct2[..]);
     print("TEST_B10_MULTIPART_EDGE: OK");
 }
 
@@ -240,6 +253,16 @@ fn test_b12_httpbin_and_validator_edges() {
     assert(host_matches_noproxy_token("example.com", "example.com:8080"));
     assert(host_matches_noproxy_token("example.com.", ".example.com"));
     assert(!host_matches_noproxy_token("example.com", "."));
+
+    // Alert #12: Per-hop proxy resolution evaluates no_proxy rules dynamically across redirect targets.
+    var sess_np = client::new_client(client::Config { proxy_url: "http://127.0.0.1:8080", use_env_proxy: true, .. });
+    assert(client::add_no_proxy(sess_np, "internal.local"));
+    assert(client::add_no_proxy(sess_np, ".corp.example"));
+    var hop_p: u8[..256] = [];
+    let chain_ext, ok_ext = client_internal::resolve_effective_hop_proxy(sess_np, "public.example", true, hop_p);
+    assert(ok_ext && !chain_ext.is_direct && hop_p[..] == "http://127.0.0.1:8080");
+    let chain_int, ok_int = client_internal::resolve_effective_hop_proxy(sess_np, "api.corp.example", true, hop_p);
+    assert(ok_int && chain_int.is_direct && hop_p.len == 0);
     print("TEST_B12_HTTPBIN_AND_VALIDATORS: OK");
 }
 

@@ -524,19 +524,20 @@ fn matches_env_no_proxy(norm_host: const u8[:]) -> bool {
     return false;
 }
 
-fn read_first_non_empty_env(names: const u8[:][:], out: u8[..256]&) -> bool {
+// Returns `(found_non_empty, fits_in_out)`. Oversized env proxy values return `(true, false)` to fail closed.
+fn read_first_non_empty_env(names: const u8[:][:], out: u8[..256]&) -> bool, bool {
     var raw: u8[>..] = [];
     for name in names {
         raw.clear();
         guard env(name, raw) else { continue; }
         let trimmed = raw[..].trim_ascii_space();
         guard trimmed.len > 0 else { continue; }
-        return out.try_set(trimmed);
+        return true, out.try_set(trimmed);
     }
-    return false;
+    return false, true;
 }
 
-fn resolve_env_proxy_url(is_https: bool, out_url: u8[..256]&) -> bool {
+fn resolve_env_proxy_url(is_https: bool, out_url: u8[..256]&) -> bool, bool {
     let https_vars: const u8[:][4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
     let http_vars:  const u8[:][4] = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
     if is_https {
@@ -625,6 +626,9 @@ fn resolve_effective_hop_proxy(
     out_proxy_url: u8[..256]&,
 ) -> net::ProxyChain, bool {
     out_proxy_url.clear();
+    guard !session.has_invalid_proxy_config else {
+        return net::new_direct_proxy_chain(), false;
+    }
     if client::is_no_proxy_host(session, host_str) {
         return net::new_direct_proxy_chain(), true;
     }
@@ -632,8 +636,12 @@ fn resolve_effective_hop_proxy(
         let _ = out_proxy_url.try_set(session.proxy_url[..]);
         return resolve_hop_proxy_chain(session);
     }
-    if session.use_env_proxy && resolve_env_proxy_url(is_https, out_proxy_url) {
-        return build_proxy_chain_from_url(out_proxy_url[..]);
+    if session.use_env_proxy {
+        let found_env, ok_env = resolve_env_proxy_url(is_https, out_proxy_url);
+        guard ok_env else { return net::new_direct_proxy_chain(), false; }
+        if found_env {
+            return build_proxy_chain_from_url(out_proxy_url[..]);
+        }
     }
     return net::new_direct_proxy_chain(), true;
 }

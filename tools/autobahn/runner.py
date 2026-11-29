@@ -392,6 +392,8 @@ def run_autobahn(
                 "-e",
                 "PYPY_GC_MAX_DELTA=256MB",
                 "-e",
+                "PYPY_GC_MAJOR_COLLECT=1.3",
+                "-e",
                 "PYTHONUNBUFFERED=1",
                 "-v",
                 f"{spec_posix}:/config/fuzzingclient.json:ro",

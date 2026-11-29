@@ -2552,6 +2552,12 @@ fn test_goose2rfc_cookie_audit_regressions(t: lit::T&) {
         let parsed = cookie::parse_server_cookie_header("bareflag; bad name=1; badval=a,b; good=ok");
         sub.assert_eq(parsed.len, 1, "Only valid cookie-pair must be accepted");
         sub.assert_bytes_eq(cookie::get_server_cookie(parsed[..], "good"), "ok");
+
+        // Alert #15: Fixed-capacity out smaller than default max_cookies=100 must cap without panicking.
+        var fixed_out: cookie::CanonicalCookie[..4] = [];
+        cookie::parse_server_cookie_header("c1=1; c2=2; c3=3; c4=4; c5=5; c6=6; c7=7", fixed_out);
+        sub.assert_eq(fixed_out.len, 4, "Alert #15: parse_server_cookie_header caps cleanly at fixed buffer capacity");
+        sub.assert_bytes_eq(cookie::get_server_cookie(fixed_out[..], "c4"), "4");
     };
 
     t.run("COOKIE2_C07 & COOKIE2_C08: PSL rule parser strips inline comments/whitespace and rejects malformed domains") { sub =>

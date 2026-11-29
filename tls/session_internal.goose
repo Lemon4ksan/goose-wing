@@ -141,6 +141,30 @@ inline fn peek_ciphertext_record_len(rem: const u8[:]) -> i64, tls::SliceUnsealS
     return total_rec, tls::SliceUnsealStatus.Ok;
 }
 
+// Reads bytes from `fd` into `dst`, retrying transient OS WouldBlock (`-2`) with bounded backoff until `timeout_ms`.
+// Virtual pipes, simulated clocks (DST), and non-blocking (`timeout_ms == 0`) calls perform a single non-spinning read.
+recursive fn tls_fd_recv_deadline(
+    fd:         i64,
+    dst:        u8[:],
+    start_inst: core::MonotonicInstant,
+    timeout_ms: u32,
+) -> i32 {
+    guard fd > 0 && dst.len > 0 else { return -1; }
+    if timeout_ms == 0 || net::is_virtual_fd(fd) || core::sim_clock_is_active() {
+        return net::fd_recv(fd, dst, timeout_ms);
+    }
+    let budget_ms = timeout_ms as i64;
+    for retry in 64 {
+        let elapsed_ms = core::as_millis(core::duration_since(core::monotonic_now(), start_inst));
+        if elapsed_ms >= budget_ms { return -2; }
+        let rem_ms = max(1, budget_ms - elapsed_ms) as u32;
+        let recvd = net::fd_recv(fd, dst, rem_ms);
+        if recvd != -2 { return recvd; }
+        if retry >= 2 { sleep_ms(1); }
+    }
+    return -2;
+}
+
 // Reads exactly dst.len bytes from socket, returning:
 //    1 : full read succeeded
 //    0 : clean EOF before any byte was read
@@ -148,9 +172,10 @@ inline fn peek_ciphertext_record_len(rem: const u8[:]) -> i64, tls::SliceUnsealS
 //   -1 : socket error or mid-record truncation
 recursive fn tls_read_exact_status(fd: i64, dst: u8[:], timeout_ms: u32) -> i32 {
     guard fd > 0 && dst.len > 0 else { return -1; }
+    let start_inst = core::monotonic_now();
     var total_read: i64 = 0;
     while total_read < dst.len {
-        let recvd = net::fd_recv(fd, dst[total_read..], timeout_ms);
+        let recvd = tls_fd_recv_deadline(fd, dst[total_read..], start_inst, timeout_ms);
         if recvd > 0 {
             total_read = core::add_sat_i64(total_read, recvd);
             continue;

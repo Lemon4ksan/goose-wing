@@ -254,7 +254,10 @@ fn read_chunk_identity<B>(
 ) -> client::StreamReadStatus, bool {
     let to_read = max(if max_bytes > 0 { min(remaining, max_bytes) } else { remaining }, 0);
     let end_off = core::add_sat_i64(reader.cursor, to_read);
-    out.append(reader.raw_data[reader.cursor..end_off]);
+    guard out.try_append(reader.raw_data[reader.cursor..end_off]) else {
+        reader.finished = true;
+        return client::StreamReadStatus.Error, false;
+    }
     reader.cursor = end_off;
     reader.bytes_read = core::add_sat_u64(reader.bytes_read, to_read as u64);
 
@@ -447,8 +450,11 @@ fn clone_isolated_transport_client(session: const client::Session&) -> client::C
         tls_require_ocsp_stapling:  session.tls_require_ocsp_stapling,
         tls_crl_file:               copy(session.tls_crl_file),
         tls_keylog_file:            copy(session.tls_keylog_file),
+        use_env_proxy:              session.use_env_proxy,
+        no_proxy_rules:             session.no_proxy_rules,
         allow_loopback_ssrf:        session.allow_loopback_ssrf,
         has_invalid_tls_config:     session.has_invalid_tls_config,
+        has_invalid_proxy_config:   session.has_invalid_proxy_config,
         jar:                        cookie::CanonicalCookieJar { .. },
         ..
     };
