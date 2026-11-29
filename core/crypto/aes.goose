@@ -169,6 +169,7 @@ inline fn aes_sbox_bitslice(bp: u32[8]&) {
 // crap:ignore
 inline fn aes_sub_slice(buf: u8[:]) {
     var bp: u32[8] = [0; 8];
+    defer secure_zeroize_u32_slice(bp[..]);
     for i in buf.len {
         let b = buf[i] as u32;
         let sh = i as u32;
@@ -201,6 +202,7 @@ inline fn aes_sub_word(w: u32) -> u32 {
         ((w >> 8) & 0xFF) as u8,
         (w & 0xFF) as u8,
     ];
+    defer secure_zeroize_slice(bytes[..]);
     aes_sub_slice(bytes[..]);
     return ((bytes[0] as u32) << 24) |
            ((bytes[1] as u32) << 16) |
@@ -564,10 +566,12 @@ fn aes_gcm_compute_tag(
     ct:     const u8[:],
 ) -> u8[16] {
     var ghash_acc: u8[16] = [0; 16];
+    defer secure_zeroize_16(ghash_acc);
     ghash_update(h, ghash_acc, aad);
     ghash_update(h, ghash_acc, ct);
 
     var len_block: u8[16] = [0; 16];
+    defer secure_zeroize_16(len_block);
     let aad_bits = (aad.len as u64) * 8;
     let ct_bits = (ct.len as u64) * 8;
     for i in 8 {
@@ -674,6 +678,7 @@ fn aes_gcm_seal_pure(
     var ks256 = Aes256KeySchedule { .. };
     var h:      u8[16] = [0; 16];
     var enc_j0: u8[16] = [0; 16];
+    defer secure_scrub_stack();
     defer zeroize_aes128_ks(ks128);
     defer zeroize_aes256_ks(ks256);
     defer secure_zeroize_16(h);
@@ -708,6 +713,7 @@ fn aes_gcm_open_pure(
     var h:            u8[16] = [0; 16];
     var enc_j0:       u8[16] = [0; 16];
     var computed_tag: u8[16] = [0; 16];
+    defer secure_scrub_stack();
     defer zeroize_aes128_ks(ks128);
     defer zeroize_aes256_ks(ks256);
     defer zeroize_aes_gcm_blocks(h, enc_j0, computed_tag);

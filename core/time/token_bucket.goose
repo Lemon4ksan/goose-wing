@@ -19,15 +19,16 @@ fn token_bucket_refill(tb: TokenBucket&, now_ms: u64) {
     guard now_ms > tb.last_refill_ms && tb.rate_per_sec > 0 else { return; }
     let elapsed_ms = sub_sat_u64(now_ms, tb.last_refill_ms);
     let prod_lo, prod_hi = mul_wide_u64(elapsed_ms, tb.rate_per_sec);
-    if prod_hi != 0 {
+    if prod_hi >= 1000 {
         tb.tokens = tb.burst;
         tb.last_refill_ms = now_ms;
         return;
     }
-    // Exact division by 1000 for all u64: floor(prod_lo / 1000) == floor((prod_lo >> 3) / 125).
-    // Magic multiplier ceil(2^67 / 125) = 0x10624DD2F1A9FBE8 is exact for all 61-bit quotients.
-    let _, div_hi = mul_wide_u64(prod_lo >> 3, 0x10624DD2F1A9FBE8);
-    let added = div_hi >> 3;
+    // Exact 128-bit division by 1000 for 0 <= prod_hi < 1000:
+    // 2^64 = 18446744073709551 * 1000 + 616, so quotient fits in u64 without overflow.
+    let q_lo, r_lo = div_rem_u64(prod_lo, 1000);
+    let carry_q, rem_1000 = div_rem_u64(add_sat_u64(mul_sat_u64(prod_hi, 616), r_lo), 1000);
+    let added = add_sat_u64(add_sat_u64(mul_sat_u64(prod_hi, 18446744073709551), q_lo), carry_q);
     if added > 0 {
         let next_tokens = add_sat_u64(tb.tokens, added);
         if next_tokens >= tb.burst {
@@ -35,10 +36,8 @@ fn token_bucket_refill(tb: TokenBucket&, now_ms: u64) {
             tb.last_refill_ms = now_ms;
         } else {
             tb.tokens = next_tokens;
-            let used_scaled = mul_sat_u64(added, 1000);
-            let q_ms, r_ms = div_rem_u64(used_scaled, tb.rate_per_sec);
-            let rem_bump = sub_sat_u64(1, ct_is_zero_u64(r_ms));
-            let step_ms = add_sat_u64(q_ms, rem_bump);
+            let leftover_ms, _ = div_rem_u64(rem_1000, tb.rate_per_sec);
+            let step_ms = sub_sat_u64(elapsed_ms, leftover_ms);
             tb.last_refill_ms = min(now_ms, add_sat_u64(tb.last_refill_ms, step_ms));
         }
     }

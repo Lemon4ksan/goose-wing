@@ -390,7 +390,11 @@ fn zstream_decompress_zstd_step<B>(
     if max_output_bytes > 0 && produced >= max_output_bytes {
         return CompressError.OutputBufferOverflow;
     }
-    let z_limit = if max_output_bytes > 0 { sub_sat_i64(max_output_bytes, produced) } else { -1 };
+    var z_limit: i64 = if max_output_bytes > 0 { sub_sat_i64(max_output_bytes, produced) } else { -1 };
+    let rem_cap = comp_remaining_cap(out);
+    if rem_cap >= 0 {
+        z_limit = if z_limit >= 0 { min(z_limit, rem_cap) } else { rem_cap };
+    }
     let consumed, err = zstd_decompress_frames_incremental(d.in_buf[..], temp_out, z_limit, d.dict);
     if err == CompressError.InputBufferTruncated {
         return CompressError.None;
@@ -458,11 +462,16 @@ fn zstream_decompress_deflate_step<B>(
         update_sliding_window(d, d.dict);
     }
     var temp_out: u8[>..] = [];
-    let stream_limit = if max_output_bytes > 0 {
+    var stream_limit: i64 = if max_output_bytes > 0 {
         let produced = d.total_out as i64;
         if produced >= max_output_bytes { return CompressError.OutputBufferOverflow, false; }
         max_output_bytes - produced
     } else { 0 };
+    let rem_cap = comp_remaining_cap(out);
+    if rem_cap >= 0 {
+        let cap_limit = max(rem_cap, 1);
+        stream_limit = if stream_limit > 0 { min(stream_limit, cap_limit) } else { cap_limit };
+    }
     let err, consumed = inflate_ex(
         d.in_buf[..], temp_out, d.window[..d.window_len], stream_limit, d.max_window_dist,
     );
@@ -501,13 +510,17 @@ fn zstream_decompress_write_limit<B>(
         if chunk.len == 0 {
             return CompressError.None;
         }
-        guard d.format == ContainerFormat.Gzip else { return CompressError.CorruptedBitstream; }
+        guard d.format == ContainerFormat.Gzip || d.format == ContainerFormat.Zstd else {
+            return CompressError.CorruptedBitstream;
+        }
         d.is_finished = false;
-        d.header_parsed = false;
         d.deflate_finished = false;
-        d.crc = 0;
-        d.window_len = 0;
         d.member_start_out = d.total_out;
+        if d.format == ContainerFormat.Gzip {
+            d.header_parsed = false;
+            d.crc = 0;
+            d.window_len = 0;
+        }
     }
     d.in_buf.append(chunk);
     d.total_in += chunk.len as u64;

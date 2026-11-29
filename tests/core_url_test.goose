@@ -399,10 +399,10 @@ fn test_canonical_wpt_and_edge_vectors(t: lit::T&) {
         sub.assert_true(url_auth01.valid, "AUTH-01: valid backslashes url");
         sub.assert_bytes_eq(core::href(url_auth01), "http://example.com/a/b", "AUTH-01: backslashes normalized to slashes");
 
-        // AUTH-02: Special schemes absorb leading slashes
-        let url_auth02 = core::new_url("https://///example.com/test");
-        sub.assert_true(url_auth02.valid, "AUTH-02: valid multi-slash url");
-        sub.assert_bytes_eq(core::href(url_auth02), "https://example.com/test", "AUTH-02: excess leading slashes absorbed");
+        // AUTH-02: 3+ leading slashes in non-file special schemes denote an empty authority and are rejected
+        let url_auth02, err_auth02 = core::parse_url("https://///example.com/test");
+        sub.assert_false(url_auth02.valid, "AUTH-02: 5-slash special scheme rejected");
+        sub.assert_true(err_auth02 == core::UrlParseError.MissingHost, "AUTH-02: MissingHost on excess slashes");
 
         // AUTH-03: Single slash with different special scheme from base does not downgrade
         let base_auth03 = core::new_url("http://old.com/dir/p");
@@ -1633,6 +1633,72 @@ fn test_url_origin_punycode_and_view_validation(t: lit::T&) {
         let res_url, err = core::parse_endpoint(base_url, ep[..]);
         sub.assert_false(res_url.valid, "Oversized combined path must return valid == false");
         sub.assert_true(err == core::UrlParseError.InputTooLong, "Error must be InputTooLong");
+    };
+
+    t.run("URL security alerts: non-canonical IPv4 views, control bytes, IPv4 format & multi-slash") { sub =>
+        // #18: parse_url_view rejects non-canonical & invalid IPv4 literals; normalize_http_target_uri canonicalizes IPv6
+        let v_hex, e_hex = core::parse_url_view("http://0x7f.1/api");
+        sub.assert_false(v_hex.valid, "parse_url_view rejects hex IPv4 0x7f.1");
+        sub.assert_true(e_hex == core::UrlParseError.InvalidHost, "hex IPv4 returns InvalidHost");
+        let v_oct, e_oct = core::parse_url_view("http://0177.0.0.1/api");
+        sub.assert_false(v_oct.valid, "parse_url_view rejects octal IPv4 0177.0.0.1");
+        sub.assert_true(e_oct == core::UrlParseError.InvalidHost, "octal IPv4 returns InvalidHost");
+        let v_int, _ = core::parse_url_view("http://2130706433/api");
+        sub.assert_false(v_int.valid, "parse_url_view rejects integer IPv4");
+        let v_oob, _ = core::parse_url_view("http://999.999.999.999/api");
+        sub.assert_false(v_oob.valid, "parse_url_view rejects overflow IPv4 999.999.999.999");
+        let v_badh, _ = core::parse_url_view("http://127.0.0.0x100/api");
+        sub.assert_false(v_badh.valid, "parse_url_view rejects overflow hex IPv4");
+        let v_ok, _ = core::parse_url_view("http://127.0.0.1/api");
+        sub.assert_true(v_ok.valid, "parse_url_view accepts canonical dotted-quad IPv4");
+
+        var norm: u8[..256] = [];
+        sub.assert_false(core::normalize_http_target_uri("http://0x7f.1/api", norm), "target URI rejects hex IPv4");
+        sub.assert_true(
+            core::normalize_http_target_uri("https://[2001:0DB8:0000:0000:0000:0000:0000:0001]:443/api?q=1", norm),
+            "target URI compresses IPv6",
+        );
+        sub.assert_bytes_eq(norm[..], "https://[2001:db8::1]/api", "target URI RFC 5952 compressed IPv6");
+        sub.assert_true(
+            core::normalize_http_target_uri("https://[fe80::1%25eth0]/api", norm),
+            "target URI strips IPv6 ZoneID",
+        );
+        sub.assert_bytes_eq(norm[..], "https://[fe80::1]/api", "target URI ZoneID stripped per RFC 6874");
+
+        // #19: parse_url rejects internal spaces, NUL, C0 controls, and DEL across all components
+        let u_ctl, e_ctl = core::parse_url("https://example.com/a HTTP/1.1\x00?q=1 2#h");
+        sub.assert_false(u_ctl.valid, "parse_url rejects space and NUL in path/query");
+        sub.assert_true(e_ctl == core::UrlParseError.ForbiddenHostCodePoint, "control byte error");
+        let u_del, _ = core::parse_url("https://example.com/a#frag\x7F");
+        sub.assert_false(u_del.valid, "parse_url rejects 0x7F DEL in hash");
+        let u_usr, _ = core::parse_url("https://u s:p\x00@example.com/");
+        sub.assert_false(u_usr.valid, "parse_url rejects space/NUL in userinfo");
+        let u_dot, _ = core::parse_url("https://example.com/a b/../c");
+        sub.assert_false(u_dot.valid, "parse_url rejects space even in popped segment");
+        let u_op, _ = core::parse_url("mailto:user name@example.com");
+        sub.assert_false(u_op.valid, "parse_url rejects space in opaque URL");
+
+        // #20: is_valid_ipv4_format rejects leading zeros; is_ip_address_literal detects WHATWG IPv4 forms
+        sub.assert_false(core::is_valid_ipv4_format("010.0.0.1"), "leading zero rejected in canonical IPv4");
+        sub.assert_false(core::is_valid_ipv4_format("00.0.0.1"), "double zero rejected in canonical IPv4");
+        sub.assert_true(core::is_valid_ipv4_format("0.0.0.0"), "single zero octet accepted");
+        sub.assert_true(core::is_ip_address_literal("010.0.0.1"), "octal IPv4 detected as IP literal");
+        sub.assert_true(core::is_ip_address_literal("0177.0.0.1"), "octal loopback detected as IP literal");
+        sub.assert_true(core::is_ip_address_literal("0x7f.1"), "hex IPv4 detected as IP literal");
+        sub.assert_true(core::is_ip_address_literal("2130706433"), "integer IPv4 detected as IP literal");
+        sub.assert_false(core::is_ip_address_literal("999.999.999.999"), "overflow octets not IP literal");
+        sub.assert_false(core::is_ip_address_literal("example.com"), "domain not IP literal");
+
+        // #21: 3+ slashes rejected consistently in both parse_url and parse_url_view
+        let u_s4, e_s4 = core::parse_url("https:////evil.com/p");
+        sub.assert_false(u_s4.valid, "parse_url rejects 4 slashes");
+        sub.assert_true(e_s4 == core::UrlParseError.MissingHost, "parse_url 4 slashes -> MissingHost");
+        let u_bs, e_bs = core::parse_url("https://\\\\//evil.com/p");
+        sub.assert_false(u_bs.valid, "parse_url rejects mixed slash/backslash 4-slash authority");
+        sub.assert_true(e_bs == core::UrlParseError.MissingHost, "mixed 4-slash -> MissingHost");
+        let v_s4, ev_s4 = core::parse_url_view("https:////evil.com/p");
+        sub.assert_false(v_s4.valid, "parse_url_view rejects 4 slashes");
+        sub.assert_true(ev_s4 == core::UrlParseError.MissingHost, "parse_url_view 4 slashes -> MissingHost");
     };
 }
 

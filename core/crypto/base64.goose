@@ -88,16 +88,15 @@ inline fn try_push_b64_byte(arr: u8[>..]&, b: u8) -> bool {
     return true;
 }
 
-inline fn b64_fail<B>(out: B&) -> bool {
-    if out.len > 0 {
-        secure_zeroize_slice(out[..]);
-    }
-    out.clear();
+inline fn b64_fail<B>(out: B&, saved_len: i64) -> bool {
+    secure_zeroize_buf_tail(out, saved_len);
+    out.resize(saved_len);
     return false;
 }
 
 fn base64url_decode<B>(encoded: const u8[:], out: B&) -> bool {
     guard encoded.len > 0 else { return true; }
+    let saved_len = out.len;
     var buf:  u32 = 0;
     var bits: i32 = 0;
     var idx:  i64 = 0;
@@ -106,14 +105,14 @@ fn base64url_decode<B>(encoded: const u8[:], out: B&) -> bool {
         let ch = encoded[idx];
         if ch == '=' {
             // RFC 4648 §3.5: padding only valid when 2 chars (bits=4) or 3 chars (bits=2) decoded
-            guard bits == 4 || bits == 2 else { return b64_fail(out); }
+            guard bits == 4 || bits == 2 else { return b64_fail(out, saved_len); }
             let pad_mask = (((1 as u32) << bits) - 1);
-            guard (buf & pad_mask) == 0 else { return b64_fail(out); }
+            guard (buf & pad_mask) == 0 else { return b64_fail(out, saved_len); }
             let expected_pad = if bits == 4 { 2 } else { 1 };
-            guard (encoded.len - idx) == expected_pad else { return b64_fail(out); }
+            guard (encoded.len - idx) == expected_pad else { return b64_fail(out, saved_len); }
             var p = idx;
             while p < encoded.len {
-                guard encoded[p] == '=' else { return b64_fail(out); }
+                guard encoded[p] == '=' else { return b64_fail(out, saved_len); }
                 p++;
             }
             bits = 0;
@@ -121,22 +120,22 @@ fn base64url_decode<B>(encoded: const u8[:], out: B&) -> bool {
         }
 
         let v = base64url_val(ch);
-        guard v >= 0 else { return b64_fail(out); }
+        guard v >= 0 else { return b64_fail(out, saved_len); }
         buf = (buf << 6) | (v as u32);
         bits += 6;
         if bits >= 8 {
             bits -= 8;
             let dec_b = ((buf >> bits) & 0xFF) as u8;
-            guard try_push_b64_byte(out, dec_b) else { return b64_fail(out); }
+            guard try_push_b64_byte(out, dec_b) else { return b64_fail(out, saved_len); }
         }
         idx++;
     }
 
     // RFC 4648 §3.5: single lone 6-bit char (len % 4 == 1) is impossible
-    guard bits != 6 else { return b64_fail(out); }
+    guard bits != 6 else { return b64_fail(out, saved_len); }
     if bits > 0 {
         let pad_mask = (((1 as u32) << bits) - 1);
-        guard (buf & pad_mask) == 0 else { return b64_fail(out); }
+        guard (buf & pad_mask) == 0 else { return b64_fail(out, saved_len); }
     }
     return true;
 }
@@ -241,8 +240,9 @@ checkfree inline fn base64_val(ch: u8) -> i32 {
 
 fn base64_decode<B>(encoded: const u8[:], out: B&) -> bool {
     guard encoded.len > 0 else { return true; }
+    let saved_len = out.len;
     guard (encoded.len & 3) == 0 else {
-        return b64_fail(out);
+        return b64_fail(out, saved_len);
     }
     var buf:  u32 = 0;
     var bits: i32 = 0;
@@ -252,14 +252,14 @@ fn base64_decode<B>(encoded: const u8[:], out: B&) -> bool {
         let ch = encoded[idx];
         if ch == '=' {
             // RFC 4648 §3.5: padding only valid when 2 chars (bits=4) or 3 chars (bits=2) decoded
-            guard bits == 4 || bits == 2 else { return b64_fail(out); }
+            guard bits == 4 || bits == 2 else { return b64_fail(out, saved_len); }
             let pad_mask = (((1 as u32) << bits) - 1);
-            guard (buf & pad_mask) == 0 else { return b64_fail(out); }
+            guard (buf & pad_mask) == 0 else { return b64_fail(out, saved_len); }
             let expected_pad = if bits == 4 { 2 } else { 1 };
-            guard (encoded.len - idx) == expected_pad else { return b64_fail(out); }
+            guard (encoded.len - idx) == expected_pad else { return b64_fail(out, saved_len); }
             var p = idx;
             while p < encoded.len {
-                guard encoded[p] == '=' else { return b64_fail(out); }
+                guard encoded[p] == '=' else { return b64_fail(out, saved_len); }
                 p++;
             }
             bits = 0;
@@ -267,13 +267,13 @@ fn base64_decode<B>(encoded: const u8[:], out: B&) -> bool {
         }
 
         let v = base64_val(ch);
-        guard v >= 0 else { return b64_fail(out); }
+        guard v >= 0 else { return b64_fail(out, saved_len); }
         buf = (buf << 6) | (v as u32);
         bits += 6;
         if bits >= 8 {
             bits -= 8;
             let dec_b = ((buf >> bits) & 0xFF) as u8;
-            guard try_push_b64_byte(out, dec_b) else { return b64_fail(out); }
+            guard try_push_b64_byte(out, dec_b) else { return b64_fail(out, saved_len); }
         }
         idx++;
     }

@@ -6,6 +6,7 @@
 namespace core;
 
 import std;
+import core.crypto.ct;
 
 struct Md5Context {
     state:  u32[4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476],
@@ -31,7 +32,8 @@ fn md5_transform(state: u32[4]&, blk: const u8[64]&) {
     var c = state[2];
     var d = state[3];
 
-    let x = md5_decode_block(blk);
+    var x = md5_decode_block(blk);
+    defer secure_zeroize_u32_slice(x[..]);
 
     // Round 1
     a = b + md5_rotate_left(a + ((b & c) | ((~b) & d)) + x[0] + 0xd76aa478, 7);
@@ -114,25 +116,30 @@ fn md5_transform(state: u32[4]&, blk: const u8[64]&) {
 // Computes 16-byte MD5 digest
 fn md5(data: const u8[:]) -> u8[16] {
     var ctx = Md5Context { .. };
+    var chunk: u8[64] = [0; 64];
+    defer secure_scrub_stack();
+    defer secure_zeroize_64(chunk);
+    defer secure_zeroize_u32_slice(ctx.state[..]);
+    defer secure_zeroize_64(ctx.buffer);
+
     var offset: i64 = 0;
     let len = data.len;
     ctx.count = (len as u64) * 8;
 
     while (len - offset) >= 64 {
-        var chunk: u8[64] = [0; 64];
         for i in 64 { chunk[i] = data[offset + i]; }
         md5_transform(ctx.state, chunk);
         offset += 64;
     }
 
-    var chunk: u8[64] = [0; 64];
+    chunk = [0; 64];
     let remaining = len - offset;
     for i in remaining { chunk[i] = data[offset + i]; }
     chunk[remaining] = 0x80;
 
     if remaining >= 56 {
         md5_transform(ctx.state, chunk);
-        for i in 64 { chunk[i] = 0; }
+        chunk = [0; 64];
     }
 
     for i in 8 {

@@ -74,6 +74,14 @@ inline fn comp_has_room(out: u8[>..]&, needed: i64) -> bool {
     return needed >= 0;
 }
 
+inline fn comp_remaining_cap<B>(out: const B&) -> i64 {
+    return sub_sat_i64(out.cap, out.len);
+}
+
+inline fn comp_remaining_cap(out: const u8[>..]&) -> i64 {
+    return -1;
+}
+
 inline fn comp_try_fill<B>(out: B&, count: i64, fill_byte: u8) -> bool {
     guard comp_has_room(out, count) else { return false; }
     let chunk: u8[64] = [fill_byte; 64];
@@ -1634,8 +1642,9 @@ fn build_huffman_codes(
 
     var num_codes: i32[33] = [0; 33];
     for &s in syms {
-        if s.key >= 0 && s.key <= 32 {
-            num_codes[s.key] = ((num_codes[s.key] as! u32) + 1) as! i32;
+        if s.key >= 0 {
+            let depth = min(s.key, 32);
+            num_codes[depth] = ((num_codes[depth] as! u32) + 1) as! i32;
         }
     }
 

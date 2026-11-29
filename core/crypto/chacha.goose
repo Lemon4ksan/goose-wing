@@ -177,141 +177,142 @@ fn poly1305_finalize(
     key32: const u8[32]&,
     h0_in: u64, h1_in: u64, h2_in: u64, h3_in: u64, h4_in: u64,
 ) -> u8[16] {
-    var h0 = h0_in;
-    var h1 = h1_in;
-    var h2 = h2_in;
-    var h3 = h3_in;
-    var h4 = h4_in;
+    var h: u64[5] = [h0_in, h1_in, h2_in, h3_in, h4_in];
+    var g: u64[5] = [0; 5];
+    var f: u64[4] = [0; 4];
+    defer secure_scrub_stack();
+    defer secure_zeroize_u64_slice(h[..]);
+    defer secure_zeroize_u64_slice(g[..]);
+    defer secure_zeroize_u64_slice(f[..]);
 
-    var c: u64 = h0 >> 26; h0 &= 0x3FFFFFF;
-    h1 += c; c = h1 >> 26; h1 &= 0x3FFFFFF;
-    h2 += c; c = h2 >> 26; h2 &= 0x3FFFFFF;
-    h3 += c; c = h3 >> 26; h3 &= 0x3FFFFFF;
-    h4 += c; c = h4 >> 26; h4 &= 0x3FFFFFF;
-    h0 += c * 5; c = h0 >> 26; h0 &= 0x3FFFFFF;
-    h1 += c;
+    var c: u64 = h[0] >> 26; h[0] &= 0x3FFFFFF;
+    h[1] += c; c = h[1] >> 26; h[1] &= 0x3FFFFFF;
+    h[2] += c; c = h[2] >> 26; h[2] &= 0x3FFFFFF;
+    h[3] += c; c = h[3] >> 26; h[3] &= 0x3FFFFFF;
+    h[4] += c; c = h[4] >> 26; h[4] &= 0x3FFFFFF;
+    h[0] += c * 5; c = h[0] >> 26; h[0] &= 0x3FFFFFF;
+    h[1] += c;
 
-    var g0 = h0 + 5; c = g0 >> 26; g0 &= 0x3FFFFFF;
-    var g1 = h1 + c; c = g1 >> 26; g1 &= 0x3FFFFFF;
-    var g2 = h2 + c; c = g2 >> 26; g2 &= 0x3FFFFFF;
-    var g3 = h3 + c; c = g3 >> 26; g3 &= 0x3FFFFFF;
-    var g4 = h4 + c - (1 << 26);
+    g[0] = h[0] + 5; c = g[0] >> 26; g[0] &= 0x3FFFFFF;
+    g[1] = h[1] + c; c = g[1] >> 26; g[1] &= 0x3FFFFFF;
+    g[2] = h[2] + c; c = g[2] >> 26; g[2] &= 0x3FFFFFF;
+    g[3] = h[3] + c; c = g[3] >> 26; g[3] &= 0x3FFFFFF;
+    g[4] = h[4] + c - (1 << 26);
 
-    let mask = ct_barrier_u64((g4 >> 63) - 1);
+    let mask = ct_barrier_u64((g[4] >> 63) - 1);
     let nmask = ~mask;
-    h0 = (h0 & nmask) | (g0 & mask);
-    h1 = (h1 & nmask) | (g1 & mask);
-    h2 = (h2 & nmask) | (g2 & mask);
-    h3 = (h3 & nmask) | (g3 & mask);
-    h4 = (h4 & nmask) | (g4 & mask);
+    for i in 5 {
+        h[i] = (h[i] & nmask) | (g[i] & mask);
+    }
 
-    let f0 = ((h0 | (h1 << 26)) & 0xFFFFFFFF) + core::read_le_u32(key32[..], 16);
-    c = f0 >> 32;
-    let f1 = (((h1 >> 6) | (h2 << 20)) & 0xFFFFFFFF) + core::read_le_u32(key32[..], 20) + c;
-    c = f1 >> 32;
-    let f2 = (((h2 >> 12) | (h3 << 14)) & 0xFFFFFFFF) + core::read_le_u32(key32[..], 24) + c;
-    c = f2 >> 32;
-    let f3 = (((h3 >> 18) | (h4 << 8)) & 0xFFFFFFFF) + core::read_le_u32(key32[..], 28) + c;
+    f[0] = ((h[0] | (h[1] << 26)) & 0xFFFFFFFF) + core::read_le_u32(key32[..], 16);
+    c = f[0] >> 32;
+    f[1] = (((h[1] >> 6) | (h[2] << 20)) & 0xFFFFFFFF) + core::read_le_u32(key32[..], 20) + c;
+    c = f[1] >> 32;
+    f[2] = (((h[2] >> 12) | (h[3] << 14)) & 0xFFFFFFFF) + core::read_le_u32(key32[..], 24) + c;
+    c = f[2] >> 32;
+    f[3] = (((h[3] >> 18) | (h[4] << 8)) & 0xFFFFFFFF) + core::read_le_u32(key32[..], 28) + c;
 
     var out: u8[16] = [0; 16];
-    store_u32_le(out[..], 0, (f0 & 0xFFFFFFFF) as u32);
-    store_u32_le(out[..], 4, (f1 & 0xFFFFFFFF) as u32);
-    store_u32_le(out[..], 8, (f2 & 0xFFFFFFFF) as u32);
-    store_u32_le(out[..], 12, (f3 & 0xFFFFFFFF) as u32);
+    store_u32_le(out[..], 0, (f[0] & 0xFFFFFFFF) as u32);
+    store_u32_le(out[..], 4, (f[1] & 0xFFFFFFFF) as u32);
+    store_u32_le(out[..], 8, (f[2] & 0xFFFFFFFF) as u32);
+    store_u32_le(out[..], 12, (f[3] & 0xFFFFFFFF) as u32);
     return out;
 }
 
+fn poly1305_init_r_s(key32: const u8[32]&, r: u64[5]&, s: u64[4]&) {
+    r[0] = (load_u32_le(key32[..], 0) as u64) & 0x3FFFFFF;
+    r[1] = ((load_u32_le(key32[..], 3) >> 2) as u64) & 0x3FFFF03;
+    r[2] = ((load_u32_le(key32[..], 6) >> 4) as u64) & 0x3FFC0FF;
+    r[3] = ((load_u32_le(key32[..], 9) >> 6) as u64) & 0x3F03FFF;
+    r[4] = ((load_u32_le(key32[..], 12) >> 8) as u64) & 0x00FFFFF;
+    s[0] = r[1] * 5;
+    s[1] = r[2] * 5;
+    s[2] = r[3] * 5;
+    s[3] = r[4] * 5;
+}
+
+fn poly1305_absorb_padded(
+    data: const u8[:],
+    r:    const u64[5]&,
+    s:    const u64[4]&,
+    h:    u64[5]&,
+    m:    u8[17]&,
+) {
+    var offset = 0;
+    while offset + 16 <= data.len {
+        for i in 16 { m[i] = data[offset + i]; }
+        m[16] = 1;
+        poly1305_process_block(
+            m, r[0], r[1], r[2], r[3], r[4], s[0], s[1], s[2], s[3], h[0], h[1], h[2], h[3], h[4],
+        );
+        offset += 16;
+    }
+    if offset < data.len {
+        m = [0; 17];
+        let rem = data.len - offset;
+        for i in rem { m[i] = data[offset + i]; }
+        m[16] = 1;
+        poly1305_process_block(
+            m, r[0], r[1], r[2], r[3], r[4], s[0], s[1], s[2], s[3], h[0], h[1], h[2], h[3], h[4],
+        );
+    }
+}
+
 fn poly1305_mac(key32: const u8[32]&, msg: const u8[:]) -> u8[16] {
-    let r0: u64 = (load_u32_le(key32[..], 0) as u64) & 0x3FFFFFF;
-    let r1: u64 = ((load_u32_le(key32[..], 3) >> 2) as u64) & 0x3FFFF03;
-    let r2: u64 = ((load_u32_le(key32[..], 6) >> 4) as u64) & 0x3FFC0FF;
-    let r3: u64 = ((load_u32_le(key32[..], 9) >> 6) as u64) & 0x3F03FFF;
-    let r4: u64 = ((load_u32_le(key32[..], 12) >> 8) as u64) & 0x00FFFFF;
-
-    let s1 = r1 * 5;
-    let s2 = r2 * 5;
-    let s3 = r3 * 5;
-    let s4 = r4 * 5;
-
-    var h0: u64 = 0;
-    var h1: u64 = 0;
-    var h2: u64 = 0;
-    var h3: u64 = 0;
-    var h4: u64 = 0;
+    var r: u64[5] = [0; 5];
+    var s: u64[4] = [0; 4];
+    var h: u64[5] = [0; 5];
+    var m: u8[17] = [0; 17];
+    defer secure_scrub_stack();
+    defer secure_zeroize_u64_slice(r[..]);
+    defer secure_zeroize_u64_slice(s[..]);
+    defer secure_zeroize_u64_slice(h[..]);
+    defer secure_zeroize_slice(m[..]);
+    poly1305_init_r_s(key32, r, s);
 
     var offset = 0;
     while offset < msg.len {
-        var m: u8[17] = [0; 17];
+        m = [0; 17];
         let rem = msg.len - offset;
         let take = min(rem, 16);
         for i in take { m[i] = msg[offset + i]; }
         m[take] = 1; // Pad byte 0x01
-
-        poly1305_process_block(m, r0, r1, r2, r3, r4, s1, s2, s3, s4, h0, h1, h2, h3, h4);
+        poly1305_process_block(
+            m, r[0], r[1], r[2], r[3], r[4], s[0], s[1], s[2], s[3], h[0], h[1], h[2], h[3], h[4],
+        );
         offset += take;
     }
 
-    return poly1305_finalize(key32, h0, h1, h2, h3, h4);
+    return poly1305_finalize(key32, h[0], h[1], h[2], h[3], h[4]);
 }
 
 // Evaluates Poly1305 AEAD MAC over AAD and ciphertext slices without heap allocations (RFC 8439 §2.8).
 fn poly1305_aead_mac(key32: const u8[32]&, aad: const u8[:], ct: const u8[:]) -> u8[16] {
-    let r0: u64 = (load_u32_le(key32[..], 0) as u64) & 0x3FFFFFF;
-    let r1: u64 = ((load_u32_le(key32[..], 3) >> 2) as u64) & 0x3FFFF03;
-    let r2: u64 = ((load_u32_le(key32[..], 6) >> 4) as u64) & 0x3FFC0FF;
-    let r3: u64 = ((load_u32_le(key32[..], 9) >> 6) as u64) & 0x3F03FFF;
-    let r4: u64 = ((load_u32_le(key32[..], 12) >> 8) as u64) & 0x00FFFFF;
+    var r: u64[5] = [0; 5];
+    var s: u64[4] = [0; 4];
+    var h: u64[5] = [0; 5];
+    var m: u8[17] = [0; 17];
+    defer secure_scrub_stack();
+    defer secure_zeroize_u64_slice(r[..]);
+    defer secure_zeroize_u64_slice(s[..]);
+    defer secure_zeroize_u64_slice(h[..]);
+    defer secure_zeroize_slice(m[..]);
+    poly1305_init_r_s(key32, r, s);
 
-    let s1 = r1 * 5;
-    let s2 = r2 * 5;
-    let s3 = r3 * 5;
-    let s4 = r4 * 5;
+    poly1305_absorb_padded(aad, r, s, h, m);
+    poly1305_absorb_padded(ct, r, s, h, m);
 
-    var h0: u64 = 0;
-    var h1: u64 = 0;
-    var h2: u64 = 0;
-    var h3: u64 = 0;
-    var h4: u64 = 0;
+    m = [0; 17];
+    for b in 8 { m[b] = (((aad.len as u64) >> (b * 8)) & 0xFF) as u8; }
+    for b in 8 { m[8 + b] = (((ct.len as u64) >> (b * 8)) & 0xFF) as u8; }
+    m[16] = 1;
+    poly1305_process_block(
+        m, r[0], r[1], r[2], r[3], r[4], s[0], s[1], s[2], s[3], h[0], h[1], h[2], h[3], h[4],
+    );
 
-    var offset = 0;
-    while offset + 16 <= aad.len {
-        var m: u8[17] = [0; 17];
-        for i in 16 { m[i] = aad[offset + i]; }
-        m[16] = 1;
-        poly1305_process_block(m, r0, r1, r2, r3, r4, s1, s2, s3, s4, h0, h1, h2, h3, h4);
-        offset += 16;
-    }
-    if offset < aad.len {
-        var m: u8[17] = [0; 17];
-        let rem = aad.len - offset;
-        for i in rem { m[i] = aad[offset + i]; }
-        m[16] = 1;
-        poly1305_process_block(m, r0, r1, r2, r3, r4, s1, s2, s3, s4, h0, h1, h2, h3, h4);
-    }
-
-    offset = 0;
-    while offset + 16 <= ct.len {
-        var m: u8[17] = [0; 17];
-        for i in 16 { m[i] = ct[offset + i]; }
-        m[16] = 1;
-        poly1305_process_block(m, r0, r1, r2, r3, r4, s1, s2, s3, s4, h0, h1, h2, h3, h4);
-        offset += 16;
-    }
-    if offset < ct.len {
-        var m: u8[17] = [0; 17];
-        let rem = ct.len - offset;
-        for i in rem { m[i] = ct[offset + i]; }
-        m[16] = 1;
-        poly1305_process_block(m, r0, r1, r2, r3, r4, s1, s2, s3, s4, h0, h1, h2, h3, h4);
-    }
-
-    var len_m: u8[17] = [0; 17];
-    for b in 8 { len_m[b] = (((aad.len as u64) >> (b * 8)) & 0xFF) as u8; }
-    for b in 8 { len_m[8 + b] = (((ct.len as u64) >> (b * 8)) & 0xFF) as u8; }
-    len_m[16] = 1;
-    poly1305_process_block(len_m, r0, r1, r2, r3, r4, s1, s2, s3, s4, h0, h1, h2, h3, h4);
-
-    return poly1305_finalize(key32, h0, h1, h2, h3, h4);
+    return poly1305_finalize(key32, h[0], h[1], h[2], h[3], h[4]);
 }
 
 // XChaCha20-Poly1305 AEAD (24-byte nonce)
@@ -330,6 +331,7 @@ fn xchacha20_poly1305_seal<B>(
     var nonce16: u8[16] = [0; 16];
     for i in 16 { nonce16[i] = nonce24[i]; }
     var subkey = hchacha20(key, nonce16);
+    defer secure_scrub_stack();
     defer secure_zeroize_32(subkey);
 
     var subnonce: u8[12] = [0; 12];
@@ -365,6 +367,7 @@ fn xchacha20_poly1305_open<B>(
     var nonce16: u8[16] = [0; 16];
     for i in 16 { nonce16[i] = nonce24[i]; }
     var subkey = hchacha20(key, nonce16);
+    defer secure_scrub_stack();
 
     var subnonce: u8[12] = [0; 12];
     for i in 8 { subnonce[4 + i] = nonce24[16 + i]; }
@@ -432,6 +435,7 @@ fn chacha20_poly1305_seal_pure(
     }
     var ot_block = chacha20_block(key, 0, nonce12);
     var otk: u8[32] = [0; 32];
+    defer secure_scrub_stack();
     defer secure_zeroize_64(ot_block);
     defer secure_zeroize_32(otk);
     for i in 32 { otk[i] = ot_block[i]; }
@@ -453,6 +457,7 @@ fn chacha20_poly1305_open_pure(
     }
     var ot_block = chacha20_block(key, 0, nonce12);
     var otk: u8[32] = [0; 32];
+    defer secure_scrub_stack();
     defer secure_zeroize_64(ot_block);
     defer secure_zeroize_32(otk);
     for i in 32 { otk[i] = ot_block[i]; }
