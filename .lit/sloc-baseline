@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 428 171635 121804 1380629 15034 -1 1664
+TOTAL 428 171650 121818 1380764 15036 -1 1664
 DIR . 4 396 401 2160 31 0
 DIR auth 23 5761 4581 47354 617 33
 DIR cli 6 2319 1799 18892 119 30
@@ -13,14 +13,14 @@ DIR h1 5 1502 1176 12301 201 28
 DIR http 54 18107 13913 145602 2341 171
 DIR http2 9 5786 3581 48383 417 53
 DIR http3 10 7090 4896 51930 440 77
-DIR net 42 16608 11681 132957 1265 167
+DIR net 42 16621 11692 133061 1266 167
 DIR proxy 7 5336 3373 38654 259 72
 DIR quic 17 9889 6780 76026 879 115
 DIR realtime 10 4649 3334 36498 557 49
 DIR rfc 7 1488 1102 12216 204 0
 DIR security 15 4927 3549 39027 432 45
 DIR server 37 20049 12632 152256 1062 166
-DIR tls 45 19688 14953 162938 1726 205
+DIR tls 45 19690 14956 162969 1727 205
 DIR wire 9 3057 2019 22732 338 26
 FILE core.goose 12 12 56 3 100 -1 0
 FILE rfc.goose 10 10 44 4 100 -1 0
@@ -201,7 +201,7 @@ FILE net/slowloris.goose 73 36 424 8 49 -1 0
 FILE net/sockopt.goose 144 108 1032 24 75 -1 0
 FILE net/socks5.goose 377 302 3209 63 80 -1 1
 FILE net/tcp.goose 1029 836 8304 190 81 -1 2
-FILE net/transport.goose 519 396 4301 33 76 -1 0
+FILE net/transport.goose 532 407 4405 34 77 -1 0
 FILE net/tunnel_internal.goose 544 491 5056 74 90 -1 13
 FILE net/udp.goose 173 122 1198 15 71 -1 1
 FILE net/upstream_pool.goose 101 61 581 13 60 -1 0
@@ -335,7 +335,7 @@ FILE tls/sct.goose 199 151 1789 30 76 -1 5
 FILE tls/server_handshake.goose 93 81 696 20 87 -1 0
 FILE tls/session.goose 565 486 4575 38 86 -1 4
 FILE tls/session_codec_internal.goose 685 559 5742 58 82 -1 9
-FILE tls/session_internal.goose 571 420 4529 26 74 -1 11
+FILE tls/session_internal.goose 573 423 4560 27 74 -1 11
 FILE tls/session_slot_internal.goose 783 590 6176 17 75 -1 16
 FILE tls/session_wire_internal.goose 593 438 4415 59 74 -1 1
 FILE tls/stream.goose 215 201 1935 24 93 -1 1

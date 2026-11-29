@@ -274,6 +274,21 @@ inline fn is_tunnel_fd(fd: i64) -> bool {
     return fd > 0 && (fd & TUNNEL_FD_TAG) != 0;
 }
 
+// Returns true when `fd` is an in-memory virtual pipe or a tunnel backed by a virtual pipe.
+fn is_virtual_fd(fd: i64) -> bool {
+    if is_virtual_pipe_fd(fd) { return true; }
+    guard is_tunnel_fd(fd) else { return false; }
+    let idx = fd & 0xFFFF;
+    guard idx >= 0 && idx < g_tunnel_slots.len && g_tunnel_slots[idx].in_use else { return false; }
+    let s = g_tunnel_slots[idx];
+    return match s.kind {
+        Virtual => true,
+        PureTls => is_virtual_pipe_fd(s.raw_fd),
+        BackendTls => is_virtual_pipe_fd(s.raw_fd),
+        None => false,
+    };
+}
+
 // Registers an outer transport (e.g. TLS to an HTTPS forward proxy) as a tagged descriptor.
 // Rejects disconnected or already-tunneled outer transports to keep nesting strictly bounded.
 fn alloc_tunnel_fd(outer: Transport) -> i64, bool {

@@ -2034,10 +2034,27 @@ fn check_alert14_invalid_proxy_fail_closed(t: lit::T&) {
     t.assert_false(bad_proxy_cli.has_invalid_proxy_config, "Alert #14: has_invalid_proxy_config cleared after set_proxy");
 }
 
+fn check_tls_fd_recv_deadline_virtual_and_dst(t: lit::T&) {
+    let ta, tb, ok_pair = net::open_virtual_pipe_pair();
+    t.assert_true(ok_pair, "open_virtual_pipe_pair succeeds");
+    defer { net::close(ta); net::close(tb); };
+
+    let tun_fd, ok_tun = net::alloc_tunnel_fd(ta);
+    t.assert_true(ok_tun && net::is_virtual_fd(tun_fd), "Virtual tunnel descriptor detected by net::is_virtual_fd");
+    defer net::fd_close(tun_fd);
+
+    var buf: u8[16] = [0; 16];
+    core::sim_clock_enable(1000000);
+    defer core::sim_clock_disable();
+    let st = tls_internal::tls_fd_recv_deadline(tun_fd, buf[..], core::monotonic_now(), 5000);
+    t.assert_eq(st, -2, "tls_fd_recv_deadline returns -2 immediately on empty virtual tunnel under frozen DST clock");
+}
+
 fn test_security_alerts_11_16_regressions(t: lit::T&) {
     check_alert11_multipart_collision(t);
     check_alert13_stream_fixed_capacity(t);
     check_alert14_invalid_proxy_fail_closed(t);
+    check_tls_fd_recv_deadline_virtual_and_dst(t);
 }
 
 fn main() {
