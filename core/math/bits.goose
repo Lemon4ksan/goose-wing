@@ -129,37 +129,45 @@ checkfree inline fn read_be_u64(data: const u8[:], offset: i64) -> u64 {
 }
 
 // Writes a 16-bit unsigned integer in Big-Endian (Network) byte order at specific offset in indexable buffer.
-inline fn write_be_u16_at(dst: u8[:], offset: i64, val: u16) {
-    dst[offset] = ((val >> 8) & 0xFF) as! u8;
-    dst[offset + 1] = (val & 0xFF) as! u8;
+checkfree fn write_be_u16_at(dst: u8[:], offset: i64, val: u16) {
+    guard offset >= 0 && offset <= dst.len - 2 else { return; }
+    let s = dst[offset..offset + 2];
+    s[0] = ((val >> 8) & 0xFF) as! u8;
+    s[1] = (val & 0xFF) as! u8;
 }
 
 // Writes a 32-bit unsigned integer in Big-Endian (Network) byte order at specific offset in indexable buffer.
-inline fn write_be_u32_at(dst: u8[:], offset: i64, val: u32) {
-    dst[offset] = ((val >> 24) & 0xFF) as! u8;
-    dst[offset + 1] = ((val >> 16) & 0xFF) as! u8;
-    dst[offset + 2] = ((val >> 8) & 0xFF) as! u8;
-    dst[offset + 3] = (val & 0xFF) as! u8;
+checkfree fn write_be_u32_at(dst: u8[:], offset: i64, val: u32) {
+    guard offset >= 0 && offset <= dst.len - 4 else { return; }
+    let s = dst[offset..offset + 4];
+    s[0] = ((val >> 24) & 0xFF) as! u8;
+    s[1] = ((val >> 16) & 0xFF) as! u8;
+    s[2] = ((val >> 8) & 0xFF) as! u8;
+    s[3] = (val & 0xFF) as! u8;
 }
 
 // Writes a 64-bit unsigned integer in Big-Endian (Network) byte order at specific offset in indexable buffer.
-inline fn write_be_u64_at(dst: u8[:], offset: i64, val: u64) {
-    dst[offset] = ((val >> 56) & 0xFF) as! u8;
-    dst[offset + 1] = ((val >> 48) & 0xFF) as! u8;
-    dst[offset + 2] = ((val >> 40) & 0xFF) as! u8;
-    dst[offset + 3] = ((val >> 32) & 0xFF) as! u8;
-    dst[offset + 4] = ((val >> 24) & 0xFF) as! u8;
-    dst[offset + 5] = ((val >> 16) & 0xFF) as! u8;
-    dst[offset + 6] = ((val >> 8) & 0xFF) as! u8;
-    dst[offset + 7] = (val & 0xFF) as! u8;
+checkfree fn write_be_u64_at(dst: u8[:], offset: i64, val: u64) {
+    guard offset >= 0 && offset <= dst.len - 8 else { return; }
+    let s = dst[offset..offset + 8];
+    s[0] = ((val >> 56) & 0xFF) as! u8;
+    s[1] = ((val >> 48) & 0xFF) as! u8;
+    s[2] = ((val >> 40) & 0xFF) as! u8;
+    s[3] = ((val >> 32) & 0xFF) as! u8;
+    s[4] = ((val >> 24) & 0xFF) as! u8;
+    s[5] = ((val >> 16) & 0xFF) as! u8;
+    s[6] = ((val >> 8) & 0xFF) as! u8;
+    s[7] = (val & 0xFF) as! u8;
 }
 
 // Writes a 32-bit unsigned integer in Little-Endian byte order at specific offset in indexable buffer.
-inline fn write_le_u32_at(dst: u8[:], offset: i64, val: u32) {
-    dst[offset] = (val & 0xFF) as! u8;
-    dst[offset + 1] = ((val >> 8) & 0xFF) as! u8;
-    dst[offset + 2] = ((val >> 16) & 0xFF) as! u8;
-    dst[offset + 3] = ((val >> 24) & 0xFF) as! u8;
+checkfree fn write_le_u32_at(dst: u8[:], offset: i64, val: u32) {
+    guard offset >= 0 && offset <= dst.len - 4 else { return; }
+    let s = dst[offset..offset + 4];
+    s[0] = (val & 0xFF) as! u8;
+    s[1] = ((val >> 8) & 0xFF) as! u8;
+    s[2] = ((val >> 16) & 0xFF) as! u8;
+    s[3] = ((val >> 24) & 0xFF) as! u8;
 }
 
 // Writes a 64-bit unsigned integer in Little-Endian byte order at specific offset in indexable buffer.

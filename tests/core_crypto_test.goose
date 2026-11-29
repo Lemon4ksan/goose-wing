@@ -342,6 +342,24 @@ fn test_base64_and_base64url(t: lit::T&) {
         }
         var b64_bad: u8[..32] = [];
         sub.assert_false(core::base64_decode("YWI=aaaa", b64_bad), "base64_decode rejects extra after pad");
+
+        // Transactional rollback preserves pre-existing prefix bytes on decode/capacity failure (Invariant 18)
+        var pref_b64: u8[..12] = "prefix:";
+        sub.assert_false(core::base64_decode("Zm9v!===", pref_b64), "bad char fails base64_decode");
+        sub.assert_bytes_eq(pref_b64[..], "prefix:", "base64_decode preserves prefix on invalid char");
+        sub.assert_false(core::base64_decode("YWJjZGVmZ2g=", pref_b64), "overflow fails base64_decode");
+        sub.assert_bytes_eq(pref_b64[..], "prefix:", "base64_decode preserves prefix on overflow");
+
+        var pref_url: u8[..12] = "prefix:";
+        sub.assert_false(core::base64url_decode("Zm9v!", pref_url), "bad char fails base64url_decode");
+        sub.assert_bytes_eq(pref_url[..], "prefix:", "base64url_decode preserves prefix on invalid char");
+        sub.assert_false(core::base64url_decode("YWJjZGVmZ2g", pref_url), "overflow fails base64url_decode");
+        sub.assert_bytes_eq(pref_url[..], "prefix:", "base64url_decode preserves prefix on overflow");
+
+        var pref_dyn: u8[>..] = [];
+        pref_dyn.append("keep:");
+        sub.assert_false(core::base64url_decode("Zm9=", pref_dyn), "bad pad bits fail base64url_decode");
+        sub.assert_bytes_eq(pref_dyn[..], "keep:", "dynamic buffer prefix preserved on failure");
         sub.assert_true(core::is_valid_base64url(""), "empty base64url valid");
         sub.assert_true(core::is_valid_base64url("YQ=="), "padded 2-eq valid");
         sub.assert_true(core::is_valid_base64url("YWI="), "padded 1-eq valid");

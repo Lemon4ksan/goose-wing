@@ -2124,6 +2124,68 @@ fn test_deflate_rfc1951_invariants(t: lit::T&) {
             sub.assert_gt(cfg.nice_len, 0, "nice_len positive");
         }
     };
+
+    t.run("build_huffman_codes clamps depths > 32 without dropping low-freq symbols or EOB 256") { sub =>
+        var counts: i32[288] = [0; 288];
+        var f0:     i32      = 1;
+        var f1:     i32      = 1;
+        counts[256] = 1;
+        for idx in 35 {
+            counts[idx] = f1;
+            let next = f0 + f1;
+            f0 = f1;
+            f1 = next;
+        }
+        var code_lens: i32[288] = [0; 288];
+        var codes:     u16[288] = [0; 288];
+        core::build_huffman_codes(counts[..], 15, code_lens[..], codes[..]);
+
+        sub.assert_true(code_lens[256] >= 1 && code_lens[256] <= 15, "EOB 256 has valid non-zero code length");
+        var kraft: u32 = 0;
+        for sym in 288 {
+            if counts[sym] > 0 {
+                let l = code_lens[sym];
+                sub.assert_true(l >= 1 && l <= 15, "every active symbol has valid 1..15 length");
+                kraft += (1 as u32) << ((15 - l) as u32);
+            }
+        }
+        sub.assert_eq(kraft, (1 as u32) << 15, "clamped canonical Huffman table satisfies exact Kraft sum");
+    };
+
+    t.run("zstream_decompress_write bounds fixed-cap output and resumes concatenated Zstd frames") { sub =>
+        // 1. Decompression bomb into fixed-cap buffer with default max_output_bytes == 0
+        var bomb_raw: u8[>..] = [];
+        for _ in 65536 { bomb_raw.push('A'); }
+        var bomb_zlib: u8[>..] = [];
+        sub.assert_true(core::zlib_compress(bomb_raw[..], bomb_zlib, 6), "zlib bomb compressed");
+        var tiny_out: u8[..64] = [];
+        var zdec = core::new_zstream_decompressor(core::ContainerFormat.Zlib);
+        let zerr = core::zstream_decompress_write(zdec, bomb_zlib[..], tiny_out);
+        sub.assert_eq(zerr, core::CompressError.OutputBufferOverflow, "fixed-cap zlib stream rejects bomb");
+        sub.assert_eq(tiny_out.len, 0, "tiny_out remains empty on overflow");
+
+        var bomb_zstd: u8[>..] = [];
+        sub.assert_true(core::zstd_compress(bomb_raw[..], bomb_zstd), "zstd bomb compressed");
+        var tiny_zout: u8[..64] = [];
+        var zsdec = core::new_zstream_decompressor(core::ContainerFormat.Zstd);
+        let zserr = core::zstream_decompress_write(zsdec, bomb_zstd[..], tiny_zout);
+        sub.assert_eq(zserr, core::CompressError.OutputBufferOverflow, "fixed-cap zstd stream rejects bomb");
+        sub.assert_eq(tiny_zout.len, 0, "tiny_zout remains empty on overflow");
+
+        // 2. Concatenated Zstd frames delivered in separate zstream_decompress_write calls (RFC 8878 §3.1)
+        var f1: u8[>..] = [];
+        var f2: u8[>..] = [];
+        sub.assert_true(core::zstd_compress("frame-one:", f1), "compress zstd frame 1");
+        sub.assert_true(core::zstd_compress("frame-two", f2), "compress zstd frame 2");
+        var mdec = core::new_zstream_decompressor(core::ContainerFormat.Auto);
+        var mout: u8[..128] = [];
+        sub.assert_eq(core::zstream_decompress_write(mdec, f1[..], mout), core::CompressError.None, "frame 1 ok");
+        sub.assert_true(mdec.is_finished, "finished after frame 1");
+        let split_at = f2.len / 2;
+        sub.assert_eq(core::zstream_decompress_write(mdec, f2[..split_at], mout), core::CompressError.None, "frame 2 part 1 ok");
+        sub.assert_eq(core::zstream_decompress_write(mdec, f2[split_at..], mout), core::CompressError.None, "frame 2 part 2 ok");
+        sub.assert_bytes_eq(mout[..], "frame-one:frame-two", "both concatenated Zstd frames decoded");
+    };
 }
 
 fn main() {

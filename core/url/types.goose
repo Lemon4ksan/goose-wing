@@ -305,6 +305,27 @@ fn is_valid_http_target_uri_chars(s: const u8[:]) -> bool {
     return true;
 }
 
+// Normalizes an HTTP target URI host: RFC 5952-compresses IPv6 literals and strips ZoneIDs (RFC 6874 §4).
+fn normalize_target_uri_host(raw_host: const u8[:], host_out: u8[..240]&) -> bool {
+    host_out.clear();
+    if raw_host.len >= 2 && raw_host[0] == '[' && raw_host[^1..][0] == ']' {
+        let inside = raw_host[1..^1];
+        let pct_pos = find(inside, "%25");
+        let addr_slice = if pct_pos >= 0 { inside[..pct_pos] } else { inside };
+        var comp_ipv6: u8[..64] = [];
+        guard parse_and_compress_ipv6(addr_slice, comp_ipv6) else { return false; }
+        guard host_out.try_push('[') &&
+              host_out.try_append(comp_ipv6[..]) &&
+              host_out.try_push(']') else {
+            host_out.clear();
+            return false;
+        }
+        return true;
+    }
+    to_lower_ascii(raw_host, host_out);
+    return true;
+}
+
 // Formats a validated HTTP/HTTPS UrlView into `out` with lowercase scheme/host and default port stripped.
 fn format_http_target_uri<B>(is_https: bool, view: const UrlView&, out: B&) -> bool {
     let path_slice: const u8[:] = if view.pathname.len > 0 { view.pathname } else { "/" };
@@ -313,7 +334,7 @@ fn format_http_target_uri<B>(is_https: bool, view: const UrlView&, out: B&) -> b
     }
 
     var host_lower: u8[..240] = [];
-    to_lower_ascii(view.host, host_lower);
+    guard normalize_target_uri_host(view.host, host_lower) else { return false; }
     let default_port: i32 = if is_https { 443 } else { 80 };
     var port_buf: u8[..8] = [];
     if view.port >= 0 && view.port != default_port {

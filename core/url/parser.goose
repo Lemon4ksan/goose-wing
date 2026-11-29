@@ -74,6 +74,9 @@ fn parse_opaque_path_url(
     scheme_str: const u8[:],
     remainder:  const u8[:],
 ) -> UrlParseError {
+    guard !has_unencoded_control_byte(remainder) else {
+        return UrlParseError.ForbiddenHostCodePoint;
+    }
     out_url.has_opaque_path = true;
     out_url.href.append(scheme_str);
     out_url.href.push(':');
@@ -108,6 +111,9 @@ fn resolve_fragment_on_opaque_base(
     base_url:   const Url&,
     frag_input: const u8[:],
 ) -> UrlParseError {
+    guard !has_unencoded_control_byte(frag_input) else {
+        return UrlParseError.ForbiddenHostCodePoint;
+    }
     let base_href = href(base_url);
     let base_no_hash = if base_url.hash_start >= 0 { base_href[..base_url.hash_start] } else { base_href };
     guard out_url.href.try_append(base_no_hash) else {
@@ -193,12 +199,12 @@ fn parse_url_special_trimmed(
         let auth_start = if slash_count >= 2 { 2 } else { 0 };
         return parse_absolute_authority_url(out_url, scheme_slice, true, remainder[auth_start..]);
     }
-    if slash_count == 3 {
-        // Exactly 3 slashes in special scheme (e.g. https:///path): scheme:// followed by /path has empty host
+    if slash_count >= 3 {
+        // 3+ slashes in special scheme (e.g. https:///path or https:////evil.com) denote an empty authority.
         return UrlParseError.MissingHost;
     }
-    if slash_count >= 2 {
-        return parse_absolute_authority_url(out_url, scheme_slice, true, remainder[slash_count..]);
+    if slash_count == 2 {
+        return parse_absolute_authority_url(out_url, scheme_slice, true, remainder[2..]);
     }
     if colon_idx > 0 {
         if has_base && scheme_slice == scheme(base_url) {
@@ -374,6 +380,9 @@ fn parse_url_internal(
     } else {
         err = parse_url_dirty_fallback(raw_input, base_url, has_base, out_url);
     }
+    if err == UrlParseError.None && has_unencoded_control_byte(out_url.href[..]) {
+        err = UrlParseError.ForbiddenHostCodePoint;
+    }
     committed = err == UrlParseError.None;
     return err;
 }
@@ -415,33 +424,6 @@ fn append_userinfo_to_url(out_url: Url&, userinfo: const u8[:]) -> bool {
     return out_url.href.try_push('@');
 }
 
-// Parses a WHATWG IPv4 number component in decimal, octal, or 0x hex (WHATWG URL §3.5).
-//
-// Example:
-//   part = "0x7f"
-//   returns: 127, true
-fn parse_whatwg_ipv4_number(part: const u8[:]) -> u64, bool {
-    guard part.len > 0 else { return 0, false; }
-    var base:  u64 = 10;
-    var start: i64 = 0;
-    if part.len >= 2 && part[0] == '0' && (part[1] == 'x' || part[1] == 'X') {
-        base = 16;
-        start = 2;
-        if part.len == 2 { return 0, true; }
-    } else if part.len > 1 && part[0] == '0' {
-        base = 8;
-        start = 1;
-    }
-    var val: u64 = 0;
-    for i in start..part.len {
-        let d = hex_digit_to_val(part[i]);
-        guard d >= 0 && (d as u64) < base else { return 0, false; }
-        val = val * base + (d as u64);
-        guard val <= 0xFFFFFFFF else { return 0, false; }
-    }
-    return val, true;
-}
-
 fn canonicalize_whatwg_ipv4_host(raw_host: u8[..256]&) -> UrlParseError {
     guard raw_host.len > 0 && raw_host[0] != '[' else { return UrlParseError.None; }
     let trimmed, _ = strip_suffix(raw_host[..], ".");
@@ -466,36 +448,16 @@ fn canonicalize_whatwg_ipv4_host(raw_host: u8[..256]&) -> UrlParseError {
         return UrlParseError.None;
     }
 
-    var parts: u64[..4] = [];
-    var tok = make_byte_tokenizer(trimmed, '.');
-    loop {
-        let part, ok = token_next(tok);
-        guard ok else { break; }
-        let num, ok_n = parse_whatwg_ipv4_number(part);
-        guard ok_n && parts.try_push(num) else { return UrlParseError.InvalidHost; }
-    }
-    guard parts.len >= 1 else { return UrlParseError.InvalidHost; }
-    let count = parts.len;
-    for idx in 0..(count - 1) {
-        guard parts[idx] <= 255 else { return UrlParseError.InvalidHost; }
-    }
-    let shift = 8 * (5 - count);
-    let max_last = (1 as u64) << (shift as u64);
-    guard parts[count - 1] < max_last else { return UrlParseError.InvalidHost; }
-
-    var ipv4 = parts[count - 1];
-    for idx in 0..(count - 1) {
-        let byte_shift = (8 * (3 - idx)) as u64;
-        ipv4 += parts[idx] << byte_shift;
-    }
+    let ipv4, ok_ip = parse_whatwg_ipv4_u32(trimmed);
+    guard ok_ip else { return UrlParseError.InvalidHost; }
     raw_host.clear();
-    ((ipv4 >> 24) & 0xFF).format_u64_dec(raw_host);
+    ((ipv4 >> 24) & 0xFF).format_u32_dec(raw_host);
     raw_host.push('.');
-    ((ipv4 >> 16) & 0xFF).format_u64_dec(raw_host);
+    ((ipv4 >> 16) & 0xFF).format_u32_dec(raw_host);
     raw_host.push('.');
-    ((ipv4 >> 8) & 0xFF).format_u64_dec(raw_host);
+    ((ipv4 >> 8) & 0xFF).format_u32_dec(raw_host);
     raw_host.push('.');
-    (ipv4 & 0xFF).format_u64_dec(raw_host);
+    (ipv4 & 0xFF).format_u32_dec(raw_host);
     return UrlParseError.None;
 }
 
@@ -608,6 +570,9 @@ fn parse_absolute_authority_url(
             return UrlParseError.ForbiddenHostCodePoint;
         }
         let userinfo = auth_str[..at_pos];
+        guard !has_unencoded_control_byte(userinfo) else {
+            return UrlParseError.ForbiddenHostCodePoint;
+        }
         host_port_part = auth_str[add_sat_i64(at_pos, 1)..];
         guard append_userinfo_to_url(out_url, userinfo) else {
             return UrlParseError.InputTooLong;
@@ -719,6 +684,16 @@ fn resolve_regular_host_port(view: UrlView&, host_port_slice: const u8[:]) -> Ur
     guard validate_host_punycode_labels(view.host) else {
         return UrlParseError.InvalidHost;
     }
+    if view.is_special && !eq_ascii_fold(view.scheme, "file") {
+        var canon_host: u8[..256] = [];
+        guard canon_host.try_set(view.host) else {
+            return UrlParseError.InvalidHost;
+        }
+        let ipv4_err = canonicalize_whatwg_ipv4_host(canon_host);
+        guard ipv4_err == UrlParseError.None && canon_host[..] == view.host else {
+            return UrlParseError.InvalidHost;
+        }
+    }
     return UrlParseError.None;
 }
 
@@ -796,10 +771,10 @@ inline fn consume_url_view_authority(
     var auth_skip: i64 = -1;
 
     if view.is_special && !is_file {
-        guard slash_count >= 2 && slash_count != 3 else {
+        guard slash_count == 2 else {
             return UrlParseError.MissingHost;
         }
-        auth_skip = slash_count;
+        auth_skip = 2;
     } else if slash_count >= 2 {
         auth_skip = 2;
     }
@@ -1175,6 +1150,10 @@ fn collapse_path_directly(out_url: Url&, is_spec: bool, raw_path: const u8[:]) -
 }
 
 fn append_canonical_path_and_query(out_url: Url&, is_spec: bool, path_and_beyond: const u8[:]) -> UrlParseError {
+    guard !has_unencoded_control_byte(path_and_beyond) else {
+        out_url.valid = false;
+        return UrlParseError.ForbiddenHostCodePoint;
+    }
     let query_pos, hash_pos = find_query_and_hash(path_and_beyond);
 
     let path_end = if query_pos >= 0 { query_pos } else if hash_pos >= 0 { hash_pos } else { path_and_beyond.len };
@@ -1227,6 +1206,9 @@ fn resolve_relative_query_and_hash(
     base_url:  const Url&,
     rel_input: const u8[:],
 ) -> UrlParseError {
+    guard !has_unencoded_control_byte(rel_input) else {
+        return UrlParseError.ForbiddenHostCodePoint;
+    }
     let base_href = href(base_url);
     let base_path_end = if base_url.pathname_end >= 0 {
         base_url.pathname_end
@@ -1341,6 +1323,9 @@ fn resolve_relative_path_against_base(
     out_url.is_special = is_spec;
 
     if rel_input[0] == '#' {
+        guard !has_unencoded_control_byte(rel_input) else {
+            return UrlParseError.ForbiddenHostCodePoint;
+        }
         // Hash only: keep everything except hash from base
         let base_href = href(base_url);
         let base_no_hash = if base_url.hash_start >= 0 { base_href[..base_url.hash_start] } else { base_href };

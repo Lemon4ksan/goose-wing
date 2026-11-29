@@ -2096,6 +2096,44 @@ fn test_token_bucket(t: lit::T&) {
         // Large elapsed time clamps to burst (5), never overflows
         core::token_bucket_refill(tb, 1000000000);
         sub.assert_eq(tb.tokens, 5 as u64, "large refill clamped to burst");
+
+        // 1 <= prod_hi < 1000 with burst > floor(2^64 / 1000) must compute exact quotient, not saturate
+        var hi_tb = core::TokenBucket {
+            tokens:         0,
+            burst:          100000000000000000,
+            rate_per_sec:   1000000000000000000,
+            last_refill_ms: 0,
+        };
+        core::token_bucket_refill(hi_tb, 20);
+        sub.assert_eq(hi_tb.tokens, 20000000000000000 as u64, "exact 128-bit quotient when prod_hi == 1");
+        sub.assert_eq(hi_tb.last_refill_ms, 20 as u64, "last_refill_ms advances without u64 wrap");
+        core::token_bucket_refill(hi_tb, 20);
+        sub.assert_eq(hi_tb.tokens, 20000000000000000 as u64, "repeat refill at same ms adds 0");
+        core::token_bucket_refill(hi_tb, 20020);
+        sub.assert_eq(hi_tb.tokens, hi_tb.burst, "prod_hi >= 1000 saturates cleanly to burst");
+    };
+
+    t.run("write_*_at endian helpers safely ignore negative, OOB, and overflow offsets") { sub =>
+        var buf: u8[4] = [0xAA, 0xBB, 0xCC, 0xDD];
+        core::write_be_u16_at(buf[..], -1, 0x1234);
+        core::write_be_u16_at(buf[..], 3, 0x1234);
+        core::write_be_u16_at(buf[..], core::I64_MAX - 1, 0x1234);
+        core::write_be_u32_at(buf[..], -1, 0x12345678);
+        core::write_be_u32_at(buf[..], 1, 0x12345678);
+        core::write_be_u32_at(buf[..], core::I64_MAX - 2, 0x12345678);
+        core::write_be_u64_at(buf[..], 0, 0x1122334455667788);
+        core::write_be_u64_at(buf[..], -1, 0x1122334455667788);
+        core::write_be_u64_at(buf[..], core::I64_MAX - 3, 0x1122334455667788);
+        core::write_le_u32_at(buf[..], -1, 0x87654321);
+        core::write_le_u32_at(buf[..], 2, 0x87654321);
+        core::write_le_u32_at(buf[..], core::I64_MAX - 1, 0x87654321);
+        sub.assert_eq(buf[0], 0xAA, "sentinel byte 0 unchanged");
+        sub.assert_eq(buf[1], 0xBB, "sentinel byte 1 unchanged");
+        sub.assert_eq(buf[2], 0xCC, "sentinel byte 2 unchanged");
+        sub.assert_eq(buf[3], 0xDD, "sentinel byte 3 unchanged");
+        core::write_le_u32_at(buf[..], 0, 0x04030201);
+        sub.assert_eq(buf[0], 0x01, "valid write_le_u32_at byte 0");
+        sub.assert_eq(buf[3], 0x04, "valid write_le_u32_at byte 3");
     };
 }
 
