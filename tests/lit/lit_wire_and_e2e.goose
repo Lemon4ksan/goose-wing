@@ -1747,8 +1747,18 @@ fn test_proxy_cache_h2_extended_connect_seams() {
     let _ = http::append_header(cached_resp.headers, "ETag", "\"v1\"");
     cached_resp.body.append("CACHED_ROOT_PAYLOAD");
     var ts = http::CacheTimestamps { request_sec: 1, response_sec: 1, now_sec: 1, .. };
+    var empty_arena = http::OverflowArena { .. };
     let _ = client_internal::stage_cache_store(
-        req_root, req_root.headers, parsed_root.href[..], "GET", cached_resp, ts, -1, g_seam_session.cache, g_seam_session.enable_cache,
+        req_root,
+        req_root.headers,
+        parsed_root.href[..],
+        "GET",
+        cached_resp,
+        ts,
+        -1,
+        g_seam_session.cache,
+        g_seam_session.enable_cache,
+        empty_arena,
     );
 
     let early_resp, early_err = client::execute_request(g_seam_session, req_root);

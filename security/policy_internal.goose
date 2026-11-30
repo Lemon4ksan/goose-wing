@@ -204,6 +204,23 @@ inline fn find_unique_cors_header<H>(headers: const H&, target_name: const u8[:]
     return val, true;
 }
 
+fn find_unique_cors_header_spill<H, A>(
+    headers:     const H&,
+    arena:       const A&,
+    target_name: const u8[:],
+) -> const u8[:], bool {
+    var val = headers.raw_buf[..0];
+    var seen = false;
+    for i in headers.header_count_spill(arena) {
+        let e, ok = headers.header_entry_at_spill(arena, i);
+        guard ok && headers.entry_name_spill(arena, e).eq_ascii_fold(target_name) else { continue; }
+        guard !seen else { return headers.raw_buf[..0], false; }
+        val = headers.entry_value_spill(arena, e).trim_lws();
+        seen = true;
+    }
+    return val, true;
+}
+
 // ---- SSRF IP & domain validation internal helpers --------------------------
 
 enum MetadataIpMatch {

@@ -129,6 +129,7 @@ fn stage_cookie_load<Jar>(
 }
 
 // Updates RFC 9111 HTTP cache and handles 304 Not Modified freshening via UFCS `cache.on_response(...)`.
+// Skips storing responses with OverflowArena headers because HttpCache retains stack HeaderMap only.
 fn stage_cache_store<Cache>(
     req:            const http::Request&,
     headers:        const http::HeaderMap&,
@@ -139,8 +140,11 @@ fn stage_cache_store<Cache>(
     revalidate_idx: i64,
     cache:          Cache&,
     enable_cache:   bool,
+    arena:          const http::OverflowArena&,
 ) -> wire::StageVerdict {
-    guard enable_cache else { return wire::StageVerdict.Continue; }
+    guard enable_cache && arena.spill_raw.len == 0 else {
+        return wire::StageVerdict.Continue;
+    }
     cache_ts.response_sec = cache_ts.now_sec;
     var hop_req = copy(req);
     let _ = hop_req.url.try_set(effective_url);
@@ -159,6 +163,7 @@ fn stage_cache_store<Cache>(
 fn check_client_cors_response(
     ctx:        const RequestExecutionContext&,
     resp:       const http::Response&,
+    arena:      const http::OverflowArena&,
     is_tainted: bool,
 ) -> http::Error {
     guard ctx.cors_mode else { return http::Error { .. }; }
@@ -171,18 +176,40 @@ fn check_client_cors_response(
         tainted_origin:      is_tainted,
         include_credentials: include_creds,
     };
-    if !security::verify_client_cors_response(resp.headers, req_orig, cors_opts) {
+    if !security::verify_client_cors_response_spill(resp.headers, arena, req_orig, cors_opts) {
         return http::make_error(rfc::STATUS_FORBIDDEN, "cors", "ERR_FAILED: CORS response check failed");
     }
     return http::Error { .. };
 }
 
+fn check_client_corp_response(
+    resp:            const http::Response&,
+    arena:           const http::OverflowArena&,
+    init_orig_str:   const u8[:],
+    target_orig_str: const u8[:],
+) -> http::Error {
+    guard http::has_header_spill(resp, arena, "Cross-Origin-Resource-Policy") else {
+        return http::Error { .. };
+    }
+    var corp_buf: u8[..256] = [];
+    guard http::get_combined_spill(resp.headers, arena, "Cross-Origin-Resource-Policy", corp_buf, 256) else {
+        return http::make_error(rfc::STATUS_FORBIDDEN, "corp", "ERR_BLOCKED_BY_RESPONSE: CORP violation");
+    }
+    var iso_ctx = security::CrossOriginIsolationContext { .. };
+    let _ = iso_ctx.document_origin.try_set(init_orig_str);
+    if !security::is_subresource_allowed(iso_ctx, target_orig_str, corp_buf[..]) {
+        return http::make_error(rfc::STATUS_FORBIDDEN, "corp", "ERR_BLOCKED_BY_RESPONSE: CORP violation");
+    }
+    return http::Error { .. };
+}
+
 // Validates client-side CORS (`Access-Control-Allow-Origin`) and CORP (`Cross-Origin-Resource-Policy`)
-// on cross-origin responses when `ctx.cors_mode` or `Cross-Origin-Resource-Policy` is present.
+// across both stack headers and OverflowArena on cross-origin responses.
 fn validate_cors_and_corp_response(
     ctx:         const RequestExecutionContext&,
     current_url: const core::Url&,
     resp:        const http::Response&,
+    arena:       const http::OverflowArena&,
 ) -> http::Error {
     guard ctx.has_initiator else { return http::Error { .. }; }
     let is_opaque = ctx.initiator.kind == core::OriginKind.Opaque;
@@ -196,15 +223,11 @@ fn validate_cors_and_corp_response(
         return http::Error { .. };
     }
 
-    let corp_hdr = http::header(resp, "Cross-Origin-Resource-Policy");
-    if corp_hdr.len > 0 {
-        var iso_ctx = security::CrossOriginIsolationContext { .. };
-        let _ = iso_ctx.document_origin.try_set(init_orig_str[..]);
-        if !security::is_subresource_allowed(iso_ctx, target_orig_str[..], corp_hdr) {
-            return http::make_error(rfc::STATUS_FORBIDDEN, "corp", "ERR_BLOCKED_BY_RESPONSE: CORP violation");
-        }
+    let corp_err = check_client_corp_response(resp, arena, init_orig_str[..], target_orig_str[..]);
+    if !http::ok(corp_err) {
+        return corp_err;
     }
-    return check_client_cors_response(ctx, resp, is_tainted);
+    return check_client_cors_response(ctx, resp, arena, is_tainted);
 }
 
 fn verify_response_signature(
@@ -281,30 +304,6 @@ fn stage_client_auth_header(
         pipeline, headers, href, method, body_len, redirect_count, allow_sensitive_headers,
     );
     return wire::StageVerdict.Continue;
-}
-
-fn ingest_set_cookie_header_entry<Jar>(
-    jar:           Jar&,
-    current_url:   const core::Url&,
-    def_path:      const u8[:],
-    samesite_eval: const cookie::SameSiteCookieContext&,
-    opts:          cookie::InclusionOptions,
-    now_us:        i64,
-    part_key:      const u8[:],
-    ename:         const u8[:],
-    eval:          const u8[:],
-) {
-    guard ename.eq_ascii_fold("set-cookie") else { return; }
-    var parsed_cookie, _, cookie_ok = cookie::parse_canonical_set_cookie(
-        eval,
-        current_url.hostname(),
-        def_path,
-        now_us,
-    );
-    guard cookie_ok else { return; }
-    let _, can_write = cookie::can_set_for_context(parsed_cookie, samesite_eval, opts);
-    guard can_write else { return; }
-    jar.set_cookie_header(current_url.href[..], eval, now_us, part_key);
 }
 
 fn stage_client_cookie_store<Jar>(
@@ -400,7 +399,7 @@ fn stage_client_alt_svc(
     if enable_dict && is_https && http::header_spill(resp, arena, "Use-As-Dictionary").len > 0 {
         var mut_resp = copy(resp);
         ingest_compression_dict_header(
-            dict_cache, origin_buf, curr_path, now_sec, mut_resp, max_dict_bytes, auto_decompress,
+            dict_cache, origin_buf, curr_path, now_sec, mut_resp, arena, max_dict_bytes, auto_decompress,
         );
     }
     return wire::StageVerdict.Continue;
@@ -414,8 +413,8 @@ fn stage_client_decompress(
     max_decompressed_bytes: i64,
     arena:                  http::OverflowArena&,
 ) -> wire::StageVerdict {
-    let has_cd = http::header_spill(resp, arena, rfc::HEADER_CONTENT_DIGEST).len > 0;
-    if strict_mode && has_cd && !http::verify_response_content_digest(resp) {
+    let has_cd = http::has_header_spill(resp, arena, rfc::HEADER_CONTENT_DIGEST);
+    if strict_mode && has_cd && !http::verify_response_content_digest_spill(resp, arena) {
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_GATEWAY };
     }
 
@@ -438,8 +437,8 @@ fn stage_client_decompress(
         }
     }
 
-    let has_repr_digest = http::header_spill(resp, arena, rfc::HEADER_REPR_DIGEST).len > 0;
-    if strict_mode && has_repr_digest && !http::verify_response_repr_digest(resp) {
+    let has_repr_digest = http::has_header_spill(resp, arena, rfc::HEADER_REPR_DIGEST);
+    if strict_mode && has_repr_digest && !http::verify_response_repr_digest_spill(resp, arena) {
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_GATEWAY };
     }
     return wire::StageVerdict.Continue;
@@ -452,11 +451,12 @@ fn stage_client_auth_challenge(
     samesite_eval: const cookie::SameSiteCookieContext&,
     safe_method:   bool,
     resp:          http::Response&,
+    arena:         const http::OverflowArena&,
 ) -> wire::StageVerdict {
     guard ctx.body.len == 0 || ctx.rewindable else {
         return wire::StageVerdict.Continue;
     }
-    if try_handle_early_data_or_dpop_challenge(session, ctx, current_url, samesite_eval, safe_method, resp) {
+    if try_handle_early_data_or_dpop_challenge(session, ctx, current_url, samesite_eval, safe_method, resp, arena) {
         return wire::StageVerdict.RetryAuth;
     }
     let has_auth_source = session.creds.has_credentials || session.private_token_cache.entries.len > 0;
@@ -464,10 +464,10 @@ fn stage_client_auth_challenge(
         return wire::StageVerdict.Continue;
     }
     var auth_header_val: u8[..4096] = [];
-    guard find_auth_header_from_response(session, ctx, current_url, resp, auth_header_val) else {
+    guard find_auth_header_from_response(session, ctx, current_url, resp, arena, auth_header_val) else {
         return wire::StageVerdict.Continue;
     }
-    prepare_auth_retry_hop(session, ctx, current_url, samesite_eval, safe_method, resp, auth_header_val[..]);
+    prepare_auth_retry_hop(session, ctx, current_url, samesite_eval, safe_method, resp, arena, auth_header_val[..]);
     return wire::StageVerdict.RetryAuth;
 }
 
@@ -479,7 +479,7 @@ fn stage_client_redirect(
     out_err:     http::Error&,
     arena:       const http::OverflowArena&,
 ) -> wire::StageVerdict {
-    let cors_err = validate_cors_and_corp_response(ctx, current_url, resp);
+    let cors_err = validate_cors_and_corp_response(ctx, current_url, resp, arena);
     if !http::ok(cors_err) {
         out_err = cors_err;
         return wire::StageVerdict.Abort { err_code: cors_err.code };
@@ -490,7 +490,7 @@ fn stage_client_redirect(
         return wire::StageVerdict.Continue;
     }
     session.pipeline.metrics.redirect_hops += 1;
-    let should_continue, red_err = process_redirect_hop(session, ctx, resp, current_url, loc_hdr);
+    let should_continue, red_err = process_redirect_hop(session, ctx, resp, arena, current_url, loc_hdr);
     if !http::ok(red_err) {
         out_err = red_err;
         return wire::StageVerdict.Abort { err_code: red_err.code };
@@ -501,11 +501,13 @@ fn stage_client_redirect(
     return wire::StageVerdict.Continue;
 }
 
-fn verify_raw_response_digests(resp: const http::Response&) -> bool {
-    if http::header(resp, rfc::HEADER_CONTENT_DIGEST).len > 0 && !http::verify_response_content_digest(resp) {
+fn verify_raw_response_digests(resp: const http::Response&, arena: const http::OverflowArena&) -> bool {
+    if http::has_header_spill(resp, arena, rfc::HEADER_CONTENT_DIGEST) &&
+        !http::verify_response_content_digest_spill(resp, arena) {
         return false;
     }
-    if http::header(resp, rfc::HEADER_REPR_DIGEST).len > 0 && !http::verify_response_repr_digest(resp) {
+    if http::has_header_spill(resp, arena, rfc::HEADER_REPR_DIGEST) &&
+        !http::verify_response_repr_digest_spill(resp, arena) {
         return false;
     }
     return true;
@@ -542,7 +544,7 @@ fn run_client_decompress_and_limit_stage(
     }
     let strict_dec = session.strict_content_decoding || session.verify_content_digest;
     if !session.auto_decompress {
-        guard !strict_dec || verify_raw_response_digests(out_resp) else {
+        guard !strict_dec || verify_raw_response_digests(out_resp, arena) else {
             out_err = http::make_error(
                 rfc::STATUS_BAD_GATEWAY,
                 "protocol",

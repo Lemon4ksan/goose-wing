@@ -447,7 +447,8 @@ fn probe_h5_c03_cross_origin_401_no_auth_retry(session: client::Session&) {
         "Digest realm=\"b\", nonce=\"n1\", algorithm=SHA-256, qop=\"auth\"",
     );
     var out_auth: u8[..1024] = [];
-    let sent = client_internal::find_auth_header_from_response(session, ctx, url_b, resp, out_auth);
+    var empty_arena = http::OverflowArena { .. };
+    let sent = client_internal::find_auth_header_from_response(session, ctx, url_b, resp, empty_arena, out_auth);
     session.creds.has_credentials = false;
     let fixed = !sent && out_auth.len == 0;
     print("H5_C03_CROSS_ORIGIN_401_FIXED: ", fixed, "\n");

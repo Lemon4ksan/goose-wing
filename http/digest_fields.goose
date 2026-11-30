@@ -10,6 +10,7 @@ import std;
 import core;
 import .request;
 import .response;
+import .headers;
 import http.headers.chunked_fsm;
 import .sfv;
 import http.codec_internal;
@@ -123,6 +124,24 @@ fn verify_response_content_digest(res: const Response&) -> bool {
 fn verify_response_repr_digest(res: const Response&) -> bool {
     var combined: u8[..4096] = [];
     guard res.headers.get_combined(rfc::HEADER_REPR_DIGEST, combined, 4096) else { return false; }
+    return verify_digest_field(combined[..], res.body[..]);
+}
+
+// Verifies Response Content-Digest header (including OverflowArena entries) against res.body.
+fn verify_response_content_digest_spill(res: const Response&, arena: const OverflowArena&) -> bool {
+    var combined: u8[..4096] = [];
+    guard res.headers.get_combined_spill(arena, rfc::HEADER_CONTENT_DIGEST, combined, 4096) else {
+        return false;
+    }
+    return verify_digest_field(combined[..], res.body[..]);
+}
+
+// Verifies Response Repr-Digest header (including OverflowArena entries) against res.body.
+fn verify_response_repr_digest_spill(res: const Response&, arena: const OverflowArena&) -> bool {
+    var combined: u8[..4096] = [];
+    guard res.headers.get_combined_spill(arena, rfc::HEADER_REPR_DIGEST, combined, 4096) else {
+        return false;
+    }
     return verify_digest_field(combined[..], res.body[..]);
 }
 

@@ -330,16 +330,34 @@ fn try_find_scheme_auth_header<B>(
     ctx:           RequestExecutionContext&,
     current_url:   const core::Url&,
     resp:          const http::Response&,
+    arena:         const http::OverflowArena&,
     scheme_prefix: const u8[:],
     out:           B&,
 ) -> bool {
-    for &e in resp.headers.entries {
-        let h_name = http::entry_name(resp.headers, e);
-        let h_val = http::entry_value(resp.headers, e);
-        if h_name.eq_ascii_fold("WWW-Authenticate") && has_auth_scheme_prefix(h_val, scheme_prefix) {
-            if compute_401_auth_header(session, ctx, current_url, h_val, out) {
-                return true;
-            }
+    for i in http::header_count_spill(resp.headers, arena) {
+        let e, ok = http::header_entry_at_spill(resp.headers, arena, i);
+        guard ok && http::entry_name_spill(resp.headers, arena, e).eq_ascii_fold("WWW-Authenticate") else {
+            continue;
+        }
+        let h_val = http::entry_value_spill(resp.headers, arena, e);
+        if has_auth_scheme_prefix(h_val, scheme_prefix) &&
+            compute_401_auth_header(session, ctx, current_url, h_val, out) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn has_www_auth_scheme_spill(
+    headers:       const http::HeaderMap&,
+    arena:         const http::OverflowArena&,
+    scheme_prefix: const u8[:],
+) -> bool {
+    for i in http::header_count_spill(headers, arena) {
+        let e, ok = http::header_entry_at_spill(headers, arena, i);
+        if ok && http::entry_name_spill(headers, arena, e).eq_ascii_fold("WWW-Authenticate")
+            && has_auth_scheme_prefix(http::entry_value_spill(headers, arena, e), scheme_prefix) {
+            return true;
         }
     }
     return false;
@@ -350,29 +368,27 @@ fn find_auth_header_from_response<B>(
     ctx:         RequestExecutionContext&,
     current_url: const core::Url&,
     resp:        const http::Response&,
+    arena:       const http::OverflowArena&,
     out:         B&,
 ) -> bool {
-    // Scan all WWW-Authenticate headers, prioritizing PrivateToken -> Digest -> Basic.
+    // Scan all WWW-Authenticate headers (stack + arena), prioritizing PrivateToken -> Digest -> Basic.
     if !ctx.auth_retried && session.private_token_cache.entries.len > 0 {
         let p_scheme = rfc::SCHEME_PRIVATE_TOKEN;
-        if try_find_scheme_auth_header(session, ctx, current_url, resp, p_scheme, out) {
+        if try_find_scheme_auth_header(session, ctx, current_url, resp, arena, p_scheme, out) {
             return true;
         }
     }
     guard session.creds.has_credentials else { return false; }
     guard is_same_origin_session_hop(ctx, current_url) else { return false; }
-    if try_find_scheme_auth_header(session, ctx, current_url, resp, "Digest", out) {
+    if try_find_scheme_auth_header(session, ctx, current_url, resp, arena, "Digest", out) {
         return true;
     }
     // Never fall back to cleartext Basic if the server offered a Digest challenge that failed.
-    for &e in resp.headers.entries {
-        if http::entry_name(resp.headers, e).eq_ascii_fold("WWW-Authenticate")
-            && has_auth_scheme_prefix(http::entry_value(resp.headers, e), "Digest") {
-            return false;
-        }
+    if has_www_auth_scheme_spill(resp.headers, arena, "Digest") {
+        return false;
     }
     if !ctx.auth_retried {
-        return try_find_scheme_auth_header(session, ctx, current_url, resp, "Basic", out);
+        return try_find_scheme_auth_header(session, ctx, current_url, resp, arena, "Basic", out);
     }
     return false;
 }
@@ -384,6 +400,7 @@ fn prepare_auth_retry_hop(
     samesite_eval: const cookie::SameSiteCookieContext&,
     safe_method:   bool,
     resp:          const http::Response&,
+    arena:         const http::OverflowArena&,
     auth_val:      const u8[:],
 ) {
     ctx.auth_retried = true;
@@ -393,7 +410,7 @@ fn prepare_auth_retry_hop(
     }
     ctx.body_consumed = false;
     if session.enable_cookie_jar {
-        ingest_hop_response_cookies(session, ctx, current_url, samesite_eval, resp.headers);
+        ingest_hop_response_cookies(session, ctx, current_url, samesite_eval, resp.headers, arena);
         http::remove_header_by_name(ctx.headers, "Cookie");
         prepare_hop_cookie_header(session, ctx, current_url, samesite_eval, safe_method);
     }
@@ -407,6 +424,7 @@ fn try_handle_early_data_or_dpop_challenge(
     samesite_eval: const cookie::SameSiteCookieContext&,
     safe_method:   bool,
     resp:          const http::Response&,
+    arena:         const http::OverflowArena&,
 ) -> bool {
     guard !ctx.auth_retried else { return false; }
     let was_early = http::find_header(ctx.headers, "Early-Data").len > 0;
@@ -427,7 +445,7 @@ fn try_handle_early_data_or_dpop_challenge(
     guard is_same_origin_session_hop(ctx, current_url) && is_secure_dpop_hop_url(current_url) else {
         return false;
     }
-    guard auth::extract_dpop_nonce(resp.headers, session.dpop.last_nonce) else { return false; }
+    guard auth::extract_dpop_nonce_spill(resp.headers, arena, session.dpop.last_nonce) else { return false; }
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
     let htu_no_q, _, _ = current_url.href[..].partition_byte('?');
     let htu_clean, _, _ = htu_no_q.partition_byte('#');
@@ -450,7 +468,7 @@ fn try_handle_early_data_or_dpop_challenge(
     }
     ctx.body_consumed = false;
     if session.enable_cookie_jar {
-        ingest_hop_response_cookies(session, ctx, current_url, samesite_eval, resp.headers);
+        ingest_hop_response_cookies(session, ctx, current_url, samesite_eval, resp.headers, arena);
         http::remove_header_by_name(ctx.headers, "Cookie");
         prepare_hop_cookie_header(session, ctx, current_url, samesite_eval, safe_method);
     }
@@ -611,18 +629,23 @@ fn ingest_compression_dict_header(
     curr_path:       const u8[:],
     now_sec:         i64,
     resp:            http::Response&,
+    arena:           const http::OverflowArena&,
     max_dict_bytes:  i64  = 2048,
     auto_decompress: bool = true,
 ) {
-    let dict_hdr = http::header(resp, "Use-As-Dictionary");
+    let dict_hdr = http::header_spill(resp, arena, "Use-As-Dictionary");
     guard dict_hdr.len > 0 else { return; }
     let d_params, ok_p = http::parse_use_as_dictionary_header(dict_hdr);
     guard ok_p else { return; }
     let eff_max = if max_dict_bytes > 0 { min(max_dict_bytes, 2048) } else { 2048 };
-    let enc = http::header(resp, "Content-Encoding").trim_lws();
+    let enc = http::header_spill(resp, arena, "Content-Encoding").trim_lws();
     if enc.len > 0 && !enc.eq_ascii_fold("identity") {
         guard auto_decompress else { return; }
-        let ok_dec, _ = http::decode_body_with_dictionary_checked(resp, dict_cache, now_sec, eff_max);
+        var tmp_arena = http::OverflowArena { .. };
+        http::copy_overflow_arena(tmp_arena, arena);
+        let ok_dec, _ = http::decode_body_with_dictionary_checked_spill(
+            resp, tmp_arena, dict_cache, now_sec, eff_max,
+        );
         guard ok_dec else { return; }
     }
     guard resp.body.len <= eff_max else { return; }
@@ -647,8 +670,9 @@ fn ingest_session_dictionary_response(
     is_https:   bool,
     origin_buf: const u8[:],
     resp:       const http::Response&,
+    arena:      const http::OverflowArena&,
 ) {
-    let use_dict_hdr = http::header(resp, "Use-As-Dictionary");
+    let use_dict_hdr = http::header_spill(resp, arena, "Use-As-Dictionary");
     let max_dict = if session.max_response_body_bytes > 0 {
         min(session.max_response_body_bytes, 2048)
     } else {
@@ -657,7 +681,7 @@ fn ingest_session_dictionary_response(
     guard session.enable_compression_dict && is_https && use_dict_hdr.len > 0 && resp.body.len <= max_dict else {
         return;
     }
-    let enc_hdr = http::header(resp, "Content-Encoding").trim_lws();
+    let enc_hdr = http::header_spill(resp, arena, "Content-Encoding").trim_lws();
     if enc_hdr.len > 0 && !enc_hdr.eq_ascii_fold("identity") && !session.auto_decompress {
         return;
     }

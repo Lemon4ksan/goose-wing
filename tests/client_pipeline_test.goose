@@ -1569,15 +1569,20 @@ fn test_chromium_multi_component_pipeline_integration(t: lit::T&) {
         let now_sec = client::effective_clock_us(cli) / 1000000;
 
         // Register two dictionaries with overlapping patterns: "/app/*" (len 6) and "/app/v2/*" (len 9)
+        var empty_dict_arena = http::OverflowArena { .. };
         var dict_short = http::Response { status_code: 200, .. };
         http::set_header(dict_short.headers, "Use-As-Dictionary", "match=\"/app/*\", id=\"short-dict\"");
         dict_short.body.append("short_dictionary_seed_content_123456");
-        client_internal::ingest_compression_dict_header(cli.dict_cache, "https://cdn.example.com", "/dicts/1", now_sec, dict_short);
+        client_internal::ingest_compression_dict_header(
+            cli.dict_cache, "https://cdn.example.com", "/dicts/1", now_sec, dict_short, empty_dict_arena,
+        );
 
         var dict_long = http::Response { status_code: 200, .. };
         http::set_header(dict_long.headers, "Use-As-Dictionary", "match=\"/app/v2/*\", match-dest=(\"script\"), id=\"long-dict\"");
         dict_long.body.append("long_dictionary_seed_content_abcdef");
-        client_internal::ingest_compression_dict_header(cli.dict_cache, "https://cdn.example.com", "/dicts/2", now_sec, dict_long);
+        client_internal::ingest_compression_dict_header(
+            cli.dict_cache, "https://cdn.example.com", "/dicts/2", now_sec, dict_long, empty_dict_arena,
+        );
 
         // Verify RFC 9842 40-byte DCZ framing and longest-match negotiation
         let long_hash = cli.dict_cache.entries[1].sha256_hash;
@@ -1823,14 +1828,15 @@ fn test_goose2rfc_client_audit_regressions(t: lit::T&) {
         ctx.initiator.kind = core::OriginKind.Opaque;
         let target_url = core::new_url("https://api.example.com/data");
         var resp_no_cors = http::Response { status_code: 200, .. };
-        let cors_err1 = client_internal::validate_cors_and_corp_response(ctx, target_url, resp_no_cors);
+        var empty_cors_arena = http::OverflowArena { .. };
+        let cors_err1 = client_internal::validate_cors_and_corp_response(ctx, target_url, resp_no_cors, empty_cors_arena);
         sub.assert_false(
             http::ok(cors_err1),
             "Opaque initiator must not bypass CORS check",
         );
         http::set_header(resp_no_cors.headers, "Access-Control-Allow-Origin", "*");
         http::set_header(resp_no_cors.headers, "Cross-Origin-Resource-Policy", "same-origin");
-        let cors_err2 = client_internal::validate_cors_and_corp_response(ctx, target_url, resp_no_cors);
+        let cors_err2 = client_internal::validate_cors_and_corp_response(ctx, target_url, resp_no_cors, empty_cors_arena);
         sub.assert_false(
             http::ok(cors_err2),
             "Opaque initiator must be treated as cross-origin/cross-site for CORP",
@@ -2169,6 +2175,280 @@ fn test_client_overflow_arena_headers(t: lit::T&) {
     };
 }
 
+fn append_spill_pad_headers(raw: u8[>..]&, entry_count: i64, pad_bytes: i64) {
+    for p_idx in entry_count {
+        raw.append("X-Pad-");
+        let idx_val: u64 = p_idx as u64;
+        idx_val.format_u64_dec(raw);
+        raw.append(": ");
+        for _ in pad_bytes { raw.push('p'); }
+        raw.append("\r\n");
+    }
+}
+
+fn test_alerts_31_corp_and_cors_spill(t: lit::T&) {
+    t.run("Alert #31: spilled Cross-Origin-Resource-Policy blocks cross-origin response") { sub =>
+        var raw: u8[>..] = [];
+        raw.append("HTTP/1.1 200 OK\r\n");
+        append_spill_pad_headers(raw, 130, 80);
+        raw.append("Cross-Origin-Resource-Policy: same-origin\r\n\r\n");
+
+        var resp = http::Response { .. };
+        var arena = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw[..], resp, arena), "parse >128 header spill");
+        sub.assert_eq(http::header(resp, "Cross-Origin-Resource-Policy").len, 0, "CORP spilled into OverflowArena");
+        sub.assert_bytes_eq(http::header_spill(resp, arena, "Cross-Origin-Resource-Policy"), "same-origin", "CORP in arena");
+
+        let app_url = core::new_url("https://app.example.com/page");
+        var ctx = client_internal::RequestExecutionContext {
+            initiator:     core::origin_from_url(app_url),
+            has_initiator: true,
+            ..
+        };
+        let target_url = core::new_url("https://cdn.other.test/asset.js");
+        let err = client_internal::validate_cors_and_corp_response(ctx, target_url, resp, arena);
+        sub.assert_false(http::ok(err), "Alert #31: spilled CORP same-origin rejects cross-origin subresource");
+        sub.assert_eq(err.code, rfc::STATUS_FORBIDDEN, "spilled CORP returns 403");
+    };
+
+    t.run("Alert #31 sibling: duplicate CORP or ACAO across stack and OverflowArena rejected") { sub =>
+        var raw: u8[>..] = [];
+        raw.append("HTTP/1.1 200 OK\r\nCross-Origin-Resource-Policy: cross-origin\r\n");
+        append_spill_pad_headers(raw, 4, 2100);
+        raw.append("Cross-Origin-Resource-Policy: same-origin\r\n\r\n");
+
+        var resp = http::Response { .. };
+        var arena = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw[..], resp, arena), "parse dup CORP spill");
+        let app_url = core::new_url("https://app.example.com/page");
+        var ctx = client_internal::RequestExecutionContext {
+            initiator:     core::origin_from_url(app_url),
+            has_initiator: true,
+            ..
+        };
+        let target_url = core::new_url("https://cdn.other.test/asset.js");
+        let corp_err = client_internal::validate_cors_and_corp_response(ctx, target_url, resp, arena);
+        sub.assert_false(http::ok(corp_err), "duplicate CORP across stack and arena fails closed");
+
+        var raw_cors: u8[>..] = [];
+        raw_cors.append("HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://app.example.com\r\n");
+        append_spill_pad_headers(raw_cors, 130, 80);
+        raw_cors.append("Access-Control-Allow-Origin: https://evil.example.net\r\n\r\n");
+        var resp_cors = http::Response { .. };
+        var arena_cors = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw_cors[..], resp_cors, arena_cors), "parse dup ACAO spill");
+        ctx.cors_mode = true;
+        http::set_header(ctx.headers, "Origin", "https://app.example.com");
+        let cors_err = client_internal::validate_cors_and_corp_response(ctx, target_url, resp_cors, arena_cors);
+        sub.assert_false(http::ok(cors_err), "duplicate ACAO in OverflowArena rejected");
+    };
+}
+
+fn test_alerts_32_digest_spill(t: lit::T&) {
+    t.run("Alert #32: spilled Content-Digest and Repr-Digest verified in raw and decompress modes") { sub =>
+        var valid_digest: u8[..128] = [];
+        sub.assert_true(http::format_digest_field_value("sha-256", "hello-body", valid_digest), "format valid digest");
+        var bad_digest: u8[..128] = [];
+        sub.assert_true(http::format_digest_field_value("sha-256", "wrong-body", bad_digest), "format bad digest");
+
+        var raw_bad: u8[>..] = [];
+        raw_bad.append("HTTP/1.1 200 OK\r\n");
+        append_spill_pad_headers(raw_bad, 130, 80);
+        raw_bad.append("Content-Digest: ");
+        raw_bad.append(bad_digest[..]);
+        raw_bad.append("\r\n\r\n");
+
+        var resp_bad = http::Response { .. };
+        var arena_bad = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw_bad[..], resp_bad, arena_bad), "parse bad spilled digest");
+        sub.assert_eq(http::header(resp_bad, "Content-Digest").len, 0, "Content-Digest spilled into arena");
+        resp_bad.body.append("hello-body");
+
+        var sess = client::new_client();
+        sess.auto_decompress = false;
+        sess.verify_content_digest = true;
+        let req = http::new_get("https://api.example.com/item");
+        let url = core::new_url("https://api.example.com/item");
+        let ctx = client_internal::RequestExecutionContext { .. };
+        var out_err = http::Error { .. };
+        let v_raw_bad = client_internal::run_client_decompress_and_limit_stage(
+            sess, req, url, ctx, resp_bad, out_err, arena_bad,
+        );
+        let raw_bad_code = match v_raw_bad { Abort ab => ab.err_code, _ => 0 };
+        sub.assert_eq(raw_bad_code, rfc::STATUS_BAD_GATEWAY, "Alert #32: raw mode rejects bad spilled Content-Digest");
+
+        var raw_ok: u8[>..] = [];
+        raw_ok.append("HTTP/1.1 200 OK\r\n");
+        append_spill_pad_headers(raw_ok, 130, 80);
+        raw_ok.append("Content-Digest: ");
+        raw_ok.append(valid_digest[..]);
+        raw_ok.append("\r\nRepr-Digest: ");
+        raw_ok.append(valid_digest[..]);
+        raw_ok.append("\r\n\r\n");
+
+        var resp_ok = http::Response { .. };
+        var arena_ok = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw_ok[..], resp_ok, arena_ok), "parse valid spilled digest");
+        resp_ok.body.append("hello-body");
+        var out_err2 = http::Error { .. };
+        let v_raw_ok = client_internal::run_client_decompress_and_limit_stage(
+            sess, req, url, ctx, resp_ok, out_err2, arena_ok,
+        );
+        let raw_ok_code = match v_raw_ok { Abort ab => ab.err_code, _ => 0 };
+        sub.assert_eq(raw_ok_code, 0, "raw mode accepts matching spilled Content-Digest and Repr-Digest");
+
+        sess.auto_decompress = true;
+        var out_err3 = http::Error { .. };
+        let v_dec_ok = client_internal::run_client_decompress_and_limit_stage(
+            sess, req, url, ctx, resp_ok, out_err3, arena_ok,
+        );
+        let dec_ok_code = match v_dec_ok { Abort ab => ab.err_code, _ => 0 };
+        sub.assert_eq(dec_ok_code, 0, "decompress mode accepts matching spilled Content-Digest and Repr-Digest");
+
+        var raw_repr_bad: u8[>..] = [];
+        raw_repr_bad.append("HTTP/1.1 200 OK\r\n");
+        append_spill_pad_headers(raw_repr_bad, 130, 80);
+        raw_repr_bad.append("Repr-Digest: ");
+        raw_repr_bad.append(bad_digest[..]);
+        raw_repr_bad.append("\r\n\r\n");
+        var resp_rb = http::Response { .. };
+        var arena_rb = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw_repr_bad[..], resp_rb, arena_rb), "parse bad Repr-Digest");
+        resp_rb.body.append("hello-body");
+        var out_err4 = http::Error { .. };
+        let v_dec_bad = client_internal::run_client_decompress_and_limit_stage(
+            sess, req, url, ctx, resp_rb, out_err4, arena_rb,
+        );
+        let dec_bad_code = match v_dec_bad { Abort ab => ab.err_code, _ => 0 };
+        sub.assert_eq(dec_bad_code, rfc::STATUS_BAD_GATEWAY, "decompress mode rejects bad spilled Repr-Digest");
+    };
+}
+
+fn test_alerts_33_redirect_and_siblings_spill(t: lit::T&) {
+    t.run("Alert #33: conflicting Location and spilled Referrer-Policy enforced on redirect") { sub =>
+        var raw_dup: u8[>..] = [];
+        raw_dup.append("HTTP/1.1 302 Found\r\nLocation: https://a.example.com/ok\r\n");
+        append_spill_pad_headers(raw_dup, 130, 80);
+        raw_dup.append("Location: https://evil.example.net/hijack\r\n\r\n");
+        var resp_dup = http::Response { .. };
+        var arena_dup = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw_dup[..], resp_dup, arena_dup), "parse dup Location spill");
+
+        var sess = client::new_session();
+        let start_url = core::new_url("https://a.example.com/start");
+        var ctx = client_internal::RequestExecutionContext {
+            current_referrer_policy: client::ReferrerPolicy.UnsafeUrl,
+            ..
+        };
+        let _ = ctx.current_method.try_set("GET");
+        let _ = ctx.current_referrer.try_set("https://a.example.com/secret?token=1");
+        let _ = ctx.url_chain.try_push(start_url);
+        var out_err = http::Error { .. };
+        let v_dup = client_internal::stage_client_redirect(sess, ctx, resp_dup, start_url, out_err, arena_dup);
+        let dup_code = match v_dup { Abort ab => ab.err_code, _ => 0 };
+        sub.assert_eq(dup_code, rfc::STATUS_BAD_GATEWAY, "Alert #33: conflicting spilled Location rejected with 502");
+
+        var raw_ref: u8[>..] = [];
+        raw_ref.append("HTTP/1.1 302 Found\r\nLocation: https://other.example.net/dest\r\n");
+        append_spill_pad_headers(raw_ref, 130, 80);
+        raw_ref.append("Referrer-Policy: no-referrer\r\n\r\n");
+        var resp_ref = http::Response { .. };
+        var arena_ref = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw_ref[..], resp_ref, arena_ref), "parse spilled Ref-Policy");
+        sub.assert_eq(http::header(resp_ref, "Referrer-Policy").len, 0, "Referrer-Policy spilled into arena");
+
+        var ctx_ref = client_internal::RequestExecutionContext {
+            current_referrer_policy: client::ReferrerPolicy.UnsafeUrl,
+            ..
+        };
+        let _ = ctx_ref.current_method.try_set("GET");
+        let _ = ctx_ref.current_referrer.try_set("https://a.example.com/secret?token=1");
+        let _ = ctx_ref.url_chain.try_push(start_url);
+        http::set_header(ctx_ref.headers, "Referer", "https://a.example.com/secret?token=1");
+        var ref_err = http::Error { .. };
+        let v_ref = client_internal::stage_client_redirect(sess, ctx_ref, resp_ref, start_url, ref_err, arena_ref);
+        let is_follow = match v_ref { FollowRedirect => true, _ => false };
+        sub.assert_true(is_follow, "redirect with spilled Referrer-Policy succeeds");
+        sub.assert_true(
+            ctx_ref.current_referrer_policy == client::ReferrerPolicy.NoReferrer,
+            "Alert #33: spilled Referrer-Policy: no-referrer updates redirect policy",
+        );
+        sub.assert_eq(
+            http::find_header(ctx_ref.headers, "Referer").len,
+            0,
+            "Alert #33: Referer stripped on cross-origin redirect under spilled no-referrer",
+        );
+    };
+
+    t.run("Siblings: Digest-to-Basic downgrade block, DPoP-Nonce spill, and no-store cache skip") { sub =>
+        var raw_auth: u8[>..] = [];
+        raw_auth.append("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"\r\n");
+        append_spill_pad_headers(raw_auth, 130, 80);
+        raw_auth.append("WWW-Authenticate: Digest realm=\"test\", nonce=\"abc\", algorithm=UNSUPPORTED\r\n\r\n");
+        var resp_auth = http::Response { .. };
+        var arena_auth = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw_auth[..], resp_auth, arena_auth), "parse spilled auth");
+
+        var sess = client::new_client();
+        sub.assert_true(sess.set_credentials("alice", "secret"), "set basic/digest credentials");
+        let auth_url = core::new_url("https://auth.example.com/private");
+        var ctx = client_internal::RequestExecutionContext { .. };
+        let _ = ctx.current_method.try_set("GET");
+        let _ = ctx.url_chain.try_push(auth_url);
+        let ss_eval = client_internal::compute_hop_samesite_context(ctx, auth_url, true);
+        let v_auth = client_internal::stage_client_auth_challenge(
+            sess, ctx, auth_url, ss_eval, true, resp_auth, arena_auth,
+        );
+        let retried = match v_auth { RetryAuth => true, _ => false };
+        sub.assert_false(retried, "spilled Digest challenge prevents downgrade to cleartext Basic");
+
+        var raw_dpop: u8[>..] = [];
+        raw_dpop.append("HTTP/1.1 401 Unauthorized\r\n");
+        append_spill_pad_headers(raw_dpop, 130, 80);
+        raw_dpop.append("DPoP-Nonce: spilled_nonce_987\r\n\r\n");
+        var resp_dpop = http::Response { .. };
+        var arena_dpop = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw_dpop[..], resp_dpop, arena_dpop), "parse DPoP spill");
+        var nonce_out: u8[..128] = [];
+        sub.assert_true(
+            auth::extract_dpop_nonce_spill(resp_dpop.headers, arena_dpop, nonce_out),
+            "extract_dpop_nonce_spill reads spilled DPoP-Nonce",
+        );
+        sub.assert_bytes_eq(nonce_out[..], "spilled_nonce_987", "spilled DPoP-Nonce matches");
+        sub.assert_true(
+            http::append_header_spill(resp_dpop.headers, arena_dpop, "DPoP-Nonce", "dup_nonce"),
+            "append duplicate spilled DPoP-Nonce",
+        );
+        sub.assert_false(
+            auth::extract_dpop_nonce_spill(resp_dpop.headers, arena_dpop, nonce_out),
+            "duplicate DPoP-Nonce across arena rejected",
+        );
+
+        var raw_cache: u8[>..] = [];
+        raw_cache.append("HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\n");
+        append_spill_pad_headers(raw_cache, 130, 80);
+        raw_cache.append("Cache-Control: no-store\r\n\r\n");
+        var resp_cache = http::Response { .. };
+        var arena_cache = http::OverflowArena { .. };
+        sub.assert_true(wing::parse_response_headers_spill(raw_cache[..], resp_cache, arena_cache), "parse cache spill");
+        resp_cache.body.append("secret-body");
+        sess.enable_cache = true;
+        let req_c = http::new_get("https://cache.example.com/secret");
+        var ts = http::CacheTimestamps { request_sec: 10, response_sec: 10, now_sec: 10, .. };
+        let _ = client_internal::stage_cache_store(
+            req_c, req_c.headers, "https://cache.example.com/secret", "GET",
+            resp_cache, ts, -1, sess.cache, true, arena_cache,
+        );
+        sub.assert_eq(sess.cache.entries.len, 0, "spilled response with no-store is not cached");
+    };
+}
+
+fn test_security_alerts_31_33_regressions(t: lit::T&) {
+    test_alerts_31_corp_and_cors_spill(t);
+    test_alerts_32_digest_spill(t);
+    test_alerts_33_redirect_and_siblings_spill(t);
+}
+
 fn main() {
     var runner = lit::new_runner("HTTP Client, Interceptors, and Pipeline Verification Suite", lit::Verbosity.Verbose);
 
@@ -2206,6 +2486,7 @@ fn main() {
     lit::run_case(runner, "32. Wave 7 Cryptographic Audit Regressions", test_wave7_client_audit_regressions);
     lit::run_case(runner, "33. Security Alerts #11-#16 Regressions", test_security_alerts_11_16_regressions);
     lit::run_case(runner, "34. Client OverflowArena (>8 KB Headers) & do_with_arena", test_client_overflow_arena_headers);
+    lit::run_case(runner, "35. Security Alerts #31-#33 & OverflowArena Stage Regressions", test_security_alerts_31_33_regressions);
 
     let ok = lit::finish(runner);
     assert(ok);

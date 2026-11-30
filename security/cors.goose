@@ -141,6 +141,20 @@ fn are_cors_request_headers_allowed(
     return saw_token;
 }
 
+fn verify_client_cors_values(
+    acao:           const u8[:],
+    acac:           const u8[:],
+    request_origin: const u8[:],
+    opts:           ClientCorsVerifyOptions,
+) -> bool {
+    guard acao.len > 0 && !acao.contains_byte(',') else { return false; }
+    let expected_origin = if opts.tainted_origin { "null" } else { request_origin.trim_lws() };
+    if opts.include_credentials {
+        return acao != "*" && acao == expected_origin && acac == "true";
+    }
+    return acao == "*" || acao == expected_origin;
+}
+
 // Validates an inbound HTTP response against WHATWG Fetch §4.9 CORS protocol check on the client side.
 fn verify_client_cors_response<H>(
     resp_headers:   const H&,
@@ -151,22 +165,43 @@ fn verify_client_cors_response<H>(
         resp_headers,
         rfc::HEADER_ACCESS_CONTROL_ALLOW_ORIGIN,
     );
-    guard acao_unique && acao.len > 0 && !acao.contains_byte(',') else { return false; }
-    let expected_origin = if opts.tainted_origin { "null" } else { request_origin.trim_lws() };
-
+    guard acao_unique else { return false; }
+    var acac = resp_headers.raw_buf[..0];
     if opts.include_credentials {
-        guard acao != "*" && acao == expected_origin else { return false; }
-        let acac, acac_unique = security_internal::find_unique_cors_header(
+        let acac_val, acac_unique = security_internal::find_unique_cors_header(
             resp_headers,
             rfc::HEADER_ACCESS_CONTROL_ALLOW_CREDENTIALS,
         );
-        return acac_unique && acac == "true";
+        guard acac_unique else { return false; }
+        acac = acac_val;
     }
+    return verify_client_cors_values(acao, acac, request_origin, opts);
+}
 
-    if acao == "*" {
-        return true;
+// Validates an inbound HTTP response (including OverflowArena headers) against WHATWG Fetch §4.9 CORS rules.
+fn verify_client_cors_response_spill<H, A>(
+    resp_headers:   const H&,
+    arena:          const A&,
+    request_origin: const u8[:],
+    opts:           ClientCorsVerifyOptions = ClientCorsVerifyOptions { .. },
+) -> bool {
+    let acao, acao_unique = security_internal::find_unique_cors_header_spill(
+        resp_headers,
+        arena,
+        rfc::HEADER_ACCESS_CONTROL_ALLOW_ORIGIN,
+    );
+    guard acao_unique else { return false; }
+    var acac = resp_headers.raw_buf[..0];
+    if opts.include_credentials {
+        let acac_val, acac_unique = security_internal::find_unique_cors_header_spill(
+            resp_headers,
+            arena,
+            rfc::HEADER_ACCESS_CONTROL_ALLOW_CREDENTIALS,
+        );
+        guard acac_unique else { return false; }
+        acac = acac_val;
     }
-    return acao == expected_origin;
+    return verify_client_cors_values(acao, acac, request_origin, opts);
 }
 
 inline fn is_wildcard_cors_policy(policy: const CorsPolicy&) -> bool {

@@ -169,6 +169,14 @@ root struct OverflowArena {
 
 let EMPTY_OVERFLOW_ARENA: OverflowArena = OverflowArena { .. };
 
+// Copies all overflow spill buffers from `src` into `dst`.
+fn copy_overflow_arena(dst: OverflowArena&, src: const OverflowArena&) {
+    reset_overflow_arena(dst);
+    if src.spill_raw.len > 0 { dst.spill_raw.append(src.spill_raw[..]); }
+    for e in src.spill_entries { dst.spill_entries.push(e); }
+    if src.spill_url.len > 0 { dst.spill_url.append(src.spill_url[..]); }
+}
+
 // Clears and zeroizes all overflow spill buffers while preserving capacity for reuse.
 fn reset_overflow_arena(arena: OverflowArena&) {
     if arena.spill_raw.len > 0 {

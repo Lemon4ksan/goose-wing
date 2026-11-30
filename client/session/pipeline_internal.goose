@@ -399,7 +399,9 @@ fn dispatch_client_egress_stage(
     out_arena:            http::OverflowArena&,
 ) -> wire::StageVerdict {
     if stage_id == wire::STAGE_ID_CLI_OUT_AUTH_CHALLENGE {
-        let auth_v = stage_client_auth_challenge(session, ctx, current_url, samesite_eval, safe_method, out_resp);
+        let auth_v = stage_client_auth_challenge(
+            session, ctx, current_url, samesite_eval, safe_method, out_resp, out_arena,
+        );
         if auth_v != wire::StageVerdict.RetryAuth {
             ctx.body_consumed = true;
         }
@@ -434,7 +436,7 @@ fn dispatch_client_egress_stage(
         } else {
             2048
         };
-        ingest_session_dictionary_response(session, is_https, origin_buf[..], out_resp);
+        ingest_session_dictionary_response(session, is_https, origin_buf[..], out_resp, out_arena);
         return stage_client_alt_svc(
             out_resp,
             current_url,
@@ -467,6 +469,7 @@ fn dispatch_client_egress_stage(
             cache_revalidate_idx,
             session.cache,
             session.enable_cache,
+            out_arena,
         );
     }
     if stage_id == wire::STAGE_ID_CLI_OUT_REDIRECT {

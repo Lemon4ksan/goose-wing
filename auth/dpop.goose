@@ -217,6 +217,48 @@ fn extract_dpop_nonce<B>(headers: const http::HeaderMap&, out: B&) -> bool {
     return true;
 }
 
+// RFC 9449 Section 8.1: Extracts a unique, syntactically valid `DPoP-Nonce` header across `headers` and `arena`.
+//
+// Example:
+//   headers + arena contain a single "DPoP-Nonce: server_nonce_retry_456"
+//   returns: "server_nonce_retry_456", ok = true
+fn extract_dpop_nonce_spill(
+    headers: const http::HeaderMap&,
+    arena:   const http::OverflowArena&,
+) -> const u8[:], bool {
+    var val = headers.raw_buf[..0];
+    var seen = false;
+    for i in http::header_count_spill(headers, arena) {
+        let e, ok = http::header_entry_at_spill(headers, arena, i);
+        guard ok && http::entry_name_spill(headers, arena, e).eq_ascii_fold(rfc::DPOP_NONCE_HEADER) else {
+            continue;
+        }
+        guard !seen else { return "", false; }
+        val = http::entry_value_spill(headers, arena, e);
+        seen = true;
+    }
+    guard seen && rfc::is_valid_dpop_nonce(val) else { return "", false; }
+    return val, true;
+}
+
+// Extracts a unique `DPoP-Nonce` header value across `headers` and `arena` into `out`.
+//
+// Example:
+//   headers + arena contain "DPoP-Nonce: server_nonce_retry_456"
+//   returns: true, out = "server_nonce_retry_456"
+fn extract_dpop_nonce_spill<B>(
+    headers: const http::HeaderMap&,
+    arena:   const http::OverflowArena&,
+    out:     B&,
+) -> bool {
+    let val, ok = extract_dpop_nonce_spill(headers, arena);
+    guard ok && out.try_set(val) else {
+        out.resize(0);
+        return false;
+    }
+    return true;
+}
+
 // RFC 9449 Section 4.3: Checks for JTI replay in `cache`, purges expired entries, and fails closed if full.
 fn check_and_record_dpop_jti(
     cache:        DPoPReplayCache&,

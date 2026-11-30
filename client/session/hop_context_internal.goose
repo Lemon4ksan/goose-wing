@@ -494,13 +494,38 @@ fn prepare_hop_cookie_header(
     );
 }
 
-// Ingests Set-Cookie headers from an incoming response hop into the canonical jar.
+fn ingest_set_cookie_header_entry<Jar>(
+    jar:           Jar&,
+    current_url:   const core::Url&,
+    def_path:      const u8[:],
+    samesite_eval: const cookie::SameSiteCookieContext&,
+    opts:          cookie::InclusionOptions,
+    now_us:        i64,
+    part_key:      const u8[:],
+    ename:         const u8[:],
+    eval:          const u8[:],
+) {
+    guard ename.eq_ascii_fold("set-cookie") else { return; }
+    var parsed_cookie, _, cookie_ok = cookie::parse_canonical_set_cookie(
+        eval,
+        current_url.hostname(),
+        def_path,
+        now_us,
+    );
+    guard cookie_ok else { return; }
+    let _, can_write = cookie::can_set_for_context(parsed_cookie, samesite_eval, opts);
+    guard can_write else { return; }
+    jar.set_cookie_header(current_url.href[..], eval, now_us, part_key);
+}
+
+// Ingests Set-Cookie headers from an incoming response hop (stack + OverflowArena) into the canonical jar.
 fn ingest_hop_response_cookies(
     session:       client::Session&,
     ctx:           const RequestExecutionContext&,
     current_url:   const core::Url&,
     samesite_eval: const cookie::SameSiteCookieContext&,
     resp_headers:  const http::HeaderMap&,
+    arena:         const http::OverflowArena&,
 ) {
     let resp_samesite = compute_hop_samesite_context_for_response(ctx, current_url, samesite_eval);
     var def_path: u8[..256] = [];
@@ -515,20 +540,20 @@ fn ingest_hop_response_cookies(
     compute_hop_partition_key(ctx, current_url, part_key);
 
     let now_us = client::effective_clock_us(session);
-    for &e in resp_headers.entries {
-        let ename = http::entry_name(resp_headers, e);
-        guard ename.eq_ascii_fold("set-cookie") else { continue; }
-        let set_cookie_str = http::entry_value(resp_headers, e);
-        var parsed_cookie, _, cookie_ok = cookie::parse_canonical_set_cookie(
-            set_cookie_str,
-            current_url.hostname(),
+    for i in http::header_count_spill(resp_headers, arena) {
+        let e, ok = http::header_entry_at_spill(resp_headers, arena, i);
+        guard ok else { continue; }
+        ingest_set_cookie_header_entry(
+            session.jar,
+            current_url,
             def_path[..],
+            resp_samesite,
+            opts,
             now_us,
+            part_key[..],
+            http::entry_name_spill(resp_headers, arena, e),
+            http::entry_value_spill(resp_headers, arena, e),
         );
-        guard cookie_ok else { continue; }
-        let _, can_write = cookie::can_set_for_context(parsed_cookie, resp_samesite, opts);
-        guard can_write else { continue; }
-        session.jar.set_cookie_header(current_url.href[..], set_cookie_str, now_us, part_key[..]);
     }
 }
 
@@ -587,16 +612,32 @@ fn apply_redirect_transition(
     return http::Error { .. };
 }
 
-// RFC 9110 Section 15.4: Redirection 3xx - Checks whether response headers contain conflicting Location fields.
-fn has_conflicting_location_headers(headers: const http::HeaderMap&, loc_hdr: const u8[:]) -> bool {
+// RFC 9110 Section 15.4: Redirection 3xx - Checks whether response headers (stack + arena) have conflicting Location fields.
+fn has_conflicting_location_headers(
+    headers: const http::HeaderMap&,
+    arena:   const http::OverflowArena&,
+    loc_hdr: const u8[:],
+) -> bool {
     let expected_loc = loc_hdr.trim_lws();
-    for &e in headers.entries {
-        guard http::entry_name(headers, e).eq_ascii_fold("location") else { continue; }
-        if http::entry_value(headers, e).trim_lws() != expected_loc {
+    for i in http::header_count_spill(headers, arena) {
+        let e, ok = http::header_entry_at_spill(headers, arena, i);
+        guard ok && http::entry_name_spill(headers, arena, e).eq_ascii_fold("location") else { continue; }
+        if http::entry_value_spill(headers, arena, e).trim_lws() != expected_loc {
             return true;
         }
     }
     return false;
+}
+
+fn collect_redirect_referrer_policy(
+    resp:  const http::Response&,
+    arena: const http::OverflowArena&,
+    out:   u8[..1024]&,
+) {
+    guard http::has_header_spill(resp, arena, "Referrer-Policy") else { return; }
+    if !http::get_combined_spill(resp.headers, arena, "Referrer-Policy", out, 1024) {
+        let _ = out.try_set("no-referrer");
+    }
 }
 
 inline fn try_upgrade_hsts_redirect_target(
@@ -623,6 +664,7 @@ fn process_redirect_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
     resp:        http::Response&,
+    arena:       const http::OverflowArena&,
     current_url: const core::Url&,
     loc_hdr:     const u8[:],
 ) -> bool, http::Error {
@@ -635,7 +677,7 @@ fn process_redirect_hop(
     if ctx.redirect_count >= ctx.max_redirects || ctx.url_chain.len >= ctx.url_chain.cap {
         return false, http::make_error(rfc::STATUS_BAD_REQUEST, "redirect", "maximum redirect hops exceeded");
     }
-    if has_conflicting_location_headers(resp.headers, loc_hdr) {
+    if has_conflicting_location_headers(resp.headers, arena, loc_hdr) {
         let err_msg = redirect_error_to_string(client::RedirectError.MultipleLocationHeaders);
         return false, http::make_error(rfc::STATUS_BAD_GATEWAY, "redirect", err_msg);
     }
@@ -650,8 +692,8 @@ fn process_redirect_hop(
     }
     let eff_loc = if hsts_upgraded { upgraded_loc_buf[..] } else { loc_hdr };
 
-    var combined_ref_policy: u8[..256] = [];
-    let _ = http::get_combined(resp.headers, "Referrer-Policy", combined_ref_policy, 256);
+    var combined_ref_policy: u8[..1024] = [];
+    collect_redirect_referrer_policy(resp, arena, combined_ref_policy);
     var redirect_info = client::compute_redirect_info(
         resp.status_code,
         ctx.current_method[..],

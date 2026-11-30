@@ -36,8 +36,9 @@ fn test_f001_ipv6_bracket_cross_component() {
     assert(ss_eval.context_type == cookie::SameSiteContextType.SameSiteStrict);
 
     var resp_hdrs = http::HeaderMap { .. };
+    var empty_arena = http::OverflowArena { .. };
     http::set_header(resp_hdrs, "Set-Cookie", "__Host-v6=tok_v6; Secure; Path=/; SameSite=Strict");
-    client_internal::ingest_hop_response_cookies(session, ctx, u_v6, ss_eval, resp_hdrs);
+    client_internal::ingest_hop_response_cookies(session, ctx, u_v6, ss_eval, resp_hdrs, empty_arena);
     assert(session.jar.cookies.len == 1);
 
     client_internal::prepare_hop_cookie_header(session, ctx, u_v6, ss_eval, true);

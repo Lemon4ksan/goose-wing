@@ -1665,8 +1665,8 @@ http/digest_fields.goose 102 http::verify_request_content_digest 1.00 0 0.00
 http/digest_fields.goose 109 http::verify_request_repr_digest 1.00 0 0.00
 http/digest_fields.goose 116 http::verify_response_content_digest 1.00 0 0.00
 http/digest_fields.goose 123 http::verify_response_repr_digest 1.00 0 0.00
-http/digest_fields.goose 130 http::apply_response_digest_if_wanted 289.00 0 0.00
-http/digest_fields.goose 176 http::apply_response_digest_if_wanted 1.00 0 0.00
+http/digest_fields.goose 149 http::apply_response_digest_if_wanted 289.00 0 0.00
+http/digest_fields.goose 195 http::apply_response_digest_if_wanted 1.00 0 0.00
 http/digest_fields.goose 203 http::begin_streaming_digest 25.00 0 0.00
 http/digest_fields.goose 218 http::update_streaming_digest 25.00 0 0.00
 http/digest_fields.goose 231 http::finish_streaming_digest 81.00 0 0.00
@@ -7287,7 +7287,7 @@ client/session/hop_context_internal.goose 439 client_internal::compute_hop_parti
 client/session/hop_context_internal.goose 464 client_internal::prepare_hop_cookie_header 9.00 0 0.00
 client/session/hop_context_internal.goose 498 client_internal::ingest_hop_response_cookies 64.00 0 0.00
 client/session/hop_context_internal.goose 535 client_internal::apply_redirect_transition 225.00 0 0.00
-client/session/hop_context_internal.goose 591 client_internal::has_conflicting_location_headers 25.00 0 0.00
+client/session/hop_context_internal.goose 591 client_internal::has_conflicting_location_headers 36.00 0 0.00
 client/session/hop_context_internal.goose 602 client_internal::try_upgrade_hsts_redirect_target 25.00 0 0.00
 client/session/hop_context_internal.goose 622 client_internal::process_redirect_hop 100.00 0 0.00
 client/session/hop_dispatch_internal.goose 32 client_internal::validate_mock_route_dns 4.00 0 0.00
@@ -7336,7 +7336,7 @@ client/session/ssrf.goose 12 client::validate_url_against_ssrf 289.00 0 0.00
 client/session/stage_bricks_internal.goose 38 client_internal::apply_cache_revalidation_headers 9.00 0 0.00
 client/session/stage_bricks_internal.goose 51 client_internal::stage_cache_lookup 100.00 0 0.00
 client/session/stage_bricks_internal.goose 97 client_internal::stage_cookie_load 9.00 0 0.00
-client/session/stage_bricks_internal.goose 132 client_internal::stage_cache_store 16.00 0 0.00
+client/session/stage_bricks_internal.goose 132 client_internal::stage_cache_store 25.00 0 0.00
 client/session/stage_bricks_internal.goose 159 client_internal::check_client_cors_response 49.00 0 0.00
 client/session/stage_bricks_internal.goose 182 client_internal::validate_cors_and_corp_response 49.00 0 0.00
 client/session/stage_bricks_internal.goose 210 client_internal::verify_response_signature 36.00 0 0.00

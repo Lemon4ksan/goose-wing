@@ -673,9 +673,12 @@ fn test_f011_exec_bounds_and_auth_retry_cookie() {
     assert(core::contains(http::find_header(ctx.headers, "Cookie"), "sid=initial_token"));
 
     var resp_401 = http::Response { status_code: 401, .. };
+    var empty_arena = http::OverflowArena { .. };
     http::set_header(resp_401, "WWW-Authenticate", "Basic realm=\"api\"");
     http::set_header(resp_401, "Set-Cookie", "sid=; Path=/; Max-Age=0");
-    client_internal::prepare_auth_retry_hop(session, ctx, curr_u, ss_eval, true, resp_401, "Basic YWxpY2U6c2VjcmV0");
+    client_internal::prepare_auth_retry_hop(
+        session, ctx, curr_u, ss_eval, true, resp_401, empty_arena, "Basic YWxpY2U6c2VjcmV0",
+    );
     assert(!core::contains(http::find_header(ctx.headers, "Cookie"), "sid=initial_token"));
     print("F011_EXEC_BOUNDS_AND_AUTH_COOKIE: OK");
 }
@@ -1089,7 +1092,10 @@ fn test_f017_stage_dictionary_compression_handling() {
     resp.body.append("corrupt-dcz-payload");
 
     // Must not cache corrupted dictionary body
-    client_internal::ingest_compression_dict_header(dict_cache, "example.com:443", "/api/item", 1000, resp);
+    var empty_arena = http::OverflowArena { .. };
+    client_internal::ingest_compression_dict_header(
+        dict_cache, "example.com:443", "/api/item", 1000, resp, empty_arena,
+    );
     assert(dict_cache.entries.len == 0);
     print("F017_STAGE_DICT_COMPRESSION_HANDLING: OK");
 }
@@ -1125,8 +1131,9 @@ fn test_f020_f023_auth_retry_state_and_clear() {
     let u = core::new_url("https://example.com/api");
     let samesite = cookie::SameSiteCookieContext { .. };
     let resp = http::Response { status_code: 401, .. };
+    var empty_arena = http::OverflowArena { .. };
 
-    client_internal::prepare_auth_retry_hop(session, ctx, u, samesite, false, resp, "Basic dGVzdA==");
+    client_internal::prepare_auth_retry_hop(session, ctx, u, samesite, false, resp, empty_arena, "Basic dGVzdA==");
     assert(!ctx.body_consumed);
     assert(ctx.auth_retried);
 
