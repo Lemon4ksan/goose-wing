@@ -910,6 +910,122 @@ fn test_h3_64k_boundaries_and_sensitivity() {
     // CHECK: H3_64K_BOUNDARIES_SENSITIVITY: OK
 }
 
+fn append_h2_response_frames(
+    dst:       u8[>..]&,
+    stream_id: u32,
+    hblock:    const u8[:],
+    body:      const u8[:],
+) {
+    var off: i64 = 0;
+    while off < hblock.len {
+        let rem = hblock.len - off;
+        let chunk = if rem > 16384 { 16384 } else { rem };
+        let is_first = off == 0;
+        let is_last = (off + chunk) >= hblock.len;
+        let ftype: u8 = if is_first { rfc::H2_FRAME_HEADERS } else { rfc::H2_FRAME_CONTINUATION };
+        let flags: u8 = if is_last { rfc::H2_FLAG_END_HEADERS } else { 0 };
+        let hdr = http2::FrameHeader {
+            length:     chunk as u32,
+            frame_type: ftype,
+            flags:      flags,
+            stream_id:  stream_id,
+        };
+        http2::encode_frame_header_to(hdr, dst);
+        dst.append(hblock[off..off + chunk]);
+        off += chunk;
+    }
+    if body.len > 0 {
+        let d_hdr = http2::FrameHeader {
+            length:     body.len as u32,
+            frame_type: rfc::H2_FRAME_DATA,
+            flags:      rfc::H2_FLAG_END_STREAM,
+            stream_id:  stream_id,
+        };
+        http2::encode_frame_header_to(d_hdr, dst);
+        dst.append(body);
+    }
+}
+
+fn test_h2_client_continuation_over_16k() {
+    var srv_enc = http2::new_dynamic_table(rfc::HPACK_DEFAULT_MAX_DYN_SIZE);
+    var cli_enc = http2::new_dynamic_table(rfc::HPACK_DEFAULT_MAX_DYN_SIZE);
+    var cli_dec = http2::new_dynamic_table(rfc::HPACK_DEFAULT_MAX_DYN_SIZE);
+
+    var csp_val: u8[20082] = ['c'; 20082];
+    var rep_val: u8[4267]  = ['r'; 4267];
+    var hblock:  u8[>..]   = [];
+    assert(http2::encode_hpack_field(srv_enc, hblock, ":status", "200", http2::HpackIndexing.None, false));
+    assert(http2::encode_hpack_field(
+        srv_enc, hblock, "content-security-policy", csp_val[..], http2::HpackIndexing.None, false,
+    ));
+    assert(http2::encode_hpack_field(
+        srv_enc, hblock, "reporting-endpoints", rep_val[..], http2::HpackIndexing.None, false,
+    ));
+    assert(hblock.len > 16384 && hblock.len < 65536);
+
+    var wire: u8[>..] = [];
+    append_h2_response_frames(wire, 1, hblock[..], "H2_CONT_OVER_16K_BODY");
+
+    var conn = net::PooledConnection { .. };
+    var rx_accum: u8[..65536] = [];
+    assert(rx_accum.try_append(wire[..]));
+    var resp = http::Response { .. };
+    var arena = http::OverflowArena { .. };
+    var state = client_internal::H2RecvState { .. };
+    var ctrl_out: u8[..256] = [];
+
+    let st = client_internal::drain_h2_response_frames(
+        rx_accum, 1, false, conn, cli_enc, cli_dec, resp, arena, state, ctrl_out,
+    );
+    assert(st == client_internal::H2RecvStatus.Complete);
+    assert(resp.status_code == 200);
+    assert(http::header_spill(resp, arena, "content-security-policy") == csp_val[..]);
+    assert(http::header_spill(resp, arena, "reporting-endpoints") == rep_val[..]);
+    assert(resp.body[..] == "H2_CONT_OVER_16K_BODY");
+
+    // Negative boundary: > 65536-byte compressed CONTINUATION block must still fail closed.
+    var over_frag: u8[16384] = [0x88; 16384];
+    var over_state = client_internal::H2RecvState { .. };
+    var over_resp = http::Response { .. };
+    var over_arena = http::OverflowArena { .. };
+    var over_dec = http2::new_dynamic_table(rfc::HPACK_DEFAULT_MAX_DYN_SIZE);
+    let h_first = http2::FrameHeader {
+        length:     16384,
+        frame_type: rfc::H2_FRAME_HEADERS,
+        flags:      0,
+        stream_id:  3,
+    };
+    let st_h = client_internal::process_h2_response_frame(
+        h_first, over_frag[..], 3, false, conn, cli_enc, over_dec, over_resp, over_arena, over_state, ctrl_out,
+    );
+    assert(st_h == client_internal::H2RecvStatus.Continue && over_state.await_cont);
+    let c_mid = http2::FrameHeader {
+        length:     16384,
+        frame_type: rfc::H2_FRAME_CONTINUATION,
+        flags:      0,
+        stream_id:  3,
+    };
+    for _ in 3 {
+        let st_c = client_internal::process_h2_response_frame(
+            c_mid, over_frag[..], 3, false, conn, cli_enc, over_dec, over_resp, over_arena, over_state, ctrl_out,
+        );
+        assert(st_c == client_internal::H2RecvStatus.Continue);
+    }
+    let c_over = http2::FrameHeader {
+        length:     1,
+        frame_type: rfc::H2_FRAME_CONTINUATION,
+        flags:      rfc::H2_FLAG_END_HEADERS,
+        stream_id:  3,
+    };
+    let st_over = client_internal::process_h2_response_frame(
+        c_over, over_frag[..1], 3, false, conn, cli_enc, over_dec, over_resp, over_arena, over_state, ctrl_out,
+    );
+    assert(st_over == client_internal::H2RecvStatus.Error);
+
+    print("H2_CLIENT_CONT_OVER_16K: OK\n");
+    // CHECK: H2_CLIENT_CONT_OVER_16K: OK
+}
+
 fn main() {
     test_overflow_arena_stack_spill_and_rollback();
     test_header_view_fast_spill_and_rollback();
@@ -920,4 +1036,5 @@ fn main() {
     test_spill_mixed_remove_replace_and_order();
     test_h2_64k_boundaries_cookies_and_sensitivity();
     test_h3_64k_boundaries_and_sensitivity();
+    test_h2_client_continuation_over_16k();
 }

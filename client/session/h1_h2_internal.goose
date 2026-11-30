@@ -100,7 +100,7 @@ struct H2RecvState {
     pending_stream_wu:    u32                = 0,
     max_body_bytes:       u64                = wing::DEFAULT_MAX_RESPONSE_BODY_BYTES,
     cont_hdr:             http2::FrameHeader = http2::FrameHeader { .. },
-    cont_buf:             u8[..16384]        = [],
+    cont_buf:             u8[..65536]        = [],
 }
 
 fn build_h2_request_pseudo_headers(
@@ -552,9 +552,14 @@ fn process_h2_data_frame_tx<B>(
     out_ctrl:  B&,
 ) -> H2RecvStatus {
     let saved_body_len = resp.body.len;
-    let saved_state = state;
+    let saved_conn_wu = state.pending_conn_wu;
+    let saved_stream_wu = state.pending_stream_wu;
     var committed = false;
-    defer if !committed { resp.body.resize(saved_body_len); state = saved_state; };
+    defer if !committed {
+        resp.body.resize(saved_body_len);
+        state.pending_conn_wu = saved_conn_wu;
+        state.pending_stream_wu = saved_stream_wu;
+    };
     let st = process_h2_data_frame(hdr, payload, stream_id, is_head, resp, out_arena, state, out_ctrl);
     guard st != H2RecvStatus.Error && st != H2RecvStatus.BodyTooLarge else { return st; }
     committed = true;
@@ -571,13 +576,20 @@ fn process_h2_headers_frame_tx(
     state:     H2RecvState&,
 ) -> H2RecvStatus {
     let saved_resp = copy(resp);
-    let saved_state = state;
     let saved_dt = copy(dec_dt);
+    let saved_got_hdrs = state.got_hdrs;
+    let saved_retire_conn = state.retire_conn;
+    let saved_await_cont = state.await_cont;
+    let saved_cont_hdr = state.cont_hdr;
     var committed = false;
     defer if !committed {
         resp = copy(saved_resp);
-        state = saved_state;
         dec_dt = copy(saved_dt);
+        state.got_hdrs = saved_got_hdrs;
+        state.retire_conn = saved_retire_conn;
+        state.await_cont = saved_await_cont;
+        state.cont_hdr = saved_cont_hdr;
+        state.cont_buf.clear();
         http::reset_overflow_arena(out_arena);
     };
     let st = process_h2_response_headers_frame(hdr, payload, is_head, dec_dt, resp, out_arena, state);
