@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.1.0...v0.2.0) (2026-11-30)
+
+
+### Bug Fixes
+
+* **auth,http,fuzz:** guard float narrowing casts in debug builds and refine fuzzer tooling ([#3](https://github.com/Lemon4ksan/goose-wing/issues/3)) ([4936d2f](https://github.com/Lemon4ksan/goose-wing/commit/4936d2f17bba904ac802a71cc9ecdc763317393e))
+* **brotli,client:** fix RFC 7932 multi-block br decode and OverflowArena spill regressions ([7c7f007](https://github.com/Lemon4ksan/goose-wing/commit/7c7f0075fc2e95cc85c015616929ea7d59a0050a))
+* **client,http,security,auth:** enforce OverflowArena headers in CORP, digest, redirect, and auth stages ([fc5132e](https://github.com/Lemon4ksan/goose-wing/commit/fc5132e3cbc1048a9ff5eb5bde575f3ebc354210))
+* **client,tls:** wire 64KB OverflowArena headers, cache-only Schannel revocation, O(N) H2 body append, and OS DNS cache ([116905d](https://github.com/Lemon4ksan/goose-wing/commit/116905d8285bf332e255815da4ea3b47b452d50f))
+* **core:** remediate compress, crypto, math, time, and URL security alerts ([#7](https://github.com/Lemon4ksan/goose-wing/issues/7)) ([b7b511a](https://github.com/Lemon4ksan/goose-wing/commit/b7b511a71d990f7e4827aa8e0f254e9e11591b90))
+* **fuzz:** make URL diffs composable, feed full evolved+vendor corpora, and cache diff binaries ([37686aa](https://github.com/Lemon4ksan/goose-wing/commit/37686aad469fa9483777638b1625c1f2f456f9b8))
+* **security,protocol:** remediate Wave 4 audit findings for 0.1.1 ([#2](https://github.com/Lemon4ksan/goose-wing/issues/2)) ([22e842f](https://github.com/Lemon4ksan/goose-wing/commit/22e842f3f9b5fd0f86b4a6f90746639018429289))
+* **security:** remediate Code Scanning alerts [#11](https://github.com/Lemon4ksan/goose-wing/issues/11)-[#16](https://github.com/Lemon4ksan/goose-wing/issues/16) and cap heavy crypto_pk_kem fuzz seeds ([#6](https://github.com/Lemon4ksan/goose-wing/issues/6)) ([0a41c1d](https://github.com/Lemon4ksan/goose-wing/commit/0a41c1d9bf1d5ff19fea7dbc490fa419904e6064))
+* **server,client,shim,http,http2,http3,quic,tls:** remediate Wave 5 audit findings ([#5](https://github.com/Lemon4ksan/goose-wing/issues/5)) ([156b740](https://github.com/Lemon4ksan/goose-wing/commit/156b740aa1f38d9fcdfd155ad8a43ef59d869d6d))
+* **url:** delegate normalize_http_target_uri to parse_url_view, bound fuzz decompressors, and fix SIM102 ([2ec48dc](https://github.com/Lemon4ksan/goose-wing/commit/2ec48dcd589b898bc6579c236770ca0f65713967))
+
 ## 0.1.0 (2026-11-28)
 
 
