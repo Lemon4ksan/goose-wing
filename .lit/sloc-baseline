@@ -1,9 +1,9 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 428 172548 122318 1387581 15102 -1 1653
+TOTAL 428 172575 122333 1387831 15105 -1 1653
 DIR . 4 396 401 2160 31 0
 DIR auth 23 5791 4601 47573 627 33
 DIR cli 6 2319 1799 18892 119 30
-DIR client 27 10749 6626 82030 516 44
+DIR client 27 10776 6641 82280 519 44
 DIR cookie 9 4108 2816 33522 439 33
 DIR core 68 23759 17911 216357 2466 225
 DIR dns 5 945 787 7450 161 5
@@ -57,7 +57,7 @@ FILE cli/server.goose 102 76 761 3 75 -1 0
 FILE cli/term.goose 359 286 2801 15 80 -1 6
 FILE client/acme.goose 536 389 4165 42 73 -1 0
 FILE client/client.goose 979 576 8166 85 59 -1 0
-FILE client/contract.goose 238 132 1938 23 55 -1 0
+FILE client/contract.goose 265 147 2188 26 55 -1 0
 FILE client/interceptor.goose 326 174 2149 16 53 -1 0
 FILE client/internal.goose 453 265 3382 21 58 -1 6
 FILE client/live_realtime.goose 615 478 5070 33 78 -1 2

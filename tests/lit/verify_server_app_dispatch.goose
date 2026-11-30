@@ -126,30 +126,12 @@ fn secret_note_domain(auth: const Principal&, d: const NoteBodyDto&) -> server::
     return server::created(UserRes { id: auth.user_id, tag: "saved" });
 }
 
-const EP_HEALTH_SPEC = client::EndpointSpec<client::EmptyPart, client::EmptyPart, client::EmptyPart, HealthRes> {
-    method:        "GET",
-    path_template: "/contract/health",
-};
-const EP_NOTE_SPEC = client::EndpointSpec<client::EmptyPart, client::EmptyPart, NoteBodyDto, UserRes> {
-    method:        "POST",
-    path_template: "/contract/notes",
-};
-const EP_SEARCH_SPEC = client::EndpointSpec<client::EmptyPart, SearchQueryDto, client::EmptyPart, SearchItemsRes> {
-    method:        "GET",
-    path_template: "/contract/search",
-};
-const EP_STRICT_SPEC = client::EndpointSpec<client::EmptyPart, client::EmptyPart, StrictItemBody, UserRes> {
-    method:        "POST",
-    path_template: "/api/items",
-};
-const EP_API_PING_SPEC = client::EndpointSpec<client::EmptyPart, client::EmptyPart, client::EmptyPart, HealthRes> {
-    method:        "GET",
-    path_template: "/api/ping",
-};
-const EP_API_SEARCH_SPEC = client::EndpointSpec<client::EmptyPart, SearchQueryDto, client::EmptyPart, SearchItemsRes> {
-    method:        "GET",
-    path_template: "/api/search",
-};
+const EP_HEALTH_SPEC = client::endpoint<HealthRes>("/contract/health");
+const EP_NOTE_SPEC = client::body_endpoint<NoteBodyDto, UserRes>("/contract/notes");
+const EP_SEARCH_SPEC = client::query_endpoint<SearchQueryDto, SearchItemsRes>("/contract/search");
+const EP_STRICT_SPEC = client::body_endpoint<StrictItemBody, UserRes>("/api/items");
+const EP_API_PING_SPEC = client::endpoint<HealthRes>("/api/ping");
+const EP_API_SEARCH_SPEC = client::query_endpoint<SearchQueryDto, SearchItemsRes>("/api/search");
 
 fn make_demo_api() -> DemoApi {
     return DemoApi {

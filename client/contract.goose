@@ -32,6 +32,39 @@ struct EndpointSpec<Params, Query, ReqBody, ResBody> {
     path_template: u8[..256] = "/",
 }
 
+// Builds an `EndpointSpec` with no path, query, or body inputs (asserts `method <= 16 B` and `path <= 256 B`).
+fn endpoint<ResBody>(
+    path:   const u8[:],
+    method: const u8[:] = "GET",
+) -> EndpointSpec<EmptyPart, EmptyPart, EmptyPart, ResBody> {
+    var spec = EndpointSpec<EmptyPart, EmptyPart, EmptyPart, ResBody> { .. };
+    assert(spec.method.try_set(method));
+    assert(spec.path_template.try_set(path));
+    return spec;
+}
+
+// Builds an `EndpointSpec` with typed `Query` parameters (asserts `method <= 16 B` and `path <= 256 B`).
+fn query_endpoint<Query, ResBody>(
+    path:   const u8[:],
+    method: const u8[:] = "GET",
+) -> EndpointSpec<EmptyPart, Query, EmptyPart, ResBody> {
+    var spec = EndpointSpec<EmptyPart, Query, EmptyPart, ResBody> { .. };
+    assert(spec.method.try_set(method));
+    assert(spec.path_template.try_set(path));
+    return spec;
+}
+
+// Builds an `EndpointSpec` with a typed `ReqBody` payload (asserts `method <= 16 B` and `path <= 256 B`).
+fn body_endpoint<ReqBody, ResBody>(
+    path:   const u8[:],
+    method: const u8[:] = "POST",
+) -> EndpointSpec<EmptyPart, EmptyPart, ReqBody, ResBody> {
+    var spec = EndpointSpec<EmptyPart, EmptyPart, ReqBody, ResBody> { .. };
+    assert(spec.method.try_set(method));
+    assert(spec.path_template.try_set(path));
+    return spec;
+}
+
 fn build_contract_request_head<Params, Query, ReqBody, ResBody>(
     spec:      const EndpointSpec<Params, Query, ReqBody, ResBody>&,
     base_url:  const u8[:],

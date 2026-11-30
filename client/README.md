@@ -271,6 +271,9 @@ fn new_stream_reader(resp: const http::Response&) -> StreamReader
 fn read_chunk<B>(reader: StreamReader&, max_bytes: i64, out: B&) -> StreamReadStatus, bool
 fn read_all<B>(reader: StreamReader&, out: B&) -> u64
 fn stream_progress(reader: const StreamReader&) -> StreamProgress
+fn endpoint<ResBody>(path: const u8[:], method: const u8[:] = "GET") -> EndpointSpec<EmptyPart, EmptyPart, EmptyPart, ResBody>
+fn query_endpoint<Query, ResBody>(path: const u8[:], method: const u8[:] = "GET") -> EndpointSpec<EmptyPart, Query, EmptyPart, ResBody>
+fn body_endpoint<ReqBody, ResBody>(path: const u8[:], method: const u8[:] = "POST") -> EndpointSpec<EmptyPart, EmptyPart, ReqBody, ResBody>
 fn call_endpoint<Params, Query, ReqBody, ResBody>(c: Client&, spec: const EndpointSpec<Params, Query, ReqBody, ResBody>&, base_url: const u8[:], params: const Params&, query_dto: const Query&, body_dto: const ReqBody&) -> ResBody, http::Response, http::Error
 fn serialize_har_entry_json<B>(entry: const HarEntry&, out: B&)
 ```
