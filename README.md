@@ -79,9 +79,9 @@ primitives, or `wing_h1` for the modular zero-copy HTTP/1.1 pipeline without
 [h1/README.md](h1/README.md)):
 
 ```goose
-import wing from "github.com/Lemon4ksan/goose-wing@v0.1.0";
-import core from "github.com/Lemon4ksan/goose-wing@v0.1.0";
-import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.1.0";
+import wing from "github.com/Lemon4ksan/goose-wing@v0.2.0";
+import core from "github.com/Lemon4ksan/goose-wing@v0.2.0";
+import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.2.0";
 ```
 
 Tested with Goose `v2026.4` on Linux `x86_64`, macOS `arm64`, and Windows
@@ -90,7 +90,7 @@ Tested with Goose `v2026.4` on Linux `x86_64`, macOS `arm64`, and Windows
 - Building `wing`, `core`, or `wing_h1` compiles C11 shims (`shim/*.c`) and
   requires GCC or Clang. No link-time OpenSSL, Schannel, or `liburing` packages
   are required.
-- `v0.1.x` is pre-1.0. Public APIs and wire helpers may change before `1.0.0`.
+- `v0.x` is pre-1.0. Public APIs and wire helpers may change before `1.0.0`.
 
 ### 1. HTTP client session
 

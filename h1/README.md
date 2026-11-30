@@ -13,7 +13,7 @@ framing, routing, middleware chaining, and a minimal client exchange path.
 
 ```goose
 import std;
-import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.1.0";
+import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.2.0";
 
 struct AppHandler {}
 
