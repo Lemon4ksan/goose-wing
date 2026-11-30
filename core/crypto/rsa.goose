@@ -506,7 +506,8 @@ fn rsa_mod_exp_blinded_ct(
         return false;
     }
     rsa_mod_exp_monty_ct(out[..], pub_exp, m, check);
-    guard check.len == k && ct_eq_bytes(check[..], base) else {
+    let verified_ok = ct_declassify_u8(ct_eq_bytes_bit(check[..], base));
+    guard check.len == k && verified_ok != 0 else {
         secure_zeroize_slice(out[..]);
         out.clear();
         return false;

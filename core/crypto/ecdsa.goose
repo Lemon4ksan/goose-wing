@@ -407,9 +407,9 @@ fn p256_point_add(p1: P256Point, p2: P256Point) -> P256Point {
     return p256_projective_to_affine(p256_projective_add(p256_to_projective(p1), p256_to_projective(p2)));
 }
 
-// Constant-time scalar multiplication: `[scalar] * pt` using complete projective formulas and branchless selection.
+// Constant-time projective scalar multiplication: `[scalar] * pt` without final inversion.
 // crap:ignore
-fn p256_scalar_mul(pt: P256Point, scalar: U256) -> P256Point {
+fn p256_scalar_mul_proj(pt: P256Point, scalar: U256) -> P256Projective {
     var acc = P256Projective { .. };
     var addend = p256_to_projective(pt);
     for i in 256 {
@@ -420,7 +420,77 @@ fn p256_scalar_mul(pt: P256Point, scalar: U256) -> P256Point {
         acc = p256_projective_select(bit_val, sum, acc);
         addend = p256_projective_double(addend);
     }
-    return p256_projective_to_affine(acc);
+    return acc;
+}
+
+// Constant-time scalar multiplication: `[scalar] * pt` using complete projective formulas and branchless selection.
+// crap:ignore
+fn p256_scalar_mul(pt: P256Point, scalar: U256) -> P256Point {
+    return p256_projective_to_affine(p256_scalar_mul_proj(pt, scalar));
+}
+
+// Constant-time Shamir's trick: computes `u1 * g_proj + u2 * q_proj` in complete projective coordinates.
+// Always performs one doubling and one complete addition per bit with branchless 4-way selection.
+// crap:ignore
+fn p256_muladd_ct(
+    g_proj: P256Projective,
+    u1:     U256,
+    q_proj: P256Projective,
+    u2:     U256,
+) -> P256Projective {
+    let id_proj = P256Projective { .. };
+    let gq_proj = p256_projective_add(g_proj, q_proj);
+    var acc = P256Projective { .. };
+    for i in 256 {
+        let bit_idx = 255 - i;
+        acc = p256_projective_double(acc);
+        let limb = bit_idx >> 5;
+        let bit = bit_idx & 31;
+        let b1 = (u1.v[limb] >> bit) & 1;
+        let b2 = (u2.v[limb] >> bit) & 1;
+        let add_b0 = p256_projective_select(b1, g_proj, id_proj);
+        let add_b1 = p256_projective_select(b1, gq_proj, q_proj);
+        let addend = p256_projective_select(b2, add_b1, add_b0);
+        acc = p256_projective_add(acc, addend);
+    }
+    return acc;
+}
+
+// Constant-time ECDSA P-256 signature verification returning 1 if valid, 0 otherwise.
+// Used for post-signing fault-injection self-verification without introducing timing side channels.
+// crap:ignore
+fn ecdsa_p256_verify_ct(q_proj: P256Projective, z: U256, raw_sig: const u8[64]&) -> u8 {
+    var r_bytes: u8[32] = [0; 32];
+    var s_bytes: u8[32] = [0; 32];
+    for i in 32 {
+        r_bytes[i] = raw_sig[i];
+        s_bytes[i] = raw_sig[32 + i];
+    }
+    let r = u256_from_be(r_bytes);
+    let s = u256_from_be(s_bytes);
+    let r_ok = u256_in_order_bit(r);
+    let s_ok = u256_in_order_bit(s);
+    let q_ok = u256_nonzero_bit(q_proj.z) as u8;
+
+    let w = u256_inv_mod(s, P256_ORDER);
+    let u1 = u256_mul_mod(z, w, P256_ORDER);
+    let u2 = u256_mul_mod(r, w, P256_ORDER);
+    let g_proj = P256Projective {
+        x: U256 { v: P256_GX },
+        y: U256 { v: P256_GY },
+        z: U256 { v: [1, 0, 0, 0, 0, 0, 0, 0] },
+    };
+    let pt = p256_muladd_ct(g_proj, u1, q_proj, u2);
+    let finite_bit = u256_nonzero_bit(pt.z) as u8;
+    let z_inv = u256_inv_mod(pt.z, P256_MOD);
+    let px = u256_mul_mod(pt.x, z_inv, P256_MOD);
+    let v = u256_add_mod(px, U256 { .. }, P256_ORDER);
+    var diff: u32 = 0;
+    for i in 8 {
+        diff |= v.v[i] ^ r.v[i];
+    }
+    let eq_bit = (1 ^ ((diff | (0 - diff)) >> 31)) as u8;
+    return ct_barrier_u8(r_ok & s_ok & q_ok & finite_bit & eq_bit);
 }
 
 // Computes `u1 * G + u2 * Q` via Shamir's trick in complete projective coordinates with a single final inversion.
@@ -715,10 +785,11 @@ fn ecdsa_p256_sign(priv_key: const u8[32]&, message: const u8[:]) -> u8[64] {
         sig[i] = r_be[i];
         sig[32 + i] = s_be[i];
     }
-    let q_pt = p256_scalar_mul(g, d);
-    if !ecdsa_p256_verify_raw_pt(q_pt, z, sig) {
-        secure_zeroize_64(sig);
-        return [0; 64];
+    let q_proj = p256_scalar_mul_proj(g, d);
+    let valid = ecdsa_p256_verify_ct(q_proj, z, sig);
+    let sig_mask = ct_barrier_u8(0 - (valid & 1));
+    for i in 64 {
+        sig[i] &= sig_mask;
     }
     return sig;
 }
@@ -1200,9 +1271,9 @@ fn p384_point_add(p1: P384Point, p2: P384Point) -> P384Point {
     return p384_projective_to_affine(p384_projective_add(p384_to_projective(p1), p384_to_projective(p2)));
 }
 
-// Constant-time scalar multiplication: `[scalar] * pt` using complete projective formulas and branchless selection.
+// Constant-time projective scalar multiplication: `[scalar] * pt` without final inversion.
 // crap:ignore
-fn p384_scalar_mul(pt: P384Point, scalar: U384) -> P384Point {
+fn p384_scalar_mul_proj(pt: P384Point, scalar: U384) -> P384Projective {
     var acc = P384Projective { .. };
     var addend = p384_to_projective(pt);
     for i in 384 {
@@ -1213,7 +1284,77 @@ fn p384_scalar_mul(pt: P384Point, scalar: U384) -> P384Point {
         acc = p384_projective_select(bit_val, sum, acc);
         addend = p384_projective_double(addend);
     }
-    return p384_projective_to_affine(acc);
+    return acc;
+}
+
+// Constant-time scalar multiplication: `[scalar] * pt` using complete projective formulas and branchless selection.
+// crap:ignore
+fn p384_scalar_mul(pt: P384Point, scalar: U384) -> P384Point {
+    return p384_projective_to_affine(p384_scalar_mul_proj(pt, scalar));
+}
+
+// Constant-time Shamir's trick: computes `u1 * g_proj + u2 * q_proj` in complete projective coordinates.
+// Always performs one doubling and one complete addition per bit with branchless 4-way selection.
+// crap:ignore
+fn p384_muladd_ct(
+    g_proj: P384Projective,
+    u1:     U384,
+    q_proj: P384Projective,
+    u2:     U384,
+) -> P384Projective {
+    let id_proj = P384Projective { .. };
+    let gq_proj = p384_projective_add(g_proj, q_proj);
+    var acc = P384Projective { .. };
+    for i in 384 {
+        let bit_idx = 383 - i;
+        acc = p384_projective_double(acc);
+        let limb = bit_idx >> 5;
+        let bit = bit_idx & 31;
+        let b1 = (u1.v[limb] >> bit) & 1;
+        let b2 = (u2.v[limb] >> bit) & 1;
+        let add_b0 = p384_projective_select(b1, g_proj, id_proj);
+        let add_b1 = p384_projective_select(b1, gq_proj, q_proj);
+        let addend = p384_projective_select(b2, add_b1, add_b0);
+        acc = p384_projective_add(acc, addend);
+    }
+    return acc;
+}
+
+// Constant-time ECDSA P-384 signature verification returning 1 if valid, 0 otherwise.
+// Used for post-signing fault-injection self-verification without introducing timing side channels.
+// crap:ignore
+fn ecdsa_p384_verify_ct(q_proj: P384Projective, z: U384, raw_sig: const u8[96]&) -> u8 {
+    var r_bytes: u8[48] = [0; 48];
+    var s_bytes: u8[48] = [0; 48];
+    for i in 48 {
+        r_bytes[i] = raw_sig[i];
+        s_bytes[i] = raw_sig[48 + i];
+    }
+    let r = u384_from_be(r_bytes);
+    let s = u384_from_be(s_bytes);
+    let r_ok = u384_in_order_bit(r);
+    let s_ok = u384_in_order_bit(s);
+    let q_ok = u384_nonzero_bit(q_proj.z) as u8;
+
+    let w = u384_inv_mod(s, P384_ORDER);
+    let u1 = u384_mul_mod(z, w, P384_ORDER);
+    let u2 = u384_mul_mod(r, w, P384_ORDER);
+    let g_proj = P384Projective {
+        x: U384 { v: P384_GX },
+        y: U384 { v: P384_GY },
+        z: U384 { v: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+    };
+    let pt = p384_muladd_ct(g_proj, u1, q_proj, u2);
+    let finite_bit = u384_nonzero_bit(pt.z) as u8;
+    let z_inv = u384_inv_mod(pt.z, P384_MOD);
+    let px = u384_mul_mod(pt.x, z_inv, P384_MOD);
+    let v = u384_add_mod(px, U384 { .. }, P384_ORDER);
+    var diff: u32 = 0;
+    for i in 12 {
+        diff |= v.v[i] ^ r.v[i];
+    }
+    let eq_bit = (1 ^ ((diff | (0 - diff)) >> 31)) as u8;
+    return ct_barrier_u8(r_ok & s_ok & q_ok & finite_bit & eq_bit);
 }
 
 // Computes `u1 * G + u2 * Q` via Shamir's trick in complete projective coordinates with a single final inversion.
@@ -1424,10 +1565,11 @@ fn ecdsa_p384_sign(priv_key: const u8[48]&, message: const u8[:]) -> u8[96] {
         sig[i] = r_be[i];
         sig[48 + i] = s_be[i];
     }
-    let q_pt = p384_scalar_mul(g, d);
-    if !ecdsa_p384_verify_raw_pt(q_pt, z, sig) {
-        secure_zeroize_slice(sig[..]);
-        return [0; 96];
+    let q_proj = p384_scalar_mul_proj(g, d);
+    let valid = ecdsa_p384_verify_ct(q_proj, z, sig);
+    let sig_mask = ct_barrier_u8(0 - (valid & 1));
+    for i in 96 {
+        sig[i] &= sig_mask;
     }
     return sig;
 }

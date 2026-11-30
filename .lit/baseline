@@ -8030,7 +8030,7 @@ core/crypto/ecdsa.goose 585 core::ecdsa_p256_public_key 184.00 0 0.00
 core/crypto/ecdsa.goose 609 core::p256_ecdh_shared_secret 9.00 0 0.00
 core/crypto/ecdsa.goose 625 core::rfc6979_p256_init 1.00 0 0.00
 core/crypto/ecdsa.goose 648 core::rfc6979_p256_next_k 36.00 0 0.00
-core/crypto/ecdsa.goose 670 core::ecdsa_p256_sign 106.00 0 0.00
+core/crypto/ecdsa.goose 670 core::ecdsa_p256_sign 136.00 0 0.00
 core/crypto/ecdsa.goose 728 core::ecdsa_p256_verify_raw_pt 139.00 0 0.00
 core/crypto/ecdsa.goose 762 core::ecdsa_p256_verify_der 25.00 0 0.00
 core/crypto/ecdsa.goose 779 core::ecdsa_p256_verify_p1363 16.00 0 0.00
@@ -8064,7 +8064,7 @@ core/crypto/ecdsa.goose 1289 core::ecdsa_p384_decode_der_sig 201.00 0 0.00
 core/crypto/ecdsa.goose 1311 core::ecdsa_p384_public_key 184.00 0 0.00
 core/crypto/ecdsa.goose 1334 core::rfc6979_p384_init 1.00 0 0.00
 core/crypto/ecdsa.goose 1357 core::rfc6979_p384_next_k 36.00 0 0.00
-core/crypto/ecdsa.goose 1379 core::ecdsa_p384_sign 106.00 0 0.00
+core/crypto/ecdsa.goose 1379 core::ecdsa_p384_sign 136.00 0 0.00
 core/crypto/ecdsa.goose 1438 core::p384_ecdh_public_key 184.00 0 0.00
 core/crypto/ecdsa.goose 1457 core::p384_ecdh_shared_secret 9.00 0 0.00
 core/crypto/ecdsa.goose 1473 core::ecdsa_p384_verify_raw_pt 139.00 0 0.00
@@ -8081,7 +8081,7 @@ core/crypto/ed25519.goose 154 core::ed25519_point_double_mode 4.00 0 0.00
 core/crypto/ed25519.goose 176 core::ed25519_point_double 1.00 0 0.00
 core/crypto/ed25519.goose 181 core::ed25519_point_add 1.00 0 0.00
 core/crypto/ed25519.goose 200 core::ed25519_point_select 1.00 0 0.00
-core/crypto/ed25519.goose 210 core::ed25519_point_compress 1.00 0 0.00
+core/crypto/ed25519.goose 210 core::ed25519_point_compress 16.00 0 0.00
 core/crypto/ed25519.goose 224 core::ed25519_is_ge_p 151.00 0 0.00
 core/crypto/ed25519.goose 235 core::ed25519_point_decompress 49.00 0 0.00
 core/crypto/ed25519.goose 291 core::ct_eq_u8_bit 31.00 0 0.00
@@ -8097,7 +8097,7 @@ core/crypto/ed25519.goose 475 core::ed25519_is_small_order 1.00 0 0.00
 core/crypto/ed25519.goose 484 core::ed25519_public_key 1.00 0 0.00
 core/crypto/ed25519.goose 502 core::ed25519_keypair 1.00 0 0.00
 core/crypto/ed25519.goose 510 core::ed25519_expand_seed 91.00 0 0.00
-core/crypto/ed25519.goose 522 core::ed25519_sign_expanded 94.00 0 0.00
+core/crypto/ed25519.goose 522 core::ed25519_sign_expanded 109.00 0 0.00
 core/crypto/ed25519.goose 573 core::ed25519_sign_with_pub 1.00 0 0.00
 core/crypto/ed25519.goose 589 core::ed25519_sign 1.00 0 0.00
 core/crypto/ed25519.goose 603 core::compute_ed25519_challenge 1.00 0 0.00

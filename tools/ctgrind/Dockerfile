@@ -6,19 +6,35 @@ FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    clang \
-    cmake \
-    gcc \
-    g++ \
-    git \
-    valgrind \
-    binutils \
-    curl \
-    ca-certificates \
-    python3 \
-    && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    cp /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu.sources.orig; \
+    apt_opts="-o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true"; \
+    ok=0; \
+    for mirror in "" "http://azure.archive.ubuntu.com/ubuntu" "http://mirrors.edge.kernel.org/ubuntu"; do \
+        cp /tmp/ubuntu.sources.orig /etc/apt/sources.list.d/ubuntu.sources; \
+        if [ -n "$mirror" ]; then \
+            sed -i -E "s|https?://(archive|security)\.ubuntu\.com/ubuntu|$mirror|g" /etc/apt/sources.list.d/ubuntu.sources; \
+        fi; \
+        if apt-get $apt_opts update && apt-get $apt_opts install -y --no-install-recommends \
+            build-essential \
+            clang \
+            cmake \
+            gcc \
+            g++ \
+            git \
+            valgrind \
+            binutils \
+            curl \
+            ca-certificates \
+            python3; then \
+            ok=1; \
+            break; \
+        fi; \
+        rm -rf /var/lib/apt/lists/*; \
+    done; \
+    rm -f /tmp/ubuntu.sources.orig; \
+    rm -rf /var/lib/apt/lists/*; \
+    [ "$ok" -eq 1 ]
 
 WORKDIR /app
 

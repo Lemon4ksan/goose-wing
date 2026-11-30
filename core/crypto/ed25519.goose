@@ -43,6 +43,14 @@ let ED25519_L_WORDS: const u64[4] = [
     0x1000000000000000,
 ];
 
+// Field prime p = 2^255 - 19 in 4 little-endian 64-bit limbs.
+let ED25519_P_WORDS: const u64[4] = [
+    0xFFFFFFFFFFFFFFED,
+    0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+    0x7FFFFFFFFFFFFFFF,
+];
+
 // ---- Extended Point Representation (X : Y : Z : T) -----------------------
 // Represents an affine point (X / Z, Y / Z) where X * Y = Z * T.
 // Neutral identity element is (0 : 1 : 1 : 0).
@@ -87,6 +95,17 @@ inline fn fe_one() -> Fe10 {
 
 inline fn fe_neg(a: Fe10) -> Fe10 {
     return fe_sub(Fe10 { .. }, a);
+}
+
+// Branchless equality check for normalized field elements returning 1 if equal, 0 otherwise.
+fn fe_eq_bit(a: Fe10, b: Fe10) -> u8 {
+    let ba = fe_to_bytes(a);
+    let bb = fe_to_bytes(b);
+    var diff: u8 = 0;
+    for i in 32 {
+        diff |= ba[i] ^ bb[i];
+    }
+    return ct_eq_u8_bit(diff, 0);
 }
 
 // Equality check for normalized field elements
@@ -214,10 +233,58 @@ fn ed25519_point_compress(p: EdPoint) -> u8[32] {
 
     var out = fe_to_bytes(y);
     let x_bytes = fe_to_bytes(x);
-    if (x_bytes[0] & 1) != 0 {
-        out[31] |= 0x80;
-    }
+    out[31] |= (x_bytes[0] & 1) << 7;
     return out;
+}
+
+// Branchless little-endian 256-bit comparison returning 1 if `val < bound`, else 0.
+fn le256_lt_words_bit(val: const u8[32]&, bound: const u64[4]&) -> u8 {
+    var borrow: u64 = 0;
+    for i in 4 {
+        let w = core::read_le_u64(val[..], i * 8);
+        let bw = bound[i];
+        let sub1 = w - bw;
+        let b1 = ct_lt_u64(w, bw);
+        let b2 = ct_lt_u64(sub1, borrow);
+        borrow = b1 | b2;
+    }
+    return ct_barrier_u8(borrow as u8);
+}
+
+// Constant-time point decompression returning `(point, ok_bit)` where `ok_bit` is 1 on success, 0 otherwise.
+fn ed25519_point_decompress_ct(b: const u8[32]&) -> EdPoint, u8 {
+    let x_0 = (b[31] >> 7) & 1;
+    var y_bytes = b;
+    y_bytes[31] &= 0x7F;
+    let lt_p = le256_lt_words_bit(y_bytes, ED25519_P_WORDS);
+
+    let y = fe_from_bytes(y_bytes);
+    let y2 = fe_sq(y);
+    let one = fe_one();
+
+    let u = fe_sub(y2, one);
+    let v = fe_add(fe_mul(ED25519_D, y2), one);
+
+    let v2 = fe_sq(v);
+    let v3 = fe_mul(v2, v);
+    let v7 = fe_mul(fe_sq(v3), v);
+    let cand = fe_mul(fe_mul(u, v3), fe_pow22523(fe_mul(u, v7)));
+
+    let v_cand2 = fe_mul(v, fe_sq(cand));
+    let eq_pos = fe_eq_bit(v_cand2, u);
+    let eq_neg = fe_eq_bit(v_cand2, fe_neg(u));
+    let on_curve = eq_pos | eq_neg;
+
+    let cand_i = fe_mul(cand, ED25519_SQRT_M1);
+    var x = fe_select(eq_neg & (1 ^ eq_pos), cand_i, cand);
+
+    let x_bytes = fe_to_bytes(x);
+    let flip = (x_bytes[0] & 1) ^ x_0;
+    x = fe_select(flip, fe_neg(x), x);
+
+    let bad_neg_zero = fe_eq_bit(x, Fe10 { .. }) & x_0;
+    let ok_bit = ct_barrier_u8(lt_p & on_curve & (1 ^ bad_neg_zero));
+    return EdPoint { X: x, Y: y, Z: one, T: fe_mul(x, y) }, ok_bit;
 }
 
 // Check if 255-bit little-endian value is >= 2^255 - 19.
@@ -561,9 +628,10 @@ fn ed25519_sign_expanded(
     secure_zeroize_64(k_hash);
     secure_zeroize_32(k);
     secure_zeroize_32(s_scalar);
-    if !ed25519_verify(a_bytes, message, sig) {
-        secure_zeroize_64(sig);
-        return [0; 64];
+    let valid = ed25519_verify_ct(a_bytes, message, sig);
+    let sig_mask = ct_barrier_u8(0 - (valid & 1));
+    for i in 64 {
+        sig[i] &= sig_mask;
     }
     return sig;
 }
@@ -619,6 +687,45 @@ fn ed25519_points_equal_projective(p1: const EdPoint&, p2: const EdPoint&) -> bo
     let y1z2 = fe_mul(p1.Y, p2.Z);
     let y2z1 = fe_mul(p2.Y, p1.Z);
     return fe_eq(y1z2, y2z1);
+}
+
+// Branchless check returning 1 if `[8]p` is NOT the identity element, else 0.
+fn ed25519_not_small_order_bit(p: EdPoint) -> u8 {
+    let p2 = ed25519_point_double(p);
+    let p4 = ed25519_point_double(p2);
+    let p8 = ed25519_point_double(p4);
+    let is_id = fe_eq_bit(p8.X, Fe10 { .. }) & fe_eq_bit(p8.Y, p8.Z);
+    return ct_barrier_u8(1 ^ is_id);
+}
+
+// Branchless affine equality check in projective coordinates returning 1 if equal, else 0.
+fn ed25519_points_equal_projective_ct(p1: const EdPoint&, p2: const EdPoint&) -> u8 {
+    let x_eq = fe_eq_bit(fe_mul(p1.X, p2.Z), fe_mul(p2.X, p1.Z));
+    let y_eq = fe_eq_bit(fe_mul(p1.Y, p2.Z), fe_mul(p2.Y, p1.Z));
+    return ct_barrier_u8(x_eq & y_eq);
+}
+
+// Constant-time Ed25519 signature verification returning 1 if valid, 0 otherwise.
+// Used for post-signing fault-injection self-verification without introducing timing side channels.
+fn ed25519_verify_ct(public_key: const u8[32]&, message: const u8[:], signature: const u8[64]&) -> u8 {
+    var r_bytes: u8[32] = [0; 32];
+    var s_bytes: u8[32] = [0; 32];
+    for i in 32 {
+        r_bytes[i] = signature[i];
+        s_bytes[i] = signature[32 + i];
+    }
+    let s_ok = le256_lt_words_bit(s_bytes, ED25519_L_WORDS);
+    let a_pt, a_ok = ed25519_point_decompress_ct(public_key);
+    let a_ord_ok = ed25519_not_small_order_bit(a_pt);
+    let r_pt, r_ok = ed25519_point_decompress_ct(r_bytes);
+    let r_ord_ok = ed25519_not_small_order_bit(r_pt);
+
+    let k = compute_ed25519_challenge(r_bytes, public_key, message);
+    let sb = ed25519_scalarmult_base(s_bytes);
+    let ka = ed25519_scalarmult_ct(a_pt, k);
+    let r_plus_ka = ed25519_point_add(r_pt, ka);
+    let eq_ok = ed25519_points_equal_projective_ct(sb, r_plus_ka);
+    return ct_barrier_u8(s_ok & a_ok & a_ord_ok & r_ok & r_ord_ok & eq_ok);
 }
 
 // Verifies a 64-byte Ed25519 signature against a 32-byte public key (RFC 8032 Section 5.1.7).

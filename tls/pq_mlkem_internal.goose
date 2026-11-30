@@ -587,6 +587,8 @@ fn mlkem768_keygen(d_seed: const u8[32]&, z_seed: const u8[32]&) -> u8[1184], u8
 // and an encapsulate/decapsulate shared-secret round-trip.
 fn mlkem768_verify_pct(ek: const u8[1184]&, dk: const u8[2400]&) -> bool {
     defer core::secure_scrub_stack();
+    core::ct_declassify_slice(ek[..]);
+    core::ct_declassify_slice(dk[1152..2368]);
     guard verify_ek768_poly_modulus(ek[..]) else { return false; }
     let h_ek = ml_kem_h(ek[..]);
     guard core::ct_eq_bytes(dk[2336..2368], h_ek[..]) else { return false; }
@@ -601,7 +603,7 @@ fn mlkem768_verify_pct(ek: const u8[1184]&, dk: const u8[2400]&) -> bool {
     var ss_dec: u8[32] = [0; 32];
     defer core::secure_zeroize_32(ss_dec);
     guard mlkem768_decapsulate(ct[..], dk[..], ss_dec[..]) else { return false; }
-    return core::ct_eq_bytes(ss_enc[..], ss_dec[..]);
+    return core::ct_declassify_u8(core::ct_eq_bytes_bit(ss_enc[..], ss_dec[..])) != 0;
 }
 
 // Generates an ML-KEM-768 keypair and verifies Pairwise Consistency Test (PCT) before returning.
