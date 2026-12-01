@@ -237,12 +237,18 @@ jobs:
           done
           rm -rf .lit/cache/shim_check
 
-      - name: Typecheck core, wing, and wing_h1
+      - name: Enforce strict layer DAG and typecheck all 8 standalone entrypoints
         shell: bash
         run: |
+          python scripts/check_layer_dag.py
           goose check core.goose
-          goose check wing.goose
+          goose check rfc.goose
           goose check wing_h1.goose
+          goose check wing_dns.goose
+          goose check wing_auth.goose
+          goose check wing_http2.goose
+          goose check wing_tls.goose
+          goose check wing.goose
 
       - name: External consumer smoke tests (core, wing_h1, wing in JIT and AOT)
         shell: bash
@@ -328,6 +334,7 @@ jobs:
           "$LIT_BIN" tests/lit/verify_dst_simulation.goose
           "$LIT_BIN" tests/lit/verify_checkfree_ingress_budget.goose
           "$LIT_BIN" tests/lit/verify_streaming_and_tls_backend.goose
+          "$LIT_BIN" tests/lit/verify_solid_composition.goose
 
   fuzz-ram-and-time:
     name: Fuzz constant-RAM and O(n) time budget

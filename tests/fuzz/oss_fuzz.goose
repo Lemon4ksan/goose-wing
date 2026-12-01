@@ -530,7 +530,7 @@ fn fuzz_target_http3_qpack(data: const u8[:]) -> u64 {
 fn fuzz_target_http3_conn(data: const u8[:]) -> u64 {
     var sig: u64 = 0x5000;
     var fdp = new_fdp(data);
-    let h3_settings = fingerprint::H3Settings { .. };
+    let h3_settings = rfc::H3Settings { .. };
     var srv = http3::new_server_connection(h3_settings);
     var cli = http3::new_client_connection(h3_settings);
     let stream_ids: u64[8] = [2, 6, 10, 0, 4, 8, 12, 16];
@@ -2088,7 +2088,7 @@ fn fuzz_hpke_and_ohttp(data: const u8[:]) -> u64 {
     var ohttp_len: i32        = 0;
     var ohttp_sess = http::OhttpSession { .. };
     if http::ohttp_open_request(sk_r[..], data, ohttp_out, ohttp_len, ohttp_sess) {
-        security::zeroize_hpke_context(ohttp_sess.ctx);
+        core::zeroize_hpke_context(ohttp_sess.ctx);
         sig = fuzz_mix_state(sig, 0x1A014 ^ (ohttp_len as u64));
     }
 
@@ -2104,13 +2104,13 @@ fn fuzz_hpke_and_ohttp(data: const u8[:]) -> u64 {
     };
     var enc: u8[32]    = [0; 32];
     var ct:  u8[..256] = [];
-    if security::hpke_seal_base(pk_r, "fuzz-info", aad, pt, ephem_sk, aead_id, enc, ct) {
+    if core::hpke_seal_base(pk_r, "fuzz-info", aad, pt, ephem_sk, aead_id, enc, ct) {
         var dec: u8[..256] = [];
-        assert(security::hpke_open_base(enc, sk_r, "fuzz-info", aad, ct[..], aead_id, dec));
+        assert(core::hpke_open_base(enc, sk_r, "fuzz-info", aad, ct[..], aead_id, dec));
         assert(dec[..] == pt);
         ct[0] ^= 0x01;
         dec.clear();
-        assert(!security::hpke_open_base(enc, sk_r, "fuzz-info", aad, ct[..], aead_id, dec));
+        assert(!core::hpke_open_base(enc, sk_r, "fuzz-info", aad, ct[..], aead_id, dec));
         sig = fuzz_mix_state(sig, 0x1A015 ^ (ct.len as u64));
     }
     return sig;

@@ -1318,7 +1318,7 @@ fn test_h3_query_and_trailers_seam() {
     ctx.body.append("REQ_DATA");
     http::append_header(ctx.headers, "te", "trailers");
 
-    let h3_settings = fingerprint::H3Settings { .. };
+    let h3_settings = rfc::H3Settings { .. };
     g_cli_h3 = http3::new_client_connection(h3_settings);
     let sid, ok_s = http3::open_request_stream(g_cli_h3);
     assert(ok_s && sid == 0);
@@ -2514,7 +2514,7 @@ fn test_quic_wire_loopback() {
 // 3. HTTP/3 Wire Loopback:
 // Client formats Control Stream SETTINGS + Request Stream HEADERS with QPACK section -> Server parses and verifies
 fn test_h3_wire_loopback() {
-    let settings = fingerprint::H3Settings {
+    let settings = rfc::H3Settings {
         qpack_max_table_capacity: 4096,
         max_field_section_size:   65536,
         qpack_blocked_streams:    16,
@@ -2524,7 +2524,7 @@ fn test_h3_wire_loopback() {
 
     // 1. Control Stream (Stream ID 3, Unidirectional) with SETTINGS
     var ctrl_wire: u8[..128] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_wire);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_wire);
     http3::encode_settings_frame(ctrl_wire, settings);
     let err_ctrl = server_conn.handle_stream_data(3, false, ctrl_wire[..], false);
     assert(err_ctrl == rfc::H3_ERR_NO_ERROR);

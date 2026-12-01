@@ -678,11 +678,11 @@ fn test_quic_role_polarity() {
 // Server MUST NOT receive PUSH_PROMISE -> H3_FRAME_UNEXPECTED.
 
 // Case A: Client receives PRIORITY_UPDATE_REQUEST on Control Stream (RFC 9218 §7)
-fn test_h3_role_polarity_case_a(settings: fingerprint::H3Settings) {
+fn test_h3_role_polarity_case_a(settings: rfc::H3Settings) {
     var client_conn = http3::new_client_connection(settings);
     // First, establish control stream with valid SETTINGS frame
     var ctrl_init: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_init);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_init);
     http3::encode_settings_frame(ctrl_init, settings);
     let err_init = client_conn.handle_stream_data(3, false, ctrl_init[..], false);
     assert(err_init == rfc::H3_ERR_NO_ERROR);
@@ -698,11 +698,11 @@ fn test_h3_role_polarity_case_a(settings: fingerprint::H3Settings) {
 }
 
 // Case B: Client receives MAX_PUSH_ID on Control Stream (RFC 9114 §7.2.7)
-fn test_h3_role_polarity_case_b(settings: fingerprint::H3Settings) {
+fn test_h3_role_polarity_case_b(settings: rfc::H3Settings) {
     var client_conn2 = http3::new_client_connection(settings);
     // First, establish control stream with valid SETTINGS frame
     var ctrl_init2: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_init2);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_init2);
     http3::encode_settings_frame(ctrl_init2, settings);
     let err_init2 = client_conn2.handle_stream_data(3, false, ctrl_init2[..], false);
     assert(err_init2 == rfc::H3_ERR_NO_ERROR);
@@ -717,11 +717,11 @@ fn test_h3_role_polarity_case_b(settings: fingerprint::H3Settings) {
 }
 
 // Case C: Server receives PUSH_PROMISE on Request Stream (RFC 9114 §7.2.5)
-fn test_h3_role_polarity_case_c(settings: fingerprint::H3Settings) {
+fn test_h3_role_polarity_case_c(settings: rfc::H3Settings) {
     var server_conn = http3::new_server_connection(settings);
     var push_promise_frame: u8[..32] = [];
     assert(http3::encode_frame_header(push_promise_frame, rfc::H3_FRAME_PUSH_PROMISE, 3));
-    quic::encode_varint(1, push_promise_frame); // Push ID = 1 (1 byte)
+    rfc::encode_varint(1, push_promise_frame); // Push ID = 1 (1 byte)
     push_promise_frame.push(0x00); // QPACK header block (2 bytes)
     push_promise_frame.push(0x00);
 
@@ -731,7 +731,7 @@ fn test_h3_role_polarity_case_c(settings: fingerprint::H3Settings) {
 }
 
 fn test_h3_role_polarity() {
-    let settings = fingerprint::H3Settings {
+    let settings = rfc::H3Settings {
         qpack_max_table_capacity: 4096,
         max_field_section_size:   65536,
         qpack_blocked_streams:    16,

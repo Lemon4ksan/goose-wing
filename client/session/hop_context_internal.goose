@@ -26,28 +26,28 @@ import client.stream_facade_internal;
 import .ssrf;
 
 struct RequestExecutionContext {
-    url_chain:           core::Url[..16]             = [],
-    current_method:      u8[..16]                    = [],
-    headers:             http::HeaderMap             = http::HeaderMap { .. },
-    rewind_buf:          u8[..4096]                  = [],
-    rewindable:          bool                        = true,
-    body_consumed:       bool                        = false,
-    body_prechunked:     bool                        = false,
-    initiator:           core::Origin                = core::Origin { .. },
-    has_initiator:       bool                        = false,
-    top_frame_origin:    core::Origin                = core::Origin { .. },
-    site_for_cookies:    http::SiteForCookies        = http::SiteForCookies { .. },
-    first_party_policy:  cookie::FirstPartyURLPolicy = cookie::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT,
-    is_main_frame:       bool                        = true,
-    is_reload:           bool                        = false,
-    redirect_mode:       client::RedirectMode        = client::RedirectMode.Follow,
-    redirect_count:      i64                         = 0,
-    max_redirects:       i64                         = 10,
-    tainted_origin:      bool                        = false,
-    had_cross_site_hop:  bool                        = false,
-    cors_mode:           bool                        = false,
-    auth_retried:        bool                        = false,
-    early_data_disabled: bool                        = false,
+    url_chain:           core::Url[..16]          = [],
+    current_method:      u8[..16]                 = [],
+    headers:             http::HeaderMap          = http::HeaderMap { .. },
+    rewind_buf:          u8[..4096]               = [],
+    rewindable:          bool                     = true,
+    body_consumed:       bool                     = false,
+    body_prechunked:     bool                     = false,
+    initiator:           core::Origin             = core::Origin { .. },
+    has_initiator:       bool                     = false,
+    top_frame_origin:    core::Origin             = core::Origin { .. },
+    site_for_cookies:    http::SiteForCookies     = http::SiteForCookies { .. },
+    first_party_policy:  rfc::FirstPartyURLPolicy = rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT,
+    is_main_frame:       bool                     = true,
+    is_reload:           bool                     = false,
+    redirect_mode:       client::RedirectMode     = client::RedirectMode.Follow,
+    redirect_count:      i64                      = 0,
+    max_redirects:       i64                      = 10,
+    tainted_origin:      bool                     = false,
+    had_cross_site_hop:  bool                     = false,
+    cors_mode:           bool                     = false,
+    auth_retried:        bool                     = false,
+    early_data_disabled: bool                     = false,
 
     current_referrer:        u8[..2048]             = [],
     current_referrer_policy: client::ReferrerPolicy = client::ReferrerPolicy.StrictOriginWhenCrossOrigin,
@@ -324,7 +324,7 @@ fn classify_main_frame_samesite(
     ctx:   const RequestExecutionContext&,
     flags: SameSiteEvalFlags,
 ) -> cookie::SameSiteContextType {
-    if ctx.first_party_policy == cookie::FirstPartyURLPolicy.NEVER_CHANGE_FIRST_PARTY_URL && !flags.is_first_p {
+    if ctx.first_party_policy == rfc::FirstPartyURLPolicy.NEVER_CHANGE_FIRST_PARTY_URL && !flags.is_first_p {
         return cookie::SameSiteContextType.CrossSite;
     }
     if ctx.had_cross_site_hop {
@@ -578,7 +578,7 @@ fn apply_redirect_transition(
             ctx.tainted_origin = true;
         }
     }
-    if ctx.is_main_frame && ctx.first_party_policy == cookie::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT {
+    if ctx.is_main_frame && ctx.first_party_policy == rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT {
         ctx.top_frame_origin = core::origin_from_url(redirect_info.new_url);
     }
     ctx.site_for_cookies = redirect_info.new_site_for_cookies;

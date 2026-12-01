@@ -19,6 +19,10 @@ import rfc.h3_quic;
 import rfc.tls;
 import rfc.ws;
 import rfc.grpc;
+import rfc.dafsa;
+import rfc.psl;
+import rfc.huffman_tables_internal;
+import rfc.huffman;
 
 // ---- nanosecond time unit helpers ------------------------------------------
 
@@ -43,13 +47,13 @@ import dns.doh;
 
 import security.gcra;
 import security.ssrf;
-import security.hpke;
 import security.crypto_jar;
 import security.csrf;
 import security.cors;
 import security.rate_limiter;
 import security.privacypass;
 import security.cross_origin_isolation;
+import security.layers;
 
 // ---- http primitives, models, headers & cache (Layer 3) --------------------
 
@@ -86,6 +90,8 @@ import http.digest_fields;
 import http.security_txt;
 import http.targeted_cache;
 import http.resumable_upload;
+import http.range_resume;
+import http.layers;
 import http.status_diagnostics;
 import http.hsts;
 import http.novarysearch;
@@ -119,7 +125,6 @@ type Error = http::Error;
 import cookie.limits;
 import cookie.constants;
 import cookie.canonical;
-import cookie.dafsa;
 import cookie.psl;
 import cookie.parser;
 import cookie.policy;
@@ -147,6 +152,7 @@ import auth.jwk;
 import auth.jwks;
 import auth.acme;
 import auth.acme_wire;
+import auth.layers;
 
 // ---- fingerprinting & resilient l4 networking (Layer 5) --------------------
 
@@ -227,6 +233,8 @@ import tls.session_slot_internal;
 import tls.session_codec_internal;
 import tls.session_wire_internal;
 import tls.session;
+import tls.session_net_internal;
+import tls.session_net;
 import tls.handshake_io_client_internal;
 import tls.handshake_io_server_internal;
 import tls.backend_native_internal;
@@ -234,6 +242,8 @@ import tls.backend_pure_internal;
 import tls.backend_pure_hs_internal;
 import tls.backend_transport_internal;
 import tls.backend;
+import tls.io_stream;
+import tls.backend_net_transport;
 import tls.client_handshake;
 import tls.server_handshake;
 import tls.quic_handshake;
@@ -279,6 +289,8 @@ import wire.h2;
 import wire.h3;
 import wire.pipeline;
 import wire.service;
+import wire.compose;
+import wire.h1_stream_transport;
 
 // ---- realtime & streaming (Layer 10) ---------------------------------------
 

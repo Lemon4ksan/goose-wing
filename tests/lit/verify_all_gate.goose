@@ -45,10 +45,10 @@ fn verify_transport_and_framing_gates() {
 // CHECK-NEXT: PSL_DAFSA_MALFORMED: leading_dot=false, trailing_dot=false, empty_label=false, bad_utf8=false
 // CHECK-NEXT: PSL_ETLD_PLUS_ONE: sub.www.ck->www.ck, sub.bar.ck->sub.bar.ck, a.b.example.co.uk->example.co.uk
 fn verify_psl_dafsa_gate() {
-    let p_com = cookie::is_public_suffix("com");
-    let p_couk = cookie::is_public_suffix("CO.UK");
-    let p_foock = cookie::is_public_suffix("foo.ck");
-    let p_gh = cookie::is_public_suffix("github.io");
+    let p_com = rfc::is_public_suffix("com");
+    let p_couk = rfc::is_public_suffix("CO.UK");
+    let p_foock = rfc::is_public_suffix("foo.ck");
+    let p_gh = rfc::is_public_suffix("github.io");
     print(
         "PSL_DAFSA_POSITIVE: com=", p_com,
         ", co.uk=", p_couk,
@@ -56,20 +56,20 @@ fn verify_psl_dafsa_gate() {
         ", github.io=", p_gh,
     );
 
-    let e_wwwck = cookie::is_public_suffix("www.ck");
-    let e_kawa = cookie::is_public_suffix("city.kawasaki.jp");
-    let e_ex = cookie::is_public_suffix("example.com");
+    let e_wwwck = rfc::is_public_suffix("www.ck");
+    let e_kawa = rfc::is_public_suffix("city.kawasaki.jp");
+    let e_ex = rfc::is_public_suffix("example.com");
     print(
         "PSL_DAFSA_EXCEPTION: www.ck=", e_wwwck,
         ", city.kawasaki.jp=", e_kawa,
         ", example.com=", e_ex,
     );
 
-    let m_lead = cookie::is_public_suffix(".com");
-    let m_trail = cookie::is_public_suffix("com.");
-    let m_empty = cookie::is_public_suffix("co..uk");
+    let m_lead = rfc::is_public_suffix(".com");
+    let m_trail = rfc::is_public_suffix("com.");
+    let m_empty = rfc::is_public_suffix("co..uk");
     let bad_utf8: u8[4] = [0xFF, 0xFE, 0x2E, 0x63];
-    let m_utf8 = cookie::is_public_suffix(bad_utf8[..]);
+    let m_utf8 = rfc::is_public_suffix(bad_utf8[..]);
     print(
         "PSL_DAFSA_MALFORMED: leading_dot=", m_lead,
         ", trailing_dot=", m_trail,

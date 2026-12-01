@@ -59,7 +59,7 @@ fn test_f002_psl_dafsa_redirect_isolation() {
     let r_info = client::compute_redirect_info(
         302, "GET", u_a, "https://tenant-b.onrender.com/finish", "",
         client::ReferrerPolicy.StrictOriginWhenCrossOrigin, "", sfc_a,
-        cookie::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT, chain[..], orig_a,
+        rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT, chain[..], orig_a,
         client::RedirectOptions { has_initiator: true, is_main_frame: true, .. },
     );
     assert(r_info.is_cross_site_tainted);
@@ -95,7 +95,7 @@ fn test_f003_samesite_context_and_set_guard() {
         initiator:          core::origin_from_url(u_evil),
         has_initiator:      true,
         site_for_cookies:   cookie::site_for_cookies_from_url("https://bank.com/"),
-        first_party_policy: cookie::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT,
+        first_party_policy: rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT,
         is_main_frame:      true,
         ..
     };

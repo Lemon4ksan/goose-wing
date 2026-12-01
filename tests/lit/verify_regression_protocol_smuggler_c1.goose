@@ -10,7 +10,7 @@ import wing from "../..";
 // Bug 1: HTTP/3 PUSH_PROMISE QPACK stream-ID confusion, response smuggling on unblock,
 // missing promised push ID tracking, and non-transactional QPACK table/buffer operations.
 fn test_bug1_h3_push_promise_and_qpack() {
-    let settings = fingerprint::H3Settings {
+    let settings = rfc::H3Settings {
         qpack_max_table_capacity: 4096,
         max_field_section_size:   65536,
         qpack_blocked_streams:    4,
@@ -41,7 +41,7 @@ fn test_bug1_h3_push_promise_and_qpack() {
     var peer_enc_tbl = http3::new_qpack_table(4096, 4);
     assert(http3::qpack_set_capacity(peer_enc_tbl, 4096));
     var enc_wire: u8[..64] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, enc_wire));
+    assert(rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, enc_wire));
     let _, ok_ins = http3::encode_qpack_dynamic_insert(peer_enc_tbl, "x-smuggled", "1", enc_wire, false);
     assert(ok_ins);
 
@@ -170,19 +170,19 @@ fn test_bug3_connect_end_stream_smuggling() {
 // Bug 4: HPACK non-transactional out-buffer writes on bounded overflow & hpack_decode_int cursor rollback.
 fn test_bug4_hpack_transactional_bounds() {
     var tiny_int_buf: u8[..2] = [0xAA];
-    assert(!http2::hpack_encode_int(tiny_int_buf, 300, 5, 0x00));
+    assert(!rfc::hpack_encode_int(tiny_int_buf, 300, 5, 0x00));
     assert(tiny_int_buf.len == 1);
 
     var tiny_huff_buf: u8[..4] = [0xBB];
-    assert(!http2::huff_encode_bytes("www.example.com", tiny_huff_buf));
+    assert(!rfc::huff_encode_bytes("www.example.com", tiny_huff_buf));
     assert(tiny_huff_buf.len == 1);
 
     var tiny_str_buf: u8[..6] = [0xCC];
-    assert(!http2::encode_hpack_string_literal(tiny_str_buf, "www.example.com", true));
+    assert(!rfc::encode_hpack_string_literal(tiny_str_buf, "www.example.com", true));
     assert(tiny_str_buf.len == 1);
 
     var tiny_raw_buf: u8[..4] = [0xDD];
-    assert(!http2::encode_hpack_string_literal(tiny_raw_buf, "abcdef", false));
+    assert(!rfc::encode_hpack_string_literal(tiny_raw_buf, "abcdef", false));
     assert(tiny_raw_buf.len == 1);
 
     var dt = http2::new_dynamic_table(4096);

@@ -6,6 +6,7 @@
 namespace rfc;
 
 import std;
+import core;
 
 // ---- QUIC Protocol Versions & Wire Limits (RFC 9000, RFC 9369) -----------
 
@@ -143,6 +144,17 @@ const H3_SETTING_MAX_FIELD_SECTION_SIZE:   u64 = 0x06;
 const H3_SETTING_QPACK_BLOCKED_STREAMS:    u64 = 0x07;
 const H3_SETTING_ENABLE_CONNECT_PROTOCOL:  u64 = 0x08; // RFC 9220 Section 3
 const H3_SETTING_H3_DATAGRAM:              u64 = 0x33; // RFC 9297 Section 2.1.1
+
+// RFC 9114 Section 7.2.4.1 & RFC 9204 Section 5: HTTP/3 SETTINGS parameters.
+struct H3Settings {
+    qpack_max_table_capacity:  u64 = 4096,
+    max_field_section_size:    u64 = 65536,
+    qpack_blocked_streams:     u64 = 16,
+    enable_connect_protocol:   u64 = 1,
+    h3_datagram:               u64 = 0,
+    enable_webtransport:       u64 = 0,
+    webtransport_max_sessions: u64 = 0,
+}
 
 // RFC 9114 Section 7.2.8: Reserved Frame Types - Frame types 0x1f * N + 0x21 within 62-bit varint bounds.
 inline fn is_h3_grease_frame(frame_type: u64) -> bool {
@@ -348,4 +360,112 @@ fn quic_retry_nonce(version: u32) -> const u8[:] {
     if version == QUIC_VERSION_1 { return QUIC_V1_RETRY_NONCE[..]; }
     if version == QUIC_VERSION_2 { return QUIC_V2_RETRY_NONCE[..]; }
     return "";
+}
+
+// Returns the wire byte length (1, 2, 4, or 8) of a QUIC Variable-Length Integer from its first byte.
+checkfree inline fn quic_varint_len(first_byte: u8) -> u8 {
+    let tag = (first_byte >> 6) & 0x03;
+    return (1 as u8) << tag;
+}
+
+checkfree inline fn varint_read_2(src: const u8[:], idx: i64, first: u8) -> u64 {
+    if idx < 0 || idx > src.len { return 0; }
+    let tail = src[idx..];
+    if tail.len < 2 { return 0; }
+    let hi: u64 = first & 0x3F;
+    return (hi << 8) | tail[1];
+}
+
+checkfree inline fn varint_read_4(src: const u8[:], idx: i64, first: u8) -> u64 {
+    if idx < 0 || idx > src.len { return 0; }
+    let tail = src[idx..];
+    if tail.len < 4 { return 0; }
+    let v1 = varint_read_2(tail, 0, first);
+    let v2 = (v1 << 8) | tail[2];
+    return (v2 << 8) | tail[3];
+}
+
+checkfree inline fn varint_read_8(src: const u8[:], idx: i64, first: u8) -> u64 {
+    if idx < 0 || idx > src.len { return 0; }
+    let tail = src[idx..];
+    if tail.len < 8 { return 0; }
+    let v3 = varint_read_4(tail, 0, first);
+    let v4 = (v3 << 8) | tail[4];
+    let v5 = (v4 << 8) | tail[5];
+    let v6 = (v5 << 8) | tail[6];
+    return (v6 << 8) | tail[7];
+}
+
+// ---- Variable-Length Integer Codec (RFC 9000 Section 16) -----------------
+
+// Encodes a 62-bit unsigned integer into big-endian wire format using core/io.
+fn encode_varint<B>(val: u64, out: B&) -> bool {
+    guard val <= 0x3FFFFFFFFFFFFFFF else { return false; }
+
+    if val <= 63 {
+        return out.try_push(val as u8);
+    }
+    if val <= 16383 {
+        guard out.cap - out.len >= 2 else { return false; }
+        let masked = (0x4000 | val) as u16;
+        out.append_u16_be(masked);
+        return true;
+    }
+    if val <= 1073741823 {
+        guard out.cap - out.len >= 4 else { return false; }
+        let masked = (0x80000000 | val) as u32;
+        out.append_u32_be(masked);
+        return true;
+    }
+
+    guard out.cap - out.len >= 8 else { return false; }
+    let masked = 0xC000000000000000 | val;
+    out.append_u64_be(masked);
+    return true;
+}
+
+// Decodes a QUIC variable-length integer directly from a byte slice with an in-out cursor (RFC 9000 §16).
+//
+// Example:
+//   src = [0x40, 0x25], idx = 0
+//   returns: val = 37, ok = true, idx = 2
+checkfree fn decode_varint_cursor(src: const u8[:], idx: i64&) -> u64, bool {
+    let pos = idx;
+    guard pos >= 0 && pos < src.len else { return 0, false; }
+    let first = src[pos];
+    let vlen = quic_varint_len(first) as i64;
+    let next_idx = pos + vlen;
+    guard next_idx <= src.len else { return 0, false; }
+
+    if vlen == 1 {
+        let val: u64 = first & 0x3F;
+        idx = next_idx;
+        return val, true;
+    }
+    if vlen == 2 {
+        let val = varint_read_2(src, pos, first);
+        idx = next_idx;
+        return val, true;
+    }
+    if vlen == 4 {
+        let val = varint_read_4(src, pos, first);
+        idx = next_idx;
+        return val, true;
+    }
+    let val = varint_read_8(src, pos, first);
+    idx = next_idx;
+    return val, true;
+}
+
+// Decodes a variable-length integer from big-endian wire format (RFC 9000 §16).
+//
+// Example:
+//   src = [0x40, 0x25], offset = 0
+//   returns: val = 37, next_offset = 2, ok = true
+checkfree fn decode_varint(src: const u8[:], offset: u64) -> u64, u64, bool {
+    guard offset < (src.len as u64) else { return 0, offset, false; }
+    var idx = offset as i64;
+    let val, ok = decode_varint_cursor(src, idx);
+    guard ok else { return 0, offset, false; }
+    return val, idx as u64, true;
 }

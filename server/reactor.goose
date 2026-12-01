@@ -451,7 +451,7 @@ fn handle_h3_server_datagram<B>(
 // using batched `recvmmsg` / `sendmmsg` transitions up to 32 datagrams per syscall.
 fn serve_h3(server: HttpServer&, udp_fd: i64, max_datagrams: i64 = 1) -> i64 {
     guard udp_fd > 0 else { return 0; }
-    let h3_settings = fingerprint::H3Settings { .. };
+    let h3_settings = rfc::H3Settings { .. };
     var h3_conn = http3::new_server_connection(h3_settings);
     h3_conn.qpack_table.capacity_bytes = 0;
     var rx_queue = net::UdpBatchQueue { .. };
@@ -512,7 +512,7 @@ struct H3ServerEndpoint {
 }
 
 fn new_h3_server_endpoint(
-    settings: fingerprint::H3Settings = fingerprint::H3Settings { .. },
+    settings: rfc::H3Settings = rfc::H3Settings { .. },
 ) -> H3ServerEndpoint {
     var ep = H3ServerEndpoint {
         conn: http3::new_server_connection(settings),

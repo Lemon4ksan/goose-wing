@@ -2136,42 +2136,42 @@ fn test_goose2rfc_security_audit_regressions(t: lit::T&) {
 // 25. Wave 6 Cryptographic Audit Regressions
 // ----------------------------------------------------------------------------
 fn test_wave6_hpke_and_jar(sub: lit::T&) {
-    var uninit_ctx = security::HpkeContext { .. };
+    var uninit_ctx = core::HpkeContext { .. };
     var ct_uninit:  u8[..128] = [];
     var pt_uninit:  u8[..128] = [];
     var exp_uninit: u8[32]    = [0; 32];
-    sub.assert_false(security::hpke_seal(uninit_ctx, "aad", "hi", ct_uninit), "uninitialized HPKE context cannot seal");
-    sub.assert_false(security::hpke_open(uninit_ctx, "aad", "0123456789abcdef01", pt_uninit), "uninitialized HPKE context cannot open");
-    sub.assert_false(security::hpke_export(uninit_ctx, "ctx", exp_uninit[..]), "uninitialized HPKE context cannot export");
+    sub.assert_false(core::hpke_seal(uninit_ctx, "aad", "hi", ct_uninit), "uninitialized HPKE context cannot seal");
+    sub.assert_false(core::hpke_open(uninit_ctx, "aad", "0123456789abcdef01", pt_uninit), "uninitialized HPKE context cannot open");
+    sub.assert_false(core::hpke_export(uninit_ctx, "ctx", exp_uninit[..]), "uninitialized HPKE context cannot export");
 
     let sk_r: u8[32] = [0x11; 32];
     let pk_r = core::x25519_base_scalarmult(sk_r);
     let eph_s: u8[32] = [0x22; 32];
     var enc: u8[32] = [0; 32];
-    var s_ctx = security::HpkeContext { .. };
-    var r_ctx = security::HpkeContext { .. };
+    var s_ctx = core::HpkeContext { .. };
+    var r_ctx = core::HpkeContext { .. };
     sub.assert_true(
-        security::hpke_setup_base_s(
+        core::hpke_setup_base_s(
             pk_r, "info", rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256,
             rfc::HPKE_KDF_HKDF_SHA256, rfc::HPKE_AEAD_AES_128_GCM, eph_s, enc, s_ctx,
         ),
         "HPKE sender setup succeeds",
     );
     sub.assert_true(
-        security::hpke_setup_base_r(
+        core::hpke_setup_base_r(
             enc, sk_r, "info", rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256,
             rfc::HPKE_KDF_HKDF_SHA256, rfc::HPKE_AEAD_AES_128_GCM, r_ctx,
         ),
         "HPKE recipient setup succeeds",
     );
     var ct_role: u8[..128] = [];
-    sub.assert_true(security::hpke_seal(s_ctx, "aad", "secret", ct_role), "sender seals");
+    sub.assert_true(core::hpke_seal(s_ctx, "aad", "secret", ct_role), "sender seals");
     var pt_bad: u8[..128] = [];
     var ct_bad: u8[..128] = [];
-    sub.assert_false(security::hpke_open(s_ctx, "aad", ct_role[..], pt_bad), "sender context cannot open (role enforcement)");
-    sub.assert_false(security::hpke_seal(r_ctx, "aad", "secret", ct_bad), "recipient context cannot seal (role enforcement)");
-    security::zeroize_hpke_context(s_ctx);
-    sub.assert_false(security::hpke_seal(s_ctx, "aad", "after-zeroize", ct_bad), "zeroized HPKE context rejects seal");
+    sub.assert_false(core::hpke_open(s_ctx, "aad", ct_role[..], pt_bad), "sender context cannot open (role enforcement)");
+    sub.assert_false(core::hpke_seal(r_ctx, "aad", "secret", ct_bad), "recipient context cannot seal (role enforcement)");
+    core::zeroize_hpke_context(s_ctx);
+    sub.assert_false(core::hpke_seal(s_ctx, "aad", "after-zeroize", ct_bad), "zeroized HPKE context rejects seal");
 }
 
 fn test_wave6_hpke_random_and_jar(sub: lit::T&) {
@@ -2182,17 +2182,17 @@ fn test_wave6_hpke_random_and_jar(sub: lit::T&) {
     var ct1:  u8[..128] = [];
     var ct2:  u8[..128] = [];
     sub.assert_true(
-        security::hpke_seal_base_random(pk_r, "info", "aad", "hello-hpke", rfc::HPKE_AEAD_AES_128_GCM, enc1, ct1),
+        core::hpke_seal_base_random(pk_r, "info", "aad", "hello-hpke", rfc::HPKE_AEAD_AES_128_GCM, enc1, ct1),
         "hpke_seal_base_random #1 succeeds",
     );
     sub.assert_true(
-        security::hpke_seal_base_random(pk_r, "info", "aad", "hello-hpke", rfc::HPKE_AEAD_AES_128_GCM, enc2, ct2),
+        core::hpke_seal_base_random(pk_r, "info", "aad", "hello-hpke", rfc::HPKE_AEAD_AES_128_GCM, enc2, ct2),
         "hpke_seal_base_random #2 succeeds",
     );
     sub.assert_false(enc1[..] == enc2[..], "hpke_seal_base_random uses fresh ephemeral key per call");
     var pt1: u8[..128] = [];
     sub.assert_true(
-        security::hpke_open_base(enc1, sk_r, "info", "aad", ct1[..], rfc::HPKE_AEAD_AES_128_GCM, pt1),
+        core::hpke_open_base(enc1, sk_r, "info", "aad", ct1[..], rfc::HPKE_AEAD_AES_128_GCM, pt1),
         "hpke_open_base decrypts hpke_seal_base_random output",
     );
     sub.assert_bytes_eq(pt1[..], "hello-hpke", "decrypted plaintext matches");

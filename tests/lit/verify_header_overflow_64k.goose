@@ -497,9 +497,9 @@ fn test_http3_64k_spill_and_view() {
 
     var sess = http3::h3_edge_open();
     defer http3::h3_edge_close(sess);
-    var peer_set = fingerprint::H3Settings { max_field_section_size: 65536, .. };
+    var peer_set = rfc::H3Settings { max_field_section_size: 65536, .. };
     var ctrl: u8[..64] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_CONTROL, ctrl));
+    assert(rfc::encode_varint(rfc::H3_STREAM_CONTROL, ctrl));
     assert(http3::encode_settings_frame(ctrl, peer_set));
     assert(http3::h3_edge_feed_uni_stream(sess, 2, ctrl[..], false));
 
@@ -592,8 +592,8 @@ fn test_http3_64k_spill_and_view() {
     var rdec_map = http::HeaderMap { .. };
     var rdec_arena = http::OverflowArena { .. };
     // Skip HTTP/3 HEADERS frame type (0x01) + varint length prefix via read_varint.
-    let _, f_off1, ok_t = quic::decode_varint(out_wire[..], 0);
-    let flen, f_off2, ok_l = quic::decode_varint(out_wire[..], f_off1);
+    let _, f_off1, ok_t = rfc::decode_varint(out_wire[..], 0);
+    let flen, f_off2, ok_l = rfc::decode_varint(out_wire[..], f_off1);
     assert(ok_t && ok_l && (f_off2 + flen) <= (out_wire.len as u64));
     let rdec_err = http3::decode_or_track_blocked_qpack_to_map_spill(
         rdec_tbl,

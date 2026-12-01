@@ -128,7 +128,7 @@ fn test_zero_alloc_protocol_parsers() {
         let span, ok_cookie = cookie::next_span(cookie_str, cur);
         assert(ok_cookie && span.name_len > 0);
 
-        let val, off, ok_q = quic::decode_varint(q_varint[..], 0);
+        let val, off, ok_q = rfc::decode_varint(q_varint[..], 0);
         assert(ok_q && val == 494878333 && off == 4);
     }
 

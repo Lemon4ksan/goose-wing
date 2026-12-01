@@ -6,6 +6,7 @@ namespace tls_internal;
 
 import std;
 import core;
+import .crl;
 import .internal;
 import .asn1;
 import .record;

@@ -111,11 +111,11 @@ fn send_quic_window_replenish(
         let next_strm = core::add_sat_u64(win.advertised_stream_max, 65536);
         win.advertised_conn_max = next_conn;
         win.advertised_stream_max = next_strm;
-        let _ = quic::encode_varint(rfc::QUIC_FRAME_MAX_DATA, wire);
-        let _ = quic::encode_varint(next_conn, wire);
-        let _ = quic::encode_varint(rfc::QUIC_FRAME_MAX_STREAM_DATA, wire);
-        let _ = quic::encode_varint(4, wire);
-        let _ = quic::encode_varint(next_strm, wire);
+        let _ = rfc::encode_varint(rfc::QUIC_FRAME_MAX_DATA, wire);
+        let _ = rfc::encode_varint(next_conn, wire);
+        let _ = rfc::encode_varint(rfc::QUIC_FRAME_MAX_STREAM_DATA, wire);
+        let _ = rfc::encode_varint(4, wire);
+        let _ = rfc::encode_varint(next_strm, wire);
     }
     return net::udp_sendto_dual(sock, wire[..], "127.0.0.1", port) > 0;
 }

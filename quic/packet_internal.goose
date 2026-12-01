@@ -36,40 +36,6 @@ checkfree inline fn quic_append_token(dst: u8[..512]&, src: const u8[:]) -> bool
     return true;
 }
 
-// Returns the wire byte length (1, 2, 4, or 8) of a QUIC Variable-Length Integer from its first byte.
-checkfree inline fn quic_varint_len(first_byte: u8) -> u8 {
-    let tag = (first_byte >> 6) & 0x03;
-    return (1 as u8) << tag;
-}
-
-checkfree inline fn varint_read_2(src: const u8[:], idx: i64, first: u8) -> u64 {
-    if idx < 0 || idx > src.len { return 0; }
-    let tail = src[idx..];
-    if tail.len < 2 { return 0; }
-    let hi: u64 = first & 0x3F;
-    return (hi << 8) | tail[1];
-}
-
-checkfree inline fn varint_read_4(src: const u8[:], idx: i64, first: u8) -> u64 {
-    if idx < 0 || idx > src.len { return 0; }
-    let tail = src[idx..];
-    if tail.len < 4 { return 0; }
-    let v1 = varint_read_2(tail, 0, first);
-    let v2 = (v1 << 8) | tail[2];
-    return (v2 << 8) | tail[3];
-}
-
-checkfree inline fn varint_read_8(src: const u8[:], idx: i64, first: u8) -> u64 {
-    if idx < 0 || idx > src.len { return 0; }
-    let tail = src[idx..];
-    if tail.len < 8 { return 0; }
-    let v3 = varint_read_4(tail, 0, first);
-    let v4 = (v3 << 8) | tail[4];
-    let v5 = (v4 << 8) | tail[5];
-    let v6 = (v5 << 8) | tail[6];
-    return (v6 << 8) | tail[7];
-}
-
 // ---- Packet Header Internal Parsers & Encoders (RFC 9000 Section 17) -----
 
 struct QuicHeaderOptions {
@@ -167,7 +133,7 @@ checkfree fn parse_quic_initial_token(src: const u8[:], idx: i64&, token: u8[..5
         token.resize(initial_len);
         idx = initial_idx;
     };
-    let tok_len, ok_tok = quic::decode_varint_cursor(src, idx);
+    let tok_len, ok_tok = rfc::decode_varint_cursor(src, idx);
     let pos = idx;
     let itok = tok_len as i64;
     let tok_end = pos + itok;
@@ -293,7 +259,7 @@ checkfree fn parse_quic_long_header(
         return hdr, true;
     }
 
-    let plen, ok_plen = quic::decode_varint_cursor(src, idx);
+    let plen, ok_plen = rfc::decode_varint_cursor(src, idx);
     guard ok_plen else { return hdr, false; }
     hdr.payload_length = plen;
     hdr.pn_offset = idx as u32;
@@ -440,14 +406,14 @@ fn encode_quic_long_header<B>(
     out.append(hdr.scid[..]);
 
     if hdr.header_type == quic::QuicHeaderType.Initial {
-        guard quic::encode_varint(hdr.token.len as u64, out) && out.try_append(hdr.token[..]) else {
+        guard rfc::encode_varint(hdr.token.len as u64, out) && out.try_append(hdr.token[..]) else {
             out.resize(orig_len, 0);
             return false;
         }
     }
 
     if hdr.header_type != quic::QuicHeaderType.Retry {
-        guard quic::encode_varint(hdr.payload_length, out)
+        guard rfc::encode_varint(hdr.payload_length, out)
             && encode_packet_number(hdr.packet_number, pn_len, out) else {
             out.resize(orig_len, 0);
             return false;

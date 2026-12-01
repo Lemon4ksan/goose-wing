@@ -194,10 +194,10 @@ fn emit_encoded_block(
         let _ = http3::qpack_track_unacked_stream(tbl, cur_stream, ric);
         let _ = http3::qpack_ack_section(tbl, cur_stream, ric);
         let enc_ric = http3::encode_ric(ric, tbl.max_capacity_bytes);
-        let _ = http2::hpack_encode_int(full_blk, enc_ric, 8, 0x00);
+        let _ = rfc::hpack_encode_int(full_blk, enc_ric, 8, 0x00);
         let sign_bit, delta_base = http3::encode_base(base, ric);
         let sign_mask: u8 = if sign_bit != 0 { 0x80 } else { 0x00 };
-        let _ = http2::hpack_encode_int(full_blk, delta_base, 7, sign_mask);
+        let _ = rfc::hpack_encode_int(full_blk, delta_base, 7, sign_mask);
     } else {
         full_blk.push(0x00);
         full_blk.push(0x00);

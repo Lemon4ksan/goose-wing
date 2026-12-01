@@ -54,7 +54,7 @@ fn parse_http_capsule_header(
 
     let t_need = varint_wire_len(src[0]);
     guard (src.len as u64) >= t_need else { return hdr, CapsuleParseStatus.Incomplete; }
-    let ctype, off1, ok1 = quic::decode_varint(src, 0);
+    let ctype, off1, ok1 = rfc::decode_varint(src, 0);
     guard ok1 else { return hdr, CapsuleParseStatus.Malformed; }
 
     guard off1 < (src.len as u64) else { return hdr, CapsuleParseStatus.Incomplete; }
@@ -62,7 +62,7 @@ fn parse_http_capsule_header(
     guard core::add_sat_u64(off1, l_need) <= (src.len as u64) else {
         return hdr, CapsuleParseStatus.Incomplete;
     }
-    let clen, off2, ok2 = quic::decode_varint(src, off1);
+    let clen, off2, ok2 = rfc::decode_varint(src, off1);
     guard ok2 else { return hdr, CapsuleParseStatus.Malformed; }
     guard clen <= max_capsule_len else { return hdr, CapsuleParseStatus.TooLarge; }
 
@@ -104,10 +104,10 @@ fn parse_http_capsule(src: const u8[:]) -> HttpCapsule, bool {
     var c = HttpCapsule { payload: src[..0], .. };
     guard src.len > 0 else { return c, false; }
 
-    let ctype, off1, ok1 = quic::decode_varint(src, 0);
+    let ctype, off1, ok1 = rfc::decode_varint(src, 0);
     guard ok1 else { return c, false; }
 
-    let clen, off2, ok2 = quic::decode_varint(src, off1);
+    let clen, off2, ok2 = rfc::decode_varint(src, off1);
     guard ok2 else { return c, false; }
 
     let total_len = core::add_sat_u64(off2, clen);
@@ -124,8 +124,8 @@ fn parse_http_capsule(src: const u8[:]) -> HttpCapsule, bool {
 // Encodes an HTTP Capsule into buffer: Type (VarInt) || Length (VarInt) || Value
 fn encode_http_capsule<B>(out: B&, capsule_type: u64, payload: const u8[:]) -> bool {
     var hdr: u8[..16] = [];
-    guard quic::encode_varint(capsule_type, hdr) else { return false; }
-    guard quic::encode_varint(payload.len as u64, hdr) else { return false; }
+    guard rfc::encode_varint(capsule_type, hdr) else { return false; }
+    guard rfc::encode_varint(payload.len as u64, hdr) else { return false; }
     let needed = core::add_sat_i64(core::add_sat_i64(out.len, hdr.len), payload.len);
     guard needed <= out.cap else { return false; }
     out.append(hdr[..]);
@@ -155,8 +155,8 @@ fn has_capsule_protocol(headers: const http::HeaderMap&) -> bool {
 fn encode_http_datagram<B>(out: B&, quarter_stream_id: u64, context_id: u64, payload: const u8[:]) -> bool {
     var hdr: u8[..16] = [];
     guard quarter_stream_id <= 0x0FFFFFFFFFFFFFFF &&
-          quic::encode_varint(quarter_stream_id, hdr) else { return false; }
-    guard quic::encode_varint(context_id, hdr) else { return false; }
+          rfc::encode_varint(quarter_stream_id, hdr) else { return false; }
+    guard rfc::encode_varint(context_id, hdr) else { return false; }
     let needed = core::add_sat_i64(core::add_sat_i64(out.len, hdr.len), payload.len);
     guard needed <= out.cap else { return false; }
     out.append(hdr[..]);
@@ -172,9 +172,9 @@ fn encode_http_datagram<B>(out: B&, quarter_stream_id: u64, context_id: u64, pay
 //   returns: quarter_stream_id = 0, context_id = 0, payload = "data", ok = true
 fn decode_http_datagram(wire: const u8[:]) -> u64, u64, const u8[:], bool {
     guard wire.len > 0 else { return 0, 0, wire[..0], false; }
-    let q_id, off1, ok1 = quic::decode_varint(wire, 0);
+    let q_id, off1, ok1 = rfc::decode_varint(wire, 0);
     guard ok1 && q_id <= 0x0FFFFFFFFFFFFFFF else { return 0, 0, wire[..0], false; }
-    let ctx_id, off2, ok2 = quic::decode_varint(wire, off1);
+    let ctx_id, off2, ok2 = rfc::decode_varint(wire, off1);
     guard ok2 else { return 0, 0, wire[..0], false; }
     let payload = wire[(off2 as i64)..];
     return q_id, ctx_id, payload, true;
@@ -244,7 +244,7 @@ fn encode_connect_udp_datagram_capsule<B>(out: B&, context_id: u64, udp_packet: 
 //   returns: context_id = 0, packet = "dns-wire-bytes", ok = true
 fn parse_connect_udp_datagram(capsule_payload: const u8[:]) -> u64, const u8[:], bool {
     guard capsule_payload.len > 0 else { return 0, capsule_payload[..0], false; }
-    let context_id, off, ok = quic::decode_varint(capsule_payload, 0);
+    let context_id, off, ok = rfc::decode_varint(capsule_payload, 0);
     guard ok else { return 0, capsule_payload[..0], false; }
     let start_idx = off as i64;
     let packet = capsule_payload[start_idx..];
@@ -283,7 +283,7 @@ struct RouteAdvertisement {
 fn encode_address_request_capsule<B>(out: B&, req: const IpAddressRequest&) -> bool {
     guard req.request_id != 0 else { return false; }
     var body: u8[..128] = [];
-    guard quic::encode_varint(req.request_id, body) else { return false; }
+    guard rfc::encode_varint(req.request_id, body) else { return false; }
     body.push(req.ip_version);
     if req.ip_version == 4 {
         guard req.prefix_len <= 32 else { return false; }
@@ -333,7 +333,7 @@ fn decode_address_request_capsule(payload: const u8[:]) -> IpAddressRequest, boo
 // Format: Request ID (VarInt) || IP Version (u8) || Assigned IP (4 or 16 bytes) || Prefix Len (u8)
 fn encode_address_assign_capsule<B>(out: B&, assign: const IpAddressAssign&) -> bool {
     var body: u8[..128] = [];
-    guard quic::encode_varint(assign.request_id, body) else { return false; }
+    guard rfc::encode_varint(assign.request_id, body) else { return false; }
     body.push(assign.ip_version);
     if assign.ip_version == 4 {
         guard assign.prefix_len <= 32 && assign.assigned_ip.len == 4 else { return false; }

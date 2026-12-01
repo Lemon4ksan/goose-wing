@@ -843,12 +843,12 @@ fn test_quic_varint_drip() {
     // Drip 1..7 bytes: all must fail ok == false
     for len in 7 {
         let drip_len = len + 1;
-        let _, _, ok = quic::decode_varint(full_8[..drip_len], 0);
+        let _, _, ok = rfc::decode_varint(full_8[..drip_len], 0);
         assert(!ok);
     }
 
     // Full 8 bytes succeed
-    let val_8, off_8, ok_8 = quic::decode_varint(full_8[..], 0);
+    let val_8, off_8, ok_8 = rfc::decode_varint(full_8[..], 0);
     assert(ok_8);
     assert(off_8 == 8);
     assert(val_8 == 0x3FFFFFFFFFFFFFFF);

@@ -45,7 +45,7 @@ fn wing_default_profile() -> ClientProfile {
     var p = ClientProfile {
         kind:   Profile.Wing,
         h2:     H2Settings { .. },
-        h3:     H3Settings { .. },
+        h3:     rfc::H3Settings { .. },
         tls:    TlsFingerprintSpec { .. },
         p0f:    wing_p0f_signature(),
         akamai: akamai_wing_preset(),

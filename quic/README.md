@@ -5,8 +5,10 @@ recovery and congestion control (RFC 9002), DPLPMTUD (RFC 8899), and connection
 migration manager.
 
 All public transport types, packet/frame codecs, state machines, and controllers
-live in `namespace quic;`. Internal demuxers, sub-decoders, and arena mechanics
-are isolated in `namespace quic_internal;`.
+live in `namespace wing_quic;`. Internal demuxers, sub-decoders, and arena
+mechanics are isolated in `namespace wing_quic_internal;`. RFC 9000 Section 16
+variable-length integer codecs (`encode_varint`, `decode_varint`,
+`decode_varint_cursor`) live in `rfc/h3_quic.goose` (`namespace wing_rfc`).
 
 ## Public API
 
@@ -22,9 +24,6 @@ struct Interval
 struct SegmentedArena
 struct ReassemblyBuffer
 
-fn encode_varint<B>(val: u64, out: B&) -> bool
-fn decode_varint_cursor(src: const u8[:], idx: i64&) -> u64, bool
-fn decode_varint(src: const u8[:], offset: u64) -> u64, u64, bool
 fn is_client_stream(id: u64) -> bool
 fn is_server_stream(id: u64) -> bool
 fn is_bidi_stream(id: u64) -> bool

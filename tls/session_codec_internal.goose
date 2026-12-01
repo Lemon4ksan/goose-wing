@@ -30,8 +30,6 @@ import .pki_x509_ext_internal;
 import .pki_nc_san_internal;
 import .pki_ocsp_internal;
 import .pki_crl_internal;
-import net.tcp;
-import net.transport;
 import .session_internal;
 import .handshake_wire_internal;
 import .session_wire_internal;

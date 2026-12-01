@@ -10,7 +10,7 @@ import std;
 import core;
 import rfc.h3_quic;
 import http.headers;
-import http2.hpack;
+import rfc.huffman;
 import .internal;
 import .types;
 import .qpack_codec;
@@ -729,7 +729,7 @@ fn encode_qpack_field<B>(
     if !never_index {
         let s_idx, exact_s = find_qpack_static_field(name, val);
         if exact_s {
-            guard http2::hpack_encode_int(out, s_idx, 6, 0xC0) else { return false; }
+            guard rfc::hpack_encode_int(out, s_idx, 6, 0xC0) else { return false; }
             committed = true;
             return true;
         }
@@ -739,8 +739,8 @@ fn encode_qpack_field<B>(
     if s_idx_name < rfc::QPACK_STATIC_TABLE_SIZE &&
        name == h3_internal::QPACK_STATIC_TABLE[s_idx_name as i64].name {
         let name_ref_mask: u8 = if never_index { 0x70 } else { 0x50 };
-        guard http2::hpack_encode_int(out, s_idx_name, 4, name_ref_mask) &&
-              http2::encode_hpack_string_literal(out, val, eff_huffman) else {
+        guard rfc::hpack_encode_int(out, s_idx_name, 4, name_ref_mask) &&
+              rfc::encode_hpack_string_literal(out, val, eff_huffman) else {
             return false;
         }
         committed = true;
@@ -748,12 +748,12 @@ fn encode_qpack_field<B>(
     }
 
     if eff_huffman {
-        let huff_len = http2::huff_encoded_byte_len(name);
+        let huff_len = rfc::huff_encoded_byte_len(name);
         if huff_len < (name.len as u64) {
             let lit_huff_mask: u8 = if never_index { 0x38 } else { 0x28 };
-            guard http2::hpack_encode_int(out, huff_len, 3, lit_huff_mask) &&
-                  http2::huff_encode_bytes(name, out) &&
-                  http2::encode_hpack_string_literal(out, val, eff_huffman) else {
+            guard rfc::hpack_encode_int(out, huff_len, 3, lit_huff_mask) &&
+                  rfc::huff_encode_bytes(name, out) &&
+                  rfc::encode_hpack_string_literal(out, val, eff_huffman) else {
                 return false;
             }
             committed = true;
@@ -761,9 +761,9 @@ fn encode_qpack_field<B>(
         }
     }
     let lit_plain_mask: u8 = if never_index { 0x30 } else { 0x20 };
-    guard http2::hpack_encode_int(out, name.len as u64, 3, lit_plain_mask) &&
+    guard rfc::hpack_encode_int(out, name.len as u64, 3, lit_plain_mask) &&
           out.try_append(name) &&
-          http2::encode_hpack_string_literal(out, val, eff_huffman) else {
+          rfc::encode_hpack_string_literal(out, val, eff_huffman) else {
         return false;
     }
     committed = true;
@@ -805,7 +805,7 @@ fn find_qpack_dynamic_field(
 fn encode_qpack_set_capacity<B>(tbl: QpackTable&, new_cap: u64, out: B&) -> bool {
     guard new_cap <= tbl.max_capacity_bytes else { return false; }
     var enc_buf: u8[..16] = [];
-    guard http2::hpack_encode_int(enc_buf, new_cap, 5, 0x20) else { return false; }
+    guard rfc::hpack_encode_int(enc_buf, new_cap, 5, 0x20) else { return false; }
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
@@ -831,21 +831,21 @@ fn encode_qpack_dynamic_insert<B>(
 
     var ins_buf: u8[..4096] = [];
     if has_static_name {
-        let enc_ok = http2::hpack_encode_int(ins_buf, s_idx_name, 6, 0xC0) &&
-            http2::encode_hpack_string_literal(ins_buf, val, use_huffman);
+        let enc_ok = rfc::hpack_encode_int(ins_buf, s_idx_name, 6, 0xC0) &&
+            rfc::encode_hpack_string_literal(ins_buf, val, use_huffman);
         guard enc_ok else { return 0, false; }
     } else {
-        let huff_len = if use_huffman { http2::huff_encoded_byte_len(name) } else { name.len as u64 };
+        let huff_len = if use_huffman { rfc::huff_encoded_byte_len(name) } else { name.len as u64 };
         let is_huff = use_huffman && huff_len < (name.len as u64);
         var enc_ok = false;
         if is_huff {
-            enc_ok = http2::hpack_encode_int(ins_buf, huff_len, 5, 0x60);
-            enc_ok = enc_ok && http2::huff_encode_bytes(name, ins_buf);
+            enc_ok = rfc::hpack_encode_int(ins_buf, huff_len, 5, 0x60);
+            enc_ok = enc_ok && rfc::huff_encode_bytes(name, ins_buf);
         } else {
-            enc_ok = http2::hpack_encode_int(ins_buf, name.len as u64, 5, 0x40);
+            enc_ok = rfc::hpack_encode_int(ins_buf, name.len as u64, 5, 0x40);
             enc_ok = enc_ok && ins_buf.try_append(name);
         }
-        guard enc_ok && http2::encode_hpack_string_literal(ins_buf, val, use_huffman) else {
+        guard enc_ok && rfc::encode_hpack_string_literal(ins_buf, val, use_huffman) else {
             return 0, false;
         }
     }
@@ -905,7 +905,7 @@ fn encode_qpack_field_dynamic<B1, B2>(
 
     let s_idx, exact_s = find_qpack_static_field(name, val);
     if exact_s {
-        guard http2::hpack_encode_int(out_section, s_idx, 6, 0xC0) else { return false; }
+        guard rfc::hpack_encode_int(out_section, s_idx, 6, 0xC0) else { return false; }
         committed = true;
         return true;
     }

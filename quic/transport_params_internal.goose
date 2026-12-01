@@ -36,12 +36,12 @@ const QUIC_TP_BIT_MIN_ACK_DELAY:    u64 = (1 as u64) << 20;
 // Appends a varint-valued transport parameter `(id, varint_len(val), val)` into `out`.
 fn encode_tp_varint<B>(id: u64, val: u64, out: B&) -> bool {
     var vbuf: u8[..8] = [];
-    guard quic::encode_varint(val, vbuf) else { return false; }
+    guard rfc::encode_varint(val, vbuf) else { return false; }
     let orig_len = out.len;
     var committed = false;
     defer if !committed { out.resize(orig_len); };
-    guard quic::encode_varint(id, out)
-        && quic::encode_varint(vbuf.len as u64, out)
+    guard rfc::encode_varint(id, out)
+        && rfc::encode_varint(vbuf.len as u64, out)
         && out.try_append(vbuf[..]) else {
         return false;
     }
@@ -54,8 +54,8 @@ fn encode_tp_bytes<B>(id: u64, bytes: const u8[:], out: B&) -> bool {
     let orig_len = out.len;
     var committed = false;
     defer if !committed { out.resize(orig_len); };
-    guard quic::encode_varint(id, out)
-        && quic::encode_varint(bytes.len as u64, out)
+    guard rfc::encode_varint(id, out)
+        && rfc::encode_varint(bytes.len as u64, out)
         && out.try_append(bytes) else {
         return false;
     }
@@ -215,7 +215,7 @@ fn encode_tp_cids_and_server<B>(
 //   returns: v = 1200, ok = true
 checkfree fn decode_tp_exact_varint(val: const u8[:]) -> u64, bool {
     var v_idx: i64 = 0;
-    let v, ok = quic::decode_varint_cursor(val, v_idx);
+    let v, ok = rfc::decode_varint_cursor(val, v_idx);
     guard ok && v_idx == val.len else { return 0, false; }
     return v, true;
 }

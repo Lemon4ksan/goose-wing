@@ -10,7 +10,6 @@ import .internal;
 import .record;
 import .key_schedule;
 import .types;
-import security.hpke;
 
 enum EchEntryStatus {
     Accepted,
@@ -478,15 +477,15 @@ fn build_encoded_client_hello_inner<B>(
 }
 
 struct EchClientState {
-    active:        bool                  = false,
-    fsm:           tls::EchFsm           = tls::EchFsm { .. },
-    cfg:           tls::EchConfig        = tls::EchConfig { .. },
-    cs:            tls::EchCipherSuite   = tls::EchCipherSuite { .. },
-    hpke_ctx:      security::HpkeContext = security::HpkeContext { .. },
-    inner_random:  u8[32]                = [0; 32],
-    ch_inner_msg:  u8[..4096]            = [],
-    inner_tr:      tls::Transcript       = tls::Transcript { .. },
-    retry_configs: tls::EchConfigList    = tls::EchConfigList { .. },
+    active:        bool                = false,
+    fsm:           tls::EchFsm         = tls::EchFsm { .. },
+    cfg:           tls::EchConfig      = tls::EchConfig { .. },
+    cs:            tls::EchCipherSuite = tls::EchCipherSuite { .. },
+    hpke_ctx:      core::HpkeContext   = core::HpkeContext { .. },
+    inner_random:  u8[32]              = [0; 32],
+    ch_inner_msg:  u8[..4096]          = [],
+    inner_tr:      tls::Transcript     = tls::Transcript { .. },
+    retry_configs: tls::EchConfigList  = tls::EchConfigList { .. },
 }
 
 fn zeroize_ech_client_state(st: EchClientState&) {

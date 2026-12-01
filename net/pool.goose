@@ -14,8 +14,7 @@ import .transport;
 import .udp;
 import .internal;
 import .pool_internal;
-import http2.hpack;
-import cookie.psl;
+import rfc.psl;
 
 // ---- pool key dimensions & enums ----------------------------------------
 
@@ -170,16 +169,10 @@ enum NegotiatedProtocol {
     Http3Quic,
 }
 
-// Lazy global HPACK dynamic table slot backing HTTP/2 pooled connections without inflating C stack frames.
-struct PooledHpackState {
-    in_use: bool                = false,
-    enc:    http2::DynamicTable = http2::new_dynamic_table(4096),
-    dec:    http2::DynamicTable = http2::new_dynamic_table(4096),
-}
-
 const MAX_POOLED_HPACK_SLOTS: i64 = 64;
 
-var g_hpack_slots: PooledHpackState[64] = [PooledHpackState { .. }; 64];
+// L4 occupancy bitmap for per-connection protocol header-compression slots (storage lives in wing_http2).
+var g_hpack_slot_used: bool[64] = [false; 64];
 
 // Active or idle pooled TCP/TLS/QUIC connection representation.
 struct PooledConnection {
@@ -207,41 +200,30 @@ struct PooledConnection {
     h2_peer_conn_send_window:    i64                = 65535,
 }
 
-// Lazily allocates or returns the active global HPACK dynamic table slot for an HTTP/2 connection.
-fn ensure_hpack_slot(conn: PooledConnection&) -> i32 {
+// Lazily claims or returns the protocol compression slot index for `conn`.
+// Returns `(slot_idx, is_newly_allocated)` so the L7 protocol layer resets tables on fresh slots.
+fn acquire_hpack_slot_id(conn: PooledConnection&) -> i32, bool {
     let cur: i64 = conn.hpack_slot;
-    if cur >= 0 && cur < MAX_POOLED_HPACK_SLOTS && g_hpack_slots[cur].in_use {
-        return conn.hpack_slot;
+    if cur >= 0 && cur < MAX_POOLED_HPACK_SLOTS && g_hpack_slot_used[cur] {
+        return conn.hpack_slot, false;
     }
-    for &slot, i in g_hpack_slots {
-        if !slot.in_use {
-            slot.in_use = true;
-            slot.enc = http2::new_dynamic_table(4096);
-            slot.dec = http2::new_dynamic_table(4096);
+    for i in MAX_POOLED_HPACK_SLOTS {
+        if !g_hpack_slot_used[i] {
+            g_hpack_slot_used[i] = true;
             conn.hpack_slot = i as i16;
-            return i as i32;
+            return i as i32, true;
         }
     }
-    return -1;
+    return -1, false;
 }
 
-// Releases any global HPACK dynamic table slot bound to `conn` (idempotent).
+// Releases any protocol compression slot index bound to `conn` (idempotent).
 fn release_hpack_slot(conn: PooledConnection&) {
     let idx: i64 = conn.hpack_slot;
     if idx >= 0 && idx < MAX_POOLED_HPACK_SLOTS {
-        g_hpack_slots[idx].in_use = false;
+        g_hpack_slot_used[idx] = false;
     }
     conn.hpack_slot = -1;
-}
-
-fn hpack_enc_slot(slot_idx: i32) -> http2::DynamicTable& {
-    let idx: i64 = if slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS { slot_idx } else { 0 };
-    return g_hpack_slots[idx].enc;
-}
-
-fn hpack_dec_slot(slot_idx: i32) -> http2::DynamicTable& {
-    let idx: i64 = if slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS { slot_idx } else { 0 };
-    return g_hpack_slots[idx].dec;
 }
 
 const IDLE_CONNECTION_HEALTHY_NS:   i64 = 1000000000; // 1 second threshold for extensive checks
@@ -331,7 +313,7 @@ fn matches_san_pattern(pattern: const u8[:], target_host: const u8[:]) -> bool {
         return false;
     }
     let suffix = pattern[2..];
-    guard !suffix.contains_byte('*') && suffix.contains_byte('.') && !cookie::is_public_suffix(suffix) else {
+    guard !suffix.contains_byte('*') && suffix.contains_byte('.') && !rfc::is_public_suffix(suffix) else {
         return false;
     }
     let label, host_suffix, has_dot = host.split_once_byte('.');

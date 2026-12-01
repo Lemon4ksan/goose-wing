@@ -158,3 +158,10 @@ struct LinkEvent {
     timer_id: u64           = 0,
     token:    WakeToken     = WakeToken { .. },
 }
+
+// Protocol-agnostic compile-time middleware verdict shared across decoupled L7 layers.
+enum LayerVerdict {
+    Continue,
+    ShortCircuit { status_code: u16 },
+    Abort { err_code: i32 },
+}

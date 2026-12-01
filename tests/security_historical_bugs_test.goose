@@ -627,10 +627,10 @@ fn test_http2_hpack_boundary_and_capacity_defenses(t: lit::T&) {
         }
 
         var huff_encoded: u8[..400] = [];
-        http2::huff_encode_bytes(uncomp[..], huff_encoded);
+        rfc::huff_encode_bytes(uncomp[..], huff_encoded);
 
         var out_small: u8[..64] = [];
-        let ok = http2::huff_decode_bytes(huff_encoded[..], out_small);
+        let ok = rfc::huff_decode_bytes(huff_encoded[..], out_small);
         sub.assert_false(ok, "Huffman decode exceeding buffer capacity MUST return false without abort");
     };
 

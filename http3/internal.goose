@@ -10,9 +10,8 @@ import rfc.h2;
 import rfc.h3_quic;
 import http.headers;
 import http.priority;
-import fingerprint.profile;
 import quic.packet;
-import http2.hpack;
+import rfc.huffman;
 
 // ---- Framing Internal Constants & Helpers ----------------------------------
 
@@ -42,7 +41,7 @@ fn record_setting_identifier(seen: u64[..128]&, id: u64) -> bool {
     return seen.try_push(id);
 }
 
-inline fn apply_parsed_h3_setting(id: u64, val: u64, settings: fingerprint::H3Settings&) -> bool {
+inline fn apply_parsed_h3_setting(id: u64, val: u64, settings: rfc::H3Settings&) -> bool {
     if id == rfc::H3_SETTING_QPACK_MAX_TABLE_CAPACITY {
         settings.qpack_max_table_capacity = val;
         return true;
@@ -361,10 +360,10 @@ inline fn record_dynamic_abs_used(abs_idx: u64, max_dyn_abs_used: u64&, used_any
 inline fn encode_qpack_dyn_index_line<B>(out_section: B&, abs_idx: u64, base: u64) -> bool {
     if abs_idx < base {
         let rel_idx = base - abs_idx - 1;
-        return http2::hpack_encode_int(out_section, rel_idx, 6, 0x80);
+        return rfc::hpack_encode_int(out_section, rel_idx, 6, 0x80);
     }
     let post_idx = abs_idx - base;
-    return http2::hpack_encode_int(out_section, post_idx, 4, 0x10);
+    return rfc::hpack_encode_int(out_section, post_idx, 4, 0x10);
 }
 
 // ---- Shared HTTP/3 Field & Connection Internal Types -----------------------

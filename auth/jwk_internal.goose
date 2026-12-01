@@ -7,6 +7,7 @@ namespace auth_internal;
 import std;
 import json;
 import core;
+import tls.x509;
 import rfc.http;
 import .types;
 import .internal;

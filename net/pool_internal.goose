@@ -7,7 +7,7 @@ namespace net_internal;
 import std;
 import core;
 import dns.svcb;
-import cookie.psl;
+import rfc.psl;
 import .want_queue;
 import .proxy;
 import .tcp;

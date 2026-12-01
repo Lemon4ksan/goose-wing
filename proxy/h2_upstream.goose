@@ -744,11 +744,11 @@ fn emit_up_hpack_table_updates(slot: H2UpSlot&, out: u8[..65536]&) -> bool {
     }
     let target_sz = slot.hpack_enc.current_max_size;
     if slot.hpack_enc_min_sz < target_sz {
-        guard http2::hpack_encode_int(out, slot.hpack_enc_min_sz, 5, 0x20) else {
+        guard rfc::hpack_encode_int(out, slot.hpack_enc_min_sz, 5, 0x20) else {
             return false;
         }
     }
-    guard http2::hpack_encode_int(out, target_sz, 5, 0x20) else {
+    guard rfc::hpack_encode_int(out, target_sz, 5, 0x20) else {
         return false;
     }
     slot.hpack_enc_pending_sz_update = false;

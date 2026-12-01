@@ -162,7 +162,7 @@ fn hpack_decode_string<B>(src: const u8[:], offset: u64&, out: B&) -> bool {
     let end = offset + str_len;
     let raw_slice = src[offset..end];
     if is_huffman {
-        guard http2::huff_decode_bytes(raw_slice, out) else { return false; }
+        guard rfc::huff_decode_bytes(raw_slice, out) else { return false; }
     } else {
         guard out.try_append(raw_slice) else { return false; }
     }

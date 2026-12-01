@@ -22,28 +22,28 @@ fn test_hpack_huffman_and_integer_codec(t: lit::T&) {
             0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff,
         ];
         var dec_www: u8[..64] = [];
-        let ok_www = http2::huff_decode_bytes(enc_www[..], dec_www);
+        let ok_www = rfc::huff_decode_bytes(enc_www[..], dec_www);
         sub.assert_true(ok_www, "decode www.example.com succeeds");
         sub.assert_eq(dec_www[..], "www.example.com", "decoded string matches RFC 7541 vector");
 
         // Vector 2: "no-cache"
         let enc_nc: u8[6] = [0xa8, 0xeb, 0x10, 0x64, 0x9c, 0xbf];
         var dec_nc: u8[..64] = [];
-        let ok_nc = http2::huff_decode_bytes(enc_nc[..], dec_nc);
+        let ok_nc = rfc::huff_decode_bytes(enc_nc[..], dec_nc);
         sub.assert_true(ok_nc, "decode no-cache succeeds");
         sub.assert_eq(dec_nc[..], "no-cache", "decoded string matches RFC 7541 vector");
 
         // Vector 3: "custom-key" (RFC 7541 Appendix C.2.3)
         let enc_ck: u8[8] = [0x25, 0xa8, 0x49, 0xe9, 0x5b, 0xa9, 0x7d, 0x7f];
         var dec_ck: u8[..64] = [];
-        let ok_ck = http2::huff_decode_bytes(enc_ck[..], dec_ck);
+        let ok_ck = rfc::huff_decode_bytes(enc_ck[..], dec_ck);
         sub.assert_true(ok_ck, "decode custom-key succeeds");
         sub.assert_eq(dec_ck[..], "custom-key", "decoded string matches RFC 7541 vector");
 
         // Vector 4: "custom-value"
         let enc_cv: u8[9] = [0x25, 0xa8, 0x49, 0xe9, 0x5b, 0xb8, 0xe8, 0xb4, 0xbf];
         var dec_cv: u8[..64] = [];
-        let ok_cv = http2::huff_decode_bytes(enc_cv[..], dec_cv);
+        let ok_cv = rfc::huff_decode_bytes(enc_cv[..], dec_cv);
         sub.assert_true(ok_cv, "decode custom-value succeeds");
         sub.assert_eq(dec_cv[..], "custom-value", "decoded string matches RFC 7541 vector");
     };
@@ -51,12 +51,12 @@ fn test_hpack_huffman_and_integer_codec(t: lit::T&) {
     t.run("HPACK-02: Huffman Encode / Decode Roundtrip") { sub =>
         let test_str: const u8[:] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
         var encoded: u8[..128] = [];
-        http2::huff_encode_bytes(test_str, encoded);
+        rfc::huff_encode_bytes(test_str, encoded);
         sub.assert_true(encoded.len > 0, "encoded length > 0");
         sub.assert_true(encoded.len < test_str.len, "huffman achieves compression");
 
         var decoded: u8[..128] = [];
-        let ok_round = http2::huff_decode_bytes(encoded[..], decoded);
+        let ok_round = rfc::huff_decode_bytes(encoded[..], decoded);
         sub.assert_true(ok_round, "roundtrip decode succeeds");
         sub.assert_eq(decoded[..], test_str, "decoded matches original string");
     };
@@ -68,13 +68,13 @@ fn test_hpack_huffman_and_integer_codec(t: lit::T&) {
             0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0x00,
         ];
         var out_bad: u8[..64] = [];
-        let ok_bad = http2::huff_decode_bytes(bad_pad[..], out_bad);
+        let ok_bad = rfc::huff_decode_bytes(bad_pad[..], out_bad);
         sub.assert_false(ok_bad, "non-1s padding bits must be rejected");
 
         // Padding strictly longer than 7 bits must fail.
         let overlong_pad: u8[3] = [0xff, 0xff, 0xff];
         var out_over: u8[..64] = [];
-        let ok_over = http2::huff_decode_bytes(overlong_pad[..], out_over);
+        let ok_over = rfc::huff_decode_bytes(overlong_pad[..], out_over);
         sub.assert_false(ok_over, "overlong padding > 7 bits must be rejected");
     };
 
@@ -84,22 +84,22 @@ fn test_hpack_huffman_and_integer_codec(t: lit::T&) {
             0x1F, // 5 bits all 1s
             0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x00,
         ];
-        let val, next_off, ok = http2::hpack_decode_int(malformed_int[..], 0, 5);
+        let val, next_off, ok = rfc::hpack_decode_int(malformed_int[..], 0, 5);
         sub.assert_false(ok, "integer exceeding 28 bits shift must fail cleanly without integer overflow");
     };
 
     t.run("HPACK-05: Integer Codec Multi-Prefix Roundtrip") { sub =>
         // Fits in prefix: 10 with 5-bit prefix
         var buf: u8[..32] = [];
-        http2::hpack_encode_int(buf, 10, 5, 0x20);
-        let val1, off1, ok1 = http2::hpack_decode_int(buf[..], 0, 5);
+        rfc::hpack_encode_int(buf, 10, 5, 0x20);
+        let val1, off1, ok1 = rfc::hpack_decode_int(buf[..], 0, 5);
         sub.assert_true(ok1, "single byte int decode succeeds");
         sub.assert_eq(val1, 10, "value 10 matches");
 
         // Multi-byte int: 1337 with 6-bit prefix
         buf.clear();
-        http2::hpack_encode_int(buf, 1337, 6, 0x40);
-        let val2, off2, ok2 = http2::hpack_decode_int(buf[..], 0, 6);
+        rfc::hpack_encode_int(buf, 1337, 6, 0x40);
+        let val2, off2, ok2 = rfc::hpack_decode_int(buf[..], 0, 6);
         sub.assert_true(ok2, "multi-byte int decode succeeds");
         sub.assert_eq(val2, 1337, "value 1337 matches");
     };
@@ -2373,28 +2373,28 @@ fn test_h2_continuation_flood_and_interleaving(t: lit::T&) {
 fn test_hpack_integer_codec_overflows(t: lit::T&) {
     t.run("HPACK-SEC-01: Prefix bits out of range and empty slice bounds") { sub =>
         let empty_buf: u8[0] = [];
-        let _, _, ok_empty = http2::hpack_decode_int(empty_buf[..], 0, 7);
+        let _, _, ok_empty = rfc::hpack_decode_int(empty_buf[..], 0, 7);
         sub.assert_false(ok_empty, "empty slice must fail integer decoding");
 
         let buf: u8[4] = [0xFF, 0xFF, 0xFF, 0x00];
-        let _, _, ok_zero_pref = http2::hpack_decode_int(buf[..], 0, 0);
+        let _, _, ok_zero_pref = rfc::hpack_decode_int(buf[..], 0, 0);
         sub.assert_false(ok_zero_pref, "prefix_bits = 0 is invalid per RFC 7541");
 
-        let _, _, ok_nine_pref = http2::hpack_decode_int(buf[..], 0, 9);
+        let _, _, ok_nine_pref = rfc::hpack_decode_int(buf[..], 0, 9);
         sub.assert_false(ok_nine_pref, "prefix_bits = 9 is invalid (> 8)");
     };
 
     t.run("HPACK-SEC-02: Multibyte Integer Decoding Correctness") { sub =>
         // 5-bit prefix: 31 + (26 + (10 << 7)) = 31 + 26 + 1280 = 1337
         let enc_1337: u8[3] = [0x1F, 0x9A, 0x0A];
-        let val, next_off, ok = http2::hpack_decode_int(enc_1337[..], 0, 5);
+        let val, next_off, ok = rfc::hpack_decode_int(enc_1337[..], 0, 5);
         sub.assert_true(ok, "decoding 1337 succeeds");
         sub.assert_eq(val, 1337, "decoded integer matches 1337");
         sub.assert_eq(next_off, 3, "consumed 3 bytes");
 
         // Single-byte integer: 10 with 7-bit prefix
         let enc_single: u8[1] = [0x0A];
-        let val_s, off_s, ok_s = http2::hpack_decode_int(enc_single[..], 0, 7);
+        let val_s, off_s, ok_s = rfc::hpack_decode_int(enc_single[..], 0, 7);
         sub.assert_true(ok_s, "single-byte decode succeeds");
         sub.assert_eq(val_s, 10, "decoded value is 10");
         sub.assert_eq(off_s, 1, "consumed 1 byte");
@@ -2403,7 +2403,7 @@ fn test_hpack_integer_codec_overflows(t: lit::T&) {
     t.run("HPACK-SEC-03: Truncated Continuation Sequence Detection") { sub =>
         // 7-bit prefix is 127 (0x7F), followed by 0x80 (continuation bit set) but stream ends
         let truncated: u8[2] = [0x7F, 0x80];
-        let _, _, ok_trunc = http2::hpack_decode_int(truncated[..], 0, 7);
+        let _, _, ok_trunc = rfc::hpack_decode_int(truncated[..], 0, 7);
         sub.assert_false(ok_trunc, "truncated continuation must return false");
     };
 
@@ -2412,12 +2412,12 @@ fn test_hpack_integer_codec_overflows(t: lit::T&) {
         let overflow_bytes: u8[11] = [
             0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01,
         ];
-        let _, _, ok_ovf = http2::hpack_decode_int(overflow_bytes[..], 0, 7);
+        let _, _, ok_ovf = rfc::hpack_decode_int(overflow_bytes[..], 0, 7);
         sub.assert_false(ok_ovf, "chain of 0xFF continuation bytes must fail shift overflow");
 
         // Shift == 28 with payload > 0x0F (e.g. 0x10) must fail
         let overflow_28: u8[6] = [0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0x10];
-        let _, _, ok_28 = http2::hpack_decode_int(overflow_28[..], 0, 7);
+        let _, _, ok_28 = rfc::hpack_decode_int(overflow_28[..], 0, 7);
         sub.assert_false(ok_28, "shift 28 with payload 0x10 must fail 31-bit limit");
     };
 }
@@ -2811,7 +2811,7 @@ fn test_h3_priority_update_integration(t: lit::T&) {
         conn.peer_control_stream_id = 3;
         var init_ctrl: u8[>..] = [];
         init_ctrl.push(0x00 as u8); // Control stream type
-        var settings = fingerprint::H3Settings { .. };
+        var settings = rfc::H3Settings { .. };
         http3::encode_settings_frame(init_ctrl, settings);
         let err_init = http3::handle_stream_data(conn, 3, false, init_ctrl[..], false);
         sub.assert_eq(err_init, rfc::H3_ERR_NO_ERROR, "Control stream initialized");

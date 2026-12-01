@@ -555,7 +555,7 @@ fn test_live_h3_loopback_e2e() {
     let scid:  u8[4] = [0x41, 0x42, 0x43, 0x44];
     c.conn = quic::new_client_connection(odcid[..], scid[..]);
     assert(quic::install_initial_keys(c.conn, odcid[..]));
-    let cli_h3_cfg = fingerprint::H3Settings { .. };
+    let cli_h3_cfg = rfc::H3Settings { .. };
     c.h3_conn = http3::new_client_connection(cli_h3_cfg);
 
     var tp = quic::QuicTransportParams {
@@ -660,7 +660,7 @@ fn test_live_h3_loopback_e2e() {
     assert(hs_complete);
 
     // 2. Server emits HTTP/3 preambles (Control 3, QPACK Enc 7, QPACK Dec 11) via encode_server_preambles
-    let srv_settings = fingerprint::H3Settings { .. };
+    let srv_settings = rfc::H3Settings { .. };
     let srv_h3_cfg = http3::new_server_connection(srv_settings);
     var srv_ctrl_pre: u8[..128] = [];
     var srv_qenc_pre: u8[..16]  = [];
@@ -889,8 +889,8 @@ fn test_h3_edge_conformance_and_security() {
     defer http3::h3_edge_close(sess);
 
     var init_ctrl: u8[..64] = [];
-    let default_settings = fingerprint::H3Settings { .. };
-    assert(quic::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl));
+    let default_settings = rfc::H3Settings { .. };
+    assert(rfc::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl));
     assert(http3::encode_settings_frame(init_ctrl, default_settings));
     assert(http3::h3_edge_feed_uni_stream(sess, 2, init_ctrl[..], false));
 
@@ -946,7 +946,7 @@ fn test_h3_edge_conformance_and_security() {
 
     // 2. Unknown/GREASE uni stream split 1 byte at a time is ignored cleanly
     var grease_uni: u8[..16] = [];
-    assert(quic::encode_varint(0x4021, grease_uni));
+    assert(rfc::encode_varint(0x4021, grease_uni));
     grease_uni.append("ignored");
     for gi in grease_uni.len {
         let is_last = (gi + 1) == grease_uni.len;
@@ -955,7 +955,7 @@ fn test_h3_edge_conformance_and_security() {
 
     // 3. Duplicate control stream -> ProtocolError(H3_ERR_STREAM_CREATION)
     var dup_ctrl: u8[..32] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_CONTROL, dup_ctrl));
+    assert(rfc::encode_varint(rfc::H3_STREAM_CONTROL, dup_ctrl));
     assert(!http3::h3_edge_feed_uni_stream(sess, 6, dup_ctrl[..], false));
     var pev = http3::H3EdgeEvent { .. };
     assert(http3::h3_edge_poll_event(sess, pev));
@@ -965,7 +965,7 @@ fn test_h3_edge_conformance_and_security() {
     var s_qenc = http3::h3_edge_open();
     defer http3::h3_edge_close(s_qenc);
     var qe_pre: u8[..8] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, qe_pre));
+    assert(rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, qe_pre));
     assert(http3::h3_edge_feed_uni_stream(s_qenc, 6, qe_pre[..], false));
     assert(!http3::h3_edge_feed_uni_stream(s_qenc, 14, qe_pre[..], false));
     assert(http3::h3_edge_poll_event(s_qenc, pev));
@@ -990,11 +990,11 @@ fn test_h3_edge_conformance_and_security() {
     var peer_enc = http3::new_qpack_table(4096, 16);
     assert(http3::qpack_set_capacity(peer_enc, 4096));
     var qenc_stream: u8[..128] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, qenc_stream));
+    assert(rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, qenc_stream));
     assert(http3::encode_qpack_set_capacity(peer_enc, 4096, qenc_stream));
     // Reconstruct wire set-capacity + insert cleanly onto qenc_stream
     var qenc_wire: u8[..128] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, qenc_wire));
+    assert(rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, qenc_wire));
     var tmp_tbl = http3::new_qpack_table(4096, 16, 0);
     assert(http3::encode_qpack_set_capacity(tmp_tbl, 4096, qenc_wire));
     let _, ok_ins = http3::encode_qpack_dynamic_insert(tmp_tbl, "x-dyn", "unlocked", qenc_wire, false);
@@ -1061,7 +1061,7 @@ fn test_h3_edge_conformance_and_security() {
 
     // Control stream: SETTINGS then GOAWAY(4) -> GoAway event; closing control stream -> ClosedCriticalStream
     var ctrl_ga: u8[..64] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_ga));
+    assert(rfc::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_ga));
     assert(http3::encode_settings_frame(ctrl_ga, default_settings));
     assert(http3::encode_goaway_frame(ctrl_ga, 4));
     assert(http3::h3_edge_feed_uni_stream(s_ctrl, 2, ctrl_ga[..], false));
@@ -1092,7 +1092,7 @@ fn test_h3_edge_conformance_and_security() {
     var s_push = http3::h3_edge_open();
     defer http3::h3_edge_close(s_push);
     var push_pre: u8[..8] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_PUSH, push_pre));
+    assert(rfc::encode_varint(rfc::H3_STREAM_PUSH, push_pre));
     assert(!http3::h3_edge_feed_uni_stream(s_push, 2, push_pre[..], false));
     assert(http3::h3_edge_poll_event(s_push, pev));
     assert(pev.kind == http3::H3EdgeEventKind.ProtocolError && pev.error_code == rfc::H3_ERR_STREAM_CREATION);
@@ -1101,7 +1101,7 @@ fn test_h3_edge_conformance_and_security() {
     var s_noset = http3::h3_edge_open();
     defer http3::h3_edge_close(s_noset);
     var no_set: u8[..32] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_CONTROL, no_set));
+    assert(rfc::encode_varint(rfc::H3_STREAM_CONTROL, no_set));
     assert(http3::encode_goaway_frame(no_set, 0));
     assert(!http3::h3_edge_feed_uni_stream(s_noset, 2, no_set[..], false));
     assert(http3::h3_edge_poll_event(s_noset, pev));
@@ -1113,7 +1113,7 @@ fn test_h3_edge_conformance_and_security() {
 
 fn test_h3_edge_review_regressions() {
     var pev = http3::H3EdgeEvent { .. };
-    let default_settings = fingerprint::H3Settings { .. };
+    let default_settings = rfc::H3Settings { .. };
 
     // R1: QPACK-blocked HEADERS section > 4096 bytes unblocked by later encoder instructions
     var s_big_blk = http3::h3_edge_open();
@@ -1137,7 +1137,7 @@ fn test_h3_edge_review_regressions() {
     assert(!http3::h3_edge_poll_event(s_big_blk, pev));
 
     var qenc_big: u8[..128] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, qenc_big));
+    assert(rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, qenc_big));
     var tmp_tbl = http3::new_qpack_table(4096, 16, 0);
     assert(http3::encode_qpack_set_capacity(tmp_tbl, 4096, qenc_big));
     let _, ok_ins = http3::encode_qpack_dynamic_insert(tmp_tbl, "x-dyn", "big-ok", qenc_big, false);
@@ -1151,7 +1151,7 @@ fn test_h3_edge_review_regressions() {
     var s_qcap0 = http3::h3_edge_open();
     defer http3::h3_edge_close(s_qcap0);
     var qenc_no_cap: u8[..64] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, qenc_no_cap));
+    assert(rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, qenc_no_cap));
     qenc_no_cap.push(0x41);
     qenc_no_cap.push('k');
     qenc_no_cap.push(0x01);
@@ -1201,7 +1201,7 @@ fn test_h3_edge_review_regressions() {
     var s_grease = http3::h3_edge_open();
     defer http3::h3_edge_close(s_grease);
     var grease_open: u8[..16] = [];
-    assert(quic::encode_varint(0x4021, grease_open));
+    assert(rfc::encode_varint(0x4021, grease_open));
     grease_open.append("hdr");
     for gi in 40 {
         let sid = ((gi * 4) + 2) as u64;
@@ -1224,9 +1224,9 @@ fn test_h3_edge_review_regressions() {
     assert(!http3::h3_edge_encode_response_headers(s_resp, 101, empty_hdrs, resp_guard));
     assert(resp_guard[..] == "KEPT");
 
-    var small_set = fingerprint::H3Settings { max_field_section_size: 20, .. };
+    var small_set = rfc::H3Settings { max_field_section_size: 20, .. };
     var ctrl_small: u8[..64] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_small));
+    assert(rfc::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_small));
     assert(http3::encode_settings_frame(ctrl_small, small_set));
     assert(http3::h3_edge_feed_uni_stream(s_resp, 2, ctrl_small[..], false));
     assert(!http3::h3_edge_encode_response_headers(s_resp, 200, empty_hdrs, resp_guard));
@@ -1323,7 +1323,7 @@ fn test_h3_edge_ignored_uni_capacity() {
     defer http3::h3_edge_close(s_uni);
 
     var grease_open: u8[..16] = [];
-    assert(quic::encode_varint(0x4021, grease_open));
+    assert(rfc::encode_varint(0x4021, grease_open));
     grease_open.append("hdr");
 
     for gi in 1024 {
@@ -1420,7 +1420,7 @@ fn test_h3_edge_final_fix_regressions() {
 
     // 3. h3_edge_reset_stream reclaims aborted hdr_accum & QPACK-blocked slots and keeps stream arena bounded > 128.
     var ctrl_set: u8[..128] = [0x00];
-    let def_set = fingerprint::H3Settings { .. };
+    let def_set = rfc::H3Settings { .. };
     assert(http3::encode_settings_frame(ctrl_set, def_set));
     assert(http3::h3_edge_feed_uni_stream(sess, 2, ctrl_set[..], false));
 
@@ -1492,8 +1492,8 @@ fn test_h3_edge_final_fix_regressions() {
     assert(http3::h3_edge_feed_uni_stream(s_pu, 2, ctrl_set[..], false));
     // PRIORITY_UPDATE_REQUEST (0xF0700 -> 4-byte varint 0xC0 0x0F 0x07 0x00), len=4, elem_id=1 ("u=1")
     var bad_pu: u8[..32] = [];
-    assert(quic::encode_varint(rfc::H3_FRAME_PRIORITY_UPDATE_REQUEST, bad_pu));
-    assert(quic::encode_varint(4, bad_pu));
+    assert(rfc::encode_varint(rfc::H3_FRAME_PRIORITY_UPDATE_REQUEST, bad_pu));
+    assert(rfc::encode_varint(4, bad_pu));
     bad_pu.push(1);
     bad_pu.push('u');
     bad_pu.push('=');

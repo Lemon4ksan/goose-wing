@@ -69,10 +69,10 @@ fn apply_quic_credit_datagram(frame: const u8[:], stream: server::ResponseStream
     var saw_any = false;
     let frame_len = frame.len as u64;
     while off < frame_len {
-        let ftype, o1, ok1 = quic::decode_varint(frame, off);
+        let ftype, o1, ok1 = rfc::decode_varint(frame, off);
         guard ok1 else { break; }
         if ftype == rfc::QUIC_FRAME_MAX_DATA {
-            let val, o2, ok2 = quic::decode_varint(frame, o1);
+            let val, o2, ok2 = rfc::decode_varint(frame, o1);
             guard ok2 else { return false; }
             max_conn = val;
             saw_any = true;
@@ -80,8 +80,8 @@ fn apply_quic_credit_datagram(frame: const u8[:], stream: server::ResponseStream
             continue;
         }
         if ftype == rfc::QUIC_FRAME_MAX_STREAM_DATA {
-            let _, o2, ok2 = quic::decode_varint(frame, o1);
-            let val, o3, ok3 = quic::decode_varint(frame, o2);
+            let _, o2, ok2 = rfc::decode_varint(frame, o1);
+            let val, o3, ok3 = rfc::decode_varint(frame, o2);
             guard ok2 && ok3 else { return false; }
             max_stream = val;
             saw_any = true;
@@ -340,7 +340,7 @@ fn main() {
     );
     let _ = server::add_static_route(server.pipeline.router, "POST", "/echo", "text/plain", "H3_POST_ACK", 3);
 
-    let settings = fingerprint::H3Settings {
+    let settings = rfc::H3Settings {
         qpack_max_table_capacity: 4096,
         max_field_section_size:   65536,
         qpack_blocked_streams:    16,

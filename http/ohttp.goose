@@ -9,7 +9,7 @@ namespace http;
 
 import std;
 import core;
-import security.hpke;
+import rfc.tls;
 import .bhttp;
 import http.codec_internal;
 
@@ -34,10 +34,10 @@ struct OhttpKeyConfig {
 // which serves as the response KDF salt (RFC 9458 Section 4.3 step 4,
 // Section 4.4 step 3).
 struct OhttpSession {
-    ctx:             security::HpkeContext = security::HpkeContext { .. },
-    enc:             u8[..32]              = [],
-    enc_len:         i32                   = 0,
-    response_sealed: bool                  = false,
+    ctx:             core::HpkeContext = core::HpkeContext { .. },
+    enc:             u8[..32]          = [],
+    enc_len:         i32               = 0,
+    response_sealed: bool              = false,
 }
 
 const OHTTP_REPLAY_CACHE_CAP: i64 = 64;
@@ -149,7 +149,7 @@ fn ohttp_seal_request(
     var pk: u8[32] = [0; 32];
     for i in 32 { pk[i] = cfg.public_key[i]; }
     var enc: u8[32] = [0; 32];
-    guard security::hpke_setup_base_s(
+    guard core::hpke_setup_base_s(
         pk,
         info[..],
         cfg.kem_id,
@@ -163,15 +163,15 @@ fn ohttp_seal_request(
     }
 
     guard rfc::OHTTP_HDR_LEN + 32 + inner_bhttp.len + 16 <= out.cap else {
-        security::zeroize_hpke_context(session.ctx);
+        core::zeroize_hpke_context(session.ctx);
         return false;
     }
 
     out.clear();
     out.append(hdr[..]);
     out.append(enc[..]);
-    guard security::hpke_seal(session.ctx, [], inner_bhttp, out) else {
-        security::zeroize_hpke_context(session.ctx);
+    guard core::hpke_seal(session.ctx, [], inner_bhttp, out) else {
+        core::zeroize_hpke_context(session.ctx);
         out.clear();
         return false;
     }
@@ -217,13 +217,13 @@ fn ohttp_open_request(
 
     var sk: u8[32] = [0; 32];
     for i in 32 { sk[i] = skR[i]; }
-    let ok_setup = security::hpke_setup_base_r(enc, sk, info[..], kem_id, kdf_id, aead_id, session.ctx);
+    let ok_setup = core::hpke_setup_base_r(enc, sk, info[..], kem_id, kdf_id, aead_id, session.ctx);
     core::secure_zeroize_32(sk);
     guard ok_setup else { return false; }
 
     out.clear();
-    guard security::hpke_open(session.ctx, [], ct, out) else {
-        security::zeroize_hpke_context(session.ctx);
+    guard core::hpke_open(session.ctx, [], ct, out) else {
+        core::zeroize_hpke_context(session.ctx);
         session.enc.clear();
         session.enc_len = 0;
         session.response_sealed = false;
@@ -266,7 +266,7 @@ fn ohttp_open_request_checked(
 
 // Zeroizes retained HPKE context secrets and `enc` in `session`.
 fn zeroize_ohttp_session(session: OhttpSession&) {
-    security::zeroize_hpke_context(session.ctx);
+    core::zeroize_hpke_context(session.ctx);
     core::secure_zeroize_slice(session.enc[..]);
     session.enc.clear();
     session.enc_len = 0;
@@ -289,7 +289,7 @@ fn ohttp_seal_response(
     out_len:        i32&,
 ) -> bool {
     out_len = 0;
-    guard session.ctx.role == security::HpkeRole.Recipient && !session.response_sealed else { return false; }
+    guard session.ctx.role == core::HpkeRole.Recipient && !session.response_sealed else { return false; }
     guard response_nonce.len + response.len + rfc::OHTTP_AEAD_TAG_LEN <= out.cap else { return false; }
 
     var key:   u8[32] = [0; 32];
@@ -348,7 +348,7 @@ fn ohttp_seal_response_random(
     out_len:  i32&,
 ) -> bool {
     out_len = 0;
-    guard session.ctx.role == security::HpkeRole.Recipient && !session.response_sealed else { return false; }
+    guard session.ctx.role == core::HpkeRole.Recipient && !session.response_sealed else { return false; }
     let exp_len = max(session.ctx.key_len, session.ctx.nonce_len) as i64;
     guard exp_len > 0 && exp_len <= 32 else { return false; }
     var nonce_buf: u8[32] = [0; 32];
@@ -370,7 +370,7 @@ fn ohttp_open_response(
     out_len:      i32&,
 ) -> bool {
     out_len = 0;
-    guard session.ctx.role == security::HpkeRole.Sender else { return false; }
+    guard session.ctx.role == core::HpkeRole.Sender else { return false; }
     let nk = session.ctx.key_len;
     let nn = session.ctx.nonce_len;
     let exp_len = max(nk, nn);

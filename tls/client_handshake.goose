@@ -5,6 +5,9 @@
 namespace tls;
 
 import std;
+import .backend_net_transport;
+import .session_net;
+import .session_net_internal;
 import core;
 import .types;
 import .session;

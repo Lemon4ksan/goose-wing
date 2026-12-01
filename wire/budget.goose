@@ -175,7 +175,7 @@ checkfree fn verify_ingress_budget_bounds() -> bool {
         (http::MAX_OVERFLOW_URL_BYTES as u64) == H1_MAX_OVERFLOW_HEADER_BYTES &&
         http::MAX_OVERFLOW_SPILL_ENTRIES == 512 &&
         (http::MAX_CHUNKED_BODY_BYTES as u64) == H1_MAX_BODY_PAYLOAD_BYTES;
-    let h2_tls_sync = (http2::HPACK_MAX_HUFF_OUT_BYTES as u64) == H2_MAX_HUFF_DECODE_BYTES &&
+    let h2_tls_sync = (rfc::HPACK_MAX_HUFF_OUT_BYTES as u64) == H2_MAX_HUFF_DECODE_BYTES &&
         rfc::H2_DEFAULT_MAX_FRAME_SIZE == H2_MAX_FRAME_SIZE_BYTES &&
         (rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN as u64) == TLS_MAX_RECORD_CIPHERTEXT_BYTES &&
         (rfc::TLS_MAX_RECORD_PLAINTEXT_LEN as u64) == TLS_MAX_RECORD_PLAINTEXT_BYTES;

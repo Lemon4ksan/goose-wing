@@ -5,6 +5,7 @@
 namespace tls_internal;
 
 import std;
+import .session_net_internal;
 import core;
 import .types;
 import .record;

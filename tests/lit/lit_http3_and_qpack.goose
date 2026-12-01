@@ -21,7 +21,7 @@ import wire_kit from ".";
 //
 
 fn run_01_rfc_repro_semantic_h3_connect_pseudo() {
-    var settings = fingerprint::H3Settings { .. };
+    var settings = rfc::H3Settings { .. };
     var conn = http3::new_server_connection(settings);
     let s_idx, err_s = http3::get_or_create_bidi_stream(conn, 0);
     assert(err_s == rfc::H3_ERR_NO_ERROR);
@@ -135,13 +135,13 @@ fn run_01_rfc_repro_semantic_h3_connect_pseudo() {
 // 7. Dynamic table index boundary against RIC in Case A and C (RFC 9204 §4.5.2, §4.5.4).
 //
 
-fn test_control_stream_forbidden_frames_precedence(conn: http3::Connection&, settings: const fingerprint::H3Settings&) {
+fn test_control_stream_forbidden_frames_precedence(conn: http3::Connection&, settings: const rfc::H3Settings&) {
     conn = http3::new_server_connection(settings);
 
     // A. DATA frame sent on peer control stream before SETTINGS (RFC 9114 §6.2.1)
     // If the first frame is any other frame type, connection error H3_MISSING_SETTINGS (0x010A)
     var data_wire: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, data_wire);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, data_wire);
     assert(http3::encode_data_frame(data_wire, "test"));
     let err_data = http3::handle_stream_data(conn, 2, false, data_wire[..], false);
     assert(err_data == rfc::H3_ERR_MISSING_SETTINGS);
@@ -149,7 +149,7 @@ fn test_control_stream_forbidden_frames_precedence(conn: http3::Connection&, set
     // B. HEADERS frame sent on peer control stream before SETTINGS (RFC 9114 §6.2.1)
     conn = http3::new_server_connection(settings);
     var headers_wire: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, headers_wire);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, headers_wire);
     assert(http3::encode_headers_frame(headers_wire, "head"));
     let err_hdr = http3::handle_stream_data(conn, 2, false, headers_wire[..], false);
     assert(err_hdr == rfc::H3_ERR_MISSING_SETTINGS);
@@ -157,7 +157,7 @@ fn test_control_stream_forbidden_frames_precedence(conn: http3::Connection&, set
     // C. HTTP/2 reserved frame (0x02 PRIORITY) sent on control stream before SETTINGS (RFC 9114 §6.2.1)
     conn = http3::new_server_connection(settings);
     var h2_wire: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, h2_wire);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, h2_wire);
     assert(http3::encode_frame_header(h2_wire, 0x02, 0));
     let err_h2 = http3::handle_stream_data(conn, 2, false, h2_wire[..], false);
     assert(err_h2 == rfc::H3_ERR_MISSING_SETTINGS);
@@ -165,7 +165,7 @@ fn test_control_stream_forbidden_frames_precedence(conn: http3::Connection&, set
     // D. GOAWAY frame (allowed on control stream) sent before SETTINGS -> H3_ERR_MISSING_SETTINGS (RFC 9114 §6.2.1)
     conn = http3::new_server_connection(settings);
     var ga_wire: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, ga_wire);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, ga_wire);
     assert(http3::encode_goaway_frame(ga_wire, 0));
     let err_ga = http3::handle_stream_data(conn, 2, false, ga_wire[..], false);
     assert(err_ga == rfc::H3_ERR_MISSING_SETTINGS);
@@ -173,7 +173,7 @@ fn test_control_stream_forbidden_frames_precedence(conn: http3::Connection&, set
     // E. DATA frame sent on peer control stream after SETTINGS -> H3_ERR_FRAME_UNEXPECTED (RFC 9114 §7.2.1)
     conn = http3::new_server_connection(settings);
     var init_wire: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, init_wire);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, init_wire);
     assert(http3::encode_settings_frame(init_wire, settings));
     let err_init = http3::handle_stream_data(conn, 2, false, init_wire[..], false);
     assert(err_init == rfc::H3_ERR_NO_ERROR);
@@ -189,40 +189,40 @@ fn test_control_stream_forbidden_frames_precedence(conn: http3::Connection&, set
 fn test_duplicate_settings_rejection() {
     // Duplicate unknown/GREASE setting ID (e.g. 0x21 sent twice)
     var wire_grease: u8[..64] = [];
-    quic::encode_varint(0x21, wire_grease);
-    quic::encode_varint(100, wire_grease);
-    quic::encode_varint(0x21, wire_grease); // Duplicate!
-    quic::encode_varint(200, wire_grease);
+    rfc::encode_varint(0x21, wire_grease);
+    rfc::encode_varint(100, wire_grease);
+    rfc::encode_varint(0x21, wire_grease); // Duplicate!
+    rfc::encode_varint(200, wire_grease);
     let _, err_grease = http3::parse_settings_frame(wire_grease[..]);
     assert(err_grease == rfc::H3_ERR_SETTINGS_ERROR);
 
     // Duplicate unknown setting ID (e.g. 0x1F sent twice)
     var wire_unknown: u8[..64] = [];
-    quic::encode_varint(0x1F, wire_unknown);
-    quic::encode_varint(1, wire_unknown);
-    quic::encode_varint(0x1F, wire_unknown); // Duplicate!
-    quic::encode_varint(2, wire_unknown);
+    rfc::encode_varint(0x1F, wire_unknown);
+    rfc::encode_varint(1, wire_unknown);
+    rfc::encode_varint(0x1F, wire_unknown); // Duplicate!
+    rfc::encode_varint(2, wire_unknown);
     let _, err_unknown = http3::parse_settings_frame(wire_unknown[..]);
     assert(err_unknown == rfc::H3_ERR_SETTINGS_ERROR);
 
     // Valid distinct settings pass
     var wire_valid: u8[..64] = [];
-    quic::encode_varint(0x21, wire_valid);
-    quic::encode_varint(100, wire_valid);
-    quic::encode_varint(0x40, wire_valid);
-    quic::encode_varint(200, wire_valid);
+    rfc::encode_varint(0x21, wire_valid);
+    rfc::encode_varint(100, wire_valid);
+    rfc::encode_varint(0x40, wire_valid);
+    rfc::encode_varint(200, wire_valid);
     let _, err_valid = http3::parse_settings_frame(wire_valid[..]);
     assert(err_valid == rfc::H3_ERR_NO_ERROR);
 
     print("DUPLICATE_SETTINGS_REJECTION: OK");
 }
 
-fn test_push_stream_validation(conn: http3::Connection&, settings: const fingerprint::H3Settings&) {
+fn test_push_stream_validation(conn: http3::Connection&, settings: const rfc::H3Settings&) {
     // 1. Server receives push stream from client -> H3_ERR_STREAM_CREATION (RFC 9114 §6.2.2)
     conn = http3::new_server_connection(settings);
     var push_wire: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_PUSH, push_wire);
-    quic::encode_varint(0, push_wire);
+    rfc::encode_varint(rfc::H3_STREAM_PUSH, push_wire);
+    rfc::encode_varint(0, push_wire);
     let s_err = http3::handle_stream_data(conn, 2, false, push_wire[..], false);
     assert(s_err == rfc::H3_ERR_STREAM_CREATION);
     assert(conn.state == http3::ConnState.Closed);
@@ -230,8 +230,8 @@ fn test_push_stream_validation(conn: http3::Connection&, settings: const fingerp
     // 2. Client receives push stream without having sent MAX_PUSH_ID -> H3_ERR_ID_ERROR (RFC 9114 §4.6)
     conn = http3::new_client_connection(settings);
     push_wire.clear();
-    quic::encode_varint(rfc::H3_STREAM_PUSH, push_wire);
-    quic::encode_varint(0, push_wire);
+    rfc::encode_varint(rfc::H3_STREAM_PUSH, push_wire);
+    rfc::encode_varint(0, push_wire);
     let c_err = http3::handle_stream_data(conn, 3, false, push_wire[..], false);
     assert(c_err == rfc::H3_ERR_ID_ERROR);
     assert(conn.state == http3::ConnState.Closed);
@@ -241,8 +241,8 @@ fn test_push_stream_validation(conn: http3::Connection&, settings: const fingerp
     var dummy_out: u8[..64] = [];
     assert(http3::send_max_push_id(conn, 5, dummy_out));
     push_wire.clear();
-    quic::encode_varint(rfc::H3_STREAM_PUSH, push_wire);
-    quic::encode_varint(6, push_wire);
+    rfc::encode_varint(rfc::H3_STREAM_PUSH, push_wire);
+    rfc::encode_varint(6, push_wire);
     let c_err_excess = http3::handle_stream_data(conn, 3, false, push_wire[..], false);
     assert(c_err_excess == rfc::H3_ERR_ID_ERROR);
 
@@ -251,15 +251,15 @@ fn test_push_stream_validation(conn: http3::Connection&, settings: const fingerp
     dummy_out.clear();
     assert(http3::send_max_push_id(conn, 5, dummy_out));
     push_wire.clear();
-    quic::encode_varint(rfc::H3_STREAM_PUSH, push_wire);
-    quic::encode_varint(4, push_wire);
+    rfc::encode_varint(rfc::H3_STREAM_PUSH, push_wire);
+    rfc::encode_varint(4, push_wire);
     let c_err_ok = http3::handle_stream_data(conn, 3, false, push_wire[..], false);
     assert(c_err_ok == rfc::H3_ERR_NO_ERROR);
 
     print("PUSH_STREAM_VALIDATION: OK");
 }
 
-fn test_server_initiated_bidi_stream_rejection(conn: http3::Connection&, settings: const fingerprint::H3Settings&) {
+fn test_server_initiated_bidi_stream_rejection(conn: http3::Connection&, settings: const rfc::H3Settings&) {
     conn = http3::new_client_connection(settings);
     let err_bidi = http3::handle_stream_data(conn, 1, true, "test", false);
     assert(err_bidi == rfc::H3_ERR_STREAM_CREATION);
@@ -269,12 +269,12 @@ fn test_server_initiated_bidi_stream_rejection(conn: http3::Connection&, setting
 }
 
 fn test_initial_dynamic_table_capacity_zero(conn: http3::Connection&) {
-    let settings = fingerprint::H3Settings { qpack_max_table_capacity: 4096, .. };
+    let settings = rfc::H3Settings { qpack_max_table_capacity: 4096, .. };
     conn = http3::new_client_connection(settings);
     assert(conn.qpack_table.capacity_bytes == 0);
 
     var enc_stream_data: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, enc_stream_data);
+    rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, enc_stream_data);
     enc_stream_data.push(0x44); // 0100 0100 (Insert literal name len 4)
     enc_stream_data.append("test");
     enc_stream_data.push(0x03); // Val len 3
@@ -287,7 +287,7 @@ fn test_initial_dynamic_table_capacity_zero(conn: http3::Connection&) {
     // Now test with Set Dynamic Table Capacity instruction first
     conn = http3::new_client_connection(settings);
     var enc_stream_valid: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, enc_stream_valid);
+    rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, enc_stream_valid);
     enc_stream_valid.push(0x3F); // 0x20 | 0x1F
     enc_stream_valid.push(0xE1); // Capacity 4096
     enc_stream_valid.push(0x1F);
@@ -363,7 +363,7 @@ fn test_qpack_ric_boundary_cases_a_and_c() {
 }
 
 fn run_02_verify_h3_spec_invariants() {
-    let settings = fingerprint::H3Settings { .. };
+    let settings = rfc::H3Settings { .. };
     var conn = http3::new_server_connection(settings);
 
     test_control_stream_forbidden_frames_precedence(conn, settings);
@@ -456,7 +456,7 @@ fn test_h3_grease_and_h2_reserved() {
 }
 
 fn test_h3_settings_frame() {
-    var settings = fingerprint::H3Settings {
+    var settings = rfc::H3Settings {
         qpack_max_table_capacity: 4096,
         max_field_section_size:   16384,
         qpack_blocked_streams:    16,
@@ -481,17 +481,17 @@ fn test_h3_settings_frame() {
 
     // Test rejection of forbidden HTTP/2 settings (e.g. 0x02 = SETTINGS_ENABLE_PUSH)
     var bad_h2_setting: u8[..32] = [];
-    quic::encode_varint(0x02, bad_h2_setting);
-    quic::encode_varint(0, bad_h2_setting);
+    rfc::encode_varint(0x02, bad_h2_setting);
+    rfc::encode_varint(0, bad_h2_setting);
     let _, err_h2 = http3::parse_settings_frame(bad_h2_setting[..]);
     assert(err_h2 == rfc::H3_ERR_SETTINGS_ERROR);
 
     // Test rejection of duplicate settings
     var dup_setting: u8[..32] = [];
-    quic::encode_varint(rfc::H3_SETTING_QPACK_MAX_TABLE_CAPACITY, dup_setting);
-    quic::encode_varint(1024, dup_setting);
-    quic::encode_varint(rfc::H3_SETTING_QPACK_MAX_TABLE_CAPACITY, dup_setting);
-    quic::encode_varint(2048, dup_setting);
+    rfc::encode_varint(rfc::H3_SETTING_QPACK_MAX_TABLE_CAPACITY, dup_setting);
+    rfc::encode_varint(1024, dup_setting);
+    rfc::encode_varint(rfc::H3_SETTING_QPACK_MAX_TABLE_CAPACITY, dup_setting);
+    rfc::encode_varint(2048, dup_setting);
     let _, err_dup = http3::parse_settings_frame(dup_setting[..]);
     assert(err_dup == rfc::H3_ERR_SETTINGS_ERROR);
 
@@ -555,10 +555,10 @@ fn test_quich3_origin_frame_and_coalescing() {
     assert(!http3::parse_origin_frame(trunc_entry[..], bad_out));
 
     // Client control stream stores peer_origins; Server ignores ORIGIN frame
-    let settings = fingerprint::H3Settings { .. };
+    let settings = rfc::H3Settings { .. };
     var cli_conn = http3::new_client_connection(settings);
     var ctrl_wire: u8[..256] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_wire);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_wire);
     http3::encode_settings_frame(ctrl_wire, settings);
     ctrl_wire.append(wire[..]);
     assert(http3::handle_stream_data(cli_conn, 3, false, ctrl_wire[..], false) == rfc::H3_ERR_NO_ERROR);
@@ -572,7 +572,7 @@ fn test_quich3_origin_frame_and_coalescing() {
 }
 
 fn test_quich3_priority_scheduler() {
-    let settings = fingerprint::H3Settings { .. };
+    let settings = rfc::H3Settings { .. };
     var conn = http3::new_client_connection(settings);
     let sid0, _ = http3::open_request_stream(conn);
     let sid4, _ = http3::open_request_stream(conn);
@@ -600,7 +600,7 @@ fn test_quich3_priority_scheduler() {
 }
 
 fn test_quich3_webtransport_settings_and_glitch() {
-    let wt_set = fingerprint::H3Settings {
+    let wt_set = rfc::H3Settings {
         qpack_max_table_capacity:  4096,
         max_field_section_size:    16384,
         qpack_blocked_streams:     16,
@@ -619,8 +619,8 @@ fn test_quich3_webtransport_settings_and_glitch() {
 
     // Reject boolean setting > 1 and oversized SETTINGS > 256B
     var bad_bool: u8[..16] = [];
-    quic::encode_varint(rfc::H3_SETTING_H3_DATAGRAM, bad_bool);
-    quic::encode_varint(2, bad_bool);
+    rfc::encode_varint(rfc::H3_SETTING_H3_DATAGRAM, bad_bool);
+    rfc::encode_varint(2, bad_bool);
     let _, err_bool = http3::parse_settings_frame(bad_bool[..]);
     assert(err_bool == rfc::H3_ERR_SETTINGS_ERROR);
 
@@ -638,7 +638,7 @@ fn test_quich3_webtransport_settings_and_glitch() {
     var conn = http3::new_client_connection(wt_set);
     conn.max_control_glitches = 2;
     var ctrl: u8[..128] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, ctrl);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, ctrl);
     http3::encode_settings_frame(ctrl, wt_set);
     for _ in 3 {
         http3::encode_frame_header(ctrl, 0x21, 0);
@@ -682,12 +682,12 @@ fn run_03_verify_http3_framing() {
 //
 
 fn test_server_rejects_missing_authority_and_host() {
-    let settings = fingerprint::H3Settings { .. };
+    let settings = rfc::H3Settings { .. };
     var conn = http3::new_server_connection(settings);
 
     // Initialize peer control stream
     var init_ctrl: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl);
     assert(http3::encode_settings_frame(init_ctrl, settings));
     let err_init = http3::handle_stream_data(conn, 2, false, init_ctrl[..], false);
     assert(err_init == rfc::H3_ERR_NO_ERROR);
@@ -754,13 +754,13 @@ fn test_qpack_never_index_flag_on_duplicate_header_name() {
 }
 
 fn test_server_rejects_goaway_with_non_client_bidi_stream_id() {
-    let settings = fingerprint::H3Settings { .. };
+    let settings = rfc::H3Settings { .. };
 
     // RFC 9114 Section 7.2.6: GOAWAY - Server GOAWAY sent to a client carries a client-initiated
     // bidi stream ID (divisible by 4); non-client-bidi IDs (1, 2) MUST trigger H3_ERR_ID_ERROR.
     var cli = http3::new_client_connection(settings);
     var init_ctrl: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl);
     assert(http3::encode_settings_frame(init_ctrl, settings));
     let err_init = http3::handle_stream_data(cli, 3, false, init_ctrl[..], false);
     assert(err_init == rfc::H3_ERR_NO_ERROR);
@@ -813,7 +813,7 @@ fn test_qpack_dynamic_insert_transactional_failure() {
 }
 
 fn test_client_rejects_server_frames_on_unopened_bidi_stream() {
-    let settings = fingerprint::H3Settings { .. };
+    let settings = rfc::H3Settings { .. };
     var conn = http3::new_client_connection(settings);
 
     // Server sends DATA frame on stream 0, but client NEVER opened stream 0!
@@ -830,7 +830,7 @@ fn test_client_rejects_server_frames_on_unopened_bidi_stream() {
 
 // F001: Blocked QPACK HEADERS frame must unblock and validate when Encoder Stream delivers inserts (RFC 9204 §2.2.1)
 fn test_qpack_blocked_stream_unblocks_on_encoder_stream() {
-    let settings = fingerprint::H3Settings {
+    let settings = rfc::H3Settings {
         qpack_max_table_capacity: 4096,
         max_field_section_size:   65536,
         qpack_blocked_streams:    4,
@@ -858,7 +858,7 @@ fn test_qpack_blocked_stream_unblocks_on_encoder_stream() {
     var peer_enc_tbl = http3::new_qpack_table(4096, 4);
     assert(http3::qpack_set_capacity(peer_enc_tbl, 4096));
     var enc_wire: u8[..64] = [];
-    assert(quic::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, enc_wire));
+    assert(rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, enc_wire));
     let _, ok_ins = http3::encode_qpack_dynamic_insert(peer_enc_tbl, "content-length", "5", enc_wire, false);
     assert(ok_ins);
     let err_enc = http3::handle_stream_data(srv, 6, false, enc_wire[..], false);
@@ -880,7 +880,7 @@ fn test_qpack_blocked_stream_unblocks_on_encoder_stream() {
 
 // F002: Multiple field sections on one stream (HEADERS + trailers) must queue FIFO Section Acknowledgments (RFC 9204 §4.4.1)
 fn test_qpack_multi_section_fifo_ack() {
-    let settings = fingerprint::H3Settings {
+    let settings = rfc::H3Settings {
         qpack_max_table_capacity: 4096,
         max_field_section_size:   65536,
         qpack_blocked_streams:    4,
@@ -915,7 +915,7 @@ fn test_qpack_multi_section_fifo_ack() {
 
 // F003: HEAD 200 response with non-zero Content-Length and 0 DATA bytes succeeds; DATA on HEAD/204/304 rejected (RFC 9114 §4.1.2)
 fn test_head_and_no_content_response_framing() {
-    let settings = fingerprint::H3Settings { .. };
+    let settings = rfc::H3Settings { .. };
     var cli = http3::new_client_connection(settings);
     let sid, ok_open = http3::open_request_stream(cli);
     assert(ok_open && sid == 0);
@@ -936,10 +936,10 @@ fn test_head_and_no_content_response_framing() {
 
 // F004: Client rejects CANCEL_PUSH before MAX_PUSH_ID and rejects malformed PUSH_PROMISE headers (RFC 9114 §4.6, §7.2.3, §7.2.5)
 fn test_cancel_push_and_goaway_push_promise() {
-    let settings = fingerprint::H3Settings { .. };
+    let settings = rfc::H3Settings { .. };
     var cli = http3::new_client_connection(settings);
     var init_ctrl: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl);
     assert(http3::encode_settings_frame(init_ctrl, settings));
     assert(http3::handle_stream_data(cli, 3, false, init_ctrl[..], false) == rfc::H3_ERR_NO_ERROR);
 
@@ -967,10 +967,10 @@ fn test_priority_update_rfc9218_edge_cases() {
     let sid, prio, ok_pu = http3::parse_priority_update_request(empty_pu[..]);
     assert(ok_pu && sid == 0 && prio.urgency == 3 && !prio.incremental);
 
-    let settings = fingerprint::H3Settings { .. };
+    let settings = rfc::H3Settings { .. };
     var srv = http3::new_server_connection(settings);
     var init_ctrl: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl);
     assert(http3::encode_settings_frame(init_ctrl, settings));
     assert(http3::handle_stream_data(srv, 2, false, init_ctrl[..], false) == rfc::H3_ERR_NO_ERROR);
 
@@ -995,16 +995,16 @@ fn test_priority_update_rfc9218_edge_cases() {
 // F006, F007, F008: Settings narrowing / :protocol polarity, :method/:scheme lexical & wire map validation, 1xx Content-Length
 fn test_settings_and_lexical_and_1xx_regressions() {
     // F006: 62-bit qpack_blocked_streams must not panic on narrowing cast; client SETTINGS cannot enable :protocol on server
-    let huge_settings = fingerprint::H3Settings {
+    let huge_settings = rfc::H3Settings {
         qpack_max_table_capacity: 0,
         max_field_section_size:   65536,
         qpack_blocked_streams:    0x100000005,
         enable_connect_protocol:  0,
     };
     var srv = http3::new_server_connection(huge_settings);
-    let peer_set = fingerprint::H3Settings { enable_connect_protocol: 1, .. };
+    let peer_set = rfc::H3Settings { enable_connect_protocol: 1, .. };
     var init_ctrl: u8[..64] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, init_ctrl);
     assert(http3::encode_settings_frame(init_ctrl, peer_set));
     assert(http3::handle_stream_data(srv, 2, false, init_ctrl[..], false) == rfc::H3_ERR_NO_ERROR);
 

@@ -530,7 +530,7 @@ fn decode_hpack_table_size_update(
     }
     update_count = core::add_sat_u64(update_count, 1) as u32;
 
-    let new_size, next_off, ok_size = http2::hpack_decode_int(src, offset, 5);
+    let new_size, next_off, ok_size = rfc::hpack_decode_int(src, offset, 5);
     guard ok_size && http2::update_dynamic_table_max_size(dt, new_size) else {
         return offset, rfc::H2_ERR_COMPRESSION_ERROR;
     }
@@ -629,7 +629,7 @@ fn decode_hpack_field_step_impl<B, C>(
     // 1. Indexed Header Field Representation: 1xxxxxxx (7-bit prefix)
     if (b & 0x80) != 0 {
         updates_allowed = false;
-        let idx, next_off, ok_int = http2::hpack_decode_int(src, offset, 7);
+        let idx, next_off, ok_int = rfc::hpack_decode_int(src, offset, 7);
         guard ok_int && idx != 0 else { return offset, rfc::H2_ERR_COMPRESSION_ERROR; }
 
         let name_slice, val_slice, ok_get = http2::get_indexed_header_slices(dt, idx);

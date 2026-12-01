@@ -7,6 +7,8 @@
 namespace tls;
 
 import std;
+import .session_net;
+import .session_net_internal;
 import core;
 import net.tcp;
 import net.transport;

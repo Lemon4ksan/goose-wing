@@ -139,33 +139,33 @@ fn test_quic_varint_and_framing(t: lit::T&) {
     t.run("VARINT-01: 1, 2, 4, 8-Byte Boundary Roundtrips") { sub =>
         // 1-byte boundary: 0, 63
         var buf1: u8[..16] = [];
-        sub.assert_true(quic::encode_varint(63, buf1), "encode 63");
+        sub.assert_true(rfc::encode_varint(63, buf1), "encode 63");
         sub.assert_eq(buf1.len, 1, "63 encoded in 1 byte");
-        let v1, _, ok1 = quic::decode_varint(buf1[..], 0);
+        let v1, _, ok1 = rfc::decode_varint(buf1[..], 0);
         sub.assert_true(ok1, "decode 63");
         sub.assert_eq(v1, 63, "value 63 matches");
 
         // 2-byte boundary: 64, 16383
         var buf2: u8[..16] = [];
-        sub.assert_true(quic::encode_varint(16383, buf2), "encode 16383");
+        sub.assert_true(rfc::encode_varint(16383, buf2), "encode 16383");
         sub.assert_eq(buf2.len, 2, "16383 encoded in 2 bytes");
-        let v2, _, ok2 = quic::decode_varint(buf2[..], 0);
+        let v2, _, ok2 = rfc::decode_varint(buf2[..], 0);
         sub.assert_true(ok2, "decode 16383");
         sub.assert_eq(v2, 16383, "value 16383 matches");
 
         // 4-byte boundary: 1073741823
         var buf4: u8[..16] = [];
-        sub.assert_true(quic::encode_varint(1073741823, buf4), "encode 1073741823");
+        sub.assert_true(rfc::encode_varint(1073741823, buf4), "encode 1073741823");
         sub.assert_eq(buf4.len, 4, "1073741823 encoded in 4 bytes");
-        let v4, _, ok4 = quic::decode_varint(buf4[..], 0);
+        let v4, _, ok4 = rfc::decode_varint(buf4[..], 0);
         sub.assert_true(ok4, "decode 1073741823");
         sub.assert_eq(v4, 1073741823, "value 1073741823 matches");
 
         // 8-byte boundary: 0x3FFFFFFFFFFFFFFF
         var buf8: u8[..16] = [];
-        sub.assert_true(quic::encode_varint(0x3FFFFFFFFFFFFFFF, buf8), "encode max varint");
+        sub.assert_true(rfc::encode_varint(0x3FFFFFFFFFFFFFFF, buf8), "encode max varint");
         sub.assert_eq(buf8.len, 8, "max varint encoded in 8 bytes");
-        let v8, _, ok8 = quic::decode_varint(buf8[..], 0);
+        let v8, _, ok8 = rfc::decode_varint(buf8[..], 0);
         sub.assert_true(ok8, "decode max varint");
         sub.assert_eq(v8, 0x3FFFFFFFFFFFFFFF, "value max varint matches");
     };
@@ -2219,7 +2219,7 @@ fn test_ngtcp2_and_quinn_vendor_conformance(t: lit::T&) {
 
         for i in 8 {
             var buf: u8[..16] = [];
-            let ok_enc = quic::encode_varint(vals[i], buf);
+            let ok_enc = rfc::encode_varint(vals[i], buf);
             sub.assert_true(ok_enc, "varint boundary encodes cleanly");
             sub.assert_eq(buf.len, exp_lens[i], "encoded wire length matches RFC 9000 Table 4");
 
@@ -2227,7 +2227,7 @@ fn test_ngtcp2_and_quinn_vendor_conformance(t: lit::T&) {
             var trunc_len: i64 = 0;
             while trunc_len < buf.len {
                 var cur_t: i64 = 0;
-                let _, ok_t = quic::decode_varint_cursor(buf[..trunc_len], cur_t);
+                let _, ok_t = rfc::decode_varint_cursor(buf[..trunc_len], cur_t);
                 sub.assert_false(ok_t, "truncated varint prefix must be rejected");
                 sub.assert_eq(cur_t, 0, "cursor unchanged on truncated varint");
                 trunc_len += 1;
@@ -2235,7 +2235,7 @@ fn test_ngtcp2_and_quinn_vendor_conformance(t: lit::T&) {
 
             // Full slice decodes to exact value
             var cur: i64 = 0;
-            let dec_val, ok_dec = quic::decode_varint_cursor(buf[..], cur);
+            let dec_val, ok_dec = rfc::decode_varint_cursor(buf[..], cur);
             sub.assert_true(ok_dec, "full varint decodes cleanly");
             sub.assert_eq(dec_val, vals[i], "decoded varint value matches input");
             sub.assert_eq(cur, buf.len, "cursor advanced by exact varint length");
@@ -3299,7 +3299,7 @@ fn test_quic_packet_and_reassembly(t: lit::T&) {
         bad_long.append([1, 2, 3, 4]);
         bad_long.push(4); // SCID len
         bad_long.append([5, 6, 7, 8]);
-        quic::encode_varint(10, bad_long); // plen
+        rfc::encode_varint(10, bad_long); // plen
         bad_long.push(1); // pn
         let _, ok_l_fix = quic::parse_header(bad_long[..], 0);
         sub.assert_false(ok_l_fix, "Long header with fixed bit 0 rejected");
@@ -3310,8 +3310,8 @@ fn test_quic_packet_and_reassembly(t: lit::T&) {
         core::append_u32_be(bad_plen, rfc::QUIC_VERSION_1);
         bad_plen.push(0); // DCID len 0
         bad_plen.push(0); // SCID len 0
-        quic::encode_varint(0, bad_plen); // token len 0
-        quic::encode_varint(1, bad_plen); // plen = 1, but pn_len = 2!
+        rfc::encode_varint(0, bad_plen); // token len 0
+        rfc::encode_varint(1, bad_plen); // plen = 1, but pn_len = 2!
         bad_plen.append([0x00, 0x2A]); // 2 bytes PN
         let _, ok_plen = quic::parse_header(bad_plen[..], 0);
         sub.assert_false(ok_plen, "Long header with plen < pn_len rejected");

@@ -13,7 +13,6 @@ import .key_schedule;
 import .types;
 import .handshake_internal;
 import .ech_internal;
-import security.hpke;
 
 // Parses a single ECHConfig from raw wire bytes.
 //
@@ -83,7 +82,7 @@ fn seal_ech_inner<B>(
     info.push(0x00);
     guard info.try_append(config.raw_bytes[..]) else { return false; }
 
-    return security::hpke_seal_base(
+    return core::hpke_seal_base(
         config.public_key,
         info[..],
         outer_aad,

@@ -553,7 +553,7 @@ fn run_quic_h3_dst_scenario(world: net::DstWorld&, ep_c: u16, ep_s: u16) {
     quic::advance_state(q_srv, quic::QuicConnState.Established);
 
     // Build an HTTP/3 HEADERS + DATA request using QPACK + H3 framing.
-    let h3_settings = fingerprint::H3Settings { .. };
+    let h3_settings = rfc::H3Settings { .. };
     var h3_cli = http3::new_client_connection(h3_settings);
     var h3_srv = http3::new_server_connection(h3_settings);
     let sid, ok_sid = http3::open_request_stream(h3_cli);
@@ -757,8 +757,8 @@ fn run_quic_h3_dst_scenario(world: net::DstWorld&, ep_c: u16, ep_s: u16) {
 
     // Decode the reliably transferred HTTP/3 HEADERS + DATA frames via QPACK on server.
     var f_off: i64 = 0;
-    let f_type1, ok_ft1 = quic::decode_varint_cursor(srv_reasm[..hdr_frame_len], f_off);
-    let f_len1, ok_fl1 = quic::decode_varint_cursor(srv_reasm[..hdr_frame_len], f_off);
+    let f_type1, ok_ft1 = rfc::decode_varint_cursor(srv_reasm[..hdr_frame_len], f_off);
+    let f_len1, ok_fl1 = rfc::decode_varint_cursor(srv_reasm[..hdr_frame_len], f_off);
     assert(ok_ft1 && ok_fl1 && f_type1 == rfc::H3_FRAME_HEADERS);
     var srv_pseudo = http3::PseudoHeaders { .. };
     var srv_hdrs = http::HeaderMap { .. };
@@ -774,8 +774,8 @@ fn run_quic_h3_dst_scenario(world: net::DstWorld&, ep_c: u16, ep_s: u16) {
     assert(http::get_header(srv_hdrs, "x-quic-dst") == "lossy");
 
     var d_off: i64 = hdr_frame_len;
-    let f_type2, ok_ft2 = quic::decode_varint_cursor(srv_reasm[..h3_frame_bytes.len], d_off);
-    let f_len2, ok_fl2 = quic::decode_varint_cursor(srv_reasm[..h3_frame_bytes.len], d_off);
+    let f_type2, ok_ft2 = rfc::decode_varint_cursor(srv_reasm[..h3_frame_bytes.len], d_off);
+    let f_len2, ok_fl2 = rfc::decode_varint_cursor(srv_reasm[..h3_frame_bytes.len], d_off);
     assert(ok_ft2 && ok_fl2 && f_type2 == rfc::H3_FRAME_DATA);
     assert(srv_reasm[d_off..d_off + (f_len2 as i64)] == "QUIC_H3_DST_PAYLOAD_OK");
 }

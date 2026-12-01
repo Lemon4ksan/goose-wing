@@ -106,7 +106,7 @@ fn execute_live_h3_hop(
     let _, ok_ip = core::parse_ip_addr(chosen_ip);
     guard ok_ip else { return false; }
 
-    let h3_settings = fingerprint::H3Settings { .. };
+    let h3_settings = rfc::H3Settings { .. };
     var h3_conn = http3::new_client_connection(h3_settings);
     let sid, ok_s = http3::open_request_stream(h3_conn);
     guard ok_s else { return false; }
