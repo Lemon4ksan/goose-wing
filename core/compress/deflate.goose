@@ -2129,14 +2129,14 @@ inline fn probe_cand_len_nodict(
     has_u32:    bool,
     target_u32: u32,
 ) -> i32 {
-    let end_idx = add_sat_i64(pos, cur_len);
-    if cur_len > 0 && end_idx < src.len && src[end_idx] != src[add_sat_i64(cand_i64, cur_len)] {
+    let end_idx = pos + cur_len;
+    if cur_len > 0 && end_idx < src.len && src[end_idx] != src[cand_i64 + cur_len] {
         return 0;
     }
     if has_u32 {
         let diff4 = read_le_u32(src, cand_i64) ^ target_u32;
         if diff4 == 0 {
-            return 4 + match_len_nodict(src, add_sat_i64(pos, 4), add_sat_i64(cand_i64, 4), max_l - 4);
+            return 4 + match_len_nodict(src, pos + 4, cand_i64 + 4, max_l - 4);
         }
         if (diff4 & 0x00FFFFFF) == 0 {
             return 3;

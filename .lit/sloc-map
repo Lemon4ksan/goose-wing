@@ -8,3 +8,9 @@ Full_Pipeline_Auth_Cache_Hit | bench | server/,security/,http/ | bench/server_pr
 Full_Pipeline_Auth_Cache_Miss | bench | server/,security/,http/ | bench/server_profiling_benchmark.goose
 Full_Pipeline_Gzip_Compress | bench | core/compress/,http/,server/ | bench/server_profiling_benchmark.goose
 HTTP1_Pipelined_16x | bench | http/,wire/,server/ | bench/server_profiling_benchmark.goose
+Deflate_L1_4K | bench | core/compress/deflate.goose | bench/compress_profiling_benchmark.goose
+Deflate_L6_4K | bench | core/compress/deflate.goose | bench/compress_profiling_benchmark.goose
+Inflate_4K | bench | core/compress/deflate.goose | bench/compress_profiling_benchmark.goose
+Zstd_Compress_4K | bench | core/compress/zstd.goose | bench/compress_profiling_benchmark.goose
+Zstd_Decompress_4K | bench | core/compress/zstd.goose | bench/compress_profiling_benchmark.goose
+Brotli_Decompress_4K | bench | core/compress/brotli.goose | bench/compress_profiling_benchmark.goose

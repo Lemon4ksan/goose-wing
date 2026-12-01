@@ -1488,7 +1488,7 @@ fn switch_brotli_block(
 
 fn read_brotli_block_types(r: BrotliBitReader&, bs: BrotliBlockState&) -> CompressError {
     for i in 3 {
-        let nbt = add_sat_u32(decode_varlen_uint8(r), 1);
+        let nbt = decode_varlen_uint8(r) + 1;
         guard !r.underflow else { return CompressError.InputBufferTruncated; }
         // RFC 7932 Section 6: Encoding of Block-Switch Commands - previous and current block types initialize to 1 and 0.
         bs.num_block_types[i] = nbt;
@@ -1503,7 +1503,7 @@ fn read_brotli_block_types(r: BrotliBitReader&, bs: BrotliBlockState&) -> Compre
             bs.bt_tables.resize(3, BrotliHuffmanTable { .. });
             bs.bl_tables.resize(3, BrotliHuffmanTable { .. });
         }
-        let bt_alpha = add_sat_u32(nbt, 2) as i32;
+        let bt_alpha = (nbt + 2) as i32;
         guard read_brotli_prefix_code(r, bt_alpha, bs.bt_tables[i]) else {
             if r.underflow { return CompressError.InputBufferTruncated; }
             return CompressError.InvalidHuffmanCode;
@@ -1543,8 +1543,8 @@ fn inverse_move_to_front_transform(v: u8[:]) {
         let val = mtf[idx];
         v[i] = val;
         for k in idx {
-            let dst = sub_sat_i64(idx, k);
-            mtf[dst] = mtf[sub_sat_i64(dst, 1)];
+            let dst = idx - k;
+            mtf[dst] = mtf[dst - 1];
         }
         mtf[0] = val;
     }
@@ -1569,18 +1569,17 @@ fn decode_context_map_entries(
         let c = code as u32;
         if c == 0 {
             out_map[i] = 0;
-            i = add_sat_i64(i, 1);
+            i += 1;
         } else if c <= rlemax {
-            let base_rep = shl_sat_u64(1, c) as u32;
-            let reps = add_sat_u32(base_rep, brotli_read_bits(r, c)) as i64;
-            guard !r.underflow && add_sat_i64(i, reps) <= map_size else { return false; }
+            let reps = (((1 as u32) << c) + brotli_read_bits(r, c)) as i64;
+            guard !r.underflow && reps <= map_size - i else { return false; }
             for _ in reps {
                 out_map[i] = 0;
-                i = add_sat_i64(i, 1);
+                i += 1;
             }
         } else {
-            out_map[i] = sub_sat_u32(c, rlemax) as u8;
-            i = add_sat_i64(i, 1);
+            out_map[i] = (c - rlemax) as u8;
+            i += 1;
         }
     }
     return true;
@@ -1974,7 +1973,7 @@ fn insert_brotli_literals_ctx<B>(
             if r.underflow { return CompressError.InputBufferTruncated; }
             return CompressError.CorruptedBitstream;
         }
-        bs.block_len[0] = sub_sat_u32(bs.block_len[0], 1);
+        bs.block_len[0] -= 1;
 
         let htree_idx = resolve_literal_htree_idx(bs, prev_p1, prev_p2);
         guard htree_idx >= 0 else { return CompressError.CorruptedBitstream; }

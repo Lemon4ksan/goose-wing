@@ -1107,59 +1107,52 @@ fn huf_decode_stream_slice(r: ZstdBitReader&, table: const HufTable&, dst: u8[:]
     return decoded == count && !r.underflow && r.bit_pos == 0;
 }
 
+struct HufLane {
+    src:  const u8[:] = "",
+    dst:  u8[:]       = "",
+    ptr:  i64         = 0,
+    cont: u64         = 0,
+    dec:  i64         = 0,
+    bits: u32         = 0,
+}
+
 fn huf_decode_4streams_step(
-    src1:      const u8[:], src2: const u8[:], src3: const u8[:], src4: const u8[:],
-    ptr1:      i64&, ptr2: i64&, ptr3: i64&, ptr4: i64&,
-    bits1:     u32&, bits2: u32&, bits3: u32&, bits4: u32&,
-    cont1:     u64&, cont2: u64&, cont3: u64&, cont4: u64&,
+    lanes:     HufLane[4]&,
     t_log_u32: u32,
     rshift:    u64,
     table:     const HufTable&,
-    dst1:      u8[:], dst2: u8[:], dst3: u8[:], dst4: u8[:],
-    dec1:      i64&, dec2: i64&, dec3: i64&, dec4: i64&,
-    cnt1:      i64, cnt2: i64, cnt3: i64, cnt4: i64,
 ) -> bool {
-    refill_huf_stream_container(src1, ptr1, bits1, cont1);
-    refill_huf_stream_container(src2, ptr2, bits2, cont2);
-    refill_huf_stream_container(src3, ptr3, bits3, cont3);
-    refill_huf_stream_container(src4, ptr4, bits4, cont4);
-
-    if bits1 + t_log_u32 > 64 || bits2 + t_log_u32 > 64 || bits3 + t_log_u32 > 64 || bits4 + t_log_u32 > 64 {
-        return false;
+    for k in 4 {
+        let l .= lanes[k];
+        refill_huf_stream_container(l.src, l.ptr, l.bits, l.cont);
+        if l.bits + t_log_u32 > 64 {
+            return false;
+        }
     }
-
-    let b1 = (((cont1 << bits1) >> rshift) as! i64) & 2047;
-    let b2 = (((cont2 << bits2) >> rshift) as! i64) & 2047;
-    let b3 = (((cont3 << bits3) >> rshift) as! i64) & 2047;
-    let b4 = (((cont4 << bits4) >> rshift) as! i64) & 2047;
-
-    let e1 = table.entries[b1];
-    let e2 = table.entries[b2];
-    let e3 = table.entries[b3];
-    let e4 = table.entries[b4];
-
-    dst1[dec1] = e1.symbol; dec1++; bits1 += e1.nb_bits;
-    dst2[dec2] = e2.symbol; dec2++; bits2 += e2.nb_bits;
-    dst3[dec3] = e3.symbol; dec3++; bits3 += e3.nb_bits;
-    dst4[dec4] = e4.symbol; dec4++; bits4 += e4.nb_bits;
-
-    if dec1 < cnt1 && dec2 < cnt2 && dec3 < cnt3 && dec4 < cnt4 &&
-       bits1 + t_log_u32 <= 64 && bits2 + t_log_u32 <= 64 &&
-       bits3 + t_log_u32 <= 64 && bits4 + t_log_u32 <= 64 {
-        let b1b = (((cont1 << bits1) >> rshift) as! i64) & 2047;
-        let b2b = (((cont2 << bits2) >> rshift) as! i64) & 2047;
-        let b3b = (((cont3 << bits3) >> rshift) as! i64) & 2047;
-        let b4b = (((cont4 << bits4) >> rshift) as! i64) & 2047;
-
-        let e1b = table.entries[b1b];
-        let e2b = table.entries[b2b];
-        let e3b = table.entries[b3b];
-        let e4b = table.entries[b4b];
-
-        dst1[dec1] = e1b.symbol; dec1++; bits1 += e1b.nb_bits;
-        dst2[dec2] = e2b.symbol; dec2++; bits2 += e2b.nb_bits;
-        dst3[dec3] = e3b.symbol; dec3++; bits3 += e3b.nb_bits;
-        dst4[dec4] = e4b.symbol; dec4++; bits4 += e4b.nb_bits;
+    for k in 4 {
+        let l .= lanes[k];
+        let b = (((l.cont << l.bits) >> rshift) as! i64) & 2047;
+        let e = table.entries[b];
+        l.dst[l.dec] = e.symbol;
+        l.dec += 1;
+        l.bits += e.nb_bits;
+    }
+    var can_second = true;
+    for k in 4 {
+        let l .= lanes[k];
+        if l.dec >= l.dst.len || l.bits + t_log_u32 > 64 {
+            can_second = false;
+        }
+    }
+    if can_second {
+        for k in 4 {
+            let l .= lanes[k];
+            let b = (((l.cont << l.bits) >> rshift) as! i64) & 2047;
+            let e = table.entries[b];
+            l.dst[l.dec] = e.symbol;
+            l.dec += 1;
+            l.bits += e.nb_bits;
+        }
     }
     return true;
 }
@@ -1202,54 +1195,40 @@ fn huf_decode_4streams(
     let t_log_u32 = t_log as u32;
     let rshift = (64 - t_log_u32) as u64;
 
+    var lanes: HufLane[4] = [
+        HufLane { src: src1, dst: dst1, .. },
+        HufLane { src: src2, dst: dst2, .. },
+        HufLane { src: src3, dst: dst3, .. },
+        HufLane { src: src4, dst: dst4, .. },
+    ];
+
     if src1.len < 8 || src2.len < 8 || src3.len < 8 || src4.len < 8 || t_log == 0 {
-        var r1 = new_zstd_bit_reader(src1);
-        var r2 = new_zstd_bit_reader(src2);
-        var r3 = new_zstd_bit_reader(src3);
-        var r4 = new_zstd_bit_reader(src4);
-        return huf_decode_stream_slice(r1, table, dst1) &&
-               huf_decode_stream_slice(r2, table, dst2) &&
-               huf_decode_stream_slice(r3, table, dst3) &&
-               huf_decode_stream_slice(r4, table, dst4);
+        for k in 4 {
+            var r = new_zstd_bit_reader(lanes[k].src);
+            guard huf_decode_stream_slice(r, table, lanes[k].dst) else { return false; }
+        }
+        return true;
     }
 
-    var ptr1: i64 = 0; var bits1: u32 = 0; var cont1: u64 = 0;
-    var ptr2: i64 = 0; var bits2: u32 = 0; var cont2: u64 = 0;
-    var ptr3: i64 = 0; var bits3: u32 = 0; var cont3: u64 = 0;
-    var ptr4: i64 = 0; var bits4: u32 = 0; var cont4: u64 = 0;
-    guard init_huf_stream_reader(src1, ptr1, bits1, cont1) &&
-          init_huf_stream_reader(src2, ptr2, bits2, cont2) &&
-          init_huf_stream_reader(src3, ptr3, bits3, cont3) &&
-          init_huf_stream_reader(src4, ptr4, bits4, cont4) else {
-        return false;
+    for k in 4 {
+        let l .= lanes[k];
+        guard init_huf_stream_reader(l.src, l.ptr, l.bits, l.cont) else { return false; }
     }
 
-    var dec1: i64 = 0;
-    var dec2: i64 = 0;
-    var dec3: i64 = 0;
-    var dec4: i64 = 0;
-
-    let cnt1 = dst1.len;
-    let cnt2 = dst2.len;
-    let cnt3 = dst3.len;
-    let cnt4 = dst4.len;
-
-    while dec1 < cnt1 && dec2 < cnt2 && dec3 < cnt3 && dec4 < cnt4 {
-        let ok = huf_decode_4streams_step(
-            src1, src2, src3, src4, ptr1, ptr2, ptr3, ptr4,
-            bits1, bits2, bits3, bits4, cont1, cont2, cont3, cont4,
-            t_log_u32, rshift, table, dst1, dst2, dst3, dst4,
-            dec1, dec2, dec3, dec4, cnt1, cnt2, cnt3, cnt4,
-        );
-        guard ok else { break; }
+    while lanes[0].dec < lanes[0].dst.len
+        && lanes[1].dec < lanes[1].dst.len
+        && lanes[2].dec < lanes[2].dst.len
+        && lanes[3].dec < lanes[3].dst.len {
+        guard huf_decode_4streams_step(lanes, t_log_u32, rshift, table) else { break; }
     }
 
-    let ok1 = huf_decode_stream_tail(src1, ptr1, bits1, t_log, table, dst1, dec1, cnt1);
-    let ok2 = huf_decode_stream_tail(src2, ptr2, bits2, t_log, table, dst2, dec2, cnt2);
-    let ok3 = huf_decode_stream_tail(src3, ptr3, bits3, t_log, table, dst3, dec3, cnt3);
-    let ok4 = huf_decode_stream_tail(src4, ptr4, bits4, t_log, table, dst4, dec4, cnt4);
-
-    return ok1 && ok2 && ok3 && ok4;
+    for k in 4 {
+        let l .= lanes[k];
+        guard huf_decode_stream_tail(l.src, l.ptr, l.bits, t_log, table, l.dst, l.dec, l.dst.len) else {
+            return false;
+        }
+    }
+    return true;
 }
 
 // ---- literals section decoder (rfc 8878 section 3.1.1.3.1) ----------------
@@ -1923,7 +1902,7 @@ fn build_sequence_table_state(
     return kind != ZSTD_TBL_UNSET;
 }
 
-inline fn resolve_seq_table_view(
+fn resolve_seq_table_view(
     kind:       u8,
     def_slices: const FseEntry[:],
     def_log:    i32,
@@ -3572,7 +3551,7 @@ inline fn record_small_seq(
     };
 }
 
-inline fn probe_small_hash_match(
+fn probe_small_hash_match(
     src:        const u8[:],
     curr:       i64,
     n:          i64,
