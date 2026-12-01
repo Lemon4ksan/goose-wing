@@ -472,46 +472,71 @@ recursive fn transport_close(fd: i64, slot_idx: u16) {
     free_cipher_slot(slot_idx);
 }
 
-// Builds a self-signed X.509 v3 Ed25519 certificate in canonical ASN.1 DER format.
-fn build_test_ed25519_cert_der(
-    seed:        const u8[32]&,
+inline fn append_der_sequence<B>(body: const u8[:], out: B&) {
+    out.push(0x30);
+    if body.len >= 256 {
+        out.push(0x82);
+        out.push((body.len >> 8) as u8);
+        out.push((body.len & 0xFF) as u8);
+    } else if body.len >= 128 {
+        out.push(0x81);
+        out.push(body.len as u8);
+    } else {
+        out.push(body.len as u8);
+    }
+    out.append(body);
+}
+
+fn append_test_cert_san_ext(dns_san: const u8[:], ip_san: const u8[:], out_ext: core::ByteBuilder&) {
+    guard dns_san.len > 0 || ip_san.len > 0 else { return; }
+    var b_san_names = core::builder_init();
+    if dns_san.len > 0 {
+        b_san_names.put_u8(0x82);
+        b_san_names.put_u8(dns_san.len as u8);
+        b_san_names.put_bytes(dns_san);
+    }
+    if ip_san.len == 4 {
+        b_san_names.put_u8(0x87);
+        b_san_names.put_u8(4);
+        b_san_names.put_bytes(ip_san);
+    } else if ip_san.len > 0 {
+        var ip4: u8[4] = [0; 4];
+        if tls_internal::parse_ipv4_literal(ip_san, ip4) {
+            b_san_names.put_u8(0x87);
+            b_san_names.put_u8(4);
+            b_san_names.put_bytes(ip4[..]);
+        }
+    }
+    var b_san_seq = core::builder_init();
+    b_san_seq.put_u8(0x30);
+    b_san_seq.put_u8(b_san_names.buf.len as u8);
+    b_san_seq.put_bytes(b_san_names.buf[..]);
+
+    out_ext.put_u8(0x30);
+    out_ext.put_u8((2 + 3 + 2 + b_san_seq.buf.len) as u8);
+    out_ext.put_u8(0x06);
+    out_ext.put_u8(3);
+    out_ext.put_bytes("\x55\x1D\x11");
+    out_ext.put_u8(0x04);
+    out_ext.put_u8(b_san_seq.buf.len as u8);
+    out_ext.put_bytes(b_san_seq.buf[..]);
+}
+
+fn build_test_cert_tbs_der(
+    pub_key:     const u8[32]&,
     common_name: const u8[:],
     dns_san:     const u8[:],
     ip_san:      const u8[:],
-    out_der:     u8[..2048]&,
-) -> bool {
-    out_der.clear();
-    let kp = core::ed25519_keypair(seed);
-
+    out_tbs:     u8[..1024]&,
+) {
     var b_tbs = core::builder_init();
+    // version [0] v3(2), serial=1, sigAlg=OID_ED25519
+    b_tbs.put_bytes("\xA0\x03\x02\x01\x02\x02\x01\x01\x30\x05\x06\x03\x2B\x65\x70");
 
-    // version [0] EXPLICIT INTEGER v3 (2)
-    b_tbs.put_u8(0xA0);
-    b_tbs.put_u8(3);
-    b_tbs.put_u8(0x02);
-    b_tbs.put_u8(1);
-    b_tbs.put_u8(2);
-
-    // serialNumber (INTEGER: 1)
-    b_tbs.put_u8(0x02);
-    b_tbs.put_u8(1);
-    b_tbs.put_u8(1);
-
-    // signature (AlgorithmIdentifier: OID_ED25519)
-    b_tbs.put_u8(0x30);
-    b_tbs.put_u8(5);
-    b_tbs.put_u8(0x06);
-    b_tbs.put_u8(3);
-    b_tbs.put_bytes("\x2B\x65\x70");
-
-    // issuer (SEQUENCE OF SET OF SEQUENCE { OID_COMMON_NAME, UTF8String })
     var b_cn = core::builder_init();
     b_cn.put_u8(0x30);
-    b_cn.put_u8((2 + 3 + 2 + common_name.len) as u8);
-    b_cn.put_u8(0x06);
-    b_cn.put_u8(3);
-    b_cn.put_bytes("\x55\x04\x03");
-    b_cn.put_u8(0x0C);
+    b_cn.put_u8((7 + common_name.len) as u8);
+    b_cn.put_bytes("\x06\x03\x55\x04\x03\x0C");
     b_cn.put_u8(common_name.len as u8);
     b_cn.put_bytes(common_name);
 
@@ -523,134 +548,43 @@ fn build_test_ed25519_cert_der(
     b_issuer.put_bytes(b_cn.buf[..]);
     b_tbs.put_bytes(b_issuer.buf[..]);
 
-    // validity: 2024-01-01 to 2035-12-31
-    b_tbs.put_u8(0x30);
-    b_tbs.put_u8(30);
-    b_tbs.put_u8(0x17);
-    b_tbs.put_u8(13);
-    b_tbs.put_bytes("240101000000Z");
-    b_tbs.put_u8(0x17);
-    b_tbs.put_u8(13);
-    b_tbs.put_bytes("351231235959Z");
-
-    // subject (same as issuer)
+    // validity: 2024-01-01 to 2035-12-31, subject == issuer, SPKI (Ed25519)
+    b_tbs.put_bytes("\x30\x1E\x17\x0D240101000000Z\x17\x0D351231235959Z");
     b_tbs.put_bytes(b_issuer.buf[..]);
+    b_tbs.put_bytes("\x30\x2A\x30\x05\x06\x03\x2B\x65\x70\x03\x21\x00");
+    b_tbs.put_bytes(pub_key[..]);
 
-    // SPKI: SubjectPublicKeyInfo
+    // extensions [3] EXPLICIT: BasicConstraints (cA=true) + optional SAN
+    var b_ext = core::builder_init();
+    b_ext.put_bytes("\x30\x0C\x06\x03\x55\x1D\x13\x04\x05\x30\x03\x01\x01\xFF");
+    append_test_cert_san_ext(dns_san, ip_san, b_ext);
+    b_tbs.put_u8(0xA3);
+    b_tbs.put_u8((2 + b_ext.buf.len) as u8);
     b_tbs.put_u8(0x30);
-    b_tbs.put_u8(42);
-    b_tbs.put_u8(0x30);
-    b_tbs.put_u8(5);
-    b_tbs.put_u8(0x06);
-    b_tbs.put_u8(3);
-    b_tbs.put_bytes("\x2B\x65\x70");
-    b_tbs.put_u8(0x03);
-    b_tbs.put_u8(33);
-    b_tbs.put_u8(0x00);
-    b_tbs.put_bytes(kp.public_key[..]);
+    b_tbs.put_u8(b_ext.buf.len as u8);
+    b_tbs.put_bytes(b_ext.buf[..]);
 
-    // extensions [3] EXPLICIT
-    var b_ext_body = core::builder_init();
+    append_der_sequence(b_tbs.buf[..], out_tbs);
+}
 
-    // Extension 1: BasicConstraints (cA = true)
-    b_ext_body.put_u8(0x30);
-    b_ext_body.put_u8(12);
-    b_ext_body.put_u8(0x06);
-    b_ext_body.put_u8(3);
-    b_ext_body.put_bytes("\x55\x1D\x13");
-    b_ext_body.put_u8(0x04);
-    b_ext_body.put_u8(5);
-    b_ext_body.put_u8(0x30);
-    b_ext_body.put_u8(3);
-    b_ext_body.put_u8(0x01);
-    b_ext_body.put_u8(1);
-    b_ext_body.put_u8(0xFF);
+// Builds a self-signed X.509 v3 Ed25519 certificate in canonical ASN.1 DER format.
+fn build_test_ed25519_cert_der(
+    seed:        const u8[32]&,
+    common_name: const u8[:],
+    dns_san:     const u8[:],
+    ip_san:      const u8[:],
+    out_der:     u8[..2048]&,
+) -> bool {
+    out_der.clear();
+    let kp = core::ed25519_keypair(seed);
+    var tbs_full: u8[..1024] = [];
+    build_test_cert_tbs_der(kp.public_key, common_name, dns_san, ip_san, tbs_full);
 
-    // Extension 2: SubjectAltName (if dns_san or ip_san present)
-    if dns_san.len > 0 || ip_san.len > 0 {
-        var b_san_names = core::builder_init();
-        if dns_san.len > 0 {
-            b_san_names.put_u8(0x82);
-            b_san_names.put_u8(dns_san.len as u8);
-            b_san_names.put_bytes(dns_san);
-        }
-        if ip_san.len == 4 {
-            b_san_names.put_u8(0x87);
-            b_san_names.put_u8(4);
-            b_san_names.put_bytes(ip_san);
-        } else if ip_san.len > 0 {
-            var ip4: u8[4] = [0; 4];
-            if tls_internal::parse_ipv4_literal(ip_san, ip4) {
-                b_san_names.put_u8(0x87);
-                b_san_names.put_u8(4);
-                b_san_names.put_bytes(ip4[..]);
-            }
-        }
-
-        var b_san_seq = core::builder_init();
-        b_san_seq.put_u8(0x30);
-        b_san_seq.put_u8(b_san_names.buf.len as u8);
-        b_san_seq.put_bytes(b_san_names.buf[..]);
-
-        b_ext_body.put_u8(0x30);
-        let ext_len = 2 + 3 + 2 + b_san_seq.buf.len;
-        b_ext_body.put_u8(ext_len as u8);
-        b_ext_body.put_u8(0x06);
-        b_ext_body.put_u8(3);
-        b_ext_body.put_bytes("\x55\x1D\x11");
-        b_ext_body.put_u8(0x04);
-        b_ext_body.put_u8(b_san_seq.buf.len as u8);
-        b_ext_body.put_bytes(b_san_seq.buf[..]);
-    }
-
-    var b_ext_full = core::builder_init();
-    b_ext_full.put_u8(0xA3);
-    let ext_seq_len = 2 + b_ext_body.buf.len;
-    b_ext_full.put_u8(ext_seq_len as u8);
-    b_ext_full.put_u8(0x30);
-    b_ext_full.put_u8(b_ext_body.buf.len as u8);
-    b_ext_full.put_bytes(b_ext_body.buf[..]);
-    b_tbs.put_bytes(b_ext_full.buf[..]);
-
-    var b_tbs_full = core::builder_init();
-    b_tbs_full.put_u8(0x30);
-    if b_tbs.buf.len >= 256 {
-        b_tbs_full.put_u8(0x82);
-        b_tbs_full.put_u8((b_tbs.buf.len >> 8) as u8);
-        b_tbs_full.put_u8((b_tbs.buf.len & 0xFF) as u8);
-    } else if b_tbs.buf.len >= 128 {
-        b_tbs_full.put_u8(0x81);
-        b_tbs_full.put_u8(b_tbs.buf.len as u8);
-    } else {
-        b_tbs_full.put_u8(b_tbs.buf.len as u8);
-    }
-    b_tbs_full.put_bytes(b_tbs.buf[..]);
-
-    let sig = core::ed25519_sign(seed, b_tbs_full.buf[..]);
-
-    var b_cert_inner = core::builder_init();
-    b_cert_inner.put_bytes(b_tbs_full.buf[..]);
-    b_cert_inner.put_u8(0x30);
-    b_cert_inner.put_u8(5);
-    b_cert_inner.put_u8(0x06);
-    b_cert_inner.put_u8(3);
-    b_cert_inner.put_bytes("\x2B\x65\x70");
-    b_cert_inner.put_u8(0x03);
-    b_cert_inner.put_u8(65);
-    b_cert_inner.put_u8(0x00);
-    b_cert_inner.put_bytes(sig[..]);
-
-    out_der.push(0x30);
-    if b_cert_inner.buf.len >= 256 {
-        out_der.push(0x82);
-        out_der.push((b_cert_inner.buf.len >> 8) as u8);
-        out_der.push((b_cert_inner.buf.len & 0xFF) as u8);
-    } else if b_cert_inner.buf.len >= 128 {
-        out_der.push(0x81);
-        out_der.push(b_cert_inner.buf.len as u8);
-    } else {
-        out_der.push(b_cert_inner.buf.len as u8);
-    }
-    out_der.append(b_cert_inner.buf[..]);
+    let sig = core::ed25519_sign(seed, tbs_full[..]);
+    var b_cert = core::builder_init();
+    b_cert.put_bytes(tbs_full[..]);
+    b_cert.put_bytes("\x30\x05\x06\x03\x2B\x65\x70\x03\x41\x00");
+    b_cert.put_bytes(sig[..]);
+    append_der_sequence(b_cert.buf[..], out_der);
     return true;
 }

@@ -436,22 +436,25 @@ fn dispatch_client_egress_stage(
         } else {
             2048
         };
+        let alt_ctx = AltSvcStageCtx {
+            origin_buf:      origin_buf[..],
+            curr_path:       curr_path,
+            now_sec:         now_sec,
+            max_dict_bytes:  max_dict,
+            is_https:        is_https,
+            enable_altsvc:   session.enable_altsvc,
+            enable_hsts:     session.enable_hsts && !session.insecure_skip_verify,
+            enable_dict:     session.enable_compression_dict,
+            auto_decompress: session.auto_decompress,
+        };
         ingest_session_dictionary_response(session, is_https, origin_buf[..], out_resp, out_arena);
         return stage_client_alt_svc(
             out_resp,
             current_url,
-            is_https,
-            origin_buf[..],
-            curr_path,
-            now_sec,
+            alt_ctx,
             session.altsvc,
-            session.enable_altsvc,
             session.hsts,
-            session.enable_hsts && !session.insecure_skip_verify,
             session.dict_cache,
-            session.enable_compression_dict,
-            max_dict,
-            session.auto_decompress,
             out_arena,
         );
     }

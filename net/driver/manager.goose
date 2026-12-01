@@ -14,6 +14,30 @@ import net.driver.af_xdp;
 import net.driver.dpdk;
 import net.driver.smartnic;
 
+struct DriverProbeSpec {
+    supported:  bool,
+    on_host:    bool,
+    probe_code: i32,
+    caps:       u32,
+    ok_msg:     const u8[:],
+    fail_msg:   const u8[:],
+    unsup_msg:  const u8[:],
+}
+
+inline fn apply_driver_probe_spec(res: DriverProbeResult&, spec: DriverProbeSpec) {
+    guard spec.supported else {
+        res.available = false;
+        res.capabilities = CAP_NONE;
+        res.error_code = ERR_ENOSYS;
+        let _ = res.reason.try_set(spec.unsup_msg);
+        return;
+    }
+    res.error_code = if spec.on_host { spec.probe_code } else { ERR_SUCCESS };
+    res.available = (res.error_code == ERR_SUCCESS);
+    res.capabilities = if res.available { spec.caps } else { CAP_NONE };
+    let _ = res.reason.try_set(if res.available { spec.ok_msg } else { spec.fail_msg });
+}
+
 // Probes availability and capabilities of a driver on a specific target platform
 fn probe_transport_driver_for_platform(kind: TransportDriverKind, plat: TargetPlatform) -> DriverProbeResult {
     let effective_kind = if kind == TransportDriverKind.Auto {
@@ -26,186 +50,98 @@ fn probe_transport_driver_for_platform(kind: TransportDriverKind, plat: TargetPl
     } else {
         kind
     };
-
+    let host = detect_target_platform();
     var res = DriverProbeResult { kind: effective_kind, .. };
 
     if effective_kind == TransportDriverKind.Standard {
         res.available = true;
-        res.capabilities = CAP_NONE;
         res.error_code = ERR_SUCCESS;
         let _ = res.reason.try_set("Standard OS socket driver (cross-platform zero-dependency)");
         return res;
     }
-
     if effective_kind == TransportDriverKind.WindowsRIO {
-        if plat == TargetPlatform.Windows {
-            let host = detect_target_platform();
-            if host == TargetPlatform.Windows {
-                let probe_code = native_rio_probe();
-                res.available = (probe_code == ERR_SUCCESS);
-                res.error_code = probe_code;
-            } else {
-                res.available = true;
-                res.error_code = ERR_SUCCESS;
-            }
-            if res.available {
-                res.capabilities = CAP_KERNEL_BYPASS | CAP_ZERO_COPY | CAP_PAGE_LOCKED_BUFFERS | CAP_BATCH_IO;
-                let _ = res.reason.try_set("Windows Registered I/O (RIO) active via mswsock.dll kernel-bypass");
-            } else {
-                res.capabilities = CAP_NONE;
-                let _ = res.reason.try_set("Windows RIO probe failed via mswsock.dll");
-            }
-        } else {
-            res.available = false;
-            res.capabilities = CAP_NONE;
-            res.error_code = ERR_ENOSYS;
-            let _ = res.reason.try_set("Windows RIO is only supported on Windows 8+ / Server 2012+ (mswsock.dll)");
-        }
+        let on_host = plat == TargetPlatform.Windows && host == TargetPlatform.Windows;
+        apply_driver_probe_spec(res, DriverProbeSpec {
+            supported:  plat == TargetPlatform.Windows,
+            on_host:    on_host,
+            probe_code: if on_host { native_rio_probe() } else { ERR_SUCCESS },
+            caps:       CAP_KERNEL_BYPASS | CAP_ZERO_COPY | CAP_PAGE_LOCKED_BUFFERS | CAP_BATCH_IO,
+            ok_msg:     "Windows Registered I/O (RIO) active via mswsock.dll kernel-bypass",
+            fail_msg:   "Windows RIO probe failed via mswsock.dll",
+            unsup_msg:  "Windows RIO is only supported on Windows 8+ / Server 2012+ (mswsock.dll)",
+        });
         return res;
     }
-
     if effective_kind == TransportDriverKind.IoUring {
-        guard plat == TargetPlatform.Linux else {
-            res.available = false;
-            res.capabilities = CAP_NONE;
-            res.error_code = ERR_ENOSYS;
-            let _ = res.reason.try_set("io_uring requires Linux 6.1+ kernel (io_uring_queue_init)");
-            return res;
+        let on_host = plat == TargetPlatform.Linux && host == TargetPlatform.Linux;
+        var caps = CAP_RING_COMPLETION | CAP_ZERO_COPY | CAP_BATCH_IO |
+            CAP_DIRECT_DESCRIPTORS | CAP_MULTISHOT_RECV;
+        if plat == TargetPlatform.Linux && (!on_host || smartnic_probe_ktls()) {
+            caps |= CAP_NIC_TLS_OFFLOAD;
         }
-
-        let host = detect_target_platform();
-        if host == TargetPlatform.Linux {
-            let probe_code = native_uring_probe();
-            res.available = (probe_code == ERR_SUCCESS);
-            res.error_code = probe_code;
-        } else {
-            res.available = true;
-            res.error_code = ERR_SUCCESS;
-        }
-
-        if res.available {
-            res.capabilities = CAP_RING_COMPLETION | CAP_ZERO_COPY | CAP_BATCH_IO |
-                CAP_DIRECT_DESCRIPTORS | CAP_MULTISHOT_RECV;
-            if host != TargetPlatform.Linux || smartnic_probe_ktls() {
-                res.capabilities |= CAP_NIC_TLS_OFFLOAD;
-            }
-            let _ = res.reason.try_set("Linux io_uring active via kernel submission/completion ring queues");
-        } else {
-            res.capabilities = CAP_NONE;
-            let _ = res.reason.try_set("Linux io_uring probe failed on current kernel");
-        }
+        apply_driver_probe_spec(res, DriverProbeSpec {
+            supported:  plat == TargetPlatform.Linux,
+            on_host:    on_host,
+            probe_code: if on_host { native_uring_probe() } else { ERR_SUCCESS },
+            caps:       caps,
+            ok_msg:     "Linux io_uring active via kernel submission/completion ring queues",
+            fail_msg:   "Linux io_uring probe failed on current kernel",
+            unsup_msg:  "io_uring requires Linux 6.1+ kernel (io_uring_queue_init)",
+        });
         return res;
     }
-
     if effective_kind == TransportDriverKind.Kqueue {
-        if plat == TargetPlatform.Darwin {
-            let host = detect_target_platform();
-            if host == TargetPlatform.Darwin {
-                let probe_code = native_kqueue_probe();
-                res.available = (probe_code == ERR_SUCCESS);
-                res.error_code = probe_code;
-            } else {
-                res.available = true;
-                res.error_code = ERR_SUCCESS;
-            }
-            if res.available {
-                res.capabilities = CAP_BATCH_IO | CAP_RING_COMPLETION | CAP_DIRECT_DESCRIPTORS | CAP_EXACT_BUF_METRICS;
-                let _ = res.reason.try_set("macOS / Darwin kqueue event multiplexing active via kevent");
-            } else {
-                res.capabilities = CAP_NONE;
-                let _ = res.reason.try_set("macOS kqueue probe failed on current Darwin kernel");
-            }
-        } else {
-            res.available = false;
-            res.capabilities = CAP_NONE;
-            res.error_code = ERR_ENOSYS;
-            let _ = res.reason.try_set("kqueue is only supported on macOS / BSD (sys/event.h)");
-        }
+        let on_host = plat == TargetPlatform.Darwin && host == TargetPlatform.Darwin;
+        apply_driver_probe_spec(res, DriverProbeSpec {
+            supported:  plat == TargetPlatform.Darwin,
+            on_host:    on_host,
+            probe_code: if on_host { native_kqueue_probe() } else { ERR_SUCCESS },
+            caps:       CAP_BATCH_IO | CAP_RING_COMPLETION | CAP_DIRECT_DESCRIPTORS | CAP_EXACT_BUF_METRICS,
+            ok_msg:     "macOS / Darwin kqueue event multiplexing active via kevent",
+            fail_msg:   "macOS kqueue probe failed on current Darwin kernel",
+            unsup_msg:  "kqueue is only supported on macOS / BSD (sys/event.h)",
+        });
         return res;
     }
-
     if effective_kind == TransportDriverKind.AfXdp {
-        if plat == TargetPlatform.Linux {
-            let host = detect_target_platform();
-            if host == TargetPlatform.Linux {
-                let probe_code = native_af_xdp_probe();
-                res.available = (probe_code == ERR_SUCCESS);
-                res.error_code = probe_code;
-            } else {
-                res.available = true;
-                res.error_code = ERR_SUCCESS;
-            }
-            if res.available {
-                res.capabilities = CAP_KERNEL_BYPASS | CAP_ZERO_COPY | CAP_PAGE_LOCKED_BUFFERS | CAP_AF_XDP_UMEM;
-                let _ = res.reason.try_set("Linux AF_XDP (XSK) active via zero-copy UMEM ring buffer");
-            } else {
-                res.capabilities = CAP_NONE;
-                let _ = res.reason.try_set("Linux AF_XDP probe failed on current kernel");
-            }
-        } else {
-            res.available = false;
-            res.capabilities = CAP_NONE;
-            res.error_code = ERR_ENOSYS;
-            let _ = res.reason.try_set("AF_XDP is only supported on Linux 5.4+ (linux/if_xdp.h)");
-        }
+        let on_host = plat == TargetPlatform.Linux && host == TargetPlatform.Linux;
+        apply_driver_probe_spec(res, DriverProbeSpec {
+            supported:  plat == TargetPlatform.Linux,
+            on_host:    on_host,
+            probe_code: if on_host { native_af_xdp_probe() } else { ERR_SUCCESS },
+            caps:       CAP_KERNEL_BYPASS | CAP_ZERO_COPY | CAP_PAGE_LOCKED_BUFFERS | CAP_AF_XDP_UMEM,
+            ok_msg:     "Linux AF_XDP (XSK) active via zero-copy UMEM ring buffer",
+            fail_msg:   "Linux AF_XDP probe failed on current kernel",
+            unsup_msg:  "AF_XDP is only supported on Linux 5.4+ (linux/if_xdp.h)",
+        });
         return res;
     }
-
     if effective_kind == TransportDriverKind.Dpdk {
-        if plat == TargetPlatform.Linux {
-            let host = detect_target_platform();
-            if host == TargetPlatform.Linux {
-                let probe_code = native_dpdk_probe();
-                res.available = (probe_code == ERR_SUCCESS);
-                res.error_code = probe_code;
-            } else {
-                res.available = true;
-                res.error_code = ERR_SUCCESS;
-            }
-            if res.available {
-                res.capabilities = CAP_KERNEL_BYPASS | CAP_ZERO_COPY | CAP_BATCH_IO | CAP_DPDK_PMD;
-                let _ = res.reason.try_set("DPDK Poll Mode Driver active via direct PCIe BAR mapping");
-            } else {
-                res.capabilities = CAP_NONE;
-                let _ = res.reason.try_set("DPDK Poll Mode Driver probe failed on current Linux host");
-            }
-        } else {
-            res.available = false;
-            res.capabilities = CAP_NONE;
-            res.error_code = ERR_ENOSYS;
-            let _ = res.reason.try_set("DPDK Poll Mode Driver requires Linux VFIO/UIO PCIe BAR mapping");
-        }
+        let on_host = plat == TargetPlatform.Linux && host == TargetPlatform.Linux;
+        apply_driver_probe_spec(res, DriverProbeSpec {
+            supported:  plat == TargetPlatform.Linux,
+            on_host:    on_host,
+            probe_code: if on_host { native_dpdk_probe() } else { ERR_SUCCESS },
+            caps:       CAP_KERNEL_BYPASS | CAP_ZERO_COPY | CAP_BATCH_IO | CAP_DPDK_PMD,
+            ok_msg:     "DPDK Poll Mode Driver active via direct PCIe BAR mapping",
+            fail_msg:   "DPDK Poll Mode Driver probe failed on current Linux host",
+            unsup_msg:  "DPDK Poll Mode Driver requires Linux VFIO/UIO PCIe BAR mapping",
+        });
         return res;
     }
-
     if effective_kind == TransportDriverKind.SmartNicOffload {
-        if plat == TargetPlatform.Linux || plat == TargetPlatform.Windows {
-            let host = detect_target_platform();
-            if host == TargetPlatform.Linux || host == TargetPlatform.Windows {
-                let probe_code = native_smartnic_probe();
-                res.available = (probe_code == ERR_SUCCESS);
-                res.error_code = probe_code;
-            } else {
-                res.available = true;
-                res.error_code = ERR_SUCCESS;
-            }
-            if res.available {
-                res.capabilities = CAP_ZERO_COPY | CAP_NIC_TLS_OFFLOAD;
-                let _ = res.reason.try_set("SmartNIC hardware kTLS offload active ");
-                let _ = res.reason.try_append("(Mellanox ConnectX / BlueField / Windows Chimney)");
-            } else {
-                res.capabilities = CAP_NONE;
-                let _ = res.reason.try_set("SmartNIC probe failed or no compatible hardware offload found");
-            }
-        } else {
-            res.available = false;
-            res.capabilities = CAP_NONE;
-            res.error_code = ERR_ENOSYS;
-            let _ = res.reason.try_set("SmartNIC kTLS offload is only supported on Linux 4.17+ / Windows Server");
-        }
-        return res;
+        let supp = plat == TargetPlatform.Linux || plat == TargetPlatform.Windows;
+        let on_host = supp && (host == TargetPlatform.Linux || host == TargetPlatform.Windows);
+        apply_driver_probe_spec(res, DriverProbeSpec {
+            supported:  supp,
+            on_host:    on_host,
+            probe_code: if on_host { native_smartnic_probe() } else { ERR_SUCCESS },
+            caps:       CAP_ZERO_COPY | CAP_NIC_TLS_OFFLOAD,
+            ok_msg:     "SmartNIC hardware kTLS offload active (Mellanox ConnectX / BlueField / Windows Chimney)",
+            fail_msg:   "SmartNIC probe failed or no compatible hardware offload found",
+            unsup_msg:  "SmartNIC kTLS offload is only supported on Linux 4.17+ / Windows Server",
+        });
     }
-
     return res;
 }
 

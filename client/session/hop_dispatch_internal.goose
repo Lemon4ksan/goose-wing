@@ -374,13 +374,22 @@ fn execute_live_network_hop(
 
     let pool_key = build_live_hop_pool_key(session, ctx, host_str, port_num, is_https, proxy_chain);
     let first_ip = if dns_candidates.len > 0 { dns_candidates[0].ip[..] } else { "" };
-    let conn_t = calc_phase_timeout_ms(session.connect_timeout_ms, session.timeout_ms, ctx.timeout_ms);
-    let tls_t = calc_phase_timeout_ms(session.tls_handshake_timeout_ms, session.timeout_ms, ctx.timeout_ms);
+    let dial_spec = PooledDialSpec {
+        proxy_url:          eff_proxy_url[..],
+        host_str:           host_str,
+        ech_list:           ech_list[..],
+        port_num:           port_num,
+        is_https:           is_https,
+        connect_timeout_ms: calc_phase_timeout_ms(session.connect_timeout_ms, session.timeout_ms, ctx.timeout_ms),
+        tls_timeout_ms:     calc_phase_timeout_ms(session.tls_handshake_timeout_ms, session.timeout_ms, ctx.timeout_ms),
+        now_sec:            now_sec,
+        now_ms:             now_ms,
+        now_ns:             now_ns,
+    };
     var conn_id, has_pooled = session.pool.acquire_pooled_connection(pool_key, first_ip, now_ns);
     if !has_pooled {
         let new_id, conn_err = establish_pooled_connection(
-            session, pool_key, eff_proxy_url[..], proxy_chain, host_str, port_num, is_https,
-            dns_candidates[..], ech_list[..], conn_t, tls_t, now_sec, now_ms, now_ns,
+            session, pool_key, proxy_chain, dns_candidates[..], dial_spec,
         );
         guard http::ok(conn_err) else { return conn_err; }
         conn_id = new_id;
@@ -393,8 +402,7 @@ fn execute_live_network_hop(
         http::reset_response(resp);
         http::reset_overflow_arena(out_arena);
         let ded_id, ded_err = establish_pooled_connection(
-            session, pool_key, eff_proxy_url[..], proxy_chain, host_str, port_num, is_https,
-            dns_candidates[..], ech_list[..], conn_t, tls_t, now_sec, now_ms, now_ns,
+            session, pool_key, proxy_chain, dns_candidates[..], dial_spec,
         );
         guard http::ok(ded_err) else { return ded_err; }
         return dispatch_acquired_pooled_hop(
