@@ -335,7 +335,7 @@ inline fn dispatch_expired_registration(
     return true;
 }
 
-inline fn advance_coarse_clock(p: net::Poller&, now_ns: u64) -> u64, u64, bool {
+fn advance_coarse_clock(p: net::Poller&, now_ns: u64) -> u64, u64, bool {
     guard p.last_coarse_tick_ns > 0 else {
         p.last_coarse_tick_ns = now_ns;
         return 0, 0, false;
@@ -691,7 +691,7 @@ fn rio_map_completions_to_events(
     return added;
 }
 
-inline fn map_kevent_to_poll_flags(kev: const Kevent&) -> u32, bool {
+fn map_kevent_to_poll_flags(kev: const Kevent&) -> u32, bool {
     var flags: u32 = core::POLL_NONE;
     if kev.filter == EVFILT_READ {
         flags |= core::POLL_READ;

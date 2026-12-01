@@ -518,17 +518,12 @@ fn emit_h3_stream_reset(slot_idx: i64, st_idx: i64, error_code: u64) -> bool {
 
 inline fn reset_qpack_table_in_place(tbl: QpackTable&, max_cap: u64, max_blk: u32, init_cap: u64) {
     core::secure_zeroize_slice(tbl.arena[..]);
-    tbl.capacity_bytes = min(init_cap, max_cap);
-    tbl.max_capacity_bytes = max_cap;
-    tbl.used_bytes = 0;
-    tbl.insert_count = 0;
-    tbl.known_rcvd_count = 0;
-    tbl.draining_index = 0;
-    tbl.max_blocked = max_blk;
-    tbl.arena_write_pos = 0;
-    tbl.blocked_streams.clear();
-    tbl.unacked_sections.clear();
-    tbl.entries.clear();
+    tbl = QpackTable {
+        capacity_bytes:     min(init_cap, max_cap),
+        max_capacity_bytes: max_cap,
+        max_blocked:        max_blk,
+        ..
+    };
 }
 
 fn reset_h3_edge_slot(slot_idx: i64, gen: u64) {
@@ -538,54 +533,22 @@ fn reset_h3_edge_slot(slot_idx: i64, gen: u64) {
     if slot.qenc_rx_buf.len > 0 { core::secure_zeroize_slice(slot.qenc_rx_buf[..]); }
     if slot.qdec_rx_buf.len > 0 { core::secure_zeroize_slice(slot.qdec_rx_buf[..]); }
     if slot.ctrl_payload_buf.len > 0 { core::secure_zeroize_slice(slot.ctrl_payload_buf[..]); }
-    slot.active = true;
-    slot.generation = gen;
-    slot.conn_failed = false;
-    slot.has_peer_ctrl = false;
-    slot.peer_ctrl_stream_id = 0;
-    slot.has_peer_qenc = false;
-    slot.peer_qenc_stream_id = 0;
-    slot.has_peer_qdec = false;
-    slot.peer_qdec_stream_id = 0;
-    slot.peer_settings_received = false;
-    slot.peer_settings = fingerprint::H3Settings { .. };
-    slot.local_settings = fingerprint::H3Settings { .. };
-    slot.peer_goaway_seen = false;
-    slot.peer_goaway_id = 0;
-    slot.has_max_push_id = false;
-    slot.max_push_id = 0;
-    slot.ctrl_stage = H3EdgeCtrlStage.ReadHeader;
-    slot.ctrl_hdr_buf.clear();
-    slot.ctrl_frame_type = 0;
-    slot.ctrl_remaining = 0;
-    slot.ctrl_payload_buf.clear();
-    slot.ctrl_empty_streak = 0;
-    slot.qenc_rx_buf.clear();
-    slot.qdec_rx_buf.clear();
-    slot.uni_pending.clear();
-    slot.ignored_uni_head = -1;
-    slot.ignored_uni_count = 0;
+    core::secure_zeroize_slice(slot.qpack_dec_table.arena[..]);
+    core::secure_zeroize_slice(slot.qpack_enc_table.arena[..]);
+    slot = H3EdgeSlot {
+        active:     true,
+        generation: gen,
+        tiny_data_limiter: core::TokenBucket {
+            tokens:         H3_EDGE_TINY_DATA_BURST,
+            burst:          H3_EDGE_TINY_DATA_BURST,
+            rate_per_sec:   H3_EDGE_TINY_DATA_RATE,
+            last_refill_ms: current_h3_edge_ms(),
+        },
+        ..
+    };
     // RFC 9204 Section 3.2.1: Dynamic Table Capacity - Initial decoder capacity MUST be 0 until instructed.
     reset_qpack_table_in_place(slot.qpack_dec_table, H3_EDGE_QPACK_DEFAULT_CAP, H3_EDGE_QPACK_DEFAULT_BLOCKED, 0);
     reset_qpack_table_in_place(slot.qpack_enc_table, H3_EDGE_QPACK_DEFAULT_CAP, H3_EDGE_QPACK_DEFAULT_BLOCKED, 0);
-    slot.stream_head = -1;
-    slot.stream_count = 0;
-    slot.reset_bidi_ids.clear();
-    slot.has_reset_bidi_floor = false;
-    slot.reset_bidi_floor = 0;
-    slot.ev_head = -1;
-    slot.ev_tail = -1;
-    slot.queued_events = 0;
-    slot.queued_data_chunks = 0;
-    slot.ev_data_buf.clear();
-    slot.ev_hdr_entries.clear();
-    slot.ev_hdr_raw.clear();
-    slot.tiny_data_limiter = core::TokenBucket {
-        tokens:         H3_EDGE_TINY_DATA_BURST,
-        burst:          H3_EDGE_TINY_DATA_BURST,
-        rate_per_sec:   H3_EDGE_TINY_DATA_RATE,
-        last_refill_ms: current_h3_edge_ms(),
-    };
 }
 
 fn free_h3_stream_slot(st_idx: i64) {
@@ -871,44 +834,14 @@ fn h3_edge_close(sess: H3EdgeSession&) {
         ev = next_ev;
     }
     clear_ignored_uni_streams(slot);
-    slot.stream_head = -1;
-    slot.stream_count = 0;
-    slot.ev_head = -1;
-    slot.ev_tail = -1;
-    slot.queued_events = 0;
-    slot.queued_data_chunks = 0;
     if slot.qenc_rx_buf.len > 0 { core::secure_zeroize_slice(slot.qenc_rx_buf[..]); }
     if slot.qdec_rx_buf.len > 0 { core::secure_zeroize_slice(slot.qdec_rx_buf[..]); }
     if slot.ctrl_payload_buf.len > 0 { core::secure_zeroize_slice(slot.ctrl_payload_buf[..]); }
+    if slot.ev_data_buf.len > 0 { core::secure_zeroize_slice(slot.ev_data_buf[..]); }
+    if slot.ev_hdr_raw.len > 0 { core::secure_zeroize_slice(slot.ev_hdr_raw[..]); }
     core::secure_zeroize_slice(slot.qpack_dec_table.arena[..]);
     core::secure_zeroize_slice(slot.qpack_enc_table.arena[..]);
-    slot.qenc_rx_buf.clear();
-    slot.qdec_rx_buf.clear();
-    slot.ctrl_payload_buf.clear();
-    slot.qpack_dec_table.blocked_streams.clear();
-    slot.qpack_dec_table.unacked_sections.clear();
-    slot.qpack_dec_table.entries.clear();
-    slot.qpack_dec_table.used_bytes = 0;
-    slot.qpack_dec_table.arena_write_pos = 0;
-    slot.qpack_enc_table.blocked_streams.clear();
-    slot.qpack_enc_table.unacked_sections.clear();
-    slot.qpack_enc_table.entries.clear();
-    slot.qpack_enc_table.used_bytes = 0;
-    slot.qpack_enc_table.arena_write_pos = 0;
-    slot.reset_bidi_ids.clear();
-    slot.has_reset_bidi_floor = false;
-    slot.reset_bidi_floor = 0;
-    if slot.ev_data_buf.len > 0 {
-        core::secure_zeroize_slice(slot.ev_data_buf[..]);
-    }
-    slot.ev_data_buf.clear();
-    slot.ev_hdr_entries.clear();
-    if slot.ev_hdr_raw.len > 0 {
-        core::secure_zeroize_slice(slot.ev_hdr_raw[..]);
-    }
-    slot.ev_hdr_raw.clear();
-    slot.active = false;
-    slot.generation = 0;
+    slot = H3EdgeSlot { .. };
     g_h3_edge_free_slots.push(slot_idx);
     sess.slot_idx = -1;
     sess.generation = 0;

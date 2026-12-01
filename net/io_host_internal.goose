@@ -121,7 +121,7 @@ inline fn host_slot_link(host: const net::Host&, slot: i64) -> core::IoLink {
     return core::make_io_link(host.links[slot].owner, host.links[slot].gen, slot as u32);
 }
 
-inline fn host_match_link(host: const net::Host&, link: core::IoLink) -> i64, bool {
+fn host_match_link(host: const net::Host&, link: core::IoLink) -> i64, bool {
     guard host.is_open && core::io_link_is_valid(link) else { return -1, false; }
     let slot = core::io_link_slot(link);
     guard slot >= 0 && slot < host.links.len else { return -1, false; }
@@ -131,7 +131,7 @@ inline fn host_match_link(host: const net::Host&, link: core::IoLink) -> i64, bo
     return slot, true;
 }
 
-inline fn host_match_any_link(host: const net::Host&, link: core::IoLink) -> i64, bool, bool {
+fn host_match_any_link(host: const net::Host&, link: core::IoLink) -> i64, bool, bool {
     guard host.is_open && core::io_link_is_valid(link) else { return -1, false, false; }
     let slot = core::io_link_slot(link);
     guard slot >= 0 && slot < host.links.len else { return -1, false, false; }
@@ -149,17 +149,7 @@ inline fn host_uring_tag(op: u64, gen: u16, slot: i64) -> u64 {
     return hi | mid | ((slot as u64) & 0xFFFFFFFF);
 }
 
-inline fn host_match_uring_tag(host: const net::Host&, user_data: u64) -> u64, i64, bool {
-    guard user_data != HOST_URING_CANCEL_TAG else { return 0, -1, false; }
-    let op = (user_data >> HOST_URING_OP_SHIFT) & 0xFFFF;
-    let gen = ((user_data >> HOST_URING_GEN_SHIFT) & 0xFFFF) as u16;
-    let slot = (user_data & 0xFFFFFFFF) as i64;
-    guard slot >= 0 && slot < host.links.len else { return 0, -1, false; }
-    guard host.links[slot].in_use && host.links[slot].gen == gen && gen != 0 else { return 0, -1, false; }
-    return op, slot, true;
-}
-
-inline fn host_match_any_uring_tag(host: const net::Host&, user_data: u64) -> u64, i64, bool, bool {
+fn host_match_any_uring_tag(host: const net::Host&, user_data: u64) -> u64, i64, bool, bool {
     guard user_data != HOST_URING_CANCEL_TAG else { return 0, -1, false, false; }
     let op = (user_data >> HOST_URING_OP_SHIFT) & 0xFFFF;
     let gen = ((user_data >> HOST_URING_GEN_SHIFT) & 0xFFFF) as u16;
@@ -639,7 +629,7 @@ inline fn post_rio_slot_recv(host: net::Host&, slot: i64) -> bool {
     return true;
 }
 
-inline fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, core::IoError {
+fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, core::IoError {
     if host.links[slot].tx_inflight || host.links[slot].tx_notif_pending {
         host.links[slot].want_write = true;
         return 0, core::IoError.WouldBlock;

@@ -119,7 +119,7 @@ inline fn dst_sync_clock(world: net::DstWorld&, target_ns: u64) {
     core::sim_clock_set(clamped);
 }
 
-inline fn dst_append_payload(world: net::DstWorld&, data: const u8[:]) -> i64, i32 {
+fn dst_append_payload(world: net::DstWorld&, data: const u8[:]) -> i64, i32 {
     let off = world.payload_arena.len;
     if data.len > 0 {
         world.payload_arena.append(data);
@@ -171,7 +171,7 @@ inline fn dst_maybe_reclaim_arena(world: net::DstWorld&) {
     }
 }
 
-inline fn dst_tcp_dir_avail_window(link: const net::DstTcpLink&, dir: net::DstDir) -> i64, bool {
+fn dst_tcp_dir_avail_window(link: const net::DstTcpLink&, dir: net::DstDir) -> i64, bool {
     if dir == net::DstDir.BToA {
         guard !link.rx_paused_b_to_a else { return 0, false; }
         let used = core::add_sat_i64(link.rx_b_to_a.count, link.inflight_b_to_a);

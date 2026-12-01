@@ -1266,7 +1266,7 @@ fn udp_recvfrom_dual(
 }
 
 // Canonicalizes an IPv4 or IPv6 literal, collapsing IPv4-mapped IPv6 (`::ffff:a.b.c.d`) to IPv4.
-inline fn canonicalize_udp_peer_ip(raw: const u8[:]) -> core::IpAddr, bool {
+fn canonicalize_udp_peer_ip(raw: const u8[:]) -> core::IpAddr, bool {
     let addr, ok = core::parse_ip_addr(raw);
     guard ok else { return addr, false; }
     guard addr.family == core::IpFamily.V6 else { return addr, true; }

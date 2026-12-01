@@ -134,11 +134,10 @@ fn has_bare_cr_or_lf(s: const u8[:]) -> bool {
     for i in n {
         let b = s[i];
         if b == '\r' {
-            let nxt = core::add_sat_i64(i, 1);
-            guard nxt < n && s[nxt] == '\n' else { return true; }
+            guard i + 1 < n && s[i + 1] == '\n' else { return true; }
         }
         if b == '\n' {
-            guard i > 0 && s[core::sub_sat_i64(i, 1)] == '\r' else { return true; }
+            guard i > 0 && s[i - 1] == '\r' else { return true; }
         }
     }
     return false;
@@ -230,19 +229,18 @@ fn decode_query_component<B>(raw: const u8[:], out: B&) -> bool {
         let b = raw[idx];
         if b == '+' {
             guard buf_push(out, ' ') else { return false; }
-            idx = core::add_sat_i64(idx, 1);
+            idx += 1;
             continue;
         }
         if b == '%' {
-            let end_hex = core::add_sat_i64(idx, 3);
-            guard end_hex <= total else { return false; }
-            let dec_byte, ok_hex = core::parse_u8_hex(raw[core::add_sat_i64(idx, 1)..end_hex]);
+            guard idx + 3 <= total else { return false; }
+            let dec_byte, ok_hex = core::parse_u8_hex(raw[idx + 1..idx + 3]);
             guard ok_hex && buf_push(out, dec_byte) else { return false; }
-            idx = end_hex;
+            idx += 3;
             continue;
         }
         guard buf_push(out, b) else { return false; }
-        idx = core::add_sat_i64(idx, 1);
+        idx += 1;
     }
     committed = true;
     return true;
@@ -294,19 +292,17 @@ fn record_request_header_line(
 
     let name = line[..col];
     guard is_valid_token(name) else { return ParseStatus.BadRequest; }
-    let raw_val = line[core::add_sat_i64(col, 1)..];
+    let raw_val = line[col + 1..];
     let lead = core::trim_lws_start(raw_val);
     let trimmed = core::trim_lws_end(lead);
     guard is_valid_field_value(trimmed) else { return ParseStatus.BadRequest; }
 
-    let lead_skip = core::sub_sat_i64(raw_val.len, lead.len);
-    let v_start = core::add_sat_i64(core::add_sat_i64(line_start, core::add_sat_i64(col, 1)), lead_skip);
-    let v_end = core::add_sat_i64(v_start, trimmed.len);
+    let v_start = line_start + col + 1 + (raw_val.len - lead.len);
     let hs = HeaderSlice {
         name_start: line_start as u16,
-        name_end:   core::add_sat_i64(line_start, col) as u16,
+        name_end:   (line_start + col) as u16,
         val_start:  v_start as u16,
-        val_end:    v_end as u16,
+        val_end:    (v_start + trimmed.len) as u16,
     };
     guard buf_push(req.headers, hs) else { return ParseStatus.HeadersTooLarge; }
     return apply_request_framing_header(name, trimmed, req);
@@ -461,27 +457,23 @@ fn parse_next_chunk_span(src: const u8[:], cursor: i64&) -> i64, i64, ParseStatu
     guard pos >= 0 && pos < total else { return 0, 0, ParseStatus.Incomplete; }
     let crlf = core::find_crlf(src[pos..]);
     if crlf < 0 {
-        let check_end = if src[core::sub_sat_i64(total, 1)] == '\r' {
-            core::sub_sat_i64(total, 1)
-        } else {
-            total
-        };
+        let check_end = if src[total - 1] == '\r' { total - 1 } else { total };
         if has_bare_cr_or_lf(src[pos..check_end]) { return 0, 0, ParseStatus.BadRequest; }
         return 0, 0, ParseStatus.Incomplete;
     }
-    let line = src[pos..core::add_sat_i64(pos, crlf)];
+    let line = src[pos..pos + crlf];
     guard !has_bare_cr_or_lf(line) else { return 0, 0, ParseStatus.BadRequest; }
     var chunk_u: u64 = 0;
     guard is_valid_chunk_size_and_ext(line, chunk_u) else { return 0, 0, ParseStatus.BadRequest; }
     guard chunk_u <= (MAX_H1_BODY_BYTES as u64) else { return 0, 0, ParseStatus.PayloadTooLarge; }
-    let data_start = core::add_sat_i64(core::add_sat_i64(pos, crlf), 2);
-    let data_end = core::add_sat_i64(data_start, chunk_u as i64);
-    let next_pos = core::add_sat_i64(data_end, 2);
+    let data_start = pos + crlf + 2;
+    let data_end = data_start + (chunk_u as i64);
+    let next_pos = data_end + 2;
     if data_end < total && src[data_end] != '\r' {
         return 0, 0, ParseStatus.BadRequest;
     }
     guard next_pos <= total else { return 0, 0, ParseStatus.Incomplete; }
-    guard src[data_end] == '\r' && src[core::add_sat_i64(data_end, 1)] == '\n' else {
+    guard src[data_end] == '\r' && src[data_end + 1] == '\n' else {
         return 0, 0, ParseStatus.BadRequest;
     }
     cursor = next_pos;
@@ -496,7 +488,8 @@ fn parse_next_chunk_span(src: const u8[:], cursor: i64&) -> i64, i64, ParseStatu
 fn scan_chunked_framing(src: const u8[:]) -> i64, ParseStatus {
     var cursor:     i64 = 0;
     var total_body: i64 = 0;
-    while cursor < src.len {
+    let total = src.len;
+    while cursor < total {
         let d_start, d_end, st = parse_next_chunk_span(src, cursor);
         guard st == ParseStatus.Complete else { return 0, st; }
         if d_start == d_end { return cursor, ParseStatus.Complete; }
@@ -516,7 +509,8 @@ fn decode_chunked_body<B>(raw_chunked: const u8[:], out: B&) -> i64, ParseStatus
     var committed = false;
     defer if !committed { out.resize(saved_len); };
     var cursor: i64 = 0;
-    while cursor < raw_chunked.len {
+    let total = raw_chunked.len;
+    while cursor < total {
         let d_start, d_end, st = parse_next_chunk_span(raw_chunked, cursor);
         guard st == ParseStatus.Complete else { return 0, st; }
         if d_start == d_end {
@@ -568,11 +562,11 @@ fn collect_request_headers(wire: const u8[:], start: i64, hdr_end: i64, req: Req
     var cursor = start;
     while cursor < hdr_end {
         let rel = core::find_crlf(wire[cursor..hdr_end]);
-        let line_end = if rel >= 0 { core::add_sat_i64(cursor, rel) } else { hdr_end };
+        let line_end = if rel >= 0 { cursor + rel } else { hdr_end };
         let st = record_request_header_line(wire, cursor, line_end, req);
         guard st == ParseStatus.Complete else { return st; }
         if rel < 0 { break; }
-        cursor = core::add_sat_i64(line_end, 2);
+        cursor = line_end + 2;
     }
     return ParseStatus.Complete;
 }

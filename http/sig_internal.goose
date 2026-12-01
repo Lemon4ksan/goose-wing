@@ -151,7 +151,7 @@ fn extract_url_component<B>(url_str: const u8[:], comp: const u8[:], out: B&) ->
 // Example:
 //   s = "a\r\n   b", start = 1
 //   returns: next = 6 (points to 'b'), ok = true
-inline fn consume_obs_fold_wsp(s: const u8[:], start: i64) -> i64, bool {
+fn consume_obs_fold_wsp(s: const u8[:], start: i64) -> i64, bool {
     let lf_idx = core::add_sat_i64(start, 1);
     let ws_start = core::add_sat_i64(start, 2);
     guard ws_start < s.len && s[lf_idx] == '\n' && core::is_lws(s[ws_start]) else {

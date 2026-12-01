@@ -144,7 +144,7 @@ fn validate_h3_trailers<F>(conn: http3::Connection&, fields: const F&) -> u64 {
     return rfc::H3_ERR_NO_ERROR;
 }
 
-inline fn validate_pseudo_status(field: const http3::HeaderField&, counts: H3HeaderCounts&) -> i32, bool {
+fn validate_pseudo_status(field: const http3::HeaderField&, counts: H3HeaderCounts&) -> i32, bool {
     counts.pseudo_status++;
     guard counts.pseudo_status == 1 && field.value.len == 3 else { return 0, false; }
     let sc, ok_sc = field.value[..].parse_i32_dec();

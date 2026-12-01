@@ -73,7 +73,7 @@ inline fn udp_fallback_send_batch(queue: const UdpBatchQueue&, fd: i32) -> i32 {
     return sent;
 }
 
-inline fn udp_fallback_recv_batch(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
+fn udp_fallback_recv_batch(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
     guard fd != 0 else { return 0, true; }
     var recvd:   i32      = 0;
     var scratch: u8[1472] = [0; 1472];

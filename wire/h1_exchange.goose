@@ -159,7 +159,7 @@ fn strip_conflicting_content_length_spill(resp: Response&, arena: http::Overflow
 // Example:
 //   hb = "Host: a\r\nContent-Length: 0", offset = 0
 //   returns: "Host: a", ok = true, offset = 9
-inline fn split_next_strict_crlf_line(hb: const u8[:], offset: i64&) -> const u8[:], bool {
+fn split_next_strict_crlf_line(hb: const u8[:], offset: i64&) -> const u8[:], bool {
     let rem = hb[offset..];
     let rel_nl = rem.index_of_byte('\n');
     if rel_nl < 0 {
@@ -341,7 +341,7 @@ inline fn calc_body_deadline_ns(timeout_ms: u32) -> i64 {
     return core::add_sat_i64(now_ns, budget_ns);
 }
 
-inline fn next_body_step_timeout_ms(deadline_ns: i64, timeout_ms: u32) -> u32, bool {
+fn next_body_step_timeout_ms(deadline_ns: i64, timeout_ms: u32) -> u32, bool {
     let now_ns = (core::as_nanos(core::monotonic_now()) & 0x7FFFFFFFFFFFFFFF) as i64;
     let rem_ms, ok_t = remaining_deadline_ms(deadline_ns, now_ns);
     guard ok_t else { return 0, false; }

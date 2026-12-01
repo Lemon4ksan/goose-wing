@@ -305,7 +305,7 @@ inline fn validate_h2_settings_payload(payload: const u8[:]) -> bool {
     return off == total;
 }
 
-inline fn slice_h2_data_payload(payload: const u8[:], flags: u8) -> const u8[:], bool {
+fn slice_h2_data_payload(payload: const u8[:], flags: u8) -> const u8[:], bool {
     if (flags & rfc::H2_FLAG_PADDED) == 0 {
         return payload, true;
     }

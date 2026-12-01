@@ -67,7 +67,7 @@ inline fn copy_bytes_fast(dst: u8[:], off: i64, src: const u8[:]) {
 }
 
 // Writes a slice into the cork buffer. Returns (bytes_written, IoError).
-inline fn cork_write(cb: CorkBuffer&, src: const u8[:]) -> i64, IoError {
+fn cork_write(cb: CorkBuffer&, src: const u8[:]) -> i64, IoError {
     guard src.len > 0 else { return 0, IoError.None; }
     guard !cork_is_full(cb) else { return 0, IoError.BufferFull; }
     let avail = cork_available(cb);

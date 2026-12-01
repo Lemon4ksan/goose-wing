@@ -277,7 +277,7 @@ inline fn has_ctrl_or_space_bytes(s: const u8[:]) -> bool {
 // Example:
 //   port_slice = "8443"
 //   returns: 8443, true
-inline fn parse_strict_port_u16(port_slice: const u8[:]) -> u16, bool {
+fn parse_strict_port_u16(port_slice: const u8[:]) -> u16, bool {
     guard port_slice.len > 0 && port_slice.len <= 5 else { return 0, false; }
     for b in port_slice {
         guard b >= '0' && b <= '9' else { return 0, false; }

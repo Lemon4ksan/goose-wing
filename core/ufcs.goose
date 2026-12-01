@@ -149,16 +149,13 @@ fn ::try_set(arr: u8[>..]&, slice: const u8[:]) -> bool {
 // Shifts unconsumed wire bytes in `arr[consumed..arr.len]` to index `0..rem_len` in-place.
 fn compact_wire_buffer<B>(arr: B&, consumed: i64) {
     guard consumed > 0 else { return; }
-    let rem_len = core::sub_sat_i64(arr.len, consumed);
-    if rem_len <= 0 {
+    if consumed >= arr.len {
         arr.clear();
         return;
     }
-    var idx: i64 = 0;
-    while idx < rem_len {
-        let src_idx = core::add_sat_i64(consumed, idx);
-        arr[idx] = arr[src_idx];
-        idx = core::add_sat_i64(idx, 1);
+    let rem_len = arr.len - consumed;
+    for idx in rem_len {
+        arr[idx] = arr[consumed + idx];
     }
     arr.resize(rem_len);
 }

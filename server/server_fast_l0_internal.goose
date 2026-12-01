@@ -262,7 +262,7 @@ inline fn is_valid_fast_static_path(path: const u8[:]) -> bool {
 // Example:
 //   header_bytes = "GET /plaintext HTTP/1.1\r\nHost: a\r\n\r\n"
 //   returns: "/plaintext", rest_offset = 25, ok = true
-inline fn parse_fast_l0_get_request_line(header_bytes: const u8[:]) -> const u8[:], i64, bool {
+fn parse_fast_l0_get_request_line(header_bytes: const u8[:]) -> const u8[:], i64, bool {
     guard core::read_le_u32(header_bytes, 0) == rfc::METHOD_GET_U32 else { return "", 0, false; }
     let sp2 = swar_find_space(header_bytes, 4);
     let rest_offset = core::add_sat_i64(sp2, 11);

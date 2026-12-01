@@ -162,7 +162,7 @@ fn try_format_i64_dec<B>(val: i64, out: B&) -> bool {
 
 // Encodes a Unicode scalar `cp` into 1..4 UTF-8 bytes without branches.
 // crap:ignore
-inline fn encode_utf8_scalar_bytes(cp: u32) -> u8, u8, u8, u8 {
+fn encode_utf8_scalar_bytes(cp: u32) -> u8, u8, u8, u8 {
     let b1 = (0xC0 | ((cp >> 6) & 0x1F)) as! u8;
     let b2_lead = (0xE0 | ((cp >> 12) & 0x0F)) as! u8;
     let b4_lead = (0xF0 | ((cp >> 18) & 0x07)) as! u8;
@@ -226,7 +226,7 @@ inline fn combine_utf16_surrogates(hi: u32, lo: u32) -> u32 {
 // Example:
 //   text = "0041", pos = 0, end = 4
 //   returns: 65, ok = true
-inline fn parse_json_hex4(text: const u8[:], pos: i64, end: i64) -> u32, bool {
+fn parse_json_hex4(text: const u8[:], pos: i64, end: i64) -> u32, bool {
     guard add_sat_i64(pos, 4) <= end else { return 0, false; }
     let d0 = hex_digit_to_val(text[pos]);
     let d1 = hex_digit_to_val(text[add_sat_i64(pos, 1)]);
@@ -237,7 +237,7 @@ inline fn parse_json_hex4(text: const u8[:], pos: i64, end: i64) -> u32, bool {
 }
 
 // Maps single-character JSON escape `e` (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`) to its decoded byte.
-inline fn map_json_short_escape(e: u8) -> u8, bool {
+fn map_json_short_escape(e: u8) -> u8, bool {
     if e == '"' || e == '\\' || e == '/' { return e, true; }
     if e == 'n' { return '\n', true; }
     if e == 't' { return '\t', true; }
@@ -252,7 +252,7 @@ inline fn map_json_short_escape(e: u8) -> u8, bool {
 // Example:
 //   text = "0041", pos = 0, end = 4
 //   returns: cp = 65, next_pos = 4, ok = true
-inline fn decode_json_unicode_escape(text: const u8[:], pos: i64, end: i64) -> u32, i64, bool {
+fn decode_json_unicode_escape(text: const u8[:], pos: i64, end: i64) -> u32, i64, bool {
     let hi, ok_hi = parse_json_hex4(text, pos, end);
     guard ok_hi else { return 0, pos, false; }
     let after_hi = add_sat_i64(pos, 4);

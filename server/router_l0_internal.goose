@@ -32,7 +32,7 @@ inline fn pack_word_lane(path: const u8[:], offset: i64) -> u64 {
 // Example:
 //   path = "/plaintext" (len = 10)
 //   returns: w0 = 0x747865746e69616c, w1 = 0x0000000000007478
-inline fn pack_path_words(path: const u8[:]) -> u64, u64 {
+fn pack_path_words(path: const u8[:]) -> u64, u64 {
     return pack_word_lane(path, 0), pack_word_lane(path, 8);
 }
 

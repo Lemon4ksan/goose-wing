@@ -93,38 +93,10 @@ fn wipe_and_reset_tls_cipher_slot(slot: tls::CipherSlot&) {
         core::secure_zeroize_slice(t.ticket_nonce[..]);
         core::secure_zeroize_slice(t.ticket[..]);
     }
-    slot.in_use = false;
-    slot.is_server = false;
-    slot.ktls_tx_active = false;
-    slot.ktls_rx_active = false;
-    slot.cipher_suite = 0;
-    slot.hash_id = 1;
-    slot.hash_len = 32;
-    slot.key_len = 16;
-    slot.rx_seq = 0;
-    slot.tx_seq = 0;
-    slot.peer_closed = false;
-    slot.resumed = false;
-    slot.client_authenticated = false;
-    slot.enable_session_tickets = true;
-    slot.negotiated_alpn.clear();
-    slot.server_name.clear();
-    slot.san_hosts.clear();
-    slot.rx_plain_buf.clear();
-    slot.rx_plain_pos = 0;
-    slot.bytes_sent = 0;
-    slot.empty_app_records = 0;
-    slot.warning_alerts = 0;
-    slot.port = 0;
-    slot.tenant_hash = 0;
-    slot.alpn_hash = 0;
-    slot.policy_hash = 0;
-    slot.ca_policy_hash = 0;
-    slot.key_update_tracker = tls::KeyUpdateTracker { .. };
-    slot.ticket_cache = tls::SessionTicketCache { .. };
+    slot = tls::CipherSlot { .. };
 }
 
-inline fn peek_ciphertext_record_len(rem: const u8[:]) -> i64, tls::SliceUnsealStatus {
+fn peek_ciphertext_record_len(rem: const u8[:]) -> i64, tls::SliceUnsealStatus {
     if rem.len < rfc::TLS_RECORD_HEADER_LEN {
         return 0, tls::SliceUnsealStatus.NeedMore;
     }
@@ -214,7 +186,7 @@ recursive fn tls_write_all(fd: i64, data: const u8[:]) -> bool {
     return true;
 }
 
-inline fn select_tls_outbound_chunk_len(rem: i64, bytes_sent: u64) -> i64, u64 {
+fn select_tls_outbound_chunk_len(rem: i64, bytes_sent: u64) -> i64, u64 {
     let max_rec_len = if bytes_sent < tls::DYNAMIC_RESIZE_THRESHOLD_BYTES {
         tls::SINGLE_MSS_PLAINTEXT_LEN
     } else {

@@ -184,7 +184,7 @@ fn handle_push_stream_open(
     return rem_off, rfc::H3_ERR_NO_ERROR;
 }
 
-inline fn next_peer_push_stream_frame(data: const u8[:], offset: u64) -> u64, u64 {
+fn next_peer_push_stream_frame(data: const u8[:], offset: u64) -> u64, u64 {
     let hdr, ok_hdr = http3::parse_frame_header(data, offset);
     guard ok_hdr else { return offset, rfc::H3_ERR_FRAME_ERROR; }
     let after_hdr = core::add_sat_u64(offset, hdr.header_len);
@@ -416,7 +416,7 @@ inline fn is_qpack_int_truncated(src: const u8[:], offset: u64, prefix_bits: u8)
     return true;
 }
 
-inline fn is_qpack_str_truncated(src: const u8[:], offset: u64, prefix_bits: u8, max_len: u64) -> u64, bool {
+fn is_qpack_str_truncated(src: const u8[:], offset: u64, prefix_bits: u8, max_len: u64) -> u64, bool {
     if is_qpack_int_truncated(src, offset, prefix_bits) {
         return offset, true;
     }

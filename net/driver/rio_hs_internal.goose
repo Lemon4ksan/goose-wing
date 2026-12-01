@@ -120,7 +120,7 @@ inline fn rio_hs_copy_from_stash(dst: u8[:]) -> i32 {
     return take as i32;
 }
 
-inline fn rio_hs_scan_rx_batch(batch: const RioResult[64]&, count: i64) -> RioResult, bool {
+fn rio_hs_scan_rx_batch(batch: const RioResult[64]&, count: i64) -> RioResult, bool {
     var matched = false;
     var mres = RioResult { .. };
     for i in count {

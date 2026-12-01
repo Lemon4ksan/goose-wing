@@ -41,75 +41,54 @@ enum Alert {
     EchRequired,
 }
 
-checkfree inline fn alert_to_u8(alert: Alert) -> u8 {
-    return match alert {
-        CloseNotify => rfc::TLS_ALERT_CLOSE_NOTIFY,
-        UnexpectedMessage => rfc::TLS_ALERT_UNEXPECTED_MESSAGE,
-        BadRecordMac => rfc::TLS_ALERT_BAD_RECORD_MAC,
-        RecordOverflow => rfc::TLS_ALERT_RECORD_OVERFLOW,
-        HandshakeFailure => rfc::TLS_ALERT_HANDSHAKE_FAILURE,
-        BadCertificate => rfc::TLS_ALERT_BAD_CERTIFICATE,
-        UnsupportedCertificate => rfc::TLS_ALERT_UNSUPPORTED_CERTIFICATE,
-        CertificateRevoked => rfc::TLS_ALERT_CERTIFICATE_REVOKED,
-        CertificateExpired => rfc::TLS_ALERT_CERTIFICATE_EXPIRED,
-        CertificateUnknown => rfc::TLS_ALERT_CERTIFICATE_UNKNOWN,
-        IllegalParameter => rfc::TLS_ALERT_ILLEGAL_PARAMETER,
-        UnknownCa => rfc::TLS_ALERT_UNKNOWN_CA,
-        AccessDenied => rfc::TLS_ALERT_ACCESS_DENIED,
-        DecodeError => rfc::TLS_ALERT_DECODE_ERROR,
-        DecryptError => rfc::TLS_ALERT_DECRYPT_ERROR,
-        ProtocolVersion => rfc::TLS_ALERT_PROTOCOL_VERSION,
-        InsufficientSecurity => rfc::TLS_ALERT_INSUFFICIENT_SECURITY,
-        InternalError => rfc::TLS_ALERT_INTERNAL_ERROR,
-        InappropriateFallback => rfc::TLS_ALERT_INAPPROPRIATE_FALLBACK,
-        UserCanceled => rfc::TLS_ALERT_USER_CANCELED,
-        MissingExtension => rfc::TLS_ALERT_MISSING_EXTENSION,
-        UnsupportedExtension => rfc::TLS_ALERT_UNSUPPORTED_EXTENSION,
-        UnrecognizedName => rfc::TLS_ALERT_UNRECOGNIZED_NAME,
-        BadCertificateStatusResponse => rfc::TLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE,
-        UnknownPskIdentity => rfc::TLS_ALERT_UNKNOWN_PSK_IDENTITY,
-        CertificateRequired => rfc::TLS_ALERT_CERTIFICATE_REQUIRED,
-        NoApplicationProtocol => rfc::TLS_ALERT_NO_APPLICATION_PROTOCOL,
-        EchRequired => rfc::TLS_ALERT_ECH_REQUIRED,
-    };
+const TLS_ALERT_WIRE_CODES: u8[28] = [
+    rfc::TLS_ALERT_CLOSE_NOTIFY,
+    rfc::TLS_ALERT_UNEXPECTED_MESSAGE,
+    rfc::TLS_ALERT_BAD_RECORD_MAC,
+    rfc::TLS_ALERT_RECORD_OVERFLOW,
+    rfc::TLS_ALERT_HANDSHAKE_FAILURE,
+    rfc::TLS_ALERT_BAD_CERTIFICATE,
+    rfc::TLS_ALERT_UNSUPPORTED_CERTIFICATE,
+    rfc::TLS_ALERT_CERTIFICATE_REVOKED,
+    rfc::TLS_ALERT_CERTIFICATE_EXPIRED,
+    rfc::TLS_ALERT_CERTIFICATE_UNKNOWN,
+    rfc::TLS_ALERT_ILLEGAL_PARAMETER,
+    rfc::TLS_ALERT_UNKNOWN_CA,
+    rfc::TLS_ALERT_ACCESS_DENIED,
+    rfc::TLS_ALERT_DECODE_ERROR,
+    rfc::TLS_ALERT_DECRYPT_ERROR,
+    rfc::TLS_ALERT_PROTOCOL_VERSION,
+    rfc::TLS_ALERT_INSUFFICIENT_SECURITY,
+    rfc::TLS_ALERT_INTERNAL_ERROR,
+    rfc::TLS_ALERT_INAPPROPRIATE_FALLBACK,
+    rfc::TLS_ALERT_USER_CANCELED,
+    rfc::TLS_ALERT_MISSING_EXTENSION,
+    rfc::TLS_ALERT_UNSUPPORTED_EXTENSION,
+    rfc::TLS_ALERT_UNRECOGNIZED_NAME,
+    rfc::TLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE,
+    rfc::TLS_ALERT_UNKNOWN_PSK_IDENTITY,
+    rfc::TLS_ALERT_CERTIFICATE_REQUIRED,
+    rfc::TLS_ALERT_NO_APPLICATION_PROTOCOL,
+    rfc::TLS_ALERT_ECH_REQUIRED,
+];
+
+checkfree fn alert_to_u8(alert: Alert) -> u8 {
+    var idx: u32 = 0;
+    const for <N, V> in variants<Alert> {
+        let v: Alert = default<V>();
+        if alert == v { return TLS_ALERT_WIRE_CODES[idx as i64]; }
+        idx += 1;
+    }
+    return rfc::TLS_ALERT_INTERNAL_ERROR;
 }
 
 checkfree fn u8_to_alert(code: u8) -> Alert, bool {
-    let alert = match code {
-        rfc::TLS_ALERT_CLOSE_NOTIFY => Alert.CloseNotify,
-        rfc::TLS_ALERT_UNEXPECTED_MESSAGE => Alert.UnexpectedMessage,
-        rfc::TLS_ALERT_BAD_RECORD_MAC => Alert.BadRecordMac,
-        rfc::TLS_ALERT_RECORD_OVERFLOW => Alert.RecordOverflow,
-        rfc::TLS_ALERT_HANDSHAKE_FAILURE => Alert.HandshakeFailure,
-        rfc::TLS_ALERT_BAD_CERTIFICATE => Alert.BadCertificate,
-        rfc::TLS_ALERT_UNSUPPORTED_CERTIFICATE => Alert.UnsupportedCertificate,
-        rfc::TLS_ALERT_CERTIFICATE_REVOKED => Alert.CertificateRevoked,
-        rfc::TLS_ALERT_CERTIFICATE_EXPIRED => Alert.CertificateExpired,
-        rfc::TLS_ALERT_CERTIFICATE_UNKNOWN => Alert.CertificateUnknown,
-        rfc::TLS_ALERT_ILLEGAL_PARAMETER => Alert.IllegalParameter,
-        rfc::TLS_ALERT_UNKNOWN_CA => Alert.UnknownCa,
-        rfc::TLS_ALERT_ACCESS_DENIED => Alert.AccessDenied,
-        rfc::TLS_ALERT_DECODE_ERROR => Alert.DecodeError,
-        rfc::TLS_ALERT_DECRYPT_ERROR => Alert.DecryptError,
-        rfc::TLS_ALERT_PROTOCOL_VERSION => Alert.ProtocolVersion,
-        rfc::TLS_ALERT_INSUFFICIENT_SECURITY => Alert.InsufficientSecurity,
-        rfc::TLS_ALERT_INTERNAL_ERROR => Alert.InternalError,
-        rfc::TLS_ALERT_INAPPROPRIATE_FALLBACK => Alert.InappropriateFallback,
-        rfc::TLS_ALERT_USER_CANCELED => Alert.UserCanceled,
-        rfc::TLS_ALERT_MISSING_EXTENSION => Alert.MissingExtension,
-        rfc::TLS_ALERT_UNSUPPORTED_EXTENSION => Alert.UnsupportedExtension,
-        rfc::TLS_ALERT_UNRECOGNIZED_NAME => Alert.UnrecognizedName,
-        rfc::TLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE => Alert.BadCertificateStatusResponse,
-        rfc::TLS_ALERT_UNKNOWN_PSK_IDENTITY => Alert.UnknownPskIdentity,
-        rfc::TLS_ALERT_CERTIFICATE_REQUIRED => Alert.CertificateRequired,
-        rfc::TLS_ALERT_NO_APPLICATION_PROTOCOL => Alert.NoApplicationProtocol,
-        rfc::TLS_ALERT_ECH_REQUIRED => Alert.EchRequired,
-        _ => Alert.DecodeError,
-    };
-    if alert == Alert.DecodeError && code != rfc::TLS_ALERT_DECODE_ERROR {
-        return Alert.DecodeError, false;
+    var idx: u32 = 0;
+    const for <N, V> in variants<Alert> {
+        if code == TLS_ALERT_WIRE_CODES[idx as i64] { return default<V>(), true; }
+        idx += 1;
     }
-    return alert, true;
+    return Alert.DecodeError, false;
 }
 
 // Parses and validates a 2-byte TLS alert message according to RFC 8446 Section 6 & 6.1.
@@ -166,7 +145,7 @@ checkfree inline fn slice_get_u8(raw: const u8[:], cursor: i64&, out: u8&) -> bo
 // Example:
 //   raw = [0x17, 0x03], cursor = 0
 //   returns: val = 0x17, ok = true, cursor = 1
-checkfree inline fn slice_read_u8(raw: const u8[:], cursor: i64&) -> u8, bool {
+checkfree fn slice_read_u8(raw: const u8[:], cursor: i64&) -> u8, bool {
     let pos = cursor;
     guard pos >= 0 && pos < raw.len else {
         return 0, false;
@@ -196,7 +175,7 @@ checkfree inline fn slice_get_u16(raw: const u8[:], cursor: i64&, out: u16&) -> 
 // Example:
 //   raw = [0x03, 0x03], cursor = 0
 //   returns: val = 0x0303, ok = true, cursor = 2
-checkfree inline fn slice_read_u16(raw: const u8[:], cursor: i64&) -> u16, bool {
+checkfree fn slice_read_u16(raw: const u8[:], cursor: i64&) -> u16, bool {
     let pos = cursor;
     guard pos >= 0 && pos <= raw.len else { return 0, false; }
     let tail = raw[pos..];
@@ -226,7 +205,7 @@ checkfree inline fn slice_get_u24(raw: const u8[:], cursor: i64&, out: u32&) -> 
 // Example:
 //   raw = [0x00, 0x01, 0x02], cursor = 0
 //   returns: val = 0x000102, ok = true, cursor = 3
-checkfree inline fn slice_read_u24(raw: const u8[:], cursor: i64&) -> u32, bool {
+checkfree fn slice_read_u24(raw: const u8[:], cursor: i64&) -> u32, bool {
     let pos = cursor;
     guard pos >= 0 && pos <= raw.len else { return 0, false; }
     let tail = raw[pos..];
@@ -256,7 +235,7 @@ checkfree inline fn slice_get_u32(raw: const u8[:], cursor: i64&, out: u32&) -> 
 // Example:
 //   raw = [0x01, 0x02, 0x03, 0x04], cursor = 0
 //   returns: val = 0x01020304, ok = true, cursor = 4
-checkfree inline fn slice_read_u32(raw: const u8[:], cursor: i64&) -> u32, bool {
+checkfree fn slice_read_u32(raw: const u8[:], cursor: i64&) -> u32, bool {
     let pos = cursor;
     guard pos >= 0 && pos <= raw.len else { return 0, false; }
     let tail = raw[pos..];
@@ -271,7 +250,7 @@ checkfree inline fn slice_read_u32(raw: const u8[:], cursor: i64&) -> u32, bool 
 // Example:
 //   raw = "hello", cursor = 1, count = 3
 //   returns: sub = "ell", ok = true, cursor = 4
-checkfree inline fn slice_get_bytes(raw: const u8[:], cursor: i64&, count: i64) -> const u8[:], bool {
+checkfree fn slice_get_bytes(raw: const u8[:], cursor: i64&, count: i64) -> const u8[:], bool {
     let pos = cursor;
     guard count >= 0 && pos >= 0 && pos <= raw.len else {
         return raw[..0], false;
@@ -384,7 +363,7 @@ checkfree inline fn aead_exceeds_hard_limit(cipher_suite: u16, seq_num: u64) -> 
 
 // Computes 96-bit (12-byte) per-record nonce: N = iv ^ (0^32 || be64(seq_num))
 // Rejects 2^64 - 1 to prevent counter wraparound and nonce reuse (RFC 8446 Section 5.3).
-checkfree inline fn compute_record_nonce(iv: const u8[12]&, seq_num: u64) -> u8[12], bool {
+checkfree fn compute_record_nonce(iv: const u8[12]&, seq_num: u64) -> u8[12], bool {
     var nonce: u8[12] = [0; 12];
     if seq_num == 0xFFFFFFFFFFFFFFFF {
         return nonce, false;
@@ -1117,7 +1096,7 @@ struct QuicCryptoStream {
 }
 
 // Extracts 16-byte Header Protection sample from QUIC packet at offset pn_offset + 4 (RFC 9001 Section 5.4.2).
-checkfree inline fn quic_extract_hp_sample(pkt: const u8[:], pn_offset: u32) -> const u8[:], bool {
+checkfree fn quic_extract_hp_sample(pkt: const u8[:], pn_offset: u32) -> const u8[:], bool {
     guard pn_offset > 0 else {
         return pkt[..0], false;
     }

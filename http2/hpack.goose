@@ -490,23 +490,7 @@ struct PseudoHeaders {
 
 checkfree fn clear_pseudo_headers(p: PseudoHeaders&, keep_trailer_flag: bool = true) {
     let tr = if keep_trailer_flag { p.is_trailer } else { false };
-    p.method.clear();
-    p.scheme.clear();
-    p.authority.clear();
-    p.path.clear();
-    p.protocol.clear();
-    p.status = 0;
-    p.has_method = false;
-    p.has_scheme = false;
-    p.has_authority = false;
-    p.has_path = false;
-    p.has_protocol = false;
-    p.has_status = false;
-    p.has_regular_header = false;
-    p.has_content_length = false;
-    p.content_length_val = -1;
-    p.is_trailer = tr;
-    p.wireframe_size = 0;
+    p = PseudoHeaders { is_trailer: tr, .. };
 }
 
 enum FieldOrigin {
