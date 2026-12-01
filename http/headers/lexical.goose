@@ -466,22 +466,23 @@ checkfree fn advance_crlf(buf: const u8[:], cursor: i64&, line_end: i64) -> bool
 //   src = "Host: example.com\r\n"
 //   returns: 4, ok = true (points to ':')
 fn scan_header_field_name_swar(src: const u8[:]) -> i64, bool {
-    guard src.len > 0 else { return 0, false; }
+    let n = src.len;
+    guard n > 0 else { return 0, false; }
     var i: i64 = 0;
-    while core::add_sat_i64(i, 8) <= src.len {
+    while i + 8 <= n {
         if !is_valid_token_word_swar(src, i) {
             break;
         }
-        i = core::add_sat_i64(i, 8);
+        i += 8;
     }
-    while i < src.len {
+    while i < n {
         let b = src[i];
         if b == ':' {
             guard i > 0 else { return 0, false; }
             return i, true;
         }
         guard core::is_tchar(b) else { return 0, false; }
-        i = core::add_sat_i64(i, 1);
+        i += 1;
     }
     return 0, false;
 }
@@ -493,15 +494,16 @@ fn scan_header_field_name_swar(src: const u8[:]) -> i64, bool {
 //   src = "example.com\r\nNext: val"
 //   returns: 11, 2, ok = true
 checkfree fn scan_header_field_value_swar(src: const u8[:]) -> i64, i64, bool {
+    let n = src.len;
     var i: i64 = 0;
-    while i >= 0 && i <= src.len && i + 8 <= src.len {
-        let w = http_internal::h1_read_le_u64(src[i..]);
+    while i >= 0 && i <= n && i + 8 <= n {
+        let w = core::read_le_u64(src, i);
         if core::swar_has_ctl_or_del(w) {
             break;
         }
         i += 8;
     }
-    while i >= 0 && i < src.len {
+    while i >= 0 && i < n {
         let b = src[i];
         if b == '\r' {
             let tail = src[i..];

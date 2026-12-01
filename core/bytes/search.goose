@@ -62,17 +62,18 @@ inline fn contains_byte(s: const u8[:], b: u8) -> bool {
 
 // Returns the 0-based index of the first occurrence of byte b in s, or -1 if not found.
 inline fn index_of_byte(s: const u8[:], b: u8) -> i64 {
-    guard s.len > 0 else { return -1; }
-    if s.len < 32 {
+    let n = s.len;
+    guard n > 0 else { return -1; }
+    if n < 32 {
         var i: i64 = 0;
-        while i + 8 <= s.len {
+        while i + 8 <= n {
             let hit = swar_eq_mask(read_le_u64(s, i), b);
             if hit != 0 {
                 return i + (ctz(hit) >> 3);
             }
             i += 8;
         }
-        while i < s.len {
+        while i < n {
             if s[i] == b { return i; }
             i += 1;
         }
@@ -102,14 +103,15 @@ fn last_index_of_byte(s: const u8[:], b: u8) -> i64 {
 
 // Counts the number of non-overlapping occurrences of byte b in s using 64-bit SWAR popcount.
 fn count_byte(s: const u8[:], b: u8) -> i64 {
-    guard s.len > 0 else { return 0; }
+    let n = s.len;
+    guard n > 0 else { return 0; }
     var cnt: i64 = 0;
     var i:   i64 = 0;
-    while i + 8 <= s.len {
+    while i + 8 <= n {
         cnt += popcount(swar_eq_mask(read_le_u64(s, i), b));
         i += 8;
     }
-    while i < s.len {
+    while i < n {
         if s[i] == b { cnt += 1; }
         i += 1;
     }
@@ -338,11 +340,12 @@ struct TwoWay {
 }
 
 fn two_way_suffix(s: const u8[:], maximal: bool) -> i64, i64 {
+    let n = s.len;
     var best:      i64 = 0;
     var period:    i64 = 1;
     var candidate: i64 = 1;
     var offset:    i64 = 0;
-    while candidate + offset < s.len {
+    while candidate + offset < n {
         let x = s[best + offset];
         let y = s[candidate + offset];
         if x == y {
@@ -393,27 +396,28 @@ inline fn make_two_way(s: const u8[:]) -> TwoWay {
 }
 
 fn find_two_way_scan(haystack: const u8[:], needle: const u8[:], two: const TwoWay&, periodic: bool) -> i64 {
-    let last = haystack.len - needle.len;
+    let nlen = needle.len;
+    let last = haystack.len - nlen;
     var pos:    i64 = 0;
     var memory: i64 = 0;
     while pos <= last {
-        if two.bytes & ((1 as u64) << (haystack[pos + needle.len - 1] & 63)) == 0 {
-            pos += needle.len;
+        if two.bytes & ((1 as u64) << (haystack[pos + nlen - 1] & 63)) == 0 {
+            pos += nlen;
             memory = 0;
             continue;
         }
         var i = if periodic { max(two.critical, memory) } else { two.critical };
-        if i < needle.len && needle[i] != haystack[pos + i] {
+        if i < nlen && needle[i] != haystack[pos + i] {
             pos += i - two.critical + 1;
             memory = 0;
             continue;
         }
-        let window = haystack[pos..pos + needle.len];
-        if i < needle.len {
+        let window = haystack[pos..pos + nlen];
+        if i < nlen {
             i += 1;
-            while i < needle.len && needle[i] == window[i] { i += 1; }
+            while i < nlen && needle[i] == window[i] { i += 1; }
         }
-        if i < needle.len {
+        if i < nlen {
             pos += i - two.critical + 1;
             memory = 0;
         } else {
@@ -518,13 +522,9 @@ inline fn make_reverse_two_way(s: const u8[:]) -> TwoWay {
         period = max(crit_rev, rem_crit);
     }
     var bits: u64 = 0;
-    let rest_len = if small { min(period, slen) } else { slen };
-    var idx: i64 = 0;
-    while idx >= 0 && idx < rest_len && idx < slen {
-        let byte = s[idx];
-        let shift = (byte & 63) as u32;
-        bits |= shl_sat_u64(1, shift);
-        idx = add_sat_i64(idx, 1);
+    let rest = if small { s[..min(period, slen)] } else { s };
+    for byte in rest {
+        bits |= (1 as u64) << (byte & 63);
     }
     let mem_val = sub_sat_i64(slen, period);
     return TwoWay {
@@ -535,35 +535,19 @@ inline fn make_reverse_two_way(s: const u8[:]) -> TwoWay {
     };
 }
 
-inline fn rfind_match_left(haystack: const u8[:], needle: const u8[:], base: i64, start_i: i64) -> i64 {
-    var i = start_i;
-    while i > 0 {
-        let idx = sub_sat_i64(i, 1);
-        let h_idx = add_sat_i64(base, idx);
-        guard idx >= 0 && idx < needle.len && h_idx >= 0 && h_idx < haystack.len else { break; }
-        let nl_b = needle[idx];
-        let wn_b = haystack[h_idx];
-        if nl_b != wn_b { break; }
-        i = idx;
+inline fn rfind_match_left(window: const u8[:], needle: const u8[:], start_i: i64) -> i64 {
+    var i = min(start_i, min(needle.len, window.len));
+    while i > 0 && needle[i - 1] == window[i - 1] {
+        i -= 1;
     }
     return i;
 }
 
-inline fn rfind_match_right(
-    haystack: const u8[:],
-    needle:   const u8[:],
-    base:     i64,
-    start_j:  i64,
-    stop:     i64,
-) -> i64 {
-    var j = start_j;
-    while j < stop {
-        let h_idx = add_sat_i64(base, j);
-        guard j >= 0 && j < needle.len && h_idx >= 0 && h_idx < haystack.len else { break; }
-        let nl_b = needle[j];
-        let wn_b = haystack[h_idx];
-        if nl_b != wn_b { break; }
-        j = add_sat_i64(j, 1);
+inline fn rfind_match_right(window: const u8[:], needle: const u8[:], start_j: i64, stop: i64) -> i64 {
+    let limit = min(stop, min(needle.len, window.len));
+    var j = max<i64>(start_j, 0);
+    while j < limit && needle[j] == window[j] {
+        j += 1;
     }
     return j;
 }
@@ -577,27 +561,29 @@ inline fn rfind_two_way_step(
     memory:   i64&,
 ) -> bool {
     let nlen = needle.len;
+    guard base >= 0 && base + nlen <= haystack.len else {
+        base = -1;
+        return false;
+    }
     let ucrit = two.critical;
-    let first_b = haystack[base];
-    let shift = (first_b & 63) as u32;
-    if (two.bytes & shl_sat_u64(1, shift)) == 0 {
-        base = sub_sat_i64(base, nlen);
+    let window = haystack[base..base + nlen];
+    if (two.bytes & ((1 as u64) << (window[0] & 63))) == 0 {
+        base -= nlen;
         memory = nlen;
         return false;
     }
     let start_i = if periodic { min(ucrit, memory) } else { ucrit };
-    let i = rfind_match_left(haystack, needle, base, start_i);
+    let i = rfind_match_left(window, needle, start_i);
     if i > 0 {
-        let step = add_sat_i64(sub_sat_i64(ucrit, i), 1);
-        base = sub_sat_i64(base, step);
+        base -= (ucrit - i) + 1;
         memory = nlen;
         return false;
     }
     let stop = if periodic { memory } else { nlen };
-    let j = rfind_match_right(haystack, needle, base, ucrit, stop);
+    let j = rfind_match_right(window, needle, ucrit, stop);
     if j >= stop { return true; }
-    base = sub_sat_i64(base, two.period);
-    memory = sub_sat_i64(nlen, two.memory);
+    base -= two.period;
+    memory = nlen - two.memory;
     return false;
 }
 
