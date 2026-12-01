@@ -52,11 +52,8 @@ fn crc32_update(initial: u32, buf: const u8[:]) -> u32 {
         return native_crc32_simd(initial, buf);
     }
     var c = initial ^ 0xFFFFFFFF;
-    var offset: i64 = 0;
-    while offset < buf.len {
-        let idx = ((c ^ buf[offset]) & 0xFF) as u8;
-        c = CRC32_TABLE_0[idx] ^ (c >> 8);
-        offset++;
+    for b in buf {
+        c = CRC32_TABLE_0[((c ^ b) & 0xFF) as u8] ^ (c >> 8);
     }
     return c ^ 0xFFFFFFFF;
 }
@@ -76,11 +73,9 @@ fn adler32_update(initial: u32, buf: const u8[:]) -> u32 {
     }
     var s1 = (initial & 0xFFFF) % ADLER_BASE;
     var s2 = ((initial >> 16) & 0xFFFF) % ADLER_BASE;
-    var offset: i64 = 0;
-    while offset < buf.len {
-        s1 += buf[offset];
+    for b in buf {
+        s1 += b;
         s2 += s1;
-        offset++;
     }
     s1 %= ADLER_BASE;
     s2 %= ADLER_BASE;
@@ -139,7 +134,7 @@ fn xxh64(buf: const u8[:], seed: u64 = 0) -> u64 {
         var v3 = seed;
         var v4 = seed - XXH64_PRIME1;
 
-        while offset + 32 <= buf.len {
+        while offset + 32 <= len {
             let s = buf[offset..offset + 32];
             v1 = xxh64_round(v1, read_le_u64(s, 0));
             v2 = xxh64_round(v2, read_le_u64(s, 8));
@@ -159,22 +154,21 @@ fn xxh64(buf: const u8[:], seed: u64 = 0) -> u64 {
 
     h64 += len as u64;
 
-    while offset + 8 <= buf.len {
+    while offset + 8 <= len {
         let k1 = xxh64_round(0, read_le_u64(buf, offset));
         offset += 8;
         h64 = h64 ^ k1;
         h64 = xxh64_rotl(h64, 27) * XXH64_PRIME1 + XXH64_PRIME4;
     }
 
-    if offset + 4 <= buf.len {
+    if offset + 4 <= len {
         h64 = h64 ^ (read_le_u32(buf, offset) * XXH64_PRIME1);
         offset += 4;
         h64 = xxh64_rotl(h64, 23) * XXH64_PRIME2 + XXH64_PRIME3;
     }
 
-    while offset < buf.len {
-        h64 = h64 ^ (buf[offset] * XXH64_PRIME5);
-        offset += 1;
+    for b in buf[offset..len] {
+        h64 = h64 ^ (b * XXH64_PRIME5);
         h64 = xxh64_rotl(h64, 11) * XXH64_PRIME1;
     }
 

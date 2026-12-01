@@ -76,12 +76,13 @@ fn gzip_compress<B>(src: const u8[:], out: B&, level: i32 = 6) -> bool {
 //   src = "name.txt\x00data", offset = 0
 //   returns: 9, true
 fn skip_gzip_cstring(src: const u8[:], offset: i64) -> i64, bool {
+    let total = src.len;
     guard offset >= 0 else { return offset, false; }
     var pos = offset;
-    while pos < src.len && src[pos] != 0 {
+    while pos < total && src[pos] != 0 {
         pos++;
     }
-    guard pos < src.len else { return pos, false; }
+    guard pos < total else { return pos, false; }
     return pos + 1, true;
 }
 
@@ -137,7 +138,8 @@ fn gzip_decompress_with_limit_impl<B>(src: const u8[:], out: B&, max_output_byte
     var committed = false;
     defer if !committed { out.resize(overall_out_start); };
 
-    while offset < src.len {
+    let total = src.len;
+    while offset < total {
         let member_start = offset;
         let payload_offset, hdr_err = parse_gzip_header_offset(src, member_start);
         guard hdr_err == CompressError.None else { return hdr_err; }
@@ -152,8 +154,11 @@ fn gzip_decompress_with_limit_impl<B>(src: const u8[:], out: B&, max_output_byte
         let err, consumed = inflate_ex(src[payload_offset..], out, "", member_quota);
         guard err == CompressError.None else { return err; }
 
-        let trailer_offset = add_sat_i64(payload_offset, consumed);
-        guard add_sat_i64(trailer_offset, 8) <= src.len else { return CompressError.InputBufferTruncated; }
+        guard consumed >= 0 && consumed <= total - payload_offset else {
+            return CompressError.InputBufferTruncated;
+        }
+        let trailer_offset = payload_offset + consumed;
+        guard trailer_offset <= total - 8 else { return CompressError.InputBufferTruncated; }
 
         let decomp_slice = out[member_out_start..];
         let expected_crc = read_le_u32(src, trailer_offset);
