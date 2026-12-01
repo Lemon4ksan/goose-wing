@@ -100,7 +100,7 @@ fn to_lower_ascii_byte(b: u8) -> u8 {
 }
 
 // 64-bit SWAR parallel ASCII lowercase transform (sets bit 5 on 'A'..'Z' in 8 bytes).
-inline fn swar_to_lower_64(v: u64) -> u64 {
+checkfree inline fn swar_to_lower_64(v: u64) -> u64 {
     let ascii = v & 0x7F7F7F7F7F7F7F7F;
     let not_high = (~v) & 0x8080808080808080;
     let is_upper = (ascii + 0x3F3F3F3F3F3F3F3F) & (~(ascii + 0x2525252525252525)) & not_high;
@@ -108,7 +108,7 @@ inline fn swar_to_lower_64(v: u64) -> u64 {
 }
 
 // 64-bit SWAR parallel ASCII uppercase transform (clears bit 5 on 'a'..'z' in 8 bytes).
-inline fn swar_to_upper_64(v: u64) -> u64 {
+checkfree inline fn swar_to_upper_64(v: u64) -> u64 {
     let ascii = v & 0x7F7F7F7F7F7F7F7F;
     let not_high = (~v) & 0x8080808080808080;
     let is_lower = (ascii + 0x1F1F1F1F1F1F1F1F) & (~(ascii + 0x0505050505050505)) & not_high;
