@@ -102,7 +102,8 @@ fn recv_slice<Io>(s: TlsIoStream<Io>&, dst: u8[:], timeout_ms: u32 = 5000) -> i3
         guard st == TlsBackendStatus.WantRead else { return -1; }
         let pull = tls_io_pull_wire(s, timeout_ms);
         if pull == -2 { return -2; }
-        if pull == 0 { return 0; }
+        // RFC 8446 Section 6.1: Closure Alerts - Transport EOF before authenticated close_notify
+        // indicates an unauthenticated truncation and MUST return error (-1).
         guard pull > 0 else { return -1; }
     }
     return -1;
