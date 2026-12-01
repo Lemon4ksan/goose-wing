@@ -122,6 +122,242 @@ inline fn has_ws_header_ctl(s: const u8[:]) -> bool {
 }
 
 // Dispatches incoming raw frame wire bytes using zero-copy non-owning payload views:
+inline fn reset_ws_frag_state<F>(ws: realtime::WebSocketSession&, frag_buf: F&) {
+    ws.frag_opcode = 0;
+    ws.frag_compressed = false;
+    ws.frag_utf8_offset = 0;
+    ws.utf8_dfa_state = 0;
+    frag_buf.clear();
+}
+
+inline fn fail_ws_session<B, F>(
+    ws:        realtime::WebSocketSession&,
+    code:      u16,
+    reason:    const u8[:],
+    frag_buf:  F&,
+    out_reply: B&,
+) {
+    ws.close(code, reason, out_reply);
+    ws.is_closed = true;
+    ws.close_code = code;
+    reset_ws_frag_state(ws, frag_buf);
+}
+
+fn check_ws_opcode_and_frag_error(ws: const realtime::WebSocketSession&, b0: u8, b1: u8) -> const u8[:] {
+    let fin = (b0 & 0x80) != 0;
+    let opcode = b0 & 0x0F;
+    let raw_len = b1 & 0x7F;
+    if !rfc::is_valid_ws_opcode(opcode) { return "unknown opcode"; }
+    if rfc::is_ws_control_opcode(opcode) && (!fin || raw_len > 125) {
+        return if !fin { "fragmented control frame" } else { "control frame payload > 125" };
+    }
+    if (opcode == rfc::WS_OPCODE_TEXT || opcode == rfc::WS_OPCODE_BINARY) && ws.frag_opcode != 0 {
+        return "interleaved data frame during fragmentation";
+    }
+    if opcode == rfc::WS_OPCODE_CONTINUATION && ws.frag_opcode == 0 {
+        return "continuation frame without starting fragment";
+    }
+    return "";
+}
+
+fn check_ws_mask_and_rsv_error(ws: const realtime::WebSocketSession&, b0: u8, b1: u8) -> const u8[:] {
+    let opcode = b0 & 0x0F;
+    let role = if ws.is_client { realtime::WsRole.Client } else { realtime::WsRole.Server };
+    if !realtime::is_ws_masking_valid(role, (b1 & 0x80) != 0) {
+        return if ws.is_client { "masked frame received by client" } else { "unmasked frame received by server" };
+    }
+    let rsv1_allowed = ws.permessage_deflate && (opcode == rfc::WS_OPCODE_TEXT || opcode == rfc::WS_OPCODE_BINARY);
+    if (((b0 & 0x40) != 0) && !rsv1_allowed) || (b0 & 0x30) != 0 {
+        return "RSV bits set without extension or on non-initial data frame";
+    }
+    return "";
+}
+
+fn check_ws_ext_len_error(wire: const u8[:], raw_len: u8) -> const u8[:] {
+    if raw_len == 126 && wire.len >= 4 && core::read_be_u16(wire, 2) < 126 {
+        return "non-minimal 16-bit length encoding";
+    }
+    if raw_len == 127 && wire.len >= 10 {
+        if (wire[2] & 0x80) != 0 { return "high bit set in 64-bit length"; }
+        if core::read_be_u64(wire, 2) <= 65535 { return "non-minimal 64-bit length encoding"; }
+    }
+    return "";
+}
+
+// RFC 6455 §5.1-§5.5 & Autobahn 3.1..3.4: fast-fail fatal header violations before full payload arrives.
+fn validate_ws_raw_header_invariants<B, F>(
+    ws:        realtime::WebSocketSession&,
+    wire:      const u8[:],
+    frag_buf:  F&,
+    out_reply: B&,
+) -> bool {
+    guard wire.len >= 2 else { return true; }
+    var err = check_ws_opcode_and_frag_error(ws, wire[0], wire[1]);
+    if err.len == 0 {
+        err = check_ws_mask_and_rsv_error(ws, wire[0], wire[1]);
+    }
+    if err.len == 0 {
+        err = check_ws_ext_len_error(wire, wire[1] & 0x7F);
+    }
+    if err.len > 0 {
+        fail_ws_session(ws, rfc::WS_STATUS_PROTOCOL_ERROR, err, frag_buf, out_reply);
+        return false;
+    }
+    return true;
+}
+
+fn dispatch_ws_control_frame<B, F>(
+    ws:        realtime::WebSocketSession&,
+    opcode:    u8,
+    payload:   const u8[:],
+    frag_buf:  F&,
+    out_reply: B&,
+) -> realtime::WsMessageView, bool {
+    var out_view = realtime::WsMessageView { .. };
+    if opcode == rfc::WS_OPCODE_PING {
+        ws.send_pong(payload, out_reply);
+        out_view.opcode = rfc::WS_OPCODE_PING;
+        out_view.payload = payload;
+        out_view.is_valid = true;
+        return out_view, true;
+    }
+    if opcode == rfc::WS_OPCODE_PONG {
+        ws.pongs_received += 1;
+        out_view.opcode = rfc::WS_OPCODE_PONG;
+        out_view.payload = payload;
+        out_view.is_valid = true;
+        return out_view, true;
+    }
+    guard opcode == rfc::WS_OPCODE_CLOSE && !ws.close_received else {
+        return out_view, false;
+    }
+    ws.close_received = true;
+    let code, reason, ok_close = realtime::parse_close_payload(payload);
+    if !ok_close {
+        fail_ws_session(ws, rfc::WS_STATUS_PROTOCOL_ERROR, "invalid close frame payload", frag_buf, out_reply);
+        return out_view, true;
+    }
+    if reason.len > 0 && !reason.validate_utf8() {
+        fail_ws_session(ws, rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in close reason", frag_buf, out_reply);
+        return out_view, true;
+    }
+    out_view.opcode = rfc::WS_OPCODE_CLOSE;
+    out_view.close_code = code;
+    out_view.close_reason = reason;
+    out_view.is_valid = true;
+    if !ws.is_closed && !ws.close_sent {
+        ws.close(code, reason, out_reply);
+    }
+    ws.is_closed = true;
+    ws.close_code = code;
+    reset_ws_frag_state(ws, frag_buf);
+    return out_view, true;
+}
+
+fn start_ws_fragmented_message<B, F>(
+    ws:           realtime::WebSocketSession&,
+    hdr:          const realtime::WsFrameHeader&,
+    payload:      const u8[:],
+    frag_buf:     F&,
+    max_frag_cap: i64,
+    out_reply:    B&,
+) {
+    reset_ws_frag_state(ws, frag_buf);
+    ws.frag_opcode = hdr.opcode;
+    ws.frag_compressed = hdr.rsv1;
+    let max_len_i64 = min(ws.max_payload_length, 0x7FFFFFFFFFFFFFFF) as i64;
+    let eff_cap = if ws.max_payload_length > 0 { min(max_len_i64, max_frag_cap) } else { max_frag_cap };
+    if eff_cap <= 0 || payload.len > eff_cap {
+        fail_ws_session(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "fragment exceeds capacity", frag_buf, out_reply);
+        return;
+    }
+    frag_buf.append(payload);
+    if ws.frag_opcode == rfc::WS_OPCODE_TEXT && !ws.frag_compressed {
+        if !core::validate_utf8_dfa_chunk(payload, ws.utf8_dfa_state, false) {
+            fail_ws_session(
+                ws, rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in initial fragment", frag_buf, out_reply,
+            );
+            return;
+        }
+        ws.frag_utf8_offset = frag_buf.len;
+    }
+}
+
+fn dispatch_ws_initial_data_frame<B, F>(
+    ws:           realtime::WebSocketSession&,
+    hdr:          const realtime::WsFrameHeader&,
+    payload:      const u8[:],
+    frag_buf:     F&,
+    max_frag_cap: i64,
+    out_reply:    B&,
+) -> realtime::WsMessageView, bool {
+    var out_view = realtime::WsMessageView { .. };
+    if ws.frag_opcode != 0 {
+        fail_ws_session(
+            ws, rfc::WS_STATUS_PROTOCOL_ERROR, "interleaved data frame during fragmentation", frag_buf, out_reply,
+        );
+        return out_view, true;
+    }
+    if !hdr.fin {
+        start_ws_fragmented_message(ws, hdr, payload, frag_buf, max_frag_cap, out_reply);
+        return out_view, true;
+    }
+    if ws.max_payload_length > 0 && (payload.len as u64) > ws.max_payload_length {
+        fail_ws_session(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "payload exceeds capacity", frag_buf, out_reply);
+        return out_view, true;
+    }
+    if hdr.opcode == rfc::WS_OPCODE_TEXT && !hdr.rsv1 && !payload.validate_utf8() {
+        fail_ws_session(ws, rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in text frame", frag_buf, out_reply);
+        return out_view, true;
+    }
+    out_view.opcode = hdr.opcode;
+    out_view.payload = payload;
+    out_view.is_valid = true;
+    out_view.is_compressed = hdr.rsv1;
+    return out_view, true;
+}
+
+fn dispatch_ws_continuation_frame<B, F>(
+    ws:           realtime::WebSocketSession&,
+    hdr:          const realtime::WsFrameHeader&,
+    payload:      const u8[:],
+    frag_buf:     F&,
+    max_frag_cap: i64,
+    out_reply:    B&,
+) -> realtime::WsMessageView, bool {
+    var out_view = realtime::WsMessageView { .. };
+    if ws.frag_opcode == 0 {
+        fail_ws_session(ws, rfc::WS_STATUS_PROTOCOL_ERROR, "continuation frame without starting fragment", frag_buf, out_reply);
+        return out_view, true;
+    }
+    let max_len_i64 = min(ws.max_payload_length, 0x7FFFFFFFFFFFFFFF) as i64;
+    let eff_cap = if ws.max_payload_length > 0 { min(max_len_i64, max_frag_cap) } else { max_frag_cap };
+    if eff_cap <= 0 || payload.len > core::sub_sat_i64(eff_cap, frag_buf.len) {
+        fail_ws_session(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "assembled payload exceeds capacity", frag_buf, out_reply);
+        return out_view, true;
+    }
+    frag_buf.append(payload);
+    if ws.frag_opcode == rfc::WS_OPCODE_TEXT && !ws.frag_compressed {
+        if !core::validate_utf8_dfa_chunk(payload, ws.utf8_dfa_state, hdr.fin) {
+            let err_msg = if hdr.fin { "invalid UTF-8 in assembled message" } else { "invalid UTF-8 in fragment" };
+            fail_ws_session(ws, rfc::WS_STATUS_INVALID_PAYLOAD, err_msg, frag_buf, out_reply);
+            return out_view, true;
+        }
+        ws.frag_utf8_offset = frag_buf.len;
+    }
+    if hdr.fin {
+        out_view.opcode = ws.frag_opcode;
+        out_view.payload = frag_buf[..];
+        out_view.is_valid = true;
+        out_view.is_compressed = ws.frag_compressed;
+        ws.frag_opcode = 0;
+        ws.frag_compressed = false;
+        ws.frag_utf8_offset = 0;
+        ws.utf8_dfa_state = 0;
+    }
+    return out_view, true;
+}
+
 // unmasks payload in-place, handles Ping/Pong and Close echoes, validates strict streaming UTF-8,
 // and returns (view, handled) with a direct slice of the wire ingress buffer into view without copying.
 fn receive_view_into<B, F>(
@@ -132,339 +368,37 @@ fn receive_view_into<B, F>(
     out_reply:    B&,
 ) -> realtime::WsMessageView, bool {
     var out_view = realtime::WsMessageView { .. };
-
-    // RFC 6455 §5.5 & uWS #1407: Fail connection with PROTOCOL_ERROR (1002) upon fatal header invariant violations
-    if wire.len >= 2 {
-        let b0 = wire[0];
-        let b1 = wire[1];
-        let fin = (b0 & 0x80) != 0;
-        let opcode = b0 & 0x0F;
-        let raw_len = (b1 & 0x7F);
-
-        if !rfc::is_valid_ws_opcode(opcode) {
-            ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "unknown opcode", out_reply);
-            ws.is_closed = true;
-            ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-            return out_view, true;
-        }
-
-        if rfc::is_ws_control_opcode(opcode) && !fin {
-            ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "fragmented control frame", out_reply);
-            ws.is_closed = true;
-            ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-            return out_view, true;
-        }
-
-        if rfc::is_ws_control_opcode(opcode) && raw_len > 125 {
-            ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "control frame payload > 125", out_reply);
-            ws.is_closed = true;
-            ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-            return out_view, true;
-        }
-
-        // RFC 6455 §5.4: Interleaved data frame during fragmentation
-        if (opcode == rfc::WS_OPCODE_TEXT || opcode == rfc::WS_OPCODE_BINARY) && ws.frag_opcode != 0 {
-            ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "interleaved data frame during fragmentation", out_reply);
-            ws.is_closed = true;
-            ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-            ws.frag_opcode = 0;
-            ws.frag_compressed = false;
-            ws.frag_utf8_offset = 0;
-            frag_buf.clear();
-            return out_view, true;
-        }
-
-        // RFC 6455 §5.4: Continuation frame without starting fragment
-        if opcode == rfc::WS_OPCODE_CONTINUATION && ws.frag_opcode == 0 {
-            ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "continuation frame without starting fragment", out_reply);
-            ws.is_closed = true;
-            ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-            return out_view, true;
-        }
-
-        // RFC 6455 §5.1: Masking enforcement - check immediately upon receiving header
-        let masked = (b1 & 0x80) != 0;
-        let role = if ws.is_client { realtime::WsRole.Client } else { realtime::WsRole.Server };
-        if !realtime::is_ws_masking_valid(role, masked) {
-            let reason = if ws.is_client {
-                "masked frame received by client"
-            } else {
-                "unmasked frame received by server"
-            };
-            ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, reason, out_reply);
-            ws.is_closed = true;
-            ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-            return out_view, true;
-        }
-
-        // RFC 6455 §5.2 & RFC 7692 §5.1: RSV bit enforcement - check immediately upon receiving header
-        let rsv1_bit = (b0 & 0x40) != 0;
-        let rsv2_bit = (b0 & 0x20) != 0;
-        let rsv3_bit = (b0 & 0x10) != 0;
-        let rsv1_allowed = ws.permessage_deflate && (opcode == rfc::WS_OPCODE_TEXT || opcode == rfc::WS_OPCODE_BINARY);
-        if (rsv1_bit && !rsv1_allowed) || rsv2_bit || rsv3_bit {
-            ws.close(
-                rfc::WS_STATUS_PROTOCOL_ERROR,
-                "RSV bits set without extension or on non-initial data frame", out_reply,
-            );
-            ws.is_closed = true;
-            ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-            return out_view, true;
-        }
-
-        // RFC 6455 §5.2 & Autobahn Cases 3.1..3.4:
-        // Fail connection with 1002 on non-minimal length representations or high bit set in 64-bit length
-        if raw_len == 126 && wire.len >= 4 {
-            let p_len = core::read_be_u16(wire, 2);
-            if p_len < 126 {
-                ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "non-minimal 16-bit length encoding", out_reply);
-                ws.is_closed = true;
-                ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-                return out_view, true;
-            }
-        } else if raw_len == 127 && wire.len >= 10 {
-            if (wire[2] & 0x80) != 0 {
-                ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "high bit set in 64-bit length", out_reply);
-                ws.is_closed = true;
-                ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-                return out_view, true;
-            }
-            let p_len = core::read_be_u64(wire, 2);
-            if p_len <= 65535 {
-                ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "non-minimal 64-bit length encoding", out_reply);
-                ws.is_closed = true;
-                ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-                return out_view, true;
-            }
-        }
+    guard validate_ws_raw_header_invariants(ws, wire, frag_buf, out_reply) else {
+        return out_view, true;
     }
-
     let hdr, ok = realtime::parse_ws_frame_header(wire);
     guard ok else { return out_view, false; }
 
-    // RFC 6455 §5.5.1: If connection is closing or closed, incoming data frames MUST be discarded
-    if ws.is_closed || ws.close_received {
-        if !rfc::is_ws_control_opcode(hdr.opcode) {
-            out_view.is_valid = false;
-            return out_view, false;
-        }
+    let is_ctrl = rfc::is_ws_control_opcode(hdr.opcode);
+    if (ws.is_closed || ws.close_received) && !is_ctrl {
+        return out_view, false;
     }
-
-    // RFC 6455 §7.4.1 (1009) & Memory Safety:
-    // Fast-fail oversized frames immediately from header without waiting to buffer the full wire payload
-    if !rfc::is_ws_control_opcode(hdr.opcode) && ws.max_payload_length > 0 && hdr.payload_len > ws.max_payload_length {
-        ws.close(rfc::WS_STATUS_MESSAGE_TOO_BIG, "payload length exceeds max_payload_length", out_reply);
-        ws.is_closed = true;
-        ws.close_code = rfc::WS_STATUS_MESSAGE_TOO_BIG;
-        ws.frag_opcode = 0;
-        ws.frag_compressed = false;
-        ws.frag_utf8_offset = 0;
-        frag_buf.clear();
+    if !is_ctrl && ws.max_payload_length > 0 && hdr.payload_len > ws.max_payload_length {
+        fail_ws_session(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "payload length exceeds max_payload_length", frag_buf, out_reply);
         return out_view, true;
     }
-
     let wire_len = wire.len as u64;
     let p_start_u = hdr.header_len as u64;
     guard p_start_u <= wire_len && hdr.payload_len <= (wire_len - p_start_u) else { return out_view, false; }
     let p_start = hdr.header_len as i64;
-    let p_len = hdr.payload_len as i64;
-    let payload = wire[p_start..core::add_sat_i64(p_start, p_len)];
-
+    let payload = wire[p_start..core::add_sat_i64(p_start, hdr.payload_len as i64)];
     if hdr.masked {
         realtime::mask_websocket_payload(payload, hdr.mask_key);
     }
-
-    // Control frames (RFC 6455 §5.5) - can arrive interleaved in fragmented messages
-    if rfc::is_ws_control_opcode(hdr.opcode) {
-        if hdr.opcode == rfc::WS_OPCODE_PING {
-            ws.send_pong(payload, out_reply);
-            out_view.opcode = rfc::WS_OPCODE_PING;
-            out_view.payload = payload;
-            out_view.is_valid = true;
-            return out_view, true;
-        } else if hdr.opcode == rfc::WS_OPCODE_PONG {
-            ws.pongs_received += 1;
-            out_view.opcode = rfc::WS_OPCODE_PONG;
-            out_view.payload = payload;
-            out_view.is_valid = true;
-            return out_view, true;
-        } else if hdr.opcode == rfc::WS_OPCODE_CLOSE {
-            if ws.close_received {
-                out_view.is_valid = false;
-                return out_view, false;
-            }
-            ws.close_received = true;
-            let code, reason, ok_close = realtime::parse_close_payload(payload);
-            if !ok_close {
-                ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "invalid close frame payload", out_reply);
-                ws.is_closed = true;
-                ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-                ws.frag_opcode = 0;
-                ws.frag_compressed = false;
-                ws.frag_utf8_offset = 0;
-                frag_buf.clear();
-                return out_view, true;
-            }
-            if reason.len > 0 && !reason.validate_utf8() {
-                ws.close(rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in close reason", out_reply);
-                ws.is_closed = true;
-                ws.close_code = rfc::WS_STATUS_INVALID_PAYLOAD;
-                ws.frag_opcode = 0;
-                ws.frag_compressed = false;
-                ws.frag_utf8_offset = 0;
-                frag_buf.clear();
-                return out_view, true;
-            }
-            out_view.opcode = rfc::WS_OPCODE_CLOSE;
-            out_view.close_code = code;
-            out_view.close_reason = reason;
-            out_view.is_valid = true;
-            if !ws.is_closed && !ws.close_sent {
-                let reply_code = if code == rfc::WS_STATUS_NO_STATUS { rfc::WS_STATUS_NO_STATUS } else { code };
-                ws.close(reply_code, reason, out_reply);
-            }
-            ws.is_closed = true;
-            ws.close_code = code;
-            ws.frag_opcode = 0;
-            ws.frag_compressed = false;
-            ws.frag_utf8_offset = 0;
-            ws.utf8_dfa_state = 0;
-            frag_buf.clear();
-            return out_view, true;
-        }
+    if is_ctrl {
+        return dispatch_ws_control_frame(ws, hdr.opcode, payload, frag_buf, out_reply);
     }
-
-    // Data frames (RFC 6455 §5.4 & §5.6)
     if hdr.opcode == rfc::WS_OPCODE_TEXT || hdr.opcode == rfc::WS_OPCODE_BINARY {
-        if ws.frag_opcode != 0 {
-            ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "interleaved data frame during fragmentation", out_reply);
-            ws.is_closed = true;
-            ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-            ws.frag_opcode = 0;
-            ws.frag_compressed = false;
-            ws.frag_utf8_offset = 0;
-            frag_buf.clear();
-            return out_view, true;
-        }
-
-        if hdr.fin {
-            if ws.max_payload_length > 0 && (payload.len as u64) > ws.max_payload_length {
-                ws.close(rfc::WS_STATUS_MESSAGE_TOO_BIG, "payload exceeds capacity", out_reply);
-                ws.is_closed = true;
-                ws.close_code = rfc::WS_STATUS_MESSAGE_TOO_BIG;
-                out_view.is_valid = false;
-                return out_view, true;
-            }
-            let need_utf8 = hdr.opcode == rfc::WS_OPCODE_TEXT && !hdr.rsv1;
-            if need_utf8 && !payload.validate_utf8() {
-                ws.close(rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in text frame", out_reply);
-                ws.is_closed = true;
-                ws.close_code = rfc::WS_STATUS_INVALID_PAYLOAD;
-                return out_view, true;
-            }
-            out_view.opcode = hdr.opcode;
-            out_view.payload = payload;
-            out_view.is_valid = true;
-            out_view.is_compressed = hdr.rsv1;
-            return out_view, true;
-        }
-
-        ws.frag_opcode = hdr.opcode;
-        ws.frag_compressed = hdr.rsv1;
-        ws.frag_utf8_offset = 0;
-        ws.utf8_dfa_state = 0;
-        frag_buf.clear();
-        let max_len_i64 = min(ws.max_payload_length, 0x7FFFFFFFFFFFFFFF) as i64;
-        let eff_cap = if ws.max_payload_length > 0 { min(max_len_i64, max_frag_cap) } else { max_frag_cap };
-        if eff_cap <= 0 || payload.len > eff_cap {
-            ws.close(rfc::WS_STATUS_MESSAGE_TOO_BIG, "fragment exceeds capacity", out_reply);
-            ws.is_closed = true;
-            ws.close_code = rfc::WS_STATUS_MESSAGE_TOO_BIG;
-            ws.frag_opcode = 0;
-            ws.frag_compressed = false;
-            ws.frag_utf8_offset = 0;
-            ws.utf8_dfa_state = 0;
-            frag_buf.clear();
-            return out_view, true;
-        }
-        frag_buf.append(payload);
-
-        if ws.frag_opcode == rfc::WS_OPCODE_TEXT && !ws.frag_compressed {
-            let ok_u8 = core::validate_utf8_dfa_chunk(payload, ws.utf8_dfa_state, false);
-            if !ok_u8 {
-                ws.close(rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in initial fragment", out_reply);
-                ws.is_closed = true;
-                ws.close_code = rfc::WS_STATUS_INVALID_PAYLOAD;
-                ws.frag_opcode = 0;
-                ws.frag_compressed = false;
-                ws.frag_utf8_offset = 0;
-                ws.utf8_dfa_state = 0;
-                frag_buf.clear();
-                return out_view, true;
-            }
-            ws.frag_utf8_offset = frag_buf.len;
-        }
-
-        out_view.is_valid = false;
-        return out_view, true;
-    } else if hdr.opcode == rfc::WS_OPCODE_CONTINUATION {
-        if ws.frag_opcode == 0 {
-            ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "continuation frame without starting fragment", out_reply);
-            ws.is_closed = true;
-            ws.close_code = rfc::WS_STATUS_PROTOCOL_ERROR;
-            return out_view, true;
-        }
-
-        let max_len_i64 = min(ws.max_payload_length, 0x7FFFFFFFFFFFFFFF) as i64;
-        let eff_cap = if ws.max_payload_length > 0 { min(max_len_i64, max_frag_cap) } else { max_frag_cap };
-        if eff_cap <= 0 || payload.len > core::sub_sat_i64(eff_cap, frag_buf.len) {
-            ws.close(rfc::WS_STATUS_MESSAGE_TOO_BIG, "assembled payload exceeds capacity", out_reply);
-            ws.is_closed = true;
-            ws.close_code = rfc::WS_STATUS_MESSAGE_TOO_BIG;
-            ws.frag_opcode = 0;
-            ws.frag_compressed = false;
-            ws.frag_utf8_offset = 0;
-            ws.utf8_dfa_state = 0;
-            frag_buf.clear();
-            return out_view, true;
-        }
-        frag_buf.append(payload);
-
-        if ws.frag_opcode == rfc::WS_OPCODE_TEXT && !ws.frag_compressed {
-            let ok_u8 = core::validate_utf8_dfa_chunk(payload, ws.utf8_dfa_state, hdr.fin);
-            if !ok_u8 {
-                let err_msg = if hdr.fin { "invalid UTF-8 in assembled message" } else { "invalid UTF-8 in fragment" };
-                ws.close(rfc::WS_STATUS_INVALID_PAYLOAD, err_msg, out_reply);
-                ws.is_closed = true;
-                ws.close_code = rfc::WS_STATUS_INVALID_PAYLOAD;
-                ws.frag_opcode = 0;
-                ws.frag_compressed = false;
-                ws.frag_utf8_offset = 0;
-                ws.utf8_dfa_state = 0;
-                frag_buf.clear();
-                return out_view, true;
-            }
-            ws.frag_utf8_offset = frag_buf.len;
-        }
-
-        if hdr.fin {
-            let was_compressed = ws.frag_compressed;
-            out_view.opcode = ws.frag_opcode;
-            out_view.payload = frag_buf[..];
-            out_view.is_valid = true;
-            out_view.is_compressed = was_compressed;
-
-            ws.frag_opcode = 0;
-            ws.frag_compressed = false;
-            ws.frag_utf8_offset = 0;
-            ws.utf8_dfa_state = 0;
-            return out_view, true;
-        } else {
-            out_view.is_valid = false;
-            return out_view, true;
-        }
+        return dispatch_ws_initial_data_frame(ws, hdr, payload, frag_buf, max_frag_cap, out_reply);
     }
-
+    if hdr.opcode == rfc::WS_OPCODE_CONTINUATION {
+        return dispatch_ws_continuation_frame(ws, hdr, payload, frag_buf, max_frag_cap, out_reply);
+    }
     return out_view, true;
 }
 

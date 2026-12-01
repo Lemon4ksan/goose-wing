@@ -778,6 +778,41 @@ fn check_pipeline_dos_limits(cfg: const ServerPipelineConfig&, req: const http::
     return 0;
 }
 
+inline fn init_server_stage_ctx(
+    sctx:         ServerStageCtx&,
+    cfg:          const ServerPipelineConfig&,
+    ext_slot_idx: i32,
+    now_ns:       u64,
+) {
+    sctx.ext_slot_idx = ext_slot_idx;
+    sctx.handler_id = -1;
+    sctx.entries_mask = 0;
+    sctx.pso_mask = cfg.server_pso_capabilities;
+    sctx.ingress_mask = cfg.wire_pipeline.ingress_mask;
+    sctx.egress_mask = cfg.wire_pipeline.egress_mask;
+    sctx.now_ns = now_ns;
+    sctx.outcome = PipelineOutcome.Handled;
+    sctx.is_pending = false;
+}
+
+fn try_serve_security_txt(
+    cfg:       const ServerPipelineConfig&,
+    canon_url: const u8[:],
+    method:    const u8[:],
+    res:       http::Response&,
+) -> bool {
+    guard cfg.security_txt.is_valid && http::is_security_txt_path(canon_url)
+        && (method == "GET" || method == "HEAD") else {
+        return false;
+    }
+    res.status_code = rfc::STATUS_OK;
+    http::set_header(res, "Content-Type", "text/plain; charset=utf-8");
+    res.body.clear();
+    http::format_security_txt(cfg.security_txt, res.body);
+    server_internal::handle_head_method_suppression(method, res);
+    return true;
+}
+
 // Executes an incoming request using a caller-owned `ServerStageCtx` carrying `wake_token`.
 // Returns `PipelineOutcome.Pending` if `suspend_server_request(sctx)` was called during handling.
 fn execute_server_pipeline_async<UserStage>(
@@ -797,19 +832,14 @@ fn execute_server_pipeline_async<UserStage>(
         http::set_header(res, "Connection", "close");
         return PipelineOutcome.Handled;
     }
-
     let eff_ip = extract_effective_client_ip(
         cfg.trust_proxy_headers, client_ip, req, cfg.trusted_proxy_cidrs,
     );
-
-    // Stage 1: Connection liveliness / timeout check (Slowloris defense)
     let slow_v = server_internal::stage_server_slowloris(conn_timer, cfg.enable_slowloris_timer, now_ns, res);
     match slow_v {
         Abort _ => { return PipelineOutcome.SlowlorisClosed; },
         _ => {},
     };
-
-    // Acquire request extensions from pool
     let ext_slot_idx = server_internal::acquire_extensions(cfg.ext_pool);
     guard ext_slot_idx >= 0 else {
         server_internal::notify_pipeline_timer_end(cfg.enable_slowloris_timer, conn_timer);
@@ -826,61 +856,29 @@ fn execute_server_pipeline_async<UserStage>(
     guard server_internal::canonicalize_pipeline_ingress_url(req, cfg.ext_pool.slots[e_idx], res) else {
         return PipelineOutcome.Handled;
     }
-
-    sctx.ext_slot_idx = ext_slot_idx;
-    sctx.handler_id = -1;
-    sctx.entries_mask = 0;
-    sctx.pso_mask = cfg.server_pso_capabilities;
-    sctx.ingress_mask = cfg.wire_pipeline.ingress_mask;
-    sctx.egress_mask = cfg.wire_pipeline.egress_mask;
-    sctx.now_ns = now_ns;
-    sctx.outcome = PipelineOutcome.Handled;
-    sctx.is_pending = false;
+    init_server_stage_ctx(sctx, cfg, ext_slot_idx, now_ns);
 
     let pre_route_v = user_stage.on_server_stage(wire::ServerHookPhase.PreRoute, cfg, req, sctx, res);
     match pre_route_v {
         ShortCircuit sc => {
-            if res.status_code == 0 {
-                res.status_code = sc.status_code as i32;
-            }
+            if res.status_code == 0 { res.status_code = sc.status_code as i32; }
             return PipelineOutcome.Handled;
         },
-        Abort _ => {
-            return PipelineOutcome.CsrfRejected;
-        },
+        Abort _ => { return PipelineOutcome.CsrfRejected; },
         _ => {},
     };
-
-    if cfg.security_txt.is_valid && http::is_security_txt_path(cfg.ext_pool.slots[e_idx].canon_url[..]) &&
-       (req.method[..] == "GET" || req.method[..] == "HEAD") {
-        res.status_code = rfc::STATUS_OK;
-        http::set_header(res, "Content-Type", "text/plain; charset=utf-8");
-        res.body.clear();
-        http::format_security_txt(cfg.security_txt, res.body);
-        server_internal::handle_head_method_suppression(req.method[..], res);
+    if try_serve_security_txt(cfg, cfg.ext_pool.slots[e_idx].canon_url[..], req.method[..], res) {
         return PipelineOutcome.Handled;
     }
-
     let match_res = server_internal::resolve_pipeline_route_match(cfg, req, cfg.ext_pool.slots[e_idx], sctx, res);
-
     let effective_pso = server_internal::resolve_route_effective_pso(match_res, cfg.server_pso_capabilities);
     cfg.ext_pool.slots[e_idx].effective_pso = effective_pso;
     sctx.pso_mask = effective_pso;
 
     let ingress_outcome, is_terminal = server_internal::dispatch_ingress_pipeline(
-        cfg,
-        req,
-        res,
-        cfg.ext_pool.slots[e_idx],
-        effective_pso,
-        now_ns,
-        sctx,
-        user_stage,
+        cfg, req, res, cfg.ext_pool.slots[e_idx], effective_pso, now_ns, sctx, user_stage,
     );
-    if is_terminal {
-        return ingress_outcome;
-    }
-
+    if is_terminal { return ingress_outcome; }
     return server_internal::finalize_post_auth_and_egress(
         cfg, req, now_ns, res, out_future, match_res, ext_slot_idx, effective_pso, sctx, user_stage,
     );

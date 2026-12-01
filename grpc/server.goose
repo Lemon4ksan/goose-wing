@@ -885,6 +885,97 @@ fn handle_h2_control_frame(
     return true;
 }
 
+fn finish_h2_grpc_unary<
+    HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status,
+>(
+    conn:              i64,
+    server:            server::HttpServer&,
+    d:                 const ServerDispatcher&,
+    client_ip:         const u8[:],
+    hpack_enc:         http2::DynamicTable&,
+    pending:           http::Request&,
+    pending_stream_id: u32&,
+    stream_id:         u32,
+    out_wire:          u8[..65536]&,
+) {
+    var res = http::Response { .. };
+    grpc_internal::execute_server_unary(server, d, client_ip, pending, res, HandlerFn);
+    out_wire.clear();
+    emit_h2_response_frames(hpack_enc, stream_id, res, out_wire);
+    if out_wire.len > 0 {
+        let _ = net::tcp_send(conn, out_wire[..]);
+    }
+    http::reset_request(pending);
+    pending_stream_id = 0;
+}
+
+// Decodes a client HTTP/2 HEADERS frame payload into a pending gRPC POST request.
+// Rejects even stream IDs, missing END_HEADERS, non-POST methods, or missing :path.
+//
+// Example:
+//   hdr = WireFrameHeader { stream_id: 1, flags: H2_FLAG_END_HEADERS, .. }, payload = <HPACK POST /pkg.Svc/Call>
+//   returns: true (pending.path = "/pkg.Svc/Call", pending_stream_id = 1)
+fn decode_h2_grpc_headers_frame(
+    hpack_dec:         http2::DynamicTable&,
+    pending:           http::Request&,
+    pending_stream_id: u32&,
+    hdr:               const wire::WireFrameHeader&,
+    payload:           const u8[:],
+) -> bool {
+    guard hdr.stream_id > 0 && (hdr.stream_id & 1) == 1
+        && (hdr.flags & rfc::H2_FLAG_END_HEADERS) != 0
+        && pending_stream_id == 0
+        && pending.headers.entries.len == 0 else {
+        return false;
+    }
+    let frag, ok_frag = grpc_internal::slice_h2_headers_fragment(payload, hdr.flags, hdr.stream_id);
+    guard ok_frag else { return false; }
+    var pseudo = http2::PseudoHeaders { .. };
+    http::reset_request(pending);
+    let _ = pending.method.try_set("POST");
+    let hpack_res = http2::decode_hpack_to_map(hpack_dec, frag, pseudo, pending.headers, 8192, true);
+    guard hpack_res == rfc::H2_ERR_NO_ERROR
+        && pseudo.has_method && pseudo.has_scheme
+        && (pseudo.scheme[..].eq_ascii_fold("http") || pseudo.scheme[..].eq_ascii_fold("https"))
+        && !pseudo.has_status && !pseudo.has_protocol else {
+        http::reset_request(pending);
+        return false;
+    }
+    pending_stream_id = hdr.stream_id;
+    if pseudo.method.len > 0 { let _ = pending.method.try_set(pseudo.method[..]); }
+    if pseudo.path.len > 0 { let _ = pending.url.try_set(pseudo.path[..]); } else { pending.url.clear(); }
+    if pseudo.authority.len > 0 && pending.header("host").len == 0 {
+        let _ = pending.headers.append_header("host", pseudo.authority[..]);
+    }
+    return true;
+}
+
+fn append_h2_grpc_data_frame(
+    d:                 const ServerDispatcher&,
+    pending:           http::Request&,
+    pending_stream_id: u32&,
+    hdr:               const wire::WireFrameHeader&,
+    payload:           const u8[:],
+) -> bool {
+    guard hdr.stream_id > 0 && hdr.stream_id == pending_stream_id && pending.headers.entries.len > 0 else {
+        return false;
+    }
+    let data_slice, ok_data = grpc_internal::slice_h2_data_payload(payload, hdr.flags);
+    guard ok_data else { return false; }
+    let eff_max = if d.max_message_size > 0 { d.max_message_size } else { rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE };
+    let max_body = max(
+        core::add_sat_u64(eff_max, rfc::GRPC_LPM_HEADER_LEN),
+        core::add_sat_u64(rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE, rfc::GRPC_LPM_HEADER_LEN),
+    );
+    guard core::add_sat_u64(pending.body.len as u64, data_slice.len as u64) <= max_body else {
+        http::reset_request(pending);
+        pending_stream_id = 0;
+        return false;
+    }
+    pending.body.append(data_slice);
+    return true;
+}
+
 fn handle_h2_wire_frame<
     HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status,
 >(
@@ -912,86 +1003,18 @@ fn handle_h2_wire_frame<
         return ok_ctrl;
     }
     if hdr.frame_type == rfc::H2_FRAME_HEADERS {
-        guard hdr.stream_id > 0 && (hdr.stream_id & 1) == 1
-            && (hdr.flags & rfc::H2_FLAG_END_HEADERS) != 0
-            && pending_stream_id == 0
-            && pending.headers.entries.len == 0 else {
+        guard decode_h2_grpc_headers_frame(hpack_dec, pending, pending_stream_id, hdr, payload) else {
             return false;
         }
-        let frag, ok_frag = grpc_internal::slice_h2_headers_fragment(payload, hdr.flags, hdr.stream_id);
-        guard ok_frag else { return false; }
-        var pseudo = http2::PseudoHeaders { .. };
-        http::reset_request(pending);
-        let _ = pending.method.try_set("POST");
-        let hpack_res = http2::decode_hpack_to_map(
-            hpack_dec, frag, pseudo, pending.headers, 8192, true,
-        );
-        guard hpack_res == rfc::H2_ERR_NO_ERROR
-            && pseudo.has_method
-            && pseudo.has_scheme
-            && (pseudo.scheme[..].eq_ascii_fold("http") || pseudo.scheme[..].eq_ascii_fold("https"))
-            && !pseudo.has_status
-            && !pseudo.has_protocol else {
-            http::reset_request(pending);
-            return false;
-        }
-        pending_stream_id = hdr.stream_id;
-        if pseudo.method.len > 0 {
-            let _ = pending.method.try_set(pseudo.method[..]);
-        }
-        if pseudo.path.len > 0 {
-            let _ = pending.url.try_set(pseudo.path[..]);
-        } else {
-            pending.url.clear();
-        }
-        if pseudo.authority.len > 0 && pending.header("host").len == 0 {
-            let _ = pending.headers.append_header("host", pseudo.authority[..]);
-        }
-        if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
-            var res = http::Response { .. };
-            grpc_internal::execute_server_unary(server, d, client_ip, pending, res, HandlerFn);
-            out_wire.clear();
-            emit_h2_response_frames(hpack_enc, hdr.stream_id, res, out_wire);
-            if out_wire.len > 0 {
-                let _ = net::tcp_send(conn, out_wire[..]);
-            }
-            http::reset_request(pending);
-            pending_stream_id = 0;
-        }
-        return true;
-    }
-    guard hdr.stream_id > 0
-        && hdr.stream_id == pending_stream_id
-        && pending.headers.entries.len > 0 else {
-        return false;
-    }
-    let data_slice, ok_data = grpc_internal::slice_h2_data_payload(payload, hdr.flags);
-    guard ok_data else { return false; }
-    let eff_max = if d.max_message_size > 0 {
-        d.max_message_size
     } else {
-        rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE
-    };
-    let max_body = max(
-        core::add_sat_u64(eff_max, rfc::GRPC_LPM_HEADER_LEN),
-        core::add_sat_u64(rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE, rfc::GRPC_LPM_HEADER_LEN),
-    );
-    guard core::add_sat_u64(pending.body.len as u64, data_slice.len as u64) <= max_body else {
-        http::reset_request(pending);
-        pending_stream_id = 0;
-        return false;
-    }
-    pending.body.append(data_slice);
-    if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
-        var res = http::Response { .. };
-        grpc_internal::execute_server_unary(server, d, client_ip, pending, res, HandlerFn);
-        out_wire.clear();
-        emit_h2_response_frames(hpack_enc, hdr.stream_id, res, out_wire);
-        if out_wire.len > 0 {
-            let _ = net::tcp_send(conn, out_wire[..]);
+        guard append_h2_grpc_data_frame(d, pending, pending_stream_id, hdr, payload) else {
+            return false;
         }
-        http::reset_request(pending);
-        pending_stream_id = 0;
+    }
+    if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
+        finish_h2_grpc_unary(
+            conn, server, d, client_ip, hpack_enc, pending, pending_stream_id, hdr.stream_id, out_wire, HandlerFn,
+        );
     }
     return true;
 }

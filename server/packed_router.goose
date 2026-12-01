@@ -281,6 +281,23 @@ inline fn match_packed_catchall(
     };
 }
 
+recursive fn match_packed_static_child(
+    first_child: const PackedRoute..&,
+    eff_path:    const u8[:],
+    rem:         const u8[:],
+    cursor:      u16,
+    params:      http::ZeroAllocParams&,
+) -> RouteMatchResult {
+    let sc = packed_node_static_child(first_child, rem[0]);
+    guard sc else { return RouteMatchResult.NotFound; }
+    let s_pfx = packed_node_prefix(sc);
+    guard rem.len >= s_pfx.len && rem[..s_pfx.len] == s_pfx else {
+        return RouteMatchResult.NotFound;
+    }
+    let next_c = add_u16_len(cursor, s_pfx.len);
+    return match_packed_node(sc, eff_path, next_c, true, params);
+}
+
 recursive fn match_packed_children(
     first_child:     const PackedRoute..?,
     param_child:     const PackedRoute..?,
@@ -293,25 +310,14 @@ recursive fn match_packed_children(
     let saved_param_len = params.len;
 
     if first_child {
-        let sc = packed_node_static_child(first_child, rem[0]);
-        if sc {
-            let s_pfx = packed_node_prefix(sc);
-            if rem.len >= s_pfx.len && rem[..s_pfx.len] == s_pfx {
-                let next_c = add_u16_len(cursor, s_pfx.len);
-                let res = match_packed_node(sc, eff_path, next_c, true, params);
-                if is_match_found(res) {
-                    return res;
-                }
-                params.len = saved_param_len;
-            }
-        }
+        let res = match_packed_static_child(first_child, eff_path, rem, cursor, params);
+        if is_match_found(res) { return res; }
+        params.len = saved_param_len;
     }
 
     if param_child {
         let res = match_packed_param_node(param_child, eff_path, rem, cursor, params);
-        if is_match_found(res) {
-            return res;
-        }
+        if is_match_found(res) { return res; }
         params.len = saved_param_len;
     }
 

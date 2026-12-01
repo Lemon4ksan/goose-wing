@@ -884,24 +884,36 @@ fn dial_live_tcp_or_proxy(
     return DialResult { .. }, http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "TCP connect failed");
 }
 
+struct PooledDialSpec {
+    proxy_url:          const u8[:] = "",
+    host_str:           const u8[:] = "",
+    ech_list:           const u8[:] = "",
+    port_num:           u16         = 0,
+    is_https:           bool        = false,
+    connect_timeout_ms: u32         = 0,
+    tls_timeout_ms:     u32         = 0,
+    now_sec:            i64         = 0,
+    now_ms:             i64         = 0,
+    now_ns:             i64         = 0,
+}
+
 fn establish_pooled_connection(
-    session:            client::Session&,
-    pool_key:           const net::PoolKey&,
-    proxy_url:          const u8[:],
-    proxy_chain:        const net::ProxyChain&,
-    host_str:           const u8[:],
-    port_num:           u16,
-    is_https:           bool,
-    dns_candidates:     const net::DnsCandidate[:],
-    ech_list:           const u8[:],
-    connect_timeout_ms: u32,
-    tls_timeout_ms:     u32,
-    now_sec:            i64,
-    now_ms:             i64,
-    now_ns:             i64,
+    session:        client::Session&,
+    pool_key:       const net::PoolKey&,
+    proxy_chain:    const net::ProxyChain&,
+    dns_candidates: const net::DnsCandidate[:],
+    spec:           const PooledDialSpec&,
 ) -> i32, http::Error {
     let dial_res, dial_err = dial_live_tcp_or_proxy(
-        session, proxy_url, proxy_chain, host_str, port_num, dns_candidates, connect_timeout_ms, now_sec, now_ms,
+        session,
+        spec.proxy_url,
+        proxy_chain,
+        spec.host_str,
+        spec.port_num,
+        dns_candidates,
+        spec.connect_timeout_ms,
+        spec.now_sec,
+        spec.now_ms,
     );
     guard http::ok(dial_err) else { return -1, dial_err; }
     let sock = dial_res.sock;
@@ -911,14 +923,14 @@ fn establish_pooled_connection(
         } else {
             net::AddressFamily.IPv4
         };
-        net::record_preferred_family(session.af_cache, host_str, win_fam, now_sec);
+        net::record_preferred_family(session.af_cache, spec.host_str, win_fam, spec.now_sec);
     }
 
     var t = net::Transport.Disconnected;
     var neg_proto = net::NegotiatedProtocol.Http11;
-    if is_https {
+    if spec.is_https {
         let https_t, https_proto, tls_err = establish_https_transport(
-            session, sock, host_str, ech_list, tls_timeout_ms, now_sec,
+            session, sock, spec.host_str, spec.ech_list, spec.tls_timeout_ms, spec.now_sec,
         );
         guard http::ok(tls_err) else {
             net::fd_close(sock);
@@ -933,7 +945,9 @@ fn establish_pooled_connection(
         t = net::Transport.Tcp { fd: sock };
     }
     let max_streams: i32 = if neg_proto == net::NegotiatedProtocol.Http2 { 100 } else { 1 };
-    let conn_id = net::register_transport(session.pool, pool_key, neg_proto, t, dial_res.ip[..], max_streams, now_ns);
+    let conn_id = net::register_transport(
+        session.pool, pool_key, neg_proto, t, dial_res.ip[..], max_streams, spec.now_ns,
+    );
     guard conn_id > 0 else {
         return -1, http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "connection pool registration failed");
     }

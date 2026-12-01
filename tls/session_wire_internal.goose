@@ -132,37 +132,7 @@ fn compute_psk_binder(
     return true;
 }
 
-// Serializes a TLS 1.3 ClientHello payload with standard extensions (RFC 8446 §4.1.2).
-fn build_client_hello_payload<B>(
-    random:         const u8[32]&,
-    client_pub:     const u8[32]&,
-    server_name:    const u8[:],
-    alpn:           const u8[:],
-    out:            B&,
-    psk_ticket:     const u8[:] = "",
-    psk_age_add:    u32         = 0,
-    enable_pq:      bool        = false,
-    pq_pub:         const u8[:] = "",
-    ech_ext_raw:    const u8[:] = "",
-    hrr_cookie:     const u8[:] = "",
-    offer_pha:      bool        = false,
-    psk_binder_len: u8          = 32,
-    p256_pub:       const u8[:] = "",
-) {
-    out.clear();
-    out.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
-    out.append(random[..]);
-    out.push(32);
-    out.append(random[..]);
-
-    out.append_u16_be(6);
-    out.append_u16_be(rfc::TLS_CIPHER_AES_128_GCM_SHA256);
-    out.append_u16_be(rfc::TLS_CIPHER_AES_256_GCM_SHA384);
-    out.append_u16_be(rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256);
-    out.push(1);
-    out.push(0);
-
-    var ext_buf: u8[..4096] = [];
+fn encode_ch_core_extensions(ext_buf: u8[..4096]&, enable_pq: bool) {
     ext_buf.append_u16_be(rfc::TLS_EXT_SUPPORTED_VERSIONS);
     ext_buf.append_u16_be(3);
     ext_buf.push(2);
@@ -199,15 +169,15 @@ fn build_client_hello_payload<B>(
     ext_buf.push(1);
     ext_buf.append_u16_be(0);
     ext_buf.append_u16_be(0);
+}
 
-    if offer_pha {
-        encode_post_handshake_auth_extension(ext_buf);
-    }
-
-    if hrr_cookie.len > 0 {
-        let _ = serialize_cookie_extension(ext_buf, hrr_cookie);
-    }
-
+fn encode_ch_key_share_entries(
+    ext_buf:    u8[..4096]&,
+    client_pub: const u8[32]&,
+    enable_pq:  bool,
+    pq_pub:     const u8[:],
+    p256_pub:   const u8[:],
+) {
     var shares: u8[..1280] = [];
     if p256_pub.len == 65 {
         shares.append_u16_be(rfc::GROUP_SECP256R1);
@@ -232,6 +202,43 @@ fn build_client_hello_payload<B>(
         shares.append(client_pub[..]);
     }
     encode_key_share_client_extension(ext_buf, shares[..]);
+}
+
+// Serializes a TLS 1.3 ClientHello payload with standard extensions (RFC 8446 §4.1.2).
+fn build_client_hello_payload<B>(
+    random:         const u8[32]&,
+    client_pub:     const u8[32]&,
+    server_name:    const u8[:],
+    alpn:           const u8[:],
+    out:            B&,
+    psk_ticket:     const u8[:] = "",
+    psk_age_add:    u32         = 0,
+    enable_pq:      bool        = false,
+    pq_pub:         const u8[:] = "",
+    ech_ext_raw:    const u8[:] = "",
+    hrr_cookie:     const u8[:] = "",
+    offer_pha:      bool        = false,
+    psk_binder_len: u8          = 32,
+    p256_pub:       const u8[:] = "",
+) {
+    out.clear();
+    out.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
+    out.append(random[..]);
+    out.push(32);
+    out.append(random[..]);
+
+    out.append_u16_be(6);
+    out.append_u16_be(rfc::TLS_CIPHER_AES_128_GCM_SHA256);
+    out.append_u16_be(rfc::TLS_CIPHER_AES_256_GCM_SHA384);
+    out.append_u16_be(rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256);
+    out.push(1);
+    out.push(0);
+
+    var ext_buf: u8[..4096] = [];
+    encode_ch_core_extensions(ext_buf, enable_pq);
+    if offer_pha { encode_post_handshake_auth_extension(ext_buf); }
+    if hrr_cookie.len > 0 { let _ = serialize_cookie_extension(ext_buf, hrr_cookie); }
+    encode_ch_key_share_entries(ext_buf, client_pub, enable_pq, pq_pub, p256_pub);
 
     if validate_sni_host_bytes(server_name) {
         ext_buf.append_u16_be(rfc::TLS_EXT_SERVER_NAME);
@@ -242,19 +249,13 @@ fn build_client_hello_payload<B>(
         ext_buf.append_u16_be(server_name.len as u16);
         ext_buf.append(server_name);
     }
-
-    if alpn.len > 0 && alpn.len <= 255 {
-        encode_alpn_extension_from_csv(ext_buf, alpn);
-    }
-
+    if alpn.len > 0 && alpn.len <= 255 { encode_alpn_extension_from_csv(ext_buf, alpn); }
     if ech_ext_raw.len > 0 && ech_ext_raw.len <= 1024 {
         ext_buf.append_u16_be(rfc::EXT_ENCRYPTED_CLIENT_HELLO);
         ext_buf.append_u16_be(ech_ext_raw.len as u16);
         ext_buf.append(ech_ext_raw);
     }
-
     encode_psk_client_extensions(ext_buf, psk_ticket, psk_age_add, psk_binder_len);
-
     out.append_u16_be(ext_buf.len as u16);
     out.append(ext_buf[..]);
 }
