@@ -4,6 +4,7 @@
 // RUN: goose %s | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn append_feed_post(out: u8[>..]&, post_idx: i64) {

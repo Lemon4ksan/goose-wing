@@ -3,6 +3,7 @@
 
 // Demonstration of goose-wing Standalone Zero-Allocation Async Socket & HTTP Server.
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
 fn main() {

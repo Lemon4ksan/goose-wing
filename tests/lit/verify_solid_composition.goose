@@ -20,6 +20,7 @@
 namespace solid_test;
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 // In-memory mock <Io> stream recording outbound bytes and serving a canned HTTP/1.1 wire response.

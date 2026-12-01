@@ -5,6 +5,7 @@
 // Drives pluggable `tls::TlsEndpoint` over live TCP sockets to verify TLS 1.3 strictness,
 // opt-in TLS 1.2 fallback, ALPN negotiation, and X.509 certificate/hostname validation.
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 // Parses a backend name token into `tls::TlsBackendKind`.

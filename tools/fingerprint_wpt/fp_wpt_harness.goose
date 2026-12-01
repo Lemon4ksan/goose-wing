@@ -4,6 +4,7 @@
 // Browser Fingerprints (JA3/JA4/Akamai H2/JA4DB) and WPT (Cookies, Redirects, CORS)
 // conformance harness for goose-wing.
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 const EXT_SNI:            u16 = 0x0000;

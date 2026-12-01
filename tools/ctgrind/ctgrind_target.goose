@@ -6,6 +6,7 @@
 //   goose --standalone --header .lit/cache/ctgrind/ctgrind_target.h \
 //     -o .lit/cache/ctgrind/ctgrind_target.c tools/ctgrind/ctgrind_target.goose
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn copy_12(src: const u8[:], dst: u8[12]&) -> bool {

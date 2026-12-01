@@ -5,6 +5,8 @@
 namespace tls_internal;
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto.bignum.mlkem;
 import core;
 import .pq_ntt_internal;
 
@@ -371,13 +373,15 @@ fn derive_hybrid_shared_secret_checked(
     return true;
 }
 
-inline fn zeroize_poly256(p: Poly256&) {
-    core::secure_zeroize_i32_slice(p.coeffs[..]);
+fn verify_ek768_poly_modulus(ek: const u8[:]) -> bool {
+    return bignum::mlkem_ek_ok(3, ek);
 }
 
-// Performs wire-level ML-KEM-768 decapsulation (FIPS 203 Section 7.3) with decapsulationKeyCheck
-// (`H(ek) == h_ek` and encapsulation-key modulus validation) and constant-time Fujisaki-Okamoto
-// implicit rejection via `core::ct_eq_bytes` and `core::ct_select_u8`.
+fn verify_ek1024_poly_modulus(ek: const u8[:]) -> bool {
+    return bignum::mlkem_ek_ok(4, ek);
+}
+
+// Performs wire-level ML-KEM-768 decapsulation (FIPS 203 Section 7.3) via SorinS/goose-crypto.
 fn mlkem768_decapsulate(
     ct:            const u8[:],
     sk:            const u8[:],
@@ -387,195 +391,28 @@ fn mlkem768_decapsulate(
     guard shared_secret.len >= rfc::MLKEM768_SHARED_SECRET_LEN else { return false; }
     guard ct.len == rfc::MLKEM768_CIPHERTEXT_LEN else { return false; }
     guard sk.len == rfc::MLKEM768_SECRET_KEY_LEN else { return false; }
-
-    let dk_pke = sk[0..1152];
-    let ek = sk[1152..2336];
-    let h_ek = sk[2336..2368];
-    let z = sk[2368..2400];
-
-    // FIPS 203 Section 7.3: decapsulationKeyCheck (hash check + encapsulation-key modulus check).
-    let h_ek_calc = ml_kem_h(ek);
-    guard core::ct_eq_bytes(h_ek, h_ek_calc[..]) && verify_ek768_poly_modulus(ek) else {
-        return false;
-    }
-
-    var pke_m = fips203_kpke_decrypt_poly(dk_pke, ct);
-    defer core::secure_zeroize_32(pke_m);
-    var g_pke_out = ml_kem_g(pke_m[..], h_ek);
-    defer core::secure_zeroize_64(g_pke_out);
-    var r_coins: u8[32] = [0; 32];
-    defer core::secure_zeroize_32(r_coins);
-    core::ct_copy_bytes(r_coins[..], g_pke_out[32..64]);
-
-    var ek_arr: u8[1184] = [0; 1184];
-    core::ct_copy_bytes(ek_arr[..], ek);
-    var ct_re = k_pke_encrypt(ek_arr, pke_m, r_coins);
-    defer core::secure_zeroize_slice(ct_re[..]);
-    let pke_bit = core::ct_eq_bytes_bit(ct, ct_re[..]);
-
-    var k_bar = ml_kem_j(z, ct);
-    defer core::secure_zeroize_32(k_bar);
-    for i in 32 {
-        shared_secret[i] = core::ct_select_u8(pke_bit, g_pke_out[i], k_bar[i]);
-    }
+    var ss, ok = bignum::mlkem_decaps_dk(3, sk, ct);
+    defer core::secure_zeroize_slice(ss[..]);
+    guard ok && ss.len == 32 else { return false; }
+    core::ct_copy_bytes(shared_secret[0..32], ss[0..32]);
     return true;
 }
 
-fn compute_kpke_encrypt_u_col(
-    rho:     const u8[32]&,
-    r_hat:   const Poly256[3]&,
-    e1_j:    const Poly256&,
-    col_idx: u8,
-) -> Poly256 {
-    var u_hat_j = Poly256 { .. };
-    defer zeroize_poly256(u_hat_j);
-    let a0 = sample_ntt(rho, col_idx, 0);
-    let a1 = sample_ntt(rho, col_idx, 1);
-    let a2 = sample_ntt(rho, col_idx, 2);
-    poly_basemul_acc(u_hat_j, a0, r_hat[0]);
-    poly_basemul_acc(u_hat_j, a1, r_hat[1]);
-    poly_basemul_acc(u_hat_j, a2, r_hat[2]);
-    var u_inv = poly_invntt(u_hat_j);
-    defer zeroize_poly256(u_inv);
-    return poly_add(u_inv, e1_j);
-}
-
-// FIPS 203 Section 6.2 Algorithm 14: K-PKE.Encrypt(ek_PKE, m, r).
-fn k_pke_encrypt(ek: const u8[1184]&, m_msg: const u8[32]&, r_coins: const u8[32]&) -> u8[1088] {
-    let t0, _ = byte_decode_12(ek[0..384]);
-    let t1, _ = byte_decode_12(ek[384..768]);
-    let t2, _ = byte_decode_12(ek[768..1152]);
-    var rho: u8[32] = [0; 32];
-    core::ct_copy_bytes(rho[..], ek[1152..1184]);
-
-    var r0 = poly_cbd2(r_coins, 0);
-    var r1 = poly_cbd2(r_coins, 1);
-    var r2 = poly_cbd2(r_coins, 2);
-    var r_hat: Poly256[3] = [poly_ntt(r0), poly_ntt(r1), poly_ntt(r2)];
-    defer {
-        zeroize_poly256(r0);
-        zeroize_poly256(r1);
-        zeroize_poly256(r2);
-        for j in 3 { zeroize_poly256(r_hat[j]); }
-    };
-
-    var e1_0 = poly_cbd2(r_coins, 3);
-    var e1_1 = poly_cbd2(r_coins, 4);
-    var e1_2 = poly_cbd2(r_coins, 5);
-    var e2 = poly_cbd2(r_coins, 6);
-    defer {
-        zeroize_poly256(e1_0);
-        zeroize_poly256(e1_1);
-        zeroize_poly256(e1_2);
-        zeroize_poly256(e2);
-    };
-
-    let u_vec: Poly256[3] = [
-        compute_kpke_encrypt_u_col(rho, r_hat, e1_0, 0),
-        compute_kpke_encrypt_u_col(rho, r_hat, e1_1, 1),
-        compute_kpke_encrypt_u_col(rho, r_hat, e1_2, 2),
-    ];
-
-    var v_hat = Poly256 { .. };
-    defer zeroize_poly256(v_hat);
-    poly_basemul_acc(v_hat, t0, r_hat[0]);
-    poly_basemul_acc(v_hat, t1, r_hat[1]);
-    poly_basemul_acc(v_hat, t2, r_hat[2]);
-    var v_inv = poly_invntt(v_hat);
-    var v_plus_e2 = poly_add(v_inv, e2);
-    var mu = decompress_msg_1(m_msg);
-    var v_poly = poly_add(v_plus_e2, mu);
-    defer {
-        zeroize_poly256(v_inv);
-        zeroize_poly256(v_plus_e2);
-        zeroize_poly256(mu);
-        zeroize_poly256(v_poly);
-    };
-
-    var ct: u8[1088] = [0; 1088];
-    compress_u(u_vec, ct[0..960]);
-    compress_v(v_poly, ct[960..1088]);
-    return ct;
-}
-
-fn compute_kpke_keygen_row(
-    rho:     const u8[32]&,
-    s_hat:   const Poly256[3]&,
-    e_hat_i: const Poly256&,
-    row_idx: u8,
-) -> Poly256 {
-    var t_hat_i = Poly256 { .. };
-    defer zeroize_poly256(t_hat_i);
-    let a0 = sample_ntt(rho, 0, row_idx);
-    let a1 = sample_ntt(rho, 1, row_idx);
-    let a2 = sample_ntt(rho, 2, row_idx);
-    poly_basemul_acc(t_hat_i, a0, s_hat[0]);
-    poly_basemul_acc(t_hat_i, a1, s_hat[1]);
-    poly_basemul_acc(t_hat_i, a2, s_hat[2]);
-    return poly_add(t_hat_i, e_hat_i);
-}
-
-// FIPS 203 Section 6.1 & 7.1 Algorithms 13 & 16: ML-KEM-768 Key Generation (ML-KEM.KeyGen_internal).
-// Generates 1184-byte encapsulation key `ek` and 2400-byte decapsulation key `dk` from seeds `d` and `z`.
+// FIPS 203 Section 7.1 Algorithm 16: ML-KEM-768 Key Generation via SorinS/goose-crypto.
 fn mlkem768_keygen(d_seed: const u8[32]&, z_seed: const u8[32]&) -> u8[1184], u8[2400] {
     defer core::secure_scrub_stack();
-    let k_param: u8[1] = [3]; // k = 3 for ML-KEM-768
-    var g_out = ml_kem_g(d_seed[..], k_param[..]);
-
-    var rho:   u8[32] = [0; 32];
-    var sigma: u8[32] = [0; 32];
-    core::ct_copy_bytes(rho[..], g_out[0..32]);
-    core::ct_copy_bytes(sigma[..], g_out[32..64]);
-    // Public matrix seed rho is exposed verbatim in ek; keep sigma tainted.
-    core::ct_declassify_slice(rho[..]);
-
-    var s0 = poly_cbd2(sigma, 0);
-    var s1 = poly_cbd2(sigma, 1);
-    var s2 = poly_cbd2(sigma, 2);
-    var s_hat: Poly256[3] = [poly_ntt(s0), poly_ntt(s1), poly_ntt(s2)];
-    defer {
-        zeroize_poly256(s0);
-        zeroize_poly256(s1);
-        zeroize_poly256(s2);
-        for j in 3 { zeroize_poly256(s_hat[j]); }
-    };
-
-    var e0 = poly_cbd2(sigma, 3);
-    var e1 = poly_cbd2(sigma, 4);
-    var e2 = poly_cbd2(sigma, 5);
-    var e_hat_0 = poly_ntt(e0);
-    var e_hat_1 = poly_ntt(e1);
-    var e_hat_2 = poly_ntt(e2);
-    defer {
-        zeroize_poly256(e0);
-        zeroize_poly256(e1);
-        zeroize_poly256(e2);
-        zeroize_poly256(e_hat_0);
-        zeroize_poly256(e_hat_1);
-        zeroize_poly256(e_hat_2);
-    };
-
-    let t_hat_0 = compute_kpke_keygen_row(rho, s_hat, e_hat_0, 0);
-    let t_hat_1 = compute_kpke_keygen_row(rho, s_hat, e_hat_1, 1);
-    let t_hat_2 = compute_kpke_keygen_row(rho, s_hat, e_hat_2, 2);
-
+    var seed64: u8[64] = [0; 64];
+    defer core::secure_zeroize_64(seed64);
+    core::ct_copy_bytes(seed64[0..32], d_seed[..]);
+    core::ct_copy_bytes(seed64[32..64], z_seed[..]);
+    var ek_vec, dk_vec = bignum::mlkem_keys_from_seed(3, seed64[..]);
+    defer core::secure_zeroize_slice(dk_vec[..]);
     var ek: u8[1184] = [0; 1184];
     var dk: u8[2400] = [0; 2400];
-    byte_encode_12(t_hat_0, ek[0..384]);
-    byte_encode_12(t_hat_1, ek[384..768]);
-    byte_encode_12(t_hat_2, ek[768..1152]);
-    core::ct_copy_bytes(ek[1152..1184], rho[..]);
-
-    byte_encode_12(s_hat[0], dk[0..384]);
-    byte_encode_12(s_hat[1], dk[384..768]);
-    byte_encode_12(s_hat[2], dk[768..1152]);
-    let h_ek = ml_kem_h(ek[..]);
-    core::ct_copy_bytes(dk[1152..2336], ek[..]);
-    core::ct_copy_bytes(dk[2336..2368], h_ek[..]);
-    core::ct_copy_bytes(dk[2368..2400], z_seed[..]);
-
-    core::secure_zeroize_64(g_out);
-    core::secure_zeroize_32(sigma);
+    if ek_vec.len == 1184 && dk_vec.len == 2400 {
+        core::ct_copy_bytes(ek[..], ek_vec[..]);
+        core::ct_copy_bytes(dk[..], dk_vec[..]);
+    }
     if !mlkem768_verify_pct(ek, dk) {
         core::secure_zeroize_slice(ek[..]);
         core::secure_zeroize_slice(dk[..]);
@@ -583,17 +420,16 @@ fn mlkem768_keygen(d_seed: const u8[32]&, z_seed: const u8[32]&) -> u8[1184], u8
     return ek, dk;
 }
 
-// FIPS 203 Pairwise Consistency Test (PCT): validates `ek` modulus, `H(ek) == dk[2336..2368]`,
-// and an encapsulate/decapsulate shared-secret round-trip.
+// FIPS 203 Pairwise Consistency Test (PCT).
 fn mlkem768_verify_pct(ek: const u8[1184]&, dk: const u8[2400]&) -> bool {
     defer core::secure_scrub_stack();
     core::ct_declassify_slice(ek[..]);
     core::ct_declassify_slice(dk[1152..2368]);
     guard verify_ek768_poly_modulus(ek[..]) else { return false; }
-    let h_ek = ml_kem_h(ek[..]);
+    let h_ek = sha3_256(ek[..]);
     guard core::ct_eq_bytes(dk[2336..2368], h_ek[..]) else { return false; }
 
-    var m_pct = ml_kem_h(h_ek[..]);
+    var m_pct = sha3_256(h_ek[..]);
     defer core::secure_zeroize_32(m_pct);
     var ct, ss_enc, ok_enc = mlkem768_encapsulate(ek, m_pct);
     defer core::secure_zeroize_slice(ct[..]);
@@ -617,84 +453,15 @@ fn mlkem768_keygen_checked(d_seed: const u8[32]&, z_seed: const u8[32]&) -> u8[1
     return ek, dk, true;
 }
 
-fn verify_ek_poly_modulus(ek_slice: const u8[:]) -> bool {
-    let decoded, ok_mod = byte_decode_12(ek_slice);
-    guard ok_mod else { return false; }
-    var reencoded: u8[384] = [0; 384];
-    byte_encode_12(decoded, reencoded[..]);
-    return core::ct_eq_bytes(reencoded[..], ek_slice);
-}
-
-fn verify_ek768_poly_modulus(ek: const u8[:]) -> bool {
-    guard ek.len == 1184 else { return false; }
-    return verify_ek_poly_modulus(ek[0..384]) &&
-        verify_ek_poly_modulus(ek[384..768]) &&
-        verify_ek_poly_modulus(ek[768..1152]);
-}
-
-fn verify_ek1024_poly_modulus(ek: const u8[:]) -> bool {
-    guard ek.len == 1568 else { return false; }
-    return verify_ek_poly_modulus(ek[0..384]) &&
-        verify_ek_poly_modulus(ek[384..768]) &&
-        verify_ek_poly_modulus(ek[768..1152]) &&
-        verify_ek_poly_modulus(ek[1152..1536]);
-}
-
-// FIPS 203 Section 7.2 Algorithm 17: ML-KEM-768 Encapsulation (ML-KEM.Encaps_internal).
-// Performs the FIPS 203 encapsulation key modulus check on `ek[0..1152]` before encapsulating.
+// FIPS 203 Section 7.2 Algorithm 17: ML-KEM-768 Encapsulation via SorinS/goose-crypto.
 fn mlkem768_encapsulate(ek: const u8[1184]&, m_rand: const u8[32]&) -> u8[1088], u8[32], bool {
     defer core::secure_scrub_stack();
-    var ct_zero: u8[1088] = [0; 1088];
-    var ss_zero: u8[32]   = [0; 32];
-    guard verify_ek768_poly_modulus(ek[..]) else {
-        return ct_zero, ss_zero, false;
-    }
-
-    let h_ek = ml_kem_h(ek[..]);
-    var g_out = ml_kem_g(m_rand[..], h_ek[..]);
-    defer core::secure_zeroize_64(g_out);
-
-    var k_shared: u8[32] = [0; 32];
-    var r_coins:  u8[32] = [0; 32];
-    defer core::secure_zeroize_32(r_coins);
-    core::ct_copy_bytes(k_shared[..], g_out[0..32]);
-    core::ct_copy_bytes(r_coins[..], g_out[32..64]);
-
-    let ct = k_pke_encrypt(ek, m_rand, r_coins);
-    return ct, k_shared, true;
-}
-
-// FIPS 203 Section 6.3 Algorithm 15: K-PKE.Decrypt(dk_PKE, c) over R_q.
-// Decodes compressed ciphertext polynomials, computes w = v' - NTT^-1(s_hat^T * NTT(u')),
-// and compresses w to a 32-byte message seed.
-// crap:ignore
-fn fips203_kpke_decrypt_poly(dk_pke: const u8[:], ct: const u8[:]) -> u8[32] {
-    var m_out: u8[32] = [0; 32];
-    guard dk_pke.len >= 1152 && ct.len >= 1088 else { return m_out; }
-
-    let u_vec = decompress_u(ct[0..960]);
-    let v_poly = decompress_v(ct[960..1088]);
-
-    var prod = Poly256 { .. };
-    defer zeroize_poly256(prod);
-    for j in 3 {
-        var s_j, _ = byte_decode_12(dk_pke[j * 384..(j + 1) * 384]);
-        let u_hat_j = poly_ntt(u_vec[j]);
-        poly_basemul_acc(prod, s_j, u_hat_j);
-        zeroize_poly256(s_j);
-    }
-    var mask_poly = poly_invntt(prod);
-    var w_poly = poly_sub(v_poly, mask_poly);
-    defer zeroize_poly256(mask_poly);
-    defer zeroize_poly256(w_poly);
-
-    for i in 32 {
-        var byte_val: u8 = 0;
-        for bit in 8 {
-            let bit_val = fips203_compress_d(w_poly.coeffs[i * 8 + bit], 2, 1);
-            byte_val |= (bit_val as u8) << bit;
-        }
-        m_out[i] = byte_val;
-    }
-    return m_out;
+    var ct: u8[1088] = [0; 1088];
+    var ss: u8[32]   = [0; 32];
+    var ss_vec, ct_vec, ok = bignum::mlkem_encaps_with(3, ek[..], m_rand[..]);
+    defer core::secure_zeroize_slice(ss_vec[..]);
+    guard ok && ct_vec.len == 1088 && ss_vec.len == 32 else { return ct, ss, false; }
+    core::ct_copy_bytes(ct[..], ct_vec[..]);
+    core::ct_copy_bytes(ss[..], ss_vec[..]);
+    return ct, ss, true;
 }

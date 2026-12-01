@@ -4,6 +4,7 @@
 // Dedicated TLS 1.3 Interop Server for goose-wing E2E Verification.
 // Conforms to RFC 8446 (TLS 1.3), RFC 6066 (SNI), RFC 7301 (ALPN), and RFC 8879 (Cert Compression).
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 // RFC 8446 Section 6.2: Alert Descriptions used for fail-closed state-machine rejections.

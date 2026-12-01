@@ -8,6 +8,7 @@
 // RUN: goose %s | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 const SIM_BASE_UNIX_NS: u64 = 1700000000000000000;

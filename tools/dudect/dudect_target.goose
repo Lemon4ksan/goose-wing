@@ -6,6 +6,7 @@
 //   goose --standalone --header .lit/cache/dudect/dudect_target.h \
 //     -o .lit/cache/dudect/dudect_target.c tools/dudect/dudect_target.goose
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn copy_12(src: const u8[:], dst: u8[12]&) -> bool {

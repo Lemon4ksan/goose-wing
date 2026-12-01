@@ -38,9 +38,12 @@
   } while (0)
 #endif
 
-#include "../../shim/crypto_fusion.c"
-
 #if defined(WING_CTGRIND_VALGRIND)
+typedef struct {
+  const uint8_t *ptr;
+  int64_t len;
+} wing_slice;
+
 void wing_ct_declassify(wing_slice s) {
   if (s.ptr && s.len > 0) {
     CT_UNPOISON(s.ptr, (size_t)s.len);

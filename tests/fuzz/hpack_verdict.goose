@@ -8,6 +8,7 @@
 
 import wing from "../..";
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 
 // Decodes a hex string or "-" (empty sentinel) into `dst`.
 // Rolls back `dst` on invalid hex or capacity overflow.

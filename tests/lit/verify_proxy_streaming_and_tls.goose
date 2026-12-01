@@ -8,6 +8,7 @@
 // WebSocket/SSE head parsing & UpgradePolicy, and upstream TLS + overflow.
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn send_all_plain(fd: i64, data: const u8[:]) -> bool {

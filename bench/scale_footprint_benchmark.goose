@@ -4,6 +4,7 @@
 // Showcase C: Edge Footprint, Cold Start, 1,000 Live Connections,
 // 10,000-Slot SoAConnTable Scaling & Zero-Heap Allocation Proof
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 

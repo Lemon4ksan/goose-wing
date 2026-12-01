@@ -11,6 +11,7 @@
 //   - PS-C2-04 (core/url/path.goose, core/url/parser.goose)
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 // ---------------------------------------------------------------------------

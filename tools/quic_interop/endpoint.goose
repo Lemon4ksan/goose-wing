@@ -6,6 +6,7 @@
 // packet protection, Retry Integrity Tags, Key Phase updates, and RFC 9114 HTTP/3
 // over live loopback UDP sockets.
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 // RFC 9001 Section 5.8: Retry Packet Integrity - AEAD_AES_128_GCM key and nonce for QUIC v1.

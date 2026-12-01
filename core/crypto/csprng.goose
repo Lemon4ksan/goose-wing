@@ -2,17 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // OS-backed cryptographically secure pseudorandom byte generator (CSPRNG).
-// Calls the host OS CSPRNG via `wing_os_random_bytes` (BCryptGenRandom/RtlGenRandom
-// on Windows, arc4random_buf on macOS/BSD, getrandom/urandom on Linux/POSIX),
-// failing closed and wiping output on error.
+// Delegates to Goose stdlib `os::random_bytes`, preserving deterministic
+// simulation PRNG override when DST entropy injection is active.
 namespace core;
 
 import std;
+import os;
 import core.crypto.ct;
 import core.math.bits;
 import core.time.sim;
-
-extern fn native_os_random_bytes(dst: u8[:]) -> i32 = "wing_os_random_bytes";
 
 // Fills `dst` with cryptographically secure random bytes from the host OS CSPRNG,
 // or from the deterministic simulation PRNG when DST entropy override is active.
@@ -22,7 +20,7 @@ fn csprng_fill(dst: u8[:]) -> bool {
     if sim_rng_is_active() {
         return sim_rng_fill(dst);
     }
-    if native_os_random_bytes(dst) != 1 {
+    if !::random_bytes(dst) {
         secure_zeroize_slice(dst);
         return false;
     }

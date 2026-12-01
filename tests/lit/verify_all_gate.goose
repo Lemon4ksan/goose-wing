@@ -12,6 +12,7 @@
 // - Cross-module canonical entrypoints (`core`, `http`, `http2`, `tls`, `quic`, `realtime`, `proxy`, `grpc`, `cookie`, `auth`)
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 // CHECK: WING_UDP_BATCH_INITIALIZED: capacity=32

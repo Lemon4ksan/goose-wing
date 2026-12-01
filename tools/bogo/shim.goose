@@ -5,6 +5,7 @@
 // Connects over TCP, writes the 8-byte little-endian `shim-id` header, completes TLS 1.3
 // (or opt-in TLS 1.2 on OpenSSL), and runs the BoGo XOR-0xFF application echo loop.
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import os;
 import wing from "../..";
 

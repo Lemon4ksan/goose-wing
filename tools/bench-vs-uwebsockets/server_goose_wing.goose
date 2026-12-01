@@ -5,6 +5,7 @@
 // Conforms to production engine: server::HttpServer + server::serve_reactor[_tls]_with_stage
 // Zero-Allocation HTTP/1.1, HTTP/2 (h2c & TLS ALPN h2), Dynamic Routing & WebSocket (RFC 6455) Engine
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 const USER_JSON_P1: const u8[:] = "\",\"username\":\"edge_user\",\"tier\":\"enterprise\",\"region\":\"eu-central-1\",\"waf_policy\":{\"mode\":\"enforce\",\"sqli_guard\":true,\"xss_guard\":true,\"rate_limit\":10000,\"geo_allow\":[\"DE\",\"FR\",\"NL\",\"US\",\"GB\",\"JP\",\"SG\",\"CA\"],\"bot_score_min\":30},\"permissions\":[\"edge:read\",\"edge:write\",\"routes:manage\",\"tls:terminate\",\"waf:inspect\",\"metrics:read\",\"audit:stream\",\"cache:purge\",\"origins:balance\"],\"limits\":{\"max_rps\":250000,\"max_conns\":100000,\"max_body_kb\":10240,\"burst_window_ms\":1000},";

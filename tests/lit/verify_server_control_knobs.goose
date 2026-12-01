@@ -13,6 +13,7 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn make_tmp_file_path(suffix: const u8[:], out: u8[..256]&) {

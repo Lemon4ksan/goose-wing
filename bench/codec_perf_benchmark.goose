@@ -11,6 +11,7 @@
 // RUN: goose build --cc gcc -O2 -o %t.exe %s
 // RUN: %t.exe --iters 5000
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
 const DEFAULT_BENCH_ITERS: i64 = 10000;

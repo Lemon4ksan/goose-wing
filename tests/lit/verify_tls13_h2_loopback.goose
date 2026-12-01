@@ -7,6 +7,7 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn format_loopback_url(port: u16, path: const u8[:], out: u8[..128]&) {

@@ -8,6 +8,7 @@ namespace auth;
 
 import std;
 import json;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import core;
 import rfc.http;
 import rfc.tls;

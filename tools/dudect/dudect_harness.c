@@ -3,7 +3,7 @@
 
 // Statistical constant-time timing verifier (dudect,
 // Reparaz/Balasch/Verbauwhede 2017) linked natively against goose-wing
-// cryptographic primitives and shim/crypto_fusion.c.
+// cryptographic primitives.
 
 #if defined(__linux__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -23,8 +23,6 @@
 #else
 #include <time.h>
 #endif
-
-#include "../../shim/crypto_fusion.c"
 
 #pragma pack(push, 1)
 typedef struct {

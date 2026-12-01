@@ -37,8 +37,6 @@ TARGET_GOOSE = SUITE_DIR / "dudect_target.goose"
 HARNESS_C = SUITE_DIR / "dudect_harness.c"
 HARNESS_EXE = CACHE_DIR / ("dudect_harness.exe" if sys.platform == "win32" else "dudect_harness")
 
-# `shim/crypto_fusion.c` is included directly by `dudect_harness.c` so it can
-# invoke `static wing_aes_gcm_seal_scalar` directly without duplicate symbols.
 SHIM_SOURCES = [
     "shim/rio.c",
     "shim/uring.c",
@@ -59,7 +57,7 @@ def _needs_rebuild() -> bool:
     if not HARNESS_EXE.exists():
         return True
     exe_mtime = HARNESS_EXE.stat().st_mtime
-    watch = [TARGET_GOOSE, HARNESS_C, ROOT_DIR / "shim" / "crypto_fusion.c"]
+    watch = [TARGET_GOOSE, HARNESS_C]
     return any(p.exists() and p.stat().st_mtime > exe_mtime for p in watch)
 
 

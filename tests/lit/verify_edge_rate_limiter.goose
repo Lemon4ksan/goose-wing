@@ -10,6 +10,7 @@
 // CHECK: EDGE_RL_FALLBACK_AND_VEC: OK
 // CHECK: EDGE_RL_ABA_AND_THREAD_FN: OK
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn format_ipv4_10_0(idx: i64, out: u8[..64]&) {
