@@ -167,10 +167,10 @@ fn encode_reset_stream_frame<B>(
     guard final_size <= rfc::QUIC_VARINT_MAX else { return false; }
 
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_RESET_STREAM, out)
-        && encode_varint(stream_id, out)
-        && encode_varint(error_code, out)
-        && encode_varint(final_size, out) else {
+    guard rfc::encode_varint(rfc::QUIC_FRAME_RESET_STREAM, out)
+        && rfc::encode_varint(stream_id, out)
+        && rfc::encode_varint(error_code, out)
+        && rfc::encode_varint(final_size, out) else {
         out.resize(orig_len, 0);
         return false;
     }
@@ -187,9 +187,9 @@ fn encode_stop_sending_frame<B>(
     guard error_code <= rfc::QUIC_VARINT_MAX else { return false; }
 
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_STOP_SENDING, out)
-        && encode_varint(stream_id, out)
-        && encode_varint(error_code, out) else {
+    guard rfc::encode_varint(rfc::QUIC_FRAME_STOP_SENDING, out)
+        && rfc::encode_varint(stream_id, out)
+        && rfc::encode_varint(error_code, out) else {
         out.resize(orig_len, 0);
         return false;
     }
@@ -205,9 +205,9 @@ fn encode_crypto_frame<B>(
     guard quic_internal::quic_valid_offset_len(offset, data.len as u64) else { return false; }
 
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_CRYPTO, out)
-        && encode_varint(offset, out)
-        && encode_varint(data.len as u64, out)
+    guard rfc::encode_varint(rfc::QUIC_FRAME_CRYPTO, out)
+        && rfc::encode_varint(offset, out)
+        && rfc::encode_varint(data.len as u64, out)
         && out.try_append(data) else {
         out.resize(orig_len, 0);
         return false;
@@ -232,8 +232,8 @@ fn encode_stream_frame<B>(
 fn encode_max_data_frame<B>(max_data: u64, out: B&) -> bool {
     guard max_data <= rfc::QUIC_VARINT_MAX else { return false; }
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_MAX_DATA, out)
-        && encode_varint(max_data, out) else {
+    guard rfc::encode_varint(rfc::QUIC_FRAME_MAX_DATA, out)
+        && rfc::encode_varint(max_data, out) else {
         out.resize(orig_len, 0);
         return false;
     }
@@ -250,9 +250,9 @@ fn encode_max_stream_data_frame<B>(
     guard max_stream_data <= rfc::QUIC_VARINT_MAX else { return false; }
 
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_MAX_STREAM_DATA, out)
-        && encode_varint(stream_id, out)
-        && encode_varint(max_stream_data, out) else {
+    guard rfc::encode_varint(rfc::QUIC_FRAME_MAX_STREAM_DATA, out)
+        && rfc::encode_varint(stream_id, out)
+        && rfc::encode_varint(max_stream_data, out) else {
         out.resize(orig_len, 0);
         return false;
     }
@@ -264,7 +264,7 @@ fn encode_max_streams_frame<B>(max_streams: u64, is_bidi: bool, out: B&) -> bool
     guard max_streams <= rfc::QUIC_MAX_STREAMS_LIMIT else { return false; }
     let ftype = if is_bidi { rfc::QUIC_FRAME_MAX_STREAMS_BIDI } else { rfc::QUIC_FRAME_MAX_STREAMS_UNI };
     let orig_len = out.len;
-    guard encode_varint(ftype, out) && encode_varint(max_streams, out) else {
+    guard rfc::encode_varint(ftype, out) && rfc::encode_varint(max_streams, out) else {
         out.resize(orig_len, 0);
         return false;
     }
@@ -275,8 +275,8 @@ fn encode_max_streams_frame<B>(max_streams: u64, is_bidi: bool, out: B&) -> bool
 fn encode_data_blocked_frame<B>(max_data: u64, out: B&) -> bool {
     guard max_data <= rfc::QUIC_VARINT_MAX else { return false; }
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_DATA_BLOCKED, out)
-        && encode_varint(max_data, out) else {
+    guard rfc::encode_varint(rfc::QUIC_FRAME_DATA_BLOCKED, out)
+        && rfc::encode_varint(max_data, out) else {
         out.resize(orig_len, 0);
         return false;
     }
@@ -287,9 +287,9 @@ fn encode_data_blocked_frame<B>(max_data: u64, out: B&) -> bool {
 fn encode_stream_data_blocked_frame<B>(stream_id: u64, limit: u64, out: B&) -> bool {
     guard stream_id <= rfc::QUIC_VARINT_MAX && limit <= rfc::QUIC_VARINT_MAX else { return false; }
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_STREAM_DATA_BLOCKED, out)
-        && encode_varint(stream_id, out)
-        && encode_varint(limit, out) else {
+    guard rfc::encode_varint(rfc::QUIC_FRAME_STREAM_DATA_BLOCKED, out)
+        && rfc::encode_varint(stream_id, out)
+        && rfc::encode_varint(limit, out) else {
         out.resize(orig_len, 0);
         return false;
     }
@@ -301,7 +301,7 @@ fn encode_streams_blocked_frame<B>(stream_limit: u64, is_bidi: bool, out: B&) ->
     guard stream_limit <= rfc::QUIC_MAX_STREAMS_LIMIT else { return false; }
     let ftype = if is_bidi { rfc::QUIC_FRAME_STREAMS_BLOCKED_BIDI } else { rfc::QUIC_FRAME_STREAMS_BLOCKED_UNI };
     let orig_len = out.len;
-    guard encode_varint(ftype, out) && encode_varint(stream_limit, out) else {
+    guard rfc::encode_varint(ftype, out) && rfc::encode_varint(stream_limit, out) else {
         out.resize(orig_len, 0);
         return false;
     }
@@ -313,8 +313,8 @@ fn encode_streams_blocked_frame<B>(stream_limit: u64, is_bidi: bool, out: B&) ->
 fn encode_new_token_frame<B>(token: const u8[:], out: B&) -> bool {
     guard token.len > 0 else { return false; }
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_NEW_TOKEN, out)
-        && encode_varint(token.len as u64, out)
+    guard rfc::encode_varint(rfc::QUIC_FRAME_NEW_TOKEN, out)
+        && rfc::encode_varint(token.len as u64, out)
         && out.try_append(token) else {
         out.resize(orig_len, 0);
         return false;
@@ -333,9 +333,9 @@ fn encode_new_conn_id_frame<B>(
     guard seq <= rfc::QUIC_VARINT_MAX && retire_prior_to <= seq else { return false; }
     guard conn_id.len >= 1 && conn_id.len <= 20 else { return false; }
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_NEW_CONNECTION_ID, out)
-        && encode_varint(seq, out)
-        && encode_varint(retire_prior_to, out)
+    guard rfc::encode_varint(rfc::QUIC_FRAME_NEW_CONNECTION_ID, out)
+        && rfc::encode_varint(seq, out)
+        && rfc::encode_varint(retire_prior_to, out)
         && out.try_push(conn_id.len as u8)
         && out.try_append(conn_id)
         && out.try_append(stateless_reset_token[..]) else {
@@ -349,8 +349,8 @@ fn encode_new_conn_id_frame<B>(
 fn encode_retire_conn_id_frame<B>(seq: u64, out: B&) -> bool {
     guard seq <= rfc::QUIC_VARINT_MAX else { return false; }
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_RETIRE_CONNECTION_ID, out)
-        && encode_varint(seq, out) else {
+    guard rfc::encode_varint(rfc::QUIC_FRAME_RETIRE_CONNECTION_ID, out)
+        && rfc::encode_varint(seq, out) else {
         out.resize(orig_len, 0);
         return false;
     }
@@ -365,7 +365,7 @@ fn encode_retire_conn_id_frame<B>(seq: u64, out: B&) -> bool {
 //   out: appends 0x1A followed by 8 data bytes
 fn encode_path_challenge_frame<B>(data: const u8[8]&, out: B&) -> bool {
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_PATH_CHALLENGE, out)
+    guard rfc::encode_varint(rfc::QUIC_FRAME_PATH_CHALLENGE, out)
         && out.try_append(data[..]) else {
         out.resize(orig_len, 0);
         return false;
@@ -381,7 +381,7 @@ fn encode_path_challenge_frame<B>(data: const u8[8]&, out: B&) -> bool {
 //   out: appends 0x1B followed by 8 data bytes
 fn encode_path_response_frame<B>(data: const u8[8]&, out: B&) -> bool {
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_PATH_RESPONSE, out)
+    guard rfc::encode_varint(rfc::QUIC_FRAME_PATH_RESPONSE, out)
         && out.try_append(data[..]) else {
         out.resize(orig_len, 0);
         return false;
@@ -391,7 +391,7 @@ fn encode_path_response_frame<B>(data: const u8[8]&, out: B&) -> bool {
 
 // Encodes a HANDSHAKE_DONE frame (0x1E) (RFC 9000 Section 19.20).
 fn encode_handshake_done_frame<B>(out: B&) -> bool {
-    guard encode_varint(rfc::QUIC_FRAME_HANDSHAKE_DONE, out) else { return false; }
+    guard rfc::encode_varint(rfc::QUIC_FRAME_HANDSHAKE_DONE, out) else { return false; }
     return true;
 }
 
@@ -406,11 +406,11 @@ fn encode_ack_frequency_frame<B>(f: const QuicAckFrequencyFrame&, out: B&) -> bo
         return false;
     }
     let orig_len = out.len;
-    guard encode_varint(rfc::QUIC_FRAME_ACK_FREQUENCY, out)
-        && encode_varint(f.seq, out)
-        && encode_varint(f.ack_eliciting_threshold, out)
-        && encode_varint(f.request_max_ack_delay_us, out)
-        && encode_varint(f.reordering_threshold, out) else {
+    guard rfc::encode_varint(rfc::QUIC_FRAME_ACK_FREQUENCY, out)
+        && rfc::encode_varint(f.seq, out)
+        && rfc::encode_varint(f.ack_eliciting_threshold, out)
+        && rfc::encode_varint(f.request_max_ack_delay_us, out)
+        && rfc::encode_varint(f.reordering_threshold, out) else {
         out.resize(orig_len, 0);
         return false;
     }
@@ -432,13 +432,13 @@ fn encode_connection_close_frame<B>(
     defer if !committed { out.resize(orig_len, 0); };
 
     let ftype = if is_app { rfc::QUIC_FRAME_CONNECTION_CLOSE_APP } else { rfc::QUIC_FRAME_CONNECTION_CLOSE };
-    guard encode_varint(ftype, out) && encode_varint(error_code, out) else {
+    guard rfc::encode_varint(ftype, out) && rfc::encode_varint(error_code, out) else {
         return false;
     }
     if !is_app {
-        guard encode_varint(frame_type, out) else { return false; }
+        guard rfc::encode_varint(frame_type, out) else { return false; }
     }
-    guard encode_varint(reason.len as u64, out) && out.try_append(reason) else {
+    guard rfc::encode_varint(reason.len as u64, out) && out.try_append(reason) else {
         return false;
     }
     committed = true;
@@ -455,13 +455,13 @@ fn encode_connection_close_frame<B>(
 //   returns: QuicAckFrequencyFrame { seq: 1, ack_eliciting_threshold: 2, request_max_ack_delay_us: 100 }, ok = true
 checkfree fn decode_ack_frequency_frame(c: core::ByteCursor&) -> QuicAckFrequencyFrame, bool {
     var idx: i64 = 0;
-    let seq, ok1 = decode_varint_cursor(c.buf, idx);
+    let seq, ok1 = rfc::decode_varint_cursor(c.buf, idx);
     guard ok1 else { return QuicAckFrequencyFrame { .. }, false; }
-    let thresh, ok2 = decode_varint_cursor(c.buf, idx);
+    let thresh, ok2 = rfc::decode_varint_cursor(c.buf, idx);
     guard ok2 && thresh >= 1 else { return QuicAckFrequencyFrame { .. }, false; }
-    let max_delay, ok3 = decode_varint_cursor(c.buf, idx);
+    let max_delay, ok3 = rfc::decode_varint_cursor(c.buf, idx);
     guard ok3 else { return QuicAckFrequencyFrame { .. }, false; }
-    let reorder, ok4 = decode_varint_cursor(c.buf, idx);
+    let reorder, ok4 = rfc::decode_varint_cursor(c.buf, idx);
     guard ok4 && idx >= 0 && idx <= c.buf.len else { return QuicAckFrequencyFrame { .. }, false; }
     c.buf = c.buf[idx..];
     return QuicAckFrequencyFrame {
@@ -481,12 +481,12 @@ fn encode_datagram_frame<B>(payload: const u8[:], out: B&, with_length: bool = t
     defer if !committed { out.resize(orig_len, 0); };
 
     if with_length {
-        guard encode_varint(rfc::QUIC_FRAME_DATAGRAM_LEN, out)
-            && encode_varint(payload.len as u64, out) else {
+        guard rfc::encode_varint(rfc::QUIC_FRAME_DATAGRAM_LEN, out)
+            && rfc::encode_varint(payload.len as u64, out) else {
             return false;
         }
     } else {
-        guard encode_varint(rfc::QUIC_FRAME_DATAGRAM, out) else { return false; }
+        guard rfc::encode_varint(rfc::QUIC_FRAME_DATAGRAM, out) else { return false; }
     }
     guard out.try_append(payload) else { return false; }
     committed = true;
@@ -509,7 +509,7 @@ fn decode_datagram_frame(
         guard packet_end <= total_len && offset < packet_end else { return "", offset, false; }
     }
     let limit = if packet_end > 0 { packet_end } else { total_len };
-    let ftype, off1, ok1 = decode_varint(src, offset);
+    let ftype, off1, ok1 = rfc::decode_varint(src, offset);
     guard ok1 && off1 <= limit else { return "", offset, false; }
 
     guard ftype == rfc::QUIC_FRAME_DATAGRAM || ftype == rfc::QUIC_FRAME_DATAGRAM_LEN else {
@@ -518,7 +518,7 @@ fn decode_datagram_frame(
     if ftype == rfc::QUIC_FRAME_DATAGRAM {
         return src[(off1 as i64)..(limit as i64)], limit, true;
     }
-    let dlen, off2, ok2 = decode_varint(src, off1);
+    let dlen, off2, ok2 = rfc::decode_varint(src, off1);
     let eff_end = core::add_sat_u64(off2, dlen);
     guard ok2 && eff_end <= limit else { return "", offset, false; }
     return src[(off2 as i64)..(eff_end as i64)], eff_end, true;
@@ -537,7 +537,7 @@ checkfree fn decode_frame_cursor(src: const u8[:], idx: i64&) -> QuicFrame, bool
     let initial_idx = idx;
     guard initial_idx >= 0 && initial_idx < src.len else { return QuicFrame { .. }, false; }
 
-    let ftype, ok_type = decode_varint_cursor(src, idx);
+    let ftype, ok_type = rfc::decode_varint_cursor(src, idx);
     guard ok_type else {
         idx = initial_idx;
         return QuicFrame { .. }, false;
@@ -630,8 +630,8 @@ fn decode_transport_params(
     var cur = core::cursor_from(src);
     while cur.buf.len > 0 {
         var idx: i64 = 0;
-        let id, ok_id = decode_varint_cursor(cur.buf, idx);
-        let vlen, ok_len = decode_varint_cursor(cur.buf, idx);
+        let id, ok_id = rfc::decode_varint_cursor(cur.buf, idx);
+        let vlen, ok_len = rfc::decode_varint_cursor(cur.buf, idx);
         guard ok_id && ok_len else { return QuicTransportParams { .. }, false; }
         cur.buf = cur.buf[idx..];
         let val, ok_val = cur.read_bytes(vlen as i64);

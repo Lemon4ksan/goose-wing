@@ -7,130 +7,10 @@ namespace cookie;
 import std;
 import core;
 import .constants;
-import .dafsa;
+import rfc.dafsa;
+import rfc.psl;
 
 // ---- public suffix data structures and enumerations ------------------------
-
-// RFC 1034 Section 3.1: Name space specifications and terminology - Total length <= 253 octets and labels 1..63 octets.
-fn cookie_internal::has_valid_dns_label_lengths(domain: const u8[:]) -> bool {
-    guard domain.len > 0 && domain.len <= 253 else {
-        return false;
-    }
-    var label_len: i64 = 0;
-    for b in domain {
-        if b == '.' {
-            guard label_len >= 1 && label_len <= 63 else { return false; }
-            label_len = 0;
-        } else {
-            label_len = core::add_sat_i64(label_len, 1);
-            guard label_len <= 63 else { return false; }
-        }
-    }
-    return label_len >= 1 && label_len <= 63;
-}
-
-// Validates that `domain` is non-empty, <= 253 ASCII bytes, valid UTF-8, has no leading
-// or trailing '.', has no empty '..' labels, is not an IP literal, and normalizes to lowercase.
-fn cookie_internal::validate_and_lowercase_psl_domain(domain: const u8[:]) -> u8[..256], bool {
-    var out: u8[..256] = [];
-    guard domain.len > 0 && domain.len <= 256 else {
-        return out, false;
-    }
-    if !core::is_pure_ascii(domain) {
-        guard core::punycode_encode_domain(domain, out)
-            && !cookie_internal::is_invalid_psl_domain_syntax(out[..])
-            && cookie_internal::has_valid_dns_label_lengths(out[..]) else {
-            out.clear();
-            return out, false;
-        }
-        return out, true;
-    }
-    let last_idx = core::sub_sat_i64(domain.len, 1);
-    guard domain[0] != 0x2E && domain[last_idx] != 0x2E else {
-        return out, false;
-    }
-    guard !core::is_ip_address_literal(domain)
-        && !cookie_internal::is_invalid_psl_domain_syntax(domain)
-        && cookie_internal::has_valid_dns_label_lengths(domain) else {
-        return out, false;
-    }
-    guard out.try_set(domain) else {
-        return out, false;
-    }
-    to_lower(out[..]);
-    return out, true;
-}
-
-// Evaluates the compiled Chromium/libpsl DAFSA binary automaton in O(L) time.
-// Returns `true` if `domain` is a public suffix (ICANN or Private), `false` if it is a
-// registrable domain (e.g. `example.com`, `www.ck`, `city.kawasaki.jp`) or malformed
-// (leading/trailing dots, empty labels, IP literal, or invalid UTF-8).
-//
-// Example:
-//   domain = "co.uk"   -> returns true
-//   domain = "foo.ck"  -> returns true (*.ck wildcard)
-//   domain = "www.ck"  -> returns false (!www.ck exception)
-//   domain = ".com"    -> returns false (leading dot rejected)
-const cookie_internal::PSL_FALLBACK_ICANN_SUFFIXES: const u8[:][36] = [
-    "com.au", "net.au", "org.au", "edu.au", "gov.au", "asn.au", "id.au",
-    "co.uk", "org.uk", "gov.uk", "ac.uk", "me.uk", "net.uk", "ltd.uk", "plc.uk",
-    "co.jp", "ne.jp", "or.jp", "ac.jp", "ad.jp", "ed.jp", "go.jp", "gr.jp", "lg.jp",
-    "com.br", "org.br", "net.br", "gov.br", "com.cn", "net.cn", "org.cn", "gov.cn",
-    "co.nz", "co.za", "co.kr", "com.sg",
-];
-
-const cookie_internal::PSL_FALLBACK_PRIVATE_SUFFIXES: const u8[:][26] = [
-    "s3.amazonaws.com", "compute.amazonaws.com", "amazonaws.com",
-    "pages.dev", "workers.dev", "r2.dev", "netlify.app", "web.app",
-    "firebaseapp.com", "eu.org", "herokuapp.com", "herokudns.com",
-    "github.io", "gitlab.io", "appspot.com", "cloudfront.net",
-    "fly.dev", "vercel.app", "blogspot.com", "wordpress.com",
-    "azurewebsites.net", "ondigitalocean.app", "onrender.com",
-    "railway.app", "trycloudflare.com", "ngrok-free.app",
-];
-
-fn cookie_internal::psl_find_fallback_multi_label_suffix(
-    norm: const u8[:],
-) -> const u8[:], bool, bool {
-    var best_len: i64 = 0;
-    var best_icann = false;
-    var found = false;
-    for sfx in cookie_internal::PSL_FALLBACK_ICANN_SUFFIXES {
-        if (norm == sfx || core::ends_with_dot_suffix(norm, sfx)) && sfx.len > best_len {
-            best_len = sfx.len;
-            best_icann = true;
-            found = true;
-        }
-    }
-    for sfx in cookie_internal::PSL_FALLBACK_PRIVATE_SUFFIXES {
-        if (norm == sfx || core::ends_with_dot_suffix(norm, sfx)) && sfx.len > best_len {
-            best_len = sfx.len;
-            best_icann = false;
-            found = true;
-        }
-    }
-    guard found && best_len <= norm.len else { return norm[0..0], false, false; }
-    let start = core::sub_sat_i64(norm.len, best_len);
-    return norm[start..], true, best_icann;
-}
-
-fn is_public_suffix(domain: const u8[:]) -> bool {
-    let norm_buf, ok = cookie_internal::validate_and_lowercase_psl_domain(domain);
-    guard ok else { return false; }
-    let norm = norm_buf[..];
-    var suffix, matched, _, is_exc = cookie_internal::dafsa_find_public_suffix(norm);
-    if matched && is_exc {
-        return suffix.len == norm.len;
-    }
-    let fb_suf, fb_matched, _ = cookie_internal::psl_find_fallback_multi_label_suffix(norm);
-    if fb_matched && (!matched || fb_suf.len > suffix.len) {
-        return fb_suf.len == norm.len;
-    }
-    if matched {
-        return suffix.len == norm.len;
-    }
-    return !norm.contains_byte('.');
-}
 
 enum PslRuleType {
     Normal,
@@ -183,19 +63,6 @@ fn new_psl_database() -> PslDatabase {
 
 // ---- public suffix query and matching engine -------------------------------
 
-fn cookie_internal::is_invalid_psl_domain_syntax(trimmed: const u8[:]) -> bool {
-    if !core::is_ip_address_literal(trimmed)
-        && (core::contains(trimmed, "..") || trimmed.contains_byte(':')) {
-        return true;
-    }
-    for b in trimmed {
-        if b <= 0x20 || b == 0x7F || b == '/' || b == '?' || b == '#' || b == '\\' {
-            return true;
-        }
-    }
-    return false;
-}
-
 // Normalizes domain: strips leading/trailing dots and outer IPv6 brackets, then converts to lowercase or Punycode.
 //
 // Example:
@@ -204,20 +71,20 @@ fn cookie_internal::is_invalid_psl_domain_syntax(trimmed: const u8[:]) -> bool {
 fn normalize_domain<B>(domain: const u8[:], out: B&) -> bool {
     let trimmed = domain.trim_byte('.').trim_byte('[').trim_byte(']');
     guard trimmed.len > 0 && trimmed.len <= 256
-        && !cookie_internal::is_invalid_psl_domain_syntax(trimmed) else {
+        && !rfc_internal::is_invalid_psl_domain_syntax(trimmed) else {
         return false;
     }
     if !core::is_pure_ascii(trimmed) {
         var ace_buf: u8[..256] = [];
         guard core::punycode_encode_domain(trimmed, ace_buf)
-            && !cookie_internal::is_invalid_psl_domain_syntax(ace_buf[..])
-            && cookie_internal::has_valid_dns_label_lengths(ace_buf[..]) else {
+            && !rfc_internal::is_invalid_psl_domain_syntax(ace_buf[..])
+            && rfc_internal::has_valid_dns_label_lengths(ace_buf[..]) else {
             return false;
         }
         return out.try_set(ace_buf[..]);
     }
     if !core::is_ip_address_literal(trimmed) {
-        guard cookie_internal::has_valid_dns_label_lengths(trimmed) else { return false; }
+        guard rfc_internal::has_valid_dns_label_lengths(trimmed) else { return false; }
     }
     var lower_buf: u8[..256] = [];
     guard lower_buf.try_set(trimmed) else { return false; }
@@ -346,7 +213,7 @@ fn cookie_internal::psl_find_known_suffix(
     var dafsa_icann = false;
     var dafsa_is_exc = false;
     if db.use_dafsa {
-        let ds, dm, di, de = cookie_internal::dafsa_find_public_suffix(norm);
+        let ds, dm, di, de = rfc_internal::dafsa_find_public_suffix(norm);
         dafsa_suf = ds;
         dafsa_matched = dm;
         dafsa_icann = di;
@@ -364,7 +231,7 @@ fn cookie_internal::psl_find_known_suffix(
         best_matched = true;
         best_icann = dafsa_icann;
     }
-    let fb_suf, fb_ok, fb_icann = cookie_internal::psl_find_fallback_multi_label_suffix(norm);
+    let fb_suf, fb_ok, fb_icann = rfc_internal::psl_find_fallback_multi_label_suffix(norm);
     if fb_ok && (!best_matched || fb_suf.len > best_suf.len) {
         best_suf = fb_suf;
         best_matched = true;
@@ -503,7 +370,7 @@ fn extract_etld_plus_one<B>(host: const u8[:], out: B&) {
 fn is_public_suffix_domain(domain: const u8[:]) -> bool {
     let clean_domain = domain.trim_byte('.');
     guard clean_domain.len > 0 else { return false; }
-    return is_public_suffix(clean_domain);
+    return rfc::is_public_suffix(clean_domain);
 }
 
 // Matches host against cookie domain (RFC 6265 Section 5.1.3).
@@ -597,7 +464,7 @@ fn parse_rule_line(line: const u8[:], sec: PslSection) -> PslRule, bool {
         }
     }
     guard pat.len > 0 && pat.len <= 64 && !pat.contains_byte('*')
-        && !cookie_internal::is_invalid_psl_domain_syntax(pat) else {
+        && !rfc_internal::is_invalid_psl_domain_syntax(pat) else {
         return PslRule { .. }, false;
     }
 

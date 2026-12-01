@@ -339,15 +339,15 @@ fn request_window_encode_quic_updates<B>(
     var committed = false;
     defer if !committed { out.resize(saved); };
     if rep.should_update_conn && rep.conn_increment > 0 {
-        guard quic::encode_varint(rfc::QUIC_FRAME_MAX_DATA, out) &&
-            quic::encode_varint(rep.conn_increment, out) else {
+        guard rfc::encode_varint(rfc::QUIC_FRAME_MAX_DATA, out) &&
+            rfc::encode_varint(rep.conn_increment, out) else {
             return false;
         }
     }
     if rep.should_update_stream && rep.stream_increment > 0 {
-        guard quic::encode_varint(rfc::QUIC_FRAME_MAX_STREAM_DATA, out) &&
-            quic::encode_varint(win.stream_id, out) &&
-            quic::encode_varint(rep.stream_increment, out) else {
+        guard rfc::encode_varint(rfc::QUIC_FRAME_MAX_STREAM_DATA, out) &&
+            rfc::encode_varint(win.stream_id, out) &&
+            rfc::encode_varint(rep.stream_increment, out) else {
             return false;
         }
     }

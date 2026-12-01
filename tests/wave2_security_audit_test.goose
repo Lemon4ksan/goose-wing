@@ -217,9 +217,9 @@ fn test_wave2_proxy_cookie_cache_policies(t: lit::T&) {
         sub.assert_true(cookie::set_cookie_header(jar, "http://example.com/", "insec3=v5; Priority=High; Path=/", now_us + 40));
 
         sub.assert_true(cookie::get(jar, "sec1") == "v1" && cookie::get(jar, "sec2") == "v2", "Low-priority Secure cookies survive non-Secure eviction");
-        sub.assert_true(cookie::is_public_suffix("co.uk"), "co.uk is public suffix");
-        sub.assert_true(cookie::is_public_suffix("github.io"), "github.io is public suffix");
-        sub.assert_false(cookie::is_public_suffix("example.com"), "example.com is registrable");
+        sub.assert_true(rfc::is_public_suffix("co.uk"), "co.uk is public suffix");
+        sub.assert_true(rfc::is_public_suffix("github.io"), "github.io is public suffix");
+        sub.assert_false(rfc::is_public_suffix("example.com"), "example.com is registrable");
     };
 
     t.run("HttpCache blocks Set-Cookie & canonicalizes dot-segments") { sub =>

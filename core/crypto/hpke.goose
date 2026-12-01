@@ -3,11 +3,18 @@
 
 // Hybrid Public Key Encryption (RFC 9180) for ECH (RFC 9849) and Secure Messaging.
 // Supports DHKEM(X25519, HKDF-SHA256) with AES-128-GCM, AES-256-GCM, and ChaCha20-Poly1305.
-namespace security;
+namespace core;
 
 import std;
-import core;
-import rfc.tls;
+import core.bytes;
+import core.math;
+import core.io;
+import core.crypto.ct;
+import core.crypto.csprng;
+import core.crypto.sha;
+import core.crypto.aes;
+import core.crypto.chacha;
+import core.crypto.x25519;
 import .hpke_internal;
 
 // ---- RFC 9180 Identifiers and Code Points --------------------------------
@@ -36,9 +43,9 @@ struct HpkeContext {
 
 // RFC 9180 Section 5.1: Zeroizes all derived AEAD/exporter secrets and resets the context role.
 fn zeroize_hpke_context(ctx: HpkeContext&) {
-    core::secure_zeroize_32(ctx.key);
-    core::secure_zeroize_slice(ctx.base_nonce[..]);
-    core::secure_zeroize_32(ctx.exporter_secret);
+    secure_zeroize_32(ctx.key);
+    secure_zeroize_slice(ctx.base_nonce[..]);
+    secure_zeroize_32(ctx.exporter_secret);
     ctx.aead_id = 0;
     ctx.kem_id = 0;
     ctx.kdf_id = 0;
@@ -62,7 +69,7 @@ fn hpke_labeled_expand(
 ) -> bool {
     // RFC 9180 Section 7.2.1: Input Length Restrictions - Support multi-kilobyte ECHConfig and application info buffers.
     var labeled_info: u8[..4096] = [];
-    let needed = core::add_sat_i64(9, core::add_sat_i64(suite_id.len, core::add_sat_i64(label.len, info.len)));
+    let needed = add_sat_i64(9, add_sat_i64(suite_id.len, add_sat_i64(label.len, info.len)));
     guard needed <= labeled_info.cap && length <= out.len && length <= 8160 else {
         return false;
     }
@@ -72,7 +79,7 @@ fn hpke_labeled_expand(
     labeled_info.append(label);
     labeled_info.append(info);
 
-    return core::hkdf_expand_bytes_256(prk, labeled_info[..], length, out);
+    return hkdf_expand_bytes_256(prk, labeled_info[..], length, out);
 }
 
 // ---- HPKE Setup (RFC 9180 Section 5.1) -------------------------------------
@@ -88,25 +95,25 @@ fn hpke_setup_base_s(
     out_enc:      u8[32]&,
     out_ctx:      HpkeContext&,
 ) -> bool {
-    core::secure_zeroize_32(out_enc);
+    secure_zeroize_32(out_enc);
     zeroize_hpke_context(out_ctx);
     var committed = false;
     defer if !committed {
-        core::secure_zeroize_32(out_enc);
+        secure_zeroize_32(out_enc);
         zeroize_hpke_context(out_ctx);
     };
 
-    guard kem_id == rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256 else { return false; }
-    guard kdf_id == rfc::HPKE_KDF_HKDF_SHA256 else { return false; }
-    guard security_internal::is_valid_hpke_aead(aead_id) else { return false; }
+    guard kem_id == HPKE_KEM_DHKEM_X25519_HKDF_SHA256 else { return false; }
+    guard kdf_id == HPKE_KDF_HKDF_SHA256 else { return false; }
+    guard is_valid_hpke_aead(aead_id) else { return false; }
     guard info.len <= 4070 else { return false; }
 
     var shared_secret: u8[32] = [0; 32];
-    defer core::secure_zeroize_32(shared_secret);
-    guard security_internal::dhkem_x25519_encap(pkR, ephemeral_sk, out_enc, shared_secret) else {
+    defer secure_zeroize_32(shared_secret);
+    guard dhkem_x25519_encap(pkR, ephemeral_sk, out_enc, shared_secret) else {
         return false;
     }
-    guard security_internal::hpke_key_schedule_base(kem_id, kdf_id, aead_id, shared_secret, info, out_ctx) else {
+    guard hpke_key_schedule_base(kem_id, kdf_id, aead_id, shared_secret, info, out_ctx) else {
         return false;
     }
 
@@ -129,16 +136,16 @@ fn hpke_setup_base_r(
     var committed = false;
     defer if !committed { zeroize_hpke_context(out_ctx); };
 
-    guard kem_id == rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256 else { return false; }
-    guard kdf_id == rfc::HPKE_KDF_HKDF_SHA256 else { return false; }
-    guard security_internal::is_valid_hpke_aead(aead_id) else { return false; }
+    guard kem_id == HPKE_KEM_DHKEM_X25519_HKDF_SHA256 else { return false; }
+    guard kdf_id == HPKE_KDF_HKDF_SHA256 else { return false; }
+    guard is_valid_hpke_aead(aead_id) else { return false; }
     guard info.len <= 4070 else { return false; }
 
-    let pkR = core::x25519_base_scalarmult(skR);
+    let pkR = x25519_base_scalarmult(skR);
     var shared_secret: u8[32] = [0; 32];
-    defer core::secure_zeroize_32(shared_secret);
-    guard security_internal::dhkem_x25519_decap(enc, skR, pkR, shared_secret) else { return false; }
-    guard security_internal::hpke_key_schedule_base(kem_id, kdf_id, aead_id, shared_secret, info, out_ctx) else {
+    defer secure_zeroize_32(shared_secret);
+    guard dhkem_x25519_decap(enc, skR, pkR, shared_secret) else { return false; }
+    guard hpke_key_schedule_base(kem_id, kdf_id, aead_id, shared_secret, info, out_ctx) else {
         return false;
     }
 
@@ -157,12 +164,12 @@ fn hpke_seal<B>(
     out: B&,
 ) -> bool {
     guard ctx.role == HpkeRole.Sender && ctx.seq < 0xFFFFFFFFFFFFFFFF else { return false; }
-    var nonce = security_internal::hpke_compute_nonce(ctx);
-    defer core::secure_zeroize_slice(nonce[..]);
-    guard security_internal::hpke_dispatch_seal(ctx.aead_id, ctx.key, nonce, pt, aad, out) else {
+    var nonce = hpke_compute_nonce(ctx);
+    defer secure_zeroize_slice(nonce[..]);
+    guard hpke_dispatch_seal(ctx.aead_id, ctx.key, nonce, pt, aad, out) else {
         return false;
     }
-    ctx.seq = core::add_sat_u64(ctx.seq, 1);
+    ctx.seq = add_sat_u64(ctx.seq, 1);
     return true;
 }
 
@@ -175,14 +182,14 @@ fn hpke_open<B>(
 ) -> bool {
     guard ctx.role == HpkeRole.Recipient && ctx.seq < 0xFFFFFFFFFFFFFFFF else { return false; }
     guard ct_with_tag.len >= 16 else { return false; }
-    let ct_len = core::sub_sat_i64(ct_with_tag.len, 16);
-    guard core::crypto_buf_has_room(out, ct_len) else { return false; }
+    let ct_len = sub_sat_i64(ct_with_tag.len, 16);
+    guard crypto_buf_has_room(out, ct_len) else { return false; }
 
     let saved_len = out.len;
     var committed = false;
     defer if !committed {
         if out.len > saved_len {
-            core::secure_zeroize_slice(out[saved_len..]);
+            secure_zeroize_slice(out[saved_len..]);
             out.resize(saved_len);
         }
     };
@@ -190,14 +197,14 @@ fn hpke_open<B>(
     let ct = ct_with_tag[..^16];
 
     var tag: u8[16] = [0; 16];
-    core::ct_copy_bytes(tag[..], ct_with_tag[ct_len..]);
+    ct_copy_bytes(tag[..], ct_with_tag[ct_len..]);
 
-    var nonce = security_internal::hpke_compute_nonce(ctx);
-    defer core::secure_zeroize_slice(nonce[..]);
-    guard security_internal::hpke_dispatch_open(ctx.aead_id, ctx.key, nonce, ct, aad, tag, out) else {
+    var nonce = hpke_compute_nonce(ctx);
+    defer secure_zeroize_slice(nonce[..]);
+    guard hpke_dispatch_open(ctx.aead_id, ctx.key, nonce, ct, aad, tag, out) else {
         return false;
     }
-    ctx.seq = core::add_sat_u64(ctx.seq, 1);
+    ctx.seq = add_sat_u64(ctx.seq, 1);
     committed = true;
     return true;
 }
@@ -208,15 +215,15 @@ fn hpke_open<B>(
 // Context.Export(exporter_context, L) = LabeledExpand(exporter_secret, "sec", exporter_context, L).
 fn hpke_export(ctx: const HpkeContext&, exporter_context: const u8[:], out: u8[:]) -> bool {
     guard ctx.role != HpkeRole.Uninitialized else { return false; }
-    guard ctx.kem_id == rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256 &&
-        ctx.kdf_id == rfc::HPKE_KDF_HKDF_SHA256 &&
-        security_internal::is_valid_hpke_aead(ctx.aead_id) else {
+    guard ctx.kem_id == HPKE_KEM_DHKEM_X25519_HKDF_SHA256 &&
+        ctx.kdf_id == HPKE_KDF_HKDF_SHA256 &&
+        is_valid_hpke_aead(ctx.aead_id) else {
         return false;
     }
     // RFC 9180 Section 5.3: Secret Export - Enforce L <= 255 * Nh (8160 bytes for SHA-256).
     guard out.len > 0 && out.len <= 8160 else { return false; }
-    guard core::add_sat_i64(exporter_context.len, 22) <= 4096 else { return false; }
-    let suite_id = security_internal::build_hpke_suite_id(ctx.kem_id, ctx.kdf_id, ctx.aead_id);
+    guard add_sat_i64(exporter_context.len, 22) <= 4096 else { return false; }
+    let suite_id = build_hpke_suite_id(ctx.kem_id, ctx.kdf_id, ctx.aead_id);
     return hpke_labeled_expand(
         suite_id[..],
         ctx.exporter_secret[..],
@@ -239,14 +246,14 @@ fn hpke_seal_base<B>(
     out:          B&,
 ) -> bool {
     var committed = false;
-    defer if !committed { core::secure_zeroize_32(out_enc); };
+    defer if !committed { secure_zeroize_32(out_enc); };
     var ctx = HpkeContext { .. };
     defer zeroize_hpke_context(ctx);
     guard hpke_setup_base_s(
         pkR,
         info,
-        rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256,
-        rfc::HPKE_KDF_HKDF_SHA256,
+        HPKE_KEM_DHKEM_X25519_HKDF_SHA256,
+        HPKE_KDF_HKDF_SHA256,
         aead_id,
         ephemeral_sk,
         out_enc,
@@ -270,14 +277,14 @@ fn hpke_seal_base_random<B>(
     out:     B&,
 ) -> bool {
     var ephemeral_sk: u8[32] = [0; 32];
-    defer core::secure_zeroize_32(ephemeral_sk);
-    let got_rng = if core::sim_rng_is_active() {
-        core::sim_rng_fill(ephemeral_sk[..])
+    defer secure_zeroize_32(ephemeral_sk);
+    let got_rng = if sim_rng_is_active() {
+        sim_rng_fill(ephemeral_sk[..])
     } else {
-        core::csprng_fill(ephemeral_sk[..])
+        csprng_fill(ephemeral_sk[..])
     };
     guard got_rng else {
-        core::secure_zeroize_32(out_enc);
+        secure_zeroize_32(out_enc);
         return false;
     }
     return hpke_seal_base(pkR, info, aad, pt, ephemeral_sk, aead_id, out_enc, out);
@@ -299,8 +306,8 @@ fn hpke_open_base<B>(
         enc,
         skR,
         info,
-        rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256,
-        rfc::HPKE_KDF_HKDF_SHA256,
+        HPKE_KEM_DHKEM_X25519_HKDF_SHA256,
+        HPKE_KDF_HKDF_SHA256,
         aead_id,
         ctx,
     ) else {

@@ -499,7 +499,7 @@ fn prepare_h3_response_payload(
 ) -> bool {
     resp_buf.clear();
     file_raw.clear();
-    let h3_settings = fingerprint::H3Settings { .. };
+    let h3_settings = rfc::H3Settings { .. };
     var h3_srv = http3::new_server_connection(h3_settings);
     let err = http3::handle_stream_data(h3_srv, 0, true, h3_req, true);
     guard err == rfc::H3_ERR_NO_ERROR else { return false; }
@@ -792,7 +792,7 @@ fn client_build_request_payload(
         return out.try_append("HANDSHAKE_PING");
     }
     if testcase == "http3" {
-        let h3_settings = fingerprint::H3Settings { .. };
+        let h3_settings = rfc::H3Settings { .. };
         var h3_cli = http3::new_client_connection(h3_settings);
         let sid, ok_s = http3::open_request_stream(h3_cli);
         guard ok_s else { return false; }
@@ -949,11 +949,11 @@ fn emit_probe(name: const u8[:], ok: bool, err_code: u64) {
     print("H3SPEC_PROBE\t", name, "\t", if ok { "PASS" } else { "FAIL" }, "\t", err_code, "\n");
 }
 
-fn probe_h3_control_and_stream_creation(settings: const fingerprint::H3Settings&) {
+fn probe_h3_control_and_stream_creation(settings: const rfc::H3Settings&) {
     // 1. Duplicate H3 Control Stream -> H3_STREAM_CREATION_ERROR (0x0103)
     var c1 = http3::new_server_connection(settings);
     var ctrl: u8[..64] = [];
-    let _ = quic::encode_varint(rfc::H3_STREAM_CONTROL, ctrl);
+    let _ = rfc::encode_varint(rfc::H3_STREAM_CONTROL, ctrl);
     let _ = http3::encode_settings_frame(ctrl, settings);
     let e1a = http3::handle_stream_data(c1, 2, false, ctrl[..], false);
     let e1b = http3::handle_stream_data(c1, 6, false, ctrl[..], false);
@@ -962,7 +962,7 @@ fn probe_h3_control_and_stream_creation(settings: const fingerprint::H3Settings&
     // 2. Duplicate QPACK Encoder Stream -> H3_STREAM_CREATION_ERROR (0x0103)
     var c2 = http3::new_server_connection(settings);
     var qenc: u8[..8] = [];
-    let _ = quic::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, qenc);
+    let _ = rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, qenc);
     let e2a = http3::handle_stream_data(c2, 6, false, qenc[..], false);
     let e2b = http3::handle_stream_data(c2, 10, false, qenc[..], false);
     emit_probe("duplicate_qpack_encoder_stream", e2a == rfc::H3_ERR_NO_ERROR && e2b == rfc::H3_ERR_STREAM_CREATION, e2b);
@@ -975,13 +975,13 @@ fn probe_h3_control_and_stream_creation(settings: const fingerprint::H3Settings&
     // 4. First frame on Control Stream not SETTINGS -> H3_MISSING_SETTINGS (0x010A)
     var c4 = http3::new_server_connection(settings);
     var no_set: u8[..32] = [];
-    let _ = quic::encode_varint(rfc::H3_STREAM_CONTROL, no_set);
+    let _ = rfc::encode_varint(rfc::H3_STREAM_CONTROL, no_set);
     let _ = http3::encode_goaway_frame(no_set, 0);
     let e4 = http3::handle_stream_data(c4, 2, false, no_set[..], false);
     emit_probe("missing_initial_settings", e4 == rfc::H3_ERR_MISSING_SETTINGS, e4);
 }
 
-fn probe_h3_framing_and_grease(settings: const fingerprint::H3Settings&) {
+fn probe_h3_framing_and_grease(settings: const rfc::H3Settings&) {
     // 5. Forbidden HTTP/2 SETTINGS (0x02 ENABLE_PUSH) -> H3_SETTINGS_ERROR (0x0109)
     let bad_set_pay: u8[2] = [0x02, 0x01];
     let _, e5 = http3::parse_settings_frame(bad_set_pay[..]);
@@ -1009,11 +1009,11 @@ fn probe_h3_framing_and_grease(settings: const fingerprint::H3Settings&) {
     // 9. Unknown GREASE uni stream (0x21) and GREASE frame (0x21) tolerated -> H3_ERR_NO_ERROR (0x0100)
     var c9 = http3::new_server_connection(settings);
     var grease_uni: u8[..16] = [];
-    let _ = quic::encode_varint(0x21, grease_uni);
+    let _ = rfc::encode_varint(0x21, grease_uni);
     let _ = grease_uni.try_append("grease");
     let e9a = http3::handle_stream_data(c9, 14, false, grease_uni[..], true);
     var ctrl_g: u8[..64] = [];
-    let _ = quic::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_g);
+    let _ = rfc::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_g);
     let _ = http3::encode_settings_frame(ctrl_g, settings);
     let _ = http3::encode_frame_header(ctrl_g, 0x21, 0);
     let e9b = http3::handle_stream_data(c9, 2, false, ctrl_g[..], false);
@@ -1043,7 +1043,7 @@ fn main() {
         exit(2);
     }
     if a[1] == "h3spec-probe" {
-        let settings = fingerprint::H3Settings { .. };
+        let settings = rfc::H3Settings { .. };
         probe_h3_control_and_stream_creation(settings);
         probe_h3_framing_and_grease(settings);
         return;

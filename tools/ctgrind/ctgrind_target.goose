@@ -448,7 +448,7 @@ export fn wing_ctgrind_hpke_seal_base(
     guard copy_32(pk_r, pk) && copy_32(eph_sk, sk) else { return 0; }
     var enc: u8[32]    = [0; 32];
     var ct:  u8[..272] = [];
-    let ok = security::hpke_seal_base(
+    let ok = core::hpke_seal_base(
         pk, "", "", pt, sk, rfc::HPKE_AEAD_AES_128_GCM, enc, ct,
     );
     guard ok else { return 0; }
@@ -467,7 +467,7 @@ export fn wing_ctgrind_hpke_open_base(
     guard copy_32(sk_r, sk) && copy_32(enc, e) else { return 0; }
     var pt: u8[..256] = [];
     defer core::secure_zeroize_slice(pt[..]);
-    let ok = security::hpke_open_base(e, sk, "", "", ct, rfc::HPKE_AEAD_AES_128_GCM, pt);
+    let ok = core::hpke_open_base(e, sk, "", "", ct, rfc::HPKE_AEAD_AES_128_GCM, pt);
     guard ok && pt.len <= out.len else { return 2; }
     for i in pt.len { out[i] = pt[i]; }
     return 1;

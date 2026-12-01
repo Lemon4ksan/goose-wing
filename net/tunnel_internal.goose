@@ -7,7 +7,6 @@ namespace net_internal;
 import std;
 import core;
 import rfc.http;
-import http.headers;
 import .slowloris;
 import .proxy;
 import .http_connect;
@@ -517,7 +516,7 @@ fn decode_connect_udp_target_host(host_part: const u8[:], out_host: u8[..256]&) 
 
 fn assemble_datagram_body(body: u8[..2048]&, context_id: u64, udp_packet: const u8[:]) -> bool {
     guard context_id != 0 || udp_packet.len <= net::MAX_CONNECT_UDP_PAYLOAD_LEN else { return false; }
-    guard quic::encode_varint(context_id, body) else { return false; }
+    guard rfc::encode_varint(context_id, body) else { return false; }
     return body.try_append(udp_packet);
 }
 
@@ -553,7 +552,7 @@ fn has_zero_host_bits(ip: const u8[:], prefix_len: u8) -> bool {
 //   payload = [0x01, 4, 10, 0, 0, 1, 32], cur = 0
 //   returns: true, cur = 7
 fn decode_address_request_entry(payload: const u8[:], cur: i64&, out_req: net::IpAddressRequest&) -> bool {
-    let req_id, off, ok = quic::decode_varint(payload, cur as u64);
+    let req_id, off, ok = rfc::decode_varint(payload, cur as u64);
     guard ok && req_id != 0 && (off as i64) < payload.len else { return false; }
     let ver_idx = off as i64;
     let ip_ver = payload[ver_idx];
@@ -584,7 +583,7 @@ fn decode_address_request_entry(payload: const u8[:], cur: i64&, out_req: net::I
 //   payload = [0x01, 4, 10, 0, 0, 2, 32], cur = 0
 //   returns: true, cur = 7
 fn decode_address_assign_entry(payload: const u8[:], cur: i64&, out_assign: net::IpAddressAssign&) -> bool {
-    let req_id, off, ok = quic::decode_varint(payload, cur as u64);
+    let req_id, off, ok = rfc::decode_varint(payload, cur as u64);
     guard ok && (off as i64) < payload.len else { return false; }
     let ver_idx = off as i64;
     let ip_ver = payload[ver_idx];

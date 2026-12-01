@@ -85,12 +85,12 @@ fn test_wave2_simd_strings_and_codecs() {
 
     var huff_enc: u8[..64] = [];
     var huff_dec: u8[..64] = [];
-    assert(http2::huff_encode_bytes("www.example.com", huff_enc));
-    assert(http2::huff_decode_bytes(huff_enc[..], huff_dec));
+    assert(rfc::huff_encode_bytes("www.example.com", huff_enc));
+    assert(rfc::huff_decode_bytes(huff_enc[..], huff_dec));
     assert(huff_dec[..] == "www.example.com");
     let bad_huff: u8[2] = [0xFF, 0x00];
     var bad_out: u8[..16] = [];
-    assert(!http2::huff_decode_bytes(bad_huff[..], bad_out));
+    assert(!rfc::huff_decode_bytes(bad_huff[..], bad_out));
     assert(bad_out.len == 0);
 
     let mask: u8[4] = [0x37, 0xFA, 0x21, 0x3D];

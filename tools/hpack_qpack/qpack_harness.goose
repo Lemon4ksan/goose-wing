@@ -146,8 +146,8 @@ fn encode_qpack_prefix(
     let enc_ric = http3::encode_ric(ric, tbl.max_capacity_bytes);
     let sign_bit, delta_base = http3::encode_base(base, ric);
     let sign_mask: u8 = if sign_bit != 0 { 0x80 } else { 0x00 };
-    let ok = http2::hpack_encode_int(out, enc_ric, 8, 0x00)
-        && http2::hpack_encode_int(out, delta_base, 7, sign_mask);
+    let ok = rfc::hpack_encode_int(out, enc_ric, 8, 0x00)
+        && rfc::hpack_encode_int(out, delta_base, 7, sign_mask);
     return ric, ok;
 }
 

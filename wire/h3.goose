@@ -58,16 +58,16 @@ fn encode_qpack_sensitive_field<B>(out: B&, name: const u8[:], val: const u8[:])
     let s_idx_name, _ = http3::find_qpack_static_field(name, "");
     let s_ent, ok_s = http3::get_qpack_static_field(s_idx_name);
     if ok_s && name == s_ent.name {
-        guard http2::hpack_encode_int(out, s_idx_name, 4, 0x70)
-            && http2::encode_hpack_string_literal(out, val, false) else {
+        guard rfc::hpack_encode_int(out, s_idx_name, 4, 0x70)
+            && rfc::encode_hpack_string_literal(out, val, false) else {
             out.resize(start_len);
             return false;
         }
         return true;
     }
-    guard http2::hpack_encode_int(out, name.len as u64, 3, 0x30)
+    guard rfc::hpack_encode_int(out, name.len as u64, 3, 0x30)
         && out.try_append(name)
-        && http2::encode_hpack_string_literal(out, val, false) else {
+        && rfc::encode_hpack_string_literal(out, val, false) else {
         out.resize(start_len);
         return false;
     }

@@ -7,6 +7,7 @@ namespace auth;
 import std;
 import json;
 import core;
+import security.ssrf;
 import rfc.http;
 import .types;
 import .internal;

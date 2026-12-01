@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Standalone Auth engine build sidecar.
+c_sources_windows = ["shim/simd.c", "shim/tcp.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c"];
+c_sources_linux = ["shim/simd.c", "shim/tcp.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c"];
+c_sources_macos = ["shim/simd.c", "shim/tcp.c", "shim/page_mem.c", "shim/page_ring.c", "shim/spsc.c"];
+c_libs_windows = ["ws2_32", "mswsock"];
+c_libs_linux = ["pthread"];
+c_flags_cc_windows = ["-mstackrealign"];
+c_flags_msvc = ["/std:c11"];
+exclude = ["bench", "cli", "client", "cookie", "dns", "docs", "examples", "fingerprint", "grpc", "h1", "http2", "http3", "net", "proxy", "quic", "realtime", "scratch", "scripts", "server", "tests", "tools", "vendor", "wire"];

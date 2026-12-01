@@ -32,7 +32,6 @@ import .session;
 import .handshake_wire_internal;
 import .session_slot_internal;
 import .session_wire_internal;
-import security.hpke;
 
 // Parses and validates intermediate X.509 certificates after the leaf entry (`idx = 1..parse_limit-1`).
 //
@@ -328,7 +327,7 @@ fn init_ech_sender_state(
     info.append("tls ech");
     info.push(0x00);
     guard info.try_append(ech_state.cfg.raw_bytes[..]) else { return false; }
-    guard security::hpke_setup_base_s(
+    guard core::hpke_setup_base_s(
         ech_state.cfg.public_key, info[..], ech_state.cfg.kem_id,
         ech_state.cs.kdf_id, ech_state.cs.aead_id, eph_sk, out_enc, ech_state.hpke_ctx,
     ) else { return false; }
@@ -406,7 +405,7 @@ fn build_ech_sealed_client_hello(
     guard ok_off else { return false; }
 
     var ech_ct: u8[..544] = [];
-    guard security::hpke_seal(ech_state.hpke_ctx, ch_outer_pay[..], inner_padded[..], ech_ct) &&
+    guard core::hpke_seal(ech_state.hpke_ctx, ch_outer_pay[..], inner_padded[..], ech_ct) &&
         ech_ct.len == ct_len else { return false; }
     core::ct_copy_bytes(ch_outer_pay[pay_off..core::add_sat_i64(pay_off, ct_len)], ech_ct[..]);
     return frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch_outer_pay[..], out_ch_msg);

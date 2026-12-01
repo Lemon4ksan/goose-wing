@@ -2307,7 +2307,7 @@ fn test_hpke_rfc9180(t: lit::T&) {
         var enc: u8[32]     = [0; 32];
         var ct:  u8[..1024] = [];
 
-        let ok_seal = security::hpke_seal_base(
+        let ok_seal = core::hpke_seal_base(
             pkRm,
             info,
             aad,
@@ -2344,7 +2344,7 @@ fn test_hpke_rfc9180(t: lit::T&) {
 
         // Test decryption roundtrip
         var decrypted: u8[>..] = [];
-        let ok_open = security::hpke_open_base(
+        let ok_open = core::hpke_open_base(
             enc,
             skRm,
             info,
@@ -2362,7 +2362,7 @@ fn test_hpke_rfc9180(t: lit::T&) {
         // Test tamper resistance
         ct[5] ^= 0x40;
         var dec_tampered: u8[>..] = [];
-        let ok_tamper = security::hpke_open_base(
+        let ok_tamper = core::hpke_open_base(
             enc,
             skRm,
             info,
@@ -2396,7 +2396,7 @@ fn test_hpke_rfc9180(t: lit::T&) {
         var enc: u8[32]     = [0; 32];
         var ct:  u8[..1024] = [];
 
-        let ok_seal = security::hpke_seal_base(
+        let ok_seal = core::hpke_seal_base(
             bob_pk,
             info,
             aad,
@@ -2409,7 +2409,7 @@ fn test_hpke_rfc9180(t: lit::T&) {
         sub.assert_true(ok_seal, "ChaCha20Poly1305 seal succeeds");
 
         var decrypted: u8[>..] = [];
-        let ok_open = security::hpke_open_base(
+        let ok_open = core::hpke_open_base(
             enc,
             bob_sk,
             info,

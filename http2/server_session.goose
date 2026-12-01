@@ -1347,9 +1347,9 @@ fn encode_edge_response_hpack_slices(
 
     if pending_sz_update {
         if pending_min_sz < dt.current_max_size {
-            guard hpack_encode_int(out, pending_min_sz, 5, 0x20) else { return false; }
+            guard rfc::hpack_encode_int(out, pending_min_sz, 5, 0x20) else { return false; }
         }
-        guard hpack_encode_int(out, dt.current_max_size, 5, 0x20) else { return false; }
+        guard rfc::hpack_encode_int(out, dt.current_max_size, 5, 0x20) else { return false; }
         pending_sz_update = false;
         pending_min_sz = dt.current_max_size;
     }

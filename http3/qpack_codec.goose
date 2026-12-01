@@ -7,7 +7,7 @@ namespace http3;
 import std;
 import core;
 import rfc.h3_quic;
-import http2.hpack;
+import rfc.huffman;
 import .internal;
 import .types;
 
@@ -209,7 +209,7 @@ fn decode_qpack_string<B>(src: const u8[:], offset: u64, prefix_bits: u8, out: B
 
     let raw_slice = src[noff..noff + slen];
     if is_huff {
-        let ok_huff = http2::huff_decode_bytes(raw_slice, out);
+        let ok_huff = rfc::huff_decode_bytes(raw_slice, out);
         guard ok_huff else { return offset, false; }
     } else {
         guard out.try_append(raw_slice) else { return offset, false; }

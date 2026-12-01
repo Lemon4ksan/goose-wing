@@ -206,7 +206,7 @@ fn test_refactored_subsystems() {
         if cid <= 0 { all_reg = false; }
         cids[i] = cid;
     }
-    let hs0 = net::ensure_hpack_slot(pool.conns[0]);
+    let hs0, _ = net::acquire_hpack_slot_id(pool.conns[0]);
     let ok_close = net::close_pooled_connection(pool, cids[0]);
     let c65 = net::register_connection(pool, key, net::NegotiatedProtocol.Http2, "10.0.0.1", 100, 999000);
     let pool_ok = all_reg && hs0 >= 0 && ok_close && pool.conns[0].hpack_slot == -1 && c65 == 65;

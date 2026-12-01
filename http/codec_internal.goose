@@ -5,6 +5,8 @@
 namespace http_internal;
 
 import std;
+import rfc.h3_quic;
+import rfc.tls;
 import core;
 import http.bhttp;
 import http.client_cert;
@@ -17,7 +19,6 @@ import http.request;
 import http.response;
 import http.sfv;
 import rfc.http;
-import security.hpke;
 
 // ---- http/bhttp.goose internal helpers ----
 
@@ -40,7 +41,7 @@ fn bhttp_varint_size(v: u64) -> u64 {
 fn bhttp_put_len_bytes(out: u8[..8192]&, val: const u8[:]) -> bool {
     let need = bhttp_varint_size(val.len as u64) + (val.len as u64);
     guard out.len + (need as i64) <= out.cap else { return false; }
-    guard quic::encode_varint(val.len as u64, out) else { return false; }
+    guard rfc::encode_varint(val.len as u64, out) else { return false; }
     out.append(val);
     return true;
 }
@@ -87,7 +88,7 @@ fn bhttp_encode_tail(map: const http::HeaderMap&, body: const u8[:], out: u8[..8
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
-    guard quic::encode_varint(section_len, out) else { return false; }
+    guard rfc::encode_varint(section_len, out) else { return false; }
     for &entry in map.entries {
         let name = map.raw_buf[entry.name_begin..entry.name_end];
         if name.len == 0 {
@@ -125,13 +126,13 @@ fn bhttp_decode_field_line(
     seen_regular: bool&,
 ) -> bool {
     var scan = idx;
-    let name_len, ok1 = quic::decode_varint_cursor(sec, scan);
+    let name_len, ok1 = rfc::decode_varint_cursor(sec, scan);
     guard ok1 && name_len >= 1 && name_len <= ((sec.len - scan) as u64) else { return false; }
     let name_end = scan + (name_len as i64);
     let name = sec[scan..name_end];
     scan = name_end;
 
-    let val_len, ok2 = quic::decode_varint_cursor(sec, scan);
+    let val_len, ok2 = rfc::decode_varint_cursor(sec, scan);
     guard ok2 && val_len <= ((sec.len - scan) as u64) else { return false; }
     let val_end = scan + (val_len as i64);
     let val = sec[scan..val_end];
@@ -179,7 +180,7 @@ fn bhttp_decode_tail(
 ) -> bool {
     var scan = idx;
     if scan < raw.len {
-        let sec_len, ok = quic::decode_varint_cursor(raw, scan);
+        let sec_len, ok = rfc::decode_varint_cursor(raw, scan);
         guard ok && sec_len <= ((raw.len - scan) as u64) else { return false; }
         let sec_end = scan + (sec_len as i64);
         let sec = raw[scan..sec_end];
@@ -192,7 +193,7 @@ fn bhttp_decode_tail(
     }
 
     if scan < raw.len {
-        let clen, ok = quic::decode_varint_cursor(raw, scan);
+        let clen, ok = rfc::decode_varint_cursor(raw, scan);
         guard ok && clen <= ((raw.len - scan) as u64) else { return false; }
         let cend = scan + (clen as i64);
         guard body.try_set(raw[scan..cend]) else { return false; }
@@ -203,7 +204,7 @@ fn bhttp_decode_tail(
     guard validate_bhttp_content_length(headers, body_len) else { return false; }
 
     if scan < raw.len {
-        let tlen, ok = quic::decode_varint_cursor(raw, scan);
+        let tlen, ok = rfc::decode_varint_cursor(raw, scan);
         guard ok && tlen <= ((raw.len - scan) as u64) else { return false; }
         let tend = scan + (tlen as i64);
         let trailers = raw[scan..tend];
@@ -797,7 +798,7 @@ fn ohttp_derive_response_aead(
     guard session.enc_len == 32 && session.enc.len == 32 else { return false; }
 
     var secret: u8[32] = [0; 32];
-    guard security::hpke_export(session.ctx, rfc::OHTTP_INFO_RESPONSE, secret[..exp_len]) else { return false; }
+    guard core::hpke_export(session.ctx, rfc::OHTTP_INFO_RESPONSE, secret[..exp_len]) else { return false; }
 
     var salt: u8[..64] = [];
     salt.append(session.enc[..]);

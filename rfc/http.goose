@@ -734,3 +734,9 @@ const HASH_HDR_RATELIMIT_LIMIT:           u32 = 0xC31C6A3C; // "ratelimit-limit"
 const HASH_HDR_RATELIMIT_REMAINING:       u32 = 0x982DBE5B; // "ratelimit-remaining"
 const HASH_HDR_RATELIMIT_RESET:           u32 = 0xFBF9DFC8; // "ratelimit-reset"
 const HASH_HDR_RETRY_AFTER:               u32 = 0xC6DA1376; // "retry-after"
+
+// RFC 6265bis / Chromium FirstPartyURLPolicy for redirect cookie site tracking.
+enum FirstPartyURLPolicy {
+    NEVER_CHANGE_FIRST_PARTY_URL,
+    UPDATE_FIRST_PARTY_URL_ON_REDIRECT,
+}

@@ -528,8 +528,8 @@ fn test_request_and_client_backpressure() {
     assert(rep3.stream_increment == 3548 && rep3.conn_increment == 3548);
     var q_wire: u8[..64] = [];
     assert(server::request_window_encode_quic_updates(w3, rep3, q_wire));
-    let ftype, off1, ok1 = quic::decode_varint(q_wire[..], 0);
-    let max_d, _, ok2 = quic::decode_varint(q_wire[..], off1);
+    let ftype, off1, ok1 = rfc::decode_varint(q_wire[..], 0);
+    let max_d, _, ok2 = rfc::decode_varint(q_wire[..], off1);
     assert(ok1 && ok2 && ftype == rfc::QUIC_FRAME_MAX_DATA && max_d == 3548);
 
     // Client pull-rate stream window

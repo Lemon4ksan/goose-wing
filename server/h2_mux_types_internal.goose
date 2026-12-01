@@ -304,9 +304,9 @@ inline fn emit_pending_dyn_size_updates<B>(sess: H2ServerSession&, hpack_block: 
         sess.pending_min_dyn_size
     };
     if min_sz < sess.hpack_enc.current_max_size {
-        guard http2::hpack_encode_int(hpack_block, min_sz, 5, 0x20) else { return false; }
+        guard rfc::hpack_encode_int(hpack_block, min_sz, 5, 0x20) else { return false; }
     }
-    guard http2::hpack_encode_int(hpack_block, sess.hpack_enc.current_max_size, 5, 0x20) else { return false; }
+    guard rfc::hpack_encode_int(hpack_block, sess.hpack_enc.current_max_size, 5, 0x20) else { return false; }
     sess.pending_dyn_size_update = false;
     sess.pending_min_dyn_size = sess.hpack_enc.current_max_size;
     sess.min_pending_max_size = sess.hpack_enc.current_max_size as i64;

@@ -224,15 +224,15 @@ fn run_01_verify_tls_handshake_wire() {
     let ok_info:   u8[1500] = [0x42; 1500];
     let big_info:  u8[4090] = [0x42; 4090];
     var hpke_out: u8[32] = [0; 32];
-    assert(security::hpke_labeled_expand("HPKE\x00\x20\x00\x01\x00\x01", prk_zeros[..], "key", ok_info[..], 32, hpke_out[..]));
-    let ok_hpke_big = security::hpke_labeled_expand("HPKE\x00\x20\x00\x01\x00\x01", prk_zeros[..], "key", big_info[..], 32, hpke_out[..]);
+    assert(core::hpke_labeled_expand("HPKE\x00\x20\x00\x01\x00\x01", prk_zeros[..], "key", ok_info[..], 32, hpke_out[..]));
+    let ok_hpke_big = core::hpke_labeled_expand("HPKE\x00\x20\x00\x01\x00\x01", prk_zeros[..], "key", big_info[..], 32, hpke_out[..]);
     assert(!ok_hpke_big);
     let exp_sk1: u8[32] = [0x21; 32];
     let exp_sk2: u8[32] = [0x22; 32];
     let exp_pk = core::x25519_base_scalarmult(exp_sk1);
     var exp_enc: u8[32] = [0; 32];
-    var exp_ctx = security::HpkeContext { .. };
-    assert(security::hpke_setup_base_s(
+    var exp_ctx = core::HpkeContext { .. };
+    assert(core::hpke_setup_base_s(
         exp_pk,
         "export-info",
         rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256,
@@ -242,9 +242,9 @@ fn run_01_verify_tls_handshake_wire() {
         exp_enc,
         exp_ctx,
     ));
-    assert(security::hpke_export(exp_ctx, "tls-exporter", hpke_out[..]));
+    assert(core::hpke_export(exp_ctx, "tls-exporter", hpke_out[..]));
     var seal_ct: u8[..64] = [];
-    assert(!security::hpke_seal(exp_ctx, "", "msg", seal_ct));
+    assert(!core::hpke_seal(exp_ctx, "", "msg", seal_ct));
     print("HPKE_OVERSIZED_INFO_REJECTED: OK");
 
     // 12. Regression: ECH outer extension rejects empty ciphertext (RFC 9849 §5)
@@ -325,13 +325,13 @@ fn run_01_verify_tls_handshake_wire() {
     print("ECH_AND_EARLY_DATA_GUARDS: OK");
 
     // 20. Regression (TLS-BUG-007 & TLS-BUG-008): HPKE sequence overflow / unknown aead_id & StrikeRegister previous-epoch replay
-    var hpke_ctx = security::HpkeContext {
+    var hpke_ctx = core::HpkeContext {
         aead_id: rfc::HPKE_AEAD_AES_128_GCM,
         seq:     0xFFFFFFFFFFFFFFFF,
         ..
     };
     var hpke_ct: u8[..64] = [];
-    assert(!security::hpke_seal(hpke_ctx, "", "hello", hpke_ct));
+    assert(!core::hpke_seal(hpke_ctx, "", "hello", hpke_ct));
     var sreg = tls_internal::strike_register_init(1000, 10000);
     assert(tls_internal::strike_register_check_and_insert(sreg, "init-epoch-10", 10000));
     assert(tls_internal::strike_register_check_and_insert(sreg, "ticket-prev-epoch", 9500));

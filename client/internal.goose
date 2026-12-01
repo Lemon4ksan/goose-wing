@@ -129,7 +129,7 @@ fn inherit_target_fragment(
 fn compute_redirect_site_for_cookies(
     current_url:              const core::Url&,
     new_url:                  const core::Url&,
-    first_party_policy:       cookie::FirstPartyURLPolicy,
+    first_party_policy:       rfc::FirstPartyURLPolicy,
     current_site_for_cookies: const http::SiteForCookies&,
     url_chain:                const core::Url[:],
     initiator:                const core::Origin&,
@@ -146,7 +146,7 @@ fn compute_redirect_site_for_cookies(
         )
     );
 
-    if first_party_policy == cookie::FirstPartyURLPolicy.NEVER_CHANGE_FIRST_PARTY_URL {
+    if first_party_policy == rfc::FirstPartyURLPolicy.NEVER_CHANGE_FIRST_PARTY_URL {
         // Subresources / background requests: once tainted, remains null forever.
         let is_first_p = cookie::is_first_party(current_site_for_cookies, new_url.href[..], true);
         if options.had_cross_site_hop || !same_site_step || !is_first_p || !initiator_ok {

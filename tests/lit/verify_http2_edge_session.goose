@@ -1184,10 +1184,10 @@ fn verify_min_dyn_size_updates_in_headers(sess: http2::H2EdgeSession&, stream_id
         assert(ok);
         if fh.frame_type == rfc::H2_FRAME_HEADERS && fh.stream_id == stream_id {
             assert((fp[0] & 0xE0) == 0x20);
-            let sz1, off1, ok1 = http2::hpack_decode_int(fp, 0, 5);
+            let sz1, off1, ok1 = rfc::hpack_decode_int(fp, 0, 5);
             assert(ok1 && sz1 == 256 && off1 < (fp.len as u64));
             assert((fp[off1 as i64] & 0xE0) == 0x20);
-            let sz2, _, ok2 = http2::hpack_decode_int(fp, off1, 5);
+            let sz2, _, ok2 = rfc::hpack_decode_int(fp, off1, 5);
             assert(ok2 && sz2 == 1024);
             var cli_dec = http2::new_dynamic_table(4096);
             var ps = http2::PseudoHeaders { .. };

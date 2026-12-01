@@ -1286,7 +1286,7 @@ fn test_server_audit_regressions(t: lit::T&) {
         var server = server::new_http_server("127.0.0.1", 8080);
         server::add_get_route(server, "/h3-check", 2001);
 
-        let h3_settings = fingerprint::H3Settings { .. };
+        let h3_settings = rfc::H3Settings { .. };
         var h3_cli = http3::new_client_connection(h3_settings);
         let sid, ok_sid = http3::open_request_stream(h3_cli);
         sub.assert_true(ok_sid && sid == 0, "open client H3 stream 0");

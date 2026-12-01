@@ -189,11 +189,11 @@ fn encode_ack_frame<B>(ack: const AckFrame&, out: B&) -> bool {
     defer if !committed { out.resize(orig_len, 0); };
 
     let ftype = if ack.is_ecn { rfc::QUIC_FRAME_ACK_ECN } else { rfc::QUIC_FRAME_ACK };
-    guard encode_varint(ftype, out)
-        && encode_varint(ack.largest_acked, out)
-        && encode_varint(ack.ack_delay, out)
-        && encode_varint(ack.ranges.len as u64, out)
-        && encode_varint(ack.first_ack_range, out) else {
+    guard rfc::encode_varint(ftype, out)
+        && rfc::encode_varint(ack.largest_acked, out)
+        && rfc::encode_varint(ack.ack_delay, out)
+        && rfc::encode_varint(ack.ranges.len as u64, out)
+        && rfc::encode_varint(ack.first_ack_range, out) else {
         return false;
     }
 
@@ -207,16 +207,16 @@ fn encode_ack_frame<B>(ack: const AckFrame&, out: B&) -> bool {
         );
         guard ok_iv else { return false; }
         cur_smallest = iv.smallest;
-        guard encode_varint(ack.ranges[i].gap, out)
-            && encode_varint(ack.ranges[i].ack_range, out) else {
+        guard rfc::encode_varint(ack.ranges[i].gap, out)
+            && rfc::encode_varint(ack.ranges[i].ack_range, out) else {
             return false;
         }
     }
 
     if ack.is_ecn {
-        guard encode_varint(ack.ect0_count, out)
-            && encode_varint(ack.ect1_count, out)
-            && encode_varint(ack.ecn_ce_count, out) else {
+        guard rfc::encode_varint(ack.ect0_count, out)
+            && rfc::encode_varint(ack.ect1_count, out)
+            && rfc::encode_varint(ack.ecn_ce_count, out) else {
             return false;
         }
     }
@@ -231,25 +231,25 @@ fn encode_ack_frame<B>(ack: const AckFrame&, out: B&) -> bool {
 //   returns: AckFrame { largest_acked: 5 }, next_offset = 5, ok = true
 fn decode_ack_frame(src: const u8[:], offset: u64) -> AckFrame, u64, bool {
     var cur = offset;
-    let ftype, next_cur0, ok0 = decode_varint(src, cur);
+    let ftype, next_cur0, ok0 = rfc::decode_varint(src, cur);
     guard ok0 && (ftype == rfc::QUIC_FRAME_ACK || ftype == rfc::QUIC_FRAME_ACK_ECN) else {
         return AckFrame {}, offset, false;
     }
     cur = next_cur0;
 
-    let largest_acked, next_cur1, ok1 = decode_varint(src, cur);
+    let largest_acked, next_cur1, ok1 = rfc::decode_varint(src, cur);
     guard ok1 else { return AckFrame {}, offset, false; }
     cur = next_cur1;
 
-    let ack_delay, next_cur2, ok2 = decode_varint(src, cur);
+    let ack_delay, next_cur2, ok2 = rfc::decode_varint(src, cur);
     guard ok2 else { return AckFrame {}, offset, false; }
     cur = next_cur2;
 
-    let range_cnt, next_cur3, ok3 = decode_varint(src, cur);
+    let range_cnt, next_cur3, ok3 = rfc::decode_varint(src, cur);
     guard ok3 && range_cnt <= rfc::QUIC_VARINT_MAX else { return AckFrame {}, offset, false; }
     cur = next_cur3;
 
-    let first_range, next_cur4, ok4 = decode_varint(src, cur);
+    let first_range, next_cur4, ok4 = rfc::decode_varint(src, cur);
     guard ok4 else { return AckFrame {}, offset, false; }
     cur = next_cur4;
 
@@ -269,13 +269,13 @@ fn decode_ack_frame(src: const u8[:], offset: u64) -> AckFrame, u64, bool {
     }
 
     if ack.is_ecn {
-        let e0, next_cur_e0, oke0 = decode_varint(src, cur);
+        let e0, next_cur_e0, oke0 = rfc::decode_varint(src, cur);
         guard oke0 else { return AckFrame {}, offset, false; }
         cur = next_cur_e0;
-        let e1, next_cur_e1, oke1 = decode_varint(src, cur);
+        let e1, next_cur_e1, oke1 = rfc::decode_varint(src, cur);
         guard oke1 else { return AckFrame {}, offset, false; }
         cur = next_cur_e1;
-        let ce, next_cur_ce, okce = decode_varint(src, cur);
+        let ce, next_cur_ce, okce = rfc::decode_varint(src, cur);
         guard okce else { return AckFrame {}, offset, false; }
         cur = next_cur_ce;
         ack.ect0_count = e0;

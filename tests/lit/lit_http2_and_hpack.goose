@@ -1178,7 +1178,7 @@ fn run_08_verify_h2_spill_lane() {
 // Wire adapter for verify_split_stream and fuzzing using wing's real hpack_decode_int
 fn wing_decode_hpack_int_5(buf: const u8[:]) -> i64 {
     guard buf.len > 0 else { return -1; }
-    let val, new_off, ok = http2::hpack_decode_int(buf, 0, 5);
+    let val, new_off, ok = rfc::hpack_decode_int(buf, 0, 5);
     if ok {
         return val as! i64;
     }
@@ -1236,19 +1236,19 @@ fn run_09_verify_hpack_edge() {
 // Verification of HPACK & QPACK integer prefix decoding, string framing, and Huffman codec via wing.
 //
 
-// Wire adapter for verify_split_stream and fuzzing using http2::hpack_decode_int (5-bit prefix)
+// Wire adapter for verify_split_stream and fuzzing using rfc::hpack_decode_int (5-bit prefix)
 fn wing_decode_varint_5(buf: const u8[:]) -> i64 {
     guard buf.len > 0 else { return -1; }
-    let val, new_off, ok = http2::hpack_decode_int(buf, 0, 5);
+    let val, new_off, ok = rfc::hpack_decode_int(buf, 0, 5);
     if ok { return val as! i64; }
     if new_off == 0 { return -1; }
     return -2;
 }
 
-// Wire adapter for verify_split_stream and fuzzing using http2::hpack_decode_int (7-bit prefix)
+// Wire adapter for verify_split_stream and fuzzing using rfc::hpack_decode_int (7-bit prefix)
 fn wing_decode_varint_7(buf: const u8[:]) -> i64 {
     guard buf.len > 0 else { return -1; }
-    let val, new_off, ok = http2::hpack_decode_int(buf, 0, 7);
+    let val, new_off, ok = rfc::hpack_decode_int(buf, 0, 7);
     if ok { return val as! i64; }
     if new_off == 0 { return -1; }
     return -2;
@@ -1261,7 +1261,7 @@ fn wing_parse_hpack_string_frame(buf: const u8[:]) -> i64 {
     let next_off, ok = http2::decode_hpack_string(buf, 0, out);
     if ok {
         let is_huff = (buf[0] & 0x80) != 0;
-        let str_len, _, _ = http2::hpack_decode_int(buf, 0, 7);
+        let str_len, _, _ = rfc::hpack_decode_int(buf, 0, 7);
         return if is_huff { 0 - (str_len as i64) } else { str_len as i64 };
     }
     return -1;
@@ -1666,11 +1666,11 @@ fn test_hpack_huffman_and_indexing_policy() {
     var dec_out: u8[..64] = [];
     dec_out.append("prefix:");
     let bad_huff: u8[2] = [0xFF, 0xFF]; // Invalid EOS padding (> 7 bits)
-    assert(!http2::huff_decode_bytes(bad_huff[..], dec_out));
+    assert(!rfc::huff_decode_bytes(bad_huff[..], dec_out));
     assert(dec_out[..] == "prefix:");
 
     var enc_out: u8[..128] = [];
-    assert(http2::encode_hpack_string_literal(enc_out, "www.example.com", true));
+    assert(rfc::encode_hpack_string_literal(enc_out, "www.example.com", true));
     assert((enc_out[0] & 0x80) != 0); // Huffman flag set
     var rt_out: u8[..128] = [];
     let next_off, ok_str = http2::decode_hpack_string(enc_out[..], 0, rt_out);
@@ -1678,7 +1678,7 @@ fn test_hpack_huffman_and_indexing_policy() {
 
     // Incompressible short string falls back to raw octets
     var raw_out: u8[..64] = [];
-    assert(http2::encode_hpack_string_literal(raw_out, "\x00\x01", true));
+    assert(rfc::encode_hpack_string_literal(raw_out, "\x00\x01", true));
     assert((raw_out[0] & 0x80) == 0 && raw_out[0] == 2);
 
     // H2HPACK-03: Adaptive Header Indexing Policy
@@ -1760,10 +1760,10 @@ fn test_graceful_shutdown_and_protocol_guards() {
     assert(wu_wire.len == 26 && sess2.conn.unclaimed_recv_window == 0 && sess2.streams[s_slot].unclaimed_local_window == 0);
 
     // Exercise HuffContext / huff_decode_step & has_lower_urgency_ready
-    var hctx = http2::new_huff_context();
+    var hctx = rfc::new_huff_context();
     var hdst: u8[8] = [0; 8];
     let hsrc: u8[2] = [0x9C, 0xC5];
-    let hlen, hok = http2::huff_decode_step(hctx, hdst[..], 0, hsrc[..], true);
+    let hlen, hok = rfc::huff_decode_step(hctx, hdst[..], 0, hsrc[..], true);
     assert(hok && hlen == 3);
     assert(!h2_internal::has_lower_urgency_ready(sess2.conn));
     print("TEST_SHUTDOWN_AND_GUARDS: OK\n");

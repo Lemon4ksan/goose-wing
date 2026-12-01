@@ -112,18 +112,18 @@ fn test_pool_and_lifecycle_primitives() {
 }
 
 fn test_retry_redirect_and_balancer() {
-    let strong_ok = net::is_strong_etag_validator("\"v1-strong\"");
-    let weak_ok = net::is_strong_etag_validator("W/\"v1-weak\"");
+    let strong_ok = http::is_strong_etag_validator("\"v1-strong\"");
+    let weak_ok = http::is_strong_etag_validator("W/\"v1-weak\"");
 
     var resp_hdrs = http::HeaderMap { .. };
     let _ = http::append_header(resp_hdrs, "ETag", "\"etag-42\"");
     let _ = http::append_header(resp_hdrs, "Content-Length", "8192");
 
-    var tracker = net::RangeResumeTracker { .. };
-    net::arm_range_resume(tracker, "GET", 200, resp_hdrs);
+    var tracker = http::RangeResumeTracker { .. };
+    http::arm_range_resume(tracker, "GET", 200, resp_hdrs);
     tracker.bytes_received = 4096;
     var req_hdrs = http::HeaderMap { .. };
-    let built_ok = net::build_range_resume_headers(tracker, req_hdrs);
+    let built_ok = http::build_range_resume_headers(tracker, req_hdrs);
 
     var taint = client::RedirectHopCacheTaint { .. };
     var hop_hdrs = http::HeaderMap { .. };

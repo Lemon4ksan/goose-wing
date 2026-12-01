@@ -7,6 +7,7 @@ namespace fingerprint;
 
 import std;
 import http.headers;
+import rfc.h3_quic;
 
 // ---- JA4H Types ------------------------------------------------------------
 
@@ -135,17 +136,6 @@ struct H2Settings {
     max_header_list_size:   u32 = 262144,
 }
 
-// HTTP/3 protocol settings for the persona.
-struct H3Settings {
-    qpack_max_table_capacity:  u64 = 4096,
-    max_field_section_size:    u64 = 65536,
-    qpack_blocked_streams:     u64 = 16,
-    enable_connect_protocol:   u64 = 1,
-    h3_datagram:               u64 = 0,
-    enable_webtransport:       u64 = 0,
-    webtransport_max_sessions: u64 = 0,
-}
-
 // TLS ClientHello specification for JA4 fingerprinting and transport configuration.
 struct TlsFingerprintSpec {
     ciphers:            u16[..32] = [],
@@ -165,7 +155,7 @@ struct ClientProfile {
     upgrade_insecure_requests: u8[..8]            = [],
     extra_headers:             http::HeaderMap    = http::HeaderMap { .. },
     h2:                        H2Settings         = H2Settings { .. },
-    h3:                        H3Settings         = H3Settings { .. },
+    h3:                        rfc::H3Settings    = rfc::H3Settings { .. },
     tls:                       TlsFingerprintSpec = TlsFingerprintSpec { .. },
     p0f:                       P0fSignature       = P0fSignature { .. },
     akamai:                    AkamaiFingerprint  = AkamaiFingerprint { .. },

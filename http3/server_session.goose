@@ -6,7 +6,6 @@ namespace http3;
 import core.bytes;
 import core.math;
 import core.ufcs;
-import fingerprint.types;
 import http.headers;
 import http.headers.lexical;
 import http3.connection_internal;
@@ -190,8 +189,8 @@ struct H3EdgeSlot {
     has_peer_qdec:          bool                     = false,
     peer_qdec_stream_id:    u64                      = 0,
     peer_settings_received: bool                     = false,
-    peer_settings:          fingerprint::H3Settings  = fingerprint::H3Settings { .. },
-    local_settings:         fingerprint::H3Settings  = fingerprint::H3Settings { .. },
+    peer_settings:          rfc::H3Settings          = rfc::H3Settings { .. },
+    local_settings:         rfc::H3Settings          = rfc::H3Settings { .. },
     peer_goaway_seen:       bool                     = false,
     peer_goaway_id:         u64                      = 0,
     has_max_push_id:        bool                     = false,
@@ -885,7 +884,7 @@ fn start_uni_stream_type(
     let avail = core::sub_sat_i64(data.len, pos);
     let need = varint_encoded_len(data[pos]);
     if avail >= need {
-        let stype, next_off, ok = quic::decode_varint(data, pos as u64);
+        let stype, next_off, ok = rfc::decode_varint(data, pos as u64);
         if !ok {
             return 0, false, false;
         }
@@ -936,7 +935,7 @@ fn continue_pending_uni_type(
     if pend.buf.len < need {
         return 0, false, end_flag != H3EdgeEndFlag.Fin;
     }
-    let stype, _, ok = quic::decode_varint(pend.buf[..], 0);
+    let stype, _, ok = rfc::decode_varint(pend.buf[..], 0);
     pend.in_use = false;
     pend.buf.clear();
     return stype, ok, ok;
@@ -1020,7 +1019,7 @@ fn read_varint_frame_hdr_step(
 fn apply_h3_priority_update_ctrl(slot_idx: i64, frame_type: u64, payload: const u8[:]) -> bool {
     let slot .= g_h3_edge_slots[slot_idx];
     if frame_type == rfc::H3_FRAME_PRIORITY_UPDATE_REQUEST {
-        let elem_id, _, ok_id = quic::decode_varint(payload, 0);
+        let elem_id, _, ok_id = rfc::decode_varint(payload, 0);
         if !ok_id {
             return emit_h3_protocol_error(slot_idx, slot.peer_ctrl_stream_id, rfc::H3_ERR_FRAME_ERROR);
         }

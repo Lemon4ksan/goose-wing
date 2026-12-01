@@ -68,7 +68,7 @@ fn decode_hpack_step(
     let b = blk[offset];
     if (b & 0x80) != 0 {
         updates_allowed = false;
-        let idx, next_off, ok_i = http2::hpack_decode_int(blk, offset, 7);
+        let idx, next_off, ok_i = rfc::hpack_decode_int(blk, offset, 7);
         guard ok_i && idx != 0 else { return false; }
         let n_s, v_s, ok_g = http2::get_indexed_header_slices(dt, idx);
         guard ok_g else { return false; }
@@ -91,7 +91,7 @@ fn decode_hpack_step(
         guard updates_allowed else { return false; }
         update_count += 1;
         guard update_count <= 16 else { return false; }
-        let new_sz, next_off, ok_s = http2::hpack_decode_int(blk, offset, 5);
+        let new_sz, next_off, ok_s = rfc::hpack_decode_int(blk, offset, 5);
         guard ok_s && http2::update_dynamic_table_max_size(dt, new_sz) else { return false; }
         offset = next_off;
         return true;
@@ -232,7 +232,7 @@ fn handle_encode_line(
     if cmd == "limit" {
         let lim, ok_u = arg.parse_u64_dec();
         if ok_u && http2::update_dynamic_table_max_size(dt, lim) {
-            let _ = http2::hpack_encode_int(block_out, lim, 5, 0x20);
+            let _ = rfc::hpack_encode_int(block_out, lim, 5, 0x20);
         }
         return;
     }

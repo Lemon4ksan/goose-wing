@@ -338,12 +338,7 @@ const cookie_internal::EXCLUDE_SAMESITE_LAX: i64 = 2;
 const cookie_internal::EXCLUDE_SAMESITE_UNSPECIFIED_TREATED_AS_LAX: i64 = 3;
 const cookie_internal::EXCLUDE_SAMESITE_NONE_INSECURE: i64 = 4;
 
-// ---- FirstPartyURLPolicy and IsolationInfo ---------------------------------
-
-enum FirstPartyURLPolicy {
-    NEVER_CHANGE_FIRST_PARTY_URL,
-    UPDATE_FIRST_PARTY_URL_ON_REDIRECT,
-}
+// ---- SameSiteContextType and IsolationInfo ---------------------------------
 
 enum SameSiteContextType {
     CrossSite,

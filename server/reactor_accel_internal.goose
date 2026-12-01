@@ -794,9 +794,9 @@ inline fn dispatch_h3_udp_datagram(
 
 fn encode_h3_connection_close<B>(err_code: u64, out_wire: B&) {
     out_wire.clear();
-    quic::encode_varint(0x1D, out_wire);
-    quic::encode_varint(err_code, out_wire);
-    quic::encode_varint(0, out_wire);
+    rfc::encode_varint(0x1D, out_wire);
+    rfc::encode_varint(err_code, out_wire);
+    rfc::encode_varint(0, out_wire);
 }
 
 inline fn is_h3_wire_frame_bounded(datagram: const u8[:], hdr: const http3::FrameHeader&) -> bool {
@@ -902,12 +902,12 @@ fn encode_quic_server_initial<B>(
     out_wire.push(0);
 
     var h3_ctrl: u8[..128] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, h3_ctrl);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, h3_ctrl);
     http3::encode_settings_frame(h3_ctrl, ep.conn.local_settings);
     http3::encode_frame_header(h3_ctrl, 0x21, 0);
 
     let payload_len = (2 + h3_ctrl.len) as u64;
-    quic::encode_varint(payload_len, out_wire);
+    rfc::encode_varint(payload_len, out_wire);
     out_wire.append_u16_be(1);
     out_wire.append(h3_ctrl[..]);
 }

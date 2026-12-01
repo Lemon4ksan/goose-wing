@@ -156,16 +156,16 @@ fn test_h2_hpack_adversarial_bounds() {
     assert(e_as == rfc::H2_ERR_FRAME_SIZE_ERROR);
 
     // 2. HPACK integer overflow, Huffman invalid padding, DynamicTable bounds, and 64 KiB Huffman cap
-    let _, _, hi_empty = http2::hpack_decode_int(empty, 0, 5);
+    let _, _, hi_empty = rfc::hpack_decode_int(empty, 0, 5);
     let trunc_int: const u8[1] = [0xFF];
-    let _, _, hi_trunc = http2::hpack_decode_int(trunc_int[..], 0, 5);
+    let _, _, hi_trunc = rfc::hpack_decode_int(trunc_int[..], 0, 5);
     let ovf_int: const u8[6] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
-    let _, _, hi_ovf = http2::hpack_decode_int(ovf_int[..], 0, 5);
+    let _, _, hi_ovf = rfc::hpack_decode_int(ovf_int[..], 0, 5);
     assert(!hi_empty && !hi_trunc && !hi_ovf);
 
     var huff_out: u8[>..] = [];
     let bad_pad_huff: const u8[1] = [0x00];
-    assert(!http2::huff_decode_bytes(bad_pad_huff[..], huff_out));
+    assert(!rfc::huff_decode_bytes(bad_pad_huff[..], huff_out));
 
     // RAM cap: > 32768-byte Huffman input would expand beyond 64 KiB cap; must fail closed
     var huge_huff: u8[>..] = [];
@@ -173,7 +173,7 @@ fn test_h2_hpack_adversarial_bounds() {
         huge_huff.push(0x00);
     }
     huff_out.clear();
-    assert(!http2::huff_decode_bytes(huge_huff[..], huff_out) && huff_out.len == 0);
+    assert(!rfc::huff_decode_bytes(huge_huff[..], huff_out) && huff_out.len == 0);
 
     var dt = http2::new_dynamic_table(4096);
     let _, _, idx0_ok = http2::get_indexed_header_slices(dt, 0);
@@ -192,15 +192,15 @@ fn test_quic_h3_qpack_adversarial_bounds() {
     let one:   const u8[1] = [0xC0];
 
     // 1. QUIC varint boundary & max 62-bit value
-    let _, _, v0 = quic::decode_varint(empty, 0);
+    let _, _, v0 = rfc::decode_varint(empty, 0);
     let t2:   const u8[1] = [0x40];
     let t4:   const u8[3] = [0x80, 0x01, 0x02];
     let t8:   const u8[7] = [0xC0, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
     let maxv: const u8[8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
-    let _, _, v2 = quic::decode_varint(t2[..], 0);
-    let _, _, v4 = quic::decode_varint(t4[..], 0);
-    let _, _, v8 = quic::decode_varint(t8[..], 0);
-    let vmax, voff, vok = quic::decode_varint(maxv[..], 0);
+    let _, _, v2 = rfc::decode_varint(t2[..], 0);
+    let _, _, v4 = rfc::decode_varint(t4[..], 0);
+    let _, _, v8 = rfc::decode_varint(t8[..], 0);
+    let vmax, voff, vok = rfc::decode_varint(maxv[..], 0);
     assert(!v0 && !v2 && !v4 && !v8 && vok && voff == 8 && vmax == 4611686018427387903);
 
     // 2. QUIC packet headers & frame decoders on hostile/truncated inputs

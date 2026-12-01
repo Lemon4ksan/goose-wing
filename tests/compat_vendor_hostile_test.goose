@@ -300,7 +300,7 @@ fn test_vendor_quic_pn_and_overlapping_reassembly(t: lit::T&) {
 // 7. HTTP/3 1-Byte Varint Fragmentation & Forbidden H2 Frames (nghttp3, quiche)
 fn test_vendor_h3_1byte_fragmentation(t: lit::T&) {
     t.run("nghttp3: 1-byte fragmented control stream & forbidden H2 PING frame 0x06") { sub =>
-        let settings = fingerprint::H3Settings { .. };
+        let settings = rfc::H3Settings { .. };
         var srv = http3::new_server_connection(settings);
 
         // Client control stream (uni stream 2): type 0x00 + SETTINGS frame (type 0x04, len 0)

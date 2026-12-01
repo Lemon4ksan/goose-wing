@@ -49,7 +49,7 @@ fn handle_peer_priority_update(conn: http3::Connection&, frame_type: u64, payloa
         conn.error_code = rfc::H3_ERR_FRAME_UNEXPECTED;
         return rfc::H3_ERR_FRAME_UNEXPECTED;
     }
-    let elem_id, off, ok_id = quic::decode_varint(payload, 0);
+    let elem_id, off, ok_id = rfc::decode_varint(payload, 0);
     guard ok_id else {
         conn.state = http3::ConnState.Closed;
         conn.error_code = rfc::H3_ERR_FRAME_ERROR;
@@ -156,7 +156,7 @@ fn handle_push_stream_open(
         return 0, rfc::H3_ERR_STREAM_CREATION;
     }
 
-    let push_id, rem_off, ok_p = quic::decode_varint(data, offset);
+    let push_id, rem_off, ok_p = rfc::decode_varint(data, offset);
     guard ok_p else {
         conn.state = http3::ConnState.Closed;
         conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
@@ -557,7 +557,7 @@ fn register_peer_uni_stream(
     stream_id: u64,
     data:      const u8[:],
 ) -> u64, u64 {
-    let stype, off1, ok_type = quic::decode_varint(data, 0);
+    let stype, off1, ok_type = rfc::decode_varint(data, 0);
     guard ok_type else {
         conn.state = http3::ConnState.Closed;
         conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;

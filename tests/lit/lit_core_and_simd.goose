@@ -688,7 +688,7 @@ fn test_h2_capacity_lifecycle() {
 // 2. HTTP/3 2x Capacity Lifecycle:
 // Capacity is 32 streams. Sequentially process 64 request streams.
 fn test_h3_capacity_lifecycle() {
-    let settings = fingerprint::H3Settings {
+    let settings = rfc::H3Settings {
         qpack_max_table_capacity: 4096,
         max_field_section_size:   65536,
         qpack_blocked_streams:    16,
@@ -698,7 +698,7 @@ fn test_h3_capacity_lifecycle() {
 
     // Ingest Control Stream with SETTINGS
     var ctrl_wire: u8[..128] = [];
-    quic::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_wire);
+    rfc::encode_varint(rfc::H3_STREAM_CONTROL, ctrl_wire);
     http3::encode_settings_frame(ctrl_wire, settings);
     let err_ctrl = server_conn.handle_stream_data(3, false, ctrl_wire[..], false);
     assert(err_ctrl == rfc::H3_ERR_NO_ERROR);

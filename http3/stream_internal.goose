@@ -456,7 +456,7 @@ fn handle_bidi_push_promise(conn: http3::Connection&, s_idx: i32, payload: const
         conn.error_code = rfc::H3_ERR_FRAME_ERROR;
         return rfc::H3_ERR_FRAME_ERROR;
     }
-    let push_id, qpack_off, ok_p = quic::decode_varint(payload, 0);
+    let push_id, qpack_off, ok_p = rfc::decode_varint(payload, 0);
     if !ok_p {
         conn.state = http3::ConnState.Closed;
         conn.error_code = rfc::H3_ERR_FRAME_ERROR;

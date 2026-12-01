@@ -773,10 +773,11 @@ fn recv_h2_response_loop(
     out_arena:      http::OverflowArena&,
     max_body_bytes: u64 = wing::DEFAULT_MAX_RESPONSE_BODY_BYTES,
 ) -> bool {
-    let hpack_idx = net::ensure_hpack_slot(conn);
+    let hpack_idx, is_new_hpack = net::acquire_hpack_slot_id(conn);
     guard hpack_idx >= 0 else { return false; }
-    let hpack_enc .= net::hpack_enc_slot(hpack_idx);
-    let hpack_dec .= net::hpack_dec_slot(hpack_idx);
+    if is_new_hpack { http2::reset_hpack_slot(hpack_idx); }
+    let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
+    let hpack_dec .= http2::hpack_dec_slot(hpack_idx);
     let saved_resp = copy(resp);
     let saved_dt = copy(hpack_dec);
     var state = H2RecvState { max_body_bytes: wing::resolve_max_body_bytes(max_body_bytes), .. };
@@ -828,9 +829,10 @@ fn dispatch_pooled_h2_hop(
         conn.no_new_exchanges = true;
         return false;
     }
-    let hpack_idx = net::ensure_hpack_slot(conn);
+    let hpack_idx, is_new_hpack = net::acquire_hpack_slot_id(conn);
     guard hpack_idx >= 0 else { return false; }
-    let hpack_enc .= net::hpack_enc_slot(hpack_idx);
+    if is_new_hpack { http2::reset_hpack_slot(hpack_idx); }
+    let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
     let send_preface = !conn.h2_preface_sent;
     let peer_stream_win: i64 = conn.h2_peer_initial_window_size;
     let max_send_win = min(peer_stream_win, conn.h2_peer_conn_send_window);

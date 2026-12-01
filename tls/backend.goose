@@ -24,15 +24,12 @@ import .session_codec_internal;
 import .session;
 import .handshake_io_client_internal;
 import .handshake_io_server_internal;
-import net.tcp;
-import net.transport;
 import .handshake_wire_internal;
 import .session_slot_internal;
 import .session_wire_internal;
 import .backend_native_internal;
 import .backend_pure_internal;
 import .backend_pure_hs_internal;
-import .backend_transport_internal;
 import .pki_nc_san_internal;
 
 // Reports whether `kind` is available in the current runtime environment.
@@ -412,93 +409,4 @@ fn tls_endpoint_shutdown(ep: TlsEndpoint&) -> TlsBackendStatus {
         return TlsBackendStatus.Error;
     }
     return TlsBackendStatus.Ok;
-}
-
-// Drives a client-side TLS handshake over live TCP or virtual pipe `fd` using `cfg`.
-// Returns `(slot_id, negotiated_alpn, status)`; caller retains `fd` ownership on failure.
-fn endpoint_client_handshake_fd(
-    fd:         i64,
-    cfg:        const TlsBackendConfig&,
-    timeout_ms: u32 = 5000,
-) -> i64, u8[..64], TlsBackendStatus {
-    return tls_internal::endpoint_run_handshake_fd(fd, cfg, false, timeout_ms);
-}
-
-// Drives a server-side TLS handshake over live TCP or virtual pipe `fd` using `cfg`.
-// Returns `(slot_id, negotiated_alpn, status)`; caller retains `fd` ownership on failure.
-fn endpoint_server_handshake_fd(
-    fd:         i64,
-    cfg:        const TlsBackendConfig&,
-    timeout_ms: u32 = 5000,
-) -> i64, u8[..64], TlsBackendStatus {
-    return tls_internal::endpoint_run_handshake_fd(fd, cfg, true, timeout_ms);
-}
-
-// Encrypts `data` via the backend `TlsEndpoint` at `slot_id` and flushes ciphertext to `fd`.
-// Returns total plaintext bytes sent (> 0), 0 for empty slice, or -1 on error.
-recursive fn endpoint_transport_send(fd: i64, slot_id: i64, data: const u8[:]) -> i32 {
-    guard data.len > 0 else { return 0; }
-    guard fd > 0 && tls_internal::endpoint_slot_is_ready(slot_id) else { return -1; }
-    let slot .= tls_internal::g_backend_transport_slots[slot_id];
-
-    var off:           i64 = 0;
-    var zero_progress: i32 = 0;
-    while off < data.len {
-        let nw, st = tls_endpoint_write_app(slot.ep, data[off..]);
-        guard tls_internal::endpoint_drain_to_fd(slot.ep, fd) else { return -1; }
-        if nw > 0 {
-            off = core::add_sat_i64(off, nw);
-            zero_progress = 0;
-            continue;
-        }
-        guard st == TlsBackendStatus.WantWrite && zero_progress < 8 else { return -1; }
-        zero_progress = core::add_sat_u32(zero_progress as u32, 1) as i32;
-    }
-    return (off & 0x7FFFFFFF) as i32;
-}
-
-// Decrypts plaintext from the backend `TlsEndpoint` at `slot_id` into `dst`, pulling
-// ciphertext from `fd` whenever the endpoint reports `WantRead`.
-// Returns plaintext bytes read (> 0), 0 on clean EOF/CloseNotify, -2 on timeout, or -1 on error.
-recursive fn endpoint_transport_recv_slice(
-    fd:         i64,
-    slot_id:    i64,
-    dst:        u8[:],
-    timeout_ms: u32 = 5000,
-) -> i32 {
-    guard fd > 0 && dst.len > 0 && tls_internal::endpoint_slot_is_ready(slot_id) else { return -1; }
-    let slot .= tls_internal::g_backend_transport_slots[slot_id];
-
-    for _ in 32768 {
-        let nr, st = tls_internal::endpoint_try_read_buffered(slot, fd, dst);
-        if nr > 0 { return (nr & 0x7FFFFFFF) as i32; }
-        if st == TlsBackendStatus.Closed { return 0; }
-        guard st == TlsBackendStatus.WantRead else { return -1; }
-
-        let rx_st = tls_internal::endpoint_feed_slot_rx(slot, fd, timeout_ms);
-        if rx_st == -2 { return -2; }
-        if rx_st <= 0 { return -1; }
-    }
-    return -1;
-}
-
-// Idempotently closes the backend endpoint slot and underlying socket/virtual pipe `fd`.
-recursive fn endpoint_transport_close(fd: i64, slot_id: i64) {
-    if slot_id >= 0 && slot_id < tls_internal::g_backend_transport_slots.len {
-        let was_in_use = tls_internal::g_backend_transport_slots[slot_id].in_use;
-        if was_in_use {
-            tls_internal::release_backend_transport_slot(slot_id);
-            net::fd_close(fd);
-        }
-        return;
-    }
-    net::fd_close(fd);
-}
-
-// Returns the active TLS backend serving `slot_id`, or `(PureGoose, false)` if closed/invalid.
-fn endpoint_transport_active_kind(slot_id: i64) -> TlsBackendKind, bool {
-    guard tls_internal::endpoint_slot_is_ready(slot_id) else {
-        return TlsBackendKind.PureGoose, false;
-    }
-    return tls_internal::g_backend_transport_slots[slot_id].ep.active_kind, true;
 }

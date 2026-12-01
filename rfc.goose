@@ -15,3 +15,7 @@ import rfc.h3_quic;
 import rfc.tls;
 import rfc.ws;
 import rfc.grpc;
+import rfc.dafsa;
+import rfc.psl;
+import rfc.huffman_tables_internal;
+import rfc.huffman;

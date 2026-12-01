@@ -6,6 +6,8 @@ namespace auth;
 
 import std;
 import core;
+import http.headers;
+import http.request;
 import rfc.http;
 import .types;
 import .internal;

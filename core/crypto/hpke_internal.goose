@@ -2,12 +2,26 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for HPKE (RFC 9180) key schedule, DHKEM, and AEAD dispatch.
-namespace security_internal;
+namespace core;
 
 import std;
-import core;
-import rfc.http;
-import rfc.tls;
+import core.bytes;
+import core.math;
+import core.io;
+import core.crypto.ct;
+import core.crypto.sha;
+import core.crypto.aes;
+import core.crypto.chacha;
+import core.crypto.x25519;
+
+// RFC 9180 Section 7.1-7.3: HPKE mode and algorithm identifiers.
+const HPKE_MODE_BASE:                    u8  = 0x00;
+const HPKE_KEM_DHKEM_X25519_HKDF_SHA256: u16 = 0x0020;
+const HPKE_KDF_HKDF_SHA256:              u16 = 0x0001;
+const HPKE_AEAD_AES_128_GCM:             u16 = 0x0001;
+const HPKE_AEAD_AES_256_GCM:             u16 = 0x0002;
+const HPKE_AEAD_CHACHA20_POLY1305:       u16 = 0x0003;
+const HPKE_AEAD_EXPORT_ONLY:             u16 = 0xFFFF;
 
 // ---- HPKE (RFC 9180) internal helpers --------------------------------------
 
@@ -17,7 +31,7 @@ inline fn build_hpke_suite_id(kem_id: u16, kdf_id: u16, aead_id: u16) -> u8[10] 
     sid.append_u16_be(kdf_id);
     sid.append_u16_be(aead_id);
     var out: u8[10] = [0; 10];
-    core::ct_copy_bytes(out[..], sid[..]);
+    ct_copy_bytes(out[..], sid[..]);
     return out;
 }
 
@@ -29,7 +43,7 @@ fn hpke_labeled_extract(
     ikm:      const u8[:],
 ) -> u8[32] {
     var labeled_ikm: u8[..4096] = [];
-    let needed = core::add_sat_i64(7, core::add_sat_i64(suite_id.len, core::add_sat_i64(label.len, ikm.len)));
+    let needed = add_sat_i64(7, add_sat_i64(suite_id.len, add_sat_i64(label.len, ikm.len)));
     guard needed <= labeled_ikm.cap else {
         return [0; 32];
     }
@@ -38,16 +52,16 @@ fn hpke_labeled_extract(
     labeled_ikm.append(label);
     labeled_ikm.append(ikm);
 
-    let prk = core::hkdf_extract(salt, labeled_ikm[..]);
-    core::secure_zeroize_slice(labeled_ikm[..]);
+    let prk = hkdf_extract(salt, labeled_ikm[..]);
+    secure_zeroize_slice(labeled_ikm[..]);
     return prk;
 }
 
 inline fn is_valid_hpke_aead(aead_id: u16) -> bool {
-    return aead_id == rfc::HPKE_AEAD_AES_128_GCM ||
-        aead_id == rfc::HPKE_AEAD_AES_256_GCM ||
-        aead_id == rfc::HPKE_AEAD_CHACHA20_POLY1305 ||
-        aead_id == rfc::HPKE_AEAD_EXPORT_ONLY;
+    return aead_id == HPKE_AEAD_AES_128_GCM ||
+        aead_id == HPKE_AEAD_AES_256_GCM ||
+        aead_id == HPKE_AEAD_CHACHA20_POLY1305 ||
+        aead_id == HPKE_AEAD_EXPORT_ONLY;
 }
 
 fn derive_kem_shared_secret(
@@ -58,11 +72,11 @@ fn derive_kem_shared_secret(
     out_shared_secret: u8[32]&,
 ) -> bool {
     var kem_context: u8[64] = [0; 64];
-    core::ct_copy_bytes(kem_context[..32], enc[..]);
-    core::ct_copy_bytes(kem_context[32..], pkR[..]);
+    ct_copy_bytes(kem_context[..32], enc[..]);
+    ct_copy_bytes(kem_context[32..], pkR[..]);
     var eae_prk = hpke_labeled_extract(kem_suite_id, [], "eae_prk", dh[..]);
-    defer core::secure_zeroize_32(eae_prk);
-    return security::hpke_labeled_expand(
+    defer secure_zeroize_32(eae_prk);
+    return hpke_labeled_expand(
         kem_suite_id,
         eae_prk[..],
         "shared_secret",
@@ -78,16 +92,16 @@ fn dhkem_x25519_encap(
     out_enc:           u8[32]&,
     out_shared_secret: u8[32]&,
 ) -> bool {
-    var dh = core::x25519_scalarmult(ephemeral_sk, pkR);
-    defer core::secure_zeroize_32(dh);
-    guard core::ct_declassify_u8(core::ct_is_zero_bit(dh[..])) == 0 else {
-        core::secure_zeroize_32(out_enc);
+    var dh = x25519_scalarmult(ephemeral_sk, pkR);
+    defer secure_zeroize_32(dh);
+    guard ct_declassify_u8(ct_is_zero_bit(dh[..])) == 0 else {
+        secure_zeroize_32(out_enc);
         return false;
     }
-    let enc_local = core::x25519_base_scalarmult(ephemeral_sk);
+    let enc_local = x25519_base_scalarmult(ephemeral_sk);
     let kem_suite_id: u8[5] = [0x4B, 0x45, 0x4D, 0x00, 0x20];
     guard derive_kem_shared_secret(kem_suite_id[..], dh, enc_local, pkR, out_shared_secret) else {
-        core::secure_zeroize_32(out_enc);
+        secure_zeroize_32(out_enc);
         return false;
     }
     out_enc = enc_local;
@@ -100,9 +114,9 @@ fn dhkem_x25519_decap(
     pkR:               const u8[32]&,
     out_shared_secret: u8[32]&,
 ) -> bool {
-    var dh = core::x25519_scalarmult(skR, enc);
-    defer core::secure_zeroize_32(dh);
-    guard core::ct_declassify_u8(core::ct_is_zero_bit(dh[..])) == 0 else {
+    var dh = x25519_scalarmult(skR, enc);
+    defer secure_zeroize_32(dh);
+    guard ct_declassify_u8(ct_is_zero_bit(dh[..])) == 0 else {
         return false;
     }
     let kem_suite_id: u8[5] = [0x4B, 0x45, 0x4D, 0x00, 0x20];
@@ -116,40 +130,40 @@ fn hpke_key_schedule_base(
     aead_id:       u16,
     shared_secret: const u8[32]&,
     info:          const u8[:],
-    out_ctx:       security::HpkeContext&,
+    out_ctx:       HpkeContext&,
 ) -> bool {
     var committed = false;
-    defer if !committed { security::zeroize_hpke_context(out_ctx); };
+    defer if !committed { zeroize_hpke_context(out_ctx); };
 
     let hpke_suite_id = build_hpke_suite_id(kem_id, kdf_id, aead_id);
     let psk_id_hash = hpke_labeled_extract(hpke_suite_id[..], [], "psk_id_hash", []);
     let info_hash = hpke_labeled_extract(hpke_suite_id[..], [], "info_hash", info);
 
     var ks_context: u8[65] = [0; 65];
-    ks_context[0] = rfc::HPKE_MODE_BASE;
-    core::ct_copy_bytes(ks_context[1..33], psk_id_hash[..]);
-    core::ct_copy_bytes(ks_context[33..65], info_hash[..]);
+    ks_context[0] = HPKE_MODE_BASE;
+    ct_copy_bytes(ks_context[1..33], psk_id_hash[..]);
+    ct_copy_bytes(ks_context[33..65], info_hash[..]);
 
     var secret = hpke_labeled_extract(hpke_suite_id[..], shared_secret[..], "secret", []);
-    defer core::secure_zeroize_32(secret);
+    defer secure_zeroize_32(secret);
 
     var key_len:   u16 = 0;
     var nonce_len: u16 = 0;
-    if aead_id != rfc::HPKE_AEAD_EXPORT_ONLY {
-        key_len = if aead_id == rfc::HPKE_AEAD_AES_128_GCM { 16 } else { 32 };
+    if aead_id != HPKE_AEAD_EXPORT_ONLY {
+        key_len = if aead_id == HPKE_AEAD_AES_128_GCM { 16 } else { 32 };
         nonce_len = 12;
-        guard security::hpke_labeled_expand(
+        guard hpke_labeled_expand(
             hpke_suite_id[..], secret[..], "key", ks_context[..], key_len, out_ctx.key[..key_len],
         ) else {
             return false;
         }
-        guard security::hpke_labeled_expand(
+        guard hpke_labeled_expand(
             hpke_suite_id[..], secret[..], "base_nonce", ks_context[..], nonce_len, out_ctx.base_nonce[..nonce_len],
         ) else {
             return false;
         }
     }
-    guard security::hpke_labeled_expand(
+    guard hpke_labeled_expand(
         hpke_suite_id[..], secret[..], "exp", ks_context[..], 32, out_ctx.exporter_secret[..],
     ) else {
         return false;
@@ -165,12 +179,12 @@ fn hpke_key_schedule_base(
 }
 
 // Computes current AEAD nonce: nonce = base_nonce ^ (0^32 || be64(seq)).
-inline fn hpke_compute_nonce(ctx: const security::HpkeContext&) -> u8[12] {
+inline fn hpke_compute_nonce(ctx: const HpkeContext&) -> u8[12] {
     var nonce = ctx.base_nonce;
     var seq_bytes: u8[8] = [0; 8];
-    core::write_be_u64_at(seq_bytes[..], 0, ctx.seq);
+    write_be_u64_at(seq_bytes[..], 0, ctx.seq);
     for i in 8 {
-        nonce[core::add_sat_i64(4, i)] ^= seq_bytes[i];
+        nonce[add_sat_i64(4, i)] ^= seq_bytes[i];
     }
     return nonce;
 }
@@ -184,27 +198,27 @@ fn hpke_dispatch_seal<B>(
     out:     B&,
 ) -> bool {
     // RFC 9180 Section 5.2: Encryption and Decryption - Export-only contexts reject AEAD Seal operations.
-    guard aead_id != rfc::HPKE_AEAD_EXPORT_ONLY && is_valid_hpke_aead(aead_id) else { return false; }
-    guard core::add_sat_i64(out.len, core::add_sat_i64(pt.len, 16)) <= out.cap else {
+    guard aead_id != HPKE_AEAD_EXPORT_ONLY && is_valid_hpke_aead(aead_id) else { return false; }
+    guard add_sat_i64(out.len, add_sat_i64(pt.len, 16)) <= out.cap else {
         return false;
     }
     let ct_start = out.len;
-    out.resize(core::add_sat_i64(ct_start, pt.len), 0);
+    out.resize(add_sat_i64(ct_start, pt.len), 0);
     var tag: u8[16] = [0; 16];
     var ok = false;
-    if aead_id == rfc::HPKE_AEAD_AES_128_GCM {
+    if aead_id == HPKE_AEAD_AES_128_GCM {
         var key16: u8[16] = [0; 16];
-        defer core::secure_zeroize_16(key16);
-        core::ct_copy_bytes(key16[..], key[..16]);
-        let t, _, s = core::aes128_gcm_seal(key16, nonce, pt, aad, out[ct_start..]);
+        defer secure_zeroize_16(key16);
+        ct_copy_bytes(key16[..], key[..16]);
+        let t, _, s = aes128_gcm_seal(key16, nonce, pt, aad, out[ct_start..]);
         tag = t;
         ok = s;
-    } else if aead_id == rfc::HPKE_AEAD_AES_256_GCM {
-        let t, _, s = core::aes256_gcm_seal(key, nonce, pt, aad, out[ct_start..]);
+    } else if aead_id == HPKE_AEAD_AES_256_GCM {
+        let t, _, s = aes256_gcm_seal(key, nonce, pt, aad, out[ct_start..]);
         tag = t;
         ok = s;
-    } else if aead_id == rfc::HPKE_AEAD_CHACHA20_POLY1305 {
-        let t, _, s = core::chacha20_poly1305_seal(key, nonce, pt, aad, out[ct_start..]);
+    } else if aead_id == HPKE_AEAD_CHACHA20_POLY1305 {
+        let t, _, s = chacha20_poly1305_seal(key, nonce, pt, aad, out[ct_start..]);
         tag = t;
         ok = s;
     }
@@ -225,17 +239,17 @@ inline fn hpke_dispatch_open<B>(
     tag:     const u8[16]&,
     out:     B&,
 ) -> bool {
-    if aead_id == rfc::HPKE_AEAD_AES_128_GCM {
+    if aead_id == HPKE_AEAD_AES_128_GCM {
         var key16: u8[16] = [0; 16];
-        defer core::secure_zeroize_16(key16);
-        core::ct_copy_bytes(key16[..], key[..16]);
-        return core::aes128_gcm_open(key16, nonce, ct, aad, tag, out);
+        defer secure_zeroize_16(key16);
+        ct_copy_bytes(key16[..], key[..16]);
+        return aes128_gcm_open(key16, nonce, ct, aad, tag, out);
     }
-    if aead_id == rfc::HPKE_AEAD_AES_256_GCM {
-        return core::aes256_gcm_open(key, nonce, ct, aad, tag, out);
+    if aead_id == HPKE_AEAD_AES_256_GCM {
+        return aes256_gcm_open(key, nonce, ct, aad, tag, out);
     }
-    if aead_id == rfc::HPKE_AEAD_CHACHA20_POLY1305 {
-        return core::chacha20_poly1305_open(key, nonce, ct, aad, tag, out);
+    if aead_id == HPKE_AEAD_CHACHA20_POLY1305 {
+        return chacha20_poly1305_open(key, nonce, ct, aad, tag, out);
     }
     return false;
 }

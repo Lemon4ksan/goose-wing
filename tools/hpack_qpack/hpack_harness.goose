@@ -144,7 +144,7 @@ fn sync_encoder_table_limit(
     enc_dt.max_allowed_size = limit;
     rt_dt.max_allowed_size = limit;
     let _ = http2::update_dynamic_table_max_size(enc_dt, limit);
-    return http2::hpack_encode_int(out, limit, 5, 0x20);
+    return rfc::hpack_encode_int(out, limit, 5, 0x20);
 }
 
 struct HpackHarnessState {

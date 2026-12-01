@@ -6,6 +6,7 @@ namespace security_internal;
 
 import std;
 import core;
+import .cors;
 import rfc.http;
 
 // ---- CORS internal helpers -------------------------------------------------

@@ -107,13 +107,13 @@ fn wing_validate_quic_ack_wire(buf: const u8[:]) -> i64 {
     let ftype = buf[0];
     guard ftype == 2 || ftype == 3 else { return -2; }
     if buf.len >= 5 {
-        let largest, off1, ok1 = quic::decode_varint(buf, 1);
+        let largest, off1, ok1 = rfc::decode_varint(buf, 1);
         if ok1 {
-            let _, off2, ok2 = quic::decode_varint(buf, off1);
+            let _, off2, ok2 = rfc::decode_varint(buf, off1);
             if ok2 {
-                let _, off3, ok3 = quic::decode_varint(buf, off2);
+                let _, off3, ok3 = rfc::decode_varint(buf, off2);
                 if ok3 {
-                    let first_r, _, ok4 = quic::decode_varint(buf, off3);
+                    let first_r, _, ok4 = rfc::decode_varint(buf, off3);
                     if ok4 && largest < first_r {
                         return -3;
                     }
@@ -1599,7 +1599,7 @@ fn parse_quic_stream_header(
     var cur = offset;
     guard cur < limit else { return 0, 0, 0, false, false, offset, false; }
 
-    let ftype, next_cur, ok_type = quic::decode_varint(src, cur);
+    let ftype, next_cur, ok_type = rfc::decode_varint(src, cur);
     guard ok_type && ftype >= 0x08 && ftype <= 0x0F else {
         return 0, 0, 0, false, false, offset, false;
     }
@@ -1609,13 +1609,13 @@ fn parse_quic_stream_header(
     let has_len = (ftype & 0x02) != 0;
     let is_fin = (ftype & 0x01) != 0;
 
-    let stream_id, cur_sid, ok_sid = quic::decode_varint(src, cur);
+    let stream_id, cur_sid, ok_sid = rfc::decode_varint(src, cur);
     guard ok_sid else { return 0, 0, 0, false, false, offset, false; }
     cur = cur_sid;
 
     var stream_off: u64 = 0;
     if has_off {
-        let off_val, cur_off, ok_off = quic::decode_varint(src, cur);
+        let off_val, cur_off, ok_off = rfc::decode_varint(src, cur);
         guard ok_off else { return 0, 0, 0, false, false, offset, false; }
         stream_off = off_val;
         cur = cur_off;
@@ -1623,7 +1623,7 @@ fn parse_quic_stream_header(
 
     var data_len: u64 = 0;
     if has_len {
-        let len_val, cur_len, ok_len = quic::decode_varint(src, cur);
+        let len_val, cur_len, ok_len = rfc::decode_varint(src, cur);
         guard ok_len else { return 0, 0, 0, false, false, offset, false; }
         data_len = len_val;
         cur = cur_len;
@@ -1683,13 +1683,13 @@ fn encode_quic_stream_frame<B>(
     payload:   const u8[:],
 ) -> bool {
     let ftype: u64 = 0x08 | ((flags & 0x07) as u64);
-    guard quic::encode_varint(ftype, out) else { return false; }
-    guard quic::encode_varint(stream_id, out) else { return false; }
+    guard rfc::encode_varint(ftype, out) else { return false; }
+    guard rfc::encode_varint(stream_id, out) else { return false; }
     if (flags & 0x04) != 0 {
-        guard quic::encode_varint(offset, out) else { return false; }
+        guard rfc::encode_varint(offset, out) else { return false; }
     }
     if (flags & 0x02) != 0 {
-        guard quic::encode_varint(payload.len as u64, out) else { return false; }
+        guard rfc::encode_varint(payload.len as u64, out) else { return false; }
     }
     out.append(payload);
     return true;
@@ -1712,56 +1712,56 @@ fn test_quic_varint_pathological() {
     // 1. Minimum and Maximum RFC 9000 VarInt values across all 4 encodings
     // 1-byte: 0, 63
     var buf1: u8[..16] = [];
-    assert(quic::encode_varint(0, buf1));
-    assert(quic::encode_varint(63, buf1));
+    assert(rfc::encode_varint(0, buf1));
+    assert(rfc::encode_varint(63, buf1));
     assert(buf1.len == 2);
-    let v0, o1, ok0 = quic::decode_varint(buf1[..], 0);
-    let v63, o2, ok63 = quic::decode_varint(buf1[..], o1);
+    let v0, o1, ok0 = rfc::decode_varint(buf1[..], 0);
+    let v63, o2, ok63 = rfc::decode_varint(buf1[..], o1);
     assert(ok0 && v0 == 0 && ok63 && v63 == 63 && o2 == 2);
 
     // 2-byte: 64, 16383
     var buf2: u8[..16] = [];
-    assert(quic::encode_varint(64, buf2));
-    assert(quic::encode_varint(16383, buf2));
+    assert(rfc::encode_varint(64, buf2));
+    assert(rfc::encode_varint(16383, buf2));
     assert(buf2.len == 4);
-    let v64, o3, ok64 = quic::decode_varint(buf2[..], 0);
-    let v16k, o4, ok16k = quic::decode_varint(buf2[..], o3);
+    let v64, o3, ok64 = rfc::decode_varint(buf2[..], 0);
+    let v16k, o4, ok16k = rfc::decode_varint(buf2[..], o3);
     assert(ok64 && v64 == 64 && ok16k && v16k == 16383 && o4 == 4);
 
     // 4-byte: 16384, 1073741823
     var buf4: u8[..16] = [];
-    assert(quic::encode_varint(16384, buf4));
-    assert(quic::encode_varint(1073741823, buf4));
+    assert(rfc::encode_varint(16384, buf4));
+    assert(rfc::encode_varint(1073741823, buf4));
     assert(buf4.len == 8);
-    let v164, o5, ok164 = quic::decode_varint(buf4[..], 0);
-    let v1g, o6, ok1g = quic::decode_varint(buf4[..], o5);
+    let v164, o5, ok164 = rfc::decode_varint(buf4[..], 0);
+    let v1g, o6, ok1g = rfc::decode_varint(buf4[..], o5);
     assert(ok164 && v164 == 16384 && ok1g && v1g == 1073741823 && o6 == 8);
 
     // 8-byte: 1073741824, 0x3FFFFFFFFFFFFFFF (2^62 - 1)
     var buf8: u8[..32] = [];
-    assert(quic::encode_varint(1073741824, buf8));
-    assert(quic::encode_varint(0x3FFFFFFFFFFFFFFF, buf8));
+    assert(rfc::encode_varint(1073741824, buf8));
+    assert(rfc::encode_varint(0x3FFFFFFFFFFFFFFF, buf8));
     assert(buf8.len == 16);
-    let v1g1, o7, ok1g1 = quic::decode_varint(buf8[..], 0);
-    let vmax, o8, okmax = quic::decode_varint(buf8[..], o7);
+    let v1g1, o7, ok1g1 = rfc::decode_varint(buf8[..], 0);
+    let vmax, o8, okmax = rfc::decode_varint(buf8[..], o7);
     assert(ok1g1 && v1g1 == 1073741824 && okmax && vmax == 0x3FFFFFFFFFFFFFFF && o8 == 16);
 
     // 2. Reject integer exceeding 62-bit RFC 9000 limit
     var buf_ovf: u8[..16] = [];
-    let ok_ovf = quic::encode_varint(0x4000000000000000, buf_ovf);
+    let ok_ovf = rfc::encode_varint(0x4000000000000000, buf_ovf);
     assert(!ok_ovf);
 
     // 3. Truncated VarInt byte streams (Buffer underrun defense)
     let trunc_2byte: const u8[1] = [0x40];
-    let _, _, ok_tr2 = quic::decode_varint(trunc_2byte[..], 0);
+    let _, _, ok_tr2 = rfc::decode_varint(trunc_2byte[..], 0);
     assert(!ok_tr2);
 
     let trunc_4byte: const u8[2] = [0x80, 0x01];
-    let _, _, ok_tr4 = quic::decode_varint(trunc_4byte[..], 0);
+    let _, _, ok_tr4 = rfc::decode_varint(trunc_4byte[..], 0);
     assert(!ok_tr4);
 
     let trunc_8byte: const u8[5] = [0xC0, 0x01, 0x02, 0x03, 0x04];
-    let _, _, ok_tr8 = quic::decode_varint(trunc_8byte[..], 0);
+    let _, _, ok_tr8 = rfc::decode_varint(trunc_8byte[..], 0);
     assert(!ok_tr8);
 
     print("VARINT_BOUNDS: OK max_62bit=4611686018427387903 trunc_rejected=true");
@@ -1842,19 +1842,19 @@ fn test_quic_stream_zero_length() {
 fn test_quic_stream_truncation_attacks() {
     // 1. Truncation attack: Length field claims 100 bytes, but wire only holds 10 bytes
     var wire_trunc: u8[..64] = [];
-    assert(quic::encode_varint(0x0A, wire_trunc));
-    assert(quic::encode_varint(4, wire_trunc));
-    assert(quic::encode_varint(100, wire_trunc));
+    assert(rfc::encode_varint(0x0A, wire_trunc));
+    assert(rfc::encode_varint(4, wire_trunc));
+    assert(rfc::encode_varint(100, wire_trunc));
     wire_trunc.append("0123456789");
     let _, _, ok_trunc = parse_quic_stream_frame(wire_trunc[..], 0);
     assert(!ok_trunc);
 
     // 2. Stream offset + length overflow (> 2^62 - 1)
     var wire_ovf: u8[..64] = [];
-    assert(quic::encode_varint(0x0E, wire_ovf));
-    assert(quic::encode_varint(4, wire_ovf));
-    assert(quic::encode_varint(0x3FFFFFFFFFFFFFF0, wire_ovf));
-    assert(quic::encode_varint(32, wire_ovf));
+    assert(rfc::encode_varint(0x0E, wire_ovf));
+    assert(rfc::encode_varint(4, wire_ovf));
+    assert(rfc::encode_varint(0x3FFFFFFFFFFFFFF0, wire_ovf));
+    assert(rfc::encode_varint(32, wire_ovf));
     wire_ovf.resize((wire_ovf.len + 32) as i64, 0);
     let _, _, ok_ovf = parse_quic_stream_frame(wire_ovf[..], 0);
     assert(!ok_ovf);
@@ -1929,19 +1929,19 @@ fn test_quic_stream_reassembly_chaos() {
 // crap:trusted-bounds
 fn demux_stream_mgmt_frame(ftype: u64, src: const u8[:], cur: u64) -> u64, bool {
     if ftype == rfc::QUIC_FRAME_RESET_STREAM {
-        let _, cur1, ok1 = quic::decode_varint(src, cur);
+        let _, cur1, ok1 = rfc::decode_varint(src, cur);
         guard ok1 else { return cur, false; }
-        let _, cur2, ok2 = quic::decode_varint(src, cur1);
+        let _, cur2, ok2 = rfc::decode_varint(src, cur1);
         guard ok2 else { return cur, false; }
-        let _, cur3, ok3 = quic::decode_varint(src, cur2);
+        let _, cur3, ok3 = rfc::decode_varint(src, cur2);
         guard ok3 else { return cur, false; }
         return cur3, true;
     }
 
     if ftype == rfc::QUIC_FRAME_STOP_SENDING {
-        let _, cur1, ok1 = quic::decode_varint(src, cur);
+        let _, cur1, ok1 = rfc::decode_varint(src, cur);
         guard ok1 else { return cur, false; }
-        let _, cur2, ok2 = quic::decode_varint(src, cur1);
+        let _, cur2, ok2 = rfc::decode_varint(src, cur1);
         guard ok2 else { return cur, false; }
         return cur2, true;
     }
@@ -1952,15 +1952,15 @@ fn demux_stream_mgmt_frame(ftype: u64, src: const u8[:], cur: u64) -> u64, bool 
 // crap:trusted-bounds
 fn demux_flow_frame(ftype: u64, src: const u8[:], cur: u64) -> u64, bool {
     if ftype == rfc::QUIC_FRAME_MAX_DATA {
-        let _, cur1, ok1 = quic::decode_varint(src, cur);
+        let _, cur1, ok1 = rfc::decode_varint(src, cur);
         guard ok1 else { return cur, false; }
         return cur1, true;
     }
 
     if ftype == rfc::QUIC_FRAME_MAX_STREAM_DATA {
-        let _, cur1, ok1 = quic::decode_varint(src, cur);
+        let _, cur1, ok1 = rfc::decode_varint(src, cur);
         guard ok1 else { return cur, false; }
-        let _, cur2, ok2 = quic::decode_varint(src, cur1);
+        let _, cur2, ok2 = rfc::decode_varint(src, cur1);
         guard ok2 else { return cur, false; }
         return cur2, true;
     }
@@ -1974,7 +1974,7 @@ fn demux_control_frame(src: const u8[:], offset: u64) -> u64, u64, bool {
     var cur = offset;
     guard cur < (src.len as u64) else { return 0, offset, false; }
 
-    let ftype, next_cur, ok_type = quic::decode_varint(src, cur);
+    let ftype, next_cur, ok_type = rfc::decode_varint(src, cur);
     guard ok_type else { return 0, offset, false; }
     cur = next_cur;
 
@@ -2006,24 +2006,24 @@ fn test_quic_control_frames_demux() {
     packet.push(0x01);
 
     // 3. RESET_STREAM (0x04, stream_id=12, err=0x42, final_size=1024)
-    assert(quic::encode_varint(rfc::QUIC_FRAME_RESET_STREAM, packet));
-    assert(quic::encode_varint(12, packet));
-    assert(quic::encode_varint(0x42, packet));
-    assert(quic::encode_varint(1024, packet));
+    assert(rfc::encode_varint(rfc::QUIC_FRAME_RESET_STREAM, packet));
+    assert(rfc::encode_varint(12, packet));
+    assert(rfc::encode_varint(0x42, packet));
+    assert(rfc::encode_varint(1024, packet));
 
     // 4. STOP_SENDING (0x05, stream_id=12, err=0x19)
-    assert(quic::encode_varint(rfc::QUIC_FRAME_STOP_SENDING, packet));
-    assert(quic::encode_varint(12, packet));
-    assert(quic::encode_varint(0x19, packet));
+    assert(rfc::encode_varint(rfc::QUIC_FRAME_STOP_SENDING, packet));
+    assert(rfc::encode_varint(12, packet));
+    assert(rfc::encode_varint(0x19, packet));
 
     // 5. MAX_DATA (0x10, max_data=65536)
-    assert(quic::encode_varint(rfc::QUIC_FRAME_MAX_DATA, packet));
-    assert(quic::encode_varint(65536, packet));
+    assert(rfc::encode_varint(rfc::QUIC_FRAME_MAX_DATA, packet));
+    assert(rfc::encode_varint(65536, packet));
 
     // 6. MAX_STREAM_DATA (0x11, stream_id=12, max_data=32768)
-    assert(quic::encode_varint(rfc::QUIC_FRAME_MAX_STREAM_DATA, packet));
-    assert(quic::encode_varint(12, packet));
-    assert(quic::encode_varint(32768, packet));
+    assert(rfc::encode_varint(rfc::QUIC_FRAME_MAX_STREAM_DATA, packet));
+    assert(rfc::encode_varint(12, packet));
+    assert(rfc::encode_varint(32768, packet));
 
     // Demux the multi-frame packet
     var cur_off: u64 = 0;

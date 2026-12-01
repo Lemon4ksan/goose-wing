@@ -294,10 +294,10 @@ fn probe_h3_c01_hpke_nonempty_out_bounds() {
     let eph_sk: u8[32] = [0x66; 32];
     var enc:    u8[32]    = [0; 32];
     var ct_tag: u8[..128] = [];
-    assert(security::hpke_seal_base(pk_r, "info", "aad", pt30[..], eph_sk, rfc::HPKE_AEAD_AES_128_GCM, enc, ct_tag));
+    assert(core::hpke_seal_base(pk_r, "info", "aad", pt30[..], eph_sk, rfc::HPKE_AEAD_AES_128_GCM, enc, ct_tag));
 
     var out: u8[..32] = "prefix";
-    let ok_open = security::hpke_open_base(
+    let ok_open = core::hpke_open_base(
         enc, sk_seed, "info", "aad", ct_tag[..], rfc::HPKE_AEAD_AES_128_GCM, out,
     );
     let fixed = !ok_open && out[..] == "prefix";
@@ -593,7 +593,7 @@ fn probe_h4_c05_quic_key_update_hardened() {
 // CHECK: H4_C05_QUIC_KEY_UPDATE_HARDENED_FIXED: true
 
 fn probe_h4_c11_h3_empty_push_promise_rejected() {
-    let settings = fingerprint::H3Settings { .. };
+    let settings = rfc::H3Settings { .. };
     var cli = http3::new_client_connection(settings);
     let sid, _ = cli.open_request_stream();
     var max_p: u8[..32] = [];
@@ -608,7 +608,7 @@ fn probe_h4_c11_h3_empty_push_promise_rejected() {
 // CHECK: H4_C11_H3_EMPTY_PUSH_PROMISE_FIXED: true
 
 fn probe_h4_c12_h3_uni_stream_no_evict() {
-    let settings = fingerprint::H3Settings { .. };
+    let settings = rfc::H3Settings { .. };
     var srv = http3::new_server_connection(settings);
     let unk_payload: u8[2] = [0x21, 0x00];
     var rejected_at_65 = false;

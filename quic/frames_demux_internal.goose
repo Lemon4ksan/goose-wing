@@ -138,7 +138,7 @@ checkfree fn demux_streams_limit_frame(src: const u8[:], idx: i64&, ftype: u64) 
     var committed = false;
     defer if !committed { idx = saved_idx; };
     if ftype == rfc::QUIC_FRAME_MAX_STREAMS_BIDI || ftype == rfc::QUIC_FRAME_MAX_STREAMS_UNI {
-        let limit, ok = quic::decode_varint_cursor(src, idx);
+        let limit, ok = rfc::decode_varint_cursor(src, idx);
         guard ok && limit <= rfc::QUIC_MAX_STREAMS_LIMIT else { return quic::QuicFrame { .. }, false; }
         let k = if ftype == rfc::QUIC_FRAME_MAX_STREAMS_BIDI {
             quic::QuicFrameType.MaxStreamsBidi
@@ -149,7 +149,7 @@ checkfree fn demux_streams_limit_frame(src: const u8[:], idx: i64&, ftype: u64) 
         return quic::QuicFrame { frame_type: k, raw_type: ftype, max_data: limit }, true;
     }
     if ftype == rfc::QUIC_FRAME_STREAMS_BLOCKED_BIDI || ftype == rfc::QUIC_FRAME_STREAMS_BLOCKED_UNI {
-        let lim, ok = quic::decode_varint_cursor(src, idx);
+        let lim, ok = rfc::decode_varint_cursor(src, idx);
         guard ok && lim <= rfc::QUIC_MAX_STREAMS_LIMIT else { return quic::QuicFrame { .. }, false; }
         let k = if ftype == rfc::QUIC_FRAME_STREAMS_BLOCKED_BIDI {
             quic::QuicFrameType.StreamsBlockedBidi
@@ -173,14 +173,14 @@ checkfree fn demux_blocked_frame(src: const u8[:], idx: i64&, ftype: u64) -> qui
     var committed = false;
     defer if !committed { idx = saved_idx; };
     if ftype == rfc::QUIC_FRAME_DATA_BLOCKED {
-        let limit, ok = quic::decode_varint_cursor(src, idx);
+        let limit, ok = rfc::decode_varint_cursor(src, idx);
         guard ok else { return quic::QuicFrame { .. }, false; }
         committed = true;
         return quic::QuicFrame { frame_type: quic::QuicFrameType.DataBlocked, raw_type: ftype, max_data: limit }, true;
     }
     if ftype == rfc::QUIC_FRAME_STREAM_DATA_BLOCKED {
-        let sid, ok_sid = quic::decode_varint_cursor(src, idx);
-        let lim, ok_lim = quic::decode_varint_cursor(src, idx);
+        let sid, ok_sid = rfc::decode_varint_cursor(src, idx);
+        let lim, ok_lim = rfc::decode_varint_cursor(src, idx);
         guard ok_sid && ok_lim else { return quic::QuicFrame { .. }, false; }
         committed = true;
         return quic::QuicFrame {
@@ -213,15 +213,15 @@ checkfree fn decode_connection_close_frame(
     guard ftype == rfc::QUIC_FRAME_CONNECTION_CLOSE || ftype == rfc::QUIC_FRAME_CONNECTION_CLOSE_APP else {
         return quic::QuicFrame { .. }, false;
     }
-    let err, ok_err = quic::decode_varint_cursor(src, idx);
+    let err, ok_err = rfc::decode_varint_cursor(src, idx);
     guard ok_err else { return quic::QuicFrame { .. }, false; }
     var trigger_type: u64 = 0;
     if ftype == rfc::QUIC_FRAME_CONNECTION_CLOSE {
-        let trg, ok_trg = quic::decode_varint_cursor(src, idx);
+        let trg, ok_trg = rfc::decode_varint_cursor(src, idx);
         guard ok_trg else { return quic::QuicFrame { .. }, false; }
         trigger_type = trg;
     }
-    let rlen, ok_rlen = quic::decode_varint_cursor(src, idx);
+    let rlen, ok_rlen = rfc::decode_varint_cursor(src, idx);
     let pos = idx;
     guard ok_rlen && pos >= 0 && pos <= src.len else { return quic::QuicFrame { .. }, false; }
     let ilen = rlen as i64;

@@ -255,7 +255,7 @@ fn bench_udp_fallback_l2(h3_ep: server::H3ServerEndpoint&, xsk: net_internal::Af
     defer net::tcp_close(udp_cli);
     let udp_port = net::tcp_getsockname_port(udp_srv);
 
-    let h3_settings = fingerprint::H3Settings { .. };
+    let h3_settings = rfc::H3Settings { .. };
     var h3_cli = http3::new_client_connection(h3_settings);
     let sid, ok_sid = http3::open_request_stream(h3_cli);
     assert(ok_sid);

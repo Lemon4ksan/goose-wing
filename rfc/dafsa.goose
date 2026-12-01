@@ -3,7 +3,7 @@
 
 // Chromium / libpsl Deterministic Acyclic Finite State Automaton (DAFSA) binary graph
 // and zero-allocation bytecode interpreter for the Public Suffix List.
-namespace cookie_internal;
+namespace rfc_internal;
 
 import std;
 import core;

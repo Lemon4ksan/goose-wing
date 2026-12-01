@@ -30,8 +30,6 @@ import .pki_x509_ext_internal;
 import .pki_nc_san_internal;
 import .pki_ocsp_internal;
 import .pki_crl_internal;
-import net.tcp;
-import net.transport;
 import .handshake_wire_internal;
 import .session_wire_internal;
 
@@ -113,79 +111,6 @@ fn peek_ciphertext_record_len(rem: const u8[:]) -> i64, tls::SliceUnsealStatus {
     return total_rec, tls::SliceUnsealStatus.Ok;
 }
 
-// Reads bytes from `fd` into `dst`, retrying transient OS WouldBlock (`-2`) with bounded backoff until `timeout_ms`.
-// Virtual pipes, simulated clocks (DST), and non-blocking (`timeout_ms == 0`) calls perform a single non-spinning read.
-recursive fn tls_fd_recv_deadline(
-    fd:         i64,
-    dst:        u8[:],
-    start_inst: core::MonotonicInstant,
-    timeout_ms: u32,
-) -> i32 {
-    guard fd > 0 && dst.len > 0 else { return -1; }
-    if timeout_ms == 0 || net::is_virtual_fd(fd) || core::sim_clock_is_active() {
-        return net::fd_recv(fd, dst, timeout_ms);
-    }
-    let budget_ms = timeout_ms as i64;
-    for retry in 64 {
-        let elapsed_ms = core::as_millis(core::duration_since(core::monotonic_now(), start_inst));
-        if elapsed_ms >= budget_ms { return -2; }
-        let rem_ms = max(1, budget_ms - elapsed_ms) as u32;
-        let recvd = net::fd_recv(fd, dst, rem_ms);
-        if recvd != -2 { return recvd; }
-        if retry >= 2 { sleep_ms(1); }
-    }
-    return -2;
-}
-
-// Reads exactly dst.len bytes from socket, returning:
-//    1 : full read succeeded
-//    0 : clean EOF before any byte was read
-//   -2 : timeout / WouldBlock before any byte was read
-//   -1 : socket error or mid-record truncation
-recursive fn tls_read_exact_status(fd: i64, dst: u8[:], timeout_ms: u32) -> i32 {
-    guard fd > 0 && dst.len > 0 else { return -1; }
-    let start_inst = core::monotonic_now();
-    var total_read: i64 = 0;
-    while total_read < dst.len {
-        let recvd = tls_fd_recv_deadline(fd, dst[total_read..], start_inst, timeout_ms);
-        if recvd > 0 {
-            total_read = core::add_sat_i64(total_read, recvd);
-            continue;
-        }
-        if total_read == 0 && (recvd == 0 || recvd == -2) {
-            return recvd;
-        }
-        return -1;
-    }
-    return 1;
-}
-
-// Reads exactly dst.len bytes from socket, returning false on error, timeout, or EOF before full read.
-recursive fn tls_read_exact(fd: i64, dst: u8[:], timeout_ms: u32) -> bool {
-    return tls_read_exact_status(fd, dst, timeout_ms) == 1;
-}
-
-// Writes entire data buffer to socket, retrying transient WouldBlock (-2) on non-blocking FDs.
-recursive fn tls_write_all(fd: i64, data: const u8[:]) -> bool {
-    guard fd > 0 && data.len > 0 else { return false; }
-    var total_sent: i64 = 0;
-    var retries:    i32 = 0;
-    while total_sent < data.len {
-        let sent = net::fd_send(fd, data[total_sent..]);
-        if sent > 0 {
-            total_sent = core::add_sat_i64(total_sent, sent);
-            retries = 0;
-            continue;
-        }
-        guard sent == -2 && retries < 2000 else { return false; }
-        retries = core::add_sat_i64(retries, 1) as i32;
-        if retries > 64 {
-            sleep_ms(1);
-        }
-    }
-    return true;
-}
-
 fn select_tls_outbound_chunk_len(rem: i64, bytes_sent: u64) -> i64, u64 {
     let max_rec_len = if bytes_sent < tls::DYNAMIC_RESIZE_THRESHOLD_BYTES {
         tls::SINGLE_MSS_PLAINTEXT_LEN
@@ -217,22 +142,6 @@ fn tls_drain_rx_buf(idx: i64, dst: u8[:]) -> i32 {
         tls::g_tls_cipher_slots[idx].rx_plain_pos = 0;
     }
     return (to_copy & 0x7FFFFFFF) as i32;
-}
-
-// Sends a plaintext TLS record containing a handshake message (RFC 8446 §5.1).
-// Initial ClientHello MAY use 0x0301; ServerHello and post-HRR ClientHello2 MUST use 0x0303.
-fn send_plaintext_handshake_record(
-    fd:         i64,
-    hs_msg:     const u8[:],
-    legacy_ver: u16 = rfc::TLS_LEGACY_VERSION_1_0,
-) -> bool {
-    guard hs_msg.len > 0 && hs_msg.len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else { return false; }
-    var rec_buf: u8[..16640] = [];
-    rec_buf.push(rfc::TLS_CONTENT_HANDSHAKE);
-    rec_buf.append_u16_be(legacy_ver);
-    rec_buf.append_u16_be(hs_msg.len as u16);
-    rec_buf.append(hs_msg);
-    return tls_write_all(fd, rec_buf[..]);
 }
 
 fn verify_ocsp_with_anchor(
@@ -507,43 +416,6 @@ fn random_bytes_32_checked(out: u8[32]&) -> bool {
     tls::g_tls_entropy_pool = core::sha256(mix[..]);
     out = out_bytes;
     return true;
-}
-
-fn read_plaintext_handshake_record(
-    fd:          i64,
-    out_payload: u8[..16384]&,
-    timeout_ms:  u32 = 5000,
-) -> bool {
-    var raw_msg:   u8[..16384] = [];
-    var ccs_count: u32         = 0;
-    var found = false;
-    while !found {
-        var hdr: u8[5] = [0; 5];
-        guard tls_read_exact(fd, hdr[..], timeout_ms) else { return false; }
-        let ct, ver, p_len_u16, alert, ok_hdr = tls::parse_record_header(hdr[..]);
-        guard ok_hdr else { return false; }
-        let p_len = p_len_u16 as i64;
-        guard p_len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else { return false; }
-
-        var body: u8[..16384] = [];
-        while body.len < p_len { body.push(0); }
-        guard tls_read_exact(fd, body[..p_len], timeout_ms) else { return false; }
-
-        if ct == rfc::TLS_CONTENT_CHANGE_CIPHER_SPEC {
-            guard ccs_count < 1 &&
-                raw_msg.len == 0 &&
-                ver == rfc::TLS_LEGACY_VERSION_1_2 &&
-                tls::validate_change_cipher_spec_record(body[..p_len]) == tls::Alert.CloseNotify else {
-                return false;
-            }
-            ccs_count = core::add_sat_u32(ccs_count, 1);
-            continue;
-        }
-        guard ct == rfc::TLS_CONTENT_HANDSHAKE && raw_msg.try_append(body[..p_len]) else { return false; }
-        found = has_complete_plaintext_handshake_msg(raw_msg[..]);
-    }
-    guard found else { return false; }
-    return out_payload.try_set(raw_msg[..]);
 }
 
 fn verify_chain_ocsp_and_crl(

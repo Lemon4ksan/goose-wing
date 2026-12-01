@@ -52,10 +52,10 @@ fn decode_ack_frame_ranges(
     var cur_smallest = core::sub_sat_u64(largest_acked, first_range);
     var r_idx: u64 = 0;
     while r_idx < range_cnt {
-        let gap, next_cur_g, okg = quic::decode_varint(src, cur);
+        let gap, next_cur_g, okg = rfc::decode_varint(src, cur);
         guard okg else { return false; }
         cur = next_cur_g;
-        let rlen, next_cur_r, okr = quic::decode_varint(src, cur);
+        let rlen, next_cur_r, okr = rfc::decode_varint(src, cur);
         guard okr else { return false; }
         cur = next_cur_r;
 

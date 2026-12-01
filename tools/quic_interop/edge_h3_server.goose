@@ -410,7 +410,7 @@ fn send_h3_stream_response(
 // ---- QUIC + HTTP/3 Event Engine ------------------------------------------
 
 fn send_h3_server_preambles(ep: quic::QuicServerEndpoint&, conn_id: u64) {
-    let srv_settings = fingerprint::H3Settings { .. };
+    let srv_settings = rfc::H3Settings { .. };
     let srv_cfg = http3::new_server_connection(srv_settings);
     var ctrl_pre: u8[..128] = [];
     var qenc_pre: u8[..16]  = [];

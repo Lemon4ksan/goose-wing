@@ -49,14 +49,14 @@ fn encode_stream_frame_explicit<B>(
     defer if !committed { out.resize(orig_len, 0); };
 
     let ftype = build_stream_frame_type(flags);
-    guard quic::encode_varint(ftype, out) && quic::encode_varint(stream_id, out) else {
+    guard rfc::encode_varint(ftype, out) && rfc::encode_varint(stream_id, out) else {
         return false;
     }
     if flags.with_offset {
-        guard quic::encode_varint(offset, out) else { return false; }
+        guard rfc::encode_varint(offset, out) else { return false; }
     }
     if flags.with_len {
-        guard quic::encode_varint(data.len as u64, out) else { return false; }
+        guard rfc::encode_varint(data.len as u64, out) else { return false; }
     }
     guard out.try_append(data) else { return false; }
     committed = true;
@@ -83,9 +83,9 @@ checkfree inline fn decode_ack_ranges(
     defer if !committed { idx = saved_idx; };
     var cur_smallest = largest_acked - first_range;
     for _ in range_cnt {
-        let gap, ok_g = quic::decode_varint_cursor(src, idx);
+        let gap, ok_g = rfc::decode_varint_cursor(src, idx);
         guard ok_g else { return false; }
-        let rlen, ok_r = quic::decode_varint_cursor(src, idx);
+        let rlen, ok_r = rfc::decode_varint_cursor(src, idx);
         guard ok_r else { return false; }
 
         guard cur_smallest >= 2 && (cur_smallest - 2) >= gap else { return false; }
@@ -107,11 +107,11 @@ checkfree inline fn decode_ack_ecn_counts(src: const u8[:], idx: i64&) -> bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
-    let _, ok_e0 = quic::decode_varint_cursor(src, idx);
+    let _, ok_e0 = rfc::decode_varint_cursor(src, idx);
     guard ok_e0 else { return false; }
-    let _, ok_e1 = quic::decode_varint_cursor(src, idx);
+    let _, ok_e1 = rfc::decode_varint_cursor(src, idx);
     guard ok_e1 else { return false; }
-    let _, ok_ce = quic::decode_varint_cursor(src, idx);
+    let _, ok_ce = rfc::decode_varint_cursor(src, idx);
     guard ok_ce else { return false; }
     committed = true;
     return true;
@@ -132,16 +132,16 @@ checkfree fn decode_ack_frame_cursor(
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
-    let largest_acked, ok_la = quic::decode_varint_cursor(src, idx);
+    let largest_acked, ok_la = rfc::decode_varint_cursor(src, idx);
     guard ok_la else { return quic::QuicFrame { .. }, false; }
 
-    let ack_delay, ok_ad = quic::decode_varint_cursor(src, idx);
+    let ack_delay, ok_ad = rfc::decode_varint_cursor(src, idx);
     guard ok_ad else { return quic::QuicFrame { .. }, false; }
 
-    let range_cnt, ok_rc = quic::decode_varint_cursor(src, idx);
+    let range_cnt, ok_rc = rfc::decode_varint_cursor(src, idx);
     guard ok_rc else { return quic::QuicFrame { .. }, false; }
 
-    let first_range, ok_fr = quic::decode_varint_cursor(src, idx);
+    let first_range, ok_fr = rfc::decode_varint_cursor(src, idx);
     guard ok_fr && largest_acked >= first_range else { return quic::QuicFrame { .. }, false; }
 
     guard decode_ack_ranges(src, idx, range_cnt, largest_acked, first_range) else {
@@ -181,7 +181,7 @@ checkfree fn decode_new_token_frame(src: const u8[:], idx: i64&) -> quic::QuicFr
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
-    let tlen, ok_len = quic::decode_varint_cursor(src, idx);
+    let tlen, ok_len = rfc::decode_varint_cursor(src, idx);
     let pos = idx;
     guard ok_len && tlen > 0 && pos >= 0 && pos <= src.len else { return quic::QuicFrame { .. }, false; }
     let ilen = tlen as i64;
@@ -208,13 +208,13 @@ checkfree fn decode_reset_stream_frame(src: const u8[:], idx: i64&) -> quic::Qui
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
-    let stream_id, ok_sid = quic::decode_varint_cursor(src, idx);
+    let stream_id, ok_sid = rfc::decode_varint_cursor(src, idx);
     guard ok_sid else { return quic::QuicResetStreamFrame { .. }, false; }
 
-    let error_code, ok_err = quic::decode_varint_cursor(src, idx);
+    let error_code, ok_err = rfc::decode_varint_cursor(src, idx);
     guard ok_err else { return quic::QuicResetStreamFrame { .. }, false; }
 
-    let final_size, ok_fs = quic::decode_varint_cursor(src, idx);
+    let final_size, ok_fs = rfc::decode_varint_cursor(src, idx);
     guard ok_fs else { return quic::QuicResetStreamFrame { .. }, false; }
 
     committed = true;
@@ -235,10 +235,10 @@ checkfree fn decode_stop_sending_frame(src: const u8[:], idx: i64&) -> quic::Qui
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
-    let stream_id, ok_sid = quic::decode_varint_cursor(src, idx);
+    let stream_id, ok_sid = rfc::decode_varint_cursor(src, idx);
     guard ok_sid else { return quic::QuicStopSendingFrame { .. }, false; }
 
-    let error_code, ok_err = quic::decode_varint_cursor(src, idx);
+    let error_code, ok_err = rfc::decode_varint_cursor(src, idx);
     guard ok_err else { return quic::QuicStopSendingFrame { .. }, false; }
 
     committed = true;
@@ -260,10 +260,10 @@ checkfree fn decode_crypto_frame(src: const u8[:], idx: i64&) -> quic::QuicCrypt
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
-    let offset, ok_off = quic::decode_varint_cursor(src, idx);
+    let offset, ok_off = rfc::decode_varint_cursor(src, idx);
     guard ok_off else { return quic::QuicCryptoFrame { .. }, false; }
 
-    let data_len, ok_len = quic::decode_varint_cursor(src, idx);
+    let data_len, ok_len = rfc::decode_varint_cursor(src, idx);
     guard ok_len else { return quic::QuicCryptoFrame { .. }, false; }
 
     let pos = idx;
@@ -306,19 +306,19 @@ checkfree fn decode_stream_frame(src: const u8[:], idx: i64&, ftype: u64) -> qui
     let has_len = (ftype & rfc::QUIC_STREAM_FLAG_LEN) != 0;
     let has_off = (ftype & rfc::QUIC_STREAM_FLAG_OFF) != 0;
 
-    let stream_id, ok_sid = quic::decode_varint_cursor(src, idx);
+    let stream_id, ok_sid = rfc::decode_varint_cursor(src, idx);
     guard ok_sid else { return quic::QuicStreamFrame { .. }, false; }
 
     var offset: u64 = 0;
     if has_off {
-        let off_val, ok_off = quic::decode_varint_cursor(src, idx);
+        let off_val, ok_off = rfc::decode_varint_cursor(src, idx);
         guard ok_off else { return quic::QuicStreamFrame { .. }, false; }
         offset = off_val;
     }
 
     var data_len: u64 = 0;
     if has_len {
-        let len_val, ok_len = quic::decode_varint_cursor(src, idx);
+        let len_val, ok_len = rfc::decode_varint_cursor(src, idx);
         guard ok_len else { return quic::QuicStreamFrame { .. }, false; }
         data_len = len_val;
     } else {
@@ -357,7 +357,7 @@ checkfree fn decode_stream_frame(src: const u8[:], idx: i64&, ftype: u64) -> qui
 //   returns: QuicMaxDataFrame { max_data: 4096 }, ok = true, idx = 2
 checkfree fn decode_max_data_frame(src: const u8[:], idx: i64&) -> quic::QuicMaxDataFrame, bool {
     let saved_idx = idx;
-    let max_data, ok = quic::decode_varint_cursor(src, idx);
+    let max_data, ok = rfc::decode_varint_cursor(src, idx);
     guard ok && max_data <= rfc::QUIC_VARINT_MAX else {
         idx = saved_idx;
         return quic::QuicMaxDataFrame { .. }, false;
@@ -375,10 +375,10 @@ checkfree fn decode_max_stream_data_frame(src: const u8[:], idx: i64&) -> quic::
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
-    let stream_id, ok_sid = quic::decode_varint_cursor(src, idx);
+    let stream_id, ok_sid = rfc::decode_varint_cursor(src, idx);
     guard ok_sid else { return quic::QuicMaxStreamDataFrame { .. }, false; }
 
-    let max_stream_data, ok_msd = quic::decode_varint_cursor(src, idx);
+    let max_stream_data, ok_msd = rfc::decode_varint_cursor(src, idx);
     guard ok_msd && max_stream_data <= rfc::QUIC_VARINT_MAX else {
         return quic::QuicMaxStreamDataFrame { .. }, false;
     }
@@ -402,9 +402,9 @@ checkfree fn decode_new_conn_id_frame(src: const u8[:], idx: i64&) -> quic::Quic
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
-    let seq, ok_seq = quic::decode_varint_cursor(src, idx);
+    let seq, ok_seq = rfc::decode_varint_cursor(src, idx);
     guard ok_seq else { return quic::QuicFrame { .. }, false; }
-    let retire_prior, ok_ret = quic::decode_varint_cursor(src, idx);
+    let retire_prior, ok_ret = rfc::decode_varint_cursor(src, idx);
     guard ok_ret && retire_prior <= seq else { return quic::QuicFrame { .. }, false; }
     let pos = idx;
     guard pos >= 0 && pos < src.len else { return quic::QuicFrame { .. }, false; }
@@ -437,7 +437,7 @@ checkfree fn decode_new_conn_id_frame(src: const u8[:], idx: i64&) -> quic::Quic
 //   returns: QuicFrame { frame_type: RetireConnectionId, stream_id: 2 }, ok = true
 checkfree fn decode_retire_conn_id_frame(src: const u8[:], idx: i64&) -> quic::QuicFrame, bool {
     let saved_idx = idx;
-    let seq, ok_seq = quic::decode_varint_cursor(src, idx);
+    let seq, ok_seq = rfc::decode_varint_cursor(src, idx);
     guard ok_seq else {
         idx = saved_idx;
         return quic::QuicFrame { .. }, false;
@@ -478,7 +478,7 @@ checkfree fn demux_datagram_frame(src: const u8[:], idx: i64&, ftype: u64) -> qu
             payload:    payload,
         }, true;
     }
-    let dlen, ok = quic::decode_varint_cursor(src, idx);
+    let dlen, ok = rfc::decode_varint_cursor(src, idx);
     let pos = idx;
     guard ok && pos >= 0 && pos <= src.len else { return quic::QuicFrame { .. }, false; }
     let ilen = dlen as i64;
@@ -547,10 +547,10 @@ checkfree fn demux_ack_frequency_frame(src: const u8[:], idx: i64&) -> quic::Qui
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
-    let seq, ok1 = quic::decode_varint_cursor(src, idx);
-    let thresh, ok2 = quic::decode_varint_cursor(src, idx);
-    let max_delay, ok3 = quic::decode_varint_cursor(src, idx);
-    let reorder, ok4 = quic::decode_varint_cursor(src, idx);
+    let seq, ok1 = rfc::decode_varint_cursor(src, idx);
+    let thresh, ok2 = rfc::decode_varint_cursor(src, idx);
+    let max_delay, ok3 = rfc::decode_varint_cursor(src, idx);
+    let reorder, ok4 = rfc::decode_varint_cursor(src, idx);
     guard ok1 && ok2 && ok3 && ok4 && thresh >= 1 else { return quic::QuicFrame { .. }, false; }
     committed = true;
     return quic::QuicFrame {

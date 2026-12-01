@@ -666,7 +666,7 @@ fn test_ech_protocol(t: lit::T&) {
         for i in config.raw_bytes.len { info.push(config.raw_bytes[i]); }
 
         var decrypted: u8[..512] = [];
-        let ok_open = security::hpke_open_base(
+        let ok_open = core::hpke_open_base(
             enc,
             server_sk,
             info[..],

@@ -10,9 +10,8 @@ import core;
 import rfc.h3_quic;
 import http.headers;
 import http.priority;
-import fingerprint.profile;
 import quic.packet;
-import http2.hpack;
+import rfc.huffman;
 import .internal;
 import .types;
 import .framing;
@@ -24,7 +23,7 @@ import .connection_internal;
 
 // ---- Connection Constructors & Push Control --------------------------------
 
-fn new_client_connection(settings: const fingerprint::H3Settings&) -> Connection {
+fn new_client_connection(settings: const rfc::H3Settings&) -> Connection {
     let max_blk = min(settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
     return Connection {
         role:            ConnRole.Client,
@@ -35,7 +34,7 @@ fn new_client_connection(settings: const fingerprint::H3Settings&) -> Connection
     };
 }
 
-fn new_server_connection(settings: const fingerprint::H3Settings&) -> Connection {
+fn new_server_connection(settings: const rfc::H3Settings&) -> Connection {
     let max_blk = min(settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
     return Connection {
         role:            ConnRole.Server,
@@ -75,10 +74,10 @@ fn encode_client_preambles<B1, B2, B3>(
         out_qpack_dec.resize(saved_dec);
     };
 
-    guard quic::encode_varint(rfc::H3_STREAM_CONTROL, out_ctrl) else { return false; }
+    guard rfc::encode_varint(rfc::H3_STREAM_CONTROL, out_ctrl) else { return false; }
     guard encode_settings_frame(out_ctrl, conn.local_settings) else { return false; }
-    guard quic::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, out_qpack_enc) else { return false; }
-    guard quic::encode_varint(rfc::H3_STREAM_QPACK_DECODER, out_qpack_dec) else { return false; }
+    guard rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, out_qpack_enc) else { return false; }
+    guard rfc::encode_varint(rfc::H3_STREAM_QPACK_DECODER, out_qpack_dec) else { return false; }
 
     conn.local_settings_sent = true;
     committed = true;
@@ -102,10 +101,10 @@ fn encode_server_preambles(
         out_qdec.resize(saved_dec);
     };
 
-    guard quic::encode_varint(rfc::H3_STREAM_CONTROL, out_ctrl) else { return false; }
+    guard rfc::encode_varint(rfc::H3_STREAM_CONTROL, out_ctrl) else { return false; }
     guard encode_settings_frame(out_ctrl, conn.local_settings) else { return false; }
-    guard quic::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, out_qenc) else { return false; }
-    guard quic::encode_varint(rfc::H3_STREAM_QPACK_DECODER, out_qdec) else { return false; }
+    guard rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, out_qenc) else { return false; }
+    guard rfc::encode_varint(rfc::H3_STREAM_QPACK_DECODER, out_qdec) else { return false; }
 
     committed = true;
     return true;
@@ -187,10 +186,10 @@ fn prepend_qpack_section_prefix<B>(
         let ric = max_dyn_abs + 1;
         guard qpack_track_unacked_stream(tbl, stream_id, ric) else { return false; }
         let enc_ric = encode_ric(ric, tbl.max_capacity_bytes);
-        guard http2::hpack_encode_int(out, enc_ric, 8, 0x00) else { return false; }
+        guard rfc::hpack_encode_int(out, enc_ric, 8, 0x00) else { return false; }
         let sign_bit, delta_base = encode_base(base, ric);
         let sign_mask: u8 = if sign_bit != 0 { 0x80 } else { 0x00 };
-        guard http2::hpack_encode_int(out, delta_base, 7, sign_mask) else { return false; }
+        guard rfc::hpack_encode_int(out, delta_base, 7, sign_mask) else { return false; }
         committed = true;
         return true;
     }

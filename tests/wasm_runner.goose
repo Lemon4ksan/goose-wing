@@ -273,15 +273,15 @@ fn main() {
     var v4_wire: u8[..16] = [];
     var v8_wire: u8[..16] = [];
 
-    quic::encode_varint(37, v1_wire);
-    quic::encode_varint(15293, v2_wire);
-    quic::encode_varint(49487296, v4_wire);
-    quic::encode_varint(0x123456789ABCDEF0, v8_wire);
+    rfc::encode_varint(37, v1_wire);
+    rfc::encode_varint(15293, v2_wire);
+    rfc::encode_varint(49487296, v4_wire);
+    rfc::encode_varint(0x123456789ABCDEF0, v8_wire);
 
-    let dec_v1, _, ok_v1 = quic::decode_varint(v1_wire[..], 0);
-    let dec_v2, _, ok_v2 = quic::decode_varint(v2_wire[..], 0);
-    let dec_v4, _, ok_v4 = quic::decode_varint(v4_wire[..], 0);
-    let dec_v8, _, ok_v8 = quic::decode_varint(v8_wire[..], 0);
+    let dec_v1, _, ok_v1 = rfc::decode_varint(v1_wire[..], 0);
+    let dec_v2, _, ok_v2 = rfc::decode_varint(v2_wire[..], 0);
+    let dec_v4, _, ok_v4 = rfc::decode_varint(v4_wire[..], 0);
+    let dec_v8, _, ok_v8 = rfc::decode_varint(v8_wire[..], 0);
 
     print("  QUIC Varint 1B: ", dec_v1, " (ok: ", ok_v1, ", len: ", v1_wire.len, ")\n");
     print("  QUIC Varint 2B: ", dec_v2, " (ok: ", ok_v2, ", len: ", v2_wire.len, ")\n");
