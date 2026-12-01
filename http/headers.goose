@@ -354,15 +354,33 @@ const WELL_KNOWN_HEADER_NAMES: const u8[:][63] = [
     "alt-svc", "retry-after", "priority", "expect",
 ];
 
+const WK_HEADER_HASH_SLOTS: const u8[256] = [
+    63, 63, 63, 63, 63, 8, 63, 63, 63, 63, 27, 63, 63, 63, 63, 63, 1, 63, 63, 63, 63, 51, 63, 63,
+    63, 63, 53, 63, 63, 63, 63, 3, 63, 63, 12, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63, 59, 63, 63, 63, 63, 63, 63, 36, 22, 63, 63, 14, 40, 63, 63, 63, 63, 42,
+    63, 63, 63, 63, 63, 37, 46, 63, 16, 20, 4, 33, 15, 63, 25, 50, 5, 63, 63, 63, 63, 63, 43, 63,
+    63, 63, 63, 63, 63, 62, 63, 63, 63, 63, 63, 63, 63, 52, 63, 24, 63, 63, 63, 63, 39, 30, 63, 63,
+    63, 35, 63, 63, 21, 2, 63, 63, 63, 63, 29, 63, 63, 63, 63, 63, 63, 63, 63, 63, 48, 17, 60, 63,
+    63, 9, 63, 63, 63, 63, 10, 18, 63, 63, 63, 63, 55, 11, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    23, 63, 63, 57, 63, 63, 0, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 32, 63, 63, 31, 63, 63, 63, 63, 63, 63, 7, 13, 54, 63, 63, 63, 63, 63, 63, 58, 63, 34,
+    44, 63, 63, 26, 28, 38, 61, 63, 47, 63, 41, 63, 63, 63, 63, 63, 63, 56, 19, 63, 63, 63, 63, 6,
+    63, 63, 63, 49, 63, 63, 63, 63, 63, 45, 63, 63, 63, 63, 63, 63,
+];
+
 fn classify_well_known_header(name: const u8[:]) -> WellKnownHeader {
-    let len = name.len;
-    guard len >= 2 && len <= 32 && is_valid_header_name(name) else { return WellKnownHeader.Unknown; }
-    let b0 = core::to_lower_ascii_byte(name[0]);
-    for i in 63 {
-        let cand = WELL_KNOWN_HEADER_NAMES[i];
-        if cand.len == len && cand[0] == b0 && name.eq_ascii_fold(cand) {
-            return slot_to_well_known(i);
-        }
+    let n = name.len;
+    guard n >= 2 && n <= 32 else { return WellKnownHeader.Unknown; }
+    let b0 = (name[0] | 32) as u32;
+    let b1 = (name[1] | 32) as u32;
+    let b2 = (name[n - 2] | 32) as u32;
+    let b3 = (name[n - 1] | 32) as u32;
+    let bm = (name[n - 1 - (n >> 2)] | 32) as u32;
+    let sig = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) ^ (bm << 12) ^ ((n as u32) * 0x9e3779b1);
+    let slot = WK_HEADER_HASH_SLOTS[((sig * 0x442d425d) >> 24) as i64];
+    guard slot < 63 else { return WellKnownHeader.Unknown; }
+    if name.eq_ascii_fold(WELL_KNOWN_HEADER_NAMES[slot]) {
+        return slot_to_well_known(slot);
     }
     return WellKnownHeader.Unknown;
 }
@@ -703,6 +721,49 @@ fn parse_headers_with_overflow(
     return http_internal::parse_overflow_headers_loop(raw_input, src_type, map, arena, allow_obs_fold);
 }
 
+// Scans `raw[start..]` for the first CR ('\r') or LF ('\n') byte using 64-bit SWAR.
+// Returns the absolute byte offset in `raw`, or `raw.len` if neither byte is present.
+//
+// Example:
+//   raw = "GET / HTTP/1.1\r\nHost: a\r\n\r\n", start = 0
+//   returns: 14
+checkfree inline fn find_line_end_idx(raw: const u8[:], start: i64) -> i64 {
+    let n = raw.len;
+    guard start < n else { return n; }
+    var rest = if start > 0 { raw[start..] } else { raw };
+    while rest.len >= 8 {
+        let w = core::read_le_u64(rest, 0);
+        let xr = w ^ 0x0D0D0D0D0D0D0D0D;
+        let xn = w ^ 0x0A0A0A0A0A0A0A0A;
+        let mr = (xr - 0x0101010101010101) & (~xr) & 0x8080808080808080;
+        let mn = (xn - 0x0101010101010101) & (~xn) & 0x8080808080808080;
+        let hit = mr | mn;
+        if hit != 0 {
+            return (n - rest.len) + (ctz(hit) >> 3);
+        }
+        rest = rest[8..];
+    }
+    for b, k in rest {
+        if b == '\r' || b == '\n' { return (n - rest.len) + k; }
+    }
+    return n;
+}
+
+// Validates non-empty NUL-free request input and locates the byte offset after the request-line CRLF.
+//
+// Example:
+//   raw_input = "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"
+//   returns: 16, HeaderParseError.None
+fn locate_request_header_start(raw_input: const u8[:]) -> i64, HeaderParseError {
+    guard raw_input.len > 0 else { return 0, HeaderParseError.EmptyInput; }
+    if http_internal::has_embedded_nulls(raw_input) { return 0, HeaderParseError.EmbeddedNull; }
+    var header_start = find_line_end_idx(raw_input, http_internal::skip_single_preamble_empty_line(raw_input));
+    guard advance_crlf(raw_input, header_start, header_start) else {
+        return 0, HeaderParseError.MalformedStatusLine;
+    }
+    return header_start, HeaderParseError.None;
+}
+
 // Parses full HTTP/1.1 response status line and header block with configurable compatibility mode.
 //
 // Example:
@@ -716,26 +777,15 @@ fn parse_response_headers_with_mode(
 ) -> HeaderParseError {
     reset_for_keep_alive(map);
     map.valid = false;
-    guard raw_input.len > 0 else {
-        return HeaderParseError.EmptyInput;
-    }
-    if http_internal::has_embedded_nulls(raw_input) {
-        return HeaderParseError.EmbeddedNull;
-    }
+    guard raw_input.len > 0 else { return HeaderParseError.EmptyInput; }
+    if http_internal::has_embedded_nulls(raw_input) { return HeaderParseError.EmbeddedNull; }
 
-    let total = raw_input.len;
-    var line_end: i64 = 0;
-    while line_end < total && raw_input[line_end] != '\r' && raw_input[line_end] != '\n' {
-        line_end += 1;
-    }
-
+    let line_end = find_line_end_idx(raw_input, 0);
     var major: i32 = 0;
     var minor: i32 = 0;
     var code:  i32 = 0;
     let st_err = http_internal::parse_http_status_line(raw_input[..line_end], major, minor, code, mode);
-    guard is_ok(st_err) else {
-        return st_err;
-    }
+    guard is_ok(st_err) else { return st_err; }
 
     var header_start = line_end;
     guard advance_crlf(raw_input, header_start, line_end) else {
@@ -773,25 +823,15 @@ fn parse_response_headers_with_overflow(
     reset_for_keep_alive(map);
     reset_overflow_arena(arena);
     map.valid = false;
-    guard raw_input.len > 0 else {
-        return HeaderParseError.EmptyInput;
-    }
-    if http_internal::has_embedded_nulls(raw_input) {
-        return HeaderParseError.EmbeddedNull;
-    }
+    guard raw_input.len > 0 else { return HeaderParseError.EmptyInput; }
+    if http_internal::has_embedded_nulls(raw_input) { return HeaderParseError.EmbeddedNull; }
 
-    var line_end: i64 = 0;
-    while line_end < raw_input.len && raw_input[line_end] != '\r' && raw_input[line_end] != '\n' {
-        line_end++;
-    }
-
+    let line_end = find_line_end_idx(raw_input, 0);
     var major: i32 = 0;
     var minor: i32 = 0;
     var code:  i32 = 0;
     let st_err = http_internal::parse_http_status_line(raw_input[..line_end], major, minor, code);
-    guard is_ok(st_err) else {
-        return st_err;
-    }
+    guard is_ok(st_err) else { return st_err; }
 
     var header_start = line_end;
     guard advance_crlf(raw_input, header_start, line_end) else {
@@ -814,19 +854,8 @@ fn parse_response_headers_with_overflow(
 fn parse_request_headers(raw_input: const u8[:], map: HeaderMap&, allow_obs_fold: bool = false) -> HeaderParseError {
     reset_for_keep_alive(map);
     map.valid = false;
-    guard raw_input.len > 0 else { return HeaderParseError.EmptyInput; }
-    if http_internal::has_embedded_nulls(raw_input) { return HeaderParseError.EmbeddedNull; }
-
-    var line_end = http_internal::skip_single_preamble_empty_line(raw_input);
-    while line_end < raw_input.len && raw_input[line_end] != '\r' && raw_input[line_end] != '\n' {
-        line_end++;
-    }
-
-    var header_start = line_end;
-    guard advance_crlf(raw_input, header_start, line_end) else {
-        return HeaderParseError.MalformedStatusLine;
-    }
-
+    let header_start, err = locate_request_header_start(raw_input);
+    guard is_ok(err) else { return err; }
     return http_internal::parse_headers_body_validated(
         raw_input[header_start..], map, allow_obs_fold, H1ResponseParseMode.Strict,
     );
@@ -846,19 +875,8 @@ fn parse_request_headers_with_overflow(
     reset_for_keep_alive(map);
     reset_overflow_arena(arena);
     map.valid = false;
-    guard raw_input.len > 0 else { return HeaderParseError.EmptyInput; }
-    if http_internal::has_embedded_nulls(raw_input) { return HeaderParseError.EmbeddedNull; }
-
-    var line_end = http_internal::skip_single_preamble_empty_line(raw_input);
-    while line_end < raw_input.len && raw_input[line_end] != '\r' && raw_input[line_end] != '\n' {
-        line_end++;
-    }
-
-    var header_start = line_end;
-    guard advance_crlf(raw_input, header_start, line_end) else {
-        return HeaderParseError.MalformedStatusLine;
-    }
-
+    let header_start, err = locate_request_header_start(raw_input);
+    guard is_ok(err) else { return err; }
     return parse_headers_with_overflow(raw_input[header_start..], map, arena, allow_obs_fold);
 }
 

@@ -1,16 +1,16 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 429 172328 121995 1386518 15132 -1 1479
+TOTAL 429 172320 121993 1387010 15143 -1 1459
 DIR . 4 396 401 2160 31 0
 DIR auth 23 5791 4601 47571 627 31
 DIR cli 6 2319 1799 18892 119 30
 DIR client 27 10810 6643 82421 519 44
 DIR cookie 9 4108 2816 33522 439 33
-DIR core 69 24029 18085 218060 2507 164
+DIR core 69 24015 18072 217940 2507 155
 DIR dns 5 945 787 7450 161 5
 DIR fingerprint 8 1892 1324 14338 219 19
 DIR grpc 11 3943 2795 30299 367 90
 DIR h1 5 1496 1174 12182 201 16
-DIR http 54 18228 13968 146489 2356 169
+DIR http 54 18234 13979 147101 2367 158
 DIR http2 9 5719 3525 48010 417 45
 DIR http3 10 6912 4753 50927 440 70
 DIR net 42 16556 11611 132634 1266 148
@@ -126,7 +126,7 @@ FILE http/dto.goose 26 10 147 12 38 -1 0
 FILE http/early_hints.goose 139 131 1245 39 94 -1 14
 FILE http/ext_internal.goose 467 438 3943 63 94 -1 5
 FILE http/forwarded.goose 108 100 859 22 93 -1 2
-FILE http/headers.goose 1836 1204 13960 138 66 -1 3
+FILE http/headers.goose 1848 1221 14701 149 66 -1 0
 FILE http/hsts.goose 180 131 1453 37 73 -1 0
 FILE http/hsts_nvs_internal.goose 458 407 3811 64 89 -1 5
 FILE http/incremental.goose 31 30 286 22 97 -1 0
@@ -373,7 +373,7 @@ FILE core/bytes/case.goose 163 104 2087 27 64 -1 3
 FILE core/bytes/format.goose 155 116 1609 14 75 -1 0
 FILE core/bytes/json.goose 358 357 3091 76 100 -1 7
 FILE core/bytes/parse.goose 131 107 1655 49 82 -1 3
-FILE core/bytes/search.goose 618 498 5463 43 81 -1 11
+FILE core/bytes/search.goose 604 485 5343 43 80 -1 2
 FILE core/bytes/split.goose 161 119 1344 93 74 -1 3
 FILE core/bytes/trim.goose 85 66 699 15 78 -1 5
 FILE core/bytes/utf8.goose 220 182 2340 49 83 -1 4
@@ -437,8 +437,8 @@ FILE http/cache/store_internal.goose 543 377 4363 16 69 -1 0
 FILE http/cache/validators.goose 169 139 1302 38 82 -1 4
 FILE http/headers/chunked.goose 214 179 1492 56 84 -1 10
 FILE http/headers/chunked_fsm.goose 484 343 3127 52 71 -1 4
-FILE http/headers/internal.goose 702 507 5293 46 72 -1 11
-FILE http/headers/lexical.goose 441 347 3712 47 79 -1 7
+FILE http/headers/internal.goose 694 499 5183 46 72 -1 7
+FILE http/headers/lexical.goose 443 349 3693 47 79 -1 3
 FILE http/headers/perfect_hash.goose 69 35 512 12 51 -1 0
 FILE http/headers/wire_internal.goose 418 301 3272 50 72 -1 4
 FILE net/driver/af_xdp.goose 404 271 3059 21 67 -1 5

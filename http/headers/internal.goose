@@ -49,13 +49,8 @@ inline fn siphash_round(v0: u64&, v1: u64&, v2: u64&, v3: u64&) {
     v2 = core::rotl64(v2, 32);
 }
 
-inline fn read_le_u64_lower(key: const u8[:], off: i64) -> u64 {
-    var m: u64 = 0;
-    for j in 8 {
-        let b = core::to_lower_ascii_byte(key[off + j]);
-        m |= (b as u64) << ((j * 8) as u32);
-    }
-    return m;
+checkfree inline fn read_le_u64_lower(key: const u8[:], off: i64) -> u64 {
+    return core::swar_to_lower_64(core::read_le_u64(key, off));
 }
 
 // Keyed SipHash-1-3 over ASCII-lowercased header names (DoS collision defense).
@@ -372,8 +367,7 @@ fn parse_overflow_headers_loop(
             break;
         }
 
-        let rel_end = find_any(active_buf[cursor..], http::CRLF_SET);
-        let line_end = if rel_end >= 0 { cursor + rel_end } else { buf_len };
+        let line_end = http::find_line_end_idx(active_buf, cursor);
         let line = active_buf[cursor..line_end];
         let is_lead_ws = line.len == 0 || active_buf[cursor] == ' ' || active_buf[cursor] == '\t';
         if is_lead_ws {
@@ -480,12 +474,12 @@ fn parse_http_status_line(
             return http::HeaderParseError.MalformedStatusLine;
         }
     } else {
-        while sp_idx < status_line.len && status_line[sp_idx] == ' ' {
-            sp_idx = core::add_sat_i64(sp_idx, 1);
+        let slen = status_line.len;
+        while sp_idx < slen && status_line[sp_idx] == ' ' {
+            sp_idx += 1;
         }
-        let sc_end_chk = core::add_sat_i64(sp_idx, 3);
-        guard sc_end_chk <= status_line.len &&
-              (sc_end_chk == status_line.len || status_line[sc_end_chk] == ' ') else {
+        let sc_end_chk = sp_idx + 3;
+        guard sc_end_chk <= slen && (sc_end_chk == slen || status_line[sc_end_chk] == ' ') else {
             return http::HeaderParseError.MalformedStatusLine;
         }
     }
@@ -749,15 +743,14 @@ fn should_update_header_304(entry_flags: u8, name: const u8[:]) -> bool {
 inline fn consume_empty_header_terminator(buf: const u8[:], cursor: i64&) -> i32 {
     let b = buf[cursor];
     if b == '\r' {
-        let next_c = core::add_sat_i64(cursor, 1);
-        if next_c < buf.len && buf[next_c] == '\n' {
-            cursor = core::add_sat_i64(cursor, 2);
+        if cursor + 1 < buf.len && buf[cursor + 1] == '\n' {
+            cursor += 2;
             return 1;
         }
         return -1;
     }
     if b == '\n' {
-        cursor = core::add_sat_i64(cursor, 1);
+        cursor += 1;
         return 1;
     }
     return 0;
@@ -793,8 +786,7 @@ fn parse_headers_body_validated(
             break;
         }
 
-        let rel_end = find_any(map.raw_buf[cursor..], http::CRLF_SET);
-        let line_end = if rel_end >= 0 { core::add_sat_i64(cursor, rel_end) } else { buf_len };
+        let line_end = http::find_line_end_idx(map.raw_buf[..], cursor);
         let line_err = process_header_line(
             map.raw_buf[..], cursor, line_end, allow_obs_fold, map, is_first_header, prev_was_dup_cl, mode,
         );
