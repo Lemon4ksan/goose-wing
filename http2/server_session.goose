@@ -95,7 +95,7 @@ struct H2EdgeEventNode {
 }
 
 struct H2EdgeSlot {
-    in_use:                        bool                     = false,
+    active:                        bool                     = false,
     generation:                    u64                      = 0,
     preface_done:                  bool                     = false,
     first_settings_received:       bool                     = false,
@@ -148,32 +148,18 @@ var g_h2_edge_hpack_scratch: u8[>..]              = [];
 // ---- Slot & Arena Lifecycle Helpers --------------------------------------
 
 fn lookup_live_edge_slot_idx(sess: const H2EdgeSession&) -> i64 {
-    guard sess.generation != 0 && sess.slot_idx >= 0 && sess.slot_idx < g_h2_edge_slots.len else {
-        return -1;
-    }
-    let slot .= g_h2_edge_slots[sess.slot_idx];
-    guard slot.in_use && slot.generation == sess.generation else {
-        return -1;
-    }
-    return sess.slot_idx;
+    return core::lookup_gen_slot(g_h2_edge_slots, sess);
 }
 
 fn alloc_edge_hdr_buf() -> i64 {
-    guard g_h2_edge_live_hdrs < H2_EDGE_MAX_GLOBAL_HDR_BUFS else { return -1; }
-    if g_h2_edge_free_hdr >= 0 {
-        let idx = g_h2_edge_free_hdr;
-        let hb .= g_h2_edge_hdr_bufs[idx];
-        g_h2_edge_free_hdr = hb.next_idx;
-        hb.next_idx = -1;
-        hb.in_use = true;
-        hb.entries.clear();
-        hb.raw.clear();
-        g_h2_edge_live_hdrs = core::add_sat_i64(g_h2_edge_live_hdrs, 1);
-        return idx;
-    }
-    let idx = g_h2_edge_hdr_bufs.len;
-    g_h2_edge_hdr_bufs.push(H2EdgeHdrBuf { in_use: true, .. });
-    g_h2_edge_live_hdrs = core::add_sat_i64(g_h2_edge_live_hdrs, 1);
+    let idx = core::intrusive_acquire_bounded(
+        g_h2_edge_hdr_bufs, g_h2_edge_free_hdr, g_h2_edge_live_hdrs, H2_EDGE_MAX_GLOBAL_HDR_BUFS,
+    );
+    guard idx >= 0 else { return -1; }
+    let hb .= g_h2_edge_hdr_bufs[idx];
+    hb.in_use = true;
+    hb.entries.clear();
+    hb.raw.clear();
     return idx;
 }
 
@@ -182,13 +168,10 @@ fn free_edge_hdr_buf(h_idx: i64) {
     let hb .= g_h2_edge_hdr_bufs[h_idx];
     guard hb.in_use else { return; }
     hb.entries.clear();
-    if hb.raw.len > 0 {
-        core::secure_zeroize_slice(hb.raw[..]);
-    }
+    if hb.raw.len > 0 { core::secure_zeroize_slice(hb.raw[..]); }
     hb.raw.clear();
     hb.in_use = false;
-    hb.next_idx = g_h2_edge_free_hdr;
-    g_h2_edge_free_hdr = h_idx;
+    core::intrusive_release(g_h2_edge_hdr_bufs, g_h2_edge_free_hdr, h_idx);
     g_h2_edge_live_hdrs = core::sub_sat_i64(g_h2_edge_live_hdrs, 1);
 }
 
@@ -198,28 +181,19 @@ fn free_edge_data_chunk(c_idx: i64) {
     guard ch.in_use else { return; }
     ch.buf.clear();
     ch.in_use = false;
-    ch.next_idx = g_h2_edge_free_chunk;
-    g_h2_edge_free_chunk = c_idx;
+    core::intrusive_release(g_h2_edge_data_chunks, g_h2_edge_free_chunk, c_idx);
     g_h2_edge_live_chunks = core::sub_sat_i64(g_h2_edge_live_chunks, 1);
 }
 
 fn alloc_edge_data_chunk(payload: const u8[:]) -> i64 {
     guard payload.len <= H2_EDGE_EV_DATA_CAP else { return -1; }
-    guard g_h2_edge_live_chunks < H2_EDGE_MAX_GLOBAL_CHUNKS else { return -1; }
-    var c_idx: i64 = -1;
-    if g_h2_edge_free_chunk >= 0 {
-        c_idx = g_h2_edge_free_chunk;
-        let ch .= g_h2_edge_data_chunks[c_idx];
-        g_h2_edge_free_chunk = ch.next_idx;
-        ch.next_idx = -1;
-        ch.in_use = true;
-        ch.buf.clear();
-    } else {
-        c_idx = g_h2_edge_data_chunks.len;
-        g_h2_edge_data_chunks.push(H2EdgeDataChunk { in_use: true, .. });
-    }
-    g_h2_edge_live_chunks = core::add_sat_i64(g_h2_edge_live_chunks, 1);
-    guard g_h2_edge_data_chunks[c_idx].buf.try_set(payload) else {
+    let c_idx = core::intrusive_acquire_bounded(
+        g_h2_edge_data_chunks, g_h2_edge_free_chunk, g_h2_edge_live_chunks, H2_EDGE_MAX_GLOBAL_CHUNKS,
+    );
+    guard c_idx >= 0 else { return -1; }
+    let ch .= g_h2_edge_data_chunks[c_idx];
+    ch.in_use = true;
+    guard ch.buf.try_set(payload) else {
         free_edge_data_chunk(c_idx);
         return -1;
     }
@@ -227,19 +201,12 @@ fn alloc_edge_data_chunk(payload: const u8[:]) -> i64 {
 }
 
 fn alloc_edge_event_node(allow_fatal: bool = false) -> i64 {
-    if !allow_fatal && g_h2_edge_live_events >= H2_EDGE_MAX_GLOBAL_EVENTS {
-        return -1;
-    }
-    if g_h2_edge_free_event >= 0 {
-        let idx = g_h2_edge_free_event;
-        g_h2_edge_free_event = g_h2_edge_events[idx].next_idx;
-        g_h2_edge_events[idx] = H2EdgeEventNode { active: true, .. };
-        g_h2_edge_live_events = core::add_sat_i64(g_h2_edge_live_events, 1);
-        return idx;
-    }
-    let idx = g_h2_edge_events.len;
-    g_h2_edge_events.push(H2EdgeEventNode { active: true, .. });
-    g_h2_edge_live_events = core::add_sat_i64(g_h2_edge_live_events, 1);
+    let limit = if allow_fatal { 0 } else { H2_EDGE_MAX_GLOBAL_EVENTS };
+    let idx = core::intrusive_acquire_bounded(
+        g_h2_edge_events, g_h2_edge_free_event, g_h2_edge_live_events, limit,
+    );
+    guard idx >= 0 else { return -1; }
+    g_h2_edge_events[idx] = H2EdgeEventNode { active: true, .. };
     return idx;
 }
 
@@ -247,26 +214,19 @@ fn free_edge_event_node(ev_idx: i64) {
     guard ev_idx >= 0 && ev_idx < g_h2_edge_events.len else { return; }
     let node .= g_h2_edge_events[ev_idx];
     guard node.active else { return; }
-    if node.header_slot >= 0 {
-        free_edge_hdr_buf(node.header_slot);
-    }
-    if node.chunk_idx >= 0 {
-        free_edge_data_chunk(node.chunk_idx);
-    }
-    g_h2_edge_events[ev_idx] = H2EdgeEventNode { next_idx: g_h2_edge_free_event, .. };
-    g_h2_edge_free_event = ev_idx;
+    if node.header_slot >= 0 { free_edge_hdr_buf(node.header_slot); }
+    if node.chunk_idx >= 0 { free_edge_data_chunk(node.chunk_idx); }
+    g_h2_edge_events[ev_idx] = H2EdgeEventNode { .. };
+    core::intrusive_release(g_h2_edge_events, g_h2_edge_free_event, ev_idx);
     g_h2_edge_live_events = core::sub_sat_i64(g_h2_edge_live_events, 1);
 }
 
 fn clear_slot_event_queue(slot: H2EdgeSlot&) {
-    var cur = slot.ev_head;
+    var cur = core::fifo_pop(g_h2_edge_events, slot.ev_head, slot.ev_tail);
     while cur >= 0 {
-        let nxt = g_h2_edge_events[cur].next_idx;
         free_edge_event_node(cur);
-        cur = nxt;
+        cur = core::fifo_pop(g_h2_edge_events, slot.ev_head, slot.ev_tail);
     }
-    slot.ev_head = -1;
-    slot.ev_tail = -1;
     slot.queued_events = 0;
     slot.queued_data_chunks = 0;
     slot.pending_data_bytes = 0;
@@ -312,14 +272,7 @@ fn enqueue_edge_event(
     node.chunk_idx = chunk_idx;
     node.end_stream = end_stream;
     node.error_code = error_code;
-    node.next_idx = -1;
-
-    if slot.ev_tail >= 0 {
-        g_h2_edge_events[slot.ev_tail].next_idx = ev_idx;
-    } else {
-        slot.ev_head = ev_idx;
-    }
-    slot.ev_tail = ev_idx;
+    core::fifo_push(g_h2_edge_events, slot.ev_head, slot.ev_tail, ev_idx);
     slot.queued_events = core::add_sat_i64(slot.queued_events, 1);
     if chunk_idx >= 0 {
         slot.queued_data_chunks = core::add_sat_i64(slot.queued_data_chunks, 1);
@@ -1473,11 +1426,9 @@ fn current_edge_ms() -> u64 {
 }
 
 fn alloc_edge_slot_idx() -> i64, u64 {
-    let next_gen = if g_h2_edge_next_gen == 0xFFFFFFFFFFFFFFFF { 1 } else { core::add_sat_u64(g_h2_edge_next_gen, 1) };
-    g_h2_edge_next_gen = next_gen;
-
+    let next_gen = core::next_generation(g_h2_edge_next_gen);
     for i in g_h2_edge_slots.len {
-        if !g_h2_edge_slots[i].in_use {
+        if !g_h2_edge_slots[i].active {
             return i, next_gen;
         }
     }
@@ -1497,7 +1448,7 @@ fn h2_edge_open(max_concurrent_streams: u32 = 128, initial_window_size: u32 = 65
 
     let slot .= g_h2_edge_slots[idx];
     slot = H2EdgeSlot {
-        in_use:     true,
+        active:     true,
         generation: next_gen,
         conn:       new_h2_connection(now_ms, H2_EDGE_MAX_HEADER_LIST, false),
         hpack_enc:  new_dynamic_table(rfc::HPACK_DEFAULT_MAX_DYN_SIZE),
@@ -1587,14 +1538,10 @@ fn pop_edge_event_head(
     let idx = lookup_live_edge_slot_idx(sess);
     guard idx >= 0 else { return false; }
     let slot .= g_h2_edge_slots[idx];
-    let ev_idx = slot.ev_head;
+    let ev_idx = core::fifo_pop(g_h2_edge_events, slot.ev_head, slot.ev_tail);
     guard ev_idx >= 0 else { return false; }
 
     let node = g_h2_edge_events[ev_idx];
-    slot.ev_head = node.next_idx;
-    if slot.ev_head < 0 {
-        slot.ev_tail = -1;
-    }
     slot.queued_events = core::sub_sat_i64(slot.queued_events, 1);
     if node.chunk_idx >= 0 {
         let chunk_len = g_h2_edge_data_chunks[node.chunk_idx].buf.len;
