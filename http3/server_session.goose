@@ -146,7 +146,7 @@ struct H3EdgeHdrAccum {
 
 struct H3EdgeQueuedEvent {
     in_use:     bool            = false,
-    next_ev:    i64             = -1,
+    next_idx:   i64             = -1,
     kind:       H3EdgeEventKind = H3EdgeEventKind.None,
     stream_id:  u64             = 0,
     hdr_idx:    i64             = -1,
@@ -256,61 +256,28 @@ var g_h3_edge_replay_scratch: u8[..16384] = [];
 var g_h3_edge_cookie_scratch: u8[>..]     = [];
 var g_h3_resp_qpack_scratch:  u8[>..]     = [];
 
-fn next_h3_edge_generation() -> u64 {
-    let gen = g_h3_edge_next_gen;
-    g_h3_edge_next_gen += 1;
-    if g_h3_edge_next_gen == 0 {
-        g_h3_edge_next_gen = 1;
-    }
-    return gen;
-}
-
-fn pop_free_index(free_list: i64[>..]&) -> i64, bool {
-    if free_list.len == 0 {
-        return -1, false;
-    }
-    let last_pos = core::sub_sat_i64(free_list.len, 1);
-    let idx = free_list[last_pos];
-    free_list.pop();
-    return idx, true;
-}
-
 fn resolve_h3_edge_slot(sess: const H3EdgeSession&) -> i64, bool {
-    if sess.generation == 0 || sess.slot_idx < 0 || sess.slot_idx >= g_h3_edge_slots.len {
-        return -1, false;
-    }
-    let slot .= g_h3_edge_slots[sess.slot_idx];
-    if !slot.active || slot.generation != sess.generation {
-        return -1, false;
-    }
-    return sess.slot_idx, true;
+    let idx = core::lookup_gen_slot(g_h3_edge_slots, sess);
+    return idx, idx >= 0;
 }
 
 fn alloc_h3_chunk() -> i64 {
-    let live_chunks = core::sub_sat_i64(g_h3_edge_chunks.len, g_h3_edge_free_chunks.len);
-    guard live_chunks < H3_EDGE_MAX_GLOBAL_CHUNKS else { return -1; }
-    let idx, has_free = pop_free_index(g_h3_edge_free_chunks);
-    if has_free {
-        g_h3_edge_chunks[idx].in_use = true;
-        g_h3_edge_chunks[idx].next_chunk = -1;
-        g_h3_edge_chunks[idx].buf.clear();
-        return idx;
-    }
-    let new_idx = g_h3_edge_chunks.len;
-    g_h3_edge_chunks.push(H3EdgeChunk { in_use: true });
-    return new_idx;
+    let idx = core::freelist_acquire(g_h3_edge_chunks, g_h3_edge_free_chunks, H3_EDGE_MAX_GLOBAL_CHUNKS);
+    guard idx >= 0 else { return -1; }
+    let ch .= g_h3_edge_chunks[idx];
+    ch.in_use = true;
+    ch.next_chunk = -1;
+    ch.buf.clear();
+    return idx;
 }
 
 fn free_h3_chunk(idx: i64) {
-    if idx < 0 || idx >= g_h3_edge_chunks.len || !g_h3_edge_chunks[idx].in_use {
-        return;
-    }
-    g_h3_edge_chunks[idx].in_use = false;
-    g_h3_edge_chunks[idx].next_chunk = -1;
-    if g_h3_edge_chunks[idx].buf.len > 0 {
-        core::secure_zeroize_slice(g_h3_edge_chunks[idx].buf[..]);
-    }
-    g_h3_edge_chunks[idx].buf.clear();
+    guard idx >= 0 && idx < g_h3_edge_chunks.len && g_h3_edge_chunks[idx].in_use else { return; }
+    let ch .= g_h3_edge_chunks[idx];
+    ch.in_use = false;
+    ch.next_chunk = -1;
+    if ch.buf.len > 0 { core::secure_zeroize_slice(ch.buf[..]); }
+    ch.buf.clear();
     g_h3_edge_free_chunks.push(idx);
 }
 
@@ -324,70 +291,48 @@ fn free_h3_chunk_chain(head: i64) {
 }
 
 fn alloc_h3_hdr_accum() -> i64 {
-    let idx, has_free = pop_free_index(g_h3_edge_free_hdr_accums);
-    if has_free {
-        g_h3_edge_hdr_accums[idx].in_use = true;
-        g_h3_edge_hdr_accums[idx].buf.clear();
-        return idx;
-    }
-    let new_idx = g_h3_edge_hdr_accums.len;
-    g_h3_edge_hdr_accums.push(H3EdgeHdrAccum { in_use: true });
-    return new_idx;
+    let idx = core::freelist_acquire(g_h3_edge_hdr_accums, g_h3_edge_free_hdr_accums);
+    let acc .= g_h3_edge_hdr_accums[idx];
+    acc.in_use = true;
+    acc.buf.clear();
+    return idx;
 }
 
 fn free_h3_hdr_accum(idx: i64) {
-    if idx < 0 || idx >= g_h3_edge_hdr_accums.len || !g_h3_edge_hdr_accums[idx].in_use {
-        return;
-    }
-    g_h3_edge_hdr_accums[idx].in_use = false;
-    core::secure_zeroize_slice(g_h3_edge_hdr_accums[idx].buf[..]);
-    g_h3_edge_hdr_accums[idx].buf.clear();
+    guard idx >= 0 && idx < g_h3_edge_hdr_accums.len && g_h3_edge_hdr_accums[idx].in_use else { return; }
+    let acc .= g_h3_edge_hdr_accums[idx];
+    acc.in_use = false;
+    core::secure_zeroize_slice(acc.buf[..]);
+    acc.buf.clear();
     g_h3_edge_free_hdr_accums.push(idx);
 }
 
 fn alloc_h3_hdr_buf() -> i64 {
-    let live_hdrs = core::sub_sat_i64(g_h3_edge_hdr_bufs.len, g_h3_edge_free_hdrs.len);
-    guard live_hdrs < H3_EDGE_MAX_GLOBAL_HDR_BUFS else { return -1; }
-    let idx, has_free = pop_free_index(g_h3_edge_free_hdrs);
-    if has_free {
-        let slot .= g_h3_edge_hdr_bufs[idx];
-        slot.in_use = true;
-        slot.entries.clear();
-        slot.raw.clear();
-        return idx;
-    }
-    let new_idx = g_h3_edge_hdr_bufs.len;
-    g_h3_edge_hdr_bufs.push(H3EdgeHdrBuf { in_use: true });
-    return new_idx;
+    let idx = core::freelist_acquire(g_h3_edge_hdr_bufs, g_h3_edge_free_hdrs, H3_EDGE_MAX_GLOBAL_HDR_BUFS);
+    guard idx >= 0 else { return -1; }
+    let slot .= g_h3_edge_hdr_bufs[idx];
+    slot.in_use = true;
+    slot.entries.clear();
+    slot.raw.clear();
+    return idx;
 }
 
 fn free_h3_hdr_buf(idx: i64) {
-    if idx < 0 || idx >= g_h3_edge_hdr_bufs.len || !g_h3_edge_hdr_bufs[idx].in_use {
-        return;
-    }
+    guard idx >= 0 && idx < g_h3_edge_hdr_bufs.len && g_h3_edge_hdr_bufs[idx].in_use else { return; }
     let hb .= g_h3_edge_hdr_bufs[idx];
     hb.in_use = false;
     hb.entries.clear();
-    if hb.raw.len > 0 {
-        core::secure_zeroize_slice(hb.raw[..]);
-    }
+    if hb.raw.len > 0 { core::secure_zeroize_slice(hb.raw[..]); }
     hb.raw.clear();
     g_h3_edge_free_hdrs.push(idx);
 }
 
 fn alloc_h3_event_node(allow_fatal: bool = false) -> i64 {
-    let live_events = core::sub_sat_i64(g_h3_edge_events.len, g_h3_edge_free_events.len);
-    if !allow_fatal && live_events >= H3_EDGE_MAX_GLOBAL_EVENTS {
-        return -1;
-    }
-    let idx, has_free = pop_free_index(g_h3_edge_free_events);
-    if has_free {
-        g_h3_edge_events[idx] = H3EdgeQueuedEvent { in_use: true };
-        return idx;
-    }
-    let new_idx = g_h3_edge_events.len;
-    g_h3_edge_events.push(H3EdgeQueuedEvent { in_use: true });
-    return new_idx;
+    let limit = if allow_fatal { 0 } else { H3_EDGE_MAX_GLOBAL_EVENTS };
+    let idx = core::freelist_acquire(g_h3_edge_events, g_h3_edge_free_events, limit);
+    guard idx >= 0 else { return -1; }
+    g_h3_edge_events[idx] = H3EdgeQueuedEvent { in_use: true, .. };
+    return idx;
 }
 
 fn free_h3_event_node(idx: i64) {
@@ -439,19 +384,12 @@ fn enqueue_h3_event(
     ev.chunk_idx = chunk_idx;
     ev.end_stream = end_stream;
     ev.error_code = error_code;
-    ev.next_ev = -1;
 
     slot.queued_events = core::add_sat_i64(slot.queued_events, 1);
     if chunk_idx >= 0 {
         slot.queued_data_chunks = core::add_sat_i64(slot.queued_data_chunks, 1);
     }
-    if slot.ev_tail < 0 {
-        slot.ev_head = ev_idx;
-        slot.ev_tail = ev_idx;
-        return true;
-    }
-    g_h3_edge_events[slot.ev_tail].next_ev = ev_idx;
-    slot.ev_tail = ev_idx;
+    core::fifo_push(g_h3_edge_events, slot.ev_head, slot.ev_tail, ev_idx);
     return true;
 }
 
@@ -712,16 +650,8 @@ fn find_or_create_h3_stream(slot_idx: i64, stream_id: u64) -> i64, bool {
     if slot.stream_count >= H3_EDGE_MAX_RETAINED_STREAMS {
         return -1, false;
     }
-    let free_idx, has_free = pop_free_index(g_h3_edge_free_streams);
-    var st_idx: i64 = -1;
-    if has_free {
-        st_idx = free_idx;
-        g_h3_edge_streams[st_idx] = H3EdgeStreamSlot { in_use: true, stream_id: stream_id };
-    } else {
-        st_idx = g_h3_edge_streams.len;
-        g_h3_edge_streams.push(H3EdgeStreamSlot { in_use: true, stream_id: stream_id });
-    }
-    g_h3_edge_streams[st_idx].next_stream = slot.stream_head;
+    let st_idx = core::freelist_acquire(g_h3_edge_streams, g_h3_edge_free_streams);
+    g_h3_edge_streams[st_idx] = H3EdgeStreamSlot { in_use: true, stream_id: stream_id, next_stream: slot.stream_head };
     slot.stream_head = st_idx;
     slot.stream_count = core::add_sat_i64(slot.stream_count, 1);
     return st_idx, true;
@@ -729,15 +659,8 @@ fn find_or_create_h3_stream(slot_idx: i64, stream_id: u64) -> i64, bool {
 
 // Opens a new streaming HTTP/3 server edge session.
 fn h3_edge_open() -> H3EdgeSession {
-    let gen = next_h3_edge_generation();
-    let free_idx, has_free = pop_free_index(g_h3_edge_free_slots);
-    var idx: i64 = -1;
-    if has_free {
-        idx = free_idx;
-    } else {
-        idx = g_h3_edge_slots.len;
-        g_h3_edge_slots.push(H3EdgeSlot { .. });
-    }
+    let gen = core::next_generation(g_h3_edge_next_gen);
+    let idx = core::freelist_acquire(g_h3_edge_slots, g_h3_edge_free_slots);
     reset_h3_edge_slot(idx, gen);
     return H3EdgeSession { slot_idx: idx, generation: gen };
 }
@@ -827,11 +750,10 @@ fn h3_edge_close(sess: H3EdgeSession&) {
         free_h3_stream_slot(st);
         st = next_st;
     }
-    var ev = slot.ev_head;
+    var ev = core::fifo_pop(g_h3_edge_events, slot.ev_head, slot.ev_tail);
     while ev >= 0 {
-        let next_ev = g_h3_edge_events[ev].next_ev;
         free_h3_event_node(ev);
-        ev = next_ev;
+        ev = core::fifo_pop(g_h3_edge_events, slot.ev_head, slot.ev_tail);
     }
     clear_ignored_uni_streams(slot);
     if slot.qenc_rx_buf.len > 0 { core::secure_zeroize_slice(slot.qenc_rx_buf[..]); }
@@ -859,28 +781,13 @@ fn is_ignored_uni_stream(slot: const H3EdgeSlot&, stream_id: u64) -> bool {
 }
 
 fn add_ignored_uni_stream(slot: H3EdgeSlot&, stream_id: u64) -> bool {
-    if slot.ignored_uni_count >= H3_EDGE_MAX_IGNORED_UNI {
-        return false;
-    }
-    let free_idx, has_free = pop_free_index(g_h3_edge_free_ignored_uni);
-    var node_idx: i64 = -1;
-    if has_free {
-        node_idx = free_idx;
-        g_h3_edge_ignored_uni[node_idx] = H3EdgeIgnoredUni {
-            in_use:    true,
-            next_idx:  slot.ignored_uni_head,
-            stream_id: stream_id,
-        };
-    } else {
-        node_idx = g_h3_edge_ignored_uni.len;
-        g_h3_edge_ignored_uni.push(
-            H3EdgeIgnoredUni {
-                in_use:    true,
-                next_idx:  slot.ignored_uni_head,
-                stream_id: stream_id,
-            },
-        );
-    }
+    guard slot.ignored_uni_count < H3_EDGE_MAX_IGNORED_UNI else { return false; }
+    let node_idx = core::freelist_acquire(g_h3_edge_ignored_uni, g_h3_edge_free_ignored_uni);
+    g_h3_edge_ignored_uni[node_idx] = H3EdgeIgnoredUni {
+        in_use:    true,
+        next_idx:  slot.ignored_uni_head,
+        stream_id: stream_id,
+    };
     slot.ignored_uni_head = node_idx;
     slot.ignored_uni_count = core::add_sat_i64(slot.ignored_uni_count, 1);
     return true;
@@ -2607,15 +2514,9 @@ fn pop_h3_event_for_poll(sess: H3EdgeSession&) -> i64, i64, bool {
         return -1, -1, false;
     }
     let slot .= g_h3_edge_slots[slot_idx];
-    if slot.ev_head < 0 {
-        return -1, -1, false;
-    }
-    let ev_idx = slot.ev_head;
+    let ev_idx = core::fifo_pop(g_h3_edge_events, slot.ev_head, slot.ev_tail);
+    guard ev_idx >= 0 else { return -1, -1, false; }
     let ev .= g_h3_edge_events[ev_idx];
-    slot.ev_head = ev.next_ev;
-    if slot.ev_head < 0 {
-        slot.ev_tail = -1;
-    }
     slot.queued_events = core::sub_sat_i64(slot.queued_events, 1);
     if ev.chunk_idx >= 0 {
         slot.queued_data_chunks = core::sub_sat_i64(slot.queued_data_chunks, 1);

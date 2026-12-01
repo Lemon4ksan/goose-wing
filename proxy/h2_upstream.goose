@@ -134,7 +134,7 @@ struct H2UpHeaderNode {
 struct H2UpSlot {
     active:                      bool                = false,
     generation:                  u64                 = 0,
-    free_next:                   i64                 = -1,
+    next_idx:                    i64                 = -1,
     cfg:                         H2UpstreamConfig    = H2UpstreamConfig { .. },
     conn:                        http2::Connection   = http2::new_h2_connection(0, H2_UP_DEF_HDR_LIST, false),
     peer_max_concurrent_streams: u32                 = 128,
@@ -183,66 +183,33 @@ var g_h2_up_free_chunk: i32                 = H2_UP_INVALID_IDX;
 // ---- Pool & Slot Helpers ---------------------------------------------------
 
 fn resolve_up_slot_idx(sess: const H2UpstreamSession&) -> i64 {
-    if sess.slot_idx < 0 || sess.slot_idx >= g_h2_up_slots.len || sess.generation == 0 {
-        return -1;
-    }
-    let slot .= g_h2_up_slots[sess.slot_idx];
-    if !slot.active || slot.generation != sess.generation {
-        return -1;
-    }
-    return sess.slot_idx;
+    return core::lookup_gen_slot(g_h2_up_slots, sess);
 }
 
 fn alloc_up_event(kind: H2UpstreamEventKind, sid: u32) -> i32 {
-    if g_h2_up_free_ev != H2_UP_INVALID_IDX {
-        let idx = g_h2_up_free_ev;
-        let node .= g_h2_up_events[idx];
-        g_h2_up_free_ev = node.next_idx;
-        node = H2UpEventNode { kind: kind, stream_id: sid, .. };
-        return idx;
-    }
-    let idx = g_h2_up_events.len as i32;
-    g_h2_up_events.push(H2UpEventNode { kind: kind, stream_id: sid, .. });
+    let idx = core::intrusive_acquire(g_h2_up_events, g_h2_up_free_ev);
+    g_h2_up_events[idx] = H2UpEventNode { kind: kind, stream_id: sid, .. };
     return idx;
 }
 
 fn alloc_up_hdr() -> i32 {
-    if g_h2_up_free_hdr != H2_UP_INVALID_IDX {
-        let idx = g_h2_up_free_hdr;
-        let node .= g_h2_up_headers[idx];
-        g_h2_up_free_hdr = node.next_idx;
-        node = H2UpHeaderNode { .. };
-        return idx;
-    }
-    let idx = g_h2_up_headers.len as i32;
-    g_h2_up_headers.push(H2UpHeaderNode { .. });
+    let idx = core::intrusive_acquire(g_h2_up_headers, g_h2_up_free_hdr);
+    g_h2_up_headers[idx] = H2UpHeaderNode { .. };
     return idx;
 }
 
 fn recycle_up_hdr(hdr_idx: i32) {
-    if hdr_idx < 0 || hdr_idx >= (g_h2_up_headers.len as i32) {
-        return;
-    }
+    guard hdr_idx >= 0 && hdr_idx < (g_h2_up_headers.len as i32) else { return; }
     let node .= g_h2_up_headers[hdr_idx];
     core::secure_zeroize_slice(node.hdr.raw_buf[..]);
     node.hdr = http::HeaderMap { .. };
-    node.next_idx = g_h2_up_free_hdr;
-    g_h2_up_free_hdr = hdr_idx;
+    core::intrusive_release(g_h2_up_headers, g_h2_up_free_hdr, hdr_idx);
 }
 
 fn alloc_up_chunk(data: const u8[:]) -> i32 {
-    if data.len > H2_UP_MAX_CHUNK_DATA {
-        return H2_UP_INVALID_IDX;
-    }
-    var idx = g_h2_up_free_chunk;
-    if idx != H2_UP_INVALID_IDX {
-        g_h2_up_free_chunk = g_h2_up_chunks[idx].next_idx;
-    } else {
-        idx = g_h2_up_chunks.len as i32;
-        g_h2_up_chunks.push(H2UpDataChunk { .. });
-    }
+    guard data.len <= H2_UP_MAX_CHUNK_DATA else { return H2_UP_INVALID_IDX; }
+    let idx = core::intrusive_acquire(g_h2_up_chunks, g_h2_up_free_chunk);
     let ch .= g_h2_up_chunks[idx];
-    ch.next_idx = H2_UP_INVALID_IDX;
     ch.len = data.len;
     for i in data.len {
         ch.data[i] = data[i];
@@ -251,22 +218,17 @@ fn alloc_up_chunk(data: const u8[:]) -> i32 {
 }
 
 fn recycle_up_chunk(chunk_idx: i32) {
-    if chunk_idx < 0 || chunk_idx >= (g_h2_up_chunks.len as i32) {
-        return;
-    }
+    guard chunk_idx >= 0 && chunk_idx < (g_h2_up_chunks.len as i32) else { return; }
     let ch .= g_h2_up_chunks[chunk_idx];
     if ch.len > 0 && ch.len <= H2_UP_MAX_CHUNK_DATA {
         core::secure_zeroize_slice(ch.data[..ch.len]);
     }
     ch.len = 0;
-    ch.next_idx = g_h2_up_free_chunk;
-    g_h2_up_free_chunk = chunk_idx;
+    core::intrusive_release(g_h2_up_chunks, g_h2_up_free_chunk, chunk_idx);
 }
 
 fn recycle_up_event_node(ev_idx: i32) {
-    if ev_idx < 0 || ev_idx >= (g_h2_up_events.len as i32) {
-        return;
-    }
+    guard ev_idx >= 0 && ev_idx < (g_h2_up_events.len as i32) else { return; }
     let node .= g_h2_up_events[ev_idx];
     if node.hdr_idx != H2_UP_INVALID_IDX {
         recycle_up_hdr(node.hdr_idx);
@@ -277,20 +239,11 @@ fn recycle_up_event_node(ev_idx: i32) {
         node.chunk_idx = H2_UP_INVALID_IDX;
     }
     node.kind = H2UpstreamEventKind.None;
-    node.next_idx = g_h2_up_free_ev;
-    g_h2_up_free_ev = ev_idx;
+    core::intrusive_release(g_h2_up_events, g_h2_up_free_ev, ev_idx);
 }
 
 fn push_up_event(slot: H2UpSlot&, ev_idx: i32) {
-    let node .= g_h2_up_events[ev_idx];
-    node.next_idx = H2_UP_INVALID_IDX;
-    if slot.ev_head == H2_UP_INVALID_IDX {
-        slot.ev_head = ev_idx;
-        slot.ev_tail = ev_idx;
-        return;
-    }
-    g_h2_up_events[slot.ev_tail].next_idx = ev_idx;
-    slot.ev_tail = ev_idx;
+    core::fifo_push(g_h2_up_events, slot.ev_head, slot.ev_tail, ev_idx);
 }
 
 fn emit_up_frame(
@@ -411,22 +364,8 @@ fn reset_up_slot(slot: H2UpSlot&, raw_cfg: const H2UpstreamConfig&, gen: u64) {
 
 // Opens a pooled upstream HTTP/2 client session and queues client connection preface + SETTINGS.
 fn h2_upstream_open(cfg: H2UpstreamConfig) -> H2UpstreamSession {
-    var slot_idx: i64 = -1;
-    if g_h2_up_free_slot >= 0 {
-        slot_idx = g_h2_up_free_slot;
-        g_h2_up_free_slot = g_h2_up_slots[slot_idx].free_next;
-    } else {
-        slot_idx = g_h2_up_slots.len;
-        g_h2_up_slots.push(H2UpSlot { .. });
-    }
-    var gen = g_h2_up_next_gen;
-    if gen == 0 {
-        gen = 1;
-    }
-    g_h2_up_next_gen = gen + 1;
-    if g_h2_up_next_gen == 0 {
-        g_h2_up_next_gen = 1;
-    }
+    let slot_idx = core::intrusive_acquire(g_h2_up_slots, g_h2_up_free_slot);
+    let gen = core::next_generation(g_h2_up_next_gen);
     let slot .= g_h2_up_slots[slot_idx];
     reset_up_slot(slot, cfg, gen);
     let _ = emit_up_initial_preface(slot);
@@ -436,46 +375,29 @@ fn h2_upstream_open(cfg: H2UpstreamConfig) -> H2UpstreamSession {
 // Idempotently closes an upstream session, wiping sensitive state and recycling pooled nodes.
 fn h2_upstream_close(sess: H2UpstreamSession&) {
     let slot_idx = resolve_up_slot_idx(sess);
-    guard slot_idx >= 0 else {
-        sess.slot_idx = -1;
-        sess.generation = 0;
-        return;
-    }
+    sess = H2UpstreamSession { .. };
+    guard slot_idx >= 0 else { return; }
     let slot .= g_h2_up_slots[slot_idx];
-    var cur = slot.ev_head;
-    while cur != H2_UP_INVALID_IDX {
-        let nxt = g_h2_up_events[cur].next_idx;
+    var cur = core::fifo_pop(g_h2_up_events, slot.ev_head, slot.ev_tail);
+    while cur >= 0 {
         recycle_up_event_node(cur);
-        cur = nxt;
+        cur = core::fifo_pop(g_h2_up_events, slot.ev_head, slot.ev_tail);
     }
-    slot.ev_head = H2_UP_INVALID_IDX;
-    slot.ev_tail = H2_UP_INVALID_IDX;
     wipe_up_slot_buffers(slot);
     slot.active = false;
     slot.generation = 0;
-    slot.free_next = g_h2_up_free_slot;
-    g_h2_up_free_slot = slot_idx;
-    sess.slot_idx = -1;
-    sess.generation = 0;
+    core::intrusive_release(g_h2_up_slots, g_h2_up_free_slot, slot_idx);
 }
 
 // Polls the next buffered upstream event into `out_ev`, releasing internal pool resources.
 fn h2_upstream_poll_event(sess: H2UpstreamSession&, out_ev: H2UpstreamEvent&) -> bool {
     out_ev = H2UpstreamEvent { .. };
     let slot_idx = resolve_up_slot_idx(sess);
-    guard slot_idx >= 0 else {
-        return false;
-    }
+    guard slot_idx >= 0 else { return false; }
     let slot .= g_h2_up_slots[slot_idx];
-    if slot.ev_head == H2_UP_INVALID_IDX {
-        return false;
-    }
-    let ev_idx = slot.ev_head;
+    let ev_idx = core::fifo_pop(g_h2_up_events, slot.ev_head, slot.ev_tail);
+    guard ev_idx >= 0 else { return false; }
     let node .= g_h2_up_events[ev_idx];
-    slot.ev_head = node.next_idx;
-    if slot.ev_head == H2_UP_INVALID_IDX {
-        slot.ev_tail = H2_UP_INVALID_IDX;
-    }
     out_ev.kind = node.kind;
     out_ev.stream_id = node.stream_id;
     out_ev.status_code = node.status_code;
