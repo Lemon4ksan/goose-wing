@@ -1,11 +1,11 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 429 172320 121993 1387010 15143 -1 1459
+TOTAL 429 172324 121996 1387033 15143 -1 1459
 DIR . 4 396 401 2160 31 0
-DIR auth 23 5791 4601 47571 627 31
+DIR auth 23 5791 4601 47577 627 31
 DIR cli 6 2319 1799 18892 119 30
 DIR client 27 10810 6643 82421 519 44
 DIR cookie 9 4108 2816 33522 439 33
-DIR core 69 24015 18072 217940 2507 155
+DIR core 69 24019 18075 217957 2507 155
 DIR dns 5 945 787 7450 161 5
 DIR fingerprint 8 1892 1324 14338 219 19
 DIR grpc 11 3943 2795 30299 367 90
@@ -32,7 +32,7 @@ FILE auth/device_grant.goose 45 34 349 9 76 -1 0
 FILE auth/digest.goose 205 149 1679 13 73 -1 3
 FILE auth/digest_core.goose 236 212 2200 26 90 -1 14
 FILE auth/digest_internal.goose 226 154 1806 16 68 -1 1
-FILE auth/dpop.goose 278 197 2154 30 71 -1 2
+FILE auth/dpop.goose 278 197 2160 30 71 -1 2
 FILE auth/dpop_claims.goose 326 316 3091 28 97 -1 0
 FILE auth/dpop_internal.goose 64 52 540 3 81 -1 0
 FILE auth/dpop_leaf_internal.goose 429 381 4172 31 89 -1 0
@@ -369,7 +369,7 @@ FILE client/session/stage_bricks_internal.goose 560 286 3967 11 51 -1 0
 FILE client/session/stages.goose 147 71 1031 20 48 -1 0
 FILE client/session/tls_hop_internal.goose 494 328 4051 15 66 -1 1
 FILE client/session/verbs.goose 240 150 2101 22 63 -1 1
-FILE core/bytes/case.goose 163 104 2087 27 64 -1 3
+FILE core/bytes/case.goose 163 104 2089 27 64 -1 3
 FILE core/bytes/format.goose 155 116 1609 14 75 -1 0
 FILE core/bytes/json.goose 358 357 3091 76 100 -1 7
 FILE core/bytes/parse.goose 131 107 1655 49 82 -1 3
@@ -401,7 +401,7 @@ FILE core/io/cursor.goose 317 272 2931 140 86 -1 4
 FILE core/io/page_mem.goose 90 52 616 12 58 -1 2
 FILE core/io/page_ring.goose 100 72 760 14 72 -1 1
 FILE core/io/pipe.goose 156 115 1123 28 74 -1 0
-FILE core/io/pool.goose 82 60 600 16 73 -1 0
+FILE core/io/pool.goose 86 63 615 16 73 -1 0
 FILE core/io/reactor.goose 243 170 1897 48 70 -1 0
 FILE core/io/ring.goose 172 142 1471 37 83 -1 4
 FILE core/io/spsc_ring.goose 73 42 444 14 58 -1 1

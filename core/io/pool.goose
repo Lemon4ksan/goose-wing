@@ -8,13 +8,17 @@ namespace core;
 import std;
 import core.math.arithmetic;
 
-// Advances a non-zero wrapping generation counter (skips 0).
+// Allocates a non-zero wrapping generation ID from `counter` (post-increment, skips 0).
 fn next_generation(counter: u64&) -> u64 {
+    if counter == 0 {
+        counter = 1;
+    }
+    let gen = counter;
     counter += 1;
     if counter == 0 {
         counter = 1;
     }
-    return counter;
+    return gen;
 }
 
 // Validates a generational handle (`slot_idx`, `generation`) against a grow-only slot arena
