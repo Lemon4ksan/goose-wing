@@ -310,7 +310,7 @@ const BYTE_RANK: u8[256] = [
 ];
 
 // Selects the two rarest bytes in needle based on background byte frequency.
-inline fn rare_pair(needle: const u8[:]) -> i64, i64 {
+fn rare_pair(needle: const u8[:]) -> i64, i64 {
     guard needle.len >= 2 else { return 0, 0; }
     var a: i64 = 0;
     var b: i64 = 1;
@@ -337,7 +337,7 @@ struct TwoWay {
     bytes:    u64,
 }
 
-inline fn two_way_suffix(s: const u8[:], maximal: bool) -> i64, i64 {
+fn two_way_suffix(s: const u8[:], maximal: bool) -> i64, i64 {
     var best:      i64 = 0;
     var period:    i64 = 1;
     var candidate: i64 = 1;
@@ -482,7 +482,7 @@ inline fn reverse_suffix_step(
     return true;
 }
 
-inline fn reverse_suffix(s: const u8[:], maximal: bool) -> i64, i64 {
+fn reverse_suffix(s: const u8[:], maximal: bool) -> i64, i64 {
     let slen = s.len;
     var best = sub_sat_i64(slen, 1);
     var period: i64 = 1;

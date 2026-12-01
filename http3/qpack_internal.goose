@@ -50,7 +50,7 @@ fn qpack_compact_arena(tbl: http3::QpackTable&) {
 
 // Simulates evicting oldest entries until `sim_used <= target_bytes` without mutating `tbl`.
 // Returns `(evict_count, surviving_raw_bytes, ok)`.
-inline fn qpack_plan_eviction(tbl: const http3::QpackTable&, target_bytes: u64) -> i64, u32, bool {
+fn qpack_plan_eviction(tbl: const http3::QpackTable&, target_bytes: u64) -> i64, u32, bool {
     var sim_used = tbl.used_bytes;
     var evict_cnt: i64 = 0;
     while evict_cnt < tbl.entries.len && sim_used > target_bytes {
@@ -90,7 +90,7 @@ fn qpack_evict_until(tbl: http3::QpackTable&, target_bytes: u64) -> bool {
     return true;
 }
 
-inline fn copy_to_arena(tbl: http3::QpackTable&, name: const u8[:], val: const u8[:]) -> u32, u32 {
+fn copy_to_arena(tbl: http3::QpackTable&, name: const u8[:], val: const u8[:]) -> u32, u32 {
     let n_off = tbl.arena_write_pos;
     let n_off_i = n_off as i64;
     for i in name.len {
@@ -146,7 +146,7 @@ checkfree fn qpack_lookup_name_absolute(tbl: const http3::QpackTable&, abs_idx: 
 
 // ---- Unacked Section & Blocked Stream Helpers ------------------------------
 
-checkfree inline fn find_unacked_stream_idx(tbl: const http3::QpackTable&, stream_id: u64) -> i64, bool {
+checkfree fn find_unacked_stream_idx(tbl: const http3::QpackTable&, stream_id: u64) -> i64, bool {
     for &sec, i in tbl.unacked_sections {
         if sec.stream_id == stream_id {
             return i, true;
@@ -186,23 +186,9 @@ fn qpack_count_blocked_streams(tbl: const http3::QpackTable&) -> u32 {
 
 // ---- Field Line Decoders & HeaderMap Emitter -------------------------------
 
-checkfree inline fn clear_h3_pseudo_headers(pseudo: http3::PseudoHeaders&, preserve_is_trailer: bool = true) {
+checkfree fn clear_h3_pseudo_headers(pseudo: http3::PseudoHeaders&, preserve_is_trailer: bool = true) {
     let keep_trailer = if preserve_is_trailer { pseudo.is_trailer } else { false };
-    pseudo.method.clear();
-    pseudo.scheme.clear();
-    pseudo.authority.clear();
-    pseudo.path.clear();
-    pseudo.protocol.clear();
-    pseudo.status = 0;
-    pseudo.has_method = false;
-    pseudo.has_scheme = false;
-    pseudo.has_authority = false;
-    pseudo.has_path = false;
-    pseudo.has_protocol = false;
-    pseudo.has_status = false;
-    pseudo.has_regular_header = false;
-    pseudo.content_length = -1;
-    pseudo.is_trailer = keep_trailer;
+    pseudo = http3::PseudoHeaders { is_trailer: keep_trailer, .. };
 }
 
 // Decodes a single QPACK field line representation.

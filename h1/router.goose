@@ -133,7 +133,7 @@ inline fn pop_last_path_segment<B>(out: B&) {
 }
 
 // Classifies a route pattern segment: returns `(param_name, is_param, is_wildcard)`.
-inline fn inspect_pattern_segment(seg: const u8[:]) -> const u8[:], bool, bool {
+fn inspect_pattern_segment(seg: const u8[:]) -> const u8[:], bool, bool {
     guard seg.len >= 2 else { return "", false, false; }
     let last = core::sub_sat_i64(seg.len, 1);
     if seg[0] == ':' {
@@ -196,7 +196,7 @@ fn add_route(
 // Example:
 //   s = "/users/42", pos = 0
 //   returns: 1, 6 (segment "users"), pos = 6
-inline fn next_path_segment_bounds(s: const u8[:], pos: i64&) -> i64, i64 {
+fn next_path_segment_bounds(s: const u8[:], pos: i64&) -> i64, i64 {
     if pos < s.len && s[pos] == '/' {
         pos = core::add_sat_i64(pos, 1);
     }

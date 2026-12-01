@@ -157,7 +157,7 @@ fn init_uring_tx_pool(accel: ReactorAccelRuntime&) {
     accel.tx_large_free_len = REACTOR_URING_LARGE_TX_COUNT as i32;
 }
 
-inline fn alloc_uring_tx_buf(accel: ReactorAccelRuntime&, need_len: i64) -> i16, i64 {
+fn alloc_uring_tx_buf(accel: ReactorAccelRuntime&, need_len: i64) -> i16, i64 {
     if need_len <= REACTOR_URING_SMALL_TX_SIZE && accel.tx_small_free_len > 0 {
         let top = core::sub_sat_i64(accel.tx_small_free_len, 1);
         accel.tx_small_free_len = top as i32;
@@ -215,7 +215,7 @@ inline fn reactor_accel_match_any_token(
     return slot, true, is_quarantined;
 }
 
-inline fn reactor_accel_match_token(accel: const ReactorAccelRuntime&, token: u64) -> i64, bool {
+fn reactor_accel_match_token(accel: const ReactorAccelRuntime&, token: u64) -> i64, bool {
     let slot = (token & REACTOR_ACCEL_SLOT_MASK) as i64;
     guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS && accel.slot_accel[slot] else { return -1, false; }
     let gen = ((token >> REACTOR_ACCEL_GEN_SHIFT) & REACTOR_ACCEL_GEN_MASK) as u16;
@@ -557,7 +557,7 @@ fn reactor_drain_rio_tx_cq(accel: ReactorAccelRuntime&) -> i32 {
     return n;
 }
 
-inline fn uring_tx_buf_span(bid: i16) -> i64, i64 {
+fn uring_tx_buf_span(bid: i16) -> i64, i64 {
     let bid_i = bid as i64;
     if bid_i >= 0 && bid_i < REACTOR_URING_SMALL_TX_COUNT {
         return core::shl_sat_u64(bid_i as u64, 12) as i64, REACTOR_URING_SMALL_TX_SIZE;
@@ -643,7 +643,7 @@ fn reactor_submit_accel_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64, wi
     return reactor_drain_cork_wire(conn, wire);
 }
 
-inline fn filter_readiness_udata_gen(accel: const ReactorAccelRuntime&, raw_udata: u64) -> u64, bool {
+fn filter_readiness_udata_gen(accel: const ReactorAccelRuntime&, raw_udata: u64) -> u64, bool {
     if raw_udata == EPOLL_LISTENER_TAG {
         return EPOLL_LISTENER_TAG, true;
     }

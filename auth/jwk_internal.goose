@@ -47,7 +47,7 @@ inline fn read_nonempty_jwk_str<B>(reader: json::Reader&, dst: B&, invalid: bool
     }
 }
 
-inline fn classify_jwk_key_op(op: const u8[:]) -> u8, u8 {
+fn classify_jwk_key_op(op: const u8[:]) -> u8, u8 {
     if op == "sign" { return 1, auth::JWK_OP_SIGN; }
     if op == "verify" { return 2, auth::JWK_OP_VERIFY; }
     if op == "encrypt" { return 4, auth::JWK_OP_ENCRYPT; }

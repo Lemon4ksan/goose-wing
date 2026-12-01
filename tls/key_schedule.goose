@@ -735,7 +735,7 @@ inline fn validate_ticket_age(
 // The PSK extension is the last extension in ClientHello. The binders list starts with a 2-byte
 // vector length field followed by binders_len bytes.
 // Returns the truncated ClientHello slice and true on success, or empty slice and false on error.
-inline fn truncate_client_hello_for_binder(client_hello: const u8[:], binders_len: u16) -> const u8[:], bool {
+fn truncate_client_hello_for_binder(client_hello: const u8[:], binders_len: u16) -> const u8[:], bool {
     let binders_overhead = 2 + (binders_len as i64);
     guard binders_len > 0 else { return client_hello[..0], false; }
     guard client_hello.len > binders_overhead else { return client_hello[..0], false; }

@@ -470,7 +470,7 @@ fn parse_single_query_param(pair: const u8[:], p: http::QueryParam&) -> bool {
     return true;
 }
 
-inline fn try_decode_nvs_pct_octet(raw: const u8[:], i: i64) -> u8, i64 {
+fn try_decode_nvs_pct_octet(raw: const u8[:], i: i64) -> u8, i64 {
     let next = core::add_sat_i64(i, 1);
     let hex_end = core::add_sat_i64(i, 3);
     guard hex_end <= raw.len else { return '%', next; }

@@ -100,7 +100,7 @@ checkfree fn compact_hpack_arena(dt: http2::DynamicTable&) {
     dt.arena_tail = 0;
 }
 
-checkfree inline fn pack_header_into_arena(dt: http2::DynamicTable&, name: const u8[:], val: const u8[:]) -> u32, u32 {
+checkfree fn pack_header_into_arena(dt: http2::DynamicTable&, name: const u8[:], val: const u8[:]) -> u32, u32 {
     let n_len = name.len;
     let v_len = val.len;
     let name_off = dt.arena_write_pos as i64;

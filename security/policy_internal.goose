@@ -192,7 +192,7 @@ fn apply_cors_preflight_headers<Res>(policy: const security::CorsPolicy&, res: R
     res.status_code = rfc::STATUS_NO_CONTENT;
 }
 
-inline fn find_unique_cors_header<H>(headers: const H&, target_name: const u8[:]) -> const u8[:], bool {
+fn find_unique_cors_header<H>(headers: const H&, target_name: const u8[:]) -> const u8[:], bool {
     var val = headers.raw_buf[..0];
     var seen = false;
     for &e in headers.entries {
@@ -645,7 +645,7 @@ inline fn strip_ssrf_ip_brackets_and_zone(ip_str: const u8[:]) -> const u8[:] {
     return clean_ip;
 }
 
-inline fn normalize_ssrf_ip_chars(clean_ip: const u8[:], lower_buf: u8[..256]&) -> const u8[:], bool {
+fn normalize_ssrf_ip_chars(clean_ip: const u8[:], lower_buf: u8[..256]&) -> const u8[:], bool {
     guard clean_ip.len > 0 && clean_ip.len <= 256 else { return clean_ip[..0], false; }
     lower_buf.clear();
     clean_ip.to_lower_ascii(lower_buf);

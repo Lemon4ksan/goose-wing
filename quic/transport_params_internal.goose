@@ -213,7 +213,7 @@ fn encode_tp_cids_and_server<B>(
 // Example:
 //   val = [0x44, 0xB0] (varint 1200)
 //   returns: v = 1200, ok = true
-checkfree inline fn decode_tp_exact_varint(val: const u8[:]) -> u64, bool {
+checkfree fn decode_tp_exact_varint(val: const u8[:]) -> u64, bool {
     var v_idx: i64 = 0;
     let v, ok = quic::decode_varint_cursor(val, v_idx);
     guard ok && v_idx == val.len else { return 0, false; }

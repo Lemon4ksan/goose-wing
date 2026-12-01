@@ -64,7 +64,7 @@ struct AcmeHttp01Challenge {
 
 // ---- Internal Key, URL, and Status Helpers ---------------------------------
 
-inline fn acme_make_p256_jwk(priv_key: const u8[32]&) -> JwksKey, bool {
+fn acme_make_p256_jwk(priv_key: const u8[32]&) -> JwksKey, bool {
     guard core::is_valid_p256_private_key(priv_key) else { return JwksKey { .. }, false; }
     let pub_key = core::ecdsa_p256_public_key(priv_key);
     guard pub_key[0] == 0x04 else { return JwksKey { .. }, false; }

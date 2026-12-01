@@ -80,7 +80,7 @@ fn parse_sct_list(raw_list: const u8[:], out_scts: ParsedSct[..8]&) -> bool {
     return true;
 }
 
-inline fn sct_entry_wire_len(cert_der: const u8[:], is_precert: bool, issuer_key_hash: const u8[:]) -> i64, bool {
+fn sct_entry_wire_len(cert_der: const u8[:], is_precert: bool, issuer_key_hash: const u8[:]) -> i64, bool {
     if !is_precert {
         guard cert_der.len > 0 else { return 0, false; }
         return core::add_sat_i64(5, cert_der.len), true;

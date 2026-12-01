@@ -19,7 +19,7 @@ const MAX_REVOCATION_AGE_SECS: i64 = 864000;
 // Example:
 //   buf = "20261028", off = 2
 //   returns: val = 26, ok = true
-inline fn parse_2digit(buf: const u8[:], off: i64) -> i64, bool {
+fn parse_2digit(buf: const u8[:], off: i64) -> i64, bool {
     let max_off = core::sub_sat_i64(buf.len, 2);
     guard off >= 0 && off <= max_off else { return 0, false; }
     let next_off = core::add_sat_i64(off, 1);
@@ -149,7 +149,7 @@ inline fn pem_is_ws(b: u8) -> bool {
     return b == ' ' || b == '\t' || b == '\r' || b == '\n';
 }
 
-inline fn pem_skip_to_next_line(raw: const u8[:], pos: i64) -> i64, bool {
+fn pem_skip_to_next_line(raw: const u8[:], pos: i64) -> i64, bool {
     var p = pos;
     while p < raw.len && (raw[p] == ' ' || raw[p] == '\t') {
         p = core::add_sat_i64(p, 1);
@@ -161,7 +161,7 @@ inline fn pem_skip_to_next_line(raw: const u8[:], pos: i64) -> i64, bool {
     return p, true;
 }
 
-inline fn pem_skip_end_line(raw: const u8[:], pos: i64) -> i64, bool {
+fn pem_skip_end_line(raw: const u8[:], pos: i64) -> i64, bool {
     var p = pos;
     while p < raw.len && (raw[p] == ' ' || raw[p] == '\t') {
         p = core::add_sat_i64(p, 1);

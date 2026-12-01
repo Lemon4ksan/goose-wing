@@ -55,7 +55,7 @@ inline fn query_key_matches(raw_stmt_key: const u8[:], key: const u8[:]) -> bool
     return percent_decode_query(raw_stmt_key, dec_key) && dec_key[..] == key;
 }
 
-inline fn match_query_statement(statement: const u8[:], key: const u8[:]) -> const u8[:], QueryParamMatch {
+fn match_query_statement(statement: const u8[:], key: const u8[:]) -> const u8[:], QueryParamMatch {
     let raw_key, raw_val, has_eq = statement.split_once_byte('=');
     let stmt_key = if has_eq { raw_key } else { statement };
     guard query_key_matches(stmt_key, key) else { return "", QueryParamMatch.Missing; }

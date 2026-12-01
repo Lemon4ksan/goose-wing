@@ -45,7 +45,7 @@ inline fn is_nonzero_key_32(key: const u8[32]&) -> bool {
     return acc != 0;
 }
 
-inline fn find_active_key_idx(store: const security::KeyStore&) -> i64, bool {
+fn find_active_key_idx(store: const security::KeyStore&) -> i64, bool {
     guard store.active_idx >= 0 && store.active_idx < store.keys.len else {
         return -1, false;
     }
@@ -53,7 +53,7 @@ inline fn find_active_key_idx(store: const security::KeyStore&) -> i64, bool {
     return store.active_idx, true;
 }
 
-inline fn find_key_idx(store: const security::KeyStore&, key_id: u32) -> i64, bool {
+fn find_key_idx(store: const security::KeyStore&, key_id: u32) -> i64, bool {
     for &k, idx in store.keys {
         if k.key_id == key_id && !k.revoked {
             return idx, true;

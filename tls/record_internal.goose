@@ -171,7 +171,7 @@ checkfree inline fn tls_be_u32_head(s: const u8[:]) -> u32 {
 }
 
 // RFC 9000 Section 19.6: CRYPTO Frames - Validates 62-bit varint offset and computes end offset.
-checkfree inline fn quic_crypto_frame_end(offset: u64, data_len: i64) -> u64, bool {
+checkfree fn quic_crypto_frame_end(offset: u64, data_len: i64) -> u64, bool {
     if offset > rfc::QUIC_VARINT_MAX || data_len < 0 { return 0, false; }
     let end_offset = offset + (data_len as u64);
     if end_offset < offset || end_offset > rfc::QUIC_VARINT_MAX { return 0, false; }
@@ -179,7 +179,7 @@ checkfree inline fn quic_crypto_frame_end(offset: u64, data_len: i64) -> u64, bo
 }
 
 // Computes a validated non-negative stream offset span (`hi - lo`) for RFC 9000 Section 7.5 bounds.
-checkfree inline fn quic_crypto_offset_delta(hi: u64, lo: u64) -> u64, bool {
+checkfree fn quic_crypto_offset_delta(hi: u64, lo: u64) -> u64, bool {
     if hi < lo { return 0, false; }
     return hi - lo, true;
 }

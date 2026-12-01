@@ -552,7 +552,7 @@ inline fn slot_link_handle(io: const HostLoop&, idx: i64) -> Link {
     return Link { slot: idx as u32, gen: io.slots[idx].gen };
 }
 
-inline fn match_live_slot(io: const HostLoop&, link: Link) -> i64, bool {
+fn match_live_slot(io: const HostLoop&, link: Link) -> i64, bool {
     guard link.gen != 0 else { return -1, false; }
     let idx = link.slot as i64;
     guard idx >= 0 && idx < io.slots.len else { return -1, false; }
@@ -584,7 +584,7 @@ fn unbind_host_link(io: HostLoop&, slot_idx: i64) {
     io.slots[slot_idx].host_link = core::IoLink { .. };
 }
 
-inline fn match_host_link_slot(io: const HostLoop&, h_link: core::IoLink) -> i64, bool {
+fn match_host_link_slot(io: const HostLoop&, h_link: core::IoLink) -> i64, bool {
     guard core::io_link_is_valid(h_link) else { return -1, false; }
     let h_slot = core::io_link_slot(h_link);
     guard h_slot >= 0 && h_slot < io.host_to_adapter.len else { return -1, false; }

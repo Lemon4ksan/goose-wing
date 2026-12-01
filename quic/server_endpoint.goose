@@ -387,17 +387,19 @@ fn slab_write_at(
             return false;
         }
     }
-    var src_pos: u64 = 0;
-    while src_pos < src_len {
-        let abs_pos = core::add_sat_u64(head_off, core::add_sat_u64(rel_off, src_pos));
+    var src_pos: i64 = 0;
+    let total_i = src.len;
+    let base_abs = head_off + rel_off;
+    while src_pos < total_i {
+        let abs_pos = base_abs + (src_pos as u64);
         let si = (abs_pos >> QUIC_SRV_SLAB_SHIFT) as i64;
-        let in_off = abs_pos & QUIC_SRV_SLAB_MASK;
-        let chunk = min(core::sub_sat_u64(src_len, src_pos), core::sub_sat_u64(QUIC_SRV_SLAB_BYTES, in_off));
+        let in_off = (abs_pos & QUIC_SRV_SLAB_MASK) as i64;
+        let chunk = min(total_i - src_pos, (QUIC_SRV_SLAB_BYTES as i64) - in_off);
         let slab .= g_quic_srv_slabs[slabs[si]];
-        for k in (chunk as i64) {
-            slab.data[core::add_sat_u64(in_off, k as u64) as i64] = src[core::add_sat_u64(src_pos, k as u64) as i64];
+        for k in chunk {
+            slab.data[in_off + k] = src[src_pos + k];
         }
-        src_pos = core::add_sat_u64(src_pos, chunk);
+        src_pos += chunk;
     }
     if end_rel > buf_len {
         buf_len = end_rel;
@@ -405,25 +407,30 @@ fn slab_write_at(
     return true;
 }
 
-fn slab_read_to_out(
+fn slab_read_into<B>(
     slabs:    const i64[..66]&,
     head_off: u64,
     buf_len:  u64,
     rel_off:  u64,
     count:    u64,
-    out:      u8[>..]&,
+    out:      B&,
 ) -> bool {
     guard core::add_sat_u64(rel_off, count) <= buf_len else { return false; }
-    var pos: u64 = 0;
-    while pos < count {
-        let abs_pos = core::add_sat_u64(head_off, core::add_sat_u64(rel_off, pos));
+    let saved_len = out.len;
+    let total_i = count as i64;
+    let base_abs = head_off + rel_off;
+    var pos: i64 = 0;
+    while pos < total_i {
+        let abs_pos = base_abs + (pos as u64);
         let si = (abs_pos >> QUIC_SRV_SLAB_SHIFT) as i64;
-        let in_off = abs_pos & QUIC_SRV_SLAB_MASK;
-        let chunk = min(core::sub_sat_u64(count, pos), core::sub_sat_u64(QUIC_SRV_SLAB_BYTES, in_off));
-        let end_off = core::add_sat_u64(in_off, chunk);
+        let in_off = (abs_pos & QUIC_SRV_SLAB_MASK) as i64;
+        let chunk = min(total_i - pos, (QUIC_SRV_SLAB_BYTES as i64) - in_off);
         let slab .= g_quic_srv_slabs[slabs[si]];
-        out.append(slab.data[(in_off as i64)..(end_off as i64)]);
-        pos = core::add_sat_u64(pos, chunk);
+        guard out.try_append(slab.data[in_off..in_off + chunk]) else {
+            out.resize(saved_len);
+            return false;
+        }
+        pos += chunk;
     }
     return true;
 }
@@ -437,24 +444,8 @@ fn slab_copy_slice(
     out:      u8[..1500]&,
 ) -> bool {
     out.clear();
-    guard core::add_sat_u64(rel_off, count) <= buf_len && count <= (out.cap as u64) else {
-        return false;
-    }
-    var pos: u64 = 0;
-    while pos < count {
-        let abs_pos = core::add_sat_u64(head_off, core::add_sat_u64(rel_off, pos));
-        let si = (abs_pos >> QUIC_SRV_SLAB_SHIFT) as i64;
-        let in_off = abs_pos & QUIC_SRV_SLAB_MASK;
-        let chunk = min(core::sub_sat_u64(count, pos), core::sub_sat_u64(QUIC_SRV_SLAB_BYTES, in_off));
-        let end_off = core::add_sat_u64(in_off, chunk);
-        let slab .= g_quic_srv_slabs[slabs[si]];
-        guard out.try_append(slab.data[(in_off as i64)..(end_off as i64)]) else {
-            out.clear();
-            return false;
-        }
-        pos = core::add_sat_u64(pos, chunk);
-    }
-    return true;
+    guard count <= (out.cap as u64) else { return false; }
+    return slab_read_into(slabs, head_off, buf_len, rel_off, count, out);
 }
 
 fn slab_consume_front(slabs: i64[..66]&, head_off: u64&, buf_len: u64&, drop_n: u64) {
@@ -463,20 +454,20 @@ fn slab_consume_front(slabs: i64[..66]&, head_off: u64&, buf_len: u64&, drop_n: 
         slab_free_all(slabs, head_off, buf_len);
         return;
     }
-    let new_abs = core::add_sat_u64(head_off, drop_n);
-    let drop_slabs = new_abs >> QUIC_SRV_SLAB_SHIFT;
+    let new_abs = head_off + drop_n;
+    let drop_slabs = (new_abs >> QUIC_SRV_SLAB_SHIFT) as i64;
     if drop_slabs > 0 {
-        for k in (drop_slabs as i64) {
+        for k in drop_slabs {
             free_srv_slab(slabs[k]);
         }
-        let rem_slabs = core::sub_sat_u64(slabs.len as u64, drop_slabs);
-        for k in (rem_slabs as i64) {
-            slabs[k] = slabs[core::add_sat_u64(k as u64, drop_slabs) as i64];
+        let rem_slabs = slabs.len - drop_slabs;
+        for k in rem_slabs {
+            slabs[k] = slabs[k + drop_slabs];
         }
-        slabs.resize(rem_slabs as i64);
+        slabs.resize(rem_slabs);
     }
     head_off = new_abs & QUIC_SRV_SLAB_MASK;
-    buf_len = core::sub_sat_u64(buf_len, drop_n);
+    buf_len -= drop_n;
 }
 
 fn find_or_alloc_stream_slot(conn_idx: i64, conn_id: u64, stream_id: u64, create: bool) -> i64 {
@@ -3235,7 +3226,7 @@ fn quic_server_stream_read(
 
     let avail = core::sub_sat_u64(rx.rx_contiguous_end, rx.rx_base_offset);
     if avail > 0 && avail <= rx.rx_buf_len {
-        guard slab_read_to_out(rx.rx_slabs, rx.rx_head_off, rx.rx_buf_len, 0, avail, out) else {
+        guard slab_read_into(rx.rx_slabs, rx.rx_head_off, rx.rx_buf_len, 0, avail, out) else {
             return -1;
         }
         advance_rx_after_consume(cslot, rx, stream_id, avail);

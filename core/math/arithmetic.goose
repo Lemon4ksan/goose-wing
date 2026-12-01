@@ -21,7 +21,7 @@ extern fn mulhi_u64(a: u64, b: u64) -> u64 = "wing_mulhi_u64";
 
 // 64x64 -> 128-bit unsigned expanding multiplication returning (lo, hi).
 // Executed in a single hardware instruction (mulq on x86-64, umulh on ARM64).
-inline fn mul_wide_u64(a: u64, b: u64) -> u64, u64 {
+fn mul_wide_u64(a: u64, b: u64) -> u64, u64 {
     let lo = a * b;
     let hi = mulhi_u64(a, b);
     return lo, hi;

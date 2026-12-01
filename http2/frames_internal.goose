@@ -34,7 +34,7 @@ checkfree inline fn h2_read_be_u32(s: const u8[:]) -> u32 {
 // Example:
 //   rem = [0x00, 0x06, 'e', 'x', '.', 'c', 'o', 'm']
 //   returns: "ex.com", total = 8, ok = true
-checkfree inline fn decode_origin_slice(rem: const u8[:]) -> const u8[:], i64, bool {
+checkfree fn decode_origin_slice(rem: const u8[:]) -> const u8[:], i64, bool {
     guard rem.len >= 2 else { return "", 0, false; }
     let len = h2_read_be_u16(rem) as i64;
     let total = core::add_sat_i64(2, len);
@@ -120,7 +120,7 @@ fn encode_origin_entry<B>(out: B&, origin: const u8[:]) -> bool {
     return true;
 }
 
-inline fn sum_origins_payload_len(origins: const u8[:][..16]&) -> u32, bool {
+fn sum_origins_payload_len(origins: const u8[:][..16]&) -> u32, bool {
     var payload_len: u64 = 0;
     for org in origins {
         payload_len = core::add_sat_u64(payload_len, core::add_sat_u64(2, org.len as u64));
@@ -159,7 +159,7 @@ fn encode_altsvc_payload<B>(
     return true;
 }
 
-inline fn calc_altsvc_payload_len(origin_len: i64, alt_svc_len: i64, stream_id: u32) -> u32, bool {
+fn calc_altsvc_payload_len(origin_len: i64, alt_svc_len: i64, stream_id: u32) -> u32, bool {
     let eff_origin: u64 = if stream_id == 0 { origin_len as u64 } else { 0 };
     let total = core::add_sat_u64(2, core::add_sat_u64(eff_origin, alt_svc_len as u64));
     guard total <= 16384 else { return 0, false; }

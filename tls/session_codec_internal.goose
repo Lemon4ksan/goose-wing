@@ -322,7 +322,7 @@ inline fn read_psk_identity_and_binder(
 // Example:
 //   psk_ext = <2B ids_len><ids...><2B binders_len><binders...>
 //   returns: ids, binders, ok = true
-inline fn parse_psk_extension_lists(psk_ext: const u8[:]) -> const u8[:], const u8[:], bool {
+fn parse_psk_extension_lists(psk_ext: const u8[:]) -> const u8[:], const u8[:], bool {
     var c = core::cursor_from(psk_ext);
     let ids_bytes, ok_ids = c.read_u16_prefixed();
     let binders_bytes, ok_b = c.read_u16_prefixed();
@@ -419,7 +419,7 @@ fn eval_client_hello_psk_entry(
     );
 }
 
-inline fn select_hrr_group_from_ext(grp_ext: const u8[:]) -> u16, bool {
+fn select_hrr_group_from_ext(grp_ext: const u8[:]) -> u16, bool {
     var gc = core::cursor_from(grp_ext);
     let grp_bytes, ok_gb = gc.read_u16_prefixed();
     guard ok_gb && gc.buf.len == 0 else { return 0, false; }

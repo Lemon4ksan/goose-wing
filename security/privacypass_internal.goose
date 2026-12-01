@@ -53,7 +53,7 @@ inline fn is_valid_qdtext_byte(b: u8) -> bool {
 // Example:
 //   quoted = "\"a\\\"b\", next"
 //   returns: consumed = 6, ok = true, out = "a\"b"
-inline fn decode_auth_quoted_string<B>(quoted: const u8[:], out: B&) -> i64, bool {
+fn decode_auth_quoted_string<B>(quoted: const u8[:], out: B&) -> i64, bool {
     guard quoted.len >= 2 && quoted[0] == '"' else { return 0, false; }
     var committed = false;
     defer if !committed { out.clear(); };

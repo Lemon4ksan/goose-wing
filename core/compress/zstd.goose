@@ -683,7 +683,7 @@ fn fse_read_ncount(
             }
         }
 
-        let max_val = (sub_sat_i64(sub_sat_i64(mul_sat_i64(2, threshold), 1), remaining) & 1023) as i32;
+        let max_val = (threshold * 2 - 1 - remaining) & 1023;
         let raw_count = read_fse_symbol_count(r, threshold, max_val, nb_bits);
         record_fse_symbol_count(raw_count, remaining, counts, char_num, previous0);
         shrink_fse_threshold(remaining, threshold, nb_bits);
@@ -1579,12 +1579,12 @@ fn copy_in_frame_match<B>(
     frame_start_out: i64,
 ) -> CompressError {
     let out_len = out_buf.len;
-    let src_idx = sub_sat_i64(out_len, off);
-    guard src_idx >= frame_start_out && src_idx < out_len else {
+    guard off > 0 && off <= out_len - frame_start_out else {
         return CompressError.DistanceOutOfBounds;
     }
+    let src_idx = out_len - off;
     if off >= m_len {
-        guard comp_try_append(out_buf, out_buf[src_idx..add_sat_i64(src_idx, m_len)]) else {
+        guard comp_try_append(out_buf, out_buf[src_idx..src_idx + m_len]) else {
             return CompressError.OutputBufferOverflow;
         }
         return CompressError.None;
@@ -1598,11 +1598,11 @@ fn copy_in_frame_match<B>(
     }
     var curr: i64 = 0;
     while curr < m_len {
-        let step = min(add_sat_i64(curr, off), sub_sat_i64(m_len, curr));
-        guard comp_try_append(out_buf, out_buf[src_idx..add_sat_i64(src_idx, step)]) else {
+        let step = min(curr + off, m_len - curr);
+        guard comp_try_append(out_buf, out_buf[src_idx..src_idx + step]) else {
             return CompressError.OutputBufferOverflow;
         }
-        curr = add_sat_i64(curr, step);
+        curr += step;
     }
     return CompressError.None;
 }
@@ -1688,6 +1688,27 @@ fn execute_single_sequence<B>(
     return apply_sequence_match(offset, match_len, out_buf, frame_start_out, window_size, dict_content);
 }
 
+fn read_fast_extra_bits(
+    seq_bitstream: const u8[:],
+    ptr:           i64&,
+    bit_container: u64&,
+    bits_consumed: u32&,
+    eb:            u32,
+    out_val:       u32&,
+) -> bool {
+    guard eb > 0 else {
+        out_val = 0;
+        return true;
+    }
+    if bits_consumed + eb > 64 {
+        refill_huf_stream_container(seq_bitstream, ptr, bits_consumed, bit_container);
+        guard bits_consumed + eb <= 64 else { return false; }
+    }
+    out_val = zstd_extract_bits(bit_container, bits_consumed, eb);
+    bits_consumed += eb;
+    return true;
+}
+
 // Decodes fast sequence parameters from bit container.
 //
 // Example:
@@ -1705,38 +1726,17 @@ fn decode_fast_seq_params(
     let of_eb = of_entry.extra_bits as u32;
     let ml_eb = ml_entry.extra_bits as u32;
     let ll_eb = ll_entry.extra_bits as u32;
-    let total_eb = add_sat_u32(of_eb, add_sat_u32(ml_eb, ll_eb));
-    if add_sat_u32(bits_consumed, total_eb) > 64 {
+    if bits_consumed + of_eb + ml_eb + ll_eb > 64 {
         refill_huf_stream_container(seq_bitstream, ptr, bits_consumed, bit_container);
     }
 
     var of_extra: u32 = 0;
     var ml_extra: u32 = 0;
     var ll_extra: u32 = 0;
-
-    if of_eb > 0 {
-        if add_sat_u32(bits_consumed, of_eb) > 64 {
-            refill_huf_stream_container(seq_bitstream, ptr, bits_consumed, bit_container);
-            guard add_sat_u32(bits_consumed, of_eb) <= 64 else { return 0, 0, 0, false; }
-        }
-        of_extra = zstd_extract_bits(bit_container, bits_consumed, of_eb);
-        bits_consumed = add_sat_u32(bits_consumed, of_eb);
-    }
-    if ml_eb > 0 {
-        if add_sat_u32(bits_consumed, ml_eb) > 64 {
-            refill_huf_stream_container(seq_bitstream, ptr, bits_consumed, bit_container);
-            guard add_sat_u32(bits_consumed, ml_eb) <= 64 else { return 0, 0, 0, false; }
-        }
-        ml_extra = zstd_extract_bits(bit_container, bits_consumed, ml_eb);
-        bits_consumed = add_sat_u32(bits_consumed, ml_eb);
-    }
-    if ll_eb > 0 {
-        if add_sat_u32(bits_consumed, ll_eb) > 64 {
-            refill_huf_stream_container(seq_bitstream, ptr, bits_consumed, bit_container);
-            guard add_sat_u32(bits_consumed, ll_eb) <= 64 else { return 0, 0, 0, false; }
-        }
-        ll_extra = zstd_extract_bits(bit_container, bits_consumed, ll_eb);
-        bits_consumed = add_sat_u32(bits_consumed, ll_eb);
+    guard read_fast_extra_bits(seq_bitstream, ptr, bit_container, bits_consumed, of_eb, of_extra)
+        && read_fast_extra_bits(seq_bitstream, ptr, bit_container, bits_consumed, ml_eb, ml_extra)
+        && read_fast_extra_bits(seq_bitstream, ptr, bit_container, bits_consumed, ll_eb, ll_extra) else {
+        return 0, 0, 0, false;
     }
 
     let lit_len = add_sat_u32(ll_entry.base_val, ll_extra);
@@ -1761,20 +1761,19 @@ fn update_fast_fse_states(
     let ml_nb = ml_entry.nb_bits as u32;
     let of_nb = of_entry.nb_bits as u32;
     refill_huf_stream_container(seq_bitstream, ptr, bits_consumed, bit_container);
-    let need_bits = add_sat_u32(add_sat_u32(bits_consumed, ll_nb), add_sat_u32(ml_nb, of_nb));
-    guard need_bits <= 64 else { return false; }
+    guard bits_consumed + ll_nb + ml_nb + of_nb <= 64 else { return false; }
 
-    let ll_bits = zstd_extract_bits(bit_container, bits_consumed, ll_nb) as i64;
-    bits_consumed = add_sat_u32(bits_consumed, ll_nb);
-    state_ll = add_sat_i64(ll_entry.new_state, ll_bits);
+    let ll_bits = zstd_extract_bits(bit_container, bits_consumed, ll_nb);
+    bits_consumed += ll_nb;
+    state_ll = ll_entry.new_state + ll_bits;
 
-    let ml_bits = zstd_extract_bits(bit_container, bits_consumed, ml_nb) as i64;
-    bits_consumed = add_sat_u32(bits_consumed, ml_nb);
-    state_ml = add_sat_i64(ml_entry.new_state, ml_bits);
+    let ml_bits = zstd_extract_bits(bit_container, bits_consumed, ml_nb);
+    bits_consumed += ml_nb;
+    state_ml = ml_entry.new_state + ml_bits;
 
-    let of_bits = zstd_extract_bits(bit_container, bits_consumed, of_nb) as i64;
-    bits_consumed = add_sat_u32(bits_consumed, of_nb);
-    state_of = add_sat_i64(of_entry.new_state, of_bits);
+    let of_bits = zstd_extract_bits(bit_container, bits_consumed, of_nb);
+    bits_consumed += of_nb;
+    state_of = of_entry.new_state + of_bits;
     return true;
 }
 
@@ -2919,7 +2918,8 @@ fn zstd_decompress_with_limit_impl(
     var lit_buf: u8[>..] = [];
     var state = ZstdEntropyState {};
 
-    while offset < src.len {
+    let src_len = src.len;
+    while offset < src_len {
         if parsed_dict.is_formatted {
             init_zstd_state_from_dict(state, parsed_dict);
         } else if offset > 0 {
@@ -2986,7 +2986,8 @@ fn zstd_decompress_frames_incremental(
     var lit_buf: u8[>..] = [];
     var state = ZstdEntropyState {};
 
-    while offset < src.len {
+    let src_len = src.len;
+    while offset < src_len {
         if parsed_dict.is_formatted {
             init_zstd_state_from_dict(state, parsed_dict);
         } else if offset > 0 {
@@ -3887,13 +3888,10 @@ fn emit_zstd_raw_blocks<B>(src: const u8[:], out_buf: B&) -> bool {
     let total = src.len;
     var offset: i64 = 0;
     while offset < total {
-        let rem = sub_sat_i64(total, offset);
-        let chunk_size = min(rem, ZSTD_BLOCKSIZE_MAX);
-        let next_off = add_sat_i64(offset, chunk_size);
-        let is_last = (next_off == total);
-        let last_bit = if is_last { 1 as u32 } else { 0 as u32 };
-        let hdr_type = add_sat_u32(last_bit, mul_sat_u32(ZSTD_BLOCK_TYPE_RAW, 2));
-        let block_hdr = hdr_type | mul_sat_u32((chunk_size & 0x3FFFF) as u32, 8);
+        let chunk_size = min(total - offset, ZSTD_BLOCKSIZE_MAX);
+        let next_off = offset + chunk_size;
+        let last_bit: u32 = if next_off == total { 1 } else { 0 };
+        let block_hdr = last_bit | (ZSTD_BLOCK_TYPE_RAW << 1) | (((chunk_size & 0x3FFFF) as u32) << 3);
         guard emit_zstd_u24_le(out_buf, block_hdr) &&
               comp_try_append(out_buf, src[offset..next_off]) else {
             return false;

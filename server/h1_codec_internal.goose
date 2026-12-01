@@ -85,7 +85,7 @@ checkfree fn validate_request_target_chars(path_slice: const u8[:]) -> bool {
 // Example:
 //   w0 = 0x20544547 ("GET ")
 //   returns: 3, "GET"
-checkfree inline fn match_swar_method(w0: u64) -> i64, const u8[:] {
+checkfree fn match_swar_method(w0: u64) -> i64, const u8[:] {
     let w0_32 = (w0 & 0xFFFFFFFF) as u32;
     if w0_32 == rfc::METHOD_GET_U32 {
         return 3, "GET";
@@ -225,7 +225,7 @@ checkfree fn validate_host_header_chars(host_val: const u8[:]) -> bool {
     return true;
 }
 
-checkfree inline fn trim_header_value_bounds(slice: const u8[:]) -> i64, i64 {
+checkfree fn trim_header_value_bounds(slice: const u8[:]) -> i64, i64 {
     var start: i64 = 0;
     while start >= 0 && start < slice.len && (slice[start] == ' ' || slice[start] == '\t') {
         start++;
@@ -802,7 +802,7 @@ fn scan_crlfcrlf_incremental(active_wire: const u8[:], hdr_scan_cursor: i64&) ->
     return core::add_sat_i64(scan_start, rel_idx);
 }
 
-inline fn strip_leading_h1_wire_crlf(wire: const u8[:]) -> const u8[:], server::H1WireParseStatus {
+fn strip_leading_h1_wire_crlf(wire: const u8[:]) -> const u8[:], server::H1WireParseStatus {
     guard wire.len > 0 else { return "", server::H1WireParseStatus.Incomplete; }
     guard wire[0] != ' ' && wire[0] != '\t' else { return "", server::H1WireParseStatus.BadRequest; }
     if wire.len == 1 && wire[0] == '\r' {

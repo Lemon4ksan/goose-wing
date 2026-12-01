@@ -18,7 +18,7 @@ import .stream;
 
 // Computes the next descending ACK interval `[smallest, largest]` from `prev_smallest`, `gap`, and `ack_range`
 // per RFC 9000 Section 19.3.1, rejecting underflow.
-inline fn step_descending_ack_range(prev_smallest: u64, gap: u64, ack_range: u64) -> quic::AckInterval, bool {
+fn step_descending_ack_range(prev_smallest: u64, gap: u64, ack_range: u64) -> quic::AckInterval, bool {
     guard prev_smallest >= 2 && core::sub_sat_u64(prev_smallest, 2) >= gap else {
         return quic::AckInterval {}, false;
     }

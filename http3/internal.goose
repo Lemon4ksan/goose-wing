@@ -315,7 +315,7 @@ const QPACK_LENGTH_CANDIDATES: u8[99] = [
 ];
 
 // Resolves the candidate slice bounds `[start, end)` in `QPACK_LENGTH_CANDIDATES` for `name_len`.
-inline fn qpack_candidate_range(name_len: i64) -> i64, i64 {
+fn qpack_candidate_range(name_len: i64) -> i64, i64 {
     guard name_len >= QPACK_MIN_STATIC_NAME_LEN && name_len <= QPACK_MAX_STATIC_NAME_LEN else {
         return 0, 0;
     }

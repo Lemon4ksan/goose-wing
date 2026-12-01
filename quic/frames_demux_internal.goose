@@ -17,7 +17,7 @@ import .frames_internal;
 // Example:
 //   src = [max_data=1048576], idx = 0, ftype = 0x10
 //   returns: QuicFrame { frame_type: MaxData, max_data: 1048576 }, ok = true
-checkfree inline fn demux_flow_limit_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_flow_limit_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     if ftype == rfc::QUIC_FRAME_MAX_DATA {
         let md, ok = decode_max_data_frame(src, idx);
         guard ok else { return quic::QuicFrame { .. }, false; }
@@ -42,7 +42,7 @@ checkfree inline fn demux_flow_limit_frame(src: const u8[:], idx: i64&, ftype: u
 // Example:
 //   src = [stream_id=4, error_code=0x10c, final_size=1024], idx = 0, ftype = 0x04
 //   returns: QuicFrame { frame_type: ResetStream, stream_id: 4, final_size: 1024 }, ok = true
-checkfree inline fn demux_stream_control_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_stream_control_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     if ftype == rfc::QUIC_FRAME_RESET_STREAM {
         let rst, ok = decode_reset_stream_frame(src, idx);
         guard ok else { return quic::QuicFrame { .. }, false; }
@@ -250,7 +250,7 @@ checkfree fn decode_connection_close_frame(
 // Example:
 //   src = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08], idx = 0, ftype = 0x1A
 //   returns: QuicFrame { length: 8 }, ok = true, idx = 8
-checkfree inline fn demux_path_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_path_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     let cur = idx;
     guard cur >= 0 && cur <= src.len else { return quic::QuicFrame { .. }, false; }
     let tail = src[cur..];

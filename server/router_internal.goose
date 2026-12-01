@@ -618,7 +618,7 @@ inline fn is_already_canonical_route_path(path: const u8[:]) -> bool {
 //
 // Example:
 //   path = "/users/42", out = [] -> returns ("/users/42", true), out = "/users/42"
-inline fn resolve_effective_route_path<B>(path: const u8[:], out: B&) -> const u8[:], bool {
+fn resolve_effective_route_path<B>(path: const u8[:], out: B&) -> const u8[:], bool {
     if is_already_canonical_route_path(path) {
         guard out.try_set(path) else { return "", false; }
         return path, true;
@@ -632,7 +632,7 @@ inline fn resolve_effective_route_path<B>(path: const u8[:], out: B&) -> const u
 //
 // Example:
 //   path = "/users/42" -> returns ("/users/42", true) with untouched `scratch`
-inline fn resolve_effective_route_path_borrow<B>(path: const u8[:], scratch: B&) -> const u8[:], bool {
+fn resolve_effective_route_path_borrow<B>(path: const u8[:], scratch: B&) -> const u8[:], bool {
     if is_already_canonical_route_path(path) {
         return path, true;
     }

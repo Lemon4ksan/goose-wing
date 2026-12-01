@@ -346,16 +346,16 @@ fn coalesce_h2_tail_data_chunk(slot: H2EdgeSlot&, stream_id: u32, payload: const
 }
 
 fn enqueue_edge_request_data(slot: H2EdgeSlot&, stream_id: u32, payload: const u8[:]) -> bool {
+    let total = payload.len;
     var off: i64 = 0;
-    while off < payload.len {
+    while off < total {
         let coalesced = coalesce_h2_tail_data_chunk(slot, stream_id, payload[off..]);
         if coalesced > 0 {
-            off = core::add_sat_i64(off, coalesced);
+            off += coalesced;
             continue;
         }
-        let rem = core::sub_sat_i64(payload.len, off);
-        let take = min(H2_EDGE_EV_DATA_CAP, rem);
-        let next_off = core::add_sat_i64(off, take);
+        let take = min(H2_EDGE_EV_DATA_CAP, total - off);
+        let next_off = off + take;
         guard enqueue_edge_event(
             slot, H2EdgeEventKind.RequestData, stream_id, -1, payload[off..next_off], false, 0,
         ) else {

@@ -60,7 +60,7 @@ fn extract_leaf_ocsp_extension(ext_bytes: const u8[:]) -> const u8[:], bool {
 // Example:
 //   payload = [0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x04, 'C', 'E', 'R', 'T', 0x00, 0x00]
 //   returns: out_leaf_ocsp = "", ok = true, out_certs.len = 1
-inline fn read_cert_entry_ocsp(ext_bytes: const u8[:], is_leaf: bool) -> const u8[:], bool {
+fn read_cert_entry_ocsp(ext_bytes: const u8[:], is_leaf: bool) -> const u8[:], bool {
     guard ext_bytes.len > 0 else { return "", true; }
     let ocsp_der, ok_ocsp = extract_leaf_ocsp_extension(ext_bytes);
     guard ok_ocsp else { return "", false; }

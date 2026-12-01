@@ -186,7 +186,7 @@ fn resolve_native_open_kind(cfg: const tls::TlsBackendConfig&, is_server: bool) 
 }
 
 // Normalizes `server_name` (stripping `[...]` around IPv6 literals) and returns `(clean_name, is_ip_literal, ok)`.
-inline fn normalize_native_server_name(raw_name: const u8[:]) -> const u8[:], bool, bool {
+fn normalize_native_server_name(raw_name: const u8[:]) -> const u8[:], bool, bool {
     guard raw_name.len > 0 else { return raw_name, false, true; }
     var name = raw_name;
     if name.len >= 2 && name[0] == '[' && name[name.len - 1] == ']' {
