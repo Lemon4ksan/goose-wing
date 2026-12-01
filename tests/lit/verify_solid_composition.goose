@@ -9,11 +9,13 @@
 //
 // RUN: goose %s | %FileCheck %s
 // CHECK: TLS_IO_STREAM: OK
+// CHECK: TLS_TRUNCATION_REJECTED: -1
 // CHECK: SOLID_SSRF_BLOCK: 403
 // CHECK: SOLID_H1_WIRE: 200 ok-solid auth=true hdr=true
 // CHECK: SOLID_HSTS_UPGRADE: https://api.example.com/v1/items
 // CHECK: SOLID_RETRY_BREAKER: attempts=2 open=true
 // CHECK: SOLID_NOOP_ENGINE: 200
+// CHECK: SOLID_SECURITY_REGRESSIONS: OK
 
 namespace solid_test;
 
@@ -150,6 +152,12 @@ fn test_tls_io_stream_in_memory() {
     let n = core::stream_recv(srv_s, got[..], 0);
     assert(n == msg.len && got[..n] == msg);
     print("TLS_IO_STREAM: OK");
+
+    // Abrupt transport EOF before authenticated close_notify MUST fail with -1 (RFC 8446 Section 6.1).
+    srv_s.io.closed = true;
+    let trunc_n = core::stream_recv(srv_s, got[..], 0);
+    assert(trunc_n == -1);
+    print("TLS_TRUNCATION_REJECTED: ", trunc_n);
 }
 
 fn test_solid_composed_wire_engine() {
@@ -230,8 +238,85 @@ fn test_retry_breaker_and_noop_composition() {
     print("SOLID_NOOP_ENGINE: ", min_res.status_code);
 }
 
+fn verdict_short_circuit_status(v: core::LayerVerdict) -> u16 {
+    return match v {
+        ShortCircuit sc => sc.status_code,
+        _ => 0,
+    };
+}
+
+fn verdict_abort_code(v: core::LayerVerdict) -> i32 {
+    return match v {
+        Abort ab => ab.err_code,
+        _ => 0,
+    };
+}
+
+fn test_solid_security_regressions() {
+    // 1. SSRF layer enforces allowed_ports, denied_ports, and cloud metadata/non-canonical IPv4
+    //    even when deny_local_network is false.
+    var port_pol = security::SsrfGuardPolicy { .. };
+    let _ = port_pol.allowed_ports.try_push(443);
+    let _ = port_pol.denied_ports.try_push(8443);
+    var ssrf_ports = security::SsrfRequestLayer { policy: port_pol };
+    var req_p80 = http::new_get("http://api.example.com/v1");
+    var req_p8443 = http::new_get("https://api.example.com:8443/v1");
+    var req_p443 = http::new_get("https://api.example.com/v1");
+    var res = http::Response { .. };
+    assert(verdict_short_circuit_status(ssrf_ports.on_request(req_p80, res)) == 403);
+    assert(verdict_short_circuit_status(ssrf_ports.on_request(req_p8443, res)) == 403);
+    assert(ssrf_ports.on_request(req_p443, res) == core::LayerVerdict.Continue);
+
+    var open_lan = security::SsrfGuardPolicy { deny_local_network: false, .. };
+    var ssrf_meta = security::SsrfRequestLayer { policy: open_lan };
+    var req_meta_dom = http::new_get("http://metadata.google.internal/computeMetadata/v1/");
+    var req_meta_ip = http::new_get("http://169.254.169.254/latest/meta-data/");
+    var req_meta_hex = http::new_get("http://0xA9FEA9FE/latest/meta-data/");
+    assert(verdict_short_circuit_status(ssrf_meta.on_request(req_meta_dom, res)) == 403);
+    assert(verdict_short_circuit_status(ssrf_meta.on_request(req_meta_ip, res)) == 403);
+    assert(verdict_short_circuit_status(ssrf_meta.on_request(req_meta_hex, res)) == 403);
+
+    // 2. H1StreamTransport skips 100 Continue and decodes Transfer-Encoding: chunked.
+    var chunk_io = MockWireIo { .. };
+    assert(chunk_io.rx_canned.try_append("HTTP/1.1 100 Continue\r\n\r\n"));
+    assert(chunk_io.rx_canned.try_append("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"));
+    assert(chunk_io.rx_canned.try_append("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"));
+    var chunk_eng = wire::make_wire_engine(wire::H1StreamTransport<MockWireIo> { io: chunk_io, .. }, wire::NoOpLayer {});
+    var req_ok = http::new_get("https://api.example.com/chunked");
+    var res_ok = http::Response { .. };
+    assert(wire::execute(chunk_eng, req_ok, res_ok) == core::LayerVerdict.Continue);
+    assert(res_ok.status_code == 200 && res_ok.body[..] == "hello world");
+
+    // 3. H1StreamTransport suppresses body on 204 No Content and drains close-delimited EOF bodies.
+    var no_body_io = MockWireIo { .. };
+    assert(no_body_io.rx_canned.try_set("HTTP/1.1 204 No Content\r\n\r\n"));
+    var no_body_eng = wire::make_wire_engine(
+        wire::H1StreamTransport<MockWireIo> { io: no_body_io, .. }, wire::NoOpLayer {},
+    );
+    var res_204 = http::Response { .. };
+    assert(wire::execute(no_body_eng, req_ok, res_204) == core::LayerVerdict.Continue);
+    assert(res_204.status_code == 204 && res_204.body.len == 0);
+
+    var eof_io = MockWireIo { .. };
+    assert(eof_io.rx_canned.try_set("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\neof-body"));
+    var eof_eng = wire::make_wire_engine(wire::H1StreamTransport<MockWireIo> { io: eof_io, .. }, wire::NoOpLayer {});
+    var res_eof = http::Response { .. };
+    assert(wire::execute(eof_eng, req_ok, res_eof) == core::LayerVerdict.Continue);
+    assert(res_eof.status_code == 200 && res_eof.body[..] == "eof-body");
+
+    // 4. Truncated chunked response aborts cleanly with empty body.
+    var trunc_io = MockWireIo { .. };
+    assert(trunc_io.rx_canned.try_set("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel"));
+    var trunc_eng = wire::make_wire_engine(wire::H1StreamTransport<MockWireIo> { io: trunc_io, .. }, wire::NoOpLayer {});
+    var res_trunc = http::Response { .. };
+    let v_trunc = wire::execute(trunc_eng, req_ok, res_trunc);
+    assert(verdict_abort_code(v_trunc) == wire::H1_STREAM_ERR_BODY_TRUNC && res_trunc.body.len == 0);
+    print("SOLID_SECURITY_REGRESSIONS: OK");
+}
+
 fn ::main() {
     solid_test::test_tls_io_stream_in_memory();
     solid_test::test_solid_composed_wire_engine();
     solid_test::test_retry_breaker_and_noop_composition();
+    solid_test::test_solid_security_regressions();
 }

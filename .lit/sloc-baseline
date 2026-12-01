@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 446 172932 122495 1391450 15246 -1 1468
+TOTAL 446 173054 122580 1392379 15250 -1 1468
 DIR . 8 485 490 2579 48 0
 DIR auth 24 5820 4620 47790 633 31
 DIR cli 6 2319 1799 18892 119 30
@@ -18,10 +18,10 @@ DIR proxy 7 5258 3321 38385 259 72
 DIR quic 17 9756 6656 75005 866 87
 DIR realtime 10 4608 3253 36300 546 49
 DIR rfc 11 2792 1640 28472 340 12
-DIR security 14 4547 3286 36173 405 39
+DIR security 14 4556 3290 36262 405 39
 DIR server 37 20060 12642 152402 1060 159
-DIR tls 49 19735 15028 163345 1744 190
-DIR wire 11 3568 2333 26683 384 27
+DIR tls 49 19734 15026 163336 1746 190
+DIR wire 11 3682 2416 27532 386 27
 FILE core.goose 12 12 56 3 100 -1 0
 FILE rfc.goose 14 14 64 4 100 -1 0
 FILE wing.goose 364 369 1984 18 101 -1 0
@@ -265,7 +265,7 @@ FILE security/crypto_jar.goose 311 209 2336 28 67 -1 0
 FILE security/csrf.goose 352 220 2564 59 63 -1 1
 FILE security/fetch_policy_internal.goose 409 328 3565 11 80 -1 0
 FILE security/gcra.goose 231 119 1597 30 52 -1 1
-FILE security/layers.goose 38 27 306 6 71 -1 0
+FILE security/layers.goose 47 31 395 6 66 -1 0
 FILE security/policy_internal.goose 569 503 5158 39 88 -1 8
 FILE security/privacypass.goose 279 211 2341 39 76 -1 5
 FILE security/privacypass_internal.goose 299 272 2549 52 91 -1 10
@@ -328,7 +328,7 @@ FILE tls/handshake_io_client_internal.goose 452 380 4186 19 84 -1 6
 FILE tls/handshake_io_server_internal.goose 376 272 2823 31 72 -1 0
 FILE tls/handshake_wire_internal.goose 588 514 4983 127 87 -1 1
 FILE tls/internal.goose 263 224 2306 25 85 -1 21
-FILE tls/io_stream.goose 95 100 885 17 105 -1 5
+FILE tls/io_stream.goose 94 98 876 19 104 -1 5
 FILE tls/key_schedule.goose 609 448 4578 69 74 -1 1
 FILE tls/ocsp.goose 94 62 624 15 66 -1 0
 FILE tls/pem.goose 330 266 2620 51 81 -1 10
@@ -362,7 +362,7 @@ FILE wire/budget.goose 146 86 871 12 59 -1 0
 FILE wire/compose.goose 79 40 600 15 51 -1 0
 FILE wire/h1.goose 430 254 3083 40 59 -1 4
 FILE wire/h1_exchange.goose 1046 772 8424 87 74 -1 7
-FILE wire/h1_stream_transport.goose 134 102 1131 7 76 -1 4
+FILE wire/h1_stream_transport.goose 248 185 1980 9 75 -1 4
 FILE wire/h2.goose 331 232 2435 47 70 -1 4
 FILE wire/h3.goose 268 164 1864 21 61 -1 1
 FILE wire/hpack.goose 578 362 4484 86 63 -1 5
@@ -468,3 +468,18 @@ FILE net/driver/rio_hs_internal.goose 246 199 1895 12 81 -1 1
 FILE net/driver/smartnic.goose 164 70 1079 9 43 -1 0
 FILE net/driver/types.goose 87 38 472 14 44 -1 0
 FILE net/driver/uring.goose 396 284 2951 46 72 -1 1
+SCOPE L0_Plaintext_GET bench 44879 30760 0 0 0
+SCOPE L0_Plaintext_GET_Memoized bench 42087 29120 0 0 0
+SCOPE L0_Plaintext_GET::http1.framing stage 22027 16478 0 0 0
+SCOPE L0_Plaintext_GET::http1.l0_turn stage 38405 26704 0 0 0
+SCOPE Dynamic_Route_JSON_Serialize bench 40282 28240 0 0 0
+SCOPE Full_Pipeline_Auth_Cache_Hit bench 42961 29994 0 0 0
+SCOPE Full_Pipeline_Auth_Cache_Miss bench 42961 29994 0 0 0
+SCOPE Full_Pipeline_Gzip_Compress bench 47895 32838 0 0 0
+SCOPE HTTP1_Pipelined_16x bench 42087 29120 0 0 0
+SCOPE Deflate_L1_4K bench 2714 1591 0 0 0
+SCOPE Deflate_L6_4K bench 2714 1591 0 0 0
+SCOPE Inflate_4K bench 2714 1591 0 0 0
+SCOPE Zstd_Compress_4K bench 3474 2221 0 0 0
+SCOPE Zstd_Decompress_4K bench 3474 2221 0 0 0
+SCOPE Brotli_Decompress_4K bench 2177 1538 0 0 0
