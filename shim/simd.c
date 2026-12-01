@@ -1189,3 +1189,9 @@ WING_WEAK uint64_t lit_rdtsc(void) {
     return 0;
 #endif
 }
+
+#if !defined(WING_CTGRIND_VALGRIND)
+void wing_ct_declassify(wing_bytes_ro s) { (void)s; }
+
+uint8_t wing_ct_declassify_u8(uint8_t v) { return v; }
+#endif

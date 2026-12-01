@@ -748,7 +748,7 @@ fn enqueue_slot_tx(io: HostLoop&, idx: i64, data: const u8[:]) {
     let base = io.slots[idx].tx_off as i64;
     let dst_off = core::add_sat_i64(base, io.slots[idx].tx_len);
     let dst_end = core::add_sat_i64(dst_off, data.len);
-    io.out_bytes[dst_off..dst_end].copy_into(data);
+    io.out_bytes[dst_off..dst_end].copy_from(data);
     io.slots[idx].tx_len = core::add_sat_i64(io.slots[idx].tx_len, data.len);
 }
 
@@ -838,7 +838,7 @@ fn stash_paused_rx(io: HostLoop&, idx: i64, data: const u8[:]) {
     let base = io.slots[idx].paused_rx_off as i64;
     let dst_s = core::add_sat_i64(base, cur_len);
     let dst_e = core::add_sat_i64(base, needed);
-    io.out_bytes[dst_s..dst_e].copy_into(data);
+    io.out_bytes[dst_s..dst_e].copy_from(data);
     io.slots[idx].paused_rx_len = needed;
 }
 

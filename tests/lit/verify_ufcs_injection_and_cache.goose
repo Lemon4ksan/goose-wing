@@ -4,6 +4,7 @@
 // RUN: goose %s | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 // Mock PKCS#11 / CloudKMS hardware signer holding zero key material in struct fields.

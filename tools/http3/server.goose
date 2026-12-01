@@ -5,6 +5,7 @@
 // Conforms to RFC 9000 (QUIC Transport, Flow Control, Connection Migration),
 // RFC 9114 (HTTP/3), and RFC 9204 (QPACK).
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 // RFC 9000 Section 19: Frame types used for flow-control streaming and path validation.

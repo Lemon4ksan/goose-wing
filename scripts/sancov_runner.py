@@ -31,7 +31,6 @@ SHIM_SOURCES = [
     "shim/page_ring.c",
     "shim/page_mem.c",
     "shim/spsc.c",
-    "shim/crypto_fusion.c",
     "shim/tls_backend.c",
 ]
 

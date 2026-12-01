@@ -7,6 +7,9 @@
 // RUN: goose build -o %t.exe %s
 // RUN: %t.exe
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto.bignum.ed25519;
+import crypto.bignum.mont;
 import core from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
@@ -735,7 +738,13 @@ fn test_x25519_and_ed25519(t: lit::T&) {
         // Malleable S >= L rejection
         var bad_sig_s = sig1;
         bad_sig_s[63] = 0x10;
-        for i in 32 { bad_sig_s[32 + i] = core::ED25519_L_BYTES[i]; }
+        let ed_l_bytes: const u8[32] = [
+            0xED, 0xD3, 0xF5, 0x5C, 0x1A, 0x63, 0x12, 0x58,
+            0xD6, 0x9C, 0xF7, 0xA2, 0xDE, 0xF9, 0xDE, 0x14,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+        ];
+        for i in 32 { bad_sig_s[32 + i] = ed_l_bytes[i]; }
         sub.assert_false(core::ed25519_verify(kp1.public_key, "", bad_sig_s), "S == L rejected");
         bad_sig_s[32] = 0xEE;
         sub.assert_false(core::ed25519_verify(kp1.public_key, "", bad_sig_s), "S > L rejected");
@@ -752,8 +761,7 @@ fn test_x25519_and_ed25519(t: lit::T&) {
 
         var y_sqrt_m1: u8[32] = [0; 32];
         y_sqrt_m1[0] = 3;
-        var pt_m1 = core::EdPoint { .. };
-        sub.assert_true(core::ed25519_point_decompress(y_sqrt_m1, pt_m1), "sqrt(-1) decompress branch");
+        sub.assert_true(bignum::ed25519_public_key(y_sqrt_m1[..]).ok, "sqrt(-1) decompress branch");
 
         var x0_neg: u8[32] = [0; 32];
         x0_neg[0] = 1;
@@ -783,8 +791,7 @@ fn test_x25519_and_ed25519(t: lit::T&) {
         var y_mid: u8[32] = [0xFF; 32];
         y_mid[30] = 0xFE;
         y_mid[31] = 0x7F;
-        var pt_mid = core::EdPoint { .. };
-        let _ = core::ed25519_point_decompress(y_mid, pt_mid);
+        let _ = bignum::ed25519_public_key(y_mid[..]);
     };
 }
 
@@ -1277,16 +1284,14 @@ fn test_rsa_full_suite(t: lit::T&) {
         sub.assert_false(core::verify_emsa_pss(em_bad[..], h256[..], 0x00), "PSS mod_first_byte == 0");
         core::rsa_mgf1_xor(h256[..], 16, em_out[..]);
 
-        var empty_l: u32[0]     = [];
-        var zero_l:  u32[2]     = [0, 0];
-        var m_l:     u32[2]     = [15, 0];
-        var inv_l:   u32[..128] = [];
-        sub.assert_false(core::rsa_limbs_is_one(empty_l[..]), "limbs_is_one empty");
-        sub.assert_false(core::rsa_limbs_mod_inv(zero_l[..], m_l[..], inv_l), "mod_inv zero r");
-        sub.assert_false(core::rsa_limbs_mod_inv(m_l[..], m_l[..], inv_l), "non-coprime mod_inv rejected");
-        sub.assert_false(core::rsa_limbs_mod_inv(m_l[..], zero_l[..], inv_l), "mod_inv zero m");
-        core::rsa_limbs_to_be(m_l[..], 16, out_m);
-        sub.assert_eq(out_m.len, 16);
+        var zero_l: u32[2] = [0, 0];
+        var m_l:    u32[2] = [15, 0];
+        var inv_l:  u32[2] = [0, 0];
+        sub.assert_eq(bignum::ct_mod_inv(inv_l[..], zero_l[..], m_l[..]), 0, "mod_inv zero r");
+        sub.assert_eq(bignum::ct_mod_inv(inv_l[..], m_l[..], m_l[..]), 0, "non-coprime mod_inv rejected");
+        out_m.resize(8, 0);
+        bignum::be_from_limbs(out_m[..], m_l[..]);
+        sub.assert_eq(out_m.len, 8);
     };
 }
 

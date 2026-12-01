@@ -4,6 +4,7 @@
 // Live QUIC + HTTP/3 UDP server driving QuicServerEndpoint, H3EdgeSession,
 // encode_server_preambles, and tls::QuicTlsServer over net::udp_open_dual + net::Poller.
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 const MAX_H3_CONNS:     i64 = 32;

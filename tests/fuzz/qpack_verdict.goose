@@ -8,6 +8,7 @@
 
 import wing from "../..";
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 
 struct FieldItem {
     name: u8[..256]  = [],

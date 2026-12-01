@@ -444,7 +444,7 @@ fn aes256_header_protect_mask(hp_key: const u8[32]&, sample: const u8[16]&) -> u
 
 // Generates 5-byte header protection mask using ChaCha20 (RFC 9001 Section 5.4.4).
 fn chacha20_header_protect_mask(hp_key: const u8[32]&, sample: const u8[16]&) -> u8[5] {
-    let counter = core::load_u32_le(sample[..], 0);
+    let counter = core::read_le_u32(sample[..], 0);
     var nonce12: u8[12] = [0; 12];
     for i in 12 { nonce12[i] = sample[4 + i]; }
     var blk = core::chacha20_block(hp_key, counter, nonce12);

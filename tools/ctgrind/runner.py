@@ -142,7 +142,7 @@ def _strip_comments(text: str) -> str:
 def run_static_audit() -> tuple[bool, list[str]]:
     findings: list[str] = []
     sbox_re = re.compile(r"\b(?:AES_)?(?:INV_)?(?:SBOX|TBOX|TE[0-4]|TD[0-4])\b", re.IGNORECASE)
-    aes_targets = [ROOT_DIR / "core" / "crypto" / "aes.goose", ROOT_DIR / "shim" / "crypto_fusion.c"]
+    aes_targets = [ROOT_DIR / "core" / "crypto" / "aes.goose"]
     for p in aes_targets:
         code = _strip_comments(p.read_text(encoding="utf-8"))
         if sbox_re.search(code):

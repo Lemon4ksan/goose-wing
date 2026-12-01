@@ -6,6 +6,8 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto.bignum.mlkem;
 import wing from "../..";
 
 // ---- ASN.1 DER Test Builders -----------------------------------------------
@@ -80,27 +82,15 @@ fn encode_ext_entry<B>(out: B&, oid: const u8[:], critical: bool, val: const u8[
 // ---- 1. ML-KEM-768 Constant-Time Barrett & Compress Exactness --------------
 
 fn test_mlkem_barrett_and_compress_exactness() {
-    var v: i64 = -12000000;
-    while v <= 12000000 {
-        let got = tls_internal::fips203_mod_q(v);
-        var exp = (v % 3329) as i32;
-        if exp < 0 {
-            exp += 3329;
-        }
-        assert(got == exp);
-        v += 1;
-    }
-
     for c in 3329 {
         let cu = c as u64;
-        let ref_1 = ((((cu << 1) + 1664) / 3329) & 1) as u32;
-        let ref_4 = ((((cu << 4) + 1664) / 3329) & 0x0F) as u32;
-        let ref_10 = ((((cu << 10) + 1664) / 3329) & 0x3FF) as u32;
-        assert(tls_internal::fips203_compress_d(c as i32, 2, 1) == ref_1);
-        assert(tls_internal::fips203_compress_d(c as i32, 16, 0x0F) == ref_4);
-        assert(tls_internal::fips203_compress_d(c as i32, 1024, 0x3FF) == ref_10);
-        assert(tls_internal::fips203_add_q(c as i32, 3328) == (if c == 0 { 3328 } else { (c as i32) - 1 }));
-        assert(tls_internal::fips203_sub_q(0, c as i32) == (if c == 0 { 0 } else { 3329 - (c as i32) }));
+        let ref_1 = ((((cu << 1) + 1664) / 3329) & 1) as u16;
+        let ref_4 = ((((cu << 4) + 1664) / 3329) & 0x0F) as u16;
+        let ref_10 = ((((cu << 10) + 1664) / 3329) & 0x3FF) as u16;
+        assert(bignum::mlkem_canon(c as! i16) == (c as! i16));
+        assert(bignum::mlkem_compress(c as! i16, 1) == ref_1);
+        assert(bignum::mlkem_compress(c as! i16, 4) == ref_4);
+        assert(bignum::mlkem_compress(c as! i16, 10) == ref_10);
     }
 
     var d_seed: u8[32] = [0x11; 32];

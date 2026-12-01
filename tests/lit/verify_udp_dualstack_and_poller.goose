@@ -5,6 +5,7 @@
 // CHECK: DUALSTACK_UDP_V4_V6_OK
 // CHECK: POLLER_UDP_TCP_MULTIPLEX_OK
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn wait_udp_recv(

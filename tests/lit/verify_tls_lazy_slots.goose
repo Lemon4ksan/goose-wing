@@ -7,11 +7,36 @@
 // RUN: goose %s | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn all_bytes_zero(buf: const u8[:]) -> bool {
     for b in buf {
         if b != 0 {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn all_u64_zero(buf: const u64[:]) -> bool {
+    for v in buf {
+        if v != 0 {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn aes_gcm_key_wiped(k: const core::AesGcmKey&) -> bool {
+    if k.valid || k.key_len != 0 || k.inner.aes.rounds != 0 || k.inner.hw || k.inner.aes.hw {
+        return false;
+    }
+    if !all_u64_zero(k.inner.aes.sk[..]) || !all_u64_zero(k.inner.aes.lk[..]) || !all_u64_zero(k.inner.hp[..]) {
+        return false;
+    }
+    for i in 15 {
+        if !all_u64_zero(k.inner.aes.ek[i][..]) || !all_u64_zero(k.inner.aes.dk[i][..]) {
             return false;
         }
     }
@@ -150,8 +175,8 @@ fn test_tls_lazy_slot_seal_unseal_wipe_and_reuse() {
     assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].rx_traffic_secret[..]));
     assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].exporter_secret[..]));
     assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].resumption_secret[..]));
-    assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].tx_aes_key.state[..]));
-    assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].rx_aes_key.state[..]));
+    assert(aes_gcm_key_wiped(tls::g_tls_cipher_slots[c_idx].tx_aes_key));
+    assert(aes_gcm_key_wiped(tls::g_tls_cipher_slots[c_idx].rx_aes_key));
     assert(tls::g_tls_cipher_slots[c_idx].rx_plain_buf.len == 0);
     assert(tls::session_alpn(slot_c) == "");
     assert(!tls::cipher_slot_seal_app_data(slot_c, "rejected", tmp_cipher));

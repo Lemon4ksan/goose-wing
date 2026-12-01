@@ -6,6 +6,7 @@
 // ported from nghttp2, nghttp3, ngtcp2, quinn-proto, rustls, picotls, boringssl,
 // llhttp, tungstenite, cookie-rs, sfparse, Wycheproof, and RFC 9180/9421/9458/9530.
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 // ---- FuzzedDataProvider (ported from LLVM <fuzzer/FuzzedDataProvider.h>) ----

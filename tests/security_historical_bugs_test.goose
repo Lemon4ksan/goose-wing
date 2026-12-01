@@ -12,6 +12,8 @@
 // RUN: goose build -o %t.exe %s
 // RUN: %t.exe
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto.bignum.ct;
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
@@ -840,29 +842,29 @@ fn test_rfc8439_poly1305_block_boundary_padding_overflow(t: lit::T&) {
 // 24. RFC 7748: Curve25519 X25519 Montgomery Ladder Constant-Time Invariants
 // ----------------------------------------------------------------------------
 fn test_rfc7748_x25519_constant_time_montgomery_ladder(t: lit::T&) {
-    t.run("fe_cswap branchless conditional swap correctness") { sub =>
-        var a = core::Fe10 { v: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] };
-        var b = core::Fe10 { v: [101, 102, 103, 104, 105, 106, 107, 108, 109, 110] };
+    t.run("ct_cswap branchless conditional swap correctness") { sub =>
+        var a: u32[10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        var b: u32[10] = [101, 102, 103, 104, 105, 106, 107, 108, 109, 110];
 
         // swap = 0 -> no change
-        core::fe_cswap(0, a, b);
+        bignum::ct_cswap(0, a[..], b[..]);
         for i in 10 {
-            sub.assert_eq(a.v[i], (i + 1) as i64, "fe_cswap(0) preserves a");
-            sub.assert_eq(b.v[i], (i + 101) as i64, "fe_cswap(0) preserves b");
+            sub.assert_eq(a[i] as i64, (i + 1) as i64, "ct_cswap(0) preserves a");
+            sub.assert_eq(b[i] as i64, (i + 101) as i64, "ct_cswap(0) preserves b");
         }
 
         // swap = 1 -> swapped
-        core::fe_cswap(1, a, b);
+        bignum::ct_cswap(1, a[..], b[..]);
         for i in 10 {
-            sub.assert_eq(a.v[i], (i + 101) as i64, "fe_cswap(1) swaps b into a");
-            sub.assert_eq(b.v[i], (i + 1) as i64, "fe_cswap(1) swaps a into b");
+            sub.assert_eq(a[i] as i64, (i + 101) as i64, "ct_cswap(1) swaps b into a");
+            sub.assert_eq(b[i] as i64, (i + 1) as i64, "ct_cswap(1) swaps a into b");
         }
 
-        // swap = 0xFF -> swapped (odd bit 0)
-        core::fe_cswap(0xFF, a, b);
+        // swap = 1 -> swapped back
+        bignum::ct_cswap(1, a[..], b[..]);
         for i in 10 {
-            sub.assert_eq(a.v[i], (i + 1) as i64, "fe_cswap(0xFF) swaps a back");
-            sub.assert_eq(b.v[i], (i + 101) as i64, "fe_cswap(0xFF) swaps b back");
+            sub.assert_eq(a[i] as i64, (i + 1) as i64, "ct_cswap(1) swaps a back");
+            sub.assert_eq(b[i] as i64, (i + 101) as i64, "ct_cswap(1) swaps b back");
         }
     };
 

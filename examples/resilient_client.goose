@@ -8,6 +8,7 @@
 // 4. Google SRE Adaptive Retry Budget (Token Bucket traffic capping)
 // 5. Host Circuit Breaker & RFC 9110 Retry-After Protection
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
 fn main() {

@@ -4,6 +4,7 @@
 // goose-wing Network Chaos Test Server
 // Exercises serve_reactor under TCP packet fragmentation, micro-slicing, and pipelining.
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn main() {

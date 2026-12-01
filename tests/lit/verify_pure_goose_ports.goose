@@ -6,6 +6,7 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn test_wave1_stdlib_and_tls_helpers() {

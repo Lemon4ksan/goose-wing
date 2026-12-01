@@ -5,6 +5,7 @@
 // CHECK: IPV6_LOOPBACK_PEER_OK
 // CHECK: DUALSTACK_V4_MAPPED_OK
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn main() {

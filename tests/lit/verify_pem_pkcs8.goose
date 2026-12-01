@@ -7,6 +7,7 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn make_pem_block(label: const u8[:], der: const u8[:], out: u8[>..]&) {

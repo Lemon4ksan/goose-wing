@@ -6,6 +6,7 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
@@ -323,17 +324,13 @@ fn test_f006_f007_der_strictness_and_transactional_cursor() {
     let _, _, ok_trunc = core::parse_der_tlv_header(trunc_der[..], idx);
     assert(!ok_trunc && idx == 0);
 
-    // 2. parse_der_ecdsa_int transactional idx and non-minimal 0x81 seq_len rejection in ECDSA DER
-    var out_int: u8[32] = [0; 32];
-    let bad_ecdsa_int: u8[4] = [0x02, 0x02, 0x00, 0x05];
-    var e_idx: i64 = 0;
-    assert(!core::parse_der_ecdsa_int(bad_ecdsa_int[..], e_idx, out_int[..]));
-    assert(e_idx == 0);
-
-    // Non-minimal 0x30 0x81 0x06 in ecdsa_p256_decode_der_sig and ecdsa_p384_decode_der_sig
-    let non_min_seq: u8[9] = [0x30, 0x81, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01];
+    // 2. Non-canonical leading zero in INTEGER and non-minimal 0x81 seq_len in ECDSA DER
+    let bad_ecdsa_int_seq: u8[9] = [0x30, 0x07, 0x02, 0x02, 0x00, 0x05, 0x02, 0x01, 0x01];
+    let non_min_seq:       u8[9] = [0x30, 0x81, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01];
     var raw64: u8[64] = [0; 64];
     var raw96: u8[96] = [0; 96];
+    assert(!core::ecdsa_p256_decode_der_sig(bad_ecdsa_int_seq[..], raw64));
+    assert(!core::ecdsa_p384_decode_der_sig(bad_ecdsa_int_seq[..], raw96));
     assert(!core::ecdsa_p256_decode_der_sig(non_min_seq[..], raw64));
     assert(!core::ecdsa_p384_decode_der_sig(non_min_seq[..], raw96));
     print("F006_F007_DER_STRICT_OK: 1");

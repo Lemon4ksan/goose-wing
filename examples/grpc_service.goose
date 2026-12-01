@@ -5,6 +5,7 @@
 // High-performance, zero-allocation gRPC Unary RPC dispatching,
 // Length-Prefixed Message (LPM) framing, metadata propagation, and trailers.
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
 fn service_unary_handler(

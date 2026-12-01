@@ -7,6 +7,7 @@
 // RUN: goose %s | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn all_bytes_zero(buf: const u8[:]) -> bool {

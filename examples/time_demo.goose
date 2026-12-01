@@ -3,6 +3,7 @@
 
 // Test and demonstration of the clean, stdlib-ready Time & Duration library in goose-wing.
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
 fn assert(cond: bool, message: const u8[:]) {

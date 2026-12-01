@@ -5,6 +5,7 @@
 // Supports default E2E mode (env PORT), pluggable `TlsEndpoint` probe mode (`probe`),
 // and live post-handshake bad-record-MAC negative probe (`badmac`).
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn make_https_base_url(port: u16, out: u8[..128]&) {

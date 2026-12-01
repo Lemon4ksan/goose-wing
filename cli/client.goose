@@ -3,6 +3,7 @@
 
 // Client command execution engine (`wing <URL>`) over `client::Client`.
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import os;
 import wing from "..";
 import args;

@@ -9,6 +9,7 @@
 // 4. Zero-copy canonical route borrow + Goose-exclusive `PackedRoute..[>..]` + `from_bytes`
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
 fn test_swar_index() {
