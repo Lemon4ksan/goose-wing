@@ -226,7 +226,7 @@ fn extract_dpop_nonce_spill(
     headers: const http::HeaderMap&,
     arena:   const http::OverflowArena&,
 ) -> const u8[:], bool {
-    var val = headers.raw_buf[..0];
+    var val: const u8[:] = headers.raw_buf[..0];
     var seen = false;
     for i in http::header_count_spill(headers, arena) {
         let e, ok = http::header_entry_at_spill(headers, arena, i);
