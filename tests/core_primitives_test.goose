@@ -1799,18 +1799,20 @@ fn test_math_and_crypto_regressions(t: lit::T&) {
         sub.assert_false(core::ecdsa_p256_decode_der_sig(der_zero_r[..], raw_out), "DER sig with r=0 rejected");
     };
 
-    t.run("Bug A4: RSASSA-PSS encode_emsa_pss / verify_emsa_pss with non-MSB-aligned modulus (mod_first_byte = 0x40)") { sub =>
-        var msg_hash: u8[32]    = [0x42; 32];
-        var salt:     u8[32]    = [0x11; 32];
-        var em:       u8[..512] = [];
-        // em_len = 128, mod_first_byte = 0x40 (1023-bit RSA modulus: 1 leading zero bit)
-        let ok_enc = core::encode_emsa_pss(msg_hash[..], salt[..], 128, 0x40, em);
-        sub.assert_true(ok_enc, "encode_emsa_pss accepts 1023-bit modulus (mod_first_byte = 0x40)");
-        if ok_enc {
-            sub.assert_eq(em[0] & 0xC0, 0, "top 2 bits of EM[0] masked to zero for mod_first_byte = 0x40");
-            let ok_ver = core::verify_emsa_pss(em[..], msg_hash[..], 0x40);
-            sub.assert_true(ok_ver, "verify_emsa_pss accepts valid 1023-bit PSS encoding");
-        }
+    t.run("Bug A4: RSASSA-PSS rejects sub-2048-bit modulus and invalid public exponent") { sub =>
+        var mod128: u8[128] = [0x40; 128];
+        mod128[127] = 0x01;
+        var salt: u8[32]    = [0x11; 32];
+        var sig:  u8[..512] = [];
+        sub.assert_false(
+            core::rsa_pss_sha256_sign(mod128[..], mod128[..], salt[..], "msg", sig),
+            "rsa_pss_sha256_sign rejects 1024-bit modulus (< 2048-bit NIST minimum)",
+        );
+        let e3: u8[1] = [0x03];
+        sub.assert_false(
+            core::rsa_pss_sha256_verify(mod128[..], e3[..], "msg", mod128[..]),
+            "rsa_pss_sha256_verify rejects 1024-bit modulus",
+        );
     };
 
     t.run("Bug D4: equal_short on slices > 32 bytes checks middle bytes") { sub =>

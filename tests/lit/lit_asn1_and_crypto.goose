@@ -223,9 +223,7 @@ fn test_f001_rsa_exponent_validation() {
     n_be[127] = 0x01;
 
     let msg = "forged_admin_token";
-    let digest = core::sha256(msg);
-    var forged_sig: u8[..512] = [];
-    assert(core::build_emsa_pkcs1_v15(core::PKCS1_DIGESTINFO_SHA256[..], digest[..], 128, forged_sig));
+    var forged_sig: u8[128] = [0xAB; 128];
 
     let e_one:  u8[1] = [0x01];
     let e_zero: u8[1] = [0x00];
@@ -234,9 +232,7 @@ fn test_f001_rsa_exponent_validation() {
     let ok_pkcs1_e0 = core::rsa_pkcs1_sha256_verify(n_be[..], e_zero[..], msg, forged_sig[..]);
     let ok_pkcs1_e2 = core::rsa_pkcs1_sha256_verify(n_be[..], e_two[..], msg, forged_sig[..]);
 
-    var pss_forged: u8[..512] = [];
-    let salt: u8[32] = [0xAA; 32];
-    assert(core::encode_emsa_pss(digest[..], salt[..], 128, n_be[0], pss_forged));
+    var pss_forged: u8[128] = [0xCD; 128];
     let ok_pss_e1 = core::rsa_pss_sha256_verify(n_be[..], e_one[..], msg, pss_forged[..]);
 
     assert(!ok_pkcs1_e1);

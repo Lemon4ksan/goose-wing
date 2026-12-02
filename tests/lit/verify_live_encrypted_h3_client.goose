@@ -11,7 +11,17 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 // ---- Test Certificate & PEM Helpers ----------------------------------------
 
@@ -326,7 +336,7 @@ fn main() {
     assert(resp2.header("x-req-bytes") == "3072");
     assert(resp2.body.len == 10240);
     for i in 10240 {
-        assert(resp2.body[i] == (('A' + ((i % 26) as u8)) as u8));
+        assert(resp2.body[i] == ('A' + ((i % 26) as u8)));
     }
     // CHECK-NEXT: h3_post_large: 200 HTTP/3 req=3072 resp=10240
     print(

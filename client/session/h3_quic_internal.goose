@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Encrypted live HTTP/3 over QUIC v1 + TLS 1.3 client hop engine (RFC 9000, RFC 9001, RFC 9114).
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -29,6 +29,17 @@ import .hop_context_internal;
 import .tls_hop_internal;
 import .stage_bricks_internal;
 import .h3_internal;
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace quic = wing_quic;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 // RFC 9000 Section 14.1: Initial Datagram Size - Client Initial datagrams MUST be at least 1200 bytes.
 const H3_QUIC_MIN_INITIAL_DGRAM: i64 = 1200;

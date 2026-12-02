@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Live incremental HTTP/1.1 and HTTP/2 response body streaming with in-flight AbortSignal cancellation.
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
@@ -18,6 +18,13 @@ import .client;
 import .stream;
 import .session.hop_context_internal;
 import .session.response_stream_internal;
+
+namespace client_internal = wing_client_internal;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 
 // Opens a live HTTP/1.1 or HTTP/2 response stream, returning as soon as response headers arrive
 // without buffering the body. Checks `signal.aborted` across DNS, dial, TLS, and header wait.

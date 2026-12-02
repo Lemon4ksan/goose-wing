@@ -315,12 +315,12 @@ fn test_rsa2048_ct_and_blinding() {
     assert(core::rsa_pss_sha512_verify(n2048[..], e3_be[..], "RSA-2048 PSS512 CT", sig_pss512[..]));
     assert(!core::rsa_pss_sha512_verify(n2048[..], e3_be[..], "RSA-2048 PSS512 TAMPERED", sig_pss512[..]));
 
-    // 4. Direct rsa_mod_exp vs rsa_mod_exp_blinded agreement
+    // 4. Direct rsa_mod_exp roundtrip: (sig^d)^e == sig mod n
     var raw_exp:   u8[..512] = [];
-    var blind_exp: u8[..512] = [];
+    var check_exp: u8[..512] = [];
     assert(core::rsa_mod_exp(sig_pss256[..], d2048[..], n2048[..], raw_exp));
-    assert(core::rsa_mod_exp_blinded(sig_pss256[..], d2048[..], e3_be[..], n2048[..], blind_exp));
-    assert(raw_exp[..] == blind_exp[..]);
+    assert(core::rsa_mod_exp(raw_exp[..], e3_be[..], n2048[..], check_exp));
+    assert(check_exp[..] == sig_pss256[..]);
     print("RSA2048_CT_BLINDING: OK");
 }
 

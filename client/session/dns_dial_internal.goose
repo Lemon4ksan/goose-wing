@@ -36,6 +36,7 @@ namespace http = wing_http;
 namespace net = wing_net;
 namespace rfc = wing_rfc;
 namespace security = wing_security;
+namespace tls = wing_tls;
 
 inline fn calc_effective_timeout_ms(session_timeout: i64, req_timeout: i64) -> u32 {
     let raw = if req_timeout > 0 { req_timeout } else { session_timeout };

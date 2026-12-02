@@ -6,7 +6,14 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
 
 fn der_push_len<B>(out: B&, len: i64) {
     if len < 128 {

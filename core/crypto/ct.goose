@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Constant-time primitives and key zeroization.
+// Constant-time primitives and key zeroization backed by SorinS/goose-crypto.
 namespace wing_core;
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto.bignum.ct;
 import core.io.cork;
 
 namespace core = wing_core;
 
 // ---- constant-time branchless primitives -----------------------------------
 
-extern fn ct_barrier_u8(val: u8) -> u8 = "wing_ct_barrier_u8";
-extern fn secure_scrub_stack() = "wing_secure_scrub_stack";
+inline fn ct_barrier_u8(val: u8) -> u8 {
+    return bignum::ct_barrier_u32(val) as! u8;
+}
+
+inline fn secure_scrub_stack() {
+    bignum::ct_scrub_stack(1024);
+}
 
 // Branchless conditional selection: returns if_true when bit == 1, if_false when bit == 0.
 inline fn ct_select_u8(bit: u8, if_true: u8, if_false: u8) -> u8 {
@@ -91,10 +98,7 @@ fn ct_eq_tag48(tag_a: const u8[48]&, tag_b: const u8[48]&) -> bool {
     return non_zero == 0;
 }
 
-extern fn native_secure_zeroize(slice: u8[:]) = "wing_secure_zeroize";
 extern fn native_secure_zeroize_u16(slice: u16[:]) = "wing_secure_zeroize_u16";
-extern fn native_secure_zeroize_u32(slice: u32[:]) = "wing_secure_zeroize_u32";
-extern fn native_secure_zeroize_u64(slice: u64[:]) = "wing_secure_zeroize_u64";
 extern fn native_secure_zeroize_i32(slice: i32[:]) = "wing_secure_zeroize_i32";
 extern fn native_ct_copy_bytes(dst: u8[:], src: const u8[:]) = "wing_ct_copy_bytes";
 extern fn native_ct_declassify(buf: const u8[:]) = "wing_ct_declassify";
@@ -119,33 +123,36 @@ inline fn ct_declassify_u8(val: u8) -> u8 {
 // ---- secret memory zeroization & KeySlot (secrecy pattern) -----------------
 
 fn secure_zeroize_16(buf: u8[16]&) {
-    native_secure_zeroize(buf[..]);
+    bignum::ct_zeroize(buf[..]);
 }
 
 fn secure_zeroize_32(buf: u8[32]&) {
-    native_secure_zeroize(buf[..]);
+    bignum::ct_zeroize(buf[..]);
 }
 
 fn secure_zeroize_48(buf: u8[48]&) {
-    native_secure_zeroize(buf[..]);
+    bignum::ct_zeroize(buf[..]);
 }
 
 fn secure_zeroize_64(buf: u8[64]&) {
-    native_secure_zeroize(buf[..]);
+    bignum::ct_zeroize(buf[..]);
 }
 
 fn secure_zeroize_slice(buf: u8[:]) {
-    native_secure_zeroize(buf);
+    guard buf.len > 0 else { return; }
+    bignum::ct_zeroize(buf);
 }
 
-// Zeroizes a u32 word slice using volatile C stores immune to compiler DSE.
+// Zeroizes a u32 word slice via `goose-crypto` DSE-proof wipe.
 inline fn secure_zeroize_u32_slice(buf: u32[:]) {
-    native_secure_zeroize_u32(buf);
+    guard buf.len > 0 else { return; }
+    bignum::ct_zeroize(buf);
 }
 
-// Zeroizes a u64 word slice using volatile C stores immune to compiler DSE.
+// Zeroizes a u64 word slice via `goose-crypto` DSE-proof wipe.
 inline fn secure_zeroize_u64_slice(buf: u64[:]) {
-    native_secure_zeroize_u64(buf);
+    guard buf.len > 0 else { return; }
+    bignum::ct_zeroize(buf);
 }
 
 // Zeroizes a u16 word slice using volatile C stores immune to compiler DSE.

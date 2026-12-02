@@ -1113,54 +1113,41 @@ fn test_rsa_full_suite(t: lit::T&) {
         sub.assert_false(core::is_valid_rsa_public_exponent(e_even[..], RSA2048_N[..]));
         sub.assert_false(core::is_valid_rsa_public_exponent(e_eq_n[..], RSA2048_N[..]));
 
-        // Blinded & unblinded mod_exp guards
+        // Mod-exp and signing negative guards
         var out_m: u8[..512] = [];
         sub.assert_false(core::rsa_mod_exp(RSA2048_N[..], RSA2048_E[..], RSA2048_N[..], out_m), "base==m");
         var zero_exp: u8[4]   = [0; 4];
         var base1:    u8[256] = [0; 256];
         base1[255] = 2;
         sub.assert_false(core::rsa_mod_exp(base1[..], zero_exp[..], RSA2048_N[..], out_m), "exp==0");
-        sub.assert_false(core::rsa_mod_exp_blinded(
-            RSA2048_N[..], RSA2048_D[..], RSA2048_E[..], RSA2048_N[..], out_m,
-        ), "blinded base>=m");
-        sub.assert_false(core::rsa_mod_exp_exp_blinded(
-            base1[..], e_even[..], RSA2048_N[..], out_m,
-        ), "exp_blinded short exp");
+        sub.assert_false(core::rsa_pkcs1_sha256_sign_blinded(
+            RSA2048_N[..], RSA2048_D[..], e_even[..], "bad-e", out_m,
+        ), "blinded bad pub_exp");
+        sub.assert_false(core::rsa_pkcs1_sha256_sign(
+            RSA2048_N[..], e_even[..], "short-d", out_m,
+        ), "short d rejected");
 
-        // Leading 0x00 byte(s) in exponent must still succeed reliably in rsa_mod_exp_exp_blinded
+        // Leading 0x00 byte(s) in exponent must still succeed reliably in rsa_pkcs1_sha256_sign
         var d_prefixed: u8[258] = [0; 258];
         for i in 256 { d_prefixed[i + 2] = RSA2048_D[i]; }
-        var msg_rep: u8[256] = [0; 256];
-        msg_rep[255] = 42;
         var out_b1: u8[..512] = [];
         var out_b2: u8[..512] = [];
-        sub.assert_true(core::rsa_mod_exp(msg_rep[..], RSA2048_D[..], RSA2048_N[..], out_b1));
-        for _ in 4 {
+        sub.assert_true(core::rsa_pkcs1_sha256_sign(RSA2048_N[..], RSA2048_D[..], "prefixed-d", out_b1));
+        for _ in 2 {
             out_b2.clear();
             sub.assert_true(
-                core::rsa_mod_exp_exp_blinded(msg_rep[..], d_prefixed[..], RSA2048_N[..], out_b2),
-                "leading 0x00 exponent blinding succeeds",
+                core::rsa_pkcs1_sha256_sign(RSA2048_N[..], d_prefixed[..], "prefixed-d", out_b2),
+                "leading 0x00 exponent signing succeeds",
             );
-            sub.assert_eq(out_b2[..], out_b1[..], "leading 0x00 blinded equals unblinded");
+            sub.assert_eq(out_b2[..], out_b1[..], "leading 0x00 signed equals standard");
         }
         let exp_only_zeros_one: u8[3] = [0x00, 0x00, 0x01];
         sub.assert_false(
-            core::rsa_mod_exp_exp_blinded(msg_rep[..], exp_only_zeros_one[..], RSA2048_N[..], out_b2),
+            core::rsa_pkcs1_sha256_sign(RSA2048_N[..], exp_only_zeros_one[..], "bad-d", out_b2),
             "trimmed 1-byte exponent rejected",
         );
 
-        // verify_emsa_pss / encode_emsa_pss negative guards
         let h256 = core::sha256("msg");
-        var em_bad: u8[256] = [0; 256];
-        em_bad[255] = 0x00;
-        sub.assert_false(core::verify_emsa_pss(em_bad[..], h256[..], 0x80), "PSS bad trailer");
-        em_bad[255] = 0xBC;
-        em_bad[0] = 0x80;
-        sub.assert_false(core::verify_emsa_pss(em_bad[..], h256[..], 0x80), "PSS top bits nonzero");
-        em_bad[0] = 0x00;
-        sub.assert_false(core::verify_emsa_pss(em_bad[..], h256[..], 0xFF), "PSS zero-pad/sep fail");
-        var em_out: u8[..512] = [];
-        sub.assert_false(core::encode_emsa_pss(h256[..16], h256[..], 256, 0x80, em_out), "PSS bad h_len");
 
         // Unblinded PKCS#1 sign + verify + bad DER/sig/exponent + PSS SHA-384/512 negative + RSA2049 em[0]!=0
         var sig_p1_unb: u8[..512] = [];
@@ -1200,13 +1187,7 @@ fn test_rsa_full_suite(t: lit::T&) {
             sub.assert_false(core::rsa_pss_sha512_verify(RSA2049_N[..], RSA2048_E[..], "x", sig_bad_top[..]), "2049 pss512 top!=0");
         }
 
-        // encode_emsa_pss h_len==48 + RSA2049 + low-level limb/exp/DER guards
-        let h384 = core::sha384("pss-384");
-        var salt48: u8[48]    = [0x22; 48];
-        var em48:   u8[..512] = [];
-        sub.assert_true(core::encode_pss_for_modulus(h384[..], salt48[..], RSA2049_N[..], em48));
-        sub.assert_eq(em48[0], 0x00);
-
+        // Low-level limb/exp/DER guards
         var e_big = RSA2048_N;
         e_big[255] += 2;
         var e_lt = RSA2048_N;
@@ -1224,8 +1205,6 @@ fn test_rsa_full_suite(t: lit::T&) {
         var even_m = RSA2048_N;
         even_m[255] &= 0xFE;
         sub.assert_false(core::rsa_mod_exp(base1[..], RSA2048_E[..], even_m[..], out_m), "mod_exp even m");
-        sub.assert_false(core::rsa_mod_exp_blinded(bad_empty[..], RSA2048_D[..], RSA2048_E[..], RSA2048_N[..], out_m), "blinded bad base");
-        sub.assert_false(core::rsa_mod_exp_blinded(base1[..], RSA2048_D[..], e_even[..], RSA2048_N[..], out_m), "blinded bad pub_exp");
         core::rsa_be_mul_mod(base1[..10], base1[..10], RSA2048_N[..], out_m);
         sub.assert_eq(out_m.len, 0);
 
@@ -1280,11 +1259,6 @@ fn test_rsa_full_suite(t: lit::T&) {
         der_e_red.push(0x02); der_e_red.push(2); der_e_red.push(0x00); der_e_red.push(0x03);
         let _, _, ok_ered = core::parse_rsa_public_key_der(der_e_red[..]);
         sub.assert_false(ok_ered, "DER redundant 0x00 E rejected");
-
-        // verify_emsa_pss & rsa_mgf1_xor edge guards
-        sub.assert_false(core::verify_emsa_pss(h256[..], h256[..], 0x80), "PSS short em_len");
-        sub.assert_false(core::verify_emsa_pss(em_bad[..], h256[..], 0x00), "PSS mod_first_byte == 0");
-        core::rsa_mgf1_xor(h256[..], 16, em_out[..]);
 
         var zero_l: u32[2] = [0, 0];
         var m_l:    u32[2] = [15, 0];

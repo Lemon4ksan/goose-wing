@@ -13,9 +13,6 @@ import core.crypto.ct;
 
 namespace core = wing_core;
 
-// RFC 8439 §2.8: maximum plaintext length per 96-bit nonce is (2^32 - 1) * 64 bytes.
-const CHACHA20_POLY1305_MAX_BYTES: i64 = 274877906880;
-
 fn hchacha20(key: const u8[32]&, nonce16: const u8[16]&) -> u8[32] {
     defer secure_scrub_stack();
     return bignum::hchacha20(key[..], nonce16[..]);
@@ -79,7 +76,7 @@ fn xchacha20_poly1305_seal<B>(
     out_ciphertext: B&,
 ) -> u8[16], bool {
     var empty_tag: u8[16] = [0; 16];
-    guard plaintext.len <= CHACHA20_POLY1305_MAX_BYTES && crypto_buf_has_room(out_ciphertext, plaintext.len) else {
+    guard bignum::chacha20_fits(1, plaintext.len) && crypto_buf_has_room(out_ciphertext, plaintext.len) else {
         return empty_tag, false;
     }
     defer secure_scrub_stack();
@@ -116,7 +113,7 @@ fn xchacha20_poly1305_open<B>(
     tag:           const u8[16]&,
     out_plaintext: B&,
 ) -> bool {
-    guard ciphertext.len <= CHACHA20_POLY1305_MAX_BYTES && crypto_buf_has_room(out_plaintext, ciphertext.len) else {
+    guard crypto_buf_has_room(out_plaintext, ciphertext.len) else {
         return false;
     }
     defer secure_scrub_stack();
@@ -159,7 +156,7 @@ fn chacha20_poly1305_seal_pure(
     dst:       u8[:],
 ) -> u8[16], i64, bool {
     var empty_tag: u8[16] = [0; 16];
-    guard plaintext.len <= CHACHA20_POLY1305_MAX_BYTES && dst.len >= plaintext.len else {
+    guard bignum::chacha20_fits(1, plaintext.len) && dst.len >= plaintext.len else {
         return empty_tag, 0, false;
     }
     defer secure_scrub_stack();
@@ -179,7 +176,7 @@ fn chacha20_poly1305_open_pure(
     tag:        const u8[16]&,
     dst:        u8[:],
 ) -> i64, bool {
-    guard ciphertext.len <= CHACHA20_POLY1305_MAX_BYTES && dst.len >= ciphertext.len else {
+    guard dst.len >= ciphertext.len else {
         return 0, false;
     }
     defer secure_scrub_stack();
@@ -203,10 +200,6 @@ fn chacha20_poly1305_open_inplace(
     aad:     const u8[:],
     tag:     const u8[16]&,
 ) -> i64, bool {
-    guard in_out.len <= CHACHA20_POLY1305_MAX_BYTES else {
-        secure_zeroize_slice(in_out);
-        return 0, false;
-    }
     defer secure_scrub_stack();
     guard bignum::chacha20_poly1305_decrypt(key[..], nonce12[..], aad, in_out, tag[..]) else {
         secure_zeroize_slice(in_out);
@@ -223,7 +216,7 @@ fn chacha20_poly1305_seal_inplace(
     aad:     const u8[:],
 ) -> u8[16], bool {
     var tag: u8[16] = [0; 16];
-    guard in_out.len <= CHACHA20_POLY1305_MAX_BYTES else { return tag, false; }
+    guard bignum::chacha20_fits(1, in_out.len) else { return tag, false; }
     defer secure_scrub_stack();
     tag = bignum::chacha20_poly1305_encrypt(key[..], nonce12[..], aad, in_out);
     return tag, true;
@@ -260,7 +253,7 @@ fn chacha20_poly1305_open<B>(
     tag:           const u8[16]&,
     out_plaintext: B&,
 ) -> bool {
-    guard ciphertext.len <= CHACHA20_POLY1305_MAX_BYTES && crypto_buf_has_room(out_plaintext, ciphertext.len) else {
+    guard crypto_buf_has_room(out_plaintext, ciphertext.len) else {
         return false;
     }
     defer secure_scrub_stack();
