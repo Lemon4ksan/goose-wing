@@ -76,15 +76,23 @@ without modifying the core decoders.
 Import `wing` as a single package for the full stack, `core` for base
 primitives, or `wing_h1` for the modular zero-copy HTTP/1.1 pipeline without
 `tls`, `http2`, `http3`, `quic`, `grpc`, or `realtime` (see
-[h1/README.md](h1/README.md)):
+[h1/README.md](h1/README.md)). Programs importing `wing` or `core` also declare
+`SorinS/goose-crypto` in their root file:
 
 ```goose
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "github.com/Lemon4ksan/goose-wing@v0.2.0";
 import core from "github.com/Lemon4ksan/goose-wing@v0.2.0";
 import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.2.0";
 ```
 
-Tested with Goose `v2026.4` on Linux `x86_64`, macOS `arm64`, and Windows
+To avoid global namespace collisions with `gslib`, `goose-crypto`, and other
+packages, every `goose-wing` module exports a `wing_*` namespace (`wing_core`,
+`wing_http`, `wing_net`, `wing_dns`, `wing_tls`, `wing_server`, `wing_client`,
+`wing_h1`, `wing_realtime`, and so on). Callers who prefer short names inside a
+file can add file-local aliases (for example, `namespace http = wing_http;`).
+
+Tested with Goose `master` on Linux `x86_64`, macOS `arm64`, and Windows
 `x86_64`. Prerequisites and limits:
 
 - Building `wing`, `core`, or `wing_h1` compiles C11 shims (`shim/*.c`) and
@@ -96,14 +104,19 @@ Tested with Goose `v2026.4` on Linux `x86_64`, macOS `arm64`, and Windows
 
 ```goose
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing;
+
+namespace client = wing_client;
+namespace fingerprint = wing_fingerprint;
+namespace tls = wing_tls;
 
 fn main() {
     var sess = client::new_session("https://api.example.com") { s =>
         s.set_profile(fingerprint::Profile.Wing);
         s.set_timeout_ms(5000);
         s.default_header("Accept", "application/json");
-        // Safer in production today: use audited OpenSSL instead of unaudited PureGoose TLS
+        // Optional native TLS fallback (OpenSSL on Linux/macOS, Schannel on Windows)
         // s.set_tls_backend(tls::TlsBackendKind.SystemOpenSsl);
     };
 
@@ -122,7 +135,11 @@ fn main() {
 
 ```goose
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing;
+
+namespace net = wing_net;
+namespace server = wing_server;
 
 fn main() {
     let listener = net::tcp_listen("127.0.0.1", 8080, 128);
@@ -140,7 +157,10 @@ fn main() {
 ### 3. WebSocket frame encoding
 
 ```goose
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing;
+
+namespace realtime = wing_realtime;
 
 fn main() {
     var hdr = realtime::WsFrameHeader {
@@ -222,7 +242,12 @@ application code:
   back to `PureGoose` (TLS 1.3 only) otherwise.
 
 ```goose
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing;
+
+namespace client = wing_client;
+namespace server = wing_server;
+namespace tls = wing_tls;
 
 fn main() {
     // 1. Client session backed by OpenSSL

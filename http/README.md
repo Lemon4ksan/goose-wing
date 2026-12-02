@@ -1,10 +1,11 @@
-# `http`
+# `http` (`namespace wing_http`)
 
-Zero-allocation HTTP engine supporting HTTP/1.1 framing, Structured Fields (RFC
-8941 / RFC 9651), Binary HTTP (RFC 9292), Oblivious HTTP (RFC 9458), Message
-Signatures (RFC 9421), Digest Fields (RFC 9530), Problem Details (RFC 9457),
-Compression Dictionaries (RFC 9842), Multipart form-data, and protocol
-extensions.
+Zero-allocation HTTP engine (`namespace wing_http;`, alias locally with
+`namespace http = wing_http;` if desired) supporting HTTP/1.1 framing,
+Structured Fields (RFC 8941 / RFC 9651), Binary HTTP (RFC 9292), Oblivious HTTP
+(RFC 9458), Message Signatures (RFC 9421), Digest Fields (RFC 9530), Problem
+Details (RFC 9457), Compression Dictionaries (RFC 9842), Multipart form-data,
+and protocol extensions.
 
 ## Public API
 

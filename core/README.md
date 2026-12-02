@@ -6,14 +6,17 @@ cryptography, compression, math, concurrency, time, and URL parsing.
 Top-level sub-module aggregators (`core/bytes.goose`, `core/io.goose`,
 `core/crypto.goose`, `core/compress.goose`, `core/math.goose`,
 `core/time.goose`, `core/url.goose`) and UFCS method bridges (`core/ufcs.goose`)
-re-export all symbols into the `core` namespace.
+re-export all symbols into the `wing_core` namespace.
 
 ```goose
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import core;
 
-let host, port_str, has_port = split_once_byte("example.com:8443", ':');
-let port, ok = parse_u32_dec(port_str);
-let digest = sha256("hello");
+namespace core = wing_core;
+
+let host, port_str, has_port = core::split_once_byte("example.com:8443", ':');
+let port, ok = core::parse_u32_dec(port_str);
+let digest = core::sha256("hello");
 ```
 
 ## Submodules
@@ -350,19 +353,18 @@ fn rsa_pss_sha256_sign(n_be: const u8[:], d_be: const u8[:], msg: const u8[:], s
 fn rsa_pss_sha512_sign(n_be: const u8[:], d_be: const u8[:], msg: const u8[:], salt: const u8[:], out_sig: u8[:]) -> bool
 ```
 
-Provides constant-time comparisons and zeroization (`core/crypto/ct.goose`),
-OS-backed CSPRNG byte generation via `BCryptGenRandom` on Windows and
-`getrandom(2)` or `/dev/urandom` on POSIX (`core/crypto/csprng.goose`), RFC 4648
-Base64 and Base64url codecs (`core/crypto/base64.goose`), SHA-2/SHA-1/MD5
-digests, HMAC, and HKDF (`core/crypto/sha.goose`, `core/crypto/md5.goose`),
-AES-GCM (`core/crypto/aes.goose`), RFC 8439 ChaCha20-Poly1305 and
-XChaCha20-Poly1305 (`core/crypto/chacha.goose`), RFC 7748 X25519
-(`core/crypto/x25519.goose`), RFC 8032 Ed25519 (`core/crypto/ed25519.goose`),
-FIPS 186-5 ECDSA P-256/P-384 (`core/crypto/ecdsa.goose`), and RFC 8017
-RSA-PKCS1v1.5 and RSA-PSS (`core/crypto/rsa.goose`). Scalar AEAD fallbacks
-(`aes_gcm_seal_pure`, `aes_gcm_open_pure`, `chacha20_poly1305_seal_pure`, and
-`chacha20_poly1305_open_pure`) execute directly in constant-time Goose while
-`shim/crypto_fusion.c` supplies optional hardware intrinsics. All AEAD `*_open`
+Provides constant-time comparisons and DSE-proof zeroization
+(`core/crypto/ct.goose`), OS-backed CSPRNG via stdlib `::random_bytes` with DST
+override (`core/crypto/csprng.goose`), RFC 4648 Base64 and Base64url codecs
+(`core/crypto/base64.goose`), and zero-allocation facades over
+`SorinS/goose-crypto` (`bignum`) for SHA-2/SHA-1/MD5 digests, HMAC, and HKDF
+(`core/crypto/sha.goose`, `core/crypto/md5.goose`), AES-GCM
+(`core/crypto/aes.goose`), RFC 8439 ChaCha20-Poly1305 and XChaCha20-Poly1305
+(`core/crypto/chacha.goose`), RFC 7748 X25519 (`core/crypto/x25519.goose`), RFC
+8032 Ed25519 (`core/crypto/ed25519.goose`), FIPS 186-5 ECDSA P-256/P-384
+(`core/crypto/ecdsa.goose`), and RFC 8017 RSA-PKCS1v1.5 and RSA-PSS
+(`core/crypto/rsa.goose`). Hardware acceleration (AES-NI, PCLMULQDQ, AVX2,
+SHA-NI, ARM64 AES/PMULL/SHA2) is supplied by `goose-crypto`. All AEAD `*_open`
 routines verify the 16-byte tag in constant time before releasing plaintext, and
 `x25519_shared_secret` rejects low-order all-zero shared secrets by returning
 `false`.

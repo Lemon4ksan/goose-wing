@@ -1,0 +1,61 @@
+name: Setup Goose compiler (master)
+description: Builds and caches aardappel/goose from master with stdlib alongside the binary.
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve aardappel/goose master SHA
+      id: goose_sha
+      shell: bash
+      run: |
+        SHA="$(git ls-remote https://github.com/aardappel/goose.git refs/heads/master | awk '{print $1}')"
+        echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+    - name: Cache built Goose compiler
+      id: goose_cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/goose-bin
+        key: goose-master-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.goose_sha.outputs.sha }}
+
+    - name: Install build tools (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build gcc clang curl ca-certificates
+
+    - name: Configure MSYS2 GCC on PATH (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        if (Test-Path "C:\msys64\ucrt64\bin\gcc.exe") {
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\msys64\ucrt64\bin"
+        } elseif (Test-Path "C:\msys64\mingw64\bin\gcc.exe") {
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\msys64\mingw64\bin"
+        }
+        Add-Content -Path $env:GITHUB_ENV -Value "GOOSE_CC=gcc"
+
+    - name: Build Goose compiler from master (on cache miss)
+      if: steps.goose_cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        rm -rf "${RUNNER_TEMP}/goose-src" "${RUNNER_TEMP}/goose-build" "${RUNNER_TEMP}/goose-bin"
+        git clone --depth 1 https://github.com/aardappel/goose.git "${RUNNER_TEMP}/goose-src"
+        cmake -S "${RUNNER_TEMP}/goose-src" -B "${RUNNER_TEMP}/goose-build" -DCMAKE_BUILD_TYPE=Release
+        cmake --build "${RUNNER_TEMP}/goose-build" --config Release --target goose --parallel
+        mkdir -p "${RUNNER_TEMP}/goose-bin"
+        if [ -f "${RUNNER_TEMP}/goose-build/Release/goose.exe" ]; then
+          cp "${RUNNER_TEMP}/goose-build/Release/goose.exe" "${RUNNER_TEMP}/goose-bin/goose.exe"
+        elif [ -f "${RUNNER_TEMP}/goose-build/goose.exe" ]; then
+          cp "${RUNNER_TEMP}/goose-build/goose.exe" "${RUNNER_TEMP}/goose-bin/goose.exe"
+        else
+          cp "${RUNNER_TEMP}/goose-build/goose" "${RUNNER_TEMP}/goose-bin/goose"
+        fi
+        cp -R "${RUNNER_TEMP}/goose-src/stdlib" "${RUNNER_TEMP}/goose-bin/stdlib"
+
+    - name: Add Goose binary to PATH
+      shell: bash
+      run: |
+        echo "${RUNNER_TEMP}/goose-bin" >> "$GITHUB_PATH"
+        chmod +x "${RUNNER_TEMP}/goose-bin/goose" 2>/dev/null || true
