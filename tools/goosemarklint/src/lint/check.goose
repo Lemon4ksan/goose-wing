@@ -80,6 +80,7 @@ fn check_tree(L: Lint&, p: Prose&, w: Words&) {
 fn print_findings(out: u8[>..]&, path: const u8[:], L: Lint&) {
     stable_sort(L.found) { a, b => a.line < b.line || (a.line == b.line && (a.col < b.col || (a.col == b.col && a.rule < b.rule))) };
     for f in L.found {
+        if is_disabled(RULE_IDS[f.rule]) { continue; }
         format(out, path, ":", f.line, ":", f.col, ": ", RULE_IDS[f.rule], ": ", if f.warning { "warning: " } else { "" });
         out.append(L.msgs[f.msg.at..f.msg.at + f.msg.len]);
         out.push('\n');
@@ -129,9 +130,8 @@ fn lint_into(out: u8[>..]&, path: const u8[:], input: const u8[:], facts: Facts&
     var L = Lint { d: d, profile: profile_of(path), machine: ends_with(path, ".sm.md"), lines: lines, kinds: kinds, found: found, msgs: msgs, directives: directives, facts: facts };
     run_checks(L);
     apply_suppressions(L);
-    retain(L.found) { !is_disabled(RULE_IDS[it.rule]) };
     print_findings(out, path, L);
-    return count(L.found) { !it.warning };
+    return count(L.found) { !it.warning && !is_disabled(RULE_IDS[it.rule]) };
 }
 
 fn lint_source(out: u8[>..]&, path: const u8[:], input: const u8[:]) -> i64 {
