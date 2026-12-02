@@ -1,9 +1,9 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 449 174798 123749 1409245 15353 -1 1498
-DIR . 8 488 493 2596 48 0
+TOTAL 451 175777 124444 1417314 15393 -1 1499
+DIR . 8 490 495 2608 48 0
 DIR auth 24 5820 4620 47790 633 31
 DIR cli 6 2319 1799 18892 119 30
-DIR client 28 11764 7304 90834 532 50
+DIR client 30 12741 7997 98891 572 51
 DIR cookie 8 3734 2594 29410 376 24
 DIR core 71 24513 18415 221403 2543 156
 DIR dns 6 1036 867 8259 184 10
@@ -24,7 +24,7 @@ DIR tls 50 20313 15366 169940 1806 203
 DIR wire 11 3682 2416 27532 386 27
 FILE core.goose 12 12 56 3 100 -1 0
 FILE rfc.goose 14 14 64 4 100 -1 0
-FILE wing.goose 366 371 1996 18 101 -1 0
+FILE wing.goose 368 373 2008 18 101 -1 0
 FILE wing_auth.goose 23 23 107 5 100 -1 0
 FILE wing_dns.goose 10 10 44 4 100 -1 0
 FILE wing_h1.goose 22 22 136 6 100 -1 0
@@ -69,7 +69,8 @@ FILE client/live_realtime.goose 615 478 5070 33 78 -1 2
 FILE client/policy.goose 66 41 446 10 62 -1 0
 FILE client/redirect.goose 277 118 1534 34 43 -1 0
 FILE client/replay_guard.goose 24 15 131 9 63 -1 0
-FILE client/stream.goose 345 240 2766 45 70 -1 2
+FILE client/response_stream.goose 150 117 1174 9 78 -1 0
+FILE client/stream.goose 405 254 3120 51 63 -1 2
 FILE client/stream_facade_internal.goose 652 454 5109 25 70 -1 16
 FILE client/telemetry.goose 78 55 619 11 71 -1 0
 FILE cookie/canonical.goose 412 289 3082 47 70 -1 0
@@ -382,6 +383,7 @@ FILE client/session/hop_dispatch_internal.goose 448 250 3459 4 56 -1 3
 FILE client/session/mock.goose 29 17 261 4 59 -1 0
 FILE client/session/pipeline_internal.goose 748 336 4875 5 45 -1 0
 FILE client/session/realtime_internal.goose 223 143 1681 9 64 -1 0
+FILE client/session/response_stream_internal.goose 767 562 6529 25 73 -1 1
 FILE client/session/ssrf.goose 35 29 239 3 83 -1 0
 FILE client/session/stage_bricks_internal.goose 560 286 3967 11 51 -1 0
 FILE client/session/stages.goose 147 71 1031 20 48 -1 0

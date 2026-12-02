@@ -12,6 +12,7 @@ import http.request;
 import http.response;
 import http.headers;
 import http.headers.chunked;
+import wire.h1_exchange;
 import .stream_facade_internal;
 
 // ---- RFC 9112 Chunked Transfer Framing -----------------------------------
@@ -435,4 +436,78 @@ fn client_window_on_consume(win: ClientStreamWindow&, consumed: u64) -> u64, boo
     win.advertised_max = core::add_sat_u64(win.advertised_max, delta);
     win.unacked_bytes = 0;
     return delta, true;
+}
+
+// ---- Live Incremental Response Streaming & AbortSignal ---------------------
+
+// Non-standard status code used by `http::Error` when a request is cancelled via `AbortSignal`.
+const STATUS_ABORTED: i32 = 499;
+
+// Cooperative cancellation token checked across DNS, dial, TLS, header wait, and body chunk reads.
+struct AbortSignal {
+    aborted: bool      = false,
+    reason:  u8[..128] = [],
+}
+
+fn trigger_abort(signal: AbortSignal&, reason: const u8[:] = "aborted") {
+    signal.aborted = true;
+    let take = min(reason.len, signal.reason.cap);
+    let _ = signal.reason.try_set(reason[..take]);
+}
+
+fn reset_abort(signal: AbortSignal&) {
+    signal.aborted = false;
+    signal.reason.clear();
+}
+
+enum ResponseStreamProto {
+    Http1,
+    Http2,
+}
+
+enum ResponseBodyFraming {
+    Empty,
+    ContentLength,
+    Chunked,
+    CloseDelimited,
+    Http2Stream,
+}
+
+enum ResponseStreamReadStatus {
+    Data,
+    Eof,
+    Aborted,
+    Error,
+}
+
+// Live incremental HTTP/1.1 or HTTP/2 response body stream over an acquired pooled connection.
+// Returned by `client::open_response_stream` as soon as response headers arrive, without
+// buffering the response body. Always pair with `client::close_response_stream`.
+struct ResponseStream {
+    active:             bool                 = false,
+    completed:          bool                 = false,
+    aborted:            bool                 = false,
+    keep_alive:         bool                 = false,
+    conn_id:            i32                  = -1,
+    proto:              ResponseStreamProto  = ResponseStreamProto.Http1,
+    framing:            ResponseBodyFraming  = ResponseBodyFraming.Empty,
+    status_code:        i32                  = 0,
+    protocol:           u8[..16]             = [],
+    effective_url:      u8[..2048]           = [],
+    headers:            http::HeaderMap      = http::HeaderMap { .. },
+    trailers:           http::HeaderMap      = http::HeaderMap { .. },
+    content_length:     i64                  = -1,
+    bytes_read:         u64                  = 0,
+    max_body_bytes:     u64                  = wing::DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    read_timeout_ms:    u32                  = 5000,
+    h2_stream_id:       u32                  = 0,
+    h2_is_head:         bool                 = false,
+    h2_saw_goaway:      bool                 = false,
+    h2_retire_conn:     bool                 = false,
+    h2_pending_conn_wu: u32                  = 0,
+    h2_pending_strm_wu: u32                  = 0,
+    chunk_decoder:      ChunkedStreamDecoder = ChunkedStreamDecoder { .. },
+    rx_buf:             u8[..65536]          = [],
+    decoded_buf:        u8[..16384]          = [],
+    decoded_pos:        i64                  = 0,
 }
