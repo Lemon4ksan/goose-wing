@@ -351,7 +351,12 @@ fn x509_parse_tls_feature_ext(ext_val: const u8[:], cert: tls::ParsedCert&) -> b
     return true;
 }
 
-fn x509_parse_sct_ext(ext_val: core::ByteCursor&, is_critical: bool, cert: tls::ParsedCert&) -> bool {
+fn x509_parse_sct_ext(
+    ext_val:     core::ByteCursor&,
+    ext_val_end: i64,
+    is_critical: bool,
+    cert:        tls::ParsedCert&,
+) -> bool {
     // RFC 6962 Section 3.3: CT Precertificate SCTs extension MUST be non-critical.
     if cert.has_sct_list || is_critical {
         cert.has_unsupported_critical = true;
@@ -369,6 +374,7 @@ fn x509_parse_sct_ext(ext_val: core::ByteCursor&, is_critical: bool, cert: tls::
     }
     cert.has_sct_list = true;
     cert.sct_count = scts.len as u8;
+    cert.sct_list_raw = tls::span_from_end(ext_val_end, 0, sct_oct.buf.len);
     return true;
 }
 
@@ -463,6 +469,7 @@ fn x509_parse_aia_ext(ext_val: const u8[:], is_critical: bool, cert: tls::Parsed
 fn x509_dispatch_pki_extension(
     oid:         const u8[:],
     ext_val:     core::ByteCursor&,
+    ext_val_end: i64,
     is_critical: bool,
     cert:        tls::ParsedCert&,
 ) -> bool {
@@ -473,7 +480,7 @@ fn x509_dispatch_pki_extension(
     } else if oid == rfc::OID_TLS_FEATURE[..] {
         return x509_parse_tls_feature_ext(ext_val.buf, cert);
     } else if oid == rfc::OID_CT_PRECERT_SCTS[..] {
-        return x509_parse_sct_ext(ext_val, is_critical, cert);
+        return x509_parse_sct_ext(ext_val, ext_val_end, is_critical, cert);
     }
     return true;
 }
@@ -481,6 +488,7 @@ fn x509_dispatch_pki_extension(
 fn x509_dispatch_policy_extension(
     oid:         const u8[:],
     ext_val:     core::ByteCursor&,
+    ext_val_end: i64,
     is_critical: bool,
     cert:        tls::ParsedCert&,
 ) -> bool {
@@ -498,7 +506,7 @@ fn x509_dispatch_policy_extension(
         }
         return true;
     }
-    return x509_dispatch_pki_extension(oid, ext_val, is_critical, cert);
+    return x509_dispatch_pki_extension(oid, ext_val, ext_val_end, is_critical, cert);
 }
 
 fn x509_dispatch_extension(
@@ -538,7 +546,7 @@ fn x509_dispatch_extension(
         x509_parse_skid_ext(ext_val, ext_val_end, is_critical, cert);
         return true;
     }
-    return x509_dispatch_policy_extension(oid, ext_val, is_critical, cert);
+    return x509_dispatch_policy_extension(oid, ext_val, ext_val_end, is_critical, cert);
 }
 
 inline fn x509_check_ext_critical(single_ext: core::ByteCursor&, out_ok: bool&) -> bool {

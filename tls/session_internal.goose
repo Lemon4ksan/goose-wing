@@ -418,30 +418,95 @@ fn random_bytes_32_checked(out: u8[32]&) -> bool {
     return true;
 }
 
+fn resolve_leaf_issuer_key_hash(
+    chain_parsed: const tls::ParsedCert[..8]&,
+    chain_slices: const (const u8[:])[..8]&,
+    trust_store:  const tls::TrustAnchorStore&,
+    out_hash:     u8[32]&,
+) -> bool {
+    if chain_parsed.len >= 2 {
+        let iss_spki = tls::span_slice(chain_slices[1], chain_parsed[1].spki_raw);
+        guard iss_spki.len > 0 else { return false; }
+        out_hash = core::sha256(iss_spki);
+        return true;
+    }
+    let leaf .= chain_parsed[0];
+    let leaf_raw = chain_slices[0];
+    let leaf_issuer_dn = tls::span_slice(leaf_raw, leaf.issuer_raw);
+    let leaf_sig_oid = tls::span_slice(leaf_raw, leaf.sig_alg_oid);
+    let leaf_tbs = tls::span_slice(leaf_raw, leaf.tbs_cert);
+    let leaf_sig_bytes = tls::span_slice(leaf_raw, leaf.signature_value);
+    for &a in trust_store.anchors {
+        if !a.is_valid || !a.has_pub_material || a.subject_raw[..] != leaf_issuer_dn {
+            continue;
+        }
+        let sig_alert = x509_verify_signature_by_oid(
+            leaf_sig_oid, leaf_tbs, leaf_sig_bytes, a.spki_pubkey[..],
+            tls::Alert.BadCertificate, leaf.pss_hash_id,
+        );
+        if sig_alert == tls::Alert.CloseNotify {
+            out_hash = a.spki_sha256;
+            return true;
+        }
+    }
+    let leaf_spki = tls::span_slice(leaf_raw, leaf.spki_raw);
+    let leaf_subj = tls::span_slice(leaf_raw, leaf.subject_raw);
+    guard leaf_spki.len > 0 && leaf_subj.len > 0 && leaf_subj == leaf_issuer_dn else { return false; }
+    out_hash = core::sha256(leaf_spki);
+    return true;
+}
+
+fn verify_chain_with_store(
+    chain_parsed: const tls::ParsedCert[..8]&,
+    chain_slices: const (const u8[:])[..8]&,
+    leaf_ocsp:    const u8[:],
+    leaf_sct:     const u8[:],
+    config:       const tls::ClientHandshakeConfig&,
+    eff_clock:    i64,
+    store:        const tls::TrustAnchorStore&,
+) -> bool {
+    let alert = tls::verify_certificate_chain(
+        chain_parsed,
+        chain_slices,
+        store,
+        eff_clock,
+        tls::CertValidationRole.Server,
+        config.expired_leaf_grace_sec,
+    );
+    guard alert == tls::Alert.CloseNotify else { return false; }
+    guard verify_stapled_ocsp_for_chain(
+        leaf_ocsp, chain_parsed, chain_slices, eff_clock, store, config.require_ocsp_stapling,
+    ) else {
+        return false;
+    }
+    guard verify_crl_for_chain_with_store(
+        config.crl_der[..], chain_parsed, chain_slices, eff_clock, store,
+    ) else {
+        return false;
+    }
+    if config.ct_policy != tls::CtPolicy.Disabled {
+        var iss_key_hash: u8[32] = [0; 32];
+        let has_iss = resolve_leaf_issuer_key_hash(chain_parsed, chain_slices, store, iss_key_hash);
+        let iss_slice = if has_iss { iss_key_hash[..] } else { "" };
+        let ct_res = tls::verify_cert_ct_policy(
+            chain_parsed[0], chain_slices[0], leaf_sct, iss_slice, config, eff_clock,
+        );
+        guard ct_res.meets_policy else { return false; }
+    }
+    return true;
+}
+
 fn verify_chain_ocsp_and_crl(
     chain_parsed: const tls::ParsedCert[..8]&,
     chain_slices: const (const u8[:])[..8]&,
     leaf_ocsp:    const u8[:],
+    leaf_sct:     const u8[:],
     config:       const tls::ClientHandshakeConfig&,
     eff_clock:    i64,
 ) -> bool {
     if config.trust_store.anchors.len > 0 || !config.use_system_roots {
-        let alert = tls::verify_certificate_chain(
-            chain_parsed,
-            chain_slices,
-            config.trust_store,
-            eff_clock,
-            tls::CertValidationRole.Server,
-            config.expired_leaf_grace_sec,
-        );
-        guard alert == tls::Alert.CloseNotify else { return false; }
-        guard verify_stapled_ocsp_for_chain(
-            leaf_ocsp, chain_parsed, chain_slices, eff_clock, config.trust_store, config.require_ocsp_stapling,
-        ) else {
-            return false;
-        }
-        return verify_crl_for_chain_with_store(
-            config.crl_der[..], chain_parsed, chain_slices, eff_clock, config.trust_store,
+        return verify_chain_with_store(
+            chain_parsed, chain_slices, leaf_ocsp, leaf_sct, config, eff_clock, config.trust_store,
         );
     }
 
@@ -455,22 +520,8 @@ fn verify_chain_ocsp_and_crl(
     if top_subj != top_issuer {
         let _ = tls::load_system_roots_for_issuer(sys_store, top_subj);
     }
-    let alert = tls::verify_certificate_chain(
-        chain_parsed,
-        chain_slices,
-        sys_store,
-        eff_clock,
-        tls::CertValidationRole.Server,
-        config.expired_leaf_grace_sec,
-    );
-    guard alert == tls::Alert.CloseNotify else { return false; }
-    guard verify_stapled_ocsp_for_chain(
-        leaf_ocsp, chain_parsed, chain_slices, eff_clock, sys_store, config.require_ocsp_stapling,
-    ) else {
-        return false;
-    }
-    return verify_crl_for_chain_with_store(
-        config.crl_der[..], chain_parsed, chain_slices, eff_clock, sys_store,
+    return verify_chain_with_store(
+        chain_parsed, chain_slices, leaf_ocsp, leaf_sct, config, eff_clock, sys_store,
     );
 }
 

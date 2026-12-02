@@ -90,13 +90,14 @@ fn verify_server_chain_and_san(
     chain_parsed:  const tls::ParsedCert[..8]&,
     verify_slices: const (const u8[:])[..8]&,
     leaf_ocsp:     const u8[:],
+    leaf_sct:      const u8[:],
     config:        const tls::ClientHandshakeConfig&,
 ) -> bool {
     guard !config.insecure_skip_verify else { return true; }
     // RFC 6125 / RFC 8446 Section 4.4.2: Require explicit target server_name when verifying certificates.
     guard config.server_name.len > 0 else { return false; }
     let eff_clock = if config.virtual_clock_sec > 0 { config.virtual_clock_sec } else { core::now().wall_sec };
-    guard verify_chain_ocsp_and_crl(chain_parsed, verify_slices, leaf_ocsp, config, eff_clock) else {
+    guard verify_chain_ocsp_and_crl(chain_parsed, verify_slices, leaf_ocsp, leaf_sct, config, eff_clock) else {
         return false;
     }
     return tls::match_cert_san_host(leaf_cert, verify_slices[0], config.server_name[..]);
@@ -111,7 +112,7 @@ fn verify_server_cert_and_signature(
     slot_idx:           u16 = 0xFFFF,
 ) -> bool {
     var chain_slices: const u8[:][..64] = [];
-    let leaf_ocsp, ok_chain = parse_certificate_chain_and_ocsp(cert_body, chain_slices);
+    let leaf_ocsp, leaf_sct, ok_chain = parse_certificate_chain_and_ocsp(cert_body, chain_slices);
     guard ok_chain else { return false; }
     var leaf_cert = tls::ParsedCert { .. };
     guard tls::parse_x509_certificate(chain_slices[0], leaf_cert) else { return false; }
@@ -123,7 +124,9 @@ fn verify_server_cert_and_signature(
 
     let parse_limit = if config.insecure_skip_verify { 1 } else { chain_slices.len };
     guard parse_server_cert_chain_tail(chain_slices, parse_limit, chain_parsed, verify_slices) else { return false; }
-    guard verify_server_chain_and_san(leaf_cert, chain_parsed, verify_slices, leaf_ocsp, config) else { return false; }
+    guard verify_server_chain_and_san(
+        leaf_cert, chain_parsed, verify_slices, leaf_ocsp, leaf_sct, config,
+    ) else { return false; }
 
     return verify_server_leaf_cv_sig(
         leaf_cert, chain_slices[0], cv_body, transcript_to_cert, config.insecure_skip_verify,
@@ -373,12 +376,13 @@ fn build_ech_sealed_client_hello(
 
     // RFC 9113 Section 9.2.3: Post-Handshake Authentication - Suppress post_handshake_auth when "h2" is offered.
     let offer_pha = config.client_cert_der.len > 0 && !alpn_csv_contains_proto(config.alpn[..], "h2");
+    let request_sct = config.ct_policy != tls::CtPolicy.Disabled;
     var ch_inner_pay: u8[..4096] = [];
     let inner_ech_ext: u8[1] = [rfc::ECH_CLIENT_INNER];
     build_client_hello_payload(
         ech_state.inner_random, client_pub, inner_sni, config.alpn[..],
         ch_inner_pay, "", 0, enable_pq, pq_pub, inner_ech_ext[..],
-        hrr_cookie, offer_pha, 32, nist_pub,
+        hrr_cookie, offer_pha, 32, nist_pub, request_sct,
     );
     guard frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch_inner_pay[..], ech_state.ch_inner_msg) else {
         return false;

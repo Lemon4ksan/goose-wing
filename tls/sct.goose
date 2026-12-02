@@ -9,6 +9,7 @@ import core;
 import .internal;
 import .asn1;
 import .types;
+import .sct_logs_internal;
 
 // Parses a single RFC 6962 §3.2 v1 SignedCertificateTimestamp entry from `raw`.
 //
@@ -244,4 +245,307 @@ fn verify_sct_signature(
         return core::rsa_pkcs1_sha256_verify(n_be, e_be, signed_data[..], sig_bytes);
     }
     return false;
+}
+
+// Summary of Certificate Transparency verification across TLS extension and embedded precert SCTs.
+struct CtVerifyResult {
+    valid_sct_count: u8   = 0,
+    distinct_ops:    u8   = 0,
+    total_scts_seen: u8   = 0,
+    meets_policy:    bool = false,
+}
+
+// Returns the `idx`-th built-in Chromium CT v3 log `(operator_id, ok)` with its 32-byte `log_id`
+// and canonical 91-byte P-256 DER SPKI (`0 <= idx < 12`).
+fn default_ct_log_at(idx: i64, out_id: u8[32]&, out_spki: u8[..320]&) -> u16, bool {
+    out_spki.clear();
+    guard idx >= 0 && idx < tls_internal::CT_DEFAULT_LOG_COUNT else { return 0, false; }
+    let id_off = core::mul_sat_i64(idx, 32);
+    let xy_off = core::mul_sat_i64(idx, 64);
+    core::ct_copy_bytes(out_id[..], tls_internal::CT_DEFAULT_LOG_IDS[id_off..core::add_sat_i64(id_off, 32)]);
+    guard out_spki.try_append(tls_internal::CT_P256_SPKI_PREFIX[..]) &&
+        out_spki.try_append(tls_internal::CT_DEFAULT_LOG_XY[xy_off..core::add_sat_i64(xy_off, 64)]) else {
+        out_spki.clear();
+        return 0, false;
+    }
+    return tls_internal::CT_DEFAULT_LOG_OPS[idx], true;
+}
+
+// Adds a custom DER-encoded CT log SPKI (ECDSA P-256 or RSA) with a non-zero operator ID to `store`.
+fn add_ct_log_spki(store: CtLogStore&, spki_der: const u8[:], operator_id: u16) -> bool {
+    guard spki_der.len > 0 && spki_der.len <= 320 && operator_id > 0 else { return false; }
+    let log_id = core::sha256(spki_der);
+    var raw_key: u8[..600] = [];
+    let valid_key = extract_sct_log_pubkey(spki_der, log_id, rfc::SCT_SIG_ALG_ECDSA, raw_key) ||
+        extract_sct_log_pubkey(spki_der, log_id, rfc::SCT_SIG_ALG_RSA, raw_key);
+    guard valid_key else { return false; }
+    for &existing in store.logs {
+        if existing.valid && core::ct_eq_tag32(existing.log_id, log_id) {
+            return false;
+        }
+    }
+    var entry = CtLogEntry { log_id: log_id, operator_id: operator_id, valid: true, .. };
+    guard entry.spki_der.try_set(spki_der) else { return false; }
+    return store.logs.try_push(entry);
+}
+
+// Looks up `log_id` in caller `store` first and then the built-in Chromium CT v3 registry.
+fn lookup_ct_log_spki(
+    store:            const CtLogStore&,
+    use_default_logs: bool,
+    log_id:           const u8[32]&,
+    out_spki:         u8[..320]&,
+) -> u16, bool {
+    out_spki.clear();
+    for &entry in store.logs {
+        if entry.valid && core::ct_eq_tag32(entry.log_id, log_id) {
+            guard out_spki.try_set(entry.spki_der[..]) else { return 0, false; }
+            return entry.operator_id, true;
+        }
+    }
+    if use_default_logs {
+        return tls_internal::lookup_default_ct_log(log_id, out_spki);
+    }
+    return 0, false;
+}
+
+// Encodes a single RFC 6962 Section 3.2 v1 SignedCertificateTimestamp entry into `out`.
+//
+// Example:
+//   log_id = [0xAA; 32], timestamp_ms = 1700000000000, sig_alg = 3, signature = [0x30, 0x06, ...]
+//   returns: true, out appended with version || log_id || timestamp || ext_len(0) || hash(4) || sig_alg || sig
+fn encode_sct_v1_entry<B>(
+    log_id:       const u8[32]&,
+    timestamp_ms: u64,
+    sig_alg:      u8,
+    signature:    const u8[:],
+    out:          B&,
+) -> bool {
+    let saved = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved); };
+    let valid_alg = sig_alg == rfc::SCT_SIG_ALG_ECDSA || sig_alg == rfc::SCT_SIG_ALG_RSA;
+    guard valid_alg && signature.len > 0 && signature.len <= 1024 else { return false; }
+    let wire_len = core::add_sat_i64(47, signature.len);
+    guard core::add_sat_i64(out.len, wire_len) <= out.cap else { return false; }
+
+    out.push(rfc::SCT_VERSION_V1);
+    out.append(log_id[..]);
+    out.append_u64_be(timestamp_ms);
+    out.append_u16_be(0);
+    out.push(rfc::SCT_HASH_ALG_SHA256);
+    out.push(sig_alg);
+    out.append_u16_be(signature.len as u16);
+    out.append(signature);
+    committed = true;
+    return true;
+}
+
+// Encodes a list of serialized v1 SCT entries into an RFC 6962 Section 3.3 `SignedCertificateTimestampList`.
+//
+// Example:
+//   entries = [sct1_bytes, sct2_bytes]
+//   returns: true, out appended with u16(total_len) || u16(sct1.len) || sct1 || u16(sct2.len) || sct2
+fn encode_sct_list<B>(entries: const (const u8[:])[:], out: B&) -> bool {
+    let saved = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved); };
+    guard entries.len > 0 && entries.len <= 8 else { return false; }
+
+    var body_len: i64 = 0;
+    for sct_raw in entries {
+        guard sct_raw.len >= rfc::SCT_V1_HEADER_MIN_LEN && sct_raw.len <= 65533 else { return false; }
+        body_len = core::add_sat_i64(body_len, core::add_sat_i64(2, sct_raw.len));
+    }
+    guard body_len > 0 && body_len <= 65535 else { return false; }
+    guard core::add_sat_i64(out.len, core::add_sat_i64(2, body_len)) <= out.cap else { return false; }
+
+    out.append_u16_be(body_len as u16);
+    for sct_raw in entries {
+        out.append_u16_be(sct_raw.len as u16);
+        out.append(sct_raw);
+    }
+    committed = true;
+    return true;
+}
+
+fn strip_sct_ext_from_extensions_seq(
+    exts_wrapper: const u8[:],
+    out_exts:     u8[..4096]&,
+) -> bool, bool {
+    out_exts.clear();
+    var wc = core::cursor_from(exts_wrapper);
+    var exts_seq = core::cursor_from(exts_wrapper[..0]);
+    guard get_asn1_element(wc, rfc::ASN1_TAG_SEQUENCE, exts_seq) && wc.cursor_len() == 0 else {
+        return false, false;
+    }
+    let seq_raw = exts_seq.buf;
+    var removed = false;
+    var filtered_body: u8[..4096] = [];
+    while exts_seq.cursor_len() > 0 {
+        let elem_start = core::sub_sat_i64(seq_raw.len, exts_seq.cursor_len());
+        var ext_body = core::cursor_from(seq_raw[..0]);
+        guard get_asn1_element(exts_seq, rfc::ASN1_TAG_SEQUENCE, ext_body) else { return false, false; }
+        let elem_end = core::sub_sat_i64(seq_raw.len, exts_seq.cursor_len());
+        var oid_c = core::cursor_from(seq_raw[..0]);
+        guard get_asn1_element(ext_body, rfc::ASN1_TAG_OID, oid_c) else { return false, false; }
+        if oid_c.buf == rfc::OID_CT_PRECERT_SCTS[..] {
+            removed = true;
+            continue;
+        }
+        guard filtered_body.try_append(seq_raw[elem_start..elem_end]) else { return false, false; }
+    }
+    guard removed else { return false, true; }
+    if filtered_body.len == 0 {
+        return true, true;
+    }
+    var seq_tlv: u8[..4096] = [];
+    guard tls_internal::append_der_tlv(rfc::ASN1_TAG_SEQUENCE, filtered_body[..], seq_tlv) &&
+        tls_internal::append_der_tlv(rfc::ASN1_TAG_CTX3_CONSTRUCTED, seq_tlv[..], out_exts) else {
+        out_exts.clear();
+        return false, false;
+    }
+    return true, true;
+}
+
+// Reconstructs the RFC 6962 Section 3.2 precertificate `TBSCertificate` DER by stripping the
+// embedded `OID_CT_PRECERT_SCTS` extension and re-encoding enclosing DER container lengths.
+//
+// Example:
+//   cert_der = X.509 leaf DER containing OID 1.3.6.1.4.1.11129.2.4.2
+//   returns: true, out_tbs = canonical DER TBSCertificate without the CT SCT extension
+fn build_precert_tbs_without_sct<B>(cert_der: const u8[:], out_tbs: B&) -> bool {
+    var committed = false;
+    defer if !committed { out_tbs.clear(); };
+    out_tbs.clear();
+
+    var top = core::cursor_from(cert_der);
+    var cert_seq = core::cursor_from(cert_der[..0]);
+    var tbs_seq = core::cursor_from(cert_der[..0]);
+    guard get_asn1_element(top, rfc::ASN1_TAG_SEQUENCE, cert_seq) &&
+        top.cursor_len() == 0 &&
+        get_asn1_element(cert_seq, rfc::ASN1_TAG_SEQUENCE, tbs_seq) else {
+        return false;
+    }
+
+    let tbs_raw = tbs_seq.buf;
+    var new_tbs_body: u8[..8192] = [];
+    var removed_sct = false;
+    while tbs_seq.cursor_len() > 0 {
+        let elem_start = core::sub_sat_i64(tbs_raw.len, tbs_seq.cursor_len());
+        var tag: u8 = 0;
+        var val = core::cursor_from(tbs_raw[..0]);
+        guard get_any_asn1_element(tbs_seq, tag, val) else { return false; }
+        let elem_end = core::sub_sat_i64(tbs_raw.len, tbs_seq.cursor_len());
+        if tag != rfc::ASN1_TAG_CTX3_CONSTRUCTED {
+            guard new_tbs_body.try_append(tbs_raw[elem_start..elem_end]) else { return false; }
+            continue;
+        }
+        var rebuilt_exts: u8[..4096] = [];
+        let removed, ok_ext = strip_sct_ext_from_extensions_seq(val.buf, rebuilt_exts);
+        guard ok_ext && removed else { return false; }
+        removed_sct = true;
+        guard new_tbs_body.try_append(rebuilt_exts[..]) else { return false; }
+    }
+    guard removed_sct &&
+        tls_internal::append_der_tlv(rfc::ASN1_TAG_SEQUENCE, new_tbs_body[..], out_tbs) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+fn ct_seen_log_ids_contains(seen: const u8[32][..8]&, log_id: const u8[32]&) -> bool {
+    for &id in seen {
+        if core::ct_eq_tag32(id, log_id) { return true; }
+    }
+    return false;
+}
+
+fn record_verified_sct(
+    log_id:       const u8[32]&,
+    op_id:        u16,
+    seen_log_ids: u8[32][..8]&,
+    seen_ops:     u16[..8]&,
+    res:          CtVerifyResult&,
+) {
+    let _ = seen_log_ids.try_push(log_id);
+    res.valid_sct_count = min(255, core::add_sat_i64(res.valid_sct_count, 1)) as u8;
+    if !seen_ops.contains(op_id) && seen_ops.try_push(op_id) {
+        res.distinct_ops = min(255, core::add_sat_i64(res.distinct_ops, 1)) as u8;
+    }
+}
+
+fn evaluate_sct_list_source(
+    raw_list:        const u8[:],
+    target_der:      const u8[:],
+    is_precert:      bool,
+    issuer_key_hash: const u8[:],
+    config:          const ClientHandshakeConfig&,
+    now_ms:          u64,
+    seen_log_ids:    u8[32][..8]&,
+    seen_ops:        u16[..8]&,
+    res:             CtVerifyResult&,
+) -> bool {
+    var scts: ParsedSct[..8] = [];
+    guard parse_sct_list(raw_list, scts) else { return false; }
+    var log_spki: u8[..320] = [];
+    for &sct in scts {
+        res.total_scts_seen = min(255, core::add_sat_i64(res.total_scts_seen, 1)) as u8;
+        if ct_seen_log_ids_contains(seen_log_ids, sct.log_id) { continue; }
+        let op_id, found = lookup_ct_log_spki(
+            config.ct_log_store, config.ct_use_default_logs, sct.log_id, log_spki,
+        );
+        if !found { continue; }
+        if verify_sct_signature(sct, raw_list, target_der, log_spki[..], is_precert, issuer_key_hash, now_ms) {
+            record_verified_sct(sct.log_id, op_id, seen_log_ids, seen_ops, res);
+        }
+    }
+    return true;
+}
+
+inline fn ct_quorum_satisfied(res: const CtVerifyResult&, config: const ClientHandshakeConfig&) -> bool {
+    if config.ct_policy != CtPolicy.RequireQuorum { return true; }
+    let min_scts: u8 = max(1, config.ct_min_valid_scts);
+    let min_ops:  u8 = if config.ct_require_operator_diversity && min_scts >= 2 { 2 } else { 1 };
+    return res.valid_sct_count >= min_scts && res.distinct_ops >= min_ops;
+}
+
+// Evaluates RFC 6962 Certificate Transparency policy against TLS extension `0x0012` SCTs
+// and embedded X.509 precertificate SCTs, enforcing deduplicated quorum and operator diversity.
+fn verify_cert_ct_policy(
+    leaf_cert:       const ParsedCert&,
+    leaf_der:        const u8[:],
+    tls_sct_list:    const u8[:],
+    issuer_key_hash: const u8[:],
+    config:          const ClientHandshakeConfig&,
+    now_sec:         i64,
+) -> CtVerifyResult {
+    var res = CtVerifyResult { .. };
+    if config.ct_policy == CtPolicy.Disabled {
+        res.meets_policy = true;
+        return res;
+    }
+    let now_ms: u64 = if now_sec > 0 { core::mul_sat_u64(now_sec as u64, 1000) } else { 0 };
+    var seen_log_ids: u8[32][..8] = [];
+    var seen_ops:     u16[..8]    = [];
+
+    if tls_sct_list.len > 0 {
+        guard evaluate_sct_list_source(
+            tls_sct_list, leaf_der, false, "", config, now_ms, seen_log_ids, seen_ops, res,
+        ) else {
+            return res;
+        }
+    }
+    if leaf_cert.has_sct_list && leaf_cert.sct_list_raw.length > 0 && issuer_key_hash.len == 32 {
+        let emb_list = span_slice(leaf_der, leaf_cert.sct_list_raw);
+        var precert_tbs: u8[..8192] = [];
+        if emb_list.len > 0 && build_precert_tbs_without_sct(leaf_der, precert_tbs) {
+            let _ = evaluate_sct_list_source(
+                emb_list, precert_tbs[..], true, issuer_key_hash, config, now_ms, seen_log_ids, seen_ops, res,
+            );
+        }
+    }
+    res.meets_policy = ct_quorum_satisfied(res, config);
+    return res;
 }

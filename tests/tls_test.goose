@@ -4757,7 +4757,7 @@ fn check_goose2rfc_handshake_and_session_regressions(t: lit::T&) {
     t.run("TLS2_C01, TLS2_C03 & TLS2_C05: Server Certificate context, PSK modes, and ticket expiry") { sub =>
         let bad_cert_msg: u8[10] = [0x01, 0xAA, 0x00, 0x00, 0x04, 0x00, 0x00, 0x01, 0xFF, 0x00];
         var certs_out: const u8[:][..8] = [];
-        let _, ok_cert = tls_internal::parse_certificate_chain_and_ocsp(bad_cert_msg[..], certs_out);
+        let _, _, ok_cert = tls_internal::parse_certificate_chain_and_ocsp(bad_cert_msg[..], certs_out);
         sub.assert_false(ok_cert, "non-empty server certificate_request_context rejected");
 
         let psk32: u8[32] = [0x33; 32];

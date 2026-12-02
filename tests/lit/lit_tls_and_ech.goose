@@ -289,9 +289,9 @@ fn run_01_verify_tls_handshake_wire() {
     assert(core::ct_eq_bytes(ts_upd[..], expected_ts_upd[..]));
     print("KS_UPDATE_TRAFFIC_RFC8446: OK");
 
-    // 17. Regression (TLS-BUG-002): extract_leaf_ocsp_extension must reject malformed CertificateEntry extension blocks
+    // 17. Regression (TLS-BUG-002): extract_leaf_cert_extensions must reject malformed CertificateEntry extension blocks
     let bad_cert_ext: u8[3] = [0x00, 0x05, 0xFF];
-    let _, ok_bad_ocsp_ext = tls_internal::extract_leaf_ocsp_extension(bad_cert_ext[..]);
+    let _, _, ok_bad_ocsp_ext = tls_internal::extract_leaf_cert_extensions(bad_cert_ext[..]);
     assert(!ok_bad_ocsp_ext);
     print("LEAF_OCSP_EXT_REJECT_MALFORMED: OK");
 
@@ -1607,7 +1607,7 @@ fn test_goose2rfc_tls_audit_regressions() {
 
     let bad_cert_msg: u8[10] = [0x01, 0xAA, 0x00, 0x00, 0x04, 0x00, 0x00, 0x01, 0xFF, 0x00];
     var certs_out: const u8[:][..8] = [];
-    let _, ok_cert = tls_internal::parse_certificate_chain_and_ocsp(bad_cert_msg[..], certs_out);
+    let _, _, ok_cert = tls_internal::parse_certificate_chain_and_ocsp(bad_cert_msg[..], certs_out);
     assert(!ok_cert);
     print("GOOSE2RFC_TLS_AUDIT_REGRESSIONS: OK");
 }

@@ -319,10 +319,14 @@ fn load_server_credentials_pem(cert_pem: const u8[:], key_pem: const u8[:], out_
 fn load_system_roots_for_issuer(store: TrustAnchorStore&, issuer_raw: const u8[:]) -> i64
 ```
 
-### Revocation checking (CRL and OCSP)
+### Revocation checking (CRL, OCSP) and Certificate Transparency (CT/SCT)
 
-Parses X.509 CRLs and OCSP responses, checks serial revocation, and verifies
-issuer signatures and validity windows (`tls/crl.goose`, `tls/ocsp.goose`).
+Parses X.509 CRLs and OCSP responses, checks serial revocation, verifies issuer
+signatures and validity windows (`tls/crl.goose`, `tls/ocsp.goose`), and
+enforces RFC 6962 Certificate Transparency quorum and operator-diversity policy
+across TLS extension `0x0012` SCTs and embedded X.509 precertificate SCTs using
+the built-in Chromium CT v3 log registry and caller `CtLogStore`
+(`tls/sct.goose`).
 
 ```goose
 fn parse_x509_crl(raw_crl: const u8[:], out: ParsedCrl&) -> bool
@@ -333,6 +337,13 @@ fn parse_ocsp_response(raw_ocsp: const u8[:], out: ParsedOcspResponse&) -> bool
 fn validate_ocsp_stapling(raw_ocsp: const u8[:], leaf_cert: const ParsedCert&, leaf_raw: const u8[:], now_unix: i64, issuer_raw_der: const u8[:] = "") -> Alert
 fn x509_verify_ocsp_signature(resp: const ParsedOcspResponse&, raw_ocsp: const u8[:], issuer_cert: const ParsedCert&, issuer_raw: const u8[:]) -> Alert
 fn unwrap_ocsp_response(ext_data: const u8[:]) -> const u8[:], bool
+fn default_ct_log_at(idx: i64, out_id: u8[32]&, out_spki: u8[..320]&) -> u16, bool
+fn add_ct_log_spki(store: CtLogStore&, spki_der: const u8[:], operator_id: u16) -> bool
+fn lookup_ct_log_spki(store: const CtLogStore&, use_default_logs: bool, log_id: const u8[32]&, out_spki: u8[..320]&) -> u16, bool
+fn encode_sct_v1_entry<B>(log_id: const u8[32]&, timestamp_ms: u64, sig_alg: u8, signature: const u8[:], out: B&) -> bool
+fn encode_sct_list<B>(entries: const (const u8[:])[:], out: B&) -> bool
+fn build_precert_tbs_without_sct<B>(cert_der: const u8[:], out_tbs: B&) -> bool
+fn verify_cert_ct_policy(leaf_cert: const ParsedCert&, leaf_der: const u8[:], tls_sct_list: const u8[:], issuer_key_hash: const u8[:], config: const ClientHandshakeConfig&, now_sec: i64) -> CtVerifyResult
 ```
 
 ### Encrypted Client Hello (ECH)

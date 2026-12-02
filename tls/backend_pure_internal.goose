@@ -90,6 +90,7 @@ struct PureTlsSlot {
     cert_der:                  u8[..4096]                 = [],
     extra_certs_der:           u8[..4096][..3]            = [],
     compressed_cert_data:      u8[..4096]                 = [],
+    stapled_sct_list:          u8[..1024]                 = [],
     key_kind:                  tls::PrivateKeyKind        = tls::PrivateKeyKind.Unknown,
     rsa_key_slot:              i32                        = -1,
     rsa_key_gen:               u32                        = 0,
