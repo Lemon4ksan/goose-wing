@@ -128,3 +128,25 @@ fn build_doh_get_url<B>(server_url: const u8[:], domain: const u8[:], qtype: u16
 `build_doh_post_body` formats standard `application/dns-message` bodies.
 `build_doh_get_url` encodes Base64URL `?dns=` query parameters adhering to RFC
 8484 §4.1.
+
+### 5. DNS over TLS (DoT, RFC 7858) Framing & Stream Exchange (`dns/dot.goose`)
+
+```goose
+struct DotResolver {
+    host:       u8[..128] = "1.1.1.1",
+    sni:        u8[..128] = "cloudflare-dns.com",
+    port:       u16       = rfc::DOT_DEFAULT_PORT,
+    timeout_ms: u32       = 5000,
+}
+
+fn encode_dot_frame<B>(dns_msg: const u8[:], out: B&) -> bool
+fn decode_dot_frame(wire: const u8[:]) -> const u8[:], i64, bool
+fn build_dot_query<B>(domain: const u8[:], qtype: u16, tx_id: u16, out: B&) -> bool
+fn dot_exchange_stream<Io>(io: Io&, domain: const u8[:], qtype: u16, tx_id: u16, out_resp: Response&, timeout_ms: u32 = 5000) -> bool
+```
+
+`encode_dot_frame` and `decode_dot_frame` implement RFC 7858 §3.3 (RFC 1035
+§4.2.2) 2-octet big-endian length framing. `dot_exchange_stream<Io>` runs a
+query/response exchange over any established `<Io>` stream conforming to
+`core::stream_send` and `core::stream_recv` (such as
+`tls::TlsIoStream<net::Transport.Tcp>`).

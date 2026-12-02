@@ -319,6 +319,8 @@ fn parse_hsts_header(raw: const u8[:]) -> HstsDirective, bool
 fn is_hsts_host(cache: const HstsCache&, hostname: const u8[:], now_sec: i64) -> bool
 fn hsts_cache_update(cache: HstsCache&, hostname: const u8[:], raw_header: const u8[:], now_sec: i64) -> bool
 fn hsts_upgrade_url<B>(cache: const HstsCache&, raw_url: const u8[:], now_sec: i64, out_url: B&) -> bool
+fn hsts_entry_host(cache: const HstsCache&, entry: const HstsEntry&) -> const u8[:]
+fn hsts_active_count(cache: const HstsCache&, now_sec: i64) -> i64
 
 // http/forwarded.goose (RFC 7239)
 struct ForwardedElement
@@ -371,7 +373,7 @@ distributed tracing:
 | Module | Specification | Purpose and Bounded Capacities |
 | :--- | :--- | :--- |
 | `http/altsvc.goose` | RFC 7838 | Parses `Alt-Svc` headers and caches up to 16 origins (`AltSvcOriginEntry[..16]`) with exponential failure backoff for HTTP/3 (`h3`) endpoint promotion. |
-| `http/hsts.goose` | RFC 6797 | Parses `Strict-Transport-Security`, maintains a 128-entry dynamic `HstsCache` plus static preload list, and upgrades `http://` URLs to `https://`. |
+| `http/hsts.goose` | RFC 6797 | Parses `Strict-Transport-Security`, maintains a 256-entry arena-backed dynamic `HstsCache` plus static preload list, and upgrades `http://` URLs to `https://`. |
 | `http/forwarded.goose` | RFC 7239 | Parses and formats up to 8 `Forwarded` proxy hops (`ForwardedElement[..8]`) with `by`, `for`, `host`, and `proto` attributes. |
 | `http/priority.goose` | RFC 9218 | Parses and serializes extensible HTTP `Priority` dictionaries (`urgency` in `0..7` and `incremental` boolean flag). |
 | `http/incremental.goose` | RFC 9849 | Parses and formats `Incremental: ?1` headers and `incremental_refused` `Proxy-Status` diagnostics. |

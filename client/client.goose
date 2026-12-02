@@ -28,9 +28,11 @@ import http.cache.engine;
 import dns.wire;
 import dns.cache;
 import dns.doh;
+import dns.dot;
 import tls.ech;
 import tls.pem;
 import tls.backend;
+import tls.io_stream;
 import http.altsvc;
 import net.happy_eyeballs;
 import http.compression_dict;
@@ -167,9 +169,11 @@ struct Client {
     cache:        http::Cache = http::Cache { .. },
     enable_cache: bool        = false,
 
-    // RFC 8484 DNS-over-HTTPS (DoH) & RFC 9460 Automated ECH Discovery
+    // RFC 8484 DNS-over-HTTPS (DoH), RFC 7858 DNS-over-TLS (DoT), & RFC 9460 Automated ECH Discovery
     doh:                dns::DohResolver = dns::DohResolver { .. },
     enable_doh:         bool             = false,
+    dot:                dns::DotResolver = dns::DotResolver { .. },
+    enable_dot:         bool             = false,
     enable_ech:         bool             = false,
     auto_ech_discovery: bool             = false,
     dns_cache:          dns::Cache       = dns::Cache { .. },
@@ -497,6 +501,27 @@ fn enable_doh(session: Session&, endpoint: const u8[:] = "https://cloudflare-dns
     let n = min(endpoint.len, session.doh.endpoint.cap);
     let _ = session.doh.endpoint.try_set(endpoint[..n]);
     session.doh.use_post = use_post;
+}
+
+// Configures and enables DNS-over-TLS (DoT, RFC 7858) on `session`.
+fn enable_dot(
+    session: Session&,
+    host:    const u8[:] = "1.1.1.1",
+    sni:     const u8[:] = "cloudflare-dns.com",
+    port:    u16         = rfc::DOT_DEFAULT_PORT,
+) {
+    session.enable_dot = true;
+    let nh = min(host.len, session.dot.host.cap);
+    let ns = min(sni.len, session.dot.sni.cap);
+    let _ = session.dot.host.try_set(host[..nh]);
+    let _ = session.dot.sni.try_set(sni[..ns]);
+    session.dot.port = if port > 0 { port } else { rfc::DOT_DEFAULT_PORT };
+}
+
+// Executes a live DNS-over-TLS (RFC 7858) query over `tls::TlsIoStream<net::Transport.Tcp>`.
+fn dot_query(session: const Session&, domain: const u8[:], qtype: u16, tx_id: u16 = 1) -> dns::Response, bool {
+    guard domain.len > 0 else { return dns::Response { .. }, false; }
+    return client_internal::execute_dot_live_query(session, domain, qtype, tx_id);
 }
 
 fn enable_ech(session: Session&, auto_discover: bool = true) {

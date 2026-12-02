@@ -127,12 +127,29 @@ fn is_subdomain_of(sub: const u8[:], parent: const u8[:]) -> bool {
     return ok && prefix.len > 1 && core::ends_with(prefix, ".");
 }
 
-fn entry_matches_hsts(entry: const http::HstsEntry&, hostname: const u8[:], now_sec: i64) -> bool {
+inline fn hsts_hash_host_lower(hostname: const u8[:]) -> u32 {
+    var h: u32 = core::FNV1A_32_OFFSET;
+    for i in hostname.len {
+        h ^= core::to_lower_ascii_byte(hostname[i]);
+        h *= core::FNV1A_32_PRIME;
+    }
+    return h;
+}
+
+fn entry_matches_hsts(
+    cache:      const http::HstsCache&,
+    entry:      const http::HstsEntry&,
+    entry_hash: u32,
+    hostname:   const u8[:],
+    host_hash:  u32,
+    now_sec:    i64,
+) -> bool {
     guard entry.valid && entry.expiry_epoch_sec >= now_sec else { return false; }
-    if hostname.eq_ascii_fold(entry.host[..]) {
+    let stored = http::hsts_entry_host(cache, entry);
+    if entry_hash == host_hash && hostname.eq_ascii_fold(stored) {
         return true;
     }
-    return entry.include_subdomains && is_subdomain_of(hostname, entry.host[..]);
+    return entry.include_subdomains && is_subdomain_of(hostname, stored);
 }
 
 // RFC 6797 / Chromium `transport_security_state.cc:266-268`: `localhost` and `*.localhost`
@@ -142,10 +159,13 @@ inline fn is_localhost_hsts_exempt(clean: const u8[:]) -> bool {
 }
 
 fn find_hsts_entry_index(cache: const http::HstsCache&, hostname: const u8[:]) -> i64 {
+    let target_hash = hsts_hash_host_lower(hostname);
     for i in cache.entries.len {
         guard i < cache.entries.len else { break; }
         let entry = &cache.entries[i];
-        if entry.valid && entry.host[..].eq_ascii_fold(hostname) {
+        let h_i = if i < cache.host_hashes.len { cache.host_hashes[i] } else { 0 };
+        if entry.valid && h_i == target_hash &&
+            http::hsts_entry_host(cache, entry).eq_ascii_fold(hostname) {
             return i;
         }
     }
@@ -170,13 +190,66 @@ fn find_hsts_evict_index(cache: const http::HstsCache&, now_sec: i64) -> i64 {
     return evict_idx;
 }
 
-fn store_hsts_entry(cache: http::HstsCache&, entry: const http::HstsEntry&, now_sec: i64) {
-    if !cache.entries.try_push(entry) {
-        let evict_idx = find_hsts_evict_index(cache, now_sec);
-        if evict_idx >= 0 && evict_idx < cache.entries.len {
-            cache.entries[evict_idx] = entry;
-        }
+inline fn shift_hsts_arena_bytes(arena: u8[..8192]&, dst_off: i64, src_off: i64, count: i64) {
+    for k in count {
+        arena[core::add_sat_i64(dst_off, k)] = arena[core::add_sat_i64(src_off, k)];
     }
+}
+
+fn compact_hsts_host_arena(cache: http::HstsCache&, now_sec: i64) {
+    var write_entry: i64 = 0;
+    var write_byte:  i64 = 0;
+    for i in cache.entries.len {
+        let e = cache.entries[i];
+        guard e.valid && e.expiry_epoch_sec >= now_sec else { continue; }
+        let src_off = e.host_off as i64;
+        let hlen = e.host_len as i64;
+        let src_end = core::add_sat_i64(src_off, hlen);
+        guard hlen > 0 && src_off >= write_byte && src_end <= cache.host_arena.len else { continue; }
+        if src_off != write_byte {
+            shift_hsts_arena_bytes(cache.host_arena, write_byte, src_off, hlen);
+        }
+        var moved = e;
+        moved.host_off = write_byte as u16;
+        cache.entries[write_entry] = moved;
+        if write_entry < cache.host_hashes.len && i < cache.host_hashes.len {
+            cache.host_hashes[write_entry] = cache.host_hashes[i];
+        }
+        write_entry = core::add_sat_i64(write_entry, 1);
+        write_byte = core::add_sat_i64(write_byte, hlen);
+    }
+    cache.entries.resize(write_entry);
+    cache.host_hashes.resize(write_entry);
+    cache.host_arena.resize(write_byte);
+}
+
+fn store_hsts_entry(
+    cache:   http::HstsCache&,
+    host:    const u8[:],
+    meta:    const http::HstsEntry&,
+    now_sec: i64,
+) {
+    guard host.len > 0 && host.len <= 256 else { return; }
+    if cache.entries.len >= cache.entries.cap ||
+        core::add_sat_i64(cache.host_arena.len, host.len) > cache.host_arena.cap {
+        compact_hsts_host_arena(cache, now_sec);
+    }
+    while cache.entries.len >= cache.entries.cap ||
+        core::add_sat_i64(cache.host_arena.len, host.len) > cache.host_arena.cap {
+        guard cache.entries.len > 0 else { return; }
+        let evict_idx = find_hsts_evict_index(cache, now_sec);
+        guard evict_idx >= 0 && evict_idx < cache.entries.len else { return; }
+        cache.entries[evict_idx].valid = false;
+        compact_hsts_host_arena(cache, now_sec);
+    }
+    let off = cache.host_arena.len as u16;
+    guard cache.host_arena.try_append(host) else { return; }
+    var entry = meta;
+    entry.host_off = off;
+    entry.host_len = host.len as u16;
+    entry.valid = true;
+    let _ = cache.entries.try_push(entry);
+    let _ = cache.host_hashes.try_push(hsts_hash_host_lower(host));
 }
 
 inline fn is_valid_hsts_hostname(name: const u8[:]) -> bool {
@@ -184,8 +257,8 @@ inline fn is_valid_hsts_hostname(name: const u8[:]) -> bool {
     return !core::is_ip_address_literal(name);
 }
 
-fn format_hsts_cache_line<B>(entry: const http::HstsEntry&, out: B&) {
-    out.append(entry.host[..]);
+fn format_hsts_cache_line<B>(cache: const http::HstsCache&, entry: const http::HstsEntry&, out: B&) {
+    out.append(http::hsts_entry_host(cache, entry));
     out.push('\t');
     format(out, entry.expiry_epoch_sec);
     out.push('\t');
@@ -199,9 +272,14 @@ fn format_hsts_cache_line<B>(entry: const http::HstsEntry&, out: B&) {
 //
 // Example:
 //   line = "example.com\t1700003600\t1\t0"
-//   returns: entry with host="example.com", expiry_epoch_sec=1700003600, ok = true
-fn parse_hsts_cache_line(line: const u8[:], now_sec: i64) -> http::HstsEntry, bool {
+//   returns: entry with expiry_epoch_sec=1700003600, ok=true, out_host="example.com"
+fn parse_hsts_cache_line(
+    line:     const u8[:],
+    now_sec:  i64,
+    out_host: u8[..256]&,
+) -> http::HstsEntry, bool {
     var entry = http::HstsEntry { .. };
+    out_host.clear();
     let trimmed = line.trim_bytes(" \t\r\n");
     guard trimmed.len > 0 && trimmed[0] != '#' else { return entry, false; }
 
@@ -218,7 +296,7 @@ fn parse_hsts_cache_line(line: const u8[:], now_sec: i64) -> http::HstsEntry, bo
     let expiry, exp_ok = exp_part.parse_i64_dec();
     guard exp_ok && expiry >= now_sec else { return entry, false; }
 
-    entry.host.append(clean);
+    guard out_host.try_set(clean) else { return entry, false; }
     entry.expiry_epoch_sec = expiry;
     entry.include_subdomains = (sub_part == "1" || sub_part.eq_ascii_fold("true"));
     entry.is_preload = ok_p && (pre_part == "1" || pre_part.eq_ascii_fold("true"));
@@ -226,12 +304,19 @@ fn parse_hsts_cache_line(line: const u8[:], now_sec: i64) -> http::HstsEntry, bo
     return entry, true;
 }
 
-fn upsert_hsts_entry(cache: http::HstsCache&, entry: const http::HstsEntry&, now_sec: i64) {
-    let existing_idx = find_hsts_entry_index(cache, entry.host[..]);
+fn upsert_hsts_entry(
+    cache:   http::HstsCache&,
+    host:    const u8[:],
+    meta:    const http::HstsEntry&,
+    now_sec: i64,
+) {
+    let existing_idx = find_hsts_entry_index(cache, host);
     if existing_idx >= 0 && existing_idx < cache.entries.len {
-        cache.entries[existing_idx] = entry;
+        cache.entries[existing_idx].expiry_epoch_sec = meta.expiry_epoch_sec;
+        cache.entries[existing_idx].include_subdomains = meta.include_subdomains;
+        cache.entries[existing_idx].is_preload = meta.is_preload;
     } else {
-        store_hsts_entry(cache, entry, now_sec);
+        store_hsts_entry(cache, host, meta, now_sec);
     }
 }
 

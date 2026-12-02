@@ -60,3 +60,14 @@ const SVC_PARAM_IPV6HINT: u16 = 6;
 const DOH_MAX_MESSAGE_OCTETS: i64 = 65535;
 // RFC 8484 Section 6: Definition of the "application/dns-message" Media Type - wire MIME type.
 const DOH_CONTENT_TYPE: const u8[:] = "application/dns-message";
+
+// ---- DNS over TLS (DoT, RFC 7858) ----------------------------------------
+
+// RFC 7858 Section 3.1: Session Initiation - Well-known TCP port for DNS over TLS.
+const DOT_DEFAULT_PORT: u16 = 853;
+// RFC 7858 Section 3.3: Transmitting Queries and Responses - 2-octet length prefix (RFC 1035 Section 4.2.2).
+const DOT_FRAME_LEN_PREFIX_BYTES: i64 = 2;
+// RFC 7858 Section 3.3: Transmitting Queries and Responses - Maximum DNS-over-TCP/TLS message size.
+const DOT_MAX_MESSAGE_OCTETS: i64 = 65535;
+// RFC 8310 / IANA TLS ALPN protocol identifier for DNS over TLS.
+const DOT_ALPN: const u8[:] = "dot";
