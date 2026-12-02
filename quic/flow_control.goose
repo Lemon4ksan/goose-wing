@@ -4,13 +4,17 @@
 // Deterministic Flow Control Credit Management (RFC 9000 §4).
 // Enforces connection-level and stream-level byte budgets,
 // detects credit exhaustion, and generates window update thresholds.
-namespace quic;
+namespace wing_quic;
 
 import std;
 import core;
 import .frames_internal;
 import .stream;
 import .internal;
+
+namespace core = wing_core;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
 
 // Result of evaluating connection and stream flow-control egress credit.
 struct FlowSendCheck {

@@ -2,11 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Cryptographic cookie containers (PrivateJar AEAD and SignedJar HMAC) with key rotation.
-namespace security;
+namespace wing_security;
 
 import std;
 import core;
 import .crypto_internal;
+
+namespace core = wing_core;
+namespace security_internal = wing_security_internal;
 
 // ---- multi-key rotation container (KeyStore) -------------------------------
 

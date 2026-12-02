@@ -7,6 +7,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace server = wing_server;
+
 const GOOGLE_AUTH_ENDPOINT:   const u8[:] = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_ENDPOINT:  const u8[:] = "https://oauth2.googleapis.com/token";
 const GOOGLE_DRIVE_SCOPE:     const u8[:] = "https://www.googleapis.com/auth/drive.readonly";

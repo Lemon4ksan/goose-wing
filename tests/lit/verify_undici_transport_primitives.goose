@@ -7,6 +7,11 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace proxy = wing_proxy;
+
 fn test_h1_exchange_primitives() {
     var hdrs = http::HeaderMap { .. };
     let _ = http::append_header(hdrs, "Content-Length", "42");

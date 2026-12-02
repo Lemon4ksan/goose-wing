@@ -16,6 +16,14 @@ import net.transport;
 import http.headers;
 import .h1;
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http_internal = wing_http_internal;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
+
 // ---- 1. Request Serialization ----------------------------------------------
 
 fn format_request_target(

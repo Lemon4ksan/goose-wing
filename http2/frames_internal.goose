@@ -2,12 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal extension frame and binary framing helpers for package http2.
-namespace h2_internal;
+namespace wing_h2_internal;
 
 import std;
 import core;
 import rfc.h2;
 import .framing;
+
+namespace core = wing_core;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
 
 // ---- Extension Frame Constants & Helpers (RFC 8336 / RFC 7838) -----------
 

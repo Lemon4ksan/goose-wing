@@ -7,6 +7,9 @@ import std;
 import os;
 import wing_h1 from "../..";
 
+namespace core = wing_core;
+namespace h1 = wing_h1;
+
 // Decodes an even-length hexadecimal ASCII string into `out`.
 // Clears `out` and returns false on odd length or invalid hex digit.
 //

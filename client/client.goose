@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Client session facade, configuration models, and lifecycle methods.
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
@@ -56,6 +56,19 @@ import .stream_facade_internal;
 import .session.tls_hop_internal;
 import .session.dns_dial_internal;
 import .session.hop_context_internal;
+
+namespace auth = wing_auth;
+namespace client_internal = wing_client_internal;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace fingerprint = wing_fingerprint;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
 
 // ---- 1. Configuration & State Structs --------------------------------------
 

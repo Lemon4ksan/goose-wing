@@ -12,6 +12,8 @@ import core from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 import os;
 
+namespace core = wing_core;
+
 // --- Component: core_time ---
 // Tests for core/time: duration arithmetic, calendar math, and RFC 3339 codecs.
 

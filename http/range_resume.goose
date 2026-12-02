@@ -2,11 +2,13 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Conditional mid-stream HTTP byte-range resumption with strong ETag validation (RFC 9110 Section 8.8.3, 14.2).
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import .headers;
+
+namespace core = wing_core;
 
 // ---- Conditional Mid-Stream Range + Strong ETag Resumption -----------------
 

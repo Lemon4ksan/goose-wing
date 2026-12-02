@@ -4,7 +4,7 @@
 // HTTP/3 QPACK Field Compression Engine (RFC 9204).
 // Implements zero-allocation dynamic table ring, blocked streams manager,
 // encoder/decoder stream instruction processors, and Header Accordion defenses.
-namespace http3;
+namespace wing_http3;
 
 import std;
 import core;
@@ -15,6 +15,11 @@ import .internal;
 import .types;
 import .qpack_codec;
 import .qpack_internal;
+
+namespace core = wing_core;
+namespace h3_internal = wing_h3_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- Dynamic Table Construction, Insertion & Eviction ----------------------
 

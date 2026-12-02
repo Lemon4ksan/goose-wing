@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal server pipeline ingress/egress dispatch and route handler orchestration.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -34,6 +34,16 @@ import .prof_hooks;
 import .pipeline;
 import .pipeline_ingress_internal;
 import .pipeline_egress_internal;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace server_prof = wing_server_prof;
+namespace wire = wing_wire;
 
 inline fn cors_short_circuit_outcome(status_code: u16) -> server::PipelineOutcome {
     if status_code == 403 {

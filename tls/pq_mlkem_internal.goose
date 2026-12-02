@@ -2,13 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal RFC 10024 hybrid key shares, secret combiners, and FIPS 203 ML-KEM-768 KEM operations.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import crypto.bignum.mlkem;
 import core;
 import .pq_ntt_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // RFC 10024 Section 4.1: Client Share - Expected Client Key Share Length
 inline fn pq_hybrid_client_share_len(group: u16) -> i64 {

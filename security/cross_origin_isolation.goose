@@ -4,12 +4,16 @@
 // W3C Cross-Origin Isolation Engine (COOP, COEP, CORP).
 // Enforces HTML5 §7.2 Cross-Origin-Opener-Policy, Cross-Origin-Embedder-Policy,
 // and Cross-Origin-Resource-Policy for Spectre process sandboxing and secure context verification.
-namespace security;
+namespace wing_security;
 
 import std;
 import core;
 import rfc.http;
 import .fetch_policy_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace security_internal = wing_security_internal;
 
 // ---- Policy Enumerations -------------------------------------------------
 

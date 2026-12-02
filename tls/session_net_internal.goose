@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal socket/FD and kTLS transport helpers bridging sans-IO TLS cipher slots to net FDs.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -23,6 +23,12 @@ import .session;
 import net.tcp;
 import net.transport;
 import net.driver.smartnic;
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 // Reads bytes from `fd` into `dst`, retrying transient OS WouldBlock (`-2`) with bounded backoff until `timeout_ms`.
 // Virtual pipes, simulated clocks (DST), and non-blocking (`timeout_ms == 0`) calls perform a single non-spinning read.

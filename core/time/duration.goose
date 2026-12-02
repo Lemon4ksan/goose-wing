@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Nanosecond-precision duration arithmetic and string formatting.
-namespace core;
+namespace wing_core;
 
 import std;
 

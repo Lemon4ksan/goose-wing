@@ -3,7 +3,7 @@
 
 // Incremental streaming, chunked transfer encoding (RFC 9112 Section 7.1),
 // and chunked upload/download progress pipeline.
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
@@ -14,6 +14,11 @@ import http.headers;
 import http.headers.chunked;
 import wire.h1_exchange;
 import .stream_facade_internal;
+
+namespace client_internal = wing_client_internal;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- RFC 9112 Chunked Transfer Framing -----------------------------------
 

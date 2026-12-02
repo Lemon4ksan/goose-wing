@@ -3,7 +3,7 @@
 
 // Hybrid Public Key Encryption (RFC 9180) for ECH (RFC 9849) and Secure Messaging.
 // Supports DHKEM(X25519, HKDF-SHA256) with AES-128-GCM, AES-256-GCM, and ChaCha20-Poly1305.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.bytes;

@@ -2,13 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // HTTP Digest parameter parsing and RFC 7616 cryptographic hash helpers.
-namespace auth;
+namespace wing_auth;
 
 import std;
 import core;
 import rfc.http;
 import .types;
 import .internal;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // Extracts an unquoted Digest parameter key up to OWS or '=' (RFC 7616 Section 3.3).
 //

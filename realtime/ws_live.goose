@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Live RFC 6455 WebSocket transport (`WsConn`) over TCP or TLS 1.3 `net::Transport`.
-namespace realtime;
+namespace wing_realtime;
 
 import std;
 import os;
@@ -12,6 +12,11 @@ import security.cors;
 import net.transport;
 import .ws_handshake;
 import .websocket;
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
 
 const WS_LIVE_MAX_RX_WIRE_BYTES: i64 = 131072;
 const WS_LIVE_MAX_CTRL_FRAMES:   u64 = 16;

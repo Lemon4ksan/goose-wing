@@ -7,6 +7,11 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+
 fn append_feed_post(out: u8[>..]&, post_idx: i64) {
     if post_idx > 0 {
         out.push(',');

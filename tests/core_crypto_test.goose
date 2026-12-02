@@ -13,6 +13,8 @@ import crypto.bignum.mont;
 import core from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+
 // ---- Test Helpers ----------------------------------------------------------
 
 fn hex_eq(sub: lit::T&, actual: const u8[:], expected_hex: const u8[:], msg: const u8[:]) {

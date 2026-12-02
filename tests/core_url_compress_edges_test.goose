@@ -10,6 +10,8 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import core from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+
 fn test_url_deep_edges(t: lit::T&) {
     t.run("URL parser userinfo, IPv6/zone, relative resolution, file://, IDNA, IP/CIDR, PSL, Query") { sub =>
         // Userinfo (@, :@, user:pass, empty), special schemes, outgoing host & origins

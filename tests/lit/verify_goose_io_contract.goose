@@ -12,6 +12,9 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wing.net.goose_io;
 
+namespace core = wing_core;
+namespace goose_io = wing_io;
+
 const TAG_BAD_A:     u16 = 10;
 const TAG_BAD_B:     u16 = 11;
 const TAG_TCP_SRV:   u16 = 20;

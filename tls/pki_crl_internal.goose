@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal X.509 CRL (RFC 5280) DER parsing, serial tracking, and signature helpers.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -13,6 +13,10 @@ import .record;
 import .types;
 import .pki_sig_internal;
 import .pki_x509_ext_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 inline fn validate_crl_serial_length(serial_bytes: const u8[:]) -> bool {
     guard tls::validate_asn1_integer(serial_bytes, true) else { return false; }

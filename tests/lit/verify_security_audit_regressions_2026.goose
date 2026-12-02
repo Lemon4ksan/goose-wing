@@ -13,6 +13,25 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace auth = wing_auth;
+namespace client = wing_client;
+namespace client_internal = wing_client_internal;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace proxy = wing_proxy;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 // CHECK: === SECURITY AUDIT REGRESSION SUITE 2026 ===
 
 fn probe_h2_c08_x509_uri_backslash() {

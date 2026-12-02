@@ -2,13 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Core JWT types constructors, claim/header accessors, and signature primitives (RFC 7515 / RFC 7518 / RFC 7519).
-namespace auth;
+namespace wing_auth;
 
 import std;
 import core;
 import rfc.http;
 import .types;
 import .internal;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // RFC 7518 Section 3: Cryptographic Algorithms for Digital Signatures and MACs.
 //

@@ -2,11 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for Cross-Origin Isolation, RFC 8941 Structured Fields, and CSRF Fetch Metadata.
-namespace security_internal;
+namespace wing_security_internal;
 
 import std;
 import core;
 import rfc.http;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
 
 // ---- Cross-Origin Isolation & Structured Field helpers ---------------------
 

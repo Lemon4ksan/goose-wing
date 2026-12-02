@@ -3,13 +3,18 @@
 
 // Happy Eyeballs v2 (RFC 8305) and v3 connection racing, DNS resolution delay,
 // CAD pacing with absolute floor, candidate interleaving, and Chromium AttemptManager coordination.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
 import dns.svcb;
 import .internal;
 import .pool_internal;
+
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
 
 // ---- RFC 8305 and HEv3 normative constants ------------------------------
 

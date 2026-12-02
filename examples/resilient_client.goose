@@ -11,6 +11,9 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
+namespace http = wing_http;
+namespace net = wing_net;
+
 fn main() {
     print("goose-wing Resilient Networking & SRE Fault-Tolerance Demo");
 

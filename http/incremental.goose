@@ -4,12 +4,14 @@
 // RFC 10036: Incremental Forwarding of HTTP Messages.
 // Defines the "Incremental" HTTP header field which instructs intermediaries
 // to forward messages incrementally rather than buffering the entire message.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import .headers;
 import .sfv;
+
+namespace rfc = wing_rfc;
 
 // ---- RFC 10036 Constants --------------------------------------------------
 

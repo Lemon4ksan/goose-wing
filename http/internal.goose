@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/internal.goose).
-namespace http_internal;
+namespace wing_http_internal;
 
 import std;
 import core;
@@ -11,6 +11,10 @@ import http.headers;
 import http.mime;
 import http.multipart;
 import http.request;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- http/multipart.goose internal helpers ----
 

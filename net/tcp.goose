@@ -4,7 +4,7 @@
 // Layer 4 Cross-Platform TCP Socket Engine for goose-wing.
 // Synchronous and non-blocking socket wrappers
 // supporting live OS TCP connections over Windows Winsock2 and POSIX.
-namespace net;
+namespace wing_net;
 
 import std;
 import os;
@@ -13,6 +13,10 @@ import .internal;
 import .driver.rio_hs_internal;
 import .driver.types;
 import .wasm_loopback_internal;
+
+namespace core = wing_core;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
 
 // Public signal C shims (shim/tcp.c)
 extern fn request_shutdown() = "wing_request_shutdown";

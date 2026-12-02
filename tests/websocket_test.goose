@@ -10,6 +10,13 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+
 // --- Component: websocket_framing_handshake ---
 // Team FrameForge Protocol Audit Suite - Round 1
 // Focus: RFC 6455 & RFC 7692 WebSocket Framing, Deflate Compression, RSV Spoofing, Masking, and Close Codes.

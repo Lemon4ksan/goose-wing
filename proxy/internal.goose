@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal load-balancer, health-check, and upstream wire exchange helpers for package proxy.
-namespace proxy_internal;
+namespace wing_proxy_internal;
 
 import std;
 import core;
@@ -20,6 +20,12 @@ import tls.client_handshake;
 import .load_balancer;
 import .health_check;
 import .reverse_proxy;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace proxy = wing_proxy;
+namespace tls = wing_tls;
 
 // ---- Internal Constants ----------------------------------------------------
 

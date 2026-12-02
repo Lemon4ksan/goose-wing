@@ -6,13 +6,17 @@
 // - Extracts `Link: <uri>; rel=preload; as=...` and `Link: <origin>; rel=preconnect`
 // - Enables client-side speculative connection pre-warming and asset prefetching
 //   before the final 200 OK response arrives.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import .headers;
 import .mime;
 import http.ext_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- Early Hints Models -------------------------------------------------
 

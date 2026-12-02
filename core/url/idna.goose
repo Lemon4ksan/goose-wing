@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 3492 Bootstring/Punycode encoder and RFC 1035 / RFC 5891 IDNA DNS label validation.
-namespace core;
+namespace wing_core;
 
 import std;
 

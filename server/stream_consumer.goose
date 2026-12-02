@@ -3,7 +3,7 @@
 
 // Streaming HTTP/1.1 request body consumer and asynchronous backpressure / abort context
 // (uWebSockets onData / onWritable / onAborted pattern).
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
@@ -18,6 +18,12 @@ import .h1_codec;
 import .internal;
 import .h1_codec_internal;
 import .stream_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
+namespace server_internal = wing_server_internal;
 
 // State of a streaming HTTP/1.1 request body consumer (uWebSockets onData / onDataV2 pattern)
 struct HttpStreamConsumer {

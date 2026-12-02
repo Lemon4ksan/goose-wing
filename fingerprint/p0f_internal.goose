@@ -2,11 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for p0f v3 TCP SYN fingerprint parsing, formatting, and matching.
-namespace fingerprint_internal;
+namespace wing_fingerprint_internal;
 
 import std;
 import core;
 import .types;
+
+namespace core = wing_core;
+namespace fingerprint = wing_fingerprint;
 
 // ---- p0f v3 Internal Helpers -----------------------------------------------
 

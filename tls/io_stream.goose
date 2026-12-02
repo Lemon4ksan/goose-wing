@@ -3,12 +3,14 @@
 
 // Zero-allocation generic TLS 1.3 stream wrapping any compile-time <Io> transport.
 // Satisfies core::stream_send, core::stream_recv, and core::stream_close with zero net dependency.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
 import .types;
 import .backend;
+
+namespace core = wing_core;
 
 // Monomorphized TLS stream pairing a sans-IO TlsEndpoint with any <Io> transport
 // implementing `send(io, data)`, `recv_slice(io, dst, timeout_ms)`, and `close(io)`.

@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Networking and retry policies: exponential backoff and token bucket rate limiting.
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
+
+namespace core = wing_core;
 
 // ---- exponential backoff policy --------------------------------------------
 

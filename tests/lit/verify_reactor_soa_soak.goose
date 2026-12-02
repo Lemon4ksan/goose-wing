@@ -9,6 +9,10 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+
 fn verify_soa_conn_table_churn() {
     var table = server::SoAConnTable { .. };
     var wheel = core::TickTimerWheel { idle_timeout_sec: 10, .. };

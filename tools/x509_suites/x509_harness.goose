@@ -8,6 +8,9 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace tls = wing_tls;
+
 const MAX_INTERMEDIATES: i64 = 16;
 const MAX_CHAIN_LEN:     i64 = 8;
 

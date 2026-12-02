@@ -4,7 +4,7 @@
 // Outbound ServerCork Buffer Manager for TCP connections (uWebSockets 16 KB ServerCork Buffer pattern).
 // Aggregates headers, frames, and small payload chunks into a single 16384-byte buffer
 // before flushing via 1 system call.
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
@@ -17,6 +17,13 @@ import realtime.sse;
 import .h1_codec;
 import .internal;
 import .stream_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace server_internal = wing_server_internal;
 
 const CORK_WOULD_BLOCK: i32 = -2;
 

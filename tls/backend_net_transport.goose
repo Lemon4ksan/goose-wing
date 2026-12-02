@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Socket/FD transport bridge driving sans-IO TlsEndpoint over net FDs.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
@@ -11,6 +11,10 @@ import .backend;
 import .backend_transport_internal;
 import net.tcp;
 import net.transport;
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace tls_internal = wing_tls_internal;
 
 // Drives a client-side TLS handshake over live TCP or virtual pipe `fd` using `cfg`.
 // Returns `(slot_id, negotiated_alpn, status)`; caller retains `fd` ownership on failure.

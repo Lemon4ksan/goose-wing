@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal OCSP response (RFC 6960) DER parsing and verification helpers.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -13,6 +13,10 @@ import .record;
 import .types;
 import .pki_sig_internal;
 import .pki_x509_ext_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 inline fn x509_parse_ocsp_status(s_val: u8, out_status: tls::OcspResponseStatus&) -> bool {
     if s_val == rfc::OCSP_STATUS_SUCCESSFUL {

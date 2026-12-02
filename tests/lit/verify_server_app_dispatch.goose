@@ -6,6 +6,13 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace dto = wing_dto;
+namespace http = wing_http;
+namespace server = wing_server;
+namespace wire = wing_wire;
+
 enum ApiRoute {
     Unknown,
     Health,
@@ -33,11 +40,11 @@ struct StrictItemBody {
     pin:   core::Secret<u8[..16]>  = core::Secret<u8[..16]> { .. },
 }
 
-fn http::validate(d: const StrictItemBody&) -> bool {
+fn wing_http::validate(d: const StrictItemBody&) -> bool {
     return d.name.val[..] != "banned" && d.pin.val.len >= 3;
 }
 
-fn http::validate_code(d: const StrictItemBody&) -> const u8[:] {
+fn wing_http::validate_code(d: const StrictItemBody&) -> const u8[:] {
     return if d.name.val[..] == "banned" { "banned_name" } else { "" };
 }
 
@@ -45,19 +52,19 @@ struct PingApiTag {}
 struct SearchApiTag {}
 struct CreateApiTag {}
 
-fn server::serve(_t: PingApiTag, st: const AppStage&, out: HealthRes&) -> server::Reply<server::EmptyBody> {
+fn wing_server::serve(_t: PingApiTag, st: const AppStage&, out: HealthRes&) -> server::Reply<server::EmptyBody> {
     let _ = out.status.try_set(st.service_tag[..]);
     return server::ok_reply();
 }
 
-fn server::serve(_t: SearchApiTag, _st: const AppStage&, q: const SearchQueryDto&, out: SearchItemsRes&) -> server::Reply<server::EmptyBody> {
+fn wing_server::serve(_t: SearchApiTag, _st: const AppStage&, q: const SearchQueryDto&, out: SearchItemsRes&) -> server::Reply<server::EmptyBody> {
     var item = UserRes { id: 5, .. };
     let _ = item.tag.try_set(q.q[..]);
     out.items.push(item);
     return server::ok_reply();
 }
 
-fn server::serve(_t: CreateApiTag, _st: const AppStage&, b: const StrictItemBody&, out: UserRes&) -> server::Reply<server::EmptyBody> {
+fn wing_server::serve(_t: CreateApiTag, _st: const AppStage&, b: const StrictItemBody&, out: UserRes&) -> server::Reply<server::EmptyBody> {
     out.id = b.count.val;
     let _ = out.tag.try_set(b.name.val[..]);
     return server::created(server::EmptyBody {});
@@ -83,7 +90,7 @@ struct UserRes {
     tag: u8[..16] = [],
 }
 
-fn http::json_encode(v: const UserRes&, out: u8[>..]&) {
+fn wing_http::json_encode(v: const UserRes&, out: u8[>..]&) {
     http::encode_json_struct(v, out);
 }
 
@@ -142,7 +149,7 @@ fn make_demo_api() -> DemoApi {
     };
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     stage: AppStage&,
     phase: wire::ServerHookPhase,
     cfg:   server::ServerPipelineConfig&,

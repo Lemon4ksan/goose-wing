@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // HTTP Digest Access Authentication (RFC 7616) challenge parser, stale sync, and response builder.
-namespace auth;
+namespace wing_auth;
 
 import std;
 import core;
@@ -11,6 +11,10 @@ import .types;
 import .internal;
 import .digest_core;
 import .digest_internal;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // RFC 7616 Section 3.3: The WWW-Authenticate Response Header Field - parses challenge parameters.
 //

@@ -5,7 +5,7 @@
 // Wires only TCP/Memory transport, RingBuffer, zero-copy HTTP/1.1 codec, compact Router,
 // compile-time StageChain pipeline, optional H1 client, and core::csprng_fill.
 // Excludes tls, http2, http3, quic, grpc, realtime, auth, cookie, dns, security, and compress.
-namespace h1;
+namespace wing_h1;
 
 import std;
 

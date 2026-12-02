@@ -10,6 +10,13 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace auth = wing_auth;
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+
 // --- Component: auth ---
 // Verification suite for RFC 7616 Digest Access Authentication, RFC 7617 Basic Authentication,
 // and 401 Authenticator Replay Loop.

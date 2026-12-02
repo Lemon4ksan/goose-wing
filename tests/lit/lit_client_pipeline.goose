@@ -11,6 +11,20 @@ import wing from "../..";
 import wing.cli.args;
 import wing.cli.rules;
 
+namespace client = wing_client;
+namespace client_internal = wing_client_internal;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace fingerprint = wing_fingerprint;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http_internal = wing_http_internal;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace wire = wing_wire;
+
 // ============================================================================
 // 1. cli_bug_hunter_regression (1/9)
 // ============================================================================

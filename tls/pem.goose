@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 7468 PEM textual encoding decoder and PKCS#8 / SEC 1 private key DER loaders.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import os;
@@ -17,6 +17,10 @@ import .pki_x509_ext_internal;
 import .pki_nc_san_internal;
 import .pki_ocsp_internal;
 import .pki_crl_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // Scans `raw` starting at `idx` for the next PEM-encapsulated block (RFC 7468).
 // Extracts the encapsulation label and decodes the Base64 payload into `out_der`.

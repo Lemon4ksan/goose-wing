@@ -3,11 +3,16 @@
 
 // HTTP/2 binary framing layer and RFC 9218 extensible prioritization (RFC 9113, RFC 9218).
 // Zero-allocation frame header parsing, stream ID validation, and Structured Field priority codecs.
-namespace http2;
+namespace wing_http2;
 
 import std;
 import core;
 import .frames_internal;
+
+namespace core = wing_core;
+namespace h2_internal = wing_h2_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- 9-byte frame header -------------------------------------------------
 

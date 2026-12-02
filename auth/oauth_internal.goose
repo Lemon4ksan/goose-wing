@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal OAuth 2.0 helpers for ACME, Device Grant, PKCE, Introspection, and Basic Auth.
-namespace auth_internal;
+namespace wing_auth_internal;
 
 import std;
 import json;
@@ -10,6 +10,10 @@ import core;
 import rfc.http;
 import .types;
 import .internal;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // ---- ACME Internal Validators (RFC 8555 §8.1 / §8.3) ---------------------
 

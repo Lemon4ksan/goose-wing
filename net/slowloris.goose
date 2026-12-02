@@ -3,12 +3,15 @@
 
 // 4-tier Slowloris and Reverse-Slowloris tarpit defense.
 // Tracks cumulative header deadlines, byte ceilings, minimum ingress rates, and line counts.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
 import .internal;
 import .tunnel_internal;
+
+namespace core = wing_core;
+namespace net_internal = wing_net_internal;
 
 enum SlowlorisViolation {
     None,

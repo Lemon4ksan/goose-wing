@@ -8,6 +8,10 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+
 fn service_unary_handler(
     handler_id:  u16,
     ctx:         grpc::ServerContext&,

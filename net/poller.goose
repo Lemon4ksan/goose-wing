@@ -4,7 +4,7 @@
 // Non-blocking I/O multiplexer and event loop engine over Layer 4 drivers.
 // Manages I/O readiness notifications and high-resolution timer queues
 // across Windows RIO, Linux io_uring, macOS kqueue, and Standard POSIX sockets.
-namespace net;
+namespace wing_net;
 
 import std;
 import net.driver;
@@ -12,6 +12,9 @@ import .tcp;
 import .internal;
 import .poller_internal;
 import core;
+
+namespace core = wing_core;
+namespace net_internal = wing_net_internal;
 
 // Time conversion constants
 const NANOS_PER_MILLI: u64 = 1000000;

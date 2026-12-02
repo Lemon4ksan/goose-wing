@@ -7,6 +7,9 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import os;
 import wing from "..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+
 enum CliMode {
     Help,
     Version,

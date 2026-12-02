@@ -3,13 +3,15 @@
 
 // Minimal L4 TCP and in-memory zero-copy stream transport for the modular HTTP/1.1 pipeline.
 // Binds directly to shim/tcp.c without importing net.pool, http2, dns, cookie, or tls.
-namespace h1;
+namespace wing_h1;
 
 import std;
 import core.math.arithmetic;
 import core.io.types;
 import core.io.ring;
 import core.io.reactor;
+
+namespace core = wing_core;
 
 extern fn native_h1_tcp_init() -> i32 = "wing_tcp_init";
 extern fn native_h1_tcp_listen(host: const u8[:], port: u16, backlog: i32) -> i64 = "wing_tcp_listen";

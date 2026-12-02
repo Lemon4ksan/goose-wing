@@ -3,7 +3,7 @@
 
 // Compile-time per-connection and per-request RAM ceilings for untrusted wire ingress
 // across HTTP/1.1, HTTP/2 (HPACK), QUIC/HTTP/3 (QPACK), TLS 1.3 (ASN.1), and DNS.
-namespace wire;
+namespace wing_wire;
 
 import std;
 import rfc.h2;
@@ -11,6 +11,9 @@ import rfc.tls;
 import http.headers;
 import http.headers.chunked;
 import http2.hpack;
+
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- HTTP/1.1 Ingress RAM Ceilings (RFC 9110, RFC 9112) --------------------
 

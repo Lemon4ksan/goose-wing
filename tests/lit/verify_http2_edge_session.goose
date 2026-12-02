@@ -11,6 +11,13 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
+
 // ---- TLS Loopback Test Helpers ---------------------------------------------
 
 fn append_pem_block(label: const u8[:], der: const u8[:], out: u8[>..]&) {

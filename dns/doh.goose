@@ -3,13 +3,16 @@
 
 // DNS over HTTPS (DoH, RFC 8484) wire helpers and resolver configuration.
 // Supports application/dns-message payload serialization and Base64URL query formatting.
-namespace dns;
+namespace wing_dns;
 
 import std;
 import core;
 import rfc.dns;
 import .wire;
 import .internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // Configurable DNS-over-HTTPS (DoH RFC 8484) Resolver configuration.
 struct DohResolver {

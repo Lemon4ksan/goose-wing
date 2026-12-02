@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Event dispatch and backend poll loops for net::Host.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import core;
@@ -12,6 +12,9 @@ import .transport;
 import .internal;
 import .io_host;
 import .io_host_internal;
+
+namespace core = wing_core;
+namespace net = wing_net;
 
 struct UnusedHostArg {}
 

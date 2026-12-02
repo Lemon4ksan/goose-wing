@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal WebSocket upgrade, TLS backend/loop, HTTP/2 session loop, and page-ring/pipe accept loops.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -51,6 +51,17 @@ import .reactor_io_internal;
 import .reactor_accel_internal;
 import .server_h1_internal;
 import .server_fast_l0_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
 
 const WS_UPGRADE_PREFIX: const u8[:] = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ";
 

@@ -4,7 +4,7 @@
 // Standalone zero-allocation authentication entrypoint: JWT/JWS/JWE, JWKS, PKCE, DPoP, Digest,
 // OAuth2 device grant/introspection, and ACME wire helpers.
 // Excludes net, tls, http, http2, http3, quic, dns, cookie, client, and server.
-namespace auth;
+namespace wing_auth;
 
 import std;
 import json;

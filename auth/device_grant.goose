@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // OAuth 2.0 Device Authorization Grant helpers (RFC 8628).
-namespace auth;
+namespace wing_auth;
 
 import std;
 import json;
@@ -10,6 +10,10 @@ import core;
 import rfc.http;
 import .types;
 import .oauth_internal;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // RFC 8628 Section 3.2: Device Authorization Response - parses response JSON fields.
 //

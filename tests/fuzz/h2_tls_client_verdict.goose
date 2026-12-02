@@ -6,6 +6,11 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace tls = wing_tls;
+
 // Decodes an even-length hexadecimal ASCII string into `out`.
 // Leaves `out` empty and returns false if length is odd or a byte is non-hex.
 //

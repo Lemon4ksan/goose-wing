@@ -5,11 +5,14 @@
 // Implements zero-allocation rate limiting with burst tolerance (tau),
 // emission interval (T), Theoretical Arrival Time (TAT) tracking,
 // and bounded multi-client tracking (RFC 7616 dual leaky-bucket).
-namespace security;
+namespace wing_security;
 
 import std;
 import core;
 import .rate_limit_internal;
+
+namespace core = wing_core;
+namespace security_internal = wing_security_internal;
 
 // Quota configuration specifying cell spacing (T) and burst headroom (tau).
 struct GcraConfig {

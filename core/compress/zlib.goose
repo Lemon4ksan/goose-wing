@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // The Goose Zlib compression container: RFC 1950 Specification.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math;

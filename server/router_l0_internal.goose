@@ -3,7 +3,7 @@
 
 // Internal L0 SWAR register table matching, static route payload framing,
 // and HTTP method tree / Allow header resolution.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -13,6 +13,12 @@ import http.response;
 import wire.pipeline;
 import .router;
 import .router_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace wire = wing_wire;
 
 // Packs a 64-bit word lane (up to 8 bytes) starting at byte offset.
 inline fn pack_word_lane(path: const u8[:], offset: i64) -> u64 {

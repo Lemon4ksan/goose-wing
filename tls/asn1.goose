@@ -3,11 +3,15 @@
 
 // Strict canonical ASN.1 DER parser (X.690 §8 & §10), zero-allocation Span16 slice descriptors,
 // and RFC 5280 §4.1.2.5 UTCTime / GeneralizedTime Unix epoch parsers.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
 import .internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // ---- Strict Canonical ASN.1 DER Parser -----------------------------------
 

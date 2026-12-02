@@ -3,7 +3,7 @@
 
 // Live TLS 1.3 Transport Session, Cipher Slot Storage, and Handshake Wire Codecs.
 // Conforms to RFC 8446 (TLS 1.3), RFC 6066 (SNI), RFC 7301 (ALPN), and RFC 5280 / RFC 6125 (X.509 PKI).
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
@@ -35,6 +35,10 @@ import .session_codec_internal;
 import .handshake_wire_internal;
 import .session_slot_internal;
 import .session_wire_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // Returns the ALPN protocol negotiated on a cipher slot (empty if none).
 inline fn session_alpn(slot_idx: u16) -> const u8[:] {

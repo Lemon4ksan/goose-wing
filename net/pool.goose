@@ -3,7 +3,7 @@
 
 // Resilient connection pooling, 5-dimensional PoolKey partitioning,
 // two-slice WantQueue, liveness health checks, and HTTP/2 IP coalescing.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
@@ -15,6 +15,11 @@ import .udp;
 import .internal;
 import .pool_internal;
 import rfc.psl;
+
+namespace core = wing_core;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 // ---- pool key dimensions & enums ----------------------------------------
 

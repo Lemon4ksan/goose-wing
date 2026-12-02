@@ -3,7 +3,7 @@
 
 // Declarative multi-source DTO extractors and validators (`Path`, `Query`, `Header`, `Cookie`,
 // `Bearer`, `ClientIp`, `NonEmpty`, `Positive`) in `namespace dto` to avoid `http` UFCS ambiguity.
-namespace dto;
+namespace wing_dto;
 
 import std;
 

@@ -7,6 +7,11 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace net = wing_net;
+namespace server = wing_server;
+namespace tls = wing_tls;
+
 const NST_LIFETIME_SEC: u32 = 3600;
 const RECV_BUF_BYTES:   i64 = 4096;
 const RECV_TIMEOUT_MS:  u32 = 5000;

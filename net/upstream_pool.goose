@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Server-side warm upstream connection pool with EPOLLRDHUP eviction.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
@@ -11,6 +11,8 @@ import .tcp;
 import .transport;
 import .internal;
 import .pool_internal;
+
+namespace net_internal = wing_net_internal;
 
 const EPOLLRDHUP: u32 = 0x2000;
 

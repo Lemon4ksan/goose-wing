@@ -2,11 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 9110 Section 12.5: Content Negotiation Fields - Accept, Accept-Encoding, and Accept-Language.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import rfc.http;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // Parses a single RFC 9110 Section 12.4.2 qvalue token ("0".."1.000") into milliths (0..1000).
 //

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal Digest header serialization and challenge resolution helpers.
-namespace auth_internal;
+namespace wing_auth_internal;
 
 import std;
 import core;
@@ -10,6 +10,10 @@ import rfc.http;
 import .types;
 import .internal;
 import .digest_core;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 inline fn try_mark_digest_param(seen_mask: u32&, bit: u32) -> bool {
     guard (seen_mask & bit) == 0 else { return false; }

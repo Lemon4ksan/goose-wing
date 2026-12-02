@@ -4,13 +4,16 @@
 // RFC 9110 & RFC 9111 Section 4.1: Conditional request validators and Vary matching engine.
 // Implements EntityTag (ETag) weak/strong comparisons, Last-Modified revalidation,
 // RFC 9111 Section 4.1 Vary-star poisoning defense, and 304 merge filtering.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import http.headers;
 import http.cache.cache_control;
 import http.cache.internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
 
 // ---- entity tag (etag) model (rfc 9110 section 8.8.3) ----------------------
 

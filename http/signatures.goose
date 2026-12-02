@@ -5,7 +5,7 @@
 // Provides end-to-end cryptographic signing and verification of HTTP message components
 // using RFC 8941 Structured Fields formatting for Signature-Input and Signature headers.
 // Supports HMAC-SHA256 and Ed25519, request and response signing, and component parameters.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
@@ -14,6 +14,10 @@ import .response;
 import .digest_fields;
 import .sfv;
 import http.sig_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- RFC 9421 Constants --------------------------------------------------
 

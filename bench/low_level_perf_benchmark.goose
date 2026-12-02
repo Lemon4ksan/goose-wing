@@ -13,6 +13,10 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace server = wing_server;
+
 // Baseline header identifier: linear case-insensitive string comparisons
 fn baseline_identify_header(name: const u8[:]) -> i32 {
     if core::eq_ascii_fold(name, "host") { return 1; }

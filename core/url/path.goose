@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // URL percent-decoding and endpoint resolution.
-namespace core;
+namespace wing_core;
 
 import std;
 

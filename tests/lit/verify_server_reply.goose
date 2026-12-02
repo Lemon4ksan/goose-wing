@@ -6,6 +6,10 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace server = wing_server;
+
 struct ReplyUserOut {
     id:     i64                    = 0,
     name:   u8[..32]               = [],
@@ -16,7 +20,7 @@ struct ReplyListOut {
     items: ReplyUserOut[>..] = [],
 }
 
-fn http::json_encode(v: const ReplyUserOut&, out: u8[>..]&) {
+fn wing_http::json_encode(v: const ReplyUserOut&, out: u8[>..]&) {
     http::encode_json_struct(v, out);
 }
 

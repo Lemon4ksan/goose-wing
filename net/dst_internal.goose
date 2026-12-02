@@ -2,13 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal event queue, deterministic fault sampling, trace digesting, and link delivery helpers for `net::DstWorld`.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import core;
 import .transport;
 import .io_host;
 import .dst;
+
+namespace core = wing_core;
+namespace net = wing_net;
 
 const DST_MAX_ENDPOINTS:   i64 = 64;
 const DST_MAX_TCP_LINKS:   i64 = 32;

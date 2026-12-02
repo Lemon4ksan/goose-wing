@@ -4,13 +4,16 @@
 // Binary HTTP messages (RFC 9292), known-length framing only.
 // Zero-allocation codec: decode outputs land in fixed struct buffers;
 // encode writes into a caller-owned u8[..8192] and reports overflow as -1.
-namespace http;
+namespace wing_http;
 
 import std;
 import rfc.h3_quic;
 import core;
 import .headers;
 import http.codec_internal;
+
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- RFC 9292 Framing Indicators (Section 3.3) -----------------------------
 

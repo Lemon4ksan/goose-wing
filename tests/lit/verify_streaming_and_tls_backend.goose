@@ -11,6 +11,18 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 const LARGE_TOTAL_BYTES: i64 = 2 * 1024 * 1024;
 const LARGE_CHUNK_BYTES: i64 = 65536;
 

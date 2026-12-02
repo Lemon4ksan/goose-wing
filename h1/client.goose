@@ -3,7 +3,7 @@
 
 // Minimal zero-copy HTTP/1.1 client wire encoder and response parser (RFC 9112).
 // Operates over any `<Io>` stream (`TcpStream` or `MemoryStream`) without TLS/H2/H3/cookie bloat.
-namespace h1;
+namespace wing_h1;
 
 import std;
 import core.bytes.case;
@@ -16,6 +16,8 @@ import core.bytes.utf8;
 import core.math.arithmetic;
 import .transport;
 import .wire;
+
+namespace core = wing_core;
 
 // ~640-byte zero-copy view over a parsed HTTP/1.1 response inside a caller receive buffer.
 struct ResponseHeadView {

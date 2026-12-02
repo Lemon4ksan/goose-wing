@@ -3,7 +3,7 @@
 
 // HTTP/2 binary framing constants, flags, error codes, settings, and HPACK limits.
 // Conforms to RFC 9113, RFC 7541, RFC 9218, RFC 8336, RFC 7838, and RFC 8441.
-namespace rfc;
+namespace wing_rfc;
 
 import std;
 import core;

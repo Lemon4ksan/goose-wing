@@ -3,7 +3,7 @@
 
 // HTTP redirect state machine and header sanitization (RFC 9110 Section 15.4, WHATWG Fetch Section 4.5).
 // Handles method rewriting, referrer policy calculation, and sensitive header stripping.
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
@@ -12,6 +12,12 @@ import cookie.policy;
 import http.headers;
 import http.request;
 import .internal;
+
+namespace client_internal = wing_client_internal;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- redirect enumerations and policies ------------------------------------
 

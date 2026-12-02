@@ -2,13 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Native shims and WebSocket framing and session core internal helpers.
-namespace realtime_internal;
+namespace wing_realtime_internal;
 
 import std;
 import core;
 import rfc.ws;
 import net.tcp;
 import .websocket;
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
 
 // ---- Shared Buffer Capacity Helpers --------------------------------------
 

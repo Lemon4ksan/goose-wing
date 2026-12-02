@@ -10,6 +10,10 @@ import wing from "../..";
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 
+namespace core = wing_core;
+namespace http3 = wing_http3;
+namespace rfc = wing_rfc;
+
 struct FieldItem {
     name: u8[..256]  = [],
     val:  u8[..4096] = [],

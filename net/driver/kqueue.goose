@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // macOS / Darwin kqueue event multiplexing driver.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 

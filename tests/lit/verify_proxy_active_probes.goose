@@ -11,6 +11,11 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace net = wing_net;
+namespace proxy = wing_proxy;
+namespace tls = wing_tls;
+
 thread_fn mock_http_health_server(listener_fd: i64) {
     // Serve 5 probes: 3x 503 Service Unavailable, then 2x 200 OK.
     for i in 5 {

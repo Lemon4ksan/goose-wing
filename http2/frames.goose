@@ -5,12 +5,15 @@
 // RFC 8336 (ORIGIN Frame), RFC 7838 (ALTSVC Frame)
 // Zero-allocation, wire-bounded codecs for HTTP/2 extension frames.
 
-namespace http2;
+namespace wing_http2;
 
 import core;
 import rfc.h2;
 import .framing;
 import .frames_internal;
+
+namespace h2_internal = wing_h2_internal;
+namespace rfc = wing_rfc;
 
 // RFC 7838 Section 4: The ALTSVC HTTP/2 Frame
 // Origin-Len (16 bits) | Origin (variable) | Alt-Svc-Value (variable)

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal AsyncServerReactor connection lifecycle, parked requests, and H1/H2/wake event dispatch.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import slice_pool;
@@ -52,6 +52,15 @@ import .server_transport_internal;
 import .reactor;
 import .async_reactor;
 import .reactor_conn_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace wire = wing_wire;
 
 const ASYNC_REACTOR_MAX_RX_CAP: i64 = 16384;
 

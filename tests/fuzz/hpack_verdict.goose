@@ -10,6 +10,10 @@ import wing from "../..";
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 
+namespace core = wing_core;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
+
 // Decodes a hex string or "-" (empty sentinel) into `dst`.
 // Rolls back `dst` on invalid hex or capacity overflow.
 //

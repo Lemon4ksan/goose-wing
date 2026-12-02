@@ -4,7 +4,7 @@
 // OS-backed cryptographically secure pseudorandom byte generator (CSPRNG).
 // Delegates to Goose stdlib `os::random_bytes`, preserving deterministic
 // simulation PRNG override when DST entropy injection is active.
-namespace core;
+namespace wing_core;
 
 import std;
 import os;

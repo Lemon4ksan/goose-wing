@@ -9,6 +9,10 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http3 = wing_http3;
+namespace rfc = wing_rfc;
+
 // Decodes an even-length ASCII hex string into `out`.
 // Clears `out` and returns false on odd length or invalid hex digit.
 //

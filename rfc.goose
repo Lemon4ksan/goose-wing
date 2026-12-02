@@ -3,7 +3,7 @@
 
 // Standardized IETF RFC wire protocol constants and zero-allocation status helpers.
 // Exposes a flat `rfc` namespace covering HTTP/1.1, HTTP/2, HTTP/3, QUIC, DNS, TLS 1.3, WebSocket, and gRPC.
-namespace rfc;
+namespace wing_rfc;
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";

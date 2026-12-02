@@ -16,6 +16,14 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+
 fn make_tmp_file_path(suffix: const u8[:], out: u8[..256]&) {
     out.clear();
     var tmp_dir: u8[>..] = [];

@@ -10,6 +10,10 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+
 // ============================================================================
 // 1. verify_asn1_der (1/3)
 // ============================================================================

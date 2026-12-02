@@ -6,6 +6,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+
 const MAX_EDGE_CONNS:       i64 = 16;
 const EDGE_CONN_IDLE_MS:    u64 = 1500;
 const EDGE_CLOSE_LINGER_MS: u64 = 40;

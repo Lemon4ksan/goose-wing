@@ -11,7 +11,7 @@
 // 5. Context modeling (LSB6, MSB6, UTF8, Signed) and distance ring buffer (4 elements)
 // 6. Sliding window LZ77 copy and RFC 7932 122 KB built-in static dictionary with 121 transforms
 // 7. Fast Level 0 (Uncompressed Meta-Blocks) and Level 1 (Fast Greedy LZ77) encoders
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math.bits;

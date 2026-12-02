@@ -3,7 +3,7 @@
 
 // Deterministic QUIC Connection Engine, Packet Number Spaces,
 // Loss Recovery Coordinator, and Path Validation Reactor (RFC 9000, RFC 9002).
-namespace quic;
+namespace wing_quic;
 
 import std;
 import core;
@@ -20,6 +20,11 @@ import .conn_crypto_internal;
 import .internal;
 import tls.record;
 import tls.types;
+
+namespace core = wing_core;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 enum QuicConnState {
     Initial,

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for WebSocket PMD sessions, RFC 7692 permessage-deflate, and handshakes.
-namespace realtime_internal;
+namespace wing_realtime_internal;
 
 import std;
 import core;
@@ -18,6 +18,12 @@ import .internal;
 import .websocket;
 import .ws_deflate;
 import .ws_handshake;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
 
 root struct WsPmdSessionState {
     rx_history:   u8[..32768] = [],

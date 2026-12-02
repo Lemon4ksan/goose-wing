@@ -3,7 +3,7 @@
 
 // Non-blocking HTTP/1.1 upstream head parser and bidirectional streaming relay state
 // over bounded 16 KiB `StreamRing` buffers and 64-bit `ChunkFsmDecoder` framing.
-namespace proxy;
+namespace wing_proxy;
 
 import std;
 import core;
@@ -15,6 +15,12 @@ import wire.h1;
 import wire.h1_exchange;
 import .reverse_proxy;
 import .headers_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 
 const MAX_UPSTREAM_HEAD_BYTES: i64 = 65536; // RFC 9112 Section 5: bounded header block ceiling (64 KiB)
 

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal X.509 TBSCertificate and v3 extension DER parsing helpers (RFC 5280).
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -12,6 +12,10 @@ import .record;
 import .types;
 import .sct;
 import .pki_sig_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 inline fn is_known_pki_extension_oid(oid: const u8[:]) -> bool {
     return oid == rfc::OID_EXT_KEY_USAGE[..] ||

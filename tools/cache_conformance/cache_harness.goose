@@ -8,6 +8,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace proxy = wing_proxy;
+namespace server = wing_server;
+
 // Decodes an even-length hexadecimal ASCII string into `out`.
 // Clears `out` and returns false on odd length or invalid hex digit.
 //

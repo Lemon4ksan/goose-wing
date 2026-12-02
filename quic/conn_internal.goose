@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal QUIC connection recovery, ACK space tracking, and inbound frame dispatchers.
-namespace quic_internal;
+namespace wing_quic_internal;
 
 import std;
 import core;
@@ -15,6 +15,11 @@ import .flow_control;
 import .migration;
 import .connection;
 import tls.record;
+
+namespace core = wing_core;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 inline fn quic_conn_is_closing_or_closed(state: quic::QuicConnState) -> bool {
     return state == quic::QuicConnState.Closing

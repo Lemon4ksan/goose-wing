@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for Slowloris defense, HTTP CONNECT, SOCKS4/5, and MASQUE tunnels.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import core;
@@ -14,6 +14,10 @@ import .socks5;
 import .tcp;
 import .masque;
 import .internal;
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
 
 // ---- Slowloris Helpers -----------------------------------------------------
 

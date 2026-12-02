@@ -8,6 +8,10 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+
 fn wait_udp_recv(
     p:             net::Poller&,
     sock_fd:       i64,

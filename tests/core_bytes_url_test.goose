@@ -11,6 +11,8 @@ import json;
 import core from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+
 fn test_bytes_utf8_and_json(t: lit::T&) {
     t.run("UTF-8 validator, SWAR ASCII skips, streaming DFA, decode & lossy") { sub =>
         sub.assert_true(core::is_pure_ascii(""));

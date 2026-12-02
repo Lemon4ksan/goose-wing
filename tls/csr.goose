@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // PKCS#10 Certification Request (CSR) ASN.1 DER builder for ECDSA P-256 (RFC 2986).
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
 import rfc.tls;
 import .x509_san;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // Appends canonical ASN.1 DER length octets for `length` (X.690 Section 10.1).
 inline fn csr_append_der_len(out: u8[>..]&, length: i64) -> bool {

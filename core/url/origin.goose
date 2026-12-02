@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Origin model, Public Suffix List (PSL) matching, and eTLD+1 extraction.
-namespace core;
+namespace wing_core;
 
 import std;
 

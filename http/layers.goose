@@ -3,7 +3,7 @@
 
 // Decoupled SOLID HTTP middleware layers: static default header injection and RFC 6797 HSTS upgrades.
 // Zero knowledge of auth, SSRF, cookies, TLS, or sockets.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
@@ -11,6 +11,9 @@ import rfc.http;
 import .headers;
 import .hsts;
 import .request;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // Zero-allocation static default header layer for `wire::WireEngine` / `wire::LayerStack`.
 struct DefaultHeaderLayer {

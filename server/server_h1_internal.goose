@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/1.1 wire turn execution, policy helpers, and pipelined parse failure recovery.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -49,6 +49,18 @@ import .reactor_conn_internal;
 import .reactor_io_internal;
 import .reactor_accel_internal;
 import .server_transport_internal;
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace server_prof = wing_server_prof;
+namespace wire = wing_wire;
 
 inline fn resolve_server_header_policy(server: const server::HttpServer&) -> server::ServerHeaderPolicy {
     if server.omit_server_header && server.omit_date_header {

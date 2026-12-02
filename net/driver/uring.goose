@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Linux io_uring asynchronous submission and completion ring driver.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 

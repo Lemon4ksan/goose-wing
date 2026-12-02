@@ -4,7 +4,7 @@
 // Synchronous TLS-over-RIO handshake bridge and CQ completion deferral queue.
 // Uses a thread-local page-locked 8 KB slab registered lazily on first handshake so
 // tls::server_handshake can drive blocking TCP sends/recvs over an accepted RIO RQ.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import os;

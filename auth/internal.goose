@@ -2,13 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Shared internal JOSE, JWE, key validation, JSON formatting, and Digest lexer helpers.
-namespace auth_internal;
+namespace wing_auth_internal;
 
 import std;
 import json;
 import core;
 import rfc.http;
 import .types;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // ---- Shared JSON Key Tracking & Algorithm Metadata -----------------------
 

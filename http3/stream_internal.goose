@@ -3,7 +3,7 @@
 
 // Internal HTTP/3 outbound header encoding, request/trailer/push validation,
 // and bidirectional stream frame dispatch helpers (RFC 9114, RFC 9204).
-namespace h3_internal;
+namespace wing_h3_internal;
 
 import std;
 import core;
@@ -17,6 +17,12 @@ import .framing;
 import .qpack_codec;
 import .qpack_internal;
 import .qpack;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 
 // ---- Outbound Extra Header Encoding ----------------------------------------
 

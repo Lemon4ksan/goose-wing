@@ -3,13 +3,17 @@
 
 // Deterministic zero-allocation DNS wire message codec conforming to RFC 1035 and RFC 2181.
 // Supports wire message decoding, name compression pointer resolution, and query building.
-namespace dns;
+namespace wing_dns;
 
 import std;
 import core;
 import rfc.dns;
 import .svcb;
 import .internal;
+
+namespace core = wing_core;
+namespace dns_internal = wing_dns_internal;
+namespace rfc = wing_rfc;
 
 // ---- DNS Response Model -------------------------------------------------
 

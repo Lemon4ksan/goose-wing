@@ -2,13 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal radix trie, L0 SWAR matching, and route canonicalization helpers for `server/router.goose`.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
 import rfc.http;
 import .router;
 import .router_l0_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace server = wing_server;
+namespace wire = wing_wire;
 
 // Maps a combined 64-bit PSO mask (bits 0..31 ingress, bits 32..63 egress) to role-scoped server ingress_mask.
 inline fn pso_mask_to_srv_ingress(pso_mask: u64) -> u64 {

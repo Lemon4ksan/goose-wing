@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // gRPC over HTTP/2, HTTP/3, and gRPC-Web wire framing constants and headers.
-namespace rfc;
+namespace wing_rfc;
 
 import std;
 

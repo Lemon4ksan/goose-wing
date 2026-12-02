@@ -10,6 +10,19 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace client = wing_client;
+namespace client_internal = wing_client_internal;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http_internal = wing_http_internal;
+namespace net = wing_net;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace wire = wing_wire;
+
 fn test_wave5_server_hardening(sub: lit::T&) {
     // SRV-14: Built-in /shutdown route is opt-in and rejected requests never stop the server.
     var srv = server::new_http_server("127.0.0.1", 0);

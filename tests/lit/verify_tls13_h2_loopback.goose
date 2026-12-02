@@ -10,6 +10,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace server = wing_server;
+namespace tls = wing_tls;
+
 fn format_loopback_url(port: u16, path: const u8[:], out: u8[..128]&) {
     out.clear();
     let _ = out.try_append("https://localhost:");

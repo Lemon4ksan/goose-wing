@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // OAuth 2.0 Token Introspection (RFC 7662), Token Revocation (RFC 7009), and Basic client auth (RFC 6749).
-namespace auth;
+namespace wing_auth;
 
 import std;
 import json;
@@ -10,6 +10,9 @@ import core;
 import .types;
 import .internal;
 import .oauth_internal;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
 
 // RFC 7662 Section 2.1: Introspection Request - encodes token and optional hint as form-urlencoded body.
 fn encode_token_endpoint_form<B>(token: const u8[:], hint: TokenTypeHint, out: B&) -> bool {

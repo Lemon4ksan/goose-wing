@@ -13,6 +13,15 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace quic = wing_quic;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+
 // ---- Certificate & PEM Test Helpers ----------------------------------------
 
 fn der_push_len<B>(out: B&, len: i64) {

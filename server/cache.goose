@@ -7,11 +7,13 @@
 // Uses dual-expiry windows (lower_expiry_ms, upper_expiry_ms):
 // - lower_expiry_ms: Freshness window; requests served instantly from cache.
 // - upper_expiry_ms: Maximum staleness; served during background refresh to prevent herd spikes.
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
 import .internal;
+
+namespace server_internal = wing_server_internal;
 
 enum CacheLookup {
     HitFresh,

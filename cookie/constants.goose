@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Cookie enumerations and attribute parsing (RFC 6265bis, CHIPS).
-namespace cookie;
+namespace wing_cookie;
 
 import std;
 import core;
+
+namespace cookie = wing_cookie;
 
 // RFC 6265bis SameSite mode.
 enum SameSite {
@@ -17,7 +19,7 @@ enum SameSite {
 }
 
 // Canonical string representation of same_site_mode.
-fn cookie_internal::same_site_to_string(same_site_mode: cookie::SameSite) -> const u8[:] {
+fn wing_cookie_internal::same_site_to_string(same_site_mode: cookie::SameSite) -> const u8[:] {
     const for <N, V> in variants<cookie::SameSite> {
         let v: cookie::SameSite = default<V>();
         if same_site_mode == v { return N; }
@@ -50,7 +52,7 @@ enum Priority {
 }
 
 // Canonical string representation of priority_level.
-fn cookie_internal::priority_to_string(priority_level: cookie::Priority) -> const u8[:] {
+fn wing_cookie_internal::priority_to_string(priority_level: cookie::Priority) -> const u8[:] {
     const for <N, V> in variants<cookie::Priority> {
         let v: cookie::Priority = default<V>();
         if priority_level == v { return N; }
@@ -83,7 +85,7 @@ enum SourceScheme {
 }
 
 // Canonical string representation of source_scheme.
-fn cookie_internal::source_scheme_to_string(source_scheme: cookie::SourceScheme) -> const u8[:] {
+fn wing_cookie_internal::source_scheme_to_string(source_scheme: cookie::SourceScheme) -> const u8[:] {
     const for <N, V> in variants<cookie::SourceScheme> {
         let v: cookie::SourceScheme = default<V>();
         if source_scheme == v { return N; }
@@ -96,7 +98,7 @@ fn cookie_internal::source_scheme_to_string(source_scheme: cookie::SourceScheme)
 // Example:
 //   raw_val = "secure"
 //   returns: cookie::SourceScheme.Secure
-fn cookie_internal::parse_source_scheme(raw_val: const u8[:]) -> cookie::SourceScheme {
+fn wing_cookie_internal::parse_source_scheme(raw_val: const u8[:]) -> cookie::SourceScheme {
     const for <N, V> in variants<cookie::SourceScheme> {
         let v: cookie::SourceScheme = default<V>();
         if v != cookie::SourceScheme.Unknown && raw_val.eq_ascii_fold(N) {

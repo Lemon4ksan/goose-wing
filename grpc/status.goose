@@ -3,7 +3,7 @@
 
 // gRPC status code management, percent-encoded grpc-message, and grpc-timeout codecs.
 // Conforms to gRPC Over HTTP/2 Specification and RFC 3986.
-namespace grpc;
+namespace wing_grpc;
 
 import std;
 import core;
@@ -11,6 +11,11 @@ import rfc.grpc;
 import http.headers;
 import .constants;
 import .internal;
+
+namespace core = wing_core;
+namespace grpc_internal = wing_grpc_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- Value-Returned Status Constructors ---------------------------------
 

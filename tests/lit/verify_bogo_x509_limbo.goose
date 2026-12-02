@@ -9,6 +9,11 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 fn verify_bogo_tls13_record_and_ccs() {
     // 1. BoGo: ChangeCipherSpec flood & malformed CCS payload (RFC 8446 §5 & Appendix D.4)
     var filter = tls::RecordFilterState { .. };

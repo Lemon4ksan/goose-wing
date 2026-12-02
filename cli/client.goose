@@ -10,6 +10,14 @@ import args;
 import rules;
 import term;
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace fingerprint = wing_fingerprint;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+
 fn apply_resolve_overrides(sess: client::Client&, cfg: const CliConfig&) {
     let now_sec = core::micros(max(0, client::effective_clock_us(sess))).as_secs();
     for &r in cfg.resolves {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-namespace http3;
+namespace wing_http3;
 
 import core.bytes;
 import core.math;
@@ -18,6 +18,11 @@ import http3.types;
 import quic.packet;
 import rfc.http;
 import rfc.h3_quic;
+
+namespace core = wing_core;
+namespace h3_internal = wing_h3_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 const H3_EDGE_DATA_CHUNK_CAP:                u64 = 16384;
 const H3_EDGE_HDR_SECTION_CAP:               u64 = 65536;

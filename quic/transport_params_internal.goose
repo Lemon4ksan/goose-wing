@@ -2,12 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal QUIC transport parameter codec helpers (RFC 9000 Section 18).
-namespace quic_internal;
+namespace wing_quic_internal;
 
 import std;
 import core;
 import .packet;
 import .frames;
+
+namespace core = wing_core;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
 
 // ---- QUIC Transport Parameters Internal Helpers (RFC 9000 §18) -----------
 

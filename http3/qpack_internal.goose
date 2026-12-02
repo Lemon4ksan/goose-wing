@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal QPACK arena management, eviction, unacked section tracking, and field-line decoders.
-namespace h3_internal;
+namespace wing_h3_internal;
 
 import std;
 import core;
@@ -11,6 +11,11 @@ import http.headers;
 import .internal;
 import .types;
 import .qpack_codec;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace rfc = wing_rfc;
 
 // ---- Dynamic Table Arena & Eviction ----------------------------------------
 

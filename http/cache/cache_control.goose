@@ -3,12 +3,16 @@
 
 // RFC 9111 Section 5.2: Cache-Control and Pragma zero-heap parser.
 // Compresses directives into a 16-bit bitmask and handles delta-seconds overflow clamping.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import http.headers;
 import http.cache.internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- cache-control bitmask flags -------------------------------------------
 

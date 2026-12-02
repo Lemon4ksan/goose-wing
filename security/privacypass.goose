@@ -4,7 +4,7 @@
 // RFC 9576 Privacy Pass Architecture, RFC 9577 PrivateToken HTTP Authentication,
 // and RFC 9578 Token wire formats (header codecs, binary marshaling, and single-use redemption cache).
 // Cryptographic token issuance (Blind RSA / VOPRF blinding and unblinding) is supplied externally.
-namespace security;
+namespace wing_security;
 
 import std;
 import core;
@@ -12,6 +12,10 @@ import rfc.http;
 import .crypto_internal;
 import .policy_internal;
 import .privacypass_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace security_internal = wing_security_internal;
 
 // ---- Data Structures -----------------------------------------------------
 

@@ -3,10 +3,13 @@
 
 // RFC 8879 TLS Certificate Compression Engine.
 // Supports Brotli and Zstandard decompression of X.509 Certificate chains in TLS 1.3.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // RFC 8879 Section 4: Compressed Certificate Message - Structure
 struct CompressedCertificate {

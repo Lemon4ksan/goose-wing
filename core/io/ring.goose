@@ -3,11 +3,13 @@
 
 // Zero-heap circular FIFO ring buffer.
 // Enables streaming producer-consumer pipelines without memmove / memory shifting.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math;
 import core.io.types;
+
+namespace core = wing_core;
 
 struct RingBuffer {
     storage: u8[4096] = [0; 4096],

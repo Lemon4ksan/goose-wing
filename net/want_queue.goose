@@ -3,12 +3,15 @@
 
 // Zero-allocation dual-slice waiter queue for connection pools.
 // Separates consumer (head, head_pos) and producer (tail) cache lines to avoid false sharing.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
 import .internal;
 import .pool_internal;
+
+namespace core = wing_core;
+namespace net_internal = wing_net_internal;
 
 struct WantConn {
     req_id:           u64  = 0,

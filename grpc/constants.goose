@@ -3,7 +3,7 @@
 
 // gRPC wire framing constants, canonical status codes, and HTTP/2 / HTTP/3 content types.
 // Conforms to gRPC Over HTTP/2 Specification and gRPC-Web Specification.
-namespace grpc;
+namespace wing_grpc;
 
 import std;
 import core;
@@ -11,6 +11,9 @@ import rfc.http;
 import rfc.h2;
 import rfc.grpc;
 import .internal;
+
+namespace grpc_internal = wing_grpc_internal;
+namespace rfc = wing_rfc;
 
 // ---- Canonical gRPC Status Codes (RFC / gRPC Core) ----------------------
 

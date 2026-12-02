@@ -2,12 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for FoxIO JA4 (TLS) and JA4H (HTTP) fingerprint codecs.
-namespace fingerprint_internal;
+namespace wing_fingerprint_internal;
 
 import std;
 import core;
 import rfc.tls;
 import .types;
+
+namespace core = wing_core;
+namespace fingerprint = wing_fingerprint;
+namespace rfc = wing_rfc;
 
 // ---- JA4 & JA4H Internal Helpers -------------------------------------------
 

@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import core from "../..";
 
+namespace core = wing_core;
+
 // Exported constant-time entry points for x86_64 assembly branch inspection (scripts/verify_ct_asm.py).
 export fn wing_ct_eq_tag16_asm(a: const u8[:], b: const u8[:]) -> bool {
     guard a.len == 16 && b.len == 16 else { return false; }

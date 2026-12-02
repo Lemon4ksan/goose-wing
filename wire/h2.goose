@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // HTTP/2 binary wire frame encoders, decoders, and frame stream readers (RFC 9113, RFC 9218).
-namespace wire;
+namespace wing_wire;
 
 import std;
 import core;
@@ -10,6 +10,11 @@ import http.headers;
 import http2.hpack;
 import .types;
 import .hpack;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
 
 // Appends 9 serialized header bytes to any buffer (RFC 9113 Section 4.1).
 fn encode_frame_header<B>(hdr: const WireFrameHeader&, out: B&) -> bool {

@@ -3,7 +3,7 @@
 
 // Pluggable sans-IO TLS backend contract supporting PureGoose (RFC 8446 native TLS 1.3),
 // dynamically-loaded OpenSSL/BoringSSL, and Windows Schannel without changing caller code.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
@@ -31,6 +31,10 @@ import .backend_native_internal;
 import .backend_pure_internal;
 import .backend_pure_hs_internal;
 import .pki_nc_san_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // Reports whether `kind` is available in the current runtime environment.
 fn tls_backend_available(kind: TlsBackendKind) -> bool {

@@ -17,6 +17,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 // ---- Deterministic RSA-2048 Test Key Components (e = 65537) ----------------
 
 const TEST_RSA_N: const u8[256] = [

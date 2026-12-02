@@ -8,6 +8,10 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http_internal = wing_http_internal;
+
 fn test_streaming_digest_sha256_and_sha512() {
     print("=== 1. RFC 9530 Streaming Digest SHA-256 & SHA-512 ===");
     // CHECK: === 1. RFC 9530 Streaming Digest SHA-256 & SHA-512 ===

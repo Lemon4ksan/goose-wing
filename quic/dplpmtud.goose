@@ -4,13 +4,17 @@
 // Datagram Packetization Layer PMTU Discovery (DPLPMTUD, RFC 8899) Engine for QUIC.
 // Implements zero-allocation state machine (Search, Base, SearchComplete, Error),
 // padded probe frame generation, probe acknowledgement tracking, and search interval timers.
-namespace quic;
+namespace wing_quic;
 
 import std;
 import core;
 import .packet;
 import .frames;
 import .internal;
+
+namespace core = wing_core;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
 
 // ---- PMTU Constants & Discovery State Enum (RFC 8899 Section 5.1) -------
 

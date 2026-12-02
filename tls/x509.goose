@@ -3,7 +3,7 @@
 
 // Deterministic zero-allocation X.509 PKI certificate parser and RFC 5280 chain validator.
 // Conforms to RFC 5280, RFC 6125 (SAN matching), and RFC 8446 Section 4.4.3 (CertificateVerify).
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
@@ -19,6 +19,10 @@ import .pki_ocsp_internal;
 import .pki_crl_internal;
 import .x509_san;
 import .x509_chain_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // Parses raw X.509 certificate DER into zero-allocation ParsedCert descriptor (RFC 5280 Section 4.1).
 // Extracts spans for tbsCertificate, serial, issuer, validity, subject, SPKI, and signature.

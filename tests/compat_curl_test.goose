@@ -11,6 +11,16 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http_internal = wing_http_internal;
+namespace net = wing_net;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+
 // ----------------------------------------------------------------------------
 // 1. HTTP Redirect Method Mutation & Payload Stripping
 // Corresponds to curl tests:

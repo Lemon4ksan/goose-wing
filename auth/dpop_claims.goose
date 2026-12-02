@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // DPoP target URI normalization, JTI generation, header/claims parsing, and key-binding validation (RFC 9449).
-namespace auth;
+namespace wing_auth;
 
 import std;
 import json;
@@ -11,6 +11,10 @@ import rfc.http;
 import .types;
 import .internal;
 import .dpop_leaf_internal;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // RFC 9449 Section 4.2: Normalizes HTTP/HTTPS target URI by stripping query/fragment and default ports into `out`.
 fn normalize_dpop_target_uri<B>(raw_uri: const u8[:], out: B&) -> bool {

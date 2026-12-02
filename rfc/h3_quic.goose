@@ -3,7 +3,7 @@
 
 // HTTP/3, QPACK, and QUIC transport wire constants.
 // Conforms to RFC 9114, RFC 9204, RFC 9000, RFC 9001, RFC 9221, and RFC 9369.
-namespace rfc;
+namespace wing_rfc;
 
 import std;
 import core;

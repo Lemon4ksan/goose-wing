@@ -8,6 +8,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace net = wing_net;
+
 fn main() {
     assert(net::tcp_init());
     let l6 = net::tcp_listen("::1", 0, 16);

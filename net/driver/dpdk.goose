@@ -3,10 +3,12 @@
 
 // Layer 4 DPDK (Data Plane Development Kit) Poll Mode Driver (PMD) Interface.
 // Maps NIC PCIe BAR registers directly into userspace for line-rate 100G/200G packet processing.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import net.driver.types;
+
+namespace core = wing_core;
 
 // Native C bindings from shim/dpdk.c
 extern fn native_dpdk_probe() -> i32 = "wing_dpdk_probe";

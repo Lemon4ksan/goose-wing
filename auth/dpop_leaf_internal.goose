@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal DPoP JWK parsing, signature verification, and thumbprint matching helpers.
-namespace auth_internal;
+namespace wing_auth_internal;
 
 import std;
 import json;
@@ -10,6 +10,9 @@ import core;
 import rfc.http;
 import .types;
 import .internal;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
 
 const MAX_DPOP_PROOF_LEN: i64 = 4096;
 

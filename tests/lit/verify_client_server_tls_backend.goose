@@ -11,6 +11,14 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace client_internal = wing_client_internal;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace server = wing_server;
+namespace tls = wing_tls;
+
 fn get_test_pem_paths(out_cert: u8[..256]&, out_key: u8[..256]&) {
     out_cert.clear();
     out_key.clear();

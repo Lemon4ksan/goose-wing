@@ -14,6 +14,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+
 // ---------------------------------------------------------------------------
 // PS-C2-01: gRPC-Web Trailer/Data Frame Smuggling, Bounded LPM Truncation,
 //           & 64-bit google.rpc.Status.code Truncation

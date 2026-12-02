@@ -3,12 +3,14 @@
 
 // Compile-time SOLID middleware composition and transport-decoupled WireEngine<Transport, Layers>.
 // Zero heap allocations, zero virtual dispatch: every layer and transport monomorphizes inline.
-namespace wire;
+namespace wing_wire;
 
 import std;
 import core;
 import .pipeline;
 import .service;
+
+namespace core = wing_core;
 
 // Zero-size terminal middleware layer performing no work.
 struct NoOpLayer {}

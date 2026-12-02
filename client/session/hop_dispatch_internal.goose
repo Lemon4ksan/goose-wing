@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal live network hop orchestration (DNS, H3 racing, pool, H2/H1 dispatch) and offline MockExchange.
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -29,6 +29,15 @@ import .stage_bricks_internal;
 import .h3_internal;
 import .h3_quic_internal;
 import .h1_h2_internal;
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace wire = wing_wire;
 
 fn validate_mock_route_dns(
     route:        const client::MockExchange&,

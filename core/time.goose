@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Date, time, duration arithmetic, monotonic clocks, and RFC 3339 / RFC 9110 HTTP-Date codecs.
-namespace core;
+namespace wing_core;
 
 import std;
 import os;

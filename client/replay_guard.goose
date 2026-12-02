@@ -5,11 +5,13 @@
 // - Protects state-mutating requests from network replay attacks during TLS 1.3 / QUIC 0-RTT handshakes
 // - Signals `Early-Data: 1` header per RFC 8470 Section 5.1
 // - Detects HTTP 425 (Too Early) and triggers automatic transparent safe retry over 1-RTT
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
 import rfc.http;
+
+namespace rfc = wing_rfc;
 
 enum EarlyDataDecision {
     Allow,          // Safe idempotent method (GET, HEAD, OPTIONS, TRACE)

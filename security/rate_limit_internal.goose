@@ -2,11 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal math, slot management, and header-formatting helpers for GCRA rate limiters.
-namespace security_internal;
+namespace wing_security_internal;
 
 import std;
 import core;
 import rfc.http;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace security = wing_security;
 
 const GCRA_MAX_CLOCK_DRIFT_NS: u64 = 5000000000; // 5.0 seconds
 const SLOT_RETRY_AFTER:        u8  = 60;

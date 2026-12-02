@@ -117,10 +117,10 @@ import http.sfv_wire_internal;
 import http.sig_internal;
 
 // Ergonomic facade struct aliases for core HTTP application types.
-type Request = http::Request;
-type Response = http::Response;
-type HeaderMap = http::HeaderMap;
-type Error = http::Error;
+type Request = wing_http::Request;
+type Response = wing_http::Response;
+type HeaderMap = wing_http::HeaderMap;
+type Error = wing_http::Error;
 
 // ---- cookie engine, http/2 & authentication (Layer 4) ----------------------
 
@@ -340,10 +340,10 @@ import client.response_stream;
 import client.live_realtime;
 import client.acme;
 
-type Client = client::Client;
-type Session = client::Session;
-type ClientConfig = client::Config;
-type SessionConfig = client::Config;
+type Client = wing_client::Client;
+type Session = wing_client::Session;
+type ClientConfig = wing_client::Config;
+type SessionConfig = wing_client::Config;
 
 import server.internal;
 import server.prof_hooks;
@@ -384,21 +384,21 @@ import server.h2_mux_streams_internal;
 import server.soa_timer;
 
 // Top-level server facade struct/enum aliases (preserve UFCS without wrapper functions).
-type HttpServer = server::HttpServer;
-type RadixRouter = server::RadixRouter;
-type ServerPipelineConfig = server::ServerPipelineConfig;
-type ServerStageCtx = server::ServerStageCtx;
-type PipelineOutcome = server::PipelineOutcome;
-type RouteMatchResult = server::RouteMatchResult;
-type SoAConnTable = server::SoAConnTable;
-type AsyncServerReactor = server::AsyncServerReactor;
-type EdgeFilter = server::EdgeFilter;
-type EdgeFilterVerdict = server::EdgeFilterVerdict;
-type HttpRouteCache = server::HttpRouteCache;
-type CacheLookup = server::CacheLookup;
-type H3ServerEndpoint = server::H3ServerEndpoint;
-type H3L2Config = server::H3L2Config;
-type H3L2Backend = server::H3L2Backend;
+type HttpServer = wing_server::HttpServer;
+type RadixRouter = wing_server::RadixRouter;
+type ServerPipelineConfig = wing_server::ServerPipelineConfig;
+type ServerStageCtx = wing_server::ServerStageCtx;
+type PipelineOutcome = wing_server::PipelineOutcome;
+type RouteMatchResult = wing_server::RouteMatchResult;
+type SoAConnTable = wing_server::SoAConnTable;
+type AsyncServerReactor = wing_server::AsyncServerReactor;
+type EdgeFilter = wing_server::EdgeFilter;
+type EdgeFilterVerdict = wing_server::EdgeFilterVerdict;
+type HttpRouteCache = wing_server::HttpRouteCache;
+type CacheLookup = wing_server::CacheLookup;
+type H3ServerEndpoint = wing_server::H3ServerEndpoint;
+type H3L2Config = wing_server::H3L2Config;
+type H3L2Backend = wing_server::H3L2Backend;
 
 // ---- grpc & reverse proxy gateways (Layer 12) ------------------------------
 

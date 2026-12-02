@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal WebSocket upgrade handshake, SSE connection setup, and MASQUE tunnel CONNECT helpers.
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -15,6 +15,13 @@ import realtime.sse;
 import net.masque;
 import client.client;
 import .verbs;
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
 
 fn normalize_realtime_url<B>(url: const u8[:], out: B&) {
     out.clear();

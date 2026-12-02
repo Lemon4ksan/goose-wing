@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Shared end-to-end client/server endpoint contracts without code generation.
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
@@ -12,6 +12,10 @@ import http.response;
 import .client;
 import .stream_facade_internal;
 import .session.verbs;
+
+namespace client_internal = wing_client_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // Marker struct for contract endpoints without path parameters, query parameters, or bodies.
 struct EmptyPart {}

@@ -4,7 +4,7 @@
 // Deterministic Simulation Testing (DST) network, timer, clock, and fault-injection engine.
 // Controlled by a single `seed: u64` across L4 TCP streams, UDP datagrams, virtual timers,
 // per-endpoint clock skew/jumps, `net::Host` virtual pairs, and deterministic trace digests.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
@@ -12,6 +12,9 @@ import .transport;
 import .io_host;
 import .io_host_internal;
 import .dst_internal;
+
+namespace core = wing_core;
+namespace net_internal = wing_net_internal;
 
 // Directional selector on a bidirectional virtual link.
 enum DstDir {

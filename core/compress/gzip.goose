@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // The Goose Gzip compression container: RFC 1952 Specification.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math.arithmetic;

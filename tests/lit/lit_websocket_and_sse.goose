@@ -10,6 +10,13 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace realtime = wing_realtime;
+namespace realtime_internal = wing_realtime_internal;
+namespace rfc = wing_rfc;
+
 // ============================================================================
 // 1. verify_realtime_regressions (1/8)
 // ============================================================================

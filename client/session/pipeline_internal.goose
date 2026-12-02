@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal L7 client pipeline conveyor (preflight, ingress/egress dispatch, auth-retry loop, and single-hop driver).
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -21,6 +21,13 @@ import .hop_context_internal;
 import .hop_auth_internal;
 import .stage_bricks_internal;
 import .hop_dispatch_internal;
+
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 
 inline fn handle_cached_redirect_hit(
     session:              client::Client&,

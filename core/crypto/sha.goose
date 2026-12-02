@@ -4,7 +4,7 @@
 // Secure Hash Algorithms: SHA-256, SHA-384, SHA-512, SHA-512/256 (FIPS 180-4),
 // SHA-1 (RFC 3174), HMAC (RFC 2104 / RFC 4231), and HKDF (RFC 5869),
 // backed by SorinS/goose-crypto (hardware SHA-NI / AVX2 / ARM64 SHA2).
-namespace core;
+namespace wing_core;
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";

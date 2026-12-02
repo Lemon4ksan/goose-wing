@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // High-resolution monotonic clock, Instant, Stopwatch, and Deadline.
-namespace core;
+namespace wing_core;
 
 import std;
 import os;

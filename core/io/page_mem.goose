@@ -3,7 +3,7 @@
 
 // Layer 4 Hardware Virtual Memory Management:
 // Memory-Mapped Files: Direct virtual memory file serving and reading (MapViewOfFile / mmap).
-namespace core;
+namespace wing_core;
 
 import std;
 import core.io.types;

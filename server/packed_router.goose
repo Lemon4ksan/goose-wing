@@ -4,13 +4,17 @@
 // Goose-exclusive self-relative packed radix route tree (`PackedRoute..[>..]`).
 // Compiles a builder `RadixTree` into a variable-size enum arena linked via varint relative
 // offsets (`PackedRoute..&<varint>?`), supporting zero-copy `bytes_of` and verified `from_bytes`.
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
 import http.bind;
 import .router;
 import .router_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace server_internal = wing_server_internal;
 
 // Route endpoint dispatch metadata packed inside compiled `PackedRoute` nodes.
 struct PackedRouteMeta {

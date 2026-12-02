@@ -4,7 +4,7 @@
 // Zero-heap two-cursor streaming byte pipeline (inspired by System.IO.Pipelines).
 // Eliminates buffer shifting, unnecessary copying, and premature allocations.
 // Provides strict monotonicity invariants for cursor tracking (preventing .NET #107213 regressions).
-namespace core;
+namespace wing_core;
 
 import std;
 import core.io.types;

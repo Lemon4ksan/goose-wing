@@ -15,6 +15,8 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+
 // ----------------------------------------------------------------------------
 // 1. NIST SP 800-38D AES-128-GCM Vectors
 // ----------------------------------------------------------------------------

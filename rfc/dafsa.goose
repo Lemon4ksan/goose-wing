@@ -3,10 +3,12 @@
 
 // Chromium / libpsl Deterministic Acyclic Finite State Automaton (DAFSA) binary graph
 // and zero-allocation bytecode interpreter for the Public Suffix List.
-namespace rfc_internal;
+namespace wing_rfc_internal;
 
 import std;
 import core;
+
+namespace core = wing_core;
 
 const PSL_DAFSA_FLAG_EXCEPTION: i32 = 1;
 const PSL_DAFSA_FLAG_WILDCARD:  i32 = 2;

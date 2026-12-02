@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Dynamic Runtime SNI Multi-Certificate Registry & Wildcard Matcher (RFC 6066 Section 3, RFC 6125 Section 6.4.3).
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
@@ -11,6 +11,10 @@ import tls.x509;
 import tls.session;
 import tls.pem;
 import .internal;
+
+namespace core = wing_core;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
 
 // RFC 6066 Section 3: Server Name Indication - DNS HostName up to 253 ASCII bytes
 const MAX_SNI_HOSTNAME_LEN: i64 = 253;

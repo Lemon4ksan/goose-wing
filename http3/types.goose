@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Public HTTP/3 framing, QPACK, and connection types and enums (RFC 9114, RFC 9204).
-namespace http3;
+namespace wing_http3;
 
 import std;
 import core;
@@ -10,6 +10,10 @@ import rfc.h3_quic;
 import http.headers;
 import http.priority;
 import .internal;
+
+namespace h3_internal = wing_h3_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- Framing Types ---------------------------------------------------------
 

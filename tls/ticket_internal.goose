@@ -2,12 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal STEK selection, plaintext unpacking, and session ticket cache storage (RFC 8446 §4.6.1).
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
 import .internal;
 import .types;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 var g_tls13_client_tickets: tls::CachedSessionTicket[16] = [tls::CachedSessionTicket { .. }; 16];
 

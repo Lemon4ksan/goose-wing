@@ -11,6 +11,15 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace proxy = wing_proxy;
+namespace realtime = wing_realtime;
+namespace realtime_internal = wing_realtime_internal;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace wire = wing_wire;
+
 struct C2GrowableDto {
     id:   i64     = 0,
     name: u8[>..] = [],

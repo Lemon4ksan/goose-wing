@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Public domain types, enums, constants, and session storage for `tls`.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
 import .asn1;
 import .record;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // ---- SCT & Certificate Transparency Types (RFC 6962) ----------------------
 

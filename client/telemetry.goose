@@ -4,12 +4,16 @@
 // Network Telemetry, Microsecond Waterfall Timings, and HAR 1.2 Log Engine.
 // Provides zero-allocation metrics collection across request lifecycle stages:
 // Blocked -> DNS -> Connect -> SSL -> Send -> Wait (TTFB) -> Receive
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
 import rfc.http;
 import .internal;
+
+namespace client_internal = wing_client_internal;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // ---- Waterfall Timing Model ---------------------------------------------
 

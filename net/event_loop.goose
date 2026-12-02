@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Buffered connection event loop and deferred task queue over Poller.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
@@ -11,6 +11,9 @@ import .poller;
 import .tcp;
 import .internal;
 import .poller_internal;
+
+namespace core = wing_core;
+namespace net_internal = wing_net_internal;
 
 const EVENT_LOOP_MAX_BUFFERS: i64 = 64;
 const CONNECTION_BUFFER_CAP:  i64 = 4096;

@@ -10,6 +10,12 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import crypto.bignum.mlkem;
 import wing from "../..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 // ---- ASN.1 DER Test Builders -----------------------------------------------
 
 fn der_push_len<B>(out: B&, len: i64) {

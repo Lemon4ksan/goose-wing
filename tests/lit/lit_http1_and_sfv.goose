@@ -10,6 +10,21 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http_internal = wing_http_internal;
+namespace proxy = wing_proxy;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
+
 // ============================================================================
 // 1. verify_http1_chunked (1/10)
 // ============================================================================

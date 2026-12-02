@@ -20,6 +20,12 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import os;
 import wing from "../..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace tls = wing_tls;
+
 fn make_temp_path(suffix: const u8[:], out: u8[..256]&) {
     out.clear();
     var tmp_dir: u8[>..] = [];

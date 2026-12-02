@@ -4,7 +4,7 @@
 // RFC 9111: HTTP Caching engine, transaction state machine, and storage coordinator.
 // Implements lookup, freshness evaluation, conditional revalidation, 304 header merge,
 // cascade invalidation for unsafe methods, single-flight request collapsing, and O(1) LRU eviction.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
@@ -21,6 +21,10 @@ import http.targeted_cache;
 import http.status_diagnostics;
 import http.cache.internal;
 import http.cache.store_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- cache options ---------------------------------------------------------
 

@@ -3,12 +3,15 @@
 
 // FoxIO JA4+ network fingerprinting algorithms: JA4 (TLS) and JA4H (HTTP).
 // Conforms to FoxIO JA4 specification with zero dynamic allocations.
-namespace fingerprint;
+namespace wing_fingerprint;
 
 import std;
 import core;
 import .types;
 import .internal;
+
+namespace core = wing_core;
+namespace fingerprint_internal = wing_fingerprint_internal;
 
 // ---- JA4 TLS Client Fingerprint --------------------------------------------
 

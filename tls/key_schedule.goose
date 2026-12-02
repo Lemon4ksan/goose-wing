@@ -3,12 +3,15 @@
 
 // Deterministic zero-allocation TLS 1.3 Key Schedule and RFC 9001 QUIC Key Derivation.
 // Conforms to RFC 8446 Section 7.1, RFC 9001 Section 5.1-5.4, and BoringSSL HKDF layout.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
 import rfc.h3_quic;
 import rfc.tls;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // ---- Constants and Supported Cipher Suites -------------------------------
 

@@ -4,7 +4,7 @@
 // Inversion-of-control async HTTP/1.1 & HTTP/2 server reactor built over `core::host_*` push links.
 // Coexists with external protocol drivers (DB pools, timers, custom sockets) on one `NetHost` loop,
 // suspending async route handlers via `WakeToken` and resuming HTTP egress on `LinkEventKind.Wake`.
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
@@ -27,6 +27,14 @@ import .server_fast_l0_internal;
 import .server_transport_internal;
 import .pipeline_internal;
 import .h1_codec_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace wire = wing_wire;
 
 const ASYNC_REACTOR_MAX_CONNS: i64 = 1048576;
 
@@ -73,7 +81,7 @@ inline fn on_server_stage<Stage, Driver>(
     return on_server_stage(bridge.stage, phase, cfg, req, ctx, res);
 }
 
-inline fn core::on_link_event<Stage, Driver, H>(
+inline fn wing_core::on_link_event<Stage, Driver, H>(
     bridge: server::StageDriverBridge<Stage, Driver>&,
     host:   H&,
     ev:     const core::LinkEvent&,

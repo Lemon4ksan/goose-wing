@@ -3,7 +3,7 @@
 
 // In-memory cookie jar with hierarchical indexing and priority eviction
 // (RFC 6265bis, CHIPS).
-namespace cookie;
+namespace wing_cookie;
 
 import std;
 import core;
@@ -15,6 +15,11 @@ import .policy;
 import .parser;
 import .store;
 import http.headers;
+
+namespace cookie = wing_cookie;
+namespace cookie_internal = wing_cookie_internal;
+namespace core = wing_core;
+namespace http = wing_http;
 
 // ---- canonical cookie jar container ----------------------------------------
 
@@ -87,7 +92,7 @@ struct DeletionInfo {
     purge_non_secure:   bool      = false,
 }
 
-fn cookie_internal::cookie_matches_deletion_partition_and_security(
+fn wing_cookie_internal::cookie_matches_deletion_partition_and_security(
     cookie_val: const cookie::CanonicalCookie&,
     filter:     const cookie::DeletionInfo&,
 ) -> bool {
@@ -105,7 +110,7 @@ fn cookie_internal::cookie_matches_deletion_partition_and_security(
     return true;
 }
 
-fn cookie_internal::cookie_matches_deletion_filter(
+fn wing_cookie_internal::cookie_matches_deletion_filter(
     cookie_val: const cookie::CanonicalCookie&,
     filter:     const cookie::DeletionInfo&,
 ) -> bool {
@@ -210,7 +215,7 @@ fn get(jar: const CanonicalCookieJar&, name: const u8[:]) -> const u8[:] {
 
 // ---- ingestion & insertion pipeline ----------------------------------------
 
-fn cookie_internal::insert_fresh_cookie(
+fn wing_cookie_internal::insert_fresh_cookie(
     jar:        cookie::CanonicalCookieJar&,
     new_cookie: const cookie::CanonicalCookie&,
     now_us:     i64,
@@ -274,7 +279,7 @@ fn set_canonical_cookie(
     return true;
 }
 
-fn cookie_internal::assign_partition_key(
+fn wing_cookie_internal::assign_partition_key(
     parsed_cookie: cookie::CanonicalCookie&,
     parsed_url:    const cookie::CanonicalCookieURL&,
     partition_key: const u8[:],
@@ -462,7 +467,7 @@ fn get_canonical_cookies_for_request(
     );
 }
 
-fn cookie_internal::collect_matching_cookie_indices(
+fn wing_cookie_internal::collect_matching_cookie_indices(
     jar:           const cookie::CanonicalCookieJar&,
     host:          const u8[:],
     path:          const u8[:],
@@ -486,7 +491,7 @@ fn cookie_internal::collect_matching_cookie_indices(
     }
 }
 
-fn cookie_internal::stamp_accessed_cookies(
+fn wing_cookie_internal::stamp_accessed_cookies(
     jar:     cookie::CanonicalCookieJar&,
     indices: const u16[:],
     now_us:  i64,
@@ -501,7 +506,7 @@ fn cookie_internal::stamp_accessed_cookies(
     }
 }
 
-fn cookie_internal::sort_cookie_indices(
+fn wing_cookie_internal::sort_cookie_indices(
     jar:         const cookie::CanonicalCookieJar&,
     out_indices: u16[..180]&,
 ) {
@@ -577,7 +582,7 @@ fn encode_cookie_header_to_map(
 
 // ---- quotas & garbage collection engine ------------------------------------
 
-fn cookie_internal::garbage_collect_per_domain(
+fn wing_cookie_internal::garbage_collect_per_domain(
     jar:           cookie::CanonicalCookieJar&,
     etld_plus_one: const u8[:],
     now_us:        i64,
@@ -642,7 +647,7 @@ fn garbage_collect_global(jar: CanonicalCookieJar&, now_us: i64) -> i64 {
     return total_evicted;
 }
 
-fn cookie_internal::enforce_chips_quota(
+fn wing_cookie_internal::enforce_chips_quota(
     jar:           cookie::CanonicalCookieJar&,
     partition_key: const u8[:],
     etld_plus_one: const u8[:],
@@ -691,7 +696,7 @@ fn cookie_internal::enforce_chips_quota(
 
 // ---- internal implementation helpers ---------------------------------------
 
-fn cookie_internal::evict_top_creation_seqs<I>(
+fn wing_cookie_internal::evict_top_creation_seqs<I>(
     jar:               cookie::CanonicalCookieJar&,
     candidate_indices: const I[:],
     limit:             i64,
@@ -709,7 +714,7 @@ fn cookie_internal::evict_top_creation_seqs<I>(
     return to_delete_seqs.len;
 }
 
-fn cookie_internal::purge_domain_priority_rounds(
+fn wing_cookie_internal::purge_domain_priority_rounds(
     jar:           cookie::CanonicalCookieJar&,
     etld_plus_one: const u8[:],
     need_to_evict: i64&,
@@ -741,7 +746,7 @@ fn cookie_internal::purge_domain_priority_rounds(
     return evicted_count;
 }
 
-fn cookie_internal::enforce_post_insertion_quotas(
+fn wing_cookie_internal::enforce_post_insertion_quotas(
     jar:           cookie::CanonicalCookieJar&,
     new_cookie:    const cookie::CanonicalCookie&,
     etld_plus_one: const u8[:],
@@ -756,7 +761,7 @@ fn cookie_internal::enforce_post_insertion_quotas(
     let _ = jar.garbage_collect_global(now_us);
 }
 
-fn cookie_internal::has_secure_shadowing_collision(
+fn wing_cookie_internal::has_secure_shadowing_collision(
     jar:           const cookie::CanonicalCookieJar&,
     new_cookie:    const cookie::CanonicalCookie&,
     url_is_secure: bool,
@@ -769,7 +774,7 @@ fn cookie_internal::has_secure_shadowing_collision(
     return false;
 }
 
-fn cookie_internal::has_httponly_shadowing_collision(
+fn wing_cookie_internal::has_httponly_shadowing_collision(
     jar:        const cookie::CanonicalCookieJar&,
     new_cookie: const cookie::CanonicalCookie&,
 ) -> bool {
@@ -787,7 +792,7 @@ fn cookie_internal::has_httponly_shadowing_collision(
     return false;
 }
 
-fn cookie_internal::gather_chips_candidates(
+fn wing_cookie_internal::gather_chips_candidates(
     jar:               const cookie::CanonicalCookieJar&,
     partition_key:     const u8[:],
     etld_plus_one:     const u8[:],
@@ -804,7 +809,7 @@ fn cookie_internal::gather_chips_candidates(
     }
 }
 
-fn cookie_internal::priority_rank(priority_level: cookie::Priority) -> i32 {
+fn wing_cookie_internal::priority_rank(priority_level: cookie::Priority) -> i32 {
     return match priority_level {
         Low => 0,
         Medium => 1,
@@ -813,7 +818,7 @@ fn cookie_internal::priority_rank(priority_level: cookie::Priority) -> i32 {
     };
 }
 
-fn cookie_internal::matches_effective_domain(
+fn wing_cookie_internal::matches_effective_domain(
     cookie_val:           const cookie::CanonicalCookie&,
     target_etld_plus_one: const u8[:],
 ) -> bool {
@@ -828,7 +833,7 @@ fn cookie_internal::matches_effective_domain(
 // Example:
 //   jar contains "sid=1" on example.com "/", new_cookie is "sid=2" on example.com "/"
 //   returns: idx = 0, found = true
-fn cookie_internal::find_canonical_cookie_collision_index(
+fn wing_cookie_internal::find_canonical_cookie_collision_index(
     jar:        const cookie::CanonicalCookieJar&,
     new_cookie: const cookie::CanonicalCookie&,
 ) -> i64, bool {
@@ -855,7 +860,7 @@ fn cookie_internal::find_canonical_cookie_collision_index(
     return 0, false;
 }
 
-fn cookie_internal::would_insecure_overwrite_secure(
+fn wing_cookie_internal::would_insecure_overwrite_secure(
     existing:      const cookie::CanonicalCookie&,
     new_cookie:    const cookie::CanonicalCookie&,
     url_is_secure: bool,
@@ -872,7 +877,7 @@ fn cookie_internal::would_insecure_overwrite_secure(
         || cookie::path_match(existing.path[..], new_cookie.path[..]);
 }
 
-fn cookie_internal::count_domain_cookies(
+fn wing_cookie_internal::count_domain_cookies(
     jar:           const cookie::CanonicalCookieJar&,
     etld_plus_one: const u8[:],
 ) -> i64 {
@@ -885,7 +890,7 @@ fn cookie_internal::count_domain_cookies(
     return count;
 }
 
-fn cookie_internal::domain_gc_candidate_less(
+fn wing_cookie_internal::domain_gc_candidate_less(
     cookie_a: const cookie::CanonicalCookie&,
     cookie_b: const cookie::CanonicalCookie&,
 ) -> bool {
@@ -909,7 +914,7 @@ fn cookie_internal::domain_gc_candidate_less(
     return cookie_a.creation_seq < cookie_b.creation_seq;
 }
 
-fn cookie_internal::global_gc_candidate_less(
+fn wing_cookie_internal::global_gc_candidate_less(
     cookie_a: const cookie::CanonicalCookie&,
     cookie_b: const cookie::CanonicalCookie&,
 ) -> bool {
@@ -923,7 +928,7 @@ fn cookie_internal::global_gc_candidate_less(
     return cookie_internal::domain_gc_candidate_less(cookie_a, cookie_b);
 }
 
-fn cookie_internal::chips_lra_candidate_less(
+fn wing_cookie_internal::chips_lra_candidate_less(
     cookie_a: const cookie::CanonicalCookie&,
     cookie_b: const cookie::CanonicalCookie&,
 ) -> bool {
@@ -933,7 +938,7 @@ fn cookie_internal::chips_lra_candidate_less(
     return cookie_a.creation_seq < cookie_b.creation_seq;
 }
 
-fn cookie_internal::request_cookie_order_less(
+fn wing_cookie_internal::request_cookie_order_less(
     cookie_a: const cookie::CanonicalCookie&,
     cookie_b: const cookie::CanonicalCookie&,
 ) -> bool {
@@ -946,7 +951,7 @@ fn cookie_internal::request_cookie_order_less(
     return cookie_a.creation_seq < cookie_b.creation_seq;
 }
 
-fn cookie_internal::evict_domain_expired_cookies(
+fn wing_cookie_internal::evict_domain_expired_cookies(
     jar:           cookie::CanonicalCookieJar&,
     etld_plus_one: const u8[:],
     now_us:        i64,
@@ -960,7 +965,7 @@ fn cookie_internal::evict_domain_expired_cookies(
     return evicted_count;
 }
 
-fn cookie_internal::evict_domain_non_secure_cookies(
+fn wing_cookie_internal::evict_domain_non_secure_cookies(
     jar:           cookie::CanonicalCookieJar&,
     etld_plus_one: const u8[:],
 ) -> i64 {
@@ -973,7 +978,7 @@ fn cookie_internal::evict_domain_non_secure_cookies(
     return evicted_count;
 }
 
-inline fn cookie_internal::count_cookie_priority(
+inline fn wing_cookie_internal::count_cookie_priority(
     prio: cookie::Priority,
     low:  i64&,
     med:  i64&,
@@ -986,7 +991,7 @@ inline fn cookie_internal::count_cookie_priority(
     };
 }
 
-fn cookie_internal::calculate_domain_priority_excesses(
+fn wing_cookie_internal::calculate_domain_priority_excesses(
     jar:           const cookie::CanonicalCookieJar&,
     etld_plus_one: const u8[:],
     low_excess:    i64&,
@@ -1007,7 +1012,7 @@ fn cookie_internal::calculate_domain_priority_excesses(
     high_excess = max(0, core::sub_sat_i64(high_count, jar.quota_high));
 }
 
-fn cookie_internal::resolve_domain_purge_round_params(
+fn wing_cookie_internal::resolve_domain_purge_round_params(
     round_idx:     i64,
     need_to_evict: i64,
     low_excess:    i64,
@@ -1032,7 +1037,7 @@ fn cookie_internal::resolve_domain_purge_round_params(
     return cookie::Priority.High, false, min(need_to_evict, high_excess);
 }
 
-fn cookie_internal::purge_domain_priority_round(
+fn wing_cookie_internal::purge_domain_priority_round(
     jar:           cookie::CanonicalCookieJar&,
     etld_plus_one: const u8[:],
     target_prio:   cookie::Priority,
@@ -1056,7 +1061,7 @@ fn cookie_internal::purge_domain_priority_round(
     return cookie_internal::evict_top_creation_seqs(jar, candidate_indices[..], quota_allowed);
 }
 
-fn cookie_internal::deduct_domain_priority_excess(
+fn wing_cookie_internal::deduct_domain_priority_excess(
     target_prio:   cookie::Priority,
     evicted_count: i64,
     low_excess:    i64&,
@@ -1070,7 +1075,7 @@ fn cookie_internal::deduct_domain_priority_excess(
     };
 }
 
-fn cookie_internal::purge_domain_fallback(
+fn wing_cookie_internal::purge_domain_fallback(
     jar:           cookie::CanonicalCookieJar&,
     etld_plus_one: const u8[:],
     need_to_evict: i64,
@@ -1091,7 +1096,7 @@ fn cookie_internal::purge_domain_fallback(
     return cookie_internal::evict_top_creation_seqs(jar, candidate_indices[..], need_to_evict);
 }
 
-fn cookie_internal::evict_global_non_immune_cookies(
+fn wing_cookie_internal::evict_global_non_immune_cookies(
     jar:           cookie::CanonicalCookieJar&,
     need_to_evict: i64,
     now_us:        i64,
@@ -1113,7 +1118,7 @@ fn cookie_internal::evict_global_non_immune_cookies(
     return cookie_internal::evict_top_creation_seqs(jar, candidate_indices[..], need_to_evict);
 }
 
-fn cookie_internal::evict_global_lru_fallback_cookies(
+fn wing_cookie_internal::evict_global_lru_fallback_cookies(
     jar:           cookie::CanonicalCookieJar&,
     need_to_evict: i64,
 ) -> i64 {
@@ -1141,7 +1146,7 @@ fn cookie_internal::evict_global_lru_fallback_cookies(
     return cookie_internal::evict_top_creation_seqs(jar, candidate_indices[..], need_to_evict);
 }
 
-fn cookie_internal::handle_cookie_collision(
+fn wing_cookie_internal::handle_cookie_collision(
     jar:           cookie::CanonicalCookieJar&,
     new_cookie:    const cookie::CanonicalCookie&,
     collision_idx: i64,
@@ -1176,7 +1181,7 @@ fn cookie_internal::handle_cookie_collision(
     return true;
 }
 
-fn cookie_internal::cookie_matches_request(
+fn wing_cookie_internal::cookie_matches_request(
     cookie_val:    const cookie::CanonicalCookie&,
     host:          const u8[:],
     path:          const u8[:],

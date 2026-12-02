@@ -10,6 +10,13 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
+namespace core = wing_core;
+namespace quic = wing_quic;
+namespace quic_internal = wing_quic_internal;
+namespace realtime = wing_realtime;
+namespace realtime_internal = wing_realtime_internal;
+namespace rfc = wing_rfc;
+
 // ============================================================================
 // 1. rfc_repro_framer_quic_invariants (1/10)
 // ============================================================================

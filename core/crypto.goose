@@ -12,7 +12,7 @@
 // - x25519: Montgomery ladder Diffie-Hellman key exchange over Curve25519 (RFC 7748).
 // - ed25519: Edwards-curve Digital Signature Algorithm (Ed25519) (RFC 8032).
 // - base64: Standard Base64 and URL-safe Base64 codecs (RFC 4648).
-namespace core;
+namespace wing_core;
 
 import std;
 

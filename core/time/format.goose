@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 3339 / ISO 8601 and RFC 9110 HTTP-Date codecs and formatters.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math.arithmetic;

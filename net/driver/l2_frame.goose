@@ -3,10 +3,12 @@
 
 // Zero-allocation Layer 2/3/4 Ethernet II + IPv4/IPv6 + UDP packet codec
 // for AF_XDP UMEM and DPDK mbuf kernel-bypass datapaths.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import core;
+
+namespace core = wing_core;
 
 const ETH_HDR_LEN:            i64 = 14;
 const ETH_TYPE_IPV4:          u16 = 0x0800;

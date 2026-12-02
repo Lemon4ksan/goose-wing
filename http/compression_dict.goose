@@ -8,7 +8,7 @@
 // - `Dictionary-ID` request header generator (RFC 9842 Section 2.3)
 // - `dcz` (Dictionary-Compressed Zstandard) frame codec and validator (RFC 9842 Section 5)
 // - `dcb` (Dictionary-Compressed Brotli) frame header codec (RFC 9842 Section 4)
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
@@ -18,6 +18,10 @@ import http.sfv;
 import .request;
 import .response;
 import http.codec_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- Normative Constants & Wire Magics (RFC 9842) ------------------------
 

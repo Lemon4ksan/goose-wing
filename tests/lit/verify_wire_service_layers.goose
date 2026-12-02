@@ -3,7 +3,7 @@
 
 // Standalone LIT verification for protocol-agnostic resilience middleware layers (`wire/service.goose`).
 // RUN: goose %s | %FileCheck %s
-namespace wire;
+namespace wing_wire;
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
@@ -12,6 +12,11 @@ import wing.wire.service;
 import wing.client.interceptor;
 import wing.http.request;
 import wing.http.headers;
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace wire = wing_wire;
 
 // Custom non-HTTP binary RPC request frame.
 struct BinaryRpcRequest {

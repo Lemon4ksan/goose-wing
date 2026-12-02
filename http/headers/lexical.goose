@@ -2,12 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // HTTP header lexical validation, SWAR scanning, and framing checks (RFC 9110, RFC 9112, RFC 9113).
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import rfc.http;
 import http.headers.wire_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 let CRLF_BYTES: const u8[2] = ['\r', '\n'];
 let CRLF_SET:   ByteSet     = byte_set(CRLF_BYTES[..]);

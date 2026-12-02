@@ -18,6 +18,11 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 fn test_x25519_low_order_points(t: lit::T&) {
     t.run("X25519 rejects all 7 RFC 7748 low-order points") { sub =>
         let priv_key: u8[32] = [

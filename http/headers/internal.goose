@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/headers/internal.goose).
-namespace http_internal;
+namespace wing_http_internal;
 
 import std;
 import core;
@@ -10,6 +10,9 @@ import http.headers.lexical;
 import http.headers.perfect_hash;
 import http.headers;
 import http.headers.wire_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
 
 // ---- http/headers.goose internal helpers ----
 

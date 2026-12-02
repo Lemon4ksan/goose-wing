@@ -7,6 +7,9 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+
 fn main() {
     print("goose-wing Realtime WebSocket & Pub/Sub Engine Demo\n");
 

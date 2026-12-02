@@ -4,11 +4,14 @@
 // W3C Trace Context (RFC 9239 / W3C Recommendation 23 November 2021).
 // Provides zero-heap parsing, validation, and generation of `traceparent`
 // and `tracestate` distributed tracing headers.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import http.meta_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
 
 // ---- traceparent model & invariants -------------------------------------
 

@@ -5,12 +5,16 @@
 // Implements 7-state BBR FSM (draft-ietf-ccwg-bbr-06), dual-envelope [inflight_lo, inflight_hi],
 // 2% loss threshold, DCTCP/L4S ECN, 5s ProbeRTT, RFC 9438 CUBIC with app-limited freeze,
 // and picoquic-style user-space leaky-bucket pacing.
-namespace quic;
+namespace wing_quic;
 
 import std;
 import core;
 import rfc.h3_quic;
 import .internal;
+
+namespace core = wing_core;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
 
 // ---- user-space leaky bucket pacer (picoquic model) ----------------------
 

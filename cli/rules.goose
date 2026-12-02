@@ -6,6 +6,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
+
 struct RouteRule {
     method:       u8[..16]   = "GET",
     path:         u8[..256]  = "/",

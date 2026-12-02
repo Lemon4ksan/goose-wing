@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal request execution context, URL/query/origin helpers, redirect transitions, and RFC 6265bis cookie bridge.
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -24,6 +24,14 @@ import client.client;
 import client.internal;
 import client.stream_facade_internal;
 import .ssrf;
+
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace fingerprint = wing_fingerprint;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 
 struct RequestExecutionContext {
     url_chain:           core::Url[..16]          = [],

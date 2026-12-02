@@ -4,13 +4,17 @@
 // Zero-allocation polymorphic transport representation and case functions.
 // Provides closed polymorphism over live L4 TCP sockets, Unix domain sockets,
 // TLS record channels, and synthetic mock exchanges without vtable indirection.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
 import .tcp;
 import .internal;
 import .tunnel_internal;
+
+namespace core = wing_core;
+namespace net_internal = wing_net_internal;
+namespace tls = wing_tls;
 
 const VIRTUAL_FD_TAG:       i64 = 0x40000000;
 const VIRTUAL_FD_B_END_BIT: i64 = 0x20000000;

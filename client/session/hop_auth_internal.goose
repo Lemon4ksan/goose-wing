@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal 401/Digest/Basic/DPoP/Early-Data/Signature auth, retry policy, HAR telemetry, and compression dict.
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -23,6 +23,15 @@ import client.client;
 import client.stream_facade_internal;
 import .hop_context_internal;
 import .verbs;
+
+namespace auth = wing_auth;
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
 
 inline fn is_same_origin_session_hop(
     ctx:         const RequestExecutionContext&,

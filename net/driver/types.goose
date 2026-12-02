@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Layer 4 Transport Driver types, capabilities, and configurations.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import core;
+
+namespace core = wing_core;
 
 extern fn native_host_platform() -> i32 = "wing_host_platform";
 

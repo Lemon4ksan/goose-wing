@@ -10,6 +10,17 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace fingerprint = wing_fingerprint;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 // --- Component: tls_record_framing ---
 // tests/wireframer_round1_record_test.goose
 // Red Test Suite for Audit Swarm lowlevel-redteam-01 (Round 1: WireFramer).

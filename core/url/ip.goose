@@ -3,7 +3,7 @@
 
 // IPv4 and IPv6 literal parsing, RFC 5952 zero-run canonical compression,
 // RFC 6874 ZoneID validation, and binary IP formatting.
-namespace core;
+namespace wing_core;
 
 import std;
 

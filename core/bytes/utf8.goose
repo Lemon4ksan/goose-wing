@@ -8,9 +8,11 @@
 // - Rejection of overlong encodings (e.g. 0xC0..0xC1, 0xE0 with b1 < 0xA0, 0xF0 with b1 < 0x90)
 // - Rejection of UTF-16 surrogates (U+D800..U+DFFF, 0xED with b1 >= 0xA0)
 // - Rejection of codepoints above U+10FFFF (0xF4 with b1 > 0x8F, or byte >= 0xF5)
-namespace core;
+namespace wing_core;
 
 import std;
+
+namespace core = wing_core;
 
 // Returns true if the slice contains only 7-bit ASCII characters (0x00..0x7F).
 // Uses 16-byte / 8-byte SWAR high-bit checks in pure Goose.

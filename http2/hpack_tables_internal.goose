@@ -2,11 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HPACK Huffman codec tables and static table (RFC 7541 Appendix A & B).
-namespace h2_internal;
+namespace wing_h2_internal;
 
 import std;
 import core;
 import rfc.h2;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // ---- HPACK Constants & Static Tables (RFC 7541 Appendix A & B) -----------
 

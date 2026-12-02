@@ -10,6 +10,13 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
+
 fn must_unhex(hex_str: const u8[:]) -> u8[>..] {
     var out: u8[>..] = [];
     assert(wire_kit::parse_hex(hex_str, out));

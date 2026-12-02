@@ -3,7 +3,7 @@
 
 // Internal protocol-specific streaming emitters, H1 chunked wire writers,
 // cork error classification, and request flow-control window helpers.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -24,6 +24,14 @@ import .h1_serialize_internal;
 import .cork;
 import .stream;
 import .stream_consumer;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
 
 inline fn cork_flush_error_code(flushed: i32, is_empty: bool) -> i32 {
     if flushed == server::CORK_WOULD_BLOCK || (flushed >= 0 && !is_empty) {

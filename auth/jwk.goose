@@ -2,13 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // JSON Web Key (JWK) thumbprints (RFC 7638), zeroization, and key/algorithm compatibility checks (RFC 7517 / RFC 8725).
-namespace auth;
+namespace wing_auth;
 
 import std;
 import core;
 import rfc.http;
 import .types;
 import .internal;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
 
 // RFC 7638 Section 3: JSON Web Key (JWK) Thumbprint - builds minimal canonical JWK JSON in lexicographical member order.
 fn compute_canonical_jwk<B>(key: const JwksKey&, out: B&) -> bool {

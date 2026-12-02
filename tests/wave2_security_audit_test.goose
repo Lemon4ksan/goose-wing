@@ -10,6 +10,25 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace proxy = wing_proxy;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls_internal = wing_tls_internal;
+namespace wire = wing_wire;
+
 struct AuditJsonModel {
     id:    i32      = 0,
     score: f64      = 0.0,

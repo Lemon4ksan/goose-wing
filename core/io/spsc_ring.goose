@@ -4,7 +4,7 @@
 // Cache-Line Aligned Lock-Free Single-Producer Single-Consumer (SPSC) Ring Queue.
 // Eliminates False Sharing via 64-byte L1 cache-line padding between producer and consumer cursors.
 // Employs acquire-release atomic memory orderings for zero-mutex inter-thread messaging.
-namespace core;
+namespace wing_core;
 
 import std;
 

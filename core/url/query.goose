@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Fast query parameter scanner, percent decoding, and form URL-encoding.
-namespace core;
+namespace wing_core;
 
 import std;
 

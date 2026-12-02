@@ -10,25 +10,31 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+
 struct CustomVsockTransport {
     loopback: core::RingBuffer = core::RingBuffer { .. },
     closed:   bool             = false,
 }
 
-fn core::send(v: CustomVsockTransport&, data: const u8[:]) -> i32 {
+fn wing_core::send(v: CustomVsockTransport&, data: const u8[:]) -> i32 {
     guard !v.closed && data.len > 0 else { return -1; }
     let n, _ = core::write(v.loopback, data);
     return (n & 0x7FFFFFFF) as i32;
 }
 
-fn core::recv_slice(v: CustomVsockTransport&, dst: u8[:], timeout_ms: u32 = 5000) -> i32 {
+fn wing_core::recv_slice(v: CustomVsockTransport&, dst: u8[:], timeout_ms: u32 = 5000) -> i32 {
     let _ = timeout_ms;
     guard !v.closed && dst.len > 0 else { return 0; }
     let n, _ = core::read(v.loopback, dst);
     return (n & 0x7FFFFFFF) as i32;
 }
 
-fn core::close(v: CustomVsockTransport&) {
+fn wing_core::close(v: CustomVsockTransport&) {
     core::clear(v.loopback);
     v.closed = true;
 }

@@ -10,6 +10,14 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import json;
 import wing from "../..";
 
+namespace auth = wing_auth;
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace security = wing_security;
+namespace tls = wing_tls;
+
 struct MockAcmeServerCfg {
     listener_fd: i64,
     port:        u16,

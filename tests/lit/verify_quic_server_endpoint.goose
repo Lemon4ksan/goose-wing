@@ -20,6 +20,13 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace net = wing_net;
+namespace quic = wing_quic;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+
 // ---- Test Certificate & Key Builders ---------------------------------------
 
 const TEST_RSA_N: const u8[256] = [

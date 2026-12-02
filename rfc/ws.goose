@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // WebSocket (RFC 6455 & RFC 8441) wire framing constants and status validators.
-namespace rfc;
+namespace wing_rfc;
 
 import std;
 

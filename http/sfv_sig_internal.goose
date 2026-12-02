@@ -2,11 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/sfv_sig_internal.goose).
-namespace http_internal;
+namespace wing_http_internal;
 
 import std;
 import core;
 import http.sfv;
+
+namespace core = wing_core;
+namespace http = wing_http;
 
 // ---- http/sfv.goose internal helpers ----
 

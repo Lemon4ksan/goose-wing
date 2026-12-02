@@ -2,10 +2,13 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for shared buffer capacity checks and cryptographic cookie jars.
-namespace security_internal;
+namespace wing_security_internal;
 
 import std;
 import core;
+
+namespace core = wing_core;
+namespace security = wing_security;
 
 // ---- Shared buffer capacity predicates -------------------------------------
 

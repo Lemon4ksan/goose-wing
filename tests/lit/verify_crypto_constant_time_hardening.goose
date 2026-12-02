@@ -13,6 +13,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+
 // CHECK: === CRYPTO CONSTANT-TIME HARDENING SUITE ===
 
 fn test_fips197_aes_bitsliced() {

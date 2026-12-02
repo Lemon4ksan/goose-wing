@@ -3,13 +3,17 @@
 
 // Deterministic zero-allocation DNS cache with TTL and Stale-While-Revalidate (RFC 1035 & RFC 5861).
 // Backed by an intrusive doubly-linked LRU list over a bounded 16-entry array.
-namespace dns;
+namespace wing_dns;
 
 import std;
 import core;
 import rfc.dns;
 import .svcb;
 import .internal;
+
+namespace core = wing_core;
+namespace dns_internal = wing_dns_internal;
+namespace rfc = wing_rfc;
 
 // ---- DNS Cache with TTL and Stale-While-Revalidate (RFC 1035 & RFC 5861) -
 

@@ -4,12 +4,16 @@
 // QUIC ACK Framing, Optimistic ACK Defense, RTT Estimation & PTO Engine (RFC 9000, RFC 9002).
 // Implements ACK/ACK_ECN codec, OACK validation (ANRW 2025), RTT estimators,
 // packet/time threshold loss detection, and 5-priority PTO state machine.
-namespace quic;
+namespace wing_quic;
 
 import std;
 import core;
 import .packet;
 import .internal;
+
+namespace core = wing_core;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
 
 // ---- packet number spaces and data types (rfc 9002 section 6.2.1) -------
 

@@ -4,7 +4,7 @@
 // Non-blocking socket <-> sans-IO TlsEndpoint reactor stream pump.
 // Drives live non-blocking TCP descriptors and virtual DST pipes uniformly across
 // PureGoose, SystemOpenSsl (with client/server mTLS), SystemSchannel, and SecureTransport.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import .session_net;
@@ -13,6 +13,9 @@ import core;
 import net.tcp;
 import net.transport;
 import .backend;
+
+namespace core = wing_core;
+namespace net = wing_net;
 
 struct TlsStream {
     fd:            i64         = -1,

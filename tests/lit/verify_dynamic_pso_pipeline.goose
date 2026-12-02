@@ -7,12 +7,19 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace auth = wing_auth;
+namespace http = wing_http;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace wire = wing_wire;
+
 struct ChunkCounterStage {
     chunk_count: i64  = 0,
     saw_last:    bool = false,
 }
 
-fn server::on_server_body_chunk(
+fn wing_server::on_server_body_chunk(
     stage:   ChunkCounterStage&,
     _cfg:    server::ServerPipelineConfig&,
     _req:    const http::Request&,
@@ -32,7 +39,7 @@ struct ChunkDigestEchoStage {
     collected: u8[..256] = [],
 }
 
-fn server::on_server_body_chunk(
+fn wing_server::on_server_body_chunk(
     stage:   ChunkDigestEchoStage&,
     _cfg:    server::ServerPipelineConfig&,
     _req:    const http::Request&,

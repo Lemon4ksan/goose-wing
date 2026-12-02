@@ -2,11 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 9112 chunked transfer coding & smuggling defense engine.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import http.headers.wire_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // RFC 9112 Section 7.1: Chunked Transfer Coding & Smuggling Defense Diagnostics
 enum ChunkedDecodeError {

@@ -5,12 +5,16 @@
 // Compact 64-bit Single-Register FSM Chunked Transfer Coding Decoder (uWebSockets ChunkedEncoding.h).
 // Bit-packed streaming chunked decoder based on the uWebSockets design.
 // Encodes all parser sub-states and chunk size in a single u64 register (0 heap allocations).
-namespace http_internal;
+namespace wing_http_internal;
 
 import std;
 import core;
 import http.headers.chunked;
 import http.headers.lexical;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 const CHUNK_STATE_HAS_SIZE:               u64 = 0x8000000000000000;
 const CHUNK_STATE_IS_CHUNKED:             u64 = 0x4000000000000000;

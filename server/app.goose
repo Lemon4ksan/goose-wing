@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Typed route enum registration and transport-free `Reply<T>` dispatchers over `RadixRouter`.
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
@@ -18,6 +18,12 @@ import .router;
 import .pipeline;
 import .server;
 import .reply;
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 
 // Keeps user route enum IDs strictly below RadixRouter static sentinel ranges (`1001..1003`, `2048+`).
 const MAX_USER_ROUTE_ID: i32 = 999;

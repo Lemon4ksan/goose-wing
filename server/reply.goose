@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Transport-free server domain reply and error types with RFC 9457 boundary serialization.
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
@@ -12,6 +12,9 @@ import http.response;
 import http.problem;
 import http.json_codec;
 import http.json_helpers;
+
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // Marker payload struct for empty HTTP replies (`204 No Content`, `304 Not Modified`, redirects).
 struct EmptyBody {}

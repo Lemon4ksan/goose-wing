@@ -4,11 +4,15 @@
 // QUIC Transport Framing, Packet Headers, Header Protection & Stream Reassembly (RFC 9000, RFC 9001).
 // Implements VarInt codecs, Long/Short header parsers, AES/ChaCha Header Protection,
 // packet number reconstruction, path anti-amplification 3x limits, and zero-heap reassembler.
-namespace quic;
+namespace wing_quic;
 
 import std;
 import core;
 import .packet_internal;
+
+namespace core = wing_core;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
 
 // Stream identifier classification helpers (RFC 9000 Section 2.1)
 checkfree inline fn is_client_stream(id: u64) -> bool { return (id & 0x01) == 0; }

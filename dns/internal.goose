@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers, constants, and LRU/wire mechanics for package `dns`.
-namespace dns_internal;
+namespace wing_dns_internal;
 
 import std;
 import core;
@@ -10,6 +10,9 @@ import rfc.dns;
 import .svcb;
 import .wire;
 import .cache;
+
+namespace dns = wing_dns;
+namespace rfc = wing_rfc;
 
 // ---- Internal Protocol Ceilings & Types ---------------------------------
 

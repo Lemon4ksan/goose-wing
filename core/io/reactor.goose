@@ -4,12 +4,14 @@
 // Zero-shim generic UFCS async stream and reactor contract.
 // Allows database drivers, connection pools, and protocol engines to run across
 // any socket transport or event loop without heap closures or vtable shims.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.io.types;
 import core.io.ring;
 import core.io.pipe;
+
+namespace core = wing_core;
 
 // Translates raw non-blocking send status codes into typed (bytes, IoError) pairs.
 // Convention across transports:

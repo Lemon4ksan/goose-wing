@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/3 request encoding and live UDP datagram hop execution.
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -21,6 +21,13 @@ import client.client;
 import .dns_dial_internal;
 import .hop_context_internal;
 import .stage_bricks_internal;
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
 
 fn encode_h3_request<B>(
     h3_conn:     http3::Connection&,

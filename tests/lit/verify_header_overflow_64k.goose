@@ -11,6 +11,16 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client_internal = wing_client_internal;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace proxy = wing_proxy;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
+
 fn fill_pattern(dst: u8[:], ch: u8) {
     for i in dst.len {
         dst[i] = ch;

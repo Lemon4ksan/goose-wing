@@ -3,7 +3,7 @@
 
 // gRPC server dispatcher.
 // Implements RFC gRPC over HTTP/2, RFC 7540/9113 framing, and RFC gRPC-Web (binary and text).
-namespace grpc;
+namespace wing_grpc;
 
 import std;
 import core;
@@ -26,6 +26,15 @@ import .internal;
 import .connect_internal;
 import .server_internal;
 import .server_dispatch_internal;
+
+namespace core = wing_core;
+namespace grpc_internal = wing_grpc_internal;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace wire = wing_wire;
 
 // Parses standard gRPC URI path: `/{service}/{method}` or `/{package}.{service}/{method}`.
 // Leaves `out_service` and `out_method` untouched when returning false.

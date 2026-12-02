@@ -10,6 +10,20 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
+
 // --- Component: server_router ---
 // Tests for radix tree routing, buffer pools, and server execution pipeline.
 
@@ -1327,7 +1341,7 @@ struct PlodUserDto {
     ip:   u8[..48] = [],
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     stage: PlodStyleStage&,
     phase: wire::ServerHookPhase,
     cfg:   server::ServerPipelineConfig&,
@@ -2010,7 +2024,7 @@ struct H2BigRespStage {
     dummy: i32 = 0,
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     stage: H2BigRespStage&,
     phase: wire::ServerHookPhase,
     cfg:   server::ServerPipelineConfig&,

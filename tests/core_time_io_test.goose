@@ -10,6 +10,8 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import core from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+
 fn test_time_core_and_calendar(t: lit::T&) {
     t.run("Calendar month/weekday tables and Time rounding/arithmetic boundaries") { sub =>
         for m in 1..13 {

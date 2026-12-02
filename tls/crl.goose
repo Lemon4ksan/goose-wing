@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 5280 Section 5 X.509 Certificate Revocation List (CRL) DER parser and O(log N) binary-search lookup.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
@@ -16,6 +16,10 @@ import .pki_x509_ext_internal;
 import .pki_nc_san_internal;
 import .pki_ocsp_internal;
 import .pki_crl_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // Inserts a 64-bit certificate serial number into `crl.serials` in ascending
 // sorted order. Fails closed with `false` if `crl.serials.len >= 1024` (Invariant 13).

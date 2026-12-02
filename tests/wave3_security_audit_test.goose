@@ -10,6 +10,25 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace auth = wing_auth;
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace fingerprint = wing_fingerprint;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace proxy = wing_proxy;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+namespace wire = wing_wire;
+
 fn test_w3_bloom_and_router_invariants(sub: lit::T&) {
     // WB1-001: Keyed SipHash Bloom filter + spilled well-known has_header lookup
     var map = http::HeaderMap { .. };

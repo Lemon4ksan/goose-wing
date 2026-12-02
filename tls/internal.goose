@@ -2,10 +2,13 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal leaf helpers and protocol constants for the `tls` package.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // ---- ASN.1 DER Internal Helpers (X.690 §8 & §10) --------------------------
 

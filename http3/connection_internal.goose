@@ -3,7 +3,7 @@
 
 // Internal HTTP/3 control, push, and QPACK unidirectional stream state machines
 // and blocked stream resumption helpers (RFC 9114, RFC 9204, RFC 9218).
-namespace h3_internal;
+namespace wing_h3_internal;
 
 import std;
 import core;
@@ -16,6 +16,10 @@ import .qpack_codec;
 import .qpack_internal;
 import .qpack;
 import .stream_internal;
+
+namespace core = wing_core;
+namespace http3 = wing_http3;
+namespace rfc = wing_rfc;
 
 // ---- Control & Push Unidirectional Stream Processing -----------------------
 

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 session locks, CSPRNG, socket I/O, handshake framing, and revocation checks.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -32,6 +32,10 @@ import .pki_ocsp_internal;
 import .pki_crl_internal;
 import .handshake_wire_internal;
 import .session_wire_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 const TLS_LOCK_CIPHER_SLOTS: i32 = 0;
 

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Compressed radix trie router with parameter extraction and path canonicalization.
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
@@ -10,6 +10,11 @@ import http.bind;
 import wire.pipeline;
 import .router_internal;
 import .router_l0_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace server_internal = wing_server_internal;
+namespace wire = wing_wire;
 
 // Ingress Stages (Bits 0..31): Inbound filters executed prior to route handler
 const STAGE_INGRESS_SLOWLORIS: u64 = (1 as u64) << 0; // RFC 9112 Connection liveliness timeout

@@ -3,7 +3,7 @@
 
 // WebSocket opening handshake and Extended CONNECT upgrade engines across HTTP/1.1 (RFC 6455),
 // HTTP/2 (RFC 8441), and HTTP/3 (RFC 9220).
-namespace realtime;
+namespace wing_realtime;
 
 import std;
 import core;
@@ -17,6 +17,12 @@ import .internal;
 import .ws_pmd_internal;
 import .websocket;
 import .ws_deflate;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace realtime_internal = wing_realtime_internal;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
 
 // ---- Handshake Engine (RFC 6455 Section 4.2.2 & RFC 8441) ---------------
 

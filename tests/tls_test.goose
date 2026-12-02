@@ -12,6 +12,11 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 fn put_der_tlv(b: core::ByteBuilder&, tag: u8, body: const u8[:]) {
     core::put_u8(b, tag);
     if body.len >= 256 {

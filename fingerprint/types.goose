@@ -3,11 +3,14 @@
 
 // Public data structures and enums for client fingerprinting (JA4/JA4H, Akamai HTTP/2, p0f v3)
 // and coordinated client persona profiles.
-namespace fingerprint;
+namespace wing_fingerprint;
 
 import std;
 import http.headers;
 import rfc.h3_quic;
+
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- JA4H Types ------------------------------------------------------------
 

@@ -5,7 +5,7 @@
 // Encapsulates Linux io_uring, Windows RIO, macOS kqueue, and epoll/WSAPoll
 // registration, lazy slab buffer ownership, and transmit/receive submission behind
 // `ReactorAccelRuntime` so server engines stay independent of driver rings.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
@@ -13,6 +13,9 @@ import net.driver;
 import .tcp;
 import .internal;
 import .poller_internal;
+
+namespace core = wing_core;
+namespace net_internal = wing_net_internal;
 
 enum ReactorAccelMode {
     Auto,

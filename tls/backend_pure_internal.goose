@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal PureGoose sans-IO TLS 1.3 endpoint slot storage, record framing, and key setup.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -28,6 +28,10 @@ import .session_wire_internal;
 import .session;
 import .handshake_io_client_internal;
 import .handshake_io_server_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 const MAX_PURE_TLS_SLOTS: i64 = 4096;
 

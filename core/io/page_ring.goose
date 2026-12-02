@@ -4,7 +4,7 @@
 // Hardware Virtual Memory Page-Mirrored Ring Buffer.
 // Maps contiguous physical pages twice: [0..cap) and [cap..2*cap) alias identical memory.
 // Eliminates buffer wraparound splitting and memmove compaction during streaming network I/O.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.io.types;

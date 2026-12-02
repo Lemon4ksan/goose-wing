@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal server pipeline egress stages: cache, ETag, compression, security headers, and metrics.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -32,6 +32,14 @@ import .edge_filter;
 import .cache;
 import .prof_hooks;
 import .pipeline;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_prof = wing_server_prof;
+namespace wire = wing_wire;
 
 fn populate_cached_response(cache: const server::HttpRouteCache&, res: http::Response&) -> wire::StageVerdict {
     res.status_code = rfc::STATUS_OK;

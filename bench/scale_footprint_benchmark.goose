@@ -8,13 +8,20 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace wire = wing_wire;
+
 var g_scale_app: server::HttpServer = server::HttpServer { .. };
 
 struct ItemApiStage {
     _unused: i32 = 0,
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     _stage: ItemApiStage&,
     phase:  wire::ServerHookPhase,
     cfg:    server::ServerPipelineConfig&,

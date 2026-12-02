@@ -3,11 +3,14 @@
 
 // Compile-time reflective JSON and query codec via Goose `const for` and receiver-namespace UFCS.
 // Supports scalars, `u8[..N]`, `u8[>..]`, `T[>..]`, `core::Opt<T>`, nested structs, and user enums.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import json;
+
+namespace core = wing_core;
+namespace http = wing_http;
 
 // ---- JSON field omission and recursive encoder -----------------------------
 
@@ -15,7 +18,7 @@ fn is_omitted_json_field<T>(_v: const T&) -> bool {
     return false;
 }
 
-fn core::is_omitted_json_field<T>(v: const core::Opt<T>&) -> bool {
+fn wing_core::is_omitted_json_field<T>(v: const core::Opt<T>&) -> bool {
     return !v.present;
 }
 
@@ -35,7 +38,7 @@ fn encode_json_field_val<T>(v: const T&, out: u8[>..]&) {
     v.json_encode(out);
 }
 
-fn core::json_encode<T>(v: const core::Opt<T>&, out: u8[>..]&) {
+fn wing_core::json_encode<T>(v: const core::Opt<T>&, out: u8[>..]&) {
     if !v.present {
         out.append("null");
         return;
@@ -388,7 +391,7 @@ fn decode_json_field_val<T>(dst: T&, r: json::Reader&) {
     dst.json_decode(r);
 }
 
-fn core::json_decode<T>(dst: core::Opt<T>&, r: json::Reader&) {
+fn wing_core::json_decode<T>(dst: core::Opt<T>&, r: json::Reader&) {
     if json::peek(r) == 'n' {
         json::skip(r);
         dst.present = false;
@@ -519,7 +522,7 @@ fn is_omitted_query_field<T>(_v: const T&) -> bool {
     return false;
 }
 
-fn core::is_omitted_query_field<T>(v: const core::Opt<T>&) -> bool {
+fn wing_core::is_omitted_query_field<T>(v: const core::Opt<T>&) -> bool {
     return !v.present;
 }
 
@@ -613,7 +616,7 @@ fn query_bind_field<T>(dst: T&, raw_q: const u8[:], name: const u8[:]) -> bool {
         dst.query_parse(val_buf[..]);
 }
 
-fn core::query_bind_field<T>(dst: core::Opt<T>&, raw_q: const u8[:], name: const u8[:]) -> bool {
+fn wing_core::query_bind_field<T>(dst: core::Opt<T>&, raw_q: const u8[:], name: const u8[:]) -> bool {
     if !raw_q.has_query_param_fast(name) {
         dst.present = false;
         dst.value = default<T>();
@@ -683,7 +686,7 @@ fn format_query_field_val<T, B>(val: const T&, out: B&) -> bool {
     return val.query_format(out);
 }
 
-fn core::query_format<T, B>(v: const core::Opt<T>&, out: B&) -> bool {
+fn wing_core::query_format<T, B>(v: const core::Opt<T>&, out: B&) -> bool {
     guard v.present else { return true; }
     return http::format_query_field_val(v.value, out);
 }

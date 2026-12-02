@@ -4,7 +4,7 @@
 // HTTP header parsing and storage (RFC 9110, RFC 9112).
 // Stores names and values as offset slices into a contiguous buffer with
 // dedicated lookup slots for frequent standard headers.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
@@ -13,6 +13,10 @@ import .headers.lexical;
 import .headers.perfect_hash;
 import http.headers.wire_internal;
 import http.headers.internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- header ascii helpers (RFC 9110 Section 5.6.3) -------------------------
 

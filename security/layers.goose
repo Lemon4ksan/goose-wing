@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Decoupled SOLID SSRF request-guard middleware layer (zero knowledge of HTTP, auth, cookies, or sockets).
-namespace security;
+namespace wing_security;
 
 import std;
 import core;
 import rfc.http;
 import .ssrf;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // Zero-allocation SSRF guard layer for `wire::WireEngine` / `wire::LayerStack`.
 // Works on any `<Req>` exposing `req.url` and `<Res>` exposing `res.status_code`.

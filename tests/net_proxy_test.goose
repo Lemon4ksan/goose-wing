@@ -10,6 +10,18 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace proxy = wing_proxy;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+
 // --- Component: net_proxy ---
 // Verification suite for net/proxy: SOCKS5/SOCKS5h (RFC 1928 & RFC 1929),
 // HTTP CONNECT tunneling, credential isolation, and 4-tier Slowloris defenses.

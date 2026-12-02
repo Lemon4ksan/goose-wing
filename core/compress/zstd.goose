@@ -3,7 +3,7 @@
 
 // Zstandard (zstd) decompression engine (RFC 8878).
 // Implementation uses no dynamic heap allocations in the inner loop.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math.bits;

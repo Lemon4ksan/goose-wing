@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal L7 client stage evaluation bricks (cache, cookies, CORS/CORP, signatures, Alt-Svc, decompress, auth).
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -34,6 +34,14 @@ import client.client;
 import .ssrf;
 import .hop_context_internal;
 import .hop_auth_internal;
+
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace wire = wing_wire;
 
 fn apply_cache_revalidation_headers(cond_map: const http::HeaderMap&, headers: http::HeaderMap&) {
     for &c_entry in cond_map.entries {

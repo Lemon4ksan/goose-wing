@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal X.509 Subject Alternative Name and Name Constraints parsing and matching helpers.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -11,6 +11,10 @@ import .asn1;
 import .record;
 import .types;
 import .pki_ocsp_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 enum NcMatchResult {
     Match,

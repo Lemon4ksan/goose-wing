@@ -8,6 +8,13 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace http = wing_http;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace server = wing_server;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
+
 const USER_JSON_P1: const u8[:] = "\",\"username\":\"edge_user\",\"tier\":\"enterprise\",\"region\":\"eu-central-1\",\"waf_policy\":{\"mode\":\"enforce\",\"sqli_guard\":true,\"xss_guard\":true,\"rate_limit\":10000,\"geo_allow\":[\"DE\",\"FR\",\"NL\",\"US\",\"GB\",\"JP\",\"SG\",\"CA\"],\"bot_score_min\":30},\"permissions\":[\"edge:read\",\"edge:write\",\"routes:manage\",\"tls:terminate\",\"waf:inspect\",\"metrics:read\",\"audit:stream\",\"cache:purge\",\"origins:balance\"],\"limits\":{\"max_rps\":250000,\"max_conns\":100000,\"max_body_kb\":10240,\"burst_window_ms\":1000},";
 const USER_JSON_P2: const u8[:] = "\"origins\":[{\"host\":\"10.0.1.10\",\"port\":8443,\"weight\":100,\"healthy\":true,\"rtt_us\":142},{\"host\":\"10.0.1.11\",\"port\":8443,\"weight\":100,\"healthy\":true,\"rtt_us\":158},{\"host\":\"10.0.2.10\",\"port\":8443,\"weight\":80,\"healthy\":true,\"rtt_us\":194},{\"host\":\"10.0.2.11\",\"port\":8443,\"weight\":80,\"healthy\":true,\"rtt_us\":201}],\"feature_flags\":{\"http2\":true,\"http3\":true,\"ktls\":true,\"io_uring\":true,\"early_data\":false,\"strict_host_validation\":true,\"zero_copy_static\":true,\"packed_radix_router\":true,\"swar_header_scanner\":true,\"soa_timer_wheel\":true},";
 const USER_JSON_P3: const u8[:] = "\"tags\":[\"edge\",\"waf\",\"api-gateway\",\"zero-alloc\",\"tls13\",\"h2\",\"keepalive\",\"low-latency\",\"multi-worker\",\"reuseport\",\"production\",\"v2\",\"canary\",\"verified\"],\"audit_trail\":[{\"seq\":1,\"action\":\"session.verified\",\"actor\":\"gateway-01\",\"status\":\"ok\",\"cost_us\":4},{\"seq\":2,\"action\":\"waf.prefilter\",\"actor\":\"ruleset-2026\",\"status\":\"pass\",\"cost_us\":2},{\"seq\":3,\"action\":\"route.resolved\",\"actor\":\"radix-tree\",\"status\":\"hit\",\"cost_us\":1},{\"seq\":4,\"action\":\"origin.selected\",\"actor\":\"maglev-ring\",\"status\":\"ready\",\"cost_us\":1},";
@@ -15,11 +22,11 @@ const USER_JSON_P4: const u8[:] = "{\"seq\":5,\"action\":\"cache.checked\",\"act
 
 struct BenchApiStage {}
 
-inline fn server::allows_fast_l0_static(_stage: const BenchApiStage&) -> bool {
+inline fn wing_server::allows_fast_l0_static(_stage: const BenchApiStage&) -> bool {
     return true;
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     _stage: BenchApiStage&,
     phase:  wire::ServerHookPhase,
     cfg:    server::ServerPipelineConfig&,

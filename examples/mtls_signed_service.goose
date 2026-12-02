@@ -11,6 +11,13 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 fn main() {
     print("=== goose-wing Secure Microservice Reference Pipeline ===\n");
 

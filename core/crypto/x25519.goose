@@ -3,7 +3,7 @@
 
 // Deterministic zero-allocation Curve25519 Diffie-Hellman Key Exchange (RFC 7748).
 // Backed by SorinS/goose-crypto with DSE-proof stack scrubbing.
-namespace core;
+namespace wing_core;
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";

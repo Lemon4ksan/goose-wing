@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Native C shims (shim/tcp.c) and internal TCP, UDP batch, and transport helpers.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import core;
@@ -11,6 +11,9 @@ import .tcp;
 import .transport;
 import .udp;
 import .wasm_loopback_internal;
+
+namespace core = wing_core;
+namespace net = wing_net;
 
 // ---- Native TCP, Epoll, Signal, & UDP C Shims (shim/tcp.c) -----------------
 

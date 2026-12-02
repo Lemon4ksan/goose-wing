@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Bitwise rotation, powers of two, byte swapping, and endianness codecs.
-namespace core;
+namespace wing_core;
 
 import std;
 

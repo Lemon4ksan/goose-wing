@@ -10,6 +10,14 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace quic = wing_quic;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+
 // --- Component: http3 ---
 // tests/http3_test.goose
 // Conformance and Security Defense Suite for HTTP/3 (RFC 9114) and QPACK (RFC 9204).

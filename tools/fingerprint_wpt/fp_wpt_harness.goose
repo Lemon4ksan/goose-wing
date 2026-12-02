@@ -7,6 +7,15 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace fingerprint = wing_fingerprint;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace tls_internal = wing_tls_internal;
+
 const EXT_SNI:            u16 = 0x0000;
 const EXT_STATUS_REQ:     u16 = 0x0005;
 const EXT_SUPP_GROUPS:    u16 = 0x000A;

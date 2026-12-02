@@ -4,7 +4,7 @@
 // Wing Profile and Persona Engine.
 // Enforces Wing's authentic zero-heap identity by default, with user-level control
 // over headers, TLS parameters, Akamai HTTP/2, p0f v3, and JA4/JA4H generation.
-namespace fingerprint;
+namespace wing_fingerprint;
 
 import std;
 import core;
@@ -15,6 +15,9 @@ import .types;
 import .ja4;
 import .p0f;
 import .akamai;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // ---- Profile Metadata ------------------------------------------------------
 

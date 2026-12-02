@@ -2,12 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for CORS origin/header policy and SSRF IP/domain validation.
-namespace security_internal;
+namespace wing_security_internal;
 
 import std;
 import core;
 import .cors;
 import rfc.http;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
 
 // ---- CORS internal helpers -------------------------------------------------
 

@@ -7,6 +7,12 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import json;
 import wing from "../..";
 
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace server = wing_server;
+
 struct DemoQueryDto {
     page:   i64      = 1,
     limit:  u32      = 20,
@@ -79,11 +85,11 @@ enum DemoRole {
     Admin,
 }
 
-fn http::json_encode(v: DemoRole, out: u8[>..]&) {
+fn wing_http::json_encode(v: DemoRole, out: u8[>..]&) {
     json::format_string(out, if v == DemoRole.Admin { "admin" } else { "guest" });
 }
 
-fn http::json_decode(dst: DemoRole&, r: json::Reader&) {
+fn wing_http::json_decode(dst: DemoRole&, r: json::Reader&) {
     var tok: u8[..16] = [];
     guard core::read_json_string_into(r, tok) else {
         if r.error.len == 0 { json::fail(r, "bad role"); }
@@ -94,13 +100,13 @@ fn http::json_decode(dst: DemoRole&, r: json::Reader&) {
     else { json::fail(r, "unknown role"); }
 }
 
-fn http::query_parse(dst: DemoRole&, raw: const u8[:]) -> bool {
+fn wing_http::query_parse(dst: DemoRole&, raw: const u8[:]) -> bool {
     if raw == "admin" { dst = DemoRole.Admin; return true; }
     if raw == "guest" { dst = DemoRole.Guest; return true; }
     return false;
 }
 
-fn http::query_format<B>(v: DemoRole, out: B&) -> bool {
+fn wing_http::query_format<B>(v: DemoRole, out: B&) -> bool {
     return out.try_append(if v == DemoRole.Admin { "admin" } else { "guest" });
 }
 
@@ -110,9 +116,9 @@ struct NestedTag {
     label: u8[..8] = [],
 }
 
-fn http::json_encode(v: const NestedTag&, out: u8[>..]&) { http::encode_json_struct(v, out); }
-fn http::json_decode(dst: NestedTag&, r: json::Reader&) { http::decode_json_struct(dst, r); }
-fn http::json_decode(dst: NestedTag[..4]&, r: json::Reader&) {
+fn wing_http::json_encode(v: const NestedTag&, out: u8[>..]&) { http::encode_json_struct(v, out); }
+fn wing_http::json_decode(dst: NestedTag&, r: json::Reader&) { http::decode_json_struct(dst, r); }
+fn wing_http::json_decode(dst: NestedTag[..4]&, r: json::Reader&) {
     http::decode_bounded_array<NestedTag[..4], NestedTag>(dst, r);
 }
 
@@ -477,19 +483,19 @@ struct LenientItem {
     note:      u8[..16]           = [],
 }
 
-fn http::json_decode_lenient(dst: GrowableReplyDto&, r: json::Reader&) {
+fn wing_http::json_decode_lenient(dst: GrowableReplyDto&, r: json::Reader&) {
     http::decode_json_struct_lenient(dst, r);
 }
 
-fn http::json_decode_lenient(dst: LenientChild&, r: json::Reader&) {
+fn wing_http::json_decode_lenient(dst: LenientChild&, r: json::Reader&) {
     http::decode_json_struct_lenient(dst, r);
 }
 
-fn http::json_decode_lenient(dst: LenientChild[..2]&, r: json::Reader&) {
+fn wing_http::json_decode_lenient(dst: LenientChild[..2]&, r: json::Reader&) {
     http::decode_bounded_array_lenient<LenientChild[..2], LenientChild>(dst, r);
 }
 
-fn http::json_decode_lenient(dst: LenientItem&, r: json::Reader&) {
+fn wing_http::json_decode_lenient(dst: LenientItem&, r: json::Reader&) {
     http::decode_json_struct_lenient(dst, r);
 }
 

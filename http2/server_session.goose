@@ -3,7 +3,7 @@
 
 // Sans-IO event-driven HTTP/2 server session with incremental streaming ingress/egress,
 // CONTINUATION reassembly, HPACK header codecs, and Rapid Reset defense (RFC 9113, RFC 7541).
-namespace http2;
+namespace wing_http2;
 
 import std;
 import core;
@@ -13,6 +13,11 @@ import .internal;
 import .framing;
 import .hpack;
 import .connection;
+
+namespace core = wing_core;
+namespace h2_internal = wing_h2_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- Session Public Limits & Constants -----------------------------------
 

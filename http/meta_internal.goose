@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/meta_internal.goose).
-namespace http_internal;
+namespace wing_http_internal;
 
 import std;
 import core;
@@ -17,6 +17,9 @@ import http.sfv;
 import http.status_diagnostics;
 import http.trace;
 import rfc.http;
+
+namespace core = wing_core;
+namespace http = wing_http;
 
 // ---- http/forwarded.goose internal helpers ----
 

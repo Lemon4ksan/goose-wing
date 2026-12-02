@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 9001 TLS 1.3-over-QUIC CRYPTO handshake engine with 0x0039 and pre-handshake SNI.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
@@ -21,6 +21,10 @@ import .handshake_io_client_internal;
 import .handshake_io_server_internal;
 import .backend_pure_internal;
 import .types;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 const QUIC_TLS_MAX_TP_LEN:     i64 = 2048;
 const QUIC_TLS_MAX_HS_MSG_LEN: i64 = 24576;

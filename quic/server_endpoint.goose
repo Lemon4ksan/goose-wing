@@ -4,7 +4,7 @@
 // Sans-IO multi-client QUIC server endpoint with DCID demultiplexing, RFC 9001 TLS CRYPTO
 // handshake, deferred SNI credentials, flow-controlled bidirectional/unidirectional streams,
 // 3x anti-amplification, and RFC 9002 PTO/loss recovery (RFC 9000, RFC 9001, RFC 9002).
-namespace quic;
+namespace wing_quic;
 
 import std;
 import core;
@@ -24,6 +24,11 @@ import .connection;
 import tls.types;
 import tls.record;
 import tls.quic_handshake;
+
+namespace core = wing_core;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 // ---- Public Endpoint Limits & Constants ------------------------------------
 

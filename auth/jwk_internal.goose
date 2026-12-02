@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal JWK JSON parsing, validation, and X.509 SPKI binding helpers.
-namespace auth_internal;
+namespace wing_auth_internal;
 
 import std;
 import json;
@@ -11,6 +11,11 @@ import tls.x509;
 import rfc.http;
 import .types;
 import .internal;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 fn jwk_key_type_to_string(kty: auth::JwkKeyType) -> const u8[:] {
     return match kty {

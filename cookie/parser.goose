@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Set-Cookie header parsing, date tokenization, and cookie URL models (RFC 6265bis).
-namespace cookie;
+namespace wing_cookie;
 
 import std;
 import core;
@@ -11,9 +11,13 @@ import .constants;
 import .canonical;
 import .psl;
 
+namespace cookie = wing_cookie;
+namespace cookie_internal = wing_cookie_internal;
+namespace core = wing_core;
+
 // ---- ingestion pipeline & set-cookie parser --------------------------------
 
-fn cookie_internal::normalize_default_domain(default_domain: const u8[:]) -> u8[..256], bool {
+fn wing_cookie_internal::normalize_default_domain(default_domain: const u8[:]) -> u8[..256], bool {
     var out: u8[..256] = [];
     let raw = default_domain.trim_byte('[').trim_byte(']');
     guard raw.len > 0 else { return out, true; }
@@ -96,7 +100,7 @@ fn parse_canonical_set_cookie(
 
 // ---- date parser -----------------------------------------------------------
 
-struct cookie_internal::DateParts {
+struct wing_cookie_internal::DateParts {
     hour:   i64 = 0,
     minute: i64 = 0,
     second: i64 = 0,
@@ -207,7 +211,7 @@ fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
     return parsed_url;
 }
 
-fn cookie_internal::split_url_host_and_path(rest_url: const u8[:]) -> const u8[:], const u8[:] {
+fn wing_cookie_internal::split_url_host_and_path(rest_url: const u8[:]) -> const u8[:], const u8[:] {
     let slash_idx = core::find_byteset(rest_url, "/?#");
     let host_part = if slash_idx >= 0 { rest_url[..slash_idx] } else { rest_url };
     let path_part = if slash_idx >= 0 && rest_url[slash_idx] == '/' {
@@ -224,7 +228,7 @@ fn cookie_internal::split_url_host_and_path(rest_url: const u8[:]) -> const u8[:
 // Example:
 //   host_part = "localhost:8080", port_out = 80
 //   returns: "localhost", port_out = 8080
-fn cookie_internal::extract_url_host_and_port_slice(host_part: const u8[:], port_out: i32&) -> const u8[:] {
+fn wing_cookie_internal::extract_url_host_and_port_slice(host_part: const u8[:], port_out: i32&) -> const u8[:] {
     guard host_part.len > 0 else { return ""; }
     if host_part[0] == '[' {
         let close_bracket = host_part.index_of_byte(']');
@@ -270,7 +274,7 @@ fn cookie_internal::extract_url_host_and_port_slice(host_part: const u8[:], port
 // Example:
 //   raw = "Wed, 09 Jun 2021 10:18:14 GMT"
 //   returns: DateParts{hour=10, minute=18, second=14, day=9, month=6, year=2021}, true
-fn cookie_internal::scan_date_tokens(raw: const u8[:]) -> cookie_internal::DateParts, bool {
+fn wing_cookie_internal::scan_date_tokens(raw: const u8[:]) -> cookie_internal::DateParts, bool {
     var parts = cookie_internal::DateParts { .. };
     var found_time = false;
     var found_dom = false;
@@ -303,7 +307,7 @@ fn cookie_internal::scan_date_tokens(raw: const u8[:]) -> cookie_internal::DateP
     return parts, found_time && found_dom && found_month && found_year;
 }
 
-fn cookie_internal::is_valid_calendar_date(parts: const cookie_internal::DateParts&) -> bool {
+fn wing_cookie_internal::is_valid_calendar_date(parts: const cookie_internal::DateParts&) -> bool {
     guard parts.month >= 1 && parts.month <= 12 else { return false; }
     guard parts.day >= 1 && parts.day <= core::days_in_month(parts.year, parts.month) else { return false; }
     guard parts.year >= 1601 && parts.year <= 9999 else { return false; }
@@ -313,7 +317,7 @@ fn cookie_internal::is_valid_calendar_date(parts: const cookie_internal::DatePar
     return true;
 }
 
-fn cookie_internal::is_date_delimiter(char_byte: u8) -> bool {
+fn wing_cookie_internal::is_date_delimiter(char_byte: u8) -> bool {
     return char_byte == 0x09 ||
            (char_byte >= 0x20 && char_byte <= 0x2F) ||
            (char_byte >= 0x3B && char_byte <= 0x40) ||
@@ -325,7 +329,7 @@ fn cookie_internal::is_date_delimiter(char_byte: u8) -> bool {
 //
 // Example:
 //   token = "08:49:37" -> returns: true, hour = 8, minute = 49, second = 37
-fn cookie_internal::try_parse_time(token: const u8[:], hour: i64&, minute: i64&, second: i64&) -> bool {
+fn wing_cookie_internal::try_parse_time(token: const u8[:], hour: i64&, minute: i64&, second: i64&) -> bool {
     guard token.len >= 5 else { return false; }
     let colon_pos1 = token.index_of_byte(':');
     guard colon_pos1 == 1 || colon_pos1 == 2 else { return false; }
@@ -358,7 +362,7 @@ fn cookie_internal::try_parse_time(token: const u8[:], hour: i64&, minute: i64&,
 //
 // Example:
 //   token = "06" -> returns: true, day = 6
-fn cookie_internal::try_parse_dom(token: const u8[:], day: i64&) -> bool {
+fn wing_cookie_internal::try_parse_dom(token: const u8[:], day: i64&) -> bool {
     guard token.len >= 1 && core::is_ascii_digit(token[0]) else { return false; }
     let d1 = token.len >= 2 && core::is_ascii_digit(token[1]);
     let d2 = token.len >= 3 && core::is_ascii_digit(token[2]);
@@ -374,7 +378,7 @@ fn cookie_internal::try_parse_dom(token: const u8[:], day: i64&) -> bool {
 //
 // Example:
 //   token = "Nov" -> returns: true, month = 11
-fn cookie_internal::try_parse_month(token: const u8[:], month: i64&) -> bool {
+fn wing_cookie_internal::try_parse_month(token: const u8[:], month: i64&) -> bool {
     let month_val = cookie_internal::parse_month_name(token);
     guard month_val > 0 else { return false; }
     month = month_val;
@@ -385,7 +389,7 @@ fn cookie_internal::try_parse_month(token: const u8[:], month: i64&) -> bool {
 //
 // Example:
 //   token = "94" -> returns: true, year = 1994
-fn cookie_internal::try_parse_year(token: const u8[:], year: i64&) -> bool {
+fn wing_cookie_internal::try_parse_year(token: const u8[:], year: i64&) -> bool {
     var digit_len: i64 = 0;
     while digit_len < token.len && digit_len < 5 {
         if core::is_ascii_digit(token[digit_len]) {
@@ -403,7 +407,7 @@ fn cookie_internal::try_parse_year(token: const u8[:], year: i64&) -> bool {
     return true;
 }
 
-fn cookie_internal::normalize_year(year: i64) -> i64 {
+fn wing_cookie_internal::normalize_year(year: i64) -> i64 {
     if year >= 70 && year <= 99 { return core::add_sat_i64(year, 1900); }
     if year >= 0 && year <= 69 { return core::add_sat_i64(year, 2000); }
     return year;
@@ -414,7 +418,7 @@ fn cookie_internal::normalize_year(year: i64) -> i64 {
 // Example:
 //   token = "Sept"
 //   returns: 9
-fn cookie_internal::parse_month_name(token: const u8[:]) -> i64 {
+fn wing_cookie_internal::parse_month_name(token: const u8[:]) -> i64 {
     guard token.len >= 3 else { return 0; }
 
     if token.eq_ascii_fold("jan") || token.eq_ascii_fold("january") { return 1; }
@@ -434,7 +438,7 @@ fn cookie_internal::parse_month_name(token: const u8[:]) -> i64 {
 }
 
 // Validates RFC 6265bis Section 5.6 cookie prefix attributes on `cookie_val`.
-fn cookie_internal::has_valid_prefix_attributes(
+fn wing_cookie_internal::has_valid_prefix_attributes(
     cookie_val:  const cookie::CanonicalCookie&,
     cookie_name: const u8[:],
 ) -> bool {
@@ -470,7 +474,7 @@ fn cookie_internal::has_valid_prefix_attributes(
 // Example:
 //   header_val = "session=xyz; Secure"
 //   returns: " Secure", ok = true
-fn cookie_internal::parse_payload_pair(
+fn wing_cookie_internal::parse_payload_pair(
     header_val: const u8[:],
     cookie_ref: cookie::CanonicalCookie&,
 ) -> const u8[:], bool {
@@ -500,7 +504,7 @@ fn cookie_internal::parse_payload_pair(
     return unparsed_attrs, true;
 }
 
-fn cookie_internal::apply_parsed_attribute(
+fn wing_cookie_internal::apply_parsed_attribute(
     cookie_ref:     cookie::CanonicalCookie&,
     raw_attr:       const u8[:],
     has_max_age:    bool&,
@@ -553,7 +557,7 @@ fn cookie_internal::apply_parsed_attribute(
     }
 }
 
-fn cookie_internal::apply_parsed_domain_attribute(
+fn wing_cookie_internal::apply_parsed_domain_attribute(
     cookie_ref:     cookie::CanonicalCookie&,
     attr_val:       const u8[:],
     default_domain: const u8[:],
@@ -604,7 +608,7 @@ fn apply_parsed_path_attribute(cookie_ref: CanonicalCookie&, attr_val: const u8[
     cookie_ref.has_path_attr = true;
 }
 
-fn cookie_internal::apply_parsed_max_age_attribute(
+fn wing_cookie_internal::apply_parsed_max_age_attribute(
     cookie_ref:  cookie::CanonicalCookie&,
     attr_val:    const u8[:],
     has_max_age: bool&,
@@ -638,7 +642,7 @@ fn cookie_internal::apply_parsed_max_age_attribute(
     cookie_ref.expires_utc = core::add_sat_i64(now_us, core::mul_sat_i64(capped_sec, 1000000));
 }
 
-fn cookie_internal::apply_parsed_expires_attribute(
+fn wing_cookie_internal::apply_parsed_expires_attribute(
     cookie_ref:  cookie::CanonicalCookie&,
     attr_val:    const u8[:],
     has_max_age: bool,
@@ -653,7 +657,7 @@ fn cookie_internal::apply_parsed_expires_attribute(
     cookie_ref.expires_utc = min(expires_us, core::add_sat_i64(now_us, cookie_internal::K_MAX_COOKIE_AGE_US));
 }
 
-inline fn cookie_internal::try_fallback_exact_host_only(
+inline fn wing_cookie_internal::try_fallback_exact_host_only(
     cookie_ref:     cookie::CanonicalCookie&,
     default_domain: const u8[:],
 ) -> bool {
@@ -664,7 +668,7 @@ inline fn cookie_internal::try_fallback_exact_host_only(
     return false;
 }
 
-inline fn cookie_internal::is_domain_syntax_invalid(domain: const u8[:]) -> bool {
+inline fn wing_cookie_internal::is_domain_syntax_invalid(domain: const u8[:]) -> bool {
     if domain.len == 0 || domain[core::sub_sat_i64(domain.len, 1)] == '.' || core::contains(domain, "..") {
         return true;
     }
@@ -676,7 +680,7 @@ inline fn cookie_internal::is_domain_syntax_invalid(domain: const u8[:]) -> bool
     return false;
 }
 
-fn cookie_internal::validate_parsed_domain(
+fn wing_cookie_internal::validate_parsed_domain(
     cookie_ref:     cookie::CanonicalCookie&,
     default_domain: const u8[:],
 ) -> bool {
@@ -715,7 +719,7 @@ struct Span {
     val_len:  u16 = 0,
 }
 
-fn cookie_internal::parse_kv_span_checked(
+fn wing_cookie_internal::parse_kv_span_checked(
     raw:        const u8[:],
     pair_start: i64,
     pair_end:   i64,
@@ -869,7 +873,7 @@ fn decode_percent<B>(src: const u8[:], out: B&) -> bool {
     return out.try_set(tmp[..]);
 }
 
-const cookie_internal::UPPER_HEX: u8[16] = [
+const wing_cookie_internal::UPPER_HEX: u8[16] = [
     '0', '1', '2', '3', '4', '5', '6', '7',
     '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
 ];

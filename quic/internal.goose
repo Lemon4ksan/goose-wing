@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for ACK recovery, congestion control, DPLPMTUD, migration, flow control, and streams.
-namespace quic_internal;
+namespace wing_quic_internal;
 
 import std;
 import core;
@@ -13,6 +13,10 @@ import .dplpmtud;
 import .migration;
 import .flow_control;
 import .stream;
+
+namespace core = wing_core;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
 
 // ---- ACK Frame, Loss Recovery & PTO Internal Helpers ---------------------
 
