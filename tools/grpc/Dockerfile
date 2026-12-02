@@ -21,7 +21,8 @@ RUN git clone --depth 1 https://github.com/aardappel/goose.git /tmp/goose-src &&
     cmake --build /tmp/goose-build --target goose --parallel && \
     mkdir -p /opt/goose && \
     cp /tmp/goose-build/goose /opt/goose/goose && \
-    cp -R /tmp/goose-src/stdlib /opt/goose/stdlib
+    cp -R /tmp/goose-src/stdlib /opt/goose/stdlib && \
+    if [ -d /tmp/goose-build/tcclib ]; then cp -R /tmp/goose-build/tcclib /opt/goose/tcclib; fi
 
 FROM ubuntu:24.04
 

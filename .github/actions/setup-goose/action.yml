@@ -16,7 +16,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/goose-bin
-        key: goose-master-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.goose_sha.outputs.sha }}
+        key: goose-master-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.goose_sha.outputs.sha }}
 
     - name: Install build tools (Linux)
       if: runner.os == 'Linux'
@@ -53,6 +53,11 @@ runs:
           cp "${RUNNER_TEMP}/goose-build/goose" "${RUNNER_TEMP}/goose-bin/goose"
         fi
         cp -R "${RUNNER_TEMP}/goose-src/stdlib" "${RUNNER_TEMP}/goose-bin/stdlib"
+        if [ -d "${RUNNER_TEMP}/goose-build/tcclib" ]; then
+          cp -R "${RUNNER_TEMP}/goose-build/tcclib" "${RUNNER_TEMP}/goose-bin/tcclib"
+        elif [ -d "${RUNNER_TEMP}/goose-build/Release/tcclib" ]; then
+          cp -R "${RUNNER_TEMP}/goose-build/Release/tcclib" "${RUNNER_TEMP}/goose-bin/tcclib"
+        fi
 
     - name: Add Goose binary to PATH
       shell: bash
