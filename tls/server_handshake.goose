@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Live TLS 1.3 Server Handshake Orchestrator over unified sans-IO TlsEndpoint engine.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import .backend_net_transport;
@@ -18,6 +18,10 @@ import .session;
 import .backend;
 import .backend_pure_internal;
 import .backend_transport_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // Reads and validates a single TLS 1.3 plaintext ClientHello handshake message from `fd` (RFC 8446 Section 4.1.2).
 // Clears `out_ch_msg` and returns false on timeout, I/O error, or malformed framing.

@@ -6,7 +6,7 @@
 // - Application Interceptors: Run once per logical call, observe uncompressed/unrouted intent,
 //   can rewrite/short-circuit.
 // - Network Interceptors: Run on each wire hop (redirects, retries, Alt-Svc racing), observe wire headers & transport.
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
@@ -14,6 +14,10 @@ import http.request;
 import http.headers;
 import http.trace;
 import .internal;
+
+namespace client_internal = wing_client_internal;
+namespace core = wing_core;
+namespace http = wing_http;
 
 // ---- Interceptor Bitmask Constants (64-bit register layout) --------------
 

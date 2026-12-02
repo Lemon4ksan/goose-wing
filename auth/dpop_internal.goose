@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal end-to-end DPoP proof verifier outputting parsed claims for replay protection.
-namespace auth_internal;
+namespace wing_auth_internal;
 
 import std;
 import core;
@@ -12,6 +12,9 @@ import .internal;
 import .dpop_leaf_internal;
 import .jwt_core;
 import .dpop_claims;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
 
 fn verify_dpop_proof_into_claims(
     jwt:             const u8[:],

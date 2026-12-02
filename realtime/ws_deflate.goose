@@ -3,7 +3,7 @@
 
 // RFC 7692 Compression Extensions for WebSocket (`permessage-deflate`) negotiation,
 // shared reactor-level compressor, and dedicated sliding-window compressor/decompressor.
-namespace realtime;
+namespace wing_realtime;
 
 import std;
 import core;
@@ -11,6 +11,10 @@ import rfc.ws;
 import .internal;
 import .ws_pmd_internal;
 import .websocket;
+
+namespace core = wing_core;
+namespace realtime_internal = wing_realtime_internal;
+namespace rfc = wing_rfc;
 
 // Compression options matching uWebSockets CompressOptions
 const WS_COMPRESS_DISABLED:            u16 = 0;

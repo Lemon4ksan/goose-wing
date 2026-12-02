@@ -4,7 +4,7 @@
 // HTTP/2 HPACK Header Compression and 256-State Huffman FSM (RFC 7541, RFC 9113 Section 8.2).
 // Implements 16 KiB L1-cache Huffman decoding FSM, zero-allocation ring-buffer dynamic table,
 // integer shift overflow protection (Trail of Bits FIND-401), and RFC 9113 header field validation.
-namespace http2;
+namespace wing_http2;
 
 import std;
 import core;
@@ -13,6 +13,11 @@ import rfc.huffman;
 import .hpack_tables_internal;
 import .hpack_internal;
 import http.headers;
+
+namespace core = wing_core;
+namespace h2_internal = wing_h2_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- hpack public constants ----------------------------------------------
 

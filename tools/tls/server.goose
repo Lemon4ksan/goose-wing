@@ -7,6 +7,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace tls = wing_tls;
+
 // RFC 8446 Section 6.2: Alert Descriptions used for fail-closed state-machine rejections.
 const TLS_ALERT_LEVEL_FATAL:        u8  = 2;
 const TLS_ALERT_UNEXPECTED_MESSAGE: u8  = 10;

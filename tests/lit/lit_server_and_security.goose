@@ -10,6 +10,20 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace quic = wing_quic;
+namespace quic_internal = wing_quic_internal;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+
 // ============================================================================
 // 1. verify_backpressure_fsm (1/8)
 // ============================================================================

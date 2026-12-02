@@ -10,6 +10,11 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import json;
 import wing from "../..";
 
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+
 fn make_test_p256_priv() -> u8[32] {
     return [
         0xc9, 0xaf, 0xa9, 0xd8, 0x45, 0xba, 0x75, 0x16,

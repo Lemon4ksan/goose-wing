@@ -5,13 +5,17 @@
 // Implements active background health probing, HTTP wire probe generation,
 // response status code validation, consecutive success/failure thresholds,
 // and state machine transitions: UP, DOWN, PROBING (RFC 9110).
-namespace proxy;
+namespace wing_proxy;
 
 import std;
 import core;
 import tls.types;
 import .load_balancer;
 import .internal;
+
+namespace core = wing_core;
+namespace proxy_internal = wing_proxy_internal;
+namespace tls = wing_tls;
 
 enum HealthState {
     Up,

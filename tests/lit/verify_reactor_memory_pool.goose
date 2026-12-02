@@ -9,6 +9,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace server = wing_server;
+namespace wire = wing_wire;
+
 struct SplitKeepAliveStage {
     c1_fd:                 i64 = -1,
     c2_fd:                 i64 = -1,
@@ -21,7 +27,7 @@ struct SplitKeepAliveStage {
     hits_third:            i32 = 0,
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     stage: SplitKeepAliveStage&,
     phase: wire::ServerHookPhase,
     _cfg:  server::ServerPipelineConfig&,

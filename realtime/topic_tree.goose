@@ -7,7 +7,7 @@
 // - Single-level wildcard '+' matches any individual topic segment
 // - Zero-Heap Subscription Pool (4096 subscriptions, 256 buckets)
 // - Single-Pass Server Frame Encoding: serializes RFC 6455 frame once for all subscribers
-namespace realtime;
+namespace wing_realtime;
 
 import std;
 import core;
@@ -17,6 +17,11 @@ import .internal;
 import .pubsub_wt_internal;
 import .websocket;
 import .ws_deflate;
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace realtime_internal = wing_realtime_internal;
+namespace rfc = wing_rfc;
 
 // Matches an MQTT topic pattern (with optional '+' and '#' wildcards) against a concrete topic name.
 fn match_topic(pattern: const u8[:], topic: const u8[:]) -> bool {

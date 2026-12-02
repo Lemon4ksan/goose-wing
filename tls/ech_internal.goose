@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal Encrypted Client Hello (ECH, RFC 9849) config parsing and FSM helpers.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -10,6 +10,10 @@ import .internal;
 import .record;
 import .key_schedule;
 import .types;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 enum EchEntryStatus {
     Accepted,

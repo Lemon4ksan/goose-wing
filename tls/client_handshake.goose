@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Live TLS 1.3 Client Handshake Orchestrator over unified sans-IO TlsEndpoint engine.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import .backend_net_transport;
@@ -14,6 +14,8 @@ import .session;
 import .backend;
 import .backend_pure_internal;
 import .backend_transport_internal;
+
+namespace tls_internal = wing_tls_internal;
 
 // Executes full TLS 1.3 client handshake over raw TCP socket, returning slot index (RFC 8446 §4).
 fn client_handshake(fd: i64, config: const ClientHandshakeConfig&) -> u16, bool {

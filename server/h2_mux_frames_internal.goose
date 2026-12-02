@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/2 inbound frame validators and decoders (RFC 9113 SETTINGS, WINDOW_UPDATE, HEADERS, DATA).
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -20,6 +20,12 @@ import .pipeline;
 import .pipeline_internal;
 import .router_internal;
 import .h2_mux_types_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
 
 const MAX_H2_CONN_SPILL_SLABS: i64 = 4;
 

@@ -6,7 +6,7 @@
 // - Connection Pools (preventing cross-site socket reuse and timing attacks)
 // - DNS Cache partitioning (preventing DNS cache side-channel sniffing)
 // - Cookie Jar partitioning (RFC 6265bis Partitioned / CHIPS cookies)
-namespace net;
+namespace wing_net;
 
 import std;
 import core;

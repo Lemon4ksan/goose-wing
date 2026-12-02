@@ -2,12 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal prepared-key AES-GCM record helpers and QUIC level dispatch for `tls`.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
 import .internal;
 import .record;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 // Seals a TLS 1.3 record using pre-expanded `aes_ctx`, writing header, ciphertext, and 16-byte tag in-place.
 fn record_seal_aes_gcm_prepared_into(

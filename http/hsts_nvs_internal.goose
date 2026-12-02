@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/hsts_nvs_internal.goose).
-namespace http_internal;
+namespace wing_http_internal;
 
 import std;
 import core;
@@ -16,6 +16,10 @@ import http.sfv;
 import http.sfv_sig_internal;
 import http.sfv_wire_internal;
 import rfc.http;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- http/hsts.goose internal helpers ----
 

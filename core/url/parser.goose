@@ -2,9 +2,11 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // WHATWG URL Standard state machine parser and IPv6 canonicalization.
-namespace core;
+namespace wing_core;
 
 import std;
+
+namespace core = wing_core;
 
 // ---- internal whatwg url parser implementation -----------------------------
 

@@ -4,7 +4,7 @@
 // ECDSA and ECDH over NIST P-256 (secp256r1) and P-384 (secp384r1).
 // Backed by SorinS/goose-crypto (precomputed P-256 table and fixed-width 64-bit Montgomery engine)
 // with cached module-level Curve parameters and DSE-proof stack scrubbing.
-namespace core;
+namespace wing_core;
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";

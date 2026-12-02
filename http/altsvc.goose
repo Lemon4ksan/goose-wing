@@ -6,13 +6,16 @@
 // - Supports `h3=":443"; ma=86400; persist=1`, `clear`, multiple alternative entries
 // - Manages per-origin alternative service mapping with TTL (`ma`) and failure backoff
 // - Promotes TCP (H1/H2) connections to UDP (HTTP/3 / QUIC)
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import .headers.lexical;
 import .mime;
 import http.ext_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
 
 // ---- Alt-Svc Models & Constants -----------------------------------------
 

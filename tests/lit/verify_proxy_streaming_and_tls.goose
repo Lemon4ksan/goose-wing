@@ -11,6 +11,13 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace proxy = wing_proxy;
+namespace proxy_internal = wing_proxy_internal;
+namespace tls = wing_tls;
+
 fn send_all_plain(fd: i64, data: const u8[:]) -> bool {
     var sent_total: i64 = 0;
     while sent_total < data.len {

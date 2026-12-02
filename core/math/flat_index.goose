@@ -4,7 +4,7 @@
 // Open-addressed index table with backward-shift deletion.
 // Designed for power-of-two capacity bucket slices (`FlatIndexBucket[1 << k]`) using `& mask`
 // indexing, ABA generation counters, and single-pass GetOrPut probing.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math.bits;

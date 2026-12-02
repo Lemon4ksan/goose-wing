@@ -8,6 +8,14 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace server = wing_server;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
+
 fn format_ms_x100<B>(ns: i64, out: B&) {
     let clamped = max(ns, 0) as u64;
     let scaled = core::div_euclid_i64(clamped as i64, 10000) as u64;
@@ -40,7 +48,7 @@ struct UserApiStage {
     _unused: i32 = 0,
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     _stage: UserApiStage&,
     phase:  wire::ServerHookPhase,
     cfg:    server::ServerPipelineConfig&,

@@ -2,11 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal native C-shim FFI bindings and flag/enum conversions for OpenSSL/Schannel backends.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
 import .types;
+
+namespace core = wing_core;
+namespace tls = wing_tls;
 
 const NATIVE_KIND_PURE: i32 = 0;
 

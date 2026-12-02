@@ -3,7 +3,7 @@
 
 // Constant-time branchless arithmetic, bit masking, and bounds clamping.
 // Protects against timing side-channel attacks and CPU branch mispredictions.
-namespace core;
+namespace wing_core;
 
 import std;
 

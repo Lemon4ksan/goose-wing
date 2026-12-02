@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/message_internal.goose).
-namespace http_internal;
+namespace wing_http_internal;
 
 import std;
 import core;
@@ -19,6 +19,9 @@ import http.request;
 import http.response;
 import http.trace;
 import json;
+
+namespace core = wing_core;
+namespace http = wing_http;
 
 // ---- http/bind.goose internal helpers ----
 

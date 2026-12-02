@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // OAuth 2.0 DPoP proof creation, request attachment, and replay protection (RFC 9449).
-namespace auth;
+namespace wing_auth;
 
 import std;
 import core;
@@ -14,6 +14,11 @@ import .internal;
 import .dpop_leaf_internal;
 import .dpop_claims;
 import .dpop_internal;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // RFC 9449 Section 4.2: Creates an Ed25519 DPoP proof JWT with embedded JWK into `out`.
 fn create_dpop_proof<B>(

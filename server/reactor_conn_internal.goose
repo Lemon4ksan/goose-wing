@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal reactor state, pooled buffers, SoA slot lifecycle, TLS ciphertext ring, timeouts, and accept/drain.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import slice_pool;
@@ -53,6 +53,14 @@ import .server_transport_internal;
 import .reactor;
 import .async_reactor;
 import .reactor_io_internal;
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
 
 struct PooledBufSpan {
     off: i32 = 0,

@@ -5,7 +5,7 @@
 // and HTTP/3 UDP datagram server engine.
 // Encapsulates worker-local SoAConnTable, slice_pool<u8> leftover preservation,
 // and lazily materialized HTTP/2 session slots behind zero-cost UFCS methods.
-namespace server;
+namespace wing_server;
 
 import std;
 import slice_pool;
@@ -30,6 +30,17 @@ import .h1_codec;
 import .h1_codec_internal;
 import .internal;
 import .cork;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
 
 const REACTOR_MAX_H2_SESSIONS: i64 = 128;
 

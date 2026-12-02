@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Protocol-agnostic zero-allocation resilience middleware layers (Service<Req, Res> combinators).
-namespace wire;
+namespace wing_wire;
 
 import std;
 import core;
 import .pipeline;
 import rfc.http;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // Default error code returned when a retry loop terminates without a valid attempt.
 const SERVICE_ERR_EXCHANGE_ABORTED: i32 = -1;

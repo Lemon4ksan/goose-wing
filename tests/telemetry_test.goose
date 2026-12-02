@@ -12,6 +12,9 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace http = wing_http;
+namespace server = wing_server;
+
 recursive fn fill_transient_scratch(dst: u8[>..]&, count: i64, depth: i32) -> i64 {
     if depth <= 0 {
         for i in count {

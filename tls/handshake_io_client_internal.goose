@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal live TLS 1.3 client handshake flight, HRR, certificate verification, and key setup.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -32,6 +32,11 @@ import .session;
 import .handshake_wire_internal;
 import .session_slot_internal;
 import .session_wire_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
 
 // Parses and validates intermediate X.509 certificates after the leaf entry (`idx = 1..parse_limit-1`).
 //

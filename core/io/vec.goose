@@ -4,7 +4,7 @@
 // Vectorized Scatter/Gather I/O abstractions (IoVec & IoVecArray).
 // Enables zero-allocation aggregation of multiple memory buffers (headers, frames, payload chunks)
 // for atomic or batched network transmission (writev / WSASend semantics) without intermediate copying.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.io.types;

@@ -7,6 +7,13 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace server = wing_server;
+namespace wire = wing_wire;
+
 struct ChaosEchoStage {
     active:           bool = true,
     flaky_calls:      u64  = 0,
@@ -124,7 +131,7 @@ fn handle_keepalive_chaos_stage(stage: ChaosEchoStage&, res: http::Response&) ->
     return wire::StageVerdict.ShortCircuit { status_code: 200 };
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     stage: ChaosEchoStage&,
     phase: wire::ServerHookPhase,
     _cfg:  server::ServerPipelineConfig&,

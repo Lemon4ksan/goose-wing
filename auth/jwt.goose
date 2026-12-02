@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // JSON Web Token (JWT/JWS) signing, parsing, and verification (RFC 7515 / RFC 7519 / RFC 8725).
-namespace auth;
+namespace wing_auth;
 
 import std;
 import json;
@@ -12,6 +12,10 @@ import .types;
 import .internal;
 import .jwt_core;
 import .jwt_internal;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // Parses a JOSE header JSON object into `out_header`, resetting `out_header` on failure (RFC 7515 §4).
 //

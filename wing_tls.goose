@@ -3,7 +3,7 @@
 
 // Standalone 100% Sans-IO TLS 1.3, X.509/PKI, ECH, ML-KEM-768, TlsEndpoint, and generic TlsIoStream<Io>.
 // Zero dependency on net, HTTP, QUIC, cookies, or sockets; embeds over any <Io> transport.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";

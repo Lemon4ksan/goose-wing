@@ -3,7 +3,7 @@
 
 // Standalone zero-allocation HTTP server engine, wire protocol serializer, and connection coordinator.
 // Conforms to RFC 9110 (HTTP Semantics), RFC 9112 (HTTP/1.1 Framing), and RFC 9113 (HTTP/2 Preface Detection).
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
@@ -30,6 +30,17 @@ import .h1_codec_internal;
 import .pipeline_internal;
 import .router_internal;
 import .reactor;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
 
 struct WsRouteEntry {
     path:     u8[..128]            = [],

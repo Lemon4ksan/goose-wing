@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Pseudorandom number generators and Lemire fast-range reduction.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math.ct;

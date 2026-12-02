@@ -8,6 +8,15 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace net = wing_net;
+namespace server = wing_server;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 fn test_csprng_windows_and_posix() {
     var r1: u8[32] = [0; 32];
     var r2: u8[32] = [0; 32];

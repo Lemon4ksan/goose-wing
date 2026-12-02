@@ -2,13 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Public Suffix List (Mozilla PSL) DAFSA query primitives and DNS label validation (RFC 1034, RFC 6265).
-namespace rfc;
+namespace wing_rfc;
 
 import std;
 import core;
 import .dafsa;
 
-fn rfc_internal::is_invalid_psl_domain_syntax(trimmed: const u8[:]) -> bool {
+namespace core = wing_core;
+namespace rfc_internal = wing_rfc_internal;
+
+fn wing_rfc_internal::is_invalid_psl_domain_syntax(trimmed: const u8[:]) -> bool {
     if !core::is_ip_address_literal(trimmed)
         && (core::contains(trimmed, "..") || trimmed.contains_byte(':')) {
         return true;
@@ -22,7 +25,7 @@ fn rfc_internal::is_invalid_psl_domain_syntax(trimmed: const u8[:]) -> bool {
 }
 
 // RFC 1034 Section 3.1: Name space specifications and terminology - Total length <= 253 octets and labels 1..63 octets.
-fn rfc_internal::has_valid_dns_label_lengths(domain: const u8[:]) -> bool {
+fn wing_rfc_internal::has_valid_dns_label_lengths(domain: const u8[:]) -> bool {
     guard domain.len > 0 && domain.len <= 253 else {
         return false;
     }
@@ -41,7 +44,7 @@ fn rfc_internal::has_valid_dns_label_lengths(domain: const u8[:]) -> bool {
 
 // Validates that `domain` is non-empty, <= 253 ASCII bytes, valid UTF-8, has no leading
 // or trailing '.', has no empty '..' labels, is not an IP literal, and normalizes to lowercase.
-fn rfc_internal::validate_and_lowercase_psl_domain(domain: const u8[:]) -> u8[..256], bool {
+fn wing_rfc_internal::validate_and_lowercase_psl_domain(domain: const u8[:]) -> u8[..256], bool {
     var out: u8[..256] = [];
     guard domain.len > 0 && domain.len <= 256 else {
         return out, false;
@@ -81,7 +84,7 @@ fn rfc_internal::validate_and_lowercase_psl_domain(domain: const u8[:]) -> u8[..
 //   domain = "foo.ck"  -> returns true (*.ck wildcard)
 //   domain = "www.ck"  -> returns false (!www.ck exception)
 //   domain = ".com"    -> returns false (leading dot rejected)
-const rfc_internal::PSL_FALLBACK_ICANN_SUFFIXES: const u8[:][36] = [
+const wing_rfc_internal::PSL_FALLBACK_ICANN_SUFFIXES: const u8[:][36] = [
     "com.au", "net.au", "org.au", "edu.au", "gov.au", "asn.au", "id.au",
     "co.uk", "org.uk", "gov.uk", "ac.uk", "me.uk", "net.uk", "ltd.uk", "plc.uk",
     "co.jp", "ne.jp", "or.jp", "ac.jp", "ad.jp", "ed.jp", "go.jp", "gr.jp", "lg.jp",
@@ -89,7 +92,7 @@ const rfc_internal::PSL_FALLBACK_ICANN_SUFFIXES: const u8[:][36] = [
     "co.nz", "co.za", "co.kr", "com.sg",
 ];
 
-const rfc_internal::PSL_FALLBACK_PRIVATE_SUFFIXES: const u8[:][26] = [
+const wing_rfc_internal::PSL_FALLBACK_PRIVATE_SUFFIXES: const u8[:][26] = [
     "s3.amazonaws.com", "compute.amazonaws.com", "amazonaws.com",
     "pages.dev", "workers.dev", "r2.dev", "netlify.app", "web.app",
     "firebaseapp.com", "eu.org", "herokuapp.com", "herokudns.com",
@@ -99,7 +102,7 @@ const rfc_internal::PSL_FALLBACK_PRIVATE_SUFFIXES: const u8[:][26] = [
     "railway.app", "trycloudflare.com", "ngrok-free.app",
 ];
 
-fn rfc_internal::psl_find_fallback_multi_label_suffix(
+fn wing_rfc_internal::psl_find_fallback_multi_label_suffix(
     norm: const u8[:],
 ) -> const u8[:], bool, bool {
     var best_len: i64 = 0;

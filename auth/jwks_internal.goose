@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal JWKS JSON parsing, serialization, and verification dispatch helpers.
-namespace auth_internal;
+namespace wing_auth_internal;
 
 import std;
 import json;
@@ -15,6 +15,9 @@ import .jwt_core;
 import .jwt_internal;
 import .jwt;
 import .jwk;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
 
 // Parses JWK core type members ("kty", "crv", "alg") from JSON reader (RFC 7517 §4).
 //

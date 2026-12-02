@@ -10,6 +10,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 fn all_bytes_zero(buf: const u8[:]) -> bool {
     for b in buf {
         if b != 0 {

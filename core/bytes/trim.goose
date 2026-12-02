@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Zero-heap, zero-copy sub-slicing whitespace and byte trimming operations.
-namespace core;
+namespace wing_core;
 
 import std;
 

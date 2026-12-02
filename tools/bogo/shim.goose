@@ -9,6 +9,11 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import os;
 import wing from "../..";
 
+namespace core = wing_core;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+
 const BOGO_EXIT_OK:            i32 = 0;
 const BOGO_EXIT_FAIL:          i32 = 1;
 const BOGO_EXIT_UNIMPLEMENTED: i32 = 89;

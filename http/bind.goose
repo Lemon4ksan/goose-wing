@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Declarative zero-allocation request binding (Query, Headers, Params, Cookies, JSON) via const for.
-namespace http;
+namespace wing_http;
 
 import std;
 import json;
@@ -15,6 +15,12 @@ import .dto;
 import .request;
 import .secret;
 import http.message_internal;
+
+namespace core = wing_core;
+namespace dto = wing_dto;
+namespace http = wing_http;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- zero-allocation route parameter spans ---------------------------------
 
@@ -294,35 +300,35 @@ const MIN_BEARER_CAP_BYTES: i64 = 4096;
 
 // Zeroization and JSON-decode skip bridges so `zeroize_struct_secrets` and
 // `bind_json_member` compile cleanly across all `dto::*` wrapper fields.
-fn dto::zeroize_if_secret<T>(v: dto::Path<T>&) { http::zeroize_field_val(v.val); }
-fn dto::zeroize_if_secret<T>(v: dto::Query<T>&) { http::zeroize_field_val(v.val); }
-fn dto::zeroize_if_secret<T>(v: dto::Header<T>&) { http::zeroize_field_val(v.val); }
-fn dto::zeroize_if_secret<T>(v: dto::Cookie<T>&) { http::zeroize_field_val(v.val); }
-fn dto::zeroize_if_secret<B>(v: dto::Bearer<B>&) { http::zeroize_field_val(v.val); }
-fn dto::zeroize_if_secret(_v: dto::ClientIp&) {}
+fn wing_dto::zeroize_if_secret<T>(v: dto::Path<T>&) { http::zeroize_field_val(v.val); }
+fn wing_dto::zeroize_if_secret<T>(v: dto::Query<T>&) { http::zeroize_field_val(v.val); }
+fn wing_dto::zeroize_if_secret<T>(v: dto::Header<T>&) { http::zeroize_field_val(v.val); }
+fn wing_dto::zeroize_if_secret<T>(v: dto::Cookie<T>&) { http::zeroize_field_val(v.val); }
+fn wing_dto::zeroize_if_secret<B>(v: dto::Bearer<B>&) { http::zeroize_field_val(v.val); }
+fn wing_dto::zeroize_if_secret(_v: dto::ClientIp&) {}
 
-fn dto::json_decode<T>(_dst: dto::Path<T>&, r: json::Reader&) { json::skip(r); }
-fn dto::json_decode<T>(_dst: dto::Query<T>&, r: json::Reader&) { json::skip(r); }
-fn dto::json_decode<T>(_dst: dto::Header<T>&, r: json::Reader&) { json::skip(r); }
-fn dto::json_decode<T>(_dst: dto::Cookie<T>&, r: json::Reader&) { json::skip(r); }
-fn dto::json_decode<B>(_dst: dto::Bearer<B>&, r: json::Reader&) { json::skip(r); }
-fn dto::json_decode(_dst: dto::ClientIp&, r: json::Reader&) { json::skip(r); }
+fn wing_dto::json_decode<T>(_dst: dto::Path<T>&, r: json::Reader&) { json::skip(r); }
+fn wing_dto::json_decode<T>(_dst: dto::Query<T>&, r: json::Reader&) { json::skip(r); }
+fn wing_dto::json_decode<T>(_dst: dto::Header<T>&, r: json::Reader&) { json::skip(r); }
+fn wing_dto::json_decode<T>(_dst: dto::Cookie<T>&, r: json::Reader&) { json::skip(r); }
+fn wing_dto::json_decode<B>(_dst: dto::Bearer<B>&, r: json::Reader&) { json::skip(r); }
+fn wing_dto::json_decode(_dst: dto::ClientIp&, r: json::Reader&) { json::skip(r); }
 
 // Source-kind identification via receiver-namespace UFCS.
 fn ingest_source_kind<T>(_v: const T&) -> u8 { return INGEST_SRC_JSON_BODY; }
 fn field_ingest_source_kind<T>(v: const T&) -> u8 { return v.ingest_source_kind(); }
-fn dto::ingest_source_kind<T>(_v: const dto::Path<T>&) -> u8 { return http::INGEST_SRC_PATH; }
-fn dto::ingest_source_kind<T>(_v: const dto::Query<T>&) -> u8 { return http::INGEST_SRC_QUERY; }
-fn dto::ingest_source_kind<T>(_v: const dto::Header<T>&) -> u8 { return http::INGEST_SRC_HEADER; }
-fn dto::ingest_source_kind<T>(_v: const dto::Cookie<T>&) -> u8 { return http::INGEST_SRC_COOKIE; }
-fn dto::ingest_source_kind<B>(_v: const dto::Bearer<B>&) -> u8 { return http::INGEST_SRC_BEARER; }
-fn dto::ingest_source_kind(_v: const dto::ClientIp&) -> u8 { return http::INGEST_SRC_CLIENT_IP; }
+fn wing_dto::ingest_source_kind<T>(_v: const dto::Path<T>&) -> u8 { return http::INGEST_SRC_PATH; }
+fn wing_dto::ingest_source_kind<T>(_v: const dto::Query<T>&) -> u8 { return http::INGEST_SRC_QUERY; }
+fn wing_dto::ingest_source_kind<T>(_v: const dto::Header<T>&) -> u8 { return http::INGEST_SRC_HEADER; }
+fn wing_dto::ingest_source_kind<T>(_v: const dto::Cookie<T>&) -> u8 { return http::INGEST_SRC_COOKIE; }
+fn wing_dto::ingest_source_kind<B>(_v: const dto::Bearer<B>&) -> u8 { return http::INGEST_SRC_BEARER; }
+fn wing_dto::ingest_source_kind(_v: const dto::ClientIp&) -> u8 { return http::INGEST_SRC_CLIENT_IP; }
 
 fn has_bearer_min_cap<B>(buf: const B&) -> bool {
     return buf.cap >= MIN_BEARER_CAP_BYTES;
 }
 
-fn core::has_bearer_min_cap<B>(sec: const core::Secret<B>&) -> bool {
+fn wing_core::has_bearer_min_cap<B>(sec: const core::Secret<B>&) -> bool {
     return sec.val.cap >= http::MIN_BEARER_CAP_BYTES;
 }
 
@@ -334,13 +340,13 @@ fn reset_optional_or_req_val<T>(_dst: T&) -> bool {
     return false;
 }
 
-fn core::reset_optional_or_req_val<T>(dst: core::Opt<T>&) -> bool {
+fn wing_core::reset_optional_or_req_val<T>(dst: core::Opt<T>&) -> bool {
     dst.present = false;
     dst.value = default<T>();
     return true;
 }
 
-fn core::reset_optional_or_req_val<B>(_dst: core::Secret<B>&) -> bool {
+fn wing_core::reset_optional_or_req_val<B>(_dst: core::Secret<B>&) -> bool {
     return false;
 }
 
@@ -352,7 +358,7 @@ fn bind_present_optional_or_req<T>(dst: T&, raw_val: const u8[:]) -> bool {
     return parse_query_field_val(dst, raw_val);
 }
 
-fn core::bind_present_optional_or_req<T>(dst: core::Opt<T>&, raw_val: const u8[:]) -> bool {
+fn wing_core::bind_present_optional_or_req<T>(dst: core::Opt<T>&, raw_val: const u8[:]) -> bool {
     var parsed = default<T>();
     guard http::parse_query_field_val(parsed, raw_val) else { return false; }
     dst.value = copy(parsed);
@@ -360,7 +366,7 @@ fn core::bind_present_optional_or_req<T>(dst: core::Opt<T>&, raw_val: const u8[:
     return true;
 }
 
-fn core::bind_present_optional_or_req<B>(dst: core::Secret<B>&, raw_val: const u8[:]) -> bool {
+fn wing_core::bind_present_optional_or_req<B>(dst: core::Secret<B>&, raw_val: const u8[:]) -> bool {
     return core::query_parse(dst, raw_val);
 }
 
@@ -395,7 +401,7 @@ fn field_bind_non_body<T>(
     return dst.bind_ingest_non_body_field(name, req, params, route_path, peer_ip, vp, has_auth_err);
 }
 
-fn dto::bind_ingest_non_body_field<T>(
+fn wing_dto::bind_ingest_non_body_field<T>(
     dst:           dto::Path<T>&,
     name:          const u8[:],
     _req:          const http::Request&,
@@ -411,7 +417,7 @@ fn dto::bind_ingest_non_body_field<T>(
     return http::check_field(vp, ok_p, loc, name, "invalid_path_param", "missing or invalid path parameter");
 }
 
-fn dto::bind_ingest_non_body_field<T>(
+fn wing_dto::bind_ingest_non_body_field<T>(
     dst:           dto::Query<T>&,
     name:          const u8[:],
     req:           const http::Request&,
@@ -434,7 +440,7 @@ fn dto::bind_ingest_non_body_field<T>(
     return http::check_field(vp, ok_q, loc, name, "invalid_query_param", "missing or invalid query parameter");
 }
 
-fn dto::bind_ingest_non_body_field<T>(
+fn wing_dto::bind_ingest_non_body_field<T>(
     dst:           dto::Header<T>&,
     name:          const u8[:],
     req:           const http::Request&,
@@ -459,7 +465,7 @@ fn dto::bind_ingest_non_body_field<T>(
     return http::check_field(vp, ok_h, loc, prop, "invalid_header", "missing or invalid request header");
 }
 
-fn dto::bind_ingest_non_body_field<T>(
+fn wing_dto::bind_ingest_non_body_field<T>(
     dst:           dto::Cookie<T>&,
     name:          const u8[:],
     req:           const http::Request&,
@@ -480,7 +486,7 @@ fn dto::bind_ingest_non_body_field<T>(
     return http::check_field(vp, ok_c, loc, name, "invalid_cookie", "missing or invalid cookie");
 }
 
-fn dto::bind_ingest_non_body_field<B>(
+fn wing_dto::bind_ingest_non_body_field<B>(
     dst:          dto::Bearer<B>&,
     _name:        const u8[:],
     req:          const http::Request&,
@@ -505,7 +511,7 @@ fn dto::bind_ingest_non_body_field<B>(
     return http::check_field(vp, ok_b, loc, "Authorization", "invalid_bearer", "missing or invalid bearer token");
 }
 
-fn dto::bind_ingest_non_body_field(
+fn wing_dto::bind_ingest_non_body_field(
     dst:           dto::ClientIp&,
     _name:         const u8[:],
     _req:          const http::Request&,
@@ -582,35 +588,35 @@ fn ingest_dto<T>(
     return true;
 }
 
-fn dto::zeroize_if_secret<B>(v: dto::NonEmpty<B>&) { http::zeroize_field_val(v.val); }
-fn dto::zeroize_if_secret<T>(_v: dto::Positive<T>&) {}
-fn dto::ingest_source_kind<B>(_v: const dto::NonEmpty<B>&) -> u8 { return http::INGEST_SRC_JSON_BODY; }
-fn dto::ingest_source_kind<T>(_v: const dto::Positive<T>&) -> u8 { return http::INGEST_SRC_JSON_BODY; }
+fn wing_dto::zeroize_if_secret<B>(v: dto::NonEmpty<B>&) { http::zeroize_field_val(v.val); }
+fn wing_dto::zeroize_if_secret<T>(_v: dto::Positive<T>&) {}
+fn wing_dto::ingest_source_kind<B>(_v: const dto::NonEmpty<B>&) -> u8 { return http::INGEST_SRC_JSON_BODY; }
+fn wing_dto::ingest_source_kind<T>(_v: const dto::Positive<T>&) -> u8 { return http::INGEST_SRC_JSON_BODY; }
 
-fn dto::json_encode<B>(v: const dto::NonEmpty<B>&, out: u8[>..]&) {
+fn wing_dto::json_encode<B>(v: const dto::NonEmpty<B>&, out: u8[>..]&) {
     http::encode_json_field_val(v.val, out);
 }
 
-fn dto::json_decode<B>(dst: dto::NonEmpty<B>&, r: json::Reader&) {
+fn wing_dto::json_decode<B>(dst: dto::NonEmpty<B>&, r: json::Reader&) {
     http::decode_json_field_val(dst.val, r);
     if r.error.len == 0 && dst.val.len == 0 {
         json::fail(r, "expected non-empty value");
     }
 }
 
-fn dto::query_parse<B>(dst: dto::NonEmpty<B>&, raw: const u8[:]) -> bool {
+fn wing_dto::query_parse<B>(dst: dto::NonEmpty<B>&, raw: const u8[:]) -> bool {
     return raw.len > 0 && http::parse_query_field_val(dst.val, raw) && dst.val.len > 0;
 }
 
-fn dto::query_format<B, Out>(v: const dto::NonEmpty<B>&, out: Out&) -> bool {
+fn wing_dto::query_format<B, Out>(v: const dto::NonEmpty<B>&, out: Out&) -> bool {
     return http::format_query_field_val(v.val, out);
 }
 
-fn dto::json_encode<T>(v: const dto::Positive<T>&, out: u8[>..]&) {
+fn wing_dto::json_encode<T>(v: const dto::Positive<T>&, out: u8[>..]&) {
     http::encode_json_field_val(v.val, out);
 }
 
-fn dto::json_decode<T>(dst: dto::Positive<T>&, r: json::Reader&) {
+fn wing_dto::json_decode<T>(dst: dto::Positive<T>&, r: json::Reader&) {
     var parsed = default<T>();
     http::decode_json_field_val(parsed, r);
     if r.error.len == 0 && parsed <= default<T>() {
@@ -622,14 +628,14 @@ fn dto::json_decode<T>(dst: dto::Positive<T>&, r: json::Reader&) {
     }
 }
 
-fn dto::query_parse<T>(dst: dto::Positive<T>&, raw: const u8[:]) -> bool {
+fn wing_dto::query_parse<T>(dst: dto::Positive<T>&, raw: const u8[:]) -> bool {
     var parsed = default<T>();
     guard http::parse_query_field_val(parsed, raw) && parsed > default<T>() else { return false; }
     dst.val = parsed;
     return true;
 }
 
-fn dto::query_format<T, Out>(v: const dto::Positive<T>&, out: Out&) -> bool {
+fn wing_dto::query_format<T, Out>(v: const dto::Positive<T>&, out: Out&) -> bool {
     return http::format_query_field_val(v.val, out);
 }
 
@@ -637,18 +643,18 @@ fn field_is_valid<T>(_v: const T&) -> bool {
     return true;
 }
 
-fn dto::field_is_valid<T>(_v: const dto::Path<T>&) -> bool { return true; }
-fn dto::field_is_valid<T>(_v: const dto::Query<T>&) -> bool { return true; }
-fn dto::field_is_valid<T>(_v: const dto::Header<T>&) -> bool { return true; }
-fn dto::field_is_valid<T>(_v: const dto::Cookie<T>&) -> bool { return true; }
-fn dto::field_is_valid<B>(_v: const dto::Bearer<B>&) -> bool { return true; }
-fn dto::field_is_valid(_v: const dto::ClientIp&) -> bool { return true; }
+fn wing_dto::field_is_valid<T>(_v: const dto::Path<T>&) -> bool { return true; }
+fn wing_dto::field_is_valid<T>(_v: const dto::Query<T>&) -> bool { return true; }
+fn wing_dto::field_is_valid<T>(_v: const dto::Header<T>&) -> bool { return true; }
+fn wing_dto::field_is_valid<T>(_v: const dto::Cookie<T>&) -> bool { return true; }
+fn wing_dto::field_is_valid<B>(_v: const dto::Bearer<B>&) -> bool { return true; }
+fn wing_dto::field_is_valid(_v: const dto::ClientIp&) -> bool { return true; }
 
-fn dto::field_is_valid<B>(v: const dto::NonEmpty<B>&) -> bool {
+fn wing_dto::field_is_valid<B>(v: const dto::NonEmpty<B>&) -> bool {
     return v.val.len > 0;
 }
 
-fn dto::field_is_valid<T>(v: const dto::Positive<T>&) -> bool {
+fn wing_dto::field_is_valid<T>(v: const dto::Positive<T>&) -> bool {
     return v.val > default<T>();
 }
 

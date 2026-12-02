@@ -8,6 +8,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace rfc = wing_rfc;
+
 // Bug 1: HTTP/3 PUSH_PROMISE QPACK stream-ID confusion, response smuggling on unblock,
 // missing promised push ID tracking, and non-transactional QPACK table/buffer operations.
 fn test_bug1_h3_push_promise_and_qpack() {

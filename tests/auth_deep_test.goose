@@ -8,6 +8,10 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace http = wing_http;
+
 fn make_b64url_jws_raw<B>(hdr_json: const u8[:], clm_json: const u8[:], sig: const u8[:], out: B&) {
     out.clear();
     core::base64url_encode(hdr_json, out);

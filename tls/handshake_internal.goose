@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 handshake state-machine and extension parsing helpers.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -14,6 +14,10 @@ import .types;
 import .pq_ntt_internal;
 import .pq_mlkem_internal;
 import .cert_compression;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 struct AlpnCandidates {
     is_quic:    bool = false,

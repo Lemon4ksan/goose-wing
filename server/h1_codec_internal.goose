@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/1.1 lexical parsing, framing validation, and serialization helpers for `server/h1_codec.goose`.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -18,6 +18,13 @@ import wire.h1;
 import .prof_hooks;
 import .h1_codec;
 import .h1_serialize_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_prof = wing_server_prof;
 
 // Appends transfer-encoding header value with comma delimiter.
 fn append_te_header_value<B>(te_buf: B&, val: const u8[:]) -> bool {

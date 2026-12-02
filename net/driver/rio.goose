@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Windows Registered I/O (RIO) kernel bypass driver and page-locked buffers.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import os;

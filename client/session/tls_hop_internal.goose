@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS handshake, ALPN wire encoding, mTLS/CRL loading, HSTS, ECH lookup, and config knob sync helpers.
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -26,6 +26,15 @@ import wire.pipeline;
 import client.redirect;
 import client.interceptor;
 import client.client;
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
 
 fn sync_session_pool_knobs(session: client::Session&) {
     let idle_ns: i64 = if session.pool_idle_timeout_ms > 0 {

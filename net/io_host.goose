@@ -5,7 +5,7 @@
 // Delivers zero-copy `LinkEvent` push notifications across Linux epoll & io_uring
 // (pbuf_ring multishot recv + async send), Windows WSAPoll & RIO, macOS kqueue,
 // and deterministic in-memory virtual duplex pipes.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
@@ -15,6 +15,9 @@ import .transport;
 import .internal;
 import .io_host_internal;
 import .io_host_loop_internal;
+
+namespace core = wing_core;
+namespace net_internal = wing_net_internal;
 
 struct Host {
     backend:         net_internal::HostBackendKind       = net_internal::HostBackendKind.Standard,

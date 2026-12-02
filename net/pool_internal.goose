@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for WantQueue, UpstreamPool, Happy Eyeballs, StreamPool, and Retry-After.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import core;
@@ -17,6 +17,11 @@ import .upstream_pool;
 import .happy_eyeballs;
 import .retry;
 import .internal;
+
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
 
 // ---- WantQueue Helpers -----------------------------------------------------
 

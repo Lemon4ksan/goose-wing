@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // HTTP/1.1 wire request parser, status/header serializer, chunked framer, and date cache (RFC 9110, RFC 9112).
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
@@ -19,6 +19,13 @@ import .prof_hooks;
 import .h1_codec_internal;
 import .h1_serialize_internal;
 import .internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace server_internal = wing_server_internal;
+namespace server_prof = wing_server_prof;
 
 // RFC 3986 §3.2.2 & RFC 9112 §3.2: Validates structural host header integrity.
 fn validate_host_header_structure(host_val: const u8[:]) -> bool {

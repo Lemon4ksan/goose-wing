@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for Server-Sent Events, TopicTree pub/sub, and WebTransport.
-namespace realtime_internal;
+namespace wing_realtime_internal;
 
 import std;
 import core;
@@ -13,6 +13,11 @@ import .sse;
 import .topic_tree;
 import .websocket;
 import .webtransport;
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
 
 // ---- SSE Internal Helpers (W3C EventSource) ------------------------------
 

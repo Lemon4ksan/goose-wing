@@ -10,6 +10,12 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+
 // ============================================================================
 // 1. rfc_repro_auth_audit_hunter (1/9)
 // ============================================================================

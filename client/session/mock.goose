@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Mock exchange definitions for deterministic offline client simulation.
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
 import rfc.http;
 import http.headers;
+
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- mock exchange model ---------------------------------------------------
 

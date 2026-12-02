@@ -4,12 +4,16 @@
 // QUIC Connection Migration and Path Validation FSM (RFC 9000 Section 9 & Section 8.2).
 // Implements zero-allocation path validation state machine, unpredictable challenge token generation,
 // constant-time response verification, anti-amplification limits, and address migration.
-namespace quic;
+namespace wing_quic;
 
 import std;
 import core;
 import security.ssrf;
 import .internal;
+
+namespace core = wing_core;
+namespace quic_internal = wing_quic_internal;
+namespace security = wing_security;
 
 // ---- Path Validation States & Endpoint Representation -------------------
 

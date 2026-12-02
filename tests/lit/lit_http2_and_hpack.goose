@@ -11,6 +11,21 @@ import wing from "../..";
 import wire_kit from ".";
 import os;
 
+namespace client = wing_client;
+namespace client_internal = wing_client_internal;
+namespace core = wing_core;
+namespace h2_internal = wing_h2_internal;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace http_internal = wing_http_internal;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace wire = wing_wire;
+
 // ============================================================================
 // 1. rfc_repro_framer_h2_minsize (1/14)
 // ============================================================================

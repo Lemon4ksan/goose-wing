@@ -17,6 +17,18 @@ import crypto.bignum.ct;
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace auth = wing_auth;
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace http_internal = wing_http_internal;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+
 // ----------------------------------------------------------------------------
 // 1. Go CVE-2026-78667: Range Header Overflow Defense
 // ----------------------------------------------------------------------------

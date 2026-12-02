@@ -9,6 +9,13 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace client_internal = wing_client_internal;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+
 // ============================================================================
 // 1. rfc_repro_cookie_cross_component (1/5)
 // ============================================================================

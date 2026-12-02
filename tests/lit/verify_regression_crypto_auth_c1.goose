@@ -18,6 +18,13 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace security = wing_security;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 // CHECK: === CYCLE 1 CRYPTO AUTH BREAKER REGRESSION SUITE ===
 
 fn test_bug1_csrf_fetch_metadata_bypasses() {

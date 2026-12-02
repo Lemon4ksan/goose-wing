@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/sfv_wire_internal.goose).
-namespace http_internal;
+namespace wing_http_internal;
 
 import std;
 import core;
 import http.sfv;
 import http.sfv_sig_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
 
 fn sf_item_to_sfv_bare(item: const http::SfItem&, out_bare: http::SfvBareItem&) -> bool {
     var tmp = http::SfvBareItem { .. };

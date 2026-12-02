@@ -3,7 +3,7 @@
 
 // Deterministic zero-allocation HTTP/3 Frame Codec and Stream Invariant Enforcer.
 // Conforms to RFC 9114 Section 7 (HTTP/3 Framing) and RFC 9204 Section 5.
-namespace http3;
+namespace wing_http3;
 
 import std;
 import core;
@@ -12,6 +12,11 @@ import http.priority;
 import quic.packet;
 import .internal;
 import .types;
+
+namespace core = wing_core;
+namespace h3_internal = wing_h3_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- Frame Header Encoding & Decoding --------------------------------------
 

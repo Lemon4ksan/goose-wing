@@ -3,7 +3,7 @@
 
 // Internal QUIC packet protection key derivation, AEAD, header protection,
 // and coalesced packet decryption helpers (RFC 9001, RFC 9369).
-namespace quic_internal;
+namespace wing_quic_internal;
 
 import std;
 import core;
@@ -19,6 +19,12 @@ import .connection;
 import .conn_internal;
 import tls.record;
 import tls.key_schedule;
+
+namespace core = wing_core;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
 
 // Derives AEAD key, IV, and Header Protection key from `secret` and installs them into `space`
 // (RFC 9001 Section 5.1, RFC 9369 Section 3.3.2).

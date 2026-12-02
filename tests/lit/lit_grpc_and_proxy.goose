@@ -10,6 +10,17 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
+namespace core = wing_core;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace proxy = wing_proxy;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace wire = wing_wire;
+
 // ============================================================================
 // 1. rfc_repro_grpc_bug_hunter (1/7)
 // ============================================================================

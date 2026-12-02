@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 ClientHello, ServerHello, EncryptedExtensions, and certificate wire-codec helpers.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -32,6 +32,10 @@ import .pki_crl_internal;
 import .session_internal;
 import .session_codec_internal;
 import .session;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 // Extracts stapled OCSP and SCT extensions from a CertificateEntry block (RFC 8446 §4.4.2.1, RFC 6962 §3.3).
 //

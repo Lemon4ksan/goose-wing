@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal pooled HTTP/1.1 and HTTP/2 hop dispatch, H2 request encoding, and H2 response frame loops.
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -23,6 +23,14 @@ import client.client;
 import .dns_dial_internal;
 import .hop_context_internal;
 import .stage_bricks_internal;
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 
 fn dispatch_pooled_h1_hop(
     session:     client::Session&,

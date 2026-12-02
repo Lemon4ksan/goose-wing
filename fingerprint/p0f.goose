@@ -3,12 +3,15 @@
 
 // Passive OS fingerprinting (p0f v3) TCP SYN parser and matcher (RFC 793, RFC 2018, RFC 7323).
 // Provides signature parsing, packet matching, and a default TCP profile for wing.
-namespace fingerprint;
+namespace wing_fingerprint;
 
 import std;
 import core;
 import .types;
 import .p0f_internal;
+
+namespace core = wing_core;
+namespace fingerprint_internal = wing_fingerprint_internal;
 
 // ---- Authentic Wing TCP SYN Signature --------------------------------------
 

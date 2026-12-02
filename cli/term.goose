@@ -8,6 +8,11 @@ import os;
 import wing from "..";
 import args;
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+
 const ANSI_RESET:  const u8[:] = "\x1b[0m";
 const ANSI_BOLD:   const u8[:] = "\x1b[1m";
 const ANSI_DIM:    const u8[:] = "\x1b[2m";

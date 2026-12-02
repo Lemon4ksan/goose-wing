@@ -2,12 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Cross-Origin Resource Sharing (CORS) policy engine.
-namespace security;
+namespace wing_security;
 
 import std;
 import core;
 import rfc.http;
 import .policy_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace security_internal = wing_security_internal;
 
 enum CorsResult {
     NoCors,

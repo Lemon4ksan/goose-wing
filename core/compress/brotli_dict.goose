@@ -3,7 +3,7 @@
 
 // RFC 7932 Brotli Static Built-in Dictionary and Word Transformations.
 // Native implementation in Goose.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math.arithmetic;

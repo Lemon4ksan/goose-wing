@@ -3,13 +3,15 @@
 
 // Compact (~11 KB) zero-copy HTTP/1.1 router supporting static, parameterized, and wildcard routes.
 // Insertion-order independent precedence (static > param > wildcard) with automatic HEAD->GET fallback.
-namespace h1;
+namespace wing_h1;
 
 import std;
 import core.bytes.case;
 import core.bytes.split;
 import core.math.arithmetic;
 import .wire;
+
+namespace core = wing_core;
 
 const MAX_H1_ROUTES:       i64 = 64;
 const MAX_H1_ROUTE_PARAMS: i64 = 8;

@@ -4,12 +4,15 @@
 // RFC 8941 & RFC 9651 Structured Field Values for HTTP.
 // Provides zero-allocation parsing, inspection, and serialization of HTTP
 // structured fields (sf-item, sf-list, sf-dictionary, sf-inner-list, sf-parameters).
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import http.sfv_sig_internal;
 import http.sfv_wire_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
 
 // ---- Data Types & Enums --------------------------------------------------
 

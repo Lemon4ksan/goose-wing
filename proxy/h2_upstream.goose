@@ -4,7 +4,7 @@
 // Opt-in sans-IO HTTP/2 upstream client/multiplexer (RFC 9113, RFC 7541).
 // Supports gRPC & Connect-RPC proxying, slow WAN stream fan-out, and
 // full-duplex bidirectional HTTP/2 streaming over a pooled connection.
-namespace proxy;
+namespace wing_proxy;
 
 import core;
 import rfc.http;
@@ -19,6 +19,14 @@ import http2.internal;
 import grpc.constants;
 import proxy.headers_internal;
 import proxy.reverse_proxy;
+
+namespace core = wing_core;
+namespace h2_internal = wing_h2_internal;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace proxy = wing_proxy;
+namespace proxy_internal = wing_proxy_internal;
+namespace rfc = wing_rfc;
 
 // ---- Public Constants & Limits ---------------------------------------------
 

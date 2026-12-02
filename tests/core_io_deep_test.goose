@@ -10,6 +10,8 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import core from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+
 struct MockIo {
     tx_limit: i32  = 64,
     next_rc:  i32  = -2,

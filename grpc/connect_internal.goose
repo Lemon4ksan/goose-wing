@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for Connect-RPC query decoding, JSON error codecs, and EndStream envelopes.
-namespace grpc_internal;
+namespace wing_grpc_internal;
 
 import std;
 import json;
@@ -15,6 +15,11 @@ import .constants;
 import .status;
 import .connect;
 import .internal;
+
+namespace core = wing_core;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- Connect Protocol Internal Helpers ----------------------------------
 

@@ -3,7 +3,7 @@
 
 // Unified zero-copy streaming response API with explicit flow-control backpressure
 // across HTTP/1.1, HTTP/2 (RFC 9113), and HTTP/3 over QUIC (RFC 9114 / RFC 9000).
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
@@ -22,6 +22,13 @@ import http3.qpack;
 import .h1_codec;
 import .cork;
 import .stream_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace server_internal = wing_server_internal;
 
 // ---- Closed-Polymorphism Streaming Types -----------------------------------
 

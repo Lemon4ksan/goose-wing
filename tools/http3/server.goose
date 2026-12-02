@@ -8,6 +8,13 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+
 // RFC 9000 Section 19: Frame types used for flow-control streaming and path validation.
 const QUIC_FRAME_PATH_CHALLENGE: u8  = 0x1A;
 const QUIC_FRAME_PATH_RESPONSE:  u8  = 0x1B;

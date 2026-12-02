@@ -3,7 +3,7 @@
 
 // RFC 9457: Problem Details for HTTP APIs (obsoleting RFC 7807).
 // Standardized machine-readable JSON representation for HTTP error responses.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
@@ -11,6 +11,10 @@ import json;
 import .response;
 import .headers;
 import http.message_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // RFC 9457 Section 3: The Problem Details JSON Object.
 struct ProblemDetails {

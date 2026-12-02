@@ -3,7 +3,7 @@
 
 // Server request execution pipeline with Tier 2 L7 stage bricks, UFCS-replaceable subsystems,
 // rate limiting, CORS/CSRF evaluation, routing, JWT/cookie auth, route caching, and pooling.
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
@@ -30,6 +30,14 @@ import .pipeline_egress_internal;
 import .h1_codec;
 import .h1_codec_internal;
 import .router_internal;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server_internal = wing_server_internal;
+namespace wire = wing_wire;
 
 struct ServerCompressAndEtagMemo {
     etag_src:         u8[..512]  = [],

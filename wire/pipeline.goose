@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Tier 2 Composable L7 Stage Pipeline and stage bitmasks.
-namespace wire;
+namespace wing_wire;
 
 import std;
 import core;
+
+namespace core = wing_core;
 
 // Pipeline role separating client and server stage bitmasks and stage slots.
 enum PipelineRole {

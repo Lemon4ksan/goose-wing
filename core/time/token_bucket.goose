@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Zero-heap millisecond token bucket rate limiter with saturating refill math.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math;

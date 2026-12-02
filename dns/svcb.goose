@@ -3,12 +3,15 @@
 
 // Deterministic zero-allocation RFC 9460 HTTPS/SVCB Resource Records (Type 65) parser.
 // Supports ALPN extraction, IPv4/IPv6 hints, SvcParams ordering, and raw ECHConfigList.
-namespace dns;
+namespace wing_dns;
 
 import std;
 import core;
 import rfc.dns;
 import .internal;
+
+namespace dns_internal = wing_dns_internal;
+namespace rfc = wing_rfc;
 
 // ---- RFC 9460 HTTPS/SVCB Record Models ----------------------------------
 

@@ -12,6 +12,25 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import os;
 import wing from "../..";
 
+namespace auth = wing_auth;
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace http_internal = wing_http_internal;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace quic = wing_quic;
+namespace quic_internal = wing_quic_internal;
+namespace realtime = wing_realtime;
+namespace realtime_internal = wing_realtime_internal;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+namespace wire = wing_wire;
+
 const SIM_BASE_UNIX_NS: u64 = 1700000000000000000;
 const NS_PER_MS:        u64 = 1000000;
 const NS_PER_SEC:       u64 = 1000000000;
@@ -104,7 +123,7 @@ struct DstHostProbeDriver {
     closed_error: core::IoError = core::IoError.None,
 }
 
-fn core::on_link_event(drv: DstHostProbeDriver&, _host: net::Host&, ev: const core::LinkEvent&) {
+fn wing_core::on_link_event(drv: DstHostProbeDriver&, _host: net::Host&, ev: const core::LinkEvent&) {
     if ev.kind == core::LinkEventKind.Timer && ev.timer_id == 9001 {
         drv.got_timer = true;
         return;

@@ -11,6 +11,8 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import core from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+
 fn build_sample_json_4k<B>(out: B&) {
     out.clear();
     let row: const u8[:] =

@@ -3,12 +3,15 @@
 
 // RFC 7541 Section 5.1 prefix-integer codec and Appendix B 256-state Huffman codec.
 // Shared zero-allocation primitives used by both HTTP/2 HPACK and HTTP/3 QPACK (RFC 9204).
-namespace rfc;
+namespace wing_rfc;
 
 import std;
 import core;
 import .h2;
 import .huffman_tables_internal;
+
+namespace core = wing_core;
+namespace rfc_internal = wing_rfc_internal;
 
 // RFC 7541 / DoS cap on cumulative decoded Huffman bytes appended into a `u8[>..]` sink.
 const HPACK_MAX_HUFF_OUT_BYTES: i64 = 65536;

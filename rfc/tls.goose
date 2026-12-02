@@ -3,9 +3,11 @@
 
 // TLS 1.3 record layer, handshake message types, extensions, and alert constants.
 // Conforms to RFC 8446, RFC 6066, RFC 7301, RFC 8879, and RFC 9001.
-namespace rfc;
+namespace wing_rfc;
 
 import std;
+
+namespace rfc = wing_rfc;
 
 // ---- TLS Record Content Types & Versions (RFC 8446 Section 5) ------------
 

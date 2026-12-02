@@ -8,6 +8,14 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace proxy = wing_proxy;
+namespace realtime = wing_realtime;
+
 var g_chaos_proxy: proxy::ReverseProxy = proxy::ReverseProxy { .. };
 var g_chaos_pool:  net::StreamPool     = net::StreamPool { .. };
 

@@ -3,11 +3,15 @@
 
 // RFC 9116: A File Format to Aid in Security Vulnerability Disclosure (security.txt).
 // Zero-heap parser, validator, and formatter for /.well-known/security.txt.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import http.meta_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- canonical locations and media type ------------------------------------
 

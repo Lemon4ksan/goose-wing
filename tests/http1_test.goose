@@ -10,6 +10,13 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+
 // --- Component: http_headers ---
 // Tests for HeaderMap, header parsing, validation, and iteration.
 

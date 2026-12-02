@@ -2,12 +2,16 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for Privacy Pass (RFC 9577) challenge parsing and token cache lookup.
-namespace security_internal;
+namespace wing_security_internal;
 
 import std;
 import core;
 import rfc.http;
 import .policy_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
 
 // ---- Privacy Pass (RFC 9577) internal helpers ------------------------------
 

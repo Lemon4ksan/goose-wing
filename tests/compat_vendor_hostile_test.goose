@@ -15,6 +15,27 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace http_internal = wing_http_internal;
+namespace net = wing_net;
+namespace quic = wing_quic;
+namespace realtime = wing_realtime;
+namespace realtime_internal = wing_realtime_internal;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+namespace wire = wing_wire;
+
 fn feed_chunked_at_split(wire: const u8[:], split_at: i64, out_body: u8[>..]&) -> http_internal::ChunkFsmStatus, i64 {
     out_body.clear();
     var fsm = http_internal::new_chunk_fsm_decoder();

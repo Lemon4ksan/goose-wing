@@ -3,7 +3,7 @@
 
 // Deterministic zero-allocation HTTP/3 Connection Coordinator and Stream Multiplexer.
 // Conforms to RFC 9114 (HTTP/3), RFC 9204 (QPACK), and RFC 9000 (QUIC Streams).
-namespace http3;
+namespace wing_http3;
 
 import std;
 import core;
@@ -20,6 +20,10 @@ import .qpack_internal;
 import .qpack;
 import .stream_internal;
 import .connection_internal;
+
+namespace h3_internal = wing_h3_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- Connection Constructors & Push Control --------------------------------
 

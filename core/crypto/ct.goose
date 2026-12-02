@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Constant-time primitives and key zeroization.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.io.cork;
+
+namespace core = wing_core;
 
 // ---- constant-time branchless primitives -----------------------------------
 

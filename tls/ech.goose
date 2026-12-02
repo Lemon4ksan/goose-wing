@@ -3,7 +3,7 @@
 
 // Deterministic zero-allocation Encrypted Client Hello (ECH, RFC 9849).
 // Provides privacy-preserving SNI encryption via HPKE (RFC 9180) and DNS HTTPS RR (Type 65).
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
@@ -13,6 +13,10 @@ import .key_schedule;
 import .types;
 import .handshake_internal;
 import .ech_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // Parses a single ECHConfig from raw wire bytes.
 //

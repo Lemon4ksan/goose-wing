@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Socket/FD TLS 1.3 transport operations and Linux kTLS offload over net FDs.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
@@ -22,6 +22,12 @@ import .session;
 import net.tcp;
 import net.transport;
 import net.driver.smartnic;
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 fn try_enable_ktls(slot_idx: u16, fd: i64) -> net_internal::SmartNicSession, bool {
     guard fd > 0 && !net::is_virtual_pipe_fd(fd) && !net::is_tunnel_fd(fd) else {

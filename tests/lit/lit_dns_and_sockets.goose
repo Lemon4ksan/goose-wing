@@ -10,6 +10,14 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
+
 // ============================================================================
 // 1. verify_dns_https_svcb (1/6)
 // ============================================================================

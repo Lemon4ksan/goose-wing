@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Public programmable L7 client stage context, compile-time stage hooks, and pipeline runner.
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
@@ -15,6 +15,12 @@ import wire.pipeline;
 import client.client;
 import .hop_context_internal;
 import .pipeline_internal;
+
+namespace client_internal = wing_client_internal;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 
 // ---- 1. Programmable Client Stage Context & User Hooks ----------------------
 

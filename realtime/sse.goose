@@ -7,7 +7,7 @@
 // - Multi-line data concatenation with embedded newlines
 // - Comment line stripping (keepalive pings)
 // - Event ID tracking and reconnection retry milliseconds management
-namespace realtime;
+namespace wing_realtime;
 
 import std;
 import core;
@@ -16,6 +16,10 @@ import http.request;
 import http.response;
 import .internal;
 import .pubsub_wt_internal;
+
+namespace http = wing_http;
+namespace realtime_internal = wing_realtime_internal;
+namespace rfc = wing_rfc;
 
 // ---- SSE Event Model ----------------------------------------------------
 

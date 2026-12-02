@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for package client (telemetry, redirect, and interceptor).
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -15,6 +15,12 @@ import http.response;
 import http.trace;
 import .redirect;
 import .interceptor;
+
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- Telemetry Internal Helpers --------------------------------------------
 

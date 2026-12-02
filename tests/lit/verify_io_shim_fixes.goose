@@ -9,6 +9,11 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace server = wing_server;
+
 fn test_platform_and_uring_abi_contracts() {
     let plat = net_internal::detect_target_platform();
     let host_code = net_internal::native_host_platform();

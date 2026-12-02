@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for gRPC framing, status codecs, health checks, and client parsing.
-namespace grpc_internal;
+namespace wing_grpc_internal;
 
 import std;
 import core;
@@ -15,6 +15,11 @@ import .framing;
 import .status;
 import .health;
 import .client;
+
+namespace core = wing_core;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- Media Type & Framing Internal Helpers ------------------------------
 

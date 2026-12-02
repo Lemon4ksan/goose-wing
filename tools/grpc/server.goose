@@ -7,6 +7,11 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace grpc = wing_grpc;
+namespace net = wing_net;
+namespace server = wing_server;
+
 fn handle_say_hello(
     ctx:         grpc::ServerContext&,
     req_payload: const u8[:],

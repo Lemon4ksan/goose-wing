@@ -3,12 +3,16 @@
 
 // Deterministic zero-allocation TLS 1.3 Record Layer and RFC 9001 QUIC Crypto adapter.
 // Conforms to RFC 8446 Section 5, RFC 9001 Section 5.4, and BoringSSL/BearSSL safety models.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
 import .internal;
 import .record_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 enum Alert {
     CloseNotify,

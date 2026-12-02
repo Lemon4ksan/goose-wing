@@ -13,6 +13,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace security = wing_security;
+
 fn format_ipv4_10_0(idx: i64, out: u8[..64]&) {
     out.clear();
     let _ = out.try_append("10.0.");

@@ -3,12 +3,16 @@
 
 // RFC 8446 §4.6.1 Stateless Session Ticket Encryption Key (STEK) rotation
 // and TLS 1.3 resumption session ticket cache.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
 import .types;
 import .ticket_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // ---- Stateless Session Ticket Encryption Key (STEK) Rotation (RFC 8446 §4.6.1) ----
 

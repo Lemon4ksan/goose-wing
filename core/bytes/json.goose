@@ -4,7 +4,7 @@
 // Zero-allocation RFC 8259 JSON string escaping, formatting, and bounded reader primitives.
 // Bridges stdlib `json::Reader` and `json::scan_string` onto stack-bounded `u8[..N]` buffers
 // without allocating intermediate `u8[>..]` scratch arenas on hot paths.
-namespace core;
+namespace wing_core;
 
 import std;
 import json;

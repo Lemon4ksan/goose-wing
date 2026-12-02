@@ -10,6 +10,13 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace quic = wing_quic;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+
 // ============================================================================
 // 1. rfc_repro_semantic_h3_connect_pseudo (1/6)
 // ============================================================================

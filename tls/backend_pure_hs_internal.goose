@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal PureGoose sans-IO client and server handshake state machine steps.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -32,6 +32,10 @@ import .handshake_io_client_internal;
 import .handshake_io_server_internal;
 import .backend_native_internal;
 import .backend_pure_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 fn pure_client_build_initial_ch(
     slot:   PureTlsSlot&,

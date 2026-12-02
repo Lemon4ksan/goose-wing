@@ -3,7 +3,7 @@
 
 // Live RFC 8555 ACME v2 HTTP-01 client over `client::Session` with JWS ES256 signing,
 // automatic Replay-Nonce tracking, badNonce retry, and defer-guaranteed challenge cleanup.
-namespace client;
+namespace wing_client;
 
 import std;
 import json;
@@ -19,6 +19,12 @@ import .redirect;
 import .client;
 import .session.ssrf;
 import .session.verbs;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 // ---- ACME Client Protocol Constants (RFC 8555) -----------------------------
 

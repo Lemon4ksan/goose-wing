@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal fast L0 static GET path, header memoization, batching, and pipelined stream turns.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -50,6 +50,14 @@ import .reactor_io_internal;
 import .reactor_accel_internal;
 import .server_h1_internal;
 import .server_transport_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace server_prof = wing_server_prof;
+namespace wire = wing_wire;
 
 inline fn is_noop_server_stage(stage: const wire::NoOpStage&) -> bool {
     return true;

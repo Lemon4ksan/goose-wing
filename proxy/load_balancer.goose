@@ -3,11 +3,14 @@
 
 // Layer 7 Load Balancer, Upstream Health Tracking, and Circuit Breaker Engine.
 // Implements Round-Robin, Power-of-Two-Random (P2C), Least-Connections, and Ketama balancing.
-namespace proxy;
+namespace wing_proxy;
 
 import std;
 import core;
 import .internal;
+
+namespace core = wing_core;
+namespace proxy_internal = wing_proxy_internal;
 
 enum LbPolicy {
     RoundRobin,

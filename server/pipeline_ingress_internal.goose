@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal server pipeline ingress stages, Forwarded/IP parsing, and cookie/JWT auth.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -31,6 +31,15 @@ import .edge_filter;
 import .cache;
 import .prof_hooks;
 import .pipeline;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_prof = wing_server_prof;
+namespace wire = wing_wire;
 
 inline fn is_valid_forwarded_quoted_body(inner: const u8[:]) -> bool {
     var rem = inner;

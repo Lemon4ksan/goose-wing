@@ -11,6 +11,15 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace proxy = wing_proxy;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
+
 // ---- Wire Framing Test Helpers ---------------------------------------------
 
 fn append_h2_frame(

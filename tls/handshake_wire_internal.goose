@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 handshake wire-codec, extension, HRR, KeyUpdate, and certificate helpers.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -20,6 +20,10 @@ import .pq_mlkem_internal;
 import .cert_compression;
 import .handshake_internal;
 import .handshake;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 // Server state transition validator with client authentication enforcement.
 fn validate_server_handshake_transition_auth(

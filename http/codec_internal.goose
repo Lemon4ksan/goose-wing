@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/codec_internal.goose).
-namespace http_internal;
+namespace wing_http_internal;
 
 import std;
 import rfc.h3_quic;
@@ -19,6 +19,10 @@ import http.request;
 import http.response;
 import http.sfv;
 import rfc.http;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- http/bhttp.goose internal helpers ----
 

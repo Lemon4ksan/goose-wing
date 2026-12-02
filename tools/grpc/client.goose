@@ -9,6 +9,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace net = wing_net;
+
 fn make_grpc_h2_client(port: u16) -> client::Client {
     var base: u8[..128] = [];
     base.append("http://127.0.0.1:");

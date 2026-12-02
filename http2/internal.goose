@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/2 connection state, ingress validation, and RFC 9218 scheduler helpers.
-namespace h2_internal;
+namespace wing_h2_internal;
 
 import std;
 import core;
@@ -10,6 +10,11 @@ import rfc.h2;
 import http.priority;
 import .framing;
 import .connection;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
 
 // ---- Connection State & Scheduler Helpers (RFC 9113 / RFC 9218) ----------
 

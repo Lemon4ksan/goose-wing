@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Gregorian calendar enums, month/weekday names, and civil calendar math (Howard Hinnant).
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math.arithmetic;

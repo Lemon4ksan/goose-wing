@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal gRPC server method dispatch, stream decompression, and H2/gRPC-Web connection loops.
-namespace grpc_internal;
+namespace wing_grpc_internal;
 
 import std;
 import core;
@@ -26,6 +26,16 @@ import .internal;
 import .connect_internal;
 import .server_internal;
 import .server;
+
+namespace core = wing_core;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace wire = wing_wire;
 
 fn build_connect_unary_get_response(
     st:          const grpc::Status&,

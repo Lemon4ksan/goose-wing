@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal reverse-proxy header filtering, Via loop detection, Forwarded metadata, and rewriting helpers.
-namespace proxy_internal;
+namespace wing_proxy_internal;
 
 import std;
 import core;
@@ -10,6 +10,12 @@ import http.headers;
 import http.forwarded;
 import wire.h1;
 import .reverse_proxy;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace proxy = wing_proxy;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 
 // ---- Reverse Proxy Header, Via & Forwarded Metadata Helpers ---------------
 

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal live TLS 1.3 server handshake flight, client auth verification, and key setup.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -33,6 +33,11 @@ import .handshake_io_client_internal;
 import .handshake_wire_internal;
 import .session_slot_internal;
 import .session_wire_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
 
 // Validates mTLS client Certificate and CertificateVerify against trust anchor store (RFC 8446 §4.4).
 fn verify_client_cert_and_signature(

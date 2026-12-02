@@ -10,6 +10,30 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
+namespace client = wing_client;
+namespace client_internal = wing_client_internal;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace fingerprint = wing_fingerprint;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace http_internal = wing_http_internal;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace proxy = wing_proxy;
+namespace quic = wing_quic;
+namespace quic_internal = wing_quic_internal;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+namespace wire = wing_wire;
+
 // ============================================================================
 // 1. verify_cross_protocol_differential (1/11)
 // ============================================================================
@@ -1431,7 +1455,7 @@ struct TestCustomEchoStage {
     active: bool = true,
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     _stage: TestCustomEchoStage&,
     phase:  wire::ServerHookPhase,
     _cfg:   server::ServerPipelineConfig&,
@@ -2809,7 +2833,7 @@ struct CustomAuditStage {
     post_auth_hits: i32 = 0,
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     stage: CustomAuditStage&,
     phase: wire::ServerHookPhase,
     _cfg:  server::ServerPipelineConfig&,
@@ -2829,7 +2853,7 @@ struct CustomHeaderStage {
     egress_hits: i32 = 0,
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     stage: CustomHeaderStage&,
     phase: wire::ServerHookPhase,
     _cfg:  server::ServerPipelineConfig&,

@@ -4,7 +4,7 @@
 // QUIC Transport Frames Codec, Demuxer & RFC 9000 Section 19 Frame Types.
 // Implements zero-allocation parsing and serialization for STREAM, CRYPTO,
 // RESET_STREAM, STOP_SENDING, MAX_DATA, MAX_STREAM_DATA, PING, and PADDING.
-namespace quic;
+namespace wing_quic;
 
 import std;
 import core;
@@ -12,6 +12,10 @@ import .packet;
 import .frames_internal;
 import .frames_demux_internal;
 import .transport_params_internal;
+
+namespace core = wing_core;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
 
 // ---- Frame Constants & Stream Flags (RFC 9000 Section 19) ----------------
 

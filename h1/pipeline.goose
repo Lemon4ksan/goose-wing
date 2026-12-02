@@ -3,7 +3,7 @@
 
 // Compile-time composable Vulkan HTTP/1.1 pipeline ("pay only for what you wire").
 // Chains zero-copy Tcp/Memory -> RingBuffer -> RequestView -> <Stage> -> Router -> <Handler>.
-namespace h1;
+namespace wing_h1;
 
 import std;
 import core.bytes.case;
@@ -12,6 +12,8 @@ import core.io.ring;
 import .transport;
 import .wire;
 import .router;
+
+namespace core = wing_core;
 
 enum StageVerdict {
     Continue,

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // 1-byte modular tick wheel connection timeout sweeper (modulo 240, uSockets loop.c pattern).
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math;

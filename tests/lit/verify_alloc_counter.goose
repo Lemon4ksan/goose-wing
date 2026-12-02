@@ -16,6 +16,13 @@ import wing from "../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 import slice_pool;
 
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+
 fn test_note_tap() {
     lit::alloc_reset();
     assert(lit::alloc_events() == 0 && lit::alloc_bytes() == 0);

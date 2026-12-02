@@ -8,6 +8,14 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+
 var g_drv_app: server::HttpServer = server::HttpServer { .. };
 
 fn format_x100<B>(val: i64, div_scale: i64, out: B&) {

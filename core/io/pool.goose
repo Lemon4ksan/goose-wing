@@ -3,7 +3,7 @@
 
 // Generic zero-allocation slot pool, intrusive freelist, generation-handle lookup,
 // and intrusive FIFO queue primitives for protocol edge sessions (HTTP/2, HTTP/3, QUIC, proxy).
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math.arithmetic;

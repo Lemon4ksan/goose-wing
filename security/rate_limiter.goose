@@ -2,13 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Generic Cell Rate Algorithm (GCRA) leaky-bucket rate limiter.
-namespace security;
+namespace wing_security;
 
 import std;
 import core;
 import rfc.http;
 import .gcra;
 import .rate_limit_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace security_internal = wing_security_internal;
 
 // ---- quota specification & decisions ---------------------------------------
 

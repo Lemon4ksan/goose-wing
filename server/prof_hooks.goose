@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Weak-linked C profiler hooks overridden by goose-lit/shim/profiler.c when linked.
-namespace server_prof;
+namespace wing_server_prof;
 
 import std;
 

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Fast non-cryptographic hash functions (FNV-1a, wyhash64) and hash combinators.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math.bits;

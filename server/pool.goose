@@ -2,10 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Server state, connection timers, and pooled buffers for request processing.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import .router;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
+namespace http = wing_http;
 
 // ---- extractor bitmasks ----------------------------------------------------
 

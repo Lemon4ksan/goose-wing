@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for package client (chunked streaming, contract expansion, and client facade).
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -28,6 +28,16 @@ import .client;
 import .session.verbs;
 import .session.dns_dial_internal;
 import .session.tls_hop_internal;
+
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace fingerprint = wing_fingerprint;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 
 // ---- Stream Internal Helpers -----------------------------------------------
 

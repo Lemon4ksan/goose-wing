@@ -4,7 +4,7 @@
 // RFC 9530 Digest Fields for HTTP (obsoleting RFC 3230 and RFC 5843).
 // Defines Content-Digest and Repr-Digest headers using RFC 8941 Structured Fields
 // Dictionary syntax with byte sequences (:base64:) for sha-256 and sha-512.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
@@ -14,6 +14,10 @@ import .headers;
 import http.headers.chunked_fsm;
 import .sfv;
 import http.codec_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- RFC 9530 Constants --------------------------------------------------
 

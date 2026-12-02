@@ -3,7 +3,7 @@
 
 // Zero-copy HTTP/1.1 wire request view parser, chunked decoder, and response serializer (RFC 9112).
 // Parses directly into borrowed `const u8[:]` slices with ~640 B request stack footprint.
-namespace h1;
+namespace wing_h1;
 
 import std;
 import core.bytes.case;
@@ -15,6 +15,8 @@ import core.bytes.format;
 import core.bytes.utf8;
 import core.math.arithmetic;
 import .transport;
+
+namespace core = wing_core;
 
 // RFC 9112 Section 5: Field Syntax - bounded header count and head block limits.
 const MAX_H1_HEADERS:    i64 = 64;

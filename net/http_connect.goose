@@ -2,13 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 9110 §9.3.6 HTTP CONNECT tunnel codec and header sanitizer.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
 import .tcp;
 import .internal;
 import .tunnel_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net_internal = wing_net_internal;
 
 enum ConnectTunnelError {
     None,

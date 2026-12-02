@@ -3,12 +3,15 @@
 
 // Ergonomic application-layer JSON helpers: DOM path extraction, lenient reflective decoding,
 // and an auto-comma streaming JsonWriter.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import json;
 import .json_codec;
+
+namespace core = wing_core;
+namespace http = wing_http;
 
 // ---- UTF-8 safe truncation and DOM path extraction -------------------------
 
@@ -240,7 +243,7 @@ fn decode_lenient_field_val<T>(dst: T&, r: json::Reader&) {
     dst.json_decode_lenient(r);
 }
 
-fn core::json_decode_lenient<T>(dst: core::Opt<T>&, r: json::Reader&) {
+fn wing_core::json_decode_lenient<T>(dst: core::Opt<T>&, r: json::Reader&) {
     if json::peek(r) == 'n' {
         json::skip(r);
         dst.present = false;

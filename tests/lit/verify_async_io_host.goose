@@ -11,6 +11,15 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace wire = wing_wire;
+
 const OWNER_TCP_TEST:     u16 = core::IO_OWNER_USER_START;
 const OWNER_UDS_TEST:     u16 = core::IO_OWNER_USER_START + 1;
 const OWNER_BP_A:         u16 = core::IO_OWNER_USER_START + 2;
@@ -45,7 +54,7 @@ struct RoundtripProbeDriver {
     reply_msg:       const u8[:]  = "",
 }
 
-fn core::on_link_event(drv: RoundtripProbeDriver&, host: net::Host&, ev: const core::LinkEvent&) {
+fn wing_core::on_link_event(drv: RoundtripProbeDriver&, host: net::Host&, ev: const core::LinkEvent&) {
     if ev.kind == core::LinkEventKind.Timer {
         if ev.timer_id == TIMER_TEST_VALID { drv.valid_timer_ok = true; }
         if ev.timer_id == TIMER_TEST_CANCEL { drv.cancel_timer_ok = false; }
@@ -225,7 +234,7 @@ struct BackpressureDriver {
     last_rx_slice: u8[..64]     = [],
 }
 
-fn core::on_link_event(drv: BackpressureDriver&, _host: net::Host&, ev: const core::LinkEvent&) {
+fn wing_core::on_link_event(drv: BackpressureDriver&, _host: net::Host&, ev: const core::LinkEvent&) {
     if ev.link.raw == drv.link_b.raw && ev.kind == core::LinkEventKind.Data {
         drv.rx_b_bytes = core::add_sat_i64(drv.rx_b_bytes, ev.data.len);
         if drv.last_rx_slice.len == 0 {
@@ -354,7 +363,7 @@ fn pg_enqueue_query(app: PgHttpApp&, tok: core::WakeToken, key: const u8[:]) -> 
     return false;
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     app:   PgHttpApp&,
     phase: wire::ServerHookPhase,
     _cfg:  server::ServerPipelineConfig&,
@@ -490,7 +499,7 @@ fn pg_handle_test_client_event(app: PgHttpApp&, ev: const core::LinkEvent&) {
     }
 }
 
-fn core::on_link_event(app: PgHttpApp&, host: net::Host&, ev: const core::LinkEvent&) {
+fn wing_core::on_link_event(app: PgHttpApp&, host: net::Host&, ev: const core::LinkEvent&) {
     if ev.kind == core::LinkEventKind.Pump {
         pg_pump_outbound(app, host);
         return;
@@ -701,7 +710,7 @@ struct ScaleProbeApp {
     bp_z_count: i64               = 0,
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     _app:  ScaleProbeApp&,
     phase: wire::ServerHookPhase,
     _cfg:  server::ServerPipelineConfig&,
@@ -727,7 +736,7 @@ fn server::on_server_stage(
     return wire::StageVerdict.Continue;
 }
 
-fn core::on_link_event(app: ScaleProbeApp&, _host: net::Host&, ev: const core::LinkEvent&) {
+fn wing_core::on_link_event(app: ScaleProbeApp&, _host: net::Host&, ev: const core::LinkEvent&) {
     guard core::io_link_owner(ev.link) == OWNER_SCALE_CLI else { return; }
     if ev.link.raw == app.bp_cli.raw && ev.kind == core::LinkEventKind.Data {
         app.bp_rx_len = core::add_sat_i64(app.bp_rx_len, ev.data.len);

@@ -3,13 +3,17 @@
 
 // Multipart form-data parsing (RFC 7578, RFC 2046) and HTTP range request
 // handling (RFC 9110 Section 14, Section 13.1.5).
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import rfc.http;
 import .request;
 import http.internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 var g_multipart_boundary_counter: u64 = 0;
 

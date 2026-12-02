@@ -4,13 +4,17 @@
 // RFC 7239: Forwarded HTTP Extension.
 // Standardized proxy forwarding metadata header (obsoleting X-Forwarded-For,
 // X-Forwarded-Proto, and X-Forwarded-Host).
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import .headers;
 import .mime;
 import http.meta_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // RFC 7239 Section 4: A single forwarded-element item.
 struct ForwardedElement {

@@ -2,13 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Zero-allocation HPACK integer and string wire codecs (RFC 7541).
-namespace wire;
+namespace wing_wire;
 
 import std;
 import core;
 import rfc.h2;
 import http.headers;
 import http2.hpack;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
 
 const HPACK_PREFIX_MASKS: const u64[256] = [
     0, 1, 3, 7, 15, 31, 63, 127, 255, 0, 0, 0, 0, 0, 0, 0,

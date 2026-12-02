@@ -7,11 +7,19 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace server = wing_server;
+namespace wire = wing_wire;
+
 struct WsAuthStage {
     expected_auth: u8[..64] = [],
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     stage: WsAuthStage&,
     phase: wire::ServerHookPhase,
     _cfg:  server::ServerPipelineConfig&,

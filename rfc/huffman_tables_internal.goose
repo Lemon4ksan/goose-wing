@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal RFC 7541 Appendix B Huffman decode/encode tables shared by HTTP/2 HPACK and HTTP/3 QPACK.
-namespace rfc_internal;
+namespace wing_rfc_internal;
 
 import std;
 

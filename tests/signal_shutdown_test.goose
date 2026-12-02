@@ -12,6 +12,9 @@ import os;
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace net = wing_net;
+namespace server = wing_server;
+
 extern fn c_raise(sig: i32) -> i32 = "raise";
 
 const TEST_SIGINT:  i32 = 2;

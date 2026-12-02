@@ -4,7 +4,7 @@
 // Layer 7 Reverse Proxy Engine, Hop-by-Hop Header Stripping,
 // Forwarded/Via Chaining, Upstream Request Dispatcher,
 // Connection Leak Defense, and Backpressure Shield.
-namespace proxy;
+namespace wing_proxy;
 
 import std;
 import core;
@@ -29,6 +29,14 @@ import .load_balancer;
 import .health_check;
 import .internal;
 import .headers_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace proxy_internal = wing_proxy_internal;
+namespace security = wing_security;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
 
 const TARGET_NONE: i32 = -1;
 

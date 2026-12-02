@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 1928 & RFC 1929 SOCKS5/5h wire codecs and client handshake.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
@@ -10,6 +10,10 @@ import .proxy;
 import .tcp;
 import .internal;
 import .tunnel_internal;
+
+namespace core = wing_core;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
 
 enum Socks5Error {
     None,

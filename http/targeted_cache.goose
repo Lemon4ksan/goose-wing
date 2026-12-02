@@ -3,7 +3,7 @@
 
 // RFC 9213: Targeted HTTP Cache-Control.
 // Zero-allocation parser and precedence evaluator for CDN-Cache-Control and targeted cache headers.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
@@ -11,6 +11,8 @@ import http.headers;
 import http.sfv;
 import http.cache.cache_control;
 import http.ext_internal;
+
+namespace http_internal = wing_http_internal;
 
 // RFC 9213 Section 2.2: Cache Behavior - Match either an exact targeted header field name or `<target_name>-cache-control`.
 fn check_target_cache_control(

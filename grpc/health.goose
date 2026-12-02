@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Built-in gRPC Health Checking Protocol (`grpc.health.v1.Health/Check`, gRFC A66).
-namespace grpc;
+namespace wing_grpc;
 
 import std;
 

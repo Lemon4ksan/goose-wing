@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Top-level client request execution entrypoint with interceptors, retries, and circuit breaking.
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
@@ -17,6 +17,12 @@ import client.internal;
 import .hop_auth_internal;
 import .hop_context_internal;
 import .pipeline_internal;
+
+namespace client_internal = wing_client_internal;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
 
 fn zeroize_secret_request_bufs(req: http::Request&, is_secret: bool) {
     if is_secret {

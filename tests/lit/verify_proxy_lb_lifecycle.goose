@@ -10,6 +10,9 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace http = wing_http;
+namespace proxy = wing_proxy;
+
 fn test_consistent_hash_keyed_and_empty_fallback() {
     var cluster = proxy::new_upstream_cluster(proxy::LbPolicy.ConsistentHash, 3);
     assert(proxy::add_upstream_target(cluster, "10.0.1.1", 8080, 1));

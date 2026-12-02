@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/2 stream dispatch, async pipeline integration, response flushing, and ingress loop.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -21,6 +21,14 @@ import .pipeline_internal;
 import .router_internal;
 import .h2_mux_types_internal;
 import .h2_mux_frames_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace wire = wing_wire;
 
 // ---- Complete Ingress Frame Processing & Pipeline Dispatch ---------------
 

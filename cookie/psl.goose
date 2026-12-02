@@ -2,13 +2,19 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Public Suffix List rules, eTLD+1 extraction, and domain/path matching (RFC 6265 Section 5.1).
-namespace cookie;
+namespace wing_cookie;
 
 import std;
 import core;
 import .constants;
 import rfc.dafsa;
 import rfc.psl;
+
+namespace cookie = wing_cookie;
+namespace cookie_internal = wing_cookie_internal;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace rfc_internal = wing_rfc_internal;
 
 // ---- public suffix data structures and enumerations ------------------------
 
@@ -34,7 +40,7 @@ struct PslDatabase {
     rules:     PslRule[..256] = [],
 }
 
-struct cookie_internal::PslMatch {
+struct wing_cookie_internal::PslMatch {
     suffix:             u8[..256] = [],
     registrable_domain: u8[..256] = [],
     is_icann:           bool      = false,
@@ -42,7 +48,7 @@ struct cookie_internal::PslMatch {
     is_known:           bool      = false,
 }
 
-fn cookie_internal::new_psl_rule(
+fn wing_cookie_internal::new_psl_rule(
     pattern:   const u8[:],
     rule_type: cookie::PslRuleType,
     section:   cookie::PslSection,
@@ -92,7 +98,7 @@ fn normalize_domain<B>(domain: const u8[:], out: B&) -> bool {
     return out.try_set(lower_buf[..]);
 }
 
-fn cookie_internal::psl_match_exception(rule: const cookie::PslRule&, norm: const u8[:]) -> const u8[:] {
+fn wing_cookie_internal::psl_match_exception(rule: const cookie::PslRule&, norm: const u8[:]) -> const u8[:] {
     if rule.rule_type != cookie::PslRuleType.Exception {
         return "";
     }
@@ -107,7 +113,7 @@ fn cookie_internal::psl_match_exception(rule: const cookie::PslRule&, norm: cons
     return tail;
 }
 
-fn cookie_internal::psl_match_normal(pat: const u8[:], norm: const u8[:]) -> i64, i32, bool {
+fn wing_cookie_internal::psl_match_normal(pat: const u8[:], norm: const u8[:]) -> i64, i32, bool {
     let pat_len = pat.len;
     let norm_len = norm.len;
     let dots = pat.count_byte('.');
@@ -124,7 +130,7 @@ fn cookie_internal::psl_match_normal(pat: const u8[:], norm: const u8[:]) -> i64
     return core::sub_sat_i64(norm_len, pat_len), num_labels, true;
 }
 
-fn cookie_internal::psl_match_wildcard(pat: const u8[:], norm: const u8[:]) -> i64, i32, bool {
+fn wing_cookie_internal::psl_match_wildcard(pat: const u8[:], norm: const u8[:]) -> i64, i32, bool {
     let dots = pat.count_byte('.');
     guard norm != pat && core::ends_with_dot_suffix(norm, pat) else {
         return 0, 0, false;
@@ -145,7 +151,7 @@ fn cookie_internal::psl_match_wildcard(pat: const u8[:], norm: const u8[:]) -> i
     return start, core::add_sat_i64(dots, 2) as i32, true;
 }
 
-fn cookie_internal::psl_find_best_rule(
+fn wing_cookie_internal::psl_find_best_rule(
     db:   const cookie::PslDatabase&,
     norm: const u8[:],
 ) -> i64, cookie::PslSection, bool {
@@ -177,7 +183,7 @@ fn cookie_internal::psl_find_best_rule(
 }
 
 // Evaluates custom exception rules in `db.rules` against `norm`.
-fn cookie_internal::psl_find_custom_exception(
+fn wing_cookie_internal::psl_find_custom_exception(
     db:   const cookie::PslDatabase&,
     norm: const u8[:],
 ) -> const u8[:], bool, bool {
@@ -200,7 +206,7 @@ fn find_public_suffix<B>(db: const PslDatabase&, domain: const u8[:], out: B&) -
     return res.is_icann, true;
 }
 
-fn cookie_internal::psl_find_known_suffix(
+fn wing_cookie_internal::psl_find_known_suffix(
     db:   const cookie::PslDatabase&,
     norm: const u8[:],
 ) -> const u8[:], bool, bool {
@@ -242,7 +248,7 @@ fn cookie_internal::psl_find_known_suffix(
 
 // Evaluates `domain` against `db` and returns a `PslMatch` distinguishing explicitly listed
 // suffixes (`is_known == true`) from the implicit `*` fallback rule (`is_known == false`).
-fn cookie_internal::match_public_suffix(
+fn wing_cookie_internal::match_public_suffix(
     db:     const cookie::PslDatabase&,
     domain: const u8[:],
 ) -> cookie_internal::PslMatch, bool {
@@ -302,7 +308,7 @@ fn is_public_suffix(db: const PslDatabase&, domain: const u8[:], is_icann_only: 
     return norm.eq_ascii_fold(suffix[..]);
 }
 
-fn cookie_internal::psl_find_registrable_start(clean_host: const u8[:], suffix_len: i64) -> i64 {
+fn wing_cookie_internal::psl_find_registrable_start(clean_host: const u8[:], suffix_len: i64) -> i64 {
     let host_len = clean_host.len;
     let min_needed = core::add_sat_i64(suffix_len, 1);
     if host_len <= min_needed {
@@ -431,7 +437,7 @@ fn path_match(req_path: const u8[:], cookie_path: const u8[:]) -> bool {
 
 // ---- runtime updatable psl database ----------------------------------------
 
-fn cookie_internal::strip_psl_line_comment_or_space(line: const u8[:]) -> const u8[:] {
+fn wing_cookie_internal::strip_psl_line_comment_or_space(line: const u8[:]) -> const u8[:] {
     let before_comment, _, _ = line.split_once("//");
     for i in before_comment.len {
         if core::is_ascii_space(before_comment[i]) {

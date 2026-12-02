@@ -3,7 +3,7 @@
 
 // Cookie persistence, SQLite schema generation, batching, and file formats
 // (RFC 6265bis Section 5.4, Netscape cookies.txt).
-namespace cookie;
+namespace wing_cookie;
 
 import std;
 import core;
@@ -13,6 +13,10 @@ import .limits;
 import .canonical;
 import .psl;
 import .engine;
+
+namespace cookie = wing_cookie;
+namespace cookie_internal = wing_cookie_internal;
+namespace core = wing_core;
 
 // ---- chromium sqlite v24 query generator -----------------------------------
 
@@ -112,7 +116,7 @@ fn new_write_back_batcher(now_ms: i64 = 0) -> WriteBackBatcher {
     };
 }
 
-fn cookie_internal::queue_store_mutation(
+fn wing_cookie_internal::queue_store_mutation(
     batcher:        cookie::WriteBackBatcher&,
     operation_type: cookie::StoreOpType,
     cookie_val:     const cookie::CanonicalCookie&,
@@ -140,9 +144,9 @@ fn queue_delete(batcher: WriteBackBatcher&, cookie_val: const CanonicalCookie&) 
 
 // ---- outgoing header value formatting & ingestion --------------------------
 
-const cookie_internal::MAX_COOKIE_HEADER_LEN: i64 = 8192;
+const wing_cookie_internal::MAX_COOKIE_HEADER_LEN: i64 = 8192;
 
-fn cookie_internal::try_append_cookie_pair<B>(
+fn wing_cookie_internal::try_append_cookie_pair<B>(
     out:        B&,
     cookie_val: const cookie::CanonicalCookie&,
     with_delim: bool,
@@ -173,7 +177,7 @@ fn cookie_internal::try_append_cookie_pair<B>(
     return true;
 }
 
-fn cookie_internal::format_cookie_header_from_indices<B>(
+fn wing_cookie_internal::format_cookie_header_from_indices<B>(
     jar:     const cookie::CanonicalCookieJar&,
     indices: const u16[:],
     out:     B&,
@@ -255,7 +259,7 @@ fn get_server_cookie(cookies: const CanonicalCookie[:], name: const u8[:]) -> co
 
 // ---- netscape cookies.txt format interop -----------------------------------
 
-inline fn cookie_internal::has_netscape_ctl(s: const u8[:]) -> bool {
+inline fn wing_cookie_internal::has_netscape_ctl(s: const u8[:]) -> bool {
     for b in s {
         if b < 0x20 || b == 0x7F { return true; }
     }
@@ -297,7 +301,7 @@ fn export_netscape<B>(jar: const CanonicalCookieJar&, out: B&) {
     }
 }
 
-inline fn cookie_internal::is_netscape_eol(b: u8) -> bool {
+inline fn wing_cookie_internal::is_netscape_eol(b: u8) -> bool {
     return b == '\n' || b == '\r';
 }
 
@@ -305,7 +309,7 @@ inline fn cookie_internal::is_netscape_eol(b: u8) -> bool {
 //
 // Example:
 //   content = "a\r\nb", start = 0 -> returns: line_end = 1, next_start = 3
-fn cookie_internal::find_netscape_line_range(content: const u8[:], start: i64) -> i64, i64 {
+fn wing_cookie_internal::find_netscape_line_range(content: const u8[:], start: i64) -> i64, i64 {
     var line_end = start;
     while line_end < content.len && !cookie_internal::is_netscape_eol(content[line_end]) {
         line_end = core::add_sat_i64(line_end, 1);
@@ -317,7 +321,7 @@ fn cookie_internal::find_netscape_line_range(content: const u8[:], start: i64) -
     return line_end, next_start;
 }
 
-inline fn cookie_internal::try_import_netscape_cookie(
+inline fn wing_cookie_internal::try_import_netscape_cookie(
     jar:      cookie::CanonicalCookieJar&,
     raw_line: const u8[:],
     now_us:   i64,
@@ -421,25 +425,25 @@ fn try_parse_netscape_cookie_line(raw_line: const u8[:]) -> CanonicalCookie, boo
 
 // ---- structured chromium v24 json interop ----------------------------------
 
-inline fn cookie_internal::append_json_bool_field<B>(out: B&, key: const u8[:], val: bool) {
+inline fn wing_cookie_internal::append_json_bool_field<B>(out: B&, key: const u8[:], val: bool) {
     core::format_json_key(out, key);
     out.append(if val { "true" } else { "false" });
     out.push(',');
 }
 
-inline fn cookie_internal::append_json_str_field<B>(out: B&, key: const u8[:], val: const u8[:]) {
+inline fn wing_cookie_internal::append_json_str_field<B>(out: B&, key: const u8[:], val: const u8[:]) {
     core::format_json_key(out, key);
     core::format_json_string(out, val);
     out.push(',');
 }
 
-inline fn cookie_internal::append_json_i64_field<B>(out: B&, key: const u8[:], val: i64) {
+inline fn wing_cookie_internal::append_json_i64_field<B>(out: B&, key: const u8[:], val: i64) {
     core::format_json_key(out, key);
     val.format_i64_dec(out);
     out.push(',');
 }
 
-fn cookie_internal::format_json_cookie_object<B>(cookie_val: const cookie::CanonicalCookie&, out: B&) {
+fn wing_cookie_internal::format_json_cookie_object<B>(cookie_val: const cookie::CanonicalCookie&, out: B&) {
     out.push('{');
     cookie_internal::append_json_str_field(out, "name", cookie_val.name[..]);
     cookie_internal::append_json_str_field(out, "value", cookie_val.value[..]);
@@ -512,7 +516,7 @@ fn import_json(jar: CanonicalCookieJar&, json_text: const u8[:], now_us: i64) ->
 
 // ---- internal implementation helpers ---------------------------------------
 
-fn cookie_internal::same_site_sqlite_code(same_site: cookie::SameSite) -> i64 {
+fn wing_cookie_internal::same_site_sqlite_code(same_site: cookie::SameSite) -> i64 {
     return match same_site {
         Lax => 1,
         Strict => 2,
@@ -521,7 +525,7 @@ fn cookie_internal::same_site_sqlite_code(same_site: cookie::SameSite) -> i64 {
     };
 }
 
-fn cookie_internal::source_scheme_sqlite_code(scheme: cookie::SourceScheme) -> i64 {
+fn wing_cookie_internal::source_scheme_sqlite_code(scheme: cookie::SourceScheme) -> i64 {
     return match scheme {
         Unset => 0,
         NonSecure => 1,
@@ -530,13 +534,13 @@ fn cookie_internal::source_scheme_sqlite_code(scheme: cookie::SourceScheme) -> i
     };
 }
 
-inline fn cookie_internal::try_append_i64_dec<B>(val: i64, out: B&) -> bool {
+inline fn wing_cookie_internal::try_append_i64_dec<B>(val: i64, out: B&) -> bool {
     var num_buf: u8[..32] = [];
     val.format_i64_dec(num_buf);
     return out.try_append(num_buf[..]);
 }
 
-fn cookie_internal::append_sqlite_insert_tail<B>(
+fn wing_cookie_internal::append_sqlite_insert_tail<B>(
     cookie_val: const cookie::CanonicalCookie&,
     out:        B&,
 ) -> bool {
@@ -577,12 +581,12 @@ fn cookie_internal::append_sqlite_insert_tail<B>(
     return true;
 }
 
-inline fn cookie_internal::has_valid_sqlite_cookie_fields(c: const cookie::CanonicalCookie&) -> bool {
+inline fn wing_cookie_internal::has_valid_sqlite_cookie_fields(c: const cookie::CanonicalCookie&) -> bool {
     return !c.partition_key[..].contains_byte(0) && !c.domain[..].contains_byte(0)
         && !c.name[..].contains_byte(0) && !c.value[..].contains_byte(0) && !c.path[..].contains_byte(0);
 }
 
-inline fn cookie_internal::append_sql_escaped_body<B>(sql_str: const u8[:], out: B&) -> bool {
+inline fn wing_cookie_internal::append_sql_escaped_body<B>(sql_str: const u8[:], out: B&) -> bool {
     guard !sql_str.contains_byte(0) else { return false; }
     let saved_len = out.len;
     var committed = false;
@@ -598,7 +602,7 @@ inline fn cookie_internal::append_sql_escaped_body<B>(sql_str: const u8[:], out:
     return true;
 }
 
-fn cookie_internal::append_sql_escaped_string<B>(sql_str: const u8[:], out: B&) -> bool {
+fn wing_cookie_internal::append_sql_escaped_string<B>(sql_str: const u8[:], out: B&) -> bool {
     guard !sql_str.contains_byte(0) else { return false; }
     let saved_len = out.len;
     var committed = false;
@@ -612,7 +616,7 @@ fn cookie_internal::append_sql_escaped_string<B>(sql_str: const u8[:], out: B&) 
     return true;
 }
 
-fn cookie_internal::append_sqlite_host_key<B>(
+fn wing_cookie_internal::append_sqlite_host_key<B>(
     cookie_val: const cookie::CanonicalCookie&,
     out:        B&,
 ) -> bool {
@@ -632,7 +636,7 @@ fn cookie_internal::append_sqlite_host_key<B>(
     return true;
 }
 
-fn cookie_internal::coalesce_store_mutation(
+fn wing_cookie_internal::coalesce_store_mutation(
     batcher:        cookie::WriteBackBatcher&,
     op_idx:         i64,
     operation_type: cookie::StoreOpType,
@@ -666,7 +670,7 @@ fn cookie_internal::coalesce_store_mutation(
     return false;
 }
 
-fn cookie_internal::are_cookies_store_identical(
+fn wing_cookie_internal::are_cookies_store_identical(
     cookie_a: const cookie::CanonicalCookie&,
     cookie_b: const cookie::CanonicalCookie&,
 ) -> bool {
@@ -687,7 +691,7 @@ fn cookie_internal::are_cookies_store_identical(
     return clean_dom_a.eq_ascii_fold(clean_dom_b);
 }
 
-inline fn cookie_internal::push_server_cookie(
+inline fn wing_cookie_internal::push_server_cookie(
     out: cookie::CanonicalCookie[>..]&,
     c:   const cookie::CanonicalCookie&,
 ) -> bool {
@@ -695,7 +699,7 @@ inline fn cookie_internal::push_server_cookie(
     return true;
 }
 
-inline fn cookie_internal::push_server_cookie<C>(
+inline fn wing_cookie_internal::push_server_cookie<C>(
     out: C&,
     c:   const cookie::CanonicalCookie&,
 ) -> bool {
@@ -708,7 +712,7 @@ inline fn cookie_internal::push_server_cookie<C>(
 // Example:
 //   pair_slice = "user=alice", now_us = 1000
 //   returns: true (appends CanonicalCookie{name="user", value="alice"})
-fn cookie_internal::parse_single_server_cookie_pair<C>(
+fn wing_cookie_internal::parse_single_server_cookie_pair<C>(
     pair_slice: const u8[:],
     now_us:     i64,
     out:        C&,
@@ -744,7 +748,7 @@ fn cookie_internal::parse_single_server_cookie_pair<C>(
     return cookie_internal::push_server_cookie(out, new_cookie);
 }
 
-fn cookie_internal::populate_netscape_cookie_fields(
+fn wing_cookie_internal::populate_netscape_cookie_fields(
     cookie_ref:  cookie::CanonicalCookie&,
     subdom_flag: const u8[:],
     path_val:    const u8[:],
@@ -774,7 +778,7 @@ fn cookie_internal::populate_netscape_cookie_fields(
     }
 }
 
-fn cookie_internal::read_canonical_cookie_json_object(
+fn wing_cookie_internal::read_canonical_cookie_json_object(
     json_reader:   json::Reader&,
     parsed_cookie: cookie::CanonicalCookie&,
 ) -> bool {
@@ -786,7 +790,7 @@ fn cookie_internal::read_canonical_cookie_json_object(
     return ok;
 }
 
-fn cookie_internal::read_json_cookie_string_member(
+fn wing_cookie_internal::read_json_cookie_string_member(
     json_reader:  json::Reader&,
     key:          const u8[:],
     cookie_ref:   cookie::CanonicalCookie&,
@@ -840,7 +844,7 @@ fn cookie_internal::read_json_cookie_string_member(
     return false;
 }
 
-fn cookie_internal::read_json_cookie_scalar_member(
+fn wing_cookie_internal::read_json_cookie_scalar_member(
     json_reader: json::Reader&,
     key:         const u8[:],
     cookie_ref:  cookie::CanonicalCookie&,
@@ -864,7 +868,7 @@ fn cookie_internal::read_json_cookie_scalar_member(
     return false;
 }
 
-fn cookie_internal::read_json_cookie_member(
+fn wing_cookie_internal::read_json_cookie_member(
     json_reader:  json::Reader&,
     key:          const u8[:],
     cookie_ref:   cookie::CanonicalCookie&,

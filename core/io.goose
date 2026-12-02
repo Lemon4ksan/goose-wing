@@ -13,7 +13,7 @@
 // - cursor: ByteCursor zero-copy slice stream reader and bounded ByteBuilder.
 // - spsc_ring: Cache-line aligned lock-free SPSC ring queue.
 // - pool: Generic zero-copy slot pools, intrusive freelists, and FIFO queues.
-namespace core;
+namespace wing_core;
 
 import std;
 

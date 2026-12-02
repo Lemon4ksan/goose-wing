@@ -2,11 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // SSRF (Server-Side Request Forgery) protection policy and IP address validation.
-namespace security;
+namespace wing_security;
 
 import std;
 import core;
 import .policy_internal;
+
+namespace core = wing_core;
+namespace security_internal = wing_security_internal;
 
 // ---- SSRF guard policy and 3-tier checks -----------------------------------
 

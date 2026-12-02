@@ -12,6 +12,8 @@ import os;
 import wing from "../..";
 import .oss_fuzz;
 
+namespace core = wing_core;
+
 fn parse_u64_or_default(raw: const u8[:], fallback: u64) -> u64 {
     let val, ok = core::parse_u64_dec(raw);
     return if ok { val } else { fallback };

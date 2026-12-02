@@ -9,7 +9,7 @@
 // - split: Single-byte and subslice split_once, rsplit, and ByteTokenizer.
 // - parse: Strict bounds-checked decimal and hexadecimal integer parsers.
 // - format: Zero-heap decimal and hexadecimal integer formatting into appendable buffers.
-namespace core;
+namespace wing_core;
 
 import std;
 

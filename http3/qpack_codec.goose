@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Leaf QPACK primitive codecs, static/dynamic lookups, and syntax validators (RFC 9204).
-namespace http3;
+namespace wing_http3;
 
 import std;
 import core;
@@ -10,6 +10,10 @@ import rfc.h3_quic;
 import rfc.huffman;
 import .internal;
 import .types;
+
+namespace core = wing_core;
+namespace h3_internal = wing_h3_internal;
+namespace rfc = wing_rfc;
 
 // ---- Static Table Lookup (RFC 9204 Appendix A) -----------------------------
 

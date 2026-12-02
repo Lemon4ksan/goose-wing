@@ -2,11 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal VarInt, Long/Short header, Header Protection, and SegmentedArena helpers for `quic`.
-namespace quic_internal;
+namespace wing_quic_internal;
 
 import std;
 import core;
 import .packet;
+
+namespace core = wing_core;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
 
 // ---- Variable-Length Integer Bit Helpers (RFC 9000 Section 16) -----------
 

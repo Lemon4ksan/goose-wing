@@ -8,6 +8,13 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
+
 fn test_wire_hpack_and_h2(t: lit::T&) {
     t.run("HPACK integer, string, WireHpackState, and HTTP/2 pseudo rules") { sub =>
         var buf: u8[..512] = [];

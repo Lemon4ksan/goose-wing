@@ -5,7 +5,7 @@
 // Parses and serializes List-of-Strings field values (RFC 9875 §2 and §3), attaches groups to
 // stored responses, and invalidates stored responses by group membership. Group names are opaque
 // strings compared case-sensitively (RFC 9875 §2.1).
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
@@ -14,6 +14,9 @@ import http.sfv_sig_internal;
 import http.sfv_wire_internal;
 import http.cache.engine;
 import http.cache.internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
 
 // ---- RFC 9875 group limits -------------------------------------------------
 

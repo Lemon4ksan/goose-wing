@@ -11,6 +11,13 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
+
 // ----------------------------------------------------------------------------
 // 1. gRPC LPM Binary Framing & Codec
 // ----------------------------------------------------------------------------
@@ -1302,7 +1309,7 @@ struct TestGrpcStage {
     call_count: u64 = 0,
 }
 
-fn grpc::on_unary(
+fn wing_grpc::on_unary(
     stage:       TestGrpcStage&,
     handler_id:  u16,
     ctx:         grpc::ServerContext&,

@@ -9,6 +9,13 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace tls_internal = wing_tls_internal;
+
 struct TestLineReq {
     method:    u8[..16]  = [],
     url:       u8[..512] = [],

@@ -6,6 +6,9 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+
 fn assert(cond: bool, message: const u8[:]) {
     if !cond {
         print("FAIL: ", message);

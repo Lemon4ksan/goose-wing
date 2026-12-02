@@ -4,12 +4,15 @@
 // RFC 9218 Extensible HTTP Priority.
 // Defines structured priority parameters (urgency 0..7 and incremental boolean flag),
 // structured field parsing/serialization, and priority update frame handling.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import .sfv;
 import http.meta_internal;
+
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- Urgency Constants & Model -------------------------------------------
 

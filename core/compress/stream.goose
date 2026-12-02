@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // The Goose Streaming Compression engine: ZStream, Flush Modes, and Auto-Detection.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math.arithmetic;

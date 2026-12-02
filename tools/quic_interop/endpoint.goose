@@ -9,6 +9,16 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace quic = wing_quic;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 // RFC 9001 Section 5.8: Retry Packet Integrity - AEAD_AES_128_GCM key and nonce for QUIC v1.
 const RETRY_KEY_V1: const u8[16] = [
     0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a,

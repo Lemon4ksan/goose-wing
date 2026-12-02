@@ -3,7 +3,7 @@
 
 // I/O types, error models, and stream status codes.
 // Conforms to Goose Core zero-heap systems semantics.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math.arithmetic;

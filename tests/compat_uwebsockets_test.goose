@@ -11,6 +11,15 @@ import os;
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http_internal = wing_http_internal;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+
 // --- Component: compat_uweb_features_phase1 ---
 // Verification suite for Phase 1 features in goose-wing:
 // 1. Declarative WebSocket Route Registration in HttpServer (app.ws pattern)

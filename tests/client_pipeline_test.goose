@@ -10,6 +10,20 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace auth = wing_auth;
+namespace client = wing_client;
+namespace client_internal = wing_client_internal;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 // --- Component: client ---
 // Tests for ClientSession, redirect policies, and cookie handling.
 

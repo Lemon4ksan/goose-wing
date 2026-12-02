@@ -13,6 +13,9 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+namespace server = wing_server;
+
 fn test_pipeline_http_ingestion_benchmark(t: lit::T&) {
     t.run("HTTP Ingress Pipeline: PipeBuffer vs PageRingBuffer") { sub =>
         var server = server::new_http_server("127.0.0.1", 8080);

@@ -3,7 +3,7 @@
 
 // Standalone zero-allocation DNS wire codec, RFC 9460 SVCB/HTTPS, DoH, and LRU cache entrypoint.
 // Excludes http, http2, http3, quic, tls, net, auth, cookie, security, client, and server.
-namespace dns;
+namespace wing_dns;
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";

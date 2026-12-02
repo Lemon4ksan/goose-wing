@@ -3,7 +3,7 @@
 
 // High-level ergonomic gRPC client abstractions for Unary and Streaming RPCs.
 // Supports native gRPC over HTTP/2 & HTTP/3 and gRPC-Web (binary and text).
-namespace grpc;
+namespace wing_grpc;
 
 import std;
 import core;
@@ -17,6 +17,12 @@ import .framing;
 import .status;
 import .server;
 import .internal;
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace grpc_internal = wing_grpc_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- gRPC Request & Response Models -------------------------------------
 

@@ -3,7 +3,7 @@
 
 // Standalone Sans-IO HTTP/2 framing, HPACK, stream FSM, and HTTP/2 edge session entrypoint.
 // Excludes net, tls, http3, quic, dns, cookie, auth, security, client, and server.
-namespace http2;
+namespace wing_http2;
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";

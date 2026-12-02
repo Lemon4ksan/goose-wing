@@ -3,7 +3,7 @@
 
 // Live WebSocket (`dial_ws`) and streaming SSE (`dial_sse`) client connections over `client::Session`.
 // Reuses `Session` proxy (`socks5`/`socks5h`/`http`/`https`), `trust_store`, and timeout settings.
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
@@ -26,6 +26,13 @@ import .client;
 import .session.ssrf;
 import .session.tls_hop_internal;
 import .session.dns_dial_internal;
+
+namespace client_internal = wing_client_internal;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace security = wing_security;
 
 const LIVE_DEFAULT_TIMEOUT_MS: u32 = 10000;
 const LIVE_MAX_TIMEOUT_MS:     i64 = 600000;

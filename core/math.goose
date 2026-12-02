@@ -3,7 +3,7 @@
 
 // Mathematical, bitwise, statistical, and non-cryptographic hashing primitives.
 // Zero-heap, branchless constant-time arithmetic, WyRand v4.2, and Lemire fast-range.
-namespace core;
+namespace wing_core;
 
 import std;
 

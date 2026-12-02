@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // JWE direct A256GCM compact encryption/decryption (RFC 7516) and ConcatKDF SHA-256 (RFC 7518 Section 4.6.2).
-namespace auth;
+namespace wing_auth;
 
 import std;
 import core;
 import .types;
 import .internal;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
 
 // RFC 7518 Section 4.6.2: Key Derivation for ECDH Key Agreement - single-round 256-bit ConcatKDF-SHA256.
 fn concat_kdf_sha256(

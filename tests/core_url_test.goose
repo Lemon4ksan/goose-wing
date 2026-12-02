@@ -10,6 +10,10 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace server = wing_server;
+
 // --- Component: core_url ---
 // Tests for URL parsing, IPv6 formatting, and path resolution.
 

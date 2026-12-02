@@ -3,7 +3,7 @@
 
 // Connect Protocol (connectrpc.com) status mapping, unary HTTP GET query codec,
 // and streaming EndStream (`0x02`) JSON envelope framer.
-namespace grpc;
+namespace wing_grpc;
 
 import std;
 import json;
@@ -12,6 +12,10 @@ import rfc.grpc;
 import http.headers;
 import .constants;
 import .connect_internal;
+
+namespace grpc_internal = wing_grpc_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- Connect Protocol Unary GET Query & EndStream Envelope Codec --------
 

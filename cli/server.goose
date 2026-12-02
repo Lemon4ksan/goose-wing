@@ -10,7 +10,12 @@ import args;
 import rules;
 import term;
 
-fn server::on_server_stage(
+namespace http = wing_http;
+namespace net = wing_net;
+namespace server = wing_server;
+namespace wire = wing_wire;
+
+fn wing_server::on_server_stage(
     stage: ProgrammableServerStage&,
     phase: wire::ServerHookPhase,
     _cfg:  server::ServerPipelineConfig&,

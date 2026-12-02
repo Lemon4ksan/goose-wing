@@ -4,10 +4,12 @@
 // Layer 4 SmartNIC & Hardware TLS Crypto Offload Driver.
 // Offloads TCP stream state and TLS 1.2 / 1.3 AES-GCM record encryption/decryption
 // directly onto SmartNIC ASICs (Mellanox ConnectX-6/7 Dx, NVIDIA BlueField-2/3 DPU, Intel Mount Evans).
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import net.driver.types;
+
+namespace rfc = wing_rfc;
 
 // Native C bindings from shim/smartnic.c
 extern fn native_smartnic_probe() -> i32 = "wing_smartnic_probe";

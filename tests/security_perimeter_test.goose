@@ -10,6 +10,15 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace security_internal = wing_security_internal;
+namespace server = wing_server;
+
 // --- Component: security_cross_origin ---
 // Verification suite for W3C Cross-Origin Isolation (COOP, COEP, CORP):
 // - Header parsing for Cross-Origin-Opener-Policy, Cross-Origin-Embedder-Policy, Cross-Origin-Resource-Policy

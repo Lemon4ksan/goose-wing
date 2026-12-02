@@ -4,13 +4,17 @@
 // RFC 9111 Section 4.2: Mathematical time and freshness calculation engine.
 // Implements apparent age, response delay, corrected initial age, resident time,
 // and hierarchical freshness lifetime calculations with clock skew & monotonic protection.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import http.headers;
 import http.cache.cache_control;
 import http.cache.internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- cache timestamps & clock model ----------------------------------------
 

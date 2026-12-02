@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 6962 Certificate Transparency v1 SignedCertificateTimestamp (SCT) wire parser.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
@@ -10,6 +10,10 @@ import .internal;
 import .asn1;
 import .types;
 import .sct_logs_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // Parses a single RFC 6962 §3.2 v1 SignedCertificateTimestamp entry from `raw`.
 //

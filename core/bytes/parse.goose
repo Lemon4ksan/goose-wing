@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Strict bounds-checked decimal and hexadecimal integer parsing.
-namespace core;
+namespace wing_core;
 
 import std;
 

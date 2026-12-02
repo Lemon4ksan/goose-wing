@@ -13,6 +13,14 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import os;
 import wing from "../..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace tls = wing_tls;
+
 let EGRESS_SRV_SEED: u8[32] = [0x61; 32];
 
 thread_fn tls_sni_echo_worker(lst: i64) {

@@ -8,13 +8,16 @@
 // - Embedded static Chromium/IETF Preload List (top secure domains & .dev / .app HSTS TLDs)
 // - Pre-flight transparent URL upgrade (rewriting http:// to https:// before network dispatch)
 // - RFC 6797 Section 8.1 transport security constraint (insecure HTTP HSTS rejection)
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import rfc.http;
 import .mime;
 import http.hsts_nvs_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
 
 // ---- HSTS Directive Model ------------------------------------------------
 

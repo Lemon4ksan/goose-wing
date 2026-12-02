@@ -6,6 +6,10 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
+namespace client = wing_client;
+namespace fingerprint = wing_fingerprint;
+namespace http = wing_http;
+
 struct CreateOrderReq {
     symbol:   const u8[:] = "",
     side:     const u8[:] = "BUY",

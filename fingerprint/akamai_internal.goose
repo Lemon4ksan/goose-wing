@@ -2,13 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for Akamai HTTP/2 fingerprint codecs and wire framing.
-namespace fingerprint_internal;
+namespace wing_fingerprint_internal;
 
 import std;
 import core;
 import rfc.h2;
 import http2.framing;
 import .types;
+
+namespace core = wing_core;
+namespace fingerprint = wing_fingerprint;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
 
 // ---- Akamai HTTP/2 Internal Helpers ----------------------------------------
 

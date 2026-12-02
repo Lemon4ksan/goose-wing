@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // FIPS 202 SHA3/SHAKE and FIPS 203 ML-KEM polynomial helpers backed by SorinS/goose-crypto.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";

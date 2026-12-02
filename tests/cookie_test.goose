@@ -10,6 +10,13 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace client = wing_client;
+namespace cookie = wing_cookie;
+namespace cookie_internal = wing_cookie_internal;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace security = wing_security;
+
 // --- Component: cookie_engine ---
 // Tests for CanonicalCookieJar (RFC 6265, RFC 6265bis, CHIPS).
 

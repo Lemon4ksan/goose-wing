@@ -9,6 +9,9 @@
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace auth = wing_auth;
+namespace core = wing_core;
+
 fn decode_b64u_fixed(src: const u8[:], dst: u8[>..]&) -> bool {
     dst.clear();
     return core::base64url_decode(src, dst);

@@ -7,6 +7,19 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace client_internal = wing_client_internal;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+namespace wire = wing_wire;
+
 // ---- 1. Pipeline 64-Slot & Programmable User Stages -------------------------
 
 struct ClientUserStageA {
@@ -14,7 +27,7 @@ struct ClientUserStageA {
     last_slot: u8  = 0,
 }
 
-fn client::on_custom_slot(
+fn wing_client::on_custom_slot(
     stage:     ClientUserStageA&,
     slot_id:   u8,
     _ctx:      client::StageCtx&,
@@ -33,7 +46,7 @@ struct ClientUserStageB {
     last_slot: u8  = 0,
 }
 
-fn client::on_custom_slot(
+fn wing_client::on_custom_slot(
     stage:     ClientUserStageB&,
     slot_id:   u8,
     _ctx:      client::StageCtx&,
@@ -51,7 +64,7 @@ struct ServerUserStageA {
     order_log: u32 = 0,
 }
 
-fn server::on_server_custom_slot(
+fn wing_server::on_server_custom_slot(
     stage:      ServerUserStageA&,
     slot_id:    u8,
     param_slot: u8,
@@ -71,7 +84,7 @@ struct ServerUserStageB {
     order_log: u32 = 0,
 }
 
-fn server::on_server_custom_slot(
+fn wing_server::on_server_custom_slot(
     stage:      ServerUserStageB&,
     slot_id:    u8,
     param_slot: u8,

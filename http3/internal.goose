@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal constants, tables, bounded arena descriptors, and shared helpers for `http3`.
-namespace h3_internal;
+namespace wing_h3_internal;
 
 import std;
 import core;
@@ -12,6 +12,10 @@ import http.headers;
 import http.priority;
 import quic.packet;
 import rfc.huffman;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- Framing Internal Constants & Helpers ----------------------------------
 

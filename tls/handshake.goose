@@ -3,7 +3,7 @@
 
 // Deterministic zero-allocation TLS 1.3 Handshake State Machine and Extensions.
 // Conforms to RFC 8446 Sections 4 and 4.4, RFC 9001 (QUIC), RFC 6066 (SNI), and RFC 7301 (ALPN).
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
@@ -21,6 +21,10 @@ import .pq_mlkem_internal;
 import .cert_compression;
 import .handshake_internal;
 import .handshake_wire_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // Context-aware client state transition validator (RFC 8446 Section 4).
 // Enforces:

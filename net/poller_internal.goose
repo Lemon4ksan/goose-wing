@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for ReactorAccelRuntime, Poller, UringPoller, and EventLoop.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import core;
@@ -11,6 +11,9 @@ import .tcp;
 import .accel;
 import .poller;
 import .internal;
+
+namespace core = wing_core;
+namespace net = wing_net;
 
 // ---- Reactor Accelerator Helpers -------------------------------------------
 

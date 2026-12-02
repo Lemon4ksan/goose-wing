@@ -3,11 +3,14 @@
 
 // Internal PROXY protocol wire constants, nibbles, magic preambles, TLV subtypes,
 // and internal v1/v2 parsing and serialization helpers.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import core;
 import .proxy_protocol;
+
+namespace core = wing_core;
+namespace net = wing_net;
 
 // PROXY protocol version 1 prefix: "PROXY "
 const PROXY_V1_PREFIX:  const u8[6] = ['P', 'R', 'O', 'X', 'Y', ' '];

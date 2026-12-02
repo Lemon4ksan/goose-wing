@@ -9,6 +9,10 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
+
 fn copy_12(src: const u8[:], dst: u8[12]&) -> bool {
     guard src.len == 12 else { return false; }
     for i in 12 { dst[i] = src[i]; }

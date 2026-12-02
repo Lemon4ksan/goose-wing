@@ -3,7 +3,7 @@
 
 // X.509 Subject Alternative Name (RFC 6125), Name Constraints (RFC 5280 §4.2.1.10),
 // trust anchor matching, and certificate signature verification APIs.
-namespace tls;
+namespace wing_tls;
 
 import std;
 import core;
@@ -17,6 +17,10 @@ import .pki_x509_ext_internal;
 import .pki_nc_san_internal;
 import .pki_ocsp_internal;
 import .pki_crl_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 fn matches_trust_anchor(store: const TrustAnchorStore&, cert: const ParsedCert&, raw_cert: const u8[:]) -> bool {
     let s_slice = span_slice(raw_cert, cert.subject_raw);

@@ -7,6 +7,17 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 fn test_driver_slice_abis() {
     var empty_res: net_internal::RioResult[..64] = [];
     assert(net_internal::rio_drain_completions(0, empty_res) == 0);

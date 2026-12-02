@@ -2,10 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Sans-IO HTTP/1.1 request and response wire framing (RFC 9112).
-namespace wire;
+namespace wing_wire;
 
 import std;
 import core;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 enum H1HeaderFilterMode {
     PreserveAll,

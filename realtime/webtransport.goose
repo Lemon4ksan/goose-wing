@@ -6,7 +6,7 @@
 // Implements extended CONNECT session bootstrapping (:protocol = webtransport),
 // HTTP/3 settings negotiation, unidirectional (0x54) and bidirectional (0x41) stream framing,
 // unreliable datagram framing, HTTP/3 error code translation, and session capsules (draft-16 Section 8).
-namespace realtime;
+namespace wing_realtime;
 
 import std;
 import core;
@@ -17,6 +17,12 @@ import http.request;
 import http.response;
 import .internal;
 import .pubsub_wt_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace realtime_internal = wing_realtime_internal;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
 
 // ---- WebTransport Session & Framing Types (draft-16) ---------------------
 

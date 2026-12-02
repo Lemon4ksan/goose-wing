@@ -2,11 +2,14 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Decoupled SOLID Bearer authorization middleware layer (zero knowledge of SSRF, cookies, TLS, or sockets).
-namespace auth;
+namespace wing_auth;
 
 import std;
 import core;
 import rfc.http;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // Zero-allocation Bearer token injector for `wire::WireEngine` / `wire::LayerStack`.
 // Works on any `<Req>` supporting `req.header(name)` and `req.set_header(name, val)`.

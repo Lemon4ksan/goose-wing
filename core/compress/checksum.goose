@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // The Goose checksum module: SIMD-accelerated CRC-32 (IEEE 802.3) and Adler-32 (RFC 1950).
-namespace core;
+namespace wing_core;
 
 import std;
 

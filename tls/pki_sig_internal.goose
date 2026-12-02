@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal X.509 signature algorithm validation, SPKI extraction, and PKCS#8/SEC1 key parsers.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -10,6 +10,10 @@ import .internal;
 import .asn1;
 import .record;
 import .types;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 // Parses a HashAlgorithm AlgorithmIdentifier inside RSASSA-PSS-params (RFC 4055 Section 3.1).
 // Rejects SHA-1 and unknown digests; accepts SHA-256, SHA-384, or SHA-512 with omitted or NULL params.

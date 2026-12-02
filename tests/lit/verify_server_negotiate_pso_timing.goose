@@ -7,6 +7,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace wire = wing_wire;
+
 struct ContractAuthRoute {
     params:  i32,
     cookies: i32,
@@ -25,7 +31,7 @@ struct LifecycleTestStage {
     after_response_calls:    i32  = 0,
 }
 
-fn server::on_server_stage(
+fn wing_server::on_server_stage(
     stage: LifecycleTestStage&,
     phase: wire::ServerHookPhase,
     _cfg:  server::ServerPipelineConfig&,

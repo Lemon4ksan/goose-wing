@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // JSON Web Key Set (JWKS) key management, parsing, SSRF URL checks, and JWT verification (RFC 7517 / RFC 8725).
-namespace auth;
+namespace wing_auth;
 
 import std;
 import json;
@@ -17,6 +17,11 @@ import .jwt_internal;
 import .jwt;
 import .jwk;
 import .jwks_internal;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
 
 // Appends an Ed25519 verification key to `jwks` (RFC 8037 Section 2).
 fn add_ed25519_key(jwks: Jwks&, kid: const u8[:], pub_key: const u8[32]) -> bool {

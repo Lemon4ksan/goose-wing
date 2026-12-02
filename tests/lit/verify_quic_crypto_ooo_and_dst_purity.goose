@@ -11,6 +11,14 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 const SIM_BASE_UNIX_NS: u64 = 1700000000000000000;
 const NS_PER_MS:        u64 = 1000000;
 const NS_PER_SEC:       u64 = 1000000000;

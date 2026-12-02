@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal JSON parsing, claim serialization, and signature-input helpers for JWT.
-namespace auth_internal;
+namespace wing_auth_internal;
 
 import std;
 import json;
@@ -11,6 +11,9 @@ import rfc.http;
 import .types;
 import .internal;
 import .jwt_core;
+
+namespace auth = wing_auth;
+namespace core = wing_core;
 
 // Parses `"crit"` string array into `out_crit`, rejecting duplicates and empty entries (RFC 7515 §4.1.11).
 //

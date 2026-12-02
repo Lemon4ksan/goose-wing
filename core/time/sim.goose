@@ -3,7 +3,7 @@
 
 // Deterministic virtual clock and CSPRNG override layer for simulation testing (DST).
 // When inactive (default), adds a single predicted branch before OS clock/entropy calls.
-namespace core;
+namespace wing_core;
 
 import std;
 import os;

@@ -12,6 +12,11 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace net = wing_net;
+namespace security = wing_security;
+namespace server = wing_server;
+namespace wire = wing_wire;
+
 fn wire_req_plaintext() -> const u8[:] {
     return "GET /plaintext HTTP/1.1\r\nHost: localhost:8080\r\nUser-Agent: goose-client/1.0\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n";
 }

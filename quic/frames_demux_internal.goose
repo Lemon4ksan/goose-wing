@@ -2,13 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal QUIC frame demuxer dispatch subroutines (RFC 9000 Section 19).
-namespace quic_internal;
+namespace wing_quic_internal;
 
 import std;
 import core;
 import .packet;
 import .frames;
 import .frames_internal;
+
+namespace core = wing_core;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
 
 // ---- Frame Demuxer Dispatch Subroutines ----------------------------------
 

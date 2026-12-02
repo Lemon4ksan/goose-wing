@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Zero-allocation slice partitioning, single-delimiter splitting, and token iteration.
-namespace core;
+namespace wing_core;
 
 import std;
 

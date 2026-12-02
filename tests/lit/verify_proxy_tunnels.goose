@@ -11,6 +11,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace tls = wing_tls;
+
 struct RelayTarget {
     listen_fd:   i64 = -1,
     origin_port: u16 = 0,

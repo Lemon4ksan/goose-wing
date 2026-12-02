@@ -2,13 +2,19 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Fetch Metadata resource isolation and cross-origin request protection.
-namespace security;
+namespace wing_security;
 
 import std;
 import core;
 import rfc.http;
 import .policy_internal;
 import .fetch_policy_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace security_internal = wing_security_internal;
+namespace server = wing_server;
 
 // ---- fetch metadata attribute taxonomy -------------------------------------
 

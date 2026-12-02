@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HPACK dynamic table mechanics and HTTP/2 header validation helpers.
-namespace h2_internal;
+namespace wing_h2_internal;
 
 import std;
 import core;
@@ -11,6 +11,11 @@ import http.headers;
 import .framing;
 import .hpack;
 import .hpack_tables_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
 
 // ---- HPACK Dynamic Table & Validation Helpers ----------------------------
 

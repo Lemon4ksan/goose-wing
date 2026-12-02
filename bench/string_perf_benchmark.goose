@@ -14,6 +14,8 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import core from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+
 // --- Baseline Implementations (Current goose-wing code) ---
 
 fn baseline_starts_with(s: const u8[:], prefix: const u8[:]) -> bool {

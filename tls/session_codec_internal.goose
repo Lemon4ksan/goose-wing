@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal TLS 1.3 ClientHello, PSK binder, ALPN, cipher-suite, and keylog codec helpers.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -33,6 +33,11 @@ import .pki_crl_internal;
 import .session_internal;
 import .handshake_wire_internal;
 import .session_wire_internal;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
 
 // Encodes an ALPN extension (RFC 7301 §3.1) supporting single or comma-separated protocol names (e.g. "h2,http/1.1").
 fn encode_alpn_extension_from_csv<B>(out: B&, alpn_csv: const u8[:]) {

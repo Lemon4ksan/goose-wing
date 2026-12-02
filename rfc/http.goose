@@ -3,7 +3,7 @@
 
 // Standardized HTTP semantics, status codes, methods, headers, and media types.
 // Conforms to RFC 9110, RFC 9111, RFC 9112, RFC 9209, RFC 9211, RFC 9457, and RFC 10008.
-namespace rfc;
+namespace wing_rfc;
 
 import std;
 import core;

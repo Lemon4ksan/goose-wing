@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal DNS cache/SVCB/override/system resolution, SSRF IP sweep, proxy dialing, and pool establishment.
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import os;
@@ -28,6 +28,14 @@ import net.transport;
 import client.redirect;
 import client.client;
 import .tls_hop_internal;
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
 
 inline fn calc_effective_timeout_ms(session_timeout: i64, req_timeout: i64) -> u32 {
     let raw = if req_timeout > 0 { req_timeout } else { session_timeout };

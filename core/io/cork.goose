@@ -4,7 +4,7 @@
 // Zero-heap, zero-allocation 16 KB outbound write corking buffer.
 // Aggregates small frames and header fragments into a single 16384-byte buffer
 // before flushing via vectored I/O (writev / WSASend), matching uWebSockets & sockudo-ws patterns.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.io.types;

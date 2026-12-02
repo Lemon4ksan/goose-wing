@@ -4,7 +4,7 @@
 // Advanced Encryption Standard (AES) FIPS 197 and Galois/Counter Mode (AES-GCM) NIST SP 800-38D.
 // Backed by SorinS/goose-crypto (hardware AES-NI + PCLMULQDQ on x86-64, AES + PMULL on ARM64,
 // with bitsliced constant-time fallback) and DSE-proof secret zeroization.
-namespace core;
+namespace wing_core;
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";

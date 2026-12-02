@@ -4,11 +4,13 @@
 // RFC 9211 (Cache-Status HTTP Response Header) and RFC 9209 (Proxy-Status HTTP Response Header).
 // Provides standardized zero-heap diagnostic inspection and formatting for intermediary caches,
 // proxies, CDN edge nodes, and next-hop failure reporting.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import http.meta_internal;
+
+namespace http_internal = wing_http_internal;
 
 // ---- RFC 9211 Cache-Status Model -----------------------------------------
 

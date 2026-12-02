@@ -5,13 +5,17 @@
 // encapsulation over HPKE (RFC 9180), protecting binary HTTP (RFC 9292).
 // Suite support is restricted to DHKEM(X25519, HKDF-SHA256) with AES-128-GCM
 // or ChaCha20-Poly1305 (the suites provided by tls/hpke.goose for OHTTP).
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import rfc.tls;
 import .bhttp;
 import http.codec_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- RFC 9458 constants ----------------------------------------------------
 

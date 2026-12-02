@@ -5,12 +5,14 @@
 // Enables HTTP cache hits across query string variations by stripping ignored tracking
 // parameters (e.g. `utm_*`, `fbclid`) and normalizing parameter ordering.
 // Conforms to W3C Navigation & Cache No-Vary-Search Specification.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import .sfv;
 import http.hsts_nvs_internal;
+
+namespace http_internal = wing_http_internal;
 
 // ---- No-Vary-Search Model -----------------------------------------------
 

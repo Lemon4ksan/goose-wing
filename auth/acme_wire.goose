@@ -3,7 +3,7 @@
 
 // RFC 8555 ACME v2 wire codecs: RFC 7638 P-256 thumbprint, Flattened JWS ES256 signing,
 // and structured JSON parsers for Directory, Order, and HTTP-01 Authorization objects.
-namespace auth;
+namespace wing_auth;
 
 import std;
 import json;
@@ -13,6 +13,9 @@ import .internal;
 import .oauth_internal;
 import .jwk;
 import .acme;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
 
 // ---- ACME Wire Types (RFC 8555 Section 7.1) --------------------------------
 

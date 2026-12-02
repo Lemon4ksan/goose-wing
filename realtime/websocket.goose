@@ -7,7 +7,7 @@
 // - Complete frame header parser, serializer, and control frame invariant enforcer
 // - Multi-frame fragmented message reassembly with streaming UTF-8 DFA validation
 // - Heartbeat tick-wheel timers and backpressure flow control
-namespace realtime;
+namespace wing_realtime;
 
 import std;
 import core;
@@ -18,6 +18,12 @@ import .internal;
 import .ws_pmd_internal;
 import .ws_deflate;
 import .ws_handshake;
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace realtime_internal = wing_realtime_internal;
+namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 
 // In-place zero-copy unmasking that shifts the unmasked payload back over the frame header
 // (uWebSockets unmaskImprecise8). Overwrites header directly in slice and returns payload slice.

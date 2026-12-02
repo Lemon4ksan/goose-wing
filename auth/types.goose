@@ -2,11 +2,13 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Public types, enums, and protocol bounds for HTTP and OAuth 2.0 authentication.
-namespace auth;
+namespace wing_auth;
 
 import std;
 import core;
 import rfc.http;
+
+namespace rfc = wing_rfc;
 
 // ---- ACME HTTP-01 Challenges (RFC 8555 §8.1 / §8.3) ----------------------
 

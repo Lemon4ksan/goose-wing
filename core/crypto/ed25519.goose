@@ -3,7 +3,7 @@
 
 // Edwards-curve Digital Signature Algorithm (Ed25519) (RFC 8032).
 // Backed by SorinS/goose-crypto with strict small-order point rejection and stack scrubbing.
-namespace core;
+namespace wing_core;
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";

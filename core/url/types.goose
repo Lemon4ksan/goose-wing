@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // URL types, accessors, error codes and public factory functions.
-namespace core;
+namespace wing_core;
 
 import std;
 

@@ -3,10 +3,12 @@
 
 // Internal Cookie storage limits, timing constants, eviction quotas, and shared
 // syntax validators (RFC 6265bis, CHIPS).
-namespace cookie_internal;
+namespace wing_cookie_internal;
 
 import std;
 import core;
+
+namespace core = wing_core;
 
 // Maximum cookie lifetime (400 days = 576,000 minutes).
 let K_MAX_COOKIE_AGE_SEC: i64 = 576000 * 60;           // 34,560,000 seconds

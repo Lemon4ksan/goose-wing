@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Canonical cookie data structure and serialization (RFC 6265bis, CHIPS).
-namespace cookie;
+namespace wing_cookie;
 
 import std;
 import core;
@@ -10,6 +10,11 @@ import .limits;
 import .constants;
 import .policy;
 import http.headers;
+
+namespace cookie = wing_cookie;
+namespace cookie_internal = wing_cookie_internal;
+namespace core = wing_core;
+namespace http = wing_http;
 
 // Options for cookie request matching and same-site sendability.
 struct AccessOptions {
@@ -96,7 +101,7 @@ fn is_expired(cookie_val: const CanonicalCookie&, now_us: i64) -> bool {
 
 // Whether a cookie with default SameSite is within the 2-minute window allowing
 // unsafe top-level navigations (RFC 6265bis Lax-allowing-unsafe).
-fn cookie_internal::is_in_lax_allowing_unsafe_window(
+fn wing_cookie_internal::is_in_lax_allowing_unsafe_window(
     cookie_val: const cookie::CanonicalCookie&,
     now_us:     i64,
 ) -> bool {
@@ -115,7 +120,7 @@ fn payload_size(cookie_val: const CanonicalCookie&) -> i64 {
 
 // ---- fluent in-place builder methods (ufcs) --------------------------------
 
-fn cookie_internal::set_normalized_domain(
+fn wing_cookie_internal::set_normalized_domain(
     cookie_ref:   cookie::CanonicalCookie&,
     clean_domain: const u8[:],
     host_only:    bool,
@@ -271,7 +276,7 @@ fn matches_path(cookie_val: const CanonicalCookie&, req_path: const u8[:]) -> bo
 
 // ---- unique key formatting & serialization --------------------------------
 
-inline fn cookie_internal::is_serializable_cookie(cookie_val: const cookie::CanonicalCookie&) -> bool {
+inline fn wing_cookie_internal::is_serializable_cookie(cookie_val: const cookie::CanonicalCookie&) -> bool {
     let cname = cookie_val.name[..];
     let cval = cookie_val.value[..];
     guard cookie_internal::is_valid_cookie_name(cname)
@@ -293,7 +298,7 @@ inline fn cookie_internal::is_serializable_cookie(cookie_val: const cookie::Cano
     return true;
 }
 
-inline fn cookie_internal::try_format_bool_flags<B>(
+inline fn wing_cookie_internal::try_format_bool_flags<B>(
     cookie_val: const cookie::CanonicalCookie&,
     out:        B&,
 ) -> bool {
@@ -309,7 +314,7 @@ inline fn cookie_internal::try_format_bool_flags<B>(
     return true;
 }
 
-inline fn cookie_internal::try_format_enum_attrs<B>(
+inline fn wing_cookie_internal::try_format_enum_attrs<B>(
     cookie_val: const cookie::CanonicalCookie&,
     out:        B&,
 ) -> bool {
@@ -334,7 +339,7 @@ inline fn cookie_internal::try_format_enum_attrs<B>(
 }
 
 // Serializes cookie into a Set-Cookie header string with bounded-buffer rollback.
-fn cookie_internal::try_format_cookie<B>(cookie_val: const cookie::CanonicalCookie&, out: B&) -> bool {
+fn wing_cookie_internal::try_format_cookie<B>(cookie_val: const cookie::CanonicalCookie&, out: B&) -> bool {
     guard cookie_internal::is_serializable_cookie(cookie_val) else {
         return false;
     }
@@ -370,15 +375,15 @@ fn format<B>(cookie_val: const CanonicalCookie&, out: B&) {
 
 // Converts `c` into a removal cookie in-place (clears value, marks persistent, and sets expires_utc = 0)
 // so `format` emits `name=; Path=...; Max-Age=0`.
-fn cookie_internal::make_removal(c: cookie::CanonicalCookie&) {
+fn wing_cookie_internal::make_removal(c: cookie::CanonicalCookie&) {
     c.value.clear();
     c.persistent = true;
     c.expires_utc = 0;
 }
 
-const cookie_internal::COOKIE_DELTA_ORIGINAL: u8 = 0;
-const cookie_internal::COOKIE_DELTA_ADDED: u8 = 1;
-const cookie_internal::COOKIE_DELTA_REMOVED: u8 = 2;
+const wing_cookie_internal::COOKIE_DELTA_ORIGINAL: u8 = 0;
+const wing_cookie_internal::COOKIE_DELTA_ADDED: u8 = 1;
+const wing_cookie_internal::COOKIE_DELTA_REMOVED: u8 = 2;
 
 // Bounded server-side cookie jar tracking request `original` cookies versus response `added` / `removed` deltas.
 struct ServerCookieDeltaJar {
@@ -386,7 +391,7 @@ struct ServerCookieDeltaJar {
     states:  u8[..64]              = [],
 }
 
-fn cookie_internal::find_delta_cookie_idx(
+fn wing_cookie_internal::find_delta_cookie_idx(
     jar:  const cookie::ServerCookieDeltaJar&,
     name: const u8[:],
 ) -> i64, bool {

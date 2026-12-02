@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal backend state, slot management, and polling dispatch helpers for `net::Host`.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import core;
@@ -11,6 +11,9 @@ import .tcp;
 import .transport;
 import .internal;
 import .io_host;
+
+namespace core = wing_core;
+namespace net = wing_net;
 
 const NET_HOST_MAX_LINKS:   i64 = 1048576;
 const NET_HOST_ACCEL_SLOTS: i64 = 16;

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Case-insensitive ASCII folding, character predicates, and ASCII transformations.
-namespace core;
+namespace wing_core;
 
 import std;
 

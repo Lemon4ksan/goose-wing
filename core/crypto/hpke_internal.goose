@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for HPKE (RFC 9180) key schedule, DHKEM, and AEAD dispatch.
-namespace core;
+namespace wing_core;
 
 import std;
 import core.bytes;

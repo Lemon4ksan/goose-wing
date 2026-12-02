@@ -3,13 +3,18 @@
 
 // HTTP/2 connection session coordinator, RFC 9218 write scheduler,
 // two-level credit-based flow control, and defense-in-depth Anti-DoS mitigations (RFC 9113, RFC 9218).
-namespace http2;
+namespace wing_http2;
 
 import std;
 import core;
 import .framing;
 import .hpack;
 import .internal;
+
+namespace core = wing_core;
+namespace h2_internal = wing_h2_internal;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- session public limits -----------------------------------------------
 

@@ -3,12 +3,18 @@
 
 // HTTP Datagrams and Capsules (RFC 9297), MASQUE CONNECT-UDP (RFC 9298), & MASQUE CONNECT-IP (RFC 9484).
 // Zero-heap protocol codec for modern privacy proxies and UDP/IP tunneling over HTTP/2 and HTTP/3.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
 import .internal;
 import .tunnel_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net_internal = wing_net_internal;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
 
 // ---- Capsule Types & Constants (RFC 9297 Section 3, RFC 9484 Section 4) ---
 

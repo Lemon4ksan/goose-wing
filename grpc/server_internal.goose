@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal gRPC server registration, wire response builders, and request ingress helpers.
-namespace grpc_internal;
+namespace wing_grpc_internal;
 
 import std;
 import core;
@@ -18,6 +18,11 @@ import .status;
 import .internal;
 import .connect_internal;
 import .server;
+
+namespace core = wing_core;
+namespace grpc = wing_grpc;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 inline fn is_request(req: const http::Request&) -> bool {
     let ct = req.header("content-type");

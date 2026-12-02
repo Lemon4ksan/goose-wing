@@ -3,12 +3,14 @@
 
 // Layer 4 Batched UDP Datagram & GSO Engine (RFC 9000 Section 14, sendmmsg / recvmmsg).
 // Zero-allocation batching up to 32 packets per syscall transition.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
 import .internal;
 import .driver.types;
+
+namespace net_internal = wing_net_internal;
 
 // Maximum IPv4/IPv6 UDP payload size for QUIC Ethernet frames without IP fragmentation (RFC 9000 Section 14).
 const UDP_MAX_PAYLOAD_LEN: i64 = 1472;

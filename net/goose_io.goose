@@ -4,13 +4,18 @@
 // Zero-allocation `goose-io` v0.1 contract adapter over `net::Host`.
 // Enables standalone `goose-io` protocol libraries (HTTP servers, database wire
 // clients, RPC engines) to compose side-by-side on a single `goose-wing` event loop.
-namespace goose_io;
+namespace wing_io;
 
 import std;
 import os;
 import core;
 import net.driver;
 import .io_host;
+
+namespace core = wing_core;
+namespace goose_io = wing_io;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
 
 const HOST_LOOP_MAX_SEND:       i64 = 65536;
 const HOST_LOOP_MIN_POOL_ALLOC: i64 = 1024;
@@ -422,7 +427,7 @@ root struct PollBatch {
     bytes:  u8[>..]           = [],
 }
 
-fn core::on_link_event(batch: goose_io::PollBatch&, _host: net::Host&, ev: const core::LinkEvent&) {
+fn wing_core::on_link_event(batch: goose_io::PollBatch&, _host: net::Host&, ev: const core::LinkEvent&) {
     if ev.kind == core::LinkEventKind.Timer || ev.kind == core::LinkEventKind.Wake ||
        ev.kind == core::LinkEventKind.Pump {
         return;

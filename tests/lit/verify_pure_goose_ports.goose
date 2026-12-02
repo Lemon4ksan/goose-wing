@@ -9,6 +9,15 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls_internal = wing_tls_internal;
+
 fn test_wave1_stdlib_and_tls_helpers() {
     var rnd: u8[32] = [0; 32];
     assert(core::csprng_fill(rnd[..]));

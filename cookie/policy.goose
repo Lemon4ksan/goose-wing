@@ -3,7 +3,7 @@
 
 // Cookie security and isolation policy: SameSite, prefixes, and Origin-Bound Cookies
 // (RFC 6265bis, CHIPS).
-namespace cookie;
+namespace wing_cookie;
 
 import std;
 import core;
@@ -13,6 +13,11 @@ import .canonical;
 import .psl;
 import .parser;
 import http.request;
+
+namespace cookie = wing_cookie;
+namespace cookie_internal = wing_cookie_internal;
+namespace core = wing_core;
+namespace http = wing_http;
 
 // ---- http method & origin trust --------------------------------------------
 
@@ -25,7 +30,7 @@ fn is_trustworthy_non_crypto_host(host: const u8[:]) -> bool {
 // ---- origin-bound adjustment -----------------------------------------------
 
 // Rewrites source_port and source_scheme for local loopback origins (Chromium OBC).
-fn cookie_internal::adjust_origin_bound_cookies_on_insert(
+fn wing_cookie_internal::adjust_origin_bound_cookies_on_insert(
     cookie_ref:        cookie::CanonicalCookie&,
     host:              const u8[:],
     port:              i32,
@@ -50,7 +55,7 @@ fn cookie_internal::adjust_origin_bound_cookies_on_insert(
 
 // Validates cookie names accessed from non-HTTP script APIs to prevent
 // shadowing protected prefixes.
-fn cookie_internal::validate_script_cookie_name(name: const u8[:]) -> bool {
+fn wing_cookie_internal::validate_script_cookie_name(name: const u8[:]) -> bool {
     if name.starts_with_fold("__http-") || name.starts_with_fold("__host-http-") {
         return false;
     }
@@ -117,7 +122,7 @@ fn validate_security(
 // Example:
 //   host = "app.example.co.uk", out = []
 //   returns: true, out = "example.co.uk"
-fn cookie_internal::extract_site_domain<B>(host: const u8[:], out: B&) -> bool {
+fn wing_cookie_internal::extract_site_domain<B>(host: const u8[:], out: B&) -> bool {
     let db = cookie::PslDatabase { use_dafsa: true, .. };
     guard !db.is_known_public_suffix(host) else { return false; }
     var tmp: u8[..256] = [];
@@ -172,7 +177,7 @@ fn is_sendable_for_samesite(
 }
 
 // Evaluates sendability under Origin-Bound Cookies (OBC) port isolation.
-fn cookie_internal::is_sendable_for_obc(
+fn wing_cookie_internal::is_sendable_for_obc(
     cookie_val: const cookie::CanonicalCookie&,
     req_scheme: const u8[:],
     req_port:   i32,
@@ -201,7 +206,7 @@ fn cookie_internal::is_sendable_for_obc(
 
 // ---- internal implementation helpers ---------------------------------------
 
-fn cookie_internal::validate_security_prefixes(
+fn wing_cookie_internal::validate_security_prefixes(
     cookie_val:  const cookie::CanonicalCookie&,
     cookie_name: const u8[:],
     opts:        cookie::SourceOptions,
@@ -332,11 +337,11 @@ fn is_request_same_site(site: const http::SiteForCookies&, req_url: const u8[:])
 
 // ---- Chromium net::CookieInclusionStatus codes -----------------------------
 
-const cookie_internal::EXCLUDE_UNKNOWN: i64 = 0;
-const cookie_internal::EXCLUDE_SAMESITE_STRICT: i64 = 1;
-const cookie_internal::EXCLUDE_SAMESITE_LAX: i64 = 2;
-const cookie_internal::EXCLUDE_SAMESITE_UNSPECIFIED_TREATED_AS_LAX: i64 = 3;
-const cookie_internal::EXCLUDE_SAMESITE_NONE_INSECURE: i64 = 4;
+const wing_cookie_internal::EXCLUDE_UNKNOWN: i64 = 0;
+const wing_cookie_internal::EXCLUDE_SAMESITE_STRICT: i64 = 1;
+const wing_cookie_internal::EXCLUDE_SAMESITE_LAX: i64 = 2;
+const wing_cookie_internal::EXCLUDE_SAMESITE_UNSPECIFIED_TREATED_AS_LAX: i64 = 3;
+const wing_cookie_internal::EXCLUDE_SAMESITE_NONE_INSECURE: i64 = 4;
 
 // ---- SameSiteContextType and IsolationInfo ---------------------------------
 

@@ -3,9 +3,11 @@
 
 // Zero-copy binary stream reader and bounded byte builder.
 // Conforms to RFC 8446 wire encoding and ASN.1 DER length rules.
-namespace core;
+namespace wing_core;
 
 import std;
+
+namespace core = wing_core;
 
 // Zero-copy cursor over an immutable byte slice.
 struct ByteCursor {

@@ -4,11 +4,13 @@
 // Media types (RFC 9110 Section 8.3) and Content-Disposition (RFC 6266, RFC 7578).
 // Provides media type and disposition parameter parsing, strict unquoting,
 // and case-insensitive parameter lookup.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import http.message_internal;
+
+namespace http_internal = wing_http_internal;
 
 // ---- string unquoting ------------------------------------------------------
 

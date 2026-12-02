@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Wire-level DNS, HTTPS/SVCB resource record, and DoH constants (RFC 1035, 8484, 9460).
-namespace rfc;
+namespace wing_rfc;
 
 // ---- DNS Record Types & Classes (RFC 1035, 8484, 9460) -------------------
 

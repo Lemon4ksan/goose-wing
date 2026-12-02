@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal OS/NIC accelerated datapaths: Windows RIO, Linux io_uring, HTTP/3 UDP/QUIC, and AF_XDP/DPDK L2.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import slice_pool;
@@ -54,6 +54,16 @@ import .reactor;
 import .async_reactor;
 import .reactor_conn_internal;
 import .reactor_io_internal;
+
+namespace core = wing_core;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
 
 fn reactor_dispatch_single_rio_result<Stage>(
     server:        server::HttpServer&,

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Sans-IO HTTP/3 QPACK header and frame codecs (RFC 9114, RFC 9204).
-namespace wire;
+namespace wing_wire;
 
 import std;
 import core;
@@ -11,6 +11,11 @@ import http3.qpack;
 import http3.framing;
 import http3.connection;
 import .hpack;
+
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace http3 = wing_http3;
+namespace rfc = wing_rfc;
 
 inline fn is_valid_h3_request_stream_id(stream_id: u64) -> bool {
     // RFC 9114 Section 4.1: HTTP Message Framing - HTTP/3 requests use client-initiated bidirectional streams.

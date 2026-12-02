@@ -15,6 +15,12 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace auth = wing_auth;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+
 // CHECK: WING_UDP_BATCH_INITIALIZED: capacity=32
 // CHECK: WING_HPACK_RING_LINEARIZED: head=0, tail=128
 // CHECK-NEXT: WING_HPACK_HASH_HIT: slot=42, match=true

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal socket-bridged transport adapter slots and fd handshake loops for TlsEndpoint.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import .session_net_internal;
@@ -17,6 +17,11 @@ import .handshake_io_server_internal;
 import .session_internal;
 import net.tcp;
 import net.transport;
+
+namespace core = wing_core;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 const MAX_BACKEND_TRANSPORT_SLOTS: i64 = 4096;
 

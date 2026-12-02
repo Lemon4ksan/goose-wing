@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Shared wire framing structs for HTTP/2 headers and settings.
-namespace wire;
+namespace wing_wire;
 
 import std;
 

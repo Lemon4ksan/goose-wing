@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/cache/internal.goose).
-namespace http_internal;
+namespace wing_http_internal;
 
 import std;
 import core;
@@ -18,6 +18,10 @@ import http.request;
 import http.response;
 import http.status_diagnostics;
 import http.targeted_cache;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 // ---- http/cache/cache_control.goose internal helpers ----
 

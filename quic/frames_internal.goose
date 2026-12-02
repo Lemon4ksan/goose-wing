@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal QUIC frame range validation and dedicated frame sub-decoders (RFC 9000 Section 19).
-namespace quic_internal;
+namespace wing_quic_internal;
 
 import std;
 import core;
 import .packet;
 import .frames;
+
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
 
 // ---- Helper Invariant Checkers (RFC 9000 Range Validation) ---------------
 

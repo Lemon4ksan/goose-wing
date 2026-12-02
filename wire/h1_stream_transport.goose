@@ -3,7 +3,7 @@
 
 // Transport-agnostic HTTP/1.1 client exchange over any compile-time <Io> stream.
 // Satisfies `send_exchange` for `WireEngine<H1StreamTransport<Io>, Layers>` with zero net dependency.
-namespace wire;
+namespace wing_wire;
 
 import std;
 import core;
@@ -13,6 +13,11 @@ import http.headers.chunked_fsm;
 import http.request;
 import http.response;
 import .h1;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 const H1_STREAM_ERR_BAD_URL:    i32 = -10;
 const H1_STREAM_ERR_ENCODE:     i32 = -11;

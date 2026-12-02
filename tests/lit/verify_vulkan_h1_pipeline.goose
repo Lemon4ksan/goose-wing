@@ -7,6 +7,9 @@
 import std;
 import wing_h1 from "../..";
 
+namespace core = wing_core;
+namespace h1 = wing_h1;
+
 const ROUTE_PROTECTED: u64 = 1 << 0;
 
 struct AuthGateStage {
@@ -15,7 +18,7 @@ struct AuthGateStage {
     abort_header:   const u8[:] = "X-Kill-Conn",
 }
 
-fn h1::on_ingress(
+fn wing_h1::on_ingress(
     st:  AuthGateStage&,
     req: const h1::RequestView&,
     ctx: h1::StageCtx&,
@@ -35,7 +38,7 @@ fn h1::on_ingress(
     return h1::StageVerdict.Continue;
 }
 
-fn h1::on_egress(
+fn wing_h1::on_egress(
     _st:  AuthGateStage&,
     _req: const h1::RequestView&,
     _ctx: const h1::StageCtx&,
@@ -48,7 +51,7 @@ struct TraceHeaderStage {
     seen_requests: i64 = 0,
 }
 
-fn h1::on_ingress(
+fn wing_h1::on_ingress(
     st:   TraceHeaderStage&,
     _req: const h1::RequestView&,
     _ctx: h1::StageCtx&,
@@ -58,7 +61,7 @@ fn h1::on_ingress(
     return h1::StageVerdict.Continue;
 }
 
-fn h1::on_egress(
+fn wing_h1::on_egress(
     _st:  TraceHeaderStage&,
     req:  const h1::RequestView&,
     _ctx: const h1::StageCtx&,

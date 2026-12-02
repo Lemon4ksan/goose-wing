@@ -3,7 +3,7 @@
 
 // HTTP request representation with headers, query parameters, body rewind,
 // and security context metadata (RFC 9110).
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
@@ -15,6 +15,10 @@ import .json_codec;
 import .response;
 import .secret;
 import http.message_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- request & query item models -------------------------------------------
 

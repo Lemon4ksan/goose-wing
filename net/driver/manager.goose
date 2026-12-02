@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Layer 4 Transport Driver manager: platform probing, graceful fallback, and diagnostics.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import core;

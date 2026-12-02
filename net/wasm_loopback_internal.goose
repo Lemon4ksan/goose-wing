@@ -4,7 +4,7 @@
 // Pure-Goose in-memory loopback virtual sockets and epoll multiplexer for WebAssembly.
 // Lazily allocates a 512 KB shared ring slab on first use so native Windows/Linux builds
 // incur zero static BSS overhead.
-namespace net_internal;
+namespace wing_net_internal;
 
 import std;
 import core;

@@ -8,6 +8,13 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace auth = wing_auth;
+namespace cookie = wing_cookie;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace security = wing_security;
+namespace tls = wing_tls;
+
 // CAB-C2-01: X.509 ParsedCert struct reuse state leak, unverified self-issued trust anchor
 // signature forgery, unvalidated SAN extension in verify_certificate_chain, and duplicate AKID/SKID.
 fn test_cab_c2_01_x509_chain_and_parser() {

@@ -10,6 +10,13 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 import wire_kit from ".";
 
+namespace core = wing_core;
+namespace fingerprint = wing_fingerprint;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
+
 // ============================================================================
 // 1. verify_tls_handshake_wire (1/7)
 // ============================================================================

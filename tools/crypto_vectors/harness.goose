@@ -8,6 +8,9 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace tls_internal = wing_tls_internal;
+
 root struct HarnessScratch {
     f0:   u8[>..] = [],
     f1:   u8[>..] = [],

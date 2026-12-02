@@ -7,13 +7,16 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client_internal = wing_client_internal;
+namespace http = wing_http;
+
 // Mock PKCS#11 / CloudKMS hardware signer holding zero key material in struct fields.
 struct Pkcs11HsmSigner {
     slot_id:    u32 = 1,
     sign_count: u32 = 0,
 }
 
-fn http::sign_message(
+fn wing_http::sign_message(
     hsm:     Pkcs11HsmSigner&,
     alg:     const u8[:],
     tbs:     const u8[:],
@@ -31,7 +34,7 @@ fn http::sign_message(
     return true;
 }
 
-fn http::verify_message(
+fn wing_http::verify_message(
     hsm:          const Pkcs11HsmSigner&,
     alg:          const u8[:],
     tbs:          const u8[:],

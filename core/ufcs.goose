@@ -5,7 +5,7 @@
 // Struct and enum types in `namespace core` (`Url`, `Time`, `Duration`, `RingBuffer`, `PipeBuffer`,
 // `CorkBuffer`, `ByteCursor`, `ByteBuilder`, `WyRand`, etc.)
 // resolve UFCS dot-calls directly in `namespace core` via Goose's receiver-namespace lookup (`2e2bedef`).
-namespace core;
+namespace wing_core;
 
 import std;
 import core.math;
@@ -13,6 +13,8 @@ import core.time;
 import core.url;
 import core.bytes;
 import core.crypto;
+
+namespace core = wing_core;
 
 // ---- io stream ufcs bridges (generic buffer <B>) ---------------------------
 

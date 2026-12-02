@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // High-level HTTP verbs, streaming uploads/downloads, and realtime protocol sessions (WebSocket, SSE, MASQUE).
-namespace client;
+namespace wing_client;
 
 import std;
 import core;
@@ -17,6 +17,12 @@ import net.masque;
 import client.client;
 import client.session.exec;
 import .realtime_internal;
+
+namespace client_internal = wing_client_internal;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace realtime = wing_realtime;
+namespace rfc = wing_rfc;
 
 // ---- high-level dispatch entry points --------------------------------------
 

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for server cache, cork, edge_filter, profiler, sni, soa_timer, and stream_consumer.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -22,6 +22,13 @@ import .h1_serialize_internal;
 import .sni;
 import .soa_timer;
 import .stream_consumer;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace tls = wing_tls;
 
 // Detaches `idx` from the intrusive doubly-linked LRU list in O(1).
 fn detach_cache_lru(cache: server::HttpRouteCache&, idx: i32) {

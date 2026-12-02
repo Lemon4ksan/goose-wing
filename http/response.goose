@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // HTTP response representation, header inspectors, and JSON decoding (RFC 9110).
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
@@ -13,6 +13,10 @@ import http.compression_dict;
 import http.early_hints;
 import http.headers;
 import http.message_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 // ---- error model & diagnostics ---------------------------------------------
 

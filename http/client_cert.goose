@@ -4,13 +4,16 @@
 // Client-Cert / Client-Cert-Chain HTTP header codec (RFC 9440).
 // Zero-heap SFV Byte Sequence (`:<base64>:`) and List decode/encode for
 // DER-encoded X.509 client certificates carried by a TLS-terminating reverse proxy.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
 import http.sfv;
 import http.sfv_sig_internal;
 import http.codec_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
 
 // Enterprise buffer limits for certificate material (plan: DER <= 4096 B).
 const CLIENT_CERT_MAX_DER_LEN:     i64 = 4096;

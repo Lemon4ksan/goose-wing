@@ -4,12 +4,16 @@
 // Two-tier resilience retry architecture: Tier 1 zero-delay stale socket recovery
 // with one-shot stream guards and QUIC protocol fallback; Tier 2 exponential backoff
 // with Full/Equal/Decorrelated Jitter, RFC 9110 Retry-After parser, and Google SRE retry budgets.
-namespace net;
+namespace wing_net;
 
 import std;
 import core;
 import .internal;
 import .pool_internal;
+
+namespace core = wing_core;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
 
 // ---- Tier 1: Zero-Delay Stale Socket Recovery & QUIC Fallback -----------
 

@@ -10,6 +10,11 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace client = wing_client;
+namespace fingerprint = wing_fingerprint;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+
 // Verification Suite for FoxIO JA4 (TLS) / JA4H (HTTP) fingerprinting and Wing Profile System.
 
 // ----------------------------------------------------------------------------

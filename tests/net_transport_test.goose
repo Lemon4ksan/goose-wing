@@ -10,6 +10,13 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace rfc = wing_rfc;
+
 // --- Component: net_transport_driver ---
 // Verification suite for Layer 4 Transport Driver Architecture (net/driver.goose):
 // - Platform probing across Windows, Linux, and macOS

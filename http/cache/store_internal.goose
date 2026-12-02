@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal helpers for `http` (http/cache/store_internal.goose).
-namespace http_internal;
+namespace wing_http_internal;
 
 import std;
 import core;
@@ -19,6 +19,10 @@ import http.request;
 import http.response;
 import http.status_diagnostics;
 import http.targeted_cache;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
 
 fn evaluate_matched_cache_entry(
     matched_entry: const http::CachedEntry&,

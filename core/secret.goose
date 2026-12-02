@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Explicitly zeroizable byte-buffer wrapper for sensitive credentials and tokens.
-namespace core;
+namespace wing_core;
 
 import std;
 import .crypto;

@@ -5,11 +5,14 @@
 // Eliminates cache pollution during 1-second timeout sweeps by decoupling
 // 1-byte timeout ticks and 8-byte file descriptors from large payload buffers.
 // Lazily allocates parallel columns on demand with zero startup footprint.
-namespace server;
+namespace wing_server;
 
 import std;
 import core;
 import .internal;
+
+namespace core = wing_core;
+namespace server_internal = wing_server_internal;
 
 const SOA_TABLE_CAP: i64 = 4096;
 

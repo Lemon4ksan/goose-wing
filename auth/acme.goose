@@ -2,13 +2,17 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // ACME HTTP-01 challenge token validation and responder helpers (RFC 8555 Section 8.3).
-namespace auth;
+namespace wing_auth;
 
 import std;
 import core;
 import rfc.http;
 import .types;
 import .oauth_internal;
+
+namespace auth_internal = wing_auth_internal;
+namespace core = wing_core;
+namespace rfc = wing_rfc;
 
 // RFC 8555 Section 8.3: HTTP Challenge - token has 22..64 Base64URL chars (>= 128-bit entropy).
 fn validate_acme_token(token: const u8[:]) -> bool {

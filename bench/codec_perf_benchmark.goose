@@ -14,6 +14,10 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+
 const DEFAULT_BENCH_ITERS: i64 = 10000;
 const AEAD_RECORD_SIZE:    i64 = 1024;
 

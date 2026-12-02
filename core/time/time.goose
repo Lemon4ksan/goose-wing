@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Absolute wall-clock instant, timezone offsets, Date and Time models.
-namespace core;
+namespace wing_core;
 
 import std;
 import os;

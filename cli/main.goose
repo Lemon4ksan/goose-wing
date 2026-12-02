@@ -11,6 +11,8 @@ import term;
 import client;
 import server;
 
+namespace core = wing_core;
+
 const WING_CLI_VERSION: const u8[:] = "wing cli 0.1.0\n";
 
 fn zeroize_cli_secrets(cfg: CliConfig&) {

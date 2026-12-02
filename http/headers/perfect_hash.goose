@@ -4,10 +4,12 @@
 // Minimal Perfect Hashing & O(1) Dispatcher for Well-Known HTTP Headers.
 // Replaces multi-pass string comparisons and case-folding loops with a
 // deterministic length + leading-byte discriminator and single-shot verification.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
+
+namespace core = wing_core;
 
 enum KnownHeaderId {
     Unknown,

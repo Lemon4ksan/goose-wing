@@ -5,7 +5,7 @@
 // Format: SETTINGS|WINDOW_UPDATE|PRIORITY|PSEUDO_HEADERS
 // Computes canonical Akamai fingerprint string and 32-character MD5 hash.
 // Supports frame extraction, signature matching, Wing & custom profiles, and anomaly detection.
-namespace fingerprint;
+namespace wing_fingerprint;
 
 import std;
 import core;
@@ -14,6 +14,12 @@ import http.headers;
 import http2.framing;
 import .types;
 import .akamai_internal;
+
+namespace core = wing_core;
+namespace fingerprint_internal = wing_fingerprint_internal;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
 
 // ---- Formatting & Serialization ------------------------------------------
 

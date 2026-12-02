@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // W3C Server-Timing header telemetry recorder and formatter.
-namespace http;
+namespace wing_http;
 
 import std;
 import core;
@@ -10,6 +10,10 @@ import rfc.http;
 import .headers;
 import .response;
 import http.meta_internal;
+
+namespace core = wing_core;
+namespace http_internal = wing_http_internal;
+namespace rfc = wing_rfc;
 
 struct ServerTimingSpan {
     name:     u8[..32] = [],

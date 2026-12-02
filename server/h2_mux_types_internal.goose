@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/2 server session and stream descriptors, lifecycle, and response frame emitters.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -19,6 +19,12 @@ import .pool;
 import .pipeline;
 import .pipeline_internal;
 import .router_internal;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
 
 // ---- Server Stream Descriptor --------------------------------------------
 

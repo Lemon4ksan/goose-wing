@@ -3,7 +3,7 @@
 
 // gRPC Length-Prefixed Message (LPM) binary framer, gRPC-Web codec, and Protobuf primitives.
 // Conforms to gRPC HTTP/2 Wire Protocol Specification and gRPC-Web Protocol.
-namespace grpc;
+namespace wing_grpc;
 
 import std;
 import core;
@@ -11,6 +11,10 @@ import rfc.grpc;
 import .constants;
 import .status;
 import .internal;
+
+namespace core = wing_core;
+namespace grpc_internal = wing_grpc_internal;
+namespace rfc = wing_rfc;
 
 // ---- Length-Prefixed Message (LPM) Framing ------------------------------
 

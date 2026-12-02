@@ -7,6 +7,14 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace net_internal = wing_net_internal;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
+
 const MAX_H3_CONNS:     i64 = 32;
 const H3_POLL_MAX_MS:   i64 = 20;
 const H3_IDLE_SHUTDOWN: u64 = 250000000;

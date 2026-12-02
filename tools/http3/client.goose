@@ -9,6 +9,14 @@ import std;
 import crypto from "SorinS/goose-crypto@v0.9.6";
 import wing from "../..";
 
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http3 = wing_http3;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+
 const STREAM_EXPECT_BYTES: u64 = 2 * 1024 * 1024;
 
 var g_h3_cli_qpack: http3::QpackTable = http3::new_qpack_table(0, 0, 0);

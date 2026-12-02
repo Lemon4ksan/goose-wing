@@ -7,6 +7,10 @@ import crypto from "SorinS/goose-crypto@v0.9.6";
 import json;
 import wing from "../..";
 
+namespace core = wing_core;
+namespace dto = wing_dto;
+namespace http = wing_http;
+
 struct SecretBodyDto {
     user:     u8[..32]               = [],
     password: core::Secret<u8[..64]> = core::Secret<u8[..64]> { .. },

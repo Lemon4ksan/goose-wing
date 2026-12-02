@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal HTTP/1.1 response status, header, date-cache, and chunked serializers.
-namespace server_internal;
+namespace wing_server_internal;
 
 import std;
 import core;
@@ -13,6 +13,12 @@ import http.response;
 import client.internal;
 import .prof_hooks;
 import .h1_codec;
+
+namespace core = wing_core;
+namespace http = wing_http;
+namespace rfc = wing_rfc;
+namespace server = wing_server;
+namespace server_prof = wing_server_prof;
 
 // Returns available byte capacity for fixed buffers, or unbounded headroom for `u8[>..]`.
 inline fn wire_buf_avail(out: const u8[>..]&) -> i64 {

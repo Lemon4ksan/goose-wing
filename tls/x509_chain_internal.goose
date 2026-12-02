@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal X.509 certificate chain validation, linkage, and cycle-detection helpers (RFC 5280 §6).
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
@@ -16,6 +16,10 @@ import .pki_nc_san_internal;
 import .pki_ocsp_internal;
 import .pki_crl_internal;
 import .x509_san;
+
+namespace core = wing_core;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 fn validate_chain_cert_validity(
     cert:              const tls::ParsedCert&,

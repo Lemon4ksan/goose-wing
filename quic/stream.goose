@@ -4,13 +4,17 @@
 // QUIC Stream State Machine & Flow Control Invariants (RFC 9000 Section 3 & 4).
 // Implements Sending and Receiving stream state machines, final size enforcement,
 // stream directionality / role validation, and zero-allocation stream table.
-namespace quic;
+namespace wing_quic;
 
 import std;
 import core;
 import .packet;
 import .frames_internal;
 import .internal;
+
+namespace core = wing_core;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
 
 enum QuicRole {
     Client,
