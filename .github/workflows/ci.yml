@@ -335,7 +335,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.lit == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -349,7 +349,7 @@ jobs:
 
       - name: Build and run full test suites
         run: |
-          python tools/test_runner.py -f -j 2
+          python tools/test_runner.py -f -j 4
 
       - name: Install goose-lit v0.1.0
         run: |
@@ -362,7 +362,7 @@ jobs:
 
       - name: Run LIT verification suites
         run: |
-          goose-lit tests/lit/ -j 2
+          goose-lit tests/lit/ -j 4
 
       - name: Enforce G-CRAP hardware complexity gate and ratchet
         run: |
