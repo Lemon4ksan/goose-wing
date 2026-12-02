@@ -240,6 +240,7 @@ jobs:
 
           cat > "$TMP_DIR/use_h1.goose" <<EOF
           import std;
+          import crypto from "SorinS/goose-crypto@v0.9.8";
           import wing_h1 from "${REPO_DIR}";
           fn main() {
               var router = wing_h1::Router { .. };
