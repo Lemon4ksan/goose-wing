@@ -12,11 +12,14 @@ form the two-part rulebook for `goose-wing`. Both are loaded into
 
 ## Repository architecture and module map
 
-- [`core.goose`](file:///core.goose) (`namespace core`): Zero-allocation
+- [`core.goose`](file:///core.goose) (`namespace wing_core`): Zero-allocation
   primitives (`core/bytes`, `core/math`, `core/io`, `core/crypto`, `core/time`,
   `core/url`, `core/compress`, `core/ufcs`).
-- [`wing.goose`](file:///wing.goose) (`namespace wing`): Networking,
-  cryptographic transport, and protocol stack:
+- [`wing.goose`](file:///wing.goose) (`namespace wing`): Networking, TLS, and
+  protocol stack. All exported namespaces use a `wing_*` prefix (`wing_core`,
+  `wing_http`, `wing_net`, `wing_dns`, `wing_tls`, `wing_server`, `wing_client`,
+  `wing_h1`, `wing_*_internal`, etc.); internal files add file-local aliases
+  (`namespace core = wing_core;`):
   - `rfc/*`: Shared RFC grammar helpers (`rfc9110`, `rfc8941` Structured Fields,
     `rfc9111` cache directives, `rfc6265` cookies).
   - `wire/*`: Sans-IO wire framing (`wire/h1`, `wire/h1_exchange`, `wire/h2`,
@@ -38,12 +41,15 @@ form the two-part rulebook for `goose-wing`. Both are loaded into
     (RFC 7617), PAKE.
   - `security/*`: CORS, CSRF, HSTS, CSP, SSRF IP/CIDR classifier, rate limiting,
     sanitizer, decompression bomb guard.
-  - `dns/*`: Deterministic DNS wire codec (RFC 1035), RFC 9460 HTTPS/SVCB
-    Type 65, RFC 8484 DoH query builders, and RFC 5861 LRU cache.
+  - `dns/*`: Deterministic DNS wire codec (RFC 1035), RFC 9460 HTTPS/SVCB Type
+    65, RFC 8484 DoH query builders, and RFC 5861 LRU cache.
   - `net/*`, `client/*`, `server/*`, `proxy/*`, `realtime/*`, `grpc/*`,
     `cookie/*`, `fingerprint/*`: L4 sockets (`io_uring`, `kqueue`, Winsock RIO,
     AF_XDP, DPDK), connection pools, SoA timer wheels (`server/soa_timer.goose`),
     reverse proxy, SSE/WebSocket hubs, and gRPC framing.
+  - Crypto primitives in `core/crypto/*` and `tls/pq_*` delegate to
+    `SorinS/goose-crypto@v0.9.8` (`bignum::*`); root files importing `wing` or
+    `core` declare `import crypto from "SorinS/goose-crypto@v0.9.8";`.
 
 ## Canonical `core` and UFCS primitives catalog
 

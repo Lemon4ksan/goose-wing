@@ -1,19 +1,22 @@
 # Modular HTTP/1.1 pipeline (`wing_h1.goose`)
 
-Compile-time modular HTTP/1.1 package entrypoint (`namespace h1`) that excludes
-`tls`, `http2`, `http3`, `quic`, `grpc`, `realtime`, `auth`, `cookie`, `dns`,
-`security`, `core.compress`, and asymmetric crypto when wiring only
+Compile-time modular HTTP/1.1 package entrypoint (`namespace wing_h1`) that
+excludes `tls`, `http2`, `http3`, `quic`, `grpc`, `realtime`, `auth`, `cookie`,
+`dns`, `security`, `core.compress`, and asymmetric crypto when wiring only
 `Tcp -> Http1 -> Router`.
 
 `wing_h1.build` compiles two C shims (`shim/simd.c` and `shim/tcp.c`) and
-exports `core::csprng_fill` and `core::csprng_u64` alongside zero-copy HTTP/1.1
-framing, routing, middleware chaining, and a minimal client exchange path.
+exports `wing_core::csprng_fill` and `wing_core::csprng_u64` alongside zero-copy
+HTTP/1.1 framing, routing, middleware chaining, and a minimal client exchange
+path.
 
 ## Quick start
 
 ```goose
 import std;
 import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.2.0";
+
+namespace h1 = wing_h1;
 
 struct AppHandler {}
 

@@ -1,9 +1,11 @@
 # `dns`
 
-Package `dns` provides a deterministic, zero-allocation DNS engine conforming to
-RFC 1035 wire messaging, RFC 2181 TTL handling, RFC 9460 HTTPS/SVCB Resource
-Records (Type 65), RFC 8484 DNS-over-HTTPS (DoH), and RFC 5861
-Stale-While-Revalidate caching for `goose-wing`.
+Package `dns` (`namespace wing_dns;`, alias locally with
+`namespace dns = wing_dns;` if desired) provides a deterministic,
+zero-allocation DNS engine conforming to RFC 1035 wire messaging, RFC 2181 TTL
+handling, RFC 9460 HTTPS/SVCB Resource Records (Type 65), RFC 8484
+DNS-over-HTTPS (DoH), and RFC 5861 Stale-While-Revalidate caching for
+`goose-wing`.
 
 All parsers, serializers, and cache lookups operate without dynamic heap
 allocations on the hot path, using stack-bounded buffers (`u8[..N]`) and
@@ -11,7 +13,10 @@ zero-copy byte slices (`const u8[:]`). Internal-only wire and LRU helpers live
 in `namespace dns_internal`.
 
 ```goose
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing;
+
+namespace dns = wing_dns;
 
 var query: u8[..512] = [];
 let ok = dns::build_query("example.com", 1, 0x1234, query);

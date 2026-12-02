@@ -114,12 +114,11 @@ jobs:
           python scripts/lint_invariants.py --strict-examples
           python scripts/verify_readme_signatures.py
 
-      - name: Install Goose, verify formatting, and run goosemarklint
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
+
+      - name: Verify formatting and run goosemarklint
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential gcc curl ca-certificates
-          curl -sSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-linux-x64.tar.gz | sudo tar -xz -C /opt
-          sudo ln -sf /opt/goose-v2026.4-linux-x64/goose /usr/local/bin/goose
           goose format --check .
           mkdir -p tools/bin
           (cd tools/goosemarklint && goose build --cc gcc -O2 -o ../bin/goosemarklint src/main.goose)
@@ -144,19 +143,19 @@ jobs:
         run: |
           clang-format --style=file:shim/.clang-format --dry-run --Werror shim/*.c
 
-      - name: Compile all 13 shims with gcc
+      - name: Compile all 12 shims with gcc
         run: |
           gcc -Wall -Wextra -Werror -c \
-            shim/af_xdp.c shim/crypto_fusion.c shim/dpdk.c shim/kqueue.c \
+            shim/af_xdp.c shim/dpdk.c shim/kqueue.c \
             shim/page_mem.c shim/page_ring.c shim/rio.c \
             shim/simd.c shim/smartnic.c shim/spsc.c shim/tcp.c \
             shim/tls_backend.c shim/uring.c
           rm -f *.o
 
-      - name: Compile all 13 shims with clang
+      - name: Compile all 12 shims with clang
         run: |
           clang -Wall -Wextra -Werror -c \
-            shim/af_xdp.c shim/crypto_fusion.c shim/dpdk.c shim/kqueue.c \
+            shim/af_xdp.c shim/dpdk.c shim/kqueue.c \
             shim/page_mem.c shim/page_ring.c shim/rio.c \
             shim/simd.c shim/smartnic.c shim/spsc.c shim/tcp.c \
             shim/tls_backend.c shim/uring.c
@@ -181,50 +180,10 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Set up Goose toolchain (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential gcc curl ca-certificates
-          curl -sSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-linux-x64.tar.gz | sudo tar -xz -C /opt
-          sudo ln -sf /opt/goose-v2026.4-linux-x64/goose /usr/local/bin/goose
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
 
-      - name: Set up Goose toolchain (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          ARCH="$(uname -m)"
-          if [ "$ARCH" = "arm64" ]; then
-            PKG="goose-v2026.4-macos-arm64"
-          else
-            PKG="goose-v2026.4-macos-x64"
-          fi
-          mkdir -p "$HOME/.local/goose"
-          curl -sSL --retry 5 --retry-delay 2 --retry-connrefused "https://github.com/aardappel/goose/releases/download/v2026.4/${PKG}.tar.gz" | tar -xz -C "$HOME/.local/goose"
-          GOOSE_BIN="$(find "$HOME/.local/goose" -type f -name goose | head -n 1)"
-          chmod +x "$GOOSE_BIN"
-          echo "$(dirname "$GOOSE_BIN")" >> "$GITHUB_PATH"
-
-      - name: Set up Goose toolchain (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (Test-Path "C:\msys64\ucrt64\bin\gcc.exe") {
-            Add-Content -Path $env:GITHUB_PATH -Value "C:\msys64\ucrt64\bin"
-          } elseif (Test-Path "C:\msys64\mingw64\bin\gcc.exe") {
-            Add-Content -Path $env:GITHUB_PATH -Value "C:\msys64\mingw64\bin"
-          }
-          $zip = Join-Path $env:RUNNER_TEMP "goose-v2026.4-windows-x64.zip"
-          $dst = Join-Path $env:RUNNER_TEMP "goose-v2026.4"
-          curl.exe -sSL --retry 5 --retry-delay 2 --retry-connrefused -o $zip https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-windows-x64.zip
-          Expand-Archive -Path $zip -DestinationPath $dst -Force
-          $bin = Get-ChildItem -Path $dst -Recurse -Filter "goose.exe" | Select-Object -First 1
-          if (-not $bin) { throw "goose.exe not found in release archive" }
-          Add-Content -Path $env:GITHUB_PATH -Value $bin.DirectoryName
-          Add-Content -Path $env:GITHUB_ENV -Value "GOOSE_CC=gcc"
-
-      - name: Compile all 13 C shims
+      - name: Compile all 12 C shims
         shell: bash
         run: |
           CC_BIN="gcc"
@@ -270,9 +229,10 @@ jobs:
 
           cat > "$TMP_DIR/use_core.goose" <<EOF
           import std;
+          import crypto from "SorinS/goose-crypto@v0.9.8";
           import core from "${REPO_DIR}";
           fn main() {
-              let idx = core::index_of_byte("hello-wing", '-');
+              let idx = wing_core::index_of_byte("hello-wing", '-');
               assert(idx == 5);
               print("CORE_OK");
           }
@@ -282,7 +242,7 @@ jobs:
           import std;
           import wing_h1 from "${REPO_DIR}";
           fn main() {
-              var router = h1::Router { .. };
+              var router = wing_h1::Router { .. };
               let ok = router.add_route("GET", "/ping", 1);
               assert(ok);
               print("H1_OK");
@@ -291,12 +251,18 @@ jobs:
 
           cat > "$TMP_DIR/use_wing.goose" <<EOF
           import std;
+          import crypto from "SorinS/goose-crypto@v0.9.8";
           import wing from "${REPO_DIR}";
+          import crypto.tls.handshake;
+          namespace server = wing_server;
+          namespace client = wing_client;
           fn main() {
               var srv = server::new_http_server("127.0.0.1", 0);
               srv.add_static_get_route("/health", "text/plain", "ok", 1);
               var sess = client::new_session("https://example.com");
               sess.set_timeout_ms(5000);
+              let _ = wing_tls::EchConfig { .. };
+              let _ = tls::transcript(256);
               print("WING_OK");
           }
           EOF
@@ -351,12 +317,8 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Set up toolchain and Goose compiler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential clang gcc curl ca-certificates
-          curl -sSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-linux-x64.tar.gz | sudo tar -xz -C /opt
-          sudo ln -sf /opt/goose-v2026.4-linux-x64/goose /usr/local/bin/goose
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
 
       - name: Enforce constant-RAM RSS drift and O(n) complexity budgets
         run: |
@@ -377,12 +339,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up toolchain and Goose compiler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential gcc curl ca-certificates
-          curl -sSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-linux-x64.tar.gz | sudo tar -xz -C /opt
-          sudo ln -sf /opt/goose-v2026.4-linux-x64/goose /usr/local/bin/goose
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
 
       - name: Typecheck core, wing, examples, and test suites
         run: |
@@ -439,12 +397,8 @@ jobs:
         with:
           go-version-file: tests/fuzz/hpackoracle/go.mod
 
-      - name: Set up toolchain and Goose compiler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential gcc curl ca-certificates
-          curl -sSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-linux-x64.tar.gz | sudo tar -xz -C /opt
-          sudo ln -sf /opt/goose-v2026.4-linux-x64/goose /usr/local/bin/goose
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
 
       - name: Download Go module dependencies for HPACK oracle
         run: |
@@ -496,12 +450,11 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install Goose compiler and h2spec
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
+
+      - name: Install h2spec
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential gcc curl ca-certificates
-          curl -sSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-linux-x64.tar.gz | sudo tar -xz -C /opt
-          sudo ln -sf /opt/goose-v2026.4-linux-x64/goose /usr/local/bin/goose
           mkdir -p tools/bin
           curl -sSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/summerwind/h2spec/releases/download/v2.6.0/h2spec_linux_amd64.tar.gz | tar -xz -C tools/bin
           chmod +x tools/bin/h2spec

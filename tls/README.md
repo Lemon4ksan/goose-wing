@@ -6,10 +6,11 @@ PureGoose), X.509 certificate chain verification (RFC 5280), PEM loading (RFC
 7468), CRL and OCSP revocation checks (RFC 6960), Encrypted Client Hello (RFC
 9849), and record-layer primitives shared with QUIC (RFC 9001).
 
-Public types, configuration structs, and functions live in `namespace tls;`.
-Internal wire codecs, PKI sub-parsers, post-quantum NTT/ML-KEM routines, and
-backend state machines live in `namespace tls_internal;` across the
-`*_internal.goose` modules.
+Public types, configuration structs, and functions live in `namespace wing_tls;`
+(alias locally with `namespace tls = wing_tls;` when not co-importing
+`goose-crypto`'s `tls`). Internal wire codecs, PKI sub-parsers, post-quantum
+NTT/ML-KEM routines, and backend state machines live in
+`namespace tls_internal;` across the `*_internal.goose` modules.
 
 ## Quick start
 
@@ -17,7 +18,11 @@ Open a TCP socket, run a TLS 1.3 client handshake using system roots, exchange
 application data, and close the session cleanly:
 
 ```goose
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing;
+
+namespace net = wing_net;
+namespace tls = wing_tls;
 
 let fd = net::tcp_connect("example.com", 443, 5000);
 if fd > 0 {

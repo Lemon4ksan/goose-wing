@@ -1,6 +1,7 @@
 # `net`
 
-Package `net` (`namespace net;`) provides TCP and UDP sockets, event
+Package `net` (`namespace wing_net;`, alias locally with
+`namespace net = wing_net;` if desired) provides TCP and UDP sockets, event
 multiplexers (`Poller`, `EventLoop`, `Host`), unified `Transport` handles,
 connection pooling, Happy Eyeballs v3 racing, forward proxy handshakes (HTTP
 CONNECT, SOCKS4/5, MASQUE), HAProxy PROXY protocol framing, retry and
@@ -19,7 +20,10 @@ WASM loopback rings and non-Linux UDP batch fallbacks execute in pure Goose.
 ## Quick start
 
 ```goose
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing;
+
+namespace net = wing_net;
 
 let fd = net::tcp_connect("93.184.216.34", 80, 5000);
 guard fd > 0 else { return; }
