@@ -5,7 +5,7 @@
 // Conforms to RFC 9000 (QUIC Transport, Flow Control, Connection Migration),
 // RFC 9114 (HTTP/3), and RFC 9204 (QPACK).
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;

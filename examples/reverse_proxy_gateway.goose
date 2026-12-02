@@ -5,7 +5,7 @@
 // Demonstrates upstream cluster routing, circuit breaker, hop-by-hop header stripping,
 // and zero-allocation upstream HTTP/1.1 request forwarding.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "..";
 
 namespace http = wing_http;

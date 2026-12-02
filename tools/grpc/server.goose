@@ -4,7 +4,7 @@
 // Dedicated gRPC and gRPC-Web Server for goose-wing E2E Verification.
 // Implements RFC gRPC over HTTP/2, RFC 7540/9113, and gRPC-Web (binary and text).
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;

@@ -3,7 +3,7 @@
 
 // Example demonstrating cookie jar usage and method chaining.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "..";
 
 namespace cookie = wing_cookie;

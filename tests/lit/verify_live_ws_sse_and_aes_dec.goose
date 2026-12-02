@@ -4,7 +4,7 @@
 // RUN: goose build -O0 --cc gcc -o %t.exe %s && %t.exe | %FileCheck %s
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace client = wing_client;

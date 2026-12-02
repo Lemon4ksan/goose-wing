@@ -5,7 +5,7 @@
 // Measures throughput (req/s), latency distribution (p50, p90, p99),
 // and process RSS memory footprint under TLS 1.3 + ALPN h2 multiplexing.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "..";
 
 namespace client = wing_client;

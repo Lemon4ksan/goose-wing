@@ -7,7 +7,7 @@
 namespace wing_core;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import crypto.bignum.ec;
 import crypto.bignum.mont;
 import core.crypto.ct;
@@ -201,18 +201,16 @@ fn decode_p256_public_key(pub_key: const u8[:]) -> P256Point, bool {
 //   der_sig = [0x30, 0x44, 0x02, 0x20, R..., 0x02, 0x20, S...]
 //   returns: ok = true, out_raw = R(32) || S(32)
 fn ecdsa_p256_decode_der_sig(der_sig: const u8[:], out_raw: u8[64]&) -> bool {
-    let raw, ok = bignum::ecdsa_sig_from_der(C_P256, der_sig);
-    guard ok && raw.len == 64 else { return false; }
-    for i in 64 { out_raw[i] = raw[i]; }
-    return true;
+    return bignum::ecdsa_sig_from_der_into(C_P256, der_sig, out_raw[..]);
 }
 
 // Encodes a 64-byte raw `r || s` P-256 signature into ASN.1 DER `SEQUENCE { r, s }` format.
 fn ecdsa_p256_encode_der_sig(raw_sig: const u8[64]&, out: u8[..72]&) -> bool {
-    let der = bignum::ecdsa_sig_to_der(raw_sig[..]);
-    guard der.len <= out.cap else { return false; }
+    var der_buf: u8[72] = [0; 72];
+    let n = bignum::ecdsa_sig_to_der_into(raw_sig[..], der_buf[..]);
+    guard n > 0 && n <= out.cap else { return false; }
     out.clear();
-    out.append(der[..]);
+    out.append(der_buf[..n]);
     return true;
 }
 
@@ -223,9 +221,7 @@ fn ecdsa_p256_public_key(priv_key: const u8[32]&) -> u8[65] {
     var reduced, ok_r = u256_reduce_order_bytes(priv_key);
     defer secure_zeroize_32(reduced);
     guard ok_r else { return out; }
-    let pk = bignum::ec_public_key(C_P256, reduced[..]);
-    guard pk.len == 65 else { return out; }
-    for i in 65 { out[i] = pk[i]; }
+    let _ = bignum::ec_public_key_into(C_P256, reduced[..], out[..]);
     return out;
 }
 
@@ -237,11 +233,8 @@ fn p256_ecdh_shared_secret(priv_key: const u8[32]&, peer_pub: const u8[:]) -> u8
     var reduced, ok_r = u256_reduce_order_bytes(priv_key);
     defer secure_zeroize_32(reduced);
     guard ok_r else { return out, false; }
-    var ss, ok = bignum::ecdh_shared(C_P256, reduced[..], peer_pub);
-    defer secure_zeroize_slice(ss[..]);
-    guard ok && ss.len == 32 else { return out, false; }
-    for i in 32 { out[i] = ss[i]; }
-    return out, true;
+    let ok = bignum::ecdh_shared_into(C_P256, reduced[..], peer_pub, out[..]);
+    return out, ok;
 }
 
 // Deterministic RFC 6979 ECDSA P-256 SHA-256 signature generation returning 64-byte `r || s`.
@@ -251,9 +244,7 @@ fn ecdsa_p256_sign(priv_key: const u8[32]&, message: const u8[:]) -> u8[64] {
     var reduced, ok_r = u256_reduce_order_bytes(priv_key);
     defer secure_zeroize_32(reduced);
     guard ok_r else { return out; }
-    let sig = bignum::ecdsa_sign(C_P256, reduced[..], message);
-    guard sig.len == 64 else { return out; }
-    for i in 64 { out[i] = sig[i]; }
+    let _ = bignum::ecdsa_sign_into(C_P256, reduced[..], message, out[..]);
     return out;
 }
 
@@ -474,10 +465,7 @@ fn decode_p384_public_key(pub_key: const u8[:]) -> P384Point, bool {
 //   der_sig = [0x30, 0x64, 0x02, 0x30, R..., 0x02, 0x30, S...]
 //   returns: ok = true, out_raw = R(48) || S(48)
 fn ecdsa_p384_decode_der_sig(der_sig: const u8[:], out_raw: u8[96]&) -> bool {
-    let raw, ok = bignum::ecdsa_sig_from_der(C_P384, der_sig);
-    guard ok && raw.len == 96 else { return false; }
-    for i in 96 { out_raw[i] = raw[i]; }
-    return true;
+    return bignum::ecdsa_sig_from_der_into(C_P384, der_sig, out_raw[..]);
 }
 
 // Derives the 97-byte uncompressed SEC1 public key (`0x04 || X || Y`) from a 48-byte P-384 private scalar.
@@ -487,9 +475,7 @@ fn ecdsa_p384_public_key(priv_key: const u8[48]&) -> u8[97] {
     var reduced, ok_r = u384_reduce_order_bytes(priv_key);
     defer secure_zeroize_48(reduced);
     guard ok_r else { return out; }
-    let pk = bignum::ec_public_key(C_P384, reduced[..]);
-    guard pk.len == 97 else { return out; }
-    for i in 97 { out[i] = pk[i]; }
+    let _ = bignum::ec_public_key_into(C_P384, reduced[..], out[..]);
     return out;
 }
 
@@ -500,9 +486,7 @@ fn ecdsa_p384_sign(priv_key: const u8[48]&, message: const u8[:]) -> u8[96] {
     var reduced, ok_r = u384_reduce_order_bytes(priv_key);
     defer secure_zeroize_48(reduced);
     guard ok_r else { return out; }
-    let sig = bignum::ecdsa_sign(C_P384, reduced[..], message);
-    guard sig.len == 96 else { return out; }
-    for i in 96 { out[i] = sig[i]; }
+    let _ = bignum::ecdsa_sign_into(C_P384, reduced[..], message, out[..]);
     return out;
 }
 
@@ -513,10 +497,8 @@ fn p384_ecdh_public_key(priv_key: const u8[48]&) -> u8[97], bool {
     var reduced, ok_r = u384_reduce_order_bytes(priv_key);
     defer secure_zeroize_48(reduced);
     guard ok_r else { return out, false; }
-    let pk = bignum::ec_public_key(C_P384, reduced[..]);
-    guard pk.len == 97 else { return out, false; }
-    for i in 97 { out[i] = pk[i]; }
-    return out, true;
+    let ok = bignum::ec_public_key_into(C_P384, reduced[..], out[..]);
+    return out, ok;
 }
 
 // Computes an RFC 8446 Section 4.2.8.2 NIST P-384 (secp384r1) ECDH 48-byte shared secret.
@@ -527,11 +509,8 @@ fn p384_ecdh_shared_secret(priv_key: const u8[48]&, peer_pub: const u8[:]) -> u8
     var reduced, ok_r = u384_reduce_order_bytes(priv_key);
     defer secure_zeroize_48(reduced);
     guard ok_r else { return out, false; }
-    var ss, ok = bignum::ecdh_shared(C_P384, reduced[..], peer_pub);
-    defer secure_zeroize_slice(ss[..]);
-    guard ok && ss.len == 48 else { return out, false; }
-    for i in 48 { out[i] = ss[i]; }
-    return out, true;
+    let ok = bignum::ecdh_shared_into(C_P384, reduced[..], peer_pub, out[..]);
+    return out, ok;
 }
 
 // Verifies a decoded 96-byte `r || s` P-384 signature against affine public point `q_pt` and reduced hash `z`.

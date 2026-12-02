@@ -4,7 +4,7 @@
 // Demonstration of Google OAuth 2.0 CLI Authorization Code Flow with PKCE
 // (RFC 7636, RFC 8252) and Google Drive API v3 Request Dispatching.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "..";
 
 namespace auth = wing_auth;

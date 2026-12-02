@@ -11,7 +11,7 @@
 // RUN: goose build --cc gcc -O2 -o %t.exe %s
 // RUN: %t.exe --iters 5000
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "..";
 
 namespace core = wing_core;

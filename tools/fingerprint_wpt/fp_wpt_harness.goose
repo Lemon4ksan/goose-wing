@@ -4,7 +4,7 @@
 // Browser Fingerprints (JA3/JA4/Akamai H2/JA4DB) and WPT (Cookies, Redirects, CORS)
 // conformance harness for goose-wing.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace client = wing_client;

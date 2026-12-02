@@ -8,7 +8,7 @@
 
 import wing from "../..";
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 
 namespace core = wing_core;
 namespace http3 = wing_http3;

@@ -6,7 +6,7 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import json;
 import wing from "../..";
 

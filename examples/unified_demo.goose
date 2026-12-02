@@ -3,7 +3,7 @@
 
 // Demonstration of the goose-wing Unified App-Layer API (Variant 2 + Variant 3 synthesis).
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "..";
 
 namespace client = wing_client;

@@ -7,7 +7,7 @@
 namespace wing_core;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import crypto.bignum.sha256;
 import crypto.bignum.sha512;
 import crypto.bignum.sha1;

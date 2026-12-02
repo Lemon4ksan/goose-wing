@@ -4,7 +4,7 @@
 // Demonstration of goose-wing Realtime Engine:
 // Zero-Allocation WebSocket framing and TopicTree pub/sub message broadcasting.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "..";
 
 namespace realtime = wing_realtime;

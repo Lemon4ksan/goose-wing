@@ -5,7 +5,7 @@
 // Invokes real core::crypto and tls_internal ML-KEM-768 primitives for
 // Wycheproof, C2SP CCTV, and NIST ACVP conformance suites.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;

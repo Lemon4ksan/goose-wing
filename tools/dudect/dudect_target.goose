@@ -6,7 +6,7 @@
 //   goose --standalone --header .lit/cache/dudect/dudect_target.h \
 //     -o .lit/cache/dudect/dudect_target.c tools/dudect/dudect_target.goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;

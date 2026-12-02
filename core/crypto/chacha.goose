@@ -6,7 +6,7 @@
 namespace wing_core;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import crypto.bignum.chacha20;
 import core.math;
 import core.crypto.ct;
@@ -33,7 +33,7 @@ fn chacha20_xor<B>(
     input:   const u8[:],
     out:     B&,
 ) -> bool {
-    guard bignum::chacha20_fits(counter, input.len) && crypto_buf_has_room(out, input.len) else {
+    guard crypto_buf_has_room(out, input.len) else {
         return false;
     }
     defer secure_scrub_stack();
@@ -43,14 +43,20 @@ fn chacha20_xor<B>(
         let s = tmp[..input.len];
         defer secure_zeroize_slice(s);
         for i in input.len { s[i] = input[i]; }
-        bignum::chacha20_xor(key[..], counter, nonce12[..], s);
+        guard bignum::chacha20_try_xor(key[..], counter, nonce12[..], s) else {
+            out.resize(start_len);
+            return false;
+        }
         out.append(s);
     } else {
         var tmp: u8[>..] = [];
         tmp.resize(input.len, 0);
         defer secure_zeroize_slice(tmp[..]);
         for i in input.len { tmp[i] = input[i]; }
-        bignum::chacha20_xor(key[..], counter, nonce12[..], tmp[..]);
+        guard bignum::chacha20_try_xor(key[..], counter, nonce12[..], tmp[..]) else {
+            out.resize(start_len);
+            return false;
+        }
         out.append(tmp[..]);
     }
     if core::sub_sat_i64(out.len, start_len) != input.len {

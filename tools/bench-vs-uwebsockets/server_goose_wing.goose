@@ -5,7 +5,7 @@
 // Conforms to production engine: server::HttpServer + server::serve_reactor[_tls]_with_stage
 // Zero-Allocation HTTP/1.1, HTTP/2 (h2c & TLS ALPN h2), Dynamic Routing & WebSocket (RFC 6455) Engine
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace http = wing_http;

@@ -5,7 +5,7 @@
 // Reads TSV commands (`STORY` / `CASE`) from argv[1], decodes wire blocks while
 // preserving dynamic table state across requests, and verifies encoder roundtrip.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;
