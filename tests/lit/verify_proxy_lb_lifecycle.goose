@@ -7,7 +7,7 @@
 // Nginx smooth WeightedRoundRobin, key-aware Ketama, and 128-byte TLS targets.
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace http = wing_http;

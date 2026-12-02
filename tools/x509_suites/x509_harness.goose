@@ -5,7 +5,7 @@
 // Drives RFC 5280 certificate chain validation, SAN matching, NameConstraints,
 // CRL revocation checks, and RFC 6960 OCSP stapling for x509-limbo, BetterTLS, and PKITS.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;

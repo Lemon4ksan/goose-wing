@@ -4,7 +4,7 @@
 // HTTP/1.1 smuggling differential oracle harness for full `wing` (`server::HttpServer`).
 // Reads TSV lines `<name>\t<hex_wire>` from argv[1] and prints per-case verdicts.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;

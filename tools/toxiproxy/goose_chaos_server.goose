@@ -4,7 +4,7 @@
 // Standalone Live Goose-Wing Server for Toxiproxy Chaos & Security Attacks Testing.
 // Handles HTTP/1.1, WebSocket (RFC 6455), and HTTP/2 (RFC 9113) natively in Goose!
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;

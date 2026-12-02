@@ -4,7 +4,7 @@
 // Dedicated WebSocket Echo Server for Autobahn Testsuite (RFC 6455 Compliance).
 // RFC-conformant WebSocket implementation in pure Goose.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace net = wing_net;

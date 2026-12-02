@@ -7,7 +7,7 @@
 namespace wing_core;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import crypto.bignum.aes;
 import crypto.bignum.gcm;
 import core.crypto.ct;
@@ -15,23 +15,6 @@ import core.crypto.sha;
 
 // NIST SP 800-38D §5.2.1.1: maximum plaintext length per 96-bit IV invocation is (2^32 - 2) * 16 bytes.
 const AES_GCM_MAX_BYTES: i64 = 68719476704;
-
-inline fn zeroize_bignum_aes(a: bignum::Aes&) {
-    secure_zeroize_u64_slice(a.sk[..]);
-    for i in 15 {
-        secure_zeroize_u64_slice(a.ek[i][..]);
-        secure_zeroize_u64_slice(a.dk[i][..]);
-    }
-    secure_zeroize_u64_slice(a.lk[..]);
-    a.rounds = 0;
-    a.hw = false;
-}
-
-inline fn zeroize_bignum_gcm(g: bignum::AesGcm&) {
-    zeroize_bignum_aes(g.aes);
-    secure_zeroize_u64_slice(g.hp[..]);
-    g.hw = false;
-}
 
 struct Aes256KeySchedule {
     inner: bignum::Aes = bignum::Aes {
@@ -45,7 +28,7 @@ struct Aes256KeySchedule {
 }
 
 inline fn zeroize_aes256_ks(ks: Aes256KeySchedule&) {
-    zeroize_bignum_aes(ks.inner);
+    bignum::aes_zeroize(ks.inner);
 }
 
 fn aes256_key_schedule(key: const u8[32]&) -> Aes256KeySchedule {
@@ -75,7 +58,7 @@ struct Aes128KeySchedule {
 }
 
 inline fn zeroize_aes128_ks(ks: Aes128KeySchedule&) {
-    zeroize_bignum_aes(ks.inner);
+    bignum::aes_zeroize(ks.inner);
 }
 
 fn aes128_key_schedule(key: const u8[16]&) -> Aes128KeySchedule {
@@ -109,7 +92,7 @@ struct AesGcmKey {
 
 // Securely wipes pre-expanded AES-GCM round keys and GHASH subkeys.
 fn zeroize_aes_gcm_key(ctx: AesGcmKey&) {
-    zeroize_bignum_gcm(ctx.inner);
+    bignum::gcm_zeroize(ctx.inner);
     ctx.key_len = 0;
     ctx.valid = false;
 }
@@ -219,7 +202,7 @@ fn aes_gcm_seal_pure(
     }
     defer secure_scrub_stack();
     var g = bignum::gcm_init(key);
-    defer zeroize_bignum_gcm(g);
+    defer bignum::gcm_zeroize(g);
     let out_slice = dst[..plaintext.len];
     for i in plaintext.len {
         out_slice[i] = plaintext[i];
@@ -241,7 +224,7 @@ fn aes_gcm_open_pure(
     }
     defer secure_scrub_stack();
     var g = bignum::gcm_init(key);
-    defer zeroize_bignum_gcm(g);
+    defer bignum::gcm_zeroize(g);
     let out_slice = dst[..ciphertext.len];
     for i in ciphertext.len {
         out_slice[i] = ciphertext[i];
@@ -309,7 +292,7 @@ fn aes256_gcm_open_inplace(
     }
     defer secure_scrub_stack();
     var g = bignum::gcm_init(key[..]);
-    defer zeroize_bignum_gcm(g);
+    defer bignum::gcm_zeroize(g);
     guard bignum::gcm_decrypt(g, nonce12[..], aad, in_out, tag[..]) else {
         secure_zeroize_slice(in_out);
         return 0, false;
@@ -328,7 +311,7 @@ fn aes256_gcm_seal_inplace(
     guard in_out.len <= AES_GCM_MAX_BYTES else { return tag, false; }
     defer secure_scrub_stack();
     var g = bignum::gcm_init(key[..]);
-    defer zeroize_bignum_gcm(g);
+    defer bignum::gcm_zeroize(g);
     tag = bignum::gcm_encrypt(g, nonce12[..], aad, in_out);
     return tag, true;
 }
@@ -380,7 +363,7 @@ fn aes128_gcm_open_inplace(
     }
     defer secure_scrub_stack();
     var g = bignum::gcm_init(key[..]);
-    defer zeroize_bignum_gcm(g);
+    defer bignum::gcm_zeroize(g);
     guard bignum::gcm_decrypt(g, nonce12[..], aad, in_out, tag[..]) else {
         secure_zeroize_slice(in_out);
         return 0, false;
@@ -399,7 +382,7 @@ fn aes128_gcm_seal_inplace(
     guard in_out.len <= AES_GCM_MAX_BYTES else { return tag, false; }
     defer secure_scrub_stack();
     var g = bignum::gcm_init(key[..]);
-    defer zeroize_bignum_gcm(g);
+    defer bignum::gcm_zeroize(g);
     tag = bignum::gcm_encrypt(g, nonce12[..], aad, in_out);
     return tag, true;
 }

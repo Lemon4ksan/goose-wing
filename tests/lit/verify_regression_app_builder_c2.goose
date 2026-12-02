@@ -8,7 +8,7 @@
 // and WebSocket session lifecycle invariants across server/*, client/*, proxy/*, and realtime/*.
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;

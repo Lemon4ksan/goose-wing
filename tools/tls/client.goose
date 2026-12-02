@@ -5,7 +5,7 @@
 // Supports default E2E mode (env PORT), pluggable `TlsEndpoint` probe mode (`probe`),
 // and live post-handshake bad-record-MAC negative probe (`badmac`).
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace client = wing_client;

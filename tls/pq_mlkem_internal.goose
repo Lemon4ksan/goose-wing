@@ -5,7 +5,7 @@
 namespace wing_tls_internal;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import crypto.bignum.mlkem;
 import core;
 import .pq_ntt_internal;
@@ -394,11 +394,7 @@ fn mlkem768_decapsulate(
     guard shared_secret.len >= rfc::MLKEM768_SHARED_SECRET_LEN else { return false; }
     guard ct.len == rfc::MLKEM768_CIPHERTEXT_LEN else { return false; }
     guard sk.len == rfc::MLKEM768_SECRET_KEY_LEN else { return false; }
-    var ss, ok = bignum::mlkem_decaps_dk(3, sk, ct);
-    defer core::secure_zeroize_slice(ss[..]);
-    guard ok && ss.len == 32 else { return false; }
-    core::ct_copy_bytes(shared_secret[0..32], ss[0..32]);
-    return true;
+    return bignum::mlkem_decaps_dk_into(3, sk, ct, shared_secret[0..32]);
 }
 
 // FIPS 203 Section 7.1 Algorithm 16: ML-KEM-768 Key Generation via SorinS/goose-crypto.
@@ -408,15 +404,10 @@ fn mlkem768_keygen(d_seed: const u8[32]&, z_seed: const u8[32]&) -> u8[1184], u8
     defer core::secure_zeroize_64(seed64);
     core::ct_copy_bytes(seed64[0..32], d_seed[..]);
     core::ct_copy_bytes(seed64[32..64], z_seed[..]);
-    var ek_vec, dk_vec = bignum::mlkem_keys_from_seed(3, seed64[..]);
-    defer core::secure_zeroize_slice(dk_vec[..]);
     var ek: u8[1184] = [0; 1184];
     var dk: u8[2400] = [0; 2400];
-    if ek_vec.len == 1184 && dk_vec.len == 2400 {
-        core::ct_copy_bytes(ek[..], ek_vec[..]);
-        core::ct_copy_bytes(dk[..], dk_vec[..]);
-    }
-    if !mlkem768_verify_pct(ek, dk) {
+    let ok_k = bignum::mlkem_keys_from_seed_into(3, seed64[..], ek[..], dk[..]);
+    if !ok_k || !mlkem768_verify_pct(ek, dk) {
         core::secure_zeroize_slice(ek[..]);
         core::secure_zeroize_slice(dk[..]);
     }
@@ -461,10 +452,8 @@ fn mlkem768_encapsulate(ek: const u8[1184]&, m_rand: const u8[32]&) -> u8[1088],
     defer core::secure_scrub_stack();
     var ct: u8[1088] = [0; 1088];
     var ss: u8[32]   = [0; 32];
-    var ss_vec, ct_vec, ok = bignum::mlkem_encaps_with(3, ek[..], m_rand[..]);
-    defer core::secure_zeroize_slice(ss_vec[..]);
-    guard ok && ct_vec.len == 1088 && ss_vec.len == 32 else { return ct, ss, false; }
-    core::ct_copy_bytes(ct[..], ct_vec[..]);
-    core::ct_copy_bytes(ss[..], ss_vec[..]);
+    guard bignum::mlkem_encaps_with_into(3, ek[..], m_rand[..], ss[..], ct[..]) else {
+        return ct, ss, false;
+    }
     return ct, ss, true;
 }

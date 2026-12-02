@@ -5,7 +5,7 @@
 // CHECK: DUALSTACK_UDP_V4_V6_OK
 // CHECK: POLLER_UDP_TCP_MULTIPLEX_OK
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;

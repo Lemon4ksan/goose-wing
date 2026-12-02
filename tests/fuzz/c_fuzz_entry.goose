@@ -7,7 +7,7 @@
 //   goose --standalone --header .lit/cache/fuzz/c_fuzz_entry.h -o .lit/cache/fuzz/c_fuzz_entry.c tests/fuzz/c_fuzz_entry.goose
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 import .oss_fuzz;
 

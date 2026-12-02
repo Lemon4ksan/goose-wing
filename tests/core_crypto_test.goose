@@ -7,7 +7,7 @@
 // RUN: goose build -o %t.exe %s
 // RUN: %t.exe
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import crypto.bignum.ed25519;
 import crypto.bignum.mont;
 import core from "..";

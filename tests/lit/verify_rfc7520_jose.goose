@@ -6,7 +6,7 @@
 //
 // RUN: goose %s | %FileCheck %s
 
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace auth = wing_auth;

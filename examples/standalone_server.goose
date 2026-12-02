@@ -3,7 +3,7 @@
 
 // Demonstration of goose-wing Standalone Zero-Allocation Async Socket & HTTP Server.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "..";
 
 namespace rfc = wing_rfc;

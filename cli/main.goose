@@ -3,7 +3,7 @@
 
 // Standalone Goose-Wing CLI (`wing`): HTTP/1.1, HTTP/2, TLS 1.3 Client & Programmable Server.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import os;
 import wing from "..";
 import args;

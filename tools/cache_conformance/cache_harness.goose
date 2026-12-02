@@ -5,7 +5,7 @@
 // Drives `http::Cache` and `proxy::filter_and_forward_headers` from TSV scenarios
 // in either offline virtual-clock mode or live HTTP/1.1 origin mode.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;

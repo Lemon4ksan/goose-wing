@@ -6,7 +6,7 @@
 //   goose --standalone --header .lit/cache/ctgrind/ctgrind_target.h \
 //     -o .lit/cache/ctgrind/ctgrind_target.c tools/ctgrind/ctgrind_target.goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;

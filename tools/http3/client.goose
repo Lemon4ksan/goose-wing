@@ -6,7 +6,7 @@
 // and 2 MiB QUIC flow-controlled streaming (`MAX_DATA` / `MAX_STREAM_DATA`)
 // with SHA-256 verification against tools/http3/server.goose.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace client = wing_client;

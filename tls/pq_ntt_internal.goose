@@ -5,7 +5,7 @@
 namespace wing_tls_internal;
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import crypto.bignum.sha3;
 import crypto.bignum.mlkem;
 import core;
@@ -17,16 +17,14 @@ struct Poly256 {
 }
 
 fn sha3_256(data: const u8[:]) -> u8[32] {
-    let h = bignum::sha3(256, data);
     var out: u8[32] = [0; 32];
-    for i in 32 { out[i] = h[i]; }
+    let _ = bignum::sha3_into(256, data, out[..]);
     return out;
 }
 
 fn sha3_512(data: const u8[:]) -> u8[64] {
-    let h = bignum::sha3(512, data);
     var out: u8[64] = [0; 64];
-    for i in 64 { out[i] = h[i]; }
+    let _ = bignum::sha3_into(512, data, out[..]);
     return out;
 }
 

@@ -8,7 +8,7 @@
 // slot unregistration/compaction, and measured RTT propagation.
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;
