@@ -33,12 +33,12 @@ import .session_internal;
 import .session_codec_internal;
 import .session;
 
-// Extracts the optional stapled OCSP response from a CertificateEntry extension block (RFC 8446 Section 4.4.2.1).
+// Extracts stapled OCSP and SCT extensions from a CertificateEntry block (RFC 8446 §4.4.2.1, RFC 6962 §3.3).
 //
 // Example:
 //   ext_bytes = [0x00, 0x05, 0x00, 0x06, 0x01, 0x00, 0x00, 0x02, 0x30, 0x00]
-//   returns: [0x30, 0x00], ok = true
-fn extract_leaf_ocsp_extension(ext_bytes: const u8[:]) -> const u8[:], bool {
+//   returns: ocsp = [0x30, 0x00], sct = "", ok = true
+fn extract_leaf_cert_extensions(ext_bytes: const u8[:]) -> const u8[:], const u8[:], bool {
     var entries: tls::ExtensionEntry[..64] = [];
     var cursor = core::cursor_from(ext_bytes);
     while cursor.cursor_len() > 0 {
@@ -47,57 +47,64 @@ fn extract_leaf_ocsp_extension(ext_bytes: const u8[:]) -> const u8[:], bool {
         guard ok_t && ok_d &&
             (ext_type == rfc::TLS_EXT_STATUS_REQUEST || ext_type == rfc::TLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP) &&
             check_and_add_extension(entries, ext_type, ext_data.buf) else {
-            return "", false;
+            return "", "", false;
         }
     }
+    let sct_data, has_sct = tls::find_extension(entries, rfc::TLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP);
+    let out_sct = if has_sct { sct_data } else { "" };
     let status_data, has_st = tls::find_extension(entries, rfc::TLS_EXT_STATUS_REQUEST);
-    guard has_st else { return "", true; }
-    return tls::unwrap_ocsp_response(status_data);
+    guard has_st else { return "", out_sct, true; }
+    let ocsp_der, ok_ocsp = tls::unwrap_ocsp_response(status_data);
+    guard ok_ocsp else { return "", "", false; }
+    return ocsp_der, out_sct, true;
 }
 
-// Parses a Certificate message payload into DER cert slices and optional leaf OCSP (RFC 8446 Section 4.4.2).
+// Parses a Certificate payload into DER cert slices and leaf OCSP/SCT extensions (RFC 8446 Section 4.4.2).
 //
 // Example:
 //   payload = [0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x04, 'C', 'E', 'R', 'T', 0x00, 0x00]
-//   returns: out_leaf_ocsp = "", ok = true, out_certs.len = 1
-fn read_cert_entry_ocsp(ext_bytes: const u8[:], is_leaf: bool) -> const u8[:], bool {
-    guard ext_bytes.len > 0 else { return "", true; }
-    let ocsp_der, ok_ocsp = extract_leaf_ocsp_extension(ext_bytes);
-    guard ok_ocsp else { return "", false; }
-    return if is_leaf { ocsp_der } else { "" }, true;
+//   returns: out_leaf_ocsp = "", out_leaf_sct = "", ok = true, out_certs.len = 1
+fn read_cert_entry_extensions(ext_bytes: const u8[:], is_leaf: bool) -> const u8[:], const u8[:], bool {
+    guard ext_bytes.len > 0 else { return "", "", true; }
+    let ocsp_der, sct_list, ok_ext = extract_leaf_cert_extensions(ext_bytes);
+    guard ok_ext else { return "", "", false; }
+    if is_leaf {
+        return ocsp_der, sct_list, true;
+    }
+    return "", "", true;
 }
 
 fn parse_certificate_chain_and_ocsp<CertList>(
     payload:   const u8[:],
     out_certs: CertList&,
-) -> const u8[:], bool {
+) -> const u8[:], const u8[:], bool {
     var committed = false;
     defer if !committed { out_certs.clear(); };
     var out_leaf_ocsp = payload[..0];
+    var out_leaf_sct = payload[..0];
     var c = core::cursor_from(payload);
     let ctx, ok_ctx = c.read_u8_prefixed();
-    guard ok_ctx && ctx.len == 0 else { return "", false; }
+    guard ok_ctx && ctx.len == 0 else { return "", "", false; }
     let list_bytes, ok_list = c.read_u24_prefixed();
-    guard ok_list && c.buf.len == 0 else { return "", false; }
+    guard ok_list && c.buf.len == 0 else { return "", "", false; }
     out_certs.clear();
 
     var lc = core::cursor_from(list_bytes);
     while lc.buf.len > 0 {
         let cert_bytes, ok_cert = lc.read_u24_prefixed();
-        guard ok_cert && cert_bytes.len > 0 else { return "", false; }
         let ext_bytes, ok_ext = lc.read_u16_prefixed();
-        guard ok_ext else { return "", false; }
+        guard ok_cert && cert_bytes.len > 0 && ok_ext else { return "", "", false; }
         let is_leaf = out_certs.len == 0;
-        let ocsp_der, ok_ocsp = read_cert_entry_ocsp(ext_bytes, is_leaf);
-        guard ok_ocsp else { return "", false; }
-        if is_leaf && ocsp_der.len > 0 {
+        let ocsp_der, sct_list, ok_ce = read_cert_entry_extensions(ext_bytes, is_leaf);
+        guard ok_ce && out_certs.try_push(cert_bytes) else { return "", "", false; }
+        if is_leaf {
             out_leaf_ocsp = ocsp_der;
+            out_leaf_sct = sct_list;
         }
-        guard out_certs.try_push(cert_bytes) else { return "", false; }
     }
-    guard out_certs.len > 0 else { return "", false; }
+    guard out_certs.len > 0 else { return "", "", false; }
     committed = true;
-    return out_leaf_ocsp, true;
+    return out_leaf_ocsp, out_leaf_sct, true;
 }
 
 // Extracts the DER-encoded leaf X.509 certificate from a verified TLS 1.3 Certificate payload.
@@ -107,7 +114,7 @@ fn parse_certificate_chain_and_ocsp<CertList>(
 //   returns: out_leaf_der = "CERT", ok = true
 fn extract_leaf_cert_der(cert_body: const u8[:], out_leaf_der: u8[..8192]&) -> bool {
     var chain_slices: const u8[:][..64] = [];
-    let _, ok = parse_certificate_chain_and_ocsp(cert_body, chain_slices);
+    let _, _, ok = parse_certificate_chain_and_ocsp(cert_body, chain_slices);
     guard ok && chain_slices.len > 0 && out_leaf_der.try_set(chain_slices[0]) else {
         out_leaf_der.clear();
         return false;
@@ -220,6 +227,7 @@ fn build_client_hello_payload<B>(
     offer_pha:      bool        = false,
     psk_binder_len: u8          = 32,
     p256_pub:       const u8[:] = "",
+    request_sct:    bool        = false,
 ) {
     out.clear();
     out.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
@@ -236,6 +244,11 @@ fn build_client_hello_payload<B>(
 
     var ext_buf: u8[..4096] = [];
     encode_ch_core_extensions(ext_buf, enable_pq);
+    if request_sct {
+        // RFC 6962 Section 3.3.1: Empty signed_certificate_timestamp extension solicits stapled SCTs.
+        ext_buf.append_u16_be(rfc::TLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP);
+        ext_buf.append_u16_be(0);
+    }
     if offer_pha { encode_post_handshake_auth_extension(ext_buf); }
     if hrr_cookie.len > 0 { let _ = serialize_cookie_extension(ext_buf, hrr_cookie); }
     encode_ch_key_share_entries(ext_buf, client_pub, enable_pq, pq_pub, p256_pub);
@@ -611,14 +624,17 @@ fn select_server_cert_comp_algo(ch_msg: const u8[:], server_algo: u16) -> u16 {
 
 // RFC 8446 Section 4.4.2: Certificate - Encodes framed Certificate message containing leaf and intermediate chain.
 fn encode_server_cert_chain_msg<B>(
-    cert_der:        const u8[:],
-    extra_certs_der: const u8[..4096][:],
-    out_msg:         B&,
+    cert_der:         const u8[:],
+    extra_certs_der:  const u8[..4096][:],
+    out_msg:          B&,
+    stapled_sct_list: const u8[:] = "",
 ) -> bool {
     out_msg.clear();
     guard cert_der.len > 0 else { return false; }
     var cert_payload: u8[..20480] = [];
-    guard encode_client_certificate_chain(cert_payload, "", cert_der, extra_certs_der) else {
+    guard encode_client_certificate_chain(
+        cert_payload, "", cert_der, extra_certs_der, stapled_sct_list,
+    ) else {
         return false;
     }
     return frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE, cert_payload[..], out_msg);
@@ -631,6 +647,7 @@ fn encode_server_cert_with_optional_compression<B>(
     compressed_cert_data:      const u8[:],
     negotiated_cert_comp_algo: u16,
     out_msg:                   B&,
+    stapled_sct_list:          const u8[:] = "",
 ) -> bool {
     out_msg.clear();
     guard cert_der.len > 0 else { return false; }
@@ -640,7 +657,9 @@ fn encode_server_cert_with_optional_compression<B>(
         compressed_cert_data.len > 0;
     if can_compress {
         var cert_payload: u8[..20480] = [];
-        guard encode_client_certificate_chain(cert_payload, "", cert_der, extra_certs_der) else {
+        guard encode_client_certificate_chain(
+            cert_payload, "", cert_der, extra_certs_der, stapled_sct_list,
+        ) else {
             return false;
         }
         var comp_payload: u8[..4096] = [];
@@ -652,7 +671,7 @@ fn encode_server_cert_with_optional_compression<B>(
         return frame_handshake_msg_4k(rfc::TLS_HS_COMPRESSED_CERTIFICATE, comp_payload[..], out_msg);
     }
 
-    return encode_server_cert_chain_msg(cert_der, extra_certs_der, out_msg);
+    return encode_server_cert_chain_msg(cert_der, extra_certs_der, out_msg, stapled_sct_list);
 }
 
 fn encode_server_cert_or_compressed_msg<B>(
@@ -667,6 +686,7 @@ fn encode_server_cert_or_compressed_msg<B>(
         config.compressed_cert_data[..],
         negotiated_cert_comp_algo,
         out_msg,
+        config.stapled_sct_list[..],
     );
 }
 

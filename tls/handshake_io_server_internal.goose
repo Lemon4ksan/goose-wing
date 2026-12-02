@@ -43,7 +43,7 @@ fn verify_client_cert_and_signature(
     now_unix:           i64,
 ) -> bool {
     var chain_slices: const u8[:][..8] = [];
-    let _, ok_chain = parse_certificate_chain_and_ocsp(cert_body, chain_slices);
+    let _, _, ok_chain = parse_certificate_chain_and_ocsp(cert_body, chain_slices);
     guard ok_chain else { return false; }
 
     var chain_parsed: tls::ParsedCert[..8] = [];

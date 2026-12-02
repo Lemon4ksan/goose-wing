@@ -130,43 +130,46 @@ inline fn native_i32_to_status(code: i32) -> tls::TlsBackendStatus {
     };
 }
 
-fn native_backend_rejects_cfg(cfg: const tls::TlsBackendConfig&, is_server: bool) -> bool {
-    if is_server {
-        if cfg.defer_sni_credentials { return true; }
-        if cfg.require_alpn_match && !tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl) {
-            return true;
-        }
-        if cfg.cert_der.len > 0 && cfg.cert_pem_file.len == 0 { return true; }
-        return cfg.require_client_cert && cfg.ca_file.len == 0;
+fn server_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: bool) -> bool {
+    if cfg.defer_sni_credentials || cfg.stapled_sct_list.len > 0 { return true; }
+    if cfg.cert_der.len > 0 && cfg.cert_pem_file.len == 0 { return true; }
+    let has_openssl = tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
+    if cfg.require_alpn_match && !has_openssl { return true; }
+    if cfg.require_client_cert {
+        return cfg.ca_file.len == 0 || (is_auto && !has_openssl);
     }
-    if cfg.enable_pq_hybrid || cfg.require_ocsp_stapling || cfg.crl_der.len > 0 || cfg.require_alpn_match {
+    return false;
+}
+
+fn client_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: bool) -> bool {
+    if cfg.enable_pq_hybrid ||
+        cfg.require_ocsp_stapling ||
+        cfg.ct_policy != tls::CtPolicy.Disabled ||
+        cfg.crl_der.len > 0 ||
+        cfg.require_alpn_match {
         return true;
     }
-    return !cfg.insecure_skip_verify && cfg.trust_store.anchors.len > 0 && cfg.ca_file.len == 0;
+    guard !cfg.insecure_skip_verify else { return false; }
+    if cfg.trust_store.anchors.len > 0 && cfg.ca_file.len == 0 { return true; }
+    return is_auto && cfg.ca_file.len > 0 && !tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
+}
+
+fn native_backend_rejects_cfg(cfg: const tls::TlsBackendConfig&, is_server: bool) -> bool {
+    return if is_server {
+        server_cfg_requires_pure_backend(cfg, false)
+    } else {
+        client_cfg_requires_pure_backend(cfg, false)
+    };
 }
 
 fn should_route_to_pure_backend(cfg: const tls::TlsBackendConfig&, is_server: bool) -> bool {
     if cfg.kind == tls::TlsBackendKind.PureGoose { return true; }
     guard cfg.kind == tls::TlsBackendKind.Auto else { return false; }
-    if is_server {
-        if cfg.defer_sni_credentials { return true; }
-        if cfg.require_alpn_match && !tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl) {
-            return true;
-        }
-        if cfg.cert_der.len > 0 && cfg.cert_pem_file.len == 0 { return true; }
-        if cfg.require_client_cert {
-            return cfg.ca_file.len == 0 || !tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
-        }
-        return false;
-    }
-    if cfg.enable_pq_hybrid || cfg.require_ocsp_stapling || cfg.crl_der.len > 0 || cfg.require_alpn_match {
-        return true;
-    }
-    guard !cfg.insecure_skip_verify else { return false; }
-    if cfg.trust_store.anchors.len > 0 && cfg.ca_file.len == 0 {
-        return true;
-    }
-    return cfg.ca_file.len > 0 && !tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
+    return if is_server {
+        server_cfg_requires_pure_backend(cfg, true)
+    } else {
+        client_cfg_requires_pure_backend(cfg, true)
+    };
 }
 
 // Resolves the native backend kind for `wing_tls_backend_open`, excluding `SystemSecureTransport`

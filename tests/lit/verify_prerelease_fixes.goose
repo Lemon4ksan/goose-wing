@@ -242,7 +242,7 @@ fn test_live_tls_interop_fixes() {
         0x30, 0x00,
     ];
     var certs: const u8[:][..8] = [];
-    let ocsp_der, ok_chain = tls_internal::parse_certificate_chain_and_ocsp(cert_msg[..], certs);
+    let ocsp_der, _, ok_chain = tls_internal::parse_certificate_chain_and_ocsp(cert_msg[..], certs);
     let f9_ok = ok_chain && certs.len == 1 && certs[0] == "CERT" &&
         ocsp_der.len == 2 && ocsp_der[0] == 0x30 && ocsp_der[1] == 0x00;
 

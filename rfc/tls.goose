@@ -386,6 +386,7 @@ const ASN1_TAG_SEQUENCE:         u8 = 0x30;
 const ASN1_TAG_SET:              u8 = 0x31;
 // ASN.1 context-specific constructed tag [0] (e.g. CSR attributes, RSASSA-PSS params).
 const ASN1_TAG_CTX0_CONSTRUCTED: u8 = 0xA0;
+const ASN1_TAG_CTX3_CONSTRUCTED: u8 = 0xA3;
 // RFC 5280 Section 4.2.1.6: Subject Alternative Name - GeneralName dNSName [2].
 const ASN1_TAG_GENERAL_NAME_DNS: u8 = 0x82;
 

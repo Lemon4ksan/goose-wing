@@ -66,11 +66,12 @@ fn pure_client_build_initial_ch(
     }
     // RFC 9113 Section 9.2.3: Post-Handshake Authentication - Suppress post_handshake_auth when "h2" is offered.
     let offer_pha = slot.client_cfg.client_cert_der.len > 0 && !alpn_csv_contains_proto(slot.alpn_csv[..], "h2");
+    let request_sct = slot.client_cfg.ct_policy != tls::CtPolicy.Disabled;
     var ch_payload: u8[..4096] = [];
     build_client_hello_payload(
         slot.client_random, slot.eph_pub, slot.client_cfg.server_name[..], slot.alpn_csv[..], ch_payload,
         psk_ticket[..], psk_age_add, slot.offered_pq_ch, pq_pub_slice,
-        "", "", offer_pha, slot.psk_hash_len,
+        "", "", offer_pha, slot.psk_hash_len, "", request_sct,
     );
     guard frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch_payload[..], out_ch) else {
         return false;
@@ -207,11 +208,12 @@ fn pure_client_build_hrr_ch2(
 
     // RFC 9113 Section 9.2.3: Post-Handshake Authentication - Suppress post_handshake_auth when "h2" is offered.
     let offer_pha = slot.client_cfg.client_cert_der.len > 0 && !alpn_csv_contains_proto(slot.alpn_csv[..], "h2");
+    let request_sct = slot.client_cfg.ct_policy != tls::CtPolicy.Disabled;
     var ch2_payload: u8[..4096] = [];
     build_client_hello_payload(
         slot.client_random, slot.eph_pub, slot.client_cfg.server_name[..], slot.alpn_csv[..],
         ch2_payload, "", 0, slot.offered_pq_ch, pq_pub_slice,
-        "", sh.hrr_cookie[..], offer_pha, 32, nist_pub,
+        "", sh.hrr_cookie[..], offer_pha, 32, nist_pub, request_sct,
     );
     return frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch2_payload[..], out_ch2);
 }
@@ -582,6 +584,7 @@ fn pure_server_emit_cert_and_cv(slot: PureTlsSlot&) -> bool {
         slot.compressed_cert_data[..],
         slot.negotiated_cert_comp_algo,
         cert_msg,
+        slot.stapled_sct_list[..],
     ) && pure_seal_hs_to_wire(slot, cert_msg[..]) else {
         return false;
     }
@@ -1003,6 +1006,9 @@ fn pure_init_server_credentials(
     } else if cfg.trust_store.anchors.len > 0 {
         slot.ca_policy_hash = compute_trust_store_policy_hash(cfg.trust_store);
     }
+    guard slot.stapled_sct_list.try_set(cfg.stapled_sct_list[..]) else {
+        return tls::TlsBackendStatus.HandshakeError;
+    }
     return tls::TlsBackendStatus.Ok;
 }
 
@@ -1018,6 +1024,11 @@ fn pure_init_client_credentials(
     slot.client_cfg.enable_pq_hybrid = cfg.enable_pq_hybrid;
     slot.client_cfg.enable_session_tickets = cfg.enable_session_tickets;
     slot.client_cfg.require_ocsp_stapling = cfg.require_ocsp_stapling;
+    slot.client_cfg.ct_policy = cfg.ct_policy;
+    slot.client_cfg.ct_min_valid_scts = cfg.ct_min_valid_scts;
+    slot.client_cfg.ct_require_operator_diversity = cfg.ct_require_operator_diversity;
+    slot.client_cfg.ct_use_default_logs = cfg.ct_use_default_logs;
+    slot.client_cfg.ct_log_store = cfg.ct_log_store;
     slot.client_cfg.port = cfg.port;
     slot.client_cfg.tenant_hash = cfg.tenant_hash;
     let _ = slot.client_cfg.server_name.try_set(cfg.server_name[..]);

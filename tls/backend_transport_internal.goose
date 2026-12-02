@@ -266,6 +266,7 @@ fn pure_open_blocking_server_endpoint(
     guard slot.cert_der.try_set(cfg.cert_der[..]) &&
         slot.alpn_csv.try_set(cfg.alpn[..]) &&
         slot.compressed_cert_data.try_set(cfg.compressed_cert_data[..]) &&
+        slot.stapled_sct_list.try_set(cfg.stapled_sct_list[..]) &&
         slot.keylog_file.try_set(cfg.keylog_file[..]) else {
         return tls::TlsEndpoint { .. }, false;
     }

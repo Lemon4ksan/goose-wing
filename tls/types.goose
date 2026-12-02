@@ -9,7 +9,7 @@ import core;
 import .asn1;
 import .record;
 
-// ---- SCT Types (RFC 6962) -------------------------------------------------
+// ---- SCT & Certificate Transparency Types (RFC 6962) ----------------------
 
 struct ParsedSct {
     version:      u8     = 0,
@@ -19,6 +19,26 @@ struct ParsedSct {
     sig_alg:      u8     = 0,
     extensions:   Span16 = Span16 { offset: 0, length: 0 },
     signature:    Span16 = Span16 { offset: 0, length: 0 },
+}
+
+// Certificate Transparency enforcement policy during PureGoose TLS handshakes (RFC 6962).
+enum CtPolicy {
+    Disabled,
+    LogValid,
+    RequireQuorum,
+}
+
+// Trusted Certificate Transparency v1 log entry (RFC 6962 Section 3.2).
+struct CtLogEntry {
+    log_id:      u8[32]    = [0; 32],
+    spki_der:    u8[..320] = [],
+    operator_id: u16       = 0,
+    valid:       bool      = false,
+}
+
+// Caller-configurable custom CT log trust store evaluated alongside built-in Chromium logs.
+struct CtLogStore {
+    logs: CtLogEntry[..8] = [],
 }
 
 // ---- X.509 / OCSP / CRL Types (RFC 5280, RFC 6960) ------------------------
@@ -66,6 +86,7 @@ struct ParsedCert {
     has_must_staple:                  bool   = false,
     has_sct_list:                     bool   = false,
     sct_count:                        u8     = 0,
+    sct_list_raw:                     Span16 = Span16 { offset: 0, length: 0 },
     has_eku:                          bool   = false,
     eku_is_critical:                  bool   = false,
     eku_mask:                         u8     = 0,
@@ -440,25 +461,30 @@ struct CipherSlot {
 const MAX_EXPIRED_LEAF_GRACE_SEC: i64 = 2592000;
 
 struct ClientHandshakeConfig {
-    server_name:            u8[..256]        = [],
-    port:                   u16              = 0,
-    tenant_hash:            u64              = 0,
-    alpn:                   u8[..255]        = [],
-    trust_store:            TrustAnchorStore = TrustAnchorStore { .. },
-    use_system_roots:       bool             = true,
-    insecure_skip_verify:   bool             = false,
-    expired_leaf_grace_sec: i64              = 0,
-    virtual_clock_sec:      i64              = 0,
-    client_cert_der:        u8[..4096]       = [],
-    client_chain_der:       u8[..4096][..3]  = [],
-    client_priv_seed:       u8[32]           = [0; 32],
-    enable_pq_hybrid:       bool             = false,
-    ech_config_list:        u8[..512]        = [],
-    crl_der:                u8[..4096]       = [],
-    enable_session_tickets: bool             = true,
-    require_ocsp_stapling:  bool             = false,
-    handshake_timeout_ms:   u32              = 5000,
-    keylog_file:            u8[..256]        = [],
+    server_name:                   u8[..256]        = [],
+    port:                          u16              = 0,
+    tenant_hash:                   u64              = 0,
+    alpn:                          u8[..255]        = [],
+    trust_store:                   TrustAnchorStore = TrustAnchorStore { .. },
+    use_system_roots:              bool             = true,
+    insecure_skip_verify:          bool             = false,
+    expired_leaf_grace_sec:        i64              = 0,
+    virtual_clock_sec:             i64              = 0,
+    client_cert_der:               u8[..4096]       = [],
+    client_chain_der:              u8[..4096][..3]  = [],
+    client_priv_seed:              u8[32]           = [0; 32],
+    enable_pq_hybrid:              bool             = false,
+    ech_config_list:               u8[..512]        = [],
+    crl_der:                       u8[..4096]       = [],
+    enable_session_tickets:        bool             = true,
+    require_ocsp_stapling:         bool             = false,
+    ct_policy:                     CtPolicy         = CtPolicy.Disabled,
+    ct_min_valid_scts:             u8               = 2,
+    ct_require_operator_diversity: bool             = true,
+    ct_use_default_logs:           bool             = true,
+    ct_log_store:                  CtLogStore       = CtLogStore { .. },
+    handshake_timeout_ms:          u32              = 5000,
+    keylog_file:                   u8[..256]        = [],
 }
 
 const MAX_RSA_SERVER_KEYS: i64 = 256;
@@ -481,6 +507,7 @@ struct ServerHandshakeConfig {
     alpn:                 u8[..255]        = [],
     compressed_cert_algo: u16              = 0,
     compressed_cert_data: u8[..4096]       = [],
+    stapled_sct_list:     u8[..1024]       = [],
     handshake_timeout_ms: u32              = 5000,
     keylog_file:          u8[..256]        = [],
     require_client_cert:  bool             = false,
@@ -608,29 +635,35 @@ enum TlsBackendStatus {
 }
 
 struct TlsBackendConfig {
-    kind:                   TlsBackendKind   = TlsBackendKind.PureGoose,
-    min_version:            TlsMinVersion    = TlsMinVersion.Tls13,
-    is_server:              bool             = false,
-    defer_sni_credentials:  bool             = false,
-    server_name:            u8[..256]        = [],
-    port:                   u16              = 0,
-    tenant_hash:            u64              = 0,
-    alpn_wire:              u8[..64]         = [],
-    require_alpn_match:     bool             = false,
-    insecure_skip_verify:   bool             = false,
-    use_system_roots:       bool             = true,
-    ca_file:                u8[..256]        = [],
-    cert_pem_file:          u8[..256]        = [],
-    key_pem_file:           u8[..256]        = [],
-    cert_der:               u8[..4096]       = [],
-    priv_seed:              u8[32]           = [0; 32],
-    trust_store:            TrustAnchorStore = TrustAnchorStore { .. },
-    require_client_cert:    bool             = false,
-    enable_pq_hybrid:       bool             = false,
-    enable_session_tickets: bool             = true,
-    require_ocsp_stapling:  bool             = false,
-    crl_der:                u8[..4096]       = [],
-    keylog_file:            u8[..256]        = [],
+    kind:                          TlsBackendKind   = TlsBackendKind.PureGoose,
+    min_version:                   TlsMinVersion    = TlsMinVersion.Tls13,
+    is_server:                     bool             = false,
+    defer_sni_credentials:         bool             = false,
+    server_name:                   u8[..256]        = [],
+    port:                          u16              = 0,
+    tenant_hash:                   u64              = 0,
+    alpn_wire:                     u8[..64]         = [],
+    require_alpn_match:            bool             = false,
+    insecure_skip_verify:          bool             = false,
+    use_system_roots:              bool             = true,
+    ca_file:                       u8[..256]        = [],
+    cert_pem_file:                 u8[..256]        = [],
+    key_pem_file:                  u8[..256]        = [],
+    cert_der:                      u8[..4096]       = [],
+    priv_seed:                     u8[32]           = [0; 32],
+    trust_store:                   TrustAnchorStore = TrustAnchorStore { .. },
+    require_client_cert:           bool             = false,
+    enable_pq_hybrid:              bool             = false,
+    enable_session_tickets:        bool             = true,
+    require_ocsp_stapling:         bool             = false,
+    ct_policy:                     CtPolicy         = CtPolicy.Disabled,
+    ct_min_valid_scts:             u8               = 2,
+    ct_require_operator_diversity: bool             = true,
+    ct_use_default_logs:           bool             = true,
+    ct_log_store:                  CtLogStore       = CtLogStore { .. },
+    stapled_sct_list:              u8[..1024]       = [],
+    crl_der:                       u8[..4096]       = [],
+    keylog_file:                   u8[..256]        = [],
 }
 
 struct TlsEndpoint {

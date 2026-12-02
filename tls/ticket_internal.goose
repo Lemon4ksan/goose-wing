@@ -86,7 +86,7 @@ fn compute_trust_store_policy_hash(store: const tls::TrustAnchorStore&) -> u64 {
 
 fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
     var ctx = core::Sha256Ctx { .. };
-    var hdr: u8[24] = [0; 24];
+    var hdr: u8[32] = [0; 32];
     hdr[0] = if cfg.insecure_skip_verify { 1 } else { 0 };
     hdr[1] = if cfg.use_system_roots { 1 } else { 0 };
     hdr[2] = if cfg.require_ocsp_stapling { 1 } else { 0 };
@@ -95,9 +95,23 @@ fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
     core::write_le_u32_at(hdr[..], 12, cfg.crl_der.len as u32);
     core::write_le_u32_at(hdr[..], 16, cfg.client_cert_der.len as u32);
     core::write_le_u32_at(hdr[..], 20, cfg.trust_store.anchors.len as u32);
+    hdr[24] = match cfg.ct_policy {
+        Disabled => 0,
+        LogValid => 1,
+        RequireQuorum => 2,
+    };
+    hdr[25] = cfg.ct_min_valid_scts;
+    hdr[26] = if cfg.ct_require_operator_diversity { 1 } else { 0 };
+    hdr[27] = if cfg.ct_use_default_logs { 1 } else { 0 };
+    core::write_le_u32_at(hdr[..], 28, cfg.ct_log_store.logs.len as u32);
     core::sha256_update(ctx, hdr[..]);
     if cfg.crl_der.len > 0 { core::sha256_update(ctx, cfg.crl_der[..]); }
     if cfg.client_cert_der.len > 0 { core::sha256_update(ctx, cfg.client_cert_der[..]); }
+    for &log in cfg.ct_log_store.logs {
+        var meta: u8[3] = [if log.valid { 1 } else { 0 }, (log.operator_id >> 8) as u8, (log.operator_id & 0xFF) as u8];
+        core::sha256_update(ctx, meta[..]);
+        core::sha256_update(ctx, log.log_id[..]);
+    }
     sha256_update_trust_store(ctx, cfg.trust_store);
     let dig = core::sha256_final(ctx);
     return core::read_le_u64(dig[..], 0);
