@@ -54,17 +54,42 @@ fn parse_hsts_header(raw: const u8[:]) -> HstsDirective, bool {
 
 // ---- HSTS Cache & Preload List -------------------------------------------
 
+const HSTS_CACHE_CAPACITY:   i64 = 256;
+const HSTS_HOST_ARENA_BYTES: i64 = 8192;
+
 struct HstsEntry {
-    host:               u8[..256] = [],
-    expiry_epoch_sec:   i64       = 0,
-    include_subdomains: bool      = false,
-    is_preload:         bool      = false,
-    valid:              bool      = false,
+    expiry_epoch_sec:   i64  = 0,
+    host_off:           u16  = 0,
+    host_len:           u16  = 0,
+    include_subdomains: bool = false,
+    is_preload:         bool = false,
+    valid:              bool = false,
 }
 
 struct HstsCache {
-    entries:             HstsEntry[..32] = [],
-    enable_preload_list: bool            = true,
+    entries:             HstsEntry[..256] = [],
+    host_hashes:         u32[..256]       = [],
+    host_arena:          u8[..8192]       = [],
+    enable_preload_list: bool             = true,
+}
+
+// Returns the hostname slice stored for `entry` inside `cache.host_arena`.
+inline fn hsts_entry_host(cache: const HstsCache&, entry: const HstsEntry&) -> const u8[:] {
+    let off = entry.host_off as i64;
+    let end = core::add_sat_i64(off, entry.host_len);
+    guard off >= 0 && end <= cache.host_arena.len else { return ""; }
+    return cache.host_arena[off..end];
+}
+
+// Counts active unexpired dynamic HSTS entries currently stored in `cache`.
+fn hsts_active_count(cache: const HstsCache&, now_sec: i64) -> i64 {
+    var active: i64 = 0;
+    for &entry in cache.entries {
+        if entry.valid && entry.expiry_epoch_sec >= now_sec {
+            active = core::add_sat_i64(active, 1);
+        }
+    }
+    return active;
 }
 
 const HSTS_PRELOAD_TLDS: const u8[:][30] = [
@@ -102,8 +127,10 @@ fn is_hsts_host(cache: const HstsCache&, hostname: const u8[:], now_sec: i64) ->
     guard !core::is_ip_address_literal(clean) && !http_internal::is_localhost_hsts_exempt(clean) else { return false; }
 
     // 1. Check dynamic cache
-    for &entry in cache.entries {
-        if http_internal::entry_matches_hsts(entry, clean, now_sec) {
+    let host_hash = http_internal::hsts_hash_host_lower(clean);
+    for &entry, i in cache.entries {
+        let h_i = if i < cache.host_hashes.len { cache.host_hashes[i] } else { 0 };
+        if http_internal::entry_matches_hsts(cache, entry, h_i, clean, host_hash, now_sec) {
             return true;
         }
     }
@@ -152,15 +179,14 @@ fn hsts_cache_update(
     }
 
     // Insert new entry
-    var new_entry = HstsEntry {
+    let meta = HstsEntry {
         expiry_epoch_sec:   expiry,
         include_subdomains: dir.include_subdomains,
         is_preload:         dir.preload,
         valid:              true,
         ..
     };
-    new_entry.host.append(clean);
-    http_internal::store_hsts_entry(cache, new_entry, now_sec);
+    http_internal::store_hsts_entry(cache, clean, meta, now_sec);
     return true;
 }
 
@@ -171,7 +197,7 @@ fn save_hsts_cache<B>(cache: const HstsCache&, now_sec: i64, out: B&) -> i64 {
     var saved: i64 = 0;
     for &entry in cache.entries {
         if entry.valid && entry.expiry_epoch_sec >= now_sec {
-            http_internal::format_hsts_cache_line(entry, out);
+            http_internal::format_hsts_cache_line(cache, entry, out);
             saved += 1;
         }
     }
@@ -186,9 +212,10 @@ fn load_hsts_cache(cache: HstsCache&, data: const u8[:], now_sec: i64) -> i64 {
     loop {
         let line, ok = tok.token_next();
         guard ok else { break; }
-        let entry, entry_ok = http_internal::parse_hsts_cache_line(line, now_sec);
+        var host_buf: u8[..256] = [];
+        let meta, entry_ok = http_internal::parse_hsts_cache_line(line, now_sec, host_buf);
         if entry_ok {
-            http_internal::upsert_hsts_entry(cache, entry, now_sec);
+            http_internal::upsert_hsts_entry(cache, host_buf[..], meta, now_sec);
             loaded += 1;
         }
     }

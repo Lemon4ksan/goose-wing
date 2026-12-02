@@ -14,3 +14,4 @@ import dns.svcb;
 import dns.wire;
 import dns.cache;
 import dns.doh;
+import dns.dot;

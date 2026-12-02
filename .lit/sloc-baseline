@@ -1,32 +1,32 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 446 173054 122580 1392379 15250 -1 1468
-DIR . 8 485 490 2579 48 0
+TOTAL 447 173369 122818 1395114 15283 -1 1479
+DIR . 8 487 492 2589 48 0
 DIR auth 24 5820 4620 47790 633 31
 DIR cli 6 2319 1799 18892 119 30
-DIR client 27 10812 6647 82447 519 44
+DIR client 27 10926 6724 83430 522 44
 DIR cookie 8 3734 2594 29410 376 24
 DIR core 71 24513 18415 221403 2543 156
-DIR dns 5 945 787 7450 161 5
+DIR dns 6 1036 867 8259 184 10
 DIR fingerprint 8 1884 1324 14303 218 19
 DIR grpc 11 3943 2795 30299 367 90
 DIR h1 5 1496 1174 12182 201 16
-DIR http 56 18345 14062 148049 2393 158
+DIR http 56 18449 14137 148950 2395 164
 DIR http2 9 4916 3327 36939 370 42
 DIR http3 10 6907 4748 50902 440 70
 DIR net 42 16489 11554 132040 1254 148
 DIR proxy 7 5258 3321 38385 259 72
 DIR quic 17 9756 6656 75005 866 87
 DIR realtime 10 4608 3253 36300 546 49
-DIR rfc 11 2792 1640 28472 340 12
+DIR rfc 11 2796 1644 28504 345 12
 DIR security 14 4556 3290 36262 405 39
 DIR server 37 20060 12642 152402 1060 159
 DIR tls 49 19734 15026 163336 1746 190
 DIR wire 11 3682 2416 27532 386 27
 FILE core.goose 12 12 56 3 100 -1 0
 FILE rfc.goose 14 14 64 4 100 -1 0
-FILE wing.goose 364 369 1984 18 101 -1 0
+FILE wing.goose 365 370 1989 18 101 -1 0
 FILE wing_auth.goose 23 23 107 5 100 -1 0
-FILE wing_dns.goose 9 9 39 4 100 -1 0
+FILE wing_dns.goose 10 10 44 4 100 -1 0
 FILE wing_h1.goose 22 22 136 6 100 -1 0
 FILE wing_http2.goose 16 16 74 4 100 -1 0
 FILE wing_tls.goose 25 25 119 4 100 -1 0
@@ -61,7 +61,7 @@ FILE cli/rules.goose 589 463 4911 40 79 -1 15
 FILE cli/server.goose 102 76 761 3 75 -1 0
 FILE cli/term.goose 359 286 2801 15 80 -1 6
 FILE client/acme.goose 536 389 4165 42 73 -1 0
-FILE client/client.goose 979 576 8166 85 59 -1 0
+FILE client/client.goose 1000 590 8400 87 59 -1 0
 FILE client/contract.goose 265 147 2188 26 55 -1 0
 FILE client/interceptor.goose 326 174 2149 16 53 -1 0
 FILE client/internal.goose 453 265 3382 21 58 -1 6
@@ -92,6 +92,7 @@ FILE core/ufcs.goose 127 152 2106 12 120 -1 0
 FILE core/url.goose 9 9 55 3 100 -1 0
 FILE dns/cache.goose 95 58 643 8 61 -1 2
 FILE dns/doh.goose 43 47 395 11 109 -1 0
+FILE dns/dot.goose 91 80 809 23 88 -1 5
 FILE dns/internal.goose 665 585 5250 97 88 -1 3
 FILE dns/svcb.goose 45 28 324 18 62 -1 0
 FILE dns/wire.goose 97 69 838 27 71 -1 0
@@ -131,8 +132,8 @@ FILE http/early_hints.goose 139 131 1245 39 94 -1 14
 FILE http/ext_internal.goose 467 438 3943 63 94 -1 5
 FILE http/forwarded.goose 108 100 859 22 93 -1 2
 FILE http/headers.goose 1848 1221 14701 149 66 -1 0
-FILE http/hsts.goose 180 131 1453 37 73 -1 0
-FILE http/hsts_nvs_internal.goose 458 407 3811 64 89 -1 5
+FILE http/hsts.goose 202 148 1680 39 73 -1 1
+FILE http/hsts_nvs_internal.goose 540 465 4485 64 86 -1 10
 FILE http/incremental.goose 31 30 286 22 97 -1 0
 FILE http/internal.goose 428 319 3284 37 75 -1 2
 FILE http/json_codec.goose 561 484 4851 53 86 -1 6
@@ -248,7 +249,7 @@ FILE realtime/ws_handshake.goose 336 240 2620 48 71 -1 2
 FILE realtime/ws_live.goose 326 294 2932 41 90 -1 14
 FILE realtime/ws_pmd_internal.goose 633 446 5021 31 70 -1 9
 FILE rfc/dafsa.goose 257 150 3237 50 58 -1 6
-FILE rfc/dns.goose 23 23 161 29 100 -1 0
+FILE rfc/dns.goose 27 27 193 34 100 -1 0
 FILE rfc/grpc.goose 29 29 271 14 100 -1 0
 FILE rfc/h2.goose 99 73 647 16 74 -1 0
 FILE rfc/h3_quic.goose 356 329 2851 51 92 -1 0
@@ -369,7 +370,7 @@ FILE wire/hpack.goose 578 362 4484 86 63 -1 5
 FILE wire/pipeline.goose 349 220 2384 32 63 -1 1
 FILE wire/service.goose 189 95 1328 31 50 -1 1
 FILE wire/types.goose 18 6 79 6 33 -1 0
-FILE client/session/dns_dial_internal.goose 894 572 7011 9 64 -1 2
+FILE client/session/dns_dial_internal.goose 987 635 7760 10 64 -1 2
 FILE client/session/exec.goose 92 67 735 10 73 -1 5
 FILE client/session/h1_h2_internal.goose 835 543 6095 5 65 -1 5
 FILE client/session/h3_internal.goose 107 95 949 7 89 -1 0
@@ -468,15 +469,15 @@ FILE net/driver/rio_hs_internal.goose 246 199 1895 12 81 -1 1
 FILE net/driver/smartnic.goose 164 70 1079 9 43 -1 0
 FILE net/driver/types.goose 87 38 472 14 44 -1 0
 FILE net/driver/uring.goose 396 284 2951 46 72 -1 1
-SCOPE L0_Plaintext_GET bench 44879 30760 0 0 0
-SCOPE L0_Plaintext_GET_Memoized bench 42087 29120 0 0 0
-SCOPE L0_Plaintext_GET::http1.framing stage 22027 16478 0 0 0
-SCOPE L0_Plaintext_GET::http1.l0_turn stage 38405 26704 0 0 0
-SCOPE Dynamic_Route_JSON_Serialize bench 40282 28240 0 0 0
-SCOPE Full_Pipeline_Auth_Cache_Hit bench 42961 29994 0 0 0
-SCOPE Full_Pipeline_Auth_Cache_Miss bench 42961 29994 0 0 0
-SCOPE Full_Pipeline_Gzip_Compress bench 47895 32838 0 0 0
-SCOPE HTTP1_Pipelined_16x bench 42087 29120 0 0 0
+SCOPE L0_Plaintext_GET bench 44987 30839 0 0 0
+SCOPE L0_Plaintext_GET_Memoized bench 42191 29195 0 0 0
+SCOPE L0_Plaintext_GET::http1.framing stage 22131 16553 0 0 0
+SCOPE L0_Plaintext_GET::http1.l0_turn stage 38509 26779 0 0 0
+SCOPE Dynamic_Route_JSON_Serialize bench 40386 28315 0 0 0
+SCOPE Full_Pipeline_Auth_Cache_Hit bench 43065 30069 0 0 0
+SCOPE Full_Pipeline_Auth_Cache_Miss bench 43065 30069 0 0 0
+SCOPE Full_Pipeline_Gzip_Compress bench 47999 32913 0 0 0
+SCOPE HTTP1_Pipelined_16x bench 42191 29195 0 0 0
 SCOPE Deflate_L1_4K bench 2714 1591 0 0 0
 SCOPE Deflate_L6_4K bench 2714 1591 0 0 0
 SCOPE Inflate_4K bench 2714 1591 0 0 0

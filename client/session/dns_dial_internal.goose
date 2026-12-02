@@ -9,7 +9,12 @@ import os;
 import core;
 import rfc.http;
 import rfc.dns;
+import dns.wire;
 import dns.cache;
+import dns.dot;
+import tls.types;
+import tls.backend;
+import tls.io_stream;
 import http.response;
 import http.altsvc;
 import security.ssrf;
@@ -315,6 +320,101 @@ fn cache_resolved_system_dns(
     }
 }
 
+// Executes an RFC 7858 DNS-over-TLS query over TCP + `tls::TlsIoStream<net::Transport.Tcp>`.
+fn execute_dot_live_query(
+    session: const client::Session&,
+    domain:  const u8[:],
+    qtype:   u16,
+    tx_id:   u16,
+) -> dns::Response, bool {
+    let host_str = session.dot.host[..];
+    let port_num = if session.dot.port > 0 { session.dot.port } else { rfc::DOT_DEFAULT_PORT };
+    guard host_str.len > 0 else { return dns::Response { .. }, false; }
+    guard !is_ssrf_blocked_ip(session.ssrf_guard, host_str) &&
+        !is_ssrf_blocked_port(session.ssrf_guard, port_num) else {
+        return dns::Response { .. }, false;
+    }
+
+    let timeout_ms: u32 = if session.dot.timeout_ms > 0 {
+        session.dot.timeout_ms
+    } else {
+        calc_effective_timeout_ms(session.timeout_ms, 0)
+    };
+    let sock = net::tcp_connect(host_str, port_num);
+    guard sock > 0 else { return dns::Response { .. }, false; }
+
+    var tls_cfg = tls::TlsBackendConfig {
+        kind:                 session.tls_backend,
+        port:                 port_num,
+        insecure_skip_verify: session.insecure_skip_verify,
+        trust_store:          session.trust_store,
+        ..
+    };
+    let sni_src = if session.dot.sni.len > 0 { session.dot.sni[..] } else { host_str };
+    let _ = tls_cfg.server_name.try_set(sni_src);
+    let _ = tls_cfg.alpn_wire.try_push(rfc::DOT_ALPN.len as u8);
+    let _ = tls_cfg.alpn_wire.try_append(rfc::DOT_ALPN);
+
+    let tcp_io = net::Transport.Tcp { fd: sock };
+    var tls_stream, open_st = tls::tls_io_open(tcp_io, tls_cfg);
+    guard open_st == tls::TlsBackendStatus.Ok else {
+        net::close(tcp_io);
+        return dns::Response { .. }, false;
+    }
+    defer tls::close(tls_stream);
+
+    guard tls::tls_io_handshake(tls_stream, timeout_ms) == tls::TlsBackendStatus.Ok else {
+        return dns::Response { .. }, false;
+    }
+
+    var resp = dns::Response { .. };
+    guard dns::dot_exchange_stream(tls_stream, domain, qtype, tx_id, resp, timeout_ms) else {
+        return dns::Response { .. }, false;
+    }
+    let clean_dom = domain.trim_end_byte('.');
+    guard resp.rcode == rfc::DNS_RCODE_NOERROR &&
+        resp.question_count == 1 &&
+        resp.qtype == qtype &&
+        resp.qclass == rfc::DNS_QCLASS_IN &&
+        resp.qname[..].eq_ascii_fold(clean_dom) else {
+        return dns::Response { .. }, false;
+    }
+    return resp, true;
+}
+
+fn try_resolve_dot_ips(
+    session:      const client::Session&,
+    host_str:     const u8[:],
+    resolved_ips: u8[..64][..16]&,
+) -> bool {
+    guard session.enable_dot else { return false; }
+    let _, is_ip = core::parse_ip_addr(host_str);
+    guard !is_ip else { return false; }
+
+    var ip_buf: u8[..64] = [];
+    if session.ip_family != net::IpFamily.Ipv4Only {
+        let r6, ok6 = execute_dot_live_query(session, host_str, rfc::DNS_QTYPE_AAAA, 0xD076);
+        if ok6 {
+            for &ip6 in r6.aaaa_records {
+                ip_buf.clear();
+                core::format_ipv6_bytes(ip6, ip_buf);
+                let _ = resolved_ips.try_push(ip_buf);
+            }
+        }
+    }
+    if session.ip_family != net::IpFamily.Ipv6Only {
+        let r4, ok4 = execute_dot_live_query(session, host_str, rfc::DNS_QTYPE_A, 0xD074);
+        if ok4 {
+            for ip4 in r4.a_records {
+                ip_buf.clear();
+                core::format_ipv4_u32(ip4, ip_buf);
+                let _ = resolved_ips.try_push(ip_buf);
+            }
+        }
+    }
+    return resolved_ips.len > 0;
+}
+
 fn resolve_system_dns_candidates(
     session:        client::Session&,
     host_str:       const u8[:],
@@ -324,8 +424,10 @@ fn resolve_system_dns_candidates(
     out_candidates: net::DnsCandidate[..32]&,
 ) -> http::Error {
     var resolved_ips: u8[..64][..16] = [];
-    guard net::resolve_host_ips(host_str, resolved_ips, session.ip_family) else {
-        return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "DNS resolution failed");
+    if !try_resolve_dot_ips(session, host_str, resolved_ips) {
+        guard net::resolve_host_ips(host_str, resolved_ips, session.ip_family) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "DNS resolution failed");
+        }
     }
     for &ip in resolved_ips {
         guard !is_ssrf_blocked_ip(session.ssrf_guard, ip[..]) else {
