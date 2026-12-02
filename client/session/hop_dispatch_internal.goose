@@ -27,6 +27,7 @@ import .dns_dial_internal;
 import .hop_context_internal;
 import .stage_bricks_internal;
 import .h3_internal;
+import .h3_quic_internal;
 import .h1_h2_internal;
 
 fn validate_mock_route_dns(
@@ -367,7 +368,7 @@ fn execute_live_network_hop(
     if !proxy_chain.is_direct {
         net::sanitize_tunnel_headers_for_origin(ctx.headers);
     }
-    if has_h3 && !is_https && proxy_chain.is_direct && session.enable_protocol_racing &&
+    if has_h3 && proxy_chain.is_direct && session.enable_protocol_racing &&
         try_race_live_h3_hop(session, ctx, current_url, origin_buf, h3_ep, now_sec, resp) {
         return http::Error { .. };
     }

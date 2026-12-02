@@ -575,6 +575,17 @@ fn get_response_body(conn: const Connection&, stream_id: u64) -> const u8[:], bo
     return "", false;
 }
 
+fn drain_response_body(conn: Connection&, stream_id: u64, out: u8[>..]&) -> i64 {
+    let s_idx, found = find_stream_idx(conn, stream_id);
+    guard found && s_idx >= 0 && s_idx < conn.streams.len else { return 0; }
+    let n = conn.streams[s_idx].received_body.len;
+    if n > 0 {
+        out.append(conn.streams[s_idx].received_body[..]);
+        conn.streams[s_idx].received_body.clear();
+    }
+    return n;
+}
+
 fn copy_stream_headers(conn: const Connection&, stream_id: u64, out_headers: http::HeaderMap&) -> bool {
     let s_idx, found = find_stream_idx(conn, stream_id);
     guard found && s_idx >= 0 && s_idx < conn.streams.len && conn.streams[s_idx].headers_received else {

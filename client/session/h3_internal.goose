@@ -76,35 +76,42 @@ fn populate_h3_response_from_stream(
     http::copy_headers(sent_hdrs, resp.sent_headers);
 }
 
-// Executes an Unencrypted H3 over UDP (Datagram Direct) client hop (RFC 9114 framing + QPACK)
-// when racing against a direct HTTP/3 UDP endpoint (`serve_h3` / `handle_h3_server_datagram`).
-// For encrypted RFC 9000 + RFC 9001 TLS 1.3 QUIC v1 sessions, use `QuicConnection` + `H3Connection`.
-fn execute_live_h3_hop(
+fn resolve_h3_target_ip(
     session:     client::Session&,
-    ctx:         RequestExecutionContext&,
     current_url: const core::Url&,
-    origin_buf:  const u8[:],
     h3_ep:       const http::AltSvcEndpoint&,
     now_sec:     i64,
-    resp:        http::Response&,
-) -> bool {
-    // Unencrypted raw UDP datagram framing must never be used to fulfill https:// origins.
-    guard !current_url.is_secure_scheme() else { return false; }
-
+    out_ip:      u8[..128]&,
+) -> u16, bool {
+    out_ip.clear();
     let target_host = if h3_ep.host.len > 0 { h3_ep.host[..] } else { current_url.hostname() };
     let target_port = if h3_ep.port > 0 { h3_ep.port } else { current_url.effective_port() as u16 };
-    guard !is_ssrf_blocked_ip(session.ssrf_guard, target_host) else { return false; }
-    guard !is_ssrf_blocked_port(session.ssrf_guard, target_port) else { return false; }
+    guard !is_ssrf_blocked_ip(session.ssrf_guard, target_host) else { return 0, false; }
+    guard !is_ssrf_blocked_port(session.ssrf_guard, target_port) else { return 0, false; }
 
     var dns_candidates: net::DnsCandidate[..32] = [];
     var unused_ech:     u8[..512]               = [];
     let dns_err = resolve_and_validate_live_host(
         session, target_host, target_port, now_sec, dns_candidates, unused_ech, false,
     );
-    guard http::ok(dns_err) && dns_candidates.len > 0 else { return false; }
+    guard http::ok(dns_err) && dns_candidates.len > 0 else { return 0, false; }
     let chosen_ip = dns_candidates[0].ip[..];
     let _, ok_ip = core::parse_ip_addr(chosen_ip);
-    guard ok_ip else { return false; }
+    guard ok_ip && out_ip.try_set(chosen_ip) else { return 0, false; }
+    return target_port, true;
+}
+
+// Executes an unencrypted HTTP/3 over UDP datagram hop (http:// dev/test endpoints only).
+fn execute_cleartext_h3_datagram_hop(
+    session:     client::Session&,
+    ctx:         RequestExecutionContext&,
+    current_url: const core::Url&,
+    chosen_ip:   const u8[:],
+    target_port: u16,
+    resp:        http::Response&,
+) -> bool {
+    // Unencrypted raw UDP datagram framing must never be used to fulfill https:// origins.
+    guard !current_url.is_secure_scheme() else { return false; }
 
     let h3_settings = rfc::H3Settings { .. };
     var h3_conn = http3::new_client_connection(h3_settings);
