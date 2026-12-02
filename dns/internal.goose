@@ -177,16 +177,16 @@ checkfree fn parse_ipv6_hints(rec: dns::HttpsRecord&, val: const u8[:]) -> bool 
     var committed = false;
     defer if !committed { rec.ipv6_hints.resize(saved_len); };
     guard val.len > 0 && (val.len & 15) == 0 else { return false; }
-    var ip_off: i64    = 0;
-    var ip6:    u8[16] = [0; 16];
-    while ip_off <= val.len - 16 {
+    var rem = val;
+    var ip6: u8[16] = [0; 16];
+    while rem.len >= 16 {
         if rec.ipv6_hints.len < rec.ipv6_hints.cap {
-            for i in 16 { ip6[i] = val[ip_off + i]; }
+            for i in 16 { ip6[i] = rem[i]; }
             rec.ipv6_hints.push(ip6);
         } else {
             // RFC 9460 Section 7.1.1: skip IPv6 hints exceeding local storage slots.
         }
-        ip_off += 16;
+        rem = rem[16..];
     }
     committed = true;
     return true;
