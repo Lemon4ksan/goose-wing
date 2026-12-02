@@ -19,6 +19,7 @@ namespace client_internal = wing_client_internal;
 namespace core = wing_core;
 namespace http = wing_http;
 namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 
 // ---- RFC 9112 Chunked Transfer Framing -----------------------------------
 

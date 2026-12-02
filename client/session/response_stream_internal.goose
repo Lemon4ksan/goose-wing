@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Internal live HTTP/1.1 and HTTP/2 incremental response streaming and AbortSignal helpers.
-namespace client_internal;
+namespace wing_client_internal;
 
 import std;
 import core;
@@ -29,6 +29,15 @@ import .hop_context_internal;
 import .stage_bricks_internal;
 import .h1_h2_internal;
 import .hop_dispatch_internal;
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace security = wing_security;
+namespace wire = wing_wire;
 
 const STREAM_ABORT_POLL_SLICE_MS: u32 = 50;
 

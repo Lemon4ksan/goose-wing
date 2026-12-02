@@ -297,10 +297,9 @@ fn probe_h1_c03_rsa_pss_513_no_abort() {
     var mod513: u8[513] = [0; 513];
     mod513[0] = 0x01;
     mod513[512] = 0x01;
-    let h32:    u8[32] = [0x22; 32];
     let salt32: u8[32] = [0x33; 32];
     var out_em: u8[..512] = [];
-    let ok = core::encode_pss_for_modulus(h32[..], salt32[..], mod513[..], out_em);
+    let ok = core::rsa_pss_sha256_sign(mod513[..], mod513[..], salt32[..], "msg", out_em);
     let fixed = !ok;
     print("H1_C03_RSA_PSS_513_SAFE_FIXED: ", fixed, "\n");
 }

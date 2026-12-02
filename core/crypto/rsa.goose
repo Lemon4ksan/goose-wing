@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RSA PKCS#1 v1.5 and RSASSA-PSS verification & signing (RFC 8017).
-// Backed by SorinS/goose-crypto (bignum.rsa for verification and bignum.mont for
-// constant-time 64-bit Montgomery modular exponentiation on non-CRT `(n, d)` keys).
+// Backed by SorinS/goose-crypto (bignum.rsa for PKCS#1/PSS verify and Chaum-blinded
+// non-CRT `(n, e, d)` signing with Bellcore fault check).
 namespace wing_core;
 
 import std;
@@ -11,23 +11,12 @@ import crypto from "SorinS/goose-crypto@v0.9.8";
 import crypto.bignum.rsa;
 import crypto.bignum.mont;
 import core.crypto.ct;
-import core.crypto.csprng;
-import core.crypto.sha;
 
 // NIST SP 800-57 / RFC 8446 minimum RSA modulus size (2048 bits = 256 bytes).
 const RSA_MIN_MODULUS_BYTES: i64 = 256;
 
-// DigestInfo DER prefix for SHA-256 (19 bytes).
-const PKCS1_DIGESTINFO_SHA256: const u8[19] = [
-    0x30, 0x31, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
-    0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
-];
-
-// DigestInfo DER prefix for SHA-384 (19 bytes).
-const PKCS1_DIGESTINFO_SHA384: const u8[19] = [
-    0x30, 0x41, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
-    0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00, 0x04, 0x30,
-];
+const RSA_DEFAULT_E_65537: const u8[3] = [0x01, 0x00, 0x01];
+const RSA_DEFAULT_E_3:     const u8[1] = [0x03];
 
 // Constant-time big-endian unsigned byte comparison: returns -1 if a < b, 0 if a == b, 1 if a > b.
 fn rsa_be_cmp(a: const u8[:], b: const u8[:]) -> i32 {
@@ -53,18 +42,6 @@ fn rsa_exp_is_nonzero_bit(exp: const u8[:]) -> u8 {
     for b in exp { acc |= b; }
     let d = acc as u32;
     return ((d | (0 - d)) >> 31) as u8;
-}
-
-fn rsa_exp_gt_one_bit(exp: const u8[:]) -> u8 {
-    guard exp.len > 0 else { return 0; }
-    var hi_acc: u8 = 0;
-    for i in (exp.len - 1) { hi_acc |= exp[i]; }
-    let last = exp[exp.len - 1];
-    let hi_u:       u32 = hi_acc;
-    let last_shift: u32 = (last >> 1);
-    let hi_nz = ((hi_u | (0 - hi_u)) >> 31) as u8;
-    let last_gt1 = ((last_shift | (0 - last_shift)) >> 31) as u8;
-    return hi_nz | last_gt1;
 }
 
 // Multiplies big-endian `a` and `b` modulo odd `m` (`a, b < m`) via `bignum::mont_mul`.
@@ -129,89 +106,6 @@ fn rsa_mod_exp(base: const u8[:], exp: const u8[:], m: const u8[:], out: u8[..51
     out.resize(k, 0);
     bignum::be_from_limbs(out[..k], r_l[..n]);
     return true;
-}
-
-// Samples a random Chaum blinding pair `(r, r^-1 mod m)` for modulus limbs `m_l`.
-fn sample_rsa_blinding_pair(
-    m_l:     const u32[:],
-    k:       i64,
-    n:       i64,
-    r_be:    u8[:],
-    rinv_be: u8[:],
-) -> bool {
-    var r_l:    u32[128] = [0; 128];
-    var rinv_l: u32[128] = [0; 128];
-    defer secure_zeroize_u32_slice(r_l[..n]);
-    defer secure_zeroize_u32_slice(rinv_l[..n]);
-    for _ in 8 {
-        guard csprng_fill(r_be[1..k]) else { return false; }
-        r_be[0] = 0x00;
-        r_be[k - 2] |= 0x01;
-        r_be[k - 1] |= 0x01;
-        bignum::limbs_from_be(r_l[..n], r_be[..k]);
-        if bignum::ct_mod_inv(rinv_l[..n], r_l[..n], m_l[..n]) == 1 {
-            bignum::be_from_limbs(rinv_be[..k], rinv_l[..n]);
-            return true;
-        }
-    }
-    return false;
-}
-
-// Constant-time Chaum-blinded RSA modular exponentiation with Bellcore fault check.
-fn rsa_mod_exp_blinded(
-    base:    const u8[:],
-    exp:     const u8[:],
-    pub_exp: const u8[:],
-    m:       const u8[:],
-    out:     u8[..512]&,
-) -> bool {
-    defer secure_scrub_stack();
-    let k = m.len;
-    let n = (k + 3) / 4;
-    guard k >= RSA_MIN_MODULUS_BYTES && k <= 512 && n <= 128 && base.len == k && exp.len > 1 && exp.len <= 512 else {
-        return false;
-    }
-    guard is_valid_rsa_public_exponent(pub_exp, m) else { return false; }
-    let base_ok = ct_declassify_u8((((rsa_be_cmp(base, m) as! u32) >> 31) & 1) as u8);
-    let exp_ok = ct_declassify_u8(rsa_exp_gt_one_bit(exp));
-    guard base_ok != 0 && exp_ok != 0 else { return false; }
-
-    var m_l:        u32[128]  = [0; 128];
-    var r_be:       u8[512]   = [0; 512];
-    var rinv_be:    u8[512]   = [0; 512];
-    var r_e:        u8[..512] = [];
-    var blind_base: u8[..512] = [];
-    var blind_res:  u8[..512] = [];
-    var check:      u8[..512] = [];
-    defer secure_zeroize_slice(r_be[..k]);
-    defer secure_zeroize_slice(rinv_be[..k]);
-    defer secure_zeroize_slice(r_e[..]);
-    defer secure_zeroize_slice(blind_base[..]);
-    defer secure_zeroize_slice(blind_res[..]);
-    defer secure_zeroize_slice(check[..]);
-
-    bignum::limbs_from_be(m_l[..n], m);
-    guard sample_rsa_blinding_pair(m_l[..n], k, n, r_be[..k], rinv_be[..k]) else { return false; }
-    guard rsa_mod_exp(r_be[..k], pub_exp, m, r_e) else { return false; }
-    rsa_be_mul_mod(base, r_e[..], m, blind_base);
-    guard rsa_mod_exp(blind_base[..], exp, m, blind_res) else { return false; }
-    rsa_be_mul_mod(blind_res[..], rinv_be[..k], m, out);
-    let check_ok = rsa_mod_exp(out[..], pub_exp, m, check);
-    let verified_ok = ct_declassify_u8(ct_eq_bytes_bit(check[..], base));
-    guard check_ok && verified_ok != 0 else {
-        secure_zeroize_slice(out[..]);
-        out.clear();
-        return false;
-    }
-    return true;
-}
-
-// Constant-time RSA modular exponentiation for secret `exp >= 2` (2048+ bit modulus).
-fn rsa_mod_exp_exp_blinded(base: const u8[:], exp: const u8[:], m: const u8[:], out: u8[..512]&) -> bool {
-    guard m.len >= RSA_MIN_MODULUS_BYTES && exp.len > 1 && exp.len <= 512 else { return false; }
-    let exp_ok = ct_declassify_u8(rsa_exp_gt_one_bit(exp));
-    guard exp_ok != 0 else { return false; }
-    return rsa_mod_exp(base, exp, m, out);
 }
 
 // Validates that an RSA public exponent `e_be` is an odd integer in `3 <= e < n` with odd >=2048-bit modulus `n`.
@@ -318,72 +212,54 @@ fn parse_rsa_public_key_der(der: const u8[:]) -> const u8[:], const u8[:], bool 
     return n_slice, e_slice, true;
 }
 
-// ---- EMSA-PKCS1-v1_5 & RSASSA-PSS Verification (via bignum.rsa) ----------
+// ---- EMSA-PKCS1-v1_5 & RSASSA-PSS via bignum.rsa -------------------------
 
-fn build_emsa_pkcs1_v15(
-    digest_info_prefix: const u8[:],
-    hash:               const u8[:],
-    em_len:             i64,
-    out_em:             u8[..512]&,
-) -> bool {
-    let t_len = digest_info_prefix.len + hash.len;
-    guard em_len >= t_len + 11 && em_len <= 512 else { return false; }
-    out_em.clear();
-    out_em.push(0x00);
-    out_em.push(0x01);
-    let ps_len = em_len - t_len - 3;
-    for _ in ps_len { out_em.push(0xFF); }
-    out_em.push(0x00);
-    out_em.append(digest_info_prefix);
-    out_em.append(hash);
+fn rsa_private_key_from_nd(
+    n_be: const u8[:],
+    e_be: const u8[:],
+    d_be: const u8[:],
+) -> bignum::RsaPrivateKey, bool {
+    var empty = bignum::RsaPrivateKey { n: [], e: [], d: [], p: [], q: [], dp: [], dq: [], qinv: [] };
+    guard n_be.len >= RSA_MIN_MODULUS_BYTES && n_be.len <= 512 && d_be.len > 1 && d_be.len <= 520 else {
+        return empty, false;
+    }
+    if e_be.len > 0 {
+        guard is_valid_rsa_public_exponent(e_be, n_be) else { return empty, false; }
+        return bignum::rsa_key_from_bytes_nd(n_be, e_be, d_be);
+    }
+    let key65537, ok65537 = bignum::rsa_key_from_bytes_nd(n_be, RSA_DEFAULT_E_65537[..], d_be);
+    if ok65537 { return key65537, true; }
+    return bignum::rsa_key_from_bytes_nd(n_be, RSA_DEFAULT_E_3[..], d_be);
+}
+
+fn rsa_copy_sig_out(sig: const u8[:], out_sig: u8[..512]&) -> bool {
+    guard sig.len > 0 && sig.len <= out_sig.cap else {
+        out_sig.clear();
+        return false;
+    }
+    out_sig.clear();
+    out_sig.append(sig);
     return true;
 }
 
 fn rsa_pkcs1_sha256_verify(n_be: const u8[:], e_be: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
     guard sig.len == n_be.len && is_valid_rsa_public_exponent(e_be, n_be) else { return false; }
     let pub_key, ok = bignum::rsa_public_from_bytes(n_be, e_be);
-    if ok {
-        return bignum::rsa_verify_pkcs1(pub_key, message, sig, 256);
-    }
-    var em: u8[..512] = [];
-    guard rsa_mod_exp(sig, e_be, n_be, em) else { return false; }
-    let digest = sha256(message);
-    var expected_em: u8[..512] = [];
-    guard build_emsa_pkcs1_v15(PKCS1_DIGESTINFO_SHA256[..], digest[..], n_be.len, expected_em) else { return false; }
-    return ct_eq_bytes(em[..], expected_em[..]);
+    guard ok else { return false; }
+    return bignum::rsa_verify_pkcs1(pub_key, message, sig, 256);
 }
 
 fn rsa_pkcs1_sha384_verify(n_be: const u8[:], e_be: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
     guard sig.len == n_be.len && is_valid_rsa_public_exponent(e_be, n_be) else { return false; }
     let pub_key, ok = bignum::rsa_public_from_bytes(n_be, e_be);
-    if ok {
-        return bignum::rsa_verify_pkcs1(pub_key, message, sig, 384);
-    }
-    var em: u8[..512] = [];
-    guard rsa_mod_exp(sig, e_be, n_be, em) else { return false; }
-    let digest = sha384(message);
-    var expected_em: u8[..512] = [];
-    guard build_emsa_pkcs1_v15(PKCS1_DIGESTINFO_SHA384[..], digest[..], n_be.len, expected_em) else { return false; }
-    return ct_eq_bytes(em[..], expected_em[..]);
+    guard ok else { return false; }
+    return bignum::rsa_verify_pkcs1(pub_key, message, sig, 384);
 }
 
 fn rsa_pkcs1_sha256_verify_der(spki_pubkey_der: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
     let n_be, e_be, ok = parse_rsa_public_key_der(spki_pubkey_der);
     guard ok else { return false; }
     return rsa_pkcs1_sha256_verify(n_be, e_be, message, sig);
-}
-
-fn rsa_pkcs1_sha256_sign(
-    n_be:    const u8[:],
-    d_be:    const u8[:],
-    message: const u8[:],
-    out_sig: u8[..512]&,
-) -> bool {
-    let digest = sha256(message);
-    var em: u8[..512] = [];
-    defer secure_zeroize_slice(em[..]);
-    guard build_emsa_pkcs1_v15(PKCS1_DIGESTINFO_SHA256[..], digest[..], n_be.len, em) else { return false; }
-    return rsa_mod_exp_exp_blinded(em[..], d_be, n_be, out_sig);
 }
 
 fn rsa_pkcs1_sha256_sign_blinded(
@@ -393,93 +269,21 @@ fn rsa_pkcs1_sha256_sign_blinded(
     message: const u8[:],
     out_sig: u8[..512]&,
 ) -> bool {
-    let digest = sha256(message);
-    var em: u8[..512] = [];
-    defer secure_zeroize_slice(em[..]);
-    guard build_emsa_pkcs1_v15(PKCS1_DIGESTINFO_SHA256[..], digest[..], n_be.len, em) else { return false; }
-    return rsa_mod_exp_blinded(em[..], d_be, e_be, n_be, out_sig);
+    defer secure_scrub_stack();
+    let priv_key, ok_k = rsa_private_key_from_nd(n_be, e_be, d_be);
+    guard ok_k else { return false; }
+    let sig, ok_s = bignum::rsa_sign_pkcs1(priv_key, message, 256);
+    guard ok_s else { return false; }
+    return rsa_copy_sig_out(sig[..], out_sig);
 }
 
-// ---- MGF1 & RSASSA-PSS Encoding / Verification (RFC 8017 Section 9.1) ----
-
-inline fn mgf1_hash_block(hash_in: const u8[:], hash_len: i64, blk: u8[64]&) {
-    if hash_len == 32 {
-        let h = sha256(hash_in);
-        for i in 32 { blk[i] = h[i]; }
-    } else if hash_len == 48 {
-        let h = sha384(hash_in);
-        for i in 48 { blk[i] = h[i]; }
-    } else {
-        let h = sha512(hash_in);
-        for i in 64 { blk[i] = h[i]; }
-    }
-}
-
-fn rsa_mgf1_xor(seed: const u8[:], hash_len: i64, dst: u8[:]) {
-    guard seed.len <= 64 && (hash_len == 32 || hash_len == 48 || hash_len == 64) else { return; }
-    var counter: u32      = 0;
-    var offset:  i64      = 0;
-    var hash_in: u8[..68] = [];
-    var blk:     u8[64]   = [0; 64];
-    while offset < dst.len {
-        hash_in.clear();
-        hash_in.append(seed);
-        hash_in.push(((counter >> 24) & 0xFF) as u8);
-        hash_in.push(((counter >> 16) & 0xFF) as u8);
-        hash_in.push(((counter >> 8) & 0xFF) as u8);
-        hash_in.push((counter & 0xFF) as u8);
-        mgf1_hash_block(hash_in[..], hash_len, blk);
-        let lim = min(hash_len, dst.len - offset);
-        for i in lim { dst[offset + i] ^= blk[i]; }
-        offset += hash_len;
-        counter += 1;
-    }
-}
-
-inline fn pss_top_mask(mod_first_byte: u8) -> u8 {
-    if mod_first_byte <= 1 { return 0xFF; }
-    var top_mask: u8 = 0xFF;
-    var b = mod_first_byte;
-    while (b & 0x80) == 0 && b != 0 {
-        top_mask >>= 1;
-        b <<= 1;
-    }
-    return top_mask >> 1;
-}
-
-fn verify_emsa_pss(em: const u8[:], m_hash: const u8[:], mod_first_byte: u8) -> bool {
-    let h_len = m_hash.len;
-    let em_len = em.len;
-    guard (h_len == 32 || h_len == 48 || h_len == 64) && mod_first_byte >= 1 else { return false; }
-    guard em_len >= h_len + h_len + 2 && em_len <= 512 && em[em_len - 1] == 0xBC else { return false; }
-    let top_mask = pss_top_mask(mod_first_byte);
-    guard (em[0] & (~top_mask)) == 0 else { return false; }
-    let db_len = em_len - h_len - 1;
-    var db: u8[512] = [0; 512];
-    for i in db_len { db[i] = em[i]; }
-    let h_slice = em[db_len..db_len + h_len];
-    rsa_mgf1_xor(h_slice, h_len, db[0..db_len]);
-    db[0] &= top_mask;
-    let zero_pad_len = db_len - h_len - 1;
-    for i in zero_pad_len {
-        guard db[i] == 0x00 else { return false; }
-    }
-    guard db[zero_pad_len] == 0x01 else { return false; }
-    let salt = db[zero_pad_len + 1..db_len];
-    var m_prime: u8[..136] = [];
-    for _ in 8 { m_prime.push(0x00); }
-    m_prime.append(m_hash);
-    m_prime.append(salt);
-    if h_len == 32 {
-        let h_calc = sha256(m_prime[..]);
-        return ct_eq_bytes(h_calc[..], h_slice);
-    }
-    if h_len == 48 {
-        let h_calc = sha384(m_prime[..]);
-        return ct_eq_bytes(h_calc[..], h_slice);
-    }
-    let h_calc = sha512(m_prime[..]);
-    return ct_eq_bytes(h_calc[..], h_slice);
+fn rsa_pkcs1_sha256_sign(
+    n_be:    const u8[:],
+    d_be:    const u8[:],
+    message: const u8[:],
+    out_sig: u8[..512]&,
+) -> bool {
+    return rsa_pkcs1_sha256_sign_blinded(n_be, d_be, "", message, out_sig);
 }
 
 fn rsa_pss_verify_core(
@@ -490,29 +294,9 @@ fn rsa_pss_verify_core(
     bits:    i64,
 ) -> bool {
     guard sig.len == n_be.len && is_valid_rsa_public_exponent(e_be, n_be) else { return false; }
-    let h_len = bits / 8;
     let pub_key, ok = bignum::rsa_public_from_bytes(n_be, e_be);
-    if ok {
-        return bignum::rsa_verify_pss(pub_key, message, sig, h_len, bits);
-    }
-    var em: u8[..512] = [];
-    guard rsa_mod_exp(sig, e_be, n_be, em) else { return false; }
-    var h_buf: u8[..64] = [];
-    if bits == 256 {
-        let d = sha256(message);
-        h_buf.append(d[..]);
-    } else if bits == 384 {
-        let d = sha384(message);
-        h_buf.append(d[..]);
-    } else {
-        let d = sha512(message);
-        h_buf.append(d[..]);
-    }
-    if n_be[0] == 1 {
-        guard em.len > 1 && em[0] == 0x00 else { return false; }
-        return verify_emsa_pss(em[1..], h_buf[..], 1);
-    }
-    return verify_emsa_pss(em[..], h_buf[..], n_be[0]);
+    guard ok else { return false; }
+    return bignum::rsa_verify_pss(pub_key, message, sig, bits / 8, bits);
 }
 
 fn rsa_pss_sha256_verify(n_be: const u8[:], e_be: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
@@ -545,80 +329,22 @@ fn rsa_pss_sha512_verify_der(spki_pubkey_der: const u8[:], message: const u8[:],
     return rsa_pss_sha512_verify(n_be, e_be, message, sig);
 }
 
-fn encode_emsa_pss(
-    m_hash:         const u8[:],
-    salt:           const u8[:],
-    em_len:         i64,
-    mod_first_byte: u8,
-    out_em:         u8[..512]&,
-) -> bool {
-    let h_len = m_hash.len;
-    let s_len = salt.len;
-    guard (h_len == 32 || h_len == 48 || h_len == 64) && mod_first_byte >= 1 else { return false; }
-    guard s_len == h_len && em_len >= h_len + s_len + 2 && em_len <= 512 else { return false; }
-    var m_prime: u8[..136] = [];
-    for _ in 8 { m_prime.push(0x00); }
-    m_prime.append(m_hash);
-    m_prime.append(salt);
-    var h_buf: u8[..64] = [];
-    if h_len == 32 {
-        let d = sha256(m_prime[..]);
-        h_buf.append(d[..]);
-    } else if h_len == 48 {
-        let d = sha384(m_prime[..]);
-        h_buf.append(d[..]);
-    } else {
-        let d = sha512(m_prime[..]);
-        h_buf.append(d[..]);
-    }
-    let db_len = em_len - h_len - 1;
-    let zero_pad_len = db_len - s_len - 1;
-    var db: u8[512] = [0; 512];
-    db[zero_pad_len] = 0x01;
-    for i in s_len { db[zero_pad_len + 1 + i] = salt[i]; }
-    rsa_mgf1_xor(h_buf[..], h_len, db[0..db_len]);
-    db[0] &= pss_top_mask(mod_first_byte);
-    out_em.clear();
-    out_em.append(db[0..db_len]);
-    out_em.append(h_buf[..]);
-    out_em.push(0xBC);
-    return true;
-}
-
-fn encode_pss_for_modulus(
-    m_hash: const u8[:],
-    salt:   const u8[:],
-    n_be:   const u8[:],
-    out_em: u8[..512]&,
-) -> bool {
-    guard n_be.len > 0 && n_be.len <= 512 else { return false; }
-    if n_be[0] == 1 {
-        var sub_em: u8[..512] = [];
-        defer secure_zeroize_slice(sub_em[..]);
-        guard encode_emsa_pss(m_hash, salt, n_be.len - 1, 1, sub_em) else { return false; }
-        out_em.clear();
-        guard out_em.try_push(0x00) && out_em.try_append(sub_em[..]) else {
-            out_em.clear();
-            return false;
-        }
-        return true;
-    }
-    return encode_emsa_pss(m_hash, salt, n_be.len, n_be[0], out_em);
-}
-
-fn rsa_pss_sha256_sign(
+fn rsa_pss_sign_core(
     n_be:    const u8[:],
     d_be:    const u8[:],
+    e_be:    const u8[:],
     salt:    const u8[:],
     message: const u8[:],
+    bits:    i64,
     out_sig: u8[..512]&,
 ) -> bool {
-    guard n_be.len >= RSA_MIN_MODULUS_BYTES && salt.len == 32 else { return false; }
-    let m_hash = sha256(message);
-    var em: u8[..512] = [];
-    defer secure_zeroize_slice(em[..]);
-    guard encode_pss_for_modulus(m_hash[..], salt, n_be, em) else { return false; }
-    return rsa_mod_exp_exp_blinded(em[..], d_be, n_be, out_sig);
+    guard salt.len == bits / 8 else { return false; }
+    defer secure_scrub_stack();
+    let priv_key, ok_k = rsa_private_key_from_nd(n_be, e_be, d_be);
+    guard ok_k else { return false; }
+    let sig, ok_s = bignum::rsa_sign_pss_with_salt(priv_key, message, salt, bits);
+    guard ok_s else { return false; }
+    return rsa_copy_sig_out(sig[..], out_sig);
 }
 
 fn rsa_pss_sha256_sign_blinded(
@@ -629,12 +355,17 @@ fn rsa_pss_sha256_sign_blinded(
     message: const u8[:],
     out_sig: u8[..512]&,
 ) -> bool {
-    guard n_be.len >= RSA_MIN_MODULUS_BYTES && salt.len == 32 else { return false; }
-    let m_hash = sha256(message);
-    var em: u8[..512] = [];
-    defer secure_zeroize_slice(em[..]);
-    guard encode_pss_for_modulus(m_hash[..], salt, n_be, em) else { return false; }
-    return rsa_mod_exp_blinded(em[..], d_be, e_be, n_be, out_sig);
+    return rsa_pss_sign_core(n_be, d_be, e_be, salt, message, 256, out_sig);
+}
+
+fn rsa_pss_sha256_sign(
+    n_be:    const u8[:],
+    d_be:    const u8[:],
+    salt:    const u8[:],
+    message: const u8[:],
+    out_sig: u8[..512]&,
+) -> bool {
+    return rsa_pss_sign_core(n_be, d_be, "", salt, message, 256, out_sig);
 }
 
 fn rsa_pss_sha512_sign(
@@ -644,10 +375,5 @@ fn rsa_pss_sha512_sign(
     message: const u8[:],
     out_sig: u8[..512]&,
 ) -> bool {
-    guard n_be.len >= RSA_MIN_MODULUS_BYTES && salt.len == 64 else { return false; }
-    let m_hash = sha512(message);
-    var em: u8[..512] = [];
-    defer secure_zeroize_slice(em[..]);
-    guard encode_pss_for_modulus(m_hash[..], salt, n_be, em) else { return false; }
-    return rsa_mod_exp_exp_blinded(em[..], d_be, n_be, out_sig);
+    return rsa_pss_sign_core(n_be, d_be, "", salt, message, 512, out_sig);
 }

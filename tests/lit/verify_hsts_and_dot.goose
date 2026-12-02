@@ -14,7 +14,16 @@
 namespace hsts_dot_test;
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace http = wing_http;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 
 struct DotPipeEnd {
     tx:     core::RingBuffer = core::RingBuffer { .. },

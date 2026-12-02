@@ -7,7 +7,17 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
+
+namespace client = wing_client;
+namespace core = wing_core;
+namespace http = wing_http;
+namespace http2 = wing_http2;
+namespace net = wing_net;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace wire = wing_wire;
 
 fn format_url(scheme: const u8[:], host: const u8[:], port: u16, path: const u8[:], out: u8[..128]&) {
     out.clear();

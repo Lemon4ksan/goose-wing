@@ -4,13 +4,17 @@
 // DNS over TLS (DoT, RFC 7858) wire framing and generic <Io> stream exchange.
 // Uses RFC 1035 Section 4.2.2 2-octet big-endian length prefixes over any <Io> stream
 // (e.g. `tls::TlsIoStream<net::TcpIo>`) while keeping `dns` strictly in Layer 2.
-namespace dns;
+namespace wing_dns;
 
 import std;
 import core;
 import rfc.dns;
 import .wire;
 import .internal;
+
+namespace core = wing_core;
+namespace dns_internal = wing_dns_internal;
+namespace rfc = wing_rfc;
 
 const DOT_STREAM_MAX_FRAME_BYTES: i64 = 4096;
 

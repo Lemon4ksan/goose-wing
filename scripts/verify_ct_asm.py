@@ -145,7 +145,7 @@ def main() -> int:
             return 1
 
         asm_text = s_out.read_text(encoding="utf-8", errors="replace")
-        for fn_prefix in ("core_ct_eq_tag16", "core_ct_eq_tag32"):
+        for fn_prefix in ("wing_core_ct_eq_tag16", "wing_core_ct_eq_tag32"):
             symbol, ins = extract_asm_function(asm_text, fn_prefix)
             ok, report = analyze_tag_compare_asm(fn_prefix, symbol, ins)
             print(f"[{opt_flag}] {report}")

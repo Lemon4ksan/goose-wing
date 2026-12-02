@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Built-in Chromium CT v3 usable log registry (12 logs across 6 operators) and ASN.1 DER TLV helpers.
-namespace tls_internal;
+namespace wing_tls_internal;
 
 import std;
 import core;
+
+namespace core = wing_core;
 
 const CT_DEFAULT_LOG_COUNT: i64 = 12;
 
