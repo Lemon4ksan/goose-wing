@@ -1288,6 +1288,59 @@ fn process_cli_hs_crypto(slot: QuicTlsClientSlot&, data: const u8[:]) -> QuicTls
     return QuicTlsStatus.WantMore;
 }
 
+fn alloc_quic_cli_slot(
+    preferred_group: u16,
+    key_share_mode:  QuicClientKeyShareMode,
+) -> i64, u64 {
+    var idx: i64 = -1;
+    for i in g_quic_tls_cli_slots.len {
+        if !g_quic_tls_cli_slots[i].active {
+            idx = i;
+            break;
+        }
+    }
+    if idx < 0 {
+        idx = g_quic_tls_cli_slots.len;
+        g_quic_tls_cli_slots.push(QuicTlsClientSlot { .. });
+    }
+    let gen = next_quic_generation(g_quic_tls_cli_next_gen);
+    g_quic_tls_cli_slots[idx] = QuicTlsClientSlot {
+        active:          true,
+        generation:      gen,
+        preferred_group: preferred_group,
+        key_share_mode:  key_share_mode,
+        ..
+    };
+    return idx, gen;
+}
+
+// Opens an RFC 9001 QUIC TLS 1.3 client context from an existing `ClientHandshakeConfig`.
+fn quic_tls_client_open_with_config(
+    cfg:             const ClientHandshakeConfig&,
+    alpn_wire:       const u8[:],
+    local_tp:        const u8[:],
+    preferred_group: u16                    = rfc::GROUP_X25519,
+    key_share_mode:  QuicClientKeyShareMode = QuicClientKeyShareMode.SendInitialShare,
+) -> QuicTlsClient {
+    guard cfg.server_name.len <= 256 && alpn_wire.len <= 255 && local_tp.len <= QUIC_TLS_MAX_TP_LEN else {
+        return QuicTlsClient { .. };
+    }
+    guard preferred_group == rfc::GROUP_X25519 || preferred_group == rfc::GROUP_SECP256R1 else {
+        return QuicTlsClient { .. };
+    }
+
+    let idx, gen = alloc_quic_cli_slot(preferred_group, key_share_mode);
+    let slot .= g_quic_tls_cli_slots[idx];
+    slot.client_cfg = cfg;
+    tls_internal::decode_alpn_wire_to_csv(alpn_wire, slot.alpn_csv);
+
+    guard slot.client_cfg.alpn.try_set(slot.alpn_csv[..]) && slot.local_tp.try_set(local_tp) else {
+        zeroize_cli_slot(slot);
+        return QuicTlsClient { .. };
+    }
+    return QuicTlsClient { slot_idx: idx as i32, generation: gen };
+}
+
 // Opens an RFC 9001 QUIC TLS 1.3 client context with SNI, ALPN, `0x0039` parameters, and trust PEM.
 fn quic_tls_client_open(
     server_name:     const u8[:],
@@ -1305,26 +1358,8 @@ fn quic_tls_client_open(
         return QuicTlsClient { .. };
     }
 
-    var idx: i64 = -1;
-    for i in g_quic_tls_cli_slots.len {
-        if !g_quic_tls_cli_slots[i].active {
-            idx = i;
-            break;
-        }
-    }
-    if idx < 0 {
-        idx = g_quic_tls_cli_slots.len;
-        g_quic_tls_cli_slots.push(QuicTlsClientSlot { .. });
-    }
-    let gen = next_quic_generation(g_quic_tls_cli_next_gen);
+    let idx, gen = alloc_quic_cli_slot(preferred_group, key_share_mode);
     let slot .= g_quic_tls_cli_slots[idx];
-    slot = QuicTlsClientSlot {
-        active:          true,
-        generation:      gen,
-        preferred_group: preferred_group,
-        key_share_mode:  key_share_mode,
-        ..
-    };
     slot.client_cfg.use_system_roots = trust_pem.len == 0;
     slot.client_cfg.insecure_skip_verify = verify_mode == QuicClientVerifyMode.InsecureSkipVerify;
     tls_internal::decode_alpn_wire_to_csv(alpn_wire, slot.alpn_csv);

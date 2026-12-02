@@ -321,6 +321,7 @@ import client.session.hop_context_internal;
 import client.session.hop_auth_internal;
 import client.session.stage_bricks_internal;
 import client.session.h3_internal;
+import client.session.h3_quic_internal;
 import client.session.h1_h2_internal;
 import client.session.hop_dispatch_internal;
 import client.session.pipeline_internal;
