@@ -250,12 +250,17 @@ fn allow(limiter: RateLimiter&, now_mono: i64) -> bool
 
 ### 0-RTT early data, streaming body I/O, contracts, and HAR telemetry
 
-Check RFC 8470 0-RTT safety (`client/replay_guard.goose`), stream chunked bodies
-(`client/stream.goose`), call typed JSON contracts (`client/contract.goose`),
-and serialize HAR 1.2 entries (`client/telemetry.goose`).
+Check RFC 8470 0-RTT safety (`client/replay_guard.goose`), stream live HTTP/1.1
+and HTTP/2 response bodies incrementally with `AbortSignal` cancellation
+(`client/stream.goose`, `client/response_stream.goose`), call typed JSON
+contracts (`client/contract.goose`), and serialize HAR 1.2 entries
+(`client/telemetry.goose`).
 
 ```goose
 enum EarlyDataDecision { Allow, RejectMutating, RetryOn1Rtt }
+struct AbortSignal { aborted: bool, reason: u8[..128] }
+enum ResponseStreamReadStatus { Data, Eof, Aborted, Error }
+struct ResponseStream { ... }
 struct ChunkWriter { ... }
 struct StreamProgress { bytes_processed: u64, total_bytes: i64, percent: f64, is_finished: bool }
 struct StreamReader { ... }
@@ -264,6 +269,11 @@ struct HarEntry { ... }
 
 fn evaluate_early_data_request(method: const u8[:], allow_mutating_override: bool = false) -> EarlyDataDecision
 fn evaluate_early_data_response(status_code: u16, was_sent_early: bool) -> EarlyDataDecision
+fn trigger_abort(signal: AbortSignal&, reason: const u8[:] = "aborted")
+fn reset_abort(signal: AbortSignal&)
+fn open_response_stream(session: Session&, req: const http::Request&, signal: const AbortSignal&, out_stream: ResponseStream&) -> http::Error
+fn read_response_stream_chunk(session: Session&, stream: ResponseStream&, dst: u8[:], signal: const AbortSignal&) -> i64, ResponseStreamReadStatus
+fn close_response_stream(session: Session&, stream: ResponseStream&)
 fn write_chunk(writer: ChunkWriter&, data: const u8[:])
 fn add_trailer(writer: ChunkWriter&, name: const u8[:], val: const u8[:]) -> bool
 fn finish_chunk_writer(writer: ChunkWriter&)

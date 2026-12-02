@@ -334,6 +334,8 @@ import client.replay_guard;
 import client.telemetry;
 import client.interceptor;
 import client.stream;
+import client.session.response_stream_internal;
+import client.response_stream;
 import client.live_realtime;
 import client.acme;
 
