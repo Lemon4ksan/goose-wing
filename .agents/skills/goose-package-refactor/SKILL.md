@@ -23,30 +23,31 @@ Load companion references relative to this skill directory (`<SKILL_DIR>`, by de
 
 ---
 
-## 2. Ergonomic Namespace Split Standard (`wing` -> `<pkg>` + `<pkg>_internal`)
+## 2. Namespace Split Standard (`wing_<pkg>` + `wing_<pkg>_internal` + file-local aliases)
 
 Goose has **no `pub` visibility keyword** and **no nested namespaces** (`namespace wing::dns;` and `namespace wing.dns;` are compile errors). Namespaces are flat single identifiers, imports in `wing.goose` are transitive, and **UFCS resolves dot-calls in the receiver type's namespace** (so `cache.lookup(...)` works anywhere without typing `dns::`).
 
-Follow these 4 ergonomic rules so splitting `wing` makes call sites shorter rather than noisy:
+Follow these 4 ergonomic rules so packages never collide with third-party libraries (`gslib`, `goose-crypto`) while keeping internal call sites short:
 
-1. **One public namespace per package folder (never per file) + optional `<pkg>_internal`:**
-   - Every public type, constant, and function in `<pkg>/` uses `namespace <pkg>;`.
-   - Internal-only helpers (`IN_PKG` only, never part of the package's public contract) move to `namespace <pkg>_internal;` and are excluded from `<pkg>/README.md`.
+1. **One `wing_*` public namespace per package folder (never per file) + optional `wing_<pkg>_internal`:**
+   - Every public type, constant, and function in `<pkg>/` uses `namespace wing_<pkg>;` (`wing_core`, `wing_http`, `wing_dns`, `wing_tls`, `wing_h1`, etc.).
+   - Internal-only helpers (`IN_PKG` only, never part of the package's public contract) move to `namespace wing_<pkg>_internal;` and are excluded from `<pkg>/README.md`.
+   - Inside package files, add Goose `v2026.5` file-local aliases (`namespace core = wing_core;`, `namespace dns = wing_dns;`, `namespace dns_internal = wing_dns_internal;`) for readable local calls.
 2. **Keep `wing` as a single-import facade without pass-through wrappers:**
-   - `wing.goose` still imports all subsystems so callers write only `import wing;`.
+   - `wing.goose` still imports all subsystems so callers write only `import wing;` (plus `import crypto from "SorinS/goose-crypto@v0.9.8";`).
    - Top-level app entrypoints (`wing::Client`, `wing::HttpServer`, `wing::Request`, `wing::Response`, `wing::HeaderMap`) can be re-exported in `wing.goose` as struct/enum `type` aliases (`type Request = http::Request;`) - verified to preserve UFCS and allowed by `lint_invariants.py` Rule 2 (which bans only primitive/slice `type` aliases). Never add pass-through wrapper functions (`lint_invariants.py` Rule 1a).
 3. **UFCS-first signatures + drop redundant prefixes:**
    - Put the primary domain struct first (`req: Request&`, `cache: Cache&`, `jar: CookieJar&`) so callers use `obj.method(...)` with zero namespace qualifier.
-   - Strip package-word stuttering when moving from `wing::` into `<pkg>::`: e.g. `wing::DnsCache` -> `dns::Cache`, `wing::build_dns_query` -> `dns::build_query`, `wing::CookieSameSite` -> `cookie::SameSite`, `wing::GrpcStatus` -> `grpc::Status`. Keep sub-protocol nouns inside multi-RFC folders (`auth::validate_acme_token`, `auth::verify_jwt`).
+   - Strip package-word stuttering inside `wing_<pkg>::`: e.g. `DnsCache` -> `wing_dns::Cache`, `CookieSameSite` -> `wing_cookie::SameSite`, `GrpcStatus` -> `wing_grpc::Status`. Keep sub-protocol nouns inside multi-RFC folders (`wing_auth::validate_acme_token`, `wing_auth::verify_jwt`).
 4. **Canonical Package Namespace Map:**
 
 | Folder | Public Namespace | Internal Namespace | Notes |
 | :--- | :--- | :--- | :--- |
-| `core/`, `rfc/`, `wire/` | `core`, `rfc`, `wire` | - | Already split; move `wire/h1_exchange.goose` from `wing` to `wire`. |
-| `dns/`, `security/`, `auth/`, `cookie/` | `dns`, `security`, `auth`, `cookie` | `<pkg>_internal` | `cookie_internal` already exists in `cookie/limits.goose`. |
-| `http/`, `http2/`, `http3/`, `quic/` | `http`, `http2`, `http3`, `quic` | `http_internal`, `h2_internal`, `h3_internal`, `quic_internal` | Move public frame/conn APIs from `*_internal` into `http2`/`http3`/`quic`; keep low-level tables in `*_internal`. |
-| `fingerprint/`, `net/`, `tls/` | `fingerprint`, `net`, `tls` | `<pkg>_internal` | Keep `net_internal`, `tls_internal`; keep `goose_io` if isolated contract. |
-| `realtime/`, `client/`, `server/`, `grpc/`, `proxy/` | `realtime`, `client`, `server`, `grpc`, `proxy` | `<pkg>_internal` | Keep `server_internal`; re-export core app structs in `wing.goose`. |
+| `core/`, `rfc/`, `wire/`, `h1/` | `wing_core`, `wing_rfc`, `wing_wire`, `wing_h1` | `wing_*_internal` | File-local aliases `namespace core = wing_core;` etc. |
+| `dns/`, `security/`, `auth/`, `cookie/` | `wing_dns`, `wing_security`, `wing_auth`, `wing_cookie` | `wing_<pkg>_internal` | Excluded from package `README.md`. |
+| `http/`, `http2/`, `http3/`, `quic/` | `wing_http`, `wing_http2`, `wing_http3`, `wing_quic` | `wing_http_internal`, `wing_h2_internal`, `wing_h3_internal`, `wing_quic_internal` | Public frame/conn APIs in `wing_<pkg>`; tables in `*_internal`. |
+| `fingerprint/`, `net/`, `tls/` | `wing_fingerprint`, `wing_net`, `wing_tls` | `wing_<pkg>_internal` | Keep `wing_net_internal`, `wing_tls_internal`. |
+| `realtime/`, `client/`, `server/`, `grpc/`, `proxy/` | `wing_realtime`, `wing_client`, `wing_server`, `wing_grpc`, `wing_proxy` | `wing_<pkg>_internal` | Re-export core app structs in `wing.goose`. |
 
 ---
 
@@ -81,7 +82,7 @@ Inspect the generated `refactor-ledger.json` and `api-migration-map.json`:
 
 ### Phase 2: Execute the 4 Refactoring Workstreams (Worker in isolated worktree)
 Read [`references/refactor-catalog.md`](references/refactor-catalog.md) and apply minimal, semantics-preserving improvements in `<pkg>/`:
-1. **API & Namespace (`API-1`..`7`)**: Split `namespace <pkg>;` vs `<pkg>_internal;`, strip stuttering prefixes, make methods UFCS-friendly, convert `-1` sentinels and C-style `out_*` to `(T, bool)` / RVO / `<B>(..., out: B&) -> bool`, fix `out` mutation before `guard`, resolve bool traps, merge duplicate modules/structs.
+1. **API & Namespace (`API-1`..`7`)**: Enforce `namespace wing_<pkg>;` vs `wing_<pkg>_internal;` with file-local aliases, strip stuttering prefixes, make methods UFCS-friendly, convert `-1` sentinels and C-style `out_*` to `(T, bool)` / RVO / `<B>(..., out: B&) -> bool`, fix `out` mutation before `guard`, resolve bool traps, merge duplicate modules/structs.
 2. **Readability (`READ-1`..`5`)**: Enforce all 19 invariants in `scripts/lint_invariants.py`, flatten nesting (`<= 3` levels via `guard`), trim loop functions (`<= 65` lines), decouple mixed mutable globals (`g_*`) into explicit context structs where external contracts allow, add `// Example:` on wire parsers, sync `<pkg>/README.md`.
 3. **Dead Code (`DEAD-1`..`5`)**: Verify with `rg` across the entire repo (`.`) before deleting dead functions, dead call islands, dead structs/enums/consts, unused struct fields, redundant `*_len` fields next to `T[..N]`, duplicate imports, and stale README entries.
 4. **Trivial Optimizations (`OPT-1`..`6`)**: Replace manual byte/ASCII loops with `core::*` & UFCS (`starts_with`, `eq_ascii_fold`, `trim_lws`, `parse_*`, `try_set`), eliminate large struct copies (`let x .= arr[i];`, `for &x in xs`), hoist cheap length/bound guards before expensive loops/hashes, use `& (pow2 - 1)` instead of `% pow2` on unsigned/non-negative values, preserve `checkfree` / BCE.
@@ -108,7 +109,7 @@ Read [`references/refactor-catalog.md`](references/refactor-catalog.md) and appl
 
 | Stream | Focus | High-Yield Targets in `goose-wing` |
 | :--- | :--- | :--- |
-| **API** | Ergonomic namespace & signatures | `namespace wing;` -> `<pkg>` + `<pkg>_internal`, UFCS first-arg receiver, `-> T, bool` over `-1` / C `out_*`, `<B>(..., out: B&) -> bool`, `guard` before mutating `out`, drop stuttering prefixes, merge duplicate implementations (`gcra` vs `rate_limiter`). |
+| **API** | Ergonomic namespace & signatures | `wing_<pkg>` + `wing_<pkg>_internal` + file-local aliases, UFCS first-arg receiver, `-> T, bool` over `-1` / C `out_*`, `<B>(..., out: B&) -> bool`, `guard` before mutating `out`, drop stuttering prefixes, merge duplicate implementations. |
 | **Readability** | Clarity & invariants | Nesting `<= 3` via `guard`, loop functions `<= 65` lines, decouple `var g_*` globals, split god-structs into cohesive sub-structs, `// Example:` contracts, remove stale comments and duplicate imports. |
 | **Dead Code** | Zero dead symbols | 0-caller functions, dead call islands, dead structs/enums/consts, write-only or unused struct fields, redundant `*_len` fields next to `T[..N]`, stale `README.md` signatures. |
 | **Optimization** | Obvious zero-cost wins | Replace hand-rolled loops with `core::*` / `.starts_with` / `.eq_ascii_fold`, `let x .= arr[i];` & `for &x in xs` instead of copying structs, cheap guards before heavy loops/crypto, `& (pow2 - 1)` instead of `% pow2`, zero inner-loop re-scans. |
@@ -119,7 +120,7 @@ Read [`references/refactor-catalog.md`](references/refactor-catalog.md) and appl
 
 | Rationalization | Why You Must Reject It |
 | :--- | :--- |
-| *"Changing `namespace wing;` to `namespace dns;` will force users to write `dns::` everywhere."* | False in Goose. `wing.goose` keeps `import wing;` transitive, UFCS resolves methods like `cache.lookup(...)` without any namespace prefix, and `wing.goose` struct `type` aliases preserve UFCS cleanly. |
+| *"Using `namespace wing_dns;` will force callers to write `wing_dns::` everywhere."* | False in Goose `v2026.5`. `wing.goose` keeps `import wing;` transitive, UFCS resolves methods like `cache.lookup(...)` without any prefix, and internal/caller files can write file-local `namespace dns = wing_dns;`. |
 | *"I'll add pass-through `fn wing::foo(...) { return dns::foo(...); }` for backwards compatibility."* | Violates `lint_invariants.py` Rule 1a (meaningless pass-through wrapper). Migrate callers cleanly via `api-migration-map.json` and use struct `type` aliases in `wing.goose` only where helpful. |
 | *"I'll edit `client/client.goose` and `.lit/baseline` directly in my worktree commit so everything builds."* | Causes 15-way merge conflicts across parallel worktrees. Put cross-package caller edits ONLY in Commit 2 for local testing; Commit 1 touches strictly `<pkg>/` + `<pkg>/README.md`. |
 | *"`goose_refactor_scanner.py` marked `parse_foo` as `DEAD_ISLAND`, so I can delete it without `rg`."* | Static token scan is a hint, not proof. Always run `rg -n "\b<symbol>\b"` across the entire repo (and check `tools/`, `tests/`, `examples/`, `shim/`) before deleting. |

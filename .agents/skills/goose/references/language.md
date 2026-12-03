@@ -805,7 +805,13 @@ locally.
 - `import name from "path";` imports a package from a directory.
 - `import name from "owner/repo@v1";` imports a git package.
 - `namespace image;` at the top of a file places its declarations in `image`; elsewhere they are `image::Pixel`, `image::brightness(p)`.
+- `namespace g = target;` declares a **file-local namespace alias** (`v2026.5`), allowing short internal qualifiers (`core::foo`, `http::bar`) while exporting collision-free `wing_*` namespaces.
+- `deprecated "msg" fn old_name(...)` marks a function deprecated and emits a compiler warning on direct calls or value references (`v2026.5`).
 - `fn ::main()` declares `main` in the global namespace from a namespaced file.
+- `val == E.Variant` compares an enum value directly against a variant subtype without constructing a temporary (`v2026.5`).
+- `src_file()` and `src_line()` expand to the caller's source location (`v2026.5`).
+- Underscore separators are allowed in numeric literals (`1_000_000`, `0xFF_00`, `v2026.5`).
+- Sequential arrays (`T[][>..]`) can be sliced by count and from a loop cursor (`v2026.5`).
 - Declarations are order-independent at top level.
 - `embed_file("path")` reads a file's bytes at compile time.
 

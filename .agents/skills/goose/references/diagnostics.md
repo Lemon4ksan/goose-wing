@@ -210,7 +210,7 @@ a runaway recursion.
 | C compile or link failure | `goose build -v`; `goose build --dry-run`; read the log path in the error |
 | package not fetched | `goose fetch file.goose`; check `git`; remove `--offline` |
 | LSP reports a missing package | `goose fetch`; the LSP never fetches |
-| `root struct` or `defer expr;` fails to parse | the compiler is the older `v2026.3` release | build Goose from main, or avoid those features |
+| `root struct`, `defer expr;`, `namespace x = y;`, or `copy_from` fails to parse/resolve | compiler is older than `v2026.5` | install Goose `v2026.5` (or newer) |
 | stale build after moving the compiler | `GOOSE_HOME` caches; delete it, or set a new one |
 
 Exit codes: `run` returns the program's code (0, `exit(code)`, or 1 on
