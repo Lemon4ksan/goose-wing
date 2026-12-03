@@ -60,30 +60,23 @@ Enforced statically via [`scripts/lint_invariants.py`](file:///scripts/lint_inva
 and [`.githooks/pre-commit`](file:///.githooks/pre-commit):
 
 1. **Zero meaningless function or type aliases (No pass-through wrappers)**:
-   - **No pass-through function aliases**: Never declare `fn foo(a, b) { return bar(a, b); }`
-     forwarding identical arguments without adding validation, constants, or
-     state transitions.
+   - **No pass-through wrappers**: Never declare `fn foo(a, b) { return bar(a, b); }`
+     without adding validation, constants, or state transitions.
    - **No primitive or slice `type` aliases**: Never hide memory layout behind
      `type ByteSlice = u8[:]` or `type UserId = u64`. Write `const u8[:]`,
-     `u8[..256]`, `u64` directly at every call site.
-   - **No `import ... as ...` namespace renaming**: Use canonical module names.
-   - **No local variable re-aliasing**: Do not chain synonymous locals
+     `u8[..256]`, `u64` directly.
+   - **No `import ... as ...`**: Use canonical module names; file-local
+     `namespace core = wing_core;` aliases (`v2026.5`) are canonical.
+   - **No local re-aliasing**: Do not chain synonymous locals
      (`let a = buf.len; let n = a;`).
-   - **No redundant 0-arg struct constructor wrappers**: Never declare
-     `fn new_foo() -> Foo { return Foo { .. }; }`. Instantiate `Foo { .. }`
-     directly at call sites.
-   - **No trivial single-line struct field getters, setters, or raw arithmetic
-     wrappers (Anti G-CRAP gaming)**: Never write 1-line getters (`return x.f;`),
-     setters (`claims.exp = v;`), or mechanical arithmetic helpers (`val + 1`)
-     to artificially lower G-CRAP. Access and mutate fields directly at call
-     sites. *Exception*: 1-line functions encapsulating reusable domain rules
-     or bitmasks (`is_supported_digest_algo`, `calc_amplification_limit`) are
-     encouraged.
-   - **Zero dead code**: Every function in production source files must be
-     called by protocol engines, dispatchers, or test suites.
-   - **Domain-named leaf primitives**: Name arithmetic helpers after the
-     protocol domain rule (`calc_amplification_limit`), never after raw
-     operators (`add_one`, `mul_by_three`).
+   - **No redundant 0-arg constructors**: Never write `fn new_foo() -> Foo { return Foo { .. }; }`;
+     instantiate `Foo { .. }` directly.
+   - **No trivial 1-line getters/setters/arithmetic wrappers (Anti G-CRAP
+     gaming)**: Access fields directly (`claims.exp = v;`). *Exception*: 1-line
+     domain predicates or bitmasks (`is_supported_digest_algo`,
+     `calc_amplification_limit`).
+   - **Zero dead code & domain-named leaves**: Every production function must
+     have callers; name leaf helpers after domain rules, never `add_one`.
 2. **Input/output examples (`// Example:`) on wire parsers and transformers**:
    - **Compulsory archetypes**:
      - *Cursor mutators*: Functions advancing an in-out cursor (`idx: i64&`,
@@ -137,11 +130,13 @@ and [`.githooks/pre-commit`](file:///.githooks/pre-commit):
     - Binary length-prefixed protocols (`tls/*`, `quic/frames.goose`,
       `core/io/*`) must use `core::ByteCursor` and `core::ByteBuilder` instead
       of manual multi-shift index arithmetic.
-11. **Constant-time cryptographic comparisons and secret zeroization**:
-    - Always compare MACs, digests, HMACs, and auth tags with
-      `core::ct_eq_bytes` (`ct_eq_tag16`, `ct_eq_tag32`), never `==` or `!=`.
+11. **Constant-time comparisons, zeroization, and stack scrubbing**:
+    - Compare MACs, digests, HMACs, and auth tags with `core::ct_eq_bytes`
+      (`ct_eq_tag16`, `ct_eq_tag32`), never `==` or `!=`.
     - Wipe stack keys, PRKs, nonces, and seeds with
-      `core::secure_zeroize_16/32/64` before return (including early errors).
+      `core::secure_zeroize_16/32/64` before return (including early errors),
+      and scrub native callee frames after secret `bignum::*` calls with
+      `defer core::secure_scrub_stack()` (full 128 KiB default).
 12. **Zero dynamic vectors (`u8[>..]`) in wire frame structs**:
     - `*Frame`, `*Packet`, and `*WireHeader` structs must use `const u8[:]`
       slices or bounded `u8[..N]` arrays, never `u8[>..]`.

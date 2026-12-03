@@ -92,7 +92,7 @@ packages, every `goose-wing` module exports a `wing_*` namespace (`wing_core`,
 `wing_h1`, `wing_realtime`, and so on). Callers who prefer short names inside a
 file can add file-local aliases (for example, `namespace http = wing_http;`).
 
-Tested with Goose `master` on Linux `x86_64`, macOS `arm64`, and Windows
+Tested with Goose `v2026.5` on Linux `x86_64`, macOS `arm64`, and Windows
 `x86_64`. Prerequisites and limits:
 
 - Building `wing`, `core`, or `wing_h1` compiles C11 shims (`shim/*.c`) and

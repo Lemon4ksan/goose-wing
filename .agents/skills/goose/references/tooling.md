@@ -42,6 +42,8 @@ to the program.
 | `--stacks` | report data stacks used |
 | `--bce-lines` | report bounds checks removed and kept per line |
 | `--no-bce` | keep every bounds check |
+| `--no-copy-elision` | disable >256B fixed-struct copy elision (`v2026.5`) |
+| `--shared` | build a shared library (`v2026.5`) |
 | `--specs` | print every specialization after optimization |
 | `--stats` | compile statistics, including bounds checks elided |
 | `--color auto\|always\|never` | color control |

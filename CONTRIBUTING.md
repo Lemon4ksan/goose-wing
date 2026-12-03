@@ -26,7 +26,7 @@ rules:
 
 ## Prerequisites
 
-- Goose compiler `v2026.4+` on `PATH`.
+- Goose compiler `v2026.5+` on `PATH`.
 - GCC 14+ (MinGW-w64 on Windows, native GCC on Linux) or Clang 18+.
 - Python 3.10+ for `tools/test_runner.py`, `tools/licensing.py`, and E2E
   harnesses.

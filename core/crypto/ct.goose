@@ -17,8 +17,10 @@ inline fn ct_barrier_u8(val: u8) -> u8 {
     return bignum::ct_barrier_u32(val) as! u8;
 }
 
+// Wipes 128 KiB of caller-below native stack (matches SorinS/goose-crypto `ct_scrub_stack` default,
+// exceeding 2x the deepest 49.3 KiB P-256 ECDH stack frame).
 inline fn secure_scrub_stack() {
-    bignum::ct_scrub_stack(1024);
+    bignum::ct_scrub_stack();
 }
 
 // Branchless conditional selection: returns if_true when bit == 1, if_false when bit == 0.

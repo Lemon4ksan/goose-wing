@@ -24,10 +24,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-RUN git clone --depth 1 https://github.com/aardappel/goose.git /opt/goose && \
-    cmake -S /opt/goose -B /opt/goose/build -DCMAKE_BUILD_TYPE=Release && \
-    cmake --build /opt/goose/build -j 2 && \
-    ln -s /opt/goose/build/goose /usr/local/bin/goose
+RUN curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
+        -o /tmp/goose.tar.gz \
+        https://github.com/aardappel/goose/releases/download/v2026.5/goose-v2026.5-linux-x64.tar.gz && \
+    echo "2a35f7bc94b9c1d43c3afd1c411b72dfa40449a9ae5e1d24d9c89eb21a99f9f6  /tmp/goose.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/goose.tar.gz -C /opt && \
+    rm -f /tmp/goose.tar.gz && \
+    ln -sf /opt/goose-v2026.5-linux-x64/goose /usr/local/bin/goose
 
 COPY . /app
 

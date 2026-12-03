@@ -6,11 +6,11 @@ Every change in `<pkg>/` must belong to one of these four workstreams and obey a
 
 ## 1. API & Namespace (`API-1` .. `API-7`)
 
-### `API-1`: Split monolithic `namespace wing;` into `<pkg>` + `<pkg>_internal`
-- Move public structs, enums, constants, and public functions from `namespace wing;` into `namespace <pkg>;`.
-- Move internal-only helpers (`bucket == "INTERNAL_CANDIDATE"`, zero external references verified via `rg`) into `namespace <pkg>_internal;` (or a dedicated `<pkg>_internal` block/file inside `<pkg>/`) and remove them from `<pkg>/README.md`.
-- If a sub-package already uses `<pkg>_internal` for everything (e.g. `http2/`, `http3/`, `quic/`), keep low-level tables/plumbing in `*_internal` and move the clean public API types/functions into `namespace http2;` / `namespace http3;` / `namespace quic;`.
-- **Anti-bloat rule**: Never create per-file namespaces (`dns_wire`, `auth_acme`). Use at most `<pkg>` and `<pkg>_internal`.
+### `API-1`: Enforce `wing_<pkg>` + `wing_<pkg>_internal` with file-local aliases
+- Place public structs, enums, constants, and public functions in `namespace wing_<pkg>;` (never bare `<pkg>` so `goose-wing` coexists with `gslib` and `goose-crypto`).
+- Move internal-only helpers (`bucket == "INTERNAL_CANDIDATE"`, zero external references verified via `rg`) into `namespace wing_<pkg>_internal;` and remove them from `<pkg>/README.md`.
+- Add Goose `v2026.5` file-local aliases (`namespace core = wing_core;`, `namespace dns = wing_dns;`) inside package files for concise local calls.
+- **Anti-bloat rule**: Never create per-file namespaces (`wing_dns_wire`, `wing_auth_acme`). Use at most `wing_<pkg>` and `wing_<pkg>_internal`.
 
 ### `API-2`: Strip redundant package-name prefixes on public symbols
 Once symbols live in `<pkg>::`, remove stuttering folder prefixes:

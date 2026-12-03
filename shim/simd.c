@@ -185,13 +185,6 @@ uint64_t wing_ct_barrier_u64(uint64_t v) {
 #endif
 }
 
-// Overwrites dead callee stack spills left behind by constant-time Goose crypto frames.
-WING_SIMD_NOINLINE
-void wing_secure_scrub_stack(void) {
-    volatile uint8_t scrub[1024];
-    wing_zeroize_raw((void *)scrub, sizeof(scrub));
-}
-
 // Constant-time byte copy using 64-bit SWAR words
 void wing_ct_copy_bytes(wing_bytes_rw dst, wing_bytes_ro src) {
     if (!dst.data || !src.data) return;

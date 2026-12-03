@@ -92,6 +92,7 @@ fn max_by<T, F>(xs: T[:]) -> i64
 fn last<T>(xs: T[:]) -> T&
 fn lower_bound<T, F>(xs: T[:]) -> i64
 fn binary_search<T>(xs: T[:], v: T) -> i64, bool
+fn binary_search<T, F>(xs: T[:]) -> i64, bool  // comparator block (v2026.5)
 fn find<T>(xs: T[:], sub: T[:]) -> i64         // subsequence; -1
 fn rfind<T>(xs: T[:], sub: T[:]) -> i64
 fn starts_with<T>(xs: T[:], p: T[:]) -> bool
@@ -125,7 +126,7 @@ fn concat<T>(a: T[:], b: T[:]) -> T[>..]
 
 ```goose
 fn fill<T>(xs: T[:], v: T)
-fn copy_into<T>(dst: T[:], src: T[:])     // equal lengths
+fn copy_from<T>(dst: T[:], src: T[:])     // equal lengths (copy_into is deprecated)
 fn reverse<T>(xs: T[:])
 fn sort<T>(xs: T[:])                      // by <, or by a block
 fn stable_sort<T>(xs: T[:])
@@ -152,11 +153,14 @@ fn make_heap<A>(xs: A&)
 ```goose
 fn format_int<B>(out: B&, v: i64, base: i64, width: i64, padc: u8)
 fn format_uint<B>(out: B&, v: u64, base: i64, width: i64, padc: u8)
-fn format_flt(out: u8[>..]&, v: f64, decimals: i64)
+fn format_int<B>(out: B&, v: i64, base: i64 = 10, width: i64 = 0, padc: u8 = ' ')
+fn format_uint<B>(out: B&, v: u64, base: i64 = 10, width: i64 = 0, padc: u8 = ' ')
+fn format_flt<B>(out: B&, v: f64, decimals: i64)
+fn format_flt_exact<B>(out: B&, v: f64)
 fn parse_int(s: u8[:], base: i64 = 10) -> i64, bool
 fn parse_uint(s: u8[:], base: i64 = 10) -> u64, bool
 fn parse_flt(s: u8[:]) -> f64, bool
-fn format_uleb(out: u8[>..]&, v: i64)
+fn format_uleb<B>(out: B&, v: i64)
 fn parse_uleb(s: u8[:]) -> i64, i64
 fn compare(a: const u8[:], b: const u8[:]) -> i64
 fn trim(s: u8[:]) -> u8[:]
@@ -284,6 +288,7 @@ fn alloc_copy<T>(pool: slice_pool<T>&, src: T[:]) -> T[:]
 fn free_slice<T>(pool: slice_pool<T>&, s: T[:])
 fn realloc_slice<T>(pool: slice_pool<T>&, s: T[:], n: i64) -> T[:]
 fn recycle_all<T>(pool: slice_pool<T>&)
+fn trim(pool: slice_pool<u8>&)                 // returns free spans to OS (v2026.5)
 ```
 
 Reusable contiguous runs with coalescing. `alloc_slice` defaults every

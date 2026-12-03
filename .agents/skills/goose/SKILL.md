@@ -56,10 +56,11 @@ GOOSE_STDLIB=/path/to/goose/stdlib      # or --stdlib /path/to/goose/stdlib
 
 `--stdlib` and `GOOSE_STDLIB` always override the search.
 
-Run `goose version`. A version like `v2026.3-245+` or newer supports
-`root struct` (which the standard-library pools use) and statement-form
-`defer`. Plain `v2026.3` release binaries predate `root struct` and
-statement-form `defer`.
+Run `goose version`. `goose-wing` targets Goose **`v2026.5`** (or newer), which
+includes `root struct`, statement-form `defer`, file-local namespace aliases
+(`namespace core = wing_core;`), `copy_from` (deprecating `copy_into`), direct
+enum-variant equality (`val == E.Variant`), `ProcessPrng` on Windows, 8 MB
+worker / 64 MB Linux main-thread stacks, and `slice_pool<u8>.trim()`.
 
 ## The mental model
 

@@ -1,7 +1,8 @@
 # `goose-wing` simplification campaign plan
 
-Baseline captured via `just sloc-save-profile` (433 shipping files, 163,690
-SLOC, 116,137 stmts, Pack 0.71, 1,853 local compiler smells, 9 RDTSC scopes).
+Run `just sloc-ratchet` to read the live `.lit/sloc-baseline` (updated after
+the `SorinS/goose-crypto@v0.9.8` migration and `wing_*` namespace split; do not
+hardcode historical SLOC totals).
 
 ## Commands
 

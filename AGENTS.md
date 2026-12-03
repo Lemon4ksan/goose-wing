@@ -139,73 +139,69 @@ endian readers, saturating math, or UTF-8/JSON helpers. Import `core.bytes`,
   `core::mul_sat_u64(a, b)`, `core::shl_sat_u64(a, shift)`,
   `core::add_checked_u64(a, b)`, `core::mul_checked_i64(a, b)`.
 - **Crypto & zeroization**: `core::ct_eq_bytes(a, b)`,
-  `core::ct_eq_tag16(a, b)`, `core::ct_eq_tag32(a, b)`,
-  `core::secure_zeroize_16/24/32/48/64(buf)`, `core::secure_zeroize_slice(s)`,
-  `core::base64_decode(src, dst)`, `core::base64url_decode(src, dst)`.
+  `core::ct_eq_tag16/32(a, b)`, `core::secure_zeroize_16/24/32/48/64(buf)`,
+  `core::secure_zeroize_slice(s)`, `core::secure_scrub_stack()` (128 KiB via
+  `bignum::ct_scrub_stack`), `core::csprng_fill`, `core::base64_decode`,
+  `core::base64url_decode`.
 - **Binary cursors, rings, & URLs**: `core::ByteCursor` (`read_u8/u16/u24/u32`,
-  `read_bytes`, `read_u16_prefixed`, `read_u24_prefixed`, `read_sub_cursor`,
+  `read_bytes`, `read_u16/u24_prefixed`, `read_sub_cursor`,
   `read_u8/u16/u24_sub_cursor`), `core::BitStreamReader` (`make_bit_reader`,
-  `read_bits`), `core::ByteBuilder` (`start_u16_prefix`, `finish_u16_prefix`,
-  `start_u24_prefix`, `finish_u24_prefix`), `core::RingBuffer`
-  (`rotate_left_in_place`, `realign_ring`, `contiguous_readable_slice`),
-  `core::PipeBuffer`, `core::CorkBuffer`, `core::PageRingBuffer`,
-  `core::SpscRing`, `core::parse_url(raw)`,
+  `read_bits`), `core::ByteBuilder` (`start/finish_u16/u24_prefix`),
+  `core::RingBuffer` (`rotate_left_in_place`, `realign_ring`,
+  `contiguous_readable_slice`), `core::PipeBuffer`, `core::CorkBuffer`,
+  `core::PageRingBuffer`, `core::SpscRing`, `core::parse_url(raw)`,
   `core::normalize_http_target_uri(raw, out)`,
   `raw_query.get_query_param_fast(key, out)`,
   `raw_query.has_query_param_fast(key)`.
 
-## Goose language rules and compiler idioms
+## Goose language rules and compiler idioms (`v2026.5`)
 
 ### 1. Data-stack memory model and size classes
 
-- Goose has no heap allocator, GC, reference counting, destructors, or lifetime
-  annotations. Memory lives on the call stack, static data, and compile-time
-  **data stacks**.
+- No heap allocator, GC, ref-counting, destructors, or lifetime annotations;
+  memory lives on the call stack, static data, and compile-time **data stacks**.
 - Three size classes:
-  - **Fixed** (compile-time size): scalars, `T[k]`, `T[..k]`, fixed structs,
-    `T&`, `T[:]`, fixed enums (`Shape`).
-  - **Variable** (construction-time size, frozen): `T[]`, `T[varint]`, `T[..]`,
+  - **Fixed**: scalars, `T[k]`, `T[..k]`, fixed structs, `T&`, `T[:]`, fixed
+    enums (`Shape`). Fixed structs > 256 bytes pass by pointer (`v2026.5`).
+  - **Variable** (frozen at construction): `T[]`, `T[varint]`, `T[..]`,
     variable enums (`Shape..`). `u8[][>..]` is sequential only; keep a side
     array `(T&)[>..]` for random access.
-  - **Resizable** (growable on a data stack): `T[>..]` (grow-only; references
-    into it remain valid across pushes) and `T[>..<]` (grow-shrink). At most
-    one resizable field may appear as the **final field** of an ordinary
-    struct.
-- **Root owners (`root struct`)**: Containers with multiple growing arrays (SoA
-  tables in `server/soa_timer.goose`, `slot_pool<T>`, `slice_pool<T>`) must be
-  declared `root struct` (local or global only, passed by reference `Pool&`).
+  - **Resizable** (data stack): `T[>..]` (grow-only; references stay valid
+    across pushes) and `T[>..<]` (grow-shrink). At most one resizable field may
+    appear as the **final field** of an ordinary struct.
+- **Root owners (`root struct`)**: Containers with multiple growing arrays
+  (`server/soa_timer.goose`, `slot_pool<T>`, `slice_pool<T>`) must be `root
+  struct` (local or global only, passed as `Pool&`).
 
 ### 2. References, copies, arithmetic, and `checkfree fn` BCE
 
-- References (`T&`) and nullable references (`T?`, narrowed via `if x`,
-  `guard x`, `while x`, `assert(x)`) are transparent. Use `.=` to bind or
-  rebind a reference (`let conn .= pool.conns[idx];` binds an 8-byte reference
-  without copying `PooledConnection` and mutates `pool.conns[idx]` in place) and
-  `.==` / `.!=` for identity.
-- Fixed-size values copy implicitly on `=` and in `for x in xs`. Iterate by
-  reference (`for &x in xs`) to mutate elements in place or take slices that
-  outlive a loop iteration. Non-fixed values (`T[>..]`) bind by reference on
-  `var b = a;`; write `copy(a)` for an explicit copy.
-- Arithmetic has no implicit cross-width promotion. Unsigned overflow wraps;
-  **signed overflow aborts in `--debug` builds**. `%` is Euclidean (`-7 % 3 == 2`).
-  Narrowing requires `as` (checked) or `as!` (unchecked).
-- `checkfree fn` makes any uneliminated bounds check a **compile error**
-  (`goose check --stats` or `--bce-lines`). Prove bounds at entry with `guard`
-  or Euclidean `%`.
+- References (`T&`) and nullable references (`T?`, narrowed via `if`/`guard`/
+  `while`/`assert`) are transparent. Bind/rebind with `.=` (`let conn .=
+  pool.conns[idx];` avoids copying and mutates in place); test identity with
+  `.==` / `.!=`.
+- Fixed values copy on `=` and in `for x in xs`; iterate by reference
+  (`for &x in xs`) to mutate or keep slices past an iteration. Non-fixed values
+  bind by reference on `var b = a;`; write `copy(a)` for a copy. Use
+  `dst.copy_from(src)` (`copy_into` is deprecated in `v2026.5`).
+- No implicit cross-width promotion. Unsigned wraps; **signed overflow aborts
+  in `--debug`**. `%` is Euclidean (`-7 % 3 == 2`). Narrow with `as` / `as!`.
+- `checkfree fn` makes uneliminated bounds checks a compile error
+  (`goose check --stats` / `--bce-lines`); prove bounds with `guard` or `%`.
 - Extern syntax:
   `extern fn native_fast_u64toa(val: u64, dst: u8[:]) -> i32 = "wing_fast_u64toa";`.
 
-### 3. Verified Goose compiler idioms and anti-hallucination rules
+### 3. Verified Goose `v2026.5` idioms and anti-hallucination rules
 
-- **Zero integer suffixes or `usize`/`isize`**: `1u64`, `0xFFu32`, `usize`, and
-  `isize` do not exist. Slice `.len` and indexing use `i64` or `u64`. Cast hex
-  literals `>= 0x8000000000000000` via `(lit as! i64)` when assigning to `i64`.
-- **Built-in `min(a, b)` and `max(a, b)`**: Use `min` and `max` from `std`
-  instead of ternary clamping (`if x > 96 { 96 } else { x }`) to avoid adding
-  branches to `EffCC` and `G-CRAP`.
+- **Namespaces & file-local aliases**: Public modules declare `namespace
+  wing_<pkg>;` (or `wing_<pkg>_internal;`); add file-local aliases (`namespace
+  core = wing_core;`) inside files. Never write `import ... as ...`.
+- **Zero integer suffixes or `usize`/`isize`**: No `1u64`, `0xFFu32`, `usize`,
+  or `isize`. `.len` and indexing use `i64`/`u64`. Cast hex literals
+  `>= 0x8000000000000000` via `(lit as! i64)` for `i64`.
+- **Built-in `min(a, b)` and `max(a, b)`**: Prefer over ternary clamping to
+  avoid extra `EffCC`/`G-CRAP` branches.
 - **Generic trailing blocks (`<T, F>`)**: Function types (`fn(...)`) are
-  compile-time only and cannot be passed as runtime parameters in non-generic
-  functions. Declare callbacks/trailing blocks as a generic parameter `F`:
+  compile-time only; declare callbacks as generic `F`:
   ```goose
   fn with_pool_slot<T, F>(pool: slot_pool<T>&, init_val: T) -> bool {
       let idx = pool.alloc_index(init_val);
@@ -214,30 +210,29 @@ endian readers, saturating math, or UTF-8/JSON helpers. Import `core.bytes`,
       return true;
   }
   ```
-- **Compile-time reflection (`const for`)**:
-  - In `const for <N, A> in fields<T>`, accessor `A` is bound strictly to `T`
-    (`rec.A`) and cannot index a different struct type `U`.
-  - In `const for <N, V> in variants<E>`, `V` is the variant subtype
-    (`E.Variant`). Construct an enum value via `let v: E = default<V>();`
-    before comparing `val == v`.
-- **Slice caret (`^k`) vs element indexing**: `^k` (`len - k`) is valid only in
-  slice bounds (`s[..^1]`, `s[^2..]`, `s[..^sfx.len]`). Single-element end
-  indexing uses `s[s.len - 1]`.
-- **`slot_pool<T>` API (`import slot_pool`)**: Use `pool.alloc_index(val) -> i64`,
-  `pool.alloc_ref(val) -> T&`, `pool.alloc_with() -> T&`, `pool.free(idx)`,
-  `pool.free_ref(ref)`, `pool.recycle_all()`, and `pool.items[idx]`.
-- **Transactional rollback (`errdefer` pattern)**: Implement cursor and
-  out-buffer rollback (Invariants 5 and 18) with a `committed` guard:
+- **Enums and `const for` reflection**:
+  - In `v2026.5`, enum values compare directly against variants
+    (`val == E.Variant`).
+  - In `const for <N, A> in fields<T>`, accessor `A` binds strictly to `T`.
+    In `const for <N, V> in variants<E>`, `let v: E = default<V>();` builds the
+    enum value when a value of type `E` is needed.
+- **Slice caret (`^k`) vs element indexing**: `^k` (`len - k`) works only in
+  slice bounds (`s[..^1]`, `s[^2..]`); single-element end indexing uses
+  `s[s.len - 1]`.
+- **`slot_pool<T>` / `slice_pool<u8>`**: `alloc_index`, `alloc_ref`,
+  `alloc_with`, `free`, `free_ref`, `recycle_all`, `pool.items[idx]`, and
+  `slice_pool<u8>.trim()`.
+- **Transactional rollback (`errdefer` pattern)** (Invariants 5 and 18):
   ```goose
   let saved_idx = idx;
   let saved_len = out.len;
   var committed = false;
   defer if !committed { idx = saved_idx; out.resize(saved_len); };
-  // ... early `return false;` paths roll back `idx` and `out` ...
+  // early `return false;` rolls back `idx` and `out`
   committed = true;
   return true;
   ```
-- **`print` spacing in LIT tests**: `print(a, b)` concatenates arguments
-  without spaces; pass explicit `" "` separators (`print("ok:", ok)`).
+- **`print` spacing in LIT tests**: `print(a, b)` concatenates without spaces;
+  pass explicit `" "` separators (`print("ok:", ok)`).
 
 See [`.agents/AGENTS.md`](file:///.agents/AGENTS.md) for Part 2.

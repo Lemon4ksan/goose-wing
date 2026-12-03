@@ -1,12 +1,12 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 451 172416 121604 1374307 14934 -1 1395
+TOTAL 451 172420 121611 1374326 14936 -1 1395
 DIR . 8 498 503 2648 48 0
 DIR auth 24 5884 4684 48110 633 31
 DIR cli 6 2348 1828 19037 119 30
 DIR client 30 12913 8169 99751 572 51
 DIR cookie 8 3759 2619 29535 376 24
-DIR core 71 20570 14906 178985 2141 113
-DIR dns 6 1051 882 8334 184 10
+DIR core 71 20574 14913 179006 2143 113
+DIR dns 6 1051 882 8332 184 10
 DIR fingerprint 8 1906 1346 14413 218 19
 DIR grpc 11 3989 2841 30529 367 90
 DIR h1 5 1501 1179 12207 201 16
@@ -94,7 +94,7 @@ FILE core/url.goose 9 9 55 3 100 -1 0
 FILE dns/cache.goose 98 61 658 8 62 -1 2
 FILE dns/doh.goose 45 49 405 11 109 -1 0
 FILE dns/dot.goose 94 83 824 23 88 -1 5
-FILE dns/internal.goose 667 587 5260 97 88 -1 3
+FILE dns/internal.goose 667 587 5258 97 88 -1 3
 FILE dns/svcb.goose 47 30 334 18 64 -1 0
 FILE dns/wire.goose 100 72 853 27 72 -1 0
 FILE fingerprint/akamai.goose 251 173 1775 41 69 -1 1
@@ -409,9 +409,9 @@ FILE core/crypto/aes.goose 394 243 3036 32 62 -1 0
 FILE core/crypto/base64.goose 269 229 2633 16 85 -1 6
 FILE core/crypto/chacha.goose 262 192 2107 9 73 -1 0
 FILE core/crypto/csprng.goose 26 23 154 10 88 -1 0
-FILE core/crypto/ct.goose 135 109 1307 19 81 -1 3
+FILE core/crypto/ct.goose 135 109 1306 21 81 -1 3
 FILE core/crypto/ecdsa.goose 441 421 4697 45 95 -1 6
-FILE core/crypto/ed25519.goose 32 19 261 10 59 -1 0
+FILE core/crypto/ed25519.goose 36 26 283 10 72 -1 0
 FILE core/crypto/hpke.goose 261 176 1714 26 67 -1 0
 FILE core/crypto/hpke_internal.goose 227 162 1705 9 71 -1 1
 FILE core/crypto/md5.goose 9 9 56 5 100 -1 0

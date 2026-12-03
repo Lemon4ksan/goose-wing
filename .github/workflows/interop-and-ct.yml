@@ -31,14 +31,11 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install toolchain, Goose compiler, and h2spec
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
+
+      - name: Install h2spec
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake gcc g++ git curl ca-certificates
-          git clone --depth 1 https://github.com/aardappel/goose.git /tmp/goose
-          cmake -S /tmp/goose -B /tmp/goose/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build /tmp/goose/build -j 2
-          sudo ln -sf /tmp/goose/build/goose /usr/local/bin/goose
           mkdir -p tools/bin
           curl -sSL --retry 5 --retry-delay 2 --retry-connrefused \
             https://github.com/summerwind/h2spec/releases/download/v2.6.0/h2spec_linux_amd64.tar.gz \
@@ -61,14 +58,8 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install toolchain and Goose compiler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake gcc g++ git curl ca-certificates
-          git clone --depth 1 https://github.com/aardappel/goose.git /tmp/goose
-          cmake -S /tmp/goose -B /tmp/goose/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build /tmp/goose/build -j 2
-          sudo ln -sf /tmp/goose/build/goose /usr/local/bin/goose
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
 
       - name: Run local QUIC/H3 loopback suite
         run: |
@@ -90,17 +81,12 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install toolchain and Goose compiler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential binutils cmake gcc g++ git curl ca-certificates
-          git clone --depth 1 https://github.com/aardappel/goose.git /tmp/goose
-          cmake -S /tmp/goose -B /tmp/goose/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build /tmp/goose/build -j 2
-          sudo ln -sf /tmp/goose/build/goose /usr/local/bin/goose
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
 
-      - name: Install goose-lit v0.1.0
+      - name: Install binutils and goose-lit v0.1.0
         run: |
+          sudo apt-get install -y --no-install-recommends binutils
           curl -sSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/Lemon4ksan/goose-lit/releases/download/v0.1.0/goose-lit-v0.1.0-linux-x64.tar.gz | sudo tar -xz -C /usr/local/bin
           sudo chmod +x /usr/local/bin/goose-lit
 
@@ -132,14 +118,8 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install toolchain and Goose compiler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential clang cmake gcc g++ git curl ca-certificates
-          git clone --depth 1 https://github.com/aardappel/goose.git /tmp/goose
-          cmake -S /tmp/goose -B /tmp/goose/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build /tmp/goose/build -j 2
-          sudo ln -sf /tmp/goose/build/goose /usr/local/bin/goose
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
 
       - name: Install goose-lit v0.1.0
         run: |
@@ -171,14 +151,12 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install toolchain and Goose compiler
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
+
+      - name: Install OpenSSL headers
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake gcc g++ git curl ca-certificates openssl libssl-dev
-          git clone --depth 1 https://github.com/aardappel/goose.git /tmp/goose
-          cmake -S /tmp/goose -B /tmp/goose/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build /tmp/goose/build -j 2
-          sudo ln -sf /tmp/goose/build/goose /usr/local/bin/goose
+          sudo apt-get install -y --no-install-recommends openssl libssl-dev
 
       - name: Run cryptographic test vectors and offline X.509/PKI suites
         run: |
