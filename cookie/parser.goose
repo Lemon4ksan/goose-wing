@@ -142,17 +142,22 @@ struct CanonicalCookieURL {
     is_secure: bool       = false,
 }
 
-// Parses a URL into CanonicalCookieURL components, normalizing IPv6 brackets
+inline fn wing_cookie_internal::is_http_cookie_scheme(scheme: const u8[:]) -> bool {
+    return scheme.eq_ascii_fold("http") || scheme.eq_ascii_fold("https");
+}
+
+// Parses an HTTP/HTTPS URL into CanonicalCookieURL components, normalizing IPv6 brackets
 // and defaulting empty paths to '/' (RFC 6265bis).
+// Rejects non-HTTP(S) schemes and schemeless/relative inputs.
 //
 // Example:
 //   raw_url = "https://example.com/path"
-//   returns: CanonicalCookieURL { host: "example.com", path: "/path", .. }
+//   returns: CanonicalCookieURL { scheme: "https", host: "example.com", path: "/path", .. }
 fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
     var parsed_url = CanonicalCookieURL { .. };
     let parsed, url_err = core::parse_url(raw_url);
     if parsed.valid {
-        guard parsed_url.scheme.try_set(parsed.scheme()) else {
+        guard parsed.is_http_or_https() && parsed_url.scheme.try_set(parsed.scheme()) else {
             return CanonicalCookieURL { .. };
         }
         parsed_url.is_secure = parsed.is_secure_scheme();
@@ -175,8 +180,7 @@ fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
         return parsed_url;
     }
 
-    guard url_err == core::UrlParseError.RelativeWithoutBase
-        || url_err == core::UrlParseError.InputTooLong else {
+    guard url_err == core::UrlParseError.InputTooLong else {
         return CanonicalCookieURL { .. };
     }
 
@@ -191,7 +195,7 @@ fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
         parsed_url.is_secure = false;
         parsed_url.port = 80;
         rest_url = rest_url[7..];
-    } else if core::contains(rest_url, "://") {
+    } else {
         return CanonicalCookieURL { .. };
     }
 

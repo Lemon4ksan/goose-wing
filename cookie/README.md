@@ -323,10 +323,10 @@ fn parse_server_cookie_header<C>(raw_header: const u8[:], now_us: i64, out: C&, 
 fn parse_server_cookie_header<C>(raw_header: const u8[:], out: C&, max_cookies: i64 = 100)
 fn parse_server_cookie_header(raw_header: const u8[:]) -> CanonicalCookie[>..]
 fn get_server_cookie(cookies: const CanonicalCookie[:], name: const u8[:]) -> const u8[:]
-fn export_netscape<B>(jar: const CanonicalCookieJar&, out: B&)
+fn export_netscape<B>(jar: const CanonicalCookieJar&, out: B&) -> bool
 fn import_netscape(jar: CanonicalCookieJar&, content: const u8[:], now_us: i64) -> i64
 fn try_parse_netscape_cookie_line(raw_line: const u8[:]) -> CanonicalCookie, bool
-fn export_json<B>(jar: const CanonicalCookieJar&, out: B&)
+fn export_json<B>(jar: const CanonicalCookieJar&, out: B&) -> bool
 fn import_json(jar: CanonicalCookieJar&, json_text: const u8[:], now_us: i64) -> i64
 ```
 

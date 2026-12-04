@@ -23,6 +23,7 @@ import realtime.ws_live;
 import realtime.sse;
 import .redirect;
 import .client;
+import .stream_facade_internal;
 import .session.ssrf;
 import .session.tls_hop_internal;
 import .session.dns_dial_internal;
@@ -33,6 +34,7 @@ namespace http = wing_http;
 namespace net = wing_net;
 namespace realtime = wing_realtime;
 namespace security = wing_security;
+namespace tls = wing_tls;
 
 const LIVE_DEFAULT_TIMEOUT_MS: u32 = 10000;
 const LIVE_MAX_TIMEOUT_MS:     i64 = 600000;
@@ -120,14 +122,53 @@ fn format_live_basic_auth(user: const u8[:], pass: const u8[:], out: u8[..512]&)
     return out.try_append(b64[..]);
 }
 
+fn resolve_live_ech_for_tls(
+    sess:    const Session&,
+    sni:     const u8[:],
+    now_sec: i64,
+) -> u8[..512], bool {
+    guard sess.enable_ech || sess.auto_ech_discovery else {
+        return [], true;
+    }
+    let cached_ech, ok_cached = client_internal::lookup_cached_ech_config(sess.dns_cache, sni, now_sec);
+    if ok_cached && cached_ech.len > 0 {
+        guard sess.tls_backend != tls::TlsBackendKind.SystemOnly else { return [], false; }
+        return cached_ech, true;
+    }
+    let svcb_mandates = sess.auto_ech_discovery &&
+        client_internal::has_fresh_cached_https_ech_flag(sess.dns_cache, sni, now_sec);
+    guard sess.enable_ech || svcb_mandates else {
+        return [], true;
+    }
+    guard sess.tls_backend != tls::TlsBackendKind.SystemOnly else { return [], false; }
+    if sess.enable_doh && sess.auto_ech_discovery {
+        let disc_ech, ok_disc = client_internal::discover_ech_config_readonly(sess, sni);
+        if ok_disc && disc_ech.len > 0 {
+            return disc_ech, true;
+        }
+    }
+    return [], false;
+}
+
 fn upgrade_live_tls_fd(
     fd:         i64,
     sni:        const u8[:],
     sess:       const Session&,
     timeout_ms: u32,
+    ech_list:   const u8[:] = "",
 ) -> net::Transport, bool {
     let now_sec = div_euclid(effective_clock_us(sess), 1000000);
-    let tr, err = client_internal::establish_https_proxy_transport(sess, fd, sni, timeout_ms, now_sec);
+    var eff_ech: u8[..512] = [];
+    if ech_list.len > 0 {
+        guard eff_ech.try_set(ech_list) else { return net::Transport.Disconnected, false; }
+    } else {
+        let resolved_ech, ok_ech = resolve_live_ech_for_tls(sess, sni, now_sec);
+        guard ok_ech else { return net::Transport.Disconnected, false; }
+        eff_ech = resolved_ech;
+    }
+    let tr, _, err = client_internal::establish_https_transport(
+        sess, fd, sni, eff_ech[..], timeout_ms, now_sec, "http/1.1",
+    );
     return tr, http::ok(err);
 }
 
@@ -148,8 +189,11 @@ fn dial_live_http_connect_proxy(
         guard cerr == net::ConnectTunnelError.None else { net::tcp_close(pfd); return -1, false; }
         return pfd, true;
     }
-    var outer_tr, ok_ot = upgrade_live_tls_fd(pfd, proxy_host, sess, timeout_ms);
-    guard ok_ot else { net::tcp_close(pfd); return -1, false; }
+    let now_sec = div_euclid(effective_clock_us(sess), 1000000);
+    var outer_tr, err_ot = client_internal::establish_https_proxy_transport(
+        sess, pfd, proxy_host, timeout_ms, now_sec,
+    );
+    guard http::ok(err_ot) else { net::tcp_close(pfd); return -1, false; }
     let cerr = net::http_connect_transport_handshake(
         outer_tr, target_host, target_port, pauth, "goose-wing/0.1", timeout_ms,
     );
@@ -299,14 +343,20 @@ fn dial_live_transport(
             }
         }
     }
+    let sni = if sni_override.len > 0 { sni_override } else { target_host };
+    var ech_list: u8[..512] = [];
+    if use_tls {
+        let resolved_ech, ok_ech = resolve_live_ech_for_tls(sess, sni, now_sec);
+        guard ok_ech else { return net::Transport.Disconnected, false; }
+        ech_list = resolved_ech;
+    }
     let timeout_ms = resolve_live_connect_timeout_ms(sess);
     let fd = dial_live_hop_fd(sess, target_host, target_port, use_tls, timeout_ms);
     guard fd > 0 else { return net::Transport.Disconnected, false; }
     if !use_tls {
         return net::Transport.Tcp { fd: fd }, true;
     }
-    let sni = if sni_override.len > 0 { sni_override } else { target_host };
-    let tr, ok_t = upgrade_live_tls_fd(fd, sni, sess, timeout_ms);
+    let tr, ok_t = upgrade_live_tls_fd(fd, sni, sess, timeout_ms, ech_list[..]);
     guard ok_t else { net::fd_close(fd); return net::Transport.Disconnected, false; }
     return tr, true;
 }

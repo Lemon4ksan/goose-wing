@@ -431,7 +431,7 @@ fn append_site_partition_key<B>(
 ) -> bool {
     let eff_sch = if scheme.len > 0 { scheme } else { fallback_sch };
     guard eff_sch.len > 0 else { return false; }
-    var etld: u8[..128] = [];
+    var etld: u8[..256] = [];
     if extract_etld {
         cookie::extract_etld_plus_one(raw_host, etld);
     }
