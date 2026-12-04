@@ -1,10 +1,10 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 451 174292 123178 1389624 15017 -1 1381
+TOTAL 451 174457 123278 1390889 15025 -1 1381
 DIR . 8 498 503 2648 48 0
 DIR auth 24 5884 4684 48110 633 31
 DIR cli 6 2348 1828 19037 119 30
-DIR client 30 13026 8230 100530 572 51
-DIR cookie 8 3781 2637 29708 382 24
+DIR client 30 13120 8298 101281 577 51
+DIR cookie 8 3852 2669 30222 385 24
 DIR core 71 20741 15075 180338 2166 113
 DIR dns 6 1051 882 8332 184 10
 DIR fingerprint 8 1906 1346 14413 218 19
@@ -65,22 +65,22 @@ FILE client/client.goose 1012 602 8460 87 59 -1 0
 FILE client/contract.goose 268 150 2203 26 56 -1 0
 FILE client/interceptor.goose 329 177 2164 16 54 -1 0
 FILE client/internal.goose 458 270 3407 21 59 -1 6
-FILE client/live_realtime.goose 621 484 5100 33 78 -1 2
+FILE client/live_realtime.goose 670 519 5479 33 77 -1 2
 FILE client/policy.goose 67 42 451 10 63 -1 0
 FILE client/redirect.goose 282 123 1559 34 44 -1 0
 FILE client/replay_guard.goose 25 16 136 9 64 -1 0
 FILE client/response_stream.goose 156 123 1204 9 79 -1 0
 FILE client/stream.goose 410 259 3145 51 63 -1 2
-FILE client/stream_facade_internal.goose 661 463 5154 25 70 -1 16
+FILE client/stream_facade_internal.goose 677 478 5310 28 71 -1 16
 FILE client/telemetry.goose 81 58 634 11 72 -1 0
 FILE cookie/canonical.goose 416 293 3078 47 70 -1 0
 FILE cookie/constants.goose 84 44 471 27 52 -1 0
-FILE cookie/engine.goose 1044 578 7716 47 55 -1 9
+FILE cookie/engine.goose 1049 578 7766 47 55 -1 9
 FILE cookie/limits.goose 76 67 644 25 88 -1 0
-FILE cookie/parser.goose 717 582 6134 99 81 -1 9
-FILE cookie/policy.goose 298 202 2153 37 68 -1 0
+FILE cookie/parser.goose 719 583 6156 100 81 -1 9
+FILE cookie/policy.goose 296 201 2151 37 68 -1 0
 FILE cookie/psl.goose 408 320 3347 42 78 -1 0
-FILE cookie/store.goose 738 551 6165 58 75 -1 6
+FILE cookie/store.goose 804 583 6609 60 73 -1 6
 FILE core/bytes.goose 10 10 62 10 100 -1 0
 FILE core/compress.goose 10 10 62 17 100 -1 0
 FILE core/crypto.goose 14 14 90 13 100 -1 0
@@ -376,10 +376,10 @@ FILE client/session/dns_dial_internal.goose 1030 662 8062 10 64 -1 2
 FILE client/session/exec.goose 97 72 760 10 74 -1 5
 FILE client/session/h1_h2_internal.goose 842 550 6130 5 65 -1 5
 FILE client/session/h3_internal.goose 122 104 1043 5 85 -1 0
-FILE client/session/h3_quic_internal.goose 838 586 7389 12 70 -1 6
+FILE client/session/h3_quic_internal.goose 854 595 7500 13 70 -1 6
 FILE client/session/hop_auth_internal.goose 699 464 5468 12 66 -1 0
 FILE client/session/hop_context_internal.goose 661 360 4875 26 54 -1 1
-FILE client/session/hop_dispatch_internal.goose 480 272 3675 4 57 -1 3
+FILE client/session/hop_dispatch_internal.goose 481 273 3697 4 57 -1 3
 FILE client/session/mock.goose 31 19 271 4 61 -1 0
 FILE client/session/pipeline_internal.goose 754 342 4911 5 45 -1 0
 FILE client/session/realtime_internal.goose 234 151 1748 9 65 -1 0
@@ -387,7 +387,7 @@ FILE client/session/response_stream_internal.goose 813 595 6834 25 73 -1 1
 FILE client/session/ssrf.goose 37 31 249 3 84 -1 0
 FILE client/session/stage_bricks_internal.goose 578 294 4035 11 51 -1 0
 FILE client/session/stages.goose 152 76 1056 20 50 -1 0
-FILE client/session/tls_hop_internal.goose 502 336 4091 15 67 -1 1
+FILE client/session/tls_hop_internal.goose 514 344 4174 16 67 -1 1
 FILE client/session/verbs.goose 245 155 2126 22 63 -1 1
 FILE core/bytes/case.goose 163 104 2089 27 64 -1 3
 FILE core/bytes/format.goose 155 116 1609 14 75 -1 0

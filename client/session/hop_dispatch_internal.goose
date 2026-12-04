@@ -397,7 +397,8 @@ fn execute_live_network_hop(
     if !proxy_chain.is_direct {
         net::sanitize_tunnel_headers_for_origin(ctx.headers);
     }
-    if has_h3 && proxy_chain.is_direct && session.enable_protocol_racing &&
+    let allow_h3_race = !(is_https && (session.enable_ech || ech_list.len > 0));
+    if has_h3 && allow_h3_race && proxy_chain.is_direct && session.enable_protocol_racing &&
         try_race_live_h3_hop(session, ctx, current_url, origin_buf, h3_ep, now_sec, resp) {
         return http::Error { .. };
     }

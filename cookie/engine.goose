@@ -175,7 +175,8 @@ fn get(
     partition_key: const u8[:]   = "",
 ) -> const u8[:] {
     let parsed_url = parse_canonical_cookie_url(req_url);
-    guard parsed_url.host.len > 0 else { return ""; }
+    guard cookie_internal::is_http_cookie_scheme(parsed_url.scheme[..])
+        && parsed_url.host.len > 0 else { return ""; }
     var best_idx: i64  = 0;
     var has_best: bool = false;
     for &cookie_val, idx in jar.cookies {
@@ -292,15 +293,15 @@ fn wing_cookie_internal::assign_partition_key(
     }
 
     let sch = if parsed_url.is_secure { "https" } else { "http" };
-    var etld: u8[..128] = [];
+    var etld: u8[..256] = [];
     cookie::extract_etld_plus_one(parsed_url.host[..], etld);
-    let host_part = if etld.len > 0 { etld[..] } else { parsed_url.host[..] };
+    guard etld.len > 0 else { return false; }
 
     var committed = false;
     defer if !committed { parsed_cookie.partition_key.clear(); };
     guard parsed_cookie.partition_key.try_set(sch)
         && parsed_cookie.partition_key.try_append("://")
-        && parsed_cookie.partition_key.try_append(host_part) else {
+        && parsed_cookie.partition_key.try_append(etld[..]) else {
         return false;
     }
     committed = true;
@@ -321,7 +322,8 @@ fn set_cookie_header(
     partition_key:  const u8[:] = "",
 ) -> bool {
     let parsed_url = parse_canonical_cookie_url(req_url);
-    guard parsed_url.host.len > 0 else { return false; }
+    guard cookie_internal::is_http_cookie_scheme(parsed_url.scheme[..])
+        && parsed_url.host.len > 0 else { return false; }
     var def_path: u8[..256] = [];
     compute_default_path(parsed_url.path[..], def_path);
 
@@ -399,7 +401,8 @@ fn build_cookie_header<B>(
     out:           B&,
 ) {
     let parsed_url = parse_canonical_cookie_url(req_url);
-    guard parsed_url.host.len > 0 else { return; }
+    guard cookie_internal::is_http_cookie_scheme(parsed_url.scheme[..])
+        && parsed_url.host.len > 0 else { return; }
     var matched_indices: u16[..180] = [];
     jar.get_canonical_cookies_for_request(
         parsed_url.host[..],
@@ -424,7 +427,8 @@ fn build_request_cookie_header<B>(
     out:           B&,
 ) {
     let parsed_url = parse_canonical_cookie_url(req_url);
-    guard parsed_url.host.len > 0 else { return; }
+    guard cookie_internal::is_http_cookie_scheme(parsed_url.scheme[..])
+        && parsed_url.host.len > 0 else { return; }
     var matched_indices: u16[..180] = [];
     jar.get_canonical_cookies_for_request(
         parsed_url.host[..],
@@ -450,7 +454,8 @@ fn get_canonical_cookies_for_request(
     access:        AccessOptions = AccessOptions { .. },
 ) {
     let parsed_url = parse_canonical_cookie_url(req_url);
-    guard parsed_url.host.len > 0 else {
+    guard cookie_internal::is_http_cookie_scheme(parsed_url.scheme[..])
+        && parsed_url.host.len > 0 else {
         out_indices.clear();
         return;
     }

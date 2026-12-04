@@ -278,6 +278,20 @@ fn lookup_cached_ech_config(
     return ech, false;
 }
 
+// Checks whether `dns_cache` holds a fresh HTTPS SVCB record advertising ECH for `domain`.
+fn has_fresh_cached_https_ech_flag(
+    dns_cache: const dns::Cache&,
+    domain:    const u8[:],
+    now_sec:   i64,
+) -> bool {
+    let cached, cache_status = dns_cache.lookup(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
+    guard cached && cache_status == dns::CacheStatus.Fresh else { return false; }
+    for &rec in cached.https_records {
+        if rec.has_ech { return true; }
+    }
+    return false;
+}
+
 fn resolve_tls_backend_route(backend: tls::TlsBackendKind, pure_only_opts: bool) -> bool, http::Error {
     if backend == tls::TlsBackendKind.SystemOnly && pure_only_opts {
         return false,

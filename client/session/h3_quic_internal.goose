@@ -767,6 +767,17 @@ fn h3_quic_open_udp_socket(st: H3QuicHopState&, chosen_ip: const u8[:], target_p
     return st.ep >= 0 && net::epoll_add(st.ep, st.fd, net::EPOLL_READ, 1);
 }
 
+// QUIC TLS 1.3 emits plaintext SNI in Initial ClientHello; block encrypted H3 whenever ECH applies.
+fn is_h3_quic_blocked_by_ech(
+    session:  const client::Session&,
+    host_str: const u8[:],
+    now_sec:  i64,
+) -> bool {
+    if session.enable_ech { return true; }
+    return session.auto_ech_discovery &&
+        has_fresh_cached_https_ech_flag(session.dns_cache, host_str, now_sec);
+}
+
 fn h3_quic_start_tls_handshake(
     st:          H3QuicHopState&,
     session:     const client::Session&,
@@ -777,6 +788,7 @@ fn h3_quic_start_tls_handshake(
     crypto_buf:  u8[>..]&,
 ) -> bool {
     let host_str = current_url.hostname();
+    guard !is_h3_quic_blocked_by_ech(session, host_str, now_sec) else { return false; }
     let host_is_hsts = session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
     let eff_insecure = session.insecure_skip_verify && !host_is_hsts;
     var tls_cfg = tls::ClientHandshakeConfig { .. };
@@ -805,6 +817,7 @@ fn h3_quic_init_transport(
     now_sec:     i64,
     crypto_buf:  u8[>..]&,
 ) -> bool {
+    guard !is_h3_quic_blocked_by_ech(session, current_url.hostname(), now_sec) else { return false; }
     guard h3_quic_open_udp_socket(st, chosen_ip, target_port) else { return false; }
     var cids: u8[16] = [0; 16];
     guard core::csprng_fill(cids[..]) else { return false; }
@@ -898,12 +911,17 @@ fn execute_live_h3_hop(
     now_sec:     i64,
     resp:        http::Response&,
 ) -> bool {
+    if current_url.is_secure_scheme() {
+        guard session.tls_backend != tls::TlsBackendKind.SystemOnly &&
+            !is_h3_quic_blocked_by_ech(session, current_url.hostname(), now_sec) else {
+            return false;
+        }
+    }
     var chosen_ip: u8[..128] = [];
     let target_port, ok_ip = resolve_h3_target_ip(session, current_url, h3_ep, now_sec, chosen_ip);
     guard ok_ip else { return false; }
 
     if current_url.is_secure_scheme() {
-        guard session.tls_backend != tls::TlsBackendKind.SystemOnly else { return false; }
         return execute_encrypted_h3_quic_hop(session, ctx, current_url, chosen_ip[..], target_port, now_sec, resp);
     }
     return execute_cleartext_h3_datagram_hop(session, ctx, current_url, chosen_ip[..], target_port, resp);

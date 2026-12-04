@@ -560,7 +560,7 @@ fn execute_doh_live_request(
 // Dispatches a DNS-over-HTTPS wire query using an isolated HTTP client transport
 // to ensure application credentials, custom headers, and interceptors do not leak to public resolvers.
 fn doh_query(
-    session: client::Session&,
+    session: const client::Session&,
     domain:  const u8[:],
     qtype:   u16,
     tx_id:   u16,
@@ -616,6 +616,27 @@ fn doh_query(
     let expected_tx_id: u16 = if session.doh.use_post { tx_id } else { 0 };
     guard parsed.tx_id == expected_tx_id else { return dns::Response { .. }, false; }
     return parsed, true;
+}
+
+// Performs read-only DoH Type 65 ECH discovery without mutating `session.dns_cache`.
+// Skips IP literals per RFC 9460.
+fn discover_ech_config_readonly(
+    session: const client::Session&,
+    domain:  const u8[:],
+) -> u8[..512], bool {
+    var ech: u8[..512] = [];
+    guard session.enable_doh && session.auto_ech_discovery else { return ech, false; }
+    let _, is_ip = core::parse_ip_addr(domain);
+    guard !is_ip else { return ech, false; }
+
+    // RFC 8484 Section 4.1: DoH clients SHOULD set DNS ID to 0 for maximum HTTP cacheability.
+    let dns_resp, ok_doh = doh_query(session, domain, rfc::DNS_QTYPE_HTTPS, 0);
+    guard ok_doh else { return ech, false; }
+    for &rec in dns_resp.https_records {
+        guard rec.has_ech && rec.ech_config_list.len > 0 else { continue; }
+        return ech, ech.try_set(rec.ech_config_list[..]);
+    }
+    return ech, false;
 }
 
 fn discover_and_cache_ech_config(

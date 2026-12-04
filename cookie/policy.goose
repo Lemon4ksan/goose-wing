@@ -228,7 +228,8 @@ fn wing_cookie_internal::validate_security_prefixes(
 fn site_for_cookies_from_url(url: const u8[:]) -> http::SiteForCookies {
     let parsed = parse_canonical_cookie_url(url);
     var site = http::SiteForCookies { schemefully_same: true, is_null: false, .. };
-    guard parsed.scheme.len > 0 && site.scheme.try_set(parsed.scheme[..]) else {
+    guard cookie_internal::is_http_cookie_scheme(parsed.scheme[..])
+        && site.scheme.try_set(parsed.scheme[..]) else {
         return null_site_for_cookies();
     }
     guard cookie_internal::extract_site_domain(parsed.host[..], site.registrable_domain) else {
@@ -239,8 +240,7 @@ fn site_for_cookies_from_url(url: const u8[:]) -> http::SiteForCookies {
 
 fn site_for_cookies_from_parsed_url(url_val: const core::Url&) -> http::SiteForCookies {
     var site = http::SiteForCookies { schemefully_same: true, is_null: false, .. };
-    let scheme_slice = url_val.scheme();
-    guard scheme_slice.len > 0 && site.scheme.try_set(scheme_slice) else {
+    guard url_val.is_http_or_https() && site.scheme.try_set(url_val.scheme()) else {
         return null_site_for_cookies();
     }
     guard cookie_internal::extract_site_domain(url_val.hostname(), site.registrable_domain) else {
@@ -278,7 +278,9 @@ fn compare_with_frame_tree_site_and_revise(site: http::SiteForCookies&, frame_ur
     guard !site.is_null else { return; }
     let frame_site = site_for_cookies_from_url(frame_url);
 
-    if frame_site.is_null || !site.registrable_domain[..].eq_ascii_fold(frame_site.registrable_domain[..]) {
+    if frame_site.is_null
+        || !cookie_internal::is_http_cookie_scheme(site.scheme[..])
+        || !site.registrable_domain[..].eq_ascii_fold(frame_site.registrable_domain[..]) {
         site.is_null = true;
         site.schemefully_same = false;
         site.scheme.clear();
@@ -297,11 +299,7 @@ fn compute_site_for_cookies_with_ancestors(
     ancestor_urls: const u8[:][:],
     is_sandboxed:  bool = false,
 ) -> http::SiteForCookies {
-    if is_sandboxed ||
-       top_url.starts_with_fold("data:") ||
-       top_url.starts_with_fold("about:") ||
-       top_url.starts_with_fold("javascript:") ||
-       top_url.starts_with_fold("blob:") {
+    guard !is_sandboxed else {
         return null_site_for_cookies();
     }
 
@@ -317,7 +315,7 @@ fn compute_site_for_cookies_with_ancestors(
 }
 
 fn is_first_party(site: const http::SiteForCookies&, req_url: const u8[:], compute_schemefully: bool = true) -> bool {
-    guard !site.is_null else { return false; }
+    guard !site.is_null && cookie_internal::is_http_cookie_scheme(site.scheme[..]) else { return false; }
     if compute_schemefully && !site.schemefully_same { return false; }
 
     let req_site = site_for_cookies_from_url(req_url);
