@@ -841,6 +841,25 @@ fn dispatch_server_request_with_stage<UserStage>(
     return outcome;
 }
 
+// Probes a buffered RFC 9112 Section 7.1 chunked body slice; returns true when complete or malformed.
+fn is_chunked_body_ready(chunk_slice: const u8[:]) -> bool {
+    var cur: i64 = 0;
+    loop {
+        let csize, err = http::read_chunk_size_line(chunk_slice, cur);
+        if err == http::ChunkedDecodeError.UnexpectedEof { return false; }
+        guard err == http::ChunkedDecodeError.None && csize <= (MAX_SERVER_BODY_LIMIT as u64) else { return true; }
+        if csize == 0 {
+            let tr_err = http::parse_chunked_trailers(chunk_slice, cur);
+            return tr_err != http::ChunkedDecodeError.UnexpectedEof;
+        }
+        let sz_i = csize as i64;
+        if chunk_slice.len - cur < sz_i + 2 { return false; }
+        let end_data = cur + sz_i;
+        guard chunk_slice[end_data] == '\r' && chunk_slice[end_data + 1] == '\n' else { return true; }
+        cur = end_data + 2;
+    }
+}
+
 // Probes buffered HTTP/1.1 wire bytes after `\r\n\r\n` (`hdr_end`) to check if the full request body has arrived.
 // Returns true immediately on header parse errors or smuggling conflicts so the main parser emits 400 Bad Request.
 fn is_http1_request_ready(in_buf: const u8[:], hdr_end: i64) -> bool {
@@ -854,31 +873,11 @@ fn is_http1_request_ready(in_buf: const u8[:], hdr_end: i64) -> bool {
     }
     let has_te = (tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0;
     let has_cl = (tracker.mask & http::HDR_PRESENCE_CONTENT_LENGTH) != 0;
-    if has_te && has_cl {
-        return true;
-    }
-    if has_cl {
-        return in_buf.len >= core::add_sat_i64(body_start, tracker.parsed_cl);
-    }
-    if has_te {
-        guard body_start <= in_buf.len else { return false; }
-        let chunk_slice = in_buf[body_start..];
-        var cur: i64 = 0;
-        loop {
-            let csize, err = http::read_chunk_size_line(chunk_slice, cur);
-            if err == http::ChunkedDecodeError.UnexpectedEof { return false; }
-            guard err == http::ChunkedDecodeError.None && csize <= (MAX_SERVER_BODY_LIMIT as u64) else { return true; }
-            if csize == 0 {
-                let tr_err = http::parse_chunked_trailers(chunk_slice, cur);
-                return tr_err != http::ChunkedDecodeError.UnexpectedEof;
-            }
-            let sz_i = csize as i64;
-            if cur + sz_i + 2 > chunk_slice.len { return false; }
-            guard chunk_slice[cur + sz_i] == '\r' && chunk_slice[cur + sz_i + 1] == '\n' else { return true; }
-            cur += sz_i + 2;
-        }
-    }
-    return true;
+    if has_te && has_cl { return true; }
+    if has_cl { return in_buf.len >= core::add_sat_i64(body_start, tracker.parsed_cl); }
+    guard has_te else { return true; }
+    guard body_start <= in_buf.len else { return false; }
+    return is_chunked_body_ready(in_buf[body_start..]);
 }
 
 // Appends `recvd` bytes from `chunk` into `in_buf` if valid and within 16 MB wire limit.
@@ -1494,7 +1493,7 @@ fn serve_static_mmap_file<B>(
     let prev_len = wire_out.len;
     var committed = false;
     defer if !committed { wire_out.resize(prev_len); };
-    wire_out.append(hdr_buf[..]);
+    guard wire_out.try_append(hdr_buf[..]) else { return false; }
 
     var chunk_buf: u8[4096] = [0; 4096];
     var offset:    u64      = 0;
@@ -1503,7 +1502,7 @@ fn serve_static_mmap_file<B>(
         let ask = min(rem, 4096);
         let n, r_ok = mf.mmap_file_read(offset, chunk_buf[..(ask as i64)]);
         guard r_ok && n > 0 else { break; }
-        wire_out.append(chunk_buf[..n]);
+        guard wire_out.try_append(chunk_buf[..n]) else { return false; }
         offset = offset + (n as u64);
     }
     committed = server_internal::verify_mmap_transfer_complete(offset, mf.size, prev_len, hdr_buf.len, wire_out.len);
