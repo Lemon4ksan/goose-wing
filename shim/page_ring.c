@@ -300,7 +300,7 @@ void wing_page_ring_destroy(uint64_t handle) {
 int64_t wing_page_ring_peek(uint64_t handle, uint64_t head_offset, wing_bytes_rw dst) {
     if (!handle || !dst.data || dst.len <= 0) return 0;
     wing_page_ring_t *ring = (wing_page_ring_t *)(uintptr_t)handle;
-    if (!ring->base) return -1;
+    if (!ring->base || ring->capacity == 0) return -1;
 
     size_t to_read = (size_t)dst.len;
     if (to_read > ring->capacity) {
@@ -311,6 +311,38 @@ int64_t wing_page_ring_peek(uint64_t handle, uint64_t head_offset, wing_bytes_rw
     // Mirrored mapping guarantees [base + off ... base + off + to_read] is valid contiguous virtual memory!
     memcpy(dst.data, ring->base + off, to_read);
     return (int64_t)to_read;
+}
+
+int64_t wing_page_ring_write(uint64_t handle, uint64_t tail_offset, wing_bytes_ro src) {
+    if (!handle || !src.data || src.len <= 0) return 0;
+    wing_page_ring_t *ring = (wing_page_ring_t *)(uintptr_t)handle;
+    if (!ring->base || ring->capacity == 0) return -1;
+
+    size_t cap = (size_t)ring->capacity;
+    const uint8_t *src_ptr = src.data;
+    size_t to_write = (size_t)src.len;
+    uint64_t eff_tail = tail_offset;
+    if (to_write > cap) {
+        size_t skip = to_write - cap;
+        src_ptr += skip;
+        eff_tail += (uint64_t)skip;
+        to_write = cap;
+    }
+
+    uint32_t off = (uint32_t)(eff_tail % ring->capacity);
+    // Mirrored mapping guarantees [base + off ... base + off + to_write] is contiguous virtual memory.
+    memcpy(ring->base + off, src_ptr, to_write);
+#if defined(__wasm__)
+    if ((size_t)off + to_write > cap) {
+        size_t first = cap - (size_t)off;
+        size_t wrapped = to_write - first;
+        memcpy(ring->base + cap + off, ring->base + off, first);
+        memcpy(ring->base, ring->base + cap, wrapped);
+    } else {
+        memcpy(ring->base + cap + off, ring->base + off, to_write);
+    }
+#endif
+    return src.len;
 }
 
 int32_t wing_page_ring_recv(uint64_t handle, uint64_t tail_offset, uint32_t max_len, int64_t sock_fd,

@@ -196,6 +196,70 @@ fn test_page_ring_lifecycle(t: lit::T&) {
         core::page_ring_close(pr);
         sub.assert_false(pr.is_open);
     };
+
+    t.run("PageRingBuffer 1W/NR DVR Write, Wraparound, and Overrun") { sub =>
+        var pr = core::PageRingBuffer { .. };
+        sub.assert_true(core::page_ring_init(pr, 65536));
+        defer core::page_ring_close(pr);
+
+        let cap = pr.capacity as u64;
+        var chunk: u8[4096] = [0; 4096];
+        // Write 15 * 4096 = 61440 bytes (leaves 4096 bytes before wraparound)
+        for blk in 15 {
+            for i in 4096 { chunk[i] = ((blk + 1) & 0xFF) as u8; }
+            sub.assert_eq(core::page_ring_write(pr, chunk[..]), 4096);
+        }
+        sub.assert_eq(pr.total_written, 61440);
+        sub.assert_eq(core::page_ring_oldest_offset(pr), 0);
+
+        // Two independent readers at different timestamps before wraparound
+        var r1_buf: u8[16] = [0; 16];
+        let n1, st1 = core::page_ring_peek_at(pr, 0, r1_buf[..]);
+        sub.assert_eq(n1, 16);
+        sub.assert_true(st1 == core::PageRingReadStatus.Ok && r1_buf[0] == 1 && r1_buf[15] == 1);
+
+        var r2_buf: u8[16] = [0; 16];
+        let n2, st2 = core::page_ring_peek_at(pr, 40960, r2_buf[..]);
+        sub.assert_eq(n2, 16);
+        sub.assert_true(st2 == core::PageRingReadStatus.Ok && r2_buf[0] == 11);
+
+        // Caught-up reader returns Empty; future offset returns Invalid
+        let ne, ste = core::page_ring_peek_at(pr, pr.total_written, r1_buf[..]);
+        sub.assert_eq(ne, 0);
+        sub.assert_true(ste == core::PageRingReadStatus.Empty);
+        let nf, stf = core::page_ring_peek_at(pr, pr.total_written + 1, r1_buf[..]);
+        sub.assert_eq(nf, 0);
+        sub.assert_true(stf == core::PageRingReadStatus.Invalid);
+
+        // Write 3 more 4096-byte chunks -> wraps past 65536 (total_written = 73728, oldest = 8192)
+        for blk in 3 {
+            for i in 4096 { chunk[i] = ((16 + blk) & 0xFF) as u8; }
+            sub.assert_eq(core::page_ring_write(pr, chunk[..]), 4096);
+        }
+        sub.assert_eq(pr.total_written, 73728);
+        sub.assert_eq(core::page_ring_oldest_offset(pr), 73728 - cap);
+        sub.assert_eq(pr.count, cap);
+
+        // Slow reader at offset 0 was lapped -> Overrun
+        let no, sto = core::page_ring_peek_at(pr, 0, r1_buf[..]);
+        sub.assert_eq(no, 0);
+        sub.assert_true(sto == core::PageRingReadStatus.Overrun);
+
+        // Contiguous cross-wraparound read across the physical ring boundary (65532..65544)
+        var wrap_buf: u8[12] = [0; 12];
+        let nw, stw = core::page_ring_peek_at(pr, 65532, wrap_buf[..]);
+        sub.assert_eq(nw, 12);
+        sub.assert_true(stw == core::PageRingReadStatus.Ok);
+        sub.assert_eq(wrap_buf[0], 16);
+        sub.assert_eq(wrap_buf[3], 16);
+        sub.assert_eq(wrap_buf[4], 17);
+        sub.assert_eq(wrap_buf[11], 17);
+
+        // Single-reader peek reflects the new oldest byte after tail overwrite
+        let np = core::page_ring_peek(pr, r2_buf[..]);
+        sub.assert_eq(np, 16);
+        sub.assert_eq(r2_buf[0], 3);
+    };
 }
 
 fn main() {

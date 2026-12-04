@@ -24,6 +24,12 @@ extern fn native_page_ring_peek(
     dst:         u8[:],
 ) -> i64 = "wing_page_ring_peek";
 
+extern fn native_page_ring_write(
+    handle:      u64,
+    tail_offset: u64,
+    src:         const u8[:],
+) -> i64 = "wing_page_ring_write";
+
 extern fn native_page_ring_recv(
     handle:      u64,
     tail_offset: u64,
@@ -32,14 +38,23 @@ extern fn native_page_ring_recv(
     timeout_ms:  u32,
 ) -> i32 = "wing_page_ring_recv";
 
+// Outcome of an absolute-offset read in 1-writer / N-readers DVR mode.
+enum PageRingReadStatus {
+    Ok,
+    Empty,
+    Overrun,
+    Invalid,
+}
+
 // Page-mirrored ring buffer state descriptor.
 struct PageRingBuffer {
-    handle:   u64  = 0,
-    capacity: u32  = 0,
-    head:     u64  = 0,
-    tail:     u64  = 0,
-    count:    u64  = 0,
-    is_open:  bool = false,
+    handle:        u64  = 0,
+    capacity:      u32  = 0,
+    head:          u64  = 0,
+    tail:          u64  = 0,
+    count:         u64  = 0,
+    total_written: u64  = 0,
+    is_open:       bool = false,
 }
 
 // Allocates hardware page-mirrored buffer with at least min_cap bytes.
@@ -58,6 +73,7 @@ fn page_ring_init(pr: PageRingBuffer&, min_cap: u32 = 65536) -> bool {
     pr.head = 0;
     pr.tail = 0;
     pr.count = 0;
+    pr.total_written = 0;
     pr.is_open = true;
     return true;
 }
@@ -72,6 +88,7 @@ fn page_ring_close(pr: PageRingBuffer&) {
     pr.head = 0;
     pr.tail = 0;
     pr.count = 0;
+    pr.total_written = 0;
     pr.is_open = false;
 }
 
@@ -81,11 +98,20 @@ inline fn page_ring_available(pr: const PageRingBuffer&) -> i64 {
     return (pr.capacity - pr.count) as i64;
 }
 
+// Returns the earliest valid monotonic byte offset still retained in the ring.
+inline fn page_ring_oldest_offset(pr: const PageRingBuffer&) -> u64 {
+    guard pr.is_open && pr.capacity > 0 else { return 0; }
+    let cap = pr.capacity as u64;
+    if pr.total_written <= cap { return 0; }
+    return pr.total_written - cap;
+}
+
 // Resets read and write cursors without reallocating virtual memory.
 fn page_ring_clear(pr: PageRingBuffer&) {
     pr.head = 0;
     pr.tail = 0;
     pr.count = 0;
+    pr.total_written = 0;
 }
 
 inline fn ring_advance_cursor(current_pos: u64, delta: u64, ring_cap: u32) -> u64 {
@@ -94,11 +120,60 @@ inline fn ring_advance_cursor(current_pos: u64, delta: u64, ring_cap: u32) -> u6
     return ((current_pos % cap) + (delta % cap)) % cap;
 }
 
+// Appends `data` to the mirrored ring, overwriting the oldest bytes when full
+// (1-writer / N-readers DVR streaming mode). Returns bytes written, or -1 if closed.
+fn page_ring_write(pr: PageRingBuffer&, data: const u8[:]) -> i64 {
+    guard pr.is_open && pr.capacity > 0 else { return -1; }
+    guard data.len > 0 else { return 0; }
+
+    let written = native_page_ring_write(pr.handle, pr.tail, data);
+    guard written > 0 else { return written; }
+
+    let w = written as u64;
+    let cap = pr.capacity as u64;
+    pr.tail = ring_advance_cursor(pr.tail, w, pr.capacity);
+    pr.total_written += w;
+    if w >= cap {
+        pr.head = pr.tail;
+        pr.count = cap;
+    } else if pr.count + w > cap {
+        let drop_n = (pr.count + w) - cap;
+        pr.head = ring_advance_cursor(pr.head, drop_n, pr.capacity);
+        pr.count = cap;
+    } else {
+        pr.count += w;
+    }
+    return written;
+}
+
 // Inspects bytes without advancing read cursor.
 fn page_ring_peek(pr: const PageRingBuffer&, dst: u8[:]) -> i64 {
     guard pr.is_open && pr.count > 0 && dst.len > 0 else { return 0; }
     let to_read = min(dst.len, pr.count as i64);
     return native_page_ring_peek(pr.handle, pr.head, dst[..to_read]);
+}
+
+// Reads up to `dst.len` bytes starting at monotonic `abs_offset` into `dst` without
+// mutating `pr`. Reports `Overrun` if the writer lapped `abs_offset` by more than `capacity`.
+fn page_ring_peek_at(
+    pr:         const PageRingBuffer&,
+    abs_offset: u64,
+    dst:        u8[:],
+) -> i64, PageRingReadStatus {
+    guard pr.is_open && pr.capacity > 0 && dst.len > 0 else {
+        return 0, PageRingReadStatus.Invalid;
+    }
+    guard abs_offset <= pr.total_written else { return 0, PageRingReadStatus.Invalid; }
+    guard abs_offset >= page_ring_oldest_offset(pr) else { return 0, PageRingReadStatus.Overrun; }
+
+    let avail = pr.total_written - abs_offset;
+    guard avail > 0 else { return 0, PageRingReadStatus.Empty; }
+
+    let to_read = min(dst.len, avail as i64);
+    let phys_off = abs_offset % (pr.capacity as u64);
+    let n = native_page_ring_peek(pr.handle, phys_off, dst[..to_read]);
+    guard n >= 0 else { return 0, PageRingReadStatus.Invalid; }
+    return n, PageRingReadStatus.Ok;
 }
 
 // Advances read cursor, discarding n bytes.
@@ -124,8 +199,10 @@ fn page_ring_recv(
     let limit = if max_len > 0 { min(max_len, avail as u32) } else { avail as u32 };
     let recvd = native_page_ring_recv(pr.handle, pr.tail, limit, sock_fd, timeout_ms);
     if recvd > 0 {
-        pr.tail = ring_advance_cursor(pr.tail, recvd as u64, pr.capacity);
-        pr.count += recvd as u64;
+        let r = recvd as u64;
+        pr.tail = ring_advance_cursor(pr.tail, r, pr.capacity);
+        pr.count += r;
+        pr.total_written += r;
     }
     return recvd;
 }

@@ -71,6 +71,7 @@ fn apply_client_config_knobs(c: client::Client&, cfg: const client::Config&) {
     c.http2_prior_knowledge = cfg.http2_prior_knowledge;
     c.auto_decompress = cfg.auto_decompress;
     c.max_response_body_bytes = max(cfg.max_response_body_bytes, 0);
+    c.unlimited_response_stream = cfg.unlimited_response_stream;
     c.verify_content_digest = cfg.verify_content_digest;
     c.enable_early_data = cfg.enable_early_data;
     c.enable_har_telemetry = cfg.enable_har_telemetry;
