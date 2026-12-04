@@ -10,8 +10,10 @@ Supports parallel execution, filtering, verbose tracing, and clean exit status.
 """
 
 import argparse
+import fnmatch
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -98,7 +100,20 @@ def main() -> int:
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="Verbose output")
     parser.add_argument("--sequential", action="store_true", help="Run tests sequentially")
+    parser.add_argument("--shard", default="", help="Deterministic shard K/N (1-based, e.g. 1/4)")
     args = parser.parse_args()
+
+    shard_idx = 0
+    shard_total = 0
+    if args.shard:
+        parts = args.shard.split("/")
+        if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+            print_colored(f"ERROR: Invalid --shard '{args.shard}' (expected K/N).", "red")
+            return 2
+        shard_idx, shard_total = int(parts[0]), int(parts[1])
+        if shard_total < 1 or shard_idx < 1 or shard_idx > shard_total:
+            print_colored(f"ERROR: Invalid --shard '{args.shard}' (require 1 <= K <= N).", "red")
+            return 2
 
     pattern = args.opt_pattern or args.pattern
     root = Path(__file__).resolve().parent.parent
@@ -110,16 +125,23 @@ def main() -> int:
 
     lit_bin = find_or_build_goose_lit(root)
 
-    # Filter pattern
-    glob_pat = pattern if pattern.endswith(".goose") else f"{pattern}.goose"
-    if pattern == "*":
-        glob_pat = "*.goose"
+    raw_patterns = [p.strip() for p in re.split(r"[,|]", pattern) if p.strip()]
+    if not raw_patterns:
+        raw_patterns = ["*"]
+    glob_pats = [p if p.endswith(".goose") else f"{p}.goose" for p in raw_patterns]
 
     test_files = [
         f
-        for f in sorted(lit_dir.rglob(glob_pat))
-        if f.suffix == ".goose" and f.name != "wire_kit.goose"
+        for f in sorted(lit_dir.rglob("*.goose"))
+        if f.name != "wire_kit.goose" and any(fnmatch.fnmatch(f.name, gp) for gp in glob_pats)
     ]
+
+    if shard_total > 0:
+        test_files = [f for i, f in enumerate(test_files) if i % shard_total == shard_idx - 1]
+        print_colored(
+            f"Shard {shard_idx}/{shard_total}: selected {len(test_files)} LIT suite(s).",
+            "cyan",
+        )
 
     if not test_files:
         print_colored(f"No tests found matching pattern '{pattern}' in {lit_dir}", "yellow")
