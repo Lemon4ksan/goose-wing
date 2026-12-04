@@ -21,7 +21,7 @@ env:
 jobs:
   h2spec-edge-session:
     name: HTTP/2 H2EdgeSession (h2spec 100%)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -48,7 +48,7 @@ jobs:
 
   quic-h3-interop:
     name: QUIC & HTTP/3 Live Interop (curl --http3 & QNS peers)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -71,7 +71,7 @@ jobs:
 
   constant-time:
     name: Constant-Time Verification (dudect & Valgrind ctgrind)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -86,7 +86,10 @@ jobs:
 
       - name: Install binutils and goose-lit v0.1.0
         run: |
-          sudo apt-get install -y --no-install-recommends binutils
+          if ! command -v objdump >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends binutils
+          fi
           curl -sSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/Lemon4ksan/goose-lit/releases/download/v0.1.0/goose-lit-v0.1.0-linux-x64.tar.gz | sudo tar -xz -C /usr/local/bin
           sudo chmod +x /usr/local/bin/goose-lit
 
@@ -108,7 +111,7 @@ jobs:
 
   fuzz-smoke:
     name: Protocol Parsers Fuzzing Smoke & Complexity Gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -141,7 +144,7 @@ jobs:
 
   tls-pki-security:
     name: Cryptography Vectors, X.509 PKI, TLS Audit, and BoGo
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -156,7 +159,10 @@ jobs:
 
       - name: Install OpenSSL headers
         run: |
-          sudo apt-get install -y --no-install-recommends openssl libssl-dev
+          if [ ! -f /usr/include/openssl/ssl.h ] || ! command -v openssl >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends openssl libssl-dev
+          fi
 
       - name: Run cryptographic test vectors and offline X.509/PKI suites
         run: |
