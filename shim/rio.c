@@ -109,23 +109,30 @@ typedef struct _WING_RIO_NOTIFICATION_COMPLETION {
     };
 } WING_RIO_NOTIFICATION_COMPLETION;
 
+typedef BOOL(PASCAL *WING_LPFN_RIORECEIVE)(WING_RIO_RQ SocketQueue, WING_RIO_BUF *pData, ULONG DataBufferCount,
+                                           DWORD Flags, PVOID RequestContext);
+typedef BOOL(PASCAL *WING_LPFN_RIOSEND)(WING_RIO_RQ SocketQueue, WING_RIO_BUF *pData, ULONG DataBufferCount,
+                                        DWORD Flags, PVOID RequestContext);
+typedef BOOL(PASCAL *WING_LPFN_RIOSENDEX)(WING_RIO_RQ SocketQueue, WING_RIO_BUF *pData, ULONG DataBufferCount,
+                                          WING_RIO_BUF *pLocalAddress, WING_RIO_BUF *pRemoteAddress,
+                                          WING_RIO_BUF *pControlContext, WING_RIO_BUF *pFlags, DWORD Flags,
+                                          PVOID RequestContext);
+typedef WING_RIO_RQ(PASCAL *WING_LPFN_RIOCREATEREQUESTQUEUE)(SOCKET Socket, ULONG MaxOutstandingReceive,
+                                                             ULONG MaxReceiveDataBuffers, ULONG MaxOutstandingSend,
+                                                             ULONG MaxSendDataBuffers, WING_RIO_CQ ReceiveCQ,
+                                                             WING_RIO_CQ SendCQ, PVOID SocketContext);
+
 typedef struct _WING_RIO_EXTENSION_FUNCTION_TABLE {
     DWORD cbSize;
-    BOOL(PASCAL *RIOReceive)(WING_RIO_RQ SocketQueue, WING_RIO_BUF *pData, ULONG DataBufferCount, DWORD Flags,
-                             PVOID RequestContext);
+    WING_LPFN_RIORECEIVE RIOReceive;
     int(PASCAL *RIOReceiveEx)(WING_RIO_RQ SocketQueue, WING_RIO_BUF *pData, ULONG DataBufferCount,
                               WING_RIO_BUF *pLocalAddress, WING_RIO_BUF *pRemoteAddress, WING_RIO_BUF *pControlContext,
                               WING_RIO_BUF *pFlags, DWORD Flags, PVOID RequestContext);
-    BOOL(PASCAL *RIOSend)(WING_RIO_RQ SocketQueue, WING_RIO_BUF *pData, ULONG DataBufferCount, DWORD Flags,
-                          PVOID RequestContext);
-    BOOL(PASCAL *RIOSendEx)(WING_RIO_RQ SocketQueue, WING_RIO_BUF *pData, ULONG DataBufferCount,
-                            WING_RIO_BUF *pLocalAddress, WING_RIO_BUF *pRemoteAddress, WING_RIO_BUF *pControlContext,
-                            WING_RIO_BUF *pFlags, DWORD Flags, PVOID RequestContext);
+    WING_LPFN_RIOSEND RIOSend;
+    WING_LPFN_RIOSENDEX RIOSendEx;
     void(PASCAL *RIOCloseCompletionQueue)(WING_RIO_CQ CQ);
     WING_RIO_CQ(PASCAL *RIOCreateCompletionQueue)(DWORD QueueSize, void *NotificationCompletion);
-    WING_RIO_RQ(PASCAL *RIOCreateRequestQueue)(SOCKET Socket, ULONG MaxOutstandingReceive, ULONG MaxReceiveDataBuffers,
-                                               ULONG MaxOutstandingSend, ULONG MaxSendDataBuffers,
-                                               WING_RIO_CQ ReceiveCQ, WING_RIO_CQ SendCQ, PVOID SocketContext);
+    WING_LPFN_RIOCREATEREQUESTQUEUE RIOCreateRequestQueue;
     ULONG(PASCAL *RIODequeueCompletion)(WING_RIO_CQ CQ, WING_RIO_RESULT *Array, ULONG ArraySize);
     void(PASCAL *RIODeregisterBuffer)(WING_RIO_BUFFERID BufferId);
     INT(PASCAL *RIONotify)(WING_RIO_CQ CQ);
