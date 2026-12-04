@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.3.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.2.0...v0.3.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* All goose-wing module namespaces now use the wing_* prefix (for example, wing_core, wing_http, wing_net, wing_dns, wing_tls, wing_server, wing_client, wing_h1). Callers can use wing_* directly or add file-local aliases such as 'namespace http = wing_http;'.
+* Shared RFC/crypto primitives moved to their owning Layer-0 namespaces (rfc::is_public_suffix, rfc::FirstPartyURLPolicy, rfc::H3Settings, rfc::huff_*/hpack_encode_int/hpack_decode_int, rfc::encode_varint/decode_varint/decode_varint_cursor, core::hpke_*/HpkeContext, http::RangeResumeTracker, http2::hpack_enc_slot/hpack_dec_slot).
+
+### Features
+
+* **client,core:** add unlimited_response_stream and PageRingBuffer 1W/NR DVR mode ([d1bde9a](https://github.com/Lemon4ksan/goose-wing/commit/d1bde9abbae4ed53a55c446afa3e67648704f740))
+* **client,http3,tls:** wire live encrypted HTTP/3 over QUIC v1 into client::Session ([571635e](https://github.com/Lemon4ksan/goose-wing/commit/571635ed914ff0756e1c1f7e126750f8ef02e434))
+* **client:** add endpoint, query_endpoint, and body_endpoint contract helpers ([44b1c33](https://github.com/Lemon4ksan/goose-wing/commit/44b1c33da445c66a35d104e6d831c224b6c98f93))
+* **client:** add live incremental ResponseStream and in-flight AbortSignal ([ec7dd38](https://github.com/Lemon4ksan/goose-wing/commit/ec7dd38b7b4c4de20b778d3224483a8dd1f4fe78))
+* **http,dns,client:** expand HstsCache to 256 SoA entries and add RFC 7858 DoT ([eba2480](https://github.com/Lemon4ksan/goose-wing/commit/eba2480f983cadcb5b96f0ba66497ff917df223d))
+* **tls:** wire RFC 6962 CT/SCT verification and Chromium log registry into PureGoose TLS ([9fcc13b](https://github.com/Lemon4ksan/goose-wing/commit/9fcc13b2671d870534b1097eaeef0a423b84810d))
+
+
+### Bug Fixes
+
+* **ci:** copy tcclib beside goose binary and declare crypto in use_h1 smoke ([aa5da6a](https://github.com/Lemon4ksan/goose-wing/commit/aa5da6ad55c3fd7fb5dcd4b53c39842d619b6808))
+* **ci:** declare goose-crypto in wing_h1 and fix goosemarklint §5.1 check ([88da74e](https://github.com/Lemon4ksan/goose-wing/commit/88da74e93e5961f80c68d9b72737647502a78876))
+* **client,cookie:** resolve remaining security alerts ([#176](https://github.com/Lemon4ksan/goose-wing/issues/176)-[#182](https://github.com/Lemon4ksan/goose-wing/issues/182)) ([3d16f9b](https://github.com/Lemon4ksan/goose-wing/commit/3d16f9ba48f38f8578c5acf692601f2eee6b166d))
+* **client,http2:** raise H2 CONTINUATION buffer to 64 KiB and avoid per-frame state copy ([a785e47](https://github.com/Lemon4ksan/goose-wing/commit/a785e47fd1452c3a3cb2e4995db069c6de530706))
+* **core,auth:** mark swar_to_lower_64 checkfree and type DPoP nonce slice const u8[:] ([4e95e3e](https://github.com/Lemon4ksan/goose-wing/commit/4e95e3ef23520c075203fb323acaeef750e6a4f6))
+* **core:** preserve post-increment non-zero wrap semantics in next_generation ([d943e35](https://github.com/Lemon4ksan/goose-wing/commit/d943e35714f47f2ba99ee8f2a66a47158f42ebf4))
+* **crypto,tls,docker:** make post-sign self-verification constant-time and add apt mirror retries ([#9](https://github.com/Lemon4ksan/goose-wing/issues/9)) ([4e69dd3](https://github.com/Lemon4ksan/goose-wing/commit/4e69dd3ee7a2bc267249b78390726a241755c29d))
+* **dns:** prove checkfree slice bounds in parse_ipv6_hints ([3a76785](https://github.com/Lemon4ksan/goose-wing/commit/3a76785d14e4107c1a13bd79cca1b75795b1fde3))
+* **http,net,http3,proxy:** resolve 70 code-scanning alerts ([#103](https://github.com/Lemon4ksan/goose-wing/issues/103)-[#172](https://github.com/Lemon4ksan/goose-wing/issues/172)) ([5ea88cf](https://github.com/Lemon4ksan/goose-wing/commit/5ea88cf0bb81f2787fa0d6ee82649044146aa492))
+* **security,tls,wire:** enforce SSRF port/metadata policy, reject TLS truncation EOF, and frame H1 chunked/1xx/EOF bodies ([e4ec854](https://github.com/Lemon4ksan/goose-wing/commit/e4ec854db6b51a06662569875c7bf4d362760eae))
+* **security:** resolve all 31 code-scanning alerts across h1, grpc, client, cookie, and core ([92d9e22](https://github.com/Lemon4ksan/goose-wing/commit/92d9e22bd0d6a234c3de0e5a0ceab4b4798207dd))
+* **server,ci:** check wire_out capacity in serve_static_mmap_file and batch Autobahn compose runs ([ddbc263](https://github.com/Lemon4ksan/goose-wing/commit/ddbc263e937a2b2d60ecec5f054495fca2b6a5f9))
+* **shim:** make clang-format config and rio.c compatible with clang-format 18+ ([9802bf9](https://github.com/Lemon4ksan/goose-wing/commit/9802bf933f3d0269e4f1a2c262c855039b86d9a1))
+
+
+### Performance Improvements
+
+* **compress:** add RDTSC codec benchmarks, shrink 4-stream Huffman, and clean hot-loop smells ([42cb761](https://github.com/Lemon4ksan/goose-wing/commit/42cb76153792f62bd6c8c42820207308bb20395b))
+* **crypto:** upgrade to SorinS/goose-crypto@v0.9.8 zero-alloc _into APIs ([dcaee71](https://github.com/Lemon4ksan/goose-wing/commit/dcaee71652dd73395ebc1bfbb14aedd9e8917be6))
+* **headers,search:** add O(1) well-known header hash, SWAR line-end scan, and BCE-clean search loops ([85dd546](https://github.com/Lemon4ksan/goose-wing/commit/85dd546c3a5995911ffb299e2cf2885751c19f73))
+* **sloc:** collapse manual resets/tables and strip hot-loop sat and multiret-inline smells ([ce18b77](https://github.com/Lemon4ksan/goose-wing/commit/ce18b77de26400d025fd23f86243445ea8945f5f))
+
+
+### Code Refactoring
+
+* decouple protocol layers into strict SOLID DAG with zero-overhead composition ([c726c94](https://github.com/Lemon4ksan/goose-wing/commit/c726c9453c00a11697ad104b30784ef7ff0f2b5a))
+* prefix all exported namespaces with wing_* and alias internally ([9b2d8ff](https://github.com/Lemon4ksan/goose-wing/commit/9b2d8ffffc49be11226a829104d871abb7f2119a))
+
 ## [0.2.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.1.0...v0.2.0) (2026-11-30)
 
 
