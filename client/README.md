@@ -45,7 +45,10 @@ let resp, err = c.post("/v1/items") { req =>
 Configure split timeouts (`connect_timeout_ms`, `tls_handshake_timeout_ms`,
 `read_timeout_ms`, `pool_idle_timeout_ms`), automatic retries, proxy bypasses,
 static host overrides, and response body limits through `Config` or setter
-methods.
+methods. For unbounded streaming bodies (such as 24/7 audio or event streams
+read incrementally via `open_response_stream`), set
+`unlimited_response_stream: true` so streaming bypasses the buffered body cap
+while keeping buffered `do()` / `get()` calls bounded.
 
 ```goose
 var c = client::new_client(client::Config {

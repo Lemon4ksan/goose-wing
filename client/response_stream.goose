@@ -67,7 +67,9 @@ fn open_response_stream(
     }
     let read_tmo = client_internal::calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, 0);
     out_stream.read_timeout_ms = read_tmo;
-    out_stream.max_body_bytes = if session.max_response_body_bytes > 0 {
+    out_stream.max_body_bytes = if session.unlimited_response_stream {
+        0
+    } else if session.max_response_body_bytes > 0 {
         session.max_response_body_bytes as u64
     } else {
         wing::DEFAULT_MAX_RESPONSE_BODY_BYTES

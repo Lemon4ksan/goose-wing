@@ -11,6 +11,7 @@ import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace client = wing_client;
+namespace client_internal = wing_client_internal;
 namespace core = wing_core;
 namespace http = wing_http;
 namespace http2 = wing_http2;
@@ -206,10 +207,13 @@ fn test_live_h1_streaming_and_abort() {
     let req = http::new_get(url[..]);
     var sig = client::AbortSignal { .. };
 
-    // 1. Fixed Content-Length incremental read
+    // 1. Fixed Content-Length incremental read with unlimited_response_stream = true
+    //    (must bypass max_response_body_bytes = 4 and set stream.max_body_bytes == 0)
+    sess.max_response_body_bytes = 4;
+    sess.unlimited_response_stream = true;
     var s1 = client::ResponseStream { .. };
     let err1 = client::open_response_stream(sess, req, sig, s1);
-    assert(http::ok(err1) && s1.status_code == 200 && s1.content_length == 10);
+    assert(http::ok(err1) && s1.status_code == 200 && s1.content_length == 10 && s1.max_body_bytes == 0);
     var body1:  u8[..64] = [];
     var chunk:  u8[8]    = [0; 8];
     var reads1: i32      = 0;
@@ -228,9 +232,17 @@ fn test_live_h1_streaming_and_abort() {
     print("H1_CL_STREAM_INCREMENTAL: ", body1[..]);
 
     // 2. Chunked incremental read reusing the SAME warm keep-alive socket + trailer check
+    //    (default unlimited_response_stream = false enforces DEFAULT_MAX_RESPONSE_BODY_BYTES)
+    sess.unlimited_response_stream = false;
+    sess.max_response_body_bytes = 0;
     var s2 = client::ResponseStream { .. };
     let err2 = client::open_response_stream(sess, req, sig, s2);
-    assert(http::ok(err2) && s2.status_code == 200 && s2.framing == client::ResponseBodyFraming.Chunked);
+    assert(
+        http::ok(err2)
+            && s2.status_code == 200
+            && s2.framing == client::ResponseBodyFraming.Chunked
+            && s2.max_body_bytes == wing::DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    );
     var body2: u8[..64] = [];
     while true {
         let n, st = client::read_response_stream_chunk(sess, s2, chunk[..], sig);
@@ -323,12 +335,36 @@ fn test_live_h2_streaming_and_rst_abort() {
     net::tcp_close(lst);
 }
 
+fn test_unlimited_response_stream_config() {
+    var c = client::new_client(client::Config {
+        max_response_body_bytes:   4096,
+        unlimited_response_stream: true,
+        ..
+    });
+    defer c.close();
+    assert(c.unlimited_response_stream && c.max_response_body_bytes == 4096);
+
+    var s_unlim = client::ResponseStream { max_body_bytes: 0, bytes_read: 100000000000, .. };
+    assert(client_internal::stream_record_body_bytes(s_unlim, 65536));
+    assert(s_unlim.bytes_read == 100000065536);
+
+    var s_cap = client::ResponseStream {
+        max_body_bytes: wing::DEFAULT_MAX_RESPONSE_BODY_BYTES,
+        bytes_read:     wing::DEFAULT_MAX_RESPONSE_BODY_BYTES,
+        ..
+    };
+    assert(!client_internal::stream_record_body_bytes(s_cap, 1));
+    print("UNLIMITED_RESPONSE_STREAM_CONFIG: OK");
+}
+
 fn main() {
+    test_unlimited_response_stream_config();
     test_preflight_abort();
     test_live_h1_streaming_and_abort();
     test_live_h2_streaming_and_rst_abort();
 }
 
+// CHECK: UNLIMITED_RESPONSE_STREAM_CONFIG: OK
 // CHECK: PREFLIGHT_ABORT_SIGNAL: OK
 // CHECK: H1_CL_STREAM_INCREMENTAL: helloworld
 // CHECK: H1_CHUNKED_STREAM_TRAILERS: part_two
