@@ -15,8 +15,10 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       run: |
-        sudo apt-get update
-        sudo apt-get install -y --no-install-recommends build-essential gcc clang curl ca-certificates
+        if ! command -v gcc >/dev/null 2>&1 || ! command -v clang >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential gcc clang curl ca-certificates
+        fi
 
     - name: Configure MSYS2 GCC on PATH (Windows)
       if: runner.os == 'Windows'
