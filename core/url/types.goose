@@ -146,20 +146,28 @@ fn new_origin_tuple(scheme: const u8[:], host: const u8[:], port: i32) -> Origin
         eff_port = default_port_for_scheme(scheme);
     }
     var orig = Origin { kind: OriginKind.Tuple, port: eff_port, .. };
-    orig.scheme.append(scheme);
+    guard orig.scheme.try_append(scheme) else { return new_opaque_origin(); }
     to_lower(orig.scheme[..]);
 
-    var bracketed: u8[..256] = [];
-    if contains_byte(host, ':') && (host.len < 2 || host[0] != '[' || host[host.len - 1] != ']') {
-        guard bracketed.try_push('[') &&
-              bracketed.try_append(host) &&
-              bracketed.try_push(']') else {
+    if contains_byte(host, ':') {
+        let inner = if host.len >= 2 && host[0] == '[' && host[host.len - 1] == ']' {
+            host[1..^1]
+        } else {
+            host
+        };
+        let pct_idx = index_of_byte(inner, '%');
+        let addr_part = if pct_idx >= 0 { inner[..pct_idx] } else { inner };
+        var comp_ipv6: u8[..64] = [];
+        guard parse_and_compress_ipv6(addr_part, comp_ipv6) &&
+              orig.host.try_push('[') &&
+              orig.host.try_append(comp_ipv6[..]) &&
+              orig.host.try_push(']') else {
             return new_opaque_origin();
         }
-    } else {
-        guard bracketed.try_set(host) else { return new_opaque_origin(); }
+        return orig;
     }
-    strip_ipv6_zone_id(bracketed[..], orig.host);
+
+    guard orig.host.try_set(host) else { return new_opaque_origin(); }
     to_lower(orig.host[..]);
     return orig;
 }
@@ -306,11 +314,11 @@ fn is_valid_http_target_uri_chars(s: const u8[:]) -> bool {
 }
 
 // Normalizes an HTTP target URI host: RFC 5952-compresses IPv6 literals and strips ZoneIDs (RFC 6874 §4).
-fn normalize_target_uri_host(raw_host: const u8[:], host_out: u8[..240]&) -> bool {
+fn normalize_target_uri_host(raw_host: const u8[:], host_out: u8[..256]&) -> bool {
     host_out.clear();
     if raw_host.len >= 2 && raw_host[0] == '[' && raw_host[^1..][0] == ']' {
         let inside = raw_host[1..^1];
-        let pct_pos = find(inside, "%25");
+        let pct_pos = index_of_byte(inside, '%');
         let addr_slice = if pct_pos >= 0 { inside[..pct_pos] } else { inside };
         var comp_ipv6: u8[..64] = [];
         guard parse_and_compress_ipv6(addr_slice, comp_ipv6) else { return false; }
@@ -322,18 +330,24 @@ fn normalize_target_uri_host(raw_host: const u8[:], host_out: u8[..240]&) -> boo
         }
         return true;
     }
+    guard raw_host.len <= host_out.cap else { return false; }
     to_lower_ascii(raw_host, host_out);
     return true;
 }
 
-// Formats a validated HTTP/HTTPS UrlView into `out` with lowercase scheme/host and default port stripped.
+// Formats a validated HTTP/HTTPS UrlView into `out` with lowercase scheme/host, normalized dot-segments,
+// and default port stripped.
 fn format_http_target_uri<B>(is_https: bool, view: const UrlView&, out: B&) -> bool {
-    let path_slice: const u8[:] = if view.pathname.len > 0 { view.pathname } else { "/" };
-    guard is_valid_http_target_uri_chars(view.host) && is_valid_http_target_uri_chars(path_slice) else {
+    let raw_path: const u8[:] = if view.pathname.len > 0 { view.pathname } else { "/" };
+    guard is_valid_http_target_uri_chars(view.host) && is_valid_http_target_uri_chars(raw_path) else {
         return false;
     }
 
-    var host_lower: u8[..240] = [];
+    var norm_path: u8[..2048] = [];
+    guard normalize_url_path(raw_path, norm_path) else { return false; }
+    let path_slice = norm_path[..];
+
+    var host_lower: u8[..256] = [];
     guard normalize_target_uri_host(view.host, host_lower) else { return false; }
     let default_port: i32 = if is_https { 443 } else { 80 };
     var port_buf: u8[..8] = [];
@@ -345,10 +359,13 @@ fn format_http_target_uri<B>(is_https: bool, view: const UrlView&, out: B&) -> b
     let scheme_str: const u8[:] = if is_https { "https://" } else { "http://" };
     let total_len = add_sat_i64(add_sat_i64(scheme_str.len, host_lower.len), add_sat_i64(port_buf.len, path_slice.len));
     guard total_len <= out.cap else { return false; }
-    out.append(scheme_str);
-    out.append(host_lower[..]);
-    out.append(port_buf[..]);
-    out.append(path_slice);
+    guard out.try_append(scheme_str) &&
+          out.try_append(host_lower[..]) &&
+          out.try_append(port_buf[..]) &&
+          out.try_append(path_slice) else {
+        out.clear();
+        return false;
+    }
     return true;
 }
 
@@ -371,7 +388,7 @@ fn normalize_http_target_uri<B>(raw_uri: const u8[:], out: B&) -> bool {
     guard !contains_byte(auth_slice, '@') else { return false; }
 
     let view, err = parse_url_view(raw_uri);
-    guard err == UrlParseError.None && view.host.len > 0 && view.host.len <= 240 else {
+    guard err == UrlParseError.None && view.host.len > 0 && view.host.len <= 253 else {
         return false;
     }
     return format_http_target_uri(is_https, view, out);

@@ -19,11 +19,14 @@ import net.transport;
 import http2.framing;
 import http2.hpack;
 import wire.types;
+import wire.pipeline;
 import wire.h1_exchange;
 import wire.hpack;
 import wire.h2;
+import client.redirect;
 import client.client;
 import client.stream;
+import .ssrf;
 import .dns_dial_internal;
 import .hop_context_internal;
 import .stage_bricks_internal;
@@ -364,6 +367,10 @@ fn decode_h2_initial_headers_into_stream(
         out_stream.content_length = cl_val;
     }
     if (hdr_flags & rfc::H2_FLAG_END_STREAM) != 0 || out_stream.h2_is_head {
+        let expect_body = !out_stream.h2_is_head && !rfc::is_empty_body_status(out_stream.status_code);
+        guard !expect_body || out_stream.content_length <= 0 else {
+            return false, false;
+        }
         out_stream.completed = true;
     }
     return false, true;
@@ -673,6 +680,17 @@ fn read_h1_eof_chunk(
     return n, client::ResponseStreamReadStatus.Data;
 }
 
+inline fn h2_stream_content_length_ok(stream: const client::ResponseStream&, is_end: bool) -> bool {
+    if stream.h2_is_head || rfc::is_empty_body_status(stream.status_code) || stream.content_length < 0 {
+        return true;
+    }
+    let expected = stream.content_length as! u64;
+    if is_end {
+        return stream.bytes_read == expected;
+    }
+    return stream.bytes_read <= expected;
+}
+
 fn apply_h2_stream_data_frame(
     conn:   net::PooledConnection&,
     hdr:    const http2::FrameHeader&,
@@ -680,7 +698,12 @@ fn apply_h2_stream_data_frame(
     stream: client::ResponseStream&,
 ) -> bool {
     let data, ok_d = strip_h2_data_payload(hdr.flags, pay);
-    guard ok_d && stream_record_body_bytes(stream, data.len) else { return false; }
+    let is_end = (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0;
+    guard ok_d && stream_record_body_bytes(stream, data.len) &&
+        h2_stream_content_length_ok(stream, is_end) else {
+        stream.h2_retire_conn = true;
+        return false;
+    }
     if data.len > 0 {
         guard stream.decoded_buf.try_append(data) else { return false; }
     }
@@ -688,7 +711,7 @@ fn apply_h2_stream_data_frame(
         stream.h2_pending_conn_wu = core::add_sat_u32(stream.h2_pending_conn_wu, hdr.length);
         stream.h2_pending_strm_wu = core::add_sat_u32(stream.h2_pending_strm_wu, hdr.length);
     }
-    if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
+    if is_end {
         stream.completed = true;
     }
     return flush_h2_stream_window_updates(conn, stream);
@@ -720,7 +743,10 @@ fn handle_h2_body_stream_frame(
         guard !ab_blk else { return 0, client::ResponseStreamReadStatus.Aborted, true; }
         var pseudo = http2::PseudoHeaders { .. };
         let derr = wire::decode_hpack_to_map(hpack_dec, frag[..], pseudo, stream.trailers, 65535, true);
-        guard ok_blk && derr == rfc::H2_ERR_NO_ERROR && (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 else {
+        let is_end = (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0;
+        guard ok_blk && derr == rfc::H2_ERR_NO_ERROR && is_end &&
+            h2_stream_content_length_ok(stream, true) else {
+            stream.h2_retire_conn = true;
             return 0, client::ResponseStreamReadStatus.Error, true;
         }
         stream.completed = true;
@@ -770,14 +796,24 @@ fn prepare_stream_url_and_proxy(
     out_proxy:     net::ProxyChain&,
 ) -> http::Error {
     var parsed, url_err = core::parse_url(req.url[..]);
-    guard url_err == core::UrlParseError.None else {
+    guard url_err == core::UrlParseError.None && parsed.valid && parsed.is_http_or_https() else {
         return http::make_error(rfc::STATUS_BAD_REQUEST, "stream", "invalid request URL");
     }
     if session.enable_hsts && parsed.scheme() == "http" && session.hsts.is_hsts_host(parsed.hostname(), now_sec) {
-        let _ = stage_client_url_hsts(parsed, session.hsts, true, now_sec);
+        let v_hsts = stage_client_url_hsts(parsed, session.hsts, true, now_sec);
+        var hp = wire::begin_pipeline();
+        guard hp.step(v_hsts) else {
+            return http::make_error(
+                rfc::STATUS_BAD_REQUEST, "hsts", "ERR_HSTS_UPGRADE_FAILED: URL exceeds HSTS upgrade capacity",
+            );
+        }
     }
-    guard !is_ssrf_blocked_ip(session.ssrf_guard, parsed.hostname()) else {
-        return http::make_error(rfc::STATUS_FORBIDDEN, "ssrf_guard", "SSRF: private IP blocked");
+    if session.https_only && parsed.scheme() != "https" {
+        return http::make_error(rfc::STATUS_BAD_REQUEST, "ssrf_guard", "https_only policy violated");
+    }
+    let ssrf_err = client::validate_url_against_ssrf(parsed, session.ssrf_guard);
+    if ssrf_err != client::RedirectError.None {
+        return http::make_error(rfc::STATUS_FORBIDDEN, "ssrf_guard", redirect_error_to_string(ssrf_err));
     }
     let chain, ok_p = resolve_effective_hop_proxy(
         session, parsed.hostname(), parsed.is_secure_scheme(), out_proxy_url,
@@ -803,7 +839,11 @@ fn acquire_stream_pooled_conn(
 ) -> i32, http::Error {
     guard !signal.aborted else { return -1, make_abort_error(signal); }
     let host_str = url_val.hostname();
-    let port_num = url_val.effective_port() as u16;
+    let eff_port = url_val.effective_port();
+    guard url_val.is_http_or_https() && eff_port > 0 && eff_port <= 65535 else {
+        return -1, http::make_error(rfc::STATUS_BAD_REQUEST, "stream", "unsupported request URL scheme or port");
+    }
+    let port_num = eff_port as u16;
     let is_https = url_val.is_secure_scheme();
     var dns_candidates: net::DnsCandidate[..32] = [];
     var ech_list:       u8[..512]               = [];
@@ -815,8 +855,7 @@ fn acquire_stream_pooled_conn(
     }
     guard !signal.aborted else { return -1, make_abort_error(signal); }
 
-    var ctx = RequestExecutionContext { .. };
-    let _ = ctx.current_method.try_set(req.method[..]);
+    let ctx = init_execution_context(session, req, url_val);
     let pool_key = build_live_hop_pool_key(session, ctx, host_str, port_num, is_https, proxy_chain);
     let first_ip = if dns_candidates.len > 0 { dns_candidates[0].ip[..] } else { "" };
     let dial_spec = PooledDialSpec {

@@ -61,15 +61,22 @@ fn punycode_extract_codepoints(utf8_label: const u8[:], cps: u64[..63]&, has_non
         var norm_cp = cp as u64;
         if norm_cp < 0x80 {
             let b = norm_cp as u8;
-            guard b > 0x20 && b != 0x7F && b != 0x2E else { return false; }
+            guard is_ascii_alphanumeric(b) || b == '-' else { return false; }
             norm_cp = to_lower_ascii_byte(b);
         } else {
+            guard is_valid_decoded_non_ascii_scalar(norm_cp) else { return false; }
             has_non_ascii = true;
         }
         guard cps.try_push(norm_cp) else { return false; }
         idx += sz;
     }
-    return cps.len > 0;
+    guard cps.len > 0 else { return false; }
+    let hyphen = '-' as u64;
+    guard cps[0] != hyphen && cps[cps.len - 1] != hyphen else { return false; }
+    if has_non_ascii && cps.len >= 4 && cps[2] == hyphen && cps[3] == hyphen {
+        return false;
+    }
+    return true;
 }
 
 fn punycode_copy_basic_codepoints(cps: const u64[:], out_ace: u8[..63]&) -> u64, bool {
@@ -156,11 +163,22 @@ fn punycode_encode_label(utf8_label: const u8[:], out_ace: u8[..63]&) -> bool {
     guard punycode_extract_codepoints(utf8_label, cps, has_non_ascii) else { return false; }
     if !has_non_ascii {
         for c in cps {
-            guard out_ace.try_push(c as u8) else { return false; }
+            guard out_ace.try_push(c as u8) else {
+                out_ace.clear();
+                return false;
+            }
+        }
+        guard validate_punycode_label(out_ace[..]) else {
+            out_ace.clear();
+            return false;
         }
         return true;
     }
-    return punycode_encode_non_ascii_cps(cps[..], out_ace);
+    guard punycode_encode_non_ascii_cps(cps[..], out_ace) else {
+        out_ace.clear();
+        return false;
+    }
+    return true;
 }
 
 // Scans forward in `domain` from `start` to the next '.' delimiter (or `domain.len`).
@@ -178,9 +196,11 @@ fn scan_domain_label_end(domain: const u8[:], start: i64) -> i64 {
 //   utf8_domain = "Example.\xE4\xB8\xAD\xE5\x9B\xBD", out_ace = []
 //   returns: true, out_ace = "example.xn--fiqs8s"
 fn punycode_encode_domain(utf8_domain: const u8[:], out_ace: u8[..256]&) -> bool {
+    var committed = false;
+    defer if !committed { out_ace.clear(); };
     out_ace.clear();
     let total = utf8_domain.len;
-    guard total > 0 && total <= 256 && validate_utf8(utf8_domain) else { return false; }
+    guard total > 0 && total <= 253 && validate_utf8(utf8_domain) else { return false; }
     guard utf8_domain[0] != '.' && utf8_domain[total - 1] != '.' else { return false; }
     guard !is_ip_address_literal(utf8_domain) else { return false; }
     var start: i64 = 0;
@@ -195,7 +215,9 @@ fn punycode_encode_domain(utf8_domain: const u8[:], out_ace: u8[..256]&) -> bool
         guard out_ace.try_append(label_ace[..]) else { return false; }
         start = dot + 1;
     }
-    return out_ace.len > 0;
+    guard out_ace.len > 0 && out_ace.len <= 253 else { return false; }
+    committed = true;
+    return true;
 }
 
 fn punycode_base36_digit(b: u8) -> i32 {
@@ -265,6 +287,7 @@ inline fn is_valid_decoded_non_ascii_scalar(cp: u64) -> bool {
     guard cp > 0x9F && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF) else { return false; }
     guard (cp & 0xFFFE) != 0xFFFE && !(cp >= 0xFDD0 && cp <= 0xFDEF) else { return false; }
     guard cp != 0x00AD && cp != 0xFFFD && cp != 0xFEFF else { return false; }
+    guard cp != 0x3002 && cp != 0xFF0E && cp != 0xFF61 else { return false; }
     return !(cp == 0x200B || (cp >= 0x200E && cp <= 0x200F) ||
         (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F));
 }

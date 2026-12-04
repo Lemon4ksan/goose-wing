@@ -800,7 +800,11 @@ fn emit_h2_response_frames<B>(
     stream_id: u32,
     res:       const http::Response&,
     out:       B&,
-) {
+) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+
     let end_hdr = res.body.len == 0 && res.trailers.entries.len == 0;
     let code_val = if res.status_code > 0 { res.status_code as i32 } else { 200 };
     let status_pseudo = http2::PseudoHeaders {
@@ -808,9 +812,11 @@ fn emit_h2_response_frames<B>(
         has_status: true,
         ..
     };
-    let _ = wire::encode_h2_headers_frame_from_map(
+    guard wire::encode_h2_headers_frame_from_map(
         hpack_enc, stream_id, status_pseudo, res.headers, end_hdr, out,
-    );
+    ) else {
+        return false;
+    }
 
     if res.body.len > 0 {
         let has_trailers = res.trailers.entries.len > 0;
@@ -821,9 +827,11 @@ fn emit_h2_response_frames<B>(
             let next_offset = core::add_sat_i64(offset, chunk_len);
             let is_last = next_offset >= res.body.len;
             let end_data = is_last && !has_trailers;
-            let _ = wire::encode_data_frame(
+            guard wire::encode_data_frame(
                 stream_id, res.body[offset..next_offset], end_data, out,
-            );
+            ) else {
+                return false;
+            }
             offset = next_offset;
         }
     }
@@ -833,10 +841,14 @@ fn emit_h2_response_frames<B>(
             is_trailer: true,
             ..
         };
-        let _ = wire::encode_h2_headers_frame_from_map(
+        guard wire::encode_h2_headers_frame_from_map(
             hpack_enc, stream_id, tr_pseudo, res.trailers, true, out,
-        );
+        ) else {
+            return false;
+        }
     }
+    committed = true;
+    return true;
 }
 
 fn handle_h2_control_frame(
@@ -896,6 +908,7 @@ fn handle_h2_control_frame(
 
 fn finish_h2_grpc_unary<
     HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status,
+    B,
 >(
     conn:              i64,
     server:            server::HttpServer&,
@@ -905,17 +918,19 @@ fn finish_h2_grpc_unary<
     pending:           http::Request&,
     pending_stream_id: u32&,
     stream_id:         u32,
-    out_wire:          u8[..65536]&,
-) {
+    out_wire:          B&,
+) -> bool {
     var res = http::Response { .. };
     grpc_internal::execute_server_unary(server, d, client_ip, pending, res, HandlerFn);
     out_wire.clear();
-    emit_h2_response_frames(hpack_enc, stream_id, res, out_wire);
-    if out_wire.len > 0 {
-        let _ = net::tcp_send(conn, out_wire[..]);
-    }
+    let ok_emit = emit_h2_response_frames(hpack_enc, stream_id, res, out_wire);
     http::reset_request(pending);
     pending_stream_id = 0;
+    guard ok_emit else { return false; }
+    if out_wire.len > 0 && conn >= 0 {
+        guard net::tcp_send(conn, out_wire[..]) >= 0 else { return false; }
+    }
+    return true;
 }
 
 // Decodes a client HTTP/2 HEADERS frame payload into a pending gRPC POST request.
@@ -987,6 +1002,7 @@ fn append_h2_grpc_data_frame(
 
 fn handle_h2_wire_frame<
     HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status,
+    B,
 >(
     conn:              i64,
     server:            server::HttpServer&,
@@ -998,7 +1014,7 @@ fn handle_h2_wire_frame<
     pending_stream_id: u32&,
     hdr:               const wire::WireFrameHeader&,
     payload:           const u8[:],
-    out_wire:          u8[..65536]&,
+    out_wire:          B&,
 ) -> bool {
     guard hdr.length <= rfc::H2_DEFAULT_MAX_FRAME_SIZE && payload.len == hdr.length else {
         return false;
@@ -1021,7 +1037,7 @@ fn handle_h2_wire_frame<
         }
     }
     if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
-        finish_h2_grpc_unary(
+        return finish_h2_grpc_unary(
             conn, server, d, client_ip, hpack_enc, pending, pending_stream_id, hdr.stream_id, out_wire, HandlerFn,
         );
     }

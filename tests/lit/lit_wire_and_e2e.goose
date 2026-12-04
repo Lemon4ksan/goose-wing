@@ -1704,7 +1704,7 @@ fn test_grpc_h2_large_multiframe_and_sni_ip_seam() {
         big_res.body.push('A');
     }
     var out_frames: u8[..32768] = [];
-    grpc::emit_h2_response_frames(enc, 1, big_res, out_frames);
+    assert(grpc::emit_h2_response_frames(enc, 1, big_res, out_frames));
     var pos:              i64 = 0;
     var data_frame_count: i64 = 0;
     while pos + 9 <= out_frames.len {

@@ -40,6 +40,33 @@ fn header(res: const ResponseHeadView&, name: const u8[:]) -> const u8[:] {
     return "";
 }
 
+enum ResponseFramingEnd {
+    Streaming,
+    Eof,
+}
+
+// Validates that an extra-headers wire block consists solely of CRLF-terminated `Name: Value` lines
+// with no empty lines (preventing request smuggling), no bare CR/LF, and no disallowed CTL bytes.
+fn is_valid_extra_headers_block(extra_hdrs: const u8[:]) -> bool {
+    guard extra_hdrs.len > 0 else { return true; }
+    guard core::ends_with(extra_hdrs, "\r\n") && !has_bare_cr_or_lf(extra_hdrs) else {
+        return false;
+    }
+    let total_len = extra_hdrs.len;
+    var cursor: i64 = 0;
+    while cursor < total_len {
+        let rel = core::find_crlf(extra_hdrs[cursor..]);
+        guard rel > 0 else { return false; }
+        let line_end = cursor + rel;
+        let name, val, has_col = core::split_once_byte(extra_hdrs[cursor..line_end], ':');
+        guard has_col && is_valid_token(name) && is_valid_field_value(val) else {
+            return false;
+        }
+        cursor = line_end + 2;
+    }
+    return true;
+}
+
 // Serializes an HTTP/1.1 client request into `out` (RFC 9112 Section 3).
 // Rejects CRLF injection and rolls back `out` on capacity overflow.
 //
@@ -59,7 +86,7 @@ fn encode_client_request<B>(
           is_valid_request_target(eff_target, method) &&
           host.len > 0 &&
           is_valid_field_value(host) &&
-          !has_bare_cr_or_lf(extra_hdrs) else {
+          is_valid_extra_headers_block(extra_hdrs) else {
         return false;
     }
 
@@ -187,6 +214,7 @@ fn resolve_response_body_bounds(
     wire:        const u8[:],
     body_start:  i64,
     is_head_req: bool,
+    end_mode:    ResponseFramingEnd,
     res:         ResponseHeadView&,
 ) -> i64, ParseStatus {
     if is_head_req || is_empty_body_status(res.status_code) {
@@ -205,17 +233,22 @@ fn resolve_response_body_bounds(
         res.body = wire[body_start..total];
         return total, ParseStatus.Complete;
     }
+    guard end_mode == ResponseFramingEnd.Eof else { return 0, ParseStatus.Incomplete; }
     res.body = wire[body_start..];
     return wire.len, ParseStatus.Complete;
 }
 
 // Parses a raw HTTP/1.1 wire response into a zero-copy `ResponseHeadView` over `wire` (RFC 9112).
-// Returns `(ResponseHeadView, bytes_consumed, ParseStatus)`.
+// Close-delimited responses complete only when `end_mode == ResponseFramingEnd.Eof`.
 //
 // Example:
-//   wire = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong", is_head_req = false
+//   wire = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong", is_head_req = false, end_mode = Eof
 //   returns: ResponseHeadView { status_code: 200, body: "pong", .. }, 42, ParseStatus.Complete
-fn parse_response_view(wire: const u8[:], is_head_req: bool) -> ResponseHeadView, i64, ParseStatus {
+fn parse_response_view_with_end(
+    wire:        const u8[:],
+    is_head_req: bool,
+    end_mode:    ResponseFramingEnd,
+) -> ResponseHeadView, i64, ParseStatus {
     var empty = ResponseHeadView { .. };
     guard wire.len > 0 else { return empty, 0, ParseStatus.Incomplete; }
     let hdr_end = core::fast_find_crlfcrlf(wire);
@@ -238,9 +271,19 @@ fn parse_response_view(wire: const u8[:], is_head_req: bool) -> ResponseHeadView
         let h_st = collect_response_headers(wire, hdr_start, hdr_end, res);
         guard h_st == ParseStatus.Complete else { return empty, 0, h_st; }
     }
-    let total, b_st = resolve_response_body_bounds(wire, body_start, is_head_req, res);
+    let total, b_st = resolve_response_body_bounds(wire, body_start, is_head_req, end_mode, res);
     guard b_st == ParseStatus.Complete else { return empty, 0, b_st; }
     return res, total, ParseStatus.Complete;
+}
+
+// Parses a raw HTTP/1.1 wire response into a zero-copy `ResponseHeadView` over `wire` (RFC 9112).
+// Returns `(ResponseHeadView, bytes_consumed, ParseStatus)`.
+//
+// Example:
+//   wire = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong", is_head_req = false
+//   returns: ResponseHeadView { status_code: 200, body: "pong", .. }, 42, ParseStatus.Complete
+fn parse_response_view(wire: const u8[:], is_head_req: bool) -> ResponseHeadView, i64, ParseStatus {
+    return parse_response_view_with_end(wire, is_head_req, ResponseFramingEnd.Eof);
 }
 
 // Executes one zero-copy HTTP/1.1 client exchange over `<Io>`, storing raw bytes in `rx_buf`.
@@ -267,13 +310,16 @@ fn exchange_stream<Io, RxBuf>(
     var chunk: u8[1024] = [0; 1024];
     loop {
         let recvd = io.recv_slice(chunk[..], timeout_ms);
-        if recvd <= 0 {
+        if recvd < 0 {
+            return empty, false;
+        }
+        if recvd == 0 {
             if rx_buf.len == 0 { return empty, false; }
-            let res, _, st = parse_response_view(rx_buf[..], is_head);
+            let res, _, st = parse_response_view_with_end(rx_buf[..], is_head, ResponseFramingEnd.Eof);
             return res, st == ParseStatus.Complete;
         }
         guard buf_append(rx_buf, chunk[..recvd]) else { return empty, false; }
-        let res, _, st = parse_response_view(rx_buf[..], is_head);
+        let res, _, st = parse_response_view_with_end(rx_buf[..], is_head, ResponseFramingEnd.Streaming);
         if st == ParseStatus.Complete {
             return res, true;
         }

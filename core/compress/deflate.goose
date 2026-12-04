@@ -1038,7 +1038,7 @@ fn decode_huffman_fast_loop<B>(
 ) -> bool, CompressError {
     var err = CompressError.None;
     while r.pos + 16 <= r.src.len && comp_has_room(out, 260) {
-        if max_output_bytes > 0 && (out.len - out_start_pos) + 260 > max_output_bytes {
+        if max_output_bytes >= 0 && (out.len - out_start_pos) + 260 > max_output_bytes {
             return false, CompressError.None;
         }
         let status = step_inflate_fast(
@@ -1130,7 +1130,7 @@ fn decode_block_codes<B>(
     out:              B&,
     dict:             const u8[:] = "",
     out_start_pos:    i64         = 0,
-    max_output_bytes: i64         = 0,
+    max_output_bytes: i64         = -1,
     max_window_dist:  i64         = 32768,
 ) -> CompressError {
     let d_len = min(dict.len, max_window_dist);
@@ -1147,7 +1147,7 @@ fn decode_block_codes<B>(
         guard l_err == CompressError.None else { return l_err; }
 
         if kind == 0 {
-            if max_output_bytes > 0 && out.len - out_start_pos >= max_output_bytes {
+            if max_output_bytes >= 0 && out.len - out_start_pos >= max_output_bytes {
                 return CompressError.OutputBufferOverflow;
             }
             guard comp_try_push(out, (val & 0xFF) as! u8) else {
@@ -1163,7 +1163,7 @@ fn decode_block_codes<B>(
         guard d_err == CompressError.None else { return d_err; }
 
         let produced = out.len - out_start_pos;
-        if max_output_bytes > 0 && produced + (val as i64) > max_output_bytes {
+        if max_output_bytes >= 0 && produced + (val as i64) > max_output_bytes {
             return CompressError.OutputBufferOverflow;
         }
         let dist_i64 = match_dist as i64;
@@ -1199,7 +1199,7 @@ fn inflate_stored_block<B>(
     guard end_pos <= r.src.len else {
         return CompressError.InputBufferTruncated;
     }
-    if max_output_bytes > 0 && (out.len - out_start_pos) + len_i64 > max_output_bytes {
+    if max_output_bytes >= 0 && (out.len - out_start_pos) + len_i64 > max_output_bytes {
         return CompressError.OutputBufferOverflow;
     }
     if len_i64 > 0 {
@@ -1376,12 +1376,13 @@ fn inflate_dynamic_block<B>(
     );
 }
 
-// Extended inflate: supports preset dictionary, max_output_bytes quota, and reports bytes consumed from src.
+// Extended inflate: supports preset dictionary, max_output_bytes quota (< 0 = unlimited),
+// and reports bytes consumed from src.
 fn inflate_ex(
     src:              const u8[:],
     out:              u8[>..]&,
     dict:             const u8[:] = "",
-    max_output_bytes: i64         = 0,
+    max_output_bytes: i64         = -1,
     max_window_dist:  i64         = 32768,
 ) -> CompressError, i64 {
     let out_start_pos = out.len;
@@ -1393,7 +1394,7 @@ fn inflate_ex(
     while is_final == 0 {
         if (r.bit_count & 7) == 0 {
             let unconsumed = ((r.bit_count as! u32) >> 3) as i64;
-            last_block_pos = if r.pos >= unconsumed { r.pos - unconsumed } else { 0 };
+            last_block_pos = max(0, sub_sat_i64(r.pos, unconsumed));
             last_out_len = out.len;
         }
 
@@ -1432,14 +1433,14 @@ fn inflate_ex<B>(
     src:              const u8[:],
     out:              B&,
     dict:             const u8[:] = "",
-    max_output_bytes: i64         = 0,
+    max_output_bytes: i64         = -1,
     max_window_dist:  i64         = 32768,
 ) -> CompressError, i64 {
     let avail = sub_sat_i64(out.cap, out.len);
-    let eff_limit = if max_output_bytes > 0 && max_output_bytes < avail {
+    let eff_limit = if max_output_bytes >= 0 && max_output_bytes < avail {
         max_output_bytes
     } else {
-        max(avail, 1)
+        avail
     };
     var tmp: u8[>..] = [];
     let err, consumed = inflate_ex(src, tmp, dict, eff_limit, max_window_dist);
@@ -1455,7 +1456,7 @@ fn inflate_ex<B>(
 // Inflates RFC 1951 raw deflate stream from src into out.
 fn inflate<B>(src: const u8[:], out: B&) -> bool, CompressError {
     let saved_len = out.len;
-    let err, _ = inflate_ex(src, out, "", 0);
+    let err, _ = inflate_ex(src, out, "", -1);
     if err != CompressError.None {
         out.resize(saved_len);
     }
@@ -1465,7 +1466,7 @@ fn inflate<B>(src: const u8[:], out: B&) -> bool, CompressError {
 // Inflates RFC 1951 raw deflate stream from src into out with a preset dictionary.
 fn inflate_with_dict<B>(src: const u8[:], out: B&, dict: const u8[:]) -> bool, CompressError {
     let saved_len = out.len;
-    let err, _ = inflate_ex(src, out, dict, 0);
+    let err, _ = inflate_ex(src, out, dict, -1);
     if err != CompressError.None {
         out.resize(saved_len);
     }
@@ -1474,6 +1475,7 @@ fn inflate_with_dict<B>(src: const u8[:], out: B&, dict: const u8[:]) -> bool, C
 
 // Inflates RFC 1951 raw deflate stream with an output quota limit.
 fn inflate_with_limit<B>(src: const u8[:], out: B&, max_output_bytes: i64) -> bool, CompressError {
+    guard max_output_bytes >= 0 else { return false, CompressError.OutputBufferOverflow; }
     let saved_len = out.len;
     let err, _ = inflate_ex(src, out, "", max_output_bytes);
     if err != CompressError.None {
@@ -1489,6 +1491,7 @@ fn inflate_with_dict_limit<B>(
     dict:             const u8[:],
     max_output_bytes: i64,
 ) -> bool, CompressError {
+    guard max_output_bytes >= 0 else { return false, CompressError.OutputBufferOverflow; }
     let saved_len = out.len;
     let err, _ = inflate_ex(src, out, dict, max_output_bytes);
     if err != CompressError.None {

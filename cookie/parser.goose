@@ -204,7 +204,8 @@ fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
     to_lower(parsed_url.host[..]);
 
     let eff_path = if path_part.len > 0 { path_part } else { "/" };
-    guard parsed_url.path.try_set(eff_path) else {
+    parsed_url.path.clear();
+    guard core::normalize_url_path(eff_path, parsed_url.path) else {
         return CanonicalCookieURL { .. };
     }
     parsed_url.port = port_val;
@@ -212,9 +213,10 @@ fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
 }
 
 fn wing_cookie_internal::split_url_host_and_path(rest_url: const u8[:]) -> const u8[:], const u8[:] {
-    let slash_idx = core::find_byteset(rest_url, "/?#");
+    let slash_idx = core::find_byteset(rest_url, "/\\?#");
     let host_part = if slash_idx >= 0 { rest_url[..slash_idx] } else { rest_url };
-    let path_part = if slash_idx >= 0 && rest_url[slash_idx] == '/' {
+    let is_path_sep = slash_idx >= 0 && (rest_url[slash_idx] == '/' || rest_url[slash_idx] == '\\');
+    let path_part = if is_path_sep {
         let rel_q = core::find_byteset(rest_url[slash_idx..], "?#");
         if rel_q >= 0 { rest_url[slash_idx..core::add_sat_i64(slash_idx, rel_q)] } else { rest_url[slash_idx..] }
     } else {
@@ -672,8 +674,12 @@ inline fn wing_cookie_internal::is_domain_syntax_invalid(domain: const u8[:]) ->
     if domain.len == 0 || domain[core::sub_sat_i64(domain.len, 1)] == '.' || core::contains(domain, "..") {
         return true;
     }
+    let is_ip = core::is_ip_address_literal(domain);
+    if !is_ip && (domain.contains_byte('[') || domain.contains_byte(']') || domain.contains_byte(':')) {
+        return true;
+    }
     for b in domain {
-        if b <= 0x20 || b >= 0x7F || b == '/' || b == ':' || b == '?' || b == '#' {
+        if b <= 0x20 || b >= 0x7F || b == '/' || b == '\\' || b == ';' || b == '?' || b == '#' {
             return true;
         }
     }

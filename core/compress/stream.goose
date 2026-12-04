@@ -387,10 +387,10 @@ fn zstream_decompress_zstd_step<B>(
 ) -> CompressError {
     var temp_out: u8[>..] = [];
     let produced = d.total_out as i64;
-    if max_output_bytes > 0 && produced >= max_output_bytes {
+    if max_output_bytes >= 0 && produced > max_output_bytes {
         return CompressError.OutputBufferOverflow;
     }
-    var z_limit: i64 = if max_output_bytes > 0 { sub_sat_i64(max_output_bytes, produced) } else { -1 };
+    var z_limit: i64 = if max_output_bytes >= 0 { sub_sat_i64(max_output_bytes, produced) } else { -1 };
     let rem_cap = comp_remaining_cap(out);
     if rem_cap >= 0 {
         z_limit = if z_limit >= 0 { min(z_limit, rem_cap) } else { rem_cap };
@@ -462,15 +462,14 @@ fn zstream_decompress_deflate_step<B>(
         update_sliding_window(d, d.dict);
     }
     var temp_out: u8[>..] = [];
-    var stream_limit: i64 = if max_output_bytes > 0 {
+    var stream_limit: i64 = if max_output_bytes >= 0 {
         let produced = d.total_out as i64;
-        if produced >= max_output_bytes { return CompressError.OutputBufferOverflow, false; }
+        if produced > max_output_bytes { return CompressError.OutputBufferOverflow, false; }
         max_output_bytes - produced
-    } else { 0 };
+    } else { -1 };
     let rem_cap = comp_remaining_cap(out);
     if rem_cap >= 0 {
-        let cap_limit = max(rem_cap, 1);
-        stream_limit = if stream_limit > 0 { min(stream_limit, cap_limit) } else { cap_limit };
+        stream_limit = if stream_limit >= 0 { min(stream_limit, rem_cap) } else { rem_cap };
     }
     let err, consumed = inflate_ex(
         d.in_buf[..], temp_out, d.window[..d.window_len], stream_limit, d.max_window_dist,
@@ -504,7 +503,7 @@ fn zstream_decompress_write_limit<B>(
     d:                ZStreamDecompressor&,
     chunk:            const u8[:],
     out:              B&,
-    max_output_bytes: i64 = 0,
+    max_output_bytes: i64 = -1,
 ) -> CompressError {
     if d.is_finished {
         if chunk.len == 0 {
@@ -556,7 +555,7 @@ fn zstream_decompress_write_limit<B>(
 }
 
 fn zstream_decompress_write<B>(d: ZStreamDecompressor&, chunk: const u8[:], out: B&) -> CompressError {
-    return zstream_decompress_write_limit(d, chunk, out, 0);
+    return zstream_decompress_write_limit(d, chunk, out, -1);
 }
 
 // ---- native methods & ufcs -------------------------------------------------

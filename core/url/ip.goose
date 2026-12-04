@@ -112,30 +112,38 @@ fn is_ip_address_literal(host: const u8[:]) -> bool {
     return parse_and_compress_ipv6(addr, comp_buf);
 }
 
-// Strips IPv6 ZoneID (%25...) from host strings (RFC 6874 Section 4).
+// Strips IPv6 ZoneID (%25... or raw %...) from host strings (RFC 6874 Section 4).
+// Rolls back `out` cleanly on capacity overflow.
 //
 // Example:
 //   host_str = "[fe80::1%25eth0]"
 //   returns: out = "[fe80::1]"
 fn strip_ipv6_zone_id<B>(host_str: const u8[:], out: B&) {
+    var committed = false;
+    defer if !committed { out.clear(); };
     out.clear();
     guard host_str.len > 0 && host_str[0] == '[' else {
-        out.append(host_str);
+        guard out.try_append(host_str) else { return; }
+        committed = true;
         return;
     }
-    let pct_idx = find(host_str, "%25");
+    let pct_idx = index_of_byte(host_str, '%');
     guard pct_idx >= 0 else {
-        out.append(host_str);
+        guard out.try_append(host_str) else { return; }
+        committed = true;
         return;
     }
     let close_b = index_of_byte(host_str[pct_idx..], ']');
     guard close_b >= 0 else {
-        out.append(host_str);
+        guard out.try_append(host_str) else { return; }
+        committed = true;
         return;
     }
     let resume_idx = add_sat_i64(pct_idx, close_b);
-    out.append(host_str[..pct_idx]);
-    out.append(host_str[resume_idx..]);
+    guard out.try_append(host_str[..pct_idx]) && out.try_append(host_str[resume_idx..]) else {
+        return;
+    }
+    committed = true;
 }
 
 // RFC 6874 Section 2 & RFC 4007 Section 5: A ZoneID MUST NOT be attached to an address with global scope.

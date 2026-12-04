@@ -59,7 +59,7 @@ fn zlib_decompress_with_dict_limit<B>(
     src:              const u8[:],
     out:              B&,
     dict:             const u8[:] = "",
-    max_output_bytes: i64         = 0,
+    max_output_bytes: i64         = -1,
 ) -> CompressError {
     guard src.len >= 6 else { return CompressError.InputBufferTruncated; }
 
@@ -107,19 +107,20 @@ fn zlib_decompress_with_dict_limit<B>(
 
 // Decompresses RFC 1950 Zlib stream from src into out with optional preset dictionary.
 fn zlib_decompress_with_dict<B>(src: const u8[:], out: B&, dict: const u8[:] = "") -> bool, CompressError {
-    let err = zlib_decompress_with_dict_limit(src, out, dict, 0);
+    let err = zlib_decompress_with_dict_limit(src, out, dict, -1);
     return err == CompressError.None, err;
 }
 
 // Decompresses RFC 1950 Zlib stream from src into out.
 // Validates headers, FCHECK, Adler-32 checksum.
 fn zlib_decompress<B>(src: const u8[:], out: B&) -> bool, CompressError {
-    let err = zlib_decompress_with_dict_limit(src, out, "", 0);
+    let err = zlib_decompress_with_dict_limit(src, out, "", -1);
     return err == CompressError.None, err;
 }
 
 // Decompresses RFC 1950 Zlib stream with output quota guard (preventing decompression bombs).
 fn zlib_decompress_with_limit<B>(src: const u8[:], out: B&, max_output_bytes: i64) -> bool, CompressError {
+    guard max_output_bytes >= 0 else { return false, CompressError.OutputBufferOverflow; }
     let err = zlib_decompress_with_dict_limit(src, out, "", max_output_bytes);
     return err == CompressError.None, err;
 }

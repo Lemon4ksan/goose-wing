@@ -5,6 +5,7 @@
 namespace wing_core;
 
 import std;
+import core.math.arithmetic;
 
 const NANOSECOND:  i64 = 1;
 const MICROSECOND: i64 = 1000 * NANOSECOND;
@@ -38,12 +39,12 @@ struct Duration {
 }
 
 fn nanos(nanos_count: i64) -> Duration { return Duration { nanos: nanos_count }; }
-fn micros(micros_count: i64) -> Duration { return Duration { nanos: micros_count * MICROSECOND }; }
-fn millis(millis_count: i64) -> Duration { return Duration { nanos: millis_count * MILLISECOND }; }
-fn secs(secs_count: i64) -> Duration { return Duration { nanos: secs_count * SECOND }; }
-fn mins(mins_count: i64) -> Duration { return Duration { nanos: mins_count * MINUTE }; }
-fn hours(hours_count: i64) -> Duration { return Duration { nanos: hours_count * HOUR }; }
-fn days(days_count: i64) -> Duration { return Duration { nanos: days_count * DAY }; }
+fn micros(micros_count: i64) -> Duration { return Duration { nanos: mul_sat_i64(micros_count, MICROSECOND) }; }
+fn millis(millis_count: i64) -> Duration { return Duration { nanos: mul_sat_i64(millis_count, MILLISECOND) }; }
+fn secs(secs_count: i64) -> Duration { return Duration { nanos: mul_sat_i64(secs_count, SECOND) }; }
+fn mins(mins_count: i64) -> Duration { return Duration { nanos: mul_sat_i64(mins_count, MINUTE) }; }
+fn hours(hours_count: i64) -> Duration { return Duration { nanos: mul_sat_i64(hours_count, HOUR) }; }
+fn days(days_count: i64) -> Duration { return Duration { nanos: mul_sat_i64(days_count, DAY) }; }
 
 fn as_nanos(dur: Duration) -> i64 { return dur.nanos; }
 fn as_micros(dur: Duration) -> i64 { return dur.nanos / MICROSECOND; }

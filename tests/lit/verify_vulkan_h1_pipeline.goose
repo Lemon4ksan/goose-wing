@@ -384,12 +384,38 @@ fn test_bb_f02_chunked_strict() {
     print("chunk_strict: ", ok);
 }
 
+fn test_code_scan_alerts_100_101_102() {
+    var p1: u8[..128] = [];
+    var p2: u8[..128] = [];
+    let ok_100 = h1::canonicalize_path("/public/.%2e/admin", p1) && p1[..] == "/admin"
+        && h1::canonicalize_path("/public/%2E./admin", p2) && p2[..] == "/admin";
+
+    var req_wire: u8[..512] = [];
+    let rej_smug = !h1::encode_client_request(
+        "GET", "/", "example.com", "X-A: 1\r\n\r\nGET /evil HTTP/1.1\r\nHost: x\r\n", "", req_wire,
+    );
+    let rej_noterm = !h1::encode_client_request("GET", "/", "example.com", "X-A: 1", "", req_wire);
+    let bad_nul: u8[9] = ['X', '-', 'A', ':', ' ', 0x00, '1', '\r', '\n'];
+    let rej_nul = !h1::encode_client_request("GET", "/", "example.com", bad_nul[..], "", req_wire);
+    let ok_valid = h1::encode_client_request("GET", "/", "example.com", "X-A: 1\r\nX-B: 2\r\n", "", req_wire);
+    let ok_101 = rej_smug && rej_noterm && rej_nul && ok_valid;
+
+    let wire_p1 = "HTTP/1.1 200 OK\r\n\r\npart1";
+    let _, _, st_stream = h1::parse_response_view_with_end(wire_p1, false, h1::ResponseFramingEnd.Streaming);
+    let wire_full = "HTTP/1.1 200 OK\r\n\r\npart1part2";
+    let rv_eof, _, st_eof = h1::parse_response_view_with_end(wire_full, false, h1::ResponseFramingEnd.Eof);
+    let ok_102 = st_stream == h1::ParseStatus.Incomplete
+        && st_eof == h1::ParseStatus.Complete && rv_eof.body == "part1part2";
+    print("code_scan_h1: a100=", ok_100, " a101=", ok_101, " a102=", ok_102);
+}
+
 fn main() {
     test_csprng_api();
     test_routing_query_and_middleware();
     test_pipelining_chunked_and_smuggling();
     test_live_loopback_tcp_and_client();
     test_bb_f02_chunked_strict();
+    test_code_scan_alerts_100_101_102();
 }
 
 // CHECK: csprng: empty=false fill=true u64=true
@@ -397,3 +423,4 @@ fn main() {
 // CHECK-NEXT: wire: pipe=true chunk=true sec=true
 // CHECK-NEXT: tcp: pipe2=true vectored=true
 // CHECK-NEXT: chunk_strict: true
+// CHECK-NEXT: code_scan_h1: a100=true a101=true a102=true
