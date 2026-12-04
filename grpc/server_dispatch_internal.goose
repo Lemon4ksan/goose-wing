@@ -338,7 +338,7 @@ fn drain_h2_frames<
     pending:           http::Request&,
     pending_stream_id: u32&,
     in_buf:            u8[..65536]&,
-    out_wire:          u8[..65536]&,
+    out_wire:          u8[>..]&,
 ) -> bool {
     var cursor: i64 = 0;
     var is_running = true;
@@ -396,7 +396,7 @@ fn serve_h2_connection<
     var pending_stream_id: u32 = 0;
 
     var in_buf:   u8[..65536] = [];
-    var out_wire: u8[..65536] = [];
+    var out_wire: u8[>..]     = [];
     var chunk:    u8[..4096]  = [];
 
     if initial_buf.len > 24 {
@@ -448,7 +448,7 @@ fn serve_web_http1<
     conn_fd: i64,
     req_raw: const u8[:],
 ) {
-    var out_wire: u8[..65536] = [];
+    var out_wire: u8[>..] = [];
     var req = http::new_request("GET", "");
     let ok_parse, _ = server::parse_http1_wire_request(req_raw, req);
     guard ok_parse else {
@@ -463,8 +463,7 @@ fn serve_web_http1<
     var res = http::Response { .. };
     execute_server_unary(server, d, peer_ip[..], req, res, HandlerFn);
 
-    server::serialize_http1_response(res, server.server_name[..], out_wire);
-    let _ = net::tcp_send(conn_fd, out_wire[..]);
+    let _ = server::send_http1_response(conn_fd, res, server.server_name[..], out_wire);
 }
 
 fn try_dispatch_connection_turn<
@@ -487,8 +486,10 @@ fn try_dispatch_connection_turn<
         return false;
     }
     if server.allow_shutdown_route && core::starts_with(in_buf, "GET /shutdown ") {
+        var peer_ip: u8[..64] = [];
+        net::tcp_get_peer_ip(conn_fd, peer_ip);
         var out_wire: u8[..4096] = [];
-        let _, _ = server::handle_connection_wire(server, "127.0.0.1", in_buf, 0, out_wire);
+        let _, _ = server::handle_connection_wire(server, peer_ip[..], in_buf, 0, out_wire);
         let _ = net::tcp_send(conn_fd, out_wire[..]);
         if core::starts_with(out_wire[..], "HTTP/1.1 200 ") {
             server.is_running = false;

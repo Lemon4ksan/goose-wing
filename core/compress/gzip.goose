@@ -130,8 +130,8 @@ fn parse_gzip_header_offset(src: const u8[:], start: i64) -> i64, CompressError 
     return offset, CompressError.None;
 }
 
-// Internal implementation of Gzip decompression with output quota guard.
-fn gzip_decompress_with_limit_impl<B>(src: const u8[:], out: B&, max_output_bytes: i64 = 0) -> CompressError {
+// Internal implementation of Gzip decompression with output quota guard (< 0 = unlimited).
+fn gzip_decompress_with_limit_impl<B>(src: const u8[:], out: B&, max_output_bytes: i64 = -1) -> CompressError {
     guard src.len > 0 else { return CompressError.InputBufferTruncated; }
     var offset: i64 = 0;
     let overall_out_start = out.len;
@@ -144,11 +144,11 @@ fn gzip_decompress_with_limit_impl<B>(src: const u8[:], out: B&, max_output_byte
         let payload_offset, hdr_err = parse_gzip_header_offset(src, member_start);
         guard hdr_err == CompressError.None else { return hdr_err; }
 
-        let member_quota = if max_output_bytes > 0 {
+        let member_quota = if max_output_bytes >= 0 {
             let total_produced = out.len - overall_out_start;
-            if total_produced >= max_output_bytes { return CompressError.OutputBufferOverflow; }
+            if total_produced > max_output_bytes { return CompressError.OutputBufferOverflow; }
             max_output_bytes - total_produced
-        } else { 0 };
+        } else { -1 };
 
         let member_out_start = out.len;
         let err, consumed = inflate_ex(src[payload_offset..], out, "", member_quota);
@@ -181,7 +181,8 @@ fn gzip_decompress_with_limit_impl<B>(src: const u8[:], out: B&, max_output_byte
 
 // Decompresses RFC 1952 Gzip stream from src into out with output quota guard.
 // Fully supports concatenated Gzip members (RFC 1952 multi-member streams) and FHCRC.
-fn gzip_decompress_with_limit<B>(src: const u8[:], out: B&, max_output_bytes: i64 = 0) -> bool, CompressError {
+fn gzip_decompress_with_limit<B>(src: const u8[:], out: B&, max_output_bytes: i64) -> bool, CompressError {
+    guard max_output_bytes >= 0 else { return false, CompressError.OutputBufferOverflow; }
     let err = gzip_decompress_with_limit_impl(src, out, max_output_bytes);
     return err == CompressError.None, err;
 }
@@ -189,5 +190,6 @@ fn gzip_decompress_with_limit<B>(src: const u8[:], out: B&, max_output_bytes: i6
 // Decompresses RFC 1952 Gzip stream from src into out.
 // Validates headers, flags (including FHCRC), concatenated members, CRC-32, and ISIZE.
 fn gzip_decompress<B>(src: const u8[:], out: B&) -> bool, CompressError {
-    return gzip_decompress_with_limit(src, out, 0);
+    let err = gzip_decompress_with_limit_impl(src, out, -1);
+    return err == CompressError.None, err;
 }

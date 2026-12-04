@@ -223,9 +223,9 @@ fn feed_lpm_reader(reader: LpmReader&, raw: const u8[:]) -> bool
 fn read_next_lpm(reader: LpmReader&) -> const u8[:], bool
 fn write_lpm_frame(writer: LpmWriter&, payload: const u8[:], compressed: bool = false) -> bool
 fn dispatch_bidi_streaming(conn: H2Stream&, reader: LpmReader&, writer: LpmWriter&) -> bool
-fn emit_h2_response_frames<B>(hpack_enc: http2::DynamicTable&, stream_id: u32, res: const wing::Response&, out: B&)
+fn emit_h2_response_frames<B>(hpack_enc: http2::DynamicTable&, stream_id: u32, res: const wing::Response&, out: B&) -> bool
 fn handle_h2_control_frame(conn: i64, hdr: const wire::WireFrameHeader&, payload: const u8[:]) -> bool
-fn handle_h2_wire_frame<HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status>(conn: i64, server: wing::HttpServer&, d: const ServerDispatcher&, client_ip: const u8[:], hpack_dec: http2::DynamicTable&, hpack_enc: http2::DynamicTable&, pending: wing::Request&, pending_stream_id: u32&, hdr: const wire::WireFrameHeader&, payload: const u8[:], out_wire: u8[..65536]&) -> bool
+fn handle_h2_wire_frame<HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status, B>(conn: i64, server: wing::HttpServer&, d: const ServerDispatcher&, client_ip: const u8[:], hpack_dec: http2::DynamicTable&, hpack_enc: http2::DynamicTable&, pending: wing::Request&, pending_stream_id: u32&, hdr: const wire::WireFrameHeader&, payload: const u8[:], out_wire: B&) -> bool
 fn serve_listener<HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status>(listener_fd: i64, server: wing::HttpServer&, d: const ServerDispatcher&)
 ```
 

@@ -84,9 +84,32 @@ inline fn is_valid_cookie_val(val: const u8[:]) -> bool {
     return true;
 }
 
+// Strips a leading dot and optional IPv6 brackets ONLY when the inner value is a valid IP literal.
+// Rejects bracket-wrapped non-IP domains (e.g. "[co.uk]") so they cannot bypass PSL checks.
+//
+// Example:
+//   raw = "[::1]" -> "::1", true
+//   raw = "[co.uk]" -> "", false
+fn normalize_match_domain(raw: const u8[:]) -> const u8[:], bool {
+    let trimmed = raw.trim_start_byte('.');
+    guard trimmed.len > 0 else { return "", false; }
+    if trimmed.contains_byte('[') || trimmed.contains_byte(']') {
+        guard trimmed.len >= 3 && trimmed[0] == '[' && trimmed[core::sub_sat_i64(trimmed.len, 1)] == ']' else {
+            return "", false;
+        }
+        let inner = trimmed[1..^1];
+        guard core::is_ip_address_literal(inner) else { return "", false; }
+        return inner, true;
+    }
+    return trimmed, true;
+}
+
 inline fn is_valid_domain_attr(dom: const u8[:]) -> bool {
     guard dom.len > 0 && dom[core::sub_sat_i64(dom.len, 1)] != '.' else { return false; }
-    if !core::is_ip_address_literal(dom) && (core::contains(dom, "..") || dom.contains_byte(':')) {
+    let is_ip = core::is_ip_address_literal(dom);
+    let has_non_ip_syntax = core::contains(dom, "..") || dom.contains_byte(':')
+        || dom.contains_byte('[') || dom.contains_byte(']');
+    if !is_ip && has_non_ip_syntax {
         return false;
     }
     for b in dom {

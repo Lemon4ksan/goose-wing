@@ -183,6 +183,36 @@ inline fn is_url_precleaned(raw: const u8[:]) -> bool {
     return raw[0] > 0x20 && tail[0] > 0x20 && find_any(raw, URL_TAB_CRLF_SET) < 0;
 }
 
+// Parses the `file:` special scheme per WHATWG URL Standard (authority only after `//`).
+//
+// Example:
+//   slash_count = 0, remainder = "evil.com/etc/passwd", has_base = false
+//   returns: UrlParseError.None, out_url.href = "file:///evil.com/etc/passwd"
+fn parse_file_scheme_trimmed(
+    out_url:     Url&,
+    slash_count: i64,
+    remainder:   const u8[:],
+    base_url:    const Url&,
+    has_base:    bool,
+) -> UrlParseError {
+    if slash_count >= 2 {
+        return parse_absolute_authority_url(out_url, "file", true, remainder[2..]);
+    }
+    if has_base && scheme(base_url) == "file" {
+        return resolve_relative_path_against_base(out_url, base_url, remainder);
+    }
+    guard out_url.href.try_append("file://") else { return UrlParseError.InputTooLong; }
+    out_url.scheme_end = 4;
+    out_url.host_start = 7;
+    out_url.host_end = 7;
+    out_url.port = -1;
+    let path_err = append_canonical_path_and_query(out_url, true, remainder);
+    if path_err == UrlParseError.None {
+        out_url.valid = true;
+    }
+    return path_err;
+}
+
 // Parses the scheme-specific body of a special-scheme trimmed URL.
 //
 // Example:
@@ -197,9 +227,8 @@ fn parse_url_special_trimmed(
     base_url:     const Url&,
     has_base:     bool,
 ) -> UrlParseError {
-    if scheme_slice == "file" && (colon_idx > 0 || slash_count >= 2) {
-        let auth_start = if slash_count >= 2 { 2 } else { 0 };
-        return parse_absolute_authority_url(out_url, scheme_slice, true, remainder[auth_start..]);
+    if scheme_slice == "file" {
+        return parse_file_scheme_trimmed(out_url, slash_count, remainder, base_url, has_base);
     }
     if slash_count >= 3 {
         // 3+ slashes in special scheme (e.g. https:///path or https:////evil.com) denote an empty authority.

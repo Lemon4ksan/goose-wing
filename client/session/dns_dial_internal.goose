@@ -17,6 +17,7 @@ import tls.backend;
 import tls.io_stream;
 import http.response;
 import http.altsvc;
+import http.hsts;
 import security.ssrf;
 import net.pool;
 import net.proxy;
@@ -329,6 +330,48 @@ fn cache_resolved_system_dns(
     }
 }
 
+fn build_dot_tls_config(
+    session:  const client::Session&,
+    host_str: const u8[:],
+    port_num: u16,
+    out_cfg:  tls::TlsBackendConfig&,
+) -> bool {
+    guard !session.has_invalid_tls_config else { return false; }
+    let sni_src = if session.dot.sni.len > 0 { session.dot.sni[..] } else { host_str };
+    let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
+    let is_hsts = session.enable_hsts &&
+        (session.hsts.is_hsts_host(sni_src, now_sec) || session.hsts.is_hsts_host(host_str, now_sec));
+    let eff_insecure = session.insecure_skip_verify && !is_hsts;
+    out_cfg = tls::TlsBackendConfig {
+        kind:                   session.tls_backend,
+        min_version:            session.tls_min_version,
+        port:                   port_num,
+        is_server:              false,
+        insecure_skip_verify:   eff_insecure,
+        use_system_roots:       session.tls_use_system_roots,
+        trust_store:            session.trust_store,
+        enable_pq_hybrid:       session.tls_enable_pq_hybrid,
+        enable_session_tickets: session.tls_enable_session_tickets,
+        require_ocsp_stapling:  session.tls_require_ocsp_stapling,
+        ..
+    };
+    guard out_cfg.server_name.try_set(sni_src) &&
+        out_cfg.alpn_wire.try_push(rfc::DOT_ALPN.len as u8) &&
+        out_cfg.alpn_wire.try_append(rfc::DOT_ALPN) else {
+        return false;
+    }
+    if session.tls_ca_file.len > 0 {
+        guard out_cfg.ca_file.try_set(session.tls_ca_file[..]) else { return false; }
+    }
+    if session.tls_crl_file.len > 0 {
+        guard load_crl_der_file(session.tls_crl_file[..], out_cfg.crl_der) else { return false; }
+    }
+    if session.tls_keylog_file.len > 0 {
+        guard out_cfg.keylog_file.try_set(session.tls_keylog_file[..]) else { return false; }
+    }
+    return true;
+}
+
 // Executes an RFC 7858 DNS-over-TLS query over TCP + `tls::TlsIoStream<net::Transport.Tcp>`.
 fn execute_dot_live_query(
     session: const client::Session&,
@@ -344,6 +387,11 @@ fn execute_dot_live_query(
         return dns::Response { .. }, false;
     }
 
+    var tls_cfg = tls::TlsBackendConfig { .. };
+    guard build_dot_tls_config(session, host_str, port_num, tls_cfg) else {
+        return dns::Response { .. }, false;
+    }
+
     let timeout_ms: u32 = if session.dot.timeout_ms > 0 {
         session.dot.timeout_ms
     } else {
@@ -351,18 +399,6 @@ fn execute_dot_live_query(
     };
     let sock = net::tcp_connect(host_str, port_num);
     guard sock > 0 else { return dns::Response { .. }, false; }
-
-    var tls_cfg = tls::TlsBackendConfig {
-        kind:                 session.tls_backend,
-        port:                 port_num,
-        insecure_skip_verify: session.insecure_skip_verify,
-        trust_store:          session.trust_store,
-        ..
-    };
-    let sni_src = if session.dot.sni.len > 0 { session.dot.sni[..] } else { host_str };
-    let _ = tls_cfg.server_name.try_set(sni_src);
-    let _ = tls_cfg.alpn_wire.try_push(rfc::DOT_ALPN.len as u8);
-    let _ = tls_cfg.alpn_wire.try_append(rfc::DOT_ALPN);
 
     let tcp_io = net::Transport.Tcp { fd: sock };
     var tls_stream, open_st = tls::tls_io_open(tcp_io, tls_cfg);

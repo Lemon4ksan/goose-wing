@@ -91,11 +91,12 @@ inline fn cork_write_exact(cb: CorkBuffer&, src: const u8[:]) -> IoError {
 
 // Appends single byte to cork buffer.
 fn cork_write_u8(cb: CorkBuffer&, b: u8) -> IoError {
-    guard !cork_is_full(cb) else {
+    let pos = cb.len;
+    guard pos >= 0 && pos < CORK_BUFFER_CAP else {
         return IoError.BufferFull;
     }
-    cb.storage[cb.len] = b;
-    cb.len += 1;
+    cb.storage[pos] = b;
+    cb.len = pos + 1;
     return IoError.None;
 }
 
@@ -149,11 +150,11 @@ fn cork_reset(cb: CorkBuffer&) {
 
 // Generic appendable buffer interface implementations (matching u8[..N] & u8[>..])
 fn append(cb: CorkBuffer&, src: const u8[:]) {
-    cork_write(cb, src);
+    assert(cork_write_exact(cb, src) == IoError.None);
 }
 
 fn push(cb: CorkBuffer&, b: u8) {
-    cork_write_u8(cb, b);
+    assert(cork_write_u8(cb, b) == IoError.None);
 }
 
 fn clear(cb: CorkBuffer&) {

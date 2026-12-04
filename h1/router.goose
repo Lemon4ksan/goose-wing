@@ -86,7 +86,10 @@ inline fn apply_canonical_segment<B>(seg: const u8[:], out: B&) -> bool {
     if seg == "." || core::eq_ascii_fold(seg, "%2e") {
         return true;
     }
-    if seg == ".." || core::eq_ascii_fold(seg, "%2e%2e") {
+    if seg == ".." ||
+       core::eq_ascii_fold(seg, "%2e%2e") ||
+       core::eq_ascii_fold(seg, ".%2e") ||
+       core::eq_ascii_fold(seg, "%2e.") {
         pop_last_path_segment(out);
         return true;
     }

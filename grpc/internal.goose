@@ -380,6 +380,14 @@ inline fn append_web_data_frame(frame_payload: const u8[:], is_comp: bool, out_r
     return ok_gz;
 }
 
+inline fn fail_web_decode(out_resp: grpc::Response&) -> bool {
+    out_resp.payload.clear();
+    if out_resp.status == grpc::StatusCode.Ok {
+        out_resp.status = grpc::StatusCode.Internal;
+    }
+    return false;
+}
+
 // Decodes an uncompressed or Gzip-compressed gRPC-Web trailer frame payload.
 //
 // Example:
@@ -402,7 +410,7 @@ inline fn decode_web_trailer_frame(
     let ok_gz, _ = core::gzip_decompress_with_limit(
         frame_payload, tr_decomp, rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE,
     );
-    guard ok_gz else { return false; }
+    guard ok_gz else { return fail_web_decode(out_resp); }
     if !grpc::parse_web_trailers(tr_decomp[..], out_resp.status, out_resp.message) {
         out_resp.status = grpc::StatusCode.Unknown;
         out_resp.payload.clear();
@@ -426,20 +434,14 @@ fn scan_web_unary_frames(
     var offset:        u32     = 0;
     var frame_payload: u8[>..] = [];
     while offset < (wire_bytes.len as u32) {
-        guard !found_trailer else {
-            out_resp.payload.clear();
-            return false;
-        }
+        guard !found_trailer else { return fail_web_decode(out_resp); }
         frame_payload.clear();
         var is_trailers = false;
         var is_comp = false;
         let consumed, ok_frame = grpc::decode_web_frame(
             wire_bytes[..], offset, frame_payload, is_trailers, is_comp,
         );
-        guard ok_frame else {
-            out_resp.payload.clear();
-            return false;
-        }
+        guard ok_frame else { return fail_web_decode(out_resp); }
         let comp_st = grpc::validate_recv_compression(is_comp, enc_hdr, false);
         guard comp_st == grpc::StatusCode.Ok else {
             out_resp.status = comp_st;
@@ -449,14 +451,12 @@ fn scan_web_unary_frames(
 
         if is_trailers {
             guard decode_web_trailer_frame(frame_payload[..], is_comp, out_resp) else {
-                out_resp.payload.clear();
-                return false;
+                return fail_web_decode(out_resp);
             }
             found_trailer = true;
         } else {
             guard !found_data && append_web_data_frame(frame_payload[..], is_comp, out_resp) else {
-                out_resp.payload.clear();
-                return false;
+                return fail_web_decode(out_resp);
             }
             found_data = true;
         }
@@ -483,7 +483,7 @@ fn parse_web_unary_body(
         return false;
     }
     if is_web_text(content_type) {
-        guard grpc::decode_web_text(body, wire_bytes) else { return false; }
+        guard grpc::decode_web_text(body, wire_bytes) else { return fail_web_decode(out_resp); }
     } else {
         wire_bytes.append(body);
     }
@@ -492,14 +492,13 @@ fn parse_web_unary_body(
     var found_data = false;
     let enc_hdr = res_headers.get_header(rfc::HEADER_GRPC_ENCODING);
     guard scan_web_unary_frames(wire_bytes[..], out_resp, found_data, found_trailer, enc_hdr) else {
-        return false;
+        return fail_web_decode(out_resp);
     }
 
     if !found_trailer {
         let has_hdr_status = grpc::extract_status(res_headers, res_trailers, out_resp.status, out_resp.message);
         guard !found_data && has_hdr_status else {
-            out_resp.payload.clear();
-            return false;
+            return fail_web_decode(out_resp);
         }
         out_resp.is_trailers_only = true;
         if out_resp.status == grpc::StatusCode.Ok {

@@ -28,6 +28,97 @@ fn percent_decode<B>(input_bytes: const u8[:], out: B&) -> bool {
     return true;
 }
 
+// Strips ASCII control bytes (<= 0x1F, 0x7F) and converts `\` to `/` into `cleaned`.
+//
+// Example:
+//   raw_path = "/a\\b\n/c", cleaned = []
+//   returns: true, cleaned = "/a/b/c"
+inline fn sanitize_url_path_bytes(raw_path: const u8[:], cleaned: u8[..2048]&) -> bool {
+    for b in raw_path {
+        if b <= 0x1F || b == 0x7F { continue; }
+        let ch: u8 = if b == '\\' { '/' } else { b };
+        guard cleaned.try_push(ch) else { return false; }
+    }
+    return true;
+}
+
+// Applies one URL path segment (`.`, `..`, `%2e` variants, or literal) to `out`.
+inline fn apply_normalized_path_segment<B>(
+    seg:          const u8[:],
+    seg_starts:   i32[..512]&,
+    out:          B&,
+    last_was_dot: bool&,
+) -> bool {
+    if is_dot_segment(seg) {
+        last_was_dot = true;
+        return true;
+    }
+    if is_double_dot_segment(seg) {
+        last_was_dot = true;
+        if seg_starts.len > 0 {
+            let pop_to = sub_sat_i64(seg_starts[sub_sat_i64(seg_starts.len, 1)] as i64, 1);
+            out.resize(pop_to);
+            seg_starts.pop();
+        }
+        return true;
+    }
+    last_was_dot = false;
+    guard out.try_push('/') else { return false; }
+    let cur_start = out.len as i32;
+    return out.try_append(seg) && seg_starts.try_push(cur_start);
+}
+
+inline fn needs_trailing_path_slash(
+    clean_slice:  const u8[:],
+    out_slice:    const u8[:],
+    saved_len:    i64,
+    last_was_dot: bool,
+) -> bool {
+    guard out_slice.len > saved_len else { return true; }
+    let ended_slash = clean_slice.len > 0 && clean_slice[sub_sat_i64(clean_slice.len, 1)] == '/';
+    guard last_was_dot || ended_slash else { return false; }
+    return out_slice[sub_sat_i64(out_slice.len, 1)] != '/';
+}
+
+// Strips ASCII control bytes (<= 0x1F, 0x7F), treats '\' as '/' (WHATWG special-scheme path),
+// and collapses `.`, `..`, and `%2e`-encoded dot segments into `out` (RFC 3986 Section 5.2.4).
+// Always produces a path starting with `/`. Rolls back `out` on capacity overflow.
+//
+// Example:
+//   raw_path = "/public/../admin/%2e/v1", out = []
+//   returns: true, out = "/admin/v1"
+fn normalize_url_path<B>(raw_path: const u8[:], out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+
+    var cleaned: u8[..2048] = [];
+    guard sanitize_url_path_bytes(raw_path, cleaned) else { return false; }
+
+    let clean_slice = cleaned[..];
+    let clean_len = clean_slice.len;
+    var seg_starts:   i32[..512] = [];
+    var seg_start:    i64        = if clean_len > 0 && clean_slice[0] == '/' { 1 } else { 0 };
+    var last_was_dot: bool       = false;
+
+    while seg_start <= clean_len {
+        let rel = index_of_byte(clean_slice[seg_start..], '/');
+        let seg_end = if rel >= 0 { seg_start + rel } else { clean_len };
+        guard apply_normalized_path_segment(
+            clean_slice[seg_start..seg_end], seg_starts, out, last_was_dot,
+        ) else {
+            return false;
+        }
+        seg_start = seg_end + 1;
+    }
+
+    if needs_trailing_path_slash(clean_slice, out[..], saved_len, last_was_dot) {
+        guard out.try_push('/') else { return false; }
+    }
+    committed = true;
+    return true;
+}
+
 // Determines if this URL represents a file-system URL (scheme == "file").
 fn is_file_url(url_val: const Url&) -> bool {
     return url_val.valid && scheme(url_val) == "file";
@@ -104,10 +195,11 @@ fn parse_endpoint(base_url: const Url&, endpoint: const u8[:]) -> Url, UrlParseE
 
     let ep_str = cleaned_endpoint[..];
 
-    // If endpoint is an absolute URL (e.g. https://... or custom://...), it overrides base completely
+    // Delegate explicit-scheme endpoints through base resolution so same-scheme relative forms
+    // (e.g. "https:evil.com/path") match WHATWG URL semantics instead of switching authorities.
     let colon_pos = find_scheme_colon(ep_str);
     if colon_pos > 0 && is_valid_scheme_slice(ep_str[..colon_pos]) {
-        return parse_url(ep_str);
+        return parse_url_with_base(ep_str, base_url);
     }
 
     // Protocol-relative (//...) inherits scheme from base

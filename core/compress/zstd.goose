@@ -873,7 +873,7 @@ fn decode_fse_huf_weights(
             break;
         }
     }
-    return true;
+    return r.bit_pos == 0;
 }
 
 // Reads FSE compressed Huffman weights header and decompresses weights.
@@ -2004,13 +2004,10 @@ fn decode_fast_sequence_streams<B>(
     seq_bitstream: const u8[:],
     nb_seq:        i64,
     ll_entries:    const FseEntry[:],
-    ll_log:        i32,
     ll_mask:       i64,
     ml_entries:    const FseEntry[:],
-    ml_log:        i32,
     ml_mask:       i64,
     of_entries:    const FseEntry[:],
-    of_log:        i32,
     of_mask:       i64,
     state_ll:      i64&,
     state_ml:      i64&,
@@ -2058,10 +2055,7 @@ fn decode_fast_sequence_streams<B>(
     }
 
     refill_huf_stream_container(seq_bitstream, ptr, bits_consumed, bit_container);
-    guard bits_consumed <= 64 else { return CompressError.CorruptedBitstream; }
-    if (ll_log | of_log | ml_log) != 0 {
-        guard ptr == 0 && bits_consumed == 64 else { return CompressError.CorruptedBitstream; }
-    }
+    guard ptr == 0 && bits_consumed == 64 else { return CompressError.CorruptedBitstream; }
     return CompressError.None;
 }
 
@@ -2074,13 +2068,10 @@ fn decode_slow_sequence_streams<B>(
     r:          ZstdBitReader&,
     nb_seq:     i64,
     ll_entries: const FseEntry[:],
-    ll_log:     i32,
     ll_mask:    i64,
     ml_entries: const FseEntry[:],
-    ml_log:     i32,
     ml_mask:    i64,
     of_entries: const FseEntry[:],
-    of_log:     i32,
     of_mask:    i64,
     state_ll:   i64&,
     state_ml:   i64&,
@@ -2120,10 +2111,7 @@ fn decode_slow_sequence_streams<B>(
         seq_i++;
     }
 
-    guard !r.underflow else { return CompressError.CorruptedBitstream; }
-    if (ll_log | of_log | ml_log) != 0 {
-        guard r.bit_pos == 0 else { return CompressError.CorruptedBitstream; }
-    }
+    guard !r.underflow && r.bit_pos == 0 else { return CompressError.CorruptedBitstream; }
     return CompressError.None;
 }
 
@@ -2203,11 +2191,8 @@ fn decode_sequences<B>(
     dict_content:     const u8[:] = "",
     block_out_limit:  i64         = -1,
 ) -> CompressError {
-    if offset >= block_end {
-        return append_trailing_literals(
-            lit_buf, 0, out_buf, initial_out_len, max_output_bytes, block_out_limit,
-        );
-    }
+    // RFC 8878 Section 3.1.1.3.2: Sequences Section - every compressed block must start with Number_of_Sequences.
+    guard offset < block_end else { return CompressError.CorruptedBitstream; }
 
     let saved_offset = offset;
     var committed = false;
@@ -2288,9 +2273,9 @@ fn decode_sequences<B>(
         }
         let err = decode_fast_sequence_streams(
             seq_bitstream, nb_seq,
-            ll_entries, ll_log, ll_mask,
-            ml_entries, ml_log, ml_mask,
-            of_entries, of_log, of_mask,
+            ll_entries, ll_mask,
+            ml_entries, ml_mask,
+            of_entries, of_mask,
             state_ll, state_ml, state_of, ptr, bit_container, bits_consumed,
             ctx, lit_ptr, out_buf, rep0, rep1, rep2,
         );
@@ -2305,9 +2290,9 @@ fn decode_sequences<B>(
 
         let err = decode_slow_sequence_streams(
             r, nb_seq,
-            ll_entries, ll_log, ll_mask,
-            ml_entries, ml_log, ml_mask,
-            of_entries, of_log, of_mask,
+            ll_entries, ll_mask,
+            ml_entries, ml_mask,
+            of_entries, of_mask,
             state_ll, state_ml, state_of,
             ctx, lit_ptr, out_buf, rep0, rep1, rep2,
         );
@@ -2466,11 +2451,14 @@ fn parse_zstd_dictionary(dict: const u8[:], out_dict: ParsedZstdDict&) -> Compre
     let dict_id = read_le_u32(dict, 4);
     guard dict_id != 0 else { return CompressError.InvalidHeader; }
 
+    guard parse_formatted_zstd_tables(dict, 8, out_dict) else {
+        out_dict.is_formatted = false;
+        out_dict.dict_id = 0;
+        out_dict.content_offset = 0;
+        return CompressError.CorruptedBitstream;
+    }
     out_dict.is_formatted = true;
     out_dict.dict_id = dict_id;
-    if !parse_formatted_zstd_tables(dict, 8, out_dict) {
-        out_dict.content_offset = 8;
-    }
     return CompressError.None;
 }
 

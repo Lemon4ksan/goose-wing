@@ -339,6 +339,29 @@ fn dispatch_acquired_pooled_hop(
     return http::Error { .. };
 }
 
+fn resolve_http_hop_port(url_val: const core::Url&) -> u16, bool {
+    let eff_port = url_val.effective_port();
+    guard url_val.is_http_or_https() && eff_port > 0 && eff_port <= 65535 else {
+        return 0, false;
+    }
+    return eff_port as u16, true;
+}
+
+fn validate_live_hop_target(
+    session:     const client::Session&,
+    current_url: const core::Url&,
+    host_str:    const u8[:],
+) -> u16, http::Error {
+    guard !is_ssrf_blocked_ip(session.ssrf_guard, host_str) else {
+        return 0, http::make_error(rfc::STATUS_FORBIDDEN, "ssrf_guard", "SSRF: private IP blocked");
+    }
+    let port_num, ok_port = resolve_http_hop_port(current_url);
+    guard ok_port else {
+        return 0, http::make_error(rfc::STATUS_BAD_REQUEST, "url_parse", "unsupported request URL scheme or port");
+    }
+    return port_num, http::Error { .. };
+}
+
 fn execute_live_network_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
@@ -356,11 +379,8 @@ fn execute_live_network_hop(
     let now_ms = div_euclid(now_us, 1000);
     let host_str = current_url.hostname();
     sync_session_pool_knobs(session);
-    guard !is_ssrf_blocked_ip(session.ssrf_guard, host_str) else {
-        return http::make_error(rfc::STATUS_FORBIDDEN, "ssrf_guard", "SSRF: private IP blocked");
-    }
-
-    let port_num = current_url.effective_port() as u16;
+    let port_num, target_err = validate_live_hop_target(session, current_url, host_str);
+    guard http::ok(target_err) else { return target_err; }
     var eff_proxy_url: u8[..256] = [];
     let proxy_chain, ok_proxy = resolve_effective_hop_proxy(session, host_str, is_https, eff_proxy_url);
     guard ok_proxy else {
@@ -443,7 +463,12 @@ fn execute_mock_or_echo_hop(
     let race_dns_h3 = !has_h3 && is_https && session.enable_protocol_racing
         && !http::is_broken(session.altsvc, origin_buf[..], now_sec);
     if race_dns_h3 {
-        let port_num = current_url.effective_port() as u16;
+        let port_num, ok_port = resolve_http_hop_port(current_url);
+        guard ok_port else {
+            return http::Response { .. }, http::make_error(
+                rfc::STATUS_BAD_REQUEST, "url_parse", "unsupported request URL scheme or port",
+            );
+        }
         let dns_ep, ok_dns_h3 = lookup_dns_https_h3_endpoint(
             session.dns_cache, current_url.hostname(), port_num, now_sec,
         );

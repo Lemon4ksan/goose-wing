@@ -621,18 +621,23 @@ fn verify_iocomp_track_e(p_cfg: const net_internal::TransportDriverConfig&) {
     let xsk_enq = net_internal::xsk_fill_ring_enqueue_burst(xsk_ring, mbuf_batch[..]);
     assert(xsk_enq == 5 && xsk_ring.entries[62] == 101 && xsk_ring.entries[0] == 103);
 
-    var fmt_dict: u8[..64] = [0x37, 0xA4, 0x30, 0xEC, 0x01, 0x00, 0x00, 0x00];
-    fmt_dict.append("shared-dictionary-prefix-content-for-rfc9842-dcz!");
+    let raw_dict = "shared-dictionary-prefix-content-for-rfc9842-dcz!";
     let plain_dcz = "shared-dictionary-prefix-content-for-rfc9842-dcz! trailing payload";
-    let dict_sha = core::sha256(fmt_dict[..]);
+    let dict_sha = core::sha256(raw_dict);
     var dcz_wire: u8[..512] = [];
-    assert(http::encode_dcz_response(dcz_wire, dict_sha, plain_dcz, fmt_dict[..]));
+    assert(http::encode_dcz_response(dcz_wire, dict_sha, plain_dcz, raw_dict));
     var parsed_sha: u8[32] = [0; 32];
     let dcz_zstd, dcz_hdr_ok = http::decode_dcz_header(dcz_wire[..], parsed_sha);
     assert(dcz_hdr_ok && core::ct_eq_bytes(parsed_sha[..], dict_sha[..]));
     var dcz_decoded: u8[..512] = [];
-    assert(http::decompress_dcz_payload(dcz_zstd, fmt_dict[..], dcz_decoded));
+    assert(http::decompress_dcz_payload(dcz_zstd, raw_dict, dcz_decoded));
     assert(dcz_decoded[..] == plain_dcz);
+
+    // Malformed formatted Zstd dictionary (magic + dict_id without valid entropy tables) must fail.
+    var bad_fmt_dict: u8[..64] = [0x37, 0xA4, 0x30, 0xEC, 0x01, 0x00, 0x00, 0x00];
+    bad_fmt_dict.append("not-valid-entropy-tables");
+    var bad_dcz_wire: u8[..512] = [];
+    assert(!http::encode_dcz_response(bad_dcz_wire, dict_sha, plain_dcz, bad_fmt_dict[..]));
 
     var z_frames: u8[..512] = [];
     assert(core::zstd_compress("frame-one|", z_frames));

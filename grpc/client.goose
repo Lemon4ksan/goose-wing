@@ -238,7 +238,9 @@ fn process_web_response(
     }
     var wire_bytes: u8[>..] = [];
     if grpc_internal::is_web_text(ct) {
-        guard decode_web_text(body, wire_bytes) else { return false; }
+        guard decode_web_text(body, wire_bytes) else {
+            return grpc_internal::fail_web_decode(out_resp);
+        }
     } else {
         wire_bytes.append(body);
     }
@@ -246,7 +248,7 @@ fn process_web_response(
     var found_trailer = false;
     var found_data = false;
     guard grpc_internal::scan_web_unary_frames(wire_bytes[..], out_resp, found_data, found_trailer, enc_hdr) else {
-        return false;
+        return grpc_internal::fail_web_decode(out_resp);
     }
     guard found_trailer else {
         out_resp.payload.clear();

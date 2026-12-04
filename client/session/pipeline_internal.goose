@@ -164,7 +164,7 @@ fn run_client_preflight_stages<UserStage>(
 ) -> wire::StageVerdict {
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
     var parsed_initial, _ = core::parse_url(raw_eff_url[..]);
-    guard parsed_initial.valid else {
+    guard parsed_initial.valid && parsed_initial.is_http_or_https() else {
         out_err = http::make_error(rfc::STATUS_BAD_REQUEST, "url_parse", "invalid request url");
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_REQUEST };
     }

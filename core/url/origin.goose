@@ -18,15 +18,18 @@ inline fn is_tuple_origin_scheme(s: const u8[:]) -> bool {
 //   url_val = "http://[fe80::1%25eth0]:8080/path"
 //   returns: out = "[fe80::1]:8080"
 fn format_outgoing_host<B>(url_val: const Url&, out: B&) {
+    var committed = false;
+    defer if !committed { out.clear(); };
     out.clear();
     guard url_val.valid else { return; }
     let raw_h = hostname(url_val);
     strip_ipv6_zone_id(raw_h, out);
+    guard raw_h.len == 0 || out.len > 0 else { return; }
     let p_str = port_str(url_val);
     if p_str.len > 0 {
-        out.push(':');
-        out.append(p_str);
+        guard out.try_push(':') && out.try_append(p_str) else { return; }
     }
+    committed = true;
 }
 
 fn origin_from_url(url_val: const Url&) -> Origin {
@@ -368,31 +371,39 @@ fn is_same_origin_url(url_a: const Url&, url_b: const Url&) -> bool {
     return is_same_origin(orig_a, orig_b);
 }
 
+inline fn append_origin_host_bracketed<B>(raw_host: const u8[:], out: B&) -> bool {
+    var clean_host: u8[..256] = [];
+    strip_ipv6_zone_id(raw_host, clean_host);
+    let host_str = clean_host[..];
+    let needs_brackets = contains_byte(host_str, ':')
+        && (host_str.len < 2 || host_str[0] != '[' || host_str[sub_sat_i64(host_str.len, 1)] != ']');
+    if needs_brackets {
+        return out.try_push('[') && out.try_append(host_str) && out.try_push(']');
+    }
+    return out.try_append(host_str);
+}
+
 fn serialize_origin<B>(origin_val: Origin, out: B&) {
+    var committed = false;
+    defer if !committed { out.clear(); };
     out.clear();
     if origin_val.kind == OriginKind.Opaque {
-        out.append("null");
+        guard out.try_append("null") else { return; }
+        committed = true;
         return;
     }
-    out.append(origin_val.scheme[..]);
-    out.append("://");
-
-    var clean_host: u8[..256] = [];
-    strip_ipv6_zone_id(origin_val.host[..], clean_host);
-    let host_str = clean_host[..];
-    if contains_byte(host_str, ':') && (host_str.len < 2 || host_str[0] != '[' || host_str[host_str.len - 1] != ']') {
-        out.push('[');
-        out.append(host_str);
-        out.push(']');
-    } else {
-        out.append(host_str);
+    guard out.try_append(origin_val.scheme[..]) &&
+          out.try_append("://") &&
+          append_origin_host_bracketed(origin_val.host[..], out) else {
+        return;
     }
 
-    let scheme_str = origin_val.scheme[..];
-    let def_port = default_port_for_scheme(scheme_str);
-    let is_def_port = (origin_val.port < 0) || (def_port >= 0 && origin_val.port == def_port);
-    if !is_def_port && origin_val.port >= 0 {
-        out.push(':');
-        format_i64_dec(origin_val.port as i64, out);
+    let def_port = default_port_for_scheme(origin_val.scheme[..]);
+    let has_non_default_port = origin_val.port >= 0 && (def_port < 0 || origin_val.port != def_port);
+    if has_non_default_port {
+        var port_buf: u8[..16] = [];
+        format_i64_dec(origin_val.port as i64, port_buf);
+        guard out.try_push(':') && out.try_append(port_buf[..]) else { return; }
     }
+    committed = true;
 }

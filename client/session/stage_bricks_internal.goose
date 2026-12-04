@@ -169,15 +169,24 @@ fn stage_cache_store<Cache>(
 }
 
 fn check_client_cors_response(
-    ctx:        const RequestExecutionContext&,
-    resp:       const http::Response&,
-    arena:      const http::OverflowArena&,
-    is_tainted: bool,
+    ctx:           const RequestExecutionContext&,
+    resp:          const http::Response&,
+    arena:         const http::OverflowArena&,
+    init_orig_str: const u8[:],
+    is_tainted:    bool,
 ) -> http::Error {
     guard ctx.cors_mode else { return http::Error { .. }; }
     let raw_orig = http::find_header(ctx.headers, "Origin");
-    let req_orig = if raw_orig.len > 0 { raw_orig } else if is_tainted { "null" } else { "" };
-    guard req_orig.len > 0 else { return http::Error { .. }; }
+    let req_orig = if raw_orig.len > 0 {
+        raw_orig
+    } else if is_tainted {
+        "null"
+    } else {
+        init_orig_str
+    };
+    guard req_orig.len > 0 else {
+        return http::make_error(rfc::STATUS_FORBIDDEN, "cors", "ERR_FAILED: missing CORS initiator origin");
+    }
     let include_creds = http::find_header(ctx.headers, "Cookie").len > 0 ||
         http::find_header(ctx.headers, "Authorization").len > 0;
     let cors_opts = security::ClientCorsVerifyOptions {
@@ -204,7 +213,9 @@ fn check_client_corp_response(
         return http::make_error(rfc::STATUS_FORBIDDEN, "corp", "ERR_BLOCKED_BY_RESPONSE: CORP violation");
     }
     var iso_ctx = security::CrossOriginIsolationContext { .. };
-    let _ = iso_ctx.document_origin.try_set(init_orig_str);
+    guard iso_ctx.document_origin.try_set(init_orig_str) else {
+        return http::make_error(rfc::STATUS_FORBIDDEN, "corp", "ERR_BLOCKED_BY_RESPONSE: CORP violation");
+    }
     if !security::is_subresource_allowed(iso_ctx, target_orig_str, corp_buf[..]) {
         return http::make_error(rfc::STATUS_FORBIDDEN, "corp", "ERR_BLOCKED_BY_RESPONSE: CORP violation");
     }
@@ -223,8 +234,8 @@ fn validate_cors_and_corp_response(
     let is_opaque = ctx.initiator.kind == core::OriginKind.Opaque;
     let is_tainted = ctx.tainted_origin || is_opaque;
     let target_orig = core::origin_from_url(current_url);
-    var init_orig_str:   u8[..256] = [];
-    var target_orig_str: u8[..256] = [];
+    var init_orig_str:   u8[..320] = [];
+    var target_orig_str: u8[..320] = [];
     core::serialize_origin(ctx.initiator, init_orig_str);
     core::serialize_origin(target_orig, target_orig_str);
     guard !init_orig_str[..].eq_ascii_fold(target_orig_str[..]) || is_tainted else {
@@ -235,7 +246,7 @@ fn validate_cors_and_corp_response(
     if !http::ok(corp_err) {
         return corp_err;
     }
-    return check_client_cors_response(ctx, resp, arena, is_tainted);
+    return check_client_cors_response(ctx, resp, arena, init_orig_str[..], is_tainted);
 }
 
 fn verify_response_signature(

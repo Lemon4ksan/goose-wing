@@ -7,6 +7,7 @@ namespace wing_cookie;
 import std;
 import core;
 import .constants;
+import .limits;
 import rfc.dafsa;
 import rfc.psl;
 
@@ -374,18 +375,16 @@ fn extract_etld_plus_one<B>(host: const u8[:], out: B&) {
 
 // Whether domain is a public suffix (cannot set domain cookies for it).
 fn is_public_suffix_domain(domain: const u8[:]) -> bool {
-    let clean_domain = domain.trim_byte('.');
+    let clean_domain = domain.trim_byte('.').trim_byte('[').trim_byte(']');
     guard clean_domain.len > 0 else { return false; }
     return rfc::is_public_suffix(clean_domain);
 }
 
 // Matches host against cookie domain (RFC 6265 Section 5.1.3).
 fn domain_match(host: const u8[:], cookie_domain: const u8[:]) -> bool {
-    guard host.len > 0 && cookie_domain.len > 0 else { return false; }
-
-    let clean_host = host.trim_start_byte('.').trim_byte('[').trim_byte(']');
-    let clean_domain = cookie_domain.trim_start_byte('.').trim_byte('[').trim_byte(']');
-    guard clean_host.len > 0 && clean_domain.len > 0 else { return false; }
+    let clean_host, ok_h = cookie_internal::normalize_match_domain(host);
+    let clean_domain, ok_d = cookie_internal::normalize_match_domain(cookie_domain);
+    guard ok_h && ok_d else { return false; }
 
     if clean_host.eq_ascii_fold(clean_domain) {
         return true;
