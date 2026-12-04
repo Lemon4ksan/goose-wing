@@ -20,8 +20,7 @@ AllowShortBlocksOnASingleLine: Never
 PointerAlignment: Right
 
 # Includes (preserve sensitive platform/winsock ordering)
-SortIncludes:
-  Enabled: false
+SortIncludes: Never
 
 # Spacing
 SpaceBeforeParens: ControlStatements
