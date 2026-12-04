@@ -427,6 +427,150 @@ def run_autobahn(
     return 1 if failed > 0 else 0
 
 
+COMPOSE_BATCHES: list[tuple[str, list[str], list[str]]] = [
+    ("core", ["*"], ["12.*", "13.*"]),
+    ("deflate_12a", ["12.*"], ["12.3.*", "12.4.*", "12.5.*"]),
+    ("deflate_12b", ["12.3.*", "12.4.*", "12.5.*"], []),
+    ("deflate_13a", ["13.*"], ["13.4.*", "13.5.*", "13.6.*", "13.7.*"]),
+    ("deflate_13b", ["13.4.*", "13.5.*", "13.6.*", "13.7.*"], []),
+]
+
+
+def run_autobahn_compose(
+    cases: list[str] | None = None,
+    exclude: list[str] | None = None,
+    out_dir: Path = DEFAULT_OUT_DIR,
+) -> int:
+    """Runs the full Autobahn suite in bounded PyPy wstest batches against one server container."""
+    compose_file = TOOLS_DIR / "autobahn" / "docker-compose.yml"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stale_index = out_dir / "index.json"
+    if stale_index.is_file():
+        stale_index.unlink()
+
+    batches = (
+        [("custom", cases or ["*"], exclude or [])]
+        if (cases or exclude)
+        else COMPOSE_BATCHES
+    )
+
+    up_cmd = [
+        "docker",
+        "compose",
+        "-f",
+        str(compose_file),
+        "up",
+        "-d",
+        "--build",
+        "--wait",
+        "autobahn-server",
+    ]
+    print(f"[*] Starting Autobahn server via docker-compose ({compose_file.name})...")
+    up_res = subprocess.run(up_cmd, check=False, cwd=str(ROOT_DIR))
+    if up_res.returncode != 0:
+        subprocess.run(
+            ["docker", "compose", "-f", str(compose_file), "down", "--remove-orphans"],
+            check=False,
+            cwd=str(ROOT_DIR),
+        )
+        return 1
+
+    merged_index: dict[str, dict[str, dict]] = {}
+    all_ok = True
+    try:
+        for batch_name, batch_cases, batch_exclude in batches:
+            batch_dir = out_dir / f"batch_{batch_name}"
+            if batch_dir.exists():
+                shutil.rmtree(batch_dir, ignore_errors=True)
+            batch_dir.mkdir(parents=True, exist_ok=True)
+
+            spec_file = out_dir / f"fuzzingclient_{batch_name}.json"
+            spec = {
+                "outdir": f"/reports/batch_{batch_name}",
+                "servers": [{"url": "ws://autobahn-server:9001"}],
+                "cases": batch_cases,
+                "exclude-cases": batch_exclude,
+            }
+            with open(spec_file, "w", encoding="utf-8") as f:
+                json.dump(spec, f, indent=2)
+
+            run_cmd = [
+                "docker",
+                "compose",
+                "-f",
+                str(compose_file),
+                "run",
+                "--rm",
+                "--no-deps",
+                "autobahn-fuzzer",
+                "wstest",
+                "-m",
+                "fuzzingclient",
+                "-s",
+                f"/reports/fuzzingclient_{batch_name}.json",
+            ]
+            print(
+                f"[*] Running Autobahn batch '{batch_name}' "
+                f"(cases={batch_cases}, exclude={batch_exclude})..."
+            )
+            res = subprocess.run(run_cmd, check=False, cwd=str(ROOT_DIR))
+            if res.returncode != 0:
+                print(
+                    f"[!] Autobahn batch '{batch_name}' failed with exit code {res.returncode}",
+                    file=sys.stderr,
+                )
+                all_ok = False
+                break
+
+            batch_index_file = batch_dir / "index.json"
+            if not batch_index_file.is_file():
+                print(
+                    f"[!] Missing batch report index at {batch_index_file}",
+                    file=sys.stderr,
+                )
+                all_ok = False
+                break
+
+            with open(batch_index_file, encoding="utf-8") as f:
+                batch_data = json.load(f)
+            if not batch_data:
+                print(
+                    f"[!] Empty batch report index at {batch_index_file}",
+                    file=sys.stderr,
+                )
+                all_ok = False
+                break
+
+            for agent, case_map in batch_data.items():
+                agent_dst = merged_index.setdefault(agent, {})
+                for case_id, entry in case_map.items():
+                    if isinstance(entry, dict) and entry.get("reportfile"):
+                        entry = dict(entry)
+                        entry["reportfile"] = f"batch_{batch_name}/{entry['reportfile']}"
+                    agent_dst[case_id] = entry
+    finally:
+        if not all_ok:
+            subprocess.run(
+                ["docker", "compose", "-f", str(compose_file), "logs", "--tail", "50", "autobahn-server"],
+                check=False,
+                cwd=str(ROOT_DIR),
+            )
+        subprocess.run(
+            ["docker", "compose", "-f", str(compose_file), "down", "--remove-orphans"],
+            check=False,
+            cwd=str(ROOT_DIR),
+        )
+
+    if not all_ok:
+        return 1
+
+    with open(out_dir / "index.json", "w", encoding="utf-8") as f:
+        json.dump(merged_index, f, sort_keys=True, indent=2)
+
+    total, _, failed = print_summary_table(out_dir)
+    return 0 if total > 0 and failed == 0 else 1
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Run Autobahn WebSocket Conformance Testsuite against goose-wing",
@@ -475,22 +619,12 @@ def main():
     args = parser.parse_args()
 
     if args.compose:
-        compose_file = TOOLS_DIR / "autobahn" / "docker-compose.yml"
-        cmd = [
-            "docker",
-            "compose",
-            "-f",
-            str(compose_file),
-            "up",
-            "--build",
-            "--abort-on-container-exit",
-            "--exit-code-from",
-            "autobahn-fuzzer",
-        ]
-        print(f"[*] Running Autobahn via docker-compose ({compose_file.name})...")
-        res = subprocess.run(cmd, check=False, cwd=str(ROOT_DIR))
-        total, _, failed = print_summary_table(DEFAULT_OUT_DIR)
-        sys.exit(0 if res.returncode == 0 and total > 0 and failed == 0 else 1)
+        rc = run_autobahn_compose(
+            cases=args.cases,
+            exclude=args.exclude,
+            out_dir=DEFAULT_OUT_DIR,
+        )
+        sys.exit(rc)
 
     rc = run_autobahn(
         cases=args.cases,
