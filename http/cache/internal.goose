@@ -61,82 +61,45 @@ fn parse_field_names(raw_val: const u8[:], out_fields: u8[..64][..16]&, overflow
     }
 }
 
-// Applies boolean or field-list Cache-Control directives.
+// Applies qualified field-list directives (`no-cache="field"`, `private="field"`).
+inline fn apply_field_list_directive(val: const u8[:], fields: u8[..64][..16]&, overflow: bool&) {
+    guard val.len > 0 else {
+        overflow = true;
+        return;
+    }
+    let v_trim = val.trim_lws();
+    if v_trim.len == 0 || (v_trim[0] == '"' && (v_trim.len < 2 || v_trim[v_trim.len - 1] != '"')) {
+        overflow = true;
+        return;
+    }
+    let s = v_trim.trim_byte('"').trim_lws();
+    if s.len > 0 {
+        parse_field_names(val, fields, overflow);
+    } else {
+        overflow = true;
+    }
+}
+
+// Applies boolean or field-list Cache-Control directives (RFC 9111 Section 5.2).
 fn apply_cache_control_boolean(name: const u8[:], val: const u8[:], cc: http::CacheControl&) -> bool {
-    if name.eq_ascii_fold("no-store") {
-        if val != "?0" {
-            cc.flags |= http::CC_NO_STORE;
-        }
-        return true;
-    }
+    if name.eq_ascii_fold("no-store") { cc.flags |= http::CC_NO_STORE; return true; }
     if name.eq_ascii_fold("no-cache") {
-        if val == "?0" { return true; }
         cc.flags |= http::CC_NO_CACHE;
-        if val.len > 0 && val != "?1" {
-            let v_trim = val.trim_lws();
-            if v_trim[0] == '"' && (v_trim.len < 2 || v_trim[v_trim.len - 1] != '"') {
-                cc.no_cache_overflow = true;
-                return true;
-            }
-            let s = v_trim.trim_byte('"').trim_lws();
-            if s.len > 0 {
-                parse_field_names(val, cc.no_cache_fields, cc.no_cache_overflow);
-            } else {
-                cc.no_cache_overflow = true;
-            }
-        } else {
-            cc.no_cache_overflow = true;
-        }
+        apply_field_list_directive(val, cc.no_cache_fields, cc.no_cache_overflow);
         return true;
     }
-    if name.eq_ascii_fold("must-revalidate") {
-        if val != "?0" { cc.flags |= http::CC_MUST_REVALIDATE; }
-        return true;
-    }
-    if name.eq_ascii_fold("proxy-revalidate") {
-        if val != "?0" { cc.flags |= http::CC_PROXY_REVALIDATE; }
-        return true;
-    }
-    if name.eq_ascii_fold("must-understand") {
-        if val != "?0" { cc.flags |= http::CC_MUST_UNDERSTAND; }
-        return true;
-    }
-    if name.eq_ascii_fold("public") {
-        if val != "?0" { cc.flags |= http::CC_PUBLIC; }
-        return true;
-    }
+    if name.eq_ascii_fold("must-revalidate") { cc.flags |= http::CC_MUST_REVALIDATE; return true; }
+    if name.eq_ascii_fold("proxy-revalidate") { cc.flags |= http::CC_PROXY_REVALIDATE; return true; }
+    if name.eq_ascii_fold("must-understand") { cc.flags |= http::CC_MUST_UNDERSTAND; return true; }
+    if name.eq_ascii_fold("public") { cc.flags |= http::CC_PUBLIC; return true; }
     if name.eq_ascii_fold("private") {
-        if val == "?0" { return true; }
         cc.flags |= http::CC_PRIVATE;
-        if val.len > 0 && val != "?1" {
-            let v_trim = val.trim_lws();
-            if v_trim[0] == '"' && (v_trim.len < 2 || v_trim[v_trim.len - 1] != '"') {
-                cc.private_overflow = true;
-                return true;
-            }
-            let s = v_trim.trim_byte('"').trim_lws();
-            if s.len > 0 {
-                parse_field_names(val, cc.private_fields, cc.private_overflow);
-            } else {
-                cc.private_overflow = true;
-            }
-        } else {
-            cc.private_overflow = true;
-        }
+        apply_field_list_directive(val, cc.private_fields, cc.private_overflow);
         return true;
     }
-    if name.eq_ascii_fold("immutable") {
-        if val != "?0" { cc.flags |= http::CC_IMMUTABLE; }
-        return true;
-    }
-    if name.eq_ascii_fold("only-if-cached") {
-        if val != "?0" { cc.flags |= http::CC_ONLY_IF_CACHED; }
-        return true;
-    }
-    if name.eq_ascii_fold("no-transform") {
-        if val != "?0" { cc.flags |= http::CC_NO_TRANSFORM; }
-        return true;
-    }
+    if name.eq_ascii_fold("immutable") { cc.flags |= http::CC_IMMUTABLE; return true; }
+    if name.eq_ascii_fold("only-if-cached") { cc.flags |= http::CC_ONLY_IF_CACHED; return true; }
+    if name.eq_ascii_fold("no-transform") { cc.flags |= http::CC_NO_TRANSFORM; return true; }
     return false;
 }
 
@@ -225,13 +188,19 @@ fn entry_to_response(entry: const http::CachedEntry&, cur_now_sec: i64, out_resp
         return false;
     }
     out_resp.status_code = entry.status_code;
+    out_resp.body.clear();
+    out_resp.body.append(entry.body[..]);
 
     out_resp.headers.clear();
     for &h_entry in entry.headers.entries {
         let h_name = entry.headers.raw_buf[h_entry.name_begin..h_entry.name_end];
         let h_val = entry.headers.raw_buf[h_entry.values_begin..h_entry.values_end];
         if !h_name.eq_ascii_fold("age") {
-            guard http::append_header(out_resp.headers, h_name, h_val) else { return false; }
+            guard http::append_header(out_resp.headers, h_name, h_val) else {
+                out_resp.headers.clear();
+                out_resp.body.clear();
+                return false;
+            }
         }
     }
 
@@ -250,10 +219,11 @@ fn entry_to_response(entry: const http::CachedEntry&, cur_now_sec: i64, out_resp
 
     var age_str: u8[..64] = [];
     format(age_str, cur_age);
-    guard http::append_header(out_resp.headers, "Age", age_str[..]) else { return false; }
-
-    out_resp.body.clear();
-    out_resp.body.append(entry.body[..]);
+    guard http::append_header(out_resp.headers, "Age", age_str[..]) else {
+        out_resp.headers.clear();
+        out_resp.body.clear();
+        return false;
+    }
     return true;
 }
 
@@ -366,34 +336,64 @@ inline fn has_unsafe_target_encoding(raw_url: const u8[:]) -> bool {
     return false;
 }
 
+// Returns the normalized href of a parsed URL with any `#fragment` stripped.
+inline fn href_without_fragment(u: const core::Url&) -> const u8[:] {
+    let full = core::href(u);
+    if u.hash_start >= 0 && u.hash_start <= full.len {
+        return full[..u.hash_start];
+    }
+    return full;
+}
+
+// RFC 3986 Section 3.1: Scheme - Matches `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`.
+inline fn has_url_scheme_prefix(s: const u8[:]) -> bool {
+    guard s.len >= 2 && core::is_ascii_alpha(s[0]) else { return false; }
+    for i in 1..s.len {
+        let b = s[i];
+        if b == ':' { return true; }
+        let ok_ch = core::is_ascii_alphanumeric(b) || b == '+' || b == '-' || b == '.';
+        if !ok_ch { return false; }
+    }
+    return false;
+}
+
+inline fn canonicalize_relative_cache_url(raw_url: const u8[:], out: u8[..2048]&) -> bool {
+    let base_u, err_b = core::parse_url("http://cache.invalid");
+    guard err_b == core::UrlParseError.None && base_u.valid else { return false; }
+    let rel_u, err_r = core::parse_url_with_base(raw_url, base_u);
+    guard err_r == core::UrlParseError.None && rel_u.valid else { return false; }
+    let path_part = core::pathname(rel_u);
+    guard !path_part.contains_byte(';') else { return false; }
+    if raw_url.len >= 2 && raw_url[1] == '/' {
+        let clean = href_without_fragment(rel_u);
+        let strip_off = core::add_sat_i64(rel_u.scheme_end, 1);
+        guard rel_u.scheme_end > 0 && strip_off <= clean.len else { return false; }
+        return out.try_set(clean[strip_off..]);
+    }
+    if !out.try_append(path_part) || !out.try_append(core::search(rel_u)) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
 fn canonicalize_cache_url(raw_url: const u8[:], out: u8[..2048]&) -> bool {
     out.clear();
     guard raw_url.len > 0 && raw_url.len <= 2048 && !has_unsafe_target_encoding(raw_url) else {
         return false;
     }
-    if core::contains(raw_url, "://") {
+    if has_url_scheme_prefix(raw_url) {
         let parsed, err = core::parse_url(raw_url);
         guard err == core::UrlParseError.None && parsed.valid else { return false; }
         guard !core::pathname(parsed).contains_byte(';') else { return false; }
-        let full = core::href(parsed);
-        let clean = if parsed.hash_start >= 0 && parsed.hash_start <= full.len {
-            full[..parsed.hash_start]
-        } else {
-            full
-        };
-        return out.try_set(clean);
+        return out.try_set(href_without_fragment(parsed));
     }
-    if raw_url[0] == '/' && (raw_url.len < 2 || raw_url[1] != '/') {
-        let base_u, err_b = core::parse_url("http://cache.invalid");
-        guard err_b == core::UrlParseError.None && base_u.valid else { return false; }
-        let rel_u, err_r = core::parse_url_with_base(raw_url, base_u);
-        guard err_r == core::UrlParseError.None && rel_u.valid else { return false; }
-        let path_part = core::pathname(rel_u);
-        guard !path_part.contains_byte(';') else { return false; }
-        return out.try_append(path_part) && out.try_append(core::search(rel_u));
+    if raw_url[0] == '/' {
+        return canonicalize_relative_cache_url(raw_url, out);
     }
-    guard !raw_url.contains_byte(';') else { return false; }
-    return out.try_set(raw_url);
+    let no_frag, _, _ = raw_url.split_once_byte('#');
+    guard no_frag.len > 0 && !no_frag.contains_byte(';') else { return false; }
+    return out.try_set(no_frag);
 }
 
 inline fn is_fat_get_or_head_request(req: const http::Request&) -> bool {

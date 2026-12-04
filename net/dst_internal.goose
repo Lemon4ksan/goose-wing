@@ -46,6 +46,7 @@ struct DstEvent {
     payload_off: i64               = 0,
     payload_len: i32               = 0,
     src_ip4:     u32               = 0,
+    pipe_gen:    u32               = 0,
     src_port:    u16               = 0,
     link_id:     u16               = 0,
     owner:       u16               = 0,
@@ -130,9 +131,31 @@ fn dst_append_payload(world: net::DstWorld&, data: const u8[:]) -> i64, i32 {
     return off, (data.len & 0x7FFFFFFF) as i32;
 }
 
+const DST_DEAD_PIPE_GEN: u32 = 0xFFFFFFFF;
+
+inline fn dst_capture_tcp_pipe_gen(world: const net::DstWorld&, ev: const DstEvent&) -> u32 {
+    let is_tcp = ev.kind == net::DstEventKind.TcpData ||
+        ev.kind == net::DstEventKind.TcpFin ||
+        ev.kind == net::DstEventKind.TcpRst;
+    guard is_tcp else { return 0; }
+    let lidx = ev.link_id as i64;
+    guard lidx >= 0 && lidx < world.tcp_links.len else { return 0; }
+    let pidx = world.tcp_links[lidx].bridge_pipe_slot as i64;
+    guard pidx >= 0 else { return 0; }
+    let pinned_gen = world.tcp_links[lidx].bridge_pipe_gen;
+    guard pidx < net::g_virtual_pipes.len && net::g_virtual_pipes[pidx].in_use &&
+        (pinned_gen == 0 || net::g_virtual_pipes[pidx].generation == pinned_gen) else {
+        return DST_DEAD_PIPE_GEN;
+    }
+    return net::g_virtual_pipes[pidx].generation;
+}
+
 inline fn dst_push_event(world: net::DstWorld&, ev: const DstEvent&) -> bool {
     guard world.events.len < DST_MAX_EVENTS else { return false; }
     var item = ev;
+    if item.pipe_gen == 0 {
+        item.pipe_gen = dst_capture_tcp_pipe_gen(world, ev);
+    }
     item.seq = world.next_seq;
     world.next_seq = core::add_sat_u64(world.next_seq, 1);
     world.events.push(item);
@@ -175,13 +198,18 @@ inline fn dst_maybe_reclaim_arena(world: net::DstWorld&) {
 }
 
 fn dst_tcp_dir_avail_window(link: const net::DstTcpLink&, dir: net::DstDir) -> i64, bool {
+    let pidx = link.bridge_pipe_slot as i64;
+    let has_pipe = pidx >= 0 && pidx < net::g_virtual_pipes.len && net::g_virtual_pipes[pidx].in_use &&
+        (link.bridge_pipe_gen == 0 || net::g_virtual_pipes[pidx].generation == link.bridge_pipe_gen);
     if dir == net::DstDir.BToA {
         guard !link.rx_paused_b_to_a else { return 0, false; }
-        let used = core::add_sat_i64(link.rx_b_to_a.count, link.inflight_b_to_a);
+        let pipe_used: i64 = if has_pipe { net::g_virtual_pipes[pidx].b_to_a.count } else { 0 };
+        let used = core::add_sat_i64(core::add_sat_i64(link.rx_b_to_a.count, pipe_used), link.inflight_b_to_a);
         return max(0, core::sub_sat_i64(link.rx_window_b_to_a, used)), true;
     }
     guard !link.rx_paused_a_to_b else { return 0, false; }
-    let used = core::add_sat_i64(link.rx_a_to_b.count, link.inflight_a_to_b);
+    let pipe_used: i64 = if has_pipe { net::g_virtual_pipes[pidx].a_to_b.count } else { 0 };
+    let used = core::add_sat_i64(core::add_sat_i64(link.rx_a_to_b.count, pipe_used), link.inflight_a_to_b);
     return max(0, core::sub_sat_i64(link.rx_window_a_to_b, used)), true;
 }
 
@@ -341,6 +369,59 @@ fn dst_schedule_tcp_chunks(
     return off;
 }
 
+inline fn dst_bridge_pipe_valid(pidx: i64, ev_gen: u32) -> bool {
+    guard pidx >= 0 && pidx < net::g_virtual_pipes.len && net::g_virtual_pipes[pidx].in_use else {
+        return false;
+    }
+    guard ev_gen != DST_DEAD_PIPE_GEN else { return false; }
+    return ev_gen == 0 || net::g_virtual_pipes[pidx].generation == ev_gen;
+}
+
+inline fn dst_flush_bridge_rx(link: net::DstTcpLink&, pidx: i64, is_b_to_a: bool) -> bool {
+    var rb .= link.rx_a_to_b;
+    if is_b_to_a {
+        rb .= link.rx_b_to_a;
+    }
+    while rb.count > 0 {
+        let span = core::contiguous_readable_slice(rb);
+        guard span.len > 0 else { break; }
+        let sent = net::virtual_pipe_send(pidx as u16, is_b_to_a, span);
+        if sent > 0 {
+            let _ = core::discard(rb, sent);
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+inline fn dst_deliver_tcp_to_bridge(
+    link:      net::DstTcpLink&,
+    pidx:      i64,
+    ev_gen:    u32,
+    is_b_to_a: bool,
+    seg:       const u8[:],
+) -> bool {
+    guard dst_bridge_pipe_valid(pidx, ev_gen) else { return false; }
+    var sent_n: i64 = 0;
+    if dst_flush_bridge_rx(link, pidx, is_b_to_a) {
+        let rc = net::virtual_pipe_send(pidx as u16, is_b_to_a, seg);
+        guard rc != -1 else { return false; }
+        if rc > 0 {
+            sent_n = min(rc as i64, seg.len);
+        }
+    }
+    if sent_n < seg.len {
+        let rem = seg[sent_n..];
+        if is_b_to_a {
+            let _, _ = core::write(link.rx_b_to_a, rem);
+        } else {
+            let _, _ = core::write(link.rx_a_to_b, rem);
+        }
+    }
+    return true;
+}
+
 fn dst_dispatch_tcp_data(world: net::DstWorld&, ev: const DstEvent&) -> i32 {
     let idx = ev.link_id as i64;
     guard idx >= 0 && idx < world.tcp_links.len && world.tcp_links[idx].in_use else { return 0; }
@@ -357,8 +438,11 @@ fn dst_dispatch_tcp_data(world: net::DstWorld&, ev: const DstEvent&) -> i32 {
         guard !world.tcp_links[idx].rst_recv_a_to_b else { return 0; }
     }
     let seg = world.payload_arena[ev.payload_off..end_off];
-    if world.tcp_links[idx].bridge_pipe_slot >= 0 {
-        let _ = net::virtual_pipe_send(world.tcp_links[idx].bridge_pipe_slot as u16, is_b_to_a, seg);
+    let pidx = world.tcp_links[idx].bridge_pipe_slot as i64;
+    if pidx >= 0 {
+        guard dst_deliver_tcp_to_bridge(world.tcp_links[idx], pidx, ev.pipe_gen, is_b_to_a, seg) else {
+            return 0;
+        }
     } else if is_b_to_a {
         let _, _ = core::write(world.tcp_links[idx].rx_b_to_a, seg);
     } else {
@@ -379,8 +463,9 @@ fn dst_dispatch_tcp_fin(world: net::DstWorld&, ev: const DstEvent&) {
     } else {
         world.tcp_links[idx].fin_recv_a_to_b = true;
     }
-    let pidx = world.tcp_links[idx].bridge_pipe_slot;
-    if pidx >= 0 && pidx < net::g_virtual_pipes.len {
+    let pidx = world.tcp_links[idx].bridge_pipe_slot as i64;
+    if dst_bridge_pipe_valid(pidx, ev.pipe_gen) {
+        let _ = dst_flush_bridge_rx(world.tcp_links[idx], pidx, is_b_to_a);
         if is_b_to_a {
             net::g_virtual_pipes[pidx].closed_b = true;
         } else {
@@ -400,8 +485,8 @@ fn dst_dispatch_tcp_rst(world: net::DstWorld&, ev: const DstEvent&) {
     } else {
         world.tcp_links[idx].rst_recv_a_to_b = true;
     }
-    let pidx = world.tcp_links[idx].bridge_pipe_slot;
-    if pidx >= 0 {
+    let pidx = world.tcp_links[idx].bridge_pipe_slot as i64;
+    if dst_bridge_pipe_valid(pidx, ev.pipe_gen) {
         let _ = net::virtual_pipe_inject_rst(pidx as u16, is_b_to_a);
     }
     world.stats.tcp_rsts_injected = core::add_sat_u64(world.stats.tcp_rsts_injected, 1);

@@ -69,7 +69,7 @@ struct MediaTypeParam {
 }
 
 struct MediaType {
-    mime_type: u8[..64]             = [],
+    mime_type: u8[..65]             = [],
     type_name: u8[..32]             = [],
     subtype:   u8[..32]             = [],
     params:    MediaTypeParam[..16] = [],
@@ -99,7 +99,11 @@ fn parse_media_type(raw: const u8[:]) -> MediaType, bool {
     to_lower(mt.type_name[..]);
     to_lower(mt.subtype[..]);
 
-    format(mt.mime_type, mt.type_name[..], "/", mt.subtype[..]);
+    guard mt.mime_type.try_append(mt.type_name[..]) &&
+          mt.mime_type.try_push('/' as u8) &&
+          mt.mime_type.try_append(mt.subtype[..]) else {
+        return mt, false;
+    }
 
     // Parse parameters
     if has_semi {
@@ -128,7 +132,7 @@ fn parse_content_disposition(raw: const u8[:]) -> MediaType, bool {
     guard is_valid_header_name(disp_part) && mt.type_name.try_append(disp_part) else { return mt, false; }
 
     to_lower(mt.type_name[..]);
-    mt.mime_type.append(mt.type_name[..]);
+    guard mt.mime_type.try_append(mt.type_name[..]) else { return mt, false; }
 
     if has_semi {
         guard http_internal::parse_media_parameters(params_part, mt) else { return mt, false; }

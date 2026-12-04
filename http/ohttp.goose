@@ -286,7 +286,7 @@ fn zeroize_ohttp_session(session: OhttpSession&) {
 //   session = gateway session from ohttp_open_request, response_nonce = <16 bytes>
 //   returns: ok = true, out[0..16] = response_nonce, out_len = 16 + len(response) + 16
 fn ohttp_seal_response(
-    session:        const OhttpSession&,
+    session:        OhttpSession&,
     response_nonce: const u8[:],
     response:       const u8[:],
     out:            u8[..8192]&,
@@ -327,6 +327,7 @@ fn ohttp_seal_response(
     out.append(response_nonce);
     out.append(ct[..]);
     out_len = out.len as i32;
+    session.response_sealed = true;
     return true;
 }
 
@@ -443,7 +444,7 @@ fn ohttp_open_bhttp_request(
 
 // Encodes a `BhttpResponse` (RFC 9292) and seals it into an Oblivious HTTP Encapsulated Response (RFC 9458 §4.4).
 fn ohttp_seal_bhttp_response(
-    session:        const OhttpSession&,
+    session:        OhttpSession&,
     response_nonce: const u8[:],
     res:            const BhttpResponse&,
     out:            u8[..8192]&,

@@ -242,6 +242,49 @@ fn bind_cookies<T>(
     return true;
 }
 
+inline fn is_json_body_field<T>(out: const T&, key: const u8[:]) -> bool {
+    var matched = false;
+    const for <Name, Acc> in fields<T> {
+        if !matched && key == Name {
+            matched = field_ingest_source_kind(out.Acc) == INGEST_SRC_JSON_BODY;
+        }
+    }
+    return matched;
+}
+
+fn bind_json_object_members<T>(
+    reader: json::Reader&,
+    out:    T&,
+    vp:     ValidationProblem&,
+) -> bool {
+    let has_more, ok_b = json_obj_begin(reader);
+    guard ok_b && has_more else { return true; }
+    var all_ok = true;
+    var key_buf: u8[>..] = [];
+    var seen = JsonKeyTable { .. };
+    loop {
+        key_buf.clear();
+        guard json_obj_read_key(reader, key_buf) else { return all_ok; }
+        guard record_unique_json_key(seen, key_buf[..]) else {
+            json::fail(reader, "duplicate object key");
+            let _ = http_internal::record_field_error(
+                vp, ValidationLocation.Body, key_buf[..], "duplicate JSON object key", "duplicate_key",
+            );
+            return false;
+        }
+        if is_json_body_field(out, key_buf[..]) && !(vp.abort_early && !all_ok) {
+            if !http_internal::bind_json_member(key_buf[..], reader, out, vp) {
+                all_ok = false;
+            }
+        } else {
+            skip_json_value_strict(reader);
+        }
+        let more, ok_n = json_obj_next_or_end(reader);
+        guard ok_n && more else { return all_ok; }
+    }
+    return all_ok;
+}
+
 // Binds a JSON object payload from `json_bytes` into `out` and records field errors in `vp`.
 // Rolls back `out` on any syntax or field validation error.
 fn bind_json<T>(
@@ -262,17 +305,14 @@ fn bind_json<T>(
         );
         return false;
     }
+    if !prevalidate_json_document(json_bytes) {
+        let _ = http_internal::record_field_error(
+            vp, ValidationLocation.Body, "$", "malformed JSON document", "invalid_json",
+        );
+        return false;
+    }
     var reader = json::reader(json_bytes);
-    var all_ok = true;
-    json::each_member(reader) { key =>
-        if !(vp.abort_early && !all_ok) {
-            if !http_internal::bind_json_member(key, reader, out, vp) {
-                all_ok = false;
-            }
-        } else {
-            json::skip(reader);
-        }
-    };
+    var all_ok = bind_json_object_members(reader, out, vp);
     if !json::finish(reader) {
         if all_ok {
             let _ = http_internal::record_field_error(
@@ -307,12 +347,12 @@ fn wing_dto::zeroize_if_secret<T>(v: dto::Cookie<T>&) { http::zeroize_field_val(
 fn wing_dto::zeroize_if_secret<B>(v: dto::Bearer<B>&) { http::zeroize_field_val(v.val); }
 fn wing_dto::zeroize_if_secret(_v: dto::ClientIp&) {}
 
-fn wing_dto::json_decode<T>(_dst: dto::Path<T>&, r: json::Reader&) { json::skip(r); }
-fn wing_dto::json_decode<T>(_dst: dto::Query<T>&, r: json::Reader&) { json::skip(r); }
-fn wing_dto::json_decode<T>(_dst: dto::Header<T>&, r: json::Reader&) { json::skip(r); }
-fn wing_dto::json_decode<T>(_dst: dto::Cookie<T>&, r: json::Reader&) { json::skip(r); }
-fn wing_dto::json_decode<B>(_dst: dto::Bearer<B>&, r: json::Reader&) { json::skip(r); }
-fn wing_dto::json_decode(_dst: dto::ClientIp&, r: json::Reader&) { json::skip(r); }
+fn wing_dto::json_decode<T>(_dst: dto::Path<T>&, r: json::Reader&) { http::skip_json_value_strict(r); }
+fn wing_dto::json_decode<T>(_dst: dto::Query<T>&, r: json::Reader&) { http::skip_json_value_strict(r); }
+fn wing_dto::json_decode<T>(_dst: dto::Header<T>&, r: json::Reader&) { http::skip_json_value_strict(r); }
+fn wing_dto::json_decode<T>(_dst: dto::Cookie<T>&, r: json::Reader&) { http::skip_json_value_strict(r); }
+fn wing_dto::json_decode<B>(_dst: dto::Bearer<B>&, r: json::Reader&) { http::skip_json_value_strict(r); }
+fn wing_dto::json_decode(_dst: dto::ClientIp&, r: json::Reader&) { http::skip_json_value_strict(r); }
 
 // Source-kind identification via receiver-namespace UFCS.
 fn ingest_source_kind<T>(_v: const T&) -> u8 { return INGEST_SRC_JSON_BODY; }

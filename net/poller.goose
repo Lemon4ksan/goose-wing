@@ -26,6 +26,7 @@ const POLLER_MAX_TIMERS:        i64 = 64;
 
 // Coarse 4-second timer constants (uSockets / uWebSockets pattern)
 const COARSE_TIMEOUT_GRANULARITY_NS: u64 = 4000000000; // 4 seconds per tick
+const COARSE_TIMEOUT_PENDING:        u8  = 254;
 const COARSE_TIMEOUT_DISABLED:       u8  = 255;
 
 // ---- Socket Registration & Simulated State ------------------------------
@@ -69,6 +70,7 @@ struct Poller {
     wake_tags:               u64[..64]                           = [],
     kqueue_changes:          net_internal::Kevent[..64]          = [],
     active_fd_count:         u32                                 = 0,
+    epoll_fd_count:          u32                                 = 0,
     active_timer_count:      u32                                 = 0,
     total_polls:             u64                                 = 0,
     total_events_dispatched: u64                                 = 0,
@@ -157,6 +159,7 @@ fn close_poller(p: Poller&) {
     p.kqueue_changes.clear();
 
     p.active_fd_count = 0;
+    p.epoll_fd_count = 0;
     p.active_timer_count = 0;
     p.global_coarse_tick = 0;
     p.last_coarse_tick_ns = 0;
@@ -216,6 +219,28 @@ fn register_socket(
     return false; // Table full
 }
 
+inline fn poller_release_tag_index(p: Poller&, old_tag: u64, exclude_slot: i64) {
+    let cur = core::flat_index_get(p.tag_index[..], old_tag);
+    guard cur.found else { return; }
+    if cur.slot_idx != exclude_slot &&
+       cur.slot_idx >= 0 && cur.slot_idx < p.registrations.len &&
+       p.registrations[cur.slot_idx].in_use &&
+       p.registrations[cur.slot_idx].tag == old_tag {
+        return;
+    }
+    let _ = core::flat_index_remove(p.tag_index[..], old_tag);
+    for j in p.registrations.len {
+        guard j != exclude_slot && p.registrations[j].in_use && p.registrations[j].tag == old_tag else {
+            continue;
+        }
+        let probe = core::flat_index_get_or_put(p.tag_index[..], old_tag);
+        if !probe.found && probe.bucket_idx >= 0 {
+            let _, _ = core::flat_index_commit_put(p.tag_index[..], probe.bucket_idx, old_tag, j as u16);
+        }
+        return;
+    }
+}
+
 fn modify_socket(
     p:        Poller&,
     fd:       i32,
@@ -228,16 +253,16 @@ fn modify_socket(
 
     let old_tag = p.registrations[idx].tag;
     let old_interest = p.registrations[idx].interest;
+    p.registrations[idx].tag = tag;
+    p.registrations[idx].interest = interest;
+    p.registrations[idx].trigger = trigger;
     if old_tag != tag {
-        let _ = core::flat_index_remove(p.tag_index[..], old_tag);
+        poller_release_tag_index(p, old_tag, idx);
         let tag_probe = core::flat_index_get_or_put(p.tag_index[..], tag);
         if !tag_probe.found && tag_probe.bucket_idx >= 0 {
             let _, _ = core::flat_index_commit_put(p.tag_index[..], tag_probe.bucket_idx, tag, idx as u16);
         }
     }
-    p.registrations[idx].tag = tag;
-    p.registrations[idx].interest = interest;
-    p.registrations[idx].trigger = trigger;
     net_internal::poller_mod_native_registration(p, fd, old_tag, old_interest, tag, interest, trigger);
     return true;
 }
@@ -249,13 +274,13 @@ fn deregister_socket(p: Poller&, fd: i32) -> bool {
     let old_tag = p.registrations[idx].tag;
     let old_interest = p.registrations[idx].interest;
     let _ = core::flat_index_remove(p.fd_index[..], fd as u64);
-    let _ = core::flat_index_remove(p.tag_index[..], old_tag);
     p.registrations[idx].in_use = false;
     p.registrations[idx].fd = -1;
     p.registrations[idx].tag = 0;
     p.registrations[idx].interest = core::PollInterest.None;
     p.registrations[idx].timeout = COARSE_TIMEOUT_DISABLED;
     p.registrations[idx].sim.ready = core::POLL_NONE;
+    poller_release_tag_index(p, old_tag, idx);
     if p.active_fd_count > 0 {
         p.active_fd_count = core::sub_sat_u64(p.active_fd_count, 1) as u32;
     }
@@ -363,13 +388,18 @@ fn get_socket_timeout(p: const Poller&, fd: i32) -> u8 {
 
 // Advances the coarse clock and dispatches expired coarse socket timeouts.
 fn check_coarse_timeouts(p: Poller&, now_ns: u64, out_events: core::PollReadyEvent[..64]&) -> i32 {
-    let old_tick, elapsed_ticks, ok_adv = net_internal::advance_coarse_clock(p, now_ns);
-    guard ok_adv else { return 0; }
-
     var fired: i64 = 0;
     for i in p.registrations.len {
+        if net_internal::dispatch_pending_coarse_timeout(p.registrations[i], out_events) {
+            fired += 1;
+        }
+    }
+    let old_tick, elapsed_ticks, ok_adv = net_internal::advance_coarse_clock(p, now_ns);
+    guard ok_adv else { return fired as i32; }
+
+    for i in p.registrations.len {
         if net_internal::dispatch_expired_registration(p.registrations[i], old_tick, elapsed_ticks, out_events) {
-            fired = core::add_sat_i64(fired, 1);
+            fired += 1;
         }
     }
     return fired as i32;
@@ -569,15 +599,15 @@ fn uring_poll_wait_events(
     timeout_ms: i32,
 ) -> i32 {
     guard up.ring_fd >= 0 && out_udata.len > 0 && out_events.len > 0 else { return 0; }
+    let max_out = min(min(out_udata.len, out_events.len), 64);
     var cqes: net_internal::UringCqe[64] = [net_internal::UringCqe { .. }; 64];
     let min_complete: u32 = if timeout_ms == 0 { 0 } else { 1 };
     let timeout_ns = net_internal::timeout_ms_to_ns(timeout_ms);
-    let n = net_internal::uring_wait_cqes(up.ring_fd, cqes[..], min_complete, timeout_ns);
+    let n = net_internal::uring_wait_cqes(up.ring_fd, cqes[..max_out], min_complete, timeout_ns);
     guard n > 0 else { return 0; }
 
     var ready: i64 = 0;
-    let max_out = min(out_udata.len, out_events.len);
-    let limit = min(n, 64);
+    let limit = min(n as i64, max_out);
     for k in limit {
         guard ready < max_out else { break; }
         net_internal::uring_consume_poll_cqe(up, cqes[k], ready, out_fds, out_udata, out_events);

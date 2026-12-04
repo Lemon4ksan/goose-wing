@@ -60,17 +60,39 @@ inline fn detect_header_end_across_chunks(reader: net::HeaderReader&, chunk: con
 
 // ---- HTTP CONNECT Helpers --------------------------------------------------
 
-inline fn has_crlf_or_null(s: const u8[:]) -> bool {
+inline fn has_invalid_header_value_byte(s: const u8[:]) -> bool {
     for b in s {
-        if b == '\r' || b == '\n' || b == 0 {
+        if (b < 0x20 && b != '\t') || b == 0x7F {
             return true;
         }
     }
     return false;
 }
 
+inline fn is_valid_unbracketed_host(host: const u8[:]) -> bool {
+    guard host.len > 0 else { return false; }
+    for b in host {
+        if b <= 0x20 || b >= 0x7F ||
+           b == '@' || b == '/' || b == '?' || b == '#' ||
+           b == '\\' || b == '[' || b == ']' || b == ':' {
+            return false;
+        }
+    }
+    return true;
+}
+
 inline fn is_valid_connect_host(host: const u8[:]) -> bool {
-    return host.len > 0 && !has_crlf_or_null(host) && !host.contains_byte(' ') && !host.contains_byte('\t');
+    guard host.len > 0 else { return false; }
+    if host[0] == '[' {
+        guard host.len >= 4 && host[host.len - 1] == ']' else { return false; }
+        let _, ok_v6 = core::parse_ipv6_addr(host[1..^1]);
+        return ok_v6;
+    }
+    if host.contains_byte(':') {
+        let _, ok_v6 = core::parse_ipv6_addr(host);
+        return ok_v6;
+    }
+    return is_valid_unbracketed_host(host);
 }
 
 fn append_connect_authority(out: u8[..1024]&, host: const u8[:], port: u16) -> bool {
@@ -100,7 +122,7 @@ fn append_sanitized_header(out: u8[..1024]&, prefix: const u8[:], val: const u8[
     if val.len == 0 {
         return true;
     }
-    guard !has_crlf_or_null(val) else { return false; }
+    guard !has_invalid_header_value_byte(val) else { return false; }
     return out.try_append(prefix) && out.try_append(val) && out.try_append("\r\n");
 }
 
@@ -108,6 +130,36 @@ inline fn is_valid_connect_reason_phrase(reason: const u8[:]) -> bool {
     for b in reason {
         let valid = (b >= 0x20 || b == '\t') && b != 0x7F;
         guard valid else { return false; }
+    }
+    return true;
+}
+
+inline fn is_valid_connect_header_name(name: const u8[:]) -> bool {
+    guard name.len > 0 else { return false; }
+    for b in name {
+        guard core::is_tchar(b) else { return false; }
+    }
+    return true;
+}
+
+// Validates all HTTP/1.x header lines in a CONNECT response block (RFC 9110 Section 9.3.6).
+// Rejects bare CR/LF, embedded NUL/C0 controls, malformed field lines, and framing headers on 1xx/2xx.
+fn validate_connect_response_headers(hdr_block: const u8[:], disallow_body_framing: bool) -> bool {
+    var pos: i64 = 0;
+    while pos < hdr_block.len {
+        let rel_crlf = core::find(hdr_block[pos..], "\r\n");
+        guard rel_crlf > 0 else { return false; }
+        let line = hdr_block[pos..(pos + rel_crlf)];
+        let name, val, has_col = line.split_once_byte(':');
+        guard has_col && is_valid_connect_header_name(name) && !has_invalid_header_value_byte(val) else {
+            return false;
+        }
+        if disallow_body_framing {
+            guard !name.eq_ascii_fold("content-length") && !name.eq_ascii_fold("transfer-encoding") else {
+                return false;
+            }
+        }
+        pos += rel_crlf + 2;
     }
     return true;
 }
@@ -146,6 +198,15 @@ fn parse_connect_response_block(buf: const u8[:]) -> i32, i64, net::ConnectTunne
 
     let code, ok_code = buf[9..12].parse_i32_dec();
     guard ok_code else { return 0, 0, net::ConnectTunnelError.InvalidStatusLine; }
+
+    if first_crlf < delim_idx {
+        let hdr_start = core::add_sat_i64(first_crlf, 2);
+        let hdr_end = core::add_sat_i64(delim_idx, 2);
+        let disallow_framing = code >= 100 && code < 300;
+        guard validate_connect_response_headers(buf[hdr_start..hdr_end], disallow_framing) else {
+            return 0, 0, net::ConnectTunnelError.MalformedHeaders;
+        }
+    }
     return code, header_end_pos, net::ConnectTunnelError.None;
 }
 
@@ -327,9 +388,30 @@ inline fn parse_bracketed_authority(
 fn is_valid_socks_domain(dom: const u8[:]) -> bool {
     guard dom.len >= 1 && dom.len <= 255 else { return false; }
     for b in dom {
-        guard b > 0x20 && b < 0x7F else { return false; }
+        if b <= 0x20 || b >= 0x7F || b == '%' || b == '/' || b == '\\' ||
+           b == '?' || b == '#' || b == '@' {
+            return false;
+        }
     }
     return true;
+}
+
+inline fn classify_and_assign_socks_domain(dom: const u8[:], out: net::SocksTarget&) -> bool {
+    guard is_valid_socks_domain(dom) else { return false; }
+    let lit_ip, is_lit = core::parse_ip_addr(dom);
+    if is_lit {
+        out.is_ip_literal = true;
+        out.ip = lit_ip;
+        return out.host.try_set(dom);
+    }
+    // Reject non-canonical IPv4 (octal/hex/short/integer), scoped IPv6 (%zone), or malformed colon/bracket forms.
+    guard !dom.contains_byte(':') && !dom.contains_byte('[') && !dom.contains_byte(']') &&
+          !core::is_ip_address_literal(dom) else {
+        return false;
+    }
+    out.is_ip_literal = false;
+    out.ip = core::IpAddr { .. };
+    return out.host.try_set(dom);
 }
 
 // Decodes a 4-byte IPv4 address + 2-byte port starting at `addr_off`.
@@ -390,12 +472,7 @@ inline fn decode_socks5_atyp_domain(buf: const u8[:], addr_off: i64, out: net::S
     guard buf.len >= total else { return net::SocksParseStatus.NeedMore; }
 
     let dom = buf[d_start..p_off];
-    guard is_valid_socks_domain(dom) && out.host.try_set(dom) else { return net::SocksParseStatus.Invalid; }
-    let lit_ip, is_lit = core::parse_ip_addr(dom);
-    if is_lit {
-        out.is_ip_literal = true;
-        out.ip = lit_ip;
-    }
+    guard classify_and_assign_socks_domain(dom, out) else { return net::SocksParseStatus.Invalid; }
     out.port = core::read_be_u16(buf, p_off);
     out.consumed = total;
     return net::SocksParseStatus.Ok;
@@ -461,13 +538,8 @@ inline fn read_socks4a_domain_target(
         return net::SocksParseStatus.NeedMore;
     }
     let dom = buf[dom_start..dom_null];
-    guard is_valid_socks_domain(dom) && out.host.try_set(dom) else {
+    guard classify_and_assign_socks_domain(dom, out) else {
         return net::SocksParseStatus.Invalid;
-    }
-    let lit_ip, is_lit = core::parse_ip_addr(dom);
-    if is_lit {
-        out.is_ip_literal = true;
-        out.ip = lit_ip;
     }
     out.consumed = core::add_sat_i64(dom_null, 1);
     return net::SocksParseStatus.Ok;
@@ -476,7 +548,35 @@ inline fn read_socks4a_domain_target(
 // ---- MASQUE Helpers --------------------------------------------------------
 
 inline fn is_forbidden_connect_udp_host_byte(b: u8) -> bool {
-    return b <= 0x20 || b == 0x7F || b == '/' || b == '\\' || b == '?' || b == '#' || b == '@' || b == '[' || b == ']';
+    return b <= 0x20 || b == 0x7F || b == '%' || b == '/' || b == '\\' ||
+           b == '?' || b == '#' || b == '@' || b == '[' || b == ']';
+}
+
+// Decodes a `%XX` percent-encoded byte from `host_part` at `idx` into `out_host`.
+// Advances `idx` by 3 on success; leaves `idx` unchanged on failure.
+//
+// Example:
+//   host_part = "%3A1", idx = 0
+//   returns: true, idx = 3, out_host appends ':'
+inline fn decode_connect_udp_pct_octet(
+    host_part: const u8[:],
+    idx:       i64&,
+    out_host:  u8[..256]&,
+) -> bool {
+    guard idx <= host_part.len - 3 else { return false; }
+    let p1 = idx + 1;
+    let p2 = idx + 2;
+    let p3 = idx + 3;
+    guard core::is_ascii_hexdigit(host_part[p1]) &&
+          core::is_ascii_hexdigit(host_part[p2]) else {
+        return false;
+    }
+    let decoded, ok_hex = host_part[p1..p3].parse_u8_hex();
+    guard ok_hex && !is_forbidden_connect_udp_host_byte(decoded) && out_host.try_push(decoded) else {
+        return false;
+    }
+    idx = p3;
+    return true;
 }
 
 // Decodes and validates a MASQUE CONNECT-UDP target_host path segment (RFC 9298 Section 3).
@@ -495,25 +595,18 @@ fn decode_connect_udp_target_host(host_part: const u8[:], out_host: u8[..256]&) 
         // RFC 9298 Section 3: Tunneling UDP over HTTP - literal colons in IPv6 MUST be percent-encoded
         guard b != ':' else { return false; }
         if b == '%' {
-            let p1 = core::add_sat_i64(idx, 1);
-            let p2 = core::add_sat_i64(idx, 2);
-            let p3 = core::add_sat_i64(idx, 3);
-            guard p2 < host_part.len &&
-                  core::is_ascii_hexdigit(host_part[p1]) &&
-                  core::is_ascii_hexdigit(host_part[p2]) else {
-                return false;
-            }
-            let decoded, ok_hex = host_part[p1..p3].parse_u8_hex();
-            guard ok_hex && !is_forbidden_connect_udp_host_byte(decoded) && out_host.try_push(decoded) else {
-                return false;
-            }
-            idx = p3;
+            guard decode_connect_udp_pct_octet(host_part, idx, out_host) else { return false; }
         } else {
             guard !is_forbidden_connect_udp_host_byte(b) && out_host.try_push(b) else { return false; }
-            idx = core::add_sat_i64(idx, 1);
+            idx += 1;
         }
     }
     guard out_host.len > saved_len else { return false; }
+    let decoded_host = out_host[saved_len..];
+    if decoded_host.contains_byte(':') {
+        let _, ok_v6 = core::parse_ipv6_addr(decoded_host);
+        guard ok_v6 else { return false; }
+    }
     committed = true;
     return true;
 }

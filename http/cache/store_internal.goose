@@ -24,6 +24,37 @@ namespace core = wing_core;
 namespace http = wing_http;
 namespace rfc = wing_rfc;
 
+inline fn is_unsafe_cache_method(m: const u8[:]) -> bool {
+    return m.eq_ascii_fold("POST") || m.eq_ascii_fold("PUT") ||
+        m.eq_ascii_fold("DELETE") || m.eq_ascii_fold("PATCH");
+}
+
+inline fn apply_304_timestamps(dst: http::CacheTimestamps&, ts: const http::CacheTimestamps&) {
+    dst.request_sec = ts.request_sec;
+    dst.request_mono_ns = ts.request_mono_ns;
+    dst.response_sec = ts.response_sec;
+    dst.response_mono_ns = ts.response_mono_ns;
+    dst.now_sec = ts.response_sec;
+    if ts.has_monotonic {
+        dst.now_mono_ns = ts.response_mono_ns;
+        dst.has_monotonic = true;
+    }
+}
+
+inline fn attach_cache_status_header(
+    options: const http::CacheOptions&,
+    cs_in:   const http::CacheStatusEntry&,
+    resp:    http::Response&,
+) {
+    var cs = copy(cs_in);
+    let cname = if options.target_name.len > 0 { options.target_name[..] } else { "GooseCache" };
+    let _ = cs.cache_name.try_set(cname);
+    var cs_buf: u8[..256] = [];
+    if http::format_cache_status(cs, cs_buf) {
+        resp.set_header("Cache-Status", cs_buf[..]);
+    }
+}
+
 fn evaluate_matched_cache_entry(
     matched_entry: const http::CachedEntry&,
     options:       const http::CacheOptions&,
@@ -54,22 +85,27 @@ fn evaluate_matched_cache_entry(
     );
 
     let can_serve = (metrics.is_fresh || metrics.stale_allowed) && !metrics.requires_revalidation;
-    if can_serve {
+    if can_serve && entry_to_response(matched_entry, cur_now_sec, dec.cached_response) {
         dec.kind = http::LookupResultKind.Hit;
         dec.entry_idx = matched_idx;
         dec.revalidate_in_background = metrics.stale_while_revalidate_allowed;
-        entry_to_response(matched_entry, cur_now_sec, dec.cached_response);
         apply_cached_range_if_requested(matched_entry, req, dec.cached_response);
-        var cs_entry = http::CacheStatusEntry {
+        let cs_entry = http::CacheStatusEntry {
             hit: true,
             ttl: max(0, core::sub_sat_i64(metrics.freshness_lifetime_sec, metrics.current_age_sec)),
             ..
         };
-        let cname = if options.target_name.len > 0 { options.target_name[..] } else { "GooseCache" };
-        cs_entry.cache_name.try_set(cname);
-        var cs_buf: u8[..256] = [];
-        http::format_cache_status(cs_entry, cs_buf);
-        dec.cached_response.set_header("Cache-Status", cs_buf[..]);
+        attach_cache_status_header(options, cs_entry, dec.cached_response);
+        return dec;
+    }
+    if can_serve {
+        dec.cached_response = http::Response { .. };
+        if req_cc.is_only_if_cached() {
+            dec.kind = http::LookupResultKind.Fail504;
+            dec.status_code = rfc::STATUS_GATEWAY_TIMEOUT;
+            return dec;
+        }
+        dec.kind = http::LookupResultKind.Miss;
         return dec;
     }
 
@@ -85,17 +121,25 @@ fn evaluate_matched_cache_entry(
     return dec;
 }
 
-fn refresh_entry_vary_and_nvs(entry: http::CachedEntry&, req_headers: const http::HeaderMap&) -> bool {
-    if entry.headers.has_header("vary") {
+fn refresh_entry_vary_and_nvs(
+    entry:       http::CachedEntry&,
+    src_headers: const http::HeaderMap&,
+    req_headers: const http::HeaderMap&,
+) -> bool {
+    if src_headers.has_header("vary") {
         var vary_combined: u8[..512] = [];
-        guard http::get_combined(entry.headers, "vary", vary_combined, 512) else { return false; }
+        guard http::get_combined(src_headers, "vary", vary_combined, 512) else { return false; }
         entry.vary = http::record_vary_snapshot(vary_combined[..], req_headers);
         guard !entry.vary.has_star && entry.vary.valid else { return false; }
     }
-    let nvs_raw = entry.headers.get_header("no-vary-search");
-    if nvs_raw.len > 0 {
-        let parsed_nvs, ok_nvs = http::parse_no_vary_search(nvs_raw);
-        entry.nvs = if ok_nvs { parsed_nvs } else { http::NoVarySearch { .. } };
+    if src_headers.has_header("no-vary-search") {
+        var nvs_combined: u8[..512] = [];
+        if http::get_combined(src_headers, "no-vary-search", nvs_combined, 512) {
+            let parsed_nvs, ok_nvs = http::parse_no_vary_search(nvs_combined[..]);
+            entry.nvs = if ok_nvs { parsed_nvs } else { http::NoVarySearch { .. } };
+        } else {
+            entry.nvs = http::NoVarySearch { .. };
+        }
     }
     return true;
 }
@@ -140,7 +184,7 @@ fn is_response_cacheable(
     resp:        const http::Response&,
     resp_cc:     const http::CacheControl&,
 ) -> bool {
-    if resp.status_code == 206 || req_cc.is_no_store() { return false; }
+    if resp.status_code == 206 || resp.status_code == 304 || req_cc.is_no_store() { return false; }
     // RFC 9111 Section 5.2.2.3: must-understand - Overrides response no-store when status caching semantics are implemented
     if resp_cc.is_must_understand() {
         if !rfc::is_heuristically_cacheable_status(resp.status_code) { return false; }
@@ -162,6 +206,7 @@ fn entry_matches_cache_slot(
     entry:       const http::CachedEntry&,
     req_headers: const http::HeaderMap&,
 ) -> bool {
+    guard existing.is_valid else { return false; }
     let exact_match = existing.url_hash == entry.url_hash && existing.url[..] == entry.url[..];
     let nvs_match = http::are_urls_nvs_equivalent(existing.url[..], entry.url[..], existing.nvs) ||
         http::are_urls_nvs_equivalent(existing.url[..], entry.url[..], entry.nvs);
@@ -176,13 +221,11 @@ fn upsert_cache_entry(
 ) -> i64 {
     for &existing, idx in cache.entries {
         guard entry_matches_cache_slot(existing, entry, req_headers) else { continue; }
-        if existing.is_valid && !existing.head_only && entry.head_only {
+        if !existing.head_only && entry.head_only {
             lru_touch(cache, idx);
             return idx;
         }
-        if existing.is_valid {
-            lru_detach(cache, idx as i32);
-        }
+        lru_detach(cache, idx as i32);
         existing = entry;
         lru_push_front(cache, idx as i32);
         return idx;
@@ -261,9 +304,12 @@ fn try_serve_stale_on_gateway_error(
         http::FreshnessPolicy { shared: cache.options.shared, security_zeroed: entry.security_zeroed },
     );
     guard can_stale_err else { return false; }
+    guard entry_to_response(entry, ts.response_sec, dec.response) else {
+        dec.response = copy(resp);
+        return false;
+    }
     dec.kind = http::ResponseDecisionKind.FreshenAndReturn;
     dec.entry_idx = revalidate_entry_idx;
-    entry_to_response(entry, ts.response_sec, dec.response);
     return true;
 }
 
@@ -279,52 +325,22 @@ fn store_cacheable_response(
     is_head:      bool,
     dec:          http::ResponseDecision&,
 ) -> bool {
-    var vary_snap = http::VarySnapshot { .. };
-    if resp_headers.has_header("vary") {
-        var vary_combined: u8[..512] = [];
-        guard http::get_combined(resp_headers, "vary", vary_combined, 512) else {
-            dec.kind = http::ResponseDecisionKind.PassThrough;
-            return false;
-        }
-        vary_snap = http::record_vary_snapshot(vary_combined[..], req.headers);
-        guard !vary_snap.has_star && vary_snap.valid else {
-            dec.kind = http::ResponseDecisionKind.PassThrough;
-            return false;
-        }
-    }
-
-    var nvs_snap = http::NoVarySearch { .. };
-    let nvs_raw = resp_headers.get_header("no-vary-search");
-    if nvs_raw.len > 0 {
-        let parsed_nvs, ok_nvs = http::parse_no_vary_search(nvs_raw);
-        if ok_nvs { nvs_snap = parsed_nvs; }
-    }
-
-    var sanitized = http::HeaderMap { .. };
-    resp_headers.sanitize_for_storage(sanitized, cache.options.shared, resp_cc);
-
-    let lm_raw = resp_headers.get_header("last-modified");
-    var lm_sec: i64 = 0;
-    if lm_raw.len > 0 {
-        let p_lm, ok_lm = core::parse_http_date(lm_raw);
-        if ok_lm { lm_sec = core::unix(p_lm); }
-    }
-
     var entry = http::CachedEntry {
-        url_hash:          hash_fnv1a(canon_url),
-        status_code:       resp.status_code,
-        headers:           sanitized,
-        cc:                resp_cc,
-        etag:              http::parse_etag(resp_headers.get_header("etag")),
-        last_modified_sec: lm_sec,
-        timestamps:        ts,
-        vary:              vary_snap,
-        nvs:               nvs_snap,
-        head_only:         is_head,
-        security_zeroed:   false,
-        is_valid:          true,
+        url_hash:        hash_fnv1a(canon_url),
+        status_code:     resp.status_code,
+        cc:              resp_cc,
+        timestamps:      ts,
+        head_only:       is_head,
+        security_zeroed: false,
+        is_valid:        true,
         ..
     };
+    guard refresh_entry_vary_and_nvs(entry, resp_headers, req.headers) else {
+        dec.kind = http::ResponseDecisionKind.PassThrough;
+        return false;
+    }
+    resp_headers.sanitize_for_storage(entry.headers, cache.options.shared, resp_cc);
+    populate_entry_validators(entry);
     entry.url.append(canon_url);
     entry.method.append(req.method[..]);
     entry.body.append(resp.body[..]);
@@ -336,12 +352,8 @@ fn store_cacheable_response(
         fwd_status: resp.status_code,
         ..
     };
-    let cname_st = if cache.options.target_name.len > 0 { cache.options.target_name[..] } else { "GooseCache" };
-    cs_store.cache_name.try_set(cname_st);
-    cs_store.fwd.try_set("uri-miss");
-    var cs_store_buf: u8[..256] = [];
-    http::format_cache_status(cs_store, cs_store_buf);
-    dec.response.set_header("Cache-Status", cs_store_buf[..]);
+    let _ = cs_store.fwd.try_set("uri-miss");
+    attach_cache_status_header(cache.options, cs_store, dec.response);
     dec.kind = http::ResponseDecisionKind.StoreAndReturn;
     dec.entry_idx = store_idx;
     return true;
@@ -359,7 +371,7 @@ fn invalidate_target_if_same_origin(
     guard err == core::UrlParseError.None && target_url.valid else { return 0; }
     let target_orig = core::origin_from_url(target_url);
     guard core::is_same_origin(target_orig, base_orig) else { return 0; }
-    return cache.invalidate_matching_url(core::href(target_url));
+    return cache.invalidate_matching_url(href_without_fragment(target_url));
 }
 
 // Detaches entry at `idx` from `ScalableHttpCache` intrusive O(1) LRU list in-place.
@@ -414,17 +426,16 @@ fn try_update_existing_scalable_entry(
 ) -> bool {
     for i in cache.entries.len {
         let existing .= cache.entries[i];
+        guard existing.is_valid else { continue; }
         let exact_match = existing.url_hash == entry.url_hash && existing.url[..] == entry.url[..];
         let nvs_match = http::are_urls_nvs_equivalent(existing.url[..], entry.url[..], existing.nvs) ||
             http::are_urls_nvs_equivalent(existing.url[..], entry.url[..], entry.nvs);
         if (exact_match || nvs_match) && existing.vary.matches_vary(req_headers) {
-            if existing.is_valid && !existing.head_only && entry.head_only {
+            if !existing.head_only && entry.head_only {
                 touch_scalable_lru(cache, i as i32);
                 return true;
             }
-            if existing.is_valid {
-                detach_scalable_lru(cache, i as i32);
-            }
+            detach_scalable_lru(cache, i as i32);
             existing = copy(entry);
             attach_scalable_lru_head(cache, i as i32);
             return true;
@@ -537,7 +548,7 @@ fn invalidate_scalable_on_unsafe(cache: http::ScalableCache&, req: const http::R
         let same_t = t_err == core::UrlParseError.None && t_url.valid &&
             core::is_same_origin(core::origin_from_url(t_url), base_orig);
         if same_t {
-            invalidate_scalable_matching_url(cache, core::href(t_url));
+            invalidate_scalable_matching_url(cache, href_without_fragment(t_url));
         }
     }
     let cloc_hdr = resp.header("Content-Location");
@@ -546,7 +557,7 @@ fn invalidate_scalable_on_unsafe(cache: http::ScalableCache&, req: const http::R
         let same_c = c_err == core::UrlParseError.None && c_url.valid &&
             core::is_same_origin(core::origin_from_url(c_url), base_orig);
         if same_c {
-            invalidate_scalable_matching_url(cache, core::href(c_url));
+            invalidate_scalable_matching_url(cache, href_without_fragment(c_url));
         }
     }
     // RFC 9875 §3: Cache-Group-Invalidation is scoped to the resolved origin (fail-closed otherwise).
@@ -582,11 +593,12 @@ inline fn freshen_scalable_304_entry(
         http::CacheControlParseOptions { is_request: false, ignore_cargo_cult: cache.options.ignore_cargo_cult },
     );
     let merged_hdrs = copy(entry.headers);
+    let vary_ok = refresh_entry_vary_and_nvs(entry, merged_hdrs, req.headers);
     http::sanitize_for_storage(merged_hdrs, entry.headers, cache.options.shared, entry.cc);
     let evicted_by_cc = entry.cc.is_no_store() ||
         (cache.options.shared && entry.cc.is_private() && !cache.options.cache_private &&
          (entry.cc.private_fields.len == 0 || entry.cc.private_overflow));
-    if !refresh_entry_vary_and_nvs(entry, req.headers) || evicted_by_cc {
+    if !vary_ok || evicted_by_cc {
         entry.is_valid = false;
         entry.security_zeroed = true;
         detach_scalable_lru(cache, entry_idx as i32);
@@ -596,7 +608,12 @@ inline fn freshen_scalable_304_entry(
     if entry.is_valid {
         touch_scalable_lru(cache, entry_idx as i32);
     }
-    entry_to_response(entry, ts.response_sec, dec.response);
+    guard entry_to_response(entry, ts.response_sec, dec.response) else {
+        dec.response = copy(resp);
+        dec.kind = http::ResponseDecisionKind.PassThrough;
+        dec.entry_idx = -1;
+        return false;
+    }
     dec.kind = http::ResponseDecisionKind.FreshenAndReturn;
     dec.entry_idx = entry_idx;
     return true;

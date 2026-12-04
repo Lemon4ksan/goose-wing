@@ -414,7 +414,7 @@ fn encode_http_datagram<B>(out: B&, quarter_stream_id: u64, context_id: u64, pay
 fn decode_http_datagram(wire: const u8[:]) -> u64, u64, const u8[:], bool
 fn new_connect_udp_tunnel(proxy_url: const u8[:], target_host: const u8[:], target_port: u16, stream_id: u64 = 0, use_datagrams: bool = true) -> MasqueTunnelSession
 fn new_connect_ip_tunnel(proxy_url: const u8[:], stream_id: u64 = 0, use_datagrams: bool = true) -> MasqueTunnelSession
-fn build_masque_connect_request(tunnel: const MasqueTunnelSession&, out_headers: http::HeaderMap&, out_path: u8[..256]&)
+fn build_masque_connect_request<B>(tunnel: const MasqueTunnelSession&, out_headers: http::HeaderMap&, out_path: B&) -> bool
 fn send_packet<B>(tunnel: MasqueTunnelSession&, packet: const u8[:], out_wire: B&) -> bool
 fn receive_capsule<B>(tunnel: MasqueTunnelSession&, capsule_wire: const u8[:], out_packet: B&) -> bool
 fn receive_quic_datagram<B>(tunnel: MasqueTunnelSession&, datagram_frame_payload: const u8[:], out_packet: B&) -> bool

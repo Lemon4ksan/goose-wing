@@ -96,16 +96,21 @@ fn find_initial_boundary(
     return -1;
 }
 
+inline fn match_header_end_at(body: const u8[:], pos: i64) -> i64 {
+    guard pos >= 0 && pos < body.len else { return 0; }
+    let tail = body[pos..];
+    if tail.len >= 4 && tail[..4] == "\r\n\r\n" { return 4; }
+    if tail.len >= 3 && (tail[..3] == "\r\n\n" || tail[..3] == "\n\r\n") { return 3; }
+    if tail.len >= 2 && tail[..2] == "\n\n" { return 2; }
+    return 0;
+}
+
 fn find_header_end(body: const u8[:], cursor: i64, max_scan: i64, delim_len: i64&) -> i64 {
     var scan_h = cursor;
     while scan_h < max_scan {
-        if scan_h + 4 <= body.len && body[scan_h] == '\r' && body[scan_h + 1] == '\n' &&
-           body[scan_h + 2] == '\r' && body[scan_h + 3] == '\n' {
-            delim_len = 4;
-            return scan_h;
-        }
-        if scan_h + 2 <= body.len && body[scan_h] == '\n' && body[scan_h + 1] == '\n' {
-            delim_len = 2;
+        let dlen = match_header_end_at(body, scan_h);
+        if dlen > 0 {
+            delim_len = dlen;
             return scan_h;
         }
         scan_h++;
@@ -489,7 +494,7 @@ fn serve_multipart_ranges<OpenFn: fn(i64, i64, u8[>..]&)>(
     boundary:     const u8[:],
     out_body:     u8[>..]&,
 ) {
-    var cr_val: u8[..64] = [];
+    var cr_val: u8[..96] = [];
     for &r in ranges {
         out_body.append("--");
         out_body.append(boundary);

@@ -43,8 +43,10 @@ struct Error {
 fn make_error(code: i32, stage: const u8[:], message: const u8[:], kind: ErrorKind = ErrorKind.None) -> Error {
     let resolved_kind = if kind != ErrorKind.None { kind } else { http_internal::error_stage_to_kind(stage) };
     var err = Error { kind: resolved_kind, code: code, .. };
-    err.stage.append(stage);
-    err.message.append(message);
+    let stage_len = min(stage.len, err.stage.cap);
+    err.stage.append(stage[..stage_len]);
+    let msg_len = min(message.len, err.message.cap);
+    err.message.append(message[..msg_len]);
     return err;
 }
 
@@ -182,9 +184,12 @@ fn update_response_presence(res: Response&, name: const u8[:]) {
 }
 
 fn set_header(res: Response&, name: const u8[:], value: const u8[:]) {
-    set_header(res.headers, name, value, false);
-    if has_header(res.headers, name) {
-        update_response_presence(res, name);
+    var clean_name: u8[..128] = [];
+    sanitize_header_bytes(name, clean_name);
+    guard clean_name.len > 0 else { return; }
+    set_header(res.headers, clean_name[..], value, false);
+    if has_header(res.headers, clean_name[..]) {
+        update_response_presence(res, clean_name[..]);
     }
 }
 
@@ -278,7 +283,10 @@ fn find_matching_dict_entry(
 //   res.headers = [("content-encoding", "gzip")], res.body = <gzip_bytes>
 //   returns: true, res.body = <decompressed_bytes>
 fn decode_body(res: Response&, max_decompressed_bytes: i64 = 16777216) -> bool {
-    let enc = header(res, "content-encoding");
+    guard has_header(res, "content-encoding") else { return true; }
+    var enc_buf: u8[..512] = [];
+    guard get_combined(res.headers, "content-encoding", enc_buf, 512) else { return false; }
+    let enc = enc_buf[..];
     guard enc.len > 0 else { return true; }
     if res.body.len == 0 && rfc::is_empty_body_status(res.status_code) {
         clear_decompressed_headers(res);
@@ -350,7 +358,10 @@ fn decode_body_with_dictionary_checked(
     now_sec:                i64 = 0,
     max_decompressed_bytes: i64 = 16777216,
 ) -> bool, bool {
-    let enc = header(res, "content-encoding");
+    guard has_header(res, "content-encoding") else { return true, false; }
+    var enc_buf: u8[..512] = [];
+    guard get_combined(res.headers, "content-encoding", enc_buf, 512) else { return false, false; }
+    let enc = enc_buf[..];
     let has_enc = enc.len > 0;
     let ok_dec, limit_hit = decode_body_with_enc_checked(
         res, enc, dict_cache, now_sec, max_decompressed_bytes,
@@ -373,7 +384,12 @@ fn decode_body_with_dictionary_checked_spill(
     now_sec:                i64 = 0,
     max_decompressed_bytes: i64 = 16777216,
 ) -> bool, bool {
-    let enc = header_spill(res, arena, "content-encoding");
+    guard has_header_spill(res, arena, "content-encoding") else { return true, false; }
+    var enc_buf: u8[..512] = [];
+    guard get_combined_spill(res.headers, arena, "content-encoding", enc_buf, 512) else {
+        return false, false;
+    }
+    let enc = enc_buf[..];
     let has_enc = enc.len > 0;
     let ok_dec, limit_hit = decode_body_with_enc_checked(
         res, enc, dict_cache, now_sec, max_decompressed_bytes,

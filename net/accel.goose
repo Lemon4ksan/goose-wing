@@ -50,6 +50,11 @@ const REACTOR_URING_TAG_KIND_MASK: u64 = 0xF00000000;
 const REACTOR_ACCEL_SLOT_MASK:     u64 = 0xFFFF;
 const REACTOR_ACCEL_GEN_SHIFT:     u32 = 16;
 const REACTOR_ACCEL_GEN_MASK:      u64 = 0xFFFF;
+const REACTOR_EXT_UDATA_BIT:       u64 = 0x4000000000000000;
+const REACTOR_EXT_SLOT_MASK:       u64 = 0xFFFFFFFF;
+const REACTOR_EXT_GEN_SHIFT:       u32 = 32;
+const REACTOR_EXT_GEN_SLOTS:       i64 = 8192;
+const REACTOR_EXT_GEN_MASK:        i64 = 8191;
 const REACTOR_URING_PBUF_BGID:     u16 = 1;
 const REACTOR_KQUEUE_EV_ERROR:     u16 = 0x4000;
 
@@ -85,6 +90,7 @@ struct ReactorAccelRuntime {
     tx_large_free_len:     i32                           = 0,
     rio_tx_close_queue:    i64[..256]                    = [],
     uring_sqe_batch:       net_internal::UringSqe[..512] = [],
+    ext_slot_gen:          u16[8192]                     = [1; 8192],
     slab:                  u8[>..]                       = [],
 }
 
@@ -244,6 +250,76 @@ fn listen_accelerated_tcp(
     return tcp_listen(host, port);
 }
 
+inline fn next_reactor_slot_gen(cur: u16) -> u16 {
+    if cur >= 65535 || cur == 0 {
+        return 1;
+    }
+    return cur + 1;
+}
+
+inline fn reactor_readiness_udata(accel: ReactorAccelRuntime&, slot: i64) -> u64 {
+    if slot >= 0 && slot < REACTOR_ACCEL_SLOTS {
+        return reactor_accel_slot_token(accel, slot);
+    }
+    guard slot >= REACTOR_ACCEL_SLOTS && slot <= 0xFFFFFFFF else { return 0; }
+    let ext_idx = (slot - REACTOR_ACCEL_SLOTS) & REACTOR_EXT_GEN_MASK;
+    let gen = accel.ext_slot_gen[ext_idx];
+    return REACTOR_EXT_UDATA_BIT | ((gen as u64) << REACTOR_EXT_GEN_SHIFT) | (slot as u64);
+}
+
+inline fn bump_ext_slot_gen(accel: ReactorAccelRuntime&, slot: i64) {
+    guard slot >= REACTOR_ACCEL_SLOTS else { return; }
+    let ext_idx = (slot - REACTOR_ACCEL_SLOTS) & REACTOR_EXT_GEN_MASK;
+    accel.ext_slot_gen[ext_idx] = next_reactor_slot_gen(accel.ext_slot_gen[ext_idx]);
+}
+
+inline fn try_purge_slot_sqe_tag(
+    accel:  ReactorAccelRuntime&,
+    slot:   i64,
+    ud:     u64,
+    rx_tag: u64,
+    tx_tag: u64,
+) -> bool {
+    if ud == rx_tag {
+        accel.slot_rx_armed[slot] = false;
+        accel.slot_rx_canceling[slot] = false;
+        return true;
+    }
+    if ud == tx_tag {
+        accel.slot_tx_inflight[slot] = false;
+        if !accel.slot_tx_notif_pending[slot] {
+            release_uring_tx_buf(accel, slot);
+        }
+        return true;
+    }
+    return false;
+}
+
+inline fn purge_uring_sqes_for_slot(accel: ReactorAccelRuntime&, slot: i64) {
+    guard accel.mode == ReactorAccelMode.IoUring && accel.uring_sqe_batch.len > 0 else { return; }
+    let tok = reactor_accel_slot_token(accel, slot);
+    let rx_tag = if accel.slot_ktls_rx[slot] {
+        REACTOR_URING_TAG_POLL | tok
+    } else {
+        REACTOR_URING_TAG_RECV | tok
+    };
+    let tx_tag = REACTOR_URING_TAG_SEND | tok;
+    var write_idx: i64 = 0;
+    let total = accel.uring_sqe_batch.len;
+    for i in total {
+        if try_purge_slot_sqe_tag(accel, slot, accel.uring_sqe_batch[i].user_data, rx_tag, tx_tag) {
+            continue;
+        }
+        if write_idx != i {
+            accel.uring_sqe_batch[write_idx] = accel.uring_sqe_batch[i];
+        }
+        write_idx += 1;
+    }
+    if write_idx < total {
+        accel.uring_sqe_batch.resize(write_idx);
+    }
+}
+
 fn reactor_queue_kq_change(accel: ReactorAccelRuntime&, fd: i64, flags: u16, udata: u64) {
     guard accel.kq_fd >= 0 && fd > 0 else { return; }
     let ev = net_internal::Kevent {
@@ -256,9 +332,11 @@ fn reactor_queue_kq_change(accel: ReactorAccelRuntime&, fd: i64, flags: u16, uda
     };
     if !accel.kq_changes.try_push(ev) {
         var ignored: net_internal::Kevent[1] = [net_internal::Kevent { .. }];
-        let _ = net_internal::kqueue_poll_slice(accel.kq_fd, accel.kq_changes[..], ignored[..0], 0);
-        accel.kq_changes.clear();
-        let _ = accel.kq_changes.try_push(ev);
+        let rc = net_internal::kqueue_poll_slice(accel.kq_fd, accel.kq_changes[..], ignored[..0], 0);
+        if rc >= 0 {
+            accel.kq_changes.clear();
+            let _ = accel.kq_changes.try_push(ev);
+        }
     }
 }
 
@@ -281,10 +359,10 @@ fn reactor_arm_uring_epoll_poll(accel: ReactorAccelRuntime&) {
     }
 }
 
-fn reactor_arm_uring_slot_rx(accel: ReactorAccelRuntime&, slot: i64, fd: i64) {
+fn reactor_arm_uring_slot_rx(accel: ReactorAccelRuntime&, slot: i64, fd: i64) -> bool {
     guard accel.uring_fd >= 0 && slot >= 0 && slot < REACTOR_ACCEL_SLOTS && fd > 0 &&
         !accel.slot_quarantined[slot] && !accel.slot_rx_armed[slot] && !accel.slot_rx_canceling[slot] else {
-        return;
+        return false;
     }
     var sqe = net_internal::UringSqe { .. };
     let tok = reactor_accel_slot_token(accel, slot);
@@ -297,7 +375,9 @@ fn reactor_arm_uring_slot_rx(accel: ReactorAccelRuntime&, slot: i64, fd: i64) {
     }
     if reactor_queue_uring_sqe(accel, sqe) {
         accel.slot_rx_armed[slot] = true;
+        return true;
     }
+    return false;
 }
 
 fn reactor_post_rio_slot_rx(accel: ReactorAccelRuntime&, slot: i64) -> bool {
@@ -338,38 +418,49 @@ inline fn reactor_clear_accel_slot_fields(accel: ReactorAccelRuntime&, slot: i64
     accel.slot_tx_notif_pending[slot] = false;
     accel.slot_close_after_tx[slot] = false;
     accel.slot_quarantined[slot] = false;
-    accel.slot_gen[slot] = if accel.slot_gen[slot] >= 65535 {
-        1
-    } else {
-        core::add_sat_u64(accel.slot_gen[slot], 1) as u16
-    };
-}
-
-fn reactor_reset_accel_slot(accel: ReactorAccelRuntime&, slot: i64) {
-    guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS else { return; }
-    net_internal::reactor_cancel_uring_slot(accel, slot);
-    reactor_clear_accel_slot_fields(accel, slot);
+    accel.slot_gen[slot] = next_reactor_slot_gen(accel.slot_gen[slot]);
 }
 
 fn reactor_quarantine_or_reset_slot(accel: ReactorAccelRuntime&, slot: i64) -> bool {
-    guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS else { return true; }
-    let has_async_backend = accel.slot_accel[slot] &&
+    if slot >= REACTOR_ACCEL_SLOTS {
+        bump_ext_slot_gen(accel, slot);
+        return true;
+    }
+    guard slot >= 0 else { return true; }
+    purge_uring_sqes_for_slot(accel, slot);
+    let slot_tracked = accel.slot_accel[slot] || accel.slot_quarantined[slot] || accel.slot_tx_buf_id[slot] >= 0;
+    let has_async_backend = slot_tracked &&
         (accel.mode == ReactorAccelMode.IoUring || accel.mode == ReactorAccelMode.Rio);
     if has_async_backend && reactor_slot_inflight_any(accel, slot) {
+        accel.slot_quarantined[slot] = true;
         if accel.mode == ReactorAccelMode.IoUring {
             net_internal::reactor_cancel_uring_slot(accel, slot);
             if accel.slot_rx_armed[slot] {
                 accel.slot_rx_canceling[slot] = true;
             }
         }
-        accel.active_accel_slots = max(core::sub_sat_i64(accel.active_accel_slots, 1), 0);
-        accel.slot_accel[slot] = false;
+        if accel.slot_accel[slot] {
+            accel.active_accel_slots = max(core::sub_sat_i64(accel.active_accel_slots, 1), 0);
+            accel.slot_accel[slot] = false;
+        }
         accel.slot_close_after_tx[slot] = false;
-        accel.slot_quarantined[slot] = true;
         return false;
     }
     reactor_clear_accel_slot_fields(accel, slot);
     return true;
+}
+
+fn reactor_reset_accel_slot(accel: ReactorAccelRuntime&, slot: i64) {
+    if slot >= REACTOR_ACCEL_SLOTS {
+        bump_ext_slot_gen(accel, slot);
+        return;
+    }
+    guard slot >= 0 else { return; }
+    if accel.mode == ReactorAccelMode.IoUring && accel.uring_fd >= 0 {
+        let _ = reactor_quarantine_or_reset_slot(accel, slot);
+        return;
+    }
+    reactor_clear_accel_slot_fields(accel, slot);
 }
 
 fn reactor_finalize_quarantined_slot(accel: ReactorAccelRuntime&, slot: i64) -> bool {
@@ -431,6 +522,9 @@ fn reactor_close_accel(accel: ReactorAccelRuntime&) {
     }
     accel.kq_changes.clear();
     accel.uring_sqe_batch.clear();
+    for i in REACTOR_EXT_GEN_SLOTS {
+        accel.ext_slot_gen[i] = 1;
+    }
     accel.tx_small_free_len = 0;
     accel.tx_large_free_len = 0;
     for i in REACTOR_ACCEL_SLOTS {
@@ -495,26 +589,21 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
             accel.slot_rio_rq[slot] = 0;
         }
     } else if accel.mode == ReactorAccelMode.IoUring && slot >= 0 && slot < REACTOR_ACCEL_SLOTS {
-        accel.slot_accel[slot] = true;
-        accel.active_accel_slots = core::add_sat_i64(accel.active_accel_slots, 1);
-        reactor_arm_uring_slot_rx(accel, slot, client_fd);
-        return;
+        if reactor_arm_uring_slot_rx(accel, slot, client_fd) {
+            accel.slot_accel[slot] = true;
+            accel.active_accel_slots = core::add_sat_i64(accel.active_accel_slots, 1);
+            return;
+        }
     } else if accel.mode == ReactorAccelMode.Kqueue && accel.kq_fd >= 0 {
-        let kq_udata = if slot >= 0 && slot < REACTOR_ACCEL_SLOTS {
-            reactor_accel_slot_token(accel, slot)
-        } else {
-            slot as u64
-        };
-        reactor_queue_kq_change(accel, client_fd, net_internal::EV_ADD | net_internal::EV_ENABLE, kq_udata);
+        let kq_udata = reactor_readiness_udata(accel, slot);
+        if kq_udata != 0 {
+            reactor_queue_kq_change(accel, client_fd, net_internal::EV_ADD | net_internal::EV_ENABLE, kq_udata);
+        }
         return;
     }
     if accel.epfd >= 0 {
-        let ep_udata = if slot >= 0 && slot < REACTOR_ACCEL_SLOTS {
-            reactor_accel_slot_token(accel, slot)
-        } else {
-            slot as u64
-        };
-        if epoll_add(accel.epfd, client_fd, EPOLL_READ, ep_udata) {
+        let ep_udata = reactor_readiness_udata(accel, slot);
+        if ep_udata != 0 && epoll_add(accel.epfd, client_fd, EPOLL_READ, ep_udata) {
             accel.epfd_registered_count = core::add_sat_i64(accel.epfd_registered_count, 1) as i32;
             reactor_arm_uring_epoll_poll(accel);
         }
@@ -650,10 +739,18 @@ fn filter_readiness_udata_gen(accel: const ReactorAccelRuntime&, raw_udata: u64)
     if raw_udata == EPOLL_LISTENER_TAG {
         return EPOLL_LISTENER_TAG, true;
     }
-    let gen = ((raw_udata >> REACTOR_ACCEL_GEN_SHIFT) & REACTOR_ACCEL_GEN_MASK) as u16;
-    if gen == 0 {
-        return raw_udata, true;
+    if (raw_udata & REACTOR_EXT_UDATA_BIT) != 0 {
+        let slot = (raw_udata & REACTOR_EXT_SLOT_MASK) as i64;
+        let gen = ((raw_udata >> REACTOR_EXT_GEN_SHIFT) & REACTOR_ACCEL_GEN_MASK) as u16;
+        guard slot >= REACTOR_ACCEL_SLOTS else { return 0, false; }
+        let ext_idx = (slot - REACTOR_ACCEL_SLOTS) & REACTOR_EXT_GEN_MASK;
+        guard gen != 0 && gen == accel.ext_slot_gen[ext_idx] else {
+            return 0, false;
+        }
+        return slot as u64, true;
     }
+    let gen = ((raw_udata >> REACTOR_ACCEL_GEN_SHIFT) & REACTOR_ACCEL_GEN_MASK) as u16;
+    guard gen != 0 else { return 0, false; }
     let slot = (raw_udata & REACTOR_ACCEL_SLOT_MASK) as i64;
     guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS && !accel.slot_quarantined[slot] &&
         gen == accel.slot_gen[slot] else {
@@ -662,42 +759,45 @@ fn filter_readiness_udata_gen(accel: const ReactorAccelRuntime&, raw_udata: u64)
     return slot as u64, true;
 }
 
-fn reactor_wait_readiness_events(
+inline fn reactor_wait_kqueue_events(
     accel:       ReactorAccelRuntime&,
     ready_udata: u64[:],
     timeout_ms:  i32,
 ) -> i32 {
-    if accel.mode == ReactorAccelMode.Kqueue && accel.kq_fd >= 0 {
-        var kev_out: net_internal::Kevent[128] = [net_internal::Kevent { .. }; 128];
-        let timeout_ns = net_internal::timeout_ms_to_ns(timeout_ms);
-        let n_kq = net_internal::kqueue_poll_slice(accel.kq_fd, accel.kq_changes[..], kev_out[..], timeout_ns);
+    var kev_out: net_internal::Kevent[128] = [net_internal::Kevent { .. }; 128];
+    let kq_cap = min(ready_udata.len, 128);
+    let timeout_ns = net_internal::timeout_ms_to_ns(timeout_ms);
+    let n_kq = net_internal::kqueue_poll_slice(
+        accel.kq_fd, accel.kq_changes[..], kev_out[..kq_cap], timeout_ns,
+    );
+    if n_kq >= 0 {
         accel.kq_changes.clear();
-        guard n_kq > 0 else { return 0; }
-        let limit = min(min(n_kq as i64, 128), ready_udata.len);
-        var out_idx: i64 = 0;
-        for i in limit {
-            guard (kev_out[i].flags & REACTOR_KQUEUE_EV_ERROR) == 0 else { continue; }
-            let raw, ok = filter_readiness_udata_gen(accel, kev_out[i].udata);
-            guard ok else { continue; }
-            ready_udata[out_idx] = raw;
-            out_idx = core::add_sat_i64(out_idx, 1);
-        }
-        return out_idx as i32;
     }
+    guard n_kq > 0 && kq_cap > 0 else { return 0; }
+    let limit = min(n_kq as i64, kq_cap);
+    var out_idx: i64 = 0;
+    for i in limit {
+        guard (kev_out[i].flags & REACTOR_KQUEUE_EV_ERROR) == 0 else { continue; }
+        let raw, ok = filter_readiness_udata_gen(accel, kev_out[i].udata);
+        guard ok && out_idx < ready_udata.len else { continue; }
+        ready_udata[out_idx] = raw;
+        out_idx += 1;
+    }
+    return out_idx as i32;
+}
 
-    guard accel.epfd >= 0 else { return 0; }
+inline fn reactor_wait_epoll_events(
+    accel:       ReactorAccelRuntime&,
+    ready_udata: u64[:],
+    timeout_ms:  i32,
+) -> i32 {
+    guard accel.epfd >= 0 && ready_udata.len > 0 else { return 0; }
     let rio_has_work = accel.active_accel_slots > 0 || accel.rio_listener_fd > 0;
-    if accel.epfd_registered_count == 0 &&
-        ((accel.mode == ReactorAccelMode.Rio && rio_has_work) || accel.mode == ReactorAccelMode.IoUring) {
-        return 0;
-    }
+    let bypass_epfd = (accel.mode == ReactorAccelMode.Rio && rio_has_work) ||
+        accel.mode == ReactorAccelMode.IoUring;
+    guard !(accel.epfd_registered_count == 0 && bypass_epfd) else { return 0; }
     var empty_fds: i64[0] = [];
-    let eff_timeout = if accel.mode == ReactorAccelMode.IoUring ||
-        (accel.mode == ReactorAccelMode.Rio && rio_has_work) {
-        0
-    } else {
-        timeout_ms
-    };
+    let eff_timeout = if bypass_epfd { 0 } else { timeout_ms };
     var raw_udata: u64[512] = [0; 512];
     let raw_cap = min(ready_udata.len, 512);
     let n_ep = net_internal::epoll_wait_direct(accel.epfd, empty_fds[..], raw_udata[..raw_cap], eff_timeout);
@@ -706,12 +806,23 @@ fn reactor_wait_readiness_events(
     var out_ep: i64 = 0;
     for i in ep_lim {
         let raw, ok = filter_readiness_udata_gen(accel, raw_udata[i]);
-        if ok {
+        if ok && out_ep < ready_udata.len {
             ready_udata[out_ep] = raw;
-            out_ep = core::add_sat_i64(out_ep, 1);
+            out_ep += 1;
         }
     }
     return out_ep as i32;
+}
+
+fn reactor_wait_readiness_events(
+    accel:       ReactorAccelRuntime&,
+    ready_udata: u64[:],
+    timeout_ms:  i32,
+) -> i32 {
+    if accel.mode == ReactorAccelMode.Kqueue && accel.kq_fd >= 0 {
+        return reactor_wait_kqueue_events(accel, ready_udata, timeout_ms);
+    }
+    return reactor_wait_epoll_events(accel, ready_udata, timeout_ms);
 }
 
 fn reactor_detach_listener(accel: ReactorAccelRuntime&, listener_fd: i64) {

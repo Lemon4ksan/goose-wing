@@ -522,7 +522,8 @@ fn unlink_h3_stream_node(slot: H3EdgeSlot&, prev_idx: i64, target_idx: i64) {
     free_h3_stream_slot(target_idx);
 }
 
-fn reap_oldest_finished_stream(slot_idx: i64) {
+fn reap_oldest_finished_stream(slot_idx: i64) -> bool {
+    guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
     let slot .= g_h3_edge_slots[slot_idx];
     var prev: i64 = -1;
     var curr = slot.stream_head;
@@ -536,12 +537,10 @@ fn reap_oldest_finished_stream(slot_idx: i64) {
         prev = curr;
         curr = g_h3_edge_streams[curr].next_stream;
     }
-    if target < 0 {
-        return;
-    }
+    guard target >= 0 else { return false; }
     let target_sid = g_h3_edge_streams[target].stream_id;
     unlink_h3_stream_node(slot, target_prev, target);
-    let _ = record_reset_bidi_stream(slot, target_sid);
+    return record_reset_bidi_stream(slot, target_sid);
 }
 
 fn find_h3_stream(slot_idx: i64, stream_id: u64) -> i64 {
@@ -649,7 +648,9 @@ fn find_or_create_h3_stream(slot_idx: i64, stream_id: u64) -> i64, bool {
     }
     let slot .= g_h3_edge_slots[slot_idx];
     if slot.stream_count >= H3_EDGE_MAX_RETAINED_STREAMS {
-        reap_oldest_finished_stream(slot_idx);
+        guard reap_oldest_finished_stream(slot_idx) else {
+            return -1, false;
+        }
     }
     if slot.stream_count >= H3_EDGE_MAX_RETAINED_STREAMS {
         return -1, false;

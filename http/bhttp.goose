@@ -152,6 +152,14 @@ fn bhttp_decode_request(raw: const u8[:], out: BhttpRequest&) -> bool {
         http_internal::reset_bhttp_request(out);
         return false;
     }
+    // RFC 9292 Section 3.4 & RFC 9113 Section 8.3.1: Control-data authority and Host header MUST match.
+    if out.authority.len > 0 && out.headers.has_header("host") {
+        let host_hdr = out.headers.get_header("host");
+        if !out.authority[..].eq_ascii_fold(host_hdr) {
+            http_internal::reset_bhttp_request(out);
+            return false;
+        }
+    }
     return true;
 }
 

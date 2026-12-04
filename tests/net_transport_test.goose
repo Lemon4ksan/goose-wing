@@ -1197,10 +1197,10 @@ fn test_event_loop_io(t: lit::T&) {
         sub.assert_true(b_idx >= 0, "Buffer found");
         sub.assert_bytes_eq(el.buffers[b_idx].write_buf[..], "ACK:REQUEST_DATA_01", "Outbound reply queued");
 
-        // Flush writes
+        // Flush writes against non-OS synthetic fd=30 fails closed without dropping queued bytes
         let flushed = net::flush_writes(el, 5001);
-        sub.assert_eq(flushed, 19, "Flushed 19 bytes");
-        sub.assert_eq(el.buffers[b_idx].write_buf.len, 0, "Write buffer cleared");
+        sub.assert_eq(flushed, -1, "Synthetic fd flush reports send error");
+        sub.assert_eq(el.buffers[b_idx].write_buf.len, 19, "Write buffer preserved on send error");
 
         // Unbind
         sub.assert_true(net::unbind_connection(el, 5001), "Unbound");

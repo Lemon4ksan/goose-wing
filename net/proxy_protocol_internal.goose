@@ -97,16 +97,20 @@ fn parse_port_decimal(str: const u8[:]) -> u16, bool {
     return val as u16, true;
 }
 
-// Parses 1-4 hex characters into u16 (RFC 4291 §2.2).
+// Parses 1-4 pure ASCII hex characters into u16 (RFC 4291 §2.2), rejecting '0x'/'0X' prefixes.
 //
 // Example:
 //   str = "1a2f"
 //   returns: 0x1a2f, true
 fn parse_hex_u16(str: const u8[:]) -> u16, bool {
     guard str.len > 0 && str.len <= 4 else { return 0, false; }
-    let val, ok = str.parse_u32_hex();
-    guard ok && val <= 65535 else { return 0, false; }
-    return val as u16, true;
+    var acc: u32 = 0;
+    for b in str {
+        let d = core::hex_digit_to_val(b);
+        guard d >= 0 else { return 0, false; }
+        acc = (acc << 4) | (d as u32);
+    }
+    return acc as u16, true;
 }
 
 // Extracts colon-delimited hex groups into target buffer.
@@ -363,6 +367,42 @@ fn crc32c_update_bytes(crc_in: u32, slice: const u8[:]) -> u32 {
     return crc;
 }
 
+fn apply_proxy_v2_tlv(
+    wire:      const u8[:],
+    tlv_limit: i64,
+    tlv_type:  u8,
+    val_start: i64,
+    val_end:   i64,
+    hdr:       net::ProxyHeader&,
+    seen_ssl:  bool&,
+) -> bool {
+    let val = wire[val_start..val_end];
+    if tlv_type == PP2_TYPE_ALPN {
+        return hdr.alpn.try_set(val);
+    }
+    if tlv_type == PP2_TYPE_AUTHORITY {
+        return hdr.authority.try_set(val);
+    }
+    if tlv_type == PP2_TYPE_CRC32C {
+        guard val.len == 4 else { return false; }
+        let expected_crc = core::read_be_u32(val, 0);
+        let actual_crc = compute_proxy_v2_crc32c(wire, tlv_limit, val_start);
+        return actual_crc == expected_crc;
+    }
+    if tlv_type == PP2_TYPE_UNIQUE_ID {
+        return hdr.unique_id.try_set(val);
+    }
+    if tlv_type == PP2_TYPE_NETNS {
+        return hdr.netns.try_set(val);
+    }
+    if tlv_type == PP2_TYPE_SSL {
+        guard !seen_ssl else { return false; }
+        seen_ssl = true;
+        return net::parse_proxy_v2_ssl_tlv(val, hdr.ssl);
+    }
+    return true;
+}
+
 // Parses PROXY v2 TLV vector from tlv_offset up to tlv_limit (HAProxy §2.2).
 //
 // Example:
@@ -374,33 +414,17 @@ fn parse_proxy_v2_tlvs(
     tlv_limit:  i64,
     hdr:        net::ProxyHeader&,
 ) -> bool {
-    while core::add_sat_i64(tlv_offset, 3) <= tlv_limit {
+    guard tlv_offset >= 0 && tlv_limit >= tlv_offset && tlv_limit <= wire.len else { return false; }
+    var seen_ssl = false;
+    while tlv_offset <= tlv_limit - 3 {
         let tlv_type = wire[tlv_offset];
-        let tlv_len_u16 = core::read_be_u16(wire, core::add_sat_i64(tlv_offset, 1));
-        let tlv_len = tlv_len_u16 as i64;
-        let val_start = core::add_sat_i64(tlv_offset, 3);
-        let val_end = core::add_sat_i64(val_start, tlv_len);
-        guard val_end <= tlv_limit else { return false; }
-
-        let val = wire[val_start..val_end];
-
-        if tlv_type == PP2_TYPE_ALPN {
-            guard hdr.alpn.try_set(val) else { return false; }
-        } else if tlv_type == PP2_TYPE_AUTHORITY {
-            guard hdr.authority.try_set(val) else { return false; }
-        } else if tlv_type == PP2_TYPE_CRC32C {
-            guard tlv_len == 4 else { return false; }
-            let expected_crc = core::read_be_u32(val, 0);
-            let actual_crc = compute_proxy_v2_crc32c(wire, tlv_limit, val_start);
-            guard actual_crc == expected_crc else { return false; }
-        } else if tlv_type == PP2_TYPE_UNIQUE_ID {
-            guard hdr.unique_id.try_set(val) else { return false; }
-        } else if tlv_type == PP2_TYPE_NETNS {
-            guard hdr.netns.try_set(val) else { return false; }
-        } else if tlv_type == PP2_TYPE_SSL {
-            guard net::parse_proxy_v2_ssl_tlv(val, hdr.ssl) else { return false; }
+        let tlv_len = core::read_be_u16(wire, tlv_offset + 1) as i64;
+        let val_start = tlv_offset + 3;
+        guard tlv_len <= tlv_limit - val_start else { return false; }
+        let val_end = val_start + tlv_len;
+        guard apply_proxy_v2_tlv(wire, tlv_limit, tlv_type, val_start, val_end, hdr, seen_ssl) else {
+            return false;
         }
-
         tlv_offset = val_end;
     }
     return tlv_offset == tlv_limit;

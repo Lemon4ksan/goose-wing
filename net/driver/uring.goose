@@ -412,10 +412,12 @@ fn new_ring_queue_state(size: u32, ring_fd: i64 = -1) -> RingQueueState {
     };
 }
 
-inline fn record_sqe_submission(state: RingQueueState&, sqe: const UringSqe&, cqes: UringCqe[..32]&) {
-    state.submissions_total += 1;
-    state.active_pending += 1;
-
+inline fn record_sqe_submission(
+    state: RingQueueState&,
+    sqe:   const UringSqe&,
+    cqes:  UringCqe[..32]&,
+) -> bool {
+    guard sqe.len <= 2147483647 else { return false; }
     let is_buf_select = sqe.opcode == URING_OP_RECV && (sqe.flags & URING_SQE_BUFFER_SELECT) != 0;
     let cqe_flags: u32 = if is_buf_select { URING_CQE_F_BUFFER | URING_CQE_F_MORE } else { 0 };
     var cqe = UringCqe {
@@ -423,17 +425,31 @@ inline fn record_sqe_submission(state: RingQueueState&, sqe: const UringSqe&, cq
         res:       sqe.len as i32,
         flags:     cqe_flags,
     };
-    cqes.push(cqe);
+    guard cqes.try_push(cqe) else { return false; }
+    state.submissions_total += 1;
     state.completions_total += 1;
-    if state.active_pending > 0 {
-        state.active_pending -= 1;
-    }
+    return true;
 }
 
-inline fn uring_enter_if_active(ring_fd: i64, submitted: i32) {
-    if ring_fd >= 0 && submitted > 0 {
-        native_uring_enter(ring_fd, submitted as u32, 0, 0);
+inline fn uring_enter_if_active(state: RingQueueState&, staged: i32) -> i32 {
+    guard state.ring_fd >= 0 && staged > 0 else { return staged; }
+    let rc = native_uring_enter(state.ring_fd, staged as u32, 0, 0);
+    let accepted: i32 = if rc > 0 { min(rc, staged) } else { 0 };
+    let unsubmitted = (staged - accepted) as u32;
+    if unsubmitted > 0 {
+        state.active_pending = if state.active_pending > unsubmitted {
+            state.active_pending - unsubmitted
+        } else {
+            0
+        };
+        let unsub_u64 = unsubmitted as u64;
+        state.submissions_total = if state.submissions_total > unsub_u64 {
+            state.submissions_total - unsub_u64
+        } else {
+            0
+        };
     }
+    return accepted;
 }
 
 inline fn uring_try_submit_mmap_sqe(state: RingQueueState&, sqe: const UringSqe&) -> bool {
@@ -455,12 +471,27 @@ inline fn uring_reap_kernel_cqes(state: RingQueueState&, cqes: UringCqe[..32]&, 
     guard n > 0 else { return; }
     let count = min(n as i64, avail);
     for i in count {
-        cqes.push(tmp[i]);
+        guard cqes.try_push(tmp[i]) else { break; }
         state.completions_total += 1;
-        if state.active_pending > 0 {
+        let is_intermediate = (tmp[i].flags & (URING_CQE_F_MORE | URING_CQE_F_NOTIF)) != 0;
+        if !is_intermediate && state.active_pending > 0 {
             state.active_pending -= 1;
         }
     }
+}
+
+inline fn uring_stage_single_sqe(
+    state:     RingQueueState&,
+    sqe:       const UringSqe&,
+    cqes:      UringCqe[..32]&,
+    used_mmap: bool&,
+) -> bool {
+    if state.ring_fd >= 0 {
+        guard uring_try_submit_mmap_sqe(state, sqe) else { return false; }
+        used_mmap = true;
+        return true;
+    }
+    return record_sqe_submission(state, sqe, cqes);
 }
 
 // Submits a batch of SQEs and reaps CQE completions
@@ -469,20 +500,11 @@ fn uring_submit_batch(state: RingQueueState&, sqes: const UringSqe[:], cqes: Uri
     var submitted: i32 = 0;
     var used_mmap = false;
     for i in sqes.len {
-        if state.active_pending >= state.ring_size || cqes.len >= cqes.cap {
-            break;
-        }
-        if state.ring_fd >= 0 {
-            if !uring_try_submit_mmap_sqe(state, sqes[i]) {
-                break;
-            }
-            used_mmap = true;
-        } else {
-            record_sqe_submission(state, sqes[i], cqes);
-        }
+        guard state.active_pending < state.ring_size && cqes.len < cqes.cap else { break; }
+        guard uring_stage_single_sqe(state, sqes[i], cqes, used_mmap) else { break; }
         submitted += 1;
     }
-    uring_enter_if_active(state.ring_fd, submitted);
+    let accepted = uring_enter_if_active(state, submitted);
     uring_reap_kernel_cqes(state, cqes, used_mmap);
-    return submitted;
+    return accepted;
 }

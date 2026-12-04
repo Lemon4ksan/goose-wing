@@ -387,61 +387,41 @@ fn freshen_cached_entry_304(
     let resp_304_headers = http_internal::response_headers_to_map(resp);
     entry.headers.merge_cached_headers_304(resp_304_headers);
 
-    entry.timestamps.request_sec = ts.request_sec;
-    entry.timestamps.request_mono_ns = ts.request_mono_ns;
-    entry.timestamps.response_sec = ts.response_sec;
-    entry.timestamps.response_mono_ns = ts.response_mono_ns;
-    entry.timestamps.now_sec = ts.response_sec;
-    if ts.has_monotonic {
-        entry.timestamps.now_mono_ns = ts.response_mono_ns;
-        entry.timestamps.has_monotonic = true;
-    }
-    let target_cc = if cache.options.shared {
-        if cache.options.target_name.len > 0 { cache.options.target_name[..] } else { "cdn" }
-    } else {
-        ""
-    };
+    http_internal::apply_304_timestamps(entry.timestamps, ts);
     entry.cc = parse_targeted_cache_control_headers(
         entry.headers,
-        target_cc,
+        http_internal::resolve_target_cache_name(cache.options),
         CacheControlParseOptions { is_request: false, ignore_cargo_cult: cache.options.ignore_cargo_cult },
     );
     let merged_hdrs = copy(entry.headers);
+    let vary_ok = http_internal::refresh_entry_vary_and_nvs(entry, merged_hdrs, req_headers);
     sanitize_for_storage(merged_hdrs, entry.headers, cache.options.shared, entry.cc);
     let evicted_by_cc = entry.cc.is_no_store() ||
         (cache.options.shared && entry.cc.is_private() && !cache.options.cache_private &&
          (entry.cc.private_fields.len == 0 || entry.cc.private_overflow));
-    if !http_internal::refresh_entry_vary_and_nvs(entry, req_headers) || evicted_by_cc {
+    if !vary_ok || evicted_by_cc {
         entry.is_valid = false;
         entry.security_zeroed = true;
         http_internal::lru_detach(cache, revalidate_entry_idx as i32);
     }
 
-    let etag_raw = entry.headers.get_header("etag");
-    if etag_raw.len > 0 {
-        entry.etag = parse_etag(etag_raw);
-    }
-    let lm_raw = entry.headers.get_header("last-modified");
-    if lm_raw.len > 0 {
-        let d_val, ok_d = core::parse_http_date(lm_raw);
-        if ok_d { entry.last_modified_sec = core::unix(d_val); }
-    }
-
+    http_internal::populate_entry_validators(entry);
     if entry.is_valid {
         http_internal::lru_touch(cache, revalidate_entry_idx);
     }
-    http_internal::entry_to_response(entry, ts.response_sec, dec.response);
+    guard http_internal::entry_to_response(entry, ts.response_sec, dec.response) else {
+        dec.kind = ResponseDecisionKind.PassThrough;
+        dec.entry_idx = -1;
+        dec.response = copy(resp);
+        return dec;
+    }
     var cs_304 = CacheStatusEntry {
         hit:        true,
         fwd_status: 304,
         ..
     };
-    let cname_304 = if cache.options.target_name.len > 0 { cache.options.target_name[..] } else { "GooseCache" };
-    cs_304.cache_name.try_set(cname_304);
-    cs_304.fwd.try_set("uri-miss");
-    var cs_304_buf: u8[..256] = [];
-    format_cache_status(cs_304, cs_304_buf);
-    dec.response.set_header("Cache-Status", cs_304_buf[..]);
+    let _ = cs_304.fwd.try_set("uri-miss");
+    http_internal::attach_cache_status_header(cache.options, cs_304, dec.response);
     dec.kind = ResponseDecisionKind.FreshenAndReturn;
     dec.entry_idx = revalidate_entry_idx;
     return dec;
@@ -472,11 +452,7 @@ fn on_response(
 
     let is_get = req.method[..].eq_ascii_fold("GET");
     let is_head = req.method[..].eq_ascii_fold("HEAD");
-    let m = req.method[..];
-    let is_unsafe = m.eq_ascii_fold("POST") || m.eq_ascii_fold("PUT") ||
-        m.eq_ascii_fold("DELETE") || m.eq_ascii_fold("PATCH");
-
-    if is_unsafe && resp.status_code >= 200 && resp.status_code < 400 {
+    if http_internal::is_unsafe_cache_method(req.method[..]) && resp.status_code >= 200 && resp.status_code < 400 {
         cache.check_invalidation(req, resp);
         dec.kind = ResponseDecisionKind.PassThrough;
         return dec;
@@ -503,14 +479,9 @@ fn on_response(
         CacheControlParseOptions { is_request: true, ignore_cargo_cult: cache.options.ignore_cargo_cult },
     );
     let resp_headers = http_internal::response_headers_to_map(resp);
-    let target_cc = if cache.options.shared {
-        if cache.options.target_name.len > 0 { cache.options.target_name[..] } else { "cdn" }
-    } else {
-        ""
-    };
     let resp_cc = parse_targeted_cache_control_headers(
         resp_headers,
-        target_cc,
+        http_internal::resolve_target_cache_name(cache.options),
         CacheControlParseOptions { is_request: false, ignore_cargo_cult: cache.options.ignore_cargo_cult },
     );
 
@@ -694,8 +665,6 @@ fn store_response(
         return false;
     }
 
-    var sanitized = HeaderMap { .. };
-    resp_headers.sanitize_for_storage(sanitized, cache.options.shared, resp_cc);
     let ts = CacheTimestamps {
         request_sec:  now_sec,
         response_sec: now_sec,
@@ -705,7 +674,6 @@ fn store_response(
     var entry = CachedEntry {
         url_hash:        http_internal::hash_fnv1a(canon_url),
         status_code:     resp.status_code,
-        headers:         sanitized,
         cc:              resp_cc,
         timestamps:      ts,
         head_only:       is_head,
@@ -713,7 +681,8 @@ fn store_response(
         is_valid:        true,
         ..
     };
-    guard http_internal::refresh_entry_vary_and_nvs(entry, req.headers) else { return false; }
+    guard http_internal::refresh_entry_vary_and_nvs(entry, resp_headers, req.headers) else { return false; }
+    resp_headers.sanitize_for_storage(entry.headers, cache.options.shared, resp_cc);
     http_internal::populate_entry_validators(entry);
     entry.url.append(canon_url);
     entry.method.append(req.method[..]);
@@ -733,15 +702,13 @@ fn on_response(
     if cache.max_entries <= 0 || cache.max_body_cap <= 0 {
         init_scalable_cache(cache, cache.max_entries, cache.max_body_cap);
     }
-    let m = req.method[..];
-    let is_unsafe = m.eq_ascii_fold("POST") || m.eq_ascii_fold("PUT") ||
-        m.eq_ascii_fold("DELETE") || m.eq_ascii_fold("PATCH");
-    if is_unsafe && resp.status_code >= 200 && resp.status_code < 400 {
+    if http_internal::is_unsafe_cache_method(req.method[..]) && resp.status_code >= 200 && resp.status_code < 400 {
         http_internal::invalidate_scalable_on_unsafe(cache, req, resp);
         dec.kind = ResponseDecisionKind.PassThrough;
         return dec;
     }
-    if http_internal::freshen_scalable_304_entry(cache, req, resp, ts, revalidate_entry_idx, dec) {
+    if resp.status_code == 304 {
+        let _ = http_internal::freshen_scalable_304_entry(cache, req, resp, ts, revalidate_entry_idx, dec);
         return dec;
     }
     if cache.store_response(req, resp, ts.response_sec) {

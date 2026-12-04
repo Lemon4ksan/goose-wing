@@ -117,7 +117,7 @@ fn parse_ohttp_key_config(raw: const u8[:], out: OhttpKeyConfig&) -> bool
 fn parse_ohttp_key_configs(raw: const u8[:], out: OhttpKeyConfig[..4]&, out_count: i32&) -> bool
 fn ohttp_seal_request(cfg: const OhttpKeyConfig&, ephemeral_sk: const u8[32]&, inner_bhttp: const u8[:], out: u8[..8192]&, out_len: i32&, session: OhttpSession&) -> bool
 fn ohttp_open_request(skR: const u8[:], enc_request: const u8[:], out: u8[..8192]&, out_len: i32&, session: OhttpSession&) -> bool
-fn ohttp_seal_response(session: const OhttpSession&, response_nonce: const u8[:], response: const u8[:], out: u8[..8192]&, out_len: i32&) -> bool
+fn ohttp_seal_response(session: OhttpSession&, response_nonce: const u8[:], response: const u8[:], out: u8[..8192]&, out_len: i32&) -> bool
 fn ohttp_open_response(session: const OhttpSession&, enc_response: const u8[:], out: u8[..8192]&, out_len: i32&) -> bool
 ```
 

@@ -58,9 +58,9 @@ struct DictionaryCache {
 
 // ---- URL Pattern Matching (draft Section 2.1) ---------------------------
 
-// Matches path against pattern (e.g. `/assets/*` or `/api/*`) per RFC 9842 Section 2.1
+// Matches path against pattern (e.g. `/assets/*` or `/api/*`) per RFC 9842 Section 2.1.1
 fn url_path_matches_pattern(path: const u8[:], pattern: const u8[:]) -> bool {
-    guard pattern.len > 0 else { return true; }
+    guard pattern.len > 0 else { return false; }
     guard pattern[0] == '/' else { return false; }
 
     if pattern[pattern.len - 1] == '*' {
@@ -94,25 +94,53 @@ fn parse_use_as_dictionary_header(header_val: const u8[:]) -> DictionaryParams, 
     return p, true;
 }
 
-// Formats `Use-As-Dictionary` header string
+// Formats `Dictionary-ID` header string (RFC 9842 Section 2.3, RFC 9651 Section 3.3.3).
+// Rejects non-printable/control bytes, escapes `\` and `"`, and rolls back `out` on overflow.
+fn format_dictionary_id_header<B>(out: B&, id_str: const u8[:]) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard out.try_push('"' as u8) else { return false; }
+    for b in id_str {
+        guard core::is_ascii_printable(b) else { return false; }
+        if b == '\\' || b == '"' {
+            guard out.try_push('\\' as u8) else { return false; }
+        }
+        guard out.try_push(b) else { return false; }
+    }
+    guard out.try_push('"' as u8) else { return false; }
+    committed = true;
+    return true;
+}
+
+// Formats `Use-As-Dictionary` header string (RFC 9842 Section 2.1, RFC 9651 Section 3.3.3).
 fn format_use_as_dictionary_header<B>(
     out:           B&,
     match_pattern: const u8[:],
     id_str:        const u8[:] = "",
     ttl_sec:       u32         = 86400,
-) {
-    out.append("match=\"");
-    out.append(match_pattern);
-    out.append("\"");
+) -> bool {
+    guard match_pattern.len > 0 else { return false; }
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard out.try_append("match=") && format_dictionary_id_header(out, match_pattern) else {
+        return false;
+    }
     if id_str.len > 0 {
-        out.append(", id=\"");
-        out.append(id_str);
-        out.append("\"");
+        guard out.try_append(", id=") && format_dictionary_id_header(out, id_str) else {
+            return false;
+        }
     }
     if ttl_sec != 86400 {
-        out.append(", ttl=");
-        format(out, ttl_sec);
+        var ttl_buf: u8[..16] = [];
+        ttl_sec.format_u32_dec(ttl_buf);
+        guard out.try_append(", ttl=") && out.try_append(ttl_buf[..]) else {
+            return false;
+        }
     }
+    committed = true;
+    return true;
 }
 
 // Formats `Available-Dictionary` Structured Fields Byte Sequence: `:<base64>:`
@@ -120,13 +148,6 @@ fn format_available_dictionary_header<B>(out: B&, sha256_hash: const u8[32]&) {
     out.push(':');
     core::base64_encode(sha256_hash[..], out);
     out.push(':');
-}
-
-// Formats `Dictionary-ID` header string (RFC 9842 Section 2.3)
-fn format_dictionary_id_header<B>(out: B&, id_str: const u8[:]) {
-    out.push('"');
-    out.append(id_str);
-    out.push('"');
 }
 
 // ---- DCZ / DCB Wire Format Codec (RFC 9842 Section 4 & Section 5) ---------
@@ -272,7 +293,10 @@ fn dictionary_cache_insert(
     ttl_sec:       u32,
     now_sec:       i64,
 ) -> bool {
-    guard origin.len <= 128 && match_pattern.len <= 128 && id_str.len <= 64 && body.len <= 2048 else { return false; }
+    guard origin.len <= 128 && match_pattern.len > 0 && match_pattern.len <= 128 &&
+          id_str.len <= 64 && body.len <= 2048 else {
+        return false;
+    }
     guard body.len > 0 else { return false; }
 
     let hash = core::sha256(body);
@@ -455,7 +479,7 @@ fn set_use_as_dictionary_response(
         return;
     }
     var hdr_val: u8[..512] = [];
-    format_use_as_dictionary_header(hdr_val, match_pattern, id_str, ttl_sec);
+    guard format_use_as_dictionary_header(hdr_val, match_pattern, id_str, ttl_sec) else { return; }
     set_header(res, "Use-As-Dictionary", hdr_val[..]);
 }
 

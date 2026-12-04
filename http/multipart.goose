@@ -552,21 +552,24 @@ fn parse_range_header(
 }
 
 // Appends a formatted Content-Range header value (RFC 9110 Section 14.4).
+// Leaves `out` unchanged if capacity is exceeded.
 fn format_content_range<B>(start: i64, end_pos: i64, total_len: i64, out: B&) {
-    out.append("bytes ");
+    var tmp: u8[..96] = [];
+    tmp.append("bytes ");
     if start >= 0 && end_pos >= start {
-        format(out, start);
-        out.push('-');
-        format(out, end_pos);
+        start.format_i64_dec(tmp);
+        tmp.push('-');
+        end_pos.format_i64_dec(tmp);
     } else {
-        out.push('*');
+        tmp.push('*');
     }
-    out.push('/');
+    tmp.push('/');
     if total_len >= 0 {
-        format(out, total_len);
+        total_len.format_i64_dec(tmp);
     } else {
-        out.push('*');
+        tmp.push('*');
     }
+    guard out.try_append(tmp[..]) else { return; }
 }
 
 // Evaluates an If-Range condition against an ETag or modification time.
@@ -701,7 +704,7 @@ fn serve_range_request<OpenFn: fn(i64, i64, u8[>..]&)>(
     }
     if !rs.is_satisfiable || !is_ok(r_err) {
         out_status = 416;
-        var cr_val: u8[..64] = [];
+        var cr_val: u8[..96] = [];
         format_content_range(-1, -1, resource_len, cr_val);
         insert_header(out_headers, "content-range", cr_val[..]);
         insert_header(out_headers, "content-length", "0");
@@ -725,7 +728,7 @@ fn serve_range_set<OpenFn: fn(i64, i64, u8[>..]&)>(
     out_body.clear();
     if !rs.is_satisfiable || rs.ranges.len == 0 || !http_internal::validate_range_set_bounds(rs.ranges) {
         out_status = 416;
-        var cr_val: u8[..64] = [];
+        var cr_val: u8[..96] = [];
         format_content_range(-1, -1, resource_len, cr_val);
         insert_header(out_headers, "content-range", cr_val[..]);
         insert_header(out_headers, "content-length", "0");
@@ -736,7 +739,7 @@ fn serve_range_set<OpenFn: fn(i64, i64, u8[>..]&)>(
         // Single-part 206 Partial Content (optimization)
         out_status = 206;
         let r = rs.ranges[0];
-        var cr_val: u8[..64] = [];
+        var cr_val: u8[..96] = [];
         format_content_range(r.start, r.end_pos, resource_len, cr_val);
         insert_header(out_headers, "content-range", cr_val[..]);
         insert_header(out_headers, "content-type", content_type);

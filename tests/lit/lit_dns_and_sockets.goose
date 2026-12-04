@@ -610,7 +610,8 @@ fn verify_iocomp_track_e(p_cfg: const net_internal::TransportDriverConfig&) {
         win_skip_iocp_on_success: true,
         ..
     };
-    assert(net_internal::apply_socket_options(-1, sock_opts));
+    assert(net_internal::is_valid_socket_options(sock_opts));
+    assert(!net_internal::apply_socket_options(-1, sock_opts));
 
     var dpdk_ctx = net_internal::DpdkContext { .. };
     let mbuf_batch: u64[5] = [101, 102, 103, 104, 105];

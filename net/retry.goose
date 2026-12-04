@@ -115,7 +115,7 @@ fn new_backoff_config(
 // Pseudo-random uniform integer in range [min_val, max_val] using WyRand and Lemire fast-range.
 inline fn uniform_random(seed: u64&, min_val: i64, max_val: i64) -> i64 {
     guard max_val > min_val else { return min_val; }
-    seed = core::add_sat_u64(seed, core::WYP0_V42);
+    seed += core::WYP0_V42;
     let rnd = core::wymum(seed ^ core::WYP1_V42, seed);
     let diff = core::sub_sat_u64(max_val as u64, min_val as u64);
     let range = core::add_sat_u64(diff, 1);

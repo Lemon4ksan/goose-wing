@@ -343,19 +343,15 @@ fn tcp_send2(fd: i64, hdr: const u8[:], payload: const u8[:]) -> i32 {
         let s1 = net_internal::wasm_tcp_send(fd, hdr);
         guard s1 == (hdr.len as i32) else { return s1; }
         let s2 = net_internal::wasm_tcp_send(fd, payload);
-        guard s2 >= 0 else { return s2; }
-        return s1 + s2;
+        guard s2 > 0 else { return s1; }
+        return core::add_sat_i64(s1, s2) as i32;
     }
     if net_internal::rio_hs_is_active(fd) {
         let s1 = net_internal::rio_hs_send(fd, hdr);
-        if s1 != (hdr.len as i32) {
-            return s1;
-        }
+        guard s1 == (hdr.len as i32) else { return s1; }
         let s2 = net_internal::rio_hs_send(fd, payload);
-        if s2 < 0 {
-            return s2;
-        }
-        return s1 + s2;
+        guard s2 > 0 else { return s1; }
+        return core::add_sat_i64(s1, s2) as i32;
     }
     return net_internal::native_tcp_send2(fd, hdr, payload);
 }
@@ -410,12 +406,16 @@ fn tcp_recv_shared(fd: i64, buf: u8[..65536]&, max_len: i32 = 65536, timeout_ms:
 //    -1 : socket error (e.g. connection reset)
 fn tcp_recv<B>(fd: i64, out: B&, max_len: i32 = 4096, timeout_ms: u32 = 5000) -> i32 {
     guard fd > 0 else { return -1; }
+    let avail = core::sub_sat_i64(out.cap, out.len);
+    guard avail > 0 else { return -1; }
     var buf: u8[16384] = [0; 16384];
-    let eff_max = min(16384, max(1, max_len));
+    let req_max = min(16384, max(1, max_len)) as i64;
+    let eff_max = min(req_max, avail);
     let recvd = tcp_recv_slice(fd, buf[..eff_max], timeout_ms);
     if recvd > 0 {
-        let copy_len = min(recvd as i64, max(0, core::sub_sat_i64(out.cap, out.len)));
+        let copy_len = min(recvd as i64, eff_max);
         out.append(buf[..copy_len]);
+        return copy_len as i32;
     }
     return recvd;
 }
@@ -589,7 +589,7 @@ fn tcp_flush_cork(fd: i64, cb: core::CorkBuffer&) -> i32 {
 // Matches uWebSockets AsyncSocketData / BackPressure amortized compaction pattern.
 struct BackPressure {
     data:              u8[..65536] = [],
-    pending_cork:      u8[..4096]  = [],
+    pending_cork:      u8[..16384] = [],
     pending_removal:   i64         = 0,
     total_buffered:    u64         = 0,
     total_drained:     u64         = 0,
@@ -597,6 +597,7 @@ struct BackPressure {
     shutdown_pending:  bool        = false,
     write_shut:        bool        = false,
     peer_fin_received: bool        = false,
+    closed:            bool        = false,
 }
 
 fn backpressure_len(bp: const BackPressure&) -> i64 {
@@ -642,7 +643,7 @@ fn async_socket_write(
     data:       const u8[:],
     optionally: bool = false,
 ) -> i32, bool {
-    guard fd > 0 else { return 0, false; }
+    guard fd > 0 && !bp.closed else { return 0, false; }
     guard !bp.write_shut && !bp.shutdown_pending else {
         bp.drop_count = core::add_sat_u64(bp.drop_count, 1);
         return 0, false;
@@ -668,13 +669,16 @@ fn async_socket_write(
 // If backpressure is already active, cork data is appended behind backpressure without out-of-order sending.
 // Returns (bytes_written, needs_writable_poll).
 fn async_socket_uncork(fd: i64, cork: core::CorkBuffer&, bp: BackPressure&) -> i32, bool {
-    guard fd > 0 else { return 0, false; }
+    guard fd > 0 && !bp.closed else { return 0, false; }
 
     var total_sent: i64 = 0;
 
     // 1. Drain existing backpressure first to maintain strict TCP FIFO stream ordering
     if backpressure_len(bp) > 0 {
         let sent_bp = tcp_send(fd, net_internal::backpressure_data(bp));
+        if sent_bp < 0 && sent_bp != -2 {
+            return -1, false;
+        }
         if sent_bp > 0 {
             net_internal::backpressure_erase(bp, sent_bp);
             total_sent = core::add_sat_i64(total_sent, sent_bp);
@@ -683,27 +687,28 @@ fn async_socket_uncork(fd: i64, cork: core::CorkBuffer&, bp: BackPressure&) -> i
 
     // 2. If backpressure is still active, append cork to backpressure without sending ahead of it
     if backpressure_len(bp) > 0 {
-        net_internal::uncork_spill_to_bp(cork, bp);
+        guard net_internal::uncork_spill_to_bp(cork, bp) else {
+            return -1, true;
+        }
         return total_sent as i32, true;
     }
 
     // 3. Backpressure is clear; flush cork buffer directly to socket
     let sent_cork, needs_poll = net_internal::uncork_flush_direct(fd, cork, bp);
+    guard sent_cork >= 0 else {
+        return sent_cork, needs_poll;
+    }
     return core::add_sat_i64(total_sent, sent_cork) as i32, needs_poll;
 }
 
 // Drains backpressure queue upon writable event (POLL_WRITE).
 // If a shutdown was deferred, executes tcp_shutdown(SHUT_WR) once the queue is fully drained.
-// If an I/O error occurs (sent < 0), aborts socket and clears backpressure
-// to prevent poll deadlock (RFC 1122 §4.2.2.13).
+// On WouldBlock (-2), preserves queued data and returns (0, false); on hard I/O error,
+// aborts socket and clears backpressure to prevent poll deadlock (RFC 1122 §4.2.2.13).
 // Returns (bytes_drained, is_fully_empty).
 fn async_socket_drain(fd: i64, bp: BackPressure&) -> i32, bool {
-    guard fd > 0 else { return 0, true; }
-    if backpressure_len(bp) == 0 && bp.pending_cork.len > 0 {
-        if backpressure_append(bp, bp.pending_cork[..]) {
-            bp.pending_cork.clear();
-        }
-    }
+    guard fd > 0 && !bp.closed else { return 0, true; }
+    net_internal::promote_pending_cork_to_bp(bp);
     let bp_active = backpressure_len(bp);
     guard bp_active > 0 else {
         net_internal::check_execute_deferred_shutdown(fd, bp);
@@ -711,6 +716,9 @@ fn async_socket_drain(fd: i64, bp: BackPressure&) -> i32, bool {
     }
 
     let sent = tcp_send(fd, net_internal::backpressure_data(bp));
+    if sent == -2 {
+        return 0, false;
+    }
     if sent < 0 {
         async_socket_abort(fd, bp);
         return sent, true;
@@ -719,11 +727,7 @@ fn async_socket_drain(fd: i64, bp: BackPressure&) -> i32, bool {
         net_internal::backpressure_erase(bp, sent);
     }
 
-    if backpressure_len(bp) == 0 && bp.pending_cork.len > 0 {
-        if backpressure_append(bp, bp.pending_cork[..]) {
-            bp.pending_cork.clear();
-        }
-    }
+    net_internal::promote_pending_cork_to_bp(bp);
     let is_empty = backpressure_len(bp) == 0 && bp.pending_cork.len == 0;
     if is_empty {
         net_internal::check_execute_deferred_shutdown(fd, bp);
@@ -736,23 +740,16 @@ fn async_socket_drain(fd: i64, bp: BackPressure&) -> i32, bool {
 // If peer FIN was already received, both directions are terminated; completes full socket teardown (RFC 9293 §3.5).
 // Returns (did_shutdown_now, is_deferred).
 fn async_socket_shutdown(fd: i64, bp: BackPressure&, cork: core::CorkBuffer&) -> bool, bool {
-    guard fd > 0 else { return false, false; }
+    guard fd > 0 && !bp.closed else { return false, false; }
     guard !bp.write_shut else { return true, false; }
 
     if cork.cork_pending() > 0 {
-        async_socket_uncork(fd, cork, bp);
-        if cork.cork_pending() > 0 {
-            let rem = cork.cork_as_slice();
-            let copy_len = min(rem.len, bp.pending_cork.cap);
-            let _ = bp.pending_cork.try_set(rem[0..copy_len]);
-            cork.cork_reset();
-            if copy_len < rem.len {
-                cork.cork_write(rem[copy_len..]);
-            }
-        }
+        let uncork_sent, uncork_poll = async_socket_uncork(fd, cork, bp);
+        guard uncork_sent >= 0 || uncork_poll else { return false, false; }
+        net_internal::stash_remaining_cork_for_shutdown(cork, bp);
     }
 
-    guard backpressure_len(bp) == 0 && bp.pending_cork.len == 0 else {
+    guard backpressure_len(bp) == 0 && bp.pending_cork.len == 0 && cork.cork_pending() == 0 else {
         bp.shutdown_pending = true;
         return false, true;
     }
@@ -760,42 +757,48 @@ fn async_socket_shutdown(fd: i64, bp: BackPressure&, cork: core::CorkBuffer&) ->
     let ok = tcp_shutdown(fd, SHUT_WR);
     bp.write_shut = true;
     bp.shutdown_pending = false;
-    if bp.peer_fin_received {
+    if bp.peer_fin_received && !bp.closed {
+        bp.closed = true;
         tcp_close(fd);
     }
     return ok, false;
 }
 
 // Records peer half-close (FIN received) in socket state (Go #18527, RFC 9293 Section 3.5).
-// If local write direction is already shut down, the connection is fully closed; tears down socket FD.
+// If local write direction is already shut down, the connection is fully closed; tears down socket FD once.
 fn async_socket_on_peer_fin(fd: i64, bp: BackPressure&) {
     bp.peer_fin_received = true;
-    if bp.write_shut && fd > 0 {
+    if bp.write_shut && !bp.closed && fd > 0 {
+        bp.closed = true;
         tcp_close(fd);
     }
 }
 
 // Discards all queued backpressure and abruptly terminates socket with a TCP RST (RFC 1122 Section 4.2.2.13).
 fn async_socket_abort(fd: i64, bp: BackPressure&) -> bool {
-    guard fd > 0 else { return false; }
+    guard fd > 0 && !bp.closed else { return false; }
     backpressure_clear(bp);
+    bp.pending_cork.clear();
     bp.shutdown_pending = false;
     bp.write_shut = true;
+    bp.closed = true;
     return tcp_abort(fd);
 }
 
 // Closes the socket conforming strictly to RFC 1122 Section 4.2.2.13.
 // If unread bytes remain in the receive queue, triggers an abortive RST close to signal data loss.
-// Otherwise performs clean socket close.
+// Otherwise performs clean socket close (idempotent via `bp.closed`).
 fn async_socket_close(fd: i64, bp: BackPressure&) -> bool {
-    guard fd > 0 else { return false; }
+    guard fd > 0 && !bp.closed else { return false; }
     let unread = tcp_get_readable_bytes(fd);
     if unread > 0 {
         return async_socket_abort(fd, bp);
     }
     backpressure_clear(bp);
+    bp.pending_cork.clear();
     bp.shutdown_pending = false;
     bp.write_shut = true;
+    bp.closed = true;
     tcp_close(fd);
     return true;
 }
@@ -854,11 +857,15 @@ fn tcp_accept_nonblocking(listener_fd: i64) -> i64 {
 //    -1 : socket error / connection reset
 fn tcp_recv_nonblocking<B>(fd: i64, out: B&) -> i32 {
     guard fd > 0 else { return -1; }
+    let avail = core::sub_sat_i64(out.cap, out.len);
+    guard avail > 0 else { return -1; }
     var buf: u8[16384] = [0; 16384];
-    let recvd = tcp_recv_slice(fd, buf[..16384], 0);
+    let eff_max = min(16384, avail);
+    let recvd = tcp_recv_slice(fd, buf[..eff_max], 0);
     if recvd > 0 {
-        let copy_len = min(recvd as i64, max(0, core::sub_sat_i64(out.cap, out.len)));
+        let copy_len = min(recvd as i64, eff_max);
         out.append(buf[..copy_len]);
+        return copy_len as i32;
     }
     return recvd;
 }

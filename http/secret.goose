@@ -105,8 +105,10 @@ fn wing_core::query_format<S, B>(_s: const core::Secret<S>&, out: B&) -> bool {
 // Example:
 //   r positioned at `"topsecret"`, dst = core::Secret<u8[..32]> -> dst.val = "topsecret"
 fn wing_core::json_decode<B>(dst: core::Secret<B>&, r: json::Reader&) {
+    core::zeroize(dst);
     let ok = core::read_json_string_into(r, dst.val);
     if !ok || r.error.len > 0 {
+        dst.val.resize(dst.val.cap, 0);
         core::zeroize(dst);
         if r.error.len == 0 {
             json::fail(r, "secret exceeds capacity");
@@ -119,7 +121,9 @@ fn wing_core::json_decode<B>(dst: core::Secret<B>&, r: json::Reader&) {
 // Example:
 //   raw = "tok123", dst = core::Secret<u8[..64]> -> returns true, dst.val = "tok123"
 fn wing_core::query_parse<B>(dst: core::Secret<B>&, raw: const u8[:]) -> bool {
+    core::zeroize(dst);
     guard dst.val.try_set(raw) else {
+        dst.val.resize(dst.val.cap, 0);
         core::zeroize(dst);
         return false;
     }

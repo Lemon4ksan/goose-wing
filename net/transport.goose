@@ -41,13 +41,14 @@ struct TunnelTransportSlot {
 var g_tunnel_slots: TunnelTransportSlot[>..] = [];
 
 struct VirtualPipeSlot {
-    a_to_b:   core::RingBuffer = core::RingBuffer { .. },
-    b_to_a:   core::RingBuffer = core::RingBuffer { .. },
-    closed_a: bool             = false,
-    closed_b: bool             = false,
-    rst_a:    bool             = false,
-    rst_b:    bool             = false,
-    in_use:   bool             = false,
+    a_to_b:     core::RingBuffer = core::RingBuffer { .. },
+    b_to_a:     core::RingBuffer = core::RingBuffer { .. },
+    generation: u32              = 1,
+    closed_a:   bool             = false,
+    closed_b:   bool             = false,
+    rst_a:      bool             = false,
+    rst_b:      bool             = false,
+    in_use:     bool             = false,
 }
 
 var g_virtual_pipes: VirtualPipeSlot[>..] = [];
@@ -85,6 +86,13 @@ enum Transport {
 
 // ---- In-Memory Duplex Virtual Pipe Lifecycle & Descriptors -----------------
 
+inline fn next_virtual_pipe_gen(cur: u32) -> u32 {
+    if cur >= 0xFFFFFFFE || cur == 0 {
+        return 1;
+    }
+    return cur + 1;
+}
+
 fn alloc_virtual_pipe_slot() -> u16, bool {
     for i in g_virtual_pipes.len {
         let slot .= g_virtual_pipes[i];
@@ -95,6 +103,7 @@ fn alloc_virtual_pipe_slot() -> u16, bool {
             slot.closed_b = false;
             slot.rst_a = false;
             slot.rst_b = false;
+            slot.generation = next_virtual_pipe_gen(slot.generation);
             slot.in_use = true;
             return (i & 0xFFFF) as u16, true;
         }
@@ -103,7 +112,7 @@ fn alloc_virtual_pipe_slot() -> u16, bool {
         return 0xFFFF, false;
     }
     let new_idx = g_virtual_pipes.len;
-    g_virtual_pipes.push(VirtualPipeSlot { in_use: true, .. });
+    g_virtual_pipes.push(VirtualPipeSlot { generation: 1, in_use: true, .. });
     return (new_idx & 0xFFFF) as u16, true;
 }
 
@@ -119,6 +128,7 @@ fn free_virtual_pipe_slot(pipe_slot: u16) {
     slot.closed_b = true;
     slot.rst_a = false;
     slot.rst_b = false;
+    slot.generation = next_virtual_pipe_gen(slot.generation);
     slot.in_use = false;
 }
 

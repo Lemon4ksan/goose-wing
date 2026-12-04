@@ -99,6 +99,7 @@ struct DstTcpLink {
     rst_recv_a_to_b:      bool             = false,
     rst_recv_b_to_a:      bool             = false,
     bridge_pipe_slot:     i32              = -1,
+    bridge_pipe_gen:      u32              = 0,
     in_use:               bool             = false,
 }
 
@@ -379,7 +380,11 @@ fn dst_attach_host_pair(
     guard ok else { return core::IoLink { .. }, core::IoLink { .. }, false; }
     let slot_a, ok_sa = net_internal::host_match_link(host, la);
     guard ok_sa else { return core::IoLink { .. }, core::IoLink { .. }, false; }
-    world.tcp_links[idx].bridge_pipe_slot = host.links[slot_a].virtual_pair;
+    let pidx = host.links[slot_a].virtual_pair;
+    world.tcp_links[idx].bridge_pipe_slot = pidx;
+    if pidx >= 0 && pidx < g_virtual_pipes.len {
+        world.tcp_links[idx].bridge_pipe_gen = g_virtual_pipes[pidx as i64].generation;
+    }
     return la, lb, true;
 }
 

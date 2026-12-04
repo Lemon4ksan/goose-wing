@@ -52,7 +52,7 @@ inline fn compact_want_queue(q: net::WantQueue&) {
 // ---- UpstreamPool Helpers --------------------------------------------------
 
 inline fn is_epoll_rdhup_signaled(events: u32) -> bool {
-    return (events & net::EPOLLRDHUP) != 0;
+    return (events & (net::EPOLLRDHUP | net::EPOLL_ERR | net::EPOLL_HUP)) != 0;
 }
 
 inline fn matches_upstream_partition(
@@ -130,9 +130,32 @@ inline fn maybe_arm_last_resort_nat64(
     }
 }
 
+inline fn find_reusable_attempt_slot(manager: const net::AttemptManager&) -> i64 {
+    for &att, idx in manager.attempts {
+        if att.state == net::AttemptState.Failed || att.state == net::AttemptState.Cancelled {
+            return idx;
+        }
+    }
+    return -1;
+}
+
+inline fn has_in_flight_attempt(manager: const net::AttemptManager&) -> bool {
+    for &att in manager.attempts {
+        if att.state == net::AttemptState.Connecting || att.state == net::AttemptState.TlsHandshaking {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn launch_next_candidate_attempt(manager: net::AttemptManager&, now_ms: i64) -> bool {
     guard manager.current_attempt_idx < manager.pending_candidates.len else { return false; }
-    guard manager.attempts.len < 4 else { return false; }
+    let reuse_idx = if manager.attempts.len >= 4 {
+        find_reusable_attempt_slot(manager)
+    } else {
+        -1
+    };
+    guard manager.attempts.len < 4 || reuse_idx >= 0 else { return false; }
 
     let cand = manager.pending_candidates[manager.current_attempt_idx];
     manager.current_attempt_idx = core::add_sat_i64(manager.current_attempt_idx, 1);
@@ -146,7 +169,11 @@ fn launch_next_candidate_attempt(manager: net::AttemptManager&, now_ms: i64) -> 
         start_time_ms: now_ms,
         state:         net::AttemptState.Connecting,
     };
-    manager.attempts.push(attempt);
+    if reuse_idx >= 0 {
+        manager.attempts[reuse_idx] = attempt;
+    } else {
+        manager.attempts.push(attempt);
+    }
 
     manager.next_attempt_start_ms = core::add_sat_i64(now_ms, manager.effective_cad_ms);
 
@@ -203,6 +230,49 @@ fn synthesize_nat64_candidate(manager: net::AttemptManager&) {
 }
 
 // ---- StreamPool Helpers ----------------------------------------------------
+
+inline fn is_pool_key_overflowed(key: const net::PoolKey&) -> bool {
+    if key.origin_endpoint.overflowed || key.partition_key.overflowed {
+        return true;
+    }
+    for &srv in key.proxy_chain.servers {
+        if srv.overflowed {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn find_group_slot_by_hash(
+    pool:     const net::StreamPool&,
+    key:      const net::PoolKey&,
+    kh:       u64,
+    hint_idx: i32,
+) -> i32 {
+    if hint_idx >= 0 && hint_idx < pool.groups.len {
+        if pool.groups[hint_idx].key.pool_key_equals(key) {
+            return hint_idx;
+        }
+    }
+    for &grp, idx in pool.groups {
+        if grp.key_hash == kh && grp.key.pool_key_equals(key) {
+            return idx as i32;
+        }
+    }
+    return -1;
+}
+
+fn ensure_group_table_capacity(pool: net::StreamPool&, key: const net::PoolKey&, now_ns: i64) -> bool {
+    if pool.find_group_index(key) >= 0 || pool.groups.len < pool.groups.cap {
+        return true;
+    }
+    let _ = net::reclaim_idle_origin_groups(pool);
+    while pool.groups.len >= pool.groups.cap {
+        guard evict_oldest_idle_connection(pool, now_ns) else { break; }
+        let _ = net::reclaim_idle_origin_groups(pool);
+    }
+    return pool.find_group_index(key) >= 0 || pool.groups.len < pool.groups.cap;
+}
 
 inline fn set_canonical_host<B>(dst: B&, raw_host: const u8[:]) -> bool {
     guard dst.try_set(raw_host) else { return false; }

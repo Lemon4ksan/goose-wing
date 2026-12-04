@@ -129,6 +129,7 @@ extern fn native_tcp_recv_peek(sock_fd: i64, dst: u8[:]) -> i32 = "wing_tcp_recv
 extern fn native_tcp_set_ttl(sock_fd: i64, ttl: i32, is_ipv6: i32) -> i32 = "wing_tcp_set_ttl";
 extern fn native_tcp_set_mss(sock_fd: i64, mss: i32) -> i32 = "wing_tcp_set_mss";
 extern fn native_tcp_set_rcvbuf(sock_fd: i64, bytes: i32) -> i32 = "wing_tcp_set_rcvbuf";
+extern fn native_tcp_set_sndbuf(sock_fd: i64, bytes: i32) -> i32 = "wing_tcp_set_sndbuf";
 extern fn native_pipe_create(out_read_fd: i64&, out_write_fd: i64&) -> i32 = "wing_pipe_create";
 extern fn native_pipe_close(read_fd: i64, write_fd: i64) = "wing_pipe_close";
 extern fn native_tcp_splice_chunk(
@@ -314,7 +315,7 @@ fn async_write_drain_existing(
 ) -> i32, bool, bool {
     guard net::backpressure_len(bp) > 0 else { return 0, false, false; }
     let sent = net::tcp_send(fd, backpressure_data(bp));
-    if sent < 0 {
+    if sent < 0 && sent != -2 {
         return -1, false, true;
     }
     if sent > 0 {
@@ -340,7 +341,7 @@ fn async_write_spill_cork(
 ) -> i32, bool, bool {
     guard cork.cork_pending() > 0 else { return 0, false, false; }
     let cork_sent = net::tcp_send(fd, cork.cork_as_slice());
-    if cork_sent < 0 {
+    if cork_sent < 0 && cork_sent != -2 {
         return -1, false, true;
     }
     if cork_sent > 0 {
@@ -367,11 +368,11 @@ fn async_write_direct(
     optionally: bool,
 ) -> i32, bool {
     let sent = net::tcp_send(fd, data);
-    if sent < 0 {
+    if sent < 0 && sent != -2 {
         return -1, false;
     }
-    guard sent < (data.len as i32) else { return sent, false; }
     let sent_clamped = max(sent, 0);
+    guard sent_clamped < (data.len as i32) else { return sent_clamped, false; }
     if optionally {
         return sent_clamped, true;
     }
@@ -385,24 +386,30 @@ fn async_write_direct(
 fn uncork_flush_direct(fd: i64, cork: core::CorkBuffer&, bp: net::BackPressure&) -> i32, bool {
     guard cork.cork_pending() > 0 else { return 0, false; }
     let sent_cork = net::tcp_send(fd, cork.cork_as_slice());
+    if sent_cork < 0 && sent_cork != -2 {
+        return -1, false;
+    }
     if sent_cork > 0 {
         cork.cork_consume(sent_cork);
     }
+    let sent_clamped = max(sent_cork, 0);
     guard cork.cork_pending() > 0 else {
-        return sent_cork, false;
+        return sent_clamped, false;
     }
-    if net::backpressure_append(bp, cork.cork_as_slice()) {
-        cork.cork_reset();
+    guard net::backpressure_append(bp, cork.cork_as_slice()) else {
+        return -1, true;
     }
-    return sent_cork, true;
+    cork.cork_reset();
+    return sent_clamped, true;
 }
 
 fn check_execute_deferred_shutdown(fd: i64, bp: net::BackPressure&) {
-    guard bp.shutdown_pending else { return; }
-    net::tcp_shutdown(fd, net::SHUT_WR);
+    guard bp.shutdown_pending && !bp.closed else { return; }
+    let _ = net::tcp_shutdown(fd, net::SHUT_WR);
     bp.write_shut = true;
     bp.shutdown_pending = false;
     if bp.peer_fin_received && fd > 0 {
+        bp.closed = true;
         net::tcp_close(fd);
     }
 }
@@ -430,11 +437,30 @@ fn epoll_wait_events_direct(
     return native_epoll_wait_events(epfd, raw_fds, raw_udata, raw_events, timeout_ms);
 }
 
-// Spills remaining cork buffer into backpressure.
-fn uncork_spill_to_bp(cork: core::CorkBuffer&, bp: net::BackPressure&) {
+// Spills remaining cork buffer into backpressure. Returns false if backpressure lacks capacity.
+fn uncork_spill_to_bp(cork: core::CorkBuffer&, bp: net::BackPressure&) -> bool {
+    guard cork.cork_pending() > 0 else { return true; }
+    guard net::backpressure_append(bp, cork.cork_as_slice()) else { return false; }
+    cork.cork_reset();
+    return true;
+}
+
+// Moves stashed pending_cork bytes into bp.data once bp.data is empty.
+fn promote_pending_cork_to_bp(bp: net::BackPressure&) {
+    guard net::backpressure_len(bp) == 0 && bp.pending_cork.len > 0 else { return; }
+    if net::backpressure_append(bp, bp.pending_cork[..]) {
+        bp.pending_cork.clear();
+    }
+}
+
+// Transfers remaining cork bytes into bp.pending_cork without aliasing cork.storage.
+fn stash_remaining_cork_for_shutdown(cork: core::CorkBuffer&, bp: net::BackPressure&) {
     guard cork.cork_pending() > 0 else { return; }
-    if net::backpressure_append(bp, cork.cork_as_slice()) {
-        cork.cork_reset();
+    let rem = cork.cork_as_slice();
+    let avail = core::sub_sat_i64(bp.pending_cork.cap, bp.pending_cork.len);
+    let copy_len = min(rem.len, avail);
+    if copy_len > 0 && bp.pending_cork.try_append(rem[..copy_len]) {
+        cork.cork_consume(copy_len);
     }
 }
 

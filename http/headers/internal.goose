@@ -543,10 +543,17 @@ fn find_entry_in_entries(
 }
 
 fn calc_entry_match_bytes(raw: const u8[:], e: const http::HeaderEntry&, name: const u8[:]) -> i64 {
-    guard e.reserved == http::HEADER_SRC_STACK && e.name_end <= raw.len as u16 else { return -1; }
-    let ename = raw[e.name_begin..e.name_end];
+    let nb: i64 = e.name_begin;
+    let ne: i64 = e.name_end;
+    let vb: i64 = e.values_begin;
+    let ve: i64 = e.values_end;
+    guard e.reserved == http::HEADER_SRC_STACK && nb >= 0 && nb <= ne && ne <= raw.len &&
+          vb >= 0 && vb <= ve else {
+        return -1;
+    }
+    let ename = raw[nb..ne];
     guard ename.eq_ascii_fold(name) else { return -1; }
-    return (e.name_end - e.name_begin) + (e.values_end - e.values_begin);
+    return (ne - nb) + (ve - vb);
 }
 
 fn can_insert_header(map: const http::HeaderMap&, name: const u8[:], value: const u8[:]) -> bool {
@@ -580,6 +587,7 @@ fn try_overwrite_single_header_in_place(
     guard e.next_idx == 0xFF && e.reserved == http::HEADER_SRC_STACK else { return false; }
     let old_val_begin = e.values_begin;
     let old_val_end = e.values_end;
+    guard old_val_begin <= old_val_end && old_val_end <= map.raw_buf.len else { return false; }
     let old_len = (old_val_end - old_val_begin) as i64;
     guard trimmed.len <= old_len else { return false; }
 
@@ -679,12 +687,8 @@ fn find_first_header_index(
     for i in map.entries.len {
         let e .= map.entries[i];
         guard e.name_hash == hname else { continue; }
-        let ename = if raw.len > 0 && e.name_end <= raw.len {
-            raw[e.name_begin..e.name_end]
-        } else {
-            map.raw_buf[e.name_begin..e.name_end]
-        };
-        if ename.eq_ascii_fold(name) {
+        let ename = http::resolve_entry_name_buf(map.raw_buf[..], raw, e);
+        if ename.len > 0 && ename.eq_ascii_fold(name) {
             return i;
         }
     }
@@ -705,13 +709,13 @@ fn append_folded_header_values(
     for j in start_idx..map.entries.len {
         let other .= map.entries[j];
         guard other.name_hash == entry.name_hash else { continue; }
-        let other_name = map.raw_buf[other.name_begin..other.name_end];
-        guard other_name.eq_ascii_fold(name) else { continue; }
+        let other_name = http::entry_name(map, other);
+        guard other_name.len > 0 && other_name.eq_ascii_fold(name) else { continue; }
         if !first {
             out.append(sep);
         }
         first = false;
-        let val = map.raw_buf[other.values_begin..other.values_end];
+        let val = http::entry_value(map, other);
         out.append(val);
         visited[j] = true;
     }

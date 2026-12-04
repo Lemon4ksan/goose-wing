@@ -155,35 +155,32 @@ inline fn is_valid_socket_options(opts: const SocketOptions&) -> bool {
            opts.keepalive_idle_secs >= 0 && opts.keepalive_interval_secs >= 0 && opts.keepalive_probes >= 0;
 }
 
-inline fn apply_tcp_keepalive_option(fd: i64, opts: const SocketOptions&) {
-    guard opts.keepalive_idle_secs > 0 else { return; }
+inline fn apply_tcp_keepalive_option(fd: i64, opts: const SocketOptions&) -> bool {
+    guard opts.keepalive_idle_secs > 0 else { return true; }
     let intvl = max(opts.keepalive_interval_secs, 1);
     let cnt = max(opts.keepalive_probes, 1);
-    let _ = native_tcp_set_keepalive_params(fd, opts.keepalive_idle_secs, intvl, cnt);
+    return native_tcp_set_keepalive_params(fd, opts.keepalive_idle_secs, intvl, cnt) == 0;
 }
 
-// Validates and applies `SocketOptions` to a socket descriptor `fd` (or validates configuration when `fd <= 0`).
+inline fn apply_tcp_buf_and_tuning_options(fd: i64, opts: const SocketOptions&) -> bool {
+    guard opts.recv_buf_size <= 0 || native_tcp_set_rcvbuf(fd, opts.recv_buf_size) == 0 else { return false; }
+    guard opts.send_buf_size <= 0 || native_tcp_set_sndbuf(fd, opts.send_buf_size) == 0 else { return false; }
+    guard !opts.tcp_quickack || native_tcp_set_quickack(fd, 1) == 0 else { return false; }
+    guard !opts.tcp_cork || native_tcp_set_cork(fd, 1) == 0 else { return false; }
+    guard opts.tcp_fastopen <= 0 || native_tcp_set_fastopen(fd, opts.tcp_fastopen) == 0 else { return false; }
+    return true;
+}
+
+// Validates and applies `SocketOptions` to a live socket descriptor `fd` (> 0).
+// Returns false if `fd <= 0`, `opts` is invalid, or any requested `setsockopt` fails.
 fn apply_socket_options(fd: i64, opts: const SocketOptions&) -> bool {
-    guard is_valid_socket_options(opts) else { return false; }
-    guard fd > 0 else { return true; }
+    guard fd > 0 && is_valid_socket_options(opts) else { return false; }
     let reuse_flag:   i32 = if opts.reuse_addr { 1 } else { 0 };
     let nodelay_flag: i32 = if opts.tcp_nodelay { 1 } else { 0 };
-    let _ = native_tcp_set_reuseaddr(fd, reuse_flag);
-    if opts.reuse_port {
-        let _ = native_tcp_set_reuseport(fd, 1);
-    }
-    let _ = native_tcp_set_nodelay(fd, nodelay_flag);
-    if opts.tcp_quickack {
-        let _ = native_tcp_set_quickack(fd, 1);
-    }
-    if opts.tcp_cork {
-        let _ = native_tcp_set_cork(fd, 1);
-    }
-    if opts.tcp_fastopen > 0 {
-        let _ = native_tcp_set_fastopen(fd, opts.tcp_fastopen);
-    }
-    let ipv6_only_flag: i32 = if opts.ipv6_only { 1 } else { 0 };
-    let _ = native_tcp_set_ipv6_only(fd, ipv6_only_flag);
-    apply_tcp_keepalive_option(fd, opts);
-    return true;
+    guard native_tcp_set_reuseaddr(fd, reuse_flag) == 0 else { return false; }
+    guard !opts.reuse_port || native_tcp_set_reuseport(fd, 1) == 0 else { return false; }
+    guard native_tcp_set_nodelay(fd, nodelay_flag) == 0 else { return false; }
+    guard !opts.ipv6_only || native_tcp_set_ipv6_only(fd, 1) == 0 else { return false; }
+    guard apply_tcp_buf_and_tuning_options(fd, opts) else { return false; }
+    return apply_tcp_keepalive_option(fd, opts);
 }

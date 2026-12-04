@@ -225,9 +225,14 @@ fn execute_masque_connect(
 ) -> net::MasqueTunnelSession, http::Response, http::Error {
     tunnel.state = net::MasqueTunnelState.Connecting;
 
-    var req_path:    u8[..256]       = [];
+    var req_path:    u8[..512]       = [];
     var req_headers: http::HeaderMap = http::HeaderMap { .. };
-    net::build_masque_connect_request(tunnel, req_headers, req_path);
+    guard net::build_masque_connect_request(tunnel, req_headers, req_path) else {
+        tunnel.state = net::MasqueTunnelState.Failed;
+        return tunnel, http::Response { .. }, http::make_error(
+            rfc::STATUS_BAD_REQUEST, "masque", "invalid MASQUE connect request",
+        );
+    }
 
     var full_url: u8[..2048] = [];
     guard proxy_url.len > 0 && proxy_url.len <= 256 &&

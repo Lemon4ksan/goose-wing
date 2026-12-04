@@ -93,11 +93,18 @@ fn parse_cache_status_header(
     return out_entries.len;
 }
 
-// Formats a CacheStatusEntry into an RFC 9211 header string
-fn format_cache_status<B>(entry: const CacheStatusEntry&, out: B&) {
-    out.append(entry.cache_name[..]);
-    http_internal::format_cache_status_flags(entry, out);
-    http_internal::format_cache_status_meta(entry, out);
+// Formats a CacheStatusEntry into an RFC 9211 header string.
+fn format_cache_status<B>(entry: const CacheStatusEntry&, out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard http_internal::append_status_target_name(out, entry.cache_name[..]) &&
+          http_internal::format_cache_status_flags(entry, out) &&
+          http_internal::format_cache_status_meta(entry, out) else {
+        return false;
+    }
+    committed = true;
+    return true;
 }
 
 // ---- RFC 9209 Proxy-Status Parser and Formatter --------------------------
@@ -155,25 +162,36 @@ fn parse_proxy_status_header(
     return out_entries.len;
 }
 
-// Formats a ProxyStatusEntry into an RFC 9209 header string
-fn format_proxy_status<B>(entry: const ProxyStatusEntry&, out: B&) {
-    out.append(entry.proxy_name[..]);
+// Formats a ProxyStatusEntry into an RFC 9209 header string.
+fn format_proxy_status<B>(entry: const ProxyStatusEntry&, out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard http_internal::append_status_target_name(out, entry.proxy_name[..]) else { return false; }
     if entry.error_type.len > 0 {
-        out.append("; error=");
-        out.append(entry.error_type[..]);
+        guard http_internal::is_safe_status_token(entry.error_type[..]) &&
+              out.try_append("; error=") &&
+              out.try_append(entry.error_type[..]) else {
+            return false;
+        }
     }
     if entry.next_hop.len > 0 {
-        out.append("; next-hop=\"");
-        out.append(entry.next_hop[..]);
-        out.push('"' as u8);
+        guard out.try_append("; next-hop=") &&
+              http_internal::append_escaped_status_quoted(out, entry.next_hop[..]) else {
+            return false;
+        }
     }
     if entry.details.len > 0 {
-        out.append("; details=\"");
-        out.append(entry.details[..]);
-        out.push('"' as u8);
+        guard out.try_append("; details=") &&
+              http_internal::append_escaped_status_quoted(out, entry.details[..]) else {
+            return false;
+        }
     }
     if entry.received_status > 0 {
-        out.append("; received-status=");
-        entry.received_status.format_i64_dec(out);
+        var num_buf: u8[..32] = [];
+        (entry.received_status as i64).format_i64_dec(num_buf);
+        guard out.try_append("; received-status=") && out.try_append(num_buf[..]) else { return false; }
     }
+    committed = true;
+    return true;
 }

@@ -427,8 +427,9 @@ fn tick_attempt_manager(manager: AttemptManager&, now_ms: i64) -> bool {
         net_internal::synthesize_nat64_candidate(manager);
     }
 
-    // Launch next connection attempt if CAD interval has passed
-    if manager.current_attempt_idx < manager.pending_candidates.len && now_ms >= manager.next_attempt_start_ms {
+    // Launch next connection attempt if CAD interval has passed or all active attempts failed
+    if manager.current_attempt_idx < manager.pending_candidates.len &&
+       (now_ms >= manager.next_attempt_start_ms || !net_internal::has_in_flight_attempt(manager)) {
         return net_internal::launch_next_candidate_attempt(manager, now_ms);
     }
 

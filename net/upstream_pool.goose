@@ -45,7 +45,7 @@ fn register_upstream_conn(
     tls_fingerprint: u64,
     nik:             u64,
 ) -> bool {
-    guard fd >= 0 else { return false; }
+    guard fd >= 0 && !endpoint.overflowed else { return false; }
     let entry = UpstreamConnEntry {
         fd:              fd,
         endpoint:        copy(endpoint),
@@ -69,8 +69,8 @@ fn register_upstream_conn(
     return true;
 }
 
-// Signals epoll event flags (including EPOLLRDHUP = 0x2000) on an upstream socket descriptor.
-// Immediately marks idle connections with EPOLLRDHUP as unhealthy and evicts them.
+// Signals epoll event flags (including EPOLLRDHUP, EPOLL_ERR, EPOLL_HUP) on an upstream socket descriptor.
+// Immediately marks idle connections with disconnect/error flags as unhealthy and evicts them.
 fn notify_upstream_epoll_events(pool: UpstreamPool&, fd: i32, events: u32) -> bool {
     var matched = false;
     for i in pool.entries.len {
@@ -86,13 +86,14 @@ fn notify_upstream_epoll_events(pool: UpstreamPool&, fd: i32, events: u32) -> bo
 }
 
 // Acquires a warm idle upstream connection matching `(endpoint, tls_fingerprint, nik)`.
-// Evicts and skips any connection that has signaled `EPOLLRDHUP` (`0x2000`) while idle.
+// Evicts and skips any connection that has signaled `EPOLLRDHUP`, `EPOLL_ERR`, or `EPOLL_HUP` while idle.
 fn acquire_upstream_conn(
     pool:            UpstreamPool&,
     endpoint:        const OriginEndpoint&,
     tls_fingerprint: u64,
     nik:             u64,
 ) -> i32, bool {
+    guard !endpoint.overflowed else { return -1, false; }
     for i in pool.entries.len {
         let cur .= pool.entries[i];
         guard cur.healthy && !cur.in_use else { continue; }

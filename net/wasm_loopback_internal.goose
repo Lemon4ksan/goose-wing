@@ -15,6 +15,10 @@ const WASM_MAX_EPOLLS:    i64 = 8;
 const WASM_MAX_EPOLL_FDS: i64 = 32;
 const WASM_EPOLL_READ:    u32 = 1;
 const WASM_EPOLL_WRITE:   u32 = 4;
+const WASM_POLL_READ:     u32 = 1;
+const WASM_POLL_WRITE:    u32 = 2;
+const WASM_POLL_ERROR:    u32 = 4;
+const WASM_POLL_HANGUP:   u32 = 8;
 
 var g_is_wasm_target: bool = false;
 
@@ -348,21 +352,38 @@ fn wasm_epoll_del(epfd: i64, sock_fd: i64) -> bool {
     return false;
 }
 
+inline fn wasm_stream_read_hangup_mask(s: const WasmSocket&, interest: u32, peer_valid: bool) -> u32 {
+    let want_r = (interest & WASM_EPOLL_READ) != 0;
+    if !peer_valid {
+        var m = WASM_POLL_HANGUP;
+        if want_r { m |= WASM_POLL_READ; }
+        if (interest & WASM_EPOLL_WRITE) != 0 { m |= WASM_POLL_ERROR; }
+        return m;
+    }
+    if g_wasm_table.sockets[s.peer_slot].write_shut {
+        return if want_r { WASM_POLL_HANGUP | WASM_POLL_READ } else { WASM_POLL_HANGUP };
+    }
+    if want_r && (s.rx_tail - s.rx_head) > 0 {
+        return WASM_POLL_READ;
+    }
+    return 0;
+}
+
 inline fn wasm_socket_ready_mask(fd: i64, interest: u32) -> u32 {
     guard wasm_slot_valid(fd) else { return 0; }
     let s .= g_wasm_table.sockets[fd];
-    var ready: u32 = 0;
-    if (interest & WASM_EPOLL_READ) != 0 {
-        if s.is_listener && s.pending_head < s.pending_tail {
-            ready |= 1;
-        } else if !s.is_listener && ((s.rx_tail - s.rx_head) > 0 || s.peer_slot < 0) {
-            ready |= 1;
+    if s.is_listener {
+        if (interest & WASM_EPOLL_READ) != 0 && s.pending_head < s.pending_tail {
+            return WASM_POLL_READ;
         }
+        return 0;
     }
-    if (interest & WASM_EPOLL_WRITE) != 0 && !s.is_listener && wasm_slot_valid(s.peer_slot) {
+    let peer_valid = wasm_slot_valid(s.peer_slot);
+    var ready = wasm_stream_read_hangup_mask(s, interest, peer_valid);
+    if (interest & WASM_EPOLL_WRITE) != 0 && !s.write_shut && peer_valid {
         let p .= g_wasm_table.sockets[s.peer_slot];
         if (p.rx_tail - p.rx_head) < WASM_SOCK_BUF_SIZE {
-            ready |= 2;
+            ready |= WASM_POLL_WRITE;
         }
     }
     return ready;

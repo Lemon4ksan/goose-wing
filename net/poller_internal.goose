@@ -118,6 +118,7 @@ const URING_POLLIN_MASK:         u32 = 1;
 const URING_POLLOUT_MASK:        u32 = 4;
 const URING_POLLERR_MASK:        u32 = 8;
 const URING_POLLHUP_MASK:        u32 = 16;
+const URING_POLLNVAL_MASK:       u32 = 32;
 const KQUEUE_EV_ERROR_FLAG:      u16 = 0x4000;
 const NS_TO_MS_MULHI_RECIP:      u64 = 0x10C6F7A0B5EE;
 const MAX_POLL_TIMEOUT_NS:       u64 = 2147483647000000;
@@ -232,7 +233,9 @@ inline fn poller_bind_native_registration(
     trigger:  core::PollTrigger,
 ) {
     if p.epoll_fd >= 0 && is_live_os_socket_fd(fd) {
-        let _ = net::epoll_add(p.epoll_fd, fd, interest_to_epoll_flags(interest), tag);
+        if net::epoll_add(p.epoll_fd, fd, interest_to_epoll_flags(interest), tag) {
+            p.epoll_fd_count = core::add_sat_u64(p.epoll_fd_count, 1) as u32;
+        }
     }
     if p.kqueue_fd >= 0 {
         poller_queue_kqueue_interest(p, fd, tag, interest, trigger);
@@ -254,7 +257,9 @@ inline fn poller_mod_native_registration(
     if p.epoll_fd >= 0 && is_live_os_socket_fd(fd) {
         let flags = interest_to_epoll_flags(interest);
         if !net::epoll_mod(p.epoll_fd, fd, flags, tag) {
-            let _ = net::epoll_add(p.epoll_fd, fd, flags, tag);
+            if net::epoll_add(p.epoll_fd, fd, flags, tag) {
+                p.epoll_fd_count = core::add_sat_u64(p.epoll_fd_count, 1) as u32;
+            }
         }
     }
     if p.kqueue_fd >= 0 {
@@ -274,7 +279,9 @@ inline fn poller_bind_native_deregister(
     old_interest: core::PollInterest,
 ) {
     if p.epoll_fd >= 0 {
-        let _ = net::epoll_del(p.epoll_fd, fd);
+        if net::epoll_del(p.epoll_fd, fd) && p.epoll_fd_count > 0 {
+            p.epoll_fd_count = core::sub_sat_u64(p.epoll_fd_count, 1) as u32;
+        }
     }
     if p.kqueue_fd >= 0 {
         poller_queue_kqueue_delete(p, fd, old_interest);
@@ -312,10 +319,27 @@ fn check_expired_timers(p: net::Poller&, now_ns: u64, out_events: core::PollRead
 }
 
 inline fn is_coarse_timeout_expired(t: u8, old_tick: u64, elapsed_ticks: u64) -> bool {
-    guard t != net::COARSE_TIMEOUT_DISABLED else { return false; }
+    guard t != net::COARSE_TIMEOUT_DISABLED && t != net::COARSE_TIMEOUT_PENDING else { return false; }
     guard elapsed_ticks < 240 else { return true; }
     let _, dist = core::div_rem_u64(core::sub_sat_u64(core::add_sat_u64(t, 240), old_tick), 240);
     return dist > 0 && dist <= elapsed_ticks;
+}
+
+inline fn dispatch_pending_coarse_timeout(
+    reg:        net::SocketRegistration&,
+    out_events: core::PollReadyEvent[..64]&,
+) -> bool {
+    guard reg.in_use && reg.timeout == net::COARSE_TIMEOUT_PENDING else { return false; }
+    guard out_events.try_push(core::PollReadyEvent {
+        tag:             reg.tag,
+        fd:              reg.fd,
+        events:          core::POLL_TIMER,
+        bytes_available: 0,
+        is_eof:          false,
+        is_timer:        true,
+    }) else { return false; }
+    reg.timeout = net::COARSE_TIMEOUT_DISABLED;
+    return true;
 }
 
 inline fn dispatch_expired_registration(
@@ -333,7 +357,10 @@ inline fn dispatch_expired_registration(
         bytes_available: 0,
         is_eof:          false,
         is_timer:        true,
-    }) else { return false; }
+    }) else {
+        reg.timeout = net::COARSE_TIMEOUT_PENDING;
+        return false;
+    }
     reg.timeout = net::COARSE_TIMEOUT_DISABLED;
     return true;
 }
@@ -404,18 +431,48 @@ fn find_earliest_timer_deadline_ns(p: const net::Poller&) -> u64, bool {
     return earliest_ns, found;
 }
 
+fn find_earliest_coarse_deadline_ns(p: const net::Poller&, now_ns: u64) -> u64, bool {
+    guard p.active_fd_count > 0 else { return 0, false; }
+    var found = false;
+    var min_ticks: u64 = 255;
+    let cur_tick: u64 = p.global_coarse_tick;
+    for i in p.registrations.len {
+        guard p.registrations[i].in_use else { continue; }
+        let t = p.registrations[i].timeout;
+        guard t != net::COARSE_TIMEOUT_DISABLED else { continue; }
+        if t == net::COARSE_TIMEOUT_PENDING {
+            return now_ns, true;
+        }
+        let _, dist = core::div_rem_u64(((t as u64) + 240) - cur_tick, 240);
+        let eff_dist = if dist == 0 { 240 } else { dist };
+        min_ticks = min(min_ticks, eff_dist);
+        found = true;
+    }
+    guard found else { return 0, false; }
+    let base_ns = if p.last_coarse_tick_ns > 0 { p.last_coarse_tick_ns } else { now_ns };
+    return core::add_sat_u64(base_ns, core::mul_sat_u64(min_ticks, net::COARSE_TIMEOUT_GRANULARITY_NS)), true;
+}
+
 fn clamp_timeout_to_timers(p: const net::Poller&, timeout_ms: i64, now_ns: u64) -> i64 {
-    let earliest_ns, has_timer = find_earliest_timer_deadline_ns(p);
-    let rem_ns = min(core::add_sat_u64(core::sub_sat_u64(earliest_ns, now_ns), 999999), MAX_POLL_TIMEOUT_NS);
-    let rem_ms_u64 = min(core::mulhi_u64(rem_ns, NS_TO_MS_MULHI_RECIP), 2147483647);
-    let rem_ms = (rem_ms_u64 as i32) as i64;
     if timeout_ms == 0 || p.wake_tags.len > 0 || has_pending_simulated_ready(p) {
         return 0;
     }
-    guard has_timer else { return timeout_ms; }
+    let earliest_hr, has_hr = find_earliest_timer_deadline_ns(p);
+    let earliest_coarse, has_coarse = find_earliest_coarse_deadline_ns(p, now_ns);
+    guard has_hr || has_coarse else { return timeout_ms; }
+    var earliest_ns: u64 = 0xFFFFFFFFFFFFFFFF;
+    if has_hr {
+        earliest_ns = min(earliest_ns, earliest_hr);
+    }
+    if has_coarse {
+        earliest_ns = min(earliest_ns, earliest_coarse);
+    }
     if now_ns >= earliest_ns {
         return 0;
     }
+    let rem_ns = min(core::add_sat_u64(core::sub_sat_u64(earliest_ns, now_ns), 999999), MAX_POLL_TIMEOUT_NS);
+    let rem_ms_u64 = min(core::mulhi_u64(rem_ns, NS_TO_MS_MULHI_RECIP), 2147483647);
+    let rem_ms = (rem_ms_u64 as i32) as i64;
     if timeout_ms < 0 {
         return rem_ms;
     }
@@ -472,13 +529,17 @@ fn poller_collect_kqueue_events(
     timeout_ms: i64,
     out_events: core::PollReadyEvent[..64]&,
 ) {
+    let avail = min(core::sub_sat_i64(out_events.cap, out_events.len), 64);
+    guard avail > 0 else { return; }
     var kev_out: Kevent[64] = [Kevent { .. }; 64];
     let timeout_ns = timeout_ms_to_ns(timeout_ms);
-    let n = kqueue_poll_slice(p.kqueue_fd, p.kqueue_changes[..], kev_out[..], timeout_ns);
-    p.kqueue_changes.clear();
+    let n = kqueue_poll_slice(p.kqueue_fd, p.kqueue_changes[..], kev_out[..avail], timeout_ns);
+    if n >= 0 {
+        p.kqueue_changes.clear();
+    }
     guard n > 0 else { return; }
 
-    let limit = min(n as i64, 64);
+    let limit = min(n as i64, avail);
     for k in limit {
         let kev = kev_out[k];
         guard (kev.flags & KQUEUE_EV_ERROR_FLAG) == 0 else { continue; }
@@ -508,43 +569,55 @@ inline fn map_uring_revents_to_poll_flags(revents: u32) -> u32 {
     return flags;
 }
 
+inline fn poller_process_uring_cqe(
+    p:          net::Poller&,
+    cqe:        const UringCqe&,
+    out_events: core::PollReadyEvent[..64]&,
+) -> bool {
+    guard cqe.user_data != URING_INTERNAL_CANCEL_TAG &&
+          cqe.res >= 0 &&
+          (cqe.flags & URING_CQE_F_NOTIF) == 0 else { return true; }
+    let reg_idx = net::find_by_tag(p, cqe.user_data);
+    guard reg_idx >= 0 else { return true; }
+    let revents = cqe.res as u32;
+    let is_nval = (revents & URING_POLLNVAL_MASK) != 0;
+    let flags = map_uring_revents_to_poll_flags(revents);
+    let fd_val = p.registrations[reg_idx].fd;
+    if p.registrations[reg_idx].trigger == core::PollTrigger.Level && !is_nval && flags != core::POLL_NONE {
+        poller_submit_uring_poll_add(
+            p.uring_ring_fd, fd_val, p.registrations[reg_idx].interest, cqe.user_data,
+        );
+    }
+    guard !is_nval && flags != core::POLL_NONE else { return true; }
+    let ev = core::PollReadyEvent {
+        tag:             cqe.user_data,
+        fd:              fd_val,
+        events:          flags,
+        bytes_available: 0,
+        is_eof:          (flags & core::POLL_HANGUP) != 0,
+        is_timer:        false,
+    };
+    guard out_events.try_push(ev) else { return false; }
+    p.total_events_dispatched = core::add_sat_u64(p.total_events_dispatched, 1);
+    return true;
+}
+
 fn poller_collect_uring_events(
     p:          net::Poller&,
     timeout_ms: i64,
     out_events: core::PollReadyEvent[..64]&,
 ) {
+    let avail = min(core::sub_sat_i64(out_events.cap, out_events.len), 64);
+    guard avail > 0 else { return; }
     var cqes: UringCqe[64] = [UringCqe { .. }; 64];
     let min_complete: u32 = if timeout_ms == 0 { 0 } else { 1 };
     let timeout_ns = timeout_ms_to_ns(timeout_ms);
-    let n = uring_wait_cqes(p.uring_ring_fd, cqes[..], min_complete, timeout_ns);
+    let n = uring_wait_cqes(p.uring_ring_fd, cqes[..avail], min_complete, timeout_ns);
     guard n > 0 else { return; }
 
-    let limit = min(n as i64, 64);
+    let limit = min(n as i64, avail);
     for k in limit {
-        let cqe = cqes[k];
-        guard cqe.user_data != URING_INTERNAL_CANCEL_TAG &&
-            cqe.res >= 0 &&
-            (cqe.flags & URING_CQE_F_NOTIF) == 0 else { continue; }
-        let reg_idx = net::find_by_tag(p, cqe.user_data);
-        guard reg_idx >= 0 else { continue; }
-        let flags = map_uring_revents_to_poll_flags(cqe.res as u32);
-        let fd_val = p.registrations[reg_idx].fd;
-        if p.registrations[reg_idx].trigger == core::PollTrigger.Level {
-            poller_submit_uring_poll_add(
-                p.uring_ring_fd, fd_val, p.registrations[reg_idx].interest, cqe.user_data,
-            );
-        }
-        guard flags != core::POLL_NONE else { continue; }
-        let ev = core::PollReadyEvent {
-            tag:             cqe.user_data,
-            fd:              fd_val,
-            events:          flags,
-            bytes_available: 0,
-            is_eof:          (flags & core::POLL_HANGUP) != 0,
-            is_timer:        false,
-        };
-        guard out_events.try_push(ev) else { break; }
-        p.total_events_dispatched = core::add_sat_u64(p.total_events_dispatched, 1);
+        guard poller_process_uring_cqe(p, cqes[k], out_events) else { break; }
     }
 }
 
@@ -572,6 +645,20 @@ inline fn poller_drain_rio_cq(p: net::Poller&, out_events: core::PollReadyEvent[
     p.rio_cq_id = 0;
 }
 
+inline fn poller_poll_epoll_backend(
+    p:           net::Poller&,
+    eff_timeout: i64,
+    out_events:  core::PollReadyEvent[..64]&,
+) {
+    guard p.epoll_fd >= 0 else { return; }
+    guard !(p.rio_cq_id != 0 && p.epoll_fd_count == 0) else { return; }
+    var ep_tmo = eff_timeout;
+    if p.rio_cq_id != 0 {
+        ep_tmo = if eff_timeout < 0 { 5 } else { min(eff_timeout, 5) };
+    }
+    poller_collect_epoll_events(p, ep_tmo, out_events);
+}
+
 inline fn poller_poll_native_drivers(
     p:          net::Poller&,
     timeout_ms: i64,
@@ -585,10 +672,10 @@ inline fn poller_poll_native_drivers(
         poller_collect_uring_events(p, eff_timeout, out_events);
     } else if p.kqueue_fd >= 0 {
         poller_collect_kqueue_events(p, eff_timeout, out_events);
-    } else if p.epoll_fd >= 0 {
-        poller_collect_epoll_events(p, eff_timeout, out_events);
+    } else {
+        poller_poll_epoll_backend(p, eff_timeout, out_events);
     }
-    let can_wait_rio = p.rio_cq_id != 0 && out_events.len == 0 && (p.epoll_fd < 0 || p.active_fd_count == 0);
+    let can_wait_rio = p.rio_cq_id != 0 && out_events.len == 0 && (p.epoll_fd < 0 || p.epoll_fd_count == 0);
     if can_wait_rio && eff_timeout != 0 {
         let wait_ms = min(max(eff_timeout, -1), 2147483647) as i32;
         if rio_wait_cq(p.rio_cq_id, wait_ms) >= 0 {
@@ -599,20 +686,12 @@ inline fn poller_poll_native_drivers(
 
 inline fn flush_socket_writes(fd: i32, buf: u8[..4096]&) -> i64 {
     guard buf.len > 0 else { return 0; }
-    guard fd >= 0 else {
-        let count = buf.len;
-        buf.clear();
-        return count;
-    }
+    guard fd >= 0 else { return -1; }
     let sent = net::tcp_send2(fd, buf[..], "");
     if sent == -2 {
         return 0;
     }
-    if sent <= 0 {
-        let count = buf.len;
-        buf.clear();
-        return count;
-    }
+    guard sent > 0 else { return -1; }
     let sent_i64 = sent as i64;
     buf.compact_wire_buffer(sent_i64);
     return sent_i64;
@@ -755,9 +834,16 @@ inline fn uring_consume_poll_cqe(
     guard ready >= 0 && ready < out_udata.len && ready < out_events.len else { return; }
 
     let w = up.watches[fd];
+    let revents = cqe.res as u32;
+    let is_nval = (revents & URING_POLLNVAL_MASK) != 0;
+    let mask = uring_poll_mask_to_events(revents);
+    guard !is_nval && mask != 0 else {
+        if is_nval {
+            up.watches[fd].active = false;
+        }
+        return;
+    }
     uring_submit_fd_poll(up.ring_fd, w.fd, w.events, w.gen);
-    let mask = uring_poll_mask_to_events(cqe.res as u32);
-    guard mask != 0 else { return; }
 
     if ready < out_fds.len { out_fds[ready] = w.fd; }
     out_udata[ready] = w.udata;
