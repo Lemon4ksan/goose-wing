@@ -349,46 +349,93 @@ fn json_decode_lenient<B>(arr: B&, r: json::Reader&) {
     decode_lenient_tagged(arr_tag(arr[..]), arr, r);
 }
 
-struct SeenLenientSpan {
-    field_idx: i64 = -1,
-    key_off:   i64 = 0,
-    key_len:   i64 = 0,
-    val_start: i64 = 0,
-    val_end:   i64 = 0,
+inline fn lenient_slot_matches(
+    tbl:       const JsonKeyTable&,
+    s:         const JsonKeySlot&,
+    field_idx: i64,
+    hash:      u64,
+    key:       const u8[:],
+) -> bool {
+    if field_idx >= 0 {
+        return s.field_idx == field_idx;
+    }
+    guard s.field_idx < 0 && s.hash == hash && s.key_len == key.len else { return false; }
+    let end_off = s.key_off + s.key_len;
+    guard s.key_off >= 0 && end_off >= s.key_off && end_off <= tbl.blob.len else { return false; }
+    return tbl.blob[s.key_off..end_off] == key;
+}
+
+inline fn lenient_member_hash(field_idx: i64, key: const u8[:]) -> u64 {
+    if field_idx >= 0 {
+        return core::hash_combine_u64(0x9E3779B97F4A7C15, field_idx as u64);
+    }
+    return core::fnv1a_64(key);
+}
+
+inline fn slice_trimmed_json_span(text: const u8[:], start: i64, end: i64) -> const u8[:], bool {
+    guard start >= 0 && end >= start && end <= text.len else { return "", false; }
+    return core::trim_ascii_space(text[start..end]), true;
 }
 
 fn check_lenient_member_conflict(
     text:      const u8[:],
-    seen:      SeenLenientSpan[>..]&,
-    key_blob:  u8[>..]&,
+    tbl:       JsonKeyTable&,
     field_idx: i64,
     key:       const u8[:],
     val_start: i64,
     val_end:   i64,
 ) -> bool {
-    let cur_val = core::trim_ascii_space(text[val_start..val_end]);
-    for &s in seen {
-        let same_target = if field_idx >= 0 {
-            s.field_idx == field_idx
-        } else {
-            s.field_idx < 0 && s.key_len == key.len &&
-                key_blob[s.key_off..s.key_off + s.key_len] == key
-        };
-        if same_target {
-            let prev_val = core::trim_ascii_space(text[s.val_start..s.val_end]);
-            guard prev_val == cur_val else { return false; }
+    let cur_val, ok_cur = slice_trimmed_json_span(text, val_start, val_end);
+    guard ok_cur else { return false; }
+    ensure_json_key_table_buckets(tbl);
+    let h = lenient_member_hash(field_idx, key);
+    let b = (h & ((tbl.buckets.len - 1) as u64)) as i64;
+    guard b >= 0 && b < tbl.buckets.len else { return false; }
+    var cur = tbl.buckets[b];
+    while cur >= 0 && cur < tbl.slots.len {
+        let s .= tbl.slots[cur];
+        if lenient_slot_matches(tbl, s, field_idx, h, key) {
+            let prev_val, ok_prev = slice_trimmed_json_span(text, s.val_start, s.val_end);
+            return ok_prev && prev_val == cur_val;
         }
+        cur = s.next;
     }
-    let k_off = key_blob.len;
-    key_blob.append(key);
-    seen.push(SeenLenientSpan {
-        field_idx: field_idx,
+    let k_off = tbl.blob.len;
+    if field_idx < 0 {
+        tbl.blob.append(key);
+    }
+    let slot_idx = tbl.slots.len;
+    tbl.slots.push(JsonKeySlot {
+        hash:      h,
         key_off:   k_off,
-        key_len:   key.len,
+        key_len:   if field_idx < 0 { key.len } else { 0 },
+        field_idx: field_idx,
         val_start: val_start,
         val_end:   val_end,
+        next:      tbl.buckets[b],
     });
+    tbl.buckets[b] = slot_idx;
     return true;
+}
+
+// Matches `key` loosely against fields of `out`, decoding the value or skipping strictly.
+//
+// Example:
+//   key = "Discipline", r at `"Math"` -> decodes out.discipline, returns field index >= 0
+inline fn decode_lenient_struct_member<T>(out: T&, key: const u8[:], r: json::Reader&) -> i64 {
+    var matched_idx:  i64 = -1;
+    var field_cursor: i64 = 0;
+    const for <Name, Acc> in fields<T> {
+        if matched_idx < 0 && eq_json_key_loose(key, Name) {
+            out.Acc.json_decode_lenient(r);
+            matched_idx = field_cursor;
+        }
+        field_cursor += 1;
+    }
+    if matched_idx < 0 {
+        skip_json_value_strict(r);
+    }
+    return matched_idx;
 }
 
 // Decodes a JSON object leniently into `out` via `const for` reflection.
@@ -397,35 +444,29 @@ fn check_lenient_member_conflict(
 // Example:
 //   r at `{"Discipline":"Math","Items":null}` -> out.discipline = "Math", out.items = []
 fn decode_json_struct_lenient<T>(out: T&, r: json::Reader&) {
+    if r.pos == 0 {
+        guard prevalidate_json_document(r.text) else {
+            json::fail(r, "invalid or deeply nested json");
+            return;
+        }
+    }
     guard json::peek(r) == '{' else {
         skip_json_value_strict(r);
         return;
     }
     var has_more, ok_b = json_obj_begin(r);
     guard ok_b && has_more else { return; }
-    var key_buf:  u8[>..]              = [];
-    var key_blob: u8[>..]              = [];
-    var seen:     SeenLenientSpan[>..] = [];
+    var key_buf: u8[>..] = [];
+    var seen = JsonKeyTable { .. };
     loop {
         key_buf.clear();
         guard json_obj_read_key(r, key_buf) else { return; }
         let val_start = json::skip_space(r.text, r.pos);
-        var matched_idx:  i64 = -1;
-        var field_cursor: i64 = 0;
-        const for <Name, Acc> in fields<T> {
-            if matched_idx < 0 && eq_json_key_loose(key_buf[..], Name) {
-                out.Acc.json_decode_lenient(r);
-                matched_idx = field_cursor;
-            }
-            field_cursor += 1;
-        }
-        if matched_idx < 0 {
-            skip_json_value_strict(r);
-        }
+        let matched_idx = decode_lenient_struct_member(out, key_buf[..], r);
         guard r.error.len == 0 else { return; }
         let val_end = r.pos;
         guard check_lenient_member_conflict(
-            r.text, seen, key_blob, matched_idx, key_buf[..], val_start, val_end,
+            r.text, seen, matched_idx, key_buf[..], val_start, val_end,
         ) else {
             json::fail(r, "conflicting duplicate key");
             return;

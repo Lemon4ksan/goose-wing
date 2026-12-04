@@ -81,53 +81,41 @@ fn parse_security_txt(content: const u8[:], now_epoch: i64 = 0) -> SecurityTxt {
 
 // ---- formatter implementation ----------------------------------------------
 
+inline fn append_security_txt_line<B>(out: B&, prefix: const u8[:], val: const u8[:]) -> bool {
+    guard val.len > 0 && !http_internal::has_security_txt_ctl(val) else { return false; }
+    return out.try_append(prefix) && out.try_append(val) && out.try_append("\r\n");
+}
+
+inline fn append_security_txt_list<B, A>(out: B&, prefix: const u8[:], items: const A&) -> bool {
+    for &item in items {
+        guard append_security_txt_line(out, prefix, item[..]) else { return false; }
+    }
+    return true;
+}
+
 // Formats a valid SecurityTxt object into wire text format per RFC 9116.
-fn format_security_txt<B>(sec: const SecurityTxt&, out: B&) {
-    for c in sec.contact {
-        out.append("Contact: ");
-        out.append(c[..]);
-        out.append("\r\n");
-    }
+// Rejects CR, LF, NUL, and control characters and rolls back `out` on capacity overflow.
+fn format_security_txt<B>(sec: const SecurityTxt&, out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
 
+    guard append_security_txt_list(out, "Contact: ", sec.contact) else { return false; }
     if sec.expires.len > 0 {
-        out.append("Expires: ");
-        out.append(sec.expires[..]);
-        out.append("\r\n");
+        guard append_security_txt_line(out, "Expires: ", sec.expires[..]) else { return false; }
     }
-
-    for enc in sec.encryption {
-        out.append("Encryption: ");
-        out.append(enc[..]);
-        out.append("\r\n");
+    guard append_security_txt_list(out, "Encryption: ", sec.encryption) &&
+          append_security_txt_list(out, "Canonical: ", sec.canonical) &&
+          append_security_txt_list(out, "Acknowledgments: ", sec.acknowledgments) &&
+          append_security_txt_list(out, "Policy: ", sec.policy) &&
+          append_security_txt_list(out, "Hiring: ", sec.hiring) else {
+        return false;
     }
-
-    for can in sec.canonical {
-        out.append("Canonical: ");
-        out.append(can[..]);
-        out.append("\r\n");
-    }
-
-    for ack in sec.acknowledgments {
-        out.append("Acknowledgments: ");
-        out.append(ack[..]);
-        out.append("\r\n");
-    }
-
-    for pol in sec.policy {
-        out.append("Policy: ");
-        out.append(pol[..]);
-        out.append("\r\n");
-    }
-
-    for hir in sec.hiring {
-        out.append("Hiring: ");
-        out.append(hir[..]);
-        out.append("\r\n");
-    }
-
     if sec.preferred_languages.len > 0 {
-        out.append("Preferred-Languages: ");
-        out.append(sec.preferred_languages[..]);
-        out.append("\r\n");
+        guard append_security_txt_line(out, "Preferred-Languages: ", sec.preferred_languages[..]) else {
+            return false;
+        }
     }
+    committed = true;
+    return true;
 }

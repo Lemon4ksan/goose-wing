@@ -237,23 +237,75 @@ fn json_obj_read_key(r: json::Reader&, key_out: u8[>..]&) -> bool {
     return true;
 }
 
-fn record_unique_json_key(blob: u8[>..]&, key: const u8[:]) -> bool {
-    var off: i64 = 0;
-    while off + 4 <= blob.len {
-        let klen = core::read_le_u32(blob[..], off) as i64;
-        off += 4;
-        guard off + klen <= blob.len else { return false; }
-        if klen == key.len && blob[off..off + klen] == key {
-            return false;
-        }
-        off += klen;
+struct JsonKeySlot {
+    hash:      u64 = 0,
+    key_off:   i64 = 0,
+    key_len:   i64 = 0,
+    field_idx: i64 = -1,
+    val_start: i64 = 0,
+    val_end:   i64 = 0,
+    next:      i64 = -1,
+}
+
+root struct JsonKeyTable {
+    buckets: i64[>..]         = [],
+    slots:   JsonKeySlot[>..] = [],
+    blob:    u8[>..]          = [],
+}
+
+fn rehash_json_key_table(tbl: JsonKeyTable&, new_cap: i64) {
+    guard new_cap > 0 && (new_cap & (new_cap - 1)) == 0 else { return; }
+    tbl.buckets.clear();
+    for _ in new_cap {
+        tbl.buckets.push(-1);
     }
-    let l32 = key.len as u32;
-    blob.push((l32 & 0xFF) as u8);
-    blob.push(((l32 >> 8) & 0xFF) as u8);
-    blob.push(((l32 >> 16) & 0xFF) as u8);
-    blob.push(((l32 >> 24) & 0xFF) as u8);
-    blob.append(key);
+    let mask = (new_cap - 1) as u64;
+    for &s, idx in tbl.slots {
+        let b = (s.hash & mask) as i64;
+        guard b >= 0 && b < tbl.buckets.len else { continue; }
+        s.next = tbl.buckets[b];
+        tbl.buckets[b] = idx;
+    }
+}
+
+inline fn ensure_json_key_table_buckets(tbl: JsonKeyTable&) {
+    if tbl.buckets.len == 0 {
+        rehash_json_key_table(tbl, 32);
+        return;
+    }
+    if tbl.slots.len >= tbl.buckets.len && tbl.buckets.len < 1048576 {
+        rehash_json_key_table(tbl, tbl.buckets.len * 2);
+    }
+}
+
+fn record_unique_json_key(tbl: JsonKeyTable&, key: const u8[:]) -> bool {
+    ensure_json_key_table_buckets(tbl);
+    let h = core::fnv1a_64(key);
+    let b = (h & ((tbl.buckets.len - 1) as u64)) as i64;
+    guard b >= 0 && b < tbl.buckets.len else { return false; }
+    var cur = tbl.buckets[b];
+    while cur >= 0 && cur < tbl.slots.len {
+        let s .= tbl.slots[cur];
+        if s.hash == h && s.key_len == key.len {
+            let end_off = s.key_off + s.key_len;
+            if s.key_off >= 0 && end_off >= s.key_off && end_off <= tbl.blob.len &&
+               tbl.blob[s.key_off..end_off] == key {
+                return false;
+            }
+        }
+        cur = s.next;
+    }
+    let k_off = tbl.blob.len;
+    tbl.blob.append(key);
+    let slot_idx = tbl.slots.len;
+    tbl.slots.push(JsonKeySlot {
+        hash:    h,
+        key_off: k_off,
+        key_len: key.len,
+        next:    tbl.buckets[b],
+        ..
+    });
+    tbl.buckets[b] = slot_idx;
     return true;
 }
 
@@ -490,14 +542,20 @@ fn from_json<T>(raw: const u8[:], out: T&) -> bool {
 // Example:
 //   r positioned at `{"id":7}` -> out.id = 7
 fn decode_json_struct<T>(out: T&, r: json::Reader&) {
+    if r.pos == 0 {
+        guard prevalidate_json_document(r.text) else {
+            json::fail(r, "invalid or deeply nested json");
+            return;
+        }
+    }
     var has_more, ok_b = json_obj_begin(r);
     guard ok_b && has_more else { return; }
-    var key_buf:   u8[>..] = [];
-    var seen_blob: u8[>..] = [];
+    var key_buf: u8[>..] = [];
+    var seen = JsonKeyTable { .. };
     loop {
         key_buf.clear();
         guard json_obj_read_key(r, key_buf) else { return; }
-        guard record_unique_json_key(seen_blob, key_buf[..]) else {
+        guard record_unique_json_key(seen, key_buf[..]) else {
             json::fail(r, "duplicate object key");
             return;
         }

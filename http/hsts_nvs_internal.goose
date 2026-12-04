@@ -23,32 +23,62 @@ namespace rfc = wing_rfc;
 
 // ---- http/hsts.goose internal helpers ----
 
-// Parses non-empty ASCII decimal digits into `i64`.
+const HSTS_MAX_AGE_CLAMP: i64 = 9223372036854775807;
+const HSTS_MAX_AGE_DIV10: i64 = 922337203685477580;
+
+inline fn accumulate_hsts_digit(acc: i64, digit: i64) -> i64 {
+    if acc > HSTS_MAX_AGE_DIV10 || (acc == HSTS_MAX_AGE_DIV10 && digit >= 7) {
+        return HSTS_MAX_AGE_CLAMP;
+    }
+    return acc * 10 + digit;
+}
+
+// Parses non-empty RFC 6797 `1*DIGIT` decimal integer into `i64`, clamping overflow to `i64::MAX`.
 //
 // Example:
 //   s = "31536000"
 //   returns: 31536000, ok = true
 fn parse_hsts_digits(s: const u8[:]) -> i64, bool {
     guard s.len > 0 else { return 0, false; }
+    var acc: i64 = 0;
     for b in s {
         guard core::is_ascii_digit(b) else { return 0, false; }
+        acc = accumulate_hsts_digit(acc, b - '0');
     }
-    return s.parse_i64_dec();
+    return acc, true;
 }
 
-// RFC 6797 Section 6.1.1: The max-age Directive - Unescape quoted-string before delta-seconds parse.
+// RFC 6797 Section 6.1.1: The max-age Directive - Streams unquoted or quoted `1*DIGIT` delta-seconds
+// of arbitrary length and clamps values exceeding `i64::MAX`.
 //
 // Example:
-//   val = "31536000"
+//   val = "\"31536000\""
 //   returns: 31536000, ok = true
 fn parse_hsts_max_age(val: const u8[:]) -> i64, bool {
     guard val.len > 0 else { return 0, false; }
-    if val[0] == '"' {
-        var unq_buf: u8[..32] = [];
-        guard http::strict_unquote(val, unq_buf, 32) else { return 0, false; }
-        return parse_hsts_digits(unq_buf[..]);
+    if val[0] != '"' {
+        return parse_hsts_digits(val);
     }
-    return parse_hsts_digits(val);
+    guard val.len >= 3 && val[val.len - 1] == '"' else { return 0, false; }
+    var i: i64 = 1;
+    let end_idx = val.len - 1;
+    var acc:         i64 = 0;
+    var digit_count: i64 = 0;
+    while i < end_idx {
+        var ch = val[i];
+        if ch == '\\' {
+            guard i + 1 < end_idx else { return 0, false; }
+            ch = val[i + 1];
+            i += 2;
+        } else {
+            i += 1;
+        }
+        guard core::is_ascii_digit(ch) else { return 0, false; }
+        acc = accumulate_hsts_digit(acc, ch - '0');
+        digit_count += 1;
+    }
+    guard digit_count > 0 else { return 0, false; }
+    return acc, true;
 }
 
 // RFC 6797 Section 6.1: Strict-Transport-Security HTTP Response Header Field - Every directive MUST appear at most once.

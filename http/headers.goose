@@ -942,7 +942,7 @@ checkfree inline fn resolve_entry_name_buf(
         guard b >= 0 && b <= e && e <= spill_raw.len else { return ""; }
         return spill_raw[b..e];
     }
-    guard b >= 0 && b <= e && e <= stack_raw.len else { return ""; }
+    guard entry.reserved == HEADER_SRC_STACK && b >= 0 && b <= e && e <= stack_raw.len else { return ""; }
     return stack_raw[b..e];
 }
 
@@ -957,7 +957,7 @@ checkfree inline fn resolve_entry_value_buf(
         guard b >= 0 && b <= e && e <= spill_raw.len else { return ""; }
         return spill_raw[b..e];
     }
-    guard b >= 0 && b <= e && e <= stack_raw.len else { return ""; }
+    guard entry.reserved == HEADER_SRC_STACK && b >= 0 && b <= e && e <= stack_raw.len else { return ""; }
     return stack_raw[b..e];
 }
 
@@ -1445,11 +1445,15 @@ fn compact_kept_entry_into(
 ) {
     var e = map.entries[read_i];
     let has_comma = map.header_contains_comma[read_i];
-    if e.reserved == HEADER_SRC_STACK && e.values_end <= map.raw_buf.len {
+    let nb: i64 = e.name_begin;
+    let ne: i64 = e.name_end;
+    let vb: i64 = e.values_begin;
+    let ve: i64 = e.values_end;
+    if e.reserved == HEADER_SRC_STACK && nb <= ne && ne <= map.raw_buf.len && vb <= ve && ve <= map.raw_buf.len {
         let new_n_begin = new_raw.len as u16;
-        let _ = new_raw.try_append(map.raw_buf[e.name_begin..e.name_end]);
+        let _ = new_raw.try_append(map.raw_buf[nb..ne]);
         let new_n_end = new_raw.len as u16;
-        let _ = new_raw.try_append(map.raw_buf[e.values_begin..e.values_end]);
+        let _ = new_raw.try_append(map.raw_buf[vb..ve]);
         let new_v_end = new_raw.len as u16;
         e.name_begin = new_n_begin;
         e.name_end = new_n_end;
@@ -1640,7 +1644,8 @@ fn set_or_replace_spill(
 
     let post_stack_raw = if has_match { kept_stack_raw } else { map.raw_buf.len };
     let post_arena_raw = if has_match { kept_arena_raw } else { arena.spill_raw.len };
-    let can_stack = kept_spill_cnt == 0
+    let can_stack = needed <= 2048
+        && kept_spill_cnt == 0
         && kept_map_cnt < 128
         && core::add_sat_i64(post_stack_raw, needed) <= 8192;
     let can_spill = core::add_sat_i64(post_arena_raw, needed) <= MAX_OVERFLOW_RAW_BYTES
@@ -1842,35 +1847,35 @@ fn next_header_value(
         cursor = -1;
     }
 
-    let has_raw = raw.len > 0 && entry.values_end <= raw.len;
-    let has_buf = entry.values_end <= map.raw_buf.len;
-    guard has_raw || has_buf else {
+    let val_begin: i64 = entry.values_begin;
+    let val_end:   i64 = entry.values_end;
+    if entry.reserved == HEADER_SRC_ARENA {
+        guard raw.len > 0 && val_begin >= 0 && val_begin <= val_end && val_end <= raw.len else {
+            cursor = -1;
+            return "", false;
+        }
+        return raw[val_begin..val_end], true;
+    }
+    guard entry.reserved == HEADER_SRC_STACK && val_begin >= 0 && val_begin <= val_end &&
+        val_end <= map.raw_buf.len else {
         cursor = -1;
         return "", false;
     }
-    let val = if has_raw {
-        raw[entry.values_begin..entry.values_end]
-    } else {
-        map.raw_buf[entry.values_begin..entry.values_end]
-    };
-
-    return val, true;
+    return map.raw_buf[val_begin..val_end], true;
 }
 
 // Deprecated: Use zero-allocation `next_header_value` cursor iterator instead of copying into dynamic vectors.
 fn get_all_values(map: const HeaderMap&, name: const u8[:], out_values: u8[..256][>..]&) {
     let hname = hash_header_name(name);
     for &entry in map.entries {
-        if entry.name_hash == hname {
-            let entry_name = map.raw_buf[entry.name_begin..entry.name_end];
-            if entry_name.eq_ascii_fold(name) {
-                let val = map.raw_buf[entry.values_begin..entry.values_end];
-                var item: u8[..256] = [];
-                let v_len = min(val.len, item.cap);
-                item.append(val[..v_len]);
-                out_values.push(item);
-            }
-        }
+        guard entry.name_hash == hname else { continue; }
+        let ename = entry_name(map, entry);
+        guard ename.len > 0 && ename.eq_ascii_fold(name) else { continue; }
+        let val = entry_value(map, entry);
+        var item: u8[..256] = [];
+        let v_len = min(val.len, item.cap);
+        item.append(val[..v_len]);
+        out_values.push(item);
     }
 }
 
@@ -1899,22 +1904,28 @@ fn get_all_values_spill(
 fn get_set_cookie(map: const HeaderMap&, out_cookies: u8[..1024][>..]&) {
     let slot = well_known_to_slot(WellKnownHeader.SetCookie);
     var cur = map.inline_slots[slot];
-    while cur != 0xFF {
+    while cur != 0xFF && cur < map.entries.len {
         let entry = map.entries[cur as i64];
-        let val = map.raw_buf[entry.values_begin..entry.values_end];
+        cur = entry.next_idx;
+        let vb: i64 = entry.values_begin;
+        let ve: i64 = entry.values_end;
+        guard entry.reserved == HEADER_SRC_STACK && vb >= 0 && vb <= ve && ve <= map.raw_buf.len else {
+            continue;
+        }
+        let val = map.raw_buf[vb..ve];
         var cookie_str: u8[..1024] = [];
         let copy_len = min(val.len, cookie_str.cap);
         cookie_str.append(val[..copy_len]);
         out_cookies.push(cookie_str);
-        cur = entry.next_idx;
     }
 }
 
 // Chromium raw_headers_ format: lines separated by \0, terminated by \0\0
 fn raw_headers(map: const HeaderMap&, out: u8[>..]&) {
     for &entry in map.entries {
-        let name = map.raw_buf[entry.name_begin..entry.name_end];
-        let val = map.raw_buf[entry.values_begin..entry.values_end];
+        let name = entry_name(map, entry);
+        guard name.len > 0 else { continue; }
+        let val = entry_value(map, entry);
         out.append(name);
         out.push(':');
         out.push(' ');
@@ -1949,11 +1960,15 @@ fn serialize_headers(map: const HeaderMap&, out: u8[>..]&) {
         if visited[i] { continue; }
 
         let entry .= map.entries[i];
-        let name = map.raw_buf[entry.name_begin..entry.name_end];
+        let name = entry_name(map, entry);
+        guard name.len > 0 else {
+            visited[i] = true;
+            continue;
+        }
 
         if http_internal::has_no_comma_fold(entry) {
             // Emit as distinct lines (e.g. Set-Cookie: ...\r\n)
-            let val = map.raw_buf[entry.values_begin..entry.values_end];
+            let val = entry_value(map, entry);
             out.append(name);
             out.append(": ");
             out.append(val);
@@ -1971,29 +1986,55 @@ fn serialize_headers(map: const HeaderMap&, out: u8[>..]&) {
 
 // ---- chromium 304 not modified merge & cache persistence --------------------
 
+inline fn should_merge_header_304(flags: u8, name: const u8[:], val: const u8[:]) -> bool {
+    guard name.len > 0 else { return false; }
+    guard !http_internal::has_embedded_nulls(name) &&
+          !http_internal::has_embedded_nulls(val) &&
+          is_valid_header_value(val) else {
+        return false;
+    }
+    return http_internal::should_update_header_304(flags, name);
+}
+
+inline fn append_header_preserving_sensitive(
+    dst:   HeaderMap&,
+    name:  const u8[:],
+    val:   const u8[:],
+    flags: u8,
+) {
+    let ok = dst.append_header(name, val);
+    if ok && (flags & HEADER_FLAG_SENSITIVE) != 0 && dst.entries.len > 0 {
+        dst.entries[dst.entries.len - 1].flags |= HEADER_FLAG_SENSITIVE;
+    }
+}
+
+inline fn is_persisted_header_excluded(persist_flags: u32, entry_flags: u8) -> bool {
+    if (persist_flags & PERSIST_SANS_COOKIES) != 0 && (entry_flags & HEADER_FLAG_COOKIE_STATE) != 0 {
+        return true;
+    }
+    if (persist_flags & PERSIST_SANS_CHALLENGES) != 0 && (entry_flags & HEADER_FLAG_CHALLENGE) != 0 {
+        return true;
+    }
+    if (persist_flags & PERSIST_SANS_NON_CACHEABLE) != 0 && (entry_flags & HEADER_FLAG_NON_CACHEABLE) != 0 {
+        return true;
+    }
+    return (persist_flags & PERSIST_SANS_SECURITY_STATE) != 0 &&
+        (entry_flags & HEADER_FLAG_SECURITY_STATE) != 0;
+}
+
 // Merges fresh headers from a 304 Not Modified response into cached headers
 fn merge_with_headers_304(cached_headers: HeaderMap&, response_304: const HeaderMap&) {
     for &entry in response_304.entries {
-        let name = response_304.raw_buf[entry.name_begin..entry.name_end];
-        let val = response_304.raw_buf[entry.values_begin..entry.values_end];
-        let invalid = http_internal::has_embedded_nulls(name) ||
-            http_internal::has_embedded_nulls(val) || !is_valid_header_value(val);
-        if invalid {
-            continue;
-        }
-        if http_internal::should_update_header_304(entry.flags, name) && cached_headers.has_header(name) {
+        let name = entry_name(response_304, entry);
+        let val = entry_value(response_304, entry);
+        if should_merge_header_304(entry.flags, name, val) && cached_headers.has_header(name) {
             cached_headers.remove_header(name);
         }
     }
     for &entry in response_304.entries {
-        let name = response_304.raw_buf[entry.name_begin..entry.name_end];
-        let val = response_304.raw_buf[entry.values_begin..entry.values_end];
-        let invalid = http_internal::has_embedded_nulls(name) ||
-            http_internal::has_embedded_nulls(val) || !is_valid_header_value(val);
-        if invalid {
-            continue;
-        }
-        if http_internal::should_update_header_304(entry.flags, name) {
+        let name = entry_name(response_304, entry);
+        let val = entry_value(response_304, entry);
+        if should_merge_header_304(entry.flags, name, val) {
             cached_headers.append_header(name, val);
         }
     }
@@ -2003,26 +2044,10 @@ fn merge_with_headers_304(cached_headers: HeaderMap&, response_304: const Header
 fn persist_headers(src: const HeaderMap&, dst: HeaderMap&, flags: u32) {
     dst.reset_for_keep_alive();
     for &entry in src.entries {
-        let name = src.raw_buf[entry.name_begin..entry.name_end];
-        let val = src.raw_buf[entry.values_begin..entry.values_end];
-
-        if (flags & PERSIST_SANS_COOKIES) != 0 && (entry.flags & HEADER_FLAG_COOKIE_STATE) != 0 {
-            continue;
-        }
-        if (flags & PERSIST_SANS_CHALLENGES) != 0 && (entry.flags & HEADER_FLAG_CHALLENGE) != 0 {
-            continue;
-        }
-        if (flags & PERSIST_SANS_NON_CACHEABLE) != 0 && (entry.flags & HEADER_FLAG_NON_CACHEABLE) != 0 {
-            continue;
-        }
-        if (flags & PERSIST_SANS_SECURITY_STATE) != 0 && (entry.flags & HEADER_FLAG_SECURITY_STATE) != 0 {
-            continue;
-        }
-
-        let ok = dst.append_header(name, val);
-        if ok && (entry.flags & HEADER_FLAG_SENSITIVE) != 0 && dst.entries.len > 0 {
-            dst.entries[dst.entries.len - 1].flags |= HEADER_FLAG_SENSITIVE;
-        }
+        let name = entry_name(src, entry);
+        guard name.len > 0 && !is_persisted_header_excluded(flags, entry.flags) else { continue; }
+        let val = entry_value(src, entry);
+        append_header_preserving_sensitive(dst, name, val, entry.flags);
     }
 }
 
@@ -2082,10 +2107,10 @@ fn is_protected_end_to_end_header(name: const u8[:]) -> bool {
 
 fn collect_connection_tokens(src: const HeaderMap&, out_tokens: u8[..64][..32]&) {
     for &entry in src.entries {
-        let name = src.raw_buf[entry.name_begin..entry.name_end];
+        let name = entry_name(src, entry);
         guard name.eq_ascii_fold("connection") else { continue; }
 
-        let val = src.raw_buf[entry.values_begin..entry.values_end];
+        let val = entry_value(src, entry);
         var tok = core::make_byte_tokenizer(val, ',');
         while true {
             let raw_tok, ok = core::token_next(tok);
@@ -2137,8 +2162,9 @@ fn strip_hop_by_hop_headers(src: const HeaderMap&, dst: HeaderMap&) {
     dst.reset_for_keep_alive();
 
     for &entry in src.entries {
-        let name = src.raw_buf[entry.name_begin..entry.name_end];
-        let val = src.raw_buf[entry.values_begin..entry.values_end];
+        let name = entry_name(src, entry);
+        guard name.len > 0 else { continue; }
+        let val = entry_value(src, entry);
 
         if is_hop_by_hop_header_name(name) {
             // RFC 9110 §7.6.1, RFC 9113 §8.2.2 & Go #21096:
@@ -2153,10 +2179,7 @@ fn strip_hop_by_hop_headers(src: const HeaderMap&, dst: HeaderMap&) {
             continue;
         }
 
-        let ok = dst.append_header(name, val);
-        if ok && (entry.flags & HEADER_FLAG_SENSITIVE) != 0 && dst.entries.len > 0 {
-            dst.entries[dst.entries.len - 1].flags |= HEADER_FLAG_SENSITIVE;
-        }
+        append_header_preserving_sensitive(dst, name, val, entry.flags);
     }
 }
 

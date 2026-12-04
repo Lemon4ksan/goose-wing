@@ -252,6 +252,16 @@ fn insert_new_altsvc_entry(
 
 // ---- http/early_hints.goose internal helpers ----
 
+inline fn is_safe_link_uri(uri: const u8[:]) -> bool {
+    guard uri.len > 0 else { return false; }
+    for b in uri {
+        if b <= 0x1F || b == 0x7F || b == '<' || b == '>' {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Parses single Link parameter: e.g. `rel=preload` or `as=style` (RFC 8288 §3).
 //
 // Example:
@@ -275,9 +285,11 @@ fn parse_link_param(param_str: const u8[:], link: http::EarlyHintLink&) -> bool 
     guard decode_token_or_quoted_param(p_val_trim, p_val, 256) else { return false; }
 
     if p_name.eq_ascii_fold("rel") {
+        guard http::is_valid_header_name(p_val[..]) else { return false; }
         guard link.rel.len == 0 else { return true; }
         guard link.rel.try_append(p_val[..]) else { return false; }
     } else if p_name.eq_ascii_fold("as") {
+        guard http::is_valid_header_name(p_val[..]) else { return false; }
         guard link.as_type.len == 0 else { return true; }
         guard link.as_type.try_append(p_val[..]) else { return false; }
     } else if p_name.eq_ascii_fold("crossorigin") {
@@ -352,7 +364,7 @@ fn parse_single_link(entry_str: const u8[:], link: http::EarlyHintLink&) -> bool
     guard rel_close >= 0 else { return false; }
     let close_idx = 1 + rel_close;
     let uri_slice = entry_str[1..close_idx];
-    guard uri_slice.len > 0 && link.uri.try_append(uri_slice) else { return false; }
+    guard is_safe_link_uri(uri_slice) && link.uri.try_append(uri_slice) else { return false; }
 
     let after_uri = entry_str[close_idx + 1..].trim_lws_start();
     if after_uri.len > 0 {
@@ -363,26 +375,31 @@ fn parse_single_link(entry_str: const u8[:], link: http::EarlyHintLink&) -> bool
     return true;
 }
 
+inline fn append_optional_link_attr<B>(out: B&, prefix: const u8[:], val: const u8[:]) -> bool {
+    guard val.len > 0 else { return true; }
+    return http::is_valid_header_name(val) && out.try_append(prefix) && out.try_append(val);
+}
+
 // Formats a single `EarlyHintLink` into an HTTP `Link: <uri>; ...` header line.
 fn format_single_early_hint_link<B>(link: const http::EarlyHintLink&, out: B&) -> bool {
-    guard link.uri.len > 0 else { return false; }
-    let base_needed = core::add_sat_u64(link.uri.len as u64, 64);
-    guard core::add_sat_u64(out.len as u64, base_needed) <= (out.cap as u64) else { return false; }
-    out.append("Link: <");
-    out.append(link.uri[..]);
-    out.push('>');
-    if link.rel.len > 0 {
-        out.append("; rel=");
-        out.append(link.rel[..]);
-    }
-    if link.as_type.len > 0 {
-        out.append("; as=");
-        out.append(link.as_type[..]);
+    guard is_safe_link_uri(link.uri[..]) else { return false; }
+
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+
+    guard out.try_append("Link: <") &&
+          out.try_append(link.uri[..]) &&
+          out.try_push('>' as u8) &&
+          append_optional_link_attr(out, "; rel=", link.rel[..]) &&
+          append_optional_link_attr(out, "; as=", link.as_type[..]) else {
+        return false;
     }
     if link.crossorigin {
-        out.append("; crossorigin");
+        guard out.try_append("; crossorigin") else { return false; }
     }
-    out.append("\r\n");
+    guard out.try_append("\r\n") else { return false; }
+    committed = true;
     return true;
 }
 

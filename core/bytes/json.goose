@@ -269,6 +269,13 @@ fn decode_json_unicode_escape(text: const u8[:], pos: i64, end: i64) -> u32, i64
     return combine_utf16_surrogates(hi, lo), add_sat_i64(after_hi, 6), true;
 }
 
+inline fn scrub_and_clear_decoded<B>(dst: B&) {
+    for i in dst.len {
+        dst[i] = 0;
+    }
+    dst.clear();
+}
+
 // Decodes an escaped JSON string body `text[at..end]` directly into bounded buffer `dst`.
 // Returns false on malformed escape sequences or when `dst` capacity is exceeded.
 //
@@ -283,24 +290,24 @@ fn decode_json_string_into<B>(text: const u8[:], at: i64, end: i64, dst: B&) -> 
         let c = text[pos];
         pos = add_sat_i64(pos, 1);
         if c != '\\' {
-            guard c >= 0x20 && c != '"' && dst.len < dst.cap else { dst.clear(); return false; }
+            guard c >= 0x20 && c != '"' && dst.len < dst.cap else { scrub_and_clear_decoded(dst); return false; }
             dst.push(c);
             continue;
         }
-        guard pos < end else { dst.clear(); return false; }
+        guard pos < end else { scrub_and_clear_decoded(dst); return false; }
         let e = text[pos];
         pos = add_sat_i64(pos, 1);
         if e == 'u' {
             let cp, next_pos, ok_u = decode_json_unicode_escape(text, pos, end);
-            guard ok_u && try_push_utf8_codepoint(dst, cp) else { dst.clear(); return false; }
+            guard ok_u && try_push_utf8_codepoint(dst, cp) else { scrub_and_clear_decoded(dst); return false; }
             pos = next_pos;
         } else {
             let decoded_b, ok_short = map_json_short_escape(e);
-            guard ok_short && dst.len < dst.cap else { dst.clear(); return false; }
+            guard ok_short && dst.len < dst.cap else { scrub_and_clear_decoded(dst); return false; }
             dst.push(decoded_b);
         }
     }
-    guard validate_utf8(dst[..]) else { dst.clear(); return false; }
+    guard validate_utf8(dst[..]) else { scrub_and_clear_decoded(dst); return false; }
     return true;
 }
 

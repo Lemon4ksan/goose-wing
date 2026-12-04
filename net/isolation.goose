@@ -63,21 +63,48 @@ struct NetworkIsolationKey {
     frame_site:     u8[..256] = [], // e.g. "https://site-b.com"
     is_cross_site:  bool      = false,
     is_empty:       bool      = true,
+    overflowed:     bool      = false,
 }
 
-// Constructs a clean NetworkIsolationKey
+inline fn has_invalid_partition_key_byte(s: const u8[:]) -> bool {
+    for b in s {
+        if b < 0x20 || b == 0x7F || b == '{' || b == ',' || b == '}' {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Constructs a clean NetworkIsolationKey, marking `overflowed = true` (fail-closed)
+// when either site exceeds 256 bytes or contains partition delimiters / control bytes.
 fn new_network_isolation_key(top_level: const u8[:], frame: const u8[:]) -> NetworkIsolationKey {
     guard top_level.len > 0 || frame.len > 0 else {
         return empty_network_isolation_key();
     }
     var nik = NetworkIsolationKey { is_empty: false, .. };
-    guard nik.top_level_site.try_set(top_level) && nik.frame_site.try_set(frame) else {
-        return empty_network_isolation_key();
+    if has_invalid_partition_key_byte(top_level) ||
+       has_invalid_partition_key_byte(frame) ||
+       !nik.top_level_site.try_set(top_level) ||
+       !nik.frame_site.try_set(frame) {
+        nik.top_level_site.clear();
+        nik.frame_site.clear();
+        nik.is_cross_site = true;
+        nik.overflowed = true;
+        return nik;
     }
     to_lower(nik.top_level_site[..]);
     to_lower(nik.frame_site[..]);
     nik.is_cross_site = nik.top_level_site[..] != nik.frame_site[..];
     return nik;
+}
+
+fn network_isolation_key_equals(a: const NetworkIsolationKey&, b: const NetworkIsolationKey&) -> bool {
+    guard !a.overflowed && !b.overflowed else { return false; }
+    if a.is_empty != b.is_empty { return false; }
+    if a.is_empty { return true; }
+    if a.is_cross_site != b.is_cross_site { return false; }
+    return a.top_level_site[..].eq_ascii_fold(b.top_level_site[..]) &&
+           a.frame_site[..].eq_ascii_fold(b.frame_site[..]);
 }
 
 // Constructs an empty / unpartitioned key (for standard top-level requests)
@@ -88,15 +115,32 @@ fn empty_network_isolation_key() -> NetworkIsolationKey {
 // Generates a partition-aware cache or connection key:
 // If NIK is empty, writes `base_key`.
 // If NIK is active, writes `base_key{top_level_site,frame_site}`.
-fn format_partitioned_key<B>(nik: const NetworkIsolationKey&, base_key: const u8[:], out: B&) {
-    let _ = out.try_append(base_key);
+// Returns false and rolls back `out` on overflowed NIK, invalid delimiters/controls, or capacity overflow.
+//
+// Example:
+//   nik = new_network_isolation_key("https://site-a.com", "https://site-b.com"), base_key = "example.com:443"
+//   returns: true, out = "example.com:443{https://site-a.com,https://site-b.com}"
+fn format_partitioned_key<B>(nik: const NetworkIsolationKey&, base_key: const u8[:], out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard !nik.overflowed && !has_invalid_partition_key_byte(base_key) else { return false; }
+    guard out.try_append(base_key) else { return false; }
     if !nik.is_empty {
-        let _ = out.try_append("{");
-        let _ = out.try_append(nik.top_level_site[..]);
-        let _ = out.try_append(",");
-        let _ = out.try_append(nik.frame_site[..]);
-        let _ = out.try_append("}");
+        guard !has_invalid_partition_key_byte(nik.top_level_site[..]) &&
+              !has_invalid_partition_key_byte(nik.frame_site[..]) else {
+            return false;
+        }
+        guard out.try_append("{") &&
+              out.try_append(nik.top_level_site[..]) &&
+              out.try_append(",") &&
+              out.try_append(nik.frame_site[..]) &&
+              out.try_append("}") else {
+            return false;
+        }
     }
+    committed = true;
+    return true;
 }
 
 // Converts a `NetworkIsolationKey` into a `NetworkAnonymizationKey` for connection pool and cache partitioning.
@@ -104,6 +148,13 @@ fn nik_to_anonymization_key(
     nik:                const NetworkIsolationKey&,
     had_cross_site_hop: bool = false,
 ) -> NetworkAnonymizationKey {
+    if nik.overflowed {
+        return NetworkAnonymizationKey {
+            is_cross_site: true,
+            overflowed:    true,
+            ..
+        };
+    }
     if nik.is_empty {
         return new_network_anonymization_key("", had_cross_site_hop);
     }

@@ -220,14 +220,17 @@ fn parse_sfv_dict_entry_member(raw: const u8[:], cursor: i64&, member: http::Sfv
     return parse_sfv_parameters(raw, cursor, member.item.params);
 }
 
-fn sf_serialize_item_params<B>(params: const http::SfItemParam[:], out: B&) {
+fn sf_serialize_item_params<B>(params: const http::SfItemParam[:], out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
     for &p in params {
-        out.push(';' as u8);
-        out.append(p.key[..]);
+        guard out.try_push(';' as u8) && out.try_append(p.key[..]) else {
+            return false;
+        }
         if p.kind == http::SfType.Boolean && p.bool_val {
             continue;
         }
-        out.push('=' as u8);
         let tmp = http::SfItem {
             kind:     p.kind,
             int_val:  p.int_val,
@@ -235,6 +238,10 @@ fn sf_serialize_item_params<B>(params: const http::SfItemParam[:], out: B&) {
             str_val:  p.str_val[..],
             bool_val: p.bool_val,
         };
-        http::sf_serialize_item(tmp, out);
+        guard out.try_push('=' as u8) && http::sf_serialize_item(tmp, out) else {
+            return false;
+        }
     }
+    committed = true;
+    return true;
 }

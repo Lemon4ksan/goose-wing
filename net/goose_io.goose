@@ -501,20 +501,38 @@ fn pool_alloc_run(io: HostLoop&, min_cap: i64) -> u32, u32 {
 
 fn pool_free_run(io: HostLoop&, off: u32, cap: u32) {
     guard cap > 0 else { return; }
-    let end = (core::add_sat_u64(off, cap)) as u32;
+    let end_u64 = core::add_sat_u64(off, cap);
+    var left_idx:  i64 = -1;
+    var right_idx: i64 = -1;
     for k in io.out_free_runs.len {
-        let r_off = io.out_free_runs[k].off;
-        let r_cap = io.out_free_runs[k].cap;
-        let r_end = (core::add_sat_u64(r_off, r_cap)) as u32;
-        if r_end == off {
-            io.out_free_runs[k].cap = (core::add_sat_u64(r_cap, cap)) as u32;
-            return;
+        let r_off: u64 = io.out_free_runs[k].off;
+        let r_cap: u64 = io.out_free_runs[k].cap;
+        if left_idx < 0 && (r_off + r_cap) == off {
+            left_idx = k;
+        } else if right_idx < 0 && end_u64 == r_off {
+            right_idx = k;
         }
-        if end == r_off {
-            io.out_free_runs[k].off = off;
-            io.out_free_runs[k].cap = (core::add_sat_u64(r_cap, cap)) as u32;
-            return;
-        }
+    }
+    if left_idx >= 0 && right_idx >= 0 {
+        let right_cap: u64 = io.out_free_runs[right_idx].cap;
+        let total_cap = min(
+            core::add_sat_u64(core::add_sat_u64(io.out_free_runs[left_idx].cap, cap), right_cap),
+            0xFFFFFFFF,
+        );
+        io.out_free_runs[left_idx].cap = total_cap as u32;
+        let _ = swap_remove(io.out_free_runs, right_idx);
+        return;
+    }
+    if left_idx >= 0 {
+        let total_cap = min(core::add_sat_u64(io.out_free_runs[left_idx].cap, cap), 0xFFFFFFFF);
+        io.out_free_runs[left_idx].cap = total_cap as u32;
+        return;
+    }
+    if right_idx >= 0 {
+        let total_cap = min(core::add_sat_u64(io.out_free_runs[right_idx].cap, cap), 0xFFFFFFFF);
+        io.out_free_runs[right_idx].off = off;
+        io.out_free_runs[right_idx].cap = total_cap as u32;
+        return;
     }
     io.out_free_runs.push(FreeByteRun { off: off, cap: cap });
 }

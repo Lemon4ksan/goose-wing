@@ -436,6 +436,40 @@ fn poll_single_epoll_shard<D, CtxA, CtxB>(
     return n;
 }
 
+inline fn poll_multi_epoll_shards<D, CtxA, CtxB>(
+    host:       net::Host&,
+    driver:     D&,
+    arg_a:      CtxA&,
+    arg_b:      CtxB&,
+    rx_scratch: u8[>..]&,
+    timeout_ms: i64,
+    count:      i32&,
+) {
+    var total_ready:   i64 = 0;
+    var wait_shard_fd: i64 = -1;
+    let n_shards = host.epfd_shards.len;
+    for i in n_shards {
+        guard i < host.epfd_shards.len else { return; }
+        guard host.epfd_shards[i].count > 0 else { continue; }
+        if wait_shard_fd < 0 {
+            wait_shard_fd = host.epfd_shards[i].fd;
+        }
+        let n = poll_single_epoll_shard(
+            host, driver, arg_a, arg_b, rx_scratch, host.epfd_shards[i].fd, 0, count,
+        );
+        total_ready = core::add_sat_i64(total_ready, n);
+    }
+    guard total_ready == 0 && timeout_ms != 0 else { return; }
+    let wait_ms = if timeout_ms < 0 { 5 } else { max(min(timeout_ms, 5), 1) };
+    if wait_shard_fd >= 0 {
+        let _ = poll_single_epoll_shard(
+            host, driver, arg_a, arg_b, rx_scratch, wait_shard_fd, wait_ms, count,
+        );
+    } else {
+        sleep_ms(wait_ms);
+    }
+}
+
 fn poll_epoll_backend<D, CtxA, CtxB>(
     host:       net::Host&,
     driver:     D&,
@@ -445,29 +479,20 @@ fn poll_epoll_backend<D, CtxA, CtxB>(
     timeout_ms: i64,
     count:      i32&,
 ) {
-    guard host.epfd_count > 0 && host.epfd_shards.len > 0 else { return; }
+    if host.epfd_count <= 0 || host.epfd_shards.len == 0 {
+        if host.rio_cq == 0 && timeout_ms != 0 {
+            let wait_ms = if timeout_ms < 0 { 5 } else { min(timeout_ms, 5) };
+            sleep_ms(wait_ms);
+        }
+        return;
+    }
     if host.epfd_shards.len == 1 {
         let _ = poll_single_epoll_shard(
             host, driver, arg_a, arg_b, rx_scratch, host.epfd_shards[0].fd, timeout_ms, count,
         );
         return;
     }
-    var total_ready: i64 = 0;
-    let n_shards = host.epfd_shards.len;
-    for i in n_shards {
-        guard i < host.epfd_shards.len else { return; }
-        if host.epfd_shards[i].count > 0 {
-            let n = poll_single_epoll_shard(
-                host, driver, arg_a, arg_b, rx_scratch, host.epfd_shards[i].fd, 0, count,
-            );
-            total_ready = core::add_sat_i64(total_ready, n);
-        }
-    }
-    if total_ready == 0 && timeout_ms != 0 && host.epfd_shards.len > 0 {
-        let _ = poll_single_epoll_shard(
-            host, driver, arg_a, arg_b, rx_scratch, host.epfd_shards[0].fd, max(min(timeout_ms, 2), 1), count,
-        );
-    }
+    poll_multi_epoll_shards(host, driver, arg_a, arg_b, rx_scratch, timeout_ms, count);
 }
 
 fn dispatch_single_kevent<D, CtxA, CtxB>(
@@ -527,6 +552,8 @@ fn dispatch_single_rio_result<D, CtxA, CtxB>(
     guard ok_any else { return; }
     if res.request_context == HOST_RIO_REQ_TX {
         host.links[slot].tx_inflight = false;
+        host.links[slot].tx_sent_off = 0;
+        host.links[slot].tx_pending_len = 0;
         if is_closing {
             finalize_closing_host_slot(host, slot);
             return;
@@ -605,6 +632,18 @@ inline fn close_corrupt_rio_links<D, CtxA, CtxB>(
     host.rio_cq = 0;
 }
 
+inline fn drain_or_wait_rio_cq(
+    host:        net::Host&,
+    timeout_ms:  i64,
+    rio_results: RioResult[..64]&,
+) -> i32 {
+    let n = rio_drain_completions(host.rio_cq, rio_results);
+    guard n == 0 && timeout_ms != 0 && host.epfd_count == 0 else { return n; }
+    let wait_ms: i32 = if timeout_ms < 0 { 5 } else { min(timeout_ms, 5) as i32 };
+    guard rio_wait_cq(host.rio_cq, wait_ms) >= 0 else { return -1; }
+    return rio_drain_completions(host.rio_cq, rio_results);
+}
+
 fn poll_rio_backend<D, CtxA, CtxB>(
     host:       net::Host&,
     driver:     D&,
@@ -622,15 +661,7 @@ fn poll_rio_backend<D, CtxA, CtxB>(
         }
     }
     var rio_results: RioResult[..64] = [];
-    var n = rio_drain_completions(host.rio_cq, rio_results);
-    if n == 0 && timeout_ms > 0 && host.epfd_count == 0 {
-        let wait_rc = rio_wait_cq(host.rio_cq, min(timeout_ms, 5) as i32);
-        if wait_rc < 0 {
-            n = -1;
-        } else {
-            n = rio_drain_completions(host.rio_cq, rio_results);
-        }
-    }
+    let n = drain_or_wait_rio_cq(host, timeout_ms, rio_results);
     if n < 0 {
         close_corrupt_rio_links(host, driver, arg_a, arg_b, count);
         return;
@@ -651,6 +682,8 @@ inline fn handle_closing_uring_cqe(host: net::Host&, op: u64, slot: i64, cqe: co
             host.links[slot].tx_notif_pending = false;
         } else {
             host.links[slot].tx_inflight = false;
+            host.links[slot].tx_sent_off = 0;
+            host.links[slot].tx_pending_len = 0;
             if (cqe.flags & URING_CQE_F_MORE) != 0 {
                 host.links[slot].tx_notif_pending = true;
             }
@@ -663,8 +696,48 @@ inline fn handle_closing_uring_cqe(host: net::Host&, op: u64, slot: i64, cqe: co
         host.links[slot].connect_armed = false;
     } else if op == HOST_URING_OP_POLL_W {
         host.links[slot].poll_w_armed = false;
+        host.links[slot].poll_w_canceling = false;
     }
     finalize_closing_host_slot(host, slot);
+}
+
+inline fn close_host_slot_and_emit<D, CtxA, CtxB>(
+    host:   net::Host&,
+    driver: D&,
+    arg_a:  CtxA&,
+    arg_b:  CtxB&,
+    slot:   i64,
+    count:  i32&,
+) {
+    let link = host_slot_link(host, slot);
+    let tag = host.links[slot].tag;
+    host.links[slot].tx_sent_off = 0;
+    host.links[slot].tx_pending_len = 0;
+    release_host_slot(host, slot);
+    let closed_ev = core::LinkEvent {
+        kind: core::LinkEventKind.Closed, link: link, tag: tag, err: core::IoError.Closed, ..
+    };
+    emit_host_event(host, driver, arg_a, arg_b, closed_ev, count);
+}
+
+inline fn emit_host_writable_if_wanted<D, CtxA, CtxB>(
+    host:   net::Host&,
+    driver: D&,
+    arg_a:  CtxA&,
+    arg_b:  CtxB&,
+    slot:   i64,
+    count:  i32&,
+) {
+    guard host.links[slot].want_write else { return; }
+    host.links[slot].want_write = false;
+    host.links[slot].epoll_mask &= ~net::EPOLL_WRITE;
+    let ev = core::LinkEvent {
+        kind: core::LinkEventKind.Writable,
+        link: host_slot_link(host, slot),
+        tag:  host.links[slot].tag,
+        ..
+    };
+    emit_host_event(host, driver, arg_a, arg_b, ev, count);
 }
 
 fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
@@ -678,26 +751,39 @@ fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
 ) {
     if (cqe.flags & URING_CQE_F_NOTIF) != 0 {
         host.links[slot].tx_notif_pending = false;
+        guard !host.links[slot].tx_inflight else { return; }
+        if host.links[slot].tx_pending_len > 0 {
+            if rearm_uring_partial_tx(host, slot) < 0 {
+                close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
+            }
+            return;
+        }
+        emit_host_writable_if_wanted(host, driver, arg_a, arg_b, slot, count);
         return;
     }
-    let link = host_slot_link(host, slot);
-    let tag = host.links[slot].tag;
     host.links[slot].tx_inflight = false;
     if (cqe.flags & URING_CQE_F_MORE) != 0 {
         host.links[slot].tx_notif_pending = true;
     }
     if cqe.res <= 0 {
-        release_host_slot(host, slot);
-        let closed_ev = core::LinkEvent {
-            kind: core::LinkEventKind.Closed, link: link, tag: tag, err: core::IoError.Closed, ..
-        };
-        emit_host_event(host, driver, arg_a, arg_b, closed_ev, count);
+        close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
         return;
     }
-    if host.links[slot].want_write {
-        host.links[slot].want_write = false;
-        let ev = core::LinkEvent { kind: core::LinkEventKind.Writable, link: link, tag: tag, .. };
-        emit_host_event(host, driver, arg_a, arg_b, ev, count);
+    let pending = host.links[slot].tx_pending_len as i64;
+    let sent = min(cqe.res as i64, pending);
+    let rem = pending - sent;
+    if rem > 0 {
+        host.links[slot].tx_sent_off = ((host.links[slot].tx_sent_off as i64) + sent) as u16;
+        host.links[slot].tx_pending_len = rem as u16;
+        if !host.links[slot].tx_notif_pending && rearm_uring_partial_tx(host, slot) < 0 {
+            close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
+        }
+        return;
+    }
+    host.links[slot].tx_sent_off = 0;
+    host.links[slot].tx_pending_len = 0;
+    if !host.links[slot].tx_notif_pending {
+        emit_host_writable_if_wanted(host, driver, arg_a, arg_b, slot, count);
     }
 }
 
@@ -770,6 +856,10 @@ fn dispatch_uring_recv_cqe<D, CtxA, CtxB>(
     }
 }
 
+inline fn is_transient_uring_accept_err(res: i32) -> bool {
+    return res == -4 || res == -11 || res == -71 || res == -103;
+}
+
 fn dispatch_uring_accept_cqe<D, CtxA, CtxB>(
     host:   net::Host&,
     driver: D&,
@@ -786,10 +876,52 @@ fn dispatch_uring_accept_cqe<D, CtxA, CtxB>(
     if cqe.res > 0 {
         handle_accepted_fd(host, driver, arg_a, arg_b, slot, gen, cqe.res as i64, false, count);
     }
-    if (cqe.flags & URING_CQE_F_MORE) == 0 && host.links[slot].in_use && host.links[slot].gen == gen {
+    let should_rearm = cqe.res > 0 || is_transient_uring_accept_err(cqe.res);
+    if (cqe.flags & URING_CQE_F_MORE) == 0 && should_rearm &&
+        host.links[slot].in_use && host.links[slot].gen == gen &&
+        host.links[slot].state == LinkSlotState.Listening {
         host.links[slot].epoll_mask = 0;
         sync_slot_interest(host, slot);
     }
+}
+
+fn dispatch_uring_poll_w_cqe<D, CtxA, CtxB>(
+    host:   net::Host&,
+    driver: D&,
+    arg_a:  CtxA&,
+    arg_b:  CtxB&,
+    slot:   i64,
+    cqe:    const UringCqe&,
+    count:  i32&,
+) {
+    host.links[slot].poll_w_armed = false;
+    host.links[slot].poll_w_canceling = false;
+    if cqe.res == URING_ERR_ECANCELED {
+        if host.links[slot].want_write || host.links[slot].tx_pending_len > 0 {
+            sync_slot_interest(host, slot);
+        }
+        return;
+    }
+    if cqe.res < 0 {
+        close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
+        return;
+    }
+    let revents = cqe.res as u32;
+    let has_out = (revents & 4) != 0;
+    let has_fatal = (revents & (8 | 32)) != 0 || ((revents & 16) != 0 && !has_out);
+    if has_fatal {
+        close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
+        return;
+    }
+    guard has_out else { return; }
+    if host.links[slot].tx_pending_len > 0 && !host.links[slot].tx_inflight &&
+        !host.links[slot].tx_notif_pending {
+        if rearm_uring_partial_tx(host, slot) < 0 {
+            close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
+        }
+        return;
+    }
+    emit_host_writable_if_wanted(host, driver, arg_a, arg_b, slot, count);
 }
 
 fn dispatch_uring_cqe<D, CtxA, CtxB>(
@@ -836,15 +968,7 @@ fn dispatch_uring_cqe<D, CtxA, CtxB>(
         return;
     }
     if op == HOST_URING_OP_POLL_W {
-        host.links[slot].poll_w_armed = false;
-        if host.links[slot].want_write {
-            host.links[slot].want_write = false;
-            host.links[slot].epoll_mask &= ~net::EPOLL_WRITE;
-            let ev = core::LinkEvent {
-                kind: core::LinkEventKind.Writable, link: host_slot_link(host, slot), tag: host.links[slot].tag, ..
-            };
-            emit_host_event(host, driver, arg_a, arg_b, ev, count);
-        }
+        dispatch_uring_poll_w_cqe(host, driver, arg_a, arg_b, slot, cqe, count);
     }
 }
 

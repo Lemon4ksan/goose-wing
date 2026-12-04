@@ -143,7 +143,7 @@ struct TracestateMember {
 
 struct Tracestate {
     members: TracestateMember[..32] = [],
-    valid:   bool                   = true,
+    valid:   bool                   = false,
 }
 
 // Value validation conforming to W3C Section 3.3.1.2:
@@ -207,16 +207,23 @@ fn parse_tracestate(raw: const u8[:]) -> Tracestate, bool {
     return ts, true;
 }
 
-// Formats a Tracestate into a comma-separated wire string
+// Formats a Tracestate into a comma-separated wire string.
+// Rolls back `out` to its entry length if capacity is exceeded.
 fn format_tracestate<B>(ts: const Tracestate&, out: B&) {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
     for i in ts.members.len {
         if i > 0 {
-            out.push(',');
+            guard out.try_push(',') else { return; }
         }
-        out.append(ts.members[i].key[..]);
-        out.push('=');
-        out.append(ts.members[i].val[..]);
+        guard out.try_append(ts.members[i].key[..]) &&
+              out.try_push('=') &&
+              out.try_append(ts.members[i].val[..]) else {
+            return;
+        }
     }
+    committed = true;
 }
 
 // Looks up a value in Tracestate by key
@@ -244,8 +251,7 @@ fn tracestate_set(ts: Tracestate&, key: const u8[:], val: const u8[:]) -> bool {
 
     var new_members: TracestateMember[..32] = [];
     var new_item = TracestateMember { .. };
-    new_item.key.append(key);
-    new_item.val.append(val);
+    guard new_item.key.try_append(key) && new_item.val.try_append(val) else { return false; }
     new_members.push(new_item);
 
     for i in ts.members.len {
@@ -255,5 +261,6 @@ fn tracestate_set(ts: Tracestate&, key: const u8[:], val: const u8[:]) -> bool {
     }
 
     ts.members = new_members;
+    ts.valid = true;
     return true;
 }

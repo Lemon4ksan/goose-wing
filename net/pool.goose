@@ -253,12 +253,23 @@ fn is_connection_healthy(
         return false;
     }
 
+    if conn.source_exhausted {
+        conn.no_new_exchanges = true;
+        if conn.active_allocations == 0 {
+            conn.transport.close();
+            release_hpack_slot(conn);
+            conn.rx_buf.clear();
+            conn.closed = true;
+        }
+        return false;
+    }
+
     // Active multiplexed streams on HTTP/2 or QUIC remain healthy while active
     if conn.active_allocations > 0 {
         return true;
     }
 
-    if conn.source_exhausted || (conn.protocol == NegotiatedProtocol.Http11 && conn.rx_buf.len > 0) {
+    if conn.protocol == NegotiatedProtocol.Http11 && conn.rx_buf.len > 0 {
         conn.transport.close();
         release_hpack_slot(conn);
         conn.rx_buf.clear();
@@ -276,18 +287,6 @@ fn is_connection_healthy(
         conn.no_new_exchanges = true;
         conn.closed = true;
         return false;
-    }
-
-    if do_extensive_checks || idle_duration_ns >= healthy_threshold_ns {
-        // Non-blocking check for received FIN (stream exhaustion)
-        if conn.source_exhausted {
-            conn.transport.close();
-            release_hpack_slot(conn);
-            conn.rx_buf.clear();
-            conn.no_new_exchanges = true;
-            conn.closed = true;
-            return false;
-        }
     }
 
     return true;
@@ -473,18 +472,13 @@ fn find_group_index(pool: const StreamPool&, key: const PoolKey&) -> i32 {
 
 // Finds an existing connection group or creates a new one using single-pass GetOrPut.
 fn find_or_create_group(pool: StreamPool&, key: const PoolKey&) -> i32 {
+    guard !net_internal::is_pool_key_overflowed(key) else { return -1; }
     let kh = pool_key_hash(key);
     var probe = core::flat_index_get_or_put(pool.group_index[..], kh);
     if probe.found {
-        if probe.slot_idx >= 0 && probe.slot_idx < pool.groups.len {
-            if pool.groups[probe.slot_idx].key.pool_key_equals(key) {
-                return probe.slot_idx;
-            }
-        }
-        for &grp, idx in pool.groups {
-            if grp.key_hash == kh && grp.key.pool_key_equals(key) {
-                return idx as i32;
-            }
+        let existing = net_internal::find_group_slot_by_hash(pool, key, kh, probe.slot_idx);
+        if existing >= 0 {
+            return existing;
         }
     }
     if pool.groups.len >= pool.groups.cap && reclaim_idle_origin_groups(pool) > 0 {
@@ -528,6 +522,7 @@ fn can_allocate_group_socket(
     key:            const PoolKey&,
     respect_limits: RespectLimits = RespectLimits.Enabled,
 ) -> bool {
+    guard !net_internal::is_pool_key_overflowed(key) else { return false; }
     guard respect_limits == RespectLimits.Enabled else { return true; }
     guard net_internal::enforce_host_socket_quota(pool, key) else { return false; }
     guard net_internal::enforce_group_socket_quota(pool, key) else { return false; }
@@ -559,7 +554,7 @@ fn acquire_pooled_connection(
     now_ns:              i64,
     do_extensive_checks: bool = false,
 ) -> i32, bool {
-    guard !pool.disable_keepalive else { return -1, false; }
+    guard !pool.disable_keepalive && !net_internal::is_pool_key_overflowed(key) else { return -1, false; }
     // 1. Direct pool match for exact key
     for i in pool.conns.len {
         let cid, ok = net_internal::try_acquire_direct_conn(pool, pool.conns[i], key, now_ns, do_extensive_checks);
@@ -594,16 +589,9 @@ fn register_connection(
     now_ns:         i64,
     respect_limits: RespectLimits = RespectLimits.Enabled,
 ) -> i32 {
-    guard resolved_ip.len <= 64 else { return -1; }
+    guard resolved_ip.len <= 64 && !net_internal::is_pool_key_overflowed(key) else { return -1; }
     guard can_allocate_group_socket(pool, key, respect_limits) else { return -1; }
-    if pool.find_group_index(key) < 0 && pool.groups.len >= pool.groups.cap {
-        let _ = reclaim_idle_origin_groups(pool);
-        while pool.groups.len >= pool.groups.cap {
-            guard net_internal::evict_oldest_idle_connection(pool, now_ns) else { break; }
-            let _ = reclaim_idle_origin_groups(pool);
-        }
-    }
-    guard pool.find_group_index(key) >= 0 || pool.groups.len < pool.groups.cap else { return -1; }
+    guard net_internal::ensure_group_table_capacity(pool, key, now_ns) else { return -1; }
     if respect_limits == RespectLimits.Enabled && pool.conns.len >= pool.socket_soft_cap {
         let _ = net_internal::evict_oldest_idle_connection(pool, now_ns);
     }
@@ -726,7 +714,7 @@ fn release_connection_or_handoff(
             if net_internal::try_handoff_to_group_waiter(pool, c, out_waiter) {
                 return true, true;
             }
-            c.active_allocations = core::sub_sat_i64(c.active_allocations, 1) as i32;
+            c.active_allocations -= 1;
             if c.active_allocations == 0 {
                 net_internal::finalize_idle_or_draining_conn(pool, c, now_ns);
             }
@@ -737,10 +725,19 @@ fn release_connection_or_handoff(
 }
 
 // Releases an active allocation back to the pool, transitioning to idle when count reaches 0.
+// Does not pop queued `WantConn` waiters; use `release_connection_or_handoff` to hand off to waiters.
 fn release_connection(pool: StreamPool&, conn_id: i32, now_ns: i64) -> bool {
-    var dummy_waiter = WantConn { .. };
-    let ok_rel, _ = release_connection_or_handoff(pool, conn_id, now_ns, dummy_waiter);
-    return ok_rel;
+    for &c in pool.conns {
+        if c.conn_id == conn_id && !c.closed {
+            guard c.active_allocations > 0 else { return false; }
+            c.active_allocations -= 1;
+            if c.active_allocations == 0 {
+                net_internal::finalize_idle_or_draining_conn(pool, c, now_ns);
+            }
+            return true;
+        }
+    }
+    return false;
 }
 
 // ---- HTTPS ALPN Probe Gate & Connection Lifecycle Guards -------------------

@@ -191,7 +191,8 @@ fn rio_release_address_buf(pool: RioAddressPool&, slot_idx: i32) -> bool {
 
 // Enqueues a registered buffer slice into a Windows RIO Request Queue (`RIOSend`).
 fn rio_submit_send(rq_id: u64, desc: const RioBufferDescriptor&, req_context: u64 = 0) -> i32 {
-    guard rq_id != 0 && desc.is_registered && desc.buffer_id != 0 && desc.length > 0 else {
+    guard rq_id != 0 && desc.is_registered && desc.buffer_id != 0 && desc.length > 0 &&
+          desc.offset <= 0xFFFFFFFF else {
         return -1;
     }
     return native_rio_post_send(rq_id, desc.buffer_id, desc.offset as u32, desc.length, req_context);
@@ -199,7 +200,8 @@ fn rio_submit_send(rq_id: u64, desc: const RioBufferDescriptor&, req_context: u6
 
 // Enqueues a registered buffer slice into a Windows RIO Request Queue (`RIOReceive`).
 fn rio_submit_recv(rq_id: u64, desc: const RioBufferDescriptor&, req_context: u64 = 0) -> i32 {
-    guard rq_id != 0 && desc.is_registered && desc.buffer_id != 0 && desc.length > 0 else {
+    guard rq_id != 0 && desc.is_registered && desc.buffer_id != 0 && desc.length > 0 &&
+          desc.offset <= 0xFFFFFFFF else {
         return -1;
     }
     return native_rio_post_recv(rq_id, desc.buffer_id, desc.offset as u32, desc.length, req_context);

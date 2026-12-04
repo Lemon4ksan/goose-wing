@@ -207,44 +207,45 @@ fn format_proxy_v1<B>(hdr: const ProxyHeader&, out: B&) -> bool {
 // ---- PROXY Protocol v2 Parser & Serializer (Binary) ----------------------
 
 // Parses SSL TLV and its sub-TLVs (HAProxy §2.2).
+// Always resets output from a clean `ProxySslInfo` and commits only on full success.
 //
 // Example:
 //   val = "\x01\x00\x00\x00\x00\x21\x00\x07TLSv1.3"
 //   returns: ok = true, ssl.has_ssl = true, ssl.version = "TLSv1.3"
 fn parse_proxy_v2_ssl_tlv(val: const u8[:], ssl: ProxySslInfo&) -> bool {
-    let saved_ssl = ssl;
-    var committed = false;
-    defer if !committed { ssl = saved_ssl; };
     guard val.len >= 5 else { return false; }
-    ssl.has_ssl = true;
-    ssl.client_flags = val[0];
-    ssl.verify_result = core::read_be_u32(val, 1);
+    var parsed = ProxySslInfo {
+        has_ssl:       true,
+        client_flags:  val[0],
+        verify_result: core::read_be_u32(val, 1),
+        ..
+    };
 
     var sub_offset: i64 = 5;
-    while core::add_sat_i64(sub_offset, 3) <= val.len {
+    while sub_offset <= val.len - 3 {
         let sub_type = val[sub_offset];
-        let sub_len_u16 = core::read_be_u16(val, core::add_sat_i64(sub_offset, 1));
-        let sub_len = sub_len_u16 as i64;
-        let sub_start = core::add_sat_i64(sub_offset, 3);
-        let sub_end = core::add_sat_i64(sub_start, sub_len);
-        guard sub_end <= val.len else { return false; }
+        let sub_len = core::read_be_u16(val, sub_offset + 1) as i64;
+        let sub_start = sub_offset + 3;
+        guard sub_len <= val.len - sub_start else { return false; }
+        let sub_end = sub_start + sub_len;
 
         let sub_val = val[sub_start..sub_end];
         if sub_type == net_internal::PP2_SUBTYPE_SSL_VERSION {
-            guard ssl.version.try_set(sub_val) else { return false; }
+            guard parsed.version.try_set(sub_val) else { return false; }
         } else if sub_type == net_internal::PP2_SUBTYPE_SSL_CN {
-            guard ssl.client_cn.try_set(sub_val) else { return false; }
+            guard parsed.client_cn.try_set(sub_val) else { return false; }
         } else if sub_type == net_internal::PP2_SUBTYPE_SSL_CIPHER {
-            guard ssl.cipher.try_set(sub_val) else { return false; }
+            guard parsed.cipher.try_set(sub_val) else { return false; }
         } else if sub_type == net_internal::PP2_SUBTYPE_SSL_SIG_ALG {
-            guard ssl.sig_alg.try_set(sub_val) else { return false; }
+            guard parsed.sig_alg.try_set(sub_val) else { return false; }
         } else if sub_type == net_internal::PP2_SUBTYPE_SSL_KEY_ALG {
-            guard ssl.key_alg.try_set(sub_val) else { return false; }
+            guard parsed.key_alg.try_set(sub_val) else { return false; }
         }
         sub_offset = sub_end;
     }
-    committed = sub_offset == val.len;
-    return committed;
+    guard sub_offset == val.len else { return false; }
+    ssl = parsed;
+    return true;
 }
 
 // Parses an incoming PROXY v2 binary header (HAProxy §2.2).

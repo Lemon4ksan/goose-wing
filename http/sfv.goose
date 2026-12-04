@@ -518,9 +518,12 @@ fn sf_dict_has_key(dict_str: const u8[:], key: const u8[:]) -> bool {
 // ---- Serialization Helpers -----------------------------------------------
 
 // Decimal serialization per RFC 8941 Section 4.1.5
-fn serialize_sfv_decimal<B>(scaled_milli: i64, out: B&) {
+fn serialize_sfv_decimal<B>(scaled_milli: i64, out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
     if scaled_milli < 0 {
-        out.push('-');
+        guard out.try_push('-' as u8) else { return false; }
     }
     let abs_milli = if scaled_milli < 0 {
         core::sub_sat_i64(0, scaled_milli)
@@ -541,22 +544,26 @@ fn serialize_sfv_decimal<B>(scaled_milli: i64, out: B&) {
     padded.append(raw_digits[..]);
 
     let split_idx = core::sub_sat_i64(padded.len, 3);
-    out.append(padded[..split_idx]);
-    out.push('.');
     let frac_full = padded[split_idx..];
     let frac_t1, _ = frac_full.strip_suffix("0");
     let frac_t2, _ = frac_t1.strip_suffix("0");
-    out.append(frac_t2);
+    guard out.try_append(padded[..split_idx]) &&
+          out.try_push('.' as u8) &&
+          out.try_append(frac_t2) else {
+        return false;
+    }
+    committed = true;
+    return true;
 }
 
 inline fn sf_serialize_item<B>(kind: SfType.Integer, item: const SfItem&, out: B&) -> bool {
-    item.int_val.format_i64_dec(out);
-    return true;
+    var num_buf: u8[..32] = [];
+    item.int_val.format_i64_dec(num_buf);
+    return out.try_append(num_buf[..]);
 }
 
 inline fn sf_serialize_item<B>(kind: SfType.Decimal, item: const SfItem&, out: B&) -> bool {
-    serialize_sfv_decimal(item.int_val, out);
-    return true;
+    return serialize_sfv_decimal(item.int_val, out);
 }
 
 inline fn sf_serialize_item<B>(kind: SfType.Boolean, item: const SfItem&, out: B&) -> bool {
@@ -567,6 +574,33 @@ inline fn sf_serialize_item<B>(kind: SfType.Token, item: const SfItem&, out: B&)
     return out.try_append(item.str_val);
 }
 
+// Serializes one SFV String byte or pre-escaped sequence at `i` and advances `i`.
+//
+// Example:
+//   s = "a\"b", i = 1 -> appends "\\\"", advances i to 2, returns true
+inline fn serialize_sf_string_step<B>(s: const u8[:], i: i64&, out: B&) -> bool {
+    let ch = s[i];
+    guard core::is_ascii_printable(ch) else { return false; }
+    if ch == '\\' {
+        if i + 1 < s.len && (s[i + 1] == '"' || s[i + 1] == '\\') {
+            guard out.try_push('\\' as u8) && out.try_push(s[i + 1]) else { return false; }
+            i += 2;
+            return true;
+        }
+        guard out.try_append("\\\\") else { return false; }
+        i += 1;
+        return true;
+    }
+    if ch == '"' {
+        guard out.try_append("\\\"") else { return false; }
+        i += 1;
+        return true;
+    }
+    guard out.try_push(ch) else { return false; }
+    i += 1;
+    return true;
+}
+
 inline fn sf_serialize_item<B>(kind: SfType.String, item: const SfItem&, out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;
@@ -574,25 +608,7 @@ inline fn sf_serialize_item<B>(kind: SfType.String, item: const SfItem&, out: B&
     guard out.try_push('"' as u8) else { return false; }
     var i: i64 = 0;
     while i < item.str_val.len {
-        let ch = item.str_val[i];
-        guard core::is_ascii_printable(ch) else { return false; }
-        if ch == '\\' {
-            if i + 1 < item.str_val.len && (item.str_val[i + 1] == '"' || item.str_val[i + 1] == '\\') {
-                guard out.try_push('\\' as u8) && out.try_push(item.str_val[i + 1]) else { return false; }
-                i += 2;
-                continue;
-            }
-            guard out.try_append("\\\\") else { return false; }
-            i += 1;
-            continue;
-        }
-        if ch == '"' {
-            guard out.try_append("\\\"") else { return false; }
-            i += 1;
-            continue;
-        }
-        guard out.try_push(ch) else { return false; }
-        i += 1;
+        guard serialize_sf_string_step(item.str_val, i, out) else { return false; }
     }
     guard out.try_push('"' as u8) else { return false; }
     committed = true;
@@ -609,9 +625,10 @@ inline fn sf_serialize_item<B>(kind: SfType.Binary, item: const SfItem&, out: B&
 }
 
 inline fn sf_serialize_item<B>(kind: SfType.Date, item: const SfItem&, out: B&) -> bool {
-    guard out.try_push('@' as u8) else { return false; }
-    item.int_val.format_i64_dec(out);
-    return true;
+    var num_buf: u8[..32] = [];
+    num_buf.push('@' as u8);
+    item.int_val.format_i64_dec(num_buf);
+    return out.try_append(num_buf[..]);
 }
 
 inline fn sf_serialize_item<B>(kind: SfType.DisplayString, item: const SfItem&, out: B&) -> bool {
@@ -627,54 +644,51 @@ fn sf_serialize_item<B>(item: const SfItem&, out: B&) -> bool {
     return sf_serialize_item(item.kind, item, out);
 }
 
-fn sf_serialize_parameters<B>(params: const SfParameter[:], out: B&) {
+fn sf_serialize_parameters<B>(params: const SfParameter[:], out: B&) -> bool {
     let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
     for &p in params {
         guard out.try_push(';' as u8) && out.try_append(p.key) else {
-            out.resize(saved_len);
-            return;
+            return false;
         }
         if p.item.kind == SfType.Boolean && p.item.bool_val {
             // omit "= ?1" per RFC 8941 Section 4.1.1.2
             continue;
         }
         guard out.try_push('=' as u8) && sf_serialize_item(p.item, out) else {
-            out.resize(saved_len);
-            return;
+            return false;
         }
     }
+    committed = true;
+    return true;
 }
 
-fn sf_serialize_dict_entry<B>(entry: const SfDictEntry&, out: B&) {
-    let saved_len = out.len;
-    guard out.try_append(entry.key) else { return; }
-    if entry.is_inner_list {
-        guard out.try_append("=(") else {
-            out.resize(saved_len);
-            return;
+inline fn sf_serialize_inner_list<B>(items: const SfItem[:], out: B&) -> bool {
+    guard out.try_append("=(") else { return false; }
+    for idx in items.len {
+        if idx > 0 {
+            guard out.try_push(' ' as u8) else { return false; }
         }
-        for idx in entry.inner_items.len {
-            if idx > 0 && !out.try_push(' ' as u8) {
-                out.resize(saved_len);
-                return;
-            }
-            guard sf_serialize_item(entry.inner_items[idx], out) else {
-                out.resize(saved_len);
-                return;
-            }
-            http_internal::sf_serialize_item_params(entry.inner_items[idx].params[..], out);
-        }
-        guard out.try_push(')' as u8) else {
-            out.resize(saved_len);
-            return;
-        }
-    } else if entry.item.kind == SfType.Boolean && entry.item.bool_val {
-        // omit "=?1" for default boolean true dictionary keys
-    } else {
-        guard out.try_push('=' as u8) && sf_serialize_item(entry.item, out) else {
-            out.resize(saved_len);
-            return;
+        guard sf_serialize_item(items[idx], out) &&
+              http_internal::sf_serialize_item_params(items[idx].params[..], out) else {
+            return false;
         }
     }
-    sf_serialize_parameters(entry.params[..], out);
+    return out.try_push(')' as u8);
+}
+
+fn sf_serialize_dict_entry<B>(entry: const SfDictEntry&, out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard out.try_append(entry.key) else { return false; }
+    if entry.is_inner_list {
+        guard sf_serialize_inner_list(entry.inner_items[..], out) else { return false; }
+    } else if !(entry.item.kind == SfType.Boolean && entry.item.bool_val) {
+        guard out.try_push('=' as u8) && sf_serialize_item(entry.item, out) else { return false; }
+    }
+    guard sf_serialize_parameters(entry.params[..], out) else { return false; }
+    committed = true;
+    return true;
 }

@@ -188,20 +188,57 @@ fn decode_http_datagram(wire: const u8[:]) -> u64, u64, const u8[:], bool {
 
 // ---- MASQUE CONNECT-UDP (RFC 9298) --------------------------------------
 
-// Formats a MASQUE URI template path for target host and port (RFC 9298 Section 2):
-// e.g. `/.well-known/masque/udp/1.1.1.1/53/`
-fn format_connect_udp_path<B>(out: B&, target_host: const u8[:], target_port: u16) {
-    out.append("/.well-known/masque/udp/");
-    for b in target_host {
-        if b == ':' {
-            out.append("%3A");
-        } else {
-            out.push(b);
-        }
+inline fn append_connect_udp_encoded_ipv6<B>(out: B&, ipv6_raw: const u8[:]) -> bool {
+    for b in ipv6_raw {
+        let ok_b = if b == ':' { out.try_append("%3A") } else { out.try_push(b) };
+        guard ok_b else { return false; }
     }
-    out.push('/');
-    target_port.format_u64_dec(out);
-    out.push('/');
+    return true;
+}
+
+inline fn append_validated_connect_udp_host<B>(out: B&, target_host: const u8[:]) -> bool {
+    guard target_host.len > 0 else { return false; }
+    if target_host.contains_byte(':') {
+        guard !target_host.contains_byte('%') else { return false; }
+        let _, ok_v6 = core::parse_ipv6_addr(target_host);
+        guard ok_v6 else { return false; }
+        return append_connect_udp_encoded_ipv6(out, target_host);
+    }
+    if target_host.contains_byte('%') {
+        var decoded: u8[..256] = [];
+        guard net_internal::decode_connect_udp_target_host(target_host, decoded) &&
+              decoded[..].contains_byte(':') else {
+            return false;
+        }
+        return append_connect_udp_encoded_ipv6(out, decoded[..]);
+    }
+    for b in target_host {
+        guard core::is_uri_unreserved(b) else { return false; }
+    }
+    return out.try_append(target_host);
+}
+
+// Formats a MASQUE URI template path for target host and port (RFC 9298 Section 2).
+// Rejects invalid hosts, port 0, or capacity overflow, rolling back `out` on failure.
+//
+// Example:
+//   target_host = "1.1.1.1", target_port = 53
+//   returns: true, out = "/.well-known/masque/udp/1.1.1.1/53/"
+fn format_connect_udp_path<B>(out: B&, target_host: const u8[:], target_port: u16) -> bool {
+    guard target_port > 0 else { return false; }
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard out.try_append("/.well-known/masque/udp/") &&
+          append_validated_connect_udp_host(out, target_host) &&
+          out.try_push('/') else {
+        return false;
+    }
+    var port_buf: u8[..16] = [];
+    (target_port as u64).format_u64_dec(port_buf);
+    guard out.try_append(port_buf[..]) && out.try_push('/') else { return false; }
+    committed = true;
+    return true;
 }
 
 // Parses a MASQUE CONNECT-UDP URI template path into (host, port, ok) (RFC 9298 Section 3).
@@ -434,6 +471,7 @@ struct MasqueTunnelConfig {
     target_host:        u8[..256]          = [],
     target_port:        u16                = 53,
     use_quic_datagrams: bool               = true,
+    valid:              bool               = true,
 }
 
 struct MasqueTunnelSession {
@@ -462,11 +500,15 @@ fn new_connect_udp_tunnel(
         state:             MasqueTunnelState.Idle,
         ..
     };
-    let _ = s.config.proxy_url.try_append(proxy_url);
     s.config.mode = MasqueProtocolMode.ConnectUdp;
-    let _ = s.config.target_host.try_append(target_host);
     s.config.target_port = target_port;
     s.config.use_quic_datagrams = use_datagrams;
+    if !s.config.proxy_url.try_append(proxy_url) || !s.config.target_host.try_append(target_host) {
+        s.config.proxy_url.clear();
+        s.config.target_host.clear();
+        s.config.valid = false;
+        s.state = MasqueTunnelState.Failed;
+    }
     return s;
 }
 
@@ -481,55 +523,73 @@ fn new_connect_ip_tunnel(
         state:             MasqueTunnelState.Idle,
         ..
     };
-    let _ = s.config.proxy_url.try_append(proxy_url);
     s.config.mode = MasqueProtocolMode.ConnectIp;
     s.config.use_quic_datagrams = use_datagrams;
+    if !s.config.proxy_url.try_append(proxy_url) {
+        s.config.proxy_url.clear();
+        s.config.valid = false;
+        s.state = MasqueTunnelState.Failed;
+    }
     return s;
 }
 
-// Builds the HTTP Extended CONNECT request headers and path for MASQUE handshake (RFC 9298 & RFC 9484)
-fn build_masque_connect_request(
+inline fn format_masque_proxy_authority(
+    proxy_url:  const u8[:],
+    scheme_buf: u8[..16]&,
+    auth_buf:   u8[..264]&,
+) -> bool {
+    let view, _ = core::parse_url_view(proxy_url);
+    guard view.valid && view.scheme.len > 0 && view.host.len > 0 else { return false; }
+    guard scheme_buf.try_append(view.scheme) && auth_buf.try_append(view.host) else { return false; }
+    if view.port > 0 {
+        var port_buf: u8[..16] = [];
+        view.port.format_i64_dec(port_buf);
+        guard auth_buf.try_push(':') && auth_buf.try_append(port_buf[..]) else { return false; }
+    }
+    return true;
+}
+
+// Builds the HTTP Extended CONNECT request headers and path for MASQUE handshake (RFC 9298 & RFC 9484).
+// Clears outputs and returns false on invalid tunnel config, unparseable proxy_url, or buffer overflow.
+fn build_masque_connect_request<B>(
     tunnel:      const MasqueTunnelSession&,
     out_headers: http::HeaderMap&,
-    out_path:    u8[..256]&,
-) {
+    out_path:    B&,
+) -> bool {
+    var committed = false;
+    defer if !committed {
+        out_headers.clear();
+        out_path.clear();
+    };
     out_headers.clear();
     out_path.clear();
+    guard tunnel.config.valid && tunnel.state != MasqueTunnelState.Failed else { return false; }
+
     if tunnel.config.mode == MasqueProtocolMode.ConnectUdp {
-        format_connect_udp_path(out_path, tunnel.config.target_host[..], tunnel.config.target_port);
-    } else {
-        out_path.append("/.well-known/masque/ip/");
-    }
-
-    let view, err = core::parse_url_view(tunnel.config.proxy_url[..]);
-    var scheme_buf: u8[..16]  = [];
-    var auth_buf:   u8[..256] = [];
-    if view.valid && view.scheme.len > 0 {
-        let _ = scheme_buf.try_append(view.scheme);
-    } else {
-        scheme_buf.append("https");
-    }
-
-    if view.valid && view.host.len > 0 {
-        let _ = auth_buf.try_append(view.host);
-        if view.port > 0 && auth_buf.len <= 249 {
-            auth_buf.push(':');
-            view.port.format_i64_dec(auth_buf);
+        guard format_connect_udp_path(out_path, tunnel.config.target_host[..], tunnel.config.target_port) else {
+            return false;
         }
-    } else if tunnel.config.proxy_url.len > 0 {
-        let _ = auth_buf.try_append(tunnel.config.proxy_url[..]);
+    } else {
+        guard out_path.try_append("/.well-known/masque/ip/") else { return false; }
     }
+
+    var scheme_buf: u8[..16]  = [];
+    var auth_buf:   u8[..264] = [];
+    guard format_masque_proxy_authority(tunnel.config.proxy_url[..], scheme_buf, auth_buf) else { return false; }
 
     out_headers.set_header(":method", "CONNECT");
-    if tunnel.config.mode == MasqueProtocolMode.ConnectUdp {
-        out_headers.set_header(":protocol", rfc::MASQUE_PROTOCOL_CONNECT_UDP);
+    let proto_val = if tunnel.config.mode == MasqueProtocolMode.ConnectUdp {
+        rfc::MASQUE_PROTOCOL_CONNECT_UDP
     } else {
-        out_headers.set_header(":protocol", rfc::MASQUE_PROTOCOL_CONNECT_IP);
-    }
+        rfc::MASQUE_PROTOCOL_CONNECT_IP
+    };
+    out_headers.set_header(":protocol", proto_val);
     out_headers.set_header(":scheme", scheme_buf[..]);
     out_headers.set_header(":authority", auth_buf[..]);
     out_headers.set_header(":path", out_path[..]);
     out_headers.set_header("capsule-protocol", rfc::MASQUE_CAPSULE_VALUE);
+    committed = true;
+    return true;
 }
 
 // Sends a packet through the tunnel: either as a QUIC DATAGRAM frame or as an in-stream DATAGRAM capsule.

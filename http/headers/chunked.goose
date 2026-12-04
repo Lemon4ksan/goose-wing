@@ -36,6 +36,11 @@ inline fn is_chunk_overhead_excessive(total_read: i64, total_overhead: i64) -> b
            core::sub_sat_i64(total_read, total_overhead) < (total_read >> 2);
 }
 
+// RFC 9110 Section 5.6.4: Quoted Strings - Valid qdtext/quoted-pair byte (HTAB, SP..~ or obs-text).
+checkfree inline fn is_valid_quoted_string_byte(b: u8) -> bool {
+    return b == '\t' || (b >= 0x20 && b != 0x7F);
+}
+
 // Parses a quoted string value in a chunk extension.
 // Advances cursor past the closing quote.
 //
@@ -45,14 +50,13 @@ inline fn is_chunk_overhead_excessive(total_read: i64, total_overhead: i64) -> b
 checkfree fn parse_chunk_ext_quoted_val(s: const u8[:], cursor: i64&) -> bool {
     var pos = cursor;
     guard pos >= 0 && pos < s.len else { return false; }
+    guard s[pos] == '"' else { return false; }
     pos++; // skip opening quote
     while pos < s.len {
         let qc = s[pos];
         if qc == '\\' {
             let tail = s[pos..];
-            guard tail.len >= 2 else { return false; }
-            let esc = tail[1];
-            guard esc == '\t' || (esc >= 0x20 && esc <= 0x7E) || esc >= 0x80 else { return false; }
+            guard tail.len >= 2 && is_valid_quoted_string_byte(tail[1]) else { return false; }
             pos += 2;
             continue;
         }
@@ -61,6 +65,7 @@ checkfree fn parse_chunk_ext_quoted_val(s: const u8[:], cursor: i64&) -> bool {
             cursor = pos;
             return true;
         }
+        guard is_valid_quoted_string_byte(qc) else { return false; }
         pos++;
     }
     return false;

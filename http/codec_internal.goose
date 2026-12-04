@@ -115,6 +115,19 @@ fn bhttp_encode_tail(map: const http::HeaderMap&, body: const u8[:], out: u8[..8
     return true;
 }
 
+inline fn is_valid_bhttp_regular_field(
+    headers: http::HeaderMap&,
+    name:    const u8[:],
+    val:     const u8[:],
+) -> bool {
+    guard !is_disallowed_bhttp_connection_header(name, val) else { return false; }
+    if name.eq_ascii_fold("host") {
+        let host_err = http::validate_host_header_conflict(headers, val, headers.has_header("host"));
+        guard http::is_ok(host_err) else { return false; }
+    }
+    return true;
+}
+
 // Parses one field line at idx within the bounded view `sec`, appending it to
 // `headers`. Enforces name length >= 1, bounds, pseudo-field ordering, and
 // rejects the reserved pseudo-fields (RFC 9292 Section 3.6).
@@ -141,18 +154,13 @@ fn bhttp_decode_field_line(
     let val_end = scan + (val_len as i64);
     let val = sec[scan..val_end];
 
+    guard http::is_valid_header_name_h2(name) && http::is_valid_header_value(val) else { return false; }
     if name[0] == ':' {
         // Pseudo-fields must precede regular fields; reserved names are invalid (Section 3.6).
-        guard !seen_regular else { return false; }
-        guard !rfc::bhttp_is_reserved_pseudo(name) else { return false; }
-        guard http::is_valid_header_name_h2(name) && http::is_valid_header_value(val) else { return false; }
+        guard !seen_regular && !rfc::bhttp_is_reserved_pseudo(name) else { return false; }
     } else {
         seen_regular = true;
-        guard http::is_valid_header_name_h2(name) &&
-              http::is_valid_header_value(val) &&
-              !is_disallowed_bhttp_connection_header(name, val) else {
-            return false;
-        }
+        guard is_valid_bhttp_regular_field(headers, name, val) else { return false; }
     }
     guard headers.append_header(name, val) else { return false; }
     idx = val_end;
@@ -236,6 +244,14 @@ inline fn is_valid_bhttp_uri_part(s: const u8[:]) -> bool {
     return true;
 }
 
+inline fn is_valid_bhttp_authority(s: const u8[:]) -> bool {
+    for b in s {
+        let forbidden = b <= 0x20 || b >= 0x7F || b == '/' || b == '?' || b == '#' || b == '@' || b == ',';
+        guard !forbidden else { return false; }
+    }
+    return true;
+}
+
 // RFC 9292 Section 3.4: Request Control Data - Scheme follows RFC 3986 ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
 inline fn is_valid_bhttp_scheme(s: const u8[:]) -> bool {
     guard s.len > 0 && s.len <= 16 && core::is_ascii_alpha(s[0]) else { return false; }
@@ -315,10 +331,10 @@ inline fn validate_bhttp_decoded_control(
 ) -> bool {
     if method == "CONNECT" {
         return scheme.len == 0 && path.len == 0 &&
-               authority.len > 0 && authority.len <= 256 && is_valid_bhttp_uri_part(authority);
+               authority.len > 0 && authority.len <= 256 && is_valid_bhttp_authority(authority);
     }
     return is_valid_bhttp_scheme(scheme) &&
-           authority.len <= 256 && is_valid_bhttp_uri_part(authority) &&
+           authority.len <= 256 && is_valid_bhttp_authority(authority) &&
            path.len > 0 && path.len <= 2048 && is_valid_bhttp_uri_part(path);
 }
 

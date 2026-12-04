@@ -90,9 +90,12 @@ struct IoLinkSlot {
     accept_armed:     bool          = false,
     connect_armed:    bool          = false,
     poll_w_armed:     bool          = false,
+    poll_w_canceling: bool          = false,
     eof_received:     bool          = false,
     write_shut:       bool          = false,
     virtual_eof_sent: bool          = false,
+    tx_sent_off:      u16           = 0,
+    tx_pending_len:   u16           = 0,
 }
 
 struct HostTimer {
@@ -352,6 +355,42 @@ inline fn cancel_uring_op_tag(uring_fd: i64, op: u64, gen: u16, slot: i64) {
     let _ = uring_submit_sqes(uring_fd, b[..]);
 }
 
+inline fn sync_uring_rx_interest(host: net::Host&, slot: i64, fd: i32, gen: u16, want_r: bool) {
+    if want_r && !host.links[slot].rx_armed && !host.links[slot].rx_canceling {
+        var sqe = UringSqe { .. };
+        uring_prep_sqe_recv_multishot(
+            sqe, fd, HOST_URING_PBUF_BGID, host_uring_tag(HOST_URING_OP_RECV, gen, slot),
+        );
+        var b: UringSqe[1] = [sqe];
+        if uring_submit_sqes(host.uring_fd, b[..]) > 0 {
+            host.links[slot].rx_armed = true;
+        }
+        return;
+    }
+    if !want_r && host.links[slot].rx_armed && !host.links[slot].rx_canceling {
+        cancel_uring_op_tag(host.uring_fd, HOST_URING_OP_RECV, gen, slot);
+        host.links[slot].rx_canceling = true;
+    }
+}
+
+inline fn sync_uring_tx_interest(host: net::Host&, slot: i64, fd: i32, gen: u16, want_w: bool) {
+    let can_arm_w = want_w && !host.links[slot].poll_w_armed && !host.links[slot].poll_w_canceling &&
+        !host.links[slot].tx_inflight && !host.links[slot].tx_notif_pending;
+    if can_arm_w {
+        var sqe = UringSqe { .. };
+        uring_prep_poll_add(sqe, fd, 4, host_uring_tag(HOST_URING_OP_POLL_W, gen, slot));
+        var b: UringSqe[1] = [sqe];
+        if uring_submit_sqes(host.uring_fd, b[..]) > 0 {
+            host.links[slot].poll_w_armed = true;
+        }
+        return;
+    }
+    if !want_w && host.links[slot].poll_w_armed && !host.links[slot].poll_w_canceling {
+        cancel_uring_op_tag(host.uring_fd, HOST_URING_OP_POLL_W, gen, slot);
+        host.links[slot].poll_w_canceling = true;
+    }
+}
+
 fn sync_uring_slot_interest(host: net::Host&, slot: i64, new_mask: u32) {
     let gen = host.links[slot].gen;
     let fd = host.links[slot].fd as i32;
@@ -380,32 +419,9 @@ fn sync_uring_slot_interest(host: net::Host&, slot: i64, new_mask: u32) {
         host.links[slot].epoll_mask = net::EPOLL_WRITE;
         return;
     }
-    let want_r = (new_mask & net::EPOLL_READ) != 0;
-    if want_r && !host.links[slot].rx_armed && !host.links[slot].rx_canceling {
-        var sqe = UringSqe { .. };
-        uring_prep_sqe_recv_multishot(
-            sqe, fd, HOST_URING_PBUF_BGID, host_uring_tag(HOST_URING_OP_RECV, gen, slot),
-        );
-        var b: UringSqe[1] = [sqe];
-        if uring_submit_sqes(host.uring_fd, b[..]) > 0 {
-            host.links[slot].rx_armed = true;
-        }
-    } else if !want_r && host.links[slot].rx_armed && !host.links[slot].rx_canceling {
-        cancel_uring_op_tag(host.uring_fd, HOST_URING_OP_RECV, gen, slot);
-        host.links[slot].rx_canceling = true;
-    }
-    let want_w = (new_mask & net::EPOLL_WRITE) != 0;
-    if want_w && !host.links[slot].poll_w_armed && !host.links[slot].tx_inflight &&
-        !host.links[slot].tx_notif_pending {
-        var sqe = UringSqe { .. };
-        uring_prep_poll_add(sqe, fd, 4, host_uring_tag(HOST_URING_OP_POLL_W, gen, slot));
-        var b: UringSqe[1] = [sqe];
-        if uring_submit_sqes(host.uring_fd, b[..]) > 0 {
-            host.links[slot].poll_w_armed = true;
-        }
-    } else if !want_w && host.links[slot].poll_w_armed {
-        cancel_uring_op_tag(host.uring_fd, HOST_URING_OP_POLL_W, gen, slot);
-    }
+    sync_uring_rx_interest(host, slot, fd, gen, (new_mask & net::EPOLL_READ) != 0);
+    let want_w = (new_mask & net::EPOLL_WRITE) != 0 || host.links[slot].tx_pending_len > 0;
+    sync_uring_tx_interest(host, slot, fd, gen, want_w);
     host.links[slot].epoll_mask = new_mask;
 }
 
@@ -632,8 +648,29 @@ inline fn post_rio_slot_recv(host: net::Host&, slot: i64) -> bool {
     return true;
 }
 
+fn rearm_uring_partial_tx(host: net::Host&, slot: i64) -> i32 {
+    let rem = host.links[slot].tx_pending_len as i64;
+    guard rem > 0 else { return 1; }
+    let tx_base = host_rio_tx_offset(slot) as i64;
+    let tx_start = core::add_sat_i64(tx_base, host.links[slot].tx_sent_off);
+    let tx_end = core::add_sat_i64(tx_start, rem);
+    guard tx_start >= 0 && tx_end <= host.accel_slab.len && host.uring_fd >= 0 else { return -1; }
+    var sqe = UringSqe { .. };
+    let tx_tag = host_uring_tag(HOST_URING_OP_SEND, host.links[slot].gen, slot);
+    uring_prep_send_slice(sqe, host.links[slot].fd as i32, host.accel_slab[tx_start..tx_end], tx_tag);
+    var b: UringSqe[1] = [sqe];
+    let sub_rc = uring_submit_sqes(host.uring_fd, b[..]);
+    if sub_rc == -11 || sub_rc == -16 {
+        sync_slot_interest(host, slot);
+        return 0;
+    }
+    guard sub_rc > 0 else { return -1; }
+    host.links[slot].tx_inflight = true;
+    return 1;
+}
+
 fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, core::IoError {
-    if host.links[slot].tx_inflight || host.links[slot].tx_notif_pending {
+    if host.links[slot].tx_inflight || host.links[slot].tx_notif_pending || host.links[slot].tx_pending_len > 0 {
         host.links[slot].want_write = true;
         return 0, core::IoError.WouldBlock;
     }
@@ -643,7 +680,7 @@ fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, co
     let tx_end = core::add_sat_i64(tx_off, chunk_len);
     guard tx_end <= host.accel_slab.len else { return 0, core::IoError.BufferFull; }
     for i in chunk_len {
-        host.accel_slab[core::add_sat_i64(tx_off, i)] = data[i];
+        host.accel_slab[tx_off + i] = data[i];
     }
     if host.links[slot].is_rio && host.links[slot].rio_rq != 0 {
         let rc = native_rio_post_send(
@@ -658,11 +695,14 @@ fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, co
         let sub_rc = uring_submit_sqes(host.uring_fd, b[..]);
         if sub_rc == -11 || sub_rc == -16 {
             host.links[slot].want_write = true;
+            sync_slot_interest(host, slot);
             return 0, core::IoError.WouldBlock;
         }
         guard sub_rc > 0 else { return 0, core::IoError.Closed; }
     }
     host.links[slot].tx_inflight = true;
+    host.links[slot].tx_sent_off = 0;
+    host.links[slot].tx_pending_len = chunk_len as u16;
     if chunk_len < data.len {
         host.links[slot].want_write = true;
         return chunk_len as i32, core::IoError.ShortWrite;

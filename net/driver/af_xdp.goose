@@ -45,9 +45,19 @@ extern fn native_af_xdp_close(xsk_fd: i64) = "wing_af_xdp_close";
 const XSK_LOOPBACK_MAX_SOCKETS: i64 = 16;
 const XSK_LOOPBACK_RING_CAP:    u64 = 64;
 const XSK_LOOPBACK_FD_BASE:     i64 = 0x40000000;
+const XSK_LOOPBACK_SLOT_MASK:   i64 = 0xFF;
+const XSK_LOOPBACK_GEN_SHIFT:   u32 = 8;
+const XSK_LOOPBACK_GEN_MASK:    i64 = 0xFFFFF;
+const XSK_NATIVE_MAX_SOCKETS:   i64 = 64;
+
+struct XskUmemRun {
+    off: u64 = 0,
+    cap: u64 = 0,
+}
 
 struct XskLoopbackSlot {
     active:     bool        = false,
+    gen:        u32         = 1,
     umem_off:   u64         = 0,
     umem_len:   u64         = 0,
     chunk_size: u32         = 0,
@@ -66,19 +76,168 @@ struct XskLoopbackSlot {
 }
 
 root struct XskLoopbackTable {
-    slots: XskLoopbackSlot[16] = [XskLoopbackSlot { .. }; 16],
-    umem:  u8[>..]             = [],
+    slots:     XskLoopbackSlot[16] = [XskLoopbackSlot { .. }; 16],
+    free_runs: XskUmemRun[..32]    = [],
+    umem:      u8[>..<]            = [],
 }
 
-var g_xsk_lb: XskLoopbackTable = XskLoopbackTable { .. };
+struct XskNativeSlot {
+    active: bool = false,
+    fd:     i64  = -1,
+    gen:    u32  = 1,
+}
+
+var g_xsk_lb:        XskLoopbackTable  = XskLoopbackTable { .. };
+var g_xsk_native:    XskNativeSlot[64] = [XskNativeSlot { .. }; 64];
+var g_xsk_next_ngen: u32               = 1;
+
+inline fn xsk_next_lb_gen(cur: u32) -> u32 {
+    if cur >= (XSK_LOOPBACK_GEN_MASK as u32) || cur == 0 {
+        return 1;
+    }
+    return cur + 1;
+}
+
+inline fn xsk_next_native_gen() -> u32 {
+    let g = g_xsk_next_ngen;
+    g_xsk_next_ngen = if g >= 0x7FFFFFFF { 1 } else { g + 1 };
+    return g;
+}
+
+inline fn xsk_is_loopback_fd(xsk_fd: i64) -> bool {
+    return xsk_fd >= XSK_LOOPBACK_FD_BASE;
+}
 
 fn xsk_lb_find_idx(xsk_fd: i64) -> i64 {
-    guard xsk_fd >= XSK_LOOPBACK_FD_BASE else { return -1; }
-    let idx = xsk_fd - XSK_LOOPBACK_FD_BASE;
-    guard idx >= 0 && idx < XSK_LOOPBACK_MAX_SOCKETS && g_xsk_lb.slots[idx].active else {
+    guard xsk_is_loopback_fd(xsk_fd) else { return -1; }
+    let rel = xsk_fd - XSK_LOOPBACK_FD_BASE;
+    let idx = rel & XSK_LOOPBACK_SLOT_MASK;
+    let gen = ((rel >> XSK_LOOPBACK_GEN_SHIFT) & XSK_LOOPBACK_GEN_MASK) as u32;
+    guard idx >= 0 && idx < XSK_LOOPBACK_MAX_SOCKETS else { return -1; }
+    guard gen != 0 && g_xsk_lb.slots[idx].active && g_xsk_lb.slots[idx].gen == gen else {
         return -1;
     }
     return idx;
+}
+
+fn xsk_native_register(fd: i64) -> u32, bool {
+    for i in XSK_NATIVE_MAX_SOCKETS {
+        if !g_xsk_native[i].active {
+            let gen = xsk_next_native_gen();
+            g_xsk_native[i] = XskNativeSlot { active: true, fd: fd, gen: gen };
+            return gen, true;
+        }
+    }
+    return 0, false;
+}
+
+fn xsk_native_is_valid(fd: i64, gen: u32) -> bool {
+    guard fd >= 0 && !xsk_is_loopback_fd(fd) else { return false; }
+    if gen == 0 {
+        return true;
+    }
+    for i in XSK_NATIVE_MAX_SOCKETS {
+        if g_xsk_native[i].active && g_xsk_native[i].fd == fd && g_xsk_native[i].gen == gen {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn xsk_native_release(fd: i64, gen: u32) -> bool {
+    guard fd >= 0 && !xsk_is_loopback_fd(fd) else { return false; }
+    if gen == 0 {
+        return true;
+    }
+    for i in XSK_NATIVE_MAX_SOCKETS {
+        if g_xsk_native[i].active && g_xsk_native[i].fd == fd && g_xsk_native[i].gen == gen {
+            g_xsk_native[i].active = false;
+            g_xsk_native[i].fd = -1;
+            return true;
+        }
+    }
+    return false;
+}
+
+inline fn xsk_remove_free_run(idx: i64) {
+    let last = g_xsk_lb.free_runs.len - 1;
+    guard idx >= 0 && idx <= last else { return; }
+    if idx != last {
+        g_xsk_lb.free_runs[idx] = g_xsk_lb.free_runs[last];
+    }
+    g_xsk_lb.free_runs.resize(last);
+}
+
+inline fn xsk_trim_umem_tail() {
+    var trimmed = true;
+    while trimmed {
+        trimmed = false;
+        let cur_len = g_xsk_lb.umem.len as u64;
+        for k in g_xsk_lb.free_runs.len {
+            let r = g_xsk_lb.free_runs[k];
+            if r.off <= cur_len && r.cap == (cur_len - r.off) {
+                g_xsk_lb.umem.resize(r.off as i64);
+                xsk_remove_free_run(k);
+                trimmed = true;
+                break;
+            }
+        }
+    }
+}
+
+fn xsk_lb_free_umem(off: u64, cap: u64) {
+    guard cap > 0 else { return; }
+    let end = core::add_sat_u64(off, cap);
+    var left_idx:  i64 = -1;
+    var right_idx: i64 = -1;
+    for k in g_xsk_lb.free_runs.len {
+        let r = g_xsk_lb.free_runs[k];
+        if left_idx < 0 && r.off <= off && r.cap == (off - r.off) {
+            left_idx = k;
+        } else if right_idx < 0 && end == r.off {
+            right_idx = k;
+        }
+    }
+    if left_idx >= 0 && right_idx >= 0 {
+        let r_cap = g_xsk_lb.free_runs[right_idx].cap;
+        g_xsk_lb.free_runs[left_idx].cap = core::add_sat_u64(
+            core::add_sat_u64(g_xsk_lb.free_runs[left_idx].cap, cap),
+            r_cap,
+        );
+        xsk_remove_free_run(right_idx);
+    } else if left_idx >= 0 {
+        g_xsk_lb.free_runs[left_idx].cap = core::add_sat_u64(g_xsk_lb.free_runs[left_idx].cap, cap);
+    } else if right_idx >= 0 {
+        g_xsk_lb.free_runs[right_idx].off = off;
+        g_xsk_lb.free_runs[right_idx].cap = core::add_sat_u64(g_xsk_lb.free_runs[right_idx].cap, cap);
+    } else {
+        let _ = g_xsk_lb.free_runs.try_push(XskUmemRun { off: off, cap: cap });
+    }
+    xsk_trim_umem_tail();
+}
+
+fn xsk_lb_alloc_umem(need: i64) -> u64 {
+    let need_u64 = need as u64;
+    for k in g_xsk_lb.free_runs.len {
+        guard g_xsk_lb.free_runs[k].cap >= need_u64 else { continue; }
+        let base_off = g_xsk_lb.free_runs[k].off;
+        if g_xsk_lb.free_runs[k].cap > need_u64 {
+            g_xsk_lb.free_runs[k].off = base_off + need_u64;
+            g_xsk_lb.free_runs[k].cap = g_xsk_lb.free_runs[k].cap - need_u64;
+        } else {
+            xsk_remove_free_run(k);
+        }
+        let base_i = base_off as i64;
+        if base_i >= 0 && need <= (g_xsk_lb.umem.len - base_i) {
+            for i in need {
+                g_xsk_lb.umem[base_i + i] = 0;
+            }
+        }
+        return base_off;
+    }
+    let base_off = g_xsk_lb.umem.len as u64;
+    g_xsk_lb.umem.resize(core::add_sat_i64(g_xsk_lb.umem.len, need), 0);
+    return base_off;
 }
 
 fn xsk_validate_umem_span(umem_len: u64, chunk_size: u32, addr: u64, span_len: u64) -> bool {
@@ -131,6 +290,7 @@ struct AfXdpSocket {
     is_bound:       bool      = false,
     rings_mapped:   bool      = false,
     zero_copy_mode: bool      = true,
+    gen:            u32       = 0,
 }
 
 const XSK_RING_RX:         i32 = 2;
@@ -152,6 +312,7 @@ fn new_af_xdp_socket() -> AfXdpSocket {
         is_bound:       false,
         rings_mapped:   false,
         zero_copy_mode: true,
+        gen:            0,
     };
 }
 
@@ -207,6 +368,9 @@ fn af_xdp_open_socket(
         return new_af_xdp_socket(), bind_err;
     }
 
+    let ngen, ok_reg = xsk_native_register(fd);
+    guard ok_reg else { return new_af_xdp_socket(), -12; }
+
     committed = true;
     return AfXdpSocket {
         fd:             fd,
@@ -216,14 +380,16 @@ fn af_xdp_open_socket(
         is_bound:       true,
         rings_mapped:   true,
         zero_copy_mode: zero_copy,
+        gen:            ngen,
     }, 0;
 }
 
 // Publishes a UMEM frame offset into the AF_XDP Fill Ring for kernel RX reception.
 fn af_xdp_fill_push(sock: const AfXdpSocket&, umem_offset: u64) -> bool {
     guard sock.fd >= 0 && sock.is_bound && sock.rings_mapped else { return false; }
-    let lb_idx = xsk_lb_find_idx(sock.fd);
-    if lb_idx >= 0 {
+    if xsk_is_loopback_fd(sock.fd) {
+        let lb_idx = xsk_lb_find_idx(sock.fd);
+        guard lb_idx >= 0 else { return false; }
         let s .= g_xsk_lb.slots[lb_idx];
         guard xsk_validate_fill_offset(s.umem_len, s.chunk_size, umem_offset) else { return false; }
         guard (s.fill_tail - s.fill_head) < XSK_LOOPBACK_RING_CAP else { return false; }
@@ -231,14 +397,16 @@ fn af_xdp_fill_push(sock: const AfXdpSocket&, umem_offset: u64) -> bool {
         s.fill_tail += 1;
         return true;
     }
+    guard xsk_native_is_valid(sock.fd, sock.gen) else { return false; }
     return native_af_xdp_fill_push(sock.fd, umem_offset) == 0;
 }
 
 // Submits a packet descriptor to the AF_XDP TX Ring and kicks the kernel.
 fn af_xdp_tx_submit(sock: const AfXdpSocket&, desc: const XdpDesc&) -> bool {
     guard sock.fd >= 0 && sock.is_bound && sock.rings_mapped && desc.len > 0 else { return false; }
-    let lb_idx = xsk_lb_find_idx(sock.fd);
-    if lb_idx >= 0 {
+    if xsk_is_loopback_fd(sock.fd) {
+        let lb_idx = xsk_lb_find_idx(sock.fd);
+        guard lb_idx >= 0 else { return false; }
         let s .= g_xsk_lb.slots[lb_idx];
         guard xsk_validate_umem_span(s.umem_len, s.chunk_size, desc.addr, desc.len) else {
             return false;
@@ -255,6 +423,7 @@ fn af_xdp_tx_submit(sock: const AfXdpSocket&, desc: const XdpDesc&) -> bool {
         s.comp_tail += 1;
         return true;
     }
+    guard xsk_native_is_valid(sock.fd, sock.gen) else { return false; }
     return native_af_xdp_tx_submit(sock.fd, desc.addr, desc.len, desc.options) == 0;
 }
 
@@ -263,14 +432,18 @@ fn af_xdp_rx_poll(sock: const AfXdpSocket&) -> XdpDesc, bool {
     guard sock.fd >= 0 && sock.is_bound && sock.rings_mapped else {
         return XdpDesc { .. }, false;
     }
-    let lb_idx = xsk_lb_find_idx(sock.fd);
-    if lb_idx >= 0 {
+    if xsk_is_loopback_fd(sock.fd) {
+        let lb_idx = xsk_lb_find_idx(sock.fd);
+        guard lb_idx >= 0 else { return XdpDesc { .. }, false; }
         let s .= g_xsk_lb.slots[lb_idx];
         guard s.rx_head != s.rx_tail else { return XdpDesc { .. }, false; }
         let idx = (s.rx_head % XSK_LOOPBACK_RING_CAP) as i64;
         let d = s.rx_ring[idx];
         s.rx_head += 1;
         return d, true;
+    }
+    guard xsk_native_is_valid(sock.fd, sock.gen) else {
+        return XdpDesc { .. }, false;
     }
     var addr: u64 = 0;
     var len:  u32 = 0;
@@ -285,39 +458,54 @@ fn af_xdp_rx_poll(sock: const AfXdpSocket&) -> XdpDesc, bool {
 // Pops a completed TX frame offset from the AF_XDP Completion Ring.
 fn af_xdp_complete_pop(sock: const AfXdpSocket&) -> u64, bool {
     guard sock.fd >= 0 && sock.is_bound && sock.rings_mapped else { return 0, false; }
-    let lb_idx = xsk_lb_find_idx(sock.fd);
-    if lb_idx >= 0 {
+    if xsk_is_loopback_fd(sock.fd) {
+        let lb_idx = xsk_lb_find_idx(sock.fd);
+        guard lb_idx >= 0 else { return 0, false; }
         let s .= g_xsk_lb.slots[lb_idx];
         guard s.comp_head != s.comp_tail else { return 0, false; }
         let addr = s.comp_ring[(s.comp_head % XSK_LOOPBACK_RING_CAP) as i64];
         s.comp_head += 1;
         return addr, true;
     }
+    guard xsk_native_is_valid(sock.fd, sock.gen) else { return 0, false; }
     var addr: u64 = 0;
     let got = native_af_xdp_complete_pop(sock.fd, addr);
     return addr, got != 0;
 }
 
+inline fn xsk_lb_close_slot(lb_idx: i64) {
+    let old_off = g_xsk_lb.slots[lb_idx].umem_off;
+    let old_len = g_xsk_lb.slots[lb_idx].umem_len;
+    let next_gen = xsk_next_lb_gen(g_xsk_lb.slots[lb_idx].gen);
+    g_xsk_lb.slots[lb_idx] = XskLoopbackSlot { gen: next_gen, .. };
+    var any_active = false;
+    for i in XSK_LOOPBACK_MAX_SOCKETS {
+        if g_xsk_lb.slots[i].active {
+            any_active = true;
+            break;
+        }
+    }
+    if !any_active {
+        g_xsk_lb.umem.clear();
+        g_xsk_lb.free_runs.clear();
+    } else {
+        xsk_lb_free_umem(old_off, old_len);
+    }
+}
+
 // Closes AF_XDP socket, unmaps rings, and unbinds from NIC queue.
 fn af_xdp_close(sock: AfXdpSocket&) {
     guard sock.fd >= 0 else { return; }
-    let lb_idx = xsk_lb_find_idx(sock.fd);
-    if lb_idx >= 0 {
-        g_xsk_lb.slots[lb_idx] = XskLoopbackSlot { .. };
-        var any_active = false;
-        for i in XSK_LOOPBACK_MAX_SOCKETS {
-            if g_xsk_lb.slots[i].active {
-                any_active = true;
-                break;
-            }
+    if xsk_is_loopback_fd(sock.fd) {
+        let lb_idx = xsk_lb_find_idx(sock.fd);
+        if lb_idx >= 0 {
+            xsk_lb_close_slot(lb_idx);
         }
-        if !any_active {
-            g_xsk_lb.umem.clear();
-        }
-    } else {
+    } else if xsk_native_release(sock.fd, sock.gen) {
         native_af_xdp_close(sock.fd);
     }
     sock.fd = -1;
+    sock.gen = 0;
     sock.is_bound = false;
     sock.rings_mapped = false;
     sock.umem.is_registered = false;
@@ -336,18 +524,20 @@ fn af_xdp_open_loopback(num_frames: u32 = 64, frame_size: u32 = 2048) -> AfXdpSo
         }
     }
     guard slot_idx >= 0 else { return new_af_xdp_socket(), false; }
+    let gen = xsk_next_lb_gen(g_xsk_lb.slots[slot_idx].gen);
     let total_bytes = (num_frames as i64) * frame_size;
-    let base_off = g_xsk_lb.umem.len;
-    g_xsk_lb.umem.resize(core::add_sat_i64(base_off, total_bytes), 0);
+    let base_off = xsk_lb_alloc_umem(total_bytes);
     g_xsk_lb.slots[slot_idx] = XskLoopbackSlot {
         active:     true,
-        umem_off:   base_off as u64,
+        gen:        gen,
+        umem_off:   base_off,
         umem_len:   total_bytes as u64,
         chunk_size: frame_size,
         ..
     };
+    let encoded_fd = XSK_LOOPBACK_FD_BASE | ((gen as i64) << XSK_LOOPBACK_GEN_SHIFT) | slot_idx;
     return AfXdpSocket {
-        fd:       XSK_LOOPBACK_FD_BASE + slot_idx,
+        fd:       encoded_fd,
         ifindex:  0,
         queue_id: 0,
         umem: AfXdpUmem {
@@ -360,6 +550,7 @@ fn af_xdp_open_loopback(num_frames: u32 = 64, frame_size: u32 = 2048) -> AfXdpSo
         is_bound:       true,
         rings_mapped:   true,
         zero_copy_mode: true,
+        gen:            gen,
     }, true;
 }
 
@@ -368,18 +559,21 @@ fn af_xdp_umem_write(sock: const AfXdpSocket&, addr: u64, data: const u8[:]) -> 
     guard sock.fd >= 0 && sock.umem.is_registered && data.len <= 2048 else {
         return false;
     }
-    let lb_idx = xsk_lb_find_idx(sock.fd);
-    if lb_idx >= 0 {
+    if xsk_is_loopback_fd(sock.fd) {
+        let lb_idx = xsk_lb_find_idx(sock.fd);
+        guard lb_idx >= 0 else { return false; }
         let s .= g_xsk_lb.slots[lb_idx];
         guard xsk_validate_umem_span(s.umem_len, s.chunk_size, addr, data.len as u64) else {
             return false;
         }
         let start = core::add_sat_u64(s.umem_off, addr) as i64;
+        guard start >= 0 && data.len <= (g_xsk_lb.umem.len - start) else { return false; }
         for i in data.len {
             g_xsk_lb.umem[start + i] = data[i];
         }
         return true;
     }
+    guard xsk_native_is_valid(sock.fd, sock.gen) else { return false; }
     return native_af_xdp_umem_write(sock.fd, addr, data) == 0;
 }
 
@@ -394,16 +588,19 @@ fn af_xdp_umem_read(
     guard sock.fd >= 0 && sock.umem.is_registered && frame_len <= 2048 else {
         return false;
     }
-    let lb_idx = xsk_lb_find_idx(sock.fd);
-    if lb_idx >= 0 {
+    if xsk_is_loopback_fd(sock.fd) {
+        let lb_idx = xsk_lb_find_idx(sock.fd);
+        guard lb_idx >= 0 else { return false; }
         let s .= g_xsk_lb.slots[lb_idx];
         guard xsk_validate_umem_span(s.umem_len, s.chunk_size, addr, frame_len) else {
             return false;
         }
         let start = core::add_sat_u64(s.umem_off, addr) as i64;
         let end = core::add_sat_i64(start, frame_len);
+        guard start >= 0 && end <= g_xsk_lb.umem.len else { return false; }
         return out_frame.try_append(g_xsk_lb.umem[start..end]);
     }
+    guard xsk_native_is_valid(sock.fd, sock.gen) else { return false; }
     out_frame.resize(frame_len as i64, 0);
     let n = native_af_xdp_umem_read(sock.fd, addr, frame_len, out_frame[..]);
     guard n >= 0 && n == (frame_len as i32) else {
@@ -444,17 +641,18 @@ struct XskRingState {
 // Enqueues a burst of UMEM frame addresses into `ring` with 32-bit wrapping cursor delta.
 fn xsk_fill_ring_enqueue_burst(ring: XskRingState&, addrs: const u64[:]) -> u32 {
     guard addrs.len > 0 else { return 0; }
-    let cap = min((ring.mask + 1) as u64, 64);
+    let eff_mask: u32 = ring.mask & 63;
+    let cap:      u64 = (eff_mask as u64) + 1;
     var used = (ring.prod_head - ring.cons_head) as u64;
     var prod = ring.prod_head;
     var staged: u64 = 0;
     for addr in addrs {
         guard used < cap else { break; }
-        let slot_idx = (prod & ring.mask) as i64;
+        let slot_idx = ((prod & eff_mask) & 63) as i64;
         ring.entries[slot_idx] = addr;
         prod = prod + 1;
-        used = core::add_sat_u64(used, 1);
-        staged = core::add_sat_u64(staged, 1);
+        used += 1;
+        staged += 1;
     }
     ring.prod_head = prod;
     return staged as u32;

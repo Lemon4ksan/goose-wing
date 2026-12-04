@@ -266,27 +266,37 @@ inline fn append_canonical_content_length_spill(
     return http::append_header_spill(out_headers, out_arena, name, cl_buf[..]);
 }
 
+struct FramingCheckState {
+    first_cl_found: bool = false,
+    first_cl_val:   i64  = 0,
+    has_te:         bool = false,
+    seen_host:      bool = false,
+}
+
 fn check_framing_entries(
-    entries:        const http::HeaderEntry[:],
-    stack_raw:      const u8[:],
-    spill_raw:      const u8[:],
-    first_cl_found: bool&,
-    first_cl_val:   i64&,
-    has_te:         bool&,
+    entries:   const http::HeaderEntry[:],
+    stack_raw: const u8[:],
+    spill_raw: const u8[:],
+    state:     FramingCheckState&,
 ) -> bool {
     for &entry in entries {
         let name = http::resolve_entry_name_buf(stack_raw, spill_raw, entry);
         let val = http::resolve_entry_value_buf(stack_raw, spill_raw, entry);
 
         if name.eq_ascii_fold("content-length") {
-            guard check_cl_match(val, first_cl_found, first_cl_val) else { return false; }
+            guard check_cl_match(val, state.first_cl_found, state.first_cl_val) else { return false; }
         }
         if name.eq_ascii_fold("transfer-encoding") {
-            guard !has_te && http::validate_transfer_encoding_value(val) else { return false; }
-            has_te = true;
+            guard !state.has_te && http::validate_transfer_encoding_value(val) else { return false; }
+            state.has_te = true;
         }
         if name.eq_ascii_fold("host") {
-            guard wire::is_valid_h1_host_value(val.trim_lws()) else { return false; }
+            let trimmed = val.trim_lws();
+            // RFC 9112 Section 3.2: Request Target - Reject duplicate or empty Host headers.
+            guard !state.seen_host && trimmed.len > 0 && wire::is_valid_h1_host_value(trimmed) else {
+                return false;
+            }
+            state.seen_host = true;
         }
     }
     return true;
@@ -312,17 +322,15 @@ fn has_consistent_framing_headers_slices(
     // RFC 9110 Section 7.6.1: Connection - MUST NOT send connection option for end-to-end framing or routing fields.
     guard !bad_cl && !bad_te && !bad_host && !bad_mf else { return false; }
 
-    var first_cl_found = false;
-    var first_cl_val: i64 = 0;
-    var has_te = false;
-    guard check_framing_entries(
-        in_headers.entries[..], in_headers.raw_buf[..], spill_raw, first_cl_found, first_cl_val, has_te,
-    ) else { return false; }
-    guard check_framing_entries(
-        spill_entries, in_headers.raw_buf[..], spill_raw, first_cl_found, first_cl_val, has_te,
-    ) else { return false; }
+    var state = FramingCheckState { .. };
+    guard check_framing_entries(in_headers.entries[..], in_headers.raw_buf[..], spill_raw, state) else {
+        return false;
+    }
+    guard check_framing_entries(spill_entries, in_headers.raw_buf[..], spill_raw, state) else {
+        return false;
+    }
     // RFC 9112 Section 6.3: Message Body Length - reject messages with both Transfer-Encoding and Content-Length.
-    guard !(first_cl_found && has_te) else { return false; }
+    guard !(state.first_cl_found && state.has_te) else { return false; }
     return true;
 }
 

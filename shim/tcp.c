@@ -570,6 +570,11 @@ int32_t wing_tcp_set_rcvbuf(int64_t sock_fd, int32_t bytes) {
     (void)bytes;
     return 0;
 }
+int32_t wing_tcp_set_sndbuf(int64_t sock_fd, int32_t bytes) {
+    (void)sock_fd;
+    (void)bytes;
+    return 0;
+}
 int32_t wing_tcp_set_ipv6_only(int64_t sock_fd, int32_t enable) {
     (void)sock_fd;
     (void)enable;
@@ -1565,7 +1570,7 @@ int32_t wing_tcp_set_user_timeout(int64_t sock_fd, uint32_t timeout_ms) {
 int32_t wing_tcp_set_keepalive_params(int64_t sock_fd, int32_t idle_sec, int32_t intvl_sec, int32_t cnt) {
     if (sock_fd <= 0) return -1;
     int opt = 1;
-    setsockopt((SOCKET)sock_fd, SOL_SOCKET, SO_KEEPALIVE, (const char *)&opt, sizeof(opt));
+    if (setsockopt((SOCKET)sock_fd, SOL_SOCKET, SO_KEEPALIVE, (const char *)&opt, sizeof(opt)) != 0) return -1;
 #ifdef _WIN32
     (void)cnt;
 #if defined(TCP_KEEPCNT)
@@ -2668,6 +2673,12 @@ int32_t wing_tcp_set_rcvbuf(int64_t sock_fd, int32_t bytes) {
     if (sock_fd <= 0 || bytes <= 0) return -1;
     int val = (int)bytes;
     return setsockopt((SOCKET)sock_fd, SOL_SOCKET, SO_RCVBUF, (const char *)&val, sizeof(val)) == 0 ? 0 : -1;
+}
+
+int32_t wing_tcp_set_sndbuf(int64_t sock_fd, int32_t bytes) {
+    if (sock_fd <= 0 || bytes <= 0) return -1;
+    int val = (int)bytes;
+    return setsockopt((SOCKET)sock_fd, SOL_SOCKET, SO_SNDBUF, (const char *)&val, sizeof(val)) == 0 ? 0 : -1;
 }
 
 int32_t wing_tcp_set_ipv6_only(int64_t sock_fd, int32_t enable) {

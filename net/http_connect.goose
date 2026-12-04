@@ -32,18 +32,15 @@ fn build_http_connect_request(
     out:         u8[..1024]&,
 ) -> bool {
     guard net_internal::is_valid_connect_host(target_host) else { return false; }
-    let saved_len = out.len;
-    var committed = false;
-    defer if !committed { out.resize(saved_len); };
-    out.clear();
-    guard net_internal::append_connect_line(out, target_host, target_port) &&
-        net_internal::append_sanitized_header(out, "Proxy-Authorization: ", proxy_auth) &&
-        net_internal::append_sanitized_header(out, "User-Agent: ", user_agent) &&
-        out.try_append("Proxy-Connection: Keep-Alive\r\n\r\n") else {
+    var tmp: u8[..1024] = [];
+    defer core::secure_zeroize_slice(tmp[..]);
+    guard net_internal::append_connect_line(tmp, target_host, target_port) &&
+        net_internal::append_sanitized_header(tmp, "Proxy-Authorization: ", proxy_auth) &&
+        net_internal::append_sanitized_header(tmp, "User-Agent: ", user_agent) &&
+        tmp.try_append("Proxy-Connection: Keep-Alive\r\n\r\n") else {
         return false;
     }
-    committed = true;
-    return true;
+    return out.try_set(tmp[..]);
 }
 
 // Strips Proxy-Authorization, Proxy-Connection, and standard hop-by-hop headers
@@ -136,8 +133,15 @@ fn http_connect_client_handshake(
 
     var resp_buf: u8[..4096] = [];
     var chunk:    u8[1024]   = [0; 1024];
-    for _ in 8 {
-        let n = tcp_recv_slice(sock_fd, chunk[..], timeout_ms);
+    let deadline_ns = core::add_sat_i64(clock_ns(), core::mul_sat_i64(timeout_ms, 1000000));
+    for _ in 128 {
+        var rem_ms: u32 = 0;
+        if timeout_ms > 0 {
+            let now_ns = clock_ns();
+            guard now_ns < deadline_ns else { break; }
+            rem_ms = min(max((deadline_ns - now_ns) / 1000000, 1), timeout_ms) as u32;
+        }
+        let n = tcp_recv_slice(sock_fd, chunk[..], rem_ms);
         guard n > 0 else { break; }
         guard resp_buf.try_append(chunk[..n]) else { return ConnectTunnelError.TunnelBufferedTooManyBytes; }
         if net_internal::has_final_connect_header_terminator(resp_buf[..]) {
@@ -177,13 +181,15 @@ fn parse_authority_host_port(
         guard port_rule == PortRequirement.Optional && default_port > 0 else {
             return host_out, 0, false;
         }
-        guard !trimmed.contains_byte(']') && host_out.try_set(trimmed) else { return host_out, 0, false; }
+        guard net_internal::is_valid_unbracketed_host(trimmed) && host_out.try_set(trimmed) else {
+            return host_out, 0, false;
+        }
         return host_out, default_port, true;
     }
     let p_start = core::add_sat_i64(col, 1);
     let h_part = trimmed[..col];
     let p_part = trimmed[p_start..];
-    guard h_part.len > 0 && !h_part.contains_byte(']') && !p_part.contains_byte(':') else {
+    guard net_internal::is_valid_unbracketed_host(h_part) && !p_part.contains_byte(':') else {
         return host_out, 0, false;
     }
     let port, ok_p = net_internal::parse_strict_port_u16(p_part);

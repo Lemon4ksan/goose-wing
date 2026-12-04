@@ -313,8 +313,11 @@ fn record_field_error(
 // ---- http/request.goose internal helpers ----
 
 fn sync_request_header_presence(req: http::Request&, name: const u8[:]) {
-    if http::has_header(req.headers, name) {
-        let known_id = http::identify_known_header(name);
+    var clean_name: u8[..128] = [];
+    http::sanitize_header_bytes(name, clean_name);
+    guard clean_name.len > 0 else { return; }
+    if http::has_header(req.headers, clean_name[..]) {
+        let known_id = http::identify_known_header(clean_name[..]);
         if known_id != http::KnownHeaderId.Unknown {
             req.presence_mask |= http::header_id_to_bit(known_id);
         }
@@ -497,10 +500,15 @@ fn dict_entry_matches_response_origin(
         guard e_err == core::UrlParseError.None && eu.valid else { return false; }
         return core::is_same_origin(core::origin_from_url(eu), core::origin_from_url(u));
     }
-    var hp_buf: u8[..160] = [];
-    guard hp_buf.try_append(u.hostname()) && hp_buf.try_push(':') else { return false; }
+    var hp_buf:   u8[..272] = [];
+    var port_buf: u8[..24]  = [];
     let eff_port: i64 = u.effective_port();
-    eff_port.format_i64_dec(hp_buf);
+    eff_port.format_i64_dec(port_buf);
+    guard hp_buf.try_append(u.hostname()) &&
+          hp_buf.try_push(':') &&
+          hp_buf.try_append(port_buf[..]) else {
+        return false;
+    }
     return entry.origin[..].eq_ascii_fold(hp_buf[..]);
 }
 

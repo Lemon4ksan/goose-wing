@@ -90,6 +90,7 @@ fn bind_connection(
     interest: core::PollInterest,
     trigger:  core::PollTrigger = core::PollTrigger.Level,
 ) -> bool {
+    guard ev_loop.state != LoopState.Stopped else { return false; }
     guard register_socket(ev_loop.poller, fd, tag, interest, trigger) else { return false; }
     var committed = false;
     defer if !committed { deregister_socket(ev_loop.poller, fd); };
@@ -188,12 +189,27 @@ fn flush_writes(ev_loop: EventLoop&, tag: u64) -> i64 {
     return net_internal::flush_socket_writes(ev_loop.buffers[b_idx].fd, ev_loop.buffers[b_idx].write_buf);
 }
 
+inline fn flush_ready_write_connection(ev_loop: EventLoop&, tag: u64) {
+    let b_idx = find_connection_buffer(ev_loop, tag);
+    guard b_idx >= 0 && ev_loop.buffers[b_idx].write_buf.len > 0 &&
+          net_internal::is_live_os_socket_fd(ev_loop.buffers[b_idx].fd) else {
+        return;
+    }
+    let flushed = net_internal::flush_socket_writes(
+        ev_loop.buffers[b_idx].fd, ev_loop.buffers[b_idx].write_buf,
+    );
+    if flushed < 0 {
+        ev_loop.buffers[b_idx].closed = true;
+    }
+}
+
 // Runs a single non-blocking event loop iteration, dispatching harvested events to handler
 fn run_loop_once<HandlerFn: fn(u64, const core::PollReadyEvent&, EventLoop&)>(
     ev_loop:    EventLoop&,
     timeout_ms: i64,
     now_ns:     u64,
 ) -> i32 {
+    guard ev_loop.state != LoopState.Stopped else { return 0; }
     ev_loop.state = LoopState.Running;
     ev_loop.iteration_count = core::add_sat_u64(ev_loop.iteration_count, 1);
 
@@ -201,13 +217,10 @@ fn run_loop_once<HandlerFn: fn(u64, const core::PollReadyEvent&, EventLoop&)>(
     let count = poll_events(ev_loop.poller, timeout_ms, now_ns, events);
 
     for i in events.len {
+        guard ev_loop.state != LoopState.Stopped else { break; }
         let ev = events[i];
         if (ev.events & core::POLL_WRITE) != 0 {
-            let b_idx = find_connection_buffer(ev_loop, ev.tag);
-            if b_idx >= 0 && ev_loop.buffers[b_idx].write_buf.len > 0 &&
-                net_internal::is_live_os_socket_fd(ev_loop.buffers[b_idx].fd) {
-                let _ = net_internal::flush_socket_writes(ev_loop.buffers[b_idx].fd, ev_loop.buffers[b_idx].write_buf);
-            }
+            flush_ready_write_connection(ev_loop, ev.tag);
         }
         HandlerFn(ev.tag, ev, ev_loop);
         ev_loop.events_dispatched_total = core::add_sat_u64(ev_loop.events_dispatched_total, 1);
@@ -293,6 +306,7 @@ fn poll_events(
 
 // Defers execution of a task to the event loop thread (uWebSockets / uSockets loop->defer pattern)
 fn defer_task(ev_loop: EventLoop&, tag: u64, user_data: u64, task_id: u32 = 0) -> bool {
+    guard ev_loop.state != LoopState.Stopped else { return false; }
     guard ev_loop.deferred_count < ev_loop.deferred_tasks.len else { return false; }
     let idx = ev_loop.deferred_count;
     ev_loop.deferred_tasks[idx].tag = tag;

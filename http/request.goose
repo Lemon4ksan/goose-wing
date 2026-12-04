@@ -83,9 +83,14 @@ fn reset_request(req: Request&) {
     req.tainted_origin = false;
     req.is_main_frame = true;
     req.is_reload = false;
+    req.initiator = core::Origin { .. };
     req.has_initiator = false;
+    req.site_for_cookies = SiteForCookies { .. };
     req.has_site_for_cookies = false;
+    req.first_party_policy = rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT;
     req.is_http10 = false;
+    req.body_prechunked = false;
+    req.disallow_early_data = false;
     req.is_secret_body = false;
 }
 
@@ -155,23 +160,31 @@ fn has_trailer(req: const Request&, name: const u8[:]) -> bool {
 }
 
 fn add_trailer(req: Request&, name: const u8[:], value: const u8[:]) {
-    guard !rfc::is_disallowed_trailer_field(name) else { return; }
-    set_header(req.trailers, name, value, false);
+    var clean_name: u8[..128] = [];
+    sanitize_header_bytes(name, clean_name);
+    guard clean_name.len > 0 && !rfc::is_disallowed_trailer_field(clean_name[..]) else { return; }
+    set_header(req.trailers, clean_name[..], value, false);
 }
 
 // ---- ufcs request mutators -------------------------------------------------
 
 // Sets an HTTP header marked sensitive so it is purged on cross-origin redirects.
 fn sensitive_header(req: Request&, name: const u8[:], value: const u8[:]) {
-    set_header(req.headers, name, value, true);
-    http_internal::sync_request_header_presence(req, name);
+    var clean_name: u8[..128] = [];
+    sanitize_header_bytes(name, clean_name);
+    guard clean_name.len > 0 else { return; }
+    set_header(req.headers, clean_name[..], value, true);
+    http_internal::sync_request_header_presence(req, clean_name[..]);
 }
 
 // Sets a header on the request. Matches existing headers case-insensitively,
 // drops control characters, and marks credential headers sensitive.
 fn set_header(req: Request&, name: const u8[:], value: const u8[:]) {
-    set_header(req.headers, name, value, false);
-    http_internal::sync_request_header_presence(req, name);
+    var clean_name: u8[..128] = [];
+    sanitize_header_bytes(name, clean_name);
+    guard clean_name.len > 0 else { return; }
+    set_header(req.headers, clean_name[..], value, false);
+    http_internal::sync_request_header_presence(req, clean_name[..]);
 }
 
 fn remove_header(req: Request&, name: const u8[:]) -> bool {
@@ -347,9 +360,11 @@ fn enrich_tracing(req: Request&, trace_id: const u8[:], tracestate_raw: const u8
     if tracestate_raw.len > 0 {
         let ts, ok_ts = parse_tracestate(tracestate_raw);
         if ok_ts {
-            var ts_wire: u8[..512] = [];
+            var ts_wire: u8[..4096] = [];
             format_tracestate(ts, ts_wire);
-            set_header(req, "tracestate", ts_wire[..]);
+            if ts_wire.len > 0 {
+                set_header(req, "tracestate", ts_wire[..]);
+            }
         }
     }
 }
