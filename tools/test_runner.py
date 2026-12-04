@@ -173,7 +173,24 @@ def main() -> int:
         default=default_worker_count(),
         help="Maximum parallel compilation/check worker threads (memory- and CPU-aware default)",
     )
+    parser.add_argument(
+        "--shard",
+        default="",
+        help="Deterministic test shard K/N (1-based, e.g. 1/4)",
+    )
     args = parser.parse_args()
+
+    shard_idx = 0
+    shard_total = 0
+    if args.shard:
+        parts = args.shard.split("/")
+        if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+            print(red(f"Invalid --shard '{args.shard}' (expected K/N, e.g. 1/4)."))
+            return 2
+        shard_idx, shard_total = int(parts[0]), int(parts[1])
+        if shard_total < 1 or shard_idx < 1 or shard_idx > shard_total:
+            print(red(f"Invalid --shard '{args.shard}' (require 1 <= K <= N)."))
+            return 2
 
     root_dir = Path(__file__).resolve().parent.parent
     tests_dir = root_dir / "tests"
@@ -196,7 +213,7 @@ def main() -> int:
     total_steps = 2 if args.check_only else 3
 
     # 1. Typecheck core, rfc, wing and examples
-    skip_examples = args.fast and args.pattern != "*_test.goose"
+    skip_examples = (args.fast and args.pattern != "*_test.goose") or shard_total > 0
     example_files = (
         []
         if skip_examples
@@ -240,6 +257,10 @@ def main() -> int:
     all_test_files = [
         f for f in sorted(tests_dir.glob("*.goose")) if any(fnmatch.fnmatch(f.name, p) for p in pats)
     ]
+
+    if shard_total > 0:
+        all_test_files = [f for i, f in enumerate(all_test_files) if i % shard_total == shard_idx - 1]
+        print(cyan(f"Shard {shard_idx}/{shard_total}: selected {len(all_test_files)} test suite(s)."))
 
     if not all_test_files:
         print(
