@@ -6,7 +6,7 @@ L0_Plaintext_GET::http1.l0_turn | stage | server/,http/ | bench/server_profiling
 Dynamic_Route_JSON_Serialize | bench | server/,core/bytes/,http/ | bench/server_profiling_benchmark.goose
 Dynamic_Route_JSON_Serialize::http1.req_line | stage | server/h1_codec.goose,server/internal.goose | bench/server_profiling_benchmark.goose
 Dynamic_Route_JSON_Serialize::http1.headers | stage | server/h1_codec.goose,server/h1_codec_internal.goose,http/headers.goose,http/headers/ | bench/server_profiling_benchmark.goose
-Dynamic_Route_JSON_Serialize::http1.resp_serialize | stage | server/h1_codec.goose,server/h1_serialize_internal.goose | bench/server_profiling_benchmark.goose
+Dynamic_Route_JSON_Serialize::http1.host_val | stage | server/h1_codec_internal.goose | bench/server_profiling_benchmark.goose
 Full_Pipeline_Auth_Cache_Hit | bench | server/,security/,http/ | bench/server_profiling_benchmark.goose
 Full_Pipeline_Auth_Cache_Miss | bench | server/,security/,http/ | bench/server_profiling_benchmark.goose
 Full_Pipeline_Gzip_Compress | bench | core/compress/,http/,server/ | bench/server_profiling_benchmark.goose
