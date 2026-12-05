@@ -83,14 +83,19 @@ struct ZstdBitReader {
 }
 
 fn new_zstd_bit_reader(src: const u8[:]) -> ZstdBitReader {
-    guard src.len > 0 && src[src.len - 1] != 0 else {
+    guard src.len > 0 else {
         return ZstdBitReader { src: src, underflow: true, .. };
     }
-    let sentinel = zstd_high_bit(src[src.len - 1]);
+    let last_byte = src[src.len - 1];
+    guard last_byte != 0 else {
+        return ZstdBitReader { src: src, underflow: true, .. };
+    }
+    let sentinel = zstd_high_bit(last_byte);
     return ZstdBitReader { src: src, bit_pos: (src.len - 1) * 8 + sentinel, .. };
 }
 
 fn read_le_u64_partial(src: const u8[:], offset: i64, len: i64) -> u64 {
+    guard offset >= 0 && len >= 0 && offset + len <= src.len else { return 0; }
     if len >= 8 { return read_le_u64(src, offset); }
     var chunk: u64 = 0;
     for i in len {
@@ -112,21 +117,13 @@ fn zstd_peek_bits(r: ZstdBitReader&, n: i32) -> u32 {
     let byte_offset = start_bit >> 3;
     let bit_end = start_bit + n;
 
-    var chunk: u64 = 0;
-    if r.cache_offset >= 0 && start_bit >= (r.cache_offset * 8) && bit_end <= ((r.cache_offset + 8) * 8) {
-        chunk = r.cache_chunk;
-    } else {
-        var new_offset = max(0, byte_offset - 4);
-        if new_offset + 8 > r.src.len {
-            new_offset = max(0, r.src.len - 8);
-        }
-        let rem = r.src.len - new_offset;
-        chunk = read_le_u64_partial(r.src, new_offset, rem);
+    if r.cache_offset < 0 || start_bit < (r.cache_offset * 8) || bit_end > ((r.cache_offset + 8) * 8) {
+        let new_offset = min(max(0, byte_offset - 4), max(0, r.src.len - 8));
         r.cache_offset = new_offset;
-        r.cache_chunk = chunk;
+        r.cache_chunk = read_le_u64_partial(r.src, new_offset, r.src.len - new_offset);
     }
     let bit_offset = (start_bit - (r.cache_offset * 8)) as u64;
-    let shifted = chunk >> bit_offset;
+    let shifted = r.cache_chunk >> bit_offset;
     let mask = if n == 32 { 0xFFFFFFFF as u64 } else { ((1 as u64) << (n as u64)) - 1 };
     return (shifted & mask) as u32;
 }
@@ -158,11 +155,15 @@ struct ForwardBitReader {
 }
 
 fn fwd_refill(r: ForwardBitReader&) {
-    while r.bit_count >= 0 && r.bit_count <= 56 && r.byte_idx < r.src.len {
-        r.bit_buf |= (r.src[r.byte_idx] as u64) << (r.bit_count as u64);
-        r.byte_idx++;
+    var bidx = r.byte_idx;
+    let n = r.src.len;
+    guard bidx >= 0 else { return; }
+    while r.bit_count >= 0 && r.bit_count <= 56 && bidx < n {
+        r.bit_buf |= (r.src[bidx] as u64) << (r.bit_count as u64);
+        bidx += 1;
         r.bit_count += 8;
     }
+    r.byte_idx = bidx;
 }
 
 fn new_forward_bit_reader(src: const u8[:], start_offset: i64) -> ForwardBitReader {
@@ -431,58 +432,42 @@ inline fn next_fse_pos(pos: i32, step: i32, mask: i32, high_threshold: i32) -> i
     return p;
 }
 
-fn fse_build_weight_dtable(counts: const i16[:], max_symbol: i32, table_log: i32, out_table: HufWeightTable&) -> bool {
+fn prepare_fse_dtable_layout(
+    counts:         const i16[:],
+    max_symbol:     i32,
+    table_log:      i32,
+    max_table_size: i32,
+    symbol_next:    u16[256]&,
+    table_symbols:  u8[512]&,
+) -> i32, bool {
     let table_size: i32 = (1 as i32) << table_log;
-    if table_size > 128 || table_log < 1 {
-        return false;
+    guard table_log >= 1 && table_size <= max_table_size else { return 0, false; }
+    var high_threshold: i32 = table_size - 1;
+    fse_place_low_probability_symbols(counts, max_symbol, table_symbols, symbol_next, high_threshold);
+    guard fse_spread_symbols(counts, max_symbol, table_size, high_threshold, table_symbols) else {
+        return 0, false;
     }
+    return table_size, true;
+}
+
+fn fse_build_weight_dtable(counts: const i16[:], max_symbol: i32, table_log: i32, out_table: HufWeightTable&) -> bool {
+    var symbol_next:   u16[256] = [0; 256];
+    var table_symbols: u8[512]  = [0; 512];
+    let table_size, ok = prepare_fse_dtable_layout(counts, max_symbol, table_log, 128, symbol_next, table_symbols);
+    guard ok else { return false; }
     out_table.table_log = table_log;
     out_table.is_defined = true;
 
-    var symbol_next:    u16[256] = [0; 256];
-    var high_threshold: i32      = table_size - 1;
-
-    var s: i32 = 0;
-    while s <= max_symbol {
-        if counts[s] == -1 {
-            out_table.entries[high_threshold].symbol = s as u8;
-            high_threshold--;
-            symbol_next[s] = 1;
-        } else if counts[s] > 0 {
-            symbol_next[s] = counts[s] as u16;
-        }
-        s++;
-    }
-
-    let step: i32 = (table_size >> 1) + (table_size >> 3) + 3;
-    let mask: i32 = table_size - 1;
-    var pos: i32 = 0;
-
-    s = 0;
-    while s <= max_symbol {
-        if counts[s] > 0 {
-            var i: i32 = 0;
-            while i < counts[s] {
-                out_table.entries[pos].symbol = s as u8;
-                pos = next_fse_pos(pos, step, mask, high_threshold);
-                i++;
-            }
-        }
-        s++;
-    }
-    if pos != 0 {
-        return false;
-    }
-
-    var u: i32 = 0;
-    while u < table_size {
-        let sym = out_table.entries[u].symbol as i32;
-        let next_state = symbol_next[sym];
-        symbol_next[sym]++;
+    for u in table_size {
+        let sym = table_symbols[u];
+        let next_state = symbol_next[sym as i64];
+        symbol_next[sym as i64]++;
         let nb_bits = table_log - zstd_high_bit(next_state);
-        out_table.entries[u].nb_bits = nb_bits as u8;
-        out_table.entries[u].new_state = (((next_state as u32) << (nb_bits as u32)) - (table_size as u32)) as u16;
-        u++;
+        out_table.entries[u] = HufWeightEntry {
+            symbol:    sym,
+            nb_bits:   nb_bits as u8,
+            new_state: (((next_state as u32) << (nb_bits as u32)) - (table_size as u32)) as u16,
+        };
     }
 
     return true;
@@ -495,17 +480,19 @@ fn fse_place_low_probability_symbols(
     symbol_next:    u16[256]&,
     high_threshold: i32&,
 ) {
-    var s: i32 = 0;
-    while s <= max_symbol {
+    guard max_symbol >= 0 && max_symbol < counts.len && max_symbol < 256 else { return; }
+    var ht = high_threshold;
+    for s in max_symbol + 1 {
         if counts[s] == -1 {
-            table_symbols[high_threshold] = s as u8;
-            high_threshold--;
+            guard ht >= 0 && ht < 512 else { return; }
+            table_symbols[ht] = s as u8;
+            ht--;
             symbol_next[s] = 1;
         } else if counts[s] > 0 {
             symbol_next[s] = counts[s] as u16;
         }
-        s++;
     }
+    high_threshold = ht;
 }
 
 fn fse_spread_symbols(
@@ -515,21 +502,21 @@ fn fse_spread_symbols(
     high_threshold: i32,
     table_symbols:  u8[512]&,
 ) -> bool {
+    guard max_symbol >= 0 && max_symbol < counts.len && table_size > 0 && table_size <= 512 else {
+        return false;
+    }
     let step: i32 = (table_size >> 1) + (table_size >> 3) + 3;
     let mask: i32 = table_size - 1;
     var pos: i32 = 0;
 
-    var s: i32 = 0;
-    while s <= max_symbol {
+    for s in max_symbol + 1 {
         if counts[s] > 0 {
-            var i: i32 = 0;
-            while i < counts[s] {
+            for i in counts[s] {
+                guard pos >= 0 && pos < 512 else { return false; }
                 table_symbols[pos] = s as u8;
                 pos = next_fse_pos(pos, step, mask, high_threshold);
-                i++;
             }
         }
-        s++;
     }
     return pos == 0;
 }
@@ -541,24 +528,14 @@ fn fse_build_dtable(
     out_table:  FseTable&,
     table_kind: i32 = 0,
 ) -> bool {
-    let table_size: i32 = (1 as i32) << table_log;
-    if table_size > 512 || table_log < 1 {
-        return false;
-    }
+    var symbol_next:   u16[256] = [0; 256];
+    var table_symbols: u8[512]  = [0; 512];
+    let table_size, ok = prepare_fse_dtable_layout(counts, max_symbol, table_log, 512, symbol_next, table_symbols);
+    guard ok else { return false; }
     out_table.table_log = table_log;
     out_table.is_defined = true;
 
-    var symbol_next:    u16[256] = [0; 256];
-    var table_symbols:  u8[512]  = [0; 512];
-    var high_threshold: i32      = table_size - 1;
-
-    fse_place_low_probability_symbols(counts, max_symbol, table_symbols, symbol_next, high_threshold);
-    guard fse_spread_symbols(counts, max_symbol, table_size, high_threshold, table_symbols) else {
-        return false;
-    }
-
-    var u: i32 = 0;
-    while u < table_size {
+    for u in table_size {
         let sym = table_symbols[u] as i32;
         let next_state = symbol_next[sym];
         symbol_next[sym]++;
@@ -578,7 +555,6 @@ fn fse_build_dtable(
             out_table.entries[u].extra_bits = ML_EXTRA_BITS[idx];
             out_table.entries[u].base_val = ML_BASE[idx];
         }
-        u++;
     }
 
     return true;
@@ -603,12 +579,15 @@ fn read_fse_zero_repeats(r: ForwardBitReader&) -> i32 {
 }
 
 fn fill_zero_counts(counts: i16[:], char_num: i32&, repeats: i32) {
+    guard char_num >= 0 && counts.len >= 256 else { return; }
+    var c = char_num;
     var rep = repeats;
-    while rep > 0 && char_num <= 255 {
-        counts[char_num] = 0;
-        char_num++;
+    while rep > 0 && c <= 255 {
+        counts[c] = 0;
+        c++;
         rep--;
     }
+    char_num = c;
 }
 
 fn read_fse_symbol_count(r: ForwardBitReader&, threshold: i32, max_val: i32, nb_bits: i32) -> i32 {
@@ -713,18 +692,17 @@ struct HufTable {
 }
 
 fn huf_build_dtable(weights: const u8[:], num_symbols: i32, max_table_log: i32, out_table: HufTable&) -> bool {
+    guard num_symbols >= 0 && num_symbols <= weights.len else { return false; }
     var rank_val:     u32[13] = [0; 13];
     var weight_total: u32     = 0;
 
-    var s: i32 = 0;
-    while s < num_symbols {
+    for s in num_symbols {
         let w = weights[s] as i32;
         if w > 11 { return false; }
         rank_val[w]++;
         if w > 0 {
-            weight_total += (1 << w) >> 1;
+            weight_total += (1 as u32) << ((w - 1) as u32);
         }
-        s++;
     }
     if weight_total == 0 { return false; }
 
@@ -738,7 +716,22 @@ fn huf_build_dtable(weights: const u8[:], num_symbols: i32, max_table_log: i32, 
     out_table.table_log = table_log;
     out_table.is_defined = true;
 
-    // Rank starts (skip weight 0 as unused symbols)
+    var sorted_symbols: u8[256] = [0; 256];
+    build_huf_sorted_symbols(weights, num_symbols, table_log, rank_val[..], sorted_symbols);
+    populate_huf_dtable(table_log, rank_val[..], sorted_symbols[..], out_table);
+    return true;
+}
+
+fn build_huf_sorted_symbols(
+    weights:        const u8[:],
+    num_symbols:    i32,
+    table_log:      i32,
+    rank_val:       const u32[:],
+    sorted_symbols: u8[256]&,
+) {
+    guard table_log >= 0 && table_log < rank_val.len && num_symbols >= 0 && num_symbols <= weights.len else {
+        return;
+    }
     var rank_start: u32[13] = [0; 13];
     var next_rank:  u32     = 0;
     var w:          i32     = 1;
@@ -747,22 +740,15 @@ fn huf_build_dtable(weights: const u8[:], num_symbols: i32, max_table_log: i32, 
         next_rank += rank_val[w];
         w++;
     }
-
-    var sorted_symbols: u8[256] = [0; 256];
-    s = 0;
-    while s < num_symbols {
+    for s in num_symbols {
         let wt = weights[s] as i32;
-        if wt > 0 {
-            sorted_symbols[rank_start[wt]] = s as u8;
-            rank_start[wt]++;
+        if wt <= 0 || wt > 11 { continue; }
+        let rs = rank_start[wt] as i64;
+        if rs < 256 {
+            sorted_symbols[rs] = s as u8;
+            rank_start[wt] += 1;
         }
-        s++;
     }
-
-    // Populate DTable: replicate 1 << (w - 1) times for weight w
-    populate_huf_dtable(table_log, rank_val[..], sorted_symbols[..], out_table);
-
-    return true;
 }
 
 fn replicate_huf_symbol(
@@ -772,12 +758,13 @@ fn replicate_huf_symbol(
     nb_bits:   u8,
     rep_len:   i32,
 ) {
-    var k: i32 = 0;
-    while k < rep_len {
-        out_table.entries[entry_idx] = HufEntry { symbol: sym, nb_bits: nb_bits };
-        entry_idx++;
-        k++;
+    let base_idx = entry_idx;
+    guard base_idx >= 0 && rep_len >= 0 && base_idx + rep_len <= 2048 else { return; }
+    let seg = out_table.entries[base_idx..base_idx + rep_len];
+    for k in rep_len {
+        seg[k] = HufEntry { symbol: sym, nb_bits: nb_bits };
     }
+    entry_idx = base_idx + rep_len;
 }
 
 fn populate_huf_dtable(
@@ -786,20 +773,20 @@ fn populate_huf_dtable(
     sorted_symbols: const u8[:],
     out_table:      HufTable&,
 ) {
+    guard table_log >= 0 && table_log < rank_val.len else { return; }
     var entry_idx: i32 = 0;
     var sym_pos:   i32 = 0;
     var w:         i32 = 1;
     while w <= table_log {
         let count = rank_val[w] as i32;
-        let rep_len: i32 = ((1 << w) >> 1) as i32;
+        let rep_len: i32 = (1 as i32) << ((w - 1) as u32);
         let nb_bits = (table_log + 1 - w) as u8;
 
-        var i: i32 = 0;
-        while i < count {
+        for i in count {
+            guard sym_pos >= 0 && sym_pos < sorted_symbols.len else { return; }
             let sym = sorted_symbols[sym_pos];
             sym_pos++;
             replicate_huf_symbol(out_table, entry_idx, sym, nb_bits, rep_len);
-            i++;
         }
         w++;
     }
@@ -816,21 +803,36 @@ fn read_direct_huf_weights(
     header_byte: u8,
     weights:     u8[256]&,
 ) -> i32, bool {
+    let p = offset;
     let num_symbols = (header_byte as i32) - 127;
     let num_bytes = (num_symbols + 1) / 2;
-    guard offset + num_bytes <= src.len else { return 0, false; }
-
-    var n: i32 = 0;
-    while n < num_symbols {
-        let b = src[offset + (n / 2)];
-        weights[n] = (b >> 4) & 0x0F;
-        if n + 1 < num_symbols {
+    guard p >= 0 && num_bytes >= 0 && p + num_bytes <= src.len else { return 0, false; }
+    let seg = src[p..p + num_bytes];
+    for k in num_bytes {
+        let b = seg[k];
+        let n = k * 2;
+        if n < 256 { weights[n] = (b >> 4) & 0x0F; }
+        if n + 1 < num_symbols && n + 1 < 256 {
             weights[n + 1] = b & 0x0F;
         }
-        n += 2;
     }
-    offset += num_bytes;
+    offset = p + num_bytes;
     return num_symbols, true;
+}
+
+fn step_huf_weight_state(
+    weight_fse_table: const HufWeightTable&,
+    state:            i64,
+    weights:          u8[256]&,
+    num_symbols:      i32&,
+) -> HufWeightEntry, bool {
+    guard state >= 0 && state < 128 && num_symbols >= 0 && num_symbols < 256 else {
+        return HufWeightEntry {}, false;
+    }
+    let entry = weight_fse_table.entries[state];
+    weights[num_symbols] = entry.symbol;
+    num_symbols++;
+    return entry, true;
 }
 
 // Decodes FSE compressed Huffman weights into the weights buffer.
@@ -848,30 +850,23 @@ fn decode_fse_huf_weights(
     var state2 = zstd_read_bits(r, weight_fse_table.table_log) as i64;
     guard !r.underflow else { return false; }
 
+    var tail_state: i64 = -1;
     while num_symbols < 255 {
-        let e1 = weight_fse_table.entries[state1];
-        weights[num_symbols] = e1.symbol;
-        num_symbols++;
+        let e1, ok1 = step_huf_weight_state(weight_fse_table, state1, weights, num_symbols);
+        guard ok1 else { return false; }
         if num_symbols >= 255 { break; }
         state1 = (e1.new_state as i64) + zstd_read_bits(r, e1.nb_bits);
         if r.underflow {
-            let e2 = weight_fse_table.entries[state2];
-            weights[num_symbols] = e2.symbol;
-            num_symbols++;
+            tail_state = state2;
             break;
         }
-
-        let e2 = weight_fse_table.entries[state2];
-        weights[num_symbols] = e2.symbol;
-        num_symbols++;
-        if num_symbols >= 255 { break; }
-        state2 = (e2.new_state as i64) + zstd_read_bits(r, e2.nb_bits);
-        if r.underflow {
-            let e1_final = weight_fse_table.entries[state1];
-            weights[num_symbols] = e1_final.symbol;
-            num_symbols++;
-            break;
-        }
+        let tmp = state1;
+        state1 = state2;
+        state2 = tmp;
+    }
+    if tail_state >= 0 {
+        let _, ok_f = step_huf_weight_state(weight_fse_table, tail_state, weights, num_symbols);
+        guard ok_f else { return false; }
     }
     return r.bit_pos == 0;
 }
@@ -925,34 +920,30 @@ fn read_fse_huf_weights(
 //   src = [0x85, 0x12, 0x34], offset = 0
 //   returns: true, offset = 4
 fn huf_read_table(src: const u8[:], offset: i64&, table: HufTable&) -> bool {
-    guard offset < src.len else { return false; }
-    let header_byte = src[offset];
-    var pos = add_sat_i64(offset, 1);
+    let start = offset;
+    guard start >= 0 && start < src.len else { return false; }
+    let header_byte = src[start];
+    var pos = start + 1;
 
     var weights:     u8[256] = [0; 256];
     var num_symbols: i32     = 0;
-
+    var w_ok = false;
     if header_byte >= 128 {
-        let syms, ok = read_direct_huf_weights(src, pos, header_byte, weights);
-        guard ok else { return false; }
-        num_symbols = syms;
+        num_symbols, w_ok = read_direct_huf_weights(src, pos, header_byte, weights);
     } else {
-        let syms, ok = read_fse_huf_weights(src, pos, header_byte, weights);
-        guard ok else { return false; }
-        num_symbols = syms;
+        num_symbols, w_ok = read_fse_huf_weights(src, pos, header_byte, weights);
     }
+    guard w_ok && num_symbols >= 0 && num_symbols < 256 else { return false; }
 
     var weight_total: u32 = 0;
-    var i:            i32 = 0;
-    while i < num_symbols {
+    for i in num_symbols {
         let w = weights[i] as i32;
         guard w <= 11 else { return false; }
         if w > 0 {
-            weight_total += (1 << w) >> 1;
+            weight_total += (1 as u32) << ((w - 1) as u32);
         }
-        i++;
     }
-    guard num_symbols < 256 && weight_total > 0 else { return false; }
+    guard weight_total > 0 else { return false; }
     let table_log = zstd_high_bit(weight_total) + 1;
     guard table_log <= 11 else { return false; }
     let total: u32 = (1 as u32) << (table_log as u32);
@@ -994,17 +985,16 @@ inline fn init_huf_stream_reader(
     bits: u32&,
     cont: u64&,
 ) -> bool {
+    guard src.len > 0 else { return false; }
     let last_b = src[src.len - 1];
     guard last_b != 0 else { return false; }
     let stop = (8 - zstd_high_bit(last_b)) as u32;
     var p = src.len - 8;
     var b = stop;
     if stop == 8 && p > 0 { p--; b = 0; }
-    var c: u64 = 0;
-    if p >= 0 && p <= src.len - 8 { c = read_le_u64(src, p); }
     ptr = p;
     bits = b;
-    cont = c;
+    cont = if p >= 0 && p <= src.len - 8 { read_le_u64(src, p) } else { 0 };
     return true;
 }
 
@@ -1116,6 +1106,20 @@ struct HufLane {
     bits: u32         = 0,
 }
 
+fn huf_decode_4lanes_pass(lanes: HufLane[4]&, rshift: u64, table: const HufTable&) -> bool {
+    for k in 4 {
+        let l .= lanes[k];
+        let b = (((l.cont << l.bits) >> rshift) as! i64) & 2047;
+        let e = table.entries[b];
+        let dec = l.dec;
+        guard dec >= 0 && dec < l.dst.len else { return false; }
+        l.dst[dec] = e.symbol;
+        l.dec = dec + 1;
+        l.bits += e.nb_bits;
+    }
+    return true;
+}
+
 fn huf_decode_4streams_step(
     lanes:     HufLane[4]&,
     t_log_u32: u32,
@@ -1129,14 +1133,7 @@ fn huf_decode_4streams_step(
             return false;
         }
     }
-    for k in 4 {
-        let l .= lanes[k];
-        let b = (((l.cont << l.bits) >> rshift) as! i64) & 2047;
-        let e = table.entries[b];
-        l.dst[l.dec] = e.symbol;
-        l.dec += 1;
-        l.bits += e.nb_bits;
-    }
+    guard huf_decode_4lanes_pass(lanes, rshift, table) else { return false; }
     var can_second = true;
     for k in 4 {
         let l .= lanes[k];
@@ -1145,14 +1142,7 @@ fn huf_decode_4streams_step(
         }
     }
     if can_second {
-        for k in 4 {
-            let l .= lanes[k];
-            let b = (((l.cont << l.bits) >> rshift) as! i64) & 2047;
-            let e = table.entries[b];
-            l.dst[l.dec] = e.symbol;
-            l.dec += 1;
-            l.bits += e.nb_bits;
-        }
+        guard huf_decode_4lanes_pass(lanes, rshift, table) else { return false; }
     }
     return true;
 }
@@ -1167,7 +1157,9 @@ fn huf_decode_stream_tail(
     dec:   i64&,
     cnt:   i64,
 ) -> bool {
-    if dec == cnt {
+    var d = dec;
+    guard d >= 0 && cnt <= dst.len else { return false; }
+    if d == cnt {
         return ptr == 0 && bits == 64;
     }
     var r = new_zstd_bit_reader(src);
@@ -1176,14 +1168,15 @@ fn huf_decode_stream_tail(
     guard rem >= 0 else { return false; }
     r.bit_pos = rem;
     let mask = ((1 << t_log) - 1) & 2047;
-    while dec < cnt && !r.underflow {
+    while d < cnt && !r.underflow {
         let bits_val = zstd_peek_bits(r, t_log) & mask;
         let entry = table.entries[bits_val];
-        dst[dec] = entry.symbol;
+        dst[d] = entry.symbol;
         zstd_consume_bits(r, entry.nb_bits);
-        dec++;
+        d++;
     }
-    return dec == cnt && !r.underflow && r.bit_pos == 0;
+    dec = d;
+    return d == cnt && !r.underflow && r.bit_pos == 0;
 }
 
 fn huf_decode_4streams(
@@ -1215,10 +1208,14 @@ fn huf_decode_4streams(
         guard init_huf_stream_reader(l.src, l.ptr, l.bits, l.cont) else { return false; }
     }
 
-    while lanes[0].dec < lanes[0].dst.len
-        && lanes[1].dec < lanes[1].dst.len
-        && lanes[2].dec < lanes[2].dst.len
-        && lanes[3].dec < lanes[3].dst.len {
+    let d0_len = lanes[0].dst.len;
+    let d1_len = lanes[1].dst.len;
+    let d2_len = lanes[2].dst.len;
+    let d3_len = lanes[3].dst.len;
+    while lanes[0].dec < d0_len
+        && lanes[1].dec < d1_len
+        && lanes[2].dec < d2_len
+        && lanes[3].dec < d3_len {
         guard huf_decode_4streams_step(lanes, t_log_u32, rshift, table) else { break; }
     }
 
@@ -1251,25 +1248,21 @@ fn parse_raw_rle_literals_header(
     size_format:      i32,
     regenerated_size: i64&,
 ) -> bool {
+    let p = offset;
+    guard p >= 0 && block_end <= src.len else { return false; }
     var lh_size: i64 = 1;
     if size_format == 0 || size_format == 2 {
-        lh_size = 1;
         regenerated_size = header_byte >> 3;
     } else if size_format == 1 {
         lh_size = 2;
-        guard offset + 2 <= block_end else { return false; }
-        let b0 = src[offset] as i64;
-        let b1 = src[offset + 1] as i64;
-        regenerated_size = (b0 >> 4) | (b1 << 4);
+        guard p + 2 <= block_end else { return false; }
+        regenerated_size = read_le_u16(src, p) >> 4;
     } else {
         lh_size = 3;
-        guard offset + 3 <= block_end else { return false; }
-        let b0 = src[offset] as i64;
-        let b1 = src[offset + 1] as i64;
-        let b2 = src[offset + 2] as i64;
-        regenerated_size = (b0 >> 4) | (b1 << 4) | (b2 << 12);
+        guard p + 3 <= block_end else { return false; }
+        regenerated_size = read_le_u24(src, p) >> 4;
     }
-    offset += lh_size;
+    offset = p + lh_size;
     return true;
 }
 
@@ -1287,42 +1280,33 @@ fn parse_compressed_literals_header(
     regenerated_size: i64&,
     compressed_size:  i64&,
 ) -> bool {
+    let p = offset;
+    guard p >= 0 && block_end <= src.len else { return false; }
+    single_stream = size_format == 0;
     var lh_size: i64 = 3;
-    if size_format == 0 {
-        single_stream = true;
-        lh_size = 3;
-        guard offset + 3 <= block_end else { return false; }
-        let val = read_le_u24(src, offset);
+    if size_format <= 1 {
+        guard p + 3 <= block_end else { return false; }
+        let val = read_le_u24(src, p);
         regenerated_size = (val >> 4) & 0x3FF;
         compressed_size = (val >> 14) & 0x3FF;
-        guard compressed_size >= 1 else { return false; }
-    } else if size_format == 1 {
-        single_stream = false;
-        lh_size = 3;
-        guard offset + 3 <= block_end else { return false; }
-        let val = read_le_u24(src, offset);
-        regenerated_size = (val >> 4) & 0x3FF;
-        compressed_size = (val >> 14) & 0x3FF;
-        guard compressed_size >= 10 && regenerated_size >= 6 else { return false; }
     } else if size_format == 2 {
-        single_stream = false;
         lh_size = 4;
-        guard offset + 4 <= block_end else { return false; }
-        let val = read_le_u32(src, offset);
+        guard p + 4 <= block_end else { return false; }
+        let val = read_le_u32(src, p);
         regenerated_size = (val >> 4) & 0x3FFF;
         compressed_size = (val >> 18) & 0x3FFF;
-        guard compressed_size >= 10 && regenerated_size >= 6 else { return false; }
     } else {
-        single_stream = false;
         lh_size = 5;
-        guard offset + 5 <= block_end else { return false; }
-        let val = read_le_u32(src, offset);
-        let b4 = src[offset + 4] as u32;
+        guard p + 5 <= block_end else { return false; }
+        let val = read_le_u32(src, p);
+        let b4 = src[p + 4] as u32;
         regenerated_size = (val >> 4) & 0x3FFFF;
         compressed_size = ((val >> 22) & 0x3FF) | (b4 << 10);
-        guard compressed_size >= 10 && regenerated_size >= 6 else { return false; }
     }
-    offset += lh_size;
+    let min_c: i64 = if single_stream { 1 } else { 10 };
+    let min_r: i64 = if single_stream { 0 } else { 6 };
+    guard compressed_size >= min_c && regenerated_size >= min_r else { return false; }
+    offset = p + lh_size;
     return true;
 }
 
@@ -1377,6 +1361,45 @@ fn decode_huf_4streams_literals(
     return huf_decode_4streams(src1, src2, src3, src4, dst1, dst2, dst3, dst4, huf_table);
 }
 
+// Decodes raw (type 0) or RLE (type 1) literals from src into lit_buf and advances offset.
+// Leaves `offset` unchanged when returning `ok: false`.
+//
+// Example:
+//   src = [0x00, 0x05, ...], offset = 0, block_end = 7, lit_type = 0
+//   returns: DecodedLiterals { ok: true }, offset = 7
+fn decode_raw_or_rle_literals(
+    src:            const u8[:],
+    offset:         i64&,
+    block_end:      i64,
+    header_byte:    u8,
+    lit_type:       i32,
+    size_format:    i32,
+    lit_buf:        u8[>..]&,
+    block_max_size: i64,
+) -> DecodedLiterals {
+    var p = offset;
+    var regenerated_size: i64 = 0;
+    guard parse_raw_rle_literals_header(src, p, block_end, header_byte, size_format, regenerated_size) else {
+        return DecodedLiterals { ok: false };
+    }
+    guard regenerated_size >= 0 && regenerated_size <= block_max_size else {
+        return DecodedLiterals { ok: false };
+    }
+    if lit_type == 0 {
+        guard p >= 0 && p + regenerated_size <= block_end && block_end <= src.len else {
+            return DecodedLiterals { ok: false };
+        }
+        offset = p + regenerated_size;
+        return DecodedLiterals { ok: true, slice: src[p..p + regenerated_size] };
+    }
+    guard p >= 0 && p < block_end && block_end <= src.len else { return DecodedLiterals { ok: false }; }
+    let b = src[p];
+    offset = p + 1;
+    lit_buf.clear();
+    lit_buf.resize(regenerated_size, b);
+    return DecodedLiterals { ok: true, slice: lit_buf[..] };
+}
+
 // Decodes a Zstd literals section from src into lit_buf and advances offset.
 // Leaves `offset` unchanged when returning `ok: false`.
 //
@@ -1391,42 +1414,29 @@ fn decode_literals(
     state:          ZstdEntropyState&,
     block_max_size: i64 = ZSTD_BLOCKSIZE_MAX,
 ) -> DecodedLiterals {
-    guard offset < block_end else { return DecodedLiterals { ok: false }; }
-    let saved_offset = offset;
+    let start = offset;
+    guard start >= 0 && start < block_end && block_end <= src.len else {
+        return DecodedLiterals { ok: false };
+    }
+    let saved_offset = start;
     var committed = false;
     defer if !committed { offset = saved_offset; };
 
-    let header_byte = src[offset];
+    let header_byte = src[start];
     let lit_type = (header_byte & 3) as i32;
     let size_format = ((header_byte >> 2) & 3) as i32;
 
     if lit_type == 0 || lit_type == 1 {
-        var regenerated_size: i64 = 0;
-        guard parse_raw_rle_literals_header(src, offset, block_end, header_byte, size_format, regenerated_size) else {
-            return DecodedLiterals { ok: false };
-        }
-        guard regenerated_size <= block_max_size else {
-            return DecodedLiterals { ok: false };
-        }
-
-        if lit_type == 0 {
-            guard offset + regenerated_size <= block_end else { return DecodedLiterals { ok: false }; }
-            let lit_slice = src[offset..offset + regenerated_size];
-            offset += regenerated_size;
-            committed = true;
-            return DecodedLiterals { ok: true, slice: lit_slice };
-        }
-        guard offset < block_end else { return DecodedLiterals { ok: false }; }
-        let b = src[offset];
-        offset++;
-        lit_buf.clear();
-        lit_buf.resize(regenerated_size, b);
-        committed = true;
-        return DecodedLiterals { ok: true, slice: lit_buf[..] };
+        let res = decode_raw_or_rle_literals(
+            src, offset, block_end, header_byte, lit_type, size_format, lit_buf, block_max_size,
+        );
+        committed = res.ok;
+        return res;
     }
 
-    if lit_type == 3 && (!state.huf_loaded || state.huf_tabs.len == 0 || !state.huf_tabs[0].is_defined) {
-        return DecodedLiterals { ok: false };
+    if lit_type == 3 {
+        guard state.huf_loaded && state.huf_tabs.len > 0 else { return DecodedLiterals { ok: false }; }
+        guard state.huf_tabs[0].is_defined else { return DecodedLiterals { ok: false }; }
     }
 
     var single_stream = false;
@@ -1485,45 +1495,32 @@ fn compute_repeat_offset(
     rep1:       u32&,
     rep2:       u32&,
 ) -> u32, bool {
-    var off: u32 = 0;
-    if offset_val == 1 {
-        if lit_len > 0 {
-            off = rep0;
-        } else {
-            off = rep1;
-            rep1 = rep0;
-            rep0 = off;
-        }
-    } else if offset_val > 3 {
-        off = offset_val - 3;
+    if offset_val > 3 {
+        let off = offset_val - 3;
         rep2 = rep1;
         rep1 = rep0;
         rep0 = off;
-    } else if offset_val == 2 {
-        if lit_len > 0 {
-            off = rep1;
-            rep1 = rep0;
-            rep0 = off;
-        } else {
-            off = rep2;
-            rep2 = rep1;
-            rep1 = rep0;
-            rep0 = off;
-        }
-    } else {
-        if lit_len > 0 {
-            off = rep2;
-            rep2 = rep1;
-            rep1 = rep0;
-            rep0 = off;
-        } else {
-            guard rep0 > 1 else { return 0, false; }
-            off = rep0 - 1;
-            rep2 = rep1;
-            rep1 = rep0;
-            rep0 = off;
-        }
+        return off, true;
     }
+    if offset_val == 1 && lit_len > 0 {
+        return rep0, true;
+    }
+    let idx = if lit_len == 0 { offset_val + 1 } else { offset_val };
+    var off: u32 = 0;
+    if idx == 2 {
+        off = rep1;
+        rep1 = rep0;
+    } else if idx == 3 {
+        off = rep2;
+        rep2 = rep1;
+        rep1 = rep0;
+    } else {
+        guard rep0 > 1 else { return 0, false; }
+        off = rep0 - 1;
+        rep2 = rep1;
+        rep1 = rep0;
+    }
+    rep0 = off;
     return off, true;
 }
 
@@ -1534,16 +1531,17 @@ fn apply_sequence_literals<B>(
     out_buf: B&,
 ) -> CompressError {
     guard lit_len > 0 else { return CompressError.None; }
-    let next_lit = lit_ptr + (lit_len as i64);
-    guard lit_ptr >= 0 && next_lit >= lit_ptr && next_lit <= lit_buf.len else {
+    let lp = lit_ptr;
+    let next_lit = lp + (lit_len as i64);
+    guard lp >= 0 && next_lit >= lp && next_lit <= lit_buf.len else {
         return CompressError.CorruptedBitstream;
     }
     if lit_len == 1 {
-        guard comp_try_push(out_buf, lit_buf[lit_ptr]) else {
+        guard comp_try_push(out_buf, lit_buf[lp]) else {
             return CompressError.OutputBufferOverflow;
         }
     } else {
-        guard comp_try_append(out_buf, lit_buf[lit_ptr..next_lit]) else {
+        guard comp_try_append(out_buf, lit_buf[lp..next_lit]) else {
             return CompressError.OutputBufferOverflow;
         }
     }
@@ -1558,10 +1556,10 @@ fn copy_in_frame_match<B>(
     frame_start_out: i64,
 ) -> CompressError {
     let out_len = out_buf.len;
-    guard off > 0 && off <= out_len - frame_start_out else {
+    let src_idx = out_len - off;
+    guard src_idx >= 0 && off > 0 && m_len >= 0 && off <= out_len - frame_start_out else {
         return CompressError.DistanceOutOfBounds;
     }
-    let src_idx = out_len - off;
     if off >= m_len {
         guard comp_try_append(out_buf, out_buf[src_idx..src_idx + m_len]) else {
             return CompressError.OutputBufferOverflow;
@@ -1578,6 +1576,9 @@ fn copy_in_frame_match<B>(
     var curr: i64 = 0;
     while curr < m_len {
         let step = min(curr + off, m_len - curr);
+        guard step >= 0 && src_idx + step <= out_buf.len else {
+            return CompressError.OutputBufferOverflow;
+        }
         guard comp_try_append(out_buf, out_buf[src_idx..src_idx + step]) else {
             return CompressError.OutputBufferOverflow;
         }
@@ -1602,12 +1603,7 @@ fn apply_sequence_match<B>(
     guard off > 0 else { return CompressError.DistanceOutOfBounds; }
 
     if off <= current_decoded {
-        let max_offset = if window_size > 0 && window_size < current_decoded {
-            window_size
-        } else {
-            current_decoded
-        };
-        guard off <= max_offset else { return CompressError.DistanceOutOfBounds; }
+        guard window_size <= 0 || off <= window_size else { return CompressError.DistanceOutOfBounds; }
         return copy_in_frame_match(off, m_len, out_buf, frame_start_out);
     }
 
@@ -1617,11 +1613,14 @@ fn apply_sequence_match<B>(
     let dict_back = off - current_decoded;
     guard dict_back <= dict_content.len else { return CompressError.DistanceOutOfBounds; }
     let dict_start = dict_content.len - dict_back;
-    let dict_copy = min(m_len, dict_back);
-    guard comp_try_append(out_buf, dict_content[dict_start..dict_start + dict_copy]) else {
+    let dict_end = dict_start + min(m_len, dict_back);
+    guard dict_start >= 0 && dict_end >= dict_start && dict_end <= dict_content.len else {
+        return CompressError.DistanceOutOfBounds;
+    }
+    guard comp_try_append(out_buf, dict_content[dict_start..dict_end]) else {
         return CompressError.OutputBufferOverflow;
     }
-    let rem_len = m_len - dict_copy;
+    let rem_len = m_len - (dict_end - dict_start);
     if rem_len > 0 {
         return copy_in_frame_match(off, rem_len, out_buf, frame_start_out);
     }
@@ -1810,9 +1809,10 @@ fn parse_number_of_sequences(
     offset:    i64&,
     block_end: i64,
 ) -> i64, bool {
-    guard offset < block_end else { return 0, false; }
-    let b0 = src[offset];
-    offset++;
+    let p = offset;
+    guard p >= 0 && block_end <= src.len && p < block_end else { return 0, false; }
+    let b0 = src[p];
+    offset = p + 1;
 
     if b0 == 0 {
         return 0, true;
@@ -1821,15 +1821,15 @@ fn parse_number_of_sequences(
         return b0, true;
     }
     if b0 < 255 {
-        guard offset < block_end else { return 0, false; }
-        let b1 = src[offset] as i64;
-        offset++;
+        guard p + 1 < block_end else { return 0, false; }
+        let b1 = src[p + 1] as i64;
+        offset = p + 2;
         return (((b0 as i64) - 128) << 8) + b1, true;
     }
-    guard offset + 2 <= block_end else { return 0, false; }
-    let b1 = src[offset] as i64;
-    let b2 = src[offset + 1] as i64;
-    offset += 2;
+    guard p + 3 <= block_end else { return 0, false; }
+    let b1 = src[p + 1] as i64;
+    let b2 = src[p + 2] as i64;
+    offset = p + 3;
     return b1 + (b2 << 8) + 0x7F00, true;
 }
 
@@ -1945,6 +1945,10 @@ fn decode_fast_seq_pair<B>(
     rep1:          u32&,
     rep2:          u32&,
 ) -> CompressError {
+    guard ll_mask >= 0 && ml_mask >= 0 && of_mask >= 0
+        && ll_mask < ll_entries.len && ml_mask < ml_entries.len && of_mask < of_entries.len else {
+        return CompressError.CorruptedBitstream;
+    }
     let lit_A, mat_A, off_val_A, ok_A = decode_fast_seq_params(
         seq_bitstream, ptr, bit_container, bits_consumed,
         ll_entry, ml_entry, of_entry,
@@ -2022,6 +2026,10 @@ fn decode_fast_sequence_streams<B>(
     rep1:          u32&,
     rep2:          u32&,
 ) -> CompressError {
+    guard ll_mask >= 0 && ml_mask >= 0 && of_mask >= 0
+        && ll_mask < ll_entries.len && ml_mask < ml_entries.len && of_mask < of_entries.len else {
+        return CompressError.CorruptedBitstream;
+    }
     var of_entry = of_entries[state_of & of_mask];
     var ml_entry = ml_entries[state_ml & ml_mask];
     var ll_entry = ll_entries[state_ll & ll_mask];
@@ -2083,6 +2091,10 @@ fn decode_slow_sequence_streams<B>(
     rep1:       u32&,
     rep2:       u32&,
 ) -> CompressError {
+    guard ll_mask >= 0 && ml_mask >= 0 && of_mask >= 0
+        && ll_mask < ll_entries.len && ml_mask < ml_entries.len && of_mask < of_entries.len else {
+        return CompressError.CorruptedBitstream;
+    }
     var of_entry = of_entries[state_of & of_mask];
     var ml_entry = ml_entries[state_ml & ml_mask];
     var ll_entry = ll_entries[state_ll & ll_mask];
@@ -2315,11 +2327,6 @@ fn decode_sequences<B>(
 
 // ---- frame decompressor (rfc 8878 section 3.1.1) ---------------------------
 
-// Parses Zstandard frame header fields from src at offset (RFC 8878 §3.1.1.1).
-//
-// Example:
-//   src = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00], offset = 4
-//   returns: CompressError.None, window_size = 0, frame_content_size = 0, content_checksum_flag = 0
 root struct ParsedZstdDict {
     is_formatted:   bool          = false,
     dict_id:        u32           = 0,
@@ -2340,9 +2347,11 @@ fn reset_zstd_entropy_state(state: ZstdEntropyState&) {
 }
 
 fn copy_dict_fse_slot(dst: FseTable[>..]&, src: const FseTable[:], kind: u8&) {
-    if src.len > 0 && src[0].is_defined {
-        if dst.len == 0 { dst.push(src[0]); } else { dst[0] = src[0]; }
-        kind = ZSTD_TBL_CUSTOM;
+    if src.len > 0 {
+        if src[0].is_defined {
+            if dst.len == 0 { dst.push(src[0]); } else { dst[0] = src[0]; }
+            kind = ZSTD_TBL_CUSTOM;
+        }
     }
 }
 
@@ -2352,13 +2361,15 @@ fn init_zstd_state_from_dict(state: ZstdEntropyState&, parsed_dict: const Parsed
         return;
     }
     state.rep = parsed_dict.rep;
-    if parsed_dict.huf_tabs.len > 0 && parsed_dict.huf_tabs[0].is_defined {
-        if state.huf_tabs.len == 0 {
-            state.huf_tabs.push(parsed_dict.huf_tabs[0]);
-        } else {
-            state.huf_tabs[0] = parsed_dict.huf_tabs[0];
+    if parsed_dict.huf_tabs.len > 0 {
+        if parsed_dict.huf_tabs[0].is_defined {
+            if state.huf_tabs.len == 0 {
+                state.huf_tabs.push(parsed_dict.huf_tabs[0]);
+            } else {
+                state.huf_tabs[0] = parsed_dict.huf_tabs[0];
+            }
+            state.huf_loaded = true;
         }
-        state.huf_loaded = true;
     }
     copy_dict_fse_slot(state.ll_tabs, parsed_dict.ll_tabs[..], state.ll_kind);
     copy_dict_fse_slot(state.of_tabs, parsed_dict.of_tabs[..], state.of_kind);
@@ -2489,21 +2500,17 @@ fn parse_zstd_dict_id_field(
     if dict_id_flag == 0 {
         return CompressError.None;
     }
+    let p = pos;
+    let sz: i64 = if dict_id_flag == 1 { 1 } else if dict_id_flag == 2 { 2 } else { 4 };
+    guard p >= 0 && p + sz <= src.len else { return CompressError.InputBufferTruncated; }
     if dict_id_flag == 1 {
-        guard add_sat_i64(pos, 1) <= src.len else { return CompressError.InputBufferTruncated; }
-        frame_dict_id = src[pos];
-        pos = add_sat_i64(pos, 1);
-        return CompressError.None;
+        frame_dict_id = src[p];
+    } else if dict_id_flag == 2 {
+        frame_dict_id = read_le_u16(src, p);
+    } else {
+        frame_dict_id = read_le_u32(src, p);
     }
-    if dict_id_flag == 2 {
-        guard add_sat_i64(pos, 2) <= src.len else { return CompressError.InputBufferTruncated; }
-        frame_dict_id = read_le_u16(src, pos);
-        pos = add_sat_i64(pos, 2);
-        return CompressError.None;
-    }
-    guard add_sat_i64(pos, 4) <= src.len else { return CompressError.InputBufferTruncated; }
-    frame_dict_id = read_le_u32(src, pos);
-    pos = add_sat_i64(pos, 4);
+    pos = p + sz;
     return CompressError.None;
 }
 
@@ -2521,32 +2528,24 @@ fn parse_zstd_fcs_field(
     frame_content_size: i64&,
 ) -> CompressError {
     frame_content_size = -1;
+    if fcs_flag == 0 && single_segment == 0 {
+        return CompressError.None;
+    }
+    let p = pos;
+    let sz: i64 = if fcs_flag == 0 { 1 } else { 1 << fcs_flag };
+    guard p >= 0 && p + sz <= src.len else { return CompressError.InputBufferTruncated; }
     if fcs_flag == 0 {
-        if single_segment == 0 {
-            return CompressError.None;
-        }
-        guard add_sat_i64(pos, 1) <= src.len else { return CompressError.InputBufferTruncated; }
-        frame_content_size = src[pos];
-        pos = add_sat_i64(pos, 1);
-        return CompressError.None;
+        frame_content_size = src[p];
+    } else if fcs_flag == 1 {
+        frame_content_size = (read_le_u16(src, p) as i64) + 256;
+    } else if fcs_flag == 2 {
+        frame_content_size = read_le_u32(src, p);
+    } else {
+        let raw_fcs = read_le_u64(src, p);
+        guard raw_fcs <= 0x7FFFFFFFFFFFFFFF else { return CompressError.CorruptedBitstream; }
+        frame_content_size = (raw_fcs & 0x7FFFFFFFFFFFFFFF) as i64;
     }
-    if fcs_flag == 1 {
-        guard add_sat_i64(pos, 2) <= src.len else { return CompressError.InputBufferTruncated; }
-        frame_content_size = add_sat_i64(read_le_u16(src, pos), 256);
-        pos = add_sat_i64(pos, 2);
-        return CompressError.None;
-    }
-    if fcs_flag == 2 {
-        guard add_sat_i64(pos, 4) <= src.len else { return CompressError.InputBufferTruncated; }
-        frame_content_size = read_le_u32(src, pos);
-        pos = add_sat_i64(pos, 4);
-        return CompressError.None;
-    }
-    guard add_sat_i64(pos, 8) <= src.len else { return CompressError.InputBufferTruncated; }
-    let raw_fcs = read_le_u64(src, pos);
-    guard raw_fcs <= 0x7FFFFFFFFFFFFFFF else { return CompressError.CorruptedBitstream; }
-    frame_content_size = (raw_fcs & 0x7FFFFFFFFFFFFFFF) as i64;
-    pos = add_sat_i64(pos, 8);
+    pos = p + sz;
     return CompressError.None;
 }
 
@@ -2658,12 +2657,14 @@ fn decompress_zstd_block<B>(
     if window_size >= 0 && window_size < ZSTD_BLOCKSIZE_MAX { block_max_size = window_size; }
     if block_size > block_max_size { return CompressError.CorruptedBitstream; }
     let produced_so_far = sub_sat_i64(out_buf.len, initial_out_len);
+    let need = if block_type == ZSTD_BLOCK_TYPE_RLE { 1 } else { block_size };
+    if offset + need > src.len { return CompressError.InputBufferTruncated; }
+    if block_type <= ZSTD_BLOCK_TYPE_RLE && max_output_bytes >= 0 &&
+       add_sat_i64(produced_so_far, block_size) > max_output_bytes {
+        return CompressError.OutputBufferOverflow;
+    }
 
     if block_type == ZSTD_BLOCK_TYPE_RLE {
-        if offset + 1 > src.len { return CompressError.InputBufferTruncated; }
-        if max_output_bytes >= 0 && add_sat_i64(produced_so_far, block_size) > max_output_bytes {
-            return CompressError.OutputBufferOverflow;
-        }
         let rle_byte = src[offset];
         offset += 1;
         guard comp_try_fill(out_buf, block_size, rle_byte) else {
@@ -2673,12 +2674,8 @@ fn decompress_zstd_block<B>(
         return CompressError.None;
     }
 
-    if offset + block_size > src.len { return CompressError.InputBufferTruncated; }
     let block_end = offset + block_size;
     if block_type == ZSTD_BLOCK_TYPE_RAW {
-        if max_output_bytes >= 0 && add_sat_i64(produced_so_far, block_size) > max_output_bytes {
-            return CompressError.OutputBufferOverflow;
-        }
         guard comp_try_append(out_buf, src[offset..block_end]) else {
             return CompressError.OutputBufferOverflow;
         }
@@ -2862,84 +2859,13 @@ fn prepare_zstd_dict_context(dict: const u8[:], parsed_dict: ParsedZstdDict&) ->
     return "", CompressError.None;
 }
 
-// Internal frame decompressor (RFC 8878 section 3.1.1) with output limit and dictionary support.
-fn zstd_decompress_with_limit_impl(
-    src:              const u8[:],
-    out_buf:          u8[>..]&,
-    max_output_bytes: i64         = -1,
-    dict:             const u8[:] = "",
-    max_window_size:  i64         = ZSTD_MAX_WINDOW_SIZE,
-) -> CompressError {
-    guard src.len > 0 else { return CompressError.InputBufferTruncated; }
-    var parsed_dict = ParsedZstdDict {};
-    let dict_content, dict_err = prepare_zstd_dict_context(dict, parsed_dict);
-    if dict_err != CompressError.None {
-        return dict_err;
-    }
-
-    let initial_out_len = out_buf.len;
-    var committed = false;
-    defer if !committed { out_buf.resize(initial_out_len); };
-
-    var offset:  i64     = 0;
-    var lit_buf: u8[>..] = [];
-    var state = ZstdEntropyState {};
-
-    let src_len = src.len;
-    while offset < src_len {
-        if parsed_dict.is_formatted {
-            init_zstd_state_from_dict(state, parsed_dict);
-        } else if offset > 0 {
-            reset_zstd_entropy_state(state);
-        }
-        let err = decompress_single_zstd_frame(
-            src,
-            offset,
-            out_buf,
-            lit_buf,
-            state,
-            initial_out_len,
-            max_output_bytes,
-            parsed_dict.is_formatted,
-            parsed_dict.dict_id,
-            dict_content,
-            max_window_size,
-        );
-        if err != CompressError.None {
-            return err;
-        }
-    }
-
-    committed = true;
-    return CompressError.None;
-}
-
-// Generic bounded-buffer bridge delegating to the single non-generic u8[>..] Zstd core.
-fn zstd_decompress_with_limit_impl<B>(
-    src:              const u8[:],
-    out_buf:          B&,
-    max_output_bytes: i64         = -1,
-    dict:             const u8[:] = "",
-    max_window_size:  i64         = ZSTD_MAX_WINDOW_SIZE,
-) -> CompressError {
-    let avail = sub_sat_i64(out_buf.cap, out_buf.len);
-    let eff_limit = if max_output_bytes >= 0 && max_output_bytes < avail { max_output_bytes } else { avail };
-    var tmp: u8[>..] = [];
-    let err = zstd_decompress_with_limit_impl(src, tmp, eff_limit, dict, max_window_size);
-    guard err == CompressError.None else { return err; }
-    guard out_buf.try_append(tmp[..]) else { return CompressError.OutputBufferOverflow; }
-    return CompressError.None;
-}
-
-// Incrementally decompresses complete Zstandard frames from `src` and returns consumed bytes.
-// Stops cleanly at frame boundaries if a trailing frame is still truncated, returning `CompressError.None`
-// when at least one frame was consumed or `CompressError.InputBufferTruncated` when the first frame is incomplete.
-fn zstd_decompress_frames_incremental(
-    src:              const u8[:],
-    out_buf:          u8[>..]&,
-    max_output_bytes: i64         = -1,
-    dict:             const u8[:] = "",
-    max_window_size:  i64         = ZSTD_MAX_WINDOW_SIZE,
+fn zstd_decompress_frames_core(
+    src:                    const u8[:],
+    out_buf:                u8[>..]&,
+    max_output_bytes:       i64,
+    dict:                   const u8[:],
+    max_window_size:        i64,
+    stop_on_truncated_tail: bool,
 ) -> i64, CompressError {
     guard src.len > 0 else { return 0, CompressError.InputBufferTruncated; }
     var parsed_dict = ParsedZstdDict {};
@@ -2975,7 +2901,7 @@ fn zstd_decompress_frames_incremental(
             dict_content,
             max_window_size,
         );
-        if err == CompressError.InputBufferTruncated {
+        if stop_on_truncated_tail && err == CompressError.InputBufferTruncated {
             out_buf.resize(saved_out_len);
             if saved_offset > 0 { return saved_offset, CompressError.None; }
             return 0, CompressError.InputBufferTruncated;
@@ -2985,8 +2911,67 @@ fn zstd_decompress_frames_incremental(
             return saved_offset, err;
         }
     }
-
     return offset, CompressError.None;
+}
+
+// Internal frame decompressor (RFC 8878 section 3.1.1) with output limit and dictionary support.
+fn zstd_decompress_with_limit_impl(
+    src:              const u8[:],
+    out_buf:          u8[>..]&,
+    max_output_bytes: i64         = -1,
+    dict:             const u8[:] = "",
+    max_window_size:  i64         = ZSTD_MAX_WINDOW_SIZE,
+) -> CompressError {
+    let _, err = zstd_decompress_frames_core(
+        src, out_buf, max_output_bytes, dict, max_window_size, false,
+    );
+    return err;
+}
+
+// Generic bounded-buffer bridge delegating to the single non-generic u8[>..] Zstd core.
+fn zstd_decompress_frames_generic<B>(
+    src:                    const u8[:],
+    out_buf:                B&,
+    max_output_bytes:       i64,
+    dict:                   const u8[:],
+    max_window_size:        i64,
+    stop_on_truncated_tail: bool,
+) -> i64, CompressError {
+    let avail = sub_sat_i64(out_buf.cap, out_buf.len);
+    let eff_limit = if max_output_bytes >= 0 && max_output_bytes < avail { max_output_bytes } else { avail };
+    var tmp: u8[>..] = [];
+    let consumed, err = zstd_decompress_frames_core(
+        src, tmp, eff_limit, dict, max_window_size, stop_on_truncated_tail,
+    );
+    guard err == CompressError.None else { return consumed, err; }
+    guard out_buf.try_append(tmp[..]) else { return 0, CompressError.OutputBufferOverflow; }
+    return consumed, CompressError.None;
+}
+
+fn zstd_decompress_with_limit_impl<B>(
+    src:              const u8[:],
+    out_buf:          B&,
+    max_output_bytes: i64         = -1,
+    dict:             const u8[:] = "",
+    max_window_size:  i64         = ZSTD_MAX_WINDOW_SIZE,
+) -> CompressError {
+    let _, err = zstd_decompress_frames_generic(src, out_buf, max_output_bytes, dict, max_window_size, false);
+    return err;
+}
+
+// Incrementally decompresses complete Zstandard frames from `src` and returns consumed bytes.
+// Stops cleanly at frame boundaries if a trailing frame is still truncated, returning `CompressError.None`
+// when at least one frame was consumed or `CompressError.InputBufferTruncated` when the first frame is incomplete.
+fn zstd_decompress_frames_incremental(
+    src:              const u8[:],
+    out_buf:          u8[>..]&,
+    max_output_bytes: i64         = -1,
+    dict:             const u8[:] = "",
+    max_window_size:  i64         = ZSTD_MAX_WINDOW_SIZE,
+) -> i64, CompressError {
+    return zstd_decompress_frames_core(
+        src, out_buf, max_output_bytes, dict, max_window_size, true,
+    );
 }
 
 fn zstd_decompress_frames_incremental<B>(
@@ -2996,14 +2981,7 @@ fn zstd_decompress_frames_incremental<B>(
     dict:             const u8[:] = "",
     max_window_size:  i64         = ZSTD_MAX_WINDOW_SIZE,
 ) -> i64, CompressError {
-    let avail = sub_sat_i64(out_buf.cap, out_buf.len);
-    let eff_limit = if max_output_bytes >= 0 && max_output_bytes < avail { max_output_bytes } else { avail };
-    var tmp: u8[>..] = [];
-    let consumed, err = zstd_decompress_frames_incremental(src, tmp, eff_limit, dict, max_window_size);
-    if err == CompressError.None && tmp.len > 0 {
-        guard out_buf.try_append(tmp[..]) else { return 0, CompressError.OutputBufferOverflow; }
-    }
-    return consumed, err;
+    return zstd_decompress_frames_generic(src, out_buf, max_output_bytes, dict, max_window_size, true);
 }
 
 // Decompresses RFC 8878 Zstandard frame with a raw or formatted prefix dictionary (RFC 8878 §5, RFC 9842 §6).
@@ -3054,6 +3032,22 @@ struct ZstdCTables {
 
 var G_CTABLES: ZstdCTables = ZstdCTables {};
 
+fn find_fse_ctable_sym(entry: FseEntry, table_kind: i32) -> i32 {
+    if table_kind == 1 {
+        for sym in 36 {
+            if LL_BASE[sym] == entry.base_val { return sym as i32; }
+        }
+        return 36;
+    }
+    if table_kind == 2 {
+        return entry.extra_bits;
+    }
+    for sym in 53 {
+        if ML_BASE[sym] == entry.base_val { return sym as i32; }
+    }
+    return 53;
+}
+
 fn build_fse_ctable(
     d_entries:   const FseEntry[:],
     table_size:  i32,
@@ -3063,24 +3057,12 @@ fn build_fse_ctable(
     init_states: u16[:],
 ) {
     var sym_seen: bool[64] = [false; 64];
-
-    var u: i32 = 0;
-    while u < table_size {
+    for u in table_size {
+        guard u < d_entries.len else { break; }
         let entry = d_entries[u];
-        var sym: i32 = 0;
-        if table_kind == 1 {
-            while sym < 36 && LL_BASE[sym] != entry.base_val {
-                sym++;
-            }
-        } else if table_kind == 2 {
-            sym = entry.extra_bits;
-        } else {
-            while sym < 53 && ML_BASE[sym] != entry.base_val {
-                sym++;
-            }
-        }
-
-        if sym < num_syms && !sym_seen[sym] {
+        let sym = find_fse_ctable_sym(entry, table_kind);
+        if sym < 0 || sym >= num_syms || sym >= 64 || sym >= init_states.len { continue; }
+        if !sym_seen[sym] {
             sym_seen[sym] = true;
             init_states[sym] = u as u16;
         }
@@ -3088,19 +3070,12 @@ fn build_fse_ctable(
         let nb_bits = entry.nb_bits as u32;
         let new_state = entry.new_state as i32;
         let num_bits_vals = (1 as i32) << nb_bits;
-
-        var bits: i32 = 0;
-        while bits < num_bits_vals {
-            let s = new_state + bits;
-            let idx = s * num_syms + sym;
-            c_table[idx] = FseCTableEntry {
-                next_state: u as u16,
-                nb_bits:    nb_bits as u8,
-                bits:       bits as u16,
-            };
-            bits++;
+        for bits in num_bits_vals {
+            let idx = (new_state + bits) * num_syms + sym;
+            if idx >= 0 && idx < c_table.len {
+                c_table[idx] = FseCTableEntry { next_state: u as u16, nb_bits: nb_bits as u8, bits: bits as u16 };
+            }
         }
-        u++;
     }
 }
 
@@ -3167,26 +3142,26 @@ const ML_CODE_TABLE: u8[128] = [
     42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
 ];
 
-inline fn lit_len_to_code(lit_len: u32, code: u32&, extra: u32&, extra_bits: u32&) {
-    var c: u32 = 35;
-    if lit_len < 64 {
-        c = LL_CODE_TABLE[lit_len];
+fn lit_len_to_code(lit_len: u32, code: u32&, extra: u32&, extra_bits: u32&) {
+    var c: u32 = if lit_len < 64 {
+        LL_CODE_TABLE[lit_len]
     } else {
-        c = min((zstd_high_bit(lit_len) + 19) as u32, 35);
-    }
+        (zstd_high_bit(lit_len) + 19) as u32
+    };
+    if c >= 36 { c = 35; }
     code = c;
     extra = lit_len - LL_BASE[c];
     extra_bits = LL_EXTRA_BITS[c];
 }
 
-inline fn match_len_to_code(match_len: u32, code: u32&, extra: u32&, extra_bits: u32&) {
+fn match_len_to_code(match_len: u32, code: u32&, extra: u32&, extra_bits: u32&) {
     let ml_m3 = match_len - 3;
-    var c: u32 = 52;
-    if ml_m3 < 128 {
-        c = ML_CODE_TABLE[ml_m3];
+    var c: u32 = if ml_m3 < 128 {
+        ML_CODE_TABLE[ml_m3]
     } else {
-        c = min((zstd_high_bit(ml_m3) + 36) as u32, 52);
-    }
+        (zstd_high_bit(ml_m3) + 36) as u32
+    };
+    if c >= 53 { c = 52; }
     code = c;
     extra = match_len - ML_BASE[c];
     extra_bits = ML_EXTRA_BITS[c];
@@ -3200,46 +3175,25 @@ fn offset_to_code(
     extra:      u32&,
     extra_bits: u32&,
 ) {
-    var off_val: u32 = 0;
-    if lit_len > 0 {
-        if offset == rep[0] {
-            off_val = 1;
-        } else if offset == rep[1] {
-            off_val = 2;
-            rep[1] = rep[0];
-            rep[0] = offset;
-        } else if offset == rep[2] {
-            off_val = 3;
-            rep[2] = rep[1];
-            rep[1] = rep[0];
-            rep[0] = offset;
-        } else {
-            off_val = offset + 3;
-            rep[2] = rep[1];
-            rep[1] = rep[0];
-            rep[0] = offset;
-        }
+    let r0 = rep[0];
+    let r1 = rep[1];
+    let r2 = rep[2];
+    var off_val = offset + 3;
+    if lit_len > 0 && offset == r0 {
+        off_val = 1;
+    } else if offset == r1 {
+        off_val = if lit_len > 0 { 2 } else { 1 };
+        rep[1] = r0;
+        rep[0] = offset;
     } else {
-        if offset == rep[1] {
-            off_val = 1;
-            rep[1] = rep[0];
-            rep[0] = offset;
-        } else if offset == rep[2] {
-            off_val = 2;
-            rep[2] = rep[1];
-            rep[1] = rep[0];
-            rep[0] = offset;
-        } else if offset == rep[0] - 1 {
+        if offset == r2 {
+            off_val = if lit_len > 0 { 3 } else { 2 };
+        } else if lit_len == 0 && offset == r0 - 1 {
             off_val = 3;
-            rep[2] = rep[1];
-            rep[1] = rep[0];
-            rep[0] = offset;
-        } else {
-            off_val = offset + 3;
-            rep[2] = rep[1];
-            rep[1] = rep[0];
-            rep[0] = offset;
         }
+        rep[2] = r1;
+        rep[1] = r0;
+        rep[0] = offset;
     }
     let high = 63 - clz(off_val);
     code = high as u32;
@@ -3266,6 +3220,32 @@ fn write_nb_seq_header<B>(nb_seq: i64, out_buf: B&) -> bool {
     return comp_try_append(out_buf, triple[..]);
 }
 
+fn step_zstd_ctables(
+    of_s:  i64,
+    ml_s:  i64,
+    ll_s:  i64,
+    st_of: u16&,
+    st_ml: u16&,
+    st_ll: u16&,
+    tr_of: FseCTableEntry&,
+    tr_ml: FseCTableEntry&,
+    tr_ll: FseCTableEntry&,
+) -> bool {
+    let of_idx = (st_of as i64) * 29 + of_s;
+    let ml_idx = (st_ml as i64) * 53 + ml_s;
+    let ll_idx = (st_ll as i64) * 36 + ll_s;
+    guard of_idx >= 0 && of_idx < 928 && ml_idx >= 0 && ml_idx < 3392 && ll_idx >= 0 && ll_idx < 2304 else {
+        return false;
+    }
+    tr_of = G_CTABLES.of_table[of_idx];
+    tr_ml = G_CTABLES.ml_table[ml_idx];
+    tr_ll = G_CTABLES.ll_table[ll_idx];
+    st_of = tr_of.next_state;
+    st_ml = tr_ml.next_state;
+    st_ll = tr_ll.next_state;
+    return true;
+}
+
 fn encode_sequences_backwards(
     coded:  const CodedSeq[:],
     nb_seq: i64,
@@ -3277,14 +3257,16 @@ fn encode_sequences_backwards(
     var i = nb_seq - 2;
     while i >= 0 {
         let prev = coded[i];
-        let tr_of = G_CTABLES.of_table[(st_of as i32) * 29 + (prev.of_s as i32)];
-        let tr_ml = G_CTABLES.ml_table[(st_ml as i32) * 53 + (prev.ml_s as i32)];
-        let tr_ll = G_CTABLES.ll_table[(st_ll as i32) * 36 + (prev.ll_s as i32)];
-
-        st_of = tr_of.next_state;
-        st_ml = tr_ml.next_state;
-        st_ll = tr_ll.next_state;
-
+        var tr_of = FseCTableEntry {};
+        var tr_ml = FseCTableEntry {};
+        var tr_ll = FseCTableEntry {};
+        guard step_zstd_ctables(
+            prev.of_s, prev.ml_s, prev.ll_s,
+            st_of, st_ml, st_ll,
+            tr_of, tr_ml, tr_ll,
+        ) else {
+            return;
+        }
         if tr_of.nb_bits > 0 { bw_write_bits(bw, tr_of.bits, tr_of.nb_bits); }
         if tr_ml.nb_bits > 0 { bw_write_bits(bw, tr_ml.bits, tr_ml.nb_bits); }
         if tr_ll.nb_bits > 0 { bw_write_bits(bw, tr_ll.bits, tr_ll.nb_bits); }
@@ -3319,9 +3301,13 @@ fn encode_sequences(seqs: const ZstdSeq[:], rep_initial: u32[3], out_buf: u8[>..
     }
 
     let last = coded[nb_seq - 1];
-    var st_ll = G_CTABLES.ll_init[last.ll_s];
-    var st_ml = G_CTABLES.ml_init[last.ml_s];
-    var st_of = G_CTABLES.of_init[last.of_s];
+    let ll_s = last.ll_s as i64;
+    let ml_s = last.ml_s as i64;
+    let of_s = last.of_s as i64;
+    guard ll_s < 36 && ml_s < 53 && of_s < 29 else { return; }
+    var st_ll = G_CTABLES.ll_init[ll_s];
+    var st_ml = G_CTABLES.ml_init[ml_s];
+    var st_of = G_CTABLES.of_init[of_s];
 
     var bw = ZstdBitWriter {};
     if last.ll_eb > 0 { bw_write_bits(bw, last.ll_ex, last.ll_eb); }
@@ -3341,15 +3327,21 @@ fn encode_sequences(seqs: const ZstdSeq[:], rep_initial: u32[3], out_buf: u8[>..
 }
 
 fn count_match_len(src: const u8[:], p: i64, curr: i64, n: i64) -> i64 {
+    guard p >= 0 && curr >= 0 && curr <= n && n <= src.len else { return 0; }
+    let avail = n - curr;
+    guard p + avail <= src.len else { return 0; }
+    let ps = src[p..p + avail];
+    let cs = src[curr..n];
     var m: i64 = 0;
-    while curr + m + 8 <= n {
-        let diff = read_le_u64(src, p + m) ^ read_le_u64(src, curr + m);
+    while m + 8 <= avail {
+        let diff = read_le_u64(ps, m) ^ read_le_u64(cs, m);
         if diff != 0 {
             return m + (ctz(diff) >> 3);
         }
         m += 8;
     }
-    while curr + m < n && src[p + m] == src[curr + m] {
+    while m < avail {
+        if ps[m] != cs[m] { break; }
         m++;
     }
     return m;
@@ -3404,7 +3396,7 @@ fn find_hash_match(
     hash_size: i64,
     table:     i32[65536]&,
 ) -> i64, u32 {
-    let h = ((v4 * 2654435761) >> (32 - hash_log)) & ((hash_size - 1) as u32);
+    let h = (((v4 * 2654435761) >> (32 - hash_log)) & ((hash_size - 1) as u32)) & 65535;
     let p = table[h as i64] as i64;
     table[h as i64] = curr as i32;
 
@@ -3429,15 +3421,11 @@ fn find_matches(src: const u8[:], rep: u32[3]&, seqs: ZstdSeq[>..]&, lits: u8[>.
         var offset:    u32 = 0;
 
         if level >= 3 {
-            let m, off = find_rep0_match(src, curr, n, rep[0], v4);
-            match_len = m;
-            offset = off;
+            match_len, offset = find_rep0_match(src, curr, n, rep[0], v4);
         }
 
         if match_len == 0 {
-            let m, off = find_hash_match(src, curr, n, v4, hash_log, hash_size, table);
-            match_len = m;
-            offset = off;
+            match_len, offset = find_hash_match(src, curr, n, v4, hash_log, hash_size, table);
         }
 
         if match_len >= 4 {
@@ -3578,14 +3566,10 @@ fn find_matches_small(
         var match_len: i64 = 0;
         var offset:    u32 = 0;
         if level >= 3 {
-            let m, off = find_rep0_match(src, curr, n, rep[0], v4);
-            match_len = m;
-            offset = off;
+            match_len, offset = find_rep0_match(src, curr, n, rep[0], v4);
         }
         if match_len == 0 {
-            let m, off = probe_small_hash_match(src, curr, n, v4, hash_shift, hash_mask, table);
-            match_len = m;
-            offset = off;
+            match_len, offset = probe_small_hash_match(src, curr, n, v4, hash_shift, hash_mask, table);
         }
         if match_len >= 4 {
             lit_sum += curr - anchor;
@@ -3637,10 +3621,15 @@ fn bw_finish_direct<B>(container: u64&, bit_count: u32&, out_buf: B&) -> bool {
 }
 
 fn encode_small_sequences_direct<B>(seqs: const CodedSmallSeq[:], nb_seq: i64, out_buf: B&) -> bool {
+    guard nb_seq > 0 && nb_seq <= seqs.len else { return false; }
     let last = seqs[nb_seq - 1];
-    var st_ll = G_CTABLES.ll_init[last.ll_s];
-    var st_ml = G_CTABLES.ml_init[last.ml_s];
-    var st_of = G_CTABLES.of_init[last.of_s];
+    let ll_s = last.ll_s as i64;
+    let ml_s = last.ml_s as i64;
+    let of_s = last.of_s as i64;
+    guard ll_s < 36 && ml_s < 53 && of_s < 29 else { return false; }
+    var st_ll = G_CTABLES.ll_init[ll_s];
+    var st_ml = G_CTABLES.ml_init[ml_s];
+    var st_of = G_CTABLES.of_init[of_s];
     var container: u64 = 0;
     var bit_count: u32 = 0;
 
@@ -3653,18 +3642,19 @@ fn encode_small_sequences_direct<B>(seqs: const CodedSmallSeq[:], nb_seq: i64, o
     var i = nb_seq - 2;
     while i >= 0 {
         let prev = seqs[i];
-        let tr_of = G_CTABLES.of_table[(st_of as i32) * 29 + (prev.of_s as i32)];
-        let tr_ml = G_CTABLES.ml_table[(st_ml as i32) * 53 + (prev.ml_s as i32)];
-        let tr_ll = G_CTABLES.ll_table[(st_ll as i32) * 36 + (prev.ll_s as i32)];
-        st_of = tr_of.next_state;
-        st_ml = tr_ml.next_state;
-        st_ll = tr_ll.next_state;
-        guard bw_put_bits(container, bit_count, tr_of.bits, tr_of.nb_bits, out_buf) &&
-              bw_put_bits(container, bit_count, tr_ml.bits, tr_ml.nb_bits, out_buf) &&
-              bw_put_bits(container, bit_count, tr_ll.bits, tr_ll.nb_bits, out_buf) &&
-              bw_put_bits(container, bit_count, prev.ll_ex as u32, prev.ll_eb as u32, out_buf) &&
-              bw_put_bits(container, bit_count, prev.ml_ex as u32, prev.ml_eb as u32, out_buf) &&
-              bw_put_bits(container, bit_count, prev.of_ex as u32, prev.of_eb as u32, out_buf) else {
+        var tr_of = FseCTableEntry {};
+        var tr_ml = FseCTableEntry {};
+        var tr_ll = FseCTableEntry {};
+        guard step_zstd_ctables(
+            prev.of_s as i64, prev.ml_s as i64, prev.ll_s as i64,
+            st_of, st_ml, st_ll,
+            tr_of, tr_ml, tr_ll,
+        ) && bw_put_bits(container, bit_count, tr_of.bits, tr_of.nb_bits, out_buf) &&
+            bw_put_bits(container, bit_count, tr_ml.bits, tr_ml.nb_bits, out_buf) &&
+            bw_put_bits(container, bit_count, tr_ll.bits, tr_ll.nb_bits, out_buf) &&
+            bw_put_bits(container, bit_count, prev.ll_ex as u32, prev.ll_eb as u32, out_buf) &&
+            bw_put_bits(container, bit_count, prev.ml_ex as u32, prev.ml_eb as u32, out_buf) &&
+            bw_put_bits(container, bit_count, prev.of_ex as u32, prev.of_eb as u32, out_buf) else {
             return false;
         }
         i--;
@@ -3685,14 +3675,16 @@ fn emit_small_literals<B>(
     tail_pos: i64,
     out_buf:  B&,
 ) -> bool {
-    var si: i64 = 0;
-    while si < nb_seq {
+    guard nb_seq >= 0 && nb_seq <= seqs.len && tail_pos >= 0 && tail_pos <= chunk.len else {
+        return false;
+    }
+    for si in nb_seq {
         let ll = seqs[si].lit_len as i64;
         if ll > 0 {
             let ls = seqs[si].lit_start as i64;
+            guard ls >= 0 && ls + ll <= chunk.len else { return false; }
             guard comp_try_append(out_buf, chunk[ls..ls + ll]) else { return false; }
         }
-        si++;
     }
     if tail_pos < chunk.len {
         return comp_try_append(out_buf, chunk[tail_pos..chunk.len]);
@@ -3752,6 +3744,7 @@ fn compress_block_with_scratch<B>(
     }
 
     let cmp_hdr = last_bit | (2 << 1) | ((b_size as u32) << 3);
+    guard hdr_pos >= 0 && hdr_pos + 3 <= out_buf.len else { return false; }
     out_buf[hdr_pos] = (cmp_hdr & 0xFF) as u8;
     out_buf[hdr_pos + 1] = ((cmp_hdr >> 8) & 0xFF) as u8;
     out_buf[hdr_pos + 2] = ((cmp_hdr >> 16) & 0xFF) as u8;
@@ -3808,18 +3801,14 @@ fn compress_block<B>(
     var seq_sec: u8[>..] = [];
     encode_sequences(seqs[..], saved_rep, seq_sec);
 
+    let last_bit = if is_last { 1 as u32 } else { 0 as u32 };
     let b_size = lit_sec.len + seq_sec.len;
     if b_size >= chunk.len {
-        let last_bit = if is_last { 1 as u32 } else { 0 as u32 };
-        let hdr_val = last_bit | (0 << 1) | ((chunk.len as u32) << 3);
-        guard emit_zstd_u24_le(out_buf, hdr_val) && comp_try_append(out_buf, chunk) else {
-            return false;
-        }
+        guard emit_raw_zstd_block(chunk, last_bit, out_buf) else { return false; }
         rep = saved_rep;
         return true;
     }
 
-    let last_bit = if is_last { 1 as u32 } else { 0 as u32 };
     let hdr_val = last_bit | (2 << 1) | ((b_size as u32) << 3);
     return emit_zstd_u24_le(out_buf, hdr_val) &&
            comp_try_append(out_buf, lit_sec[..]) &&
@@ -3883,16 +3872,8 @@ fn zstd_compress_level<B>(src: const u8[:], out_buf: B&, level: i32 = 3, include
     }
 
     if total == 0 {
-        let hdr_val: u32 = 1 | (0 << 1);
-        guard emit_zstd_u24_le(out_buf, hdr_val) else { return false; }
-        if include_checksum {
-            guard comp_try_write_le_u32(out_buf, xxh64_digest_32(src)) else { return false; }
-        }
-        committed = true;
-        return true;
-    }
-
-    if level <= 0 {
+        guard emit_zstd_u24_le(out_buf, 1) else { return false; }
+    } else if level <= 0 {
         guard emit_zstd_raw_blocks(src, out_buf) else { return false; }
     } else {
         init_global_ctables();
@@ -3936,35 +3917,32 @@ fn zstd_compress_with_dict<B>(
         return zstd_compress_level(src, out_buf, level, include_checksum);
     }
     let total = src.len;
-    let d_len = min(raw_dict.len, 32768);
-    let d_slice = raw_dict[sub_sat_i64(raw_dict.len, d_len)..];
+    let d_off = max(0, raw_dict.len - 32768);
+    guard d_off <= raw_dict.len else { return false; }
+    let d_slice = raw_dict[d_off..];
     var combined: u8[>..] = [];
     combined.append(d_slice);
     combined.append(src);
-    let max_match = min(d_slice.len, total);
-    let prefix_match = count_match_len(combined[..], 0, d_slice.len, add_sat_i64(d_slice.len, max_match));
-    let rem_len = sub_sat_i64(total, prefix_match);
-    guard prefix_match >= 4 && rem_len < 32 else {
+    let prefix_match = count_match_len(combined[..], 0, d_slice.len, d_slice.len + min(d_slice.len, total));
+    let rem_len = total - prefix_match;
+    guard prefix_match >= 4 && rem_len >= 0 && rem_len < 32 else {
         return zstd_compress_level(src, out_buf, level, include_checksum);
     }
 
     init_global_ctables();
     var rep = parsed_dict.rep;
     var seqs: ZstdSeq[>..] = [];
-    var lits: u8[>..]      = [];
     seqs.push(ZstdSeq {
         lit_len:   0,
         match_len: min(prefix_match, 131072) as u32,
         offset:    min(d_slice.len, 32768) as u32,
     });
-    if prefix_match < total {
-        lits.append(src[prefix_match..]);
-    }
 
     var lit_sec: u8[>..] = [];
-    let lit_hdr_byte = min(mul_sat_u64(rem_len as u64, 8), 255) as u8;
-    lit_sec.push(lit_hdr_byte);
-    lit_sec.append(lits[..]);
+    lit_sec.push(((rem_len as u64) << 3) as u8);
+    if prefix_match < total {
+        lit_sec.append(src[prefix_match..]);
+    }
 
     var seq_sec: u8[>..] = [];
     encode_sequences(seqs[..], rep, seq_sec);

@@ -86,10 +86,12 @@ inline fn comp_try_fill<B>(out: B&, count: i64, fill_byte: u8) -> bool {
     guard comp_has_room(out, count) else { return false; }
     let chunk: u8[64] = [fill_byte; 64];
     var rem = count;
-    while rem > 0 {
-        let step = min(rem, 64);
-        out.append(chunk[..step]);
-        rem -= step;
+    while rem >= 64 {
+        out.append(chunk[..]);
+        rem -= 64;
+    }
+    if rem > 0 {
+        out.append(chunk[..rem]);
     }
     return true;
 }
@@ -395,18 +397,20 @@ struct BitReader {
 
 fn read_bits(r: BitReader&, need: i32) -> u32, bool {
     let n = r.src.len;
+    var pos = r.pos;
+    guard pos >= 0 else { return 0, false; }
     while r.bit_count < need {
-        if r.pos >= n {
+        guard pos < n else {
+            r.pos = pos;
             return 0, false;
         }
-        let b = r.src[r.pos] as u64;
-        r.pos += 1;
-        r.bit_buf |= b << ((r.bit_count as! u32) & 63);
+        r.bit_buf |= (r.src[pos] as u64) << ((r.bit_count as! u32) & 63);
+        pos += 1;
         r.bit_count = ((r.bit_count as! u32) + 8) as! i32;
     }
+    r.pos = pos;
     let sh = (need as! u32) & 31;
-    let mask = ((1 as u32) << sh) - 1;
-    let val = (r.bit_buf as! u32) & mask;
+    let val = (r.bit_buf as! u32) & (((1 as u32) << sh) - 1);
     r.bit_buf >>= sh;
     r.bit_count = ((r.bit_count as! u32) - sh) as! i32;
     return val, true;
@@ -423,16 +427,18 @@ inline fn refill_bits_32(r: BitReader&) {
 
 inline fn refill_bits_tail(r: BitReader&) {
     let n = r.src.len;
-    if r.bit_count <= 32 && r.pos <= n - 4 {
+    var pos = r.pos;
+    guard pos >= 0 else { return; }
+    if r.bit_count <= 32 && pos <= n - 4 {
         refill_bits_32(r);
         return;
     }
-    while r.bit_count <= 56 && r.pos < n {
-        let b = r.src[r.pos] as u64;
-        r.pos += 1;
-        r.bit_buf |= b << ((r.bit_count as! u32) & 63);
+    while r.bit_count <= 56 && pos < n {
+        r.bit_buf |= (r.src[pos] as u64) << ((r.bit_count as! u32) & 63);
+        pos += 1;
         r.bit_count = ((r.bit_count as! u32) + 8) as! i32;
     }
+    r.pos = pos;
 }
 
 fn align_to_byte(r: BitReader&) {
@@ -457,11 +463,7 @@ inline fn record_bw_write(w: BitWriter&, ok: bool) {
 fn write_bits<B>(w: BitWriter&, val: u32, n_bits: i32, out: B&) {
     w.bit_buf |= (val as u64) << ((w.bit_count as! u32) & 63);
     w.bit_count = ((w.bit_count as! u32) + (n_bits as! u32)) as! i32;
-    while w.bit_count >= 8 {
-        record_bw_write(w, comp_try_push(out, (w.bit_buf & 0xFF) as! u8));
-        w.bit_buf >>= 8;
-        w.bit_count = ((w.bit_count as! u32) - 8) as! i32;
-    }
+    drain_full_bytes(w, out);
 }
 
 inline fn emit_bits_fast<B>(w: BitWriter&, val: u64, n_bits: u32, out: B&) {
@@ -823,7 +825,7 @@ fn decode_canonical_slow(r: BitReader&, table: const HuffmanTable&) -> i32, bool
         let count = table.count[len] as! u32;
         if code < first + count {
             let sym_idx = (index + (code - first)) as i64;
-            guard sym_idx < 288 else { return -1, true; }
+            guard sym_idx >= 0 && sym_idx < 288 else { return -1, true; }
             return table.symbol[sym_idx], true;
         }
         index += count;
@@ -857,6 +859,7 @@ fn decode_codelen_symbol(r: BitReader&, table: const HuffmanTable&) -> i32, bool
 
 inline fn copy_fast_match<B>(out: B&, dist: i64, m_len: i64) -> bool {
     let back_idx = out.len - dist;
+    guard back_idx >= 0 && dist > 0 && m_len >= 0 else { return false; }
     if dist >= m_len {
         return comp_try_append(out, out[back_idx..back_idx + m_len]);
     }
@@ -866,6 +869,7 @@ inline fn copy_fast_match<B>(out: B&, dist: i64, m_len: i64) -> bool {
     var curr: i64 = 0;
     while curr < m_len {
         let step = min(curr + dist, m_len - curr);
+        guard step >= 0 && back_idx + step <= out.len else { return false; }
         guard comp_try_append(out, out[back_idx..back_idx + step]) else { return false; }
         curr += step;
     }
@@ -879,18 +883,23 @@ fn apply_deflate_match<B>(
     out_start_pos: i64,
     dict:          const u8[:],
 ) -> bool {
-    let curr_decoded = sub_sat_i64(out.len, out_start_pos);
+    guard dist_i64 > 0 && match_len >= 0 && out_start_pos >= 0 && out_start_pos <= out.len else {
+        return false;
+    }
+    let curr_decoded = out.len - out_start_pos;
     if dist_i64 <= curr_decoded {
         return copy_fast_match(out, dist_i64, match_len as i64);
     }
 
-    for _ in match_len {
-        let curr = out.len - out_start_pos;
-        if dist_i64 <= curr {
-            guard comp_try_push(out, out[out.len - dist_i64]) else { return false; }
-        } else {
-            guard comp_try_push(out, dict[dict.len - (dist_i64 - curr)]) else { return false; }
-        }
+    let need_dict = dist_i64 - curr_decoded;
+    guard need_dict <= dict.len else { return false; }
+    let d_start = dict.len - need_dict;
+    let from_dict = min(match_len as i64, need_dict);
+    guard d_start >= 0 && from_dict >= 0 && d_start + from_dict <= dict.len else { return false; }
+    guard comp_try_append(out, dict[d_start..d_start + from_dict]) else { return false; }
+    let rem = (match_len as i64) - from_dict;
+    if rem > 0 {
+        return copy_fast_match(out, dist_i64, rem);
     }
     return true;
 }
@@ -1185,7 +1194,7 @@ fn inflate_stored_block<B>(
     max_output_bytes: i64,
 ) -> CompressError {
     align_to_byte(r);
-    guard r.pos + 4 <= r.src.len else {
+    guard r.pos >= 0 && r.pos + 4 <= r.src.len else {
         return CompressError.InputBufferTruncated;
     }
     let len = read_le_u16(r.src, r.pos) as u32;
@@ -1195,15 +1204,16 @@ fn inflate_stored_block<B>(
         return CompressError.LengthMismatch;
     }
     let len_i64 = len as i64;
-    let end_pos = r.pos + len_i64;
-    guard end_pos <= r.src.len else {
+    let src_pos = r.pos;
+    let end_pos = src_pos + len_i64;
+    guard src_pos >= 0 && len_i64 >= 0 && end_pos <= r.src.len else {
         return CompressError.InputBufferTruncated;
     }
     if max_output_bytes >= 0 && (out.len - out_start_pos) + len_i64 > max_output_bytes {
         return CompressError.OutputBufferOverflow;
     }
-    if len_i64 > 0 {
-        guard comp_try_append(out, r.src[r.pos..end_pos]) else {
+    if len_i64 > 0 && src_pos <= end_pos {
+        guard comp_try_append(out, r.src[src_pos..end_pos]) else {
             return CompressError.OutputBufferOverflow;
         }
     }
@@ -1232,11 +1242,17 @@ fn fill_repeated_code_len(
     val:           i32,
     count:         u32,
 ) -> bool {
-    guard cur_idx + count <= total_codes else { return false; }
-    for i in count {
-        lit_dist_lens[(cur_idx & 511) as i64] = val;
-        cur_idx += 1;
+    let cur_i64 = cur_idx as i64;
+    let cnt_i64 = count as i64;
+    let tot_i64 = total_codes as i64;
+    guard cur_i64 >= 0 && cnt_i64 >= 0 && cur_i64 + cnt_i64 <= tot_i64 && cur_i64 + cnt_i64 <= 320 else {
+        return false;
     }
+    let seg = lit_dist_lens[cur_i64..cur_i64 + cnt_i64];
+    for i in cnt_i64 {
+        seg[i] = val;
+    }
+    cur_idx += count;
     return true;
 }
 
@@ -1298,10 +1314,13 @@ fn validate_incomplete_distance_codes(lit_dist_lens: const i32[:], nlen: i32, nd
 }
 
 fn read_code_length_alphabet(r: BitReader&, ncode: i32, code_lens_table: i32[19]&) -> bool {
+    guard ncode >= 0 && ncode <= 19 else { return false; }
     for i in ncode {
         let clen, ok_cl = read_bits(r, 3);
         guard ok_cl else { return false; }
-        code_lens_table[CODE_LENGTH_ORDER[i as i64] as i64] = clen as! i32;
+        let c_idx = CODE_LENGTH_ORDER[i as i64] as i64;
+        guard c_idx >= 0 && c_idx < 19 else { return false; }
+        code_lens_table[c_idx] = clen as! i32;
     }
     return true;
 }
@@ -1394,7 +1413,7 @@ fn inflate_ex(
     while is_final == 0 {
         if (r.bit_count & 7) == 0 {
             let unconsumed = ((r.bit_count as! u32) >> 3) as i64;
-            last_block_pos = max(0, sub_sat_i64(r.pos, unconsumed));
+            last_block_pos = max(0, r.pos - unconsumed);
             last_out_len = out.len;
         }
 
@@ -1455,12 +1474,7 @@ fn inflate_ex<B>(
 
 // Inflates RFC 1951 raw deflate stream from src into out.
 fn inflate<B>(src: const u8[:], out: B&) -> bool, CompressError {
-    let saved_len = out.len;
-    let err, _ = inflate_ex(src, out, "", -1);
-    if err != CompressError.None {
-        out.resize(saved_len);
-    }
-    return err == CompressError.None, err;
+    return inflate_with_dict(src, out, "");
 }
 
 // Inflates RFC 1951 raw deflate stream from src into out with a preset dictionary.
@@ -1475,13 +1489,7 @@ fn inflate_with_dict<B>(src: const u8[:], out: B&, dict: const u8[:]) -> bool, C
 
 // Inflates RFC 1951 raw deflate stream with an output quota limit.
 fn inflate_with_limit<B>(src: const u8[:], out: B&, max_output_bytes: i64) -> bool, CompressError {
-    guard max_output_bytes >= 0 else { return false, CompressError.OutputBufferOverflow; }
-    let saved_len = out.len;
-    let err, _ = inflate_ex(src, out, "", max_output_bytes);
-    if err != CompressError.None {
-        out.resize(saved_len);
-    }
-    return err == CompressError.None, err;
+    return inflate_with_dict_limit(src, out, "", max_output_bytes);
 }
 
 // Inflates RFC 1951 raw deflate stream from src into out with a preset dictionary and an output quota limit.
@@ -1604,13 +1612,16 @@ fn assign_huffman_code_lens(
     max_code_size: i32,
     code_lens:     i32[:],
 ) {
-    var cur_sym_idx = syms.len as! u32;
-    let max_cs = (max_code_size as! u32) + 1;
+    guard max_code_size >= 0 && (max_code_size as i64) + 1 <= num_codes.len else { return; }
+    var cur_sym_idx = syms.len;
+    let max_cs = (max_code_size as i64) + 1;
     for len_val in 1..max_cs {
-        var count = num_codes[len_val as i64] as! u32;
+        var count = num_codes[len_val];
         while count > 0 {
+            guard cur_sym_idx > 0 && cur_sym_idx <= syms.len else { return; }
             cur_sym_idx -= 1;
-            let target_sym = syms[cur_sym_idx as i64].sym as i64;
+            let target_sym = syms[cur_sym_idx].sym as i64;
+            guard target_sym >= 0 && target_sym < code_lens.len else { return; }
             code_lens[target_sym] = len_val as! i32;
             count -= 1;
         }
@@ -1736,13 +1747,15 @@ struct LzToken {
 // ---- compressor: rfc 1951 deflate ------------------------------------------
 
 inline fn length_code_index(l: i32) -> u32 {
-    return LENGTH_SYM[(((l as! u32) - 3) & 255) as i64];
+    let idx = LENGTH_SYM[(((l as! u32) - 3) & 255) as i64];
+    return if idx < 29 { idx } else { 28 };
 }
 
 inline fn dist_code_index(d: i32) -> u32 {
     let dm1 = (d as! u32) - 1;
     let idx = if dm1 < 256 { dm1 } else { 256 + (dm1 >> 7) };
-    return DIST_SYM[(idx & 511) as i64];
+    let sym = DIST_SYM[(idx & 511) as i64];
+    return if sym < 30 { sym } else { 29 };
 }
 
 // Compression tuning parameters per level (0..9) matching zlib-ng standards.
@@ -1754,26 +1767,21 @@ struct DeflateConfig {
     max_dist:  i64 = 32768,
 }
 
+const DEFLATE_CONFIGS: DeflateConfig[9] = [
+    DeflateConfig { max_chain: 4, good_len: 4, max_lazy: 0, nice_len: 8 },
+    DeflateConfig { max_chain: 8, good_len: 4, max_lazy: 0, nice_len: 16 },
+    DeflateConfig { max_chain: 32, good_len: 4, max_lazy: 0, nice_len: 32 },
+    DeflateConfig { max_chain: 16, good_len: 4, max_lazy: 4, nice_len: 16 },
+    DeflateConfig { max_chain: 32, good_len: 8, max_lazy: 16, nice_len: 32 },
+    DeflateConfig { max_chain: 128, good_len: 8, max_lazy: 16, nice_len: 128 },
+    DeflateConfig { max_chain: 256, good_len: 8, max_lazy: 32, nice_len: 128 },
+    DeflateConfig { max_chain: 1024, good_len: 32, max_lazy: 128, nice_len: 258 },
+    DeflateConfig { max_chain: 4096, good_len: 32, max_lazy: 258, nice_len: 258 },
+];
+
 fn get_deflate_config(level: i32) -> DeflateConfig {
-    if level <= 1 {
-        return DeflateConfig { max_chain: 4, good_len: 4, max_lazy: 0, nice_len: 8 };
-    } else if level == 2 {
-        return DeflateConfig { max_chain: 8, good_len: 4, max_lazy: 0, nice_len: 16 };
-    } else if level == 3 {
-        return DeflateConfig { max_chain: 32, good_len: 4, max_lazy: 0, nice_len: 32 };
-    } else if level == 4 {
-        return DeflateConfig { max_chain: 16, good_len: 4, max_lazy: 4, nice_len: 16 };
-    } else if level == 5 {
-        return DeflateConfig { max_chain: 32, good_len: 8, max_lazy: 16, nice_len: 32 };
-    } else if level == 6 {
-        return DeflateConfig { max_chain: 128, good_len: 8, max_lazy: 16, nice_len: 128 };
-    } else if level == 7 {
-        return DeflateConfig { max_chain: 256, good_len: 8, max_lazy: 32, nice_len: 128 };
-    } else if level == 8 {
-        return DeflateConfig { max_chain: 1024, good_len: 32, max_lazy: 128, nice_len: 258 };
-    } else {
-        return DeflateConfig { max_chain: 4096, good_len: 32, max_lazy: 258, nice_len: 258 };
-    }
+    let idx = if level <= 1 { 0 } else if level >= 9 { 8 } else { level - 1 };
+    return DEFLATE_CONFIGS[idx];
 }
 
 // Emits uncompressed RFC 1951 Stored blocks (BTYPE 00).
@@ -1832,7 +1840,7 @@ fn emit_fixed_block<B>(tokens: const LzToken[:], out: B&, w: BitWriter&, is_fina
             let sym_idx = (tok.lit_len & 511) as i64;
             if sym_idx < 256 {
                 emit_fixed_literal(w, sym_idx as! u8, out);
-            } else {
+            } else if sym_idx < 288 {
                 let code = FIXED_LIT_CODE[sym_idx] as u64;
                 let nbits = FIXED_LIT_LEN[sym_idx] as u32;
                 emit_bits_fast(w, code, nbits, out);
@@ -1848,20 +1856,53 @@ fn emit_fixed_block<B>(tokens: const LzToken[:], out: B&, w: BitWriter&, is_fina
 
 // ---- level-1 single-pass fast compressor (zero token materialization) ------
 
-inline fn extend_match_fast(src: const u8[:], pos: i64, cand: i64, end_pos: i64) -> i32 {
-    let max_l = min(end_pos - pos, 258);
-    var l: i64 = 4;
+fn match_len_nodict(src: const u8[:], pos: i64, cand: i64, max_l: i64) -> i32 {
+    guard pos >= 0 && cand >= 0 && max_l >= 0
+        && pos + max_l <= src.len && cand + max_l <= src.len else {
+        return 0;
+    }
+    let ps = src[pos..pos + max_l];
+    let cs = src[cand..cand + max_l];
+    var l: i64 = 0;
     while l + 8 <= max_l {
-        let diff = read_le_u64(src, pos + l) ^ read_le_u64(src, cand + l);
+        let diff = read_le_u64(ps, l) ^ read_le_u64(cs, l);
         if diff != 0 {
             return (l + (ctz(diff) >> 3)) as! i32;
         }
         l += 8;
     }
-    while l < max_l && src[pos + l] == src[cand + l] {
+    while l < max_l {
+        if ps[l] != cs[l] { break; }
         l += 1;
     }
     return l as! i32;
+}
+
+fn finish_fast_l1_fixed<B>(
+    src_slice:   const u8[:],
+    out:         B&,
+    w:           BitWriter&,
+    out_mark:    i64,
+    saved_w:     BitWriter,
+    stored_bits: i64,
+    is_final:    bool,
+) -> bool {
+    emit_bits_fast(w, 0, 7, out);
+    drain_full_bytes(w, out);
+    guard !w.overflow else { return false; }
+
+    let w_diff = sub_sat_i64(w.bit_count as i64, saved_w.bit_count as i64);
+    let emitted_bits = add_sat_i64(mul_sat_i64(sub_sat_i64(out.len, out_mark), 8), w_diff);
+    if emitted_bits >= stored_bits {
+        out.resize(out_mark);
+        w = saved_w;
+        emit_stored_blocks(src_slice, out, w, is_final);
+        return !w.overflow;
+    }
+    if is_final {
+        flush_bits(w, out);
+    }
+    return !w.overflow;
 }
 
 inline fn emit_literal_span<B>(src: const u8[:], start: i64, end_pos: i64, w: BitWriter&, out: B&) {
@@ -1891,9 +1932,10 @@ fn deflate_fast_l1_small<B>(src: const u8[:], out: B&, w: BitWriter&, is_final: 
         head[h as i64] = ((pos as! u32) + 1) as! u16;
 
         let cand = cand_p1 - 1;
-        if cand_p1 > 0 && read_le_u32(src, cand) == v {
+        if cand_p1 > 0 && cand < pos && read_le_u32(src, cand) == v {
             miss_counter = 32;
-            let m_len = extend_match_fast(src, pos, cand, src.len);
+            let max_l = min(src.len - pos, 258);
+            let m_len = 4 + match_len_nodict(src, pos + 4, cand + 4, max_l - 4);
             emit_fixed_match(w, m_len, (pos - cand) as! i32, out);
             let next_pos = pos + (m_len as i64);
             if m_len <= 16 && next_pos <= limit {
@@ -1912,22 +1954,7 @@ fn deflate_fast_l1_small<B>(src: const u8[:], out: B&, w: BitWriter&, is_final: 
     }
 
     emit_literal_span(src, pos, src.len, w, out);
-    emit_bits_fast(w, 0, 7, out);
-    drain_full_bytes(w, out);
-    guard !w.overflow else { return false; }
-
-    let byte_bits = mul_sat_i64(sub_sat_i64(out.len, out_mark), 8);
-    let emitted_bits = add_sat_i64(byte_bits, sub_sat_i64(w.bit_count as i64, saved_w.bit_count as i64));
-    if emitted_bits >= stored_bits {
-        out.resize(out_mark);
-        w = saved_w;
-        emit_stored_blocks(src, out, w, is_final);
-        return !w.overflow;
-    }
-    if is_final {
-        flush_bits(w, out);
-    }
-    return !w.overflow;
+    return finish_fast_l1_fixed(src, out, w, out_mark, saved_w, stored_bits, is_final);
 }
 
 fn run_fast_l1_chunk_loop<B>(
@@ -1952,10 +1979,11 @@ fn run_fast_l1_chunk_loop<B>(
 
         let cand = cand_p1 - 1;
         let dist = pos - cand;
-        if cand_p1 > 0 && dist <= 32768 && read_le_u32(src, cand) == v {
+        if cand_p1 > 0 && dist > 0 && dist <= 32768 && read_le_u32(src, cand) == v {
             miss_counter = 32;
             matches_found += 1;
-            let m_len = extend_match_fast(src, pos, cand, chunk_end);
+            let max_l = min(chunk_end - pos, 258);
+            let m_len = 4 + match_len_nodict(src, pos + 4, cand + 4, max_l - 4);
             emit_fixed_match(w, m_len, dist as! i32, out);
             let next_pos = pos + (m_len as i64);
             if m_len <= 16 && next_pos <= limit {
@@ -1986,9 +2014,10 @@ fn deflate_fast_l1_chunk<B>(
     out:            B&,
     w:              BitWriter&,
 ) {
+    guard chunk_start >= 0 && chunk_start <= chunk_end && chunk_end <= src.len else { return; }
     let chunk_out_mark = out.len;
     let chunk_saved_w = w;
-    let chunk_len = sub_sat_i64(chunk_end, chunk_start);
+    let chunk_len = chunk_end - chunk_start;
     let pad_bits = ((8 - (((chunk_saved_w.bit_count as! u32) + 3) & 7)) & 7) as i64;
     let stored_bits = 3 + pad_bits + 32 + (chunk_len * 8);
 
@@ -2005,21 +2034,9 @@ fn deflate_fast_l1_chunk<B>(
     }
 
     emit_literal_span(src, pos, chunk_end, w, out);
-    emit_bits_fast(w, 0, 7, out);
-    drain_full_bytes(w, out);
-    guard !w.overflow else { return; }
-
-    let w_diff = sub_sat_i64(w.bit_count as i64, chunk_saved_w.bit_count as i64);
-    let emitted_bits = add_sat_i64(mul_sat_i64(sub_sat_i64(out.len, chunk_out_mark), 8), w_diff);
-    if emitted_bits >= stored_bits {
-        out.resize(chunk_out_mark);
-        w = chunk_saved_w;
-        emit_stored_blocks(src[chunk_start..chunk_end], out, w, chunk_is_final);
-        return;
-    }
-    if chunk_is_final {
-        flush_bits(w, out);
-    }
+    let _ = finish_fast_l1_fixed(
+        src[chunk_start..chunk_end], out, w, chunk_out_mark, chunk_saved_w, stored_bits, chunk_is_final,
+    );
 }
 
 inline fn deflate_l1_native_one<B>(
@@ -2031,7 +2048,7 @@ inline fn deflate_l1_native_one<B>(
     w:         BitWriter&,
 ) -> bool {
     let n = native_deflate_l1_chunk(src, 0, src.len, 1, head, bit_state, dst);
-    guard n >= 0 else { return false; }
+    guard n >= 0 && n <= dst.len else { return false; }
     guard comp_try_append(out, dst[..n]) else {
         w.overflow = true;
         return false;
@@ -2056,13 +2073,14 @@ fn deflate_fast_l1_simd<B>(src: const u8[:], out: B&, w: BitWriter&) -> bool {
     var chunk_start: i64        = 0;
     let src_len = src.len;
     while chunk_start < src_len {
-        let chunk_end = min(chunk_start + 65535, src_len);
+        let rem = src_len - chunk_start;
+        let chunk_end = chunk_start + (if rem < 65535 { rem } else { 65535 });
         let chunk_final: i32 = if chunk_end >= src_len { 1 } else { 0 };
         let n = native_deflate_l1_chunk(
             src, chunk_start, chunk_end, chunk_final,
             head[..], bit_state[..], dst[..],
         );
-        guard n >= 0 else {
+        guard n >= 0 && n <= dst.len else {
             out.resize(out_mark);
             return false;
         }
@@ -2089,7 +2107,8 @@ fn deflate_fast_level1<B>(src: const u8[:], out: B&, w: BitWriter&, is_final: bo
     let total = src.len;
     var chunk_start: i64 = 0;
     while chunk_start < total {
-        let chunk_end = min(chunk_start + 65535, total);
+        let rem = total - chunk_start;
+        let chunk_end = chunk_start + (if rem < 65535 { rem } else { 65535 });
         let chunk_is_final = is_final && (chunk_end >= total);
         deflate_fast_l1_chunk(src, chunk_start, chunk_end, chunk_is_final, head, out, w);
         guard !w.overflow else { return false; }
@@ -2108,22 +2127,7 @@ inline fn hash3_small(src: const u8[:], pos: i64) -> i64 {
     return ((read_le_u24(src, pos) * LZ_HASH_MUL) >> 20) & 4095;
 }
 
-inline fn match_len_nodict(src: const u8[:], pos: i64, cand: i64, max_l: i64) -> i32 {
-    var l: i64 = 0;
-    while l + 8 <= max_l {
-        let diff = read_le_u64(src, pos + l) ^ read_le_u64(src, cand + l);
-        if diff != 0 {
-            return (l + (ctz(diff) >> 3)) as! i32;
-        }
-        l += 8;
-    }
-    while l < max_l && src[pos + l] == src[cand + l] {
-        l += 1;
-    }
-    return l as! i32;
-}
-
-inline fn probe_cand_len_nodict(
+fn probe_cand_len_nodict(
     src:        const u8[:],
     pos:        i64,
     cand_i64:   i64,
@@ -2132,19 +2136,19 @@ inline fn probe_cand_len_nodict(
     has_u32:    bool,
     target_u32: u32,
 ) -> i32 {
+    guard pos >= 0 && cand_i64 >= 0 && cur_len >= 0 else { return 0; }
     let end_idx = pos + cur_len;
-    if cur_len > 0 && end_idx < src.len && src[end_idx] != src[cand_i64 + cur_len] {
-        return 0;
+    let c_end = cand_i64 + cur_len;
+    if cur_len > 0 && end_idx < src.len && c_end < src.len {
+        if src[end_idx] != src[c_end] { return 0; }
     }
     if has_u32 {
+        guard cand_i64 + 4 <= src.len else { return 0; }
         let diff4 = read_le_u32(src, cand_i64) ^ target_u32;
         if diff4 == 0 {
             return 4 + match_len_nodict(src, pos + 4, cand_i64 + 4, max_l - 4);
         }
-        if (diff4 & 0x00FFFFFF) == 0 {
-            return 3;
-        }
-        return 0;
+        return if (diff4 & 0x00FFFFFF) == 0 { 3 } else { 0 };
     }
     return match_len_nodict(src, pos, cand_i64, max_l);
 }
@@ -2196,21 +2200,30 @@ inline fn push_match_token(
     lit_count:  i32[288]&,
     dist_count: i32[32]&,
 ) {
-    let l_sym = 257 + length_code_index(match_len);
+    let l_sym = 257 + (length_code_index(match_len) as i64);
     let d_sym = dist_code_index(match_dist);
     tokens.push(LzToken { lit_len: match_len as! u16, dist: match_dist as! u16 });
-    lit_count[l_sym as i64] = ((lit_count[l_sym as i64] as! u32) + 1) as! i32;
+    lit_count[l_sym] = ((lit_count[l_sym] as! u32) + 1) as! i32;
     dist_count[d_sym as i64] = ((dist_count[d_sym as i64] as! u32) + 1) as! i32;
 }
 
-inline fn push_literal_token(
-    sym:       u16,
-    tokens:    LzToken[>..]&,
-    lit_count: i32[288]&,
-) {
-    tokens.push(LzToken { lit_len: sym, dist: 0 });
-    let idx = (sym & 511) as i64;
+inline fn push_literal_byte(b: u8, tokens: LzToken[>..]&, lit_count: i32[288]&) {
+    tokens.push(LzToken { lit_len: b, dist: 0 });
+    let idx = b as i64;
     lit_count[idx] = ((lit_count[idx] as! u32) + 1) as! i32;
+}
+
+fn finish_lz77_tokens(
+    st:         LazyState&,
+    tokens:     LzToken[>..]&,
+    lit_count:  i32[288]&,
+    dist_count: i32[32]&,
+) {
+    if st.match_available {
+        push_match_token(st.prev_len, st.prev_dist, tokens, lit_count, dist_count);
+    }
+    tokens.push(LzToken { lit_len: 256, dist: 0 });
+    lit_count[256] = ((lit_count[256] as! u32) + 1) as! i32;
 }
 
 fn insert_skip_hashes_nodict(
@@ -2222,23 +2235,17 @@ fn insert_skip_hashes_nodict(
     prev:       i32[:],
     small_hash: bool,
 ) {
+    guard start_pos >= 0 else { return; }
     let m_len = match_len as i64;
-    if match_len >= nice_len && m_len > 12 {
-        let end_anchor = add_sat_i64(start_pos, m_len - 2);
-        if add_sat_i64(end_anchor, 2) < src.len {
-            let h = if small_hash { hash3_small(src, end_anchor) } else { hash3_nodict(src, end_anchor) };
-            let mask: i64 = if small_hash { 8191 } else { 32767 };
-            prev[end_anchor & mask] = head[h];
-            head[h] = end_anchor as! i32;
-        }
-        return;
-    }
+    let mask: i64 = if small_hash { 8191 } else { 32767 };
     let limit = src.len - 2;
-    for k in 1..m_len {
+    let skip_mode = match_len >= nice_len && m_len > 12;
+    let k_start: i64 = if skip_mode { m_len - 2 } else { 1 };
+    let k_end:   i64 = if skip_mode { m_len - 1 } else { m_len };
+    for k in k_start..k_end {
         let p = start_pos + k;
         if p >= limit { break; }
         let h = if small_hash { hash3_small(src, p) } else { hash3_nodict(src, p) };
-        let mask: i64 = if small_hash { 8191 } else { 32767 };
         prev[p & mask] = head[h];
         head[h] = p as! i32;
     }
@@ -2258,16 +2265,54 @@ inline fn emit_miss_step_nodict(
     tokens:    LzToken[>..]&,
     lit_count: i32[288]&,
 ) -> i64 {
+    guard pos >= 0 && pos < src.len else { return pos; }
     st.miss_run += 1;
     if st.miss_run > 128 {
-        let step = min((1 + ((st.miss_run - 128) >> 5)) as i64, src.len - pos);
-        for b in src[pos..pos + step] {
-            push_literal_token(b, tokens, lit_count);
+        let run_step = (1 + ((st.miss_run - 128) >> 5)) as i64;
+        let rem_src = src[pos..];
+        let step = if run_step < rem_src.len { run_step } else { rem_src.len };
+        for b in rem_src[..step] {
+            push_literal_byte(b, tokens, lit_count);
         }
         return pos + step;
     }
-    push_literal_token(src[pos], tokens, lit_count);
+    push_literal_byte(src[pos], tokens, lit_count);
     return pos + 1;
+}
+
+// Advances the lazy-matching state machine and emits confirmed literal/match tokens.
+// Returns `(skip_len, next_pos)`; `skip_len < 0` delegates literal miss handling to the caller.
+fn advance_lazy_state(
+    pos:        i64,
+    cur_len:    i32,
+    cur_dist:   i32,
+    prev_byte:  u8,
+    cfg:        DeflateConfig,
+    st:         LazyState&,
+    tokens:     LzToken[>..]&,
+    lit_count:  i32[288]&,
+    dist_count: i32[32]&,
+) -> i32, i64 {
+    if st.match_available && cur_len <= st.prev_len {
+        push_match_token(st.prev_len, st.prev_dist, tokens, lit_count, dist_count);
+        st.match_available = false;
+        return (if st.prev_len > 2 { st.prev_len - 1 } else { 0 }), pos - 1 + st.prev_len;
+    }
+    if st.match_available {
+        push_literal_byte(prev_byte, tokens, lit_count);
+    } else {
+        guard cur_len >= 3 else { return -1, pos + 1; }
+        st.miss_run = 0;
+    }
+    if cfg.max_lazy == 0 || cur_len >= cfg.max_lazy || cur_len >= 258 {
+        push_match_token(cur_len, cur_dist, tokens, lit_count, dist_count);
+        st.match_available = false;
+        return cur_len, pos + cur_len;
+    }
+    st.prev_len = cur_len;
+    st.prev_dist = cur_dist;
+    st.match_available = true;
+    return 0, pos + 1;
 }
 
 fn step_lz77_nodict(
@@ -2284,52 +2329,17 @@ fn step_lz77_nodict(
     lit_count:  i32[288]&,
     dist_count: i32[32]&,
 ) -> i64 {
-    if cfg.max_lazy == 0 {
-        if cur_len >= 3 {
-            st.miss_run = 0;
-            push_match_token(cur_len, cur_dist, tokens, lit_count, dist_count);
-            insert_skip_hashes_nodict(src, pos, cur_len, cfg.nice_len, head, prev, small_hash);
-            return pos + cur_len;
-        }
+    let prev_b = if st.match_available && pos > 0 { src[pos - 1] } else { 0 as u8 };
+    let skip, next_pos = advance_lazy_state(
+        pos, cur_len, cur_dist, prev_b, cfg, st, tokens, lit_count, dist_count,
+    );
+    if skip < 0 {
         return emit_miss_step_nodict(src, pos, st, tokens, lit_count);
     }
-
-    if st.match_available {
-        if cur_len > st.prev_len {
-            push_literal_token(src[pos - 1], tokens, lit_count);
-            st.prev_len = cur_len;
-            st.prev_dist = cur_dist;
-            if cur_len >= cfg.max_lazy || cur_len >= 258 {
-                push_match_token(cur_len, cur_dist, tokens, lit_count, dist_count);
-                insert_skip_hashes_nodict(src, pos, cur_len, cfg.nice_len, head, prev, small_hash);
-                st.match_available = false;
-                return pos + cur_len;
-            }
-            return pos + 1;
-        }
-        push_match_token(st.prev_len, st.prev_dist, tokens, lit_count, dist_count);
-        let match_end = pos - 1 + st.prev_len;
-        if st.prev_len > 2 {
-            insert_skip_hashes_nodict(src, pos, st.prev_len - 1, cfg.nice_len, head, prev, small_hash);
-        }
-        st.match_available = false;
-        return match_end;
+    if skip > 0 {
+        insert_skip_hashes_nodict(src, pos, skip, cfg.nice_len, head, prev, small_hash);
     }
-
-    if cur_len >= 3 {
-        st.miss_run = 0;
-        st.prev_len = cur_len;
-        st.prev_dist = cur_dist;
-        if cur_len >= cfg.max_lazy || cur_len >= 258 {
-            push_match_token(cur_len, cur_dist, tokens, lit_count, dist_count);
-            insert_skip_hashes_nodict(src, pos, cur_len, cfg.nice_len, head, prev, small_hash);
-            return pos + cur_len;
-        }
-        st.match_available = true;
-        return pos + 1;
-    }
-
-    return emit_miss_step_nodict(src, pos, st, tokens, lit_count);
+    return next_pos;
 }
 
 fn lz77_run_nodict_tables(
@@ -2374,10 +2384,7 @@ fn lz77_run_nodict_tables(
         );
     }
 
-    if st.match_available {
-        push_match_token(st.prev_len, st.prev_dist, tokens, lit_count, dist_count);
-    }
-    push_literal_token(256, tokens, lit_count);
+    finish_lz77_tokens(st, tokens, lit_count, dist_count);
 }
 
 fn lz77_find_matches_nodict(
@@ -2401,7 +2408,12 @@ fn lz77_find_matches_nodict(
 // ---- preset-dictionary lz77 match finder (dict_len > 0) --------------------
 
 inline fn get_deflate_byte(pos: i64, dict_slice: const u8[:], dict_len: i64, src: const u8[:]) -> u8 {
-    return if pos < dict_len { dict_slice[pos] } else { src[sub_sat_i64(pos, dict_len)] };
+    guard pos >= 0 else { return 0; }
+    if pos >= dict_len {
+        let s_pos = pos - dict_len;
+        return if s_pos < src.len { src[s_pos] } else { 0 };
+    }
+    return if pos < dict_slice.len { dict_slice[pos] } else { 0 };
 }
 
 fn update_skip_hash_dict(
@@ -2413,10 +2425,10 @@ fn update_skip_hash_dict(
     head:       i32[4096]&,
     prev:       i32[32768]&,
 ) {
-    if add_sat_i64(skip_pos, 2) < total_len {
+    if skip_pos >= 0 && skip_pos + 2 < total_len {
         let sb0 = get_deflate_byte(skip_pos, dict_slice, dict_len, src) as u32;
-        let sb1 = get_deflate_byte(add_sat_i64(skip_pos, 1), dict_slice, dict_len, src) as u32;
-        let sb2 = get_deflate_byte(add_sat_i64(skip_pos, 2), dict_slice, dict_len, src) as u32;
+        let sb1 = get_deflate_byte(skip_pos + 1, dict_slice, dict_len, src) as u32;
+        let sb2 = get_deflate_byte(skip_pos + 2, dict_slice, dict_len, src) as u32;
         let sh = (((sb0 << 8) ^ (sb1 << 4) ^ sb2) & 4095) as i64;
         prev[skip_pos & 32767] = head[sh];
         head[sh] = skip_pos as! i32;
@@ -2431,8 +2443,13 @@ fn match_len_at_offset_dict(
     src:        const u8[:],
     total_len:  i64,
 ) -> i32 {
+    guard pos >= dict_len && pos <= total_len && total_len <= dict_len + src.len
+        && cand >= 0 && cand < pos else {
+        return 0;
+    }
     var l: i64 = 0;
-    let max_l = min(total_len - pos, 258);
+    let rem = total_len - pos;
+    let max_l = if rem < 258 { rem } else { 258 };
     let s_off = pos - dict_len;
     let c_off = cand - dict_len;
     if c_off >= 0 {
@@ -2465,9 +2482,9 @@ inline fn match_endpoint_mismatch_dict(
     src:        const u8[:],
 ) -> bool {
     guard cur_len > 0 else { return false; }
-    let p_s_check = add_sat_i64(pos, cur_len);
+    let p_s_check = pos + cur_len;
     guard p_s_check < total_len else { return false; }
-    let p_c_check = add_sat_i64(cand, cur_len);
+    let p_c_check = cand + cur_len;
     let b_s = get_deflate_byte(p_s_check, dict_slice, dict_len, src);
     let b_c = get_deflate_byte(p_c_check, dict_slice, dict_len, src);
     return b_s != b_c;
@@ -2482,7 +2499,7 @@ fn find_longest_match_dict(
     dict_len:   i64,
     src:        const u8[:],
     total_len:  i64,
-    prev:       const i32[:],
+    prev:       const i32[32768]&,
     max_dist:   i64 = 32768,
 ) -> i32, i32 {
     var cur_len:  i32 = 0;
@@ -2543,49 +2560,20 @@ fn step_lz77_dict(
     lit_count:  i32[288]&,
     dist_count: i32[32]&,
 ) -> i64 {
-    if st.match_available {
-        if cur_len <= st.prev_len {
-            push_match_token(st.prev_len, st.prev_dist, tokens, lit_count, dist_count);
-            let match_end = pos - 1 + st.prev_len;
-            update_range_hashes_dict(
-                pos + 1, match_end, total_len, dict_slice, dict_len, src, head, prev,
-            );
-            st.match_available = false;
-            return match_end;
-        }
-        let prev_b = get_deflate_byte(pos - 1, dict_slice, dict_len, src);
-        push_literal_token(prev_b, tokens, lit_count);
-        st.prev_len = cur_len;
-        st.prev_dist = cur_dist;
-        if cur_len >= cfg.max_lazy || cur_len >= 258 {
-            push_match_token(cur_len, cur_dist, tokens, lit_count, dist_count);
-            let next_pos = pos + cur_len;
-            update_range_hashes_dict(
-                pos + 1, next_pos, total_len, dict_slice, dict_len, src, head, prev,
-            );
-            st.match_available = false;
-            return next_pos;
-        }
-        return pos + 1;
+    let prev_b = if st.match_available {
+        get_deflate_byte(pos - 1, dict_slice, dict_len, src)
+    } else {
+        0 as u8
+    };
+    let skip, next_pos = advance_lazy_state(
+        pos, cur_len, cur_dist, prev_b, cfg, st, tokens, lit_count, dist_count,
+    );
+    if skip < 0 {
+        push_literal_byte(get_deflate_byte(pos, dict_slice, dict_len, src), tokens, lit_count);
+    } else if skip > 0 {
+        update_range_hashes_dict(pos + 1, next_pos, total_len, dict_slice, dict_len, src, head, prev);
     }
-
-    if cur_len >= 3 {
-        if cfg.max_lazy == 0 || cur_len >= cfg.max_lazy || cur_len >= 258 {
-            push_match_token(cur_len, cur_dist, tokens, lit_count, dist_count);
-            let next_pos = pos + cur_len;
-            update_range_hashes_dict(
-                pos + 1, next_pos, total_len, dict_slice, dict_len, src, head, prev,
-            );
-            return next_pos;
-        }
-        st.prev_len = cur_len;
-        st.prev_dist = cur_dist;
-        st.match_available = true;
-        return pos + 1;
-    }
-
-    push_literal_token(get_deflate_byte(pos, dict_slice, dict_len, src), tokens, lit_count);
-    return pos + 1;
+    return next_pos;
 }
 
 fn lz77_find_matches_dict(
@@ -2636,7 +2624,7 @@ fn lz77_find_matches_dict(
             }
             cur_len, cur_dist = find_longest_match_dict(
                 pos, cand, max_chain, cfg.nice_len,
-                dict_slice, dict_len, src, total_len, prev[..], cfg.max_dist,
+                dict_slice, dict_len, src, total_len, prev, cfg.max_dist,
             );
         }
 
@@ -2646,29 +2634,23 @@ fn lz77_find_matches_dict(
         );
     }
 
-    if st.match_available {
-        push_match_token(st.prev_len, st.prev_dist, tokens, lit_count, dist_count);
-    }
-    push_literal_token(256, tokens, lit_count);
+    finish_lz77_tokens(st, tokens, lit_count, dist_count);
 }
 
 // ---- exact bit-cost calculators & dynamic block emitter --------------------
 
 fn calc_fixed_bits_from_counts(lit_count: const i32[288]&, dist_count: const i32[32]&) -> i64 {
-    var bits: u64 = 3;
+    var bits: i64 = 3;
     for s in 257 {
-        bits += (lit_count[s] as! u64) * FIXED_LIT_LEN[s];
+        bits += lit_count[s] * FIXED_LIT_LEN[s];
     }
     for k in 29 {
-        let sym = 257 + k;
-        let cost = FIXED_LIT_LEN[sym] + (LENS_EXTRA[k] as! u64);
-        bits += (lit_count[sym] as! u64) * cost;
+        bits += lit_count[257 + k] * (FIXED_LIT_LEN[257 + k] + LENS_EXTRA[k]);
     }
     for d in 30 {
-        let d_cost = 5 + (DISTS_EXTRA[d] as! u64);
-        bits += (dist_count[d] as! u64) * d_cost;
+        bits += dist_count[d] * (5 + DISTS_EXTRA[d]);
     }
-    return bits as! i64;
+    return bits;
 }
 
 fn calc_dynamic_bit_cost_from_counts(
@@ -2681,28 +2663,25 @@ fn calc_dynamic_bit_cost_from_counts(
     dyn_dist_lens: const i32[32]&,
     has_dists:     bool,
 ) -> i64 {
-    var dyn_bits: u64 = 17 + ((ncode as! u64) * 3);
+    var dyn_bits: i64 = 17 + ((ncode as i64) * 3);
     for &rt in rle_tokens {
-        let sym_idx = ((rt.sym as! u32) & 31) as i64;
-        if sym_idx < 19 {
-            dyn_bits += (hclen_lens[sym_idx] as! u64) + (rt.extra_bits as! u64);
+        let sym_idx = rt.sym as i64;
+        if sym_idx >= 0 && sym_idx < 19 {
+            dyn_bits += (hclen_lens[sym_idx] as i64) + rt.extra_bits;
         }
     }
     for s in 257 {
-        dyn_bits += (lit_count[s] as! u64) * (dyn_lit_lens[s] as! u64);
+        dyn_bits += (lit_count[s] as i64) * dyn_lit_lens[s];
     }
     for k in 29 {
-        let sym = 257 + k;
-        let m_cost = (dyn_lit_lens[sym] as! u64) + (LENS_EXTRA[k] as! u64);
-        dyn_bits += (lit_count[sym] as! u64) * m_cost;
+        dyn_bits += lit_count[257 + k] * ((dyn_lit_lens[257 + k] as i64) + LENS_EXTRA[k]);
     }
     if has_dists {
         for d in 30 {
-            let d_cost = (dyn_dist_lens[d] as! u64) + (DISTS_EXTRA[d] as! u64);
-            dyn_bits += (dist_count[d] as! u64) * d_cost;
+            dyn_bits += dist_count[d] * ((dyn_dist_lens[d] as i64) + DISTS_EXTRA[d]);
         }
     }
-    return dyn_bits as! i64;
+    return dyn_bits;
 }
 
 fn build_dynamic_combined_lens(
@@ -2710,20 +2689,22 @@ fn build_dynamic_combined_lens(
     dyn_dist_lens: const i32[32]&,
     combined_lens: i32[..320]&,
 ) -> i32, i32 {
-    var nlen: u32 = 286;
-    while nlen > 257 && dyn_lit_lens[(nlen - 1) as i64] == 0 {
+    var nlen: i64 = 286;
+    while nlen > 257 {
+        if dyn_lit_lens[nlen - 1] != 0 { break; }
         nlen -= 1;
     }
-    var ndist: u32 = 30;
-    while ndist > 1 && dyn_dist_lens[(ndist - 1) as i64] == 0 {
+    var ndist: i64 = 30;
+    while ndist > 1 {
+        if dyn_dist_lens[ndist - 1] != 0 { break; }
         ndist -= 1;
     }
     combined_lens.clear();
     for i in nlen {
-        combined_lens.push(dyn_lit_lens[i as i64]);
+        combined_lens.push(dyn_lit_lens[i]);
     }
     for j in ndist {
-        combined_lens.push(dyn_dist_lens[j as i64]);
+        combined_lens.push(dyn_dist_lens[j]);
     }
     return nlen as! i32, ndist as! i32;
 }
@@ -2735,15 +2716,20 @@ fn build_dynamic_code_length_tree(
 ) -> i32 {
     var code_len_counts: i32[19] = [0; 19];
     for &rt in rle_tokens {
-        if rt.sym >= 0 && rt.sym < 19 {
-            code_len_counts[rt.sym] = ((code_len_counts[rt.sym] as! u32) + 1) as! i32;
+        let rs = rt.sym as i64;
+        if rs >= 0 && rs < 19 {
+            code_len_counts[rs] = ((code_len_counts[rs] as! u32) + 1) as! i32;
         }
     }
 
     build_huffman_codes(code_len_counts[..], 7, hclen_lens[..], hclen_codes[..]);
 
-    var ncode: u32 = 19;
-    while ncode > 4 && hclen_lens[CODE_LENGTH_ORDER[(ncode - 1) as i64] as i64] == 0 {
+    var ncode: i64 = 19;
+    while ncode > 4 {
+        let c_idx = CODE_LENGTH_ORDER[ncode - 1] as i64;
+        if c_idx >= 0 && c_idx < 19 {
+            if hclen_lens[c_idx] != 0 { break; }
+        }
         ncode -= 1;
     }
     return ncode as! i32;
@@ -2764,10 +2750,13 @@ fn write_dynamic_block_header<B>(
                   (((ncode as! u32) - 4) << 13);
     emit_bits_fast(w, hdr_val as u64, 17, out);
 
+    guard ncode >= 0 && ncode <= 19 else { return; }
     for i in ncode {
         let order_sym = CODE_LENGTH_ORDER[i as i64] as i64;
-        let clen_val = hclen_lens[order_sym] as! u64;
-        emit_bits_fast(w, clen_val, 3, out);
+        if order_sym >= 0 && order_sym < 19 {
+            let clen_val = hclen_lens[order_sym] as! u64;
+            emit_bits_fast(w, clen_val, 3, out);
+        }
     }
 }
 
@@ -2785,6 +2774,7 @@ fn write_dynamic_huffman_payload<B>(
 ) {
     for &rt in rle_tokens {
         let sym_idx = rt.sym as i64;
+        guard sym_idx >= 0 && sym_idx < 19 else { continue; }
         let c = hclen_codes[sym_idx] as u64;
         let l = hclen_lens[sym_idx] as! u32;
         let tot_bits = l + (rt.extra_bits as! u32);
@@ -2797,24 +2787,26 @@ fn write_dynamic_huffman_payload<B>(
             let m_len = tok.lit_len as i32;
             let li = length_code_index(m_len);
             let sym_idx = (257 + li) as i64;
-            let lc = dyn_lit_codes[sym_idx] as u64;
             let ll = dyn_lit_lens[sym_idx] as! u32;
-            let le_bits = LENS_EXTRA[li as i64] as! u32;
             let le_val = ((m_len as! u32) - (LENS_BASE[li as i64] as! u32)) as u64;
-            emit_bits_fast(w, lc | (le_val << (ll as u64)), ll + le_bits, out);
+            emit_bits_fast(
+                w, (dyn_lit_codes[sym_idx] as u64) | (le_val << (ll as u64)),
+                ll + (LENS_EXTRA[li as i64] as! u32), out,
+            );
 
             let dist = tok.dist as i32;
             let di = dist_code_index(dist);
-            let dc = dyn_dist_codes[di as i64] as u64;
             let dl = dyn_dist_lens[di as i64] as! u32;
-            let de_bits = DISTS_EXTRA[di as i64] as! u32;
             let de_val = ((dist as! u32) - (DISTS_BASE[di as i64] as! u32)) as u64;
-            emit_bits_fast(w, dc | (de_val << (dl as u64)), dl + de_bits, out);
+            emit_bits_fast(
+                w, (dyn_dist_codes[di as i64] as u64) | (de_val << (dl as u64)),
+                dl + (DISTS_EXTRA[di as i64] as! u32), out,
+            );
         } else {
             let sym_idx = (tok.lit_len & 511) as i64;
-            let c = dyn_lit_codes[sym_idx] as u64;
-            let l = dyn_lit_lens[sym_idx] as! u32;
-            emit_bits_fast(w, c, l, out);
+            if sym_idx < 288 {
+                emit_bits_fast(w, dyn_lit_codes[sym_idx] as u64, dyn_lit_lens[sym_idx] as! u32, out);
+            }
         }
     }
 }
@@ -2836,11 +2828,7 @@ fn prepare_dist_tree_counts(dist_count: const i32[32]&, tree_counts: i32[32]&) -
         return false;
     }
     if non_zero == 1 {
-        if tree_counts[0] == 0 {
-            tree_counts[0] = 1;
-        } else {
-            tree_counts[1] = 1;
-        }
+        tree_counts[if tree_counts[0] == 0 { 0 } else { 1 }] = 1;
     }
     return true;
 }
