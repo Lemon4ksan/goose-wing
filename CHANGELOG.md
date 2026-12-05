@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/Lemon4ksan/goose-wing/compare/v0.3.0...v0.3.1) (2026-12-05)
+
+
+### Performance Improvements
+
+* **server,http3,tls,shim:** pool SNI/QPACK/PureTLS arenas and fix MinGW weak profiler symbols ([fa0fa6c](https://github.com/Lemon4ksan/goose-wing/commit/fa0fa6c054a405cfbac1e10f74c745150e7645f0))
+
 ## [0.3.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.2.0...v0.3.0) (2026-12-04)
 
 
