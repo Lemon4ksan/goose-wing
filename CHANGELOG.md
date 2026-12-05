@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/Lemon4ksan/goose-wing/compare/v0.3.0...v0.3.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* resolve code scanning security alerts [#170](https://github.com/Lemon4ksan/goose-wing/issues/170) and [#195](https://github.com/Lemon4ksan/goose-wing/issues/195)-[#219](https://github.com/Lemon4ksan/goose-wing/issues/219) ([#23](https://github.com/Lemon4ksan/goose-wing/issues/23)) ([dd78326](https://github.com/Lemon4ksan/goose-wing/commit/dd7832613a55fbf91f4148b27b805c35cb6f3364))
+
 ## [0.3.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.2.0...v0.3.0) (2026-12-04)
 
 
