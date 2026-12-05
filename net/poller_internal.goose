@@ -105,8 +105,7 @@ fn reactor_try_open_kqueue(accel: net::ReactorAccelRuntime&, listener_fd: i64) -
     accel.kq_fd = kq;
     if listener_fd > 0 {
         net::tcp_set_nonblocking(listener_fd, true);
-        let r_flags = EV_ADD | EV_ENABLE;
-        net::reactor_queue_kq_change(accel, listener_fd, r_flags, net::EPOLL_LISTENER_TAG);
+        net::reactor_queue_kq_change(accel, listener_fd, EV_ADD | EV_ENABLE, net::EPOLL_LISTENER_TAG);
     }
     return true;
 }
@@ -292,7 +291,7 @@ inline fn poller_bind_native_deregister(
 }
 
 fn check_expired_timers(p: net::Poller&, now_ns: u64, out_events: core::PollReadyEvent[..64]&) -> i32 {
-    var fired_count: i64 = 0;
+    let start_len = out_events.len;
     for i in p.timers.len {
         guard p.timers[i].active && now_ns >= p.timers[i].deadline_ns else { continue; }
         let ev = core::PollReadyEvent {
@@ -304,18 +303,17 @@ fn check_expired_timers(p: net::Poller&, now_ns: u64, out_events: core::PollRead
             is_timer:        true,
         };
         guard out_events.try_push(ev) else { break; }
-        fired_count = core::add_sat_i64(fired_count, 1);
 
         if p.timers[i].interval_ns > 0 {
             p.timers[i].deadline_ns = core::add_sat_u64(now_ns, p.timers[i].interval_ns);
         } else {
             p.timers[i].active = false;
             if p.active_timer_count > 0 {
-                p.active_timer_count = core::sub_sat_u64(p.active_timer_count, 1) as u32;
+                p.active_timer_count -= 1;
             }
         }
     }
-    return fired_count as i32;
+    return core::sub_sat_i64(out_events.len, start_len) as i32;
 }
 
 inline fn is_coarse_timeout_expired(t: u8, old_tick: u64, elapsed_ticks: u64) -> bool {
@@ -388,7 +386,7 @@ fn advance_coarse_clock(p: net::Poller&, now_ns: u64) -> u64, u64, bool {
 
 fn check_wake_events(p: net::Poller&, out_events: core::PollReadyEvent[..64]&) -> i32 {
     guard p.wake_tags.len > 0 else { return 0; }
-    var emitted: i64 = 0;
+    let start_len = out_events.len;
     for tag in p.wake_tags {
         let ev = core::PollReadyEvent {
             tag:             tag,
@@ -399,9 +397,9 @@ fn check_wake_events(p: net::Poller&, out_events: core::PollReadyEvent[..64]&) -
             is_timer:        false,
         };
         guard out_events.try_push(ev) else { break; }
-        emitted = core::add_sat_i64(emitted, 1);
-        p.total_events_dispatched = core::add_sat_u64(p.total_events_dispatched, 1);
     }
+    let emitted = core::sub_sat_i64(out_events.len, start_len);
+    p.total_events_dispatched = core::add_sat_u64(p.total_events_dispatched, emitted as u64);
     p.wake_tags.compact_wire_buffer(emitted);
     return (emitted & 0x7FFFFFFF) as i32;
 }
@@ -500,10 +498,12 @@ fn poller_collect_epoll_events(
     guard n > 0 else { return; }
 
     let limit = min(n as i64, 64);
+    guard limit <= 64 else { return; }
+    let start_len = out_events.len;
     for k in limit {
         let tag = raw_udata[k];
         let reg_idx = net::find_by_tag(p, tag);
-        guard reg_idx >= 0 else { continue; }
+        guard reg_idx >= 0 && reg_idx < p.registrations.len else { continue; }
         let fd_val = p.registrations[reg_idx].fd;
         let ev_flags = resolve_epoll_ready_flags(raw_events[k], p.registrations[reg_idx].interest);
         let avail_raw = if (ev_flags & core::POLL_READ) != 0 {
@@ -520,8 +520,11 @@ fn poller_collect_epoll_events(
             is_timer:        false,
         };
         guard out_events.try_push(ev) else { break; }
-        p.total_events_dispatched = core::add_sat_u64(p.total_events_dispatched, 1);
     }
+    p.total_events_dispatched = core::add_sat_u64(
+        p.total_events_dispatched,
+        core::sub_sat_i64(out_events.len, start_len) as u64,
+    );
 }
 
 fn poller_collect_kqueue_events(
@@ -530,21 +533,22 @@ fn poller_collect_kqueue_events(
     out_events: core::PollReadyEvent[..64]&,
 ) {
     let avail = min(core::sub_sat_i64(out_events.cap, out_events.len), 64);
-    guard avail > 0 else { return; }
+    guard avail > 0 && avail <= 64 else { return; }
     var kev_out: Kevent[64] = [Kevent { .. }; 64];
-    let timeout_ns = timeout_ms_to_ns(timeout_ms);
-    let n = kqueue_poll_slice(p.kqueue_fd, p.kqueue_changes[..], kev_out[..avail], timeout_ns);
+    let n = kqueue_poll_slice(p.kqueue_fd, p.kqueue_changes[..], kev_out[..avail], timeout_ms_to_ns(timeout_ms));
     if n >= 0 {
         p.kqueue_changes.clear();
     }
     guard n > 0 else { return; }
 
     let limit = min(n as i64, avail);
+    guard limit <= 64 else { return; }
+    let start_len = out_events.len;
     for k in limit {
         let kev = kev_out[k];
         guard (kev.flags & KQUEUE_EV_ERROR_FLAG) == 0 else { continue; }
         let reg_idx = net::find_by_tag(p, kev.udata);
-        guard reg_idx >= 0 else { continue; }
+        guard reg_idx >= 0 && reg_idx < p.registrations.len else { continue; }
         let flags, is_eof = map_kevent_to_poll_flags(kev);
         guard flags != core::POLL_NONE else { continue; }
         let ev = core::PollReadyEvent {
@@ -556,8 +560,11 @@ fn poller_collect_kqueue_events(
             is_timer:        false,
         };
         guard out_events.try_push(ev) else { break; }
-        p.total_events_dispatched = core::add_sat_u64(p.total_events_dispatched, 1);
     }
+    p.total_events_dispatched = core::add_sat_u64(
+        p.total_events_dispatched,
+        core::sub_sat_i64(out_events.len, start_len) as u64,
+    );
 }
 
 inline fn map_uring_revents_to_poll_flags(revents: u32) -> u32 {
@@ -578,7 +585,7 @@ inline fn poller_process_uring_cqe(
           cqe.res >= 0 &&
           (cqe.flags & URING_CQE_F_NOTIF) == 0 else { return true; }
     let reg_idx = net::find_by_tag(p, cqe.user_data);
-    guard reg_idx >= 0 else { return true; }
+    guard reg_idx >= 0 && reg_idx < p.registrations.len else { return true; }
     let revents = cqe.res as u32;
     let is_nval = (revents & URING_POLLNVAL_MASK) != 0;
     let flags = map_uring_revents_to_poll_flags(revents);
@@ -608,14 +615,14 @@ fn poller_collect_uring_events(
     out_events: core::PollReadyEvent[..64]&,
 ) {
     let avail = min(core::sub_sat_i64(out_events.cap, out_events.len), 64);
-    guard avail > 0 else { return; }
+    guard avail > 0 && avail <= 64 else { return; }
     var cqes: UringCqe[64] = [UringCqe { .. }; 64];
     let min_complete: u32 = if timeout_ms == 0 { 0 } else { 1 };
-    let timeout_ns = timeout_ms_to_ns(timeout_ms);
-    let n = uring_wait_cqes(p.uring_ring_fd, cqes[..avail], min_complete, timeout_ns);
+    let n = uring_wait_cqes(p.uring_ring_fd, cqes[..avail], min_complete, timeout_ms_to_ns(timeout_ms));
     guard n > 0 else { return; }
 
     let limit = min(n as i64, avail);
+    guard limit <= 64 else { return; }
     for k in limit {
         guard poller_process_uring_cqe(p, cqes[k], out_events) else { break; }
     }
@@ -630,16 +637,15 @@ inline fn poller_drain_rio_cq(p: net::Poller&, out_events: core::PollReadyEvent[
     }
     guard n < 0 else { return; }
     for i in p.registrations.len {
-        guard out_events.len < out_events.cap else { break; }
         guard p.registrations[i].in_use else { continue; }
-        let _ = out_events.try_push(core::PollReadyEvent {
+        guard out_events.try_push(core::PollReadyEvent {
             tag:             p.registrations[i].tag,
             fd:              p.registrations[i].fd,
             events:          core::POLL_ERROR,
             bytes_available: 0,
             is_eof:          true,
             is_timer:        false,
-        });
+        }) else { break; }
     }
     native_rio_close_cq(p.rio_cq_id);
     p.rio_cq_id = 0;
@@ -708,7 +714,7 @@ fn reactor_wait_rio_slot_tx(accel: net::ReactorAccelRuntime&, slot: i64) -> bool
             break;
         }
         let _ = rio_wait_cq(accel.rio_tx_cq, 2);
-        spins = core::add_sat_i64(spins, 1) as i32;
+        spins += 1;
     }
     return !accel.slot_tx_inflight[slot] && !accel.slot_close_after_tx[slot];
 }
@@ -721,22 +727,22 @@ fn reactor_submit_rio_tx(accel: net::ReactorAccelRuntime&, slot: i64, wire: cons
     net::ensure_reactor_accel_slab(accel);
     let tx_off_u32 = (core::shl_sat_u64(slot as u64, 13) as u32) | 4096;
     let tx_off = tx_off_u32 as i64;
+    let wire_len = wire.len;
     var off: i64 = 0;
-    while off < wire.len {
+    while off < wire_len {
+        guard off >= 0 else { return false; }
         if accel.slot_tx_inflight[slot] {
             guard reactor_wait_rio_slot_tx(accel, slot) else { return false; }
         }
-        let rem = core::sub_sat_i64(wire.len, off);
-        let chunk_len = min(rem, net::REACTOR_ACCEL_BUF_SIZE);
-        for i in chunk_len {
-            accel.slab[core::add_sat_i64(tx_off, i)] = wire[core::add_sat_i64(off, i)];
-        }
+        let chunk_len = min(wire_len - off, net::REACTOR_ACCEL_BUF_SIZE);
+        guard tx_off >= 0 && chunk_len >= 0 && tx_off + chunk_len <= accel.slab.len else { return false; }
+        accel.slab[tx_off..tx_off + chunk_len].copy_from(wire[off..off + chunk_len]);
         let rc = native_rio_post_send(
             accel.slot_rio_rq[slot], accel.rio_buf_id, tx_off_u32, chunk_len as u32, net::REACTOR_REQ_TX_TAG,
         );
         guard rc == 0 else { return false; }
         accel.slot_tx_inflight[slot] = true;
-        off = core::add_sat_i64(off, chunk_len);
+        off += chunk_len;
     }
     return true;
 }
@@ -747,9 +753,8 @@ fn rio_map_completions_to_events(
     results:    const RioResult[:],
     out_events: core::PollReadyEvent[..64]&,
 ) -> u64 {
-    var added: u64 = 0;
+    let start_len = out_events.len;
     for &res in results {
-        guard out_events.len < out_events.cap else { break; }
         let reg_idx = net::find_by_tag(p, res.socket_context);
         let fd_val: i32 = if reg_idx >= 0 && reg_idx < p.registrations.len { p.registrations[reg_idx].fd } else { -1 };
         let ev_flags: u32 = if res.status != 0 {
@@ -759,17 +764,17 @@ fn rio_map_completions_to_events(
         } else {
             core::POLL_READ
         };
-        let _ = out_events.try_push(core::PollReadyEvent {
+        guard out_events.try_push(core::PollReadyEvent {
             tag:             res.socket_context,
             fd:              fd_val,
             events:          ev_flags,
             bytes_available: res.bytes_transferred,
             is_eof:          res.status == 0 && res.bytes_transferred == 0,
             is_timer:        false,
-        });
-        p.total_events_dispatched = core::add_sat_u64(p.total_events_dispatched, 1);
-        added = core::add_sat_u64(added, 1);
+        }) else { break; }
     }
+    let added = core::sub_sat_i64(out_events.len, start_len) as u64;
+    p.total_events_dispatched = core::add_sat_u64(p.total_events_dispatched, added);
     return added;
 }
 
