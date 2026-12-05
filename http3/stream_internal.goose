@@ -492,6 +492,8 @@ fn handle_bidi_push_promise(conn: http3::Connection&, s_idx: i32, payload: const
     if q_err != http3::QpackError.None && q_err != http3::QpackError.StreamBlocked {
         conn.state = http3::ConnState.Closed;
         conn.error_code = rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED;
+        http3::qpack_release_all_blocked(conn.qpack_table);
+        http3::qpack_release_all_blocked(conn.qpack_dec_table);
         return rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED;
     }
     if q_err == http3::QpackError.None {
@@ -515,6 +517,8 @@ fn store_bidi_trailers<F>(conn: http3::Connection&, s_idx: i32, decoded_fields: 
         guard http::append_header(conn.streams[s_idx].trailers, f.name[..], f.value[..]) else {
             conn.state = http3::ConnState.Closed;
             conn.error_code = rfc::H3_ERR_EXCESSIVE_LOAD;
+            http3::qpack_release_all_blocked(conn.qpack_table);
+            http3::qpack_release_all_blocked(conn.qpack_dec_table);
             return rfc::H3_ERR_EXCESSIVE_LOAD;
         }
     }
@@ -531,6 +535,8 @@ fn handle_bidi_headers(
     if conn.streams[s_idx].trailers_received {
         conn.state = http3::ConnState.Closed;
         conn.error_code = rfc::H3_ERR_FRAME_UNEXPECTED;
+        http3::qpack_release_all_blocked(conn.qpack_table);
+        http3::qpack_release_all_blocked(conn.qpack_dec_table);
         return rfc::H3_ERR_FRAME_UNEXPECTED;
     }
 
@@ -552,6 +558,8 @@ fn handle_bidi_headers(
     if q_err != http3::QpackError.None {
         conn.state = http3::ConnState.Closed;
         conn.error_code = rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED;
+        http3::qpack_release_all_blocked(conn.qpack_table);
+        http3::qpack_release_all_blocked(conn.qpack_dec_table);
         return rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED;
     }
 
@@ -569,6 +577,8 @@ fn handle_bidi_headers(
             guard http::append_header(conn.streams[s_idx].headers, f.name[..], f.value[..]) else {
                 conn.state = http3::ConnState.Closed;
                 conn.error_code = rfc::H3_ERR_EXCESSIVE_LOAD;
+                http3::qpack_release_all_blocked(conn.qpack_table);
+                http3::qpack_release_all_blocked(conn.qpack_dec_table);
                 return rfc::H3_ERR_EXCESSIVE_LOAD;
             }
         }

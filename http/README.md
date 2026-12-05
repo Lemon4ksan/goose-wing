@@ -287,8 +287,8 @@ fn parse_client_cert(raw: const u8[:], out_der: u8[..4096]&) -> bool
 fn encode_client_cert<B>(der: const u8[:], out: B&) -> bool
 fn parse_client_cert_chain(raw: const u8[:], out_certs: u8[..4096][..4]&) -> bool
 fn init_resumable_upload(total_size: i64, chunk_size: i64 = 65536) -> ResumableUploadState
-fn format_upload_creation_request(req: Request&, endpoint: const u8[:], first_chunk: const u8[:], is_complete: bool)
-fn format_upload_chunk_request(req: Request&, state: const ResumableUploadState&, chunk: const u8[:], is_complete: bool)
+fn format_upload_creation_request(req: Request&, endpoint: const u8[:], first_chunk: const u8[:], is_complete: bool) -> bool
+fn format_upload_chunk_request(req: Request&, state: const ResumableUploadState&, chunk: const u8[:], is_complete: bool) -> bool
 fn parse_security_txt(content: const u8[:], now_epoch: i64 = 0) -> SecurityTxt
 fn format_security_txt<B>(sec: const SecurityTxt&, out: B&)
 ```
@@ -348,7 +348,7 @@ fn normalize_query_for_cache<B>(raw_query: const u8[:], nvs: const NoVarySearch&
 
 // http/targeted_cache.goose (RFC 9213)
 fn parse_targeted_cache_control_headers(map: const HeaderMap&, target_name: const u8[:] = "", opts: CacheControlParseOptions = CacheControlParseOptions { .. }) -> CacheControl
-fn check_target_cache_control(map: const HeaderMap&, target_name: const u8[:], cc: CacheControl&, ignore_cargo_cult: bool) -> bool
+fn check_target_cache_control(map: const HeaderMap&, target_name: const u8[:], cc: CacheControl&) -> bool
 
 // http/status_diagnostics.goose (RFC 9211 / RFC 9209)
 struct CacheStatusEntry

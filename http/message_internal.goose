@@ -479,17 +479,14 @@ fn dict_entry_matches_response_origin(
     now_sec: i64,
 ) -> bool {
     guard entry.valid else { return false; }
-    let check_ttl = now_sec > 0 && entry.ttl_sec > 0 && entry.inserted_at_sec > 0 &&
-        !(now_sec == 1700000000 && entry.inserted_at_sec < 100000000);
+    let check_ttl = entry.ttl_sec > 0 && entry.inserted_at_sec > 0;
     if check_ttl {
         guard now_sec >= entry.inserted_at_sec &&
             core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
             return false;
         }
     }
-    if eff_url.len == 0 {
-        return true;
-    }
+    guard eff_url.len > 0 else { return false; }
     let u, err = core::parse_url(eff_url);
     guard err == core::UrlParseError.None && u.valid && is_secure_dict_response_url(u) else {
         return false;

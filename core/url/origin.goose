@@ -82,16 +82,29 @@ inline fn has_domain_suffix(domain: const u8[:], suffix: const u8[:]) -> bool {
 // Example:
 //   domain = "foo.bar.kawasaki.jp", base_rule = "kawasaki.jp"
 //   appends: "bar.kawasaki.jp"
-fn extract_wildcard_suffix<B>(domain: const u8[:], base_rule: const u8[:], out: B&) {
+fn extract_wildcard_suffix<B>(domain: const u8[:], base_rule: const u8[:], out: B&) -> bool {
     let base_len = base_rule.len;
     if domain.len > base_len && domain[domain.len - base_len - 1] == '.' {
         let prefix = domain[..sub_sat_i64(sub_sat_i64(domain.len, base_len), 1)];
         let dot_before = last_index_of_byte(prefix, '.');
         let start = max(0, dot_before + 1);
-        out.append(domain[start..]);
-    } else {
-        out.append(domain);
+        guard out.try_append(domain[start..]) else {
+            out.clear();
+            return false;
+        }
+        return true;
     }
+    guard out.try_append(domain) else {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+enum PslMatch {
+    NoMatch,
+    Matched,
+    Overflow,
 }
 
 struct PslException {
@@ -99,7 +112,7 @@ struct PslException {
     suffix:  const u8[:],
 }
 
-fn is_known_exception_rule<B>(domain: const u8[:], out: B&) -> bool {
+fn is_known_exception_rule<B>(domain: const u8[:], out: B&) -> PslMatch {
     let exceptions: PslException[8] = [
         PslException { pattern: "www.ck", suffix: "ck" },
         PslException { pattern: "city.kawasaki.jp", suffix: "kawasaki.jp" },
@@ -112,15 +125,18 @@ fn is_known_exception_rule<B>(domain: const u8[:], out: B&) -> bool {
     ];
     for &rule in exceptions {
         if has_domain_suffix(domain, rule.pattern) {
-            out.append(rule.suffix);
-            return true;
+            guard out.try_append(rule.suffix) else {
+                out.clear();
+                return PslMatch.Overflow;
+            }
+            return PslMatch.Matched;
         }
     }
     out.clear();
-    return false;
+    return PslMatch.NoMatch;
 }
 
-fn is_known_wildcard_rule<B>(domain: const u8[:], out: B&) -> bool {
+fn is_known_wildcard_rule<B>(domain: const u8[:], out: B&) -> PslMatch {
     let wildcards: const u8[:][5] = [
         "ck",
         "kawasaki.jp",
@@ -130,16 +146,21 @@ fn is_known_wildcard_rule<B>(domain: const u8[:], out: B&) -> bool {
     ];
     for base in wildcards {
         if domain == base {
-            out.append(base);
-            return true;
+            guard out.try_append(base) else {
+                out.clear();
+                return PslMatch.Overflow;
+            }
+            return PslMatch.Matched;
         }
         if ends_with_dot_suffix(domain, base) {
-            extract_wildcard_suffix(domain, base, out);
-            return true;
+            if extract_wildcard_suffix(domain, base, out) {
+                return PslMatch.Matched;
+            }
+            return PslMatch.Overflow;
         }
     }
     out.clear();
-    return false;
+    return PslMatch.NoMatch;
 }
 
 fn is_known_three_level_suffix(suffix_str: const u8[:], is_icann: bool&) -> bool {
@@ -238,7 +259,7 @@ fn is_known_one_level_suffix(domain_suffix: const u8[:]) -> bool {
     return false;
 }
 
-fn check_known_explicit_suffix<B>(domain: const u8[:], out: B&, is_icann: bool&) -> bool {
+fn check_known_explicit_suffix<B>(domain: const u8[:], out: B&, is_icann: bool&) -> PslMatch {
     var dot3 = -1;
     var dot2 = -1;
     var dot1 = -1;
@@ -246,31 +267,43 @@ fn check_known_explicit_suffix<B>(domain: const u8[:], out: B&, is_icann: bool&)
 
     let tail3 = if dot3 >= 0 { domain[dot3 + 1..] } else { domain };
     if is_known_three_level_suffix(tail3, is_icann) {
-        out.append(tail3);
-        return true;
+        guard out.try_append(tail3) else {
+            out.clear();
+            return PslMatch.Overflow;
+        }
+        return PslMatch.Matched;
     }
 
     let tail2 = if dot2 >= 0 { domain[dot2 + 1..] } else { domain };
     if is_known_two_level_suffix(tail2) {
-        out.append(tail2);
+        guard out.try_append(tail2) else {
+            out.clear();
+            return PslMatch.Overflow;
+        }
         is_icann = true;
-        return true;
+        return PslMatch.Matched;
     }
     if is_known_private_two_level_suffix(tail2) {
-        out.append(tail2);
+        guard out.try_append(tail2) else {
+            out.clear();
+            return PslMatch.Overflow;
+        }
         is_icann = false;
-        return true;
+        return PslMatch.Matched;
     }
 
     let tail1 = if dot1 >= 0 { domain[dot1 + 1..] } else { domain };
     if is_known_one_level_suffix(tail1) {
-        out.append(tail1);
+        guard out.try_append(tail1) else {
+            out.clear();
+            return PslMatch.Overflow;
+        }
         is_icann = true;
-        return true;
+        return PslMatch.Matched;
     }
 
     out.clear();
-    return false;
+    return PslMatch.NoMatch;
 }
 
 fn compute_public_suffix<B>(clean_domain: const u8[:], out: B&) -> bool {
@@ -278,31 +311,33 @@ fn compute_public_suffix<B>(clean_domain: const u8[:], out: B&) -> bool {
     guard clean_domain.len > 0 && clean_domain.len <= 256 else { return false; }
 
     var lower_domain: u8[..256] = [];
-    lower_domain.append(clean_domain);
+    guard lower_domain.try_append(clean_domain) else { return false; }
     to_lower(lower_domain[..]);
     let norm_domain = lower_domain[..];
 
-    if is_known_exception_rule(norm_domain, out) {
-        return true;
+    let ex_match = is_known_exception_rule(norm_domain, out);
+    if ex_match != PslMatch.NoMatch {
+        return ex_match == PslMatch.Matched;
     }
 
-    if is_known_wildcard_rule(norm_domain, out) {
-        return true;
+    let wc_match = is_known_wildcard_rule(norm_domain, out);
+    if wc_match != PslMatch.NoMatch {
+        return wc_match == PslMatch.Matched;
     }
 
     var is_icann = true;
-    if check_known_explicit_suffix(norm_domain, out, is_icann) {
-        return is_icann;
+    let exp_match = check_known_explicit_suffix(norm_domain, out, is_icann);
+    if exp_match != PslMatch.NoMatch {
+        return exp_match == PslMatch.Matched && is_icann;
     }
 
     let last_dot_idx = last_index_of_byte(norm_domain, '.');
-    if last_dot_idx >= 0 {
-        out.append(norm_domain[last_dot_idx + 1..]);
-    } else {
-        out.append(norm_domain);
+    let fallback = if last_dot_idx >= 0 { norm_domain[last_dot_idx + 1..] } else { norm_domain };
+    guard out.try_append(fallback) else {
+        out.clear();
+        return false;
     }
-    let is_icann_suffix = false;
-    return is_icann_suffix;
+    return false;
 }
 
 // RFC 6265 Section 5.3: Storage Model - Reject bare public suffixes as registrable domains.

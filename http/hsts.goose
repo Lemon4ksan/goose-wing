@@ -252,27 +252,21 @@ fn hsts_upgrade_url<B>(
     now_sec: i64,
     out_url: B&,
 ) -> bool {
-    guard raw_url.len >= 7 && raw_url.starts_with_fold("http://") else { return false; }
-    let auth_end = http_internal::find_authority_end(raw_url);
-    let auth = raw_url[7..auth_end];
-    let userinfo, host, port, ok = http_internal::split_authority_components(auth);
-    guard ok else { return false; }
-    guard is_hsts_host(cache, host, now_sec) else { return false; }
-    let rem = if auth_end < raw_url.len { raw_url[auth_end..] } else { "" };
+    let parsed, err = core::parse_url(raw_url);
+    guard err == core::UrlParseError.None && parsed.valid && !parsed.has_opaque_path else {
+        return false;
+    }
+    guard parsed.scheme() == "http" && core::starts_with(parsed.href[..], "http://") else {
+        return false;
+    }
+    let host = parsed.hostname();
+    guard host.len > 0 && is_hsts_host(cache, host, now_sec) else { return false; }
 
     out_url.clear();
     var committed = false;
     defer if !committed { out_url.clear(); };
-    guard out_url.try_append("https://") else { return false; }
-    if userinfo.len > 0 {
-        guard out_url.try_append(userinfo) else { return false; }
-    }
-    guard out_url.try_append(host) else { return false; }
-    if port.len > 0 && port != "80" {
-        guard out_url.try_push(':') && out_url.try_append(port) else { return false; }
-    }
-    if rem.len > 0 {
-        guard out_url.try_append(rem) else { return false; }
+    guard out_url.try_append("https://") && out_url.try_append(parsed.href[7..]) else {
+        return false;
     }
     committed = true;
     return true;

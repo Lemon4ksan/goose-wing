@@ -16,10 +16,9 @@ namespace http_internal = wing_http_internal;
 
 // RFC 9213 Section 2.2: Cache Behavior - Match either an exact targeted header field name or `<target_name>-cache-control`.
 fn check_target_cache_control(
-    map:               const HeaderMap&,
-    target_name:       const u8[:],
-    cc:                CacheControl&,
-    ignore_cargo_cult: bool,
+    map:         const HeaderMap&,
+    target_name: const u8[:],
+    cc:          CacheControl&,
 ) -> bool {
     guard target_name.len > 0 && !target_name.eq_ascii_fold("cdn") &&
           !target_name.eq_ascii_fold("cdn-cache-control") &&
@@ -27,7 +26,7 @@ fn check_target_cache_control(
         return false;
     }
     if is_valid_header_name(target_name) && map.get_header(target_name).len > 0 {
-        if http_internal::parse_named_cache_control(map, target_name, cc, ignore_cargo_cult) {
+        if http_internal::parse_named_cache_control(map, target_name, cc) {
             return true;
         }
     }
@@ -36,7 +35,7 @@ fn check_target_cache_control(
     }
     var target_hdr: u8[..64] = [];
     guard target_hdr.try_append(target_name) && target_hdr.try_append("-cache-control") else { return false; }
-    return http_internal::parse_named_cache_control(map, target_hdr[..], cc, ignore_cargo_cult);
+    return http_internal::parse_named_cache_control(map, target_hdr[..], cc);
 }
 
 // Parses targeted Cache-Control headers (RFC 9213 Section 2).
@@ -56,13 +55,13 @@ fn parse_targeted_cache_control_headers(
     var cc = CacheControl { .. };
 
     // 1. Specific target header (e.g. "fastly-cache-control")
-    if check_target_cache_control(map, target_name, cc, opts.ignore_cargo_cult) {
+    if check_target_cache_control(map, target_name, cc) {
         return cc;
     }
 
     // 2. General CDN-Cache-Control (RFC 9213 Section 2.1)
     if target_name.len > 0 {
-        if http_internal::parse_named_cache_control(map, "cdn-cache-control", cc, opts.ignore_cargo_cult) {
+        if http_internal::parse_named_cache_control(map, "cdn-cache-control", cc) {
             return cc;
         }
     }

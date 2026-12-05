@@ -122,7 +122,9 @@ fn u256_reduce_order_bytes(priv_key: const u8[32]&) -> u8[32], bool {
 
 // Validates that a 32-byte big-endian private key lies strictly in `[1, P256_ORDER - 1]` (FIPS 186-5).
 fn is_valid_p256_private_key(priv_key: const u8[32]&) -> bool {
-    let _, ok = bignum::ec_scalar(C_P256, priv_key[..]);
+    defer secure_scrub_stack();
+    var sc, ok = bignum::ec_scalar(C_P256, priv_key[..]);
+    defer secure_zeroize_u32_slice(sc[..]);
     return ok;
 }
 

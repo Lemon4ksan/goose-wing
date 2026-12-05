@@ -1723,14 +1723,18 @@ fn append_combined_from_entries<B>(
         guard resolve_entry_name_buf(stack_raw, spill_raw, entry).eq_ascii_fold(name) else { continue; }
         found = true;
         if !first {
-            guard out.len + 2 <= max_out_len else { out.clear(); return false; }
-            out.push(sep_ch);
-            out.push(' ');
+            guard max_out_len >= 2 && out.len <= max_out_len - 2 &&
+                out.try_push(sep_ch) && out.try_push(' ') else {
+                out.clear();
+                return false;
+            }
         }
         first = false;
         let val = resolve_entry_value_buf(stack_raw, spill_raw, entry);
-        guard out.len + val.len <= max_out_len else { out.clear(); return false; }
-        out.append(val);
+        guard val.len <= max_out_len && out.len <= max_out_len - val.len && out.try_append(val) else {
+            out.clear();
+            return false;
+        }
     }
     return true;
 }

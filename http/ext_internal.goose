@@ -573,10 +573,9 @@ fn apply_targeted_sf_entry(e: const http::SfDictEntry&, cc: http::CacheControl&)
 //   header_name = "cdn-cache-control", map contains "CDN-Cache-Control: max-age=600"
 //   returns: true, cc populated with max_age=600
 fn parse_named_cache_control(
-    map:               const http::HeaderMap&,
-    header_name:       const u8[:],
-    cc:                http::CacheControl&,
-    ignore_cargo_cult: bool,
+    map:         const http::HeaderMap&,
+    header_name: const u8[:],
+    cc:          http::CacheControl&,
 ) -> bool {
     guard map.get_header(header_name).len > 0 else { return false; }
     var combined: u8[..2048] = [];
@@ -589,9 +588,6 @@ fn parse_named_cache_control(
     var parsed = http::CacheControl { .. };
     for &e in entries {
         guard apply_targeted_sf_entry(e, parsed) else { return false; }
-    }
-    if ignore_cargo_cult && (parsed.flags & http::CC_HAS_MAX_AGE) != 0 && parsed.max_age > 0 {
-        parsed.flags = parsed.flags & ~(http::CC_NO_CACHE | http::CC_MUST_REVALIDATE);
     }
     cc = parsed;
     return true;

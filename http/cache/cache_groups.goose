@@ -76,13 +76,30 @@ fn cache_group_list_wire_len(tags: const CacheGroupTag[:]) -> i64 {
     guard tags.len > 0 else { return 0; }
     var total: i64 = 0;
     for &tag in tags {
-        total = core::add_sat_i64(total, core::add_sat_i64(tag.name.len, 4));
+        var escapes: i64 = 0;
+        for b in tag.name {
+            guard b >= 0x20 && b <= 0x7E else { return -1; }
+            if b == '"' || b == '\\' { escapes += 1; }
+        }
+        total = core::add_sat_i64(total, tag.name.len + escapes + 4);
     }
-    return core::sub_sat_i64(total, 2);
+    return total - 2;
+}
+
+inline fn append_sf_quoted_cache_tag<B>(name: const u8[:], out: B&) -> bool {
+    guard out.try_push('"') else { return false; }
+    for b in name {
+        guard b >= 0x20 && b <= 0x7E else { return false; }
+        if b == '"' || b == '\\' {
+            guard out.try_push('\\') else { return false; }
+        }
+        guard out.try_push(b) else { return false; }
+    }
+    return out.try_push('"');
 }
 
 // Serializes cache group members into a quoted List-of-Strings field value (RFC 9875 §2/§3).
-// Members are joined by ", ". Rolls back `out` on capacity overflow and returns false.
+// Members are joined by ", ". Rolls back `out` on capacity overflow or control bytes and returns false.
 //
 // Example:
 //   tags = ["scripts", "fonts"], out = []
@@ -95,11 +112,7 @@ fn serialize_cache_group_list<B>(tags: const CacheGroupTag[:], out: B&) -> bool 
         if slot > 0 {
             guard out.try_append(", ") else { return false; }
         }
-        guard out.try_push('"') &&
-              out.try_append(tag.name[..]) &&
-              out.try_push('"') else {
-            return false;
-        }
+        guard append_sf_quoted_cache_tag(tag.name[..], out) else { return false; }
     }
     committed = true;
     return true;

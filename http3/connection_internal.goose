@@ -401,7 +401,11 @@ fn resume_unblocked_qpack_streams(conn: http3::Connection&) -> u64 {
             return rfc::H3_ERR_NO_ERROR;
         }
         let r_err = resume_single_blocked_entry(conn, entry);
-        guard r_err == rfc::H3_ERR_NO_ERROR else { return r_err; }
+        guard r_err == rfc::H3_ERR_NO_ERROR else {
+            http3::qpack_release_all_blocked(conn.qpack_table);
+            http3::qpack_release_all_blocked(conn.qpack_dec_table);
+            return r_err;
+        }
     }
     return rfc::H3_ERR_NO_ERROR;
 }

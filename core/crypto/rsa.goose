@@ -48,10 +48,12 @@ fn rsa_exp_is_nonzero_bit(exp: const u8[:]) -> u8 {
 fn rsa_be_mul_mod(a: const u8[:], b: const u8[:], m: const u8[:], out: u8[..512]&) {
     let k = m.len;
     let n = (k + 3) / 4;
-    guard k > 0 && k <= 512 && n <= 128 && (m[k - 1] & 1) == 1 else {
+    guard k > 0 && k <= 512 && n <= 128 && (m[k - 1] & 1) == 1 &&
+        a.len <= n * 4 && b.len <= n * 4 else {
         out.clear();
         return;
     }
+    defer secure_scrub_stack();
     var m_l:     u32[128] = [0; 128];
     var a_l:     u32[128] = [0; 128];
     var b_l:     u32[128] = [0; 128];
@@ -59,6 +61,8 @@ fn rsa_be_mul_mod(a: const u8[:], b: const u8[:], m: const u8[:], out: u8[..512]
     var am:      u32[128] = [0; 128];
     var res:     u32[128] = [0; 128];
     var scratch: u32[130] = [0; 130];
+    defer secure_zeroize_u32_slice(m_l[..n]);
+    defer secure_zeroize_u32_slice(r2[..n]);
     defer secure_zeroize_u32_slice(a_l[..n]);
     defer secure_zeroize_u32_slice(b_l[..n]);
     defer secure_zeroize_u32_slice(am[..n]);
@@ -262,6 +266,17 @@ fn rsa_pkcs1_sha256_verify_der(spki_pubkey_der: const u8[:], message: const u8[:
     return rsa_pkcs1_sha256_verify(n_be, e_be, message, sig);
 }
 
+inline fn zeroize_rsa_private_key(k: bignum::RsaPrivateKey&) {
+    secure_zeroize_u32_slice(k.d[..]);
+    secure_zeroize_u32_slice(k.p[..]);
+    secure_zeroize_u32_slice(k.q[..]);
+    secure_zeroize_u32_slice(k.dp[..]);
+    secure_zeroize_u32_slice(k.dq[..]);
+    secure_zeroize_u32_slice(k.qinv[..]);
+    secure_zeroize_u32_slice(k.r2p[..]);
+    secure_zeroize_u32_slice(k.r2q[..]);
+}
+
 fn rsa_pkcs1_sha256_sign_blinded(
     n_be:    const u8[:],
     d_be:    const u8[:],
@@ -270,7 +285,8 @@ fn rsa_pkcs1_sha256_sign_blinded(
     out_sig: u8[..512]&,
 ) -> bool {
     defer secure_scrub_stack();
-    let priv_key, ok_k = rsa_private_key_from_nd(n_be, e_be, d_be);
+    var priv_key, ok_k = rsa_private_key_from_nd(n_be, e_be, d_be);
+    defer zeroize_rsa_private_key(priv_key);
     guard ok_k else { return false; }
     let sig, ok_s = bignum::rsa_sign_pkcs1(priv_key, message, 256);
     guard ok_s else { return false; }
@@ -340,7 +356,8 @@ fn rsa_pss_sign_core(
 ) -> bool {
     guard salt.len == bits / 8 else { return false; }
     defer secure_scrub_stack();
-    let priv_key, ok_k = rsa_private_key_from_nd(n_be, e_be, d_be);
+    var priv_key, ok_k = rsa_private_key_from_nd(n_be, e_be, d_be);
+    defer zeroize_rsa_private_key(priv_key);
     guard ok_k else { return false; }
     let sig, ok_s = bignum::rsa_sign_pss_with_salt(priv_key, message, salt, bits);
     guard ok_s else { return false; }

@@ -32,11 +32,11 @@ fn parse_incremental_header(val: const u8[:]) -> bool, bool {
 
 // Inspects a HeaderMap to determine whether incremental forwarding was requested.
 fn is_incremental_requested(headers: const HeaderMap&) -> bool {
+    guard has_header(headers, rfc::HEADER_INCREMENTAL) else { return false; }
     var combined: u8[..256] = [];
-    let ok_comb = headers.get_combined(rfc::HEADER_INCREMENTAL, combined);
-    let val = if ok_comb { combined[..] } else { get_header(headers, rfc::HEADER_INCREMENTAL) };
-    guard val.len > 0 else { return false; }
-    let is_inc, ok = parse_incremental_header(val);
+    guard headers.get_combined(rfc::HEADER_INCREMENTAL, combined, 256) else { return false; }
+    guard combined.len > 0 else { return false; }
+    let is_inc, ok = parse_incremental_header(combined[..]);
     return ok && is_inc;
 }
 
