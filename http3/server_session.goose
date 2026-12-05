@@ -459,6 +459,7 @@ fn emit_h3_stream_reset(slot_idx: i64, st_idx: i64, error_code: u64) -> bool {
 }
 
 inline fn reset_qpack_table_in_place(tbl: QpackTable&, max_cap: u64, max_blk: u32, init_cap: u64) {
+    qpack_release_all_blocked(tbl);
     core::secure_zeroize_slice(tbl.arena[..]);
     tbl = QpackTable {
         capacity_bytes:     min(init_cap, max_cap),
@@ -475,6 +476,8 @@ fn reset_h3_edge_slot(slot_idx: i64, gen: u64) {
     if slot.qenc_rx_buf.len > 0 { core::secure_zeroize_slice(slot.qenc_rx_buf[..]); }
     if slot.qdec_rx_buf.len > 0 { core::secure_zeroize_slice(slot.qdec_rx_buf[..]); }
     if slot.ctrl_payload_buf.len > 0 { core::secure_zeroize_slice(slot.ctrl_payload_buf[..]); }
+    qpack_release_all_blocked(slot.qpack_dec_table);
+    qpack_release_all_blocked(slot.qpack_enc_table);
     core::secure_zeroize_slice(slot.qpack_dec_table.arena[..]);
     core::secure_zeroize_slice(slot.qpack_enc_table.arena[..]);
     slot = H3EdgeSlot {
@@ -766,6 +769,8 @@ fn h3_edge_close(sess: H3EdgeSession&) {
     if slot.ctrl_payload_buf.len > 0 { core::secure_zeroize_slice(slot.ctrl_payload_buf[..]); }
     if slot.ev_data_buf.len > 0 { core::secure_zeroize_slice(slot.ev_data_buf[..]); }
     if slot.ev_hdr_raw.len > 0 { core::secure_zeroize_slice(slot.ev_hdr_raw[..]); }
+    qpack_release_all_blocked(slot.qpack_dec_table);
+    qpack_release_all_blocked(slot.qpack_enc_table);
     core::secure_zeroize_slice(slot.qpack_dec_table.arena[..]);
     core::secure_zeroize_slice(slot.qpack_enc_table.arena[..]);
     slot = H3EdgeSlot { .. };
@@ -2202,6 +2207,7 @@ fn replay_ready_qpack_streams(slot_idx: i64) -> bool {
         if !has_ready {
             return true;
         }
+        h3_internal::qpack_free_blocked_buf(b_entry.data_slot);
         guard replay_unblocked_stream(slot_idx, b_entry.stream_id) else { return false; };
     }
     return true;

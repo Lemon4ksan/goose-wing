@@ -27,18 +27,18 @@ const MAX_SNI_KEY_PEM_LEN: i64 = 8192;
 
 // Thread-local arena entry referencing PEM certificate and key byte spans in `g_sni_cert_arena` and `g_sni_key_arena`.
 struct SniCertSlot {
-    pattern:             u8[..255]             = [],
-    cert_off:            i64                   = 0,
-    cert_len:            i64                   = 0,
-    cert_cap:            i64                   = 0,
-    key_off:             i64                   = 0,
-    key_len:             i64                   = 0,
-    key_cap:             i64                   = 0,
-    has_mtls_override:   bool                  = false,
-    require_client_cert: bool                  = false,
-    client_trust_store:  tls::TrustAnchorStore = tls::TrustAnchorStore { .. },
-    ca_policy_hash:      u64                   = 0,
-    in_use:              bool                  = false,
+    pattern:             u8[..255] = [],
+    cert_off:            i64       = 0,
+    cert_len:            i64       = 0,
+    cert_cap:            i64       = 0,
+    key_off:             i64       = 0,
+    key_len:             i64       = 0,
+    key_cap:             i64       = 0,
+    has_mtls_override:   bool      = false,
+    require_client_cert: bool      = false,
+    mtls_store_idx:      i32       = -1,
+    ca_policy_hash:      u64       = 0,
+    in_use:              bool      = false,
 }
 
 struct SniMtlsPolicy {
@@ -57,11 +57,13 @@ struct SniRegistryMeta {
 }
 
 // Separate top-level resizable arrays avoid placing a `root struct` global on the worker thread-copy forbid list.
-var g_sni_regs:       SniRegistryMeta[>..] = [];
-var g_sni_slots:      SniCertSlot[>..]     = [];
-var g_sni_cert_arena: u8[>..]              = [];
-var g_sni_key_arena:  u8[>..]              = [];
-var g_sni_next_gen:   u64                  = 0;
+var g_sni_regs:            SniRegistryMeta[>..]       = [];
+var g_sni_slots:           SniCertSlot[>..]           = [];
+var g_sni_cert_arena:      u8[>..]                    = [];
+var g_sni_key_arena:       u8[>..]                    = [];
+var g_sni_mtls_stores:     tls::TrustAnchorStore[>..] = [];
+var g_sni_mtls_store_used: bool[>..]                  = [];
+var g_sni_next_gen:        u64                        = 0;
 
 // Fixed-size SNI registry handle referencing a lazily allocated, generation-tagged slot in `g_sni_regs`.
 struct SniRegistry {
@@ -84,15 +86,55 @@ inline fn sni_zeroize_slot_key(slot: SniCertSlot&) {
     }
 }
 
+inline fn sni_free_mtls_store(slot: SniCertSlot&) {
+    let idx = slot.mtls_store_idx as i64;
+    if idx >= 0 && idx < g_sni_mtls_stores.len && idx < g_sni_mtls_store_used.len {
+        g_sni_mtls_stores[idx] = tls::TrustAnchorStore { .. };
+        g_sni_mtls_store_used[idx] = false;
+    }
+    slot.mtls_store_idx = -1;
+}
+
+fn sni_store_mtls_policy(
+    slot:        SniCertSlot&,
+    mtls_policy: const SniMtlsPolicy&,
+    eff_hash:    u64,
+) {
+    slot.has_mtls_override = mtls_policy.has_mtls_override;
+    slot.require_client_cert = mtls_policy.require_client_cert;
+    slot.ca_policy_hash = eff_hash;
+    if !mtls_policy.has_mtls_override {
+        sni_free_mtls_store(slot);
+        return;
+    }
+    let cur = slot.mtls_store_idx as i64;
+    if cur >= 0 && cur < g_sni_mtls_stores.len {
+        g_sni_mtls_stores[cur] = mtls_policy.client_trust_store;
+        return;
+    }
+    for i in g_sni_mtls_store_used.len {
+        if !g_sni_mtls_store_used[i] && i < g_sni_mtls_stores.len {
+            g_sni_mtls_stores[i] = mtls_policy.client_trust_store;
+            g_sni_mtls_store_used[i] = true;
+            slot.mtls_store_idx = i as i32;
+            return;
+        }
+    }
+    let new_idx = g_sni_mtls_stores.len;
+    g_sni_mtls_stores.push(mtls_policy.client_trust_store);
+    g_sni_mtls_store_used.push(true);
+    slot.mtls_store_idx = new_idx as i32;
+}
+
 inline fn sni_clear_slot(slot: SniCertSlot&) {
     sni_zeroize_slot_key(slot);
+    sni_free_mtls_store(slot);
     slot.in_use = false;
     slot.pattern.clear();
     slot.cert_len = 0;
     slot.key_len = 0;
     slot.has_mtls_override = false;
     slot.require_client_cert = false;
-    slot.client_trust_store = tls::TrustAnchorStore { .. };
     slot.ca_policy_hash = 0;
 }
 
@@ -289,6 +331,7 @@ inline fn compute_sni_ca_policy_hash(
     trust_store:         const tls::TrustAnchorStore&,
 ) -> u64 {
     var ctx = core::Sha256Ctx { .. };
+    defer core::zeroize_sha256_ctx(ctx);
     var hdr: u8[8] = [if require_client_cert { 1 } else { 0 }, 0, 0, 0, 0, 0, 0, 0];
     core::write_le_u32_at(hdr[..], 4, trust_store.anchors.len as u32);
     core::sha256_update(ctx, hdr[..]);
@@ -304,10 +347,16 @@ inline fn compute_sni_ca_policy_hash(
 }
 
 inline fn sni_slot_mtls_policy(slot: const SniCertSlot&) -> SniMtlsPolicy {
+    let idx = slot.mtls_store_idx as i64;
+    let store = if slot.has_mtls_override && idx >= 0 && idx < g_sni_mtls_stores.len {
+        g_sni_mtls_stores[idx]
+    } else {
+        tls::TrustAnchorStore { .. }
+    };
     return SniMtlsPolicy {
         has_mtls_override:   slot.has_mtls_override,
         require_client_cert: slot.require_client_cert,
-        client_trust_store:  slot.client_trust_store,
+        client_trust_store:  store,
         ca_policy_hash:      slot.ca_policy_hash,
     };
 }
@@ -336,10 +385,7 @@ fn add_sni_registry_entry_with_policy(
     if existing_idx >= 0 {
         let ex_slot .= g_sni_slots[existing_idx];
         sni_store_slot_pems(ex_slot, cert_pem, key_pem);
-        ex_slot.has_mtls_override = mtls_policy.has_mtls_override;
-        ex_slot.require_client_cert = mtls_policy.require_client_cert;
-        ex_slot.client_trust_store = mtls_policy.client_trust_store;
-        ex_slot.ca_policy_hash = eff_hash;
+        sni_store_mtls_policy(ex_slot, mtls_policy, eff_hash);
         reg.count = meta.count;
         return true;
     }
@@ -350,10 +396,7 @@ fn add_sni_registry_entry_with_policy(
     let slot .= g_sni_slots[free_idx];
     guard slot.pattern.try_set(p_norm) else { return false; }
     sni_store_slot_pems(slot, cert_pem, key_pem);
-    slot.has_mtls_override = mtls_policy.has_mtls_override;
-    slot.require_client_cert = mtls_policy.require_client_cert;
-    slot.client_trust_store = mtls_policy.client_trust_store;
-    slot.ca_policy_hash = eff_hash;
+    sni_store_mtls_policy(slot, mtls_policy, eff_hash);
     slot.in_use = true;
     meta.count = core::add_sat_i64(meta.count, 1) as i32;
     reg.count = meta.count;

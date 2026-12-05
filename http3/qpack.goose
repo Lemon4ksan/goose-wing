@@ -247,8 +247,15 @@ fn qpack_block_stream(
     push_id:         u64  = 0,
 ) -> bool {
     var entry, ok = qpack_alloc_blocked_entry(tbl, stream_id, ric, is_push_promise, push_id);
-    guard ok && entry.encoded_data.try_set(data) else { return false; }
-    return tbl.blocked_streams.try_push(entry);
+    guard ok else { return false; }
+    let data_slot, ok_buf = h3_internal::qpack_alloc_blocked_buf(data);
+    guard ok_buf else { return false; }
+    entry.data_slot = data_slot;
+    if !tbl.blocked_streams.try_push(entry) {
+        h3_internal::qpack_free_blocked_buf(data_slot);
+        return false;
+    }
+    return true;
 }
 
 // Records a blocked stream ID and required insert count without buffering field bytes.
@@ -274,6 +281,7 @@ fn qpack_unblock_stream(tbl: QpackTable&, stream_id: u64) -> bool {
     var i = 0;
     while i < tbl.blocked_streams.len {
         if tbl.blocked_streams[i].stream_id == stream_id {
+            h3_internal::qpack_free_blocked_buf(tbl.blocked_streams[i].data_slot);
             tbl.blocked_streams.remove_at(i);
             removed = true;
             continue;
@@ -281,6 +289,20 @@ fn qpack_unblock_stream(tbl: QpackTable&, stream_id: u64) -> bool {
         i++;
     }
     return removed;
+}
+
+// Returns the stored encoded field-section bytes for blocked entry `idx`, or empty if out of range.
+fn qpack_blocked_stream_data(tbl: const QpackTable&, idx: i64) -> const u8[:] {
+    guard idx >= 0 && idx < tbl.blocked_streams.len else { return ""; }
+    return h3_internal::qpack_blocked_entry_data(tbl.blocked_streams[idx]);
+}
+
+// Releases all pooled blocked-stream buffers owned by `tbl` and clears `tbl.blocked_streams`.
+fn qpack_release_all_blocked(tbl: QpackTable&) {
+    for &b in tbl.blocked_streams {
+        h3_internal::qpack_free_blocked_buf(b.data_slot);
+    }
+    tbl.blocked_streams.clear();
 }
 
 // ---- Encoder & Decoder Stream Instruction Processors -----------------------

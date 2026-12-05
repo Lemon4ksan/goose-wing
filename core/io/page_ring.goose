@@ -170,7 +170,7 @@ fn page_ring_peek_at(
     guard avail > 0 else { return 0, PageRingReadStatus.Empty; }
 
     let to_read = min(dst.len, avail as i64);
-    let phys_off = abs_offset % (pr.capacity as u64);
+    let phys_off = abs_offset % pr.capacity;
     let n = native_page_ring_peek(pr.handle, phys_off, dst[..to_read]);
     guard n >= 0 else { return 0, PageRingReadStatus.Invalid; }
     return n, PageRingReadStatus.Ok;

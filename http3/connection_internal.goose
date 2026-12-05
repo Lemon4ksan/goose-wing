@@ -356,6 +356,9 @@ fn drain_unblocked_bidi_stream(conn: http3::Connection&, stream_id: u64) -> u64 
 }
 
 fn resume_single_blocked_entry(conn: http3::Connection&, entry: const BlockedStreamEntry&) -> u64 {
+    var enc_data: u8[..4096] = [];
+    let _ = enc_data.try_set(qpack_blocked_entry_data(entry));
+    qpack_free_blocked_buf(entry.data_slot);
     var dec_tbl .= conn.qpack_table;
     if conn.local_qpack_enc_activated {
         dec_tbl .= conn.qpack_dec_table;
@@ -364,7 +367,7 @@ fn resume_single_blocked_entry(conn: http3::Connection&, entry: const BlockedStr
         var pp_fields: http3::HeaderField[..128] = [];
         let q_err = http3::decode_qpack_section(
             dec_tbl,
-            entry.encoded_data[..],
+            enc_data[..],
             pp_fields,
             conn.local_settings.max_field_section_size,
         );
@@ -381,7 +384,7 @@ fn resume_single_blocked_entry(conn: http3::Connection&, entry: const BlockedStr
     }
     let s_idx, found = http3::find_stream_idx(conn, entry.stream_id);
     if found && s_idx >= 0 && s_idx < conn.streams.len {
-        let h_err = handle_bidi_headers(conn, s_idx, entry.encoded_data[..]);
+        let h_err = handle_bidi_headers(conn, s_idx, enc_data[..]);
         guard h_err == rfc::H3_ERR_NO_ERROR else { return h_err; }
     }
     return drain_unblocked_bidi_stream(conn, entry.stream_id);

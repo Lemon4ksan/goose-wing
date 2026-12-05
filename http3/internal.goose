@@ -148,11 +148,48 @@ struct DynamicEntryDesc {
 }
 
 struct BlockedStreamEntry {
-    stream_id:        u64        = 0,
-    req_insert_count: u64        = 0,
-    is_push_promise:  bool       = false,
-    push_id:          u64        = 0,
-    encoded_data:     u8[..4096] = [],
+    stream_id:        u64  = 0,
+    req_insert_count: u64  = 0,
+    is_push_promise:  bool = false,
+    push_id:          u64  = 0,
+    data_slot:        i32  = -1,
+}
+
+var g_qpack_blocked_bufs: u8[..4096][>..] = [];
+var g_qpack_blocked_used: bool[>..]       = [];
+
+fn qpack_alloc_blocked_buf(data: const u8[:]) -> i32, bool {
+    guard data.len <= 4096 else { return -1, false; }
+    for i in g_qpack_blocked_used.len {
+        if !g_qpack_blocked_used[i] && i < g_qpack_blocked_bufs.len {
+            guard g_qpack_blocked_bufs[i].try_set(data) else { return -1, false; }
+            g_qpack_blocked_used[i] = true;
+            return i as i32, true;
+        }
+    }
+    var buf: u8[..4096] = [];
+    guard buf.try_set(data) else { return -1, false; }
+    let idx = g_qpack_blocked_bufs.len;
+    g_qpack_blocked_bufs.push(buf);
+    g_qpack_blocked_used.push(true);
+    return idx as i32, true;
+}
+
+fn qpack_free_blocked_buf(slot_id: i32) {
+    let idx = slot_id as i64;
+    if idx >= 0 && idx < g_qpack_blocked_bufs.len && idx < g_qpack_blocked_used.len {
+        if g_qpack_blocked_bufs[idx].len > 0 {
+            core::secure_zeroize_slice(g_qpack_blocked_bufs[idx][..]);
+            g_qpack_blocked_bufs[idx].clear();
+        }
+        g_qpack_blocked_used[idx] = false;
+    }
+}
+
+inline fn qpack_blocked_entry_data(entry: const BlockedStreamEntry&) -> const u8[:] {
+    let idx = entry.data_slot as i64;
+    guard idx >= 0 && idx < g_qpack_blocked_bufs.len else { return ""; }
+    return g_qpack_blocked_bufs[idx][..];
 }
 
 struct UnackedSection {

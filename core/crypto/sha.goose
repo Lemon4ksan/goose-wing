@@ -28,6 +28,13 @@ struct Sha256Ctx {
     },
 }
 
+fn zeroize_sha256_ctx(ctx: Sha256Ctx&) {
+    secure_zeroize_u32_slice(ctx.inner.h[..]);
+    secure_zeroize_slice(ctx.inner.buf[..]);
+    ctx.inner.used = 0;
+    ctx.inner.total = 0;
+}
+
 fn sha256_update(ctx: Sha256Ctx&, data: const u8[:]) {
     bignum::sha256_update(ctx.inner, data);
 }

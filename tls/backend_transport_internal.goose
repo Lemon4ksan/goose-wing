@@ -223,12 +223,14 @@ fn pure_open_blocking_client_endpoint(
     slot.is_server = false;
     slot.cipher_slot = pre_cipher_slot;
     slot.stage = PureHsStage.ClientInit;
-    slot.client_cfg = cfg;
     var committed = false;
     defer if !committed {
         slot.cipher_slot = 0xFFFF;
         reset_and_wipe_pure_slot(slot);
     };
+    let hs_i = slot.hs_scratch_idx as i64;
+    guard hs_i >= 0 && hs_i < g_pure_tls_hs_pool.len else { return tls::TlsEndpoint { .. }, false; }
+    g_pure_tls_hs_pool[hs_i].client_cfg = cfg;
     guard slot.server_name.try_set(cfg.server_name[..]) &&
         slot.alpn_csv.try_set(cfg.alpn[..]) &&
         slot.keylog_file.try_set(cfg.keylog_file[..]) else {
@@ -275,8 +277,11 @@ fn pure_open_blocking_server_endpoint(
         slot.keylog_file.try_set(cfg.keylog_file[..]) else {
         return tls::TlsEndpoint { .. }, false;
     }
+    let hs_i = slot.hs_scratch_idx as i64;
+    guard hs_i >= 0 && hs_i < g_pure_tls_hs_pool.len else { return tls::TlsEndpoint { .. }, false; }
+    let hs .= g_pure_tls_hs_pool[hs_i];
     if ch_msg.len > 0 {
-        guard slot.pending_ch_msg.try_set(ch_msg) else { return tls::TlsEndpoint { .. }, false; }
+        guard hs.pending_ch_msg.try_set(ch_msg) else { return tls::TlsEndpoint { .. }, false; }
     }
     slot.extra_certs_der = copy(cfg.extra_certs_der);
     slot.priv_seed = cfg.priv_seed;
@@ -285,8 +290,8 @@ fn pure_open_blocking_server_endpoint(
     slot.rsa_key_gen = cfg.rsa_key_gen;
     slot.owns_rsa_key_slot = false;
     slot.compressed_cert_algo = cfg.compressed_cert_algo;
-    slot.client_cfg.trust_store = cfg.client_trust_store;
-    slot.ca_policy_hash = compute_trust_store_policy_hash(slot.client_cfg.trust_store);
+    hs.client_cfg.trust_store = cfg.client_trust_store;
+    slot.ca_policy_hash = compute_trust_store_policy_hash(hs.client_cfg.trust_store);
     committed = true;
     return tls::TlsEndpoint {
         kind:        tls::TlsBackendKind.PureGoose,

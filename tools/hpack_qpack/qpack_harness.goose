@@ -255,7 +255,7 @@ fn eval_qpack_unblock(
         return;
     }
     var saved_wire: u8[..4096] = [];
-    let ok_cp = saved_wire.try_set(st.dec_tbl.blocked_streams[found_idx].encoded_data[..]);
+    let ok_cp = saved_wire.try_set(http3::qpack_blocked_stream_data(st.dec_tbl, found_idx));
     guard ok_cp else {
         print("SEC_RES\t", step_id, "\tDecompressionFailed\t0\t", st.dec_tbl.insert_count, "\t-\n");
         return;
@@ -307,7 +307,7 @@ fn decode_and_report_unblocked(
 ) {
     let sid = st.dec_tbl.blocked_streams[ready_idx].stream_id;
     saved_wire.clear();
-    let ok_cp = saved_wire.try_set(st.dec_tbl.blocked_streams[ready_idx].encoded_data[..]);
+    let ok_cp = saved_wire.try_set(http3::qpack_blocked_stream_data(st.dec_tbl, ready_idx));
     let _ = http3::qpack_unblock_stream(st.dec_tbl, sid);
     guard pop_pending_step_id(st, sid, step_id) else { return; }
     guard ok_cp else {
