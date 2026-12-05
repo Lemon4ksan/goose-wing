@@ -11,6 +11,7 @@ import core;
 import .internal;
 
 extern fn native_tcp_set_ipv6_only(sock_fd: i64, enable: i32) -> i32 = "wing_tcp_set_ipv6_only";
+extern fn native_tcp_set_skip_iocp_on_success(sock_fd: i64, enable: i32) -> i32 = "wing_tcp_set_skip_iocp_on_success";
 
 // ---- OS-Level Socket Constants ------------------------------------------
 
@@ -181,6 +182,7 @@ fn apply_socket_options(fd: i64, opts: const SocketOptions&) -> bool {
     guard !opts.reuse_port || native_tcp_set_reuseport(fd, 1) == 0 else { return false; }
     guard native_tcp_set_nodelay(fd, nodelay_flag) == 0 else { return false; }
     guard !opts.ipv6_only || native_tcp_set_ipv6_only(fd, 1) == 0 else { return false; }
+    guard !opts.win_skip_iocp_on_success || native_tcp_set_skip_iocp_on_success(fd, 1) == 0 else { return false; }
     guard apply_tcp_buf_and_tuning_options(fd, opts) else { return false; }
     return apply_tcp_keepalive_option(fd, opts);
 }

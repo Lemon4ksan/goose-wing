@@ -406,7 +406,12 @@ fn test_code_scan_alerts_100_101_102() {
     let rv_eof, _, st_eof = h1::parse_response_view_with_end(wire_full, false, h1::ResponseFramingEnd.Eof);
     let ok_102 = st_stream == h1::ParseStatus.Incomplete
         && st_eof == h1::ParseStatus.Complete && rv_eof.body == "part1part2";
-    print("code_scan_h1: a100=", ok_100, " a101=", ok_101, " a102=", ok_102);
+
+    var bad_stream = h1::TcpStream { .. };
+    var bad_rv = h1::ResponseView { .. };
+    h1::set_json_view(bad_rv, 200, "{\"x\":1}");
+    let ok_195 = !h1::send_response_vectored(bad_stream, bad_rv, false);
+    print("code_scan_h1: a100=", ok_100, " a101=", ok_101, " a102=", ok_102, " a195=", ok_195);
 }
 
 fn main() {
@@ -423,4 +428,4 @@ fn main() {
 // CHECK-NEXT: wire: pipe=true chunk=true sec=true
 // CHECK-NEXT: tcp: pipe2=true vectored=true
 // CHECK-NEXT: chunk_strict: true
-// CHECK-NEXT: code_scan_h1: a100=true a101=true a102=true
+// CHECK-NEXT: code_scan_h1: a100=true a101=true a102=true a195=true

@@ -183,6 +183,9 @@ fn encode_casper_cookie<B>(set: const CasperSet&, out_cookie: B&) -> bool {
 //   cookie = "B9A", set = CasperSet { .. }
 //   returns: true, set.keys populated with decoded sorted keys
 fn decode_casper_cookie(cookie: const u8[:], set: CasperSet&) -> bool {
+    set.keys.clear();
+    var committed = false;
+    defer if !committed { set.keys.clear(); };
     var raw_bits: u8[..256] = [];
     guard core::base64url_decode(cookie, raw_bits) else { return false; }
     let rem_bits = min(set.remainder_bits as u64, 16);
@@ -190,12 +193,15 @@ fn decode_casper_cookie(cookie: const u8[:], set: CasperSet&) -> bool {
     var byte_idx: i64 = 0;
     var bit_pos:  u64 = 0;
     var cur_key:  u64 = 0;
-    while byte_idx < raw_bits.len && set.keys.len < set.keys.cap {
-        let delta, has_val, valid = http_internal::decode_casper_golomb_step(raw_bits[..], rem_bits, byte_idx, bit_pos);
+    while byte_idx < raw_bits.len {
+        let delta, has_val, valid = http_internal::decode_casper_golomb_step(
+            raw_bits[..], rem_bits, byte_idx, bit_pos,
+        );
         guard valid else { return false; }
         guard has_val else { break; }
         cur_key = core::add_sat_u64(cur_key, delta);
-        set.keys.push(cur_key);
+        guard set.keys.try_push(cur_key) else { return false; }
     }
+    committed = true;
     return true;
 }

@@ -45,11 +45,23 @@ struct HstsUpgradeLayer {
 }
 
 // Upgrades cleartext `http://` URLs to `https://` when the target host is cached in HSTS.
+// Fails closed with `Abort { 414 }` if upgrading to `https://` exceeds `req.url` capacity.
 fn on_request<Req, Res>(layer: HstsUpgradeLayer&, req: Req&, _res: Res&) -> core::LayerVerdict {
-    var upgraded: u8[..2048] = [];
+    var upgraded: u8[..4096] = [];
     if hsts_upgrade_url(layer.cache, req.url[..], layer.now_sec, upgraded) {
+        guard upgraded.len <= req.url.cap else {
+            return core::LayerVerdict.Abort { err_code: rfc::STATUS_URI_TOO_LONG };
+        }
         req.url.clear();
-        let _ = req.url.try_append(upgraded[..]);
+        guard req.url.try_append(upgraded[..]) else {
+            return core::LayerVerdict.Abort { err_code: rfc::STATUS_URI_TOO_LONG };
+        }
+        return core::LayerVerdict.Continue;
+    }
+    let parsed, err = core::parse_url(req.url[..]);
+    if err == core::UrlParseError.None && parsed.valid && !parsed.has_opaque_path &&
+       parsed.scheme() == "http" && is_hsts_host(layer.cache, parsed.hostname(), layer.now_sec) {
+        return core::LayerVerdict.Abort { err_code: rfc::STATUS_URI_TOO_LONG };
     }
     return core::LayerVerdict.Continue;
 }

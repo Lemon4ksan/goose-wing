@@ -87,9 +87,11 @@ fn build_bmh_shift_table(needle: const u8[:], table: u16[256]&) {
 fn bmh_find(haystack: const u8[:], needle: const u8[:], table: const u16[256]&, start_pos: i64 = 0) -> i64 {
     let n_len = needle.len;
     let h_len = haystack.len;
-    guard n_len > 0 && h_len >= n_len else { return -1; }
+    guard start_pos >= 0 && n_len > 0 && h_len >= n_len && start_pos <= h_len - n_len else {
+        return -1;
+    }
 
-    var i = start_pos + n_len - 1;
+    var i = start_pos + (n_len - 1);
     while i < h_len {
         var k: i64 = 0;
         while k < n_len && haystack[i - k] == needle[n_len - 1 - k] {
@@ -726,7 +728,8 @@ fn serve_range_set<OpenFn: fn(i64, i64, u8[>..]&)>(
     out_body:     u8[>..]&,
 ) {
     out_body.clear();
-    if !rs.is_satisfiable || rs.ranges.len == 0 || !http_internal::validate_range_set_bounds(rs.ranges) {
+    if !rs.is_satisfiable || rs.ranges.len == 0 ||
+        !http_internal::validate_range_set_bounds(rs.ranges, resource_len) {
         out_status = 416;
         var cr_val: u8[..96] = [];
         format_content_range(-1, -1, resource_len, cr_val);

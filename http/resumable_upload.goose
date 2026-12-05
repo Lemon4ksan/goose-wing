@@ -67,50 +67,70 @@ fn format_upload_creation_request(
     endpoint:    const u8[:],
     first_chunk: const u8[:],
     is_complete: bool,
-) {
-    let _ = req.method.try_set("POST");
-    let _ = req.url.try_set(endpoint);
+) -> bool {
+    guard req.method.try_set("POST") && req.url.try_set(endpoint) else {
+        req.url.clear();
+        return false;
+    }
 
     // Upload-Complete: ?0 or ?1
     set_header(req, rfc::HEADER_UPLOAD_COMPLETE, if is_complete { "?1" } else { "?0" });
 
     if first_chunk.len > 0 {
         set_header(req, "Content-Type", rfc::MIME_PARTIAL_UPLOAD);
-        req.body.clear();
+        clear_request_body_buffers(req);
         req.body.append(first_chunk);
     }
+    return true;
+}
+
+struct UploadResponseFields {
+    valid:        bool      = false,
+    has_loc:      bool      = false,
+    found_offset: bool      = false,
+    offset:       i64       = 0,
+    complete:     bool      = false,
+    loc:          u8[..512] = [],
+}
+
+// Scans Location, Upload-Offset, and Upload-Complete headers from a resumable upload response.
+//
+// Example:
+//   res headers: Location: "/u/1", Upload-Offset: "1024", Upload-Complete: "?0"
+//   returns: UploadResponseFields { valid: true, has_loc: true, found_offset: true, offset: 1024, ... }
+fn parse_upload_response_headers(res: const Response&, state: const ResumableUploadState&) -> UploadResponseFields {
+    var out = UploadResponseFields { offset: state.offset, complete: state.complete, .. };
+    for &e in res.headers.entries {
+        let name = entry_name(res.headers, e);
+        let val = entry_value(res.headers, e);
+        if name.eq_ascii_fold("location") {
+            guard val.len > 0 && out.loc.try_set(val) else { return UploadResponseFields { .. }; }
+            out.has_loc = true;
+        } else if name.eq_ascii_fold(rfc::HEADER_UPLOAD_OFFSET) {
+            let off_val, off_ok = parse_upload_int(val);
+            guard off_ok else { return UploadResponseFields { .. }; }
+            out.offset = off_val;
+            out.found_offset = true;
+        } else if name.eq_ascii_fold(rfc::HEADER_UPLOAD_COMPLETE) {
+            let comp_val, comp_ok = parse_upload_boolean(val);
+            guard comp_ok else { return UploadResponseFields { .. }; }
+            out.complete = comp_val;
+        }
+    }
+    out.valid = state.total_size <= 0 || out.offset <= state.total_size;
+    return out;
 }
 
 // Handles response to creation request: extracts Location and Upload-Offset
 fn handle_creation_response(res: const Response&, state: ResumableUploadState&) -> bool {
     guard res.status_code == 201 || res.status_code == 200 else { return false; }
-
-    var has_loc = false;
-    var loc_buf: u8[..512] = [];
-    var new_offset = state.offset;
-    var new_complete = state.complete;
-    for &e in res.headers.entries {
-        let name = entry_name(res.headers, e);
-        let val = entry_value(res.headers, e);
-        if name.eq_ascii_fold("location") {
-            guard val.len > 0 && loc_buf.try_set(val) else { return false; }
-            has_loc = true;
-        } else if name.eq_ascii_fold(rfc::HEADER_UPLOAD_OFFSET) {
-            let off_val, off_ok = parse_upload_int(val);
-            guard off_ok else { return false; }
-            new_offset = off_val;
-        } else if name.eq_ascii_fold(rfc::HEADER_UPLOAD_COMPLETE) {
-            let comp_val, comp_ok = parse_upload_boolean(val);
-            guard comp_ok else { return false; }
-            new_complete = comp_val;
-        }
+    let parsed = parse_upload_response_headers(res, state);
+    guard parsed.valid && (parsed.has_loc || parsed.complete) else { return false; }
+    if parsed.has_loc {
+        guard state.upload_url.try_set(parsed.loc[..]) else { return false; }
     }
-    guard has_loc || new_complete else { return false; }
-    if has_loc {
-        guard state.upload_url.try_set(loc_buf[..]) else { return false; }
-    }
-    state.offset = new_offset;
-    state.complete = new_complete;
+    state.offset = parsed.offset;
+    state.complete = parsed.complete;
     return true;
 }
 
@@ -120,9 +140,11 @@ fn format_upload_chunk_request(
     state:       const ResumableUploadState&,
     chunk:       const u8[:],
     is_complete: bool,
-) {
-    let _ = req.method.try_set("PATCH");
-    let _ = req.url.try_set(state.upload_url[..]);
+) -> bool {
+    guard req.method.try_set("PATCH") && req.url.try_set(state.upload_url[..]) else {
+        req.url.clear();
+        return false;
+    }
 
     set_header(req, "Content-Type", rfc::MIME_PARTIAL_UPLOAD);
 
@@ -134,66 +156,36 @@ fn format_upload_chunk_request(
     // Upload-Complete: ?0 or ?1
     set_header(req, rfc::HEADER_UPLOAD_COMPLETE, if is_complete { "?1" } else { "?0" });
 
-    req.body.clear();
+    clear_request_body_buffers(req);
     req.body.append(chunk);
+    return true;
 }
 
 // Handles response to PATCH chunk append: updates offset and completion
 fn handle_chunk_response(res: const Response&, state: ResumableUploadState&) -> bool {
     guard res.status_code == 204 || res.status_code == 200 || res.status_code == 201 else { return false; }
-
-    var found_offset = false;
-    var new_offset = state.offset;
-    var new_complete = state.complete;
-    for &e in res.headers.entries {
-        let name = entry_name(res.headers, e);
-        let val = entry_value(res.headers, e);
-        if name.eq_ascii_fold(rfc::HEADER_UPLOAD_OFFSET) {
-            let off_val, off_ok = parse_upload_int(val);
-            guard off_ok else { return false; }
-            new_offset = off_val;
-            found_offset = true;
-        } else if name.eq_ascii_fold(rfc::HEADER_UPLOAD_COMPLETE) {
-            let comp_val, comp_ok = parse_upload_boolean(val);
-            guard comp_ok else { return false; }
-            new_complete = comp_val;
-        }
-    }
-    guard found_offset else { return false; }
-    state.offset = new_offset;
-    state.complete = new_complete;
+    let parsed = parse_upload_response_headers(res, state);
+    guard parsed.valid && parsed.found_offset && parsed.offset >= state.offset else { return false; }
+    state.offset = parsed.offset;
+    state.complete = parsed.complete;
     return true;
 }
 
 // Formats a HEAD request to query the server's current offset after connection interruption
-fn format_upload_offset_query(req: Request&, upload_url: const u8[:]) {
-    let _ = req.method.try_set("HEAD");
-    let _ = req.url.try_set(upload_url);
+fn format_upload_offset_query(req: Request&, upload_url: const u8[:]) -> bool {
+    guard req.method.try_set("HEAD") && req.url.try_set(upload_url) else {
+        req.url.clear();
+        return false;
+    }
+    return true;
 }
 
 // Handles response to HEAD offset query: restores state.offset
 fn handle_offset_query_response(res: const Response&, state: ResumableUploadState&) -> bool {
     guard res.status_code == 204 || res.status_code == 200 else { return false; }
-
-    var found_offset = false;
-    var new_offset = state.offset;
-    var new_complete = state.complete;
-    for &e in res.headers.entries {
-        let name = entry_name(res.headers, e);
-        let val = entry_value(res.headers, e);
-        if name.eq_ascii_fold(rfc::HEADER_UPLOAD_OFFSET) {
-            let off_val, off_ok = parse_upload_int(val);
-            guard off_ok else { return false; }
-            new_offset = off_val;
-            found_offset = true;
-        } else if name.eq_ascii_fold(rfc::HEADER_UPLOAD_COMPLETE) {
-            let comp_val, comp_ok = parse_upload_boolean(val);
-            guard comp_ok else { return false; }
-            new_complete = comp_val;
-        }
-    }
-    guard found_offset else { return false; }
-    state.offset = new_offset;
-    state.complete = new_complete;
+    let parsed = parse_upload_response_headers(res, state);
+    guard parsed.valid && parsed.found_offset else { return false; }
+    state.offset = parsed.offset;
+    state.complete = parsed.complete;
     return true;
 }

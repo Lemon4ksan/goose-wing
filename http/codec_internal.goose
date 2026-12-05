@@ -283,7 +283,7 @@ fn resolve_bhttp_full_url_control(
     guard path_out.try_set(p) && (view.search.len == 0 || path_out.try_append(view.search)) else {
         return false;
     }
-    return is_valid_bhttp_uri_part(auth_out[..]) && is_valid_bhttp_uri_part(path_out[..]);
+    return is_valid_bhttp_authority(auth_out[..]) && is_valid_bhttp_uri_part(path_out[..]);
 }
 
 fn resolve_bhttp_request_control(
@@ -292,7 +292,8 @@ fn resolve_bhttp_request_control(
     auth_out:   u8[..256]&,
     path_out:   u8[..2048]&,
 ) -> bool {
-    if core::contains(req.target[..], "://") {
+    let target_scheme, _, has_scheme_sep = req.target[..].split_once("://");
+    if has_scheme_sep && is_valid_bhttp_scheme(target_scheme) {
         return resolve_bhttp_full_url_control(req.target[..], scheme_out, auth_out, path_out);
     }
     if req.method[..] == "CONNECT" {
@@ -303,13 +304,13 @@ fn resolve_bhttp_request_control(
         } else {
             req.headers.get_header("host")
         };
-        return auth_src.len > 0 && is_valid_bhttp_uri_part(auth_src) && auth_out.try_set(auth_src);
+        return auth_src.len > 0 && is_valid_bhttp_authority(auth_src) && auth_out.try_set(auth_src);
     }
     guard is_valid_bhttp_scheme(req.scheme[..]) && scheme_out.try_set(req.scheme[..]) else {
         return false;
     }
     let auth_src = if req.authority.len > 0 { req.authority[..] } else { req.headers.get_header("host") };
-    guard is_valid_bhttp_uri_part(auth_src) && auth_out.try_set(auth_src) else { return false; }
+    guard is_valid_bhttp_authority(auth_src) && auth_out.try_set(auth_src) else { return false; }
     return req.target.len > 0 && is_valid_bhttp_uri_part(req.target[..]) && path_out.try_set(req.target[..]);
 }
 
@@ -654,8 +655,10 @@ fn negotiate_compression_dictionary(
     let id_hdr = http::find_header(req.headers, "Dictionary-ID").trim_lws();
     if expected_id.len > 0 {
         var exp_id_wire: u8[..128] = [];
-        http::format_dictionary_id_header(exp_id_wire, expected_id);
-        guard id_hdr == exp_id_wire[..] else { return "", false; }
+        guard http::format_dictionary_id_header(exp_id_wire, expected_id) &&
+            exp_id_wire.len > 0 && id_hdr == exp_id_wire[..] else {
+            return "", false;
+        }
     } else {
         guard id_hdr.len == 0 else { return "", false; }
     }

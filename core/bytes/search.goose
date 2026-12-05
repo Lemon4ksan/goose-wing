@@ -397,6 +397,8 @@ inline fn make_two_way(s: const u8[:]) -> TwoWay {
 
 fn find_two_way_scan(haystack: const u8[:], needle: const u8[:], two: const TwoWay&, periodic: bool) -> i64 {
     let nlen = needle.len;
+    guard nlen > 0 else { return 0; }
+    guard nlen <= haystack.len else { return -1; }
     let last = haystack.len - nlen;
     var pos:    i64 = 0;
     var memory: i64 = 0;
@@ -433,6 +435,8 @@ fn find_two_way_scan(haystack: const u8[:], needle: const u8[:], two: const TwoW
 }
 
 fn find_two_way(haystack: const u8[:], needle: const u8[:]) -> i64 {
+    guard needle.len > 0 else { return 0; }
+    guard needle.len <= haystack.len else { return -1; }
     let two = make_two_way(needle);
     return if two.memory > 0 {
         find_two_way_scan(haystack, needle, two, true)

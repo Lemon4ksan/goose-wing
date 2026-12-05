@@ -808,12 +808,12 @@ fn send_response_vectored(s: TcpStream&, res: const ResponseView&, is_head_req: 
         return send_all(s, head_buf[..]);
     }
     let sent = send2(s, head_buf[..], body);
-    let total = core::add_sat_i64(head_buf.len, body.len);
-    if sent == (total as i32) {
-        return true;
-    }
     guard sent > 0 else { return false; }
     let sent_i = sent as i64;
+    let total = core::add_sat_i64(head_buf.len, body.len);
+    if sent_i == total {
+        return true;
+    }
     if sent_i < head_buf.len {
         return send_all(s, head_buf[sent_i..]) && send_all(s, body);
     }

@@ -478,9 +478,14 @@ fn parse_range_spec_list(
     return http::RangeError.None;
 }
 
-fn validate_range_set_bounds(ranges: const http::NormalizedRange[..32]&) -> bool {
+fn validate_range_set_bounds(
+    ranges:       const http::NormalizedRange[..32]&,
+    resource_len: i64,
+) -> bool {
+    guard resource_len > 0 else { return false; }
     for &r in ranges {
-        if r.end_pos < r.start || r.start < 0 || r.end_pos - r.start >= 9223372036854775807 {
+        if r.start < 0 || r.end_pos < r.start || r.end_pos >= resource_len ||
+            r.end_pos - r.start >= 9223372036854775807 {
             return false;
         }
     }
