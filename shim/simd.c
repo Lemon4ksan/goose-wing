@@ -1156,20 +1156,36 @@ int32_t wing_os_random_bytes(wing_bytes_rw dst) {
 #endif
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-#define WING_WEAK __attribute__((weak))
-#else
-#define WING_WEAK
-#endif
+#if defined(_WIN32) && (defined(__GNUC__) || defined(__clang__))
+extern __attribute__((weak)) int64_t lit_prof_enter(wing_bytes_ro name);
+extern __attribute__((weak)) void lit_prof_leave(int64_t span_tok);
 
-WING_WEAK int64_t lit_prof_enter(wing_bytes_ro name) {
+int64_t wing_prof_enter(wing_bytes_ro name) { return lit_prof_enter ? lit_prof_enter(name) : -1; }
+
+void wing_prof_leave(int64_t span_tok) {
+    if (lit_prof_leave) lit_prof_leave(span_tok);
+}
+#elif !defined(_WIN32) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((weak)) int64_t lit_prof_enter(wing_bytes_ro name) {
     (void)name;
     return -1;
 }
 
-WING_WEAK void lit_prof_leave(int64_t span_tok) { (void)span_tok; }
+__attribute__((weak)) void lit_prof_leave(int64_t span_tok) { (void)span_tok; }
 
-WING_WEAK uint64_t lit_rdtsc(void) {
+int64_t wing_prof_enter(wing_bytes_ro name) { return lit_prof_enter(name); }
+
+void wing_prof_leave(int64_t span_tok) { lit_prof_leave(span_tok); }
+#else
+int64_t wing_prof_enter(wing_bytes_ro name) {
+    (void)name;
+    return -1;
+}
+
+void wing_prof_leave(int64_t span_tok) { (void)span_tok; }
+#endif
+
+uint64_t wing_rdtsc(void) {
 #if defined(_MSC_VER)
     return (uint64_t)__rdtsc();
 #elif defined(__x86_64__) || defined(__i386__)

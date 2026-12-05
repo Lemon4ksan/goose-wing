@@ -6,6 +6,6 @@ namespace wing_server_prof;
 
 import std;
 
-extern fn lit_prof_enter(name: const u8[:]) -> i64 = "lit_prof_enter";
-extern fn lit_prof_leave(span_tok: i64) = "lit_prof_leave";
-extern fn lit_rdtsc() -> u64 = "lit_rdtsc";
+extern fn lit_prof_enter(name: const u8[:]) -> i64 = "wing_prof_enter";
+extern fn lit_prof_leave(span_tok: i64) = "wing_prof_leave";
+extern fn lit_rdtsc() -> u64 = "wing_rdtsc";
