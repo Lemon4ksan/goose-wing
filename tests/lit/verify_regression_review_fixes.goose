@@ -401,6 +401,7 @@ fn test_http_sfv_dcb_and_cache_lru() {
     http::set_header(dcb_req.headers, "Dictionary-ID", "\"dict-v1\"", true);
     http::set_header(dcb_req.headers, "Accept-Encoding", "dcb, br", true);
     var dcb_res = http::Response { status_code: 200, .. };
+    assert(dcb_res.effective_url.try_set("https://cdn.example.com/assets/app.js"));
     assert(http::apply_negotiated_dictionary_response(
         dcb_req,
         dcb_res,
@@ -410,7 +411,7 @@ fn test_http_sfv_dcb_and_cache_lru() {
         dict_content,
     ));
     assert(http::header(dcb_res, "Content-Encoding") == "dcb");
-    assert(http::decode_body_with_dictionary(dcb_res, dict_cache));
+    assert(http::decode_body_with_dictionary(dcb_res, dict_cache, 1001));
     assert(dcb_res.body[..] == raw_payload);
 
     // 3d. ScalableHttpCache unified LRU (lru_head = MRU, lru_tail = LRU victim)

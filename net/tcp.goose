@@ -344,14 +344,14 @@ fn tcp_send2(fd: i64, hdr: const u8[:], payload: const u8[:]) -> i32 {
         guard s1 == (hdr.len as i32) else { return s1; }
         let s2 = net_internal::wasm_tcp_send(fd, payload);
         guard s2 > 0 else { return s1; }
-        return core::add_sat_i64(s1, s2) as i32;
+        return min(core::add_sat_i64(s1, s2), 2147483647) as i32;
     }
     if net_internal::rio_hs_is_active(fd) {
         let s1 = net_internal::rio_hs_send(fd, hdr);
         guard s1 == (hdr.len as i32) else { return s1; }
         let s2 = net_internal::rio_hs_send(fd, payload);
         guard s2 > 0 else { return s1; }
-        return core::add_sat_i64(s1, s2) as i32;
+        return min(core::add_sat_i64(s1, s2), 2147483647) as i32;
     }
     return net_internal::native_tcp_send2(fd, hdr, payload);
 }

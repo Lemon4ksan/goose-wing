@@ -418,10 +418,10 @@ fn validate_zstream_trailer(d: ZStreamDecompressor&, resume_next_member: bool&) 
         if d.in_buf.len < 4 {
             return CompressError.None;
         }
+        guard d.in_buf.len == 4 else { return CompressError.CorruptedBitstream; }
         let expected_adler = read_be_u32(d.in_buf[..], 0);
         guard d.adler == expected_adler else { return CompressError.ChecksumMismatch; }
         drain_in_buf(d, 4);
-        guard d.in_buf.len == 0 else { return CompressError.CorruptedBitstream; }
         d.is_finished = true;
         return CompressError.None;
     }

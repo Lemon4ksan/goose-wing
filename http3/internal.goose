@@ -155,6 +155,8 @@ struct BlockedStreamEntry {
     data_slot:        i32  = -1,
 }
 
+const MAX_QPACK_BLOCKED_POOL: i64 = 1024;
+
 var g_qpack_blocked_bufs: u8[..4096][>..] = [];
 var g_qpack_blocked_used: bool[>..]       = [];
 
@@ -167,6 +169,7 @@ fn qpack_alloc_blocked_buf(data: const u8[:]) -> i32, bool {
             return i as i32, true;
         }
     }
+    guard g_qpack_blocked_bufs.len < MAX_QPACK_BLOCKED_POOL else { return -1, false; }
     var buf: u8[..4096] = [];
     guard buf.try_set(data) else { return -1, false; }
     let idx = g_qpack_blocked_bufs.len;

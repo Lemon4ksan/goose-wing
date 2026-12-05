@@ -62,7 +62,7 @@ fn arm_range_resume(
 //   returns: true (sets Range: "bytes=4096-8191" and If-Match: "\"v1\"")
 fn build_range_resume_headers(tracker: const RangeResumeTracker&, req_headers: HeaderMap&) -> bool {
     guard tracker.resumable && tracker.bytes_received > 0 else { return false; }
-    if tracker.total_length >= 0 && (tracker.bytes_received as i64) >= tracker.total_length {
+    if tracker.total_length >= 0 && tracker.bytes_received >= (tracker.total_length as u64) {
         return false;
     }
     var range_val: u8[..64] = [];

@@ -195,17 +195,25 @@ fn remove_header(req: Request&, name: const u8[:]) -> bool {
     return remove_header(req.headers, name);
 }
 
+inline fn clear_request_body_buffers(req: Request&) {
+    if req.is_secret_body {
+        core::secure_zeroize_slice(req.body[..]);
+        core::secure_zeroize_slice(req.rewind_buf[..]);
+    }
+    req.body.clear();
+    req.rewind_buf.clear();
+    req.is_secret_body = false;
+}
+
 fn bearer(req: Request&, token: const u8[:]) {
-    var stack_val: u8[..4104] = "Bearer ";
+    var stack_val: u8[..4096] = "Bearer ";
     defer core::secure_zeroize_slice(stack_val[..]);
-    if stack_val.try_append(token) {
-        sensitive_header(req, "Authorization", stack_val[..]);
+    guard token.len > 0 && core::swar_find_ctl(token) == token.len &&
+          !token.contains_byte(0x7F) && stack_val.try_append(token) else {
+        let _ = remove_header(req.headers, "Authorization");
         return;
     }
-    var dyn_val: u8[>..] = "Bearer ";
-    defer core::secure_zeroize_slice(dyn_val[..]);
-    dyn_val.append(token);
-    sensitive_header(req, "Authorization", dyn_val[..]);
+    sensitive_header(req, "Authorization", stack_val[..]);
 }
 
 // Invariant 13: Strict capacity overflow error propagation.
@@ -228,32 +236,26 @@ fn set_timeout_ms(req: Request&, ms: i64) {
 
 fn text(req: Request&, body_str: const u8[:]) {
     set_header(req, "Content-Type", "text/plain; charset=utf-8");
-    req.body.clear();
+    clear_request_body_buffers(req);
     req.body.append(body_str);
-    req.rewind_buf.clear();
     req.rewindable = req.rewind_buf.try_set(body_str);
     req.body_consumed = false;
-    req.is_secret_body = false;
 }
 
 fn raw_json(req: Request&, json_str: const u8[:]) {
     set_header(req, "Content-Type", "application/json");
-    req.body.clear();
+    clear_request_body_buffers(req);
     req.body.append(json_str);
-    req.rewind_buf.clear();
     req.rewindable = req.rewind_buf.try_set(json_str);
     req.body_consumed = false;
-    req.is_secret_body = false;
 }
 
 fn json<T>(req: Request&, payload: const T&) {
     set_header(req, "Content-Type", "application/json");
-    req.body.clear();
+    clear_request_body_buffers(req);
     encode_json_struct(payload, req.body);
-    req.rewind_buf.clear();
     req.rewindable = req.rewind_buf.try_set(req.body[..]);
     req.body_consumed = false;
-    req.is_secret_body = false;
 }
 
 // Attaches RFC 7617 HTTP Basic authentication credentials marked sensitive and wipes stack temporaries.
@@ -287,12 +289,10 @@ fn bytes(
 ) -> bool {
     guard content_type.len > 0 else { return false; }
     set_header(req, "Content-Type", content_type);
-    req.body.clear();
+    clear_request_body_buffers(req);
     req.body.append(raw);
-    req.rewind_buf.clear();
     req.rewindable = req.rewind_buf.try_set(raw);
     req.body_consumed = false;
-    req.is_secret_body = false;
     return true;
 }
 
@@ -312,9 +312,8 @@ fn json_secret<T>(req: Request&, dto: const T&) -> bool {
 }
 
 fn set_stream_body(req: Request&, stream_bytes: const u8[:], rewindable: bool = false) {
-    req.body.clear();
+    clear_request_body_buffers(req);
     req.body.append(stream_bytes);
-    req.rewind_buf.clear();
     req.rewindable = rewindable && req.rewind_buf.try_set(stream_bytes);
     req.body_consumed = false;
 }

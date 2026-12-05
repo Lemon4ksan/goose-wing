@@ -1547,7 +1547,10 @@ fn test_resumable_uploads(t: lit::T&) {
 
         var create_req = http::Request { .. };
         let chunk1 = "FIRST_CHUNK_DATA_500000_BYTES";
-        http::format_upload_creation_request(create_req, "https://storage.cdn.com/uploads", chunk1, false);
+        sub.assert_true(
+            http::format_upload_creation_request(create_req, "https://storage.cdn.com/uploads", chunk1, false),
+            "format_upload_creation_request succeeds",
+        );
 
         sub.assert_bytes_eq(create_req.method[..], "POST", "Method is POST");
         sub.assert_bytes_eq(create_req.url[..], "https://storage.cdn.com/uploads", "URL is uploads endpoint");
@@ -1576,7 +1579,10 @@ fn test_resumable_uploads(t: lit::T&) {
         // Format final chunk append (PATCH)
         var patch_req = http::Request { .. };
         let final_chunk = "FINAL_CHUNK_DATA_300000_BYTES";
-        http::format_upload_chunk_request(patch_req, state, final_chunk, true);
+        sub.assert_true(
+            http::format_upload_chunk_request(patch_req, state, final_chunk, true),
+            "format_upload_chunk_request succeeds",
+        );
 
         sub.assert_bytes_eq(patch_req.method[..], "PATCH", "Method is PATCH");
         sub.assert_bytes_eq(patch_req.url[..], "https://storage.cdn.com/uploads/session-abc1234", "PATCH URL is session URL");
@@ -1603,7 +1609,10 @@ fn test_resumable_uploads(t: lit::T&) {
         state.offset = 0; // Simulated connection loss / client restart
 
         var head_req = http::Request { .. };
-        http::format_upload_offset_query(head_req, state.upload_url[..]);
+        sub.assert_true(
+            http::format_upload_offset_query(head_req, state.upload_url[..]),
+            "format_upload_offset_query succeeds",
+        );
         sub.assert_bytes_eq(head_req.method[..], "HEAD", "Offset query is HEAD");
 
         // Server returns current stored offset 500000

@@ -580,6 +580,11 @@ int32_t wing_tcp_set_ipv6_only(int64_t sock_fd, int32_t enable) {
     (void)enable;
     return 0;
 }
+int32_t wing_tcp_set_skip_iocp_on_success(int64_t sock_fd, int32_t enable) {
+    (void)sock_fd;
+    (void)enable;
+    return 0;
+}
 int32_t wing_pipe_create(int64_t *out_read_fd, int64_t *out_write_fd) {
     if (out_read_fd) *out_read_fd = -1;
     if (out_write_fd) *out_write_fd = -1;
@@ -1576,7 +1581,9 @@ int32_t wing_tcp_set_keepalive_params(int64_t sock_fd, int32_t idle_sec, int32_t
 #if defined(TCP_KEEPCNT)
     if (cnt > 0) {
         DWORD keepcnt = (DWORD)cnt;
-        setsockopt((SOCKET)sock_fd, IPPROTO_TCP, TCP_KEEPCNT, (const char *)&keepcnt, sizeof(keepcnt));
+        if (setsockopt((SOCKET)sock_fd, IPPROTO_TCP, TCP_KEEPCNT, (const char *)&keepcnt, sizeof(keepcnt)) != 0) {
+            return -1;
+        }
     }
 #endif
     struct tcp_keepalive settings;
@@ -1591,14 +1598,26 @@ int32_t wing_tcp_set_keepalive_params(int64_t sock_fd, int32_t idle_sec, int32_t
                ? 0
                : -1;
 #elif defined(__linux__)
-    if (idle_sec > 0) setsockopt((int)sock_fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle_sec, sizeof(idle_sec));
-    if (intvl_sec > 0) setsockopt((int)sock_fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl_sec, sizeof(intvl_sec));
-    if (cnt > 0) setsockopt((int)sock_fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+    if (idle_sec > 0 && setsockopt((int)sock_fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle_sec, sizeof(idle_sec)) != 0) {
+        return -1;
+    }
+    if (intvl_sec > 0 && setsockopt((int)sock_fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl_sec, sizeof(intvl_sec)) != 0) {
+        return -1;
+    }
+    if (cnt > 0 && setsockopt((int)sock_fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt)) != 0) {
+        return -1;
+    }
     return 0;
 #elif defined(__APPLE__)
-    if (idle_sec > 0) setsockopt((int)sock_fd, IPPROTO_TCP, TCP_KEEPALIVE, &idle_sec, sizeof(idle_sec));
-    if (intvl_sec > 0) setsockopt((int)sock_fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl_sec, sizeof(intvl_sec));
-    if (cnt > 0) setsockopt((int)sock_fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+    if (idle_sec > 0 && setsockopt((int)sock_fd, IPPROTO_TCP, TCP_KEEPALIVE, &idle_sec, sizeof(idle_sec)) != 0) {
+        return -1;
+    }
+    if (intvl_sec > 0 && setsockopt((int)sock_fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl_sec, sizeof(intvl_sec)) != 0) {
+        return -1;
+    }
+    if (cnt > 0 && setsockopt((int)sock_fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt)) != 0) {
+        return -1;
+    }
     return 0;
 #else
     (void)idle_sec;
@@ -1625,9 +1644,11 @@ int32_t wing_tcp_set_fastopen(int64_t sock_fd, int32_t qlen) {
 #if defined(_WIN32)
 #ifdef TCP_FASTOPEN
     int val = qlen > 0 ? qlen : 512;
-    setsockopt((SOCKET)sock_fd, IPPROTO_TCP, TCP_FASTOPEN, (const char *)&val, sizeof(val));
-#endif
+    return setsockopt((SOCKET)sock_fd, IPPROTO_TCP, TCP_FASTOPEN, (const char *)&val, sizeof(val)) == 0 ? 0 : -1;
+#else
+    (void)qlen;
     return 0;
+#endif
 #elif defined(TCP_FASTOPEN)
     int val = qlen > 0 ? qlen : 512;
     return setsockopt((SOCKET)sock_fd, IPPROTO_TCP, TCP_FASTOPEN, (const void *)&val, sizeof(val)) == 0 ? 0 : -1;
@@ -1654,9 +1675,11 @@ int32_t wing_tcp_set_tos(int64_t sock_fd, int32_t tos) {
 #if defined(_WIN32)
 #ifdef IP_TOS
     int val = tos;
-    setsockopt((SOCKET)sock_fd, IPPROTO_IP, IP_TOS, (const char *)&val, sizeof(val));
-#endif
+    return setsockopt((SOCKET)sock_fd, IPPROTO_IP, IP_TOS, (const char *)&val, sizeof(val)) == 0 ? 0 : -1;
+#else
+    (void)tos;
     return 0;
+#endif
 #elif defined(IP_TOS)
     int val = tos;
     return setsockopt((SOCKET)sock_fd, IPPROTO_IP, IP_TOS, (const void *)&val, sizeof(val)) == 0 ? 0 : -1;
@@ -1672,9 +1695,11 @@ int32_t wing_tcp_set_tclass(int64_t sock_fd, int32_t tclass) {
 #if defined(_WIN32)
 #ifdef IPV6_TCLASS
     int val = tclass;
-    setsockopt((SOCKET)sock_fd, IPPROTO_IPV6, IPV6_TCLASS, (const char *)&val, sizeof(val));
-#endif
+    return setsockopt((SOCKET)sock_fd, IPPROTO_IPV6, IPV6_TCLASS, (const char *)&val, sizeof(val)) == 0 ? 0 : -1;
+#else
+    (void)tclass;
     return 0;
+#endif
 #elif defined(IPV6_TCLASS)
     int val = tclass;
     return setsockopt((SOCKET)sock_fd, IPPROTO_IPV6, IPV6_TCLASS, (const void *)&val, sizeof(val)) == 0 ? 0 : -1;
@@ -2686,6 +2711,21 @@ int32_t wing_tcp_set_ipv6_only(int64_t sock_fd, int32_t enable) {
 #if defined(IPV6_V6ONLY)
     int val = enable ? 1 : 0;
     return setsockopt((SOCKET)sock_fd, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&val, sizeof(val)) == 0 ? 0 : -1;
+#else
+    (void)enable;
+    return 0;
+#endif
+}
+
+// Configures Windows FILE_SKIP_COMPLETION_PORT_ON_SUCCESS notification mode on overlapped sockets.
+int32_t wing_tcp_set_skip_iocp_on_success(int64_t sock_fd, int32_t enable) {
+    if (sock_fd <= 0) return -1;
+#ifdef _WIN32
+    if (!enable) return 0;
+    if (!SetFileCompletionNotificationModes((HANDLE)(SOCKET)sock_fd, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS)) {
+        return -1;
+    }
+    return 0;
 #else
     (void)enable;
     return 0;

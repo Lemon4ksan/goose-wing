@@ -49,6 +49,13 @@ fn new_server_connection(settings: const rfc::H3Settings&) -> Connection {
     };
 }
 
+// Releases all pooled QPACK blocked-stream buffers owned by `conn` and marks it closed.
+fn close_connection(conn: Connection&) {
+    qpack_release_all_blocked(conn.qpack_table);
+    qpack_release_all_blocked(conn.qpack_dec_table);
+    conn.state = ConnState.Closed;
+}
+
 // RFC 9114 Section 7.2.7: MAX_PUSH_ID - A MAX_PUSH_ID frame cannot reduce the maximum push ID.
 fn send_max_push_id<B>(conn: Connection&, max_push_id: u64, out: B&) -> bool {
     guard conn.role == ConnRole.Client && conn.state != ConnState.Closed else { return false; }

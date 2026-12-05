@@ -865,6 +865,7 @@ fn execute_encrypted_h3_quic_hop(
         ..
     };
     defer {
+        http3::close_connection(st.h3_conn);
         h3_quic_send_close(st, (clock_ns() / 1000) as u64);
         tls::quic_tls_client_close(st.tls_cli);
         if st.ep >= 0 { net::epoll_close(st.ep); }
