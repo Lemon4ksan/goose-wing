@@ -16,23 +16,12 @@ namespace http = wing_http;
 
 // ---- http/headers/chunked.goose internal helpers ----
 
-checkfree inline fn h1_read_le_u16(s: const u8[:]) -> u16 {
-    if s.len < 2 { return 0; }
-    return s[0] | ((s[1] as u16) << 8);
-}
-
 checkfree inline fn h1_read_le_u32(s: const u8[:]) -> u32 {
-    if s.len < 4 { return 0; }
-    let lo: u32 = h1_read_le_u16(s);
-    let hi: u32 = h1_read_le_u16(s[2..]);
-    return lo | (hi << 16);
+    return core::read_le_u32(s, 0);
 }
 
 checkfree inline fn h1_read_le_u64(s: const u8[:]) -> u64 {
-    if s.len < 8 { return 0; }
-    let lo: u64 = h1_read_le_u32(s);
-    let hi: u64 = h1_read_le_u32(s[4..]);
-    return lo | (hi << 32);
+    return core::read_le_u64(s, 0);
 }
 
 checkfree fn skip_bws(s: const u8[:], cursor: i64&) {
@@ -147,7 +136,7 @@ checkfree fn parse_hex_chunk_value(
     guard sig_start >= 0 && sig_start <= hex_len && hex_len <= chunk_size_line.len else {
         return http::ChunkedDecodeError.InvalidChunkSizeHex;
     }
-    var chunk_size: u64 = 0;
+    var chunk_size: i64 = 0;
     for b in chunk_size_line[sig_start..hex_len] {
         let val = core::hex_digit_to_val(b);
         guard val >= 0 else {
@@ -156,9 +145,9 @@ checkfree fn parse_hex_chunk_value(
         if chunk_size > 0x07FFFFFFFFFFFFFF {
             return http::ChunkedDecodeError.ChunkSizeOverflow;
         }
-        chunk_size = (chunk_size << 4) | (val as u64);
+        chunk_size = (chunk_size << 4) | val;
     }
-    out_size = chunk_size;
+    out_size = chunk_size as u64;
     return http::ChunkedDecodeError.None;
 }
 
@@ -277,20 +266,17 @@ fn parse_cl_digits(s: const u8[:], out_val: i64&) -> bool {
 //   v = "\"a\\\""    -> false
 fn is_valid_rfc9110_quoted_string(v: const u8[:]) -> bool {
     guard v.len >= 2 && v[0] == '"' && core::ends_with(v, "\"") else { return false; }
-    var idx: i64 = 1;
-    let end = core::sub_sat_i64(v.len, 1);
-    while idx < end {
-        let b = v[idx];
-        if b == '\\' {
-            idx = core::add_sat_i64(idx, 1);
-            guard idx < end && http::is_valid_header_value_byte(v[idx]) else { return false; }
-            idx = core::add_sat_i64(idx, 1);
-            continue;
+    var escaped = false;
+    for b in v[1..core::sub_sat_i64(v.len, 1)] {
+        let prev_escaped = escaped;
+        escaped = !prev_escaped && b == '\\';
+        if prev_escaped {
+            guard http::is_valid_header_value_byte(b) else { return false; }
+        } else if b == '"' || !http::is_valid_header_value_byte(b) {
+            return false;
         }
-        guard b != '"' && http::is_valid_header_value_byte(b) else { return false; }
-        idx = core::add_sat_i64(idx, 1);
     }
-    return true;
+    return !escaped;
 }
 
 checkfree fn is_line_whitespace_only(line: const u8[:]) -> bool {
@@ -367,6 +353,18 @@ checkfree fn has_no_comma_fold(entry: const http::HeaderEntry&) -> bool {
     return (entry.flags & http::HEADER_FLAG_NO_COMMA_FOLD) != 0;
 }
 
+checkfree fn append_to_entry_chain(map: http::HeaderMap&, head: u8, new_idx: u8) {
+    var cur: i64 = head;
+    for _ in map.entries.len {
+        guard cur >= 0 && cur < map.entries.len else { return; }
+        if map.entries[cur].next_idx == 0xFF {
+            map.entries[cur].next_idx = new_idx;
+            return;
+        }
+        cur = map.entries[cur].next_idx;
+    }
+}
+
 fn link_header_entry(
     map:       http::HeaderMap&,
     wk_id:     http::WellKnownHeader,
@@ -376,19 +374,13 @@ fn link_header_entry(
     spill_raw: const u8[:] = "",
 ) {
     if wk_id != http::WellKnownHeader.Unknown {
-        let slot = http::well_known_to_slot(wk_id);
+        let slot = http::well_known_to_slot(wk_id) & 63;
         let existing = map.inline_slots[slot];
         if existing == 0xFF {
             map.inline_slots[slot] = new_idx;
-            return;
+        } else {
+            append_to_entry_chain(map, existing, new_idx);
         }
-
-        var cur = existing;
-        while map.entries[cur as i64].next_idx != 0xFF {
-            cur = map.entries[cur as i64].next_idx;
-        }
-
-        map.entries[cur as i64].next_idx = new_idx;
         return;
     }
 
@@ -397,31 +389,21 @@ fn link_header_entry(
         guard pe.name_hash == hname else { continue; }
         let prev_name = http::resolve_entry_name_buf(map.raw_buf[..], spill_raw, pe);
         guard prev_name.eq_ascii_fold(raw_name) else { continue; }
-
-        var cur = prev_i as u8;
-        while map.entries[cur as i64].next_idx != 0xFF {
-            cur = map.entries[cur as i64].next_idx;
-        }
-        map.entries[cur as i64].next_idx = new_idx;
+        append_to_entry_chain(map, prev_i as u8, new_idx);
         break;
     }
 }
 
 fn validate_folded_framing(buf: const u8[:], begin: u16, end: u16, wk: u8) -> bool {
-    let host_slot = http::well_known_to_slot(http::WellKnownHeader.Host) as u8;
-    if wk == host_slot {
+    if wk == http::SLOT_HOST {
         return false;
     }
-    let cl_slot = http::well_known_to_slot(http::WellKnownHeader.ContentLength) as u8;
-    let te_slot = http::well_known_to_slot(http::WellKnownHeader.TransferEncoding) as u8;
-    if wk == cl_slot {
-        let full_cl = buf[begin..end];
-        let _, ok_cl = http::validate_content_length_value(full_cl);
+    if wk == http::SLOT_CONTENT_LENGTH {
+        let _, ok_cl = http::validate_content_length_value(buf[begin..end]);
         return ok_cl;
     }
-    if wk == te_slot {
-        let full_te = buf[begin..end];
-        return http::validate_transfer_encoding_value(full_te);
+    if wk == http::SLOT_TRANSFER_ENCODING {
+        return http::validate_transfer_encoding_value(buf[begin..end]);
     }
     return true;
 }
