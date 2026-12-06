@@ -27,6 +27,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ratchet import configure_goose_cc
+
 BCE_SUMMARY_RE = re.compile(
     r"bce:\s+elided\s+(?P<idx_e>\d+)/(?P<idx_t>\d+)\s+index\s+and\s+"
     r"(?P<sl_e>\d+)/(?P<sl_t>\d+)\s+slice\s+checks"
@@ -153,10 +155,7 @@ def run_cmd(
     env_overrides: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
-    if sys.platform == "win32" and "GOOSE_CC" not in env:
-        gcc_noavx = cwd / "tools" / "gcc_noavx.cmd"
-        if gcc_noavx.exists():
-            env["GOOSE_CC"] = str(gcc_noavx)
+    configure_goose_cc(cwd, env)
     if env_overrides:
         env.update(env_overrides)
     return subprocess.run(

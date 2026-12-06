@@ -263,7 +263,7 @@ build-goose2rfc:
 [windows]
 build-goose2rfc:
     New-Item -ItemType Directory -Force -Path tools/bin | Out-Null
-    $env:GOOSE_CC = (Resolve-Path tools/gcc_noavx.cmd).Path; Push-Location tools/goose2rfc; try { goose build -O2 -o ../bin/goose2rfc.exe src/main.goose } finally { Pop-Location }
+    $cc = if ($env:GOOSE_CC) { $env:GOOSE_CC } elseif ($env:GOOSE_NO_CLUTCH -ne '1' -and (Get-Command clutch -ErrorAction SilentlyContinue)) { 'clutch' } else { (Resolve-Path tools/cc_windows.cmd).Path }; $env:GOOSE_CC = $cc; Push-Location tools/goose2rfc; try { goose build -O2 -o ../bin/goose2rfc.exe src/main.goose } finally { Pop-Location }
 
 # Generate ASD-STE100 .sm.md state-machine specifications via goose2rfc
 rfc-specs *targets="--all":

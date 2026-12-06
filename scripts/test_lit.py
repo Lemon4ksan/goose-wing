@@ -20,7 +20,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from ratchet import find_or_build_goose_lit
+from ratchet import configure_goose_cc, find_or_build_goose_lit, using_clutch
 
 
 def print_colored(text: str, color: str = "") -> None:
@@ -50,6 +50,7 @@ def run_single_test(
 
 
 def default_lit_jobs() -> int:
+    use_clutch = using_clutch()
     cpu_cap = min(os.cpu_count() or 4, 4)
     avail_mb = 0
     if platform.system() == "Windows":
@@ -85,8 +86,9 @@ def default_lit_jobs() -> int:
             avail_mb = 0
 
     if avail_mb > 0:
-        # `goose build -O2` (`gcc -O3`) on full `wing` peaks near ~1.8-2.2 GB commit charge per job.
-        mem_cap = max(1, (avail_mb - 1536) // 2200)
+        # Clutch sharded clang peaks under ~450 MB per shard; monolithic MinGW GCC -O3 peaks near 2.2 GB.
+        worker_mb = 1024 if use_clutch else 2200
+        mem_cap = max(1, (avail_mb - 1536) // worker_mb)
         return max(1, min(cpu_cap, mem_cap))
     return cpu_cap
 
@@ -124,6 +126,7 @@ def main() -> int:
         return 1
 
     lit_bin = find_or_build_goose_lit(root)
+    configure_goose_cc(root, os.environ)
 
     raw_patterns = [p.strip() for p in re.split(r"[,|]", pattern) if p.strip()]
     if not raw_patterns:

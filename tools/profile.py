@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from test_runner import configure_goose_cc
+
 
 def _find_lit_root(repo_root: Path) -> Path:
     candidates = [
@@ -257,10 +259,7 @@ def main() -> int:
     exe_path = build_dir / exe_name
 
     env = os.environ.copy()
-    if os.name == "nt" and "GOOSE_CC" not in env:
-        gcc_wrapper = repo_root / "tools" / "gcc_noavx.cmd"
-        if gcc_wrapper.exists():
-            env["GOOSE_CC"] = str(gcc_wrapper)
+    configure_goose_cc(repo_root, env)
 
     if args.filter:
         env["LIT_BENCH_FILTER"] = args.filter

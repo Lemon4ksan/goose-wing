@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ratchet import find_or_build_goose_lit
+from ratchet import configure_goose_cc, find_or_build_goose_lit
 
 
 def print_colored(text: str, color: str = "") -> None:
@@ -150,10 +150,7 @@ def main() -> int:
         test_bin = bin_dir / ("gate_test_tmp.exe" if sys.platform == "win32" else "gate_test_tmp")
 
         env = os.environ.copy()
-        if sys.platform == "win32":
-            gcc_noavx = root / "tools" / "gcc_noavx.cmd"
-            if gcc_noavx.exists():
-                env["GOOSE_CC"] = str(gcc_noavx)
+        configure_goose_cc(root, env)
 
         bld_res = subprocess.run(
             ["goose", "build", "-O2", "-o", str(test_bin), str(test_p)], env=env
