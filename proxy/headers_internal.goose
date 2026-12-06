@@ -113,14 +113,14 @@ fn scan_ws_entries(
     for &entry in entries {
         let name = http::resolve_entry_name_buf(stack_raw, spill_raw, entry);
         if name.eq_ascii_fold("sec-websocket-key") {
-            key_count = core::add_sat_i64(key_count, 1);
+            key_count += 1;
             let ws_key = http::resolve_entry_value_buf(stack_raw, spill_raw, entry).trim_lws();
             var decoded_key: u8[..24] = [];
             key_valid = ws_key.len == 24 &&
                 core::base64_decode(ws_key, decoded_key) &&
                 decoded_key.len == 16;
         } else if name.eq_ascii_fold("sec-websocket-version") {
-            ver_count = core::add_sat_i64(ver_count, 1);
+            ver_count += 1;
             ver_valid = http::resolve_entry_value_buf(stack_raw, spill_raw, entry).trim_lws() == "13";
         }
     }
@@ -410,9 +410,9 @@ fn format_via(buf: u8[..64]&, pseudonym: const u8[:], http_version: const u8[:])
     };
     var committed = false;
     defer if !committed { buf.clear(); };
-    guard buf.try_set(ver_str) else { return false; }
-    guard buf.try_append(" ") else { return false; }
-    guard buf.try_append(pseudonym) else { return false; }
+    guard buf.try_set(ver_str) && buf.try_append(" ") && buf.try_append(pseudonym) else {
+        return false;
+    }
     committed = true;
     return true;
 }
@@ -424,29 +424,25 @@ fn format_via(buf: u8[..64]&, pseudonym: const u8[:], http_version: const u8[:])
 //   returns: "wing-gw"
 inline fn extract_via_received_by(hop: const u8[:]) -> const u8[:] {
     let trimmed = hop.trim_lws();
-    var idx: i64 = 0;
-    while idx < trimmed.len && !core::is_lws(trimmed[idx]) {
-        idx = core::add_sat_i64(idx, 1);
-    }
-    let after_proto = trimmed[idx..].trim_lws_start();
-    var end_idx: i64 = 0;
-    while end_idx < after_proto.len && !core::is_lws(after_proto[end_idx]) && after_proto[end_idx] != '(' {
-        end_idx = core::add_sat_i64(end_idx, 1);
-    }
-    return after_proto[..end_idx];
+    let proto_end = core::find_byteset(trimmed, " \t");
+    let valid_proto = proto_end >= 0 && proto_end <= trimmed.len;
+    let after_proto = if valid_proto { trimmed[proto_end..].trim_lws_start() } else { "" };
+    let end_idx = core::find_byteset(after_proto, " \t(");
+    return if end_idx >= 0 && end_idx <= after_proto.len { after_proto[..end_idx] } else { after_proto };
 }
 
 inline fn strip_via_port(received_by: const u8[:]) -> const u8[:] {
     guard received_by.len > 0 else { return ""; }
     if received_by[0] == '[' {
         let close_idx = received_by.index_of_byte(']');
-        if close_idx > 0 {
-            return received_by[..core::add_sat_i64(close_idx, 1)];
+        let after_close = core::add_sat_i64(close_idx, 1);
+        if close_idx > 0 && after_close > 0 && after_close <= received_by.len {
+            return received_by[..after_close];
         }
         return received_by;
     }
     let col = received_by.last_index_of_byte(':');
-    return if col > 0 { received_by[..col] } else { received_by };
+    return if col > 0 && col < received_by.len { received_by[..col] } else { received_by };
 }
 
 inline fn matches_via_pseudonym(hop: const u8[:], pseudonym: const u8[:]) -> bool {
@@ -464,39 +460,41 @@ inline fn matches_via_pseudonym(hop: const u8[:], pseudonym: const u8[:]) -> boo
 //   s = "1.1 edge (gw, 1.1 wing), 1.1 backend"
 //   returns: 23 (index of the comma after ')')
 fn find_next_via_comma(s: const u8[:]) -> i64 {
+    let n = s.len;
     var i:           i64 = 0;
     var paren_depth: i64 = 0;
-    while i < s.len {
+    while i < n {
+        guard i >= 0 else { break; }
         let b = s[i];
         if paren_depth > 0 && b == '\\' {
-            i = core::add_sat_i64(i, 2);
+            i += 2;
             continue;
         }
         if b == '(' {
-            paren_depth = core::add_sat_i64(paren_depth, 1);
+            paren_depth += 1;
         } else if b == ')' && paren_depth > 0 {
-            paren_depth = core::sub_sat_i64(paren_depth, 1);
+            paren_depth -= 1;
         } else if b == ',' && paren_depth == 0 {
             return i;
         }
-        i = core::add_sat_i64(i, 1);
+        i += 1;
     }
-    return s.len;
+    return n;
 }
 
 fn has_via_pseudonym_loop(combined_via: const u8[:], pseudonym: const u8[:]) -> bool {
     guard combined_via.len > 0 && pseudonym.len > 0 else { return false; }
-    var cursor: i64 = 0;
-    while cursor < combined_via.len {
-        let rel_comma = find_next_via_comma(combined_via[cursor..]);
-        let comma_idx = core::add_sat_i64(cursor, rel_comma);
-        if matches_via_pseudonym(combined_via[cursor..comma_idx], pseudonym) {
+    var rem = combined_via;
+    while rem.len > 0 {
+        let comma_idx = find_next_via_comma(rem);
+        guard comma_idx >= 0 && comma_idx <= rem.len else { return false; }
+        if matches_via_pseudonym(rem[..comma_idx], pseudonym) {
             return true;
         }
-        if comma_idx >= combined_via.len {
+        if comma_idx >= rem.len {
             break;
         }
-        cursor = core::add_sat_i64(comma_idx, 1);
+        rem = rem[comma_idx + 1..];
     }
     return false;
 }
@@ -507,22 +505,24 @@ fn has_via_pseudonym_loop(combined_via: const u8[:], pseudonym: const u8[:]) -> 
 //   s = "1.1 edge (x, 1.1 wing"
 //   returns: false
 fn has_balanced_via_comments(s: const u8[:]) -> bool {
+    let n = s.len;
     var i:           i64 = 0;
     var paren_depth: i64 = 0;
-    while i < s.len {
+    while i < n {
+        guard i >= 0 else { break; }
         let b = s[i];
         if paren_depth > 0 && b == '\\' {
-            guard core::add_sat_i64(i, 1) < s.len else { return false; }
-            i = core::add_sat_i64(i, 2);
+            guard i + 1 < n else { return false; }
+            i += 2;
             continue;
         }
         if b == '(' {
-            paren_depth = core::add_sat_i64(paren_depth, 1);
+            paren_depth += 1;
         } else if b == ')' {
             guard paren_depth > 0 else { return false; }
-            paren_depth = core::sub_sat_i64(paren_depth, 1);
+            paren_depth -= 1;
         }
-        i = core::add_sat_i64(i, 1);
+        i += 1;
     }
     return paren_depth == 0;
 }
@@ -550,29 +550,23 @@ fn inject_via_header_spill(
             return proxy::ProxyPrepareStatus.LoopDetected508;
         }
     }
-    guard pseudonym.len > 0 else {
-        guard combined.len > 0 else { return proxy::ProxyPrepareStatus.Ok; }
-        return if http::append_header_spill(out_headers, out_arena, "Via", combined[..]) {
-            proxy::ProxyPrepareStatus.Ok
+    var via_buf:   u8[..64]    = [];
+    var final_via: const u8[:] = combined[..];
+    if pseudonym.len > 0 {
+        guard format_via(via_buf, pseudonym, http_version) else {
+            return proxy::ProxyPrepareStatus.BadRequest400;
+        }
+        if combined.len > 0 {
+            guard combined.try_append(", ") && combined.try_append(via_buf[..]) else {
+                return proxy::ProxyPrepareStatus.BadRequest400;
+            }
+            final_via = combined[..];
         } else {
-            proxy::ProxyPrepareStatus.BadRequest400
-        };
+            final_via = via_buf[..];
+        }
     }
-    var via_buf: u8[..64] = [];
-    guard format_via(via_buf, pseudonym, http_version) else {
-        return proxy::ProxyPrepareStatus.BadRequest400;
-    }
-    guard combined.len > 0 else {
-        return if http::append_header_spill(out_headers, out_arena, "Via", via_buf[..]) {
-            proxy::ProxyPrepareStatus.Ok
-        } else {
-            proxy::ProxyPrepareStatus.BadRequest400
-        };
-    }
-    guard combined.try_append(", ") && combined.try_append(via_buf[..]) else {
-        return proxy::ProxyPrepareStatus.BadRequest400;
-    }
-    return if http::append_header_spill(out_headers, out_arena, "Via", combined[..]) {
+    guard final_via.len > 0 else { return proxy::ProxyPrepareStatus.Ok; }
+    return if http::append_header_spill(out_headers, out_arena, "Via", final_via) {
         proxy::ProxyPrepareStatus.Ok
     } else {
         proxy::ProxyPrepareStatus.BadRequest400
@@ -782,10 +776,9 @@ fn apply_max_forwards_policy_spill(
 }
 
 inline fn is_valid_accel_redirect_target(target: const u8[:]) -> bool {
-    guard target.len > 0 && target[0] == '/' && !core::starts_with(target, "//") else {
-        return false;
-    }
-    return wire::is_valid_h1_request_target(target);
+    return core::starts_with(target, "/") &&
+        !core::starts_with(target, "//") &&
+        wire::is_valid_h1_request_target(target);
 }
 
 inline fn matches_backend_url_prefix(url_val: const u8[:], backend_url_prefix: const u8[:]) -> bool {
@@ -797,15 +790,11 @@ inline fn matches_backend_url_prefix(url_val: const u8[:], backend_url_prefix: c
         let auth_start = core::add_sat_i64(scheme_idx, 3);
         guard backend_url_prefix.len > auth_start else { return false; }
         let slash_rel = backend_url_prefix[auth_start..].index_of_byte('/');
-        if slash_rel >= 0 {
-            let origin_len = core::add_sat_i64(auth_start, slash_rel);
-            let origin_ok = url_val[..origin_len].eq_ascii_fold(backend_url_prefix[..origin_len]);
-            let path_ok = core::starts_with(url_val[origin_len..], backend_url_prefix[origin_len..]);
-            guard origin_ok && path_ok else { return false; }
-        } else {
-            guard url_val[..backend_url_prefix.len].eq_ascii_fold(backend_url_prefix) else {
-                return false;
-            }
+        let origin_len = if slash_rel >= 0 { core::add_sat_i64(auth_start, slash_rel) } else { backend_url_prefix.len };
+        guard origin_len <= backend_url_prefix.len && origin_len <= url_val.len else { return false; }
+        guard url_val[..origin_len].eq_ascii_fold(backend_url_prefix[..origin_len]) &&
+            core::starts_with(url_val[origin_len..], backend_url_prefix[origin_len..]) else {
+            return false;
         }
     } else {
         guard core::starts_with(url_val, backend_url_prefix) else { return false; }

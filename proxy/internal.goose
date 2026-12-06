@@ -46,40 +46,24 @@ inline fn is_valid_upstream_host(host: const u8[:]) -> bool {
     return true;
 }
 
-inline fn inc_active_conns(target: proxy::UpstreamTarget&) {
+inline fn record_target_dispatch(target: proxy::UpstreamTarget&) {
     target.active_conns = (core::add_sat_u64(target.active_conns as u64, 1)) as i32;
-}
-
-inline fn inc_total_requests(target: proxy::UpstreamTarget&) {
     target.total_requests = core::add_sat_u64(target.total_requests, 1);
 }
 
-inline fn record_target_dispatch(target: proxy::UpstreamTarget&) {
-    inc_active_conns(target);
-    inc_total_requests(target);
-}
-
 inline fn dec_active_conns(target: proxy::UpstreamTarget&) {
-    let cur = target.active_conns;
-    guard cur > 0 else { return; }
-    target.active_conns = (core::sub_sat_u64(cur as u64, 1)) as i32;
+    guard target.active_conns > 0 else { return; }
+    target.active_conns -= 1;
 }
 
 inline fn inc_target_successes(target: proxy::UpstreamTarget&) -> i32 {
-    let s = (core::add_sat_u64(target.successes as u64, 1)) as i32;
-    target.successes = s;
-    return s;
+    target.successes = (core::add_sat_u64(target.successes as u64, 1)) as i32;
+    return target.successes;
 }
 
 inline fn inc_target_fails(target: proxy::UpstreamTarget&) -> i32 {
-    let fails = (core::add_sat_u64(target.fails as u64, 1)) as i32;
-    target.fails = fails;
-    return fails;
-}
-
-inline fn advance_rr_index(cur_rr: i32, n: i32) -> i32 {
-    let next_rr = (core::add_sat_u64(cur_rr as u64, 1)) as i32;
-    return if next_rr >= n { 0 } else { next_rr };
+    target.fails = (core::add_sat_u64(target.fails as u64, 1)) as i32;
+    return target.fails;
 }
 
 inline fn current_monotonic_ms() -> i64 {
@@ -100,13 +84,18 @@ inline fn is_target_selectable(target: const proxy::UpstreamTarget&) -> bool {
 }
 
 fn select_round_robin(cluster: proxy::UpstreamCluster&, n: i32) -> i32, bool {
-    for _ in n {
-        let idx = cluster.rr_index;
-        cluster.rr_index = advance_rr_index(cluster.rr_index, n);
-
-        if is_target_selectable(cluster.targets[idx]) {
-            record_target_dispatch(cluster.targets[idx]);
-            return idx, true;
+    let lim = min(n as i64, cluster.targets.len);
+    guard lim > 0 else { return NO_UPSTREAM_TARGET, false; }
+    for _ in lim {
+        var idx = cluster.rr_index as i64;
+        if idx < 0 || idx >= lim {
+            idx = 0;
+        }
+        cluster.rr_index = if idx + 1 >= lim { 0 } else { (idx + 1) as i32 };
+        let target .= cluster.targets[idx];
+        if is_target_selectable(target) {
+            record_target_dispatch(target);
+            return idx as i32, true;
         }
     }
     return NO_UPSTREAM_TARGET, false;
@@ -115,23 +104,24 @@ fn select_round_robin(cluster: proxy::UpstreamCluster&, n: i32) -> i32, bool {
 // Nginx smooth weighted round-robin: adds weight to wrr_current_weight for each routable target,
 // picks the target with maximum current weight, and subtracts total routable weight.
 fn select_weighted_rr(cluster: proxy::UpstreamCluster&, n: i32) -> i32, bool {
+    let lim = min(n as i64, cluster.targets.len);
     var total_weight: i64 = 0;
     var best_idx:     i32 = NO_UPSTREAM_TARGET;
     var best_cw:      i32 = 0;
 
-    for i in n {
+    for i in lim {
         let t .= cluster.targets[i];
         guard is_target_selectable(t) else { continue; }
         let w = max(t.weight as i64, 1);
-        let next_cw = core::add_sat_i64(t.wrr_current_weight, w) as i32;
+        let next_cw = min(t.wrr_current_weight + w, 0x7FFFFFFF) as i32;
         t.wrr_current_weight = next_cw;
-        total_weight = core::add_sat_i64(total_weight, w);
+        total_weight += w;
         if best_idx == NO_UPSTREAM_TARGET || next_cw > best_cw {
-            best_idx = i;
+            best_idx = i as i32;
             best_cw = next_cw;
         }
     }
-    guard best_idx >= 0 else { return NO_UPSTREAM_TARGET, false; }
+    guard best_idx >= 0 && best_idx < cluster.targets.len else { return NO_UPSTREAM_TARGET, false; }
     let chosen .= cluster.targets[best_idx];
     chosen.wrr_current_weight = core::sub_sat_i64(chosen.wrr_current_weight, total_weight) as i32;
     record_target_dispatch(chosen);
@@ -139,18 +129,19 @@ fn select_weighted_rr(cluster: proxy::UpstreamCluster&, n: i32) -> i32, bool {
 }
 
 fn find_least_conn_target(cluster: const proxy::UpstreamCluster&, n: i32) -> i32 {
+    let lim = min(n as i64, cluster.targets.len);
     var best_idx: i32 = NO_UPSTREAM_TARGET;
 
-    for i in n {
+    for i in lim {
         guard is_target_selectable(cluster.targets[i]) else { continue; }
-        if best_idx == NO_UPSTREAM_TARGET {
-            best_idx = i;
+        if best_idx < 0 || best_idx >= cluster.targets.len {
+            best_idx = i as i32;
         } else {
             best_idx = proxy::evaluate_two_choice(
                 cluster.targets[best_idx],
                 best_idx,
                 cluster.targets[i],
-                i,
+                i as i32,
             );
         }
     }
@@ -159,11 +150,9 @@ fn find_least_conn_target(cluster: const proxy::UpstreamCluster&, n: i32) -> i32
 
 fn select_least_connections(cluster: proxy::UpstreamCluster&, n: i32) -> i32, bool {
     let best_idx = find_least_conn_target(cluster, n);
-    if best_idx >= 0 {
-        record_target_dispatch(cluster.targets[best_idx]);
-        return best_idx, true;
-    }
-    return NO_UPSTREAM_TARGET, false;
+    guard best_idx >= 0 && best_idx < cluster.targets.len else { return NO_UPSTREAM_TARGET, false; }
+    record_target_dispatch(cluster.targets[best_idx]);
+    return best_idx, true;
 }
 
 // Fast Lemire reduction without division or modulo.
@@ -176,40 +165,40 @@ fn pick_two_distinct(cluster: proxy::UpstreamCluster&, n: i32) -> i32, i32 {
     let r1 = pick_random_index(cluster, n);
     var r2 = pick_random_index(cluster, n);
     if r2 == r1 {
-        r2 = advance_rr_index(r1, n);
+        r2 = if r1 + 1 >= n { 0 } else { r1 + 1 };
     }
     return r1, r2;
 }
 
 fn select_p2c(cluster: proxy::UpstreamCluster&, n: i32) -> i32, bool {
-    if n == 1 {
-        if is_target_selectable(cluster.targets[0]) {
+    let lim = min(n as i64, cluster.targets.len);
+    if lim <= 1 {
+        if lim == 1 && is_target_selectable(cluster.targets[0]) {
             record_target_dispatch(cluster.targets[0]);
             return 0, true;
         }
         return NO_UPSTREAM_TARGET, false;
     }
 
-    let r1, r2 = pick_two_distinct(cluster, n);
+    let r1, r2 = pick_two_distinct(cluster, lim as i32);
+    guard r1 >= 0 && r1 < lim && r2 >= 0 && r2 < lim else {
+        return select_least_connections(cluster, n);
+    }
     let h1 = is_target_selectable(cluster.targets[r1]);
     let h2 = is_target_selectable(cluster.targets[r2]);
-
+    var chosen = r1;
     if h1 && h2 {
-        let chosen = proxy::evaluate_two_choice(cluster.targets[r1], r1, cluster.targets[r2], r2);
-        record_target_dispatch(cluster.targets[chosen]);
-        return chosen, true;
+        chosen = proxy::evaluate_two_choice(cluster.targets[r1], r1, cluster.targets[r2], r2);
+    } else if h2 {
+        chosen = r2;
+    } else if !h1 {
+        // Fallback to least-connections scan when both random choices are unhealthy
+        // to prevent dropping traffic when other cluster targets remain healthy.
+        return select_least_connections(cluster, n);
     }
-    if h1 {
-        record_target_dispatch(cluster.targets[r1]);
-        return r1, true;
-    }
-    if h2 {
-        record_target_dispatch(cluster.targets[r2]);
-        return r2, true;
-    }
-    // Fallback to least-connections scan when both random choices are unhealthy
-    // to prevent dropping traffic when other cluster targets remain healthy.
-    return select_least_connections(cluster, n);
+    guard chosen >= 0 && chosen < cluster.targets.len else { return NO_UPSTREAM_TARGET, false; }
+    record_target_dispatch(cluster.targets[chosen]);
+    return chosen, true;
 }
 
 // Evaluates target circuit breaker state against consecutive healthy/unhealthy thresholds.
@@ -264,30 +253,37 @@ fn update_cluster_circuit_state(cluster: proxy::UpstreamCluster&) {
     cluster.circuit_open = !any_healthy;
 }
 
-// Inserts `pt` into sorted `ring.points`, deduplicating identical 32-bit hash positions.
-fn insert_ketama_point(ring: proxy::KetamaRing&, pt: proxy::KetamaPoint) {
-    var lo: u64 = 0;
-    var hi: u64 = ring.points.len as u64;
+inline fn ketama_lower_bound(ring: const proxy::KetamaRing&, key_hash: u32) -> i64 {
+    var lo: i64 = 0;
+    var hi = ring.points.len;
     while lo < hi {
-        let mid = core::add_sat_u64(lo, core::sub_sat_u64(hi, lo) >> 1);
-        let cur = ring.points[mid as i64].hash;
-        if cur == pt.hash {
-            return;
-        }
-        if cur < pt.hash {
-            lo = core::add_sat_u64(mid, 1);
+        let mid = lo + ((hi - lo) / 2);
+        guard mid >= 0 && mid < ring.points.len else { break; }
+        if ring.points[mid].hash < key_hash {
+            lo = mid + 1;
         } else {
             hi = mid;
         }
     }
-    guard ring.points.try_push(pt) else { return; }
-    var pos: u64 = core::sub_sat_u64(ring.points.len as u64, 1);
-    while pos > lo {
-        let prev = core::sub_sat_u64(pos, 1);
-        ring.points[pos as i64] = ring.points[prev as i64];
-        pos = prev;
+    return lo;
+}
+
+// Inserts `pt` into sorted `ring.points`, deduplicating identical 32-bit hash positions.
+fn insert_ketama_point(ring: proxy::KetamaRing&, pt: proxy::KetamaPoint) {
+    let lo = ketama_lower_bound(ring, pt.hash);
+    guard lo >= 0 && lo <= ring.points.len else { return; }
+    if lo < ring.points.len && ring.points[lo].hash == pt.hash {
+        return;
     }
-    ring.points[lo as i64] = pt;
+    guard ring.points.try_push(pt) else { return; }
+    let last = ring.points.len - 1;
+    guard lo <= last else { return; }
+    var pos = last;
+    while pos > lo {
+        ring.points[pos] = ring.points[pos - 1];
+        pos -= 1;
+    }
+    ring.points[lo] = pt;
 }
 
 inline fn calc_ketama_target_points(w: i64, total_weight: i64, target_count: i64, ring_cap: i64) -> i64 {
@@ -303,32 +299,17 @@ inline fn calc_ketama_target_points(w: i64, total_weight: i64, target_count: i64
 
 // Binary-searches `ring.points` for the first point with `hash >= key_hash`, wrapping to index 0.
 fn find_ketama_start_idx(ring: const proxy::KetamaRing&, key_hash: u32) -> i64 {
-    var lo: u64 = 0;
-    var hi: u64 = ring.points.len as u64;
-    while lo < hi {
-        let mid = core::add_sat_u64(lo, core::sub_sat_u64(hi, lo) >> 1);
-        let cur = ring.points[mid as i64].hash;
-        if cur < key_hash {
-            lo = core::add_sat_u64(mid, 1);
-        } else {
-            hi = mid;
-        }
-    }
-    if lo >= (ring.points.len as u64) {
-        return 0;
-    }
-    return lo as i64;
+    let lo = ketama_lower_bound(ring, key_hash);
+    return if lo >= ring.points.len { 0 } else { lo };
 }
 
 fn gcd_positive_i32(a_in: i32, b_in: i32) -> i32 {
     var a = max(a_in, 1);
     var b = max(b_in, 1);
-    while a != b {
-        if a > b {
-            a = core::sub_sat_i64(a, b) as i32;
-        } else {
-            b = core::sub_sat_i64(b, a) as i32;
-        }
+    while b != 0 {
+        let rem = a % b;
+        a = b;
+        b = rem;
     }
     return max(a, 1);
 }
@@ -485,7 +466,7 @@ fn acquire_warm_upstream_conn(
     );
     if warm_cid > 0 {
         let w_idx = pool.find_connection_index(warm_cid);
-        if w_idx >= 0 {
+        if w_idx >= 0 && w_idx < pool.conns.len {
             pool.conns[w_idx].transport = warm_t;
             return warm_cid, warm_fd, true;
         }
@@ -560,32 +541,31 @@ fn acquire_or_dial_upstream_conn(
     }
 
     let new_cid = net::register_connection(pool, pool_key, net::NegotiatedProtocol.Http11, "", 1, now_ns);
-    if new_cid > 0 {
-        let c_idx = pool.find_connection_index(new_cid);
-        if c_idx >= 0 {
-            let conn .= pool.conns[c_idx];
-            conn.transport = trans;
-            match trans {
-                Tls tl => tls::copy_slot_san_hosts(tl.cipher_slot, conn.san_hosts),
-                _ => {},
-            };
-            ownership_transferred = true;
-            return new_cid, -1, true;
-        }
+    if new_cid <= 0 {
+        out_conn = net::PooledConnection {
+            conn_id:            0,
+            key:                pool_key,
+            protocol:           net::NegotiatedProtocol.Http11,
+            transport:          trans,
+            active_allocations: 1,
+            ..
+        };
+        ownership_transferred = true;
+        return 0, -1, true;
+    }
+    let c_idx = pool.find_connection_index(new_cid);
+    guard c_idx >= 0 && c_idx < pool.conns.len else {
         pool.close_pooled_connection(new_cid);
         return -1, -1, false;
     }
-
-    out_conn = net::PooledConnection {
-        conn_id:            0,
-        key:                pool_key,
-        protocol:           net::NegotiatedProtocol.Http11,
-        transport:          trans,
-        active_allocations: 1,
-        ..
+    let conn .= pool.conns[c_idx];
+    conn.transport = trans;
+    match trans {
+        Tls tl => tls::copy_slot_san_hosts(tl.cipher_slot, conn.san_hosts),
+        _ => {},
     };
     ownership_transferred = true;
-    return 0, -1, true;
+    return new_cid, -1, true;
 }
 
 inline fn finalize_proxy_upstream_conn(
@@ -598,7 +578,9 @@ inline fn finalize_proxy_upstream_conn(
     now_ns:    i64,
 ) {
     if warm_fd >= 0 {
-        pool.conns[c_idx].transport = net::Transport.Disconnected;
+        if c_idx >= 0 && c_idx < pool.conns.len {
+            pool.conns[c_idx].transport = net::Transport.Disconnected;
+        }
         pool.close_pooled_connection(conn_id);
         let ev: u32 = if can_reuse { 0 } else { net::EPOLLRDHUP };
         let _ = net::release_upstream_conn(rp.warm_upstreams, warm_fd, ev);
@@ -619,10 +601,9 @@ fn read_and_parse_upstream_headers<B>(
 ) -> i64, bool {
     let hdr_end_idx, ok_hdr = wing::read_response_headers_into(conn, hdr_buf, timeout_ms);
     let rx = hdr_buf[..];
-    let body_start = core::add_sat_i64(hdr_end_idx, 4);
-    guard ok_hdr && hdr_end_idx >= 0 && body_start <= rx.len else { return -1, false; }
+    guard ok_hdr && hdr_end_idx >= 0 && hdr_end_idx <= rx.len - 4 else { return -1, false; }
     guard wing::parse_response_headers(rx[..hdr_end_idx], out_resp) else { return -1, false; }
-    return body_start, true;
+    return hdr_end_idx + 4, true;
 }
 
 enum HintCaptureMode {
@@ -652,12 +633,11 @@ fn exchange_prepared_wire_impl(
     var parsed_req = http::new_request(method, "/");
     let crlf_end = core::fast_find_crlfcrlf(wire_req);
     if crlf_end >= 0 {
-        let hdr_end = core::add_sat_i64(crlf_end, 4);
+        let hdr_end = min(max(core::add_sat_i64(crlf_end, 4), 0), wire_req.len);
         let _ = http::parse_request_headers(wire_req[..hdr_end], parsed_req.headers);
     }
     // RFC 9110 Section 15.2: Informational 1xx - cap consecutive 1xx interim responses to 5.
-    for interim_step in 6 {
-        guard interim_step < 5 else { return proxy::WireReuse.Close, false; }
+    for _ in 5 {
         let leftover_start, ok_hdr = read_and_parse_upstream_headers(conn, hdr_buf, out_resp, timeout_ms);
         let rx = hdr_buf[..];
         guard ok_hdr && leftover_start >= 0 && leftover_start <= rx.len else {
@@ -734,19 +714,18 @@ fn read_probe_status_wire(
     start_inst:  core::MonotonicInstant,
     eff_timeout: u32,
 ) {
-    let eff_timeout_u64 = eff_timeout as u64;
+    let eff_timeout_ms: i64 = eff_timeout;
     var chunk: u8[512] = [0; 512];
     while rx_buf.len < rx_buf.cap {
         let raw_elapsed = core::as_millis(core::duration_since(core::monotonic_now(), start_inst));
-        let elapsed_ms = max(raw_elapsed, 0) as u64;
-        guard elapsed_ms < eff_timeout_u64 else { break; }
-        let remaining_ms = max(core::sub_sat_u64(eff_timeout_u64, elapsed_ms), 1) as u32;
-        let rem = core::sub_sat_i64(rx_buf.cap, rx_buf.len);
+        let elapsed_ms = max(raw_elapsed, 0);
+        guard elapsed_ms < eff_timeout_ms else { break; }
+        let remaining_ms = (eff_timeout_ms - elapsed_ms) as u32;
+        let rem = rx_buf.cap - rx_buf.len;
         let n = trans.recv_slice(chunk[..rem], remaining_ms);
-        guard n > 0 else { break; }
+        guard n > 0 && n <= chunk.len else { break; }
         guard rx_buf.try_append(chunk[..n]) else { break; }
-        let _, _, has_crlf = rx_buf[..].split_once("\r\n");
-        if has_crlf { break; }
+        if core::find_crlf(rx_buf[..]) >= 0 { break; }
     }
 }
 

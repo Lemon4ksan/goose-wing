@@ -22,6 +22,19 @@ fn build_sample_json_4k<B>(out: B&) {
     }
 }
 
+fn bench_brotli_compress_4k(suite: lit::BenchSuite&, raw: const u8[:]) {
+    lit::bench(suite, "Brotli_Compress_4K") { b =>
+        var out: u8[..4608] = [];
+        lit::bench_set_bytes(b, raw.len);
+        lit::bench_reset_timer(b);
+        for _ in b.n {
+            out.clear();
+            let ok = core::brotli_compress(raw, out, 1);
+            assert(ok);
+        }
+    };
+}
+
 fn main() {
     var payload: u8[..4608] = [];
     build_sample_json_4k(payload);
@@ -92,6 +105,8 @@ fn main() {
             assert(ok);
         }
     };
+
+    bench_brotli_compress_4k(suite, raw);
 
     lit::bench(suite, "Brotli_Decompress_4K") { b =>
         var out: u8[..4608] = [];

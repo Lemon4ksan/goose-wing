@@ -64,34 +64,8 @@ struct Request {
 // ---- request factories -----------------------------------------------------
 
 fn reset_request(req: Request&) {
-    let _ = req.method.try_set("GET");
-    req.url.clear();
-    req.headers.clear();
-    req.presence_mask = 0;
-    req.trailers.clear();
-    req.query_params.clear();
-    if req.is_secret_body {
-        core::secure_zeroize_slice(req.body[..]);
-        core::secure_zeroize_slice(req.rewind_buf[..]);
-    }
-    req.rewind_buf.clear();
-    req.body.clear();
-    req.timeout = 0;
-    req.rewindable = true;
-    req.body_consumed = false;
-    req.cors_mode = false;
-    req.tainted_origin = false;
-    req.is_main_frame = true;
-    req.is_reload = false;
-    req.initiator = core::Origin { .. };
-    req.has_initiator = false;
-    req.site_for_cookies = SiteForCookies { .. };
-    req.has_site_for_cookies = false;
-    req.first_party_policy = rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT;
-    req.is_http10 = false;
-    req.body_prechunked = false;
-    req.disallow_early_data = false;
-    req.is_secret_body = false;
+    clear_request_body_buffers(req);
+    req = Request { .. };
 }
 
 fn new_request(method: const u8[:], url: const u8[:]) -> Request {
@@ -125,13 +99,17 @@ fn new_post<F: fn(Request&)>(url: const u8[:]) -> Request {
 
 // Creates a new HTTP QUERY request (RFC 10008 Section 2).
 // Servers MUST fail the request if Content-Type is missing or inconsistent.
+fn set_request_body(req: Request&, raw: const u8[:]) {
+    clear_request_body_buffers(req);
+    req.body.append(raw);
+    req.rewindable = req.rewind_buf.try_set(raw);
+    req.body_consumed = false;
+}
+
 fn new_query(url: const u8[:], body: const u8[:], content_type: const u8[:]) -> Request {
     var req = new_request("QUERY", url);
-    req.body.append(body);
     set_header(req, "Content-Type", content_type);
-    req.rewind_buf.clear();
-    req.rewindable = req.rewind_buf.try_set(body);
-    req.body_consumed = false;
+    set_request_body(req, body);
     return req;
 }
 
@@ -236,18 +214,12 @@ fn set_timeout_ms(req: Request&, ms: i64) {
 
 fn text(req: Request&, body_str: const u8[:]) {
     set_header(req, "Content-Type", "text/plain; charset=utf-8");
-    clear_request_body_buffers(req);
-    req.body.append(body_str);
-    req.rewindable = req.rewind_buf.try_set(body_str);
-    req.body_consumed = false;
+    set_request_body(req, body_str);
 }
 
 fn raw_json(req: Request&, json_str: const u8[:]) {
     set_header(req, "Content-Type", "application/json");
-    clear_request_body_buffers(req);
-    req.body.append(json_str);
-    req.rewindable = req.rewind_buf.try_set(json_str);
-    req.body_consumed = false;
+    set_request_body(req, json_str);
 }
 
 fn json<T>(req: Request&, payload: const T&) {
@@ -289,10 +261,7 @@ fn bytes(
 ) -> bool {
     guard content_type.len > 0 else { return false; }
     set_header(req, "Content-Type", content_type);
-    clear_request_body_buffers(req);
-    req.body.append(raw);
-    req.rewindable = req.rewind_buf.try_set(raw);
-    req.body_consumed = false;
+    set_request_body(req, raw);
     return true;
 }
 
@@ -356,15 +325,13 @@ fn enrich_tracing(req: Request&, trace_id: const u8[:], tracestate_raw: const u8
     } else {
         set_header(req, "X-B3-Sampled", "1");
     }
-    if tracestate_raw.len > 0 {
-        let ts, ok_ts = parse_tracestate(tracestate_raw);
-        if ok_ts {
-            var ts_wire: u8[..4096] = [];
-            format_tracestate(ts, ts_wire);
-            if ts_wire.len > 0 {
-                set_header(req, "tracestate", ts_wire[..]);
-            }
-        }
+    guard tracestate_raw.len > 0 else { return; }
+    let ts, ok_ts = parse_tracestate(tracestate_raw);
+    guard ok_ts else { return; }
+    var ts_wire: u8[..4096] = [];
+    format_tracestate(ts, ts_wire);
+    if ts_wire.len > 0 {
+        set_header(req, "tracestate", ts_wire[..]);
     }
 }
 
@@ -376,7 +343,7 @@ fn sign_hmac_sha256(req: Request&, secret_key: const u8[:]) {
     let mac = core::hmac_sha256(secret_key, body_bytes);
     var sig_hex: u8[..64] = [];
     for b in mac {
-        b.format_u8_hex(sig_hex);
+        core::format_u8_hex(b, sig_hex);
     }
     set_header(req, "X-Signature-256", sig_hex[..]);
 }

@@ -265,11 +265,11 @@ fn parse_strict_ipv4(ip_str: const u8[:]) -> bool {
     guard ip_str.len >= 7 && ip_str.len <= 15 else { return false; }
     var rest = ip_str;
     for _ in 3 {
-        let dot = rest.index_of_byte('.');
-        guard dot > 0 else { return false; }
-        let _, ok = core::parse_ipv4_decimal_octet(rest[..dot]);
+        let head, tail, has_dot = rest.split_once_byte('.');
+        guard has_dot && head.len > 0 else { return false; }
+        let _, ok = core::parse_ipv4_decimal_octet(head);
         guard ok else { return false; }
-        rest = rest[core::add_sat_i64(dot, 1)..];
+        rest = tail;
     }
     let _, ok_last = core::parse_ipv4_decimal_octet(rest);
     return ok_last;
@@ -282,6 +282,21 @@ struct ParsedEndpoint {
     is_ipv6:   bool     = false,
 }
 
+fn finish_endpoint(
+    out:     ParsedEndpoint&,
+    host:    const u8[:],
+    port:    u16,
+    bracket: bool,
+) -> ParsedEndpoint, bool {
+    if bracket { guard out.canonical.text.try_push('[') else { return out, false; } }
+    guard out.canonical.text.try_append(host) else { return out, false; }
+    if bracket { guard out.canonical.text.try_push(']') else { return out, false; } }
+    guard out.canonical.text.try_push(':') else { return out, false; }
+    core::format_u32_dec(port, out.canonical.text);
+    out.port = port;
+    return out, true;
+}
+
 // Parses a bracketed numeric IPv6 endpoint `[ip]:port` rejecting `%zone` identifiers.
 //
 // Example:
@@ -289,23 +304,19 @@ struct ParsedEndpoint {
 //   returns: ParsedEndpoint { canonical: "[::1]:8080", host: "::1", port: 8080, is_ipv6: true }, ok = true
 fn parse_bracketed_ipv6_endpoint(raw: const u8[:], rule: EndpointPortRule) -> ParsedEndpoint, bool {
     var out = ParsedEndpoint { is_ipv6: true, .. };
+    guard raw.len >= 5 else { return out, false; }
     let close_idx = raw.index_of_byte(']');
-    guard close_idx > 1 && core::add_sat_i64(close_idx, 2) < raw.len else { return out, false; }
-    guard raw[core::add_sat_i64(close_idx, 1)] == ':' else { return out, false; }
+    guard close_idx > 1 && close_idx <= raw.len - 3 else { return out, false; }
+    guard raw[close_idx + 1] == ':' else { return out, false; }
     let ip_part = raw[1..close_idx];
-    let port_part = raw[core::add_sat_i64(close_idx, 2)..];
+    let port_part = raw[close_idx + 2..];
     guard !ip_part.contains_byte('%') && !ip_part.contains_byte('[') else { return out, false; }
     let port, ok_port = parse_endpoint_port(port_part, rule);
     guard ok_port else { return out, false; }
     let _, ok_oct = core::parse_ipv6_octets(ip_part);
     guard ok_oct else { return out, false; }
     guard core::parse_and_compress_ipv6(ip_part, out.host) else { return out, false; }
-    guard out.canonical.text.try_push('[') else { return out, false; }
-    guard out.canonical.text.try_append(out.host[..]) else { return out, false; }
-    guard out.canonical.text.try_append("]:") else { return out, false; }
-    core::format_u32_dec(port, out.canonical.text);
-    out.port = port;
-    return out, true;
+    return finish_endpoint(out, out.host[..], port, true);
 }
 
 // Parses a strict numeric `"ip:port"` (IPv4) or `"[ip]:port"` (IPv6) endpoint.
@@ -326,11 +337,7 @@ fn parse_numeric_endpoint(raw: const u8[:], rule: EndpointPortRule) -> ParsedEnd
     let port, ok_port = parse_endpoint_port(port_part, rule);
     guard ok_port else { return out, false; }
     guard out.host.try_set(host_part) else { return out, false; }
-    guard out.canonical.text.try_set(host_part) else { return out, false; }
-    guard out.canonical.text.try_push(':') else { return out, false; }
-    core::format_u32_dec(port, out.canonical.text);
-    out.port = port;
-    return out, true;
+    return finish_endpoint(out, host_part, port, false);
 }
 
 // Parses a strict numeric socket address into a canonical `Address` value.
@@ -374,21 +381,29 @@ struct ListenerEntry {
     active:    bool         = false,
 }
 
+struct PoolSpan {
+    head:   i64  = 0,
+    len:    i64  = 0,
+    off:    u32  = 0,
+    cap:    u32  = 0,
+    active: bool = false,
+}
+
+enum SpanKind {
+    Tx,
+    Rx,
+}
+
 struct AdapterSlot {
     host_link:           core::IoLink     = core::IoLink { .. },
     peer_addr:           Address          = Address { .. },
-    tx_head:             i64              = 0,
-    tx_len:              i64              = 0,
-    paused_rx_len:       i64              = 0,
+    tx:                  PoolSpan         = PoolSpan { .. },
+    rx:                  PoolSpan         = PoolSpan { .. },
     max_refused:         i64              = 0,
     connect_deadline_ms: i64              = 0,
     ready_pass:          u64              = 0,
     writable_pass:       u64              = 0,
     unpause_pass:        u64              = 0,
-    tx_off:              u32              = 0,
-    tx_cap:              u32              = 0,
-    paused_rx_off:       u32              = 0,
-    paused_rx_cap:       u32              = 0,
     gen:                 u32              = 1,
     user:                u32              = 0,
     listener:            Listener         = Listener { .. },
@@ -396,8 +411,6 @@ struct AdapterSlot {
     state:               AdapterSlotState = AdapterSlotState.Free,
     close_why:           CloseReason      = CloseReason.Local,
     in_use:              bool             = false,
-    has_tx_buf:          bool             = false,
-    has_paused_rx:       bool             = false,
     has_connect_tmo:     bool             = false,
     pending_opened:      bool             = false,
     rx_held_for_open:    bool             = false,
@@ -479,62 +492,84 @@ root struct HostLoop {
 
 fn pool_alloc_run(io: HostLoop&, min_cap: i64) -> u32, u32 {
     let cap = max(next_pow2(min_cap), HOST_LOOP_MIN_POOL_ALLOC);
-    for k in io.out_free_runs.len {
-        let run_cap = io.out_free_runs[k].cap as i64;
-        if run_cap >= cap {
-            let alloc_off = io.out_free_runs[k].off;
-            let rem_cap = core::sub_sat_i64(run_cap, cap);
-            if rem_cap >= HOST_LOOP_MIN_POOL_ALLOC {
-                io.out_free_runs[k].off = (core::add_sat_u64(alloc_off, cap as u64)) as u32;
-                io.out_free_runs[k].cap = rem_cap as u32;
-                return alloc_off, cap as u32;
-            }
-            let full_cap = io.out_free_runs[k].cap;
-            let _ = swap_remove(io.out_free_runs, k);
-            return alloc_off, full_cap;
+    var match_k: i64 = -1;
+    for &run, k in io.out_free_runs {
+        if run.cap >= cap {
+            match_k = k;
+            break;
         }
+    }
+    if match_k >= 0 && match_k < io.out_free_runs.len {
+        let alloc_off = io.out_free_runs[match_k].off;
+        let full_cap = io.out_free_runs[match_k].cap;
+        let rem_cap = full_cap - cap;
+        if rem_cap >= HOST_LOOP_MIN_POOL_ALLOC {
+            io.out_free_runs[match_k].off = core::add_sat_u64(alloc_off, cap as u64) as u32;
+            io.out_free_runs[match_k].cap = rem_cap as u32;
+            return alloc_off, cap as u32;
+        }
+        let _ = swap_remove(io.out_free_runs, match_k);
+        return alloc_off, full_cap;
     }
     let off = io.out_bytes.len as u32;
     push_n(io.out_bytes, 0 as u8, cap);
     return off, cap as u32;
 }
 
-fn pool_free_run(io: HostLoop&, off: u32, cap: u32) {
-    guard cap > 0 else { return; }
-    let end_u64 = core::add_sat_u64(off, cap);
+fn find_adjacent_free_runs(runs: const FreeByteRun[:], off: u32, end_u64: u64) -> i64, i64 {
     var left_idx:  i64 = -1;
     var right_idx: i64 = -1;
-    for k in io.out_free_runs.len {
-        let r_off: u64 = io.out_free_runs[k].off;
-        let r_cap: u64 = io.out_free_runs[k].cap;
+    for &run, k in runs {
+        let r_off: u64 = run.off;
+        let r_cap: u64 = run.cap;
         if left_idx < 0 && (r_off + r_cap) == off {
             left_idx = k;
         } else if right_idx < 0 && end_u64 == r_off {
             right_idx = k;
         }
     }
-    if left_idx >= 0 && right_idx >= 0 {
-        let right_cap: u64 = io.out_free_runs[right_idx].cap;
-        let total_cap = min(
-            core::add_sat_u64(core::add_sat_u64(io.out_free_runs[left_idx].cap, cap), right_cap),
-            0xFFFFFFFF,
-        );
-        io.out_free_runs[left_idx].cap = total_cap as u32;
-        let _ = swap_remove(io.out_free_runs, right_idx);
+    return left_idx, right_idx;
+}
+
+fn pool_free_run(io: HostLoop&, off: u32, cap: u32) {
+    guard cap > 0 else { return; }
+    let left_idx, right_idx = find_adjacent_free_runs(
+        io.out_free_runs[..], off, core::add_sat_u64(off, cap),
+    );
+    let n_runs = io.out_free_runs.len;
+    if left_idx >= 0 && left_idx < n_runs {
+        let right_extra: u64 = if right_idx >= 0 && right_idx < n_runs {
+            io.out_free_runs[right_idx].cap
+        } else {
+            0
+        };
+        let extra = core::add_sat_u64(cap, right_extra);
+        let merged = core::add_sat_u64(io.out_free_runs[left_idx].cap, extra);
+        io.out_free_runs[left_idx].cap = min(merged, 0xFFFFFFFF) as u32;
+        if right_idx >= 0 && right_idx < n_runs {
+            let _ = swap_remove(io.out_free_runs, right_idx);
+        }
         return;
     }
-    if left_idx >= 0 {
-        let total_cap = min(core::add_sat_u64(io.out_free_runs[left_idx].cap, cap), 0xFFFFFFFF);
-        io.out_free_runs[left_idx].cap = total_cap as u32;
-        return;
-    }
-    if right_idx >= 0 {
-        let total_cap = min(core::add_sat_u64(io.out_free_runs[right_idx].cap, cap), 0xFFFFFFFF);
+    if right_idx >= 0 && right_idx < n_runs {
+        let merged = core::add_sat_u64(io.out_free_runs[right_idx].cap, cap);
         io.out_free_runs[right_idx].off = off;
-        io.out_free_runs[right_idx].cap = total_cap as u32;
+        io.out_free_runs[right_idx].cap = min(merged, 0xFFFFFFFF) as u32;
         return;
     }
     io.out_free_runs.push(FreeByteRun { off: off, cap: cap });
+}
+
+fn move_pool_bytes(out_bytes: u8[>..]&, dst: i64, src: i64, len: i64) {
+    let blen = out_bytes.len;
+    guard dst >= 0 && src >= 0 && len > 0 && len <= blen && src <= blen && dst <= blen else {
+        return;
+    }
+    let src_e = src + len;
+    let dst_e = dst + len;
+    if src <= src_e && dst <= dst_e && src_e <= blen && dst_e <= blen {
+        out_bytes[dst..dst_e].move_from(out_bytes[src..src_e]);
+    }
 }
 
 fn pool_realloc_run(
@@ -545,13 +580,7 @@ fn pool_realloc_run(
     min_new_cap: i64,
 ) -> u32, u32 {
     let new_off, new_cap = pool_alloc_run(io, min_new_cap);
-    if used_len > 0 {
-        let src = old_off as i64;
-        let dst = new_off as i64;
-        io.out_bytes[dst..core::add_sat_i64(dst, used_len)].move_from(
-            io.out_bytes[src..core::add_sat_i64(src, used_len)],
-        );
-    }
+    move_pool_bytes(io.out_bytes, new_off, old_off, used_len);
     pool_free_run(io, old_off, old_cap);
     return new_off, new_cap;
 }
@@ -561,8 +590,12 @@ fn pool_realloc_run(
 fn now_ms(io: HostLoop&) -> i64 {
     let inst = core::monotonic_now();
     io.last_now_ns = max(io.last_now_ns, inst.nanos);
-    let now_inst = core::MonotonicInstant { nanos: io.last_now_ns };
-    let ms = core::as_millis(core::duration_since(now_inst, core::MonotonicInstant { nanos: 0 }));
+    let ms = core::as_millis(
+        core::duration_since(
+            core::MonotonicInstant { nanos: io.last_now_ns },
+            core::MonotonicInstant { nanos: 0 },
+        ),
+    );
     io.last_now_ms = max(io.last_now_ms, ms);
     return io.last_now_ms;
 }
@@ -571,31 +604,35 @@ inline fn next_slot_gen(cur: u32) -> u32 {
     return if cur >= MAX_GEN_VALUE { 1 } else { core::add_sat_u64(cur, 1) as u32 };
 }
 
-inline fn slot_link_handle(io: const HostLoop&, idx: i64) -> Link {
+fn slot_link_handle(io: const HostLoop&, idx: i64) -> Link {
+    guard idx >= 0 && idx < io.slots.len else { return Link { .. }; }
     return Link { slot: idx as u32, gen: io.slots[idx].gen };
 }
 
-fn match_live_slot(io: const HostLoop&, link: Link) -> i64, bool {
-    guard link.gen != 0 else { return -1, false; }
+fn match_live_slot(io: const HostLoop&, link: Link) -> i64 {
+    guard link.gen != 0 else { return -1; }
     let idx = link.slot as i64;
-    guard idx >= 0 && idx < io.slots.len else { return -1, false; }
-    guard io.slots[idx].in_use && io.slots[idx].gen == link.gen else { return -1, false; }
-    return idx, true;
+    guard idx >= 0 && idx < io.slots.len && io.slots[idx].in_use && io.slots[idx].gen == link.gen else {
+        return -1;
+    }
+    return idx;
 }
 
 fn bind_host_link(io: HostLoop&, slot_idx: i64, h_link: core::IoLink) {
+    guard slot_idx >= 0 && slot_idx < io.slots.len else { return; }
     io.slots[slot_idx].host_link = h_link;
     guard core::io_link_is_valid(h_link) else { return; }
     let h_slot = core::io_link_slot(h_link);
     guard h_slot >= 0 else { return; }
     if h_slot >= io.host_to_adapter.len {
-        let add_n = core::add_sat_i64(core::sub_sat_i64(h_slot, io.host_to_adapter.len), 1);
-        push_n(io.host_to_adapter, -1 as i32, add_n);
+        push_n(io.host_to_adapter, -1 as i32, (h_slot - io.host_to_adapter.len) + 1);
     }
+    guard h_slot < io.host_to_adapter.len else { return; }
     io.host_to_adapter[h_slot] = slot_idx as i32;
 }
 
 fn unbind_host_link(io: HostLoop&, slot_idx: i64) {
+    guard slot_idx >= 0 && slot_idx < io.slots.len else { return; }
     let h_link = io.slots[slot_idx].host_link;
     if core::io_link_is_valid(h_link) {
         let h_slot = core::io_link_slot(h_link);
@@ -607,68 +644,61 @@ fn unbind_host_link(io: HostLoop&, slot_idx: i64) {
     io.slots[slot_idx].host_link = core::IoLink { .. };
 }
 
-fn match_host_link_slot(io: const HostLoop&, h_link: core::IoLink) -> i64, bool {
-    guard core::io_link_is_valid(h_link) else { return -1, false; }
+fn match_host_link_slot(io: const HostLoop&, h_link: core::IoLink) -> i64 {
+    guard core::io_link_is_valid(h_link) else { return -1; }
     let h_slot = core::io_link_slot(h_link);
-    guard h_slot >= 0 && h_slot < io.host_to_adapter.len else { return -1, false; }
-    let idx = io.host_to_adapter[h_slot] as i64;
-    guard idx >= 0 && idx < io.slots.len else { return -1, false; }
-    guard io.slots[idx].in_use && io.slots[idx].host_link.raw == h_link.raw else { return -1, false; }
-    return idx, true;
+    guard h_slot >= 0 && h_slot < io.host_to_adapter.len else { return -1; }
+    let idx: i64 = io.host_to_adapter[h_slot];
+    guard idx >= 0 && idx < io.slots.len else { return -1; }
+    guard io.slots[idx].in_use && io.slots[idx].host_link.raw == h_link.raw else { return -1; }
+    return idx;
 }
 
 fn alloc_adapter_slot(io: HostLoop&, tag: u16, state: AdapterSlotState) -> i64 {
     var idx: i64 = -1;
     var gen: u32 = 1;
     if io.free_slots.len > 0 {
-        let top = core::sub_sat_i64(io.free_slots.len, 1);
+        let top = io.free_slots.len - 1;
         idx = io.free_slots[top];
         io.free_slots.resize(top);
-        gen = io.slots[idx].gen;
-        if gen == 0 {
-            gen = 1;
-        }
+        guard idx >= 0 && idx < io.slots.len else { return -1; }
+        gen = max(1, io.slots[idx].gen);
     } else {
         idx = io.slots.len;
         io.slots.push(AdapterSlot { .. });
     }
-    io.slots[idx] = AdapterSlot {
-        gen:    gen,
-        tag:    tag,
-        state:  state,
-        in_use: true,
-        ..
-    };
+    guard idx >= 0 && idx < io.slots.len else { return -1; }
+    io.slots[idx] = AdapterSlot { gen: gen, tag: tag, state: state, in_use: true, .. };
     io.active_slot_count = core::add_sat_i64(io.active_slot_count, 1);
     return idx;
 }
 
+fn release_slot_span(io: HostLoop&, idx: i64, kind: SpanKind) {
+    guard idx >= 0 && idx < io.slots.len else { return; }
+    let span = if kind == SpanKind.Tx { io.slots[idx].tx } else { io.slots[idx].rx };
+    if kind == SpanKind.Tx {
+        io.slots[idx].tx = PoolSpan { .. };
+    } else {
+        io.slots[idx].rx = PoolSpan { .. };
+    }
+    pool_free_run(io, span.off, span.cap);
+}
+
 fn free_slot_buffers(io: HostLoop&, idx: i64) {
-    if io.slots[idx].has_tx_buf {
-        pool_free_run(io, io.slots[idx].tx_off, io.slots[idx].tx_cap);
-        io.slots[idx].tx_off = 0;
-        io.slots[idx].tx_cap = 0;
-        io.slots[idx].has_tx_buf = false;
-    }
-    io.slots[idx].tx_head = 0;
-    io.slots[idx].tx_len = 0;
-    if io.slots[idx].has_paused_rx {
-        pool_free_run(io, io.slots[idx].paused_rx_off, io.slots[idx].paused_rx_cap);
-        io.slots[idx].paused_rx_off = 0;
-        io.slots[idx].paused_rx_cap = 0;
-        io.slots[idx].has_paused_rx = false;
-    }
-    io.slots[idx].paused_rx_len = 0;
+    release_slot_span(io, idx, SpanKind.Tx);
+    release_slot_span(io, idx, SpanKind.Rx);
 }
 
 fn finalize_closed_slot(io: HostLoop&, idx: i64) {
     guard idx >= 0 && idx < io.slots.len && io.slots[idx].in_use else { return; }
-    if core::io_link_is_valid(io.slots[idx].host_link) {
-        let _ = net::link_close(io.host, io.slots[idx].host_link);
+    let h_link = io.slots[idx].host_link;
+    let next_g = next_slot_gen(io.slots[idx].gen);
+    if core::io_link_is_valid(h_link) {
+        let _ = net::link_close(io.host, h_link);
     }
     unbind_host_link(io, idx);
     free_slot_buffers(io, idx);
-    let next_g = next_slot_gen(io.slots[idx].gen);
+    guard idx < io.slots.len else { return; }
     io.slots[idx] = AdapterSlot { gen: next_g, .. };
     io.free_slots.push(idx as u32);
     if io.active_slot_count > 0 {
@@ -678,6 +708,7 @@ fn finalize_closed_slot(io: HostLoop&, idx: i64) {
 
 fn reset_loop_session(io: HostLoop&) {
     for i in io.slots.len {
+        guard i < io.slots.len else { break; }
         if io.slots[i].in_use {
             finalize_closed_slot(io, i);
         }
@@ -703,8 +734,8 @@ fn close_host_loop(io: HostLoop&) {
 // ---- Outbound Queue & Episode-Based Writable Tracking ----------------------
 
 inline fn slot_queued_bytes(slot: const AdapterSlot&) -> i64 {
-    guard slot.has_tx_buf && slot.tx_len > slot.tx_head else { return 0; }
-    return core::sub_sat_i64(slot.tx_len, slot.tx_head);
+    guard slot.tx.active && slot.tx.len > slot.tx.head else { return 0; }
+    return core::sub_sat_i64(slot.tx.len, slot.tx.head);
 }
 
 inline fn calc_slot_send_room(slot: const AdapterSlot&) -> i64 {
@@ -716,116 +747,146 @@ inline fn calc_slot_send_room(slot: const AdapterSlot&) -> i64 {
 
 fn record_refused_send(slot: AdapterSlot&, attempted_len: i64) {
     slot.pending_writable = false;
-    if !slot.writable_episode {
-        slot.writable_episode = true;
-        slot.max_refused = attempted_len;
-    } else {
-        slot.max_refused = max(slot.max_refused, attempted_len);
-    }
+    slot.max_refused = if !slot.writable_episode { attempted_len } else { max(slot.max_refused, attempted_len) };
+    slot.writable_episode = true;
 }
 
 fn check_writable_episode(io: HostLoop&, idx: i64) {
-    let room = calc_slot_send_room(io.slots[idx]);
-    guard io.slots[idx].writable_episode && room >= io.slots[idx].max_refused else { return; }
-    io.slots[idx].writable_episode = false;
-    io.slots[idx].max_refused = 0;
-    io.slots[idx].pending_writable = true;
-    io.slots[idx].writable_pass = core::add_sat_u64(io.pass_seq, 1);
+    guard idx >= 0 && idx < io.slots.len else { return; }
+    let slot .= io.slots[idx];
+    let room = calc_slot_send_room(slot);
+    guard slot.writable_episode && room >= slot.max_refused else { return; }
+    slot.writable_episode = false;
+    slot.max_refused = 0;
+    slot.pending_writable = true;
+    slot.writable_pass = core::add_sat_u64(io.pass_seq, 1);
+}
+
+fn write_pool_bytes(out_bytes: u8[>..]&, off: u32, cur_len: i64, data: const u8[:]) -> i64, bool {
+    let blen = out_bytes.len;
+    guard cur_len >= 0 && cur_len <= blen && data.len <= blen else { return cur_len, false; }
+    let dst_s = off + cur_len;
+    let dst_e = dst_s + data.len;
+    guard dst_s >= 0 && dst_e >= dst_s && dst_e <= blen else { return cur_len, false; }
+    out_bytes[dst_s..dst_e].copy_from(data);
+    return cur_len + data.len, true;
+}
+
+fn ensure_span_cap(io: HostLoop&, span: PoolSpan, target_cap: i64) -> PoolSpan {
+    var out = span;
+    if !out.active {
+        let off, cap = pool_alloc_run(io, target_cap);
+        out = PoolSpan { off: off, cap: cap, active: true, .. };
+    } else if target_cap > out.cap {
+        let new_off, new_cap = pool_realloc_run(io, out.off, out.cap, out.len, target_cap);
+        out.off = new_off;
+        out.cap = new_cap;
+    }
+    return out;
 }
 
 fn compact_slot_tx_in_place(io: HostLoop&, idx: i64) {
-    guard io.slots[idx].tx_head > 0 else { return; }
-    let unread = slot_queued_bytes(io.slots[idx]);
+    guard idx >= 0 && idx < io.slots.len else { return; }
+    let tx = io.slots[idx].tx;
+    guard tx.head > 0 else { return; }
+    let unread = if tx.len > tx.head { tx.len - tx.head } else { 0 };
     if unread > 0 {
-        let base = io.slots[idx].tx_off as i64;
-        let src_s = core::add_sat_i64(base, io.slots[idx].tx_head);
-        let src_e = core::add_sat_i64(base, io.slots[idx].tx_len);
-        io.out_bytes[base..core::add_sat_i64(base, unread)].move_from(io.out_bytes[src_s..src_e]);
+        move_pool_bytes(io.out_bytes, tx.off, tx.off + tx.head, unread);
     }
-    io.slots[idx].tx_head = 0;
-    io.slots[idx].tx_len = unread;
+    guard idx < io.slots.len else { return; }
+    io.slots[idx].tx.head = 0;
+    io.slots[idx].tx.len = unread;
 }
 
 fn enqueue_slot_tx(io: HostLoop&, idx: i64, data: const u8[:]) {
-    guard data.len > 0 else { return; }
-    if !io.slots[idx].has_tx_buf {
-        let init_cap = min(max(next_pow2(data.len), HOST_LOOP_MIN_POOL_ALLOC), HOST_LOOP_MAX_SEND);
-        let off, cap = pool_alloc_run(io, init_cap);
-        io.slots[idx].tx_off = off;
-        io.slots[idx].tx_cap = cap;
-        io.slots[idx].has_tx_buf = true;
-        io.slots[idx].tx_head = 0;
-        io.slots[idx].tx_len = 0;
-    } else if core::add_sat_i64(io.slots[idx].tx_len, data.len) > io.slots[idx].tx_cap {
+    guard idx >= 0 && idx < io.slots.len && data.len > 0 else { return; }
+    if io.slots[idx].tx.active && core::add_sat_i64(io.slots[idx].tx.len, data.len) > io.slots[idx].tx.cap {
         compact_slot_tx_in_place(io, idx);
-        let needed = core::add_sat_i64(io.slots[idx].tx_len, data.len);
-        if needed > io.slots[idx].tx_cap {
-            let target_cap = min(max(next_pow2(needed), HOST_LOOP_MIN_POOL_ALLOC), HOST_LOOP_MAX_SEND);
-            let new_off, new_cap = pool_realloc_run(
-                io, io.slots[idx].tx_off, io.slots[idx].tx_cap, io.slots[idx].tx_len, target_cap,
-            );
-            io.slots[idx].tx_off = new_off;
-            io.slots[idx].tx_cap = new_cap;
-        }
     }
-    let base = io.slots[idx].tx_off as i64;
-    let dst_off = core::add_sat_i64(base, io.slots[idx].tx_len);
-    let dst_end = core::add_sat_i64(dst_off, data.len);
-    io.out_bytes[dst_off..dst_end].copy_from(data);
-    io.slots[idx].tx_len = core::add_sat_i64(io.slots[idx].tx_len, data.len);
+    guard idx < io.slots.len else { return; }
+    var tx = io.slots[idx].tx;
+    let needed = core::add_sat_i64(tx.len, data.len);
+    if !tx.active || needed > tx.cap {
+        let target_cap = min(max(next_pow2(needed), HOST_LOOP_MIN_POOL_ALLOC), HOST_LOOP_MAX_SEND);
+        tx = ensure_span_cap(io, tx, target_cap);
+    }
+    let next_len, ok_w = write_pool_bytes(io.out_bytes, tx.off, tx.len, data);
+    if ok_w {
+        tx.len = next_len;
+    }
+    guard idx < io.slots.len else { return; }
+    io.slots[idx].tx = tx;
+}
+
+fn teardown_slot_to_closing(io: HostLoop&, idx: i64, why: CloseReason, pass_target: u64) {
+    unbind_host_link(io, idx);
+    free_slot_buffers(io, idx);
+    guard idx >= 0 && idx < io.slots.len else { return; }
+    let slot .= io.slots[idx];
+    slot.pending_opened = false;
+    slot.pending_writable = false;
+    slot.writable_episode = false;
+    slot.state = AdapterSlotState.Closing;
+    slot.close_why = why;
+    slot.ready_to_close = true;
+    slot.ready_pass = pass_target;
 }
 
 fn mark_broken_pipe_close(io: HostLoop&, idx: i64) {
-    if core::io_link_is_valid(io.slots[idx].host_link) {
-        let _ = net::link_close(io.host, io.slots[idx].host_link);
+    guard idx >= 0 && idx < io.slots.len else { return; }
+    let h_link = io.slots[idx].host_link;
+    let why = if io.slots[idx].state != AdapterSlotState.Closing {
+        CloseReason.PeerReset
+    } else {
+        io.slots[idx].close_why
+    };
+    if core::io_link_is_valid(h_link) {
+        let _ = net::link_close(io.host, h_link);
     }
-    unbind_host_link(io, idx);
-    free_slot_buffers(io, idx);
-    if io.slots[idx].state != AdapterSlotState.Closing {
-        io.slots[idx].state = AdapterSlotState.Closing;
-        io.slots[idx].close_why = CloseReason.PeerReset;
+    teardown_slot_to_closing(io, idx, why, core::add_sat_u64(io.pass_seq, 1));
+}
+
+fn flush_slot_tx_step(io: HostLoop&, idx: i64) -> i32 {
+    guard idx >= 0 && idx < io.slots.len else { return -1; }
+    let tx = io.slots[idx].tx;
+    guard tx.active && tx.head < tx.len else { return 0; }
+    let h_link = io.slots[idx].host_link;
+    guard core::io_link_is_valid(h_link) && tx.head >= 0 && tx.len <= io.out_bytes.len else {
+        free_slot_buffers(io, idx);
+        return -1;
     }
-    io.slots[idx].pending_writable = false;
-    io.slots[idx].writable_episode = false;
-    io.slots[idx].ready_to_close = true;
-    io.slots[idx].ready_pass = core::add_sat_u64(io.pass_seq, 1);
+    let abs_head = tx.off + tx.head;
+    let abs_end = tx.off + tx.len;
+    guard abs_head >= 0 && abs_head < abs_end && abs_end <= io.out_bytes.len else {
+        free_slot_buffers(io, idx);
+        return -1;
+    }
+    let sent, err = net::link_send(io.host, h_link, io.out_bytes[abs_head..abs_end]);
+    if sent > 0 && idx < io.slots.len {
+        io.slots[idx].tx.head = min(tx.len, core::add_sat_i64(tx.head, sent));
+    }
+    if err == core::IoError.Closed || err == core::IoError.InvalidArgument {
+        mark_broken_pipe_close(io, idx);
+        return -1;
+    }
+    return if err == core::IoError.None { 1 } else { 0 };
 }
 
 fn flush_slot_tx(io: HostLoop&, idx: i64) -> bool {
-    while io.slots[idx].has_tx_buf && io.slots[idx].tx_head < io.slots[idx].tx_len {
-        let h_link = io.slots[idx].host_link;
-        guard core::io_link_is_valid(h_link) else {
-            free_slot_buffers(io, idx);
-            return false;
-        }
-        let base = io.slots[idx].tx_off as i64;
-        let abs_head = core::add_sat_i64(base, io.slots[idx].tx_head);
-        let abs_end = core::add_sat_i64(base, io.slots[idx].tx_len);
-        let sent, err = net::link_send(io.host, h_link, io.out_bytes[abs_head..abs_end]);
-        if sent > 0 {
-            io.slots[idx].tx_head = core::add_sat_i64(io.slots[idx].tx_head, sent);
-        }
-        if err == core::IoError.Closed || err == core::IoError.InvalidArgument {
-            mark_broken_pipe_close(io, idx);
-            return false;
-        }
-        if err != core::IoError.None {
-            break;
-        }
+    loop {
+        let step_rc = flush_slot_tx_step(io, idx);
+        if step_rc < 0 { return false; }
+        if step_rc == 0 { break; }
     }
-    if io.slots[idx].has_tx_buf && io.slots[idx].tx_head >= io.slots[idx].tx_len {
-        pool_free_run(io, io.slots[idx].tx_off, io.slots[idx].tx_cap);
-        io.slots[idx].tx_off = 0;
-        io.slots[idx].tx_cap = 0;
-        io.slots[idx].has_tx_buf = false;
-        io.slots[idx].tx_head = 0;
-        io.slots[idx].tx_len = 0;
+    if idx >= 0 && idx < io.slots.len && io.slots[idx].tx.active &&
+       io.slots[idx].tx.head >= io.slots[idx].tx.len {
+        release_slot_span(io, idx, SpanKind.Tx);
     }
-    return !io.slots[idx].has_tx_buf;
+    return idx >= 0 && idx < io.slots.len && !io.slots[idx].tx.active;
 }
 
 fn send_immediate_or_queue(io: HostLoop&, idx: i64, chunk: const u8[:]) -> bool {
-    guard chunk.len > 0 else { return true; }
+    guard idx >= 0 && idx < io.slots.len && chunk.len > 0 else { return true; }
     if slot_queued_bytes(io.slots[idx]) > 0 {
         enqueue_slot_tx(io, idx, chunk);
         return true;
@@ -843,41 +904,40 @@ fn send_immediate_or_queue(io: HostLoop&, idx: i64, chunk: const u8[:]) -> bool 
 }
 
 fn stash_paused_rx(io: HostLoop&, idx: i64, data: const u8[:]) {
-    guard data.len > 0 else { return; }
-    let cur_len = io.slots[idx].paused_rx_len;
-    let needed = core::add_sat_i64(cur_len, data.len);
-    if !io.slots[idx].has_paused_rx {
-        let off, cap = pool_alloc_run(io, needed);
-        io.slots[idx].paused_rx_off = off;
-        io.slots[idx].paused_rx_cap = cap;
-        io.slots[idx].has_paused_rx = true;
-    } else if needed > io.slots[idx].paused_rx_cap {
-        let new_off, new_cap = pool_realloc_run(
-            io, io.slots[idx].paused_rx_off, io.slots[idx].paused_rx_cap, cur_len, needed,
-        );
-        io.slots[idx].paused_rx_off = new_off;
-        io.slots[idx].paused_rx_cap = new_cap;
+    guard idx >= 0 && idx < io.slots.len && data.len > 0 else { return; }
+    let needed = core::add_sat_i64(io.slots[idx].rx.len, data.len);
+    var rx = ensure_span_cap(io, io.slots[idx].rx, needed);
+    let next_len, ok_w = write_pool_bytes(io.out_bytes, rx.off, rx.len, data);
+    if ok_w {
+        rx.len = next_len;
     }
-    let base = io.slots[idx].paused_rx_off as i64;
-    let dst_s = core::add_sat_i64(base, cur_len);
-    let dst_e = core::add_sat_i64(base, needed);
-    io.out_bytes[dst_s..dst_e].copy_from(data);
-    io.slots[idx].paused_rx_len = needed;
+    guard idx < io.slots.len else { return; }
+    io.slots[idx].rx = rx;
 }
 
 // ---- Core & Optional Operations on `HostLoop` ------------------------------
 
 fn has_conflicting_listener_port(io: const HostLoop&, host_text: const u8[:], port: u16) -> bool {
     guard port != 0 else { return false; }
-    for i in io.listeners.len {
-        if io.listeners[i].active && io.listeners[i].port == port {
-            let existing = io.listeners[i].host_text[..];
+    for &lst in io.listeners {
+        if lst.active && lst.port == port {
+            let existing = lst.host_text[..];
             if existing == host_text || existing == "0.0.0.0" || host_text == "0.0.0.0" {
                 return true;
             }
         }
     }
     return false;
+}
+
+fn deactivate_listener(io: HostLoop&, idx: i64) {
+    guard idx >= 0 && idx < io.listeners.len else { return; }
+    let lst .= io.listeners[idx];
+    if core::io_link_is_valid(lst.host_link) {
+        let _ = net::link_close(io.host, lst.host_link);
+    }
+    lst.active = false;
+    lst.host_link = core::IoLink { .. };
 }
 
 fn classify_listen_failure(ep: const ParsedEndpoint&, err: core::IoError) -> ListenError {
@@ -935,10 +995,10 @@ fn listen(io: HostLoop&, address: const u8[:], tag: u16) -> Listener, ListenErro
 
 fn listener_port(io: const HostLoop&, listener: Listener) -> u16 {
     guard is_listener(listener) else { return 0; }
-    for i in io.listeners.len {
-        if io.listeners[i].id == listener.id {
-            guard io.listeners[i].active else { return 0; }
-            return io.listeners[i].port;
+    for &lst in io.listeners {
+        if lst.id == listener.id {
+            guard lst.active else { return 0; }
+            return lst.port;
         }
     }
     return 0;
@@ -946,33 +1006,44 @@ fn listener_port(io: const HostLoop&, listener: Listener) -> u16 {
 
 fn stop_listening(io: HostLoop&, listener: Listener) {
     guard is_listener(listener) else { return; }
-    for i in io.listeners.len {
-        if io.listeners[i].id == listener.id && io.listeners[i].active {
-            if core::io_link_is_valid(io.listeners[i].host_link) {
-                let _ = net::link_close(io.host, io.listeners[i].host_link);
-            }
-            io.listeners[i].active = false;
-            io.listeners[i].host_link = core::IoLink { .. };
-            return;
+    var target: i64 = -1;
+    for &lst, i in io.listeners {
+        if lst.id == listener.id && lst.active {
+            target = i;
+            break;
         }
     }
+    deactivate_listener(io, target);
 }
 
 fn queue_deferred_connect_fail(io: HostLoop&, idx: i64, kind: ConnectFailure) -> Link {
-    io.slots[idx].state = AdapterSlotState.PendingConnectFail;
-    io.slots[idx].close_why = CloseReason.ConnectFailed { kind: kind };
-    io.slots[idx].ready_pass = core::add_sat_u64(io.pass_seq, 1);
+    guard idx >= 0 && idx < io.slots.len else { return Link { .. }; }
+    let slot .= io.slots[idx];
+    slot.state = AdapterSlotState.PendingConnectFail;
+    slot.close_why = CloseReason.ConnectFailed { kind: kind };
+    slot.ready_pass = core::add_sat_u64(io.pass_seq, 1);
     return slot_link_handle(io, idx);
+}
+
+fn arm_deferred_slot_open(io: HostLoop&, idx: i64, h_link: core::IoLink, pass_target: u64) -> Link {
+    let _ = net::link_set_rx_paused(io.host, h_link, true);
+    guard idx >= 0 && idx < io.slots.len else { return Link { .. }; }
+    let slot .= io.slots[idx];
+    slot.rx_held_for_open = true;
+    slot.pending_opened = true;
+    slot.ready_pass = pass_target;
+    return Link { slot: idx as u32, gen: slot.gen };
 }
 
 fn dial(io: HostLoop&, address: const u8[:], tag: u16, connect_ms: i64) -> Link {
     let _ = now_ms(io);
-    let idx = alloc_adapter_slot(io, tag, AdapterSlotState.Connecting);
     let ep, ok = parse_numeric_endpoint(address, EndpointPortRule.NonZeroOnly);
+    let idx = alloc_adapter_slot(io, tag, AdapterSlotState.Connecting);
+    guard idx >= 0 && idx < io.slots.len else { return Link { .. }; }
+    io.slots[idx].peer_addr = ep.canonical;
     if !ok {
         return queue_deferred_connect_fail(io, idx, ConnectFailure.BadAddress);
     }
-    io.slots[idx].peer_addr = ep.canonical;
     if io.run_state == LoopRunState.Draining || !io.host.is_open {
         return queue_deferred_connect_fail(io, idx, ConnectFailure.Other);
     }
@@ -991,11 +1062,9 @@ fn dial(io: HostLoop&, address: const u8[:], tag: u16, connect_ms: i64) -> Link 
     }
     bind_host_link(io, idx, h_link);
     if st == core::ConnectStatus.Connected {
-        let _ = net::link_set_rx_paused(io.host, h_link, true);
-        io.slots[idx].rx_held_for_open = true;
-        io.slots[idx].pending_opened = true;
-        io.slots[idx].ready_pass = core::add_sat_u64(io.pass_seq, 1);
-    } else if connect_ms > 0 {
+        return arm_deferred_slot_open(io, idx, h_link, core::add_sat_u64(io.pass_seq, 1));
+    }
+    if connect_ms > 0 && idx < io.slots.len {
         io.slots[idx].has_connect_tmo = true;
         io.slots[idx].connect_deadline_ms = core::add_sat_i64(io.last_now_ms, connect_ms);
     }
@@ -1016,16 +1085,8 @@ fn open_virtual_pair(io: HostLoop&, tag_a: u16, tag_b: u16) -> Link, Link, bool 
     let idx_b = alloc_adapter_slot(io, tag_b, AdapterSlotState.Connecting);
     bind_host_link(io, idx_a, ha);
     bind_host_link(io, idx_b, hb);
-    let _ = net::link_set_rx_paused(io.host, ha, true);
-    let _ = net::link_set_rx_paused(io.host, hb, true);
     let next_p = core::add_sat_u64(io.pass_seq, 1);
-    io.slots[idx_a].rx_held_for_open = true;
-    io.slots[idx_a].pending_opened = true;
-    io.slots[idx_a].ready_pass = next_p;
-    io.slots[idx_b].rx_held_for_open = true;
-    io.slots[idx_b].pending_opened = true;
-    io.slots[idx_b].ready_pass = next_p;
-    return slot_link_handle(io, idx_a), slot_link_handle(io, idx_b), true;
+    return arm_deferred_slot_open(io, idx_a, ha, next_p), arm_deferred_slot_open(io, idx_b, hb, next_p), true;
 }
 
 inline fn max_send(_io: const HostLoop&) -> i64 {
@@ -1033,18 +1094,19 @@ inline fn max_send(_io: const HostLoop&) -> i64 {
 }
 
 fn send_room(io: const HostLoop&, link: Link) -> i64 {
-    let idx, ok = match_live_slot(io, link);
-    guard ok && !io.slots[idx].delivering_closed else { return 0; }
+    let idx = match_live_slot(io, link);
+    guard idx >= 0 && idx < io.slots.len && !io.slots[idx].delivering_closed else { return 0; }
     return calc_slot_send_room(io.slots[idx]);
 }
 
 fn precheck_send(io: HostLoop&, link: Link, total_len: i64) -> i64, SendStatus, bool {
-    let idx, ok = match_live_slot(io, link);
-    guard ok && !io.slots[idx].delivering_closed else {
+    let idx = match_live_slot(io, link);
+    guard idx >= 0 && idx < io.slots.len && !io.slots[idx].delivering_closed else {
         return -1, SendStatus.Closed, false;
     }
-    let st = io.slots[idx].state;
-    if st == AdapterSlotState.Closing || io.slots[idx].local_write_shut {
+    let slot .= io.slots[idx];
+    let st = slot.state;
+    if st == AdapterSlotState.Closing || slot.local_write_shut {
         return -1, SendStatus.Closed, false;
     }
     if st == AdapterSlotState.Connecting || st == AdapterSlotState.PendingConnectFail {
@@ -1056,20 +1118,27 @@ fn precheck_send(io: HostLoop&, link: Link, total_len: i64) -> i64, SendStatus, 
     if total_len > HOST_LOOP_MAX_SEND {
         return -1, SendStatus.TooLarge, false;
     }
-    let room = calc_slot_send_room(io.slots[idx]);
+    let room = calc_slot_send_room(slot);
     if total_len > room {
-        record_refused_send(io.slots[idx], total_len);
+        record_refused_send(slot, total_len);
         return -1, SendStatus.Full, false;
     }
     return idx, SendStatus.Sent, true;
 }
 
+fn finish_queued_tx(io: HostLoop&, idx: i64) {
+    guard idx >= 0 && idx < io.slots.len else { return; }
+    if slot_queued_bytes(io.slots[idx]) > 0 {
+        let _ = flush_slot_tx(io, idx);
+        check_writable_episode(io, idx);
+    }
+}
+
 fn send(io: HostLoop&, link: Link, bytes: const u8[:]) -> SendStatus {
     let idx, status, proceed = precheck_send(io, link, bytes.len);
     guard proceed else { return status; }
-    if send_immediate_or_queue(io, idx, bytes) && slot_queued_bytes(io.slots[idx]) > 0 {
-        let _ = flush_slot_tx(io, idx);
-        check_writable_episode(io, idx);
+    if send_immediate_or_queue(io, idx, bytes) {
+        finish_queued_tx(io, idx);
     }
     return SendStatus.Sent;
 }
@@ -1078,163 +1147,146 @@ fn send2(io: HostLoop&, link: Link, head: const u8[:], tail: const u8[:]) -> Sen
     let total = core::add_sat_i64(head.len, tail.len);
     let idx, status, proceed = precheck_send(io, link, total);
     guard proceed else { return status; }
-    if send_immediate_or_queue(io, idx, head) {
-        if send_immediate_or_queue(io, idx, tail) && slot_queued_bytes(io.slots[idx]) > 0 {
-            let _ = flush_slot_tx(io, idx);
-            check_writable_episode(io, idx);
-        }
+    if send_immediate_or_queue(io, idx, head) && send_immediate_or_queue(io, idx, tail) {
+        finish_queued_tx(io, idx);
     }
     return SendStatus.Sent;
 }
 
 fn pause_reading(io: HostLoop&, link: Link, paused: bool) {
-    let idx, ok = match_live_slot(io, link);
-    guard ok && !io.slots[idx].delivering_closed else { return; }
-    let st = io.slots[idx].state;
-    guard st == AdapterSlotState.Connecting || st == AdapterSlotState.Open else { return; }
-    guard io.slots[idx].user_rx_paused != paused else { return; }
-    io.slots[idx].user_rx_paused = paused;
-    let h_link = io.slots[idx].host_link;
-    if paused {
-        if core::io_link_is_valid(h_link) {
-            let _ = net::link_set_rx_paused(io.host, h_link, true);
-        }
+    let idx = match_live_slot(io, link);
+    guard idx >= 0 && idx < io.slots.len && !io.slots[idx].delivering_closed else { return; }
+    let slot .= io.slots[idx];
+    let st = slot.state;
+    guard (st == AdapterSlotState.Connecting || st == AdapterSlotState.Open) && slot.user_rx_paused != paused else {
         return;
     }
-    if st == AdapterSlotState.Open && !io.slots[idx].rx_held_for_open &&
-       !io.slots[idx].paused_eof_pending && core::io_link_is_valid(h_link) {
-        let _ = net::link_set_rx_paused(io.host, h_link, false);
+    slot.user_rx_paused = paused;
+    let resume_now = st == AdapterSlotState.Open && !slot.rx_held_for_open && !slot.paused_eof_pending;
+    if core::io_link_is_valid(slot.host_link) && (paused || resume_now) {
+        let _ = net::link_set_rx_paused(io.host, slot.host_link, paused);
     }
-    if io.slots[idx].has_paused_rx || io.slots[idx].paused_eof_pending {
-        io.slots[idx].unpause_pass = core::add_sat_u64(io.pass_seq, 1);
+    if !paused && (slot.rx.active || slot.paused_eof_pending) {
+        slot.unpause_pass = core::add_sat_u64(io.pass_seq, 1);
     }
 }
 
 fn set_keep_open_on_eof(io: HostLoop&, link: Link, keep_open: bool) {
-    let idx, ok = match_live_slot(io, link);
-    guard ok && !io.slots[idx].delivering_closed else { return; }
+    let idx = match_live_slot(io, link);
+    guard idx >= 0 && idx < io.slots.len && !io.slots[idx].delivering_closed else { return; }
     let st = io.slots[idx].state;
-    guard st == AdapterSlotState.Connecting || st == AdapterSlotState.Open else { return; }
-    io.slots[idx].keep_open_on_eof = keep_open;
+    if st == AdapterSlotState.Connecting || st == AdapterSlotState.Open {
+        io.slots[idx].keep_open_on_eof = keep_open;
+    }
+}
+
+fn close_slot_link_and_arm(io: HostLoop&, idx: i64, pass_target: u64) {
+    guard idx >= 0 && idx < io.slots.len else { return; }
+    let h_link = io.slots[idx].host_link;
+    if core::io_link_is_valid(h_link) {
+        let _ = net::link_close(io.host, h_link);
+    }
+    unbind_host_link(io, idx);
+    guard idx < io.slots.len else { return; }
+    io.slots[idx].state = AdapterSlotState.Closing;
+    io.slots[idx].ready_to_close = true;
+    io.slots[idx].ready_pass = pass_target;
 }
 
 fn complete_write_shutdown(io: HostLoop&, idx: i64, pass_target: u64) {
+    guard idx >= 0 && idx < io.slots.len else { return; }
     let h_link = io.slots[idx].host_link;
     if core::io_link_is_valid(h_link) && !io.slots[idx].write_shut_sent {
         let _ = net::link_shutdown_write(io.host, h_link);
+        guard idx < io.slots.len else { return; }
         io.slots[idx].write_shut_sent = true;
     }
     if io.slots[idx].peer_eof_seen && io.slots[idx].state == AdapterSlotState.Open {
-        if core::io_link_is_valid(h_link) {
-            let _ = net::link_close(io.host, h_link);
-        }
-        unbind_host_link(io, idx);
-        io.slots[idx].state = AdapterSlotState.Closing;
         io.slots[idx].close_why = CloseReason.PeerClosed;
-        io.slots[idx].ready_to_close = true;
-        io.slots[idx].ready_pass = pass_target;
+        close_slot_link_and_arm(io, idx, pass_target);
     }
 }
 
 fn shutdown_write(io: HostLoop&, link: Link) {
-    let idx, ok = match_live_slot(io, link);
-    guard ok && !io.slots[idx].delivering_closed else { return; }
+    let idx = match_live_slot(io, link);
+    guard idx >= 0 && idx < io.slots.len && !io.slots[idx].delivering_closed else { return; }
     guard io.slots[idx].state == AdapterSlotState.Open && !io.slots[idx].local_write_shut else {
         return;
     }
     io.slots[idx].local_write_shut = true;
     io.slots[idx].pending_writable = false;
     io.slots[idx].writable_episode = false;
-    if flush_slot_tx(io, idx) && io.slots[idx].state == AdapterSlotState.Open {
-        complete_write_shutdown(io, idx, core::add_sat_u64(io.pass_seq, 1));
-    }
+    guard flush_slot_tx(io, idx) else { return; }
+    guard idx < io.slots.len && io.slots[idx].state == AdapterSlotState.Open else { return; }
+    complete_write_shutdown(io, idx, core::add_sat_u64(io.pass_seq, 1));
 }
 
 fn begin_graceful_slot_close(io: HostLoop&, idx: i64, why: CloseReason, pass_target: u64) {
+    guard idx >= 0 && idx < io.slots.len else { return; }
     io.slots[idx].pending_opened = false;
     io.slots[idx].pending_writable = false;
     io.slots[idx].writable_episode = false;
     io.slots[idx].paused_eof_pending = false;
-    if io.slots[idx].has_paused_rx {
-        pool_free_run(io, io.slots[idx].paused_rx_off, io.slots[idx].paused_rx_cap);
-        io.slots[idx].paused_rx_off = 0;
-        io.slots[idx].paused_rx_cap = 0;
-        io.slots[idx].has_paused_rx = false;
-        io.slots[idx].paused_rx_len = 0;
-    }
+    release_slot_span(io, idx, SpanKind.Rx);
+    guard idx < io.slots.len else { return; }
     let prev_state = io.slots[idx].state;
     io.slots[idx].state = AdapterSlotState.Closing;
     io.slots[idx].close_why = why;
     let h_link = io.slots[idx].host_link;
     if prev_state != AdapterSlotState.Open {
-        if core::io_link_is_valid(h_link) {
-            let _ = net::link_close(io.host, h_link);
-        }
-        unbind_host_link(io, idx);
-        io.slots[idx].ready_to_close = true;
-        io.slots[idx].ready_pass = pass_target;
+        close_slot_link_and_arm(io, idx, pass_target);
         return;
     }
     if core::io_link_is_valid(h_link) {
         let _ = net::link_set_rx_paused(io.host, h_link, true);
     }
     if flush_slot_tx(io, idx) {
-        if core::io_link_is_valid(io.slots[idx].host_link) {
-            let _ = net::link_close(io.host, io.slots[idx].host_link);
-        }
-        unbind_host_link(io, idx);
-        io.slots[idx].ready_to_close = true;
-        io.slots[idx].ready_pass = pass_target;
+        close_slot_link_and_arm(io, idx, pass_target);
     }
 }
 
-fn close(io: HostLoop&, link: Link) {
-    let idx, ok = match_live_slot(io, link);
-    guard ok && !io.slots[idx].delivering_closed else { return; }
-    if io.slots[idx].state == AdapterSlotState.Closing {
-        return;
-    }
-    begin_graceful_slot_close(io, idx, CloseReason.Local, core::add_sat_u64(io.pass_seq, 1));
-}
-
-fn reset(io: HostLoop&, link: Link) {
-    let idx, ok = match_live_slot(io, link);
-    guard ok && !io.slots[idx].delivering_closed else { return; }
-    if io.slots[idx].state == AdapterSlotState.Closing && io.slots[idx].ready_to_close {
-        return;
-    }
+fn abort_slot_to_closing(io: HostLoop&, idx: i64, why: CloseReason, pass_target: u64) {
+    guard idx >= 0 && idx < io.slots.len else { return; }
     let h_link = io.slots[idx].host_link;
+    io.slots[idx].paused_eof_pending = false;
     if core::io_link_is_valid(h_link) {
         let _ = net::link_abort(io.host, h_link);
     }
-    unbind_host_link(io, idx);
-    free_slot_buffers(io, idx);
-    io.slots[idx].pending_opened = false;
-    io.slots[idx].pending_writable = false;
-    io.slots[idx].writable_episode = false;
-    io.slots[idx].paused_eof_pending = false;
-    io.slots[idx].state = AdapterSlotState.Closing;
-    io.slots[idx].close_why = CloseReason.Local;
-    io.slots[idx].ready_to_close = true;
-    io.slots[idx].ready_pass = core::add_sat_u64(io.pass_seq, 1);
+    teardown_slot_to_closing(io, idx, why, pass_target);
+}
+
+fn close(io: HostLoop&, link: Link) {
+    let idx = match_live_slot(io, link);
+    guard idx >= 0 && idx < io.slots.len && !io.slots[idx].delivering_closed else { return; }
+    if io.slots[idx].state != AdapterSlotState.Closing {
+        begin_graceful_slot_close(io, idx, CloseReason.Local, core::add_sat_u64(io.pass_seq, 1));
+    }
+}
+
+fn reset(io: HostLoop&, link: Link) {
+    let idx = match_live_slot(io, link);
+    guard idx >= 0 && idx < io.slots.len && !io.slots[idx].delivering_closed else { return; }
+    if io.slots[idx].state == AdapterSlotState.Closing && io.slots[idx].ready_to_close {
+        return;
+    }
+    abort_slot_to_closing(io, idx, CloseReason.Local, core::add_sat_u64(io.pass_seq, 1));
 }
 
 fn set_user(io: HostLoop&, link: Link, user_val: u32) {
-    let idx, ok = match_live_slot(io, link);
-    guard ok else { return; }
-    io.slots[idx].user = user_val;
+    let idx = match_live_slot(io, link);
+    if idx >= 0 && idx < io.slots.len {
+        io.slots[idx].user = user_val;
+    }
 }
 
 fn user(io: const HostLoop&, link: Link) -> u32 {
-    let idx, ok = match_live_slot(io, link);
-    guard ok else { return 0; }
-    return io.slots[idx].user;
+    let idx = match_live_slot(io, link);
+    return if idx >= 0 && idx < io.slots.len { io.slots[idx].user } else { 0 };
 }
 
 fn peer_address(io: const HostLoop&, link: Link) -> Address {
-    let idx, ok = match_live_slot(io, link);
-    guard ok else { return Address { .. }; }
-    return io.slots[idx].peer_addr;
+    let idx = match_live_slot(io, link);
+    return if idx >= 0 && idx < io.slots.len { io.slots[idx].peer_addr } else { Address { .. } };
 }
 
 fn tick_by(io: HostLoop&, at_ms: i64) {
@@ -1247,12 +1299,9 @@ fn tick_by(io: HostLoop&, at_ms: i64) {
 
 fn stop_all_active_listeners(io: HostLoop&) {
     for i in io.listeners.len {
+        guard i < io.listeners.len else { break; }
         if io.listeners[i].active {
-            if core::io_link_is_valid(io.listeners[i].host_link) {
-                let _ = net::link_close(io.host, io.listeners[i].host_link);
-            }
-            io.listeners[i].active = false;
-            io.listeners[i].host_link = core::IoLink { .. };
+            deactivate_listener(io, i);
         }
     }
 }
@@ -1279,20 +1328,16 @@ inline fn draining(io: const HostLoop&) -> bool {
 
 fn slot_has_ready_work(slot: const AdapterSlot&, next_pass: u64) -> bool {
     guard slot.in_use else { return false; }
-    if slot.state == AdapterSlotState.PendingConnectFail && slot.ready_pass <= next_pass {
-        return true;
-    }
-    if slot.pending_opened && slot.ready_pass <= next_pass {
+    if (slot.state == AdapterSlotState.PendingConnectFail || slot.pending_opened ||
+        (slot.state == AdapterSlotState.Closing && slot.ready_to_close)) &&
+       slot.ready_pass <= next_pass {
         return true;
     }
     if slot.pending_writable && slot.writable_pass <= next_pass {
         return true;
     }
-    if slot.state == AdapterSlotState.Open && !slot.user_rx_paused &&
-       (slot.has_paused_rx || slot.paused_eof_pending) && slot.unpause_pass <= next_pass {
-        return true;
-    }
-    return slot.state == AdapterSlotState.Closing && slot.ready_to_close && slot.ready_pass <= next_pass;
+    return slot.state == AdapterSlotState.Open && !slot.user_rx_paused &&
+           (slot.rx.active || slot.paused_eof_pending) && slot.unpause_pass <= next_pass;
 }
 
 fn compute_next_deadline_ms(io: const HostLoop&, cur_ms: i64) -> i64 {
@@ -1306,18 +1351,17 @@ fn compute_next_deadline_ms(io: const HostLoop&, cur_ms: i64) -> i64 {
     if io.run_state == LoopRunState.Draining && io.has_grace_deadline {
         earliest = min(earliest, io.grace_deadline_ms);
     }
-    for i in io.slots.len {
-        if io.slots[i].in_use && io.slots[i].state == AdapterSlotState.Connecting &&
-           io.slots[i].has_connect_tmo {
-            earliest = min(earliest, io.slots[i].connect_deadline_ms);
+    for &slot in io.slots {
+        if slot.in_use && slot.state == AdapterSlotState.Connecting && slot.has_connect_tmo {
+            earliest = min(earliest, slot.connect_deadline_ms);
         }
     }
     return max(cur_ms, earliest);
 }
 
 fn compute_pass_timeout_ms(io: HostLoop&, cur_ms: i64, next_pass: u64) -> i64 {
-    for i in io.slots.len {
-        if slot_has_ready_work(io.slots[i], next_pass) {
+    for &slot in io.slots {
+        if slot_has_ready_work(slot, next_pass) {
             let _ = net::link_cancel_timer(io.host, HOST_LOOP_TIMER_ID);
             return 0;
         }
@@ -1336,24 +1380,13 @@ fn compute_pass_timeout_ms(io: HostLoop&, cur_ms: i64, next_pass: u64) -> i64 {
 
 fn abort_all_for_grace_expiry(io: HostLoop&) {
     for i in io.slots.len {
+        guard i < io.slots.len else { break; }
         guard io.slots[i].in_use && !io.slots[i].delivering_closed else { continue; }
         if io.slots[i].state == AdapterSlotState.Closing && io.slots[i].ready_to_close {
             io.slots[i].ready_pass = io.pass_seq;
             continue;
         }
-        if core::io_link_is_valid(io.slots[i].host_link) {
-            let _ = net::link_abort(io.host, io.slots[i].host_link);
-        }
-        unbind_host_link(io, i);
-        free_slot_buffers(io, i);
-        io.slots[i].pending_opened = false;
-        io.slots[i].pending_writable = false;
-        io.slots[i].writable_episode = false;
-        io.slots[i].paused_eof_pending = false;
-        io.slots[i].state = AdapterSlotState.Closing;
-        io.slots[i].close_why = CloseReason.Shutdown;
-        io.slots[i].ready_to_close = true;
-        io.slots[i].ready_pass = io.pass_seq;
+        abort_slot_to_closing(io, i, CloseReason.Shutdown, io.pass_seq);
     }
 }
 
@@ -1363,6 +1396,7 @@ fn sweep_pass_deadlines(io: HostLoop&, cur_ms: i64) {
         return;
     }
     for i in io.slots.len {
+        guard i < io.slots.len else { break; }
         guard io.slots[i].in_use else { continue; }
         if io.slots[i].state == AdapterSlotState.PendingConnectFail && io.slots[i].ready_pass <= io.pass_seq {
             io.slots[i].state = AdapterSlotState.Closing;
@@ -1370,15 +1404,9 @@ fn sweep_pass_deadlines(io: HostLoop&, cur_ms: i64) {
         } else if io.slots[i].state == AdapterSlotState.Connecting &&
                   io.slots[i].has_connect_tmo &&
                   cur_ms >= io.slots[i].connect_deadline_ms {
-            if core::io_link_is_valid(io.slots[i].host_link) {
-                let _ = net::link_close(io.host, io.slots[i].host_link);
-            }
-            unbind_host_link(io, i);
             io.slots[i].pending_opened = false;
-            io.slots[i].state = AdapterSlotState.Closing;
             io.slots[i].close_why = CloseReason.ConnectFailed { kind: ConnectFailure.TimedOut };
-            io.slots[i].ready_to_close = true;
-            io.slots[i].ready_pass = io.pass_seq;
+            close_slot_link_and_arm(io, i, io.pass_seq);
         }
     }
 }
@@ -1409,36 +1437,37 @@ struct PassCursor {
     sub_step:       i64           = 0,
 }
 
-fn find_active_listener_by_host(io: const HostLoop&, l_host: core::IoLink) -> i64, bool {
-    for i in io.listeners.len {
-        if io.listeners[i].active && io.listeners[i].host_link.raw == l_host.raw {
-            return i, true;
+fn find_active_listener_by_host(io: const HostLoop&, l_host: core::IoLink) -> i64 {
+    for &lst, i in io.listeners {
+        if lst.active && lst.host_link.raw == l_host.raw {
+            return i;
         }
     }
-    return -1, false;
+    return -1;
 }
 
 fn step_deferred_slot_open(io: HostLoop&, idx: i64, cur: PassCursor&) -> Event, bool {
+    guard idx >= 0 && idx < io.slots.len else { return Event.PassEnd, false; }
     guard io.slots[idx].in_use && io.slots[idx].state == AdapterSlotState.Connecting else {
         return Event.PassEnd, false;
     }
     guard io.slots[idx].pending_opened && io.slots[idx].ready_pass <= io.pass_seq else {
         return Event.PassEnd, false;
     }
-    io.slots[idx].pending_opened = false;
-    io.slots[idx].state = AdapterSlotState.Open;
-    if io.slots[idx].rx_held_for_open {
-        io.slots[idx].rx_held_for_open = false;
-        if !io.slots[idx].user_rx_paused && core::io_link_is_valid(io.slots[idx].host_link) {
-            let _ = net::link_set_rx_paused(io.host, io.slots[idx].host_link, false);
-        }
+    let s .= io.slots[idx];
+    s.pending_opened = false;
+    s.state = AdapterSlotState.Open;
+    let unpause_rx = s.rx_held_for_open && !s.user_rx_paused && core::io_link_is_valid(s.host_link);
+    let h_link = s.host_link;
+    s.rx_held_for_open = false;
+    if unpause_rx {
+        let _ = net::link_set_rx_paused(io.host, h_link, false);
     }
-    cur.link_delivered = core::add_sat_i64(cur.link_delivered, 1);
+    cur.link_delivered += 1;
+    guard idx < io.slots.len else { return Event.PassEnd, false; }
+    let slot .= io.slots[idx];
     return Event.Opened {
-        link:     slot_link_handle(io, idx),
-        tag:      io.slots[idx].tag,
-        user:     io.slots[idx].user,
-        listener: io.slots[idx].listener,
+        link: Link { slot: idx as u32, gen: slot.gen }, tag: slot.tag, user: slot.user, listener: slot.listener,
     }, true;
 }
 
@@ -1448,45 +1477,38 @@ fn step_deferred_slot_unpaused_data(
     batch: PollBatch&,
     cur:   PassCursor&,
 ) -> Event, bool {
-    guard io.slots[idx].in_use && io.slots[idx].state == AdapterSlotState.Open else {
-        return Event.PassEnd, false;
-    }
-    guard !io.slots[idx].user_rx_paused && io.slots[idx].unpause_pass <= io.pass_seq else {
-        return Event.PassEnd, false;
-    }
-    guard io.slots[idx].has_paused_rx && io.slots[idx].paused_rx_len > 0 else {
-        return Event.PassEnd, false;
-    }
+    guard idx >= 0 && idx < io.slots.len else { return Event.PassEnd, false; }
+    let rx = io.slots[idx].rx;
+    guard rx.active && rx.len > 0 else { return Event.PassEnd, false; }
     let start = batch.bytes.len;
-    let len = io.slots[idx].paused_rx_len;
-    let base = io.slots[idx].paused_rx_off as i64;
-    batch.bytes.append(io.out_bytes[base..core::add_sat_i64(base, len)]);
-    pool_free_run(io, io.slots[idx].paused_rx_off, io.slots[idx].paused_rx_cap);
-    io.slots[idx].paused_rx_off = 0;
-    io.slots[idx].paused_rx_cap = 0;
-    io.slots[idx].has_paused_rx = false;
-    io.slots[idx].paused_rx_len = 0;
-    cur.link_delivered = core::add_sat_i64(cur.link_delivered, 1);
-    return Event.Data {
-        link:  slot_link_handle(io, idx),
-        tag:   io.slots[idx].tag,
-        user:  io.slots[idx].user,
-        bytes: batch.bytes[start..core::add_sat_i64(start, len)],
-    }, true;
+    let base = rx.off as i64;
+    let end = base + rx.len;
+    if rx.len > io.out_bytes.len || base < 0 || end < base || end > io.out_bytes.len {
+        release_slot_span(io, idx, SpanKind.Rx);
+        return Event.PassEnd, false;
+    }
+    batch.bytes.append(io.out_bytes[base..end]);
+    let link = slot_link_handle(io, idx);
+    let tag = io.slots[idx].tag;
+    let usr = io.slots[idx].user;
+    release_slot_span(io, idx, SpanKind.Rx);
+    let bend = start + rx.len;
+    guard start >= 0 && bend >= start && bend <= batch.bytes.len else { return Event.PassEnd, false; }
+    cur.link_delivered += 1;
+    return Event.Data { link: link, tag: tag, user: usr, bytes: batch.bytes[start..bend] }, true;
 }
 
 fn prepare_slot_eof_event(io: HostLoop&, idx: i64, cur: PassCursor&) -> Event, bool {
-    guard !io.slots[idx].peer_eof_seen else { return Event.PassEnd, false; }
-    io.slots[idx].peer_eof_seen = true;
+    guard idx >= 0 && idx < io.slots.len && !io.slots[idx].peer_eof_seen else {
+        return Event.PassEnd, false;
+    }
+    let slot .= io.slots[idx];
+    slot.peer_eof_seen = true;
     cur.post_hook = PostEventHook.AfterPeerEof;
     cur.hook_slot = idx;
-    cur.hook_gen = io.slots[idx].gen;
-    cur.link_delivered = core::add_sat_i64(cur.link_delivered, 1);
-    return Event.PeerEof {
-        link: slot_link_handle(io, idx),
-        tag:  io.slots[idx].tag,
-        user: io.slots[idx].user,
-    }, true;
+    cur.hook_gen = slot.gen;
+    cur.link_delivered += 1;
+    return Event.PeerEof { link: Link { slot: idx as u32, gen: slot.gen }, tag: slot.tag, user: slot.user }, true;
 }
 
 fn step_deferred_slot_item(
@@ -1499,50 +1521,43 @@ fn step_deferred_slot_item(
     if step == 0 {
         return step_deferred_slot_open(io, idx, cur);
     }
-    if step == 1 {
-        return step_deferred_slot_unpaused_data(io, idx, batch, cur);
+    guard idx >= 0 && idx < io.slots.len && io.slots[idx].in_use &&
+          io.slots[idx].state == AdapterSlotState.Open else {
+        return Event.PassEnd, false;
     }
-    if step == 2 {
-        guard io.slots[idx].in_use && io.slots[idx].state == AdapterSlotState.Open else {
+    if step == 1 || step == 2 {
+        guard !io.slots[idx].user_rx_paused && io.slots[idx].unpause_pass <= io.pass_seq else {
             return Event.PassEnd, false;
         }
-        guard !io.slots[idx].user_rx_paused &&
-            io.slots[idx].unpause_pass <= io.pass_seq &&
-            io.slots[idx].paused_eof_pending else {
-            return Event.PassEnd, false;
+        if step == 1 {
+            return step_deferred_slot_unpaused_data(io, idx, batch, cur);
         }
+        guard io.slots[idx].paused_eof_pending else { return Event.PassEnd, false; }
         io.slots[idx].paused_eof_pending = false;
         return prepare_slot_eof_event(io, idx, cur);
     }
-    guard io.slots[idx].in_use && io.slots[idx].state == AdapterSlotState.Open else {
-        return Event.PassEnd, false;
-    }
-    guard io.slots[idx].pending_writable && io.slots[idx].writable_pass <= io.pass_seq else {
-        return Event.PassEnd, false;
-    }
-    io.slots[idx].pending_writable = false;
-    cur.link_delivered = core::add_sat_i64(cur.link_delivered, 1);
-    return Event.Writable {
-        link: slot_link_handle(io, idx),
-        tag:  io.slots[idx].tag,
-        user: io.slots[idx].user,
-    }, true;
+    let s .= io.slots[idx];
+    guard s.pending_writable && s.writable_pass <= io.pass_seq else { return Event.PassEnd, false; }
+    s.pending_writable = false;
+    cur.link_delivered += 1;
+    return Event.Writable { link: Link { slot: idx as u32, gen: s.gen }, tag: s.tag, user: s.user }, true;
 }
 
 fn next_deferred_slot_event(io: HostLoop&, batch: PollBatch&, cur: PassCursor&) -> Event, bool {
-    while cur.slot_cursor < io.slots.len {
+    loop {
         let idx = cur.slot_cursor;
+        guard idx >= 0 && idx < io.slots.len else { break; }
         if !io.slots[idx].in_use {
-            cur.slot_cursor = core::add_sat_i64(idx, 1);
+            cur.slot_cursor = idx + 1;
             cur.sub_step = 0;
             continue;
         }
         let step = cur.sub_step;
         if step >= 3 {
-            cur.slot_cursor = core::add_sat_i64(idx, 1);
+            cur.slot_cursor = idx + 1;
             cur.sub_step = 0;
         } else {
-            cur.sub_step = core::add_sat_i64(step, 1);
+            cur.sub_step = max(0, step) + 1;
         }
         let ev, ok = step_deferred_slot_item(io, idx, step, batch, cur);
         if ok {
@@ -1559,40 +1574,32 @@ fn step_raw_accepted(io: HostLoop&, raw: const RawHostEvent&, cur: PassCursor&) 
         let _ = net::link_close(io.host, raw.link);
         return Event.PassEnd, false;
     }
-    let l_idx, ok = find_active_listener_by_host(io, raw.listener);
-    guard ok else {
+    let l_idx = find_active_listener_by_host(io, raw.listener);
+    guard l_idx >= 0 && l_idx < io.listeners.len else {
         let _ = net::link_close(io.host, raw.link);
         return Event.PassEnd, false;
     }
     let tag = io.listeners[l_idx].tag;
     let lst = Listener { id: io.listeners[l_idx].id };
     let idx = alloc_adapter_slot(io, tag, AdapterSlotState.Open);
+    guard idx >= 0 && idx < io.slots.len else { return Event.PassEnd, false; }
     io.slots[idx].listener = lst;
     bind_host_link(io, idx, raw.link);
-    cur.link_delivered = core::add_sat_i64(cur.link_delivered, 1);
-    return Event.Opened {
-        link:     slot_link_handle(io, idx),
-        tag:      tag,
-        user:     0,
-        listener: lst,
-    }, true;
+    cur.link_delivered += 1;
+    return Event.Opened { link: slot_link_handle(io, idx), tag: tag, user: 0, listener: lst }, true;
 }
 
 fn step_raw_writable(io: HostLoop&, idx: i64, cur: PassCursor&) -> Event, bool {
+    guard idx >= 0 && idx < io.slots.len else { return Event.PassEnd, false; }
     let st = io.slots[idx].state;
     guard st == AdapterSlotState.Open || st == AdapterSlotState.Closing else {
         return Event.PassEnd, false;
     }
     let empty = flush_slot_tx(io, idx);
-    guard io.slots[idx].in_use else { return Event.PassEnd, false; }
+    guard idx < io.slots.len && io.slots[idx].in_use else { return Event.PassEnd, false; }
     if io.slots[idx].state == AdapterSlotState.Closing {
         if empty && !io.slots[idx].ready_to_close {
-            if core::io_link_is_valid(io.slots[idx].host_link) {
-                let _ = net::link_close(io.host, io.slots[idx].host_link);
-            }
-            unbind_host_link(io, idx);
-            io.slots[idx].ready_to_close = true;
-            io.slots[idx].ready_pass = io.pass_seq;
+            close_slot_link_and_arm(io, idx, io.pass_seq);
         }
         return Event.PassEnd, false;
     }
@@ -1601,36 +1608,26 @@ fn step_raw_writable(io: HostLoop&, idx: i64, cur: PassCursor&) -> Event, bool {
         return Event.PassEnd, false;
     }
     check_writable_episode(io, idx);
-    guard io.slots[idx].pending_writable else { return Event.PassEnd, false; }
-    io.slots[idx].pending_writable = false;
-    cur.link_delivered = core::add_sat_i64(cur.link_delivered, 1);
-    return Event.Writable {
-        link: slot_link_handle(io, idx),
-        tag:  io.slots[idx].tag,
-        user: io.slots[idx].user,
-    }, true;
+    guard idx < io.slots.len && io.slots[idx].pending_writable else { return Event.PassEnd, false; }
+    let s .= io.slots[idx];
+    s.pending_writable = false;
+    cur.link_delivered += 1;
+    return Event.Writable { link: Link { slot: idx as u32, gen: s.gen }, tag: s.tag, user: s.user }, true;
 }
 
 fn record_raw_host_close(io: HostLoop&, idx: i64) {
-    unbind_host_link(io, idx);
-    free_slot_buffers(io, idx);
-    let prev = io.slots[idx].state;
-    let why: CloseReason = if prev == AdapterSlotState.Connecting {
+    guard idx >= 0 && idx < io.slots.len else { return; }
+    let s .= io.slots[idx];
+    let why: CloseReason = if s.state == AdapterSlotState.Connecting {
         CloseReason.ConnectFailed { kind: ConnectFailure.Refused }
-    } else if prev == AdapterSlotState.Closing {
-        io.slots[idx].close_why
-    } else if io.slots[idx].peer_eof_seen {
+    } else if s.state == AdapterSlotState.Closing {
+        s.close_why
+    } else if s.peer_eof_seen {
         CloseReason.PeerClosed
     } else {
         CloseReason.PeerReset
     };
-    io.slots[idx].pending_opened = false;
-    io.slots[idx].pending_writable = false;
-    io.slots[idx].writable_episode = false;
-    io.slots[idx].state = AdapterSlotState.Closing;
-    io.slots[idx].close_why = why;
-    io.slots[idx].ready_to_close = true;
-    io.slots[idx].ready_pass = io.pass_seq;
+    teardown_slot_to_closing(io, idx, why, io.pass_seq);
 }
 
 fn step_raw_data(
@@ -1640,26 +1637,25 @@ fn step_raw_data(
     raw:   const RawHostEvent&,
     cur:   PassCursor&,
 ) -> Event, bool {
+    guard idx >= 0 && idx < io.slots.len else { return Event.PassEnd, false; }
     guard io.slots[idx].state == AdapterSlotState.Open && !io.slots[idx].peer_eof_seen else {
         return Event.PassEnd, false;
     }
     let start = raw.data_off as i64;
-    let end = core::add_sat_i64(start, raw.data_len);
+    let end = start + raw.data_len;
+    guard start >= 0 && end >= start && end <= batch.bytes.len else { return Event.PassEnd, false; }
     let slice = batch.bytes[start..end];
     if io.slots[idx].user_rx_paused {
         stash_paused_rx(io, idx, slice);
         return Event.PassEnd, false;
     }
-    cur.link_delivered = core::add_sat_i64(cur.link_delivered, 1);
-    return Event.Data {
-        link:  slot_link_handle(io, idx),
-        tag:   io.slots[idx].tag,
-        user:  io.slots[idx].user,
-        bytes: slice,
-    }, true;
+    cur.link_delivered += 1;
+    let s .= io.slots[idx];
+    return Event.Data { link: Link { slot: idx as u32, gen: s.gen }, tag: s.tag, user: s.user, bytes: slice }, true;
 }
 
 fn step_raw_eof(io: HostLoop&, idx: i64, cur: PassCursor&) -> Event, bool {
+    guard idx >= 0 && idx < io.slots.len else { return Event.PassEnd, false; }
     guard io.slots[idx].state == AdapterSlotState.Open && !io.slots[idx].peer_eof_seen else {
         return Event.PassEnd, false;
     }
@@ -1679,45 +1675,33 @@ fn step_single_raw_event(
     if raw.kind == core::LinkEventKind.Accepted {
         return step_raw_accepted(io, raw, cur);
     }
-    let idx, ok = match_host_link_slot(io, raw.link);
-    guard ok else { return Event.PassEnd, false; }
+    let idx = match_host_link_slot(io, raw.link);
+    guard idx >= 0 && idx < io.slots.len else { return Event.PassEnd, false; }
     match raw.kind {
         Connected => {
             guard io.slots[idx].state == AdapterSlotState.Connecting else { return Event.PassEnd, false; }
-            io.slots[idx].pending_opened = false;
-            io.slots[idx].has_connect_tmo = false;
-            io.slots[idx].state = AdapterSlotState.Open;
-            cur.link_delivered = core::add_sat_i64(cur.link_delivered, 1);
+            let s .= io.slots[idx];
+            s.pending_opened = false;
+            s.has_connect_tmo = false;
+            s.state = AdapterSlotState.Open;
+            cur.link_delivered += 1;
             return Event.Opened {
-                link:     slot_link_handle(io, idx),
-                tag:      io.slots[idx].tag,
-                user:     io.slots[idx].user,
-                listener: io.slots[idx].listener,
+                link: Link { slot: idx as u32, gen: s.gen }, tag: s.tag, user: s.user, listener: s.listener,
             }, true;
         },
-        Writable => {
-            return step_raw_writable(io, idx, cur);
-        },
-        Data => {
-            return step_raw_data(io, batch, idx, raw, cur);
-        },
-        Eof => {
-            return step_raw_eof(io, idx, cur);
-        },
-        Closed => {
-            record_raw_host_close(io, idx);
-            return Event.PassEnd, false;
-        },
-        _ => {
-            return Event.PassEnd, false;
-        },
+        Writable => { return step_raw_writable(io, idx, cur); },
+        Data => { return step_raw_data(io, batch, idx, raw, cur); },
+        Eof => { return step_raw_eof(io, idx, cur); },
+        Closed => { record_raw_host_close(io, idx); return Event.PassEnd, false; },
+        _ => { return Event.PassEnd, false; },
     };
 }
 
 fn next_raw_batch_event(io: HostLoop&, batch: const PollBatch&, cur: PassCursor&) -> Event, bool {
-    while cur.raw_cursor < batch.events.len {
+    loop {
         let k = cur.raw_cursor;
-        cur.raw_cursor = core::add_sat_i64(k, 1);
+        guard k >= 0 && k < batch.events.len else { break; }
+        cur.raw_cursor = k + 1;
         let ev, ok = step_single_raw_event(io, batch, batch.events[k], cur);
         if ok {
             return ev, true;
@@ -1729,26 +1713,25 @@ fn next_raw_batch_event(io: HostLoop&, batch: const PollBatch&, cur: PassCursor&
 }
 
 fn next_ready_close_event(io: HostLoop&, cur: PassCursor&) -> Event, bool {
-    while cur.slot_cursor < io.slots.len {
+    loop {
         let i = cur.slot_cursor;
-        cur.slot_cursor = core::add_sat_i64(i, 1);
-        guard io.slots[i].in_use &&
-            io.slots[i].state == AdapterSlotState.Closing &&
-            io.slots[i].ready_to_close &&
-            io.slots[i].ready_pass <= io.pass_seq else {
+        guard i >= 0 && i < io.slots.len else { break; }
+        cur.slot_cursor = i + 1;
+        let slot .= io.slots[i];
+        guard slot.in_use &&
+            slot.state == AdapterSlotState.Closing &&
+            slot.ready_to_close &&
+            slot.ready_pass <= io.pass_seq else {
             continue;
         }
-        io.slots[i].ready_to_close = false;
-        io.slots[i].delivering_closed = true;
+        slot.ready_to_close = false;
+        slot.delivering_closed = true;
         cur.post_hook = PostEventHook.AfterClosed;
         cur.hook_slot = i;
-        cur.hook_gen = io.slots[i].gen;
-        cur.link_delivered = core::add_sat_i64(cur.link_delivered, 1);
+        cur.hook_gen = slot.gen;
+        cur.link_delivered += 1;
         return Event.Closed {
-            link: slot_link_handle(io, i),
-            tag:  io.slots[i].tag,
-            user: io.slots[i].user,
-            why:  io.slots[i].close_why,
+            link: Link { slot: i as u32, gen: slot.gen }, tag: slot.tag, user: slot.user, why: slot.close_why,
         }, true;
     }
     cur.phase = PassPhase.PassEndPhase;
@@ -1772,26 +1755,15 @@ fn step_due_tick_event(io: HostLoop&) -> Event, bool {
 
 fn step_pass_phase_once(io: HostLoop&, batch: PollBatch&, cur: PassCursor&) -> Event, bool {
     match cur.phase {
-        DeferredSlots => {
-            return next_deferred_slot_event(io, batch, cur);
-        },
-        RawEvents => {
-            return next_raw_batch_event(io, batch, cur);
-        },
-        ReadyCloses => {
-            return next_ready_close_event(io, cur);
-        },
+        DeferredSlots => { return next_deferred_slot_event(io, batch, cur); },
+        RawEvents => { return next_raw_batch_event(io, batch, cur); },
+        ReadyCloses => { return next_ready_close_event(io, cur); },
         PassEndPhase => {
             cur.phase = PassPhase.TickPhase;
             return Event.PassEnd, cur.link_delivered > 0;
         },
-        TickPhase => {
-            cur.phase = PassPhase.Done;
-            return step_due_tick_event(io);
-        },
-        Done => {
-            return Event.PassEnd, false;
-        },
+        TickPhase => { cur.phase = PassPhase.Done; return step_due_tick_event(io); },
+        Done => { return Event.PassEnd, false; },
     };
 }
 

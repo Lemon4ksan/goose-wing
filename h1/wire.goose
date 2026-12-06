@@ -200,13 +200,8 @@ fn has_header(req: const RequestView&, name: const u8[:]) -> bool {
 
 // RFC 9112 Section 9.3: Persistence - determines whether the connection must close after this turn.
 fn wants_close(req: const RequestView&) -> bool {
-    if (req.flags & H1_FLAG_CONN_CLOSE) != 0 {
-        return true;
-    }
-    if (req.flags & H1_FLAG_HTTP10) != 0 {
-        return (req.flags & H1_FLAG_CONN_KEEP_ALIVE) == 0;
-    }
-    return false;
+    return (req.flags & H1_FLAG_CONN_CLOSE) != 0 ||
+        ((req.flags & H1_FLAG_HTTP10) != 0 && (req.flags & H1_FLAG_CONN_KEEP_ALIVE) == 0);
 }
 
 enum QueryMatch {
@@ -290,7 +285,7 @@ fn record_request_header_line(
     }
     let line = wire[line_start..line_end];
     let col = core::index_of_byte(line, ':');
-    guard col > 0 else { return ParseStatus.BadRequest; }
+    guard col > 0 && col < line.len else { return ParseStatus.BadRequest; }
 
     let name = line[..col];
     guard is_valid_token(name) else { return ParseStatus.BadRequest; }
@@ -362,6 +357,32 @@ fn apply_request_framing_header(name: const u8[:], val: const u8[:], req: Reques
     return ParseStatus.Complete;
 }
 
+// Advances cursor `pos` past any RFC 9110 OWS (' ' or '\t') bytes in `s`.
+//
+// Example:
+//   s = ";  a=1", pos = 1
+//   returns: pos = 3
+fn advance_h1_lws(s: const u8[:], pos: i64&) {
+    var p = pos;
+    let n = s.len;
+    guard p >= 0 && p < n else { return; }
+    while p < n && core::is_lws(s[p]) { p += 1; }
+    pos = p;
+}
+
+// Advances cursor `pos` past RFC 9110 tchar token bytes in `s`.
+//
+// Example:
+//   s = "name=val", pos = 0
+//   returns: pos = 4
+fn advance_h1_tchar(s: const u8[:], pos: i64&) {
+    var p = pos;
+    let n = s.len;
+    guard p >= 0 && p < n else { return; }
+    while p < n && core::is_tchar(s[p]) { p += 1; }
+    pos = p;
+}
+
 // Parses an RFC 9112 §7.1.1 chunk-ext-val (token or quoted-string) starting after OWS.
 // Advances `pos` past the value on success; restores `pos` on failure.
 //
@@ -371,38 +392,29 @@ fn apply_request_framing_header(name: const u8[:], val: const u8[:], req: Reques
 fn scan_chunk_ext_val(ext: const u8[:], pos: i64&) -> bool {
     let saved = pos;
     let n = ext.len;
-    while pos < n && core::is_lws(ext[pos]) { pos = pos + 1; }
-    if pos >= n {
-        pos = saved;
-        return false;
-    }
-    if ext[pos] != '"' {
-        let val_start = pos;
-        while pos < n && core::is_tchar(ext[pos]) { pos = pos + 1; }
-        guard pos > val_start else {
-            pos = saved;
-            return false;
-        }
+    advance_h1_lws(ext, pos);
+    let p0 = pos;
+    guard p0 >= 0 && p0 < n else { pos = saved; return false; }
+    if ext[p0] != '"' {
+        advance_h1_tchar(ext, pos);
+        guard pos > p0 else { pos = saved; return false; }
         return true;
     }
-    pos = pos + 1;
+    var p = p0 + 1;
     var escaped = false;
-    while pos < n {
-        let b = ext[pos];
-        pos = pos + 1;
-        guard b == '\t' || (b >= 0x20 && b != 0x7F) else {
-            pos = saved;
-            return false;
-        }
+    while p < n {
+        guard p >= 0 else { pos = saved; return false; }
+        let b = ext[p];
+        p += 1;
+        guard b == '\t' || (b >= 0x20 && b != 0x7F) else { pos = saved; return false; }
         if escaped {
             escaped = false;
-            continue;
-        }
-        if b == '\\' {
+        } else if b == '\\' {
             escaped = true;
-            continue;
+        } else if b == '"' {
+            pos = p;
+            return true;
         }
-        if b == '"' { return true; }
     }
     pos = saved;
     return false;
@@ -412,38 +424,44 @@ fn scan_chunk_ext_val(ext: const u8[:], pos: i64&) -> bool {
 inline fn is_valid_chunk_ext(ext: const u8[:]) -> bool {
     var pos: i64 = 0;
     let n = ext.len;
-    while pos < n {
-        while pos < n && core::is_lws(ext[pos]) { pos = pos + 1; }
+    while pos >= 0 && pos < n {
+        advance_h1_lws(ext, pos);
         let name_start = pos;
-        while pos < n && core::is_tchar(ext[pos]) { pos = pos + 1; }
+        advance_h1_tchar(ext, pos);
         guard pos > name_start else { return false; }
-        while pos < n && core::is_lws(ext[pos]) { pos = pos + 1; }
-        if pos < n && ext[pos] == '=' {
-            pos = pos + 1;
+        advance_h1_lws(ext, pos);
+        if pos >= 0 && pos < n && ext[pos] == '=' {
+            pos += 1;
             guard scan_chunk_ext_val(ext, pos) else { return false; }
-            while pos < n && core::is_lws(ext[pos]) { pos = pos + 1; }
+            advance_h1_lws(ext, pos);
         }
         if pos >= n { return true; }
-        guard ext[pos] == ';' else { return false; }
-        pos = pos + 1;
+        guard pos >= 0 && ext[pos] == ';' else { return false; }
+        pos += 1;
         guard pos < n else { return false; }
     }
     return false;
 }
 
-inline fn is_valid_chunk_size_and_ext(line: const u8[:], out_sz: u64&) -> bool {
+// Parses an RFC 9112 Section 7.1 chunk-size line (`hex-digits[;ext]`), validating chunk extensions.
+//
+// Example:
+//   line = "1a;foo=bar"
+//   returns: 26, ParseStatus.Complete
+fn parse_chunk_size_and_ext(line: const u8[:]) -> i64, ParseStatus {
     let sz_raw, ext_raw, has_semi = core::split_once_byte(line, ';');
     let sz_clean = if has_semi { core::trim_lws_end(sz_raw) } else { sz_raw };
-    guard sz_clean.len > 0 else { return false; }
+    guard sz_clean.len > 0 else { return 0, ParseStatus.BadRequest; }
     for b in sz_clean {
-        guard core::is_ascii_hexdigit(b) else { return false; }
+        guard core::is_ascii_hexdigit(b) else { return 0, ParseStatus.BadRequest; }
     }
     if has_semi {
-        guard is_valid_chunk_ext(ext_raw) else { return false; }
+        guard is_valid_chunk_ext(ext_raw) else { return 0, ParseStatus.BadRequest; }
     }
     let parsed, ok_hex = core::parse_u64_hex(sz_clean);
-    out_sz = parsed;
-    return ok_hex;
+    guard ok_hex else { return 0, ParseStatus.BadRequest; }
+    guard parsed <= (MAX_H1_BODY_BYTES as u64) else { return 0, ParseStatus.PayloadTooLarge; }
+    return parsed as i64, ParseStatus.Complete;
 }
 
 // Parses one RFC 9112 Section 7.1 chunk at `src[cursor..]`, advancing `cursor` past its trailing CRLF.
@@ -459,26 +477,22 @@ fn parse_next_chunk_span(src: const u8[:], cursor: i64&) -> i64, i64, ParseStatu
     guard pos >= 0 && pos < total else { return 0, 0, ParseStatus.Incomplete; }
     let crlf = core::find_crlf(src[pos..]);
     if crlf < 0 {
-        let check_end = if src[total - 1] == '\r' { total - 1 } else { total };
+        let check_end = max(pos, if src[total - 1] == '\r' { total - 1 } else { total });
         if has_bare_cr_or_lf(src[pos..check_end]) { return 0, 0, ParseStatus.BadRequest; }
         return 0, 0, ParseStatus.Incomplete;
     }
-    let line = src[pos..pos + crlf];
+    let line_end = pos + crlf;
+    guard line_end <= total else { return 0, 0, ParseStatus.BadRequest; }
+    let line = src[pos..line_end];
     guard !has_bare_cr_or_lf(line) else { return 0, 0, ParseStatus.BadRequest; }
-    var chunk_u: u64 = 0;
-    guard is_valid_chunk_size_and_ext(line, chunk_u) else { return 0, 0, ParseStatus.BadRequest; }
-    guard chunk_u <= (MAX_H1_BODY_BYTES as u64) else { return 0, 0, ParseStatus.PayloadTooLarge; }
-    let data_start = pos + crlf + 2;
-    let data_end = data_start + (chunk_u as i64);
-    let next_pos = data_end + 2;
-    if data_end < total && src[data_end] != '\r' {
-        return 0, 0, ParseStatus.BadRequest;
-    }
-    guard next_pos <= total else { return 0, 0, ParseStatus.Incomplete; }
-    guard src[data_end] == '\r' && src[data_end + 1] == '\n' else {
-        return 0, 0, ParseStatus.BadRequest;
-    }
-    cursor = next_pos;
+    let chunk_sz, sz_st = parse_chunk_size_and_ext(line);
+    guard sz_st == ParseStatus.Complete else { return 0, 0, sz_st; }
+    let data_start = line_end + 2;
+    let data_end = data_start + chunk_sz;
+    if data_end < total && src[data_end] != '\r' { return 0, 0, ParseStatus.BadRequest; }
+    guard data_end + 2 <= total else { return 0, 0, ParseStatus.Incomplete; }
+    guard src[data_end] == '\r' && src[data_end + 1] == '\n' else { return 0, 0, ParseStatus.BadRequest; }
+    cursor = data_end + 2;
     return data_start, data_end, ParseStatus.Complete;
 }
 
@@ -519,7 +533,9 @@ fn decode_chunked_body<B>(raw_chunked: const u8[:], out: B&) -> i64, ParseStatus
             committed = true;
             return cursor, ParseStatus.Complete;
         }
-        guard buf_append(out, raw_chunked[d_start..d_end]) else { return 0, ParseStatus.PayloadTooLarge; }
+        guard d_start >= 0 && d_start <= d_end && d_end <= total && buf_append(out, raw_chunked[d_start..d_end]) else {
+            return 0, ParseStatus.PayloadTooLarge;
+        }
     }
     return 0, ParseStatus.Incomplete;
 }
@@ -531,24 +547,24 @@ fn decode_chunked_body<B>(raw_chunked: const u8[:], out: B&) -> i64, ParseStatus
 //   returns: true, req.method = "GET", req.path = "/users/42", req.query = "role=admin"
 fn parse_request_line(line: const u8[:], req: RequestView&) -> bool {
     let sp1 = core::index_of_byte(line, ' ');
-    guard sp1 > 0 else { return false; }
+    guard sp1 > 0 && sp1 < line.len else { return false; }
     let method = line[..sp1];
     guard is_valid_token(method) else { return false; }
 
-    let after_m = core::add_sat_i64(sp1, 1);
+    let after_m = sp1 + 1;
     let sp2_rel = core::index_of_byte(line[after_m..], ' ');
-    guard sp2_rel > 0 else { return false; }
-    let sp2 = core::add_sat_i64(after_m, sp2_rel);
+    guard sp2_rel > 0 && sp2_rel < line.len - after_m else { return false; }
+    let sp2 = after_m + sp2_rel;
     let target = line[after_m..sp2];
     guard is_valid_request_target(target, method) else { return false; }
 
-    let ver = line[core::add_sat_i64(sp2, 1)..];
+    let ver = line[sp2 + 1..];
     guard ver == "HTTP/1.1" || ver == "HTTP/1.0" else { return false; }
     req.method = method;
     req.target = target;
-    let path, query, has_q = core::split_once_byte(target, '?');
+    let path, query, _ = core::split_once_byte(target, '?');
     req.path = path;
-    req.query = if has_q { query } else { "" };
+    req.query = query;
     if ver == "HTTP/1.0" {
         req.flags = req.flags | H1_FLAG_HTTP10;
     }
@@ -561,10 +577,11 @@ fn parse_request_line(line: const u8[:], req: RequestView&) -> bool {
 //   wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n", start = 16, hdr_end = 23
 //   returns: ParseStatus.Complete, req.headers.len = 1
 fn collect_request_headers(wire: const u8[:], start: i64, hdr_end: i64, req: RequestView&) -> ParseStatus {
+    guard start >= 0 && hdr_end <= wire.len else { return ParseStatus.BadRequest; }
     var cursor = start;
     while cursor < hdr_end {
         let rel = core::find_crlf(wire[cursor..hdr_end]);
-        let line_end = if rel >= 0 { cursor + rel } else { hdr_end };
+        let line_end = if rel >= 0 && rel <= hdr_end - cursor { cursor + rel } else { hdr_end };
         let st = record_request_header_line(wire, cursor, line_end, req);
         guard st == ParseStatus.Complete else { return st; }
         if rel < 0 { break; }
@@ -579,15 +596,19 @@ fn collect_request_headers(wire: const u8[:], start: i64, hdr_end: i64, req: Req
 //   wire = "...\r\n\r\nhello", body_start = 42, req.content_length = 5
 //   returns: 47, ParseStatus.Complete, req.body = "hello"
 fn resolve_request_body_bounds(wire: const u8[:], body_start: i64, req: RequestView&) -> i64, ParseStatus {
+    guard body_start >= 0 && body_start <= wire.len else { return 0, ParseStatus.Incomplete; }
     if (req.flags & H1_FLAG_HAS_TE) != 0 {
         let chunk_consumed, c_st = scan_chunked_framing(wire[body_start..]);
         guard c_st == ParseStatus.Complete else { return 0, c_st; }
-        let total = core::add_sat_i64(body_start, chunk_consumed);
+        guard chunk_consumed >= 0 && chunk_consumed <= wire.len - body_start else { return 0, ParseStatus.BadRequest; }
+        let total = body_start + chunk_consumed;
         req.body = wire[body_start..total];
         return total, ParseStatus.Complete;
     }
-    let total = core::add_sat_i64(body_start, req.content_length);
-    guard wire.len >= total else { return 0, ParseStatus.Incomplete; }
+    guard req.content_length >= 0 && req.content_length <= wire.len - body_start else {
+        return 0, ParseStatus.Incomplete;
+    }
+    let total = body_start + req.content_length;
     req.body = wire[body_start..total];
     return total, ParseStatus.Complete;
 }
@@ -603,10 +624,13 @@ fn parse_request_view(wire: const u8[:]) -> RequestView, i64, ParseStatus {
     guard wire.len > 0 else { return empty, 0, ParseStatus.Incomplete; }
     let hdr_end = core::fast_find_crlfcrlf(wire);
     if hdr_end < 0 {
-        let st = if wire.len > MAX_H1_HEAD_BYTES { ParseStatus.HeadersTooLarge } else { ParseStatus.Incomplete };
-        return empty, 0, st;
+        return empty, 0, if wire.len > MAX_H1_HEAD_BYTES {
+            ParseStatus.HeadersTooLarge
+        } else {
+            ParseStatus.Incomplete
+        };
     }
-    let body_start = core::add_sat_i64(hdr_end, 4);
+    let body_start = hdr_end + 4;
     guard body_start <= MAX_H1_HEAD_BYTES else { return empty, 0, ParseStatus.HeadersTooLarge; }
     let head = wire[..hdr_end];
     guard !has_bare_cr_or_lf(head) else { return empty, 0, ParseStatus.BadRequest; }
@@ -617,8 +641,7 @@ fn parse_request_view(wire: const u8[:]) -> RequestView, i64, ParseStatus {
     guard parse_request_line(req_line, req) else { return empty, 0, ParseStatus.BadRequest; }
 
     if rl_end >= 0 {
-        let hdr_start = core::add_sat_i64(rl_end, 2);
-        let h_st = collect_request_headers(wire, hdr_start, hdr_end, req);
+        let h_st = collect_request_headers(wire, rl_end + 2, hdr_end, req);
         guard h_st == ParseStatus.Complete else { return empty, 0, h_st; }
     }
     // RFC 9112 Section 3.2: Request Target - HTTP/1.1 requests MUST include a Host header field.
@@ -655,8 +678,11 @@ fn set_json_view(res: ResponseView&, status: u16, body_view: const u8[:]) {
 
 // Copies a dynamic body into `res.body_buf` with explicit content type and status.
 fn set_body_buf(res: ResponseView&, status: u16, content_type: const u8[:], body: const u8[:]) -> bool {
-    guard is_valid_field_value(content_type) else { return false; }
-    guard content_type.len <= res.content_type.cap && body.len <= res.body_buf.cap else { return false; }
+    guard is_valid_field_value(content_type) &&
+          content_type.len <= res.content_type.cap &&
+          body.len <= res.body_buf.cap else {
+        return false;
+    }
     res.status_code = status;
     let _ = buf_set(res.content_type, content_type);
     res.body = "";
@@ -800,11 +826,8 @@ fn serialize_response<B>(res: const ResponseView&, is_head_req: bool, out: B&) -
 fn send_response_vectored(s: TcpStream&, res: const ResponseView&, is_head_req: bool) -> bool {
     var head_buf: u8[..1024] = [];
     guard serialize_response_head(res, is_head_req, head_buf) else { return false; }
-    if is_head_req || is_empty_body_status(res.status_code) {
-        return send_all(s, head_buf[..]);
-    }
     let body = active_response_body(res);
-    if body.len == 0 {
+    if is_head_req || is_empty_body_status(res.status_code) || body.len == 0 {
         return send_all(s, head_buf[..]);
     }
     let sent = send2(s, head_buf[..], body);
@@ -817,6 +840,7 @@ fn send_response_vectored(s: TcpStream&, res: const ResponseView&, is_head_req: 
     if sent_i < head_buf.len {
         return send_all(s, head_buf[sent_i..]) && send_all(s, body);
     }
-    let body_off = core::sub_sat_i64(sent_i, head_buf.len);
+    let body_off = sent_i - head_buf.len;
+    guard body_off >= 0 && body_off <= body.len else { return false; }
     return send_all(s, body[body_off..]);
 }
