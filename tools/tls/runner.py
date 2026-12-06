@@ -197,9 +197,12 @@ class NativeTlsServer:
 class OneByteFragmentProxy:
     """TCP proxy forwarding client-to-server handshake bytes 1 byte per TCP write."""
 
-    def __init__(self, target_host: str, target_port: int) -> None:
+    def __init__(
+        self, target_host: str, target_port: int, coalesce_partial_next: bool = False
+    ) -> None:
         self.target_host = target_host
         self.target_port = target_port
+        self.coalesce_partial_next = coalesce_partial_next
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(("127.0.0.1", 0))
@@ -212,10 +215,20 @@ class OneByteFragmentProxy:
 
     def _pipe(self, src: socket.socket, dst: socket.socket, frag_one_byte: bool) -> None:
         try:
+            first_flight = True
             while self.running:
                 data = src.recv(4096)
                 if not data:
                     break
+                if frag_one_byte and self.coalesce_partial_next and first_flight:
+                    first_flight = False
+                    if len(data) >= 5 and data[0] == 0x16:
+                        ch_tot = 5 + struct.unpack(">H", data[3:5])[0]
+                        if len(data) > ch_tot:
+                            dst.sendall(data[: ch_tot + 1])
+                            time.sleep(0.05)
+                            dst.sendall(data[ch_tot + 1 :])
+                            continue
                 if frag_one_byte:
                     for i in range(len(data)):
                         dst.sendall(data[i : i + 1])
@@ -1078,6 +1091,34 @@ def run_e2e_tests(host: str, port: int) -> tuple[int, int]:
         )
     finally:
         frag_proxy.close()
+
+    # 8b. Deterministic coalesced ClientHello + 1st byte of next TLS record (CCS 0x14)
+    split_proxy = OneByteFragmentProxy(host, port, coalesce_partial_next=True)
+    try:
+        split_env = rt_env.copy()
+        split_env["WING_PORT"] = str(split_proxy.port)
+        split_env["PORT"] = str(split_proxy.port)
+        split_res = subprocess.run(
+            [str(client_exe)],
+            cwd=str(ROOT_DIR),
+            env=split_env,
+            capture_output=True,
+            text=True,
+            timeout=20.0,
+            check=False,
+        )
+        split_out = split_res.stdout or ""
+        split_ok = (
+            "TLS_CLI_VERIFIED_H2: PASS" in split_out
+            and "TLS_CLI_H2_STREAM_REUSE: PASS" in split_out
+        )
+        record(
+            split_ok,
+            "Negative/Fuzz: Coalesced ClientHello + partial next-record byte (CCS)",
+            split_out.strip(),
+        )
+    finally:
+        split_proxy.close()
 
     # 9. Unexpected ChangeCipherSpec before ClientHello -> fatal unexpected_message (10)
     with socket.create_connection((host, port), timeout=3.0) as s_ccs:
