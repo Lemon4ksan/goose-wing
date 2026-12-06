@@ -43,10 +43,8 @@ struct Error {
 fn make_error(code: i32, stage: const u8[:], message: const u8[:], kind: ErrorKind = ErrorKind.None) -> Error {
     let resolved_kind = if kind != ErrorKind.None { kind } else { http_internal::error_stage_to_kind(stage) };
     var err = Error { kind: resolved_kind, code: code, .. };
-    let stage_len = min(stage.len, err.stage.cap);
-    err.stage.append(stage[..stage_len]);
-    let msg_len = min(message.len, err.message.cap);
-    err.message.append(message[..msg_len]);
+    err.stage.append(stage[..min(stage.len, err.stage.cap)]);
+    err.message.append(message[..min(message.len, err.message.cap)]);
     return err;
 }
 
@@ -88,20 +86,8 @@ struct Response {
 }
 
 fn reset_response(res: Response&) {
-    res.status_code = rfc::STATUS_OK;
-    res.effective_url.clear();
-    res.headers.clear();
-    res.trailers.clear();
-    res.presence_mask = 0;
-    res.early_hints = EarlyHintsResponse { .. };
-    res.redirect_count = 0;
-    res.url_chain.clear();
-    let _ = res.final_method.try_set("GET");
-    let _ = res.protocol.try_set("HTTP/1.1");
-    res.sent_headers.clear();
-    res.had_te_cl_conflict = false;
-    res.body_limit_exceeded = false;
     res.body.clear();
+    res = Response { status_code: rfc::STATUS_OK, .. };
 }
 
 enum HttpVersion {
@@ -299,7 +285,7 @@ fn decode_body(res: Response&, max_decompressed_bytes: i64 = 16777216) -> bool {
     defer if !committed { res.body = copy(saved_body); };
     var rev_idx = tokens.len;
     while rev_idx > 0 {
-        rev_idx = core::sub_sat_i64(rev_idx, 1);
+        rev_idx--;
         let ok_layer, _ = http_internal::decode_single_standard_encoding(
             tokens[rev_idx][..], res, max_decompressed_bytes,
         );
@@ -335,7 +321,7 @@ fn decode_body_with_enc_checked(
     defer if !committed { res.body = copy(saved_body); };
     var rev_idx = tokens.len;
     while rev_idx > 0 {
-        rev_idx = core::sub_sat_i64(rev_idx, 1);
+        rev_idx--;
         let ok_layer, limit_hit = http_internal::decode_single_dict_encoding(
             tokens[rev_idx][..], res, dict_cache, now_sec, max_decompressed_bytes,
         );
@@ -475,18 +461,12 @@ fn decode_json<T>(res: const Response&) -> T, Error {
 
 // Populates an HTTP response with a plain-text body and Content-Type header.
 fn respond_text(res: Response&, status_code: i32, body_str: const u8[:]) {
-    res.status_code = status_code;
-    set_header(res, "Content-Type", "text/plain; charset=utf-8");
-    res.body.clear();
-    res.body.append(body_str);
+    respond_bytes(res, status_code, body_str, "text/plain; charset=utf-8");
 }
 
 // Populates an HTTP response with a pre-serialized JSON string and Content-Type header.
 fn respond_json_str(res: Response&, status_code: i32, json_str: const u8[:]) {
-    res.status_code = status_code;
-    set_header(res, "Content-Type", "application/json");
-    res.body.clear();
-    res.body.append(json_str);
+    respond_bytes(res, status_code, json_str, "application/json");
 }
 
 // Serializes struct `payload` as a JSON object into the HTTP response body.
@@ -499,10 +479,7 @@ fn respond_json<T>(res: Response&, status_code: i32, payload: const T&) {
 
 // Populates an HTTP response with an HTML body and `text/html; charset=utf-8` Content-Type header.
 fn respond_html(res: Response&, status_code: i32, html_str: const u8[:]) {
-    res.status_code = status_code;
-    set_header(res, "Content-Type", "text/html; charset=utf-8");
-    res.body.clear();
-    res.body.append(html_str);
+    respond_bytes(res, status_code, html_str, "text/html; charset=utf-8");
 }
 
 // Populates an HTTP response with a binary payload and `Content-Type` header.
@@ -555,14 +532,17 @@ fn respond_redirect(
 
 // Appends `field_name` to the `Vary` response header without duplicating
 // existing case-insensitive tokens (RFC 9110 Section 12.5.5).
+fn is_valid_vary_token(clean: const u8[:]) -> bool {
+    if clean == "*" { return true; }
+    for b in clean {
+        guard core::is_tchar(b) else { return false; }
+    }
+    return true;
+}
+
 fn append_vary(res: Response&, field_name: const u8[:]) -> bool {
     let clean = field_name.trim_lws();
-    guard clean.len > 0 else { return false; }
-    if clean != "*" {
-        for b in clean {
-            guard core::is_tchar(b) else { return false; }
-        }
-    }
+    guard clean.len > 0 && is_valid_vary_token(clean) else { return false; }
     let existing = header(res, "Vary").trim_lws();
     if existing == "*" || http_internal::vary_list_contains_token(existing, clean) {
         return true;
