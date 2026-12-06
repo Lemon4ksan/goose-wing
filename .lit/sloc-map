@@ -44,3 +44,16 @@ HeaderBloomFilter_FastMiss | bench | http/headers.goose,http/headers/internal.go
 SFV_Parse_SigInput_Dict | bench | http/sfv.goose,http/sfv_sig_internal.goose,http/sfv_wire_internal.goose | bench/protocol_codec_profiling_benchmark.goose
 HPACK_Encode_Huffman | bench | http2/hpack.goose,http2/hpack_internal.goose,http2/hpack_tables_internal.goose | bench/protocol_codec_profiling_benchmark.goose
 HPACK_Decode_Huffman_Scratch | bench | http2/hpack.goose,http2/hpack_internal.goose,http2/hpack_tables_internal.goose | bench/protocol_codec_profiling_benchmark.goose
+TLS_Record_AES128_Seal_Open_1K | bench | tls/record.goose,tls/record_internal.goose | bench/tls_quic_profiling_benchmark.goose
+TLS_X509_Cert_Parse_Verify | bench | tls/x509.goose,tls/asn1.goose,tls/pki_x509_ext_internal.goose,tls/pki_sig_internal.goose,tls/pki_nc_san_internal.goose,tls/x509_san.goose,tls/x509_chain_internal.goose | bench/tls_quic_profiling_benchmark.goose
+TLS_KeySchedule_Derive_13 | bench | tls/key_schedule.goose | bench/tls_quic_profiling_benchmark.goose
+TLS_Pure_Handshake_Full | bench | tls/backend.goose,tls/backend_pure_internal.goose,tls/backend_pure_hs_internal.goose,tls/handshake.goose | bench/tls_quic_profiling_benchmark.goose
+QUIC_Packet_Header_Protect | bench | quic/packet.goose,quic/packet_internal.goose,rfc/h3_quic.goose | bench/tls_quic_profiling_benchmark.goose
+QUIC_Ack_Frame_Roundtrip | bench | quic/AckFrame.goose,quic/frames.goose,quic/frames_internal.goose | bench/tls_quic_profiling_benchmark.goose
+HTTP2_Frames_Codec | bench | http2/frames.goose,http2/frames_internal.goose,http2/framing.goose | bench/h2_h3_auth_profiling_benchmark.goose
+HTTP2_Server_Session_Turn | bench | http2/server_session.goose,http2/connection.goose,http2/internal.goose | bench/h2_h3_auth_profiling_benchmark.goose
+HTTP3_QPACK_Encode_Decode | bench | http3/qpack.goose,http3/qpack_codec.goose,http3/qpack_internal.goose | bench/h2_h3_auth_profiling_benchmark.goose
+HTTP3_Server_Session_Turn | bench | http3/server_session.goose,http3/framing.goose,http3/stream_internal.goose,http3/internal.goose | bench/h2_h3_auth_profiling_benchmark.goose
+Auth_JWT_Sign_Verify_HS256 | bench | auth/jwt.goose,auth/jwt_core.goose,auth/jwt_internal.goose | bench/h2_h3_auth_profiling_benchmark.goose
+Auth_DPoP_Create_Verify | bench | auth/dpop.goose,auth/dpop_claims.goose,auth/dpop_internal.goose,auth/dpop_leaf_internal.goose,auth/jwk.goose | bench/h2_h3_auth_profiling_benchmark.goose
+HTTP_Sig_Ed25519_Sign_Verify | bench | http/signatures.goose,http/sig_internal.goose | bench/h2_h3_auth_profiling_benchmark.goose
