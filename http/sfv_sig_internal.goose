@@ -14,6 +14,7 @@ namespace http = wing_http;
 // ---- http/sfv.goose internal helpers ----
 
 fn sf_skip_ws(src: const u8[:], pos: i64) -> i64 {
+    guard pos >= 0 else { return pos; }
     var p = pos;
     let n = src.len;
     while p < n && core::is_lws(src[p]) { p += 1; }
@@ -21,6 +22,7 @@ fn sf_skip_ws(src: const u8[:], pos: i64) -> i64 {
 }
 
 fn sf_skip_sp(src: const u8[:], pos: i64) -> i64 {
+    guard pos >= 0 else { return pos; }
     var p = pos;
     let n = src.len;
     while p < n && src[p] == ' ' { p += 1; }
@@ -29,7 +31,7 @@ fn sf_skip_sp(src: const u8[:], pos: i64) -> i64 {
 
 // Parses an RFC 8941 Boolean: ?0 or ?1
 fn sf_parse_boolean(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next: i64&) -> bool {
-    guard pos + 1 < src.len && src[pos] == '?' else { return false; }
+    guard pos >= 0 && pos + 1 < src.len && src[pos] == '?' else { return false; }
     let b = src[pos + 1];
     guard b == '0' || b == '1' else { return false; }
     out_item.kind = http::SfType.Boolean;
@@ -47,7 +49,7 @@ checkfree fn sf_check_escape(src: const u8[:], p: i64) -> bool {
 // Parses an RFC 8941 String: "..." with escaping (\", \\)
 fn sf_parse_string(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next: i64&) -> bool {
     let n = src.len;
-    guard pos < n && src[pos] == '"' else { return false; }
+    guard pos >= 0 && pos < n && src[pos] == '"' else { return false; }
     var p = pos + 1;
     while p < n {
         let ch = src[p];
@@ -70,7 +72,7 @@ fn sf_parse_string(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next
 // Parses an RFC 8941 Byte Sequence: :base64:
 fn sf_parse_binary(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next: i64&) -> bool {
     let n = src.len;
-    guard pos < n && src[pos] == ':' else { return false; }
+    guard pos >= 0 && pos < n && src[pos] == ':' else { return false; }
     var p = pos + 1;
     var eq_count:   i64 = 0;
     var data_count: i64 = 0;
@@ -110,8 +112,8 @@ fn sf_decode_byte_sequence<B>(item: const http::SfItem&, out: B&) -> bool {
     var committed = false;
     defer if !committed { out.clear(); };
 
-    var buf:  u64 = 0;
-    var bits: u64 = 0;
+    var buf:  i64 = 0;
+    var bits: i64 = 0;
     for idx in total {
         let ch = encoded[idx];
         if ch == '=' {
@@ -126,7 +128,7 @@ fn sf_decode_byte_sequence<B>(item: const http::SfItem&, out: B&) -> bool {
         }
         let v = core::base64_val(ch);
         guard v >= 0 else { return false; }
-        buf = ((buf & 0xFF) << 6) | (v as u64);
+        buf = ((buf & 0xFF) << 6) | v;
         bits += 6;
         if bits >= 8 {
             bits -= 8;
@@ -140,7 +142,7 @@ fn sf_decode_byte_sequence<B>(item: const http::SfItem&, out: B&) -> bool {
 // Parses an RFC 8941 Token: starts with alpha or *, followed by tchar, :, /
 fn sf_parse_token(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next: i64&) -> bool {
     let n = src.len;
-    guard pos < n && (core::is_ascii_alpha(src[pos]) || src[pos] == '*') else { return false; }
+    guard pos >= 0 && pos < n && (core::is_ascii_alpha(src[pos]) || src[pos] == '*') else { return false; }
     var p = pos + 1;
     while p < n && (core::is_tchar(src[p]) || src[p] == ':' || src[p] == '/') {
         p += 1;
@@ -160,6 +162,7 @@ fn sf_scan_digits(
     out_count:  i32&,
     out_next:   i64&,
 ) -> bool {
+    guard pos >= 0 else { return false; }
     var p = pos;
     let n = src.len;
     var accum: i64 = 0;
@@ -185,12 +188,11 @@ fn sf_parse_fraction(
     out_item:  http::SfItem&,
     out_next:  i64&,
 ) -> bool {
+    guard dot_pos >= 0 else { return false; }
     var frac_accum: i64 = 0;
     var frac_count: i32 = 0;
     var frac_end:   i64 = 0;
-    let next_p = core::add_sat_i64(dot_pos, 1);
-    let ok = sf_scan_digits(src, next_p, 3, frac_accum, frac_count, frac_end);
-    if !ok {
+    guard sf_scan_digits(src, core::add_sat_i64(dot_pos, 1), 3, frac_accum, frac_count, frac_end) else {
         return false;
     }
     var factor: f64 = 1.0;
@@ -220,31 +222,23 @@ fn sf_parse_fraction(
 
 // Parses an RFC 8941 Integer or Decimal
 fn sf_parse_number(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next: i64&) -> bool {
-    if pos >= src.len {
-        return false;
-    }
+    guard pos >= 0 && pos < src.len else { return false; }
     var p = pos;
     var is_neg = false;
     if src[p] == '-' {
         is_neg = true;
-        p = p + 1;
-        if p >= src.len || !core::is_ascii_digit(src[p]) {
-            return false;
-        }
+        p += 1;
+        guard p < src.len && core::is_ascii_digit(src[p]) else { return false; }
     }
 
     var int_accum:  i64 = 0;
     var int_digits: i32 = 0;
     var int_end:    i64 = 0;
-    if !sf_scan_digits(src, p, 15, int_accum, int_digits, int_end) {
-        return false;
-    }
+    guard sf_scan_digits(src, p, 15, int_accum, int_digits, int_end) else { return false; }
     p = int_end;
 
-    if p < src.len && src[p] == '.' {
-        if int_digits > 12 {
-            return false;
-        }
+    if p >= 0 && p < src.len && src[p] == '.' {
+        guard int_digits <= 12 else { return false; }
         return sf_parse_fraction(src, p, int_accum, is_neg, out_item, out_next);
     }
 
@@ -256,18 +250,11 @@ fn sf_parse_number(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next
 
 // Parses an RFC 9651 Date: @<integer>
 fn sf_parse_date(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next: i64&) -> bool {
-    if pos >= src.len || src[pos] != '@' {
-        return false;
-    }
-    var num_item = http::SfItem { .. };
-    var n_next: i64 = 0;
-    let next_p = pos + 1;
-    if !sf_parse_number(src, next_p, num_item, n_next) || num_item.kind != http::SfType.Integer {
+    guard pos >= 0 && pos < src.len && src[pos] == '@' else { return false; }
+    guard sf_parse_number(src, pos + 1, out_item, out_next) && out_item.kind == http::SfType.Integer else {
         return false;
     }
     out_item.kind = http::SfType.Date;
-    out_item.int_val = num_item.int_val;
-    out_next = n_next;
     return true;
 }
 
@@ -286,21 +273,20 @@ fn sf_step_utf8_dfa(b: u8, state: i64&) -> bool {
 }
 
 fn validate_display_string(raw_str: const u8[:]) -> bool {
+    let total = raw_str.len;
+    guard total >= 0 && total <= 0x7FFFFFF0 else { return false; }
     var state: i64 = 0;
     var i:     i64 = 0;
-    let total = raw_str.len;
     while i < total {
         let b = raw_str[i];
         if b == '%' {
-            guard core::add_sat_i64(i, 2) < total else { return false; }
-            let dec = sf_decode_pct_hex(
-                raw_str[core::add_sat_i64(i, 1)], raw_str[core::add_sat_i64(i, 2)],
-            );
+            guard i + 2 < total else { return false; }
+            let dec = sf_decode_pct_hex(raw_str[i + 1], raw_str[i + 2]);
             guard dec >= 0 && sf_step_utf8_dfa(dec as u8, state) else { return false; }
-            i = core::add_sat_i64(i, 3);
+            i += 3;
         } else {
             guard b >= 0x20 && b <= 0x7E && b != '"' && sf_step_utf8_dfa(b, state) else { return false; }
-            i = core::add_sat_i64(i, 1);
+            i += 1;
         }
     }
     return state == 0;
@@ -309,7 +295,7 @@ fn validate_display_string(raw_str: const u8[:]) -> bool {
 // Parses an RFC 9651 Section 3.3.4 Display String: %"..."
 fn sf_parse_display_string(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next: i64&) -> bool {
     let n = src.len;
-    guard pos + 1 < n && src[pos] == '%' && src[pos + 1] == '"' else { return false; }
+    guard pos >= 0 && pos + 1 < n && src[pos] == '%' && src[pos + 1] == '"' else { return false; }
     let start_idx = pos + 2;
     for p in start_idx..n {
         if src[p] == '"' {
@@ -326,7 +312,7 @@ fn sf_parse_display_string(src: const u8[:], pos: i64, out_item: http::SfItem&, 
 
 // Parses any bare RFC 8941 & RFC 9651 item
 fn sf_parse_bare_item(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next: i64&) -> bool {
-    guard pos < src.len else { return false; }
+    guard pos >= 0 && pos < src.len else { return false; }
     let ch = src[pos];
     if ch == '%' { return sf_parse_display_string(src, pos, out_item, out_next); }
     if ch == '?' { return sf_parse_boolean(src, pos, out_item, out_next); }
@@ -349,45 +335,44 @@ inline fn is_sf_key_char(b: u8) -> bool {
 //   returns: "foo_bar", next_pos = 7, ok = true
 fn sf_parse_key(src: const u8[:], pos: i64) -> const u8[:], i64, bool {
     let n = src.len;
-    guard pos < n else { return "", pos, false; }
+    guard pos >= 0 && pos < n else { return "", pos, false; }
     let first = src[pos];
     guard (first >= 'a' && first <= 'z') || first == '*' else { return "", pos, false; }
     var p = pos + 1;
     while p < n && is_sf_key_char(src[p]) { p += 1; }
-    guard p >= n || src[p] < 'A' || src[p] > 'Z' else { return "", pos, false; }
+    if p < n && src[p] >= 'A' && src[p] <= 'Z' { return "", pos, false; }
     return src[pos..p], p, true;
+}
+
+fn upsert_sf_param(out_params: http::SfParameter[..8]&, param: http::SfParameter) -> bool {
+    for i in out_params.len {
+        if out_params[i].key == param.key {
+            out_params[i] = param;
+            return true;
+        }
+    }
+    return out_params.try_push(param);
 }
 
 // Parses parameters: ;key=val;flag;key2=val2 (RFC 8941 Section 3.1.2: *( ";" *SP parameter ))
 fn sf_parse_parameters(src: const u8[:], pos: i64, out_params: http::SfParameter[..8]&, out_next: i64&) -> bool {
+    guard pos >= 0 else { return false; }
     var p = pos;
     let n = src.len;
     while p < n && src[p] == ';' {
         p = sf_skip_sp(src, p + 1); // skip ';' and *SP
+        guard p >= 0 else { return false; }
         let key, k_next, ok_k = sf_parse_key(src, p);
-        guard ok_k else { return false; }
+        guard ok_k && k_next >= 0 else { return false; }
         p = k_next;
 
         var val_item = http::SfItem { kind: http::SfType.Boolean, bool_val: true };
         if p < n && src[p] == '=' {
             var v_next: i64 = 0;
-            guard sf_parse_bare_item(src, p + 1, val_item, v_next) else { return false; }
+            guard sf_parse_bare_item(src, p + 1, val_item, v_next) && v_next >= 0 else { return false; }
             p = v_next;
         }
-
-        var found_idx: i64 = -1;
-        for i in out_params.len {
-            if out_params[i].key == key {
-                found_idx = i;
-                break;
-            }
-        }
-        let param = http::SfParameter { key: key, item: val_item };
-        if found_idx >= 0 {
-            out_params[found_idx] = param;
-        } else {
-            guard out_params.try_push(param) else { return false; }
-        }
+        guard upsert_sf_param(out_params, http::SfParameter { key: key, item: val_item }) else { return false; }
     }
     out_next = p;
     return true;
@@ -418,18 +403,21 @@ fn sf_parse_inner_list_items(
     inner_items: http::SfItem[..16]&,
     out_next:    i64&,
 ) -> bool {
-    var p = pos + 1; // skip '('
     let n = src.len;
+    guard pos >= 0 && pos < n && src[pos] == '(' else { return false; }
+    var p = pos + 1; // skip '('
+    var item_params: http::SfParameter[..8] = [];
     while p < n {
         p = sf_skip_sp(src, p);
+        guard p >= 0 else { return false; }
         if p < n && src[p] == ')' {
             out_next = p + 1;
             return true;
         }
+        item_params.clear();
         var inner_item = http::SfItem { .. };
-        var in_next:     i64                    = 0;
-        var item_params: http::SfParameter[..8] = [];
-        var params_next: i64                    = 0;
+        var in_next:     i64 = 0;
+        var params_next: i64 = 0;
         guard sf_parse_bare_item(src, p, inner_item, in_next) &&
               sf_parse_parameters(src, in_next, item_params, params_next) &&
               copy_inner_item_params(item_params, inner_item.params) &&
@@ -437,56 +425,33 @@ fn sf_parse_inner_list_items(
             return false;
         }
         p = params_next;
-        guard p < n && (src[p] == ' ' || src[p] == ')') else { return false; }
+        guard p >= 0 && p < n && (src[p] == ' ' || src[p] == ')') else { return false; }
     }
     return false;
 }
 
 // Parses a single dictionary entry value and its parameters
 fn sf_parse_dict_entry_value(src: const u8[:], pos: i64, entry: http::SfDictEntry&, out_next: i64&) -> bool {
+    guard pos >= 0 else { return false; }
     var p = pos;
     if p < src.len && src[p] == '=' {
-        p = p + 1; // skip '='
+        p += 1; // skip '='
         if p < src.len && src[p] == '(' {
-            var in_next: i64 = 0;
-            if !http::sf_parse_inner_list(src, p, entry, in_next) {
-                return false;
-            }
-            p = in_next;
+            guard http::sf_parse_inner_list(src, p, entry, p) else { return false; }
         } else {
-            var item_val = http::SfItem { .. };
-            var v_next: i64 = 0;
-            if !sf_parse_bare_item(src, p, item_val, v_next) {
-                return false;
-            }
-            entry.item = item_val;
-            p = v_next;
+            guard sf_parse_bare_item(src, p, entry.item, p) else { return false; }
         }
     }
-
-    var params_next: i64 = 0;
-    if !sf_parse_parameters(src, p, entry.params, params_next) {
-        return false;
-    }
-    out_next = params_next;
-    return true;
+    return sf_parse_parameters(src, p, entry.params, out_next);
 }
 
 // Parses a single dictionary entry (key[=val][;params])
 fn sf_parse_single_dict_entry(src: const u8[:], pos: i64, entry: http::SfDictEntry&, out_next: i64&) -> bool {
     let key, k_next, ok_k = sf_parse_key(src, pos);
-    if !ok_k {
-        return false;
-    }
+    guard ok_k else { return false; }
     entry.key = key;
     entry.item = http::SfItem { kind: http::SfType.Boolean, bool_val: true };
-
-    var val_next: i64 = 0;
-    if !sf_parse_dict_entry_value(src, k_next, entry, val_next) {
-        return false;
-    }
-    out_next = val_next;
-    return true;
+    return sf_parse_dict_entry_value(src, k_next, entry, out_next);
 }
 
 // RFC 8941 Section 3.2.2: Duplicate dictionary keys overwrite the existing member in place.
@@ -502,24 +467,13 @@ fn upsert_sf_dict_entry(out_entries: http::SfDictEntry[..16]&, entry: http::SfDi
 
 // Helper: parses a single list entry (bare item or inner list)
 fn sf_parse_single_list_entry(src: const u8[:], pos: i64, p_item: http::SfParameterizedItem&, out_next: i64&) -> bool {
+    guard pos >= 0 else { return false; }
     var i_next: i64 = 0;
     if pos < src.len && src[pos] == '(' {
         p_item.is_inner_list = true;
-        if !sf_parse_inner_list_items(src, pos, p_item.inner_items, i_next) {
-            return false;
-        }
+        guard sf_parse_inner_list_items(src, pos, p_item.inner_items, i_next) else { return false; }
     } else {
-        var item = http::SfItem { .. };
-        if !sf_parse_bare_item(src, pos, item, i_next) {
-            return false;
-        }
-        p_item.item = item;
+        guard sf_parse_bare_item(src, pos, p_item.item, i_next) else { return false; }
     }
-
-    var params_next: i64 = 0;
-    if !sf_parse_parameters(src, i_next, p_item.params, params_next) {
-        return false;
-    }
-    out_next = params_next;
-    return true;
+    return sf_parse_parameters(src, i_next, p_item.params, out_next);
 }
