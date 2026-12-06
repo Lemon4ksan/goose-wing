@@ -344,6 +344,32 @@ fn collect_initial_tls_handshake(
     return 0;
 }
 
+inline fn is_shutdown_probe_prefix(in_buf: const u8[:], hs_len: i64) -> bool {
+    guard hs_len == 0 && in_buf.len >= 5 && in_buf[..5] == "GET /" else { return false; }
+    return in_buf.len < 14 || in_buf[..14] == "GET /shutdown ";
+}
+
+// Reads up to the current TLS record boundary so trailing records (such as an immediate
+// middlebox ChangeCipherSpec) remain unread on `conn` for `tls::server_handshake_with_ch`.
+fn recv_initial_tls_chunk(
+    conn:   i64,
+    chunk:  u8[..4096]&,
+    in_buf: const u8[:],
+    hs_len: i64,
+) -> i32 {
+    var recv_cap: i32 = 4096;
+    if in_buf.len < 5 {
+        recv_cap = core::sub_sat_i64(5, in_buf.len) as i32;
+    } else if !is_shutdown_probe_prefix(in_buf, hs_len) {
+        let rlen = core::read_be_u16(in_buf, 3) as i64;
+        let tot = core::add_sat_i64(5, rlen);
+        guard rlen > 0 && rlen <= 16384 && in_buf.len < tot else { return -1; }
+        recv_cap = min(4096, core::sub_sat_i64(tot, in_buf.len)) as i32;
+    }
+    chunk.clear();
+    return net::tcp_recv(conn, chunk, recv_cap, 500);
+}
+
 fn handle_tls_connection(
     conn:    i64,
     server:  server::HttpServer&,
@@ -356,8 +382,7 @@ fn handle_tls_connection(
     var chunk:    u8[..4096]  = [];
 
     while true {
-        chunk.clear();
-        let recvd = net::tcp_recv(conn, chunk, 4096, 500);
+        let recvd = recv_initial_tls_chunk(conn, chunk, in_buf[..], hs_buf.len);
         if recvd == -2 { continue; }
         if recvd <= 0 { break; }
         in_buf.append(chunk[..recvd]);

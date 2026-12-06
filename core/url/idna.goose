@@ -6,23 +6,23 @@ namespace wing_core;
 
 import std;
 
-const PUNYCODE_BASE:         u64 = 36;
-const PUNYCODE_TMIN:         u64 = 1;
-const PUNYCODE_TMAX:         u64 = 26;
-const PUNYCODE_SKEW:         u64 = 38;
-const PUNYCODE_DAMP:         u64 = 700;
-const PUNYCODE_INITIAL_BIAS: u64 = 72;
-const PUNYCODE_INITIAL_N:    u64 = 128;
+const PUNYCODE_BASE:         u32 = 36;
+const PUNYCODE_TMIN:         u32 = 1;
+const PUNYCODE_TMAX:         u32 = 26;
+const PUNYCODE_SKEW:         u32 = 38;
+const PUNYCODE_DAMP:         u32 = 700;
+const PUNYCODE_INITIAL_BIAS: u32 = 72;
+const PUNYCODE_INITIAL_N:    u32 = 128;
 const PUNYCODE_DIGITS: u8[36] = [
     'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
     'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
 ];
 
-fn punycode_adapt(delta_in: u64, numpoints: u64, firsttime: bool) -> u64 {
+fn punycode_adapt(delta_in: u32, numpoints: u32, firsttime: bool) -> u32 {
     let d0 = if firsttime { delta_in / PUNYCODE_DAMP } else { delta_in >> 1 };
     var delta = d0 + (d0 / max(numpoints, 1));
-    var k: u64 = 0;
+    var k: u32 = 0;
     while delta > 455 {
         delta /= 35;
         k += PUNYCODE_BASE;
@@ -30,7 +30,7 @@ fn punycode_adapt(delta_in: u64, numpoints: u64, firsttime: bool) -> u64 {
     return k + ((36 * delta) / (delta + PUNYCODE_SKEW));
 }
 
-fn punycode_emit_delta(q_in: u64, bias: u64, out_ace: u8[..63]&) -> bool {
+fn punycode_emit_delta(q_in: u32, bias: u32, out_ace: u8[..63]&) -> bool {
     var q = q_in;
     var k = PUNYCODE_BASE;
     while true {
@@ -44,21 +44,30 @@ fn punycode_emit_delta(q_in: u64, bias: u64, out_ace: u8[..63]&) -> bool {
         if q < t { break; }
         let base_minus_t = PUNYCODE_BASE - t;
         let q_minus_t = q - t;
-        let digit = min(t + (q_minus_t % base_minus_t), 35) as i64;
+        let digit = min(t + (q_minus_t % base_minus_t), 35);
         guard out_ace.try_push(PUNYCODE_DIGITS[digit]) else { return false; }
         q = q_minus_t / base_minus_t;
         k += PUNYCODE_BASE;
     }
-    return out_ace.try_push(PUNYCODE_DIGITS[min(q, 35) as i64]);
+    return out_ace.try_push(PUNYCODE_DIGITS[min(q, 35)]);
 }
 
-fn punycode_extract_codepoints(utf8_label: const u8[:], cps: u64[..63]&, has_non_ascii: bool&) -> bool {
+inline fn has_valid_punycode_hyphens(cps: const u32[:], check_ext: bool) -> bool {
+    let hyphen: u32 = '-';
+    guard cps.len > 0 && cps[0] != hyphen && cps[cps.len - 1] != hyphen else { return false; }
+    if check_ext && cps.len >= 4 {
+        if cps[2] == hyphen && cps[3] == hyphen { return false; }
+    }
+    return true;
+}
+
+fn punycode_extract_codepoints(utf8_label: const u8[:], cps: u32[..63]&, has_non_ascii: bool&) -> bool {
     var idx: i64 = 0;
     let total = utf8_label.len;
     while idx < total {
         let cp, sz, ok = decode_utf8(utf8_label[idx..]);
         guard ok && sz > 0 else { return false; }
-        var norm_cp = cp as u64;
+        var norm_cp = cp as u32;
         if norm_cp < 0x80 {
             let b = norm_cp as u8;
             guard is_ascii_alphanumeric(b) || b == '-' else { return false; }
@@ -70,17 +79,11 @@ fn punycode_extract_codepoints(utf8_label: const u8[:], cps: u64[..63]&, has_non
         guard cps.try_push(norm_cp) else { return false; }
         idx += sz;
     }
-    guard cps.len > 0 else { return false; }
-    let hyphen = '-' as u64;
-    guard cps[0] != hyphen && cps[cps.len - 1] != hyphen else { return false; }
-    if has_non_ascii && cps.len >= 4 && cps[2] == hyphen && cps[3] == hyphen {
-        return false;
-    }
-    return true;
+    return has_valid_punycode_hyphens(cps[..], has_non_ascii);
 }
 
-fn punycode_copy_basic_codepoints(cps: const u64[:], out_ace: u8[..63]&) -> u64, bool {
-    var basic_count: u64 = 0;
+fn punycode_copy_basic_codepoints(cps: const u32[:], out_ace: u8[..63]&) -> u32, bool {
+    var basic_count: u32 = 0;
     for c in cps {
         if c < 0x80 {
             guard out_ace.try_push(c as u8) else { return 0, false; }
@@ -93,8 +96,8 @@ fn punycode_copy_basic_codepoints(cps: const u64[:], out_ace: u8[..63]&) -> u64,
     return basic_count, true;
 }
 
-fn punycode_find_next_min_cp(cps: const u64[:], n: u64) -> u64 {
-    var m: u64 = 0xFFFFFFFF;
+fn punycode_find_next_min_cp(cps: const u32[:], n: u32) -> u32 {
+    var m: u32 = 0xFFFFFFFF;
     for c in cps {
         if c >= n && c < m { m = c; }
     }
@@ -102,18 +105,18 @@ fn punycode_find_next_min_cp(cps: const u64[:], n: u64) -> u64 {
 }
 
 fn punycode_step_non_basic(
-    cps:         const u64[:],
-    n:           u64,
-    basic_count: u64,
-    delta:       u64&,
-    bias:        u64&,
-    h:           u64&,
+    cps:         const u32[:],
+    n:           u32,
+    basic_count: u32,
+    delta:       u32&,
+    bias:        u32&,
+    h:           u32&,
     out_ace:     u8[..63]&,
 ) -> bool {
     for c in cps {
         if c < n {
+            guard delta < 0xFFFFFFFF else { return false; }
             delta += 1;
-            guard delta <= 0xFFFFFFFF else { return false; }
         } else if c == n {
             guard punycode_emit_delta(delta, bias, out_ace) else { return false; }
             let next_h = h + 1;
@@ -125,25 +128,24 @@ fn punycode_step_non_basic(
     return true;
 }
 
-fn punycode_encode_non_ascii_cps(cps: const u64[:], out_ace: u8[..63]&) -> bool {
+fn punycode_encode_non_ascii_cps(cps: const u32[:], out_ace: u8[..63]&) -> bool {
     out_ace.clear();
     guard out_ace.try_append("xn--") else { return false; }
     let basic_count, ok_basic = punycode_copy_basic_codepoints(cps, out_ace);
     guard ok_basic else { return false; }
 
     var n = PUNYCODE_INITIAL_N;
-    var delta: u64 = 0;
+    var delta: u32 = 0;
     var bias = PUNYCODE_INITIAL_BIAS;
     var h = basic_count;
-    let total_cp = cps.len as u64;
+    let total_cp = cps.len as u32;
     while h < total_cp {
         let m = punycode_find_next_min_cp(cps, n);
-        delta = add_sat_u64(delta, mul_sat_u64(m - n, h + 1));
-        guard delta <= 0xFFFFFFFF else { return false; }
+        guard m >= n && (m - n) <= (0xFFFFFFFF - delta) / (h + 1) else { return false; }
+        delta += (m - n) * (h + 1);
         n = m;
-        guard punycode_step_non_basic(cps, n, basic_count, delta, bias, h, out_ace) else {
-            return false;
-        }
+        guard punycode_step_non_basic(cps, n, basic_count, delta, bias, h, out_ace) else { return false; }
+        guard delta < 0xFFFFFFFF else { return false; }
         delta += 1;
         n += 1;
     }
@@ -158,7 +160,7 @@ fn punycode_encode_non_ascii_cps(cps: const u64[:], out_ace: u8[..63]&) -> bool 
 fn punycode_encode_label(utf8_label: const u8[:], out_ace: u8[..63]&) -> bool {
     out_ace.clear();
     guard utf8_label.len > 0 && validate_utf8(utf8_label) else { return false; }
-    var cps: u64[..63] = [];
+    var cps: u32[..63] = [];
     var has_non_ascii = false;
     guard punycode_extract_codepoints(utf8_label, cps, has_non_ascii) else { return false; }
     if !has_non_ascii {
@@ -186,6 +188,7 @@ fn punycode_encode_label(utf8_label: const u8[:], out_ace: u8[..63]&) -> bool {
 // Example:
 //   domain = "www.ck", start = 0 -> returns 3
 fn scan_domain_label_end(domain: const u8[:], start: i64) -> i64 {
+    guard start >= 0 && start <= domain.len else { return domain.len; }
     let rel = index_of_byte(domain[start..], '.');
     return if rel >= 0 { start + rel } else { domain.len };
 }
@@ -244,23 +247,24 @@ fn is_valid_punycode_basic_prefix(prefix: const u8[:]) -> bool {
 fn punycode_decode_delta(
     ace_body: const u8[:],
     pos:      i64&,
-    i:        u64&,
-    bias:     u64,
+    i:        u32&,
+    bias:     u32,
 ) -> bool {
     let saved_pos = pos;
     let saved_i = i;
     var committed = false;
     defer if !committed { pos = saved_pos; i = saved_i; };
 
-    var w: u64 = 1;
+    var w: u32 = 1;
     var k = PUNYCODE_BASE;
     let body_len = ace_body.len;
+    var p = pos;
     while true {
-        guard pos < body_len else { return false; }
-        let d_raw = punycode_base36_digit(ace_body[pos]);
+        guard p >= 0 && p < body_len else { return false; }
+        let d_raw = punycode_base36_digit(ace_body[p]);
         guard d_raw >= 0 else { return false; }
-        let d = d_raw as u64;
-        pos += 1;
+        let d = d_raw as u32;
+        p += 1;
 
         guard d <= (0xFFFFFFFF - i) / w else { return false; }
         i += d * w;
@@ -279,11 +283,12 @@ fn punycode_decode_delta(
         w *= base_minus_t;
         k += PUNYCODE_BASE;
     }
+    pos = p;
     committed = true;
     return true;
 }
 
-inline fn is_valid_decoded_non_ascii_scalar(cp: u64) -> bool {
+inline fn is_valid_decoded_non_ascii_scalar(cp: u32) -> bool {
     guard cp > 0x9F && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF) else { return false; }
     guard (cp & 0xFFFE) != 0xFFFE && !(cp >= 0xFDD0 && cp <= 0xFDEF) else { return false; }
     guard cp != 0x00AD && cp != 0xFFFD && cp != 0xFEFF else { return false; }
@@ -292,7 +297,7 @@ inline fn is_valid_decoded_non_ascii_scalar(cp: u64) -> bool {
         (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F));
 }
 
-inline fn insert_punycode_cp(u_cps: u64[..63]&, idx: i64, cp: u64) -> bool {
+inline fn insert_punycode_cp(u_cps: u32[..63]&, idx: i64, cp: u32) -> bool {
     guard idx >= 0 && idx <= u_cps.len && u_cps.len < 63 else { return false; }
     guard u_cps.try_push(0) else { return false; }
     var k = u_cps.len - 1;
@@ -300,14 +305,15 @@ inline fn insert_punycode_cp(u_cps: u64[..63]&, idx: i64, cp: u64) -> bool {
         u_cps[k] = u_cps[k - 1];
         k -= 1;
     }
+    guard idx < u_cps.len else { return false; }
     u_cps[idx] = cp;
     return true;
 }
 
-fn push_punycode_basic_cps(prefix: const u8[:], u_cps: u64[..63]&) -> bool {
+fn push_punycode_basic_cps(prefix: const u8[:], u_cps: u32[..63]&) -> bool {
     guard is_valid_punycode_basic_prefix(prefix) else { return false; }
     for b in prefix {
-        guard u_cps.try_push(b as u64) else { return false; }
+        guard u_cps.try_push(b as u32) else { return false; }
     }
     return true;
 }
@@ -325,9 +331,9 @@ fn is_valid_punycode_ace_body(ace_body: const u8[:]) -> bool {
     let delim = last_index_of_byte(ace_body, '-');
     // RFC 3492 Section 3.1: Delimiter '-' MUST NOT appear at index 0 with empty basic-char prefix.
     guard delim != 0 else { return false; }
-    let basic_len = max(0, delim) as u64;
-    var u_cps: u64[..63] = [];
-    if delim > 0 {
+    let basic_len = max(0, delim) as u32;
+    var u_cps: u32[..63] = [];
+    if delim > 0 && delim < body_len {
         guard push_punycode_basic_cps(ace_body[..delim], u_cps) else { return false; }
     }
     var pos = max(0, delim + 1);
@@ -335,7 +341,7 @@ fn is_valid_punycode_ace_body(ace_body: const u8[:]) -> bool {
 
     var out_len = basic_len;
     var n = PUNYCODE_INITIAL_N;
-    var i: u64 = 0;
+    var i: u32 = 0;
     var bias = PUNYCODE_INITIAL_BIAS;
 
     while pos < body_len {
@@ -345,20 +351,14 @@ fn is_valid_punycode_ace_body(ace_body: const u8[:]) -> bool {
         guard next_len <= 63 else { return false; }
         bias = punycode_adapt(i - oldi, next_len, oldi == 0);
         let q_n = i / next_len;
-        guard q_n <= 0x10FFFF - n else { return false; }
+        guard n <= 0x10FFFF && q_n <= 0x10FFFF - n else { return false; }
         n += q_n;
         guard is_valid_decoded_non_ascii_scalar(n) else { return false; }
-        let ins_idx = (i % next_len) as i64;
-        guard insert_punycode_cp(u_cps, ins_idx, n) else { return false; }
+        guard insert_punycode_cp(u_cps, i % next_len, n) else { return false; }
         i = (i % next_len) + 1;
         out_len = next_len;
     }
-    guard out_len > basic_len && u_cps.len > 0 else { return false; }
-    let hyphen = '-' as u64;
-    guard u_cps[0] != hyphen && u_cps[u_cps.len - 1] != hyphen else { return false; }
-    if u_cps.len >= 4 && u_cps[2] == hyphen && u_cps[3] == hyphen {
-        return false;
-    }
+    guard out_len > basic_len && has_valid_punycode_hyphens(u_cps[..], true) else { return false; }
     var re_ace: u8[..63] = [];
     guard punycode_encode_non_ascii_cps(u_cps[..], re_ace) else { return false; }
     return re_ace.len == 4 + body_len && re_ace[4..].eq_ascii_fold(ace_body);
@@ -372,7 +372,8 @@ fn validate_punycode_label(label: const u8[:]) -> bool {
     for b in label {
         guard is_ascii_alphanumeric(b) || b == '-' else { return false; }
     }
-    guard label.len >= 4 && label[2] == '-' && label[3] == '-' else { return true; }
+    if label.len < 4 { return true; }
+    guard label[2] == '-' && label[3] == '-' else { return true; }
     let ace_body, is_xn = strip_prefix_fold(label, "xn--");
     guard is_xn else { return false; }
     return is_valid_punycode_ace_body(ace_body);
@@ -387,7 +388,10 @@ fn validate_idna_domain_bounds(domain: const u8[:]) -> bool {
     var start: i64 = 0;
     while start < total {
         let dot_pos = scan_domain_label_end(domain, start);
-        guard dot_pos > start && validate_punycode_label(domain[start..dot_pos]) else { return false; }
+        guard dot_pos > start && dot_pos <= total &&
+              validate_punycode_label(domain[start..dot_pos]) else {
+            return false;
+        }
         if dot_pos == total { break; }
         start = dot_pos + 1;
     }
@@ -405,7 +409,8 @@ fn validate_host_punycode_labels(host_str: const u8[:]) -> bool {
     var start: i64 = 0;
     while start < total {
         let dot_pos = scan_domain_label_end(trimmed, start);
-        guard dot_pos > start && validate_punycode_label(trimmed[start..dot_pos]) else {
+        guard dot_pos > start && dot_pos <= total &&
+              validate_punycode_label(trimmed[start..dot_pos]) else {
             return false;
         }
         if dot_pos == total { break; }

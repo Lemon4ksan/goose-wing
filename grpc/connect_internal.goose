@@ -61,41 +61,40 @@ fn percent_decode_connect_component<B>(src: const u8[:], out: B&, max_out: u64) 
     var committed = false;
     defer if !committed { out.clear(); };
     out.clear();
+    let total = src.len;
     var idx: i64 = 0;
-    while idx < src.len {
+    while idx < total {
         guard (out.len as u64) < max_out else { return grpc::StatusCode.ResourceExhausted; }
         let b = src[idx];
         if b != '%' {
             guard out.try_push(b) else { return grpc::StatusCode.ResourceExhausted; }
-            idx = core::add_sat_i64(idx, 1);
+            idx += 1;
             continue;
         }
-        let i1 = core::add_sat_i64(idx, 1);
-        let i2 = core::add_sat_i64(idx, 2);
-        guard i2 < src.len else { return grpc::StatusCode.InvalidArgument; }
-        let hi = core::hex_digit_to_val(src[i1]);
-        let lo = core::hex_digit_to_val(src[i2]);
+        guard idx + 2 < total else { return grpc::StatusCode.InvalidArgument; }
+        let hi = core::hex_digit_to_val(src[idx + 1]);
+        let lo = core::hex_digit_to_val(src[idx + 2]);
         guard hi >= 0 && lo >= 0 else { return grpc::StatusCode.InvalidArgument; }
-        let decoded = (core::shl_sat_u64(hi as u64, 4) | (lo as u64)) as u8;
+        let decoded = ((hi << 4) | lo) as u8;
         guard out.try_push(decoded) else { return grpc::StatusCode.ResourceExhausted; }
-        idx = core::add_sat_i64(idx, 3);
+        idx += 3;
     }
     committed = true;
     return grpc::StatusCode.Ok;
 }
 
 inline fn is_valid_percent_encoded_component(src: const u8[:]) -> bool {
+    let total = src.len;
     var idx: i64 = 0;
-    while idx < src.len {
+    while idx < total {
         if src[idx] == '%' {
-            let i2 = core::add_sat_i64(idx, 2);
-            guard i2 < src.len else { return false; }
-            let hi = core::hex_digit_to_val(src[core::add_sat_i64(idx, 1)]);
-            let lo = core::hex_digit_to_val(src[i2]);
+            guard idx + 2 < total else { return false; }
+            let hi = core::hex_digit_to_val(src[idx + 1]);
+            let lo = core::hex_digit_to_val(src[idx + 2]);
             guard hi >= 0 && lo >= 0 else { return false; }
-            idx = core::add_sat_i64(idx, 3);
+            idx += 3;
         } else {
-            idx = core::add_sat_i64(idx, 1);
+            idx += 1;
         }
     }
     return true;
@@ -140,18 +139,13 @@ fn apply_connect_query_param(
         return grpc::StatusCode.Ok;
     }
     if k == "message" {
-        let max_msg_u64: u64 = rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE;
-        let max_raw = core::mul_sat_u64(max_msg_u64, 3);
-        guard (raw_v.len as u64) <= max_raw else {
-            return grpc::StatusCode.ResourceExhausted;
-        }
+        let max_raw = (rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE as i64) * 3;
+        guard raw_v.len <= max_raw else { return grpc::StatusCode.ResourceExhausted; }
         msg_start = val_start;
         msg_end = val_end;
         return grpc::StatusCode.Ok;
     }
-    guard is_valid_percent_encoded_component(raw_v) else {
-        return grpc::StatusCode.InvalidArgument;
-    }
+    guard is_valid_percent_encoded_component(raw_v) else { return grpc::StatusCode.InvalidArgument; }
     return grpc::StatusCode.Ok;
 }
 
@@ -240,27 +234,22 @@ fn scan_connect_query_pairs(
     msg_start:  i64&,
     msg_end:    i64&,
 ) -> grpc::StatusCode {
-    var pos: i64 = 0;
-    while pos < rem_in.len {
-        let sub = rem_in[pos..];
-        let amp_rel = sub.index_of_byte('&');
-        let pair_end = if amp_rel >= 0 { core::add_sat_i64(pos, amp_rel) } else { rem_in.len };
-        let item = rem_in[pos..pair_end];
-        let eq_rel = item.index_of_byte('=');
-        if eq_rel >= 0 {
-            let val_start = core::add_sat_i64(pos, core::add_sat_i64(eq_rel, 1));
+    var rem = rem_in;
+    var off: i64 = 0;
+    while rem.len > 0 {
+        let item, rest, has_amp = rem.split_once_byte('&');
+        let raw_k, raw_v, has_eq = item.split_once_byte('=');
+        if has_eq {
+            let val_start = off + raw_k.len + 1;
+            let pair_end = off + item.len;
             let st = apply_connect_query_param(
-                item[..eq_rel],
-                rem_in[val_start..pair_end],
-                val_start,
-                pair_end,
-                out_params,
-                msg_start,
-                msg_end,
+                raw_k, raw_v, val_start, pair_end, out_params, msg_start, msg_end,
             );
             guard st == grpc::StatusCode.Ok else { return st; }
         }
-        pos = if amp_rel >= 0 { core::add_sat_i64(pair_end, 1) } else { rem_in.len };
+        if !has_amp { break; }
+        off += item.len + 1;
+        rem = rest;
     }
     guard out_params.has_version && out_params.encoding.len > 0 else {
         return grpc::StatusCode.InvalidArgument;
@@ -284,8 +273,8 @@ fn append_connect_json_quoted<B>(raw: const u8[:], out: B&) -> bool {
 }
 
 inline fn has_prior_trailer_key_fold(trailers: const http::HeaderMap&, limit_idx: i64, key: const u8[:]) -> bool {
-    for j in limit_idx {
-        let e .= trailers.entries[j];
+    let lim = min(max(limit_idx, 0), trailers.entries.len);
+    for &e in trailers.entries[..lim] {
         if http::entry_name(trailers, e).eq_ascii_fold(key) {
             return true;
         }
@@ -299,11 +288,10 @@ fn append_connect_trailer_value_array<B>(
     key:       const u8[:],
     json_buf:  B&,
 ) -> bool {
+    guard start_idx >= 0 && start_idx <= trailers.entries.len else { return false; }
     guard json_buf.try_push('[') else { return false; }
     var first_val = true;
-    var j = start_idx;
-    while j < trailers.entries.len {
-        let e .= trailers.entries[j];
+    for &e in trailers.entries[start_idx..] {
         if http::entry_name(trailers, e).eq_ascii_fold(key) {
             if !first_val {
                 guard json_buf.try_push(',') else { return false; }
@@ -311,7 +299,6 @@ fn append_connect_trailer_value_array<B>(
             guard append_connect_json_quoted(http::entry_value(trailers, e), json_buf) else { return false; }
             first_val = false;
         }
-        j = core::add_sat_i64(j, 1);
     }
     return json_buf.try_push(']');
 }
@@ -485,7 +472,9 @@ fn dispatch_connect_error_field<B>(
             return;
         }
         let take_len = clamp_utf8_prefix_len(full_msg[..], out_msg.cap);
-        let _ = out_msg.try_set(full_msg[..take_len]);
+        if take_len >= 0 && take_len <= full_msg.len {
+            let _ = out_msg.try_set(full_msg[..take_len]);
+        }
         return;
     }
     if field_key == "details" {
@@ -537,11 +526,13 @@ fn is_connect_get_request(req: const http::Request&) -> bool {
     var key_buf: u8[..16] = [];
     while true {
         let item, ok_tok = core::token_next(tok);
-        if !ok_tok { break; }
+        guard ok_tok else { return false; }
         let k, _, ok_eq = item.split_once_byte('=');
-        if !ok_eq { continue; }
+        guard ok_eq else { continue; }
         if k == "connect" { return true; }
-        if percent_decode_connect_component(k, key_buf, 16) == grpc::StatusCode.Ok && key_buf[..] == "connect" {
+        if k.contains_byte('%') &&
+            percent_decode_connect_component(k, key_buf, 16) == grpc::StatusCode.Ok &&
+            key_buf[..] == "connect" {
             return true;
         }
     }

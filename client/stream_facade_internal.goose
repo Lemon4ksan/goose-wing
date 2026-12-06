@@ -50,41 +50,35 @@ inline fn has_chunk_buf_space(_buf: const u8[>..]&, needed: i64) -> bool {
 }
 
 inline fn count_chunk_hex_digits(len_val: i64) -> i64 {
-    var v = len_val;
-    var digits: i64 = 0;
-    while v > 0 {
-        v = v >> 4;
-        digits = core::add_sat_i64(digits, 1);
-    }
-    return max(digits, 1);
+    if len_val <= 0 { return 1; }
+    return ((63 - clz(len_val as u64)) >> 2) + 1;
 }
 
-inline fn measure_chunked_payload_wire_len(
+fn measure_chunked_payload_wire_len(
     body:       const u8[:],
     trailers:   const http::HeaderMap&,
     chunk_size: i64,
 ) -> i64 {
     let step = if chunk_size > 0 { chunk_size } else { 4096 };
-    var total: i64 = 0;
-    if body.len > 0 {
-        var offset: i64 = 0;
-        while offset < body.len {
-            let end_off = min(core::add_sat_i64(offset, step), body.len);
-            let c_len = core::sub_sat_i64(end_off, offset);
-            let hex_digits = count_chunk_hex_digits(c_len);
-            let frame_len = core::add_sat_i64(hex_digits, core::add_sat_i64(c_len, 4));
-            total = core::add_sat_i64(total, frame_len);
-            offset = end_off;
-        }
+    var total: i64 = 5;
+    let full_chunks = div_euclid(body.len, step);
+    let rem = body.len % step;
+    if full_chunks > 0 {
+        let full_frame_len = core::add_sat_i64(count_chunk_hex_digits(step), core::add_sat_i64(step, 4));
+        total = core::add_sat_i64(
+            total,
+            core::mul_sat_u64(full_chunks as u64, full_frame_len as u64) as i64,
+        );
     }
-    total = core::add_sat_i64(total, 5);
+    if rem > 0 {
+        total = core::add_sat_i64(total, core::add_sat_i64(count_chunk_hex_digits(rem), core::add_sat_i64(rem, 4)));
+    }
     for &e in trailers.entries {
         let tname = http::entry_name(trailers, e);
         let tval = http::entry_value(trailers, e);
         if http::is_valid_header_name(tname) && http::is_valid_header_value(tval) &&
             !rfc::is_disallowed_trailer_field(tname) {
-            let tr_len = core::add_sat_i64(tname.len, core::add_sat_i64(tval.len, 4));
-            total = core::add_sat_i64(total, tr_len);
+            total += tname.len + tval.len + 4;
         }
     }
     return total;
@@ -95,21 +89,26 @@ fn append_trailer_item(trailers: http::HeaderMap&, name: const u8[:], val: const
     return http::append_header(trailers, name, val);
 }
 
+fn set_chunk_decode_error(dec: client::ChunkedStreamDecoder&, err: http::ChunkedDecodeError) -> bool {
+    dec.state = client::ChunkedStreamState.Error;
+    dec.error_code = err;
+    return false;
+}
+
 fn step_chunk_size_line(dec: client::ChunkedStreamDecoder&, b: u8) -> bool {
     dec.bytes_consumed_total = core::add_sat_u64(dec.bytes_consumed_total, 1);
     if b == '\n' {
-        let last_idx = core::sub_sat_i64(dec.line_buf.len, 1);
-        guard dec.line_buf.len > 0 && dec.line_buf[last_idx] == '\r' else {
-            dec.state = client::ChunkedStreamState.Error;
-            dec.error_code = http::ChunkedDecodeError.BareLfInChunkSize;
-            return false;
+        guard dec.line_buf.len > 0 else {
+            return set_chunk_decode_error(dec, http::ChunkedDecodeError.BareLfInChunkSize);
+        }
+        let last_idx = dec.line_buf.len - 1;
+        guard dec.line_buf[last_idx] == '\r' else {
+            return set_chunk_decode_error(dec, http::ChunkedDecodeError.BareLfInChunkSize);
         }
         let size_line = dec.line_buf[..last_idx];
         let csize, parse_err = http::parse_chunk_size_hex(size_line);
         guard parse_err == http::ChunkedDecodeError.None else {
-            dec.state = client::ChunkedStreamState.Error;
-            dec.error_code = parse_err;
-            return false;
+            return set_chunk_decode_error(dec, parse_err);
         }
         dec.line_buf.clear();
         dec.expected_chunk_size = csize;
@@ -123,9 +122,7 @@ fn step_chunk_size_line(dec: client::ChunkedStreamDecoder&, b: u8) -> bool {
         return true;
     }
     guard dec.line_buf.try_push(b) else {
-        dec.state = client::ChunkedStreamState.Error;
-        dec.error_code = http::ChunkedDecodeError.InvalidChunkExtension;
-        return false;
+        return set_chunk_decode_error(dec, http::ChunkedDecodeError.InvalidChunkExtension);
     }
     return true;
 }
@@ -137,30 +134,28 @@ fn step_chunk_data_crlf(dec: client::ChunkedStreamDecoder&, b: u8) -> bool {
             dec.crlf_step = 1;
             return true;
         }
-        dec.state = client::ChunkedStreamState.Error;
-        dec.error_code = if b == '\n' {
+        let err = if b == '\n' {
             http::ChunkedDecodeError.BareLfInChunkData
         } else {
             http::ChunkedDecodeError.MalformedChunkEnding
         };
-        return false;
+        return set_chunk_decode_error(dec, err);
     }
     if b == '\n' {
         dec.state = client::ChunkedStreamState.ChunkSizeLine;
         dec.crlf_step = 0;
         return true;
     }
-    dec.state = client::ChunkedStreamState.Error;
-    dec.error_code = http::ChunkedDecodeError.MalformedChunkEnding;
-    return false;
+    return set_chunk_decode_error(dec, http::ChunkedDecodeError.MalformedChunkEnding);
 }
 
 fn process_trailer_line(dec: client::ChunkedStreamDecoder&) -> bool {
-    let last_idx = core::sub_sat_i64(dec.line_buf.len, 1);
-    guard dec.line_buf.len > 0 && dec.line_buf[last_idx] == '\r' else {
-        dec.state = client::ChunkedStreamState.Error;
-        dec.error_code = http::ChunkedDecodeError.BareLfInTrailer;
-        return false;
+    guard dec.line_buf.len > 0 else {
+        return set_chunk_decode_error(dec, http::ChunkedDecodeError.BareLfInTrailer);
+    }
+    let last_idx = dec.line_buf.len - 1;
+    guard dec.line_buf[last_idx] == '\r' else {
+        return set_chunk_decode_error(dec, http::ChunkedDecodeError.BareLfInTrailer);
     }
     let tr_line = dec.line_buf[..last_idx];
 
@@ -172,26 +167,19 @@ fn process_trailer_line(dec: client::ChunkedStreamDecoder&) -> bool {
 
     let next_count_i64 = core::add_sat_i64(dec.trailer_count, 1);
     let next_bytes = core::add_sat_i64(dec.total_trailer_bytes, tr_line.len);
-    let col_idx = tr_line.index_of_byte(':');
-    guard next_count_i64 <= 16 && next_bytes <= 4096 && col_idx > 0 else {
-        dec.state = client::ChunkedStreamState.Error;
-        dec.error_code = http::ChunkedDecodeError.DisallowedTrailer;
-        return false;
+    let hname, hval_raw, has_col = tr_line.split_once_byte(':');
+    guard next_count_i64 <= 16 && next_bytes <= 4096 && has_col && hname.len > 0 else {
+        return set_chunk_decode_error(dec, http::ChunkedDecodeError.DisallowedTrailer);
     }
 
-    let hname = tr_line[..col_idx];
-    let hval = tr_line[core::add_sat_i64(col_idx, 1)..].trim_lws();
+    let hval = hval_raw.trim_lws();
     if !http::is_valid_header_name(hname) || !http::is_valid_header_value(hval) ||
         rfc::is_disallowed_trailer_field(hname) {
-        dec.state = client::ChunkedStreamState.Error;
-        dec.error_code = http::ChunkedDecodeError.DisallowedTrailer;
-        return false;
+        return set_chunk_decode_error(dec, http::ChunkedDecodeError.DisallowedTrailer);
     }
 
     guard append_trailer_item(dec.trailers, hname, hval) else {
-        dec.state = client::ChunkedStreamState.Error;
-        dec.error_code = http::ChunkedDecodeError.DisallowedTrailer;
-        return false;
+        return set_chunk_decode_error(dec, http::ChunkedDecodeError.DisallowedTrailer);
     }
     dec.trailer_count = next_count_i64 as i32;
     dec.total_trailer_bytes = next_bytes;
@@ -205,9 +193,7 @@ fn step_chunk_trailer(dec: client::ChunkedStreamDecoder&, b: u8) -> bool {
         return process_trailer_line(dec);
     }
     guard dec.line_buf.try_push(b) else {
-        dec.state = client::ChunkedStreamState.Error;
-        dec.error_code = http::ChunkedDecodeError.DisallowedTrailer;
-        return false;
+        return set_chunk_decode_error(dec, http::ChunkedDecodeError.DisallowedTrailer);
     }
     return true;
 }
@@ -217,7 +203,8 @@ fn read_chunk_chunked<B>(
     max_bytes: i64,
     out:       B&,
 ) -> client::StreamReadStatus, bool {
-    guard !client::has_error(reader.chunk_decoder) else {
+    let cur = reader.cursor;
+    guard !client::has_error(reader.chunk_decoder) && cur >= 0 && cur <= reader.raw_data.len else {
         reader.finished = true;
         return client::StreamReadStatus.Error, false;
     }
@@ -226,11 +213,11 @@ fn read_chunk_chunked<B>(
     let limit = if max_bytes > 0 { max_bytes } else { -1 };
     let consumed, ok_dec = client::feed_chunked_stream(
         reader.chunk_decoder,
-        reader.raw_data[reader.cursor..],
+        reader.raw_data[cur..],
         out,
         limit,
     );
-    reader.cursor = core::add_sat_i64(reader.cursor, consumed);
+    reader.cursor = core::add_sat_i64(cur, consumed);
     guard ok_dec else {
         reader.finished = true;
         return client::StreamReadStatus.Error, false;
@@ -262,14 +249,20 @@ fn read_chunk_identity<B>(
     remaining: i64,
     out:       B&,
 ) -> client::StreamReadStatus, bool {
-    let to_read = max(if max_bytes > 0 { min(remaining, max_bytes) } else { remaining }, 0);
-    let end_off = core::add_sat_i64(reader.cursor, to_read);
-    guard out.try_append(reader.raw_data[reader.cursor..end_off]) else {
+    let cur = reader.cursor;
+    guard cur >= 0 && cur <= reader.raw_data.len else {
         reader.finished = true;
         return client::StreamReadStatus.Error, false;
     }
-    reader.cursor = end_off;
-    reader.bytes_read = core::add_sat_u64(reader.bytes_read, to_read as u64);
+    let rem_slice = reader.raw_data[cur..];
+    let want = if max_bytes > 0 { min(remaining, max_bytes) } else { remaining };
+    let take = if want <= 0 { 0 } else if want < rem_slice.len { want } else { rem_slice.len };
+    guard out.try_append(rem_slice[..take]) else {
+        reader.finished = true;
+        return client::StreamReadStatus.Error, false;
+    }
+    reader.cursor = cur + take;
+    reader.bytes_read = core::add_sat_u64(reader.bytes_read, take as u64);
 
     let is_eof = reader.cursor >= reader.raw_data.len;
     if is_eof {
@@ -323,24 +316,19 @@ fn expand_contract_path<Params, B>(
     var committed = false;
     defer if !committed { out.resize(saved_len); };
     guard path_template.len > 0 else { return false; }
-    var idx: i64 = 0;
-    while idx < path_template.len {
-        let b = path_template[idx];
-        if b == ':' {
-            let start = core::add_sat_i64(idx, 1);
-            var end = core::add_sat_i64(idx, 1);
-            while end < path_template.len && path_template[end] != '/' {
-                end = core::add_sat_i64(end, 1);
-            }
-            let param_name = path_template[start..end];
-            guard param_name.len > 0 && format_path_param_segment(param_name, params, out) else {
-                return false;
-            }
-            idx = end;
-        } else {
-            guard out.try_push(b) else { return false; }
-            idx = core::add_sat_i64(idx, 1);
+    var rem = path_template;
+    while rem.len > 0 {
+        let lit_part, after_colon, has_colon = rem.split_once_byte(':');
+        guard out.try_append(lit_part) else { return false; }
+        guard has_colon else { break; }
+        let param_name, sep, tail = after_colon.partition_byte('/');
+        guard param_name.len > 0 && format_path_param_segment(param_name, params, out) else {
+            return false;
         }
+        if sep.len > 0 {
+            guard out.try_push('/') else { return false; }
+        }
+        rem = tail;
     }
     committed = true;
     return true;
@@ -557,6 +545,30 @@ fn execute_doh_live_request(
     return resp, ok_ex;
 }
 
+fn build_doh_http_request(
+    session: const client::Session&,
+    domain:  const u8[:],
+    qtype:   u16,
+    tx_id:   u16,
+) -> http::Request, bool {
+    var req = http::new_request(if session.doh.use_post { "POST" } else { "GET" }, "");
+    http::set_header(req, "accept", rfc::DOH_CONTENT_TYPE);
+    if !session.doh.use_post {
+        guard dns::build_doh_get_url(session.doh.endpoint[..], domain, qtype, req.url) else {
+            return req, false;
+        }
+        return req, true;
+    }
+    let clean_ep, _ = session.doh.endpoint[..].strip_suffix("{?dns}");
+    guard clean_ep.starts_with_fold("https://") && clean_ep.len > 8 else { return req, false; }
+    req.url.append(clean_ep);
+    http::set_header(req, "content-type", rfc::DOH_CONTENT_TYPE);
+    var wire_query: u8[..512] = [];
+    guard dns::build_query(domain, qtype, tx_id, wire_query) else { return req, false; }
+    req.body.append(wire_query[..]);
+    return req, true;
+}
+
 // Dispatches a DNS-over-HTTPS wire query using an isolated HTTP client transport
 // to ensure application credentials, custom headers, and interceptors do not leak to public resolvers.
 fn doh_query(
@@ -565,27 +577,8 @@ fn doh_query(
     qtype:   u16,
     tx_id:   u16,
 ) -> dns::Response, bool {
-    var req = http::new_request(if session.doh.use_post { "POST" } else { "GET" }, "");
-
-    if session.doh.use_post {
-        let clean_ep, _ = session.doh.endpoint[..].strip_suffix("{?dns}");
-        guard clean_ep.starts_with_fold("https://") && clean_ep.len > 8 else {
-            return dns::Response { .. }, false;
-        }
-        req.url.append(clean_ep);
-        http::set_header(req, "content-type", rfc::DOH_CONTENT_TYPE);
-        http::set_header(req, "accept", rfc::DOH_CONTENT_TYPE);
-        var wire_query: u8[..512] = [];
-        guard dns::build_query(domain, qtype, tx_id, wire_query) else {
-            return dns::Response { .. }, false;
-        }
-        req.body.append(wire_query[..]);
-    } else {
-        guard dns::build_doh_get_url(session.doh.endpoint[..], domain, qtype, req.url) else {
-            return dns::Response { .. }, false;
-        }
-        http::set_header(req, "accept", rfc::DOH_CONTENT_TYPE);
-    }
+    let req, ok_req = build_doh_http_request(session, domain, qtype, tx_id);
+    guard ok_req else { return dns::Response { .. }, false; }
 
     var doh_client = clone_isolated_transport_client(session);
     var res = http::Response { .. };
@@ -605,17 +598,26 @@ fn doh_query(
 
     let parsed, ok_dns = dns::parse_response(res.body[..]);
     let clean_dom = domain.trim_end_byte('.');
+    let expected_tx_id: u16 = if session.doh.use_post { tx_id } else { 0 };
     guard ok_dns &&
         parsed.rcode == rfc::DNS_RCODE_NOERROR &&
         parsed.question_count == 1 &&
         parsed.qtype == qtype &&
         parsed.qclass == rfc::DNS_QCLASS_IN &&
-        parsed.qname[..].eq_ascii_fold(clean_dom) else {
+        parsed.qname[..].eq_ascii_fold(clean_dom) &&
+        parsed.tx_id == expected_tx_id else {
         return dns::Response { .. }, false;
     }
-    let expected_tx_id: u16 = if session.doh.use_post { tx_id } else { 0 };
-    guard parsed.tx_id == expected_tx_id else { return dns::Response { .. }, false; }
     return parsed, true;
+}
+
+fn copy_first_ech_config(recs: const dns::HttpsRecord[:], out_ech: u8[..512]&) -> bool {
+    for &rec in recs {
+        if rec.has_ech && rec.ech_config_list.len > 0 {
+            return out_ech.try_set(rec.ech_config_list[..]);
+        }
+    }
+    return false;
 }
 
 // Performs read-only DoH Type 65 ECH discovery without mutating `session.dns_cache`.
@@ -632,11 +634,7 @@ fn discover_ech_config_readonly(
     // RFC 8484 Section 4.1: DoH clients SHOULD set DNS ID to 0 for maximum HTTP cacheability.
     let dns_resp, ok_doh = doh_query(session, domain, rfc::DNS_QTYPE_HTTPS, 0);
     guard ok_doh else { return ech, false; }
-    for &rec in dns_resp.https_records {
-        guard rec.has_ech && rec.ech_config_list.len > 0 else { continue; }
-        return ech, ech.try_set(rec.ech_config_list[..]);
-    }
-    return ech, false;
+    return ech, copy_first_ech_config(dns_resp.https_records[..], ech);
 }
 
 fn discover_and_cache_ech_config(
@@ -652,12 +650,7 @@ fn discover_and_cache_ech_config(
     guard ok_doh else { return ech, false; }
 
     guard dns_resp.min_ttl_sec > 0 else {
-        for &rec in dns_resp.https_records {
-            if rec.has_ech && rec.ech_config_list.len > 0 {
-                return ech, ech.try_set(rec.ech_config_list[..]);
-            }
-        }
-        return ech, false;
+        return ech, copy_first_ech_config(dns_resp.https_records[..], ech);
     }
     var cache_entry = dns::CacheEntry {
         qtype:           rfc::DNS_QTYPE_HTTPS,
@@ -680,17 +673,19 @@ fn discover_and_cache_ech_config(
     return ech, found_ech;
 }
 
+inline fn has_exact_or_port_suffix(rest: const u8[:]) -> bool {
+    if rest.len == 0 { return true; }
+    return rest[0] == ':';
+}
+
 inline fn is_localhost_dict_authority(auth: const u8[:]) -> bool {
     let host_part, _, _ = auth.partition_byte('/');
-    if host_part.starts_with_fold("localhost") {
-        return host_part.len == 9 || host_part[9] == ':';
-    }
-    if core::starts_with(host_part, "127.0.0.1") {
-        return host_part.len == 9 || host_part[9] == ':';
-    }
-    if core::starts_with(host_part, "[::1]") {
-        return host_part.len == 5 || host_part[5] == ':';
-    }
+    let rest_lh, is_lh = host_part.strip_prefix_fold("localhost");
+    if is_lh { return has_exact_or_port_suffix(rest_lh); }
+    let rest_v4, is_v4 = host_part.strip_prefix("127.0.0.1");
+    if is_v4 { return has_exact_or_port_suffix(rest_v4); }
+    let rest_v6, is_v6 = host_part.strip_prefix("[::1]");
+    if is_v6 { return has_exact_or_port_suffix(rest_v6); }
     return false;
 }
 
@@ -699,8 +694,9 @@ inline fn is_secure_dict_origin(origin: const u8[:]) -> bool {
     if origin.starts_with_fold("https://") {
         return origin.len > 8;
     }
-    if origin.starts_with_fold("http://") {
-        return is_localhost_dict_authority(origin[7..]);
+    let rest_http, is_http = origin.strip_prefix_fold("http://");
+    if is_http {
+        return is_localhost_dict_authority(rest_http);
     }
     if core::contains(origin, "://") {
         return false;

@@ -23,15 +23,11 @@ const MAX_REVOCATION_AGE_SECS: i64 = 864000;
 //   buf = "20261028", off = 2
 //   returns: val = 26, ok = true
 fn parse_2digit(buf: const u8[:], off: i64) -> i64, bool {
-    let max_off = core::sub_sat_i64(buf.len, 2);
-    guard off >= 0 && off <= max_off else { return 0, false; }
-    let next_off = core::add_sat_i64(off, 1);
-    let c1 = buf[off];
-    let c2 = buf[next_off];
-    guard core::is_ascii_digit(c1) && core::is_ascii_digit(c2) else { return 0, false; }
-    let d1 = core::hex_digit_to_val(c1) as i64;
-    let d2 = core::hex_digit_to_val(c2) as i64;
-    return core::add_sat_i64(core::mul_sat_i64(d1, 10), d2), true;
+    guard off >= 0 && off <= buf.len else { return 0, false; }
+    let tail = buf[off..];
+    guard tail.len >= 2 else { return 0, false; }
+    let val, ok = tail[..2].parse_u64_dec();
+    return val as i64, ok;
 }
 
 // Validates time fields and leap-year days in month per RFC 5280 Section 4.1.2.5.
@@ -46,10 +42,7 @@ inline fn validate_time_fields(
     guard month >= 1 && month <= 12 else { return false; }
     let max_days = core::days_in_month(year, month);
     guard max_days > 0 && day >= 1 && day <= max_days else { return false; }
-    guard hour >= 0 && hour <= 23 else { return false; }
-    guard min >= 0 && min <= 59 else { return false; }
-    guard sec >= 0 && sec <= 59 else { return false; }
-    return true;
+    return hour >= 0 && hour <= 23 && min >= 0 && min <= 59 && sec >= 0 && sec <= 59;
 }
 
 fn civil_to_epoch_seconds(
@@ -131,7 +124,8 @@ inline fn pss_expected_salt_len(pss_hash_id: u8) -> i64 {
 
 inline fn is_valid_rsa_pubkey_min_bits(pubkey_der: const u8[:]) -> bool {
     let n_be, _, ok = core::parse_rsa_public_key_der(pubkey_der);
-    return ok && n_be.len >= MIN_RSA_MODULUS_BYTES && (n_be[0] & 0x80) != 0;
+    guard ok && n_be.len >= MIN_RSA_MODULUS_BYTES else { return false; }
+    return (n_be[0] & 0x80) != 0;
 }
 
 const PEM_PRE_EB:           const u8[:] = "-----BEGIN ";
@@ -153,27 +147,20 @@ inline fn pem_is_ws(b: u8) -> bool {
 }
 
 fn pem_skip_to_next_line(raw: const u8[:], pos: i64) -> i64, bool {
-    var p = pos;
-    while p < raw.len && (raw[p] == ' ' || raw[p] == '\t') {
-        p = core::add_sat_i64(p, 1);
-    }
-    guard p < raw.len && (raw[p] == '\r' || raw[p] == '\n') else { return p, false; }
-    while p < raw.len && (raw[p] == '\r' || raw[p] == '\n') {
-        p = core::add_sat_i64(p, 1);
-    }
-    return p, true;
+    guard pos >= 0 && pos <= raw.len else { return pos, false; }
+    let after_ows = raw[pos..].trim_start_bytes(" \t");
+    let after_eol = after_ows.trim_start_bytes("\r\n");
+    guard after_eol.len < after_ows.len else { return core::sub_sat_i64(raw.len, after_ows.len), false; }
+    return core::sub_sat_i64(raw.len, after_eol.len), true;
 }
 
 fn pem_skip_end_line(raw: const u8[:], pos: i64) -> i64, bool {
-    var p = pos;
-    while p < raw.len && (raw[p] == ' ' || raw[p] == '\t') {
-        p = core::add_sat_i64(p, 1);
-    }
-    guard p == raw.len || raw[p] == '\r' || raw[p] == '\n' else { return p, false; }
-    while p < raw.len && (raw[p] == '\r' || raw[p] == '\n') {
-        p = core::add_sat_i64(p, 1);
-    }
-    return p, true;
+    guard pos >= 0 && pos <= raw.len else { return pos, false; }
+    let after_ows = raw[pos..].trim_start_bytes(" \t");
+    if after_ows.len == 0 { return raw.len, true; }
+    let after_eol = after_ows.trim_start_bytes("\r\n");
+    guard after_eol.len < after_ows.len else { return core::sub_sat_i64(raw.len, after_ows.len), false; }
+    return core::sub_sat_i64(raw.len, after_eol.len), true;
 }
 
 inline fn pem_is_label_char(b: u8) -> bool {
@@ -183,9 +170,7 @@ inline fn pem_is_label_char(b: u8) -> bool {
 // RFC 7468 Section 2: label = [ labelchar *( ["-" / " "] labelchar ) ].
 inline fn pem_is_valid_label(label: const u8[:]) -> bool {
     guard label.len > 0 && label.len <= PEM_MAX_LABEL_LEN else { return false; }
-    guard pem_is_label_char(label[0]) && pem_is_label_char(label[core::sub_sat_i64(label.len, 1)]) else {
-        return false;
-    }
+    guard pem_is_label_char(label[0]) && label.trim_end_bytes(" -").len == label.len else { return false; }
     var prev_sep = false;
     for b in label {
         if b == ' ' || b == '-' {
@@ -200,7 +185,8 @@ inline fn pem_is_valid_label(label: const u8[:]) -> bool {
 }
 
 inline fn pem_is_line_start(raw: const u8[:], pos: i64) -> bool {
-    return pos == 0 || raw[core::sub_sat_i64(pos, 1)] == '\n' || raw[core::sub_sat_i64(pos, 1)] == '\r';
+    guard pos > 0 && pos <= raw.len else { return pos == 0; }
+    return raw[..pos].trim_end_bytes("\r\n").len < pos;
 }
 
 inline fn pem_find_begin_line(
@@ -209,27 +195,21 @@ inline fn pem_find_begin_line(
     out_label:      u8[..64]&,
     out_body_start: i64&,
 ) -> bool {
-    guard start_idx >= 0 && start_idx < raw.len else { return false; }
+    let n = raw.len;
+    guard start_idx >= 0 && start_idx < n else { return false; }
     var search_from = start_idx;
-    while search_from < raw.len {
-        let rel_begin = core::find(raw[search_from..], PEM_PRE_EB);
-        guard rel_begin >= 0 else { return false; }
-        let begin_pos = core::add_sat_i64(search_from, rel_begin);
+    while search_from < n {
+        guard search_from >= 0 else { return false; }
+        let _, after_pre, ok_pre = raw[search_from..].split_once(PEM_PRE_EB);
+        guard ok_pre else { return false; }
+        let begin_pos = n - after_pre.len - PEM_PRE_EB.len;
         if !pem_is_line_start(raw, begin_pos) {
-            search_from = core::add_sat_i64(begin_pos, 1);
+            search_from = begin_pos + 1;
             continue;
         }
-        let label_start = core::add_sat_i64(begin_pos, PEM_PRE_EB.len);
-        guard label_start < raw.len else { return false; }
-
-        let rel_dash = core::find(raw[label_start..], PEM_DASHES);
-        guard rel_dash > 0 && rel_dash <= PEM_MAX_LABEL_LEN else { return false; }
-        let label_end = core::add_sat_i64(label_start, rel_dash);
-        let lbl = raw[label_start..label_end];
-        guard pem_is_valid_label(lbl) && out_label.try_set(lbl) else { return false; }
-
-        let line_pos = core::add_sat_i64(label_end, PEM_DASHES.len);
-        let next_p, ok_p = pem_skip_to_next_line(raw, line_pos);
+        let lbl, after_dash, ok_dash = after_pre.split_once(PEM_DASHES);
+        guard ok_dash && pem_is_valid_label(lbl) && out_label.try_set(lbl) else { return false; }
+        let next_p, ok_p = pem_skip_to_next_line(raw, n - after_dash.len);
         guard ok_p else { return false; }
         out_body_start = next_p;
         return true;
@@ -244,25 +224,22 @@ inline fn pem_find_end_line(
     out_body_end: i64&,
     out_next_idx: i64&,
 ) -> bool {
-    guard body_start >= 0 && body_start < raw.len else { return false; }
+    let n = raw.len;
+    guard body_start >= 0 && body_start < n else { return false; }
     var search_from = body_start;
-    while search_from < raw.len {
-        let rel_end = core::find(raw[search_from..], PEM_POST_EB);
-        guard rel_end >= 0 else { return false; }
-        let end_pos = core::add_sat_i64(search_from, rel_end);
+    while search_from < n {
+        guard search_from >= 0 else { return false; }
+        let _, after_post, ok_post = raw[search_from..].split_once(PEM_POST_EB);
+        guard ok_post else { return false; }
+        let end_pos = n - after_post.len - PEM_POST_EB.len;
         if !pem_is_line_start(raw, end_pos) {
-            search_from = core::add_sat_i64(end_pos, 1);
+            search_from = end_pos + 1;
             continue;
         }
-        let lbl_start = core::add_sat_i64(end_pos, PEM_POST_EB.len);
-        let lbl_end = core::add_sat_i64(lbl_start, label.len);
-        let dash_end = core::add_sat_i64(lbl_end, PEM_DASHES.len);
-        guard dash_end <= raw.len else { return false; }
-        guard raw[lbl_start..lbl_end] == label && raw[lbl_end..dash_end] == PEM_DASHES else {
-            return false;
-        }
-
-        let next_p, ok_p = pem_skip_end_line(raw, dash_end);
+        let after_lbl, ok_lbl = after_post.strip_prefix(label);
+        let after_dash, ok_dash = after_lbl.strip_prefix(PEM_DASHES);
+        guard ok_lbl && ok_dash else { return false; }
+        let next_p, ok_p = pem_skip_end_line(raw, n - after_dash.len);
         guard ok_p else { return false; }
         out_body_end = end_pos;
         out_next_idx = next_p;
@@ -320,7 +297,7 @@ fn crl_find_serial_slot(serials: const u64[:], serial: u64) -> i64, bool {
             return mid, true;
         }
         if mid_val < serial {
-            lo = core::add_sat_i64(mid, 1);
+            lo = mid + 1;
         } else {
             hi = mid;
         }

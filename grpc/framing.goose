@@ -56,22 +56,21 @@ fn encode_lpm<B>(payload: const u8[:], out: B&, compressed: bool = false) {
 //   returns: payload = "hello", is_comp = false, consumed = 10, ok = true
 fn decode_lpm_slice(wire: const u8[:], offset: u32) -> const u8[:], bool, u32, bool {
     let off = offset as i64;
-    let rem = core::sub_sat_i64(wire.len, off);
-    guard off >= 0 && rem >= rfc::GRPC_LPM_HEADER_LEN else { return "", false, 0, false; }
+    guard off <= wire.len else { return "", false, 0, false; }
+    let rem = wire[off..];
+    guard rem.len >= rfc::GRPC_LPM_HEADER_LEN else { return "", false, 0, false; }
 
-    let flag = wire[off];
+    let flag = rem[0];
     guard (flag & ~rfc::GRPC_FLAG_COMPRESSED) == 0 else { return "", false, 0, false; }
     let is_compressed = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
 
-    let len_val_i64 = (core::read_be_u32(wire, core::add_sat_i64(off, 1))) as i64;
-    guard len_val_i64 <= 0xFFFFFFFA && core::sub_sat_i64(rem, rfc::GRPC_LPM_HEADER_LEN) >= len_val_i64 else {
+    let len_val = core::read_be_u32(rem, 1);
+    let body = rem[rfc::GRPC_LPM_HEADER_LEN..];
+    guard len_val <= 0xFFFFFFFA && len_val <= body.len else {
         return "", false, 0, false;
     }
-
-    let p_start = core::add_sat_i64(off, rfc::GRPC_LPM_HEADER_LEN);
-    let p_end = core::add_sat_i64(p_start, len_val_i64);
-    let total_consumed = core::add_sat_i64(rfc::GRPC_LPM_HEADER_LEN, len_val_i64) as u32;
-    return wire[p_start..p_end], is_compressed, total_consumed, true;
+    let total_consumed = core::add_sat_u64(rfc::GRPC_LPM_HEADER_LEN, len_val) as u32;
+    return body[..(len_val as i64)], is_compressed, total_consumed, true;
 }
 
 // Decodes a single LPM frame starting at offset in wire bytes.
@@ -139,30 +138,31 @@ fn feed(p: StreamParser&, chunk: const u8[:]) -> bool {
 // Extracts the next available message. Returns true if a full message was consumed.
 fn next_message<B>(p: StreamParser&, out: B&, out_compressed: bool&) -> bool {
     guard !p.has_error else { return false; }
-    let rem = core::sub_sat_i64(p.buf.len, p.read_pos);
-    guard p.read_pos >= 0 && rem >= (rfc::GRPC_LPM_HEADER_LEN as i64) else { return false; }
+    let rpos = p.read_pos;
+    let buf = p.buf[..];
+    guard rpos >= 0 && rpos <= buf.len else { return false; }
+    let tail = buf[rpos..];
+    guard tail.len >= (rfc::GRPC_LPM_HEADER_LEN as i64) else { return false; }
 
-    let pos = p.read_pos;
-    let flag = p.buf[pos];
+    let flag = tail[0];
     guard (flag & ~rfc::GRPC_FLAG_COMPRESSED) == 0 else {
         p.has_error = true;
         return false;
     }
 
-    let len_val_i64 = (core::read_be_u32(p.buf[..], core::add_sat_i64(pos, 1))) as i64;
+    let len_val = core::read_be_u32(tail, 1);
     let eff_max = if p.max_size > 0 { p.max_size } else { rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE };
-    guard len_val_i64 <= (eff_max as i64) else {
+    guard len_val <= eff_max else {
         p.has_error = true;
         return false;
     }
-    let total_len = core::add_sat_i64(rfc::GRPC_LPM_HEADER_LEN, len_val_i64);
-    guard rem >= total_len else { return false; }
+    let body = tail[rfc::GRPC_LPM_HEADER_LEN..];
+    let len_i64 = len_val as i64;
+    guard body.len >= len_i64 else { return false; }
 
-    let payload_start = core::add_sat_i64(pos, rfc::GRPC_LPM_HEADER_LEN);
-    let payload_end = core::add_sat_i64(pos, total_len);
-    guard out.try_set(p.buf[payload_start..payload_end]) else { return false; }
+    guard out.try_set(body[..len_i64]) else { return false; }
     out_compressed = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
-    p.read_pos = payload_end;
+    p.read_pos = core::add_sat_i64(p.read_pos, core::add_sat_i64(rfc::GRPC_LPM_HEADER_LEN, len_i64));
     if p.read_pos >= p.buf.len {
         p.buf.clear();
         p.read_pos = 0;
@@ -187,30 +187,24 @@ fn encode_web_trailers_with_meta<B>(
     trailer_body.append("\r\n");
 
     if message.len > 0 {
-        var enc_msg: u8[..8192] = [];
-        encode_message(message, enc_msg, 8192);
-        let max_msg_bytes = core::sub_sat_i64(core::sub_sat_i64(trailer_body.cap, trailer_body.len), 18);
-        var take_len = min(enc_msg.len, max_msg_bytes);
-        if take_len < enc_msg.len && take_len >= 1 && enc_msg[core::sub_sat_i64(take_len, 1)] == '%' {
-            take_len = core::sub_sat_i64(take_len, 1);
-        } else if take_len < enc_msg.len && take_len >= 2 && enc_msg[core::sub_sat_i64(take_len, 2)] == '%' {
-            take_len = core::sub_sat_i64(take_len, 2);
-        }
-        if take_len > 0 {
-            trailer_body.append("grpc-message: ");
-            trailer_body.append(enc_msg[..take_len]);
-            trailer_body.append("\r\n");
+        let cap_limit = core::sub_sat_i64(core::sub_sat_i64(trailer_body.cap, trailer_body.len), 18);
+        if cap_limit > 0 {
+            var enc_msg: u8[..8192] = [];
+            encode_message(message, enc_msg, cap_limit);
+            if enc_msg.len > 0 {
+                trailer_body.append("grpc-message: ");
+                trailer_body.append(enc_msg[..]);
+                trailer_body.append("\r\n");
+            }
         }
     }
 
     for &m in extra_trailers {
-        let line_len = core::add_sat_i64(core::add_sat_i64(m.key.len, m.value.len), 4);
-        let rem_cap = core::sub_sat_i64(trailer_body.cap, trailer_body.len);
-        if grpc_internal::is_valid_custom_metadata(m.key[..], m.value[..]) && rem_cap >= line_len {
-            trailer_body.append(m.key[..]);
-            trailer_body.append(": ");
-            trailer_body.append(m.value[..]);
-            trailer_body.append("\r\n");
+        guard grpc_internal::is_valid_custom_metadata(m.key[..], m.value[..]) else { continue; }
+        let mark = trailer_body.len;
+        if !trailer_body.try_append(m.key[..]) || !trailer_body.try_append(": ") ||
+            !trailer_body.try_append(m.value[..]) || !trailer_body.try_append("\r\n") {
+            trailer_body.resize(mark, 0);
         }
     }
 
@@ -242,23 +236,21 @@ fn decode_web_frame<B>(
     out_compressed:  bool&,
 ) -> u32, bool {
     let off = offset as i64;
-    let rem = core::sub_sat_i64(wire.len, off);
-    guard off >= 0 && rem >= 5 else { return 0, false; }
+    guard off <= wire.len else { return 0, false; }
+    let rem = wire[off..];
+    guard rem.len >= 5 else { return 0, false; }
 
-    let flag = wire[off];
+    let flag = rem[0];
     guard (flag & ~(rfc::GRPC_FLAG_COMPRESSED | rfc::GRPC_WEB_FLAG_TRAILERS)) == 0 else { return 0, false; }
 
-    let len_val_i64 = (core::read_be_u32(wire, core::add_sat_i64(off, 1))) as i64;
-    let total_len = core::add_sat_i64(5, len_val_i64);
-    guard len_val_i64 <= 0xFFFFFFFA && rem >= total_len else { return 0, false; }
-
-    let start_idx = core::add_sat_i64(off, 5);
-    let end_idx = core::add_sat_i64(off, total_len);
-    guard out.try_set(wire[start_idx..end_idx]) else { return 0, false; }
+    let len_val = core::read_be_u32(rem, 1);
+    let body = rem[5..];
+    guard len_val <= 0xFFFFFFFA && body.len >= (len_val as i64) else { return 0, false; }
+    guard out.try_set(body[..(len_val as i64)]) else { return 0, false; }
     out_is_trailers = (flag & rfc::GRPC_WEB_FLAG_TRAILERS) != 0;
     out_compressed = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
 
-    return total_len as u32, true;
+    return core::add_sat_u64(5, len_val) as u32, true;
 }
 
 // Parses gRPC-Web body trailers block (HTTP/1-style headers) to extract status and message.
@@ -272,18 +264,16 @@ fn parse_web_trailers<B>(
     out_message:   B&,
 ) -> bool {
     var tmp_status = StatusCode.Ok;
-
-    var cursor:             i64       = 0;
+    var rem = trailer_bytes;
     var saw_status_key:     bool      = false;
     var found_valid_status: bool      = false;
     var tmp_msg:            u8[..256] = [];
 
-    while cursor < trailer_bytes.len {
-        let rel_nl = trailer_bytes[cursor..].index_of_byte('\n');
-        guard rel_nl >= 1 else { return false; }
-        let line_end = core::add_sat_i64(cursor, rel_nl);
-        guard trailer_bytes[core::sub_sat_i64(line_end, 1)] == '\r' else { return false; }
-        let line = trailer_bytes[cursor..core::sub_sat_i64(line_end, 1)];
+    while rem.len > 0 {
+        let line_raw, rest, ok_nl = rem.split_once_byte('\n');
+        guard ok_nl else { return false; }
+        let line, ok_cr = line_raw.strip_suffix("\r");
+        guard ok_cr else { return false; }
         if line.len > 0 {
             guard grpc_internal::parse_web_trailer_line(
                 line, saw_status_key, found_valid_status, tmp_status, tmp_msg,
@@ -291,7 +281,7 @@ fn parse_web_trailers<B>(
                 return false;
             }
         }
-        cursor = core::add_sat_i64(line_end, 1);
+        rem = rest;
     }
 
     guard found_valid_status else { return false; }
@@ -314,7 +304,7 @@ fn encode_web_text<B>(binary_lpm: const u8[:], out: B&) {
 //   b64_stream = "AAAAAAA="
 //   returns: true, out = [0, 0, 0, 0, 0]
 fn decode_web_text<B>(b64_stream: const u8[:], out: B&) -> bool {
-    let total = b64_stream.len as u64;
+    let total = b64_stream.len;
     guard (total & 3) == 0 else { return false; }
     out.clear();
     if total == 0 {
@@ -326,20 +316,20 @@ fn decode_web_text<B>(b64_stream: const u8[:], out: B&) -> bool {
 
     var seg_start: i64     = 0;
     var chunk_buf: u8[>..] = [];
-    var q:         u64     = 0;
-    while q < total {
-        let idx2 = core::add_sat_u64(q, 2) as i64;
-        let idx3 = core::add_sat_u64(q, 3) as i64;
-        let is_padded_end = b64_stream[idx3] == '=' || b64_stream[idx2] == '=';
-        q = core::add_sat_u64(q, 4);
-        if is_padded_end || q == total {
-            let seg_end = q as i64;
+    var q:         i64     = 0;
+    let limit = total - 4;
+    while q <= limit {
+        guard q >= 0 && seg_start >= 0 && seg_start <= q else { return false; }
+        let b2 = b64_stream[q + 2];
+        let b3 = b64_stream[q + 3];
+        q += 4;
+        if b3 == '=' || b2 == '=' || q == total {
             chunk_buf.clear();
-            guard core::base64_decode(b64_stream[seg_start..seg_end], chunk_buf)
+            guard core::base64_decode(b64_stream[seg_start..q], chunk_buf)
                 && out.try_append(chunk_buf[..]) else {
                 return false;
             }
-            seg_start = seg_end;
+            seg_start = q;
         }
     }
     committed = true;
@@ -361,23 +351,19 @@ const PB_MAX_FIELD_NUM: u32 = 0x1FFFFFFF;
 //   wire = [0xAC, 0x02], idx = 0
 //   returns: val = 300, ok = true, idx = 2
 fn pb_read_varint(wire: const u8[:], idx: i64&) -> u64, bool {
-    let rem = core::sub_sat_i64(wire.len, idx);
-    guard idx >= 0 && rem > 0 else { return 0, false; }
-    let max_steps = min(rem, 10);
+    let pos = idx;
+    guard pos >= 0 && pos < wire.len else { return 0, false; }
+    let tail = wire[pos..];
     var result: u64 = 0;
-    var shift:  u64 = 0;
-    var step:   i64 = 0;
-    while step < max_steps {
-        let pos = core::add_sat_i64(idx, step);
-        let b = wire[pos];
+    for step in 10 {
+        guard step < tail.len else { return 0, false; }
+        let b = tail[step];
         if step == 9 && b > 1 { return 0, false; }
-        result = grpc_internal::merge_varint_septet(result, b, shift);
+        result = grpc_internal::merge_varint_septet(result, b, (step * 7) as u64);
         if (b & 0x80) == 0 {
-            idx = core::add_sat_i64(pos, 1);
+            idx = pos + step + 1;
             return result, true;
         }
-        shift = core::add_sat_u64(shift, 7);
-        step = core::add_sat_i64(step, 1);
     }
     return 0, false;
 }
@@ -439,10 +425,11 @@ fn pb_skip_field(wire: const u8[:], idx: i64&, wire_type: u32) -> bool {
 //   returns: val = 150, ok = true
 fn pb_read_varint_field(wire: const u8[:], field_num: u32) -> u64, bool {
     guard field_num >= 1 && field_num <= PB_MAX_FIELD_NUM else { return 0, false; }
+    let wire_len = wire.len;
     var idx:   i64  = 0;
     var found: bool = false;
     var best:  u64  = 0;
-    while idx < wire.len {
+    while idx < wire_len {
         let tag, ok_tag = pb_read_varint(wire, idx);
         let raw_fnum = tag >> 3;
         guard ok_tag && raw_fnum >= 1 && raw_fnum <= PB_MAX_FIELD_NUM else { return 0, false; }
@@ -482,11 +469,12 @@ fn pb_write_varint_field<B>(field_num: u32, val: u64, out: B&) -> bool {
 //   returns: slice = "Alice", ok = true
 fn pb_read_bytes_field(wire: const u8[:], field_num: u32) -> const u8[:], bool {
     guard field_num >= 1 && field_num <= PB_MAX_FIELD_NUM else { return "", false; }
+    let wire_len = wire.len;
     var idx:        i64  = 0;
     var found:      bool = false;
     var best_start: i64  = 0;
     var best_end:   i64  = 0;
-    while idx < wire.len {
+    while idx < wire_len {
         let tag, ok_tag = pb_read_varint(wire, idx);
         let raw_fnum = tag >> 3;
         guard ok_tag && raw_fnum >= 1 && raw_fnum <= PB_MAX_FIELD_NUM else { return "", false; }
@@ -495,17 +483,18 @@ fn pb_read_bytes_field(wire: const u8[:], field_num: u32) -> const u8[:], bool {
         if fnum == field_num {
             guard wtype == PB_WIRE_LEN else { return "", false; }
             let len_u64, ok_len = pb_read_varint(wire, idx);
-            let rem = core::sub_sat_i64(wire.len, idx);
-            guard ok_len && len_u64 <= (rem as u64) else { return "", false; }
-            let end_pos = core::add_sat_i64(idx, len_u64 as i64);
+            guard ok_len && idx >= 0 && idx <= wire_len && len_u64 <= ((wire_len - idx) as u64) else {
+                return "", false;
+            }
             best_start = idx;
-            best_end = end_pos;
+            idx += len_u64 as i64;
+            best_end = idx;
             found = true;
-            idx = end_pos;
         } else {
             guard pb_skip_field(wire, idx, wtype) else { return "", false; }
         }
     }
+    guard best_start >= 0 && best_start <= best_end && best_end <= wire_len else { return "", false; }
     return wire[best_start..best_end], found;
 }
 

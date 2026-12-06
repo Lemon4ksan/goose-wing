@@ -97,19 +97,17 @@ fn is_content_type(ct: const u8[:]) -> bool {
         || grpc_internal::matches_media_type(trimmed, rfc::GRPC_WEB_TEXT_CONTENT_TYPE);
 }
 
+// RFC 9113 Section 7: Error Codes - wire codes 0x00..0x0D mapped to canonical gRPC status codes.
+const H2_ERR_TO_STATUS: StatusCode[14] = [
+    StatusCode.Internal, StatusCode.Internal, StatusCode.Internal, StatusCode.Internal,
+    StatusCode.Internal, StatusCode.Unknown, StatusCode.Internal, StatusCode.Unavailable,
+    StatusCode.Cancelled, StatusCode.Internal, StatusCode.Internal, StatusCode.ResourceExhausted,
+    StatusCode.PermissionDenied, StatusCode.Unknown,
+];
+
 // Maps HTTP/2 RST_STREAM error codes (RFC 9113 §7) to canonical gRPC status codes.
-fn h2_error_to_status(h2_err: u32) -> StatusCode {
-    if h2_err == rfc::H2_ERR_REFUSED_STREAM { return StatusCode.Unavailable; }
-    if h2_err == rfc::H2_ERR_CANCEL { return StatusCode.Cancelled; }
-    if h2_err == rfc::H2_ERR_ENHANCE_YOUR_CALM { return StatusCode.ResourceExhausted; }
-    if h2_err == rfc::H2_ERR_INADEQUATE_SECURITY { return StatusCode.PermissionDenied; }
-    if h2_err <= rfc::H2_ERR_SETTINGS_TIMEOUT
-        || h2_err == rfc::H2_ERR_FRAME_SIZE_ERROR
-        || h2_err == rfc::H2_ERR_COMPRESSION_ERROR
-        || h2_err == rfc::H2_ERR_CONNECT_ERROR {
-        return StatusCode.Internal;
-    }
-    return StatusCode.Unknown;
+checkfree fn h2_error_to_status(h2_err: u32) -> StatusCode {
+    return if h2_err < 14 { H2_ERR_TO_STATUS[h2_err as i64] } else { StatusCode.Unknown };
 }
 
 struct Metadata {

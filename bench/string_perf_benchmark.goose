@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Comparative Head-to-Head Benchmark for String and Byte Search Algorithms:
-// 1. Token Equality: Baseline memcmp slice equality vs equal_short (unaligned XOR).
-// 2. Byte Set Trimming: Baseline per-byte contains_byte loop vs 256-byte stack table find_not_byteset.
-// 3. ASCII Lowercase: Baseline scalar loop vs 64-bit SWAR parallel transform.
-// 4. Substring Search: Baseline std::find vs Vectorized SIMD Packed-Pair search.
+// Hardware Cycle Profiling Benchmarks for String and Byte Search Kernels:
+// 1. Token Equality: unaligned XOR short prefix check (`core::equal_short`).
+// 2. Byte Set Trimming: 256-byte lookup table trim (`core::trim_bytes`).
+// 3. ASCII Lowercase: 64-bit SWAR parallel transform (`core::make_ascii_lowercase`).
+// 4. Substring Search: SIMD Packed-Pair / Two-Way search (`core::find`).
 //
 // RUN: goose build --cc gcc -O2 -o %t.exe %s
 // RUN: %t.exe
@@ -16,39 +16,8 @@ import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
 namespace core = wing_core;
 
-// --- Baseline Implementations (Current goose-wing code) ---
-
-fn baseline_starts_with(s: const u8[:], prefix: const u8[:]) -> bool {
-    guard s.len >= prefix.len else { return false; }
-    return s[..prefix.len] == prefix;
-}
-
-fn baseline_trim_bytes(val: const u8[:], cutset: const u8[:]) -> const u8[:] {
-    var start: i64 = 0;
-    while start < val.len && core::contains_byte(cutset, val[start]) {
-        start++;
-    }
-    var end_pos: i64 = val.len;
-    while end_pos > start && core::contains_byte(cutset, val[end_pos - 1]) {
-        end_pos--;
-    }
-    return val[start..end_pos];
-}
-
-fn baseline_to_lower(buf: u8[:]) {
-    for i in buf.len {
-        let b = buf[i];
-        if b >= 'A' && b <= 'Z' {
-            buf[i] = b + 32;
-        }
-    }
-}
-
-// --- Benchmark Cases ---
-
-fn test_token_equality_benchmark(t: lit::T&) {
-    t.run("Token Equality: memcmp vs equal_short") { sub =>
-        let iters: i64 = 500000;
+fn bench_bytes_equal_short_8x(suite: lit::BenchSuite&) {
+    lit::bench(suite, "Bytes_Equal_Short_8x") { b =>
         let tokens: const u8[:][8] = [
             "Content-Type: application/json",
             "Authorization: Bearer token123",
@@ -60,161 +29,98 @@ fn test_token_equality_benchmark(t: lit::T&) {
             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
         ];
         let prefix: const u8[:] = "Content-Type: ";
-
-        // 1. Baseline: memcmp
-        let w_base = core::stopwatch();
-        var matches_base: i64 = 0;
-        for _ in iters {
-            for tok in tokens {
-                if baseline_starts_with(tok, prefix) {
-                    matches_base++;
+        var slots: u8[256] = [0; 256];
+        for i in 8 {
+            let tok = tokens[i];
+            let base = i * 32;
+            for j in min(tok.len, 32) {
+                slots[base + j] = tok[j];
+            }
+        }
+        var pfx: u8[16] = [0; 16];
+        for j in prefix.len {
+            pfx[j] = prefix[j];
+        }
+        var checksum: u64 = 0;
+        lit::bench_set_bytes(b, prefix.len * 8);
+        lit::bench_reset_timer(b);
+        for k in b.n {
+            let toggle = ((k ^ (checksum as i64)) & 1) as u8;
+            slots[16] = ('a' as u8) ^ toggle;
+            for i in 8 {
+                let off = i * 32;
+                if core::equal_short(slots[off..off + 14], pfx[..14]) {
+                    checksum += (slots[off + 16] as u64) + 1;
                 }
             }
         }
-        let dt_base = core::elapsed(w_base);
-        sub.assert_eq(matches_base, iters);
-
-        // 2. Candidate: equal_short
-        let w_opt = core::stopwatch();
-        var matches_opt: i64 = 0;
-        for _ in iters {
-            for tok in tokens {
-                if tok.len >= prefix.len && core::equal_short(tok[..prefix.len], prefix) {
-                    matches_opt++;
-                }
-            }
-        }
-        let dt_opt = core::elapsed(w_opt);
-        sub.assert_eq(matches_opt, iters);
-
-        let total_lookups = iters * 8;
-        print("\n  [BENCHMARK 1] Multi-Header Token Equality (", total_lookups, " lookups):");
-        print("  - Baseline (memcmp):      ", dt_base.as_micros(), " us");
-        print("  - Optimized (equal_short): ", dt_opt.as_micros(), " us");
-        if dt_opt.as_micros() > 0 {
-            let speedup_x10 = (dt_base.as_micros() * 10) / dt_opt.as_micros();
-            print("  - Speedup: ", speedup_x10 / 10, ".", speedup_x10 % 10, "x faster");
-        }
+        lit::bench_stop_timer(b);
+        assert(checksum > 0);
     };
 }
 
-fn test_byteset_trim_benchmark(t: lit::T&) {
-    t.run("ByteSet Trim: contains_byte loop vs 256-byte stack table") { sub =>
-        let iters:  i64         = 200000;
+fn bench_bytes_trim_byteset(suite: lit::BenchSuite&) {
+    lit::bench(suite, "Bytes_Trim_Byteset") { b =>
         let sample: const u8[:] = " \t\r\n  \t\r\nHello World, Zero-Allocation Networking!\r\n \t\r\n ";
         let cutset: const u8[:] = " \t\r\n";
-
-        // 1. Baseline: contains_byte loop
-        let w_base = core::stopwatch();
-        var dummy_len_base: i64 = 0;
-        for _ in iters {
-            let res = baseline_trim_bytes(sample, cutset);
-            dummy_len_base += res.len;
-        }
-        let dt_base = core::elapsed(w_base);
-
-        // 2. Candidate: find_byteset / find_not_byteset
-        let w_opt = core::stopwatch();
-        var dummy_len_opt: i64 = 0;
-        for _ in iters {
+        let expected = core::trim_bytes(sample, cutset).len as u64;
+        var checksum: u64 = 0;
+        lit::bench_set_bytes(b, sample.len);
+        lit::bench_reset_timer(b);
+        for _ in b.n {
             let res = core::trim_bytes(sample, cutset);
-            dummy_len_opt += res.len;
+            checksum += res.len as u64;
         }
-        let dt_opt = core::elapsed(w_opt);
-        sub.assert_eq(dummy_len_base, dummy_len_opt);
-
-        print("\n  [BENCHMARK 2] Cutset Trim (", iters, " iterations):");
-        print("  - Baseline (contains_byte loop): ", dt_base.as_micros(), " us");
-        print("  - Optimized (byteset table):    ", dt_opt.as_micros(), " us");
-        if dt_opt.as_micros() > 0 {
-            let speedup_x10 = (dt_base.as_micros() * 10) / dt_opt.as_micros();
-            print("  - Speedup: ", speedup_x10 / 10, ".", speedup_x10 % 10, "x faster");
-        }
+        lit::bench_stop_timer(b);
+        assert(checksum == (b.n as u64) * expected);
     };
 }
 
-fn test_ascii_lower_benchmark(t: lit::T&) {
-    t.run("ASCII Lowercase: scalar loop vs 64-bit SWAR") { sub =>
-        let iters: i64 = 200000;
-        var text_base: u8[64] = [0; 64];
-        var text_opt:  u8[64] = [0; 64];
+fn bench_bytes_ascii_lower_64b(suite: lit::BenchSuite&) {
+    lit::bench(suite, "Bytes_ASCII_Lower_64B") { b =>
         let original: const u8[:] = "HTTP/1.1 200 OK - CONTENT-TYPE: APPLICATION/JSON; CHARSET=UTF-8!";
+        assert(original[0] == 'H' && original[32] == 'A');
+        var buf: u8[64] = [0; 64];
         for i in original.len {
-            text_base[i] = original[i];
-            text_opt[i] = original[i];
+            buf[i] = original[i];
         }
-
-        // 1. Baseline: scalar loop
-        let w_base = core::stopwatch();
-        for _ in iters {
-            baseline_to_lower(text_base[..original.len]);
+        var checksum: u64 = 0;
+        lit::bench_set_bytes(b, original.len);
+        lit::bench_reset_timer(b);
+        for _ in b.n {
+            buf[0] = 'H';
+            buf[32] = 'A';
+            core::make_ascii_lowercase(buf[..original.len]);
+            checksum += (buf[0] as u64) + (buf[32] as u64);
         }
-        let dt_base = core::elapsed(w_base);
-
-        // 2. Candidate: make_ascii_lowercase (SWAR)
-        let w_opt = core::stopwatch();
-        for _ in iters {
-            core::make_ascii_lowercase(text_opt[..original.len]);
-        }
-        let dt_opt = core::elapsed(w_opt);
-        sub.assert_eq(text_base[..original.len], text_opt[..original.len]);
-
-        print("\n  [BENCHMARK 3] ASCII Lowercase (", iters, " iterations, 64-byte payload):");
-        print("  - Baseline (scalar loop): ", dt_base.as_micros(), " us");
-        print("  - Optimized (64-bit SWAR):", dt_opt.as_micros(), " us");
-        if dt_opt.as_micros() > 0 {
-            let speedup_x10 = (dt_base.as_micros() * 10) / dt_opt.as_micros();
-            print("  - Speedup: ", speedup_x10 / 10, ".", speedup_x10 % 10, "x faster");
-        }
+        lit::bench_stop_timer(b);
+        assert(checksum == (b.n as u64) * (('h' as u64) + ('a' as u64)));
     };
 }
 
-fn test_substring_search_benchmark(t: lit::T&) {
-    t.run("Substring Search: std::find vs SIMD Packed-Pair / Two-Way") { sub =>
-        let iters:       i64         = 200000;
-        let haystack:    const u8[:] = "GET /v1/projects/goose-wing/branches/perf-fast-string-search/commits HTTP/1.1\r\nHost: api.github.com\r\nUser-Agent: goose-wing/1.0\r\nAccept: application/json\r\nAuthorization: Bearer secret_token_xyz\r\n\r\n";
+fn bench_bytes_find_simd_hit_miss(suite: lit::BenchSuite&) {
+    lit::bench(suite, "Bytes_Find_SIMD_HitMiss") { b =>
+        let haystack: const u8[:] =
+            "GET /v1/projects/goose-wing/branches/perf-fast-string-search/commits HTTP/1.1\r\nHost: api.github.com\r\nUser-Agent: goose-wing/1.0\r\nAccept: application/json\r\nAuthorization: Bearer secret_token_xyz\r\n\r\n";
         let needle_hit:  const u8[:] = "Authorization: Bearer";
         let needle_miss: const u8[:] = "X-Non-Existent-Header: True";
-
-        // 1. Baseline: std::find (Hit + Miss)
-        let w_base = core::stopwatch();
-        var hits_base: i64 = 0;
-        for _ in iters {
-            if find(haystack, needle_hit) >= 0 { hits_base++; }
-            if find(haystack, needle_miss) >= 0 { hits_base++; }
+        var hits: i64 = 0;
+        lit::bench_set_bytes(b, haystack.len * 2);
+        lit::bench_reset_timer(b);
+        for _ in b.n {
+            if core::find(haystack, needle_hit) >= 0 { hits += 1; }
+            if core::find(haystack, needle_miss) >= 0 { hits += 1; }
         }
-        let dt_base = core::elapsed(w_base);
-        sub.assert_eq(hits_base, iters);
-
-        // 2. Candidate: core::find (Hit + Miss)
-        let w_opt = core::stopwatch();
-        var hits_opt: i64 = 0;
-        for _ in iters {
-            if core::find(haystack, needle_hit) >= 0 { hits_opt++; }
-            if core::find(haystack, needle_miss) >= 0 { hits_opt++; }
-        }
-        let dt_opt = core::elapsed(w_opt);
-        sub.assert_eq(hits_opt, iters);
-
-        let total_searches = iters * 2;
-        print("\n  [BENCHMARK 4] Substring Search (", total_searches, " searches across hit & miss):");
-        print("  - Baseline (std::find):         ", dt_base.as_micros(), " us");
-        print("  - Optimized (SIMD Packed-Pair): ", dt_opt.as_micros(), " us");
-        if dt_opt.as_micros() > 0 {
-            let speedup_x10 = (dt_base.as_micros() * 10) / dt_opt.as_micros();
-            print("  - Speedup: ", speedup_x10 / 10, ".", speedup_x10 % 10, "x faster");
-        }
+        lit::bench_stop_timer(b);
+        assert(hits == b.n);
     };
 }
 
 fn main() {
-    let runner = lit::new_runner("Goose-Wing String Optimization Benchmark Suite");
-
-    lit::run_case(runner, "1. Token Equality: memcmp vs equal_short", test_token_equality_benchmark);
-    lit::run_case(runner, "2. ByteSet Trim: contains_byte vs stack table", test_byteset_trim_benchmark);
-    lit::run_case(runner, "3. ASCII Lowercase: scalar vs 64-bit SWAR", test_ascii_lower_benchmark);
-    lit::run_case(runner, "4. Substring Search: std::find vs SIMD Packed-Pair", test_substring_search_benchmark);
-
-    let ok = lit::finish(runner);
-    assert(ok);
+    var suite = lit::new_bench_suite("Goose-Wing String and Byte Search Profiling Suite", 15);
+    bench_bytes_equal_short_8x(suite);
+    bench_bytes_trim_byteset(suite);
+    bench_bytes_ascii_lower_64b(suite);
+    bench_bytes_find_simd_hit_miss(suite);
+    lit::finish_bench_suite(suite);
 }

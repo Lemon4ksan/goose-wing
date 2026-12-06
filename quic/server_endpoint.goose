@@ -363,10 +363,11 @@ fn slab_write_at(
         let si = (abs_pos >> QUIC_SRV_SLAB_SHIFT) as i64;
         let in_off = (abs_pos & QUIC_SRV_SLAB_MASK) as i64;
         let chunk = min(total_i - src_pos, (QUIC_SRV_SLAB_BYTES as i64) - in_off);
-        let slab .= g_quic_srv_slabs[slabs[si]];
-        for k in chunk {
-            slab.data[in_off + k] = src[src_pos + k];
-        }
+        guard si >= 0 && si < slabs.len else { return false; }
+        let slab_id = slabs[si];
+        guard slab_id >= 0 && slab_id < g_quic_srv_slabs.len else { return false; }
+        let slab .= g_quic_srv_slabs[slab_id];
+        slab.data[in_off..in_off + chunk].copy_from(src[src_pos..src_pos + chunk]);
         src_pos += chunk;
     }
     if end_rel > buf_len {
@@ -393,7 +394,16 @@ fn slab_read_into<B>(
         let si = (abs_pos >> QUIC_SRV_SLAB_SHIFT) as i64;
         let in_off = (abs_pos & QUIC_SRV_SLAB_MASK) as i64;
         let chunk = min(total_i - pos, (QUIC_SRV_SLAB_BYTES as i64) - in_off);
-        let slab .= g_quic_srv_slabs[slabs[si]];
+        guard si >= 0 && si < slabs.len else {
+            out.resize(saved_len);
+            return false;
+        }
+        let slab_id = slabs[si];
+        guard slab_id >= 0 && slab_id < g_quic_srv_slabs.len else {
+            out.resize(saved_len);
+            return false;
+        }
+        let slab .= g_quic_srv_slabs[slab_id];
         guard out.try_append(slab.data[in_off..in_off + chunk]) else {
             out.resize(saved_len);
             return false;
@@ -501,14 +511,7 @@ fn zeroize_and_free_conn_slot(c_idx: i64) {
     core::secure_zeroize_slice(cslot.tx_init_crypto[..]);
     core::secure_zeroize_slice(cslot.tx_hs_crypto[..]);
     core::secure_zeroize_16(cslot.alt_reset_token);
-    cslot.tx_init_crypto.clear();
-    cslot.tx_hs_crypto.clear();
-    cslot.sent_chunks.clear();
-    cslot.conn = QuicConnection { .. };
-    cslot.active = false;
-    cslot.ep_idx = -1;
-    cslot.ep_gen = 0;
-    cslot.conn_id = 0;
+    cslot = QuicSrvConnSlot { .. };
 }
 
 // ---- Connection Slot Initialization & CID Demuxing -------------------------
@@ -683,14 +686,14 @@ fn accept_new_initial_conn(
 // ---- Sent Chunk Tracking, ACK Retirement & Loss Detection ------------------
 
 fn has_sent_chunk_room(cslot: const QuicSrvConnSlot&, needed: u64 = 1) -> bool {
-    var avail = core::sub_sat_u64(cslot.sent_chunks.cap as u64, cslot.sent_chunks.len as u64);
-    if avail >= needed {
+    var avail = cslot.sent_chunks.cap - cslot.sent_chunks.len;
+    if (avail as u64) >= needed {
         return true;
     }
     for i in cslot.sent_chunks.len {
         if !cslot.sent_chunks[i].active {
-            avail = core::add_sat_u64(avail, 1);
-            if avail >= needed {
+            avail += 1;
+            if (avail as u64) >= needed {
                 return true;
             }
         }
@@ -1022,7 +1025,7 @@ fn reclaim_closed_conn_streams(cslot: QuicSrvConnSlot&, c_idx: i64) {
         if ok {
             reclaim_stream_at_table_idx(cslot, i, s_slot);
         } else {
-            i = core::add_sat_i64(i, 1);
+            i += 1;
         }
     }
 }
@@ -1586,24 +1589,24 @@ fn process_conn_datagram_packets(
 
 // ---- Outbound Packet Assembly & Transmit Scheduler -------------------------
 
-inline fn calc_total_in_flight_bytes(conn: const QuicConnection&) -> u64 {
+inline fn space_in_flight_bytes(space: const PnSpaceState&) -> u64 {
     var total: u64 = 0;
-    for i in conn.initial_space.sent_packets.len {
-        if conn.initial_space.sent_packets[i].in_flight {
-            total = core::add_sat_u64(total, conn.initial_space.sent_packets[i].size_bytes);
-        }
-    }
-    for i in conn.handshake_space.sent_packets.len {
-        if conn.handshake_space.sent_packets[i].in_flight {
-            total = core::add_sat_u64(total, conn.handshake_space.sent_packets[i].size_bytes);
-        }
-    }
-    for i in conn.app_space.sent_packets.len {
-        if conn.app_space.sent_packets[i].in_flight {
-            total = core::add_sat_u64(total, conn.app_space.sent_packets[i].size_bytes);
+    for i in space.sent_packets.len {
+        if space.sent_packets[i].in_flight {
+            total = core::add_sat_u64(total, space.sent_packets[i].size_bytes);
         }
     }
     return total;
+}
+
+inline fn calc_total_in_flight_bytes(conn: const QuicConnection&) -> u64 {
+    return core::add_sat_u64(
+        space_in_flight_bytes(conn.initial_space),
+        core::add_sat_u64(
+            space_in_flight_bytes(conn.handshake_space),
+            space_in_flight_bytes(conn.app_space),
+        ),
+    );
 }
 
 inline fn calc_remaining_aa_budget(conn: const QuicConnection&, max_budget: u64) -> u64 {
@@ -1636,7 +1639,7 @@ fn seal_and_track_packet(
 ) -> bool {
     let pn_len: u8 = 2;
     // RFC 9001 Section 5.4.2: Header Protection Sample - Pad payload + PN to >= 4 bytes for 16-byte sample.
-    while core::add_sat_u64(plain.len as u64, pn_len) < 4 {
+    while plain.len + pn_len < 4 {
         guard plain.try_push(0) else { return false; }
     }
     let before_len = out_pkt.len;
@@ -2080,7 +2083,7 @@ fn encode_app_stream_resets(
         guard rx.active && rx.conn_idx == c_idx && rx.conn_id == cslot.conn_id && tx.tx_reset_queued else {
             continue;
         }
-        guard core::add_sat_u64(plain.len as u64, 25) <= max_plain && has_sent_chunk_room(cslot, 1) else { return; }
+        guard (plain.len as u64) + 25 <= max_plain && has_sent_chunk_room(cslot, 1) else { return; }
         let mark = plain.len;
         // RFC 9000 Section 19.4: RESET_STREAM Frames - Send error_code and final_size reliably.
         guard encode_reset_stream_frame(rx.stream_id, tx.tx_reset_error, tx.tx_reset_final_size, plain) else {
@@ -2110,7 +2113,7 @@ fn encode_app_stream_window_updates(
         guard rx.active && rx.conn_idx == c_idx && rx.conn_id == cslot.conn_id && rx.need_max_sd_tx else {
             continue;
         }
-        guard core::add_sat_u64(plain.len as u64, 16) <= max_plain && has_sent_chunk_room(cslot, 1) else { return; }
+        guard (plain.len as u64) + 16 <= max_plain && has_sent_chunk_room(cslot, 1) else { return; }
         let mark = plain.len;
         if encode_max_stream_data_frame(rx.stream_id, rx.max_sd_tx_val, plain)
             && commit_tracked_ctrl_frame(
@@ -2618,21 +2621,17 @@ inline fn calc_crypto_chunk_aa_need(
     return core::add_sat_u64(hdr_ov, core::add_sat_u64(8, chunk_len));
 }
 
+inline fn space_pto_min_aa(cslot: const QuicSrvConnSlot&, space_id: PnSpaceId) -> u64 {
+    let idx = find_pending_retransmit_chunk(cslot, space_id);
+    guard idx >= 0 && idx < cslot.sent_chunks.len else { return 0; }
+    return max(128, calc_crypto_chunk_aa_need(cslot, space_id, cslot.sent_chunks[idx].length));
+}
+
 inline fn calc_pto_min_aa_bytes(cslot: const QuicSrvConnSlot&) -> u64 {
-    var has_retx = false;
-    var min_need: u64 = 0;
-    let init_idx = find_pending_retransmit_chunk(cslot, PnSpaceId.Initial);
-    if init_idx >= 0 {
-        has_retx = true;
-        min_need = calc_crypto_chunk_aa_need(cslot, PnSpaceId.Initial, cslot.sent_chunks[init_idx].length);
-    }
-    let hs_idx = find_pending_retransmit_chunk(cslot, PnSpaceId.Handshake);
-    if hs_idx >= 0 {
-        let hs_need = calc_crypto_chunk_aa_need(cslot, PnSpaceId.Handshake, cslot.sent_chunks[hs_idx].length);
-        min_need = if has_retx { min(min_need, hs_need) } else { hs_need };
-        has_retx = true;
-    }
-    return if has_retx { max(128, min_need) } else { 128 };
+    let init_need = space_pto_min_aa(cslot, PnSpaceId.Initial);
+    let hs_need = space_pto_min_aa(cslot, PnSpaceId.Handshake);
+    if init_need > 0 && hs_need > 0 { return min(init_need, hs_need); }
+    return max(128, max(init_need, hs_need));
 }
 
 inline fn eval_conn_pto(cslot: const QuicSrvConnSlot&, now_us: u64) -> PtoTimerDecision {
@@ -2679,7 +2678,7 @@ fn schedule_pto_probe_in_space(cslot: QuicSrvConnSlot&, space_id: PnSpaceId) {
         if ch.active && ch.space == space_id && ch.in_flight && !ch.retransmit {
             guard chunk_fits_aa_probe(cslot, space_id, ch) else { continue; }
             ch.retransmit = true;
-            marked = core::add_sat_u32(marked, 1);
+            marked += 1;
             if marked >= 2 { return; }
         }
     }
@@ -2796,13 +2795,9 @@ fn quic_server_close(ep: QuicServerEndpoint&) {
 }
 
 fn push_vn_u32_be(out: u8[..540]&, val: u32) -> bool {
-    let bytes: u8[4] = [
-        ((val >> 24) & 0xFF) as u8,
-        ((val >> 16) & 0xFF) as u8,
-        ((val >> 8) & 0xFF) as u8,
-        (val & 0xFF) as u8,
-    ];
-    return out.try_append(bytes[..]);
+    guard out.cap - out.len >= 4 else { return false; }
+    out.append_u32_be(val);
+    return true;
 }
 
 // Queues a stateless Version Negotiation packet for unsupported long-header versions (RFC 9000 Section 6.1).
@@ -2855,12 +2850,7 @@ fn poll_stateless_tx(
 ) -> bool {
     guard eslot.stateless_tx.len > 0 else { return false; }
     let front = eslot.stateless_tx[0];
-    var i: i64 = 1;
-    while i < eslot.stateless_tx.len {
-        eslot.stateless_tx[core::sub_sat_i64(i, 1)] = eslot.stateless_tx[i];
-        i = core::add_sat_i64(i, 1);
-    }
-    eslot.stateless_tx.resize(core::sub_sat_i64(eslot.stateless_tx.len, 1));
+    eslot.stateless_tx.remove_at(0);
     guard out_pkt.try_set(front.pkt[..]) && out_peer_ip.try_set(front.peer_ip[..]) else {
         return false;
     }
@@ -3075,7 +3065,7 @@ fn quic_server_poll_transmit(
     var c_idx = if eslot.tx_rr_cursor >= 0 && eslot.tx_rr_cursor < total { eslot.tx_rr_cursor } else { 0 };
 
     for _ in total {
-        let next_idx = core::add_sat_i64(c_idx, 1);
+        let next_idx = c_idx + 1;
         let wrapped_next = if next_idx >= total { 0 } else { next_idx };
         if try_poll_conn_slot_transmit(eslot, ep_idx, c_idx, now_ns, out_pkt, out_peer_ip, out_peer_port) {
             eslot.tx_rr_cursor = wrapped_next;

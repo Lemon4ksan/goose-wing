@@ -24,21 +24,21 @@ namespace rfc = wing_rfc;
 // ---- Media Type & Framing Internal Helpers ------------------------------
 
 inline fn matches_media_type(ct: const u8[:], prefix: const u8[:]) -> bool {
-    guard ct.starts_with_fold(prefix) else { return false; }
-    var pos = prefix.len;
-    if pos < ct.len && ct[pos] == '+' {
-        pos = core::add_sat_i64(pos, 1);
-        let sub_start = pos;
-        while pos < ct.len && core::is_tchar(ct[pos]) {
-            pos = core::add_sat_i64(pos, 1);
+    let rem, ok_p = ct.strip_prefix_fold(prefix);
+    guard ok_p else { return false; }
+    var rest = rem;
+    if rest.len > 0 && rest[0] == '+' {
+        rest = rest[1..];
+        var sub_len: i64 = 0;
+        for b in rest {
+            if !core::is_tchar(b) { break; }
+            sub_len += 1;
         }
-        guard pos > sub_start else { return false; }
+        guard sub_len > 0 && sub_len <= rest.len else { return false; }
+        rest = rest[sub_len..];
     }
-    while pos < ct.len && core::is_lws(ct[pos]) {
-        pos = core::add_sat_i64(pos, 1);
-    }
-    if pos == ct.len { return true; }
-    return ct[pos] == ';' && !ct[pos..].contains_byte(',');
+    rest = rest.trim_lws_start();
+    return rest.len == 0 || (rest[0] == ';' && !rest.contains_byte(','));
 }
 
 inline fn is_web(ct: const u8[:]) -> bool {
@@ -164,21 +164,27 @@ checkfree fn protowire_varint_len(val: u64) -> u64 {
 }
 
 inline fn write_protowire_varint(val: u64, dst: u8[:], pos: u64&) {
+    var p = pos as i64;
+    let n = dst.len;
+    guard p >= 0 && p < n else { return; }
     var v = val;
-    while v >= 0x80 {
-        dst[pos as i64] = ((v & 0x7F) as u8) | 0x80;
-        pos = core::add_sat_u64(pos, 1);
+    while v >= 0x80 && p < n {
+        dst[p] = ((v & 0x7F) as u8) | 0x80;
+        p += 1;
         v = v >> 7;
     }
-    dst[pos as i64] = (v & 0x7F) as u8;
-    pos = core::add_sat_u64(pos, 1);
+    if p < n {
+        dst[p] = (v & 0x7F) as u8;
+        p += 1;
+    }
+    pos = p as u64;
 }
 
 inline fn clamp_utf8_prefix_len(s: const u8[:], max_bytes: i64) -> i64 {
     if s.len <= max_bytes { return s.len; }
     var cut = max(max_bytes, 0);
     while cut > 0 && (s[cut] & 0xC0) == 0x80 {
-        cut = core::sub_sat_i64(cut, 1);
+        cut -= 1;
     }
     return cut;
 }
@@ -201,30 +207,53 @@ inline fn decode_base64_into<B>(trimmed: const u8[:], out: B&) -> bool {
     return core::base64_decode(padded[..], out) || core::base64url_decode(trimmed, out);
 }
 
+// Reads a Protobuf field tag at `idx`, returning `(field_num, wire_type, ok)`.
+//
+// Example:
+//   wire = [0x0A, 0x01, 'a'], idx = 0
+//   returns: 1, 2, true, idx = 1
+fn read_pb_tag(wire: const u8[:], idx: i64&) -> u32, u32, bool {
+    let tag, ok_tag = grpc::pb_read_varint(wire, idx);
+    let raw_fnum = tag >> 3;
+    guard ok_tag && raw_fnum >= 1 && raw_fnum <= grpc::PB_MAX_FIELD_NUM else { return 0, 0, false; }
+    return raw_fnum as u32, (tag & 0x07) as u32, true;
+}
+
+// Reads a length-delimited Protobuf field payload (`len` varint + `len` bytes) from `wire` at `idx`.
+//
+// Example:
+//   wire = "\x04type", idx = 0
+//   returns: "type", true, idx = 5
+fn read_pb_len_bytes(wire: const u8[:], idx: i64&) -> const u8[:], bool {
+    let len_u64, ok_len = grpc::pb_read_varint(wire, idx);
+    let len_i64 = len_u64 as i64;
+    guard ok_len && idx >= 0 && idx <= wire.len && len_i64 >= 0 && len_i64 <= wire.len - idx else {
+        return "", false;
+    }
+    let end_pos = min(max(idx + len_i64, idx), wire.len);
+    let slice = wire[idx..end_pos];
+    idx = end_pos;
+    return slice, true;
+}
+
 // Decodes a single `google.protobuf.Any` submessage (`field 1 = type_url`, `field 2 = value`).
 //
 // Example:
 //   wire = [0x0A, 0x04, 't', 'y', 'p', 'e', 0x12, 0x02, 0x01, 0x02]
 //   returns: true, out_detail.type_url = "type", out_detail.value = [0x01, 0x02]
 fn decode_any_detail(wire: const u8[:], out_detail: grpc::ErrorDetail&) -> bool {
-    var tmp_type:  u8[..128] = [];
-    var tmp_val:   u8[..256] = [];
-    var pos:       i64       = 0;
-    var has_field: bool      = false;
-    while pos < wire.len {
-        let tag, ok_tag = grpc::pb_read_varint(wire, pos);
-        let raw_fnum = tag >> 3;
-        guard ok_tag && raw_fnum >= 1 && raw_fnum <= grpc::PB_MAX_FIELD_NUM else { return false; }
-        let fnum = raw_fnum as u32;
-        let wtype = (tag & 0x07) as u32;
+    var tmp_type: u8[..128] = [];
+    var tmp_val:  u8[..256] = [];
+    var pos:      i64       = 0;
+    let total = wire.len;
+    var has_field = false;
+    while pos < total {
+        let fnum, wtype, ok_tag = read_pb_tag(wire, pos);
+        guard ok_tag else { return false; }
         if fnum == 1 || fnum == 2 {
             guard wtype == grpc::PB_WIRE_LEN else { return false; }
-            let len_u64, ok_len = grpc::pb_read_varint(wire, pos);
-            let rem = core::sub_sat_i64(wire.len, pos);
-            guard ok_len && len_u64 <= (rem as u64) else { return false; }
-            let end_pos = core::add_sat_i64(pos, len_u64 as i64);
-            let slice = wire[pos..end_pos];
-            pos = end_pos;
+            let slice, ok_len = read_pb_len_bytes(wire, pos);
+            guard ok_len else { return false; }
             if fnum == 1 {
                 guard slice.validate_utf8() && tmp_type.try_set(slice) else { return false; }
             } else {
@@ -256,11 +285,8 @@ fn parse_status_proto_field<B>(
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
-    let tag, ok_tag = grpc::pb_read_varint(wire, idx);
-    let raw_fnum = tag >> 3;
-    guard ok_tag && raw_fnum >= 1 && raw_fnum <= grpc::PB_MAX_FIELD_NUM else { return false; }
-    let fnum = raw_fnum as u32;
-    let wtype = (tag & 0x07) as u32;
+    let fnum, wtype, ok_tag = read_pb_tag(wire, idx);
+    guard ok_tag else { return false; }
     if fnum == 1 {
         guard wtype == grpc::PB_WIRE_VARINT else { return false; }
         let v, ok_v = grpc::pb_read_varint(wire, idx);
@@ -275,22 +301,16 @@ fn parse_status_proto_field<B>(
         return true;
     }
     guard wtype == grpc::PB_WIRE_LEN else { return false; }
-    let len_u64, ok_l = grpc::pb_read_varint(wire, idx);
-    let rem = core::sub_sat_i64(wire.len, idx);
-    guard ok_l && len_u64 <= (rem as u64) else { return false; }
-    let end_pos = core::add_sat_i64(idx, len_u64 as i64);
-    let slice = wire[idx..end_pos];
+    let slice, ok_len = read_pb_len_bytes(wire, idx);
+    guard ok_len else { return false; }
     if fnum == 2 {
         guard slice.validate_utf8() else { return false; }
-        let take_len = clamp_utf8_prefix_len(slice, out_msg.cap);
+        let take_len = min(max(clamp_utf8_prefix_len(slice, out_msg.cap), 0), slice.len);
         let _ = out_msg.try_set(slice[..take_len]);
-        idx = end_pos;
-        committed = true;
-        return true;
+    } else {
+        var detail = grpc::ErrorDetail { .. };
+        guard decode_any_detail(slice, detail) && out_details.try_push(detail) else { return false; }
     }
-    var detail = grpc::ErrorDetail { .. };
-    guard decode_any_detail(slice, detail) && out_details.try_push(detail) else { return false; }
-    idx = end_pos;
     committed = true;
     return true;
 }
@@ -303,30 +323,22 @@ fn parse_status_proto_field<B>(
 //   req_payload = "\x0A\x0Amy.Service"
 //   returns: "my.Service", true
 fn try_decode_health_check_request(req_payload: const u8[:]) -> const u8[:], bool {
-    var pos:       i64 = 0;
-    var svc_start: i64 = 0;
-    var svc_end:   i64 = 0;
-    while pos < req_payload.len {
-        let tag, ok_tag = grpc::pb_read_varint(req_payload, pos);
-        let raw_fnum = tag >> 3;
-        guard ok_tag && raw_fnum >= 1 && raw_fnum <= grpc::PB_MAX_FIELD_NUM else { return "", false; }
-        let fnum = raw_fnum as u32;
-        let wtype = (tag & 0x07) as u32;
+    var pos: i64 = 0;
+    let total = req_payload.len;
+    var svc = req_payload[..0];
+    while pos < total {
+        let fnum, wtype, ok_tag = read_pb_tag(req_payload, pos);
+        guard ok_tag else { return "", false; }
         if fnum == 1 {
             guard wtype == grpc::PB_WIRE_LEN else { return "", false; }
-            let len_u64, ok_len = grpc::pb_read_varint(req_payload, pos);
-            let rem = core::sub_sat_i64(req_payload.len, pos);
-            guard ok_len && len_u64 <= (rem as u64) else { return "", false; }
-            let end_pos = core::add_sat_i64(pos, len_u64 as i64);
-            guard req_payload[pos..end_pos].validate_utf8() else { return "", false; }
-            svc_start = pos;
-            svc_end = end_pos;
-            pos = end_pos;
+            let slice, ok_len = read_pb_len_bytes(req_payload, pos);
+            guard ok_len && slice.validate_utf8() else { return "", false; }
+            svc = slice;
         } else {
             guard grpc::pb_skip_field(req_payload, pos, wtype) else { return "", false; }
         }
     }
-    return req_payload[svc_start..svc_end], true;
+    return svc, true;
 }
 
 fn encode_health_check_lpm<B>(serving_st: grpc::ServingStatus, out_lpm: B&) {
@@ -431,9 +443,11 @@ fn scan_web_unary_frames(
     found_trailer: bool&,
     enc_hdr:       const u8[:] = "",
 ) -> bool {
+    guard wire_bytes.len <= 0xFFFFFFFF else { return fail_web_decode(out_resp); }
+    let wire_len = wire_bytes.len as u32;
     var offset:        u32     = 0;
     var frame_payload: u8[>..] = [];
-    while offset < (wire_bytes.len as u32) {
+    while offset < wire_len {
         guard !found_trailer else { return fail_web_decode(out_resp); }
         frame_payload.clear();
         var is_trailers = false;
@@ -460,7 +474,8 @@ fn scan_web_unary_frames(
             }
             found_data = true;
         }
-        offset = core::add_sat_u32(offset, consumed);
+        guard consumed > 0 && consumed <= wire_len - offset else { return fail_web_decode(out_resp); }
+        offset += consumed;
     }
     return true;
 }
@@ -501,10 +516,7 @@ fn parse_web_unary_body(
             return fail_web_decode(out_resp);
         }
         out_resp.is_trailers_only = true;
-        if out_resp.status == grpc::StatusCode.Ok {
-            out_resp.status = grpc::StatusCode.Internal;
-            return false;
-        }
+        if out_resp.status == grpc::StatusCode.Ok { return fail_web_decode(out_resp); }
         return true;
     }
     let http_st = resolve_effective_http_status(res_headers);
@@ -513,10 +525,7 @@ fn parse_web_unary_body(
     }
     if !found_data {
         out_resp.is_trailers_only = true;
-        if out_resp.status == grpc::StatusCode.Ok {
-            out_resp.status = grpc::StatusCode.Internal;
-            return false;
-        }
+        if out_resp.status == grpc::StatusCode.Ok { return fail_web_decode(out_resp); }
     }
     return true;
 }
@@ -525,7 +534,7 @@ inline fn count_header_occurrences(m: const http::HeaderMap&, name: const u8[:])
     var count: i64 = 0;
     for &e in m.entries {
         if http::entry_name(m, e).eq_ascii_fold(name) {
-            count = core::add_sat_i64(count, 1);
+            count += 1;
         }
     }
     return count;
@@ -596,13 +605,7 @@ fn decode_native_unary_body(
         }
         var comp = false;
         let consumed, ok_lpm = grpc::decode_lpm(body, 0, out_resp.payload, comp);
-        guard ok_lpm && consumed == body.len else {
-            if out_resp.status == grpc::StatusCode.Ok {
-                out_resp.status = grpc::StatusCode.Internal;
-            }
-            out_resp.payload.clear();
-            return false;
-        }
+        guard ok_lpm && consumed == body.len else { return fail_web_decode(out_resp); }
         out_resp.is_compressed = comp;
         let comp_st = grpc::validate_recv_compression(comp, enc_hdr, false);
         if comp_st != grpc::StatusCode.Ok {
@@ -634,15 +637,9 @@ fn decode_native_unary_body(
 
     if body.len == 0 && has_wire_status {
         out_resp.is_trailers_only = true;
-        if out_resp.status == grpc::StatusCode.Ok {
-            out_resp.status = grpc::StatusCode.Internal;
-            return false;
-        }
+        if out_resp.status == grpc::StatusCode.Ok { return fail_web_decode(out_resp); }
         return true;
     }
 
-    if out_resp.status == grpc::StatusCode.Ok {
-        out_resp.status = grpc::StatusCode.Internal;
-    }
-    return false;
+    return fail_web_decode(out_resp);
 }

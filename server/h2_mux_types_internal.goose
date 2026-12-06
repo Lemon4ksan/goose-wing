@@ -110,7 +110,8 @@ fn new_h2_server_session(
         server_name: [],
         ..
     };
-    let _ = sess.server_name.try_set(server_name_str[..min(server_name_str.len, 64)]);
+    let srv_name = if server_name_str.len > 64 { server_name_str[..64] } else { server_name_str };
+    let _ = sess.server_name.try_set(srv_name);
     return sess;
 }
 
@@ -140,24 +141,22 @@ fn find_or_alloc_stream(sess: H2ServerSession&, stream_id: u32) -> i32, bool {
         }
     }
 
-    for i in sess.streams.len {
-        if !sess.streams[i].active {
-            reset_server_stream(sess.streams[i]);
-            sess.streams[i].stream_id = stream_id;
-            sess.streams[i].phase = H2StreamPhase.Open;
-            sess.streams[i].active = true;
-            return i as i32, true;
-        }
-    }
-
-    var new_st = H2ServerStream {
+    let new_st = H2ServerStream {
         stream_id: stream_id,
         phase:     H2StreamPhase.Open,
         active:    true,
         ..
     };
+    for i in sess.streams.len {
+        let st .= sess.streams[i];
+        if !st.active {
+            st = new_st;
+            return i as i32, true;
+        }
+    }
+
     if sess.streams.try_push(new_st) {
-        return core::sub_sat_i64(sess.streams.len, 1) as i32, true;
+        return (sess.streams.len - 1) as i32, true;
     }
 
     return -1, false;
@@ -429,14 +428,9 @@ inline fn deduct_send_windows(
     send_len: i64,
 ) {
     conn.conn_send_window = core::sub_sat_i64(conn.conn_send_window, send_len);
-    if found {
+    if found && c_idx >= 0 && c_idx < conn.streams.len {
         conn.streams[c_idx].send_window = core::sub_sat_i64(conn.streams[c_idx].send_window, send_len);
     }
-}
-
-inline fn calc_data_chunk_size(rem: i64, limit: i64, quota: i64) -> i64 {
-    let clamped_rem = min(rem, limit);
-    return min(clamped_rem, quota);
 }
 
 inline fn calc_wire_out_avail_payload(out: const u8[>..]&) -> i64 {
@@ -452,8 +446,7 @@ inline fn calc_wire_out_avail_payload<B>(out: const B&) -> i64 {
 fn emit_one_data_frame<B>(
     sess:       H2ServerSession&,
     stream_id:  u32,
-    body:       const u8[:],
-    offset:     i64,
+    rem:        const u8[:],
     limit:      i64,
     quota:      i64,
     c_idx:      i64,
@@ -461,14 +454,12 @@ fn emit_one_data_frame<B>(
     out:        B&,
     end_stream: bool,
 ) -> i64 {
-    let rem = core::sub_sat_i64(body.len, offset);
     let avail_payload = calc_wire_out_avail_payload(out);
     guard avail_payload > 0 else { return 0; }
     let eff_limit = min(limit, avail_payload);
-    let chunk_size = calc_data_chunk_size(rem, eff_limit, quota);
+    let chunk_size = min(rem.len, min(eff_limit, quota));
     guard chunk_size > 0 else { return 0; }
-    let next_off = core::add_sat_i64(offset, chunk_size);
-    let is_last = (next_off >= body.len);
+    let is_last = (chunk_size == rem.len);
     let flags: u8 = if is_last && end_stream { rfc::H2_FLAG_END_STREAM } else { 0 };
     let hdr = http2::FrameHeader {
         length:     chunk_size as u32,
@@ -477,7 +468,7 @@ fn emit_one_data_frame<B>(
         stream_id:  stream_id,
     };
     http2::encode_frame_header_to(hdr, out);
-    out.append(body[offset..next_off]);
+    out.append(rem[..chunk_size]);
     deduct_send_windows(sess.conn, c_idx, found, chunk_size);
     return chunk_size;
 }
@@ -493,25 +484,22 @@ fn emit_response_data<B>(
 ) -> i64 {
     guard body.len > 0 else { return 0; }
 
-    var offset: i64 = 0;
+    var rem = body;
+    var sent: i64 = 0;
     let limit = max(max_frame_size as i64, 16384);
     let c_idx, found = http2::find_stream_idx(sess.conn, stream_id);
 
-    while offset < body.len {
+    while rem.len > 0 {
         let quota = http2::compute_stream_send_quota(sess.conn, stream_id);
-        if quota <= 0 {
-            break;
-        }
-
+        guard quota > 0 else { break; }
         let chunk_size = emit_one_data_frame(
-            sess, stream_id, body, offset, limit, quota, c_idx, found, out, end_stream,
+            sess, stream_id, rem, limit, quota, c_idx, found, out, end_stream,
         );
-        if chunk_size <= 0 {
-            break;
-        }
-        offset = core::add_sat_i64(offset, chunk_size);
+        guard chunk_size > 0 && chunk_size <= rem.len else { break; }
+        sent += chunk_size;
+        rem = rem[chunk_size..];
     }
-    return offset;
+    return sent;
 }
 
 fn encode_h2_response_trailers_block(
@@ -659,19 +647,20 @@ fn terminate_server_stream(
         sess.header_accumulator.clear();
     }
     let s_idx, found = find_server_stream_idx(sess, stream_id);
-    if found {
-        if sess.streams[s_idx].spill_slab_idx >= 0 {
-            release_spill_slab(pipeline.slab_pool, sess.streams[s_idx].spill_slab_idx);
+    if found && s_idx >= 0 && s_idx < sess.streams.len {
+        let st .= sess.streams[s_idx];
+        if st.spill_slab_idx >= 0 {
+            release_spill_slab(pipeline.slab_pool, st.spill_slab_idx);
         }
-        reset_server_stream(sess.streams[s_idx]);
+        reset_server_stream(st);
     }
 }
 
 fn cleanup_h2_server_session(sess: H2ServerSession&, pipeline: server::ServerPipelineConfig&) {
-    for i in sess.streams.len {
-        if sess.streams[i].active && sess.streams[i].spill_slab_idx >= 0 {
-            release_spill_slab(pipeline.slab_pool, sess.streams[i].spill_slab_idx);
+    for &st in sess.streams {
+        if st.active && st.spill_slab_idx >= 0 {
+            release_spill_slab(pipeline.slab_pool, st.spill_slab_idx);
         }
-        reset_server_stream(sess.streams[i]);
+        reset_server_stream(st);
     }
 }

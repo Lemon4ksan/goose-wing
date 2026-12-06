@@ -30,16 +30,23 @@ fn is_special_scheme(scheme_str: const u8[:]) -> bool {
 // Fast-path pre-cleaner: trims C0 controls and spaces (<= 0x20) and strips 0x09, 0x0A, 0x0D
 fn clean_input_string<B>(raw: const u8[:], out: B&) -> bool {
     out.clear();
-    var start_idx = 0;
-    while start_idx < raw.len && raw[start_idx] <= 0x20 {
-        start_idx++;
+    var start_idx: i64 = raw.len;
+    for b, i in raw {
+        if b > 0x20 {
+            start_idx = i;
+            break;
+        }
     }
-    var end_idx = raw.len;
-    while end_idx > start_idx && raw[end_idx - 1] <= 0x20 {
-        end_idx--;
+    let tail = raw[start_idx..];
+    var idx = tail.len;
+    while idx > 0 {
+        idx--;
+        if tail[idx] > 0x20 {
+            idx++;
+            break;
+        }
     }
-
-    let trimmed = raw[start_idx..end_idx];
+    let trimmed = tail[..idx];
     guard trimmed.len <= out.cap else { return false; }
     if find_any(trimmed, URL_TAB_CRLF_SET) < 0 {
         return out.try_set(trimmed);
@@ -58,12 +65,41 @@ fn has_forbidden_host_code_point(host_str: const u8[:]) -> bool {
     return find_any(host_str, URL_FORBIDDEN_HOST_SET) >= 0;
 }
 
-fn find_query_and_hash(s: const u8[:]) -> i64, i64 {
-    let first_delim = find_any(s, URL_QUERY_HASH_SET);
-    guard first_delim >= 0 else { return -1, -1; }
-    if s[first_delim] != '?' { return -1, first_delim; }
-    let frag_rel = find_any(s[first_delim + 1..], URL_HASH_SET);
-    return first_delim, if frag_rel >= 0 { first_delim + 1 + frag_rel } else { -1 };
+struct UrlPathSplit {
+    path:  const u8[:] = "",
+    query: const u8[:] = "",
+    hash:  const u8[:] = "",
+}
+
+fn split_url_path_query_hash(s: const u8[:]) -> UrlPathSplit {
+    let first = find_any(s, URL_QUERY_HASH_SET);
+    guard first >= 0 && first < s.len else {
+        return UrlPathSplit { path: s, .. };
+    }
+    if s[first] == '#' {
+        return UrlPathSplit { path: s[..first], hash: s[first..], .. };
+    }
+    let tail = s[first + 1..];
+    let frag = find_any(tail, URL_HASH_SET);
+    guard frag >= 0 && frag < tail.len else {
+        return UrlPathSplit { path: s[..first], query: s[first..], .. };
+    }
+    let h_pos = first + 1 + frag;
+    return UrlPathSplit { path: s[..first], query: s[first..h_pos], hash: s[h_pos..], .. };
+}
+
+fn copy_base_url_no_hash(out_url: Url&, base_url: const Url&) -> bool {
+    let base_href = href(base_url);
+    let hs = base_url.hash_start;
+    let base_no_hash = if hs >= 0 && hs <= base_href.len { base_href[..hs] } else { base_href };
+    guard out_url.href.try_append(base_no_hash) else { return false; }
+    copy_base_authority_offsets(out_url, base_url);
+    out_url.pathname_start = base_url.pathname_start;
+    out_url.pathname_end = base_url.pathname_end;
+    out_url.search_start = base_url.search_start;
+    out_url.search_end = base_url.search_end;
+    out_url.is_special = base_url.is_special;
+    return true;
 }
 
 // Parses an opaque path URL (such as mailto:user@example.com).
@@ -84,26 +120,21 @@ fn parse_opaque_path_url(
     out_url.href.push(':');
     out_url.scheme_end = scheme_str.len as i32;
 
+    let parts = split_url_path_query_hash(remainder);
     out_url.pathname_start = out_url.href.len as i32;
-    let query_pos, hash_pos = find_query_and_hash(remainder);
-
-    let path_end = if query_pos >= 0 { query_pos } else if hash_pos >= 0 { hash_pos } else { remainder.len };
-    out_url.href.append(remainder[..path_end]);
+    out_url.href.append(parts.path);
     out_url.pathname_end = out_url.href.len as i32;
 
-    if query_pos >= 0 {
+    if parts.query.len > 0 {
         out_url.search_start = out_url.href.len as i32;
-        let q_end = if hash_pos >= 0 { hash_pos } else { remainder.len };
-        out_url.href.append(remainder[query_pos..q_end]);
+        out_url.href.append(parts.query);
         out_url.search_end = out_url.href.len as i32;
     }
-
-    if hash_pos >= 0 {
+    if parts.hash.len > 0 {
         out_url.hash_start = out_url.href.len as i32;
-        out_url.href.append(remainder[hash_pos..]);
+        out_url.href.append(parts.hash);
         out_url.hash_end = out_url.href.len as i32;
     }
-
     out_url.valid = true;
     return UrlParseError.None;
 }
@@ -116,18 +147,10 @@ fn resolve_fragment_on_opaque_base(
     guard !has_unencoded_control_byte(frag_input) else {
         return UrlParseError.ForbiddenHostCodePoint;
     }
-    let base_href = href(base_url);
-    let base_no_hash = if base_url.hash_start >= 0 { base_href[..base_url.hash_start] } else { base_href };
-    guard out_url.href.try_append(base_no_hash) else {
+    guard copy_base_url_no_hash(out_url, base_url) else {
         return UrlParseError.InputTooLong;
     }
     out_url.has_opaque_path = true;
-    out_url.is_special = base_url.is_special;
-    out_url.scheme_end = base_url.scheme_end;
-    out_url.pathname_start = base_url.pathname_start;
-    out_url.pathname_end = base_url.pathname_end;
-    out_url.search_start = base_url.search_start;
-    out_url.search_end = base_url.search_end;
 
     out_url.hash_start = out_url.href.len as i32;
     guard out_url.href.try_append(frag_input) else {
@@ -147,7 +170,7 @@ fn resolve_fragment_on_opaque_base(
 //   returns: delim_pos = 5, ok = true
 fn parse_url_scheme_delimiter(input_bytes: const u8[:]) -> i64, bool {
     let delim_pos = find_any(input_bytes, URL_SCHEME_DELIM_SET);
-    guard delim_pos > 0 && input_bytes[delim_pos] == ':' else {
+    guard delim_pos > 0 && delim_pos < input_bytes.len && input_bytes[delim_pos] == ':' else {
         return -1, true;
     }
     let scheme_cand = input_bytes[..delim_pos];
@@ -164,13 +187,9 @@ fn parse_url_scheme_delimiter(input_bytes: const u8[:]) -> i64, bool {
 
 inline fn count_scheme_trailing_slashes(remainder: const u8[:], is_spec: bool) -> i64 {
     var slash_count = 0;
-    while slash_count < remainder.len {
-        let b = remainder[slash_count];
-        if b == '/' || (is_spec && b == '\\') {
-            slash_count++;
-        } else {
-            break;
-        }
+    for b in remainder {
+        if b != '/' && !(is_spec && b == '\\') { break; }
+        slash_count++;
     }
     return slash_count;
 }
@@ -304,15 +323,15 @@ fn parse_url_trimmed(
     }
 
     var scheme_str: u8[..64] = [];
-    var remainder_start = 0;
+    var remainder = input_bytes;
 
     if colon_idx > 0 {
         // Explicit scheme present
-        guard scheme_str.try_set(input_bytes[..colon_idx]) else {
+        guard colon_idx < input_bytes.len && scheme_str.try_set(input_bytes[..colon_idx]) else {
             return UrlParseError.InvalidScheme;
         }
         to_lower(scheme_str[..]);
-        remainder_start = core::add_sat_i64(colon_idx, 1);
+        remainder = input_bytes[colon_idx + 1..];
     } else {
         // Relative URL: requires base
         guard has_base else {
@@ -330,8 +349,6 @@ fn parse_url_trimmed(
 
     let is_spec = is_special_scheme(scheme_str[..]);
     out_url.is_special = is_spec;
-
-    var remainder = input_bytes[remainder_start..];
 
     // Non-special scheme with opaque path (e.g. mailto:user@example.com, data:text/html,...)
     if !is_spec && (colon_idx > 0) && (remainder.len == 0 || remainder[0] != '/') {
@@ -418,11 +435,22 @@ fn parse_url_internal(
     return err;
 }
 
-fn append_userinfo_to_url(out_url: Url&, userinfo: const u8[:]) -> bool {
-    let colon_pos = index_of_byte(userinfo, ':');
+fn append_userinfo_component(out_url: Url&, part: const u8[:]) -> bool {
+    if !contains_byte(part, '@') {
+        return out_url.href.try_append(part);
+    }
+    for char_byte in part {
+        if char_byte == '@' {
+            guard out_url.href.try_append("%40") else { return false; }
+        } else {
+            guard out_url.href.try_push(char_byte) else { return false; }
+        }
+    }
+    return true;
+}
 
-    let raw_user = if colon_pos >= 0 { userinfo[..colon_pos] } else { userinfo };
-    let raw_pass = if colon_pos >= 0 { userinfo[colon_pos + 1..] } else { "" };
+fn append_userinfo_to_url(out_url: Url&, userinfo: const u8[:]) -> bool {
+    let raw_user, raw_pass, _ = split_once_byte(userinfo, ':');
 
     // If both username and password are empty (e.g. :@), omit userinfo completely per WHATWG URL
     guard raw_user.len > 0 || raw_pass.len > 0 else {
@@ -430,29 +458,32 @@ fn append_userinfo_to_url(out_url: Url&, userinfo: const u8[:]) -> bool {
     }
 
     out_url.username_start = out_url.href.len as i32;
-    for char_byte in raw_user {
-        if char_byte == '@' {
-            guard out_url.href.try_append("%40") else { return false; }
-        } else {
-            guard out_url.href.try_push(char_byte) else { return false; }
-        }
-    }
+    guard append_userinfo_component(out_url, raw_user) else { return false; }
     out_url.username_end = out_url.href.len as i32;
 
     if raw_pass.len > 0 {
         guard out_url.href.try_push(':') else { return false; }
         out_url.password_start = out_url.href.len as i32;
-        for char_byte in raw_pass {
-            if char_byte == '@' {
-                guard out_url.href.try_append("%40") else { return false; }
-            } else {
-                guard out_url.href.try_push(char_byte) else { return false; }
-            }
-        }
+        guard append_userinfo_component(out_url, raw_pass) else { return false; }
         out_url.password_end = out_url.href.len as i32;
     }
 
     return out_url.href.try_push('@');
+}
+
+fn is_numeric_ipv4_label(label: const u8[:]) -> bool {
+    guard label.len > 0 else { return false; }
+    let hex_tail, is_hex = strip_prefix_fold(label, "0x");
+    if is_hex {
+        for b in hex_tail {
+            guard is_ascii_hexdigit(b) else { return false; }
+        }
+        return true;
+    }
+    for b in label {
+        guard is_ascii_digit(b) else { return false; }
+    }
+    return true;
 }
 
 fn canonicalize_whatwg_ipv4_host(raw_host: u8[..256]&) -> UrlParseError {
@@ -461,21 +492,11 @@ fn canonicalize_whatwg_ipv4_host(raw_host: u8[..256]&) -> UrlParseError {
     guard trimmed.len > 0 else { return UrlParseError.None; }
 
     let last_dot = last_index_of_byte(trimmed, '.');
-    let last_label = if last_dot >= 0 { trimmed[last_dot + 1..] } else { trimmed };
+    let last_label = if last_dot >= 0 && last_dot < trimmed.len { trimmed[last_dot + 1..] } else { trimmed };
     let _, ends_in_num = parse_whatwg_ipv4_number(last_label);
     if !ends_in_num {
         // WHATWG URL §3.5: an all-digit or 0x-hex final label that overflowed 32 bits still ends in a number.
-        var all_digits = last_label.len > 0;
-        for b in last_label {
-            if !is_ascii_digit(b) { all_digits = false; break; }
-        }
-        var is_hex_num = last_label.len >= 2 && last_label[0] == '0' && (last_label[1] == 'x' || last_label[1] == 'X');
-        if is_hex_num {
-            for b in last_label[2..] {
-                if !is_ascii_hexdigit(b) { is_hex_num = false; break; }
-            }
-        }
-        guard !all_digits && !is_hex_num else { return UrlParseError.InvalidHost; }
+        guard !is_numeric_ipv4_label(last_label) else { return UrlParseError.InvalidHost; }
         return UrlParseError.None;
     }
 
@@ -587,7 +608,7 @@ fn parse_absolute_authority_url(
     } else {
         find_any(auth_and_path, URL_AUTH_GENERIC_DELIM_SET)
     };
-    let end_of_auth = if rel_delim >= 0 { rel_delim } else { auth_and_path.len };
+    let end_of_auth = if rel_delim >= 0 && rel_delim <= auth_and_path.len { rel_delim } else { auth_and_path.len };
 
     let auth_str = auth_and_path[..end_of_auth];
     let path_and_beyond = auth_and_path[end_of_auth..];
@@ -596,7 +617,7 @@ fn parse_absolute_authority_url(
     let at_pos = last_index_of_byte(auth_str, '@');
 
     var host_port_part = auth_str;
-    if at_pos >= 0 {
+    if at_pos >= 0 && at_pos < auth_str.len {
         guard scheme_str != "file" else {
             return UrlParseError.ForbiddenHostCodePoint;
         }
@@ -604,7 +625,7 @@ fn parse_absolute_authority_url(
         guard !has_unencoded_control_byte(userinfo) else {
             return UrlParseError.ForbiddenHostCodePoint;
         }
-        host_port_part = auth_str[add_sat_i64(at_pos, 1)..];
+        host_port_part = auth_str[at_pos + 1..];
         guard append_userinfo_to_url(out_url, userinfo) else {
             return UrlParseError.InputTooLong;
         }
@@ -644,65 +665,58 @@ fn parse_port_number(port_str: const u8[:]) -> i32, bool {
     return val as i32, true;
 }
 
+// Validates and parses an optional URL port slice into `port_out` (-1 if empty).
+//
+// Example:
+//   port_str = "8080"
+//   returns: UrlParseError.None, port_out = 8080
+fn parse_optional_port(port_str: const u8[:], port_out: i32&) -> UrlParseError {
+    if port_str.len == 0 {
+        port_out = -1;
+        return UrlParseError.None;
+    }
+    let port_num, port_ok = parse_port_number(port_str);
+    guard port_ok else { return UrlParseError.InvalidPort; }
+    port_out = port_num;
+    return UrlParseError.None;
+}
+
 fn resolve_bracketed_ipv6_host(view: UrlView&, host_port_slice: const u8[:]) -> UrlParseError {
     let close_bracket = index_of_byte(host_port_slice, ']');
-    guard close_bracket > 0 else {
+    guard close_bracket > 0 && close_bracket < host_port_slice.len else {
         return UrlParseError.InvalidIpv6;
     }
 
     let inside_brackets = host_port_slice[1..close_bracket];
+    let after_bracket = host_port_slice[close_bracket + 1..];
     var dummy_comp: u8[..64] = [];
-    let pct_pos = find(inside_brackets, "%25");
-    let addr_to_check = if pct_pos >= 0 { inside_brackets[..pct_pos] } else { inside_brackets };
+    let addr_to_check, zone_id, has_pct = split_once(inside_brackets, "%25");
     guard parse_and_compress_ipv6(addr_to_check, dummy_comp) else {
         return UrlParseError.InvalidIpv6;
     }
-
-    if pct_pos >= 0 {
-        let zone_id = inside_brackets[pct_pos + 3..];
-        guard validate_zone_id(zone_id) else {
-            return UrlParseError.InvalidIpv6;
-        }
-        guard is_scoped_ipv6_for_zone_id(dummy_comp[..]) else {
+    if has_pct {
+        guard validate_zone_id(zone_id) && is_scoped_ipv6_for_zone_id(dummy_comp[..]) else {
             return UrlParseError.InvalidIpv6;
         }
     }
 
     view.host = host_port_slice[..close_bracket + 1];
-    if close_bracket + 1 < host_port_slice.len {
-        guard host_port_slice[close_bracket + 1] == ':' else {
-            return UrlParseError.InvalidHost;
-        }
-        guard !eq_ascii_fold(view.scheme, "file") else {
-            return UrlParseError.InvalidPort;
-        }
-        let port_str = host_port_slice[close_bracket + 2..];
-        if port_str.len > 0 {
-            let port_num, port_ok = parse_port_number(port_str);
-            guard port_ok else { return UrlParseError.InvalidPort; }
-            view.port = port_num;
-        } else {
-            view.port = -1;
-        }
-    }
-    return UrlParseError.None;
+    guard after_bracket.len > 0 else { return UrlParseError.None; }
+    let port_str, has_colon = strip_prefix(after_bracket, ":");
+    guard has_colon else { return UrlParseError.InvalidHost; }
+    guard !eq_ascii_fold(view.scheme, "file") else { return UrlParseError.InvalidPort; }
+    return parse_optional_port(port_str, view.port);
 }
 
 fn resolve_regular_host_port(view: UrlView&, host_port_slice: const u8[:]) -> UrlParseError {
     let host_colon = index_of_byte(host_port_slice, ':');
-    if host_colon >= 0 {
+    if host_colon >= 0 && host_colon < host_port_slice.len {
         guard !eq_ascii_fold(view.scheme, "file") else {
             return UrlParseError.InvalidPort;
         }
         view.host = host_port_slice[..host_colon];
-        let port_str = host_port_slice[add_sat_i64(host_colon, 1)..];
-        if port_str.len > 0 {
-            let port_num, port_ok = parse_port_number(port_str);
-            guard port_ok else { return UrlParseError.InvalidPort; }
-            view.port = port_num;
-        } else {
-            view.port = -1;
-        }
+        let port_err = parse_optional_port(host_port_slice[host_colon + 1..], view.port);
+        guard port_err == UrlParseError.None else { return port_err; }
     } else {
         view.host = host_port_slice;
     }
@@ -731,12 +745,12 @@ fn resolve_regular_host_port(view: UrlView&, host_port_slice: const u8[:]) -> Ur
 fn resolve_url_view_authority(view: UrlView&, authority: const u8[:]) -> UrlParseError {
     let at_idx = last_index_of_byte(authority, '@');
     var host_port_slice = authority;
-    if at_idx >= 0 {
+    if at_idx >= 0 && at_idx < authority.len {
         guard !eq_ascii_fold(view.scheme, "file") else {
             return UrlParseError.ForbiddenHostCodePoint;
         }
         let userinfo = authority[..at_idx];
-        host_port_slice = authority[add_sat_i64(at_idx, 1)..];
+        host_port_slice = authority[at_idx + 1..];
         let u_part, p_part, has_colon = split_once_byte(userinfo, ':');
         view.username = if has_colon { u_part } else { userinfo };
         if has_colon {
@@ -751,22 +765,10 @@ fn resolve_url_view_authority(view: UrlView&, authority: const u8[:]) -> UrlPars
 }
 
 inline fn split_url_view_path_query_hash(view: UrlView&, rest: const u8[:]) {
-    let q_pos, h_pos = find_query_and_hash(rest);
-
-    if q_pos >= 0 {
-        view.pathname = rest[..q_pos];
-        if h_pos >= 0 {
-            view.search = rest[q_pos..h_pos];
-            view.hash = rest[h_pos..];
-        } else {
-            view.search = rest[q_pos..];
-        }
-    } else if h_pos >= 0 {
-        view.pathname = rest[..h_pos];
-        view.hash = rest[h_pos..];
-    } else {
-        view.pathname = rest;
-    }
+    let parts = split_url_path_query_hash(rest);
+    view.pathname = parts.path;
+    view.search = parts.query;
+    view.hash = parts.hash;
 }
 
 inline fn has_unencoded_control_byte(s: const u8[:]) -> bool {
@@ -797,36 +799,38 @@ inline fn consume_url_view_authority(
     raw_input: const u8[:],
     cursor:    i64&,
 ) -> UrlParseError {
-    let slash_count = count_scheme_trailing_slashes(raw_input[cursor..], false);
+    let pos = cursor;
+    guard pos >= 0 && pos <= raw_input.len else { return UrlParseError.InvalidScheme; }
+    let slash_count = count_scheme_trailing_slashes(raw_input[pos..], false);
     let is_file = eq_ascii_fold(view.scheme, "file");
     var auth_skip: i64 = -1;
 
     if view.is_special && !is_file {
-        guard slash_count == 2 else {
-            return UrlParseError.MissingHost;
-        }
+        guard slash_count == 2 else { return UrlParseError.MissingHost; }
         auth_skip = 2;
     } else if slash_count >= 2 {
         auth_skip = 2;
     }
 
-    guard auth_skip >= 0 else {
-        return UrlParseError.None;
-    }
+    guard auth_skip >= 0 else { return UrlParseError.None; }
 
-    let auth_start = add_sat_i64(cursor, auth_skip);
+    let auth_start = pos + auth_skip;
+    guard auth_start <= raw_input.len else { return UrlParseError.MissingHost; }
     let auth_slice = raw_input[auth_start..];
     let rel_delim = if view.is_special {
         find_any(auth_slice, URL_AUTH_SPECIAL_DELIM_SET)
     } else {
         find_any(auth_slice, URL_AUTH_GENERIC_DELIM_SET)
     };
-    let auth_end = if rel_delim >= 0 { add_sat_i64(auth_start, rel_delim) } else { raw_input.len };
-    let auth_err = resolve_url_view_authority(view, raw_input[auth_start..auth_end]);
-    guard auth_err == UrlParseError.None else {
-        return auth_err;
+    var auth_view_slice = auth_slice;
+    var next_cursor = raw_input.len;
+    if rel_delim >= 0 && rel_delim <= auth_slice.len {
+        auth_view_slice = auth_slice[..rel_delim];
+        next_cursor = auth_start + rel_delim;
     }
-    cursor = auth_end;
+    let auth_err = resolve_url_view_authority(view, auth_view_slice);
+    guard auth_err == UrlParseError.None else { return auth_err; }
+    cursor = next_cursor;
     return UrlParseError.None;
 }
 
@@ -837,9 +841,7 @@ inline fn consume_url_view_authority(
 //   returns: UrlView with scheme "https", host "example.com", port 8080, ...
 fn parse_url_view(raw_input: const u8[:]) -> UrlView, UrlParseError {
     var view = UrlView { valid: false, .. };
-    guard raw_input.len > 0 else {
-        return view, UrlParseError.EmptyInput;
-    }
+    guard raw_input.len > 0 else { return view, UrlParseError.EmptyInput; }
 
     // RFC 3986 §2 & CVE-2023-26159: Reject unencoded CRLF or NUL control characters (smuggling defense)
     guard !has_unencoded_control_byte(raw_input) else {
@@ -850,16 +852,11 @@ fn parse_url_view(raw_input: const u8[:]) -> UrlView, UrlParseError {
 
     // Find scheme separator ':'
     let first_delim = find_any(raw_input, URL_SCHEME_DELIM_SET);
-    var colon_idx: i64 = -1;
-    if first_delim > 0 && raw_input[first_delim] == ':' {
-        colon_idx = first_delim;
-    }
-
-    guard colon_idx > 0 else {
+    guard first_delim > 0 && first_delim < raw_input.len && raw_input[first_delim] == ':' else {
         return view, UrlParseError.InvalidScheme;
     }
 
-    let scheme_slice = raw_input[..colon_idx];
+    let scheme_slice = raw_input[..first_delim];
     guard is_valid_scheme_slice(scheme_slice) else {
         return view, UrlParseError.InvalidScheme;
     }
@@ -871,15 +868,12 @@ fn parse_url_view(raw_input: const u8[:]) -> UrlView, UrlParseError {
         return view, UrlParseError.ForbiddenHostCodePoint;
     }
 
-    var cursor = colon_idx + 1;
+    var cursor = first_delim + 1;
     let auth_err = consume_url_view_authority(view, raw_input, cursor);
-    guard auth_err == UrlParseError.None else {
-        return view, auth_err;
-    }
+    guard auth_err == UrlParseError.None else { return view, auth_err; }
+    guard cursor >= 0 && cursor <= raw_input.len else { return view, UrlParseError.InvalidScheme; }
 
-    let rest = raw_input[cursor..];
-    split_url_view_path_query_hash(view, rest);
-
+    split_url_view_path_query_hash(view, raw_input[cursor..]);
     view.valid = true;
     return view, UrlParseError.None;
 }
@@ -890,68 +884,43 @@ fn resolve_bracketed_ipv6<B>(
     port_out:  i32&,
 ) -> UrlParseError {
     let close_bracket = index_of_byte(host_port, ']');
-    guard close_bracket > 0 else {
+    guard close_bracket > 0 && close_bracket < host_port.len else {
         return UrlParseError.InvalidIpv6;
     }
 
     let ipv6_body = host_port[1..close_bracket];
+    let after_bracket = host_port[close_bracket + 1..];
     var compressed_ipv6: u8[..64] = [];
-    let pct_pos = find(ipv6_body, "%25");
+    let addr_to_parse, zone_id, has_pct = split_once(ipv6_body, "%25");
+    guard parse_and_compress_ipv6(addr_to_parse, compressed_ipv6) else {
+        return UrlParseError.InvalidIpv6;
+    }
+    if has_pct {
+        guard validate_zone_id(zone_id) && is_scoped_ipv6_for_zone_id(compressed_ipv6[..]) else {
+            return UrlParseError.InvalidIpv6;
+        }
+    }
 
-    if pct_pos >= 0 {
-        let addr_to_parse = ipv6_body[..pct_pos];
-        let zone_id = ipv6_body[pct_pos + 3..];
-        guard validate_zone_id(zone_id) else {
-            return UrlParseError.InvalidIpv6;
-        }
-        let ipv6_ok = parse_and_compress_ipv6(addr_to_parse, compressed_ipv6);
-        guard ipv6_ok else {
-            return UrlParseError.InvalidIpv6;
-        }
-        guard is_scoped_ipv6_for_zone_id(compressed_ipv6[..]) else {
-            return UrlParseError.InvalidIpv6;
-        }
+    let wrote_ok = host_out.try_push('[') &&
+        host_out.try_append(compressed_ipv6[..]) &&
+        (!has_pct || (host_out.try_append("%25") && host_out.try_append(zone_id))) &&
+        host_out.try_push(']');
+    guard wrote_ok else {
+        host_out.clear();
+        return UrlParseError.InvalidHost;
+    }
 
-        let wrote_ok = host_out.try_push('[') &&
-            host_out.try_append(compressed_ipv6[..]) &&
-            host_out.try_append("%25") &&
-            host_out.try_append(zone_id) &&
-            host_out.try_push(']');
-        guard wrote_ok else {
-            host_out.clear();
-            return UrlParseError.InvalidHost;
-        }
+    guard after_bracket.len > 0 else { return UrlParseError.None; }
+    let port_str, has_colon = strip_prefix(after_bracket, ":");
+    let port_err = if has_colon {
+        parse_optional_port(port_str, port_out)
     } else {
-        let ipv6_ok = parse_and_compress_ipv6(ipv6_body, compressed_ipv6);
-        guard ipv6_ok else {
-            return UrlParseError.InvalidIpv6;
-        }
-
-        let wrote_ok = host_out.try_push('[') &&
-            host_out.try_append(compressed_ipv6[..]) &&
-            host_out.try_push(']');
-        guard wrote_ok else {
-            host_out.clear();
-            return UrlParseError.InvalidHost;
-        }
+        UrlParseError.InvalidPort
+    };
+    if port_err != UrlParseError.None {
+        host_out.clear();
     }
-
-    if close_bracket + 1 < host_port.len {
-        if host_port[close_bracket + 1] != ':' {
-            host_out.clear();
-            return UrlParseError.InvalidPort;
-        }
-        let p_str = host_port[close_bracket + 2..];
-        if p_str.len > 0 {
-            let p_num, p_ok = parse_port_number(p_str);
-            guard p_ok else {
-                host_out.clear();
-                return UrlParseError.InvalidPort;
-            }
-            port_out = p_num;
-        }
-    }
-    return UrlParseError.None;
+    return port_err;
 }
 
 // Extracts host and optional port from authority host_port token.
@@ -975,30 +944,21 @@ fn extract_host_and_port_canonical<B>(
 
     // Standard host or IPv4 with optional :port
     let colon_idx = index_of_byte(host_port, ':');
+    let host_str = if colon_idx >= 0 && colon_idx < host_port.len {
+        host_port[..colon_idx]
+    } else {
+        host_port
+    };
+    guard host_str.len > 0 else { return UrlParseError.MissingHost; }
+    guard !has_forbidden_host_code_point(host_str) else { return UrlParseError.ForbiddenHostCodePoint; }
+    guard validate_host_punycode_labels(host_str) else { return UrlParseError.InvalidHost; }
+    guard host_out.try_set(host_str) else { return UrlParseError.InvalidHost; }
 
-    let host_str = if colon_idx >= 0 { host_port[..colon_idx] } else { host_port };
-    guard host_str.len > 0 else {
-        return UrlParseError.MissingHost;
-    }
-    guard !has_forbidden_host_code_point(host_str) else {
-        return UrlParseError.ForbiddenHostCodePoint;
-    }
-    guard validate_host_punycode_labels(host_str) else {
-        return UrlParseError.InvalidHost;
-    }
-    guard host_out.try_set(host_str) else {
-        return UrlParseError.InvalidHost;
-    }
-
-    if colon_idx >= 0 {
-        let p_str = host_port[colon_idx + 1..];
-        if p_str.len > 0 {
-            let p_num, p_ok = parse_port_number(p_str);
-            guard p_ok else {
-                host_out.clear();
-                return UrlParseError.InvalidPort;
-            }
-            port_out = p_num;
+    if colon_idx >= 0 && colon_idx < host_port.len {
+        let port_err = parse_optional_port(host_port[colon_idx + 1..], port_out);
+        if port_err != UrlParseError.None {
+            host_out.clear();
+            return port_err;
         }
     }
 
@@ -1021,6 +981,20 @@ fn is_windows_drive_segment(seg: const u8[:]) -> bool {
     return seg.len == 2 && is_ascii_alpha(seg[0]) && (seg[1] == ':' || seg[1] == '|');
 }
 
+fn can_pop_double_dot_segment(
+    is_file:    bool,
+    out_url:    const Url&,
+    seg_starts: const i32[..1024]&,
+) -> bool {
+    guard seg_starts.len > 0 else { return false; }
+    if is_file && seg_starts.len == 1 {
+        let prev_start = seg_starts[0] as i64;
+        return prev_start >= 0 && prev_start <= out_url.href.len &&
+               !is_windows_drive_segment(out_url.href[prev_start..]);
+    }
+    return true;
+}
+
 fn handle_path_segment(
     seg:          const u8[:],
     is_file:      bool,
@@ -1030,47 +1004,47 @@ fn handle_path_segment(
 ) -> UrlParseError {
     if is_dot_segment(seg) {
         last_was_dot = true;
-    } else if is_double_dot_segment(seg) {
+        return UrlParseError.None;
+    }
+    if is_double_dot_segment(seg) {
         last_was_dot = true;
-        let can_pop = if is_file && seg_starts.len == 1 {
-            let prev_start = seg_starts[0] as i64;
-            let prev_seg = out_url.href[prev_start..];
-            !is_windows_drive_segment(prev_seg)
-        } else {
-            seg_starts.len > 0
-        };
-
-        if can_pop {
-            let pop_to = (seg_starts[seg_starts.len - 1] - 1) as i64;
-            out_url.href.resize(pop_to);
-            seg_starts.pop();
+        guard seg_starts.len > 0 && can_pop_double_dot_segment(is_file, out_url, seg_starts) else {
+            return UrlParseError.None;
         }
-    } else {
-        last_was_dot = false;
-        guard out_url.href.try_push('/') else {
+        let pop_to = (seg_starts[seg_starts.len - 1] as i64) - 1;
+        guard pop_to >= 0 && pop_to <= out_url.href.len else { return UrlParseError.InputTooLong; }
+        out_url.href.resize(pop_to);
+        seg_starts.pop();
+        return UrlParseError.None;
+    }
+    last_was_dot = false;
+    guard out_url.href.try_push('/') else { return UrlParseError.InputTooLong; }
+    let cur_start = out_url.href.len as i32;
+    if is_file && seg_starts.len == 0 && seg.len == 2 && is_windows_drive_segment(seg) && seg[1] == '|' {
+        guard out_url.href.try_push(seg[0]) && out_url.href.try_push(':') else {
             return UrlParseError.InputTooLong;
         }
-        let cur_start = out_url.href.len as i32;
-        if is_file && seg_starts.len == 0 && is_windows_drive_segment(seg) && seg[1] == '|' {
-            guard out_url.href.try_push(seg[0]) && out_url.href.try_push(':') else {
-                return UrlParseError.InputTooLong;
-            }
-        } else {
-            guard out_url.href.try_append(seg) else {
-                return UrlParseError.InputTooLong;
-            }
-        }
-        guard seg_starts.try_push(cur_start) else {
-            return UrlParseError.PathTooDeep;
-        }
+    } else {
+        guard out_url.href.try_append(seg) else { return UrlParseError.InputTooLong; }
     }
+    guard seg_starts.try_push(cur_start) else { return UrlParseError.PathTooDeep; }
     return UrlParseError.None;
+}
+
+inline fn is_path_sep_byte(b: u8, is_spec: bool) -> bool {
+    return b == '/' || (is_spec && b == '\\');
 }
 
 inline fn is_path_delimiter_at(raw_path: const u8[:], scan_idx: i64, is_spec: bool) -> bool {
     if scan_idx == raw_path.len { return true; }
-    let b = raw_path[scan_idx];
-    return b == '/' || (is_spec && b == '\\');
+    return is_path_sep_byte(raw_path[scan_idx], is_spec);
+}
+
+fn is_single_file_drive_segment(seg_starts: const i32[..1024]&, href_slice: const u8[:]) -> bool {
+    guard seg_starts.len == 1 else { return false; }
+    let first_start = seg_starts[0] as i64;
+    guard first_start >= 0 && first_start <= href_slice.len else { return false; }
+    return is_windows_drive_segment(href_slice[first_start..]);
 }
 
 fn ensure_trailing_slash_if_needed(
@@ -1078,12 +1052,14 @@ fn ensure_trailing_slash_if_needed(
     path_start_offset: i64,
     needs_slash:       bool,
 ) -> UrlParseError {
-    if needs_slash && (out_url.href.len == path_start_offset || out_url.href[out_url.href.len - 1] != '/') {
-        guard out_url.href.try_push('/') else {
-            return UrlParseError.InputTooLong;
-        }
+    guard path_start_offset >= 0 && path_start_offset <= out_url.href.len else {
+        return UrlParseError.InputTooLong;
     }
-    if out_url.host_start < 0 && out_url.href.len - path_start_offset >= 2 &&
+    if needs_slash && (out_url.href.len == 0 || out_url.href.len == path_start_offset ||
+       out_url.href[out_url.href.len - 1] != '/') {
+        guard out_url.href.try_push('/') else { return UrlParseError.InputTooLong; }
+    }
+    if out_url.host_start < 0 && path_start_offset + 1 < out_url.href.len &&
        out_url.href[path_start_offset] == '/' && out_url.href[path_start_offset + 1] == '/' {
         let old_len = out_url.href.len;
         guard old_len + 2 <= out_url.href.cap else { return UrlParseError.InputTooLong; }
@@ -1100,6 +1076,21 @@ fn ensure_trailing_slash_if_needed(
     return UrlParseError.None;
 }
 
+fn path_needs_trailing_slash(
+    raw_path:          const u8[:],
+    is_spec:           bool,
+    path_start_offset: i64,
+    is_file:           bool,
+    seg_starts:        const i32[..1024]&,
+    last_was_dot:      bool,
+    href_slice:        const u8[:],
+) -> bool {
+    if href_slice.len == path_start_offset && is_spec { return true; }
+    guard raw_path.len > 0 else { return false; }
+    if last_was_dot || is_path_delimiter_at(raw_path, raw_path.len - 1, is_spec) { return true; }
+    return is_file && is_single_file_drive_segment(seg_starts, href_slice);
+}
+
 fn collapse_path_with_segments(
     out_url:           Url&,
     is_spec:           bool,
@@ -1108,50 +1099,37 @@ fn collapse_path_with_segments(
     is_file:           bool,
 ) -> UrlParseError {
     guard raw_path.len > 0 else {
-        return ensure_trailing_slash_if_needed(
-            out_url,
-            path_start_offset,
-            is_spec && out_url.href.len == path_start_offset,
-        );
+        let empty_needs_slash = if is_spec { out_url.href.len == path_start_offset } else { false };
+        return ensure_trailing_slash_if_needed(out_url, path_start_offset, empty_needs_slash);
     }
     var seg_starts: i32[..1024] = [];
-
-    var scan_idx: i64 = 0;
-    if is_path_delimiter_at(raw_path, 0, is_spec) {
-        scan_idx = 1;
-    }
-
-    var seg_start = scan_idx;
+    let lead = if is_path_delimiter_at(raw_path, 0, is_spec) { 1 } else { 0 };
+    let tail = raw_path[lead..];
+    var cur: i64 = 0;
     var last_was_dot = false;
 
-    let path_len = raw_path.len;
-    while scan_idx <= path_len {
-        let next_idx = scan_idx + 1;
-        if !is_path_delimiter_at(raw_path, scan_idx, is_spec) {
-            scan_idx = next_idx;
-            continue;
-        }
-        let seg = raw_path[seg_start..scan_idx];
-        let seg_err = handle_path_segment(seg, is_file, out_url, seg_starts, last_was_dot);
-        guard seg_err == UrlParseError.None else {
-            out_url.valid = false;
-            return seg_err;
-        }
-        seg_start = next_idx;
-        scan_idx = next_idx;
+    for b, idx in tail {
+        if !is_path_sep_byte(b, is_spec) { continue; }
+        guard cur <= idx else { out_url.valid = false; return UrlParseError.InputTooLong; }
+        let seg_err = handle_path_segment(
+            tail[cur..idx], is_file, out_url, seg_starts, last_was_dot,
+        );
+        guard seg_err == UrlParseError.None else { out_url.valid = false; return seg_err; }
+        cur = idx + 1;
     }
+    guard cur <= tail.len else { out_url.valid = false; return UrlParseError.InputTooLong; }
+    let tail_err = handle_path_segment(tail[cur..], is_file, out_url, seg_starts, last_was_dot);
+    guard tail_err == UrlParseError.None else { out_url.valid = false; return tail_err; }
 
-    var has_trailing_slash = last_was_dot || is_path_delimiter_at(raw_path, path_len - 1, is_spec);
-    // WHATWG URL § 4.4: In a file URL, if path has a single Windows drive letter,
-    // it must serialize with a trailing slash
-    if is_file && seg_starts.len == 1 {
-        let first_seg = out_url.href[(seg_starts[0] as i64)..];
-        if is_windows_drive_segment(first_seg) {
-            has_trailing_slash = true;
-        }
-    }
-
-    let needs_slash = has_trailing_slash || (out_url.href.len == path_start_offset && is_spec);
+    let needs_slash = path_needs_trailing_slash(
+        raw_path,
+        is_spec,
+        path_start_offset,
+        is_file,
+        seg_starts,
+        last_was_dot,
+        out_url.href[..],
+    );
     return ensure_trailing_slash_if_needed(out_url, path_start_offset, needs_slash);
 }
 
@@ -1159,9 +1137,7 @@ fn collapse_path_directly(out_url: Url&, is_spec: bool, raw_path: const u8[:]) -
     let path_start_offset: i64 = out_url.href.len;
     guard raw_path.len > 0 else {
         if is_spec {
-            guard out_url.href.try_push('/') else {
-                return UrlParseError.InputTooLong;
-            }
+            guard out_url.href.try_push('/') else { return UrlParseError.InputTooLong; }
         }
         return UrlParseError.None;
     }
@@ -1185,32 +1161,28 @@ fn append_canonical_path_and_query(out_url: Url&, is_spec: bool, path_and_beyond
         out_url.valid = false;
         return UrlParseError.ForbiddenHostCodePoint;
     }
-    let query_pos, hash_pos = find_query_and_hash(path_and_beyond);
-
-    let path_end = if query_pos >= 0 { query_pos } else if hash_pos >= 0 { hash_pos } else { path_and_beyond.len };
-    let raw_path = path_and_beyond[..path_end];
+    let parts = split_url_path_query_hash(path_and_beyond);
 
     out_url.pathname_start = out_url.href.len as i32;
-    let path_err = collapse_path_directly(out_url, is_spec, raw_path);
+    let path_err = collapse_path_directly(out_url, is_spec, parts.path);
     guard path_err == UrlParseError.None else {
         out_url.valid = false;
         return path_err;
     }
     out_url.pathname_end = out_url.href.len as i32;
 
-    if query_pos >= 0 {
+    if parts.query.len > 0 {
         out_url.search_start = out_url.href.len as i32;
-        let q_end = if hash_pos >= 0 { hash_pos } else { path_and_beyond.len };
-        guard out_url.href.try_append(path_and_beyond[query_pos..q_end]) else {
+        guard out_url.href.try_append(parts.query) else {
             out_url.valid = false;
             return UrlParseError.InputTooLong;
         }
         out_url.search_end = out_url.href.len as i32;
     }
 
-    if hash_pos >= 0 {
+    if parts.hash.len > 0 {
         out_url.hash_start = out_url.href.len as i32;
-        guard out_url.href.try_append(path_and_beyond[hash_pos..]) else {
+        guard out_url.href.try_append(parts.hash) else {
             out_url.valid = false;
             return UrlParseError.InputTooLong;
         }
@@ -1248,27 +1220,25 @@ fn resolve_relative_query_and_hash(
     } else {
         base_url.scheme_end + 1
     };
-    guard out_url.href.try_append(base_href[..base_path_end]) else {
+    guard base_path_end >= 0 && base_path_end <= base_href.len &&
+          out_url.href.try_append(base_href[..base_path_end]) else {
         return UrlParseError.InputTooLong;
     }
     copy_base_authority_offsets(out_url, base_url);
     out_url.pathname_start = base_url.pathname_start;
     out_url.pathname_end = base_url.pathname_end;
 
-    var hash_pos = -1;
-    for scan_idx in rel_input.len {
-        if rel_input[scan_idx] == '#' { hash_pos = scan_idx; break; }
-    }
+    let hash_pos = index_of_byte(rel_input, '#');
+    let q_end = if hash_pos >= 0 && hash_pos < rel_input.len { hash_pos } else { rel_input.len };
 
     out_url.search_start = out_url.href.len as i32;
-    let q_end = if hash_pos >= 0 { hash_pos } else { rel_input.len };
     guard out_url.href.try_append(rel_input[..q_end]) else {
         out_url.valid = false;
         return UrlParseError.InputTooLong;
     }
     out_url.search_end = out_url.href.len as i32;
 
-    if hash_pos >= 0 {
+    if hash_pos >= 0 && hash_pos < rel_input.len {
         out_url.hash_start = out_url.href.len as i32;
         guard out_url.href.try_append(rel_input[hash_pos..]) else {
             out_url.valid = false;
@@ -1293,7 +1263,7 @@ inline fn build_file_root_relative_path(
     if rel_input.len >= rel_start + 2 && is_windows_drive_segment(rel_input[rel_start..rel_start + 2]) {
         rel_has_drive = true;
     }
-    if has_base_drive && !rel_has_drive {
+    if has_base_drive && !rel_has_drive && base_path.len >= 2 {
         guard combined_path.try_push('/') &&
               combined_path.try_push(base_path[1]) &&
               combined_path.try_push(':') else {
@@ -1309,18 +1279,11 @@ inline fn build_dir_relative_path(
     rel_input:     const u8[:],
 ) -> bool {
     let base_path = pathname(base_url);
-    var last_slash = -1;
-    for scan_idx in base_path.len {
-        if base_path[scan_idx] == '/' { last_slash = scan_idx; }
-    }
-    if last_slash >= 0 {
-        guard combined_path.try_append(base_path[..last_slash + 1]) else {
-            return false;
-        }
+    let last_slash = last_index_of_byte(base_path, '/');
+    if last_slash >= 0 && last_slash < base_path.len {
+        guard combined_path.try_append(base_path[..last_slash + 1]) else { return false; }
     } else {
-        guard combined_path.try_push('/') else {
-            return false;
-        }
+        guard combined_path.try_push('/') else { return false; }
     }
     return combined_path.try_append(rel_input);
 }
@@ -1332,20 +1295,12 @@ fn resolve_relative_path_against_base(
 ) -> UrlParseError {
     guard rel_input.len > 0 else {
         // Empty relative input copies base URL with fragment stripped per WHATWG URL Section 4.4
-        let base_href = href(base_url);
-        let base_no_hash = if base_url.hash_start >= 0 { base_href[..base_url.hash_start] } else { base_href };
-        guard out_url.href.try_append(base_no_hash) else {
+        guard copy_base_url_no_hash(out_url, base_url) else {
             return UrlParseError.InputTooLong;
         }
-        copy_base_authority_offsets(out_url, base_url);
-        out_url.pathname_start = base_url.pathname_start;
-        out_url.pathname_end = base_url.pathname_end;
-        out_url.search_start = base_url.search_start;
-        out_url.search_end = base_url.search_end;
         out_url.hash_start = -1;
         out_url.hash_end = -1;
         out_url.has_opaque_path = base_url.has_opaque_path;
-        out_url.is_special = base_url.is_special;
         out_url.valid = true;
         return UrlParseError.None;
     }
@@ -1358,17 +1313,9 @@ fn resolve_relative_path_against_base(
             return UrlParseError.ForbiddenHostCodePoint;
         }
         // Hash only: keep everything except hash from base
-        let base_href = href(base_url);
-        let base_no_hash = if base_url.hash_start >= 0 { base_href[..base_url.hash_start] } else { base_href };
-        guard out_url.href.try_append(base_no_hash) else {
+        guard copy_base_url_no_hash(out_url, base_url) else {
             return UrlParseError.InputTooLong;
         }
-        copy_base_authority_offsets(out_url, base_url);
-        out_url.pathname_start = base_url.pathname_start;
-        out_url.pathname_end = base_url.pathname_end;
-        out_url.search_start = base_url.search_start;
-        out_url.search_end = base_url.search_end;
-
         out_url.hash_start = out_url.href.len as i32;
         guard out_url.href.try_append(rel_input) else {
             out_url.valid = false;
@@ -1389,7 +1336,8 @@ fn resolve_relative_path_against_base(
     if auth_end < 0 {
         auth_end = base_url.scheme_end + 1;
     }
-    guard out_url.href.try_append(base_href[..auth_end]) else {
+    guard auth_end >= 0 && auth_end <= base_href.len &&
+          out_url.href.try_append(base_href[..auth_end]) else {
         return UrlParseError.InputTooLong;
     }
     copy_base_authority_offsets(out_url, base_url);
