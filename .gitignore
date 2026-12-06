@@ -28,6 +28,11 @@ tests/wasm_runner.c
 # goose-lit
 .lit/cache/
 
+# clutch
+.clutch-last-build.json
+.clutch-layout.json
+clutch_shards/
+
 # local agent caches
 .agents/rfc/
 .agents/rfc_specs/

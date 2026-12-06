@@ -10,10 +10,44 @@ Enforces zero regressions in unproven bce:keep bounds panics or G-CRAP complexit
 """
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
+from collections.abc import MutableMapping
 from pathlib import Path
+
+
+def using_clutch(env: MutableMapping[str, str] | None = None) -> bool:
+    """Return True when clutch C-backend compilation should be used."""
+    active = os.environ if env is None else env
+    if active.get("GOOSE_NO_CLUTCH") == "1":
+        return False
+    explicit = active.get("GOOSE_CC", "").strip().lower()
+    if explicit and explicit not in {"gcc", "gcc.exe"}:
+        return "clutch" in explicit
+    return shutil.which("clutch") is not None
+
+
+def configure_goose_cc(root: Path, env: MutableMapping[str, str]) -> str:
+    """Configure default GOOSE_CC to clutch when available, else Windows fallback."""
+    cur = env.get("GOOSE_CC", "").strip()
+    if cur and cur.lower() not in {"gcc", "gcc.exe"}:
+        return cur
+    if env.get("GOOSE_NO_CLUTCH") != "1":
+        clutch_bin = shutil.which("clutch")
+        if clutch_bin:
+            env["GOOSE_CC"] = clutch_bin
+            return clutch_bin
+    if cur:
+        return cur
+    if sys.platform == "win32":
+        cc_win = root / "tools" / "cc_windows.cmd"
+        fallback = cc_win if cc_win.exists() else (root / "tools" / "gcc_noavx.cmd")
+        if fallback.exists():
+            env["GOOSE_CC"] = str(fallback)
+            return env["GOOSE_CC"]
+    return ""
 
 
 def find_or_build_goose_lit(root: Path) -> Path:

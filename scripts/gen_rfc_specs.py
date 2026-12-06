@@ -24,6 +24,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from ratchet import configure_goose_cc
+
 DEFAULT_PACKAGES = [
     "auth",
     "client",
@@ -60,10 +62,7 @@ def build_goose2rfc(root: Path) -> Path | None:
     out_dir.mkdir(parents=True, exist_ok=True)
     out_bin = out_dir / exe_name
     env = os.environ.copy()
-    if os.name == "nt":
-        gcc_noavx = root / "tools" / "gcc_noavx.cmd"
-        if gcc_noavx.exists():
-            env.setdefault("GOOSE_CC", str(gcc_noavx))
+    configure_goose_cc(root, env)
     print(f"[goose2rfc] Building {out_bin.relative_to(root).as_posix()}...")
     res = subprocess.run(
         [goose_bin, "build", "-O2", "-o", str(out_bin), "src/main.goose"],

@@ -85,8 +85,40 @@ def run_command(cmd: list[str], cwd: Path | None = None) -> tuple[int, str, str]
         return -1, "", f"Command not found: {cmd[0]}"
 
 
+def _using_clutch(env: dict[str, str] | os._Environ[str] | None = None) -> bool:
+    active = os.environ if env is None else env
+    if active.get("GOOSE_NO_CLUTCH") == "1":
+        return False
+    explicit = active.get("GOOSE_CC", "").strip().lower()
+    if explicit and explicit not in {"gcc", "gcc.exe"}:
+        return "clutch" in explicit
+    return shutil.which("clutch") is not None
+
+
+def configure_goose_cc(root_dir: Path, env: dict[str, str] | os._Environ[str]) -> str:
+    """Prefer clutch C-backend driver when present, else Windows gcc_noavx fallback."""
+    cur = env.get("GOOSE_CC", "").strip()
+    if cur and cur.lower() not in {"gcc", "gcc.exe"}:
+        return cur
+    if env.get("GOOSE_NO_CLUTCH") != "1":
+        clutch_bin = shutil.which("clutch")
+        if clutch_bin:
+            env["GOOSE_CC"] = clutch_bin
+            return clutch_bin
+    if cur:
+        return cur
+    if platform.system() == "Windows":
+        cc_win = root_dir / "tools" / "cc_windows.cmd"
+        fallback = cc_win if cc_win.exists() else (root_dir / "tools" / "gcc_noavx.cmd")
+        if fallback.exists():
+            env["GOOSE_CC"] = str(fallback)
+            return env["GOOSE_CC"]
+    return ""
+
+
 def default_worker_count() -> int:
-    cpu_cap = min(os.cpu_count() or 4, 8)
+    use_clutch = _using_clutch()
+    cpu_cap = min(os.cpu_count() or 4, 4 if use_clutch else 8)
     avail_mb = 0
     if platform.system() == "Windows":
         try:
@@ -121,8 +153,9 @@ def default_worker_count() -> int:
             avail_mb = 0
 
     if avail_mb > 0:
-        # Full compilation on wing under MinGW GCC -O3 peaks near ~1800-2200 MB commit charge per worker.
-        mem_cap = max(1, (avail_mb - 2048) // 2200)
+        # Clutch sharded compilation stays under ~450 MB per shard; monolithic GCC -O3 peaks near 2.2 GB.
+        worker_mb = 1024 if use_clutch else 2200
+        mem_cap = max(1, (avail_mb - 2048) // worker_mb)
         return max(1, min(cpu_cap, mem_cap))
     return cpu_cap
 
@@ -202,13 +235,12 @@ def main() -> int:
 
     goose = find_goose_binary()
 
-    # Ensure 16-byte stack alignment and 32MB stack on Windows x64 to prevent GCC 16 AVX2 #GP faults
-    if platform.system() == "Windows":
-        gcc_noavx = root_dir / "tools" / "gcc_noavx.cmd"
-        if gcc_noavx.exists():
-            os.environ.setdefault("GOOSE_CC", str(gcc_noavx))
+    # Prefer clutch when installed for sharded caching, else Windows gcc_noavx fallback.
+    active_cc = configure_goose_cc(root_dir, os.environ)
 
     print(cyan(bold(" goose-wing test runner")))
+    if active_cc:
+        print(cyan(f" Compiler: {active_cc}"))
 
     total_steps = 2 if args.check_only else 3
 
@@ -309,6 +341,8 @@ def main() -> int:
     opt_flag = args.opt if args.opt else ("-O0" if args.fast else "-O2")
     if args.release:
         opt_flag = "-O2"
+    if opt_flag == "-O0" and _using_clutch():
+        os.environ.setdefault("CLUTCH_OPT", "O0")
     debug_args = ["--debug"] if (args.debug and not args.release) else []
     mode_desc = f"{opt_flag} --debug" if debug_args else opt_flag
     exe_suffix = ".exe" if platform.system() == "Windows" else ""
