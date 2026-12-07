@@ -57,45 +57,47 @@ enum QuicCliStage {
 }
 
 struct QuicTlsServerSlot {
-    active:          bool                      = false,
-    generation:      u64                       = 0,
-    defer_sni:       bool                      = false,
-    has_creds:       bool                      = false,
-    hrr_cipher:      u16                       = 0,
-    hrr_group:       u16                       = 0,
-    cipher_suite:    u16                       = 0,
-    stage:           QuicSrvStage              = QuicSrvStage.WaitClientHello1,
-    last_alert:      Alert                     = Alert.CloseNotify,
-    alpn_csv:        u8[..255]                 = [],
-    negotiated_alpn: u8[..255]                 = [],
-    client_sni:      u8[..255]                 = [],
-    hrr_sni:         u8[..255]                 = [],
-    hrr_alpn:        u8[..255]                 = [],
-    local_tp:        u8[..2048]                = [],
-    peer_tp:         u8[..2048]                = [],
-    cert_der:        u8[..4096]                = [],
-    extra_certs_der: u8[..4096][..3]           = [],
-    priv_seed:       u8[32]                    = [0; 32],
-    key_kind:        PrivateKeyKind            = PrivateKeyKind.Unknown,
-    cert_type:       CertificateType           = CertificateType.X509,
-    client_auth:     QuicClientAuthMode        = QuicClientAuthMode.None,
-    neg_srv_ct:      CertificateType           = CertificateType.X509,
-    neg_cli_ct:      CertificateType           = CertificateType.X509,
-    cli_off_srv_ct:  bool                      = false,
-    cli_off_cli_ct:  bool                      = false,
-    rsa_key_slot:    i32                       = -1,
-    rsa_key_gen:     u32                       = 0,
-    pending_ch_msg:  u8[..8192]                = [],
-    rx_initial_buf:  u8[..8192]                = [],
-    tx_initial_buf:  u8[..4096]                = [],
-    rx_hs_buf:       u8[..16384]               = [],
-    tx_hs_buf:       u8[..24576]               = [],
-    peer_spki:       u8[..512]                 = [],
-    cert_req_ctx:    u8[..255]                 = [],
-    peer_cert_body:  u8[..16384]               = [],
-    ts:              Transcript                = Transcript { .. },
-    ks:              tls_internal::KeySchedule = tls_internal::KeySchedule { .. },
-    sec_queue:       QuicTlsSecrets[..4]       = [],
+    active:           bool                      = false,
+    generation:       u64                       = 0,
+    defer_sni:        bool                      = false,
+    has_creds:        bool                      = false,
+    enable_pq_hybrid: bool                      = true,
+    hrr_cipher:       u16                       = 0,
+    hrr_group:        u16                       = 0,
+    selected_group:   u16                       = 0,
+    cipher_suite:     u16                       = 0,
+    stage:            QuicSrvStage              = QuicSrvStage.WaitClientHello1,
+    last_alert:       Alert                     = Alert.CloseNotify,
+    alpn_csv:         u8[..255]                 = [],
+    negotiated_alpn:  u8[..255]                 = [],
+    client_sni:       u8[..255]                 = [],
+    hrr_sni:          u8[..255]                 = [],
+    hrr_alpn:         u8[..255]                 = [],
+    local_tp:         u8[..2048]                = [],
+    peer_tp:          u8[..2048]                = [],
+    cert_der:         u8[..4096]                = [],
+    extra_certs_der:  u8[..4096][..3]           = [],
+    priv_seed:        u8[32]                    = [0; 32],
+    key_kind:         PrivateKeyKind            = PrivateKeyKind.Unknown,
+    cert_type:        CertificateType           = CertificateType.X509,
+    client_auth:      QuicClientAuthMode        = QuicClientAuthMode.None,
+    neg_srv_ct:       CertificateType           = CertificateType.X509,
+    neg_cli_ct:       CertificateType           = CertificateType.X509,
+    cli_off_srv_ct:   bool                      = false,
+    cli_off_cli_ct:   bool                      = false,
+    rsa_key_slot:     i32                       = -1,
+    rsa_key_gen:      u32                       = 0,
+    pending_ch_msg:   u8[..8192]                = [],
+    rx_initial_buf:   u8[..8192]                = [],
+    tx_initial_buf:   u8[..4096]                = [],
+    rx_hs_buf:        u8[..16384]               = [],
+    tx_hs_buf:        u8[..24576]               = [],
+    peer_spki:        u8[..512]                 = [],
+    cert_req_ctx:     u8[..255]                 = [],
+    peer_cert_body:   u8[..16384]               = [],
+    ts:               Transcript                = Transcript { .. },
+    ks:               tls_internal::KeySchedule = tls_internal::KeySchedule { .. },
+    sec_queue:        QuicTlsSecrets[..4]       = [],
 }
 
 struct QuicTlsClientSlot {
@@ -615,6 +617,7 @@ fn emit_srv_full_flight(
     guard slot.negotiated_alpn.try_set(choice.negotiated_alpn[..]) else {
         return quic_srv_fail(slot, Alert.DecodeError);
     }
+    slot.selected_group = choice.selected_group;
     if slot.stage == QuicSrvStage.WaitClientHello1 {
         var ks, ok_ks = tls_internal::ks_init(choice.cipher_suite);
         guard ok_ks else { return quic_srv_fail(slot, Alert.HandshakeFailure); }
@@ -624,18 +627,18 @@ fn emit_srv_full_flight(
     }
     tls_internal::transcript_update(slot.ts, ch_msg);
 
-    var srv_rand:  u8[32]   = [0; 32];
-    var srv_share: u8[..65] = [];
-    var ecdhe:     u8[32]   = [0; 32];
+    var srv_rand:  u8[32]     = [0; 32];
+    var srv_share: u8[..1280] = [];
+    var ecdhe:     u8[..64]   = [];
     defer core::secure_scrub_stack();
-    defer core::secure_zeroize_32(ecdhe);
+    defer core::secure_zeroize_slice(ecdhe[..]);
     guard tls_internal::generate_server_handshake_keys_for_group(
         choice.selected_group, choice.client_share[..], srv_rand, srv_share, ecdhe,
     ) else {
         return quic_srv_fail(slot, Alert.IllegalParameter);
     }
 
-    var sh_pay: u8[..256] = [];
+    var sh_pay: u8[..2048] = [];
     tls_internal::build_server_hello_payload_for_group(
         srv_rand,
         choice.session_id[..],
@@ -646,7 +649,7 @@ fn emit_srv_full_flight(
         choice.cipher_suite,
         0,
     );
-    var sh_msg: u8[..300] = [];
+    var sh_msg: u8[..2048] = [];
     guard tls_internal::frame_handshake_msg_4k(rfc::TLS_HS_SERVER_HELLO, sh_pay[..], sh_msg) &&
         slot.tx_initial_buf.try_append(sh_msg[..]) else {
         return quic_srv_fail(slot, Alert.InternalError);
@@ -789,6 +792,11 @@ fn eval_srv_ch_choice(
     } else {
         tls_internal::ServerAlpnPolicy.Optional
     };
+    let pq_policy = if slot.enable_pq_hybrid {
+        tls_internal::ServerPqPolicy.PreferX25519Mlkem768
+    } else {
+        tls_internal::ServerPqPolicy.Disabled
+    };
     let ok_ch = tls_internal::parse_server_client_hello(
         ch_msg,
         slot.alpn_csv[..],
@@ -800,6 +808,10 @@ fn eval_srv_ch_choice(
         tls_internal::ServerPskPolicy.DisableResumption,
         alpn_policy,
         QuicExtensionMode.Quic,
+        false,
+        Transcript { .. },
+        0,
+        pq_policy,
     );
     guard ok_ch else {
         let fail_a = if out_choice.failure_alert != Alert.CloseNotify {
@@ -975,8 +987,9 @@ fn quic_tls_server_open(
     alpn_wire: const u8[:],
     local_tp:  const u8[:],
     defer_sni: bool,
-    cert_pem:  const u8[:] = "",
-    key_pem:   const u8[:] = "",
+    cert_pem:  const u8[:]      = "",
+    key_pem:   const u8[:]      = "",
+    pq_mode:   QuicServerPqMode = QuicServerPqMode.PreferX25519Mlkem768,
 ) -> QuicTlsServer {
     guard alpn_wire.len <= 255 && local_tp.len <= QUIC_TLS_MAX_TP_LEN else {
         return QuicTlsServer { .. };
@@ -999,9 +1012,10 @@ fn quic_tls_server_open(
     let gen = next_quic_generation(g_quic_tls_srv_next_gen);
     let slot .= g_quic_tls_srv_slots[idx];
     slot = QuicTlsServerSlot {
-        active:     true,
-        generation: gen,
-        defer_sni:  defer_sni,
+        active:           true,
+        generation:       gen,
+        defer_sni:        defer_sni,
+        enable_pq_hybrid: pq_mode == QuicServerPqMode.PreferX25519Mlkem768,
         ..
     };
     tls_internal::decode_alpn_wire_to_csv(alpn_wire, slot.alpn_csv);
@@ -1100,6 +1114,13 @@ fn quic_tls_server_negotiated_alpn(srv: const QuicTlsServer&) -> u8[..255] {
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 else { return []; }
     return g_quic_tls_srv_slots[idx].negotiated_alpn;
+}
+
+// Returns the key exchange group negotiated by the QUIC TLS 1.3 server, or 0 if unset.
+fn quic_tls_server_selected_group(srv: const QuicTlsServer&) -> u16 {
+    let idx = lookup_live_srv_slot_idx(srv);
+    guard idx >= 0 else { return 0; }
+    return g_quic_tls_srv_slots[idx].selected_group;
 }
 
 // Loads fullchain certificate and private key PEM for a server paused in `NeedSniCredentials` and resumes CH1.

@@ -817,6 +817,389 @@ fn test_bounded_expired_leaf_grace() {
     print("BOUNDED_EXPIRED_LEAF_GRACE: OK");
 }
 
+// ---- 9. PureGoose Server & QUIC X25519MLKEM768 Hybrid KEX -----------------
+
+fn pq_append_pem_block(label: const u8[:], der: const u8[:], out: u8[>..]&) {
+    out.append("-----BEGIN ");
+    out.append(label);
+    out.append("-----\n");
+    var b64: u8[>..] = [];
+    core::base64_encode(der, b64);
+    var pos: i64 = 0;
+    while pos < b64.len {
+        let end = min(pos + 64, b64.len);
+        out.append(b64[pos..end]);
+        out.push('\n');
+        pos = end;
+    }
+    out.append("-----END ");
+    out.append(label);
+    out.append("-----\n");
+}
+
+fn pq_build_ed25519_pem_pair(
+    seed:     const u8[32]&,
+    cert_der: const u8[:],
+    cert_pem: u8[>..]&,
+    key_pem:  u8[>..]&,
+) {
+    cert_pem.clear();
+    key_pem.clear();
+    pq_append_pem_block("CERTIFICATE", cert_der, cert_pem);
+    var pkcs8: u8[>..] = [
+        0x30, 0x2E, 0x02, 0x01, 0x00,
+        0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70,
+        0x04, 0x22, 0x04, 0x20,
+    ];
+    for i in 32 { pkcs8.push(seed[i]); }
+    pq_append_pem_block("PRIVATE KEY", pkcs8[..], key_pem);
+}
+
+fn pq_pump_wire(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) {
+    var wire: u8[16384] = [0; 16384];
+    while true {
+        let n, st_d = tls::tls_endpoint_drain_wire(src, wire[..]);
+        assert(st_d == tls::TlsBackendStatus.Ok);
+        if n <= 0 { break; }
+        let fed, st_f = tls::tls_endpoint_feed_wire(dst, wire[..n]);
+        assert(st_f == tls::TlsBackendStatus.Ok && fed == n);
+    }
+}
+
+fn pq_run_handshake_with_optional_sni(
+    cli:      tls::TlsEndpoint&,
+    srv:      tls::TlsEndpoint&,
+    cert_pem: const u8[:],
+    key_pem:  const u8[:],
+    defer_s:  bool,
+) {
+    var loaded = false;
+    for _ in 16 {
+        let cs = tls::tls_endpoint_step_handshake(cli);
+        assert(cs == tls::TlsBackendStatus.Ok || cs == tls::TlsBackendStatus.WantRead);
+        pq_pump_wire(cli, srv);
+        var ss = tls::tls_endpoint_step_handshake(srv);
+        if ss == tls::TlsBackendStatus.NeedSniCredentials {
+            assert(defer_s && !loaded);
+            assert(tls::tls_endpoint_client_sni(srv)[..] == "pq.example");
+            assert(tls::tls_endpoint_set_server_credentials_pem(srv, cert_pem, key_pem) == tls::TlsBackendStatus.Ok);
+            loaded = true;
+            ss = tls::tls_endpoint_step_handshake(srv);
+        }
+        assert(ss == tls::TlsBackendStatus.Ok || ss == tls::TlsBackendStatus.WantRead);
+        pq_pump_wire(srv, cli);
+        if tls::tls_endpoint_is_established(cli) && tls::tls_endpoint_is_established(srv) {
+            break;
+        }
+    }
+    assert(tls::tls_endpoint_is_established(cli) && tls::tls_endpoint_is_established(srv));
+}
+
+fn test_pure_server_pq_hybrid_e2e() {
+    let seed: u8[32] = [0x47; 32];
+    var cert_der: u8[..2048] = [];
+    assert(tls::build_test_ed25519_cert_der(seed, "pq.example", "pq.example", "127.0.0.1", cert_der));
+    var cert_pem: u8[>..] = [];
+    var key_pem:  u8[>..] = [];
+    pq_build_ed25519_pem_pair(seed, cert_der[..], cert_pem, key_pem);
+
+    var trust = tls::TrustAnchorStore { .. };
+    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    let alpn_wire: u8[12] = [2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1'];
+
+    var cli_cfg = tls::TlsBackendConfig {
+        kind:                   tls::TlsBackendKind.PureGoose,
+        is_server:              false,
+        enable_pq_hybrid:       true,
+        enable_session_tickets: false,
+        trust_store:            trust,
+        ..
+    };
+    assert(cli_cfg.server_name.try_set("pq.example"));
+    assert(cli_cfg.alpn_wire.try_set(alpn_wire[..]));
+
+    var srv_cfg = tls::TlsBackendConfig {
+        kind:                   tls::TlsBackendKind.PureGoose,
+        is_server:              true,
+        enable_pq_hybrid:       true,
+        enable_session_tickets: false,
+        priv_seed:              seed,
+        ..
+    };
+    assert(srv_cfg.cert_der.try_set(cert_der[..]));
+    assert(srv_cfg.alpn_wire.try_set(alpn_wire[..]));
+
+    // 1. Live PureGoose client <-> server X25519MLKEM768 handshake + app data roundtrip.
+    var cli, st_c = tls::tls_endpoint_open(cli_cfg);
+    var srv, st_s = tls::tls_endpoint_open(srv_cfg);
+    assert(st_c == tls::TlsBackendStatus.Ok && st_s == tls::TlsBackendStatus.Ok);
+    pq_run_handshake_with_optional_sni(cli, srv, cert_pem[..], key_pem[..], false);
+    assert(tls::tls_endpoint_selected_group(cli) == rfc::GROUP_X25519_MLKEM768);
+    assert(tls::tls_endpoint_selected_group(srv) == rfc::GROUP_X25519_MLKEM768);
+    assert(tls::tls_endpoint_selected_alpn(srv)[..] == "h2");
+
+    let msg_req = "PQ-HYBRID-REQUEST";
+    let wc, st_wc = tls::tls_endpoint_write_app(cli, msg_req);
+    assert(wc == msg_req.len && st_wc == tls::TlsBackendStatus.Ok);
+    pq_pump_wire(cli, srv);
+    var rx: u8[64] = [0; 64];
+    let rc, st_rc = tls::tls_endpoint_read_app(srv, rx[..]);
+    assert(rc == msg_req.len && st_rc == tls::TlsBackendStatus.Ok && rx[..rc] == msg_req);
+    tls::tls_endpoint_close(cli);
+    tls::tls_endpoint_close(srv);
+    assert(tls::tls_endpoint_selected_group(srv) == 0);
+
+    // 2. Client offers [X25519MLKEM768, X25519] to classical server: settles on X25519 cleanly.
+    var srv_no_pq_cfg = srv_cfg;
+    srv_no_pq_cfg.enable_pq_hybrid = false;
+    var cli2, _ = tls::tls_endpoint_open(cli_cfg);
+    var srv2, _ = tls::tls_endpoint_open(srv_no_pq_cfg);
+    pq_run_handshake_with_optional_sni(cli2, srv2, cert_pem[..], key_pem[..], false);
+    assert(tls::tls_endpoint_selected_group(cli2) == rfc::GROUP_X25519);
+    assert(tls::tls_endpoint_selected_group(srv2) == rfc::GROUP_X25519);
+    tls::tls_endpoint_close(cli2);
+    tls::tls_endpoint_close(srv2);
+
+    // 3. Deferred SNI + Auto routing with X25519MLKEM768.
+    var srv_sni_cfg = tls::TlsBackendConfig {
+        kind:                  tls::TlsBackendKind.Auto,
+        is_server:             true,
+        defer_sni_credentials: true,
+        enable_pq_hybrid:      true,
+        ..
+    };
+    assert(srv_sni_cfg.alpn_wire.try_set(alpn_wire[..]));
+    var cli3, _ = tls::tls_endpoint_open(cli_cfg);
+    var srv3, st3 = tls::tls_endpoint_open(srv_sni_cfg);
+    assert(st3 == tls::TlsBackendStatus.Ok && srv3.active_kind == tls::TlsBackendKind.PureGoose);
+    pq_run_handshake_with_optional_sni(cli3, srv3, cert_pem[..], key_pem[..], true);
+    assert(tls::tls_endpoint_selected_group(srv3) == rfc::GROUP_X25519_MLKEM768);
+    tls::tls_endpoint_close(cli3);
+    tls::tls_endpoint_close(srv3);
+
+    // 4. Non-deferred Auto server with enable_pq_hybrid routes to PureGoose when OpenSSL < 3.5.
+    var srv_auto_cfg = srv_cfg;
+    srv_auto_cfg.kind = tls::TlsBackendKind.Auto;
+    var srv4, st4 = tls::tls_endpoint_open(srv_auto_cfg);
+    assert(st4 == tls::TlsBackendStatus.Ok);
+    if !tls::tls_openssl_supports_mlkem() {
+        assert(srv4.active_kind == tls::TlsBackendKind.PureGoose);
+    }
+    var cli4, st4c = tls::tls_endpoint_open(cli_cfg);
+    assert(st4c == tls::TlsBackendStatus.Ok);
+    pq_run_handshake_with_optional_sni(cli4, srv4, cert_pem[..], key_pem[..], false);
+    assert(tls::tls_endpoint_selected_group(srv4) == rfc::GROUP_X25519_MLKEM768);
+    tls::tls_endpoint_close(cli4);
+    tls::tls_endpoint_close(srv4);
+
+    print("PURE_SERVER_PQ_HYBRID_E2E: OK");
+}
+
+fn pq_build_hrr_empty_share_ch(out_msg: u8[..1024]&) {
+    out_msg.clear();
+    var pay: u8[..512] = [];
+    pay.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
+    let rand32: u8[32] = [0x19; 32];
+    pay.append(rand32[..]);
+    pay.push(0);
+    pay.append_u16_be(2);
+    pay.append_u16_be(rfc::TLS_CIPHER_AES_128_GCM_SHA256);
+    pay.push(1);
+    pay.push(0);
+
+    var ext: u8[..256] = [];
+    ext.append_u16_be(rfc::TLS_EXT_SUPPORTED_VERSIONS);
+    ext.append_u16_be(3);
+    ext.push(2);
+    ext.append_u16_be(rfc::TLS_VERSION_1_3);
+    ext.append_u16_be(rfc::TLS_EXT_SUPPORTED_GROUPS);
+    ext.append_u16_be(6);
+    ext.append_u16_be(4);
+    ext.append_u16_be(rfc::GROUP_X25519_MLKEM768);
+    ext.append_u16_be(rfc::GROUP_X25519);
+    ext.append_u16_be(rfc::TLS_EXT_SIGNATURE_ALGORITHMS);
+    ext.append_u16_be(4);
+    ext.append_u16_be(2);
+    ext.append_u16_be(rfc::SIG_SCHEME_ED25519);
+    let empty_ks: u8[6] = [0x00, 0x33, 0x00, 0x02, 0x00, 0x00];
+    ext.append(empty_ks[..]);
+
+    pay.append_u16_be(ext.len as u16);
+    pay.append(ext[..]);
+    assert(tls_internal::frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, pay[..], out_msg));
+}
+
+fn pq_build_mixed_quic_ch(
+    ek_slice: const u8[:],
+    x_pub:    const u8[32]&,
+    tp_bytes: const u8[:],
+    out_msg:  u8[..4096]&,
+) {
+    out_msg.clear();
+    var pay: u8[..3900] = [];
+    pay.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
+    let rand32: u8[32] = [0x2A; 32];
+    pay.append(rand32[..]);
+    pay.push(0);
+    pay.append_u16_be(2);
+    pay.append_u16_be(rfc::TLS_CIPHER_AES_128_GCM_SHA256);
+    pay.push(1);
+    pay.push(0);
+
+    var ext: u8[..2560] = [];
+    ext.append_u16_be(rfc::TLS_EXT_SERVER_NAME);
+    let sni = "quic-pq.example";
+    ext.append_u16_be((sni.len + 5) as u16);
+    ext.append_u16_be((sni.len + 3) as u16);
+    ext.push(0);
+    ext.append_u16_be(sni.len as u16);
+    ext.append(sni);
+
+    ext.append_u16_be(rfc::TLS_EXT_ALPN);
+    ext.append_u16_be(5);
+    ext.append_u16_be(3);
+    ext.push(2);
+    ext.append("h3");
+
+    ext.append_u16_be(rfc::TLS_EXT_SUPPORTED_VERSIONS);
+    ext.append_u16_be(3);
+    ext.push(2);
+    ext.append_u16_be(rfc::TLS_VERSION_1_3);
+
+    ext.append_u16_be(rfc::TLS_EXT_SUPPORTED_GROUPS);
+    ext.append_u16_be(6);
+    ext.append_u16_be(4);
+    ext.append_u16_be(rfc::GROUP_X25519_MLKEM768);
+    ext.append_u16_be(rfc::GROUP_X25519);
+
+    ext.append_u16_be(rfc::TLS_EXT_SIGNATURE_ALGORITHMS);
+    ext.append_u16_be(4);
+    ext.append_u16_be(2);
+    ext.append_u16_be(rfc::SIG_SCHEME_ED25519);
+
+    var shares: u8[..1400] = [];
+    shares.append_u16_be(rfc::GROUP_X25519_MLKEM768);
+    shares.append_u16_be((ek_slice.len + 32) as u16);
+    shares.append(ek_slice);
+    shares.append(x_pub[..]);
+    shares.append_u16_be(rfc::GROUP_X25519);
+    shares.append_u16_be(32);
+    shares.append(x_pub[..]);
+    tls_internal::encode_key_share_client_extension(ext, shares[..]);
+
+    ext.append_u16_be(rfc::TLS_EXT_QUIC_TRANSPORT_PARAMETERS);
+    ext.append_u16_be(tp_bytes.len as u16);
+    ext.append(tp_bytes);
+
+    pay.append_u16_be(ext.len as u16);
+    pay.append(ext[..]);
+    assert(tls_internal::frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, pay[..], out_msg));
+}
+
+fn test_pq_server_hrr_fips203_and_quic() {
+    // 1. HRR group preference for X25519MLKEM768 vs Disabled.
+    var hrr_ch: u8[..1024] = [];
+    pq_build_hrr_empty_share_ch(hrr_ch);
+    var c_pq = tls_internal::ServerClientHelloChoice { .. };
+    assert(
+        tls_internal::parse_server_client_hello(
+            hrr_ch[..], "", rfc::SIG_SCHEME_ED25519, 0, tls_internal::ServerHrrMode.Allow, c_pq,
+            false, tls_internal::ServerPskPolicy.DisableResumption, tls_internal::ServerAlpnPolicy.Optional,
+            tls::QuicExtensionMode.Tcp, false, tls::Transcript { .. }, 0,
+            tls_internal::ServerPqPolicy.PreferX25519Mlkem768,
+        ),
+    );
+    assert(c_pq.needs_hrr && c_pq.selected_group == rfc::GROUP_X25519_MLKEM768);
+
+    var c_cls = tls_internal::ServerClientHelloChoice { .. };
+    assert(
+        tls_internal::parse_server_client_hello(
+            hrr_ch[..], "", rfc::SIG_SCHEME_ED25519, 0, tls_internal::ServerHrrMode.Allow, c_cls,
+        ),
+    );
+    assert(c_cls.needs_hrr && c_cls.selected_group == rfc::GROUP_X25519);
+
+    // 2. FIPS 203 malformed ek (>= 3329) MUST fail closed (never downgrade to X25519).
+    let d_seed: u8[32] = [0x11; 32];
+    let z_seed: u8[32] = [0x22; 32];
+    var ek, dk, ok_kg = tls_internal::mlkem768_keygen_checked(d_seed, z_seed);
+    assert(ok_kg);
+    var x_priv: u8[32] = [0x33; 32];
+    let x_pub = core::x25519_base_scalarmult(x_priv);
+
+    var bad_ek = ek;
+    bad_ek[0] = 0xFF;
+    bad_ek[1] = 0x0F;
+    var bad_share: u8[..1280] = [];
+    assert(bad_share.try_append(bad_ek[..]) && bad_share.try_append(x_pub[..]));
+    var srv_r:  u8[32]     = [0; 32];
+    var srv_sh: u8[..1280] = [];
+    var ss_out: u8[..64]   = [];
+    assert(
+        !tls_internal::generate_server_handshake_keys_for_group(
+            rfc::GROUP_X25519_MLKEM768, bad_share[..], srv_r, srv_sh, ss_out,
+        ),
+    );
+    assert(srv_sh.len == 0 && ss_out.len == 0);
+    assert(
+        !tls_internal::generate_server_handshake_keys_for_group(
+            rfc::GROUP_X25519_MLKEM768, bad_share[..1215], srv_r, srv_sh, ss_out,
+        ),
+    );
+
+    var bad_qch: u8[..4096] = [];
+    pq_build_mixed_quic_ch(bad_ek[..], x_pub, "\x01\x01\x00", bad_qch);
+    var c_bad = tls_internal::ServerClientHelloChoice { .. };
+    assert(
+        !tls_internal::parse_server_client_hello(
+            bad_qch[..], "h3", rfc::SIG_SCHEME_ED25519, 0, tls_internal::ServerHrrMode.Allow, c_bad,
+            false, tls_internal::ServerPskPolicy.DisableResumption, tls_internal::ServerAlpnPolicy.RequireMatch,
+            tls::QuicExtensionMode.Quic, false, tls::Transcript { .. }, 0,
+            tls_internal::ServerPqPolicy.PreferX25519Mlkem768,
+        ),
+    );
+
+    // 3. QUIC server X25519MLKEM768 handshake + decapsulation + Disabled contrast.
+    let cert_seed: u8[32] = [0x61; 32];
+    var cert_der: u8[..2048] = [];
+    assert(tls::build_test_ed25519_cert_der(cert_seed, "quic-pq.example", "quic-pq.example", "127.0.0.1", cert_der));
+    var cert_pem: u8[>..] = [];
+    var key_pem:  u8[>..] = [];
+    pq_build_ed25519_pem_pair(cert_seed, cert_der[..], cert_pem, key_pem);
+
+    var ok_qch: u8[..4096] = [];
+    pq_build_mixed_quic_ch(ek[..], x_pub, "\x01\x01\x00", ok_qch);
+
+    var q_srv = tls::quic_tls_server_open("h3", "\x01\x01\x09", false, cert_pem[..], key_pem[..]);
+    assert(tls::quic_tls_server_provide_crypto(q_srv, tls::QuicTlsLevel.Initial, ok_qch[..]) == tls::QuicTlsStatus.Ok);
+    assert(tls::quic_tls_server_selected_group(q_srv) == rfc::GROUP_X25519_MLKEM768);
+    var q_init: u8[>..] = [];
+    assert(tls::quic_tls_server_drain_crypto(q_srv, tls::QuicTlsLevel.Initial, q_init) > 1100);
+    var sh = tls::ParsedServerHello { .. };
+    assert(tls::parse_live_server_hello(q_init[..], sh));
+    assert(sh.selected_group == rfc::GROUP_X25519_MLKEM768 && sh.server_share.len == rfc::HYBRID_SERVER_SHARE_LEN);
+
+    var kem_ss: u8[32] = [0; 32];
+    assert(tls_internal::mlkem768_decapsulate(sh.server_share[..1088], dk[..], kem_ss[..]));
+    var srv_x: u8[32] = [0; 32];
+    core::ct_copy_bytes(srv_x[..], sh.server_share[1088..1120]);
+    var x_ss, ok_xss = core::x25519_shared_secret(x_priv, srv_x);
+    var comb_ss: u8[64] = [0; 64];
+    assert(ok_xss && tls_internal::derive_x25519_mlkem768_shared_secret_checked(x_ss[..], kem_ss[..], comb_ss[..]));
+    tls::quic_tls_server_close(q_srv);
+
+    var q_srv_cls = tls::quic_tls_server_open(
+        "h3", "\x01\x01\x09", false, cert_pem[..], key_pem[..], tls::QuicServerPqMode.Disabled,
+    );
+    assert(
+        tls::quic_tls_server_provide_crypto(q_srv_cls, tls::QuicTlsLevel.Initial, ok_qch[..]) == tls::QuicTlsStatus.Ok,
+    );
+    assert(tls::quic_tls_server_selected_group(q_srv_cls) == rfc::GROUP_X25519);
+    tls::quic_tls_server_close(q_srv_cls);
+
+    print("PQ_SERVER_HRR_FIPS203_QUIC: OK");
+}
+
 // CHECK: MLKEM768_CT_BARRETT_AND_FIPS203: OK
 // CHECK: RSA_2048_AND_STRICT_PSS: OK
 // CHECK: ROLE_BOUND_EKU_AND_MTLS: OK
@@ -825,6 +1208,8 @@ fn test_bounded_expired_leaf_grace() {
 // CHECK: SCT_HYGIENE_AND_VERIFY: OK
 // CHECK: WAVE3_PKI_AUDIT_REGRESSIONS: OK
 // CHECK: BOUNDED_EXPIRED_LEAF_GRACE: OK
+// CHECK: PURE_SERVER_PQ_HYBRID_E2E: OK
+// CHECK: PQ_SERVER_HRR_FIPS203_QUIC: OK
 fn main() {
     test_mlkem_barrett_and_compress_exactness();
     test_rsa_min_2048_and_strict_pss();
@@ -834,4 +1219,6 @@ fn main() {
     test_sct_hygiene_and_signature_verify();
     test_wave3_pki_audit_regressions();
     test_bounded_expired_leaf_grace();
+    test_pure_server_pq_hybrid_e2e();
+    test_pq_server_hrr_fips203_and_quic();
 }

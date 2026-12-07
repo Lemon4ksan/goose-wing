@@ -236,6 +236,7 @@ static void tls_buf_free(tls_buf_t *b) {
 #define OSSL_CTRL_SET_TLSEXT_TICKET_KEYS 59
 #define OSSL_CTRL_SET_GROUPS_LIST 92
 #define OSSL_CTRL_SET_MIN_PROTO_VERSION 123
+#define OSSL_CTRL_GET_NEGOTIATED_GROUP 134
 #define OSSL_MODE_RELEASE_BUFFERS 0x00000010L
 #define OSSL_SESS_CACHE_OFF 0x0000L
 #define OSSL_SESS_CACHE_CLIENT 0x0001L
@@ -330,6 +331,8 @@ typedef struct {
     void (*ERR_clear_error)(void);
     int (*SSL_set_alpn_protos)(void *, const unsigned char *, unsigned int);
     void (*SSL_get0_alpn_selected)(const void *, const unsigned char **, unsigned int *);
+    const char *(*SSL_get0_group_name)(void *);
+    const char *(*OBJ_nid2sn)(int);
     long (*SSL_get_verify_result)(const void *);
     const void *(*BIO_s_mem)(void);
     void *(*BIO_new)(const void *);
@@ -607,6 +610,8 @@ static void ossl_probe_impl(void) {
     (void)load_fn_sym(&g_ossl.ERR_clear_error, dyn_sym(clib, "ERR_clear_error"));
     ok &= load_fn_sym(&g_ossl.SSL_set_alpn_protos, dyn_sym(slib, "SSL_set_alpn_protos"));
     ok &= load_fn_sym(&g_ossl.SSL_get0_alpn_selected, dyn_sym(slib, "SSL_get0_alpn_selected"));
+    (void)load_fn_sym(&g_ossl.SSL_get0_group_name, dyn_sym(slib, "SSL_get0_group_name"));
+    (void)load_fn_sym(&g_ossl.OBJ_nid2sn, dyn_sym(clib, "OBJ_nid2sn"));
     ok &= load_fn_sym(&g_ossl.SSL_get_verify_result, dyn_sym(slib, "SSL_get_verify_result"));
     ok &= load_fn_sym(&g_ossl.BIO_s_mem, dyn_sym(clib, "BIO_s_mem"));
     ok &= load_fn_sym(&g_ossl.BIO_new, dyn_sym(clib, "BIO_new"));
@@ -2734,6 +2739,41 @@ int64_t wing_tls_backend_selected_alpn(int64_t handle, wing_tls_rw dst) {
         size_t n = ep->selected_alpn_len < (size_t)dst.len ? ep->selected_alpn_len : (size_t)dst.len;
         memcpy(dst.data, ep->selected_alpn, n);
         res = (int64_t)n;
+    }
+    ep_io_unlock(ep);
+    release_ep(ep);
+    return res;
+}
+
+static int32_t ossl_group_name_to_iana(const char *name) {
+    if (name == NULL || name[0] == '\0') return 0;
+    if (strcmp(name, "X25519MLKEM768") == 0) return 0x11EC;
+    if (strcmp(name, "X25519") == 0) return 0x001D;
+    if (strcmp(name, "P-256") == 0 || strcmp(name, "secp256r1") == 0 || strcmp(name, "prime256v1") == 0) {
+        return 0x0017;
+    }
+    if (strcmp(name, "P-384") == 0 || strcmp(name, "secp384r1") == 0) return 0x0018;
+    if (strcmp(name, "SecP256r1MLKEM768") == 0) return 0x11EB;
+    if (strcmp(name, "SecP384r1MLKEM1024") == 0) return 0x11ED;
+    if (strcmp(name, "X25519Kyber768Draft00") == 0) return 0x6399;
+    return 0;
+}
+
+int32_t wing_tls_backend_selected_group(int64_t handle) {
+    wing_tls_ep_t *ep = acquire_ep(handle);
+    if (ep == NULL) return 0;
+    int32_t res = 0;
+    ep_io_lock(ep);
+    if (ep->established && ep->kind == WING_TLS_KIND_OPENSSL && ep->ossl_ssl != NULL) {
+        const char *gname = NULL;
+        if (g_ossl.SSL_get0_group_name != NULL) {
+            gname = g_ossl.SSL_get0_group_name(ep->ossl_ssl);
+        }
+        if (gname == NULL && g_ossl.SSL_ctrl != NULL && g_ossl.OBJ_nid2sn != NULL) {
+            int nid = (int)g_ossl.SSL_ctrl(ep->ossl_ssl, OSSL_CTRL_GET_NEGOTIATED_GROUP, 0, NULL);
+            if (nid > 0) gname = g_ossl.OBJ_nid2sn(nid);
+        }
+        res = ossl_group_name_to_iana(gname);
     }
     ep_io_unlock(ep);
     release_ep(ep);

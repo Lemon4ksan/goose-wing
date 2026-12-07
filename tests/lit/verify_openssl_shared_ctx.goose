@@ -16,6 +16,7 @@ import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace core = wing_core;
+namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 namespace tls_internal = wing_tls_internal;
 
@@ -401,8 +402,16 @@ fn main() {
     let ok49 = run_handshake_and_ping(cli49, srv49);
     let sni49 = tls::tls_endpoint_client_sni(srv49);
     let alpn49 = tls::tls_endpoint_selected_alpn(srv49);
+    let expected_grp49 = if tls::tls_openssl_supports_mlkem() {
+        rfc::GROUP_X25519_MLKEM768
+    } else {
+        rfc::GROUP_X25519
+    };
+    let grp49_ok = tls::tls_endpoint_selected_group(cli49) == expected_grp49 &&
+        tls::tls_endpoint_selected_group(srv49) == expected_grp49;
     tls::tls_endpoint_close(cli49);
     tls::tls_endpoint_close(srv49);
+    assert(tls::tls_endpoint_selected_group(srv49) == 0);
 
     // Connect to wildcard sub.wild.test (verified against wild_cert!).
     var cliw, csw = tls::tls_client_ctx_open_endpoint(cctx, "sub.wild.test");
@@ -413,7 +422,8 @@ fn main() {
     tls::tls_endpoint_close(cliw);
     tls::tls_endpoint_close(srvw);
 
-    let sni_ok = ok49 && sni49[..] == "d49.example.test" && alpn49[..] == "h2" && okw && sniw[..] == "sub.wild.test";
+    let sni_ok = ok49 && grp49_ok && sni49[..] == "d49.example.test" && alpn49[..] == "h2" && okw &&
+        sniw[..] == "sub.wild.test";
     print("SNI_50_AND_WILDCARD_OK=", sni_ok);
     // CHECK: SNI_50_AND_WILDCARD_OK=true
 

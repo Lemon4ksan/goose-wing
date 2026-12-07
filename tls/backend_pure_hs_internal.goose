@@ -330,6 +330,7 @@ fn pure_client_step_sh(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHs
     }
     slot.psk_resumed = sh.psk_resumed;
     slot.cipher_suite = sh.cipher_suite;
+    slot.selected_group = sh.selected_group;
 
     var ecdhe_secret: u8[..80] = [];
     defer core::secure_zeroize_slice(ecdhe_secret[..]);
@@ -774,6 +775,37 @@ fn pure_fail_ch_parse(slot: PureTlsSlot&, fail_alert: tls::Alert) -> tls::TlsBac
     return pure_fail_with_alert(slot, alert, tls::TlsBackendStatus.HandshakeError);
 }
 
+// Evaluates ClientHello negotiation against server ALPN, PSK, SNI, certificate, and PQ policy.
+//
+// Example:
+//   req_sig = 0, hrr_mode = ServerHrrMode.Allow, psk_policy = ServerPskPolicy.DisableResumption
+//   returns: true on valid ClientHello, false with out_choice.failure_alert set on error
+fn pure_server_parse_ch(
+    slot:       const PureTlsSlot&,
+    hs:         const PureTlsHsScratch&,
+    req_sig:    u16,
+    hrr_mode:   ServerHrrMode,
+    psk_policy: ServerPskPolicy,
+    out_choice: ServerClientHelloChoice&,
+) -> bool {
+    let alpn_policy = if slot.require_alpn_match {
+        ServerAlpnPolicy.RequireMatch
+    } else {
+        ServerAlpnPolicy.Optional
+    };
+    let pq_policy = if slot.enable_pq_hybrid {
+        ServerPqPolicy.PreferX25519Mlkem768
+    } else {
+        ServerPqPolicy.Disabled
+    };
+    let comp_algo = if req_sig != 0 { slot.compressed_cert_algo } else { 0 };
+    return parse_server_client_hello(
+        hs.pending_ch_msg[..], hs.alpn_csv[..], req_sig, comp_algo, hrr_mode,
+        out_choice, slot.require_client_cert, psk_policy, alpn_policy,
+        tls::QuicExtensionMode.Tcp, slot.hrr_sent, slot.transcript, slot.ca_policy_hash, pq_policy,
+    );
+}
+
 fn pure_server_stash_deferred_sni(
     slot:     PureTlsSlot&,
     hs:       PureTlsHsScratch&,
@@ -781,14 +813,8 @@ fn pure_server_stash_deferred_sni(
 ) -> tls::TlsBackendStatus {
     var pre_ch = ServerClientHelloChoice { .. };
     defer zeroize_server_ch_choice(pre_ch);
-    let alpn_policy = if slot.require_alpn_match {
-        ServerAlpnPolicy.RequireMatch
-    } else {
-        ServerAlpnPolicy.Optional
-    };
-    guard parse_server_client_hello(
-        hs.pending_ch_msg[..], hs.alpn_csv[..], 0, 0, hrr_mode, pre_ch,
-        slot.require_client_cert, ServerPskPolicy.DisableResumption, alpn_policy,
+    guard pure_server_parse_ch(
+        slot, hs, 0, hrr_mode, ServerPskPolicy.DisableResumption, pre_ch,
     ) else {
         hs.pending_ch_msg.clear();
         return pure_fail_ch_parse(slot, pre_ch.failure_alert);
@@ -819,6 +845,7 @@ fn pure_server_emit_sh_and_flight(
     ch_choice: const ServerClientHelloChoice&,
 ) -> tls::TlsBackendStatus {
     slot.cipher_suite = ch_choice.cipher_suite;
+    slot.selected_group = ch_choice.selected_group;
     slot.client_random = ch_choice.client_random;
     let _ = slot.server_name.try_set(ch_choice.client_sni[..]);
     slot.client_hello_parsed = true;
@@ -832,10 +859,10 @@ fn pure_server_emit_sh_and_flight(
         }
     }
 
-    var srv_rand:  u8[32]   = [0; 32];
-    var srv_share: u8[..65] = [];
-    var ecdhe:     u8[32]   = [0; 32];
-    defer core::secure_zeroize_32(ecdhe);
+    var srv_rand:  u8[32]     = [0; 32];
+    var srv_share: u8[..1280] = [];
+    var ecdhe:     u8[..64]   = [];
+    defer core::secure_zeroize_slice(ecdhe[..]);
     guard generate_server_handshake_keys_for_group(
         ch_choice.selected_group, ch_choice.client_share[..], srv_rand, srv_share, ecdhe,
     ) else {
@@ -932,16 +959,7 @@ fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBac
         hs.pending_ch_msg.clear();
         return pure_fail_with_alert(slot, tls::Alert.InternalError, tls::TlsBackendStatus.HandshakeError);
     }
-    let alpn_policy = if slot.require_alpn_match {
-        ServerAlpnPolicy.RequireMatch
-    } else {
-        ServerAlpnPolicy.Optional
-    };
-    guard parse_server_client_hello(
-        hs.pending_ch_msg[..], hs.alpn_csv[..], req_sig, slot.compressed_cert_algo,
-        hrr_mode, ch_choice, slot.require_client_cert, slot.psk_policy, alpn_policy,
-        tls::QuicExtensionMode.Tcp, slot.hrr_sent, slot.transcript, slot.ca_policy_hash,
-    ) else {
+    guard pure_server_parse_ch(slot, hs, req_sig, hrr_mode, slot.psk_policy, ch_choice) else {
         hs.pending_ch_msg.clear();
         return pure_fail_ch_parse(slot, ch_choice.failure_alert);
     }
@@ -1237,6 +1255,7 @@ fn open_pure_endpoint(cfg: const tls::TlsBackendConfig&, is_server: bool) -> tls
     let slot .= g_pure_tls_slots[idx as i64];
     slot.is_server = is_server;
     slot.defer_sni_credentials = is_server && cfg.defer_sni_credentials;
+    slot.enable_pq_hybrid = cfg.enable_pq_hybrid;
     slot.require_client_cert = cfg.require_client_cert;
     slot.require_alpn_match = cfg.require_alpn_match;
     slot.psk_policy = if is_server && cfg.enable_session_tickets {
