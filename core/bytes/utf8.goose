@@ -34,11 +34,11 @@ fn is_pure_ascii(data: const u8[:]) -> bool {
         }
         i += 8;
     }
-    while i < n {
-        if data[i] >= 0x80 {
+    guard i >= 0 && i <= n else { return true; }
+    for b in data[i..] {
+        if b >= 0x80 {
             return false;
         }
-        i += 1;
     }
     return true;
 }
@@ -53,15 +53,17 @@ fn find_crlf(data: const u8[:]) -> i64 {
         var hit = core::swar_eq_mask(core::read_le_u64(data, i), '\r');
         while hit != 0 {
             let pos = i + (ctz(hit) >> 3);
-            if pos + 1 < n && data[pos + 1] == '\n' {
+            let next = pos + 1;
+            if pos >= 0 && next > pos && next < data.len && data[next] == '\n' {
                 return pos;
             }
             hit &= hit - 1;
         }
         i += 8;
     }
-    while i + 1 < n {
-        if data[i] == '\r' && data[i + 1] == '\n' {
+    while i >= 0 && i < data.len {
+        let next = i + 1;
+        if next > i && next < data.len && data[i] == '\r' && data[next] == '\n' {
             return i;
         }
         i += 1;
@@ -150,12 +152,14 @@ let UTF8_DFA_TABLE: const u8[364] = [
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
     10, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 3, 3,
     11, 6, 6, 6, 5, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
-    0, 12, 24, 36, 60, 96, 84, 12, 12, 12, 48, 72, 12, 12, 12, 12,
-    12, 12, 12, 12, 12, 12, 12, 12, 12, 0, 12, 12, 12, 12, 12, 0,
-    12, 0, 12, 12, 12, 24, 12, 12, 12, 12, 12, 24, 12, 24, 12, 12,
-    12, 12, 12, 12, 12, 12, 12, 24, 12, 12, 12, 12, 12, 24, 12, 12,
-    12, 12, 12, 12, 12, 24, 12, 12, 12, 12, 12, 12, 12, 12, 12, 36,
-    12, 36, 12, 12, 12, 36, 12, 12, 12, 12, 12, 36, 12, 36, 12, 12,
+    0, 12, 24, 36, 60, 96, 84, 12, 12, 12, 48, 72,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 0, 12, 12, 12, 12, 12, 0, 12, 0, 12, 12,
+    12, 24, 12, 12, 12, 12, 12, 24, 12, 24, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 24, 12, 12, 12, 12,
+    12, 24, 12, 12, 12, 12, 12, 12, 12, 24, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 36, 12, 36, 12, 12,
+    12, 36, 12, 12, 12, 12, 12, 36, 12, 36, 12, 12,
     12, 36, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
 ];
 
@@ -182,6 +186,7 @@ inline fn step_utf8_dfa_byte(s: u8, b: u8) -> u8 {
     let char_cls = UTF8_DFA_TABLE[b as i64];
     let offset = core::add_sat_i64(s, char_cls);
     let trans_idx = min(core::add_sat_i64(256, offset), 363);
+    guard trans_idx >= 0 && trans_idx < 364 else { return UTF8_DFA_REJECT; }
     return UTF8_DFA_TABLE[trans_idx];
 }
 
@@ -194,10 +199,10 @@ fn validate_utf8_dfa_chunk(data: const u8[:], state: u8&, is_fin: bool) -> bool 
     guard s != UTF8_DFA_REJECT else { return false; }
 
     var i: i64 = 0;
-    while i < n {
+    while i >= 0 && i < n {
         if s == UTF8_DFA_ACCEPT {
             i = skip_utf8_dfa_ascii_run(data, n, i);
-            if i >= n {
+            if i < 0 || i >= n {
                 break;
             }
         }
@@ -228,7 +233,7 @@ fn decode_utf8(s: const u8[:]) -> i64, i64, bool {
     let width = if lead < 0xE0 { 2 } else if lead < 0xF0 { 3 } else { 4 };
     var cp = lead & (0x7F >> width);
     for i in 1..width {
-        if i == s.len { return 0xFFFD, i, false; }
+        if i >= s.len { return 0xFFFD, i, false; }
         let b = s[i] as i64;
         if b < 0x80 || b > 0xBF { return 0xFFFD, i, false; }
         if i == 1 && ((lead == 0xE0 && b < 0xA0) || (lead == 0xED && b > 0x9F)
@@ -282,8 +287,9 @@ fn decode_last_utf8_lossy(s: const u8[:]) -> i64, i64 {
 // Call F(start, end, codepoint) for each decoded scalar or malformed maximal subpart.
 fn char_indices<F>(s: const u8[:]) {
     var i: i64 = 0;
-    while i < s.len {
+    while i >= 0 && i < s.len {
         let cp, size, _ = decode_utf8(s[i..]);
+        guard size > 0 else { break; }
         F(i, i + size, cp);
         i += size;
     }

@@ -282,8 +282,11 @@ fn parse_client_stream(
     var idx: u64 = 0;
     let wire_slice = out_reader.wire[..];
     let total_len = wire_slice.len as u64;
+    guard total_len <= 0xFFFFFFFF else { return false; }
     while core::add_sat_u64(idx, rfc::GRPC_LPM_HEADER_LEN) <= total_len {
-        let flag = wire_slice[idx as i64];
+        let idx_i = idx as i64;
+        guard idx_i >= 0 && idx_i < wire_slice.len else { return false; }
+        let flag = wire_slice[idx_i];
         guard (flag & ~rfc::GRPC_FLAG_COMPRESSED) == 0 else { return false; }
         let is_comp = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
 
@@ -291,6 +294,7 @@ fn parse_client_stream(
         let len_val = core::read_be_u32(wire_slice, hdr_off);
         idx = core::add_sat_u64(idx, 5);
 
+        guard idx <= 0xFFFFFFFF else { return false; }
         let payload_offset = idx as u32;
         let next_idx = core::add_sat_u64(idx, len_val);
         guard next_idx <= total_len else { return false; }
@@ -314,7 +318,7 @@ fn get_client_stream_message(reader: const ClientStreamReader&, idx: i64) -> con
     let span = reader.spans[idx];
     let start = span.offset as i64;
     let end = core::add_sat_u64(span.offset, span.len) as i64;
-    guard end <= reader.wire.len else { return ""; }
+    guard start >= 0 && end >= start && end <= reader.wire.len else { return ""; }
     return reader.wire[start..end];
 }
 
@@ -432,14 +436,11 @@ fn dispatch_unary<HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> S
 
     let method_idx, ok_method = d.find_method(path_buf[..]);
     if !ok_method {
-        var err_msg: u8[..288] = [];
-        if !err_msg.try_append("Method not found: ") || !err_msg.try_append(path_buf[..]) {
-            let _ = err_msg.try_set("Method not found");
-        }
-        grpc_internal::build_trailers_only_response(StatusCode.Unimplemented, err_msg[..], ctx, res);
+        grpc_internal::reply_method_not_found(path_buf[..], ctx, res);
         return true;
     }
 
+    guard method_idx >= 0 && method_idx < d.methods.len else { return false; }
     let entry .= d.methods[method_idx];
     if ctx.is_web && !d.enable_web {
         grpc_internal::build_trailers_only_response(
@@ -514,6 +515,7 @@ fn dispatch_unary_stage<Stage>(
         return true;
     }
 
+    guard method_idx >= 0 && method_idx < d.methods.len else { return false; }
     let handler_id = d.methods[method_idx].handler_id;
     var res_payload: u8[>..] = [];
     let st = on_unary(stage, handler_id, ctx, req_payload[..], res_payload);
@@ -550,6 +552,7 @@ fn dispatch_server_streaming<
         return true;
     }
 
+    guard method_idx >= 0 && method_idx < d.methods.len else { return false; }
     var writer = ServerStreamWriter { .. };
     let st = HandlerFn(d.methods[method_idx].handler_id, ctx, req_payload[..], writer);
 
@@ -593,6 +596,7 @@ fn dispatch_client_streaming<
         return true;
     }
 
+    guard method_idx >= 0 && method_idx < d.methods.len else { return false; }
     var res_payload: u8[>..] = [];
     let st = HandlerFn(d.methods[method_idx].handler_id, ctx, reader, res_payload);
 

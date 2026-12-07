@@ -84,6 +84,8 @@ typedef PVOID(WINAPI *pfnMapViewOfFile3)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T,
 #include <fcntl.h>
 #endif
 
+#include "handle_table.h"
+
 typedef struct {
     uint8_t *base;
     uint32_t capacity;
@@ -98,6 +100,45 @@ typedef struct {
     int shm_fd;
 #endif
 } wing_page_ring_t;
+
+#define WING_PAGE_RING_MAX_SLOTS 1024u
+static wing_hslot_t g_page_ring_slots[WING_PAGE_RING_MAX_SLOTS];
+static wing_htable_t g_page_ring_table = {WING_HT_LOCK_INIT, WING_PAGE_RING_MAX_SLOTS, 1u, 0u, g_page_ring_slots};
+
+static void page_ring_free_resources(wing_page_ring_t *ring) {
+    if (!ring) return;
+    if (ring->base) {
+#if defined(__wasm__)
+        free(ring->base);
+#elif defined(_WIN32)
+        UnmapViewOfFile(ring->base);
+        UnmapViewOfFile(ring->base + ring->capacity);
+        if (ring->mapping_handle) {
+            CloseHandle(ring->mapping_handle);
+        }
+#elif defined(__APPLE__)
+        if (ring->is_mach_vm) {
+            vm_deallocate(mach_task_self(), (vm_address_t)ring->base, 2 * (vm_size_t)ring->capacity);
+        } else {
+            munmap(ring->base, 2 * (size_t)ring->capacity);
+        }
+#else
+        munmap(ring->base, 2 * (size_t)ring->capacity);
+#endif
+    }
+    free(ring);
+}
+
+static int32_t page_ring_publish(wing_page_ring_t *ring, uint32_t cap, uint64_t *out_handle, uint32_t *out_capacity) {
+    uint64_t h = wing_ht_insert(&g_page_ring_table, ring);
+    if (h == 0) {
+        page_ring_free_resources(ring);
+        return -1;
+    }
+    *out_handle = h;
+    *out_capacity = cap;
+    return 0;
+}
 
 static uint32_t align_ring_capacity(uint32_t req) {
 #if defined(__wasm__)
@@ -129,9 +170,7 @@ int32_t wing_page_ring_create(uint32_t min_capacity, uint64_t *out_handle, uint3
         free(ring);
         return -1;
     }
-    *out_handle = (uint64_t)(uintptr_t)ring;
-    *out_capacity = cap;
-    return 0;
+    return page_ring_publish(ring, cap, out_handle, out_capacity);
 
 #elif defined(_WIN32)
     HMODULE hKb = GetModuleHandleW(L"kernelbase.dll");
@@ -161,9 +200,7 @@ int32_t wing_page_ring_create(uint32_t min_capacity, uint64_t *out_handle, uint3
                 if (v1 && v2 && v2 == (char *)v1 + cap) {
                     ring->base = (uint8_t *)ph;
                     ring->is_placeholder = 1;
-                    *out_handle = (uint64_t)(uintptr_t)ring;
-                    *out_capacity = cap;
-                    return 0;
+                    return page_ring_publish(ring, cap, out_handle, out_capacity);
                 }
                 if (v1) {
                     UnmapViewOfFile(v1);
@@ -189,9 +226,7 @@ int32_t wing_page_ring_create(uint32_t min_capacity, uint64_t *out_handle, uint3
         if (v1 == p && v2 == (char *)p + cap) {
             ring->base = (uint8_t *)p;
             ring->is_placeholder = 0;
-            *out_handle = (uint64_t)(uintptr_t)ring;
-            *out_capacity = cap;
-            return 0;
+            return page_ring_publish(ring, cap, out_handle, out_capacity);
         }
         if (v1) UnmapViewOfFile(v1);
         if (v2) UnmapViewOfFile(v2);
@@ -213,9 +248,7 @@ int32_t wing_page_ring_create(uint32_t min_capacity, uint64_t *out_handle, uint3
         if (kr == KERN_SUCCESS && target == addr + cap) {
             ring->base = (uint8_t *)addr;
             ring->is_mach_vm = 1;
-            *out_handle = (uint64_t)(uintptr_t)ring;
-            *out_capacity = cap;
-            return 0;
+            return page_ring_publish(ring, cap, out_handle, out_capacity);
         }
         vm_deallocate(self, addr, 2 * (vm_size_t)cap);
     }
@@ -266,41 +299,26 @@ int32_t wing_page_ring_create(uint32_t min_capacity, uint64_t *out_handle, uint3
 
     ring->base = (uint8_t *)addr;
     ring->shm_fd = -1;
-    *out_handle = (uint64_t)(uintptr_t)ring;
-    *out_capacity = cap;
-    return 0;
+    return page_ring_publish(ring, cap, out_handle, out_capacity);
 #endif
 }
 
 void wing_page_ring_destroy(uint64_t handle) {
-    if (!handle) return;
-    wing_page_ring_t *ring = (wing_page_ring_t *)(uintptr_t)handle;
-    if (ring->base) {
-#if defined(__wasm__)
-        free(ring->base);
-#elif defined(_WIN32)
-        UnmapViewOfFile(ring->base);
-        UnmapViewOfFile(ring->base + ring->capacity);
-        if (ring->mapping_handle) {
-            CloseHandle(ring->mapping_handle);
-        }
-#elif defined(__APPLE__)
-        if (ring->is_mach_vm) {
-            vm_deallocate(mach_task_self(), (vm_address_t)ring->base, 2 * (vm_size_t)ring->capacity);
-        } else {
-            munmap(ring->base, 2 * (size_t)ring->capacity);
-        }
-#else
-        munmap(ring->base, 2 * (size_t)ring->capacity);
-#endif
-    }
-    free(ring);
+    wing_hslot_t *slot = NULL;
+    wing_page_ring_t *ring = (wing_page_ring_t *)wing_ht_take_for_close(&g_page_ring_table, handle, &slot);
+    if (!ring) return;
+    page_ring_free_resources(ring);
+    wing_ht_finish_close(slot);
 }
 
 int64_t wing_page_ring_peek(uint64_t handle, uint64_t head_offset, wing_bytes_rw dst) {
     if (!handle || !dst.data || dst.len <= 0) return 0;
-    wing_page_ring_t *ring = (wing_page_ring_t *)(uintptr_t)handle;
-    if (!ring->base || ring->capacity == 0) return -1;
+    wing_hslot_t *slot = NULL;
+    wing_page_ring_t *ring = (wing_page_ring_t *)wing_ht_acquire(&g_page_ring_table, handle, &slot);
+    if (!ring || !ring->base || ring->capacity == 0) {
+        wing_ht_release(slot);
+        return -1;
+    }
 
     size_t to_read = (size_t)dst.len;
     if (to_read > ring->capacity) {
@@ -310,13 +328,18 @@ int64_t wing_page_ring_peek(uint64_t handle, uint64_t head_offset, wing_bytes_rw
     uint32_t off = (uint32_t)(head_offset % ring->capacity);
     // Mirrored mapping guarantees [base + off ... base + off + to_read] is valid contiguous virtual memory!
     memcpy(dst.data, ring->base + off, to_read);
+    wing_ht_release(slot);
     return (int64_t)to_read;
 }
 
 int64_t wing_page_ring_write(uint64_t handle, uint64_t tail_offset, wing_bytes_ro src) {
     if (!handle || !src.data || src.len <= 0) return 0;
-    wing_page_ring_t *ring = (wing_page_ring_t *)(uintptr_t)handle;
-    if (!ring->base || ring->capacity == 0) return -1;
+    wing_hslot_t *slot = NULL;
+    wing_page_ring_t *ring = (wing_page_ring_t *)wing_ht_acquire(&g_page_ring_table, handle, &slot);
+    if (!ring || !ring->base || ring->capacity == 0) {
+        wing_ht_release(slot);
+        return -1;
+    }
 
     size_t cap = (size_t)ring->capacity;
     const uint8_t *src_ptr = src.data;
@@ -342,14 +365,13 @@ int64_t wing_page_ring_write(uint64_t handle, uint64_t tail_offset, wing_bytes_r
         memcpy(ring->base + cap + off, ring->base + off, to_write);
     }
 #endif
+    wing_ht_release(slot);
     return src.len;
 }
 
-int32_t wing_page_ring_recv(uint64_t handle, uint64_t tail_offset, uint32_t max_len, int64_t sock_fd,
-                            uint32_t timeout_ms) {
-    if (!handle || sock_fd < 0 || max_len == 0) return -1;
-    wing_page_ring_t *ring = (wing_page_ring_t *)(uintptr_t)handle;
-    if (!ring->base) return -1;
+static int32_t page_ring_recv_locked(wing_page_ring_t *ring, uint64_t tail_offset, uint32_t max_len, int64_t sock_fd,
+                                     uint32_t timeout_ms) {
+    if (!ring->base || ring->capacity == 0) return -1;
 
     uint32_t to_recv = max_len;
     if (to_recv > ring->capacity) {
@@ -436,4 +458,21 @@ int32_t wing_page_ring_recv(uint64_t handle, uint64_t tail_offset, uint32_t max_
     }
     return (int32_t)res;
 #endif
+}
+
+int32_t wing_page_ring_recv(uint64_t handle, uint64_t tail_offset, uint32_t max_len, int64_t sock_fd,
+                            uint32_t timeout_ms) {
+    if (!handle || sock_fd < 0 || max_len == 0) return -1;
+#if !defined(_WIN32) && !defined(__wasm__)
+    if (sock_fd > (int64_t)INT_MAX) return -1;
+#endif
+    wing_hslot_t *slot = NULL;
+    wing_page_ring_t *ring = (wing_page_ring_t *)wing_ht_acquire(&g_page_ring_table, handle, &slot);
+    if (!ring) {
+        wing_ht_release(slot);
+        return -1;
+    }
+    int32_t res = page_ring_recv_locked(ring, tail_offset, max_len, sock_fd, timeout_ms);
+    wing_ht_release(slot);
+    return res;
 }

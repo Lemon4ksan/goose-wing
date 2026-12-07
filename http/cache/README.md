@@ -123,7 +123,7 @@ struct Cache
 
 fn lookup(cache: Cache&, req: const Request&, cur_now_sec: i64, cur_mono_ns: u64 = 0) -> LookupDecision
 fn on_response(cache: Cache&, req: const Request&, resp: const Response&, ts: const CacheTimestamps&, revalidate_entry_idx: i64 = -1) -> ResponseDecision
-fn freshen_cached_entry_304(cache: Cache&, revalidate_entry_idx: i64, resp: const Response&, ts: const CacheTimestamps&, req_headers: const HeaderMap& = HeaderMap { .. }) -> ResponseDecision
+fn freshen_cached_entry_304(cache: Cache&, revalidate_entry_idx: i64, resp: const Response&, ts: const CacheTimestamps&, req_headers: const HeaderMap& = HeaderMap { .. }, expected_url: const u8[:] = "") -> ResponseDecision
 fn invalidate_matching_url(cache: Cache&, target_url: const u8[:]) -> i64
 fn check_invalidation(cache: Cache&, req: const Request&, resp: const Response&) -> i64
 ```

@@ -24,15 +24,15 @@ enum ConnectTunnelError {
 }
 
 // Builds an isolated HTTP CONNECT request for tunneling through proxy.
-fn build_http_connect_request(
+fn build_http_connect_request<B>(
     target_host: const u8[:],
     target_port: u16,
     proxy_auth:  const u8[:],
     user_agent:  const u8[:],
-    out:         u8[..1024]&,
+    out:         B&,
 ) -> bool {
     guard net_internal::is_valid_connect_host(target_host) else { return false; }
-    var tmp: u8[..1024] = [];
+    var tmp: u8[..2048] = [];
     defer core::secure_zeroize_slice(tmp[..]);
     guard net_internal::append_connect_line(tmp, target_host, target_port) &&
         net_internal::append_sanitized_header(tmp, "Proxy-Authorization: ", proxy_auth) &&
@@ -50,7 +50,8 @@ fn build_http_connect_request(
 //   headers contains [("Proxy-Authorization", "Basic ..."), ("Host", "example.com")]
 //   after: headers contains only [("Host", "example.com")]
 fn sanitize_tunnel_headers_for_origin(headers: http::HeaderMap&) {
-    let orig_headers = headers;
+    var orig_headers = copy(headers);
+    defer core::secure_zeroize_slice(orig_headers.raw_buf[..]);
     var write_entry_i: i64        = 0;
     var new_raw:       u8[..8192] = [];
     defer core::secure_zeroize_slice(new_raw[..]);
@@ -113,6 +114,28 @@ fn should_close_connection_on_connect_error(err: ConnectTunnelError) -> bool {
     return err != ConnectTunnelError.None;
 }
 
+inline fn tcp_send_all_connect(
+    sock_fd:     i64,
+    raw:         const u8[:],
+    deadline_ns: i64,
+    timeout_ms:  u32,
+) -> bool {
+    var sent_off: i64 = 0;
+    for _ in 128 {
+        guard sent_off >= 0 && sent_off < raw.len else { break; }
+        if timeout_ms > 0 && clock_ns() >= deadline_ns {
+            return false;
+        }
+        let n = tcp_send(sock_fd, raw[sent_off..]);
+        if n > 0 {
+            sent_off = core::add_sat_i64(sent_off, n);
+            continue;
+        }
+        guard n == -2 else { return false; }
+    }
+    return sent_off == raw.len;
+}
+
 // Executes a live HTTP CONNECT client tunnel handshake over an open TCP socket (RFC 9110 Section 9.3.6).
 fn http_connect_client_handshake(
     sock_fd:     i64,
@@ -123,25 +146,23 @@ fn http_connect_client_handshake(
     timeout_ms:  u32 = 5000,
 ) -> ConnectTunnelError {
     guard sock_fd > 0 else { return ConnectTunnelError.ConnectFailed; }
-    var req_buf: u8[..1024] = [];
+    var req_buf: u8[..2048] = [];
+    defer core::secure_zeroize_slice(req_buf[..]);
     guard build_http_connect_request(target_host, target_port, proxy_auth, user_agent, req_buf) else {
         return ConnectTunnelError.ConnectFailed;
     }
-    guard req_buf.len > 0 && tcp_send(sock_fd, req_buf[..]) == (req_buf.len as i32) else {
+    let deadline_ns = core::add_sat_i64(clock_ns(), core::mul_sat_i64(timeout_ms, 1000000));
+    guard req_buf.len > 0 && tcp_send_all_connect(sock_fd, req_buf[..], deadline_ns, timeout_ms) else {
         return ConnectTunnelError.ConnectFailed;
     }
 
     var resp_buf: u8[..4096] = [];
     var chunk:    u8[1024]   = [0; 1024];
-    let deadline_ns = core::add_sat_i64(clock_ns(), core::mul_sat_i64(timeout_ms, 1000000));
     for _ in 128 {
-        var rem_ms: u32 = 0;
-        if timeout_ms > 0 {
-            let now_ns = clock_ns();
-            guard now_ns < deadline_ns else { break; }
-            rem_ms = min(max((deadline_ns - now_ns) / 1000000, 1), timeout_ms) as u32;
-        }
+        let rem_ms, has_time = net_internal::remaining_connect_timeout_ms(deadline_ns, timeout_ms);
+        guard has_time else { break; }
         let n = tcp_recv_slice(sock_fd, chunk[..], rem_ms);
+        if n == -2 { continue; }
         guard n > 0 else { break; }
         guard resp_buf.try_append(chunk[..n]) else { return ConnectTunnelError.TunnelBufferedTooManyBytes; }
         if net_internal::has_final_connect_header_terminator(resp_buf[..]) {

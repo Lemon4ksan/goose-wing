@@ -21,7 +21,7 @@ const UPSTREAM_POOL_CAPACITY: i32 = 64;
 
 // Warm upstream origin connection entry isolated by (endpoint, tls_fingerprint, nik: u64).
 struct UpstreamConnEntry {
-    fd:              i32            = -1,
+    fd:              i64            = -1,
     endpoint:        OriginEndpoint = OriginEndpoint { .. },
     tls_fingerprint: u64            = 0,
     nik:             u64            = 0,
@@ -40,12 +40,15 @@ struct UpstreamPool {
 // Fails closed with `false` if all 64 slots are active (Invariant 13).
 fn register_upstream_conn(
     pool:            UpstreamPool&,
-    fd:              i32,
+    fd:              i64,
     endpoint:        const OriginEndpoint&,
     tls_fingerprint: u64,
     nik:             u64,
 ) -> bool {
-    guard fd >= 0 && !endpoint.overflowed else { return false; }
+    guard fd > 0 && !endpoint.overflowed else { return false; }
+    for &existing in pool.entries {
+        guard !(existing.healthy && existing.fd == fd) else { return false; }
+    }
     let entry = UpstreamConnEntry {
         fd:              fd,
         endpoint:        copy(endpoint),
@@ -71,7 +74,7 @@ fn register_upstream_conn(
 
 // Signals epoll event flags (including EPOLLRDHUP, EPOLL_ERR, EPOLL_HUP) on an upstream socket descriptor.
 // Immediately marks idle connections with disconnect/error flags as unhealthy and evicts them.
-fn notify_upstream_epoll_events(pool: UpstreamPool&, fd: i32, events: u32) -> bool {
+fn notify_upstream_epoll_events(pool: UpstreamPool&, fd: i64, events: u32) -> bool {
     var matched = false;
     for i in pool.entries.len {
         let cur .= pool.entries[i];
@@ -92,7 +95,7 @@ fn acquire_upstream_conn(
     endpoint:        const OriginEndpoint&,
     tls_fingerprint: u64,
     nik:             u64,
-) -> i32, bool {
+) -> i64, bool {
     guard !endpoint.overflowed else { return -1, false; }
     for i in pool.entries.len {
         let cur .= pool.entries[i];
@@ -110,7 +113,7 @@ fn acquire_upstream_conn(
 }
 
 // Releases an acquired upstream connection back to the idle pool if healthy.
-fn release_upstream_conn(pool: UpstreamPool&, fd: i32, events: u32 = 0) -> bool {
+fn release_upstream_conn(pool: UpstreamPool&, fd: i64, events: u32 = 0) -> bool {
     for i in pool.entries.len {
         let cur .= pool.entries[i];
         guard cur.fd == fd && cur.in_use else { continue; }

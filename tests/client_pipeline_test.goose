@@ -2056,7 +2056,7 @@ fn check_alert14_invalid_proxy_fail_closed(t: lit::T&) {
 }
 
 fn check_tls_fd_recv_deadline_virtual_and_dst(t: lit::T&) {
-    let ta, tb, ok_pair = net::open_virtual_pipe_pair();
+    var ta, tb, ok_pair = net::open_virtual_pipe_pair();
     t.assert_true(ok_pair, "open_virtual_pipe_pair succeeds");
     defer { net::close(ta); net::close(tb); };
 

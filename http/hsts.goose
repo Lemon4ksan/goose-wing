@@ -200,8 +200,9 @@ fn save_hsts_cache<B>(cache: const HstsCache&, now_sec: i64, out: B&) -> i64 {
     var saved: i64 = 0;
     for &entry in cache.entries {
         if entry.valid && entry.expiry_epoch_sec >= now_sec {
-            http_internal::format_hsts_cache_line(cache, entry, out);
-            saved += 1;
+            if http_internal::format_hsts_cache_line(cache, entry, out) {
+                saved += 1;
+            }
         }
     }
     return saved;

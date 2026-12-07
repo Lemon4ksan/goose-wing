@@ -413,9 +413,11 @@ inline fn copy_valid_timing_desc(src: const u8[:], dst: u8[..64]&) -> bool {
 //   raw = ",  item", idx = 0
 //   idx becomes 3 (pointing to 'i')
 fn skip_status_list_delims(raw: const u8[:], idx: i64&) {
-    let rem = raw[idx..];
+    let cur = idx;
+    guard cur >= 0 && cur <= raw.len else { return; }
+    let rem = raw[cur..];
     let trimmed = rem.trim_start_bytes(" \t,");
-    idx += rem.len - trimmed.len;
+    idx = cur + (rem.len - trimmed.len);
 }
 
 // Skips semicolon, space, and tab parameter delimiters.
@@ -425,9 +427,11 @@ fn skip_status_list_delims(raw: const u8[:], idx: i64&) {
 //   raw = ";  foo=bar", idx = 0
 //   idx becomes 3 (pointing to 'f')
 fn skip_status_param_delims(raw: const u8[:], idx: i64&) {
-    let rem = raw[idx..];
+    let cur = idx;
+    guard cur >= 0 && cur <= raw.len else { return; }
+    let rem = raw[cur..];
     let trimmed = rem.trim_start_bytes("; \t");
-    idx += rem.len - trimmed.len;
+    idx = cur + (rem.len - trimmed.len);
 }
 
 // Skips linear whitespace spaces and tabs.
@@ -437,9 +441,11 @@ fn skip_status_param_delims(raw: const u8[:], idx: i64&) {
 //   raw = "  token", idx = 0
 //   idx becomes 2 (pointing to 't')
 fn skip_lws_at(raw: const u8[:], idx: i64&) {
-    let rem = raw[idx..];
+    let cur = idx;
+    guard cur >= 0 && cur <= raw.len else { return; }
+    let rem = raw[cur..];
     let trimmed = rem.trim_lws_start();
-    idx += rem.len - trimmed.len;
+    idx = cur + (rem.len - trimmed.len);
 }
 
 // Reads target name token up to delimiter.
@@ -449,22 +455,25 @@ fn skip_lws_at(raw: const u8[:], idx: i64&) {
 //   raw = "OriginCache; hit", idx = 0
 //   returns: "OriginCache", ok = true, idx becomes 11
 fn read_status_target_name(raw: const u8[:], idx: i64&) -> const u8[:], bool {
-    if idx < raw.len && raw[idx] == '"' {
+    var pos = idx;
+    guard pos >= 0 && pos <= raw.len else { return raw[..0], false; }
+    if pos < raw.len && raw[pos] == '"' {
         return read_quoted_status_val(raw, idx);
     }
-    let start = idx;
-    while idx < raw.len {
-        let b = raw[idx];
+    let start = pos;
+    while pos < raw.len {
+        let b = raw[pos];
         if b == ';' || b == ',' || b == ' ' || b == '\t' {
             break;
         }
         if b < 0x20 || b == 0x7F || b == '"' || b == '\\' {
-            idx = start;
             return raw[..0], false;
         }
-        idx += 1;
+        pos += 1;
     }
-    return raw[start..idx], idx > start;
+    guard pos >= start && pos <= raw.len else { return raw[..0], false; }
+    idx = pos;
+    return raw[start..pos], pos > start;
 }
 
 // Reads parameter name token up to '=' or delimiter.
@@ -474,19 +483,22 @@ fn read_status_target_name(raw: const u8[:], idx: i64&) -> const u8[:], bool {
 //   raw = "ttl=120", idx = 0
 //   returns: "ttl", ok = true, idx becomes 3
 fn read_status_param_name(raw: const u8[:], idx: i64&) -> const u8[:], bool {
-    let start = idx;
-    while idx < raw.len {
-        let b = raw[idx];
+    var pos = idx;
+    guard pos >= 0 && pos <= raw.len else { return raw[..0], false; }
+    let start = pos;
+    while pos < raw.len {
+        let b = raw[pos];
         if b == '=' || b == ';' || b == ',' || b == ' ' || b == '\t' {
             break;
         }
         if b < 0x20 || b == 0x7F || b == '"' || b == '\\' {
-            idx = start;
             return raw[..0], false;
         }
-        idx += 1;
+        pos += 1;
     }
-    return raw[start..idx], idx > start;
+    guard pos >= start && pos <= raw.len else { return raw[..0], false; }
+    idx = pos;
+    return raw[start..pos], pos > start;
 }
 
 // Reads double-quoted parameter string value with backslash-escapes.
@@ -497,8 +509,8 @@ fn read_status_param_name(raw: const u8[:], idx: i64&) -> const u8[:], bool {
 //   returns: "xyzzy", ok = true, idx becomes 7
 fn read_quoted_status_val(raw: const u8[:], idx: i64&) -> const u8[:], bool {
     let start_idx = idx;
-    guard idx < raw.len && raw[idx] == '"' else { return raw[..0], false; }
-    var p = idx + 1; // skip opening quote
+    guard start_idx >= 0 && start_idx < raw.len && raw[start_idx] == '"' else { return raw[..0], false; }
+    var p = start_idx + 1; // skip opening quote
     let v_start = p;
     var escaped = false;
     while p < raw.len {

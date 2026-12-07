@@ -142,6 +142,8 @@ fn ohttp_seal_request(
     out_len:      i32&,
     session:      OhttpSession&,
 ) -> bool {
+    out.clear();
+    out_len = 0;
     guard http_internal::ohttp_suite_supported(cfg.kem_id, cfg.kdf_id, cfg.aead_id) else { return false; }
     guard cfg.public_key_len == 32 && cfg.public_key.len == 32 else { return false; }
 
@@ -150,8 +152,10 @@ fn ohttp_seal_request(
     var info: u8[..30] = [];
     guard http_internal::ohttp_request_info(hdr[..], info) else { return false; }
 
+    let pub_key = cfg.public_key[..];
+    guard pub_key.len == 32 else { return false; }
     var pk: u8[32] = [0; 32];
-    for i in 32 { pk[i] = cfg.public_key[i]; }
+    for i in 32 { pk[i] = pub_key[i]; }
     var enc: u8[32] = [0; 32];
     guard core::hpke_setup_base_s(
         pk,
@@ -177,6 +181,7 @@ fn ohttp_seal_request(
     guard core::hpke_seal(session.ctx, [], inner_bhttp, out) else {
         core::zeroize_hpke_context(session.ctx);
         out.clear();
+        out_len = 0;
         return false;
     }
 
@@ -424,6 +429,7 @@ fn ohttp_seal_bhttp_request(
     session:      OhttpSession&,
 ) -> bool {
     var bhttp_buf: u8[..8192] = [];
+    defer core::secure_zeroize_slice(bhttp_buf[..]);
     let blen = bhttp_encode_request(req, bhttp_buf);
     guard blen > 0 else { return false; }
     return ohttp_seal_request(cfg, ephemeral_sk, bhttp_buf[..], out, out_len, session);
@@ -437,9 +443,12 @@ fn ohttp_open_bhttp_request(
     session:     OhttpSession&,
 ) -> bool {
     var bhttp_buf: u8[..8192] = [];
-    var bhttp_len: i32        = 0;
+    defer core::secure_zeroize_slice(bhttp_buf[..]);
+    var bhttp_len: i32 = 0;
     guard ohttp_open_request(skR, enc_request, bhttp_buf, bhttp_len, session) else { return false; }
-    return bhttp_decode_request(bhttp_buf[..(bhttp_len as i64)], out_req);
+    let blen_i = bhttp_len as i64;
+    guard blen_i >= 0 && blen_i <= bhttp_buf.len else { return false; }
+    return bhttp_decode_request(bhttp_buf[..blen_i], out_req);
 }
 
 // Encodes a `BhttpResponse` (RFC 9292) and seals it into an Oblivious HTTP Encapsulated Response (RFC 9458 §4.4).
@@ -451,6 +460,7 @@ fn ohttp_seal_bhttp_response(
     out_len:        i32&,
 ) -> bool {
     var bhttp_buf: u8[..8192] = [];
+    defer core::secure_zeroize_slice(bhttp_buf[..]);
     let blen = bhttp_encode_response(res, bhttp_buf);
     guard blen > 0 else { return false; }
     return ohttp_seal_response(session, response_nonce, bhttp_buf[..], out, out_len);
@@ -463,7 +473,10 @@ fn ohttp_open_bhttp_response(
     out_res:      BhttpResponse&,
 ) -> bool {
     var bhttp_buf: u8[..8192] = [];
-    var bhttp_len: i32        = 0;
+    defer core::secure_zeroize_slice(bhttp_buf[..]);
+    var bhttp_len: i32 = 0;
     guard ohttp_open_response(session, enc_response, bhttp_buf, bhttp_len) else { return false; }
-    return bhttp_decode_response(bhttp_buf[..(bhttp_len as i64)], out_res);
+    let blen_i = bhttp_len as i64;
+    guard blen_i >= 0 && blen_i <= bhttp_buf.len else { return false; }
+    return bhttp_decode_response(bhttp_buf[..blen_i], out_res);
 }

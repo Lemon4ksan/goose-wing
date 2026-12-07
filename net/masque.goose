@@ -539,7 +539,8 @@ inline fn format_masque_proxy_authority(
     auth_buf:   u8[..264]&,
 ) -> bool {
     let view, _ = core::parse_url_view(proxy_url);
-    guard view.valid && view.scheme.len > 0 && view.host.len > 0 else { return false; }
+    let scheme_ok = view.scheme.eq_ascii_fold("https") || view.scheme.eq_ascii_fold("http");
+    guard view.valid && scheme_ok && view.host.len > 0 else { return false; }
     guard scheme_buf.try_append(view.scheme) && auth_buf.try_append(view.host) else { return false; }
     if view.port > 0 {
         var port_buf: u8[..16] = [];
@@ -577,17 +578,19 @@ fn build_masque_connect_request<B>(
     var auth_buf:   u8[..264] = [];
     guard format_masque_proxy_authority(tunnel.config.proxy_url[..], scheme_buf, auth_buf) else { return false; }
 
-    out_headers.set_header(":method", "CONNECT");
     let proto_val = if tunnel.config.mode == MasqueProtocolMode.ConnectUdp {
         rfc::MASQUE_PROTOCOL_CONNECT_UDP
     } else {
         rfc::MASQUE_PROTOCOL_CONNECT_IP
     };
-    out_headers.set_header(":protocol", proto_val);
-    out_headers.set_header(":scheme", scheme_buf[..]);
-    out_headers.set_header(":authority", auth_buf[..]);
-    out_headers.set_header(":path", out_path[..]);
-    out_headers.set_header("capsule-protocol", rfc::MASQUE_CAPSULE_VALUE);
+    guard http::append_header(out_headers, ":method", "CONNECT") &&
+          http::append_header(out_headers, ":protocol", proto_val) &&
+          http::append_header(out_headers, ":scheme", scheme_buf[..]) &&
+          http::append_header(out_headers, ":authority", auth_buf[..]) &&
+          http::append_header(out_headers, ":path", out_path[..]) &&
+          http::append_header(out_headers, "capsule-protocol", rfc::MASQUE_CAPSULE_VALUE) else {
+        return false;
+    }
     committed = true;
     return true;
 }
@@ -632,12 +635,14 @@ fn receive_capsule<B>(tunnel: MasqueTunnelSession&, capsule_wire: const u8[:], o
     }
 
     if c.capsule_type == rfc::CAPSULE_ADDRESS_ASSIGN || c.capsule_type == rfc::CAPSULE_DRAFT_ADDRESS_ASSIGN {
+        guard tunnel.config.mode == MasqueProtocolMode.ConnectIp else { return false; }
         guard net_internal::apply_assigned_ip(tunnel, c.payload) else { return false; }
         out_packet.clear();
         return true;
     }
 
     if c.capsule_type == rfc::CAPSULE_ROUTE_ADVERTISEMENT || c.capsule_type == rfc::CAPSULE_DRAFT_ROUTE_ADVERTISEMENT {
+        guard tunnel.config.mode == MasqueProtocolMode.ConnectIp else { return false; }
         let _, ok_r = decode_route_advertisement_capsule(c.payload);
         guard ok_r else { return false; }
         out_packet.clear();

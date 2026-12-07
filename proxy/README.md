@@ -59,7 +59,7 @@ fn advance_read(ring: StreamRing&, consumed: i64) -> bool
 fn compact_stream_ring(ring: StreamRing&)
 fn feed_stream_chunk(ring: StreamRing&, chunk: const u8[:]) -> bool
 fn forward_userspace_stream_chunk(src: StreamRing&, dst: StreamRing&, kind: TransportKind, ws_mask: u8[4]) -> i64, bool
-fn park_proxy_upstream_conn(rp: ReverseProxy&, fd: i32, host: const u8[:], port: u16, tls_fingerprint: u64 = 0, nik: u64 = 0) -> bool
+fn park_proxy_upstream_conn(rp: ReverseProxy&, fd: i64, host: const u8[:], port: u16, tls_fingerprint: u64 = 0, nik: u64 = 0) -> bool
 fn exchange_prepared_wire_on_conn(conn: wing::PooledConnection&, method: const u8[:], wire_req: const u8[:], out_resp: wing::Response&, timeout_ms: u32) -> WireReuse, bool
 fn exchange_prepared_wire_on_conn_with_hints(conn: wing::PooledConnection&, method: const u8[:], wire_req: const u8[:], out_upstream: UpstreamResponse&, timeout_ms: u32) -> WireReuse, bool
 fn parse_x_accel_control_header(name: const u8[:], val: const u8[:], accel: UpstreamAccelControl&) -> bool

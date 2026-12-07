@@ -76,10 +76,11 @@ fn parse_problem_details(json_src: const u8[:], out: ProblemDetails&) -> bool {
     guard json_src.len > 0 else { return false; }
     var reader = json::reader(json_src);
     var field_err = false;
+    var seen_mask: u32 = 0;
 
     json::each_member(reader) { key =>
-        if !http_internal::parse_problem_core_fields(key, reader, out, field_err) &&
-           !http_internal::parse_problem_descriptive_fields(key, reader, out, field_err) {
+        if !http_internal::parse_problem_core_fields(key, reader, out, field_err, seen_mask) &&
+           !http_internal::parse_problem_descriptive_fields(key, reader, out, field_err, seen_mask) {
             json::skip(reader);
         }
     };

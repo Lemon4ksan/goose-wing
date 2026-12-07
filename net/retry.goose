@@ -206,7 +206,7 @@ struct HostCircuitBreaker {
 
 fn new_host_circuit_breaker(max_wait_ms: i64 = 60000) -> HostCircuitBreaker {
     return HostCircuitBreaker {
-        max_retry_after_ms: max_wait_ms,
+        max_retry_after_ms: max(max_wait_ms, 0),
         ..
     };
 }
@@ -218,10 +218,12 @@ fn trip_circuit_breaker_if_exceeded(
     retry_after_ms: i64,
     now_mono_ns:    i64,
 ) -> bool {
-    guard retry_after_ms > breaker.max_retry_after_ms else { return false; }
+    let eff_max_wait = max(breaker.max_retry_after_ms, 0);
+    guard retry_after_ms > eff_max_wait else { return false; }
     guard host_str.len > 0 && host_str.len <= 256 else { return false; }
 
-    let block_dur_ns = core::mul_sat_u64(min(retry_after_ms, 9223372036854) as u64, 1000000) as! i64;
+    let block_dur_u64 = core::mul_sat_u64(min(retry_after_ms, 9223372036854) as u64, 1000000);
+    let block_dur_ns = min(block_dur_u64, 0x7FFFFFFFFFFFFFFF) as i64;
     let unblock_at = core::add_sat_i64(now_mono_ns, block_dur_ns);
 
     for &h in breaker.hosts {
@@ -293,7 +295,8 @@ fn new_adaptive_retry_budget(
     min_per_sec:    i64 = 2,
     window_dur_sec: i64 = 10,
 ) -> AdaptiveRetryBudget {
-    let win_ns = core::mul_sat_u64(max(window_dur_sec, 0) as u64, 1000000000) as! i64;
+    let win_u64 = core::mul_sat_u64(max(window_dur_sec, 0) as u64, 1000000000);
+    let win_ns = min(win_u64, 0x7FFFFFFFFFFFFFFF) as i64;
     return AdaptiveRetryBudget {
         window_duration_ns:  win_ns,
         max_retry_ratio_pct: ratio_pct,

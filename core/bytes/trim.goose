@@ -17,7 +17,7 @@ fn is_ascii_space(b: u8) -> bool {
 }
 
 // Trims RFC 9110 Linear White Space (spaces and tabs) from start of val.
-fn trim_lws_start(val: const u8[:]) -> const u8[:] {
+checkfree fn trim_lws_start(val: const u8[:]) -> const u8[:] {
     var start: i64 = 0;
     while start < val.len && is_lws(val[start]) {
         start++;
@@ -26,7 +26,7 @@ fn trim_lws_start(val: const u8[:]) -> const u8[:] {
 }
 
 // Trims RFC 9110 Linear White Space (spaces and tabs) from end of val.
-fn trim_lws_end(val: const u8[:]) -> const u8[:] {
+checkfree fn trim_lws_end(val: const u8[:]) -> const u8[:] {
     var end_pos: i64 = val.len;
     while end_pos > 0 && is_lws(val[end_pos - 1]) {
         end_pos--;
@@ -35,33 +35,35 @@ fn trim_lws_end(val: const u8[:]) -> const u8[:] {
 }
 
 // Trims RFC 9110 Linear White Space (spaces and tabs) from both ends of val.
-fn trim_lws(val: const u8[:]) -> const u8[:] {
-    var start: i64 = 0;
-    while start < val.len && is_lws(val[start]) {
-        start++;
-    }
-    var end_pos: i64 = val.len;
-    while end_pos > start && is_lws(val[end_pos - 1]) {
-        end_pos--;
-    }
-    return val[start..end_pos];
+checkfree fn trim_lws(val: const u8[:]) -> const u8[:] {
+    return trim_lws_end(trim_lws_start(val));
 }
 
-// Trims ASCII whitespace from both ends of val.
-fn trim_ascii_space(val: const u8[:]) -> const u8[:] {
+// Trims ASCII whitespace from start of val.
+checkfree fn trim_ascii_space_start(val: const u8[:]) -> const u8[:] {
     var start: i64 = 0;
     while start < val.len && is_ascii_space(val[start]) {
         start++;
     }
+    return val[start..];
+}
+
+// Trims ASCII whitespace from end of val.
+checkfree fn trim_ascii_space_end(val: const u8[:]) -> const u8[:] {
     var end_pos: i64 = val.len;
-    while end_pos > start && is_ascii_space(val[end_pos - 1]) {
+    while end_pos > 0 && is_ascii_space(val[end_pos - 1]) {
         end_pos--;
     }
-    return val[start..end_pos];
+    return val[..end_pos];
+}
+
+// Trims ASCII whitespace from both ends of val.
+checkfree fn trim_ascii_space(val: const u8[:]) -> const u8[:] {
+    return trim_ascii_space_end(trim_ascii_space_start(val));
 }
 
 // Trims matching byte b from start of val.
-fn trim_start_byte(val: const u8[:], b: u8) -> const u8[:] {
+checkfree fn trim_start_byte(val: const u8[:], b: u8) -> const u8[:] {
     var start: i64 = 0;
     while start < val.len && val[start] == b {
         start++;
@@ -70,7 +72,7 @@ fn trim_start_byte(val: const u8[:], b: u8) -> const u8[:] {
 }
 
 // Trims matching byte b from end of val.
-fn trim_end_byte(val: const u8[:], b: u8) -> const u8[:] {
+checkfree fn trim_end_byte(val: const u8[:], b: u8) -> const u8[:] {
     var end_pos: i64 = val.len;
     while end_pos > 0 && val[end_pos - 1] == b {
         end_pos--;
@@ -79,36 +81,29 @@ fn trim_end_byte(val: const u8[:], b: u8) -> const u8[:] {
 }
 
 // Trims matching byte b from both ends of val.
-fn trim_byte(val: const u8[:], b: u8) -> const u8[:] {
-    var start: i64 = 0;
-    while start < val.len && val[start] == b {
-        start++;
-    }
-    var end_pos: i64 = val.len;
-    while end_pos > start && val[end_pos - 1] == b {
-        end_pos--;
-    }
-    return val[start..end_pos];
+checkfree fn trim_byte(val: const u8[:], b: u8) -> const u8[:] {
+    return trim_end_byte(trim_start_byte(val, b), b);
 }
 
 // Trims any byte contained in cutset from start of val.
-fn trim_start_bytes(val: const u8[:], cutset: const u8[:]) -> const u8[:] {
+checkfree fn trim_start_bytes(val: const u8[:], cutset: const u8[:]) -> const u8[:] {
     let at = find_not_byteset(val, cutset);
-    if at < 0 { return ""; }
+    guard at >= 0 && at <= val.len else { return ""; }
     return val[at..];
 }
 
 // Trims any byte contained in cutset from end of val.
-fn trim_end_bytes(val: const u8[:], cutset: const u8[:]) -> const u8[:] {
+checkfree fn trim_end_bytes(val: const u8[:], cutset: const u8[:]) -> const u8[:] {
     let at = rfind_not_byteset(val, cutset);
-    if at < 0 { return ""; }
+    guard at >= 0 && at < val.len else { return ""; }
     return val[..at + 1];
 }
 
 // Trims any byte contained in cutset from both ends of val.
-fn trim_bytes(val: const u8[:], cutset: const u8[:]) -> const u8[:] {
+checkfree fn trim_bytes(val: const u8[:], cutset: const u8[:]) -> const u8[:] {
     let start = find_not_byteset(val, cutset);
-    if start < 0 { return ""; }
+    guard start >= 0 else { return ""; }
     let end_pos = rfind_not_byteset(val, cutset);
+    guard end_pos >= start && end_pos < val.len else { return ""; }
     return val[start..end_pos + 1];
 }

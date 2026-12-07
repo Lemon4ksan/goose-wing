@@ -144,10 +144,12 @@ fn format_use_as_dictionary_header<B>(
 }
 
 // Formats `Available-Dictionary` Structured Fields Byte Sequence: `:<base64>:`
-fn format_available_dictionary_header<B>(out: B&, sha256_hash: const u8[32]&) {
-    out.push(':');
-    core::base64_encode(sha256_hash[..], out);
-    out.push(':');
+fn format_available_dictionary_header<B>(out: B&, sha256_hash: const u8[32]&) -> bool {
+    var tmp: u8[..64] = [];
+    tmp.push(':');
+    core::base64_encode(sha256_hash[..], tmp);
+    tmp.push(':');
+    return out.try_append(tmp[..]);
 }
 
 // ---- DCZ / DCB Wire Format Codec (RFC 9842 Section 4 & Section 5) ---------
@@ -301,7 +303,7 @@ fn dictionary_cache_insert(
 
     let hash = core::sha256(body);
     var b64_hash: u8[..64] = [];
-    format_available_dictionary_header(b64_hash, hash);
+    guard format_available_dictionary_header(b64_hash, hash) else { return false; }
 
     let match_idx = http_internal::find_matching_dict_entry_index(cache, origin, id_str, match_pattern);
     if match_idx >= 0 && match_idx < cache.entries.len {
@@ -505,6 +507,13 @@ fn accept_encoding_has_token(ae: const u8[:], target_token: const u8[:]) -> bool
     return false;
 }
 
+inline fn apply_negotiated_dict_headers(res: Response&, encoding: const u8[:]) -> bool {
+    guard set_or_replace(res.headers, "Content-Encoding", encoding) else { return false; }
+    guard res.append_vary("Accept-Encoding") else { return false; }
+    guard res.append_vary("Available-Dictionary") else { return false; }
+    return true;
+}
+
 // RFC 9842 Section 4 & Section 5: Encodes a server `Response` body using `dcz` (`\xFFDCZ` + 32-byte SHA-256)
 // or `dcb` (`\xFFDCB` + 32-byte SHA-256) when negotiated by `negotiate_compression_dictionary`.
 fn apply_negotiated_dictionary_response(
@@ -517,23 +526,22 @@ fn apply_negotiated_dictionary_response(
 ) -> bool {
     let enc, ok = http_internal::negotiate_compression_dictionary(req, dict_hash, expected_id);
     guard ok && raw_content.len <= 16300 else { return false; }
+    guard enc == rfc::ENCODING_DCZ || enc == rfc::ENCODING_DCB else { return false; }
 
     var encoded_body: u8[..16420] = [];
-    if enc == rfc::ENCODING_DCZ {
-        guard encode_dcz_response(encoded_body, dict_hash, raw_content, dictionary_content) else { return false; }
-        res.body.clear();
-        res.body.append(encoded_body[..]);
-        set_header(res, "Content-Encoding", rfc::ENCODING_DCZ);
-        set_header(res, "Vary", "Accept-Encoding, Available-Dictionary");
-        return true;
+    let enc_ok = if enc == rfc::ENCODING_DCZ {
+        encode_dcz_response(encoded_body, dict_hash, raw_content, dictionary_content)
+    } else {
+        encode_dcb_response(encoded_body, dict_hash, raw_content, dictionary_content)
+    };
+    guard enc_ok else { return false; }
+
+    let saved_headers = copy(res.headers);
+    guard apply_negotiated_dict_headers(res, enc) else {
+        res.headers = copy(saved_headers);
+        return false;
     }
-    if enc == rfc::ENCODING_DCB {
-        guard encode_dcb_response(encoded_body, dict_hash, raw_content, dictionary_content) else { return false; }
-        res.body.clear();
-        res.body.append(encoded_body[..]);
-        set_header(res, "Content-Encoding", rfc::ENCODING_DCB);
-        set_header(res, "Vary", "Accept-Encoding, Available-Dictionary");
-        return true;
-    }
-    return false;
+    res.body.clear();
+    res.body.append(encoded_body[..]);
+    return true;
 }

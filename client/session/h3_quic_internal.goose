@@ -112,6 +112,19 @@ struct H3QuicHopState {
     bidi_rx:          H3QuicBidiRx         = H3QuicBidiRx { .. },
 }
 
+fn remove_interval_at<I>(intervals: I&, pos: i64) {
+    guard pos >= 0 && pos < intervals.len else { return; }
+    let last = intervals.len - 1;
+    var j = pos;
+    while j < last {
+        let nxt = j + 1;
+        guard j >= 0 && nxt > j && nxt < intervals.len else { break; }
+        intervals[j] = intervals[nxt];
+        j = nxt;
+    }
+    intervals.resize(last);
+}
+
 fn h3_quic_merge_interval<I>(intervals: I&, start: u64, end: u64, contig: u64&) -> bool {
     guard end > start else { return true; }
     var cur_s = start;
@@ -130,7 +143,7 @@ fn h3_quic_merge_interval<I>(intervals: I&, start: u64, end: u64, contig: u64&) 
         }
         cur_s = min(cur_s, it.start);
         cur_e = max(cur_e, it.end);
-        intervals.remove_at(pos);
+        remove_interval_at(intervals, pos);
     }
     if pos == intervals.len {
         guard intervals.try_push(quic::Interval { start: cur_s, end: cur_e }) else { return false; }
@@ -157,21 +170,24 @@ fn h3_quic_record_uni_stream(
     fin:       bool,
 ) {
     let idx = h3_quic_find_or_add_uni(st, stream_id);
-    guard idx >= 0 else { return; }
+    guard idx >= 0 && idx < st.uni_rx.len else { return; }
     let u .= st.uni_rx[idx];
     let end_off = core::add_sat_u64(offset, data.len as u64);
     if data.len > 0 {
-        guard end_off <= (u.buf.cap as u64) else {
+        guard end_off <= (u.buf.cap as u64) && end_off <= st.rx_data_window else {
             st.protocol_error = true;
             return;
         }
         let needed = end_off as i64;
+        let off_i = offset as i64;
         if u.buf.len < needed {
             u.buf.resize(needed, 0);
         }
-        for i in data.len {
-            u.buf[(offset as i64) + i] = data[i];
+        guard off_i >= 0 && needed >= off_i && needed <= u.buf.len else {
+            st.protocol_error = true;
+            return;
         }
+        core::copy_bytes_fast(u.buf[..], off_i, data);
         guard h3_quic_merge_interval(u.intervals, offset, end_off, u.contig) else {
             st.protocol_error = true;
             return;
@@ -184,7 +200,13 @@ fn h3_quic_record_uni_stream(
     let has_new = u.contig > u.next_deliver;
     let at_fin = u.fin && !u.delivered_fin && u.contig >= u.final_size;
     guard has_new || at_fin else { return; }
-    let chunk = u.buf[(u.next_deliver as i64)..(u.contig as i64)];
+    let start_i = u.next_deliver as i64;
+    let end_i = u.contig as i64;
+    guard start_i >= 0 && end_i >= start_i && end_i <= u.buf.len else {
+        st.protocol_error = true;
+        return;
+    }
+    let chunk = u.buf[start_i..end_i];
     u.next_deliver = u.contig;
     if at_fin { u.delivered_fin = true; }
     let err = http3::handle_stream_data(st.h3_conn, stream_id, false, chunk, at_fin);
@@ -197,19 +219,20 @@ fn h3_quic_feed_data_chunk(
     payload:  const u8[:],
 ) -> bool {
     var frame_buf: u8[..2064] = [];
-    var pos:       i64        = 0;
-    while pos < payload.len {
-        let take = min(payload.len - pos, H3_QUIC_DATA_SLICE_CAP);
+    var rest = payload;
+    while rest.len > 0 {
+        let take = min(rest.len, H3_QUIC_DATA_SLICE_CAP);
+        guard take > 0 && take <= rest.len else { return false; }
         frame_buf.clear();
         guard http3::encode_frame_header(frame_buf, rfc::H3_FRAME_DATA, take as u64) &&
-            frame_buf.try_append(payload[pos..(pos + take)]) else {
+            frame_buf.try_append(rest[..take]) else {
             return false;
         }
         let err = http3::handle_stream_data(st.h3_conn, st.req_sid, true, frame_buf[..], false);
         guard err == rfc::H3_ERR_NO_ERROR else { return false; }
         let _ = http3::drain_response_body(st.h3_conn, st.req_sid, out_body);
         guard out_body.len <= st.max_body_cap else { return false; }
-        pos += take;
+        rest = rest[take..];
     }
     return true;
 }
@@ -224,6 +247,10 @@ fn h3_quic_step_bidi_data_body(
     let take = min(avail, st.bidi_rx.data_rem);
     let s = st.bidi_rx.next_deliver as i64;
     let e = (st.bidi_rx.next_deliver + take) as i64;
+    guard s >= 0 && e >= s && e <= resp_buf.len else {
+        st.protocol_error = true;
+        return false;
+    }
     st.bidi_rx.next_deliver += take;
     st.bidi_rx.data_rem -= take;
     if st.bidi_rx.data_rem == 0 {
@@ -240,7 +267,9 @@ fn h3_quic_step_bidi_frame_hdr(
     st:       H3QuicHopState&,
     resp_buf: const u8[:],
 ) -> bool {
-    let hdr, ok_h = http3::parse_frame_header(resp_buf[..(st.bidi_rx.contig as i64)], st.bidi_rx.next_deliver);
+    let contig_i = st.bidi_rx.contig as i64;
+    guard contig_i >= 0 && contig_i <= resp_buf.len else { return false; }
+    let hdr, ok_h = http3::parse_frame_header(resp_buf[..contig_i], st.bidi_rx.next_deliver);
     guard ok_h else { return false; }
     if hdr.frame_type == rfc::H3_FRAME_DATA && hdr.payload_len > 0 {
         st.bidi_rx.next_deliver = core::add_sat_u64(st.bidi_rx.next_deliver, hdr.header_len);
@@ -251,7 +280,10 @@ fn h3_quic_step_bidi_frame_hdr(
     let total = core::add_sat_u64(hdr.header_len, hdr.payload_len);
     let frame_end = core::add_sat_u64(st.bidi_rx.next_deliver, total);
     guard frame_end <= st.bidi_rx.contig else { return false; }
-    let frame_slice = resp_buf[(st.bidi_rx.next_deliver as i64)..(frame_end as i64)];
+    let f_start = st.bidi_rx.next_deliver as i64;
+    let f_end = frame_end as i64;
+    guard f_start >= 0 && f_end >= f_start && f_end <= resp_buf.len else { return false; }
+    let frame_slice = resp_buf[f_start..f_end];
     st.bidi_rx.next_deliver = frame_end;
     let err = http3::handle_stream_data(st.h3_conn, st.req_sid, true, frame_slice, false);
     if err != rfc::H3_ERR_NO_ERROR {
@@ -286,6 +318,25 @@ fn h3_quic_drain_bidi_frames(
     }
 }
 
+inline fn h3_quic_validate_bidi_bounds(
+    st:       const H3QuicHopState&,
+    resp_len: i64,
+    end_off:  u64,
+    fin:      bool,
+) -> bool {
+    let body_cap_u = if st.max_body_cap > 0 { st.max_body_cap as! u64 } else { 0 };
+    let max_wire = core::add_sat_u64(body_cap_u, 65536);
+    guard end_off <= st.rx_stream_window &&
+          end_off <= st.rx_data_window &&
+          end_off <= max_wire &&
+          end_off <= 0x7FFFFFFFFFFFFFFF else {
+        return false;
+    }
+    guard !st.bidi_rx.fin || end_off <= st.bidi_rx.final_size else { return false; }
+    guard !fin || end_off >= (resp_len as u64) else { return false; }
+    return true;
+}
+
 fn h3_quic_record_bidi_stream(
     st:       H3QuicHopState&,
     resp_buf: u8[>..]&,
@@ -295,19 +346,21 @@ fn h3_quic_record_bidi_stream(
     fin:      bool,
 ) {
     let end_off = core::add_sat_u64(offset, data.len as u64);
-    let max_wire = core::add_sat_u64(st.max_body_cap as u64, 65536);
-    guard end_off <= max_wire else {
+    guard h3_quic_validate_bidi_bounds(st, resp_buf.len, end_off, fin) else {
         st.protocol_error = true;
         return;
     }
     if data.len > 0 {
         let needed = end_off as i64;
+        let off_i = offset as i64;
         if resp_buf.len < needed {
             resp_buf.resize(needed, 0);
         }
-        for i in data.len {
-            resp_buf[(offset as i64) + i] = data[i];
+        guard off_i >= 0 && needed >= off_i && needed <= resp_buf.len else {
+            st.protocol_error = true;
+            return;
         }
+        core::copy_bytes_fast(resp_buf[..], off_i, data);
         let prev_contig = st.bidi_rx.contig;
         guard h3_quic_merge_interval(st.bidi_rx.intervals, offset, end_off, st.bidi_rx.contig) else {
             st.protocol_error = true;
@@ -434,17 +487,20 @@ fn h3_quic_send_stream_bytes(
         guard quic::encode_stream_frame(stream_id, 0, "", plain, flags) else { return false; }
         return h3_quic_send_1rtt(st, plain[..], true, now_us);
     }
-    var off: i64 = 0;
-    while off < data.len {
-        let take = min(data.len - off, H3_QUIC_MAX_STREAM_CHUNK);
-        let is_last = (off + take) >= data.len;
+    var rest = data;
+    var wire_off: u64 = 0;
+    while rest.len > 0 {
+        let take = min(rest.len, H3_QUIC_MAX_STREAM_CHUNK);
+        guard take > 0 && take <= rest.len else { return false; }
+        let is_last = take >= rest.len;
         var plain: u8[..1300] = [];
-        let flags = quic::QuicStreamFlags { fin: is_last && fin, with_len: true, with_offset: off > 0 };
-        guard quic::encode_stream_frame(stream_id, off as u64, data[off..(off + take)], plain, flags) else {
+        let flags = quic::QuicStreamFlags { fin: is_last && fin, with_len: true, with_offset: wire_off > 0 };
+        guard quic::encode_stream_frame(stream_id, wire_off, rest[..take], plain, flags) else {
             return false;
         }
         guard h3_quic_send_1rtt(st, plain[..], true, now_us) else { return false; }
-        off += take;
+        wire_off += take as u64;
+        rest = rest[take..];
     }
     return true;
 }
@@ -562,6 +618,7 @@ fn h3_quic_dispatch_packet_space(
     plain:    const u8[:],
 ) {
     if htype == quic::QuicHeaderType.Initial {
+        guard pkt_raw.len > 0 else { return; }
         let hdr, ok_h = quic_internal::parse_quic_long_header(
             pkt_raw, pkt_raw[0], quic_internal::QuicHeaderOptions { is_masked: true, .. },
         );
@@ -588,6 +645,7 @@ fn h3_quic_feed_datagram(
 ) -> bool {
     var off: i64 = 0;
     while off < dgram.len && !st.protocol_error {
+        guard off >= 0 && off < dgram.len else { break; }
         var ack = quic::AckFrame { .. };
         var plain: u8[..16384] = [];
         var htype = quic::QuicHeaderType.Initial;
@@ -667,7 +725,7 @@ fn h3_quic_run_handshake(
             h3_quic_retransmit_pto(st);
             continue;
         }
-        guard got > 0 else { return false; }
+        guard got > 0 && got <= rx_buf.len else { return false; }
         guard h3_quic_feed_datagram(st, resp_buf, out_body, crypto_buf, rx_buf[..got], now_us) else {
             return false;
         }
@@ -740,7 +798,7 @@ fn h3_quic_send_request_and_recv(
             h3_quic_flush_1rtt_acks(st, cur_us);
             continue;
         }
-        guard got > 0 else { return false; }
+        guard got > 0 && got <= rx_buf.len else { return false; }
         guard h3_quic_feed_datagram(st, resp_buf, out_body, crypto_buf, rx_buf[..got], cur_us) else {
             return false;
         }

@@ -412,6 +412,25 @@ fn test_code_scan_alerts_100_101_102() {
     h1::set_json_view(bad_rv, 200, "{\"x\":1}");
     let ok_195 = !h1::send_response_vectored(bad_stream, bad_rv, false);
     print("code_scan_h1: a100=", ok_100, " a101=", ok_101, " a102=", ok_102, " a195=", ok_195);
+
+    // #317: reject Host / Content-Length / Transfer-Encoding in extra_hdrs (case-insensitive)
+    let rej_eh_host = !h1::encode_client_request("GET", "/", "example.com", "Host: evil.com\r\n", "", req_wire);
+    let rej_eh_cl = !h1::encode_client_request("POST", "/", "example.com", "content-length: 99\r\n", "ab", req_wire);
+    let rej_eh_te = !h1::encode_client_request("POST", "/", "example.com", "Transfer-Encoding: chunked\r\n", "ab", req_wire);
+    let rej_bad_host = !h1::encode_client_request("GET", "/", "user@127.0.0.1/bad", "", "", req_wire);
+    let ok_317 = rej_eh_host && rej_eh_cl && rej_eh_te && rej_bad_host;
+
+    // #318: parse_request_view validates RFC 3986 Host syntax (uri-host [ ":" port ])
+    let _, _, st_sp = h1::parse_request_view("GET / HTTP/1.1\r\nHost: bad host\r\n\r\n");
+    let _, _, st_at = h1::parse_request_view("GET / HTTP/1.1\r\nHost: u@127.0.0.1\r\n\r\n");
+    let _, _, st_sl = h1::parse_request_view("GET / HTTP/1.1\r\nHost: a/b\r\n\r\n");
+    let _, _, st_br = h1::parse_request_view("GET / HTTP/1.1\r\nHost: [::1]evil\r\n\r\n");
+    let _, _, st_pt = h1::parse_request_view("GET / HTTP/1.1\r\nHost: a:70000\r\n\r\n");
+    let _, _, st_ok = h1::parse_request_view("GET / HTTP/1.1\r\nHost: [2001:db8::1]:8443\r\n\r\n");
+    let ok_318 = st_sp == h1::ParseStatus.BadRequest && st_at == h1::ParseStatus.BadRequest &&
+        st_sl == h1::ParseStatus.BadRequest && st_br == h1::ParseStatus.BadRequest &&
+        st_pt == h1::ParseStatus.BadRequest && st_ok == h1::ParseStatus.Complete;
+    print("code_scan_317_318: ok317=", ok_317, " ok318=", ok_318);
 }
 
 fn main() {
@@ -429,3 +448,4 @@ fn main() {
 // CHECK-NEXT: tcp: pipe2=true vectored=true
 // CHECK-NEXT: chunk_strict: true
 // CHECK-NEXT: code_scan_h1: a100=true a101=true a102=true a195=true
+// CHECK-NEXT: code_scan_317_318: ok317=true ok318=true

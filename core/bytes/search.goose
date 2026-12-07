@@ -45,12 +45,14 @@ fn starts_with(s: const u8[:], prefix: const u8[:]) -> bool {
 }
 
 // Checks whether s ends with suffix.
-fn ends_with(s: const u8[:], suffix: const u8[:]) -> bool {
+checkfree fn ends_with(s: const u8[:], suffix: const u8[:]) -> bool {
     guard s.len >= suffix.len else { return false; }
+    let start = s.len - suffix.len;
+    guard start >= 0 && start <= s.len else { return false; }
     if suffix.len <= 32 {
-        return equal_short(s[^suffix.len..], suffix);
+        return equal_short(s[start..], suffix);
     }
-    return s[^suffix.len..] == suffix;
+    return s[start..] == suffix;
 }
 
 extern fn native_memchr(s: const u8[:], b: u8) -> i64 = "wing_memchr";
@@ -73,7 +75,7 @@ inline fn index_of_byte(s: const u8[:], b: u8) -> i64 {
             }
             i += 8;
         }
-        while i < n {
+        while i >= 0 && i < n {
             if s[i] == b { return i; }
             i += 1;
         }
@@ -111,7 +113,7 @@ fn count_byte(s: const u8[:], b: u8) -> i64 {
         cnt += popcount(swar_eq_mask(read_le_u64(s, i), b));
         i += 8;
     }
-    while i < n {
+    while i >= 0 && i < n {
         if s[i] == b { cnt += 1; }
         i += 1;
     }
@@ -216,11 +218,19 @@ inline fn find_pair_swar(
     let limit = s.len - nlen + 1;
     if limit >= 32 {
         var pos: i64 = 0;
-        while pos < limit {
-            let rel = index_of_byte(s[pos + off1..limit + off1], b1);
+        while pos >= 0 && pos < limit {
+            let s1 = pos + off1;
+            let e1 = limit + off1;
+            guard s1 >= 0 && e1 >= s1 && e1 <= s.len else { return -1; }
+            let rel = index_of_byte(s[s1..e1], b1);
             if rel < 0 { return -1; }
             let cand = pos + rel;
-            if s[cand + off2] == b2 && equal_short(s[cand..cand + nlen], needle) {
+            let p2 = cand + off2;
+            let end = cand + nlen;
+            guard cand >= 0 && p2 >= 0 && p2 < s.len && end >= cand && end <= s.len else {
+                return -1;
+            }
+            if s[p2] == b2 && equal_short(s[cand..end], needle) {
                 return cand;
             }
             pos = cand + 1;
@@ -236,15 +246,22 @@ inline fn find_pair_swar(
         var hit = m1 & m2;
         while hit != 0 {
             let cand = i + (ctz(hit) >> 3);
-            if equal_short(s[cand..cand + nlen], needle) {
+            let end = cand + nlen;
+            if cand >= 0 && end >= cand && end <= s.len && equal_short(s[cand..end], needle) {
                 return cand;
             }
             hit &= hit - 1;
         }
         i += 8;
     }
-    while i < limit {
-        if s[i + off1] == b1 && s[i + off2] == b2 && equal_short(s[i..i + nlen], needle) {
+    while i >= 0 && i < limit {
+        let p1 = i + off1;
+        let p2 = i + off2;
+        let end = i + nlen;
+        guard p1 >= 0 && p1 < s.len && p2 >= 0 && p2 < s.len && end >= i && end <= s.len else {
+            break;
+        }
+        if s[p1] == b1 && s[p2] == b2 && equal_short(s[i..end], needle) {
             return i;
         }
         i += 1;
@@ -275,7 +292,8 @@ inline fn rfind_pair_swar(
         while hit != 0 {
             let bit = 7 - (clz(hit) >> 3);
             let cand = chunk_start + bit;
-            if equal_short(s[cand..cand + nlen], needle) {
+            let end = cand + nlen;
+            if cand >= 0 && end >= cand && end <= s.len && equal_short(s[cand..end], needle) {
                 return cand;
             }
             hit ^= (1 as u64) << (((bit * 8) + 7) as u64);
@@ -284,7 +302,13 @@ inline fn rfind_pair_swar(
     }
     while i > 0 {
         i -= 1;
-        if s[i + off1] == b1 && s[i + off2] == b2 && equal_short(s[i..i + nlen], needle) {
+        let p1 = i + off1;
+        let p2 = i + off2;
+        let end = i + nlen;
+        guard i >= 0 && p1 >= 0 && p1 < s.len && p2 >= 0 && p2 < s.len && end >= i && end <= s.len else {
+            break;
+        }
+        if s[p1] == b1 && s[p2] == b2 && equal_short(s[i..end], needle) {
             return i;
         }
     }
@@ -345,9 +369,12 @@ fn two_way_suffix(s: const u8[:], maximal: bool) -> i64, i64 {
     var period:    i64 = 1;
     var candidate: i64 = 1;
     var offset:    i64 = 0;
-    while candidate + offset < n {
-        let x = s[best + offset];
-        let y = s[candidate + offset];
+    while candidate + offset < s.len {
+        let bi = best + offset;
+        let ci = candidate + offset;
+        guard bi >= 0 && bi < s.len && ci >= 0 && ci < s.len else { break; }
+        let x = s[bi];
+        let y = s[ci];
         if x == y {
             if offset + 1 == period {
                 candidate += period;
@@ -375,15 +402,18 @@ inline fn make_two_way(s: const u8[:]) -> TwoWay {
     let critical = max(a, b);
     var period = if a > b { ap } else { bp };
     var small = critical * 2 < s.len;
-    if small {
-        small = s[..critical] == s[period..period + critical];
+    let per_end = period + critical;
+    if small && critical >= 0 && critical <= s.len && period >= 0 && per_end >= period && per_end <= s.len {
+        small = s[..critical] == s[period..per_end];
+    } else {
+        small = false;
     }
     if !small {
         let diff = s.len - critical;
         period = max(critical, diff);
     }
     var bits: u64 = 0;
-    let rest = if small { s[..period] } else { s };
+    let rest = if small && period >= 0 && period <= s.len { s[..period] } else { s };
     for byte in rest {
         bits |= (1 as u64) << (byte & 63);
     }
@@ -402,30 +432,39 @@ fn find_two_way_scan(haystack: const u8[:], needle: const u8[:], two: const TwoW
     let last = haystack.len - nlen;
     var pos:    i64 = 0;
     var memory: i64 = 0;
-    while pos <= last {
-        if two.bytes & ((1 as u64) << (haystack[pos + nlen - 1] & 63)) == 0 {
+    while pos >= 0 && pos <= last {
+        let end = pos + nlen;
+        let tail_idx = end - 1;
+        guard end > pos && end <= haystack.len && tail_idx >= 0 && tail_idx < haystack.len else {
+            break;
+        }
+        if two.bytes & ((1 as u64) << (haystack[tail_idx] & 63)) == 0 {
             pos += nlen;
             memory = 0;
             continue;
         }
         var i = if periodic { max(two.critical, memory) } else { two.critical };
-        if i < nlen && needle[i] != haystack[pos + i] {
+        guard i >= 0 else { return -1; }
+        let pi = pos + i;
+        if i < nlen && pi >= 0 && pi < haystack.len && needle[i] != haystack[pi] {
             pos += i - two.critical + 1;
             memory = 0;
             continue;
         }
-        let window = haystack[pos..pos + nlen];
+        let window = haystack[pos..end];
         if i < nlen {
             i += 1;
-            while i < nlen && needle[i] == window[i] { i += 1; }
+            while i >= 0 && i < nlen && i < window.len && needle[i] == window[i] { i += 1; }
         }
         if i < nlen {
             pos += i - two.critical + 1;
             memory = 0;
         } else {
-            var j = two.critical;
+            var j = min(two.critical, min(nlen, window.len));
             let stop = if periodic { memory } else { 0 };
-            while j > stop && needle[j - 1] == window[j - 1] { j -= 1; }
+            while j > stop && j > 0 && j <= needle.len && j <= window.len && needle[j - 1] == window[j - 1] {
+                j -= 1;
+            }
             if j <= stop { return pos; }
             pos += two.period;
             memory = two.memory;
@@ -476,14 +515,20 @@ inline fn reverse_suffix_step(
     }
     if (maximal && y > x) || (!maximal && y < x) {
         best = candidate;
-        guard candidate >= 1 else { return false; }
+        if candidate < 1 {
+            period = 1;
+            return false;
+        }
         candidate = sub_sat_i64(candidate, 1);
         period = 1;
         offset = 0;
         return true;
     }
     let adv = add_sat_i64(offset, 1);
-    guard candidate >= adv else { return false; }
+    if candidate < adv {
+        period = add_sat_i64(sub_sat_i64(best, candidate), adv);
+        return false;
+    }
     candidate = sub_sat_i64(candidate, adv);
     offset = 0;
     period = sub_sat_i64(best, candidate);
@@ -516,7 +561,7 @@ inline fn make_reverse_two_way(s: const u8[:]) -> TwoWay {
         let s1 = rem_crit;
         let s2 = sub_sat_i64(rem_crit, period);
         let e2 = sub_sat_i64(slen, period);
-        if s1 >= 0 && s2 >= 0 && e2 <= slen && s2 <= e2 {
+        if s1 >= 0 && s1 <= slen && s2 >= 0 && e2 <= slen && s2 <= e2 {
             small = s[s1..] == s[s2..e2];
         } else {
             small = false;
@@ -526,7 +571,8 @@ inline fn make_reverse_two_way(s: const u8[:]) -> TwoWay {
         period = max(crit_rev, rem_crit);
     }
     var bits: u64 = 0;
-    let rest = if small { s[..min(period, slen)] } else { s };
+    let rp = max<i64>(0, min(period, slen));
+    let rest = if small { s[..rp] } else { s };
     for byte in rest {
         bits |= (1 as u64) << (byte & 63);
     }
@@ -541,7 +587,7 @@ inline fn make_reverse_two_way(s: const u8[:]) -> TwoWay {
 
 inline fn rfind_match_left(window: const u8[:], needle: const u8[:], start_i: i64) -> i64 {
     var i = min(start_i, min(needle.len, window.len));
-    while i > 0 && needle[i - 1] == window[i - 1] {
+    while i > 0 && i <= needle.len && i <= window.len && needle[i - 1] == window[i - 1] {
         i -= 1;
     }
     return i;
@@ -550,7 +596,7 @@ inline fn rfind_match_left(window: const u8[:], needle: const u8[:], start_i: i6
 inline fn rfind_match_right(window: const u8[:], needle: const u8[:], start_j: i64, stop: i64) -> i64 {
     let limit = min(stop, min(needle.len, window.len));
     var j = max<i64>(start_j, 0);
-    while j < limit && needle[j] == window[j] {
+    while j >= 0 && j < limit && j < needle.len && j < window.len && needle[j] == window[j] {
         j += 1;
     }
     return j;
@@ -565,12 +611,18 @@ inline fn rfind_two_way_step(
     memory:   i64&,
 ) -> bool {
     let nlen = needle.len;
-    guard base >= 0 && base + nlen <= haystack.len else {
+    let b0 = base;
+    let end = b0 + nlen;
+    guard nlen > 0 && b0 >= 0 && end > b0 && end <= haystack.len else {
         base = -1;
         return false;
     }
     let ucrit = two.critical;
-    let window = haystack[base..base + nlen];
+    let window = haystack[b0..end];
+    guard window.len > 0 else {
+        base = -1;
+        return false;
+    }
     if (two.bytes & ((1 as u64) << (window[0] & 63))) == 0 {
         base -= nlen;
         memory = nlen;
@@ -628,6 +680,7 @@ fn find(haystack: const u8[:], needle: const u8[:]) -> i64 {
     }
     if needle.len <= 32 {
         let a, b = rare_pair(needle);
+        guard a >= 0 && a < needle.len && b >= 0 && b < needle.len else { return -1; }
         return find_pair_swar(haystack, needle[a], a, needle[b], b, needle);
     }
     return find_two_way(haystack, needle);
@@ -643,6 +696,7 @@ fn rfind(haystack: const u8[:], needle: const u8[:]) -> i64 {
     }
     if needle.len <= 32 {
         let a, b = rare_pair(needle);
+        guard a >= 0 && a < needle.len && b >= 0 && b < needle.len else { return -1; }
         return rfind_pair_swar(haystack, needle[a], a, needle[b], b, needle);
     }
     return rfind_two_way(haystack, needle);
@@ -678,8 +732,10 @@ inline fn fast_find_crlfcrlf(s: const u8[:]) -> i64 {
     guard n >= 4 else { return -1; }
     let limit = n - 4;
     var i: i64 = 0;
-    while i <= limit {
-        let rel = index_of_byte(s[i..limit + 1], '\r');
+    while i >= 0 && i <= limit {
+        let end = limit + 1;
+        guard end >= i && end <= s.len else { return -1; }
+        let rel = index_of_byte(s[i..end], '\r');
         if rel < 0 { return -1; }
         let pos = i + rel;
         if read_le_u32(s, pos) == 0x0A0D0A0D {

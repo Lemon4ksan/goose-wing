@@ -141,6 +141,11 @@ enum ConnState {
     Closed,
 }
 
+struct PendingStreamPriority {
+    stream_id: u64                 = 0,
+    priority:  http::PriorityParam = http::PriorityParam { urgency: 3, incremental: false },
+}
+
 // Fixed-capacity HTTP/3 connection state machine without heap allocations.
 struct Connection {
     role:                      ConnRole                              = ConnRole.Client,
@@ -180,6 +185,7 @@ struct Connection {
     qpack_dec_partial_buf:     u8[..64]                              = [],
     local_qpack_enc_activated: bool                                  = false,
     streams:                   StreamEntry[..32]                     = [],
+    pending_priorities:        PendingStreamPriority[..32]           = [],
     qpack_static_only_tbl:     QpackTable                            = QpackTable { .. },
     qpack_dec_table:           QpackTable                            = QpackTable { .. },
     qpack_table:               QpackTable                            = QpackTable { .. },

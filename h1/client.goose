@@ -14,6 +14,7 @@ import core.bytes.parse;
 import core.bytes.format;
 import core.bytes.utf8;
 import core.math.arithmetic;
+import core.url.ip;
 import .transport;
 import .wire;
 
@@ -54,12 +55,18 @@ fn is_valid_extra_headers_block(extra_hdrs: const u8[:]) -> bool {
     }
     let total_len = extra_hdrs.len;
     var cursor: i64 = 0;
-    while cursor < total_len {
+    while cursor >= 0 && cursor < total_len {
         let rel = core::find_crlf(extra_hdrs[cursor..]);
-        guard rel > 0 else { return false; }
+        guard rel > 0 && rel <= total_len - cursor else { return false; }
         let line_end = cursor + rel;
+        guard line_end > cursor && line_end <= extra_hdrs.len else { return false; }
         let name, val, has_col = core::split_once_byte(extra_hdrs[cursor..line_end], ':');
-        guard has_col && is_valid_token(name) && is_valid_field_value(val) else {
+        guard has_col &&
+              is_valid_token(name) &&
+              is_valid_field_value(val) &&
+              !core::eq_ascii_fold(name, "host") &&
+              !core::eq_ascii_fold(name, "content-length") &&
+              !core::eq_ascii_fold(name, "transfer-encoding") else {
             return false;
         }
         cursor = line_end + 2;
@@ -84,8 +91,7 @@ fn encode_client_request<B>(
     let eff_target = if target.len > 0 { target } else { "/" };
     guard is_valid_token(method) &&
           is_valid_request_target(eff_target, method) &&
-          host.len > 0 &&
-          is_valid_field_value(host) &&
+          core::is_valid_http_host_header(host) &&
           is_valid_extra_headers_block(extra_hdrs) else {
         return false;
     }
@@ -157,10 +163,12 @@ fn record_response_header_line(
     }
     let line = wire[line_start..line_end];
     let col = core::index_of_byte(line, ':');
-    guard col > 0 else { return ParseStatus.BadRequest; }
+    guard col > 0 && col < line.len else { return ParseStatus.BadRequest; }
     let name = line[..col];
     guard is_valid_token(name) else { return ParseStatus.BadRequest; }
-    let raw_val = line[core::add_sat_i64(col, 1)..];
+    let vs = col + 1;
+    guard vs > 0 && vs <= line.len else { return ParseStatus.BadRequest; }
+    let raw_val = line[vs..];
     let lead = core::trim_lws_start(raw_val);
     let trimmed = core::trim_lws_end(lead);
     guard is_valid_field_value(trimmed) else { return ParseStatus.BadRequest; }
@@ -198,7 +206,8 @@ fn apply_response_framing_header(name: const u8[:], val: const u8[:], res: Respo
 //   returns: ParseStatus.Complete, res.headers.len = 1
 fn collect_response_headers(wire: const u8[:], start: i64, hdr_end: i64, res: ResponseHeadView&) -> ParseStatus {
     var cursor = start;
-    while cursor < hdr_end {
+    guard cursor >= 0 && hdr_end <= wire.len else { return ParseStatus.BadRequest; }
+    while cursor >= 0 && cursor < hdr_end {
         let rel = core::find_crlf(wire[cursor..hdr_end]);
         let line_end = if rel >= 0 { core::add_sat_i64(cursor, rel) } else { hdr_end };
         let st = record_response_header_line(wire, cursor, line_end, res);
@@ -217,6 +226,7 @@ fn resolve_response_body_bounds(
     end_mode:    ResponseFramingEnd,
     res:         ResponseHeadView&,
 ) -> i64, ParseStatus {
+    guard body_start >= 0 && body_start <= wire.len else { return 0, ParseStatus.Incomplete; }
     if is_head_req || is_empty_body_status(res.status_code) {
         return body_start, ParseStatus.Complete;
     }
@@ -224,12 +234,17 @@ fn resolve_response_body_bounds(
         let chunk_consumed, c_st = scan_chunked_framing(wire[body_start..]);
         guard c_st == ParseStatus.Complete else { return 0, c_st; }
         let total = core::add_sat_i64(body_start, chunk_consumed);
+        guard chunk_consumed >= 0 && total >= body_start && total <= wire.len else {
+            return 0, ParseStatus.BadRequest;
+        }
         res.body = wire[body_start..total];
         return total, ParseStatus.Complete;
     }
     if (res.flags & H1_FLAG_HAS_CL) != 0 {
         let total = core::add_sat_i64(body_start, res.content_length);
-        guard wire.len >= total else { return 0, ParseStatus.Incomplete; }
+        guard res.content_length >= 0 && total >= body_start && total <= wire.len else {
+            return 0, ParseStatus.Incomplete;
+        }
         res.body = wire[body_start..total];
         return total, ParseStatus.Complete;
     }
@@ -257,12 +272,14 @@ fn parse_response_view_with_end(
         return empty, 0, st;
     }
     let body_start = core::add_sat_i64(hdr_end, 4);
-    guard body_start <= MAX_H1_HEAD_BYTES else { return empty, 0, ParseStatus.HeadersTooLarge; }
+    guard hdr_end <= wire.len && body_start <= MAX_H1_HEAD_BYTES else {
+        return empty, 0, ParseStatus.HeadersTooLarge;
+    }
     let head = wire[..hdr_end];
     guard !has_bare_cr_or_lf(head) else { return empty, 0, ParseStatus.BadRequest; }
 
     let sl_end = core::find_crlf(head);
-    let status_line = if sl_end >= 0 { head[..sl_end] } else { head };
+    let status_line = if sl_end >= 0 && sl_end <= head.len { head[..sl_end] } else { head };
     var res = ResponseHeadView { raw: wire, .. };
     guard parse_status_line(status_line, res) else { return empty, 0, ParseStatus.BadRequest; }
 
@@ -310,15 +327,16 @@ fn exchange_stream<Io, RxBuf>(
     var chunk: u8[1024] = [0; 1024];
     loop {
         let recvd = io.recv_slice(chunk[..], timeout_ms);
-        if recvd < 0 {
+        if recvd <= 0 {
+            if recvd == 0 && rx_buf.len > 0 {
+                let res, _, st = parse_response_view_with_end(rx_buf[..], is_head, ResponseFramingEnd.Eof);
+                return res, st == ParseStatus.Complete;
+            }
             return empty, false;
         }
-        if recvd == 0 {
-            if rx_buf.len == 0 { return empty, false; }
-            let res, _, st = parse_response_view_with_end(rx_buf[..], is_head, ResponseFramingEnd.Eof);
-            return res, st == ParseStatus.Complete;
+        guard recvd <= chunk.len && buf_append(rx_buf, chunk[..recvd]) else {
+            return empty, false;
         }
-        guard buf_append(rx_buf, chunk[..recvd]) else { return empty, false; }
         let res, _, st = parse_response_view_with_end(rx_buf[..], is_head, ResponseFramingEnd.Streaming);
         if st == ParseStatus.Complete {
             return res, true;

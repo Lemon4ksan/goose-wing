@@ -45,6 +45,7 @@ const H3_EDGE_MAX_QUEUED_CHUNKS_PER_SESSION: i64 = 128;
 const H3_EDGE_MAX_GLOBAL_EVENTS:             i64 = 65536;
 const H3_EDGE_MAX_GLOBAL_CHUNKS:             i64 = 4096;
 const H3_EDGE_MAX_GLOBAL_HDR_BUFS:           i64 = 4096;
+const H3_EDGE_MAX_GLOBAL_HDR_ACCUMS:         i64 = 4096;
 const H3_EDGE_TINY_DATA_THRESHOLD:           u64 = 16;
 const H3_EDGE_TINY_DATA_BURST:               u64 = 2048;
 const H3_EDGE_TINY_DATA_RATE:                u64 = 512;
@@ -293,7 +294,10 @@ fn free_h3_chunk_chain(head: i64) {
 }
 
 fn alloc_h3_hdr_accum() -> i64 {
-    let idx = core::freelist_acquire(g_h3_edge_hdr_accums, g_h3_edge_free_hdr_accums);
+    let idx = core::freelist_acquire(
+        g_h3_edge_hdr_accums, g_h3_edge_free_hdr_accums, H3_EDGE_MAX_GLOBAL_HDR_ACCUMS,
+    );
+    guard idx >= 0 && idx < g_h3_edge_hdr_accums.len else { return -1; }
     let acc .= g_h3_edge_hdr_accums[idx];
     acc.in_use = true;
     acc.buf.clear();
@@ -301,8 +305,9 @@ fn alloc_h3_hdr_accum() -> i64 {
 }
 
 fn free_h3_hdr_accum(idx: i64) {
-    guard idx >= 0 && idx < g_h3_edge_hdr_accums.len && g_h3_edge_hdr_accums[idx].in_use else { return; }
+    guard idx >= 0 && idx < g_h3_edge_hdr_accums.len else { return; }
     let acc .= g_h3_edge_hdr_accums[idx];
+    guard acc.in_use else { return; }
     acc.in_use = false;
     core::secure_zeroize_slice(acc.buf[..]);
     acc.buf.clear();
@@ -311,7 +316,7 @@ fn free_h3_hdr_accum(idx: i64) {
 
 fn alloc_h3_hdr_buf() -> i64 {
     let idx = core::freelist_acquire(g_h3_edge_hdr_bufs, g_h3_edge_free_hdrs, H3_EDGE_MAX_GLOBAL_HDR_BUFS);
-    guard idx >= 0 else { return -1; }
+    guard idx >= 0 && idx < g_h3_edge_hdr_bufs.len else { return -1; }
     let slot .= g_h3_edge_hdr_bufs[idx];
     slot.in_use = true;
     slot.entries.clear();
@@ -1722,6 +1727,58 @@ fn enter_stream_blocked(
     return true;
 }
 
+fn begin_bidi_headers_accum(
+    slot_idx:    i64,
+    st_idx:      i64,
+    payload_len: u64,
+    avail:       u64,
+    rem_data:    const u8[:],
+) -> bool {
+    let st .= g_h3_edge_streams[st_idx];
+    if st.hdr_accum_idx < 0 {
+        st.hdr_accum_idx = alloc_h3_hdr_accum();
+    }
+    let acc_i = st.hdr_accum_idx;
+    guard acc_i >= 0 && acc_i < g_h3_edge_hdr_accums.len else {
+        return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
+    }
+    let accum .= g_h3_edge_hdr_accums[acc_i];
+    accum.buf.clear();
+    guard accum.buf.try_append(rem_data) else {
+        return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
+    };
+    st.frame_remaining = core::sub_sat_u64(payload_len, avail);
+    st.stage = H3EdgeBidiStage.ReadHeadersPayload;
+    return true;
+}
+
+fn deliver_bidi_headers_payload(
+    slot_idx:    i64,
+    st_idx:      i64,
+    rem:         const u8[:],
+    payload_len: u64,
+    role:        H3EdgeSectionRole,
+    end_flag:    H3EdgeEndFlag,
+) -> bool {
+    let plen_i = payload_len as i64;
+    guard plen_i >= 0 && plen_i <= rem.len else { return false; }
+    let section = rem[..plen_i];
+    let tail = rem[plen_i..];
+    let at_end = if end_flag == H3EdgeEndFlag.Fin && tail.len == 0 {
+        H3EdgeEndFlag.Fin
+    } else {
+        H3EdgeEndFlag.Open
+    };
+    let blocked, ok = decode_and_deliver_headers_section(slot_idx, st_idx, section, role, at_end);
+    if !ok {
+        return false;
+    }
+    if blocked {
+        return enter_stream_blocked(slot_idx, st_idx, section, role, tail, end_flag);
+    }
+    return true;
+}
+
 // Starts decoding a bidi HEADERS section or begins accumulating split payload bytes.
 // Advances `pos` past any consumed payload bytes.
 //
@@ -1736,6 +1793,7 @@ fn start_bidi_headers_frame(
     pos:         i64&,
     end_flag:    H3EdgeEndFlag,
 ) -> bool {
+    guard st_idx >= 0 && st_idx < g_h3_edge_streams.len else { return false; }
     let st .= g_h3_edge_streams[st_idx];
     if st.msg_phase == H3EdgeMsgPhase.ExpectEofAfterTrailers {
         return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_FRAME_UNEXPECTED);
@@ -1748,37 +1806,18 @@ fn start_bidi_headers_frame(
     } else {
         H3EdgeSectionRole.Trailers
     };
-    let avail = core::sub_sat_i64(data.len, pos) as u64;
-    if avail >= payload_len {
-        let end_pos = core::add_sat_i64(pos, payload_len as i64);
-        let at_end = if end_flag == H3EdgeEndFlag.Fin && end_pos == data.len {
-            H3EdgeEndFlag.Fin
-        } else {
-            H3EdgeEndFlag.Open
-        };
-        let section = data[pos..end_pos];
-        pos = end_pos;
-        let blocked, ok = decode_and_deliver_headers_section(slot_idx, st_idx, section, role, at_end);
-        if !ok {
+    let cur = pos;
+    guard cur >= 0 && cur <= data.len else { return false; }
+    let rem = data[cur..];
+    if (rem.len as u64) < payload_len {
+        guard begin_bidi_headers_accum(slot_idx, st_idx, payload_len, rem.len as u64, rem) else {
             return false;
         }
-        if blocked {
-            return enter_stream_blocked(slot_idx, st_idx, section, role, data[pos..], end_flag);
-        }
+        pos = data.len;
         return true;
     }
-    if st.hdr_accum_idx < 0 {
-        st.hdr_accum_idx = alloc_h3_hdr_accum();
-    }
-    let accum .= g_h3_edge_hdr_accums[st.hdr_accum_idx];
-    accum.buf.clear();
-    guard accum.buf.try_append(data[pos..]) else {
-        return emit_h3_protocol_error(slot_idx, st.stream_id, rfc::H3_ERR_EXCESSIVE_LOAD);
-    };
-    st.frame_remaining = core::sub_sat_u64(payload_len, avail);
-    st.stage = H3EdgeBidiStage.ReadHeadersPayload;
-    pos = data.len;
-    return true;
+    pos = core::add_sat_i64(cur, payload_len as i64);
+    return deliver_bidi_headers_payload(slot_idx, st_idx, rem, payload_len, role, end_flag);
 }
 
 // Parses one HTTP/3 bidi frame header from buffered/new bytes and updates stream stage.

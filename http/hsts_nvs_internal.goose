@@ -287,19 +287,34 @@ fn store_hsts_entry(
 }
 
 inline fn is_valid_hsts_hostname(name: const u8[:]) -> bool {
-    guard name.len > 0 && name.len <= 256 else { return false; }
-    return !core::is_ip_address_literal(name);
+    guard name.len > 0 && name.len <= 256 && !core::is_ip_address_literal(name) else {
+        return false;
+    }
+    let last = name.len - 1;
+    guard last >= 0 && last < name.len else { return false; }
+    guard name[0] != '-' && name[0] != '.' && name[last] != '-' else { return false; }
+    for b in name {
+        guard core::is_ascii_alphanumeric(b) || b == '.' || b == '-' || b == '_' else {
+            return false;
+        }
+    }
+    return true;
 }
 
-fn format_hsts_cache_line<B>(cache: const http::HstsCache&, entry: const http::HstsEntry&, out: B&) {
-    out.append(http::hsts_entry_host(cache, entry));
-    out.push('\t');
-    format(out, entry.expiry_epoch_sec);
-    out.push('\t');
-    out.push(if entry.include_subdomains { '1' } else { '0' });
-    out.push('\t');
-    out.push(if entry.is_preload { '1' } else { '0' });
-    out.push('\n');
+fn format_hsts_cache_line<B>(cache: const http::HstsCache&, entry: const http::HstsEntry&, out: B&) -> bool {
+    let host = http::hsts_entry_host(cache, entry);
+    guard is_valid_hsts_hostname(host) else { return false; }
+    var line_buf: u8[..320] = [];
+    guard line_buf.try_append(host) && line_buf.try_push('\t' as u8) else { return false; }
+    entry.expiry_epoch_sec.format_i64_dec(line_buf);
+    guard line_buf.try_push('\t' as u8) &&
+          line_buf.try_push(if entry.include_subdomains { '1' as u8 } else { '0' as u8 }) &&
+          line_buf.try_push('\t' as u8) &&
+          line_buf.try_push(if entry.is_preload { '1' as u8 } else { '0' as u8 }) &&
+          line_buf.try_push('\n' as u8) else {
+        return false;
+    }
+    return out.try_append(line_buf[..]);
 }
 
 // Parses a single serialized HSTS cache line (`host\texpiry\tinclude_subdomains\tpreload`).

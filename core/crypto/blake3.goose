@@ -341,17 +341,30 @@ fn blake3_update(h: Blake3Hasher&, input: const u8[:]) {
     }
 }
 
+inline fn zeroize_blake3_output(o: Blake3Output&) {
+    secure_zeroize_u32_slice(o.input_cv[..]);
+    secure_zeroize_u32_slice(o.block_words[..]);
+    o.counter = 0;
+    o.block_len = 0;
+    o.flags = 0;
+}
+
 // Finalizes the hash into arbitrary-length XOF output `out`.
 fn blake3_finalize_xof(h: const Blake3Hasher&, out: u8[:]) {
     defer secure_scrub_stack_bytes(1024);
     var output = blake3_chunk_output(h.chunk);
+    defer zeroize_blake3_output(output);
+    var left:  u32[8] = [0; 8];
+    var right: u32[8] = [0; 8];
+    defer secure_zeroize_u32_slice(left[..]);
+    defer secure_zeroize_u32_slice(right[..]);
     var idx = h.cv_stack_len;
     while idx > 0 {
         idx -= 1;
-        var left: u32[8] = [0; 8];
         let base = idx * 8;
+        guard base >= 0 && base + 8 <= h.cv_stack.len else { break; }
         for i in 8 { left[i] = h.cv_stack[base + i]; }
-        let right = blake3_output_cv(output);
+        right = blake3_output_cv(output);
         output = blake3_parent_output(left, right, h.key_words, h.flags);
     }
     blake3_output_root_bytes(output, out);
@@ -373,6 +386,7 @@ fn blake3(data: const u8[:]) -> u8[32] {
 
 // Computes the 32-byte keyed BLAKE3 MAC of `data` using a 32-byte secret `key`.
 fn blake3_keyed_hash(key: const u8[32]&, data: const u8[:]) -> u8[32] {
+    defer secure_scrub_stack_bytes(2048);
     var h = blake3_hasher_new_keyed(key);
     defer zeroize_blake3_hasher(h);
     blake3_update(h, data);
@@ -381,6 +395,7 @@ fn blake3_keyed_hash(key: const u8[32]&, data: const u8[:]) -> u8[32] {
 
 // Derives a 32-byte key from application domain `context` and input key material `ikm`.
 fn blake3_derive_key(context: const u8[:], ikm: const u8[:]) -> u8[32] {
+    defer secure_scrub_stack_bytes(2048);
     var h = blake3_hasher_new_derive_key(context);
     defer zeroize_blake3_hasher(h);
     blake3_update(h, ikm);

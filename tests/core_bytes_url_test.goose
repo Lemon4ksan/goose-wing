@@ -26,9 +26,13 @@ fn test_bytes_utf8_and_json(t: lit::T&) {
         let bad_4_cont:  u8[4] = [0xF0, 0x9F, 0x98, 0x41];
         let bad_4_over:  u8[4] = [0xF0, 0x80, 0x80, 0x80];
         let bad_4_high:  u8[4] = [0xF4, 0x90, 0x80, 0x80];
+        let bad_f1_f4:   u8[4] = [0xF1, 0xF4, 0x80, 0x80];
+        let good_f1_a0:  u8[4] = [0xF1, 0xA0, 0x80, 0x80];
         let bad_lead:    u8[4] = [0xF5, 0x80, 0x80, 0x80];
 
         sub.assert_true(core::validate_utf8(v3[..]) && core::validate_utf8(v4[..]));
+        sub.assert_true(core::validate_utf8(good_f1_a0[..]));
+        sub.assert_false(core::validate_utf8(bad_f1_f4[..]));
         sub.assert_false(core::validate_utf8(bad_3_cont[..]));
         sub.assert_false(core::validate_utf8(bad_4_trunc[..]));
         sub.assert_false(core::validate_utf8(bad_4_cont[..]));
@@ -36,7 +40,11 @@ fn test_bytes_utf8_and_json(t: lit::T&) {
         sub.assert_false(core::validate_utf8(bad_4_high[..]));
         sub.assert_false(core::validate_utf8(bad_lead[..]));
 
-        // validate_utf8_dfa_chunk sticky reject & skip_utf8_dfa_ascii_run
+        // validate_utf8_dfa_chunk sticky reject, 0xF1 bounds & skip_utf8_dfa_ascii_run
+        var dfa_f1: u8 = 0;
+        sub.assert_false(core::validate_utf8_dfa_chunk(bad_f1_f4[..], dfa_f1, true));
+        dfa_f1 = 0;
+        sub.assert_true(core::validate_utf8_dfa_chunk(good_f1_a0[..], dfa_f1, true));
         var dfa_st: u8 = core::UTF8_DFA_REJECT;
         sub.assert_false(core::validate_utf8_dfa_chunk("abc", dfa_st, true));
         dfa_st = 0;
@@ -114,16 +122,20 @@ fn test_bytes_utf8_and_json(t: lit::T&) {
 
         let long_per = "ababababababababababababababababababab"; // 38B periodic
         let long_nonper = "0123456789abcdefghijklmnopqrstuvwxyz!@#"; // 39B non-periodic
-        var hay: u8[..256] = [];
+        let long_rev_step = "zzzyyyxxxwwwvvvuuutttsssrrrqqqpppooonnnmmmlll"; // triggers candidate < 1 / adv in reverse_suffix
+        var hay: u8[..320] = [];
         hay.append("prefix---");
         hay.append(long_per);
         hay.append("---mid---");
         hay.append(long_per);
         hay.append("---");
         hay.append(long_nonper);
+        hay.append("---");
+        hay.append(long_rev_step);
         sub.assert_gt(core::find(hay[..], long_per), 0);
         sub.assert_gt(core::rfind(hay[..], long_per), 15);
         sub.assert_gt(core::rfind(hay[..], long_nonper), 15);
+        sub.assert_gt(core::rfind(hay[..], long_rev_step), 30);
         sub.assert_eq(core::rfind("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", long_nonper), -1);
 
         // split / collapse / parse / case / trim / format
@@ -199,6 +211,19 @@ fn test_url_full_edges(t: lit::T&) {
         sub.assert_true(core::cidr_contains_cidr(c24, c25));
         sub.assert_false(core::ip_addr_equals(ip_in, ip_out));
         sub.assert_false(core::ip_addr_equals(ip_in, ip_v6));
+        let v4_10, ok_v4_10 = core::parse_ip_addr("10.0.0.5");
+        let v6_mapped, ok_v6m = core::parse_ip_addr("::ffff:10.0.0.5");
+        let c4_10, _ = core::parse_cidr("10.0.0.0/8");
+        let c6_mapped, _ = core::parse_cidr("::ffff:10.0.0.0/104");
+        let c6_all, _ = core::parse_cidr("::/0");
+        sub.assert_true(ok_v4_10 && ok_v6m && v6_mapped.family == core::IpFamily.V6);
+        sub.assert_true(core::ip_addr_equals(v4_10, v6_mapped));
+        sub.assert_true(core::cidr_contains_ip(c4_10, v6_mapped));
+        sub.assert_true(core::cidr_contains_ip(c6_mapped, v4_10));
+        sub.assert_true(core::cidr_contains_ip(c6_mapped, v6_mapped));
+        sub.assert_true(core::cidr_contains_ip(c6_all, v6_mapped));
+        sub.assert_true(core::cidr_contains_cidr(c4_10, c6_mapped));
+        sub.assert_true(core::cidr_contains_cidr(c6_mapped, c4_10));
         sub.assert_false(core::validate_zone_id(""));
         sub.assert_false(core::validate_zone_id("eth%zz"));
 

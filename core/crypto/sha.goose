@@ -79,42 +79,42 @@ fn sha256(data: const u8[:]) -> u8[32] {
 // ---- hmac-sha256 & hkdf-sha256 (rfc 2104 / rfc 5869) -----------------------
 
 fn hmac_sha256(key: const u8[:], message: const u8[:]) -> u8[32] {
+    defer secure_scrub_stack();
     var out: u8[32] = [0; 32];
     if native_hmac_sha256_hw(key, message, "", "", out[..]) != 0 {
         return out;
     }
-    defer secure_scrub_stack_bytes(2048);
     return bignum::hmac_sha256_32(key, message);
 }
 
 // Evaluates HMAC-SHA256 across up to three sequential byte slices without heap allocations.
 fn hmac_sha256_parts(key: const u8[:], p1: const u8[:], p2: const u8[:], p3: const u8[:]) -> u8[32] {
+    defer secure_scrub_stack();
     var out: u8[32] = [0; 32];
     if native_hmac_sha256_hw(key, p1, p2, p3, out[..]) != 0 {
         return out;
     }
-    defer secure_scrub_stack_bytes(2048);
     return bignum::hmac_sha256_3(key, p1, p2, p3);
 }
 
 fn hkdf_extract(salt: const u8[:], ikm: const u8[:]) -> u8[32] {
+    defer secure_scrub_stack();
     var prk: u8[32] = [0; 32];
     let zeros: u8[32] = [0; 32];
     let eff_salt = if salt.len > 0 { salt } else { zeros[..] };
     if native_hmac_sha256_hw(eff_salt, ikm, "", "", prk[..]) != 0 {
         return prk;
     }
-    defer secure_scrub_stack_bytes(2048);
     let _ = bignum::hkdf_extract_into(256, salt, ikm, prk[..]);
     return prk;
 }
 
 fn hkdf_expand_32(prk: const u8[32]&, info: const u8[:]) -> u8[32] {
+    defer secure_scrub_stack();
     var okm: u8[32] = [0; 32];
     if native_hkdf_expand_sha256_hw(prk[..], info, okm[..]) != 0 {
         return okm;
     }
-    defer secure_scrub_stack_bytes(2048);
     let _ = bignum::hkdf_expand_into(256, prk[..], info, okm[..]);
     return okm;
 }

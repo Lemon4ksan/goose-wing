@@ -14,6 +14,7 @@ import core.bytes.parse;
 import core.bytes.format;
 import core.bytes.utf8;
 import core.math.arithmetic;
+import core.url.ip;
 import .transport;
 
 namespace core = wing_core;
@@ -334,8 +335,10 @@ fn apply_transfer_encoding_header(val: const u8[:], flags: u16&) -> ParseStatus 
 // Validates Host, Content-Length, Transfer-Encoding, and Connection framing semantics.
 fn apply_request_framing_header(name: const u8[:], val: const u8[:], req: RequestView&) -> ParseStatus {
     if core::eq_ascii_fold(name, "host") {
-        // RFC 9112 Section 3.2: Request Target - reject duplicate or empty Host headers.
-        guard (req.flags & H1_FLAG_HAS_HOST) == 0 && val.len > 0 else { return ParseStatus.BadRequest; }
+        // RFC 9112 Section 3.2: Request Target - reject missing, malformed, or duplicate Host headers.
+        guard (req.flags & H1_FLAG_HAS_HOST) == 0 && core::is_valid_http_host_header(val) else {
+            return ParseStatus.BadRequest;
+        }
         req.flags = req.flags | H1_FLAG_HAS_HOST;
         req.host = val;
         return ParseStatus.Complete;
@@ -473,26 +476,30 @@ fn parse_chunk_size_and_ext(line: const u8[:]) -> i64, ParseStatus {
 //   returns: 3, 8, ParseStatus.Complete, cursor = 10
 fn parse_next_chunk_span(src: const u8[:], cursor: i64&) -> i64, i64, ParseStatus {
     let pos = cursor;
-    let total = src.len;
-    guard pos >= 0 && pos < total else { return 0, 0, ParseStatus.Incomplete; }
-    let crlf = core::find_crlf(src[pos..]);
+    guard pos >= 0 && pos < src.len else { return 0, 0, ParseStatus.Incomplete; }
+    let rem = src[pos..];
+    let crlf = core::find_crlf(rem);
     if crlf < 0 {
-        let check_end = max(pos, if src[total - 1] == '\r' { total - 1 } else { total });
-        if has_bare_cr_or_lf(src[pos..check_end]) { return 0, 0, ParseStatus.BadRequest; }
+        let check_slice, _ = core::strip_suffix(rem, "\r");
+        if has_bare_cr_or_lf(check_slice) { return 0, 0, ParseStatus.BadRequest; }
         return 0, 0, ParseStatus.Incomplete;
     }
-    let line_end = pos + crlf;
-    guard line_end <= total else { return 0, 0, ParseStatus.BadRequest; }
-    let line = src[pos..line_end];
+    guard crlf <= rem.len else { return 0, 0, ParseStatus.BadRequest; }
+    let line = rem[..crlf];
     guard !has_bare_cr_or_lf(line) else { return 0, 0, ParseStatus.BadRequest; }
     let chunk_sz, sz_st = parse_chunk_size_and_ext(line);
     guard sz_st == ParseStatus.Complete else { return 0, 0, sz_st; }
-    let data_start = line_end + 2;
-    let data_end = data_start + chunk_sz;
-    if data_end < total && src[data_end] != '\r' { return 0, 0, ParseStatus.BadRequest; }
-    guard data_end + 2 <= total else { return 0, 0, ParseStatus.Incomplete; }
-    guard src[data_end] == '\r' && src[data_end + 1] == '\n' else { return 0, 0, ParseStatus.BadRequest; }
-    cursor = data_end + 2;
+    let hdr_end = core::add_sat_i64(crlf, 2);
+    guard hdr_end > crlf && hdr_end <= rem.len else { return 0, 0, ParseStatus.Incomplete; }
+    let after_hdr = rem[hdr_end..];
+    guard chunk_sz >= 0 && chunk_sz <= after_hdr.len else { return 0, 0, ParseStatus.Incomplete; }
+    let trail = after_hdr[chunk_sz..];
+    if trail.len > 0 && trail[0] != '\r' { return 0, 0, ParseStatus.BadRequest; }
+    guard trail.len >= 2 else { return 0, 0, ParseStatus.Incomplete; }
+    guard trail[0] == '\r' && trail[1] == '\n' else { return 0, 0, ParseStatus.BadRequest; }
+    let data_start = core::add_sat_i64(pos, hdr_end);
+    let data_end = core::add_sat_i64(data_start, chunk_sz);
+    cursor = core::add_sat_i64(data_end, 2);
     return data_start, data_end, ParseStatus.Complete;
 }
 
@@ -552,13 +559,17 @@ fn parse_request_line(line: const u8[:], req: RequestView&) -> bool {
     guard is_valid_token(method) else { return false; }
 
     let after_m = sp1 + 1;
+    guard after_m > 0 && after_m <= line.len else { return false; }
     let sp2_rel = core::index_of_byte(line[after_m..], ' ');
     guard sp2_rel > 0 && sp2_rel < line.len - after_m else { return false; }
     let sp2 = after_m + sp2_rel;
+    guard sp2 > after_m && sp2 < line.len else { return false; }
     let target = line[after_m..sp2];
     guard is_valid_request_target(target, method) else { return false; }
 
-    let ver = line[sp2 + 1..];
+    let ver_s = sp2 + 1;
+    guard ver_s > 0 && ver_s <= line.len else { return false; }
+    let ver = line[ver_s..];
     guard ver == "HTTP/1.1" || ver == "HTTP/1.0" else { return false; }
     req.method = method;
     req.target = target;
@@ -579,7 +590,7 @@ fn parse_request_line(line: const u8[:], req: RequestView&) -> bool {
 fn collect_request_headers(wire: const u8[:], start: i64, hdr_end: i64, req: RequestView&) -> ParseStatus {
     guard start >= 0 && hdr_end <= wire.len else { return ParseStatus.BadRequest; }
     var cursor = start;
-    while cursor < hdr_end {
+    while cursor >= 0 && cursor < hdr_end {
         let rel = core::find_crlf(wire[cursor..hdr_end]);
         let line_end = if rel >= 0 && rel <= hdr_end - cursor { cursor + rel } else { hdr_end };
         let st = record_request_header_line(wire, cursor, line_end, req);
@@ -600,8 +611,10 @@ fn resolve_request_body_bounds(wire: const u8[:], body_start: i64, req: RequestV
     if (req.flags & H1_FLAG_HAS_TE) != 0 {
         let chunk_consumed, c_st = scan_chunked_framing(wire[body_start..]);
         guard c_st == ParseStatus.Complete else { return 0, c_st; }
-        guard chunk_consumed >= 0 && chunk_consumed <= wire.len - body_start else { return 0, ParseStatus.BadRequest; }
         let total = body_start + chunk_consumed;
+        guard chunk_consumed >= 0 && total >= body_start && total <= wire.len else {
+            return 0, ParseStatus.BadRequest;
+        }
         req.body = wire[body_start..total];
         return total, ParseStatus.Complete;
     }
@@ -609,6 +622,7 @@ fn resolve_request_body_bounds(wire: const u8[:], body_start: i64, req: RequestV
         return 0, ParseStatus.Incomplete;
     }
     let total = body_start + req.content_length;
+    guard total >= body_start && total <= wire.len else { return 0, ParseStatus.Incomplete; }
     req.body = wire[body_start..total];
     return total, ParseStatus.Complete;
 }
@@ -630,18 +644,22 @@ fn parse_request_view(wire: const u8[:]) -> RequestView, i64, ParseStatus {
             ParseStatus.Incomplete
         };
     }
-    let body_start = hdr_end + 4;
-    guard body_start <= MAX_H1_HEAD_BYTES else { return empty, 0, ParseStatus.HeadersTooLarge; }
+    let body_start = core::add_sat_i64(hdr_end, 4);
+    guard hdr_end <= wire.len && body_start <= MAX_H1_HEAD_BYTES else {
+        return empty, 0, ParseStatus.HeadersTooLarge;
+    }
     let head = wire[..hdr_end];
     guard !has_bare_cr_or_lf(head) else { return empty, 0, ParseStatus.BadRequest; }
 
     let rl_end = core::find_crlf(head);
-    let req_line = if rl_end >= 0 { head[..rl_end] } else { head };
     var req = RequestView { raw: wire, .. };
-    guard parse_request_line(req_line, req) else { return empty, 0, ParseStatus.BadRequest; }
-
-    if rl_end >= 0 {
-        let h_st = collect_request_headers(wire, rl_end + 2, hdr_end, req);
+    if rl_end < 0 {
+        guard parse_request_line(head, req) else { return empty, 0, ParseStatus.BadRequest; }
+    } else {
+        guard rl_end <= head.len && parse_request_line(head[..rl_end], req) else {
+            return empty, 0, ParseStatus.BadRequest;
+        }
+        let h_st = collect_request_headers(wire, core::add_sat_i64(rl_end, 2), hdr_end, req);
         guard h_st == ParseStatus.Complete else { return empty, 0, h_st; }
     }
     // RFC 9112 Section 3.2: Request Target - HTTP/1.1 requests MUST include a Host header field.

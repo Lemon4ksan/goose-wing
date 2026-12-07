@@ -774,13 +774,13 @@ enum WireReuse {
 // Registers a pre-warmed backend socket into the proxy's `UpstreamPool` for zero-RTT keep-alive reuse.
 fn park_proxy_upstream_conn(
     rp:              ReverseProxy&,
-    fd:              i32,
+    fd:              i64,
     host:            const u8[:],
     port:            u16,
     tls_fingerprint: u64 = 0,
     nik:             u64 = 0,
 ) -> bool {
-    guard fd >= 0 && host.len > 0 && port > 0 else { return false; }
+    guard fd > 0 && host.len > 0 && port > 0 else { return false; }
     let pool_key = net::new_pool_key(
         net::PoolScheme.Http,
         host,
@@ -1027,7 +1027,7 @@ fn execute_non_pooled_exchange(
     target:        const UpstreamTarget&,
     target_idx:    i32,
     fallback_conn: net::PooledConnection&,
-    warm_fd:       i32,
+    warm_fd:       i64,
     method:        const u8[:],
     wire_req:      const u8[:],
     out_resp:      http::Response&,
@@ -1036,7 +1036,7 @@ fn execute_non_pooled_exchange(
     var headers_valid = false;
     var can_reuse = false;
     var rtt_us: u32 = 0;
-    if warm_fd >= 0 {
+    if warm_fd > 0 {
         headers_valid, can_reuse, rtt_us = run_prepared_exchange_on_conn(
             rp, target, fallback_conn, method, wire_req, out_resp, timeout_ms,
         );
@@ -1060,7 +1060,7 @@ fn execute_pooled_exchange(
     target:     const UpstreamTarget&,
     target_idx: i32,
     conn_id:    i32,
-    warm_fd:    i32,
+    warm_fd:    i64,
     method:     const u8[:],
     wire_req:   const u8[:],
     out_resp:   http::Response&,
@@ -1069,7 +1069,7 @@ fn execute_pooled_exchange(
 ) -> bool {
     let c_idx = pool.find_connection_index(conn_id);
     guard c_idx >= 0 else {
-        if warm_fd >= 0 {
+        if warm_fd > 0 {
             let _ = net::release_upstream_conn(rp.warm_upstreams, warm_fd, net::EPOLLRDHUP);
         } else {
             pool.close_pooled_connection(conn_id);

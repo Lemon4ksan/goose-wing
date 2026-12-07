@@ -705,7 +705,11 @@ fn test_live_proxy_tunnels() {
 
     var s5_rx: u8[..128] = [];
     let n_s5 = net::tcp_recv(s_socks, s5_rx, 128, 200);
-    assert(n_s5 > 10 && s5_rx[0] == 0x05 && s5_rx[4] == 0x01); // Greeting 0x05 + RFC 1929 0x01
+    guard n_s5 > 10 && n_s5 <= s5_rx.len && s5_rx.len >= 4 else {
+        assert(false);
+        return;
+    }
+    assert(s5_rx[0] == 0x05 && s5_rx[1] == 0x01 && s5_rx[2] == 0x02 && s5_rx[3] == 0x01); // Greeting 0x05 (USERPASS only) + RFC 1929 0x01
     assert(find_subslice(s5_rx[..n_s5], "origin.internal") >= 0); // ATYP=0x03 domain for socks5h://
     net::tcp_close(c_socks);
     net::tcp_close(s_socks);
@@ -764,7 +768,7 @@ fn test_live_proxy_tunnels() {
             ..
         },
     );
-    let tp_direct_tun: net::Transport = net::Transport.Tcp { fd: srv_conn_c };
+    var tp_direct_tun: net::Transport = net::Transport.Tcp { fd: srv_conn_c };
     let cid_tun = net::register_connection(
         g_e2e_client.pool, pkey, net::NegotiatedProtocol.Http11, tp_direct_tun, "127.0.0.1", 1, 1000,
     );
@@ -851,7 +855,7 @@ fn test_live_digest_auth_and_cookies() {
             ..
         },
     );
-    let tp: net::Transport = net::Transport.Tcp { fd: c_fd };
+    var tp: net::Transport = net::Transport.Tcp { fd: c_fd };
     let cid_auth = net::register_connection(
         g_e2e_client.pool, pkey, net::NegotiatedProtocol.Http11, tp, "127.0.0.1", 1, 1700000000000000000,
     );
@@ -942,7 +946,7 @@ fn test_live_http_cache_revalidation() {
             ..
         },
     );
-    let tp: net::Transport = net::Transport.Tcp { fd: c_fd };
+    var tp: net::Transport = net::Transport.Tcp { fd: c_fd };
     let cid_cache = net::register_connection(
         g_e2e_client.pool, pkey, net::NegotiatedProtocol.Http11, tp, "127.0.0.1", 1, 1000000000000,
     );
@@ -1213,7 +1217,7 @@ fn test_live_reverse_proxy_failover() {
         net::NetworkAnonymizationKey { .. },
         net::TlsAndDnsPolicy { .. },
     );
-    let b_tp: net::Transport = net::Transport.Tcp { fd: b_cli };
+    var b_tp: net::Transport = net::Transport.Tcp { fd: b_cli };
     let cid_b = net::register_connection(g_e2e_pool, b_pkey, net::NegotiatedProtocol.Http11, b_tp, "127.0.0.1", 1, 1000);
     net::release_connection(g_e2e_pool, cid_b, 1000);
 
@@ -1440,7 +1444,7 @@ fn test_tls_san_to_pool_coalescing() {
     let pol = net::TlsAndDnsPolicy { .. };
     var key_a = net::new_pool_key(net::PoolScheme.Https, "a.example.com", 443, direct_proxy, nak, pol);
     var key_b = net::new_pool_key(net::PoolScheme.Https, "b.example.com", 443, direct_proxy, nak, pol);
-    let tp = net::Transport.Tls { fd: 99, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot_idx };
+    var tp: net::Transport = net::Transport.Tls { fd: 99, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot_idx };
 
     let cid = net::register_connection(g_seam_pool, key_a, net::NegotiatedProtocol.Http2, tp, "93.184.216.34", 100, 1000);
     assert(cid > 0);
@@ -1638,7 +1642,7 @@ fn test_h1_client_last_response_header_preserved_seam() {
             ..
         },
     );
-    let tp: net::Transport = net::Transport.Tcp { fd: cli_fd };
+    var tp: net::Transport = net::Transport.Tcp { fd: cli_fd };
     let cid = net::register_connection(g_seam_session.pool, pkey, net::NegotiatedProtocol.Http11, tp, "127.0.0.1", 1, 1000);
     var ctx = client_internal::RequestExecutionContext { .. };
     let u = core::new_url("http://127.0.0.1/head-check");

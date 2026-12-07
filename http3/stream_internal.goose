@@ -26,6 +26,11 @@ namespace wire = wing_wire;
 
 // ---- Outbound Extra Header Encoding ----------------------------------------
 
+enum H3ExtraHeaderRole {
+    Headers,
+    Trailers,
+}
+
 fn encode_single_h3_extra_header<B1, B2>(
     tbl:           http3::QpackTable&,
     stream_id:     u64,
@@ -36,6 +41,7 @@ fn encode_single_h3_extra_header<B1, B2>(
     enc_stream:    B2&,
     max_dyn_abs:   u64&,
     used_any_dyn:  bool&,
+    role:          H3ExtraHeaderRole = H3ExtraHeaderRole.Headers,
 ) -> bool {
     let raw_len = extra_headers.raw_buf.len;
     let nb = entry.name_begin as i64;
@@ -47,15 +53,23 @@ fn encode_single_h3_extra_header<B1, B2>(
     }
     let raw_name = extra_headers.raw_buf[nb..ne];
     let val = extra_headers.raw_buf[vb..ve];
+    var lower_name: u8[..256] = [];
+    guard raw_name.len > 0 && raw_name.len <= lower_name.cap && raw_name[0] != ':' else {
+        return false;
+    }
+    raw_name.to_lower_ascii(lower_name);
+    guard http3::validate_qpack_field_name(lower_name[..]) && http3::validate_qpack_field_val(val) else {
+        return false;
+    }
+    if role == H3ExtraHeaderRole.Trailers && lower_name[..] == "content-length" {
+        return false;
+    }
     if wire::is_h2_skipped_header_name(raw_name) {
         return true;
     }
     if raw_name.eq_ascii_fold("te") && !val.trim_lws().eq_ascii_fold("trailers") {
         return true;
     }
-    var lower_name: u8[..256] = [];
-    guard raw_name.len > 0 && raw_name.len <= lower_name.cap else { return false; }
-    raw_name.to_lower_ascii(lower_name);
     let is_sens = http::is_sensitive(entry) ||
         lower_name[..] == "authorization" ||
         lower_name[..] == "proxy-authorization" ||
@@ -81,11 +95,12 @@ fn encode_h3_extra_headers<B1, B2>(
     enc_stream:    B2&,
     max_dyn_abs:   u64&,
     used_any_dyn:  bool&,
+    role:          H3ExtraHeaderRole = H3ExtraHeaderRole.Headers,
 ) -> bool {
     for &entry in extra_headers.entries {
         let ok = encode_single_h3_extra_header(
             tbl, stream_id, base, extra_headers, entry,
-            body_fields, enc_stream, max_dyn_abs, used_any_dyn,
+            body_fields, enc_stream, max_dyn_abs, used_any_dyn, role,
         );
         guard ok else { return false; }
     }

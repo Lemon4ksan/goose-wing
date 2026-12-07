@@ -53,8 +53,8 @@ const REACTOR_ACCEL_GEN_MASK:      u64 = 0xFFFF;
 const REACTOR_EXT_UDATA_BIT:       u64 = 0x4000000000000000;
 const REACTOR_EXT_SLOT_MASK:       u64 = 0xFFFFFFFF;
 const REACTOR_EXT_GEN_SHIFT:       u32 = 32;
-const REACTOR_EXT_GEN_SLOTS:       i64 = 8192;
-const REACTOR_EXT_GEN_MASK:        i64 = 8191;
+const REACTOR_EXT_GEN_SLOTS:       i64 = 65536;
+const REACTOR_EXT_GEN_MASK:        i64 = 65535;
 const REACTOR_URING_PBUF_BGID:     u16 = 1;
 const REACTOR_KQUEUE_EV_ERROR:     u16 = 0x4000;
 
@@ -88,9 +88,9 @@ struct ReactorAccelRuntime {
     tx_small_free_len:     i32                           = 0,
     tx_large_free:         i16[64]                       = [0; 64],
     tx_large_free_len:     i32                           = 0,
-    rio_tx_close_queue:    i64[..256]                    = [],
+    rio_tx_close_queue:    i64[..REACTOR_RIO_SLOTS]      = [],
     uring_sqe_batch:       net_internal::UringSqe[..512] = [],
-    ext_slot_gen:          u16[8192]                     = [1; 8192],
+    ext_slot_gen:          u16[65536]                    = [1; 65536],
     slab:                  u8[>..]                       = [],
 }
 
@@ -262,14 +262,16 @@ inline fn reactor_readiness_udata(accel: ReactorAccelRuntime&, slot: i64) -> u64
         return reactor_accel_slot_token(accel, slot);
     }
     guard slot >= REACTOR_ACCEL_SLOTS && slot <= 0xFFFFFFFF else { return 0; }
-    let ext_idx = (slot - REACTOR_ACCEL_SLOTS) & REACTOR_EXT_GEN_MASK;
+    let ext_idx = slot - REACTOR_ACCEL_SLOTS;
+    guard ext_idx >= 0 && ext_idx < REACTOR_EXT_GEN_SLOTS else { return 0; }
     let gen = accel.ext_slot_gen[ext_idx];
     return REACTOR_EXT_UDATA_BIT | ((gen as u64) << REACTOR_EXT_GEN_SHIFT) | (slot as u64);
 }
 
 inline fn bump_ext_slot_gen(accel: ReactorAccelRuntime&, slot: i64) {
     guard slot >= REACTOR_ACCEL_SLOTS else { return; }
-    let ext_idx = (slot - REACTOR_ACCEL_SLOTS) & REACTOR_EXT_GEN_MASK;
+    let ext_idx = slot - REACTOR_ACCEL_SLOTS;
+    guard ext_idx >= 0 && ext_idx < REACTOR_EXT_GEN_SLOTS else { return; }
     accel.ext_slot_gen[ext_idx] = next_reactor_slot_gen(accel.ext_slot_gen[ext_idx]);
 }
 
@@ -332,11 +334,9 @@ fn reactor_queue_kq_change(accel: ReactorAccelRuntime&, fd: i64, flags: u16, uda
     };
     if !accel.kq_changes.try_push(ev) {
         var ignored: net_internal::Kevent[1] = [net_internal::Kevent { .. }];
-        let rc = net_internal::kqueue_poll_slice(accel.kq_fd, accel.kq_changes[..], ignored[..0], 0);
-        if rc >= 0 {
-            accel.kq_changes.clear();
-            let _ = accel.kq_changes.try_push(ev);
-        }
+        let _ = net_internal::kqueue_poll_slice(accel.kq_fd, accel.kq_changes[..], ignored[..0], 0);
+        accel.kq_changes.clear();
+        let _ = accel.kq_changes.try_push(ev);
     }
 }
 
@@ -574,7 +574,7 @@ fn reactor_init_accel(accel: ReactorAccelRuntime&, requested: ReactorAccelMode, 
     return true;
 }
 
-fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: i64) {
+fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: i64) -> bool {
     if accel.mode == ReactorAccelMode.Rio && slot >= 0 && slot < REACTOR_RIO_SLOTS && !accel.slot_ktls_rx[slot] {
         let tok = reactor_accel_slot_token(accel, slot);
         let rq = net_internal::native_rio_create_rq_ctx(client_fd, 16, 16, accel.rio_cq, accel.rio_tx_cq, tok);
@@ -583,23 +583,24 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
             accel.slot_accel[slot] = true;
             if reactor_post_rio_slot_rx(accel, slot) {
                 accel.active_accel_slots = core::add_sat_i64(accel.active_accel_slots, 1);
-                return;
+                return true;
             }
             accel.slot_accel[slot] = false;
             accel.slot_rio_rq[slot] = 0;
+            return false;
         }
     } else if accel.mode == ReactorAccelMode.IoUring && slot >= 0 && slot < REACTOR_ACCEL_SLOTS {
         if reactor_arm_uring_slot_rx(accel, slot, client_fd) {
             accel.slot_accel[slot] = true;
             accel.active_accel_slots = core::add_sat_i64(accel.active_accel_slots, 1);
-            return;
+            return true;
         }
     } else if accel.mode == ReactorAccelMode.Kqueue && accel.kq_fd >= 0 {
         let kq_udata = reactor_readiness_udata(accel, slot);
         if kq_udata != 0 {
             reactor_queue_kq_change(accel, client_fd, net_internal::EV_ADD | net_internal::EV_ENABLE, kq_udata);
         }
-        return;
+        return true;
     }
     if accel.epfd >= 0 {
         let ep_udata = reactor_readiness_udata(accel, slot);
@@ -608,6 +609,7 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
             reactor_arm_uring_epoll_poll(accel);
         }
     }
+    return true;
 }
 
 // Flushes cork aggregation buffer to connection via bounded non-blocking send loop.
@@ -630,6 +632,15 @@ inline fn reactor_drain_cork_wire(conn: i64, wire: const u8[:]) -> bool {
     return true;
 }
 
+inline fn queue_rio_tx_close(accel: ReactorAccelRuntime&, s: i64) {
+    for q in accel.rio_tx_close_queue {
+        if q == s {
+            return;
+        }
+    }
+    guard accel.rio_tx_close_queue.try_push(s) else { return; }
+}
+
 fn reactor_drain_rio_tx_cq(accel: ReactorAccelRuntime&) -> i32 {
     guard accel.rio_tx_cq != 0 else { return 0; }
     var tx_results: net_internal::RioResult[..64] = [];
@@ -643,7 +654,7 @@ fn reactor_drain_rio_tx_cq(accel: ReactorAccelRuntime&) -> i32 {
             accel.slot_close_after_tx[s] = true;
         }
         if accel.slot_close_after_tx[s] {
-            let _ = accel.rio_tx_close_queue.try_push(s);
+            queue_rio_tx_close(accel, s);
         }
     }
     return n;
@@ -743,8 +754,10 @@ fn filter_readiness_udata_gen(accel: const ReactorAccelRuntime&, raw_udata: u64)
         let slot = (raw_udata & REACTOR_EXT_SLOT_MASK) as i64;
         let gen = ((raw_udata >> REACTOR_EXT_GEN_SHIFT) & REACTOR_ACCEL_GEN_MASK) as u16;
         guard slot >= REACTOR_ACCEL_SLOTS else { return 0, false; }
-        let ext_idx = (slot - REACTOR_ACCEL_SLOTS) & REACTOR_EXT_GEN_MASK;
-        guard gen != 0 && gen == accel.ext_slot_gen[ext_idx] else {
+        let ext_idx = slot - REACTOR_ACCEL_SLOTS;
+        guard ext_idx >= 0 && ext_idx < REACTOR_EXT_GEN_SLOTS else { return 0, false; }
+        let cur_gen = accel.ext_slot_gen[ext_idx];
+        guard gen != 0 && gen == cur_gen else {
             return 0, false;
         }
         return slot as u64, true;
@@ -770,9 +783,7 @@ inline fn reactor_wait_kqueue_events(
     let n_kq = net_internal::kqueue_poll_slice(
         accel.kq_fd, accel.kq_changes[..], kev_out[..kq_cap], timeout_ns,
     );
-    if n_kq >= 0 {
-        accel.kq_changes.clear();
-    }
+    accel.kq_changes.clear();
     guard n_kq > 0 && kq_cap > 0 else { return 0; }
     let limit = min(n_kq as i64, kq_cap);
     var out_idx: i64 = 0;

@@ -442,10 +442,11 @@ fn format_upstream_authority(host: const u8[:], port: u16, preserve_host: bool, 
     return true;
 }
 
-inline fn transport_from_upstream_fd(fd: i32) -> net::Transport {
+inline fn transport_from_upstream_fd(fd: i64) -> net::Transport {
     let pipe_slot, is_b_end, is_virt = net::decode_virtual_pipe_fd(fd);
     if is_virt {
-        return net::Transport.Virtual { pipe_slot: pipe_slot, is_b_end: is_b_end };
+        let p_gen = ((fd >> 16) & 0xFFF) as u32;
+        return net::Transport.Virtual { pipe_slot: pipe_slot, gen: p_gen, is_b_end: is_b_end };
     }
     return net::Transport.Tcp { fd: fd };
 }
@@ -456,9 +457,9 @@ fn acquire_warm_upstream_conn(
     pool_key:  const net::PoolKey&,
     now_ns:    i64,
     out_conn:  net::PooledConnection&,
-) -> i32, i32, bool {
+) -> i32, i64, bool {
     let warm_fd, has_warm = net::acquire_upstream_conn(warm_pool, pool_key.origin_endpoint, 0, 0);
-    guard has_warm && warm_fd >= 0 else { return -1, -1, false; }
+    guard has_warm && warm_fd > 0 else { return -1, -1, false; }
 
     let warm_t = transport_from_upstream_fd(warm_fd);
     let warm_cid = net::register_connection(
@@ -513,7 +514,7 @@ fn acquire_or_dial_upstream_conn(
     now_ns:     i64,
     ca_store:   const tls::TrustAnchorStore?,
     out_conn:   net::PooledConnection&,
-) -> i32, i32, bool {
+) -> i32, i64, bool {
     out_conn = net::PooledConnection { .. };
     let pool_key = build_upstream_pool_key(target);
     let existing_cid, has_pooled = net::acquire_pooled_connection(pool, pool_key, "", now_ns);
@@ -573,11 +574,11 @@ inline fn finalize_proxy_upstream_conn(
     pool:      net::StreamPool&,
     conn_id:   i32,
     c_idx:     i64,
-    warm_fd:   i32,
+    warm_fd:   i64,
     can_reuse: bool,
     now_ns:    i64,
 ) {
-    if warm_fd >= 0 {
+    if warm_fd > 0 {
         if c_idx >= 0 && c_idx < pool.conns.len {
             pool.conns[c_idx].transport = net::Transport.Disconnected;
         }

@@ -35,11 +35,13 @@ fn test_socks5_greeting_and_rfc1929(t: lit::T&) {
         var greeting_buf: u8[..16] = [];
         net::build_socks5_greeting(net::Socks5GreetingOptions { has_credentials: true, enable_gssapi: true }, greeting_buf);
 
-        sub.assert_eq(greeting_buf[0], 0x05, "Greeting version is 0x05");
-        sub.assert_eq(greeting_buf[1], 3, "3 auth methods announced (None, UserPass, GSSAPI)");
-        sub.assert_eq(greeting_buf[2], 0x00, "Method 0 is None");
-        sub.assert_eq(greeting_buf[3], 0x02, "Method 1 is UserPass");
-        sub.assert_eq(greeting_buf[4], 0x01, "Method 2 is GSSAPI");
+        sub.assert_eq(greeting_buf.len, 4, "4 bytes in SOCKS5 greeting");
+        if greeting_buf.len == 4 {
+            sub.assert_eq(greeting_buf[0], 0x05, "Greeting version is 0x05");
+            sub.assert_eq(greeting_buf[1], 2, "2 auth methods announced (UserPass, GSSAPI; None omitted)");
+            sub.assert_eq(greeting_buf[2], 0x02, "Method 0 is UserPass");
+            sub.assert_eq(greeting_buf[3], 0x01, "Method 1 is GSSAPI");
+        }
 
         // Greeting without credentials and without GSSAPI (None only)
         var greet_none: u8[..16] = [];
@@ -2525,7 +2527,7 @@ fn test_reverse_proxy_streaming(t: lit::T&) {
             net::NetworkAnonymizationKey { .. },
             net::TlsAndDnsPolicy { .. },
         );
-        let t = net::Transport.Tcp { fd: client_sock };
+        var t: net::Transport = net::Transport.Tcp { fd: client_sock };
         let cid = net::register_connection(pool, pkey, net::NegotiatedProtocol.Http11, t, "127.0.0.1", 1, 1000);
         sub.assert_gt(cid as i64, 0, "registered warm connection in pool");
         let _ = net::release_connection(pool, cid, 1000);
@@ -2696,8 +2698,9 @@ fn test_warm_upstream_pool_and_slowloris_h1_guard(t: lit::T&) {
         sub.assert_true(ok_pipe, "allocated virtual pipe slot");
         defer net::free_virtual_pipe_slot(slot_idx);
 
-        let fd_client = (net::virtual_pipe_to_fd(slot_idx, false) & 0x7FFFFFFF) as i32;
-        var backend_end: net::Transport = net::Transport.Virtual { pipe_slot: slot_idx, is_b_end: true };
+        let fd_client = net::virtual_pipe_to_fd(slot_idx, false);
+        let pipe_gen = ((fd_client >> 16) & 0xFFF) as u32;
+        var backend_end: net::Transport = net::Transport.Virtual { pipe_slot: slot_idx, gen: pipe_gen, is_b_end: true };
         let canned_resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok";
         sub.assert_eq(backend_end.send(canned_resp), canned_resp.len as i32, "seeded backend response");
 

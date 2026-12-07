@@ -18,6 +18,10 @@ struct MockIo {
     closed:   bool = false,
 }
 
+struct MockIntrusiveNode {
+    next_idx: i64 = -1,
+}
+
 struct MockHost {
     rx_paused: bool = false,
     shutdown:  bool = false,
@@ -48,6 +52,13 @@ fn ::link_poll_dispatch(
     core::on_link_event(drv.first, h, ev);
     core::on_link_event(drv.next, h, ev);
     return 1;
+}
+
+thread_fn spsc_acquire_close_worker(ring: core::SpscRing) {
+    for _ in 4000 {
+        let _ = core::spsc_available(ring);
+        let _ = core::spsc_count(ring);
+    }
 }
 
 fn test_root_and_ufcs(t: lit::T&) {
@@ -294,21 +305,72 @@ fn test_io_reactor_host_and_pagemem(t: lit::T&) {
         sub.assert_false(ok_mf0);
         var mf, ok_mf = core::mmap_file_open("core.goose");
         sub.assert_true(ok_mf && mf.size > 0);
+        var mf_alias = mf;
         var mfb: u8[8] = [0; 8];
         let mn, ok_mr = core::mmap_file_read(mf, 0, mfb[..]);
         let _, ok_ms = core::mmap_file_send(mf, 0, 4, -1);
-        sub.assert_true(ok_mr && mn == 8 && !ok_ms);
+        let _, ok_ms_hi = core::mmap_file_send(mf, 0, 4, 0x100000000);
+        sub.assert_true(ok_mr && mn == 8 && !ok_ms && !ok_ms_hi);
         core::mmap_file_close(mf);
+        core::mmap_file_close(mf_alias);
+        let _, ok_mr_closed = core::mmap_file_read(mf_alias, 0, mfb[..]);
+        sub.assert_false(ok_mr_closed);
 
         var pr = core::PageRingBuffer {};
         sub.assert_eq(core::page_ring_discard(pr, 4), 0);
         sub.assert_eq(core::page_ring_recv(pr, -1), -1);
         if core::page_ring_init(pr, 4096) {
+            var pr_alias = pr;
             sub.assert_gt(core::page_ring_available(pr), 0);
             sub.assert_eq(core::page_ring_peek(pr, io_buf[..]), 0);
+            sub.assert_eq(core::page_ring_recv(pr, 0x100000000), -1);
             core::page_ring_clear(pr);
             core::page_ring_close(pr);
+            sub.assert_eq(core::page_ring_peek(pr_alias, io_buf[..]), 0);
+            sub.assert_eq(core::page_ring_recv(pr_alias, 0), -1);
+            core::page_ring_close(pr_alias);
         }
+
+        // Handle-table copy-close UAF immunity on SpscRing + intrusive pool bounds guards
+        var ring_orig, ok_spsc = core::spsc_init(8);
+        sub.assert_true(ok_spsc);
+        var ring_copy = ring_orig;
+        sub.assert_true(core::spsc_push(ring_orig, 77));
+        core::spsc_close(ring_orig);
+        sub.assert_false(core::spsc_push(ring_copy, 88));
+        var popped_closed: u64 = 0;
+        sub.assert_false(core::spsc_pop(ring_copy, popped_closed));
+        core::spsc_close(ring_copy);
+
+        // Concurrent handle-table acquire/close stress (PR #30 Antigravity Security #339)
+        for _ in 16 {
+            var r_live, ok_rl = core::spsc_init(8);
+            sub.assert_true(ok_rl);
+            let prev_h = r_live.handle;
+            let tw1 = thread_spawn(spsc_acquire_close_worker, r_live);
+            let tw2 = thread_spawn(spsc_acquire_close_worker, r_live);
+            core::spsc_close(r_live);
+            var r_next, ok_rn = core::spsc_init(8);
+            sub.assert_true(ok_rn && r_next.handle != prev_h);
+            sub.assert_true(thread_wait(tw1) && thread_wait(tw2));
+            core::spsc_close(r_next);
+        }
+
+        var pool_items: MockIntrusiveNode[>..] = [];
+        var free_head:  i64                    = 999;
+        var q_head:     i64                    = 500;
+        var q_tail:     i64                    = 500;
+        sub.assert_eq(core::intrusive_acquire(pool_items, free_head), -1);
+        sub.assert_eq(free_head, -1);
+        var live: i64 = 0;
+        let pi0 = core::intrusive_acquire_bounded(pool_items, free_head, live, 2);
+        sub.assert_true(pi0 == 0 && live == 1);
+        core::intrusive_release(pool_items, free_head, 999);
+        core::intrusive_release(pool_items, free_head, -1);
+        core::fifo_push(pool_items, q_head, q_tail, 999);
+        sub.assert_eq(core::fifo_pop(pool_items, q_head, q_tail), -1);
+        core::fifo_push(pool_items, q_head, q_tail, pi0);
+        sub.assert_eq(core::fifo_pop(pool_items, q_head, q_tail), pi0);
 
         // Extra Crypto tag-mismatch / error-path checks
         let k16:      u8[16] = [1; 16];

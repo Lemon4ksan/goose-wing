@@ -43,9 +43,12 @@ fn escape_json_string<B>(s: const u8[:], out: B&) {
         } else if b == 12 {
             out.append("\\f");
         } else if b < 0x20 {
+            let hi = ((b >> 4) & 0x0F) as i64;
+            let lo = (b & 0x0F) as i64;
+            guard hi < hex.len && lo < hex.len else { continue; }
             out.append("\\u00");
-            out.push(hex[(b >> 4) as i64]);
-            out.push(hex[(b & 0x0F) as i64]);
+            out.push(hex[hi]);
+            out.push(hex[lo]);
         } else {
             out.push(b);
         }
@@ -101,9 +104,10 @@ inline fn try_escape_json_byte<B>(b: u8, out: B&) -> bool {
     }
     if b < 0x20 {
         let hex = "0123456789abcdef";
-        return out.try_append("\\u00") &&
-            out.try_push(hex[(b >> 4) as i64]) &&
-            out.try_push(hex[(b & 0x0F) as i64]);
+        let hi = ((b >> 4) & 0x0F) as i64;
+        let lo = (b & 0x0F) as i64;
+        guard hi < hex.len && lo < hex.len else { return false; }
+        return out.try_append("\\u00") && out.try_push(hex[hi]) && out.try_push(hex[lo]);
     }
     return out.try_push(b);
 }
@@ -227,11 +231,13 @@ inline fn combine_utf16_surrogates(hi: u32, lo: u32) -> u32 {
 //   text = "0041", pos = 0, end = 4
 //   returns: 65, ok = true
 fn parse_json_hex4(text: const u8[:], pos: i64, end: i64) -> u32, bool {
-    guard add_sat_i64(pos, 4) <= end else { return 0, false; }
-    let d0 = hex_digit_to_val(text[pos]);
-    let d1 = hex_digit_to_val(text[add_sat_i64(pos, 1)]);
-    let d2 = hex_digit_to_val(text[add_sat_i64(pos, 2)]);
-    let d3 = hex_digit_to_val(text[add_sat_i64(pos, 3)]);
+    guard pos >= 0 && end >= pos && end <= text.len else { return 0, false; }
+    let w = text[pos..end];
+    guard w.len >= 4 else { return 0, false; }
+    let d0 = hex_digit_to_val(w[0]);
+    let d1 = hex_digit_to_val(w[1]);
+    let d2 = hex_digit_to_val(w[2]);
+    let d3 = hex_digit_to_val(w[3]);
     guard (d0 | d1 | d2 | d3) >= 0 else { return 0, false; }
     return pack_hex4_u32(d0, d1, d2, d3), true;
 }
@@ -259,8 +265,11 @@ fn decode_json_unicode_escape(text: const u8[:], pos: i64, end: i64) -> u32, i64
     if hi < 0xD800 || hi > 0xDFFF {
         return hi, after_hi, true;
     }
-    guard hi < 0xDC00 && add_sat_i64(after_hi, 6) <= end &&
-          text[after_hi] == '\\' && text[add_sat_i64(after_hi, 1)] == 'u' else {
+    guard hi < 0xDC00 && after_hi >= 0 && end >= after_hi && end <= text.len else {
+        return 0, pos, false;
+    }
+    let tail = text[after_hi..end];
+    guard tail.len >= 6 && tail[0] == '\\' && tail[1] == 'u' else {
         return 0, pos, false;
     }
     let lo_start = add_sat_i64(after_hi, 2);
@@ -276,6 +285,17 @@ inline fn scrub_and_clear_decoded<B>(dst: B&) {
     dst.clear();
 }
 
+// Decodes a `\uXXXX` escape at the front of `rest` and returns `(cp, tail, ok)`.
+//
+// Example:
+//   rest = "0041\"next"
+//   returns: cp = 65, tail = "\"next", ok = true
+inline fn advance_json_unicode(rest: const u8[:]) -> u32, const u8[:], bool {
+    let cp, adv, ok = decode_json_unicode_escape(rest, 0, rest.len);
+    guard ok && adv >= 0 && adv <= rest.len else { return 0, rest, false; }
+    return cp, rest[adv..], true;
+}
+
 // Decodes an escaped JSON string body `text[at..end]` directly into bounded buffer `dst`.
 // Returns false on malformed escape sequences or when `dst` capacity is exceeded.
 //
@@ -285,22 +305,22 @@ inline fn scrub_and_clear_decoded<B>(dst: B&) {
 fn decode_json_string_into<B>(text: const u8[:], at: i64, end: i64, dst: B&) -> bool {
     dst.clear();
     guard at >= 0 && end >= at && end <= text.len else { return false; }
-    var pos = at;
-    while pos < end {
-        let c = text[pos];
-        pos = add_sat_i64(pos, 1);
+    var rest = text[at..end];
+    while rest.len > 0 {
+        let c = rest[0];
+        rest = rest[1..];
         if c != '\\' {
             guard c >= 0x20 && c != '"' && dst.len < dst.cap else { scrub_and_clear_decoded(dst); return false; }
             dst.push(c);
             continue;
         }
-        guard pos < end else { scrub_and_clear_decoded(dst); return false; }
-        let e = text[pos];
-        pos = add_sat_i64(pos, 1);
+        guard rest.len > 0 else { scrub_and_clear_decoded(dst); return false; }
+        let e = rest[0];
+        rest = rest[1..];
         if e == 'u' {
-            let cp, next_pos, ok_u = decode_json_unicode_escape(text, pos, end);
+            let cp, tail, ok_u = advance_json_unicode(rest);
+            rest = tail;
             guard ok_u && try_push_utf8_codepoint(dst, cp) else { scrub_and_clear_decoded(dst); return false; }
-            pos = next_pos;
         } else {
             let decoded_b, ok_short = map_json_short_escape(e);
             guard ok_short && dst.len < dst.cap else { scrub_and_clear_decoded(dst); return false; }
@@ -318,27 +338,27 @@ fn decode_json_string_into<B>(text: const u8[:], at: i64, end: i64, dst: B&) -> 
 //   returns: true
 fn validate_json_string_body(text: const u8[:], at: i64, end: i64) -> bool {
     guard at >= 0 && end >= at && end <= text.len else { return false; }
-    var pos = at;
-    while pos < end {
-        let c = text[pos];
+    var rest = text[at..end];
+    while rest.len > 0 {
+        let c = rest[0];
         if c == '\\' {
-            pos = add_sat_i64(pos, 1);
-            guard pos < end else { return false; }
-            let e = text[pos];
-            pos = add_sat_i64(pos, 1);
+            rest = rest[1..];
+            guard rest.len > 0 else { return false; }
+            let e = rest[0];
+            rest = rest[1..];
             if e == 'u' {
-                let _, next_pos, ok_u = decode_json_unicode_escape(text, pos, end);
+                let _, tail, ok_u = advance_json_unicode(rest);
+                rest = tail;
                 guard ok_u else { return false; }
-                pos = next_pos;
             } else {
                 let _, ok_short = map_json_short_escape(e);
                 guard ok_short else { return false; }
             }
             continue;
         }
-        let cp, sz, ok_cp = decode_utf8(text[pos..end]);
-        guard ok_cp && sz > 0 && cp >= 0x20 && cp != '"' else { return false; }
-        pos = add_sat_i64(pos, sz);
+        let cp, sz, ok_cp = decode_utf8(rest);
+        guard ok_cp && sz > 0 && sz <= rest.len && cp >= 0x20 && cp != '"' else { return false; }
+        rest = rest[sz..];
     }
     return true;
 }
@@ -350,20 +370,21 @@ fn validate_json_string_body(text: const u8[:], at: i64, end: i64) -> bool {
 fn decode_json_string_growable(text: const u8[:], at: i64, end: i64, dst: u8[>..]&) -> bool {
     dst.clear();
     guard at >= 0 && end >= at && end <= text.len else { return false; }
-    var pos = at;
-    while pos < end {
-        let c = text[pos];
-        pos = add_sat_i64(pos, 1);
+    var rest = text[at..end];
+    while rest.len > 0 {
+        let c = rest[0];
+        rest = rest[1..];
         if c != '\\' {
             guard c >= 0x20 && c != '"' else { dst.clear(); return false; }
             dst.push(c);
             continue;
         }
-        guard pos < end else { dst.clear(); return false; }
-        let e = text[pos];
-        pos = add_sat_i64(pos, 1);
+        guard rest.len > 0 else { dst.clear(); return false; }
+        let e = rest[0];
+        rest = rest[1..];
         if e == 'u' {
-            let cp, next_pos, ok_u = decode_json_unicode_escape(text, pos, end);
+            let cp, tail, ok_u = advance_json_unicode(rest);
+            rest = tail;
             guard ok_u else { dst.clear(); return false; }
             let scalar = if cp > 0x10FFFF { 0xFFFD as u32 } else { cp };
             let b0, b1, b2, b3 = encode_utf8_scalar_bytes(scalar);
@@ -371,7 +392,6 @@ fn decode_json_string_growable(text: const u8[:], at: i64, end: i64, dst: u8[>..
             if scalar >= 0x80 { dst.push(b1); }
             if scalar >= 0x800 { dst.push(b2); }
             if scalar >= 0x10000 { dst.push(b3); }
-            pos = next_pos;
         } else {
             let decoded_b, ok_short = map_json_short_escape(e);
             guard ok_short else { dst.clear(); return false; }
@@ -388,13 +408,14 @@ fn decode_json_string_growable(text: const u8[:], at: i64, end: i64, dst: u8[>..
 //   r at "\"HS256\"", dst: u8[>..] -> dst = "HS256", returns true
 fn read_json_string_growable(r: json::Reader&, dst: u8[>..]&) -> bool {
     dst.clear();
-    guard json::peek(r) == '"' else {
+    let qpos = r.pos;
+    guard qpos >= 0 && qpos < r.text.len && r.text[qpos] == '"' else {
         json::fail(r, "expected a string");
         return false;
     }
-    let start = add_sat_i64(r.pos, 1);
+    let start = add_sat_i64(qpos, 1);
     let end, escaped = json::scan_string(r.text, start);
-    guard end >= 0 else {
+    guard start >= 0 && end >= start && end <= r.text.len else {
         json::fail(r, "bad string");
         return false;
     }
@@ -429,13 +450,14 @@ fn read_json_string_growable(r: json::Reader&, dst: u8[>..]&) -> bool {
 //   returns: true, dst = "HS256"
 fn read_json_string_into<B>(r: json::Reader&, dst: B&) -> bool {
     dst.clear();
-    guard json::peek(r) == '"' else {
+    let qpos = r.pos;
+    guard qpos >= 0 && qpos < r.text.len && r.text[qpos] == '"' else {
         json::fail(r, "expected a string");
         return false;
     }
-    let start = add_sat_i64(r.pos, 1);
+    let start = add_sat_i64(qpos, 1);
     let end, escaped = json::scan_string(r.text, start);
-    guard end >= 0 else {
+    guard start >= 0 && end >= start && end <= r.text.len else {
         json::fail(r, "bad string");
         return false;
     }

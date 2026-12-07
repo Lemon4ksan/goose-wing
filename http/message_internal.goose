@@ -226,30 +226,63 @@ fn read_problem_string_member<B>(reader: json::Reader&, dst: B&, out_err: bool&)
     }
 }
 
+const PROBLEM_SEEN_STATUS:   u32 = 1 << 0;
+const PROBLEM_SEEN_TYPE:     u32 = 1 << 1;
+const PROBLEM_SEEN_TITLE:    u32 = 1 << 2;
+const PROBLEM_SEEN_DETAIL:   u32 = 1 << 3;
+const PROBLEM_SEEN_INSTANCE: u32 = 1 << 4;
+
+// Parses the RFC 9457 `status` member once and sets `out_err` on duplicates.
+//
+// Example:
+//   reader positioned at `404`, seen_mask = 0
+//   sets: out.status = 404, seen_mask |= PROBLEM_SEEN_STATUS
+inline fn parse_problem_status_member(
+    reader:    json::Reader&,
+    out:       http::ProblemDetails&,
+    seen_mask: u32&,
+    out_err:   bool&,
+) {
+    if (seen_mask & PROBLEM_SEEN_STATUS) != 0 {
+        out_err = true;
+        json::skip(reader);
+        return;
+    }
+    seen_mask |= PROBLEM_SEEN_STATUS;
+    let ch = json::peek(reader);
+    guard (ch >= '0' && ch <= '9') || ch == '-' else {
+        json::skip(reader);
+        return;
+    }
+    let num = json::read_number(reader);
+    if num >= 100.0 && num <= 599.0 && (num as! i32) == num {
+        out.status = num as! i32;
+    }
+}
+
 // Parses core status and type fields from JSON reader (RFC 9457 Section 3.1).
 //
 // Example:
 //   key = "status", reader has integer 404
 //   stores: out.status = 404, returns: true
 fn parse_problem_core_fields(
-    key:     const u8[:],
-    reader:  json::Reader&,
-    out:     http::ProblemDetails&,
-    out_err: bool&,
+    key:       const u8[:],
+    reader:    json::Reader&,
+    out:       http::ProblemDetails&,
+    out_err:   bool&,
+    seen_mask: u32&,
 ) -> bool {
     if key == "status" {
-        let ch = json::peek(reader);
-        if (ch >= '0' && ch <= '9') || ch == '-' {
-            let num = json::read_number(reader);
-            if num >= 100.0 && num <= 599.0 && (num as! i32) == num {
-                out.status = num as! i32;
-            }
-        } else {
-            json::skip(reader);
-        }
+        parse_problem_status_member(reader, out, seen_mask, out_err);
         return true;
     }
     if key == "type" {
+        if (seen_mask & PROBLEM_SEEN_TYPE) != 0 {
+            out_err = true;
+            json::skip(reader);
+            return true;
+        }
+        seen_mask |= PROBLEM_SEEN_TYPE;
         read_problem_string_member(reader, out.type_uri, out_err);
         if !out_err && is_unsafe_uri_scheme(out.type_uri[..]) {
             out_err = true;
@@ -265,20 +298,39 @@ fn parse_problem_core_fields(
 //   key = "title", reader has string "Not Found"
 //   stores: out.title = "Not Found", returns: true
 fn parse_problem_descriptive_fields(
-    key:     const u8[:],
-    reader:  json::Reader&,
-    out:     http::ProblemDetails&,
-    out_err: bool&,
+    key:       const u8[:],
+    reader:    json::Reader&,
+    out:       http::ProblemDetails&,
+    out_err:   bool&,
+    seen_mask: u32&,
 ) -> bool {
     if key == "title" {
+        if (seen_mask & PROBLEM_SEEN_TITLE) != 0 {
+            out_err = true;
+            json::skip(reader);
+            return true;
+        }
+        seen_mask |= PROBLEM_SEEN_TITLE;
         read_problem_string_member(reader, out.title, out_err);
         return true;
     }
     if key == "detail" {
+        if (seen_mask & PROBLEM_SEEN_DETAIL) != 0 {
+            out_err = true;
+            json::skip(reader);
+            return true;
+        }
+        seen_mask |= PROBLEM_SEEN_DETAIL;
         read_problem_string_member(reader, out.detail, out_err);
         return true;
     }
     if key == "instance" {
+        if (seen_mask & PROBLEM_SEEN_INSTANCE) != 0 {
+            out_err = true;
+            json::skip(reader);
+            return true;
+        }
+        seen_mask |= PROBLEM_SEEN_INSTANCE;
         read_problem_string_member(reader, out.instance, out_err);
         if !out_err && is_unsafe_uri_scheme(out.instance[..]) {
             out_err = true;

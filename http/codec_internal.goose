@@ -616,9 +616,14 @@ fn compress_dcb_payload<B>(
     }
     var w = core::BrotliBitWriter { .. };
     var dist_ring: u32[4] = [4, 11, 15, 16];
+    let saved_len = out_buf.len;
+    var committed = false;
+    defer if !committed { out_buf.resize(saved_len); };
     core::emit_brotli_stream_header(w, out_buf);
     core::emit_brotli_compressed_chunk(w, raw_content, cmds[..], dist_ring, out_buf);
     core::emit_brotli_final_empty_metablock(w, out_buf);
+    guard !w.overflow else { return false; }
+    committed = true;
     return true;
 }
 
@@ -821,17 +826,18 @@ fn ohttp_derive_response_aead(
     guard session.enc_len == 32 && session.enc.len == 32 else { return false; }
 
     var secret: u8[32] = [0; 32];
+    defer core::secure_zeroize_32(secret);
     guard core::hpke_export(session.ctx, rfc::OHTTP_INFO_RESPONSE, secret[..exp_len]) else { return false; }
 
     var salt: u8[..64] = [];
+    defer core::secure_zeroize_slice(salt[..]);
     salt.append(session.enc[..]);
     salt.append(response_nonce);
     let prk = core::hkdf_extract(salt[..], secret[..exp_len]);
-    core::secure_zeroize_32(secret);
+    defer core::secure_zeroize_32(prk);
 
     let ok_k = core::hkdf_expand_bytes_256(prk[..], "key", nk, out_key[..nk]);
     let ok_n = core::hkdf_expand_bytes_256(prk[..], "nonce", nn, out_nonce[..nn]);
-    core::secure_zeroize_32(prk);
     return ok_k && ok_n;
 }
 

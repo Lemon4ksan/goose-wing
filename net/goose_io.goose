@@ -18,6 +18,7 @@ namespace net = wing_net;
 namespace net_internal = wing_net_internal;
 
 const HOST_LOOP_MAX_SEND:       i64 = 65536;
+const HOST_LOOP_MAX_PAUSED_RX:  i64 = 1048576;
 const HOST_LOOP_MIN_POOL_ALLOC: i64 = 1024;
 const HOST_LOOP_TICK_PERIOD_MS: i64 = 100;
 const HOST_LOOP_OWNER_ID:       u16 = 600;
@@ -491,7 +492,9 @@ root struct HostLoop {
 // ---- Coalescing Outbound Byte Pool Helpers ---------------------------------
 
 fn pool_alloc_run(io: HostLoop&, min_cap: i64) -> u32, u32 {
+    guard min_cap > 0 && min_cap <= 0x7FFFFFFF else { return 0, 0; }
     let cap = max(next_pow2(min_cap), HOST_LOOP_MIN_POOL_ALLOC);
+    guard cap > 0 && cap <= 0x7FFFFFFF else { return 0, 0; }
     var match_k: i64 = -1;
     for &run, k in io.out_free_runs {
         if run.cap >= cap {
@@ -510,6 +513,9 @@ fn pool_alloc_run(io: HostLoop&, min_cap: i64) -> u32, u32 {
         }
         let _ = swap_remove(io.out_free_runs, match_k);
         return alloc_off, full_cap;
+    }
+    guard io.out_bytes.len <= 0xFFFFFFFF && core::add_sat_i64(io.out_bytes.len, cap) <= 0xFFFFFFFF else {
+        return 0, 0;
     }
     let off = io.out_bytes.len as u32;
     push_n(io.out_bytes, 0 as u8, cap);
@@ -531,6 +537,14 @@ fn find_adjacent_free_runs(runs: const FreeByteRun[:], off: u32, end_u64: u64) -
     return left_idx, right_idx;
 }
 
+inline fn maybe_reclaim_empty_pool(io: HostLoop&) {
+    if io.out_free_runs.len == 1 && io.out_free_runs[0].off == 0 &&
+       io.out_free_runs[0].cap >= io.out_bytes.len {
+        io.out_free_runs.clear();
+        io.out_bytes.clear();
+    }
+}
+
 fn pool_free_run(io: HostLoop&, off: u32, cap: u32) {
     guard cap > 0 else { return; }
     let left_idx, right_idx = find_adjacent_free_runs(
@@ -549,15 +563,18 @@ fn pool_free_run(io: HostLoop&, off: u32, cap: u32) {
         if right_idx >= 0 && right_idx < n_runs {
             let _ = swap_remove(io.out_free_runs, right_idx);
         }
+        maybe_reclaim_empty_pool(io);
         return;
     }
     if right_idx >= 0 && right_idx < n_runs {
         let merged = core::add_sat_u64(io.out_free_runs[right_idx].cap, cap);
         io.out_free_runs[right_idx].off = off;
         io.out_free_runs[right_idx].cap = min(merged, 0xFFFFFFFF) as u32;
+        maybe_reclaim_empty_pool(io);
         return;
     }
     io.out_free_runs.push(FreeByteRun { off: off, cap: cap });
+    maybe_reclaim_empty_pool(io);
 }
 
 fn move_pool_bytes(out_bytes: u8[>..]&, dst: i64, src: i64, len: i64) {
@@ -580,6 +597,7 @@ fn pool_realloc_run(
     min_new_cap: i64,
 ) -> u32, u32 {
     let new_off, new_cap = pool_alloc_run(io, min_new_cap);
+    guard new_cap > 0 else { return old_off, old_cap; }
     move_pool_bytes(io.out_bytes, new_off, old_off, used_len);
     pool_free_run(io, old_off, old_cap);
     return new_off, new_cap;
@@ -776,6 +794,7 @@ fn ensure_span_cap(io: HostLoop&, span: PoolSpan, target_cap: i64) -> PoolSpan {
     var out = span;
     if !out.active {
         let off, cap = pool_alloc_run(io, target_cap);
+        guard cap > 0 else { return PoolSpan { .. }; }
         out = PoolSpan { off: off, cap: cap, active: true, .. };
     } else if target_cap > out.cap {
         let new_off, new_cap = pool_realloc_run(io, out.off, out.cap, out.len, target_cap);
@@ -810,6 +829,7 @@ fn enqueue_slot_tx(io: HostLoop&, idx: i64, data: const u8[:]) {
         let target_cap = min(max(next_pow2(needed), HOST_LOOP_MIN_POOL_ALLOC), HOST_LOOP_MAX_SEND);
         tx = ensure_span_cap(io, tx, target_cap);
     }
+    guard tx.active && core::add_sat_i64(tx.len, data.len) <= tx.cap else { return; }
     let next_len, ok_w = write_pool_bytes(io.out_bytes, tx.off, tx.len, data);
     if ok_w {
         tx.len = next_len;
@@ -905,9 +925,15 @@ fn send_immediate_or_queue(io: HostLoop&, idx: i64, chunk: const u8[:]) -> bool 
 
 fn stash_paused_rx(io: HostLoop&, idx: i64, data: const u8[:]) {
     guard idx >= 0 && idx < io.slots.len && data.len > 0 else { return; }
-    let needed = core::add_sat_i64(io.slots[idx].rx.len, data.len);
-    var rx = ensure_span_cap(io, io.slots[idx].rx, needed);
-    let next_len, ok_w = write_pool_bytes(io.out_bytes, rx.off, rx.len, data);
+    let cur_len = io.slots[idx].rx.len;
+    let room = core::sub_sat_i64(HOST_LOOP_MAX_PAUSED_RX, cur_len);
+    let take = min(data.len, room);
+    guard take > 0 else { return; }
+    let needed = core::add_sat_i64(cur_len, take);
+    let target_cap = min(max(next_pow2(needed), HOST_LOOP_MIN_POOL_ALLOC), HOST_LOOP_MAX_PAUSED_RX);
+    var rx = ensure_span_cap(io, io.slots[idx].rx, target_cap);
+    guard rx.active && core::add_sat_i64(rx.len, take) <= rx.cap else { return; }
+    let next_len, ok_w = write_pool_bytes(io.out_bytes, rx.off, rx.len, data[..take]);
     if ok_w {
         rx.len = next_len;
     }

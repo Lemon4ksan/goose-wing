@@ -194,8 +194,9 @@ fn rio_hs_scan_rx_batch(batch: const RioResult[64]&, count: i64) -> RioResult, b
     var matched = false;
     var defer_ok = true;
     var mres = RioResult { .. };
-    for i in count {
-        if !matched && batch[i].socket_context == g_rio_hs.sock_ctx {
+    let limit = min(max(count, 0), batch.len);
+    for i in limit {
+        if !matched && batch[i].socket_context == g_rio_hs.sock_ctx && batch[i].request_context == 1 {
             matched = true;
             mres = batch[i];
         } else if !rio_hs_defer_push_rx(g_rio_hs.rx_cq, batch[i]) {
@@ -278,7 +279,7 @@ fn rio_hs_recv(sock_fd: i64, dst: u8[:], timeout_ms: u32) -> i32 {
 inline fn rio_hs_scan_tx_batch(batch: const RioResult[64]&, count: i64) -> i32 {
     var state: i32 = 0;
     for i in count {
-        if state == 0 && batch[i].socket_context == g_rio_hs.sock_ctx {
+        if state == 0 && batch[i].socket_context == g_rio_hs.sock_ctx && batch[i].request_context == 2 {
             g_rio_hs.tx_inflight = false;
             state = if batch[i].status != 0 { -1 } else { 1 };
         } else if !rio_hs_defer_push_tx(g_rio_hs.tx_cq, batch[i]) {

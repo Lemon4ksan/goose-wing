@@ -24,14 +24,15 @@ fn next_generation(counter: u64&) -> u64 {
 // Validates a generational handle (`slot_idx`, `generation`) against a grow-only slot arena
 // whose elements expose `active: bool` and `generation: u64`. Returns `slot_idx` or `-1`.
 fn lookup_gen_slot<T, H>(slots: const T[>..]&, handle: const H&) -> i64 {
-    guard handle.generation != 0 && handle.slot_idx >= 0 && handle.slot_idx < slots.len else {
+    let idx = handle.slot_idx;
+    guard handle.generation != 0 && idx >= 0 && idx < slots.len else {
         return -1;
     }
-    let slot .= slots[handle.slot_idx];
+    let slot .= slots[idx];
     guard slot.active && slot.generation == handle.generation else {
         return -1;
     }
-    return handle.slot_idx;
+    return idx;
 }
 
 // Acquires a slot index from a grow-only arena paired with a LIFO `free_ids` stack.
@@ -41,7 +42,8 @@ fn freelist_acquire<T>(items: T[>..]&, free_ids: i64[>..]&, max_live: i64 = 0) -
         return -1;
     }
     if free_ids.len > 0 {
-        let idx = free_ids[sub_sat_i64(free_ids.len, 1)];
+        let last = free_ids.len - 1;
+        let idx = free_ids[last];
         free_ids.pop();
         return idx;
     }
@@ -51,15 +53,22 @@ fn freelist_acquire<T>(items: T[>..]&, free_ids: i64[>..]&, max_live: i64 = 0) -
 }
 
 // Acquires a slot index from an intrusive single-linked freelist (`free_head` + `.next_idx`).
+// Returns `-1` if `free_head` is out of bounds or appending would overflow `I`.
 fn intrusive_acquire<T, I>(items: T[>..]&, free_head: I&) -> I {
-    if free_head >= 0 {
-        let idx = free_head;
-        let node .= items[idx as i64];
+    let head = free_head as i64;
+    if head >= 0 {
+        guard head < items.len else {
+            free_head = -1;
+            return -1;
+        }
+        let node .= items[head];
         free_head = node.next_idx;
         node.next_idx = -1;
-        return idx;
+        return head as I;
     }
-    let idx = items.len as I;
+    let next_idx = items.len;
+    let idx = next_idx as I;
+    guard (idx as i64) == next_idx && idx >= 0 else { return -1; }
     items.push(T { .. });
     return idx;
 }
@@ -76,21 +85,27 @@ fn intrusive_acquire_bounded<T>(
         return -1;
     }
     let idx = intrusive_acquire(items, free_head);
+    guard idx >= 0 else { return -1; }
     live_count = add_sat_i64(live_count, 1);
     return idx;
 }
 
 // Returns `idx` to the head of an intrusive single-linked freelist (`free_head` + `.next_idx`).
 fn intrusive_release<T, I>(items: T[>..]&, free_head: I&, idx: I) {
-    items[idx as i64].next_idx = free_head;
+    let slot = idx as i64;
+    guard slot >= 0 && slot < items.len else { return; }
+    items[slot].next_idx = free_head;
     free_head = idx;
 }
 
 // Appends node `idx` to the tail of an intrusive FIFO queue (`head`, `tail`, `.next_idx`).
 fn fifo_push<T, I>(items: T[>..]&, head: I&, tail: I&, idx: I) {
-    items[idx as i64].next_idx = -1;
-    if tail >= 0 {
-        items[tail as i64].next_idx = idx;
+    let slot = idx as i64;
+    guard slot >= 0 && slot < items.len else { return; }
+    items[slot].next_idx = -1;
+    let t = tail as i64;
+    if t >= 0 && t < items.len {
+        items[t].next_idx = idx;
     } else {
         head = idx;
     }
@@ -100,10 +115,15 @@ fn fifo_push<T, I>(items: T[>..]&, head: I&, tail: I&, idx: I) {
 // Pops and returns the head node index from an intrusive FIFO queue (`head`, `tail`, `.next_idx`),
 // or `-1` when the queue is empty.
 fn fifo_pop<T, I>(items: T[>..]&, head: I&, tail: I&) -> I {
-    guard head >= 0 else { return -1; }
+    let slot = head as i64;
+    guard slot >= 0 && slot < items.len else {
+        head = -1;
+        tail = -1;
+        return -1;
+    }
     let idx = head;
-    let nxt = items[idx as i64].next_idx;
-    items[idx as i64].next_idx = -1;
+    let nxt = items[slot].next_idx;
+    items[slot].next_idx = -1;
     head = nxt;
     if head < 0 {
         tail = -1;

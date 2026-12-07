@@ -199,7 +199,7 @@ fn run_http1_dst_scenario(world: net::DstWorld&, ep_c: u16, ep_s: u16) {
 
     let chunked_wire = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nB\r\nworld_chunk\r\n0\r\n\r\n";
     let sent_c, err_c = net::dst_tcp_send(world, lid_rst, net::DstDir.BToA, chunked_wire);
-    assert(sent_c == 60 && err_c == core::IoError.None);
+    assert(sent_c == 60 && err_c == core::IoError.Closed);
 
     var trunc_rx: u8[>..] = [];
     let rst_end = pump_tcp_all(world, lid_rst, net::DstDir.BToA, trunc_rx);

@@ -25,7 +25,7 @@ fn check_target_cache_control(
           !target_name.eq_ascii_fold("cache-control") else {
         return false;
     }
-    if is_valid_header_name(target_name) && map.get_header(target_name).len > 0 {
+    if is_valid_header_name(target_name) && has_header(map, target_name) {
         if http_internal::parse_named_cache_control(map, target_name, cc) {
             return true;
         }

@@ -44,6 +44,7 @@ struct SocketRegistration {
     interest:      core::PollInterest  = core::PollInterest.None,
     trigger:       core::PollTrigger   = core::PollTrigger.Level,
     in_use:        bool                = false,
+    gen:           u32                 = 1,
     active_events: u32                 = core::POLL_NONE,
     timeout:       u8                  = COARSE_TIMEOUT_DISABLED, // 1-byte coarse timeout tick (0..239, 255 = none)
     sim:           SimulatedReadyState = SimulatedReadyState { .. },
@@ -79,6 +80,8 @@ struct Poller {
     kqueue_fd:               i64                                 = -1,
     uring_ring_fd:           i64                                 = -1,
     rio_cq_id:               u64                                 = 0,
+    rio_cq_error_pending:    bool                                = false,
+    rio_cq_err_cursor:       i64                                 = 0,
     epoll_fd:                i64                                 = -1,
     is_open:                 bool                                = false,
 }
@@ -138,6 +141,8 @@ fn close_poller(p: Poller&) {
         net_internal::native_rio_close_cq(p.rio_cq_id);
         p.rio_cq_id = 0;
     }
+    p.rio_cq_error_pending = false;
+    p.rio_cq_err_cursor = 0;
     if p.uring_ring_fd >= 0 {
         net_internal::native_uring_close(p.uring_ring_fd);
         p.uring_ring_fd = -1;
@@ -201,6 +206,7 @@ fn register_socket(
             p.registrations[i].interest = interest;
             p.registrations[i].trigger = trigger;
             p.registrations[i].in_use = true;
+            p.registrations[i].gen = net_internal::next_poller_reg_gen(p.registrations[i].gen);
             p.registrations[i].active_events = core::POLL_NONE;
             p.registrations[i].timeout = COARSE_TIMEOUT_DISABLED;
             p.registrations[i].sim.ready = core::POLL_NONE;
@@ -212,7 +218,8 @@ fn register_socket(
             if !tag_probe.found && tag_probe.bucket_idx >= 0 {
                 let _, _ = core::flat_index_commit_put(p.tag_index[..], tag_probe.bucket_idx, tag, i as u16);
             }
-            net_internal::poller_bind_native_registration(p, fd, tag, interest, trigger);
+            let uring_udata = net_internal::poller_uring_user_data(i, p.registrations[i].gen);
+            net_internal::poller_bind_native_registration(p, fd, tag, interest, trigger, uring_udata);
             return true;
         }
     }
@@ -253,6 +260,9 @@ fn modify_socket(
 
     let old_tag = p.registrations[idx].tag;
     let old_interest = p.registrations[idx].interest;
+    let old_uring = net_internal::poller_uring_user_data(idx, p.registrations[idx].gen);
+    p.registrations[idx].gen = net_internal::next_poller_reg_gen(p.registrations[idx].gen);
+    let new_uring = net_internal::poller_uring_user_data(idx, p.registrations[idx].gen);
     p.registrations[idx].tag = tag;
     p.registrations[idx].interest = interest;
     p.registrations[idx].trigger = trigger;
@@ -263,7 +273,9 @@ fn modify_socket(
             let _, _ = core::flat_index_commit_put(p.tag_index[..], tag_probe.bucket_idx, tag, idx as u16);
         }
     }
-    net_internal::poller_mod_native_registration(p, fd, old_tag, old_interest, tag, interest, trigger);
+    net_internal::poller_mod_native_registration(
+        p, fd, old_uring, old_interest, tag, interest, trigger, new_uring,
+    );
     return true;
 }
 
@@ -273,6 +285,8 @@ fn deregister_socket(p: Poller&, fd: i32) -> bool {
 
     let old_tag = p.registrations[idx].tag;
     let old_interest = p.registrations[idx].interest;
+    let old_uring = net_internal::poller_uring_user_data(idx, p.registrations[idx].gen);
+    p.registrations[idx].gen = net_internal::next_poller_reg_gen(p.registrations[idx].gen);
     let _ = core::flat_index_remove(p.fd_index[..], fd as u64);
     p.registrations[idx].in_use = false;
     p.registrations[idx].fd = -1;
@@ -284,7 +298,7 @@ fn deregister_socket(p: Poller&, fd: i32) -> bool {
     if p.active_fd_count > 0 {
         p.active_fd_count = core::sub_sat_u64(p.active_fd_count, 1) as u32;
     }
-    net_internal::poller_bind_native_deregister(p, fd, old_tag, old_interest);
+    net_internal::poller_bind_native_deregister(p, fd, old_uring, old_interest);
     return true;
 }
 

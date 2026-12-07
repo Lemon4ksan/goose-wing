@@ -11,6 +11,7 @@ import core;
 import .headers;
 import .sfv;
 
+namespace core = wing_core;
 namespace rfc = wing_rfc;
 
 // ---- RFC 10036 Constants --------------------------------------------------
@@ -47,18 +48,35 @@ fn append_incremental_header(out_headers: HeaderMap&, incremental: bool) -> bool
 
 // ---- Intermediary Error Handling (RFC 10036 Section 3) --------------------
 
-// Formats a 501 Not Implemented response with `incremental_refused` Proxy-Status
-// when an intermediary cannot forward incrementally due to policy/security constraints.
+inline fn format_proxy_status_with_error<B>(
+    out:        B&,
+    proxy_name: const u8[:],
+    err_code:   const u8[:],
+) -> bool {
+    guard proxy_name.len > 0 && (core::is_ascii_alpha(proxy_name[0]) || proxy_name[0] == '*') else {
+        return false;
+    }
+    for b in proxy_name {
+        guard core::is_tchar(b) || b == ':' || b == '/' else { return false; }
+    }
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard out.try_append(proxy_name) &&
+          out.try_append("; error=") &&
+          out.try_append(err_code) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
 // Formats `Proxy-Status` header value with `incremental_refused` (RFC 10036 Section 3).
-fn format_incremental_refused_proxy_status<B>(out: B&, proxy_name: const u8[:]) {
-    out.append(proxy_name);
-    out.append("; error=");
-    out.append(rfc::PROXY_ERROR_INCREMENTAL_REFUSED);
+fn format_incremental_refused_proxy_status<B>(out: B&, proxy_name: const u8[:]) -> bool {
+    return format_proxy_status_with_error(out, proxy_name, rfc::PROXY_ERROR_INCREMENTAL_REFUSED);
 }
 
 // Formats `Proxy-Status` header value with `connection_limit_reached` (RFC 10036 Section 3).
-fn format_incremental_limit_reached_proxy_status<B>(out: B&, proxy_name: const u8[:]) {
-    out.append(proxy_name);
-    out.append("; error=");
-    out.append(rfc::PROXY_ERROR_CONNECTION_LIMIT_REACHED);
+fn format_incremental_limit_reached_proxy_status<B>(out: B&, proxy_name: const u8[:]) -> bool {
+    return format_proxy_status_with_error(out, proxy_name, rfc::PROXY_ERROR_CONNECTION_LIMIT_REACHED);
 }

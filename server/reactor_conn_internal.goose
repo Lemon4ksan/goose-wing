@@ -686,10 +686,10 @@ inline fn reactor_register_client_slot(
     slot:          i64,
     timer_wheel:   core::TickTimerWheel&,
     timeout_sec:   u8 = 15,
-) {
+) -> bool {
     let _ = epfd;
     reactor_init_slot_record(table, leftover_pool, client_fd, slot, timer_wheel, timeout_sec);
-    net::reactor_bind_slot_backend(server::g_reactor_accel, slot, client_fd);
+    return net::reactor_bind_slot_backend(server::g_reactor_accel, slot, client_fd);
 }
 
 // Lazily resolves and caches the peer IP for a connection slot in SoAConnTable.
@@ -723,7 +723,11 @@ fn reactor_accept_plain_fd(
     }
     if slot >= 0 {
         let hdr_sec = resolve_reactor_header_sec(server);
-        reactor_register_client_slot(epfd, table, leftover_pool, client_fd, slot, timer_wheel, hdr_sec);
+        if !reactor_register_client_slot(epfd, table, leftover_pool, client_fd, slot, timer_wheel, hdr_sec) {
+            reactor_cleanup_slot(epfd, table, leftover_pool, slot, slot_pool, server.pipeline);
+            total_served = core::add_sat_i64(total_served, 1);
+            return;
+        }
         let now_ms = (core::monotonic_now().as_nanos() / 1000000) as i64;
         arm_slot_phase_deadline(table, slot, now_ms, server.read_header_timeout_ms);
     } else {
