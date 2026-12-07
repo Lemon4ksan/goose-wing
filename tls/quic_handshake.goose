@@ -5,6 +5,7 @@
 namespace wing_tls;
 
 import std;
+import crypto.bignum.ed25519;
 import core;
 import rfc;
 import .internal;
@@ -28,6 +29,10 @@ namespace tls_internal = wing_tls_internal;
 
 const QUIC_TLS_MAX_TP_LEN:     i64 = 2048;
 const QUIC_TLS_MAX_HS_MSG_LEN: i64 = 24576;
+
+const QUIC_ED25519_SPKI_PREFIX: const u8[12] = [
+    0x30, 0x2A, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
 
 enum QuicSrvStage {
     WaitClientHello1,
@@ -70,13 +75,22 @@ struct QuicTlsServerSlot {
     extra_certs_der: u8[..4096][..3]           = [],
     priv_seed:       u8[32]                    = [0; 32],
     key_kind:        PrivateKeyKind            = PrivateKeyKind.Unknown,
+    cert_type:       CertificateType           = CertificateType.X509,
+    client_auth:     QuicClientAuthMode        = QuicClientAuthMode.None,
+    neg_srv_ct:      CertificateType           = CertificateType.X509,
+    neg_cli_ct:      CertificateType           = CertificateType.X509,
+    cli_off_srv_ct:  bool                      = false,
+    cli_off_cli_ct:  bool                      = false,
     rsa_key_slot:    i32                       = -1,
     rsa_key_gen:     u32                       = 0,
     pending_ch_msg:  u8[..8192]                = [],
     rx_initial_buf:  u8[..8192]                = [],
     tx_initial_buf:  u8[..4096]                = [],
-    rx_hs_buf:       u8[..1024]                = [],
+    rx_hs_buf:       u8[..16384]               = [],
     tx_hs_buf:       u8[..24576]               = [],
+    peer_spki:       u8[..512]                 = [],
+    cert_req_ctx:    u8[..255]                 = [],
+    peer_cert_body:  u8[..16384]               = [],
     ts:              Transcript                = Transcript { .. },
     ks:              tls_internal::KeySchedule = tls_internal::KeySchedule { .. },
     sec_queue:       QuicTlsSecrets[..4]       = [],
@@ -103,10 +117,13 @@ struct QuicTlsClientSlot {
     eph_pub:         u8[..65]                  = [],
     ts_to_cert:      u8[..48]                  = [],
     peer_cert_body:  u8[..24576]               = [],
+    peer_spki:       u8[..512]                 = [],
+    cert_req_ctx:    u8[..255]                 = [],
+    got_cert_req:    bool                      = false,
     rx_initial_buf:  u8[..4096]                = [],
     tx_initial_buf:  u8[..4096]                = [],
     rx_hs_buf:       u8[..24576]               = [],
-    tx_hs_buf:       u8[..1024]                = [],
+    tx_hs_buf:       u8[..16384]               = [],
     rx_app_buf:      u8[..8192]                = [],
     client_cfg:      ClientHandshakeConfig     = ClientHandshakeConfig { .. },
     ts:              Transcript                = Transcript { .. },
@@ -151,6 +168,7 @@ fn zeroize_srv_slot(slot: QuicTlsServerSlot&) {
     core::secure_zeroize_slice(slot.pending_ch_msg[..]);
     core::secure_zeroize_slice(slot.rx_initial_buf[..]);
     core::secure_zeroize_slice(slot.rx_hs_buf[..]);
+    core::secure_zeroize_slice(slot.peer_cert_body[..]);
     tls_internal::ks_zeroize(slot.ks);
     zeroize_quic_secrets_queue(slot.sec_queue);
     slot = QuicTlsServerSlot { .. };
@@ -164,6 +182,7 @@ fn zeroize_cli_slot(slot: QuicTlsClientSlot&) {
     core::secure_zeroize_slice(slot.rx_initial_buf[..]);
     core::secure_zeroize_slice(slot.rx_hs_buf[..]);
     core::secure_zeroize_slice(slot.rx_app_buf[..]);
+    core::secure_zeroize_slice(slot.peer_cert_body[..]);
     tls_internal::ks_zeroize(slot.ks);
     zeroize_quic_secrets_queue(slot.sec_queue);
     slot = QuicTlsClientSlot { .. };
@@ -352,11 +371,68 @@ fn emit_srv_hrr_initial(
     return QuicTlsStatus.Ok;
 }
 
-fn emit_srv_ee_message(slot: QuicTlsServerSlot&) -> bool {
-    var ee_ext: u8[..2320] = [];
+// Parses an RFC 8410 44-byte Ed25519 DER SubjectPublicKeyInfo into 32-byte key.
+//
+// Example:
+//   spki_der = QUIC_ED25519_SPKI_PREFIX || ed25519_pubkey
+//   returns: true, out_pk = 32-byte compressed Edwards-Y key
+fn parse_rpk_ed25519_spki(spki_der: const u8[:], out_pk: u8[32]&) -> bool {
+    guard spki_der.len == 44 else { return false; }
+    guard core::ct_eq_bytes(spki_der[0..12], QUIC_ED25519_SPKI_PREFIX[..]) else {
+        return false;
+    }
+    let pk_slice = spki_der[12..44];
+    guard bignum::ed25519_public_key(pk_slice).ok else { return false; }
+    for i in 32 { out_pk[i] = pk_slice[i]; }
+    return true;
+}
+
+// Parses RFC 7250 CertificateType list `<1..255>` extension body.
+//
+// Example:
+//   ext_data = [0x01, 0x02]
+//   returns: has_rpk = true, has_x509 = false, ok = true
+fn parse_cert_type_list_ext(ext_data: const u8[:], has_rpk: bool&, has_x509: bool&) -> bool {
+    has_rpk = false;
+    has_x509 = false;
+    guard ext_data.len >= 2 else { return false; }
+    let list_len = ext_data[0] as i64;
+    guard list_len >= 1 && core::add_sat_i64(list_len, 1) == ext_data.len else {
+        return false;
+    }
+    for i in list_len {
+        let ct = ext_data[1 + i];
+        if ct == rfc::TLS_CERT_TYPE_RAW_PUBLIC_KEY { has_rpk = true; }
+        if ct == rfc::TLS_CERT_TYPE_X509 { has_x509 = true; }
+    }
+    return true;
+}
+
+fn emit_srv_ee_optional_exts(slot: const QuicTlsServerSlot&, ee_ext: u8[..2320]&) -> bool {
     if slot.negotiated_alpn.len > 0 {
         tls_internal::encode_alpn_extension_from_csv(ee_ext, slot.negotiated_alpn[..]);
     }
+    if slot.cli_off_srv_ct {
+        let srv_ct = if slot.neg_srv_ct == CertificateType.RawPublicKey {
+            rfc::TLS_CERT_TYPE_RAW_PUBLIC_KEY
+        } else {
+            rfc::TLS_CERT_TYPE_X509
+        };
+        ee_ext.append_u16_be(rfc::TLS_EXT_SERVER_CERTIFICATE_TYPE);
+        ee_ext.append_u16_be(1);
+        guard ee_ext.try_push(srv_ct) else { return false; }
+    }
+    if slot.client_auth == QuicClientAuthMode.RequireRawPublicKey && slot.cli_off_cli_ct {
+        ee_ext.append_u16_be(rfc::TLS_EXT_CLIENT_CERTIFICATE_TYPE);
+        ee_ext.append_u16_be(1);
+        guard ee_ext.try_push(rfc::TLS_CERT_TYPE_RAW_PUBLIC_KEY) else { return false; }
+    }
+    return true;
+}
+
+fn emit_srv_ee_message(slot: QuicTlsServerSlot&) -> bool {
+    var ee_ext: u8[..2320] = [];
+    guard emit_srv_ee_optional_exts(slot, ee_ext) else { return false; }
     // RFC 9001 Section 8.2: QUIC Transport Parameters Extension - EncryptedExtensions MUST carry 0x0039.
     guard tls_internal::encode_quic_tp_extension(ee_ext, slot.local_tp[..]) else { return false; }
 
@@ -532,6 +608,62 @@ fn srv_matches_hrr_ch2(
         choice.negotiated_alpn[..] == slot.hrr_alpn[..];
 }
 
+fn negotiate_srv_rpk_cert_types(
+    slot:    QuicTlsServerSlot&,
+    entries: const ExtensionEntry[..64]&,
+) -> Alert, bool {
+    let srv_ext, has_srv_ext = find_extension(entries, rfc::TLS_EXT_SERVER_CERTIFICATE_TYPE);
+    var srv_has_rpk = false;
+    var srv_has_x509 = false;
+    if has_srv_ext {
+        guard parse_cert_type_list_ext(srv_ext, srv_has_rpk, srv_has_x509) else {
+            return Alert.DecodeError, false;
+        }
+    }
+    if slot.cert_type == CertificateType.RawPublicKey {
+        guard has_srv_ext && srv_has_rpk else { return Alert.UnsupportedCertificate, false; }
+        slot.neg_srv_ct = CertificateType.RawPublicKey;
+        slot.cli_off_srv_ct = true;
+    } else {
+        guard !has_srv_ext || srv_has_x509 else { return Alert.UnsupportedCertificate, false; }
+        slot.neg_srv_ct = CertificateType.X509;
+        slot.cli_off_srv_ct = has_srv_ext;
+    }
+
+    let cli_ext, has_cli_ext = find_extension(entries, rfc::TLS_EXT_CLIENT_CERTIFICATE_TYPE);
+    var cli_has_rpk = false;
+    var cli_has_x509 = false;
+    if has_cli_ext {
+        guard parse_cert_type_list_ext(cli_ext, cli_has_rpk, cli_has_x509) else {
+            return Alert.DecodeError, false;
+        }
+    }
+    if slot.client_auth == QuicClientAuthMode.RequireRawPublicKey {
+        guard has_cli_ext && cli_has_rpk else { return Alert.UnsupportedCertificate, false; }
+        slot.neg_cli_ct = CertificateType.RawPublicKey;
+        slot.cli_off_cli_ct = true;
+    }
+    return Alert.CloseNotify, true;
+}
+
+fn eval_srv_ch_cert_extensions(slot: QuicTlsServerSlot&, ch_msg: const u8[:]) -> Alert, bool {
+    var dummy_sid: u8[..32]             = [];
+    var entries:   ExtensionEntry[..64] = [];
+    let _, ok_pre = tls_internal::decode_ch_server_preamble(ch_msg, dummy_sid, entries);
+    if !ok_pre {
+        return Alert.DecodeError, false;
+    }
+    guard slot.has_creds || !slot.defer_sni else { return Alert.CloseNotify, true; }
+    return negotiate_srv_rpk_cert_types(slot, entries);
+}
+
+fn resolve_srv_req_sig_scheme(slot: const QuicTlsServerSlot&) -> u16 {
+    if slot.cert_type == CertificateType.RawPublicKey {
+        return rfc::SIG_SCHEME_ED25519;
+    }
+    return tls_internal::detect_cert_sig_scheme(slot.cert_der[..]);
+}
+
 fn eval_srv_ch_choice(
     slot:       const QuicTlsServerSlot&,
     ch_msg:     const u8[:],
@@ -539,7 +671,7 @@ fn eval_srv_ch_choice(
 ) -> Alert, bool {
     var req_sig: u16 = 0;
     if slot.has_creds {
-        req_sig = tls_internal::detect_cert_sig_scheme(slot.cert_der[..]);
+        req_sig = resolve_srv_req_sig_scheme(slot);
         guard req_sig != 0 else {
             return Alert.InternalError, false;
         }
@@ -577,11 +709,28 @@ fn eval_srv_ch_choice(
     return Alert.CloseNotify, true;
 }
 
+fn eval_srv_ch_full(
+    slot:       QuicTlsServerSlot&,
+    ch_msg:     const u8[:],
+    out_choice: tls_internal::ServerClientHelloChoice&,
+) -> Alert, bool {
+    let ct_alert, ok_ct = eval_srv_ch_cert_extensions(slot, ch_msg);
+    let fail_a, ok_ch = eval_srv_ch_choice(slot, ch_msg, out_choice);
+    guard ok_ch else {
+        if !ok_ct && (fail_a == Alert.HandshakeFailure || fail_a == Alert.CloseNotify) {
+            return ct_alert, false;
+        }
+        return fail_a, false;
+    }
+    guard ok_ct else { return ct_alert, false; }
+    return Alert.CloseNotify, true;
+}
+
 fn process_srv_ch_msg(slot: QuicTlsServerSlot&, ch_msg: const u8[:]) -> QuicTlsStatus {
     var choice = tls_internal::ServerClientHelloChoice { .. };
     defer tls_internal::zeroize_server_ch_choice(choice);
 
-    let fail_a, ok_ch = eval_srv_ch_choice(slot, ch_msg, choice);
+    let fail_a, ok_ch = eval_srv_ch_full(slot, ch_msg, choice);
     guard ok_ch else { return quic_srv_fail(slot, fail_a); }
 
     if slot.stage == QuicSrvStage.WaitClientHello2 {
@@ -828,6 +977,45 @@ fn quic_tls_server_set_credentials_pem(
     return process_srv_ch_msg(slot, pending[..]);
 }
 
+// Configures Ed25519 RFC 7250 Raw Public Key credentials on `srv` eagerly or on `NeedSniCredentials`.
+fn quic_tls_server_set_credentials_rpk(
+    srv:         QuicTlsServer&,
+    spki_der:    const u8[:],
+    priv_seed:   const u8[32]&,
+    client_auth: QuicClientAuthMode = QuicClientAuthMode.None,
+) -> bool {
+    let idx = lookup_live_srv_slot_idx(srv);
+    guard idx >= 0 else { return false; }
+    let slot .= g_quic_tls_srv_slots[idx];
+    guard slot.stage == QuicSrvStage.WaitClientHello1 || slot.stage == QuicSrvStage.WaitSniCredentials else {
+        return false;
+    }
+    var spki_pk: u8[32] = [0; 32];
+    guard parse_rpk_ed25519_spki(spki_der, spki_pk) else { return false; }
+    let derived_pk = core::ed25519_public_key(priv_seed);
+    guard core::ct_eq_bytes(spki_pk[..], derived_pk[..]) else { return false; }
+
+    release_quic_srv_signing_creds(slot);
+    guard slot.cert_der.try_set(spki_der) else { return false; }
+    slot.priv_seed = priv_seed;
+    slot.key_kind = PrivateKeyKind.Ed25519;
+    slot.cert_type = CertificateType.RawPublicKey;
+    slot.client_auth = client_auth;
+    slot.has_creds = true;
+    if slot.stage == QuicSrvStage.WaitSniCredentials && slot.pending_ch_msg.len >= 4 {
+        var pending: u8[..8192] = [];
+        defer {
+            core::secure_zeroize_slice(pending[..]);
+            core::secure_zeroize_slice(slot.pending_ch_msg[..]);
+            slot.pending_ch_msg.clear();
+        };
+        guard pending.try_set(slot.pending_ch_msg[..]) else { return false; }
+        slot.stage = QuicSrvStage.WaitClientHello1;
+        return process_srv_ch_msg(slot, pending[..]) != QuicTlsStatus.AlertError;
+    }
+    return true;
+}
+
 // Drains outbound server CRYPTO stream bytes at `level` into `out`, returning bytes appended.
 fn quic_tls_server_drain_crypto(
     srv:   QuicTlsServer&,
@@ -896,6 +1084,57 @@ fn generate_cli_keypair(slot: QuicTlsClientSlot&, group: u16) -> bool {
 // Example:
 //   server_name = "h3.example.test", alpn_csv = "h3", local_tp = [0x01, 0x01, 0x00]
 //   returns: true, ext = [0x00, 0x2B, ...]
+fn encode_quic_ch_rpk_extensions(slot: const QuicTlsClientSlot&, ext: u8[..3500]&) -> bool {
+    if slot.client_cfg.client_cert_type == CertificateType.RawPublicKey {
+        let cli_rpk: u8[6] = [0x00, 0x13, 0x00, 0x02, 0x01, rfc::TLS_CERT_TYPE_RAW_PUBLIC_KEY];
+        guard ext.try_append(cli_rpk[..]) else { return false; }
+    }
+    if slot.client_cfg.server_cert_type == CertificateType.RawPublicKey {
+        let srv_rpk: u8[6] = [0x00, 0x14, 0x00, 0x02, 0x01, rfc::TLS_CERT_TYPE_RAW_PUBLIC_KEY];
+        guard ext.try_append(srv_rpk[..]) else { return false; }
+    }
+    return true;
+}
+
+fn validate_ee_rpk_cert_types(entries: const ExtensionEntry[..64]&, cert_offer: QuicCertTypeOffer) -> Alert, bool {
+    if cert_offer.offered_srv_rpk {
+        let srv_ct, has_srv_ct = find_extension(entries, rfc::TLS_EXT_SERVER_CERTIFICATE_TYPE);
+        guard has_srv_ct && srv_ct.len == 1 && srv_ct[0] == rfc::TLS_CERT_TYPE_RAW_PUBLIC_KEY else {
+            return Alert.UnsupportedCertificate, false;
+        }
+    }
+    let cli_ct, has_cli_ct = find_extension(entries, rfc::TLS_EXT_CLIENT_CERTIFICATE_TYPE);
+    if has_cli_ct {
+        guard cert_offer.offered_cli_rpk &&
+            cli_ct.len == 1 &&
+            cli_ct[0] == rfc::TLS_CERT_TYPE_RAW_PUBLIC_KEY else {
+            return Alert.UnsupportedCertificate, false;
+        }
+    }
+    return Alert.CloseNotify, true;
+}
+
+fn encode_quic_ch_trailing_exts(slot: const QuicTlsClientSlot&, cookie: const u8[:], ext: u8[..3500]&) -> bool {
+    let sni = slot.client_cfg.server_name[..];
+    if slot.client_cfg.sni_mode == TlsSniMode.SendIfValid && tls_internal::validate_sni_host_bytes(sni) {
+        ext.append_u16_be(rfc::TLS_EXT_SERVER_NAME);
+        let list_len = core::add_sat_i64(sni.len, 3) as u16;
+        ext.append_u16_be(core::add_sat_u64(list_len, 2) as u16);
+        ext.append_u16_be(list_len);
+        guard ext.try_push(0) else { return false; }
+        ext.append_u16_be(sni.len as u16);
+        guard ext.try_append(sni) else { return false; }
+    }
+    guard encode_quic_ch_rpk_extensions(slot, ext) else { return false; }
+    if slot.alpn_csv.len > 0 {
+        tls_internal::encode_alpn_extension_from_csv(ext, slot.alpn_csv[..]);
+    }
+    if cookie.len > 0 {
+        guard tls_internal::serialize_cookie_extension(ext, cookie) else { return false; }
+    }
+    return tls_internal::encode_quic_tp_extension(ext, slot.local_tp[..]);
+}
+
 fn encode_quic_ch_extensions(
     slot:   const QuicTlsClientSlot&,
     cookie: const u8[:],
@@ -930,23 +1169,7 @@ fn encode_quic_ch_extensions(
         guard ext.try_append(empty_ks[..]) else { return false; }
     }
 
-    let sni = slot.client_cfg.server_name[..];
-    if tls_internal::validate_sni_host_bytes(sni) {
-        ext.append_u16_be(rfc::TLS_EXT_SERVER_NAME);
-        let list_len = core::add_sat_i64(sni.len, 3) as u16;
-        ext.append_u16_be(core::add_sat_u64(list_len, 2) as u16);
-        ext.append_u16_be(list_len);
-        guard ext.try_push(0) else { return false; }
-        ext.append_u16_be(sni.len as u16);
-        guard ext.try_append(sni) else { return false; }
-    }
-    if slot.alpn_csv.len > 0 {
-        tls_internal::encode_alpn_extension_from_csv(ext, slot.alpn_csv[..]);
-    }
-    if cookie.len > 0 {
-        guard tls_internal::serialize_cookie_extension(ext, cookie) else { return false; }
-    }
-    return tls_internal::encode_quic_tp_extension(ext, slot.local_tp[..]);
+    return encode_quic_ch_trailing_exts(slot, cookie, ext);
 }
 
 // Builds an RFC 9001 QUIC ClientHello handshake message with 0-byte legacy_session_id and extension 0x0039.
@@ -977,6 +1200,27 @@ fn build_quic_client_hello_msg(
     return tls_internal::frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, pay[..], out_msg);
 }
 
+// Decodes EncryptedExtensions entries and validates solicited + RFC 7250 cert types.
+//
+// Example:
+//   ee_body = [0x00, 0x07, ...], cert_offer = QuicCertTypeOffer { .. }
+//   returns: Alert.CloseNotify, true
+fn decode_ee_solicited_and_rpk(
+    ee_body:          const u8[:],
+    offered_alpn_csv: const u8[:],
+    sni_state:        SniOfferState,
+    cert_offer:       QuicCertTypeOffer,
+    entries:          ExtensionEntry[..64]&,
+) -> Alert, bool {
+    guard parse_extensions_block(ee_body, entries) else { return Alert.DecodeError, false; }
+    guard tls_internal::validate_ee_solicited_extensions(
+        entries, offered_alpn_csv, sni_state, false, QuicExtensionMode.Quic, cert_offer,
+    ) else {
+        return Alert.UnsupportedExtension, false;
+    }
+    return validate_ee_rpk_cert_types(entries, cert_offer);
+}
+
 // Parses and validates QUIC EncryptedExtensions, extracting 0x0039 peer transport parameters and ALPN.
 //
 // Example:
@@ -986,6 +1230,7 @@ fn parse_quic_encrypted_extensions(
     ee_body:          const u8[:],
     offered_alpn_csv: const u8[:],
     sni_state:        SniOfferState,
+    cert_offer:       QuicCertTypeOffer,
     out_alpn:         u8[..255]&,
     out_tp:           u8[..2048]&,
 ) -> Alert, bool {
@@ -998,12 +1243,10 @@ fn parse_quic_encrypted_extensions(
     };
 
     var entries: ExtensionEntry[..64] = [];
-    guard parse_extensions_block(ee_body, entries) else { return Alert.DecodeError, false; }
-    guard tls_internal::validate_ee_solicited_extensions(
-        entries, offered_alpn_csv, sni_state, false, QuicExtensionMode.Quic,
-    ) else {
-        return Alert.UnsupportedExtension, false;
-    }
+    let ee_alert, ok_ee = decode_ee_solicited_and_rpk(
+        ee_body, offered_alpn_csv, sni_state, cert_offer, entries,
+    );
+    guard ok_ee else { return ee_alert, false; }
 
     let tp_data, has_tp = find_extension(entries, rfc::TLS_EXT_QUIC_TRANSPORT_PARAMETERS);
     // RFC 9001 Section 8.2: QUIC Transport Parameters Extension - EncryptedExtensions MUST carry 0x0039.
@@ -1160,20 +1403,34 @@ fn process_cli_initial(slot: QuicTlsClientSlot&, data: const u8[:]) -> QuicTlsSt
     return install_cli_handshake_secrets(slot, sh_msg[..], sh);
 }
 
+// Parses EncryptedExtensions into `slot.negotiated_alpn` and `slot.peer_tp` using slot policy.
+//
+// Example:
+//   body = ee_payload, slot = QuicTlsClientSlot { .. }
+//   returns: Alert.CloseNotify, true
+fn parse_cli_ee_for_slot(slot: QuicTlsClientSlot&, body: const u8[:]) -> Alert, bool {
+    let sni_state = if slot.client_cfg.sni_mode == TlsSniMode.SendIfValid &&
+        slot.client_cfg.server_name.len > 0 {
+        SniOfferState.Offered
+    } else {
+        SniOfferState.Omitted
+    };
+    let cert_offer = QuicCertTypeOffer {
+        offered_srv_rpk: slot.client_cfg.server_cert_type == CertificateType.RawPublicKey,
+        offered_cli_rpk: slot.client_cfg.client_cert_type == CertificateType.RawPublicKey,
+    };
+    return parse_quic_encrypted_extensions(
+        body, slot.alpn_csv[..], sni_state, cert_offer, slot.negotiated_alpn, slot.peer_tp,
+    );
+}
+
 fn step_cli_ee_or_cert(slot: QuicTlsClientSlot&, msg_type: u8, msg_slice: const u8[:]) -> QuicTlsStatus {
     let body = msg_slice[4..];
     if slot.stage == QuicCliStage.WaitEE {
         guard msg_type == rfc::TLS_HS_ENCRYPTED_EXTENSIONS else {
             return quic_cli_fail(slot, Alert.UnexpectedMessage);
         }
-        let sni_state = if slot.client_cfg.server_name.len > 0 {
-            SniOfferState.Offered
-        } else {
-            SniOfferState.Omitted
-        };
-        let ee_alert, ok_ee = parse_quic_encrypted_extensions(
-            body, slot.alpn_csv[..], sni_state, slot.negotiated_alpn, slot.peer_tp,
-        );
+        let ee_alert, ok_ee = parse_cli_ee_for_slot(slot, body);
         guard ok_ee else { return quic_cli_fail(slot, ee_alert); }
         tls_internal::transcript_update(slot.ts, msg_slice);
         slot.stage = QuicCliStage.WaitCert;
@@ -1365,6 +1622,7 @@ fn quic_tls_client_open(
     let idx, gen = alloc_quic_cli_slot(preferred_group, key_share_mode);
     let slot .= g_quic_tls_cli_slots[idx];
     slot.client_cfg.use_system_roots = trust_pem.len == 0;
+    slot.client_cfg.verify_mode = verify_mode;
     slot.client_cfg.insecure_skip_verify = verify_mode == QuicClientVerifyMode.InsecureSkipVerify;
     tls_internal::decode_alpn_wire_to_csv(alpn_wire, slot.alpn_csv);
 
