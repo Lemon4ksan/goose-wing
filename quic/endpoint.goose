@@ -2810,6 +2810,32 @@ fn mp_has_other_available_active_path(mp: const QuicMultipathState&, skip_pid: u
     return false;
 }
 
+inline fn try_encode_unframed_dgram(
+    cslot:     QuicEpConnSlot&,
+    d_idx:     i64,
+    max_dgram: u64,
+    plain:     u8[..1500]&,
+    max_plain: u64,
+    ack_el:    bool&,
+) -> bool {
+    let item .= cslot.pending_dgram_tx[d_idx];
+    let rlen = calc_ep_dgram_wire_len(item.data.len, false);
+    guard rlen <= max_dgram else { return false; }
+    // RFC 9001 §5.4.2 & RFC 9221 §3: Prepend PADDING before empty 0x30 so sealing adds no trailing bytes.
+    let need_pad = plain.len == 0 && item.data.len == 0;
+    let total_rlen = if need_pad { core::add_sat_u64(rlen, 1) } else { rlen };
+    guard core::add_sat_u64(plain.len as u64, total_rlen) <= max_plain else { return false; }
+    let mark = plain.len;
+    guard (!need_pad || plain.try_push(0)) && encode_datagram_frame(item.data[..], plain, false) else {
+        plain.resize(mark);
+        return false;
+    }
+    core::secure_zeroize_slice(item.data[..]);
+    cslot.pending_dgram_tx.remove_at(d_idx);
+    ack_el = true;
+    return true;
+}
+
 fn try_encode_one_pending_dgram(
     cslot:      QuicEpConnSlot&,
     d_idx:      i64,
@@ -2845,12 +2871,7 @@ fn try_encode_one_pending_dgram(
         ack_el = true;
         return 1;
     }
-    let rlen = calc_ep_dgram_wire_len(item.data.len, false);
-    if rlen <= max_dgram && core::add_sat_u64(plen, rlen) <= max_plain
-        && encode_datagram_frame(item.data[..], plain, false) {
-        core::secure_zeroize_slice(item.data[..]);
-        cslot.pending_dgram_tx.remove_at(d_idx);
-        ack_el = true;
+    if try_encode_unframed_dgram(cslot, d_idx, max_dgram, plain, max_plain, ack_el) {
         return 2;
     }
     return 0;
@@ -2890,15 +2911,16 @@ inline fn encode_ep_app_tail_frames(
             c_idx, cslot.conn_id, pn, plain, max_plain, out_ack_el,
         );
     }
-    if in_flight < cslot.conn.bbr.cwnd_bytes {
-        encode_ep_pending_dgrams(cslot, 0, plain, max_plain, out_ack_el);
-    }
+    // Emit PING before length-less 0x30 DATAGRAM frames so nothing trails 0x30 (RFC 9221 §3).
     if cslot.ping_probe_pending
         && cslot.ping_probe_space == PnSpaceId.ApplicationData && (plain.len as u64) < max_plain {
         if encode_ping_frame(plain) {
             cslot.ping_probe_pending = false;
             out_ack_el = true;
         }
+    }
+    if in_flight < cslot.conn.bbr.cwnd_bytes {
+        encode_ep_pending_dgrams(cslot, 0, plain, max_plain, out_ack_el);
     }
 }
 

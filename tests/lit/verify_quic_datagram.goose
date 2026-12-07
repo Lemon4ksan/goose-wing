@@ -236,6 +236,20 @@ fn test_datagram_tp_bounds_caps_and_rejection() {
     pump_dgram_pair(ep_c, st_c, ep_s, st_s, now_ns);
     assert(st_c.rx_count == 1 && core::ct_eq_bytes(st_c.last_data[..], "ping"));
 
+    // Simulate lost datagram packet -> PTO sets ping_probe_pending -> PING must precede 0x30.
+    assert(quic::quic_endpoint_send_datagram(ep_s, st_s.srv_cid, "drop"));
+    var drop_pkt:  u8[..1500] = [];
+    var drop_ip:   u8[..64]   = [];
+    var drop_port: u16        = 0;
+    assert(quic::quic_endpoint_poll_transmit(ep_s, now_ns, drop_pkt, drop_ip, drop_port));
+    let pto_dl = quic::quic_endpoint_next_timeout_ns(ep_s);
+    assert(pto_dl > 0);
+    now_ns = pto_dl + 1000;
+    quic::quic_endpoint_on_timeout(ep_s, now_ns);
+    assert(quic::quic_endpoint_send_datagram(ep_s, st_s.srv_cid, "ping"));
+    pump_dgram_pair(ep_c, st_c, ep_s, st_s, now_ns);
+    assert(st_c.rx_count == 2 && !st_c.closed && core::ct_eq_bytes(st_c.last_data[..], "ping"));
+
     // 2. Bounded TX queue (cap 16) and bounded unpolled DatagramReceived event queue (cap 32).
     let seed_c2: u8[32] = [0x55; 32];
     let seed_s2: u8[32] = [0x66; 32];
@@ -276,9 +290,35 @@ fn test_datagram_tp_bounds_caps_and_rejection() {
     assert(!res.handled && conn.close_code == rfc::QUIC_ERR_PROTOCOL_VIOLATION);
 }
 
+fn test_datagram_min_size_empty_0x30() {
+    // Regression: peer_max_datagram_frame_size == 1 with empty "" emits [0x00, 0x30], no trailing PADDING.
+    let seed_c: u8[32] = [0x77; 32];
+    let seed_s: u8[32] = [0x88; 32];
+    var ep_c = quic::QuicEndpoint { .. };
+    var ep_s = quic::QuicEndpoint { .. };
+    var tls_cli = tls::ClientHandshakeConfig { .. };
+    setup_dgram_rpk_endpoints(seed_c, seed_s, 1, 0, ep_c, ep_s, tls_cli);
+    defer quic::quic_endpoint_close(ep_c);
+    defer quic::quic_endpoint_close(ep_s);
+
+    var now_ns: u64 = 3000000000;
+    let cid_c, ok_d = quic::quic_endpoint_dial(ep_c, "127.0.0.2", 5102, ALPN_DGRAM_P2P, tls_cli, now_ns);
+    assert(ok_d && cid_c > 0);
+    var st_c = DgramStats { .. };
+    var st_s = DgramStats { .. };
+    pump_dgram_pair(ep_c, st_c, ep_s, st_s, now_ns);
+    assert(st_c.cli_hs && st_s.srv_hs);
+
+    assert(!quic::quic_endpoint_send_datagram(ep_s, st_s.srv_cid, "a"));
+    assert(quic::quic_endpoint_send_datagram(ep_s, st_s.srv_cid, ""));
+    pump_dgram_pair(ep_c, st_c, ep_s, st_s, now_ns);
+    assert(st_c.rx_count == 1 && st_c.last_len == 0 && !st_c.closed);
+}
+
 fn main() {
     test_datagram_tp_and_frame_codecs();
     test_live_endpoint_datagram_exchange();
     test_datagram_tp_bounds_caps_and_rejection();
+    test_datagram_min_size_empty_0x30();
     print("CHECK_QUIC_DATAGRAM_OK\n");
 }
