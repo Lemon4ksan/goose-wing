@@ -22,16 +22,24 @@ const ED25519_SPKI_PFX: const u8[12] = [
 ];
 
 struct EpTestStats {
-    cli_hs:        bool     = false,
-    srv_hs:        bool     = false,
-    cli_cid:       u64      = 0,
-    srv_cid:       u64      = 0,
-    need_cred:     u32      = 0,
-    need_cred_cid: u64      = 0,
-    closed:        u32      = 0,
-    rx_stream:     u64      = 0,
-    rx_fin:        bool     = false,
-    rx_buf:        u8[..64] = [],
+    cli_hs:        bool       = false,
+    srv_hs:        bool       = false,
+    cli_cid:       u64        = 0,
+    srv_cid:       u64        = 0,
+    need_cred:     u32        = 0,
+    need_cred_cid: u64        = 0,
+    closed:        u32        = 0,
+    cli_closed:    bool       = false,
+    srv_closed:    bool       = false,
+    cli_err:       u64        = 0,
+    srv_err:       u64        = 0,
+    cli_has_alert: bool       = false,
+    srv_has_alert: bool       = false,
+    cli_alert:     tls::Alert = tls::Alert.InternalError,
+    srv_alert:     tls::Alert = tls::Alert.InternalError,
+    rx_stream:     u64        = 0,
+    rx_fin:        bool       = false,
+    rx_buf:        u8[..64]   = [],
 }
 
 fn make_ed25519_spki(seed: const u8[32]&, out_spki: u8[44]&) {
@@ -105,6 +113,17 @@ fn drain_ep_events(
             }
         } else if ev.kind == quic::QuicEndpointEventKind.ConnectionClosed {
             stats.closed += 1;
+            if ev.is_client {
+                stats.cli_closed = true;
+                stats.cli_err = ev.error_code;
+                stats.cli_has_alert = ev.has_tls_alert;
+                stats.cli_alert = ev.tls_alert;
+            } else {
+                stats.srv_closed = true;
+                stats.srv_err = ev.error_code;
+                stats.srv_has_alert = ev.has_tls_alert;
+                stats.srv_alert = ev.tls_alert;
+            }
         }
     }
 }
@@ -294,8 +313,124 @@ fn test_deferred_rpk_timeout_and_close() {
     }
 }
 
+fn test_retry_flow() {
+    let seed_c: u8[32] = [0x55; 32];
+    let seed_s: u8[32] = [0x66; 32];
+    var spki_c: u8[44] = [0; 44];
+    var spki_s: u8[44] = [0; 44];
+    make_ed25519_spki(seed_c, spki_c);
+    make_ed25519_spki(seed_s, spki_s);
+
+    let cfg_c = make_rpk_ep_config(seed_c, spki_c);
+    var cfg_s = make_rpk_ep_config(seed_s, spki_s);
+    cfg_s.enable_retry = true;
+    var ep_c, ok_c = quic::quic_endpoint_open(cfg_c);
+    var ep_s, ok_s = quic::quic_endpoint_open(cfg_s);
+    assert(ok_c && ok_s);
+    defer quic::quic_endpoint_close(ep_c);
+    defer quic::quic_endpoint_close(ep_s);
+
+    var now_ns: u64 = 3000000000;
+    let tls_cs = make_rpk_tls_cfg(seed_c, spki_c, spki_s);
+    let cid_c, ok_d = quic::quic_endpoint_dial(ep_c, "127.0.0.1", 6002, ALPN_IROH_P2P, tls_cs, now_ns);
+    assert(ok_d && cid_c > 0);
+
+    var pkt:      u8[..1500] = [];
+    var dst_ip:   u8[..64]   = [];
+    var dst_port: u16        = 0;
+    assert(quic::quic_endpoint_poll_transmit(ep_c, now_ns, pkt, dst_ip, dst_port));
+    assert(quic::quic_endpoint_feed_datagram(ep_s, pkt[..], "127.0.0.1", 6001, now_ns));
+
+    var retry_pkt: u8[..1500] = [];
+    assert(quic::quic_endpoint_poll_transmit(ep_s, now_ns, retry_pkt, dst_ip, dst_port));
+    assert((retry_pkt[0] & 0xF0) == 0xF0);
+
+    var bad_retry: u8[..1500] = [];
+    assert(bad_retry.try_set(retry_pkt[..]));
+    let last_i = bad_retry.len - 1;
+    bad_retry[last_i] = bad_retry[last_i] ^ 0xFF;
+    assert(!quic::quic_endpoint_feed_datagram(ep_c, bad_retry[..], "127.0.0.1", 6002, now_ns));
+    assert(quic::quic_endpoint_feed_datagram(ep_c, retry_pkt[..], "127.0.0.1", 6002, now_ns));
+
+    var init2: u8[..1500] = [];
+    assert(quic::quic_endpoint_poll_transmit(ep_c, now_ns, init2, dst_ip, dst_port));
+    assert(init2.len >= 1200);
+    assert(quic::quic_endpoint_feed_datagram(ep_s, init2[..], "127.0.0.1", 6001, now_ns));
+
+    var st_c = EpTestStats { .. };
+    var st_s = EpTestStats { .. };
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 6001, ep_s, st_s, "127.0.0.1", 6002, now_ns);
+    assert(st_c.cli_hs && st_s.srv_hs);
+    verify_peer_identity_and_alpn(ep_c, st_c.cli_cid, spki_s);
+    verify_peer_identity_and_alpn(ep_s, st_s.srv_cid, spki_c);
+}
+
+fn test_bad_certificate_alert() {
+    let seed_c:     u8[32] = [0x71; 32];
+    let seed_s:     u8[32] = [0x72; 32];
+    let seed_wrong: u8[32] = [0x73; 32];
+    var spki_c:     u8[44] = [0; 44];
+    var spki_s:     u8[44] = [0; 44];
+    var spki_wrong: u8[44] = [0; 44];
+    make_ed25519_spki(seed_c, spki_c);
+    make_ed25519_spki(seed_s, spki_s);
+    make_ed25519_spki(seed_wrong, spki_wrong);
+
+    let cfg_c = make_rpk_ep_config(seed_c, spki_c);
+    let cfg_s = make_rpk_ep_config(seed_s, spki_s);
+    var ep_c, ok_c = quic::quic_endpoint_open(cfg_c);
+    var ep_s, ok_s = quic::quic_endpoint_open(cfg_s);
+    assert(ok_c && ok_s);
+    defer quic::quic_endpoint_close(ep_c);
+    defer quic::quic_endpoint_close(ep_s);
+
+    var now_ns: u64 = 4000000000;
+    let tls_cs = make_rpk_tls_cfg(seed_c, spki_c, spki_wrong);
+    let _, ok_d = quic::quic_endpoint_dial(ep_c, "127.0.0.1", 7002, ALPN_IROH_P2P, tls_cs, now_ns);
+    assert(ok_d);
+
+    var st_c = EpTestStats { .. };
+    var st_s = EpTestStats { .. };
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 7001, ep_s, st_s, "127.0.0.1", 7002, now_ns);
+    assert(!st_c.cli_hs && st_c.cli_closed && st_c.cli_has_alert);
+    assert(st_c.cli_alert == tls::Alert.BadCertificate && st_c.cli_err == 0x012A);
+}
+
+fn test_alpn_mismatch_alert() {
+    let seed_c: u8[32] = [0x81; 32];
+    let seed_s: u8[32] = [0x82; 32];
+    var spki_c: u8[44] = [0; 44];
+    var spki_s: u8[44] = [0; 44];
+    make_ed25519_spki(seed_c, spki_c);
+    make_ed25519_spki(seed_s, spki_s);
+
+    let cfg_c = make_rpk_ep_config(seed_c, spki_c);
+    let cfg_s = make_rpk_ep_config(seed_s, spki_s);
+    var ep_c, ok_c = quic::quic_endpoint_open(cfg_c);
+    var ep_s, ok_s = quic::quic_endpoint_open(cfg_s);
+    assert(ok_c && ok_s);
+    defer quic::quic_endpoint_close(ep_c);
+    defer quic::quic_endpoint_close(ep_s);
+
+    var now_ns: u64 = 5000000000;
+    let tls_cs = make_rpk_tls_cfg(seed_c, spki_c, spki_s);
+    let _, ok_d = quic::quic_endpoint_dial(ep_c, "127.0.0.1", 8002, "\x08other/p2", tls_cs, now_ns);
+    assert(ok_d);
+
+    var st_c = EpTestStats { .. };
+    var st_s = EpTestStats { .. };
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 8001, ep_s, st_s, "127.0.0.1", 8002, now_ns);
+    assert(!st_s.srv_hs && st_s.srv_closed && st_s.srv_has_alert);
+    assert(st_s.srv_alert == tls::Alert.NoApplicationProtocol && st_s.srv_err == 0x0178);
+    assert(st_c.cli_closed && st_c.cli_has_alert);
+    assert(st_c.cli_alert == tls::Alert.NoApplicationProtocol && st_c.cli_err == 0x0178);
+}
+
 fn main() {
     test_concurrent_mutual_dial_and_parity();
     test_deferred_rpk_timeout_and_close();
+    test_retry_flow();
+    test_bad_certificate_alert();
+    test_alpn_mismatch_alert();
     print("CHECK_QUIC_ENDPOINT_OK\n");
 }

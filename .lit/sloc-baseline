@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 453 179089 126339 1428575 15218 -1 1080
+TOTAL 453 179250 126449 1430069 15218 -1 1080
 DIR . 8 500 505 2658 48 0
 DIR auth 24 5884 4684 48110 633 31
 DIR cli 6 2348 1828 19037 119 30
@@ -15,7 +15,7 @@ DIR http2 9 5010 3379 37631 370 21
 DIR http3 10 7025 4851 51645 443 46
 DIR net 42 17654 12582 141398 1278 100
 DIR proxy 7 5266 3342 38383 260 14
-DIR quic 19 12345 8101 93907 918 81
+DIR quic 19 12506 8211 95401 918 81
 DIR realtime 10 4650 3295 36510 546 49
 DIR rfc 11 2806 1654 28562 345 12
 DIR security 14 4596 3330 36462 405 39
@@ -228,7 +228,7 @@ FILE quic/conn_crypto_internal.goose 918 645 7514 50 70 -1 8
 FILE quic/conn_internal.goose 882 577 7007 22 65 -1 14
 FILE quic/connection.goose 536 285 3915 30 53 -1 2
 FILE quic/dplpmtud.goose 116 90 815 29 78 -1 0
-FILE quic/endpoint.goose 2167 1353 16757 44 62 -1 7
+FILE quic/endpoint.goose 2328 1463 18251 44 63 -1 7
 FILE quic/endpoint_core_internal.goose 1471 857 10917 18 58 -1 1
 FILE quic/flow_control.goose 219 130 1298 40 59 -1 3
 FILE quic/frames.goose 513 321 3785 84 63 -1 0

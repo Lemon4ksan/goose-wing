@@ -33,10 +33,13 @@ namespace tls = wing_tls;
 
 // ---- Public Endpoint Limits & Types ----------------------------------------
 
-const QUIC_EP_CID_LEN:           i64 = 8;
-const QUIC_EP_SHORT_PKT_MIN_LEN: i64 = 9;
-const QUIC_EP_MAX_ENDPOINTS:     i64 = 256;
-const QUIC_EP_MAX_CONNS_CAP:     i32 = 1024;
+const QUIC_EP_CID_LEN:             i64 = 8;
+const QUIC_EP_SHORT_PKT_MIN_LEN:   i64 = 9;
+const QUIC_EP_MAX_ENDPOINTS:       i64 = 256;
+const QUIC_EP_MAX_CONNS_CAP:       i32 = 1024;
+const QUIC_EP_CRYPTO_ERROR_MAX:    u64 = 0x01FF; // RFC 9000 §20.1 TLS alert range 0x0100..0x01FF
+const QUIC_EP_RETRY_TOKEN_VERSION: u8  = 1;      // Stateless Retry token format version
+const QUIC_EP_RETRY_MAX_AGE_NS:    u64 = 10000000000; // RFC 9000 §8.1.3 bounded Retry token lifetime
 
 enum QuicEndpointCredsKind {
     None,
@@ -55,6 +58,7 @@ struct QuicEndpointCreds {
 
 struct QuicEndpointConfig {
     accept_incoming: bool              = true,
+    enable_retry:    bool              = false,
     max_conns:       i32               = 64,
     idle_timeout_ms: u64               = 30000,
     alpn_wire:       u8[..255]         = [],
@@ -111,6 +115,7 @@ struct QuicEpEndpointSlot {
     active:                    bool                   = false,
     generation:                u64                    = 0,
     accept_incoming:           bool                   = true,
+    enable_retry:              bool                   = false,
     max_conns:                 i32                    = 64,
     active_conns:              u32                    = 0,
     idle_timeout_ms:           u64                    = 30000,
@@ -121,6 +126,7 @@ struct QuicEpEndpointSlot {
     tx_rr_cursor:              i64                    = 0,
     stateless_tx:              QuicEpStatelessTx[..4] = [],
     reset_secret:              u8[32]                 = [0; 32],
+    retry_secret:              u8[16]                 = [0; 16],
     stateless_reset_window_ns: u64                    = 0,
     stateless_reset_count:     u32                    = 0,
 }
@@ -135,6 +141,7 @@ struct QuicEpConnSlot {
     tls_srv:                     tls::QuicTlsServer   = tls::QuicTlsServer { .. },
     peer_ip:                     u8[..64]             = [],
     peer_port:                   u16                  = 0,
+    retry_scid:                  u8[..20]             = [],
     client_dcid_locked:          bool                 = false,
     peer_tp_applied:             bool                 = false,
     need_creds:                  bool                 = false,
@@ -422,6 +429,7 @@ fn build_ep_local_tp(
     idle_timeout_ms: u64,
     reset_token:     const u8[16]&,
     out_tp:          u8[..2048]&,
+    retry_scid:      const u8[:] = "",
 ) -> bool {
     out_tp.clear();
     let win = quic_internal::QUIC_EP_DEFAULT_WINDOW;
@@ -441,6 +449,9 @@ fn build_ep_local_tp(
     };
     if is_server {
         guard tp.original_destination_connection_id.try_set(odcid) else { return false; }
+        if retry_scid.len > 0 {
+            guard tp.retry_source_connection_id.try_set(retry_scid) else { return false; }
+        }
     }
     guard tp.initial_source_connection_id.try_set(iscid) else { return false; }
     return encode_transport_params(tp, is_server, out_tp);
@@ -485,7 +496,8 @@ fn close_ep_conn_with_error(
     }
 }
 
-fn validate_ep_peer_tp_cids(conn: const QuicConnection&, tp: const QuicTransportParams&) -> bool {
+fn validate_ep_peer_tp_cids(cslot: const QuicEpConnSlot&, tp: const QuicTransportParams&) -> bool {
+    let conn .= cslot.conn;
     guard core::ct_eq_bytes(tp.initial_source_connection_id[..], conn.dcid[..]) else {
         return false;
     }
@@ -495,7 +507,7 @@ fn validate_ep_peer_tp_cids(conn: const QuicConnection&, tp: const QuicTransport
         }
         if conn.retry_received {
             return tp.retry_source_connection_id.len > 0
-                && core::ct_eq_bytes(tp.retry_source_connection_id[..], conn.dcid[..]);
+                && core::ct_eq_bytes(tp.retry_source_connection_id[..], cslot.retry_scid[..]);
         }
         return tp.retry_source_connection_id.len == 0;
     }
@@ -508,7 +520,7 @@ fn apply_ep_peer_tp_once(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&, now
     guard raw_tp.len > 0 else { return true; }
     let peer_is_server = cslot.conn.role == QuicRole.Client;
     let tp, ok_tp = decode_transport_params(raw_tp, peer_is_server);
-    guard ok_tp && validate_ep_peer_tp_cids(cslot.conn, tp) else {
+    guard ok_tp && validate_ep_peer_tp_cids(cslot, tp) else {
         close_ep_conn_with_error(
             eslot, cslot, rfc::QUIC_ERR_TRANSPORT_PARAMETER, "bad transport params", false, now_ns,
         );
@@ -977,6 +989,22 @@ fn mark_ep_space_ack_needed(cslot: QuicEpConnSlot&, htype: QuicHeaderType) {
     }
 }
 
+inline fn maybe_decode_ep_peer_tls_alert(cslot: QuicEpConnSlot&) {
+    guard cslot.conn.state == QuicConnState.Draining
+        && !cslot.has_tls_alert
+        && !cslot.hs_complete_emitted
+        && cslot.conn.close_code >= rfc::QUIC_CRYPTO_ERROR_BASE
+        && cslot.conn.close_code <= QUIC_EP_CRYPTO_ERROR_MAX else {
+        return;
+    }
+    let code_u8 = core::sub_sat_u64(cslot.conn.close_code, rfc::QUIC_CRYPTO_ERROR_BASE) as u8;
+    let alert, ok_al = tls::u8_to_alert(code_u8);
+    if ok_al {
+        cslot.has_tls_alert = true;
+        cslot.tls_alert = alert;
+    }
+}
+
 fn handle_ep_post_packet_transition(
     eslot:     QuicEpEndpointSlot&,
     cslot:     QuicEpConnSlot&,
@@ -989,7 +1017,9 @@ fn handle_ep_post_packet_transition(
         if htype == QuicHeaderType.Retry {
             cslot.tx_init_crypto_sent = 0;
             cslot.needs_ack_initial = false;
-            cslot.client_dcid_locked = true;
+            if ok_rx_hdr {
+                let _ = cslot.retry_scid.try_set(rx_hdr.scid[..]);
+            }
             cslot.conn.initial_space.sent_packets.clear();
             quic_internal::ep_retire_space_chunks(cslot.sent_chunks, PnSpaceId.Initial);
             return true;
@@ -1002,6 +1032,7 @@ fn handle_ep_post_packet_transition(
         discard_ep_initial_keys(cslot);
     }
     if cslot.conn.state == QuicConnState.Draining || cslot.conn.state == QuicConnState.Closing {
+        maybe_decode_ep_peer_tls_alert(cslot);
         let reason = if cslot.conn.state == QuicConnState.Closing { "protocol error" } else { "" };
         close_ep_conn_with_error(eslot, cslot, cslot.conn.close_code, reason, false, now_ns);
         return false;
@@ -1147,13 +1178,16 @@ fn process_ep_conn_datagram(
 }
 
 fn configure_ep_srv_tls(
-    eslot:   const QuicEpEndpointSlot&,
-    scid:    const u8[:],
-    odcid:   const u8[:],
-    reset_t: const u8[16]&,
+    eslot:      const QuicEpEndpointSlot&,
+    scid:       const u8[:],
+    odcid:      const u8[:],
+    retry_scid: const u8[:],
+    reset_t:    const u8[16]&,
 ) -> tls::QuicTlsServer, bool {
     var local_tp: u8[..2048] = [];
-    guard build_ep_local_tp(true, odcid, scid, eslot.idle_timeout_ms, reset_t, local_tp) else {
+    guard build_ep_local_tp(
+        true, odcid, scid, eslot.idle_timeout_ms, reset_t, local_tp, retry_scid,
+    ) else {
         return tls::QuicTlsServer { .. }, false;
     }
     let creds .= eslot.default_creds;
@@ -1176,6 +1210,123 @@ fn configure_ep_srv_tls(
     return srv, true;
 }
 
+fn build_ep_retry_aad(
+    peer_ip:    const u8[:],
+    peer_port:  u16,
+    retry_scid: const u8[:],
+    aad:        u8[..96]&,
+) -> bool {
+    aad.clear();
+    var p2: u8[2] = [0; 2];
+    core::write_be_u16_at(p2[..], 0, peer_port);
+    return aad.try_append(p2[..])
+        && aad.try_push(peer_ip.len as u8)
+        && aad.try_append(peer_ip)
+        && aad.try_push(retry_scid.len as u8)
+        && aad.try_append(retry_scid);
+}
+
+fn seal_ep_retry_token(
+    eslot:      const QuicEpEndpointSlot&,
+    odcid:      const u8[:],
+    peer_ip:    const u8[:],
+    peer_port:  u16,
+    now_ns:     u64,
+    retry_scid: const u8[:],
+    out_token:  u8[..128]&,
+) -> bool {
+    guard odcid.len > 0 && odcid.len <= rfc::QUIC_MAX_CID_LEN else { return false; }
+    var nonce: u8[12] = [0; 12];
+    guard core::csprng_fill(nonce[..]) else { return false; }
+    var aad: u8[..96] = [];
+    guard build_ep_retry_aad(peer_ip, peer_port, retry_scid, aad) else { return false; }
+
+    var ts8: u8[8] = [0; 8];
+    core::write_be_u64_at(ts8[..], 0, now_ns);
+    var plain: u8[..32] = [];
+    guard plain.try_push(QUIC_EP_RETRY_TOKEN_VERSION)
+        && plain.try_append(ts8[..])
+        && plain.try_push(odcid.len as u8)
+        && plain.try_append(odcid) else {
+        return false;
+    }
+    let tag, ok_seal = core::aes128_gcm_seal_inplace(eslot.retry_secret, nonce, plain[..], aad[..]);
+    guard ok_seal else { return false; }
+    out_token.clear();
+    return out_token.try_append(nonce[..])
+        && out_token.try_append(plain[..])
+        && out_token.try_append(tag[..]);
+}
+
+fn open_ep_retry_token(
+    eslot:     const QuicEpEndpointSlot&,
+    hdr:       const QuicHeader&,
+    peer_ip:   const u8[:],
+    peer_port: u16,
+    now_ns:    u64,
+    out_odcid: u8[..20]&,
+) -> bool {
+    guard hdr.token.len >= 39 && hdr.token.len <= 64 else { return false; }
+    var nonce: u8[12] = [0; 12];
+    var tag:   u8[16] = [0; 16];
+    for i in 12 { nonce[i] = hdr.token[i]; }
+    let tag_off = core::sub_sat_i64(hdr.token.len, 16);
+    for i in 16 { tag[i] = hdr.token[tag_off + i]; }
+
+    var aad: u8[..96] = [];
+    guard build_ep_retry_aad(peer_ip, peer_port, hdr.dcid[..], aad) else { return false; }
+    var plain: u8[..32] = [];
+    guard plain.try_set(hdr.token[12..tag_off]) else { return false; }
+    let _, ok_open = core::aes128_gcm_open_inplace(eslot.retry_secret, nonce, plain[..], aad[..], tag);
+    guard ok_open else { return false; }
+    guard plain.len >= 11 && plain[0] == QUIC_EP_RETRY_TOKEN_VERSION else { return false; }
+    let issued_ns = core::read_be_u64(plain[..], 1);
+    if now_ns > 0 {
+        guard now_ns >= issued_ns
+            && core::sub_sat_u64(now_ns, issued_ns) <= QUIC_EP_RETRY_MAX_AGE_NS else {
+            return false;
+        }
+    }
+    let odcid_len = plain[9] as i64;
+    guard odcid_len > 0 && odcid_len <= rfc::QUIC_MAX_CID_LEN && plain.len == 10 + odcid_len else {
+        return false;
+    }
+    return out_odcid.try_set(plain[10..]);
+}
+
+fn maybe_queue_ep_retry(
+    eslot:     QuicEpEndpointSlot&,
+    hdr:       const QuicHeader&,
+    peer_ip:   const u8[:],
+    peer_port: u16,
+    now_ns:    u64,
+) -> bool {
+    guard hdr.dcid.len > 0 && eslot.stateless_tx.len < eslot.stateless_tx.cap else { return false; }
+    var rscid: u8[8] = [0; 8];
+    guard core::csprng_fill(rscid[..]) else { return false; }
+    if core::ct_eq_bytes(rscid[..], hdr.dcid[..]) {
+        rscid[0] = rscid[0] ^ 0xFF;
+    }
+    var tok: u8[..128] = [];
+    guard seal_ep_retry_token(eslot, hdr.dcid[..], peer_ip, peer_port, now_ns, rscid[..], tok) else {
+        return false;
+    }
+    var tx = QuicEpStatelessTx { peer_port: peer_port, .. };
+    guard tx.peer_ip.try_set(peer_ip)
+        && tx.pkt.try_push(0xF0)
+        && tx.pkt.try_append("\x00\x00\x00\x01")
+        && tx.pkt.try_push(hdr.scid.len as u8)
+        && tx.pkt.try_append(hdr.scid[..])
+        && tx.pkt.try_push(8)
+        && tx.pkt.try_append(rscid[..])
+        && tx.pkt.try_append(tok[..]) else {
+        return false;
+    }
+    let tag, ok_tag = compute_retry_integrity_tag(hdr.dcid[..], tx.pkt[..], rfc::QUIC_VERSION_1);
+    guard ok_tag && tx.pkt.try_append(tag[..]) else { return false; }
+    return eslot.stateless_tx.try_push(tx);
+}
+
 fn accept_ep_new_initial(
     eslot:     QuicEpEndpointSlot&,
     ep_idx:    i64,
@@ -1186,13 +1337,24 @@ fn accept_ep_new_initial(
     now_ns:    u64,
 ) -> bool {
     guard eslot.accept_incoming && (eslot.active_conns as i32) < eslot.max_conns else { return false; }
+    var orig_dcid:  u8[..20] = [];
+    var retry_scid: u8[..20] = [];
+    if eslot.enable_retry {
+        if hdr.token.len == 0 {
+            return maybe_queue_ep_retry(eslot, hdr, peer_ip, peer_port, now_ns);
+        }
+        guard open_ep_retry_token(eslot, hdr, peer_ip, peer_port, now_ns, orig_dcid) else { return false; }
+        guard retry_scid.try_set(hdr.dcid[..]) else { return false; }
+    } else {
+        guard orig_dcid.try_set(hdr.dcid[..]) else { return false; }
+    }
     var scid: u8[..20] = [];
     guard generate_ep_unique_cid(ep_idx, eslot.generation, scid) else { return false; }
     let tok_hmac = core::hmac_sha256(eslot.reset_secret[..], scid[..]);
     var reset_tok: u8[16] = [0; 16];
     defer core::secure_zeroize_16(reset_tok);
     for i in 16 { reset_tok[i] = tok_hmac[i]; }
-    let tls_srv, ok_tls = configure_ep_srv_tls(eslot, scid[..], hdr.dcid[..], reset_tok);
+    let tls_srv, ok_tls = configure_ep_srv_tls(eslot, scid[..], orig_dcid[..], retry_scid[..], reset_tok);
     guard ok_tls else { return false; }
 
     let c_idx = alloc_ep_conn_slot();
@@ -1370,7 +1532,8 @@ fn calc_ep_crypto_hdr_overhead(cslot: const QuicEpConnSlot&, is_initial: bool) -
     let cid_len = core::add_sat_u64(cslot.conn.dcid.len as u64, cslot.conn.scid.len as u64);
     var tok_len: u64 = 0;
     if is_initial && cslot.conn.role == QuicRole.Client && cslot.conn.retry_token.len > 0 {
-        tok_len = core::add_sat_u64(2, cslot.conn.retry_token.len as u64);
+        let extra_varint: u64 = if cslot.conn.retry_token.len >= 64 { 1 } else { 0 };
+        tok_len = core::add_sat_u64(extra_varint, cslot.conn.retry_token.len as u64);
     }
     return core::add_sat_u64(base_ov, core::add_sat_u64(cid_len, tok_len));
 }
@@ -1893,14 +2056,18 @@ fn quic_endpoint_open(cfg: const QuicEndpointConfig&) -> QuicEndpoint, bool {
         active:          true,
         generation:      gen,
         accept_incoming: cfg.accept_incoming,
+        enable_retry:    cfg.enable_retry,
         max_conns:       cfg.max_conns,
         idle_timeout_ms: cfg.idle_timeout_ms,
         default_creds:   cfg.default_creds,
         ..
     };
-    guard eslot.alpn_wire.try_set(cfg.alpn_wire[..]) && core::csprng_fill(eslot.reset_secret[..]) else {
+    guard eslot.alpn_wire.try_set(cfg.alpn_wire[..])
+        && core::csprng_fill(eslot.reset_secret[..])
+        && core::csprng_fill(eslot.retry_secret[..]) else {
         zeroize_ep_creds(eslot.default_creds);
         core::secure_zeroize_32(eslot.reset_secret);
+        core::secure_zeroize_16(eslot.retry_secret);
         eslot = QuicEpEndpointSlot { .. };
         return QuicEndpoint { .. }, false;
     }
@@ -1921,6 +2088,7 @@ fn quic_endpoint_close(ep: QuicEndpoint&) {
     clear_ep_event_queue(eslot);
     zeroize_ep_creds(eslot.default_creds);
     core::secure_zeroize_32(eslot.reset_secret);
+    core::secure_zeroize_16(eslot.retry_secret);
     eslot = QuicEpEndpointSlot { .. };
     ep = QuicEndpoint { .. };
 }
