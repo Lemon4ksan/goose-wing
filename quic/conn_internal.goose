@@ -863,7 +863,11 @@ fn dispatch_session_frame(
         || frame.frame_type == quic::QuicFrameType.StreamsBlockedUni
         || frame.frame_type == quic::QuicFrameType.Datagram
         || frame.frame_type == quic::QuicFrameType.ImmediateAck
-        || frame.frame_type == quic::QuicFrameType.AckFrequency {
+        || frame.frame_type == quic::QuicFrameType.AckFrequency
+        || frame.frame_type == quic::QuicFrameType.ObservedAddress
+        || frame.frame_type == quic::QuicFrameType.AddAddress
+        || frame.frame_type == quic::QuicFrameType.ReachOut
+        || frame.frame_type == quic::QuicFrameType.RemoveAddress {
         return quic::ProcessResult { handled: true, needs_ack: true };
     }
     quic::close(conn, rfc::QUIC_ERR_FRAME_ENCODING);

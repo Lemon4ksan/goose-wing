@@ -270,7 +270,11 @@ inline fn is_frame_allowed_in_packet(ftype: QuicFrameType, htype: QuicHeaderType
             || ftype == QuicFrameType.ConnectionClose
             || ftype == QuicFrameType.ConnectionCloseApp
             || ftype == QuicFrameType.ImmediateAck
-            || ftype == QuicFrameType.AckFrequency {
+            || ftype == QuicFrameType.AckFrequency
+            || ftype == QuicFrameType.ObservedAddress
+            || ftype == QuicFrameType.AddAddress
+            || ftype == QuicFrameType.ReachOut
+            || ftype == QuicFrameType.RemoveAddress {
             return false;
         }
         return true;

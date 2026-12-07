@@ -47,6 +47,10 @@ enum QuicFrameType {
     ConnectionCloseApp,
     Datagram,
     AckFrequency,
+    ObservedAddress,
+    AddAddress,
+    ReachOut,
+    RemoveAddress,
     Unknown,
 }
 
@@ -83,6 +87,9 @@ struct QuicTransportParams {
     max_datagram_frame_size:             u64      = 0,
     grease_quic_bit:                     bool     = false,
     min_ack_delay_us:                    u64      = 0,
+    has_address_discovery:               bool     = false,
+    address_discovery_mode:              u64      = 0,
+    nat_traversal_concurrency:           u8       = 0,
     seen_mask:                           u64      = 0,
 }
 
@@ -537,6 +544,21 @@ fn decode_datagram_frame(
 // Example:
 //   src = [0x01, 0x06, 0x00, 0x02, 'o', 'k'], idx = 0
 //   returns: QuicFrame { frame_type: Ping }, ok = true, idx = 1
+// Demuxes extension QUIC frames (ACK_FREQUENCY, QAD OBSERVED_ADDRESS, n0 NAT traversal).
+//
+// Example:
+//   src = [0x01, 198, 51, 100, 1, 0x11, 0x51], idx = 0, ftype = 0x9F81A6
+//   returns: QuicFrame { frame_type: ObservedAddress, stream_id: 1, max_data: 4433 }, true
+checkfree fn demux_trailing_ext_frame(src: const u8[:], idx: i64&, ftype: u64) -> QuicFrame, bool {
+    if ftype == rfc::QUIC_FRAME_ACK_FREQUENCY {
+        return quic_internal::demux_ack_frequency_frame(src, idx);
+    }
+    if quic_internal::is_nat_discovery_frame_type(ftype) {
+        return quic_internal::decode_nat_discovery_frame_cursor(src, idx, ftype);
+    }
+    return QuicFrame { raw_type: ftype, frame_type: QuicFrameType.Unknown }, false;
+}
+
 checkfree fn decode_frame_cursor(src: const u8[:], idx: i64&) -> QuicFrame, bool {
     let initial_idx = idx;
     guard initial_idx >= 0 && initial_idx < src.len else { return QuicFrame { .. }, false; }
@@ -561,11 +583,8 @@ checkfree fn decode_frame_cursor(src: const u8[:], idx: i64&) -> QuicFrame, bool
         frame, ok = quic_internal::demux_session_frame(src, idx, ftype);
     } else if ftype == rfc::QUIC_FRAME_DATAGRAM || ftype == rfc::QUIC_FRAME_DATAGRAM_LEN {
         frame, ok = quic_internal::demux_datagram_frame(src, idx, ftype);
-    } else if ftype == rfc::QUIC_FRAME_ACK_FREQUENCY {
-        frame, ok = quic_internal::demux_ack_frequency_frame(src, idx);
     } else {
-        frame = QuicFrame { raw_type: ftype, frame_type: QuicFrameType.Unknown };
-        ok = false;
+        frame, ok = demux_trailing_ext_frame(src, idx, ftype);
     }
 
     if !ok {

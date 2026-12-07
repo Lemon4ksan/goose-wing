@@ -299,3 +299,85 @@ checkfree fn demux_session_frame(src: const u8[:], idx: i64&, ftype: u64) -> qui
     }
     return quic::QuicFrame { .. }, false;
 }
+
+// Returns `true` when `ftype` is a QAD `OBSERVED_ADDRESS` or n0 NAT traversal frame codepoint.
+checkfree inline fn is_nat_discovery_frame_type(ftype: u64) -> bool {
+    return ftype == rfc::QUIC_FRAME_OBSERVED_ADDRESS_V4
+        || ftype == rfc::QUIC_FRAME_OBSERVED_ADDRESS_V6
+        || (ftype >= rfc::QUIC_FRAME_ADD_ADDRESS_V4 && ftype <= rfc::QUIC_FRAME_REMOVE_ADDRESS);
+}
+
+checkfree inline fn nat_discovery_frame_spec(ftype: u64) -> quic::QuicFrameType, i64, bool {
+    if ftype == rfc::QUIC_FRAME_OBSERVED_ADDRESS_V4 {
+        return quic::QuicFrameType.ObservedAddress, 4, true;
+    }
+    if ftype == rfc::QUIC_FRAME_OBSERVED_ADDRESS_V6 {
+        return quic::QuicFrameType.ObservedAddress, 16, true;
+    }
+    if ftype == rfc::QUIC_FRAME_ADD_ADDRESS_V4 {
+        return quic::QuicFrameType.AddAddress, 4, true;
+    }
+    if ftype == rfc::QUIC_FRAME_ADD_ADDRESS_V6 {
+        return quic::QuicFrameType.AddAddress, 16, true;
+    }
+    if ftype == rfc::QUIC_FRAME_REACH_OUT_V4 {
+        return quic::QuicFrameType.ReachOut, 4, true;
+    }
+    if ftype == rfc::QUIC_FRAME_REACH_OUT_V6 {
+        return quic::QuicFrameType.ReachOut, 16, true;
+    }
+    if ftype == rfc::QUIC_FRAME_REMOVE_ADDRESS {
+        return quic::QuicFrameType.RemoveAddress, 0, true;
+    }
+    return quic::QuicFrameType.Unknown, 0, false;
+}
+
+// Decodes QAD `OBSERVED_ADDRESS` or n0 NAT traversal frame body past its frame type at `idx`.
+// Stores sequence/round in `stream_id`, port in `max_data`, and raw IPv4/IPv6 bytes in `payload`.
+//
+// Example:
+//   src = [0x01, 198, 51, 100, 1, 0x11, 0x51], idx = 0, ftype = 0x9F81A6
+//   returns: QuicFrame { frame_type: ObservedAddress, stream_id: 1, max_data: 4433, .. }, true
+checkfree fn decode_nat_discovery_frame_cursor(
+    src:   const u8[:],
+    idx:   i64&,
+    ftype: u64,
+) -> quic::QuicFrame, bool {
+    let saved_idx = idx;
+    var committed = false;
+    defer if !committed { idx = saved_idx; };
+
+    let kind, ip_len, ok_kind = nat_discovery_frame_spec(ftype);
+    guard ok_kind else { return quic::QuicFrame { .. }, false; }
+
+    let seq_or_round, ok_seq = rfc::decode_varint_cursor(src, idx);
+    guard ok_seq else { return quic::QuicFrame { .. }, false; }
+
+    if ip_len == 0 {
+        committed = true;
+        return quic::QuicFrame {
+            frame_type: kind,
+            raw_type:   ftype,
+            stream_id:  seq_or_round,
+        }, true;
+    }
+    guard ip_len == 4 || ip_len == 16 else { return quic::QuicFrame { .. }, false; }
+    let ip_start = idx;
+    let need = ip_len + 2;
+    guard ip_start >= 0 && ip_start <= src.len && (src.len - ip_start) >= need else {
+        return quic::QuicFrame { .. }, false;
+    }
+    let ip_end = ip_start + ip_len;
+    guard ip_end >= ip_start && ip_end <= src.len else { return quic::QuicFrame { .. }, false; }
+    let port = core::read_be_u16(src, ip_end) as u64;
+    idx = ip_end + 2;
+    committed = true;
+    return quic::QuicFrame {
+        frame_type: kind,
+        raw_type:   ftype,
+        stream_id:  seq_or_round,
+        length:     ip_len as u64,
+        max_data:   port,
+        payload:    src[ip_start..ip_end],
+    }, true;
+}

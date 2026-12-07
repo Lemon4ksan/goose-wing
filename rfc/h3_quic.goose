@@ -68,6 +68,13 @@ const QUIC_FRAME_IMMEDIATE_ACK:        u64 = 0x1F; // draft-ietf-quic-ack-freque
 const QUIC_FRAME_DATAGRAM:             u64 = 0x30; // RFC 9221 Section 3
 const QUIC_FRAME_DATAGRAM_LEN:         u64 = 0x31; // RFC 9221 Section 3
 const QUIC_FRAME_ACK_FREQUENCY:        u64 = 0xAF; // draft-ietf-quic-ack-frequency Section 4.1
+const QUIC_FRAME_ADD_ADDRESS_V4:       u64 = 0x3D7F90; // n0 NAT traversal ADD_ADDRESS (IPv4)
+const QUIC_FRAME_ADD_ADDRESS_V6:       u64 = 0x3D7F91; // n0 NAT traversal ADD_ADDRESS (IPv6)
+const QUIC_FRAME_REACH_OUT_V4:         u64 = 0x3D7F92; // n0 NAT traversal REACH_OUT (IPv4)
+const QUIC_FRAME_REACH_OUT_V6:         u64 = 0x3D7F93; // n0 NAT traversal REACH_OUT (IPv6)
+const QUIC_FRAME_REMOVE_ADDRESS:       u64 = 0x3D7F94; // n0 NAT traversal REMOVE_ADDRESS
+const QUIC_FRAME_OBSERVED_ADDRESS_V4:  u64 = 0x9F81A6; // draft-ietf-quic-address-discovery §4.1 (IPv4)
+const QUIC_FRAME_OBSERVED_ADDRESS_V6:  u64 = 0x9F81A7; // draft-ietf-quic-address-discovery §4.1 (IPv6)
 
 // ---- QUIC Transport Parameters (RFC 9000 Section 18, RFC 9221, RFC 9287, RFC 9368) -
 
@@ -90,8 +97,10 @@ const QUIC_TP_INITIAL_SOURCE_CONNECTION_ID:        u64 = 0x0F;   // RFC 9000 Sec
 const QUIC_TP_RETRY_SOURCE_CONNECTION_ID:          u64 = 0x10;   // RFC 9000 Section 18.2
 const QUIC_TP_VERSION_INFORMATION:                 u64 = 0x11;   // RFC 9368 Section 3
 const QUIC_TP_MAX_DATAGRAM_FRAME_SIZE:             u64 = 0x20;   // RFC 9221 Section 3
-const QUIC_TP_GREASE_QUIC_BIT:                     u64 = 0x2AB2; // RFC 9287 Section 3
-const QUIC_TP_MIN_ACK_DELAY:                       u64 = 0xDE1A; // draft-ietf-quic-ack-frequency Section 3
+const QUIC_TP_GREASE_QUIC_BIT:                     u64 = 0x2AB2;         // RFC 9287 Section 3
+const QUIC_TP_MIN_ACK_DELAY:                       u64 = 0xDE1A;         // draft-ietf-quic-ack-frequency §3
+const QUIC_TP_ADDRESS_DISCOVERY:                   u64 = 0x9F81A176;     // draft-ietf-quic-address-discovery §3
+const QUIC_TP_N0_NAT_TRAVERSAL:                    u64 = 0x3D7F91120401; // n0 NAT traversal concurrency limit
 
 // ---- HTTP/3 & QPACK Constants (RFC 9114 & RFC 9204) ----------------------
 
