@@ -527,11 +527,90 @@ fn test_rpk_negative_mutual_auth_alerts() {
     tls::quic_tls_client_close(cli_bad_alpn);
 }
 
+fn build_rpk_cert_with_entry_ext(spki: const u8[:], ext_bytes: const u8[:], out: u8[..4096]&) {
+    var b = core::builder_init();
+    b.put_u8(0);
+    assert(b.start_u24_prefix());
+    assert(b.start_u24_prefix());
+    b.put_bytes(spki);
+    assert(b.finish_u24_prefix());
+    b.put_u16(ext_bytes.len as u16);
+    b.put_bytes(ext_bytes);
+    assert(b.finish_u24_prefix());
+    assert(tls_internal::frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE, b.buf[..], out));
+}
+
+fn build_ch_with_unsupported_cs(out_ch: u8[..4096]&) {
+    let rpk_list: u8[2] = [0x01, rfc::TLS_CERT_TYPE_RAW_PUBLIC_KEY];
+    build_synthetic_rpk_ch(true, rpk_list[..], true, rpk_list[..], false, out_ch);
+    assert(out_ch.len > 43 && out_ch[41] == 0x13 && out_ch[42] == 0x01);
+    out_ch[41] = 0x00;
+    out_ch[42] = 0x2F;
+}
+
+fn test_rpk_audit_regressions() {
+    let srv_seed: u8[32] = [0x91; 32];
+    let cli_seed: u8[32] = [0x92; 32];
+    var srv_spki: u8[44] = [0; 44];
+    var cli_spki: u8[44] = [0; 44];
+    make_ed25519_spki(srv_seed, srv_spki);
+    make_ed25519_spki(cli_seed, cli_spki);
+
+    // 1. Fail-closed: RPK with default VerifyTrustAndSan must be rejected at client open
+    var bad_cfg = tls::ClientHandshakeConfig {
+        server_cert_type: tls::CertificateType.RawPublicKey,
+        sni_mode:         tls::TlsSniMode.Omit,
+        ..
+    };
+    assert(bad_cfg.expected_peer_spki.try_set(srv_spki[..]));
+    let bad_cli = tls::quic_tls_client_open_with_config(bad_cfg, "\x08iroh/p2p", "\x01\x01\x01");
+    assert(bad_cli.generation == 0);
+
+    // 2. Non-empty CertificateEntry.extensions on RPK Certificate -> UnsupportedExtension
+    var cfg_ok = tls::ClientHandshakeConfig {
+        server_cert_type: tls::CertificateType.RawPublicKey,
+        client_cert_type: tls::CertificateType.RawPublicKey,
+        sni_mode:         tls::TlsSniMode.Omit,
+        verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyMatch,
+        client_priv_seed: cli_seed,
+        ..
+    };
+    assert(cfg_ok.client_cert_der.try_set(cli_spki[..]));
+    assert(cfg_ok.expected_peer_spki.try_set(srv_spki[..]));
+    var cli = tls::quic_tls_client_open_with_config(cfg_ok, "\x08iroh/p2p", "\x01\x01\x01");
+    var srv = tls::quic_tls_server_open("\x08iroh/p2p", "\x01\x01\x02", true);
+    assert(tls::quic_tls_server_set_credentials_rpk(
+        srv, srv_spki[..], srv_seed, tls::QuicClientAuthMode.RequireRawPublicKey,
+    ));
+    assert(tls::quic_tls_client_start(cli) == tls::QuicTlsStatus.Ok);
+    var ch: u8[>..] = [];
+    assert(tls::quic_tls_client_drain_crypto(cli, tls::QuicTlsLevel.Initial, ch) > 0);
+    assert(tls::quic_tls_server_provide_crypto(srv, tls::QuicTlsLevel.Initial, ch[..]) == tls::QuicTlsStatus.Ok);
+    var ext_cert: u8[..4096] = [];
+    build_rpk_cert_with_entry_ext(cli_spki[..], "\x00\x14\x00\x01\x02", ext_cert);
+    assert(tls::quic_tls_server_provide_crypto(srv, tls::QuicTlsLevel.Handshake, ext_cert[..]) == tls::QuicTlsStatus.AlertError);
+    assert(tls::quic_tls_server_last_alert(srv) == tls::Alert.UnsupportedExtension);
+    tls::quic_tls_server_close(srv);
+    tls::quic_tls_client_close(cli);
+
+    // 3. Unsupported cipher suite -> HandshakeFailure (not DecodeError)
+    var srv_cs = tls::quic_tls_server_open("\x08iroh/p2p", "\x01\x01\x02", true);
+    assert(tls::quic_tls_server_set_credentials_rpk(
+        srv_cs, srv_spki[..], srv_seed, tls::QuicClientAuthMode.RequireRawPublicKey,
+    ));
+    var bad_ch: u8[..4096] = [];
+    build_ch_with_unsupported_cs(bad_ch);
+    assert(tls::quic_tls_server_provide_crypto(srv_cs, tls::QuicTlsLevel.Initial, bad_ch[..]) == tls::QuicTlsStatus.AlertError);
+    assert(tls::quic_tls_server_last_alert(srv_cs) == tls::Alert.HandshakeFailure);
+    tls::quic_tls_server_close(srv_cs);
+}
+
 fn main() {
     test_client_sni_omission_and_rpk_ch();
     test_server_ch_rpk_negative_cases();
     test_client_ee_negative_cases();
     test_mutual_rpk_handshake_fragmented();
     test_rpk_negative_mutual_auth_alerts();
+    test_rpk_audit_regressions();
     print("CHECK_TLS_RPK_CH_EE_OK\n");
 }

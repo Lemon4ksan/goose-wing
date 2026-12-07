@@ -99,38 +99,39 @@ struct QuicTlsServerSlot {
 }
 
 struct QuicTlsClientSlot {
-    active:          bool                      = false,
-    generation:      u64                       = 0,
-    hrr_received:    bool                      = false,
-    preferred_group: u16                       = rfc::GROUP_X25519,
-    active_group:    u16                       = 0,
-    hrr_cipher:      u16                       = 0,
-    hrr_group:       u16                       = 0,
-    key_share_mode:  QuicClientKeyShareMode    = QuicClientKeyShareMode.SendInitialShare,
-    stage:           QuicCliStage              = QuicCliStage.Init,
-    last_alert:      Alert                     = Alert.CloseNotify,
-    nst_count:       u8                        = 0,
-    alpn_csv:        u8[..255]                 = [],
-    negotiated_alpn: u8[..255]                 = [],
-    local_tp:        u8[..2048]                = [],
-    peer_tp:         u8[..2048]                = [],
-    client_random:   u8[32]                    = [0; 32],
-    eph_priv:        u8[32]                    = [0; 32],
-    eph_pub:         u8[..65]                  = [],
-    ts_to_cert:      u8[..48]                  = [],
-    peer_cert_body:  u8[..24576]               = [],
-    peer_spki:       u8[..512]                 = [],
-    cert_req_ctx:    u8[..255]                 = [],
-    got_cert_req:    bool                      = false,
-    rx_initial_buf:  u8[..4096]                = [],
-    tx_initial_buf:  u8[..4096]                = [],
-    rx_hs_buf:       u8[..24576]               = [],
-    tx_hs_buf:       u8[..16384]               = [],
-    rx_app_buf:      u8[..8192]                = [],
-    client_cfg:      ClientHandshakeConfig     = ClientHandshakeConfig { .. },
-    ts:              Transcript                = Transcript { .. },
-    ks:              tls_internal::KeySchedule = tls_internal::KeySchedule { .. },
-    sec_queue:       QuicTlsSecrets[..4]       = [],
+    active:             bool                      = false,
+    generation:         u64                       = 0,
+    hrr_received:       bool                      = false,
+    preferred_group:    u16                       = rfc::GROUP_X25519,
+    active_group:       u16                       = 0,
+    hrr_cipher:         u16                       = 0,
+    hrr_group:          u16                       = 0,
+    key_share_mode:     QuicClientKeyShareMode    = QuicClientKeyShareMode.SendInitialShare,
+    stage:              QuicCliStage              = QuicCliStage.Init,
+    last_alert:         Alert                     = Alert.CloseNotify,
+    nst_count:          u8                        = 0,
+    alpn_csv:           u8[..255]                 = [],
+    negotiated_alpn:    u8[..255]                 = [],
+    local_tp:           u8[..2048]                = [],
+    peer_tp:            u8[..2048]                = [],
+    client_random:      u8[32]                    = [0; 32],
+    eph_priv:           u8[32]                    = [0; 32],
+    eph_pub:            u8[..65]                  = [],
+    ts_to_cert:         u8[..48]                  = [],
+    peer_cert_body:     u8[..24576]               = [],
+    peer_spki:          u8[..512]                 = [],
+    cert_req_ctx:       u8[..255]                 = [],
+    got_cert_req:       bool                      = false,
+    negotiated_cli_rpk: bool                      = false,
+    rx_initial_buf:     u8[..4096]                = [],
+    tx_initial_buf:     u8[..4096]                = [],
+    rx_hs_buf:          u8[..24576]               = [],
+    tx_hs_buf:          u8[..16384]               = [],
+    rx_app_buf:         u8[..8192]                = [],
+    client_cfg:         ClientHandshakeConfig     = ClientHandshakeConfig { .. },
+    ts:                 Transcript                = Transcript { .. },
+    ks:                 tls_internal::KeySchedule = tls_internal::KeySchedule { .. },
+    sec_queue:          QuicTlsSecrets[..4]       = [],
 }
 
 var g_quic_tls_srv_slots:    QuicTlsServerSlot[>..] = [];
@@ -475,8 +476,8 @@ fn parse_rpk_cert_message(
     var lc = core::cursor_from(list_bytes);
     let spki_bytes, ok_spki = lc.read_u24_prefixed();
     let exts_bytes, ok_exts = lc.read_u16_prefixed();
-    let _ = exts_bytes;
     guard ok_spki && ok_exts && lc.buf.len == 0 else { return Alert.DecodeError, false; }
+    guard exts_bytes.len == 0 else { return Alert.UnsupportedExtension, false; }
     guard parse_rpk_ed25519_spki(spki_bytes, out_pk) else {
         return Alert.UnsupportedCertificate, false;
     }
@@ -739,15 +740,24 @@ fn negotiate_srv_rpk_cert_types(
     return Alert.CloseNotify, true;
 }
 
-fn eval_srv_ch_cert_extensions(slot: QuicTlsServerSlot&, ch_msg: const u8[:]) -> Alert, bool {
-    var dummy_sid: u8[..32]             = [];
-    var entries:   ExtensionEntry[..64] = [];
-    let _, ok_pre = tls_internal::decode_ch_server_preamble(ch_msg, dummy_sid, entries);
-    if !ok_pre {
-        return Alert.DecodeError, false;
+// Decodes raw ClientHello framing and extension table without filtering cipher suites.
+//
+// Example:
+//   ch_msg = [0x01, 0x00, ...], out_entries = []
+//   returns: true
+fn parse_srv_ch_extensions_raw(ch_msg: const u8[:], out_entries: ExtensionEntry[..64]&) -> bool {
+    var dummy_sid: u8[..32] = [];
+    var c = core::cursor_from(ch_msg);
+    let hs_type, ok_t = c.read_u8();
+    let body, ok_b = c.read_u24_prefixed();
+    guard ok_t && hs_type == rfc::TLS_HS_CLIENT_HELLO && ok_b && c.buf.len == 0 else {
+        return false;
     }
-    guard slot.has_creds || !slot.defer_sni else { return Alert.CloseNotify, true; }
-    return negotiate_srv_rpk_cert_types(slot, entries);
+    var bc = core::cursor_from(body);
+    let cs_bytes, ok_leg = tls_internal::decode_ch_legacy_preamble(bc, dummy_sid);
+    return ok_leg && cs_bytes.len >= 2 && (cs_bytes.len & 1) == 0
+        && parse_extensions_block(bc.buf, out_entries)
+        && !tls_internal::has_forbidden_extension(out_entries);
 }
 
 fn resolve_srv_req_sig_scheme(slot: const QuicTlsServerSlot&) -> u16 {
@@ -807,16 +817,12 @@ fn eval_srv_ch_full(
     ch_msg:     const u8[:],
     out_choice: tls_internal::ServerClientHelloChoice&,
 ) -> Alert, bool {
-    let ct_alert, ok_ct = eval_srv_ch_cert_extensions(slot, ch_msg);
+    var entries: ExtensionEntry[..64] = [];
+    guard parse_srv_ch_extensions_raw(ch_msg, entries) else { return Alert.DecodeError, false; }
     let fail_a, ok_ch = eval_srv_ch_choice(slot, ch_msg, out_choice);
-    guard ok_ch else {
-        if !ok_ct && (fail_a == Alert.HandshakeFailure || fail_a == Alert.CloseNotify) {
-            return ct_alert, false;
-        }
-        return fail_a, false;
-    }
-    guard ok_ct else { return ct_alert, false; }
-    return Alert.CloseNotify, true;
+    guard ok_ch else { return fail_a, false; }
+    guard slot.has_creds || !slot.defer_sni else { return Alert.CloseNotify, true; }
+    return negotiate_srv_rpk_cert_types(slot, entries);
 }
 
 fn process_srv_ch_msg(slot: QuicTlsServerSlot&, ch_msg: const u8[:]) -> QuicTlsStatus {
@@ -1156,7 +1162,10 @@ fn quic_tls_server_set_credentials_rpk(
             core::secure_zeroize_slice(slot.pending_ch_msg[..]);
             slot.pending_ch_msg.clear();
         };
-        guard pending.try_set(slot.pending_ch_msg[..]) else { return false; }
+        guard pending.try_set(slot.pending_ch_msg[..]) else {
+            let _ = quic_srv_fail(slot, Alert.InternalError);
+            return false;
+        }
         slot.stage = QuicSrvStage.WaitClientHello1;
         return process_srv_ch_msg(slot, pending[..]) != QuicTlsStatus.AlertError;
     }
@@ -1243,7 +1252,12 @@ fn encode_quic_ch_rpk_extensions(slot: const QuicTlsClientSlot&, ext: u8[..3500]
     return true;
 }
 
-fn validate_ee_rpk_cert_types(entries: const ExtensionEntry[..64]&, cert_offer: QuicCertTypeOffer) -> Alert, bool {
+fn validate_ee_rpk_cert_types(
+    entries:     const ExtensionEntry[..64]&,
+    cert_offer:  QuicCertTypeOffer,
+    out_cli_rpk: bool&,
+) -> Alert, bool {
+    out_cli_rpk = false;
     if cert_offer.offered_srv_rpk {
         let srv_ct, has_srv_ct = find_extension(entries, rfc::TLS_EXT_SERVER_CERTIFICATE_TYPE);
         guard has_srv_ct && srv_ct.len == 1 && srv_ct[0] == rfc::TLS_CERT_TYPE_RAW_PUBLIC_KEY else {
@@ -1257,6 +1271,7 @@ fn validate_ee_rpk_cert_types(entries: const ExtensionEntry[..64]&, cert_offer: 
             cli_ct[0] == rfc::TLS_CERT_TYPE_RAW_PUBLIC_KEY else {
             return Alert.UnsupportedCertificate, false;
         }
+        out_cli_rpk = true;
     }
     return Alert.CloseNotify, true;
 }
@@ -1358,14 +1373,16 @@ fn decode_ee_solicited_and_rpk(
     sni_state:        SniOfferState,
     cert_offer:       QuicCertTypeOffer,
     entries:          ExtensionEntry[..64]&,
+    out_cli_rpk:      bool&,
 ) -> Alert, bool {
+    out_cli_rpk = false;
     guard parse_extensions_block(ee_body, entries) else { return Alert.DecodeError, false; }
     guard tls_internal::validate_ee_solicited_extensions(
         entries, offered_alpn_csv, sni_state, false, QuicExtensionMode.Quic, cert_offer,
     ) else {
         return Alert.UnsupportedExtension, false;
     }
-    return validate_ee_rpk_cert_types(entries, cert_offer);
+    return validate_ee_rpk_cert_types(entries, cert_offer, out_cli_rpk);
 }
 
 // Parses and validates QUIC EncryptedExtensions, extracting 0x0039 peer transport parameters and ALPN.
@@ -1380,18 +1397,21 @@ fn parse_quic_encrypted_extensions(
     cert_offer:       QuicCertTypeOffer,
     out_alpn:         u8[..255]&,
     out_tp:           u8[..2048]&,
+    out_cli_rpk:      bool&,
 ) -> Alert, bool {
     out_alpn.clear();
     out_tp.clear();
+    out_cli_rpk = false;
     var committed = false;
     defer if !committed {
         out_alpn.clear();
         out_tp.clear();
+        out_cli_rpk = false;
     };
 
     var entries: ExtensionEntry[..64] = [];
     let ee_alert, ok_ee = decode_ee_solicited_and_rpk(
-        ee_body, offered_alpn_csv, sni_state, cert_offer, entries,
+        ee_body, offered_alpn_csv, sni_state, cert_offer, entries, out_cli_rpk,
     );
     guard ok_ee else { return ee_alert, false; }
 
@@ -1567,7 +1587,8 @@ fn parse_cli_ee_for_slot(slot: QuicTlsClientSlot&, body: const u8[:]) -> Alert, 
         offered_cli_rpk: slot.client_cfg.client_cert_type == CertificateType.RawPublicKey,
     };
     return parse_quic_encrypted_extensions(
-        body, slot.alpn_csv[..], sni_state, cert_offer, slot.negotiated_alpn, slot.peer_tp,
+        body, slot.alpn_csv[..], sni_state, cert_offer, slot.negotiated_alpn,
+        slot.peer_tp, slot.negotiated_cli_rpk,
     );
 }
 
@@ -1581,6 +1602,9 @@ fn handle_cli_cert_request(slot: QuicTlsClientSlot&, body: const u8[:], msg_slic
         return quic_cli_fail(slot, Alert.DecodeError);
     }
     if slot.client_cfg.client_cert_type == CertificateType.RawPublicKey {
+        guard slot.negotiated_cli_rpk else {
+            return quic_cli_fail(slot, Alert.UnsupportedCertificate);
+        }
         guard parsed_cr.sig_algorithms.contains(rfc::SIG_SCHEME_ED25519) else {
             return quic_cli_fail(slot, Alert.HandshakeFailure);
         }
@@ -1602,6 +1626,9 @@ fn handle_cli_rpk_cert_msg(slot: QuicTlsClientSlot&, body: const u8[:], msg_slic
             core::ct_eq_bytes(slot.peer_spki[..], slot.client_cfg.expected_peer_spki[..]) else {
             return quic_cli_fail(slot, Alert.BadCertificate);
         }
+    } else if slot.client_cfg.verify_mode != QuicClientVerifyMode.VerifyRawPublicKeyAny &&
+        slot.client_cfg.verify_mode != QuicClientVerifyMode.InsecureSkipVerify {
+        return quic_cli_fail(slot, Alert.BadCertificate);
     }
     tls_internal::transcript_update(slot.ts, msg_slice);
     tls_internal::transcript_current_hash(slot.ts, slot.ks.hash_id, slot.ts_to_cert);
@@ -1682,10 +1709,12 @@ fn handle_cli_wait_cv(slot: QuicTlsClientSlot&, msg_type: u8, msg_slice: const u
 fn emit_cli_cert_and_cv_if_requested(slot: QuicTlsClientSlot&) -> bool {
     guard slot.got_cert_req else { return true; }
     var cert_pay: u8[..4096] = [];
-    guard slot.client_cfg.client_cert_type == CertificateType.RawPublicKey &&
+    guard slot.negotiated_cli_rpk &&
+        slot.client_cfg.client_cert_type == CertificateType.RawPublicKey &&
         slot.client_cfg.client_cert_der.len == 44 else {
         return false;
     }
+    defer core::secure_zeroize_32(slot.client_cfg.client_priv_seed);
     var dummy_chain: u8[..4096][..1] = [];
     guard tls_internal::encode_client_certificate_chain(
         cert_pay, slot.cert_req_ctx[..], slot.client_cfg.client_cert_der[..], dummy_chain[..],
@@ -1702,6 +1731,7 @@ fn emit_cli_cert_and_cv_if_requested(slot: QuicTlsClientSlot&) -> bool {
     var h_to_cert: u8[..48] = [];
     tls_internal::transcript_current_hash(slot.ts, slot.ks.hash_id, h_to_cert);
     var cv_input: u8[160] = [0; 160];
+    defer core::secure_zeroize_slice(cv_input[..]);
     let cv_len, ok_cv = build_certificate_verify_message(false, h_to_cert[..], cv_input[..]);
     var spki_pk: u8[32] = [0; 32];
     guard ok_cv && parse_rpk_ed25519_spki(slot.client_cfg.client_cert_der[..], spki_pk) else {
@@ -1836,6 +1866,33 @@ fn alloc_quic_cli_slot(
     return idx, gen;
 }
 
+fn is_valid_cli_cert_verify_mode(cfg: const ClientHandshakeConfig&) -> bool {
+    if cfg.server_cert_type == CertificateType.RawPublicKey {
+        if cfg.verify_mode == QuicClientVerifyMode.VerifyRawPublicKeyMatch {
+            return cfg.expected_peer_spki.len == 44;
+        }
+        return cfg.verify_mode == QuicClientVerifyMode.VerifyRawPublicKeyAny ||
+            cfg.verify_mode == QuicClientVerifyMode.InsecureSkipVerify;
+    }
+    return cfg.verify_mode != QuicClientVerifyMode.VerifyRawPublicKeyMatch &&
+        cfg.verify_mode != QuicClientVerifyMode.VerifyRawPublicKeyAny;
+}
+
+fn is_valid_quic_cli_open_params(
+    cfg:             const ClientHandshakeConfig&,
+    alpn_wire:       const u8[:],
+    local_tp:        const u8[:],
+    preferred_group: u16,
+) -> bool {
+    guard cfg.server_name.len <= 256 && alpn_wire.len <= 255 && local_tp.len <= QUIC_TLS_MAX_TP_LEN else {
+        return false;
+    }
+    guard preferred_group == rfc::GROUP_X25519 || preferred_group == rfc::GROUP_SECP256R1 else {
+        return false;
+    }
+    return is_valid_cli_cert_verify_mode(cfg);
+}
+
 // Opens an RFC 9001 QUIC TLS 1.3 client context from an existing `ClientHandshakeConfig`.
 fn quic_tls_client_open_with_config(
     cfg:             const ClientHandshakeConfig&,
@@ -1844,16 +1901,14 @@ fn quic_tls_client_open_with_config(
     preferred_group: u16                    = rfc::GROUP_X25519,
     key_share_mode:  QuicClientKeyShareMode = QuicClientKeyShareMode.SendInitialShare,
 ) -> QuicTlsClient {
-    guard cfg.server_name.len <= 256 && alpn_wire.len <= 255 && local_tp.len <= QUIC_TLS_MAX_TP_LEN else {
-        return QuicTlsClient { .. };
-    }
-    guard preferred_group == rfc::GROUP_X25519 || preferred_group == rfc::GROUP_SECP256R1 else {
+    guard is_valid_quic_cli_open_params(cfg, alpn_wire, local_tp, preferred_group) else {
         return QuicTlsClient { .. };
     }
 
     let idx, gen = alloc_quic_cli_slot(preferred_group, key_share_mode);
     let slot .= g_quic_tls_cli_slots[idx];
     slot.client_cfg = cfg;
+    slot.client_cfg.insecure_skip_verify = cfg.verify_mode == QuicClientVerifyMode.InsecureSkipVerify;
     tls_internal::decode_alpn_wire_to_csv(alpn_wire, slot.alpn_csv);
 
     guard slot.client_cfg.alpn.try_set(slot.alpn_csv[..]) && slot.local_tp.try_set(local_tp) else {

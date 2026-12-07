@@ -544,6 +544,9 @@ fn apply_ep_peer_tp_once(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&, now
             cslot.idle_timeout_ms = tp.max_idle_timeout;
         }
     }
+    if tp.has_stateless_reset_token {
+        let _ = quic_internal::push_peer_reset_token(cslot.conn, 0, tp.stateless_reset_token[..]);
+    }
     return true;
 }
 // ---- TLS CRYPTO Pumping, Key Discard Asymmetry & Plaintext Frames ----------
@@ -992,7 +995,7 @@ fn mark_ep_space_ack_needed(cslot: QuicEpConnSlot&, htype: QuicHeaderType) {
 inline fn maybe_decode_ep_peer_tls_alert(cslot: QuicEpConnSlot&) {
     guard cslot.conn.state == QuicConnState.Draining
         && !cslot.has_tls_alert
-        && !cslot.hs_complete_emitted
+        && !cslot.handshake_confirmed
         && cslot.conn.close_code >= rfc::QUIC_CRYPTO_ERROR_BASE
         && cslot.conn.close_code <= QUIC_EP_CRYPTO_ERROR_MAX else {
         return;
@@ -1336,15 +1339,19 @@ fn accept_ep_new_initial(
     peer_port: u16,
     now_ns:    u64,
 ) -> bool {
-    guard eslot.accept_incoming && (eslot.active_conns as i32) < eslot.max_conns else { return false; }
+    guard eslot.accept_incoming && (eslot.active_conns as i32) < eslot.max_conns && peer_ip.len <= 64 else {
+        return false;
+    }
     var orig_dcid:  u8[..20] = [];
     var retry_scid: u8[..20] = [];
+    var retry_validated = false;
     if eslot.enable_retry {
         if hdr.token.len == 0 {
             return maybe_queue_ep_retry(eslot, hdr, peer_ip, peer_port, now_ns);
         }
         guard open_ep_retry_token(eslot, hdr, peer_ip, peer_port, now_ns, orig_dcid) else { return false; }
         guard retry_scid.try_set(hdr.dcid[..]) else { return false; }
+        retry_validated = true;
     } else {
         guard orig_dcid.try_set(hdr.dcid[..]) else { return false; }
     }
@@ -1373,6 +1380,7 @@ fn accept_ep_new_initial(
         peer_max_udp_payload: rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN,
         ..
     };
+    cslot.conn.validated_address = retry_validated;
     cslot.conn.flow_ctrl = new_flow_control(
         quic_internal::QUIC_EP_DEFAULT_WINDOW, quic_internal::QUIC_EP_DEFAULT_WINDOW,
     );
@@ -1401,7 +1409,7 @@ fn feed_ep_long_datagram(
         return process_ep_conn_datagram(eslot, c_idx, pkt, peer_ip, peer_port, now_ns, false);
     }
     guard is_init && (pkt.len as u64) >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN else { return false; }
-    guard hdr.version == rfc::QUIC_VERSION_1 && hdr.dcid.len > 0 else { return false; }
+    guard hdr.version == rfc::QUIC_VERSION_1 && hdr.dcid.len >= QUIC_EP_CID_LEN else { return false; }
     return accept_ep_new_initial(eslot, ep_idx, pkt, hdr, peer_ip, peer_port, now_ns);
 }
 
@@ -1441,7 +1449,8 @@ fn maybe_queue_ep_stateless_reset(
 // ---- Outbound Packet Assembly & TX Scheduler -------------------------------
 
 fn select_ep_close_space_and_pn(cslot: const QuicEpConnSlot&) -> PnSpaceId, QuicHeaderType, u64, bool {
-    if cslot.conn.tx_app_space.keys_installed {
+    if cslot.conn.tx_app_space.keys_installed
+        && (cslot.handshake_confirmed || !cslot.conn.tx_handshake_space.keys_installed) {
         return PnSpaceId.ApplicationData, QuicHeaderType.OneRtt, cslot.next_tx_pn_app, true;
     }
     if cslot.conn.tx_handshake_space.keys_installed {
@@ -1478,8 +1487,10 @@ fn try_emit_ep_close_packet(
     }
     var plain: u8[..1500] = [];
     let is_app = cslot.close_is_app && space_id == PnSpaceId.ApplicationData;
-    let err = if cslot.close_is_app && !is_app { rfc::QUIC_ERR_APPLICATION_ERROR } else { cslot.close_error };
-    guard encode_connection_close_frame(err, 0, cslot.close_reason[..], plain, is_app) else {
+    let downgrade_app = cslot.close_is_app && !is_app;
+    let err = if downgrade_app { rfc::QUIC_ERR_APPLICATION_ERROR } else { cslot.close_error };
+    let reason_wire = if downgrade_app { "" } else { cslot.close_reason[..] };
+    guard encode_connection_close_frame(err, 0, reason_wire, plain, is_app) else {
         cslot.pending_close_tx = false;
         return false;
     }
@@ -2102,7 +2113,10 @@ fn quic_endpoint_dial(
     now_ns:    u64,
 ) -> u64, bool {
     let ep_idx = lookup_live_ep_idx(ep);
-    guard ep_idx >= 0 && alpn_wire.len <= 255 && peer_ip.len > 0 && peer_port > 0 else { return 0, false; }
+    guard ep_idx >= 0 && alpn_wire.len <= 255 && peer_ip.len > 0
+        && peer_ip.len <= 64 && peer_port > 0 else {
+        return 0, false;
+    }
     let eslot .= g_quic_ep_endpoints[ep_idx];
     guard (eslot.active_conns as i32) < eslot.max_conns else { return 0, false; }
 
@@ -2138,17 +2152,36 @@ fn quic_endpoint_dial(
     cslot.conn.flow_ctrl = new_flow_control(
         quic_internal::QUIC_EP_DEFAULT_WINDOW, quic_internal::QUIC_EP_DEFAULT_WINDOW,
     );
+    eslot.active_conns = core::add_sat_u32(eslot.active_conns, 1);
     var committed = false;
     defer if !committed { zeroize_and_free_ep_conn_slot(c_idx); };
     guard cslot.peer_ip.try_set(peer_ip) else { return 0, false; }
     guard install_initial_keys(cslot.conn, odcid[..], rfc::QUIC_VERSION_1) else { return 0, false; }
     cslot.pn_skip_rng = init_ep_skip_rng(now_ns);
-    eslot.active_conns = core::add_sat_u32(eslot.active_conns, 1);
 
     let st = tls::quic_tls_client_start(cslot.tls_cli);
     guard apply_ep_tls_status(eslot, cslot, st, now_ns) else { return 0, false; }
     committed = true;
     return cid, true;
+}
+
+fn try_handle_ep_stateless_reset(
+    eslot:  QuicEpEndpointSlot&,
+    ep_idx: i64,
+    pkt:    const u8[:],
+    now_ns: u64,
+) -> bool {
+    for i in g_quic_ep_conns.len {
+        let cslot .= g_quic_ep_conns[i];
+        guard cslot.active && cslot.ep_idx == ep_idx && cslot.ep_gen == eslot.generation else { continue; }
+        guard !quic_internal::quic_conn_is_closing_or_closed(cslot.conn.state) else { continue; }
+        if quic_internal::is_stateless_reset_datagram(cslot.conn, pkt) {
+            close_ep_conn_with_error(eslot, cslot, 0, "stateless reset", false, now_ns);
+            cslot.pending_close_tx = false;
+            return true;
+        }
+    }
+    return false;
 }
 
 // Feeds an inbound UDP datagram into `ep`, routing across active client and server CIDs.
@@ -2160,7 +2193,10 @@ fn quic_endpoint_feed_datagram(
     now_ns:    u64,
 ) -> bool {
     let ep_idx = lookup_live_ep_idx(ep);
-    guard ep_idx >= 0 && pkt.len > 0 && peer_ip.len > 0 && peer_port > 0 else { return false; }
+    guard ep_idx >= 0 && pkt.len > 0 && peer_ip.len > 0
+        && peer_ip.len <= 64 && peer_port > 0 else {
+        return false;
+    }
     let eslot .= g_quic_ep_endpoints[ep_idx];
 
     if (pkt[0] & 0x80) == 0 {
@@ -2168,6 +2204,9 @@ fn quic_endpoint_feed_datagram(
         let dcid = pkt[1..QUIC_EP_SHORT_PKT_MIN_LEN];
         let c_idx = find_ep_conn_by_dcid(ep_idx, eslot.generation, dcid, false);
         if c_idx < 0 {
+            if try_handle_ep_stateless_reset(eslot, ep_idx, pkt, now_ns) {
+                return true;
+            }
             return maybe_queue_ep_stateless_reset(eslot, pkt, dcid, peer_ip, peer_port, now_ns);
         }
         return process_ep_conn_datagram(eslot, c_idx, pkt, peer_ip, peer_port, now_ns, false);
@@ -2251,10 +2290,14 @@ fn quic_endpoint_set_credentials_rpk(
     let cslot .= g_quic_ep_conns[c_idx];
     guard cslot.conn.role == QuicRole.Server && cslot.need_creds else { return false; }
 
-    cslot.need_creds = false;
-    guard tls::quic_tls_server_set_credentials_rpk(cslot.tls_srv, spki_der, priv_seed, client_auth) else {
+    if !tls::quic_tls_server_set_credentials_rpk(cslot.tls_srv, spki_der, priv_seed, client_auth) {
+        if tls::quic_tls_server_last_alert(cslot.tls_srv) != tls::Alert.CloseNotify {
+            cslot.need_creds = false;
+            return apply_ep_tls_status(eslot, cslot, tls::QuicTlsStatus.AlertError, 0);
+        }
         return false;
     }
+    cslot.need_creds = false;
     return apply_ep_tls_status(eslot, cslot, tls::QuicTlsStatus.Ok, 0);
 }
 

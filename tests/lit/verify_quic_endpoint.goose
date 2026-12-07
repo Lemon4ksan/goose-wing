@@ -426,11 +426,129 @@ fn test_alpn_mismatch_alert() {
     assert(st_c.cli_alert == tls::Alert.NoApplicationProtocol && st_c.cli_err == 0x0178);
 }
 
+fn test_deferred_rpk_alert_and_handshake_close() {
+    let seed_c: u8[32] = [0x91; 32];
+    let seed_s: u8[32] = [0x92; 32];
+    let seed_x: u8[32] = [0x93; 32];
+    var spki_c: u8[44] = [0; 44];
+    var spki_s: u8[44] = [0; 44];
+    var spki_x: u8[44] = [0; 44];
+    make_ed25519_spki(seed_c, spki_c);
+    make_ed25519_spki(seed_s, spki_s);
+    make_ed25519_spki(seed_x, spki_x);
+
+    // 1. Deferred RPK rejection surfaces NoApplicationProtocol + closes slot cleanly
+    var cfg_def = quic::QuicEndpointConfig { accept_incoming: true, max_conns: 4, .. };
+    assert(cfg_def.alpn_wire.try_set(ALPN_IROH_P2P));
+    let cfg_c = make_rpk_ep_config(seed_c, spki_c);
+    var ep_c, ok_c = quic::quic_endpoint_open(cfg_c);
+    var ep_s, ok_s = quic::quic_endpoint_open(cfg_def);
+    assert(ok_c && ok_s);
+    defer quic::quic_endpoint_close(ep_c);
+    defer quic::quic_endpoint_close(ep_s);
+
+    var now_ns: u64 = 6000000000;
+    var tls_no_cli_rpk = make_rpk_tls_cfg(seed_c, spki_c, spki_s);
+    tls_no_cli_rpk.client_cert_type = tls::CertificateType.X509;
+    let _, ok_d1 = quic::quic_endpoint_dial(ep_c, "127.0.0.1", 8102, ALPN_IROH_P2P, tls_no_cli_rpk, now_ns);
+    assert(ok_d1);
+
+    var st_c = EpTestStats { .. };
+    var st_s = EpTestStats { .. };
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 8101, ep_s, st_s, "127.0.0.1", 8102, now_ns, 8);
+    assert(st_s.need_cred == 1);
+    let _ = quic::quic_endpoint_set_credentials_rpk(
+        ep_s, st_s.need_cred_cid, spki_s[..], seed_s, tls::QuicClientAuthMode.RequireRawPublicKey,
+    );
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 8101, ep_s, st_s, "127.0.0.1", 8102, now_ns);
+    assert(st_s.srv_closed && st_s.srv_has_alert && st_s.srv_alert == tls::Alert.UnsupportedCertificate);
+    assert(st_c.cli_closed && st_c.cli_err == 0x012B);
+
+    // 2. Server pre-confirmation client CertificateVerify rejection uses Handshake close, not 1-RTT
+    let tls_bad_cv = make_rpk_tls_cfg(seed_c, spki_x, spki_s);
+    let _, ok_d2 = quic::quic_endpoint_dial(ep_c, "127.0.0.1", 8202, ALPN_IROH_P2P, tls_bad_cv, now_ns);
+    assert(ok_d2);
+    let cfg_s2 = make_rpk_ep_config(seed_s, spki_s);
+    var ep_s2, ok_s2 = quic::quic_endpoint_open(cfg_s2);
+    assert(ok_s2);
+    defer quic::quic_endpoint_close(ep_s2);
+    var st_c2 = EpTestStats { .. };
+    var st_s2 = EpTestStats { .. };
+    pump_sansio_pair(ep_c, st_c2, "127.0.0.1", 8201, ep_s2, st_s2, "127.0.0.1", 8202, now_ns);
+    assert(!st_s2.srv_hs && st_s2.srv_closed && st_s2.srv_err == 0x0133);
+    assert(st_c2.cli_closed && st_c2.cli_has_alert);
+    assert(st_c2.cli_alert == tls::Alert.DecryptError && st_c2.cli_err == 0x0133);
+}
+
+fn test_stateless_reset_and_dcid_bounds() {
+    let seed_c: u8[32] = [0xA1; 32];
+    let seed_s: u8[32] = [0xA2; 32];
+    var spki_c: u8[44] = [0; 44];
+    var spki_s: u8[44] = [0; 44];
+    make_ed25519_spki(seed_c, spki_c);
+    make_ed25519_spki(seed_s, spki_s);
+
+    let cfg_c = make_rpk_ep_config(seed_c, spki_c);
+    var ep_c, ok_c = quic::quic_endpoint_open(cfg_c);
+    let cfg_s = make_rpk_ep_config(seed_s, spki_s);
+    var ep_s, ok_s = quic::quic_endpoint_open(cfg_s);
+    assert(ok_c && ok_s);
+    defer quic::quic_endpoint_close(ep_c);
+    defer quic::quic_endpoint_close(ep_s);
+
+    var now_ns: u64 = 7000000000;
+    let tls_cs = make_rpk_tls_cfg(seed_c, spki_c, spki_s);
+    let cli_cid, ok_d = quic::quic_endpoint_dial(ep_c, "127.0.0.1", 8302, ALPN_IROH_P2P, tls_cs, now_ns);
+    assert(ok_d && cli_cid > 0);
+
+    var st_c = EpTestStats { .. };
+    var st_s = EpTestStats { .. };
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 8301, ep_s, st_s, "127.0.0.1", 8302, now_ns);
+    assert(st_c.cli_hs && st_s.srv_hs);
+
+    // Undersized (< 8B) Initial DCID must be rejected per RFC 9000 Section 7.2
+    var short_dcid_init: u8[1200] = [0; 1200];
+    short_dcid_init[0] = 0xC0;
+    short_dcid_init[4] = 0x01;
+    short_dcid_init[5] = 4;
+    assert(!quic::quic_endpoint_feed_datagram(ep_s, short_dcid_init[..], "127.0.0.1", 8399, now_ns));
+
+    // Oversized peer_ip (> 64B) on max_conns=1 must not underflow active_conns
+    var cfg_lim = make_rpk_ep_config(seed_c, spki_c);
+    cfg_lim.max_conns = 1;
+    var ep_lim, ok_l = quic::quic_endpoint_open(cfg_lim);
+    assert(ok_l);
+    defer quic::quic_endpoint_close(ep_lim);
+    let c_lim1, ok_l1 = quic::quic_endpoint_dial(ep_lim, "127.0.0.1", 8402, ALPN_IROH_P2P, tls_cs, now_ns);
+    assert(ok_l1 && c_lim1 > 0);
+    let bad_ip65: const u8[:] = "127.0.0.1_padding_0123456789abcdef0123456789abcdef0123456789abcdefX";
+    let _, ok_bad_ip = quic::quic_endpoint_dial(ep_lim, bad_ip65, 8402, ALPN_IROH_P2P, tls_cs, now_ns);
+    assert(!ok_bad_ip);
+
+    // Inbound matching peer Stateless Reset closes connection cleanly without bouncing reset
+    let raw_tp = quic::quic_endpoint_peer_tp(ep_c, cli_cid);
+    let tp, ok_tp = quic::decode_transport_params(raw_tp, true);
+    assert(ok_tp && tp.has_stateless_reset_token);
+    var sr_pkt: u8[..64] = [];
+    assert(sr_pkt.try_push(0x41));
+    for _ in 26 { assert(sr_pkt.try_push(0xAB)); }
+    assert(sr_pkt.try_append(tp.stateless_reset_token[..]));
+    assert(quic::quic_endpoint_feed_datagram(ep_c, sr_pkt[..], "127.0.0.1", 8302, now_ns));
+    drain_ep_events(ep_c, st_c);
+    assert(st_c.cli_closed);
+    var out_pkt: u8[..1500] = [];
+    var out_ip:  u8[..64]   = [];
+    var out_p:   u16        = 0;
+    assert(!quic::quic_endpoint_poll_transmit(ep_c, now_ns, out_pkt, out_ip, out_p));
+}
+
 fn main() {
     test_concurrent_mutual_dial_and_parity();
     test_deferred_rpk_timeout_and_close();
     test_retry_flow();
     test_bad_certificate_alert();
     test_alpn_mismatch_alert();
+    test_deferred_rpk_alert_and_handshake_close();
+    test_stateless_reset_and_dcid_bounds();
     print("CHECK_QUIC_ENDPOINT_OK\n");
 }
