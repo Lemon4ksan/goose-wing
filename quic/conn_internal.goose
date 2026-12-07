@@ -13,6 +13,7 @@ import .frames;
 import .stream;
 import .flow_control;
 import .migration;
+import .multipath;
 import .connection;
 import tls.record;
 
@@ -275,10 +276,35 @@ fn bind_initial_server_cids(conn: quic::QuicConnection&, hdr: const quic::QuicHe
     }
 }
 
+inline fn dispatch_one_rtt_packet(
+    conn:       quic::QuicConnection&,
+    hdr:        const quic::QuicHeader&,
+    out_ack:    quic::AckFrame&,
+    rx_path_id: u64,
+) -> quic::ProcessResult {
+    if conn.state == quic::QuicConnState.Handshake || conn.state == quic::QuicConnState.Initial {
+        conn.state = quic::QuicConnState.Established;
+        conn.validated_address = true;
+    }
+    if rx_path_id > 0 {
+        let p_idx = quic::mp_find_path_slot(conn.mp, rx_path_id);
+        guard p_idx >= 0 else { return quic::ProcessResult { handled: false, needs_ack: false }; }
+        quic::mp_record_path_rx_pn(conn.mp.paths[p_idx], hdr.packet_number);
+        let ack, needs_ack = quic::build_ack_frame(conn.mp.paths[p_idx].rx_recv_ranges, 0);
+        if needs_ack { out_ack = ack; }
+        return quic::ProcessResult { handled: true, needs_ack: needs_ack };
+    }
+    record_space_recv_packet(conn.app_space, hdr.packet_number);
+    let ack, needs_ack = generate_space_ack(conn.app_space);
+    if needs_ack { out_ack = ack; }
+    return quic::ProcessResult { handled: true, needs_ack: needs_ack };
+}
+
 fn dispatch_packet_type(
-    conn:    quic::QuicConnection&,
-    hdr:     const quic::QuicHeader&,
-    out_ack: quic::AckFrame&,
+    conn:       quic::QuicConnection&,
+    hdr:        const quic::QuicHeader&,
+    out_ack:    quic::AckFrame&,
+    rx_path_id: u64 = 0,
 ) -> quic::ProcessResult {
     guard !quic_conn_is_closing_or_closed(conn.state) else {
         return quic::ProcessResult { handled: false, needs_ack: false };
@@ -311,14 +337,7 @@ fn dispatch_packet_type(
     }
 
     if hdr.header_type == quic::QuicHeaderType.OneRtt {
-        if conn.state == quic::QuicConnState.Handshake || conn.state == quic::QuicConnState.Initial {
-            conn.state = quic::QuicConnState.Established;
-            conn.validated_address = true;
-        }
-        record_space_recv_packet(conn.app_space, hdr.packet_number);
-        let ack, needs_ack = generate_space_ack(conn.app_space);
-        if needs_ack { out_ack = ack; }
-        return quic::ProcessResult { handled: true, needs_ack: needs_ack };
+        return dispatch_one_rtt_packet(conn, hdr, out_ack, rx_path_id);
     }
 
     if hdr.header_type == quic::QuicHeaderType.VersionNegotiation {
@@ -775,6 +794,37 @@ inline fn handle_new_connection_id_frame(
     return quic::ProcessResult { handled: true, needs_ack: true };
 }
 
+inline fn handle_retire_conn_id_path0(
+    conn:     quic::QuicConnection&,
+    seq:      u64,
+    pkt_dcid: const u8[:],
+) -> quic::ProcessResult {
+    // RFC 9000 Section 19.16: RETIRE_CONNECTION_ID Frames - Zero-length SCID, unissued sequence
+    // number, or retiring the active packet DCID MUST be treated as PROTOCOL_VIOLATION.
+    if conn.scid.len == 0 || seq > (conn.alt_scids.len as u64) {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    if seq == 0 {
+        if pkt_dcid.len > 0 && core::ct_eq_bytes(pkt_dcid, conn.scid[..]) {
+            quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+            return quic::ProcessResult { handled: false, needs_ack: false };
+        }
+        conn.scid_retired = true;
+        return quic::ProcessResult { handled: true, needs_ack: true };
+    }
+    let alt_i = (seq - 1) as i64;
+    if alt_i >= 0 && alt_i < conn.alt_scids.len {
+        let cur = conn.alt_scids[alt_i][..];
+        if cur.len > 0 && pkt_dcid.len > 0 && core::ct_eq_bytes(pkt_dcid, cur) {
+            quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+            return quic::ProcessResult { handled: false, needs_ack: false };
+        }
+        conn.alt_scids[alt_i].clear();
+    }
+    return quic::ProcessResult { handled: true, needs_ack: true };
+}
+
 inline fn dispatch_conn_id_frame(
     conn:     quic::QuicConnection&,
     frame:    const quic::QuicFrame&,
@@ -784,32 +834,54 @@ inline fn dispatch_conn_id_frame(
         return handle_new_connection_id_frame(conn, frame);
     }
     if frame.frame_type == quic::QuicFrameType.RetireConnectionId {
-        // RFC 9000 Section 19.16: RETIRE_CONNECTION_ID Frames - Zero-length SCID, unissued sequence
-        // number, or retiring the active packet DCID MUST be treated as PROTOCOL_VIOLATION.
-        if conn.scid.len == 0 || frame.stream_id > (conn.alt_scids.len as u64) {
-            quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
-            return quic::ProcessResult { handled: false, needs_ack: false };
-        }
-        if frame.stream_id == 0 {
-            if pkt_dcid.len > 0 && core::ct_eq_bytes(pkt_dcid, conn.scid[..]) {
-                quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
-                return quic::ProcessResult { handled: false, needs_ack: false };
-            }
-            conn.scid_retired = true;
-            return quic::ProcessResult { handled: true, needs_ack: true };
-        }
-        let alt_i = (frame.stream_id - 1) as i64;
-        if alt_i >= 0 && alt_i < conn.alt_scids.len {
-            let cur = conn.alt_scids[alt_i][..];
-            if cur.len > 0 && pkt_dcid.len > 0 && core::ct_eq_bytes(pkt_dcid, cur) {
-                quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
-                return quic::ProcessResult { handled: false, needs_ack: false };
-            }
-            conn.alt_scids[alt_i].clear();
-        }
-        return quic::ProcessResult { handled: true, needs_ack: true };
+        return handle_retire_conn_id_path0(conn, frame.stream_id, pkt_dcid);
     }
     return quic::ProcessResult { handled: true, needs_ack: true };
+}
+
+inline fn handle_datagram_session_frame(
+    conn:  quic::QuicConnection&,
+    frame: const quic::QuicFrame&,
+) -> quic::ProcessResult {
+    let wire_len = if frame.wire_len > 0 {
+        frame.wire_len
+    } else {
+        core::add_sat_u64(1, frame.payload.len as u64)
+    };
+    // RFC 9221 Section 3: Reject unnegotiated or oversized DATAGRAM frames with PROTOCOL_VIOLATION.
+    guard conn.local_max_datagram_frame_size > 0 && wire_len <= conn.local_max_datagram_frame_size else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    return quic::ProcessResult { handled: true, needs_ack: true };
+}
+
+inline fn handle_handshake_done_frame(conn: quic::QuicConnection&) -> quic::ProcessResult {
+    if conn.role == quic::QuicRole.Server {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    if !quic_conn_is_closing_or_closed(conn.state) {
+        conn.state = quic::QuicConnState.Established;
+    }
+    return quic::ProcessResult { handled: true, needs_ack: true };
+}
+
+inline fn handle_new_token_frame(conn: quic::QuicConnection&) -> quic::ProcessResult {
+    // RFC 9000 §19.7: "Clients MUST NOT send NEW_TOKEN frames. A server MUST treat receipt
+    // of a NEW_TOKEN frame as a connection error of type PROTOCOL_VIOLATION."
+    if conn.role == quic::QuicRole.Server {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    return quic::ProcessResult { handled: true, needs_ack: true };
+}
+
+inline fn handle_conn_close_frame(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
+    // RFC 9000 Section 10.2.2: Draining Connection State - Receipt of CONNECTION_CLOSE enters Draining state.
+    conn.close_code = frame.error_code;
+    conn.state = quic::QuicConnState.Draining;
+    return quic::ProcessResult { handled: true, needs_ack: false };
 }
 
 fn dispatch_session_frame(
@@ -817,61 +889,208 @@ fn dispatch_session_frame(
     frame:    const quic::QuicFrame&,
     pkt_dcid: const u8[:] = "",
 ) -> quic::ProcessResult {
-    if frame.frame_type == quic::QuicFrameType.ConnectionClose
-        || frame.frame_type == quic::QuicFrameType.ConnectionCloseApp {
-        // RFC 9000 Section 10.2.2: Draining Connection State - Receipt of CONNECTION_CLOSE enters Draining state.
-        conn.close_code = frame.error_code;
-        conn.state = quic::QuicConnState.Draining;
-        return quic::ProcessResult { handled: true, needs_ack: false };
+    match frame.frame_type {
+        ConnectionClose => { return handle_conn_close_frame(conn, frame); },
+        ConnectionCloseApp => { return handle_conn_close_frame(conn, frame); },
+        HandshakeDone => { return handle_handshake_done_frame(conn); },
+        NewToken => { return handle_new_token_frame(conn); },
+        PathChallenge => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        PathResponse => {
+            if quic::on_path_response(conn.migration, frame.payload) {
+                quic::complete(conn.migration);
+                conn.validated_address = true;
+            }
+            return quic::ProcessResult { handled: true, needs_ack: true };
+        },
+        NewConnectionId => { return dispatch_conn_id_frame(conn, frame, pkt_dcid); },
+        RetireConnectionId => { return dispatch_conn_id_frame(conn, frame, pkt_dcid); },
+        Datagram => { return handle_datagram_session_frame(conn, frame); },
+        PathAck => { return quic::ProcessResult { handled: true, needs_ack: false }; },
+        PathAckEcn => { return quic::ProcessResult { handled: true, needs_ack: false }; },
+        PathAbandon => { return dispatch_multipath_frame(conn, frame, pkt_dcid); },
+        PathStatusBackup => { return dispatch_multipath_frame(conn, frame, pkt_dcid); },
+        PathStatusAvailable => { return dispatch_multipath_frame(conn, frame, pkt_dcid); },
+        PathNewConnectionId => { return dispatch_multipath_frame(conn, frame, pkt_dcid); },
+        PathRetireConnectionId => { return dispatch_multipath_frame(conn, frame, pkt_dcid); },
+        MaxPathId => { return dispatch_multipath_frame(conn, frame, pkt_dcid); },
+        PathsBlocked => { return dispatch_multipath_frame(conn, frame, pkt_dcid); },
+        PathCidsBlocked => { return dispatch_multipath_frame(conn, frame, pkt_dcid); },
+        DataBlocked => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        StreamsBlockedBidi => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        StreamsBlockedUni => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        ImmediateAck => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        AckFrequency => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        ObservedAddress => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        AddAddress => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        ReachOut => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        RemoveAddress => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        _ => {
+            quic::close(conn, rfc::QUIC_ERR_FRAME_ENCODING);
+            return quic::ProcessResult { handled: false, needs_ack: false };
+        },
     }
-    if frame.frame_type == quic::QuicFrameType.HandshakeDone {
-        if conn.role == quic::QuicRole.Server {
+}
+
+fn apply_mp_peer_cid_update(
+    conn:            quic::QuicConnection&,
+    slot:            quic::QuicMpPathSlot&,
+    seq:             u64,
+    retire_prior_to: u64,
+    cid_slice:       const u8[:],
+    tok_slice:       const u8[:],
+) -> quic::ProcessResult {
+    if slot.has_peer_dcid && seq == slot.peer_dcid_seq {
+        guard core::ct_eq_bytes(cid_slice, slot.peer_dcid[..]) else {
             quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
             return quic::ProcessResult { handled: false, needs_ack: false };
         }
-        if !quic_conn_is_closing_or_closed(conn.state) {
-            conn.state = quic::QuicConnState.Established;
+        return quic::ProcessResult { handled: true, needs_ack: true };
+    }
+    if seq < slot.peer_retire_prior_to || (slot.has_peer_dcid && seq < slot.peer_dcid_seq) {
+        return quic::ProcessResult { handled: true, needs_ack: true };
+    }
+    guard slot.peer_dcid.try_set(cid_slice) && push_peer_reset_token(conn, seq, tok_slice) else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    if slot.has_peer_dcid && seq > slot.peer_dcid_seq {
+        slot.retire_cid_seq = slot.peer_dcid_seq;
+        slot.retire_cid_tx_pending = true;
+    }
+    slot.peer_dcid_seq = seq;
+    slot.peer_retire_prior_to = retire_prior_to;
+    slot.has_peer_dcid = true;
+    for i in 16 { slot.peer_reset_token[i] = tok_slice[i]; }
+    if slot.lifecycle == quic::QuicMpPathLifecycle.Unused {
+        slot.lifecycle = quic::QuicMpPathLifecycle.CidReady;
+    }
+    return quic::ProcessResult { handled: true, needs_ack: true };
+}
+
+fn handle_mp_new_conn_id_frame(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
+    let seq = frame.stream_id;
+    let retire_prior_to = frame.offset;
+    guard retire_prior_to <= seq
+        && frame.length >= 1
+        && frame.length <= 20
+        && (frame.payload.len as u64) == frame.length + 16 else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    if frame.path_id == 0 {
+        return handle_new_connection_id_frame(conn, frame);
+    }
+    let p_idx = quic::mp_ensure_path_slot(conn.mp, frame.path_id);
+    guard p_idx >= 0 else {
+        return quic::ProcessResult { handled: true, needs_ack: true };
+    }
+    let cid_len = frame.length as i64;
+    return apply_mp_peer_cid_update(
+        conn, conn.mp.paths[p_idx], seq, retire_prior_to,
+        frame.payload[..cid_len], frame.payload[cid_len..],
+    );
+}
+
+fn handle_mp_retire_conn_id_frame(
+    conn:     quic::QuicConnection&,
+    frame:    const quic::QuicFrame&,
+    pkt_dcid: const u8[:],
+) -> quic::ProcessResult {
+    if frame.path_id == 0 {
+        return handle_retire_conn_id_path0(conn, frame.stream_id, pkt_dcid);
+    }
+    let p_idx = quic::mp_find_path_slot(conn.mp, frame.path_id);
+    guard p_idx >= 0 && frame.stream_id <= conn.mp.paths[p_idx].local_cid_seq else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    let slot .= conn.mp.paths[p_idx];
+    if frame.stream_id == slot.local_cid_seq
+        && slot.local_cid.len > 0
+        && pkt_dcid.len > 0
+        && core::ct_eq_bytes(pkt_dcid, slot.local_cid[..]) {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    if frame.stream_id == slot.local_cid_seq {
+        slot.local_cid_retired = true;
+    }
+    return quic::ProcessResult { handled: true, needs_ack: true };
+}
+
+fn handle_mp_path_abandon_frame(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
+    quic::mp_mark_path_abandoned(conn.mp, frame.path_id);
+    let p_idx = quic::mp_ensure_path_slot(conn.mp, frame.path_id);
+    if p_idx >= 0 {
+        let slot .= conn.mp.paths[p_idx];
+        slot.remote_abandoned = true;
+        slot.abandon_error = frame.error_code;
+        slot.has_peer_dcid = false;
+        slot.peer_dcid.clear();
+        if !slot.local_abandoned {
+            slot.local_abandoned = true;
+            slot.abandon_tx_pending = true;
+            slot.lifecycle = quic::QuicMpPathLifecycle.Draining;
         }
+    }
+    return quic::ProcessResult { handled: true, needs_ack: true };
+}
+
+inline fn handle_mp_max_path_id_frame(conn: quic::QuicConnection&, max_pid: u64) -> quic::ProcessResult {
+    guard max_pid >= conn.mp.remote_initial_max_path && max_pid <= rfc::QUIC_MAX_PATH_ID else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    if max_pid > conn.mp.remote_max_path_id {
+        conn.mp.remote_max_path_id = max_pid;
+        conn.mp.effective_max_path_id = min(conn.mp.local_max_path_id, conn.mp.remote_max_path_id);
+    }
+    return quic::ProcessResult { handled: true, needs_ack: true };
+}
+
+inline fn handle_mp_status_frame(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) {
+    let st = if frame.frame_type == quic::QuicFrameType.PathStatusAvailable {
+        quic::QuicPathStatus.Available
+    } else {
+        quic::QuicPathStatus.Backup
+    };
+    let _ = quic::mp_apply_path_status(conn.mp, frame.path_id, st, frame.offset);
+}
+
+fn dispatch_multipath_frame(
+    conn:     quic::QuicConnection&,
+    frame:    const quic::QuicFrame&,
+    pkt_dcid: const u8[:] = "",
+) -> quic::ProcessResult {
+    // draft-ietf-quic-multipath-21 §4: Reject multipath frames when unnegotiated or exceeding local max_path_id.
+    guard conn.mp.negotiated else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    if frame.frame_type == quic::QuicFrameType.MaxPathId {
+        return handle_mp_max_path_id_frame(conn, frame.path_id);
+    }
+    guard frame.path_id <= conn.mp.local_max_path_id else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    if frame.frame_type == quic::QuicFrameType.PathAbandon {
+        return handle_mp_path_abandon_frame(conn, frame);
+    }
+    if quic::mp_is_path_abandoned(conn.mp, frame.path_id) {
         return quic::ProcessResult { handled: true, needs_ack: true };
     }
-    if frame.frame_type == quic::QuicFrameType.NewToken {
-        // RFC 9000 §19.7: "Clients MUST NOT send NEW_TOKEN frames. A server MUST treat receipt
-        // of a NEW_TOKEN frame as a connection error of type PROTOCOL_VIOLATION."
-        if conn.role == quic::QuicRole.Server {
-            quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
-            return quic::ProcessResult { handled: false, needs_ack: false };
-        }
-        return quic::ProcessResult { handled: true, needs_ack: true };
+    if frame.frame_type == quic::QuicFrameType.PathNewConnectionId {
+        return handle_mp_new_conn_id_frame(conn, frame);
     }
-    if frame.frame_type == quic::QuicFrameType.PathChallenge {
-        return quic::ProcessResult { handled: true, needs_ack: true };
+    if frame.frame_type == quic::QuicFrameType.PathRetireConnectionId {
+        return handle_mp_retire_conn_id_frame(conn, frame, pkt_dcid);
     }
-    if frame.frame_type == quic::QuicFrameType.PathResponse {
-        let ok = quic::on_path_response(conn.migration, frame.payload);
-        if ok {
-            quic::complete(conn.migration);
-            conn.validated_address = true;
-        }
-        return quic::ProcessResult { handled: true, needs_ack: true };
+    if frame.frame_type == quic::QuicFrameType.PathStatusAvailable
+        || frame.frame_type == quic::QuicFrameType.PathStatusBackup {
+        handle_mp_status_frame(conn, frame);
     }
-    if frame.frame_type == quic::QuicFrameType.NewConnectionId
-        || frame.frame_type == quic::QuicFrameType.RetireConnectionId {
-        return dispatch_conn_id_frame(conn, frame, pkt_dcid);
-    }
-    if frame.frame_type == quic::QuicFrameType.DataBlocked
-        || frame.frame_type == quic::QuicFrameType.StreamsBlockedBidi
-        || frame.frame_type == quic::QuicFrameType.StreamsBlockedUni
-        || frame.frame_type == quic::QuicFrameType.Datagram
-        || frame.frame_type == quic::QuicFrameType.ImmediateAck
-        || frame.frame_type == quic::QuicFrameType.AckFrequency
-        || frame.frame_type == quic::QuicFrameType.ObservedAddress
-        || frame.frame_type == quic::QuicFrameType.AddAddress
-        || frame.frame_type == quic::QuicFrameType.ReachOut
-        || frame.frame_type == quic::QuicFrameType.RemoveAddress {
-        return quic::ProcessResult { handled: true, needs_ack: true };
-    }
-    quic::close(conn, rfc::QUIC_ERR_FRAME_ENCODING);
-    return quic::ProcessResult { handled: false, needs_ack: false };
+    return quic::ProcessResult { handled: true, needs_ack: true };
 }
 
 // RFC 9000 Section 7.5: Cryptographic Message Buffering - Stage out-of-order CRYPTO ranges per
@@ -911,6 +1130,9 @@ fn dispatch_inbound_frame(
         return quic::ProcessResult { handled: true, needs_ack: true };
     }
     if frame.frame_type == quic::QuicFrameType.Ack || frame.frame_type == quic::QuicFrameType.AckEcn {
+        return quic::ProcessResult { handled: true, needs_ack: false };
+    }
+    if frame.frame_type == quic::QuicFrameType.PathAck || frame.frame_type == quic::QuicFrameType.PathAckEcn {
         return quic::ProcessResult { handled: true, needs_ack: false };
     }
     if frame.frame_type == quic::QuicFrameType.Crypto {
@@ -978,4 +1200,45 @@ fn dispatch_inbound_ack_frame(
         return false;
     }
     return quic::on_ack(conn, ack_f, now_us, space_id);
+}
+
+fn dispatch_inbound_path_ack_frame(
+    conn:   quic::QuicConnection&,
+    frame:  const quic::QuicFrame&,
+    now_us: u64,
+) -> bool {
+    guard conn.mp.negotiated && frame.path_id <= conn.mp.local_max_path_id else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return false;
+    }
+    if quic::mp_is_path_abandoned(conn.mp, frame.path_id) {
+        return true;
+    }
+    let is_ecn = frame.frame_type == quic::QuicFrameType.PathAckEcn;
+    let ack_f, _, ok = quic::decode_ack_body(frame.payload, 0, is_ecn);
+    guard ok else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return false;
+    }
+    if frame.path_id == 0 {
+        guard conn.app_space.has_sent_packets else {
+            quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+            return false;
+        }
+        return quic::on_ack(conn, ack_f, now_us, quic::PnSpaceId.ApplicationData);
+    }
+    let p_idx = quic::mp_find_path_slot(conn.mp, frame.path_id);
+    guard p_idx >= 0 else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return false;
+    }
+    let slot .= conn.mp.paths[p_idx];
+    if slot.local_abandoned {
+        return true;
+    }
+    guard slot.tx_has_sent && quic::mp_apply_path_ack(slot, ack_f, now_us) else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return false;
+    }
+    return true;
 }

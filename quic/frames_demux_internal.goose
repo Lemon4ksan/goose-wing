@@ -381,3 +381,114 @@ checkfree fn decode_nat_discovery_frame_cursor(
         payload:    src[ip_start..ip_end],
     }, true;
 }
+
+// Returns `true` when `ftype` is a draft-ietf-quic-multipath-21 frame codepoint.
+checkfree inline fn is_multipath_frame_type(ftype: u64) -> bool {
+    return ftype == rfc::QUIC_FRAME_PATH_ACK
+        || ftype == rfc::QUIC_FRAME_PATH_ACK_ECN
+        || (ftype >= rfc::QUIC_FRAME_PATH_ABANDON && ftype <= rfc::QUIC_FRAME_PATH_CIDS_BLOCKED);
+}
+
+// Decodes PATH_ABANDON (0x3e75), PATH_STATUS_BACKUP (0x3e76), PATH_STATUS_AVAILABLE (0x3e77),
+// MAX_PATH_ID (0x3e7a), PATHS_BLOCKED (0x3e7b), or PATH_CIDS_BLOCKED (0x3e7c) body past `ftype`.
+//
+// Example:
+//   src = [0x01, 0x00], idx = 0, ftype = 0x3e75
+//   returns: QuicFrame { frame_type: PathAbandon, path_id: 1, error_code: 0 }, true
+checkfree fn demux_mp_ctrl_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+    let saved_idx = idx;
+    var committed = false;
+    defer if !committed { idx = saved_idx; };
+    let val0, ok0 = rfc::decode_varint_cursor(src, idx);
+    guard ok0 && val0 <= rfc::QUIC_MAX_PATH_ID else { return quic::QuicFrame { .. }, false; }
+    if ftype == rfc::QUIC_FRAME_MAX_PATH_ID || ftype == rfc::QUIC_FRAME_PATHS_BLOCKED {
+        let k = if ftype == rfc::QUIC_FRAME_MAX_PATH_ID {
+            quic::QuicFrameType.MaxPathId
+        } else {
+            quic::QuicFrameType.PathsBlocked
+        };
+        committed = true;
+        return quic::QuicFrame { frame_type: k, raw_type: ftype, path_id: val0 }, true;
+    }
+    let val1, ok1 = rfc::decode_varint_cursor(src, idx);
+    guard ok1 else { return quic::QuicFrame { .. }, false; }
+    if ftype == rfc::QUIC_FRAME_PATH_ABANDON {
+        committed = true;
+        return quic::QuicFrame {
+            frame_type: quic::QuicFrameType.PathAbandon,
+            raw_type:   ftype,
+            path_id:    val0,
+            error_code: val1,
+        }, true;
+    }
+    let k = if ftype == rfc::QUIC_FRAME_PATH_STATUS_BACKUP {
+        quic::QuicFrameType.PathStatusBackup
+    } else if ftype == rfc::QUIC_FRAME_PATH_STATUS_AVAILABLE {
+        quic::QuicFrameType.PathStatusAvailable
+    } else {
+        quic::QuicFrameType.PathCidsBlocked
+    };
+    committed = true;
+    return quic::QuicFrame { frame_type: k, raw_type: ftype, path_id: val0, offset: val1 }, true;
+}
+
+// Decodes PATH_ACK (0x3e) or PATH_ACK_ECN (0x3f) body past `ftype`.
+//
+// Example:
+//   src = [0x01, 0x05, 0x00, 0x00, 0x00], idx = 0, ftype = 0x3e
+//   returns: QuicFrame { frame_type: PathAck, path_id: 1 }, true
+checkfree fn demux_path_ack_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+    let saved_idx = idx;
+    var committed = false;
+    defer if !committed { idx = saved_idx; };
+    let pid, ok_pid = rfc::decode_varint_cursor(src, idx);
+    guard ok_pid && pid <= rfc::QUIC_MAX_PATH_ID else { return quic::QuicFrame { .. }, false; }
+    let body_start = idx;
+    let is_ecn = ftype == rfc::QUIC_FRAME_PATH_ACK_ECN;
+    var frame, ok_ack = decode_ack_frame_cursor(src, idx, is_ecn, body_start);
+    guard ok_ack else { return quic::QuicFrame { .. }, false; }
+    frame.frame_type = if is_ecn { quic::QuicFrameType.PathAckEcn } else { quic::QuicFrameType.PathAck };
+    frame.raw_type = ftype;
+    frame.path_id = pid;
+    committed = true;
+    return frame, true;
+}
+
+// Decodes draft-ietf-quic-multipath-21 frames (0x3e..0x3f, 0x3e75..0x3e7c) past `ftype`.
+//
+// Example:
+//   src = [0x01, 0x05, 0x00, 0x00, 0x00], idx = 0, ftype = 0x3e
+//   returns: QuicFrame { frame_type: PathAck, path_id: 1, offset: 5 }, true
+checkfree fn demux_multipath_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+    if ftype == rfc::QUIC_FRAME_PATH_ACK || ftype == rfc::QUIC_FRAME_PATH_ACK_ECN {
+        return demux_path_ack_frame(src, idx, ftype);
+    }
+    let saved_idx = idx;
+    var committed = false;
+    defer if !committed { idx = saved_idx; };
+    if ftype == rfc::QUIC_FRAME_PATH_NEW_CONNECTION_ID || ftype == rfc::QUIC_FRAME_PATH_RETIRE_CONNECTION_ID {
+        let pid, ok_pid = rfc::decode_varint_cursor(src, idx);
+        guard ok_pid && pid <= rfc::QUIC_MAX_PATH_ID else { return quic::QuicFrame { .. }, false; }
+        var frame = quic::QuicFrame { .. };
+        var ok_cid = false;
+        if ftype == rfc::QUIC_FRAME_PATH_NEW_CONNECTION_ID {
+            frame, ok_cid = decode_new_conn_id_frame(src, idx);
+        } else {
+            frame, ok_cid = decode_retire_conn_id_frame(src, idx);
+        }
+        guard ok_cid else { return quic::QuicFrame { .. }, false; }
+        frame.frame_type = if ftype == rfc::QUIC_FRAME_PATH_NEW_CONNECTION_ID {
+            quic::QuicFrameType.PathNewConnectionId
+        } else {
+            quic::QuicFrameType.PathRetireConnectionId
+        };
+        frame.raw_type = ftype;
+        frame.path_id = pid;
+        committed = true;
+        return frame, true;
+    }
+    let ctrl_f, ok_ctrl = demux_mp_ctrl_frame(src, idx, ftype);
+    guard ok_ctrl else { return quic::QuicFrame { .. }, false; }
+    committed = true;
+    return ctrl_f, true;
+}

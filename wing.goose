@@ -259,6 +259,7 @@ import quic.frames_demux_internal;
 import quic.transport_params_internal;
 import quic.frames;
 import quic.nat_discovery;
+import quic.multipath;
 import quic.migration;
 import quic.dplpmtud;
 import quic.stream;

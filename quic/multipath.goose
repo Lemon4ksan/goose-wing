@@ -1,0 +1,569 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Multipath QUIC (draft-ietf-quic-multipath-21) wire codecs, 96-bit PPN AEAD nonce
+// calculation, per-path packet number spaces, and path lifecycle state management.
+namespace wing_quic;
+
+import std;
+import core;
+import rfc.h3_quic;
+import .packet;
+import .AckFrame;
+import .bbr;
+import .frames;
+import .internal;
+
+namespace core = wing_core;
+namespace quic_internal = wing_quic_internal;
+namespace rfc = wing_rfc;
+
+const QUIC_MP_MAX_TRACKED_PATHS: i64 = 6;
+const QUIC_MP_INITIAL_CWND:      u64 = 14720;
+const QUIC_MP_MIN_CWND:          u64 = 2400;
+
+enum QuicPathStatus {
+    Available,
+    Backup,
+}
+
+enum QuicMpPathLifecycle {
+    Unused,
+    CidReady,
+    Opening,
+    Active,
+    Draining,
+    Abandoned,
+}
+
+struct QuicPathInfo {
+    path_id:           u64            = 0,
+    active:            bool           = false,
+    validated:         bool           = false,
+    abandoned:         bool           = false,
+    local_status:      QuicPathStatus = QuicPathStatus.Available,
+    remote_status:     QuicPathStatus = QuicPathStatus.Available,
+    has_remote_status: bool           = false,
+    peer_ip:           u8[..64]       = [],
+    peer_port:         u16            = 0,
+    bytes_tx:          u64            = 0,
+    bytes_rx:          u64            = 0,
+    srtt_us:           u64            = 0,
+    cwnd_bytes:        u64            = 0,
+    abandon_error:     u64            = 0,
+}
+
+struct QuicMpPathSlot {
+    active:                  bool                 = false,
+    path_id:                 u64                  = 0,
+    lifecycle:               QuicMpPathLifecycle  = QuicMpPathLifecycle.Unused,
+    local_status:            QuicPathStatus       = QuicPathStatus.Available,
+    local_status_seq:        u64                  = 0,
+    remote_status:           QuicPathStatus       = QuicPathStatus.Available,
+    has_remote_status:       bool                 = false,
+    status_event_pending:    bool                 = false,
+    remote_status_seq:       u64                  = 0,
+    local_abandoned:         bool                 = false,
+    remote_abandoned:        bool                 = false,
+    abandon_error:           u64                  = 0,
+    abandon_tx_pending:      bool                 = false,
+    status_tx_pending:       bool                 = false,
+    drain_deadline_ns:       u64                  = 0,
+    last_activity_ns:        u64                  = 0,
+    peer_ip:                 u8[..64]             = [],
+    peer_port:               u16                  = 0,
+    validated:               bool                 = false,
+    has_challenge:           bool                 = false,
+    challenge_data:          u8[8]                = [0; 8],
+    challenge_tx_pending:    bool                 = false,
+    has_resp:                bool                 = false,
+    resp_data:               u8[8]                = [0; 8],
+    local_cid:               u8[..20]             = [],
+    local_cid_seq:           u64                  = 0,
+    local_cid_retired:       bool                 = false,
+    local_cid_tx_pending:    bool                 = false,
+    local_reset_token:       u8[16]               = [0; 16],
+    peer_dcid:               u8[..20]             = [],
+    peer_dcid_seq:           u64                  = 0,
+    has_peer_dcid:           bool                 = false,
+    peer_reset_token:        u8[16]               = [0; 16],
+    peer_retire_prior_to:    u64                  = 0,
+    cids_blocked_tx_pending: bool                 = false,
+    cids_blocked_seq:        u64                  = 0,
+    retire_cid_tx_pending:   bool                 = false,
+    retire_cid_seq:          u64                  = 0,
+    next_tx_pn:              u64                  = 0,
+    tx_encrypted_packets:    u64                  = 0,
+    rx_largest_pn:           u64                  = 0,
+    rx_has_packets:          bool                 = false,
+    rx_recv_ranges:          AckInterval[..64]    = [],
+    needs_ack:               bool                 = false,
+    tx_largest_sent_pn:      u64                  = 0,
+    tx_has_sent:             bool                 = false,
+    tx_largest_acked_pn:     u64                  = 0,
+    tx_has_acked:            bool                 = false,
+    tx_skipped_pns:          u64[..16]            = [],
+    tx_sent_packets:         SentPacketMeta[..32] = [],
+    rtt:                     RttState             = RttState { .. },
+    cwnd_bytes:              u64                  = QUIC_MP_INITIAL_CWND,
+    bytes_in_flight:         u64                  = 0,
+    bytes_tx:                u64                  = 0,
+    bytes_rx:                u64                  = 0,
+    pacer:                   Pacer                = Pacer { .. },
+    phase_highest_pn:        u64                  = 0,
+}
+
+struct QuicMultipathState {
+    local_enabled:             bool                = false,
+    peer_enabled:              bool                = false,
+    negotiated:                bool                = false,
+    local_max_path_id:         u64                 = 0,
+    remote_initial_max_path:   u64                 = 0,
+    remote_max_path_id:        u64                 = 0,
+    effective_max_path_id:     u64                 = 0,
+    max_path_id_tx_pending:    bool                = false,
+    paths_blocked_tx_pending:  bool                = false,
+    paths_blocked_val:         u64                 = 0,
+    cids_provisioned:          bool                = false,
+    tx_path_rr:                i64                 = 0,
+    no_path_grace_deadline_ns: u64                 = 0,
+    abandoned_mask_low:        u64                 = 0,
+    abandoned_extra:           u64[..32]           = [],
+    max_abandoned_path_id:     u64                 = 0,
+    has_abandoned:             bool                = false,
+    paths:                     QuicMpPathSlot[..6] = [],
+}
+
+// ---- Nonce & Wire Frame Codecs (draft-ietf-quic-multipath-21 §2.4, §4) -----
+
+// Computes 96-bit Multipath QUIC AEAD nonce (draft-ietf-quic-multipath-21 §2.4):
+// N = IV XOR (path_id[32] || 0b00 || pn[62]).
+checkfree fn compute_multipath_nonce(
+    iv:      const u8[12]&,
+    path_id: u64,
+    pn:      u64,
+) -> u8[12], bool {
+    var nonce: u8[12] = [0; 12];
+    guard path_id <= rfc::QUIC_MAX_PATH_ID && pn <= rfc::QUIC_VARINT_MAX else {
+        return nonce, false;
+    }
+    for i in 12 { nonce[i] = iv[i]; }
+    nonce[0] ^= ((path_id >> 24) & 0xFF) as u8;
+    nonce[1] ^= ((path_id >> 16) & 0xFF) as u8;
+    nonce[2] ^= ((path_id >> 8) & 0xFF) as u8;
+    nonce[3] ^= (path_id & 0xFF) as u8;
+    nonce[4] ^= ((pn >> 56) & 0xFF) as u8;
+    nonce[5] ^= ((pn >> 48) & 0xFF) as u8;
+    nonce[6] ^= ((pn >> 40) & 0xFF) as u8;
+    nonce[7] ^= ((pn >> 32) & 0xFF) as u8;
+    nonce[8] ^= ((pn >> 24) & 0xFF) as u8;
+    nonce[9] ^= ((pn >> 16) & 0xFF) as u8;
+    nonce[10] ^= ((pn >> 8) & 0xFF) as u8;
+    nonce[11] ^= (pn & 0xFF) as u8;
+    return nonce, true;
+}
+
+// Encodes a PATH_ACK (0x3e) or PATH_ACK_ECN (0x3f) frame (draft-ietf-quic-multipath-21 §4.1).
+fn encode_path_ack_frame<B>(path_id: u64, ack: const AckFrame&, out: B&) -> bool {
+    guard path_id <= rfc::QUIC_MAX_PATH_ID && ack.largest_acked >= ack.first_ack_range else {
+        return false;
+    }
+    let orig_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(orig_len, 0); };
+    let ftype = if ack.is_ecn { rfc::QUIC_FRAME_PATH_ACK_ECN } else { rfc::QUIC_FRAME_PATH_ACK };
+    guard rfc::encode_varint(ftype, out)
+        && rfc::encode_varint(path_id, out)
+        && encode_ack_body(ack, out) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// Encodes a PATH_ABANDON frame (0x3e75) (draft-ietf-quic-multipath-21 §4.2).
+fn encode_path_abandon_frame<B>(path_id: u64, error_code: u64, out: B&) -> bool {
+    guard path_id <= rfc::QUIC_MAX_PATH_ID && error_code <= rfc::QUIC_VARINT_MAX else {
+        return false;
+    }
+    let orig_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(orig_len, 0); };
+    guard rfc::encode_varint(rfc::QUIC_FRAME_PATH_ABANDON, out)
+        && rfc::encode_varint(path_id, out)
+        && rfc::encode_varint(error_code, out) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// Encodes a PATH_STATUS_AVAILABLE (0x3e77) or PATH_STATUS_BACKUP (0x3e76) frame (§4.3).
+fn encode_path_status_frame<B>(
+    path_id: u64,
+    status:  QuicPathStatus,
+    seq_no:  u64,
+    out:     B&,
+) -> bool {
+    guard path_id <= rfc::QUIC_MAX_PATH_ID && seq_no <= rfc::QUIC_VARINT_MAX else {
+        return false;
+    }
+    let orig_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(orig_len, 0); };
+    let ftype = if status == QuicPathStatus.Available {
+        rfc::QUIC_FRAME_PATH_STATUS_AVAILABLE
+    } else {
+        rfc::QUIC_FRAME_PATH_STATUS_BACKUP
+    };
+    guard rfc::encode_varint(ftype, out)
+        && rfc::encode_varint(path_id, out)
+        && rfc::encode_varint(seq_no, out) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// Encodes a PATH_NEW_CONNECTION_ID frame (0x3e78) (draft-ietf-quic-multipath-21 §4.4).
+fn encode_path_new_conn_id_frame<B>(
+    path_id:         u64,
+    seq:             u64,
+    retire_prior_to: u64,
+    conn_id:         const u8[:],
+    reset_token:     const u8[16]&,
+    out:             B&,
+) -> bool {
+    guard path_id <= rfc::QUIC_MAX_PATH_ID
+        && seq <= rfc::QUIC_VARINT_MAX
+        && retire_prior_to <= seq
+        && conn_id.len >= 1
+        && conn_id.len <= 20 else {
+        return false;
+    }
+    let orig_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(orig_len, 0); };
+    guard rfc::encode_varint(rfc::QUIC_FRAME_PATH_NEW_CONNECTION_ID, out)
+        && rfc::encode_varint(path_id, out)
+        && rfc::encode_varint(seq, out)
+        && rfc::encode_varint(retire_prior_to, out)
+        && out.try_push(conn_id.len as u8)
+        && out.try_append(conn_id)
+        && out.try_append(reset_token[..]) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// Encodes a PATH_RETIRE_CONNECTION_ID frame (0x3e79) (draft-ietf-quic-multipath-21 §4.5).
+fn encode_path_retire_conn_id_frame<B>(path_id: u64, seq: u64, out: B&) -> bool {
+    guard path_id <= rfc::QUIC_MAX_PATH_ID && seq <= rfc::QUIC_VARINT_MAX else {
+        return false;
+    }
+    let orig_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(orig_len, 0); };
+    guard rfc::encode_varint(rfc::QUIC_FRAME_PATH_RETIRE_CONNECTION_ID, out)
+        && rfc::encode_varint(path_id, out)
+        && rfc::encode_varint(seq, out) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// Encodes a MAX_PATH_ID frame (0x3e7a) (draft-ietf-quic-multipath-21 §4.6).
+fn encode_max_path_id_frame<B>(max_path_id: u64, out: B&) -> bool {
+    guard max_path_id <= rfc::QUIC_MAX_PATH_ID else { return false; }
+    let orig_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(orig_len, 0); };
+    guard rfc::encode_varint(rfc::QUIC_FRAME_MAX_PATH_ID, out)
+        && rfc::encode_varint(max_path_id, out) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// Encodes a PATHS_BLOCKED frame (0x3e7b) (draft-ietf-quic-multipath-21 §4.7).
+fn encode_paths_blocked_frame<B>(max_path_id: u64, out: B&) -> bool {
+    guard max_path_id <= rfc::QUIC_MAX_PATH_ID else { return false; }
+    let orig_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(orig_len, 0); };
+    guard rfc::encode_varint(rfc::QUIC_FRAME_PATHS_BLOCKED, out)
+        && rfc::encode_varint(max_path_id, out) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// Encodes a PATH_CIDS_BLOCKED frame (0x3e7c) (draft-ietf-quic-multipath-21 §4.7).
+fn encode_path_cids_blocked_frame<B>(path_id: u64, next_seq: u64, out: B&) -> bool {
+    guard path_id <= rfc::QUIC_MAX_PATH_ID && next_seq <= rfc::QUIC_VARINT_MAX else {
+        return false;
+    }
+    let orig_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(orig_len, 0); };
+    guard rfc::encode_varint(rfc::QUIC_FRAME_PATH_CIDS_BLOCKED, out)
+        && rfc::encode_varint(path_id, out)
+        && rfc::encode_varint(next_seq, out) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// ---- Path Registry, Per-Path PN Space & Recovery Helpers -------------------
+
+fn mp_is_path_abandoned(mp: const QuicMultipathState&, path_id: u64) -> bool {
+    if path_id < 64 {
+        return (mp.abandoned_mask_low & ((1 as u64) << path_id)) != 0;
+    }
+    for i in mp.abandoned_extra.len {
+        if mp.abandoned_extra[i] == path_id {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn mp_mark_path_abandoned(mp: QuicMultipathState&, path_id: u64) {
+    if !mp.has_abandoned || path_id > mp.max_abandoned_path_id {
+        mp.max_abandoned_path_id = path_id;
+        mp.has_abandoned = true;
+    }
+    if path_id < 64 {
+        mp.abandoned_mask_low |= (1 as u64) << path_id;
+        return;
+    }
+    for i in mp.abandoned_extra.len {
+        if mp.abandoned_extra[i] == path_id { return; }
+    }
+    if mp.abandoned_extra.len >= mp.abandoned_extra.cap {
+        mp.abandoned_extra.remove_at(0);
+    }
+    let _ = mp.abandoned_extra.try_push(path_id);
+}
+
+fn mp_find_path_slot(mp: const QuicMultipathState&, path_id: u64) -> i64 {
+    for i in mp.paths.len {
+        if mp.paths[i].active && mp.paths[i].path_id == path_id {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn mp_ensure_path_slot(mp: QuicMultipathState&, path_id: u64) -> i64 {
+    let existing = mp_find_path_slot(mp, path_id);
+    if existing >= 0 {
+        return existing;
+    }
+    for i in mp.paths.len {
+        if !mp.paths[i].active {
+            mp.paths[i] = QuicMpPathSlot { active: true, path_id: path_id, .. };
+            return i;
+        }
+    }
+    guard mp.paths.len < mp.paths.cap else { return -1; }
+    let idx = mp.paths.len;
+    guard mp.paths.try_push(QuicMpPathSlot { active: true, path_id: path_id, .. }) else {
+        return -1;
+    }
+    return idx;
+}
+
+fn mp_count_open_paths(mp: const QuicMultipathState&) -> i64 {
+    var open_cnt: i64 = 0;
+    for i in mp.paths.len {
+        let p .= mp.paths[i];
+        if p.active && !p.local_abandoned
+            && (p.lifecycle == QuicMpPathLifecycle.Opening || p.lifecycle == QuicMpPathLifecycle.Active) {
+            open_cnt += 1;
+        }
+    }
+    return open_cnt;
+}
+
+fn mp_next_open_path_id(mp: const QuicMultipathState&, skip_path_id: u64) -> u64, bool {
+    for i in mp.paths.len {
+        let p .= mp.paths[i];
+        if p.active && p.path_id != skip_path_id && !p.local_abandoned
+            && (p.lifecycle == QuicMpPathLifecycle.Active || p.lifecycle == QuicMpPathLifecycle.Opening)
+            && (p.path_id == 0 || p.has_peer_dcid) {
+            return p.path_id, true;
+        }
+    }
+    return 0, false;
+}
+
+fn mp_find_next_open_path_id(mp: const QuicMultipathState&) -> u64 {
+    var candidate = if mp.has_abandoned { core::add_sat_u64(mp.max_abandoned_path_id, 1) } else { 1 };
+    for i in mp.paths.len {
+        let p .= mp.paths[i];
+        if p.active && p.path_id >= candidate && p.lifecycle != QuicMpPathLifecycle.CidReady {
+            candidate = core::add_sat_u64(p.path_id, 1);
+        }
+    }
+    return candidate;
+}
+
+fn mp_record_path_rx_pn(slot: QuicMpPathSlot&, pn: u64) {
+    slot.rx_has_packets = true;
+    if pn > slot.rx_largest_pn || slot.rx_recv_ranges.len == 0 {
+        slot.rx_largest_pn = pn;
+    }
+    let _ = record_received_pn(slot.rx_recv_ranges, pn);
+}
+
+fn mp_record_path_tx_packet(
+    slot:          QuicMpPathSlot&,
+    pn:            u64,
+    size_bytes:    u64,
+    ack_eliciting: bool,
+    now_us:        u64,
+) {
+    slot.bytes_tx = core::add_sat_u64(slot.bytes_tx, size_bytes);
+    slot.tx_encrypted_packets = core::add_sat_u64(slot.tx_encrypted_packets, 1);
+    let was_empty = slot.tx_sent_packets.len == 0;
+    slot.tx_has_sent = true;
+    if pn > slot.tx_largest_sent_pn || was_empty {
+        slot.tx_largest_sent_pn = pn;
+    }
+    if slot.tx_sent_packets.len >= slot.tx_sent_packets.cap {
+        let ev = slot.tx_sent_packets[0];
+        if ev.in_flight {
+            slot.bytes_in_flight = core::sub_sat_u64(slot.bytes_in_flight, ev.size_bytes);
+        }
+        slot.tx_sent_packets.remove_at(0);
+    }
+    let meta = SentPacketMeta {
+        pn:            pn,
+        time_sent_us:  now_us,
+        size_bytes:    size_bytes,
+        ack_eliciting: ack_eliciting,
+        in_flight:     ack_eliciting,
+        ..
+    };
+    if slot.tx_sent_packets.try_push(meta) && ack_eliciting {
+        slot.bytes_in_flight = core::add_sat_u64(slot.bytes_in_flight, size_bytes);
+    }
+}
+
+inline fn mp_is_pn_acked(ranges: const AckInterval[..65]&, pn: u64) -> bool {
+    for j in ranges.len {
+        if pn >= ranges[j].smallest && pn <= ranges[j].largest {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn mp_match_ack_ranges_in_path(
+    slot:           QuicMpPathSlot&,
+    ranges:         const AckInterval[..65]&,
+    now_us:         u64,
+    out_acked:      u64&,
+    out_latest_rtt: u64&,
+) -> bool {
+    out_acked = 0;
+    out_latest_rtt = 0;
+    let is_new_largest = !slot.tx_has_acked || ranges[0].largest >= slot.tx_largest_acked_pn;
+    if is_new_largest {
+        slot.tx_largest_acked_pn = ranges[0].largest;
+        slot.tx_has_acked = true;
+    }
+    var write_idx:     i64 = 0;
+    var rem_in_flight: u64 = 0;
+    var any_ack_el = false;
+    let largest_acked = ranges[0].largest;
+    for i in slot.tx_sent_packets.len {
+        let pkt = slot.tx_sent_packets[i];
+        let pkt_bytes = if pkt.in_flight { pkt.size_bytes } else { 0 };
+        if !mp_is_pn_acked(ranges, pkt.pn) {
+            rem_in_flight = core::add_sat_u64(rem_in_flight, pkt_bytes);
+            slot.tx_sent_packets[write_idx] = pkt;
+            write_idx += 1;
+            continue;
+        }
+        out_acked = core::add_sat_u64(out_acked, pkt_bytes);
+        any_ack_el = any_ack_el || pkt.ack_eliciting;
+        if is_new_largest && pkt.pn == largest_acked {
+            out_latest_rtt = core::sub_sat_u64(now_us, pkt.time_sent_us);
+        }
+    }
+    slot.tx_sent_packets.resize(write_idx, SentPacketMeta { .. });
+    slot.bytes_in_flight = rem_in_flight;
+    return any_ack_el;
+}
+
+fn mp_apply_path_ack(slot: QuicMpPathSlot&, ack_frame: const AckFrame&, now_us: u64) -> bool {
+    var ranges: AckInterval[..65] = [];
+    guard parse_and_validate_ack_bounds(
+        slot.tx_has_sent, slot.tx_largest_sent_pn, slot.tx_skipped_pns, ack_frame, ranges,
+    ) else {
+        return false;
+    }
+    var acked_bytes:   u64 = 0;
+    var latest_rtt_us: u64 = 0;
+    let any_ack_el = mp_match_ack_ranges_in_path(slot, ranges, now_us, acked_bytes, latest_rtt_us);
+    if any_ack_el && latest_rtt_us > 0 {
+        let ack_delay_us = core::mul_sat_u64(ack_frame.ack_delay, 8);
+        update_rtt(slot.rtt, latest_rtt_us, ack_delay_us, true, now_us);
+    }
+    if acked_bytes > 0 {
+        slot.cwnd_bytes = min(core::add_sat_u64(slot.cwnd_bytes, acked_bytes), 262144);
+    }
+    return true;
+}
+
+fn mp_detect_lost_path_packets(slot: QuicMpPathSlot&, now_us: u64) -> bool {
+    guard slot.tx_has_acked else { return false; }
+    let loss_delay = quic_internal::calc_space_loss_delay(slot.rtt);
+    var write_idx:     i64 = 0;
+    var rem_in_flight: u64 = 0;
+    var any_lost = false;
+    for i in slot.tx_sent_packets.len {
+        let pkt = slot.tx_sent_packets[i];
+        let pkt_thresh = core::add_sat_u64(pkt.pn, 3) <= slot.tx_largest_acked_pn;
+        let time_thresh = now_us > 0 && core::add_sat_u64(pkt.time_sent_us, loss_delay) <= now_us;
+        if pkt_thresh || time_thresh {
+            any_lost = true;
+        } else {
+            if pkt.in_flight { rem_in_flight = core::add_sat_u64(rem_in_flight, pkt.size_bytes); }
+            slot.tx_sent_packets[write_idx] = pkt;
+            write_idx += 1;
+        }
+    }
+    slot.tx_sent_packets.resize(write_idx, SentPacketMeta { .. });
+    slot.bytes_in_flight = rem_in_flight;
+    return any_lost;
+}
+
+fn mp_apply_path_status(
+    mp:      QuicMultipathState&,
+    path_id: u64,
+    status:  QuicPathStatus,
+    seq_no:  u64,
+) -> bool {
+    let p_idx = mp_ensure_path_slot(mp, path_id);
+    guard p_idx >= 0 else { return false; }
+    let slot .= mp.paths[p_idx];
+    if slot.has_remote_status && seq_no <= slot.remote_status_seq {
+        return false;
+    }
+    let changed = !slot.has_remote_status || slot.remote_status != status;
+    slot.has_remote_status = true;
+    slot.remote_status_seq = seq_no;
+    slot.remote_status = status;
+    if changed {
+        slot.status_event_pending = true;
+    }
+    return changed;
+}

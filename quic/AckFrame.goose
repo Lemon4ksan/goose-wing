@@ -185,16 +185,14 @@ struct RttState {
 
 // ---- ack frame encoder & decoder (rfc 9000 section 19.3) -----------------
 
-// Encodes an ACK or ACK_ECN frame into wire VarInt format.
-fn encode_ack_frame<B>(ack: const AckFrame&, out: B&) -> bool {
+// Encodes an ACK or ACK_ECN frame body (without frame type) into wire VarInt format.
+fn encode_ack_body<B>(ack: const AckFrame&, out: B&) -> bool {
     guard ack.largest_acked >= ack.first_ack_range else { return false; }
     let orig_len = out.len;
     var committed = false;
     defer if !committed { out.resize(orig_len, 0); };
 
-    let ftype = if ack.is_ecn { rfc::QUIC_FRAME_ACK_ECN } else { rfc::QUIC_FRAME_ACK };
-    guard rfc::encode_varint(ftype, out)
-        && rfc::encode_varint(ack.largest_acked, out)
+    guard rfc::encode_varint(ack.largest_acked, out)
         && rfc::encode_varint(ack.ack_delay, out)
         && rfc::encode_varint(ack.ranges.len as u64, out)
         && rfc::encode_varint(ack.first_ack_range, out) else {
@@ -228,19 +226,28 @@ fn encode_ack_frame<B>(ack: const AckFrame&, out: B&) -> bool {
     return true;
 }
 
-// Decodes an ACK or ACK_ECN frame from wire buffer, returning the frame, next offset, and success status.
+// Encodes an ACK or ACK_ECN frame into wire VarInt format.
+fn encode_ack_frame<B>(ack: const AckFrame&, out: B&) -> bool {
+    guard ack.largest_acked >= ack.first_ack_range else { return false; }
+    let orig_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(orig_len, 0); };
+
+    let ftype = if ack.is_ecn { rfc::QUIC_FRAME_ACK_ECN } else { rfc::QUIC_FRAME_ACK };
+    guard rfc::encode_varint(ftype, out) && encode_ack_body(ack, out) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// Decodes an ACK or ACK_ECN frame body (without leading type) starting at `offset`.
 //
 // Example:
-//   src = [0x02, 0x05, 0x00, 0x00, 0x00], offset = 0
-//   returns: AckFrame { largest_acked: 5 }, next_offset = 5, ok = true
-fn decode_ack_frame(src: const u8[:], offset: u64) -> AckFrame, u64, bool {
+//   src = [0x05, 0x00, 0x00, 0x00], offset = 0, is_ecn = false
+//   returns: AckFrame { largest_acked: 5 }, next_offset = 4, ok = true
+fn decode_ack_body(src: const u8[:], offset: u64, is_ecn: bool) -> AckFrame, u64, bool {
     var cur = offset;
-    let ftype, next_cur0, ok0 = rfc::decode_varint(src, cur);
-    guard ok0 && (ftype == rfc::QUIC_FRAME_ACK || ftype == rfc::QUIC_FRAME_ACK_ECN) else {
-        return AckFrame {}, offset, false;
-    }
-    cur = next_cur0;
-
     let largest_acked, next_cur1, ok1 = rfc::decode_varint(src, cur);
     guard ok1 else { return AckFrame {}, offset, false; }
     cur = next_cur1;
@@ -261,7 +268,7 @@ fn decode_ack_frame(src: const u8[:], offset: u64) -> AckFrame, u64, bool {
     guard largest_acked >= first_range else { return AckFrame {}, offset, false; }
 
     var ack = AckFrame {
-        is_ecn:          (ftype == rfc::QUIC_FRAME_ACK_ECN),
+        is_ecn:          is_ecn,
         largest_acked:   largest_acked,
         ack_delay:       ack_delay,
         first_ack_range: first_range,
@@ -287,6 +294,21 @@ fn decode_ack_frame(src: const u8[:], offset: u64) -> AckFrame, u64, bool {
         ack.ecn_ce_count = ce;
     }
     return ack, cur, true;
+}
+
+// Decodes an ACK or ACK_ECN frame from wire buffer, returning the frame, next offset, and success status.
+//
+// Example:
+//   src = [0x02, 0x05, 0x00, 0x00, 0x00], offset = 0
+//   returns: AckFrame { largest_acked: 5 }, next_offset = 5, ok = true
+fn decode_ack_frame(src: const u8[:], offset: u64) -> AckFrame, u64, bool {
+    let ftype, next_cur0, ok0 = rfc::decode_varint(src, offset);
+    guard ok0 && (ftype == rfc::QUIC_FRAME_ACK || ftype == rfc::QUIC_FRAME_ACK_ECN) else {
+        return AckFrame {}, offset, false;
+    }
+    let ack, next_off, ok_body = decode_ack_body(src, next_cur0, ftype == rfc::QUIC_FRAME_ACK_ECN);
+    guard ok_body else { return AckFrame {}, offset, false; }
+    return ack, next_off, true;
 }
 
 // Converts a list of received packet intervals into an AckFrame representation.
@@ -341,9 +363,10 @@ fn record_skipped_pn(space: PnSpaceState&, pn: u64) {
     guard space.skipped_pns.try_push(pn) else { return; }
 }
 
-fn interval_hits_skipped_pn(space: const PnSpaceState&, iv: AckInterval) -> bool {
-    for i in space.skipped_pns.len {
-        let spn = space.skipped_pns[i];
+// Returns true when `iv` overlaps any recently skipped packet number.
+fn interval_hits_skipped_pns(skipped_pns: const u64[..16]&, iv: AckInterval) -> bool {
+    for i in skipped_pns.len {
+        let spn = skipped_pns[i];
         if spn >= iv.smallest && spn <= iv.largest {
             return true;
         }
@@ -351,24 +374,26 @@ fn interval_hits_skipped_pn(space: const PnSpaceState&, iv: AckInterval) -> bool
     return false;
 }
 
-// Parses and validates an ACK frame against sent packet bounds and skipped PNs (RFC 9000 Section 13.1).
+// Parses and validates an ACK frame against sent bounds and skipped PNs (RFC 9000 Section 13.1).
 //
 // Example:
-//   ack = { largest_acked: 5, first_ack_range: 1 }, space.largest_sent_pn = 5
+//   has_sent = true, largest_sent_pn = 5, ack = { largest_acked: 5, first_ack_range: 1 }
 //   returns: out = [{4, 5}], ok = true
-fn parse_and_validate_ack<B>(
-    space: const PnSpaceState&,
-    ack:   const AckFrame&,
-    out:   B&,
+fn parse_and_validate_ack_bounds<B>(
+    has_sent:        bool,
+    largest_sent_pn: u64,
+    skipped_pns:     const u64[..16]&,
+    ack:             const AckFrame&,
+    out:             B&,
 ) -> bool {
-    guard space.has_sent_packets else { return false; }
-    guard ack.largest_acked <= space.largest_sent_pn else { return false; } // OACK forward attack!
+    guard has_sent else { return false; }
+    guard ack.largest_acked <= largest_sent_pn else { return false; } // OACK forward attack!
     guard ack.largest_acked >= ack.first_ack_range else { return false; }   // Underflow!
 
     out.clear();
     let first_smallest = core::sub_sat_u64(ack.largest_acked, ack.first_ack_range);
     let first_iv = AckInterval { smallest: first_smallest, largest: ack.largest_acked };
-    guard !interval_hits_skipped_pn(space, first_iv) else {
+    guard !interval_hits_skipped_pns(skipped_pns, first_iv) else {
         out.clear();
         return false;
     }
@@ -381,13 +406,32 @@ fn parse_and_validate_ack<B>(
     for i in ack.ranges.len {
         let r = ack.ranges[i];
         let iv, ok_iv = quic_internal::step_descending_ack_range(cur_smallest, r.gap, r.ack_range);
-        guard ok_iv && !interval_hits_skipped_pn(space, iv) && out.try_push(iv) else {
+        guard ok_iv && !interval_hits_skipped_pns(skipped_pns, iv) && out.try_push(iv) else {
             out.clear();
             return false;
         }
         cur_smallest = iv.smallest;
     }
     return true;
+}
+
+// Parses and validates an ACK frame against sent packet bounds and skipped PNs (RFC 9000 Section 13.1).
+//
+// Example:
+//   ack = { largest_acked: 5, first_ack_range: 1 }, space.largest_sent_pn = 5
+//   returns: out = [{4, 5}], ok = true
+fn parse_and_validate_ack<B>(
+    space: const PnSpaceState&,
+    ack:   const AckFrame&,
+    out:   B&,
+) -> bool {
+    return parse_and_validate_ack_bounds(
+        space.has_sent_packets,
+        space.largest_sent_pn,
+        space.skipped_pns,
+        ack,
+        out,
+    );
 }
 
 // Records received packet number into descending non-overlapping interval set.

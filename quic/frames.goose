@@ -51,6 +51,16 @@ enum QuicFrameType {
     AddAddress,
     ReachOut,
     RemoveAddress,
+    PathAck,
+    PathAckEcn,
+    PathAbandon,
+    PathStatusBackup,
+    PathStatusAvailable,
+    PathNewConnectionId,
+    PathRetireConnectionId,
+    MaxPathId,
+    PathsBlocked,
+    PathCidsBlocked,
     Unknown,
 }
 
@@ -90,6 +100,8 @@ struct QuicTransportParams {
     has_address_discovery:               bool     = false,
     address_discovery_mode:              u64      = 0,
     nat_traversal_concurrency:           u8       = 0,
+    has_initial_max_path_id:             bool     = false,
+    initial_max_path_id:                 u64      = 0,
     seen_mask:                           u64      = 0,
 }
 
@@ -141,8 +153,10 @@ struct QuicFrame {
     frame_type: QuicFrameType = QuicFrameType.Unknown,
     raw_type:   u64           = 0,
     stream_id:  u64           = 0,
+    path_id:    u64           = 0,
     offset:     u64           = 0,
     length:     u64           = 0,
+    wire_len:   u64           = 0,
     error_code: u64           = 0,
     final_size: u64           = 0,
     max_data:   u64           = 0,
@@ -556,6 +570,9 @@ checkfree fn demux_trailing_ext_frame(src: const u8[:], idx: i64&, ftype: u64) -
     if quic_internal::is_nat_discovery_frame_type(ftype) {
         return quic_internal::decode_nat_discovery_frame_cursor(src, idx, ftype);
     }
+    if quic_internal::is_multipath_frame_type(ftype) {
+        return quic_internal::demux_multipath_frame(src, idx, ftype);
+    }
     return QuicFrame { raw_type: ftype, frame_type: QuicFrameType.Unknown }, false;
 }
 
@@ -591,6 +608,7 @@ checkfree fn decode_frame_cursor(src: const u8[:], idx: i64&) -> QuicFrame, bool
         idx = initial_idx;
         return frame, false;
     }
+    frame.wire_len = core::sub_sat_i64(idx, initial_idx) as u64;
     return frame, true;
 }
 
