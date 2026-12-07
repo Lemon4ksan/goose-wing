@@ -15,6 +15,7 @@ import .frames;
 import .stream;
 import .flow_control;
 import .migration;
+import .multipath;
 import .connection;
 import .conn_internal;
 import tls.record;
@@ -312,6 +313,7 @@ fn quic_aead_open_raw(
     aad:          const u8[:],
     ciphertext:   const u8[:],
     out_plain:    u8[..16384]&,
+    path_id:      u64 = 0,
 ) -> bool {
     guard ciphertext.len >= 16 && aead_iv.len == 12 else { return false; }
     let pt_len = core::sub_sat_i64(ciphertext.len, 16);
@@ -319,7 +321,7 @@ fn quic_aead_open_raw(
 
     var iv12: u8[12] = [0; 12];
     for i in 12 { iv12[i] = aead_iv[i]; }
-    let nonce, ok_nonce = tls::compute_record_nonce(iv12, pn);
+    let nonce, ok_nonce = quic::compute_multipath_nonce(iv12, path_id, pn);
     guard ok_nonce else { return false; }
 
     var tag: u8[16] = [0; 16];
@@ -340,10 +342,11 @@ fn quic_aead_open_payload(
     aad:        const u8[:],
     ciphertext: const u8[:],
     out_plain:  u8[..16384]&,
+    path_id:    u64 = 0,
 ) -> bool {
     guard space.keys_installed else { return false; }
     return quic_aead_open_raw(
-        space.cipher_suite, space.aead_key[..], space.aead_iv[..], pn, aad, ciphertext, out_plain,
+        space.cipher_suite, space.aead_key[..], space.aead_iv[..], pn, aad, ciphertext, out_plain, path_id,
     );
 }
 
@@ -386,6 +389,23 @@ fn calc_coalesced_packet_wire_len(pkt_slice: const u8[:], hdr: const quic::QuicH
     return pkt_slice.len, true;
 }
 
+inline fn is_valid_mp_or_alt_dcid(conn: const quic::QuicConnection&, hdr: const quic::QuicHeader&) -> bool {
+    for i in conn.alt_scids.len {
+        if conn.alt_scids[i].len > 0 && core::ct_eq_bytes(hdr.dcid, conn.alt_scids[i][..]) {
+            return true;
+        }
+    }
+    guard conn.mp.negotiated && hdr.header_type == quic::QuicHeaderType.OneRtt else { return false; }
+    for i in conn.mp.paths.len {
+        let p .= conn.mp.paths[i];
+        if p.active && !p.local_cid_retired && p.local_cid.len > 0
+            && core::ct_eq_bytes(hdr.dcid, p.local_cid[..]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 inline fn is_valid_inbound_dcid(conn: const quic::QuicConnection&, hdr: const quic::QuicHeader&) -> bool {
     if conn.role == quic::QuicRole.Server && hdr.header_type == quic::QuicHeaderType.Initial {
         if conn.packets_rx == 0 {
@@ -402,12 +422,20 @@ inline fn is_valid_inbound_dcid(conn: const quic::QuicConnection&, hdr: const qu
     if !conn.scid_retired && core::ct_eq_bytes(hdr.dcid, conn.scid[..]) {
         return true;
     }
-    for i in conn.alt_scids.len {
-        if conn.alt_scids[i].len > 0 && core::ct_eq_bytes(hdr.dcid, conn.alt_scids[i][..]) {
-            return true;
+    return is_valid_mp_or_alt_dcid(conn, hdr);
+}
+
+inline fn resolve_inbound_cid_path(conn: const quic::QuicConnection&, dcid: const u8[:]) -> u64, bool {
+    if conn.mp.negotiated && dcid.len > 0 {
+        for i in conn.mp.paths.len {
+            let p .= conn.mp.paths[i];
+            if p.active && p.path_id > 0 && !p.local_cid_retired && p.local_cid.len > 0
+                && core::ct_eq_bytes(dcid, p.local_cid[..]) {
+                return p.path_id, true;
+            }
         }
     }
-    return false;
+    return 0, false;
 }
 
 inline fn get_rx_space_keys_installed(conn: const quic::QuicConnection&, space_id: quic::PnSpaceId) -> bool {
@@ -620,11 +648,13 @@ inline fn try_peer_key_update_open(
     aad:           const u8[:],
     ciphertext:    const u8[:],
     out_plaintext: u8[..16384]&,
+    path_id:       u64 = 0,
 ) -> u64, bool {
     let cs = conn.app_space.cipher_suite;
+    let has_rx, phase_hi = get_path_phase_highest_pn(conn, path_id);
     guard conn.state == quic::QuicConnState.Established
         && conn.app_space.has_app_secret
-        && (!conn.app_space.has_recv_packets || full_pn > conn.app_space.phase_highest_pn) else {
+        && (!has_rx || full_pn > phase_hi) else {
         return quic_record_aead_decrypt_failure(conn, cs), false;
     }
     if !conn.app_space.has_next_keys {
@@ -651,6 +681,7 @@ inline fn try_peer_key_update_open(
         aad,
         ciphertext,
         out_plaintext,
+        path_id,
     ) else {
         return quic_record_aead_decrypt_failure(conn, cs), false;
     }
@@ -659,9 +690,7 @@ inline fn try_peer_key_update_open(
         out_plaintext.clear();
         return post_err, false;
     }
-    if is_pn_already_received(
-        conn.app_space.recv_ranges, full_pn, conn.app_space.has_min_tracked_pn, conn.app_space.min_tracked_pn,
-    ) {
+    if is_path_pn_already_received(conn, path_id, full_pn) {
         out_plaintext.clear();
         return 0, false;
     }
@@ -669,7 +698,7 @@ inline fn try_peer_key_update_open(
         out_plaintext.clear();
         return rfc::QUIC_ERR_KEY_UPDATE_ERROR, false;
     }
-    conn.app_space.phase_highest_pn = full_pn;
+    set_path_phase_highest_pn(conn, path_id, full_pn);
     if conn.tx_app_space.keys_installed && conn.tx_app_space.has_app_secret
         && conn.tx_app_space.key_phase != conn.app_space.key_phase {
         guard quic_ratchet_space_keys(conn.tx_app_space, conn.version) else {
@@ -678,6 +707,40 @@ inline fn try_peer_key_update_open(
         }
     }
     return 0, true;
+}
+
+inline fn is_path_pn_already_received(conn: const quic::QuicConnection&, path_id: u64, full_pn: u64) -> bool {
+    if path_id == 0 {
+        return is_pn_already_received(
+            conn.app_space.recv_ranges, full_pn, conn.app_space.has_min_tracked_pn, conn.app_space.min_tracked_pn,
+        );
+    }
+    let p_idx = quic::mp_find_path_slot(conn.mp, path_id);
+    guard p_idx >= 0 else { return true; }
+    let slot .= conn.mp.paths[p_idx];
+    return is_pn_already_received(
+        slot.rx_recv_ranges, full_pn, slot.rx_has_min_tracked_pn, slot.rx_min_tracked_pn,
+    );
+}
+
+inline fn get_path_phase_highest_pn(conn: const quic::QuicConnection&, path_id: u64) -> bool, u64 {
+    if path_id == 0 {
+        return conn.app_space.has_recv_packets, conn.app_space.phase_highest_pn;
+    }
+    let p_idx = quic::mp_find_path_slot(conn.mp, path_id);
+    guard p_idx >= 0 else { return false, 0; }
+    return conn.mp.paths[p_idx].rx_has_packets, conn.mp.paths[p_idx].phase_highest_pn;
+}
+
+inline fn set_path_phase_highest_pn(conn: quic::QuicConnection&, path_id: u64, full_pn: u64) {
+    if path_id == 0 {
+        conn.app_space.phase_highest_pn = full_pn;
+        return;
+    }
+    let p_idx = quic::mp_find_path_slot(conn.mp, path_id);
+    if p_idx >= 0 {
+        conn.mp.paths[p_idx].phase_highest_pn = full_pn;
+    }
 }
 
 // Decrypts a 1-RTT packet with RFC 9001 Section 6 Key Phase verification and post-AEAD key-update ratcheting.
@@ -689,10 +752,12 @@ fn verify_and_decrypt_one_rtt_payload(
     aad:           const u8[:],
     ciphertext:    const u8[:],
     out_plaintext: u8[..16384]&,
+    path_id:       u64 = 0,
 ) -> u64, bool {
     let cs = conn.app_space.cipher_suite;
+    let has_rx, phase_hi = get_path_phase_highest_pn(conn, path_id);
     if hdr.key_phase == conn.app_space.key_phase {
-        guard quic_aead_open_payload(conn.app_space, full_pn, aad, ciphertext, out_plaintext) else {
+        guard quic_aead_open_payload(conn.app_space, full_pn, aad, ciphertext, out_plaintext, path_id) else {
             return quic_record_aead_decrypt_failure(conn, cs), false;
         }
         let post_err = validate_decrypted_packet_bits(conn, hdr, unmasked_b0);
@@ -700,20 +765,18 @@ fn verify_and_decrypt_one_rtt_payload(
             out_plaintext.clear();
             return post_err, false;
         }
-        if is_pn_already_received(
-            conn.app_space.recv_ranges, full_pn, conn.app_space.has_min_tracked_pn, conn.app_space.min_tracked_pn,
-        ) {
+        if is_path_pn_already_received(conn, path_id, full_pn) {
             out_plaintext.clear();
             return 0, false;
         }
-        if !conn.app_space.has_recv_packets || full_pn > conn.app_space.phase_highest_pn {
-            conn.app_space.phase_highest_pn = full_pn;
+        if !has_rx || full_pn > phase_hi {
+            set_path_phase_highest_pn(conn, path_id, full_pn);
         }
         return 0, true;
     }
 
     // Delayed packet from the previous key phase (RFC 9001 Section 6.5).
-    if conn.app_space.has_prev_keys && full_pn < conn.app_space.phase_highest_pn {
+    if conn.app_space.has_prev_keys && full_pn < phase_hi {
         guard quic_aead_open_raw(
             cs,
             conn.app_space.prev_aead_key[..],
@@ -722,6 +785,7 @@ fn verify_and_decrypt_one_rtt_payload(
             aad,
             ciphertext,
             out_plaintext,
+            path_id,
         ) else {
             return quic_record_aead_decrypt_failure(conn, cs), false;
         }
@@ -730,16 +794,70 @@ fn verify_and_decrypt_one_rtt_payload(
             out_plaintext.clear();
             return post_err, false;
         }
-        if is_pn_already_received(
-            conn.app_space.recv_ranges, full_pn, conn.app_space.has_min_tracked_pn, conn.app_space.min_tracked_pn,
-        ) {
+        if is_path_pn_already_received(conn, path_id, full_pn) {
             out_plaintext.clear();
             return 0, false;
         }
         return 0, true;
     }
 
-    return try_peer_key_update_open(conn, hdr, full_pn, unmasked_b0, aad, ciphertext, out_plaintext);
+    return try_peer_key_update_open(conn, hdr, full_pn, unmasked_b0, aad, ciphertext, out_plaintext, path_id);
+}
+
+fn validate_packet_route_and_rx_pn(
+    conn:        const quic::QuicConnection&,
+    space:       const quic::PnSpaceState&,
+    hdr:         const quic::QuicHeader&,
+    dgram_len:   i64,
+    out_path_id: u64&,
+) -> u64, u64, bool {
+    let is_long = hdr.header_type == quic::QuicHeaderType.Initial
+        || hdr.header_type == quic::QuicHeaderType.Handshake;
+    let is_srv_init = hdr.header_type == quic::QuicHeaderType.Initial && conn.role == quic::QuicRole.Server;
+    guard (!is_long || hdr.version == conn.version)
+        && (!is_srv_init || dgram_len >= 1200)
+        && is_valid_inbound_dcid(conn, hdr) else {
+        return 0, 0, false;
+    }
+    var largest_rx = space.largest_recv_pn;
+    if hdr.header_type == quic::QuicHeaderType.OneRtt {
+        let rx_path_id, has_mp_pid = resolve_inbound_cid_path(conn, hdr.dcid);
+        if has_mp_pid && rx_path_id > 0 {
+            let p_idx = quic::mp_find_path_slot(conn.mp, rx_path_id);
+            if p_idx >= 0 {
+                largest_rx = conn.mp.paths[p_idx].rx_largest_pn;
+            }
+            out_path_id = rx_path_id;
+        }
+    }
+    return largest_rx, 0, true;
+}
+
+inline fn decrypt_non_one_rtt_payload(
+    conn:          quic::QuicConnection&,
+    space:         const quic::PnSpaceState&,
+    work_pkt:      const u8[:],
+    hdr_end:       i64,
+    hdr:           const quic::QuicHeader&,
+    full_pn:       u64,
+    unmasked_b0:   u8,
+    out_plaintext: u8[..16384]&,
+) -> u64, bool {
+    guard quic_aead_open_payload(space, full_pn, work_pkt[..hdr_end], work_pkt[hdr_end..], out_plaintext) else {
+        return quic_record_aead_decrypt_failure(conn, space.cipher_suite), false;
+    }
+    let post_err = validate_decrypted_packet_bits(conn, hdr, unmasked_b0);
+    guard post_err == 0 else {
+        out_plaintext.clear();
+        return post_err, false;
+    }
+    if is_pn_already_received(
+        space.recv_ranges, full_pn, space.has_min_tracked_pn, space.min_tracked_pn,
+    ) {
+        out_plaintext.clear();
+        return 0, false;
+    }
+    return 0, true;
 }
 
 // Removes RFC 9001 Header Protection and AEAD-decrypts an inbound QUIC packet when space keys are installed.
@@ -753,8 +871,10 @@ fn verify_and_decrypt_packet(
     dgram_len:              i64,
     hdr:                    quic::QuicHeader&,
     out_plaintext:          u8[..16384]&,
-    allow_unencrypted_test: bool = false,
+    allow_unencrypted_test: bool,
+    out_path_id:            u64&,
 ) -> u64, bool {
+    out_path_id = 0;
     if hdr.header_type == quic::QuicHeaderType.ZeroRtt {
         return verify_and_decrypt_zero_rtt_packet(conn, pkt_slice, pkt_wire_len, hdr, out_plaintext);
     }
@@ -770,59 +890,33 @@ fn verify_and_decrypt_packet(
         return verify_unencrypted_test_packet(conn, space, pkt_slice, pkt_wire_len, hdr, out_plaintext);
     }
 
-    let is_long = hdr.header_type == quic::QuicHeaderType.Initial
-        || hdr.header_type == quic::QuicHeaderType.Handshake;
-    let is_srv_init = hdr.header_type == quic::QuicHeaderType.Initial && conn.role == quic::QuicRole.Server;
-    guard (!is_long || hdr.version == conn.version)
-        && (!is_srv_init || dgram_len >= 1200)
-        && is_valid_inbound_dcid(conn, hdr) else {
-        return 0, false;
-    }
+    let largest_rx, route_err, ok_route = validate_packet_route_and_rx_pn(conn, space, hdr, dgram_len, out_path_id);
+    guard ok_route else { return route_err, false; }
 
     var work_pkt: u8[..16512] = [];
     guard pkt_wire_len > 0 && work_pkt.try_append(pkt_slice[..pkt_wire_len]) else { return 0, false; }
 
     let saved_hdr = hdr;
     let full_pn, unmasked_b0, ok_hp = unprotect_packet_header_raw(
-        space.cipher_suite, space.hp_key[..], space.largest_recv_pn, work_pkt[..], hdr,
+        space.cipher_suite, space.hp_key[..], largest_rx, work_pkt[..], hdr,
     );
     guard ok_hp else { return 0, false; }
 
     let hdr_end = hdr.header_len as i64;
-    guard hdr_end < work_pkt.len else {
-        hdr = saved_hdr;
-        return 0, false;
-    }
+    guard hdr_end < work_pkt.len else { hdr = saved_hdr; return 0, false; }
 
+    var fatal_err: u64 = 0;
+    var ok_dec = false;
     if hdr.header_type == quic::QuicHeaderType.OneRtt {
-        let fatal_err, ok_1rtt = verify_and_decrypt_one_rtt_payload(
-            conn, hdr, full_pn, unmasked_b0, work_pkt[..hdr_end], work_pkt[hdr_end..], out_plaintext,
+        fatal_err, ok_dec = verify_and_decrypt_one_rtt_payload(
+            conn, hdr, full_pn, unmasked_b0, work_pkt[..hdr_end], work_pkt[hdr_end..], out_plaintext, out_path_id,
         );
-        guard ok_1rtt else {
-            hdr = saved_hdr;
-            return fatal_err, false;
-        }
-        return 0, true;
+    } else {
+        fatal_err, ok_dec = decrypt_non_one_rtt_payload(
+            conn, space, work_pkt[..], hdr_end, hdr, full_pn, unmasked_b0, out_plaintext,
+        );
     }
-
-    guard quic_aead_open_payload(space, full_pn, work_pkt[..hdr_end], work_pkt[hdr_end..], out_plaintext) else {
-        hdr = saved_hdr;
-        return quic_record_aead_decrypt_failure(conn, space.cipher_suite), false;
-    }
-
-    let post_err = validate_decrypted_packet_bits(conn, hdr, unmasked_b0);
-    guard post_err == 0 else {
-        hdr = saved_hdr;
-        out_plaintext.clear();
-        return post_err, false;
-    }
-    if is_pn_already_received(
-        space.recv_ranges, full_pn, space.has_min_tracked_pn, space.min_tracked_pn,
-    ) {
-        hdr = saved_hdr;
-        out_plaintext.clear();
-        return 0, false;
-    }
+    guard ok_dec else { hdr = saved_hdr; return fatal_err, false; }
     return 0, true;
 }
 
@@ -929,9 +1023,11 @@ fn process_single_coalesced_packet_with_plain(
     out_ack:                quic::AckFrame&,
     out_plain:              u8[..16384]&,
     out_htype:              quic::QuicHeaderType&,
-    allow_unencrypted_test: bool = false,
+    allow_unencrypted_test: bool,
+    out_path_id:            u64&,
 ) -> i64, quic::ProcessResult {
     out_plain.clear();
+    out_path_id = 0;
     guard !quic_conn_is_closing_or_closed(conn.state) else {
         return 0, quic::ProcessResult { handled: false, needs_ack: false };
     }
@@ -967,7 +1063,7 @@ fn process_single_coalesced_packet_with_plain(
 
     let space_id = header_type_to_space_id(hdr.header_type);
     let fatal_err, ok_dec = verify_and_decrypt_packet(
-        conn, space_id, pkt_slice, pkt_wire_len, dgram_len, hdr, out_plain, allow_unencrypted_test,
+        conn, space_id, pkt_slice, pkt_wire_len, dgram_len, hdr, out_plain, allow_unencrypted_test, out_path_id,
     );
     guard ok_dec else {
         core::secure_zeroize_slice(out_plain[..]);
@@ -988,7 +1084,7 @@ fn process_single_coalesced_packet_with_plain(
     if quic_conn_is_closing_or_closed(conn.state) {
         return pkt_wire_len, quic::ProcessResult { handled: true, needs_ack: false };
     }
-    let res_pkt = dispatch_packet_type(conn, hdr, out_ack);
+    let res_pkt = dispatch_packet_type(conn, hdr, out_ack, out_path_id);
     guard res_pkt.handled else {
         core::secure_zeroize_slice(out_plain[..]);
         out_plain.clear();
@@ -1009,8 +1105,9 @@ fn process_single_coalesced_packet(
     var plaintext_payload: u8[..16384] = [];
     defer core::secure_zeroize_slice(plaintext_payload[..]);
     var htype = quic::QuicHeaderType.Initial;
+    var rx_path_id: u64 = 0;
     return process_single_coalesced_packet_with_plain(
-        conn, pkt_slice, dgram_len, now_us, out_ack, plaintext_payload, htype, allow_unencrypted_test,
+        conn, pkt_slice, dgram_len, now_us, out_ack, plaintext_payload, htype, allow_unencrypted_test, rx_path_id,
     );
 }
 

@@ -371,6 +371,7 @@ fn ep_try_track_tx_chunk(
     length:    u64,
     fin:       bool,
     val:       u64,
+    path_id:   u64 = 0,
 ) -> bool {
     let chunk = quic::QuicSentChunk {
         active:     true,
@@ -378,6 +379,7 @@ fn ep_try_track_tx_chunk(
         retransmit: false,
         space:      space,
         pn:         pn,
+        path_id:    path_id,
         kind:       kind,
         stream_id:  stream_id,
         offset:     offset,
@@ -395,14 +397,16 @@ fn ep_try_track_tx_chunk(
 }
 
 fn ep_commit_retx_chunk(
-    chunks: quic::QuicSentChunk[..256]&,
-    ch_idx: i64,
-    pn:     u64,
-    val:    u64,
+    chunks:      quic::QuicSentChunk[..256]&,
+    ch_idx:      i64,
+    pn:          u64,
+    val:         u64,
+    new_path_id: u64 = 0,
 ) -> bool {
     let ch .= chunks[ch_idx];
     if !ch.in_flight {
         ch.pn = pn;
+        ch.path_id = new_path_id;
         ch.in_flight = true;
         ch.retransmit = false;
         ch.val = val;
@@ -412,7 +416,7 @@ fn ep_commit_retx_chunk(
     ch.retransmit = false;
     return ep_try_track_tx_chunk(
         chunks, copy_ch.space, pn, copy_ch.kind,
-        copy_ch.stream_id, copy_ch.offset, copy_ch.length, copy_ch.fin, val,
+        copy_ch.stream_id, copy_ch.offset, copy_ch.length, copy_ch.fin, val, new_path_id,
     );
 }
 
@@ -478,13 +482,33 @@ fn ep_is_pn_in_ack_ranges(ranges: const quic::AckInterval[..65]&, pn: u64) -> bo
     return false;
 }
 
-fn ep_is_pn_in_sent_packets(space: const quic::PnSpaceState&, pn: u64) -> bool {
-    for i in space.sent_packets.len {
-        if space.sent_packets[i].pn == pn {
+fn ep_is_pn_in_sent_packets(sent: const quic::SentPacketMeta[:], pn: u64) -> bool {
+    for i in sent.len {
+        if sent[i].pn == pn {
             return true;
         }
     }
     return false;
+}
+
+fn ep_is_pn_in_path_sent_packets(
+    conn:     const quic::QuicConnection&,
+    space_id: quic::PnSpaceId,
+    path_id:  u64,
+    pn:       u64,
+) -> bool {
+    if space_id == quic::PnSpaceId.ApplicationData && path_id > 0 {
+        let p_idx = quic::mp_find_path_slot(conn.mp, path_id);
+        guard p_idx >= 0 else { return false; }
+        return ep_is_pn_in_sent_packets(conn.mp.paths[p_idx].tx_sent_packets, pn);
+    }
+    if space_id == quic::PnSpaceId.Initial {
+        return ep_is_pn_in_sent_packets(conn.initial_space.sent_packets, pn);
+    }
+    if space_id == quic::PnSpaceId.Handshake {
+        return ep_is_pn_in_sent_packets(conn.handshake_space.sent_packets, pn);
+    }
+    return ep_is_pn_in_sent_packets(conn.app_space.sent_packets, pn);
 }
 
 fn ep_compact_stream_tx_buffer(
@@ -529,7 +553,11 @@ inline fn ep_is_matching_sibling_chunk(sib: const quic::QuicSentChunk&, ref_ch: 
         || ref_ch.kind == quic::QuicSentChunkKind.MaxStreamsUni {
         return sib.val <= ref_ch.val;
     }
-    if ref_ch.kind == quic::QuicSentChunkKind.MaxStreamData {
+    if ref_ch.kind == quic::QuicSentChunkKind.MaxStreamData
+        || ref_ch.kind == quic::QuicSentChunkKind.PathStatus
+        || ref_ch.kind == quic::QuicSentChunkKind.PathNewConnectionId
+        || ref_ch.kind == quic::QuicSentChunkKind.MaxPathId
+        || ref_ch.kind == quic::QuicSentChunkKind.PathAbandon {
         return sib.stream_id == ref_ch.stream_id && sib.val <= ref_ch.val;
     }
     return sib.stream_id == ref_ch.stream_id && sib.offset == ref_ch.offset && sib.length == ref_ch.length;
@@ -572,10 +600,13 @@ fn ep_retire_acked_chunks_in_space(
     conn_id:    u64,
     space_id:   quic::PnSpaceId,
     ranges:     const quic::AckInterval[..65]&,
+    path_id:    u64 = 0,
 ) {
     for i in chunks.len {
         let ch .= chunks[i];
-        guard ch.active && ch.space == space_id && ep_is_pn_in_ack_ranges(ranges, ch.pn) else { continue; }
+        guard ch.active && ch.space == space_id && ch.path_id == path_id && ep_is_pn_in_ack_ranges(ranges, ch.pn) else {
+            continue;
+        }
         let copy_ch = ch;
         ch.active = false;
         ep_retire_matching_sibling_chunks(chunks, copy_ch);
@@ -597,20 +628,33 @@ fn ep_mark_lost_chunks_in_space(
     conn:     const quic::QuicConnection&,
     chunks:   quic::QuicSentChunk[..256]&,
     space_id: quic::PnSpaceId,
+    path_id:  u64 = 0,
 ) {
-    var space .= conn.app_space;
-    if space_id == quic::PnSpaceId.Initial {
-        space .= conn.initial_space;
-    } else if space_id == quic::PnSpaceId.Handshake {
-        space .= conn.handshake_space;
-    }
     for i in chunks.len {
         let ch .= chunks[i];
-        if ch.active && ch.space == space_id && ch.in_flight {
-            if !ep_is_pn_in_sent_packets(space, ch.pn) {
+        if ch.active && ch.space == space_id && ch.path_id == path_id && ch.in_flight {
+            if !ep_is_pn_in_path_sent_packets(conn, space_id, path_id, ch.pn) {
                 ch.in_flight = false;
                 ch.retransmit = true;
             }
+        }
+    }
+}
+
+fn ep_requeue_drained_path_chunks(chunks: quic::QuicSentChunk[..256]&, path_id: u64) {
+    for i in chunks.len {
+        let ch .= chunks[i];
+        guard ch.active && ch.path_id == path_id else { continue; }
+        let path_local_only = ch.stream_id == path_id && (
+            ch.kind == quic::QuicSentChunkKind.PathStatus
+            || ch.kind == quic::QuicSentChunkKind.PathNewConnectionId
+            || ch.kind == quic::QuicSentChunkKind.PathRetireConnectionId
+        );
+        if path_local_only {
+            ch.active = false;
+        } else {
+            ch.in_flight = false;
+            ch.retransmit = true;
         }
     }
 }
@@ -916,6 +960,7 @@ fn ep_seal_and_track_packet(
     ack_eliciting: bool,
     now_us:        u64,
     out_pkt:       u8[..1500]&,
+    path_id:       u64 = 0,
 ) -> bool {
     let pn_len: u8 = 2;
     // RFC 9001 Section 5.4.2: Pad payload + PN to >= 4 bytes for 16-byte HP sample.
@@ -929,13 +974,26 @@ fn ep_seal_and_track_packet(
     } else if space_id == quic::PnSpaceId.Handshake {
         ok_seal = quic::seal_packet_tracked(conn.tx_handshake_space, hdr, pn_len, plain[..], out_pkt);
     } else {
-        ok_seal = quic::seal_packet_tracked(conn.tx_app_space, hdr, pn_len, plain[..], out_pkt);
+        ok_seal = quic::seal_packet_tracked(conn.tx_app_space, hdr, pn_len, plain[..], out_pkt, path_id);
     }
     guard ok_seal else {
         out_pkt.resize(before_len);
         return false;
     }
     let pkt_sz = core::sub_sat_u64(out_pkt.len as u64, before_len as u64);
+    if space_id == quic::PnSpaceId.ApplicationData && path_id > 0 {
+        let p_idx = quic::mp_find_path_slot(conn.mp, path_id);
+        if p_idx >= 0 {
+            quic::mp_record_path_tx_packet(conn.mp.paths[p_idx], hdr.packet_number, pkt_sz, ack_eliciting, now_us);
+        }
+        return true;
+    }
+    if conn.mp.negotiated && space_id == quic::PnSpaceId.ApplicationData {
+        let p0_idx = quic::mp_find_path_slot(conn.mp, 0);
+        if p0_idx >= 0 {
+            conn.mp.paths[p0_idx].bytes_tx = core::add_sat_u64(conn.mp.paths[p0_idx].bytes_tx, pkt_sz);
+        }
+    }
     quic::record_sent(conn, space_id, hdr.packet_number, pkt_sz, ack_eliciting, now_us);
     return true;
 }
@@ -1120,8 +1178,9 @@ fn ep_commit_tracked_ctrl_frame(
     saved_len: i64,
     plain:     u8[..1500]&,
     ack_el:    bool&,
+    path_id:   u64 = 0,
 ) -> bool {
-    if ep_try_track_tx_chunk(chunks, quic::PnSpaceId.ApplicationData, pn, kind, stream_id, 0, 0, false, val) {
+    if ep_try_track_tx_chunk(chunks, quic::PnSpaceId.ApplicationData, pn, kind, stream_id, 0, 0, false, val, path_id) {
         ack_el = true;
         return true;
     }
@@ -1221,6 +1280,7 @@ fn ep_emit_and_commit_stream_frame(
     send_fin:   bool,
     plain:      u8[..1500]&,
     ack_el:     bool&,
+    path_id:    u64 = 0,
 ) -> bool {
     let rx .= arena.slots[slot_idx].rx;
     let tx .= arena.slots[slot_idx].tx;
@@ -1238,7 +1298,7 @@ fn ep_emit_and_commit_stream_frame(
     }
     guard ep_try_track_tx_chunk(
         chunks, quic::PnSpaceId.ApplicationData, pn, quic::QuicSentChunkKind.StreamData,
-        rx.stream_id, tx.tx_next_offset, send_len, send_fin, 0,
+        rx.stream_id, tx.tx_next_offset, send_len, send_fin, 0, path_id,
     ) else {
         plain.resize(mark);
         return false;
@@ -1270,6 +1330,7 @@ fn ep_try_emit_stream_tx_slot(
     plain:      u8[..1500]&,
     max_plain:  u64,
     ack_el:     bool&,
+    path_id:    u64 = 0,
 ) -> bool {
     let rx .= arena.slots[slot_idx].rx;
     let tx .= arena.slots[slot_idx].tx;
@@ -1290,7 +1351,7 @@ fn ep_try_emit_stream_tx_slot(
     let send_fin = fin_pending && (send_len == unsent_bytes);
     guard send_len > 0 || send_fin else { return false; }
     return ep_emit_and_commit_stream_frame(
-        conn, chunks, arena, pool_slabs, slot_idx, st_idx, pn, unsent_rel, send_len, send_fin, plain, ack_el,
+        conn, chunks, arena, pool_slabs, slot_idx, st_idx, pn, unsent_rel, send_len, send_fin, plain, ack_el, path_id,
     );
 }
 
@@ -1305,12 +1366,15 @@ fn ep_encode_app_unsent_stream_data(
     plain:      u8[..1500]&,
     max_plain:  u64,
     ack_el:     bool&,
+    path_id:    u64 = 0,
 ) {
     let conn_cred = quic::remaining_conn_credit(conn.flow_ctrl);
     for i in arena.slots.len {
         let rx .= arena.slots[i].rx;
         guard rx.active && rx.conn_idx == c_idx && rx.conn_id == conn_id else { continue; }
-        if ep_try_emit_stream_tx_slot(conn, chunks, arena, pool_slabs, i, pn, conn_cred, plain, max_plain, ack_el) {
+        if ep_try_emit_stream_tx_slot(
+            conn, chunks, arena, pool_slabs, i, pn, conn_cred, plain, max_plain, ack_el, path_id,
+        ) {
             return;
         }
     }
@@ -1325,6 +1389,7 @@ fn ep_encode_app_stream_resets(
     plain:     u8[..1500]&,
     max_plain: u64,
     ack_el:    bool&,
+    path_id:   u64 = 0,
 ) {
     for i in arena.slots.len {
         let rx .= arena.slots[i].rx;
@@ -1340,7 +1405,8 @@ fn ep_encode_app_stream_resets(
             return;
         }
         guard ep_commit_tracked_ctrl_frame(
-            chunks, pn, quic::QuicSentChunkKind.ResetStream, rx.stream_id, tx.tx_reset_error, mark, plain, ack_el,
+            chunks, pn, quic::QuicSentChunkKind.ResetStream, rx.stream_id,
+            tx.tx_reset_error, mark, plain, ack_el, path_id,
         ) else {
             return;
         }
@@ -1358,6 +1424,7 @@ fn ep_encode_app_stream_window_updates(
     plain:     u8[..1500]&,
     max_plain: u64,
     ack_el:    bool&,
+    path_id:   u64 = 0,
 ) {
     for i in arena.slots.len {
         let rx .= arena.slots[i].rx;
@@ -1368,7 +1435,8 @@ fn ep_encode_app_stream_window_updates(
         let mark = plain.len;
         if quic::encode_max_stream_data_frame(rx.stream_id, rx.max_sd_tx_val, plain)
             && ep_commit_tracked_ctrl_frame(
-                chunks, pn, quic::QuicSentChunkKind.MaxStreamData, rx.stream_id, rx.max_sd_tx_val, mark, plain, ack_el,
+                chunks, pn, quic::QuicSentChunkKind.MaxStreamData, rx.stream_id,
+                rx.max_sd_tx_val, mark, plain, ack_el, path_id,
             ) {
                 rx.need_max_sd_tx = false;
             }
@@ -1376,17 +1444,18 @@ fn ep_encode_app_stream_window_updates(
 }
 
 fn ep_try_retx_stream_data_chunk(
-    conn:       const quic::QuicConnection&,
-    chunks:     quic::QuicSentChunk[..256]&,
-    arena:      QuicEpStreamArena&,
-    pool_slabs: const QuicEpSlab[>..]&,
-    c_idx:      i64,
-    conn_id:    u64,
-    ch_idx:     i64,
-    pn:         u64,
-    plain:      u8[..1500]&,
-    max_plain:  u64,
-    ack_el:     bool&,
+    conn:        const quic::QuicConnection&,
+    chunks:      quic::QuicSentChunk[..256]&,
+    arena:       QuicEpStreamArena&,
+    pool_slabs:  const QuicEpSlab[>..]&,
+    c_idx:       i64,
+    conn_id:     u64,
+    ch_idx:      i64,
+    pn:          u64,
+    plain:       u8[..1500]&,
+    max_plain:   u64,
+    ack_el:      bool&,
+    new_path_id: u64 = 0,
 ) -> bool {
     let ch .= chunks[ch_idx];
     let copy_ch = ch;
@@ -1420,7 +1489,7 @@ fn ep_try_retx_stream_data_chunk(
     guard quic::encode_stream_frame(copy_ch.stream_id, copy_ch.offset, slice_buf[..], plain, flags) else {
         return false;
     }
-    guard ep_commit_retx_chunk(chunks, ch_idx, pn, 0) else {
+    guard ep_commit_retx_chunk(chunks, ch_idx, pn, 0, new_path_id) else {
         plain.resize(mark);
         return false;
     }
@@ -1429,13 +1498,14 @@ fn ep_try_retx_stream_data_chunk(
 }
 
 fn ep_try_retx_max_streams_chunk(
-    conn:      const quic::QuicConnection&,
-    chunks:    quic::QuicSentChunk[..256]&,
-    ch_idx:    i64,
-    pn:        u64,
-    plain:     u8[..1500]&,
-    max_plain: u64,
-    ack_el:    bool&,
+    conn:        const quic::QuicConnection&,
+    chunks:      quic::QuicSentChunk[..256]&,
+    ch_idx:      i64,
+    pn:          u64,
+    plain:       u8[..1500]&,
+    max_plain:   u64,
+    ack_el:      bool&,
+    new_path_id: u64 = 0,
 ) -> bool {
     let copy_ch = chunks[ch_idx];
     guard (!copy_ch.in_flight || ep_has_sent_chunk_room(chunks, 1))
@@ -1447,7 +1517,7 @@ fn ep_try_retx_max_streams_chunk(
     let cur_val = max(tbl_val, copy_ch.val);
     let mark = plain.len;
     guard quic::encode_max_streams_frame(cur_val, is_bidi, plain) else { return false; }
-    guard ep_commit_retx_chunk(chunks, ch_idx, pn, cur_val) else {
+    guard ep_commit_retx_chunk(chunks, ch_idx, pn, cur_val, new_path_id) else {
         plain.resize(mark);
         return false;
     }
@@ -1456,13 +1526,14 @@ fn ep_try_retx_max_streams_chunk(
 }
 
 fn ep_try_retx_window_chunk(
-    conn:      const quic::QuicConnection&,
-    chunks:    quic::QuicSentChunk[..256]&,
-    ch_idx:    i64,
-    pn:        u64,
-    plain:     u8[..1500]&,
-    max_plain: u64,
-    ack_el:    bool&,
+    conn:        const quic::QuicConnection&,
+    chunks:      quic::QuicSentChunk[..256]&,
+    ch_idx:      i64,
+    pn:          u64,
+    plain:       u8[..1500]&,
+    max_plain:   u64,
+    ack_el:      bool&,
+    new_path_id: u64 = 0,
 ) -> bool {
     let ch .= chunks[ch_idx];
     let copy_ch = ch;
@@ -1472,7 +1543,7 @@ fn ep_try_retx_window_chunk(
     if copy_ch.kind == quic::QuicSentChunkKind.MaxData && core::add_sat_u64(plen, 10) <= max_plain {
         let cur_val = max(conn.flow_ctrl.max_data_local, copy_ch.val);
         guard quic::encode_max_data_frame(cur_val, plain) else { return false; }
-        guard ep_commit_retx_chunk(chunks, ch_idx, pn, cur_val) else {
+        guard ep_commit_retx_chunk(chunks, ch_idx, pn, cur_val, new_path_id) else {
             plain.resize(mark);
             return false;
         }
@@ -1487,7 +1558,7 @@ fn ep_try_retx_window_chunk(
             copy_ch.val
         };
         guard quic::encode_max_stream_data_frame(copy_ch.stream_id, cur_val, plain) else { return false; }
-        guard ep_commit_retx_chunk(chunks, ch_idx, pn, cur_val) else {
+        guard ep_commit_retx_chunk(chunks, ch_idx, pn, cur_val, new_path_id) else {
             plain.resize(mark);
             return false;
         }
@@ -1498,15 +1569,16 @@ fn ep_try_retx_window_chunk(
 }
 
 fn ep_try_retx_reset_stream_chunk(
-    chunks:    quic::QuicSentChunk[..256]&,
-    arena:     QuicEpStreamArena&,
-    c_idx:     i64,
-    conn_id:   u64,
-    ch_idx:    i64,
-    pn:        u64,
-    plain:     u8[..1500]&,
-    max_plain: u64,
-    ack_el:    bool&,
+    chunks:      quic::QuicSentChunk[..256]&,
+    arena:       QuicEpStreamArena&,
+    c_idx:       i64,
+    conn_id:     u64,
+    ch_idx:      i64,
+    pn:          u64,
+    plain:       u8[..1500]&,
+    max_plain:   u64,
+    ack_el:      bool&,
+    new_path_id: u64 = 0,
 ) -> bool {
     let ch .= chunks[ch_idx];
     let copy_ch = ch;
@@ -1523,7 +1595,7 @@ fn ep_try_retx_reset_stream_chunk(
         plain.resize(mark);
         return false;
     }
-    guard ep_commit_retx_chunk(chunks, ch_idx, pn, tx.tx_reset_error) else {
+    guard ep_commit_retx_chunk(chunks, ch_idx, pn, tx.tx_reset_error, new_path_id) else {
         plain.resize(mark);
         return false;
     }
@@ -1540,6 +1612,7 @@ fn ep_try_emit_max_streams_kind(
     plain:     u8[..1500]&,
     max_plain: u64,
     ack_el:    bool&,
+    path_id:   u64 = 0,
 ) {
     guard need_tx && core::add_sat_u64(plain.len as u64, 10) <= max_plain && ep_has_sent_chunk_room(chunks, 1) else {
         return;
@@ -1548,7 +1621,7 @@ fn ep_try_emit_max_streams_kind(
     let mark = plain.len;
     // RFC 9000 Section 19.11: Advertise updated cumulative peer stream limit.
     guard quic::encode_max_streams_frame(val, is_bidi, plain) else { return; }
-    guard ep_commit_tracked_ctrl_frame(chunks, pn, kind, 0, val, mark, plain, ack_el) else { return; }
+    guard ep_commit_tracked_ctrl_frame(chunks, pn, kind, 0, val, mark, plain, ack_el, path_id) else { return; }
     need_tx = false;
 }
 

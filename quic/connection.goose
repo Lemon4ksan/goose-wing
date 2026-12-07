@@ -15,6 +15,7 @@ import .stream;
 import .flow_control;
 import .migration;
 import .dplpmtud;
+import .multipath;
 import .conn_internal;
 import .conn_crypto_internal;
 import .internal;
@@ -53,6 +54,11 @@ enum QuicSentChunkKind {
     MaxStreamsBidi,
     MaxStreamsUni,
     ResetStream,
+    PathAbandon,
+    PathStatus,
+    PathNewConnectionId,
+    PathRetireConnectionId,
+    MaxPathId,
 }
 
 struct QuicSentChunk {
@@ -61,6 +67,7 @@ struct QuicSentChunk {
     retransmit: bool              = false,
     space:      PnSpaceId         = PnSpaceId.Initial,
     pn:         u64               = 0,
+    path_id:    u64               = 0,
     kind:       QuicSentChunkKind = QuicSentChunkKind.CryptoInitial,
     stream_id:  u64               = 0,
     offset:     u64               = 0,
@@ -70,49 +77,52 @@ struct QuicSentChunk {
 }
 
 struct QuicConnection {
-    role:                       QuicRole              = QuicRole.Server,
-    state:                      QuicConnState         = QuicConnState.Initial,
-    version:                    u32                   = rfc::QUIC_VERSION_1,
-    scid:                       u8[..20]              = [],
-    scid_retired:               bool                  = false,
-    dcid:                       u8[..20]              = [],
-    original_dcid:              u8[..20]              = [],
-    initial_space:              PnSpaceState          = PnSpaceState { space_id: PnSpaceId.Initial, .. },
-    handshake_space:            PnSpaceState          = PnSpaceState { space_id: PnSpaceId.Handshake, .. },
-    app_space:                  PnSpaceState          = PnSpaceState { space_id: PnSpaceId.ApplicationData, .. },
-    tx_initial_space:           PnSpaceState          = PnSpaceState { space_id: PnSpaceId.Initial, .. },
-    tx_handshake_space:         PnSpaceState          = PnSpaceState { space_id: PnSpaceId.Handshake, .. },
-    tx_app_space:               PnSpaceState          = PnSpaceState { space_id: PnSpaceId.ApplicationData, .. },
-    zero_rtt_keys:              QuicZeroRttKeys       = QuicZeroRttKeys { .. },
-    initial_crypto:             tls::QuicCryptoStream = tls::QuicCryptoStream { .. },
-    handshake_crypto:           tls::QuicCryptoStream = tls::QuicCryptoStream { .. },
-    app_crypto:                 tls::QuicCryptoStream = tls::QuicCryptoStream { .. },
-    rtt:                        RttState              = RttState { .. },
-    pacer:                      Pacer                 = Pacer { .. },
-    bbr:                        BbrState              = BbrState { .. },
-    stream_table:               QuicStreamTable       = QuicStreamTable { .. },
-    flow_ctrl:                  QuicFlowControl       = QuicFlowControl { .. },
-    bytes_received:             u64                   = 0,
-    bytes_sent:                 u64                   = 0,
-    validated_address:          bool                  = false,
-    packets_rx:                 u64                   = 0,
-    packets_tx:                 u64                   = 0,
-    close_code:                 u64                   = 0,
-    allow_grease_quic_bit:      bool                  = false,
-    retry_received:             bool                  = false,
-    retry_token:                u8[..512]             = [],
-    aead_failed_decrypts:       u64                   = 0,
-    peer_reset_tokens:          u8[16][..8]           = [],
-    peer_reset_token_seqs:      u64[..8]              = [],
-    peer_cids:                  u8[..20][..8]         = [],
-    peer_cid_seqs:              u64[..8]              = [],
-    active_peer_cid_seq:        u64                   = 0,
-    active_connection_id_limit: u64                   = 8,
-    peer_retire_prior_to:       u64                   = 0,
-    pending_retire_cids:        u64[..256]            = [],
-    alt_scids:                  u8[..20][..4]         = [],
-    migration:                  QuicMigrationManager  = QuicMigrationManager { .. },
-    dplpmtud:                   Dplpmtud              = Dplpmtud { .. },
+    role:                          QuicRole              = QuicRole.Server,
+    state:                         QuicConnState         = QuicConnState.Initial,
+    version:                       u32                   = rfc::QUIC_VERSION_1,
+    scid:                          u8[..20]              = [],
+    scid_retired:                  bool                  = false,
+    dcid:                          u8[..20]              = [],
+    original_dcid:                 u8[..20]              = [],
+    initial_space:                 PnSpaceState          = PnSpaceState { space_id: PnSpaceId.Initial, .. },
+    handshake_space:               PnSpaceState          = PnSpaceState { space_id: PnSpaceId.Handshake, .. },
+    app_space:                     PnSpaceState          = PnSpaceState { space_id: PnSpaceId.ApplicationData, .. },
+    tx_initial_space:              PnSpaceState          = PnSpaceState { space_id: PnSpaceId.Initial, .. },
+    tx_handshake_space:            PnSpaceState          = PnSpaceState { space_id: PnSpaceId.Handshake, .. },
+    tx_app_space:                  PnSpaceState          = PnSpaceState { space_id: PnSpaceId.ApplicationData, .. },
+    zero_rtt_keys:                 QuicZeroRttKeys       = QuicZeroRttKeys { .. },
+    initial_crypto:                tls::QuicCryptoStream = tls::QuicCryptoStream { .. },
+    handshake_crypto:              tls::QuicCryptoStream = tls::QuicCryptoStream { .. },
+    app_crypto:                    tls::QuicCryptoStream = tls::QuicCryptoStream { .. },
+    rtt:                           RttState              = RttState { .. },
+    pacer:                         Pacer                 = Pacer { .. },
+    bbr:                           BbrState              = BbrState { .. },
+    stream_table:                  QuicStreamTable       = QuicStreamTable { .. },
+    flow_ctrl:                     QuicFlowControl       = QuicFlowControl { .. },
+    bytes_received:                u64                   = 0,
+    bytes_sent:                    u64                   = 0,
+    validated_address:             bool                  = false,
+    packets_rx:                    u64                   = 0,
+    packets_tx:                    u64                   = 0,
+    close_code:                    u64                   = 0,
+    allow_grease_quic_bit:         bool                  = false,
+    retry_received:                bool                  = false,
+    retry_token:                   u8[..512]             = [],
+    aead_failed_decrypts:          u64                   = 0,
+    peer_reset_tokens:             u8[16][..8]           = [],
+    peer_reset_token_seqs:         u64[..8]              = [],
+    peer_cids:                     u8[..20][..8]         = [],
+    peer_cid_seqs:                 u64[..8]              = [],
+    active_peer_cid_seq:           u64                   = 0,
+    active_connection_id_limit:    u64                   = 8,
+    peer_retire_prior_to:          u64                   = 0,
+    pending_retire_cids:           u64[..256]            = [],
+    alt_scids:                     u8[..20][..4]         = [],
+    migration:                     QuicMigrationManager  = QuicMigrationManager { .. },
+    dplpmtud:                      Dplpmtud              = Dplpmtud { .. },
+    local_max_datagram_frame_size: u64                   = 0,
+    peer_max_datagram_frame_size:  u64                   = 0,
+    mp:                            QuicMultipathState    = QuicMultipathState { .. },
 }
 
 fn new_server_connection(scid: const u8[:]) -> QuicConnection {
@@ -274,12 +284,57 @@ inline fn is_frame_allowed_in_packet(ftype: QuicFrameType, htype: QuicHeaderType
             || ftype == QuicFrameType.ObservedAddress
             || ftype == QuicFrameType.AddAddress
             || ftype == QuicFrameType.ReachOut
-            || ftype == QuicFrameType.RemoveAddress {
+            || ftype == QuicFrameType.RemoveAddress
+            || ftype == QuicFrameType.PathAck
+            || ftype == QuicFrameType.PathAckEcn
+            || ftype == QuicFrameType.PathAbandon
+            || ftype == QuicFrameType.PathStatusBackup
+            || ftype == QuicFrameType.PathStatusAvailable
+            || ftype == QuicFrameType.PathNewConnectionId
+            || ftype == QuicFrameType.PathRetireConnectionId
+            || ftype == QuicFrameType.MaxPathId
+            || ftype == QuicFrameType.PathsBlocked
+            || ftype == QuicFrameType.PathCidsBlocked {
             return false;
         }
         return true;
     }
     return true;
+}
+
+// Decodes and dispatches one frame at cursor `idx`, returning 1 to continue, 0 on close, -1 on error.
+//
+// Example:
+//   payload = [0x01], idx = 0, htype = QuicHeaderType.OneRtt
+//   returns: 1, idx = 1
+inline fn step_payload_frame(
+    conn:       QuicConnection&,
+    payload:    const u8[:],
+    idx:        i64&,
+    htype:      QuicHeaderType,
+    now_us:     u64,
+    pkt_dcid:   const u8[:],
+    any_ack_el: bool&,
+) -> i8 {
+    let frame, ok = decode_frame_cursor(payload, idx);
+    guard ok else {
+        close(conn, rfc::QUIC_ERR_FRAME_ENCODING);
+        return -1;
+    }
+    guard is_frame_allowed_in_packet(frame.frame_type, htype) else {
+        close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return -1;
+    }
+    if frame.frame_type == QuicFrameType.Ack || frame.frame_type == QuicFrameType.AckEcn {
+        guard quic_internal::dispatch_inbound_ack_frame(conn, frame, htype, now_us) else { return -1; }
+    } else if frame.frame_type == QuicFrameType.PathAck || frame.frame_type == QuicFrameType.PathAckEcn {
+        guard quic_internal::dispatch_inbound_path_ack_frame(conn, frame, now_us) else { return -1; }
+    }
+    let res = quic_internal::dispatch_inbound_frame(conn, frame, htype, pkt_dcid);
+    guard res.handled else { return -1; }
+    if quic_internal::quic_conn_is_closing_or_closed(conn.state) { return 0; }
+    if res.needs_ack { any_ack_el = true; }
+    return 1;
 }
 
 fn process_payload(
@@ -299,35 +354,11 @@ fn process_payload(
     }
     var idx: i64 = 0;
     var any_ack_el = false;
-
     while idx < payload.len {
-        let frame, ok = decode_frame_cursor(payload, idx);
-        guard ok else {
-            close(conn, rfc::QUIC_ERR_FRAME_ENCODING);
-            return ProcessResult { handled: false, needs_ack: false };
-        }
-
-        guard is_frame_allowed_in_packet(frame.frame_type, htype) else {
-            close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
-            return ProcessResult { handled: false, needs_ack: false };
-        }
-
-        if frame.frame_type == QuicFrameType.Ack || frame.frame_type == QuicFrameType.AckEcn {
-            guard quic_internal::dispatch_inbound_ack_frame(conn, frame, htype, now_us) else {
-                return ProcessResult { handled: false, needs_ack: false };
-            }
-        }
-
-        let res = quic_internal::dispatch_inbound_frame(conn, frame, htype, pkt_dcid);
-        guard res.handled else { return ProcessResult { handled: false, needs_ack: false }; }
-        if quic_internal::quic_conn_is_closing_or_closed(conn.state) {
-            return ProcessResult { handled: true, needs_ack: false };
-        }
-        if res.needs_ack {
-            any_ack_el = true;
-        }
+        let rc = step_payload_frame(conn, payload, idx, htype, now_us, pkt_dcid, any_ack_el);
+        if rc < 0 { return ProcessResult { handled: false, needs_ack: false }; }
+        if rc == 0 { return ProcessResult { handled: true, needs_ack: false }; }
     }
-
     return ProcessResult { handled: true, needs_ack: any_ack_el };
 }
 
@@ -510,6 +541,29 @@ fn initiate_key_update(space: PnSpaceState&, version: u32 = rfc::QUIC_VERSION_1)
     return quic_internal::quic_ratchet_space_keys(space, version);
 }
 
+inline fn build_sealed_packet_bytes(
+    space:     const PnSpaceState&,
+    work_hdr:  const u8[:],
+    pn:        u64,
+    path_id:   u64,
+    plaintext: const u8[:],
+    full_pkt:  u8[..17000]&,
+) -> bool {
+    var iv12: u8[12] = [0; 12];
+    for i in 12 { iv12[i] = space.aead_iv[i]; }
+    let nonce, ok_nonce = compute_multipath_nonce(iv12, path_id, pn);
+    guard ok_nonce else { return false; }
+
+    var ct_buf: u8[..16384] = [];
+    guard ct_buf.try_append(plaintext) else { return false; }
+    let tag, ok_seal = quic_internal::quic_aead_seal_payload_inplace(space, nonce, work_hdr, ct_buf[..]);
+    guard ok_seal else { return false; }
+
+    return full_pkt.try_append(work_hdr)
+        && full_pkt.try_append(ct_buf[..])
+        && full_pkt.try_append(tag[..]);
+}
+
 // Seals and applies RFC 9001 Header Protection to a QUIC packet payload in `space`.
 fn seal_packet<B>(
     space:     const PnSpaceState&,
@@ -517,6 +571,7 @@ fn seal_packet<B>(
     pn_len:    u8,
     plaintext: const u8[:],
     out:       B&,
+    path_id:   u64 = 0,
 ) -> bool {
     guard space.keys_installed && space.aead_iv.len == 12 else { return false; }
     guard pn_len >= 1 && pn_len <= 4 && plaintext.len > 0 else { return false; }
@@ -536,24 +591,12 @@ fn seal_packet<B>(
     var work_hdr: u8[..600] = [];
     guard encode_header(hdr_wire, pn_len, work_hdr) else { return false; }
     let pn_offset = (work_hdr.len - (pn_len as i64)) as u32;
-
-    var iv12: u8[12] = [0; 12];
-    for i in 12 { iv12[i] = space.aead_iv[i]; }
-    let nonce, ok_nonce = tls::compute_record_nonce(iv12, hdr.packet_number);
-    guard ok_nonce else { return false; }
-
-    var ct_buf: u8[..16384] = [];
-    guard ct_buf.try_append(plaintext) else { return false; }
-    let tag, ok_seal = quic_internal::quic_aead_seal_payload_inplace(space, nonce, work_hdr[..], ct_buf[..]);
-    guard ok_seal else { return false; }
+    let eff_pid = if hdr_wire.header_type == QuicHeaderType.OneRtt { path_id } else { 0 };
 
     var full_pkt: u8[..17000] = [];
-    guard full_pkt.try_append(work_hdr[..])
-        && full_pkt.try_append(ct_buf[..])
-        && full_pkt.try_append(tag[..]) else {
+    guard build_sealed_packet_bytes(space, work_hdr[..], hdr.packet_number, eff_pid, plaintext, full_pkt) else {
         return false;
     }
-
     let sample_slice, ok_samp = tls::quic_extract_hp_sample(full_pkt[..], pn_offset);
     guard ok_samp else { return false; }
     let hp_mask, ok_mask = quic_internal::quic_compute_hp_mask(space, sample_slice);
@@ -570,10 +613,27 @@ fn seal_packet_tracked<B>(
     pn_len:    u8,
     plaintext: const u8[:],
     out:       B&,
+    path_id:   u64 = 0,
 ) -> bool {
-    guard seal_packet(space, hdr, pn_len, plaintext, out) else { return false; }
+    guard seal_packet(space, hdr, pn_len, plaintext, out, path_id) else { return false; }
     space.aead_encrypted_packets = core::add_sat_u64(space.aead_encrypted_packets, 1);
     return true;
+}
+
+// Processes a single QUIC packet slice inside a coalesced datagram, also returning the matched path ID.
+fn process_coalesced_packet_on_path(
+    conn:        QuicConnection&,
+    pkt_slice:   const u8[:],
+    dgram_len:   i64,
+    now_us:      u64,
+    out_ack:     AckFrame&,
+    out_plain:   u8[..16384]&,
+    out_htype:   QuicHeaderType&,
+    out_path_id: u64&,
+) -> i64, ProcessResult {
+    return quic_internal::process_single_coalesced_packet_with_plain(
+        conn, pkt_slice, dgram_len, now_us, out_ack, out_plain, out_htype, false, out_path_id,
+    );
 }
 
 // Processes a single QUIC packet slice inside a coalesced datagram, returning consumed bytes,
@@ -587,8 +647,9 @@ fn process_coalesced_packet(
     out_plain: u8[..16384]&,
     out_htype: QuicHeaderType&,
 ) -> i64, ProcessResult {
+    var rx_path_id: u64 = 0;
     return quic_internal::process_single_coalesced_packet_with_plain(
-        conn, pkt_slice, dgram_len, now_us, out_ack, out_plain, out_htype, false,
+        conn, pkt_slice, dgram_len, now_us, out_ack, out_plain, out_htype, false, rx_path_id,
     );
 }
 

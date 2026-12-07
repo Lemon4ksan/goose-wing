@@ -681,6 +681,7 @@ fn run_quic_h3_dst_scenario(world: net::DstWorld&, ep_c: u16, ep_s: u16) {
             var tmp_hdr, ok_pre = quic_internal::parse_quic_packet_pre_hp(q_srv, dgram_buf[..n], q_srv.scid.len as u8);
             plain_dec.clear();
             var unseal_ok = false;
+            var rx_path_id: u64 = 0;
             if ok_pre {
                 let _, ok_v = quic_internal::verify_and_decrypt_packet(
                     q_srv,
@@ -690,6 +691,8 @@ fn run_quic_h3_dst_scenario(world: net::DstWorld&, ep_c: u16, ep_s: u16) {
                     n,
                     tmp_hdr,
                     plain_dec,
+                    false,
+                    rx_path_id,
                 );
                 unseal_ok = ok_v;
             }
