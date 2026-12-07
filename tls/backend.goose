@@ -216,6 +216,22 @@ fn tls_endpoint_selected_alpn(ep: const TlsEndpoint&) -> u8[..255] {
     return out;
 }
 
+// Returns the negotiated TLS key exchange group IANA ID, or 0 if unavailable.
+fn tls_endpoint_selected_group(ep: const TlsEndpoint&) -> u16 {
+    guard !ep.closed else { return 0; }
+    if ep.active_kind != TlsBackendKind.PureGoose {
+        let gid = tls_internal::native_tls_backend_selected_group(ep.native_id);
+        return if gid > 0 { gid as u16 } else { 0 };
+    }
+    let idx = ep.pure_slot as i64;
+    guard idx >= 0 &&
+        idx < tls_internal::g_pure_tls_slots.len &&
+        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
+        return 0;
+    }
+    return tls_internal::g_pure_tls_slots[idx].selected_group;
+}
+
 // Extracts the authenticated peer leaf X.509 certificate in DER form.
 fn tls_endpoint_peer_cert_der(ep: const TlsEndpoint&) -> u8[..8192], bool {
     var out: u8[..8192] = [];

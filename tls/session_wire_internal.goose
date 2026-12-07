@@ -547,7 +547,7 @@ fn build_server_hello_payload_for_group<B>(
     out.append_u16_be(cipher_suite);
     out.push(0);
 
-    var ext_buf: u8[..512] = [];
+    var ext_buf: u8[..2048] = [];
     ext_buf.append_u16_be(rfc::TLS_EXT_SUPPORTED_VERSIONS);
     ext_buf.append_u16_be(2);
     ext_buf.append_u16_be(rfc::TLS_VERSION_1_3);

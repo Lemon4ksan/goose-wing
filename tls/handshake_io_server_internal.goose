@@ -104,7 +104,7 @@ struct ServerClientHelloChoice {
     cipher_suite:    u16        = 0,
     selected_group:  u16        = 0,
     needs_hrr:       bool       = false,
-    client_share:    u8[..65]   = [],
+    client_share:    u8[..1280] = [],
     psk_resumed:     bool       = false,
     psk_secret:      u8[..48]   = [],
     selected_psk_id: u16        = 0,
@@ -173,6 +173,7 @@ fn parse_server_client_hello(
     has_hrr_prefix:      bool                   = false,
     hrr_prefix_tr:       const tls::Transcript  = tls::Transcript { .. },
     ca_policy_hash:      u64                    = 0,
+    pq_policy:           ServerPqPolicy         = ServerPqPolicy.Disabled,
 ) -> bool {
     zeroize_server_ch_choice(out);
     var committed = false;
@@ -187,7 +188,7 @@ fn parse_server_client_hello(
     guard ok_pre else { return false; }
     let allow_hrr = hrr_mode == ServerHrrMode.Allow;
     let sig_ext, ok_mand = extract_ch_mandatory_exts(
-        entries, allow_hrr, out.selected_group, out.needs_hrr, out.client_share,
+        entries, allow_hrr, out.selected_group, out.needs_hrr, out.client_share, pq_policy,
     );
     guard ok_mand else { return false; }
 
@@ -376,8 +377,8 @@ fn parse_client_hello_for_server(
 
 fn derive_server_p256_ecdhe(
     client_share:     const u8[:],
-    out_server_share: u8[..65]&,
-    out_ecdhe_secret: u8[32]&,
+    out_server_share: u8[..1280]&,
+    out_ecdhe_secret: u8[..64]&,
 ) -> bool {
     var server_priv: u8[32] = [0; 32];
     defer core::secure_zeroize_32(server_priv);
@@ -394,27 +395,82 @@ fn derive_server_p256_ecdhe(
     guard srv_pub[0] == 0x04 else { return false; }
     var ecdhe, ok_ss = core::p256_ecdh_shared_secret(server_priv, client_share);
     defer core::secure_zeroize_32(ecdhe);
-    guard ok_ss && out_server_share.try_set(srv_pub[..]) else { return false; }
-    out_ecdhe_secret = ecdhe;
+    guard ok_ss && out_server_share.try_set(srv_pub[..]) && out_ecdhe_secret.try_set(ecdhe[..]) else {
+        return false;
+    }
     return true;
 }
 
-// Generates ephemeral server randomness, keypair, and ECDHE secret for X25519 or secp256r1.
+// Encapsulates ML-KEM-768 and derives 64B X25519MLKEM768 shared secret (PQ || Classical).
+fn derive_server_x25519_mlkem768(
+    client_share:     const u8[:],
+    out_server_share: u8[..1280]&,
+    out_ecdhe_secret: u8[..64]&,
+) -> bool {
+    defer core::secure_scrub_stack();
+    guard client_share.len == rfc::HYBRID_CLIENT_SHARE_LEN else { return false; }
+
+    let client_ek_slice = client_share[..rfc::MLKEM768_PUBLIC_LEN];
+    guard verify_ek768_poly_modulus(client_ek_slice) else { return false; }
+
+    var client_ek: u8[1184] = [0; 1184];
+    core::ct_copy_bytes(client_ek[..], client_ek_slice);
+    var m_rand: u8[32] = [0; 32];
+    defer core::secure_zeroize_32(m_rand);
+    guard random_bytes_32_checked(m_rand) else { return false; }
+
+    var kem_ct, pq_ss, ok_enc = mlkem768_encapsulate(client_ek, m_rand);
+    defer core::secure_zeroize_32(pq_ss);
+    guard ok_enc else { return false; }
+
+    var x_priv: u8[32] = [0; 32];
+    defer core::secure_zeroize_32(x_priv);
+    guard random_bytes_32_checked(x_priv) else { return false; }
+
+    var cli_x_pub: u8[32] = [0; 32];
+    core::ct_copy_bytes(cli_x_pub[..], client_share[rfc::MLKEM768_PUBLIC_LEN..]);
+    let srv_x_pub = core::x25519_base_scalarmult(x_priv);
+    var x_ss, ok_x = core::x25519_shared_secret(x_priv, cli_x_pub);
+    defer core::secure_zeroize_32(x_ss);
+    guard ok_x else { return false; }
+
+    var combined: u8[64] = [0; 64];
+    defer core::secure_zeroize_64(combined);
+    guard derive_x25519_mlkem768_shared_secret_checked(x_ss[..], pq_ss[..], combined[..]) else {
+        return false;
+    }
+
+    out_server_share.clear();
+    guard out_server_share.try_append(kem_ct[..]) &&
+        out_server_share.try_append(srv_x_pub[..]) &&
+        out_ecdhe_secret.try_set(combined[..]) else {
+        out_server_share.clear();
+        core::secure_zeroize_slice(out_ecdhe_secret[..]);
+        out_ecdhe_secret.clear();
+        return false;
+    }
+    return true;
+}
+
+// Generates ephemeral server randomness, keypair, and ECDHE/PQ secret for negotiated group.
 // Fails closed and wipes secret material if CSPRNG or key exchange fails.
 fn generate_server_handshake_keys_for_group(
     selected_group:   u16,
     client_share:     const u8[:],
     out_random:       u8[32]&,
-    out_server_share: u8[..65]&,
-    out_ecdhe_secret: u8[32]&,
+    out_server_share: u8[..1280]&,
+    out_ecdhe_secret: u8[..64]&,
 ) -> bool {
     var committed = false;
     defer if !committed {
         core::secure_zeroize_32(out_random);
         out_server_share.clear();
-        core::secure_zeroize_32(out_ecdhe_secret);
+        core::secure_zeroize_slice(out_ecdhe_secret[..]);
+        out_ecdhe_secret.clear();
     };
     out_server_share.clear();
+    core::secure_zeroize_slice(out_ecdhe_secret[..]);
+    out_ecdhe_secret.clear();
     guard random_bytes_32_checked(out_random) else { return false; }
 
     if selected_group == rfc::GROUP_X25519 {
@@ -427,14 +483,23 @@ fn generate_server_handshake_keys_for_group(
         let srv_pub = core::x25519_base_scalarmult(server_priv);
         var ecdhe, ok_ecdhe = core::x25519_shared_secret(server_priv, cli_pub);
         defer core::secure_zeroize_32(ecdhe);
-        guard ok_ecdhe && out_server_share.try_set(srv_pub[..]) else { return false; }
-        out_ecdhe_secret = ecdhe;
+        guard ok_ecdhe && out_server_share.try_set(srv_pub[..]) && out_ecdhe_secret.try_set(ecdhe[..]) else {
+            return false;
+        }
         committed = true;
         return true;
     }
 
     if selected_group == rfc::GROUP_SECP256R1 {
         guard derive_server_p256_ecdhe(client_share, out_server_share, out_ecdhe_secret) else {
+            return false;
+        }
+        committed = true;
+        return true;
+    }
+
+    if selected_group == rfc::GROUP_X25519_MLKEM768 {
+        guard derive_server_x25519_mlkem768(client_share, out_server_share, out_ecdhe_secret) else {
             return false;
         }
         committed = true;

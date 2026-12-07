@@ -91,6 +91,8 @@ extern fn native_tls_backend_read_app(
 
 extern fn native_tls_backend_selected_alpn(handle: i64, dst: u8[:]) -> i64 = "wing_tls_backend_selected_alpn";
 
+extern fn native_tls_backend_selected_group(handle: i64) -> i32 = "wing_tls_backend_selected_group";
+
 extern fn native_tls_backend_peer_cert_der(handle: i64, dst: u8[:]) -> i64 = "wing_tls_backend_peer_cert_der";
 
 extern fn native_tls_backend_is_established(handle: i64) -> i32 = "wing_tls_backend_is_established";
@@ -236,6 +238,7 @@ inline fn native_i32_to_status(code: i32) -> tls::TlsBackendStatus {
 fn server_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: bool) -> bool {
     if cfg.defer_sni_credentials || cfg.stapled_sct_list.len > 0 { return true; }
     if cfg.cert_der.len > 0 && cfg.cert_pem_file.len == 0 { return true; }
+    if cfg.enable_pq_hybrid && !tls::tls_openssl_supports_mlkem() { return true; }
     let has_openssl = tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
     if cfg.require_alpn_match && !has_openssl { return true; }
     if cfg.require_client_cert {

@@ -458,10 +458,22 @@ fn eval_client_hello_psk_entry(
     );
 }
 
-fn select_hrr_group_from_ext(grp_ext: const u8[:]) -> u16, bool {
+enum ServerPqPolicy {
+    Disabled,
+    PreferX25519Mlkem768,
+}
+
+fn select_hrr_group_from_ext(
+    grp_ext:   const u8[:],
+    pq_policy: ServerPqPolicy = ServerPqPolicy.Disabled,
+) -> u16, bool {
     var gc = core::cursor_from(grp_ext);
     let grp_bytes, ok_gb = gc.read_u16_prefixed();
     guard ok_gb && gc.buf.len == 0 else { return 0, false; }
+    if pq_policy == ServerPqPolicy.PreferX25519Mlkem768 &&
+        group_bytes_contains(grp_bytes, rfc::GROUP_X25519_MLKEM768) {
+        return rfc::GROUP_X25519_MLKEM768, true;
+    }
     if group_bytes_contains(grp_bytes, rfc::GROUP_X25519) {
         return rfc::GROUP_X25519, true;
     }
@@ -471,8 +483,30 @@ fn select_hrr_group_from_ext(grp_ext: const u8[:]) -> u16, bool {
     return 0, false;
 }
 
-// Extracts client key_share (preferring X25519, falling back to secp256r1) or selects
-// an HRR group from `supported_groups` when `allow_hrr` is true (RFC 8446 Section 4.1.4).
+// Validates a ClientHello key_share entry's curve point or ML-KEM-768 encapsulation key bytes.
+//
+// Example:
+//   grp = 0x001D, kex = [32 bytes], pq_policy = ServerPqPolicy.Disabled
+//   returns: true
+fn is_valid_client_share_entry(
+    grp:       u16,
+    kex:       const u8[:],
+    pq_policy: ServerPqPolicy,
+) -> bool {
+    if grp == rfc::GROUP_X25519 { return kex.len == 32; }
+    if grp == rfc::GROUP_SECP256R1 {
+        let _, ok_pt = core::decode_p256_public_key(kex);
+        return ok_pt;
+    }
+    if grp == rfc::GROUP_X25519_MLKEM768 && pq_policy == ServerPqPolicy.PreferX25519Mlkem768 {
+        return kex.len == rfc::HYBRID_CLIENT_SHARE_LEN &&
+            verify_ek768_poly_modulus(kex[..rfc::MLKEM768_PUBLIC_LEN]);
+    }
+    return true;
+}
+
+// Extracts client key_share (preferring X25519MLKEM768 if allowed, then X25519, then secp256r1)
+// or picks an HRR group from `supported_groups` when `allow_hrr` is true (RFC 8446 Section 4.1.4).
 //
 // Example:
 //   grp_ext = [0x00, 0x02, 0x00, 0x17], shares = [0x00, 0x17, 0x00, 0x41, 0x04, ...], allow_hrr = false
@@ -481,28 +515,36 @@ fn extract_server_group_and_share(
     grp_ext:   const u8[:],
     shares:    const u8[:],
     allow_hrr: bool,
-    out_share: u8[..65]&,
+    out_share: u8[..1280]&,
+    pq_policy: ServerPqPolicy = ServerPqPolicy.Disabled,
 ) -> u16, bool, bool {
     out_share.clear();
+    var pq_kex = shares[..0];
     var x_kex = shares[..0];
     var p_kex = shares[..0];
+    var has_pq = false;
     var has_x = false;
     var has_p256 = false;
     var sc = core::cursor_from(shares);
     while sc.buf.len > 0 {
         let grp, ok_g = sc.read_u16();
         let kex, ok_k = sc.read_u16_prefixed();
-        guard ok_g && ok_k else { return 0, false, false; }
-        if grp == rfc::GROUP_X25519 {
-            guard kex.len == 32 else { return 0, false, false; }
+        guard ok_g && ok_k && is_valid_client_share_entry(grp, kex, pq_policy) else {
+            return 0, false, false;
+        }
+        if grp == rfc::GROUP_X25519_MLKEM768 && pq_policy == ServerPqPolicy.PreferX25519Mlkem768 {
+            pq_kex = kex;
+            has_pq = true;
+        } else if grp == rfc::GROUP_X25519 {
             x_kex = kex;
             has_x = true;
         } else if grp == rfc::GROUP_SECP256R1 {
-            let _, ok_pt = core::decode_p256_public_key(kex);
-            guard ok_pt else { return 0, false, false; }
             p_kex = kex;
             has_p256 = true;
         }
+    }
+    if has_pq {
+        return rfc::GROUP_X25519_MLKEM768, false, out_share.try_set(pq_kex);
     }
     if has_x {
         return rfc::GROUP_X25519, false, out_share.try_set(x_kex);
@@ -511,7 +553,7 @@ fn extract_server_group_and_share(
         return rfc::GROUP_SECP256R1, false, out_share.try_set(p_kex);
     }
     guard allow_hrr else { return 0, false, false; }
-    let hrr_grp, ok_hrr = select_hrr_group_from_ext(grp_ext);
+    let hrr_grp, ok_hrr = select_hrr_group_from_ext(grp_ext, pq_policy);
     guard ok_hrr else { return 0, false, false; }
     return hrr_grp, true, true;
 }
@@ -613,12 +655,15 @@ inline fn group_bytes_contains(grp_bytes: const u8[:], target: u16) -> bool {
 
 // RFC 8446 Section 4.2.8: Key Share - Every non-GREASE KeyShareEntry group must appear in supported_groups in the same order.
 // RFC 8701 Section 3.2: Server Behavior - Servers MUST ignore GREASE values when offered in a ClientHello.
-fn validate_ch_groups_and_shares(grp_ext: const u8[:], shares: const u8[:]) -> bool {
+fn validate_ch_groups_and_shares(
+    grp_ext:   const u8[:],
+    shares:    const u8[:],
+    pq_policy: ServerPqPolicy = ServerPqPolicy.Disabled,
+) -> bool {
     var c = core::cursor_from(grp_ext);
     let grp_bytes, ok = c.read_u16_prefixed();
     guard ok && c.buf.len == 0 && grp_bytes.len >= 2 && (grp_bytes.len & 1) == 0 else { return false; }
-    let has_supported = group_bytes_contains(grp_bytes, rfc::GROUP_X25519) ||
-        group_bytes_contains(grp_bytes, rfc::GROUP_SECP256R1);
+    let _, has_supported = select_hrr_group_from_ext(grp_ext, pq_policy);
     guard has_supported else { return false; }
 
     var sc = core::cursor_from(shares);
@@ -702,7 +747,8 @@ fn extract_ch_mandatory_exts(
     allow_hrr:     bool,
     out_group:     u16&,
     out_needs_hrr: bool&,
-    out_share:     u8[..65]&,
+    out_share:     u8[..1280]&,
+    pq_policy:     ServerPqPolicy = ServerPqPolicy.Disabled,
 ) -> const u8[:], bool {
     out_group = 0;
     out_needs_hrr = false;
@@ -720,11 +766,11 @@ fn extract_ch_mandatory_exts(
     guard has_grp && has_ks else { return "", false; }
     var shares: u8[..4096] = [];
     guard parse_key_share_client_extension(ks_data, shares, allow_hrr) &&
-        validate_ch_groups_and_shares(grp_ext, shares[..]) else {
+        validate_ch_groups_and_shares(grp_ext, shares[..], pq_policy) else {
         return "", false;
     }
     let sel_grp, needs_hrr, ok_ks = extract_server_group_and_share(
-        grp_ext, shares[..], allow_hrr, out_share,
+        grp_ext, shares[..], allow_hrr, out_share, pq_policy,
     );
     guard ok_ks else { return "", false; }
     out_group = sel_grp;

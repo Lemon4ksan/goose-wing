@@ -772,6 +772,11 @@ struct QuicCertTypeOffer {
     offered_cli_rpk: bool = false,
 }
 
+enum QuicServerPqMode {
+    PreferX25519Mlkem768,
+    Disabled,
+}
+
 struct QuicTlsSecrets {
     level:        QuicTlsLevel = QuicTlsLevel.Initial,
     cipher_suite: u16          = 0,

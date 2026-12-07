@@ -1623,9 +1623,9 @@ fn drive_pure_client_with_big_cert(
         tls_internal::ServerPskPolicy.DisableResumption,
     ));
 
-    var srv_rand:  u8[32]   = [0; 32];
-    var srv_share: u8[..65] = [];
-    var ecdhe:     u8[32]   = [0; 32];
+    var srv_rand:  u8[32]     = [0; 32];
+    var srv_share: u8[..1280] = [];
+    var ecdhe:     u8[..64]   = [];
     assert(tls_internal::generate_server_handshake_keys_for_group(
         ch_choice.selected_group, ch_choice.client_share[..], srv_rand, srv_share, ecdhe,
     ));
