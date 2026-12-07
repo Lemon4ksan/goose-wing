@@ -19,6 +19,7 @@ import std;
 import core.crypto.ct;
 import core.crypto.csprng;
 import core.crypto.sha;
+import core.crypto.blake3;
 import core.crypto.md5;
 import core.crypto.aes;
 import core.crypto.chacha;

@@ -1,11 +1,11 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 453 179490 126601 1431703 15236 -1 1080
+TOTAL 454 179903 126889 1435139 15256 -1 1087
 DIR . 8 500 505 2658 48 0
 DIR auth 24 5884 4684 48110 633 31
 DIR cli 6 2348 1828 19037 119 30
-DIR client 30 13119 8298 101325 577 35
+DIR client 30 13196 8335 101920 582 38
 DIR cookie 8 3852 2669 30222 385 24
-DIR core 71 20857 15185 182828 2184 90
+DIR core 72 21193 15436 185669 2199 94
 DIR dns 6 1051 882 8332 184 10
 DIR fingerprint 8 1906 1346 14413 218 19
 DIR grpc 11 3969 2837 30231 378 37
@@ -65,7 +65,7 @@ FILE client/client.goose 1014 602 8472 87 59 -1 0
 FILE client/contract.goose 268 150 2203 26 56 -1 0
 FILE client/interceptor.goose 329 177 2164 16 54 -1 0
 FILE client/internal.goose 458 270 3407 21 59 -1 6
-FILE client/live_realtime.goose 670 519 5479 33 77 -1 2
+FILE client/live_realtime.goose 747 556 6074 38 74 -1 5
 FILE client/policy.goose 67 42 451 10 63 -1 0
 FILE client/redirect.goose 282 123 1559 34 44 -1 0
 FILE client/replay_guard.goose 25 16 136 9 64 -1 0
@@ -83,7 +83,7 @@ FILE cookie/psl.goose 408 320 3347 42 78 -1 0
 FILE cookie/store.goose 804 583 6609 60 73 -1 6
 FILE core/bytes.goose 10 10 62 10 100 -1 0
 FILE core/compress.goose 10 10 62 17 100 -1 0
-FILE core/crypto.goose 14 14 90 13 100 -1 0
+FILE core/crypto.goose 15 15 97 13 100 -1 0
 FILE core/io.goose 43 25 417 18 58 -1 0
 FILE core/math.goose 8 8 48 4 100 -1 0
 FILE core/opt.goose 8 4 59 4 50 -1 0
@@ -409,6 +409,7 @@ FILE core/compress/zlib.goose 88 84 836 15 95 -1 0
 FILE core/compress/zstd.goose 3455 2186 28491 189 63 -1 4
 FILE core/crypto/aes.goose 404 249 3128 38 62 -1 0
 FILE core/crypto/base64.goose 269 229 2633 16 85 -1 6
+FILE core/crypto/blake3.goose 335 250 2834 15 75 -1 4
 FILE core/crypto/chacha.goose 258 190 2089 9 74 -1 0
 FILE core/crypto/csprng.goose 26 23 154 10 88 -1 0
 FILE core/crypto/ct.goose 139 113 1332 22 81 -1 3
