@@ -409,7 +409,7 @@ struct Transcript {
     sha384_ctx: core::Sha384Ctx = core::Sha384Ctx { .. },
 }
 
-const MAX_CIPHER_SLOTS: i64 = 4096;
+const MAX_CIPHER_SLOTS: i64 = 16384;
 
 enum SliceUnsealStatus {
     Ok,
@@ -420,45 +420,42 @@ enum SliceUnsealStatus {
 }
 
 struct CipherSlot {
-    in_use:                 bool               = false,
-    is_server:              bool               = false,
-    ktls_tx_active:         bool               = false,
-    ktls_rx_active:         bool               = false,
-    cipher_suite:           u16                = 0,
-    hash_id:                u8                 = 1,
-    hash_len:               u8                 = 32,
-    key_len:                u16                = 16,
-    rx_seq:                 u64                = 0,
-    tx_seq:                 u64                = 0,
-    rx_key:                 u8[32]             = [0; 32],
-    tx_key:                 u8[32]             = [0; 32],
-    rx_aes_key:             core::AesGcmKey    = core::AesGcmKey { .. },
-    tx_aes_key:             core::AesGcmKey    = core::AesGcmKey { .. },
-    rx_iv:                  u8[12]             = [0; 12],
-    tx_iv:                  u8[12]             = [0; 12],
-    rx_traffic_secret:      u8[48]             = [0; 48],
-    tx_traffic_secret:      u8[48]             = [0; 48],
-    exporter_secret:        u8[48]             = [0; 48],
-    resumption_secret:      u8[48]             = [0; 48],
-    peer_closed:            bool               = false,
-    resumed:                bool               = false,
-    client_authenticated:   bool               = false,
-    enable_session_tickets: bool               = true,
-    negotiated_alpn:        u8[..255]          = [],
-    server_name:            u8[..256]          = [],
-    san_hosts:              u8[..128][..8]     = [],
-    rx_plain_buf:           u8[..16384]        = [],
-    rx_plain_pos:           i64                = 0,
-    bytes_sent:             u64                = 0,
-    empty_app_records:      u8                 = 0,
-    warning_alerts:         u8                 = 0,
-    port:                   u16                = 0,
-    tenant_hash:            u64                = 0,
-    alpn_hash:              u64                = 0,
-    policy_hash:            u64                = 0,
-    ca_policy_hash:         u64                = 0,
-    key_update_tracker:     KeyUpdateTracker   = KeyUpdateTracker { .. },
-    ticket_cache:           SessionTicketCache = SessionTicketCache { .. },
+    in_use:                 bool             = false,
+    is_server:              bool             = false,
+    ktls_tx_active:         bool             = false,
+    ktls_rx_active:         bool             = false,
+    cipher_suite:           u16              = 0,
+    hash_id:                u8               = 1,
+    hash_len:               u8               = 32,
+    key_len:                u16              = 16,
+    rx_seq:                 u64              = 0,
+    tx_seq:                 u64              = 0,
+    rx_key:                 u8[32]           = [0; 32],
+    tx_key:                 u8[32]           = [0; 32],
+    rx_aes_key:             core::AesGcmKey  = core::AesGcmKey { .. },
+    tx_aes_key:             core::AesGcmKey  = core::AesGcmKey { .. },
+    rx_iv:                  u8[12]           = [0; 12],
+    tx_iv:                  u8[12]           = [0; 12],
+    rx_traffic_secret:      u8[48]           = [0; 48],
+    tx_traffic_secret:      u8[48]           = [0; 48],
+    exporter_secret:        u8[48]           = [0; 48],
+    resumption_secret:      u8[48]           = [0; 48],
+    peer_closed:            bool             = false,
+    resumed:                bool             = false,
+    client_authenticated:   bool             = false,
+    enable_session_tickets: bool             = true,
+    negotiated_alpn:        u8[..255]        = [],
+    server_name:            u8[..256]        = [],
+    aux_idx:                i32              = -1,
+    bytes_sent:             u64              = 0,
+    empty_app_records:      u8               = 0,
+    warning_alerts:         u8               = 0,
+    port:                   u16              = 0,
+    tenant_hash:            u64              = 0,
+    alpn_hash:              u64              = 0,
+    policy_hash:            u64              = 0,
+    ca_policy_hash:         u64              = 0,
+    key_update_tracker:     KeyUpdateTracker = KeyUpdateTracker { .. },
 }
 
 const MAX_EXPIRED_LEAF_GRACE_SEC: i64 = 2592000;
@@ -678,6 +675,45 @@ struct TlsEndpoint {
     pure_slot:   i32            = -1,
     pure_gen:    u32            = 0,
     native_id:   i64            = -1,
+}
+
+// Refcounted handle to a shared OpenSSL server context with pre-built SNI and ACME cert tables.
+struct TlsServerCtx {
+    native_id: i64  = -1,
+    closed:    bool = false,
+}
+
+// Refcounted handle to a shared OpenSSL client context with per-target session resumption cache.
+struct TlsClientCtx {
+    native_id: i64  = -1,
+    closed:    bool = false,
+}
+
+struct TlsServerCtxConfig {
+    min_version:            TlsMinVersion = TlsMinVersion.Tls13,
+    alpn_wire:              u8[..64]      = [],
+    require_alpn_match:     bool          = false,
+    enable_session_tickets: bool          = true,
+    enable_pq_hybrid:       bool          = false,
+    strict_sni:             bool          = false,
+    require_client_cert:    bool          = false,
+    ca_file:                u8[..256]     = [],
+    cert_pem_file:          u8[..256]     = [],
+    key_pem_file:           u8[..256]     = [],
+    keylog_file:            u8[..256]     = [],
+}
+
+struct TlsClientCtxConfig {
+    min_version:          TlsMinVersion = TlsMinVersion.Tls13,
+    alpn_wire:            u8[..64]      = [],
+    insecure_skip_verify: bool          = false,
+    use_system_roots:     bool          = true,
+    enable_session_cache: bool          = true,
+    enable_pq_hybrid:     bool          = false,
+    ca_file:              u8[..256]     = [],
+    cert_pem_file:        u8[..256]     = [],
+    key_pem_file:         u8[..256]     = [],
+    keylog_file:          u8[..256]     = [],
 }
 
 enum QuicTlsLevel {

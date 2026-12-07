@@ -77,6 +77,70 @@ fn native_tls_csprng_bytes(out: u8[:]) -> i32 {
     return if core::csprng_fill(out) { 0 } else { -1 };
 }
 
+// Lazy auxiliary storage for `CipherSlot` fields unused by standard PureGoose server connections
+// (SAN hosts, blocking-socket rx overflow buffer, and client-side NewSessionTicket cache).
+struct CipherSlotAux {
+    in_use:       bool                    = false,
+    san_hosts:    u8[..128][..8]          = [],
+    rx_plain_buf: u8[..16384]             = [],
+    rx_plain_pos: i64                     = 0,
+    ticket_cache: tls::SessionTicketCache = tls::SessionTicketCache { .. },
+}
+
+var g_tls_cipher_aux_pool: CipherSlotAux[>..] = [];
+
+fn ensure_cipher_slot_aux(slot: tls::CipherSlot&) -> i64 {
+    if slot.aux_idx >= 0 && slot.aux_idx < g_tls_cipher_aux_pool.len {
+        return slot.aux_idx;
+    }
+    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
+    for i in g_tls_cipher_aux_pool.len {
+        let aux .= g_tls_cipher_aux_pool[i];
+        if !aux.in_use {
+            aux.in_use = true;
+            aux.san_hosts.clear();
+            aux.rx_plain_buf.clear();
+            aux.rx_plain_pos = 0;
+            aux.ticket_cache = tls::SessionTicketCache { .. };
+            slot.aux_idx = i as i32;
+            return i;
+        }
+    }
+    guard g_tls_cipher_aux_pool.len < tls::MAX_CIPHER_SLOTS else { return -1; }
+    let idx = g_tls_cipher_aux_pool.len;
+    g_tls_cipher_aux_pool.push(CipherSlotAux { in_use: true, .. });
+    slot.aux_idx = idx as i32;
+    return idx;
+}
+
+fn release_cipher_slot_aux_locked(slot: tls::CipherSlot&) {
+    let idx = slot.aux_idx as i64;
+    if idx >= 0 && idx < g_tls_cipher_aux_pool.len {
+        let aux .= g_tls_cipher_aux_pool[idx];
+        if aux.rx_plain_buf.len > 0 {
+            core::secure_zeroize_slice(aux.rx_plain_buf[..]);
+            aux.rx_plain_buf.clear();
+        }
+        aux.rx_plain_pos = 0;
+        aux.san_hosts.clear();
+        for &t in aux.ticket_cache.tickets {
+            core::secure_zeroize_slice(t.ticket_nonce[..]);
+            core::secure_zeroize_slice(t.ticket[..]);
+        }
+        aux.ticket_cache = tls::SessionTicketCache { .. };
+        aux.in_use = false;
+    }
+    slot.aux_idx = -1;
+}
+
+fn cipher_slot_rx_plain_pending(slot: const tls::CipherSlot&) -> bool {
+    let aux_i = slot.aux_idx as i64;
+    guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return false; }
+    let aux .= g_tls_cipher_aux_pool[aux_i];
+    return aux.rx_plain_pos < aux.rx_plain_buf.len;
+}
+
 // Wipes all cryptographic keys, IVs, traffic secrets, ticket cache material, and buffered
 // plaintext in `slot` and resets metadata fields to inactive defaults (Invariant 11).
 fn wipe_and_reset_tls_cipher_slot(slot: tls::CipherSlot&) {
@@ -90,11 +154,7 @@ fn wipe_and_reset_tls_cipher_slot(slot: tls::CipherSlot&) {
     core::secure_zeroize_48(slot.tx_traffic_secret);
     core::secure_zeroize_48(slot.exporter_secret);
     core::secure_zeroize_48(slot.resumption_secret);
-    core::secure_zeroize_slice(slot.rx_plain_buf[..]);
-    for &t in slot.ticket_cache.tickets {
-        core::secure_zeroize_slice(t.ticket_nonce[..]);
-        core::secure_zeroize_slice(t.ticket[..]);
-    }
+    release_cipher_slot_aux_locked(slot);
     slot = tls::CipherSlot { .. };
 }
 
@@ -130,20 +190,19 @@ fn select_tls_outbound_chunk_len(rem: i64, bytes_sent: u64) -> i64, u64 {
 
 fn tls_drain_rx_buf(idx: i64, dst: u8[:]) -> i32 {
     guard idx >= 0 && idx < tls::g_tls_cipher_slots.len && tls::g_tls_cipher_slots[idx].in_use else { return 0; }
-    let slot .= tls::g_tls_cipher_slots[idx];
-    let rem_buf = core::sub_sat_i64(slot.rx_plain_buf.len, slot.rx_plain_pos);
+    let aux_i = tls::g_tls_cipher_slots[idx].aux_idx as i64;
+    guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return 0; }
+    let aux .= g_tls_cipher_aux_pool[aux_i];
+    let rem_buf = core::sub_sat_i64(aux.rx_plain_buf.len, aux.rx_plain_pos);
     if rem_buf <= 0 { return 0; }
     let to_copy = min(rem_buf, dst.len);
-    let start = tls::g_tls_cipher_slots[idx].rx_plain_pos;
-    for i in to_copy {
-        let src_idx = core::add_sat_i64(start, i);
-        dst[i] = tls::g_tls_cipher_slots[idx].rx_plain_buf[src_idx];
-    }
-    tls::g_tls_cipher_slots[idx].rx_plain_pos = core::add_sat_i64(start, to_copy);
-    if tls::g_tls_cipher_slots[idx].rx_plain_pos >= tls::g_tls_cipher_slots[idx].rx_plain_buf.len {
-        core::secure_zeroize_slice(tls::g_tls_cipher_slots[idx].rx_plain_buf[..]);
-        tls::g_tls_cipher_slots[idx].rx_plain_buf.clear();
-        tls::g_tls_cipher_slots[idx].rx_plain_pos = 0;
+    let start = aux.rx_plain_pos;
+    core::ct_copy_bytes(dst[..to_copy], aux.rx_plain_buf[start..core::add_sat_i64(start, to_copy)]);
+    aux.rx_plain_pos = core::add_sat_i64(start, to_copy);
+    if aux.rx_plain_pos >= aux.rx_plain_buf.len {
+        core::secure_zeroize_slice(aux.rx_plain_buf[..]);
+        aux.rx_plain_buf.clear();
+        aux.rx_plain_pos = 0;
     }
     return (to_copy & 0x7FFFFFFF) as i32;
 }
@@ -331,6 +390,15 @@ fn transcript_update(t: tls::Transcript&, data: const u8[:]) {
     core::sha384_update(t.sha384_ctx, data);
 }
 
+// Updates only the negotiated cipher suite's transcript hash (avoids redundant SHA-384 work on SHA-256 suites).
+fn transcript_update_for_hash(t: tls::Transcript&, hash_id: u8, data: const u8[:]) {
+    if hash_id == HASH_SHA384 {
+        core::sha384_update(t.sha384_ctx, data);
+    } else {
+        core::sha256_update(t.sha256_ctx, data);
+    }
+}
+
 fn transcript_update_msg(t: tls::Transcript&, msg_type: u8, body: const u8[:]) {
     var hdr: u8[4] = [0; 4];
     hdr[0] = msg_type;
@@ -339,6 +407,16 @@ fn transcript_update_msg(t: tls::Transcript&, msg_type: u8, body: const u8[:]) {
     hdr[3] = (body.len & 0xFF) as u8;
     transcript_update(t, hdr[..]);
     transcript_update(t, body);
+}
+
+fn transcript_update_msg_for_hash(t: tls::Transcript&, hash_id: u8, msg_type: u8, body: const u8[:]) {
+    var hdr: u8[4] = [0; 4];
+    hdr[0] = msg_type;
+    hdr[1] = ((body.len >> 16) & 0xFF) as u8;
+    hdr[2] = ((body.len >> 8) & 0xFF) as u8;
+    hdr[3] = (body.len & 0xFF) as u8;
+    transcript_update_for_hash(t, hash_id, hdr[..]);
+    transcript_update_for_hash(t, hash_id, body);
 }
 
 fn transcript_current_hash(t: const tls::Transcript&, hash_id: u8, out_hash: u8[..48]&) {

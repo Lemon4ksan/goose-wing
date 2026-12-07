@@ -39,6 +39,12 @@ const NATIVE_FLAG_REQUIRE_CLIENT_CERT: i32 = 16;
 
 const NATIVE_FLAG_SERVER_IS_IP_LITERAL: i32 = 32;
 
+const NATIVE_FLAG_ENABLE_PQ_HYBRID: i32 = 64;
+
+const NATIVE_FLAG_STRICT_SNI: i32 = 128;
+
+const NATIVE_FLAG_NO_SESSION_CACHE: i32 = 256;
+
 extern fn native_tls_backend_available(kind: i32) -> i32 = "wing_tls_backend_available";
 
 extern fn native_tls_backend_open(
@@ -94,6 +100,100 @@ extern fn native_tls_backend_pending_wire(handle: i64) -> i64 = "wing_tls_backen
 extern fn native_tls_backend_shutdown(handle: i64) -> i32 = "wing_tls_backend_shutdown";
 
 extern fn native_tls_backend_set_keylog(handle: i64, path: const u8[:]) -> i32 = "wing_tls_backend_set_keylog";
+
+extern fn native_tls_backend_client_sni(handle: i64, dst: u8[:]) -> i64 = "wing_tls_backend_client_sni";
+
+extern fn native_tls_backend_session_reused(handle: i64) -> i32 = "wing_tls_backend_session_reused";
+
+extern fn native_tls_openssl_supports_mlkem() -> i32 = "wing_tls_openssl_supports_mlkem";
+
+extern fn native_tls_set_process_ticket_keys(keys: const u8[:]) -> i32 = "wing_tls_set_process_ticket_keys";
+
+extern fn native_tls_server_ctx_create(
+    min_version:   i32,
+    flags:         i32,
+    alpn_wire:     const u8[:],
+    ca_file:       const u8[:],
+    cert_pem_file: const u8[:],
+    key_pem_file:  const u8[:],
+    keylog_file:   const u8[:],
+    out_status:    i32&,
+) -> i64 = "wing_tls_server_ctx_create";
+
+extern fn native_tls_server_ctx_set_default_cert_pem(
+    ctx_handle: i64,
+    cert_pem:   const u8[:],
+    key_pem:    const u8[:],
+) -> i32 = "wing_tls_server_ctx_set_default_cert_pem";
+
+extern fn native_tls_server_ctx_add_sni_cert_pem(
+    ctx_handle: i64,
+    domain:     const u8[:],
+    cert_pem:   const u8[:],
+    key_pem:    const u8[:],
+) -> i32 = "wing_tls_server_ctx_add_sni_cert_pem";
+
+extern fn native_tls_server_ctx_add_sni_cert_file(
+    ctx_handle: i64,
+    domain:     const u8[:],
+    cert_file:  const u8[:],
+    key_file:   const u8[:],
+) -> i32 = "wing_tls_server_ctx_add_sni_cert_file";
+
+extern fn native_tls_server_ctx_set_acme_cert_pem(
+    ctx_handle: i64,
+    domain:     const u8[:],
+    cert_pem:   const u8[:],
+    key_pem:    const u8[:],
+) -> i32 = "wing_tls_server_ctx_set_acme_cert_pem";
+
+extern fn native_tls_server_ctx_clear_acme_cert(
+    ctx_handle: i64,
+    domain:     const u8[:],
+) -> i32 = "wing_tls_server_ctx_clear_acme_cert";
+
+extern fn native_tls_server_ctx_open_endpoint(
+    ctx_handle: i64,
+    out_status: i32&,
+) -> i64 = "wing_tls_server_ctx_open_endpoint";
+
+extern fn native_tls_server_ctx_retain(ctx_handle: i64) -> i64 = "wing_tls_server_ctx_retain";
+
+extern fn native_tls_server_ctx_close(ctx_handle: i64) = "wing_tls_server_ctx_close";
+
+extern fn native_tls_client_ctx_create(
+    min_version:   i32,
+    flags:         i32,
+    alpn_wire:     const u8[:],
+    ca_file:       const u8[:],
+    cert_pem_file: const u8[:],
+    key_pem_file:  const u8[:],
+    keylog_file:   const u8[:],
+    out_status:    i32&,
+) -> i64 = "wing_tls_client_ctx_create";
+
+extern fn native_tls_client_ctx_add_ca_pem(
+    ctx_handle: i64,
+    ca_pem:     const u8[:],
+) -> i32 = "wing_tls_client_ctx_add_ca_pem";
+
+extern fn native_tls_client_ctx_set_client_cert_pem(
+    ctx_handle: i64,
+    cert_pem:   const u8[:],
+    key_pem:    const u8[:],
+) -> i32 = "wing_tls_client_ctx_set_client_cert_pem";
+
+extern fn native_tls_client_ctx_open_endpoint(
+    ctx_handle:    i64,
+    server_name:   const u8[:],
+    is_ip_literal: i32,
+    alpn_wire:     const u8[:],
+    out_status:    i32&,
+) -> i64 = "wing_tls_client_ctx_open_endpoint";
+
+extern fn native_tls_client_ctx_retain(ctx_handle: i64) -> i64 = "wing_tls_client_ctx_retain";
+
+extern fn native_tls_client_ctx_close(ctx_handle: i64) = "wing_tls_client_ctx_close";
 
 inline fn kind_to_native_i32(kind: tls::TlsBackendKind) -> i32 {
     return match kind {
@@ -202,30 +302,84 @@ fn normalize_native_server_name(raw_name: const u8[:]) -> const u8[:], bool, boo
     return name, core::is_ip_address_literal(name), true;
 }
 
-// Packs peer verification, OS root-store, session-ticket, and ALPN-match flags for `wing_tls_backend_open`.
+// Packs peer verification, OS root-store, session-ticket, ALPN-match, and PQ flags for `wing_tls_backend_open`.
 //
 // Example:
 //   cfg.insecure_skip_verify = false, cfg.use_system_roots = false, cfg.enable_session_tickets = false
 //   returns: 6 (NATIVE_FLAG_NO_SYSTEM_ROOTS | NATIVE_FLAG_NO_SESSION_TICKETS)
 inline fn pack_native_verify_flags(cfg: const tls::TlsBackendConfig&, is_ip_literal: bool) -> i32 {
-    let conds: bool[6] = [
+    let conds: bool[7] = [
         cfg.insecure_skip_verify,
         !cfg.use_system_roots,
         !cfg.enable_session_tickets,
         cfg.require_alpn_match,
         cfg.require_client_cert,
         is_ip_literal,
+        cfg.enable_pq_hybrid,
     ];
-    let masks: i32[6] = [
+    let masks: i32[7] = [
         NATIVE_FLAG_INSECURE_SKIP_VERIFY,
         NATIVE_FLAG_NO_SYSTEM_ROOTS,
         NATIVE_FLAG_NO_SESSION_TICKETS,
         NATIVE_FLAG_REQUIRE_ALPN_MATCH,
         NATIVE_FLAG_REQUIRE_CLIENT_CERT,
         NATIVE_FLAG_SERVER_IS_IP_LITERAL,
+        NATIVE_FLAG_ENABLE_PQ_HYBRID,
     ];
     var flags: i32 = 0;
-    for i in 6 {
+    for i in 7 {
+        if conds[i] { flags = flags | masks[i]; }
+    }
+    return flags;
+}
+
+// Packs shared server context option flags for `wing_tls_server_ctx_create`.
+//
+// Example:
+//   cfg.enable_session_tickets = true, cfg.require_alpn_match = true, cfg.strict_sni = true
+//   returns: 136 (NATIVE_FLAG_REQUIRE_ALPN_MATCH | NATIVE_FLAG_STRICT_SNI)
+inline fn pack_server_ctx_flags(cfg: const tls::TlsServerCtxConfig&) -> i32 {
+    let conds: bool[5] = [
+        !cfg.enable_session_tickets,
+        cfg.require_alpn_match,
+        cfg.require_client_cert,
+        cfg.enable_pq_hybrid,
+        cfg.strict_sni,
+    ];
+    let masks: i32[5] = [
+        NATIVE_FLAG_NO_SESSION_TICKETS,
+        NATIVE_FLAG_REQUIRE_ALPN_MATCH,
+        NATIVE_FLAG_REQUIRE_CLIENT_CERT,
+        NATIVE_FLAG_ENABLE_PQ_HYBRID,
+        NATIVE_FLAG_STRICT_SNI,
+    ];
+    var flags: i32 = 0;
+    for i in 5 {
+        if conds[i] { flags = flags | masks[i]; }
+    }
+    return flags;
+}
+
+// Packs shared client context option flags for `wing_tls_client_ctx_create`.
+//
+// Example:
+//   cfg.insecure_skip_verify = true, cfg.use_system_roots = false, cfg.enable_session_cache = true
+//   returns: 3 (NATIVE_FLAG_INSECURE_SKIP_VERIFY | NATIVE_FLAG_NO_SYSTEM_ROOTS)
+inline fn pack_client_ctx_flags(cfg: const tls::TlsClientCtxConfig&) -> i32 {
+    let conds: bool[4] = [
+        cfg.insecure_skip_verify,
+        !cfg.use_system_roots,
+        !cfg.enable_session_cache,
+        cfg.enable_pq_hybrid,
+    ];
+    let masks: i32[4] = [
+        NATIVE_FLAG_INSECURE_SKIP_VERIFY,
+        NATIVE_FLAG_NO_SYSTEM_ROOTS,
+        NATIVE_FLAG_NO_SESSION_CACHE,
+        NATIVE_FLAG_ENABLE_PQ_HYBRID,
+    ];
+    var flags: i32 = 0;
+    for i in 4 {
         if conds[i] { flags = flags | masks[i]; }
     }
     return flags;

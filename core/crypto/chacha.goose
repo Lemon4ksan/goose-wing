@@ -159,11 +159,9 @@ fn chacha20_poly1305_seal_pure(
     guard bignum::chacha20_fits(1, plaintext.len) && dst.len >= plaintext.len else {
         return empty_tag, 0, false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     let out_slice = dst[..plaintext.len];
-    for i in plaintext.len {
-        out_slice[i] = plaintext[i];
-    }
+    ct_copy_bytes(out_slice, plaintext);
     let tag = bignum::chacha20_poly1305_encrypt(key[..], nonce12[..], aad, out_slice);
     return tag, plaintext.len, true;
 }
@@ -179,11 +177,9 @@ fn chacha20_poly1305_open_pure(
     guard dst.len >= ciphertext.len else {
         return 0, false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     let out_slice = dst[..ciphertext.len];
-    for i in ciphertext.len {
-        out_slice[i] = ciphertext[i];
-    }
+    ct_copy_bytes(out_slice, ciphertext);
     guard bignum::chacha20_poly1305_decrypt(key[..], nonce12[..], aad, out_slice, tag[..]) else {
         secure_zeroize_slice(out_slice);
         return 0, false;
@@ -200,7 +196,7 @@ fn chacha20_poly1305_open_inplace(
     aad:     const u8[:],
     tag:     const u8[16]&,
 ) -> i64, bool {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     guard bignum::chacha20_poly1305_decrypt(key[..], nonce12[..], aad, in_out, tag[..]) else {
         secure_zeroize_slice(in_out);
         return 0, false;
@@ -217,7 +213,7 @@ fn chacha20_poly1305_seal_inplace(
 ) -> u8[16], bool {
     var tag: u8[16] = [0; 16];
     guard bignum::chacha20_fits(1, in_out.len) else { return tag, false; }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     tag = bignum::chacha20_poly1305_encrypt(key[..], nonce12[..], aad, in_out);
     return tag, true;
 }

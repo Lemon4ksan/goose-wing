@@ -520,10 +520,10 @@ fn test_trust_anchor_name_constraints() {
     print("TRUST_ANCHOR_NAME_CONSTRAINTS: OK");
 }
 
-// ---- 5. CRL SHA-256 Serials, 1024 Capacity & MAX_CIPHER_SLOTS=4096 ---------
+// ---- 5. CRL SHA-256 Serials, 1024 Capacity & MAX_CIPHER_SLOTS=16384 --------
 
 fn test_crl_sha256_capacity_and_cipher_slots() {
-    assert(tls::MAX_CIPHER_SLOTS == 4096);
+    assert(tls::MAX_CIPHER_SLOTS == 16384);
     assert(tls_internal::MAX_CRL_SERIALS == 1024);
 
     // 20-byte RFC 5280 serial -> truncated SHA-256 with high bit set (NOT FNV-1a)
@@ -562,7 +562,7 @@ fn test_crl_sha256_capacity_and_cipher_slots() {
     assert(!tls::crl_is_revoked(crl, 99999));
     assert(!tls_internal::crl_insert_serial(crl, 77777));
 
-    print("CRL_SHA256_1024_AND_SLOTS_4096: OK");
+    print("CRL_SHA256_1024_AND_SLOTS_16384: OK");
 }
 
 // ---- 6. SCT Extension Fail-Closed & Cryptographic verify_sct_signature -----
@@ -821,7 +821,7 @@ fn test_bounded_expired_leaf_grace() {
 // CHECK: RSA_2048_AND_STRICT_PSS: OK
 // CHECK: ROLE_BOUND_EKU_AND_MTLS: OK
 // CHECK: TRUST_ANCHOR_NAME_CONSTRAINTS: OK
-// CHECK: CRL_SHA256_1024_AND_SLOTS_4096: OK
+// CHECK: CRL_SHA256_1024_AND_SLOTS_16384: OK
 // CHECK: SCT_HYGIENE_AND_VERIFY: OK
 // CHECK: WAVE3_PKI_AUDIT_REGRESSIONS: OK
 // CHECK: BOUNDED_EXPIRED_LEAF_GRACE: OK

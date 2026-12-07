@@ -92,6 +92,7 @@ enum ServerHrrMode {
 
 enum ServerPskPolicy {
     AllowResumption,
+    AllowStatelessOnly,
     DisableResumption,
 }
 
@@ -202,10 +203,15 @@ fn parse_server_client_hello(
         return false;
     }
     let psk_ext, has_psk = tls::find_extension(entries, rfc::TLS_EXT_PRE_SHARED_KEY);
-    if has_psk && psk_policy == ServerPskPolicy.AllowResumption {
+    if has_psk && psk_policy != ServerPskPolicy.DisableResumption {
+        let lmode = if psk_policy == ServerPskPolicy.AllowStatelessOnly {
+            ServerPskLookupMode.StatelessOnly
+        } else {
+            ServerPskLookupMode.StatefulAndStateless
+        };
         let psk_matched, psk_ok = eval_client_hello_psk_entry(
             entries, payload, psk_ext, sel_cs, out.psk_secret, out.selected_psk_id,
-            require_client_cert, out.client_sni[..], has_hrr_prefix, hrr_prefix_tr, ca_policy_hash,
+            require_client_cert, out.client_sni[..], has_hrr_prefix, hrr_prefix_tr, ca_policy_hash, lmode,
         );
         guard psk_ok else { return false; }
         out.psk_resumed = psk_matched;

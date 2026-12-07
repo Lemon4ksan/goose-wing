@@ -716,7 +716,7 @@ fn decode_hpack_field_step_impl<B, C>(
 // Example:
 //   src = [0x82], offset = 0, name_buf = [], val_buf = []
 //   returns: next_offset = 1, error_code = ERR_NO_ERROR, out_pseudo.method = "GET"
-fn decode_hpack_field_step_with_scratch(
+fn decode_hpack_field_step_with_scratch<B>(
     dt:                   http2::DynamicTable&,
     src:                  const u8[:],
     offset:               u64,
@@ -727,7 +727,7 @@ fn decode_hpack_field_step_with_scratch(
     max_header_list_size: u32,
     validate_http2_rules: bool,
     name_buf:             u8[..256]&,
-    val_buf:              u8[..8192]&,
+    val_buf:              B&,
 ) -> u64, u32 {
     var unused_arena = http::OverflowArena { .. };
     var ck: u8[..8192] = [];

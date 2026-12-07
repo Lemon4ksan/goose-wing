@@ -184,8 +184,10 @@ inline fn apply_unsealed_slot_handshake_control(
         } else if msg_type == rfc::TLS_HS_NEW_SESSION_TICKET {
             guard !slot.is_server else { return tls::SliceUnsealStatus.Error; }
             var nst = tls::NewSessionTicketMsg { .. };
-            guard tls::parse_new_session_ticket(msg_body, nst) &&
-                tls::cache_session_ticket(slot.ticket_cache, nst) else {
+            let aux_i = ensure_cipher_slot_aux(slot);
+            guard aux_i >= 0 &&
+                tls::parse_new_session_ticket(msg_body, nst) &&
+                tls::cache_session_ticket(g_tls_cipher_aux_pool[aux_i].ticket_cache, nst) else {
                 return tls::SliceUnsealStatus.Error;
             }
             store_slot_nst_global(slot, nst);

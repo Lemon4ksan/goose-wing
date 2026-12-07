@@ -10,15 +10,29 @@ import crypto from "SorinS/goose-crypto@v0.9.8";
 import crypto.bignum.x25519;
 import core.crypto.ct;
 
+extern fn native_x25519_scalarmult(scalar: const u8[:], point: const u8[:], out: u8[:]) -> i32 =
+    "wing_x25519_scalarmult";
+extern fn native_x25519_base(scalar: const u8[:], out: u8[:]) -> i32 = "wing_x25519_base";
+extern fn native_x25519_shared(scalar: const u8[:], point: const u8[:], out: u8[:]) -> i32 =
+    "wing_x25519_shared";
+
 // Performs constant-time Curve25519 scalar multiplication (RFC 7748 §5).
 fn x25519_scalarmult(scalar: const u8[32]&, point: const u8[32]&) -> u8[32] {
-    defer secure_scrub_stack();
+    var out: u8[32] = [0; 32];
+    if native_x25519_scalarmult(scalar[..], point[..], out[..]) != 0 {
+        return out;
+    }
+    defer secure_scrub_stack_bytes(4096);
     return bignum::x25519(scalar[..], point[..]);
 }
 
 // Multiplies scalar by the standard Curve25519 base point u = 9.
 fn x25519_base_scalarmult(scalar: const u8[32]&) -> u8[32] {
-    defer secure_scrub_stack();
+    var out: u8[32] = [0; 32];
+    if native_x25519_base(scalar[..], out[..]) != 0 {
+        return out;
+    }
+    defer secure_scrub_stack_bytes(4096);
     return bignum::x25519_base(scalar[..]);
 }
 
@@ -31,6 +45,10 @@ fn x25519_is_all_zero(ss: const u8[32]&) -> bool {
 // Performs X25519 Diffie-Hellman shared secret calculation (RFC 7748 §6.1).
 // Returns (shared_secret, true) on success, or ([0; 32], false) on low-order point.
 fn x25519_shared_secret(scalar: const u8[32]&, point: const u8[32]&) -> u8[32], bool {
-    defer secure_scrub_stack();
+    var out: u8[32] = [0; 32];
+    let rc = native_x25519_shared(scalar[..], point[..], out[..]);
+    if rc > 0 { return out, true; }
+    if rc < 0 { return out, false; }
+    defer secure_scrub_stack_bytes(4096);
     return bignum::x25519_shared(scalar[..], point[..]);
 }

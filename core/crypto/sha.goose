@@ -14,6 +14,18 @@ import crypto.bignum.sha1;
 import crypto.bignum.hmac;
 import core.crypto.ct;
 
+extern fn native_sha256_blocks_hw(state: u32&, blocks: const u8[:]) -> i64 = "wing_sha256_blocks_hw";
+extern fn native_sha256_oneshot_hw(data: const u8[:], out32: u8[:]) -> i32 = "wing_sha256_oneshot_hw";
+extern fn native_hmac_sha256_hw(
+    key:   const u8[:],
+    p1:    const u8[:],
+    p2:    const u8[:],
+    p3:    const u8[:],
+    out32: u8[:],
+) -> i32 = "wing_hmac_sha256_hw";
+extern fn native_hkdf_expand_sha256_hw(prk: const u8[:], info: const u8[:], out: u8[:]) -> i32 =
+    "wing_hkdf_expand_sha256_hw";
+
 // ---- sha-256 (fips 180-4 / rfc 6234) ---------------------------------------
 
 struct Sha256Ctx {
@@ -36,42 +48,73 @@ fn zeroize_sha256_ctx(ctx: Sha256Ctx&) {
 }
 
 fn sha256_update(ctx: Sha256Ctx&, data: const u8[:]) {
+    guard data.len > 0 else { return; }
+    if ctx.inner.used == 0 && data.len >= 64 {
+        let done = native_sha256_blocks_hw(ctx.inner.h[0], data);
+        if done > 0 {
+            ctx.inner.total += done as u64;
+            if done < data.len {
+                bignum::sha256_update(ctx.inner, data[done..]);
+            }
+            return;
+        }
+    }
     bignum::sha256_update(ctx.inner, data);
 }
 
 fn sha256_final(ctx: Sha256Ctx&) -> u8[32] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::sha256_final(ctx.inner);
 }
 
 fn sha256(data: const u8[:]) -> u8[32] {
-    defer secure_scrub_stack();
+    var out: u8[32] = [0; 32];
+    if native_sha256_oneshot_hw(data, out[..]) != 0 {
+        return out;
+    }
+    defer secure_scrub_stack_bytes(1024);
     return bignum::sha256(data);
 }
 
 // ---- hmac-sha256 & hkdf-sha256 (rfc 2104 / rfc 5869) -----------------------
 
 fn hmac_sha256(key: const u8[:], message: const u8[:]) -> u8[32] {
-    defer secure_scrub_stack();
+    var out: u8[32] = [0; 32];
+    if native_hmac_sha256_hw(key, message, "", "", out[..]) != 0 {
+        return out;
+    }
+    defer secure_scrub_stack_bytes(2048);
     return bignum::hmac_sha256_32(key, message);
 }
 
 // Evaluates HMAC-SHA256 across up to three sequential byte slices without heap allocations.
 fn hmac_sha256_parts(key: const u8[:], p1: const u8[:], p2: const u8[:], p3: const u8[:]) -> u8[32] {
-    defer secure_scrub_stack();
+    var out: u8[32] = [0; 32];
+    if native_hmac_sha256_hw(key, p1, p2, p3, out[..]) != 0 {
+        return out;
+    }
+    defer secure_scrub_stack_bytes(2048);
     return bignum::hmac_sha256_3(key, p1, p2, p3);
 }
 
 fn hkdf_extract(salt: const u8[:], ikm: const u8[:]) -> u8[32] {
-    defer secure_scrub_stack();
     var prk: u8[32] = [0; 32];
+    let zeros: u8[32] = [0; 32];
+    let eff_salt = if salt.len > 0 { salt } else { zeros[..] };
+    if native_hmac_sha256_hw(eff_salt, ikm, "", "", prk[..]) != 0 {
+        return prk;
+    }
+    defer secure_scrub_stack_bytes(2048);
     let _ = bignum::hkdf_extract_into(256, salt, ikm, prk[..]);
     return prk;
 }
 
 fn hkdf_expand_32(prk: const u8[32]&, info: const u8[:]) -> u8[32] {
-    defer secure_scrub_stack();
     var okm: u8[32] = [0; 32];
+    if native_hkdf_expand_sha256_hw(prk[..], info, okm[..]) != 0 {
+        return okm;
+    }
+    defer secure_scrub_stack_bytes(2048);
     let _ = bignum::hkdf_expand_into(256, prk[..], info, okm[..]);
     return okm;
 }
@@ -109,12 +152,12 @@ fn sha384_update(ctx: Sha384Ctx&, data: const u8[:]) {
 }
 
 fn sha384_final(ctx: Sha384Ctx&) -> u8[48] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::sha384_final(ctx.inner);
 }
 
 fn sha384(data: const u8[:]) -> u8[48] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::sha384_48(data);
 }
 
@@ -143,12 +186,12 @@ fn sha512_update(ctx: Sha512Ctx&, data: const u8[:]) {
 }
 
 fn sha512_final(ctx: Sha512Ctx&) -> u8[64] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::sha512_final_64(ctx.inner);
 }
 
 fn sha512(data: const u8[:]) -> u8[64] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::sha512_64(data);
 }
 
@@ -170,30 +213,30 @@ fn sha512_256_update(ctx: Sha512_256Ctx&, data: const u8[:]) {
 }
 
 fn sha512_256_final(ctx: Sha512_256Ctx&) -> u8[32] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::sha512_256_final(ctx.inner);
 }
 
 fn sha512_256(data: const u8[:]) -> u8[32] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::sha512_256(data);
 }
 
 // ---- hmac-sha384, hmac-sha512, hkdf-sha384 (rfc 2104 / rfc 5869) -----------
 
 fn hmac_sha512(key: const u8[:], message: const u8[:]) -> u8[64] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     return bignum::hmac_sha512_64(key, message);
 }
 
 fn hmac_sha384(key: const u8[:], message: const u8[:]) -> u8[48] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     return bignum::hmac_sha384_48(key, message);
 }
 
 // Evaluates HMAC-SHA384 across up to three sequential byte slices without heap allocations.
 fn hmac_sha384_parts(key: const u8[:], p1: const u8[:], p2: const u8[:], p3: const u8[:]) -> u8[48] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     var full = bignum::hmac_sha512_3(384, key, p1, p2, p3);
     defer secure_zeroize_64(full);
     var out: u8[48] = [0; 48];
@@ -204,7 +247,7 @@ fn hmac_sha384_parts(key: const u8[:], p1: const u8[:], p2: const u8[:], p3: con
 }
 
 fn hkdf_extract_384(salt: const u8[:], ikm: const u8[:]) -> u8[48] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     var prk: u8[48] = [0; 48];
     let _ = bignum::hkdf_extract_into(384, salt, ikm, prk[..]);
     return prk;
@@ -213,14 +256,17 @@ fn hkdf_extract_384(salt: const u8[:], ikm: const u8[:]) -> u8[48] {
 fn hkdf_expand_bytes_256(prk: const u8[:], info: const u8[:], length: u16, out: u8[:]) -> bool {
     let len_i64 = length as i64;
     guard prk.len >= 32 && len_i64 <= 255 * 32 && out.len >= len_i64 else { return false; }
-    defer secure_scrub_stack();
+    if native_hkdf_expand_sha256_hw(prk, info, out[..len_i64]) != 0 {
+        return true;
+    }
+    defer secure_scrub_stack_bytes(2048);
     return bignum::hkdf_expand_into(256, prk, info, out[..len_i64]);
 }
 
 fn hkdf_expand_bytes_384(prk: const u8[:], info: const u8[:], length: u16, out: u8[:]) -> bool {
     let len_i64 = length as i64;
     guard prk.len >= 48 && len_i64 <= 255 * 48 && out.len >= len_i64 else { return false; }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     return bignum::hkdf_expand_into(384, prk, info, out[..len_i64]);
 }
 
@@ -232,6 +278,6 @@ fn sha1_compress(state: u32[5]&, chunk: const u8[:]) {
 }
 
 fn sha1(data: const u8[:]) -> u8[20] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::sha1(data);
 }

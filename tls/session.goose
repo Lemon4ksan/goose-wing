@@ -171,7 +171,7 @@ fn cipher_slot_seal_close_notify<B>(slot_idx: u16, out_cipher: B&) -> bool {
     return true;
 }
 
-// Extracts DNS SubjectAltName entries from a DER X.509 certificate into `g_tls_cipher_slots[slot_idx].san_hosts`.
+// Extracts DNS SubjectAltName entries from a DER X.509 certificate into the slot's lazy aux SAN list.
 fn populate_slot_san_hosts_from_der(slot_idx: u16, cert_der: const u8[:]) -> bool {
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return false; }
@@ -181,19 +181,22 @@ fn populate_slot_san_hosts_from_der(slot_idx: u16, cert_der: const u8[:]) -> boo
     guard tls_internal::x509_open_san_sequence(span_slice(cert_der, leaf_cert.san_raw), names_seq) else {
         return false;
     }
-    g_tls_cipher_slots[idx].san_hosts.clear();
+    let aux_i = tls_internal::ensure_cipher_slot_aux(g_tls_cipher_slots[idx]);
+    guard aux_i >= 0 else { return false; }
+    let aux .= tls_internal::g_tls_cipher_aux_pool[aux_i];
+    aux.san_hosts.clear();
     var seen_any = false;
     while names_seq.cursor_len() > 0 {
         let san, ok = tls_internal::x509_next_san_entry(names_seq);
         guard ok else {
-            g_tls_cipher_slots[idx].san_hosts.clear();
+            aux.san_hosts.clear();
             return false;
         }
         seen_any = true;
         guard san.san_type == SanType.Dns else { continue; }
         var h_buf: u8[..128] = [];
         if h_buf.try_set(san.val) {
-            let _ = g_tls_cipher_slots[idx].san_hosts.try_push(h_buf);
+            let _ = aux.san_hosts.try_push(h_buf);
         }
     }
     return seen_any;
@@ -204,7 +207,9 @@ fn copy_slot_san_hosts<B>(slot_idx: u16, out_sans: B&) {
     out_sans.clear();
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return; }
-    for &san in g_tls_cipher_slots[idx].san_hosts {
+    let aux_i = g_tls_cipher_slots[idx].aux_idx as i64;
+    guard aux_i >= 0 && aux_i < tls_internal::g_tls_cipher_aux_pool.len else { return; }
+    for &san in tls_internal::g_tls_cipher_aux_pool[aux_i].san_hosts {
         let _ = out_sans.try_push(copy(san));
     }
 }
