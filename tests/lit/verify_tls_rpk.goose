@@ -292,9 +292,246 @@ fn test_client_ee_negative_cases() {
     tls::quic_tls_client_close(cli3);
 }
 
+fn build_rpk_cert_msg(ctx: const u8[:], spki: const u8[:], second_spki: const u8[:], out: u8[..4096]&) {
+    var payload: u8[..3000] = [];
+    var b = core::builder_init();
+    b.put_u8(ctx.len as u8);
+    b.put_bytes(ctx);
+    assert(b.start_u24_prefix());
+    if spki.len > 0 {
+        assert(b.start_u24_prefix());
+        b.put_bytes(spki);
+        assert(b.finish_u24_prefix());
+        b.put_u16(0);
+    }
+    if second_spki.len > 0 {
+        assert(b.start_u24_prefix());
+        b.put_bytes(second_spki);
+        assert(b.finish_u24_prefix());
+        b.put_u16(0);
+    }
+    assert(b.finish_u24_prefix());
+    assert(payload.try_set(b.buf[..]));
+    assert(tls_internal::frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE, payload[..], out));
+}
+
+fn feed_chunked_srv_hs(srv: tls::QuicTlsServer&, data: const u8[:], chunk: i64) -> tls::QuicTlsStatus {
+    var pos: i64 = 0;
+    var last = tls::QuicTlsStatus.WantMore;
+    while pos < data.len {
+        let end = min(pos + chunk, data.len);
+        last = tls::quic_tls_server_provide_crypto(srv, tls::QuicTlsLevel.Handshake, data[pos..end]);
+        pos = end;
+        if last == tls::QuicTlsStatus.AlertError { return last; }
+    }
+    return last;
+}
+
+fn feed_chunked_cli_hs(cli: tls::QuicTlsClient&, data: const u8[:], chunk: i64) -> tls::QuicTlsStatus {
+    var pos: i64 = 0;
+    var last = tls::QuicTlsStatus.WantMore;
+    while pos < data.len {
+        let end = min(pos + chunk, data.len);
+        last = tls::quic_tls_client_provide_crypto(cli, tls::QuicTlsLevel.Handshake, data[pos..end]);
+        pos = end;
+        if last == tls::QuicTlsStatus.AlertError { return last; }
+    }
+    return last;
+}
+
+fn test_mutual_rpk_handshake_fragmented() {
+    let srv_seed: u8[32] = [0x21; 32];
+    let cli_seed: u8[32] = [0x57; 32];
+    var srv_spki: u8[44] = [0; 44];
+    var cli_spki: u8[44] = [0; 44];
+    make_ed25519_spki(srv_seed, srv_spki);
+    make_ed25519_spki(cli_seed, cli_spki);
+
+    var cfg = tls::ClientHandshakeConfig {
+        server_cert_type: tls::CertificateType.RawPublicKey,
+        client_cert_type: tls::CertificateType.RawPublicKey,
+        sni_mode:         tls::TlsSniMode.Omit,
+        verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyMatch,
+        client_priv_seed: cli_seed,
+        ..
+    };
+    assert(cfg.client_cert_der.try_set(cli_spki[..]));
+    assert(cfg.expected_peer_spki.try_set(srv_spki[..]));
+
+    var cli = tls::quic_tls_client_open_with_config(cfg, "\x08iroh/p2p", "\x01\x01\x0A");
+    var srv = tls::quic_tls_server_open("\x08iroh/p2p", "\x01\x01\x0B", true);
+    assert(tls::quic_tls_server_set_credentials_rpk(
+        srv, srv_spki[..], srv_seed, tls::QuicClientAuthMode.RequireRawPublicKey,
+    ));
+
+    assert(tls::quic_tls_client_start(cli) == tls::QuicTlsStatus.Ok);
+    var ch: u8[>..] = [];
+    assert(tls::quic_tls_client_drain_crypto(cli, tls::QuicTlsLevel.Initial, ch) > 0);
+    assert(tls::quic_tls_server_provide_crypto(srv, tls::QuicTlsLevel.Initial, ch[..]) == tls::QuicTlsStatus.Ok);
+
+    var sh:     u8[>..] = [];
+    var srv_hs: u8[>..] = [];
+    assert(tls::quic_tls_server_drain_crypto(srv, tls::QuicTlsLevel.Initial, sh) > 0);
+    assert(tls::quic_tls_server_drain_crypto(srv, tls::QuicTlsLevel.Handshake, srv_hs) > 0);
+    assert(tls::quic_tls_client_provide_crypto(cli, tls::QuicTlsLevel.Initial, sh[..]) == tls::QuicTlsStatus.Ok);
+    assert(feed_chunked_cli_hs(cli, srv_hs[..], 23) == tls::QuicTlsStatus.Established);
+
+    var cli_hs: u8[>..] = [];
+    assert(tls::quic_tls_client_drain_crypto(cli, tls::QuicTlsLevel.Handshake, cli_hs) > 100);
+    assert(feed_chunked_srv_hs(srv, cli_hs[..], 23) == tls::QuicTlsStatus.Established);
+
+    assert(tls::quic_tls_client_negotiated_alpn(cli)[..] == "iroh/p2p");
+    assert(tls::quic_tls_server_negotiated_alpn(srv)[..] == "iroh/p2p");
+    let got_srv_spki = tls::quic_tls_client_peer_spki(cli);
+    let got_cli_spki = tls::quic_tls_server_peer_spki(srv);
+    assert(got_srv_spki.len == 44 && core::ct_eq_bytes(got_srv_spki, srv_spki[..]));
+    assert(got_cli_spki.len == 44 && core::ct_eq_bytes(got_cli_spki, cli_spki[..]));
+
+    var c_hs = tls::QuicTlsSecrets { .. };
+    var c_app = tls::QuicTlsSecrets { .. };
+    var s_hs = tls::QuicTlsSecrets { .. };
+    var s_app = tls::QuicTlsSecrets { .. };
+    assert(tls::quic_tls_client_take_secrets(cli, c_hs));
+    assert(tls::quic_tls_client_take_secrets(cli, c_app));
+    assert(tls::quic_tls_server_take_secrets(srv, s_hs));
+    assert(tls::quic_tls_server_take_secrets(srv, s_app));
+    assert(c_app.level == tls::QuicTlsLevel.Application && s_app.level == tls::QuicTlsLevel.Application);
+    assert(core::ct_eq_bytes(c_app.read_secret[..c_app.hash_len], s_app.write_secret[..s_app.hash_len]));
+    assert(core::ct_eq_bytes(c_app.write_secret[..c_app.hash_len], s_app.read_secret[..s_app.hash_len]));
+    tls::quic_tls_server_close(srv);
+    tls::quic_tls_client_close(cli);
+}
+
+fn test_rpk_negative_mutual_auth_alerts() {
+    let srv_seed:   u8[32] = [0x31; 32];
+    let wrong_seed: u8[32] = [0x32; 32];
+    let cli_seed:   u8[32] = [0x33; 32];
+    var srv_spki:   u8[44] = [0; 44];
+    var wrong_spki: u8[44] = [0; 44];
+    var cli_spki:   u8[44] = [0; 44];
+    make_ed25519_spki(srv_seed, srv_spki);
+    make_ed25519_spki(wrong_seed, wrong_spki);
+    make_ed25519_spki(cli_seed, cli_spki);
+
+    // 1. Client expected_peer_spki mismatch -> BadCertificate before emitting client Cert/Finished
+    var bad_cfg = tls::ClientHandshakeConfig {
+        server_cert_type: tls::CertificateType.RawPublicKey,
+        client_cert_type: tls::CertificateType.RawPublicKey,
+        sni_mode:         tls::TlsSniMode.Omit,
+        verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyMatch,
+        client_priv_seed: cli_seed,
+        ..
+    };
+    assert(bad_cfg.client_cert_der.try_set(cli_spki[..]));
+    assert(bad_cfg.expected_peer_spki.try_set(wrong_spki[..]));
+    var cli1 = tls::quic_tls_client_open_with_config(bad_cfg, "\x08iroh/p2p", "\x01\x01\x01");
+    var srv1 = tls::quic_tls_server_open("\x08iroh/p2p", "\x01\x01\x02", true);
+    assert(tls::quic_tls_server_set_credentials_rpk(
+        srv1, srv_spki[..], srv_seed, tls::QuicClientAuthMode.RequireRawPublicKey,
+    ));
+    assert(tls::quic_tls_client_start(cli1) == tls::QuicTlsStatus.Ok);
+    var ch1: u8[>..] = [];
+    assert(tls::quic_tls_client_drain_crypto(cli1, tls::QuicTlsLevel.Initial, ch1) > 0);
+    assert(tls::quic_tls_server_provide_crypto(srv1, tls::QuicTlsLevel.Initial, ch1[..]) == tls::QuicTlsStatus.Ok);
+    var sh1: u8[>..] = [];
+    var hs1: u8[>..] = [];
+    assert(tls::quic_tls_server_drain_crypto(srv1, tls::QuicTlsLevel.Initial, sh1) > 0);
+    assert(tls::quic_tls_server_drain_crypto(srv1, tls::QuicTlsLevel.Handshake, hs1) > 0);
+    assert(tls::quic_tls_client_provide_crypto(cli1, tls::QuicTlsLevel.Initial, sh1[..]) == tls::QuicTlsStatus.Ok);
+    assert(tls::quic_tls_client_provide_crypto(cli1, tls::QuicTlsLevel.Handshake, hs1[..]) == tls::QuicTlsStatus.AlertError);
+    assert(tls::quic_tls_client_last_alert(cli1) == tls::Alert.BadCertificate);
+    var leak_hs: u8[>..] = [];
+    assert(tls::quic_tls_client_drain_crypto(cli1, tls::QuicTlsLevel.Handshake, leak_hs) == 0);
+    tls::quic_tls_server_close(srv1);
+    tls::quic_tls_client_close(cli1);
+
+    // 2. Empty client Certificate -> CertificateRequired
+    var cfg_ok = bad_cfg;
+    assert(cfg_ok.expected_peer_spki.try_set(srv_spki[..]));
+    var cli2 = tls::quic_tls_client_open_with_config(cfg_ok, "\x08iroh/p2p", "\x01\x01\x01");
+    var srv2 = tls::quic_tls_server_open("\x08iroh/p2p", "\x01\x01\x02", true);
+    assert(tls::quic_tls_server_set_credentials_rpk(
+        srv2, srv_spki[..], srv_seed, tls::QuicClientAuthMode.RequireRawPublicKey,
+    ));
+    assert(tls::quic_tls_client_start(cli2) == tls::QuicTlsStatus.Ok);
+    var ch2: u8[>..] = [];
+    assert(tls::quic_tls_client_drain_crypto(cli2, tls::QuicTlsLevel.Initial, ch2) > 0);
+    assert(tls::quic_tls_server_provide_crypto(srv2, tls::QuicTlsLevel.Initial, ch2[..]) == tls::QuicTlsStatus.Ok);
+    var empty_cert: u8[..4096] = [];
+    build_rpk_cert_msg("", "", "", empty_cert);
+    assert(tls::quic_tls_server_provide_crypto(srv2, tls::QuicTlsLevel.Handshake, empty_cert[..]) == tls::QuicTlsStatus.AlertError);
+    assert(tls::quic_tls_server_last_alert(srv2) == tls::Alert.CertificateRequired);
+    tls::quic_tls_server_close(srv2);
+
+    // 3. 2 CertificateEntry items -> DecodeError
+    var srv3 = tls::quic_tls_server_open("\x08iroh/p2p", "\x01\x01\x02", true);
+    assert(tls::quic_tls_server_set_credentials_rpk(
+        srv3, srv_spki[..], srv_seed, tls::QuicClientAuthMode.RequireRawPublicKey,
+    ));
+    assert(tls::quic_tls_server_provide_crypto(srv3, tls::QuicTlsLevel.Initial, ch2[..]) == tls::QuicTlsStatus.Ok);
+    var two_cert: u8[..4096] = [];
+    build_rpk_cert_msg("", cli_spki[..], srv_spki[..], two_cert);
+    assert(tls::quic_tls_server_provide_crypto(srv3, tls::QuicTlsLevel.Handshake, two_cert[..]) == tls::QuicTlsStatus.AlertError);
+    assert(tls::quic_tls_server_last_alert(srv3) == tls::Alert.DecodeError);
+    tls::quic_tls_server_close(srv3);
+
+    // 4. Non-Ed25519 SPKI -> UnsupportedCertificate
+    var srv4 = tls::quic_tls_server_open("\x08iroh/p2p", "\x01\x01\x02", true);
+    assert(tls::quic_tls_server_set_credentials_rpk(
+        srv4, srv_spki[..], srv_seed, tls::QuicClientAuthMode.RequireRawPublicKey,
+    ));
+    assert(tls::quic_tls_server_provide_crypto(srv4, tls::QuicTlsLevel.Initial, ch2[..]) == tls::QuicTlsStatus.Ok);
+    var p256_spki: u8[44] = [0; 44];
+    for i in 44 { p256_spki[i] = cli_spki[i]; }
+    p256_spki[10] = 0x71;
+    var bad_oid_cert: u8[..4096] = [];
+    build_rpk_cert_msg("", p256_spki[..], "", bad_oid_cert);
+    assert(tls::quic_tls_server_provide_crypto(srv4, tls::QuicTlsLevel.Handshake, bad_oid_cert[..]) == tls::QuicTlsStatus.AlertError);
+    assert(tls::quic_tls_server_last_alert(srv4) == tls::Alert.UnsupportedCertificate);
+    tls::quic_tls_server_close(srv4);
+
+    // 5. Corrupted client CertificateVerify signature -> DecryptError
+    var srv5 = tls::quic_tls_server_open("\x08iroh/p2p", "\x01\x01\x02", true);
+    assert(tls::quic_tls_server_set_credentials_rpk(
+        srv5, srv_spki[..], srv_seed, tls::QuicClientAuthMode.RequireRawPublicKey,
+    ));
+    assert(tls::quic_tls_server_provide_crypto(srv5, tls::QuicTlsLevel.Initial, ch2[..]) == tls::QuicTlsStatus.Ok);
+    var sh5: u8[>..] = [];
+    var hs5: u8[>..] = [];
+    assert(tls::quic_tls_server_drain_crypto(srv5, tls::QuicTlsLevel.Initial, sh5) > 0);
+    assert(tls::quic_tls_server_drain_crypto(srv5, tls::QuicTlsLevel.Handshake, hs5) > 0);
+    assert(tls::quic_tls_client_provide_crypto(cli2, tls::QuicTlsLevel.Initial, sh5[..]) == tls::QuicTlsStatus.Ok);
+    assert(tls::quic_tls_client_provide_crypto(cli2, tls::QuicTlsLevel.Handshake, hs5[..]) == tls::QuicTlsStatus.Established);
+    var cli_hs5: u8[>..] = [];
+    assert(tls::quic_tls_client_drain_crypto(cli2, tls::QuicTlsLevel.Handshake, cli_hs5) > 100);
+    // Corrupt one byte of client CertificateVerify signature (after client Certificate msg)
+    let cert_total = 4 + (((cli_hs5[1] as i64) << 16) | ((cli_hs5[2] as i64) << 8) | cli_hs5[3]);
+    cli_hs5[cert_total + 10] ^= 0xFF;
+    assert(tls::quic_tls_server_provide_crypto(srv5, tls::QuicTlsLevel.Handshake, cli_hs5[..]) == tls::QuicTlsStatus.AlertError);
+    assert(tls::quic_tls_server_last_alert(srv5) == tls::Alert.DecryptError);
+    tls::quic_tls_server_close(srv5);
+    tls::quic_tls_client_close(cli2);
+
+    // 6. Wrong ALPN on RPK server -> NoApplicationProtocol
+    var cli_bad_alpn = tls::quic_tls_client_open_with_config(cfg_ok, "\x05other", "\x01\x01\x01");
+    var srv6 = tls::quic_tls_server_open("\x08iroh/p2p", "\x01\x01\x02", true);
+    assert(tls::quic_tls_server_set_credentials_rpk(
+        srv6, srv_spki[..], srv_seed, tls::QuicClientAuthMode.RequireRawPublicKey,
+    ));
+    assert(tls::quic_tls_client_start(cli_bad_alpn) == tls::QuicTlsStatus.Ok);
+    var ch6: u8[>..] = [];
+    assert(tls::quic_tls_client_drain_crypto(cli_bad_alpn, tls::QuicTlsLevel.Initial, ch6) > 0);
+    assert(tls::quic_tls_server_provide_crypto(srv6, tls::QuicTlsLevel.Initial, ch6[..]) == tls::QuicTlsStatus.AlertError);
+    assert(tls::quic_tls_server_last_alert(srv6) == tls::Alert.NoApplicationProtocol);
+    tls::quic_tls_server_close(srv6);
+    tls::quic_tls_client_close(cli_bad_alpn);
+}
+
 fn main() {
     test_client_sni_omission_and_rpk_ch();
     test_server_ch_rpk_negative_cases();
     test_client_ee_negative_cases();
+    test_mutual_rpk_handshake_fragmented();
+    test_rpk_negative_mutual_auth_alerts();
     print("CHECK_TLS_RPK_CH_EE_OK\n");
 }
