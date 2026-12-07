@@ -60,21 +60,9 @@ fn record_space_recv_packet(space: quic::PnSpaceState&, pn: u64) {
     if pn > space.largest_recv_pn || space.recv_ranges.len == 0 {
         space.largest_recv_pn = pn;
     }
-    let full_before = space.recv_ranges.len >= space.recv_ranges.cap;
-    let old_tail_largest = if full_before {
-        space.recv_ranges[space.recv_ranges.len - 1].largest
-    } else {
-        0
-    };
-    if quic::record_received_pn(space.recv_ranges, pn) && full_before && space.recv_ranges.len > 0 {
-        let new_tail_smallest = space.recv_ranges[space.recv_ranges.len - 1].smallest;
-        if new_tail_smallest > old_tail_largest {
-            if !space.has_min_tracked_pn || old_tail_largest > space.min_tracked_pn {
-                space.min_tracked_pn = old_tail_largest;
-                space.has_min_tracked_pn = true;
-            }
-        }
-    }
+    quic::record_tracked_received_pn(
+        space.recv_ranges, space.has_min_tracked_pn, space.min_tracked_pn, pn,
+    );
 }
 
 fn generate_space_ack(space: quic::PnSpaceState&) -> quic::AckFrame, bool {
@@ -1019,10 +1007,14 @@ fn handle_mp_retire_conn_id_frame(
 }
 
 fn handle_mp_path_abandon_frame(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
+    let was_abandoned = quic::mp_is_path_abandoned(conn.mp, frame.path_id);
+    let p_idx = quic::mp_find_path_slot(conn.mp, frame.path_id);
     quic::mp_mark_path_abandoned(conn.mp, frame.path_id);
-    let p_idx = quic::mp_ensure_path_slot(conn.mp, frame.path_id);
     if p_idx >= 0 {
         let slot .= conn.mp.paths[p_idx];
+        if !was_abandoned && !slot.remote_abandoned {
+            slot.abandon_event_pending = true;
+        }
         slot.remote_abandoned = true;
         slot.abandon_error = frame.error_code;
         slot.has_peer_dcid = false;

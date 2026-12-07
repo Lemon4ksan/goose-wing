@@ -479,6 +479,28 @@ fn record_received_pn(ranges: AckInterval[..64]&, pn: u64) -> bool {
     return true;
 }
 
+// Inserts `pn` into bounded `ranges`, raising `min_tracked_pn` when the oldest interval is evicted.
+fn record_tracked_received_pn(
+    ranges:         AckInterval[..64]&,
+    has_min_pn:     bool&,
+    min_tracked_pn: u64&,
+    pn:             u64,
+) {
+    let full_before = ranges.len >= ranges.cap;
+    let old_tail_largest = if full_before {
+        ranges[ranges.len - 1].largest
+    } else {
+        0
+    };
+    guard record_received_pn(ranges, pn) && full_before && ranges.len > 0 else { return; }
+    let new_tail_smallest = ranges[ranges.len - 1].smallest;
+    guard new_tail_smallest > old_tail_largest else { return; }
+    if !has_min_pn || old_tail_largest > min_tracked_pn {
+        min_tracked_pn = old_tail_largest;
+        has_min_pn = true;
+    }
+}
+
 // ---- rtt estimation (rfc 9002 section 5.3) --------------------------------
 
 // Updates smoothed_rtt, rttvar, and min_rtt upon receiving an ACK with ack-eliciting sample.

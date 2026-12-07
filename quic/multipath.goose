@@ -65,6 +65,7 @@ struct QuicMpPathSlot {
     remote_status_seq:       u64                  = 0,
     local_abandoned:         bool                 = false,
     remote_abandoned:        bool                 = false,
+    abandon_event_pending:   bool                 = false,
     abandon_error:           u64                  = 0,
     abandon_tx_pending:      bool                 = false,
     status_tx_pending:       bool                 = false,
@@ -97,6 +98,8 @@ struct QuicMpPathSlot {
     rx_largest_pn:           u64                  = 0,
     rx_has_packets:          bool                 = false,
     rx_recv_ranges:          AckInterval[..64]    = [],
+    rx_min_tracked_pn:       u64                  = 0,
+    rx_has_min_tracked_pn:   bool                 = false,
     needs_ack:               bool                 = false,
     tx_largest_sent_pn:      u64                  = 0,
     tx_has_sent:             bool                 = false,
@@ -129,6 +132,8 @@ struct QuicMultipathState {
     no_path_grace_deadline_ns: u64                 = 0,
     abandoned_mask_low:        u64                 = 0,
     abandoned_extra:           u64[..32]           = [],
+    abandoned_floor:           u64                 = 0,
+    has_abandoned_floor:       bool                = false,
     max_abandoned_path_id:     u64                 = 0,
     has_abandoned:             bool                = false,
     paths:                     QuicMpPathSlot[..6] = [],
@@ -325,6 +330,15 @@ fn mp_is_path_abandoned(mp: const QuicMultipathState&, path_id: u64) -> bool {
     if path_id < 64 {
         return (mp.abandoned_mask_low & ((1 as u64) << path_id)) != 0;
     }
+    for i in mp.paths.len {
+        let p .= mp.paths[i];
+        if p.active && p.path_id == path_id {
+            return p.local_abandoned || p.remote_abandoned;
+        }
+    }
+    if mp.has_abandoned_floor && path_id <= mp.abandoned_floor {
+        return true;
+    }
     for i in mp.abandoned_extra.len {
         if mp.abandoned_extra[i] == path_id {
             return true;
@@ -342,13 +356,31 @@ fn mp_mark_path_abandoned(mp: QuicMultipathState&, path_id: u64) {
         mp.abandoned_mask_low |= (1 as u64) << path_id;
         return;
     }
+    guard !mp.has_abandoned_floor || path_id > mp.abandoned_floor else { return; }
+    var ins_idx = mp.abandoned_extra.len;
     for i in mp.abandoned_extra.len {
-        if mp.abandoned_extra[i] == path_id { return; }
+        let v = mp.abandoned_extra[i];
+        if v == path_id { return; }
+        if v > path_id {
+            ins_idx = i;
+            break;
+        }
     }
     if mp.abandoned_extra.len >= mp.abandoned_extra.cap {
+        if ins_idx == 0 {
+            mp.abandoned_floor = path_id;
+            mp.has_abandoned_floor = true;
+            return;
+        }
+        let evicted = mp.abandoned_extra[0];
+        if !mp.has_abandoned_floor || evicted > mp.abandoned_floor {
+            mp.abandoned_floor = evicted;
+            mp.has_abandoned_floor = true;
+        }
         mp.abandoned_extra.remove_at(0);
+        ins_idx -= 1;
     }
-    let _ = mp.abandoned_extra.try_push(path_id);
+    mp.abandoned_extra.insert_at(ins_idx, path_id);
 }
 
 fn mp_find_path_slot(mp: const QuicMultipathState&, path_id: u64) -> i64 {
@@ -361,6 +393,7 @@ fn mp_find_path_slot(mp: const QuicMultipathState&, path_id: u64) -> i64 {
 }
 
 fn mp_ensure_path_slot(mp: QuicMultipathState&, path_id: u64) -> i64 {
+    guard !mp_is_path_abandoned(mp, path_id) else { return -1; }
     let existing = mp_find_path_slot(mp, path_id);
     if existing >= 0 {
         return existing;
@@ -419,7 +452,9 @@ fn mp_record_path_rx_pn(slot: QuicMpPathSlot&, pn: u64) {
     if pn > slot.rx_largest_pn || slot.rx_recv_ranges.len == 0 {
         slot.rx_largest_pn = pn;
     }
-    let _ = record_received_pn(slot.rx_recv_ranges, pn);
+    record_tracked_received_pn(
+        slot.rx_recv_ranges, slot.rx_has_min_tracked_pn, slot.rx_min_tracked_pn, pn,
+    );
 }
 
 fn mp_record_path_tx_packet(

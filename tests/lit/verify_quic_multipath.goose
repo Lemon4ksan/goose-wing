@@ -373,9 +373,195 @@ fn test_multipath_security_bounds() {
     assert(!r4.handled && conn4.close_code == rfc::QUIC_ERR_FRAME_ENCODING);
 }
 
+fn test_mp_replay_after_eviction() {
+    var srv = quic::new_server_connection([0x11; 8]);
+    srv.state = quic::QuicConnState.Established;
+    srv.mp.negotiated = true;
+    srv.mp.local_max_path_id = 4;
+    srv.mp.effective_max_path_id = 4;
+    let p_idx = quic::mp_ensure_path_slot(srv.mp, 1);
+    assert(p_idx >= 0);
+    let p1_cid: u8[8] = [0xC1; 8];
+    assert(srv.mp.paths[p_idx].local_cid.try_set(p1_cid[..]));
+
+    let hp_k:    u8[16] = [0x21; 16];
+    let aead_k:  u8[16] = [0x31; 16];
+    let aead_iv: u8[12] = [0x41; 12];
+    let cs = rfc::TLS_CIPHER_AES_128_GCM_SHA256;
+    assert(quic::install_keys(srv.app_space, hp_k[..], aead_k[..], aead_iv[..], cs));
+    var tx_sp = quic::PnSpaceState { .. };
+    assert(quic::install_keys(tx_sp, hp_k[..], aead_k[..], aead_iv[..], cs));
+
+    let ping_pl: u8[4] = [0x01, 0x00, 0x00, 0x00];
+    var hdr = quic::QuicHeader {
+        header_type:   quic::QuicHeaderType.OneRtt,
+        version:       rfc::QUIC_VERSION_1,
+        packet_number: 0,
+        ..
+    };
+    assert(hdr.dcid.try_set(p1_cid[..]));
+
+    var pkt: u8[..128] = [];
+    var ack_out = quic::AckFrame { .. };
+    assert(quic::seal_packet(tx_sp, hdr, 2, ping_pl[..], pkt, 1));
+    let r0 = quic::process_datagram(srv, pkt[..], 1000, ack_out);
+    assert(r0.handled);
+
+    for i in 1..64 {
+        pkt.clear();
+        hdr.packet_number = (i as u64) * 2;
+        assert(quic::seal_packet(tx_sp, hdr, 2, ping_pl[..], pkt, 1));
+        let ri = quic::process_datagram(srv, pkt[..], 1000 + (i as u64), ack_out);
+        assert(ri.handled);
+    }
+
+    pkt.clear();
+    hdr.packet_number = 128;
+    assert(quic::seal_packet(tx_sp, hdr, 2, ping_pl[..], pkt, 1));
+    let r128 = quic::process_datagram(srv, pkt[..], 2000, ack_out);
+    assert(r128.handled && srv.mp.paths[p_idx].rx_has_min_tracked_pn);
+
+    pkt.clear();
+    hdr.packet_number = 3;
+    assert(quic::seal_packet(tx_sp, hdr, 2, ping_pl[..], pkt, 1));
+    let r3 = quic::process_datagram(srv, pkt[..], 2001, ack_out);
+    assert(r3.handled && srv.mp.paths[p_idx].rx_recv_ranges.len == 63);
+
+    pkt.clear();
+    hdr.packet_number = 0;
+    assert(quic::seal_packet(tx_sp, hdr, 2, ping_pl[..], pkt, 1));
+    let r_rep = quic::process_datagram(srv, pkt[..], 2002, ack_out);
+    assert(!r_rep.handled);
+
+    // Spoofed long-header Handshake packet carrying path 1 CID must be ignored, not close conn.
+    var spoof_hs: u8[..64] = [];
+    let hs_hdr:  u8[15] = [0xE1, 0x00, 0x00, 0x00, 0x01, 0x08, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0xC1, 0x08];
+    let hs_tail: u8[26] = [0xEE; 26];
+    assert(spoof_hs.try_append(hs_hdr[..]) && spoof_hs.try_push(0x18));
+    assert(spoof_hs.try_append(hs_tail[..]));
+    let r_spoof = quic::process_datagram(srv, spoof_hs[..], 2003, ack_out);
+    assert(!r_spoof.handled && srv.state == quic::QuicConnState.Established && srv.close_code == 0);
+}
+
+fn test_mp_abandoned_extra_and_event_caps() {
+    var conn = quic::new_server_connection([0x55; 8]);
+    conn.state = quic::QuicConnState.Established;
+    conn.mp.negotiated = true;
+    conn.mp.local_max_path_id = 200;
+    conn.mp.effective_max_path_id = 200;
+
+    // Active non-abandoned path 64 must stay open while 65..99 are abandoned and floor advances.
+    let active_idx = quic::mp_ensure_path_slot(conn.mp, 64);
+    assert(active_idx >= 0);
+    for k in 35 {
+        quic::mp_mark_path_abandoned(conn.mp, 65 + (k as u64));
+    }
+    assert(!quic::mp_is_path_abandoned(conn.mp, 64));
+    assert(quic::mp_is_path_abandoned(conn.mp, 99));
+    assert(!quic::mp_is_path_abandoned(conn.mp, 100));
+
+    // Once path 64 is abandoned and its slot is reclaimed, floor preserves abandonment forever.
+    quic::mp_mark_path_abandoned(conn.mp, 64);
+    conn.mp.paths[active_idx].local_abandoned = true;
+    assert(quic::mp_is_path_abandoned(conn.mp, 64));
+    conn.mp.paths[active_idx].active = false;
+    assert(quic::mp_is_path_abandoned(conn.mp, 64));
+    assert(quic::mp_ensure_path_slot(conn.mp, 64) == -1);
+
+    var f_cid: u8[..64] = [];
+    let cid_64: u8[4]  = [0x64, 0x00, 0x00, 0x01];
+    let tok_64: u8[16] = [0xCC; 16];
+    assert(quic::encode_path_new_conn_id_frame(64, 0, 0, cid_64[..], tok_64, f_cid));
+    let r_cid = quic::process_payload(conn, f_cid[..], quic::QuicHeaderType.OneRtt, 3000);
+    assert(r_cid.handled && quic::mp_find_path_slot(conn.mp, 64) == -1);
+}
+
+fn test_mp_endpoint_spoof_and_abandon_flood() {
+    let seed_c: u8[32] = [0x61; 32];
+    let seed_s: u8[32] = [0x62; 32];
+    var ep_c = quic::QuicEndpoint { .. };
+    var ep_s = quic::QuicEndpoint { .. };
+    var tls_cli = tls::ClientHandshakeConfig { .. };
+    setup_mp_rpk_endpoints(seed_c, seed_s, 4, 4, ep_c, ep_s, tls_cli);
+    defer quic::quic_endpoint_close(ep_c);
+    defer quic::quic_endpoint_close(ep_s);
+
+    var now_ns: u64 = 2000000000;
+    let cid_c, ok_d = quic::quic_endpoint_dial(ep_c, "127.0.0.2", 5202, ALPN_MP_P2P, tls_cli, now_ns);
+    assert(ok_d);
+    var st_c = MpStats { .. };
+    var st_s = MpStats { .. };
+    pump_mp_pair(ep_c, st_c, ep_s, st_s, now_ns);
+    assert(st_c.cli_hs && st_s.srv_hs);
+
+    let pid1, ok_p1 = quic::quic_endpoint_open_path(ep_c, cid_c, "127.0.0.10", 6001);
+    assert(ok_p1 && pid1 == 1);
+    pump_mp_pair(ep_c, st_c, ep_s, st_s, now_ns);
+    assert(st_s.opened_cnt == 1);
+
+    let s_cidx = quic::find_ep_conn_idx_by_id(ep_s.slot_idx, ep_s.generation, st_s.srv_cid);
+    assert(s_cidx >= 0);
+    let s_p1 = quic::mp_find_path_slot(quic::g_quic_ep_conns[s_cidx].conn.mp, 1);
+    assert(s_p1 >= 0);
+    var spoof_hs: u8[..64] = [];
+    let p1_lcid = quic::g_quic_ep_conns[s_cidx].conn.mp.paths[s_p1].local_cid;
+    let hs_pfx: u8[5] = [0xE1, 0x00, 0x00, 0x00, 0x01];
+    assert(spoof_hs.try_append(hs_pfx[..]) && spoof_hs.try_push(p1_lcid.len as u8));
+    assert(spoof_hs.try_append(p1_lcid[..]) && spoof_hs.try_push(4));
+    let scid_att: u8[4]  = [0xAA, 0xBB, 0xCC, 0xDD];
+    let junk:     u8[22] = [0x5A; 22];
+    assert(spoof_hs.try_append(scid_att[..]) && spoof_hs.try_push(0x16) && spoof_hs.try_append(junk[..]));
+    assert(!quic::quic_endpoint_feed_datagram(ep_s, spoof_hs[..], "127.0.0.99", 9999, now_ns));
+    assert(quic::quic_endpoint_send_datagram(ep_c, cid_c, "still-alive", 1));
+    pump_mp_pair(ep_c, st_c, ep_s, st_s, now_ns);
+    assert(st_s.dgram_cnt == 1 && !st_s.closed);
+
+    // Pack 12 repeated PATH_ABANDON(1) frames in one 1-RTT packet -> at most 1 PathAbandoned event.
+    let c_cidx = quic::find_ep_conn_idx_by_id(ep_c.slot_idx, ep_c.generation, cid_c);
+    assert(c_cidx >= 0);
+    var ab_plain: u8[..128] = [];
+    for _ in 12 {
+        assert(quic::encode_path_abandon_frame(1, 7, ab_plain));
+    }
+    let ab_pn = quic::g_quic_ep_conns[c_cidx].conn.mp.paths[1].next_tx_pn;
+    quic::g_quic_ep_conns[c_cidx].conn.mp.paths[1].next_tx_pn = ab_pn + 1;
+    var ab_hdr = quic::QuicHeader {
+        header_type:   quic::QuicHeaderType.OneRtt,
+        version:       rfc::QUIC_VERSION_1,
+        packet_number: ab_pn,
+        ..
+    };
+    assert(ab_hdr.dcid.try_set(p1_lcid[..]));
+    var ab_pkt: u8[..256] = [];
+    assert(quic::seal_packet(quic::g_quic_ep_conns[c_cidx].conn.tx_app_space, ab_hdr, 2, ab_plain[..], ab_pkt, 1));
+    assert(quic::quic_endpoint_feed_datagram(ep_s, ab_pkt[..], "127.0.0.10", 6001, now_ns));
+    drain_mp_events(ep_s, st_s, true);
+    assert(st_s.aband_cnt == 1);
+
+    // Unpolled PathOpened/PathAbandoned/PathStatusChanged events cap at QUIC_EP_MAX_CONN_ADDR_EV.
+    for k in 24 {
+        quic::enqueue_ep_mp_event(
+            quic::g_quic_ep_endpoints[ep_s.slot_idx], quic::g_quic_ep_conns[s_cidx],
+            quic::QuicEndpointEventKind.PathAbandoned, 10 + (k as u64),
+            quic::QuicPathStatus.Backup, "", 0, 0,
+        );
+    }
+    assert(quic::g_quic_ep_conns[s_cidx].pending_addr_events == quic::QUIC_EP_MAX_CONN_ADDR_EV);
+    var ev_cap = quic::QuicEndpointEvent { .. };
+    var polled_cnt: u16 = 0;
+    while quic::quic_endpoint_poll_event(ep_s, ev_cap) {
+        polled_cnt += 1;
+    }
+    assert(polled_cnt == quic::QUIC_EP_MAX_CONN_ADDR_EV);
+    assert(quic::g_quic_ep_conns[s_cidx].pending_addr_events == 0);
+}
+
 fn main() {
     test_multipath_tp_nonce_and_codecs();
     test_live_multipath_lifecycle_and_failover();
     test_multipath_security_bounds();
+    test_mp_replay_after_eviction();
+    test_mp_abandoned_extra_and_event_caps();
+    test_mp_endpoint_spoof_and_abandon_flood();
     print("CHECK_QUIC_MULTIPATH_OK\n");
 }

@@ -717,7 +717,10 @@ inline fn is_path_pn_already_received(conn: const quic::QuicConnection&, path_id
     }
     let p_idx = quic::mp_find_path_slot(conn.mp, path_id);
     guard p_idx >= 0 else { return true; }
-    return is_pn_already_received(conn.mp.paths[p_idx].rx_recv_ranges, full_pn);
+    let slot .= conn.mp.paths[p_idx];
+    return is_pn_already_received(
+        slot.rx_recv_ranges, full_pn, slot.rx_has_min_tracked_pn, slot.rx_min_tracked_pn,
+    );
 }
 
 inline fn get_path_phase_highest_pn(conn: const quic::QuicConnection&, path_id: u64) -> bool, u64 {
@@ -808,10 +811,6 @@ fn validate_packet_route_and_rx_pn(
     dgram_len:   i64,
     out_path_id: u64&,
 ) -> u64, u64, bool {
-    let rx_path_id, has_mp_pid = resolve_inbound_cid_path(conn, hdr.dcid);
-    if has_mp_pid && rx_path_id > 0 && hdr.header_type != quic::QuicHeaderType.OneRtt {
-        return 0, rfc::QUIC_ERR_PROTOCOL_VIOLATION, false;
-    }
     let is_long = hdr.header_type == quic::QuicHeaderType.Initial
         || hdr.header_type == quic::QuicHeaderType.Handshake;
     let is_srv_init = hdr.header_type == quic::QuicHeaderType.Initial && conn.role == quic::QuicRole.Server;
@@ -821,13 +820,16 @@ fn validate_packet_route_and_rx_pn(
         return 0, 0, false;
     }
     var largest_rx = space.largest_recv_pn;
-    if has_mp_pid && rx_path_id > 0 {
-        let p_idx = quic::mp_find_path_slot(conn.mp, rx_path_id);
-        if p_idx >= 0 {
-            largest_rx = conn.mp.paths[p_idx].rx_largest_pn;
+    if hdr.header_type == quic::QuicHeaderType.OneRtt {
+        let rx_path_id, has_mp_pid = resolve_inbound_cid_path(conn, hdr.dcid);
+        if has_mp_pid && rx_path_id > 0 {
+            let p_idx = quic::mp_find_path_slot(conn.mp, rx_path_id);
+            if p_idx >= 0 {
+                largest_rx = conn.mp.paths[p_idx].rx_largest_pn;
+            }
+            out_path_id = rx_path_id;
         }
     }
-    out_path_id = if has_mp_pid { rx_path_id } else { 0 };
     return largest_rx, 0, true;
 }
 

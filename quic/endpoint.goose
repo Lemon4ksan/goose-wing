@@ -376,8 +376,7 @@ fn enqueue_ep_mp_event(
     peer_port: u16,
     err_code:  u64,
 ) {
-    let is_status = kind == QuicEndpointEventKind.PathStatusChanged;
-    if is_status && cslot.pending_addr_events >= QUIC_EP_MAX_CONN_ADDR_EV {
+    guard cslot.pending_addr_events < QUIC_EP_MAX_CONN_ADDR_EV else {
         return;
     }
     guard g_quic_ep_free_ev >= 0 || g_quic_ep_events.len < QUIC_EP_MAX_GLOBAL_EVENTS else {
@@ -399,7 +398,7 @@ fn enqueue_ep_mp_event(
     if peer_ip.len > 0 {
         let _ = node.peer_ip.try_set(peer_ip[..min(peer_ip.len, node.peer_ip.cap)]);
     }
-    if is_status { cslot.pending_addr_events += 1; }
+    cslot.pending_addr_events += 1;
     core::fifo_push(g_quic_ep_events, eslot.ev_head, eslot.ev_tail, ev_idx);
 }
 
@@ -558,13 +557,21 @@ fn zeroize_and_free_ep_conn_slot(c_idx: i64) {
 }
 // ---- Single-Namespace CID Demultiplexing & Connection Slot Init ----------
 
-inline fn ep_alt_or_mp_cid_matches(cslot: const QuicEpConnSlot&, cid: const u8[:], is_initial: bool) -> bool {
+enum QuicEpCidLookup {
+    Initial,
+    LongOther,
+    Short,
+    Any,
+}
+
+inline fn ep_alt_or_mp_cid_matches(cslot: const QuicEpConnSlot&, cid: const u8[:], lookup: QuicEpCidLookup) -> bool {
     for i in cslot.conn.alt_scids.len {
         if cslot.conn.alt_scids[i].len > 0 && core::ct_eq_bytes(cid, cslot.conn.alt_scids[i][..]) {
             return true;
         }
     }
-    guard cslot.conn.mp.negotiated && !is_initial && cid.len > 0 else { return false; }
+    let allow_mp = lookup == QuicEpCidLookup.Short || lookup == QuicEpCidLookup.Any;
+    guard cslot.conn.mp.negotiated && allow_mp && cid.len > 0 else { return false; }
     for i in cslot.conn.mp.paths.len {
         let p .= cslot.conn.mp.paths[i];
         if p.active && p.path_id > 0 && !p.local_cid_retired && p.local_cid.len > 0
@@ -575,27 +582,28 @@ inline fn ep_alt_or_mp_cid_matches(cslot: const QuicEpConnSlot&, cid: const u8[:
     return false;
 }
 
-fn ep_cid_matches_conn(cslot: const QuicEpConnSlot&, cid: const u8[:], is_initial: bool) -> bool {
+fn ep_cid_matches_conn(cslot: const QuicEpConnSlot&, cid: const u8[:], lookup: QuicEpCidLookup) -> bool {
     if !cslot.scid_retired && cid.len > 0 && core::ct_eq_bytes(cid, cslot.conn.scid[..]) {
         return true;
     }
     if cid.len == 0 && cslot.conn.scid.len == 0 {
         return true;
     }
-    if ep_alt_or_mp_cid_matches(cslot, cid, is_initial) {
+    if ep_alt_or_mp_cid_matches(cslot, cid, lookup) {
         return true;
     }
-    if is_initial && cslot.conn.role == QuicRole.Server && cslot.conn.original_dcid.len > 0 {
+    let allow_orig = lookup == QuicEpCidLookup.Initial || lookup == QuicEpCidLookup.Any;
+    if allow_orig && cslot.conn.role == QuicRole.Server && cslot.conn.original_dcid.len > 0 {
         return core::ct_eq_bytes(cid, cslot.conn.original_dcid[..]);
     }
     return false;
 }
 
-fn find_ep_conn_by_dcid(ep_idx: i64, ep_gen: u64, cid: const u8[:], is_initial: bool) -> i64 {
+fn find_ep_conn_by_dcid(ep_idx: i64, ep_gen: u64, cid: const u8[:], lookup: QuicEpCidLookup) -> i64 {
     for i in g_quic_ep_conns.len {
         let cslot .= g_quic_ep_conns[i];
         if cslot.active && cslot.ep_idx == ep_idx && cslot.ep_gen == ep_gen {
-            if ep_cid_matches_conn(cslot, cid, is_initial) {
+            if ep_cid_matches_conn(cslot, cid, lookup) {
                 return i;
             }
         }
@@ -608,7 +616,7 @@ fn generate_ep_unique_cid(ep_idx: i64, ep_gen: u64, out_cid: u8[..20]&) -> bool 
     var buf: u8[8] = [0; 8];
     for _ in 16 {
         guard core::csprng_fill(buf[..]) else { return false; }
-        if find_ep_conn_by_dcid(ep_idx, ep_gen, buf[..], true) < 0 {
+        if find_ep_conn_by_dcid(ep_idx, ep_gen, buf[..], QuicEpCidLookup.Any) < 0 {
             return out_cid.try_set(buf[..]);
         }
     }
@@ -1487,7 +1495,11 @@ fn handle_ep_mp_control_frame(
         return true;
     }
     if frame.frame_type == QuicFrameType.PathAbandon {
-        handle_ep_mp_abandon_event(eslot, cslot, frame.path_id, frame.error_code, now_ns);
+        let p_idx = mp_find_path_slot(cslot.conn.mp, frame.path_id);
+        if p_idx >= 0 && cslot.conn.mp.paths[p_idx].abandon_event_pending {
+            cslot.conn.mp.paths[p_idx].abandon_event_pending = false;
+            handle_ep_mp_abandon_event(eslot, cslot, frame.path_id, frame.error_code, now_ns);
+        }
         return true;
     }
     if frame.frame_type == QuicFrameType.MaxPathId {
@@ -2076,7 +2088,8 @@ fn feed_ep_long_datagram(
     );
     guard ok_hdr else { return false; }
     let is_init = hdr.header_type == QuicHeaderType.Initial;
-    let c_idx = find_ep_conn_by_dcid(ep_idx, eslot.generation, hdr.dcid[..], is_init);
+    let lookup = if is_init { QuicEpCidLookup.Initial } else { QuicEpCidLookup.LongOther };
+    let c_idx = find_ep_conn_by_dcid(ep_idx, eslot.generation, hdr.dcid[..], lookup);
     if c_idx >= 0 {
         return process_ep_conn_datagram(eslot, c_idx, pkt, peer_ip, peer_port, now_ns, false);
     }
@@ -3481,7 +3494,7 @@ fn quic_endpoint_feed_datagram(
     if (pkt[0] & 0x80) == 0 {
         guard pkt.len >= QUIC_EP_SHORT_PKT_MIN_LEN else { return false; }
         let dcid = pkt[1..QUIC_EP_SHORT_PKT_MIN_LEN];
-        let c_idx = find_ep_conn_by_dcid(ep_idx, eslot.generation, dcid, false);
+        let c_idx = find_ep_conn_by_dcid(ep_idx, eslot.generation, dcid, QuicEpCidLookup.Short);
         if c_idx < 0 {
             if try_handle_ep_stateless_reset(eslot, ep_idx, pkt, now_ns) {
                 return true;
@@ -3502,7 +3515,9 @@ fn release_ep_addr_event_slot(
         || node.kind == QuicEndpointEventKind.NatAddAddress
         || node.kind == QuicEndpointEventKind.NatReachOut
         || node.kind == QuicEndpointEventKind.NatRemoveAddress
-        || node.kind == QuicEndpointEventKind.PathStatusChanged;
+        || node.kind == QuicEndpointEventKind.PathOpened
+        || node.kind == QuicEndpointEventKind.PathStatusChanged
+        || node.kind == QuicEndpointEventKind.PathAbandoned;
     let is_dgram = node.kind == QuicEndpointEventKind.DatagramReceived;
     guard is_addr || is_dgram else { return; }
     let c_idx = find_ep_conn_idx_by_id(ep_idx, eslot.generation, node.conn_id);
