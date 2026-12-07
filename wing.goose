@@ -269,6 +269,7 @@ import quic.conn_crypto_internal;
 import quic.connection;
 import quic.endpoint_core_internal;
 import quic.server_endpoint;
+import quic.endpoint;
 
 import http3.internal;
 import http3.types;

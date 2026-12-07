@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Verification of bidirectional sans-IO QuicEndpoint: concurrent mutual dial/accept over
+// mutual Ed25519 RPK, single CID namespace, stream ID parity, and bidi/uni data exchange.
+// RUN: goose build -O2 -o %t.exe %s
+// RUN: %t.exe | %FileCheck %s
+// CHECK: CHECK_QUIC_ENDPOINT_OK
+
+import std;
+import crypto from "SorinS/goose-crypto@v0.9.8";
+import wing from "../..";
+
+namespace core = wing_core;
+namespace tls = wing_tls;
+namespace quic = wing_quic;
+
+const ALPN_IROH_P2P: const u8[:] = "\x08iroh/p2p";
+
+const ED25519_SPKI_PFX: const u8[12] = [
+    0x30, 0x2A, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+
+struct EpTestStats {
+    cli_hs:        bool     = false,
+    srv_hs:        bool     = false,
+    cli_cid:       u64      = 0,
+    srv_cid:       u64      = 0,
+    need_cred:     u32      = 0,
+    need_cred_cid: u64      = 0,
+    closed:        u32      = 0,
+    rx_stream:     u64      = 0,
+    rx_fin:        bool     = false,
+    rx_buf:        u8[..64] = [],
+}
+
+fn make_ed25519_spki(seed: const u8[32]&, out_spki: u8[44]&) {
+    let pk = core::ed25519_public_key(seed);
+    for i in 12 { out_spki[i] = ED25519_SPKI_PFX[i]; }
+    for i in 32 { out_spki[12 + i] = pk[i]; }
+}
+
+fn make_rpk_ep_config(seed: const u8[32]&, spki: const u8[44]&) -> quic::QuicEndpointConfig {
+    var creds = quic::QuicEndpointCreds {
+        kind:        quic::QuicEndpointCredsKind.Rpk,
+        priv_seed:   seed,
+        client_auth: tls::QuicClientAuthMode.RequireRawPublicKey,
+        ..
+    };
+    assert(creds.spki_der.try_set(spki[..]));
+    var cfg = quic::QuicEndpointConfig {
+        accept_incoming: true,
+        max_conns:       16,
+        idle_timeout_ms: 30000,
+        default_creds:   creds,
+        ..
+    };
+    assert(cfg.alpn_wire.try_set(ALPN_IROH_P2P));
+    return cfg;
+}
+
+fn make_rpk_tls_cfg(
+    local_seed: const u8[32]&,
+    local_spki: const u8[44]&,
+    peer_spki:  const u8[44]&,
+) -> tls::ClientHandshakeConfig {
+    var cfg = tls::ClientHandshakeConfig {
+        sni_mode:         tls::TlsSniMode.Omit,
+        server_cert_type: tls::CertificateType.RawPublicKey,
+        client_cert_type: tls::CertificateType.RawPublicKey,
+        verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyMatch,
+        client_priv_seed: local_seed,
+        ..
+    };
+    assert(cfg.client_cert_der.try_set(local_spki[..]));
+    assert(cfg.expected_peer_spki.try_set(peer_spki[..]));
+    return cfg;
+}
+
+fn drain_ep_events(
+    ep:    quic::QuicEndpoint&,
+    stats: EpTestStats&,
+) {
+    var ev = quic::QuicEndpointEvent { .. };
+    while quic::quic_endpoint_poll_event(ep, ev) {
+        if ev.kind == quic::QuicEndpointEventKind.NeedCredentials {
+            stats.need_cred += 1;
+            stats.need_cred_cid = ev.conn_id;
+        } else if ev.kind == quic::QuicEndpointEventKind.HandshakeComplete {
+            if ev.is_client {
+                stats.cli_hs = true;
+                stats.cli_cid = ev.conn_id;
+            } else {
+                stats.srv_hs = true;
+                stats.srv_cid = ev.conn_id;
+            }
+        } else if ev.kind == quic::QuicEndpointEventKind.StreamReadable {
+            var tmp: u8[>..] = [];
+            var fin = false;
+            let n = quic::quic_endpoint_stream_read(ep, ev.conn_id, ev.stream_id, tmp, fin);
+            if n >= 0 {
+                stats.rx_stream = ev.stream_id;
+                stats.rx_fin = fin;
+                let _ = stats.rx_buf.try_set(tmp[..]);
+            }
+        } else if ev.kind == quic::QuicEndpointEventKind.ConnectionClosed {
+            stats.closed += 1;
+        }
+    }
+}
+
+fn pump_sansio_pair(
+    ep_a:    quic::QuicEndpoint&,
+    st_a:    EpTestStats&,
+    ip_a:    const u8[:],
+    port_a:  u16,
+    ep_b:    quic::QuicEndpoint&,
+    st_b:    EpTestStats&,
+    ip_b:    const u8[:],
+    port_b:  u16,
+    now_ns:  u64&,
+    max_rnd: i32 = 64,
+) {
+    var pkt:      u8[..1500] = [];
+    var dst_ip:   u8[..64]   = [];
+    var dst_port: u16        = 0;
+
+    for _ in max_rnd {
+        var moved = false;
+        while quic::quic_endpoint_poll_transmit(ep_a, now_ns, pkt, dst_ip, dst_port) {
+            assert(core::ct_eq_bytes(dst_ip[..], ip_b) && dst_port == port_b);
+            let _ = quic::quic_endpoint_feed_datagram(ep_b, pkt[..], ip_a, port_a, now_ns);
+            moved = true;
+        }
+        while quic::quic_endpoint_poll_transmit(ep_b, now_ns, pkt, dst_ip, dst_port) {
+            assert(core::ct_eq_bytes(dst_ip[..], ip_a) && dst_port == port_a);
+            let _ = quic::quic_endpoint_feed_datagram(ep_a, pkt[..], ip_b, port_b, now_ns);
+            moved = true;
+        }
+        drain_ep_events(ep_a, st_a);
+        drain_ep_events(ep_b, st_b);
+        now_ns += 1000000;
+        if !moved { break; }
+    }
+}
+fn verify_peer_identity_and_alpn(
+    ep:        const quic::QuicEndpoint&,
+    conn_id:   u64,
+    want_spki: const u8[44]&,
+) {
+    let spki = quic::quic_endpoint_peer_spki(ep, conn_id);
+    assert(spki.len == 44 && core::ct_eq_bytes(spki, want_spki[..]));
+    let alpn = quic::quic_endpoint_negotiated_alpn(ep, conn_id);
+    assert(core::ct_eq_bytes(alpn[..], "iroh/p2p"));
+    assert(quic::quic_endpoint_peer_tp(ep, conn_id).len > 0);
+}
+
+fn verify_stream_transfer(
+    sender:    quic::QuicEndpoint&,
+    st_s:      EpTestStats&,
+    s_ip:      const u8[:],
+    s_port:    u16,
+    s_cid:     u64,
+    receiver:  quic::QuicEndpoint&,
+    st_r:      EpTestStats&,
+    r_ip:      const u8[:],
+    r_port:    u16,
+    r_cid:     u64,
+    stream_id: u64,
+    payload:   const u8[:],
+    now_ns:    u64&,
+) {
+    st_r.rx_buf.clear();
+    st_r.rx_fin = false;
+    let written, ok_w = quic::quic_endpoint_stream_write(sender, s_cid, stream_id, payload, true);
+    assert(ok_w && written == payload.len);
+    pump_sansio_pair(sender, st_s, s_ip, s_port, receiver, st_r, r_ip, r_port, now_ns);
+    assert(st_r.rx_stream == stream_id && st_r.rx_fin);
+    assert(core::ct_eq_bytes(st_r.rx_buf[..], payload));
+    let _ = r_cid;
+}
+
+fn test_concurrent_mutual_dial_and_parity() {
+    let seed_a: u8[32] = [0x11; 32];
+    let seed_b: u8[32] = [0x22; 32];
+    var spki_a: u8[44] = [0; 44];
+    var spki_b: u8[44] = [0; 44];
+    make_ed25519_spki(seed_a, spki_a);
+    make_ed25519_spki(seed_b, spki_b);
+
+    let cfg_a = make_rpk_ep_config(seed_a, spki_a);
+    let cfg_b = make_rpk_ep_config(seed_b, spki_b);
+    var ep_a, ok_a = quic::quic_endpoint_open(cfg_a);
+    var ep_b, ok_b = quic::quic_endpoint_open(cfg_b);
+    assert(ok_a && ok_b);
+    defer quic::quic_endpoint_close(ep_a);
+    defer quic::quic_endpoint_close(ep_b);
+
+    var now_ns: u64 = 1000000000;
+    let tls_ab = make_rpk_tls_cfg(seed_a, spki_a, spki_b);
+    let tls_ba = make_rpk_tls_cfg(seed_b, spki_b, spki_a);
+    let cid_a_cli, ok_da = quic::quic_endpoint_dial(ep_a, "127.0.0.1", 4002, ALPN_IROH_P2P, tls_ab, now_ns);
+    let cid_b_cli, ok_db = quic::quic_endpoint_dial(ep_b, "127.0.0.1", 4001, ALPN_IROH_P2P, tls_ba, now_ns);
+    assert(ok_da && ok_db && cid_a_cli > 0 && cid_b_cli > 0);
+
+    var st_a = EpTestStats { .. };
+    var st_b = EpTestStats { .. };
+    pump_sansio_pair(ep_a, st_a, "127.0.0.1", 4001, ep_b, st_b, "127.0.0.1", 4002, now_ns);
+
+    assert(st_a.need_cred == 0 && st_b.need_cred == 0);
+    assert(st_a.cli_hs && st_a.srv_hs && st_a.cli_cid == cid_a_cli && st_a.srv_cid > 0);
+    assert(st_b.cli_hs && st_b.srv_hs && st_b.cli_cid == cid_b_cli && st_b.srv_cid > 0);
+    assert(st_a.closed == 0 && st_b.closed == 0);
+
+    verify_peer_identity_and_alpn(ep_a, st_a.cli_cid, spki_b);
+    verify_peer_identity_and_alpn(ep_a, st_a.srv_cid, spki_b);
+    verify_peer_identity_and_alpn(ep_b, st_b.cli_cid, spki_a);
+    verify_peer_identity_and_alpn(ep_b, st_b.srv_cid, spki_a);
+
+    // RFC 9000 Section 2.1: Client initiates even streams (0/4 bidi, 2/6 uni); server initiates odd (1/5, 3/7).
+    let cli_b0, ok_cb0 = quic::quic_endpoint_open_bidi_stream(ep_a, st_a.cli_cid);
+    let cli_b1, ok_cb1 = quic::quic_endpoint_open_bidi_stream(ep_a, st_a.cli_cid);
+    let cli_u0, ok_cu0 = quic::quic_endpoint_open_uni_stream(ep_a, st_a.cli_cid);
+    let cli_u1, ok_cu1 = quic::quic_endpoint_open_uni_stream(ep_a, st_a.cli_cid);
+    assert(ok_cb0 && cli_b0 == 0 && ok_cb1 && cli_b1 == 4);
+    assert(ok_cu0 && cli_u0 == 2 && ok_cu1 && cli_u1 == 6);
+
+    let srv_b0, ok_sb0 = quic::quic_endpoint_open_bidi_stream(ep_b, st_b.srv_cid);
+    let srv_b1, ok_sb1 = quic::quic_endpoint_open_bidi_stream(ep_b, st_b.srv_cid);
+    let srv_u0, ok_su0 = quic::quic_endpoint_open_uni_stream(ep_b, st_b.srv_cid);
+    let srv_u1, ok_su1 = quic::quic_endpoint_open_uni_stream(ep_b, st_b.srv_cid);
+    assert(ok_sb0 && srv_b0 == 1 && ok_sb1 && srv_b1 == 5);
+    assert(ok_su0 && srv_u0 == 3 && ok_su1 && srv_u1 == 7);
+
+    // Client-initiated bidi echo (0) + server-initiated bidi echo (1) + uni (2, 3)
+    verify_stream_transfer(ep_a, st_a, "127.0.0.1", 4001, st_a.cli_cid, ep_b, st_b, "127.0.0.1", 4002, st_b.srv_cid, 0, "ping-cli-0", now_ns);
+    verify_stream_transfer(ep_b, st_b, "127.0.0.1", 4002, st_b.srv_cid, ep_a, st_a, "127.0.0.1", 4001, st_a.cli_cid, 0, "pong-srv-0", now_ns);
+    verify_stream_transfer(ep_b, st_b, "127.0.0.1", 4002, st_b.srv_cid, ep_a, st_a, "127.0.0.1", 4001, st_a.cli_cid, 1, "ping-srv-1", now_ns);
+    verify_stream_transfer(ep_a, st_a, "127.0.0.1", 4001, st_a.cli_cid, ep_b, st_b, "127.0.0.1", 4002, st_b.srv_cid, 1, "pong-cli-1", now_ns);
+    verify_stream_transfer(ep_a, st_a, "127.0.0.1", 4001, st_a.cli_cid, ep_b, st_b, "127.0.0.1", 4002, st_b.srv_cid, 2, "uni-cli-2", now_ns);
+    verify_stream_transfer(ep_b, st_b, "127.0.0.1", 4002, st_b.srv_cid, ep_a, st_a, "127.0.0.1", 4001, st_a.cli_cid, 3, "uni-srv-3", now_ns);
+}
+
+fn test_deferred_rpk_timeout_and_close() {
+    let seed_c: u8[32] = [0x33; 32];
+    let seed_s: u8[32] = [0x44; 32];
+    var spki_c: u8[44] = [0; 44];
+    var spki_s: u8[44] = [0; 44];
+    make_ed25519_spki(seed_c, spki_c);
+    make_ed25519_spki(seed_s, spki_s);
+
+    var cfg_s = quic::QuicEndpointConfig {
+        accept_incoming: true,
+        max_conns:       4,
+        idle_timeout_ms: 5000,
+        ..
+    };
+    assert(cfg_s.alpn_wire.try_set(ALPN_IROH_P2P));
+    let cfg_c = make_rpk_ep_config(seed_c, spki_c);
+    var ep_s, ok_s = quic::quic_endpoint_open(cfg_s);
+    var ep_c, ok_c = quic::quic_endpoint_open(cfg_c);
+    assert(ok_s && ok_c);
+    defer quic::quic_endpoint_close(ep_s);
+    defer quic::quic_endpoint_close(ep_c);
+
+    assert(!quic::quic_endpoint_set_credentials_pem(ep_s, 99999, "", ""));
+
+    var now_ns: u64 = 2000000000;
+    let tls_cs = make_rpk_tls_cfg(seed_c, spki_c, spki_s);
+    let cli_cid, ok_d = quic::quic_endpoint_dial(ep_c, "127.0.0.1", 5002, ALPN_IROH_P2P, tls_cs, now_ns);
+    assert(ok_d && cli_cid > 0);
+
+    var st_c = EpTestStats { .. };
+    var st_s = EpTestStats { .. };
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 5001, ep_s, st_s, "127.0.0.1", 5002, now_ns, 8);
+    assert(st_s.need_cred == 1);
+
+    assert(quic::quic_endpoint_set_credentials_rpk(
+        ep_s, st_s.need_cred_cid, spki_s[..], seed_s, tls::QuicClientAuthMode.RequireRawPublicKey,
+    ));
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 5001, ep_s, st_s, "127.0.0.1", 5002, now_ns);
+    assert(st_c.cli_hs && st_s.srv_hs);
+
+    let dl = quic::quic_endpoint_next_timeout_ns(ep_c);
+    assert(dl > now_ns);
+    quic::quic_endpoint_on_timeout(ep_c, now_ns + 1000000);
+    quic::quic_endpoint_close_conn(ep_c, cli_cid, 0, "done");
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 5001, ep_s, st_s, "127.0.0.1", 5002, now_ns);
+    assert(st_c.closed >= 1 && st_s.closed >= 1);
+    let drain_dl = quic::quic_endpoint_next_timeout_ns(ep_c);
+    if drain_dl > 0 {
+        quic::quic_endpoint_on_timeout(ep_c, drain_dl);
+        assert(quic::quic_endpoint_next_timeout_ns(ep_c) == 0);
+    }
+}
+
+fn main() {
+    test_concurrent_mutual_dial_and_parity();
+    test_deferred_rpk_timeout_and_close();
+    print("CHECK_QUIC_ENDPOINT_OK\n");
+}
