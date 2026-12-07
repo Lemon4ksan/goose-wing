@@ -461,30 +461,35 @@ struct CipherSlot {
 const MAX_EXPIRED_LEAF_GRACE_SEC: i64 = 2592000;
 
 struct ClientHandshakeConfig {
-    server_name:                   u8[..256]        = [],
-    port:                          u16              = 0,
-    tenant_hash:                   u64              = 0,
-    alpn:                          u8[..255]        = [],
-    trust_store:                   TrustAnchorStore = TrustAnchorStore { .. },
-    use_system_roots:              bool             = true,
-    insecure_skip_verify:          bool             = false,
-    expired_leaf_grace_sec:        i64              = 0,
-    virtual_clock_sec:             i64              = 0,
-    client_cert_der:               u8[..4096]       = [],
-    client_chain_der:              u8[..4096][..3]  = [],
-    client_priv_seed:              u8[32]           = [0; 32],
-    enable_pq_hybrid:              bool             = false,
-    ech_config_list:               u8[..512]        = [],
-    crl_der:                       u8[..4096]       = [],
-    enable_session_tickets:        bool             = true,
-    require_ocsp_stapling:         bool             = false,
-    ct_policy:                     CtPolicy         = CtPolicy.Disabled,
-    ct_min_valid_scts:             u8               = 2,
-    ct_require_operator_diversity: bool             = true,
-    ct_use_default_logs:           bool             = true,
-    ct_log_store:                  CtLogStore       = CtLogStore { .. },
-    handshake_timeout_ms:          u32              = 5000,
-    keylog_file:                   u8[..256]        = [],
+    server_name:                   u8[..256]            = [],
+    port:                          u16                  = 0,
+    tenant_hash:                   u64                  = 0,
+    alpn:                          u8[..255]            = [],
+    trust_store:                   TrustAnchorStore     = TrustAnchorStore { .. },
+    use_system_roots:              bool                 = true,
+    insecure_skip_verify:          bool                 = false,
+    expired_leaf_grace_sec:        i64                  = 0,
+    virtual_clock_sec:             i64                  = 0,
+    client_cert_der:               u8[..4096]           = [],
+    client_chain_der:              u8[..4096][..3]      = [],
+    client_priv_seed:              u8[32]               = [0; 32],
+    enable_pq_hybrid:              bool                 = false,
+    ech_config_list:               u8[..512]            = [],
+    crl_der:                       u8[..4096]           = [],
+    enable_session_tickets:        bool                 = true,
+    require_ocsp_stapling:         bool                 = false,
+    ct_policy:                     CtPolicy             = CtPolicy.Disabled,
+    ct_min_valid_scts:             u8                   = 2,
+    ct_require_operator_diversity: bool                 = true,
+    ct_use_default_logs:           bool                 = true,
+    ct_log_store:                  CtLogStore           = CtLogStore { .. },
+    handshake_timeout_ms:          u32                  = 5000,
+    keylog_file:                   u8[..256]            = [],
+    sni_mode:                      TlsSniMode           = TlsSniMode.SendIfValid,
+    server_cert_type:              CertificateType      = CertificateType.X509,
+    client_cert_type:              CertificateType      = CertificateType.X509,
+    verify_mode:                   QuicClientVerifyMode = QuicClientVerifyMode.VerifyTrustAndSan,
+    expected_peer_spki:            u8[..512]            = [],
 }
 
 const MAX_RSA_SERVER_KEYS: i64 = 256;
@@ -735,6 +740,21 @@ enum QuicExtensionMode {
     Quic,
 }
 
+enum CertificateType {
+    X509,
+    RawPublicKey,
+}
+
+enum TlsSniMode {
+    SendIfValid,
+    Omit,
+}
+
+enum QuicClientAuthMode {
+    None,
+    RequireRawPublicKey,
+}
+
 enum QuicClientKeyShareMode {
     SendInitialShare,
     OmitInitialShareForHrr,
@@ -743,6 +763,13 @@ enum QuicClientKeyShareMode {
 enum QuicClientVerifyMode {
     VerifyTrustAndSan,
     InsecureSkipVerify,
+    VerifyRawPublicKeyMatch,
+    VerifyRawPublicKeyAny,
+}
+
+struct QuicCertTypeOffer {
+    offered_srv_rpk: bool = false,
+    offered_cli_rpk: bool = false,
 }
 
 struct QuicTlsSecrets {

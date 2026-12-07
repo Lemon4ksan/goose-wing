@@ -136,33 +136,54 @@ inline fn alpn_csv_contains_proto(alpn_csv: const u8[:], target: const u8[:]) ->
     return false;
 }
 
+fn is_valid_ee_solicited_entry(
+    e:                const tls::ExtensionEntry&,
+    offered_alpn_csv: const u8[:],
+    sni_state:        tls::SniOfferState,
+    allow_ech_retry:  bool,
+    quic_mode:        tls::QuicExtensionMode,
+    cert_offer:       tls::QuicCertTypeOffer,
+) -> bool {
+    if e.ext_type == rfc::TLS_EXT_SERVER_NAME {
+        return sni_state == tls::SniOfferState.Offered && e.data.len == 0;
+    }
+    if e.ext_type == rfc::TLS_EXT_SUPPORTED_GROUPS {
+        // RFC 8446 Section 4.2.7: Supported Groups - Server may echo NamedGroupList in EncryptedExtensions.
+        guard e.data.len >= 4 else { return false; }
+        let list_len = core::read_be_u16(e.data, 0) as i64;
+        return list_len >= 2 && (list_len & 1) == 0 && core::add_sat_i64(list_len, 2) == e.data.len;
+    }
+    if e.ext_type == rfc::TLS_EXT_ALPN {
+        return offered_alpn_csv.len > 0;
+    }
+    if e.ext_type == rfc::EXT_ENCRYPTED_CLIENT_HELLO {
+        return allow_ech_retry && e.data.len >= 2;
+    }
+    if e.ext_type == rfc::TLS_EXT_QUIC_TRANSPORT_PARAMETERS {
+        // RFC 9001 Section 8.2: QUIC Transport Parameters Extension - Permit 0x0039 only on QUIC handshakes.
+        return quic_mode == tls::QuicExtensionMode.Quic && e.data.len <= 2048;
+    }
+    if e.ext_type == rfc::TLS_EXT_SERVER_CERTIFICATE_TYPE {
+        return cert_offer.offered_srv_rpk && e.data.len == 1;
+    }
+    if e.ext_type == rfc::TLS_EXT_CLIENT_CERTIFICATE_TYPE {
+        return cert_offer.offered_cli_rpk && e.data.len == 1;
+    }
+    return false;
+}
+
 fn validate_ee_solicited_extensions(
     entries:          const tls::ExtensionEntry[..64]&,
     offered_alpn_csv: const u8[:],
     sni_state:        tls::SniOfferState,
     allow_ech_retry:  bool,
     quic_mode:        tls::QuicExtensionMode = tls::QuicExtensionMode.Tcp,
+    cert_offer:       tls::QuicCertTypeOffer = tls::QuicCertTypeOffer { .. },
 ) -> bool {
     for &e in entries {
-        if e.ext_type == rfc::TLS_EXT_SERVER_NAME {
-            guard sni_state == tls::SniOfferState.Offered && e.data.len == 0 else { return false; }
-        } else if e.ext_type == rfc::TLS_EXT_SUPPORTED_GROUPS {
-            // RFC 8446 Section 4.2.7: Supported Groups - Server may echo NamedGroupList in EncryptedExtensions.
-            guard e.data.len >= 4 else { return false; }
-            let list_len = core::read_be_u16(e.data, 0) as i64;
-            guard list_len >= 2 && (list_len & 1) == 0 && core::add_sat_i64(list_len, 2) == e.data.len else {
-                return false;
-            }
-        } else if e.ext_type == rfc::TLS_EXT_ALPN {
-            guard offered_alpn_csv.len > 0 else { return false; }
-        } else if e.ext_type == rfc::EXT_ENCRYPTED_CLIENT_HELLO {
-            guard allow_ech_retry && e.data.len >= 2 else { return false; }
-        } else if e.ext_type == rfc::TLS_EXT_QUIC_TRANSPORT_PARAMETERS {
-            // RFC 9001 Section 8.2: QUIC Transport Parameters Extension - Permit 0x0039 only on QUIC handshakes.
-            guard quic_mode == tls::QuicExtensionMode.Quic && e.data.len <= 2048 else {
-                return false;
-            }
-        } else {
+        guard is_valid_ee_solicited_entry(
+            e, offered_alpn_csv, sni_state, allow_ech_retry, quic_mode, cert_offer,
+        ) else {
             return false;
         }
     }
