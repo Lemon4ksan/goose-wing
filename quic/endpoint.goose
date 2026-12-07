@@ -38,6 +38,8 @@ const QUIC_EP_CID_LEN:             i64 = 8;
 const QUIC_EP_SHORT_PKT_MIN_LEN:   i64 = 9;
 const QUIC_EP_MAX_ENDPOINTS:       i64 = 256;
 const QUIC_EP_MAX_CONNS_CAP:       i32 = 1024;
+const QUIC_EP_MAX_CONN_ADDR_EV:    u16 = 16;   // Bounded unpolled QAD/NAT events per connection
+const QUIC_EP_MAX_GLOBAL_EVENTS:   i64 = 4096; // Hard bound on global endpoint event pool growth
 const QUIC_EP_CRYPTO_ERROR_MAX:    u64 = 0x01FF; // RFC 9000 §20.1 TLS alert range 0x0100..0x01FF
 const QUIC_EP_RETRY_TOKEN_VERSION: u8  = 1;      // Stateless Retry token format version
 const QUIC_EP_RETRY_MAX_AGE_NS:    u64 = 10000000000; // RFC 9000 §8.1.3 bounded Retry token lifetime
@@ -193,6 +195,10 @@ struct QuicEpConnSlot {
     has_path_challenge:          bool                    = false,
     probe_uses_probing_addr:     bool                    = false,
     tx_override_probing:         bool                    = false,
+    peer_has_address_discovery:  bool                    = false,
+    peer_address_discovery_mode: u64                     = 0,
+    peer_nat_concurrency:        u8                      = 0,
+    pending_addr_events:         u16                     = 0,
     pending_nat_tx:              QuicEpPendingNatTx[..8] = [],
     ping_probe_pending:          bool                    = false,
     ping_probe_space:            PnSpaceId               = PnSpaceId.Initial,
@@ -300,14 +306,45 @@ fn enqueue_ep_event(
     core::fifo_push(g_quic_ep_events, eslot.ev_head, eslot.ev_tail, ev_idx);
 }
 
-fn enqueue_ep_addr_event(
-    eslot:     QuicEpEndpointSlot&,
+fn try_coalesce_ep_addr_event(
+    eslot:     const QuicEpEndpointSlot&,
     kind:      QuicEndpointEventKind,
     conn_id:   u64,
     seq_val:   u64,
     peer_ip:   const u8[:],
     peer_port: u16,
+) -> bool {
+    guard kind == QuicEndpointEventKind.ObservedAddress && eslot.ev_tail >= 0 else { return false; }
+    let tail .= g_quic_ep_events[eslot.ev_tail];
+    guard tail.active && tail.kind == kind && tail.conn_id == conn_id else { return false; }
+    tail.stream_id = seq_val;
+    tail.peer_port = peer_port;
+    tail.peer_ip.clear();
+    if peer_ip.len > 0 {
+        let _ = tail.peer_ip.try_set(peer_ip[..min(peer_ip.len, tail.peer_ip.cap)]);
+    }
+    return true;
+}
+
+fn enqueue_ep_addr_event(
+    eslot:     QuicEpEndpointSlot&,
+    cslot:     QuicEpConnSlot&,
+    kind:      QuicEndpointEventKind,
+    conn_id:   u64,
+    seq_val:   u64,
+    peer_ip:   const u8[:],
+    peer_port: u16,
+    is_capped: bool = false,
 ) {
+    if try_coalesce_ep_addr_event(eslot, kind, conn_id, seq_val, peer_ip, peer_port) {
+        return;
+    }
+    if is_capped && cslot.pending_addr_events >= QUIC_EP_MAX_CONN_ADDR_EV {
+        return;
+    }
+    guard g_quic_ep_free_ev >= 0 || g_quic_ep_events.len < QUIC_EP_MAX_GLOBAL_EVENTS else {
+        return;
+    }
     let ev_idx = alloc_ep_event_node();
     let node .= g_quic_ep_events[ev_idx];
     node = QuicEpEventNode {
@@ -320,6 +357,9 @@ fn enqueue_ep_addr_event(
     };
     if peer_ip.len > 0 {
         let _ = node.peer_ip.try_set(peer_ip[..min(peer_ip.len, node.peer_ip.cap)]);
+    }
+    if is_capped {
+        cslot.pending_addr_events += 1;
     }
     core::fifo_push(g_quic_ep_events, eslot.ev_head, eslot.ev_tail, ev_idx);
 }
@@ -570,6 +610,12 @@ fn validate_ep_peer_tp_cids(cslot: const QuicEpConnSlot&, tp: const QuicTranspor
     return true;
 }
 
+fn apply_ep_peer_nat_tp(cslot: QuicEpConnSlot&, tp: const QuicTransportParams&) {
+    cslot.peer_has_address_discovery = tp.has_address_discovery;
+    cslot.peer_address_discovery_mode = tp.address_discovery_mode;
+    cslot.peer_nat_concurrency = tp.nat_traversal_concurrency;
+}
+
 fn apply_ep_peer_tp_once(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&, now_ns: u64) -> bool {
     guard !cslot.peer_tp_applied else { return true; }
     let raw_tp = ep_tls_peer_tp(cslot);
@@ -603,6 +649,7 @@ fn apply_ep_peer_tp_once(eslot: QuicEpEndpointSlot&, cslot: QuicEpConnSlot&, now
     if tp.has_stateless_reset_token {
         let _ = quic_internal::push_peer_reset_token(cslot.conn, 0, tp.stateless_reset_token[..]);
     }
+    apply_ep_peer_nat_tp(cslot, tp);
     return true;
 }
 // ---- TLS CRYPTO Pumping, Key Discard Asymmetry & Plaintext Frames ----------
@@ -1004,14 +1051,75 @@ fn store_ep_path_challenge(cslot: QuicEpConnSlot&, payload: const u8[:]) {
     cslot.has_path_resp = true;
 }
 
+fn is_ep_qad_rx_allowed(eslot: const QuicEpEndpointSlot&, cslot: const QuicEpConnSlot&) -> bool {
+    guard cslot.peer_tp_applied && eslot.enable_address_discovery && cslot.peer_has_address_discovery else {
+        return false;
+    }
+    let local_wants = eslot.address_discovery_mode == 1 || eslot.address_discovery_mode == 2;
+    let peer_sends = cslot.peer_address_discovery_mode == 0 || cslot.peer_address_discovery_mode == 2;
+    return local_wants && peer_sends;
+}
+
+fn is_ep_n0_nat_rx_allowed(eslot: const QuicEpEndpointSlot&, cslot: const QuicEpConnSlot&) -> bool {
+    return cslot.peer_tp_applied && eslot.nat_traversal_concurrency > 0 && cslot.peer_nat_concurrency > 0;
+}
+
+fn dispatch_ep_nat_addr_frame(
+    eslot:  QuicEpEndpointSlot&,
+    cslot:  QuicEpConnSlot&,
+    frame:  const QuicFrame&,
+    now_ns: u64,
+) -> bool {
+    if frame.frame_type == QuicFrameType.ObservedAddress {
+        guard is_ep_qad_rx_allowed(eslot, cslot) else {
+            close_ep_conn_with_error(
+                eslot, cslot, rfc::QUIC_ERR_PROTOCOL_VIOLATION, "unnegotiated qad frame", false, now_ns,
+            );
+            return false;
+        }
+        var ip_txt: u8[..64] = [];
+        guard format_nat_frame_ip(frame.payload, ip_txt) else { return true; }
+        enqueue_ep_addr_event(
+            eslot, cslot, QuicEndpointEventKind.ObservedAddress, cslot.conn_id,
+            frame.stream_id, ip_txt[..], frame.max_data as u16, true,
+        );
+        return true;
+    }
+    guard is_ep_n0_nat_rx_allowed(eslot, cslot) else {
+        close_ep_conn_with_error(
+            eslot, cslot, rfc::QUIC_ERR_PROTOCOL_VIOLATION, "unnegotiated nat frame", false, now_ns,
+        );
+        return false;
+    }
+    if frame.frame_type == QuicFrameType.RemoveAddress {
+        enqueue_ep_addr_event(
+            eslot, cslot, QuicEndpointEventKind.NatRemoveAddress, cslot.conn_id,
+            frame.stream_id, "", 0, true,
+        );
+        return true;
+    }
+    var ip_txt: u8[..64] = [];
+    guard format_nat_frame_ip(frame.payload, ip_txt) else { return true; }
+    let kind = if frame.frame_type == QuicFrameType.AddAddress {
+        QuicEndpointEventKind.NatAddAddress
+    } else {
+        QuicEndpointEventKind.NatReachOut
+    };
+    enqueue_ep_addr_event(
+        eslot, cslot, kind, cslot.conn_id, frame.stream_id, ip_txt[..], frame.max_data as u16, true,
+    );
+    return true;
+}
+
 fn handle_ep_nat_or_path_frame(
-    eslot: QuicEpEndpointSlot&,
-    cslot: QuicEpConnSlot&,
-    frame: const QuicFrame&,
-) {
+    eslot:  QuicEpEndpointSlot&,
+    cslot:  QuicEpConnSlot&,
+    frame:  const QuicFrame&,
+    now_ns: u64,
+) -> bool {
     if frame.frame_type == QuicFrameType.PathChallenge {
         store_ep_path_challenge(cslot, frame.payload);
-        return;
+        return true;
     }
     if frame.frame_type == QuicFrameType.PathResponse {
         let new_addr .= cslot.conn.migration.active_path.remote_addr;
@@ -1019,39 +1127,24 @@ fn handle_ep_nat_or_path_frame(
             && cslot.conn.validated_address
             && new_addr.ip.len > 0
             && !ep_peer_addr_matches(cslot, new_addr.ip[..], new_addr.port) else {
-            return;
+            return true;
         }
         if cslot.peer_ip.try_set(new_addr.ip[..]) {
             cslot.peer_port = new_addr.port;
             enqueue_ep_addr_event(
-                eslot, QuicEndpointEventKind.PathMigrated, cslot.conn_id, 0,
-                new_addr.ip[..], new_addr.port,
+                eslot, cslot, QuicEndpointEventKind.PathMigrated, cslot.conn_id, 0,
+                new_addr.ip[..], new_addr.port, false,
             );
         }
-        return;
+        return true;
     }
-    if frame.frame_type == QuicFrameType.RemoveAddress {
-        enqueue_ep_addr_event(
-            eslot, QuicEndpointEventKind.NatRemoveAddress, cslot.conn_id, frame.stream_id, "", 0,
-        );
-        return;
+    if frame.frame_type == QuicFrameType.ObservedAddress
+        || frame.frame_type == QuicFrameType.AddAddress
+        || frame.frame_type == QuicFrameType.ReachOut
+        || frame.frame_type == QuicFrameType.RemoveAddress {
+        return dispatch_ep_nat_addr_frame(eslot, cslot, frame, now_ns);
     }
-    var ip_txt: u8[..64] = [];
-    guard format_nat_frame_ip(frame.payload, ip_txt) else { return; }
-    let kind = if frame.frame_type == QuicFrameType.ObservedAddress {
-        QuicEndpointEventKind.ObservedAddress
-    } else if frame.frame_type == QuicFrameType.AddAddress {
-        QuicEndpointEventKind.NatAddAddress
-    } else if frame.frame_type == QuicFrameType.ReachOut {
-        QuicEndpointEventKind.NatReachOut
-    } else {
-        QuicEndpointEventKind.None
-    };
-    if kind != QuicEndpointEventKind.None {
-        enqueue_ep_addr_event(
-            eslot, kind, cslot.conn_id, frame.stream_id, ip_txt[..], frame.max_data as u16,
-        );
-    }
+    return true;
 }
 
 fn dispatch_ep_plain_frame(
@@ -1078,7 +1171,7 @@ fn dispatch_ep_plain_frame(
     } else if frame.frame_type == QuicFrameType.HandshakeDone && cslot.conn.role == QuicRole.Client {
         cslot.handshake_confirmed = true;
     } else {
-        handle_ep_nat_or_path_frame(eslot, cslot, frame);
+        return handle_ep_nat_or_path_frame(eslot, cslot, frame, now_ns);
     }
     return true;
 }
@@ -2392,6 +2485,24 @@ fn quic_endpoint_feed_datagram(
     return feed_ep_long_datagram(eslot, ep_idx, pkt, peer_ip, peer_port, now_ns);
 }
 
+fn release_ep_addr_event_slot(
+    eslot:  const QuicEpEndpointSlot&,
+    ep_idx: i64,
+    node:   const QuicEpEventNode&,
+) {
+    let is_addr = node.kind == QuicEndpointEventKind.ObservedAddress
+        || node.kind == QuicEndpointEventKind.NatAddAddress
+        || node.kind == QuicEndpointEventKind.NatReachOut
+        || node.kind == QuicEndpointEventKind.NatRemoveAddress;
+    guard is_addr else { return; }
+    let c_idx = find_ep_conn_idx_by_id(ep_idx, eslot.generation, node.conn_id);
+    guard c_idx >= 0 else { return; }
+    let cslot .= g_quic_ep_conns[c_idx];
+    if cslot.pending_addr_events > 0 {
+        cslot.pending_addr_events -= 1;
+    }
+}
+
 fn complete_ep_stream_reset_on_poll(
     eslot:  const QuicEpEndpointSlot&,
     ep_idx: i64,
@@ -2430,6 +2541,7 @@ fn quic_endpoint_poll_event(ep: QuicEndpoint&, out_ev: QuicEndpointEvent&) -> bo
         has_tls_alert: node.has_tls_alert,
         tls_alert:     node.tls_alert,
     };
+    release_ep_addr_event_slot(eslot, ep_idx, node);
     complete_ep_stream_reset_on_poll(eslot, ep_idx, node);
     free_ep_event_node(ev_idx);
     return true;

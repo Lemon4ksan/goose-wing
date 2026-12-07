@@ -129,6 +129,8 @@ struct QadNatStats {
     rem_count:   u32      = 0,
     rem_seq:     u64      = 0,
     migrated:    u32      = 0,
+    closed:      bool     = false,
+    close_err:   u64      = 0,
 }
 
 fn drain_qad_events(ep: quic::QuicEndpoint&, st: QadNatStats&, is_srv: bool) {
@@ -162,7 +164,35 @@ fn drain_qad_events(ep: quic::QuicEndpoint&, st: QadNatStats&, is_srv: bool) {
             st.rem_seq = ev.stream_id;
         } else if ev.kind == quic::QuicEndpointEventKind.PathMigrated {
             st.migrated += 1;
+        } else if ev.kind == quic::QuicEndpointEventKind.ConnectionClosed {
+            st.closed = true;
+            st.close_err = ev.error_code;
         }
+    }
+}
+
+fn pump_pair_no_cli_poll(
+    ep_c:   quic::QuicEndpoint&,
+    ep_s:   quic::QuicEndpoint&,
+    st_s:   QadNatStats&,
+    now_ns: u64&,
+) {
+    var pkt:     u8[..1500] = [];
+    var tx_ip:   u8[..64]   = [];
+    var tx_port: u16        = 0;
+    for _ in 12 {
+        var moved = false;
+        while quic::quic_endpoint_poll_transmit(ep_c, now_ns, pkt, tx_ip, tx_port) {
+            moved = true;
+            let _ = quic::quic_endpoint_feed_datagram(ep_s, pkt[..], "127.0.0.1", 5001, now_ns);
+        }
+        while quic::quic_endpoint_poll_transmit(ep_s, now_ns, pkt, tx_ip, tx_port) {
+            moved = true;
+            let _ = quic::quic_endpoint_feed_datagram(ep_c, pkt[..], "127.0.0.2", 5002, now_ns);
+        }
+        drain_qad_events(ep_s, st_s, true);
+        now_ns += 5000000;
+        if !moved { break; }
     }
 }
 
@@ -272,11 +302,100 @@ fn test_live_endpoint_qad_and_nat_exchange() {
     assert(quic::quic_endpoint_probe_path(ep_c, cid_c, "127.0.0.3", 5003));
     pump_pair_qad(ep_c, st_c, ep_s, st_s, now_ns, "127.0.0.99", 5999, "127.0.0.3", 5003);
     assert(st_c.migrated >= 1);
+
+    // Coalesce repeated unpolled OBSERVED_ADDRESS updates & cap per-connection NAT events at 16.
+    st_c.obs_count = 0;
+    assert(quic::quic_endpoint_send_observed_address(ep_s, st_s.srv_cid, 10, "198.51.100.42", 55443));
+    pump_pair_no_cli_poll(ep_c, ep_s, st_s, now_ns);
+    assert(quic::quic_endpoint_send_observed_address(ep_s, st_s.srv_cid, 11, "198.51.100.42", 55444));
+    pump_pair_no_cli_poll(ep_c, ep_s, st_s, now_ns);
+    drain_qad_events(ep_c, st_c, false);
+    assert(st_c.obs_count == 1 && st_c.obs_seq == 11 && st_c.obs_port == 55444);
+
+    st_c.rem_count = 0;
+    for b in 3 {
+        for j in 8 {
+            let seq_n = ((b * 8 + j) + 100) as u64;
+            assert(quic::quic_endpoint_send_remove_address(ep_s, st_s.srv_cid, seq_n));
+        }
+        pump_pair_no_cli_poll(ep_c, ep_s, st_s, now_ns);
+    }
+    drain_qad_events(ep_c, st_c, false);
+    assert(st_c.rem_count == 16);
+
+    // Draining restored quota: another REMOVE_ADDRESS now delivers cleanly.
+    assert(quic::quic_endpoint_send_remove_address(ep_s, st_s.srv_cid, 999));
+    pump_pair_qad(ep_c, st_c, ep_s, st_s, now_ns, "127.0.0.1", 5001, "127.0.0.3", 5003);
+    assert(st_c.rem_count == 17 && st_c.rem_seq == 999);
+}
+
+fn test_unnegotiated_qad_and_nat_rejected() {
+    let seed_c: u8[32] = [0x3A; 32];
+    let seed_s: u8[32] = [0x4B; 32];
+    var spki_c: u8[44] = [0; 44];
+    var spki_s: u8[44] = [0; 44];
+    make_rpk_spki(seed_c, spki_c);
+    make_rpk_spki(seed_s, spki_s);
+
+    var cfg_c = quic::QuicEndpointConfig {
+        accept_incoming:           false,
+        max_conns:                 4,
+        idle_timeout_ms:           5000,
+        enable_address_discovery:  false,
+        nat_traversal_concurrency: 0,
+        ..
+    };
+    var cfg_s = quic::QuicEndpointConfig {
+        accept_incoming:           true,
+        max_conns:                 4,
+        idle_timeout_ms:           5000,
+        enable_address_discovery:  true,
+        address_discovery_mode:    2,
+        nat_traversal_concurrency: 4,
+        default_creds: quic::QuicEndpointCreds {
+            kind:        quic::QuicEndpointCredsKind.Rpk,
+            priv_seed:   seed_s,
+            client_auth: tls::QuicClientAuthMode.RequireRawPublicKey,
+            ..
+        },
+        ..
+    };
+    assert(cfg_s.alpn_wire.try_set(ALPN_IROH_QAD) && cfg_s.default_creds.spki_der.try_set(spki_s[..]));
+
+    var ep_c, ok_c = quic::quic_endpoint_open(cfg_c);
+    var ep_s, ok_s = quic::quic_endpoint_open(cfg_s);
+    assert(ok_c && ok_s);
+    defer quic::quic_endpoint_close(ep_c);
+    defer quic::quic_endpoint_close(ep_s);
+
+    var tls_cli = tls::ClientHandshakeConfig {
+        sni_mode:         tls::TlsSniMode.Omit,
+        server_cert_type: tls::CertificateType.RawPublicKey,
+        client_cert_type: tls::CertificateType.RawPublicKey,
+        verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyMatch,
+        client_priv_seed: seed_c,
+        ..
+    };
+    assert(tls_cli.client_cert_der.try_set(spki_c[..]) && tls_cli.expected_peer_spki.try_set(spki_s[..]));
+
+    var now_ns: u64 = 2000000000;
+    let cid_c, ok_d = quic::quic_endpoint_dial(ep_c, "127.0.0.2", 5002, ALPN_IROH_QAD, tls_cli, now_ns);
+    assert(ok_d && cid_c > 0);
+    var st_c = QadNatStats { .. };
+    var st_s = QadNatStats { .. };
+    pump_pair_qad(ep_c, st_c, ep_s, st_s, now_ns);
+    assert(st_c.cli_hs && st_s.srv_hs && !st_c.closed);
+
+    assert(quic::quic_endpoint_send_observed_address(ep_s, st_s.srv_cid, 1, "198.51.100.42", 55443));
+    pump_pair_qad(ep_c, st_c, ep_s, st_s, now_ns);
+    assert(st_c.closed && st_c.close_err == rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+    assert(st_c.obs_count == 0);
 }
 
 fn main() {
     test_tp_qad_and_n0_nat_codecs();
     test_frame_wire_codecs();
     test_live_endpoint_qad_and_nat_exchange();
+    test_unnegotiated_qad_and_nat_rejected();
     print("CHECK_QUIC_QAD_NAT_OK\n");
 }
