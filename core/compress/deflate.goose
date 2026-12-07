@@ -1511,22 +1511,18 @@ fn inflate_with_dict_limit<B>(
 // ---- dynamic huffman builder (moffat-katajainen in-place algorithm) --------
 
 struct SymFreq {
-    key: i32 = 0,
+    key: i64 = 0,
     sym: i32 = 0,
 }
 
-// In-place minimum redundancy code length calculation (Alistair Moffat & Jyrki Katajainen, 1996).
-fn calculate_minimum_redundancy(A: SymFreq[:], n: i32) {
-    if n <= 0 { return; }
-    if n == 1 {
-        A[0].key = 1;
-        return;
-    }
+fn mofkat_reduce_trees(A: SymFreq[:], n64: i64) {
+    guard n64 >= 2 && n64 <= A.len else { return; }
     A[0].key += A[1].key;
-    var root: i32 = 0;
-    var leaf: i32 = 2;
-    for next_idx in 1..(n - 1) {
-        if leaf >= n || A[root].key < A[leaf].key {
+    var root: i64 = 0;
+    var leaf: i64 = 2;
+    for next_idx in 1..(n64 - 1) {
+        guard root >= 0 && root < next_idx && leaf >= 2 else { return; }
+        if leaf >= n64 || A[root].key < A[leaf].key {
             A[next_idx].key = A[root].key;
             A[root].key = next_idx;
             root++;
@@ -1534,7 +1530,7 @@ fn calculate_minimum_redundancy(A: SymFreq[:], n: i32) {
             A[next_idx].key = A[leaf].key;
             leaf++;
         }
-        if leaf >= n || (root < next_idx && A[root].key < A[leaf].key) {
+        if leaf >= n64 || (root < next_idx && A[root].key < A[leaf].key) {
             A[next_idx].key += A[root].key;
             A[root].key = next_idx;
             root++;
@@ -1543,24 +1539,30 @@ fn calculate_minimum_redundancy(A: SymFreq[:], n: i32) {
             leaf++;
         }
     }
-    A[n - 2].key = 0;
-    var back_idx = n - 3;
+    A[n64 - 2].key = 0;
+}
+
+fn mofkat_assign_depths(A: SymFreq[:], n64: i64) {
+    guard n64 >= 2 && n64 <= A.len else { return; }
+    var back_idx = n64 - 3;
     while back_idx >= 0 {
         let parent = A[back_idx].key;
+        guard parent >= 0 && parent < A.len else { return; }
         A[back_idx].key = A[parent].key + 1;
         back_idx--;
     }
-    var avbl: i32 = 1;
-    var used: i32 = 0;
-    var dpth: i32 = 0;
-    root = n - 2;
-    var next_slot = n - 1;
+    var avbl: i64 = 1;
+    var used: i64 = 0;
+    var dpth: i64 = 0;
+    var root = n64 - 2;
+    var next_slot = n64 - 1;
     while avbl > 0 {
         while root >= 0 && A[root].key == dpth {
             used++;
             root--;
         }
         while avbl > used {
+            guard next_slot >= 0 && next_slot < A.len else { return; }
             A[next_slot].key = dpth;
             next_slot--;
             avbl--;
@@ -1569,6 +1571,18 @@ fn calculate_minimum_redundancy(A: SymFreq[:], n: i32) {
         dpth++;
         used = 0;
     }
+}
+
+// In-place minimum redundancy code length calculation (Alistair Moffat & Jyrki Katajainen, 1996).
+fn calculate_minimum_redundancy(A: SymFreq[:], n: i32) {
+    let n64 = n as i64;
+    guard n64 > 0 && n64 <= A.len else { return; }
+    if n64 == 1 {
+        A[0].key = 1;
+        return;
+    }
+    mofkat_reduce_trees(A, n64);
+    mofkat_assign_depths(A, n64);
 }
 
 // Limits canonical Huffman code table max code size to max_code_size (<= 15 bits).
@@ -1649,6 +1663,7 @@ fn build_huffman_codes(
     }
     if syms.len == 1 {
         let s = syms[0].sym as i64;
+        guard s >= 0 && s < code_lens.len && s < codes.len else { return; }
         code_lens[s] = 1;
         codes[s] = 0;
         return;
@@ -2642,13 +2657,15 @@ fn lz77_find_matches_dict(
 fn calc_fixed_bits_from_counts(lit_count: const i32[288]&, dist_count: const i32[32]&) -> i64 {
     var bits: i64 = 3;
     for s in 257 {
-        bits += lit_count[s] * FIXED_LIT_LEN[s];
+        bits += (lit_count[s] as i64) * FIXED_LIT_LEN[s];
     }
     for k in 29 {
-        bits += lit_count[257 + k] * (FIXED_LIT_LEN[257 + k] + LENS_EXTRA[k]);
+        let len_bits: i64 = (FIXED_LIT_LEN[257 + k] as i64) + LENS_EXTRA[k];
+        bits += lit_count[257 + k] * len_bits;
     }
     for d in 30 {
-        bits += dist_count[d] * (5 + DISTS_EXTRA[d]);
+        let dist_bits: i64 = 5 + (DISTS_EXTRA[d] as i64);
+        bits += dist_count[d] * dist_bits;
     }
     return bits;
 }
@@ -2674,11 +2691,13 @@ fn calc_dynamic_bit_cost_from_counts(
         dyn_bits += (lit_count[s] as i64) * dyn_lit_lens[s];
     }
     for k in 29 {
-        dyn_bits += lit_count[257 + k] * ((dyn_lit_lens[257 + k] as i64) + LENS_EXTRA[k]);
+        let len_bits: i64 = (dyn_lit_lens[257 + k] as i64) + LENS_EXTRA[k];
+        dyn_bits += lit_count[257 + k] * len_bits;
     }
     if has_dists {
         for d in 30 {
-            dyn_bits += dist_count[d] * ((dyn_dist_lens[d] as i64) + DISTS_EXTRA[d]);
+            let dist_bits: i64 = (dyn_dist_lens[d] as i64) + DISTS_EXTRA[d];
+            dyn_bits += dist_count[d] * dist_bits;
         }
     }
     return dyn_bits;
@@ -2911,29 +2930,21 @@ inline fn finalize_deflate_block<B>(
     return true;
 }
 
-fn deflate_block<B>(
-    src:             const u8[:],
-    out:             B&,
-    w:               BitWriter&,
-    level:           i32         = 6,
-    is_final:        bool        = true,
-    dict:            const u8[:] = "",
-    max_window_dist: i64         = 32768,
+// Bounds single-block LZ77/Huffman emission to 16 MiB so `i32` frequencies never wrap
+// (`lit_count`/`dist_count` < 2^31) and token scratch remains bounded on multi-GiB slices.
+const DEFLATE_MAX_LZ77_BLOCK_BYTES: i64 = 16777216;
+
+fn deflate_block_chunk<B>(
+    src:      const u8[:],
+    out:      B&,
+    w:        BitWriter&,
+    level:    i32,
+    is_final: bool,
+    dict:     const u8[:],
+    eff_dist: i64,
 ) -> bool {
-    if w.overflow { return false; }
     let out_mark = out.len;
     let saved_w = w;
-    let eff_dist = max(256, min(max_window_dist, 32768));
-
-    if level <= 0 {
-        emit_stored_blocks(src, out, w, is_final);
-        return finalize_deflate_block(true, out, out_mark, w, saved_w);
-    }
-    if level == 1 && dict.len == 0 && eff_dist >= 32768 {
-        let ok_l1 = deflate_fast_level1(src, out, w, is_final);
-        return finalize_deflate_block(ok_l1, out, out_mark, w, saved_w);
-    }
-
     let bfinal_bit: u32 = if is_final { 1 } else { 0 };
     var cfg = get_deflate_config(level);
     cfg.max_dist = eff_dist;
@@ -2962,7 +2973,10 @@ fn deflate_block<B>(
     };
     let pad_bits = ((8 - (((w.bit_count as! u32) + 3) & 7)) & 7) as i64;
     let chunk_overhead = mul_sat_i64(sub_sat_i64(num_chunks, 1), 40);
-    let stored_bits = add_sat_i64(add_sat_i64(pad_bits, 35), add_sat_i64(chunk_overhead, mul_sat_i64(src.len, 8)));
+    let stored_bits = add_sat_i64(
+        add_sat_i64(pad_bits, 35),
+        add_sat_i64(chunk_overhead, mul_sat_i64(src.len, 8)),
+    );
     let fixed_bits = calc_fixed_bits_from_counts(lit_count, dist_count);
 
     if level < 6 || src.len < 128 {
@@ -2979,6 +2993,59 @@ fn deflate_block<B>(
         bfinal_bit, stored_bits, fixed_bits, src, is_final,
     );
     return finalize_deflate_block(ok_dyn, out, out_mark, w, saved_w);
+}
+
+fn deflate_block<B>(
+    src:             const u8[:],
+    out:             B&,
+    w:               BitWriter&,
+    level:           i32         = 6,
+    is_final:        bool        = true,
+    dict:            const u8[:] = "",
+    max_window_dist: i64         = 32768,
+) -> bool {
+    if w.overflow { return false; }
+    let out_mark = out.len;
+    let saved_w = w;
+    let eff_dist = max(256, min(max_window_dist, 32768));
+
+    if level <= 0 {
+        emit_stored_blocks(src, out, w, is_final);
+        return finalize_deflate_block(true, out, out_mark, w, saved_w);
+    }
+    if level == 1 && dict.len == 0 && eff_dist >= 32768 && src.len <= DEFLATE_MAX_LZ77_BLOCK_BYTES {
+        let ok_l1 = deflate_fast_level1(src, out, w, is_final);
+        return finalize_deflate_block(ok_l1, out, out_mark, w, saved_w);
+    }
+    if src.len <= DEFLATE_MAX_LZ77_BLOCK_BYTES {
+        return deflate_block_chunk(src, out, w, level, is_final, dict, eff_dist);
+    }
+
+    let src_len = src.len;
+    var pos: i64 = 0;
+    while pos < src_len {
+        let take = min(DEFLATE_MAX_LZ77_BLOCK_BYTES, src_len - pos);
+        let hist_back = min(pos, eff_dist);
+        let hist_start = pos - hist_back;
+        let end_pos = pos + take;
+        guard pos >= 0 && hist_start >= 0 && hist_start <= pos && pos < end_pos
+            && end_pos <= src.len else {
+            return finalize_deflate_block(false, out, out_mark, w, saved_w);
+        }
+        let chunk_final = is_final && (end_pos == src_len);
+        let chunk_dict = if pos == 0 {
+            dict
+        } else {
+            src[hist_start..pos]
+        };
+        guard deflate_block_chunk(
+            src[pos..end_pos], out, w, level, chunk_final, chunk_dict, eff_dist,
+        ) else {
+            return finalize_deflate_block(false, out, out_mark, w, saved_w);
+        }
+        pos = end_pos;
+    }
+    return true;
 }
 
 // Compresses src into out using RFC 1951 Deflate.

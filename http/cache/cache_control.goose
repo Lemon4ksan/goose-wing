@@ -188,26 +188,45 @@ fn parse_delta_seconds(raw_val: const u8[:]) -> i32, bool {
 
 // ---- cache-control string parser -------------------------------------------
 
+inline fn has_unclosed_quote_cc(s: const u8[:]) -> bool {
+    var in_q = false;
+    var esc = false;
+    for b in s {
+        if esc { esc = false; continue; }
+        if in_q && b == '\\' { esc = true; continue; }
+        if b == '"' { in_q = !in_q; }
+    }
+    return in_q;
+}
+
+// Finds the comma separator ending the next directive in `rem`. If an unclosed
+// double quote swallows the remainder of the header, falls back to plain ','.
+inline fn split_cache_control_directive(rem: const u8[:]) -> const u8[:], const u8[:] {
+    var tok_len = rem.find_unquoted_byte(',');
+    if tok_len >= rem.len && has_unclosed_quote_cc(rem) {
+        let plain_comma = rem.index_of_byte(',');
+        if plain_comma >= 0 { tok_len = plain_comma; }
+    }
+    guard tok_len >= 0 && tok_len < rem.len else {
+        return rem.trim_lws(), "";
+    }
+    let next_start = tok_len + 1;
+    return rem[..tok_len].trim_lws(), rem[next_start..];
+}
+
 // Parses a single Cache-Control header line or comma-separated token stream.
 //
 // Example:
 //   raw = "max-age=3600, no-transform"
 //   populates cc.max_age=3600, sets CC_NO_TRANSFORM flag
 fn parse_cache_control_str(raw: const u8[:], cc: CacheControl&, ignore_cargo_cult: bool = true) {
-    var cursor: i64 = 0;
-    let len = raw.len;
+    var rem = raw;
+    while rem.len > 0 {
+        rem = rem.trim_start_bytes(" \t,");
+        guard rem.len > 0 else { break; }
 
-    while cursor < len {
-        let rem = raw[cursor..];
-        let trimmed_lead = rem.trim_start_bytes(" \t,");
-        cursor += rem.len - trimmed_lead.len;
-        guard cursor < len else { break; }
-
-        let rem_from_cursor = raw[cursor..];
-        let token_end = cursor + rem_from_cursor.find_unquoted_byte(',');
-
-        let directive_slice = raw[cursor..token_end].trim_lws();
-        cursor = token_end + 1;
+        let directive_slice, next_rem = split_cache_control_directive(rem);
+        rem = next_rem;
         guard directive_slice.len > 0 else { continue; }
 
         let name_raw, val_raw, has_eq = directive_slice.split_once_byte('=');

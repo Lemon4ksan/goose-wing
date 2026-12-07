@@ -192,11 +192,12 @@ fn fill_pool_with_64_active_slots(pool: net::StreamPool&) {
         net::TlsAndDnsPolicy { .. },
     );
     for i in 64 {
+        var dummy_tp: net::Transport = net::Transport.Mock { route_idx: 0, cursor: 0 };
         let cid = net::register_connection(
             pool,
             dummy_key,
             net::NegotiatedProtocol.Http11,
-            net::Transport.Mock { route_idx: 0, cursor: 0 },
+            dummy_tp,
             "",
             1,
             1000 + i,
@@ -832,11 +833,12 @@ fn test_upstream_tls_exchange_and_overflow() {
 
     // Pre-register an idle pooled entry for 10.0.0.2 sharing the same (port, sni_host);
     // 127.0.0.1 MUST NOT collide with or reuse 10.0.0.2's pooled socket.
+    var other_tp: net::Transport = net::Transport.Mock { route_idx: 0, cursor: 0 };
     let other_cid = net::register_connection(
         pool,
         k_other,
         net::NegotiatedProtocol.Http11,
-        net::Transport.Mock { route_idx: 0, cursor: 0 },
+        other_tp,
         "",
         1,
         1000000000,

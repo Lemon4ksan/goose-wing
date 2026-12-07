@@ -1045,7 +1045,9 @@ inline fn reactor_try_start_async_tls_hs(
         reactor_init_slot_record(table, leftover_pool, client_fd, slot, timer_wheel, hdr_sec);
         table.tls_hs_map[slot] = REACTOR_TLS_HS_WAIT_SNI;
         arm_slot_phase_deadline(table, slot, now_ms, server.tls_handshake_timeout_ms);
-        net::reactor_bind_slot_backend(server::g_reactor_accel, slot, client_fd);
+        if !net::reactor_bind_slot_backend(server::g_reactor_accel, slot, client_fd) {
+            reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        }
         return true;
     }
 
@@ -1066,7 +1068,9 @@ inline fn reactor_try_start_async_tls_hs(
         reactor_init_slot_record(table, leftover_pool, client_fd, slot, timer_wheel, hdr_sec);
         table.tls_hs_map[slot] = hs_idx;
         arm_slot_phase_deadline(table, slot, now_ms, server.tls_handshake_timeout_ms);
-        net::reactor_bind_slot_backend(server::g_reactor_accel, slot, client_fd);
+        if !net::reactor_bind_slot_backend(server::g_reactor_accel, slot, client_fd) {
+            reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        }
         return true;
     }
     server::g_default_reactor.tls_hs_in_use[hs_idx as i64] = false;

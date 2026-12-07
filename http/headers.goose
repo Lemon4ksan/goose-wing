@@ -2028,7 +2028,7 @@ fn is_hop_by_hop_header_name(name: const u8[:]) -> bool {
     return name.eq_ascii_fold("proxy-connection");
 }
 
-const PROTECTED_E2E_HEADER_NAMES: const u8[:][60] = [
+const PROTECTED_E2E_HEADER_NAMES: const u8[:][65] = [
     "host", "content-length", "content-type", "authorization", "cookie",
     "set-cookie", "set-cookie2", "origin", "referer", "vary",
     "cache-control", "date", "etag", "location", "content-encoding",
@@ -2044,7 +2044,8 @@ const PROTECTED_E2E_HEADER_NAMES: const u8[:][60] = [
     "x-authenticated-user", "x-api-key", "x-frame-options",
     "x-content-type-options", "x-csrf-token", "x-xsrf-token",
     "x-request-id", "strict-transport-security", "x-webkit-csp",
-    "cache-groups", "cache-group-invalidation",
+    "cache-groups", "cache-group-invalidation", "age", "expires",
+    "last-modified", "cdn-cache-control", "no-vary-search",
 ];
 
 // RFC 9110 Section 7.6.1: Protects framing, security, and forwarding headers

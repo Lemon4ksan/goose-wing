@@ -280,7 +280,7 @@ fn test_pool_and_connection() {
         net::TlsAndDnsPolicy { .. },
     );
 
-    let t = net::Transport.Mock { route_idx: 42, cursor: 100 };
+    var t: net::Transport = net::Transport.Mock { route_idx: 42, cursor: 100 };
     let cid = net::register_connection(
         pool,
         key,

@@ -370,6 +370,8 @@ fn freshen_cached_entry_304(
     resp:                 const Response&,
     ts:                   const CacheTimestamps&,
     req_headers:          const HeaderMap& = HeaderMap { .. },
+    expected_url:         const u8[:]      = "",
+    method:               const u8[:]      = "",
 ) -> ResponseDecision {
     var dec = ResponseDecision { .. };
     guard revalidate_entry_idx >= 0 && revalidate_entry_idx < cache.entries.len else {
@@ -379,7 +381,8 @@ fn freshen_cached_entry_304(
     }
 
     var entry = &cache.entries[revalidate_entry_idx];
-    guard entry.is_valid && !entry.security_zeroed else {
+    let hint_url = if expected_url.len > 0 { expected_url } else { resp.effective_url[..] };
+    guard http_internal::matches_revalidated_entry(entry, req_headers, hint_url, method) else {
         dec.kind = ResponseDecisionKind.PassThrough;
         dec.response = copy(resp);
         return dec;
@@ -459,7 +462,9 @@ fn on_response(
     }
 
     if resp.status_code == 304 {
-        dec = cache.freshen_cached_entry_304(revalidate_entry_idx, resp, ts, req.headers);
+        dec = cache.freshen_cached_entry_304(
+            revalidate_entry_idx, resp, ts, req.headers, writer_url, req.method[..],
+        );
         writer_stored = dec.kind == ResponseDecisionKind.FreshenAndReturn;
         return dec;
     }
@@ -529,17 +534,17 @@ fn check_invalidation(cache: Cache&, req: const Request&, resp: const Response&)
     };
     var count = cache.invalidate_matching_url(target_url);
 
-    let parsed_base, err_base = core::parse_url(target_url);
-    guard err_base == core::UrlParseError.None && parsed_base.valid else {
+    let parsed_base, base_is_rel, ok_base = http_internal::parse_cache_url_for_origin(target_url);
+    guard ok_base else {
         cache.total_invalidations += count;
         return count;
     }
     let base_orig = core::origin_from_url(parsed_base);
     count += http_internal::invalidate_target_if_same_origin(
-        cache, resp.header("Location"), parsed_base, base_orig,
+        cache, resp.header("Location"), parsed_base, base_orig, base_is_rel,
     );
     count += http_internal::invalidate_target_if_same_origin(
-        cache, resp.header("Content-Location"), parsed_base, base_orig,
+        cache, resp.header("Content-Location"), parsed_base, base_orig, base_is_rel,
     );
 
     // RFC 9875 §3: Cache-Group-Invalidation is scoped to the resolved origin (fail-closed otherwise).
@@ -684,9 +689,11 @@ fn store_response(
     guard http_internal::refresh_entry_vary_and_nvs(entry, resp_headers, req.headers) else { return false; }
     resp_headers.sanitize_for_storage(entry.headers, cache.options.shared, resp_cc);
     http_internal::populate_entry_validators(entry);
-    entry.url.append(canon_url);
-    entry.method.append(req.method[..]);
-    entry.body.append(resp.body[..]);
+    guard entry.url.try_set(canon_url) &&
+          entry.method.try_set(req.method[..]) &&
+          entry.body.try_set(resp.body[..]) else {
+        return false;
+    }
     return http_internal::upsert_scalable_cache_entry(cache, entry, req.headers);
 }
 

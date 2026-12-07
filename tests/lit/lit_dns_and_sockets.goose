@@ -702,11 +702,11 @@ fn run_05_verify_net_audit() {
     var up_pool = net::UpstreamPool { .. };
     var ep = net::OriginEndpoint { port: 8080, .. };
     ep.host.append("10.0.0.1");
-    assert(net::register_upstream_conn(up_pool, 0, ep, 111, 222));
+    assert(net::register_upstream_conn(up_pool, 105, ep, 111, 222));
     let acq_fd, acq_ok = net::acquire_upstream_conn(up_pool, ep, 111, 222);
-    assert(acq_ok && acq_fd == 0);
+    assert(acq_ok && acq_fd == 105);
     // Delivering EPOLLRDHUP while in_use == true must NOT evict the active entry while borrowed
-    let _ = net::notify_upstream_epoll_events(up_pool, 0, net::EPOLLRDHUP);
+    let _ = net::notify_upstream_epoll_events(up_pool, 105, net::EPOLLRDHUP);
     assert(up_pool.entries[0].in_use && up_pool.entries[0].healthy);
 
     // Case-insensitive pool_key_hash when PoolKey constructed with mixed-case host
@@ -901,7 +901,7 @@ fn run_05_verify_net_audit() {
     let trunc_route: const u8[3] = [0x04, 10, 0];
     let _, ok_trunc_route = net::decode_route_advertisement_capsule(trunc_route[..]);
     assert(!ok_trunc_route);
-    var tun_assigned = net::new_connect_udp_tunnel("https://proxy.org", "1.1.1.1", 53);
+    var tun_assigned = net::new_connect_ip_tunnel("https://proxy.org");
     tun_assigned.state = net::MasqueTunnelState.Established;
     tun_assigned.assigned_ip.append("192.168.1.100");
     tun_assigned.assigned_prefix_len = 24;

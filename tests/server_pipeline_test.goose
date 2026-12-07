@@ -1296,7 +1296,7 @@ fn test_server_audit_regressions(t: lit::T&) {
     t.run("6. Peer IP extraction, Reactor H2 persistence, TLS reactor & HTTP/3 server") { sub =>
         var peer_ip: u8[..64] = [];
         net::tcp_get_peer_ip(-1, peer_ip);
-        sub.assert_eq(peer_ip[..], "127.0.0.1", "tcp_get_peer_ip fallback for invalid fd");
+        sub.assert_eq(peer_ip[..], "", "tcp_get_peer_ip clears out_ip on invalid fd");
 
         var server = server::new_http_server("127.0.0.1", 8080);
         server::add_get_route(server, "/h3-check", 2001);

@@ -1478,7 +1478,7 @@ fn test_rfc6724_and_hev3_interleaving(t: lit::T&) {
         list.push(net::new_dns_candidate(net::AddressFamily.IPv4, "198.51.100.1", 443));
 
         var proto_interleaved: net::DnsCandidate[..32] = [];
-        net::interleave_protocols_hev3(list[..], proto_interleaved);
+        sub.assert_true(net::interleave_protocols_hev3(list[..], proto_interleaved), "interleave_protocols_hev3 ok");
 
         sub.assert_eq(proto_interleaved.len, 4, "4 protocol attempts generated (QUIC + TCP for both)");
         sub.assert_true(proto_interleaved[0].l4_proto == net::L4Protocol.QuicUdp, "Attempt 0 is QUIC/UDP IPv6");

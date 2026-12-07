@@ -79,6 +79,7 @@ fn parse_altsvc_params(params_part: const u8[:], ep: http::AltSvcEndpoint&) -> b
     var rem = trimmed[1..];
     while rem.len > 0 {
         let semi_idx = rem.find_unquoted_byte(';');
+        guard semi_idx >= 0 && semi_idx <= rem.len else { return false; }
         let p_trim = rem[..semi_idx].trim_lws();
         guard p_trim.len > 0 && parse_altsvc_param(p_trim, ep) else { return false; }
         if semi_idx >= rem.len {
@@ -91,20 +92,22 @@ fn parse_altsvc_params(params_part: const u8[:], ep: http::AltSvcEndpoint&) -> b
 }
 
 // Validates host component in Alt-Svc authority (RFC 7838 §3 & RFC 3986 §3.2.2).
-// Bracketed IPv6 literals must start with '[', end with ']', and contain no interior brackets;
-// non-bracketed hostnames must not contain ':' or brackets.
+// Bracketed IPv6 literals must validate under RFC 3986; unbracketed hosts only permit reg-name DNS/IPv4 bytes.
 inline fn is_valid_altsvc_host(host_part: const u8[:]) -> bool {
     guard host_part.len > 0 else { return true; }
     if host_part[0] == '[' {
-        let last_idx = core::sub_sat_i64(host_part.len, 1);
-        guard host_part.len >= 3 && host_part[last_idx] == ']' else { return false; }
+        guard host_part.len >= 3 else { return false; }
+        let last_idx = host_part.len - 1;
+        guard host_part[last_idx] == ']' else { return false; }
         let inner = host_part[1..last_idx];
-        guard inner.index_of_byte('[') < 0 && inner.index_of_byte(']') < 0 else { return false; }
-        return inner.index_of_byte(':') >= 0;
+        let _, ok_v6 = core::parse_ipv6_octets(inner);
+        return ok_v6;
     }
-    return host_part.index_of_byte(':') < 0 &&
-           host_part.index_of_byte('[') < 0 &&
-           host_part.index_of_byte(']') < 0;
+    for b in host_part {
+        let ok_ch = core::is_ascii_alphanumeric(b) || b == '.' || b == '-' || b == '_';
+        guard ok_ch else { return false; }
+    }
+    return true;
 }
 
 inline fn is_upper_hex_digit(b: u8) -> bool {
@@ -567,6 +570,25 @@ fn apply_targeted_sf_entry(e: const http::SfDictEntry&, cc: http::CacheControl&)
     return true;
 }
 
+inline fn collect_nonempty_header_combined<B>(
+    map:         const http::HeaderMap&,
+    header_name: const u8[:],
+    out:         B&,
+) -> bool {
+    out.clear();
+    for &entry in map.entries {
+        guard entry.reserved == http::HEADER_SRC_STACK else { continue; }
+        guard http::entry_name(map, entry).eq_ascii_fold(header_name) else { continue; }
+        let val = http::entry_value(map, entry).trim_lws();
+        guard !is_empty_or_whitespace_value(val) else { continue; }
+        if out.len > 0 {
+            guard out.try_append(", ") else { return false; }
+        }
+        guard out.try_append(val) else { return false; }
+    }
+    return out.len > 0;
+}
+
 // RFC 9213 Section 2.1: Syntax - Parse targeted header as RFC 8941 SF Dictionary and ignore field on parse error.
 //
 // Example:
@@ -577,9 +599,9 @@ fn parse_named_cache_control(
     header_name: const u8[:],
     cc:          http::CacheControl&,
 ) -> bool {
-    guard map.get_header(header_name).len > 0 else { return false; }
+    guard http::has_header(map, header_name) else { return false; }
     var combined: u8[..2048] = [];
-    guard map.get_combined(header_name, combined, 2048) && !is_empty_or_whitespace_value(combined[..]) else {
+    guard collect_nonempty_header_combined(map, header_name, combined) else {
         return false;
     }
     var entries: http::SfDictEntry[..16] = [];

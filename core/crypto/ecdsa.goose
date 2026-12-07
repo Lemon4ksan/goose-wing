@@ -176,6 +176,7 @@ fn p256_point_add(p1: P256Point, p2: P256Point) -> P256Point {
 }
 
 fn p256_scalar_mul(pt: P256Point, scalar: U256) -> P256Point {
+    defer secure_scrub_stack();
     let ep, ok = p256_point_to_ec(pt);
     guard ok else { return P256Point { infinity: true, .. }; }
     return ec_to_p256_point(bignum::ec_mul(C_P256, scalar.v[..], ep));
@@ -223,6 +224,7 @@ fn ecdsa_p256_encode_der_sig(raw_sig: const u8[64]&, out: u8[..72]&) -> bool {
 
 // Derives the 65-byte uncompressed SEC1 public key (`0x04 || X || Y`) from a 32-byte P-256 private scalar.
 fn ecdsa_p256_public_key(priv_key: const u8[32]&) -> u8[65] {
+    defer secure_scrub_stack();
     var out: u8[65] = [0; 65];
     var reduced, ok_r = u256_reduce_order_bytes(priv_key);
     defer secure_zeroize_32(reduced);
@@ -230,13 +232,13 @@ fn ecdsa_p256_public_key(priv_key: const u8[32]&) -> u8[65] {
     if native_p256_pubkey(reduced[..], out[..]) > 0 {
         return out;
     }
-    defer secure_scrub_stack();
     let _ = bignum::ec_public_key_into(C_P256, reduced[..], out[..]);
     return out;
 }
 
 // Computes an RFC 8446 Section 4.2.8.2 NIST P-256 (secp256r1) ECDH 32-byte shared secret.
 fn p256_ecdh_shared_secret(priv_key: const u8[32]&, peer_pub: const u8[:]) -> u8[32], bool {
+    defer secure_scrub_stack();
     var out: u8[32] = [0; 32];
     guard peer_pub.len == 65 && peer_pub[0] == 0x04 else { return out, false; }
     var reduced, ok_r = u256_reduce_order_bytes(priv_key);
@@ -245,13 +247,13 @@ fn p256_ecdh_shared_secret(priv_key: const u8[32]&, peer_pub: const u8[:]) -> u8
     let rc = native_p256_ecdh(reduced[..], peer_pub, out[..]);
     if rc > 0 { return out, true; }
     if rc < 0 { return out, false; }
-    defer secure_scrub_stack();
     let ok = bignum::ecdh_shared_into(C_P256, reduced[..], peer_pub, out[..]);
     return out, ok;
 }
 
 // Deterministic RFC 6979 ECDSA P-256 SHA-256 signature generation returning 64-byte `r || s`.
 fn ecdsa_p256_sign(priv_key: const u8[32]&, message: const u8[:]) -> u8[64] {
+    defer secure_scrub_stack();
     var out: u8[64] = [0; 64];
     var reduced, ok_r = u256_reduce_order_bytes(priv_key);
     defer secure_zeroize_32(reduced);
@@ -259,7 +261,6 @@ fn ecdsa_p256_sign(priv_key: const u8[32]&, message: const u8[:]) -> u8[64] {
     if native_p256_ecdsa_sign(reduced[..], message, out[..]) > 0 {
         return out;
     }
-    defer secure_scrub_stack();
     let _ = bignum::ecdsa_sign_into(C_P256, reduced[..], message, out[..]);
     return out;
 }
@@ -449,6 +450,7 @@ fn p384_point_add(p1: P384Point, p2: P384Point) -> P384Point {
 }
 
 fn p384_scalar_mul(pt: P384Point, scalar: U384) -> P384Point {
+    defer secure_scrub_stack();
     let ep, ok = p384_point_to_ec(pt);
     guard ok else { return P384Point { infinity: true, .. }; }
     return ec_to_p384_point(bignum::ec_mul(C_P384, scalar.v[..], ep));

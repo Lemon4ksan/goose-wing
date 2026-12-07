@@ -14,6 +14,7 @@ import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 namespace client = wing_client;
 namespace core = wing_core;
 namespace grpc = wing_grpc;
+namespace grpc_internal = wing_grpc_internal;
 namespace http = wing_http;
 namespace rfc = wing_rfc;
 namespace wire = wing_wire;
@@ -1428,6 +1429,25 @@ fn test_grpc_stream_truncation_and_status(t: lit::T&) {
         var resp = grpc::Response { .. };
         let ok = grpc::parse_unary_response(hdrs, trls, trunc_body[..], false, resp);
         sub.assert_false(ok, "Truncated gRPC body < 5 bytes MUST return false");
+    };
+
+    t.run("#315/#316: client stream bounds and append_decompressed_stream_span capacity") { sub =>
+        var reader = grpc::ClientStreamReader { .. };
+        reader.wire.append("abcd");
+        let _ = reader.spans.try_push(grpc::MessageSpan { offset: 0xFFFFFFFE as u32, len: 10, compressed: false });
+        sub.assert_bytes_eq(grpc::get_client_stream_message(reader, 0), "");
+
+        var ctx = grpc::ServerContext { .. };
+        var res = http::Response { .. };
+        var new_wire:  u8[>..]                 = [];
+        var new_spans: grpc::MessageSpan[..32] = [];
+        for _ in 32 {
+            let _ = new_spans.try_push(grpc::MessageSpan { .. });
+        }
+        let ok_full = grpc_internal::append_decompressed_stream_span(
+            "ab", grpc::MessageSpan { offset: 0, len: 2, compressed: false }, 1024, ctx, res, new_wire, new_spans,
+        );
+        sub.assert_false(ok_full, "Full 32-span table MUST fail loudly instead of silently dropping frames");
     };
 }
 

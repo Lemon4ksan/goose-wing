@@ -16,8 +16,14 @@
 #include <string.h>
 
 #if defined(_WIN32)
-#include <malloc.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #endif
+#include <malloc.h>
+#include <windows.h>
+#endif
+
+#include "handle_table.h"
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #define WING_ALIGN_CACHE __declspec(align(128))
@@ -48,6 +54,23 @@ typedef struct {
     uint32_t mask;
     uint64_t *buffer;
 } wing_spsc_ring_t;
+
+#define WING_SPSC_MAX_SLOTS 4096u
+static wing_hslot_t g_spsc_slots[WING_SPSC_MAX_SLOTS];
+static wing_htable_t g_spsc_table = {WING_HT_LOCK_INIT, WING_SPSC_MAX_SLOTS, 1u, 0u, g_spsc_slots};
+
+static void spsc_free_ring(wing_spsc_ring_t *ring) {
+    if (!ring) return;
+    if (ring->buffer) {
+        free(ring->buffer);
+        ring->buffer = NULL;
+    }
+#if defined(_WIN32)
+    _aligned_free(ring);
+#else
+    free(ring);
+#endif
+}
 
 static inline uint64_t spsc_load_relaxed(const volatile uint64_t *p) {
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -140,70 +163,74 @@ int32_t wing_spsc_create(uint32_t min_capacity, uint64_t *out_handle, uint32_t *
     ring->head = 0;
     ring->cached_tail = 0;
 
-    *out_handle = (uint64_t)(uintptr_t)ring;
+    uint64_t h = wing_ht_insert(&g_spsc_table, ring);
+    if (h == 0) {
+        spsc_free_ring(ring);
+        return -4;
+    }
+
+    *out_handle = h;
     *out_capacity = cap;
     return 0;
 }
 
 void wing_spsc_destroy(uint64_t handle) {
-    if (handle == 0) return;
-    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)(uintptr_t)handle;
+    wing_hslot_t *slot = NULL;
+    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)wing_ht_take_for_close(&g_spsc_table, handle, &slot);
     if (!ring) return;
-
-    if (ring->buffer) {
-        free(ring->buffer);
-        ring->buffer = NULL;
-    }
-#if defined(_WIN32)
-    _aligned_free(ring);
-#else
-    free(ring);
-#endif
+    spsc_free_ring(ring);
+    wing_ht_finish_close(slot);
 }
 
 int32_t wing_spsc_push(uint64_t handle, uint64_t value) {
     if (handle == 0) return -1;
-    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)(uintptr_t)handle;
-    if (!ring || !ring->buffer) return -2;
+    wing_hslot_t *slot = NULL;
+    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)wing_ht_acquire(&g_spsc_table, handle, &slot);
+    if (!ring || !ring->buffer) {
+        wing_ht_release(slot);
+        return -2;
+    }
 
     uint64_t tail = spsc_load_relaxed(&ring->tail);
     if (tail - ring->cached_head >= ring->capacity) {
         ring->cached_head = spsc_load_acquire(&ring->head);
         if (tail - ring->cached_head >= ring->capacity) {
+            wing_ht_release(slot);
             return -3; // Queue is full
         }
     }
 
     ring->buffer[tail & ring->mask] = value;
     spsc_store_release(&ring->tail, tail + 1);
-
+    wing_ht_release(slot);
     return 0; // Success
 }
 
 int32_t wing_spsc_pop(uint64_t handle, uint64_t *out_value) {
     if (handle == 0 || !out_value) return -1;
-    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)(uintptr_t)handle;
-    if (!ring || !ring->buffer) return -2;
+    wing_hslot_t *slot = NULL;
+    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)wing_ht_acquire(&g_spsc_table, handle, &slot);
+    if (!ring || !ring->buffer) {
+        wing_ht_release(slot);
+        return -2;
+    }
 
     uint64_t head = spsc_load_relaxed(&ring->head);
     if (head == ring->cached_tail) {
         ring->cached_tail = spsc_load_acquire(&ring->tail);
         if (head == ring->cached_tail) {
+            wing_ht_release(slot);
             return -3; // Queue is empty
         }
     }
 
     *out_value = ring->buffer[head & ring->mask];
     spsc_store_release(&ring->head, head + 1);
-
+    wing_ht_release(slot);
     return 0; // Success
 }
 
-uint32_t wing_spsc_count(uint64_t handle) {
-    if (handle == 0) return 0;
-    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)(uintptr_t)handle;
-    if (!ring) return 0;
-
+static uint32_t spsc_count_locked(const wing_spsc_ring_t *ring) {
     uint64_t head = spsc_load_acquire(&ring->head);
     uint64_t tail = spsc_load_acquire(&ring->tail);
     if (tail <= head) return 0;
@@ -212,11 +239,29 @@ uint32_t wing_spsc_count(uint64_t handle) {
     return (diff > (uint64_t)ring->capacity) ? ring->capacity : (uint32_t)diff;
 }
 
+uint32_t wing_spsc_count(uint64_t handle) {
+    if (handle == 0) return 0;
+    wing_hslot_t *slot = NULL;
+    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)wing_ht_acquire(&g_spsc_table, handle, &slot);
+    if (!ring) {
+        wing_ht_release(slot);
+        return 0;
+    }
+    uint32_t count = spsc_count_locked(ring);
+    wing_ht_release(slot);
+    return count;
+}
+
 uint32_t wing_spsc_available(uint64_t handle) {
     if (handle == 0) return 0;
-    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)(uintptr_t)handle;
-    if (!ring) return 0;
-
-    uint32_t count = wing_spsc_count(handle);
-    return (count < ring->capacity) ? (ring->capacity - count) : 0;
+    wing_hslot_t *slot = NULL;
+    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)wing_ht_acquire(&g_spsc_table, handle, &slot);
+    if (!ring) {
+        wing_ht_release(slot);
+        return 0;
+    }
+    uint32_t count = spsc_count_locked(ring);
+    uint32_t avail = (count < ring->capacity) ? (ring->capacity - count) : 0;
+    wing_ht_release(slot);
+    return avail;
 }

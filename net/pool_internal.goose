@@ -67,12 +67,8 @@ inline fn matches_upstream_partition(
 }
 
 inline fn close_upstream_entry_fd(entry: net::UpstreamConnEntry&) {
-    if entry.fd >= 0 {
-        if net::is_virtual_pipe_fd(entry.fd) {
-            net::virtual_fd_close(entry.fd);
-        } else {
-            net::tcp_close(entry.fd);
-        }
+    if entry.fd > 0 {
+        net::fd_close(entry.fd);
         entry.fd = -1;
     }
 }
@@ -160,8 +156,8 @@ fn launch_next_candidate_attempt(manager: net::AttemptManager&, now_ms: i64) -> 
     let cand = manager.pending_candidates[manager.current_attempt_idx];
     manager.current_attempt_idx = core::add_sat_i64(manager.current_attempt_idx, 1);
 
-    let aid = manager.next_id;
-    manager.next_id = core::add_sat_i64(aid, 1) as i32;
+    let aid = if manager.next_id > 0 { manager.next_id } else { 1 };
+    manager.next_id = if aid >= 0x7FFFFFFF { 1 } else { aid + 1 };
 
     var attempt = net::ConnectionAttempt {
         attempt_id:    aid,
@@ -182,42 +178,31 @@ fn launch_next_candidate_attempt(manager: net::AttemptManager&, now_ms: i64) -> 
     return true;
 }
 
-fn synthesize_nat64_candidate(manager: net::AttemptManager&) {
-    guard manager.pending_candidates.len < manager.pending_candidates.cap else { return; }
-    var v4_ip:   u8[..256] = [];
-    var v4_port: u16       = 443;
-    var v4_proto = net::L4Protocol.Tcp;
-    var v4_prec: i32 = 30;
-    var found_v4 = false;
-
+inline fn find_nat64_ipv4_seed(manager: const net::AttemptManager&) -> net::DnsCandidate, bool {
     for &c in manager.pending_candidates {
         if c.family == net::AddressFamily.IPv4 {
-            v4_ip.append(c.ip[..]);
-            v4_port = c.port;
-            v4_proto = c.l4_proto;
-            v4_prec = c.precedence;
-            found_v4 = true;
-            break;
+            return copy(c), true;
         }
     }
-    if !found_v4 {
-        for &att in manager.attempts {
-            if att.candidate.family == net::AddressFamily.IPv4 {
-                v4_ip.append(att.candidate.ip[..]);
-                v4_port = att.candidate.port;
-                v4_proto = att.candidate.l4_proto;
-                v4_prec = att.candidate.precedence;
-                found_v4 = true;
-                break;
-            }
+    for &att in manager.attempts {
+        if att.candidate.family == net::AddressFamily.IPv4 {
+            return copy(att.candidate), true;
         }
     }
+    return net::DnsCandidate { .. }, false;
+}
+
+fn synthesize_nat64_candidate(manager: net::AttemptManager&) {
+    guard manager.pending_candidates.len < manager.pending_candidates.cap else { return; }
+    let seed, found_v4 = find_nat64_ipv4_seed(manager);
+    let v4_port: u16 = if found_v4 { seed.port } else { 443 };
+    let v4_proto = if found_v4 { seed.l4_proto } else { net::L4Protocol.Tcp };
+    let v4_prec: i32 = if found_v4 { seed.precedence } else { 30 };
     var syn_ip: u8[..256] = [];
     if found_v4 {
-        syn_ip.append("64:ff9b::");
-        let _ = syn_ip.try_append(v4_ip[..]);
+        guard syn_ip.try_append("64:ff9b::") && syn_ip.try_append(seed.ip[..]) else { return; }
     } else {
-        syn_ip.append("64:ff9b::192.0.2.1");
+        guard syn_ip.try_append("64:ff9b::192.0.2.1") else { return; }
     }
     var nat64_cand = net::new_dns_candidate(
         net::AddressFamily.IPv6,

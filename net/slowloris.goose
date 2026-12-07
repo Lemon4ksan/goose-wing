@@ -54,6 +54,7 @@ fn feed_header_bytes(
     chunk:       const u8[:],
     now_mono_ns: i64,
 ) -> SlowlorisViolation {
+    if reader.poison_connection { return SlowlorisViolation.MaxHeaderBytesExceeded; }
     if reader.headers_complete { return SlowlorisViolation.None; }
 
     let elapsed_ns = core::ct_max_i64(0, core::sub_sat_i64(now_mono_ns, reader.header_read_start_ns));
@@ -82,10 +83,11 @@ fn feed_header_bytes(
     }
 
     // Count header lines and enforce ceiling
-    let newlines = chunk.count_byte('\n') as i32;
+    let newlines = chunk.count_byte('\n');
     if newlines > 0 {
-        reader.header_lines_count = core::add_sat_i64(reader.header_lines_count, newlines) as i32;
-        if reader.header_lines_count > reader.config.max_header_count {
+        let next_lines = core::add_sat_i64(reader.header_lines_count, newlines);
+        reader.header_lines_count = min(next_lines, 0x7FFFFFFF) as i32;
+        if next_lines > reader.config.max_header_count {
             reader.poison_connection = true;
             return SlowlorisViolation.MaxHeaderCountExceeded;
         }

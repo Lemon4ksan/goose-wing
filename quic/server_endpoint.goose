@@ -724,10 +724,23 @@ fn close_conn_with_error(
     }
 }
 
-fn apply_peer_transport_params_once(eslot: QuicSrvEndpointSlot&, cslot: QuicSrvConnSlot&, now_ns: u64) -> bool {
+fn apply_peer_transport_params_once(
+    eslot:          QuicSrvEndpointSlot&,
+    cslot:          QuicSrvConnSlot&,
+    allow_deferred: bool,
+    now_ns:         u64,
+) -> bool {
     guard !cslot.peer_tp_applied else { return true; }
     let raw_tp = tls::quic_tls_server_peer_tp(cslot.tls_srv);
-    guard raw_tp.len > 0 else { return true; }
+    if raw_tp.len == 0 {
+        guard allow_deferred else {
+            close_conn_with_error(
+                eslot, cslot, rfc::QUIC_ERR_TRANSPORT_PARAMETER, "missing transport params", false, now_ns,
+            );
+            return false;
+        }
+        return true;
+    }
     let tp, ok_tp = decode_transport_params(raw_tp, false);
     // RFC 9000 Section 7.3: Authenticating Connection IDs - Verify client initial_source_connection_id matches SCID.
     guard ok_tp && core::ct_eq_bytes(tp.initial_source_connection_id[..], cslot.conn.dcid[..]) else {
@@ -824,7 +837,11 @@ fn apply_tls_status(
         close_conn_with_error(eslot, cslot, qerr, "tls alert", false, now_ns);
         return false;
     }
-    guard apply_peer_transport_params_once(eslot, cslot, now_ns) else { return false; }
+    guard apply_peer_transport_params_once(
+        eslot, cslot, st == tls::QuicTlsStatus.WantMore, now_ns,
+    ) else {
+        return false;
+    }
     guard drain_tls_secrets_and_crypto(cslot) else {
         close_conn_with_error(eslot, cslot, rfc::QUIC_ERR_INTERNAL, "crypto buffer", false, now_ns);
         return false;

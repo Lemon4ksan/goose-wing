@@ -571,33 +571,31 @@ inline fn sf_serialize_item<B>(kind: SfType.Boolean, item: const SfItem&, out: B
 }
 
 inline fn sf_serialize_item<B>(kind: SfType.Token, item: const SfItem&, out: B&) -> bool {
+    guard http_internal::is_valid_sf_token(item.str_val) else { return false; }
     return out.try_append(item.str_val);
 }
 
-// Serializes one SFV String byte or pre-escaped sequence at `i` and advances `i`.
+// Serializes one SFV String byte at `i` and advances `i`, always escaping quotes and backslashes.
 //
 // Example:
 //   s = "a\"b", i = 1 -> appends "\\\"", advances i to 2, returns true
 inline fn serialize_sf_string_step<B>(s: const u8[:], i: i64&, out: B&) -> bool {
-    let ch = s[i];
+    let cur = i;
+    guard cur >= 0 && cur < s.len else { return false; }
+    let ch = s[cur];
     guard core::is_ascii_printable(ch) else { return false; }
     if ch == '\\' {
-        if i + 1 < s.len && (s[i + 1] == '"' || s[i + 1] == '\\') {
-            guard out.try_push('\\' as u8) && out.try_push(s[i + 1]) else { return false; }
-            i += 2;
-            return true;
-        }
         guard out.try_append("\\\\") else { return false; }
-        i += 1;
+        i = cur + 1;
         return true;
     }
     if ch == '"' {
         guard out.try_append("\\\"") else { return false; }
-        i += 1;
+        i = cur + 1;
         return true;
     }
     guard out.try_push(ch) else { return false; }
-    i += 1;
+    i = cur + 1;
     return true;
 }
 
@@ -616,6 +614,7 @@ inline fn sf_serialize_item<B>(kind: SfType.String, item: const SfItem&, out: B&
 }
 
 inline fn sf_serialize_item<B>(kind: SfType.Binary, item: const SfItem&, out: B&) -> bool {
+    guard http_internal::is_valid_sf_base64(item.str_val) else { return false; }
     let saved_len = out.len;
     guard out.try_push(':' as u8) && out.try_append(item.str_val) && out.try_push(':' as u8) else {
         out.resize(saved_len);
@@ -632,6 +631,7 @@ inline fn sf_serialize_item<B>(kind: SfType.Date, item: const SfItem&, out: B&) 
 }
 
 inline fn sf_serialize_item<B>(kind: SfType.DisplayString, item: const SfItem&, out: B&) -> bool {
+    guard http_internal::validate_display_string(item.str_val) else { return false; }
     let saved_len = out.len;
     guard out.try_append("%\"") && out.try_append(item.str_val) && out.try_push('"' as u8) else {
         out.resize(saved_len);
@@ -649,7 +649,9 @@ fn sf_serialize_parameters<B>(params: const SfParameter[:], out: B&) -> bool {
     var committed = false;
     defer if !committed { out.resize(saved_len); };
     for &p in params {
-        guard out.try_push(';' as u8) && out.try_append(p.key) else {
+        guard http_internal::is_valid_sf_key(p.key) &&
+              out.try_push(';' as u8) &&
+              out.try_append(p.key) else {
             return false;
         }
         if p.item.kind == SfType.Boolean && p.item.bool_val {
@@ -665,20 +667,26 @@ fn sf_serialize_parameters<B>(params: const SfParameter[:], out: B&) -> bool {
 }
 
 inline fn sf_serialize_inner_list<B>(items: const SfItem[:], out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
     guard out.try_append("=(") else { return false; }
-    for idx in items.len {
+    for &it, idx in items {
         if idx > 0 {
             guard out.try_push(' ' as u8) else { return false; }
         }
-        guard sf_serialize_item(items[idx], out) &&
-              http_internal::sf_serialize_item_params(items[idx].params[..], out) else {
+        guard sf_serialize_item(it, out) &&
+              http_internal::sf_serialize_item_params(it.params[..], out) else {
             return false;
         }
     }
-    return out.try_push(')' as u8);
+    guard out.try_push(')' as u8) else { return false; }
+    committed = true;
+    return true;
 }
 
 fn sf_serialize_dict_entry<B>(entry: const SfDictEntry&, out: B&) -> bool {
+    guard http_internal::is_valid_sf_key(entry.key) else { return false; }
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };

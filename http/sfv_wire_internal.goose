@@ -225,7 +225,7 @@ fn sf_serialize_item_params<B>(params: const http::SfItemParam[:], out: B&) -> b
     var committed = false;
     defer if !committed { out.resize(saved_len); };
     for &p in params {
-        guard out.try_push(';' as u8) && out.try_append(p.key[..]) else {
+        guard is_valid_sf_key(p.key[..]) && out.try_push(';' as u8) && out.try_append(p.key[..]) else {
             return false;
         }
         if p.kind == http::SfType.Boolean && p.bool_val {

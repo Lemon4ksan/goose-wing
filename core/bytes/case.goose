@@ -123,7 +123,7 @@ fn make_ascii_lowercase(buf: u8[:]) {
         write_le_u64_at(buf, i, swar_to_lower_64(read_le_u64(buf, i)));
         i += 8;
     }
-    while i < buf.len {
+    while i >= 0 && i < buf.len {
         let b = buf[i];
         if b >= 'A' && b <= 'Z' {
             buf[i] = b | 32;
@@ -140,7 +140,7 @@ fn make_ascii_uppercase(buf: u8[:]) {
         write_le_u64_at(buf, i, swar_to_upper_64(read_le_u64(buf, i)));
         i += 8;
     }
-    while i < buf.len {
+    while i >= 0 && i < buf.len {
         let b = buf[i];
         if b >= 'a' && b <= 'z' {
             buf[i] = b - 32;
@@ -161,7 +161,7 @@ inline fn eq_ascii_fold(str_a: const u8[:], str_b: const u8[:]) -> bool {
         if wa != wb { return false; }
         i += 8;
     }
-    while i < str_a.len {
+    while i >= 0 && i < str_a.len {
         if to_lower_ascii_byte(str_a[i]) != to_lower_ascii_byte(str_b[i]) {
             return false;
         }
@@ -177,19 +177,23 @@ fn starts_with_fold(s: const u8[:], prefix: const u8[:]) -> bool {
 }
 
 // Checks whether s ends with suffix using case-insensitive ASCII comparison.
-fn ends_with_fold(s: const u8[:], suffix: const u8[:]) -> bool {
+checkfree fn ends_with_fold(s: const u8[:], suffix: const u8[:]) -> bool {
     guard s.len >= suffix.len else { return false; }
-    return eq_ascii_fold(s[^suffix.len..], suffix);
+    let start = s.len - suffix.len;
+    guard start >= 0 && start <= s.len else { return false; }
+    return eq_ascii_fold(s[start..], suffix);
 }
 
 // Searches for needle in haystack using case-insensitive ASCII comparison.
 // Returns the 0-based byte index of the first match, or -1 if not found.
-fn index_of_fold(haystack: const u8[:], needle: const u8[:]) -> i64 {
+checkfree fn index_of_fold(haystack: const u8[:], needle: const u8[:]) -> i64 {
     guard needle.len <= haystack.len else { return -1; }
     guard needle.len > 0 else { return 0; }
     let max_pos = haystack.len - needle.len;
     for i in max_pos + 1 {
-        if eq_ascii_fold(haystack[i..i + needle.len], needle) {
+        let end = i + needle.len;
+        guard i >= 0 && end >= i && end <= haystack.len else { break; }
+        if eq_ascii_fold(haystack[i..end], needle) {
             return i;
         }
     }

@@ -29,7 +29,11 @@ fn is_strong_etag_validator(etag: const u8[:]) -> bool {
     let clean = etag.trim_lws();
     guard clean.len >= 2 else { return false; }
     guard !clean.starts_with_fold("w/") else { return false; }
-    return clean.starts_with("\"") && clean.ends_with("\"");
+    guard clean[0] == '"' && clean[clean.len - 1] == '"' else { return false; }
+    for b in clean[1..^1] {
+        guard core::is_ascii_vchar(b) || b >= 0x80 else { return false; }
+    }
+    return true;
 }
 
 // Captures strong ETag and total byte length from an initial 200 OK GET response.
@@ -62,6 +66,7 @@ fn arm_range_resume(
 //   returns: true (sets Range: "bytes=4096-8191" and If-Match: "\"v1\"")
 fn build_range_resume_headers(tracker: const RangeResumeTracker&, req_headers: HeaderMap&) -> bool {
     guard tracker.resumable && tracker.bytes_received > 0 else { return false; }
+    guard is_strong_etag_validator(tracker.etag[..]) else { return false; }
     if tracker.total_length >= 0 && tracker.bytes_received >= (tracker.total_length as u64) {
         return false;
     }
@@ -73,7 +78,13 @@ fn build_range_resume_headers(tracker: const RangeResumeTracker&, req_headers: H
         let end_byte = core::sub_sat_u64(tracker.total_length as u64, 1);
         end_byte.format_u64_dec(range_val);
     }
-    set_header(req_headers, "Range", range_val[..]);
-    set_header(req_headers, "If-Match", tracker.etag[..]);
+    let saved_hdrs = copy(req_headers);
+    var committed = false;
+    defer if !committed { req_headers = copy(saved_hdrs); };
+    guard set_or_replace(req_headers, "Range", range_val[..]) &&
+        set_or_replace(req_headers, "If-Match", tracker.etag[..]) else {
+        return false;
+    }
+    committed = true;
     return true;
 }

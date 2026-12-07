@@ -95,7 +95,7 @@ inline fn is_valid_connect_host(host: const u8[:]) -> bool {
     return is_valid_unbracketed_host(host);
 }
 
-fn append_connect_authority(out: u8[..1024]&, host: const u8[:], port: u16) -> bool {
+fn append_connect_authority<B>(out: B&, host: const u8[:], port: u16) -> bool {
     let bare_ipv6 = host.contains_byte(':') && host[0] != '[';
     if bare_ipv6 {
         guard out.try_push('[') && out.try_append(host) && out.try_push(']') else { return false; }
@@ -109,7 +109,7 @@ fn append_connect_authority(out: u8[..1024]&, host: const u8[:], port: u16) -> b
     return out.try_append(port_buf[..]);
 }
 
-fn append_connect_line(out: u8[..1024]&, host: const u8[:], port: u16) -> bool {
+fn append_connect_line<B>(out: B&, host: const u8[:], port: u16) -> bool {
     guard is_valid_connect_host(host) else { return false; }
     return out.try_append("CONNECT ") &&
         append_connect_authority(out, host, port) &&
@@ -118,7 +118,7 @@ fn append_connect_line(out: u8[..1024]&, host: const u8[:], port: u16) -> bool {
         out.try_append("\r\n");
 }
 
-fn append_sanitized_header(out: u8[..1024]&, prefix: const u8[:], val: const u8[:]) -> bool {
+fn append_sanitized_header<B>(out: B&, prefix: const u8[:], val: const u8[:]) -> bool {
     if val.len == 0 {
         return true;
     }

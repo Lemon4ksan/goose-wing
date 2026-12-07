@@ -251,6 +251,65 @@ root struct JsonKeyTable {
     buckets: i64[>..]         = [],
     slots:   JsonKeySlot[>..] = [],
     blob:    u8[>..]          = [],
+    seed0:   u64              = 0,
+    seed1:   u64              = 0,
+    seeded:  bool             = false,
+}
+
+inline fn json_sip_round(v0: u64&, v1: u64&, v2: u64&, v3: u64&) {
+    v0 += v1;
+    v1 = core::rotl64(v1, 13);
+    v1 ^= v0;
+    v0 = core::rotl64(v0, 32);
+    v2 += v3;
+    v3 = core::rotl64(v3, 16);
+    v3 ^= v2;
+    v0 += v3;
+    v3 = core::rotl64(v3, 21);
+    v3 ^= v0;
+    v2 += v1;
+    v1 = core::rotl64(v1, 17);
+    v1 ^= v2;
+    v2 = core::rotl64(v2, 32);
+}
+
+inline fn ensure_json_key_table_seed(tbl: JsonKeyTable&) {
+    if tbl.seeded { return; }
+    let r0, ok0 = core::csprng_u64();
+    let r1, ok1 = core::csprng_u64();
+    let fb = clock_ns() as! u64;
+    tbl.seed0 = if ok0 { r0 } else { fb };
+    tbl.seed1 = if ok1 { r1 } else { core::rotl64(fb, 29) };
+    tbl.seeded = true;
+}
+
+fn hash_json_key_keyed(tbl: JsonKeyTable&, key: const u8[:]) -> u64 {
+    ensure_json_key_table_seed(tbl);
+    var v0: u64 = tbl.seed0 ^ 0x736f6d6570736575;
+    var v1: u64 = tbl.seed1 ^ 0x646f72616e646f6d;
+    var v2: u64 = tbl.seed0 ^ 0x6c7967656e657261;
+    var v3: u64 = tbl.seed1 ^ 0x7465646279746573;
+
+    var rem = key;
+    while rem.len >= 8 {
+        let m = core::read_le_u64(rem, 0);
+        v3 ^= m;
+        json_sip_round(v0, v1, v2, v3);
+        v0 ^= m;
+        rem = rem[8..];
+    }
+    var b_last: u64 = ((key.len & 0xFF) as u64) << 56;
+    for j in rem.len {
+        b_last |= (rem[j] as u64) << ((j * 8) as u32);
+    }
+    v3 ^= b_last;
+    json_sip_round(v0, v1, v2, v3);
+    v0 ^= b_last;
+    v2 ^= 0xFF;
+    json_sip_round(v0, v1, v2, v3);
+    json_sip_round(v0, v1, v2, v3);
+    json_sip_round(v0, v1, v2, v3);
+    return v0 ^ v1 ^ v2 ^ v3;
 }
 
 fn rehash_json_key_table(tbl: JsonKeyTable&, new_cap: i64) {
@@ -280,20 +339,23 @@ inline fn ensure_json_key_table_buckets(tbl: JsonKeyTable&) {
 
 fn record_unique_json_key(tbl: JsonKeyTable&, key: const u8[:]) -> bool {
     ensure_json_key_table_buckets(tbl);
-    let h = core::fnv1a_64(key);
+    let h = hash_json_key_keyed(tbl, key);
     let b = (h & ((tbl.buckets.len - 1) as u64)) as i64;
     guard b >= 0 && b < tbl.buckets.len else { return false; }
     var cur = tbl.buckets[b];
+    var steps: i64 = 0;
     while cur >= 0 && cur < tbl.slots.len {
         let s .= tbl.slots[cur];
-        if s.hash == h && s.key_len == key.len {
-            let end_off = s.key_off + s.key_len;
-            if s.key_off >= 0 && end_off >= s.key_off && end_off <= tbl.blob.len &&
-               tbl.blob[s.key_off..end_off] == key {
+        let k_off = s.key_off;
+        let k_end = k_off + s.key_len;
+        if s.hash == h && s.key_len == key.len && k_off >= 0 && k_end >= k_off && k_end <= tbl.blob.len {
+            if tbl.blob[k_off..k_end] == key {
                 return false;
             }
         }
         cur = s.next;
+        steps += 1;
+        guard steps < 256 else { return false; }
     }
     let k_off = tbl.blob.len;
     tbl.blob.append(key);

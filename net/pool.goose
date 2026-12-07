@@ -580,6 +580,23 @@ fn acquire_pooled_connection(
 
 // Inserts a newly dialed connection into the pool after quota and soft-cap checks.
 // Reclaims closed or evicted slots when pool reaches capacity, preventing starvation (RFC 9110 §9.3.1).
+inline fn alloc_next_conn_id(pool: StreamPool&) -> i32 {
+    if pool.next_conn_id > 0 && pool.next_conn_id < 0x7FFFFFFF {
+        let cid = pool.next_conn_id;
+        pool.next_conn_id += 1;
+        return cid;
+    }
+    var cand: i32 = 1;
+    while cand > 0 {
+        if find_connection_index(pool, cand) < 0 {
+            pool.next_conn_id = if cand < 0x7FFFFFFF { cand + 1 } else { 1 };
+            return cand;
+        }
+        cand = if cand < 0x7FFFFFFF { cand + 1 } else { -1 };
+    }
+    return -1;
+}
+
 fn register_connection(
     pool:           StreamPool&,
     key:            const PoolKey&,
@@ -602,8 +619,8 @@ fn register_connection(
     let grp_idx = pool.find_or_create_group(key);
     guard grp_idx >= 0 else { return -1; }
 
-    let cid = pool.next_conn_id;
-    pool.next_conn_id = core::add_sat_i64(cid, 1) as i32;
+    let cid = alloc_next_conn_id(pool);
+    guard cid > 0 else { return -1; }
 
     var conn = PooledConnection {
         conn_id:                cid,
@@ -669,19 +686,18 @@ fn register_transport(
     return cid;
 }
 
-// Registers a newly established transport into the pool (by-value overload preserved for API compatibility).
+// Registers a newly established transport into the pool and transitions `t` to `Transport.Disconnected`.
 fn register_connection(
     pool:           StreamPool&,
     key:            const PoolKey&,
     proto:          NegotiatedProtocol,
-    t:              Transport,
+    t:              Transport&,
     resolved_ip:    const u8[:],
     max_streams:    i32,
     now_ns:         i64,
     respect_limits: RespectLimits = RespectLimits.Enabled,
 ) -> i32 {
-    var owned = t;
-    return register_transport(pool, key, proto, owned, resolved_ip, max_streams, now_ns, respect_limits);
+    return register_transport(pool, key, proto, t, resolved_ip, max_streams, now_ns, respect_limits);
 }
 
 // Enqueues a waiter into the ConnectionGroup's `WantQueue` when per-group socket limits are reached.

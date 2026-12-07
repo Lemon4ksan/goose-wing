@@ -53,14 +53,17 @@ fn parse_single_cache_status_entry(raw: const u8[:], idx: i64&, out_entry: Cache
         idx = saved_idx;
         out_entry = CacheStatusEntry { .. };
     };
+    guard idx >= 0 && idx <= raw.len else { return false; }
     http_internal::skip_status_list_delims(raw, idx);
-    guard idx < raw.len else { return false; }
+    guard idx >= 0 && idx < raw.len else { return false; }
 
     out_entry = CacheStatusEntry { .. };
     let name, name_ok = http_internal::read_status_target_name(raw, idx);
     guard name_ok && out_entry.cache_name.try_append(name) else { return false; }
 
-    while idx < raw.len && raw[idx] != ',' {
+    while true {
+        let cur = idx;
+        guard cur >= 0 && cur < raw.len && raw[cur] != ',' else { break; }
         let p_name, p_val, ok = http_internal::read_status_param(raw, idx);
         guard ok else { return false; }
         guard http_internal::apply_cache_status_param(out_entry, p_name, p_val) else { return false; }
@@ -122,14 +125,17 @@ fn parse_single_proxy_status_entry(raw: const u8[:], idx: i64&, out_entry: Proxy
         idx = saved_idx;
         out_entry = ProxyStatusEntry { .. };
     };
+    guard idx >= 0 && idx <= raw.len else { return false; }
     http_internal::skip_status_list_delims(raw, idx);
-    guard idx < raw.len else { return false; }
+    guard idx >= 0 && idx < raw.len else { return false; }
 
     out_entry = ProxyStatusEntry { .. };
     let name, name_ok = http_internal::read_status_target_name(raw, idx);
     guard name_ok && out_entry.proxy_name.try_append(name) else { return false; }
 
-    while idx < raw.len && raw[idx] != ',' {
+    while true {
+        let cur = idx;
+        guard cur >= 0 && cur < raw.len && raw[cur] != ',' else { break; }
         let p_name, p_val, ok = http_internal::read_status_param(raw, idx);
         guard ok else { return false; }
         guard http_internal::apply_proxy_status_param(out_entry, p_name, p_val) else { return false; }

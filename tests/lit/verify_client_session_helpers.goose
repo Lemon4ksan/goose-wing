@@ -7,8 +7,11 @@ import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
 namespace client = wing_client;
+namespace client_internal = wing_client_internal;
 namespace core = wing_core;
 namespace http = wing_http;
+namespace quic = wing_quic;
+namespace rfc = wing_rfc;
 
 struct LoginReq {
     username: u8[..32]               = [],
@@ -190,5 +193,41 @@ fn main() {
         " ", prob_err.code,
         " ", prob_err.stage.len <= 64 && prob_err.stage.len > 0,
         " ", prob_err.message.len == 256, "\n",
+    );
+
+    // 5. #321, #322, #323 regressions: 1xx smuggling, TE/CL framing keep-alive & H3 QUIC window bounds.
+    var interim_st = client::ResponseStream { .. };
+    let interim_te, ok_i_te = client_internal::parse_h1_head_block_into_stream(
+        "HTTP/1.1 100 Continue\r\nTransfer-Encoding: chunked", "GET", interim_st,
+    );
+    let interim_cl, ok_i_cl = client_internal::parse_h1_head_block_into_stream(
+        "HTTP/1.1 103 Early Hints\r\nContent-Length: 5", "GET", interim_st,
+    );
+    let interim_ok, ok_i_ok = client_internal::parse_h1_head_block_into_stream(
+        "HTTP/1.1 100 Continue\r\nX-Info: 1", "GET", interim_st,
+    );
+    var fr_st = client::ResponseStream { .. };
+    var conflict_r = http::Response { status_code: 200, protocol: "HTTP/1.1", had_te_cl_conflict: true, .. };
+    let _ = http::append_header(conflict_r.headers, "Transfer-Encoding", "chunked");
+    let ok_cf = client_internal::classify_h1_stream_framing("GET", conflict_r, fr_st) && !fr_st.keep_alive;
+    var te_bad_r = http::Response { status_code: 200, protocol: "HTTP/1.1", .. };
+    let _ = http::append_header(te_bad_r.headers, "Transfer-Encoding", "chunked, gzip");
+    var r204_cl = http::Response { status_code: 204, protocol: "HTTP/1.1", .. };
+    let _ = http::append_header(r204_cl.headers, "Content-Length", "5");
+    var r10_te = http::Response { status_code: 200, protocol: "HTTP/1.0", .. };
+    let _ = http::append_header(r10_te.headers, "Transfer-Encoding", "chunked");
+    let rej_te_mix = !client_internal::classify_h1_stream_framing("GET", te_bad_r, fr_st);
+    let rej_204_cl = !client_internal::classify_h1_stream_framing("GET", r204_cl, fr_st);
+    let rej_10_te = !client_internal::classify_h1_stream_framing("GET", r10_te, fr_st);
+
+    var h3_st = client_internal::H3QuicHopState { max_body_cap: 0x7FFFFFFFFFFFFFFF, .. };
+    var h3_rbuf:  u8[>..] = [];
+    var h3_obody: u8[>..] = [];
+    client_internal::h3_quic_record_bidi_stream(h3_st, h3_rbuf, h3_obody, 1048575, "ab", false);
+    let h3_win_ok = h3_st.protocol_error && h3_rbuf.len == 0;
+    // CHECK: cli_sec=true true true true true true true true
+    print(
+        "cli_sec=", !interim_te && !ok_i_te, " ", !interim_cl && !ok_i_cl, " ", interim_ok && ok_i_ok,
+        " ", ok_cf, " ", rej_te_mix, " ", rej_204_cl, " ", rej_10_te, " ", h3_win_ok, "\n",
     );
 }

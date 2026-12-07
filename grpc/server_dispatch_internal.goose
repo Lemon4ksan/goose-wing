@@ -82,7 +82,12 @@ fn dispatch_connect_unary_get<HandlerFn: fn(u16, grpc::ServerContext&, const u8[
         return true;
     }
     let q_idx = req.url[..].index_of_byte('?');
-    let query_slice = if q_idx >= 0 { req.url[core::add_sat_i64(q_idx, 1)..] } else { "" };
+    let q_start = core::add_sat_i64(q_idx, 1);
+    let query_slice = if q_idx >= 0 && q_start > 0 && q_start <= req.url.len {
+        req.url[q_start..]
+    } else {
+        ""
+    };
     var params = grpc::ConnectUnaryGetParams { .. };
     var req_payload: u8[>..] = [];
     let q_code = grpc::parse_connect_get_query(query_slice, params, req_payload);
@@ -101,6 +106,18 @@ fn dispatch_connect_unary_get<HandlerFn: fn(u16, grpc::ServerContext&, const u8[
     let st = HandlerFn(entry.handler_id, ctx, req_payload[..], res_payload);
     build_connect_unary_get_response(st, res_payload[..], params.encoding[..], ctx, res);
     return true;
+}
+
+fn reply_method_not_found(
+    path: const u8[:],
+    ctx:  const grpc::ServerContext&,
+    res:  http::Response&,
+) {
+    var err_msg: u8[..288] = [];
+    if !err_msg.try_append("Method not found: ") || !err_msg.try_append(path) {
+        let _ = err_msg.try_set("Method not found");
+    }
+    build_trailers_only_response(grpc::StatusCode.Unimplemented, err_msg[..], ctx, res);
 }
 
 fn prepare_method_dispatch(
@@ -139,13 +156,10 @@ fn prepare_method_dispatch(
     path_buf.append(ctx.method[..]);
     let method_idx, ok_method = d.find_method(path_buf[..]);
     if !ok_method {
-        var err_msg: u8[..288] = [];
-        if !err_msg.try_append("Method not found: ") || !err_msg.try_append(path_buf[..]) {
-            let _ = err_msg.try_set("Method not found");
-        }
-        build_trailers_only_response(grpc::StatusCode.Unimplemented, err_msg[..], ctx, res);
+        reply_method_not_found(path_buf[..], ctx, res);
         return 0, false;
     }
+    guard method_idx >= 0 && method_idx < d.methods.len else { return 0, false; }
     let entry .= d.methods[method_idx];
     if ctx.is_web && !d.enable_web {
         build_trailers_only_response(grpc::StatusCode.PermissionDenied, "gRPC-Web transport disabled", ctx, res);
@@ -173,10 +187,22 @@ fn append_decompressed_stream_span(
     new_wire:  u8[>..]&,
     new_spans: grpc::MessageSpan[..32]&,
 ) -> bool {
-    let offset_start = new_wire.len as u32;
+    let wire_start = new_wire.len as u64;
+    guard wire_start <= 0xFFFFFFFF else {
+        build_trailers_only_response(grpc::StatusCode.ResourceExhausted, "Decompressed stream exceeds 4 GiB", ctx, res);
+        return false;
+    }
+    let offset_start = wire_start as u32;
     if !span.compressed {
+        guard core::add_sat_u64(wire_start, raw_msg.len as u64) <= 0xFFFFFFFF else {
+            build_trailers_only_response(grpc::StatusCode.ResourceExhausted, "Stream exceeds 4 GiB", ctx, res);
+            return false;
+        }
         new_wire.append(raw_msg);
-        new_spans.push(grpc::MessageSpan { offset: offset_start, len: span.len, compressed: false });
+        guard new_spans.try_push(grpc::MessageSpan { offset: offset_start, len: span.len, compressed: false }) else {
+            build_trailers_only_response(grpc::StatusCode.ResourceExhausted, "Too many stream messages", ctx, res);
+            return false;
+        }
         return true;
     }
     let eff_limit = calc_grpc_gzip_limit(raw_msg.len, max_size);
@@ -191,8 +217,16 @@ fn append_decompressed_stream_span(
         build_trailers_only_response(code, "Failed to decompress client stream message", ctx, res);
         return false;
     }
-    let decomp_len = core::sub_sat_u64(new_wire.len as u64, offset_start) as u32;
-    new_spans.push(grpc::MessageSpan { offset: offset_start, len: decomp_len, compressed: false });
+    let wire_end = new_wire.len as u64;
+    guard wire_end >= wire_start && wire_end <= 0xFFFFFFFF else {
+        build_trailers_only_response(grpc::StatusCode.ResourceExhausted, "Decompressed stream exceeds 4 GiB", ctx, res);
+        return false;
+    }
+    let decomp_len = (wire_end - wire_start) as u32;
+    guard new_spans.try_push(grpc::MessageSpan { offset: offset_start, len: decomp_len, compressed: false }) else {
+        build_trailers_only_response(grpc::StatusCode.ResourceExhausted, "Too many stream messages", ctx, res);
+        return false;
+    }
     return true;
 }
 
@@ -229,7 +263,11 @@ fn validate_and_decompress_client_stream(
 
     var new_wire:  u8[>..]                 = [];
     var new_spans: grpc::MessageSpan[..32] = [];
-    for i in reader.spans.len {
+    let span_cnt = reader.spans.len;
+    for i in span_cnt {
+        guard i >= 0 && i < reader.spans.len else {
+            break;
+        }
         let span = reader.spans[i];
         let raw_msg = grpc::get_client_stream_message(reader, i);
         guard append_decompressed_stream_span(raw_msg, span, eff_max, ctx, res, new_wire, new_spans) else {

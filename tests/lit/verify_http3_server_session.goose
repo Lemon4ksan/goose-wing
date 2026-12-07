@@ -1512,6 +1512,25 @@ fn test_h3_edge_final_fix_regressions() {
     assert(http3::h3_edge_poll_event(s_pu, pev));
     assert(pev.kind == http3::H3EdgeEventKind.ProtocolError && pev.error_code == rfc::H3_ERR_ID_ERROR);
 
+    // Alert #255: Global H3EdgeHdrAccum freelist ceiling prevents unbounded pool growth.
+    let saved_accum_len = http3::g_h3_edge_hdr_accums.len;
+    let orig_free = copy(http3::g_h3_edge_free_hdr_accums);
+    http3::g_h3_edge_free_hdr_accums.clear();
+    while http3::g_h3_edge_hdr_accums.len < http3::H3_EDGE_MAX_GLOBAL_HDR_ACCUMS {
+        http3::g_h3_edge_hdr_accums.push(http3::H3EdgeHdrAccum { in_use: true, .. });
+    }
+    var s_cap = http3::h3_edge_open();
+    let part_hdr: u8[4] = [0x01, 0x20, 0x00, 0x00];
+    assert(!http3::h3_edge_feed_bidi_stream(s_cap, 0, part_hdr[..], false));
+    assert(http3::h3_edge_poll_event(s_cap, pev));
+    assert(pev.kind == http3::H3EdgeEventKind.ProtocolError && pev.error_code == rfc::H3_ERR_EXCESSIVE_LOAD);
+    http3::h3_edge_close(s_cap);
+    http3::g_h3_edge_hdr_accums.resize(saved_accum_len);
+    http3::g_h3_edge_free_hdr_accums.clear();
+    for v in orig_free {
+        http3::g_h3_edge_free_hdr_accums.push(v);
+    }
+
     print("H3_EDGE_FINAL_FIXES: OK\n");
     // CHECK: H3_EDGE_FINAL_FIXES: OK
 }

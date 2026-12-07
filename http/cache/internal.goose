@@ -173,9 +173,10 @@ fn hash_fnv1a(s: const u8[:]) -> u32 {
 
 inline fn advance_monotonic_for_age(cur_ts: http::CacheTimestamps&, cur_now_sec: i64, orig_now_sec: i64) {
     if cur_ts.has_monotonic {
-        let diff_sec = cur_now_sec - orig_now_sec;
+        let diff_sec = core::sub_sat_i64(cur_now_sec, orig_now_sec);
         if diff_sec > 0 {
-            cur_ts.now_mono_ns = core::add_sat_u64(cur_ts.now_mono_ns, (diff_sec as u64) * 1000000000);
+            let delta_ns = core::mul_sat_u64(diff_sec as u64, 1000000000);
+            cur_ts.now_mono_ns = core::add_sat_u64(cur_ts.now_mono_ns, delta_ns);
         }
     }
 }
@@ -235,9 +236,6 @@ inline fn try_acquire_matching_slot(slot: http::WriterSlot&, now_ms: i64, eff_ti
         slot.acquired_at_ms = now_ms;
         slot.age_timeout_ms = eff_timeout;
         slot.stale_writer = true;
-        return true;
-    }
-    if slot.status == http::CacheLockStatus.GiveUp {
         return true;
     }
     slot.active = true;
@@ -394,6 +392,107 @@ fn canonicalize_cache_url(raw_url: const u8[:], out: u8[..2048]&) -> bool {
     let no_frag, _, _ = raw_url.split_once_byte('#');
     guard no_frag.len > 0 && !no_frag.contains_byte(';') else { return false; }
     return out.try_set(no_frag);
+}
+
+// Parses an absolute or origin-form relative cache URL against a synthetic base origin.
+//
+// Example:
+//   raw_url = "/items?x=1"
+//   returns: url(http://cache.invalid/items?x=1), is_rel = true, ok = true
+fn parse_cache_url_for_origin(raw_url: const u8[:]) -> core::Url, bool, bool {
+    guard raw_url.len > 0 && raw_url.len <= 2048 else {
+        return core::Url { .. }, false, false;
+    }
+    if has_url_scheme_prefix(raw_url) {
+        let parsed, err = core::parse_url(raw_url);
+        return parsed, false, err == core::UrlParseError.None && parsed.valid;
+    }
+    guard !(raw_url.len >= 2 && raw_url[0] == '/' && raw_url[1] == '/') else {
+        return core::Url { .. }, false, false;
+    }
+    let base_u, err_b = core::parse_url("http://cache.invalid");
+    guard err_b == core::UrlParseError.None && base_u.valid else {
+        return core::Url { .. }, false, false;
+    }
+    let rel_u, err_r = core::parse_url_with_base(raw_url, base_u);
+    return rel_u, true, err_r == core::UrlParseError.None && rel_u.valid;
+}
+
+fn resolve_same_origin_invalidation_key(
+    header_raw:  const u8[:],
+    base_url:    const core::Url&,
+    base_orig:   const core::Origin&,
+    base_is_rel: bool,
+    out_key:     u8[..2048]&,
+) -> bool {
+    out_key.clear();
+    var committed = false;
+    defer if !committed { out_key.clear(); };
+    guard header_raw.len > 0 && base_url.valid else { return false; }
+    if base_is_rel && has_url_scheme_prefix(header_raw) {
+        return false;
+    }
+    let target_url, err = core::parse_url_with_base(header_raw, base_url);
+    guard err == core::UrlParseError.None && target_url.valid else { return false; }
+    let target_orig = core::origin_from_url(target_url);
+    guard core::is_same_origin(target_orig, base_orig) else { return false; }
+    if base_is_rel {
+        guard out_key.try_append(core::pathname(target_url)) &&
+              out_key.try_append(core::search(target_url)) else {
+            return false;
+        }
+        committed = true;
+        return true;
+    }
+    guard out_key.try_set(href_without_fragment(target_url)) else { return false; }
+    committed = true;
+    return true;
+}
+
+inline fn is_same_cache_origin_urls(
+    entry_raw:   const u8[:],
+    base_orig:   const core::Origin&,
+    base_is_rel: bool,
+) -> bool {
+    let entry_url, entry_rel, ok_u = parse_cache_url_for_origin(entry_raw);
+    guard ok_u && entry_rel == base_is_rel else { return false; }
+    return core::is_same_origin(core::origin_from_url(entry_url), base_orig);
+}
+
+fn has_nonempty_header_entry(map: const http::HeaderMap&, name: const u8[:]) -> bool {
+    let raw_len = map.raw_buf.len;
+    for &entry in map.entries {
+        let nb = entry.name_begin as i64;
+        let ne = entry.name_end as i64;
+        let vb = entry.values_begin as i64;
+        let ve = entry.values_end as i64;
+        guard nb >= 0 && ne >= nb && ne <= raw_len && vb >= 0 && ve >= vb && ve <= raw_len else {
+            continue;
+        }
+        if map.raw_buf[nb..ne].eq_ascii_fold(name) && map.raw_buf[vb..ve].trim_lws().len > 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn matches_revalidated_entry(
+    entry:       const http::CachedEntry&,
+    req_headers: const http::HeaderMap&,
+    canon_url:   const u8[:],
+    method:      const u8[:],
+) -> bool {
+    guard entry.is_valid && !entry.security_zeroed else { return false; }
+    if canon_url.len > 0 {
+        let target_hash = hash_fnv1a(canon_url);
+        let exact = entry.url_hash == target_hash && entry.url[..] == canon_url;
+        let nvs_eq = entry.nvs.is_valid && http::are_urls_nvs_equivalent(entry.url[..], canon_url, entry.nvs);
+        guard exact || nvs_eq else { return false; }
+    }
+    if method.len > 0 && method.eq_ascii_fold("GET") && entry.head_only {
+        return false;
+    }
+    return !entry.vary.has_star && entry.vary.matches_vary(req_headers);
 }
 
 inline fn is_fat_get_or_head_request(req: const http::Request&) -> bool {

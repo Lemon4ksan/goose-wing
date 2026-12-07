@@ -281,7 +281,7 @@ fn recv_slice(t: Transport, dst: u8[:], timeout_ms: u32 = 5000) -> i32
 fn close(t: Transport&)
 fn dial_endpoint(d: const TcpDialer&, target: core::DialTarget) -> i64
 fn open_virtual_pipe_pair() -> Transport, Transport, bool
-fn alloc_tunnel_fd(outer: Transport) -> i64, bool
+fn alloc_tunnel_fd(outer: Transport&) -> i64, bool
 fn http_connect_transport_handshake(t: Transport, target_host: const u8[:], target_port: u16, proxy_auth: const u8[:], user_agent: const u8[:], timeout_ms: u32 = 5000) -> ConnectTunnelError
 fn udp_bind(host: const u8[:], port: u16 = 0) -> i64
 fn udp_recvfrom(sock_fd: i64, buf: u8[:], timeout_ms: u32, peer_ip4: u32&, peer_port: u16&) -> i32
@@ -356,15 +356,15 @@ fn new_pool_key(scheme_val: PoolScheme, host_str: const u8[:], port_num: u16, pr
 fn new_stream_pool(max_per_group: i32 = DEFAULT_MAX_SOCKETS_PER_GROUP, max_per_proxy: i32 = DEFAULT_MAX_SOCKETS_PER_PROXY_CHAIN, soft_cap: i32 = DEFAULT_SOCKET_SOFT_CAP_PER_POOL) -> StreamPool
 fn configure_stream_pool(pool: StreamPool&, max_conns_per_host: i32, disable_keepalive: bool, idle_timeout_ns: i64 = -1)
 fn acquire_pooled_connection(pool: StreamPool&, key: const PoolKey&, target_resolved_ip: const u8[:], now_ns: i64, do_extensive_checks: bool = false) -> i32, bool
-fn register_connection(pool: StreamPool&, key: const PoolKey&, proto: NegotiatedProtocol, t: Transport, resolved_ip: const u8[:], max_streams: i32, now_ns: i64, respect_limits: RespectLimits = RespectLimits.Enabled) -> i32
+fn register_connection(pool: StreamPool&, key: const PoolKey&, proto: NegotiatedProtocol, t: Transport&, resolved_ip: const u8[:], max_streams: i32, now_ns: i64, respect_limits: RespectLimits = RespectLimits.Enabled) -> i32
 fn release_connection(pool: StreamPool&, conn_id: i32, now_ns: i64) -> bool
-fn acquire_upstream_conn(pool: UpstreamPool&, endpoint: const OriginEndpoint&, tls_fingerprint: u64, nik: u64) -> i32, bool
-fn release_upstream_conn(pool: UpstreamPool&, fd: i32, events: u32 = 0) -> bool
+fn acquire_upstream_conn(pool: UpstreamPool&, endpoint: const OriginEndpoint&, tls_fingerprint: u64, nik: u64) -> i64, bool
+fn release_upstream_conn(pool: UpstreamPool&, fd: i64, events: u32 = 0) -> bool
 fn new_network_isolation_key(top_level: const u8[:], frame: const u8[:]) -> NetworkIsolationKey
 fn new_network_anonymization_key(top_site: const u8[:], cross_site: bool = false, nonce_val: u64 = 0, partition_id: u32 = 0, worker_id: u32 = 0) -> NetworkAnonymizationKey
 fn new_dns_race_task(target_port: u16 = 443) -> DnsRaceTask
 fn interleave_candidates_he(ipv6_list: const DnsCandidate[:], ipv4_list: const DnsCandidate[:], out: DnsCandidate[..32]&, first_family_count: i32 = rfc::HE_FIRST_ADDRESS_FAMILY_COUNT)
-fn interleave_protocols_hev3(candidates: const DnsCandidate[:], out: DnsCandidate[..32]&)
+fn interleave_protocols_hev3(candidates: const DnsCandidate[:], out: DnsCandidate[..32]&) -> bool
 fn new_attempt_manager(cad_ms: i64 = rfc::HE_DEFAULT_CAD_MS) -> AttemptManager
 fn start_attempt_race(manager: AttemptManager&, candidates: const DnsCandidate[:], now_ms: i64)
 fn bind_winner_attempt(manager: AttemptManager&, winner_id: i32, is_alternative_h3: bool = false) -> bool

@@ -70,6 +70,10 @@ fn close_event_loop(ev_loop: EventLoop&) {
         ev_loop.buffers[i].read_buf.clear();
         ev_loop.buffers[i].write_buf.clear();
     }
+    ev_loop.deferred_count = 0;
+    for &dt in ev_loop.deferred_tasks {
+        dt.in_use = false;
+    }
     ev_loop.state = LoopState.Stopped;
 }
 
@@ -91,6 +95,7 @@ fn bind_connection(
     trigger:  core::PollTrigger = core::PollTrigger.Level,
 ) -> bool {
     guard ev_loop.state != LoopState.Stopped else { return false; }
+    guard find_connection_buffer(ev_loop, tag) < 0 else { return false; }
     guard register_socket(ev_loop.poller, fd, tag, interest, trigger) else { return false; }
     var committed = false;
     defer if !committed { deregister_socket(ev_loop.poller, fd); };
@@ -323,17 +328,28 @@ fn has_deferred_tasks(ev_loop: const EventLoop&) -> bool {
 
 // Drains all pending deferred tasks in single pass, dispatching to TaskFn callback
 fn drain_deferred_tasks<TaskFn: fn(u64, u64, u32, EventLoop&)>(ev_loop: EventLoop&) -> u32 {
+    guard ev_loop.state != LoopState.Stopped else { return 0; }
     let count = ev_loop.deferred_count;
     guard count > 0 else { return 0; }
 
+    var ran: u32 = 0;
     for i in count {
+        guard ev_loop.state != LoopState.Stopped else { break; }
         if ev_loop.deferred_tasks[i].in_use {
             let tag = ev_loop.deferred_tasks[i].tag;
             let user_data = ev_loop.deferred_tasks[i].user_data;
             let task_id = ev_loop.deferred_tasks[i].task_id;
             ev_loop.deferred_tasks[i].in_use = false;
             TaskFn(tag, user_data, task_id, ev_loop);
+            ran = core::add_sat_i64(ran, 1) as u32;
         }
+    }
+    guard ev_loop.state != LoopState.Stopped else {
+        ev_loop.deferred_count = 0;
+        for &dt in ev_loop.deferred_tasks {
+            dt.in_use = false;
+        }
+        return ran;
     }
     let total_now = ev_loop.deferred_count;
     if total_now > count {
@@ -347,5 +363,5 @@ fn drain_deferred_tasks<TaskFn: fn(u64, u64, u32, EventLoop&)>(ev_loop: EventLoo
     } else {
         ev_loop.deferred_count = 0;
     }
-    return count as u32;
+    return ran;
 }

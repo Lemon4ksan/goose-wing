@@ -71,7 +71,8 @@ fn parse_whatwg_ipv4_u32(trimmed: const u8[:]) -> u32, bool {
         let part, ok = token_next(tok);
         guard ok else { break; }
         let num, ok_n = parse_whatwg_ipv4_number(part);
-        guard ok_n && parts.try_push(num as i64) else { return 0, false; }
+        guard ok_n && parts.len < parts.cap else { return 0, false; }
+        parts.push(num as i64);
     }
     let count = parts.len;
     guard count >= 1 else { return 0, false; }
@@ -126,16 +127,20 @@ fn strip_ipv6_zone_id<B>(host_str: const u8[:], out: B&) {
         -1
     };
     if close_b < 0 {
-        guard out.try_append(host_str) else { return; }
+        guard host_str.len <= sub_sat_i64(out.cap, out.len) else { return; }
+        out.append(host_str);
         committed = true;
         return;
     }
     let resume_idx = pct_idx + close_b;
-    guard resume_idx <= host_str.len &&
-          out.try_append(host_str[..pct_idx]) &&
-          out.try_append(host_str[resume_idx..]) else {
+    guard pct_idx >= 0 && resume_idx >= pct_idx && resume_idx <= host_str.len else {
         return;
     }
+    let prefix = host_str[..pct_idx];
+    let suffix = host_str[resume_idx..];
+    guard add_sat_i64(prefix.len, suffix.len) <= sub_sat_i64(out.cap, out.len) else { return; }
+    out.append(prefix);
+    out.append(suffix);
     committed = true;
 }
 
@@ -220,9 +225,12 @@ fn parse_ipv4_mapped_pieces(
     guard ok_last else { return false; }
     octets[3] = last_oct;
 
-    pieces[p_idx] = (octets[0] << 8) | octets[1];
-    pieces[p_idx + 1] = (octets[2] << 8) | octets[3];
-    piece_count = p_idx + 2;
+    let out0 = piece_count;
+    let out1 = out0 + 1;
+    guard out0 >= 0 && out0 < 8 && out1 > 0 && out1 < 8 else { return false; }
+    pieces[out0] = (octets[0] << 8) | octets[1];
+    pieces[out1] = (octets[2] << 8) | octets[3];
+    piece_count = out0 + 2;
     return true;
 }
 
@@ -280,7 +288,7 @@ fn expand_ipv6_double_colon(pieces: u16[8]&, piece_count: i64&, double_colon_pos
     for rev_idx in tail_count {
         let src = piece_count - 1 - rev_idx;
         let dst = src + missing;
-        guard src >= 0 && dst < 8 else { return false; }
+        guard src >= 0 && src < 8 && dst >= 0 && dst < 8 else { return false; }
         pieces[dst] = pieces[src];
     }
     let zero_end = min(double_colon_pos + missing, 8);
@@ -401,7 +409,10 @@ fn parse_and_compress_ipv6<B>(raw_ipv6: const u8[:], out: B&) -> bool {
     // RFC 5952 Section 4: A Recommendation for IPv6 Text Representation - Canonical IPv6 text is at most 39 bytes.
     var formatted: u8[..40] = [];
     format_compressed_ipv6(pieces, formatted);
-    return out.try_append(formatted[..]);
+    let f = formatted[..];
+    guard f.len <= sub_sat_i64(out.cap, out.len) else { return false; }
+    out.append(f);
+    return true;
 }
 
 // Parses a text IPv6 literal into 16 big-endian octets (RFC 4291 Section 2.2).
@@ -553,18 +564,46 @@ fn parse_cidr(raw: const u8[:]) -> IpCidr, bool {
     return IpCidr { addr: addr, prefix_len: pfx as u8 }, true;
 }
 
+// Returns true if `ip` is an IPv4-mapped IPv6 address (::ffff:0:0/96).
+fn is_ipv4_mapped_v6(ip: const IpAddr&) -> bool {
+    guard ip.family == IpFamily.V6 else { return false; }
+    for i in 10 {
+        if ip.bytes[i] != 0 { return false; }
+    }
+    return ip.bytes[10] == 0xFF && ip.bytes[11] == 0xFF;
+}
+
+// Normalizes IPv4-mapped IPv6 addresses (::ffff:0:0/96) to IpFamily.V4 for equality and CIDR checks.
+fn normalize_ip_for_match(ip: const IpAddr&) -> IpAddr {
+    guard is_ipv4_mapped_v6(ip) else { return ip; }
+    var mapped = IpAddr { family: IpFamily.V4, .. };
+    for j in 4 {
+        mapped.bytes[j] = ip.bytes[12 + j];
+    }
+    return mapped;
+}
+
+fn normalize_cidr_for_match(cidr: const IpCidr&) -> IpCidr {
+    guard cidr.addr.family == IpFamily.V6 && cidr.prefix_len >= 96 else { return cidr; }
+    let norm_addr = normalize_ip_for_match(cidr.addr);
+    guard norm_addr.family == IpFamily.V4 else { return cidr; }
+    return IpCidr { addr: norm_addr, prefix_len: cidr.prefix_len - 96 };
+}
+
 fn ip_addr_equals(a: const IpAddr&, b: const IpAddr&) -> bool {
-    guard a.family == b.family && a.family != IpFamily.Unknown else { return false; }
-    let byte_cnt = if a.family == IpFamily.V4 { 4 } else { 16 };
+    let na = normalize_ip_for_match(a);
+    let nb = normalize_ip_for_match(b);
+    guard na.family == nb.family && na.family != IpFamily.Unknown else { return false; }
+    let byte_cnt = if na.family == IpFamily.V4 { 4 } else { 16 };
     for i in byte_cnt {
-        if a.bytes[i] != b.bytes[i] { return false; }
+        if na.bytes[i] != nb.bytes[i] { return false; }
     }
     return true;
 }
 
 const CIDR_REM_MASKS: u8[8] = [0x00, 0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE];
 
-fn cidr_contains_ip(cidr: const IpCidr&, ip: const IpAddr&) -> bool {
+fn match_cidr_prefix_bits(cidr: const IpCidr&, ip: const IpAddr&) -> bool {
     guard cidr.addr.family == ip.family && ip.family != IpFamily.Unknown else { return false; }
     let max_bits: i64 = if ip.family == IpFamily.V4 { 32 } else { 128 };
     let pfx = cidr.prefix_len as i64;
@@ -584,22 +623,32 @@ fn cidr_contains_ip(cidr: const IpCidr&, ip: const IpAddr&) -> bool {
     return true;
 }
 
+fn cidr_contains_ip(cidr: const IpCidr&, ip: const IpAddr&) -> bool {
+    let nc = normalize_cidr_for_match(cidr);
+    let nip = if nc.addr.family == IpFamily.V4 { normalize_ip_for_match(ip) } else { ip };
+    return match_cidr_prefix_bits(nc, nip);
+}
+
 fn cidr_contains_cidr(outer: const IpCidr&, inner: const IpCidr&) -> bool {
-    guard outer.addr.family == inner.addr.family && outer.addr.family != IpFamily.Unknown else {
+    let no = normalize_cidr_for_match(outer);
+    let ni = if no.addr.family == IpFamily.V4 { normalize_cidr_for_match(inner) } else { inner };
+    guard no.addr.family == ni.addr.family && no.addr.family != IpFamily.Unknown else {
         return false;
     }
-    guard outer.prefix_len <= inner.prefix_len else { return false; }
-    return cidr_contains_ip(outer, inner.addr);
+    guard no.prefix_len <= ni.prefix_len else { return false; }
+    return cidr_contains_ip(no, ni.addr);
 }
 
 fn format_ipv4_octets<B>(octs: const u8[4]&, out: B&) -> bool {
     let packed = read_be_u32(octs[..], 0);
     var tmp: u8[..64] = [];
     format_ipv4_u32(packed, tmp);
-    guard out.try_set(tmp[..]) else {
+    guard tmp.len <= out.cap else {
         out.clear();
         return false;
     }
+    out.clear();
+    out.append(tmp[..]);
     return true;
 }
 
@@ -610,10 +659,12 @@ fn format_ipv6_compressed<B>(octs: const u8[16]&, out: B&) -> bool {
     }
     var tmp: u8[..64] = [];
     format_compressed_ipv6(pieces, tmp);
-    guard out.try_set(tmp[..]) else {
+    guard tmp.len <= out.cap else {
         out.clear();
         return false;
     }
+    out.clear();
+    out.append(tmp[..]);
     return true;
 }
 
@@ -627,4 +678,79 @@ fn format_ip_addr<B>(ip: const IpAddr&, out: B&) -> bool {
     }
     out.clear();
     return false;
+}
+
+// Host reg-name lookup table: 0=invalid, 1=valid reg-name byte, 2=':', 3='%'.
+const HTTP_HOST_REGNAME_CLASS: u8[256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 0, 0, 1, 3, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 0, 1, 0, 0,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+checkfree inline fn validate_http_host_port(port_slice: const u8[:]) -> bool {
+    if port_slice.len == 0 {
+        return true;
+    }
+    guard port_slice.len <= 5 else { return false; }
+    var acc: i64 = 0;
+    for i in port_slice.len {
+        let pb = port_slice[i];
+        guard pb >= '0' && pb <= '9' else { return false; }
+        acc = (acc * 10) + (pb - '0');
+    }
+    return acc >= 1 && acc <= 65535;
+}
+
+checkfree fn is_valid_http_host_regname(host_val: const u8[:]) -> bool {
+    for i in host_val.len {
+        let cls = HTTP_HOST_REGNAME_CLASS[host_val[i]];
+        guard cls != 0 else { return false; }
+        if cls == 3 {
+            let p1 = i + 1;
+            let p2 = i + 2;
+            guard p1 > 0 && p2 > 0 && p2 < host_val.len && p1 < host_val.len &&
+                  is_ascii_hexdigit(host_val[p1]) &&
+                  is_ascii_hexdigit(host_val[p2]) else {
+                return false;
+            }
+        } else if cls == 2 {
+            let next = i + 1;
+            guard i > 0 && next > 0 && next <= host_val.len else { return false; }
+            return validate_http_host_port(host_val[next..]);
+        }
+    }
+    return true;
+}
+
+// RFC 9112 Section 3.2 & RFC 3986 Section 3.2.2: Validates an HTTP `Host` field value (`uri-host [ ":" port ]`).
+fn is_valid_http_host_header(host_val: const u8[:]) -> bool {
+    guard host_val.len > 0 else { return false; }
+    if host_val[0] == '[' {
+        let close_idx = index_of_byte(host_val, ']');
+        guard close_idx > 1 && close_idx < host_val.len else { return false; }
+        let _, ok_v6 = parse_ipv6_octets(host_val[1..close_idx]);
+        guard ok_v6 else { return false; }
+        let after = close_idx + 1;
+        if after >= host_val.len {
+            return true;
+        }
+        guard after > 0 && host_val[after] == ':' else { return false; }
+        let pstart = after + 1;
+        guard pstart > 0 && pstart <= host_val.len else { return false; }
+        return validate_http_host_port(host_val[pstart..]);
+    }
+    return is_valid_http_host_regname(host_val);
 }

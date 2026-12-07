@@ -70,6 +70,8 @@ int32_t wing_tcp_send(int64_t sock_fd, wing_bytes_ro data);
 #include <errno.h>
 #endif
 
+#include "handle_table.h"
+
 // Memory-Mapped Files for Zero-Copy Serving & Inspection
 // ---------------------------------------------------------------------------
 
@@ -85,6 +87,34 @@ typedef struct {
     int file_fd;
 #endif
 } wing_mmap_file_t;
+
+#define WING_MMAP_MAX_SLOTS 4096u
+static wing_hslot_t g_mmap_slots[WING_MMAP_MAX_SLOTS];
+static wing_htable_t g_mmap_table = {WING_HT_LOCK_INIT, WING_MMAP_MAX_SLOTS, 1u, 0u, g_mmap_slots};
+
+static void mmap_free_resources(wing_mmap_file_t *mf) {
+    if (!mf) return;
+#if defined(__wasm__)
+    if (mf->base) free(mf->base);
+#elif defined(_WIN32)
+    if (mf->base) {
+        UnmapViewOfFile(mf->base);
+    }
+    if (mf->mapping_handle) {
+        CloseHandle(mf->mapping_handle);
+    }
+    if (mf->file_handle && mf->file_handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(mf->file_handle);
+    }
+#else
+    if (mf->file_fd >= 0) {
+        close(mf->file_fd);
+        mf->file_fd = -1;
+    }
+#endif
+    mf->base = NULL;
+    free(mf);
+}
 
 int32_t wing_mmap_file_open(wing_bytes_ro path, uint64_t *out_handle, uint64_t *out_size) {
     if (!out_handle || !out_size || !path.data || path.len <= 0 || path.len >= 1024 ||
@@ -157,7 +187,12 @@ int32_t wing_mmap_file_open(wing_bytes_ro path, uint64_t *out_handle, uint64_t *
         mf->file_handle = hFile;
         mf->mapping_handle = NULL;
         mf->base = NULL;
-        *out_handle = (uint64_t)(uintptr_t)mf;
+        uint64_t h = wing_ht_insert(&g_mmap_table, mf);
+        if (h == 0) {
+            mmap_free_resources(mf);
+            return -7;
+        }
+        *out_handle = h;
         *out_size = 0;
         return 0;
     }
@@ -204,15 +239,17 @@ int32_t wing_mmap_file_open(wing_bytes_ro path, uint64_t *out_handle, uint64_t *
     mf->base = NULL;
 #endif
 
-    *out_handle = (uint64_t)(uintptr_t)mf;
+    uint64_t h = wing_ht_insert(&g_mmap_table, mf);
+    if (h == 0) {
+        mmap_free_resources(mf);
+        return -7;
+    }
+    *out_handle = h;
     *out_size = mf->file_size;
     return 0;
 }
 
-int64_t wing_mmap_file_read(uint64_t handle, uint64_t offset, wing_bytes_rw dst) {
-    if (handle == 0 || !dst.data || dst.len <= 0) return 0;
-    wing_mmap_file_t *mf = (wing_mmap_file_t *)(uintptr_t)handle;
-    if (!mf) return -1;
+static int64_t mmap_file_read_locked(const wing_mmap_file_t *mf, uint64_t offset, wing_bytes_rw dst) {
 #if defined(__wasm__) || defined(_WIN32)
     if (!mf->base && mf->file_size > 0) return -1;
 #else
@@ -245,10 +282,20 @@ int64_t wing_mmap_file_read(uint64_t handle, uint64_t offset, wing_bytes_rw dst)
 #endif
 }
 
-int32_t wing_mmap_file_send(uint64_t handle, uint64_t offset, uint32_t len, int64_t sock_fd) {
-    if (handle == 0 || len == 0 || sock_fd < 0) return 0;
-    wing_mmap_file_t *mf = (wing_mmap_file_t *)(uintptr_t)handle;
-    if (!mf) return -1;
+int64_t wing_mmap_file_read(uint64_t handle, uint64_t offset, wing_bytes_rw dst) {
+    if (handle == 0 || !dst.data || dst.len <= 0) return 0;
+    wing_hslot_t *slot = NULL;
+    wing_mmap_file_t *mf = (wing_mmap_file_t *)wing_ht_acquire(&g_mmap_table, handle, &slot);
+    if (!mf) {
+        wing_ht_release(slot);
+        return -1;
+    }
+    int64_t rc = mmap_file_read_locked(mf, offset, dst);
+    wing_ht_release(slot);
+    return rc;
+}
+
+static int32_t mmap_file_send_locked(const wing_mmap_file_t *mf, uint64_t offset, uint32_t len, int64_t sock_fd) {
 #if defined(__wasm__) || defined(_WIN32)
     if (!mf->base && mf->file_size > 0) return -1;
 #else
@@ -311,32 +358,28 @@ int32_t wing_mmap_file_send(uint64_t handle, uint64_t offset, uint32_t len, int6
 #endif
 }
 
-void wing_mmap_file_close(uint64_t handle) {
-    if (handle == 0) return;
-    wing_mmap_file_t *mf = (wing_mmap_file_t *)(uintptr_t)handle;
-    if (!mf) return;
-
-#if defined(__wasm__)
-    if (mf->base) free(mf->base);
-#elif defined(_WIN32)
-    if (mf->base) {
-        UnmapViewOfFile(mf->base);
-    }
-    if (mf->mapping_handle) {
-        CloseHandle(mf->mapping_handle);
-    }
-    if (mf->file_handle && mf->file_handle != INVALID_HANDLE_VALUE) {
-        CloseHandle(mf->file_handle);
-    }
-#else
-    if (mf->file_fd >= 0) {
-        close(mf->file_fd);
-        mf->file_fd = -1;
-    }
+int32_t wing_mmap_file_send(uint64_t handle, uint64_t offset, uint32_t len, int64_t sock_fd) {
+    if (handle == 0 || len == 0 || sock_fd < 0) return 0;
+#if !defined(_WIN32) && !defined(__wasm__)
+    if (sock_fd > (int64_t)INT_MAX) return -1;
 #endif
+    wing_hslot_t *slot = NULL;
+    wing_mmap_file_t *mf = (wing_mmap_file_t *)wing_ht_acquire(&g_mmap_table, handle, &slot);
+    if (!mf) {
+        wing_ht_release(slot);
+        return -1;
+    }
+    int32_t rc = mmap_file_send_locked(mf, offset, len, sock_fd);
+    wing_ht_release(slot);
+    return rc;
+}
 
-    mf->base = NULL;
-    free(mf);
+void wing_mmap_file_close(uint64_t handle) {
+    wing_hslot_t *slot = NULL;
+    wing_mmap_file_t *mf = (wing_mmap_file_t *)wing_ht_take_for_close(&g_mmap_table, handle, &slot);
+    if (!mf) return;
+    mmap_free_resources(mf);
+    wing_ht_finish_close(slot);
 }
 
 int32_t wing_disable_core_dumps(void) {

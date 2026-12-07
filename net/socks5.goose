@@ -47,9 +47,10 @@ fn build_socks5_greeting(
     out.clear();
     out.push(rfc::SOCKS5_VER);
     out.push(0); // NAUTH placeholder
-    out.push(rfc::SOCKS5_AUTH_NONE);
     if opts.has_credentials {
         out.push(rfc::SOCKS5_AUTH_USERPASS);
+    } else {
+        out.push(rfc::SOCKS5_AUTH_NONE);
     }
     if opts.enable_gssapi {
         out.push(rfc::SOCKS5_AUTH_GSSAPI);
@@ -221,6 +222,24 @@ fn parse_socks5_connect_reply(buf: const u8[:]) -> Socks5Reply, Socks5Error {
 }
 
 // Executes a live SOCKS5/SOCKS5h client handshake over an open TCP socket (RFC 1928 & RFC 1929).
+inline fn socks5_auth_userpass_step(
+    sock_fd:    i64,
+    username:   const u8[:],
+    password:   const u8[:],
+    timeout_ms: u32,
+) -> Socks5Error {
+    var auth_buf: u8[..520] = [];
+    let a_err = build_socks5_rfc1929_auth(username, password, auth_buf);
+    defer core::secure_zeroize_slice(auth_buf[..]);
+    guard a_err == Socks5Error.None else { return a_err; }
+    guard tcp_send(sock_fd, auth_buf[..]) == (auth_buf.len as i32) else { return Socks5Error.AuthFailed; }
+    var reply_raw: u8[2] = [0; 2];
+    guard net_internal::recv_exact_socks5_bytes(sock_fd, reply_raw[..], timeout_ms) else {
+        return Socks5Error.BufferTruncated;
+    }
+    return parse_socks5_rfc1929_reply(reply_raw[..]);
+}
+
 fn socks5_client_handshake(
     sock_fd:     i64,
     scheme:      ProxyScheme,
@@ -231,8 +250,9 @@ fn socks5_client_handshake(
     timeout_ms:  u32 = 5000,
 ) -> Socks5Error {
     guard sock_fd > 0 else { return Socks5Error.ServerFailure; }
+    let has_creds = username.len > 0 || password.len > 0;
     var greet: u8[..16] = [];
-    build_socks5_greeting(Socks5GreetingOptions { has_credentials: username.len > 0, .. }, greet);
+    build_socks5_greeting(Socks5GreetingOptions { has_credentials: has_creds, .. }, greet);
     guard tcp_send(sock_fd, greet[..]) == (greet.len as i32) else { return Socks5Error.ServerFailure; }
 
     var reply_raw: u8[2] = [0; 2];
@@ -243,27 +263,20 @@ fn socks5_client_handshake(
     guard g_err == Socks5Error.None else { return g_err; }
 
     if method == rfc::SOCKS5_AUTH_USERPASS {
-        var auth_buf: u8[..520] = [];
-        let a_err = build_socks5_rfc1929_auth(username, password, auth_buf);
-        defer core::secure_zeroize_slice(auth_buf[..]);
-        guard a_err == Socks5Error.None else { return a_err; }
-        guard tcp_send(sock_fd, auth_buf[..]) == (auth_buf.len as i32) else { return Socks5Error.AuthFailed; }
-        guard net_internal::recv_exact_socks5_bytes(sock_fd, reply_raw[..], timeout_ms) else {
-            return Socks5Error.BufferTruncated;
-        }
-        let auth_res = parse_socks5_rfc1929_reply(reply_raw[..]);
+        let auth_res = socks5_auth_userpass_step(sock_fd, username, password, timeout_ms);
         guard auth_res == Socks5Error.None else { return auth_res; }
-    } else if method != rfc::SOCKS5_AUTH_NONE {
+    } else if method != rfc::SOCKS5_AUTH_NONE || has_creds {
         return Socks5Error.NoAcceptableAuth;
     }
 
     var req_buf: u8[..300] = [];
     let ip4, has_ip4 = core::parse_ipv4_octets(target_host);
-    var effective_scheme = scheme;
-    if scheme == ProxyScheme.Socks5 && !has_ip4 {
-        effective_scheme = ProxyScheme.Socks5h;
-    }
-    let req_err = build_socks5_connect_request(effective_scheme, target_host, ip4, has_ip4, target_port, req_buf);
+    let ip6, has_ip6 = core::parse_ipv6_octets(target_host);
+    let req_err = if scheme == ProxyScheme.Socks5 && has_ip6 {
+        build_socks5_connect_request_v6(scheme, target_host, ip6, true, target_port, req_buf)
+    } else {
+        build_socks5_connect_request(scheme, target_host, ip4, has_ip4, target_port, req_buf)
+    };
     guard req_err == Socks5Error.None else { return req_err; }
     guard tcp_send(sock_fd, req_buf[..]) == (req_buf.len as i32) else { return Socks5Error.ServerFailure; }
 
@@ -472,6 +485,7 @@ fn parse_socks4_client_request(buf: const u8[:]) -> SocksTarget, bool, SocksPars
     out.cmd = buf[1];
     guard buf[1] == rfc::SOCKS5_CMD_CONNECT else { return out, false, SocksParseStatus.Unsupported; }
     out.port = core::read_be_u16(buf, 2);
+    guard out.port > 0 else { return out, false, SocksParseStatus.Invalid; }
 
     let uid_null = net_internal::find_null_byte_bounded(buf, 8, 256);
     if uid_null < 0 {
@@ -483,6 +497,9 @@ fn parse_socks4_client_request(buf: const u8[:]) -> SocksTarget, bool, SocksPars
     if is_4a {
         let st = net_internal::read_socks4a_domain_target(buf, core::add_sat_i64(uid_null, 1), out);
         return out, true, st;
+    }
+    guard !(buf[4] == 0 && buf[5] == 0 && buf[6] == 0 && buf[7] == 0) else {
+        return out, false, SocksParseStatus.Invalid;
     }
 
     out.ip = core::IpAddr {

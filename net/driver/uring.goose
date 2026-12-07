@@ -5,6 +5,9 @@
 namespace wing_net_internal;
 
 import std;
+import core;
+
+namespace core = wing_core;
 
 // Native Linux io_uring C shims (liburing / kernel syscalls)
 extern fn native_uring_probe() -> i32 = "wing_uring_probe";
@@ -431,37 +434,6 @@ inline fn record_sqe_submission(
     return true;
 }
 
-inline fn uring_enter_if_active(state: RingQueueState&, staged: i32) -> i32 {
-    guard state.ring_fd >= 0 && staged > 0 else { return staged; }
-    let rc = native_uring_enter(state.ring_fd, staged as u32, 0, 0);
-    let accepted: i32 = if rc > 0 { min(rc, staged) } else { 0 };
-    let unsubmitted = (staged - accepted) as u32;
-    if unsubmitted > 0 {
-        state.active_pending = if state.active_pending > unsubmitted {
-            state.active_pending - unsubmitted
-        } else {
-            0
-        };
-        let unsub_u64 = unsubmitted as u64;
-        state.submissions_total = if state.submissions_total > unsub_u64 {
-            state.submissions_total - unsub_u64
-        } else {
-            0
-        };
-    }
-    return accepted;
-}
-
-inline fn uring_try_submit_mmap_sqe(state: RingQueueState&, sqe: const UringSqe&) -> bool {
-    guard state.ring_fd >= 0 else { return false; }
-    var batch: UringSqe[1] = [sqe];
-    let rc = native_uring_stage_sqes(state.ring_fd, batch[..]);
-    guard rc == 1 else { return false; }
-    state.submissions_total += 1;
-    state.active_pending += 1;
-    return true;
-}
-
 inline fn uring_reap_kernel_cqes(state: RingQueueState&, cqes: UringCqe[..32]&, used_mmap: bool) {
     guard used_mmap && state.ring_fd >= 0 else { return; }
     let avail = cqes.cap - cqes.len;
@@ -480,31 +452,38 @@ inline fn uring_reap_kernel_cqes(state: RingQueueState&, cqes: UringCqe[..32]&, 
     }
 }
 
-inline fn uring_stage_single_sqe(
-    state:     RingQueueState&,
-    sqe:       const UringSqe&,
-    cqes:      UringCqe[..32]&,
-    used_mmap: bool&,
-) -> bool {
-    if state.ring_fd >= 0 {
-        guard uring_try_submit_mmap_sqe(state, sqe) else { return false; }
-        used_mmap = true;
-        return true;
+inline fn uring_submit_virtual_batch(
+    state: RingQueueState&,
+    sqes:  const UringSqe[:],
+    cqes:  UringCqe[..32]&,
+) -> i32 {
+    var submitted: i32 = 0;
+    for i in sqes.len {
+        guard state.active_pending < state.ring_size && cqes.len < cqes.cap else { break; }
+        guard record_sqe_submission(state, sqes[i], cqes) else { break; }
+        submitted += 1;
     }
-    return record_sqe_submission(state, sqe, cqes);
+    return submitted;
 }
 
 // Submits a batch of SQEs and reaps CQE completions
 fn uring_submit_batch(state: RingQueueState&, sqes: const UringSqe[:], cqes: UringCqe[..32]&) -> i32 {
     cqes.clear();
-    var submitted: i32 = 0;
-    var used_mmap = false;
-    for i in sqes.len {
-        guard state.active_pending < state.ring_size && cqes.len < cqes.cap else { break; }
-        guard uring_stage_single_sqe(state, sqes[i], cqes, used_mmap) else { break; }
-        submitted += 1;
+    guard state.ring_fd >= 0 else {
+        return uring_submit_virtual_batch(state, sqes, cqes);
     }
-    let accepted = uring_enter_if_active(state, submitted);
-    uring_reap_kernel_cqes(state, cqes, used_mmap);
+    let room = max(0, core::sub_sat_i64(state.ring_size, state.active_pending));
+    let cap_sqes = min(sqes.len, room);
+    guard cap_sqes > 0 else {
+        uring_reap_kernel_cqes(state, cqes, true);
+        return 0;
+    }
+    let rc = native_uring_submit_sqes(state.ring_fd, sqes[..cap_sqes]);
+    let accepted = if rc > 0 { rc } else { 0 };
+    if accepted > 0 {
+        state.submissions_total = core::add_sat_u64(state.submissions_total, accepted as u64);
+        state.active_pending = core::add_sat_i64(state.active_pending, accepted) as u32;
+    }
+    uring_reap_kernel_cqes(state, cqes, true);
     return accepted;
 }

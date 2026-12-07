@@ -294,8 +294,7 @@ struct ArenaSink {
 
 inline fn emit<B>(sink: ArenaSink, chunk: const u8[:], out: B&) -> bool {
     guard core::add_sat_i64(out.len, chunk.len) <= sink.max_bytes else { return false; }
-    out.append(chunk);
-    return true;
+    return out.try_append(chunk);
 }
 
 // Composable push-streaming sink decorator that computes an incremental SHA-256 digest

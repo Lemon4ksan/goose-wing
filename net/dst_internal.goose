@@ -123,12 +123,18 @@ inline fn dst_sync_clock(world: net::DstWorld&, target_ns: u64) {
     core::sim_clock_set(clamped);
 }
 
-fn dst_append_payload(world: net::DstWorld&, data: const u8[:]) -> i64, i32 {
+const DST_MAX_PAYLOAD_ARENA: i64 = 16777216; // 16 MiB cap on queued simulation payload bytes
+
+fn dst_append_payload(world: net::DstWorld&, data: const u8[:]) -> i64, i32, bool {
+    guard world.events.len < DST_MAX_EVENTS &&
+          core::add_sat_i64(world.payload_arena.len, data.len) <= DST_MAX_PAYLOAD_ARENA else {
+        return 0, 0, false;
+    }
     let off = world.payload_arena.len;
     if data.len > 0 {
         world.payload_arena.append(data);
     }
-    return off, (data.len & 0x7FFFFFFF) as i32;
+    return off, min(data.len, 0x7FFFFFFF) as i32, true;
 }
 
 const DST_DEAD_PIPE_GEN: u32 = 0xFFFFFFFF;
@@ -248,10 +254,8 @@ fn dst_tcp_schedule_rst(
     guard idx >= 0 && idx < world.tcp_links.len && world.tcp_links[idx].in_use else { return false; }
     if dir == net::DstDir.BToA {
         guard !world.tcp_links[idx].rst_sent_b_to_a else { return false; }
-        world.tcp_links[idx].rst_sent_b_to_a = true;
     } else {
         guard !world.tcp_links[idx].rst_sent_a_to_b else { return false; }
-        world.tcp_links[idx].rst_sent_a_to_b = true;
     }
     let ev = DstEvent {
         deliver_ns: deliver_ns,
@@ -261,6 +265,11 @@ fn dst_tcp_schedule_rst(
         ..
     };
     guard dst_push_event(world, ev) else { return false; }
+    if dir == net::DstDir.BToA {
+        world.tcp_links[idx].rst_sent_b_to_a = true;
+    } else {
+        world.tcp_links[idx].rst_sent_a_to_b = true;
+    }
     dst_mix_event(world, DST_DIGEST_RST_TCP, link_id, dir, deliver_ns, "");
     return true;
 }
@@ -274,7 +283,9 @@ fn dst_emit_single_tcp_chunk(
     let idx = link_id as i64;
     guard idx >= 0 && idx < world.tcp_links.len && chunk.len > 0 else { return false; }
     let deliver_ns = dst_tcp_next_fifo_ns(world, link_id, dir);
-    let off, plen = dst_append_payload(world, chunk);
+    let saved_arena = world.payload_arena.len;
+    let off, plen, ok_app = dst_append_payload(world, chunk);
+    guard ok_app else { return false; }
     let ev = DstEvent {
         deliver_ns:  deliver_ns,
         payload_off: off,
@@ -284,7 +295,10 @@ fn dst_emit_single_tcp_chunk(
         dir:         dir,
         ..
     };
-    guard dst_push_event(world, ev) else { return false; }
+    guard dst_push_event(world, ev) else {
+        world.payload_arena.resize(saved_arena);
+        return false;
+    }
     if dir == net::DstDir.BToA {
         world.tcp_links[idx].inflight_b_to_a = core::add_sat_i64(world.tcp_links[idx].inflight_b_to_a, chunk.len);
         world.tcp_links[idx].sent_bytes_b_to_a = core::add_sat_u64(
@@ -518,7 +532,8 @@ fn dst_schedule_udp_copy(
     data:        const u8[:],
     corrupt_ppm: u32,
 ) -> bool {
-    let off, plen = dst_append_payload(world, data);
+    let off, plen, ok_pay = dst_append_payload(world, data);
+    guard ok_pay else { return false; }
     if data.len > 0 && dst_roll_ppm(world.rng, corrupt_ppm) {
         let byte_idx = core::fast_range_biased_u64(core::next_u64(world.rng), data.len as u64) as i64;
         let bit_idx = (core::next_u32(world.rng) & 7) as i64;

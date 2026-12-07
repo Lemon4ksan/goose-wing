@@ -40,6 +40,11 @@ inline fn emit_host_event<D, CtxA, CtxB>(
     count = core::add_sat_i64(count, 1) as i32;
 }
 
+inline fn host_slot_still_valid(host: const net::Host&, slot: i64, gen: u16) -> bool {
+    return host.is_open && slot >= 0 && slot < host.links.len &&
+        host.links[slot].in_use && host.links[slot].gen == gen;
+}
+
 fn dispatch_host_wakes<D, CtxA, CtxB>(
     host:   net::Host&,
     driver: D&,
@@ -136,7 +141,7 @@ fn drain_virtual_slot<D, CtxA, CtxB>(
                 kind: core::LinkEventKind.Writable, link: link, tag: host.links[slot].tag, ..
             };
             emit_host_event(host, driver, arg_a, arg_b, ev, count);
-            guard host.links[slot].in_use && host.links[slot].gen == gen else { return; }
+            guard host_slot_still_valid(host, slot, gen) else { return; }
         }
     }
     guard !host.links[slot].rx_paused else { return; }
@@ -259,7 +264,7 @@ fn accept_ready_listener<D, CtxA, CtxB>(
     let lfd = host.links[slot].fd;
     let is_rio = host.links[slot].is_rio;
     for _ in 16 {
-        guard host.links[slot].in_use && host.links[slot].gen == gen else { break; }
+        guard host_slot_still_valid(host, slot, gen) else { break; }
         let cfd = if is_rio {
             native_rio_poll_accept(lfd, 0)
         } else {
@@ -307,7 +312,9 @@ fn step_socket_read<D, CtxA, CtxB>(
     gen:        u16,
     count:      i32&,
 ) -> bool {
-    guard host.links[slot].in_use && host.links[slot].gen == gen && !host.links[slot].rx_paused else {
+    guard host_slot_still_valid(host, slot, gen) &&
+          slot >= 0 && slot < host.links.len &&
+          !host.links[slot].rx_paused else {
         return false;
     }
     let link = host_slot_link(host, slot);
@@ -323,7 +330,7 @@ fn step_socket_read<D, CtxA, CtxB>(
             ..
         };
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
-        return recvd >= NET_HOST_RX_CAP;
+        return recvd >= NET_HOST_RX_CAP && host_slot_still_valid(host, slot, gen);
     }
     if recvd == 0 {
         host.links[slot].eof_received = true;
@@ -385,7 +392,7 @@ fn handle_readiness_slot_event<D, CtxA, CtxB>(
         sync_slot_interest(host, slot);
         let ev = core::LinkEvent { kind: core::LinkEventKind.Writable, link: link, tag: tag, .. };
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
-        guard host.links[slot].in_use && host.links[slot].gen == gen else { return; }
+        guard host_slot_still_valid(host, slot, gen) else { return; }
     }
     if (ev_flags & core::POLL_ERROR) != 0 && (host.links[slot].rx_paused || host.links[slot].eof_received) {
         release_host_slot(host, slot);
@@ -535,6 +542,7 @@ fn poll_kqueue_backend<D, CtxA, CtxB>(
     guard n > 0 else { return; }
     let limit = min(n as i64, 64);
     for k in limit {
+        guard host.is_open else { break; }
         dispatch_single_kevent(host, driver, arg_a, arg_b, rx_scratch, kev_out[k], count);
     }
 }
@@ -605,7 +613,9 @@ fn dispatch_single_rio_result<D, CtxA, CtxB>(
         };
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
     }
-    if host.links[slot].in_use && host.links[slot].gen == gen && !host.links[slot].rx_paused {
+    if host_slot_still_valid(host, slot, gen) &&
+       slot >= 0 && slot < host.links.len &&
+       !host.links[slot].rx_paused {
         let _ = post_rio_slot_recv(host, slot);
     }
 }
@@ -847,8 +857,7 @@ fn dispatch_uring_recv_cqe<D, CtxA, CtxB>(
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
     }
     if (cqe.flags & URING_CQE_F_MORE) == 0 &&
-        host.links[slot].in_use &&
-        host.links[slot].gen == gen &&
+        host_slot_still_valid(host, slot, gen) &&
         !host.links[slot].rx_paused &&
         !host.links[slot].eof_received {
         host.links[slot].epoll_mask &= ~net::EPOLL_READ;
@@ -878,7 +887,7 @@ fn dispatch_uring_accept_cqe<D, CtxA, CtxB>(
     }
     let should_rearm = cqe.res > 0 || is_transient_uring_accept_err(cqe.res);
     if (cqe.flags & URING_CQE_F_MORE) == 0 && should_rearm &&
-        host.links[slot].in_use && host.links[slot].gen == gen &&
+        host_slot_still_valid(host, slot, gen) &&
         host.links[slot].state == LinkSlotState.Listening {
         host.links[slot].epoll_mask = 0;
         sync_slot_interest(host, slot);
@@ -989,6 +998,7 @@ fn poll_uring_backend<D, CtxA, CtxB>(
     guard n > 0 else { return; }
     let limit = min(n as i64, 64);
     for k in limit {
+        guard host.is_open else { break; }
         dispatch_uring_cqe(host, driver, arg_a, arg_b, rx_scratch, cqes[k], count);
     }
 }

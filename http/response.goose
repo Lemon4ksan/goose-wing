@@ -548,13 +548,11 @@ fn append_vary(res: Response&, field_name: const u8[:]) -> bool {
         return true;
     }
     if clean == "*" || existing.len == 0 {
-        set_header(res, "Vary", clean);
-        return true;
+        return set_or_replace(res.headers, "Vary", clean);
     }
     var combined: u8[..256] = [];
     guard combined.try_append(existing) && combined.try_append(", ") && combined.try_append(clean) else {
         return false;
     }
-    set_header(res, "Vary", combined[..]);
-    return true;
+    return set_or_replace(res.headers, "Vary", combined[..]);
 }

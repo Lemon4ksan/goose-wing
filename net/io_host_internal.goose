@@ -542,6 +542,10 @@ inline fn cancel_closing_uring_ops(host: net::Host&, slot: i64) {
     if host.links[slot].connect_armed {
         cancel_uring_op_tag(host.uring_fd, HOST_URING_OP_CONNECT, gen, slot);
     }
+    if host.links[slot].poll_w_armed && !host.links[slot].poll_w_canceling {
+        cancel_uring_op_tag(host.uring_fd, HOST_URING_OP_POLL_W, gen, slot);
+        host.links[slot].poll_w_canceling = true;
+    }
 }
 
 fn release_os_link_resources(host: net::Host&, slot: i64) {
@@ -616,13 +620,14 @@ fn release_host_slot(host: net::Host&, slot: i64) {
         }
         finalize_host_slot(host, slot);
     } else {
+        host.links[slot].in_use = false;
+        host.links[slot].state = LinkSlotState.Closing;
+        host.links[slot].tx_pending_len = 0;
+        host.links[slot].tx_sent_off = 0;
         release_os_link_resources(host, slot);
         let needs_quarantine = (host.uring_fd >= 0 || host.links[slot].is_rio) &&
             host_slot_has_inflight_ops(host.links[slot]);
-        if needs_quarantine {
-            host.links[slot].in_use = false;
-            host.links[slot].state = LinkSlotState.Closing;
-        } else {
+        if !needs_quarantine {
             finalize_host_slot(host, slot);
         }
     }

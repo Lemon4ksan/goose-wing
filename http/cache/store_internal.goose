@@ -67,9 +67,8 @@ fn evaluate_matched_cache_entry(
     var dec = http::LookupDecision { .. };
     var ts = matched_entry.timestamps;
     ts.now_sec = cur_now_sec;
-    if cur_mono_ns > 0 {
+    if ts.has_monotonic && cur_mono_ns > 0 {
         ts.now_mono_ns = cur_mono_ns;
-        ts.has_monotonic = true;
     } else {
         advance_monotonic_for_age(ts, cur_now_sec, matched_entry.timestamps.now_sec);
     }
@@ -90,6 +89,10 @@ fn evaluate_matched_cache_entry(
         dec.entry_idx = matched_idx;
         dec.revalidate_in_background = metrics.stale_while_revalidate_allowed;
         apply_cached_range_if_requested(matched_entry, req, dec.cached_response);
+        if req.method[..].eq_ascii_fold("HEAD") {
+            dec.cached_response.body.clear();
+            let _ = dec.cached_response.final_method.try_set(req.method[..]);
+        }
         let cs_entry = http::CacheStatusEntry {
             hit: true,
             ttl: max(0, core::sub_sat_i64(metrics.freshness_lifetime_sec, metrics.current_age_sec)),
@@ -166,7 +169,8 @@ fn is_shared_cache_permitted(
         (resp_cc.private_overflow || resp_cc.private_fields.len == 0) &&
         !options.cache_private;
     if priv_blocked { return false; }
-    let has_set_cookie = resp.header("Set-Cookie").len > 0 || resp.header("Set-Cookie2").len > 0;
+    let has_set_cookie = has_nonempty_header_entry(resp.headers, "set-cookie") ||
+        has_nonempty_header_entry(resp.headers, "set-cookie2");
     if has_set_cookie && !resp_cc.is_public() && !options.cache_set_cookie {
         return false;
     }
@@ -269,7 +273,11 @@ fn try_serve_stale_on_gateway_error(
         return false;
     }
     let entry = cache.entries[revalidate_entry_idx];
-    guard entry.is_valid else { return false; }
+    var canon_buf: u8[..2048] = [];
+    let canon_url = if canonicalize_cache_url(req.url[..], canon_buf) { canon_buf[..] } else { req.url[..] };
+    guard matches_revalidated_entry(entry, req.headers, canon_url, req.method[..]) else {
+        return false;
+    }
 
     let req_cc = http::parse_cache_control_headers(
         req.headers,
@@ -341,9 +349,12 @@ fn store_cacheable_response(
     }
     resp_headers.sanitize_for_storage(entry.headers, cache.options.shared, resp_cc);
     populate_entry_validators(entry);
-    entry.url.append(canon_url);
-    entry.method.append(req.method[..]);
-    entry.body.append(resp.body[..]);
+    guard entry.url.try_set(canon_url) &&
+          entry.method.try_set(req.method[..]) &&
+          entry.body.try_set(resp.body[..]) else {
+        dec.kind = http::ResponseDecisionKind.PassThrough;
+        return false;
+    }
 
     let store_idx = upsert_cache_entry(cache, entry, req.headers);
     cache.total_stores = core::add_sat_i64(cache.total_stores, 1);
@@ -361,17 +372,17 @@ fn store_cacheable_response(
 
 // Invalidates a target header URL (Location or Content-Location) if valid and same-origin.
 fn invalidate_target_if_same_origin(
-    cache:      http::Cache&,
-    header_raw: const u8[:],
-    base_url:   const core::Url&,
-    base_orig:  const core::Origin&,
+    cache:       http::Cache&,
+    header_raw:  const u8[:],
+    base_url:    const core::Url&,
+    base_orig:   const core::Origin&,
+    base_is_rel: bool = false,
 ) -> i64 {
-    guard header_raw.len > 0 && base_url.valid else { return 0; }
-    let target_url, err = core::parse_url_with_base(header_raw, base_url);
-    guard err == core::UrlParseError.None && target_url.valid else { return 0; }
-    let target_orig = core::origin_from_url(target_url);
-    guard core::is_same_origin(target_orig, base_orig) else { return 0; }
-    return cache.invalidate_matching_url(href_without_fragment(target_url));
+    var inv_key: u8[..2048] = [];
+    guard resolve_same_origin_invalidation_key(header_raw, base_url, base_orig, base_is_rel, inv_key) else {
+        return 0;
+    }
+    return cache.invalidate_matching_url(inv_key[..]);
 }
 
 // Detaches entry at `idx` from `ScalableHttpCache` intrusive O(1) LRU list in-place.
@@ -518,17 +529,14 @@ fn invalidate_scalable_group(
     base_url: const u8[:],
 ) {
     guard base_url.len > 0 else { return; }
-    let parsed_base, err_base = core::parse_url(base_url);
-    guard err_base == core::UrlParseError.None && parsed_base.valid else { return; }
+    let parsed_base, base_is_rel, ok_base = parse_cache_url_for_origin(base_url);
+    guard ok_base else { return; }
     let base_orig = core::origin_from_url(parsed_base);
     guard base_orig.scheme.len > 0 else { return; }
 
     for &entry, idx in cache.entries {
         guard entry.is_valid && http::entry_has_group(entry, group) else { continue; }
-        let entry_url, err_u = core::parse_url(entry.url[..]);
-        guard err_u == core::UrlParseError.None && entry_url.valid else { continue; }
-        let entry_orig = core::origin_from_url(entry_url);
-        guard core::is_same_origin(entry_orig, base_orig) else { continue; }
+        guard is_same_cache_origin_urls(entry.url[..], base_orig, base_is_rel) else { continue; }
         entry.is_valid = false;
         entry.security_zeroed = true;
         detach_scalable_lru(cache, idx as i32);
@@ -539,26 +547,16 @@ fn invalidate_scalable_on_unsafe(cache: http::ScalableCache&, req: const http::R
     var canon_buf: u8[..2048] = [];
     let target_url = if canonicalize_cache_url(req.url[..], canon_buf) { canon_buf[..] } else { req.url[..] };
     invalidate_scalable_matching_url(cache, target_url);
-    let base_url, err_b = core::parse_url(target_url);
-    guard err_b == core::UrlParseError.None && base_url.valid else { return; }
+    let base_url, base_is_rel, ok_b = parse_cache_url_for_origin(target_url);
+    guard ok_b else { return; }
     let base_orig = core::origin_from_url(base_url);
-    let loc_hdr = resp.header("Location");
-    if loc_hdr.len > 0 {
-        let t_url, t_err = core::parse_url_with_base(loc_hdr, base_url);
-        let same_t = t_err == core::UrlParseError.None && t_url.valid &&
-            core::is_same_origin(core::origin_from_url(t_url), base_orig);
-        if same_t {
-            invalidate_scalable_matching_url(cache, href_without_fragment(t_url));
-        }
+    var inv_key: u8[..2048] = [];
+    if resolve_same_origin_invalidation_key(resp.header("Location"), base_url, base_orig, base_is_rel, inv_key) {
+        invalidate_scalable_matching_url(cache, inv_key[..]);
     }
     let cloc_hdr = resp.header("Content-Location");
-    if cloc_hdr.len > 0 {
-        let c_url, c_err = core::parse_url_with_base(cloc_hdr, base_url);
-        let same_c = c_err == core::UrlParseError.None && c_url.valid &&
-            core::is_same_origin(core::origin_from_url(c_url), base_orig);
-        if same_c {
-            invalidate_scalable_matching_url(cache, href_without_fragment(c_url));
-        }
+    if resolve_same_origin_invalidation_key(cloc_hdr, base_url, base_orig, base_is_rel, inv_key) {
+        invalidate_scalable_matching_url(cache, inv_key[..]);
     }
     // RFC 9875 §3: Cache-Group-Invalidation is scoped to the resolved origin (fail-closed otherwise).
     for &e in resp.headers.entries {
@@ -584,7 +582,11 @@ inline fn freshen_scalable_304_entry(
         return false;
     }
     let entry .= cache.entries[entry_idx];
-    guard entry.is_valid && !entry.security_zeroed else { return false; }
+    var canon_buf: u8[..2048] = [];
+    let canon_url = if canonicalize_cache_url(req.url[..], canon_buf) { canon_buf[..] } else { req.url[..] };
+    guard matches_revalidated_entry(entry, req.headers, canon_url, req.method[..]) else {
+        return false;
+    }
     let resp_304_headers = response_headers_to_map(resp);
     entry.headers.merge_cached_headers_304(resp_304_headers);
     entry.cc = http::parse_targeted_cache_control_headers(

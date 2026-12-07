@@ -25,6 +25,11 @@ namespace h3_internal = wing_h3_internal;
 namespace http = wing_http;
 namespace rfc = wing_rfc;
 
+// RFC 9110 Section 15 & RFC 9114 Section 4.2: Response status bounds for HTTP/3 (excluding 101).
+const H3_STATUS_MIN:                 i32 = 100;
+const H3_STATUS_MAX:                 i32 = 599;
+const H3_STATUS_SWITCHING_PROTOCOLS: i32 = 101;
+
 // ---- Connection Constructors & Push Control --------------------------------
 
 fn new_client_connection(settings: const rfc::H3Settings&) -> Connection {
@@ -291,11 +296,9 @@ fn send_request_headers<B>(
 // and emits the Set Dynamic Table Capacity instruction onto `conn.encoder_stream_buf` (RFC 9204 Section 4.3.1).
 fn activate_qpack_dynamic_table(conn: Connection&, new_cap: u64) -> bool {
     if !conn.local_qpack_enc_activated {
-        if conn.peer_qpack_enc_opened {
-            conn.qpack_dec_table = conn.qpack_table;
-            let max_blk = min(conn.local_settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
-            conn.qpack_table = new_qpack_table(conn.local_settings.qpack_max_table_capacity, max_blk, 0);
-        }
+        conn.qpack_dec_table = conn.qpack_table;
+        let max_blk = min(conn.local_settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
+        conn.qpack_table = new_qpack_table(conn.local_settings.qpack_max_table_capacity, max_blk, 0);
         conn.local_qpack_enc_activated = true;
     }
     if new_cap > conn.qpack_table.max_capacity_bytes {
@@ -415,6 +418,47 @@ fn handle_peer_control_frame(conn: Connection&, hdr: const FrameHeader&, payload
     return h3_internal::handle_peer_extended_control_frame(conn, hdr.frame_type, payload);
 }
 
+fn record_pending_priority(conn: Connection&, stream_id: u64, prio: const http::PriorityParam&) {
+    for i in conn.pending_priorities.len {
+        if conn.pending_priorities[i].stream_id == stream_id {
+            conn.pending_priorities[i].priority = prio;
+            return;
+        }
+    }
+    if conn.pending_priorities.len >= conn.pending_priorities.cap {
+        let last = conn.pending_priorities.cap - 1;
+        for i in last {
+            let nxt = i + 1;
+            guard i >= 0 && nxt > i && nxt < conn.pending_priorities.len else { break; }
+            conn.pending_priorities[i] = conn.pending_priorities[nxt];
+        }
+        conn.pending_priorities.resize(last);
+    }
+    let _ = conn.pending_priorities.try_push(PendingStreamPriority {
+        stream_id: stream_id,
+        priority:  prio,
+    });
+}
+
+fn apply_pending_priority(conn: Connection&, entry: StreamEntry&) {
+    for &p, i in conn.pending_priorities {
+        if p.stream_id == entry.stream_id {
+            entry.priority = p.priority;
+            entry.priority_updated = true;
+            let last = conn.pending_priorities.len - 1;
+            var j = i;
+            while j < last {
+                let nxt = j + 1;
+                guard j >= 0 && nxt > j && nxt < conn.pending_priorities.len else { break; }
+                conn.pending_priorities[j] = conn.pending_priorities[nxt];
+                j = nxt;
+            }
+            conn.pending_priorities.resize(last);
+            return;
+        }
+    }
+}
+
 fn get_or_create_bidi_stream(conn: Connection&, stream_id: u64) -> i32, u64 {
     let s_idx, found = find_stream_idx(conn, stream_id);
     if found {
@@ -432,7 +476,7 @@ fn get_or_create_bidi_stream(conn: Connection&, stream_id: u64) -> i32, u64 {
             break;
         }
     }
-    let ent = StreamEntry {
+    var ent = StreamEntry {
         stream_id:         stream_id,
         kind:              StreamKind.Request,
         state:             StreamState.Open,
@@ -446,7 +490,8 @@ fn get_or_create_bidi_stream(conn: Connection&, stream_id: u64) -> i32, u64 {
         content_length:    -1,
         received_body:     [],
     };
-    if reuse_slot >= 0 {
+    apply_pending_priority(conn, ent);
+    if reuse_slot >= 0 && reuse_slot < conn.streams.len {
         conn.streams[reuse_slot] = ent;
         return reuse_slot, rfc::H3_ERR_NO_ERROR;
     }
@@ -642,6 +687,48 @@ fn is_stream_finished(conn: const Connection&, stream_id: u64) -> bool {
 }
 
 // Encodes a server HTTP/3 response (HEADERS + optional DATA + optional trailing HEADERS) onto `out` (RFC 9114 §4.1).
+inline fn is_valid_h3_response_status(status_code: i32) -> bool {
+    return status_code >= H3_STATUS_MIN &&
+           status_code <= H3_STATUS_MAX &&
+           status_code != H3_STATUS_SWITCHING_PROTOCOLS;
+}
+
+fn encode_h3_response_trailers<B>(
+    conn:      Connection&,
+    enc_tbl:   QpackTable&,
+    stream_id: u64,
+    trailers:  const http::HeaderMap&,
+    out:       B&,
+) -> bool {
+    let tr_base = enc_tbl.insert_count;
+    var tr_max_dyn: u64 = 0;
+    var tr_used_dyn = false;
+    var tr_fields: u8[..4096] = [];
+    guard h3_internal::encode_h3_extra_headers(
+        enc_tbl, stream_id, tr_base, trailers,
+        tr_fields, conn.encoder_stream_buf, tr_max_dyn, tr_used_dyn,
+        h3_internal::H3ExtraHeaderRole.Trailers,
+    ) else {
+        return false;
+    }
+    var tr_payload: u8[..4096] = [];
+    guard prepend_qpack_section_prefix(
+        enc_tbl, stream_id, tr_base, tr_max_dyn, tr_used_dyn, tr_payload,
+    ) && tr_payload.try_append(tr_fields[..]) &&
+          encode_headers_frame(out, tr_payload[..]) else {
+        return false;
+    }
+    return true;
+}
+
+inline fn mark_h3_response_stream_sent(conn: Connection&, s_idx: i32) {
+    guard s_idx >= 0 && s_idx < conn.streams.len else { return; }
+    let st .= conn.streams[s_idx];
+    st.headers_sent = true;
+    st.fin_sent = true;
+    st.state = if st.fin_received { StreamState.Closed } else { StreamState.HalfClosedLocal };
+}
+
 fn send_response_headers_body_and_trailers<B>(
     conn:          Connection&,
     stream_id:     u64,
@@ -651,8 +738,9 @@ fn send_response_headers_body_and_trailers<B>(
     trailers:      const http::HeaderMap&,
     out:           B&,
 ) -> bool {
+    guard is_valid_h3_response_status(status_code) else { return false; }
     let s_idx, found = find_stream_idx(conn, stream_id);
-    guard found else { return false; }
+    guard found && s_idx >= 0 && s_idx < conn.streams.len else { return false; }
 
     var enc_tbl .= conn.qpack_static_only_tbl;
     if conn.local_qpack_enc_activated {
@@ -661,17 +749,11 @@ fn send_response_headers_body_and_trailers<B>(
     let saved_out_len = out.len;
     let saved_enc_len = conn.encoder_stream_buf.len;
     let saved_tbl = enc_tbl;
-    let saved_headers_sent = conn.streams[s_idx].headers_sent;
-    let saved_fin_sent = conn.streams[s_idx].fin_sent;
-    let saved_state = conn.streams[s_idx].state;
     var committed = false;
     defer if !committed {
         out.resize(saved_out_len);
         conn.encoder_stream_buf.resize(saved_enc_len);
         enc_tbl = saved_tbl;
-        conn.streams[s_idx].headers_sent = saved_headers_sent;
-        conn.streams[s_idx].fin_sent = saved_fin_sent;
-        conn.streams[s_idx].state = saved_state;
     };
 
     var sc_str: u8[..16] = [];
@@ -700,31 +782,15 @@ fn send_response_headers_body_and_trailers<B>(
         return false;
     }
 
-    conn.streams[s_idx].headers_sent = true;
     if body.len > 0 {
         guard encode_data_frame(out, body) else { return false; }
     }
     if trailers.entries.len > 0 {
-        let tr_base = enc_tbl.insert_count;
-        var tr_max_dyn: u64 = 0;
-        var tr_used_dyn = false;
-        var tr_fields: u8[..4096] = [];
-        guard h3_internal::encode_h3_extra_headers(
-            enc_tbl, stream_id, tr_base, trailers,
-            tr_fields, conn.encoder_stream_buf, tr_max_dyn, tr_used_dyn,
-        ) else {
-            return false;
-        }
-        var tr_payload: u8[..4096] = [];
-        guard prepend_qpack_section_prefix(
-            enc_tbl, stream_id, tr_base, tr_max_dyn, tr_used_dyn, tr_payload,
-        ) && tr_payload.try_append(tr_fields[..]) &&
-              encode_headers_frame(out, tr_payload[..]) else {
+        guard encode_h3_response_trailers(conn, enc_tbl, stream_id, trailers, out) else {
             return false;
         }
     }
-    conn.streams[s_idx].fin_sent = true;
-    conn.streams[s_idx].state = StreamState.Closed;
+    mark_h3_response_stream_sent(conn, s_idx);
     committed = true;
     return true;
 }
@@ -732,18 +798,17 @@ fn send_response_headers_body_and_trailers<B>(
 // ---- RFC 9218 Extensible Stream Priority Scheduling ----------------------
 
 fn apply_stream_priority(conn: Connection&, stream_id: u64, prio: const http::PriorityParam&) -> bool {
-    var s_idx, found = find_stream_idx(conn, stream_id);
-    if !found && conn.role == ConnRole.Server && (stream_id & 0x03) == 0 {
-        let new_idx, err = get_or_create_bidi_stream(conn, stream_id);
-        if err == rfc::H3_ERR_NO_ERROR && new_idx >= 0 {
-            s_idx = new_idx;
-            found = true;
-        }
+    let s_idx, found = find_stream_idx(conn, stream_id);
+    if found && s_idx >= 0 && s_idx < conn.streams.len {
+        conn.streams[s_idx].priority = prio;
+        conn.streams[s_idx].priority_updated = true;
+        return true;
     }
-    guard found && s_idx >= 0 && s_idx < conn.streams.len else { return false; }
-    conn.streams[s_idx].priority = prio;
-    conn.streams[s_idx].priority_updated = true;
-    return true;
+    if conn.role == ConnRole.Server && (stream_id & 0x03) == 0 {
+        record_pending_priority(conn, stream_id, prio);
+        return true;
+    }
+    return false;
 }
 
 fn get_stream_priority(conn: const Connection&, stream_id: u64) -> http::PriorityParam, bool {

@@ -95,17 +95,23 @@ fn extract_https_svcb_metadata(
             return meta, default_port;
         }
         meta.mode = SvcbMode.AliasMode;
-        let _ = meta.alias_target.try_append(rec.target_name[..]);
+        guard meta.alias_target.try_append(rec.target_name[..]) else {
+            return ConnectionEndpointMetadata { .. }, default_port;
+        }
         return meta, default_port;
     }
     meta.mode = SvcbMode.ServiceMode;
     // RFC 9460 Section 2.5.2: ServiceMode - TargetName "." resolves to the record's owner name
     if is_root_target {
         if owner_name.len > 0 {
-            let _ = meta.target_name.try_append(owner_name);
+            guard meta.target_name.try_append(owner_name) else {
+                return ConnectionEndpointMetadata { .. }, default_port;
+            }
         }
     } else {
-        let _ = meta.target_name.try_append(rec.target_name[..]);
+        guard meta.target_name.try_append(rec.target_name[..]) else {
+            return ConnectionEndpointMetadata { .. }, default_port;
+        }
     }
     meta.ech_config_present = rec.has_ech && rec.ech_config_list.len > 0;
     net_internal::populate_svcb_alpn_flags(rec, meta);
@@ -121,6 +127,7 @@ struct DnsCandidate {
     port:       u16           = 80,
     scope_id:   i32           = 0,
     precedence: i32           = 40,
+    valid:      bool          = true,
 }
 
 fn new_dns_candidate(
@@ -137,7 +144,10 @@ fn new_dns_candidate(
         precedence: prec,
         ..
     };
-    guard c.ip.try_append(ip_str) else { return c; }
+    guard c.ip.try_append(ip_str) else {
+        c.valid = false;
+        return c;
+    }
     return c;
 }
 
@@ -192,18 +202,23 @@ fn interleave_candidates_by_preference(
 }
 
 // Interleaves transport protocols (HEv3 QUIC/UDP vs TCP) so UDP firewalls do not block TCP.
-fn interleave_protocols_hev3(candidates: const DnsCandidate[:], out: DnsCandidate[..32]&) {
+fn interleave_protocols_hev3(candidates: const DnsCandidate[:], out: DnsCandidate[..32]&) -> bool {
     out.clear();
+    var committed = false;
+    defer if !committed { out.clear(); };
     for &cand in candidates {
+        guard cand.valid && cand.ip.len > 0 else { return false; }
         // Emit QUIC attempt first
         var quic_c = copy(cand);
         quic_c.l4_proto = L4Protocol.QuicUdp;
-        let _ = out.try_push(quic_c);
+        guard out.try_push(quic_c) else { return false; }
         // Emit TCP fallback attempt
         var tcp_c = copy(cand);
         tcp_c.l4_proto = L4Protocol.Tcp;
-        let _ = out.try_push(tcp_c);
+        guard out.try_push(tcp_c) else { return false; }
     }
+    committed = true;
+    return true;
 }
 
 // ---- Phase 1: DNS race task & 50 ms Resolution Delay (RD) ---------------
@@ -238,6 +253,7 @@ fn on_dns_aaaa_response(task: DnsRaceTask&, ips: const u8[:][:], now_ms: i64) {
         task.ipv6_candidates.clear();
         for ip in ips {
             let cand = new_dns_candidate(AddressFamily.IPv6, ip, task.target_port, L4Protocol.Tcp, 50);
+            guard cand.valid else { continue; }
             guard task.ipv6_candidates.try_push(cand) else { break; }
         }
         // Asymmetric IPv6 Priority: cancel RD timer immediately
@@ -260,6 +276,7 @@ fn on_dns_a_response(task: DnsRaceTask&, ips: const u8[:][:], now_ms: i64) {
         task.ipv4_candidates.clear();
         for ip in ips {
             let cand = new_dns_candidate(AddressFamily.IPv4, ip, task.target_port, L4Protocol.Tcp, 40);
+            guard cand.valid else { continue; }
             guard task.ipv4_candidates.try_push(cand) else { break; }
         }
 

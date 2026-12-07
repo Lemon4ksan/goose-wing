@@ -18,6 +18,8 @@ namespace tls = wing_tls;
 
 const VIRTUAL_FD_TAG:       i64 = 0x40000000;
 const VIRTUAL_FD_B_END_BIT: i64 = 0x20000000;
+const VIRTUAL_FD_GEN_SHIFT: u32 = 16;
+const VIRTUAL_FD_GEN_MASK:  i64 = 0xFFF;
 const TUNNEL_FD_TAG:        i64 = 0x10000000;
 const MAX_VIRTUAL_PIPES:    i64 = 32;
 const MAX_TUNNEL_SLOTS:     i64 = 32;
@@ -30,12 +32,14 @@ enum TunnelOuterKind {
 }
 
 struct TunnelTransportSlot {
-    kind:      TunnelOuterKind = TunnelOuterKind.None,
-    raw_fd:    i64             = -1,
-    tls_slot:  i64             = -1,
-    pipe_slot: u16             = 0,
-    is_b_end:  bool            = false,
-    in_use:    bool            = false,
+    kind:       TunnelOuterKind = TunnelOuterKind.None,
+    raw_fd:     i64             = -1,
+    tls_slot:   i64             = -1,
+    pipe_slot:  u16             = 0,
+    pipe_gen:   u32             = 0,
+    generation: u32             = 1,
+    is_b_end:   bool            = false,
+    in_use:     bool            = false,
 }
 
 var g_tunnel_slots: TunnelTransportSlot[>..] = [];
@@ -81,13 +85,13 @@ enum Transport {
     TlsBackend { fd: i64, endpoint_slot: i64 },
     Udp { fd: i64, peer_ip4: u32, peer_port: u16 },
     Mock { route_idx: u16, cursor: u32 },
-    Virtual { pipe_slot: u16, is_b_end: bool },
+    Virtual { pipe_slot: u16, gen: u32, is_b_end: bool },
 }
 
 // ---- In-Memory Duplex Virtual Pipe Lifecycle & Descriptors -----------------
 
 inline fn next_virtual_pipe_gen(cur: u32) -> u32 {
-    if cur >= 0xFFFFFFFE || cur == 0 {
+    if cur >= 4095 || cur == 0 {
         return 1;
     }
     return cur + 1;
@@ -134,28 +138,46 @@ fn free_virtual_pipe_slot(pipe_slot: u16) {
 
 fn open_virtual_pipe_pair() -> Transport, Transport, bool {
     let slot_idx, ok = alloc_virtual_pipe_slot();
-    guard ok else {
+    let slot_i: i64 = slot_idx;
+    guard ok && slot_i >= 0 && slot_i < g_virtual_pipes.len else {
         return Transport.Disconnected, Transport.Disconnected, false;
     }
-    let end_a = Transport.Virtual { pipe_slot: slot_idx, is_b_end: false };
-    let end_b = Transport.Virtual { pipe_slot: slot_idx, is_b_end: true };
+    let gen = g_virtual_pipes[slot_i].generation;
+    let end_a = Transport.Virtual { pipe_slot: slot_idx, gen: gen, is_b_end: false };
+    let end_b = Transport.Virtual { pipe_slot: slot_idx, gen: gen, is_b_end: true };
     return end_a, end_b, true;
 }
 
 fn with_virtual_pipe_pair<F>() -> bool {
     let slot_idx, ok = alloc_virtual_pipe_slot();
-    guard ok else { return false; }
+    let slot_i: i64 = slot_idx;
+    guard ok && slot_i >= 0 && slot_i < g_virtual_pipes.len else { return false; }
     defer free_virtual_pipe_slot(slot_idx);
-    var end_a: Transport = Transport.Virtual { pipe_slot: slot_idx, is_b_end: false };
-    var end_b: Transport = Transport.Virtual { pipe_slot: slot_idx, is_b_end: true };
+    let gen = g_virtual_pipes[slot_i].generation;
+    var end_a: Transport = Transport.Virtual { pipe_slot: slot_idx, gen: gen, is_b_end: false };
+    var end_b: Transport = Transport.Virtual { pipe_slot: slot_idx, gen: gen, is_b_end: true };
     F(end_a, end_b);
     return true;
 }
 
+inline fn virtual_pipe_gen_matches(pipe_slot: u16, gen: u32) -> bool {
+    let idx = pipe_slot as i64;
+    return gen != 0 && idx >= 0 && idx < g_virtual_pipes.len &&
+        g_virtual_pipes[idx].in_use && g_virtual_pipes[idx].generation == gen;
+}
+
 inline fn virtual_pipe_to_fd(pipe_slot: u16, is_b_end: bool) -> i64 {
-    let slot_i64 = (pipe_slot as i64) & 0xFFFF;
+    let idx = pipe_slot as i64;
+    let gen: u32 = if idx >= 0 && idx < g_virtual_pipes.len && g_virtual_pipes[idx].in_use {
+        g_virtual_pipes[idx].generation
+    } else {
+        0
+    };
+    let slot_i64 = idx & 0xFFFF;
+    let gen_i64: i64 = gen;
+    let gen_bits = (gen_i64 & VIRTUAL_FD_GEN_MASK) << VIRTUAL_FD_GEN_SHIFT;
     let end_bit = if is_b_end { VIRTUAL_FD_B_END_BIT } else { 0 };
-    return VIRTUAL_FD_TAG | end_bit | slot_i64;
+    return VIRTUAL_FD_TAG | end_bit | gen_bits | slot_i64;
 }
 
 inline fn is_virtual_pipe_fd(fd: i64) -> bool {
@@ -165,12 +187,18 @@ inline fn is_virtual_pipe_fd(fd: i64) -> bool {
 // Decodes an allocated virtual pipe descriptor into `(pipe_slot, is_b_end, ok)`.
 //
 // Example:
-//   fd = 0x60000000 (when g_virtual_pipes.len >= 1)
+//   fd = 0x60010000 (when slot 0 is in use with generation 1)
 //   returns: 0, true, true
 fn decode_virtual_pipe_fd(fd: i64) -> u16, bool, bool {
     guard is_virtual_pipe_fd(fd) else { return 0xFFFF, false, false; }
     let slot_i64 = fd & 0xFFFF;
-    guard slot_i64 >= 0 && slot_i64 < g_virtual_pipes.len else { return 0xFFFF, false, false; }
+    let gen = ((fd >> VIRTUAL_FD_GEN_SHIFT) & VIRTUAL_FD_GEN_MASK) as u32;
+    guard slot_i64 >= 0 && slot_i64 < g_virtual_pipes.len &&
+          g_virtual_pipes[slot_i64].in_use &&
+          gen != 0 &&
+          g_virtual_pipes[slot_i64].generation == gen else {
+        return 0xFFFF, false, false;
+    }
     let is_b_end = (fd & VIRTUAL_FD_B_END_BIT) != 0;
     return (slot_i64 & 0xFFFF) as u16, is_b_end, true;
 }
@@ -288,12 +316,29 @@ inline fn is_tunnel_fd(fd: i64) -> bool {
     return fd > 0 && (fd & TUNNEL_FD_TAG) != 0;
 }
 
+// Decodes a packed tunnel fd into its slot index while validating its generation.
+//
+// Example:
+//   fd = (0x10000000 | (1 << 16) | 0) -> returns: 0, true (when slot 0 has gen 1)
+inline fn decode_tunnel_slot_fd(fd: i64) -> i64, bool {
+    guard is_tunnel_fd(fd) else { return -1, false; }
+    let idx = fd & 0xFFFF;
+    let gen = ((fd >> VIRTUAL_FD_GEN_SHIFT) & VIRTUAL_FD_GEN_MASK) as u32;
+    guard idx >= 0 && idx < g_tunnel_slots.len && g_tunnel_slots[idx].in_use &&
+          gen != 0 && g_tunnel_slots[idx].generation == gen else {
+        return -1, false;
+    }
+    return idx, true;
+}
+
 // Returns true when `fd` is an in-memory virtual pipe or a tunnel backed by a virtual pipe.
 fn is_virtual_fd(fd: i64) -> bool {
-    if is_virtual_pipe_fd(fd) { return true; }
-    guard is_tunnel_fd(fd) else { return false; }
-    let idx = fd & 0xFFFF;
-    guard idx >= 0 && idx < g_tunnel_slots.len && g_tunnel_slots[idx].in_use else { return false; }
+    if is_virtual_pipe_fd(fd) {
+        let _, _, ok_vp = decode_virtual_pipe_fd(fd);
+        return ok_vp;
+    }
+    let idx, ok_tun = decode_tunnel_slot_fd(fd);
+    guard ok_tun else { return false; }
     let s = g_tunnel_slots[idx];
     return match s.kind {
         Virtual => true,
@@ -303,16 +348,16 @@ fn is_virtual_fd(fd: i64) -> bool {
     };
 }
 
-// Registers an outer transport (e.g. TLS to an HTTPS forward proxy) as a tagged descriptor.
-// Rejects disconnected or already-tunneled outer transports to keep nesting strictly bounded.
-fn alloc_tunnel_fd(outer: Transport) -> i64, bool {
+// Registers an outer transport (e.g. TLS to an HTTPS forward proxy) as a tagged descriptor
+// and transitions `outer` to `Transport.Disconnected` to transfer ownership safely.
+fn alloc_tunnel_fd(outer: Transport&) -> i64, bool {
     var rec = TunnelTransportSlot { in_use: true, .. };
     let can_wrap = match outer {
         Tls t => {
             rec.kind = TunnelOuterKind.PureTls;
             rec.raw_fd = t.fd;
             rec.tls_slot = t.cipher_slot;
-            t.fd > 0 && !is_tunnel_fd(t.fd)
+            t.fd > 0 && t.cipher_slot < (tls::MAX_CIPHER_SLOTS as u16) && !is_tunnel_fd(t.fd)
         },
         TlsBackend tb => {
             rec.kind = TunnelOuterKind.BackendTls;
@@ -323,8 +368,9 @@ fn alloc_tunnel_fd(outer: Transport) -> i64, bool {
         Virtual v => {
             rec.kind = TunnelOuterKind.Virtual;
             rec.pipe_slot = v.pipe_slot;
+            rec.pipe_gen = v.gen;
             rec.is_b_end = v.is_b_end;
-            true
+            virtual_pipe_gen_matches(v.pipe_slot, v.gen)
         },
         _ => false,
     };
@@ -332,52 +378,66 @@ fn alloc_tunnel_fd(outer: Transport) -> i64, bool {
     for i in g_tunnel_slots.len {
         let slot .= g_tunnel_slots[i];
         if !slot.in_use {
+            rec.generation = next_virtual_pipe_gen(slot.generation);
             slot = rec;
-            return net_internal::tunnel_slot_to_fd(i), true;
+            outer = Transport.Disconnected;
+            return net_internal::tunnel_slot_to_fd(i, rec.generation), true;
         }
     }
     guard g_tunnel_slots.len < MAX_TUNNEL_SLOTS else { return -1, false; }
     let idx = g_tunnel_slots.len;
+    rec.generation = 1;
     g_tunnel_slots.push(rec);
-    return net_internal::tunnel_slot_to_fd(idx), true;
+    outer = Transport.Disconnected;
+    return net_internal::tunnel_slot_to_fd(idx, rec.generation), true;
 }
 
 recursive fn tunnel_fd_send(fd: i64, data: const u8[:]) -> i32 {
-    guard is_tunnel_fd(fd) else { return -1; }
-    let idx = fd & 0xFFFF;
-    guard idx >= 0 && idx < g_tunnel_slots.len && g_tunnel_slots[idx].in_use else { return -1; }
+    let idx, ok_tun = decode_tunnel_slot_fd(fd);
+    guard ok_tun else { return -1; }
     let s = g_tunnel_slots[idx];
     return match s.kind {
         PureTls => tls::transport_send(s.raw_fd, (s.tls_slot & 0xFFFF) as u16, data),
         BackendTls => tls::endpoint_transport_send(s.raw_fd, s.tls_slot, data),
-        Virtual => virtual_pipe_send(s.pipe_slot, s.is_b_end, data),
+        Virtual => if virtual_pipe_gen_matches(s.pipe_slot, s.pipe_gen) {
+            virtual_pipe_send(s.pipe_slot, s.is_b_end, data)
+        } else {
+            -1
+        },
         None => -1,
     };
 }
 
 recursive fn tunnel_fd_recv(fd: i64, dst: u8[:], timeout_ms: u32 = 5000) -> i32 {
-    guard is_tunnel_fd(fd) else { return -1; }
-    let idx = fd & 0xFFFF;
-    guard idx >= 0 && idx < g_tunnel_slots.len && g_tunnel_slots[idx].in_use else { return -1; }
+    let idx, ok_tun = decode_tunnel_slot_fd(fd);
+    guard ok_tun else { return -1; }
     let s = g_tunnel_slots[idx];
     return match s.kind {
         PureTls => tls::transport_recv_slice(s.raw_fd, (s.tls_slot & 0xFFFF) as u16, dst, timeout_ms),
         BackendTls => tls::endpoint_transport_recv_slice(s.raw_fd, s.tls_slot, dst, timeout_ms),
-        Virtual => virtual_pipe_recv(s.pipe_slot, s.is_b_end, dst),
+        Virtual => if virtual_pipe_gen_matches(s.pipe_slot, s.pipe_gen) {
+            virtual_pipe_recv(s.pipe_slot, s.is_b_end, dst)
+        } else {
+            -1
+        },
         None => -1,
     };
 }
 
 recursive fn tunnel_fd_close(fd: i64) {
-    guard is_tunnel_fd(fd) else { return; }
-    let idx = fd & 0xFFFF;
-    guard idx >= 0 && idx < g_tunnel_slots.len && g_tunnel_slots[idx].in_use else { return; }
+    let idx, ok_tun = decode_tunnel_slot_fd(fd);
+    guard ok_tun else { return; }
     let s = g_tunnel_slots[idx];
-    g_tunnel_slots[idx] = TunnelTransportSlot { .. };
+    let next_gen = next_virtual_pipe_gen(s.generation);
+    g_tunnel_slots[idx] = TunnelTransportSlot { generation: next_gen, .. };
     match s.kind {
         PureTls => { tls::transport_close(s.raw_fd, (s.tls_slot & 0xFFFF) as u16); },
         BackendTls => { tls::endpoint_transport_close(s.raw_fd, s.tls_slot); },
-        Virtual => { virtual_pipe_close(s.pipe_slot, s.is_b_end); },
+        Virtual => {
+            if virtual_pipe_gen_matches(s.pipe_slot, s.pipe_gen) {
+                virtual_pipe_close(s.pipe_slot, s.is_b_end);
+            }
+        },
         None => {},
     };
 }
@@ -417,11 +477,49 @@ recursive fn fd_close(fd: i64) {
     }
 }
 
+inline fn transport_send_all_connect(t: Transport, raw: const u8[:], deadline_ns: i64, timeout_ms: u32) -> bool {
+    var sent_off: i64 = 0;
+    for _ in 128 {
+        guard sent_off >= 0 && sent_off < raw.len else { break; }
+        if timeout_ms > 0 && clock_ns() >= deadline_ns {
+            return false;
+        }
+        let n = t.send(raw[sent_off..]);
+        if n > 0 {
+            sent_off = core::add_sat_i64(sent_off, n);
+            continue;
+        }
+        guard n == -2 else { return false; }
+    }
+    return sent_off == raw.len;
+}
+
 // Executes an HTTP CONNECT tunnel handshake over any connected `Transport` (TCP, TLS, or Virtual).
 //
 // Example:
 //   t = Transport.Tls { .. }, target_host = "api.telegram.org", target_port = 443
 //   returns: ConnectTunnelError.None when proxy answers 200 Connection Established
+inline fn transport_recv_connect_response(
+    t:           Transport,
+    deadline_ns: i64,
+    timeout_ms:  u32,
+) -> ConnectTunnelError {
+    var resp_buf: u8[..4096] = [];
+    var chunk:    u8[1024]   = [0; 1024];
+    for _ in 128 {
+        let rem_ms, has_time = net_internal::remaining_connect_timeout_ms(deadline_ns, timeout_ms);
+        guard has_time else { break; }
+        let n = t.recv_slice(chunk[..], rem_ms);
+        if n == -2 { continue; }
+        guard n > 0 && n <= chunk.len else { break; }
+        guard resp_buf.try_append(chunk[..n]) else { return ConnectTunnelError.TunnelBufferedTooManyBytes; }
+        if net_internal::has_final_connect_header_terminator(resp_buf[..]) {
+            break;
+        }
+    }
+    return verify_connect_tunnel_response(resp_buf[..], 0);
+}
+
 fn http_connect_transport_handshake(
     t:           Transport,
     target_host: const u8[:],
@@ -431,22 +529,16 @@ fn http_connect_transport_handshake(
     timeout_ms:  u32 = 5000,
 ) -> ConnectTunnelError {
     guard is_connected(t) else { return ConnectTunnelError.ConnectFailed; }
-    var req_buf: u8[..1024] = [];
-    build_http_connect_request(target_host, target_port, proxy_auth, user_agent, req_buf);
-    guard req_buf.len > 0 && t.send(req_buf[..]) == (req_buf.len as i32) else {
+    var req_buf: u8[..2048] = [];
+    defer core::secure_zeroize_slice(req_buf[..]);
+    guard build_http_connect_request(target_host, target_port, proxy_auth, user_agent, req_buf) else {
         return ConnectTunnelError.ConnectFailed;
     }
-    var resp_buf: u8[..4096] = [];
-    var chunk:    u8[1024]   = [0; 1024];
-    for _ in 8 {
-        let n = t.recv_slice(chunk[..], timeout_ms);
-        guard n > 0 else { break; }
-        guard resp_buf.try_append(chunk[..n]) else { return ConnectTunnelError.TunnelBufferedTooManyBytes; }
-        if net_internal::has_final_connect_header_terminator(resp_buf[..]) {
-            break;
-        }
+    let deadline_ns = core::add_sat_i64(clock_ns(), core::mul_sat_i64(timeout_ms, 1000000));
+    guard req_buf.len > 0 && transport_send_all_connect(t, req_buf[..], deadline_ns, timeout_ms) else {
+        return ConnectTunnelError.ConnectFailed;
     }
-    return verify_connect_tunnel_response(resp_buf[..], 0);
+    return transport_recv_connect_response(t, deadline_ns, timeout_ms);
 }
 
 // ---- Transport Status & Predicates -----------------------------------------
@@ -494,6 +586,7 @@ fn send(t: Transport.Mock, data: const u8[:]) -> i32 {
 }
 
 fn send(t: Transport.Virtual, data: const u8[:]) -> i32 {
+    guard virtual_pipe_gen_matches(t.pipe_slot, t.gen) else { return -1; }
     return virtual_pipe_send(t.pipe_slot, t.is_b_end, data);
 }
 
@@ -557,6 +650,7 @@ fn recv_slice(t: Transport.Mock, dst: u8[:], timeout_ms: u32 = 5000) -> i32 {
 }
 
 fn recv_slice(t: Transport.Virtual, dst: u8[:], timeout_ms: u32 = 5000) -> i32 {
+    guard virtual_pipe_gen_matches(t.pipe_slot, t.gen) else { return -1; }
     return virtual_pipe_recv(t.pipe_slot, t.is_b_end, dst);
 }
 
@@ -609,6 +703,7 @@ fn close(t: Transport.Mock) {
 }
 
 fn close(t: Transport.Virtual) {
+    guard virtual_pipe_gen_matches(t.pipe_slot, t.gen) else { return; }
     virtual_pipe_close(t.pipe_slot, t.is_b_end);
 }
 

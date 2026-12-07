@@ -203,13 +203,30 @@ fn format_altsvc_header<B>(
     port:        u16,
     max_age_sec: u32  = 86400,
     persist:     bool = true,
-) {
-    out.append(proto);
-    out.append("=\":");
-    port.format_u64_dec(out);
-    out.append("\"; ma=");
-    max_age_sec.format_u64_dec(out);
-    if persist {
-        out.append("; persist=1");
+) -> bool {
+    guard proto.len > 0 else { return false; }
+    for b in proto {
+        guard core::is_tchar(b) else { return false; }
     }
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+
+    var port_buf: u8[..16] = [];
+    port.format_u64_dec(port_buf);
+    var ma_buf: u8[..16] = [];
+    max_age_sec.format_u64_dec(ma_buf);
+
+    guard out.try_append(proto) &&
+          out.try_append("=\":") &&
+          out.try_append(port_buf[..]) &&
+          out.try_append("\"; ma=") &&
+          out.try_append(ma_buf[..]) else {
+        return false;
+    }
+    if persist {
+        guard out.try_append("; persist=1") else { return false; }
+    }
+    committed = true;
+    return true;
 }

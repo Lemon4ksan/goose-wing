@@ -455,11 +455,18 @@ fn dst_tcp_send(
     }
     let budget = min(data.len, avail);
     let sent = net_internal::dst_schedule_tcp_chunks(world, link_id, dir, data[..budget]);
-    if sent < data.len && budget < data.len {
-        world.stats.tcp_backpressure_stalls = core::add_sat_u64(world.stats.tcp_backpressure_stalls, 1);
-        return sent, core::IoError.ShortWrite;
-    }
-    return sent, core::IoError.None;
+    guard sent < data.len else { return sent, core::IoError.None; }
+    guard idx < world.tcp_links.len else { return sent, core::IoError.ShortWrite; }
+    let rst_now = if dir == DstDir.BToA {
+        world.tcp_links[idx].rst_sent_b_to_a
+    } else {
+        world.tcp_links[idx].rst_sent_a_to_b
+    };
+    if rst_now { return sent, core::IoError.Closed; }
+    world.stats.tcp_backpressure_stalls = core::add_sat_u64(
+        world.stats.tcp_backpressure_stalls, 1,
+    );
+    return sent, core::IoError.ShortWrite;
 }
 
 // Reads delivered TCP stream bytes for direction `dir` into `dst`.
@@ -497,10 +504,8 @@ fn dst_tcp_shutdown_write(world: DstWorld&, link_id: u16, dir: DstDir) -> bool {
     guard world.active && idx >= 0 && idx < world.tcp_links.len && world.tcp_links[idx].in_use else { return false; }
     if dir == DstDir.BToA {
         guard !world.tcp_links[idx].fin_sent_b_to_a else { return false; }
-        world.tcp_links[idx].fin_sent_b_to_a = true;
     } else {
         guard !world.tcp_links[idx].fin_sent_a_to_b else { return false; }
-        world.tcp_links[idx].fin_sent_a_to_b = true;
     }
     let deliver_ns = net_internal::dst_tcp_next_fifo_ns(world, link_id, dir);
     let ev = net_internal::DstEvent {
@@ -510,7 +515,13 @@ fn dst_tcp_shutdown_write(world: DstWorld&, link_id: u16, dir: DstDir) -> bool {
         dir:        dir,
         ..
     };
-    return net_internal::dst_push_event(world, ev);
+    guard net_internal::dst_push_event(world, ev) else { return false; }
+    if dir == DstDir.BToA {
+        world.tcp_links[idx].fin_sent_b_to_a = true;
+    } else {
+        world.tcp_links[idx].fin_sent_a_to_b = true;
+    }
+    return true;
 }
 
 // Schedules an explicit mid-stream TCP RST in direction `dir` after `delay_ns`.

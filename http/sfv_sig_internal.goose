@@ -69,6 +69,43 @@ fn sf_parse_string(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next
     return false;
 }
 
+inline fn is_valid_sf_key(key: const u8[:]) -> bool {
+    guard key.len > 0 else { return false; }
+    let first = key[0];
+    guard (first >= 'a' && first <= 'z') || first == '*' else { return false; }
+    for b in key {
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') ||
+            b == '_' || b == '-' || b == '.' || b == '*';
+        guard ok else { return false; }
+    }
+    return true;
+}
+
+inline fn is_valid_sf_token(tok: const u8[:]) -> bool {
+    guard tok.len > 0 && (core::is_ascii_alpha(tok[0]) || tok[0] == '*') else { return false; }
+    for b in tok {
+        guard core::is_tchar(b) || b == ':' || b == '/' else { return false; }
+    }
+    return true;
+}
+
+inline fn is_valid_sf_base64(b64: const u8[:]) -> bool {
+    guard (b64.len & 3) == 0 else { return false; }
+    var eq_count:   i64 = 0;
+    var data_count: i64 = 0;
+    for ch in b64 {
+        if ch == '=' {
+            eq_count += 1;
+        } else {
+            guard eq_count == 0 && (core::is_ascii_alphanumeric(ch) || ch == '+' || ch == '/') else {
+                return false;
+            }
+            data_count += 1;
+        }
+    }
+    return eq_count <= 2 && (eq_count == 0 || data_count > 0);
+}
+
 // Parses an RFC 8941 Byte Sequence: :base64:
 fn sf_parse_binary(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next: i64&) -> bool {
     let n = src.len;

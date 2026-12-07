@@ -114,7 +114,8 @@ fn rsa_mod_exp(base: const u8[:], exp: const u8[:], m: const u8[:], out: u8[..51
 
 // Validates that an RSA public exponent `e_be` is an odd integer in `3 <= e < n` with odd >=2048-bit modulus `n`.
 fn is_valid_rsa_public_exponent(e_be: const u8[:], n_be: const u8[:]) -> bool {
-    guard e_be.len > 0 && n_be.len >= RSA_MIN_MODULUS_BYTES && (n_be[n_be.len - 1] & 1) == 1 else {
+    guard e_be.len > 0 && n_be.len >= RSA_MIN_MODULUS_BYTES && n_be[0] != 0 &&
+        (n_be[n_be.len - 1] & 1) == 1 else {
         return false;
     }
     var start: i64 = 0;
@@ -224,7 +225,8 @@ fn rsa_private_key_from_nd(
     d_be: const u8[:],
 ) -> bignum::RsaPrivateKey, bool {
     var empty = bignum::RsaPrivateKey { n: [], e: [], d: [], p: [], q: [], dp: [], dq: [], qinv: [] };
-    guard n_be.len >= RSA_MIN_MODULUS_BYTES && n_be.len <= 512 && d_be.len > 1 && d_be.len <= 520 else {
+    guard n_be.len >= RSA_MIN_MODULUS_BYTES && n_be.len <= 512 && n_be[0] != 0 &&
+        (n_be[n_be.len - 1] & 1) == 1 && d_be.len > 1 && d_be.len <= 520 else {
         return empty, false;
     }
     if e_be.len > 0 {

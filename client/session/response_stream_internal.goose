@@ -107,6 +107,60 @@ fn stream_record_body_bytes(stream: client::ResponseStream&, added: i64) -> bool
     return true;
 }
 
+// Validates one Transfer-Encoding header value (`identity`*, trailing `chunked` at most once).
+fn validate_h1_te_header_value(val: const u8[:], saw_chunked: bool&) -> bool {
+    let trimmed = val.trim_lws();
+    guard trimmed.len > 0 && http::validate_transfer_encoding_value(trimmed) else { return false; }
+    var tok = core::make_byte_tokenizer(trimmed, ',');
+    loop {
+        let piece, ok_t = core::token_next(tok);
+        guard ok_t else { break; }
+        let clean = piece.trim_lws();
+        guard clean.len > 0 && !saw_chunked else { return false; }
+        if clean.eq_ascii_fold("chunked") {
+            saw_chunked = true;
+        } else {
+            guard clean.eq_ascii_fold("identity") else { return false; }
+        }
+    }
+    return true;
+}
+
+// Validates every Transfer-Encoding header in `headers` for single final `chunked` coding.
+// Returns `(has_te, valid)`.
+fn validate_h1_response_te(headers: const http::HeaderMap&) -> bool, bool {
+    var has_te = false;
+    var saw_chunked = false;
+    for &entry in headers.entries {
+        guard http::entry_name(headers, entry).eq_ascii_fold("transfer-encoding") else { continue; }
+        has_te = true;
+        guard !saw_chunked else { return true, false; }
+        guard validate_h1_te_header_value(http::entry_value(headers, entry), saw_chunked) else {
+            return true, false;
+        }
+    }
+    if !has_te {
+        return false, true;
+    }
+    return true, saw_chunked;
+}
+
+fn validate_h1_framing_headers(
+    resp:   const http::Response&,
+    has_te: bool,
+) -> bool {
+    let is_http10 = resp.protocol[..] == "HTTP/1.0";
+    guard !is_http10 || (!has_te && !resp.had_te_cl_conflict) else { return false; }
+    let has_cl = http::has_header(resp.headers, "Content-Length");
+    if resp.status_code == rfc::STATUS_NO_CONTENT || resp.status_code == rfc::STATUS_SWITCHING_PROTOCOLS {
+        return !has_te && !has_cl && !resp.had_te_cl_conflict;
+    }
+    if resp.status_code == rfc::STATUS_NOT_MODIFIED {
+        return !has_te && !resp.had_te_cl_conflict;
+    }
+    return true;
+}
+
 fn classify_h1_stream_framing(
     method:     const u8[:],
     resp:       const http::Response&,
@@ -119,15 +173,20 @@ fn classify_h1_stream_framing(
     } else {
         !conn_hdr.contains_fold("close")
     };
+    if resp.had_te_cl_conflict {
+        out_stream.keep_alive = false;
+    }
+    let has_te, te_ok = validate_h1_response_te(resp.headers);
+    guard validate_h1_framing_headers(resp, has_te) else { return false; }
+    guard !has_te || te_ok else { return false; }
+
     if method.eq_ascii_fold(rfc::METHOD_HEAD) || rfc::is_empty_body_status(resp.status_code) {
         out_stream.framing = client::ResponseBodyFraming.Empty;
         out_stream.content_length = 0;
         out_stream.completed = true;
         return true;
     }
-    let te_hdr = http::find_header(resp.headers, "Transfer-Encoding");
-    if te_hdr.len > 0 {
-        guard client::header_has_token(te_hdr, "chunked") else { return false; }
+    if has_te {
         out_stream.framing = client::ResponseBodyFraming.Chunked;
         out_stream.content_length = -1;
         out_stream.chunk_decoder = client::ChunkedStreamDecoder { .. };
@@ -162,11 +221,11 @@ fn parse_h1_head_block_into_stream(
     out_stream: client::ResponseStream&,
 ) -> bool, bool {
     let crlf = core::find_crlf(head_bytes);
-    guard crlf > 0 else { return false, false; }
+    guard crlf > 0 && crlf <= head_bytes.len else { return false, false; }
     var tmp_resp = http::Response { .. };
     guard wing::parse_h1_status_line(head_bytes[..crlf], tmp_resp) else { return false, false; }
     let hdr_start = core::add_sat_i64(crlf, 2);
-    if hdr_start < head_bytes.len {
+    if hdr_start >= 0 && hdr_start < head_bytes.len {
         guard wing::parse_h1_header_block(head_bytes[hdr_start..], tmp_resp) else {
             return false, false;
         }
@@ -174,6 +233,11 @@ fn parse_h1_head_block_into_stream(
     wing::strip_conflicting_content_length(tmp_resp);
     if tmp_resp.status_code >= 100 && tmp_resp.status_code < 200 &&
         tmp_resp.status_code != rfc::STATUS_SWITCHING_PROTOCOLS {
+        guard !tmp_resp.had_te_cl_conflict &&
+              !http::has_header(tmp_resp.headers, "Transfer-Encoding") &&
+              !http::has_header(tmp_resp.headers, "Content-Length") else {
+            return false, false;
+        }
         return true, true;
     }
     guard classify_h1_stream_framing(method, tmp_resp, out_stream) else { return false, false; }

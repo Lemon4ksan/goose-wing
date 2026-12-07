@@ -298,6 +298,65 @@ fn probe_197_204_core_new() {
     assert(ps_buf[..] == "sub.compute.amazonaws.com");
 }
 
+fn probe_324_to_329_crypto_deflate() {
+    // #324: RSA public exponent rejects modulus with leading 0x00 bytes
+    var n_lead_zero: u8[256] = [0; 256];
+    n_lead_zero[128] = 0x80;
+    n_lead_zero[255] = 1;
+    let e65537: u8[3] = [0x01, 0x00, 0x01];
+    assert(!core::is_valid_rsa_public_exponent(e65537[..], n_lead_zero[..]));
+
+    var n_valid: u8[256] = [0; 256];
+    n_valid[0] = 0x80;
+    n_valid[255] = 1;
+    assert(core::is_valid_rsa_public_exponent(e65537[..], n_valid[..]));
+    assert(!core::is_valid_rsa_public_exponent(n_valid[..], n_valid[..]));
+
+    // #325, #326, PR #26 (shim/simd.c): X25519 + P-256 ECDH/ECDSA + HMAC-SHA256 stack scrub & roundtrip
+    let sk_a: u8[32] = [0x11; 32];
+    let sk_b: u8[32] = [0x22; 32];
+    let pk_a = core::x25519_base_scalarmult(sk_a);
+    let pk_b = core::x25519_base_scalarmult(sk_b);
+    let ss_ab, ok_ab = core::x25519_shared_secret(sk_a, pk_b);
+    let ss_ba, ok_ba = core::x25519_shared_secret(sk_b, pk_a);
+    assert(ok_ab && ok_ba && core::ct_eq_bytes(ss_ab[..], ss_ba[..]));
+
+    let p256_pk_a = core::ecdsa_p256_public_key(sk_a);
+    let p256_pk_b = core::ecdsa_p256_public_key(sk_b);
+    let p256_ss1, p256_ok1 = core::p256_ecdh_shared_secret(sk_a, p256_pk_b[..]);
+    let p256_ss2, p256_ok2 = core::p256_ecdh_shared_secret(sk_b, p256_pk_a[..]);
+    assert(p256_ok1 && p256_ok2 && core::ct_eq_bytes(p256_ss1[..], p256_ss2[..]));
+
+    let msg_sig = "rfc6979-zeroize-stack-regression";
+    let sig_p256 = core::ecdsa_p256_sign(sk_a, msg_sig);
+    assert(core::ecdsa_p256_verify(p256_pk_a[..], msg_sig, sig_p256[..]));
+
+    // #327: Keyed BLAKE3 multi-chunk finalize_xof zeroizes stack parent CVs/output
+    let b3_key: u8[32]   = [0x5A; 32];
+    let b3_msg: u8[2500] = [0x42; 2500];
+    let mac1 = core::blake3_keyed_hash(b3_key, b3_msg[..]);
+    let mac2 = core::blake3_keyed_hash(b3_key, b3_msg[..]);
+    let kdf1 = core::blake3_derive_key("wing-kdf-ctx", b3_msg[..]);
+    assert(core::ct_eq_bytes(mac1[..], mac2[..]) && !core::ct_eq_bytes(mac1[..], kdf1[..]));
+
+    // #328 & #329: Deflate bit-cost & Huffman builder widen i64 without signed i32 wrap
+    var lit_big:  i32[288] = [0; 288];
+    var dist_big: i32[32]  = [0; 32];
+    lit_big[0] = 300000000;
+    dist_big[29] = 150000000;
+    let fixed_bits = core::calc_fixed_bits_from_counts(lit_big, dist_big);
+    assert(fixed_bits > 2400000000);
+
+    var counts_big: i32[288] = [0; 288];
+    counts_big[65] = 1500000000;
+    counts_big[66] = 1500000000;
+    counts_big[256] = 1;
+    var clens:  i32[288] = [0; 288];
+    var ccodes: u16[288] = [0; 288];
+    core::build_huffman_codes(counts_big[..], 15, clens[..], ccodes[..]);
+    assert(clens[65] >= 1 && clens[66] >= 1 && clens[256] >= 1);
+}
+
 // ---- Client, Cookie, gRPC (#74-#82, #96-#99, #176-#182) ------------------
 
 fn probe_74_to_82_client_cookie() {
@@ -1132,10 +1191,13 @@ fn probe_accel_pool_and_drivers_net() {
     assert(!net::bind_connection(el, 10, 7001, core::PollInterest.Read));
 
     var hl = goose_io::HostLoop { .. };
+    hl.out_bytes.resize(256, 0);
     hl.out_free_runs.push(goose_io::FreeByteRun { off: 0, cap: 64 });
     hl.out_free_runs.push(goose_io::FreeByteRun { off: 128, cap: 64 });
     goose_io::pool_free_run(hl, 64, 64);
     assert(hl.out_free_runs.len == 1 && hl.out_free_runs[0].cap == 192);
+    goose_io::pool_free_run(hl, 192, 64);
+    assert(hl.out_free_runs.len == 0 && hl.out_bytes.len == 0);
 
     let p1, ok_p1 = net::alloc_virtual_pipe_slot();
     assert(ok_p1);
@@ -1146,11 +1208,414 @@ fn probe_accel_pool_and_drivers_net() {
     net::free_virtual_pipe_slot(p2);
 }
 
+fn probe_232_to_240_http_cache() {
+    let ts = http::CacheTimestamps { request_sec: 100, response_sec: 100, now_sec: 100, .. };
+    var cache = http::Cache { .. };
+    var get_req = http::new_get("https://example.com/head-body");
+    var get_res = http::Response { status_code: 200, .. };
+    http::set_header(get_res, "Cache-Control", "max-age=60");
+    http::set_header(get_res, "Content-Length", "5");
+    get_res.body.append("hello");
+    let dec_s = cache.on_response(get_req, get_res, ts);
+    assert(dec_s.kind == http::ResponseDecisionKind.StoreAndReturn);
+
+    var head_req = http::Request { method: "HEAD", .. };
+    assert(head_req.url.try_set("https://example.com/head-body"));
+    let dec_h = cache.lookup(head_req, 105);
+    assert(dec_h.kind == http::LookupResultKind.Hit && dec_h.cached_response.body.len == 0);
+    assert(dec_h.cached_response.status_code == 200 && dec_h.cached_response.headers.get_header("content-length") == "5");
+
+    var sc = http::ScalableCache { .. };
+    var mk_req = http::Request { method: "HEAD", .. };
+    assert(mk_req.url.try_set("https://example.com/mk"));
+    let _ = sc.on_response(mk_req, get_res, ts);
+    assert(sc.entries.len == 1);
+    for &ent in sc.entries {
+        assert(ent.method[..] == "HEAD");
+    }
+
+    var r304 = http::Response { status_code: 304, .. };
+    var hdr_only = http::HeaderMap { .. };
+    let bad304 = cache.freshen_cached_entry_304(0, r304, ts, hdr_only, "https://example.com/other");
+    assert(bad304.kind == http::ResponseDecisionKind.PassThrough);
+
+    var wpool = http::CacheWriters { .. };
+    assert(wpool.acquire_at(42, 1000, 5000));
+    wpool.release_with_status(42, http::CacheLockStatus.GiveUp);
+    assert(wpool.slots.len == 1 && !wpool.slots[0].active);
+    assert(wpool.acquire_at(42, 2000, 5000));
+    guard wpool.slots.len > 0 else {
+        assert(false);
+        return;
+    }
+    assert(wpool.slots[0].active && wpool.slots[0].status == http::CacheLockStatus.Waiting);
+    assert(!wpool.acquire_at(42, 2100, 5000));
+
+    var raw_hdrs = http::HeaderMap { .. };
+    http::append_header(raw_hdrs, "Connection", "Age, Expires, Last-Modified, CDN-Cache-Control, No-Vary-Search");
+    http::append_header(raw_hdrs, "Age", "10");
+    http::append_header(raw_hdrs, "Expires", "Wed, 21 Oct 2026 07:28:00 GMT");
+    http::append_header(raw_hdrs, "Last-Modified", "Wed, 21 Oct 2026 07:28:00 GMT");
+    http::append_header(raw_hdrs, "CDN-Cache-Control", "max-age=120");
+    http::append_header(raw_hdrs, "No-Vary-Search", "params");
+    var san = http::HeaderMap { .. };
+    let empty_cc = http::CacheControl { .. };
+    http::sanitize_for_storage(raw_hdrs, san, true, empty_cc);
+    assert(http::has_header(san, "age") && http::has_header(san, "expires") && http::has_header(san, "last-modified"));
+    assert(http::has_header(san, "cdn-cache-control") && http::has_header(san, "no-vary-search"));
+
+    var cc = http::CacheControl { .. };
+    http::parse_cache_control_str("max-age=3600, ext=\"unclosed, private, no-store", cc);
+    assert(cc.is_private() && cc.is_no_store());
+
+    var sc_resp = http::Response { status_code: 200, .. };
+    http::append_header(sc_resp.headers, "Set-Cookie", "");
+    http::append_header(sc_resp.headers, "Set-Cookie", "sid=secret");
+    let shared_opts = http::CacheOptions { shared: true, .. };
+    assert(!http_internal::is_shared_cache_permitted(shared_opts, hdr_only, sc_resp, empty_cc));
+    var cdn_hdrs = http::HeaderMap { .. };
+    http::append_header(cdn_hdrs, "CDN-Cache-Control", "");
+    http::append_header(cdn_hdrs, "CDN-Cache-Control", "max-age=90");
+    var cdn_cc = http::CacheControl { .. };
+    assert(http_internal::parse_named_cache_control(cdn_hdrs, "cdn-cache-control", cdn_cc) && cdn_cc.max_age == 90);
+
+    var rel_cache = http::Cache { .. };
+    var rreq = http::new_get("/items?x=1");
+    var rres = http::Response { status_code: 200, .. };
+    http::set_header(rres, "Cache-Control", "max-age=60");
+    http::set_header(rres, "Cache-Groups", "\"g1\"");
+    let _ = rel_cache.on_response(rreq, rres, ts);
+    var post_req = http::Request { method: "POST", .. };
+    assert(post_req.url.try_set("/items"));
+    var post_res = http::Response { status_code: 201, .. };
+    http::set_header(post_res, "Location", "/items?x=1");
+    let inv_cnt = rel_cache.check_invalidation(post_req, post_res);
+    guard inv_cnt >= 1 && rel_cache.entries.len > 0 else {
+        assert(false);
+        return;
+    }
+    assert(!rel_cache.entries[0].is_valid);
+
+    let bad_match = cache.lookup(get_req, 200, 999999);
+    assert(bad_match.kind == http::LookupResultKind.Revalidate);
+    var m_ts = http::CacheTimestamps { has_monotonic: true, now_mono_ns: 50, .. };
+    http_internal::advance_monotonic_for_age(m_ts, 9000000000000000000, -9000000000000000000);
+    assert(m_ts.has_monotonic);
+}
+
+fn probe_241_to_254_http_core() {
+    var tiny_dcb: u8[..8] = [];
+    assert(!http_internal::compress_dcb_payload("alpha beta gamma delta alpha beta", "alpha beta", tiny_dcb));
+
+    var dirty_ohttp: u8[..8192] = [0xAA, 0xBB];
+    var dirty_len:   i32        = 77;
+    var o_sess = http::OhttpSession { .. };
+    let bad_cfg = http::OhttpKeyConfig { kem_id: 0x9999, .. };
+    var sk32: u8[32] = [1; 32];
+    assert(!http::ohttp_seal_request(bad_cfg, sk32, "hi", dirty_ohttp, dirty_len, o_sess));
+    assert(dirty_ohttp.len == 0 && dirty_len == 0);
+
+    assert(!http_internal::is_valid_hsts_hostname("evil.example\t1\t0"));
+    var tiny_hsts: u8[..8] = [];
+    var hcache = http::HstsCache { .. };
+    let hent = http::HstsEntry { valid: true, expiry_epoch_sec: 999999, .. };
+    assert(!http_internal::format_hsts_cache_line(hcache, hent, tiny_hsts));
+
+    var sink = http::ArenaSink { max_bytes: 1024 };
+    var tiny_sink: u8[..3] = [];
+    assert(!http::emit(sink, "toolong", tiny_sink));
+
+    assert(!http_internal::is_valid_altsvc_host("user@127.0.0.1/path?q#f"));
+    assert(!http_internal::is_valid_altsvc_host("[::1\t/evil]"));
+    var alt_buf: u8[..128] = [];
+    assert(!http::format_altsvc_header(alt_buf, "h3\r\nX: 1", 443));
+    var alt_tiny: u8[..8] = [];
+    assert(!http::format_altsvc_header(alt_tiny, "h3", 443) && alt_tiny.len == 0);
+
+    var ps_buf: u8[..128] = [];
+    assert(!http::format_incremental_refused_proxy_status(ps_buf, "bad;err=1"));
+    var ps_tiny: u8[..4] = [];
+    assert(!http::format_incremental_limit_reached_proxy_status(ps_tiny, "edge") && ps_tiny.len == 0);
+
+    let dsha = core::sha256("dict");
+    var dsha_tiny: u8[..40] = [];
+    assert(!http::format_available_dictionary_header(dsha_tiny, dsha) && dsha_tiny.len == 0);
+
+    var sf_out: u8[..128] = [];
+    let tok_bad = http::SfItem { kind: http::SfType.Token, str_val: "bad tok;1", .. };
+    let bin_bad = http::SfItem { kind: http::SfType.Binary, str_val: "not!b64", .. };
+    let ds_bad = http::SfItem { kind: http::SfType.DisplayString, str_val: "bad\"str", .. };
+    assert(!http::sf_serialize_item(tok_bad, sf_out));
+    assert(!http::sf_serialize_item(bin_bad, sf_out));
+    assert(!http::sf_serialize_item(ds_bad, sf_out));
+    var sf_str_out: u8[..64] = [];
+    let str_ok = http::SfItem { kind: http::SfType.String, str_val: "a\\\"b\\c", .. };
+    assert(http::sf_serialize_item(str_ok, sf_str_out));
+    var sf_pars: http::SfParameterizedItem[..16] = [];
+    var sf_dec:  u8[..64]                        = [];
+    assert(http::parse_sf_list(sf_str_out[..], sf_pars));
+    guard sf_pars.len > 0 else {
+        assert(false);
+        return;
+    }
+    assert(http::sf_unescape_string(sf_pars[0].item.str_val, sf_dec));
+    assert(sf_dec[..] == str_ok.str_val);
+    var sf_ilist_tiny: u8[..4] = [];
+    var ilist_ent = http::SfDictEntry {
+        key:           "k",
+        is_inner_list: true,
+        inner_items:   [http::SfItem { kind: http::SfType.Integer, int_val: 123456, .. }],
+        ..
+    };
+    assert(!http::sf_serialize_dict_entry(ilist_ent, sf_ilist_tiny) && sf_ilist_tiny.len == 0);
+
+    var prob = http::ProblemDetails { .. };
+    assert(!http::parse_problem_details("{\"status\":403,\"status\":200}", prob));
+
+    var up_st = http::init_resumable_upload(100);
+    var up_res = http::Response { status_code: 200, .. };
+    http::append_header(up_res.headers, "Location", "/u/1");
+    http::append_header(up_res.headers, "Upload-Offset", "10");
+    http::append_header(up_res.headers, "Upload-Offset", "20");
+    assert(!http::parse_upload_response_headers(up_res, up_st).valid);
+
+    var jt1 = http::JsonKeyTable { .. };
+    var jt2 = http::JsonKeyTable { .. };
+    assert(http::record_unique_json_key(jt1, "alpha") && !http::record_unique_json_key(jt1, "alpha"));
+    assert(http::record_unique_json_key(jt2, "alpha") && jt1.seeded && jt2.seeded);
+
+    var cs_e = http::CacheStatusEntry { .. };
+    var ps_e = http::ProxyStatusEntry { .. };
+    var bad_idx1: i64 = -1;
+    var bad_idx2: i64 = 99;
+    assert(!http::parse_single_cache_status_entry("edge; hit", bad_idx1, cs_e));
+    assert(!http::parse_single_proxy_status_entry("edge; error=http_protocol_error", bad_idx2, ps_e));
+}
+
+fn probe_260_to_270_net_io() {
+    let cfg = net_internal::auto_transport_driver_config();
+    var host = net::new_host(cfg);
+    defer net::close_host(host);
+    let l1, l2, ok_vp = net::open_virtual_pair(host, 10, 20);
+    assert(ok_vp && l1.raw != 0 && l2.raw != 0);
+    let s1 = core::io_link_slot(l1);
+    let g1 = core::io_link_gen(l1);
+    assert(net_internal::host_slot_still_valid(host, s1, g1));
+    assert(net::link_close(host, l1));
+    assert(!net_internal::host_slot_still_valid(host, s1, g1));
+
+    var accel = net::ReactorAccelRuntime { mode: net::ReactorAccelMode.Rio, .. };
+    let ud_ext = net::reactor_readiness_udata(accel, 8500);
+    let sl_ext, ok_ext = net::filter_readiness_udata_gen(accel, ud_ext);
+    assert(ok_ext && sl_ext == 8500);
+    net::reactor_reset_accel_slot(accel, 8500);
+    let _, ok_stale_ext = net::filter_readiness_udata_gen(accel, ud_ext);
+    assert(!ok_stale_ext);
+    assert(!net::reactor_post_rio_slot_rx(accel, 0));
+    assert(net::reactor_bind_slot_backend(accel, 0, -1) && !accel.slot_accel[0] && accel.active_accel_slots == 0);
+    for qk in 16 { net::reactor_queue_kq_change(accel, 100 + qk, 1, 1); }
+    assert(accel.kq_changes.len == 0);
+
+    var rio_batch: net_internal::RioResult[64] = [net_internal::RioResult { .. }; 64];
+    rio_batch[0].request_context = 2;
+    let _, rx_ok, _ = net_internal::rio_hs_scan_rx_batch(rio_batch, 1);
+    assert(!rx_ok);
+    rio_batch[0].request_context = 1;
+    assert(net_internal::rio_hs_scan_tx_batch(rio_batch, 1) == -1);
+
+    var hl = goose_io::HostLoop { .. };
+    let off_ovf, cap_ovf = goose_io::pool_alloc_run(hl, 5000000000);
+    assert(off_ovf == 0 && cap_ovf == 0);
+
+    var pol = net::new_poller(cfg);
+    defer net::close_poller(pol);
+    pol.rio_cq_error_pending = true;
+    pol.rio_cq_err_cursor = 0;
+    for i in min(70, pol.registrations.len) {
+        pol.registrations[i].fd = i as i32 + 1;
+        pol.registrations[i].tag = (i + 1) as u64;
+        pol.registrations[i].in_use = true;
+    }
+    var pev: core::PollReadyEvent[..64] = [];
+    net_internal::poller_emit_pending_rio_errors(pol, pev);
+    assert(pev.len == 64 && pol.rio_cq_error_pending && pol.rio_cq_err_cursor == 64);
+    pev.clear();
+    net_internal::poller_emit_pending_rio_errors(pol, pev);
+    assert(pev.len == 6 && !pol.rio_cq_error_pending);
+
+    var ev = net::new_event_loop(cfg);
+    defer net::close_event_loop(ev);
+    assert(net::bind_connection(ev, 200, 9001, core::PollInterest.Read));
+    assert(!net::bind_connection(ev, 201, 9001, core::PollInterest.Read));
+}
+
+fn probe_271_to_280_net_tunnels() {
+    var tp_mv, tp_b, ok_vp_tun = net::open_virtual_pipe_pair();
+    assert(ok_vp_tun);
+    defer tp_b.close();
+    let tfd, ok_tfd = net::alloc_tunnel_fd(tp_mv);
+    assert(ok_tfd && !tp_mv.is_connected());
+    let tidx, ok_t0 = net::decode_tunnel_slot_fd(tfd);
+    assert(ok_t0 && tidx >= 0);
+    net::fd_close(tfd);
+    let _, ok_stale_tun = net::decode_tunnel_slot_fd(tfd);
+    assert(!ok_stale_tun);
+
+    var up = net::UpstreamPool { .. };
+    let ep = net::new_origin_endpoint("127.0.0.1", 8080);
+    assert(!net::register_upstream_conn(up, 0, ep, 0, 0));
+    assert(!net::release_upstream_conn(up, -1));
+    var req_2k: u8[..2048] = [];
+    assert(net::build_http_connect_request("proxy.test", 443, "", "", req_2k) && req_2k.len > 0);
+    var hc_hdrs = http::HeaderMap { .. };
+    let _ = http::append_header(hc_hdrs, "Proxy-Authorization", "Basic secret");
+    net::sanitize_tunnel_headers_for_origin(hc_hdrs);
+    assert(!http::has_header(hc_hdrs, "Proxy-Authorization") && hc_hdrs.raw_buf.len == 0);
+
+    var p2 = net::new_stream_pool(16, 4);
+    p2.next_conn_id = 0x7FFFFFFF;
+    let pk2 = net::PoolKey { origin_endpoint: ep, .. };
+    var tm_w: net::Transport = net::Transport.Mock { route_idx: 7, cursor: 0 };
+    let wid = net::register_connection(p2, pk2, net::NegotiatedProtocol.Http11, tm_w, "127.0.0.1", 1, 1000);
+    assert(wid > 0 && !tm_w.is_connected());
+
+    var s5_out: u8[..16] = [];
+    net::build_socks5_greeting(net::Socks5GreetingOptions { has_credentials: true, .. }, s5_out);
+    assert(s5_out.len == 3 && s5_out[1] == 1 && s5_out[2] == rfc::SOCKS5_AUTH_USERPASS);
+    let s4_bad: u8[9] = [4, 1, 0, 0, 127, 0, 0, 1, 0];
+    let _, _, st4 = net::parse_socks4_client_request(s4_bad[..]);
+    assert(st4 != net::SocksParseStatus.Ok);
+
+    var sr = net::new_header_reader(net::SlowlorisDefenseConfig { max_response_header_bytes: 8, .. }, 1000);
+    let v1 = net::feed_header_bytes(sr, "GET / HTTP/1.1\r\n", 1001);
+    let v2 = net::feed_header_bytes(sr, "ok", 1002);
+    assert(v1 != net::SlowlorisViolation.None && sr.poison_connection && v2 != net::SlowlorisViolation.None);
+}
+
+fn probe_281_to_288_net_resilience() {
+    var mt = net::new_connect_udp_tunnel("ftp://bad.example:8443/udp", "dns.example", 53);
+    var mh = http::HeaderMap { .. };
+    var m_path: u8[..256] = [];
+    assert(!net::build_masque_connect_request(mt, mh, m_path));
+    var udp_est = net::new_connect_udp_tunnel("https://proxy.example/udp", "dns.example", 53);
+    udp_est.state = net::MasqueTunnelState.Established;
+    var cap_buf: u8[..128] = [];
+    var ip4_buf: u8[..16]  = [];
+    assert(ip4_buf.try_append("\x0a\x00\x00\x01"));
+    let ip_assign = net::IpAddressAssign {
+        request_id: 1, ip_version: 4, prefix_len: 32, assigned_ip: ip4_buf,
+    };
+    assert(net::encode_address_assign_capsule(cap_buf, ip_assign));
+    var pkt_out: u8[..256] = [];
+    assert(!net::receive_capsule(udp_est, cap_buf[..], pkt_out));
+
+    var pip: u8[..64] = [];
+    assert(pip.try_set("1.2.3.4"));
+    net::tcp_get_peer_ip(-1, pip);
+    assert(pip.len == 0);
+    let cb = net::new_host_circuit_breaker(-50);
+    let rb = net::new_adaptive_retry_budget(20, 2, 10000000000000000);
+    assert(cb.max_retry_after_ms == 0 && rb.window_duration_ns > 0);
+    assert(net_internal::wasm_tcp_send(-1, "hi") == -1);
+
+    var bad_ip: u8[..260] = [];
+    for _ in 260 { bad_ip.push('1'); }
+    let bad_cand = net::new_dns_candidate(net::AddressFamily.IPv4, bad_ip[..], 443);
+    assert(!bad_cand.valid);
+    var many_c: net::DnsCandidate[..34] = [];
+    for _ in 34 { let _ = many_c.try_push(net::new_dns_candidate(net::AddressFamily.IPv4, "1.1.1.1", 443)); }
+    var out_he: net::DnsCandidate[..32] = [];
+    assert(!net::interleave_protocols_hev3(many_c[..], out_he) && out_he.len == 0);
+
+    var dw = net::DstWorld { .. };
+    net::dst_init(dw, 42);
+    defer net::dst_shutdown(dw);
+    dw.events.resize(net_internal::DST_MAX_EVENTS, net_internal::DstEvent { .. });
+    assert(!net_internal::dst_schedule_udp_copy(dw, 0, net::DstDir.AToB, 0, 0, 2000000, "abc", 0));
+    assert(dw.payload_arena.len == 0);
+}
+
+fn probe_330_to_332_http_guards() {
+    // #330: freshen_cached_entry_304 rejects HTTP method mismatch (GET vs HEAD)
+    var cache = http::Cache { .. };
+    var get_req = http::new_request("GET", "https://cache330.example/res");
+    var head_resp = http::Response { status_code: 200, .. };
+    http::set_header(head_resp, "Cache-Control", "max-age=60");
+    let ts0 = http::CacheTimestamps { request_sec: 1000, response_sec: 1001, .. };
+    let head_req = http::new_request("HEAD", "https://cache330.example/res");
+    let d_store = cache.on_response(head_req, head_resp, ts0, -1);
+    assert(d_store.entry_idx >= 0);
+    let resp304 = http::Response { status_code: 304, .. };
+    let d_bad = cache.on_response(get_req, resp304, ts0, d_store.entry_idx);
+    assert(d_bad.kind == http::ResponseDecisionKind.PassThrough);
+
+    // #331: build_range_resume_headers rolls back Range when If-Match hits HeaderMap cap & rejects CRLF etag
+    var crlf_tracker = http::RangeResumeTracker { bytes_received: 64, total_length: 128, resumable: true, .. };
+    assert(crlf_tracker.etag.try_set("\"v1\r\nX-Inject: 1\""));
+    var empty_hdrs = http::HeaderMap { .. };
+    assert(!http::build_range_resume_headers(crlf_tracker, empty_hdrs));
+
+    var rtr = http::RangeResumeTracker { bytes_received: 512, total_length: 1024, resumable: true, .. };
+    assert(rtr.etag.try_set("\"v1-strong\""));
+    var full_hdrs = http::HeaderMap { .. };
+    for i in 127 {
+        var hname: u8[..24] = [];
+        assert(hname.try_append("X-Fill-"));
+        i.format_i64_dec(hname);
+        assert(http::append_header(full_hdrs, hname[..], "1"));
+    }
+    assert(!http::build_range_resume_headers(rtr, full_hdrs));
+    assert(!http::has_header(full_hdrs, "Range") && !http::has_header(full_hdrs, "If-Match"));
+
+    // #332: apply_negotiated_dictionary_response preserves pre-existing Vary tokens and Vary: *
+    let dict_body = "shared-dictionary-payload-for-vary-preserve-test-0001";
+    let raw_body = "shared-dictionary-payload-for-vary-preserve-test-0001-extended";
+    let dict_hash = core::sha256(dict_body);
+    var avail_hdr: u8[..64] = [];
+    http::format_available_dictionary_header(avail_hdr, dict_hash);
+    var dict_req = http::new_request("GET", "https://cdn332.example/app.js");
+    http::set_header(dict_req.headers, "Available-Dictionary", avail_hdr[..], true);
+    http::set_header(dict_req.headers, "Dictionary-ID", "\"v1\"", true);
+    http::set_header(dict_req.headers, "Accept-Encoding", "dcb, br", true);
+
+    var dict_res = http::Response { status_code: 200, .. };
+    http::set_header(dict_res, "Vary", "Origin, Authorization");
+    assert(http::apply_negotiated_dictionary_response(dict_req, dict_res, dict_hash, raw_body, "v1", dict_body));
+    let vary_val = http::header(dict_res, "Vary");
+    assert(
+        vary_val.contains_fold("Origin") &&
+        vary_val.contains_fold("Authorization") &&
+        vary_val.contains_fold("Accept-Encoding") &&
+        vary_val.contains_fold("Available-Dictionary"),
+    );
+
+    var star_res = http::Response { status_code: 200, .. };
+    http::set_header(star_res, "Vary", "*");
+    assert(http::apply_negotiated_dictionary_response(dict_req, star_res, dict_hash, raw_body, "v1", dict_body));
+    assert(http::header(star_res, "Vary") == "*");
+}
+
+fn probe_339_handle_table_isolation() {
+    var r, ok_r = core::spsc_init(8);
+    assert(ok_r);
+    let old_handle = r.handle;
+    let alias = r;
+    assert(core::spsc_push(r, 123));
+    core::spsc_close(r);
+    assert(!core::spsc_push(alias, 456));
+    var r2, ok_r2 = core::spsc_init(8);
+    assert(ok_r2 && r2.handle != old_handle);
+    assert(!core::spsc_push(alias, 789));
+    core::spsc_close(r2);
+}
+
 fn main() {
     probe_53_54_83_core_basics();
     probe_84_85_86_94_95_url_and_origin();
     probe_87_to_93_zstd_io_duration();
     probe_197_204_core_new();
+    probe_324_to_329_crypto_deflate();
+    probe_339_handle_table_isolation();
     print("CODE_SCAN_CORE_OK");
 
     probe_74_to_82_client_cookie();
@@ -1166,10 +1631,16 @@ fn main() {
     probe_137_172_196_h3_proxy();
     probe_205_to_212_headers_hsts_cache();
     probe_213_to_219_bhttp_range_upload_req();
+    probe_232_to_240_http_cache();
+    probe_241_to_254_http_core();
+    probe_330_to_332_http_guards();
     print("CODE_SCAN_HTTP_H3_PROXY_OK");
 
     probe_138_to_171_net_and_drivers();
     probe_accel_pool_and_drivers_net();
+    probe_260_to_270_net_io();
+    probe_271_to_280_net_tunnels();
+    probe_281_to_288_net_resilience();
     print("CODE_SCAN_NET_OK");
 }
 

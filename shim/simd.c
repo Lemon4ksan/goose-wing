@@ -1244,8 +1244,10 @@ static inline void wing_be32_store(uint8_t *p, uint32_t v) {
 static inline uint32_t wing_ror32(uint32_t x, unsigned n) { return (x >> n) | (x << (32u - n)); }
 
 static void wing_sha256_blocks_scalar(uint32_t h[8], const uint8_t *p, int64_t nblocks) {
+    uint32_t w[64] = {0};
+    uint32_t st[8] = {0};
+    uint32_t tmp[6] = {0};
     for (int64_t b = 0; b < nblocks; b++, p += 64) {
-        uint32_t w[64];
         for (int i = 0; i < 16; i++)
             w[i] = wing_be32_load(p + 4 * i);
         for (int i = 16; i < 64; i++) {
@@ -1253,32 +1255,30 @@ static void wing_sha256_blocks_scalar(uint32_t h[8], const uint8_t *p, int64_t n
             uint32_t s1 = wing_ror32(w[i - 2], 17) ^ wing_ror32(w[i - 2], 19) ^ (w[i - 2] >> 10);
             w[i] = w[i - 16] + s0 + w[i - 7] + s1;
         }
-        uint32_t a = h[0], b0 = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], h0 = h[7];
+        for (int i = 0; i < 8; i++)
+            st[i] = h[i];
         for (int i = 0; i < 64; i++) {
-            uint32_t s1 = wing_ror32(e, 6) ^ wing_ror32(e, 11) ^ wing_ror32(e, 25);
-            uint32_t ch = (e & f) ^ (~e & g);
-            uint32_t t1 = h0 + s1 + ch + wing_sha256_k[i] + w[i];
-            uint32_t s0 = wing_ror32(a, 2) ^ wing_ror32(a, 13) ^ wing_ror32(a, 22);
-            uint32_t maj = (a & b0) ^ (a & c) ^ (b0 & c);
-            uint32_t t2 = s0 + maj;
-            h0 = g;
-            g = f;
-            f = e;
-            e = d + t1;
-            d = c;
-            c = b0;
-            b0 = a;
-            a = t1 + t2;
+            tmp[0] = wing_ror32(st[4], 6) ^ wing_ror32(st[4], 11) ^ wing_ror32(st[4], 25);
+            tmp[1] = (st[4] & st[5]) ^ (~st[4] & st[6]);
+            tmp[2] = st[7] + tmp[0] + tmp[1] + wing_sha256_k[i] + w[i];
+            tmp[3] = wing_ror32(st[0], 2) ^ wing_ror32(st[0], 13) ^ wing_ror32(st[0], 22);
+            tmp[4] = (st[0] & st[1]) ^ (st[0] & st[2]) ^ (st[1] & st[2]);
+            tmp[5] = tmp[3] + tmp[4];
+            st[7] = st[6];
+            st[6] = st[5];
+            st[5] = st[4];
+            st[4] = st[3] + tmp[2];
+            st[3] = st[2];
+            st[2] = st[1];
+            st[1] = st[0];
+            st[0] = tmp[2] + tmp[5];
         }
-        h[0] += a;
-        h[1] += b0;
-        h[2] += c;
-        h[3] += d;
-        h[4] += e;
-        h[5] += f;
-        h[6] += g;
-        h[7] += h0;
+        for (int i = 0; i < 8; i++)
+            h[i] += st[i];
     }
+    wing_zeroize_raw(w, sizeof(w));
+    wing_zeroize_raw(st, sizeof(st));
+    wing_zeroize_raw(tmp, sizeof(tmp));
 }
 
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER))
@@ -1759,6 +1759,16 @@ WING_ALWAYS_INLINE void fe51_inv_body(uint64_t out[5], const uint64_t z[5]) {
     fe51_mul(t, t, z_50_0);
     fe51_sqrn(t, t, 5);
     fe51_mul(out, t, z11);
+    wing_zeroize_raw(z2, sizeof(z2));
+    wing_zeroize_raw(z9, sizeof(z9));
+    wing_zeroize_raw(z11, sizeof(z11));
+    wing_zeroize_raw(z_5_0, sizeof(z_5_0));
+    wing_zeroize_raw(z_10_0, sizeof(z_10_0));
+    wing_zeroize_raw(z_20_0, sizeof(z_20_0));
+    wing_zeroize_raw(z_40_0, sizeof(z_40_0));
+    wing_zeroize_raw(z_50_0, sizeof(z_50_0));
+    wing_zeroize_raw(z_100_0, sizeof(z_100_0));
+    wing_zeroize_raw(t, sizeof(t));
 }
 
 WING_NOINLINE void fe51_inv_gen(uint64_t out[5], const uint64_t z[5]) { fe51_inv_body(out, z); }
@@ -1881,10 +1891,21 @@ WING_ALWAYS_INLINE void wing_x25519_core(uint8_t out[32], const uint8_t scalar[3
     fe51_tobytes(out, x2);
 
     wing_zeroize_raw(e, sizeof(e));
+    wing_zeroize_raw(x1, sizeof(x1));
     wing_zeroize_raw(x2, sizeof(x2));
     wing_zeroize_raw(z2, sizeof(z2));
     wing_zeroize_raw(x3, sizeof(x3));
     wing_zeroize_raw(z3, sizeof(z3));
+    wing_zeroize_raw(A, sizeof(A));
+    wing_zeroize_raw(AA, sizeof(AA));
+    wing_zeroize_raw(B, sizeof(B));
+    wing_zeroize_raw(BB, sizeof(BB));
+    wing_zeroize_raw(E, sizeof(E));
+    wing_zeroize_raw(C, sizeof(C));
+    wing_zeroize_raw(D, sizeof(D));
+    wing_zeroize_raw(DA, sizeof(DA));
+    wing_zeroize_raw(CB, sizeof(CB));
+    wing_zeroize_raw(T, sizeof(T));
 }
 
 /* Precomputed 32 x 8 Edwards25519 Niels fixed-basepoint table for ultra-fast x25519_base(scalar):
@@ -2048,6 +2069,7 @@ WING_ALWAYS_INLINE void ed25519_select_niels(ed25519_niels *out, int pos, int8_t
     uint64_t nm = wing_ct_barrier_u64(0ULL - (bneg & 1ULL));
     for (int k = 0; k < 5; k++)
         out->xy2d[k] ^= nm & (out->xy2d[k] ^ neg_xy2d[k]);
+    wing_zeroize_raw(neg_xy2d, sizeof(neg_xy2d));
 }
 
 WING_ALWAYS_INLINE void wing_x25519_base_core(uint8_t out[32], const uint8_t scalar[32]) {
@@ -2095,6 +2117,10 @@ WING_ALWAYS_INLINE void wing_x25519_base_core(uint8_t out[32], const uint8_t sca
     wing_zeroize_raw(digits, sizeof(digits));
     wing_zeroize_raw(&acc, sizeof(acc));
     wing_zeroize_raw(&t, sizeof(t));
+    wing_zeroize_raw(num, sizeof(num));
+    wing_zeroize_raw(den, sizeof(den));
+    wing_zeroize_raw(inv_den, sizeof(inv_den));
+    wing_zeroize_raw(u, sizeof(u));
 }
 
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
@@ -2494,6 +2520,12 @@ WING_ALWAYS_INLINE void p256_fe_inv_body(uint64_t out[4], const uint64_t a[4]) {
     p256_fe_mul(t, t, a2);
     p256_fe_sqrn(t, t, 2);
     p256_fe_mul(out, t, a);
+    wing_zeroize_raw(a2, sizeof(a2));
+    wing_zeroize_raw(a4, sizeof(a4));
+    wing_zeroize_raw(a8, sizeof(a8));
+    wing_zeroize_raw(a16, sizeof(a16));
+    wing_zeroize_raw(a32, sizeof(a32));
+    wing_zeroize_raw(t, sizeof(t));
 }
 
 WING_NOINLINE void p256_fe_inv_gen(uint64_t out[4], const uint64_t a[4]) { p256_fe_inv_body(out, a); }
@@ -2618,6 +2650,7 @@ WING_ALWAYS_INLINE void p256_sc_mul(uint64_t r[4], const uint64_t a[4], const ui
     r[1] = t[1] ^ (mask & (t[1] ^ d1));
     r[2] = t[2] ^ (mask & (t[2] ^ d2));
     r[3] = t[3] ^ (mask & (t[3] ^ d3));
+    wing_zeroize_raw(t, sizeof(t));
 }
 
 WING_ALWAYS_INLINE void p256_sc_sqrn(uint64_t r[4], const uint64_t a[4], int n) {
@@ -2663,6 +2696,10 @@ WING_ALWAYS_INLINE void p256_sc_inv_body(uint64_t out[4], const uint64_t a[4]) {
     }
     memcpy(out, t, 32);
     wing_zeroize_raw(tbl, sizeof(tbl));
+    wing_zeroize_raw(a8, sizeof(a8));
+    wing_zeroize_raw(a16, sizeof(a16));
+    wing_zeroize_raw(a32, sizeof(a32));
+    wing_zeroize_raw(t, sizeof(t));
 }
 
 WING_NOINLINE void p256_sc_inv_gen(uint64_t out[4], const uint64_t a[4]) { p256_sc_inv_body(out, a); }
@@ -2872,6 +2909,7 @@ static void p256_init_base_table_once(void) {
 
 WING_ALWAYS_INLINE void p256_mul_base_core(p256_jac *out, const uint64_t k[4]) {
     p256_jac acc = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
+    uint64_t qx[4] = {0, 0, 0, 0}, qy[4] = {0, 0, 0, 0}, neg_y[4] = {0, 0, 0, 0};
     for (int w = 0; w < 65; w++) {
         unsigned in5;
         if (w == 0) {
@@ -2890,7 +2928,8 @@ WING_ALWAYS_INLINE void p256_mul_base_core(p256_jac *out, const uint64_t k[4]) {
         d = (d >> 1) + (d & 1ULL);
         uint64_t q_inf = wing_ct_barrier_u64(((d | (0ULL - d)) >> 63) ^ 1ULL);
 
-        uint64_t qx[4] = {0, 0, 0, 0}, qy[4] = {0, 0, 0, 0};
+        memset(qx, 0, sizeof(qx));
+        memset(qy, 0, sizeof(qy));
         for (uint64_t idx = 1; idx <= 8; idx++) {
             uint64_t diff = d ^ idx;
             uint64_t eq = wing_ct_barrier_u64(((diff | (0ULL - diff)) >> 63) ^ 1ULL);
@@ -2900,12 +2939,15 @@ WING_ALWAYS_INLINE void p256_mul_base_core(p256_jac *out, const uint64_t k[4]) {
                 qy[j] |= g_p256_base_tbl[w][idx - 1].y[j] & m;
             }
         }
-        uint64_t neg_y[4];
         p256_fe_neg(neg_y, qy);
         p256_cmov4(qy, neg_y, sign);
         p256_point_add_affine_disjoint(&acc, &acc, qx, qy, q_inf);
     }
     *out = acc;
+    wing_zeroize_raw(&acc, sizeof(acc));
+    wing_zeroize_raw(qx, sizeof(qx));
+    wing_zeroize_raw(qy, sizeof(qy));
+    wing_zeroize_raw(neg_y, sizeof(neg_y));
 }
 
 WING_NOINLINE void p256_mul_base_gen(p256_jac *out, const uint64_t k[4]) { p256_mul_base_core(out, k); }
@@ -2936,6 +2978,8 @@ WING_ALWAYS_INLINE void p256_mul_var_core(p256_jac *out, const uint64_t k[4], co
     }
 
     p256_jac acc = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
+    p256_jac q;
+    uint64_t neg_y[4] = {0, 0, 0, 0};
     for (int w = 64; w >= 0; w--) {
         if (w < 64) {
             p256_point_double(&acc, &acc);
@@ -2959,7 +3003,7 @@ WING_ALWAYS_INLINE void p256_mul_var_core(p256_jac *out, const uint64_t k[4], co
         uint64_t d = ((31ULL - in5) & smask) | ((uint64_t)in5 & ~smask);
         d = (d >> 1) + (d & 1ULL);
 
-        p256_jac q = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
+        memset(&q, 0, sizeof(q));
         for (uint64_t idx = 1; idx <= 8; idx++) {
             uint64_t diff = d ^ idx;
             uint64_t eq = wing_ct_barrier_u64(((diff | (0ULL - diff)) >> 63) ^ 1ULL);
@@ -2970,13 +3014,15 @@ WING_ALWAYS_INLINE void p256_mul_var_core(p256_jac *out, const uint64_t k[4], co
                 q.z[j] |= tbl[idx - 1].z[j] & m;
             }
         }
-        uint64_t neg_y[4];
         p256_fe_neg(neg_y, q.y);
         p256_cmov4(q.y, neg_y, sign);
         p256_point_add(&acc, &acc, &q);
     }
     *out = acc;
     wing_zeroize_raw(tbl, sizeof(tbl));
+    wing_zeroize_raw(&acc, sizeof(acc));
+    wing_zeroize_raw(&q, sizeof(q));
+    wing_zeroize_raw(neg_y, sizeof(neg_y));
 }
 
 WING_NOINLINE void p256_mul_var_gen(p256_jac *out, const uint64_t k[4], const uint64_t px_m[4],
@@ -3048,7 +3094,10 @@ static int32_t wing_p256_pubkey_core(const uint8_t priv[32], uint8_t out65[65]) 
     p256_jac pt;
     p256_mul_base(&pt, k);
     wing_zeroize_raw(k, sizeof(k));
-    if (p256_is_zero(pt.z)) return -1;
+    if (p256_is_zero(pt.z)) {
+        wing_zeroize_raw(&pt, sizeof(pt));
+        return -1;
+    }
 
     uint64_t zinv[4], z2[4], z3[4], x[4], y[4];
     p256_fe_inv(zinv, pt.z);
@@ -3062,20 +3111,31 @@ static int32_t wing_p256_pubkey_core(const uint8_t priv[32], uint8_t out65[65]) 
     out65[0] = 0x04;
     p256_store_be(out65 + 1, x);
     p256_store_be(out65 + 33, y);
+    wing_zeroize_raw(&pt, sizeof(pt));
+    wing_zeroize_raw(zinv, sizeof(zinv));
+    wing_zeroize_raw(z2, sizeof(z2));
+    wing_zeroize_raw(z3, sizeof(z3));
+    wing_zeroize_raw(x, sizeof(x));
+    wing_zeroize_raw(y, sizeof(y));
     return 1;
 }
 
 static int32_t wing_p256_ecdh_core(const uint8_t priv[32], const uint8_t peer65[65], uint8_t out32[32]) {
     if (peer65[0] != 0x04) return -1;
-    uint64_t k[4], px[4], py[4];
+    int32_t ret = -1;
+    uint64_t k[4] = {0}, px[4] = {0}, py[4] = {0};
+    uint64_t px_m[4] = {0}, py_m[4] = {0}, lhs[4] = {0}, rhs[4] = {0};
+    uint64_t x2[4] = {0}, x3[4] = {0}, three_x[4] = {0};
+    uint64_t zinv[4] = {0}, z2[4] = {0}, x[4] = {0};
+    p256_jac res;
+    memset(&res, 0, sizeof(res));
+
     p256_load_be(k, priv);
     p256_load_be(px, peer65 + 1);
     p256_load_be(py, peer65 + 33);
     if (!p256_scalar_valid(k) || !p256_fe_lt_p(px) || !p256_fe_lt_p(py)) {
-        wing_zeroize_raw(k, sizeof(k));
-        return -1;
+        goto cleanup;
     }
-    uint64_t px_m[4], py_m[4], lhs[4], rhs[4], x2[4], x3[4], three_x[4];
     p256_fe_mul(px_m, px, P256_RR);
     p256_fe_mul(py_m, py, P256_RR);
     /* Validate peer point lies on y^2 = x^3 - 3x + b mod p. */
@@ -3087,23 +3147,37 @@ static int32_t wing_p256_ecdh_core(const uint8_t priv[32], const uint8_t peer65[
     p256_fe_sub(rhs, x3, three_x);
     p256_fe_add(rhs, rhs, P256_B_M);
     if (((lhs[0] ^ rhs[0]) | (lhs[1] ^ rhs[1]) | (lhs[2] ^ rhs[2]) | (lhs[3] ^ rhs[3])) != 0) {
-        wing_zeroize_raw(k, sizeof(k));
-        return -1;
+        goto cleanup;
     }
-    p256_jac res;
     p256_mul_var(&res, k, px_m, py_m);
     wing_zeroize_raw(k, sizeof(k));
-    if (p256_is_zero(res.z)) return -1;
+    if (p256_is_zero(res.z)) {
+        goto cleanup;
+    }
 
-    uint64_t zinv[4], z2[4], x[4];
     p256_fe_inv(zinv, res.z);
     p256_fe_sqr(z2, zinv);
     p256_fe_mul(x, res.x, z2);
     p256_fe_from_mont(x, x);
     p256_store_be(out32, x);
+    ret = 1;
+
+cleanup:
+    wing_zeroize_raw(k, sizeof(k));
+    wing_zeroize_raw(px, sizeof(px));
+    wing_zeroize_raw(py, sizeof(py));
+    wing_zeroize_raw(px_m, sizeof(px_m));
+    wing_zeroize_raw(py_m, sizeof(py_m));
+    wing_zeroize_raw(lhs, sizeof(lhs));
+    wing_zeroize_raw(rhs, sizeof(rhs));
+    wing_zeroize_raw(x2, sizeof(x2));
+    wing_zeroize_raw(x3, sizeof(x3));
+    wing_zeroize_raw(three_x, sizeof(three_x));
     wing_zeroize_raw(&res, sizeof(res));
+    wing_zeroize_raw(zinv, sizeof(zinv));
+    wing_zeroize_raw(z2, sizeof(z2));
     wing_zeroize_raw(x, sizeof(x));
-    return 1;
+    return ret;
 }
 
 static int32_t wing_p256_ecdsa_sign_core(const uint8_t priv[32], const uint8_t *msg, int64_t msg_len,
@@ -3139,23 +3213,24 @@ static int32_t wing_p256_ecdsa_sign_core(const uint8_t priv[32], const uint8_t *
     p256_sc_mul(d_m, d, P256_N_RR);
     p256_sc_mul(z_m, z, P256_N_RR);
 
+    uint64_t k[4] = {0}, zinv[4] = {0}, z2[4] = {0}, rx[4] = {0}, r_sc[4] = {0};
+    uint64_t k_m[4] = {0}, kinv_m[4] = {0}, r_m[4] = {0}, rd_m[4] = {0}, num_m[4] = {0}, s_m[4] = {0}, s_sc[4] = {0};
+    p256_jac Rpt;
+    memset(&Rpt, 0, sizeof(Rpt));
+
     int32_t ret = -1;
     for (int attempt = 0; attempt < 64; attempt++) {
         wing_hmac_sha256_raw(K, 32, V, 32, NULL, 0, NULL, 0, V);
-        uint64_t k[4];
         p256_load_be(k, V);
         if (p256_scalar_valid(k)) {
-            p256_jac Rpt;
             p256_mul_base(&Rpt, k);
             if (!p256_is_zero(Rpt.z)) {
-                uint64_t zinv[4], z2[4], rx[4], r_sc[4];
                 p256_fe_inv(zinv, Rpt.z);
                 p256_fe_sqr(z2, zinv);
                 p256_fe_mul(rx, Rpt.x, z2);
                 p256_fe_from_mont(rx, rx);
                 p256_sc_cond_sub_n(r_sc, rx);
                 if (!p256_is_zero(r_sc)) {
-                    uint64_t k_m[4], kinv_m[4], r_m[4], rd_m[4], num_m[4], s_m[4], s_sc[4];
                     static const uint64_t one[4] = {1, 0, 0, 0};
                     p256_sc_mul(k_m, k, P256_N_RR);
                     p256_sc_inv(kinv_m, k_m);
@@ -3166,12 +3241,12 @@ static int32_t wing_p256_ecdsa_sign_core(const uint8_t priv[32], const uint8_t *
                     p256_sc_mul(s_sc, s_m, one);
                     wing_zeroize_raw(k_m, sizeof(k_m));
                     wing_zeroize_raw(kinv_m, sizeof(kinv_m));
+                    wing_zeroize_raw(r_m, sizeof(r_m));
                     wing_zeroize_raw(rd_m, sizeof(rd_m));
                     wing_zeroize_raw(num_m, sizeof(num_m));
                     if (!p256_is_zero(s_sc)) {
                         p256_store_be(out64, r_sc);
                         p256_store_be(out64 + 32, s_sc);
-                        wing_zeroize_raw(k, sizeof(k));
                         ret = 1;
                         break;
                     }
@@ -3179,10 +3254,34 @@ static int32_t wing_p256_ecdsa_sign_core(const uint8_t priv[32], const uint8_t *
             }
         }
         wing_zeroize_raw(k, sizeof(k));
+        wing_zeroize_raw(&Rpt, sizeof(Rpt));
+        wing_zeroize_raw(zinv, sizeof(zinv));
+        wing_zeroize_raw(z2, sizeof(z2));
+        wing_zeroize_raw(rx, sizeof(rx));
+        wing_zeroize_raw(r_sc, sizeof(r_sc));
+        wing_zeroize_raw(s_m, sizeof(s_m));
+        wing_zeroize_raw(s_sc, sizeof(s_sc));
         wing_hmac_sha256_raw(K, 32, V, 32, &b0, 1, NULL, 0, K);
         wing_hmac_sha256_raw(K, 32, V, 32, NULL, 0, NULL, 0, V);
     }
 
+    wing_zeroize_raw(k, sizeof(k));
+    wing_zeroize_raw(&Rpt, sizeof(Rpt));
+    wing_zeroize_raw(zinv, sizeof(zinv));
+    wing_zeroize_raw(z2, sizeof(z2));
+    wing_zeroize_raw(rx, sizeof(rx));
+    wing_zeroize_raw(r_sc, sizeof(r_sc));
+    wing_zeroize_raw(k_m, sizeof(k_m));
+    wing_zeroize_raw(kinv_m, sizeof(kinv_m));
+    wing_zeroize_raw(r_m, sizeof(r_m));
+    wing_zeroize_raw(rd_m, sizeof(rd_m));
+    wing_zeroize_raw(num_m, sizeof(num_m));
+    wing_zeroize_raw(s_m, sizeof(s_m));
+    wing_zeroize_raw(s_sc, sizeof(s_sc));
+    wing_zeroize_raw(digest, sizeof(digest));
+    wing_zeroize_raw(h1_oct, sizeof(h1_oct));
+    wing_zeroize_raw(z, sizeof(z));
+    wing_zeroize_raw(z_m, sizeof(z_m));
     wing_zeroize_raw(d, sizeof(d));
     wing_zeroize_raw(d_m, sizeof(d_m));
     wing_zeroize_raw(V, sizeof(V));

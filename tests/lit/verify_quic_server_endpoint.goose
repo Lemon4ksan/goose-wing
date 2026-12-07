@@ -839,6 +839,54 @@ fn test_anti_amplification_and_undersized_initial() {
     print("CHECK_QUIC_AA_OK\n");
 }
 
+fn test_empty_0039_tp_rejected() {
+    let srv_fd = net::udp_open_dual("::", 0, 0);
+    assert(srv_fd > 0);
+    let srv_port = net::tcp_getsockname_port(srv_fd);
+    defer net::tcp_close(srv_fd);
+
+    var ep = quic::quic_server_open("\x02h3", 16, 30000);
+    defer quic::quic_server_close(ep);
+
+    var seed:      u8[32]     = [0x21; 32];
+    var cert_der:  u8[..4096] = [];
+    var leaf_priv: u8[32]     = [0x22; 32];
+    build_p256_cert_der(seed, leaf_priv, "TP Root", "tp.example.test", false, "tp.example.test", cert_der);
+    var cert_pem: u8[>..] = [];
+    append_pem_block("CERTIFICATE", cert_der[..], cert_pem);
+
+    var cli = TestQuicClient { .. };
+    let odcid: u8[8] = [0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8];
+    let scid:  u8[4] = [0x31, 0x32, 0x33, 0x34];
+    cli.fd = net::udp_open_dual("127.0.0.1", 0, 0);
+    assert(cli.fd > 0);
+    assert(cli.dst_ip.try_set("127.0.0.1"));
+    cli.dst_port = srv_port;
+    cli.conn = quic::new_client_connection(odcid[..], scid[..]);
+    assert(quic::install_initial_keys(cli.conn, odcid[..]));
+    // Alert #290 regression: empty 0x0039 transport_parameters extension must fail instead of skipping decode/SCID.
+    cli.tls_cli = tls::quic_tls_client_open("tp.example.test", "\x02h3", "", cert_pem[..]);
+    assert(tls::quic_tls_client_start(cli.tls_cli) == tls::QuicTlsStatus.Ok);
+    defer close_test_client(cli);
+    client_send_initial_flight(cli, 1000000, true);
+
+    var rx_buf: u8[2048] = [0; 2048];
+    var rx_ip:  u8[64]   = [0; 64];
+    var rx_ipl: i32      = 0;
+    var rx_p:   u16      = 0;
+    let nr = net::udp_recvfrom_dual(srv_fd, rx_buf[..], rx_ip[..], rx_ipl, rx_p);
+    guard nr >= 1200 && nr <= rx_buf.len && rx_ipl >= 0 && rx_ipl <= rx_ip.len else {
+        assert(false);
+        return;
+    }
+    let _ = quic::quic_server_feed_datagram(ep, rx_buf[..nr], rx_ip[..rx_ipl], rx_p, 1000000000);
+    var ev = quic::QuicServerEvent { .. };
+    assert(quic::quic_server_poll_event(ep, ev));
+    assert(ev.kind == quic::QuicServerEventKind.ConnectionClosed);
+    assert(ev.error_code == rfc::QUIC_ERR_TRANSPORT_PARAMETER);
+    print("CHECK_QUIC_EMPTY_TP_REJECTED_OK\n");
+}
+
 // ---- Test 2: Concurrent Dual-Stack Multi-Client + 64 KiB + PTO + Close -----
 
 fn drain_server_to_clients(
@@ -2162,6 +2210,7 @@ fn test_stateless_version_negotiation() {
 fn main() {
     assert(net::tcp_init());
     test_anti_amplification_and_undersized_initial();
+    test_empty_0039_tp_rejected();
     test_concurrent_multi_client_64k_pto_and_close();
     test_server_close_conn_and_threads();
     test_close_drain_lifecycle_reclaim();
@@ -2177,6 +2226,7 @@ fn main() {
 }
 
 // CHECK: CHECK_QUIC_AA_OK
+// CHECK: CHECK_QUIC_EMPTY_TP_REJECTED_OK
 // CHECK: CHECK_QUIC_ENDPOINT_E2E_OK
 // CHECK: CHECK_QUIC_THREADS_OK
 // CHECK: CHECK_QUIC_FIX1_DRAIN_OK

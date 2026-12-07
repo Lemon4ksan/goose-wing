@@ -286,11 +286,13 @@ fn test_net_ip_family_bind_and_pool() {
         net::nik_to_anonymization_key(nik, false),
         net::TlsAndDnsPolicy { .. },
     );
+    var tm0: net::Transport = net::Transport.Mock { route_idx: 0, cursor: 0 };
     let c1 = net::register_connection(
-        pool, key, net::NegotiatedProtocol.Http11, net::Transport.Mock { route_idx: 0, cursor: 0 }, "127.0.0.1", 1, 1000,
+        pool, key, net::NegotiatedProtocol.Http11, tm0, "127.0.0.1", 1, 1000,
     );
+    var tm1: net::Transport = net::Transport.Mock { route_idx: 1, cursor: 0 };
     let c2 = net::register_connection(
-        pool, key, net::NegotiatedProtocol.Http11, net::Transport.Mock { route_idx: 1, cursor: 0 }, "127.0.0.1", 1, 2000,
+        pool, key, net::NegotiatedProtocol.Http11, tm1, "127.0.0.1", 1, 2000,
     );
     let cap_blocks_third_active = !net::can_allocate_group_socket(pool, key);
     net::release_connection(pool, c1, 3000);

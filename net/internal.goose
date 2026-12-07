@@ -273,7 +273,7 @@ fn tcp_sendv_multi(fd: i64, arr: core::IoVecArray&) -> i32 {
         arr.iovec_consume(sent);
         total_sent = core::add_sat_i64(total_sent, sent);
     }
-    return total_sent as i32;
+    return min(total_sent, 0x7FFFFFFF) as i32;
 }
 
 inline fn ensure_shared_buf_len(buf: u8[..65536]&, eff_max: i32) {
@@ -328,7 +328,7 @@ fn async_write_drain_existing(
     guard net::backpressure_append(bp, data) else {
         return 0, true, true;
     }
-    return data.len as i32, true, true;
+    return min(data.len, 0x7FFFFFFF) as i32, true, true;
 }
 
 // Flushes cork buffer during write. Returns (bytes_written, needs_poll, handled).
@@ -356,7 +356,7 @@ fn async_write_spill_cork(
         guard net::backpressure_append(bp, data) else {
             return 0, true, true;
         }
-        return data.len as i32, true, true;
+        return min(data.len, 0x7FFFFFFF) as i32, true, true;
     }
     return 0, true, true;
 }
@@ -372,7 +372,7 @@ fn async_write_direct(
         return -1, false;
     }
     let sent_clamped = max(sent, 0);
-    guard sent_clamped < (data.len as i32) else { return sent_clamped, false; }
+    guard sent_clamped < data.len else { return sent_clamped, false; }
     if optionally {
         return sent_clamped, true;
     }
@@ -380,7 +380,7 @@ fn async_write_direct(
     guard net::backpressure_append(bp, data[unsent_offset..]) else {
         return sent_clamped, true;
     }
-    return data.len as i32, true;
+    return min(data.len, 0x7FFFFFFF) as i32, true;
 }
 
 fn uncork_flush_direct(fd: i64, cork: core::CorkBuffer&, bp: net::BackPressure&) -> i32, bool {
@@ -464,8 +464,17 @@ fn stash_remaining_cork_for_shutdown(cork: core::CorkBuffer&, bp: net::BackPress
     }
 }
 
-inline fn tunnel_slot_to_fd(slot_idx: i64) -> i64 {
-    return net::TUNNEL_FD_TAG | (slot_idx & 0xFFFF);
+inline fn tunnel_slot_to_fd(slot_idx: i64, gen: u32) -> i64 {
+    return net::TUNNEL_FD_TAG | (((gen as i64) & 0xFFF) << 16) | (slot_idx & 0xFFFF);
+}
+
+inline fn remaining_connect_timeout_ms(deadline_ns: i64, timeout_ms: u32) -> u32, bool {
+    if timeout_ms == 0 {
+        return 0, true;
+    }
+    let now_ns = clock_ns();
+    guard now_ns < deadline_ns else { return 0, false; }
+    return min(max((deadline_ns - now_ns) / 1000000, 1), timeout_ms) as u32, true;
 }
 
 // ---- Batched UDP Helpers ---------------------------------------------------

@@ -100,21 +100,27 @@ struct UploadResponseFields {
 //   returns: UploadResponseFields { valid: true, has_loc: true, found_offset: true, offset: 1024, ... }
 fn parse_upload_response_headers(res: const Response&, state: const ResumableUploadState&) -> UploadResponseFields {
     var out = UploadResponseFields { offset: state.offset, complete: state.complete, .. };
+    var found_complete = false;
     for &e in res.headers.entries {
         let name = entry_name(res.headers, e);
         let val = entry_value(res.headers, e);
         if name.eq_ascii_fold("location") {
-            guard val.len > 0 && out.loc.try_set(val) else { return UploadResponseFields { .. }; }
+            guard !out.has_loc && val.len > 0 && out.loc.try_set(val) else {
+                return UploadResponseFields { .. };
+            }
             out.has_loc = true;
         } else if name.eq_ascii_fold(rfc::HEADER_UPLOAD_OFFSET) {
+            guard !out.found_offset else { return UploadResponseFields { .. }; }
             let off_val, off_ok = parse_upload_int(val);
             guard off_ok else { return UploadResponseFields { .. }; }
             out.offset = off_val;
             out.found_offset = true;
         } else if name.eq_ascii_fold(rfc::HEADER_UPLOAD_COMPLETE) {
+            guard !found_complete else { return UploadResponseFields { .. }; }
             let comp_val, comp_ok = parse_upload_boolean(val);
             guard comp_ok else { return UploadResponseFields { .. }; }
             out.complete = comp_val;
+            found_complete = true;
         }
     }
     out.valid = state.total_size <= 0 || out.offset <= state.total_size;

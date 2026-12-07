@@ -178,7 +178,8 @@ fn wasm_tcp_connect(host: const u8[:], port: u16) -> i64 {
 
 // Writes `data` into the peer socket's 16 KB loopback ring (`-2` if full, `-1` if disconnected).
 fn wasm_tcp_send(fd: i64, data: const u8[:]) -> i32 {
-    guard wasm_slot_valid(fd) && data.len > 0 else { return 0; }
+    guard wasm_slot_valid(fd) else { return -1; }
+    guard data.len > 0 else { return 0; }
     let s .= g_wasm_table.sockets[fd];
     guard !s.write_shut else { return -1; }
     let peer = s.peer_slot;
@@ -200,9 +201,25 @@ fn wasm_tcp_send(fd: i64, data: const u8[:]) -> i32 {
 }
 
 // Receives (or peeks) bytes from virtual socket `fd`'s RX ring (`0` on EOF, `-2` on WouldBlock).
+inline fn wasm_advance_rx_head(s: WasmSocket&, to_read: i64) {
+    s.rx_head += to_read;
+    if s.rx_head == s.rx_tail {
+        s.rx_head = 0;
+        s.rx_tail = 0;
+        return;
+    }
+    guard s.rx_head >= WASM_SOCK_BUF_SIZE else { return; }
+    s.rx_head = s.rx_head % WASM_SOCK_BUF_SIZE;
+    s.rx_tail = s.rx_tail % WASM_SOCK_BUF_SIZE;
+    if s.rx_tail < s.rx_head {
+        s.rx_tail += WASM_SOCK_BUF_SIZE;
+    }
+}
+
 fn wasm_tcp_recv(fd: i64, dst: u8[:], peek: bool) -> i32 {
     guard wasm_slot_valid(fd) && dst.len > 0 else { return -1; }
     let s .= g_wasm_table.sockets[fd];
+    guard !s.is_listener else { return -1; }
     let readable = s.rx_tail - s.rx_head;
     if readable <= 0 {
         let peer_shut = s.peer_slot > 0 && s.peer_slot < WASM_MAX_SOCKETS &&
@@ -219,17 +236,7 @@ fn wasm_tcp_recv(fd: i64, dst: u8[:], peek: bool) -> i32 {
         dst[i] = g_wasm_rx_slab[base + ring_off];
     }
     if !peek {
-        s.rx_head += to_read;
-        if s.rx_head == s.rx_tail {
-            s.rx_head = 0;
-            s.rx_tail = 0;
-        } else if s.rx_head >= WASM_SOCK_BUF_SIZE {
-            s.rx_head = s.rx_head % WASM_SOCK_BUF_SIZE;
-            s.rx_tail = s.rx_tail % WASM_SOCK_BUF_SIZE;
-            if s.rx_tail < s.rx_head {
-                s.rx_tail += WASM_SOCK_BUF_SIZE;
-            }
-        }
+        wasm_advance_rx_head(s, to_read);
     }
     return to_read as i32;
 }
@@ -250,9 +257,18 @@ fn wasm_drain_listener_pending(fd: i64) {
     }
 }
 
+inline fn wasm_remove_fd_from_all_epolls(fd: i64) {
+    for i in WASM_MAX_EPOLLS {
+        if g_wasm_table.epolls[i].active {
+            let _ = wasm_epoll_del(i + 1, fd);
+        }
+    }
+}
+
 // Closes a virtual WASM socket, draining queued unaccepted children if it is a listener.
 fn wasm_tcp_close(fd: i64) {
     guard wasm_slot_valid(fd) else { return; }
+    wasm_remove_fd_from_all_epolls(fd);
     wasm_drain_listener_pending(fd);
     let peer = g_wasm_table.sockets[fd].peer_slot;
     if wasm_slot_valid(peer) {

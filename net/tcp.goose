@@ -145,8 +145,10 @@ fn tcp_getsockname_port(fd: i64) -> u16 {
     return net_internal::native_tcp_getsockname_port(fd);
 }
 
-// Retrieves the connected peer IPv4 address string for a socket (or "127.0.0.1" fallback).
+// Retrieves the connected peer IP address string for a socket; clears `out_ip` on failure.
 fn tcp_get_peer_ip(fd: i64, out_ip: u8[..64]&) {
+    out_ip.clear();
+    guard fd > 0 else { return; }
     if net_internal::g_is_wasm_target {
         let _ = out_ip.try_set("127.0.0.1");
         return;
@@ -155,8 +157,6 @@ fn tcp_get_peer_ip(fd: i64, out_ip: u8[..64]&) {
     let n = net_internal::native_tcp_get_peer_ip(fd, raw[..]);
     if n > 0 && n <= 64 {
         let _ = out_ip.try_set(raw[..n]);
-    } else {
-        let _ = out_ip.try_set("127.0.0.1");
     }
 }
 
