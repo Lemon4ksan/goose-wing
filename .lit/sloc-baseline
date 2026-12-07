@@ -1,11 +1,11 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 453 179490 126601 1431703 15236 -1 1080
-DIR . 8 500 505 2658 48 0
+TOTAL 455 180519 127221 1439224 15287 -1 1088
+DIR . 8 501 506 2663 48 0
 DIR auth 24 5884 4684 48110 633 31
 DIR cli 6 2348 1828 19037 119 30
-DIR client 30 13119 8298 101325 577 35
+DIR client 30 13196 8335 101920 582 38
 DIR cookie 8 3852 2669 30222 385 24
-DIR core 71 20857 15185 182828 2184 90
+DIR core 72 21193 15436 185669 2199 94
 DIR dns 6 1051 882 8332 184 10
 DIR fingerprint 8 1906 1346 14413 218 19
 DIR grpc 11 3969 2837 30231 378 37
@@ -15,16 +15,16 @@ DIR http2 9 5010 3379 37631 370 21
 DIR http3 10 7025 4851 51645 443 46
 DIR net 42 17654 12582 141398 1278 100
 DIR proxy 7 5266 3342 38383 260 14
-DIR quic 19 12548 8236 95676 918 81
+DIR quic 20 13154 8558 99693 949 82
 DIR realtime 10 4650 3295 36510 546 49
-DIR rfc 11 2806 1654 28562 345 12
+DIR rfc 11 2815 1663 28625 345 12
 DIR security 14 4596 3330 36462 405 39
 DIR server 37 20282 12871 153508 1061 142
 DIR tls 50 22082 16612 181961 1855 106
 DIR wire 11 3714 2448 27692 386 27
 FILE core.goose 13 13 61 3 100 -1 0
 FILE rfc.goose 15 15 69 4 100 -1 0
-FILE wing.goose 371 376 2023 18 101 -1 0
+FILE wing.goose 372 377 2028 18 101 -1 0
 FILE wing_auth.goose 24 24 112 5 100 -1 0
 FILE wing_dns.goose 11 11 49 4 100 -1 0
 FILE wing_h1.goose 23 23 141 6 100 -1 0
@@ -65,7 +65,7 @@ FILE client/client.goose 1014 602 8472 87 59 -1 0
 FILE client/contract.goose 268 150 2203 26 56 -1 0
 FILE client/interceptor.goose 329 177 2164 16 54 -1 0
 FILE client/internal.goose 458 270 3407 21 59 -1 6
-FILE client/live_realtime.goose 670 519 5479 33 77 -1 2
+FILE client/live_realtime.goose 747 556 6074 38 74 -1 5
 FILE client/policy.goose 67 42 451 10 63 -1 0
 FILE client/redirect.goose 282 123 1559 34 44 -1 0
 FILE client/replay_guard.goose 25 16 136 9 64 -1 0
@@ -83,7 +83,7 @@ FILE cookie/psl.goose 408 320 3347 42 78 -1 0
 FILE cookie/store.goose 804 583 6609 60 73 -1 6
 FILE core/bytes.goose 10 10 62 10 100 -1 0
 FILE core/compress.goose 10 10 62 17 100 -1 0
-FILE core/crypto.goose 14 14 90 13 100 -1 0
+FILE core/crypto.goose 15 15 97 13 100 -1 0
 FILE core/io.goose 43 25 417 18 58 -1 0
 FILE core/math.goose 8 8 48 4 100 -1 0
 FILE core/opt.goose 8 4 59 4 50 -1 0
@@ -225,22 +225,23 @@ FILE proxy/stream_relay.goose 342 233 2464 40 68 -1 3
 FILE quic/AckFrame.goose 526 310 3766 60 59 -1 14
 FILE quic/bbr.goose 299 183 2055 23 61 -1 4
 FILE quic/conn_crypto_internal.goose 918 645 7514 50 70 -1 8
-FILE quic/conn_internal.goose 882 577 7007 22 65 -1 14
-FILE quic/connection.goose 536 285 3915 30 53 -1 2
+FILE quic/conn_internal.goose 886 577 7047 22 65 -1 14
+FILE quic/connection.goose 540 285 3939 30 53 -1 2
 FILE quic/dplpmtud.goose 116 90 815 29 78 -1 0
-FILE quic/endpoint.goose 2370 1488 18526 44 63 -1 7
+FILE quic/endpoint.goose 2759 1690 21164 49 61 -1 7
 FILE quic/endpoint_core_internal.goose 1471 857 10917 18 58 -1 1
 FILE quic/flow_control.goose 219 130 1298 40 59 -1 3
-FILE quic/frames.goose 513 321 3785 84 63 -1 0
-FILE quic/frames_demux_internal.goose 239 155 1842 50 65 -1 1
+FILE quic/frames.goose 526 324 3865 89 62 -1 0
+FILE quic/frames_demux_internal.goose 308 202 2343 57 66 -1 2
 FILE quic/frames_internal.goose 395 366 3325 122 93 -1 3
 FILE quic/internal.goose 377 291 2692 37 77 -1 13
 FILE quic/migration.goose 228 147 1613 39 64 -1 0
+FILE quic/nat_discovery.goose 93 43 460 9 46 -1 0
 FILE quic/packet.goose 293 225 2431 39 77 -1 1
 FILE quic/packet_internal.goose 521 452 4413 77 87 -1 4
 FILE quic/server_endpoint.goose 1910 1172 14407 45 61 -1 6
 FILE quic/stream.goose 361 207 2265 40 57 -1 0
-FILE quic/transport_params_internal.goose 374 335 3090 69 90 -1 0
+FILE quic/transport_params_internal.goose 408 362 3364 74 89 -1 0
 FILE realtime/internal.goose 422 300 3304 27 71 -1 1
 FILE realtime/pubsub_wt_internal.goose 667 469 5160 47 70 -1 12
 FILE realtime/sse.goose 176 116 1242 22 66 -1 0
@@ -255,7 +256,7 @@ FILE rfc/dafsa.goose 258 151 3242 50 59 -1 6
 FILE rfc/dns.goose 27 27 193 34 100 -1 0
 FILE rfc/grpc.goose 29 29 271 14 100 -1 0
 FILE rfc/h2.goose 99 73 647 16 74 -1 0
-FILE rfc/h3_quic.goose 356 329 2851 51 92 -1 0
+FILE rfc/h3_quic.goose 365 338 2914 51 93 -1 0
 FILE rfc/http.goose 604 391 4725 52 65 -1 0
 FILE rfc/huffman.goose 247 212 1918 47 86 -1 3
 FILE rfc/huffman_tables_internal.goose 586 14 9396 8 2 -1 0
@@ -409,6 +410,7 @@ FILE core/compress/zlib.goose 88 84 836 15 95 -1 0
 FILE core/compress/zstd.goose 3455 2186 28491 189 63 -1 4
 FILE core/crypto/aes.goose 404 249 3128 38 62 -1 0
 FILE core/crypto/base64.goose 269 229 2633 16 85 -1 6
+FILE core/crypto/blake3.goose 335 250 2834 15 75 -1 4
 FILE core/crypto/chacha.goose 258 190 2089 9 74 -1 0
 FILE core/crypto/csprng.goose 26 23 154 10 88 -1 0
 FILE core/crypto/ct.goose 139 113 1332 22 81 -1 3
@@ -475,7 +477,7 @@ FILE net/driver/rio_hs_internal.goose 349 292 2664 12 84 -1 2
 FILE net/driver/smartnic.goose 165 71 1084 9 43 -1 0
 FILE net/driver/types.goose 88 39 477 14 44 -1 0
 FILE net/driver/uring.goose 418 302 3141 46 72 -1 1
-SCOPE L0_Plaintext_GET bench 45627 31525 14762 3 673545774
+SCOPE L0_Plaintext_GET bench 45636 31534 14762 3 673678632
 SCOPE L0_Plaintext_GET_Memoized bench 42821 29871 10917 3 467476857
 SCOPE L0_Plaintext_GET::http1.framing stage 22539 17000 1234 1 27813126
 SCOPE L0_Plaintext_GET::http1.l0_turn stage 39107 27423 8081 2 316023667
@@ -524,8 +526,8 @@ SCOPE TLS_Record_AES128_Seal_Open_1K bench 1331 930 152667 1147 203199777
 SCOPE TLS_X509_Cert_Parse_Verify bench 2960 2262 6343503 21431 18776768880
 SCOPE TLS_KeySchedule_Derive_13 bench 611 450 1326700 21714 810613700
 SCOPE TLS_Pure_Handshake_Full bench 3483 2629 50647310 145413 176404580730
-SCOPE QUIC_Packet_Header_Protect bench 1170 1006 109558 936 128182860
-SCOPE QUIC_Ack_Frame_Roundtrip bench 1434 997 7841 55 11243994
+SCOPE QUIC_Packet_Header_Protect bench 1179 1015 109558 929 129168882
+SCOPE QUIC_Ack_Frame_Roundtrip bench 1447 1000 7841 54 11345927
 SCOPE HTTP2_Frames_Codec bench 467 405 4781 102 2232727
 SCOPE HTTP2_Server_Session_Turn bench 2893 2028 1447687 5004 4188158491
 SCOPE HTTP3_QPACK_Encode_Decode bench 1548 1229 91301 590 141333948

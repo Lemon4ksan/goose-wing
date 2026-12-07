@@ -15,27 +15,29 @@ namespace rfc = wing_rfc;
 
 // ---- QUIC Transport Parameters Internal Helpers (RFC 9000 §18) -----------
 
-const QUIC_TP_BIT_ODCID:            u64 = (1 as u64) << 0;
-const QUIC_TP_BIT_IDLE_TIMEOUT:     u64 = (1 as u64) << 1;
-const QUIC_TP_BIT_SR_TOKEN:         u64 = (1 as u64) << 2;
-const QUIC_TP_BIT_MAX_UDP_PAYLOAD:  u64 = (1 as u64) << 3;
-const QUIC_TP_BIT_MAX_DATA:         u64 = (1 as u64) << 4;
-const QUIC_TP_BIT_MAX_SD_BIDI_LOC:  u64 = (1 as u64) << 5;
-const QUIC_TP_BIT_MAX_SD_BIDI_REM:  u64 = (1 as u64) << 6;
-const QUIC_TP_BIT_MAX_SD_UNI:       u64 = (1 as u64) << 7;
-const QUIC_TP_BIT_MAX_STREAMS_BIDI: u64 = (1 as u64) << 8;
-const QUIC_TP_BIT_MAX_STREAMS_UNI:  u64 = (1 as u64) << 9;
-const QUIC_TP_BIT_ACK_DELAY_EXP:    u64 = (1 as u64) << 10;
-const QUIC_TP_BIT_MAX_ACK_DELAY:    u64 = (1 as u64) << 11;
-const QUIC_TP_BIT_DISABLE_MIG:      u64 = (1 as u64) << 12;
-const QUIC_TP_BIT_PREF_ADDR:        u64 = (1 as u64) << 13;
-const QUIC_TP_BIT_ACTIVE_CID_LIM:   u64 = (1 as u64) << 14;
-const QUIC_TP_BIT_ISCID:            u64 = (1 as u64) << 15;
-const QUIC_TP_BIT_RSCID:            u64 = (1 as u64) << 16;
-const QUIC_TP_BIT_VERSION_INFO:     u64 = (1 as u64) << 17;
-const QUIC_TP_BIT_MAX_DATAGRAM:     u64 = (1 as u64) << 18;
-const QUIC_TP_BIT_GREASE_QUIC_BIT:  u64 = (1 as u64) << 19;
-const QUIC_TP_BIT_MIN_ACK_DELAY:    u64 = (1 as u64) << 20;
+const QUIC_TP_BIT_ODCID:             u64 = (1 as u64) << 0;
+const QUIC_TP_BIT_IDLE_TIMEOUT:      u64 = (1 as u64) << 1;
+const QUIC_TP_BIT_SR_TOKEN:          u64 = (1 as u64) << 2;
+const QUIC_TP_BIT_MAX_UDP_PAYLOAD:   u64 = (1 as u64) << 3;
+const QUIC_TP_BIT_MAX_DATA:          u64 = (1 as u64) << 4;
+const QUIC_TP_BIT_MAX_SD_BIDI_LOC:   u64 = (1 as u64) << 5;
+const QUIC_TP_BIT_MAX_SD_BIDI_REM:   u64 = (1 as u64) << 6;
+const QUIC_TP_BIT_MAX_SD_UNI:        u64 = (1 as u64) << 7;
+const QUIC_TP_BIT_MAX_STREAMS_BIDI:  u64 = (1 as u64) << 8;
+const QUIC_TP_BIT_MAX_STREAMS_UNI:   u64 = (1 as u64) << 9;
+const QUIC_TP_BIT_ACK_DELAY_EXP:     u64 = (1 as u64) << 10;
+const QUIC_TP_BIT_MAX_ACK_DELAY:     u64 = (1 as u64) << 11;
+const QUIC_TP_BIT_DISABLE_MIG:       u64 = (1 as u64) << 12;
+const QUIC_TP_BIT_PREF_ADDR:         u64 = (1 as u64) << 13;
+const QUIC_TP_BIT_ACTIVE_CID_LIM:    u64 = (1 as u64) << 14;
+const QUIC_TP_BIT_ISCID:             u64 = (1 as u64) << 15;
+const QUIC_TP_BIT_RSCID:             u64 = (1 as u64) << 16;
+const QUIC_TP_BIT_VERSION_INFO:      u64 = (1 as u64) << 17;
+const QUIC_TP_BIT_MAX_DATAGRAM:      u64 = (1 as u64) << 18;
+const QUIC_TP_BIT_GREASE_QUIC_BIT:   u64 = (1 as u64) << 19;
+const QUIC_TP_BIT_MIN_ACK_DELAY:     u64 = (1 as u64) << 20;
+const QUIC_TP_BIT_ADDRESS_DISCOVERY: u64 = (1 as u64) << 21;
+const QUIC_TP_BIT_N0_NAT_TRAVERSAL:  u64 = (1 as u64) << 22;
 
 // Appends a varint-valued transport parameter `(id, varint_len(val), val)` into `out`.
 fn encode_tp_varint<B>(id: u64, val: u64, out: B&) -> bool {
@@ -142,7 +144,21 @@ inline fn is_valid_tp_preferred_address(val: const u8[:]) -> bool {
     return has_v4 == (p4 != 0) && has_v6 == (p6 != 0) && (has_v4 || has_v6);
 }
 
-// Encodes CID limit and extension transport parameters (`0x0e`, `0x20`, `0x2ab2`, `0xde1a`).
+fn encode_tp_qad_and_nat<B>(tp: const quic::QuicTransportParams&, out: B&) -> bool {
+    if tp.has_address_discovery {
+        guard tp.address_discovery_mode <= 2 else { return false; }
+        guard encode_tp_varint(rfc::QUIC_TP_ADDRESS_DISCOVERY, tp.address_discovery_mode, out) else {
+            return false;
+        }
+    }
+    if tp.nat_traversal_concurrency > 0 {
+        var nat_b: u8[1] = [tp.nat_traversal_concurrency];
+        guard encode_tp_bytes(rfc::QUIC_TP_N0_NAT_TRAVERSAL, nat_b[..], out) else { return false; }
+    }
+    return true;
+}
+
+// Encodes CID limit and extension transport parameters (`0x0e`, `0x20`, `0x2ab2`, `0xde1a`, QAD, NAT).
 fn encode_tp_extensions<B>(tp: const quic::QuicTransportParams&, out: B&) -> bool {
     if tp.active_connection_id_limit != 2 {
         guard tp.active_connection_id_limit >= 2 else { return false; }
@@ -160,7 +176,7 @@ fn encode_tp_extensions<B>(tp: const quic::QuicTransportParams&, out: B&) -> boo
         guard tp.min_ack_delay_us <= core::mul_sat_u64(tp.max_ack_delay, 1000) else { return false; }
         guard encode_tp_varint(rfc::QUIC_TP_MIN_ACK_DELAY, tp.min_ack_delay_us, out) else { return false; }
     }
-    return true;
+    return encode_tp_qad_and_nat(tp, out);
 }
 
 // Encodes RFC 9368 `version_information` (`0x11`) transport parameter into `out`.
@@ -404,7 +420,32 @@ fn decode_tp_ack_and_mig(id: u64, val: const u8[:], tp: quic::QuicTransportParam
     return false;
 }
 
-// Decodes extension transport parameters (`0x11`, `0x20`, `0x2ab2`, `0xde1a`).
+// Decodes QAD `address_discovery` (0x9f81a176) and `n0_nat_traversal` (0x3d7f91120401).
+//
+// Example:
+//   id = 0x3d7f91120401, val = [4]
+//   returns: true, tp.nat_traversal_concurrency = 4
+fn decode_tp_qad_and_nat(id: u64, val: const u8[:], tp: quic::QuicTransportParams&) -> bool {
+    if id == rfc::QUIC_TP_ADDRESS_DISCOVERY {
+        let v, ok = decode_tp_exact_varint(val);
+        guard ok && v <= 2 && mark_tp_seen(tp.seen_mask, QUIC_TP_BIT_ADDRESS_DISCOVERY) else {
+            return false;
+        }
+        tp.has_address_discovery = true;
+        tp.address_discovery_mode = v;
+        return true;
+    }
+    if id == rfc::QUIC_TP_N0_NAT_TRAVERSAL {
+        guard val.len == 1 && val[0] > 0 && mark_tp_seen(tp.seen_mask, QUIC_TP_BIT_N0_NAT_TRAVERSAL) else {
+            return false;
+        }
+        tp.nat_traversal_concurrency = val[0];
+        return true;
+    }
+    return true;
+}
+
+// Decodes extension transport parameters (`0x11`, `0x20`, `0x2ab2`, `0xde1a`, QAD, NAT).
 //
 // Example:
 //   id = 0x2ab2 (grease_quic_bit), val = []
@@ -438,7 +479,7 @@ fn decode_tp_ext_param(id: u64, val: const u8[:], tp: quic::QuicTransportParams&
         tp.min_ack_delay_us = v;
         return true;
     }
-    return true;
+    return decode_tp_qad_and_nat(id, val, tp);
 }
 
 // Decodes a single transport parameter `(id, val)` into `tp`.

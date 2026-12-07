@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// BLAKE3 cryptographic hash function, keyed MAC, and key derivation (KDF) per the
+// official BLAKE3 specification (§2 & §5.1). Zero heap allocations and DSE-safe zeroization.
+namespace wing_core;
+
+import std;
+import core.math;
+import core.crypto.ct;
+
+const BLAKE3_OUT_LEN:   i64 = 32;
+const BLAKE3_KEY_LEN:   i64 = 32;
+const BLAKE3_BLOCK_LEN: i64 = 64;
+const BLAKE3_CHUNK_LEN: i64 = 1024;
+const BLAKE3_MAX_DEPTH: i64 = 54;
+
+const BLAKE3_CHUNK_START:         u32 = 1;
+const BLAKE3_CHUNK_END:           u32 = 2;
+const BLAKE3_PARENT:              u32 = 4;
+const BLAKE3_ROOT:                u32 = 8;
+const BLAKE3_KEYED_HASH:          u32 = 16;
+const BLAKE3_DERIVE_KEY_CONTEXT:  u32 = 32;
+const BLAKE3_DERIVE_KEY_MATERIAL: u32 = 64;
+
+const BLAKE3_IV: const u32[8] = [
+    0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+    0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+];
+
+struct Blake3Output {
+    input_cv:    u32[8]  = [0; 8],
+    block_words: u32[16] = [0; 16],
+    counter:     u64     = 0,
+    block_len:   u32     = 0,
+    flags:       u32     = 0,
+}
+
+struct Blake3ChunkState {
+    cv:                u32[8] = [0; 8],
+    chunk_counter:     u64    = 0,
+    blk_buf:           u8[64] = [0; 64],
+    block_len:         i64    = 0,
+    blocks_compressed: i64    = 0,
+    flags:             u32    = 0,
+}
+
+// Incremental BLAKE3 hasher supporting regular hash, keyed MAC, and derive_key modes.
+struct Blake3Hasher {
+    chunk:        Blake3ChunkState = Blake3ChunkState { .. },
+    key_words:    u32[8]           = [0; 8],
+    cv_stack:     u32[432]         = [0; 432],
+    cv_stack_len: i64              = 0,
+    flags:        u32              = 0,
+}
+
+checkfree inline fn blake3_g(
+    s:  u32[16]&,
+    a:  i64,
+    b:  i64,
+    c:  i64,
+    d:  i64,
+    mx: u32,
+    my: u32,
+) {
+    s[a] = s[a] + s[b] + mx;
+    s[d] = rotr32(s[d] ^ s[a], 16);
+    s[c] = s[c] + s[d];
+    s[b] = rotr32(s[b] ^ s[c], 12);
+    s[a] = s[a] + s[b] + my;
+    s[d] = rotr32(s[d] ^ s[a], 8);
+    s[c] = s[c] + s[d];
+    s[b] = rotr32(s[b] ^ s[c], 7);
+}
+
+checkfree fn blake3_round(s: u32[16]&, m: const u32[16]&) {
+    blake3_g(s, 0, 4, 8, 12, m[0], m[1]);
+    blake3_g(s, 1, 5, 9, 13, m[2], m[3]);
+    blake3_g(s, 2, 6, 10, 14, m[4], m[5]);
+    blake3_g(s, 3, 7, 11, 15, m[6], m[7]);
+    blake3_g(s, 0, 5, 10, 15, m[8], m[9]);
+    blake3_g(s, 1, 6, 11, 12, m[10], m[11]);
+    blake3_g(s, 2, 7, 8, 13, m[12], m[13]);
+    blake3_g(s, 3, 4, 9, 14, m[14], m[15]);
+}
+
+checkfree fn blake3_permute(m: u32[16]&) {
+    let p: u32[16] = [
+        m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
+        m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8],
+    ];
+    for i in 16 { m[i] = p[i]; }
+}
+
+checkfree fn blake3_compress(
+    cv:          const u32[8]&,
+    block_words: const u32[16]&,
+    counter:     u64,
+    block_len:   u32,
+    flags:       u32,
+) -> u32[16] {
+    var s: u32[16] = [0; 16];
+    for i in 8 { s[i] = cv[i]; }
+    s[8] = BLAKE3_IV[0];
+    s[9] = BLAKE3_IV[1];
+    s[10] = BLAKE3_IV[2];
+    s[11] = BLAKE3_IV[3];
+    s[12] = (counter & 0xFFFFFFFF) as u32;
+    s[13] = ((counter >> 32) & 0xFFFFFFFF) as u32;
+    s[14] = block_len;
+    s[15] = flags;
+
+    var blk = block_words;
+    for r in 7 {
+        blake3_round(s, blk);
+        if r < 6 { blake3_permute(blk); }
+    }
+    for i in 8 {
+        s[i] ^= s[i + 8];
+        s[i + 8] ^= cv[i];
+    }
+    return s;
+}
+
+checkfree fn blake3_first_8(out: const u32[16]&) -> u32[8] {
+    var cv: u32[8] = [0; 8];
+    for i in 8 { cv[i] = out[i]; }
+    return cv;
+}
+
+checkfree fn blake3_words16_from_le(src: const u8[64]&, dst: u32[16]&) {
+    for i in 16 {
+        dst[i] = read_le_u32(src[..], i * 4);
+    }
+}
+
+checkfree fn blake3_words8_from_le(src: const u8[32]&, dst: u32[8]&) {
+    for i in 8 {
+        dst[i] = read_le_u32(src[..], i * 4);
+    }
+}
+
+fn blake3_output_cv(o: const Blake3Output&) -> u32[8] {
+    let words = blake3_compress(o.input_cv, o.block_words, o.counter, o.block_len, o.flags);
+    return blake3_first_8(words);
+}
+
+fn blake3_output_root_bytes(o: const Blake3Output&, out: u8[:]) {
+    var off:     i64    = 0;
+    var blk_ctr: u64    = 0;
+    var tmp:     u8[64] = [0; 64];
+    defer secure_zeroize_slice(tmp[..]);
+    while off < out.len {
+        let words = blake3_compress(
+            o.input_cv,
+            o.block_words,
+            blk_ctr,
+            o.block_len,
+            o.flags | BLAKE3_ROOT,
+        );
+        for i in 16 { write_le_u32_at(tmp[..], i * 4, words[i]); }
+        let take = min(64, out.len - off);
+        for i in take { out[off + i] = tmp[i]; }
+        off += take;
+        blk_ctr += 1;
+    }
+}
+
+inline fn blake3_new_chunk_state(
+    key_words:     const u32[8]&,
+    chunk_counter: u64,
+    flags:         u32,
+) -> Blake3ChunkState {
+    return Blake3ChunkState {
+        cv:            key_words,
+        chunk_counter: chunk_counter,
+        flags:         flags,
+        ..
+    };
+}
+
+inline fn blake3_chunk_len(cs: const Blake3ChunkState&) -> i64 {
+    return BLAKE3_BLOCK_LEN * cs.blocks_compressed + cs.block_len;
+}
+
+inline fn blake3_chunk_start_flag(blocks_compressed: i64) -> u32 {
+    return if blocks_compressed == 0 { BLAKE3_CHUNK_START } else { 0 };
+}
+
+fn blake3_chunk_update(cs: Blake3ChunkState&, data: const u8[:]) {
+    var pos:         i64     = 0;
+    var block_words: u32[16] = [0; 16];
+    defer secure_zeroize_u32_slice(block_words[..]);
+    while pos < data.len {
+        if cs.block_len == BLAKE3_BLOCK_LEN {
+            blake3_words16_from_le(cs.blk_buf, block_words);
+            let f = cs.flags | blake3_chunk_start_flag(cs.blocks_compressed);
+            let comp = blake3_compress(
+                cs.cv,
+                block_words,
+                cs.chunk_counter,
+                BLAKE3_BLOCK_LEN as u32,
+                f,
+            );
+            cs.cv = blake3_first_8(comp);
+            cs.blocks_compressed += 1;
+            secure_zeroize_slice(cs.blk_buf[..]);
+            cs.block_len = 0;
+        }
+        let want = BLAKE3_BLOCK_LEN - cs.block_len;
+        let take = min(want, data.len - pos);
+        for i in take { cs.blk_buf[cs.block_len + i] = data[pos + i]; }
+        cs.block_len += take;
+        pos += take;
+    }
+}
+
+fn blake3_chunk_output(cs: const Blake3ChunkState&) -> Blake3Output {
+    var block_words: u32[16] = [0; 16];
+    blake3_words16_from_le(cs.blk_buf, block_words);
+    let f = cs.flags | blake3_chunk_start_flag(cs.blocks_compressed) | BLAKE3_CHUNK_END;
+    return Blake3Output {
+        input_cv:    cs.cv,
+        block_words: block_words,
+        counter:     cs.chunk_counter,
+        block_len:   cs.block_len as u32,
+        flags:       f,
+    };
+}
+
+fn blake3_parent_output(
+    left_cv:   const u32[8]&,
+    right_cv:  const u32[8]&,
+    key_words: const u32[8]&,
+    flags:     u32,
+) -> Blake3Output {
+    var words: u32[16] = [0; 16];
+    for i in 8 {
+        words[i] = left_cv[i];
+        words[8 + i] = right_cv[i];
+    }
+    return Blake3Output {
+        input_cv:    key_words,
+        block_words: words,
+        counter:     0,
+        block_len:   BLAKE3_BLOCK_LEN as u32,
+        flags:       BLAKE3_PARENT | flags,
+    };
+}
+
+fn blake3_new_internal(key_words: const u32[8]&, flags: u32) -> Blake3Hasher {
+    return Blake3Hasher {
+        chunk:     blake3_new_chunk_state(key_words, 0, flags),
+        key_words: key_words,
+        flags:     flags,
+        ..
+    };
+}
+
+// Constructs a new BLAKE3 hasher for standard hashing.
+fn blake3_hasher_new() -> Blake3Hasher {
+    return blake3_new_internal(BLAKE3_IV, 0);
+}
+
+// Constructs a new BLAKE3 hasher for 32-byte keyed MAC mode.
+fn blake3_hasher_new_keyed(key: const u8[32]&) -> Blake3Hasher {
+    var key_words: u32[8] = [0; 8];
+    defer secure_zeroize_u32_slice(key_words[..]);
+    blake3_words8_from_le(key, key_words);
+    return blake3_new_internal(key_words, BLAKE3_KEYED_HASH);
+}
+
+// Constructs a new BLAKE3 hasher for key derivation (`derive_key`) from a domain context string.
+fn blake3_hasher_new_derive_key(context: const u8[:]) -> Blake3Hasher {
+    var ctx_hasher = blake3_new_internal(BLAKE3_IV, BLAKE3_DERIVE_KEY_CONTEXT);
+    defer zeroize_blake3_hasher(ctx_hasher);
+    blake3_update(ctx_hasher, context);
+    let ctx_key = blake3_finalize(ctx_hasher);
+    var key_words: u32[8] = [0; 8];
+    defer secure_zeroize_u32_slice(key_words[..]);
+    blake3_words8_from_le(ctx_key, key_words);
+    return blake3_new_internal(key_words, BLAKE3_DERIVE_KEY_MATERIAL);
+}
+
+// Zeroizes all secret chaining and block state held inside a `Blake3Hasher`.
+fn zeroize_blake3_hasher(h: Blake3Hasher&) {
+    secure_zeroize_u32_slice(h.chunk.cv[..]);
+    secure_zeroize_slice(h.chunk.blk_buf[..]);
+    secure_zeroize_u32_slice(h.key_words[..]);
+    secure_zeroize_u32_slice(h.cv_stack[..]);
+    h.chunk.chunk_counter = 0;
+    h.chunk.block_len = 0;
+    h.chunk.blocks_compressed = 0;
+    h.cv_stack_len = 0;
+}
+
+fn blake3_push_cv(h: Blake3Hasher&, cv: const u32[8]&) {
+    guard h.cv_stack_len >= 0 && h.cv_stack_len < BLAKE3_MAX_DEPTH else { return; }
+    let base = h.cv_stack_len * 8;
+    for i in 8 { h.cv_stack[base + i] = cv[i]; }
+    h.cv_stack_len += 1;
+}
+
+fn blake3_pop_cv(h: Blake3Hasher&) -> u32[8] {
+    var cv: u32[8] = [0; 8];
+    guard h.cv_stack_len > 0 else { return cv; }
+    h.cv_stack_len -= 1;
+    let base = h.cv_stack_len * 8;
+    for i in 8 { cv[i] = h.cv_stack[base + i]; }
+    return cv;
+}
+
+fn blake3_add_chunk_cv(h: Blake3Hasher&, initial_cv: const u32[8]&, total_chunks: u64) {
+    var new_cv = initial_cv;
+    var rem = total_chunks;
+    while (rem & 1) == 0 && h.cv_stack_len > 0 {
+        let left = blake3_pop_cv(h);
+        let pout = blake3_parent_output(left, new_cv, h.key_words, h.flags);
+        new_cv = blake3_output_cv(pout);
+        rem >>= 1;
+    }
+    blake3_push_cv(h, new_cv);
+}
+
+// Streams input bytes into `h`.
+fn blake3_update(h: Blake3Hasher&, input: const u8[:]) {
+    var pos: i64 = 0;
+    while pos < input.len {
+        let cur_len = blake3_chunk_len(h.chunk);
+        if cur_len == BLAKE3_CHUNK_LEN {
+            let chunk_out = blake3_chunk_output(h.chunk);
+            let chunk_cv = blake3_output_cv(chunk_out);
+            let total_chunks = h.chunk.chunk_counter + 1;
+            blake3_add_chunk_cv(h, chunk_cv, total_chunks);
+            h.chunk = blake3_new_chunk_state(h.key_words, total_chunks, h.flags);
+        }
+        let want = BLAKE3_CHUNK_LEN - blake3_chunk_len(h.chunk);
+        let take = min(want, input.len - pos);
+        blake3_chunk_update(h.chunk, input[pos..pos + take]);
+        pos += take;
+    }
+}
+
+// Finalizes the hash into arbitrary-length XOF output `out`.
+fn blake3_finalize_xof(h: const Blake3Hasher&, out: u8[:]) {
+    defer secure_scrub_stack_bytes(1024);
+    var output = blake3_chunk_output(h.chunk);
+    var idx = h.cv_stack_len;
+    while idx > 0 {
+        idx -= 1;
+        var left: u32[8] = [0; 8];
+        let base = idx * 8;
+        for i in 8 { left[i] = h.cv_stack[base + i]; }
+        let right = blake3_output_cv(output);
+        output = blake3_parent_output(left, right, h.key_words, h.flags);
+    }
+    blake3_output_root_bytes(output, out);
+}
+
+// Finalizes the hash and returns the standard 32-byte digest.
+fn blake3_finalize(h: const Blake3Hasher&) -> u8[32] {
+    var out: u8[32] = [0; 32];
+    blake3_finalize_xof(h, out[..]);
+    return out;
+}
+
+// Computes the 32-byte BLAKE3 digest of `data`.
+fn blake3(data: const u8[:]) -> u8[32] {
+    var h = blake3_hasher_new();
+    blake3_update(h, data);
+    return blake3_finalize(h);
+}
+
+// Computes the 32-byte keyed BLAKE3 MAC of `data` using a 32-byte secret `key`.
+fn blake3_keyed_hash(key: const u8[32]&, data: const u8[:]) -> u8[32] {
+    var h = blake3_hasher_new_keyed(key);
+    defer zeroize_blake3_hasher(h);
+    blake3_update(h, data);
+    return blake3_finalize(h);
+}
+
+// Derives a 32-byte key from application domain `context` and input key material `ikm`.
+fn blake3_derive_key(context: const u8[:], ikm: const u8[:]) -> u8[32] {
+    var h = blake3_hasher_new_derive_key(context);
+    defer zeroize_blake3_hasher(h);
+    blake3_update(h, ikm);
+    return blake3_finalize(h);
+}

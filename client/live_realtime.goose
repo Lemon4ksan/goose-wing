@@ -361,13 +361,63 @@ fn dial_live_transport(
     return tr, true;
 }
 
+fn is_reserved_ws_upgrade_hdr(name: const u8[:]) -> bool {
+    return name.eq_ascii_fold("host") ||
+        name.eq_ascii_fold("upgrade") ||
+        name.eq_ascii_fold("connection") ||
+        name.eq_ascii_fold("sec-websocket-version") ||
+        name.eq_ascii_fold("sec-websocket-key") ||
+        name.eq_ascii_fold("sec-websocket-protocol") ||
+        name.eq_ascii_fold("authorization");
+}
+
+fn append_valid_ws_extra_line(line: const u8[:], out: u8[..2048]&) -> bool {
+    let k, v, ok_col = line.split_once_byte(':');
+    guard ok_col && k.len > 0 else { return false; }
+    for b in k { guard core::is_tchar(b) else { return false; } }
+    guard !is_reserved_ws_upgrade_hdr(k) && !has_live_header_ctl(v) else { return false; }
+    return out.try_append("\r\n") && out.try_append(k) && out.try_push(':') && out.try_append(v);
+}
+
+fn append_valid_ws_extra_headers(extra_headers: const u8[:], out: u8[..2048]&) -> bool {
+    guard extra_headers.len > 0 else { return true; }
+    var pos: i64 = 0;
+    while pos < extra_headers.len {
+        let rel = core::find_crlf(extra_headers[pos..]);
+        let end = if rel >= 0 { core::add_sat_i64(pos, rel) } else { extra_headers.len };
+        guard append_valid_ws_extra_line(extra_headers[pos..end], out) else { return false; }
+        pos = if rel >= 0 { core::add_sat_i64(end, 2) } else { extra_headers.len };
+    }
+    return true;
+}
+
+fn append_ws_optional_headers(
+    subprotocol:   const u8[:],
+    auth_header:   const u8[:],
+    extra_headers: const u8[:],
+    out:           u8[..2048]&,
+) -> bool {
+    if subprotocol.len > 0 {
+        guard out.try_append("\r\nSec-WebSocket-Protocol: ") && out.try_append(subprotocol) else {
+            return false;
+        }
+    }
+    if auth_header.len > 0 {
+        guard out.try_append("\r\nAuthorization: ") && out.try_append(auth_header) else {
+            return false;
+        }
+    }
+    return append_valid_ws_extra_headers(extra_headers, out);
+}
+
 fn build_ws_client_upgrade_wire(
-    host:        const u8[:],
-    target:      const u8[:],
-    client_key:  const u8[:],
-    auth_header: const u8[:],
-    subprotocol: const u8[:],
-    out:         u8[..2048]&,
+    host:          const u8[:],
+    target:        const u8[:],
+    client_key:    const u8[:],
+    auth_header:   const u8[:],
+    subprotocol:   const u8[:],
+    out:           u8[..2048]&,
+    extra_headers: const u8[:] = "",
 ) -> bool {
     out.clear();
     var committed = false;
@@ -384,17 +434,10 @@ fn build_ws_client_upgrade_wire(
         out.try_append(client_key) else {
         return false;
     }
-    if subprotocol.len > 0 {
-        guard out.try_append("\r\nSec-WebSocket-Protocol: ") && out.try_append(subprotocol) else {
-            return false;
-        }
+    guard append_ws_optional_headers(subprotocol, auth_header, extra_headers, out) &&
+        out.try_append("\r\n\r\n") else {
+        return false;
     }
-    if auth_header.len > 0 {
-        guard out.try_append("\r\nAuthorization: ") && out.try_append(auth_header) else {
-            return false;
-        }
-    }
-    guard out.try_append("\r\n\r\n") else { return false; }
     committed = true;
     return true;
 }
@@ -443,6 +486,82 @@ fn finalize_client_ws_conn(
     out_conn.open = true;
 }
 
+// Dials the underlying TCP or TLS transport for a `ws://` or `wss://` endpoint without sending the
+// HTTP Upgrade request yet. Callers can inspect the connected `Transport.Tls.cipher_slot` (e.g.
+// for RFC 5705 keying material export) before completing the handshake via `complete_ws_upgrade_on_transport`.
+fn dial_ws_transport(
+    sess:         const Session&,
+    url:          const u8[:],
+    out_url:      core::Url&,
+    out_target:   u8[..1024]&,
+    sni_override: const u8[:] = "",
+) -> net::Transport, bool {
+    let u, _ = core::parse_url(url);
+    out_url = u;
+    let use_tls = u.scheme() == "wss";
+    let eff_port = u.effective_port();
+    guard u.valid && u.hostname().len > 0 && (use_tls || u.scheme() == "ws") &&
+        eff_port > 0 && eff_port <= 65535 else {
+        return net::Transport.Disconnected, false;
+    }
+    guard validate_url_against_ssrf(u, sess.ssrf_guard) == RedirectError.None else {
+        return net::Transport.Disconnected, false;
+    }
+    guard build_live_request_target(u, out_target) else {
+        return net::Transport.Disconnected, false;
+    }
+    return dial_live_transport(sess, u.hostname(), eff_port as u16, use_tls, sni_override);
+}
+
+// Completes a client RFC 6455 §4.1 WebSocket Upgrade handshake over an already-connected `net::Transport`
+// (`Tcp`, `Tls`, or `Virtual`), transferring `tr` into `out_conn` on `true`.
+fn complete_ws_upgrade_on_transport(
+    tr:            net::Transport,
+    host:          const u8[:],
+    target:        const u8[:],
+    timeout_ms:    u32,
+    out_conn:      realtime::WsConn&,
+    auth_header:   const u8[:] = "",
+    subprotocol:   const u8[:] = "",
+    extra_headers: const u8[:] = "",
+) -> bool {
+    realtime::ws_close(out_conn);
+    var t = tr;
+    var committed = false;
+    defer if !committed { t.close(); };
+
+    var nonce: u8[16] = [0; 16];
+    defer core::secure_zeroize_16(nonce);
+    let got_rng = if core::sim_rng_is_active() {
+        core::sim_rng_fill(nonce[..])
+    } else {
+        core::csprng_fill(nonce[..])
+    };
+    guard got_rng else { return false; }
+
+    var client_key: u8[..64] = [];
+    realtime::generate_websocket_key(nonce, client_key);
+    var req_wire: u8[..2048] = [];
+    defer core::secure_zeroize_slice(req_wire[..]);
+    guard build_ws_client_upgrade_wire(
+        host, target, client_key[..], auth_header, subprotocol, req_wire, extra_headers,
+    ) else {
+        return false;
+    }
+
+    var head:      u8[..8192] = [];
+    var leftover:  u8[>..]    = [];
+    var neg_proto: u8[..64]   = [];
+    guard realtime::send_all_transport(t, req_wire[..]) &&
+        realtime::read_http1_head(t, head, leftover, timeout_ms) &&
+        validate_ws_client_upgrade_head(head[..], client_key[..], subprotocol, neg_proto) else {
+        return false;
+    }
+    finalize_client_ws_conn(out_conn, t, neg_proto[..], leftover[..]);
+    committed = true;
+    return true;
+}
+
 // Dials a live `ws://` or `wss://` WebSocket endpoint reusing `sess` proxy, TLS trust store,
 // and timeout configuration (RFC 6455 Section 4.1).
 //
@@ -458,51 +577,19 @@ fn dial_ws(
     sni_override: const u8[:] = "",
 ) -> bool {
     realtime::ws_close(out_conn);
-    let u, _ = core::parse_url(url);
-    let use_tls = u.scheme() == "wss";
-    let eff_port = u.effective_port();
-    guard u.valid && u.hostname().len > 0 && (use_tls || u.scheme() == "ws") &&
-        eff_port > 0 && eff_port <= 65535 else {
-        return false;
-    }
-    guard validate_url_against_ssrf(u, sess.ssrf_guard) == RedirectError.None else {
-        return false;
-    }
-
+    var parsed_u = core::Url { .. };
     var target: u8[..1024] = [];
-    var nonce:  u8[16]     = [0; 16];
-    defer core::secure_zeroize_16(nonce);
-    let got_rng = if core::sim_rng_is_active() {
-        core::sim_rng_fill(nonce[..])
-    } else {
-        core::csprng_fill(nonce[..])
-    };
-    guard build_live_request_target(u, target) && got_rng else { return false; }
-    var client_key: u8[..64] = [];
-    realtime::generate_websocket_key(nonce, client_key);
-
-    var req_wire: u8[..2048] = [];
-    defer core::secure_zeroize_slice(req_wire[..]);
-    guard build_ws_client_upgrade_wire(u.host(), target[..], client_key[..], auth_header, subprotocol, req_wire) else {
-        return false;
-    }
-
-    var tr, ok_d = dial_live_transport(sess, u.hostname(), eff_port as u16, use_tls, sni_override);
-    guard ok_d else { return false; }
-    var committed = false;
-    defer if !committed { tr.close(); };
-
-    var head:      u8[..8192] = [];
-    var leftover:  u8[>..]    = [];
-    var neg_proto: u8[..64]   = [];
-    guard realtime::send_all_transport(tr, req_wire[..]) &&
-        realtime::read_http1_head(tr, head, leftover, resolve_live_read_timeout_ms(sess)) &&
-        validate_ws_client_upgrade_head(head[..], client_key[..], subprotocol, neg_proto) else {
-        return false;
-    }
-    finalize_client_ws_conn(out_conn, tr, neg_proto[..], leftover[..]);
-    committed = true;
-    return true;
+    let tr, ok_tr = dial_ws_transport(sess, url, parsed_u, target, sni_override);
+    guard ok_tr else { return false; }
+    return complete_ws_upgrade_on_transport(
+        tr,
+        parsed_u.host(),
+        target[..],
+        resolve_live_read_timeout_ms(sess),
+        out_conn,
+        auth_header,
+        subprotocol,
+    );
 }
 
 // ---- Streaming Server-Sent Events (`SseConn` / `dial_sse`) -----------------
