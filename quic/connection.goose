@@ -41,6 +41,34 @@ struct ProcessResult {
     needs_ack: bool = false,
 }
 
+enum QuicSentChunkKind {
+    CryptoInitial,
+    CryptoHandshake,
+    HandshakeDone,
+    NewConnectionId,
+    RetireConnectionId,
+    StreamData,
+    MaxData,
+    MaxStreamData,
+    MaxStreamsBidi,
+    MaxStreamsUni,
+    ResetStream,
+}
+
+struct QuicSentChunk {
+    active:     bool              = false,
+    in_flight:  bool              = false,
+    retransmit: bool              = false,
+    space:      PnSpaceId         = PnSpaceId.Initial,
+    pn:         u64               = 0,
+    kind:       QuicSentChunkKind = QuicSentChunkKind.CryptoInitial,
+    stream_id:  u64               = 0,
+    offset:     u64               = 0,
+    length:     u64               = 0,
+    fin:        bool              = false,
+    val:        u64               = 0,
+}
+
 struct QuicConnection {
     role:                       QuicRole              = QuicRole.Server,
     state:                      QuicConnState         = QuicConnState.Initial,
