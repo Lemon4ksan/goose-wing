@@ -83,18 +83,7 @@ fn tls_endpoint_feed_wire(ep: TlsEndpoint&, ciphertext: const u8[:]) -> i64, Tls
         let n = tls_internal::native_tls_backend_feed_wire(ep.native_id, ciphertext, st_i32);
         return n, tls_internal::native_i32_to_status(st_i32);
     }
-    let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
-        return 0, TlsBackendStatus.Closed;
-    }
-    let slot .= tls_internal::g_pure_tls_slots[idx];
-    let avail = core::sub_sat_i64(slot.wire_in.cap, slot.wire_in.len);
-    guard avail > 0 else { return 0, TlsBackendStatus.WantWrite; }
-    let take = min(ciphertext.len, avail);
-    guard slot.wire_in.try_append(ciphertext[..take]) else { return 0, TlsBackendStatus.Error; }
-    return take, TlsBackendStatus.Ok;
+    return tls_internal::pure_endpoint_feed_wire(ep, ciphertext);
 }
 
 // Drains pending outbound wire ciphertext bytes from `ep` into `dst`, returning `(bytes_drained, status)`.
@@ -106,18 +95,7 @@ fn tls_endpoint_drain_wire(ep: TlsEndpoint&, dst: u8[:]) -> i64, TlsBackendStatu
         let n = tls_internal::native_tls_backend_drain_wire(ep.native_id, dst, st_i32);
         return n, tls_internal::native_i32_to_status(st_i32);
     }
-    let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
-        return 0, TlsBackendStatus.Closed;
-    }
-    let slot .= tls_internal::g_pure_tls_slots[idx];
-    guard slot.wire_out.len > 0 else { return 0, TlsBackendStatus.Ok; }
-    let take = min(slot.wire_out.len, dst.len);
-    core::ct_copy_bytes(dst[..take], slot.wire_out[..take]);
-    slot.wire_out.compact_wire_buffer(take);
-    return take, TlsBackendStatus.Ok;
+    return tls_internal::pure_endpoint_drain_wire(ep, dst);
 }
 
 // Advances the sans-IO TLS handshake state machine until established or more I/O is needed.
@@ -154,59 +132,7 @@ fn tls_endpoint_write_app(ep: TlsEndpoint&, plaintext: const u8[:]) -> i64, TlsB
         let n = tls_internal::native_tls_backend_write_app(ep.native_id, plaintext, st_i32);
         return n, tls_internal::native_i32_to_status(st_i32);
     }
-    let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
-        return 0, TlsBackendStatus.Closed;
-    }
-    let slot .= tls_internal::g_pure_tls_slots[idx];
-    let avail = core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len);
-    let cs_i = slot.cipher_slot as i64;
-    let ku_reserve: i64 = if cs_i >= 0 && cs_i < g_tls_cipher_slots.len &&
-        tls_internal::slot_needs_sans_io_key_update(g_tls_cipher_slots[cs_i]) {
-        27
-    } else {
-        0
-    };
-    let overhead = core::add_sat_i64(22, ku_reserve);
-    guard avail > overhead else { return 0, TlsBackendStatus.WantWrite; }
-    let max_plain = min(core::sub_sat_i64(avail, overhead), rfc::TLS_MAX_RECORD_PLAINTEXT_LEN);
-    let take = min(plaintext.len, max_plain);
-    guard cipher_slot_seal_app_data(slot.cipher_slot, plaintext[..take], slot.wire_out) else {
-        return 0, TlsBackendStatus.Error;
-    }
-    return take, TlsBackendStatus.Ok;
-}
-
-fn pure_slot_pump_app_in(slot: tls_internal::PureTlsSlot&) -> TlsBackendStatus {
-    guard slot.stage != tls_internal::PureHsStage.Failed else { return TlsBackendStatus.Error; }
-    while core::sub_sat_i64(slot.app_in.len, slot.app_in_pos) == 0 && slot.wire_in.len > 0 && !slot.peer_closed {
-        let prev_wire_len = slot.wire_in.len;
-        let ust = tls_internal::pure_unseal_one_app_record(slot);
-        if ust == TlsBackendStatus.Error { return TlsBackendStatus.Error; }
-        if ust == TlsBackendStatus.WantRead || ust == TlsBackendStatus.Closed { break; }
-        if slot.wire_in.len >= prev_wire_len { break; }
-    }
-    return TlsBackendStatus.Ok;
-}
-
-fn pure_slot_read_app(slot: tls_internal::PureTlsSlot&, dst: u8[:]) -> i64, TlsBackendStatus {
-    let pump_st = pure_slot_pump_app_in(slot);
-    guard pump_st == TlsBackendStatus.Ok else { return 0, pump_st; }
-    let rem = core::sub_sat_i64(slot.app_in.len, slot.app_in_pos);
-    guard rem > 0 else {
-        return 0, if slot.peer_closed { TlsBackendStatus.Closed } else { TlsBackendStatus.WantRead };
-    }
-    let take = min(rem, dst.len);
-    core::ct_copy_bytes(dst[..take], slot.app_in[slot.app_in_pos..core::add_sat_i64(slot.app_in_pos, take)]);
-    slot.app_in_pos = core::add_sat_i64(slot.app_in_pos, take);
-    if slot.app_in_pos >= slot.app_in.len {
-        core::secure_zeroize_slice(slot.app_in[..]);
-        slot.app_in.clear();
-        slot.app_in_pos = 0;
-    }
-    return take, TlsBackendStatus.Ok;
+    return tls_internal::pure_endpoint_write_app(ep, plaintext);
 }
 
 // Decrypts inbound wire ciphertext into `dst`, returning `(bytes_read, status)`.
@@ -219,19 +145,22 @@ fn tls_endpoint_read_app(ep: TlsEndpoint&, dst: u8[:]) -> i64, TlsBackendStatus 
         let n = tls_internal::native_tls_backend_read_app(ep.native_id, dst, st_i32);
         return n, tls_internal::native_i32_to_status(st_i32);
     }
-    let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
-        return 0, TlsBackendStatus.Closed;
-    }
-    return pure_slot_read_app(tls_internal::g_pure_tls_slots[idx], dst);
+    return tls_internal::pure_endpoint_read_app(ep, dst);
 }
 
 // Returns the normalized client-offered SNI hostname extracted from ClientHello (empty if omitted).
 fn tls_endpoint_client_sni(ep: const TlsEndpoint&) -> u8[..255] {
     var out: u8[..255] = [];
-    guard !ep.closed && ep.active_kind == TlsBackendKind.PureGoose else { return out; }
+    guard !ep.closed else { return out; }
+    if ep.active_kind != TlsBackendKind.PureGoose {
+        guard ep.native_id > 0 else { return out; }
+        var raw: u8[255] = [0; 255];
+        let n = tls_internal::native_tls_backend_client_sni(ep.native_id, raw[..]);
+        if n > 0 && n <= 255 {
+            let _ = out.try_set(raw[..n]);
+        }
+        return out;
+    }
     let idx = ep.pure_slot as i64;
     guard idx >= 0 &&
         idx < tls_internal::g_pure_tls_slots.len &&
@@ -244,6 +173,15 @@ fn tls_endpoint_client_sni(ep: const TlsEndpoint&) -> u8[..255] {
     return out;
 }
 
+// Reports whether `ep` resumed a previous TLS session via session ticket or PSK.
+fn tls_endpoint_session_reused(ep: const TlsEndpoint&) -> bool {
+    guard !ep.closed else { return false; }
+    if ep.active_kind != TlsBackendKind.PureGoose {
+        return ep.native_id > 0 && tls_internal::native_tls_backend_session_reused(ep.native_id) != 0;
+    }
+    return tls_internal::pure_endpoint_session_reused(ep);
+}
+
 // Installs PEM-encoded server certificate chain and matching private key on a deferred-SNI endpoint
 // paused at `TlsBackendStatus.NeedSniCredentials`. Fails closed and releases temporary key material on error.
 fn tls_endpoint_set_server_credentials_pem(
@@ -253,40 +191,7 @@ fn tls_endpoint_set_server_credentials_pem(
 ) -> TlsBackendStatus {
     guard !ep.closed else { return TlsBackendStatus.Closed; }
     guard ep.active_kind == TlsBackendKind.PureGoose else { return TlsBackendStatus.Unavailable; }
-    let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
-        return TlsBackendStatus.Closed;
-    }
-    let slot .= tls_internal::g_pure_tls_slots[idx];
-    guard slot.is_server && slot.stage == tls_internal::PureHsStage.ServerNeedSniCredentials else {
-        return TlsBackendStatus.HandshakeError;
-    }
-    guard cert_pem.len > 0 && key_pem.len > 0 else {
-        slot.stage = tls_internal::PureHsStage.Failed;
-        return TlsBackendStatus.HandshakeError;
-    }
-
-    var srv_cfg = ServerHandshakeConfig { .. };
-    defer release_server_credentials(srv_cfg);
-    guard load_server_credentials_pem(cert_pem, key_pem, srv_cfg) &&
-        slot.cert_der.try_set(srv_cfg.cert_der[..]) else {
-        slot.stage = tls_internal::PureHsStage.Failed;
-        return TlsBackendStatus.HandshakeError;
-    }
-    tls_internal::release_pure_server_signing_creds(slot);
-    slot.extra_certs_der = copy(srv_cfg.extra_certs_der);
-    slot.priv_seed = srv_cfg.priv_seed;
-    slot.key_kind = srv_cfg.key_kind;
-    slot.rsa_key_slot = srv_cfg.rsa_key_slot;
-    slot.rsa_key_gen = srv_cfg.rsa_key_gen;
-    slot.owns_rsa_key_slot = srv_cfg.rsa_key_slot >= 0;
-    srv_cfg.rsa_key_slot = -1;
-    srv_cfg.rsa_key_gen = 0;
-    slot.defer_sni_credentials = false;
-    slot.stage = tls_internal::PureHsStage.ServerWaitClientHello;
-    return TlsBackendStatus.Ok;
+    return tls_internal::pure_endpoint_set_server_credentials_pem(ep, cert_pem, key_pem);
 }
 
 // Returns the negotiated ALPN protocol name (empty if none was negotiated).
@@ -321,15 +226,7 @@ fn tls_endpoint_peer_cert_der(ep: const TlsEndpoint&) -> u8[..8192], bool {
         guard n > 0 && n <= 8192 && out.try_set(raw[..n]) else { return out, false; }
         return out, true;
     }
-    let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
-        return out, false;
-    }
-    let leaf .= tls_internal::g_pure_tls_slots[idx].peer_leaf_der;
-    guard leaf.len > 0 && out.try_set(leaf[..]) else { return out, false; }
-    return out, true;
+    return tls_internal::pure_endpoint_peer_cert_der(ep);
 }
 
 // Verifies that the established peer's leaf certificate includes an exact URI SAN matching `expected_uri`
@@ -382,13 +279,7 @@ fn tls_endpoint_pending_wire(ep: const TlsEndpoint&) -> i64 {
     if ep.active_kind != TlsBackendKind.PureGoose {
         return tls_internal::native_tls_backend_pending_wire(ep.native_id);
     }
-    let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
-        return 0;
-    }
-    return tls_internal::g_pure_tls_slots[idx].wire_out.len;
+    return tls_internal::pure_endpoint_pending_wire(ep);
 }
 
 // Queues an RFC 8446 Section 6.1 graceful CloseNotify alert into `ep`'s outbound wire queue.
@@ -399,18 +290,230 @@ fn tls_endpoint_shutdown(ep: TlsEndpoint&) -> TlsBackendStatus {
     if ep.active_kind != TlsBackendKind.PureGoose {
         return tls_internal::native_i32_to_status(tls_internal::native_tls_backend_shutdown(ep.native_id));
     }
-    let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
-        return TlsBackendStatus.Closed;
+    return tls_internal::pure_endpoint_shutdown(ep);
+}
+
+// Reports whether the dynamically loaded OpenSSL runtime supports X25519MLKEM768 (>= 3.5.0).
+fn tls_openssl_supports_mlkem() -> bool {
+    return tls_internal::native_tls_openssl_supports_mlkem() != 0;
+}
+
+// Installs explicit 48-byte or 80-byte process-wide OpenSSL session ticket keys for resumption.
+fn tls_set_process_ticket_keys(keys: const u8[:]) -> bool {
+    guard keys.len == 48 || keys.len == 80 else { return false; }
+    return tls_internal::native_tls_set_process_ticket_keys(keys) != 0;
+}
+
+// Creates a shared refcounted OpenSSL server context with process-wide ticket keys and SNI/ACME dispatch.
+fn tls_server_ctx_create(cfg: const TlsServerCtxConfig&) -> TlsServerCtx, TlsBackendStatus {
+    var st_i32: i32 = 0;
+    let id = tls_internal::native_tls_server_ctx_create(
+        tls_internal::min_version_to_native_i32(cfg.min_version),
+        tls_internal::pack_server_ctx_flags(cfg),
+        cfg.alpn_wire[..],
+        cfg.ca_file[..],
+        cfg.cert_pem_file[..],
+        cfg.key_pem_file[..],
+        cfg.keylog_file[..],
+        st_i32,
+    );
+    guard id > 0 && st_i32 == 0 else {
+        return TlsServerCtx { .. }, tls_internal::native_i32_to_status(st_i32);
     }
-    let slot .= tls_internal::g_pure_tls_slots[idx];
-    guard slot.cipher_slot != 0xFFFF else { return TlsBackendStatus.Ok; }
-    let avail = core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len);
-    guard avail >= 64 else { return TlsBackendStatus.WantWrite; }
-    guard cipher_slot_seal_close_notify(slot.cipher_slot, slot.wire_out) else {
-        return TlsBackendStatus.Error;
+    return TlsServerCtx { native_id: id, closed: false }, TlsBackendStatus.Ok;
+}
+
+// Installs or replaces the default PEM certificate chain and private key on `ctx`.
+fn tls_server_ctx_set_default_cert_pem(
+    ctx:      const TlsServerCtx&,
+    cert_pem: const u8[:],
+    key_pem:  const u8[:],
+) -> TlsBackendStatus {
+    guard !ctx.closed && ctx.native_id > 0 else { return TlsBackendStatus.Closed; }
+    guard cert_pem.len > 0 && key_pem.len > 0 else { return TlsBackendStatus.HandshakeError; }
+    let st = tls_internal::native_tls_server_ctx_set_default_cert_pem(ctx.native_id, cert_pem, key_pem);
+    return tls_internal::native_i32_to_status(st);
+}
+
+// Registers a pre-built OpenSSL certificate context for `domain` (exact or `*.domain` wildcard) from PEM bytes.
+fn tls_server_ctx_add_sni_cert_pem(
+    ctx:      const TlsServerCtx&,
+    domain:   const u8[:],
+    cert_pem: const u8[:],
+    key_pem:  const u8[:],
+) -> TlsBackendStatus {
+    guard !ctx.closed && ctx.native_id > 0 else { return TlsBackendStatus.Closed; }
+    guard domain.len > 0 && cert_pem.len > 0 && key_pem.len > 0 else {
+        return TlsBackendStatus.HandshakeError;
     }
-    return TlsBackendStatus.Ok;
+    let st = tls_internal::native_tls_server_ctx_add_sni_cert_pem(ctx.native_id, domain, cert_pem, key_pem);
+    return tls_internal::native_i32_to_status(st);
+}
+
+// Registers a pre-built OpenSSL certificate context for `domain` (exact or `*.domain` wildcard) from PEM files.
+fn tls_server_ctx_add_sni_cert_file(
+    ctx:       const TlsServerCtx&,
+    domain:    const u8[:],
+    cert_file: const u8[:],
+    key_file:  const u8[:],
+) -> TlsBackendStatus {
+    guard !ctx.closed && ctx.native_id > 0 else { return TlsBackendStatus.Closed; }
+    guard domain.len > 0 && cert_file.len > 0 && key_file.len > 0 else {
+        return TlsBackendStatus.HandshakeError;
+    }
+    let st = tls_internal::native_tls_server_ctx_add_sni_cert_file(ctx.native_id, domain, cert_file, key_file);
+    return tls_internal::native_i32_to_status(st);
+}
+
+// Installs a temporary RFC 8737 ACME TLS-ALPN-01 (`acme-tls/1`) challenge certificate for `domain`.
+fn tls_server_ctx_set_acme_cert_pem(
+    ctx:      const TlsServerCtx&,
+    domain:   const u8[:],
+    cert_pem: const u8[:],
+    key_pem:  const u8[:],
+) -> TlsBackendStatus {
+    guard !ctx.closed && ctx.native_id > 0 else { return TlsBackendStatus.Closed; }
+    guard domain.len > 0 && cert_pem.len > 0 && key_pem.len > 0 else {
+        return TlsBackendStatus.HandshakeError;
+    }
+    let st = tls_internal::native_tls_server_ctx_set_acme_cert_pem(ctx.native_id, domain, cert_pem, key_pem);
+    return tls_internal::native_i32_to_status(st);
+}
+
+// Removes the active ACME TLS-ALPN-01 challenge certificate for `domain`.
+fn tls_server_ctx_clear_acme_cert(ctx: const TlsServerCtx&, domain: const u8[:]) -> bool {
+    guard !ctx.closed && ctx.native_id > 0 && domain.len > 0 else { return false; }
+    return tls_internal::native_tls_server_ctx_clear_acme_cert(ctx.native_id, domain) != 0;
+}
+
+// Opens a server TLS endpoint from shared `ctx` via `SSL_new(ctx)` without reloading certificates.
+fn tls_server_ctx_open_endpoint(ctx: const TlsServerCtx&) -> TlsEndpoint, TlsBackendStatus {
+    guard !ctx.closed && ctx.native_id > 0 else {
+        return TlsEndpoint { .. }, TlsBackendStatus.Closed;
+    }
+    var st_i32: i32 = 0;
+    let nid = tls_internal::native_tls_server_ctx_open_endpoint(ctx.native_id, st_i32);
+    guard nid > 0 && st_i32 == 0 else {
+        return TlsEndpoint { .. }, tls_internal::native_i32_to_status(st_i32);
+    }
+    return TlsEndpoint {
+        kind:        TlsBackendKind.SystemOpenSsl,
+        active_kind: TlsBackendKind.SystemOpenSsl,
+        is_server:   true,
+        established: false,
+        closed:      false,
+        pure_slot:   -1,
+        native_id:   nid,
+    }, TlsBackendStatus.Ok;
+}
+
+// Increments the refcount of `ctx` and returns an independently closeable handle.
+fn tls_server_ctx_retain(ctx: const TlsServerCtx&) -> TlsServerCtx {
+    guard !ctx.closed && ctx.native_id > 0 else { return TlsServerCtx { closed: true, .. }; }
+    let id = tls_internal::native_tls_server_ctx_retain(ctx.native_id);
+    guard id > 0 else { return TlsServerCtx { closed: true, .. }; }
+    return TlsServerCtx { native_id: id, closed: false };
+}
+
+// Releases one handle reference to `ctx` (underlying OpenSSL contexts stay alive until active endpoints close).
+fn tls_server_ctx_close(ctx: TlsServerCtx&) {
+    guard !ctx.closed else { return; }
+    if ctx.native_id > 0 {
+        tls_internal::native_tls_server_ctx_close(ctx.native_id);
+    }
+    ctx.native_id = -1;
+    ctx.closed = true;
+}
+
+// Creates a shared refcounted OpenSSL client context with per-SNI session ticket caching.
+fn tls_client_ctx_create(cfg: const TlsClientCtxConfig&) -> TlsClientCtx, TlsBackendStatus {
+    var st_i32: i32 = 0;
+    let id = tls_internal::native_tls_client_ctx_create(
+        tls_internal::min_version_to_native_i32(cfg.min_version),
+        tls_internal::pack_client_ctx_flags(cfg),
+        cfg.alpn_wire[..],
+        cfg.ca_file[..],
+        cfg.cert_pem_file[..],
+        cfg.key_pem_file[..],
+        cfg.keylog_file[..],
+        st_i32,
+    );
+    guard id > 0 && st_i32 == 0 else {
+        return TlsClientCtx { .. }, tls_internal::native_i32_to_status(st_i32);
+    }
+    return TlsClientCtx { native_id: id, closed: false }, TlsBackendStatus.Ok;
+}
+
+// Adds PEM-encoded trusted CA certificates to `ctx`'s verification store.
+fn tls_client_ctx_add_ca_pem(ctx: const TlsClientCtx&, ca_pem: const u8[:]) -> TlsBackendStatus {
+    guard !ctx.closed && ctx.native_id > 0 else { return TlsBackendStatus.Closed; }
+    guard ca_pem.len > 0 else { return TlsBackendStatus.VerifyError; }
+    let st = tls_internal::native_tls_client_ctx_add_ca_pem(ctx.native_id, ca_pem);
+    return tls_internal::native_i32_to_status(st);
+}
+
+// Installs a PEM-encoded client mTLS certificate chain and private key on `ctx`.
+fn tls_client_ctx_set_client_cert_pem(
+    ctx:      const TlsClientCtx&,
+    cert_pem: const u8[:],
+    key_pem:  const u8[:],
+) -> TlsBackendStatus {
+    guard !ctx.closed && ctx.native_id > 0 else { return TlsBackendStatus.Closed; }
+    guard cert_pem.len > 0 && key_pem.len > 0 else { return TlsBackendStatus.HandshakeError; }
+    let st = tls_internal::native_tls_client_ctx_set_client_cert_pem(ctx.native_id, cert_pem, key_pem);
+    return tls_internal::native_i32_to_status(st);
+}
+
+// Opens a client TLS endpoint from shared `ctx` via `SSL_new(ctx)`, reusing cached session tickets when available.
+fn tls_client_ctx_open_endpoint(
+    ctx:         const TlsClientCtx&,
+    server_name: const u8[:],
+    alpn_wire:   const u8[:] = "",
+) -> TlsEndpoint, TlsBackendStatus {
+    guard !ctx.closed && ctx.native_id > 0 else {
+        return TlsEndpoint { .. }, TlsBackendStatus.Closed;
+    }
+    let clean_name, is_ip, ok_name = tls_internal::normalize_native_server_name(server_name);
+    guard ok_name else {
+        return TlsEndpoint { .. }, TlsBackendStatus.VerifyError;
+    }
+    var st_i32: i32 = 0;
+    let ip_flag: i32 = if is_ip { 1 } else { 0 };
+    let nid = tls_internal::native_tls_client_ctx_open_endpoint(
+        ctx.native_id,
+        clean_name,
+        ip_flag,
+        alpn_wire,
+        st_i32,
+    );
+    guard nid > 0 && st_i32 == 0 else {
+        return TlsEndpoint { .. }, tls_internal::native_i32_to_status(st_i32);
+    }
+    return TlsEndpoint {
+        kind:        TlsBackendKind.SystemOpenSsl,
+        active_kind: TlsBackendKind.SystemOpenSsl,
+        is_server:   false,
+        established: false,
+        closed:      false,
+        pure_slot:   -1,
+        native_id:   nid,
+    }, TlsBackendStatus.Ok;
+}
+
+// Increments the refcount of `ctx` and returns an independently closeable handle.
+fn tls_client_ctx_retain(ctx: const TlsClientCtx&) -> TlsClientCtx {
+    guard !ctx.closed && ctx.native_id > 0 else { return TlsClientCtx { closed: true, .. }; }
+    let id = tls_internal::native_tls_client_ctx_retain(ctx.native_id);
+    guard id > 0 else { return TlsClientCtx { closed: true, .. }; }
+    return TlsClientCtx { native_id: id, closed: false };
+}
+
+// Releases one handle reference to `ctx` (underlying OpenSSL context stays alive until active endpoints close).
+fn tls_client_ctx_close(ctx: TlsClientCtx&) {
+    guard !ctx.closed else { return; }
+    if ctx.native_id > 0 {
+        tls_internal::native_tls_client_ctx_close(ctx.native_id);
+    }
+    ctx.native_id = -1;
+    ctx.closed = true;
 }

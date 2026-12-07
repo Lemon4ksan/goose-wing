@@ -23,6 +23,12 @@ inline fn secure_scrub_stack() {
     bignum::ct_scrub_stack();
 }
 
+// Wipes `n` bytes of caller-below native stack for shallow crypto helpers (SHA, HKDF, AES-GCM, C fast paths).
+inline fn secure_scrub_stack_bytes(n: i64) {
+    guard n > 0 else { return; }
+    bignum::ct_scrub_stack(n);
+}
+
 // Branchless conditional selection: returns if_true when bit == 1, if_false when bit == 0.
 inline fn ct_select_u8(bit: u8, if_true: u8, if_false: u8) -> u8 {
     let mask = ct_barrier_u8(0 - (bit & 1));

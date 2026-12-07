@@ -230,10 +230,15 @@ fn pure_open_blocking_client_endpoint(
     };
     let hs_i = slot.hs_scratch_idx as i64;
     guard hs_i >= 0 && hs_i < g_pure_tls_hs_pool.len else { return tls::TlsEndpoint { .. }, false; }
-    g_pure_tls_hs_pool[hs_i].client_cfg = cfg;
+    let hs .= g_pure_tls_hs_pool[hs_i];
+    let ext_i = ensure_pure_hs_ext(hs);
+    guard ext_i >= 0 else { return tls::TlsEndpoint { .. }, false; }
+    let ext .= g_pure_tls_hs_ext_pool[ext_i];
+    ext.client_cfg_set = true;
+    ext.client_cfg = cfg;
     guard slot.server_name.try_set(cfg.server_name[..]) &&
-        slot.alpn_csv.try_set(cfg.alpn[..]) &&
-        slot.keylog_file.try_set(cfg.keylog_file[..]) else {
+        hs.alpn_csv.try_set(cfg.alpn[..]) &&
+        hs.keylog_file.try_set(cfg.keylog_file[..]) else {
         return tls::TlsEndpoint { .. }, false;
     }
     committed = true;
@@ -270,28 +275,34 @@ fn pure_open_blocking_server_endpoint(
         slot.cipher_slot = 0xFFFF;
         reset_and_wipe_pure_slot(slot);
     };
-    guard slot.cert_der.try_set(cfg.cert_der[..]) &&
-        slot.alpn_csv.try_set(cfg.alpn[..]) &&
-        slot.compressed_cert_data.try_set(cfg.compressed_cert_data[..]) &&
-        slot.stapled_sct_list.try_set(cfg.stapled_sct_list[..]) &&
-        slot.keylog_file.try_set(cfg.keylog_file[..]) else {
-        return tls::TlsEndpoint { .. }, false;
-    }
     let hs_i = slot.hs_scratch_idx as i64;
     guard hs_i >= 0 && hs_i < g_pure_tls_hs_pool.len else { return tls::TlsEndpoint { .. }, false; }
     let hs .= g_pure_tls_hs_pool[hs_i];
+    let ext_i = ensure_pure_hs_ext(hs);
+    guard ext_i >= 0 else { return tls::TlsEndpoint { .. }, false; }
+    let ext .= g_pure_tls_hs_ext_pool[ext_i];
+    guard ext.cert_der.try_set(cfg.cert_der[..]) &&
+        hs.alpn_csv.try_set(cfg.alpn[..]) &&
+        ext.compressed_cert_data.try_set(cfg.compressed_cert_data[..]) &&
+        ext.stapled_sct_list.try_set(cfg.stapled_sct_list[..]) &&
+        hs.keylog_file.try_set(cfg.keylog_file[..]) else {
+        return tls::TlsEndpoint { .. }, false;
+    }
     if ch_msg.len > 0 {
         guard hs.pending_ch_msg.try_set(ch_msg) else { return tls::TlsEndpoint { .. }, false; }
     }
-    slot.extra_certs_der = copy(cfg.extra_certs_der);
+    ext.extra_certs_der = copy(cfg.extra_certs_der);
     slot.priv_seed = cfg.priv_seed;
     slot.key_kind = cfg.key_kind;
     slot.rsa_key_slot = cfg.rsa_key_slot;
     slot.rsa_key_gen = cfg.rsa_key_gen;
     slot.owns_rsa_key_slot = false;
     slot.compressed_cert_algo = cfg.compressed_cert_algo;
-    hs.client_cfg.trust_store = cfg.client_trust_store;
-    slot.ca_policy_hash = compute_trust_store_policy_hash(hs.client_cfg.trust_store);
+    if cfg.client_trust_store.anchors.len > 0 {
+        ext.client_cfg_set = true;
+        ext.client_cfg.trust_store = cfg.client_trust_store;
+    }
+    slot.ca_policy_hash = compute_trust_store_policy_hash(ext.client_cfg.trust_store);
     committed = true;
     return tls::TlsEndpoint {
         kind:        tls::TlsBackendKind.PureGoose,

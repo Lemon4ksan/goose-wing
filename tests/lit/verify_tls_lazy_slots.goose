@@ -151,7 +151,9 @@ fn test_tls_lazy_slot_seal_unseal_wipe_and_reuse() {
         tls::g_tls_cipher_slots[c_idx].exporter_secret[i] = (0x90 + i) as u8;
         tls::g_tls_cipher_slots[c_idx].resumption_secret[i] = (0xB0 + i) as u8;
     }
-    let _ = tls::g_tls_cipher_slots[c_idx].rx_plain_buf.try_set("SENSITIVE_BEARER_SECRET");
+    let aux_i = tls_internal::ensure_cipher_slot_aux(tls::g_tls_cipher_slots[c_idx]);
+    assert(aux_i >= 0);
+    let _ = tls_internal::g_tls_cipher_aux_pool[aux_i].rx_plain_buf.try_set("SENSITIVE_BEARER_SECRET");
     let _ = tls::g_tls_cipher_slots[c_idx].negotiated_alpn.try_set("h2");
     let _ = tls::g_tls_cipher_slots[c_idx].server_name.try_set("lazy.example.com");
     assert(tls::session_alpn(slot_c) == "h2");
@@ -183,7 +185,9 @@ fn test_tls_lazy_slot_seal_unseal_wipe_and_reuse() {
     assert(all_bytes_zero(tls::g_tls_cipher_slots[c_idx].resumption_secret[..]));
     assert(aes_gcm_key_wiped(tls::g_tls_cipher_slots[c_idx].tx_aes_key));
     assert(aes_gcm_key_wiped(tls::g_tls_cipher_slots[c_idx].rx_aes_key));
-    assert(tls::g_tls_cipher_slots[c_idx].rx_plain_buf.len == 0);
+    assert(tls::g_tls_cipher_slots[c_idx].aux_idx == -1);
+    assert(!tls_internal::g_tls_cipher_aux_pool[aux_i].in_use);
+    assert(tls_internal::g_tls_cipher_aux_pool[aux_i].rx_plain_buf.len == 0);
     assert(tls::session_alpn(slot_c) == "");
     assert(!tls::cipher_slot_seal_app_data(slot_c, "rejected", tmp_cipher));
 
@@ -228,7 +232,7 @@ fn test_virtual_pipe_lazy_alloc_and_reuse() {
 }
 
 fn test_capacity_ceilings() {
-    var tls_slots: u16[..4096] = [];
+    var tls_slots: u16[..16384] = [];
     for _ in tls::MAX_CIPHER_SLOTS {
         let s = tls::alloc_cipher_slot();
         assert(s != 0xFFFF);

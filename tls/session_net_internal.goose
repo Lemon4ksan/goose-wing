@@ -290,7 +290,10 @@ fn process_received_nst(idx: i64, msg_body: const u8[:]) -> bool {
     guard !slot.is_server else { return false; }
     var nst = tls::NewSessionTicketMsg { .. };
     guard tls::parse_new_session_ticket(msg_body, nst) else { return false; }
-    guard tls::cache_session_ticket(slot.ticket_cache, nst) else { return false; }
+    let aux_i = ensure_cipher_slot_aux(slot);
+    guard aux_i >= 0 && tls::cache_session_ticket(g_tls_cipher_aux_pool[aux_i].ticket_cache, nst) else {
+        return false;
+    }
     store_slot_nst_global(slot, nst);
     return true;
 }
@@ -446,8 +449,11 @@ fn tls_deliver_rx_app_data(slot: tls::CipherSlot&, plain: const u8[:], dst: u8[:
     let to_user = min(plain.len, dst.len);
     core::ct_copy_bytes(dst[..to_user], plain[..to_user]);
     if plain.len > dst.len {
-        let _ = slot.rx_plain_buf.try_set(plain[dst.len..]);
-        slot.rx_plain_pos = 0;
+        let aux_i = ensure_cipher_slot_aux(slot);
+        if aux_i >= 0 {
+            let _ = g_tls_cipher_aux_pool[aux_i].rx_plain_buf.try_set(plain[dst.len..]);
+            g_tls_cipher_aux_pool[aux_i].rx_plain_pos = 0;
+        }
     }
     on_key_update_app_data(slot.key_update_tracker);
     return to_user as i32;

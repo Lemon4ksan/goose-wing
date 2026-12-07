@@ -19,7 +19,7 @@ namespace tls = wing_tls;
 // RFC 6066 Section 3: Server Name Indication - DNS HostName up to 253 ASCII bytes
 const MAX_SNI_HOSTNAME_LEN: i64 = 253;
 
-const MAX_SNI_DOMAINS: i64 = 64;
+const MAX_SNI_DOMAINS: i64 = 2048;
 
 const MAX_SNI_CERT_PEM_LEN: i64 = 16384;
 
@@ -70,7 +70,7 @@ struct SniRegistry {
     count:       i32 = 0,
     arena_slot:  i64 = -1,
     generation:  u64 = 0,
-    max_entries: i32 = 64,
+    max_entries: i32 = 2048,
 }
 
 struct SniCredentials {

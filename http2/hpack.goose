@@ -180,7 +180,7 @@ struct PseudoHeaders {
     method:             u8[..16]   = [],
     scheme:             u8[..16]   = [],
     authority:          u8[..256]  = [],
-    path:               u8[..2048] = [],
+    path:               u8[..8192] = [],
     protocol:           u8[..64]   = [],
     status:             i32        = 0,
     has_method:         bool       = false,
@@ -198,7 +198,23 @@ struct PseudoHeaders {
 
 checkfree fn clear_pseudo_headers(p: PseudoHeaders&, keep_trailer_flag: bool = true) {
     let tr = if keep_trailer_flag { p.is_trailer } else { false };
-    p = PseudoHeaders { is_trailer: tr, .. };
+    p.method.clear();
+    p.scheme.clear();
+    p.authority.clear();
+    p.path.clear();
+    p.protocol.clear();
+    p.status = 0;
+    p.has_method = false;
+    p.has_scheme = false;
+    p.has_authority = false;
+    p.has_path = false;
+    p.has_protocol = false;
+    p.has_status = false;
+    p.has_regular_header = false;
+    p.has_content_length = false;
+    p.content_length_val = -1;
+    p.is_trailer = tr;
+    p.wireframe_size = 0;
 }
 
 enum FieldOrigin {
@@ -753,13 +769,13 @@ fn decode_hpack_to_map_impl<B, C>(
 // Example:
 //   src = [0x82, 0x86, 0x84], out_pseudo = PseudoHeaders { .. }, out_headers = http::HeaderMap { .. }
 //   returns: error_code = ERR_NO_ERROR, out_pseudo.method = "GET"
-fn decode_hpack_to_map_with_scratch(
+fn decode_hpack_to_map_with_scratch<B>(
     dt:                   DynamicTable&,
     src:                  const u8[:],
     out_pseudo:           PseudoHeaders&,
     out_headers:          http::HeaderMap&,
     name_buf:             u8[..256]&,
-    val_buf:              u8[..8192]&,
+    val_buf:              B&,
     max_header_list_size: u32  = 8192,
     validate_http2_rules: bool = true,
 ) -> u32 {

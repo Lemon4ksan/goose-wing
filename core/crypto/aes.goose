@@ -32,17 +32,17 @@ inline fn zeroize_aes256_ks(ks: Aes256KeySchedule&) {
 }
 
 fn aes256_key_schedule(key: const u8[32]&) -> Aes256KeySchedule {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     return Aes256KeySchedule { inner: bignum::aes_init(key[..]) };
 }
 
 fn aes_encrypt_block(ks: const Aes256KeySchedule&, input: const u8[16]&) -> u8[16] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::aes_encrypt_block(ks.inner, input[..]);
 }
 
 fn aes256_decrypt_block(ks: const Aes256KeySchedule&, input: const u8[16]&) -> u8[16] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::aes_decrypt_block(ks.inner, input[..]);
 }
 
@@ -62,12 +62,12 @@ inline fn zeroize_aes128_ks(ks: Aes128KeySchedule&) {
 }
 
 fn aes128_key_schedule(key: const u8[16]&) -> Aes128KeySchedule {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     return Aes128KeySchedule { inner: bignum::aes_init(key[..]) };
 }
 
 fn aes128_encrypt_block(ks: const Aes128KeySchedule&, input: const u8[16]&) -> u8[16] {
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     return bignum::aes_encrypt_block(ks.inner, input[..]);
 }
 
@@ -103,7 +103,7 @@ fn aes_gcm_prepare_key(key: const u8[:], ctx: AesGcmKey&) -> bool {
         zeroize_aes_gcm_key(ctx);
         return false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     ctx.inner = bignum::gcm_init(key);
     ctx.key_len = if key.len == 32 { 32 } else { 16 };
     ctx.valid = true;
@@ -126,11 +126,9 @@ fn aes_gcm_seal_prepared(
     guard ctx.valid && plaintext.len <= AES_GCM_MAX_BYTES && dst.len >= plaintext.len else {
         return tag, 0, false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     let out_slice = dst[..plaintext.len];
-    for i in plaintext.len {
-        out_slice[i] = plaintext[i];
-    }
+    ct_copy_bytes(out_slice, plaintext);
     tag = bignum::gcm_encrypt(ctx.inner, iv12[..], aad, out_slice);
     return tag, plaintext.len, true;
 }
@@ -156,15 +154,38 @@ fn aes_gcm_open_prepared_into(
         secure_zeroize_slice(out_slice);
         return 0, false;
     }
-    defer secure_scrub_stack();
-    for i in ciphertext.len {
-        out_slice[i] = ciphertext[i];
-    }
+    defer secure_scrub_stack_bytes(1024);
+    ct_copy_bytes(out_slice, ciphertext);
     guard bignum::gcm_decrypt(ctx.inner, iv12[..], aad, out_slice, tag[..]) else {
         secure_zeroize_slice(out_slice);
         return 0, false;
     }
     return ciphertext.len, true;
+}
+
+// Decrypts and verifies `in_out` in-place using pre-expanded `ctx` (NIST SP 800-38D).
+// On tag mismatch, executes `secure_zeroize_slice(in_out)` and returns `(0, false)`.
+//
+// Example:
+//   ctx = prepared AES-128 key, iv12 = nonce, in_out = [..5], aad = "", tag = tag16
+//   returns: written = 5, ok = true (with `in_out` decrypted in-place)
+fn aes_gcm_open_prepared_inplace(
+    ctx:    const AesGcmKey&,
+    iv12:   const u8[12]&,
+    in_out: u8[:],
+    aad:    const u8[:],
+    tag:    const u8[16]&,
+) -> i64, bool {
+    guard in_out.len <= AES_GCM_MAX_BYTES && ctx.valid else {
+        secure_zeroize_slice(in_out);
+        return 0, false;
+    }
+    defer secure_scrub_stack_bytes(1024);
+    guard bignum::gcm_decrypt(ctx.inner, iv12[..], aad, in_out, tag[..]) else {
+        secure_zeroize_slice(in_out);
+        return 0, false;
+    }
+    return in_out.len, true;
 }
 
 // Encrypts and authenticates `buf` in-place using pre-expanded `ctx` (NIST SP 800-38D).
@@ -182,7 +203,7 @@ fn aes_gcm_seal_prepared_inplace(
     guard ctx.valid && buf.len <= AES_GCM_MAX_BYTES else {
         return tag, 0, false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(1024);
     tag = bignum::gcm_encrypt(ctx.inner, iv12[..], aad, buf);
     return tag, buf.len, true;
 }
@@ -200,13 +221,11 @@ fn aes_gcm_seal_pure(
     guard (key.len == 16 || key.len == 32) && plaintext.len <= AES_GCM_MAX_BYTES && dst.len >= plaintext.len else {
         return empty_tag, 0, false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     var g = bignum::gcm_init(key);
     defer bignum::gcm_zeroize(g);
     let out_slice = dst[..plaintext.len];
-    for i in plaintext.len {
-        out_slice[i] = plaintext[i];
-    }
+    ct_copy_bytes(out_slice, plaintext);
     let tag = bignum::gcm_encrypt(g, nonce12[..], aad, out_slice);
     return tag, plaintext.len, true;
 }
@@ -222,13 +241,11 @@ fn aes_gcm_open_pure(
     guard (key.len == 16 || key.len == 32) && ciphertext.len <= AES_GCM_MAX_BYTES && dst.len >= ciphertext.len else {
         return 0, false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     var g = bignum::gcm_init(key);
     defer bignum::gcm_zeroize(g);
     let out_slice = dst[..ciphertext.len];
-    for i in ciphertext.len {
-        out_slice[i] = ciphertext[i];
-    }
+    ct_copy_bytes(out_slice, ciphertext);
     guard bignum::gcm_decrypt(g, nonce12[..], aad, out_slice, tag[..]) else {
         secure_zeroize_slice(out_slice);
         return 0, false;
@@ -290,7 +307,7 @@ fn aes256_gcm_open_inplace(
         secure_zeroize_slice(in_out);
         return 0, false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     var g = bignum::gcm_init(key[..]);
     defer bignum::gcm_zeroize(g);
     guard bignum::gcm_decrypt(g, nonce12[..], aad, in_out, tag[..]) else {
@@ -309,7 +326,7 @@ fn aes256_gcm_seal_inplace(
 ) -> u8[16], bool {
     var tag: u8[16] = [0; 16];
     guard in_out.len <= AES_GCM_MAX_BYTES else { return tag, false; }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     var g = bignum::gcm_init(key[..]);
     defer bignum::gcm_zeroize(g);
     tag = bignum::gcm_encrypt(g, nonce12[..], aad, in_out);
@@ -361,7 +378,7 @@ fn aes128_gcm_open_inplace(
         secure_zeroize_slice(in_out);
         return 0, false;
     }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     var g = bignum::gcm_init(key[..]);
     defer bignum::gcm_zeroize(g);
     guard bignum::gcm_decrypt(g, nonce12[..], aad, in_out, tag[..]) else {
@@ -380,7 +397,7 @@ fn aes128_gcm_seal_inplace(
 ) -> u8[16], bool {
     var tag: u8[16] = [0; 16];
     guard in_out.len <= AES_GCM_MAX_BYTES else { return tag, false; }
-    defer secure_scrub_stack();
+    defer secure_scrub_stack_bytes(2048);
     var g = bignum::gcm_init(key[..]);
     defer bignum::gcm_zeroize(g);
     tag = bignum::gcm_encrypt(g, nonce12[..], aad, in_out);

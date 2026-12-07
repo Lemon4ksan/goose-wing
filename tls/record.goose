@@ -394,8 +394,8 @@ checkfree inline fn increment_record_seq_num(seq_num: u64&) -> bool {
 }
 
 // Unpacks TLSInnerPlaintext: strips trailing 0x00 padding bytes and extracts true ContentType (RFC 8446 §5.4).
-// Enforces constant-time trailing zero scan, valid inner ContentType (0x14..0x17), max plaintext length
-// (16384 bytes), and non-empty non-application_data records.
+// Scans backwards from the end of authenticated plaintext and enforces valid inner ContentType (0x15..0x17),
+// max plaintext length (16384 bytes), and non-empty non-application_data records.
 //
 // Example:
 //   decrypted = ['o', 'k', 0x17, 0x00, 0x00]
@@ -408,32 +408,26 @@ checkfree fn unpack_inner_plaintext(decrypted: const u8[:]) -> const u8[:], u8, 
         return decrypted[..0], 0, Alert.RecordOverflow;
     }
 
-    var last_nz: i64  = 0;
-    var found:   bool = false;
-    // Constant-time full scan without early break to locate the last non-zero inner ContentType byte.
-    for b, i in decrypted {
-        if b != 0x00 {
-            last_nz = i;
-            found = true;
+    var idx = decrypted.len;
+    while idx > 0 {
+        idx -= 1;
+        let content_type = decrypted[idx];
+        if content_type != 0x00 {
+            let plain = decrypted[..idx];
+            guard content_type >= rfc::TLS_CONTENT_ALERT &&
+                content_type <= rfc::TLS_CONTENT_APPLICATION_DATA else {
+                return decrypted[..0], 0, Alert.UnexpectedMessage;
+            }
+            guard plain.len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
+                return decrypted[..0], 0, Alert.RecordOverflow;
+            }
+            guard plain.len > 0 || content_type == rfc::TLS_CONTENT_APPLICATION_DATA else {
+                return decrypted[..0], 0, Alert.UnexpectedMessage;
+            }
+            return plain, content_type, Alert.CloseNotify;
         }
     }
-    guard found && last_nz >= 0 && last_nz < decrypted.len else {
-        return decrypted[..0], 0, Alert.UnexpectedMessage;
-    }
-
-    let content_type = decrypted[last_nz];
-    let plain = decrypted[..last_nz];
-    guard content_type >= rfc::TLS_CONTENT_ALERT && content_type <= rfc::TLS_CONTENT_APPLICATION_DATA else {
-        return decrypted[..0], 0, Alert.UnexpectedMessage;
-    }
-    guard plain.len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
-        return decrypted[..0], 0, Alert.RecordOverflow;
-    }
-    guard plain.len > 0 || content_type == rfc::TLS_CONTENT_APPLICATION_DATA else {
-        return decrypted[..0], 0, Alert.UnexpectedMessage;
-    }
-
-    return plain, content_type, Alert.CloseNotify;
+    return decrypted[..0], 0, Alert.UnexpectedMessage;
 }
 
 // Compares two 16-byte authentication tags in constant time (RFC 8446 §5.2).

@@ -38,7 +38,7 @@ fn try_enable_ktls(slot_idx: u16, fd: i64) -> net_internal::SmartNicSession, boo
         return net_internal::new_smartnic_session(fd), false;
     }
     let slot .= g_tls_cipher_slots[idx];
-    guard slot.in_use && !slot.peer_closed && slot.rx_plain_pos >= slot.rx_plain_buf.len else {
+    guard slot.in_use && !slot.peer_closed && !tls_internal::cipher_slot_rx_plain_pending(slot) else {
         return net_internal::new_smartnic_session(fd), false;
     }
     var nic_cipher = net_internal::SmartNicCipherSuite.AesGcm128;

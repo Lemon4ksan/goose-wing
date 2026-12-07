@@ -250,6 +250,11 @@ fn frame_handshake_msg_4k<B>(msg_type: u8, payload: const u8[:], out_msg: B&) ->
     return true;
 }
 
+enum ServerPskLookupMode {
+    StatefulAndStateless,
+    StatelessOnly,
+}
+
 fn try_match_single_psk_binder(
     ticket_id:           const u8[:],
     binder_slice:        const u8[:],
@@ -262,14 +267,22 @@ fn try_match_single_psk_binder(
     has_hrr_prefix:      bool                  = false,
     hrr_prefix_tr:       const tls::Transcript = tls::Transcript { .. },
     ca_policy_hash:      u64                   = 0,
+    lookup_mode:         ServerPskLookupMode   = ServerPskLookupMode.StatefulAndStateless,
 ) -> bool, bool {
     out_psk.clear();
     var full_psk: u8[..48] = [];
     defer core::secure_zeroize_slice(full_psk[..]);
     var cs: u16 = 0;
-    if !lookup_server_ticket_by_identity(
-        ticket_id, require_client_cert, full_psk, cs, 0, client_sni, ca_policy_hash,
-    ) || (full_psk.len != 32 && full_psk.len != 48) {
+    let found_ticket = if lookup_mode == ServerPskLookupMode.StatelessOnly {
+        open_pure_server_stateless_ticket(
+            ticket_id, require_client_cert, core::unix_milli(core::now()), client_sni, ca_policy_hash, full_psk, cs,
+        )
+    } else {
+        lookup_server_ticket_by_identity(
+            ticket_id, require_client_cert, full_psk, cs, 0, client_sni, ca_policy_hash,
+        )
+    };
+    if !found_ticket || (full_psk.len != 32 && full_psk.len != 48) {
         return false, true;
     }
     let suite = if cs != 0 { cs } else { rfc::TLS_CIPHER_AES_128_GCM_SHA256 };
@@ -344,6 +357,7 @@ fn eval_client_hello_psk_binders(
     has_hrr_prefix:      bool                  = false,
     hrr_prefix_tr:       const tls::Transcript = tls::Transcript { .. },
     ca_policy_hash:      u64                   = 0,
+    lookup_mode:         ServerPskLookupMode   = ServerPskLookupMode.StatefulAndStateless,
 ) -> bool, bool {
     core::secure_zeroize_slice(out_psk[..]);
     out_psk.clear();
@@ -367,7 +381,7 @@ fn eval_client_hello_psk_binders(
             let entry_matched, entry_ok = try_match_single_psk_binder(
                 ticket_id, binder_slice, ch_msg, binders_bytes.len as u16, selected_cs,
                 matched_psk, require_client_cert, client_sni, has_hrr_prefix, hrr_prefix_tr,
-                ca_policy_hash,
+                ca_policy_hash, lookup_mode,
             );
             guard entry_ok else { return false, false; }
             if entry_matched {
@@ -410,6 +424,7 @@ fn eval_client_hello_psk_entry(
     has_hrr_prefix:      bool                  = false,
     hrr_prefix_tr:       const tls::Transcript = tls::Transcript { .. },
     ca_policy_hash:      u64                   = 0,
+    lookup_mode:         ServerPskLookupMode   = ServerPskLookupMode.StatefulAndStateless,
 ) -> bool, bool {
     let last_idx = core::sub_sat_i64(entries.len, 1);
     guard entries.len > 0 && last_idx >= 0 && last_idx < entries.len else { return false, false; }
@@ -418,7 +433,7 @@ fn eval_client_hello_psk_entry(
     guard has_modes && has_valid_psk_dhe_ke_mode(modes_ext) else { return false, false; }
     return eval_client_hello_psk_binders(
         payload, psk_ext, selected_cs, out_psk, out_selected_id,
-        require_client_cert, client_sni, has_hrr_prefix, hrr_prefix_tr, ca_policy_hash,
+        require_client_cert, client_sni, has_hrr_prefix, hrr_prefix_tr, ca_policy_hash, lookup_mode,
     );
 }
 
@@ -510,6 +525,31 @@ fn select_cipher_suite_from_list(cs_bytes: const u8[:]) -> u16, bool {
             return cs, true;
         }
     }
+    return 0, false;
+}
+
+// RFC 8446 Section 4.1.3: Server Hello - Prefer hardware-accelerated SHA-256 suites
+// (`TLS_AES_128_GCM_SHA256`, `TLS_CHACHA20_POLY1305_SHA256`) over `TLS_AES_256_GCM_SHA384`.
+fn select_server_preferred_cipher_suite(cs_bytes: const u8[:]) -> u16, bool {
+    guard cs_bytes.len >= 2 && (cs_bytes.len & 1) == 0 else { return 0, false; }
+    var has_128 = false;
+    var has_256 = false;
+    var has_chacha = false;
+    var c = core::cursor_from(cs_bytes);
+    while c.buf.len >= 2 {
+        let cs, ok = c.read_u16();
+        guard ok else { return 0, false; }
+        if cs == rfc::TLS_CIPHER_AES_128_GCM_SHA256 {
+            has_128 = true;
+        } else if cs == rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256 {
+            has_chacha = true;
+        } else if cs == rfc::TLS_CIPHER_AES_256_GCM_SHA384 {
+            has_256 = true;
+        }
+    }
+    if has_128 { return rfc::TLS_CIPHER_AES_128_GCM_SHA256, true; }
+    if has_chacha { return rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256, true; }
+    if has_256 { return rfc::TLS_CIPHER_AES_256_GCM_SHA384, true; }
     return 0, false;
 }
 
@@ -623,7 +663,7 @@ fn decode_ch_server_preamble(
     var bc = core::cursor_from(body);
     let cs_bytes, ok_leg = decode_ch_legacy_preamble(bc, out_sid);
     guard ok_leg else { return 0, false; }
-    let sel_cs, ok_sel = select_cipher_suite_from_list(cs_bytes);
+    let sel_cs, ok_sel = select_server_preferred_cipher_suite(cs_bytes);
     guard ok_sel && tls::parse_extensions_block(bc.buf, out_entries) && !has_forbidden_extension(out_entries) else {
         return 0, false;
     }
