@@ -1388,10 +1388,11 @@ fn handle_ep_mp_path_challenge(cslot: QuicEpConnSlot&, rx_path_id: u64, payload:
         store_ep_path_challenge(cslot, payload);
         return;
     }
-    guard payload.len == 8 else { return; }
+    guard payload.len == 8 && !mp_is_path_abandoned(cslot.conn.mp, rx_path_id) else { return; }
     let p_idx = mp_find_path_slot(cslot.conn.mp, rx_path_id);
     guard p_idx >= 0 else { return; }
     let slot .= cslot.conn.mp.paths[p_idx];
+    guard !mp_is_slot_abandoned(slot) else { return; }
     for k in 8 { slot.resp_data[k] = payload[k]; }
     slot.has_resp = true;
     if slot.lifecycle == QuicMpPathLifecycle.CidReady {
@@ -1428,10 +1429,11 @@ fn handle_ep_mp_path_response(
         }
         return;
     }
-    guard payload.len == 8 else { return; }
+    guard payload.len == 8 && !mp_is_path_abandoned(cslot.conn.mp, rx_path_id) else { return; }
     let p_idx = mp_find_path_slot(cslot.conn.mp, rx_path_id);
     guard p_idx >= 0 else { return; }
     let slot .= cslot.conn.mp.paths[p_idx];
+    guard !mp_is_slot_abandoned(slot) else { return; }
     guard slot.has_challenge && core::ct_eq_bytes(payload, slot.challenge_data[..]) else {
         return;
     }
@@ -1771,10 +1773,11 @@ inline fn update_ep_mp_rx_path_addr(
     peer_ip:    const u8[:],
     peer_port:  u16,
 ) {
-    guard rx_path_id > 0 else { return; }
+    guard rx_path_id > 0 && !mp_is_path_abandoned(cslot.conn.mp, rx_path_id) else { return; }
     let p_idx = mp_find_path_slot(cslot.conn.mp, rx_path_id);
     guard p_idx >= 0 else { return; }
     let slot .= cslot.conn.mp.paths[p_idx];
+    guard !mp_is_slot_abandoned(slot) else { return; }
     if slot.peer_ip.len == 0 || !slot.validated {
         let _ = slot.peer_ip.try_set(peer_ip);
         slot.peer_port = peer_port;
@@ -4158,13 +4161,7 @@ fn quic_endpoint_abandon_path(
     guard p_idx >= 0 else { return false; }
     if mp_is_path_abandoned(cslot.conn.mp, path_id) { return true; }
     mp_mark_path_abandoned(cslot.conn.mp, path_id);
-    let slot .= cslot.conn.mp.paths[p_idx];
-    slot.local_abandoned = true;
-    slot.abandon_error = error_code;
-    slot.abandon_tx_pending = true;
-    slot.lifecycle = QuicMpPathLifecycle.Draining;
-    slot.has_peer_dcid = false;
-    slot.peer_dcid.clear();
+    mp_begin_slot_drain(cslot.conn.mp.paths[p_idx], error_code);
     quic_internal::ep_requeue_drained_path_chunks(cslot.sent_chunks, path_id);
     return true;
 }

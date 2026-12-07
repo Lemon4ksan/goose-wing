@@ -556,6 +556,75 @@ fn test_mp_endpoint_spoof_and_abandon_flood() {
     assert(quic::g_quic_ep_conns[s_cidx].pending_addr_events == 0);
 }
 
+fn test_mp_abandon_blocks_path_response_reactivation() {
+    let seed_c: u8[32] = [0x71; 32];
+    let seed_s: u8[32] = [0x72; 32];
+    var ep_c = quic::QuicEndpoint { .. };
+    var ep_s = quic::QuicEndpoint { .. };
+    var tls_cli = tls::ClientHandshakeConfig { .. };
+    setup_mp_rpk_endpoints(seed_c, seed_s, 4, 4, ep_c, ep_s, tls_cli);
+    defer quic::quic_endpoint_close(ep_c);
+    defer quic::quic_endpoint_close(ep_s);
+
+    var now_ns: u64 = 3000000000;
+    let cid_c, ok_d = quic::quic_endpoint_dial(ep_c, "127.0.0.2", 5202, ALPN_MP_P2P, tls_cli, now_ns);
+    assert(ok_d);
+    var st_c = MpStats { .. };
+    var st_s = MpStats { .. };
+    pump_mp_pair(ep_c, st_c, ep_s, st_s, now_ns);
+    assert(st_c.cli_hs && st_s.srv_hs);
+
+    let pid1, ok_p1 = quic::quic_endpoint_open_path(ep_c, cid_c, "127.0.0.10", 6001);
+    assert(ok_p1 && pid1 == 1);
+    let c_cidx = quic::find_ep_conn_idx_by_id(ep_c.slot_idx, ep_c.generation, cid_c);
+    assert(c_cidx >= 0);
+    let c_p1 = quic::mp_find_path_slot(quic::g_quic_ep_conns[c_cidx].conn.mp, 1);
+    assert(c_p1 >= 0);
+    let saved_chal = copy(quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].challenge_data);
+    assert(quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].has_challenge);
+
+    // Abandon before PATH_RESPONSE arrives: challenge cleared, lifecycle Draining.
+    assert(quic::quic_endpoint_abandon_path(ep_c, cid_c, 1, 9));
+    assert(!quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].has_challenge);
+    assert(quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].lifecycle == quic::QuicMpPathLifecycle.Draining);
+
+    // Peer sends matching PATH_RESPONSE + PATH_CHALLENGE on draining path 1 -> must NOT reactivate.
+    let s_cidx = quic::find_ep_conn_idx_by_id(ep_s.slot_idx, ep_s.generation, st_s.srv_cid);
+    assert(s_cidx >= 0);
+    let s_p1 = quic::mp_find_path_slot(quic::g_quic_ep_conns[s_cidx].conn.mp, 1);
+    assert(s_p1 >= 0);
+    let c_lcid = copy(quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].local_cid);
+    let p_chal: u8[8] = [0x99; 8];
+    var f_buf: u8[..64] = [];
+    assert(quic::encode_path_response_frame(saved_chal, f_buf));
+    assert(quic::encode_path_challenge_frame(p_chal, f_buf));
+    let pn_s = quic::g_quic_ep_conns[s_cidx].conn.mp.paths[s_p1].next_tx_pn;
+    quic::g_quic_ep_conns[s_cidx].conn.mp.paths[s_p1].next_tx_pn = pn_s + 1;
+    var r_hdr = quic::QuicHeader {
+        header_type:   quic::QuicHeaderType.OneRtt,
+        version:       rfc::QUIC_VERSION_1,
+        packet_number: pn_s,
+        ..
+    };
+    assert(r_hdr.dcid.try_set(c_lcid[..]));
+    var r_pkt: u8[..128] = [];
+    assert(quic::seal_packet(quic::g_quic_ep_conns[s_cidx].conn.tx_app_space, r_hdr, 2, f_buf[..], r_pkt, 1));
+    assert(quic::quic_endpoint_feed_datagram(ep_c, r_pkt[..], "127.0.0.10", 5211, now_ns));
+    drain_mp_events(ep_c, st_c, false);
+
+    let slot_after .= quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1];
+    assert(slot_after.lifecycle == quic::QuicMpPathLifecycle.Draining);
+    assert(!slot_after.validated && !slot_after.has_challenge && !slot_after.has_resp && st_c.opened_cnt == 0);
+
+    // Timeout drains and reclaims slot cleanly.
+    quic::quic_endpoint_on_timeout(ep_c, now_ns);
+    let drain_dl = quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].drain_deadline_ns;
+    assert(drain_dl > 0);
+    quic::quic_endpoint_on_timeout(ep_c, drain_dl + 1);
+    assert(!quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].active);
+    assert(quic::g_quic_ep_conns[c_cidx].conn.mp.paths[c_p1].lifecycle == quic::QuicMpPathLifecycle.Abandoned);
+}
+
 fn main() {
     test_multipath_tp_nonce_and_codecs();
     test_live_multipath_lifecycle_and_failover();
@@ -563,5 +632,6 @@ fn main() {
     test_mp_replay_after_eviction();
     test_mp_abandoned_extra_and_event_caps();
     test_mp_endpoint_spoof_and_abandon_flood();
+    test_mp_abandon_blocks_path_response_reactivation();
     print("CHECK_QUIC_MULTIPATH_OK\n");
 }

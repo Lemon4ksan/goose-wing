@@ -1016,13 +1016,10 @@ fn handle_mp_path_abandon_frame(conn: quic::QuicConnection&, frame: const quic::
             slot.abandon_event_pending = true;
         }
         slot.remote_abandoned = true;
-        slot.abandon_error = frame.error_code;
-        slot.has_peer_dcid = false;
-        slot.peer_dcid.clear();
         if !slot.local_abandoned {
-            slot.local_abandoned = true;
-            slot.abandon_tx_pending = true;
-            slot.lifecycle = quic::QuicMpPathLifecycle.Draining;
+            quic::mp_begin_slot_drain(slot, frame.error_code);
+        } else {
+            slot.abandon_error = frame.error_code;
         }
     }
     return quic::ProcessResult { handled: true, needs_ack: true };

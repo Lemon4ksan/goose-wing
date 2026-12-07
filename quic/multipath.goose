@@ -590,6 +590,7 @@ fn mp_apply_path_status(
     let p_idx = mp_ensure_path_slot(mp, path_id);
     guard p_idx >= 0 else { return false; }
     let slot .= mp.paths[p_idx];
+    guard !mp_is_slot_abandoned(slot) else { return false; }
     if slot.has_remote_status && seq_no <= slot.remote_status_seq {
         return false;
     }
@@ -601,4 +602,27 @@ fn mp_apply_path_status(
         slot.status_event_pending = true;
     }
     return changed;
+}
+
+inline fn mp_is_slot_abandoned(slot: const QuicMpPathSlot&) -> bool {
+    return slot.local_abandoned
+        || slot.remote_abandoned
+        || slot.lifecycle == QuicMpPathLifecycle.Draining
+        || slot.lifecycle == QuicMpPathLifecycle.Abandoned;
+}
+
+fn mp_begin_slot_drain(slot: QuicMpPathSlot&, err_code: u64) {
+    slot.abandon_error = err_code;
+    slot.local_abandoned = true;
+    slot.abandon_tx_pending = true;
+    slot.lifecycle = QuicMpPathLifecycle.Draining;
+    slot.has_peer_dcid = false;
+    slot.peer_dcid.clear();
+    slot.has_challenge = false;
+    slot.challenge_tx_pending = false;
+    slot.has_resp = false;
+    slot.status_tx_pending = false;
+    slot.status_event_pending = false;
+    core::secure_zeroize_slice(slot.challenge_data[..]);
+    core::secure_zeroize_slice(slot.resp_data[..]);
 }
