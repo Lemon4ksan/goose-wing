@@ -173,8 +173,9 @@ fn validate_zone_id(zone_id: const u8[:]) -> bool {
             idx += 1;
         } else if b == '%' {
             guard idx + 2 < total else { return false; }
-            let dec = decode_pct_byte(zone_id[idx + 1], zone_id[idx + 2]);
-            guard dec >= 0x20 && dec != 0x7F else { return false; }
+            let hi = hex_digit_to_val(zone_id[idx + 1]);
+            let lo = hex_digit_to_val(zone_id[idx + 2]);
+            guard hi >= 2 && lo >= 0 && !(hi == 7 && lo == 15) else { return false; }
             idx += 3;
         } else {
             return false;
@@ -396,7 +397,12 @@ fn parse_and_compress_ipv6<B>(raw_ipv6: const u8[:], out: B&) -> bool {
     // RFC 5952 Section 4: A Recommendation for IPv6 Text Representation - Canonical IPv6 text is at most 39 bytes.
     var formatted: u8[..40] = [];
     format_compressed_ipv6(pieces, formatted);
-    return out.try_append(formatted[..]);
+    let f = formatted[..];
+    guard out.len >= 0 && out.len <= out.cap && f.len >= 0 && f.len <= out.cap - out.len else {
+        return false;
+    }
+    out.append(f);
+    return true;
 }
 
 // Parses a text IPv6 literal into 16 big-endian octets (RFC 4291 Section 2.2).
@@ -619,15 +625,21 @@ fn cidr_contains_cidr(outer: const IpCidr&, inner: const IpCidr&) -> bool {
     return cidr_contains_ip(no, ni.addr);
 }
 
+inline fn set_ip_out<B>(src: const u8[:], out: B&) -> bool {
+    guard src.len >= 0 && src.len <= out.cap else {
+        out.clear();
+        return false;
+    }
+    out.clear();
+    out.append(src);
+    return true;
+}
+
 fn format_ipv4_octets<B>(octs: const u8[4]&, out: B&) -> bool {
     let packed = read_be_u32(octs[..], 0);
     var tmp: u8[..64] = [];
     format_ipv4_u32(packed, tmp);
-    if !out.try_set(tmp[..]) {
-        out.clear();
-        return false;
-    }
-    return true;
+    return set_ip_out(tmp[..], out);
 }
 
 fn format_ipv6_compressed<B>(octs: const u8[16]&, out: B&) -> bool {
@@ -637,11 +649,7 @@ fn format_ipv6_compressed<B>(octs: const u8[16]&, out: B&) -> bool {
     }
     var tmp: u8[..64] = [];
     format_compressed_ipv6(pieces, tmp);
-    if !out.try_set(tmp[..]) {
-        out.clear();
-        return false;
-    }
-    return true;
+    return set_ip_out(tmp[..], out);
 }
 
 fn format_ip_addr<B>(ip: const IpAddr&, out: B&) -> bool {
