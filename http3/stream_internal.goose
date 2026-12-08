@@ -24,7 +24,19 @@ namespace http3 = wing_http3;
 namespace rfc = wing_rfc;
 namespace wire = wing_wire;
 
-// ---- Outbound Extra Header Encoding ----------------------------------------
+// ---- Outbound Extra Header Encoding & Connection Failure Helpers ---------
+
+fn fail_h3_conn(conn: http3::Connection&, err: u64) -> u64 {
+    conn.state = http3::ConnState.Closed;
+    conn.error_code = err;
+    return err;
+}
+
+fn fail_h3_conn_release(conn: http3::Connection&, err: u64) -> u64 {
+    http3::qpack_release_all_blocked(conn.qpack_table);
+    http3::qpack_release_all_blocked(conn.qpack_dec_table);
+    return fail_h3_conn(conn, err);
+}
 
 enum H3ExtraHeaderRole {
     Headers,
@@ -142,24 +154,17 @@ fn validate_h3_trailers<F>(conn: http3::Connection&, fields: const F&) -> u64 {
         let fname = field.name[..];
         let fval = field.value[..];
         if fname.len > 0 && fname[0] == ':' {
-            conn.state = http3::ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-            return rfc::H3_ERR_GENERAL_PROTOCOL;
+            return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
         }
         if fname.eq_ascii_fold("content-length") ||
            fname.eq_ascii_fold("host") ||
            fname.eq_ascii_fold("trailer") ||
            fname.eq_ascii_fold("te") ||
            rfc::is_connection_specific_header(fname) ||
-           rfc::is_disallowed_trailer_field(fname) {
-            conn.state = http3::ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-            return rfc::H3_ERR_GENERAL_PROTOCOL;
-        }
-        if has_ctl_chars(fval) || is_forbidden_connection_header(fname, fval) {
-            conn.state = http3::ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-            return rfc::H3_ERR_GENERAL_PROTOCOL;
+           rfc::is_disallowed_trailer_field(fname) ||
+           has_ctl_chars(fval) ||
+           is_forbidden_connection_header(fname, fval) {
+            return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
         }
     }
     return rfc::H3_ERR_NO_ERROR;
@@ -193,8 +198,7 @@ fn validate_pseudo_authority(field: const http3::HeaderField&, counts: H3HeaderC
 
 fn validate_pseudo_path(field: const http3::HeaderField&, counts: H3HeaderCounts&) -> bool {
     counts.pseudo_path++;
-    guard counts.pseudo_path == 1 && is_valid_h3_path_bytes(field.value[..]) else { return false; }
-    return true;
+    return counts.pseudo_path == 1 && is_valid_h3_path_bytes(field.value[..]);
 }
 
 fn validate_pseudo_protocol(
@@ -218,25 +222,27 @@ inline fn apply_h3_pseudo_field(
     counts:   H3HeaderCounts&,
     auth_val: u8[..256]&,
 ) -> bool {
+    guard s_idx >= 0 && s_idx < conn.streams.len else { return false; }
+    let st .= conn.streams[s_idx];
     let fname = field.name[..];
     if fname == ":status" {
         let sc, ok_sc = validate_pseudo_status(field, counts);
         guard ok_sc else { return false; }
-        conn.streams[s_idx].status_code = sc;
+        st.status_code = sc;
         return true;
     }
     if fname == ":method" {
-        return validate_pseudo_method(field, counts) && conn.streams[s_idx].req_method.try_set(field.value[..]);
+        return validate_pseudo_method(field, counts) && st.req_method.try_set(field.value[..]);
     }
     if fname == ":scheme" {
         return validate_pseudo_scheme(field, counts);
     }
     if fname == ":authority" {
         return validate_pseudo_authority(field, counts, auth_val)
-            && conn.streams[s_idx].req_authority.try_set(field.value[..]);
+            && st.req_authority.try_set(field.value[..]);
     }
     if fname == ":path" {
-        return validate_pseudo_path(field, counts) && conn.streams[s_idx].req_path.try_set(field.value[..]);
+        return validate_pseudo_path(field, counts) && st.req_path.try_set(field.value[..]);
     }
     if fname == ":protocol" {
         let enable_proto = conn.role == http3::ConnRole.Server && conn.local_settings.enable_connect_protocol > 0;
@@ -253,21 +259,21 @@ fn process_h3_pseudo_field(
     auth_val: u8[..256]&,
 ) -> u64 {
     guard apply_h3_pseudo_field(conn, s_idx, field, counts, auth_val) else {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-        return rfc::H3_ERR_GENERAL_PROTOCOL;
+        return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
     return rfc::H3_ERR_NO_ERROR;
 }
 
 inline fn apply_h3_content_length(conn: http3::Connection&, s_idx: i32, fval: const u8[:]) -> bool {
+    guard s_idx >= 0 && s_idx < conn.streams.len else { return false; }
+    let st .= conn.streams[s_idx];
     let cl, ok_cl = fval.parse_i64_dec();
     let _, ok_u = fval.parse_u64_dec();
     guard ok_cl && ok_u else { return false; }
-    guard conn.streams[s_idx].content_length < 0 || conn.streams[s_idx].content_length == cl else {
+    guard st.content_length < 0 || st.content_length == cl else {
         return false;
     }
-    conn.streams[s_idx].content_length = cl;
+    st.content_length = cl;
     return true;
 }
 
@@ -278,29 +284,29 @@ fn process_h3_regular_field(
     counts:   H3HeaderCounts&,
     host_val: u8[..256]&,
 ) -> u64 {
+    guard s_idx >= 0 && s_idx < conn.streams.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    let st .= conn.streams[s_idx];
     let fname = field.name[..];
     let fval = field.value[..];
     if fname.eq_ascii_fold("host") {
         counts.host = core::add_sat_i64(counts.host, 1) as i32;
         guard counts.host == 1 && is_valid_authority_or_host(fval) && host_val.try_set(fval) else {
-            conn.state = http3::ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-            return rfc::H3_ERR_GENERAL_PROTOCOL;
+            return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
         }
         return rfc::H3_ERR_NO_ERROR;
     }
     if fname.eq_ascii_fold("content-length") {
         guard apply_h3_content_length(conn, s_idx, fval) else {
-            conn.state = http3::ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-            return rfc::H3_ERR_GENERAL_PROTOCOL;
+            return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
         }
         return rfc::H3_ERR_NO_ERROR;
     }
-    if fname.eq_ascii_fold("priority") && !conn.streams[s_idx].priority_updated && fval.trim_ascii_space().len > 0 {
+    if fname.eq_ascii_fold("priority") && !st.priority_updated && fval.trim_ascii_space().len > 0 {
         let parsed_p, ok_p = parse_h3_priority_field_value(fval, false);
         if ok_p {
-            conn.streams[s_idx].priority = parsed_p;
+            st.priority = parsed_p;
         }
     }
     return rfc::H3_ERR_NO_ERROR;
@@ -316,17 +322,13 @@ fn validate_single_h3_header(
     host_val:     u8[..256]&,
 ) -> u64 {
     if has_ctl_chars(field.value[..]) {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-        return rfc::H3_ERR_GENERAL_PROTOCOL;
+        return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
 
     let is_pseudo = field.name.len > 0 && field.name[0] == ':';
     if is_pseudo {
         guard !seen_regular else {
-            conn.state = http3::ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-            return rfc::H3_ERR_GENERAL_PROTOCOL;
+            return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
         }
         return process_h3_pseudo_field(conn, s_idx, field, counts, auth_val);
     }
@@ -334,9 +336,7 @@ fn validate_single_h3_header(
     seen_regular = true;
     if is_forbidden_connection_header(field.name[..], field.value[..])
         || (conn.role == http3::ConnRole.Client && field.name[..].eq_ascii_fold("te")) {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-        return rfc::H3_ERR_GENERAL_PROTOCOL;
+        return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
     return process_h3_regular_field(conn, s_idx, field, counts, host_val);
 }
@@ -411,9 +411,7 @@ fn validate_h3_push_promise_fields<F>(
             f, seen_regular, counts, req_method, req_path, auth_val, host_val,
         );
         guard ok else {
-            conn.state = http3::ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-            return rfc::H3_ERR_GENERAL_PROTOCOL;
+            return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
         }
     }
 
@@ -423,15 +421,13 @@ fn validate_h3_push_promise_fields<F>(
         counts.pseudo_status == 0 && counts.pseudo_protocol == 0;
     let bad_asterisk = req_path[..] == "*" && req_method[..] != "OPTIONS";
     guard ok_host && ok_req && !bad_asterisk else {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-        return rfc::H3_ERR_GENERAL_PROTOCOL;
+        return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
     return rfc::H3_ERR_NO_ERROR;
 }
 
 fn compute_header_fields_hash<F>(fields: const F&) -> u64 {
-    var h: u64 = 0xcbf29ce484222325;
+    var h = 0xcbf29ce484222325;
     for &f in fields {
         h = core::wyhash64(f.name[..], h ^ 0x9e3779b97f4a7c15);
         h = core::wyhash64(f.value[..], h ^ 0x517cc1b727220a95);
@@ -449,67 +445,61 @@ fn record_or_verify_promised_push<F>(
     for &rec in conn.promised_pushes {
         if rec.push_id == push_id {
             guard rec.field_hash == field_hash else {
-                conn.state = http3::ConnState.Closed;
-                conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-                return rfc::H3_ERR_GENERAL_PROTOCOL;
+                return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
             }
             return rfc::H3_ERR_NO_ERROR;
         }
     }
     let new_rec = PromisedPushRecord { push_id: push_id, field_hash: field_hash };
     guard conn.promised_pushes.try_push(new_rec) else {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_EXCESSIVE_LOAD;
-        return rfc::H3_ERR_EXCESSIVE_LOAD;
+        return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
     return rfc::H3_ERR_NO_ERROR;
 }
 
-fn handle_bidi_push_promise(conn: http3::Connection&, s_idx: i32, payload: const u8[:]) -> u64 {
-    // Clients MUST NOT send PUSH_PROMISE frames to servers
-    if conn.role == http3::ConnRole.Server {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_FRAME_UNEXPECTED;
-        return rfc::H3_ERR_FRAME_UNEXPECTED;
-    }
-    guard payload.len > 0 && s_idx >= 0 && s_idx < conn.streams.len else {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_FRAME_ERROR;
-        return rfc::H3_ERR_FRAME_ERROR;
-    }
-    let push_id, qpack_off, ok_p = rfc::decode_varint(payload, 0);
-    if !ok_p {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_FRAME_ERROR;
-        return rfc::H3_ERR_FRAME_ERROR;
-    }
-    // Push ID MUST NOT exceed advertised MAX_PUSH_ID (or any push if never advertised)
-    if !conn.max_push_id_sent || push_id > conn.max_push_id_advertised {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_ID_ERROR;
-        return rfc::H3_ERR_ID_ERROR;
-    }
-    let qpack_data = payload[(qpack_off as i64)..];
+// Decodes a QPACK field section from `qpack_data` into `decoded_fields` (RFC 9204 Section 4.5).
+//
+// Example:
+//   qpack_data = "\x00\x00\xd1", sid = 0 -> decoded_fields = [(":method", "GET")], returns QpackError.Ok
+fn decode_bidi_qpack_fields<F>(
+    conn:           http3::Connection&,
+    sid:            u64,
+    qpack_data:     const u8[:],
+    decoded_fields: F&,
+    is_push:        bool = false,
+    push_id:        u64  = 0,
+) -> http3::QpackError {
     var dec_tbl .= conn.qpack_table;
     if conn.local_qpack_enc_activated {
         dec_tbl .= conn.qpack_dec_table;
     }
-    var decoded_fields: http3::HeaderField[..128] = [];
-    let q_err = http3::decode_or_block_qpack_section(
-        dec_tbl,
-        conn.streams[s_idx].stream_id,
-        qpack_data,
-        decoded_fields,
-        conn.local_settings.max_field_section_size,
-        true,
-        push_id,
+    return http3::decode_or_block_qpack_section(
+        dec_tbl, sid, qpack_data, decoded_fields,
+        conn.local_settings.max_field_section_size, is_push, push_id,
     );
+}
+
+fn handle_bidi_push_promise(conn: http3::Connection&, s_idx: i32, payload: const u8[:]) -> u64 {
+    if conn.role == http3::ConnRole.Server {
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_UNEXPECTED);
+    }
+    guard payload.len > 0 && s_idx >= 0 && s_idx < conn.streams.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
+    }
+    let sid = conn.streams[s_idx].stream_id;
+    let push_id, qpack_off, ok_p = rfc::decode_varint(payload, 0);
+    guard ok_p else { return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR); }
+    if !conn.max_push_id_sent || push_id > conn.max_push_id_advertised {
+        return fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
+    }
+    let qoff = qpack_off as i64;
+    guard qoff >= 0 && qoff <= payload.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
+    }
+    var decoded_fields: http3::HeaderField[..128] = [];
+    let q_err = decode_bidi_qpack_fields(conn, sid, payload[qoff..], decoded_fields, true, push_id);
     if q_err != http3::QpackError.None && q_err != http3::QpackError.StreamBlocked {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED;
-        http3::qpack_release_all_blocked(conn.qpack_table);
-        http3::qpack_release_all_blocked(conn.qpack_dec_table);
-        return rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED;
+        return fail_h3_conn_release(conn, rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED);
     }
     if q_err == http3::QpackError.None {
         let v_err = validate_h3_push_promise_fields(conn, decoded_fields);
@@ -527,78 +517,61 @@ fn handle_bidi_push_promise(conn: http3::Connection&, s_idx: i32, payload: const
 fn store_bidi_trailers<F>(conn: http3::Connection&, s_idx: i32, decoded_fields: const F&) -> u64 {
     let t_err = validate_h3_trailers(conn, decoded_fields);
     guard t_err == rfc::H3_ERR_NO_ERROR else { return t_err; }
-    conn.streams[s_idx].trailers.clear();
+    guard s_idx >= 0 && s_idx < conn.streams.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    let st .= conn.streams[s_idx];
+    st.trailers.clear();
     for &f in decoded_fields {
-        guard http::append_header(conn.streams[s_idx].trailers, f.name[..], f.value[..]) else {
-            conn.state = http3::ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_EXCESSIVE_LOAD;
-            http3::qpack_release_all_blocked(conn.qpack_table);
-            http3::qpack_release_all_blocked(conn.qpack_dec_table);
-            return rfc::H3_ERR_EXCESSIVE_LOAD;
+        guard http::append_header(st.trailers, f.name[..], f.value[..]) else {
+            return fail_h3_conn_release(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
         }
     }
-    conn.streams[s_idx].trailers_received = true;
+    st.trailers_received = true;
     return rfc::H3_ERR_NO_ERROR;
 }
 
-fn handle_bidi_headers(
-    conn:    http3::Connection&,
-    s_idx:   i32,
-    payload: const u8[:],
-) -> u64 {
-    // RFC 9114 §4.1: Extra HEADERS frame after trailers is forbidden
-    if conn.streams[s_idx].trailers_received {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_FRAME_UNEXPECTED;
-        http3::qpack_release_all_blocked(conn.qpack_table);
-        http3::qpack_release_all_blocked(conn.qpack_dec_table);
-        return rfc::H3_ERR_FRAME_UNEXPECTED;
-    }
-
-    var dec_tbl .= conn.qpack_table;
-    if conn.local_qpack_enc_activated {
-        dec_tbl .= conn.qpack_dec_table;
-    }
-    var decoded_fields: http3::HeaderField[..128] = [];
-    let q_err = http3::decode_or_block_qpack_section(
-        dec_tbl,
-        conn.streams[s_idx].stream_id,
-        payload,
-        decoded_fields,
-        conn.local_settings.max_field_section_size,
-    );
-    if q_err == http3::QpackError.StreamBlocked {
-        return rfc::H3_ERR_NO_ERROR;
-    }
-    if q_err != http3::QpackError.None {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED;
-        http3::qpack_release_all_blocked(conn.qpack_table);
-        http3::qpack_release_all_blocked(conn.qpack_dec_table);
-        return rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED;
-    }
-
-    let is_trailer = conn.streams[s_idx].headers_received &&
-        (conn.role == http3::ConnRole.Server || conn.streams[s_idx].status_code >= 200);
-    if is_trailer {
-        return store_bidi_trailers(conn, s_idx, decoded_fields);
-    }
-
+fn store_bidi_headers<F>(conn: http3::Connection&, s_idx: i32, decoded_fields: const F&) -> u64 {
     let v_err = http3::validate_h3_headers(conn, s_idx, decoded_fields);
     guard v_err == rfc::H3_ERR_NO_ERROR else { return v_err; }
-    conn.streams[s_idx].headers.clear();
+    guard s_idx >= 0 && s_idx < conn.streams.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    let st .= conn.streams[s_idx];
+    st.headers.clear();
     for &f in decoded_fields {
         if f.name.len > 0 && f.name[0] != ':' {
-            guard http::append_header(conn.streams[s_idx].headers, f.name[..], f.value[..]) else {
-                conn.state = http3::ConnState.Closed;
-                conn.error_code = rfc::H3_ERR_EXCESSIVE_LOAD;
-                http3::qpack_release_all_blocked(conn.qpack_table);
-                http3::qpack_release_all_blocked(conn.qpack_dec_table);
-                return rfc::H3_ERR_EXCESSIVE_LOAD;
+            guard http::append_header(st.headers, f.name[..], f.value[..]) else {
+                return fail_h3_conn_release(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
             }
         }
     }
     return rfc::H3_ERR_NO_ERROR;
+}
+
+fn handle_bidi_headers(conn: http3::Connection&, s_idx: i32, payload: const u8[:]) -> u64 {
+    guard s_idx >= 0 && s_idx < conn.streams.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    // RFC 9114 §4.1: Extra HEADERS frame after trailers is forbidden
+    if conn.streams[s_idx].trailers_received {
+        return fail_h3_conn_release(conn, rfc::H3_ERR_FRAME_UNEXPECTED);
+    }
+    let sid = conn.streams[s_idx].stream_id;
+    var decoded_fields: http3::HeaderField[..128] = [];
+    let q_err = decode_bidi_qpack_fields(conn, sid, payload, decoded_fields);
+    if q_err == http3::QpackError.StreamBlocked { return rfc::H3_ERR_NO_ERROR; }
+    if q_err != http3::QpackError.None {
+        return fail_h3_conn_release(conn, rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED);
+    }
+    guard s_idx >= 0 && s_idx < conn.streams.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    let st .= conn.streams[s_idx];
+    if st.headers_received && (conn.role == http3::ConnRole.Server || st.status_code >= 200) {
+        return store_bidi_trailers(conn, s_idx, decoded_fields);
+    }
+    return store_bidi_headers(conn, s_idx, decoded_fields);
 }
 
 fn check_h3_empty_streak(conn: http3::Connection&, payload_len: u64) -> bool {
@@ -643,28 +616,20 @@ fn handle_bidi_data(
     payload:     const u8[:],
 ) -> u64 {
     guard check_h3_empty_streak(conn, payload_len) else {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_EXCESSIVE_LOAD;
-        return rfc::H3_ERR_EXCESSIVE_LOAD;
+        return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
 
     guard s_idx >= 0 && s_idx < conn.streams.len else {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-        return rfc::H3_ERR_GENERAL_PROTOCOL;
+        return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
 
     guard is_h3_data_allowed(conn.streams[s_idx]) else {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_FRAME_UNEXPECTED;
-        return rfc::H3_ERR_FRAME_UNEXPECTED;
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_UNEXPECTED);
     }
 
     let b_err = append_stream_body(conn.streams[s_idx], payload);
     guard b_err == rfc::H3_ERR_NO_ERROR else {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = b_err;
-        return b_err;
+        return fail_h3_conn(conn, b_err);
     }
     return rfc::H3_ERR_NO_ERROR;
 }
@@ -676,9 +641,7 @@ fn dispatch_bidi_stream_frame(
     payload: const u8[:],
 ) -> u64 {
     if !rfc::is_allowed_on_request_stream(hdr.frame_type) {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_FRAME_UNEXPECTED;
-        return rfc::H3_ERR_FRAME_UNEXPECTED;
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_UNEXPECTED);
     }
     if hdr.frame_type == rfc::H3_FRAME_PUSH_PROMISE {
         return handle_bidi_push_promise(conn, s_idx, payload);
@@ -693,27 +656,25 @@ fn dispatch_bidi_stream_frame(
 }
 
 inline fn buffer_partial_bidi_frame(conn: http3::Connection&, s_idx: i32, rem: const u8[:], fin: bool) -> u64 {
-    guard !fin && conn.streams[s_idx].rx_partial_buf.try_set(rem) else {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_FRAME_ERROR;
-        return rfc::H3_ERR_FRAME_ERROR;
+    guard !fin && s_idx >= 0 && s_idx < conn.streams.len && conn.streams[s_idx].rx_partial_buf.try_set(rem) else {
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
     }
     return rfc::H3_ERR_NO_ERROR;
 }
 
-inline fn prepend_partial_bidi_rx(
+inline fn prepend_partial_wire<B1, B2>(
     conn:     http3::Connection&,
-    s_idx:    i32,
-    data:     const u8[:],
-    work_buf: u8[..8192]&,
+    partial:  B1&,
+    incoming: const u8[:],
+    work_buf: B2&,
+    err_code: u64,
 ) -> bool {
-    guard conn.streams[s_idx].rx_partial_buf.len > 0 else { return true; }
-    guard work_buf.try_append(conn.streams[s_idx].rx_partial_buf[..]) && work_buf.try_append(data) else {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_FRAME_ERROR;
+    guard partial.len > 0 else { return true; }
+    guard work_buf.try_append(partial[..]) && work_buf.try_append(incoming) else {
+        let _ = fail_h3_conn(conn, err_code);
         return false;
     }
-    conn.streams[s_idx].rx_partial_buf.clear();
+    partial.clear();
     return true;
 }
 
@@ -723,75 +684,91 @@ inline fn prepend_partial_bidi_rx(
 // Example:
 //   buf = [0x00, 0x02, 'o', 'k'], offset = 0, fin = true
 //   returns: (H3_ERR_NO_ERROR, false), offset = 4
-inline fn step_bidi_stream_frame(
+fn step_bidi_stream_frame(
     conn:   http3::Connection&,
     s_idx:  i32,
     buf:    const u8[:],
-    offset: u64&,
+    offset: i64&,
     fin:    bool,
 ) -> u64, bool {
     let frame_start = offset;
-    let hdr, ok_hdr = http3::parse_frame_header(buf, offset);
+    guard frame_start >= 0 && frame_start <= buf.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
+    }
+    var u_off = frame_start as u64;
+    let hdr, ok_hdr = http3::parse_frame_header(buf, u_off);
     if !ok_hdr {
-        let rem = buf[(frame_start as i64)..];
+        let rem = buf[frame_start..];
         guard rem.len < 16 else {
-            conn.state = http3::ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_FRAME_ERROR;
-            return rfc::H3_ERR_FRAME_ERROR, true;
+            return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
         }
         return buffer_partial_bidi_frame(conn, s_idx, rem, fin), true;
     }
     if !rfc::is_allowed_on_request_stream(hdr.frame_type) {
-        conn.state = http3::ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_FRAME_UNEXPECTED;
-        return rfc::H3_ERR_FRAME_UNEXPECTED, true;
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_UNEXPECTED), true;
     }
-    offset = core::add_sat_u64(offset, hdr.header_len);
-    let end_off = core::add_sat_u64(offset, hdr.payload_len);
-    if end_off > (buf.len as u64) {
+    let h_len = hdr.header_len as i64;
+    let p_len = hdr.payload_len as i64;
+    let pay_off = frame_start + h_len;
+    let end_off = pay_off + p_len;
+    guard hdr.header_len <= 16 && hdr.payload_len <= (buf.len as u64) && h_len >= 0 && p_len >= 0 &&
+          pay_off >= frame_start && end_off >= pay_off && end_off <= buf.len else {
         guard core::add_sat_u64(hdr.header_len, hdr.payload_len) <= 4096 else {
-            conn.state = http3::ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_FRAME_ERROR;
-            return rfc::H3_ERR_FRAME_ERROR, true;
+            return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
         }
-        return buffer_partial_bidi_frame(conn, s_idx, buf[(frame_start as i64)..], fin), true;
+        return buffer_partial_bidi_frame(conn, s_idx, buf[frame_start..], fin), true;
     }
-    let payload = buf[(offset as i64)..(end_off as i64)];
+    let payload = buf[pay_off..end_off];
     offset = end_off;
     let f_err = dispatch_bidi_stream_frame(conn, s_idx, hdr, payload);
     return f_err, f_err != rfc::H3_ERR_NO_ERROR;
 }
 
+// Consumes one HTTP/3 frame from `buf[offset..]` or buffers partial wire bytes when incomplete.
+//
+// Example:
+//   buf = "\x00\x01a", offset = 0, fin = true -> offset = 3, returns (H3_ERR_NO_ERROR, false)
+fn step_bidi_frame_or_blocked(
+    conn:   http3::Connection&,
+    s_idx:  i32,
+    buf:    const u8[:],
+    offset: i64&,
+    fin:    bool,
+) -> u64, bool {
+    let cur = offset;
+    guard s_idx >= 0 && s_idx < conn.streams.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL), true;
+    }
+    guard cur >= 0 && cur <= buf.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
+    }
+    var dec_tbl .= conn.qpack_table;
+    if conn.local_qpack_enc_activated {
+        dec_tbl .= conn.qpack_dec_table;
+    }
+    if http3::qpack_is_stream_blocked(dec_tbl, conn.streams[s_idx].stream_id) {
+        guard conn.streams[s_idx].blocked_wire.try_append(buf[cur..]) else {
+            return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD), true;
+        }
+        return rfc::H3_ERR_NO_ERROR, true;
+    }
+    return step_bidi_stream_frame(conn, s_idx, buf, offset, fin);
+}
+
 // RFC 9204 Section 2.2.1: Blocked Decoding - Wait for Required Insert Count entries before processing remaining frames on the blocked stream.
-fn handle_bidi_stream_frames(
-    conn:  http3::Connection&,
-    s_idx: i32,
-    data:  const u8[:],
-    fin:   bool = true,
-) -> u64 {
+fn handle_bidi_stream_frames(conn: http3::Connection&, s_idx: i32, data: const u8[:], fin: bool = true) -> u64 {
     var work_buf: u8[..8192] = [];
-    guard prepend_partial_bidi_rx(conn, s_idx, data, work_buf) else {
+    guard s_idx >= 0 && s_idx < conn.streams.len && prepend_partial_wire(
+        conn, conn.streams[s_idx].rx_partial_buf, data, work_buf, rfc::H3_ERR_FRAME_ERROR,
+    ) else {
         return rfc::H3_ERR_FRAME_ERROR;
     }
     let buf = if work_buf.len > 0 { work_buf[..] } else { data };
-    var offset: u64 = 0;
-    while offset < (buf.len as u64) {
-        var dec_tbl .= conn.qpack_table;
-        if conn.local_qpack_enc_activated {
-            dec_tbl .= conn.qpack_dec_table;
-        }
-        if http3::qpack_is_stream_blocked(dec_tbl, conn.streams[s_idx].stream_id) {
-            guard conn.streams[s_idx].blocked_wire.try_append(buf[(offset as i64)..]) else {
-                conn.state = http3::ConnState.Closed;
-                conn.error_code = rfc::H3_ERR_EXCESSIVE_LOAD;
-                return rfc::H3_ERR_EXCESSIVE_LOAD;
-            }
-            return rfc::H3_ERR_NO_ERROR;
-        }
-        let step_err, done = step_bidi_stream_frame(conn, s_idx, buf, offset, fin);
-        if done {
-            return step_err;
-        }
+    var offset = 0;
+    for _ in buf.len {
+        if offset >= buf.len { break; }
+        let step_err, done = step_bidi_frame_or_blocked(conn, s_idx, buf, offset, fin);
+        if done { return step_err; }
     }
     return rfc::H3_ERR_NO_ERROR;
 }

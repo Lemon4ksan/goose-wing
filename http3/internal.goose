@@ -180,19 +180,21 @@ fn qpack_alloc_blocked_buf(data: const u8[:]) -> i32, bool {
 
 fn qpack_free_blocked_buf(slot_id: i32) {
     let idx = slot_id as i64;
-    if idx >= 0 && idx < g_qpack_blocked_bufs.len && idx < g_qpack_blocked_used.len {
-        if g_qpack_blocked_bufs[idx].len > 0 {
-            core::secure_zeroize_slice(g_qpack_blocked_bufs[idx][..]);
-            g_qpack_blocked_bufs[idx].clear();
-        }
-        g_qpack_blocked_used[idx] = false;
+    guard idx >= 0 && idx < g_qpack_blocked_bufs.len && idx < g_qpack_blocked_used.len else { return; }
+    let buf .= g_qpack_blocked_bufs[idx];
+    if buf.len > 0 {
+        core::secure_zeroize_slice(buf[..]);
     }
+    buf.clear();
+    g_qpack_blocked_used[idx] = false;
 }
 
 inline fn qpack_blocked_entry_data(entry: const BlockedStreamEntry&) -> const u8[:] {
     let idx = entry.data_slot as i64;
     guard idx >= 0 && idx < g_qpack_blocked_bufs.len else { return ""; }
-    return g_qpack_blocked_bufs[idx][..];
+    let buf .= g_qpack_blocked_bufs[idx];
+    guard buf.len <= buf.cap else { return ""; }
+    return buf[..buf.len];
 }
 
 struct UnackedSection {

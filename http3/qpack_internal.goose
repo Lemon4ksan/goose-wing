@@ -19,97 +19,102 @@ namespace rfc = wing_rfc;
 
 // ---- Dynamic Table Arena & Eviction ----------------------------------------
 
+fn shift_arena_slice(arena: u8[16384]&, dst_off: i64, src_off: i64, n: i64) {
+    let dst_end = dst_off + n;
+    let src_end = src_off + n;
+    guard dst_off >= 0 && src_off >= 0 && n > 0 && dst_off < src_off &&
+          dst_off <= dst_end && dst_end <= 16384 && src_off <= src_end && src_end <= 16384 else {
+        return;
+    }
+    if dst_end <= src_off {
+        arena[dst_off..dst_end].copy_from(arena[src_off..src_end]);
+        return;
+    }
+    for j in n {
+        let di = dst_off + j;
+        let si = src_off + j;
+        guard di >= 0 && di < 16384 && si >= 0 && si < 16384 else { break; }
+        arena[di] = arena[si];
+    }
+}
+
 // Compacts dynamic table arena in place (monotonic left-shift, zero scratch buffer).
 fn qpack_compact_arena(tbl: http3::QpackTable&) {
-    var new_pos: u32 = 0;
+    var new_pos: i64 = 0;
     for &e in tbl.entries {
-        let n_len = e.name_len as u32;
-        let v_len = e.val_len as u32;
-        let old_n_off = e.name_off as i64;
-        let old_v_off = e.val_off as i64;
-        let new_pos_i = new_pos as i64;
-
-        if new_pos_i < old_n_off {
-            for j in (n_len as i64) {
-                let dst_i = core::add_sat_i64(new_pos_i, j);
-                let src_i = core::add_sat_i64(old_n_off, j);
-                tbl.arena[dst_i] = tbl.arena[src_i];
-            }
-        }
-        e.name_off = new_pos;
-        new_pos = core::add_sat_u32(new_pos, n_len);
-
-        let next_pos_i = new_pos as i64;
-        if next_pos_i < old_v_off {
-            for j in (v_len as i64) {
-                let dst_i = core::add_sat_i64(next_pos_i, j);
-                let src_i = core::add_sat_i64(old_v_off, j);
-                tbl.arena[dst_i] = tbl.arena[src_i];
-            }
-        }
-        e.val_off = new_pos;
-        new_pos = core::add_sat_u32(new_pos, v_len);
+        let n_len = e.name_len as i64;
+        let v_len = e.val_len as i64;
+        let old_n = e.name_off as i64;
+        let old_v = e.val_off as i64;
+        shift_arena_slice(tbl.arena, new_pos, old_n, n_len);
+        e.name_off = new_pos as u32;
+        new_pos += n_len;
+        shift_arena_slice(tbl.arena, new_pos, old_v, v_len);
+        e.val_off = new_pos as u32;
+        new_pos += v_len;
     }
-    tbl.arena_write_pos = new_pos;
+    tbl.arena_write_pos = new_pos as u32;
 }
 
 // Simulates evicting oldest entries until `sim_used <= target_bytes` without mutating `tbl`.
 // Returns `(evict_count, surviving_raw_bytes, ok)`.
-fn qpack_plan_eviction(tbl: const http3::QpackTable&, target_bytes: u64) -> i64, u32, bool {
+fn qpack_plan_eviction(tbl: const http3::QpackTable&, target_bytes: u64) -> i64, u32, u64, bool {
     var sim_used = tbl.used_bytes;
-    var evict_cnt: i64 = 0;
-    while evict_cnt < tbl.entries.len && sim_used > target_bytes {
-        let ent .= tbl.entries[evict_cnt];
-        if ent.ref_count > 0 {
-            return 0, 0, false;
+    var evict_cnt:     i64 = 0;
+    var surviving_raw: i64 = 0;
+    for &ent in tbl.entries {
+        if sim_used > target_bytes {
+            if ent.ref_count > 0 { return 0, 0, 0, false; }
+            let cost = qpack_entry_cost(ent.name_len, ent.val_len);
+            sim_used = if sim_used >= cost { sim_used - cost } else { 0 };
+            evict_cnt += 1;
+        } else {
+            surviving_raw += ent.name_len + ent.val_len;
         }
-        let cost = qpack_entry_cost(ent.name_len, ent.val_len);
-        sim_used = core::sub_sat_u64(sim_used, cost);
-        evict_cnt += 1;
     }
-    guard sim_used <= target_bytes else { return 0, 0, false; }
-    var surviving_raw: u32 = 0;
-    for j in evict_cnt..tbl.entries.len {
-        let ent .= tbl.entries[j];
-        let pair_raw = core::add_sat_u32(ent.name_len, ent.val_len);
-        surviving_raw = core::add_sat_u32(surviving_raw, pair_raw);
-    }
-    return evict_cnt, surviving_raw, true;
+    guard sim_used <= target_bytes else { return 0, 0, 0, false; }
+    return evict_cnt, min(surviving_raw, 0xFFFFFFFF) as u32, sim_used, true;
 }
 
-// Evicts entries from the dynamic table until used_bytes <= target_bytes atomically.
-// Returns false if an eviction barrier (referenced entry) prevents eviction, leaving `tbl` untouched.
-fn qpack_evict_until(tbl: http3::QpackTable&, target_bytes: u64) -> bool {
-    let evict_cnt, _, ok = qpack_plan_eviction(tbl, target_bytes);
-    guard ok else { return false; }
-    for _ in evict_cnt {
-        let oldest .= tbl.entries[0];
-        let cost = qpack_entry_cost(oldest.name_len, oldest.val_len);
-        tbl.used_bytes = core::sub_sat_u64(tbl.used_bytes, cost);
-        tbl.entries.remove_at(0);
+fn qpack_apply_eviction(tbl: http3::QpackTable&, evict_cnt: i64, new_used: u64) {
+    tbl.used_bytes = new_used;
+    let n = tbl.entries.len;
+    if evict_cnt > 0 && evict_cnt <= n {
+        let keep = n - evict_cnt;
+        for i in keep {
+            let src_i = i + evict_cnt;
+            guard src_i >= 0 && src_i < n else { break; }
+            tbl.entries[i] = tbl.entries[src_i];
+        }
+        tbl.entries.resize(keep);
     }
     tbl.draining_index = if tbl.entries.len > 0 { tbl.entries[0].abs_index } else { tbl.insert_count };
     if tbl.entries.len == 0 {
         tbl.arena_write_pos = 0;
     }
+}
+
+// Evicts entries from the dynamic table until used_bytes <= target_bytes atomically.
+// Returns false if an eviction barrier (referenced entry) prevents eviction, leaving `tbl` untouched.
+fn qpack_evict_until(tbl: http3::QpackTable&, target_bytes: u64) -> bool {
+    let evict_cnt, _, new_used, ok = qpack_plan_eviction(tbl, target_bytes);
+    guard ok else { return false; }
+    qpack_apply_eviction(tbl, evict_cnt, new_used);
     return true;
 }
 
 fn copy_to_arena(tbl: http3::QpackTable&, name: const u8[:], val: const u8[:]) -> u32, u32 {
-    let n_off = tbl.arena_write_pos;
-    let n_off_i = n_off as i64;
-    for i in name.len {
-        tbl.arena[n_off_i + i] = name[i];
+    let n_off_i = tbl.arena_write_pos as i64;
+    let v_off_i = n_off_i + name.len;
+    let end_i = v_off_i + val.len;
+    guard n_off_i >= 0 && name.len >= 0 && val.len >= 0 &&
+          n_off_i <= v_off_i && v_off_i <= end_i && end_i <= 16384 else {
+        return 0, 0;
     }
-    tbl.arena_write_pos += name.len as u32;
-
-    let v_off = tbl.arena_write_pos;
-    let v_off_i = v_off as i64;
-    for i in val.len {
-        tbl.arena[v_off_i + i] = val[i];
-    }
-    tbl.arena_write_pos += val.len as u32;
-    return n_off, v_off;
+    tbl.arena[n_off_i..v_off_i].copy_from(name);
+    tbl.arena[v_off_i..end_i].copy_from(val);
+    tbl.arena_write_pos = end_i as u32;
+    return n_off_i as u32, v_off_i as u32;
 }
 
 inline fn ensure_arena_capacity(tbl: http3::QpackTable&, raw_len: u32) -> bool {
@@ -127,12 +132,12 @@ inline fn validate_literal_inputs(name: const u8[:], val: const u8[:]) -> bool {
 inline fn prepare_table_for_entry(tbl: http3::QpackTable&, cost: u64, raw_len: u32) -> bool {
     guard cost <= tbl.capacity_bytes else { return false; }
     let target = core::sub_sat_u64(tbl.capacity_bytes, cost);
-    let evict_cnt, surviving_raw, can_evict = qpack_plan_eviction(tbl, target);
+    let evict_cnt, surviving_raw, new_used, can_evict = qpack_plan_eviction(tbl, target);
     guard can_evict else { return false; }
     let remaining_entries = core::sub_sat_i64(tbl.entries.len, evict_cnt);
     guard remaining_entries < tbl.entries.cap else { return false; }
     guard core::add_sat_u32(surviving_raw, raw_len) <= 16384 else { return false; }
-    guard qpack_evict_until(tbl, target) else { return false; }
+    qpack_apply_eviction(tbl, evict_cnt, new_used);
     return ensure_arena_capacity(tbl, raw_len);
 }
 
@@ -167,15 +172,21 @@ inline fn release_section_refs(tbl: http3::QpackTable&, refs: const u64[:]) {
 }
 
 inline fn release_and_remove_unacked(tbl: http3::QpackTable&, stream_id: u64) {
-    var u_idx = 0;
-    while u_idx < tbl.unacked_sections.len {
-        if tbl.unacked_sections[u_idx].stream_id == stream_id {
-            release_section_refs(tbl, tbl.unacked_sections[u_idx].ref_entries[..]);
-            tbl.unacked_sections.remove_at(u_idx);
-            continue;
+    var w = 0;
+    let n = tbl.unacked_sections.len;
+    for i in n {
+        guard i < tbl.unacked_sections.len && w < tbl.unacked_sections.len else { break; }
+        let sec = tbl.unacked_sections[i];
+        if sec.stream_id == stream_id {
+            release_section_refs(tbl, sec.ref_entries[..]);
+        } else {
+            if w != i {
+                tbl.unacked_sections[w] = sec;
+            }
+            w++;
         }
-        u_idx++;
     }
+    tbl.unacked_sections.resize(w);
 }
 
 // RFC 9204 Section 2.1.2: Blocked Streams - SETTINGS_QPACK_BLOCKED_STREAMS bounds distinct blocked streams.
@@ -196,6 +207,128 @@ checkfree fn clear_h3_pseudo_headers(pseudo: http3::PseudoHeaders&, preserve_is_
     pseudo = http3::PseudoHeaders { is_trailer: keep_trailer, .. };
 }
 
+fn resolve_qpack_dyn_abs(
+    base:         u64,
+    ric:          u64,
+    rel_idx:      u64,
+    is_post_base: bool,
+) -> u64, bool {
+    if is_post_base {
+        guard (0xFFFFFFFFFFFFFFFF - base) >= rel_idx else { return 0, false; }
+        let abs_idx = base + rel_idx;
+        return abs_idx, abs_idx < ric;
+    }
+    guard base > rel_idx else { return 0, false; }
+    let abs_idx = base - rel_idx - 1;
+    return abs_idx, abs_idx < ric;
+}
+
+fn read_qpack_val_into<B>(
+    src:     const u8[:],
+    off:     u64,
+    val_buf: B&,
+    max_val: i64,
+) -> u64, bool {
+    if val_buf.len > 0 {
+        core::secure_zeroize_slice(val_buf[..]);
+        val_buf.clear();
+    }
+    let next_off, ok = http3::decode_qpack_string(src, off, 7, val_buf);
+    return next_off, ok && val_buf.len <= max_val;
+}
+
+// Resolves an Indexed or Post-Base Indexed QPACK field line (RFC 9204 Section 4.5.2/4.5.3).
+//
+// Example:
+//   src = "\xd1" (static index 17 ':method: GET'), idx_u = 0 -> ":method", "GET", next_off = 1, ok = true
+fn resolve_qpack_indexed(
+    tbl:   const http3::QpackTable&,
+    src:   const u8[:],
+    idx_u: u64,
+    b:     u8,
+    base:  u64,
+    ric:   u64,
+) -> const u8[:], const u8[:], u64, bool, u64, bool {
+    let is_post = (b & 0x80) == 0;
+    let tbl_idx, next_off, ok = http3::qpack_decode_int(src, idx_u, if is_post { 4 } else { 6 });
+    guard ok else { return "", "", 0, false, 0, false; }
+    if !is_post && (b & 0x40) != 0 {
+        let s_ent, s_ok = http3::get_qpack_static_field(tbl_idx);
+        guard s_ok else { return "", "", 0, false, 0, false; }
+        return s_ent.name, s_ent.val, 0, false, next_off, true;
+    }
+    let abs_idx, ok_abs = resolve_qpack_dyn_abs(base, ric, tbl_idx, is_post);
+    guard ok_abs else { return "", "", 0, false, 0, false; }
+    let n, v, ok_l = http3::qpack_lookup_absolute(tbl, abs_idx);
+    guard ok_l else { return "", "", 0, false, 0, false; }
+    return n, v, abs_idx, true, next_off, true;
+}
+
+// Resolves a Literal Field Line With Name Reference (RFC 9204 Section 4.5.4/4.5.5).
+//
+// Example:
+//   src = "\x50\x03GET" (static name index 0 ':authority', val "GET"), idx_u = 0 -> ok = true
+fn resolve_qpack_literal_name_ref<B>(
+    tbl:     const http3::QpackTable&,
+    src:     const u8[:],
+    idx_u:   u64,
+    b:       u8,
+    base:    u64,
+    ric:     u64,
+    val_buf: B&,
+    max_val: i64,
+) -> const u8[:], const u8[:], bool, u64, bool, u64, bool {
+    let is_post = (b & 0xC0) == 0;
+    let never_idx = if is_post { (b & 0x08) != 0 } else { (b & 0x20) != 0 };
+    let name_idx, vstart, ok_i = http3::qpack_decode_int(src, idx_u, if is_post { 3 } else { 4 });
+    guard ok_i else { return "", "", false, 0, false, 0, false; }
+    let noff, ok_v = read_qpack_val_into(src, vstart, val_buf, max_val);
+    guard ok_v else { return "", "", false, 0, false, 0, false; }
+    if !is_post && (b & 0x10) != 0 {
+        let s_ent, s_ok = http3::get_qpack_static_field(name_idx);
+        guard s_ok else { return "", "", false, 0, false, 0, false; }
+        return s_ent.name, val_buf[..], never_idx, 0, false, noff, true;
+    }
+    let abs_idx, ok_abs = resolve_qpack_dyn_abs(base, ric, name_idx, is_post);
+    guard ok_abs else { return "", "", false, 0, false, 0, false; }
+    let d_name, ok_dn = qpack_lookup_name_absolute(tbl, abs_idx);
+    guard ok_dn else { return "", "", false, 0, false, 0, false; }
+    return d_name, val_buf[..], never_idx, abs_idx, true, noff, true;
+}
+
+// Decodes one QPACK field line into `(name, val, never_idx, dyn_abs, dyn_used, next_off, ok)`.
+//
+// Example:
+//   src = "\xd1", idx = 0, base = 0, ric = 0 -> ":method", "GET", false, 0, false, 1, true
+fn resolve_qpack_field_line<B>(
+    tbl:      const http3::QpackTable&,
+    src:      const u8[:],
+    idx:      i64,
+    base:     u64,
+    ric:      u64,
+    name_buf: u8[..256]&,
+    val_buf:  B&,
+    max_val:  i64,
+) -> const u8[:], const u8[:], bool, u64, bool, u64, bool {
+    guard idx >= 0 && idx < src.len else { return "", "", false, 0, false, 0, false; }
+    let idx_u = idx as u64;
+    let b = src[idx];
+    if (b & 0x80) != 0 || (b & 0xF0) == 0x10 {
+        let n, v, da, du, noff, ok = resolve_qpack_indexed(tbl, src, idx_u, b, base, ric);
+        return n, v, false, da, du, noff, ok;
+    }
+    if (b & 0xC0) == 0x40 || (b & 0xF0) == 0x00 {
+        return resolve_qpack_literal_name_ref(tbl, src, idx_u, b, base, ric, val_buf, max_val);
+    }
+    guard (b & 0xE0) == 0x20 else { return "", "", false, 0, false, 0, false; }
+    name_buf.clear();
+    let vstart, ok_n = http3::decode_qpack_string(src, idx_u, 3, name_buf);
+    guard ok_n else { return "", "", false, 0, false, 0, false; }
+    let noff, ok_v = read_qpack_val_into(src, vstart, val_buf, max_val);
+    guard ok_v else { return "", "", false, 0, false, 0, false; }
+    return name_buf[..], val_buf[..], (b & 0x10) != 0, 0, false, noff, true;
+}
+
 // Decodes a single QPACK field line representation.
 //
 // Example:
@@ -204,7 +337,7 @@ checkfree fn clear_h3_pseudo_headers(pseudo: http3::PseudoHeaders&, preserve_is_
 fn decode_qpack_field_line<F>(
     tbl:              const http3::QpackTable&,
     src:              const u8[:],
-    idx:              u64&,
+    idx:              i64&,
     base:             u64,
     ric:              u64,
     budget:           u64&,
@@ -212,129 +345,19 @@ fn decode_qpack_field_line<F>(
     max_dyn_abs_used: u64&,
     used_any_dyn:     bool&,
 ) -> http3::QpackError {
-    let saved_idx = idx;
-    var committed = false;
-    defer if !committed { idx = saved_idx; };
-
-    let b = src[idx];
-
-    // Case A: Indexed Field Line: 1Txxxxxx (6-bit prefix)
-    if (b & 0x80) != 0 {
-        let is_static = (b & 0x40) != 0;
-        let tbl_idx, next_off, ok = http3::qpack_decode_int(src, idx, 6);
-        guard ok else { return http3::QpackError.DecompressionFailed; }
-
-        if is_static {
-            let s_ent, s_ok = http3::get_qpack_static_field(tbl_idx);
-            guard s_ok else { return http3::QpackError.DecompressionFailed; }
-            let err = http3::emit_field_checked(out_fields, budget, s_ent.name, s_ent.val, false);
-            guard err == http3::QpackError.None else { return err; }
-        } else {
-            guard base > tbl_idx else { return http3::QpackError.DecompressionFailed; }
-            let abs_idx = base - tbl_idx - 1;
-            guard abs_idx < ric else { return http3::QpackError.DecompressionFailed; } // RFC 9204 §4.5.2
-            let n, v, ok_l = http3::qpack_lookup_absolute(tbl, abs_idx);
-            guard ok_l else { return http3::QpackError.DecompressionFailed; }
-            let err = http3::emit_field_checked(out_fields, budget, n, v, false);
-            guard err == http3::QpackError.None else { return err; }
-            record_dynamic_abs_used(abs_idx, max_dyn_abs_used, used_any_dyn);
-        }
-        idx = next_off;
-        committed = true;
-        return http3::QpackError.None;
+    var name_buf: u8[..256]  = [];
+    var val_buf:  u8[..4096] = [];
+    let n, v, never_idx, dyn_abs, dyn_used, next_off, ok = resolve_qpack_field_line(
+        tbl, src, idx, base, ric, name_buf, val_buf, 4096,
+    );
+    guard ok else { return http3::QpackError.DecompressionFailed; }
+    let err = http3::emit_field_checked(out_fields, budget, n, v, never_idx);
+    guard err == http3::QpackError.None else { return err; }
+    if dyn_used {
+        record_dynamic_abs_used(dyn_abs, max_dyn_abs_used, used_any_dyn);
     }
-
-    // Case B: Indexed Field Line With Post-Base Index: 0001xxxx (4-bit prefix)
-    if (b & 0xF0) == 0x10 {
-        let post_idx, next_off, ok = http3::qpack_decode_int(src, idx, 4);
-        guard ok else { return http3::QpackError.DecompressionFailed; }
-        guard (0xFFFFFFFFFFFFFFFF - base) >= post_idx else { return http3::QpackError.DecompressionFailed; }
-        let abs_idx = base + post_idx;
-        guard abs_idx < ric else { return http3::QpackError.DecompressionFailed; } // RFC 9204 §4.5.3
-        let n, v, ok_l = http3::qpack_lookup_absolute(tbl, abs_idx);
-        guard ok_l else { return http3::QpackError.DecompressionFailed; }
-        let err = http3::emit_field_checked(out_fields, budget, n, v, false);
-        guard err == http3::QpackError.None else { return err; }
-        record_dynamic_abs_used(abs_idx, max_dyn_abs_used, used_any_dyn);
-        idx = next_off;
-        committed = true;
-        return http3::QpackError.None;
-    }
-
-    // Case C: Literal Field Line With Name Reference: 01NTxxxx (4-bit prefix)
-    if (b & 0xC0) == 0x40 {
-        let is_never_index = (b & 0x20) != 0;
-        let is_static = (b & 0x10) != 0;
-        let name_idx, val_start, ok_idx = http3::qpack_decode_int(src, idx, 4);
-        guard ok_idx else { return http3::QpackError.DecompressionFailed; }
-
-        var v: u8[..4096] = [];
-        let next_off, ok_val = http3::decode_qpack_string(src, val_start, 7, v);
-        guard ok_val else { return http3::QpackError.DecompressionFailed; }
-
-        if is_static {
-            let s_ent, s_ok = http3::get_qpack_static_field(name_idx);
-            guard s_ok else { return http3::QpackError.DecompressionFailed; }
-            let err = http3::emit_field_checked(out_fields, budget, s_ent.name, v[..], is_never_index);
-            guard err == http3::QpackError.None else { return err; }
-        } else {
-            guard base > name_idx else { return http3::QpackError.DecompressionFailed; }
-            let abs_idx = base - name_idx - 1;
-            guard abs_idx < ric else { return http3::QpackError.DecompressionFailed; }
-            let d_name, ok_dn = qpack_lookup_name_absolute(tbl, abs_idx);
-            guard ok_dn else { return http3::QpackError.DecompressionFailed; }
-            let err = http3::emit_field_checked(out_fields, budget, d_name, v[..], is_never_index);
-            guard err == http3::QpackError.None else { return err; }
-            record_dynamic_abs_used(abs_idx, max_dyn_abs_used, used_any_dyn);
-        }
-        idx = next_off;
-        committed = true;
-        return http3::QpackError.None;
-    }
-
-    // Case D: Literal Field Line With Post-Base Name Reference: 0000Nxxx (3-bit prefix)
-    if (b & 0xF0) == 0x00 {
-        let is_never_index = (b & 0x08) != 0;
-        let post_name_idx, val_start, ok_idx = http3::qpack_decode_int(src, idx, 3);
-        guard ok_idx else { return http3::QpackError.DecompressionFailed; }
-        guard (0xFFFFFFFFFFFFFFFF - base) >= post_name_idx else { return http3::QpackError.DecompressionFailed; }
-        let abs_idx = base + post_name_idx;
-        guard abs_idx < ric else { return http3::QpackError.DecompressionFailed; }
-
-        let n, ok_dn = qpack_lookup_name_absolute(tbl, abs_idx);
-        guard ok_dn else { return http3::QpackError.DecompressionFailed; }
-        record_dynamic_abs_used(abs_idx, max_dyn_abs_used, used_any_dyn);
-
-        var v: u8[..4096] = [];
-        let next_off, ok_val = http3::decode_qpack_string(src, val_start, 7, v);
-        guard ok_val else { return http3::QpackError.DecompressionFailed; }
-
-        let err = http3::emit_field_checked(out_fields, budget, n, v[..], is_never_index);
-        guard err == http3::QpackError.None else { return err; }
-        idx = next_off;
-        committed = true;
-        return http3::QpackError.None;
-    }
-
-    // Case E: Literal Field Line With Literal Name: 001NHxxx (3-bit prefix name)
-    if (b & 0xE0) == 0x20 {
-        let is_never_index = (b & 0x10) != 0;
-        var n: u8[..256] = [];
-        let val_start, ok_name = http3::decode_qpack_string(src, idx, 3, n);
-        guard ok_name else { return http3::QpackError.DecompressionFailed; }
-
-        var v: u8[..4096] = [];
-        let next_off, ok_val = http3::decode_qpack_string(src, val_start, 7, v);
-        guard ok_val else { return http3::QpackError.DecompressionFailed; }
-
-        let err = http3::emit_field_checked(out_fields, budget, n[..], v[..], is_never_index);
-        guard err == http3::QpackError.None else { return err; }
-        idx = next_off;
-        committed = true;
-        return http3::QpackError.None;
-    }
-
-    return http3::QpackError.DecompressionFailed;
+    idx = next_off as i64;
+    return http3::QpackError.None;
 }
 
 fn emit_qpack_pseudo_field(
@@ -487,7 +510,7 @@ fn emit_qpack_field_to_map(
 fn decode_qpack_field_line_to_map<B>(
     tbl:              const http3::QpackTable&,
     src:              const u8[:],
-    idx:              u64&,
+    idx:              i64&,
     base:             u64,
     ric:              u64,
     budget:           u64&,
@@ -499,139 +522,18 @@ fn decode_qpack_field_line_to_map<B>(
     max_dyn_abs_used: u64&,
     used_any_dyn:     bool&,
 ) -> http3::QpackError {
-    let saved_idx = idx;
-    var committed = false;
-    defer if !committed { idx = saved_idx; };
-
-    let b = src[idx];
-
-    if (b & 0x80) != 0 {
-        let is_static = (b & 0x40) != 0;
-        let tbl_idx, next_off, ok = http3::qpack_decode_int(src, idx, 6);
-        guard ok else { return http3::QpackError.DecompressionFailed; }
-
-        if is_static {
-            let s_ent, s_ok = http3::get_qpack_static_field(tbl_idx);
-            guard s_ok else { return http3::QpackError.DecompressionFailed; }
-            let err = emit_qpack_field_to_map(
-                out_pseudo, out_headers, out_arena, spill_mode, budget, s_ent.name, s_ent.val, false,
-            );
-            guard err == http3::QpackError.None else { return err; }
-        } else {
-            guard base > tbl_idx else { return http3::QpackError.DecompressionFailed; }
-            let abs_idx = base - tbl_idx - 1;
-            guard abs_idx < ric else { return http3::QpackError.DecompressionFailed; }
-            let n, v, ok_l = http3::qpack_lookup_absolute(tbl, abs_idx);
-            guard ok_l else { return http3::QpackError.DecompressionFailed; }
-            let err = emit_qpack_field_to_map(
-                out_pseudo, out_headers, out_arena, spill_mode, budget, n, v, false,
-            );
-            guard err == http3::QpackError.None else { return err; }
-            record_dynamic_abs_used(abs_idx, max_dyn_abs_used, used_any_dyn);
-        }
-        idx = next_off;
-        committed = true;
-        return http3::QpackError.None;
+    var name_buf: u8[..256] = [];
+    let n, v, never_idx, dyn_abs, dyn_used, next_off, ok = resolve_qpack_field_line(
+        tbl, src, idx, base, ric, name_buf, val_buf, 65536,
+    );
+    guard ok else { return http3::QpackError.DecompressionFailed; }
+    let err = emit_qpack_field_to_map(
+        out_pseudo, out_headers, out_arena, spill_mode, budget, n, v, never_idx,
+    );
+    guard err == http3::QpackError.None else { return err; }
+    if dyn_used {
+        record_dynamic_abs_used(dyn_abs, max_dyn_abs_used, used_any_dyn);
     }
-
-    if (b & 0xF0) == 0x10 {
-        let post_idx, next_off, ok = http3::qpack_decode_int(src, idx, 4);
-        guard ok else { return http3::QpackError.DecompressionFailed; }
-        guard (0xFFFFFFFFFFFFFFFF - base) >= post_idx else { return http3::QpackError.DecompressionFailed; }
-        let abs_idx = base + post_idx;
-        guard abs_idx < ric else { return http3::QpackError.DecompressionFailed; }
-        let n, v, ok_l = http3::qpack_lookup_absolute(tbl, abs_idx);
-        guard ok_l else { return http3::QpackError.DecompressionFailed; }
-        let err = emit_qpack_field_to_map(
-            out_pseudo, out_headers, out_arena, spill_mode, budget, n, v, false,
-        );
-        guard err == http3::QpackError.None else { return err; }
-        record_dynamic_abs_used(abs_idx, max_dyn_abs_used, used_any_dyn);
-        idx = next_off;
-        committed = true;
-        return http3::QpackError.None;
-    }
-
-    if (b & 0xC0) == 0x40 {
-        let is_never_index = (b & 0x20) != 0;
-        let is_static = (b & 0x10) != 0;
-        let name_idx, val_start, ok_idx = http3::qpack_decode_int(src, idx, 4);
-        guard ok_idx else { return http3::QpackError.DecompressionFailed; }
-
-        core::secure_zeroize_slice(val_buf[..]);
-        val_buf.clear();
-        let next_off, ok_val = http3::decode_qpack_string(src, val_start, 7, val_buf);
-        guard ok_val && val_buf.len <= 65536 else { return http3::QpackError.DecompressionFailed; }
-
-        if is_static {
-            let s_ent, s_ok = http3::get_qpack_static_field(name_idx);
-            guard s_ok else { return http3::QpackError.DecompressionFailed; }
-            let err = emit_qpack_field_to_map(
-                out_pseudo, out_headers, out_arena, spill_mode, budget, s_ent.name, val_buf[..], is_never_index,
-            );
-            guard err == http3::QpackError.None else { return err; }
-        } else {
-            guard base > name_idx else { return http3::QpackError.DecompressionFailed; }
-            let abs_idx = base - name_idx - 1;
-            guard abs_idx < ric else { return http3::QpackError.DecompressionFailed; }
-            let d_name, ok_dn = qpack_lookup_name_absolute(tbl, abs_idx);
-            guard ok_dn else { return http3::QpackError.DecompressionFailed; }
-            let err = emit_qpack_field_to_map(
-                out_pseudo, out_headers, out_arena, spill_mode, budget, d_name, val_buf[..], is_never_index,
-            );
-            guard err == http3::QpackError.None else { return err; }
-            record_dynamic_abs_used(abs_idx, max_dyn_abs_used, used_any_dyn);
-        }
-        idx = next_off;
-        committed = true;
-        return http3::QpackError.None;
-    }
-
-    if (b & 0xF0) == 0x00 {
-        let is_never_index = (b & 0x08) != 0;
-        let post_name_idx, val_start, ok_idx = http3::qpack_decode_int(src, idx, 3);
-        guard ok_idx else { return http3::QpackError.DecompressionFailed; }
-        guard (0xFFFFFFFFFFFFFFFF - base) >= post_name_idx else { return http3::QpackError.DecompressionFailed; }
-        let abs_idx = base + post_name_idx;
-        guard abs_idx < ric else { return http3::QpackError.DecompressionFailed; }
-
-        let n, ok_dn = qpack_lookup_name_absolute(tbl, abs_idx);
-        guard ok_dn else { return http3::QpackError.DecompressionFailed; }
-        record_dynamic_abs_used(abs_idx, max_dyn_abs_used, used_any_dyn);
-
-        core::secure_zeroize_slice(val_buf[..]);
-        val_buf.clear();
-        let next_off, ok_val = http3::decode_qpack_string(src, val_start, 7, val_buf);
-        guard ok_val && val_buf.len <= 65536 else { return http3::QpackError.DecompressionFailed; }
-
-        let err = emit_qpack_field_to_map(
-            out_pseudo, out_headers, out_arena, spill_mode, budget, n, val_buf[..], is_never_index,
-        );
-        guard err == http3::QpackError.None else { return err; }
-        idx = next_off;
-        committed = true;
-        return http3::QpackError.None;
-    }
-
-    if (b & 0xE0) == 0x20 {
-        let is_never_index = (b & 0x10) != 0;
-        var n: u8[..256] = [];
-        let val_start, ok_name = http3::decode_qpack_string(src, idx, 3, n);
-        guard ok_name else { return http3::QpackError.DecompressionFailed; }
-
-        core::secure_zeroize_slice(val_buf[..]);
-        val_buf.clear();
-        let next_off, ok_val = http3::decode_qpack_string(src, val_start, 7, val_buf);
-        guard ok_val && val_buf.len <= 65536 else { return http3::QpackError.DecompressionFailed; }
-
-        let err = emit_qpack_field_to_map(
-            out_pseudo, out_headers, out_arena, spill_mode, budget, n[..], val_buf[..], is_never_index,
-        );
-        guard err == http3::QpackError.None else { return err; }
-        idx = next_off;
-        committed = true;
-        return http3::QpackError.None;
-    }
-
-    return http3::QpackError.DecompressionFailed;
+    idx = next_off as i64;
+    return http3::QpackError.None;
 }
