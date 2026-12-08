@@ -70,18 +70,13 @@ fn begin_http_stream_request<Req>(
             return false, 0;
         }
         consumer.is_chunked = true;
-        consumer.content_length = -1;
     } else if has_cl {
         guard tracker.parsed_cl >= 0 && tracker.parsed_cl <= MAX_SERVER_BODY_LIMIT else {
             return false, 0;
         }
-        consumer.is_chunked = false;
         consumer.content_length = tracker.parsed_cl;
-        if consumer.content_length == 0 {
-            consumer.is_finished = true;
-        }
+        consumer.is_finished = (tracker.parsed_cl == 0);
     } else {
-        consumer.is_chunked = false;
         consumer.content_length = 0;
         consumer.is_finished = true;
     }
@@ -107,15 +102,16 @@ fn feed_http_stream_chunk<Callback: fn(const u8[:], bool)>(
     guard incoming.len > 0 else { return 0, false, true; }
 
     if consumer.content_length >= 0 {
-        let chunk_len, is_last, ok = server_internal::feed_fixed_length_http_stream(consumer, incoming);
+        let chunk_len = clamp(server_internal::feed_fixed_length_http_stream(consumer, incoming), 0, incoming.len);
         if chunk_len > 0 {
-            Callback(incoming[..chunk_len], is_last);
+            Callback(incoming[..chunk_len], consumer.is_finished);
         }
-        return chunk_len, is_last, ok;
+        return chunk_len, consumer.is_finished, true;
     }
 
     var cursor: i64 = 0;
-    while cursor < incoming.len {
+    let in_len = incoming.len;
+    while cursor < in_len {
         let data_slice, has_data, is_last, ok = server_internal::step_chunked_http_stream_frame(
             consumer,
             incoming,
@@ -237,9 +233,7 @@ fn request_window_on_ingress(win: RequestStreamWindow&, received_bytes: u64) -> 
     }
     win.bytes_received = next_strm;
     win.conn_bytes_received = next_conn;
-    let rem_strm = core::sub_sat_u64(win.advertised_stream_max, win.bytes_received);
-    let rem_conn = core::sub_sat_u64(win.advertised_conn_max, win.conn_bytes_received);
-    win.is_backpressured = (rem_strm == 0) || (rem_conn == 0);
+    win.is_backpressured = request_window_available(win) == 0;
     return true;
 }
 
@@ -292,6 +286,22 @@ fn request_window_on_consume(win: RequestStreamWindow&, consumed_bytes: u64) -> 
     return rep;
 }
 
+inline fn encode_h2_window_update<B>(stream_id: u32, increment: u64, out: B&) -> bool {
+    let fhdr = http2::FrameHeader {
+        length:     4,
+        frame_type: rfc::H2_FRAME_WINDOW_UPDATE,
+        flags:      0,
+        stream_id:  stream_id,
+    };
+    var raw_hdr: u8[9] = [0; 9];
+    http2::encode_frame_header(fhdr, raw_hdr);
+    guard out.try_append(raw_hdr[..]) else { return false; }
+    let inc = (min(increment, rfc::H2_MAX_WINDOW_SIZE as u64) as u32) & 0x7FFFFFFF;
+    var inc_be: u8[4] = [0; 4];
+    core::write_be_u32_at(inc_be[..], 0, inc);
+    return out.try_append(inc_be[..]);
+}
+
 // Encodes HTTP/2 connection (stream 0) and stream WINDOW_UPDATE frames (RFC 9113 Section 6.9).
 fn request_window_encode_h2_updates<B>(
     win: const RequestStreamWindow&,
@@ -302,34 +312,12 @@ fn request_window_encode_h2_updates<B>(
     var committed = false;
     defer if !committed { out.resize(saved); };
     if rep.should_update_conn && rep.conn_increment > 0 {
-        let fhdr = http2::FrameHeader {
-            length:     4,
-            frame_type: rfc::H2_FRAME_WINDOW_UPDATE,
-            flags:      0,
-            stream_id:  0,
-        };
-        var raw_hdr: u8[9] = [0; 9];
-        http2::encode_frame_header(fhdr, raw_hdr);
-        guard out.try_append(raw_hdr[..]) else { return false; }
-        let inc = (min(rep.conn_increment, rfc::H2_MAX_WINDOW_SIZE as u64) as u32) & 0x7FFFFFFF;
-        var inc_be: u8[4] = [0; 4];
-        core::write_be_u32_at(inc_be[..], 0, inc);
-        guard out.try_append(inc_be[..]) else { return false; }
+        guard encode_h2_window_update(0, rep.conn_increment, out) else { return false; }
     }
     if rep.should_update_stream && rep.stream_increment > 0 && win.stream_id > 0 {
-        let fhdr = http2::FrameHeader {
-            length:     4,
-            frame_type: rfc::H2_FRAME_WINDOW_UPDATE,
-            flags:      0,
-            stream_id:  (win.stream_id as u32) & 0x7FFFFFFF,
-        };
-        var raw_hdr: u8[9] = [0; 9];
-        http2::encode_frame_header(fhdr, raw_hdr);
-        guard out.try_append(raw_hdr[..]) else { return false; }
-        let inc = (min(rep.stream_increment, rfc::H2_MAX_WINDOW_SIZE as u64) as u32) & 0x7FFFFFFF;
-        var inc_be: u8[4] = [0; 4];
-        core::write_be_u32_at(inc_be[..], 0, inc);
-        guard out.try_append(inc_be[..]) else { return false; }
+        guard encode_h2_window_update((win.stream_id as u32) & 0x7FFFFFFF, rep.stream_increment, out) else {
+            return false;
+        }
     }
     committed = true;
     return true;
