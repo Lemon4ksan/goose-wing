@@ -156,16 +156,16 @@ checkfree fn remove_header_protection(pkt: u8[:], pn_offset: u32, hp_mask: const
     let pn_len: u8 = (pkt[0] & 0x03) + 1;
     let pn_win = pkt[off64..off64 + 4];
     let pn_len64 = pn_len as i64;
-    var trunc_pn: u64 = 0;
+    var trunc_pn: i64 = 0;
     for i in 4 {
         let sign = (i - pn_len64) >> 63;
         let active_mask = (sign & 0xFF) as! u8;
-        let active_bit = (sign & 1) as! u64;
+        let active_bit = sign & 1;
         pn_win[i] = pn_win[i] ^ (hp_mask[1 + i] & active_mask);
-        let unmasked = (pn_win[i] & active_mask) as u64;
+        let unmasked = (pn_win[i] & active_mask) as i64;
         trunc_pn = (trunc_pn << (active_bit << 3)) | unmasked;
     }
-    return pn_len, trunc_pn;
+    return pn_len, trunc_pn as u64;
 }
 
 // Reconstructs full 62-bit packet number from truncated wire representation (RFC 9000 Appendix A.3).
@@ -369,8 +369,9 @@ fn read_contiguous<B>(buf: ReassemblyBuffer&, out: B&, max_bytes: i64 = -1) -> u
     out.append(buf.arena.chunks[0..take_bytes]);
     buf.consumed_offset += take_bytes as u64;
 
+    guard buf.intervals.len > 0 else { return take_bytes as u64; }
     if take_bytes == total_avail {
-        buf.intervals.remove_at(0);
+        quic_internal::quic_shift_remove_at(buf.intervals, 0);
     } else {
         buf.intervals[0].start = buf.consumed_offset;
     }

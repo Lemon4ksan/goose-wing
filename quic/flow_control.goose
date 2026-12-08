@@ -79,10 +79,7 @@ fn can_send(
     let stream_ok = end_offset <= s.send_max_data;
 
     // Check connection-level flow control
-    var additional_conn_bytes: u64 = 0;
-    if end_offset > s.bytes_sent {
-        additional_conn_bytes = end_offset - s.bytes_sent;
-    }
+    let additional_conn_bytes = core::sub_sat_u64(end_offset, s.bytes_sent);
     let projected_conn_total = core::add_sat_u64(fc.bytes_sent_total, additional_conn_bytes);
     let conn_ok = (0xFFFFFFFFFFFFFFFF - fc.bytes_sent_total >= additional_conn_bytes)
         && (projected_conn_total <= fc.max_data_remote);
@@ -110,10 +107,7 @@ fn record_send(
         return false;
     }
 
-    var additional_conn_bytes: u64 = 0;
-    if end_offset > s.bytes_sent {
-        additional_conn_bytes = end_offset - s.bytes_sent;
-    }
+    let additional_conn_bytes = core::sub_sat_u64(end_offset, s.bytes_sent);
     guard 0xFFFFFFFFFFFFFFFF - fc.bytes_sent_total >= additional_conn_bytes else {
         fc.is_data_blocked = true;
         return false;
@@ -153,10 +147,7 @@ fn record_recv_stream(
     }
 
     // RFC 9000 §4.1: Connection-level flow control check
-    var additional_bytes: u64 = 0;
-    if end_offset > s.bytes_recv {
-        additional_bytes = end_offset - s.bytes_recv;
-    }
+    let additional_bytes = core::sub_sat_u64(end_offset, s.bytes_recv);
     guard 0xFFFFFFFFFFFFFFFF - fc.bytes_recv_total >= additional_bytes else {
         return rfc::QUIC_ERR_FLOW_CONTROL, false;
     }

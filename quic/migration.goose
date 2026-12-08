@@ -34,9 +34,9 @@ struct QuicEndpointAddr {
 // RFC 9000 Section 9: Connection Migration - Constructs an endpoint address from IP slice and port
 fn new_endpoint_addr(ip: const u8[:], port: u16) -> QuicEndpointAddr {
     var addr = QuicEndpointAddr { port: port, .. };
-    if ip.len > 0 {
-        let take = min(ip.len, addr.ip.cap);
-        addr.ip.append(ip[..take]);
+    let n = min(ip.len, addr.ip.cap);
+    if n > 0 && n <= ip.len {
+        let _ = addr.ip.try_set(ip[..n]);
     }
     return addr;
 }
@@ -92,7 +92,9 @@ fn decode_preferred_address(src: const u8[:]) -> QuicPreferredAddress, bool {
     let v4_port, ok_p4 = cur.read_u16();
     let v6_slice, ok_v6 = cur.read_bytes(16);
     let v6_port, ok_p6 = cur.read_u16();
-    guard ok_v4 && ok_p4 && ok_v6 && ok_p6 else { return QuicPreferredAddress { .. }, false; }
+    guard ok_v4 && ok_p4 && ok_v6 && ok_p6 && v4_slice.len == 4 && v6_slice.len == 16 else {
+        return QuicPreferredAddress { .. }, false;
+    }
 
     let has_v4 = (v4_slice[0] | v4_slice[1] | v4_slice[2] | v4_slice[3]) != 0;
     var v6_bits: u8 = 0;
@@ -111,20 +113,16 @@ fn decode_preferred_address(src: const u8[:]) -> QuicPreferredAddress, bool {
         return QuicPreferredAddress { .. }, false;
     }
     let tok_slice, ok_tok = cur.read_bytes(16);
-    guard ok_tok && cur.buf.len == 0 else { return QuicPreferredAddress { .. }, false; }
+    guard ok_tok && cur.buf.len == 0 && tok_slice.len == 16 else { return QuicPreferredAddress { .. }, false; }
 
     var parsed = QuicPreferredAddress {
         ipv4_port: v4_port,
         ipv6_port: v6_port,
         ..
     };
-    for i in 4 {
-        parsed.ipv4[i] = v4_slice[i];
-    }
-    for i in 16 {
-        parsed.ipv6[i] = v6_slice[i];
-        parsed.stateless_reset_token[i] = tok_slice[i];
-    }
+    parsed.ipv4[..].copy_from(v4_slice);
+    parsed.ipv6[..].copy_from(v6_slice);
+    parsed.stateless_reset_token[..].copy_from(tok_slice);
     parsed.cid.append(cid_slice);
     return parsed, true;
 }

@@ -137,17 +137,12 @@ fn install_keys(
     space.has_app_secret = false;
     core::secure_zeroize_slice(space.traffic_secret[..]);
     space.traffic_secret.clear();
-    core::secure_zeroize_slice(space.prev_aead_key[..]);
-    core::secure_zeroize_slice(space.prev_aead_iv[..]);
-    space.prev_aead_key.clear();
-    space.prev_aead_iv.clear();
+    quic_internal::zeroize_clear_buf(space.prev_aead_key);
+    quic_internal::zeroize_clear_buf(space.prev_aead_iv);
     space.has_prev_keys = false;
-    core::secure_zeroize_slice(space.next_traffic_secret[..]);
-    core::secure_zeroize_slice(space.next_aead_key[..]);
-    core::secure_zeroize_slice(space.next_aead_iv[..]);
-    space.next_traffic_secret.clear();
-    space.next_aead_key.clear();
-    space.next_aead_iv.clear();
+    quic_internal::zeroize_clear_buf(space.next_traffic_secret);
+    quic_internal::zeroize_clear_buf(space.next_aead_key);
+    quic_internal::zeroize_clear_buf(space.next_aead_iv);
     space.has_next_keys = false;
     space.min_tracked_pn = 0;
     space.has_min_tracked_pn = false;
@@ -201,16 +196,13 @@ fn encode_ack_body<B>(ack: const AckFrame&, out: B&) -> bool {
 
     // RFC 9000 Section 19.3.1: ACK Ranges - Validate monotonically descending non-overlapping ACK ranges.
     var cur_smallest = core::sub_sat_u64(ack.largest_acked, ack.first_ack_range);
-    for i in ack.ranges.len {
-        let iv, ok_iv = quic_internal::step_descending_ack_range(
-            cur_smallest,
-            ack.ranges[i].gap,
-            ack.ranges[i].ack_range,
-        );
+    let ranges = ack.ranges[..];
+    for i in ranges.len {
+        let r = ranges[i];
+        let iv, ok_iv = quic_internal::step_descending_ack_range(cur_smallest, r.gap, r.ack_range);
         guard ok_iv else { return false; }
         cur_smallest = iv.smallest;
-        guard rfc::encode_varint(ack.ranges[i].gap, out)
-            && rfc::encode_varint(ack.ranges[i].ack_range, out) else {
+        guard rfc::encode_varint(r.gap, out) && rfc::encode_varint(r.ack_range, out) else {
             return false;
         }
     }
@@ -332,12 +324,12 @@ fn build_ack_frame(ranges: const AckInterval[..64]&, ack_delay: u64, is_ecn: boo
     var prev_smallest = ranges[0].smallest;
     for i in 1..ranges.len {
         let cur_range = ranges[i];
-        guard prev_smallest >= 2 && core::sub_sat_u64(prev_smallest, 2) >= cur_range.largest else {
+        guard prev_smallest >= 2 && (prev_smallest - 2) >= cur_range.largest else {
             return AckFrame {}, false;
         }
-        let gap = core::sub_sat_u64(core::sub_sat_u64(prev_smallest, 2), cur_range.largest);
+        let gap = (prev_smallest - 2) - cur_range.largest;
         guard cur_range.largest >= cur_range.smallest else { return AckFrame {}, false; }
-        let rlen = core::sub_sat_u64(cur_range.largest, cur_range.smallest);
+        let rlen = cur_range.largest - cur_range.smallest;
         guard ack.ranges.try_push(AckRange { gap: gap, ack_range: rlen }) else { return AckFrame {}, false; }
         prev_smallest = cur_range.smallest;
     }
@@ -437,45 +429,29 @@ fn parse_and_validate_ack<B>(
 // Records received packet number into descending non-overlapping interval set.
 fn record_received_pn(ranges: AckInterval[..64]&, pn: u64) -> bool {
     guard pn <= rfc::QUIC_MAX_PN else { return false; }
-    var i: i64 = 0;
-    while i < ranges.len {
-        let r = ranges[i];
-        let next_above = core::add_sat_u64(r.largest, 1);
-        if pn > next_above {
-            if ranges.len >= ranges.cap {
-                ranges.pop();
-            }
-            ranges.insert_at(i, AckInterval { smallest: pn, largest: pn });
-            return true;
+    var out: AckInterval[..64] = [];
+    var lo = pn;
+    var hi = pn;
+    var placed = false;
+    for &r in ranges {
+        if !placed && pn >= r.smallest && pn <= r.largest {
+            return false;
         }
-        if pn == next_above {
-            ranges[i].largest = pn;
-            // Check if merges with preceding range
-            if i > 0 && ranges[i - 1].smallest == core::add_sat_u64(pn, 1) {
-                ranges[i - 1].smallest = ranges[i].smallest;
-                ranges.remove_at(i);
-            }
-            return true;
+        if placed || r.smallest > hi + 1 {
+            let _ = out.try_push(r);
+        } else if r.largest + 1 < lo {
+            let _ = out.try_push(AckInterval { smallest: lo, largest: hi });
+            let _ = out.try_push(r);
+            placed = true;
+        } else {
+            lo = min(lo, r.smallest);
+            hi = max(hi, r.largest);
         }
-        if pn >= r.smallest && pn <= r.largest {
-            return false; // Duplicate packet
-        }
-        if core::add_sat_u64(pn, 1) == r.smallest {
-            ranges[i].smallest = pn;
-            // Check if merges with following range
-            let next_i = core::add_sat_i64(i, 1);
-            if next_i < ranges.len && core::add_sat_u64(ranges[next_i].largest, 1) == pn {
-                ranges[i].smallest = ranges[next_i].smallest;
-                ranges.remove_at(next_i);
-            }
-            return true;
-        }
-        i = core::add_sat_i64(i, 1);
     }
-    if ranges.len >= ranges.cap {
-        return false;
+    if !placed {
+        guard out.try_push(AckInterval { smallest: lo, largest: hi }) else { return false; }
     }
-    let _ = ranges.try_push(AckInterval { smallest: pn, largest: pn });
+    ranges = out;
     return true;
 }
 
@@ -486,14 +462,16 @@ fn record_tracked_received_pn(
     min_tracked_pn: u64&,
     pn:             u64,
 ) {
-    let full_before = ranges.len >= ranges.cap;
-    let old_tail_largest = if full_before {
+    let full_before = ranges.len >= ranges.cap && ranges.len > 0;
+    let old_tail_largest = if ranges.len >= ranges.cap && ranges.len > 0 {
         ranges[ranges.len - 1].largest
     } else {
         0
     };
-    guard record_received_pn(ranges, pn) && full_before && ranges.len > 0 else { return; }
-    let new_tail_smallest = ranges[ranges.len - 1].smallest;
+    guard record_received_pn(ranges, pn) && full_before else { return; }
+    let last_i = ranges.len - 1;
+    guard last_i >= 0 && last_i < ranges.len else { return; }
+    let new_tail_smallest = ranges[last_i].smallest;
     guard new_tail_smallest > old_tail_largest else { return; }
     if !has_min_pn || old_tail_largest > min_tracked_pn {
         min_tracked_pn = old_tail_largest;
@@ -523,10 +501,7 @@ fn update_rtt(
 
     rtt.min_rtt_us = min(rtt.min_rtt_us, latest_rtt);
 
-    var eff_delay: u64 = 0;
-    if handshake_confirmed {
-        eff_delay = min(ack_delay, rtt.max_ack_delay_us);
-    }
+    let eff_delay: u64 = if handshake_confirmed { min(ack_delay, rtt.max_ack_delay_us) } else { 0 };
 
     var adjusted_rtt = latest_rtt;
     if latest_rtt >= core::add_sat_u64(rtt.min_rtt_us, eff_delay) {
@@ -600,9 +575,11 @@ fn detect_lost_packets<B>(
     let loss_delay = quic_internal::calc_space_loss_delay(rtt);
     let lost_send_time = core::sub_sat_u64(now_us, loss_delay);
 
-    var write_idx: u64 = 0;
-    for i in space.sent_packets.len {
-        let pkt .= space.sent_packets[i];
+    var write_idx: i64 = 0;
+    let n = space.sent_packets.len;
+    for i in n {
+        guard i < space.sent_packets.len else { break; }
+        let pkt = space.sent_packets[i];
         if quic_internal::is_sent_packet_lost(pkt, space.largest_acked_pn, lost_send_time) {
             if !out.try_push(pkt) {
                 quic_internal::compact_remaining_sent_packets(space, i, write_idx);
@@ -610,13 +587,14 @@ fn detect_lost_packets<B>(
             }
         } else {
             quic_internal::update_space_next_loss_time(space, pkt, loss_delay);
-            if (write_idx as i64) != i {
-                space.sent_packets[write_idx as i64] = pkt;
+            if write_idx != i {
+                guard write_idx >= 0 && write_idx < space.sent_packets.len else { return false; }
+                space.sent_packets[write_idx] = pkt;
             }
-            write_idx = core::add_sat_u64(write_idx, 1);
+            write_idx += 1;
         }
     }
-    space.sent_packets.resize(write_idx as i64, SentPacketMeta { .. });
+    space.sent_packets.resize(write_idx, SentPacketMeta { .. });
     return true;
 }
 

@@ -15,6 +15,7 @@ namespace http3 = wing_http3;
 namespace quic = wing_quic;
 namespace quic_internal = wing_quic_internal;
 namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 namespace tls_internal = wing_tls_internal;
 
 // --- Component: quic ---
@@ -3679,6 +3680,63 @@ fn test_quic_wave4_crypto_audit_hardening(t: lit::T&) {
     };
 }
 
+fn build_empty_tp_client_initial(out_pkt: u8[..1500]&) -> bool {
+    let odcid: u8[8] = [0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8];
+    let scid:  u8[4] = [0x31, 0x32, 0x33, 0x34];
+    var conn = quic::new_client_connection(odcid[..], scid[..]);
+    guard quic::install_initial_keys(conn, odcid[..]) else { return false; }
+
+    var tls_cli = tls::quic_tls_client_open("tp.example.test", "\x02h3", "", "");
+    defer tls::quic_tls_client_close(tls_cli);
+    guard tls::quic_tls_client_start(tls_cli) == tls::QuicTlsStatus.Ok else { return false; }
+
+    var ch_bytes: u8[>..] = [];
+    let n_ch = tls::quic_tls_client_drain_crypto(tls_cli, tls::QuicTlsLevel.Initial, ch_bytes);
+    guard n_ch > 0 else { return false; }
+
+    var plain: u8[..1500] = [];
+    guard quic::encode_crypto_frame(0, ch_bytes[..], plain) else { return false; }
+    let min_plain: i64 = 1162;
+    if plain.len < min_plain {
+        guard quic::encode_padding_frame(plain, (min_plain - plain.len) as u64) else { return false; }
+    }
+    var hdr = quic::QuicHeader {
+        header_type:   quic::QuicHeaderType.Initial,
+        version:       rfc::QUIC_VERSION_1,
+        packet_number: 0,
+        ..
+    };
+    guard hdr.dcid.try_set(odcid[..]) && hdr.scid.try_set(scid[..]) else { return false; }
+    return quic::seal_packet(conn.tx_initial_space, hdr, 2, plain[..], out_pkt);
+}
+
+fn test_quic_alert_290_empty_transport_params_rejected(t: lit::T&) {
+    t.run("Alert #290: empty ClientHello 0x0039 transport params rejected by server endpoints") { sub =>
+        var init_pkt: u8[..1500] = [];
+        sub.assert_true(build_empty_tp_client_initial(init_pkt), "built client Initial with empty 0x0039");
+        sub.assert_true(init_pkt.len >= 1200, "Initial packet padded to >= 1200 bytes");
+
+        var srv_ep = quic::quic_server_open("\x02h3", 4, 30000);
+        defer quic::quic_server_close(srv_ep);
+        let _ = quic::quic_server_feed_datagram(srv_ep, init_pkt[..], "127.0.0.1", 40001, 1000000000);
+        var srv_ev = quic::QuicServerEvent { .. };
+        sub.assert_true(quic::quic_server_poll_event(srv_ep, srv_ev), "QuicServerEndpoint emits close event");
+        sub.assert_eq(srv_ev.kind, quic::QuicServerEventKind.ConnectionClosed, "QuicServerEndpoint closes connection");
+        sub.assert_eq(srv_ev.error_code, rfc::QUIC_ERR_TRANSPORT_PARAMETER, "QuicServerEndpoint fails with TRANSPORT_PARAMETER_ERROR");
+
+        var cfg = quic::QuicEndpointConfig { accept_incoming: true, max_conns: 4, idle_timeout_ms: 30000, .. };
+        sub.assert_true(cfg.alpn_wire.try_set("\x02h3"), "set endpoint ALPN");
+        var ep, ok_ep = quic::quic_endpoint_open(cfg);
+        sub.assert_true(ok_ep, "open QuicEndpoint");
+        defer quic::quic_endpoint_close(ep);
+        let _ = quic::quic_endpoint_feed_datagram(ep, init_pkt[..], "127.0.0.1", 40002, 1000000000);
+        var ep_ev = quic::QuicEndpointEvent { .. };
+        sub.assert_true(quic::quic_endpoint_poll_event(ep, ep_ev), "QuicEndpoint emits close event");
+        sub.assert_eq(ep_ev.kind, quic::QuicEndpointEventKind.ConnectionClosed, "QuicEndpoint closes connection");
+        sub.assert_eq(ep_ev.error_code, rfc::QUIC_ERR_TRANSPORT_PARAMETER, "QuicEndpoint fails with TRANSPORT_PARAMETER_ERROR");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("QUIC Protocol, Framing, Flow Control & ACK Verification Suite", lit::Verbosity.Verbose);
 
@@ -3718,6 +3776,7 @@ fn main() {
     lit::run_case(runner, "34. QUIC Packet Headers, Header Protection & Interval Reassembly", test_quic_packet_and_reassembly);
     lit::run_case(runner, "35. QUIC ACK Frame Gap Addition Overflow Defense", test_quic_ack_underflow);
     lit::run_case(runner, "36. Wave 4 Crypto Audit Hardening: Retry, 0-RTT, KeyUpdate, AEAD Limits", test_quic_wave4_crypto_audit_hardening);
+    lit::run_case(runner, "37. Alert #290: Reject Empty 0x0039 Transport Parameters", test_quic_alert_290_empty_transport_params_rejected);
 
     let ok = lit::finish(runner);
     assert(ok);

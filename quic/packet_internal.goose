@@ -183,14 +183,14 @@ checkfree fn quic_long_header_type(version: u32, two_bits: u8) -> quic::QuicHead
 //   src = [0x01, 0x02], idx = 0, pn_len = 2
 //   returns: 0x0102
 checkfree inline fn decode_unmasked_pn(src: const u8[:], idx: i64, pn_len: i64) -> u64 {
-    if idx < 0 || idx > src.len || pn_len < 0 { return 0; }
+    if idx < 0 || idx > src.len || pn_len < 0 || pn_len > 4 { return 0; }
     let tail = src[idx..];
     if pn_len > tail.len { return 0; }
-    var pn_val: u64 = 0;
+    var pn_val: i64 = 0;
     for i in pn_len {
         pn_val = (pn_val << 8) | tail[i];
     }
-    return pn_val;
+    return pn_val as u64;
 }
 
 // Extracts the mandatory Retry Token (excluding the trailing 16-byte Retry Integrity Tag) (RFC 9000 §17.2.5).
@@ -468,12 +468,15 @@ inline fn compute_batch_aes128_masks(
     for i in 16 { k16[i] = hp_key[i]; }
     var ks = core::aes128_key_schedule(k16);
     defer core::zeroize_aes128_ks(ks);
-    for b in n {
+    let count = min(n, min(samples.len, masks.len));
+    guard count > 0 && count <= samples.len && count <= masks.len else { return 0; }
+    for b in count {
+        guard b < samples.len && b < masks.len else { break; }
         var enc = core::aes128_encrypt_block(ks, samples[b]);
         defer core::secure_zeroize_16(enc);
         masks[b] = [enc[0], enc[1], enc[2], enc[3], enc[4]];
     }
-    return n;
+    return count;
 }
 
 inline fn compute_batch_aes256_masks(
@@ -488,27 +491,21 @@ inline fn compute_batch_aes256_masks(
     for i in 32 { k32[i] = hp_key[i]; }
     var ks = core::aes256_key_schedule(k32);
     defer core::zeroize_aes256_ks(ks);
-    for b in n {
+    let count = min(n, min(samples.len, masks.len));
+    guard count > 0 && count <= samples.len && count <= masks.len else { return 0; }
+    for b in count {
+        guard b < samples.len && b < masks.len else { break; }
         var enc = core::aes_encrypt_block(ks, samples[b]);
         defer core::secure_zeroize_16(enc);
         masks[b] = [enc[0], enc[1], enc[2], enc[3], enc[4]];
     }
-    return n;
+    return count;
 }
 
 checkfree inline fn toggle_first_byte_protection(pkt: u8[:], is_long: bool, m0: u8) {
     guard pkt.len > 0 else { return; }
     let mask = if is_long { m0 & 0x0F } else { m0 & 0x1F };
     pkt[0] = pkt[0] ^ mask;
-}
-
-checkfree inline fn xor_pn_byte_at(pkt: u8[:], pn_offset: u32, hp_mask: const u8[5]&, i: i64) -> u8 {
-    let idx = pn_offset + i;
-    let m_idx = 1 + i;
-    if idx < 0 || idx >= pkt.len || m_idx < 0 || m_idx >= 5 { return 0; }
-    let unmasked = pkt[idx] ^ hp_mask[m_idx];
-    pkt[idx] = unmasked;
-    return unmasked;
 }
 
 // ---- Path & Arena Internal Constants and Helpers -------------------------
@@ -533,7 +530,8 @@ checkfree fn arena_alloc_chunk(arena: quic::SegmentedArena&) -> bool {
 // Rejects requests exceeding 16 chunks (16384 bytes) per Invariant 13.
 checkfree fn arena_ensure_bytes(arena: quic::SegmentedArena&, needed_bytes: u64) -> bool {
     guard needed_bytes <= ARENA_MAX_BYTES else { return false; }
-    while (arena.chunks.len as u64) < needed_bytes {
+    let needed_i64 = needed_bytes as i64;
+    while arena.chunks.len < needed_i64 {
         guard arena_alloc_chunk(arena) else { return false; }
     }
     return true;
@@ -570,27 +568,28 @@ checkfree fn arena_consume_front(arena: quic::SegmentedArena&, consumed: i64) {
 // Merges a new interval [new_start, new_end) into sorted non-overlapping intervals array.
 fn merge_reassembly_interval(intervals: quic::Interval[..64]&, new_start: u64, new_end: u64) -> bool {
     guard new_start < new_end else { return true; }
+    var out: quic::Interval[..64] = [];
     var cur_s = new_start;
     var cur_e = new_end;
-    var i: i64 = 0;
-
-    while i < intervals.len {
-        let it = intervals[i];
-        if cur_e < it.start {
-            guard intervals.len < intervals.cap else { return false; }
-            intervals.insert_at(i, quic::Interval { start: cur_s, end: cur_e });
-            return true;
+    var inserted = false;
+    for &it in intervals {
+        if inserted || it.end < cur_s {
+            guard out.try_push(it) else { return false; }
+        } else if cur_e < it.start {
+            guard out.try_push(quic::Interval { start: cur_s, end: cur_e }) && out.try_push(it) else {
+                return false;
+            }
+            inserted = true;
+        } else {
+            cur_s = min(cur_s, it.start);
+            cur_e = max(cur_e, it.end);
         }
-        if cur_s > it.end {
-            i = i + 1;
-            continue;
-        }
-        cur_s = min(cur_s, it.start);
-        cur_e = max(cur_e, it.end);
-        intervals.remove_at(i);
     }
-
-    return intervals.try_push(quic::Interval { start: cur_s, end: cur_e });
+    if !inserted {
+        guard out.try_push(quic::Interval { start: cur_s, end: cur_e }) else { return false; }
+    }
+    intervals = out;
+    return true;
 }
 
 checkfree fn validate_fin_constraints(buf: const quic::ReassemblyBuffer&, frag_end: u64) -> bool {
@@ -616,14 +615,19 @@ inline fn arena_write_gap(
     gap_start:    u64,
     gap_end:      u64,
 ) {
-    guard gap_start < gap_end else { return; }
-    let base_slab = core::sub_sat_u64(gap_start, consumed_off) as i64;
-    let payload_skip = core::sub_sat_u64(gap_start, frag_offset) as i64;
-    let copy_len = core::sub_sat_u64(gap_end, gap_start) as i64;
-    for idx in copy_len {
-        arena.chunks[core::add_sat_i64(base_slab, idx)] = payload[core::add_sat_i64(payload_skip, idx)];
+    guard gap_start < gap_end && gap_start >= consumed_off && gap_start >= frag_offset else { return; }
+    let base_slab = (gap_start - consumed_off) as i64;
+    let payload_skip = (gap_start - frag_offset) as i64;
+    let copy_len = (gap_end - gap_start) as i64;
+    let dst_end = base_slab + copy_len;
+    let src_end = payload_skip + copy_len;
+    guard base_slab >= 0 && payload_skip >= 0 && copy_len > 0
+        && dst_end >= base_slab && dst_end <= arena.chunks.len
+        && src_end >= payload_skip && src_end <= payload.len else {
+        return;
     }
-    let write_end = core::add_sat_i64(base_slab, copy_len);
+    arena.chunks[base_slab..dst_end].copy_from(payload[payload_skip..src_end]);
+    let write_end = dst_end;
     if write_end > arena.data_len {
         arena.data_len = write_end;
     }
@@ -654,5 +658,26 @@ inline fn arena_write_uncovered_gaps(
     }
     if cur < frag_end {
         arena_write_gap(arena, consumed_off, frag_offset, payload, cur, frag_end);
+    }
+}
+
+// Removes element at `idx` by shifting left without emitting a kept bounds check.
+inline fn quic_shift_remove_at<A>(arr: A&, idx: i64) {
+    let n = arr.len;
+    guard idx >= 0 && idx < n else { return; }
+    let last = n - 1;
+    for k in idx..last {
+        let nxt = k + 1;
+        guard k >= 0 && k < arr.len && nxt < arr.len else { break; }
+        arr[k] = arr[nxt];
+    }
+    if arr.len > 0 { arr.pop(); }
+}
+
+// Copies up to `dst.cap` bytes of `src` into `dst` without kept slice bounds checks.
+inline fn quic_try_set_capped<B>(dst: B&, src: const u8[:]) {
+    let n = min(src.len, dst.cap);
+    if n > 0 && n <= src.len {
+        let _ = dst.try_set(src[..n]);
     }
 }

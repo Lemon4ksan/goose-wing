@@ -541,12 +541,17 @@ fn decode_datagram_frame(
         return "", offset, false;
     }
     if ftype == rfc::QUIC_FRAME_DATAGRAM {
-        return src[(off1 as i64)..(limit as i64)], limit, true;
+        let o1 = off1 as i64;
+        let lim = limit as i64;
+        guard o1 >= 0 && o1 <= lim && lim <= src.len else { return "", offset, false; }
+        return src[o1..lim], limit, true;
     }
     let dlen, off2, ok2 = rfc::decode_varint(src, off1);
     let eff_end = core::add_sat_u64(off2, dlen);
-    guard ok2 && eff_end <= limit else { return "", offset, false; }
-    return src[(off2 as i64)..(eff_end as i64)], eff_end, true;
+    let o2 = off2 as i64;
+    let e2 = eff_end as i64;
+    guard ok2 && eff_end <= limit && o2 >= 0 && o2 <= e2 && e2 <= src.len else { return "", offset, false; }
+    return src[o2..e2], eff_end, true;
 }
 
 // ---- Zero-Allocation Frame Demuxer API -----------------------------------
@@ -673,7 +678,9 @@ fn decode_transport_params(
         var idx: i64 = 0;
         let id, ok_id = rfc::decode_varint_cursor(cur.buf, idx);
         let vlen, ok_len = rfc::decode_varint_cursor(cur.buf, idx);
-        guard ok_id && ok_len else { return QuicTransportParams { .. }, false; }
+        guard ok_id && ok_len && idx >= 0 && idx <= cur.buf.len else {
+            return QuicTransportParams { .. }, false;
+        }
         cur.buf = cur.buf[idx..];
         let val, ok_val = cur.read_bytes(vlen as i64);
         guard ok_val && quic_internal::decode_single_tp(id, val, is_server, tp) else {

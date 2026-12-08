@@ -7,6 +7,7 @@ namespace wing_quic_internal;
 import std;
 import core;
 import .packet;
+import .packet_internal;
 import .AckFrame;
 import .bbr;
 import .frames;
@@ -71,17 +72,14 @@ fn generate_space_ack(space: quic::PnSpaceState&) -> quic::AckFrame, bool {
 }
 
 inline fn advance_ack_range_cursor(
-    ranges:    const quic::AckInterval[..65]&,
-    r_idx:     u64&,
-    has_range: bool&,
-    pn:        u64,
+    ranges: const quic::AckInterval[..65]&,
+    r_idx:  i64&,
+    pn:     u64,
 ) {
-    while has_range && ranges[r_idx as i64].largest < pn {
-        if r_idx == 0 {
-            has_range = false;
-        } else {
-            r_idx = core::sub_sat_u64(r_idx, 1);
-        }
+    for _ in ranges.len {
+        let ri = r_idx;
+        guard ri >= 0 && ri < ranges.len && ranges[ri].largest < pn else { break; }
+        r_idx -= 1;
     }
 }
 
@@ -113,29 +111,30 @@ fn mark_acked_packets_in_space(
     ranges: const quic::AckInterval[..65]&,
     now_us: u64,
 ) -> u64, u64, u64, u64, u64 {
-    var acked_bytes:     u64 = 0;
-    var largest_rtt_us:  u64 = 0;
-    var in_flight_bytes: u64 = 0;
-    var new_acked_pkts:  u64 = 0;
-    var ecn_acked_pkts:  u64 = 0;
+    guard ranges.len > 0 else { return 0, 0, 0, 0, 0; }
+    var acked_bytes = 0 as u64;
+    var largest_rtt_us = 0 as u64;
+    var in_flight_bytes = 0 as u64;
+    var new_acked_pkts = 0 as u64;
+    var ecn_acked_pkts = 0 as u64;
     var any_ack_el = false;
 
-    let is_new_largest = !space.has_acked_packets || ranges[0].largest >= space.largest_acked_pn;
+    let largest_target = ranges[0].largest;
+    let is_new_largest = !space.has_acked_packets || largest_target >= space.largest_acked_pn;
     if is_new_largest {
-        space.largest_acked_pn = ranges[0].largest;
+        space.largest_acked_pn = largest_target;
         space.has_acked_packets = true;
     }
 
-    var has_range = ranges.len > 0;
-    var r_idx = core::sub_sat_u64(ranges.len as u64, 1);
-    var write_idx: u64 = 0;
+    var r_idx:     i64 = ranges.len - 1;
+    var write_idx: i64 = 0;
     for i in space.sent_packets.len {
-        let pkt .= space.sent_packets[i];
-        advance_ack_range_cursor(ranges, r_idx, has_range, pkt.pn);
-        if has_range && pkt.pn >= ranges[r_idx as i64].smallest {
+        let pkt = space.sent_packets[i];
+        advance_ack_range_cursor(ranges, r_idx, pkt.pn);
+        if r_idx >= 0 && r_idx < ranges.len && pkt.pn >= ranges[r_idx].smallest {
             record_acked_packet_stats(
                 pkt,
-                ranges[0].largest,
+                largest_target,
                 is_new_largest,
                 now_us,
                 acked_bytes,
@@ -145,23 +144,25 @@ fn mark_acked_packets_in_space(
                 any_ack_el,
             );
         } else {
-            if pkt.in_flight { in_flight_bytes = core::add_sat_u64(in_flight_bytes, pkt.size_bytes); }
-            if (write_idx as i64) != i {
-                space.sent_packets[write_idx as i64] = pkt;
+            let inc = if pkt.in_flight { pkt.size_bytes } else { 0 };
+            let cap_rem = 0xFFFFFFFFFFFFFFFF - in_flight_bytes;
+            in_flight_bytes = if inc > cap_rem { 0xFFFFFFFFFFFFFFFF } else { in_flight_bytes + inc };
+            if write_idx != i && write_idx < space.sent_packets.len {
+                space.sent_packets[write_idx] = pkt;
             }
-            write_idx = core::add_sat_u64(write_idx, 1);
+            write_idx += 1;
         }
     }
-    space.sent_packets.resize(write_idx as i64, quic::SentPacketMeta { .. });
+    space.sent_packets.resize(write_idx, quic::SentPacketMeta { .. });
     let latest_rtt_us = if any_ack_el { largest_rtt_us } else { 0 };
     return acked_bytes, latest_rtt_us, in_flight_bytes, new_acked_pkts, ecn_acked_pkts;
 }
 
 fn calc_lost_bytes(lost_pkts: const quic::SentPacketMeta[..128]&) -> u64 {
-    var lost_bytes: u64 = 0;
-    for i in lost_pkts.len {
-        if lost_pkts[i].in_flight {
-            lost_bytes += lost_pkts[i].size_bytes;
+    var lost_bytes = 0 as u64;
+    for &p in lost_pkts {
+        if p.in_flight {
+            lost_bytes += p.size_bytes;
         }
     }
     return lost_bytes;
@@ -276,9 +277,12 @@ inline fn dispatch_one_rtt_packet(
     }
     if rx_path_id > 0 {
         let p_idx = quic::mp_find_path_slot(conn.mp, rx_path_id);
-        guard p_idx >= 0 else { return quic::ProcessResult { handled: false, needs_ack: false }; }
-        quic::mp_record_path_rx_pn(conn.mp.paths[p_idx], hdr.packet_number);
-        let ack, needs_ack = quic::build_ack_frame(conn.mp.paths[p_idx].rx_recv_ranges, 0);
+        guard p_idx >= 0 && p_idx < conn.mp.paths.len else {
+            return quic::ProcessResult { handled: false, needs_ack: false };
+        }
+        let slot .= conn.mp.paths[p_idx];
+        quic::mp_record_path_rx_pn(slot, hdr.packet_number);
+        let ack, needs_ack = quic::build_ack_frame(slot.rx_recv_ranges, 0);
         if needs_ack { out_ack = ack; }
         return quic::ProcessResult { handled: true, needs_ack: needs_ack };
     }
@@ -341,15 +345,16 @@ inline fn get_bounded_payload(
     payload_len: u64,
     pn_len:      u8,
 ) -> u8[:] {
+    guard start >= 0 && payload_len >= pn_len else { return dgram[..0]; }
     let blen = (payload_len - pn_len) as i64;
     let end = start + blen;
-    guard end <= dgram.len else { return dgram[..0]; }
+    guard blen >= 0 && end >= start && end <= dgram.len else { return dgram[..0]; }
     return dgram[start..end];
 }
 
 fn get_packet_payload(dgram: const u8[:], hdr: const quic::QuicHeader&) -> u8[:] {
     let start: i64 = hdr.header_len;
-    guard start <= dgram.len else { return dgram[..0]; }
+    guard start >= 0 && start <= dgram.len else { return dgram[..0]; }
     if hdr.header_type != quic::QuicHeaderType.OneRtt {
         return get_bounded_payload(dgram, start, hdr.payload_length, hdr.pn_length);
     }
@@ -374,156 +379,100 @@ inline fn validate_stream_recv_final_size(
     return true;
 }
 
-fn dispatch_stream_inbound(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
-    guard quic_stream_can_recv(frame.stream_id, conn.role) else {
+// Resolves inbound stream index, returning >=0 for active slot, -1 for evicted closed stream, -2 on error.
+fn resolve_inbound_stream_idx(conn: quic::QuicConnection&, stream_id: u64, require_recv: bool) -> i64 {
+    let dir_ok = if require_recv {
+        quic_stream_can_recv(stream_id, conn.role)
+    } else {
+        quic_stream_can_send(stream_id, conn.role)
+    };
+    guard dir_ok else {
         quic::close(conn, rfc::QUIC_ERR_STREAM_STATE);
-        return quic::ProcessResult { handled: false, needs_ack: false };
+        return -2;
     }
-    if quic::is_evicted_closed_stream(conn.stream_table, frame.stream_id) {
-        return quic::ProcessResult { handled: true, needs_ack: true };
-    }
-
-    // RFC 9000 Section 19.8: STREAM Frames - Ingress STREAM frame for unopened locally-initiated stream is STREAM_STATE_ERROR
-    if !is_peer_initiated_stream(frame.stream_id, conn.role) {
-        let _, found = quic::find_stream(conn.stream_table, frame.stream_id);
+    if quic::is_evicted_closed_stream(conn.stream_table, stream_id) { return -1; }
+    if !is_peer_initiated_stream(stream_id, conn.role) {
+        let _, found = quic::find_stream(conn.stream_table, stream_id);
         guard found else {
             quic::close(conn, rfc::QUIC_ERR_STREAM_STATE);
-            return quic::ProcessResult { handled: false, needs_ack: false };
+            return -2;
         }
     }
-
-    let idx, ok = quic::get_or_open_stream(conn.stream_table, frame.stream_id, conn.flow_ctrl.local_window_size);
-    guard ok else {
+    let idx, ok = quic::get_or_open_stream(conn.stream_table, stream_id, conn.flow_ctrl.local_window_size);
+    guard ok && idx >= 0 && idx < conn.stream_table.streams.len else {
         quic::close(conn, rfc::QUIC_ERR_STREAM_LIMIT);
+        return -2;
+    }
+    return idx;
+}
+
+fn dispatch_stream_inbound(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
+    let idx = resolve_inbound_stream_idx(conn, frame.stream_id, true);
+    if idx == -1 { return quic::ProcessResult { handled: true, needs_ack: true }; }
+    guard idx >= 0 && idx < conn.stream_table.streams.len else {
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
-
+    let s .= conn.stream_table.streams[idx];
     let end_offset = frame.offset + frame.length;
-    guard validate_stream_recv_final_size(conn.stream_table.streams[idx], end_offset, frame.fin) else {
+    guard validate_stream_recv_final_size(s, end_offset, frame.fin) else {
         quic::close(conn, rfc::QUIC_ERR_FINAL_SIZE);
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
-
-    let prev_s_recv = conn.stream_table.streams[idx].bytes_recv;
+    let prev_s_recv = s.bytes_recv;
     let prev_conn_recv = conn.flow_ctrl.bytes_recv_total;
-    let fc_err, fc_ok = quic::record_recv_stream(
-        conn.flow_ctrl,
-        conn.stream_table.streams[idx],
-        frame.offset,
-        frame.length,
-    );
+    let fc_err, fc_ok = quic::record_recv_stream(conn.flow_ctrl, s, frame.offset, frame.length);
     guard fc_ok else {
         quic::close(conn, fc_err);
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
-
-    let st_err, st_ok = quic::on_recv_stream_frame(
-        conn.stream_table.streams[idx],
-        frame.offset,
-        frame.length,
-        frame.fin,
-    );
+    let st_err, st_ok = quic::on_recv_stream_frame(s, frame.offset, frame.length, frame.fin);
     guard st_ok else {
-        conn.stream_table.streams[idx].bytes_recv = prev_s_recv;
+        s.bytes_recv = prev_s_recv;
         conn.flow_ctrl.bytes_recv_total = prev_conn_recv;
         quic::close(conn, st_err);
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
-
     return quic::ProcessResult { handled: true, needs_ack: true };
 }
 
 fn dispatch_reset_stream_inbound(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
-    guard quic_stream_can_recv(frame.stream_id, conn.role) else {
-        quic::close(conn, rfc::QUIC_ERR_STREAM_STATE);
+    let idx = resolve_inbound_stream_idx(conn, frame.stream_id, true);
+    if idx == -1 { return quic::ProcessResult { handled: true, needs_ack: true }; }
+    guard idx >= 0 && idx < conn.stream_table.streams.len else {
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
-    if quic::is_evicted_closed_stream(conn.stream_table, frame.stream_id) {
-        return quic::ProcessResult { handled: true, needs_ack: true };
-    }
-
-    // RFC 9000 §19.4: Ingress RESET_STREAM frame for unopened locally-initiated stream is STREAM_STATE_ERROR
-    if !is_peer_initiated_stream(frame.stream_id, conn.role) {
-        let _, found = quic::find_stream(conn.stream_table, frame.stream_id);
-        guard found else {
-            quic::close(conn, rfc::QUIC_ERR_STREAM_STATE);
-            return quic::ProcessResult { handled: false, needs_ack: false };
-        }
-    }
-
-    let idx, ok = quic::get_or_open_stream(conn.stream_table, frame.stream_id, conn.flow_ctrl.local_window_size);
-    guard ok else {
-        quic::close(conn, rfc::QUIC_ERR_STREAM_LIMIT);
-        return quic::ProcessResult { handled: false, needs_ack: false };
-    }
-
-    let fc_err, fc_ok = quic::record_recv_reset(conn.flow_ctrl, conn.stream_table.streams[idx], frame.final_size);
+    let s .= conn.stream_table.streams[idx];
+    let fc_err, fc_ok = quic::record_recv_reset(conn.flow_ctrl, s, frame.final_size);
     guard fc_ok else {
         quic::close(conn, fc_err);
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
-
-    let st_err, st_ok = quic::on_recv_reset(conn.stream_table.streams[idx], frame.error_code, frame.final_size);
+    let st_err, st_ok = quic::on_recv_reset(s, frame.error_code, frame.final_size);
     guard st_ok else {
         quic::close(conn, st_err);
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
-
     return quic::ProcessResult { handled: true, needs_ack: true };
 }
 
 fn dispatch_stop_sending_inbound(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
-    guard quic_stream_can_send(frame.stream_id, conn.role) else {
-        quic::close(conn, rfc::QUIC_ERR_STREAM_STATE);
+    let idx = resolve_inbound_stream_idx(conn, frame.stream_id, false);
+    if idx == -1 { return quic::ProcessResult { handled: true, needs_ack: true }; }
+    guard idx >= 0 && idx < conn.stream_table.streams.len else {
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
-    if quic::is_evicted_closed_stream(conn.stream_table, frame.stream_id) {
-        return quic::ProcessResult { handled: true, needs_ack: true };
-    }
-
-    // RFC 9000 §19.5: Ingress STOP_SENDING frame for unopened locally-initiated stream is STREAM_STATE_ERROR
-    if !is_peer_initiated_stream(frame.stream_id, conn.role) {
-        let _, found = quic::find_stream(conn.stream_table, frame.stream_id);
-        guard found else {
-            quic::close(conn, rfc::QUIC_ERR_STREAM_STATE);
-            return quic::ProcessResult { handled: false, needs_ack: false };
-        }
-    }
-
-    let idx, ok = quic::get_or_open_stream(conn.stream_table, frame.stream_id, conn.flow_ctrl.local_window_size);
-    guard ok else {
-        quic::close(conn, rfc::QUIC_ERR_STREAM_LIMIT);
-        return quic::ProcessResult { handled: false, needs_ack: false };
-    }
-
     let st_err, st_ok = quic::on_recv_stop_sending(conn.stream_table.streams[idx], frame.error_code, conn.role);
     guard st_ok else {
         quic::close(conn, st_err);
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
-
     return quic::ProcessResult { handled: true, needs_ack: true };
 }
 
 fn dispatch_max_stream_data_inbound(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
-    guard quic_stream_can_send(frame.stream_id, conn.role) else {
-        quic::close(conn, rfc::QUIC_ERR_STREAM_STATE);
-        return quic::ProcessResult { handled: false, needs_ack: false };
-    }
-    if quic::is_evicted_closed_stream(conn.stream_table, frame.stream_id) {
-        return quic::ProcessResult { handled: true, needs_ack: true };
-    }
-    // RFC 9000 §19.10: Ingress MAX_STREAM_DATA frame for unopened locally-initiated stream is STREAM_STATE_ERROR
-    if !is_peer_initiated_stream(frame.stream_id, conn.role) {
-        let _, found = quic::find_stream(conn.stream_table, frame.stream_id);
-        guard found else {
-            quic::close(conn, rfc::QUIC_ERR_STREAM_STATE);
-            return quic::ProcessResult { handled: false, needs_ack: false };
-        }
-    }
-    let idx, ok = quic::get_or_open_stream(conn.stream_table, frame.stream_id, conn.flow_ctrl.local_window_size);
-    guard ok else {
-        quic::close(conn, rfc::QUIC_ERR_STREAM_LIMIT);
+    let idx = resolve_inbound_stream_idx(conn, frame.stream_id, false);
+    if idx == -1 { return quic::ProcessResult { handled: true, needs_ack: true }; }
+    guard idx >= 0 && idx < conn.stream_table.streams.len else {
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
     quic::update_send_max_data(conn.stream_table.streams[idx], frame.max_data);
@@ -534,27 +483,9 @@ fn dispatch_stream_data_blocked_inbound(
     conn:  quic::QuicConnection&,
     frame: const quic::QuicFrame&,
 ) -> quic::ProcessResult {
-    // RFC 9000 §19.13: "An endpoint that receives a STREAM_DATA_BLOCKED frame for a send-only
-    // stream MUST terminate the connection with error STREAM_STATE_ERROR."
-    guard quic_stream_can_recv(frame.stream_id, conn.role) else {
-        quic::close(conn, rfc::QUIC_ERR_STREAM_STATE);
-        return quic::ProcessResult { handled: false, needs_ack: false };
-    }
-    if quic::is_evicted_closed_stream(conn.stream_table, frame.stream_id) {
-        return quic::ProcessResult { handled: true, needs_ack: true };
-    }
-    if !is_peer_initiated_stream(frame.stream_id, conn.role) {
-        let _, found = quic::find_stream(conn.stream_table, frame.stream_id);
-        guard found else {
-            quic::close(conn, rfc::QUIC_ERR_STREAM_STATE);
-            return quic::ProcessResult { handled: false, needs_ack: false };
-        }
-    }
-    let _, ok = quic::get_or_open_stream(conn.stream_table, frame.stream_id, conn.flow_ctrl.local_window_size);
-    guard ok else {
-        quic::close(conn, rfc::QUIC_ERR_STREAM_LIMIT);
-        return quic::ProcessResult { handled: false, needs_ack: false };
-    }
+    // RFC 9000 §19.13: Reject STREAM_DATA_BLOCKED on send-only stream with STREAM_STATE_ERROR.
+    let idx = resolve_inbound_stream_idx(conn, frame.stream_id, true);
+    guard idx >= -1 else { return quic::ProcessResult { handled: false, needs_ack: false }; }
     return quic::ProcessResult { handled: true, needs_ack: true };
 }
 
@@ -603,53 +534,59 @@ inline fn queue_pending_retire_cid(conn: quic::QuicConnection&, seq: u64) -> boo
     return conn.pending_retire_cids.try_push(seq);
 }
 
-inline fn evict_peer_reset_token_by_seq(conn: quic::QuicConnection&, seq: u64) {
-    var i: i64 = 0;
-    while i < conn.peer_reset_token_seqs.len && i < conn.peer_reset_tokens.len {
-        if conn.peer_reset_token_seqs[i] == seq {
-            conn.peer_reset_token_seqs.remove_at(i);
-            conn.peer_reset_tokens.remove_at(i);
-        } else {
-            i += 1;
-        }
+inline fn compact_peer_reset_tokens(conn: quic::QuicConnection&, target: u64, drop_less_than: bool) {
+    var w: i64 = 0;
+    for i in conn.peer_reset_token_seqs.len {
+        guard i < conn.peer_reset_tokens.len else { break; }
+        let s = conn.peer_reset_token_seqs[i];
+        if (drop_less_than && s < target) || (!drop_less_than && s == target) { continue; }
+        guard w >= 0 && w < conn.peer_reset_token_seqs.len && w < conn.peer_reset_tokens.len else { break; }
+        conn.peer_reset_token_seqs[w] = s;
+        conn.peer_reset_tokens[w] = conn.peer_reset_tokens[i];
+        w += 1;
     }
+    conn.peer_reset_token_seqs.resize(w);
+    conn.peer_reset_tokens.resize(w);
 }
 
 inline fn evict_peer_cids_prior_to(conn: quic::QuicConnection&, prior_to: u64) -> bool {
-    var i: i64 = 0;
-    while i < conn.peer_cid_seqs.len {
-        if conn.peer_cid_seqs[i] < prior_to {
-            let seq = conn.peer_cid_seqs[i];
-            conn.peer_cid_seqs.remove_at(i);
-            conn.peer_cids.remove_at(i);
-            guard queue_pending_retire_cid(conn, seq) else { return false; }
-        } else {
-            i += 1;
+    var w: i64 = 0;
+    var ok_all = true;
+    for i in conn.peer_cid_seqs.len {
+        guard i < conn.peer_cid_seqs.len && i < conn.peer_cids.len else { break; }
+        let seq = conn.peer_cid_seqs[i];
+        if seq < prior_to && ok_all {
+            if queue_pending_retire_cid(conn, seq) { continue; }
+            ok_all = false;
         }
-    }
-    i = 0;
-    while i < conn.peer_reset_token_seqs.len && i < conn.peer_reset_tokens.len {
-        if conn.peer_reset_token_seqs[i] < prior_to {
-            conn.peer_reset_token_seqs.remove_at(i);
-            conn.peer_reset_tokens.remove_at(i);
-        } else {
-            i += 1;
+        guard i < conn.peer_cid_seqs.len && i < conn.peer_cids.len
+            && w >= 0 && w < conn.peer_cid_seqs.len && w < conn.peer_cids.len else {
+            break;
         }
+        conn.peer_cid_seqs[w] = seq;
+        conn.peer_cids[w] = conn.peer_cids[i];
+        w += 1;
     }
+    conn.peer_cid_seqs.resize(w);
+    conn.peer_cids.resize(w);
+    guard ok_all else { return false; }
+    compact_peer_reset_tokens(conn, prior_to, true);
     return true;
 }
 
 inline fn retire_peer_cid_seq(conn: quic::QuicConnection&, seq: u64) -> bool {
-    evict_peer_reset_token_by_seq(conn, seq);
-    var i: i64 = 0;
-    while i < conn.peer_cid_seqs.len {
-        if conn.peer_cid_seqs[i] == seq {
-            conn.peer_cid_seqs.remove_at(i);
-            conn.peer_cids.remove_at(i);
-        } else {
-            i += 1;
-        }
+    compact_peer_reset_tokens(conn, seq, false);
+    var w: i64 = 0;
+    for i in conn.peer_cid_seqs.len {
+        guard i < conn.peer_cid_seqs.len && i < conn.peer_cids.len else { break; }
+        if conn.peer_cid_seqs[i] == seq { continue; }
+        guard w >= 0 && w < conn.peer_cid_seqs.len && w < conn.peer_cids.len else { break; }
+        conn.peer_cid_seqs[w] = conn.peer_cid_seqs[i];
+        conn.peer_cids[w] = conn.peer_cids[i];
+        w += 1;
     }
+    conn.peer_cid_seqs.resize(w);
+    conn.peer_cids.resize(w);
     return queue_pending_retire_cid(conn, seq);
 }
 
@@ -673,9 +610,10 @@ inline fn register_peer_cid_and_token(
         }
     }
     if !dup_tok {
+        guard token_slice.len >= 16 else { return false; }
         if conn.peer_reset_tokens.len >= conn.peer_reset_tokens.cap {
-            conn.peer_reset_tokens.remove_at(0);
-            if conn.peer_reset_token_seqs.len > 0 { conn.peer_reset_token_seqs.remove_at(0); }
+            quic_shift_remove_at(conn.peer_reset_tokens, 0);
+            if conn.peer_reset_token_seqs.len > 0 { quic_shift_remove_at(conn.peer_reset_token_seqs, 0); }
         }
         var tok: u8[16] = [0; 16];
         for i in 16 { tok[i] = token_slice[i]; }
@@ -694,11 +632,12 @@ inline fn push_peer_reset_token(
     seq:         u64,
     token_slice: const u8[:],
 ) -> bool {
+    guard token_slice.len >= 16 else { return false; }
     var tok: u8[16] = [0; 16];
     for i in 16 { tok[i] = token_slice[i]; }
     if conn.peer_reset_tokens.len >= conn.peer_reset_tokens.cap {
-        conn.peer_reset_tokens.remove_at(0);
-        if conn.peer_reset_token_seqs.len > 0 { conn.peer_reset_token_seqs.remove_at(0); }
+        quic_shift_remove_at(conn.peer_reset_tokens, 0);
+        if conn.peer_reset_token_seqs.len > 0 { quic_shift_remove_at(conn.peer_reset_token_seqs, 0); }
     }
     return conn.peer_reset_tokens.try_push(tok) && conn.peer_reset_token_seqs.try_push(seq);
 }
@@ -719,6 +658,10 @@ inline fn handle_new_connection_id_frame(
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
     let cid_len = frame.length as i64;
+    guard cid_len >= 0 && cid_len <= frame.payload.len else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
     let cid_slice = frame.payload[..cid_len];
     let token_slice = frame.payload[cid_len..];
 
@@ -737,8 +680,9 @@ inline fn handle_new_connection_id_frame(
         return quic::ProcessResult { handled: true, needs_ack: true };
     }
     let dup_idx = find_peer_cid_by_seq(conn, seq);
-    if dup_idx >= 0 {
-        guard conn.peer_cids[dup_idx][..] == cid_slice else {
+    if dup_idx >= 0 && dup_idx < conn.peer_cids.len {
+        let dup .= conn.peer_cids[dup_idx];
+        guard dup[..] == cid_slice else {
             quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
             return quic::ProcessResult { handled: false, needs_ack: false };
         }
@@ -803,7 +747,8 @@ inline fn handle_retire_conn_id_path0(
     }
     let alt_i = (seq - 1) as i64;
     if alt_i >= 0 && alt_i < conn.alt_scids.len {
-        let cur = conn.alt_scids[alt_i][..];
+        let alt .= conn.alt_scids[alt_i];
+        let cur = alt[..];
         if cur.len > 0 && pkt_dcid.len > 0 && core::ct_eq_bytes(pkt_dcid, cur) {
             quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
             return quic::ProcessResult { handled: false, needs_ack: false };
@@ -937,7 +882,7 @@ fn apply_mp_peer_cid_update(
     if seq < slot.peer_retire_prior_to || (slot.has_peer_dcid && seq < slot.peer_dcid_seq) {
         return quic::ProcessResult { handled: true, needs_ack: true };
     }
-    guard slot.peer_dcid.try_set(cid_slice) && push_peer_reset_token(conn, seq, tok_slice) else {
+    guard tok_slice.len >= 16 && slot.peer_dcid.try_set(cid_slice) && push_peer_reset_token(conn, seq, tok_slice) else {
         quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
@@ -948,7 +893,9 @@ fn apply_mp_peer_cid_update(
     slot.peer_dcid_seq = seq;
     slot.peer_retire_prior_to = retire_prior_to;
     slot.has_peer_dcid = true;
-    for i in 16 { slot.peer_reset_token[i] = tok_slice[i]; }
+    if tok_slice.len >= 16 {
+        for i in 16 { slot.peer_reset_token[i] = tok_slice[i]; }
+    }
     if slot.lifecycle == quic::QuicMpPathLifecycle.Unused {
         slot.lifecycle = quic::QuicMpPathLifecycle.CidReady;
     }
@@ -969,10 +916,10 @@ fn handle_mp_new_conn_id_frame(conn: quic::QuicConnection&, frame: const quic::Q
         return handle_new_connection_id_frame(conn, frame);
     }
     let p_idx = quic::mp_ensure_path_slot(conn.mp, frame.path_id);
-    guard p_idx >= 0 else {
+    let cid_len = frame.length as i64;
+    guard p_idx >= 0 && p_idx < conn.mp.paths.len && cid_len >= 0 && cid_len <= frame.payload.len else {
         return quic::ProcessResult { handled: true, needs_ack: true };
     }
-    let cid_len = frame.length as i64;
     return apply_mp_peer_cid_update(
         conn, conn.mp.paths[p_idx], seq, retire_prior_to,
         frame.payload[..cid_len], frame.payload[cid_len..],
@@ -988,7 +935,7 @@ fn handle_mp_retire_conn_id_frame(
         return handle_retire_conn_id_path0(conn, frame.stream_id, pkt_dcid);
     }
     let p_idx = quic::mp_find_path_slot(conn.mp, frame.path_id);
-    guard p_idx >= 0 && frame.stream_id <= conn.mp.paths[p_idx].local_cid_seq else {
+    guard p_idx >= 0 && p_idx < conn.mp.paths.len && frame.stream_id <= conn.mp.paths[p_idx].local_cid_seq else {
         quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
@@ -1010,7 +957,7 @@ fn handle_mp_path_abandon_frame(conn: quic::QuicConnection&, frame: const quic::
     let was_abandoned = quic::mp_is_path_abandoned(conn.mp, frame.path_id);
     let p_idx = quic::mp_find_path_slot(conn.mp, frame.path_id);
     quic::mp_mark_path_abandoned(conn.mp, frame.path_id);
-    if p_idx >= 0 {
+    if p_idx >= 0 && p_idx < conn.mp.paths.len {
         let slot .= conn.mp.paths[p_idx];
         if !was_abandoned && !slot.remote_abandoned {
             slot.abandon_event_pending = true;
@@ -1217,7 +1164,7 @@ fn dispatch_inbound_path_ack_frame(
         return quic::on_ack(conn, ack_f, now_us, quic::PnSpaceId.ApplicationData);
     }
     let p_idx = quic::mp_find_path_slot(conn.mp, frame.path_id);
-    guard p_idx >= 0 else {
+    guard p_idx >= 0 && p_idx < conn.mp.paths.len else {
         quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
         return false;
     }
