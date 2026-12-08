@@ -59,11 +59,9 @@ root struct SoAConnTable {
 
 // Grows SoA columns lazily on demand so `slot` is addressable, raising `max_slots` when needed.
 fn soa_table_ensure_slot(table: SoAConnTable&, slot: i64) -> bool {
-    guard slot >= 0 else { return false; }
-    if slot >= table.max_slots {
-        table.max_slots = core::add_sat_i64(slot, 1);
-    }
-    while table.fds.len <= slot {
+    guard slot >= 0 && slot < 0x7FFFFFFF else { return false; }
+    table.max_slots = max(table.max_slots, slot + 1);
+    for _ in table.fds.len..(slot + 1) {
         server_internal::push_inactive_soa_slot(table);
     }
     return true;
@@ -73,15 +71,12 @@ fn soa_table_ensure_slot(table: SoAConnTable&, slot: i64) -> bool {
 fn soa_table_alloc(table: SoAConnTable&, fd: i64, timeout_tick: u8) -> i64 {
     guard fd > 0 else { return SOA_INVALID_FD; }
     let limit = min(table.fds.len, max(table.max_slots, 0));
-    let free_idx = server_internal::soa_free_find_lowest(table, limit);
-    if free_idx >= 0 {
-        server_internal::reset_soa_slot_fields(table, free_idx, fd, timeout_tick);
-        table.count = server_internal::advance_high_water_mark(table.count, free_idx);
-        return free_idx;
+    var idx = server_internal::soa_free_find_lowest(table, limit);
+    if idx < 0 {
+        guard table.fds.len < table.max_slots else { return SOA_INVALID_FD; }
+        idx = table.fds.len;
+        server_internal::push_inactive_soa_slot(table);
     }
-    guard table.fds.len < table.max_slots else { return SOA_INVALID_FD; }
-    let idx = table.fds.len;
-    server_internal::push_inactive_soa_slot(table);
     server_internal::reset_soa_slot_fields(table, idx, fd, timeout_tick);
     table.count = server_internal::advance_high_water_mark(table.count, idx);
     return idx;
@@ -96,7 +91,8 @@ fn soa_table_free(table: SoAConnTable&, slot: i64) {
 
 // Caches per-connection peer IP and its 64-bit FNV-1a hash in the SoA slot.
 fn soa_table_set_peer_ip(table: SoAConnTable&, slot: i64, ip: const u8[:]) {
-    guard server_internal::is_active_slot(table, slot) else { return; }
+    guard slot >= 0 && slot < table.fds.len && table.fds[slot] > 0 && slot < table.peer_ips.len &&
+        slot < table.peer_ip_hashes.len && slot < table.has_peer_ip.len else { return; }
     let resolved_ip = if ip.len > 0 { ip } else { "0.0.0.0" };
     let _ = table.peer_ips[slot].try_set(resolved_ip);
     table.peer_ip_hashes[slot] = core::fnv1a_64(resolved_ip);
@@ -104,8 +100,9 @@ fn soa_table_set_peer_ip(table: SoAConnTable&, slot: i64, ip: const u8[:]) {
 }
 
 // Returns cached peer IP slice for an active SoA slot, or empty slice if unpopulated.
-inline fn soa_table_get_peer_ip(table: const SoAConnTable&, slot: i64) -> const u8[:] {
-    guard server_internal::is_active_slot(table, slot) && table.has_peer_ip[slot] else { return ""; }
+fn soa_table_get_peer_ip(table: const SoAConnTable&, slot: i64) -> const u8[:] {
+    guard slot >= 0 && slot < table.fds.len && table.fds[slot] > 0 && slot < table.has_peer_ip.len &&
+        slot < table.peer_ips.len && table.has_peer_ip[slot] else { return ""; }
     return table.peer_ips[slot][..];
 }
 
@@ -127,11 +124,12 @@ fn soa_table_sweep_expired(
 ) -> i64 {
     guard timer_wheel.last_elapsed > 0 && out_expired.len > 0 else { return 0; }
     let expired_mask = server_internal::build_elapsed_wheel_mask(timer_wheel);
+    let max_out = out_expired.len;
     var expired_n: i64 = 0;
 
     for w in 4 {
         var active = table.wheel_mask[w] & expired_mask[w];
-        while active != 0 && expired_n < out_expired.len {
+        while active != 0 && expired_n < max_out {
             let bit = ctz(active);
             active &= active - 1;
             let bucket = (w << 6) | bit;

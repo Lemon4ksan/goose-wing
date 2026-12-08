@@ -49,18 +49,9 @@ fn make_edge_filter_rule(
     path_prefix: const u8[:],
     verdict:     EdgeFilterVerdict,
 ) -> EdgeFilterRule {
-    var r = EdgeFilterRule {
-        name:            [],
-        path_prefix:     [],
-        required_header: [],
-        verdict:         verdict,
-        enabled:         true,
-    };
-    guard r.name.try_set(name) && r.path_prefix.try_set(path_prefix) else {
-        r.name.clear();
-        r.path_prefix.clear();
-        r.enabled = false;
-        return r;
+    var r = EdgeFilterRule { verdict: verdict, .. };
+    if !r.name.try_set(name) || !r.path_prefix.try_set(path_prefix) {
+        r = EdgeFilterRule { enabled: false, .. };
     }
     return r;
 }
@@ -81,14 +72,14 @@ fn edge_rule_matches(
     } else {
         raw_pfx
     };
-    guard core::starts_with(canon_path[..], pfx)
-        && (pfx == "/" || canon_path.len == pfx.len || canon_path[pfx.len] == '/') else {
+    let path_slice = canon_path[..];
+    let pfx_len = pfx.len;
+    guard path_slice.len >= pfx_len && core::starts_with(path_slice, pfx)
+        && (pfx == "/" || path_slice.len == pfx_len || path_slice[pfx_len] == '/') else {
         return false;
     }
-    if rule.required_header.len > 0 {
-        guard !server_internal::has_non_empty_header_value(headers, rule.required_header[..]) else { return false; }
-    }
-    return true;
+    return rule.required_header.len == 0
+        || !server_internal::has_non_empty_header_value(headers, rule.required_header[..]);
 }
 
 // Evaluates request path and headers against active edge filter rules.
@@ -101,14 +92,15 @@ fn evaluate_edge_filter(
 ) -> EdgeFilterVerdict {
     guard filter.enabled else { return EdgeFilterVerdict.Pass; }
     filter.total_inspected = core::add_sat_u64(filter.total_inspected, 1);
-
+    var verdict = EdgeFilterVerdict.Pass;
     for &rule in filter.rules {
-        guard edge_rule_matches(rule, path, headers) else { continue; }
-        if rule.verdict != EdgeFilterVerdict.Pass {
-            filter.total_blocked = core::add_sat_u64(filter.total_blocked, 1);
+        if edge_rule_matches(rule, path, headers) {
+            verdict = rule.verdict;
+            break;
         }
-        return rule.verdict;
     }
-
-    return EdgeFilterVerdict.Pass;
+    if verdict != EdgeFilterVerdict.Pass {
+        filter.total_blocked = core::add_sat_u64(filter.total_blocked, 1);
+    }
+    return verdict;
 }

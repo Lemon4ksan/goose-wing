@@ -32,10 +32,10 @@ struct HeaderMapPool {
 }
 
 fn acquire_header_map(pool: HeaderMapPool&) -> i32 {
-    for idx in pool.pool.len {
-        if !pool.pool[idx].in_use {
-            pool.pool[idx].in_use = true;
-            pool.pool[idx].headers.clear();
+    for &entry, idx in pool.pool {
+        if !entry.in_use {
+            entry.in_use = true;
+            entry.headers.clear();
             return idx as i32;
         }
     }
@@ -43,9 +43,10 @@ fn acquire_header_map(pool: HeaderMapPool&) -> i32 {
 }
 
 fn release_header_map(pool: HeaderMapPool&, idx: i32) {
-    guard idx >= 0 && idx < pool.pool.len else { return; }
-    pool.pool[idx].headers.clear();
-    pool.pool[idx].in_use = false;
+    let i: i64 = idx;
+    guard i >= 0 && i < pool.pool.len else { return; }
+    pool.pool[i].in_use = false;
+    pool.pool[i].headers.clear();
 }
 
 // ---- extensions pool -------------------------------------------------------
@@ -104,10 +105,10 @@ fn clear_extension_slot_fields(slot: RequestExtensions&) {
 }
 
 fn acquire_extensions(pool: ExtensionsPool&) -> i32 {
-    for idx in pool.slots.len {
-        if !pool.slots[idx].in_use {
-            pool.slots[idx].in_use = true;
-            clear_extension_slot_fields(pool.slots[idx]);
+    for &slot, idx in pool.slots {
+        if !slot.in_use {
+            slot.in_use = true;
+            clear_extension_slot_fields(slot);
             return idx as i32;
         }
     }
@@ -116,9 +117,10 @@ fn acquire_extensions(pool: ExtensionsPool&) -> i32 {
 
 // Sanitizes and returns extension slot to pool, preventing state leak across requests
 fn release_extensions(pool: ExtensionsPool&, idx: i32) {
-    guard idx >= 0 && idx < pool.slots.len else { return; }
-    clear_extension_slot_fields(pool.slots[idx]);
-    pool.slots[idx].in_use = false;
+    let i: i64 = idx;
+    guard i >= 0 && i < pool.slots.len else { return; }
+    pool.slots[i].in_use = false;
+    clear_extension_slot_fields(pool.slots[i]);
 }
 
 // Acquires a `RequestExtensions` slot from `pool`, binds `conn_id` and `now_ns` under `ENTRY_CONN`,
@@ -128,13 +130,14 @@ inline fn with_connection_slot<F>(
     conn_id: u64,
     now_ns:  u64,
 ) -> bool {
-    let slot_idx = acquire_extensions(pool);
-    guard slot_idx >= 0 else { return false; }
-    defer release_extensions(pool, slot_idx);
-    pool.slots[slot_idx].conn_id = conn_id;
-    pool.slots[slot_idx].start_time_ns = now_ns;
-    pool.slots[slot_idx].populated_entries = pool.slots[slot_idx].populated_entries | ENTRY_CONN;
-    F(pool.slots[slot_idx]);
+    let slot_idx: i64 = acquire_extensions(pool);
+    guard slot_idx >= 0 && slot_idx < pool.slots.len else { return false; }
+    defer release_extensions(pool, slot_idx as i32);
+    var slot .= pool.slots[slot_idx];
+    slot.conn_id = conn_id;
+    slot.start_time_ns = now_ns;
+    slot.populated_entries |= ENTRY_CONN;
+    F(slot);
     return true;
 }
 
@@ -156,10 +159,10 @@ struct SpillSlabPool {
 // Leases an available 64 KiB slab from the worker pool.
 // Returns non-negative slab index on success, or -1 if the pool is saturated.
 fn acquire_spill_slab(pool: SpillSlabPool&) -> i32 {
-    for idx in pool.slabs.len {
-        if !pool.slabs[idx].in_use {
-            pool.slabs[idx].in_use = true;
-            pool.slabs[idx].data.clear();
+    for &slab, idx in pool.slabs {
+        if !slab.in_use {
+            slab.in_use = true;
+            slab.data.clear();
             return idx as i32;
         }
     }
@@ -168,9 +171,10 @@ fn acquire_spill_slab(pool: SpillSlabPool&) -> i32 {
 
 // Releases a leased slab back to the pool and resets its in_use status.
 fn release_spill_slab(pool: SpillSlabPool&, idx: i32) {
-    guard idx >= 0 && idx < pool.slabs.len else { return; }
-    pool.slabs[idx].data.clear();
-    pool.slabs[idx].in_use = false;
+    let i: i64 = idx;
+    guard i >= 0 && i < pool.slabs.len else { return; }
+    pool.slabs[i].in_use = false;
+    pool.slabs[i].data.clear();
 }
 
 // ---- head buffer release ---------------------------------------------------
@@ -199,7 +203,7 @@ struct InlineHandlerFuture {
 }
 
 fn new_inline_handler_future(tag: u16 = 1) -> InlineHandlerFuture {
-    return InlineHandlerFuture { vtable_tag: tag, state_len: 0, completed: false, inline_state: [0; 48] };
+    return InlineHandlerFuture { vtable_tag: tag, .. };
 }
 
 fn poll_future(fut: InlineHandlerFuture&) -> bool {
@@ -234,12 +238,8 @@ struct ReactorConnectionPool {
 // Resets all materialized slots in `pool` in place without allocating upfront capacity.
 fn reset_connection_pool_inplace(pool: ReactorConnectionPool&) {
     pool.free_head = -1;
-    for idx in pool.slots.len {
-        pool.slots[idx].fd = -1;
-        pool.slots[idx].connected_at_ns = 0;
-        pool.slots[idx].timer = ConnectionTimer { .. };
-        pool.slots[idx].in_use = false;
-        pool.slots[idx].next_free = pool.free_head;
+    for &slot, idx in pool.slots {
+        slot = ReactorConnectionSlot { next_free: pool.free_head, .. };
         pool.free_head = idx as i32;
     }
 }
@@ -247,37 +247,28 @@ fn reset_connection_pool_inplace(pool: ReactorConnectionPool&) {
 // Allocates a connection slot from `pool` for `fd` at `now_ns`, growing lazily on demand.
 fn alloc_connection_slot(pool: ReactorConnectionPool&, fd: i64, now_ns: i64) -> i32 {
     guard fd >= 0 else { return -1; }
-    if pool.free_head >= 0 && pool.free_head < pool.slots.len {
-        let idx = pool.free_head as i64;
-        pool.free_head = pool.slots[idx].next_free;
-        pool.slots[idx].fd = fd;
-        pool.slots[idx].connected_at_ns = now_ns;
-        pool.slots[idx].timer = ConnectionTimer { .. };
-        pool.slots[idx].next_free = -1;
-        pool.slots[idx].in_use = true;
-        return idx as i32;
+    if pool.free_head >= 0 {
+        let idx: i64 = pool.free_head;
+        if idx >= 0 && idx < pool.slots.len {
+            let slot .= pool.slots[idx];
+            pool.free_head = slot.next_free;
+            slot = ReactorConnectionSlot { fd: fd, connected_at_ns: now_ns, in_use: true, .. };
+            return idx as i32;
+        }
     }
     guard pool.slots.len < 1048576 else { return -1; }
     let idx = pool.slots.len;
-    pool.slots.push(ReactorConnectionSlot {
-        fd:              fd,
-        connected_at_ns: now_ns,
-        timer:           ConnectionTimer { .. },
-        next_free:       -1,
-        in_use:          true,
-    });
+    pool.slots.push(ReactorConnectionSlot { fd: fd, connected_at_ns: now_ns, in_use: true, .. });
     return idx as i32;
 }
 
 // Releases a leased connection slot back to `pool` and clears its descriptor state.
 fn free_connection_slot(pool: ReactorConnectionPool&, slot_idx: i32) {
     let idx = slot_idx as i64;
-    guard idx >= 0 && idx < pool.slots.len && pool.slots[idx].in_use else { return; }
-    pool.slots[idx].fd = -1;
-    pool.slots[idx].connected_at_ns = 0;
-    pool.slots[idx].timer = ConnectionTimer { .. };
-    pool.slots[idx].in_use = false;
-    pool.slots[idx].next_free = pool.free_head;
+    guard idx >= 0 && idx < pool.slots.len else { return; }
+    let slot .= pool.slots[idx];
+    guard slot.in_use else { return; }
+    slot = ReactorConnectionSlot { next_free: pool.free_head, .. };
     pool.free_head = slot_idx;
 }
 
@@ -289,22 +280,16 @@ inline fn with_connection_slot<F>(
     now_ns: i64,
 ) -> bool {
     let slot_idx = alloc_connection_slot(pool, fd, now_ns);
-    guard slot_idx >= 0 else { return false; }
+    let idx = slot_idx as i64;
+    guard idx >= 0 && idx < pool.slots.len else { return false; }
     defer free_connection_slot(pool, slot_idx);
-    F(pool.slots[slot_idx]);
+    F(pool.slots[idx]);
     return true;
 }
 
 fn new_connection_timer(deadline_ns: u64, now_ns: u64) -> ConnectionTimer {
     let half_ns = if deadline_ns == 0 { 15000000000 } else { deadline_ns >> 1 };
-    return ConnectionTimer {
-        active_req_seq:    0,
-        last_observed_seq: 0,
-        in_flight_handler: false,
-        half_deadline_ns:  half_ns,
-        last_tick_mono_ns: now_ns,
-        missed_ticks:      0,
-    };
+    return ConnectionTimer { half_deadline_ns: half_ns, last_tick_mono_ns: now_ns, .. };
 }
 
 fn notify_request_start(timer: ConnectionTimer&) {

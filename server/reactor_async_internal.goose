@@ -180,10 +180,8 @@ fn reclaim_parked_slots_for_link(
     for i in reactor.parked.len {
         guard i < reactor.parked.len else { break; }
         let p .= reactor.parked[i];
-        guard parked_matches_conn(p, conn_idx, target_link, target_seq) else { continue; }
-        if stream_id != 0 && (!p.is_h2 || p.stream_id != stream_id) {
-            continue;
-        }
+        guard parked_matches_conn(p, conn_idx, target_link, target_seq) &&
+            (stream_id == 0 || (p.is_h2 && p.stream_id == stream_id)) else { continue; }
         release_parked_http_slot(reactor, i);
     }
 }
@@ -238,11 +236,7 @@ fn close_async_http_conn<H>(
 
 fn acquire_parked_slot_idx(reactor: server::AsyncServerReactor&) -> i64 {
     if reactor.free_parked.len > 0 {
-        let top = core::sub_sat_i64(reactor.free_parked.len, 1);
-        guard top >= 0 && top < reactor.free_parked.len else { return -1; }
-        let slot: i64 = reactor.free_parked[top];
-        reactor.free_parked.resize(top);
-        return slot;
+        return reactor.free_parked.pop();
     }
     guard reactor.parked.len < server::ASYNC_REACTOR_MAX_PARKED else { return -1; }
     let slot = reactor.parked.len;
@@ -250,16 +244,15 @@ fn acquire_parked_slot_idx(reactor: server::AsyncServerReactor&) -> i64 {
     return slot;
 }
 
-fn init_reserved_parked_slot(
+fn reserve_parked_http_slot(
     reactor:   server::AsyncServerReactor&,
     conn_idx:  i64,
-    slot:      i64,
     is_h2:     bool,
     stream_id: u32,
 ) -> i64, core::WakeToken {
-    guard conn_idx >= 0 && conn_idx < reactor.conns.len && slot >= 0 && slot < reactor.parked.len else {
-        return -1, core::WakeToken { .. };
-    }
+    guard conn_idx >= 0 && conn_idx < reactor.conns.len else { return -1, core::WakeToken { .. }; }
+    let slot = acquire_parked_slot_idx(reactor);
+    guard slot >= 0 && slot < reactor.parked.len else { return -1, core::WakeToken { .. }; }
     let parked .= reactor.parked[slot];
     let conn .= reactor.conns[conn_idx];
     let gen = next_non_zero_gen_u16(parked.gen);
@@ -276,17 +269,6 @@ fn init_reserved_parked_slot(
         stream_id: stream_id,
         req_seq:   c_seq,
     };
-}
-
-fn reserve_parked_http_slot(
-    reactor:   server::AsyncServerReactor&,
-    conn_idx:  i64,
-    is_h2:     bool,
-    stream_id: u32,
-) -> i64, core::WakeToken {
-    guard conn_idx >= 0 && conn_idx < reactor.conns.len else { return -1, core::WakeToken { .. }; }
-    let slot = acquire_parked_slot_idx(reactor);
-    return init_reserved_parked_slot(reactor, conn_idx, slot, is_h2, stream_id);
 }
 
 inline fn copy_parked_req_meta<Dst, Src>(dst: Dst&, src: const Src&) {
@@ -318,13 +300,12 @@ fn release_parked_http_slot(reactor: server::AsyncServerReactor&, slot: i64) {
     guard slot >= 0 && slot < reactor.parked.len && reactor.parked[slot].in_use else { return; }
     let parked .= reactor.parked[slot];
     let c_idx: i64 = parked.conn_idx;
-    if c_idx >= 0 &&
-        c_idx < reactor.conns.len &&
-        reactor.conns[c_idx].in_use &&
-        reactor.conns[c_idx].link.raw == parked.link.raw &&
-        reactor.conns[c_idx].req_seq == parked.conn_seq &&
-        reactor.conns[c_idx].parked_count > 0 {
-        reactor.conns[c_idx].parked_count = core::sub_sat_u64(reactor.conns[c_idx].parked_count, 1) as u16;
+    if c_idx >= 0 && c_idx < reactor.conns.len {
+        let conn .= reactor.conns[c_idx];
+        if conn.in_use && conn.link.raw == parked.link.raw &&
+            conn.req_seq == parked.conn_seq && conn.parked_count > 0 {
+            conn.parked_count -= 1;
+        }
     }
     let next_gen = next_non_zero_gen_u16(parked.gen);
     parked = ParkedHttpRequest { gen: next_gen, .. };
@@ -485,9 +466,7 @@ fn process_async_h2_conn<H, App>(
     let h2_idx = ensure_async_h2_idx(host, server, reactor, conn_idx, now_ms);
     guard h2_idx >= 0 && h2_idx < reactor.h2_sessions.len && conn_idx < reactor.conns.len else { return; }
     let conn .= reactor.conns[conn_idx];
-    if server.trust_proxy_headers {
-        server.pipeline.trust_proxy_headers = true;
-    }
+    server.pipeline.trust_proxy_headers = server.pipeline.trust_proxy_headers || server.trust_proxy_headers;
 
     reactor.tx_wire_buf.clear();
     let consumed, ok_h2 = server_internal::ingest_h2_server_frames(
@@ -784,9 +763,7 @@ fn sweep_async_h2_conn_slabs<H>(
     server:   server::HttpServer&,
     reactor:  server::AsyncServerReactor&,
     conn_idx: i64,
-    now_ns:   u64,
 ) {
-    let _ = now_ns;
     guard conn_idx >= 0 && conn_idx < reactor.conns.len &&
         reactor.conns[conn_idx].in_use && reactor.conns[conn_idx].is_h2 else { return; }
     let h2_idx = reactor.conns[conn_idx].h2_session_idx as i64;
@@ -822,7 +799,7 @@ fn sweep_async_reactor_timeouts<H>(
     let idle_ns = core::mul_sat_u64(server.idle_timeout_ms, 1000000);
     for c_idx in reactor.conns.len {
         guard c_idx < reactor.conns.len && reactor.conns[c_idx].in_use else { continue; }
-        sweep_async_h2_conn_slabs(host, server, reactor, c_idx, now_ns);
+        sweep_async_h2_conn_slabs(host, server, reactor, c_idx);
         guard c_idx < reactor.conns.len && reactor.conns[c_idx].in_use &&
             server.pipeline.enable_slowloris_timer else { continue; }
         let conn .= reactor.conns[c_idx];
@@ -975,10 +952,6 @@ fn handle_http_wake_event<H, App>(
     resume_parked_h1_wake(host, server, reactor, app, p_slot, c_idx, now_ns);
 }
 
-inline fn is_async_conn_quiescing(conn: const AsyncHttpConn&) -> bool {
-    return conn.pending_h1_sync || conn.tx_len > 0 || conn.parked_count > 0;
-}
-
 fn handle_http_eof_event<H>(
     host:    H&,
     server:  server::HttpServer&,
@@ -988,7 +961,7 @@ fn handle_http_eof_event<H>(
     let idx = find_conn_idx_by_link(reactor, link);
     guard idx >= 0 && idx < reactor.conns.len else { return; }
     let conn .= reactor.conns[idx];
-    if is_async_conn_quiescing(conn) {
+    if conn.pending_h1_sync || conn.tx_len > 0 || conn.parked_count > 0 {
         conn.close_after_tx = true;
     } else {
         close_async_http_conn(host, server, reactor, idx);
@@ -1002,13 +975,13 @@ fn accept_async_http_link<H>(
     link:    core::IoLink,
 ) {
     let c_idx = server::async_reactor_register_client_link(reactor, link);
-    if c_idx >= 0 && c_idx < reactor.conns.len {
-        let conn .= reactor.conns[c_idx];
-        resolve_host_link_peer_ip(host, link, conn.peer_ip);
-        arm_deadline_ns(conn.header_deadline_ns, server.read_header_timeout_ms, reactor.cur_now_ns);
-    } else {
+    guard c_idx >= 0 && c_idx < reactor.conns.len else {
         let _ = core::host_close(host, link);
+        return;
     }
+    let conn .= reactor.conns[c_idx];
+    resolve_host_link_peer_ip(host, link, conn.peer_ip);
+    arm_deadline_ns(conn.header_deadline_ns, server.read_header_timeout_ms, reactor.cur_now_ns);
 }
 
 fn handle_http_owner_link_event<H, App>(
@@ -1021,18 +994,8 @@ fn handle_http_owner_link_event<H, App>(
     match ev.kind {
         Accepted => accept_async_http_link(host, server, reactor, ev.link),
         Data => handle_http_data_event(host, server, reactor, app, ev.link, ev.data),
-        Writable => {
-            let idx = find_conn_idx_by_link(reactor, ev.link);
-            if idx >= 0 {
-                flush_async_http_tx(host, server, reactor, idx);
-            }
-        },
-        Closed => {
-            let idx = find_conn_idx_by_link(reactor, ev.link);
-            if idx >= 0 {
-                close_async_http_conn(host, server, reactor, idx);
-            }
-        },
+        Writable => flush_async_http_tx(host, server, reactor, find_conn_idx_by_link(reactor, ev.link)),
+        Closed => close_async_http_conn(host, server, reactor, find_conn_idx_by_link(reactor, ev.link)),
         Eof => handle_http_eof_event(host, server, reactor, ev.link),
         _ => {},
     };
