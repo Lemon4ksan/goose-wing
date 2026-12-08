@@ -7,6 +7,7 @@ namespace wing_core;
 
 import std;
 import core.math.arithmetic;
+import core.ufcs;
 import core.compress.deflate;
 
 // ---- Built-in Static Dictionary (122,784 bytes, RFC 7932 Section 8) -----
@@ -171,14 +172,14 @@ inline fn ferment_brotli_word_at(buf: u8[:], pos: i64) -> i64 {
         return 1;
     }
     if b < 224 {
-        let p1 = add_sat_i64(pos, 1);
-        if p1 < buf.len {
+        let p1 = pos + 1;
+        if p1 >= 0 && p1 < buf.len {
             buf[p1] = buf[p1] ^ 32;
         }
         return 2;
     }
-    let p2 = add_sat_i64(pos, 2);
-    if p2 < buf.len {
+    let p2 = pos + 2;
+    if p2 >= 0 && p2 < buf.len {
         buf[p2] = buf[p2] ^ 5;
     }
     return 3;
@@ -187,37 +188,32 @@ inline fn ferment_brotli_word_at(buf: u8[:], pos: i64) -> i64 {
 fn emit_transformed_word_body<B>(word: const u8[:], tt: u8, out: B&) -> bool {
     var start: i64 = 0;
     var len = word.len;
-
     if tt <= TRANSFORM_OMIT_LAST_9 {
-        let omit = tt as i64;
-        len = if omit <= len { len - omit } else { 0 };
+        len = max(0, len - (tt as i64));
     } else if tt >= TRANSFORM_OMIT_FIRST_1 && tt <= TRANSFORM_OMIT_FIRST_9 {
-        let skip = (tt - (TRANSFORM_OMIT_FIRST_1 - 1)) as i64;
-        if skip <= len {
-            start += skip;
-            len -= skip;
-        } else {
-            len = 0;
-        }
+        start = min((tt - (TRANSFORM_OMIT_FIRST_1 - 1)) as i64, len);
+        len -= start;
     }
 
     guard len > 0 else { return true; }
-    let sub = word[start..(start + len)];
-    if tt == TRANSFORM_UPPERCASE_FIRST || tt == TRANSFORM_UPPERCASE_ALL {
-        var tmp: u8[..32] = [];
-        guard tmp.try_set(sub) else { return false; }
-        if tt == TRANSFORM_UPPERCASE_FIRST {
-            let _ = ferment_brotli_word_at(tmp[..], 0);
-        } else {
-            let tmp_len = tmp.len;
-            var pos: i64 = 0;
-            while pos < tmp_len {
-                pos += ferment_brotli_word_at(tmp[..], pos);
-            }
-        }
-        return comp_try_append(out, tmp[..]);
+    let end = start + len;
+    guard start >= 0 && end >= start && end <= word.len else { return false; }
+    let sub = word[start..end];
+    if tt != TRANSFORM_UPPERCASE_FIRST && tt != TRANSFORM_UPPERCASE_ALL {
+        return out.try_append(sub);
     }
-    return comp_try_append(out, sub);
+    var tmp: u8[..32] = [];
+    guard tmp.try_set(sub) else { return false; }
+    if tt == TRANSFORM_UPPERCASE_FIRST {
+        let _ = ferment_brotli_word_at(tmp[..], 0);
+        return out.try_append(tmp[..]);
+    }
+    let tmp_len = tmp.len;
+    var pos: i64 = 0;
+    while pos < tmp_len {
+        pos += ferment_brotli_word_at(tmp[..], pos);
+    }
+    return out.try_append(tmp[..]);
 }
 
 // Applies word transformation and appends to output buffer.
@@ -229,9 +225,9 @@ fn brotli_transform_word<B>(
     guard (transform_idx as i64) < 121 else { return false; }
     let t = BROTLI_TRANSFORMS[transform_idx as i64];
     let saved_len = out.len;
-    if !comp_try_append(out, t.prefix) ||
+    if !out.try_append(t.prefix) ||
        !emit_transformed_word_body(word, t.transform_type, out) ||
-       !comp_try_append(out, t.suffix) {
+       !out.try_append(t.suffix) {
         out.resize(saved_len);
         return false;
     }
@@ -259,17 +255,23 @@ fn brotli_lookup_dictionary_word<B>(
     out:      B&,
 ) -> bool {
     guard is_valid_brotli_dict_word(distance, max_dist, copy_len) else { return false; }
+    guard copy_len >= 4 && copy_len <= 24 else { return false; }
+    let cl_idx = copy_len as i64;
 
     let word_id = distance - (max_dist + 1);
-    let n_bits = BROTLI_DICT_NDBITS[copy_len as i64] as u32;
-    let n_words = 1 << n_bits;
+    let n_bits = BROTLI_DICT_NDBITS[cl_idx] as u32;
+    guard n_bits < 31 else { return false; }
+    let n_words = (1 as u32) << n_bits;
 
     let index = word_id % n_words;
     let transform_id = word_id >> n_bits;
 
-    let offset = (BROTLI_DICT_DOFFSET[copy_len as i64] as u64) + ((index as u64) * (copy_len as u64));
-    let end_offset = offset + (copy_len as u64);
+    let offset = (BROTLI_DICT_DOFFSET[cl_idx] as i64) + ((index as i64) * cl_idx);
+    let end_offset = offset + cl_idx;
+    guard offset >= 0 && offset <= end_offset && end_offset <= BROTLI_DICTIONARY.len else {
+        return false;
+    }
 
-    let base_word = BROTLI_DICTIONARY[(offset as i64)..(end_offset as i64)];
+    let base_word = BROTLI_DICTIONARY[offset..end_offset];
     return brotli_transform_word(base_word, transform_id, out);
 }
