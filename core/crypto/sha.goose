@@ -174,13 +174,6 @@ struct Sha512Ctx {
     },
 }
 
-fn zeroize_sha512_ctx(ctx: Sha512Ctx&) {
-    secure_zeroize_u64_slice(ctx.inner.h[..]);
-    secure_zeroize_slice(ctx.inner.buf[..]);
-    ctx.inner.used = 0;
-    ctx.inner.total = 0;
-}
-
 fn sha512_update(ctx: Sha512Ctx&, data: const u8[:]) {
     bignum::sha512_update(ctx.inner, data);
 }

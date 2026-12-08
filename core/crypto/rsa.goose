@@ -48,7 +48,7 @@ fn rsa_exp_is_nonzero_bit(exp: const u8[:]) -> u8 {
 fn rsa_be_mul_mod(a: const u8[:], b: const u8[:], m: const u8[:], out: u8[..512]&) {
     let k = m.len;
     let n = (k + 3) / 4;
-    guard k > 0 && k <= 512 && n <= 128 && (m[k - 1] & 1) == 1 &&
+    guard k > 0 && k <= 512 && n > 0 && n <= 128 && (m[k - 1] & 1) == 1 &&
         a.len <= n * 4 && b.len <= n * 4 else {
         out.clear();
         return;
@@ -85,7 +85,8 @@ fn rsa_mod_exp(base: const u8[:], exp: const u8[:], m: const u8[:], out: u8[..51
     let k = m.len;
     let n = (k + 3) / 4;
     let en = (exp.len + 3) / 4;
-    guard k >= 64 && k <= 512 && n <= 128 && base.len == k && exp.len > 0 && en <= 129 else {
+    guard k >= 64 && k <= 512 && n > 0 && n <= 128 && base.len == k &&
+        exp.len > 0 && en > 0 && en <= 129 else {
         return false;
     }
     guard (m[k - 1] & 1) == 1 && m[0] != 0 else { return false; }
@@ -118,9 +119,12 @@ fn is_valid_rsa_public_exponent(e_be: const u8[:], n_be: const u8[:]) -> bool {
         (n_be[n_be.len - 1] & 1) == 1 else {
         return false;
     }
-    var start: i64 = 0;
-    while start < e_be.len && e_be[start] == 0 {
-        start += 1;
+    var start = e_be.len;
+    for b, i in e_be {
+        if b != 0 {
+            start = i;
+            break;
+        }
     }
     let e_trim = e_be[start..e_be.len];
     guard e_trim.len >= 1 && e_trim.len <= n_be.len else { return false; }
@@ -141,25 +145,27 @@ fn is_valid_rsa_public_exponent(e_be: const u8[:], n_be: const u8[:]) -> bool {
 //   der = [0x02, 0x81, 0x80, ...], idx = 0
 //   returns: tag = 0x02, len = 128, ok = true, idx = 3
 fn parse_der_tlv_header(der: const u8[:], idx: i64&) -> u8, i64, bool {
-    guard idx + 2 <= der.len else { return 0, 0, false; }
+    guard idx >= 0 && idx + 2 <= der.len else { return 0, 0, false; }
     let tag = der[idx];
     let b1 = der[idx + 1];
     var next_idx = idx + 2;
     if (b1 & 0x80) == 0 {
         let len = b1 as i64;
-        guard next_idx + len <= der.len else { return 0, 0, false; }
+        guard len <= der.len - next_idx else { return 0, 0, false; }
         idx = next_idx;
         return tag, len, true;
     }
     let num_bytes = (b1 & 0x7F) as i64;
-    guard num_bytes >= 1 && num_bytes <= 2 && next_idx + num_bytes <= der.len else { return 0, 0, false; }
+    guard num_bytes >= 1 && num_bytes <= 2 && num_bytes <= der.len - next_idx else {
+        return 0, 0, false;
+    }
     var len: i64 = 0;
     for i in num_bytes {
         len = (len << 8) | der[next_idx + i];
     }
     guard (num_bytes == 1 && len >= 128) || (num_bytes == 2 && len >= 256) else { return 0, 0, false; }
     next_idx += num_bytes;
-    guard next_idx + len <= der.len else { return 0, 0, false; }
+    guard len >= 0 && len <= der.len - next_idx else { return 0, 0, false; }
     idx = next_idx;
     return tag, len, true;
 }
@@ -173,12 +179,12 @@ fn parse_der_tlv_header(der: const u8[:], idx: i64&) -> u8, i64, bool {
 fn parse_der_positive_int(der: const u8[:], idx: i64&) -> const u8[:], bool {
     let saved = idx;
     let tag, len, ok = parse_der_tlv_header(der, idx);
-    guard ok && tag == 0x02 && len >= 1 else {
+    guard ok && tag == 0x02 && len >= 1 && idx >= 0 && len <= der.len - idx else {
         idx = saved;
         return "", false;
     }
     var val = der[idx..idx + len];
-    guard (val[0] & 0x80) == 0 else {
+    guard val.len >= 1 && (val[0] & 0x80) == 0 else {
         idx = saved;
         return "", false;
     }
@@ -248,24 +254,45 @@ fn rsa_copy_sig_out(sig: const u8[:], out_sig: u8[..512]&) -> bool {
     return true;
 }
 
-fn rsa_pkcs1_sha256_verify(n_be: const u8[:], e_be: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
+fn rsa_verify_core(
+    n_be:    const u8[:],
+    e_be:    const u8[:],
+    message: const u8[:],
+    sig:     const u8[:],
+    bits:    i64,
+    is_pss:  bool,
+) -> bool {
     guard sig.len == n_be.len && is_valid_rsa_public_exponent(e_be, n_be) else { return false; }
     let pub_key, ok = bignum::rsa_public_from_bytes(n_be, e_be);
     guard ok else { return false; }
-    return bignum::rsa_verify_pkcs1(pub_key, message, sig, 256);
+    if is_pss {
+        return bignum::rsa_verify_pss(pub_key, message, sig, bits / 8, bits);
+    }
+    return bignum::rsa_verify_pkcs1(pub_key, message, sig, bits);
+}
+
+fn rsa_verify_der_core(
+    spki_pubkey_der: const u8[:],
+    message:         const u8[:],
+    sig:             const u8[:],
+    bits:            i64,
+    is_pss:          bool,
+) -> bool {
+    let n_be, e_be, ok = parse_rsa_public_key_der(spki_pubkey_der);
+    guard ok else { return false; }
+    return rsa_verify_core(n_be, e_be, message, sig, bits, is_pss);
+}
+
+fn rsa_pkcs1_sha256_verify(n_be: const u8[:], e_be: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
+    return rsa_verify_core(n_be, e_be, message, sig, 256, false);
 }
 
 fn rsa_pkcs1_sha384_verify(n_be: const u8[:], e_be: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
-    guard sig.len == n_be.len && is_valid_rsa_public_exponent(e_be, n_be) else { return false; }
-    let pub_key, ok = bignum::rsa_public_from_bytes(n_be, e_be);
-    guard ok else { return false; }
-    return bignum::rsa_verify_pkcs1(pub_key, message, sig, 384);
+    return rsa_verify_core(n_be, e_be, message, sig, 384, false);
 }
 
 fn rsa_pkcs1_sha256_verify_der(spki_pubkey_der: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
-    let n_be, e_be, ok = parse_rsa_public_key_der(spki_pubkey_der);
-    guard ok else { return false; }
-    return rsa_pkcs1_sha256_verify(n_be, e_be, message, sig);
+    return rsa_verify_der_core(spki_pubkey_der, message, sig, 256, false);
 }
 
 inline fn zeroize_rsa_private_key(k: bignum::RsaPrivateKey&) {
@@ -304,47 +331,28 @@ fn rsa_pkcs1_sha256_sign(
     return rsa_pkcs1_sha256_sign_blinded(n_be, d_be, "", message, out_sig);
 }
 
-fn rsa_pss_verify_core(
-    n_be:    const u8[:],
-    e_be:    const u8[:],
-    message: const u8[:],
-    sig:     const u8[:],
-    bits:    i64,
-) -> bool {
-    guard sig.len == n_be.len && is_valid_rsa_public_exponent(e_be, n_be) else { return false; }
-    let pub_key, ok = bignum::rsa_public_from_bytes(n_be, e_be);
-    guard ok else { return false; }
-    return bignum::rsa_verify_pss(pub_key, message, sig, bits / 8, bits);
-}
-
 fn rsa_pss_sha256_verify(n_be: const u8[:], e_be: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
-    return rsa_pss_verify_core(n_be, e_be, message, sig, 256);
+    return rsa_verify_core(n_be, e_be, message, sig, 256, true);
 }
 
 fn rsa_pss_sha384_verify(n_be: const u8[:], e_be: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
-    return rsa_pss_verify_core(n_be, e_be, message, sig, 384);
+    return rsa_verify_core(n_be, e_be, message, sig, 384, true);
 }
 
 fn rsa_pss_sha512_verify(n_be: const u8[:], e_be: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
-    return rsa_pss_verify_core(n_be, e_be, message, sig, 512);
+    return rsa_verify_core(n_be, e_be, message, sig, 512, true);
 }
 
 fn rsa_pss_sha256_verify_der(spki_pubkey_der: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
-    let n_be, e_be, ok = parse_rsa_public_key_der(spki_pubkey_der);
-    guard ok else { return false; }
-    return rsa_pss_sha256_verify(n_be, e_be, message, sig);
+    return rsa_verify_der_core(spki_pubkey_der, message, sig, 256, true);
 }
 
 fn rsa_pss_sha384_verify_der(spki_pubkey_der: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
-    let n_be, e_be, ok = parse_rsa_public_key_der(spki_pubkey_der);
-    guard ok else { return false; }
-    return rsa_pss_sha384_verify(n_be, e_be, message, sig);
+    return rsa_verify_der_core(spki_pubkey_der, message, sig, 384, true);
 }
 
 fn rsa_pss_sha512_verify_der(spki_pubkey_der: const u8[:], message: const u8[:], sig: const u8[:]) -> bool {
-    let n_be, e_be, ok = parse_rsa_public_key_der(spki_pubkey_der);
-    guard ok else { return false; }
-    return rsa_pss_sha512_verify(n_be, e_be, message, sig);
+    return rsa_verify_der_core(spki_pubkey_der, message, sig, 512, true);
 }
 
 fn rsa_pss_sign_core(

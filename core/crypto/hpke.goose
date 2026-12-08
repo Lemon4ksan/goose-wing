@@ -278,12 +278,7 @@ fn hpke_seal_base_random<B>(
 ) -> bool {
     var ephemeral_sk: u8[32] = [0; 32];
     defer secure_zeroize_32(ephemeral_sk);
-    let got_rng = if sim_rng_is_active() {
-        sim_rng_fill(ephemeral_sk[..])
-    } else {
-        csprng_fill(ephemeral_sk[..])
-    };
-    guard got_rng else {
+    guard csprng_fill(ephemeral_sk[..]) else {
         secure_zeroize_32(out_enc);
         return false;
     }

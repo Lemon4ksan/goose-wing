@@ -1271,6 +1271,178 @@ fn test_rsa_full_suite(t: lit::T&) {
     };
 }
 
+// ---- 8. Security Alerts #342, #343, #344 Regression Suite -----------------
+
+fn assert_check(t: lit::T&, cond: bool, msg: const u8[:]) {
+    t.assert_true(cond, msg);
+    assert(cond);
+}
+
+fn check_secret_zeroize_regression(t: lit::T&) {
+    // Alert #342: Secret<u8[..32]> shortened via pop/resize/try_set/clear wipes full capacity.
+    var sec = core::Secret<u8[..32]> { val: [] };
+    for _ in 32 {
+        assert_check(t, sec.val.try_push(0xA5), "#342 fill 32B secret");
+    }
+    let popped = sec.val.pop();
+    assert_check(t, popped == 0xA5 && sec.val.len == 31, "#342 pop tail");
+    sec.val.resize(4);
+    assert_check(t, sec.val.try_set("ab"), "#342 shorten via try_set");
+    assert_check(t, core::ct_eq(sec, "ab"), "#342 ct_eq active prefix");
+    core::zeroize(sec);
+    assert_check(t, sec.val.len == 0, "#342 len cleared after zeroize");
+    sec.val.resize(sec.val.cap, 0);
+    for i in 32 {
+        assert(sec.val[i] == 0);
+    }
+
+    var sec_clr = core::Secret<u8[..32]> { val: [] };
+    for _ in 32 { assert(sec_clr.val.try_push(0x5A)); }
+    sec_clr.val.clear();
+    core::zeroize(sec_clr);
+    assert_check(t, sec_clr.val.len == 0, "#342 cleared before zeroize");
+
+    var sec_dyn = core::Secret<u8[>..]> { val: [] };
+    sec_dyn.val.append("dyn-secret-token");
+    assert_check(t, core::ct_eq(sec_dyn, "dyn-secret-token"), "#342 dyn ct_eq");
+    core::zeroize(sec_dyn);
+    assert_check(t, sec_dyn.val.len == 0, "#342 dyn zeroize");
+}
+
+fn check_aes_block_schedules(t: lit::T&) {
+    let k128_c1: u8[16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+    let pt_c: u8[16] = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+        0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+    ];
+    let exp128: u8[16] = [
+        0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30,
+        0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a,
+    ];
+    var ks128 = core::aes128_key_schedule(k128_c1);
+    let ct128 = core::aes128_encrypt_block(ks128, pt_c);
+    core::zeroize_aes128_ks(ks128);
+    assert_check(t, ct128[..] == exp128[..], "#343 aes128_key_schedule FIPS C.1");
+
+    var k256_c3: u8[32] = [0; 32];
+    for i in 32 { k256_c3[i] = i as u8; }
+    let exp256: u8[16] = [
+        0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf,
+        0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89,
+    ];
+    var ks256 = core::aes256_key_schedule(k256_c3);
+    let ct256 = core::aes_encrypt_block(ks256, pt_c);
+    let rt256 = core::aes256_decrypt_block(ks256, ct256);
+    core::zeroize_aes256_ks(ks256);
+    assert_check(t, ct256[..] == exp256[..] && rt256[..] == pt_c[..], "#343 aes256_key_schedule C.3");
+}
+
+fn check_aes_gcm_stack_scrub_regression(t: lit::T&) {
+    check_aes_block_schedules(t);
+    let k128: u8[16] = [
+        0xfe, 0xff, 0xe9, 0x92, 0x86, 0x65, 0x73, 0x1c,
+        0x6d, 0x6a, 0x8f, 0x94, 0x67, 0x30, 0x83, 0x08,
+    ];
+    let iv12: u8[12] = [0xca, 0xfe, 0xba, 0xbe, 0xfa, 0xce, 0xdb, 0xad, 0xde, 0xca, 0xf8, 0x88];
+    let pt = "NIST SP 800-38D AES-GCM alert 343 regression check";
+    let aad = "header-aad-bytes";
+    var prep = core::AesGcmKey { .. };
+    assert_check(t, core::aes_gcm_prepare_key(k128[..], prep), "#343 aes_gcm_prepare_key");
+    defer core::zeroize_aes_gcm_key(prep);
+    var ct_p:  u8[64] = [0; 64];
+    var dec_p: u8[64] = [0; 64];
+    let tag_p, wn, ok_ps = core::aes_gcm_seal_prepared(prep, iv12, pt, aad, ct_p[..]);
+    let dn, ok_po = core::aes_gcm_open_prepared_into(prep, iv12, ct_p[..wn], aad, tag_p, dec_p[..]);
+    assert_check(t, ok_ps && ok_po && dn == pt.len && dec_p[..dn] == pt, "#343 prepared AEAD");
+
+    let tag_pure, wp, ok_pure_s = core::aes_gcm_seal_pure(k128[..], iv12, pt, aad, ct_p[..]);
+    let dp, ok_pure_o = core::aes_gcm_open_pure(k128[..], iv12, ct_p[..wp], aad, tag_pure, dec_p[..]);
+    assert_check(t, ok_pure_s && ok_pure_o && dp == pt.len && dec_p[..dp] == pt, "#343 pure AEAD");
+
+    var bad_tag = tag_pure;
+    bad_tag[0] ^= 0xFF;
+    let _, bad_pure = core::aes_gcm_open_pure(k128[..], iv12, ct_p[..wp], aad, bad_tag, dec_p[..]);
+    assert_check(t, !bad_pure, "#343 pure open rejects tampered tag");
+    for i in pt.len { assert(dec_p[i] == 0); }
+
+    var buf128: u8[64] = [0; 64];
+    for i in pt.len { buf128[i] = pt[i]; }
+    let t128, ok_128s = core::aes128_gcm_seal_inplace(k128, iv12, buf128[..pt.len], aad);
+    let n128, ok_128o = core::aes128_gcm_open_inplace(k128, iv12, buf128[..pt.len], aad, t128);
+    assert_check(t, ok_128s && ok_128o && n128 == pt.len && buf128[..n128] == pt, "#343 128 inplace");
+    let _, bad_128 = core::aes128_gcm_open_inplace(k128, iv12, buf128[..pt.len], aad, bad_tag);
+    assert_check(t, !bad_128, "#343 128 inplace bad tag fails");
+    for i in pt.len { assert(buf128[i] == 0); }
+}
+
+fn check_aes256_gcm_inplace_regression(t: lit::T&) {
+    let k256_z: u8[32] = [0; 32];
+    let iv_z:   u8[12] = [0; 12];
+    var buf256: u8[16] = [0; 16];
+    let exp_ct14: u8[16] = [
+        0xce, 0xa7, 0x40, 0x3d, 0x4d, 0x60, 0x6b, 0x6e,
+        0x07, 0x4e, 0xc5, 0xd3, 0xba, 0xf3, 0x9d, 0x18,
+    ];
+    let exp_tag14: u8[16] = [
+        0xd0, 0xd1, 0xc8, 0xa7, 0x99, 0x99, 0x6b, 0xf0,
+        0x26, 0x5b, 0x98, 0xb5, 0xd4, 0x8a, 0xb9, 0x19,
+    ];
+    let t256, ok_256s = core::aes256_gcm_seal_inplace(k256_z, iv_z, buf256[..], "");
+    assert_check(t, ok_256s && buf256[..] == exp_ct14[..] && t256[..] == exp_tag14[..], "#343 256 seal");
+    let n256, ok_256o = core::aes256_gcm_open_inplace(k256_z, iv_z, buf256[..], "", t256);
+    assert_check(t, ok_256o && n256 == 16, "#343 256 open inplace");
+    for i in 16 { assert(buf256[i] == 0); }
+    buf256 = exp_ct14;
+    var bad_tag = t256;
+    bad_tag[0] ^= 0x80;
+    let _, bad_256 = core::aes256_gcm_open_inplace(k256_z, iv_z, buf256[..], "", bad_tag);
+    assert_check(t, !bad_256, "#343 256 bad tag fails");
+    for i in 16 { assert(buf256[i] == 0); }
+}
+
+fn check_blake3_chunk_stream_regression(t: lit::T&) {
+    let key_str = "whats the Elvish word for friend";
+    let ctx_str = "BLAKE3 2019-12-27 16:29:52 test vectors context";
+    var key: u8[32] = [0; 32];
+    for i in 32 { key[i] = key_str[i]; }
+    var msg: u8[4748] = [0; 4748];
+    for i in 4748 { msg[i] = (i % 251) as u8; }
+
+    var kh = core::blake3_hasher_new_keyed(key);
+    core::blake3_update(kh, msg[..500]);
+    core::blake3_update(kh, msg[500..1200]);
+    core::blake3_update(kh, msg[1200..2700]);
+    core::blake3_update(kh, msg[2700..4748]);
+    let kd_stream = core::blake3_finalize(kh);
+    let kd_oneshot = core::blake3_keyed_hash(key, msg[..]);
+    assert_check(t, kd_stream[..] == kd_oneshot[..], "#344 keyed >1024B chunk streaming matches");
+
+    var xof64: u8[64] = [0; 64];
+    core::blake3_finalize_xof(kh, xof64[..]);
+    assert_check(t, xof64[..32] == kd_oneshot[..], "#344 keyed XOF prefix matches finalize");
+    core::zeroize_blake3_hasher(kh);
+    assert(kh.cv_stack_len == 0 && kh.chunk.block_len == 0 && kh.chunk.chunk_counter == 0);
+    for i in 8 { assert(kh.key_words[i] == 0 && kh.chunk.cv[i] == 0); }
+    for i in 64 { assert(kh.chunk.blk_buf[i] == 0); }
+
+    var dh = core::blake3_hasher_new_derive_key(ctx_str);
+    core::blake3_update(dh, msg[..500]);
+    core::blake3_update(dh, msg[500..1200]);
+    core::blake3_update(dh, msg[1200..2700]);
+    core::blake3_update(dh, msg[2700..4748]);
+    let dk_stream = core::blake3_finalize(dh);
+    let dk_oneshot = core::blake3_derive_key(ctx_str, msg[..]);
+    core::zeroize_blake3_hasher(dh);
+    assert_check(t, dk_stream[..] == dk_oneshot[..], "#344 derive_key >1024B streaming matches");
+}
+
+fn test_security_alerts_regression(t: lit::T&) {
+    check_secret_zeroize_regression(t);
+    check_aes_gcm_stack_scrub_regression(t);
+    check_aes256_gcm_inplace_regression(t);
+    check_blake3_chunk_stream_regression(t);
+}
+
 fn main() {
     let runner = lit::new_runner("Core Cryptography Verification Suite");
     lit::run_case(runner, "1. CSPRNG & Constant-Time Primitives", test_csprng_and_ct);
@@ -1280,5 +1452,6 @@ fn main() {
     lit::run_case(runner, "5. X25519 & Ed25519", test_x25519_and_ed25519);
     lit::run_case(runner, "6. ECDSA P-256/P-384 & ECDH", test_ecdsa_and_ecdh);
     lit::run_case(runner, "7. RSA PKCS#1, PSS, DER & Blinding", test_rsa_full_suite);
+    lit::run_case(runner, "8. Security Alerts #342/#343/#344 Regression", test_security_alerts_regression);
     assert(lit::finish(runner));
 }

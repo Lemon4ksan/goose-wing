@@ -28,48 +28,14 @@ checkfree inline fn base64_encode_common_sextet(v: u32, ch62: u32, ch63: u32) ->
     return (res & 0xFF) as u8;
 }
 
-fn base64url_encode<B>(data: const u8[:], out: B&) {
-    var i = 0;
-    while i + 3 <= data.len {
-        let s = data[i..i + 3];
-        let n = ((s[0] as u32) << 16) | ((s[1] as u32) << 8) | (s[2] as u32);
-        let chunk: u8[4] = [
-            base64_encode_common_sextet(n >> 18, 45, 95),
-            base64_encode_common_sextet(n >> 12, 45, 95),
-            base64_encode_common_sextet(n >> 6, 45, 95),
-            base64_encode_common_sextet(n, 45, 95),
-        ];
-        out.append(chunk[..]);
-        i += 3;
-    }
-    let rem = data.len - i;
-    if rem == 1 {
-        let n = (data[i] as u32) << 16;
-        let chunk: u8[2] = [
-            base64_encode_common_sextet(n >> 18, 45, 95),
-            base64_encode_common_sextet(n >> 12, 45, 95),
-        ];
-        out.append(chunk[..]);
-    } else if rem == 2 {
-        let s = data[i..i + 2];
-        let n = ((s[0] as u32) << 16) | ((s[1] as u32) << 8);
-        let chunk: u8[3] = [
-            base64_encode_common_sextet(n >> 18, 45, 95),
-            base64_encode_common_sextet(n >> 12, 45, 95),
-            base64_encode_common_sextet(n >> 6, 45, 95),
-        ];
-        out.append(chunk[..]);
-    }
-}
-
-// Constant-time Base64URL character decoder (RFC 4648 Section 5, zero LUT cache side-channel).
-checkfree inline fn base64url_val(ch: u8) -> i32 {
+// Constant-time Base64/Base64URL character decoder (RFC 4648, zero LUT cache side-channel).
+checkfree inline fn base64_decode_sextet(ch: u8, ch62: u32, ch63: u32) -> i32 {
     let c: u32 = ch;
     let m_up = 0 - (~((c - 65) | (90 - c)) >> 31);
     let m_lo = 0 - (~((c - 97) | (122 - c)) >> 31);
     let m_num = 0 - (~((c - 48) | (57 - c)) >> 31);
-    let m_62 = 0 - (~((c - 45) | (45 - c)) >> 31);
-    let m_63 = 0 - (~((c - 95) | (95 - c)) >> 31);
+    let m_62 = 0 - (~((c - ch62) | (ch62 - c)) >> 31);
+    let m_63 = 0 - (~((c - ch63) | (ch63 - c)) >> 31);
     let valid = m_up | m_lo | m_num | m_62 | m_63;
     let res = (m_up & (c - 65)) |
               (m_lo & (c - 71)) |
@@ -79,15 +45,58 @@ checkfree inline fn base64url_val(ch: u8) -> i32 {
     return if valid != 0 { res as i32 } else { -1 };
 }
 
-inline fn try_push_b64_byte<A>(arr: A&, b: u8) -> bool {
-    guard arr.len < arr.cap else { return false; }
-    arr.push(b);
-    return true;
+fn base64_encode_common<B>(data: const u8[:], ch62: u32, ch63: u32, padded: bool, out: B&) {
+    let groups = data.len / 3;
+    for g in groups {
+        let off = g * 3;
+        let n = ((data[off] as u32) << 16) | ((data[off + 1] as u32) << 8) | (data[off + 2] as u32);
+        let chunk: u8[4] = [
+            base64_encode_common_sextet(n >> 18, ch62, ch63),
+            base64_encode_common_sextet(n >> 12, ch62, ch63),
+            base64_encode_common_sextet(n >> 6, ch62, ch63),
+            base64_encode_common_sextet(n, ch62, ch63),
+        ];
+        out.append(chunk[..]);
+    }
+    let tail_off = groups * 3;
+    let rem = data.len - tail_off;
+    if rem == 1 {
+        let n = (data[tail_off] as u32) << 16;
+        let chunk: u8[4] = [
+            base64_encode_common_sextet(n >> 18, ch62, ch63),
+            base64_encode_common_sextet(n >> 12, ch62, ch63),
+            '=',
+            '=',
+        ];
+        out.append(chunk[..(if padded { 4 } else { 2 })]);
+    } else if rem == 2 {
+        let n = ((data[tail_off] as u32) << 16) | ((data[tail_off + 1] as u32) << 8);
+        let chunk: u8[4] = [
+            base64_encode_common_sextet(n >> 18, ch62, ch63),
+            base64_encode_common_sextet(n >> 12, ch62, ch63),
+            base64_encode_common_sextet(n >> 6, ch62, ch63),
+            '=',
+        ];
+        out.append(chunk[..(if padded { 4 } else { 3 })]);
+    }
 }
 
-inline fn try_push_b64_byte(arr: u8[>..]&, b: u8) -> bool {
-    arr.push(b);
-    return true;
+// Validates Base64 padding syntax and returns the non-padding prefix length (RFC 4648 Section 3.5).
+//
+// Example:
+//   encoded = "YQ==", padded_only = true
+//   returns: data_len = 2, ok = true
+fn base64_unpadded_len(encoded: const u8[:], padded_only: bool) -> i64, bool {
+    guard encoded.len > 0 else { return 0, true; }
+    let last = encoded[encoded.len - 1];
+    if padded_only || last == '=' {
+        guard encoded.len >= 4 && (encoded.len & 3) == 0 else { return 0, false; }
+        if last != '=' { return encoded.len, true; }
+        let pad_len = if encoded[encoded.len - 2] == '=' { 2 } else { 1 };
+        return encoded.len - pad_len, true;
+    }
+    guard (encoded.len & 3) != 1 else { return 0, false; }
+    return encoded.len, true;
 }
 
 inline fn b64_fail<B>(out: B&, saved_len: i64) -> bool {
@@ -96,81 +105,104 @@ inline fn b64_fail<B>(out: B&, saved_len: i64) -> bool {
     return false;
 }
 
-fn base64url_decode<B>(encoded: const u8[:], out: B&) -> bool {
+inline fn base64_decode_tail<B>(tail: const u8[:], ch62: u32, ch63: u32, out: B&) -> bool {
+    var buf:     u8[2] = [0; 2];
+    var n_bytes: i64   = 0;
+    if tail.len == 2 {
+        let v0 = base64_decode_sextet(tail[0], ch62, ch63);
+        let v1 = base64_decode_sextet(tail[1], ch62, ch63);
+        guard (v0 | v1) >= 0 && (v1 & 0x0F) == 0 else { return false; }
+        buf[0] = (((v0 << 2) | (v1 >> 4)) & 0xFF) as u8;
+        n_bytes = 1;
+    } else if tail.len == 3 {
+        let v0 = base64_decode_sextet(tail[0], ch62, ch63);
+        let v1 = base64_decode_sextet(tail[1], ch62, ch63);
+        let v2 = base64_decode_sextet(tail[2], ch62, ch63);
+        guard (v0 | v1 | v2) >= 0 && (v2 & 0x03) == 0 else { return false; }
+        let n = (v0 << 12) | (v1 << 6) | v2;
+        buf[0] = ((n >> 10) & 0xFF) as u8;
+        buf[1] = ((n >> 2) & 0xFF) as u8;
+        n_bytes = 2;
+    }
+    out.append(buf[..n_bytes]);
+    secure_zeroize_slice(buf[..]);
+    return true;
+}
+
+fn base64_decode_common<B>(
+    encoded:     const u8[:],
+    ch62:        u32,
+    ch63:        u32,
+    padded_only: bool,
+    out:         B&,
+) -> bool {
     guard encoded.len > 0 else { return true; }
     let saved_len = out.len;
-    var buf:  u32 = 0;
-    var bits: i32 = 0;
-    var idx:  i64 = 0;
-
-    while idx < encoded.len {
-        let ch = encoded[idx];
-        if ch == '=' {
-            // RFC 4648 §3.5: padding only valid when 2 chars (bits=4) or 3 chars (bits=2) decoded
-            guard bits == 4 || bits == 2 else { return b64_fail(out, saved_len); }
-            let pad_mask = (((1 as u32) << bits) - 1);
-            guard (buf & pad_mask) == 0 else { return b64_fail(out, saved_len); }
-            let expected_pad = if bits == 4 { 2 } else { 1 };
-            guard (encoded.len - idx) == expected_pad else { return b64_fail(out, saved_len); }
-            var p = idx;
-            while p < encoded.len {
-                guard encoded[p] == '=' else { return b64_fail(out, saved_len); }
-                p++;
-            }
-            bits = 0;
-            break;
-        }
-
-        let v = base64url_val(ch);
-        guard v >= 0 else { return b64_fail(out, saved_len); }
-        buf = (buf << 6) | (v as u32);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            let dec_b = ((buf >> bits) & 0xFF) as u8;
-            guard try_push_b64_byte(out, dec_b) else { return b64_fail(out, saved_len); }
-        }
-        idx++;
+    let data_len, ok_len = base64_unpadded_len(encoded, padded_only);
+    guard ok_len else { return b64_fail(out, saved_len); }
+    let rem = data_len & 3;
+    let groups = data_len / 4;
+    let dec_len = groups * 3 + (if rem == 2 { 1 } else if rem == 3 { 2 } else { 0 });
+    guard crypto_buf_has_room(out, dec_len) else { return b64_fail(out, saved_len); }
+    for g in groups {
+        let off = g * 4;
+        let v0 = base64_decode_sextet(encoded[off], ch62, ch63);
+        let v1 = base64_decode_sextet(encoded[off + 1], ch62, ch63);
+        let v2 = base64_decode_sextet(encoded[off + 2], ch62, ch63);
+        let v3 = base64_decode_sextet(encoded[off + 3], ch62, ch63);
+        guard (v0 | v1 | v2 | v3) >= 0 else { return b64_fail(out, saved_len); }
+        let n = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32);
+        let tri: u8[3] = [((n >> 16) & 0xFF) as u8, ((n >> 8) & 0xFF) as u8, (n & 0xFF) as u8];
+        out.append(tri[..]);
     }
-
-    // RFC 4648 §3.5: single lone 6-bit char (len % 4 == 1) is impossible
-    guard bits != 6 else { return b64_fail(out, saved_len); }
-    if bits > 0 {
-        let pad_mask = (((1 as u32) << bits) - 1);
-        guard (buf & pad_mask) == 0 else { return b64_fail(out, saved_len); }
+    guard base64_decode_tail(encoded[groups * 4..data_len], ch62, ch63, out) else {
+        return b64_fail(out, saved_len);
     }
     return true;
 }
 
-inline fn is_valid_padded_base64url(src: const u8[:]) -> bool {
-    if src.len == 0 { return true; }
-    guard (src.len & 3) == 0 else { return false; }
-    let body_end = core::sub_sat_i64(src.len, 2);
-    var idx: i64 = 0;
-    while idx < body_end {
-        guard base64url_val(src[idx]) >= 0 else { return false; }
-        idx = core::add_sat_i64(idx, 1);
+fn is_valid_base64_padded_common(src: const u8[:], ch62: u32, ch63: u32) -> bool {
+    guard src.len > 0 else { return true; }
+    guard src.len >= 4 && (src.len & 3) == 0 else { return false; }
+    for b in src[..src.len - 2] {
+        guard base64_decode_sextet(b, ch62, ch63) >= 0 else { return false; }
     }
-    let c1_val = base64url_val(src[core::sub_sat_i64(body_end, 1)]);
-    let c2 = src[body_end];
-    let c3 = src[core::add_sat_i64(body_end, 1)];
+    let c1_val = base64_decode_sextet(src[src.len - 3], ch62, ch63);
+    let c2 = src[src.len - 2];
+    let c3 = src[src.len - 1];
     if c2 == '=' {
         return c3 == '=' && c1_val >= 0 && (c1_val & 0x0F) == 0;
     }
-    let c2_val = base64url_val(c2);
+    let c2_val = base64_decode_sextet(c2, ch62, ch63);
     guard c2_val >= 0 else { return false; }
     if c3 == '=' {
         return (c2_val & 0x03) == 0;
     }
-    return base64url_val(c3) >= 0;
+    return base64_decode_sextet(c3, ch62, ch63) >= 0;
+}
+
+// Constant-time Base64URL character decoder (RFC 4648 Section 5, zero LUT cache side-channel).
+checkfree inline fn base64url_val(ch: u8) -> i32 {
+    return base64_decode_sextet(ch, 45, 95);
+}
+
+fn base64url_encode<B>(data: const u8[:], out: B&) {
+    base64_encode_common(data, 45, 95, false, out);
+}
+
+fn base64url_decode<B>(encoded: const u8[:], out: B&) -> bool {
+    return base64_decode_common(encoded, 45, 95, false, out);
+}
+
+inline fn is_valid_padded_base64url(src: const u8[:]) -> bool {
+    return is_valid_base64_padded_common(src, 45, 95);
 }
 
 // Validates Base64URL text (RFC 4648 Section 5, padded or unpadded) and canonical zero pad bits
 // (RFC 4648 Section 3.5) in a single pass with zero destination buffer allocation.
 fn is_valid_base64url(src: const u8[:]) -> bool {
-    if src.len == 0 { return true; }
-    let last_idx = core::sub_sat_i64(src.len, 1);
-    if src[last_idx] == '=' {
+    guard src.len > 0 else { return true; }
+    if src[src.len - 1] == '=' {
         return is_valid_padded_base64url(src);
     }
     let rem = src.len & 3;
@@ -178,7 +210,7 @@ fn is_valid_base64url(src: const u8[:]) -> bool {
     for b in src {
         guard base64url_val(b) >= 0 else { return false; }
     }
-    let last_val = base64url_val(src[last_idx]);
+    let last_val = base64url_val(src[src.len - 1]);
     if rem == 2 { return (last_val & 0x0F) == 0; }
     if rem == 3 { return (last_val & 0x03) == 0; }
     return true;
@@ -186,125 +218,21 @@ fn is_valid_base64url(src: const u8[:]) -> bool {
 
 // ---- standard base64 codec (rfc 4648 section 4, padded) ---------------------
 
-fn base64_encode<B>(data: const u8[:], out: B&) {
-    var i = 0;
-    while i + 3 <= data.len {
-        let s = data[i..i + 3];
-        let n = ((s[0] as u32) << 16) | ((s[1] as u32) << 8) | (s[2] as u32);
-        let chunk: u8[4] = [
-            base64_encode_common_sextet(n >> 18, 43, 47),
-            base64_encode_common_sextet(n >> 12, 43, 47),
-            base64_encode_common_sextet(n >> 6, 43, 47),
-            base64_encode_common_sextet(n, 43, 47),
-        ];
-        out.append(chunk[..]);
-        i += 3;
-    }
-    let rem = data.len - i;
-    if rem == 1 {
-        let n = (data[i] as u32) << 16;
-        let chunk: u8[4] = [
-            base64_encode_common_sextet(n >> 18, 43, 47),
-            base64_encode_common_sextet(n >> 12, 43, 47),
-            '=',
-            '=',
-        ];
-        out.append(chunk[..]);
-    } else if rem == 2 {
-        let s = data[i..i + 2];
-        let n = ((s[0] as u32) << 16) | ((s[1] as u32) << 8);
-        let chunk: u8[4] = [
-            base64_encode_common_sextet(n >> 18, 43, 47),
-            base64_encode_common_sextet(n >> 12, 43, 47),
-            base64_encode_common_sextet(n >> 6, 43, 47),
-            '=',
-        ];
-        out.append(chunk[..]);
-    }
-}
-
 // Constant-time Standard Base64 character decoder (RFC 4648 Section 4, zero LUT cache side-channel).
 checkfree inline fn base64_val(ch: u8) -> i32 {
-    let c: u32 = ch;
-    let m_up = 0 - (~((c - 65) | (90 - c)) >> 31);
-    let m_lo = 0 - (~((c - 97) | (122 - c)) >> 31);
-    let m_num = 0 - (~((c - 48) | (57 - c)) >> 31);
-    let m_62 = 0 - (~((c - 43) | (43 - c)) >> 31);
-    let m_63 = 0 - (~((c - 47) | (47 - c)) >> 31);
-    let valid = m_up | m_lo | m_num | m_62 | m_63;
-    let res = (m_up & (c - 65)) |
-              (m_lo & (c - 71)) |
-              (m_num & (c + 4)) |
-              (m_62 & 62) |
-              (m_63 & 63);
-    return if valid != 0 { res as i32 } else { -1 };
+    return base64_decode_sextet(ch, 43, 47);
+}
+
+fn base64_encode<B>(data: const u8[:], out: B&) {
+    base64_encode_common(data, 43, 47, true, out);
 }
 
 fn base64_decode<B>(encoded: const u8[:], out: B&) -> bool {
-    guard encoded.len > 0 else { return true; }
-    let saved_len = out.len;
-    guard (encoded.len & 3) == 0 else {
-        return b64_fail(out, saved_len);
-    }
-    var buf:  u32 = 0;
-    var bits: i32 = 0;
-    var idx:  i64 = 0;
-
-    while idx < encoded.len {
-        let ch = encoded[idx];
-        if ch == '=' {
-            // RFC 4648 §3.5: padding only valid when 2 chars (bits=4) or 3 chars (bits=2) decoded
-            guard bits == 4 || bits == 2 else { return b64_fail(out, saved_len); }
-            let pad_mask = (((1 as u32) << bits) - 1);
-            guard (buf & pad_mask) == 0 else { return b64_fail(out, saved_len); }
-            let expected_pad = if bits == 4 { 2 } else { 1 };
-            guard (encoded.len - idx) == expected_pad else { return b64_fail(out, saved_len); }
-            var p = idx;
-            while p < encoded.len {
-                guard encoded[p] == '=' else { return b64_fail(out, saved_len); }
-                p++;
-            }
-            bits = 0;
-            break;
-        }
-
-        let v = base64_val(ch);
-        guard v >= 0 else { return b64_fail(out, saved_len); }
-        buf = (buf << 6) | (v as u32);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            let dec_b = ((buf >> bits) & 0xFF) as u8;
-            guard try_push_b64_byte(out, dec_b) else { return b64_fail(out, saved_len); }
-        }
-        idx++;
-    }
-
-    return true;
+    return base64_decode_common(encoded, 43, 47, true, out);
 }
 
 // Validates standard padded Base64 text (RFC 4648 Section 4) and canonical zero pad bits
 // (RFC 4648 Section 3.5) in a single pass with zero destination buffer allocation.
 fn is_valid_base64(src: const u8[:]) -> bool {
-    if src.len == 0 { return true; }
-    guard (src.len & 3) == 0 else { return false; }
-    let body_end = core::sub_sat_i64(src.len, 2);
-    var idx: i64 = 0;
-    while idx < body_end {
-        guard base64_val(src[idx]) >= 0 else { return false; }
-        idx = core::add_sat_i64(idx, 1);
-    }
-
-    let c1_val = base64_val(src[core::sub_sat_i64(body_end, 1)]);
-    let c2 = src[body_end];
-    let c3 = src[core::add_sat_i64(body_end, 1)];
-    if c2 == '=' {
-        return c3 == '=' && (c1_val & 0x0F) == 0;
-    }
-    let c2_val = base64_val(c2);
-    guard c2_val >= 0 else { return false; }
-    if c3 == '=' {
-        return (c2_val & 0x03) == 0;
-    }
-    return base64_val(c3) >= 0;
+    return is_valid_base64_padded_common(src, 43, 47);
 }
