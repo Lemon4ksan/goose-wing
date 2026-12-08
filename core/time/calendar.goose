@@ -61,7 +61,9 @@ fn month_name(month_val: Month) -> const u8[:] {
 }
 
 fn month_short_name(month_val: Month) -> const u8[:] {
-    return month_name(month_val)[..3];
+    let name = month_name(month_val);
+    guard name.len >= 3 else { return name; }
+    return name[..3];
 }
 
 fn weekday_from_number(weekday_num: i64) -> Weekday {
@@ -83,7 +85,9 @@ fn weekday_name(weekday_val: Weekday) -> const u8[:] {
 }
 
 fn weekday_short_name(weekday_val: Weekday) -> const u8[:] {
-    return weekday_name(weekday_val)[..3];
+    let name = weekday_name(weekday_val);
+    guard name.len >= 3 else { return name; }
+    return name[..3];
 }
 
 // ---- civil calendar math (Howard Hinnant) ----------------------------------

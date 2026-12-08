@@ -3253,6 +3253,7 @@ fn encode_sequences_backwards(
     bit_count: u32&,
     out_buf:   u8[>..]&,
 ) {
+    guard nb_seq <= coded.len else { return; }
     var i = nb_seq - 2;
     while i >= 0 {
         let prev = coded[i];

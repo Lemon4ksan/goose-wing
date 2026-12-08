@@ -46,35 +46,17 @@ fn unix(secs_count: i64, nano_count: i64 = 0) -> Time {
     };
 }
 
-fn unix_milli(millis_count: i64) -> Time {
-    let sec = div_euclid_i64(millis_count, 1000);
-    let rem = mul_sat_i64(rem_euclid_i64(millis_count, 1000), 1000000);
+inline fn unix_scaled(count: i64, units_per_sec: i64, nanos_per_unit: i64) -> Time {
     return Time {
-        wall_sec:  sec,
-        nsec:      rem as i32,
+        wall_sec:  div_euclid_i64(count, units_per_sec),
+        nsec:      mul_sat_i64(rem_euclid_i64(count, units_per_sec), nanos_per_unit) as i32,
         tz_offset: 0,
     };
 }
 
-fn unix_micro(micros_count: i64) -> Time {
-    let sec = div_euclid_i64(micros_count, 1000000);
-    let rem = mul_sat_i64(rem_euclid_i64(micros_count, 1000000), 1000);
-    return Time {
-        wall_sec:  sec,
-        nsec:      rem as i32,
-        tz_offset: 0,
-    };
-}
-
-fn unix_nano(nanos_count: i64) -> Time {
-    let sec = div_euclid_i64(nanos_count, 1000000000);
-    let rem = rem_euclid_i64(nanos_count, 1000000000);
-    return Time {
-        wall_sec:  sec,
-        nsec:      rem as i32,
-        tz_offset: 0,
-    };
-}
+fn unix_milli(millis_count: i64) -> Time { return unix_scaled(millis_count, 1000, 1000000); }
+fn unix_micro(micros_count: i64) -> Time { return unix_scaled(micros_count, 1000000, 1000); }
+fn unix_nano(nanos_count: i64) -> Time { return unix_scaled(nanos_count, 1000000000, 1); }
 
 fn date(
     year_val:  i64,
@@ -168,23 +150,27 @@ fn is_zero(time_val: Time) -> bool { return time_val.wall_sec == 0 && time_val.n
 
 // --- Time Arithmetic ---
 
-fn add(time_val: Time, dur: Duration) -> Time {
-    let dur_sec = div_euclid_i64(dur.nanos, 1000000000);
-    let dur_nsec = rem_euclid_i64(dur.nanos, 1000000000);
-    var sec_val = add_sat_i64(time_val.wall_sec, dur_sec);
-    var nsec_val = add_sat_i64(time_val.nsec, dur_nsec);
-    if nsec_val >= 1000000000 {
+inline fn normalize_wall_time(sec_in: i64, nsec_in: i64, tz_offset: i32) -> Time {
+    var sec_val = sec_in;
+    var nsec_val = nsec_in;
+    if nsec_val >= NANOS_PER_SEC {
         sec_val = add_sat_i64(sec_val, 1);
-        nsec_val = sub_sat_i64(nsec_val, 1000000000);
+        nsec_val = sub_sat_i64(nsec_val, NANOS_PER_SEC);
     } else if nsec_val < 0 {
         sec_val = sub_sat_i64(sec_val, 1);
-        nsec_val = add_sat_i64(nsec_val, 1000000000);
+        nsec_val = add_sat_i64(nsec_val, NANOS_PER_SEC);
     }
-    return Time {
-        wall_sec:  sec_val,
-        nsec:      nsec_val as i32,
-        tz_offset: time_val.tz_offset,
-    };
+    return Time { wall_sec: sec_val, nsec: nsec_val as i32, tz_offset: tz_offset };
+}
+
+fn add(time_val: Time, dur: Duration) -> Time {
+    let dur_sec = div_euclid_i64(dur.nanos, NANOS_PER_SEC);
+    let dur_nsec = rem_euclid_i64(dur.nanos, NANOS_PER_SEC);
+    return normalize_wall_time(
+        add_sat_i64(time_val.wall_sec, dur_sec),
+        add_sat_i64(time_val.nsec, dur_nsec),
+        time_val.tz_offset,
+    );
 }
 
 // The duration elapsed between two Time points (time_val - other_time).
@@ -215,22 +201,13 @@ fn sub(time_val: Time, other_time: Time) -> Duration {
 }
 
 fn sub(time_val: Time, dur: Duration) -> Time {
-    let dur_sec = div_euclid_i64(dur.nanos, 1000000000);
-    let dur_nsec = rem_euclid_i64(dur.nanos, 1000000000);
-    var sec_val = sub_sat_i64(time_val.wall_sec, dur_sec);
-    var nsec_val = sub_sat_i64(time_val.nsec, dur_nsec);
-    if nsec_val < 0 {
-        sec_val = sub_sat_i64(sec_val, 1);
-        nsec_val = add_sat_i64(nsec_val, 1000000000);
-    } else if nsec_val >= 1000000000 {
-        sec_val = add_sat_i64(sec_val, 1);
-        nsec_val = sub_sat_i64(nsec_val, 1000000000);
-    }
-    return Time {
-        wall_sec:  sec_val,
-        nsec:      nsec_val as i32,
-        tz_offset: time_val.tz_offset,
-    };
+    let dur_sec = div_euclid_i64(dur.nanos, NANOS_PER_SEC);
+    let dur_nsec = rem_euclid_i64(dur.nanos, NANOS_PER_SEC);
+    return normalize_wall_time(
+        sub_sat_i64(time_val.wall_sec, dur_sec),
+        sub_sat_i64(time_val.nsec, dur_nsec),
+        time_val.tz_offset,
+    );
 }
 
 fn days_in_month(time_val: Time) -> i64 {

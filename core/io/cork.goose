@@ -48,7 +48,9 @@ inline fn cork_is_full(cb: const CorkBuffer&) -> bool {
 
 // Yields buffered bytes as a contiguous slice for sending.
 inline fn cork_as_slice(cb: const CorkBuffer&) -> const u8[:] {
-    let end = clamp(cb.len, 0, CORK_BUFFER_CAP);
+    let end = cb.len;
+    guard end > 0 else { return ""; }
+    if end >= CORK_BUFFER_CAP { return cb.storage[..]; }
     return cb.storage[..end];
 }
 
@@ -99,37 +101,40 @@ fn cork_write_u24_be(cb: CorkBuffer&, v: u32) -> IoError {
     guard v <= 0xFFFFFF else {
         return IoError.InvalidArgument;
     }
-    guard cork_available(cb) >= 3 else {
+    let pos = cb.len;
+    guard pos >= 0 && pos <= CORK_BUFFER_CAP - 3 else {
         return IoError.BufferFull;
     }
-    cb.storage[cb.len] = ((v >> 16) & 0xFF) as u8;
-    cb.storage[cb.len + 1] = ((v >> 8) & 0xFF) as u8;
-    cb.storage[cb.len + 2] = (v & 0xFF) as u8;
-    cb.len += 3;
+    cb.storage[pos] = ((v >> 16) & 0xFF) as u8;
+    cb.storage[pos + 1] = ((v >> 8) & 0xFF) as u8;
+    cb.storage[pos + 2] = (v & 0xFF) as u8;
+    cb.len = pos + 3;
     return IoError.None;
 }
 
 // Appends 32-bit integer in Big-Endian wire order.
 fn cork_write_u32_be(cb: CorkBuffer&, v: u32) -> IoError {
-    guard cork_available(cb) >= 4 else {
+    let pos = cb.len;
+    guard pos >= 0 && pos <= CORK_BUFFER_CAP - 4 else {
         return IoError.BufferFull;
     }
-    cb.storage[cb.len] = ((v >> 24) & 0xFF) as u8;
-    cb.storage[cb.len + 1] = ((v >> 16) & 0xFF) as u8;
-    cb.storage[cb.len + 2] = ((v >> 8) & 0xFF) as u8;
-    cb.storage[cb.len + 3] = (v & 0xFF) as u8;
-    cb.len += 4;
+    cb.storage[pos] = ((v >> 24) & 0xFF) as u8;
+    cb.storage[pos + 1] = ((v >> 16) & 0xFF) as u8;
+    cb.storage[pos + 2] = ((v >> 8) & 0xFF) as u8;
+    cb.storage[pos + 3] = (v & 0xFF) as u8;
+    cb.len = pos + 4;
     return IoError.None;
 }
 
 // Consumes n bytes from the front of the cork buffer (e.g. after a partial socket send).
 fn cork_consume(cb: CorkBuffer&, n: i64) {
     guard n > 0 else { return; }
-    if n >= cb.len {
+    let cur = min(cb.len, CORK_BUFFER_CAP);
+    if n >= cur {
         cb.len = 0;
         return;
     }
-    let remaining = cb.len - n;
+    let remaining = cur - n;
     for i in remaining {
         cb.storage[i] = cb.storage[n + i];
     }
@@ -156,10 +161,11 @@ fn clear(cb: CorkBuffer&) {
 }
 
 fn resize(cb: CorkBuffer&, new_len: i64) {
-    let clamped = clamp(new_len, 0, CORK_BUFFER_CAP);
-    if clamped > cb.len {
-        let safe_start = max(0, cb.len);
-        for i in safe_start..clamped {
+    let clamped = min(max(new_len, 0), CORK_BUFFER_CAP);
+    let cur = min(max(cb.len, 0), CORK_BUFFER_CAP);
+    guard cur >= 0 && clamped >= 0 && clamped <= CORK_BUFFER_CAP else { return; }
+    if clamped > cur {
+        for i in cur..clamped {
             cb.storage[i] = 0;
         }
     }

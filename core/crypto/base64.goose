@@ -48,8 +48,7 @@ checkfree inline fn base64_decode_sextet(ch: u8, ch62: u32, ch63: u32) -> i32 {
 fn base64_encode_common<B>(data: const u8[:], ch62: u32, ch63: u32, padded: bool, out: B&) {
     let groups = data.len / 3;
     for g in groups {
-        let off = g * 3;
-        let n = ((data[off] as u32) << 16) | ((data[off + 1] as u32) << 8) | (data[off + 2] as u32);
+        let n = core::read_be_u24(data, g * 3);
         let chunk: u8[4] = [
             base64_encode_common_sextet(n >> 18, ch62, ch63),
             base64_encode_common_sextet(n >> 12, ch62, ch63),
@@ -59,9 +58,10 @@ fn base64_encode_common<B>(data: const u8[:], ch62: u32, ch63: u32, padded: bool
         out.append(chunk[..]);
     }
     let tail_off = groups * 3;
-    let rem = data.len - tail_off;
-    if rem == 1 {
-        let n = (data[tail_off] as u32) << 16;
+    guard tail_off >= 0 && tail_off <= data.len else { return; }
+    let tail = data[tail_off..];
+    if tail.len == 1 {
+        let n = (tail[0] as u32) << 16;
         let chunk: u8[4] = [
             base64_encode_common_sextet(n >> 18, ch62, ch63),
             base64_encode_common_sextet(n >> 12, ch62, ch63),
@@ -69,8 +69,8 @@ fn base64_encode_common<B>(data: const u8[:], ch62: u32, ch63: u32, padded: bool
             '=',
         ];
         out.append(chunk[..(if padded { 4 } else { 2 })]);
-    } else if rem == 2 {
-        let n = ((data[tail_off] as u32) << 16) | ((data[tail_off + 1] as u32) << 8);
+    } else if tail.len == 2 {
+        let n = ((tail[0] as u32) << 16) | ((tail[1] as u32) << 8);
         let chunk: u8[4] = [
             base64_encode_common_sextet(n >> 18, ch62, ch63),
             base64_encode_common_sextet(n >> 12, ch62, ch63),
@@ -108,6 +108,7 @@ inline fn b64_fail<B>(out: B&, saved_len: i64) -> bool {
 inline fn base64_decode_tail<B>(tail: const u8[:], ch62: u32, ch63: u32, out: B&) -> bool {
     var buf:     u8[2] = [0; 2];
     var n_bytes: i64   = 0;
+    defer secure_zeroize_slice(buf[..]);
     if tail.len == 2 {
         let v0 = base64_decode_sextet(tail[0], ch62, ch63);
         let v1 = base64_decode_sextet(tail[1], ch62, ch63);
@@ -124,8 +125,10 @@ inline fn base64_decode_tail<B>(tail: const u8[:], ch62: u32, ch63: u32, out: B&
         buf[1] = ((n >> 2) & 0xFF) as u8;
         n_bytes = 2;
     }
-    out.append(buf[..n_bytes]);
-    secure_zeroize_slice(buf[..]);
+    guard n_bytes >= 0 && n_bytes <= 2 else { return false; }
+    if n_bytes > 0 {
+        out.append(buf[..n_bytes]);
+    }
     return true;
 }
 
@@ -139,23 +142,28 @@ fn base64_decode_common<B>(
     guard encoded.len > 0 else { return true; }
     let saved_len = out.len;
     let data_len, ok_len = base64_unpadded_len(encoded, padded_only);
-    guard ok_len else { return b64_fail(out, saved_len); }
+    guard ok_len && data_len >= 0 && data_len <= encoded.len else { return b64_fail(out, saved_len); }
     let rem = data_len & 3;
     let groups = data_len / 4;
     let dec_len = groups * 3 + (if rem == 2 { 1 } else if rem == 3 { 2 } else { 0 });
     guard crypto_buf_has_room(out, dec_len) else { return b64_fail(out, saved_len); }
     for g in groups {
         let off = g * 4;
-        let v0 = base64_decode_sextet(encoded[off], ch62, ch63);
-        let v1 = base64_decode_sextet(encoded[off + 1], ch62, ch63);
-        let v2 = base64_decode_sextet(encoded[off + 2], ch62, ch63);
-        let v3 = base64_decode_sextet(encoded[off + 3], ch62, ch63);
+        let end = off + 4;
+        guard off >= 0 && end >= off && end <= data_len else { break; }
+        let blk = encoded[off..end];
+        let v0 = base64_decode_sextet(blk[0], ch62, ch63);
+        let v1 = base64_decode_sextet(blk[1], ch62, ch63);
+        let v2 = base64_decode_sextet(blk[2], ch62, ch63);
+        let v3 = base64_decode_sextet(blk[3], ch62, ch63);
         guard (v0 | v1 | v2 | v3) >= 0 else { return b64_fail(out, saved_len); }
         let n = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32);
         let tri: u8[3] = [((n >> 16) & 0xFF) as u8, ((n >> 8) & 0xFF) as u8, (n & 0xFF) as u8];
         out.append(tri[..]);
     }
-    guard base64_decode_tail(encoded[groups * 4..data_len], ch62, ch63, out) else {
+    let tail_off = groups * 4;
+    guard tail_off >= 0 && tail_off <= data_len else { return b64_fail(out, saved_len); }
+    guard base64_decode_tail(encoded[tail_off..data_len], ch62, ch63, out) else {
         return b64_fail(out, saved_len);
     }
     return true;

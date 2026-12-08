@@ -212,17 +212,22 @@ fn blake3_chunk_update(cs: Blake3ChunkState&, data: const u8[:]) {
     if cs.block_len == BLAKE3_BLOCK_LEN {
         blake3_flush_full_block(cs, block_words, comp);
     }
-    let first_take = min(BLAKE3_BLOCK_LEN - cs.block_len, data.len);
-    for i in first_take { cs.blk_buf[cs.block_len + i] = data[i]; }
-    cs.block_len += first_take;
+    let blen = cs.block_len;
+    guard blen >= 0 && blen <= BLAKE3_BLOCK_LEN else { return; }
+    let first_take = min(BLAKE3_BLOCK_LEN - blen, data.len);
+    let first_end = blen + first_take;
+    guard first_end >= blen && first_end <= BLAKE3_BLOCK_LEN else { return; }
+    cs.blk_buf[blen..first_end].copy_from(data[..first_take]);
+    cs.block_len = first_end;
     guard first_take < data.len else { return; }
     let tail_blocks = (data.len - first_take - 1) / BLAKE3_BLOCK_LEN + 1;
-    for blk in tail_blocks {
+    var rem = data[first_take..];
+    for _ in tail_blocks {
         blake3_flush_full_block(cs, block_words, comp);
-        let off = first_take + blk * BLAKE3_BLOCK_LEN;
-        let take = min(BLAKE3_BLOCK_LEN, data.len - off);
-        for i in take { cs.blk_buf[i] = data[off + i]; }
+        let take = min(BLAKE3_BLOCK_LEN, rem.len);
+        cs.blk_buf[..take].copy_from(rem[..take]);
         cs.block_len = take;
+        rem = rem[take..];
     }
 }
 
@@ -309,17 +314,21 @@ fn zeroize_blake3_hasher(h: Blake3Hasher&) {
 fn blake3_push_cv(h: Blake3Hasher&, cv: const u32[8]&) {
     guard h.cv_stack_len >= 0 && h.cv_stack_len < BLAKE3_MAX_DEPTH else { return; }
     let base = h.cv_stack_len * 8;
-    for i in 8 { h.cv_stack[base + i] = cv[i]; }
+    let end = base + 8;
+    guard base >= 0 && end >= base && end <= h.cv_stack.len else { return; }
+    h.cv_stack[base..end].copy_from(cv[..]);
     h.cv_stack_len += 1;
 }
 
 fn blake3_pop_cv(h: Blake3Hasher&) -> u32[8] {
     var cv: u32[8] = [0; 8];
-    guard h.cv_stack_len > 0 else { return cv; }
+    guard h.cv_stack_len > 0 && h.cv_stack_len <= BLAKE3_MAX_DEPTH else { return cv; }
     h.cv_stack_len -= 1;
     let base = h.cv_stack_len * 8;
-    for i in 8 { cv[i] = h.cv_stack[base + i]; }
-    secure_zeroize_u32_slice(h.cv_stack[base..base + 8]);
+    let end = base + 8;
+    guard base >= 0 && end >= base && end <= h.cv_stack.len else { return cv; }
+    cv[..].copy_from(h.cv_stack[base..end]);
+    secure_zeroize_u32_slice(h.cv_stack[base..end]);
     return cv;
 }
 
@@ -371,14 +380,16 @@ fn blake3_update(h: Blake3Hasher&, input: const u8[:]) {
         blake3_rollover_chunk(h, chunk_out, chunk_cv);
     }
     let first_take = min(BLAKE3_CHUNK_LEN - blake3_chunk_len(h.chunk), input.len);
+    guard first_take >= 0 && first_take <= input.len else { return; }
     blake3_chunk_update(h.chunk, input[..first_take]);
     guard first_take < input.len else { return; }
     let tail_chunks = (input.len - first_take - 1) / BLAKE3_CHUNK_LEN + 1;
-    for c in tail_chunks {
+    var rem = input[first_take..];
+    for _ in tail_chunks {
         blake3_rollover_chunk(h, chunk_out, chunk_cv);
-        let off = first_take + c * BLAKE3_CHUNK_LEN;
-        let take = min(BLAKE3_CHUNK_LEN, input.len - off);
-        blake3_chunk_update(h.chunk, input[off..off + take]);
+        let take = min(BLAKE3_CHUNK_LEN, rem.len);
+        blake3_chunk_update(h.chunk, rem[..take]);
+        rem = rem[take..];
     }
 }
 
@@ -405,8 +416,9 @@ fn blake3_finalize_xof(h: const Blake3Hasher&, out: u8[:]) {
     while idx > 0 {
         idx -= 1;
         let base = idx * 8;
-        guard base >= 0 && base + 8 <= h.cv_stack.len else { break; }
-        for i in 8 { left[i] = h.cv_stack[base + i]; }
+        let end = base + 8;
+        guard base >= 0 && end >= base && end <= h.cv_stack.len else { break; }
+        left[..].copy_from(h.cv_stack[base..end]);
         right = blake3_output_cv(output);
         output = blake3_parent_output(left, right, h.key_words, h.flags);
     }

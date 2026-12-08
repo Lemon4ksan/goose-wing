@@ -60,21 +60,14 @@ struct PageRingBuffer {
 // Allocates hardware page-mirrored buffer with at least min_cap bytes.
 fn page_ring_init(pr: PageRingBuffer&, min_cap: u32 = 65536) -> bool {
     guard min_cap > 0 && min_cap <= 0x7FFF0000 else { return false; }
-    var h: u64 = 0;
-    var c: u32 = 0;
-    let rc = native_page_ring_create(min_cap, h, c);
+    var next = PageRingBuffer {};
+    let rc = native_page_ring_create(min_cap, next.handle, next.capacity);
     guard rc == 0 else { return false; }
-
     if pr.is_open && pr.handle != 0 {
         native_page_ring_destroy(pr.handle);
     }
-    pr.handle = h;
-    pr.capacity = c;
-    pr.head = 0;
-    pr.tail = 0;
-    pr.count = 0;
-    pr.total_written = 0;
-    pr.is_open = true;
+    next.is_open = true;
+    pr = next;
     return true;
 }
 
@@ -83,13 +76,7 @@ fn page_ring_close(pr: PageRingBuffer&) {
     if pr.is_open && pr.handle != 0 {
         native_page_ring_destroy(pr.handle);
     }
-    pr.handle = 0;
-    pr.capacity = 0;
-    pr.head = 0;
-    pr.tail = 0;
-    pr.count = 0;
-    pr.total_written = 0;
-    pr.is_open = false;
+    pr = PageRingBuffer {};
 }
 
 // Returns number of available bytes before buffer is full.

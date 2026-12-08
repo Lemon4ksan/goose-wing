@@ -2125,7 +2125,7 @@ fn probe_cand_len_nodict(
     guard pos >= 0 && cand_i64 >= 0 && cur_len >= 0 else { return 0; }
     let end_idx = pos + cur_len;
     let c_end = cand_i64 + cur_len;
-    if cur_len > 0 && end_idx < src.len && c_end < src.len {
+    if cur_len > 0 && end_idx >= 0 && end_idx < src.len && c_end >= 0 && c_end < src.len {
         if src[end_idx] != src[c_end] { return 0; }
     }
     if has_u32 {

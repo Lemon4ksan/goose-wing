@@ -31,9 +31,9 @@ inline fn cursor_len(c: const ByteCursor&) -> i64 {
 //   c.buf = [0x17, 0x03]
 //   returns: ok = true, out = 0x17, c.buf = [0x03]
 fn get_u8(c: ByteCursor&, out: u8&) -> bool {
-    guard c.buf.len > 0 else { return false; }
-    out = c.buf[0];
-    c.buf = c.buf[1..];
+    let val, ok = read_u8(c);
+    guard ok else { return false; }
+    out = val;
     return true;
 }
 
@@ -54,9 +54,9 @@ fn read_u8(c: ByteCursor&) -> u8, bool {
 //   c.buf = [0x03, 0x03, 0xAA]
 //   returns: ok = true, out = 0x0303, c.buf = [0xAA]
 fn get_u16(c: ByteCursor&, out: u16&) -> bool {
-    guard c.buf.len >= 2 else { return false; }
-    out = ((c.buf[0] as u16) << 8) | c.buf[1];
-    c.buf = c.buf[2..];
+    let val, ok = read_u16(c);
+    guard ok else { return false; }
+    out = val;
     return true;
 }
 
@@ -102,12 +102,9 @@ fn read_u24(c: ByteCursor&) -> u32, bool {
 //   c.buf = [0x01, 0x02, 0x03, 0x04]
 //   returns: ok = true, out = 0x01020304, c.buf = []
 fn get_u32(c: ByteCursor&, out: u32&) -> bool {
-    guard c.buf.len >= 4 else { return false; }
-    out = ((c.buf[0] as u32) << 24) |
-        ((c.buf[1] as u32) << 16) |
-        ((c.buf[2] as u32) << 8) |
-        c.buf[3];
-    c.buf = c.buf[4..];
+    let val, ok = read_u32(c);
+    guard ok else { return false; }
+    out = val;
     return true;
 }
 
@@ -131,9 +128,9 @@ fn read_u32(c: ByteCursor&) -> u32, bool {
 //   c.buf = "hello", count = 3
 //   returns: ok = true, out.buf = "hel", c.buf = "lo"
 fn get_bytes(c: ByteCursor&, out: ByteCursor&, count: i64) -> bool {
-    guard count >= 0 && c.buf.len >= count else { return false; }
-    out = ByteCursor { buf: c.buf[..count] };
-    c.buf = c.buf[count..];
+    let sub, ok = read_bytes(c, count);
+    guard ok else { return false; }
+    out = ByteCursor { buf: sub };
     return true;
 }
 
@@ -156,13 +153,9 @@ fn read_bytes(c: ByteCursor&, count: i64) -> const u8[:], bool {
 //   c.buf = [0x02, 0xAA, 0xBB, 0xCC]
 //   returns: ok = true, out.buf = [0xAA, 0xBB], c.buf = [0xCC]
 fn get_u8_length_prefixed(c: ByteCursor&, out: ByteCursor&) -> bool {
-    let saved = c.buf;
-    var length: u8 = 0;
-    guard get_u8(c, length) else { return false; }
-    guard get_bytes(c, out, length) else {
-        c.buf = saved;
-        return false;
-    }
+    let sub, ok = read_u8_prefixed(c);
+    guard ok else { return false; }
+    out = ByteCursor { buf: sub };
     return true;
 }
 
@@ -173,7 +166,7 @@ fn get_u8_length_prefixed(c: ByteCursor&, out: ByteCursor&) -> bool {
 //   returns: slice = [0xAA, 0xBB], ok = true, c.buf = [0xCC]
 fn read_u8_prefixed(c: ByteCursor&) -> const u8[:], bool {
     guard c.buf.len > 0 else { return c.buf[..0], false; }
-    let end = core::add_sat_i64(1, c.buf[0]);
+    let end = 1 + (c.buf[0] as i64);
     guard c.buf.len >= end else { return c.buf[..0], false; }
     let sub = c.buf[1..end];
     c.buf = c.buf[end..];
@@ -187,13 +180,9 @@ fn read_u8_prefixed(c: ByteCursor&) -> const u8[:], bool {
 //   c.buf = [0x00, 0x02, 0xAA, 0xBB]
 //   returns: ok = true, out.buf = [0xAA, 0xBB], c.buf = []
 fn get_u16_length_prefixed(c: ByteCursor&, out: ByteCursor&) -> bool {
-    let saved = c.buf;
-    var length: u16 = 0;
-    guard get_u16(c, length) else { return false; }
-    guard get_bytes(c, out, length) else {
-        c.buf = saved;
-        return false;
-    }
+    let sub, ok = read_u16_prefixed(c);
+    guard ok else { return false; }
+    out = ByteCursor { buf: sub };
     return true;
 }
 
@@ -221,13 +210,9 @@ fn read_u16_prefixed(c: ByteCursor&) -> const u8[:], bool {
 //   c.buf = [0x00, 0x00, 0x02, 0xAA, 0xBB]
 //   returns: ok = true, out.buf = [0xAA, 0xBB], c.buf = []
 fn get_u24_length_prefixed(c: ByteCursor&, out: ByteCursor&) -> bool {
-    let saved = c.buf;
-    var length: u32 = 0;
-    guard get_u24(c, length) else { return false; }
-    guard get_bytes(c, out, length) else {
-        c.buf = saved;
-        return false;
-    }
+    let sub, ok = read_u24_prefixed(c);
+    guard ok else { return false; }
+    out = ByteCursor { buf: sub };
     return true;
 }
 
@@ -267,15 +252,8 @@ fn read_sub_cursor(c: ByteCursor&, len: i64) -> ByteCursor, bool {
 //   c.buf = [0x02, 0xAA, 0xBB, 0xCC]
 //   returns: sub.buf = [0xAA, 0xBB], ok = true, c.buf = [0xCC]
 fn read_u8_sub_cursor(c: ByteCursor&) -> ByteCursor, bool {
-    let saved = c.buf;
-    let length, ok_len = read_u8(c);
-    guard ok_len else { return ByteCursor { buf: c.buf[..0] }, false; }
-    let sub, ok = read_sub_cursor(c, length);
-    guard ok else {
-        c.buf = saved;
-        return ByteCursor { buf: c.buf[..0] }, false;
-    }
-    return sub, true;
+    let sub, ok = read_u8_prefixed(c);
+    return ByteCursor { buf: sub }, ok;
 }
 
 // Reads a 16-bit big-endian length prefix and returns a bounded `ByteCursor` over that nested frame.
@@ -285,15 +263,8 @@ fn read_u8_sub_cursor(c: ByteCursor&) -> ByteCursor, bool {
 //   c.buf = [0x00, 0x02, 0xAA, 0xBB]
 //   returns: sub.buf = [0xAA, 0xBB], ok = true, c.buf = []
 fn read_u16_sub_cursor(c: ByteCursor&) -> ByteCursor, bool {
-    let saved = c.buf;
-    let length, ok_len = read_u16(c);
-    guard ok_len else { return ByteCursor { buf: c.buf[..0] }, false; }
-    let sub, ok = read_sub_cursor(c, length);
-    guard ok else {
-        c.buf = saved;
-        return ByteCursor { buf: c.buf[..0] }, false;
-    }
-    return sub, true;
+    let sub, ok = read_u16_prefixed(c);
+    return ByteCursor { buf: sub }, ok;
 }
 
 // Reads a 24-bit big-endian length prefix and returns a bounded `ByteCursor` over that nested frame.
@@ -303,15 +274,8 @@ fn read_u16_sub_cursor(c: ByteCursor&) -> ByteCursor, bool {
 //   c.buf = [0x00, 0x00, 0x02, 0xAA, 0xBB]
 //   returns: sub.buf = [0xAA, 0xBB], ok = true, c.buf = []
 fn read_u24_sub_cursor(c: ByteCursor&) -> ByteCursor, bool {
-    let saved = c.buf;
-    let length, ok_len = read_u24(c);
-    guard ok_len else { return ByteCursor { buf: c.buf[..0] }, false; }
-    let sub, ok = read_sub_cursor(c, length);
-    guard ok else {
-        c.buf = saved;
-        return ByteCursor { buf: c.buf[..0] }, false;
-    }
-    return sub, true;
+    let sub, ok = read_u24_prefixed(c);
+    return ByteCursor { buf: sub }, ok;
 }
 
 // Zero-allocation MSB-first bit stream reader over an immutable byte slice.
@@ -324,12 +288,7 @@ struct BitStreamReader {
 
 // Initializes a zero-allocation `BitStreamReader` wrapping `src`.
 inline fn make_bit_reader(src: const u8[:]) -> BitStreamReader {
-    return BitStreamReader {
-        src:      src,
-        byte_pos: 0,
-        bit_buf:  0,
-        bit_cnt:  0,
-    };
+    return BitStreamReader { src: src, .. };
 }
 
 // Reads `width` MSB-first bits (0..56) from `br`, refilling `bit_buf` from `src` on demand.
@@ -339,30 +298,31 @@ inline fn make_bit_reader(src: const u8[:]) -> BitStreamReader {
 //   br = make_bit_reader([0xA5]), width = 4
 //   returns: val = 0x0A, ok = true, br.bit_cnt = 4
 fn read_bits(br: BitStreamReader&, width: i64) -> u64, bool {
-    guard width >= 0 && width <= 56 && br.byte_pos >= 0 && br.bit_cnt >= 0 && br.bit_cnt <= 64 else {
+    var pos = br.byte_pos;
+    var cnt = br.bit_cnt;
+    guard width >= 0 && width <= 56 && pos >= 0 && cnt >= 0 && cnt <= 64 else {
         return 0, false;
     }
-    let saved_pos = br.byte_pos;
-    let saved_buf = br.bit_buf;
-    let saved_cnt = br.bit_cnt;
-    while br.bit_cnt < width && br.byte_pos >= 0 && br.byte_pos < br.src.len {
-        let rem = br.src[br.byte_pos..];
-        guard rem.len > 0 else { break; }
-        let keep_mask = sub_sat_u64(shl_sat_u64(1, br.bit_cnt as u32), 1);
-        br.bit_buf = ((br.bit_buf & keep_mask) << 8) | rem[0];
-        br.byte_pos = add_sat_i64(br.byte_pos, 1);
-        br.bit_cnt = add_sat_i64(br.bit_cnt, 8);
+    guard width > 0 else { return 0, true; }
+    var buf = br.bit_buf;
+    if cnt < width {
+        let need_bytes = (width - cnt + 7) / 8;
+        let end = pos + need_bytes;
+        guard end >= pos && end <= br.src.len else { return 0, false; }
+        let chunk = br.src[pos..end];
+        for b in chunk {
+            let keep_mask = ((1 as u64) << (cnt as u32)) - 1;
+            buf = ((buf & keep_mask) << 8) | b;
+            cnt += 8;
+        }
+        pos = end;
     }
-    guard br.bit_cnt >= width else {
-        br.byte_pos = saved_pos;
-        br.bit_buf = saved_buf;
-        br.bit_cnt = saved_cnt;
-        return 0, false;
-    }
-    br.bit_cnt = sub_sat_i64(br.bit_cnt, width);
-    let mask = sub_sat_u64(shl_sat_u64(1, width as u32), 1);
-    let shift = min(br.bit_cnt as u64, 63);
-    return (br.bit_buf >> shift) & mask, true;
+    cnt -= width;
+    br.byte_pos = pos;
+    br.bit_buf = buf;
+    br.bit_cnt = cnt;
+    let mask = ((1 as u64) << (width as u32)) - 1;
+    return (buf >> (cnt as u64)) & mask, true;
 }
 
 // Extracts the trailing byte from the cursor without scanning.
@@ -419,80 +379,59 @@ fn put_bytes(b: ByteBuilder&, data: const u8[:]) {
     b.buf.append(data);
 }
 
+fn start_prefix_zeros(b: ByteBuilder&, width: i64) -> bool {
+    guard b.offsets.try_push(b.buf.len) else { return false; }
+    for _ in width {
+        b.buf.push(0);
+    }
+    return true;
+}
+
+fn finish_prefix_be(b: ByteBuilder&, width: i64, max_body: i64) -> bool {
+    guard width >= 1 && width <= 3 && b.offsets.len > 0 else { return false; }
+    let start = b.offsets[b.offsets.len - 1];
+    b.offsets.pop();
+    let end = start + width;
+    guard start >= 0 && end >= start && end <= b.buf.len else { return false; }
+    let body_len = b.buf.len - end;
+    guard body_len >= 0 && body_len <= max_body else {
+        b.buf.resize(start);
+        return false;
+    }
+    let dst = b.buf[start..end];
+    for i in dst.len {
+        let shift = ((dst.len - 1 - i) * 8) as u64;
+        dst[i] = (((body_len as u64) >> shift) & 0xFF) as u8;
+    }
+    return true;
+}
+
 // Pushes an 8-bit length prefix placeholder onto the builder.
 fn start_u8_prefix(b: ByteBuilder&) -> bool {
-    guard b.offsets.try_push(b.buf.len) else { return false; }
-    b.buf.push(0);
-    return true;
+    return start_prefix_zeros(b, 1);
 }
 
 // Backpatches the enclosing 8-bit length prefix.
 fn finish_u8_prefix(b: ByteBuilder&) -> bool {
-    guard b.offsets.len > 0 else { return false; }
-    let start = b.offsets[b.offsets.len - 1];
-    b.offsets.pop();
-    guard start >= 0 && add_sat_i64(start, 1) <= b.buf.len else {
-        return false;
-    }
-    let body_len = b.buf.len - start - 1;
-    guard body_len >= 0 && body_len <= 255 else {
-        b.buf.resize(start);
-        return false;
-    }
-    b.buf[start] = body_len as u8;
-    return true;
+    return finish_prefix_be(b, 1, 255);
 }
 
 // Pushes a 16-bit length prefix placeholder onto the builder.
 fn start_u16_prefix(b: ByteBuilder&) -> bool {
-    guard b.offsets.try_push(b.buf.len) else { return false; }
-    b.buf.push(0);
-    b.buf.push(0);
-    return true;
+    return start_prefix_zeros(b, 2);
 }
 
 // Backpatches the enclosing 16-bit length prefix.
 fn finish_u16_prefix(b: ByteBuilder&) -> bool {
-    guard b.offsets.len > 0 else { return false; }
-    let start = b.offsets[b.offsets.len - 1];
-    b.offsets.pop();
-    guard start >= 0 && add_sat_i64(start, 2) <= b.buf.len else {
-        return false;
-    }
-    let body_len = b.buf.len - start - 2;
-    guard body_len >= 0 && body_len <= 65535 else {
-        b.buf.resize(start);
-        return false;
-    }
-    b.buf[start] = ((body_len >> 8) & 0xFF) as u8;
-    b.buf[start + 1] = (body_len & 0xFF) as u8;
-    return true;
+    return finish_prefix_be(b, 2, 65535);
 }
 
 // Pushes a 24-bit length prefix placeholder onto the builder.
 fn start_u24_prefix(b: ByteBuilder&) -> bool {
-    guard b.offsets.try_push(b.buf.len) else { return false; }
-    b.buf.push(0);
-    b.buf.push(0);
-    b.buf.push(0);
-    return true;
+    return start_prefix_zeros(b, 3);
 }
 
 // Backpatches the enclosing 24-bit length prefix.
 fn finish_u24_prefix(b: ByteBuilder&) -> bool {
-    guard b.offsets.len > 0 else { return false; }
-    let start = b.offsets[b.offsets.len - 1];
-    b.offsets.pop();
-    guard start >= 0 && add_sat_i64(start, 3) <= b.buf.len else {
-        return false;
-    }
-    let body_len = b.buf.len - start - 3;
-    guard body_len >= 0 && body_len <= 16777215 else {
-        b.buf.resize(start);
-        return false;
-    }
-    b.buf[start] = ((body_len >> 16) & 0xFF) as u8;
-    b.buf[start + 1] = ((body_len >> 8) & 0xFF) as u8;
-    b.buf[start + 2] = (body_len & 0xFF) as u8;
-    return true;
+    return finish_prefix_be(b, 3, 16777215);
 }

@@ -204,15 +204,20 @@ fn hpke_dispatch_seal<B>(
     }
     let ct_start = out.len;
     out.resize(add_sat_i64(ct_start, pt.len), 0);
+    guard ct_start >= 0 && ct_start <= out.len else {
+        out.resize(ct_start);
+        return false;
+    }
+    let ct_dst = out[ct_start..];
     var tag: u8[16] = [0; 16];
     var ok = false;
     if aead_id == HPKE_AEAD_CHACHA20_POLY1305 {
-        let t, _, s = chacha20_poly1305_seal(key, nonce, pt, aad, out[ct_start..]);
+        let t, _, s = chacha20_poly1305_seal(key, nonce, pt, aad, ct_dst);
         tag = t;
         ok = s;
     } else {
         let gcm_key = if aead_id == HPKE_AEAD_AES_128_GCM { key[..16] } else { key[..] };
-        let t, _, s = aes_gcm_seal_pure(gcm_key, nonce, pt, aad, out[ct_start..]);
+        let t, _, s = aes_gcm_seal_pure(gcm_key, nonce, pt, aad, ct_dst);
         tag = t;
         ok = s;
     }

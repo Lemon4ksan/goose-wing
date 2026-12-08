@@ -45,11 +45,13 @@ fn ct_eq_bytes_bit(bytes_a: const u8[:], bytes_b: const u8[:]) -> u8 {
         diff_accum |= core::read_le_u32(bytes_a, off) ^ core::read_le_u32(bytes_b, off);
     }
     let tail_off = words * 4;
-    let tail_len = bytes_a.len - tail_off;
-    guard tail_off + tail_len <= bytes_b.len else { return 0; }
+    guard tail_off >= 0 && tail_off <= bytes_a.len && tail_off <= bytes_b.len else { return 0; }
+    let tail_a = bytes_a[tail_off..];
+    let tail_b = bytes_b[tail_off..];
+    let tail_len = min(tail_a.len, tail_b.len);
     var tail_accum: u8 = 0;
     for i in tail_len {
-        tail_accum |= bytes_a[tail_off + i] ^ bytes_b[tail_off + i];
+        tail_accum |= tail_a[i] ^ tail_b[i];
     }
     let total_diff = diff_accum | tail_accum;
     let non_zero = (total_diff | (0 - total_diff)) >> 31;

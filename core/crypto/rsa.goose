@@ -61,13 +61,13 @@ fn rsa_be_mul_mod(a: const u8[:], b: const u8[:], m: const u8[:], out: u8[..512]
     var am:      u32[128] = [0; 128];
     var res:     u32[128] = [0; 128];
     var scratch: u32[130] = [0; 130];
-    defer secure_zeroize_u32_slice(m_l[..n]);
-    defer secure_zeroize_u32_slice(r2[..n]);
-    defer secure_zeroize_u32_slice(a_l[..n]);
-    defer secure_zeroize_u32_slice(b_l[..n]);
-    defer secure_zeroize_u32_slice(am[..n]);
-    defer secure_zeroize_u32_slice(res[..n]);
-    defer secure_zeroize_u32_slice(scratch[..n + 2]);
+    defer secure_zeroize_u32_slice(m_l[..]);
+    defer secure_zeroize_u32_slice(r2[..]);
+    defer secure_zeroize_u32_slice(a_l[..]);
+    defer secure_zeroize_u32_slice(b_l[..]);
+    defer secure_zeroize_u32_slice(am[..]);
+    defer secure_zeroize_u32_slice(res[..]);
+    defer secure_zeroize_u32_slice(scratch[..]);
     bignum::limbs_from_be(m_l[..n], m);
     bignum::limbs_from_be(a_l[..n], a);
     bignum::limbs_from_be(b_l[..n], b);
@@ -99,9 +99,9 @@ fn rsa_mod_exp(base: const u8[:], exp: const u8[:], m: const u8[:], out: u8[..51
     var e_l: u32[129] = [0; 129];
     var r2:  u32[128] = [0; 128];
     var r_l: u32[128] = [0; 128];
-    defer secure_zeroize_u32_slice(x_l[..n]);
-    defer secure_zeroize_u32_slice(e_l[..en]);
-    defer secure_zeroize_u32_slice(r_l[..n]);
+    defer secure_zeroize_u32_slice(x_l[..]);
+    defer secure_zeroize_u32_slice(e_l[..]);
+    defer secure_zeroize_u32_slice(r_l[..]);
     bignum::limbs_from_be(m_l[..n], m);
     bignum::limbs_from_be(x_l[..n], base);
     bignum::limbs_from_be(e_l[..en], exp);
@@ -145,10 +145,12 @@ fn is_valid_rsa_public_exponent(e_be: const u8[:], n_be: const u8[:]) -> bool {
 //   der = [0x02, 0x81, 0x80, ...], idx = 0
 //   returns: tag = 0x02, len = 128, ok = true, idx = 3
 fn parse_der_tlv_header(der: const u8[:], idx: i64&) -> u8, i64, bool {
-    guard idx >= 0 && idx + 2 <= der.len else { return 0, 0, false; }
-    let tag = der[idx];
-    let b1 = der[idx + 1];
-    var next_idx = idx + 2;
+    let pos = idx;
+    guard pos >= 0 && pos <= der.len - 2 else { return 0, 0, false; }
+    let hdr = der[pos..pos + 2];
+    let tag = hdr[0];
+    let b1 = hdr[1];
+    var next_idx = pos + 2;
     if (b1 & 0x80) == 0 {
         let len = b1 as i64;
         guard len <= der.len - next_idx else { return 0, 0, false; }
@@ -156,15 +158,16 @@ fn parse_der_tlv_header(der: const u8[:], idx: i64&) -> u8, i64, bool {
         return tag, len, true;
     }
     let num_bytes = (b1 & 0x7F) as i64;
-    guard num_bytes >= 1 && num_bytes <= 2 && num_bytes <= der.len - next_idx else {
+    let len_end = next_idx + num_bytes;
+    guard num_bytes >= 1 && num_bytes <= 2 && len_end >= next_idx && len_end <= der.len else {
         return 0, 0, false;
     }
     var len: i64 = 0;
-    for i in num_bytes {
-        len = (len << 8) | der[next_idx + i];
+    for b in der[next_idx..len_end] {
+        len = (len << 8) | b;
     }
     guard (num_bytes == 1 && len >= 128) || (num_bytes == 2 && len >= 256) else { return 0, 0, false; }
-    next_idx += num_bytes;
+    next_idx = len_end;
     guard len >= 0 && len <= der.len - next_idx else { return 0, 0, false; }
     idx = next_idx;
     return tag, len, true;
@@ -179,11 +182,13 @@ fn parse_der_tlv_header(der: const u8[:], idx: i64&) -> u8, i64, bool {
 fn parse_der_positive_int(der: const u8[:], idx: i64&) -> const u8[:], bool {
     let saved = idx;
     let tag, len, ok = parse_der_tlv_header(der, idx);
-    guard ok && tag == 0x02 && len >= 1 && idx >= 0 && len <= der.len - idx else {
+    let start = idx;
+    let end = start + len;
+    guard ok && tag == 0x02 && len >= 1 && start >= 0 && end >= start && end <= der.len else {
         idx = saved;
         return "", false;
     }
-    var val = der[idx..idx + len];
+    var val = der[start..end];
     guard val.len >= 1 && (val[0] & 0x80) == 0 else {
         idx = saved;
         return "", false;
