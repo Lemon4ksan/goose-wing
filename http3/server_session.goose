@@ -691,12 +691,12 @@ inline fn normalize_h3_host_slice(raw: const u8[:]) -> const u8[:] {
     var host_only = trimmed;
     if trimmed[0] == '[' {
         let close_b = trimmed.index_of_byte(']');
-        if close_b > 0 {
-            host_only = trimmed[..core::add_sat_i64(close_b, 1)];
+        if close_b > 0 && close_b < trimmed.len {
+            host_only = trimmed[..close_b + 1];
         }
     } else {
         let col = trimmed.last_index_of_byte(':');
-        if col > 0 {
+        if col > 0 && col < trimmed.len {
             host_only = trimmed[..col];
         }
     }
@@ -722,8 +722,11 @@ fn h3_edge_set_tls_sni(sess: H3EdgeSession&, tls_sni: const u8[:]) -> bool {
 // Returns `421` if misdirected, `0` if valid.
 fn h3_edge_validate_authority_sni(sess: const H3EdgeSession&, headers: const http::HeaderView&) -> i32 {
     let slot_idx, ok = resolve_h3_edge_slot(sess);
-    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return rfc::STATUS_BAD_REQUEST; }
-    let sni_host = normalize_h3_host_slice(g_h3_edge_slots[slot_idx].tls_sni[..]);
+    guard ok else { return rfc::STATUS_BAD_REQUEST; }
+    let slots = g_h3_edge_slots[..];
+    guard slot_idx >= 0 && slot_idx < slots.len else { return rfc::STATUS_BAD_REQUEST; }
+    let slot = &slots[slot_idx];
+    let sni_host = normalize_h3_host_slice(slot.tls_sni[..]);
     guard sni_host.len > 0 else { return 0; }
     var auth_val: const u8[:] = headers.raw[..0];
     var host_val: const u8[:] = headers.raw[..0];

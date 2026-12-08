@@ -35,41 +35,17 @@ fn validate_host_header_structure(host_val: const u8[:]) -> bool {
             guard b != '[' && b != ']' else { return false; }
         }
         let col_idx = host_val.index_of_byte(':');
-        if col_idx < 0 {
-            return true;
-        }
-        guard col_idx > 0 else { return false; }
-        let port_slice = host_val[(col_idx + 1)..];
-        if port_slice.len == 0 {
-            return true;
-        }
-        guard port_slice.len <= 5 else { return false; }
-        for pb in port_slice {
-            guard pb >= '0' && pb <= '9' else { return false; }
-        }
-        let p_val, p_ok = port_slice.parse_u64_dec();
-        return p_ok && p_val >= 1 && p_val <= 65535;
+        guard col_idx >= 0 else { return true; }
+        guard col_idx > 0 && col_idx < host_val.len else { return false; }
+        return server_internal::validate_optional_host_port(host_val[(col_idx + 1)..]);
     }
     let close_idx = host_val.index_of_byte(']');
-    guard close_idx > 1 else { return false; }
+    guard close_idx > 1 && close_idx < host_val.len else { return false; }
     var comp_buf: u8[..64] = [];
-    guard core::parse_and_compress_ipv6(host_val[1..close_idx], comp_buf) else {
-        return false;
-    }
-    if close_idx + 1 >= host_val.len {
-        return true;
-    }
+    guard core::parse_and_compress_ipv6(host_val[1..close_idx], comp_buf) else { return false; }
+    guard close_idx + 1 < host_val.len else { return true; }
     guard host_val[close_idx + 1] == ':' else { return false; }
-    let port_part = host_val[close_idx + 2..];
-    if port_part.len == 0 {
-        return true;
-    }
-    guard port_part.len <= 5 else { return false; }
-    for pb in port_part {
-        guard pb >= '0' && pb <= '9' else { return false; }
-    }
-    let p_num, p_ok = port_part.parse_u64_dec();
-    return p_ok && p_num >= 1 && p_num <= 65535;
+    return server_internal::validate_optional_host_port(host_val[close_idx + 2..]);
 }
 
 // Controls whether parse_http1_request_line accepts forward-proxy absolute-form URIs (RFC 9112 §3.2.2).
@@ -111,7 +87,7 @@ fn parse_http1_request_line<Req>(
         }
     } else {
         sp1 = server_internal::swar_find_space(req_line, 0);
-        guard sp1 > 0 && sp1 <= out_req.method.cap else { return false; }
+        guard sp1 > 0 && sp1 <= out_req.method.cap && sp1 < req_line.len else { return false; }
         let custom_method = req_line[..sp1];
         guard http::is_valid_header_name(custom_method) else { return false; }
         if custom_method == "CONNECT" {
@@ -121,17 +97,19 @@ fn parse_http1_request_line<Req>(
         }
     }
 
-    let sp2 = server_internal::swar_find_space(req_line, sp1 + 1);
-    guard sp2 > sp1 + 1 else { return false; }
-    let path_slice = req_line[(sp1 + 1)..sp2];
+    let p_lo = sp1 + 1;
+    guard sp1 > 0 && sp1 <= req_line.len && p_lo >= 0 && p_lo < req_line.len else { return false; }
+    let method_slice = req_line[..sp1];
+    let sp2 = server_internal::swar_find_space(req_line, p_lo);
+    guard sp2 > p_lo && sp2 < req_line.len && req_line.len - (sp2 + 1) == 8 else { return false; }
+    let path_slice = req_line[p_lo..sp2];
     guard path_slice.len <= out_req.url.cap else { return false; }
     guard server_internal::validate_request_target_chars(path_slice) else { return false; }
     guard server_internal::validate_http1_request_target_for_mode(path_slice, verb, target_mode) else { return false; }
 
-    guard req_line.len - (sp2 + 1) == 8 else { return false; }
     let proto_u64 = core::read_le_u64(req_line, sp2 + 1);
     guard proto_u64 == rfc::HTTP_VERSION_1_1_U64 || proto_u64 == rfc::HTTP_VERSION_1_0_U64 else { return false; }
-    let _ = out_req.method.try_set(req_line[..sp1]);
+    let _ = out_req.method.try_set(method_slice);
     let _ = out_req.url.try_set(path_slice);
     out_req.is_http10 = (proto_u64 == rfc::HTTP_VERSION_1_0_U64);
     return true;
@@ -158,7 +136,8 @@ fn parse_http1_headers_stream<Req>(
     }
     server_internal::clear_request_headers_state(out_req);
     var cursor: i64 = 0;
-    while cursor < rest_headers.len {
+    for _ in rest_headers.len {
+        guard cursor >= 0 && cursor < rest_headers.len else { break; }
         // Empty line reached (RFC 9112 Section 2.1)
         if rest_headers[cursor] == '\r' && cursor + 1 < rest_headers.len && rest_headers[cursor + 1] == '\n' {
             break;
@@ -196,64 +175,8 @@ fn parse_http1_headers_stream<Req>(
 //   wire = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 //   returns: true, consumed = 35
 fn parse_http1_wire_request<Req>(wire: const u8[:], out_req: Req&) -> bool, i64 {
-    var presence_tracker = http::HeaderPresenceTracker { .. };
-    var body_start_idx: i64 = 0;
-    guard server_internal::parse_http1_request_headers(wire, out_req, presence_tracker, body_start_idx) else {
-        return false, 0;
-    }
-
-    let has_te = (presence_tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0;
-    let has_cl = (presence_tracker.mask & http::HDR_PRESENCE_CONTENT_LENGTH) != 0;
-
-    var cl_len: i64 = 0;
-    if has_cl {
-        cl_len = presence_tracker.parsed_cl;
-    }
-
-    if has_te {
-        let _pbf = server_prof::lit_prof_enter("http1.body_framing");
-        defer server_prof::lit_prof_leave(_pbf);
-        guard server_internal::validate_span_te_header(out_req.headers, presence_tracker.te_idx) else {
-            server_internal::clear_request_headers_state(out_req);
-            return false, 0;
-        }
-
-        let dec_err, chunked_consumed = http::decode_chunked_body_with_trailers(
-            wire[body_start_idx..],
-            out_req.body,
-            out_req.trailers,
-        );
-        if dec_err != http::ChunkedDecodeError.None || out_req.body.len > MAX_SERVER_BODY_LIMIT {
-            out_req.body.clear();
-            out_req.trailers.clear();
-            if dec_err != http::ChunkedDecodeError.UnexpectedEof &&
-               dec_err != http::ChunkedDecodeError.EmptyInput {
-                server_internal::clear_request_headers_state(out_req);
-            }
-            return false, 0;
-        }
-
-        let total_consumed = body_start_idx + chunked_consumed;
-        return true, total_consumed;
-    }
-
-    // Guard against signed integer addition overflow and enforce MAX_SERVER_BODY_LIMIT (10 MB)
-    guard cl_len >= 0 && cl_len <= MAX_SERVER_BODY_LIMIT else {
-        server_internal::clear_request_headers_state(out_req);
-        return false, 0;
-    }
-    let total_consumed = core::add_sat_i64(body_start_idx, cl_len);
-    guard wire.len >= total_consumed else {
-        return false, 0;
-    }
-
-    if cl_len > 0 {
-        let _pbf = server_prof::lit_prof_enter("http1.body_framing");
-        out_req.body.append(wire[body_start_idx..total_consumed]);
-        server_prof::lit_prof_leave(_pbf);
-    }
-
-    return true, total_consumed;
+    let st, consumed = parse_http1_wire_request_with_limits(wire, out_req, 8192, MAX_SERVER_BODY_LIMIT);
+    return st == H1WireParseStatus.Ok, consumed;
 }
 
 // Outcome of HTTP/1.1 request wire parsing with explicit header and body DoS limit classification.
@@ -279,7 +202,10 @@ fn parse_http1_wire_request_with_limits<Req>(
 ) -> H1WireParseStatus, i64 {
     let eff_hdr = if max_header_bytes > 0 { max_header_bytes } else { 16384 };
     let pre_st = server_internal::inspect_h1_wire_header_limit(wire, eff_hdr);
-    guard pre_st == H1WireParseStatus.Ok else { return pre_st, 0; }
+    guard pre_st == H1WireParseStatus.Ok else {
+        server_internal::clear_request_headers_state(out_req);
+        return pre_st, 0;
+    }
 
     var presence_tracker = http::HeaderPresenceTracker { .. };
     var body_start_idx: i64 = 0;
@@ -306,11 +232,14 @@ fn parse_http1_wire_request_with_limits<Req>(
         server_internal::clear_request_headers_state(out_req);
         return H1WireParseStatus.ContentTooLarge, 0;
     }
-    let total_consumed = core::add_sat_i64(body_start_idx, cl_len);
-    guard wire.len >= total_consumed else { return H1WireParseStatus.Incomplete, 0; }
+    let b_start = body_start_idx;
+    let total_consumed = core::add_sat_i64(b_start, cl_len);
+    guard b_start >= 0 && b_start <= total_consumed && total_consumed <= wire.len else {
+        return H1WireParseStatus.Incomplete, 0;
+    }
     if cl_len > 0 {
         let _pbf = server_prof::lit_prof_enter("http1.body_framing");
-        out_req.body.append(wire[body_start_idx..total_consumed]);
+        out_req.body.append(wire[b_start..total_consumed]);
         server_prof::lit_prof_leave(_pbf);
     }
     return H1WireParseStatus.Ok, total_consumed;
@@ -327,12 +256,17 @@ fn parse_http1_wire_response<Res>(wire: const u8[:], out_res: Res&) -> bool, i64
     guard wire.len >= 4 else { return false, 0; }
 
     let hdr_end = core::fast_find_crlfcrlf(wire);
-    guard hdr_end >= 0 && hdr_end + 4 <= 8192 else { return false, 0; }
-    let header_end_idx = hdr_end + 4;
+    let header_end_idx = core::add_sat_i64(hdr_end, 4);
+    guard hdr_end >= 0 && header_end_idx >= 4 && header_end_idx <= 8192 && header_end_idx <= wire.len else {
+        return false, 0;
+    }
     let header_bytes = wire[..header_end_idx];
 
-    let line_end = find(header_bytes, "\r\n");
-    guard line_end > 0 else { return false, 0; }
+    let line_end = core::find_crlf(header_bytes);
+    let rest_start = core::add_sat_i64(line_end, 2);
+    guard line_end > 0 && line_end <= header_bytes.len && rest_start >= 2 && rest_start <= header_bytes.len else {
+        return false, 0;
+    }
     guard server_internal::parse_http1_wire_status_line(header_bytes[..line_end], out_res) else { return false, 0; }
     var committed = false;
     defer if !committed {
@@ -340,7 +274,7 @@ fn parse_http1_wire_response<Res>(wire: const u8[:], out_res: Res&) -> bool, i64
     };
 
     // Parse headers
-    let rest_headers = header_bytes[(line_end + 2)..];
+    let rest_headers = header_bytes[rest_start..];
     let ok_hdrs = server_internal::parse_http1_response_headers_block(
         rest_headers,
         out_res,
@@ -389,15 +323,16 @@ fn parse_http1_wire_response<Res>(wire: const u8[:], out_res: Res&) -> bool, i64
     }
 
     if framing.has_cl {
+        let body_end = core::add_sat_i64(header_end_idx, framing.cl_len);
         guard framing.cl_len >= 0 && framing.cl_len <= MAX_SERVER_BODY_LIMIT &&
-              wire.len >= header_end_idx + framing.cl_len else {
+              header_end_idx <= body_end && body_end <= wire.len else {
             return false, 0;
         }
         if framing.cl_len > 0 {
-            out_res.body.append(wire[header_end_idx..(header_end_idx + framing.cl_len)]);
+            out_res.body.append(wire[header_end_idx..body_end]);
         }
         committed = true;
-        return true, header_end_idx + framing.cl_len;
+        return true, body_end;
     }
 
     // Otherwise, consume remainder of stream up to MAX_SERVER_BODY_LIMIT
@@ -469,20 +404,10 @@ fn serialize_http1_response<Res, B>(
 fn send_http1_response<Res, B>(fd: i64, res: const Res&, server_name: const u8[:], wire_headers: B&) -> i32 {
     wire_headers.clear();
     let is_empty_status = rfc::is_empty_body_status(res.status_code);
-    if !is_empty_status {
-        let has_te = if res.presence_mask != 0 {
-            (res.presence_mask & http::RES_PRESENCE_TRANSFER_ENCODING) != 0
-        } else if res.headers.entries.len > 0 {
-            (server_internal::detect_response_presence_mask(res.headers) & http::RES_PRESENCE_TRANSFER_ENCODING) != 0
-        } else {
-            false
-        };
-        if has_te || res.trailers.entries.len > 0 {
-            let te = http::header(res, "transfer-encoding");
-            if te.eq_ascii_fold("chunked") || res.trailers.entries.len > 0 {
-                server_internal::serialize_http1_chunked_response(res, server_name, 4096, wire_headers);
-                return net::tcp_send(fd, wire_headers[..]);
-            }
+    if !is_empty_status && (server_internal::response_has_te_header(res) || res.trailers.entries.len > 0) {
+        if res.trailers.entries.len > 0 || http::header(res, "transfer-encoding").eq_ascii_fold("chunked") {
+            server_internal::serialize_http1_chunked_response(res, server_name, 4096, wire_headers);
+            return net::tcp_send(fd, wire_headers[..]);
         }
     }
 
@@ -585,14 +510,23 @@ checkfree fn is_partial_h2_client_preface(raw_stream: const u8[:]) -> bool {
 
 const MAX_SERVER_BODY_LIMIT: i64 = 10 * 1024 * 1024; // 10 MB payload limit
 
+inline fn serialize_close_error<B>(
+    status:        i32,
+    server_name:   const u8[:],
+    wire_out:      B&,
+    header_policy: ServerHeaderPolicy,
+) {
+    var err_resp = http::Response { status_code: status, .. };
+    http::set_header(err_resp, "Connection", "close");
+    serialize_http1_response(err_resp, server_name, wire_out, 0, header_policy);
+}
+
 fn serialize_bad_request_error<B>(
     server_name:   const u8[:],
     wire_out:      B&,
     header_policy: ServerHeaderPolicy = ServerHeaderPolicy.Standard,
 ) {
-    var err_resp = http::Response { status_code: rfc::STATUS_BAD_REQUEST, .. };
-    http::set_header(err_resp, "Connection", "close");
-    serialize_http1_response(err_resp, server_name, wire_out, 0, header_policy);
+    serialize_close_error(rfc::STATUS_BAD_REQUEST, server_name, wire_out, header_policy);
 }
 
 fn serialize_headers_too_large_error<B>(
@@ -600,9 +534,7 @@ fn serialize_headers_too_large_error<B>(
     wire_out:      B&,
     header_policy: ServerHeaderPolicy = ServerHeaderPolicy.Standard,
 ) {
-    var err_resp = http::Response { status_code: rfc::STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE, .. };
-    http::set_header(err_resp, "Connection", "close");
-    serialize_http1_response(err_resp, server_name, wire_out, 0, header_policy);
+    serialize_close_error(rfc::STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE, server_name, wire_out, header_policy);
 }
 
 fn serialize_content_too_large_error<B>(
@@ -610,7 +542,5 @@ fn serialize_content_too_large_error<B>(
     wire_out:      B&,
     header_policy: ServerHeaderPolicy = ServerHeaderPolicy.Standard,
 ) {
-    var err_resp = http::Response { status_code: rfc::STATUS_CONTENT_TOO_LARGE, .. };
-    http::set_header(err_resp, "Connection", "close");
-    serialize_http1_response(err_resp, server_name, wire_out, 0, header_policy);
+    serialize_close_error(rfc::STATUS_CONTENT_TOO_LARGE, server_name, wire_out, header_policy);
 }

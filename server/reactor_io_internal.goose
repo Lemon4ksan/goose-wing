@@ -67,19 +67,20 @@ const REACTOR_TLS_HS_WAIT_SNI: i16 = -2;
 // Drains up to 4 turns of non-blocking TCP ingress into chunk buffer.
 // Returns (any_recvd, is_closed).
 fn reactor_read_bounded_turns(conn: i64, chunk: ReactorIngressBuf&) -> bool, bool {
-    guard REACTOR_INGRESS_CAP <= chunk.bytes.len else { return false, false; }
+    let cap = min(REACTOR_INGRESS_CAP, chunk.bytes.len);
+    guard cap > 0 else { return false, false; }
     var any_recvd = false;
     for _ in 4 {
         let offset = chunk.len;
-        guard offset >= 0 && offset < REACTOR_INGRESS_CAP else { break; }
-        let recvd: i64 = net::tcp_recv_nonblocking_slice(conn, chunk.bytes[offset..REACTOR_INGRESS_CAP]);
+        guard offset >= 0 && offset < cap && cap <= chunk.bytes.len else { break; }
+        let recvd: i64 = net::tcp_recv_nonblocking_slice(conn, chunk.bytes[offset..cap]);
         if recvd <= 0 {
             let closed = recvd == 0 || recvd == -1;
             return any_recvd || (closed && chunk.len > 0), closed && !any_recvd;
         }
-        chunk.len = min(offset + recvd, REACTOR_INGRESS_CAP);
+        chunk.len = min(offset + recvd, cap);
         any_recvd = true;
-        if chunk.len < REACTOR_INGRESS_CAP { break; }
+        if chunk.len < cap { break; }
     }
     return any_recvd, false;
 }
@@ -545,6 +546,9 @@ fn reactor_unseal_tls_slot_into_plain<B>(
     var last_st = tls::SliceUnsealStatus.NeedMore;
     for _ in rx_raw.len {
         guard rem.len > 0 else { break; }
+        guard slot < table.tls_ct_lens.len else {
+            return tls::SliceUnsealStatus.Error, false;
+        }
         let ct_cur = table.tls_ct_lens[slot] as u32;
         guard ct_cur < (net::REACTOR_TLS_CT_CAP as u32) else {
             return tls::SliceUnsealStatus.Error, false;

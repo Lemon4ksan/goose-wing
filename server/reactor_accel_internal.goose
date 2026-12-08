@@ -985,7 +985,8 @@ fn serve_h3_dpdk(
         guard n_rx > 0 else { break; }
         let now_ns = core::monotonic_now().as_nanos();
         let avail = min(n_rx, rx_burst.len);
-        let limit = if max_packets > 0 { min(avail, max_packets - served) } else { avail };
+        let limit = if max_packets > 0 { min(avail, max(0, max_packets - served)) } else { avail };
+        guard limit >= 0 && limit <= rx_burst.len else { continue; }
         for &frame in rx_burst[..limit] {
             let pkt_id = ip_seq;
             ip_seq += 1;

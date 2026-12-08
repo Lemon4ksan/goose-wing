@@ -85,7 +85,7 @@ inline fn resolve_server_recv_timeout_ms(server: const server::HttpServer&, has_
     return if ms > 0 { ms } else { 5000 };
 }
 
-inline fn try_reject_sni_host_mismatch<B>(
+fn try_reject_sni_host_mismatch<B>(
     server:   server::HttpServer&,
     tls_sni:  const u8[:],
     req:      const http::Request&,
@@ -153,7 +153,7 @@ inline fn is_http1_ingress_ready_or_over_limit(server: server::HttpServer&, in_b
     return server::has_ready_http1_request(in_buf, server.pipeline.hdr_scan_cursor);
 }
 
-inline fn strip_required_proxy_preface<B>(
+fn strip_required_proxy_preface<B>(
     server:       const server::HttpServer&,
     wire_in:      const u8[:],
     effective_ip: u8[..64]&,
@@ -196,7 +196,7 @@ fn check_and_apply_connection_close(req: const http::Request&, res: http::Respon
     let has_conn_hdr = http::has_header(req, "connection") ||
         http::has_header(res, "connection") ||
         (res.presence_mask & http::RES_PRESENCE_CONNECTION) != 0;
-    if !has_conn_hdr && !req.is_http10 && req.method[0] != 'C' {
+    if !has_conn_hdr && !req.is_http10 && (req.method.len == 0 || req.method[0] != 'C') {
         return false;
     }
     let wants_close = req.method[..] == "CONNECT" ||
@@ -252,12 +252,11 @@ inline fn release_turn_scratch(server: server::HttpServer&) {
     server.turn_in_use = false;
 }
 
-fn try_prepare_single_h1_wire_turn(
-    server:     const server::HttpServer&,
-    raw_stream: const u8[:],
+fn try_prepare_fixed_turn_req(
+    server:        const server::HttpServer&,
+    raw_stream:    const u8[:],
+    require_exact: bool,
 ) -> bool {
-    guard is_turn_scratch_ready(server) else { return false; }
-
     reset_server_request_fixed(g_turn_req);
     var presence_tracker = http::HeaderPresenceTracker { .. };
     var body_start_idx: i64 = 0;
@@ -265,22 +264,33 @@ fn try_prepare_single_h1_wire_turn(
     guard parse_http1_request_headers_fixed(raw_stream, g_turn_req, presence_tracker, body_start_idx, hdr_cap) else {
         return false;
     }
-    guard body_start_idx <= hdr_cap else { return false; }
+    guard body_start_idx >= 0 && body_start_idx <= hdr_cap && body_start_idx <= raw_stream.len else { return false; }
 
     let has_te = (presence_tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0;
     let has_cl = (presence_tracker.mask & http::HDR_PRESENCE_CONTENT_LENGTH) != 0;
     let cl_len = if has_cl { presence_tracker.parsed_cl } else { 0 };
     let body_cap = if server.max_body_bytes >= 0 { server.max_body_bytes } else { server::MAX_SERVER_BODY_LIMIT };
-    let total_consumed = core::add_sat_i64(body_start_idx, cl_len);
-    guard !has_te && cl_len >= 0 && cl_len <= body_cap && raw_stream.len >= total_consumed else {
+    let b_start = body_start_idx;
+    let total_consumed = core::add_sat_i64(b_start, cl_len);
+    let len_ok = if require_exact { total_consumed == raw_stream.len } else { total_consumed <= raw_stream.len };
+    guard !has_te && b_start >= 0 && cl_len >= 0 && cl_len <= body_cap &&
+        b_start <= total_consumed && total_consumed <= raw_stream.len && len_ok else {
         return false;
     }
     if cl_len > 0 {
         let _pbf = server_prof::lit_prof_enter("http1.body_framing");
-        g_turn_req.body.append(raw_stream[body_start_idx..total_consumed]);
+        g_turn_req.body.append(raw_stream[b_start..total_consumed]);
         server_prof::lit_prof_leave(_pbf);
     }
     return true;
+}
+
+fn try_prepare_single_h1_wire_turn(
+    server:     const server::HttpServer&,
+    raw_stream: const u8[:],
+) -> bool {
+    guard is_turn_scratch_ready(server) else { return false; }
+    return try_prepare_fixed_turn_req(server, raw_stream, false);
 }
 
 // Runs `WsUpgradeAuth` on `<Stage>` prior to emitting `101 Switching Protocols`.
@@ -360,6 +370,81 @@ fn try_reject_invalid_ws_upgrade<B>(
     return true;
 }
 
+enum WsUpgradeAttempt {
+    None,
+    Upgraded,
+    Rejected,
+}
+
+fn try_dispatch_h1_ws_upgrade<Stage, B>(
+    server:   server::HttpServer&,
+    req:      const http::Request&,
+    now_ns:   u64,
+    res:      http::Response&,
+    wire_out: B&,
+    stage:    Stage&,
+) -> WsUpgradeAttempt {
+    guard server.ws_route_count > 0 && (req.presence_mask & http::HDR_PRESENCE_UPGRADE) != 0 else {
+        return WsUpgradeAttempt.None;
+    }
+    guard realtime::is_websocket_upgrade_request(req) else { return WsUpgradeAttempt.None; }
+    let ws_idx = server::find_ws_route(server, req.url[..]);
+    guard ws_idx >= 0 && ws_idx < server.ws_routes.len else { return WsUpgradeAttempt.None; }
+    if !authorize_ws_upgrade_stage(server, req, ws_idx, now_ns, res, wire_out, stage) {
+        return WsUpgradeAttempt.Rejected;
+    }
+    let routes = server.ws_routes[..];
+    guard ws_idx < routes.len else { return WsUpgradeAttempt.None; }
+    return if server::complete_ws_upgrade(server, req, routes[ws_idx], wire_out) {
+        WsUpgradeAttempt.Upgraded
+    } else {
+        WsUpgradeAttempt.None
+    };
+}
+
+fn dispatch_h1_wire_turn_body<Stage, B>(
+    server:       server::HttpServer&,
+    effective_ip: const u8[:],
+    req:          const http::Request&,
+    res:          http::Response&,
+    now_ns:       u64,
+    wire_out:     B&,
+    stage:        Stage&,
+) -> server::PipelineOutcome, bool {
+    if try_reject_disallowed_trace(server, req.method[..], wire_out) {
+        return server::PipelineOutcome.MethodNotAllowed, false;
+    }
+    let ws_res = try_dispatch_h1_ws_upgrade(server, req, now_ns, res, wire_out, stage);
+    if ws_res != WsUpgradeAttempt.None {
+        return server::PipelineOutcome.Handled, ws_res == WsUpgradeAttempt.Upgraded;
+    }
+    if try_reject_invalid_ws_upgrade(server, req, wire_out) {
+        return server::PipelineOutcome.Handled, false;
+    }
+    if server.trust_proxy_headers {
+        server.pipeline.trust_proxy_headers = true;
+    }
+    var future = server_internal::new_inline_handler_future(0);
+    let outcome = if is_noop_server_stage(stage) {
+        server::execute_pipeline(server.pipeline, server.timer, effective_ip, req, now_ns, res, future)
+    } else {
+        server::execute_server_pipeline_with_stage(
+            server.pipeline, server.timer, effective_ip, req, now_ns, res, future, stage,
+        )
+    };
+    check_and_apply_connection_close(req, res);
+    apply_shutdown_connection_close(server, res);
+    server::serialize_http1_response(
+        res,
+        server.server_name[..],
+        wire_out,
+        nanos_to_http_date_sec(now_ns),
+        resolve_server_header_policy(server),
+    );
+    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    return outcome, true;
+}
+
 fn finish_single_h1_wire_turn<Stage, B>(
     server:       server::HttpServer&,
     effective_ip: const u8[:],
@@ -369,51 +454,8 @@ fn finish_single_h1_wire_turn<Stage, B>(
 ) -> server::PipelineOutcome {
     acquire_turn_scratch(server);
     defer release_turn_scratch(server);
-    if try_reject_disallowed_trace(server, g_turn_req.method[..], wire_out) {
-        return server::PipelineOutcome.MethodNotAllowed;
-    }
-    if server.ws_route_count > 0
-        && (g_turn_req.presence_mask & http::HDR_PRESENCE_UPGRADE) != 0
-        && realtime::is_websocket_upgrade_request(g_turn_req) {
-        let ws_idx = server::find_ws_route(server, g_turn_req.url[..]);
-        if ws_idx >= 0 {
-            if !authorize_ws_upgrade_stage(server, g_turn_req, ws_idx, now_ns, g_turn_res, wire_out, stage) {
-                return server::PipelineOutcome.Handled;
-            }
-            if server::complete_ws_upgrade(server, g_turn_req, server.ws_routes[ws_idx as i64], wire_out) {
-                return server::PipelineOutcome.Handled;
-            }
-        }
-    }
-    if try_reject_invalid_ws_upgrade(server, g_turn_req, wire_out) {
-        return server::PipelineOutcome.Handled;
-    }
-
-    if server.trust_proxy_headers {
-        server.pipeline.trust_proxy_headers = true;
-    }
-
-    var future = server_internal::new_inline_handler_future(0);
-    let out_outcome = if is_noop_server_stage(stage) {
-        server::execute_pipeline(server.pipeline, server.timer, effective_ip, g_turn_req, now_ns, g_turn_res, future)
-    } else {
-        server::execute_server_pipeline_with_stage(
-            server.pipeline, server.timer, effective_ip, g_turn_req, now_ns, g_turn_res, future, stage,
-        )
-    };
-
-    check_and_apply_connection_close(g_turn_req, g_turn_res);
-    apply_shutdown_connection_close(server, g_turn_res);
-    server::serialize_http1_response(
-        g_turn_res,
-        server.server_name[..],
-        wire_out,
-        nanos_to_http_date_sec(now_ns),
-        resolve_server_header_policy(server),
-    );
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-
-    return out_outcome;
+    let outcome, _ = dispatch_h1_wire_turn_body(server, effective_ip, g_turn_req, g_turn_res, now_ns, wire_out, stage);
+    return outcome;
 }
 
 fn execute_single_h1_wire_turn<Stage, B>(
@@ -434,55 +476,8 @@ fn execute_single_h1_wire_turn<Stage, B>(
         emit_h1_parse_status_error(server, parse_st, wire_out);
         return server::PipelineOutcome.Handled, false;
     }
-    if try_reject_disallowed_trace(server, req.method[..], wire_out) {
-        return server::PipelineOutcome.MethodNotAllowed, false;
-    }
-
-    // WebSocket Upgrade Interception (uWebSockets app.ws pattern) with pre-101 auth hook
-    if server.ws_route_count > 0
-        && (req.presence_mask & http::HDR_PRESENCE_UPGRADE) != 0
-        && realtime::is_websocket_upgrade_request(req) {
-        let ws_idx = server::find_ws_route(server, req.url[..]);
-        if ws_idx >= 0 {
-            if !authorize_ws_upgrade_stage(server, req, ws_idx, now_ns, res, wire_out, stage) {
-                return server::PipelineOutcome.Handled, false;
-            }
-            if server::complete_ws_upgrade(server, req, server.ws_routes[ws_idx as i64], wire_out) {
-                return server::PipelineOutcome.Handled, true;
-            }
-        }
-    }
-    if try_reject_invalid_ws_upgrade(server, req, wire_out) {
-        return server::PipelineOutcome.Handled, false;
-    }
-
-    if server.trust_proxy_headers {
-        server.pipeline.trust_proxy_headers = true;
-    }
-
     reset_server_response_fast(res);
-    var future = server_internal::new_inline_handler_future(0);
-    let outcome = if is_noop_server_stage(stage) {
-        server::execute_pipeline(server.pipeline, server.timer, effective_ip, req, now_ns, res, future)
-    } else {
-        server::execute_server_pipeline_with_stage(
-            server.pipeline, server.timer, effective_ip, req, now_ns, res, future, stage,
-        )
-    };
-
-    check_and_apply_connection_close(req, res);
-    apply_shutdown_connection_close(server, res);
-
-    server::serialize_http1_response(
-        res,
-        server.server_name[..],
-        wire_out,
-        nanos_to_http_date_sec(now_ns),
-        resolve_server_header_policy(server),
-    );
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-
-    return outcome, true;
+    return dispatch_h1_wire_turn_body(server, effective_ip, req, res, now_ns, wire_out, stage);
 }
 
 // RFC 9110 Section 9.1: Methods - accepts any valid 1..=16 byte `tchar` HTTP method prefix.
@@ -494,17 +489,14 @@ fn is_possible_http_method_prefix(stream_in: const u8[:]) -> bool {
         stream = stream[2..];
         guard stream.len > 0 else { return true; }
     }
-    var method_len: i64 = 0;
     for i in stream.len {
         let b = stream[i];
         if b == ' ' {
-            return method_len > 0 && method_len <= 16;
+            return i > 0 && i <= 16;
         }
-        guard core::is_tchar(b) else { return false; }
-        method_len = core::add_sat_i64(method_len, 1);
-        guard method_len <= 16 else { return false; }
+        guard i < 16 && core::is_tchar(b) else { return false; }
     }
-    return method_len > 0;
+    return stream.len > 0;
 }
 
 // Checks if pipelined stream body with Content-Length is incomplete or exceeds payload limits.
@@ -521,7 +513,7 @@ fn check_pipelined_content_length<B>(
     guard cl_ok && cl_val >= 0 else { return false; }
     if cl_val > server::MAX_SERVER_BODY_LIMIT {
         // RFC 9110 Section 15.5.14: Payload Too Large
-        serialize_payload_too_large_error(server_name, wire_out);
+        server::serialize_content_too_large_error(server_name, wire_out);
         out_keep = false;
         return true;
     }
@@ -539,23 +531,32 @@ fn check_pipelined_content_length<B>(
 //   returns: total_sz = 5, err = ChunkedDecodeError.None
 fn scan_chunked_cumulative_size(chunk_slice: const u8[:]) -> u64, http::ChunkedDecodeError {
     var cur:      i64 = 0;
-    var total_sz: u64 = 0;
-    while cur < chunk_slice.len {
+    var total_sz: i64 = 0;
+    for _ in chunk_slice.len {
+        guard cur >= 0 && cur < chunk_slice.len else { break; }
         let chunk_sz, sz_err = http::read_chunk_size_line(chunk_slice, cur);
-        guard sz_err == http::ChunkedDecodeError.None else { return total_sz, sz_err; }
-        total_sz = core::add_sat_u64(total_sz, chunk_sz);
-        if total_sz > (server::MAX_SERVER_BODY_LIMIT as u64) || chunk_sz == 0 {
-            return total_sz, http::ChunkedDecodeError.None;
+        guard sz_err == http::ChunkedDecodeError.None else { return total_sz as u64, sz_err; }
+        if chunk_sz > (server::MAX_SERVER_BODY_LIMIT as u64) {
+            return chunk_sz, http::ChunkedDecodeError.None;
         }
-        let data_end = core::add_sat_i64(cur, chunk_sz as i64);
-        let next_cur = core::add_sat_i64(data_end, 2);
-        guard next_cur <= chunk_slice.len else { return total_sz, http::ChunkedDecodeError.UnexpectedEof; }
-        guard chunk_slice[data_end] == '\r' && chunk_slice[core::add_sat_i64(data_end, 1)] == '\n' else {
-            return total_sz, http::ChunkedDecodeError.MalformedChunkEnding;
+        let sz_i = chunk_sz as i64;
+        total_sz += sz_i;
+        if total_sz > server::MAX_SERVER_BODY_LIMIT || sz_i == 0 {
+            return total_sz as u64, http::ChunkedDecodeError.None;
+        }
+        let data_end = cur + sz_i;
+        let lf_pos = data_end + 1;
+        let next_cur = data_end + 2;
+        guard cur >= 0 && data_end >= 0 && data_end < chunk_slice.len &&
+            lf_pos >= 0 && lf_pos < chunk_slice.len && next_cur <= chunk_slice.len else {
+            return total_sz as u64, http::ChunkedDecodeError.UnexpectedEof;
+        }
+        guard chunk_slice[data_end] == '\r' && chunk_slice[lf_pos] == '\n' else {
+            return total_sz as u64, http::ChunkedDecodeError.MalformedChunkEnding;
         }
         cur = next_cur;
     }
-    return total_sz, http::ChunkedDecodeError.UnexpectedEof;
+    return total_sz as u64, http::ChunkedDecodeError.UnexpectedEof;
 }
 
 fn check_pipelined_chunked_head<B>(
@@ -565,10 +566,15 @@ fn check_pipelined_chunked_head<B>(
     wire_out:    B&,
     out_keep:    bool&,
 ) -> bool {
-    let chunk_slice = stream[core::add_sat_i64(hdr_end, 4)..];
+    let body_start = core::add_sat_i64(hdr_end, 4);
+    guard hdr_end >= 0 && body_start >= 4 && body_start <= stream.len else {
+        out_keep = false;
+        return false;
+    }
+    let chunk_slice = stream[body_start..];
     let total_sz, sz_err = scan_chunked_cumulative_size(chunk_slice);
     if total_sz > (server::MAX_SERVER_BODY_LIMIT as u64) {
-        serialize_payload_too_large_error(server_name, wire_out);
+        server::serialize_content_too_large_error(server_name, wire_out);
         out_keep = false;
         return false;
     }
@@ -604,18 +610,6 @@ inline fn strip_pipelined_crlf(stream: const u8[:], consumed_crlf: i64&) -> cons
     return stream;
 }
 
-fn try_handle_pipelined_websocket<B>(
-    server:   server::HttpServer&,
-    req:      const http::Request&,
-    wire_out: B&,
-) -> bool {
-    guard server.ws_route_count > 0 && (req.presence_mask & http::HDR_PRESENCE_UPGRADE) != 0 else { return false; }
-    guard realtime::is_websocket_upgrade_request(req) else { return false; }
-    let ws_idx = server::find_ws_route(server, req.url[..]);
-    guard ws_idx >= 0 else { return false; }
-    return server::complete_ws_upgrade(server, req, server.ws_routes[ws_idx as i64], wire_out);
-}
-
 fn try_handle_pipelined_websocket_with_stage<Stage, B>(
     server:   server::HttpServer&,
     req:      const http::Request&,
@@ -624,14 +618,7 @@ fn try_handle_pipelined_websocket_with_stage<Stage, B>(
     wire_out: B&,
     stage:    Stage&,
 ) -> bool {
-    guard server.ws_route_count > 0 && (req.presence_mask & http::HDR_PRESENCE_UPGRADE) != 0 else { return false; }
-    guard realtime::is_websocket_upgrade_request(req) else { return false; }
-    let ws_idx = server::find_ws_route(server, req.url[..]);
-    guard ws_idx >= 0 else { return false; }
-    if !authorize_ws_upgrade_stage(server, req, ws_idx, now_ns, res, wire_out, stage) {
-        return true;
-    }
-    return server::complete_ws_upgrade(server, req, server.ws_routes[ws_idx as i64], wire_out);
+    return try_dispatch_h1_ws_upgrade(server, req, now_ns, res, wire_out, stage) != WsUpgradeAttempt.None;
 }
 
 inline fn reset_server_response_fast(res: http::Response&) {

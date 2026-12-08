@@ -167,9 +167,17 @@ fn alloc_from_buf_pool(
 }
 
 inline fn copy_items_span(items: u8[>..]&, dst: i64, src: i64, len: i64) {
-    guard dst >= 0 && src >= 0 && len > 0 && dst + len <= items.len && src + len <= items.len else { return; }
-    for i in len {
-        items[dst + i] = items[src + i];
+    let s = items[..];
+    let dst_end = dst + len;
+    let src_end = src + len;
+    guard dst >= 0 && src >= 0 && len > 0 && dst <= dst_end && dst_end <= s.len &&
+        src <= src_end && src_end <= s.len else { return; }
+    let d = s[dst..dst_end];
+    let src_s = s[src..src_end];
+    for i in d.len {
+        if i < src_s.len {
+            d[i] = src_s[i];
+        }
     }
 }
 
@@ -416,10 +424,13 @@ fn reactor_append_slot_tls_ct(
     guard new_len <= net::REACTOR_TLS_CT_CAP else { return false; }
     let old_off = table.tls_ct_offs[slot];
     let old_end = old_off + old_len;
-    let has_old = old_len > 0 && old_off >= 0 && old_end >= old_off && old_end <= leftover_pool.items.len;
-    let base_len = if has_old { old_len } else { 0 };
+    var base_len:  i64         = 0;
+    var src_slice: const u8[:] = leftover_pool.items[0..0];
+    if old_len > 0 && old_off >= 0 && old_end >= old_off && old_end <= leftover_pool.items.len {
+        base_len = old_len;
+        src_slice = leftover_pool.items[old_off..old_end];
+    }
     let target_len = base_len + rx_raw.len;
-    let src_slice = if has_old { leftover_pool.items[old_off..old_end] } else { leftover_pool.items[0..0] };
     let grown = leftover_pool.realloc_slice(src_slice, target_len);
     if grown.len >= target_len {
         core::copy_bytes_fast(grown, base_len, rx_raw);

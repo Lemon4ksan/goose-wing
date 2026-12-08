@@ -419,10 +419,11 @@ fn serve_h3(server: HttpServer&, udp_fd: i64, max_datagrams: i64 = 1) -> i64 {
         idle_spins = 0;
         let now_ns = core::monotonic_now().as_nanos();
         let batch_n = if max_datagrams > 0 {
-            min(rx_queue.msgs.len, max_datagrams - served)
+            min(rx_queue.msgs.len, max(0, max_datagrams - served))
         } else {
             rx_queue.msgs.len
         };
+        guard batch_n >= 0 && batch_n <= rx_queue.msgs.len else { continue; }
         for &msg in rx_queue.msgs[..batch_n] {
             server_internal::dispatch_h3_udp_datagram(
                 server, udp_fd, h3_conn, served, msg.peer_ip4, msg.peer_port,

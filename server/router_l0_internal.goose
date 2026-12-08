@@ -153,16 +153,17 @@ fn add_route_masks(
     guard server::canonicalize_route_path(path, canon_path) else { return false; }
     let tree_i = find_router_method_tree_index(router, method) as i64;
     guard tree_i >= 0 && tree_i < router.trees.len else { return false; }
+    let target_tree .= router.trees[tree_i].tree;
     if tree_i == 8 {
         var custom_key: u8[..544] = [];
         guard build_custom_method_route_key(method, canon_path[..], custom_key) else { return false; }
         return server::insert_route(
-            router.trees[tree_i].tree, custom_key[..],
+            target_tree, custom_key[..],
             handler_id, entries_mask, pso_mask, ingress_mask, egress_mask,
         );
     }
     guard server::insert_route(
-        router.trees[tree_i].tree, canon_path[..],
+        target_tree, canon_path[..],
         handler_id, entries_mask, pso_mask, ingress_mask, egress_mask,
     ) else { return false; }
     register_l0_route(

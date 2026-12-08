@@ -152,24 +152,13 @@ inline fn scan_fast_l0_static_header_line(
     has_host:  bool&,
     out_close: bool&,
 ) -> bool {
-    let cur_slice = rest[cursor..];
-    let name_len, ok_name = http::scan_header_field_name_swar(cur_slice);
-    guard ok_name && name_len > 0 && name_len <= 256 else { return false; }
-    let hname = cur_slice[..name_len];
-
-    let val_start = core::add_sat_i64(name_len, 1);
-    let val_slice = cur_slice[val_start..];
-    let val_len, crlf_len, ok_val = http::scan_header_field_value_swar(val_slice);
-    guard ok_val && crlf_len == 2 && val_len <= 4096 else { return false; }
-    let lead_ws, end_ws = trim_header_value_bounds(val_slice[..val_len]);
-    let hval = val_slice[lead_ws..end_ws];
-
-    let known_id = http::identify_known_header(hname);
-    guard eval_fast_l0_known_header(server, known_id, hval, has_host, out_close) else {
-        return false;
-    }
-
-    advance_header_cursor(cursor, name_len, val_len, crlf_len);
+    let cur = cursor;
+    guard cur >= 0 && cur < rest.len else { return false; }
+    let pair = scan_h1_header_pair(rest[cur..]);
+    guard pair.ok && pair.name.len <= 256 && pair.val.len <= 4096 else { return false; }
+    let known_id = http::identify_known_header(pair.name);
+    guard eval_fast_l0_known_header(server, known_id, pair.val, has_host, out_close) else { return false; }
+    cursor += pair.step;
     return true;
 }
 
@@ -220,7 +209,8 @@ fn scan_fast_l0_static_headers(
     var has_host: bool = false;
     out_close = false;
 
-    while cursor < rest.len {
+    for _ in rest.len {
+        guard cursor >= 0 && cursor < rest.len else { break; }
         let rem = rest[cursor..];
         if rem.len >= 2 && rem[0] == '\r' && rem[1] == '\n' {
             guard has_host && verify_headers_terminator_consumed(cursor, rest.len) else {
@@ -271,24 +261,22 @@ inline fn is_valid_fast_static_path(path: const u8[:]) -> bool {
 //   header_bytes = "GET /plaintext HTTP/1.1\r\nHost: a\r\n\r\n"
 //   returns: "/plaintext", rest_offset = 25, ok = true
 fn parse_fast_l0_get_request_line(header_bytes: const u8[:]) -> const u8[:], i64, bool {
-    guard core::read_le_u32(header_bytes, 0) == rfc::METHOD_GET_U32 else { return "", 0, false; }
+    guard header_bytes.len >= 16 && core::read_le_u32(header_bytes, 0) == rfc::METHOD_GET_U32 else {
+        return "", 0, false;
+    }
     let sp2 = swar_find_space(header_bytes, 4);
-    let rest_offset = core::add_sat_i64(sp2, 11);
-    guard sp2 >= 5 && sp2 <= 20 && rest_offset <= header_bytes.len else { return "", 0, false; }
-    let ver_pos = core::add_sat_i64(sp2, 1);
-    guard core::read_le_u64(header_bytes, ver_pos) == rfc::HTTP_VERSION_1_1_U64 else { return "", 0, false; }
-    let cr_pos = core::add_sat_i64(sp2, 9);
-    let lf_pos = core::add_sat_i64(sp2, 10);
-    guard header_bytes[cr_pos] == '\r' && header_bytes[lf_pos] == '\n' else { return "", 0, false; }
+    guard sp2 >= 5 && sp2 <= 20 && sp2 + 11 <= header_bytes.len else { return "", 0, false; }
+    guard core::read_le_u64(header_bytes, sp2 + 1) == rfc::HTTP_VERSION_1_1_U64 else { return "", 0, false; }
+    guard header_bytes[sp2 + 9] == '\r' && header_bytes[sp2 + 10] == '\n' else { return "", 0, false; }
     let path = header_bytes[4..sp2];
     guard is_valid_fast_static_path(path) else { return "", 0, false; }
-    return path, rest_offset, true;
+    return path, sp2 + 11, true;
 }
 
 // Matches `path` in `server.pipeline.router.l0_table` and returns the static payload index if eligible.
 inline fn match_fast_l0_static_payload(server: const server::HttpServer&, path: const u8[:]) -> i32 {
     let l0_slot = match_l0(path, 0, server.pipeline.router.l0_table);
-    guard l0_slot >= 0 else { return -1; }
+    guard l0_slot >= 0 && l0_slot < server.pipeline.router.l0_table.pso_mask.len else { return -1; }
     let slot_idx = l0_slot as i64;
     let slot_pso = server.pipeline.router.l0_table.pso_mask[slot_idx] & server.pipeline.server_pso_capabilities;
     let heavy_pso = server::STAGE_EGRESS_ALL | server::STAGE_INGRESS_AUTH_JWT | server::STAGE_INGRESS_ROUTE_RATELIMIT;
@@ -313,24 +301,26 @@ fn try_fast_l0_static_turn<B>(
     out_close:    bool&,
     out_sp_idx:   i32&,
 ) -> bool {
-    let header_end_idx = core::add_sat_i64(hdr_end, 4);
     let hdr_limit = if server.max_header_bytes > 0 { min(8192, server.max_header_bytes) } else { 8192 };
-    guard hdr_end >= 14 && header_end_idx <= hdr_limit else { return false; }
+    guard hdr_end >= 14 && hdr_end <= stream.len - 4 && hdr_end + 4 <= hdr_limit else { return false; }
+    let header_end_idx = hdr_end + 4;
 
     let header_bytes = stream[..header_end_idx];
     let path, rest_offset, ok_line = parse_fast_l0_get_request_line(header_bytes);
-    guard ok_line else { return false; }
+    guard ok_line && rest_offset >= 0 && rest_offset <= header_bytes.len else { return false; }
 
     let sp_idx = match_fast_l0_static_payload(server, path);
-    guard sp_idx >= 0 else { return false; }
+    let payloads = server.pipeline.router.static_payloads[..];
+    guard sp_idx >= 0 && sp_idx < payloads.len else { return false; }
 
     guard scan_fast_l0_static_headers(server, header_bytes[rest_offset..], out_close) else {
         return false;
     }
 
+    let sp = payloads[sp_idx as i64];
     guard try_append_fast_l0_static_response(
         server,
-        server.pipeline.router.static_payloads[sp_idx as i64],
+        sp,
         now_sec,
         out_close,
         wire_out,
@@ -368,24 +358,32 @@ fn drain_identical_l0_pipelined_batch<B>(
         return stream;
     }
     let sp_i64 = sp_idx as i64;
+    let payloads = server.pipeline.router.static_payloads[..];
+    guard sp_i64 >= 0 && sp_i64 < payloads.len else { return stream; }
+    let sp = &payloads[sp_i64];
+    let payload_keep = sp.payload_keep[..];
     let frame_need = core::add_sat_i64(
         server.cached_date.fast_prefix.len,
-        server.pipeline.router.static_payloads[sp_i64].payload_keep.len,
+        payload_keep.len,
     );
+    var batch: i64 = 0;
     while stream.len >= step
         && wire_buf_avail(wire_out) >= frame_need
-        && wire_buf_pipeline_can_continue(wire_out, total_handled) {
+        && wire_buf_pipeline_can_continue(wire_out, total_handled + batch) {
         guard stream[..step] == prev_req else { break; }
         let saved_len = wire_out.len;
         if !wire_buf_try_append(wire_out, server.cached_date.fast_prefix[..])
-            || !wire_buf_try_append(wire_out, server.pipeline.router.static_payloads[sp_i64].payload_keep[..]) {
+            || !wire_buf_try_append(wire_out, payload_keep) {
             wire_buf_rollback(wire_out, saved_len);
             break;
         }
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-        total_handled = core::add_sat_i64(total_handled, 1);
-        total_consumed = core::add_sat_i64(total_consumed, step);
+        batch += 1;
         stream = stream[step..];
+    }
+    if batch > 0 {
+        server.requests_processed = core::add_sat_u64(server.requests_processed, batch as u64);
+        total_handled = core::add_sat_i64(total_handled, batch);
+        total_consumed = core::add_sat_i64(total_consumed, batch * step);
     }
     return stream;
 }
@@ -447,14 +445,16 @@ fn drain_fast_l0_static_stream<B>(
         let _pl0 = server_prof::lit_prof_enter("http1.l0_turn");
         let ok_l0 = try_fast_l0_static_turn(server, stream, hdr_end, now_sec, wire_out, fast_step, fast_close, sp_idx);
         server_prof::lit_prof_leave(_pl0);
-        guard ok_l0 else {
+        let step = fast_step;
+        guard ok_l0 && step > 0 && step <= stream.len else {
             return stream, false;
         }
-        let prev_req = stream[..fast_step];
-        total_handled = core::add_sat_i64(total_handled, 1);
-        total_consumed = core::add_sat_i64(total_consumed, fast_step);
+        let prev_req = stream[..step];
+        let next_stream = stream[step..];
+        total_handled += 1;
+        total_consumed += step;
         stream = drain_identical_l0_pipelined_batch(
-            server, prev_req, sp_idx, fast_close, stream[fast_step..], wire_out, total_handled, total_consumed,
+            server, prev_req, sp_idx, fast_close, next_stream, wire_out, total_handled, total_consumed,
         );
         if fast_close {
             conn_wants_close = true;
@@ -568,23 +568,25 @@ fn drain_pipelined_stream_turns<Stage, B>(
     stage:            Stage&,
     tls_sni:          const u8[:] = "",
 ) -> bool {
-    var offset: i64 = 0;
-    while offset < stream_in.len {
+    var rem = stream_in;
+    for _ in stream_in.len {
+        guard rem.len > 0 else { break; }
         var crlf_skip: i64 = 0;
-        let cur = strip_pipelined_crlf(stream_in[offset..], crlf_skip);
+        let cur = strip_pipelined_crlf(rem, crlf_skip);
         if crlf_skip > 0 {
-            total_consumed = core::add_sat_i64(total_consumed, crlf_skip);
-            offset = core::add_sat_i64(offset, crlf_skip);
+            total_consumed += crlf_skip;
+            rem = cur;
         }
-        if cur.len == 0 { break; }
+        if rem.len == 0 { break; }
 
         let turn_res, step_consumed = process_pipelined_stream_turn(
-            server, client_ip, cur, now_ns, req, res,
+            server, client_ip, rem, now_ns, req, res,
             wire_out, wire_in_len, total_handled, total_consumed, conn_wants_close, stage, tls_sni,
         );
         match turn_res {
             Continue => {
-                offset = core::add_sat_i64(offset, step_consumed);
+                guard step_consumed > 0 && step_consumed <= rem.len else { break; }
+                rem = rem[step_consumed..];
             },
             Stop => {
                 break;
@@ -621,32 +623,8 @@ fn try_prepare_single_pipeline_turn<B>(
         return true;
     }
 
-    reset_server_request_fixed(g_turn_req);
-    var presence_tracker = http::HeaderPresenceTracker { .. };
-    var body_start_idx: i64 = 0;
-    let hdr_cap = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
-    guard parse_http1_request_headers_fixed(stream, g_turn_req, presence_tracker, body_start_idx, hdr_cap) else {
-        return false;
-    }
-    guard body_start_idx <= hdr_cap else { return false; }
-
-    let has_te = (presence_tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0;
-    let has_cl = (presence_tracker.mask & http::HDR_PRESENCE_CONTENT_LENGTH) != 0;
-    let cl_len = if has_cl { presence_tracker.parsed_cl } else { 0 };
-    let body_cap = if server.max_body_bytes >= 0 { server.max_body_bytes } else { server::MAX_SERVER_BODY_LIMIT };
-    let expected_end = core::add_sat_i64(body_start_idx, cl_len);
-    guard !has_te && cl_len >= 0 && cl_len <= body_cap && expected_end == stream.len else {
-        return false;
-    }
-
-    let consumed = stream.len;
-    if cl_len > 0 {
-        let _pbf = server_prof::lit_prof_enter("http1.body_framing");
-        g_turn_req.body.append(stream[body_start_idx..consumed]);
-        server_prof::lit_prof_leave(_pbf);
-    }
-
-    total_consumed = core::add_sat_i64(probe_consumed, consumed);
+    guard try_prepare_fixed_turn_req(server, stream, true) else { return false; }
+    total_consumed = core::add_sat_i64(probe_consumed, stream.len);
     out_has_req = true;
     return true;
 }

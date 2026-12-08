@@ -101,9 +101,12 @@ fn soa_table_set_peer_ip(table: SoAConnTable&, slot: i64, ip: const u8[:]) {
 
 // Returns cached peer IP slice for an active SoA slot, or empty slice if unpopulated.
 fn soa_table_get_peer_ip(table: const SoAConnTable&, slot: i64) -> const u8[:] {
-    guard slot >= 0 && slot < table.fds.len && table.fds[slot] > 0 && slot < table.has_peer_ip.len &&
-        slot < table.peer_ips.len && table.has_peer_ip[slot] else { return ""; }
-    return table.peer_ips[slot][..];
+    guard slot >= 0 && slot < table.fds.len && table.fds[slot] > 0 else { return ""; }
+    guard slot < table.has_peer_ip.len && table.has_peer_ip[slot] else { return ""; }
+    let ips = table.peer_ips[..];
+    guard slot >= 0 && slot < ips.len else { return ""; }
+    let ip = &ips[slot];
+    return ip[..];
 }
 
 // Updates the timeout tick for an active connection slot (activity refresh).

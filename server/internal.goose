@@ -178,10 +178,13 @@ fn write_cork_chunked_response_stream<Res>(sc: server::ServerCork&, res: const R
     };
     var hdr_wire: u8[..8192] = [];
     guard try_serialize_http1_chunked_response(empty_res, server_name, 4096, hdr_wire) else { return -1; }
-    let term_idx = core::fast_find_crlfcrlf(hdr_wire[..]);
-    guard term_idx >= 0 else { return -1; }
-    let hdr_end = clamp(core::add_sat_i64(term_idx, 4), 0, hdr_wire.len);
-    let hdr_sent = server::server_cork_write(sc, hdr_wire[..hdr_end]);
+    let hw = hdr_wire[..];
+    let term_idx = core::fast_find_crlfcrlf(hw);
+    let hdr_end = term_idx + 4;
+    guard term_idx >= 0 && hdr_end >= 0 && hdr_end <= hw.len else { return -1; }
+    let hdr_slice = hw[..hdr_end];
+    let tail_slice = hw[hdr_end..];
+    let hdr_sent = server::server_cork_write(sc, hdr_slice);
     guard hdr_sent >= 0 else { return -1; }
     var total_written: i64 = hdr_sent;
     let body_len = res.body.len;
@@ -189,7 +192,7 @@ fn write_cork_chunked_response_stream<Res>(sc: server::ServerCork&, res: const R
     while off < body_len {
         guard cork_write_next_chunk_frame(sc, res.body, off, total_written) else { return -1; }
     }
-    let w_tail = server::server_cork_write(sc, hdr_wire[hdr_end..]);
+    let w_tail = server::server_cork_write(sc, tail_slice);
     guard w_tail >= 0 else { return -1; }
     return core::add_sat_i64(total_written, w_tail) as i32;
 }

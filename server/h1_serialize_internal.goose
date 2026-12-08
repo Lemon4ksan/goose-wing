@@ -78,7 +78,7 @@ fn try_serialize_status_line<B>(status_code: i32, out: B&) -> bool {
     var code_buf: u8[16] = [0; 16];
     let n = core::fast_u64toa(status_code as u64, code_buf[..]);
     var num_str: u8[..24] = [];
-    if n > 0 {
+    if n > 0 && n <= code_buf.len {
         let _ = num_str.try_set(code_buf[..n]);
     } else {
         status_code.format_i64_dec(num_str);
@@ -116,23 +116,17 @@ fn serialize_server_header<B>(server_name: const u8[:], out: B&) {
 inline fn try_serialize_trailer_names_header<B>(trailers: const http::HeaderMap&, out_wire: B&) -> bool {
     guard trailers.entries.len > 0 else { return true; }
     let saved_len = out_wire.len;
+    var committed = false;
+    defer if !committed { wire_buf_rollback(out_wire, saved_len); };
     guard wire_buf_try_append(out_wire, "Trailer: ") else { return false; }
     for i in trailers.entries.len {
         if i > 0 {
-            guard wire_buf_try_append(out_wire, ", ") else {
-                wire_buf_rollback(out_wire, saved_len);
-                return false;
-            }
+            guard wire_buf_try_append(out_wire, ", ") else { return false; }
         }
-        guard wire_buf_try_append(out_wire, http::entry_name(trailers, trailers.entries[i])) else {
-            wire_buf_rollback(out_wire, saved_len);
-            return false;
-        }
+        guard wire_buf_try_append(out_wire, http::entry_name(trailers, trailers.entries[i])) else { return false; }
     }
-    guard wire_buf_try_append(out_wire, "\r\n") else {
-        wire_buf_rollback(out_wire, saved_len);
-        return false;
-    }
+    guard wire_buf_try_append(out_wire, "\r\n") else { return false; }
+    committed = true;
     return true;
 }
 
@@ -143,26 +137,23 @@ fn try_encode_chunked_payload_wire<B>(
     out_wire:   B&,
 ) -> bool {
     let saved_len = out_wire.len;
+    var committed = false;
+    defer if !committed { wire_buf_rollback(out_wire, saved_len); };
     let step = if chunk_size > 0 { chunk_size } else { 4096 };
-    var offset: i64 = 0;
-    while offset < body.len {
-        let end_off = min(core::add_sat_i64(offset, step), body.len);
-        let piece = body[offset..end_off];
+    var rem = body;
+    for _ in body.len {
+        guard rem.len > 0 else { break; }
+        let take = min(step, rem.len);
+        let piece = rem[..take];
         var chdr: u8[..24] = [];
         (piece.len as u64).format_u64_hex(chdr, false);
         guard chdr.try_append("\r\n")
             && wire_buf_try_append(out_wire, chdr[..])
             && wire_buf_try_append(out_wire, piece)
-            && wire_buf_try_append(out_wire, "\r\n") else {
-            wire_buf_rollback(out_wire, saved_len);
-            return false;
-        }
-        offset = end_off;
+            && wire_buf_try_append(out_wire, "\r\n") else { return false; }
+        rem = rem[take..];
     }
-    guard wire_buf_try_append(out_wire, "0\r\n") else {
-        wire_buf_rollback(out_wire, saved_len);
-        return false;
-    }
+    guard wire_buf_try_append(out_wire, "0\r\n") else { return false; }
     for &e in trailers.entries {
         let tname = http::entry_name(trailers, e);
         let tval = http::entry_value(trailers, e);
@@ -171,54 +162,44 @@ fn try_encode_chunked_payload_wire<B>(
             guard wire_buf_try_append(out_wire, tname)
                 && wire_buf_try_append(out_wire, ": ")
                 && wire_buf_try_append(out_wire, tval)
-                && wire_buf_try_append(out_wire, "\r\n") else {
-                wire_buf_rollback(out_wire, saved_len);
-                return false;
-            }
+                && wire_buf_try_append(out_wire, "\r\n") else { return false; }
         }
     }
-    guard wire_buf_try_append(out_wire, "\r\n") else {
-        wire_buf_rollback(out_wire, saved_len);
-        return false;
-    }
+    guard wire_buf_try_append(out_wire, "\r\n") else { return false; }
+    committed = true;
     return true;
 }
 
 fn try_serialize_http1_chunked_response<Res, B>(
-    res:         const Res&,
-    server_name: const u8[:],
-    chunk_size:  i64,
-    out_wire:    B&,
+    res:           const Res&,
+    server_name:   const u8[:],
+    chunk_size:    i64,
+    out_wire:      B&,
+    header_policy: server::ServerHeaderPolicy = server::ServerHeaderPolicy.Standard,
 ) -> bool {
     let saved_len = out_wire.len;
-    guard try_serialize_status_line(res.status_code, out_wire)
-        && try_serialize_server_header(server_name, out_wire) else {
-        wire_buf_rollback(out_wire, saved_len);
-        return false;
+    var committed = false;
+    defer if !committed { wire_buf_rollback(out_wire, saved_len); };
+    guard try_serialize_status_line(res.status_code, out_wire) else { return false; }
+    if !policy_omits_server_header(header_policy) {
+        guard try_serialize_server_header(server_name, out_wire) else { return false; }
     }
-    if !res.has_header("date") {
-        guard wire_buf_try_append(out_wire, server::get_cached_http_date_header(0)) else {
-            wire_buf_rollback(out_wire, saved_len);
-            return false;
-        }
+    if !policy_omits_date_header(header_policy) && !res.has_header("date") {
+        guard wire_buf_try_append(out_wire, server::get_cached_http_date_header(0)) else { return false; }
     }
     guard wire_buf_try_append(out_wire, "Transfer-Encoding: chunked\r\n")
         && try_serialize_trailer_names_header(res.trailers, out_wire)
         && try_serialize_chunked_header_fields(res.headers, res.trailers.entries.len > 0, out_wire) else {
-        wire_buf_rollback(out_wire, saved_len);
         return false;
     }
     if !res.has_header("connection") {
-        guard wire_buf_try_append(out_wire, "Connection: keep-alive\r\n") else {
-            wire_buf_rollback(out_wire, saved_len);
-            return false;
-        }
+        guard wire_buf_try_append(out_wire, "Connection: keep-alive\r\n") else { return false; }
     }
     guard wire_buf_try_append(out_wire, "\r\n")
         && try_encode_chunked_payload_wire(res.body[..], res.trailers, chunk_size, out_wire) else {
-        wire_buf_rollback(out_wire, saved_len);
         return false;
     }
+    committed = true;
     return true;
 }
 
@@ -271,15 +252,17 @@ fn try_serialize_content_length_header<B>(body_len: i64, out: B&) -> bool {
         return wire_buf_try_append(out, "Content-Length: 0\r\n");
     }
     var buf: u8[48] = [0; 48];
-    for i in 16 {
-        buf[i] = CL_HEADER_PREFIX[i];
+    let pfx = CL_HEADER_PREFIX;
+    guard pfx.len == 16 else { return false; }
+    for i in pfx.len {
+        buf[i] = pfx[i];
     }
     let n = core::fast_u64toa(body_len as u64, buf[16..]);
-    let pos = core::add_sat_i64(16, n);
-    guard pos <= 46 else { return false; }
+    guard n >= 0 && n <= 30 else { return false; }
+    let pos = 16 + n;
     buf[pos] = '\r';
-    buf[core::add_sat_i64(pos, 1)] = '\n';
-    return wire_buf_try_append(out, buf[..core::add_sat_i64(pos, 2)]);
+    buf[pos + 1] = '\n';
+    return wire_buf_try_append(out, buf[..pos + 2]);
 }
 
 inline fn response_header_presence_bit(hname: const u8[:]) -> u16 {
@@ -355,14 +338,10 @@ fn try_serialize_response_headers_list<B>(
     return true;
 }
 
-fn serialize_payload_too_large_error<B>(server_name: const u8[:], wire_out: B&) {
-    var err_resp = http::Response { status_code: rfc::STATUS_CONTENT_TOO_LARGE, .. };
-    http::set_header(err_resp, "Connection", "close");
-    server::serialize_http1_response(err_resp, server_name, wire_out);
-}
-
-fn format_local_http_date(out: u8[..64]&, now_sec: i64) {
-    let _ = out.try_set(server::get_cached_http_date_header(now_sec));
+enum FastCtSerializeResult {
+    NotHandled,
+    Ok,
+    Overflow,
 }
 
 inline fn try_serialize_http1_fast_single_ct<Res, B>(
@@ -371,17 +350,18 @@ inline fn try_serialize_http1_fast_single_ct<Res, B>(
     eff_body_len: i64,
     mask:         u16,
     out_wire:     B&,
-) -> bool, bool {
+) -> FastCtSerializeResult {
     guard res.status_code == 200 && (server_name == "goose-wing" || server_name == "goose-wing/1.0") else {
-        return false, true;
+        return FastCtSerializeResult.NotHandled;
     }
     guard mask == http::RES_PRESENCE_CONTENT_TYPE
         && res.headers.entries.len == 1
         && res.trailers.entries.len == 0 else {
-        return false, true;
+        return FastCtSerializeResult.NotHandled;
     }
-    let h0_name = http::entry_name(res.headers, res.headers.entries[0]);
-    guard h0_name.eq_ascii_fold("content-type") else { return false, true; }
+    let h0 = res.headers.entries[0];
+    let h0_name = http::entry_name(res.headers, h0);
+    guard h0_name.eq_ascii_fold("content-type") else { return FastCtSerializeResult.NotHandled; }
     let saved_len = out_wire.len;
     let pref = if server_name == "goose-wing" {
         g_compat_date.fast_prefix[..]
@@ -391,9 +371,9 @@ inline fn try_serialize_http1_fast_single_ct<Res, B>(
     guard wire_buf_try_append(out_wire, pref)
         && try_serialize_content_length_header(eff_body_len, out_wire) else {
         wire_buf_rollback(out_wire, saved_len);
-        return true, false;
+        return FastCtSerializeResult.Overflow;
     }
-    let h0_val = http::entry_value(res.headers, res.headers.entries[0]);
+    let h0_val = http::entry_value(res.headers, h0);
     let ok_ct = if h0_val == rfc::MIME_TEXT_PLAIN {
         wire_buf_try_append(out_wire, rfc::HTTP1_CT_TEXT_PLAIN)
     } else if h0_val == rfc::MIME_APPLICATION_JSON {
@@ -406,9 +386,9 @@ inline fn try_serialize_http1_fast_single_ct<Res, B>(
     };
     guard ok_ct && wire_buf_try_append(out_wire, rfc::HTTP1_CONN_KEEP_ALIVE) else {
         wire_buf_rollback(out_wire, saved_len);
-        return true, false;
+        return FastCtSerializeResult.Overflow;
     }
-    return true, true;
+    return FastCtSerializeResult.Ok;
 }
 
 inline fn policy_omits_server_header(policy: server::ServerHeaderPolicy) -> bool {
@@ -440,18 +420,15 @@ inline fn try_serialize_http1_status_and_meta<B>(
         }
     }
     guard try_serialize_status_line(status_code, out_wire) else { return false; }
+    var committed = false;
+    defer if !committed { wire_buf_rollback(out_wire, saved_len); };
     if !omit_server && (mask & http::RES_PRESENCE_SERVER) == 0 {
-        guard try_serialize_server_header(server_name, out_wire) else {
-            wire_buf_rollback(out_wire, saved_len);
-            return false;
-        }
+        guard try_serialize_server_header(server_name, out_wire) else { return false; }
     }
     if !omit_date && (mask & http::RES_PRESENCE_DATE) == 0 {
-        guard wire_buf_try_append(out_wire, date_hdr) else {
-            wire_buf_rollback(out_wire, saved_len);
-            return false;
-        }
+        guard wire_buf_try_append(out_wire, date_hdr) else { return false; }
     }
+    committed = true;
     return true;
 }
 
@@ -478,48 +455,16 @@ inline fn try_serialize_chunked_header_fields<B>(
     return true;
 }
 
-fn try_serialize_http1_chunked_with_policy<Res, B>(
-    res:           const Res&,
-    server_name:   const u8[:],
-    chunk_size:    i64,
-    out_wire:      B&,
-    header_policy: server::ServerHeaderPolicy,
-) -> bool {
-    if header_policy == server::ServerHeaderPolicy.Standard {
-        return try_serialize_http1_chunked_response(res, server_name, chunk_size, out_wire);
+fn format_local_http_date(out: u8[..64]&, now_sec: i64) {
+    let _ = out.try_set(server::get_cached_http_date_header(now_sec));
+}
+
+inline fn response_has_te_header<Res>(res: const Res&) -> bool {
+    if res.presence_mask != 0 {
+        return (res.presence_mask & http::RES_PRESENCE_TRANSFER_ENCODING) != 0;
     }
-    let saved_len = out_wire.len;
-    guard try_serialize_status_line(res.status_code, out_wire) else { return false; }
-    if !policy_omits_server_header(header_policy) {
-        guard try_serialize_server_header(server_name, out_wire) else {
-            wire_buf_rollback(out_wire, saved_len);
-            return false;
-        }
-    }
-    if !policy_omits_date_header(header_policy) && !res.has_header("date") {
-        guard wire_buf_try_append(out_wire, server::get_cached_http_date_header(0)) else {
-            wire_buf_rollback(out_wire, saved_len);
-            return false;
-        }
-    }
-    guard wire_buf_try_append(out_wire, "Transfer-Encoding: chunked\r\n")
-        && try_serialize_trailer_names_header(res.trailers, out_wire)
-        && try_serialize_chunked_header_fields(res.headers, res.trailers.entries.len > 0, out_wire) else {
-        wire_buf_rollback(out_wire, saved_len);
-        return false;
-    }
-    if !res.has_header("connection") {
-        guard wire_buf_try_append(out_wire, "Connection: keep-alive\r\n") else {
-            wire_buf_rollback(out_wire, saved_len);
-            return false;
-        }
-    }
-    guard wire_buf_try_append(out_wire, "\r\n")
-        && try_encode_chunked_payload_wire(res.body[..], res.trailers, chunk_size, out_wire) else {
-        wire_buf_rollback(out_wire, saved_len);
-        return false;
-    }
-    return true;
+    return res.headers.entries.len > 0 &&
+        (detect_response_presence_mask(res.headers) & http::RES_PRESENCE_TRANSFER_ENCODING) != 0;
 }
 
 fn try_serialize_http1_headers<Res, B>(
@@ -539,32 +484,25 @@ fn try_serialize_http1_headers<Res, B>(
         mask = detect_response_presence_mask(res.headers);
     }
     if header_policy == server::ServerHeaderPolicy.Standard {
-        let handled_fast, ok_fast = try_serialize_http1_fast_single_ct(res, server_name, eff_body_len, mask, out_wire);
-        if handled_fast {
-            return ok_fast;
+        let fast_res = try_serialize_http1_fast_single_ct(res, server_name, eff_body_len, mask, out_wire);
+        if fast_res != FastCtSerializeResult.NotHandled {
+            return fast_res == FastCtSerializeResult.Ok;
         }
     }
 
+    var committed = false;
+    defer if !committed { wire_buf_rollback(out_wire, saved_len); };
     guard try_serialize_http1_status_and_meta(
         res.status_code, server_name, date_hdr, mask, header_policy, out_wire,
-    ) else {
-        wire_buf_rollback(out_wire, saved_len);
-        return false;
-    }
+    ) else { return false; }
 
     let is_empty_status = rfc::is_empty_body_status(res.status_code);
     let has_te = (mask & http::RES_PRESENCE_TRANSFER_ENCODING) != 0;
     if !is_empty_status && (mask & http::RES_PRESENCE_CONTENT_LENGTH) == 0 && !has_te {
-        guard try_serialize_content_length_header(eff_body_len, out_wire) else {
-            wire_buf_rollback(out_wire, saved_len);
-            return false;
-        }
+        guard try_serialize_content_length_header(eff_body_len, out_wire) else { return false; }
     }
 
-    guard try_serialize_response_headers_list(res.headers, res.status_code, has_te, out_wire) else {
-        wire_buf_rollback(out_wire, saved_len);
-        return false;
-    }
+    guard try_serialize_response_headers_list(res.headers, res.status_code, has_te, out_wire) else { return false; }
 
     let has_conn = (mask & http::RES_PRESENCE_CONNECTION) != 0;
     let ok_end = if !has_conn {
@@ -572,10 +510,8 @@ fn try_serialize_http1_headers<Res, B>(
     } else {
         wire_buf_try_append(out_wire, "\r\n")
     };
-    guard ok_end else {
-        wire_buf_rollback(out_wire, saved_len);
-        return false;
-    }
+    guard ok_end else { return false; }
+    committed = true;
     return true;
 }
 
@@ -589,18 +525,9 @@ fn try_serialize_http1_response<Res, B>(
     let saved_len = out_wire.len;
     let is_empty_status = rfc::is_empty_body_status(res.status_code);
     if !is_empty_status {
-        if res.trailers.entries.len > 0 {
-            return try_serialize_http1_chunked_with_policy(res, server_name, 4096, out_wire, header_policy);
-        }
-        let has_te = if res.presence_mask != 0 {
-            (res.presence_mask & http::RES_PRESENCE_TRANSFER_ENCODING) != 0
-        } else if res.headers.entries.len > 0 {
-            (detect_response_presence_mask(res.headers) & http::RES_PRESENCE_TRANSFER_ENCODING) != 0
-        } else {
-            false
-        };
-        if has_te && http::header(res, "transfer-encoding").eq_ascii_fold("chunked") {
-            return try_serialize_http1_chunked_with_policy(res, server_name, 4096, out_wire, header_policy);
+        if res.trailers.entries.len > 0 ||
+            (response_has_te_header(res) && http::header(res, "transfer-encoding").eq_ascii_fold("chunked")) {
+            return try_serialize_http1_chunked_response(res, server_name, 4096, out_wire, header_policy);
         }
     }
 
