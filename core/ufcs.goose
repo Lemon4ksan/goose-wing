@@ -153,15 +153,14 @@ fn ::try_set(arr: u8[>..]&, slice: const u8[:]) -> bool {
 // Shifts unconsumed wire bytes in `arr[consumed..arr.len]` to index `0..rem_len` in-place.
 checkfree fn compact_wire_buffer<B>(arr: B&, consumed: i64) {
     guard consumed > 0 else { return; }
-    let n = arr.len;
-    if consumed >= n {
+    if consumed >= arr.len {
         arr.clear();
         return;
     }
-    let rem_len = n - consumed;
+    let rem_len = arr.len - consumed;
     for idx in rem_len {
         let src = consumed + idx;
-        guard src >= 0 && src < n else { break; }
+        guard idx < src && src < arr.len else { break; }
         arr[idx] = arr[src];
     }
     arr.resize(rem_len);
