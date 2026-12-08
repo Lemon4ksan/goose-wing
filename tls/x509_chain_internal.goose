@@ -132,13 +132,15 @@ fn x509_count_non_self_issued_below(
     raw_certs:   const u8[:][..8]&,
     up_to_idx:   i64,
 ) -> i64 {
+    let certs = chain_certs[..];
+    let raws = raw_certs[..];
+    guard certs.len == raws.len else { return 0; }
+    let limit = min(up_to_idx, certs.len);
     var count: i64 = 0;
-    var j:     i64 = 1;
-    while j < up_to_idx {
-        if !x509_is_self_issued(chain_certs[j], raw_certs[j]) {
-            count = core::add_sat_i64(count, 1);
+    for j in limit {
+        if j > 0 && !x509_is_self_issued(certs[j], raws[j]) {
+            count++;
         }
-        j = core::add_sat_i64(j, 1);
     }
     return count;
 }
@@ -146,8 +148,9 @@ fn x509_count_non_self_issued_below(
 // RFC 5280 Certificate Chain Validation.
 // Returns TlsAlert.CloseNotify (0) on success, or appropriate fatal alert.
 fn x509_detect_chain_cycles(chain_certs: const tls::ParsedCert[..8]&, raw_certs: const u8[:][..8]&) -> bool {
-    for j in chain_certs.len {
-        for k in chain_certs.len {
+    let n = min(chain_certs.len, raw_certs.len);
+    for j in n {
+        for k in n {
             if j < k && x509_is_cert_duplicate(raw_certs[j], chain_certs[j], raw_certs[k], chain_certs[k]) {
                 return true;
             }
@@ -257,23 +260,25 @@ fn x509_validate_chain_linkage(
     return x509_verify_cert_sig_with_pss(child_cert, child_raw, parent_cert, parent_raw);
 }
 
-fn x509_enforce_single_cert_nc(
+fn x509_check_nc_on_prefix(
+    nc_bytes:    const u8[:],
     chain_certs: const tls::ParsedCert[..8]&,
     raw_certs:   const u8[:][..8]&,
-    k:           i64,
+    limit:       i64,
 ) -> bool {
-    guard chain_certs[k].has_name_constraints else { return true; }
     var nc_entries: tls::NameConstraintEntry[..16] = [];
-    let nc_bytes = tls::span_slice(raw_certs[k], chain_certs[k].name_constraints_raw);
     guard tls::parse_name_constraints(nc_bytes, nc_entries) else { return false; }
-    for j in k {
+    let certs = chain_certs[..];
+    let raws = raw_certs[..];
+    guard certs.len == raws.len else { return false; }
+    let n = min(limit, certs.len);
+    for j in n {
+        guard j < certs.len && j < raws.len else { return false; }
+        let c .= certs[j];
+        let r = raws[j];
         // RFC 5280 Section 4.2.1.10: Name Constraints - Do not apply to self-issued intermediate certificates.
-        if j > 0 && x509_is_self_issued(chain_certs[j], raw_certs[j]) {
-            continue;
-        }
-        guard check_cert_sans_against_nc(nc_entries, chain_certs[j], raw_certs[j]) else {
-            return false;
-        }
+        if j > 0 && x509_is_self_issued(c, r) { continue; }
+        guard check_cert_sans_against_nc(nc_entries, c, r) else { return false; }
     }
     return true;
 }
@@ -282,8 +287,13 @@ fn x509_enforce_chain_name_constraints(
     chain_certs: const tls::ParsedCert[..8]&,
     raw_certs:   const u8[:][..8]&,
 ) -> tls::Alert {
-    for k in chain_certs.len {
-        guard x509_enforce_single_cert_nc(chain_certs, raw_certs, k) else {
+    let certs = chain_certs[..];
+    let raws = raw_certs[..];
+    guard certs.len == raws.len else { return tls::Alert.BadCertificate; }
+    for k in certs.len {
+        guard certs[k].has_name_constraints else { continue; }
+        let nc_bytes = tls::span_slice(raws[k], certs[k].name_constraints_raw);
+        guard x509_check_nc_on_prefix(nc_bytes, chain_certs, raw_certs, k) else {
             return tls::Alert.BadCertificate;
         }
     }
@@ -315,17 +325,8 @@ fn x509_enforce_anchor_name_constraints(
     child_count: i64,
 ) -> tls::Alert {
     guard anchor.has_name_constraints else { return tls::Alert.CloseNotify; }
-    var nc_entries: tls::NameConstraintEntry[..16] = [];
-    guard tls::parse_name_constraints(anchor.name_constraints_raw[..], nc_entries) else {
+    guard x509_check_nc_on_prefix(anchor.name_constraints_raw[..], chain_certs, raw_certs, child_count) else {
         return tls::Alert.BadCertificate;
-    }
-    for j in child_count {
-        if j > 0 && x509_is_self_issued(chain_certs[j], raw_certs[j]) {
-            continue;
-        }
-        guard check_cert_sans_against_nc(nc_entries, chain_certs[j], raw_certs[j]) else {
-            return tls::Alert.BadCertificate;
-        }
     }
     return tls::Alert.CloseNotify;
 }
@@ -405,6 +406,9 @@ fn x509_validate_direct_anchor_node(
     now_unix:    i64,
     role:        tls::CertValidationRole,
 ) -> tls::Alert {
+    guard top_idx >= 0 && top_idx < chain_certs.len && top_idx < raw_certs.len else {
+        return tls::Alert.BadCertificate;
+    }
     let cert .= chain_certs[top_idx];
     let raw_cert = raw_certs[top_idx];
     // For directly pinned single certs, require full DER digest match when the anchor came from a cert.
@@ -440,10 +444,13 @@ fn x509_validate_trust_anchor_node(
     now_unix:              i64,
     role:                  tls::CertValidationRole = tls::CertValidationRole.Server,
 ) -> tls::Alert {
+    guard top_idx >= 0 && top_idx < chain_certs.len && top_idx < raw_certs.len else {
+        return tls::Alert.BadCertificate;
+    }
     let cert .= chain_certs[top_idx];
     let raw_cert = raw_certs[top_idx];
     let direct_idx = x509_find_matching_trust_anchor(trust_store, cert, raw_cert);
-    if direct_idx >= 0 {
+    if direct_idx >= 0 && direct_idx < trust_store.anchors.len {
         return x509_validate_direct_anchor_node(
             chain_certs, raw_certs, top_idx, trust_store.anchors[direct_idx], now_unix, role,
         );
@@ -457,8 +464,7 @@ fn x509_validate_trust_anchor_node(
     let child_count = core::add_sat_i64(top_idx, 1);
     var saw_candidate = false;
     var last_alert = tls::Alert.UnknownCa;
-    for i in trust_store.anchors.len {
-        let anchor .= trust_store.anchors[i];
+    for &anchor in trust_store.anchors {
         guard anchor.is_valid && anchor.has_pub_material else { continue; }
         guard anchor.subject_raw[..] == issuer_slice else { continue; }
         if cert.has_akid && anchor.has_skid {
@@ -486,11 +492,17 @@ fn x509_validate_chain_nodes(
     role:                   tls::CertValidationRole = tls::CertValidationRole.Server,
     expired_leaf_grace_sec: i64                     = 0,
 ) -> tls::Alert {
-    let n = min(chain_certs.len, raw_certs.len);
+    let certs = chain_certs[..];
+    let raws = raw_certs[..];
+    guard certs.len == raws.len else { return tls::Alert.BadCertificate; }
+    let n = certs.len;
     for i in n {
+        guard i < certs.len && i < raws.len else { return tls::Alert.BadCertificate; }
+        let c .= certs[i];
+        let r = raws[i];
         let non_si_below = x509_count_non_self_issued_below(chain_certs, raw_certs, i);
         let cert_alert = x509_validate_single_chain_cert(
-            chain_certs[i], raw_certs[i], i, non_si_below,
+            c, r, i, non_si_below,
             is_direct_trust_anchor, now_unix, role, expired_leaf_grace_sec,
         );
         guard cert_alert == tls::Alert.CloseNotify else { return cert_alert; }
@@ -504,8 +516,9 @@ fn x509_validate_chain_nodes(
     }
     if n > 1 {
         for i in n - 1 {
+            guard i + 1 < certs.len && i + 1 < raws.len else { return tls::Alert.BadCertificate; }
             let link_alert = x509_validate_chain_linkage(
-                chain_certs[i], raw_certs[i], chain_certs[i + 1], raw_certs[i + 1],
+                certs[i], raws[i], certs[i + 1], raws[i + 1],
             );
             guard link_alert == tls::Alert.CloseNotify else { return link_alert; }
         }

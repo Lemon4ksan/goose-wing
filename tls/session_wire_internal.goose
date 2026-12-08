@@ -139,7 +139,7 @@ fn compute_psk_binder(
     ) && full.len == 32 else {
         return false;
     }
-    core::ct_copy_bytes(out_binder[..], full[..32]);
+    core::ct_copy_bytes(out_binder[..], full[..]);
     return true;
 }
 

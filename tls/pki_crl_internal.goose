@@ -28,24 +28,32 @@ inline fn validate_crl_serial_length(serial_bytes: const u8[:]) -> bool {
     return sig_len > 0 && sig_len <= 20;
 }
 
+fn crl_next_non_critical_ext(
+    seq:     core::ByteCursor&,
+    out_oid: core::ByteCursor&,
+    out_oct: core::ByteCursor&,
+) -> bool {
+    var single_ext = core::cursor_from(seq.buf[..0]);
+    guard tls::get_asn1_element(seq, rfc::ASN1_TAG_SEQUENCE, single_ext) else { return false; }
+    guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OID, out_oid) && out_oid.buf.len > 0 else {
+        return false;
+    }
+    // RFC 5280 Section 5.3: CRL Entry Extensions - Unrecognized critical extensions MUST be rejected.
+    if single_ext.buf.len > 0 && single_ext.buf[0] == rfc::ASN1_TAG_BOOLEAN {
+        return false;
+    }
+    return tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OCTET_STRING, out_oct) &&
+        single_ext.buf.len == 0;
+}
+
 // RFC 5280 Section 5.2: CRL Extensions - Rejects empty extension lists and unrecognized critical extensions.
 fn validate_no_critical_x509_extensions(ext_seq_raw: const u8[:]) -> bool {
     guard ext_seq_raw.len > 0 else { return false; }
     var seq = core::cursor_from(ext_seq_raw);
-    while seq.cursor_len() > 0 {
-        var single_ext = core::cursor_from(seq.buf[..0]);
-        guard tls::get_asn1_element(seq, rfc::ASN1_TAG_SEQUENCE, single_ext) else { return false; }
-        var oid = core::cursor_from(single_ext.buf[..0]);
-        guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OID, oid) && oid.buf.len > 0 else { return false; }
-        // RFC 5280 Section 5.3: CRL Entry Extensions - Unrecognized critical extensions MUST be rejected.
-        if single_ext.cursor_len() > 0 && single_ext.buf[0] == rfc::ASN1_TAG_BOOLEAN {
-            return false;
-        }
-        var ext_oct = core::cursor_from(single_ext.buf[..0]);
-        guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OCTET_STRING, ext_oct) &&
-            single_ext.cursor_len() == 0 else {
-            return false;
-        }
+    var oid = core::cursor_from(ext_seq_raw[..0]);
+    var oct = core::cursor_from(ext_seq_raw[..0]);
+    while seq.buf.len > 0 {
+        guard crl_next_non_critical_ext(seq, oid, oct) else { return false; }
     }
     return true;
 }
@@ -84,7 +92,7 @@ inline fn x509_crl_read_optional_next_update(
 ) -> bool {
     out_next = 0;
     out_has_next = false;
-    guard tbs_cert_list.cursor_len() > 0 else { return true; }
+    guard tbs_cert_list.buf.len > 0 else { return true; }
     let next_tag = tbs_cert_list.buf[0];
     guard next_tag == rfc::ASN1_TAG_UTC_TIME || next_tag == rfc::ASN1_TAG_GENERALIZED_TIME else {
         return true;
@@ -143,20 +151,11 @@ fn validate_crl_number_value(ext_oct_raw: const u8[:]) -> bool {
 fn validate_v2_crl_extensions(ext_seq_raw: const u8[:]) -> bool {
     guard ext_seq_raw.len > 0 else { return false; }
     var seq = core::cursor_from(ext_seq_raw);
+    var oid = core::cursor_from(ext_seq_raw[..0]);
+    var ext_oct = core::cursor_from(ext_seq_raw[..0]);
     var has_crl_number = false;
-    while seq.cursor_len() > 0 {
-        var single_ext = core::cursor_from(seq.buf[..0]);
-        guard tls::get_asn1_element(seq, rfc::ASN1_TAG_SEQUENCE, single_ext) else { return false; }
-        var oid = core::cursor_from(single_ext.buf[..0]);
-        guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OID, oid) && oid.buf.len > 0 else { return false; }
-        if single_ext.cursor_len() > 0 && single_ext.buf[0] == rfc::ASN1_TAG_BOOLEAN {
-            return false;
-        }
-        var ext_oct = core::cursor_from(single_ext.buf[..0]);
-        guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OCTET_STRING, ext_oct) &&
-            single_ext.cursor_len() == 0 else {
-            return false;
-        }
+    while seq.buf.len > 0 {
+        guard crl_next_non_critical_ext(seq, oid, ext_oct) else { return false; }
         if oid.buf == rfc::OID_CRL_NUMBER[..] {
             guard !has_crl_number && validate_crl_number_value(ext_oct.buf) else { return false; }
             has_crl_number = true;
@@ -198,27 +197,43 @@ fn x509_verify_crl_signature_with_pubkey(
     );
 }
 
+fn crl_shift_insert_serial(serials: u64[..1024]&, lo: i64, serial: u64) -> bool {
+    guard serials.len < MAX_CRL_SERIALS && lo >= 0 && lo <= serials.len else { return false; }
+    serials.push(serial);
+    guard lo < serials.len else { return false; }
+    var idx = serials.len - 1;
+    while idx > lo && idx > 0 {
+        serials[idx] = serials[idx - 1];
+        idx--;
+    }
+    serials[lo] = serial;
+    return true;
+}
+
 fn crl_insert_serial(crl: tls::ParsedCrl&, serial: u64) -> bool {
-    guard crl.serials.len < MAX_CRL_SERIALS else {
-        return false;
-    }
-
+    guard crl.serials.len < MAX_CRL_SERIALS else { return false; }
     let lo, found = crl_find_serial_slot(crl.serials[..], serial);
-    if found {
-        // RFC 5280 Section 5.1.2.6: Revoked Certificates - Reject duplicate serial entries.
-        return false;
-    }
-
-    crl.serials.push(serial);
-    var idx = core::sub_sat_i64(crl.serials.len, 1);
-    while idx > lo {
-        let prev_idx = core::sub_sat_i64(idx, 1);
-        crl.serials[idx] = crl.serials[prev_idx];
-        idx = prev_idx;
-    }
-    crl.serials[lo] = serial;
+    // RFC 5280 Section 5.1.2.6: Revoked Certificates - Reject duplicate serial entries.
+    guard !found && crl_shift_insert_serial(crl.serials, lo, serial) else { return false; }
     crl.serial_count = crl.serials.len as i32;
     return true;
+}
+
+fn crl_validate_entry_tail(entry_seq: core::ByteCursor&, is_v2: bool) -> bool {
+    var rev_time_tag: u8 = 0;
+    var rev_time_elem = core::cursor_from(entry_seq.buf[..0]);
+    guard tls::get_any_asn1_element(entry_seq, rev_time_tag, rev_time_elem) else { return false; }
+    let _, ok_time = tls::parse_asn1_time(rev_time_tag, rev_time_elem.buf);
+    guard ok_time else { return false; }
+    if entry_seq.buf.len > 0 {
+        guard is_v2 else { return false; }
+        var entry_exts = core::cursor_from(entry_seq.buf[..0]);
+        guard tls::get_asn1_element(entry_seq, rfc::ASN1_TAG_SEQUENCE, entry_exts) &&
+            validate_no_critical_x509_extensions(entry_exts.buf) else {
+            return false;
+        }
+    }
+    return entry_seq.buf.len == 0;
 }
 
 // Parses an ASN.1 INTEGER serial from a revoked certificate entry (RFC 5280 §5.1.2.6).
@@ -242,21 +257,7 @@ fn parse_crl_single_entry_raw(entry_raw: const u8[:], is_v2: bool, out: tls::Par
     var serial_elem = core::cursor_from(entry_seq.buf[..0]);
     guard tls::get_asn1_element(entry_seq, rfc::ASN1_TAG_INTEGER, serial_elem) else { return false; }
     guard parse_crl_entry_serial(serial_elem.buf, out) else { return false; }
-
-    var rev_time_tag: u8 = 0;
-    var rev_time_elem = core::cursor_from(entry_seq.buf[..0]);
-    guard tls::get_any_asn1_element(entry_seq, rev_time_tag, rev_time_elem) else { return false; }
-    let _, ok_time = tls::parse_asn1_time(rev_time_tag, rev_time_elem.buf);
-    guard ok_time else { return false; }
-    if entry_seq.cursor_len() > 0 {
-        guard is_v2 else { return false; }
-        var entry_exts = core::cursor_from(entry_seq.buf[..0]);
-        guard tls::get_asn1_element(entry_seq, rfc::ASN1_TAG_SEQUENCE, entry_exts) &&
-            validate_no_critical_x509_extensions(entry_exts.buf) else {
-            return false;
-        }
-    }
-    return entry_seq.cursor_len() == 0;
+    return crl_validate_entry_tail(entry_seq, is_v2);
 }
 
 // Parses a sequence of revokedCertificates entries from a TBSCertList (RFC 5280 Section 5.1.2.6).
@@ -288,15 +289,7 @@ fn crl_track_unique_serial(seen: u64[..1024]&, track_dups: bool&, ser_u64: u64) 
         track_dups = false;
         return true;
     }
-    seen.push(ser_u64);
-    var idx = core::sub_sat_i64(seen.len, 1);
-    while idx > lo {
-        let prev_idx = core::sub_sat_i64(idx, 1);
-        seen[idx] = seen[prev_idx];
-        idx = prev_idx;
-    }
-    seen[lo] = ser_u64;
-    return true;
+    return crl_shift_insert_serial(seen, lo, ser_u64);
 }
 
 fn crl_scan_single_revoked_entry(
@@ -320,20 +313,7 @@ fn crl_scan_single_revoked_entry(
     } else if ser_u64 == target_serial {
         out_revoked = true;
     }
-    var rev_time_tag: u8 = 0;
-    var rev_time_elem = core::cursor_from(entry_seq.buf[..0]);
-    guard tls::get_any_asn1_element(entry_seq, rev_time_tag, rev_time_elem) else { return false; }
-    let _, ok_time = tls::parse_asn1_time(rev_time_tag, rev_time_elem.buf);
-    guard ok_time else { return false; }
-    if entry_seq.cursor_len() > 0 {
-        guard is_v2 else { return false; }
-        var entry_exts = core::cursor_from(entry_seq.buf[..0]);
-        guard tls::get_asn1_element(entry_seq, rfc::ASN1_TAG_SEQUENCE, entry_exts) &&
-            validate_no_critical_x509_extensions(entry_exts.buf) else {
-            return false;
-        }
-    }
-    return entry_seq.cursor_len() == 0;
+    return crl_validate_entry_tail(entry_seq, is_v2);
 }
 
 fn crl_stream_revoked_entries(
@@ -384,23 +364,6 @@ fn crl_verify_outer_signature_with_pubkey(
     );
 }
 
-fn crl_verify_outer_signature_raw(
-    crl_seq:           core::ByteCursor&,
-    tbs_data:          const u8[:],
-    inner_sig_alg_raw: const u8[:],
-    pss_hash_id:       u8,
-    issuer_cert:       const tls::ParsedCert&,
-    issuer_raw:        const u8[:],
-) -> tls::Alert {
-    var parent_pubkey = tls::span_slice(issuer_raw, issuer_cert.spki_pubkey);
-    if parent_pubkey.len >= 2 && parent_pubkey[0] == 0 {
-        parent_pubkey = parent_pubkey[1..];
-    }
-    return crl_verify_outer_signature_with_pubkey(
-        crl_seq, tbs_data, inner_sig_alg_raw, pss_hash_id, parent_pubkey,
-    );
-}
-
 fn crl_parse_tbs_header(
     tbs:          core::ByteCursor&,
     iss_subj:     const u8[:],
@@ -413,7 +376,7 @@ fn crl_parse_tbs_header(
     let empty = tbs.buf[..0];
     out_is_v2 = false;
     out_has_next = false;
-    if tbs.cursor_len() > 0 && tbs.buf[0] == rfc::ASN1_TAG_INTEGER {
+    if tbs.buf.len > 0 && tbs.buf[0] == rfc::ASN1_TAG_INTEGER {
         var ver: i64 = -1;
         // RFC 5280 Section 5.1.2.1: version is optional; when present it MUST be v2 (INTEGER 1).
         guard tls::get_asn1_integer(tbs, ver) && ver == 1 else { return empty, tls::Alert.DecodeError; }
@@ -454,10 +417,59 @@ fn crl_scan_optional_revoked(
     target_bytes:  const u8[:],
     out_revoked:   bool&,
 ) -> bool {
-    guard tbs.cursor_len() > 0 && tbs.buf[0] == rfc::ASN1_TAG_SEQUENCE else { return true; }
+    guard tbs.buf.len > 0 && tbs.buf[0] == rfc::ASN1_TAG_SEQUENCE else { return true; }
     var rev_seq = core::cursor_from(tbs.buf[..0]);
     return tls::get_asn1_element(tbs, rfc::ASN1_TAG_SEQUENCE, rev_seq) &&
         crl_stream_revoked_entries(rev_seq.buf, is_v2, target_serial, target_bytes, out_revoked);
+}
+
+fn crl_check_der_revocation_core(
+    raw_crl:        const u8[:],
+    target_serial:  u64,
+    target_bytes:   const u8[:],
+    issuer_subject: const u8[:],
+    issuer_pubkey:  const u8[:],
+    issuer_has_ku:  bool,
+    issuer_ku:      u16,
+    now_unix:       i64,
+) -> tls::Alert {
+    guard !issuer_has_ku || (issuer_ku & rfc::KEY_USAGE_CRL_SIGN) != 0 else {
+        return tls::Alert.UnsupportedCertificate;
+    }
+    var c = core::cursor_from(raw_crl);
+    var crl_seq = core::cursor_from(raw_crl[..0]);
+    guard tls::get_asn1_element(c, rfc::ASN1_TAG_SEQUENCE, crl_seq) && c.buf.len == 0 else {
+        return tls::Alert.DecodeError;
+    }
+    let tbs_raw_start = crl_seq.buf;
+    var tbs = core::cursor_from(crl_seq.buf[..0]);
+    guard tls::get_asn1_element(crl_seq, rfc::ASN1_TAG_SEQUENCE, tbs) else { return tls::Alert.DecodeError; }
+    let tbs_len = tbs_raw_start.len - crl_seq.buf.len;
+    guard tbs_len >= 0 && tbs_len <= tbs_raw_start.len else { return tls::Alert.DecodeError; }
+    let tbs_tlv = tbs_raw_start[..tbs_len];
+
+    var is_v2 = false;
+    var pss_hash_id: u8  = 0;
+    var this_sec:    i64 = 0;
+    var next_sec:    i64 = 0;
+    var has_next = false;
+    let inner_sig_alg_raw, hdr_alert = crl_parse_tbs_header(
+        tbs, issuer_subject, is_v2, pss_hash_id, this_sec, next_sec, has_next,
+    );
+    guard hdr_alert == tls::Alert.CloseNotify else { return hdr_alert; }
+
+    var revoked = false;
+    guard crl_scan_optional_revoked(tbs, is_v2, target_serial, target_bytes, revoked) &&
+        x509_crl_read_optional_exts(tbs, is_v2) else {
+        return tls::Alert.DecodeError;
+    }
+    let sig_alert = crl_verify_outer_signature_with_pubkey(
+        crl_seq, tbs_tlv, inner_sig_alg_raw, pss_hash_id, issuer_pubkey,
+    );
+    guard sig_alert == tls::Alert.CloseNotify else { return sig_alert; }
+    let time_alert = crl_validate_temporal(this_sec, next_sec, has_next, now_unix);
+    guard time_alert == tls::Alert.CloseNotify else { return time_alert; }
+    return if revoked { tls::Alert.CertificateRevoked } else { tls::Alert.CloseNotify };
 }
 
 // Streaming RFC 5280 Section 5 CRL verifier using exact DER serial bytes and explicit issuer material.
@@ -473,41 +485,9 @@ fn check_crl_der_revocation_with_material(
     guard target_serial.len > 0 && issuer_subject.len > 0 && issuer_pubkey.len > 0 else {
         return tls::Alert.DecodeError;
     }
-    guard !issuer_has_ku || (issuer_ku & rfc::KEY_USAGE_CRL_SIGN) != 0 else {
-        return tls::Alert.UnsupportedCertificate;
-    }
-    var c = core::cursor_from(raw_crl);
-    var crl_seq = core::cursor_from(raw_crl[..0]);
-    guard tls::get_asn1_element(c, rfc::ASN1_TAG_SEQUENCE, crl_seq) && c.cursor_len() == 0 else {
-        return tls::Alert.DecodeError;
-    }
-    let tbs_raw_start = crl_seq.buf;
-    var tbs = core::cursor_from(crl_seq.buf[..0]);
-    guard tls::get_asn1_element(crl_seq, rfc::ASN1_TAG_SEQUENCE, tbs) else { return tls::Alert.DecodeError; }
-    let tbs_tlv = tbs_raw_start[..core::sub_sat_i64(tbs_raw_start.len, crl_seq.buf.len)];
-
-    var is_v2 = false;
-    var pss_hash_id: u8  = 0;
-    var this_sec:    i64 = 0;
-    var next_sec:    i64 = 0;
-    var has_next = false;
-    let inner_sig_alg_raw, hdr_alert = crl_parse_tbs_header(
-        tbs, issuer_subject, is_v2, pss_hash_id, this_sec, next_sec, has_next,
+    return crl_check_der_revocation_core(
+        raw_crl, 0, target_serial, issuer_subject, issuer_pubkey, issuer_has_ku, issuer_ku, now_unix,
     );
-    guard hdr_alert == tls::Alert.CloseNotify else { return hdr_alert; }
-
-    var revoked = false;
-    guard crl_scan_optional_revoked(tbs, is_v2, 0, target_serial, revoked) &&
-        x509_crl_read_optional_exts(tbs, is_v2) else {
-        return tls::Alert.DecodeError;
-    }
-    let sig_alert = crl_verify_outer_signature_with_pubkey(
-        crl_seq, tbs_tlv, inner_sig_alg_raw, pss_hash_id, issuer_pubkey,
-    );
-    guard sig_alert == tls::Alert.CloseNotify else { return sig_alert; }
-    let time_alert = crl_validate_temporal(this_sec, next_sec, has_next, now_unix);
-    guard time_alert == tls::Alert.CloseNotify else { return time_alert; }
-    return if revoked { tls::Alert.CertificateRevoked } else { tls::Alert.CloseNotify };
 }
 
 // Extracts the DER issuer Name inner slice from a raw CRL without parsing its revoked list.
@@ -521,7 +501,7 @@ fn crl_peek_issuer_dn(raw_crl: const u8[:]) -> const u8[:], bool {
         tls::get_asn1_element(crl_seq, rfc::ASN1_TAG_SEQUENCE, tbs) else {
         return empty, false;
     }
-    if tbs.cursor_len() > 0 && tbs.buf[0] == rfc::ASN1_TAG_INTEGER {
+    if tbs.buf.len > 0 && tbs.buf[0] == rfc::ASN1_TAG_INTEGER {
         var ver: i64 = -1;
         guard tls::get_asn1_integer(tbs, ver) && ver == 1 else { return empty, false; }
     }

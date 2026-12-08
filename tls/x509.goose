@@ -149,11 +149,13 @@ fn verify_certificate_chain(
         return Alert.BadCertificate;
     }
 
-    let is_direct_trust_anchor = chain_certs.len == 1 &&
-        matches_trust_anchor(trust_store, chain_certs[0], raw_certs[0]);
+    let certs = chain_certs[..];
+    let raws = raw_certs[..];
+    let is_direct_trust_anchor = certs.len == 1 &&
+        matches_trust_anchor(trust_store, certs[0], raws[0]);
 
-    if chain_certs.len == 1 && chain_certs[0].is_ca && !is_direct_trust_anchor {
-        if tls_internal::x509_find_matching_trust_anchor(trust_store, chain_certs[0], raw_certs[0]) >= 0 {
+    if certs.len == 1 && certs[0].is_ca && !is_direct_trust_anchor {
+        if tls_internal::x509_find_matching_trust_anchor(trust_store, certs[0], raws[0]) >= 0 {
             return Alert.BadCertificate;
         }
         return Alert.UnknownCa;

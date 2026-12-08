@@ -41,20 +41,19 @@ fn parse_asn1_serial_u64(serial_bytes: const u8[:]) -> u64, bool {
     guard tls_internal::validate_crl_serial_length(serial_bytes) else {
         return 0, false;
     }
-    var start: i64 = 0;
-    if serial_bytes.len > 1 && serial_bytes[0] == 0x00 {
-        start = 1;
-    }
-    let sig_len = core::sub_sat_i64(serial_bytes.len, start);
-    if sig_len <= 7 {
-        var val: u64 = 0;
-        for i in sig_len {
-            let b = serial_bytes[core::add_sat_i64(start, i)] as u64;
-            val = core::mul_sat_u64(val, 256) | b;
+    let sig_bytes = if serial_bytes.len > 1 && serial_bytes[0] == 0x00 {
+        serial_bytes[1..]
+    } else {
+        serial_bytes
+    };
+    if sig_bytes.len <= 7 {
+        var val: i64 = 0;
+        for b in sig_bytes {
+            val = (val << 8) | b;
         }
-        return val, true;
+        return val as u64, true;
     }
-    let h = core::sha256(serial_bytes[start..]);
+    let h = core::sha256(sig_bytes);
     return core::read_be_u64(h[..], 0) | 0x8000000000000000, true;
 }
 
@@ -87,7 +86,7 @@ fn parse_x509_crl(raw_crl: const u8[:], out: ParsedCrl&) -> bool {
     out.tbs_raw = span_from_end(crl_seq_end, crl_seq.cursor_len(), tbs_tlv_len);
 
     var is_v2 = false;
-    if tbs_cert_list.cursor_len() > 0 && tbs_cert_list.buf[0] == rfc::ASN1_TAG_INTEGER {
+    if tbs_cert_list.buf.len > 0 && tbs_cert_list.buf[0] == rfc::ASN1_TAG_INTEGER {
         var crl_ver: i64 = -1;
         // RFC 5280 Section 5.1.2.1: version is optional; when present it MUST be v2 (INTEGER 1).
         guard get_asn1_integer(tbs_cert_list, crl_ver) && crl_ver == 1 else {
@@ -125,7 +124,7 @@ fn parse_x509_crl(raw_crl: const u8[:], out: ParsedCrl&) -> bool {
         return false;
     }
 
-    if tbs_cert_list.cursor_len() > 0 && tbs_cert_list.buf[0] == rfc::ASN1_TAG_SEQUENCE {
+    if tbs_cert_list.buf.len > 0 && tbs_cert_list.buf[0] == rfc::ASN1_TAG_SEQUENCE {
         var revoked_seq = core::cursor_from(tbs_cert_list.buf[..0]);
         guard get_asn1_element(tbs_cert_list, rfc::ASN1_TAG_SEQUENCE, revoked_seq) &&
             tls_internal::parse_crl_revoked_entries(revoked_seq.buf, is_v2, out) else {
@@ -164,39 +163,18 @@ fn check_crl_der_revocation(
     issuer_raw:    const u8[:],
     now_unix:      i64,
 ) -> Alert {
-    guard !issuer_cert.has_key_usage || (issuer_cert.key_usage & rfc::KEY_USAGE_CRL_SIGN) != 0 else {
-        return Alert.UnsupportedCertificate;
+    var parent_pubkey = span_slice(issuer_raw, issuer_cert.spki_pubkey);
+    if parent_pubkey.len >= 2 && parent_pubkey[0] == 0 {
+        parent_pubkey = parent_pubkey[1..];
     }
-    var c = core::cursor_from(raw_crl);
-    var crl_seq = core::cursor_from(raw_crl[..0]);
-    guard get_asn1_element(c, rfc::ASN1_TAG_SEQUENCE, crl_seq) && c.cursor_len() == 0 else {
-        return Alert.DecodeError;
-    }
-    let tbs_raw_start = crl_seq.buf;
-    var tbs = core::cursor_from(crl_seq.buf[..0]);
-    guard get_asn1_element(crl_seq, rfc::ASN1_TAG_SEQUENCE, tbs) else { return Alert.DecodeError; }
-    let tbs_tlv = tbs_raw_start[..core::sub_sat_i64(tbs_raw_start.len, crl_seq.buf.len)];
-
-    var is_v2 = false;
-    var pss_hash_id: u8  = 0;
-    var this_sec:    i64 = 0;
-    var next_sec:    i64 = 0;
-    var has_next = false;
-    let inner_sig_alg_raw, hdr_alert = tls_internal::crl_parse_tbs_header(
-        tbs, span_slice(issuer_raw, issuer_cert.subject_raw), is_v2, pss_hash_id, this_sec, next_sec, has_next,
+    return tls_internal::crl_check_der_revocation_core(
+        raw_crl,
+        target_serial,
+        "",
+        span_slice(issuer_raw, issuer_cert.subject_raw),
+        parent_pubkey,
+        issuer_cert.has_key_usage,
+        issuer_cert.key_usage,
+        now_unix,
     );
-    guard hdr_alert == Alert.CloseNotify else { return hdr_alert; }
-
-    var revoked = false;
-    guard tls_internal::crl_scan_optional_revoked(tbs, is_v2, target_serial, "", revoked) &&
-        tls_internal::x509_crl_read_optional_exts(tbs, is_v2) else {
-        return Alert.DecodeError;
-    }
-    let sig_alert = tls_internal::crl_verify_outer_signature_raw(
-        crl_seq, tbs_tlv, inner_sig_alg_raw, pss_hash_id, issuer_cert, issuer_raw,
-    );
-    guard sig_alert == Alert.CloseNotify else { return sig_alert; }
-    let time_alert = tls_internal::crl_validate_temporal(this_sec, next_sec, has_next, now_unix);
-    guard time_alert == Alert.CloseNotify else { return time_alert; }
-    return if revoked { Alert.CertificateRevoked } else { Alert.CloseNotify };
 }

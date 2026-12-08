@@ -50,6 +50,9 @@ fn try_enable_ktls(slot_idx: u16, fd: i64) -> net_internal::SmartNicSession, boo
         return net_internal::new_smartnic_session(fd), false;
     }
     let klen = slot.key_len as i64;
+    guard klen >= 0 && klen <= slot.tx_key.len else {
+        return net_internal::new_smartnic_session(fd), false;
+    }
     var tx_seq_be: u8[8] = [0; 8];
     var rx_seq_be: u8[8] = [0; 8];
     core::write_be_u64_at(tx_seq_be[..], 0, slot.tx_seq);
@@ -81,26 +84,26 @@ recursive fn transport_send(fd: i64, slot_idx: u16, data: const u8[:]) -> i32 {
     guard fd > 0 && data.len > 0 else { return 0; }
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return -1; }
-    guard g_tls_cipher_slots[idx].in_use && !g_tls_cipher_slots[idx].peer_closed else { return -1; }
+    let slot .= g_tls_cipher_slots[idx];
+    guard slot.in_use && !slot.peer_closed else { return -1; }
 
-    var offset: i64 = 0;
-    while offset < data.len {
-        let rem = core::sub_sat_i64(data.len, offset);
+    var rem = data;
+    while rem.len > 0 {
         let chunk_len, next_bytes = tls_internal::select_tls_outbound_chunk_len(
-            rem, g_tls_cipher_slots[idx].bytes_sent,
+            rem.len, slot.bytes_sent,
         );
-        let next_offset = core::add_sat_i64(offset, chunk_len);
+        guard chunk_len > 0 && chunk_len <= rem.len else { return -1; }
         let ok_s = tls_internal::send_encrypted_record(
             fd,
             slot_idx,
             rfc::TLS_CONTENT_APPLICATION_DATA,
-            data[offset..next_offset],
+            rem[..chunk_len],
         );
         guard ok_s else { return -1; }
-        g_tls_cipher_slots[idx].bytes_sent = next_bytes;
-        offset = next_offset;
+        slot.bytes_sent = next_bytes;
+        rem = rem[chunk_len..];
     }
-    tls_internal::on_key_update_app_data(g_tls_cipher_slots[idx].key_update_tracker);
+    tls_internal::on_key_update_app_data(slot.key_update_tracker);
     return ret_len;
 }
 
@@ -114,7 +117,9 @@ fn send_new_session_ticket(
     max_early_data_size: u32 = 0,
 ) -> bool {
     let idx = slot_idx as i64;
-    guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return false; }
+    guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false; }
+    let slot .= g_tls_cipher_slots[idx];
+    guard slot.in_use else { return false; }
 
     var age_bytes: u8[4] = [0; 4];
     guard core::csprng_fill(age_bytes[..]) else { return false; }
@@ -137,37 +142,33 @@ fn send_new_session_ticket(
         return false;
     }
 
-    if ticket_lifetime > 0 && ticket.len > 0 && ticket.len <= 1536 {
-        var ks_res = tls_internal::KeySchedule {
-            hash_id:           g_tls_cipher_slots[idx].hash_id,
-            hash_len:          g_tls_cipher_slots[idx].hash_len,
-            stage:             tls_internal::KS_STAGE_RESUMPTION,
-            resumption_secret: g_tls_cipher_slots[idx].resumption_secret,
-            ..
-        };
-        defer tls_internal::ks_zeroize(ks_res);
-        let h_len = g_tls_cipher_slots[idx].hash_len as i64;
-        var psk_full: u8[48] = [0; 48];
-        defer core::secure_zeroize_48(psk_full);
-        if (h_len == 32 || h_len == 48) &&
-            tls_internal::ks_derive_resumption_psk(ks_res, ticket_nonce, psk_full[..h_len]) {
-            let sni = if g_tls_cipher_slots[idx].server_name.len > 0 {
-                g_tls_cipher_slots[idx].server_name[..]
-            } else {
-                "server"
-            };
-            tls_internal::store_server_session_ticket(
-                sni,
-                ticket,
-                psk_full[..h_len],
-                ticket_age_add,
-                ticket_lifetime,
-                g_tls_cipher_slots[idx].cipher_suite,
-                g_tls_cipher_slots[idx].client_authenticated,
-                0,
-                g_tls_cipher_slots[idx].ca_policy_hash,
-            );
-        }
+    guard ticket_lifetime > 0 && ticket.len > 0 && ticket.len <= 1536 else { return true; }
+    let h_len = slot.hash_len as i64;
+    guard (h_len == 32 || h_len == 48) && h_len <= 48 else { return true; }
+    var ks_res = tls_internal::KeySchedule {
+        hash_id:           slot.hash_id,
+        hash_len:          slot.hash_len,
+        stage:             tls_internal::KS_STAGE_RESUMPTION,
+        resumption_secret: slot.resumption_secret,
+        ..
+    };
+    defer tls_internal::ks_zeroize(ks_res);
+    var psk_full: u8[48] = [0; 48];
+    defer core::secure_zeroize_48(psk_full);
+    let psk_dst = psk_full[..h_len];
+    if tls_internal::ks_derive_resumption_psk(ks_res, ticket_nonce, psk_dst) {
+        let sni = if slot.server_name.len > 0 { slot.server_name[..] } else { "server" };
+        tls_internal::store_server_session_ticket(
+            sni,
+            ticket,
+            psk_dst,
+            ticket_age_add,
+            ticket_lifetime,
+            slot.cipher_suite,
+            slot.client_authenticated,
+            0,
+            slot.ca_policy_hash,
+        );
     }
     return true;
 }
@@ -176,7 +177,8 @@ fn send_new_session_ticket(
 recursive fn send_key_update(fd: i64, slot_idx: u16, request_update: u8) -> bool {
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false; }
-    guard g_tls_cipher_slots[idx].in_use else { return false; }
+    let slot .= g_tls_cipher_slots[idx];
+    guard slot.in_use else { return false; }
 
     var ku_body: u8[..4] = [];
     guard tls_internal::encode_key_update(ku_body, request_update) else { return false; }
@@ -185,14 +187,15 @@ recursive fn send_key_update(fd: i64, slot_idx: u16, request_update: u8) -> bool
     hs_msg.push(0x00); hs_msg.push(0x00); hs_msg.push(0x01);
     hs_msg.append(ku_body[..]);
 
-    let h_id = g_tls_cipher_slots[idx].hash_id;
-    let h_len = g_tls_cipher_slots[idx].hash_len;
-    let k_len = g_tls_cipher_slots[idx].key_len;
+    let h_id = slot.hash_id;
+    let h_len = slot.hash_len;
+    let k_len = slot.key_len;
     let h_len_i64 = h_len as i64;
     let k_len_i64 = k_len as i64;
-    guard (h_len_i64 == 32 || h_len_i64 == 48) && (k_len_i64 == 16 || k_len_i64 == 32) else { return false; }
+    guard (h_len_i64 == 32 || h_len_i64 == 48) && h_len_i64 <= 48 &&
+        (k_len_i64 == 16 || k_len_i64 == 32) && k_len_i64 <= 32 else { return false; }
 
-    var next_secret: u8[48] = g_tls_cipher_slots[idx].tx_traffic_secret;
+    var next_secret: u8[48] = slot.tx_traffic_secret;
     var next_key:    u8[32] = [0; 32];
     var next_iv:     u8[12] = [0; 12];
     defer core::secure_zeroize_48(next_secret);
@@ -206,15 +209,15 @@ recursive fn send_key_update(fd: i64, slot_idx: u16, request_update: u8) -> bool
     let ok_s = tls_internal::send_encrypted_record_raw(fd, slot_idx, rfc::TLS_CONTENT_HANDSHAKE, hs_msg[..]);
     guard ok_s else { return false; }
 
-    g_tls_cipher_slots[idx].tx_traffic_secret = next_secret;
-    g_tls_cipher_slots[idx].tx_key = next_key;
-    g_tls_cipher_slots[idx].tx_iv = next_iv;
+    slot.tx_traffic_secret = next_secret;
+    slot.tx_key = next_key;
+    slot.tx_iv = next_iv;
     tls_internal::prepare_cipher_aes_key(
-        g_tls_cipher_slots[idx].cipher_suite,
-        g_tls_cipher_slots[idx].tx_key[..k_len_i64],
-        g_tls_cipher_slots[idx].tx_aes_key,
+        slot.cipher_suite,
+        slot.tx_key[..k_len_i64],
+        slot.tx_aes_key,
     );
-    g_tls_cipher_slots[idx].tx_seq = 0;
+    slot.tx_seq = 0;
     return true;
 }
 
@@ -224,8 +227,9 @@ recursive fn transport_recv_slice(fd: i64, slot_idx: u16, dst: u8[:], timeout_ms
     guard fd > 0 && dst.len > 0 else { return -1; }
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return -1; }
-    guard g_tls_cipher_slots[idx].in_use else { return -1; }
-    if g_tls_cipher_slots[idx].peer_closed { return 0; }
+    let slot .= g_tls_cipher_slots[idx];
+    guard slot.in_use else { return -1; }
+    if slot.peer_closed { return 0; }
 
     let drained = tls_internal::tls_drain_rx_buf(idx, dst);
     if drained > 0 { return drained; }
@@ -233,7 +237,7 @@ recursive fn transport_recv_slice(fd: i64, slot_idx: u16, dst: u8[:], timeout_ms
     for _ in 16 {
         let res = tls_internal::tls_recv_app_record(fd, slot_idx, idx, dst, timeout_ms);
         if res != 0 { return res; }
-        if g_tls_cipher_slots[idx].peer_closed { return 0; }
+        if slot.peer_closed { return 0; }
     }
     return -1;
 }
@@ -242,14 +246,15 @@ recursive fn transport_recv_slice(fd: i64, slot_idx: u16, dst: u8[:], timeout_ms
 recursive fn transport_close(fd: i64, slot_idx: u16) {
     if fd > 0 {
         let idx = slot_idx as i64;
-        let valid_slot = idx >= 0 && idx < g_tls_cipher_slots.len &&
-            g_tls_cipher_slots[idx].in_use && !g_tls_cipher_slots[idx].peer_closed;
-        if valid_slot {
-            let alert_data: u8[2] = [1, 0];
-            if g_tls_cipher_slots[idx].ktls_tx_active {
-                let _ = net_internal::smartnic_send_record(fd, alert_data[..], rfc::TLS_CONTENT_ALERT);
-            } else {
-                tls_internal::send_encrypted_record(fd, slot_idx, rfc::TLS_CONTENT_ALERT, alert_data[..]);
+        if idx >= 0 && idx < g_tls_cipher_slots.len {
+            let slot .= g_tls_cipher_slots[idx];
+            if slot.in_use && !slot.peer_closed {
+                let alert_data: u8[2] = [1, 0];
+                if slot.ktls_tx_active {
+                    let _ = net_internal::smartnic_send_record(fd, alert_data[..], rfc::TLS_CONTENT_ALERT);
+                } else {
+                    tls_internal::send_encrypted_record(fd, slot_idx, rfc::TLS_CONTENT_ALERT, alert_data[..]);
+                }
             }
         }
         net::fd_close(fd);

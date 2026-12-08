@@ -329,19 +329,7 @@ fn derive_x25519_mlkem768_shared_secret_checked(
     pq_ss:        const u8[:],
     out:          u8[:],
 ) -> bool {
-    guard classical_ss.len == 32 && pq_ss.len == 32 && out.len >= 64 else { return false; }
-
-    var classical_acc: u8 = 0;
-    for b in classical_ss { classical_acc |= b; }
-    guard classical_acc != 0 else { return false; }
-
-    var pq_acc: u8 = 0;
-    for b in pq_ss { pq_acc |= b; }
-    guard pq_acc != 0 else { return false; }
-
-    core::ct_copy_bytes(out[0..32], pq_ss[0..32]);
-    core::ct_copy_bytes(out[32..64], classical_ss[0..32]);
-    return true;
+    return derive_hybrid_shared_secret_checked(pq_ss, classical_ss, out);
 }
 
 // Concatenates classical X25519 and post-quantum shared secrets (64B: classical || pq).
@@ -362,15 +350,11 @@ fn derive_hybrid_shared_secret_checked(
     out:          u8[:],
 ) -> bool {
     guard classical_ss.len == 32 && pq_ss.len == 32 && out.len >= 64 else { return false; }
-
-    var classical_acc: u8 = 0;
-    for b in classical_ss { classical_acc |= b; }
-    guard classical_acc != 0 else { return false; }
-
-    var pq_acc: u8 = 0;
-    for b in pq_ss { pq_acc |= b; }
-    guard pq_acc != 0 else { return false; }
-
+    var acc1: u8 = 0;
+    for b in classical_ss { acc1 |= b; }
+    var acc2: u8 = 0;
+    for b in pq_ss { acc2 |= b; }
+    guard acc1 != 0 && acc2 != 0 else { return false; }
     core::ct_copy_bytes(out[0..32], classical_ss[0..32]);
     core::ct_copy_bytes(out[32..64], pq_ss[0..32]);
     return true;

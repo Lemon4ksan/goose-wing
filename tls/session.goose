@@ -43,8 +43,10 @@ namespace tls_internal = wing_tls_internal;
 // Returns the ALPN protocol negotiated on a cipher slot (empty if none).
 inline fn session_alpn(slot_idx: u16) -> const u8[:] {
     let idx = slot_idx as i64;
-    guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return ""; }
-    return g_tls_cipher_slots[idx].negotiated_alpn[..];
+    guard idx >= 0 && idx < g_tls_cipher_slots.len else { return ""; }
+    let slot .= g_tls_cipher_slots[idx];
+    guard slot.in_use else { return ""; }
+    return slot.negotiated_alpn[..];
 }
 
 // Returns true if the TLS 1.3 session was established via PSK resumption.
@@ -59,8 +61,7 @@ inline fn session_is_resumed(slot_idx: u16) -> bool {
 fn alloc_cipher_slot() -> u16 {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    for i in g_tls_cipher_slots.len {
-        let slot .= g_tls_cipher_slots[i];
+    for &slot, i in g_tls_cipher_slots {
         if !slot.in_use {
             tls_internal::wipe_and_reset_tls_cipher_slot(slot);
             slot.in_use = true;
@@ -89,7 +90,7 @@ inline fn inspect_unsealed_handshake_control(hs_bytes: const u8[:]) -> SliceUnse
         guard rem.len >= 4 else { return SliceUnsealStatus.Error; }
         let msg_type, msg_len, ok_m = parse_handshake_header(rem);
         guard ok_m else { return SliceUnsealStatus.Error; }
-        let full_len = core::add_sat_i64(4, msg_len);
+        let full_len = 4 + (msg_len as i64);
         guard rem.len >= full_len else { return SliceUnsealStatus.Error; }
         if msg_type == rfc::TLS_HS_KEY_UPDATE {
             return SliceUnsealStatus.Closed;
@@ -153,6 +154,7 @@ fn cipher_slot_seal_close_notify<B>(slot_idx: u16, out_cipher: B&) -> bool {
     let alert_data: u8[2] = [1, 0];
     var rec_buf: u8[64] = [0; 64];
     let klen = slot.key_len as i64;
+    guard klen >= 0 && klen <= slot.tx_key.len else { return false; }
     let sealed_len, _, ok_seal = tls_internal::record_seal_prepared_into(
         slot.cipher_suite,
         slot.tx_key[..klen],
@@ -163,7 +165,8 @@ fn cipher_slot_seal_close_notify<B>(slot_idx: u16, out_cipher: B&) -> bool {
         alert_data[..],
         rec_buf[..],
     );
-    guard ok_seal && sealed_len > 0 && out_cipher.try_append(rec_buf[..sealed_len]) else {
+    guard ok_seal && sealed_len > 0 && sealed_len <= rec_buf.len &&
+        out_cipher.try_append(rec_buf[..sealed_len]) else {
         return false;
     }
     increment_record_seq_num(slot.tx_seq);
@@ -174,15 +177,17 @@ fn cipher_slot_seal_close_notify<B>(slot_idx: u16, out_cipher: B&) -> bool {
 // Extracts DNS SubjectAltName entries from a DER X.509 certificate into the slot's lazy aux SAN list.
 fn populate_slot_san_hosts_from_der(slot_idx: u16, cert_der: const u8[:]) -> bool {
     let idx = slot_idx as i64;
-    guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return false; }
+    guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false; }
+    let slot .= g_tls_cipher_slots[idx];
+    guard slot.in_use else { return false; }
     var leaf_cert = ParsedCert { .. };
     guard parse_x509_certificate(cert_der, leaf_cert) && leaf_cert.has_san else { return false; }
     var names_seq = core::cursor_from(cert_der[..0]);
     guard tls_internal::x509_open_san_sequence(span_slice(cert_der, leaf_cert.san_raw), names_seq) else {
         return false;
     }
-    let aux_i = tls_internal::ensure_cipher_slot_aux(g_tls_cipher_slots[idx]);
-    guard aux_i >= 0 else { return false; }
+    let aux_i = tls_internal::ensure_cipher_slot_aux(slot);
+    guard aux_i >= 0 && aux_i < tls_internal::g_tls_cipher_aux_pool.len else { return false; }
     let aux .= tls_internal::g_tls_cipher_aux_pool[aux_i];
     aux.san_hosts.clear();
     var seen_any = false;
@@ -227,7 +232,7 @@ fn session_export_keying_material(
     let idx = slot_idx as i64;
     let out_len = length as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return false; }
-    guard out_len > 0 && out_len <= out.cap else { return false; }
+    guard out_len > 0 && out_len <= out.cap && out_len <= 256 else { return false; }
     let hlen = g_tls_cipher_slots[idx].hash_len as i64;
     guard hlen == 32 || hlen == 48 else { return false; }
     var ks = tls_internal::KeySchedule {
@@ -239,7 +244,7 @@ fn session_export_keying_material(
     };
     defer tls_internal::ks_zeroize(ks);
     var tmp: u8[256] = [0; 256];
-    defer core::secure_zeroize_slice(tmp[..out_len]);
+    defer core::secure_zeroize_slice(tmp[..]);
     guard tls_internal::ks_export_keying_material(ks, label, context, length, tmp[..out_len]) else {
         return false;
     }

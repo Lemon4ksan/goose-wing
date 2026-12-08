@@ -68,15 +68,16 @@ fn parse_sct_list(raw_list: const u8[:], out_scts: ParsedSct[..8]&) -> bool {
     while list_cursor.buf.len > 0 {
         let sct_cursor, ok_s = list_cursor.read_u16_sub_cursor();
         guard ok_s && sct_cursor.buf.len > 0 else { return false; }
-        let entry_end = core::sub_sat_i64(raw_list.len, list_cursor.buf.len);
-        let entry_off = core::sub_sat_i64(entry_end, sct_cursor.buf.len);
+        let entry_end = raw_list.len - list_cursor.buf.len;
+        let entry_off = entry_end - sct_cursor.buf.len;
+        guard entry_off >= 0 && entry_off <= 65535 else { return false; }
         var sct = ParsedSct { .. };
         guard parse_sct_entry(sct_cursor.buf, sct) else { return false; }
         if sct.extensions.length > 0 {
-            sct.extensions.offset = core::add_sat_i64(sct.extensions.offset, entry_off) as u16;
+            sct.extensions.offset = (sct.extensions.offset + entry_off) as u16;
         }
         if sct.signature.length > 0 {
-            sct.signature.offset = core::add_sat_i64(sct.signature.offset, entry_off) as u16;
+            sct.signature.offset = (sct.signature.offset + entry_off) as u16;
         }
         guard out_scts.try_push(sct) else { return false; }
     }
@@ -188,19 +189,18 @@ fn extract_sct_log_pubkey(
     var spki_alg = core::cursor_from(log_pubkey_der[..0]);
     var spki_pk = core::cursor_from(log_pubkey_der[..0]);
     guard get_asn1_element(top, rfc::ASN1_TAG_SEQUENCE, spki) &&
-        top.cursor_len() == 0 &&
+        top.buf.len == 0 &&
         get_asn1_element(spki, rfc::ASN1_TAG_SEQUENCE, spki_alg) &&
         sct_spki_alg_matches(spki_alg, expected_sig_alg) &&
         get_asn1_element(spki, rfc::ASN1_TAG_BIT_STRING, spki_pk) &&
-        spki.cursor_len() == 0 &&
-        validate_asn1_bit_string(spki_pk.buf) &&
-        spki_pk.buf.len >= 2 &&
-        spki_pk.buf[0] == 0 else {
+        spki.buf.len == 0 else {
         return false;
     }
+    let pk = spki_pk.buf;
+    guard validate_asn1_bit_string(pk) && pk.len >= 2 && pk[0] == 0 else { return false; }
     let log_hash = core::sha256(log_pubkey_der);
     guard core::ct_eq_tag32(expected_log_id, log_hash) else { return false; }
-    return out_key.try_set(spki_pk.buf[1..]);
+    return out_key.try_set(pk[1..]);
 }
 
 // Verifies an RFC 6962 Section 3.2 SignedCertificateTimestamp cryptographic signature
@@ -264,14 +264,10 @@ struct CtVerifyResult {
 fn default_ct_log_at(idx: i64, out_id: u8[32]&, out_spki: u8[..320]&) -> u16, bool {
     out_spki.clear();
     guard idx >= 0 && idx < tls_internal::CT_DEFAULT_LOG_COUNT else { return 0, false; }
-    let id_off = core::mul_sat_i64(idx, 32);
-    let xy_off = core::mul_sat_i64(idx, 64);
-    core::ct_copy_bytes(out_id[..], tls_internal::CT_DEFAULT_LOG_IDS[id_off..core::add_sat_i64(id_off, 32)]);
-    guard out_spki.try_append(tls_internal::CT_P256_SPKI_PREFIX[..]) &&
-        out_spki.try_append(tls_internal::CT_DEFAULT_LOG_XY[xy_off..core::add_sat_i64(xy_off, 64)]) else {
-        out_spki.clear();
-        return 0, false;
-    }
+    let id_off = idx * 32;
+    guard id_off >= 0 && id_off + 32 <= tls_internal::CT_DEFAULT_LOG_IDS.len else { return 0, false; }
+    core::ct_copy_bytes(out_id[..], tls_internal::CT_DEFAULT_LOG_IDS[id_off..id_off + 32]);
+    guard tls_internal::append_default_ct_log_spki(idx, out_spki) else { return 0, false; }
     return tls_internal::CT_DEFAULT_LOG_OPS[idx], true;
 }
 
@@ -357,15 +353,15 @@ fn encode_sct_list<B>(entries: const (const u8[:])[:], out: B&) -> bool {
     guard entries.len > 0 && entries.len <= 8 else { return false; }
 
     var body_len: i64 = 0;
-    for sct_raw in entries {
+    for &sct_raw in entries {
         guard sct_raw.len >= rfc::SCT_V1_HEADER_MIN_LEN && sct_raw.len <= 65533 else { return false; }
-        body_len = core::add_sat_i64(body_len, core::add_sat_i64(2, sct_raw.len));
+        body_len += 2 + sct_raw.len;
     }
     guard body_len > 0 && body_len <= 65535 else { return false; }
-    guard core::add_sat_i64(out.len, core::add_sat_i64(2, body_len)) <= out.cap else { return false; }
+    guard out.cap - out.len >= 2 + body_len else { return false; }
 
     out.append_u16_be(body_len as u16);
-    for sct_raw in entries {
+    for &sct_raw in entries {
         out.append_u16_be(sct_raw.len as u16);
         out.append(sct_raw);
     }
@@ -383,21 +379,21 @@ fn strip_sct_ext_from_extensions_seq(
     guard get_asn1_element(wc, rfc::ASN1_TAG_SEQUENCE, exts_seq) && wc.cursor_len() == 0 else {
         return false, false;
     }
-    let seq_raw = exts_seq.buf;
     var removed = false;
     var filtered_body: u8[..4096] = [];
-    while exts_seq.cursor_len() > 0 {
-        let elem_start = core::sub_sat_i64(seq_raw.len, exts_seq.cursor_len());
-        var ext_body = core::cursor_from(seq_raw[..0]);
+    while exts_seq.buf.len > 0 {
+        let before = exts_seq.buf;
+        var ext_body = core::cursor_from(before[..0]);
         guard get_asn1_element(exts_seq, rfc::ASN1_TAG_SEQUENCE, ext_body) else { return false, false; }
-        let elem_end = core::sub_sat_i64(seq_raw.len, exts_seq.cursor_len());
-        var oid_c = core::cursor_from(seq_raw[..0]);
+        let elem_len = before.len - exts_seq.buf.len;
+        guard elem_len >= 0 && elem_len <= before.len else { return false, false; }
+        var oid_c = core::cursor_from(before[..0]);
         guard get_asn1_element(ext_body, rfc::ASN1_TAG_OID, oid_c) else { return false, false; }
         if oid_c.buf == rfc::OID_CT_PRECERT_SCTS[..] {
             removed = true;
             continue;
         }
-        guard filtered_body.try_append(seq_raw[elem_start..elem_end]) else { return false, false; }
+        guard filtered_body.try_append(before[..elem_len]) else { return false, false; }
     }
     guard removed else { return false, true; }
     if filtered_body.len == 0 {
@@ -432,17 +428,17 @@ fn build_precert_tbs_without_sct<B>(cert_der: const u8[:], out_tbs: B&) -> bool 
         return false;
     }
 
-    let tbs_raw = tbs_seq.buf;
     var new_tbs_body: u8[..8192] = [];
     var removed_sct = false;
-    while tbs_seq.cursor_len() > 0 {
-        let elem_start = core::sub_sat_i64(tbs_raw.len, tbs_seq.cursor_len());
+    while tbs_seq.buf.len > 0 {
+        let before = tbs_seq.buf;
         var tag: u8 = 0;
-        var val = core::cursor_from(tbs_raw[..0]);
+        var val = core::cursor_from(before[..0]);
         guard get_any_asn1_element(tbs_seq, tag, val) else { return false; }
-        let elem_end = core::sub_sat_i64(tbs_raw.len, tbs_seq.cursor_len());
+        let elem_len = before.len - tbs_seq.buf.len;
+        guard elem_len >= 0 && elem_len <= before.len else { return false; }
         if tag != rfc::ASN1_TAG_CTX3_CONSTRUCTED {
-            guard new_tbs_body.try_append(tbs_raw[elem_start..elem_end]) else { return false; }
+            guard new_tbs_body.try_append(before[..elem_len]) else { return false; }
             continue;
         }
         var rebuilt_exts: u8[..4096] = [];
@@ -474,9 +470,9 @@ fn record_verified_sct(
     res:          CtVerifyResult&,
 ) {
     let _ = seen_log_ids.try_push(log_id);
-    res.valid_sct_count = min(255, core::add_sat_i64(res.valid_sct_count, 1)) as u8;
+    res.valid_sct_count = min(255, res.valid_sct_count as i64 + 1) as u8;
     if !seen_ops.contains(op_id) && seen_ops.try_push(op_id) {
-        res.distinct_ops = min(255, core::add_sat_i64(res.distinct_ops, 1)) as u8;
+        res.distinct_ops = min(255, res.distinct_ops as i64 + 1) as u8;
     }
 }
 
@@ -495,7 +491,7 @@ fn evaluate_sct_list_source(
     guard parse_sct_list(raw_list, scts) else { return false; }
     var log_spki: u8[..320] = [];
     for &sct in scts {
-        res.total_scts_seen = min(255, core::add_sat_i64(res.total_scts_seen, 1)) as u8;
+        res.total_scts_seen = min(255, res.total_scts_seen as i64 + 1) as u8;
         if ct_seen_log_ids_contains(seen_log_ids, sct.log_id) { continue; }
         let op_id, found = lookup_ct_log_spki(
             config.ct_log_store, config.ct_use_default_logs, sct.log_id, log_spki,

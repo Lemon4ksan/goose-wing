@@ -73,15 +73,23 @@ fn init_cipher_slot_for_test(
     for i in 12 { slot.rx_iv[i] = rx_iv[i]; }
 }
 
-fn ratchet_slot_rx_traffic_keys(slot: tls::CipherSlot&) -> bool {
-    let h_id = slot.hash_id;
-    let h_len = slot.hash_len;
-    let k_len = slot.key_len;
+fn ratchet_slot_traffic_dir(
+    cipher_suite: u16,
+    h_id:         u8,
+    h_len:        u8,
+    k_len:        u16,
+    secret:       u8[48]&,
+    key:          u8[32]&,
+    iv:           u8[12]&,
+    aes_key:      core::AesGcmKey&,
+    seq:          u64&,
+) -> bool {
     let h_len_i64 = h_len as i64;
     let k_len_i64 = k_len as i64;
-    guard (h_len_i64 == 32 || h_len_i64 == 48) && (k_len_i64 == 16 || k_len_i64 == 32) else { return false; }
+    guard (h_len_i64 == 32 || h_len_i64 == 48) && h_len_i64 <= 48 &&
+        (k_len_i64 == 16 || k_len_i64 == 32) && k_len_i64 <= 32 else { return false; }
 
-    var next_secret: u8[48] = slot.rx_traffic_secret;
+    var next_secret: u8[48] = secret;
     var next_key:    u8[32] = [0; 32];
     var next_iv:     u8[12] = [0; 12];
     defer core::secure_zeroize_48(next_secret);
@@ -92,39 +100,26 @@ fn ratchet_slot_rx_traffic_keys(slot: tls::CipherSlot&) -> bool {
         return false;
     }
 
-    slot.rx_traffic_secret = next_secret;
-    slot.rx_key = next_key;
-    slot.rx_iv = next_iv;
-    prepare_cipher_aes_key(slot.cipher_suite, slot.rx_key[..k_len_i64], slot.rx_aes_key);
-    slot.rx_seq = 0;
+    secret = next_secret;
+    key = next_key;
+    iv = next_iv;
+    prepare_cipher_aes_key(cipher_suite, key[..k_len_i64], aes_key);
+    seq = 0;
     return true;
 }
 
+fn ratchet_slot_rx_traffic_keys(slot: tls::CipherSlot&) -> bool {
+    return ratchet_slot_traffic_dir(
+        slot.cipher_suite, slot.hash_id, slot.hash_len, slot.key_len,
+        slot.rx_traffic_secret, slot.rx_key, slot.rx_iv, slot.rx_aes_key, slot.rx_seq,
+    );
+}
+
 fn ratchet_slot_tx_traffic_keys(slot: tls::CipherSlot&) -> bool {
-    let h_id = slot.hash_id;
-    let h_len = slot.hash_len;
-    let k_len = slot.key_len;
-    let h_len_i64 = h_len as i64;
-    let k_len_i64 = k_len as i64;
-    guard (h_len_i64 == 32 || h_len_i64 == 48) && (k_len_i64 == 16 || k_len_i64 == 32) else { return false; }
-
-    var next_secret: u8[48] = slot.tx_traffic_secret;
-    var next_key:    u8[32] = [0; 32];
-    var next_iv:     u8[12] = [0; 12];
-    defer core::secure_zeroize_48(next_secret);
-    defer core::secure_zeroize_32(next_key);
-    defer core::secure_zeroize_slice(next_iv[..]);
-    guard ks_update_traffic_secret(h_id, h_len, next_secret[..h_len_i64]) &&
-        ks_derive_key_iv(h_id, next_secret[..h_len_i64], k_len, next_key[..k_len_i64], next_iv) else {
-        return false;
-    }
-
-    slot.tx_traffic_secret = next_secret;
-    slot.tx_key = next_key;
-    slot.tx_iv = next_iv;
-    prepare_cipher_aes_key(slot.cipher_suite, slot.tx_key[..k_len_i64], slot.tx_aes_key);
-    slot.tx_seq = 0;
-    return true;
+    return ratchet_slot_traffic_dir(
+        slot.cipher_suite, slot.hash_id, slot.hash_len, slot.key_len,
+        slot.tx_traffic_secret, slot.tx_key, slot.tx_iv, slot.tx_aes_key, slot.tx_seq,
+    );
 }
 
 fn store_slot_nst_global(slot: const tls::CipherSlot&, nst: const tls::NewSessionTicketMsg&) {
@@ -138,14 +133,15 @@ fn store_slot_nst_global(slot: const tls::CipherSlot&, nst: const tls::NewSessio
     };
     defer ks_zeroize(ks_res);
     let h_len = slot.hash_len as i64;
+    guard (h_len == 32 || h_len == 48) && h_len <= 48 else { return; }
     var psk_full: u8[48] = [0; 48];
     defer core::secure_zeroize_48(psk_full);
-    if (h_len == 32 || h_len == 48) &&
-        ks_derive_resumption_psk(ks_res, nst.ticket_nonce[..], psk_full[..h_len]) {
+    let psk_dst = psk_full[..h_len];
+    if ks_derive_resumption_psk(ks_res, nst.ticket_nonce[..], psk_dst) {
         tls::store_session_ticket(
             slot.server_name[..],
             nst.ticket[..],
-            psk_full[..h_len],
+            psk_dst,
             nst.ticket_age_add,
             nst.ticket_lifetime,
             slot.cipher_suite,
@@ -168,7 +164,7 @@ inline fn apply_unsealed_slot_handshake_control(
         guard rem.len >= 4 else { return tls::SliceUnsealStatus.Error; }
         let msg_type, msg_len, ok_m = tls::parse_handshake_header(rem);
         guard ok_m else { return tls::SliceUnsealStatus.Error; }
-        let full_len = core::add_sat_i64(4, msg_len);
+        let full_len = 4 + (msg_len as i64);
         guard rem.len >= full_len else { return tls::SliceUnsealStatus.Error; }
         let msg_body = rem[4..full_len];
         if msg_type == rfc::TLS_HS_KEY_UPDATE {
@@ -185,9 +181,12 @@ inline fn apply_unsealed_slot_handshake_control(
             guard !slot.is_server else { return tls::SliceUnsealStatus.Error; }
             var nst = tls::NewSessionTicketMsg { .. };
             let aux_i = ensure_cipher_slot_aux(slot);
-            guard aux_i >= 0 &&
-                tls::parse_new_session_ticket(msg_body, nst) &&
-                tls::cache_session_ticket(g_tls_cipher_aux_pool[aux_i].ticket_cache, nst) else {
+            guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else {
+                return tls::SliceUnsealStatus.Error;
+            }
+            let aux .= g_tls_cipher_aux_pool[aux_i];
+            guard tls::parse_new_session_ticket(msg_body, nst) &&
+                tls::cache_session_ticket(aux.ticket_cache, nst) else {
                 return tls::SliceUnsealStatus.Error;
             }
             store_slot_nst_global(slot, nst);
@@ -196,6 +195,45 @@ inline fn apply_unsealed_slot_handshake_control(
         }
         rem = rem[full_len..];
     }
+    return tls::SliceUnsealStatus.ControlHandled;
+}
+
+fn dispatch_unsealed_control_record(
+    slot:       tls::CipherSlot&,
+    inner_type: u8,
+    payload:    const u8[:],
+) -> tls::SliceUnsealStatus {
+    if inner_type == rfc::TLS_CONTENT_ALERT {
+        let alert_level, alert_code, _, ok_a = tls::parse_alert_message(payload);
+        if ok_a && alert_code == tls::Alert.CloseNotify {
+            slot.peer_closed = true;
+            return tls::SliceUnsealStatus.Closed;
+        }
+        if ok_a && alert_level == 1 && alert_code == tls::Alert.UserCanceled && slot.warning_alerts < 4 {
+            slot.warning_alerts += 1;
+            return tls::SliceUnsealStatus.ControlHandled;
+        }
+        return tls::SliceUnsealStatus.Error;
+    }
+    if inner_type == rfc::TLS_CONTENT_HANDSHAKE {
+        let hs_st = apply_unsealed_slot_handshake_control(slot, payload);
+        if hs_st == tls::SliceUnsealStatus.Closed {
+            slot.peer_closed = true;
+        }
+        return hs_st;
+    }
+    return tls::SliceUnsealStatus.Error;
+}
+
+inline fn handle_unsealed_app_record_len(slot: tls::CipherSlot&, dec_len: i64) -> tls::SliceUnsealStatus {
+    if dec_len > 0 {
+        slot.empty_app_records = 0;
+        slot.warning_alerts = 0;
+        on_key_update_app_data(slot.key_update_tracker);
+        return tls::SliceUnsealStatus.Ok;
+    }
+    guard slot.empty_app_records < 32 else { return tls::SliceUnsealStatus.Error; }
+    slot.empty_app_records += 1;
     return tls::SliceUnsealStatus.ControlHandled;
 }
 
@@ -210,6 +248,9 @@ fn unseal_single_slot_record<B>(
         return tls::SliceUnsealStatus.Error;
     }
     let klen = slot.key_len as i64;
+    guard klen >= 0 && klen <= slot.rx_key.len && rec_body.len <= scratch.len else {
+        return tls::SliceUnsealStatus.Error;
+    }
     let dec_len, inner_type, _, ok_dec = record_decrypt_prepared_into(
         slot.cipher_suite,
         slot.rx_key[..klen],
@@ -220,77 +261,13 @@ fn unseal_single_slot_record<B>(
         rec_body,
         scratch[..rec_body.len],
     );
-    guard ok_dec else { return tls::SliceUnsealStatus.Error; }
+    guard ok_dec && dec_len >= 0 && dec_len <= scratch.len else { return tls::SliceUnsealStatus.Error; }
     tls::increment_record_seq_num(slot.rx_seq);
-
     if inner_type == rfc::TLS_CONTENT_APPLICATION_DATA {
         guard out_plain.try_append(scratch[..dec_len]) else { return tls::SliceUnsealStatus.Error; }
-        if dec_len > 0 {
-            slot.empty_app_records = 0;
-            slot.warning_alerts = 0;
-            on_key_update_app_data(slot.key_update_tracker);
-            return tls::SliceUnsealStatus.Ok;
-        }
-        let empty_cnt = core::add_sat_u64(slot.empty_app_records, 1);
-        guard empty_cnt <= 32 else { return tls::SliceUnsealStatus.Error; }
-        slot.empty_app_records = empty_cnt as u8;
-        return tls::SliceUnsealStatus.ControlHandled;
+        return handle_unsealed_app_record_len(slot, dec_len);
     }
-    if inner_type == rfc::TLS_CONTENT_ALERT {
-        let alert_level, alert_code, _, ok_a = tls::parse_alert_message(scratch[..dec_len]);
-        if ok_a && alert_code == tls::Alert.CloseNotify {
-            slot.peer_closed = true;
-            return tls::SliceUnsealStatus.Closed;
-        }
-        if ok_a && alert_level == 1 && alert_code == tls::Alert.UserCanceled {
-            let warn_cnt = core::add_sat_u64(slot.warning_alerts, 1);
-            guard warn_cnt <= 4 else { return tls::SliceUnsealStatus.Error; }
-            slot.warning_alerts = warn_cnt as u8;
-            return tls::SliceUnsealStatus.ControlHandled;
-        }
-        return tls::SliceUnsealStatus.Error;
-    }
-    if inner_type == rfc::TLS_CONTENT_HANDSHAKE {
-        let hs_st = apply_unsealed_slot_handshake_control(slot, scratch[..dec_len]);
-        if hs_st == tls::SliceUnsealStatus.Closed {
-            slot.peer_closed = true;
-        }
-        return hs_st;
-    }
-    return tls::SliceUnsealStatus.Error;
-}
-
-inline fn finish_direct_control_record<B>(
-    slot:       tls::CipherSlot&,
-    inner_type: u8,
-    start:      i64,
-    dec_len:    i64,
-    cap_end:    i64,
-    out_plain:  B&,
-) -> tls::SliceUnsealStatus {
-    let ctrl_end = core::add_sat_i64(start, dec_len);
-    var st = tls::SliceUnsealStatus.Error;
-    if inner_type == rfc::TLS_CONTENT_ALERT {
-        let alert_level, alert_code, _, ok_a = tls::parse_alert_message(out_plain[start..ctrl_end]);
-        if ok_a && alert_code == tls::Alert.CloseNotify {
-            slot.peer_closed = true;
-            st = tls::SliceUnsealStatus.Closed;
-        } else if ok_a && alert_level == 1 && alert_code == tls::Alert.UserCanceled {
-            let warn_cnt = core::add_sat_u64(slot.warning_alerts, 1);
-            if warn_cnt <= 4 {
-                slot.warning_alerts = warn_cnt as u8;
-                st = tls::SliceUnsealStatus.ControlHandled;
-            }
-        }
-    } else if inner_type == rfc::TLS_CONTENT_HANDSHAKE {
-        st = apply_unsealed_slot_handshake_control(slot, out_plain[start..ctrl_end]);
-        if st == tls::SliceUnsealStatus.Closed {
-            slot.peer_closed = true;
-        }
-    }
-    core::secure_zeroize_slice(out_plain[start..cap_end]);
-    out_plain.resize(start);
-    return st;
+    return dispatch_unsealed_control_record(slot, inner_type, scratch[..dec_len]);
 }
 
 inline fn unseal_single_record_direct<B>(
@@ -305,9 +282,14 @@ inline fn unseal_single_record_direct<B>(
     let avail = core::sub_sat_i64(out_plain.cap, out_plain.len);
     guard avail >= rec_body.len else { return tls::SliceUnsealStatus.Error; }
     let start = out_plain.len;
-    let cap_end = core::add_sat_i64(start, rec_body.len);
-    out_plain.resize(cap_end, 0);
+    let cap_end = start + rec_body.len;
     let klen = slot.key_len as i64;
+    guard klen >= 0 && klen <= slot.rx_key.len else { return tls::SliceUnsealStatus.Error; }
+    out_plain.resize(cap_end, 0);
+    guard start >= 0 && start <= cap_end && cap_end <= out_plain.len else {
+        return tls::SliceUnsealStatus.Error;
+    }
+    let slot_buf = out_plain[start..cap_end];
     let dec_len, inner_type, _, ok_dec = record_decrypt_prepared_into(
         slot.cipher_suite,
         slot.rx_key[..klen],
@@ -316,32 +298,25 @@ inline fn unseal_single_record_direct<B>(
         slot.rx_seq,
         rec_hdr,
         rec_body,
-        out_plain[start..cap_end],
+        slot_buf,
     );
-    guard ok_dec && dec_len <= rec_body.len else {
-        core::secure_zeroize_slice(out_plain[start..cap_end]);
+    guard ok_dec && dec_len >= 0 && dec_len <= slot_buf.len else {
+        core::secure_zeroize_slice(slot_buf);
         out_plain.resize(start);
         return tls::SliceUnsealStatus.Error;
     }
     tls::increment_record_seq_num(slot.rx_seq);
     if inner_type == rfc::TLS_CONTENT_APPLICATION_DATA {
-        let plain_end = core::add_sat_i64(start, dec_len);
-        if cap_end > plain_end {
-            core::secure_zeroize_slice(out_plain[plain_end..cap_end]);
+        if dec_len < slot_buf.len {
+            core::secure_zeroize_slice(slot_buf[dec_len..]);
         }
-        out_plain.resize(plain_end);
-        if dec_len > 0 {
-            slot.empty_app_records = 0;
-            slot.warning_alerts = 0;
-            on_key_update_app_data(slot.key_update_tracker);
-            return tls::SliceUnsealStatus.Ok;
-        }
-        let empty_cnt = core::add_sat_u64(slot.empty_app_records, 1);
-        guard empty_cnt <= 32 else { return tls::SliceUnsealStatus.Error; }
-        slot.empty_app_records = empty_cnt as u8;
-        return tls::SliceUnsealStatus.ControlHandled;
+        out_plain.resize(start + dec_len);
+        return handle_unsealed_app_record_len(slot, dec_len);
     }
-    return finish_direct_control_record(slot, inner_type, start, dec_len, cap_end, out_plain);
+    let st = dispatch_unsealed_control_record(slot, inner_type, slot_buf[..dec_len]);
+    core::secure_zeroize_slice(slot_buf);
+    out_plain.resize(start);
+    return st;
 }
 
 fn tls_unseal_records_direct<B>(
@@ -355,7 +330,9 @@ fn tls_unseal_records_direct<B>(
     var final_status = tls::SliceUnsealStatus.ControlHandled;
     while rem.len > 0 {
         let total_rec, hdr_st = peek_ciphertext_record_len(rem);
-        guard hdr_st == tls::SliceUnsealStatus.Ok else { break; }
+        guard hdr_st == tls::SliceUnsealStatus.Ok &&
+            total_rec >= rfc::TLS_RECORD_HEADER_LEN &&
+            total_rec <= rem.len else { break; }
         let rec_slice = rem[..total_rec];
         let st = unseal_single_record_direct(
             slot,
@@ -364,14 +341,14 @@ fn tls_unseal_records_direct<B>(
             out_plain,
         );
         if st == tls::SliceUnsealStatus.Error {
-            if out_plain.len > saved_len {
+            if saved_len >= 0 && out_plain.len > saved_len {
                 core::secure_zeroize_slice(out_plain[saved_len..out_plain.len]);
             }
             out_plain.resize(saved_len);
             slot.peer_closed = true;
             return consumed, tls::SliceUnsealStatus.Error;
         }
-        consumed = core::add_sat_i64(consumed, total_rec);
+        consumed += total_rec;
         rem = rem[total_rec..];
         if st == tls::SliceUnsealStatus.Closed { return consumed, tls::SliceUnsealStatus.Closed; }
         if st == tls::SliceUnsealStatus.Ok { final_status = tls::SliceUnsealStatus.Ok; }
@@ -386,7 +363,7 @@ inline fn slot_needs_sans_io_key_update(slot: const tls::CipherSlot&) -> bool {
     }
     guard tls::aead_needs_key_update(slot.cipher_suite, slot.tx_seq) else { return false; }
     let h_len = slot.hash_len as i64;
-    guard h_len == 32 || h_len == 48 else { return false; }
+    guard (h_len == 32 || h_len == 48) && h_len <= 48 else { return false; }
     return !is_all_zero_slice(slot.tx_traffic_secret[..h_len]);
 }
 
@@ -399,6 +376,7 @@ inline fn seal_sans_io_key_update_if_needed<B>(
     guard !tls::aead_exceeds_hard_limit(slot.cipher_suite, slot.tx_seq) else { return false; }
     let ku_msg: u8[5] = [rfc::TLS_HS_KEY_UPDATE, 0x00, 0x00, 0x01, rfc::KEY_UPDATE_NOT_REQUESTED];
     let klen = slot.key_len as i64;
+    guard klen >= 0 && klen <= slot.tx_key.len else { return false; }
     let sealed_len, _, ok_ku = record_seal_prepared_into(
         slot.cipher_suite,
         slot.tx_key[..klen],
@@ -409,7 +387,8 @@ inline fn seal_sans_io_key_update_if_needed<B>(
         ku_msg[..],
         rec_buf,
     );
-    guard ok_ku && sealed_len > 0 && out_cipher.try_append(rec_buf[..sealed_len]) else { return false; }
+    guard ok_ku && sealed_len > 0 && sealed_len <= rec_buf.len &&
+        out_cipher.try_append(rec_buf[..sealed_len]) else { return false; }
     tls::increment_record_seq_num(slot.tx_seq);
     guard ratchet_slot_tx_traffic_keys(slot) else { return false; }
     slot.key_update_tracker.pending_response = false;
@@ -448,16 +427,18 @@ fn tls_seal_app_data_direct<B>(
     }
 
     let klen = slot.key_len as i64;
+    guard klen >= 0 && klen <= slot.tx_key.len else { return false; }
     var rem = plain_in;
     while rem.len > 0 {
         guard !tls::aead_exceeds_hard_limit(slot.cipher_suite, slot.tx_seq) else {
             return false;
         }
         let chunk_len = min(rem.len, rfc::TLS_MAX_RECORD_PLAINTEXT_LEN);
-        let rec_len = core::add_sat_i64(chunk_len, 22);
+        let rec_len = chunk_len + 22;
         let start = out_cipher.len;
-        let cap_end = core::add_sat_i64(start, rec_len);
+        let cap_end = start + rec_len;
         out_cipher.resize(cap_end, 0);
+        guard start >= 0 && start <= cap_end && cap_end <= out_cipher.len else { return false; }
         let sealed_len, _, ok_seal = record_seal_prepared_into(
             slot.cipher_suite,
             slot.tx_key[..klen],
@@ -471,7 +452,7 @@ fn tls_seal_app_data_direct<B>(
         guard ok_seal && sealed_len > 0 && sealed_len <= rec_len else {
             return false;
         }
-        out_cipher.resize(core::add_sat_i64(start, sealed_len));
+        out_cipher.resize(start + sealed_len);
         tls::increment_record_seq_num(slot.tx_seq);
         rem = rem[chunk_len..];
     }

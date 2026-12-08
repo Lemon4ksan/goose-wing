@@ -19,32 +19,16 @@ namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 
 inline fn x509_parse_ocsp_status(s_val: u8, out_status: tls::OcspResponseStatus&) -> bool {
-    if s_val == rfc::OCSP_STATUS_SUCCESSFUL {
-        out_status = tls::OcspResponseStatus.Successful;
-        return true;
-    }
-    if s_val == rfc::OCSP_STATUS_MALFORMED_REQ {
-        out_status = tls::OcspResponseStatus.MalformedRequest;
-        return true;
-    }
-    if s_val == rfc::OCSP_STATUS_INTERNAL_ERROR {
-        out_status = tls::OcspResponseStatus.InternalError;
-        return true;
-    }
-    if s_val == rfc::OCSP_STATUS_TRY_LATER {
-        out_status = tls::OcspResponseStatus.TryLater;
-        return true;
-    }
-    if s_val == rfc::OCSP_STATUS_SIG_REQUIRED {
-        out_status = tls::OcspResponseStatus.SigRequired;
-        return true;
-    }
-    if s_val == rfc::OCSP_STATUS_UNAUTHORIZED {
-        out_status = tls::OcspResponseStatus.Unauthorized;
-        return true;
-    }
-    out_status = tls::OcspResponseStatus.Unknown;
-    return false;
+    out_status = match s_val {
+        rfc::OCSP_STATUS_SUCCESSFUL => tls::OcspResponseStatus.Successful,
+        rfc::OCSP_STATUS_MALFORMED_REQ => tls::OcspResponseStatus.MalformedRequest,
+        rfc::OCSP_STATUS_INTERNAL_ERROR => tls::OcspResponseStatus.InternalError,
+        rfc::OCSP_STATUS_TRY_LATER => tls::OcspResponseStatus.TryLater,
+        rfc::OCSP_STATUS_SIG_REQUIRED => tls::OcspResponseStatus.SigRequired,
+        rfc::OCSP_STATUS_UNAUTHORIZED => tls::OcspResponseStatus.Unauthorized,
+        _ => tls::OcspResponseStatus.Unknown,
+    };
+    return out_status != tls::OcspResponseStatus.Unknown;
 }
 
 fn x509_parse_ocsp_cert_id(
@@ -129,8 +113,8 @@ fn x509_parse_ocsp_cert_status(single_resp: core::ByteCursor&, out_status: tls::
 }
 
 fn x509_check_ocsp_ext_list(parent: core::ByteCursor&, ctx_tag: u8) -> bool {
-    guard parent.cursor_len() > 0 && parent.buf[0] == ctx_tag else {
-        return parent.cursor_len() == 0;
+    guard parent.buf.len > 0 && parent.buf[0] == ctx_tag else {
+        return parent.buf.len == 0;
     }
     var ext_ctx = core::cursor_from(parent.buf[..0]);
     var ext_seq = core::cursor_from(parent.buf[..0]);
@@ -157,7 +141,7 @@ fn x509_check_ocsp_ext_list(parent: core::ByteCursor&, ctx_tag: u8) -> bool {
 }
 
 fn x509_parse_ocsp_next_update(single_resp: core::ByteCursor&, out: tls::ParsedOcspResponse&) -> bool {
-    if single_resp.cursor_len() > 0 && single_resp.buf[0] == 0xA0 {
+    if single_resp.buf.len > 0 && single_resp.buf[0] == 0xA0 {
         var next_up_ctx = core::cursor_from(single_resp.buf[..0]);
         guard tls::get_asn1_element(single_resp, 0xA0, next_up_ctx) else { return false; }
         var next_up_elem = core::cursor_from(next_up_ctx.buf[..0]);
@@ -235,7 +219,7 @@ fn x509_parse_ocsp_version_and_id(
     tbs_data_end:  i64,
     out:           tls::ParsedOcspResponse&,
 ) -> bool {
-    if tbs_resp_data.cursor_len() > 0 && tbs_resp_data.buf[0] == 0xA0 {
+    if tbs_resp_data.buf.len > 0 && tbs_resp_data.buf[0] == 0xA0 {
         var ver_elem = core::cursor_from(tbs_resp_data.buf[..0]);
         var ver_int: i64 = -1;
         guard tls::get_asn1_element(tbs_resp_data, 0xA0, ver_elem) &&
@@ -275,7 +259,7 @@ fn x509_ocsp_read_optional_certs(
     basic_end: i64,
     out:       tls::ParsedOcspResponse&,
 ) -> bool {
-    guard basic_seq.cursor_len() > 0 else { return true; }
+    guard basic_seq.buf.len > 0 else { return true; }
     guard basic_seq.buf[0] == 0xA0 else { return false; }
     var certs_ctx = core::cursor_from(basic_seq.buf[..0]);
     guard tls::get_asn1_element(basic_seq, 0xA0, certs_ctx) && basic_seq.cursor_len() == 0 else {
@@ -295,8 +279,8 @@ fn x509_ocsp_read_optional_certs(
         var cert_body = core::cursor_from(certs_seq.buf[..0]);
         guard tls::get_asn1_element(certs_seq, rfc::ASN1_TAG_SEQUENCE, cert_body) else { return false; }
         if is_first {
-            let cert_tlv_len = core::sub_sat_i64(cert_tlv_start.len, certs_seq.buf.len);
-            out.responder_cert_der = tls::span_from_end(certs_seq_end, certs_seq.cursor_len(), cert_tlv_len);
+            let cert_tlv_len = cert_tlv_start.len - certs_seq.buf.len;
+            out.responder_cert_der = tls::span_from_end(certs_seq_end, certs_seq.buf.len, cert_tlv_len);
             is_first = false;
         }
     }
