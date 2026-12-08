@@ -61,12 +61,11 @@ fn find_crlf(data: const u8[:]) -> i64 {
         }
         i += 8;
     }
-    while i >= 0 && i < data.len {
-        let next = i + 1;
-        if next > i && next < data.len && data[i] == '\r' && data[next] == '\n' {
-            return i;
+    guard i >= 0 && i < n else { return -1; }
+    for k in i..n - 1 {
+        if data[k] == '\r' && data[k + 1] == '\n' {
+            return k;
         }
-        i += 1;
     }
     return -1;
 }
@@ -79,21 +78,8 @@ fn validate_utf8(data: const u8[:]) -> bool {
 
     var i: i64 = 0;
     while i < n {
-        // 16-byte SWAR fast-path: if both 64-bit words have no high bits set, 16 ASCII bytes are valid
-        if i + 16 <= n {
-            let w1 = core::read_be_u64(data, i);
-            let w2 = core::read_be_u64(data, i + 8);
-            if ((w1 & 0x8080808080808080) | (w2 & 0x8080808080808080)) == 0 {
-                i += 16;
-                continue;
-            }
-        } else if i + 8 <= n {
-            let w = core::read_be_u64(data, i);
-            if (w & 0x8080808080808080) == 0 {
-                i += 8;
-                continue;
-            }
-        }
+        i = skip_utf8_dfa_ascii_run(data, n, i);
+        guard i >= 0 && i < n else { break; }
 
         let b0 = data[i];
         if b0 <= 0x7F {
@@ -165,18 +151,17 @@ let UTF8_DFA_TABLE: const u8[364] = [
 
 inline fn skip_utf8_dfa_ascii_run(data: const u8[:], n: i64, start_i: i64) -> i64 {
     var i = start_i;
-    while core::add_sat_i64(i, 16) <= n {
+    while i >= 0 && i <= n - 16 {
         let w1 = core::read_be_u64(data, i);
-        let w2 = core::read_be_u64(data, core::add_sat_i64(i, 8));
+        let w2 = core::read_be_u64(data, i + 8);
         if ((w1 | w2) & 0x8080808080808080) != 0 {
             break;
         }
-        i = core::add_sat_i64(i, 16);
+        i += 16;
     }
-    if core::add_sat_i64(i, 8) <= n {
-        let w = core::read_be_u64(data, i);
-        if (w & 0x8080808080808080) == 0 {
-            i = core::add_sat_i64(i, 8);
+    if i >= 0 && i <= n - 8 {
+        if (core::read_be_u64(data, i) & 0x8080808080808080) == 0 {
+            i += 8;
         }
     }
     return i;
@@ -184,9 +169,8 @@ inline fn skip_utf8_dfa_ascii_run(data: const u8[:], n: i64, start_i: i64) -> i6
 
 inline fn step_utf8_dfa_byte(s: u8, b: u8) -> u8 {
     let char_cls = UTF8_DFA_TABLE[b as i64];
-    let offset = core::add_sat_i64(s, char_cls);
-    let trans_idx = min(core::add_sat_i64(256, offset), 363);
-    guard trans_idx >= 0 && trans_idx < 364 else { return UTF8_DFA_REJECT; }
+    let trans_idx = 256 + (s as i64) + char_cls;
+    guard trans_idx >= 256 && trans_idx < 364 else { return UTF8_DFA_REJECT; }
     return UTF8_DFA_TABLE[trans_idx];
 }
 
@@ -211,7 +195,7 @@ fn validate_utf8_dfa_chunk(data: const u8[:], state: u8&, is_fin: bool) -> bool 
             state = UTF8_DFA_REJECT;
             return false;
         }
-        i = core::add_sat_i64(i, 1);
+        i += 1;
     }
 
     state = s;
@@ -287,7 +271,8 @@ fn decode_last_utf8_lossy(s: const u8[:]) -> i64, i64 {
 // Call F(start, end, codepoint) for each decoded scalar or malformed maximal subpart.
 fn char_indices<F>(s: const u8[:]) {
     var i: i64 = 0;
-    while i >= 0 && i < s.len {
+    let n = s.len;
+    while i >= 0 && i < n {
         let cp, size, _ = decode_utf8(s[i..]);
         guard size > 0 else { break; }
         F(i, i + size, cp);

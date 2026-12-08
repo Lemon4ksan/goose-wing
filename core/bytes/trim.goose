@@ -18,11 +18,10 @@ fn is_ascii_space(b: u8) -> bool {
 
 // Trims RFC 9110 Linear White Space (spaces and tabs) from start of val.
 checkfree fn trim_lws_start(val: const u8[:]) -> const u8[:] {
-    var start: i64 = 0;
-    while start < val.len && is_lws(val[start]) {
-        start++;
+    for b, i in val {
+        if !is_lws(b) { return val[i..]; }
     }
-    return val[start..];
+    return "";
 }
 
 // Trims RFC 9110 Linear White Space (spaces and tabs) from end of val.
@@ -41,11 +40,10 @@ checkfree fn trim_lws(val: const u8[:]) -> const u8[:] {
 
 // Trims ASCII whitespace from start of val.
 checkfree fn trim_ascii_space_start(val: const u8[:]) -> const u8[:] {
-    var start: i64 = 0;
-    while start < val.len && is_ascii_space(val[start]) {
-        start++;
+    for b, i in val {
+        if !is_ascii_space(b) { return val[i..]; }
     }
-    return val[start..];
+    return "";
 }
 
 // Trims ASCII whitespace from end of val.
@@ -64,11 +62,10 @@ checkfree fn trim_ascii_space(val: const u8[:]) -> const u8[:] {
 
 // Trims matching byte b from start of val.
 checkfree fn trim_start_byte(val: const u8[:], b: u8) -> const u8[:] {
-    var start: i64 = 0;
-    while start < val.len && val[start] == b {
-        start++;
+    for c, i in val {
+        if c != b { return val[i..]; }
     }
-    return val[start..];
+    return "";
 }
 
 // Trims matching byte b from end of val.

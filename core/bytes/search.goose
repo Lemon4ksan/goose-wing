@@ -75,9 +75,9 @@ inline fn index_of_byte(s: const u8[:], b: u8) -> i64 {
             }
             i += 8;
         }
-        while i >= 0 && i < n {
-            if s[i] == b { return i; }
-            i += 1;
+        guard i >= 0 && i <= n else { return -1; }
+        for c, k in s[i..] {
+            if c == b { return i + k; }
         }
         return -1;
     }
@@ -113,9 +113,9 @@ fn count_byte(s: const u8[:], b: u8) -> i64 {
         cnt += popcount(swar_eq_mask(read_le_u64(s, i), b));
         i += 8;
     }
-    while i >= 0 && i < n {
-        if s[i] == b { cnt += 1; }
-        i += 1;
+    guard i >= 0 && i <= n else { return cnt; }
+    for c in s[i..] {
+        if c == b { cnt += 1; }
     }
     return cnt;
 }
@@ -342,15 +342,13 @@ fn rare_pair(needle: const u8[:]) -> i64, i64 {
     var b: i64 = 1;
     if BYTE_RANK[needle[b]] < BYTE_RANK[needle[a]] { a = 1; b = 0; }
     let limit = min(needle.len, 255);
-    var i: i64 = 2;
-    while i < limit {
+    for i in 2..limit {
         if BYTE_RANK[needle[i]] < BYTE_RANK[needle[a]] {
             b = a;
             a = i;
         } else if needle[i] != needle[a] && BYTE_RANK[needle[i]] < BYTE_RANK[needle[b]] {
             b = i;
         }
-        i++;
     }
     return a, b;
 }
@@ -369,7 +367,7 @@ fn two_way_suffix(s: const u8[:], maximal: bool) -> i64, i64 {
     var period:    i64 = 1;
     var candidate: i64 = 1;
     var offset:    i64 = 0;
-    while candidate + offset < s.len {
+    while candidate + offset < n {
         let bi = best + offset;
         let ci = candidate + offset;
         guard bi >= 0 && bi < s.len && ci >= 0 && ci < s.len else { break; }
@@ -412,7 +410,7 @@ inline fn make_two_way(s: const u8[:]) -> TwoWay {
         let diff = s.len - critical;
         period = max(critical, diff);
     }
-    var bits: u64 = 0;
+    var bits = 0 as u64;
     let rest = if small && period >= 0 && period <= s.len { s[..period] } else { s };
     for byte in rest {
         bits |= (1 as u64) << (byte & 63);
@@ -454,7 +452,8 @@ fn find_two_way_scan(haystack: const u8[:], needle: const u8[:], two: const TwoW
         let window = haystack[pos..end];
         if i < nlen {
             i += 1;
-            while i >= 0 && i < nlen && i < window.len && needle[i] == window[i] { i += 1; }
+            let wlen = min(nlen, window.len);
+            while i >= 0 && i < wlen && needle[i] == window[i] { i += 1; }
         }
         if i < nlen {
             pos += i - two.critical + 1;
@@ -570,7 +569,7 @@ inline fn make_reverse_two_way(s: const u8[:]) -> TwoWay {
     if !small {
         period = max(crit_rev, rem_crit);
     }
-    var bits: u64 = 0;
+    var bits = 0 as u64;
     let rp = max<i64>(0, min(period, slen));
     let rest = if small { s[..rp] } else { s };
     for byte in rest {
@@ -596,7 +595,8 @@ inline fn rfind_match_left(window: const u8[:], needle: const u8[:], start_i: i6
 inline fn rfind_match_right(window: const u8[:], needle: const u8[:], start_j: i64, stop: i64) -> i64 {
     let limit = min(stop, min(needle.len, window.len));
     var j = max<i64>(start_j, 0);
-    while j >= 0 && j < limit && j < needle.len && j < window.len && needle[j] == window[j] {
+    while j >= 0 && j < limit {
+        guard j < needle.len && j < window.len && needle[j] == window[j] else { break; }
         j += 1;
     }
     return j;

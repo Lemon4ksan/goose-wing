@@ -124,8 +124,10 @@ fn ::try_push(arr: u8[>..]&, item: i64) -> bool {
     return true;
 }
 
-fn ::try_append<A, S>(arr: A&, slice: S) -> bool {
-    guard arr.len >= 0 && slice.len >= 0 && core::add_sat_i64(arr.len, slice.len) <= arr.cap else { return false; }
+checkfree fn ::try_append<A, S>(arr: A&, slice: S) -> bool {
+    guard arr.len >= 0 && arr.len <= arr.cap && slice.len >= 0 && slice.len <= arr.cap - arr.len else {
+        return false;
+    }
     arr.append(slice);
     return true;
 }
@@ -149,15 +151,18 @@ fn ::try_set(arr: u8[>..]&, slice: const u8[:]) -> bool {
 }
 
 // Shifts unconsumed wire bytes in `arr[consumed..arr.len]` to index `0..rem_len` in-place.
-fn compact_wire_buffer<B>(arr: B&, consumed: i64) {
+checkfree fn compact_wire_buffer<B>(arr: B&, consumed: i64) {
     guard consumed > 0 else { return; }
-    if consumed >= arr.len {
+    let n = arr.len;
+    if consumed >= n {
         arr.clear();
         return;
     }
-    let rem_len = arr.len - consumed;
+    let rem_len = n - consumed;
     for idx in rem_len {
-        arr[idx] = arr[consumed + idx];
+        let src = consumed + idx;
+        guard src >= 0 && src < n else { break; }
+        arr[idx] = arr[src];
     }
     arr.resize(rem_len);
 }

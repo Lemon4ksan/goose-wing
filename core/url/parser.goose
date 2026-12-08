@@ -85,6 +85,9 @@ fn split_url_path_query_hash(s: const u8[:]) -> UrlPathSplit {
         return UrlPathSplit { path: s[..first], query: s[first..], .. };
     }
     let h_pos = first + 1 + frag;
+    guard h_pos > first && h_pos < s.len else {
+        return UrlPathSplit { path: s[..first], query: s[first..], .. };
+    }
     return UrlPathSplit { path: s[..first], query: s[first..h_pos], hash: s[h_pos..], .. };
 }
 
@@ -100,6 +103,26 @@ fn copy_base_url_no_hash(out_url: Url&, base_url: const Url&) -> bool {
     out_url.search_end = base_url.search_end;
     out_url.is_special = base_url.is_special;
     return true;
+}
+
+inline fn append_url_query_and_hash(out_url: Url&, query: const u8[:], hash: const u8[:]) -> UrlParseError {
+    if query.len > 0 {
+        out_url.search_start = out_url.href.len as i32;
+        guard out_url.href.try_append(query) else {
+            out_url.valid = false;
+            return UrlParseError.InputTooLong;
+        }
+        out_url.search_end = out_url.href.len as i32;
+    }
+    if hash.len > 0 {
+        out_url.hash_start = out_url.href.len as i32;
+        guard out_url.href.try_append(hash) else {
+            out_url.valid = false;
+            return UrlParseError.InputTooLong;
+        }
+        out_url.hash_end = out_url.href.len as i32;
+    }
+    return UrlParseError.None;
 }
 
 // Parses an opaque path URL (such as mailto:user@example.com).
@@ -125,16 +148,8 @@ fn parse_opaque_path_url(
     out_url.href.append(parts.path);
     out_url.pathname_end = out_url.href.len as i32;
 
-    if parts.query.len > 0 {
-        out_url.search_start = out_url.href.len as i32;
-        out_url.href.append(parts.query);
-        out_url.search_end = out_url.href.len as i32;
-    }
-    if parts.hash.len > 0 {
-        out_url.hash_start = out_url.href.len as i32;
-        out_url.href.append(parts.hash);
-        out_url.hash_end = out_url.href.len as i32;
-    }
+    let qh_err = append_url_query_and_hash(out_url, parts.query, parts.hash);
+    guard qh_err == UrlParseError.None else { return qh_err; }
     out_url.valid = true;
     return UrlParseError.None;
 }
@@ -174,13 +189,8 @@ fn parse_url_scheme_delimiter(input_bytes: const u8[:]) -> i64, bool {
         return -1, true;
     }
     let scheme_cand = input_bytes[..delim_pos];
-    guard is_ascii_alpha(scheme_cand[0]) else {
+    guard is_valid_scheme_slice(scheme_cand) else {
         return -1, false;
-    }
-    for char_byte in scheme_cand[1..] {
-        if !is_ascii_alphanumeric(char_byte) && char_byte != '+' && char_byte != '-' && char_byte != '.' {
-            return -1, false;
-        }
     }
     return delim_pos, true;
 }
@@ -214,7 +224,7 @@ fn parse_file_scheme_trimmed(
     base_url:    const Url&,
     has_base:    bool,
 ) -> UrlParseError {
-    if slash_count >= 2 {
+    if slash_count >= 2 && remainder.len >= 2 {
         return parse_absolute_authority_url(out_url, "file", true, remainder[2..]);
     }
     if has_base && scheme(base_url) == "file" {
@@ -253,14 +263,14 @@ fn parse_url_special_trimmed(
         // 3+ slashes in special scheme (e.g. https:///path or https:////evil.com) denote an empty authority.
         return UrlParseError.MissingHost;
     }
-    if slash_count == 2 {
+    if slash_count == 2 && remainder.len >= 2 {
         return parse_absolute_authority_url(out_url, scheme_slice, true, remainder[2..]);
     }
     if colon_idx > 0 {
         if has_base && scheme_slice == scheme(base_url) {
             return resolve_relative_path_against_base(out_url, base_url, remainder);
         }
-        if slash_count < remainder.len {
+        if slash_count >= 0 && slash_count < remainder.len {
             return parse_absolute_authority_url(out_url, scheme_slice, true, remainder[slash_count..]);
         }
         return UrlParseError.MissingHost;
@@ -285,7 +295,7 @@ fn parse_url_nonspecial_trimmed(
     base_url:     const Url&,
     has_base:     bool,
 ) -> UrlParseError {
-    if slash_count >= 2 {
+    if slash_count >= 2 && remainder.len >= 2 {
         return parse_absolute_authority_url(out_url, scheme_slice, false, remainder[2..]);
     }
     if colon_idx > 0 && slash_count == 1 {
@@ -327,11 +337,15 @@ fn parse_url_trimmed(
 
     if colon_idx > 0 {
         // Explicit scheme present
-        guard colon_idx < input_bytes.len && scheme_str.try_set(input_bytes[..colon_idx]) else {
+        let next = colon_idx + 1;
+        guard colon_idx < input_bytes.len && next > 0 && next <= input_bytes.len else {
             return UrlParseError.InvalidScheme;
         }
+        guard scheme_str.try_set(input_bytes[..colon_idx]) else {
+            return UrlParseError.InvalidScheme;
+        }
+        remainder = input_bytes[next..];
         to_lower(scheme_str[..]);
-        remainder = input_bytes[colon_idx + 1..];
     } else {
         // Relative URL: requires base
         guard has_base else {
@@ -681,28 +695,53 @@ fn parse_optional_port(port_str: const u8[:], port_out: i32&) -> UrlParseError {
     return UrlParseError.None;
 }
 
-fn resolve_bracketed_ipv6_host(view: UrlView&, host_port_slice: const u8[:]) -> UrlParseError {
-    let close_bracket = index_of_byte(host_port_slice, ']');
-    guard close_bracket > 0 && close_bracket < host_port_slice.len else {
-        return UrlParseError.InvalidIpv6;
-    }
+struct BracketedIpv6 {
+    err:           UrlParseError = UrlParseError.None,
+    bracket_slice: const u8[:]   = "",
+    after_bracket: const u8[:]   = "",
+    zone_id:       const u8[:]   = "",
+    has_pct:       bool          = false,
+}
 
-    let inside_brackets = host_port_slice[1..close_bracket];
-    let after_bracket = host_port_slice[close_bracket + 1..];
-    var dummy_comp: u8[..64] = [];
-    let addr_to_check, zone_id, has_pct = split_once(inside_brackets, "%25");
-    guard parse_and_compress_ipv6(addr_to_check, dummy_comp) else {
-        return UrlParseError.InvalidIpv6;
+// Parses and validates a bracketed IPv6 host literal with optional `%25` zone ID.
+//
+// Example:
+//   host_port = "[fe80::1%25eth0]:8080"
+//   returns: BracketedIpv6 with compressed_ipv6 = "fe80::1", after_bracket = ":8080", zone_id = "eth0"
+inline fn parse_bracketed_ipv6_checked(
+    host_port:       const u8[:],
+    compressed_ipv6: u8[..64]&,
+) -> BracketedIpv6 {
+    let close_bracket = index_of_byte(host_port, ']');
+    guard close_bracket > 0 && close_bracket < host_port.len else {
+        return BracketedIpv6 { err: UrlParseError.InvalidIpv6, .. };
     }
-    if has_pct {
-        guard validate_zone_id(zone_id) && is_scoped_ipv6_for_zone_id(dummy_comp[..]) else {
-            return UrlParseError.InvalidIpv6;
+    let addr_to_parse, z, pct = split_once(host_port[1..close_bracket], "%25");
+    guard parse_and_compress_ipv6(addr_to_parse, compressed_ipv6) else {
+        return BracketedIpv6 { err: UrlParseError.InvalidIpv6, .. };
+    }
+    if pct {
+        guard validate_zone_id(z) && is_scoped_ipv6_for_zone_id(compressed_ipv6[..]) else {
+            return BracketedIpv6 { err: UrlParseError.InvalidIpv6, .. };
         }
     }
+    return BracketedIpv6 {
+        err:           UrlParseError.None,
+        bracket_slice: host_port[..close_bracket + 1],
+        after_bracket: host_port[close_bracket + 1..],
+        zone_id:       z,
+        has_pct:       pct,
+    };
+}
 
-    view.host = host_port_slice[..close_bracket + 1];
-    guard after_bracket.len > 0 else { return UrlParseError.None; }
-    let port_str, has_colon = strip_prefix(after_bracket, ":");
+fn resolve_bracketed_ipv6_host(view: UrlView&, host_port_slice: const u8[:]) -> UrlParseError {
+    var dummy_comp: u8[..64] = [];
+    let parsed = parse_bracketed_ipv6_checked(host_port_slice, dummy_comp);
+    guard parsed.err == UrlParseError.None else { return parsed.err; }
+
+    view.host = parsed.bracket_slice;
+    guard parsed.after_bracket.len > 0 else { return UrlParseError.None; }
+    let port_str, has_colon = strip_prefix(parsed.after_bracket, ":");
     guard has_colon else { return UrlParseError.InvalidHost; }
     guard !eq_ascii_fold(view.scheme, "file") else { return UrlParseError.InvalidPort; }
     return parse_optional_port(port_str, view.port);
@@ -883,35 +922,21 @@ fn resolve_bracketed_ipv6<B>(
     host_out:  B&,
     port_out:  i32&,
 ) -> UrlParseError {
-    let close_bracket = index_of_byte(host_port, ']');
-    guard close_bracket > 0 && close_bracket < host_port.len else {
-        return UrlParseError.InvalidIpv6;
-    }
-
-    let ipv6_body = host_port[1..close_bracket];
-    let after_bracket = host_port[close_bracket + 1..];
     var compressed_ipv6: u8[..64] = [];
-    let addr_to_parse, zone_id, has_pct = split_once(ipv6_body, "%25");
-    guard parse_and_compress_ipv6(addr_to_parse, compressed_ipv6) else {
-        return UrlParseError.InvalidIpv6;
-    }
-    if has_pct {
-        guard validate_zone_id(zone_id) && is_scoped_ipv6_for_zone_id(compressed_ipv6[..]) else {
-            return UrlParseError.InvalidIpv6;
-        }
-    }
+    let parsed = parse_bracketed_ipv6_checked(host_port, compressed_ipv6);
+    guard parsed.err == UrlParseError.None else { return parsed.err; }
 
     let wrote_ok = host_out.try_push('[') &&
         host_out.try_append(compressed_ipv6[..]) &&
-        (!has_pct || (host_out.try_append("%25") && host_out.try_append(zone_id))) &&
+        (!parsed.has_pct || (host_out.try_append("%25") && host_out.try_append(parsed.zone_id))) &&
         host_out.try_push(']');
     guard wrote_ok else {
         host_out.clear();
         return UrlParseError.InvalidHost;
     }
 
-    guard after_bracket.len > 0 else { return UrlParseError.None; }
-    let port_str, has_colon = strip_prefix(after_bracket, ":");
+    guard parsed.after_bracket.len > 0 else { return UrlParseError.None; }
+    let port_str, has_colon = strip_prefix(parsed.after_bracket, ":");
     let port_err = if has_colon {
         parse_optional_port(port_str, port_out)
     } else {
@@ -1170,25 +1195,7 @@ fn append_canonical_path_and_query(out_url: Url&, is_spec: bool, path_and_beyond
         return path_err;
     }
     out_url.pathname_end = out_url.href.len as i32;
-
-    if parts.query.len > 0 {
-        out_url.search_start = out_url.href.len as i32;
-        guard out_url.href.try_append(parts.query) else {
-            out_url.valid = false;
-            return UrlParseError.InputTooLong;
-        }
-        out_url.search_end = out_url.href.len as i32;
-    }
-
-    if parts.hash.len > 0 {
-        out_url.hash_start = out_url.href.len as i32;
-        guard out_url.href.try_append(parts.hash) else {
-            out_url.valid = false;
-            return UrlParseError.InputTooLong;
-        }
-        out_url.hash_end = out_url.href.len as i32;
-    }
-    return UrlParseError.None;
+    return append_url_query_and_hash(out_url, parts.query, parts.hash);
 }
 
 fn copy_base_authority_offsets(out_url: Url&, base_url: const Url&) {
@@ -1229,23 +1236,14 @@ fn resolve_relative_query_and_hash(
     out_url.pathname_end = base_url.pathname_end;
 
     let hash_pos = index_of_byte(rel_input, '#');
-    let q_end = if hash_pos >= 0 && hash_pos < rel_input.len { hash_pos } else { rel_input.len };
-
-    out_url.search_start = out_url.href.len as i32;
-    guard out_url.href.try_append(rel_input[..q_end]) else {
-        out_url.valid = false;
-        return UrlParseError.InputTooLong;
-    }
-    out_url.search_end = out_url.href.len as i32;
-
+    var q_part: const u8[:] = rel_input;
+    var h_part: const u8[:] = rel_input[..0];
     if hash_pos >= 0 && hash_pos < rel_input.len {
-        out_url.hash_start = out_url.href.len as i32;
-        guard out_url.href.try_append(rel_input[hash_pos..]) else {
-            out_url.valid = false;
-            return UrlParseError.InputTooLong;
-        }
-        out_url.hash_end = out_url.href.len as i32;
+        q_part = rel_input[..hash_pos];
+        h_part = rel_input[hash_pos..];
     }
+    let qh_err = append_url_query_and_hash(out_url, q_part, h_part);
+    guard qh_err == UrlParseError.None else { return qh_err; }
 
     out_url.valid = true;
     return UrlParseError.None;

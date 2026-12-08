@@ -77,24 +77,29 @@ inline fn has_domain_suffix(domain: const u8[:], suffix: const u8[:]) -> bool {
     return domain == suffix || ends_with_dot_suffix(domain, suffix);
 }
 
+// Extracts the eTLD+1 label slice for `domain` given a matched suffix of length `base_len`.
+//
+// Example:
+//   domain = "sub.example.co.uk", base_len = 5
+//   returns: "example.co.uk", ok = true
+fn extract_plus_one_label(domain: const u8[:], base_len: i64) -> const u8[:], bool {
+    let sep = domain.len - base_len - 1;
+    guard base_len >= 0 && sep >= 0 && sep < domain.len && domain[sep] == '.' else {
+        return domain, false;
+    }
+    let dot_before = last_index_of_byte(domain[..sep], '.');
+    let start = if dot_before >= 0 && dot_before < sep { dot_before + 1 } else { 0 };
+    return domain[start..], true;
+}
+
 // Extracts a wildcard-matched domain suffix (e.g. for *.ck or *.kawasaki.jp).
 //
 // Example:
 //   domain = "foo.bar.kawasaki.jp", base_rule = "kawasaki.jp"
 //   appends: "bar.kawasaki.jp"
 fn extract_wildcard_suffix<B>(domain: const u8[:], base_rule: const u8[:], out: B&) -> bool {
-    let base_len = base_rule.len;
-    if domain.len > base_len && domain[domain.len - base_len - 1] == '.' {
-        let prefix = domain[..sub_sat_i64(sub_sat_i64(domain.len, base_len), 1)];
-        let dot_before = last_index_of_byte(prefix, '.');
-        let start = max(0, dot_before + 1);
-        guard out.try_append(domain[start..]) else {
-            out.clear();
-            return false;
-        }
-        return true;
-    }
-    guard out.try_append(domain) else {
+    let label, _ = extract_plus_one_label(domain, base_rule.len);
+    guard out.try_append(label) else {
         out.clear();
         return false;
     }
@@ -201,8 +206,9 @@ fn find_trailing_dot_positions(
     second_last_dot: i64&,
     third_last_dot:  i64&,
 ) {
-    for i in str_val.len {
-        let idx = str_val.len - 1 - i;
+    var idx = str_val.len;
+    while idx > 0 {
+        idx -= 1;
         if str_val[idx] == '.' {
             if last_dot < 0 {
                 last_dot = idx;
@@ -245,18 +251,30 @@ const KNOWN_ONE_LEVEL_SUFFIXES: const u8[:][54] = [
 
 fn is_known_two_level_suffix(domain_suffix: const u8[:]) -> bool {
     guard domain_suffix.len >= 5 && domain_suffix.len <= 8 else { return false; }
-    for s in KNOWN_TWO_LEVEL_SUFFIXES {
-        if s.len == domain_suffix.len && s == domain_suffix { return true; }
+    for &s in KNOWN_TWO_LEVEL_SUFFIXES {
+        if s == domain_suffix { return true; }
     }
     return false;
 }
 
 fn is_known_one_level_suffix(domain_suffix: const u8[:]) -> bool {
     guard domain_suffix.len >= 2 && domain_suffix.len <= 6 else { return false; }
-    for s in KNOWN_ONE_LEVEL_SUFFIXES {
-        if s.len == domain_suffix.len && s == domain_suffix { return true; }
+    for &s in KNOWN_ONE_LEVEL_SUFFIXES {
+        if s == domain_suffix { return true; }
     }
     return false;
+}
+
+inline fn tail_after_dot(domain: const u8[:], dot: i64) -> const u8[:] {
+    return if dot >= 0 && dot < domain.len { domain[dot + 1..] } else { domain };
+}
+
+inline fn match_psl_slice<B>(s: const u8[:], out: B&) -> PslMatch {
+    guard out.try_append(s) else {
+        out.clear();
+        return PslMatch.Overflow;
+    }
+    return PslMatch.Matched;
 }
 
 fn check_known_explicit_suffix<B>(domain: const u8[:], out: B&, is_icann: bool&) -> PslMatch {
@@ -265,41 +283,25 @@ fn check_known_explicit_suffix<B>(domain: const u8[:], out: B&, is_icann: bool&)
     var dot1 = -1;
     find_trailing_dot_positions(domain, dot1, dot2, dot3);
 
-    let tail3 = if dot3 >= 0 { domain[dot3 + 1..] } else { domain };
+    let tail3 = tail_after_dot(domain, dot3);
     if is_known_three_level_suffix(tail3, is_icann) {
-        guard out.try_append(tail3) else {
-            out.clear();
-            return PslMatch.Overflow;
-        }
-        return PslMatch.Matched;
+        return match_psl_slice(tail3, out);
     }
 
-    let tail2 = if dot2 >= 0 { domain[dot2 + 1..] } else { domain };
+    let tail2 = tail_after_dot(domain, dot2);
     if is_known_two_level_suffix(tail2) {
-        guard out.try_append(tail2) else {
-            out.clear();
-            return PslMatch.Overflow;
-        }
         is_icann = true;
-        return PslMatch.Matched;
+        return match_psl_slice(tail2, out);
     }
     if is_known_private_two_level_suffix(tail2) {
-        guard out.try_append(tail2) else {
-            out.clear();
-            return PslMatch.Overflow;
-        }
         is_icann = false;
-        return PslMatch.Matched;
+        return match_psl_slice(tail2, out);
     }
 
-    let tail1 = if dot1 >= 0 { domain[dot1 + 1..] } else { domain };
+    let tail1 = tail_after_dot(domain, dot1);
     if is_known_one_level_suffix(tail1) {
-        guard out.try_append(tail1) else {
-            out.clear();
-            return PslMatch.Overflow;
-        }
         is_icann = true;
-        return PslMatch.Matched;
+        return match_psl_slice(tail1, out);
     }
 
     out.clear();
@@ -332,7 +334,11 @@ fn compute_public_suffix<B>(clean_domain: const u8[:], out: B&) -> bool {
     }
 
     let last_dot_idx = last_index_of_byte(norm_domain, '.');
-    let fallback = if last_dot_idx >= 0 { norm_domain[last_dot_idx + 1..] } else { norm_domain };
+    let fallback = if last_dot_idx >= 0 && last_dot_idx < norm_domain.len {
+        norm_domain[last_dot_idx + 1..]
+    } else {
+        norm_domain
+    };
     guard out.try_append(fallback) else {
         out.clear();
         return false;
@@ -374,12 +380,9 @@ fn extract_etld_plus_one<B>(host: const u8[:], out: B&) {
     compute_public_suffix(clean_host, suffix);
     guard suffix.len > 0 && !eq_ascii_fold(clean_host, suffix[..]) else { return; }
 
-    let suffix_len = suffix.len;
-    if clean_host.len > suffix_len && clean_host[clean_host.len - suffix_len - 1] == '.' {
-        let prefix = clean_host[..sub_sat_i64(sub_sat_i64(clean_host.len, suffix_len), 1)];
-        let last_dot_in_prefix = last_index_of_byte(prefix, '.');
-        let start_pos = max(0, last_dot_in_prefix + 1);
-        let _ = out.try_append(clean_host[start_pos..]);
+    let label, ok_lbl = extract_plus_one_label(clean_host, suffix.len);
+    if ok_lbl {
+        let _ = out.try_append(label);
         to_lower(out[..]);
     }
 }
@@ -411,7 +414,7 @@ inline fn append_origin_host_bracketed<B>(raw_host: const u8[:], out: B&) -> boo
     strip_ipv6_zone_id(raw_host, clean_host);
     let host_str = clean_host[..];
     let needs_brackets = contains_byte(host_str, ':')
-        && (host_str.len < 2 || host_str[0] != '[' || host_str[sub_sat_i64(host_str.len, 1)] != ']');
+        && (host_str.len < 2 || host_str[0] != '[' || host_str[host_str.len - 1] != ']');
     if needs_brackets {
         return out.try_push('[') && out.try_append(host_str) && out.try_push(']');
     }

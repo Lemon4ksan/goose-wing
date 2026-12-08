@@ -34,14 +34,7 @@ checkfree inline fn push_digit_pair(digits: u8[24]&, count: i64&, r: i64) -> boo
     return true;
 }
 
-// Formats an unsigned 64-bit integer in decimal notation into appendable buffer out.
-// Accelerates integer formatting via 2-digit lookup table without dynamic allocations.
-fn format_u64_dec<B>(val: u64, out: B&) {
-    guard val > 0 else {
-        out.push('0');
-        return;
-    }
-    var digits: u8[24] = [0; 24];
+inline fn u64_dec_digits_rev(val: u64, digits: u8[24]&) -> i64 {
     var count = 0;
     var v = val;
     while v >= 100 && count <= 20 {
@@ -51,12 +44,23 @@ fn format_u64_dec<B>(val: u64, out: B&) {
         guard push_digit_pair(digits, count, r) else { break; }
     }
     if v < 10 {
-        guard count >= 0 && count < 24 else { return; }
-        digits[count] = ('0' + (v as u8));
-        count += 1;
-    } else {
-        guard push_digit_pair(digits, count, v as i64) else { return; }
+        guard count >= 0 && count < 24 else { return 0; }
+        digits[count] = '0' + (v as u8);
+        return count + 1;
     }
+    guard push_digit_pair(digits, count, v as i64) else { return 0; }
+    return count;
+}
+
+// Formats an unsigned 64-bit integer in decimal notation into appendable buffer out.
+// Accelerates integer formatting via 2-digit lookup table without dynamic allocations.
+fn format_u64_dec<B>(val: u64, out: B&) {
+    guard val > 0 else {
+        out.push('0');
+        return;
+    }
+    var digits: u8[24] = [0; 24];
+    let count = u64_dec_digits_rev(val, digits);
     var left = 0;
     var right = min(count - 1, 23);
     while left >= 0 && left < right {
@@ -66,9 +70,8 @@ fn format_u64_dec<B>(val: u64, out: B&) {
         left++;
         right--;
     }
-    let n = count;
-    guard n >= 0 && n <= 24 else { return; }
-    out.append(digits[..n]);
+    guard count > 0 && count <= 24 else { return; }
+    out.append(digits[..count]);
 }
 
 // Formats a signed 64-bit integer in decimal notation into appendable buffer out.
@@ -90,19 +93,13 @@ fn format_u32_dec<B>(val: u32, out: B&) {
     format_u64_dec(val as! u64, out);
 }
 
-// Formats an unsigned 64-bit integer in hexadecimal notation into appendable buffer out.
-// If uppercase is true, uses '0'..'9','A'..'F'; otherwise '0'..'9','a'..'f'.
-fn format_u64_hex<B>(val: u64, out: B&, uppercase: bool = false) {
-    guard val > 0 else {
-        out.push('0');
-        return;
-    }
-    let hex_chars: const u8[16] = if uppercase {
-        ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']
-    } else {
-        ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
-    };
-    var digits: u8[16] = [0; 16];
+const HEX_DIGITS_CASE: const u8[16][2] = [
+    ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'],
+    ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'],
+];
+
+inline fn u64_hex_digits_rev(val: u64, digits: u8[16]&, uppercase: bool) -> i64 {
+    let hex_chars = HEX_DIGITS_CASE[if uppercase { 1 } else { 0 }];
     var count = 0;
     var v = val;
     while v > 0 && count < 16 {
@@ -112,6 +109,18 @@ fn format_u64_hex<B>(val: u64, out: B&, uppercase: bool = false) {
         v = v >> 4;
         count++;
     }
+    return count;
+}
+
+// Formats an unsigned 64-bit integer in hexadecimal notation into appendable buffer out.
+// If uppercase is true, uses '0'..'9','A'..'F'; otherwise '0'..'9','a'..'f'.
+fn format_u64_hex<B>(val: u64, out: B&, uppercase: bool = false) {
+    guard val > 0 else {
+        out.push('0');
+        return;
+    }
+    var digits: u8[16] = [0; 16];
+    let count = u64_hex_digits_rev(val, digits, uppercase);
     guard count >= 0 && count <= 16 else { return; }
     var j = count - 1;
     while j >= 0 && j < 16 {
@@ -127,11 +136,7 @@ fn format_u32_hex<B>(val: u32, out: B&, uppercase: bool = false) {
 
 // Formats an unsigned byte as exactly two hexadecimal characters into appendable buffer out.
 fn format_u8_hex<B>(val: u8, out: B&, uppercase: bool = false) {
-    let hex_chars: const u8[16] = if uppercase {
-        ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']
-    } else {
-        ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
-    };
+    let hex_chars = HEX_DIGITS_CASE[if uppercase { 1 } else { 0 }];
     let hi = ((val >> 4) & 0x0F) as! i64;
     let lo = (val & 0x0F) as! i64;
     guard hi >= 0 && hi < 16 && lo >= 0 && lo < 16 else { return; }
@@ -142,21 +147,8 @@ fn format_u8_hex<B>(val: u8, out: B&, uppercase: bool = false) {
 // Formats an unsigned 64-bit integer with leading zero padding to fixed width.
 fn format_u64_hex_fixed<B>(val: u64, width: i64, out: B&, uppercase: bool = false) {
     guard width > 0 else { return; }
-    let hex_chars: const u8[16] = if uppercase {
-        ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']
-    } else {
-        ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
-    };
     var digits: u8[16] = [0; 16];
-    var count = 0;
-    var v = val;
-    while v > 0 && count < 16 {
-        let hex_idx = (v & 0x0F) as! i64;
-        guard hex_idx >= 0 && hex_idx < 16 else { break; }
-        digits[count] = hex_chars[hex_idx];
-        v = v >> 4;
-        count++;
-    }
+    let count = u64_hex_digits_rev(val, digits, uppercase);
     let pad_count = max(0, width - count);
     for _ in pad_count {
         out.push('0');
@@ -179,28 +171,13 @@ fn fast_u64toa(val: u64, dst: u8[:]) -> i64 {
         return 1;
     }
     var digits: u8[24] = [0; 24];
-    var count:  i64    = 0;
-    var v = val;
-    while v >= 100 && count <= 20 {
-        let q = v / 100;
-        let r = (v - q * 100) as i64;
-        v = q;
-        guard push_digit_pair(digits, count, r) else { break; }
-    }
-    if v < 10 {
-        guard count >= 0 && count < 24 else { return 0; }
-        digits[count] = '0' + (v as u8);
-        count += 1;
-    } else {
-        guard push_digit_pair(digits, count, v as i64) else { return 0; }
-    }
+    let count = u64_dec_digits_rev(val, digits);
     guard count > 0 && count <= 24 && count <= dst.len else { return 0; }
     var j = count - 1;
-    var k: i64 = 0;
-    while j >= 0 && j < 24 && k >= 0 && k < dst.len {
+    for k in count {
+        guard j >= 0 && j < 24 else { break; }
         dst[k] = digits[j];
         j -= 1;
-        k += 1;
     }
     return count;
 }

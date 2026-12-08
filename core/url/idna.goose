@@ -62,11 +62,10 @@ inline fn has_valid_punycode_hyphens(cps: const u32[:], check_ext: bool) -> bool
 }
 
 fn punycode_extract_codepoints(utf8_label: const u8[:], cps: u32[..63]&, has_non_ascii: bool&) -> bool {
-    var idx: i64 = 0;
-    let total = utf8_label.len;
-    while idx < total {
-        let cp, sz, ok = decode_utf8(utf8_label[idx..]);
-        guard ok && sz > 0 else { return false; }
+    var rem = utf8_label;
+    while rem.len > 0 {
+        let cp, sz, ok = decode_utf8(rem);
+        guard ok && sz > 0 && sz <= rem.len else { return false; }
         var norm_cp = cp as u32;
         if norm_cp < 0x80 {
             let b = norm_cp as u8;
@@ -77,7 +76,7 @@ fn punycode_extract_codepoints(utf8_label: const u8[:], cps: u32[..63]&, has_non
             has_non_ascii = true;
         }
         guard cps.try_push(norm_cp) else { return false; }
-        idx += sz;
+        rem = rem[sz..];
     }
     return has_valid_punycode_hyphens(cps[..], has_non_ascii);
 }
@@ -183,16 +182,6 @@ fn punycode_encode_label(utf8_label: const u8[:], out_ace: u8[..63]&) -> bool {
     return true;
 }
 
-// Scans forward in `domain` from `start` to the next '.' delimiter (or `domain.len`).
-//
-// Example:
-//   domain = "www.ck", start = 0 -> returns 3
-fn scan_domain_label_end(domain: const u8[:], start: i64) -> i64 {
-    guard start >= 0 && start <= domain.len else { return domain.len; }
-    let rel = index_of_byte(domain[start..], '.');
-    return if rel >= 0 { start + rel } else { domain.len };
-}
-
 // Normalizes a UTF-8 or ASCII domain into lowercase Punycode/ACE (`xn--...`) labels (RFC 3492).
 //
 // Example:
@@ -206,19 +195,19 @@ fn punycode_encode_domain(utf8_domain: const u8[:], out_ace: u8[..256]&) -> bool
     guard total > 0 && total <= 253 && validate_utf8(utf8_domain) else { return false; }
     guard utf8_domain[0] != '.' && utf8_domain[total - 1] != '.' else { return false; }
     guard !is_ip_address_literal(utf8_domain) else { return false; }
-    var start: i64 = 0;
-    while start < total {
-        let dot = scan_domain_label_end(utf8_domain, start);
-        guard dot > start else { return false; }
+    var rem = utf8_domain;
+    while rem.len > 0 {
+        let label, tail, _ = rem.split_once_byte('.');
+        guard label.len > 0 else { return false; }
         var label_ace: u8[..63] = [];
-        guard punycode_encode_label(utf8_domain[start..dot], label_ace) else { return false; }
+        guard punycode_encode_label(label, label_ace) else { return false; }
         if out_ace.len > 0 {
             guard out_ace.try_push('.') else { return false; }
         }
         guard out_ace.try_append(label_ace[..]) else { return false; }
-        start = dot + 1;
+        rem = tail;
     }
-    guard out_ace.len > 0 && out_ace.len <= 253 else { return false; }
+    guard out_ace.len <= 253 else { return false; }
     committed = true;
     return true;
 }
@@ -385,15 +374,11 @@ fn validate_punycode_label(label: const u8[:]) -> bool {
 fn validate_idna_domain_bounds(domain: const u8[:]) -> bool {
     let total = domain.len;
     guard total > 0 && total <= 253 && domain[total - 1] != '.' else { return false; }
-    var start: i64 = 0;
-    while start < total {
-        let dot_pos = scan_domain_label_end(domain, start);
-        guard dot_pos > start && dot_pos <= total &&
-              validate_punycode_label(domain[start..dot_pos]) else {
-            return false;
-        }
-        if dot_pos == total { break; }
-        start = dot_pos + 1;
+    var rem = domain;
+    while rem.len > 0 {
+        let label, tail, _ = rem.split_once_byte('.');
+        guard label.len > 0 && validate_punycode_label(label) else { return false; }
+        rem = tail;
     }
     return true;
 }
@@ -403,19 +388,5 @@ fn validate_idna_domain_bounds(domain: const u8[:]) -> bool {
 fn validate_host_punycode_labels(host_str: const u8[:]) -> bool {
     if host_str.len == 0 { return true; }
     let trimmed, _ = strip_suffix(host_str, ".");
-    let total = trimmed.len;
-    guard total > 0 && total <= 253 else { return false; }
-
-    var start: i64 = 0;
-    while start < total {
-        let dot_pos = scan_domain_label_end(trimmed, start);
-        guard dot_pos > start && dot_pos <= total &&
-              validate_punycode_label(trimmed[start..dot_pos]) else {
-            return false;
-        }
-        if dot_pos == total { break; }
-        start = dot_pos + 1;
-        guard start < total else { return false; }
-    }
-    return true;
+    return validate_idna_domain_bounds(trimmed);
 }
