@@ -305,6 +305,15 @@ fn normalize_native_server_name(raw_name: const u8[:]) -> const u8[:], bool, boo
     return name, core::is_ip_address_literal(name), true;
 }
 
+inline fn pack_flag_bits(conds: const bool[:], masks: const i32[:]) -> i32 {
+    let n = min(conds.len, masks.len);
+    var flags: i32 = 0;
+    for i in n {
+        if conds[i] { flags |= masks[i]; }
+    }
+    return flags;
+}
+
 // Packs peer verification, OS root-store, session-ticket, ALPN-match, and PQ flags for `wing_tls_backend_open`.
 //
 // Example:
@@ -312,28 +321,15 @@ fn normalize_native_server_name(raw_name: const u8[:]) -> const u8[:], bool, boo
 //   returns: 6 (NATIVE_FLAG_NO_SYSTEM_ROOTS | NATIVE_FLAG_NO_SESSION_TICKETS)
 inline fn pack_native_verify_flags(cfg: const tls::TlsBackendConfig&, is_ip_literal: bool) -> i32 {
     let conds: bool[7] = [
-        cfg.insecure_skip_verify,
-        !cfg.use_system_roots,
-        !cfg.enable_session_tickets,
-        cfg.require_alpn_match,
-        cfg.require_client_cert,
-        is_ip_literal,
-        cfg.enable_pq_hybrid,
+        cfg.insecure_skip_verify, !cfg.use_system_roots, !cfg.enable_session_tickets,
+        cfg.require_alpn_match, cfg.require_client_cert, is_ip_literal, cfg.enable_pq_hybrid,
     ];
     let masks: i32[7] = [
-        NATIVE_FLAG_INSECURE_SKIP_VERIFY,
-        NATIVE_FLAG_NO_SYSTEM_ROOTS,
-        NATIVE_FLAG_NO_SESSION_TICKETS,
-        NATIVE_FLAG_REQUIRE_ALPN_MATCH,
-        NATIVE_FLAG_REQUIRE_CLIENT_CERT,
-        NATIVE_FLAG_SERVER_IS_IP_LITERAL,
-        NATIVE_FLAG_ENABLE_PQ_HYBRID,
+        NATIVE_FLAG_INSECURE_SKIP_VERIFY, NATIVE_FLAG_NO_SYSTEM_ROOTS, NATIVE_FLAG_NO_SESSION_TICKETS,
+        NATIVE_FLAG_REQUIRE_ALPN_MATCH, NATIVE_FLAG_REQUIRE_CLIENT_CERT,
+        NATIVE_FLAG_SERVER_IS_IP_LITERAL, NATIVE_FLAG_ENABLE_PQ_HYBRID,
     ];
-    var flags: i32 = 0;
-    for i in 7 {
-        if conds[i] { flags = flags | masks[i]; }
-    }
-    return flags;
+    return pack_flag_bits(conds[..], masks[..]);
 }
 
 // Packs shared server context option flags for `wing_tls_server_ctx_create`.
@@ -343,24 +339,14 @@ inline fn pack_native_verify_flags(cfg: const tls::TlsBackendConfig&, is_ip_lite
 //   returns: 136 (NATIVE_FLAG_REQUIRE_ALPN_MATCH | NATIVE_FLAG_STRICT_SNI)
 inline fn pack_server_ctx_flags(cfg: const tls::TlsServerCtxConfig&) -> i32 {
     let conds: bool[5] = [
-        !cfg.enable_session_tickets,
-        cfg.require_alpn_match,
-        cfg.require_client_cert,
-        cfg.enable_pq_hybrid,
-        cfg.strict_sni,
+        !cfg.enable_session_tickets, cfg.require_alpn_match, cfg.require_client_cert,
+        cfg.enable_pq_hybrid, cfg.strict_sni,
     ];
     let masks: i32[5] = [
-        NATIVE_FLAG_NO_SESSION_TICKETS,
-        NATIVE_FLAG_REQUIRE_ALPN_MATCH,
-        NATIVE_FLAG_REQUIRE_CLIENT_CERT,
-        NATIVE_FLAG_ENABLE_PQ_HYBRID,
-        NATIVE_FLAG_STRICT_SNI,
+        NATIVE_FLAG_NO_SESSION_TICKETS, NATIVE_FLAG_REQUIRE_ALPN_MATCH, NATIVE_FLAG_REQUIRE_CLIENT_CERT,
+        NATIVE_FLAG_ENABLE_PQ_HYBRID, NATIVE_FLAG_STRICT_SNI,
     ];
-    var flags: i32 = 0;
-    for i in 5 {
-        if conds[i] { flags = flags | masks[i]; }
-    }
-    return flags;
+    return pack_flag_bits(conds[..], masks[..]);
 }
 
 // Packs shared client context option flags for `wing_tls_client_ctx_create`.
@@ -370,20 +356,11 @@ inline fn pack_server_ctx_flags(cfg: const tls::TlsServerCtxConfig&) -> i32 {
 //   returns: 3 (NATIVE_FLAG_INSECURE_SKIP_VERIFY | NATIVE_FLAG_NO_SYSTEM_ROOTS)
 inline fn pack_client_ctx_flags(cfg: const tls::TlsClientCtxConfig&) -> i32 {
     let conds: bool[4] = [
-        cfg.insecure_skip_verify,
-        !cfg.use_system_roots,
-        !cfg.enable_session_cache,
-        cfg.enable_pq_hybrid,
+        cfg.insecure_skip_verify, !cfg.use_system_roots, !cfg.enable_session_cache, cfg.enable_pq_hybrid,
     ];
     let masks: i32[4] = [
-        NATIVE_FLAG_INSECURE_SKIP_VERIFY,
-        NATIVE_FLAG_NO_SYSTEM_ROOTS,
-        NATIVE_FLAG_NO_SESSION_CACHE,
-        NATIVE_FLAG_ENABLE_PQ_HYBRID,
+        NATIVE_FLAG_INSECURE_SKIP_VERIFY, NATIVE_FLAG_NO_SYSTEM_ROOTS,
+        NATIVE_FLAG_NO_SESSION_CACHE, NATIVE_FLAG_ENABLE_PQ_HYBRID,
     ];
-    var flags: i32 = 0;
-    for i in 4 {
-        if conds[i] { flags = flags | masks[i]; }
-    }
-    return flags;
+    return pack_flag_bits(conds[..], masks[..]);
 }

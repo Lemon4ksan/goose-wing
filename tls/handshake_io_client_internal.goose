@@ -49,12 +49,12 @@ fn parse_server_cert_chain_tail(
     chain_parsed:  tls::ParsedCert[..8]&,
     verify_slices: (const u8[:])[..8]&,
 ) -> bool {
-    var idx: i64 = 1;
-    while idx < parse_limit {
+    let limit = min(parse_limit, chain_slices.len);
+    guard limit >= 1 && limit <= chain_slices.len else { return true; }
+    for cert_der in chain_slices[1..limit] {
         var c_parsed = tls::ParsedCert { .. };
-        guard tls::parse_x509_certificate(chain_slices[idx], c_parsed) else { return false; }
-        guard chain_parsed.try_push(c_parsed) && verify_slices.try_push(chain_slices[idx]) else { return false; }
-        idx = core::add_sat_i64(idx, 1);
+        guard tls::parse_x509_certificate(cert_der, c_parsed) else { return false; }
+        guard chain_parsed.try_push(c_parsed) && verify_slices.try_push(cert_der) else { return false; }
     }
     return true;
 }
@@ -82,10 +82,9 @@ fn verify_server_leaf_cv_sig(
         guard tls::verify_signature_scheme_curve_binding(sig_scheme, leaf_spki_oid) else { return false; }
     }
 
-    var cv_msg_buf: u8[..256] = [];
-    while cv_msg_buf.len < 160 { cv_msg_buf.push(0); }
+    var cv_msg_buf: u8[160] = [0; 160];
     let cv_len, ok_cv_msg = tls::build_certificate_verify_message(true, transcript_to_cert, cv_msg_buf[..]);
-    guard ok_cv_msg else { return false; }
+    guard ok_cv_msg && cv_len >= 0 && cv_len <= cv_msg_buf.len else { return false; }
 
     return verify_cv_sig_with_min_rsa(sig_scheme, sig_bytes, leaf_pub, cv_msg_buf[..cv_len]);
 }
@@ -100,11 +99,12 @@ fn verify_server_chain_and_san(
 ) -> bool {
     guard !config.insecure_skip_verify else { return true; }
     // RFC 6125 / RFC 8446 Section 4.4.2: Require explicit target server_name when verifying certificates.
-    guard config.server_name.len > 0 else { return false; }
+    guard config.server_name.len > 0 && verify_slices.len > 0 else { return false; }
     let eff_clock = if config.virtual_clock_sec > 0 { config.virtual_clock_sec } else { core::now().wall_sec };
     guard verify_chain_ocsp_and_crl(chain_parsed, verify_slices, leaf_ocsp, leaf_sct, config, eff_clock) else {
         return false;
     }
+    guard verify_slices.len > 0 else { return false; }
     return tls::match_cert_san_host(leaf_cert, verify_slices[0], config.server_name[..]);
 }
 
@@ -118,14 +118,15 @@ fn verify_server_cert_and_signature(
 ) -> bool {
     var chain_slices: const u8[:][..64] = [];
     let leaf_ocsp, leaf_sct, ok_chain = parse_certificate_chain_and_ocsp(cert_body, chain_slices);
-    guard ok_chain else { return false; }
+    guard ok_chain && chain_slices.len > 0 else { return false; }
+    let leaf_der = chain_slices[0];
     var leaf_cert = tls::ParsedCert { .. };
-    guard tls::parse_x509_certificate(chain_slices[0], leaf_cert) else { return false; }
-    if slot_idx != 0xFFFF { let _ = tls::populate_slot_san_hosts_from_der(slot_idx, chain_slices[0]); }
+    guard tls::parse_x509_certificate(leaf_der, leaf_cert) else { return false; }
+    if slot_idx != 0xFFFF { let _ = tls::populate_slot_san_hosts_from_der(slot_idx, leaf_der); }
 
     var chain_parsed:  tls::ParsedCert[..8] = [];
     var verify_slices: const u8[:][..8]     = [];
-    guard chain_parsed.try_push(leaf_cert) && verify_slices.try_push(chain_slices[0]) else { return false; }
+    guard chain_parsed.try_push(leaf_cert) && verify_slices.try_push(leaf_der) else { return false; }
 
     let parse_limit = if config.insecure_skip_verify { 1 } else { chain_slices.len };
     guard parse_server_cert_chain_tail(chain_slices, parse_limit, chain_parsed, verify_slices) else { return false; }
@@ -134,7 +135,7 @@ fn verify_server_cert_and_signature(
     ) else { return false; }
 
     return verify_server_leaf_cv_sig(
-        leaf_cert, chain_slices[0], cv_body, transcript_to_cert, config.insecure_skip_verify,
+        leaf_cert, leaf_der, cv_body, transcript_to_cert, config.insecure_skip_verify,
     );
 }
 
@@ -218,6 +219,38 @@ fn classify_sh_failure_alert(sh_msg: const u8[:]) -> tls::Alert {
     return tls::Alert.IllegalParameter;
 }
 
+fn tls_populate_cipher_slot_keys(
+    slot:         tls::CipherSlot&,
+    is_server:    bool,
+    cipher_suite: u16,
+    key_len_u16:  u16,
+    ks:           const tls_internal::KeySchedule&,
+    tx_key:       const u8[:],
+    tx_iv:        const u8[12]&,
+    rx_key:       const u8[:],
+    rx_iv:        const u8[12]&,
+) {
+    slot.cipher_suite = cipher_suite;
+    slot.key_len = key_len_u16;
+    slot.hash_id = ks.hash_id;
+    slot.hash_len = ks.hash_len;
+    slot.is_server = is_server;
+    let tx_n = min(tx_key.len, slot.tx_key.len);
+    for i in tx_n { slot.tx_key[i] = tx_key[i]; }
+    prepare_cipher_aes_key(cipher_suite, tx_key, slot.tx_aes_key);
+    slot.tx_iv = tx_iv;
+    slot.tx_seq = 0;
+    let rx_n = min(rx_key.len, slot.rx_key.len);
+    for i in rx_n { slot.rx_key[i] = rx_key[i]; }
+    prepare_cipher_aes_key(cipher_suite, rx_key, slot.rx_aes_key);
+    slot.rx_iv = rx_iv;
+    slot.rx_seq = 0;
+    slot.tx_traffic_secret = if is_server { ks.server_ap_traffic } else { ks.client_ap_traffic };
+    slot.rx_traffic_secret = if is_server { ks.client_ap_traffic } else { ks.server_ap_traffic };
+    slot.exporter_secret = ks.exporter_secret;
+    slot.resumption_secret = ks.resumption_secret;
+}
+
 fn tls_setup_client_cipher_slot(
     slot_idx:     u16,
     cipher_suite: u16,
@@ -232,27 +265,13 @@ fn tls_setup_client_cipher_slot(
     psk_resumed:  bool,
 ) {
     let idx = slot_idx as i64;
-    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len && tls::g_tls_cipher_slots[idx].in_use else { return; }
-    let _ = tls::g_tls_cipher_slots[idx].server_name.try_set(server_name);
-    let _ = tls::g_tls_cipher_slots[idx].negotiated_alpn.try_set(neg_alpn);
-    tls::g_tls_cipher_slots[idx].resumed = psk_resumed;
-    tls::g_tls_cipher_slots[idx].cipher_suite = cipher_suite;
-    tls::g_tls_cipher_slots[idx].key_len = key_len_u16;
-    tls::g_tls_cipher_slots[idx].hash_id = ks.hash_id;
-    tls::g_tls_cipher_slots[idx].hash_len = ks.hash_len;
-    tls::g_tls_cipher_slots[idx].is_server = false;
-    for i in c_ap_key.len { tls::g_tls_cipher_slots[idx].tx_key[i] = c_ap_key[i]; }
-    prepare_cipher_aes_key(cipher_suite, c_ap_key, tls::g_tls_cipher_slots[idx].tx_aes_key);
-    for i in 12 { tls::g_tls_cipher_slots[idx].tx_iv[i] = c_ap_iv[i]; }
-    tls::g_tls_cipher_slots[idx].tx_seq = 0;
-    for i in s_ap_key.len { tls::g_tls_cipher_slots[idx].rx_key[i] = s_ap_key[i]; }
-    prepare_cipher_aes_key(cipher_suite, s_ap_key, tls::g_tls_cipher_slots[idx].rx_aes_key);
-    for i in 12 { tls::g_tls_cipher_slots[idx].rx_iv[i] = s_ap_iv[i]; }
-    tls::g_tls_cipher_slots[idx].rx_seq = 0;
-    for i in 48 { tls::g_tls_cipher_slots[idx].tx_traffic_secret[i] = ks.client_ap_traffic[i]; }
-    for i in 48 { tls::g_tls_cipher_slots[idx].rx_traffic_secret[i] = ks.server_ap_traffic[i]; }
-    for i in 48 { tls::g_tls_cipher_slots[idx].exporter_secret[i] = ks.exporter_secret[i]; }
-    for i in 48 { tls::g_tls_cipher_slots[idx].resumption_secret[i] = ks.resumption_secret[i]; }
+    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len else { return; }
+    let slot .= tls::g_tls_cipher_slots[idx];
+    guard slot.in_use else { return; }
+    let _ = slot.server_name.try_set(server_name);
+    let _ = slot.negotiated_alpn.try_set(neg_alpn);
+    slot.resumed = psk_resumed;
+    tls_populate_cipher_slot_keys(slot, false, cipher_suite, key_len_u16, ks, c_ap_key, c_ap_iv, s_ap_key, s_ap_iv);
 }
 
 fn patch_client_hello_psk_binder<B>(ch_msg: B&, psk_secret: const u8[:], psk_suite: u16) {
@@ -266,12 +285,14 @@ fn patch_client_hello_psk_binder<B>(ch_msg: B&, psk_secret: const u8[:], psk_sui
     defer tls_internal::ks_zeroize(ks_early);
     guard ok_kse && tls_internal::ks_init_early_secret(ks_early, psk_secret) else { return; }
     let hlen = ks_early.hash_len;
+    let hlen_i = hlen as i64;
+    guard hlen_i <= 48 else { return; }
     let entry_len: u16 = if hlen == 48 { 49 } else { 33 };
     let trunc_ch, ok_tr = tls_internal::truncate_client_hello_for_binder(ch_msg[..], entry_len);
     var binder: u8[..48] = [];
     defer core::secure_zeroize_slice(binder[..]);
     guard ok_tr && compute_tls13_psk_binder_for_hash(
-        ks_early.hash_id, ks_early.binder_key[..hlen as i64], trunc_ch, binder,
+        ks_early.hash_id, ks_early.binder_key[..hlen_i], trunc_ch, binder,
     ) else { return; }
     while ch_msg.len > trunc_ch.len { ch_msg.pop(); }
     ch_msg.append_u16_be(entry_len);
@@ -295,12 +316,14 @@ fn find_ch_outer_ech_payload_offset(ch_payload: const u8[:], ct_len: i64) -> i64
     var exts, ok_e = c.read_u16_sub_cursor();
     guard ok_e && c.buf.len == 0 else { return 0, false; }
 
-    var ext_base = core::sub_sat_i64(ch_payload.len, exts.buf.len);
+    var ext_base = ch_payload.len - exts.buf.len;
+    guard ext_base >= 0 else { return 0, false; }
     while exts.buf.len > 0 {
         let et, ok_t = exts.read_u16();
         let data, ok_d = exts.read_u16_prefixed();
-        guard ok_t && ok_d else { return 0, false; }
-        let data_off = core::add_sat_i64(ext_base, 4);
+        guard ok_t && ok_d && ext_base <= ch_payload.len - 4 else { return 0, false; }
+        let data_off = ext_base + 4;
+        guard data.len <= ch_payload.len - data_off else { return 0, false; }
         if et == rfc::EXT_ENCRYPTED_CLIENT_HELLO {
             var ec = core::cursor_from(data);
             let _, ok_hdr = ec.read_bytes(6);
@@ -309,11 +332,12 @@ fn find_ch_outer_ech_payload_offset(ch_payload: const u8[:], ct_len: i64) -> i64
             guard ok_hdr && ok_enc && ok_pay && ec.buf.len == 0 && pay.len == ct_len else {
                 return 0, false;
             }
-            let pay_off = core::add_sat_i64(data_off, core::add_sat_i64(10, enc.len));
-            guard core::add_sat_i64(pay_off, ct_len) <= ch_payload.len else { return 0, false; }
+            guard enc.len <= data.len - 10 else { return 0, false; }
+            let pay_off = data_off + 10 + enc.len;
+            guard ct_len >= 0 && ct_len <= ch_payload.len - pay_off else { return 0, false; }
             return pay_off, true;
         }
-        ext_base = core::add_sat_i64(data_off, data.len);
+        ext_base = data_off + data.len;
     }
     return 0, false;
 }
@@ -411,12 +435,14 @@ fn build_ech_sealed_client_hello(
         hrr_cookie, offer_pha, 32, nist_pub,
     );
     let pay_off, ok_off = find_ch_outer_ech_payload_offset(ch_outer_pay[..], ct_len);
-    guard ok_off else { return false; }
+    guard ok_off && pay_off >= 0 && ct_len >= 0 && ct_len <= ch_outer_pay.len - pay_off else { return false; }
 
     var ech_ct: u8[..544] = [];
     guard core::hpke_seal(ech_state.hpke_ctx, ch_outer_pay[..], inner_padded[..], ech_ct) &&
         ech_ct.len == ct_len else { return false; }
-    core::ct_copy_bytes(ch_outer_pay[pay_off..core::add_sat_i64(pay_off, ct_len)], ech_ct[..]);
+    let pay_end = pay_off + ct_len;
+    guard pay_off >= 0 && pay_off <= pay_end && pay_end <= ch_outer_pay.len else { return false; }
+    core::ct_copy_bytes(ch_outer_pay[pay_off..pay_end], ech_ct[..]);
     return frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch_outer_pay[..], out_ch_msg);
 }
 

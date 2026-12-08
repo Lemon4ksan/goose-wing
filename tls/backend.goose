@@ -59,10 +59,11 @@ fn tls_endpoint_close(ep: TlsEndpoint&) {
     guard !ep.closed else { return; }
     if ep.active_kind == TlsBackendKind.PureGoose {
         let idx = ep.pure_slot as i64;
-        if idx >= 0 &&
-            idx < tls_internal::g_pure_tls_slots.len &&
-            tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) {
-            tls_internal::reset_and_wipe_pure_slot(tls_internal::g_pure_tls_slots[idx]);
+        if idx >= 0 && idx < tls_internal::g_pure_tls_slots.len {
+            let slot .= tls_internal::g_pure_tls_slots[idx];
+            if tls_internal::is_live_pure_slot(slot, ep.pure_gen) {
+                tls_internal::reset_and_wipe_pure_slot(slot);
+            }
         }
     } else if ep.native_id > 0 {
         tls_internal::native_tls_backend_close(ep.native_id);
@@ -110,12 +111,10 @@ fn tls_endpoint_step_handshake(ep: TlsEndpoint&) -> TlsBackendStatus {
         return st;
     }
     let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
-        return TlsBackendStatus.Closed;
-    }
-    let st = tls_internal::pure_step_handshake_loop(tls_internal::g_pure_tls_slots[idx]);
+    guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return TlsBackendStatus.Closed; }
+    let slot .= tls_internal::g_pure_tls_slots[idx];
+    guard tls_internal::is_live_pure_slot(slot, ep.pure_gen) else { return TlsBackendStatus.Closed; }
+    let st = tls_internal::pure_step_handshake_loop(slot);
     if st == TlsBackendStatus.Ok {
         ep.established = true;
     }
@@ -162,13 +161,11 @@ fn tls_endpoint_client_sni(ep: const TlsEndpoint&) -> u8[..255] {
         return out;
     }
     let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
+    guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return out; }
+    let slot .= tls_internal::g_pure_tls_slots[idx];
+    guard tls_internal::is_live_pure_slot(slot, ep.pure_gen) && slot.is_server && slot.client_hello_parsed else {
         return out;
     }
-    let slot .= tls_internal::g_pure_tls_slots[idx];
-    guard slot.is_server && slot.client_hello_parsed else { return out; }
     let _ = out.try_set(slot.server_name[..]);
     return out;
 }
@@ -207,12 +204,10 @@ fn tls_endpoint_selected_alpn(ep: const TlsEndpoint&) -> u8[..255] {
         return out;
     }
     let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
-        return out;
-    }
-    let _ = out.try_set(tls_internal::g_pure_tls_slots[idx].selected_alpn[..]);
+    guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return out; }
+    let slot .= tls_internal::g_pure_tls_slots[idx];
+    guard tls_internal::is_live_pure_slot(slot, ep.pure_gen) else { return out; }
+    let _ = out.try_set(slot.selected_alpn[..]);
     return out;
 }
 
@@ -224,12 +219,10 @@ fn tls_endpoint_selected_group(ep: const TlsEndpoint&) -> u16 {
         return if gid > 0 { gid as u16 } else { 0 };
     }
     let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
-        return 0;
-    }
-    return tls_internal::g_pure_tls_slots[idx].selected_group;
+    guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return 0; }
+    let slot .= tls_internal::g_pure_tls_slots[idx];
+    guard tls_internal::is_live_pure_slot(slot, ep.pure_gen) else { return 0; }
+    return slot.selected_group;
 }
 
 // Extracts the authenticated peer leaf X.509 certificate in DER form.
@@ -281,12 +274,10 @@ fn tls_endpoint_is_established(ep: const TlsEndpoint&) -> bool {
         return tls_internal::native_tls_backend_is_established(ep.native_id) != 0;
     }
     let idx = ep.pure_slot as i64;
-    guard idx >= 0 &&
-        idx < tls_internal::g_pure_tls_slots.len &&
-        tls_internal::is_live_pure_slot(tls_internal::g_pure_tls_slots[idx], ep.pure_gen) else {
-        return false;
-    }
-    return ep.established && tls_internal::g_pure_tls_slots[idx].stage == tls_internal::PureHsStage.Established;
+    guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return false; }
+    let slot .= tls_internal::g_pure_tls_slots[idx];
+    guard tls_internal::is_live_pure_slot(slot, ep.pure_gen) else { return false; }
+    return ep.established && slot.stage == tls_internal::PureHsStage.Established;
 }
 
 // Returns the number of outbound wire ciphertext bytes currently buffered in `ep`.
@@ -416,10 +407,8 @@ fn tls_server_ctx_open_endpoint(ctx: const TlsServerCtx&) -> TlsEndpoint, TlsBac
         kind:        TlsBackendKind.SystemOpenSsl,
         active_kind: TlsBackendKind.SystemOpenSsl,
         is_server:   true,
-        established: false,
-        closed:      false,
-        pure_slot:   -1,
         native_id:   nid,
+        ..
     }, TlsBackendStatus.Ok;
 }
 
@@ -508,11 +497,8 @@ fn tls_client_ctx_open_endpoint(
     return TlsEndpoint {
         kind:        TlsBackendKind.SystemOpenSsl,
         active_kind: TlsBackendKind.SystemOpenSsl,
-        is_server:   false,
-        established: false,
-        closed:      false,
-        pure_slot:   -1,
         native_id:   nid,
+        ..
     }, TlsBackendStatus.Ok;
 }
 

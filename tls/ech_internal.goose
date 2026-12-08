@@ -63,8 +63,7 @@ inline fn is_ipv4_numeric_label(label: const u8[:]) -> bool {
 
 fn validate_ech_dns_label(label: const u8[:]) -> bool {
     guard label.len >= 1 && label.len <= 63 else { return false; }
-    let last_idx = core::sub_sat_i64(label.len, 1);
-    guard label[0] != '-' && label[last_idx] != '-' else { return false; }
+    guard label[0] != '-' && label[label.len - 1] != '-' else { return false; }
     for b in label {
         guard is_valid_dns_char(b) else { return false; }
     }
@@ -77,11 +76,12 @@ fn validate_ech_public_name_bytes(pub_raw: const u8[:]) -> bool {
     var last_start: i64 = 0;
     for i in pub_raw.len {
         if pub_raw[i] == '.' {
-            guard validate_ech_dns_label(pub_raw[start..i]) else { return false; }
-            start = core::add_sat_i64(i, 1);
+            guard start <= i && validate_ech_dns_label(pub_raw[start..i]) else { return false; }
+            start = i + 1;
             last_start = start;
         }
     }
+    guard start <= pub_raw.len && last_start <= pub_raw.len else { return false; }
     guard validate_ech_dns_label(pub_raw[start..]) else { return false; }
     return !is_ipv4_numeric_label(pub_raw[last_start..]);
 }
@@ -112,7 +112,7 @@ fn read_ech_key_config(contents: core::ByteCursor&, out: tls::EchConfig&) -> boo
     var pk_cursor = core::ByteCursor { buf: contents.buf[..0] };
     guard contents.get_u16_length_prefixed(pk_cursor) && pk_cursor.cursor_len() >= 1 else { return false; }
     if out.kem_id == rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256 {
-        guard pk_cursor.cursor_len() == 32 else { return false; }
+        guard pk_cursor.buf.len == 32 else { return false; }
         for i in 32 { out.public_key[i] = pk_cursor.buf[i]; }
     } else {
         core::secure_zeroize_32(out.public_key);
@@ -195,8 +195,8 @@ fn read_ech_config_entry(list_cursor: core::ByteCursor&, out: tls::EchConfigList
     var elen: u16 = 0;
     guard probe.get_u16(ver) && probe.get_u16(elen) else { return false; }
 
-    let total_entry = core::add_sat_i64(4, elen);
-    guard total_entry <= list_cursor.cursor_len() else { return false; }
+    let total_entry = 4 + (elen as i64);
+    guard total_entry <= entry_start.len else { return false; }
 
     if ver == rfc::ECH_VERSION_RFC9849 {
         var cfg = tls::EchConfig { .. };
@@ -206,7 +206,7 @@ fn read_ech_config_entry(list_cursor: core::ByteCursor&, out: tls::EchConfigList
             guard out.configs.try_push(cfg) else { return false; }
         }
     }
-    list_cursor.buf = list_cursor.buf[total_entry..];
+    list_cursor.buf = entry_start[total_entry..];
     return true;
 }
 
@@ -377,24 +377,15 @@ fn build_ech_outer_extension<B>(
     guard core::add_sat_i64(out.len, needed) <= out.cap else { return false; }
 
     out.push(rfc::ECH_CLIENT_OUTER);
-    out.push(((cs.kdf_id >> 8) & 0xFF) as u8);
-    out.push((cs.kdf_id & 0xFF) as u8);
-    out.push(((cs.aead_id >> 8) & 0xFF) as u8);
-    out.push((cs.aead_id & 0xFF) as u8);
+    out.append_u16_be(cs.kdf_id);
+    out.append_u16_be(cs.aead_id);
     out.push(config_id);
-
     // enc: opaque<0..2^16-1> (32 bytes on CH1, 0 bytes on CH2 after HRR)
-    out.push(0x00);
-    out.push(enc_len as u8);
-    if include_enc {
-        for i in 32 { out.push(enc[i]); }
-    }
-
+    out.append_u16_be(enc_len as u16);
+    if include_enc { out.append(enc[..]); }
     // payload: opaque<1..2^16-1>
-    out.push(((ct_len >> 8) & 0xFF) as u8);
-    out.push((ct_len & 0xFF) as u8);
+    out.append_u16_be(ct_len as u16);
     out.append(ciphertext);
-
     return true;
 }
 
@@ -522,20 +513,19 @@ fn find_hrr_ech_confirm_offset(hrr_msg: const u8[:]) -> i64, bool {
     var exts, ok_e = c.read_u16_sub_cursor();
     guard ok_e && c.buf.len == 0 else { return 0, false; }
 
-    var ext_base = core::sub_sat_i64(hrr_msg.len, exts.buf.len);
+    var ext_base = hrr_msg.len - exts.buf.len;
+    guard ext_base >= 0 else { return 0, false; }
     while exts.buf.len > 0 {
         let et, ok_t = exts.read_u16();
         let data, ok_d = exts.read_u16_prefixed();
-        guard ok_t && ok_d else { return 0, false; }
-        let data_off = core::add_sat_i64(ext_base, 4);
+        guard ok_t && ok_d && ext_base <= hrr_msg.len - 4 else { return 0, false; }
+        let data_off = ext_base + 4;
+        guard data.len <= hrr_msg.len - data_off else { return 0, false; }
         if et == rfc::EXT_ENCRYPTED_CLIENT_HELLO {
-            guard data.len == rfc::ECH_ACCEPT_CONFIRM_LEN &&
-                core::add_sat_i64(data_off, rfc::ECH_ACCEPT_CONFIRM_LEN) <= hrr_msg.len else {
-                return 0, false;
-            }
+            guard data.len == rfc::ECH_ACCEPT_CONFIRM_LEN else { return 0, false; }
             return data_off, true;
         }
-        ext_base = core::add_sat_i64(data_off, data.len);
+        ext_base = data_off + data.len;
     }
     return 0, false;
 }
@@ -548,8 +538,11 @@ fn hash_ech_confirm_transcript(
     out_hash:        u8[..48]&,
 ) -> bool {
     out_hash.clear();
-    let zero_end = core::add_sat_i64(zero_start, rfc::ECH_ACCEPT_CONFIRM_LEN);
-    guard zero_start >= 0 && zero_end <= sh_msg_with_hdr.len else { return false; }
+    guard zero_start >= 0 && sh_msg_with_hdr.len >= rfc::ECH_ACCEPT_CONFIRM_LEN &&
+        zero_start <= sh_msg_with_hdr.len - rfc::ECH_ACCEPT_CONFIRM_LEN else {
+        return false;
+    }
+    let zero_end = zero_start + rfc::ECH_ACCEPT_CONFIRM_LEN;
     let zero8: u8[8] = [0; 8];
     if hash_id == HASH_SHA256 {
         var sha_ctx = base_tr.sha256_ctx;
@@ -581,26 +574,19 @@ fn expand_ech_accept_confirm(
     hash_id:         u8,
 ) -> u8[8], bool {
     var confirm: u8[8] = [0; 8];
+    let hlen: i64 = if hash_id == HASH_SHA256 { 32 } else if hash_id == HASH_SHA384 { 48 } else { 0 };
+    guard hlen > 0 else { return confirm, false; }
     let label = if is_hrr { "hrr ech accept confirmation" } else { "ech accept confirmation" };
-    if hash_id == HASH_SHA256 {
-        let zero_salt: u8[32] = [0; 32];
-        var prk = core::hkdf_extract(zero_salt[..], inner_random[..]);
-        defer core::secure_zeroize_32(prk);
-        let ok = hkdf_expand_label(
-            HASH_SHA256, prk[..], label, transcript_hash, rfc::ECH_ACCEPT_CONFIRM_LEN, confirm[..],
-        );
-        return confirm, ok;
+    let zero_salt: u8[48] = [0; 48];
+    var prk: u8[48] = [0; 48];
+    defer core::secure_zeroize_48(prk);
+    guard ks_hkdf_extract_to_48(hash_id, zero_salt[..hlen], inner_random[..], prk) else {
+        return confirm, false;
     }
-    if hash_id == HASH_SHA384 {
-        let zero_salt: u8[48] = [0; 48];
-        var prk = core::hkdf_extract_384(zero_salt[..], inner_random[..]);
-        defer core::secure_zeroize_48(prk);
-        let ok = hkdf_expand_label(
-            HASH_SHA384, prk[..], label, transcript_hash, rfc::ECH_ACCEPT_CONFIRM_LEN, confirm[..],
-        );
-        return confirm, ok;
-    }
-    return confirm, false;
+    let ok = hkdf_expand_label(
+        hash_id, prk[..hlen], label, transcript_hash, rfc::ECH_ACCEPT_CONFIRM_LEN, confirm[..],
+    );
+    return confirm, ok;
 }
 
 // Computes the 8-byte RFC 9849 §7.2 / §7.2.1 ECH acceptance confirmation signal from an active

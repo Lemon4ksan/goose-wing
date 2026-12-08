@@ -210,14 +210,7 @@ inline fn is_live_pure_slot(slot: const PureTlsSlot&, gen: u32) -> bool {
 }
 
 fn hash_pem_pair(data: const u8[:]) -> u64, u64 {
-    let h1 = core::fnv1a_64(data);
-    var h2: u64 = 0x9e3779b97f4a7c15 ^ (data.len as u64);
-    var i:  i64 = data.len;
-    while i > 0 {
-        i -= 1;
-        h2 = (h2 ^ data[i]) * 0x100000001b3;
-    }
-    return h1, h2;
+    return core::wyhash64(data, 0), core::wyhash64(data, 0x9e3779b97f4a7c15);
 }
 
 fn find_cached_pure_cred(
@@ -228,8 +221,7 @@ fn find_cached_pure_cred(
     kh2:      u64,
     key_len:  i64,
 ) -> i32 {
-    for i in g_pure_parsed_creds.len {
-        let c .= g_pure_parsed_creds[i];
+    for &c, i in g_pure_parsed_creds {
         if c.in_use &&
             c.cert_len == cert_len &&
             c.key_len == key_len &&
@@ -252,7 +244,7 @@ fn install_pure_server_cred_unpinned_ext(
     let hs_i = slot.hs_scratch_idx as i64;
     guard hs_i >= 0 && hs_i < g_pure_tls_hs_pool.len else { return false; }
     let ext_i = ensure_pure_hs_ext(g_pure_tls_hs_pool[hs_i]);
-    guard ext_i >= 0 else { return false; }
+    guard ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len else { return false; }
     let ext .= g_pure_tls_hs_ext_pool[ext_i];
     guard ext.cert_der.try_set(srv_cfg.cert_der[..]) else { return false; }
     release_pure_server_signing_creds(slot);
@@ -300,11 +292,12 @@ fn pure_install_server_cred_pem(
     let ch1, ch2 = hash_pem_pair(cert_pem);
     let kh1, kh2 = hash_pem_pair(key_pem);
     let hit = find_cached_pure_cred(ch1, ch2, cert_pem.len, kh1, kh2, key_pem.len);
-    if hit >= 0 {
+    let hit_i = hit as i64;
+    if hit_i >= 0 && hit_i < g_pure_parsed_creds.len {
         let prev_ci = slot.cred_cache_idx as i64;
-        if prev_ci != hit {
+        if prev_ci != hit_i {
             release_pure_server_signing_creds(slot);
-            g_pure_parsed_creds[hit as i64].pin_count += 1;
+            g_pure_parsed_creds[hit_i].pin_count += 1;
             slot.cred_cache_idx = hit;
         }
         return true;
@@ -328,7 +321,7 @@ fn pure_install_server_cred_pem(
     ) else { return false; }
 
     let dst_idx = select_pure_cred_evict_slot();
-    if dst_idx < 0 {
+    if dst_idx < 0 || dst_idx >= g_pure_parsed_creds.len {
         return install_pure_server_cred_unpinned_ext(slot, srv_cfg, false);
     }
     let entry .= g_pure_parsed_creds[dst_idx];
@@ -406,8 +399,7 @@ fn ensure_pure_hs_ext(hs: PureTlsHsScratch&) -> i64 {
     if hs.ext_idx >= 0 && hs.ext_idx < g_pure_tls_hs_ext_pool.len {
         return hs.ext_idx;
     }
-    for i in g_pure_tls_hs_ext_pool.len {
-        let ext .= g_pure_tls_hs_ext_pool[i];
+    for &ext, i in g_pure_tls_hs_ext_pool {
         if !ext.in_use {
             ext.in_use = true;
             hs.ext_idx = i as i32;
@@ -439,32 +431,31 @@ fn reset_pure_hs_scratch_light(hs: PureTlsHsScratch&) {
     }
 }
 
+fn reset_pure_io_cursors(slot: PureTlsSlot&, io_idx: i32) {
+    slot.io_buf_idx = io_idx;
+    slot.wire_in_pos = 0;
+    slot.wire_out_pos = 0;
+    slot.app_in_start = 0;
+    slot.app_in_end = 0;
+}
+
 fn ensure_pure_io_bufs(slot: PureTlsSlot&) -> i64 {
     if slot.io_buf_idx >= 0 && slot.io_buf_idx < g_pure_tls_io_pool.len {
         return slot.io_buf_idx;
     }
-    for i in g_pure_tls_io_pool.len {
-        let io .= g_pure_tls_io_pool[i];
+    for &io, i in g_pure_tls_io_pool {
         if !io.in_use {
             io.in_use = true;
             io.wire_in.clear();
             io.wire_out.clear();
-            slot.io_buf_idx = i as i32;
-            slot.wire_in_pos = 0;
-            slot.wire_out_pos = 0;
-            slot.app_in_start = 0;
-            slot.app_in_end = 0;
+            reset_pure_io_cursors(slot, i as i32);
             return i;
         }
     }
     guard g_pure_tls_io_pool.len < MAX_PURE_TLS_SLOTS else { return -1; }
     let idx = g_pure_tls_io_pool.len;
     g_pure_tls_io_pool.push(PureTlsIoBufs { in_use: true, .. });
-    slot.io_buf_idx = idx as i32;
-    slot.wire_in_pos = 0;
-    slot.wire_out_pos = 0;
-    slot.app_in_start = 0;
-    slot.app_in_end = 0;
+    reset_pure_io_cursors(slot, idx as i32);
     return idx;
 }
 
@@ -479,36 +470,28 @@ fn release_pure_io_bufs(slot: PureTlsSlot&) {
         io.wire_out.clear();
         io.in_use = false;
     }
-    slot.io_buf_idx = -1;
-    slot.wire_in_pos = 0;
-    slot.wire_out_pos = 0;
-    slot.app_in_start = 0;
-    slot.app_in_end = 0;
+    reset_pure_io_cursors(slot, -1);
 }
 
 fn maybe_release_pure_io_bufs(slot: PureTlsSlot&) {
+    let io_i = slot.io_buf_idx as i64;
     guard slot.stage == PureHsStage.Established &&
-        slot.io_buf_idx >= 0 &&
-        slot.io_buf_idx < g_pure_tls_io_pool.len &&
+        io_i >= 0 &&
+        io_i < g_pure_tls_io_pool.len &&
         slot.app_in_start >= slot.app_in_end else {
         return;
     }
-    let io .= g_pure_tls_io_pool[slot.io_buf_idx as i64];
+    let io .= g_pure_tls_io_pool[io_i];
     guard io.wire_in.len == 0 && io.wire_out.len == 0 else { return; }
     io.in_use = false;
-    slot.io_buf_idx = -1;
-    slot.wire_in_pos = 0;
-    slot.wire_out_pos = 0;
-    slot.app_in_start = 0;
-    slot.app_in_end = 0;
+    reset_pure_io_cursors(slot, -1);
 }
 
 fn alloc_pure_peer_cert_slot(slot: PureTlsSlot&) -> i64 {
     if slot.peer_cert_idx >= 0 && slot.peer_cert_idx < g_pure_peer_cert_pool.len {
         return slot.peer_cert_idx;
     }
-    for i in g_pure_peer_cert_pool.len {
-        let pc .= g_pure_peer_cert_pool[i];
+    for &pc, i in g_pure_peer_cert_pool {
         if !pc.in_use {
             pc.in_use = true;
             pc.der.clear();
@@ -534,8 +517,7 @@ fn release_pure_peer_cert(slot: PureTlsSlot&) {
 }
 
 fn alloc_pure_hs_scratch() -> i32 {
-    for i in g_pure_tls_hs_pool.len {
-        let hs .= g_pure_tls_hs_pool[i];
+    for &hs, i in g_pure_tls_hs_pool {
         if !hs.in_use {
             hs.in_use = true;
             return i as i32;
@@ -600,63 +582,6 @@ fn release_pure_server_signing_creds(slot: PureTlsSlot&) {
     core::secure_zeroize_32(slot.priv_seed);
 }
 
-fn reset_pure_slot_fields(slot: PureTlsSlot&) {
-    slot.in_use = false;
-    slot.generation = 0;
-    slot.hs_scratch_idx = -1;
-    slot.io_buf_idx = -1;
-    slot.peer_cert_idx = -1;
-    slot.cred_cache_idx = -1;
-    slot.is_server = false;
-    slot.defer_sni_credentials = false;
-    slot.client_hello_parsed = false;
-    slot.require_client_cert = false;
-    slot.require_alpn_match = false;
-    slot.owns_rsa_key_slot = false;
-    slot.has_psk_ticket = false;
-    slot.psk_resumed = false;
-    slot.hrr_sent = false;
-    slot.hrr_sni_recorded = false;
-    slot.offered_pq_ch = false;
-    slot.enable_pq_hybrid = false;
-    slot.cert_req_received = false;
-    slot.hs_keys_active = false;
-    slot.peer_closed = false;
-    slot.psk_hash_len = 32;
-    slot.offered_group = rfc::GROUP_X25519;
-    slot.hrr_group = 0;
-    slot.selected_group = 0;
-    slot.hrr_cipher = 0;
-    slot.selected_psk_id = 0;
-    slot.compressed_cert_algo = 0;
-    slot.negotiated_cert_comp_algo = 0;
-    slot.hrr_sid.clear();
-    slot.stage = PureHsStage.ClientInit;
-    slot.psk_policy = ServerPskPolicy.DisableResumption;
-    slot.cipher_slot = 0xFFFF;
-    slot.cipher_suite = rfc::TLS_CIPHER_AES_128_GCM_SHA256;
-    slot.key_len = 16;
-    slot.port = 0;
-    slot.tenant_hash = 0;
-    slot.alpn_hash = 0;
-    slot.policy_hash = 0;
-    slot.ca_policy_hash = 0;
-    slot.server_name.clear();
-    slot.selected_alpn.clear();
-    slot.key_kind = tls::PrivateKeyKind.Unknown;
-    slot.rsa_key_slot = -1;
-    slot.rsa_key_gen = 0;
-    slot.hs_tx_seq = 0;
-    slot.hs_rx_seq = 0;
-    slot.ccs_seen = 0;
-    slot.transcript = tls::Transcript { .. };
-    slot.hs_plain_pos = 0;
-    slot.wire_in_pos = 0;
-    slot.wire_out_pos = 0;
-    slot.app_in_start = 0;
-    slot.app_in_end = 0;
-}
-
 fn reset_and_wipe_pure_slot(slot: PureTlsSlot&) {
     if slot.in_use {
         g_pure_tls_active = core::sub_sat_i64(g_pure_tls_active, 1);
@@ -669,7 +594,7 @@ fn reset_and_wipe_pure_slot(slot: PureTlsSlot&) {
     release_pure_hs_scratch(slot);
     release_pure_io_bufs(slot);
     release_pure_peer_cert(slot);
-    reset_pure_slot_fields(slot);
+    slot = PureTlsSlot { .. };
 }
 
 fn alloc_pure_tls_slot() -> i32, u32 {
@@ -684,15 +609,14 @@ fn alloc_pure_tls_slot() -> i32, u32 {
         g_pure_tls_active = core::add_sat_i64(g_pure_tls_active, 1);
         return idx as i32, gen;
     }
-    for i in g_pure_tls_slots.len {
-        let slot .= g_pure_tls_slots[i];
+    for &slot, i in g_pure_tls_slots {
         if !slot.in_use {
             let hs_idx = alloc_pure_hs_scratch();
             guard hs_idx >= 0 else { return -1, 0; }
             slot.in_use = true;
             slot.generation = gen;
             slot.hs_scratch_idx = hs_idx;
-            g_pure_tls_active = core::add_sat_i64(g_pure_tls_active, 1);
+            g_pure_tls_active += 1;
             return i as i32, gen;
         }
     }
@@ -759,41 +683,45 @@ fn pure_append_plaintext_hs(
 }
 
 fn pure_seal_hs_to_wire(slot: PureTlsSlot&, hs_msg: const u8[:]) -> bool {
-    guard hs_msg.len > 0 else { return false; }
+    let klen = slot.key_len as i64;
+    guard hs_msg.len > 0 && klen >= 0 && klen <= 32 else { return false; }
     let io_i = ensure_pure_io_bufs(slot);
-    guard io_i >= 0 else { return false; }
+    guard io_i >= 0 && io_i < g_pure_tls_io_pool.len else { return false; }
     let io .= g_pure_tls_io_pool[io_i];
     if slot.wire_out_pos > 0 {
         io.wire_out.compact_wire_buffer(slot.wire_out_pos);
         slot.wire_out_pos = 0;
     }
-    let klen = slot.key_len as i64;
+    let n = hs_msg.len;
     var off: i64 = 0;
-    while off < hs_msg.len {
-        let rem = core::sub_sat_i64(hs_msg.len, off);
-        let chunk_len = min(rfc::TLS_MAX_RECORD_PLAINTEXT_LEN, rem);
-        let end_off = core::add_sat_i64(off, chunk_len);
-        let needed = core::add_sat_i64(chunk_len, 22);
+    while off >= 0 && off < n {
+        let msg_tail = hs_msg[off..];
+        let chunk_len = min(rfc::TLS_MAX_RECORD_PLAINTEXT_LEN, msg_tail.len);
+        guard chunk_len > 0 && chunk_len <= msg_tail.len else { return false; }
+        let needed = chunk_len + 22;
         let start = io.wire_out.len;
-        let cap_end = core::add_sat_i64(start, needed);
-        guard cap_end <= io.wire_out.cap else { return false; }
+        guard needed <= io.wire_out.cap - start else { return false; }
+        let cap_end = start + needed;
         io.wire_out.resize(cap_end, 0);
+        guard start >= 0 && start <= cap_end && cap_end <= io.wire_out.len else { return false; }
+        let out_slice = io.wire_out[start..];
+        guard needed <= out_slice.len else { return false; }
         let s_len, _, ok_s = tls::record_seal_into(
             slot.cipher_suite,
             slot.hs_tx_key[..klen],
             slot.hs_tx_iv,
             slot.hs_tx_seq,
             rfc::TLS_CONTENT_HANDSHAKE,
-            hs_msg[off..end_off],
-            io.wire_out[start..cap_end],
+            msg_tail[..chunk_len],
+            out_slice[..needed],
         );
         guard ok_s && s_len > 0 && s_len <= needed else {
             io.wire_out.resize(start);
             return false;
         }
-        io.wire_out.resize(core::add_sat_i64(start, s_len));
+        io.wire_out.resize(start + s_len);
         guard tls::increment_record_seq_num(slot.hs_tx_seq) else { return false; }
-        off = end_off;
+        off += chunk_len;
     }
     return true;
 }
@@ -819,13 +747,14 @@ fn pure_accept_ccs_record(
 fn pure_queue_fatal_alert(slot: PureTlsSlot&, alert: tls::Alert) {
     guard alert != tls::Alert.CloseNotify && slot.stage != PureHsStage.Failed else { return; }
     let io_i = ensure_pure_io_bufs(slot);
-    guard io_i >= 0 else { return; }
+    guard io_i >= 0 && io_i < g_pure_tls_io_pool.len else { return; }
     let io .= g_pure_tls_io_pool[io_i];
     let alert_u8 = tls::alert_to_u8(alert);
     if slot.hs_keys_active {
         let alert_data: u8[2] = [2, alert_u8];
         var rec_buf: u8[64] = [0; 64];
         let klen = slot.key_len as i64;
+        guard klen >= 0 && klen <= 32 else { return; }
         let s_len, _, ok = tls::record_seal_into(
             slot.cipher_suite,
             slot.hs_tx_key[..klen],
@@ -835,7 +764,7 @@ fn pure_queue_fatal_alert(slot: PureTlsSlot&, alert: tls::Alert) {
             alert_data[..],
             rec_buf[..],
         );
-        if ok && s_len > 0 && io.wire_out.try_append(rec_buf[..s_len]) {
+        if ok && s_len > 0 && s_len <= rec_buf.len && io.wire_out.try_append(rec_buf[..s_len]) {
             let _ = tls::increment_record_seq_num(slot.hs_tx_seq);
         }
         return;
@@ -886,7 +815,8 @@ fn pure_take_wire_in_leftover(ep: tls::TlsEndpoint&, out_dst: u8[:]) -> i64, boo
     guard io_i >= 0 && io_i < g_pure_tls_io_pool.len else { return 0, true; }
     let io .= g_pure_tls_io_pool[io_i];
     let pos = slot.wire_in_pos;
-    let rem_len = core::sub_sat_i64(io.wire_in.len, pos);
+    guard pos >= 0 && pos <= io.wire_in.len else { return 0, false; }
+    let rem_len = io.wire_in.len - pos;
     guard rem_len > 0 else { return 0, true; }
     guard rem_len <= out_dst.len else { return 0, false; }
     core::copy_bytes_fast(out_dst, 0, io.wire_in[pos..io.wire_in.len]);
@@ -902,7 +832,7 @@ enum PureHsMsgRead {
     Oversized,
 }
 
-inline fn pure_peek_hs_msg_frame(
+fn pure_peek_hs_msg_frame(
     slice:        const u8[:],
     max_body_cap: i64,
     hs_plain_cap: i64,
@@ -910,7 +840,7 @@ inline fn pure_peek_hs_msg_frame(
     guard slice.len >= 4 else { return 0, 0, PureHsMsgRead.NeedMore; }
     let mt = slice[0];
     let mlen = core::read_be_u24(slice, 1) as i64;
-    let total = core::add_sat_i64(4, mlen);
+    let total = 4 + mlen;
     guard mlen <= max_body_cap &&
         mlen <= rfc::MAX_HANDSHAKE_MSG_LEN &&
         total <= hs_plain_cap else {
@@ -926,16 +856,15 @@ fn pure_pop_plaintext_hs_msg_buf<P, O>(
     out_msg:  O&,
 ) -> tls::TlsBackendStatus {
     out_msg.clear();
+    let max_body = core::sub_sat_i64(out_msg.cap, 4);
     while true {
-        let _, total, read_st = pure_peek_hs_msg_frame(
-            hs_plain[..], core::sub_sat_i64(out_msg.cap, 4), hs_plain.cap,
-        );
+        let _, total, read_st = pure_peek_hs_msg_frame(hs_plain[..], max_body, hs_plain.cap);
         let bad_synth = hs_plain.len >= 4 && hs_plain[0] == rfc::TLS_HS_MESSAGE_HASH;
         if read_st == PureHsMsgRead.Oversized || bad_synth {
             return pure_fail_with_alert(slot, tls::Alert.DecodeError, tls::TlsBackendStatus.HandshakeError);
         }
         if read_st == PureHsMsgRead.Ready {
-            guard out_msg.try_set(hs_plain[..total]) else {
+            guard total >= 0 && total <= hs_plain.len && out_msg.try_set(hs_plain[..total]) else {
                 return pure_fail_with_alert(slot, tls::Alert.DecodeError, tls::TlsBackendStatus.HandshakeError);
             }
             hs_plain.compact_wire_buffer(total);
@@ -948,7 +877,7 @@ fn pure_pop_plaintext_hs_msg_buf<P, O>(
         let ct, ver, plen_u16, hdr_alert, ok_hdr = tls::parse_record_header(io.wire_in[..5]);
         guard ok_hdr else { return pure_fail_with_alert(slot, hdr_alert, tls::TlsBackendStatus.HandshakeError); }
         let plen = plen_u16 as i64;
-        let rec_total = core::add_sat_i64(5, plen);
+        let rec_total = 5 + plen;
         guard plen <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
             return pure_fail_with_alert(slot, tls::Alert.RecordOverflow, tls::TlsBackendStatus.HandshakeError);
         }
@@ -985,13 +914,15 @@ fn pure_try_consume_hs_plain_msg<P, B>(
     out_body:     B&,
     max_body_len: i64 = 65536,
 ) -> PureHsMsgRead {
-    let slice = hs_plain[hs_plain_pos..];
+    let pos = hs_plain_pos;
+    guard pos >= 0 && pos <= hs_plain.len else { return PureHsMsgRead.Oversized; }
+    let slice = hs_plain[pos..];
     let cap_limit = min(out_body.cap, max_body_len);
     let mt, total, read_st = pure_peek_hs_msg_frame(slice, cap_limit, hs_plain.cap);
     guard read_st == PureHsMsgRead.Ready else { return read_st; }
-    guard out_body.try_set(slice[4..total]) else { return PureHsMsgRead.Oversized; }
+    guard total >= 4 && total <= slice.len && out_body.try_set(slice[4..total]) else { return PureHsMsgRead.Oversized; }
     out_type = mt;
-    hs_plain_pos = core::add_sat_i64(hs_plain_pos, total);
+    hs_plain_pos += total;
     if hs_plain_pos >= hs_plain.len {
         hs_plain.clear();
         hs_plain_pos = 0;
@@ -1007,7 +938,7 @@ fn pure_decrypt_one_hs_record_buf<P>(slot: PureTlsSlot&, hs_plain: P&) -> tls::T
     let ct, ver, plen_u16, hdr_alert, ok_hdr = tls::parse_record_header(io.wire_in[..5]);
     guard ok_hdr else { return pure_fail_with_alert(slot, hdr_alert, tls::TlsBackendStatus.HandshakeError); }
     let plen = plen_u16 as i64;
-    let rec_total = core::add_sat_i64(5, plen);
+    let rec_total = 5 + plen;
     guard plen <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN else {
         return pure_fail_with_alert(slot, tls::Alert.RecordOverflow, tls::TlsBackendStatus.HandshakeError);
     }
@@ -1033,10 +964,16 @@ fn pure_decrypt_one_hs_record_buf<P>(slot: PureTlsSlot&, hs_plain: P&) -> tls::T
         hs_plain.compact_wire_buffer(slot.hs_plain_pos);
         slot.hs_plain_pos = 0;
     }
+    guard io.wire_in.len >= 5 && rec_total >= 5 && rec_total <= io.wire_in.len else {
+        return pure_fail_with_alert(slot, tls::Alert.DecodeError, tls::TlsBackendStatus.HandshakeError);
+    }
     var dummy_aes = core::AesGcmKey { .. };
     var rec_hdr: u8[5] = [0; 5];
-    for i in 5 { rec_hdr[i] = io.wire_in[i]; }
+    core::ct_copy_bytes(rec_hdr[..], io.wire_in[..5]);
     let klen = slot.key_len as i64;
+    guard klen >= 0 && klen <= 32 else {
+        return pure_fail_with_alert(slot, tls::Alert.InternalError, tls::TlsBackendStatus.HandshakeError);
+    }
     let dec_len, inner_t, dec_alert, ok_dec = record_decrypt_prepared_inplace(
         slot.cipher_suite,
         slot.hs_rx_key[..klen],
@@ -1047,11 +984,12 @@ fn pure_decrypt_one_hs_record_buf<P>(slot: PureTlsSlot&, hs_plain: P&) -> tls::T
         io.wire_in[5..rec_total],
     );
     guard ok_dec else { return pure_fail_with_alert(slot, dec_alert, tls::TlsBackendStatus.HandshakeError); }
-    guard inner_t == rfc::TLS_CONTENT_HANDSHAKE && dec_len > 0 else {
+    guard inner_t == rfc::TLS_CONTENT_HANDSHAKE && dec_len > 0 && dec_len <= io.wire_in.len - 5 else {
         return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
     }
     let _ = tls::increment_record_seq_num(slot.hs_rx_seq);
-    guard hs_plain.try_append(io.wire_in[5..core::add_sat_i64(5, dec_len)]) else {
+    let dec_end = 5 + dec_len;
+    guard hs_plain.try_append(io.wire_in[5..dec_end]) else {
         return pure_fail_with_alert(slot, tls::Alert.RecordOverflow, tls::TlsBackendStatus.HandshakeError);
     }
     io.wire_in.compact_wire_buffer(rec_total);
@@ -1099,6 +1037,7 @@ fn pure_derive_hs_traffic_keys(
     let klen_u16 = rfc::tls13_cipher_suite_key_len(slot.cipher_suite);
     let klen = klen_u16 as i64;
     let hlen = ks.hash_len as i64;
+    guard klen >= 0 && klen <= 32 && hlen >= 0 && hlen <= 48 else { return false; }
     let tx_sec = if slot.is_server { ks.server_hs_traffic[..hlen] } else { ks.client_hs_traffic[..hlen] };
     let rx_sec = if slot.is_server { ks.client_hs_traffic[..hlen] } else { ks.server_hs_traffic[..hlen] };
     let ok_tx = ks_derive_key_iv(ks.hash_id, tx_sec, klen_u16, slot.hs_tx_key[..klen], slot.hs_tx_iv);
@@ -1112,8 +1051,11 @@ fn pure_derive_hs_traffic_keys(
     slot.hs_rx_seq = 0;
     slot.hs_keys_active = true;
     let hs_i = slot.hs_scratch_idx as i64;
-    if hs_i >= 0 && hs_i < g_pure_tls_hs_pool.len && g_pure_tls_hs_pool[hs_i].keylog_file.len > 0 {
-        emit_tls13_hs_keylog(g_pure_tls_hs_pool[hs_i].keylog_file[..], slot.client_random, slot.ks);
+    if hs_i >= 0 && hs_i < g_pure_tls_hs_pool.len {
+        let hs .= g_pure_tls_hs_pool[hs_i];
+        if hs.keylog_file.len > 0 {
+            emit_tls13_hs_keylog(hs.keylog_file[..], slot.client_random, slot.ks);
+        }
     }
     return true;
 }
@@ -1125,6 +1067,10 @@ fn pure_install_app_keys(slot: PureTlsSlot&, hs: const PureTlsHsScratch&) -> boo
     let klen_u16 = slot.key_len;
     let klen = klen_u16 as i64;
     let hlen = slot.ks.hash_len as i64;
+    guard klen >= 0 && klen <= 32 && hlen >= 0 && hlen <= 48 else {
+        if !pre_alloc { tls::free_cipher_slot(cs_idx); }
+        return false;
+    }
     var c_ap_key: u8[32] = [0; 32];
     var s_ap_key: u8[32] = [0; 32];
     defer core::secure_zeroize_32(c_ap_key);
@@ -1174,15 +1120,19 @@ fn pure_install_app_keys(slot: PureTlsSlot&, hs: const PureTlsHsScratch&) -> boo
             cs.tenant_hash = slot.tenant_hash;
             cs.alpn_hash = slot.alpn_hash;
             cs.policy_hash = slot.policy_hash;
-            let pc_i = slot.peer_cert_idx as i64;
-            if pc_i >= 0 && pc_i < g_pure_peer_cert_pool.len && g_pure_peer_cert_pool[pc_i].der.len > 0 {
-                let _ = tls::populate_slot_san_hosts_from_der(cs_idx, g_pure_peer_cert_pool[pc_i].der[..]);
-            }
         }
     }
     slot.cipher_slot = cs_idx;
     if slot.is_server {
         pure_server_emit_nst_if_enabled(slot);
+    } else {
+        let pc_i = slot.peer_cert_idx as i64;
+        if pc_i >= 0 && pc_i < g_pure_peer_cert_pool.len {
+            let pc .= g_pure_peer_cert_pool[pc_i];
+            if pc.der.len > 0 {
+                let _ = tls::populate_slot_san_hosts_from_der(cs_idx, pc.der[..]);
+            }
+        }
     }
     wipe_pure_hs_secrets(slot);
     release_pure_hs_scratch(slot);
@@ -1199,7 +1149,7 @@ fn pure_server_emit_nst_if_enabled(slot: PureTlsSlot&) {
         return;
     }
     let hlen = slot.ks.hash_len as i64;
-    guard hlen == 32 || hlen == 48 else { return; }
+    guard hlen >= 0 && hlen <= 48 && (hlen == 32 || hlen == 48) else { return; }
     var nonce:     u8[8] = [0; 8];
     var age_bytes: u8[4] = [0; 4];
     guard core::csprng_fill(nonce[..]) && core::csprng_fill(age_bytes[..]) else { return; }
@@ -1233,14 +1183,18 @@ fn pure_server_emit_nst_if_enabled(slot: PureTlsSlot&) {
     let cs .= tls::g_tls_cipher_slots[cs_i];
     guard !tls::aead_exceeds_hard_limit(cs.cipher_suite, cs.tx_seq) else { return; }
     let io_i = ensure_pure_io_bufs(slot);
-    guard io_i >= 0 else { return; }
+    guard io_i >= 0 && io_i < g_pure_tls_io_pool.len else { return; }
     let io .= g_pure_tls_io_pool[io_i];
-    let rec_len = core::add_sat_i64(nst_msg.len, 22);
+    let rec_len = nst_msg.len + 22;
     let start = io.wire_out.len;
-    let cap_end = core::add_sat_i64(start, rec_len);
-    guard cap_end <= io.wire_out.cap else { return; }
+    guard rec_len <= io.wire_out.cap - start else { return; }
+    let cap_end = start + rec_len;
     io.wire_out.resize(cap_end, 0);
     let klen = cs.key_len as i64;
+    guard klen >= 0 && klen <= 32 && start >= 0 && cap_end <= io.wire_out.len else {
+        io.wire_out.resize(start);
+        return;
+    }
     let sealed_len, _, ok_s = record_seal_prepared_into(
         cs.cipher_suite, cs.tx_key[..klen], cs.tx_aes_key, cs.tx_iv, cs.tx_seq,
         rfc::TLS_CONTENT_HANDSHAKE, nst_msg[..], io.wire_out[start..cap_end],
@@ -1249,7 +1203,7 @@ fn pure_server_emit_nst_if_enabled(slot: PureTlsSlot&) {
         io.wire_out.resize(start);
         return;
     }
-    io.wire_out.resize(core::add_sat_i64(start, sealed_len));
+    io.wire_out.resize(start + sealed_len);
     let _ = tls::increment_record_seq_num(cs.tx_seq);
 }
 
@@ -1262,7 +1216,7 @@ fn pure_endpoint_feed_wire(ep: tls::TlsEndpoint&, ciphertext: const u8[:]) -> i6
     }
     let slot .= g_pure_tls_slots[idx];
     let io_i = ensure_pure_io_bufs(slot);
-    guard io_i >= 0 else { return 0, tls::TlsBackendStatus.Error; }
+    guard io_i >= 0 && io_i < g_pure_tls_io_pool.len else { return 0, tls::TlsBackendStatus.Error; }
     let io .= g_pure_tls_io_pool[io_i];
     if slot.app_in_start >= slot.app_in_end && slot.wire_in_pos > 0 {
         if slot.wire_in_pos >= io.wire_in.len {
@@ -1289,12 +1243,13 @@ fn pure_endpoint_drain_wire(ep: tls::TlsEndpoint&, dst: u8[:]) -> i64, tls::TlsB
     let io_i = slot.io_buf_idx as i64;
     guard io_i >= 0 && io_i < g_pure_tls_io_pool.len else { return 0, tls::TlsBackendStatus.Ok; }
     let io .= g_pure_tls_io_pool[io_i];
-    let pending = core::sub_sat_i64(io.wire_out.len, slot.wire_out_pos);
-    guard pending > 0 else { return 0, tls::TlsBackendStatus.Ok; }
-    let take = min(pending, dst.len);
-    let end_p = core::add_sat_i64(slot.wire_out_pos, take);
-    core::ct_copy_bytes(dst[..take], io.wire_out[slot.wire_out_pos..end_p]);
-    slot.wire_out_pos = end_p;
+    let pos = slot.wire_out_pos;
+    guard pos >= 0 && pos < io.wire_out.len else { return 0, tls::TlsBackendStatus.Ok; }
+    let tail = io.wire_out[pos..];
+    let take = min(tail.len, dst.len);
+    guard take >= 0 && take <= tail.len && take <= dst.len else { return 0, tls::TlsBackendStatus.Ok; }
+    core::ct_copy_bytes(dst[..take], tail[..take]);
+    slot.wire_out_pos = pos + take;
     if slot.wire_out_pos >= io.wire_out.len {
         io.wire_out.clear();
         slot.wire_out_pos = 0;
@@ -1310,7 +1265,7 @@ fn pure_endpoint_write_app(ep: tls::TlsEndpoint&, plaintext: const u8[:]) -> i64
     }
     let slot .= g_pure_tls_slots[idx];
     let io_i = ensure_pure_io_bufs(slot);
-    guard io_i >= 0 else { return 0, tls::TlsBackendStatus.Error; }
+    guard io_i >= 0 && io_i < g_pure_tls_io_pool.len else { return 0, tls::TlsBackendStatus.Error; }
     let io .= g_pure_tls_io_pool[io_i];
     if slot.wire_out_pos > 0 && slot.wire_out_pos >= io.wire_out.len {
         io.wire_out.clear();
@@ -1327,10 +1282,11 @@ fn pure_endpoint_write_app(ep: tls::TlsEndpoint&, plaintext: const u8[:]) -> i64
     } else {
         0
     };
-    let overhead = core::add_sat_i64(22, ku_reserve);
+    let overhead = 22 + ku_reserve;
     guard avail > overhead else { return 0, tls::TlsBackendStatus.WantWrite; }
-    let max_plain = min(core::sub_sat_i64(avail, overhead), rfc::TLS_MAX_RECORD_PLAINTEXT_LEN);
+    let max_plain = min(avail - overhead, rfc::TLS_MAX_RECORD_PLAINTEXT_LEN);
     let take = min(plaintext.len, max_plain);
+    guard take >= 0 && take <= plaintext.len else { return 0, tls::TlsBackendStatus.Error; }
     guard tls::cipher_slot_seal_app_data(slot.cipher_slot, plaintext[..take], io.wire_out) else {
         return 0, tls::TlsBackendStatus.Error;
     }
@@ -1375,12 +1331,14 @@ fn pure_handle_inplace_control_record(
 }
 
 fn pure_drain_staged_app_in(slot: PureTlsSlot&, io: PureTlsIoBufs&, dst: u8[:]) -> i64 {
-    guard slot.app_in_start < slot.app_in_end else { return 0; }
-    let rem = core::sub_sat_i64(slot.app_in_end, slot.app_in_start);
-    let take = min(rem, dst.len);
-    let next_s = core::add_sat_i64(slot.app_in_start, take);
-    core::ct_copy_bytes(dst[..take], io.wire_in[slot.app_in_start..next_s]);
-    slot.app_in_start = next_s;
+    let s = slot.app_in_start;
+    let e = slot.app_in_end;
+    guard s >= 0 && s < e && e <= io.wire_in.len else { return 0; }
+    let avail_s = io.wire_in[s..e];
+    let take = min(avail_s.len, dst.len);
+    guard take >= 0 && take <= avail_s.len && take <= dst.len else { return 0; }
+    core::ct_copy_bytes(dst[..take], avail_s[..take]);
+    slot.app_in_start = s + take;
     if slot.app_in_start >= slot.app_in_end {
         slot.app_in_start = 0;
         slot.app_in_end = 0;
@@ -1400,24 +1358,42 @@ fn pure_read_one_app_record_inplace(
     written: i64&,
 ) -> tls::TlsBackendStatus {
     let pos = slot.wire_in_pos;
+    guard pos >= 0 && pos <= io.wire_in.len else {
+        slot.peer_closed = true;
+        slot.stage = PureHsStage.Failed;
+        return tls::TlsBackendStatus.Error;
+    }
     let rec_total, peek_st = peek_ciphertext_record_len(io.wire_in[pos..io.wire_in.len]);
     if peek_st == tls::SliceUnsealStatus.NeedMore { return tls::TlsBackendStatus.WantRead; }
-    guard peek_st == tls::SliceUnsealStatus.Ok && rec_total > 0 &&
+    guard peek_st == tls::SliceUnsealStatus.Ok &&
+        rec_total >= rfc::TLS_RECORD_HEADER_LEN &&
+        rec_total <= io.wire_in.len - pos &&
         !tls::aead_exceeds_hard_limit(cs.cipher_suite, cs.rx_seq) else {
         slot.peer_closed = true;
         slot.stage = PureHsStage.Failed;
         return tls::TlsBackendStatus.Error;
     }
-    let rec_end = core::add_sat_i64(pos, rec_total);
-    let pay_start = core::add_sat_i64(pos, rfc::TLS_RECORD_HEADER_LEN);
+    let rec_end = pos + rec_total;
+    let pay_start = pos + rfc::TLS_RECORD_HEADER_LEN;
+    guard pos <= pay_start && pay_start <= rec_end && rec_end <= io.wire_in.len else {
+        slot.peer_closed = true;
+        slot.stage = PureHsStage.Failed;
+        return tls::TlsBackendStatus.Error;
+    }
     var hdr: u8[5] = [0; 5];
     core::ct_copy_bytes(hdr[..], io.wire_in[pos..pay_start]);
     let klen = cs.key_len as i64;
+    guard klen >= 0 && klen <= 32 else {
+        slot.peer_closed = true;
+        slot.stage = PureHsStage.Failed;
+        return tls::TlsBackendStatus.Error;
+    }
     let dec_len, inner_t, _, ok_dec = record_decrypt_prepared_inplace(
         cs.cipher_suite, cs.rx_key[..klen], cs.rx_aes_key, cs.rx_iv, cs.rx_seq,
         hdr[..], io.wire_in[pay_start..rec_end],
     );
-    guard ok_dec else {
+    let dec_end = pay_start + dec_len;
+    guard ok_dec && dec_len >= 0 && pay_start >= 0 && pay_start <= dec_end && dec_end <= io.wire_in.len else {
         slot.peer_closed = true;
         slot.stage = PureHsStage.Failed;
         return tls::TlsBackendStatus.Error;
@@ -1426,9 +1402,7 @@ fn pure_read_one_app_record_inplace(
     slot.wire_in_pos = rec_end;
 
     if inner_t != rfc::TLS_CONTENT_APPLICATION_DATA {
-        let cst = pure_handle_inplace_control_record(
-            cs, slot, inner_t, io.wire_in[pay_start..core::add_sat_i64(pay_start, dec_len)],
-        );
+        let cst = pure_handle_inplace_control_record(cs, slot, inner_t, io.wire_in[pay_start..dec_end]);
         if cst == tls::TlsBackendStatus.Error {
             slot.peer_closed = true;
             slot.stage = PureHsStage.Failed;
@@ -1448,16 +1422,21 @@ fn pure_read_one_app_record_inplace(
     cs.empty_app_records = 0;
     cs.warning_alerts = 0;
     on_key_update_app_data(cs.key_update_tracker);
-    let dst_rem = core::sub_sat_i64(dst.len, written);
-    let take = min(dec_len, dst_rem);
-    core::ct_copy_bytes(
-        dst[written..core::add_sat_i64(written, take)],
-        io.wire_in[pay_start..core::add_sat_i64(pay_start, take)],
-    );
-    written = core::add_sat_i64(written, take);
+    let w = written;
+    guard w >= 0 && w <= dst.len && pay_start >= 0 && pay_start <= dec_end && dec_end <= io.wire_in.len else {
+        return tls::TlsBackendStatus.Error;
+    }
+    let dst_tail = dst[w..];
+    let src_plain = io.wire_in[pay_start..dec_end];
+    let take = min(src_plain.len, dst_tail.len);
+    guard take >= 0 && take <= src_plain.len && take <= dst_tail.len else {
+        return tls::TlsBackendStatus.Error;
+    }
+    core::ct_copy_bytes(dst_tail[..take], src_plain[..take]);
+    written += take;
     if take < dec_len {
-        slot.app_in_start = core::add_sat_i64(pay_start, take);
-        slot.app_in_end = core::add_sat_i64(pay_start, dec_len);
+        slot.app_in_start = pay_start + take;
+        slot.app_in_end = dec_end;
     }
     return tls::TlsBackendStatus.Ok;
 }
@@ -1489,7 +1468,9 @@ fn pure_endpoint_read_app(ep: tls::TlsEndpoint&, dst: u8[:]) -> i64, tls::TlsBac
     }
     let cs .= tls::g_tls_cipher_slots[cs_i];
 
-    while written < dst.len && slot.wire_in_pos < io.wire_in.len && !slot.peer_closed {
+    let dst_len = dst.len;
+    let wire_len = io.wire_in.len;
+    while written < dst_len && slot.wire_in_pos < wire_len && !slot.peer_closed {
         let st = pure_read_one_app_record_inplace(cs, slot, io, dst, written);
         if st == tls::TlsBackendStatus.WantRead { break; }
         if st == tls::TlsBackendStatus.Closed {
@@ -1565,7 +1546,7 @@ fn pure_endpoint_shutdown(ep: tls::TlsEndpoint&) -> tls::TlsBackendStatus {
     let slot .= g_pure_tls_slots[idx];
     guard slot.cipher_slot != 0xFFFF else { return tls::TlsBackendStatus.Ok; }
     let io_i = ensure_pure_io_bufs(slot);
-    guard io_i >= 0 else { return tls::TlsBackendStatus.Error; }
+    guard io_i >= 0 && io_i < g_pure_tls_io_pool.len else { return tls::TlsBackendStatus.Error; }
     let io .= g_pure_tls_io_pool[io_i];
     let avail = core::sub_sat_i64(io.wire_out.cap, io.wire_out.len);
     guard avail >= 64 else { return tls::TlsBackendStatus.WantWrite; }

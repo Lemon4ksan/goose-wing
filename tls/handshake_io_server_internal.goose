@@ -49,12 +49,12 @@ fn verify_client_cert_and_signature(
 ) -> bool {
     var chain_slices: const u8[:][..8] = [];
     let _, _, ok_chain = parse_certificate_chain_and_ocsp(cert_body, chain_slices);
-    guard ok_chain else { return false; }
+    guard ok_chain && chain_slices.len > 0 else { return false; }
 
     var chain_parsed: tls::ParsedCert[..8] = [];
-    for idx in chain_slices.len {
+    for cert_der in chain_slices {
         var c_parsed = tls::ParsedCert { .. };
-        guard tls::parse_x509_certificate(chain_slices[idx], c_parsed) &&
+        guard tls::parse_x509_certificate(cert_der, c_parsed) &&
             chain_parsed.try_push(c_parsed) else {
             return false;
         }
@@ -63,25 +63,26 @@ fn verify_client_cert_and_signature(
     let alert = tls::verify_certificate_chain(
         chain_parsed, chain_slices, trust_store, now_unix, tls::CertValidationRole.Client,
     );
-    guard alert == tls::Alert.CloseNotify else { return false; }
+    guard alert == tls::Alert.CloseNotify && chain_parsed.len > 0 && chain_slices.len > 0 else { return false; }
 
     let leaf_cert .= chain_parsed[0];
+    let leaf_der = chain_slices[0];
     // RFC 8446 Section 4.4.2.2: Server Certificate - Signing certificates must include digitalSignature KeyUsage.
     if leaf_cert.has_key_usage && (leaf_cert.key_usage & rfc::KEY_USAGE_DIGITAL_SIGNATURE) == 0 {
         return false;
     }
-    var leaf_pub = tls::span_slice(chain_slices[0], leaf_cert.spki_pubkey);
+    var leaf_pub = tls::span_slice(leaf_der, leaf_cert.spki_pubkey);
     if leaf_pub.len >= 2 && leaf_pub[0] == 0 { leaf_pub = leaf_pub[1..]; }
 
     let sig_scheme, sig_bytes, ok_parse_cv = tls::parse_certificate_verify(cv_body);
-    let spki_oid = tls::span_slice(chain_slices[0], leaf_cert.spki_alg_oid);
+    let spki_oid = tls::span_slice(leaf_der, leaf_cert.spki_alg_oid);
     guard ok_parse_cv && tls::verify_signature_scheme_curve_binding(sig_scheme, spki_oid) else {
         return false;
     }
 
     var cv_msg_buf: u8[160] = [0; 160];
     let cv_len, ok_cv_msg = tls::build_certificate_verify_message(false, transcript_to_cert, cv_msg_buf[..]);
-    guard ok_cv_msg else { return false; }
+    guard ok_cv_msg && cv_len >= 0 && cv_len <= cv_msg_buf.len else { return false; }
     return verify_cv_sig_with_min_rsa(sig_scheme, sig_bytes, leaf_pub, cv_msg_buf[..cv_len]);
 }
 
@@ -249,15 +250,6 @@ fn parse_client_hello_for_server_full<A>(
     out_selected_psk_id: u16&,
     require_client_cert: bool = false,
 ) -> bool {
-    out_session_id.clear();
-    core::secure_zeroize_32(out_client_pub);
-    out_alpn.clear();
-    out_sni.clear();
-    out_cipher_suite = 0;
-    out_psk_resumed = false;
-    core::secure_zeroize_slice(out_psk_secret[..]);
-    out_psk_secret.clear();
-    out_selected_psk_id = 0;
     var committed = false;
     defer if !committed {
         out_session_id.clear();
@@ -305,24 +297,10 @@ fn tls_setup_server_cipher_slot(
     c_ap_iv:      const u8[12]&,
 ) {
     let idx = slot_idx as i64;
-    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len && tls::g_tls_cipher_slots[idx].in_use else { return; }
-    tls::g_tls_cipher_slots[idx].cipher_suite = cipher_suite;
-    tls::g_tls_cipher_slots[idx].key_len = key_len_u16;
-    tls::g_tls_cipher_slots[idx].hash_id = ks.hash_id;
-    tls::g_tls_cipher_slots[idx].hash_len = ks.hash_len;
-    tls::g_tls_cipher_slots[idx].is_server = true;
-    for i in s_ap_key.len { tls::g_tls_cipher_slots[idx].tx_key[i] = s_ap_key[i]; }
-    prepare_cipher_aes_key(cipher_suite, s_ap_key, tls::g_tls_cipher_slots[idx].tx_aes_key);
-    for i in 12 { tls::g_tls_cipher_slots[idx].tx_iv[i] = s_ap_iv[i]; }
-    tls::g_tls_cipher_slots[idx].tx_seq = 0;
-    for i in c_ap_key.len { tls::g_tls_cipher_slots[idx].rx_key[i] = c_ap_key[i]; }
-    prepare_cipher_aes_key(cipher_suite, c_ap_key, tls::g_tls_cipher_slots[idx].rx_aes_key);
-    for i in 12 { tls::g_tls_cipher_slots[idx].rx_iv[i] = c_ap_iv[i]; }
-    tls::g_tls_cipher_slots[idx].rx_seq = 0;
-    for i in 48 { tls::g_tls_cipher_slots[idx].tx_traffic_secret[i] = ks.server_ap_traffic[i]; }
-    for i in 48 { tls::g_tls_cipher_slots[idx].rx_traffic_secret[i] = ks.client_ap_traffic[i]; }
-    for i in 48 { tls::g_tls_cipher_slots[idx].exporter_secret[i] = ks.exporter_secret[i]; }
-    for i in 48 { tls::g_tls_cipher_slots[idx].resumption_secret[i] = ks.resumption_secret[i]; }
+    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len else { return; }
+    let slot .= tls::g_tls_cipher_slots[idx];
+    guard slot.in_use else { return; }
+    tls_populate_cipher_slot_keys(slot, true, cipher_suite, key_len_u16, ks, s_ap_key, s_ap_iv, c_ap_key, c_ap_iv);
 }
 
 //

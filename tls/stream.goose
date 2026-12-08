@@ -100,7 +100,7 @@ fn tls_stream_flush_wire(s: TlsStream&) -> i64, TlsBackendStatus {
     var chunk: u8[16640] = [0; 16640];
     for _ in 16 {
         let sent, more, st = tls_stream_send_one_chunk(s, chunk[..]);
-        total_sent = core::add_sat_i64(total_sent, sent);
+        total_sent += sent;
         if !more { return total_sent, st; }
     }
     return total_sent, TlsBackendStatus.Ok;

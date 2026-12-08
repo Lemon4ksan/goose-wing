@@ -36,7 +36,7 @@ fn read_client_hello(
         return false;
     }
     let msg_type, msg_len, ok_h = parse_handshake_header(out_ch_msg[..]);
-    guard ok_h && msg_type == rfc::TLS_HS_CLIENT_HELLO && out_ch_msg.len == core::add_sat_i64(4, msg_len) else {
+    guard ok_h && msg_type == rfc::TLS_HS_CLIENT_HELLO && out_ch_msg.len == 4 + msg_len else {
         out_ch_msg.clear();
         return false;
     }

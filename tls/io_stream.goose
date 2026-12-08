@@ -26,11 +26,12 @@ fn tls_io_flush_wire<Io>(s: TlsIoStream<Io>&) -> bool {
         let n, st = tls_endpoint_drain_wire(s.ep, wire[..]);
         guard st == TlsBackendStatus.Ok else { return false; }
         guard n > 0 else { return true; }
+        guard n <= wire.len else { return false; }
         var off: i64 = 0;
-        while off < n {
+        while off >= 0 && off < n {
             let sent = core::stream_send(s.io, wire[off..n]);
-            guard sent > 0 else { return false; }
-            off = core::add_sat_i64(off, sent);
+            guard sent > 0 && sent <= n - off else { return false; }
+            off += sent;
         }
     }
     return tls_endpoint_pending_wire(s.ep) == 0;
@@ -42,11 +43,13 @@ fn tls_io_pull_wire<Io>(s: TlsIoStream<Io>&, timeout_ms: u32 = 5000) -> i32 {
     var wire: u8[4096] = [0; 4096];
     let recvd = core::stream_recv(s.io, wire[..], timeout_ms);
     if recvd <= 0 { return recvd; }
+    let n = recvd as i64;
+    guard n <= wire.len else { return -1; }
     var off: i64 = 0;
-    while off < recvd {
-        let fed, st = tls_endpoint_feed_wire(s.ep, wire[off..recvd]);
-        guard st == TlsBackendStatus.Ok && fed > 0 else { return -1; }
-        off = core::add_sat_i64(off, fed);
+    while off >= 0 && off < n {
+        let fed, st = tls_endpoint_feed_wire(s.ep, wire[off..n]);
+        guard st == TlsBackendStatus.Ok && fed > 0 && fed <= n - off else { return -1; }
+        off += fed;
     }
     return recvd;
 }
@@ -75,20 +78,22 @@ fn tls_io_handshake<Io>(s: TlsIoStream<Io>&, timeout_ms: u32 = 5000) -> TlsBacke
 // Encrypts `data` through `s.ep` and flushes ciphertext to `s.io`.
 // Conforms to `core::stream_send<TlsIoStream<Io>>`.
 fn send<Io>(s: TlsIoStream<Io>&, data: const u8[:]) -> i32 {
-    guard data.len > 0 else { return 0; }
+    let n = data.len;
+    guard n > 0 else { return 0; }
     guard !s.ep.closed && s.ep.established else { return -1; }
     var off:    i64 = 0;
     var stalls: i32 = 0;
-    while off < data.len {
-        let nw, st = tls_endpoint_write_app(s.ep, data[off..]);
+    while off >= 0 && off < n {
+        let nw, st = tls_endpoint_write_app(s.ep, data[off..n]);
         guard tls_io_flush_wire(s) else { return -1; }
         if nw > 0 {
-            off = core::add_sat_i64(off, nw);
+            guard nw <= n - off else { return -1; }
+            off += nw;
             stalls = 0;
             continue;
         }
         guard st == TlsBackendStatus.WantWrite && stalls < 8 else { return -1; }
-        stalls = core::add_sat_i64(stalls, 1) as i32;
+        stalls += 1;
     }
     return (off & 0x7FFFFFFF) as i32;
 }

@@ -22,13 +22,16 @@ fn record_seal_aes_gcm_prepared_into(
     plaintext:      const u8[:],
     out_ciphertext: u8[:],
 ) -> i64, tls::Alert, bool {
-    let inner_len = core::add_sat_i64(plaintext.len, 1);
-    let enc_len = core::add_sat_i64(inner_len, rfc::TLS_AEAD_TAG_LEN);
+    let plen = plaintext.len;
+    guard aes_ctx.valid && plen >= 0 && plen <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
+        return 0, tls::Alert.RecordOverflow, false;
+    }
+    let inner_len = plen + 1;
+    let enc_len = inner_len + rfc::TLS_AEAD_TAG_LEN;
     let enc_u16 = (enc_len & 0xFFFF) as u16;
-    let total_len = core::add_sat_i64(rfc::TLS_RECORD_HEADER_LEN, enc_len);
-    let plain_end = core::add_sat_i64(rfc::TLS_RECORD_HEADER_LEN, plaintext.len);
-    guard aes_ctx.valid && plaintext.len >= 0 && plaintext.len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN &&
-          enc_len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN && out_ciphertext.len >= total_len else {
+    let total_len = rfc::TLS_RECORD_HEADER_LEN + enc_len;
+    let plain_end = rfc::TLS_RECORD_HEADER_LEN + plen;
+    guard enc_len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN && out_ciphertext.len >= total_len else {
         return 0, tls::Alert.RecordOverflow, false;
     }
     guard inner_type >= rfc::TLS_CONTENT_ALERT && inner_type <= rfc::TLS_CONTENT_APPLICATION_DATA else {
@@ -81,7 +84,7 @@ fn record_decrypt_aes_gcm_prepared_into(
     guard record_payload.len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN else {
         return 0, 0, tls::Alert.RecordOverflow, false;
     }
-    let ct_len = core::sub_sat_i64(record_payload.len, rfc::TLS_AEAD_TAG_LEN);
+    let ct_len = record_payload.len - rfc::TLS_AEAD_TAG_LEN;
     guard ct_len <= rfc::TLS_MAX_INNER_PLAINTEXT_LEN && out_plaintext.len >= ct_len else {
         return 0, 0, tls::Alert.RecordOverflow, false;
     }
@@ -111,7 +114,9 @@ fn record_decrypt_aes_gcm_prepared_into(
         return 0, 0, alert, false;
     }
     let plain_len = plain.len;
-    core::secure_zeroize_slice(out_plaintext[plain_len..ct_len]);
+    if plain_len < ct_len {
+        core::secure_zeroize_slice(out_plaintext[plain_len..ct_len]);
+    }
     return plain_len, inner_type, tls::Alert.CloseNotify, true;
 }
 
@@ -149,7 +154,7 @@ fn record_decrypt_prepared_inplace(
     guard record_payload.len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN else {
         return 0, 0, tls::Alert.RecordOverflow, false;
     }
-    let ct_len = core::sub_sat_i64(record_payload.len, rfc::TLS_AEAD_TAG_LEN);
+    let ct_len = record_payload.len - rfc::TLS_AEAD_TAG_LEN;
     guard ct_len <= rfc::TLS_MAX_INNER_PLAINTEXT_LEN else {
         return 0, 0, tls::Alert.RecordOverflow, false;
     }

@@ -87,7 +87,7 @@ fn compress_hrr_transcript(
     // RFC 8446 Section 4.4.1: TLS 1.3 only permits SHA-256 (32) and SHA-384 (48) transcript hashes
     guard hash_len == 32 || hash_len == 48 else { return 0, false; }
     guard ch1_hash.len == hash_len else { return 0, false; }
-    let total_len = core::add_sat_i64(4, hash_len);
+    let total_len = 4 + (hash_len as i64);
     guard out.len >= total_len else { return 0, false; }
 
     out[0] = rfc::TLS_HS_MESSAGE_HASH;
@@ -171,7 +171,7 @@ fn validate_alpn_extension(alpn_ext_bytes: const u8[:]) -> bool {
         guard ok_p else { return false; }
         let proto = proto_cursor.buf;
         guard proto.len >= 1 && proto.len <= 255 && !proto.contains_byte(0) else { return false; }
-        count = core::add_sat_i64(count, 1);
+        count += 1;
     }
     return count > 0 && list_cursor.cursor_len() == 0;
 }
@@ -776,7 +776,7 @@ fn verify_client_certificate_verify(
 ) -> bool {
     var msg_buf: u8[160] = [0; 160];
     let msg_len, ok_m = tls::build_certificate_verify_message(false, transcript_hash, msg_buf[..]);
-    guard ok_m else { return false; }
+    guard ok_m && msg_len >= 0 && msg_len <= msg_buf.len else { return false; }
     return verify_certificate_verify_sig(sig_scheme, signature, client_pubkey, msg_buf[..msg_len]);
 }
 

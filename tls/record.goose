@@ -439,6 +439,111 @@ checkfree inline fn ct_compare_tag16(a: const u8[16]&, b: const u8[16]&) -> bool
     return diff == 0;
 }
 
+fn record_prepare_seal(
+    iv:             const u8[12]&,
+    seq_num:        u64,
+    inner_type:     u8,
+    plaintext:      const u8[:],
+    out_ciphertext: u8[:],
+) -> u8[12], i64, i64, Alert, bool {
+    var zero_nonce: u8[12] = [0; 12];
+    let plen = plaintext.len;
+    guard plen >= 0 && plen <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
+        return zero_nonce, 0, 0, Alert.RecordOverflow, false;
+    }
+    guard inner_type >= rfc::TLS_CONTENT_ALERT && inner_type <= rfc::TLS_CONTENT_APPLICATION_DATA else {
+        return zero_nonce, 0, 0, Alert.UnexpectedMessage, false;
+    }
+    let inner_len = plen + 1;
+    let ct_body_len = inner_len + rfc::TLS_AEAD_TAG_LEN;
+    let total_len = 5 + ct_body_len;
+    guard out_ciphertext.len >= total_len else {
+        return zero_nonce, 0, 0, Alert.RecordOverflow, false;
+    }
+    let nonce, ok_nonce = compute_record_nonce(iv, seq_num);
+    guard ok_nonce else { return zero_nonce, 0, 0, Alert.UnexpectedMessage, false; }
+
+    var hdr_buf: u8[..5] = [];
+    guard encode_ciphertext_header(hdr_buf, rfc::TLS_CONTENT_APPLICATION_DATA, (ct_body_len & 0xFFFF) as u16) else {
+        return zero_nonce, 0, 0, Alert.InternalError, false;
+    }
+    let plain_end = 5 + plen;
+    let inner_end = 5 + inner_len;
+    core::ct_copy_bytes(out_ciphertext[..5], hdr_buf[..]);
+    core::ct_copy_bytes(out_ciphertext[5..plain_end], plaintext);
+    out_ciphertext[plain_end] = inner_type;
+    return nonce, inner_end, total_len, Alert.CloseNotify, true;
+}
+
+fn record_finish_seal(
+    out_ciphertext: u8[:],
+    inner_end:      i64,
+    total_len:      i64,
+    tag:            const u8[16]&,
+    ok_seal:        bool,
+) -> i64, Alert, bool {
+    guard inner_end >= 5 && inner_end <= total_len && total_len <= out_ciphertext.len else {
+        return 0, Alert.InternalError, false;
+    }
+    guard ok_seal else {
+        core::secure_zeroize_slice(out_ciphertext[..total_len]);
+        return 0, Alert.InternalError, false;
+    }
+    core::ct_copy_bytes(out_ciphertext[inner_end..total_len], tag[..]);
+    return total_len, Alert.CloseNotify, true;
+}
+
+fn record_prepare_decrypt(
+    iv:             const u8[12]&,
+    seq_num:        u64,
+    record_header:  const u8[:],
+    record_payload: const u8[:],
+    out_plaintext:  u8[:],
+) -> u8[12], u8[16], i64, Alert, bool {
+    var zero_nonce: u8[12] = [0; 12];
+    var tag:        u8[16] = [0; 16];
+    guard record_header.len == 5 else { return zero_nonce, tag, 0, Alert.DecodeError, false; }
+    guard record_payload.len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN else {
+        return zero_nonce, tag, 0, Alert.RecordOverflow, false;
+    }
+    guard record_payload.len >= rfc::TLS_AEAD_TAG_LEN + 1 else {
+        return zero_nonce, tag, 0, Alert.DecodeError, false;
+    }
+    let ct_len = record_payload.len - rfc::TLS_AEAD_TAG_LEN;
+    guard ct_len <= rfc::TLS_MAX_INNER_PLAINTEXT_LEN && out_plaintext.len >= ct_len else {
+        return zero_nonce, tag, 0, Alert.RecordOverflow, false;
+    }
+    let nonce, ok_nonce = compute_record_nonce(iv, seq_num);
+    guard ok_nonce else { return zero_nonce, tag, 0, Alert.UnexpectedMessage, false; }
+    let tag_slice = record_payload[ct_len..];
+    guard tag_slice.len == 16 else { return zero_nonce, tag, 0, Alert.DecodeError, false; }
+    for i in 16 { tag[i] = tag_slice[i]; }
+    return nonce, tag, ct_len, Alert.CloseNotify, true;
+}
+
+fn record_finish_decrypt(
+    out_plaintext: u8[:],
+    ct_len:        i64,
+    dec_len:       i64,
+    ok_open:       bool,
+) -> i64, u8, Alert, bool {
+    guard ct_len > 0 && ct_len <= out_plaintext.len else { return 0, 0, Alert.InternalError, false; }
+    guard ok_open && dec_len == ct_len else {
+        core::secure_zeroize_slice(out_plaintext[..ct_len]);
+        return 0, 0, Alert.BadRecordMac, false;
+    }
+    let plain, inner_type, alert = unpack_inner_plaintext(out_plaintext[..ct_len]);
+    guard alert == Alert.CloseNotify else {
+        core::secure_zeroize_slice(out_plaintext[..ct_len]);
+        return 0, 0, alert, false;
+    }
+    let plain_len = plain.len;
+    if plain_len < ct_len {
+        core::secure_zeroize_slice(out_plaintext[plain_len..ct_len]);
+    }
+    return plain_len, inner_type, Alert.CloseNotify, true;
+}
+
 // RFC 8446 Section 5.2: Record Payload Protection - Seals plaintext and inner ContentType into a TLSCiphertext record.
 // Writes 5-byte header + encrypted (plaintext || inner_type) + 16-byte AES-128-GCM tag into `out_ciphertext`.
 //
@@ -453,52 +558,14 @@ fn record_seal_aes128_gcm_into(
     plaintext:      const u8[:],
     out_ciphertext: u8[:],
 ) -> i64, Alert, bool {
-    let inner_len = core::add_sat_i64(plaintext.len, 1);
-    let ct_body_len = core::add_sat_i64(inner_len, rfc::TLS_AEAD_TAG_LEN);
-    let ct_body_u16 = (ct_body_len & 0xFFFF) as u16;
-    let total_len = core::add_sat_i64(5, ct_body_len);
-    let plain_end = core::add_sat_i64(5, plaintext.len);
-    let inner_end = core::add_sat_i64(5, inner_len);
-    guard plaintext.len >= 0 && plaintext.len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
-        return 0, Alert.RecordOverflow, false;
-    }
-    guard inner_type >= rfc::TLS_CONTENT_ALERT && inner_type <= rfc::TLS_CONTENT_APPLICATION_DATA else {
-        return 0, Alert.UnexpectedMessage, false;
-    }
-    guard out_ciphertext.len >= total_len else {
-        return 0, Alert.RecordOverflow, false;
-    }
-
-    let nonce, ok_nonce = compute_record_nonce(iv, seq_num);
-    guard ok_nonce else {
-        return 0, Alert.UnexpectedMessage, false;
-    }
-
-    var hdr_buf: u8[..5] = [];
-    guard encode_ciphertext_header(
-        hdr_buf,
-        rfc::TLS_CONTENT_APPLICATION_DATA,
-        ct_body_u16,
-    ) else {
-        return 0, Alert.InternalError, false;
-    }
-
-    core::ct_copy_bytes(out_ciphertext[..5], hdr_buf[..]);
-    core::ct_copy_bytes(out_ciphertext[5..plain_end], plaintext);
-    out_ciphertext[plain_end] = inner_type;
-
-    let tag, ok_seal = core::aes128_gcm_seal_inplace(
-        key,
-        nonce,
-        out_ciphertext[5..inner_end],
-        out_ciphertext[..5],
+    let nonce, inner_end, total_len, alert, ok = record_prepare_seal(
+        iv, seq_num, inner_type, plaintext, out_ciphertext,
     );
-    guard ok_seal else {
-        core::secure_zeroize_slice(out_ciphertext[..total_len]);
-        return 0, Alert.InternalError, false;
+    guard ok && inner_end >= 5 && inner_end <= total_len && total_len <= out_ciphertext.len else {
+        return 0, alert, false;
     }
-    core::ct_copy_bytes(out_ciphertext[inner_end..total_len], tag[..]);
-    return total_len, Alert.CloseNotify, true;
+    let tag, ok_seal = core::aes128_gcm_seal_inplace(key, nonce, out_ciphertext[5..inner_end], out_ciphertext[..5]);
+    return record_finish_seal(out_ciphertext, inner_end, total_len, tag, ok_seal);
 }
 
 // Decrypts and authenticates a TLS 1.3 record payload into a caller-provided bounded
@@ -515,45 +582,16 @@ fn record_decrypt_aes128_gcm_into(
     record_payload: const u8[:],
     out_plaintext:  u8[:],
 ) -> i64, u8, Alert, bool {
-    guard record_header.len == 5 else { return 0, 0, Alert.DecodeError, false; }
-    guard record_payload.len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN else {
-        return 0, 0, Alert.RecordOverflow, false;
-    }
-    guard record_payload.len >= rfc::TLS_AEAD_TAG_LEN + 1 else {
-        return 0, 0, Alert.DecodeError, false;
-    }
-
-    let ct_len = record_payload.len - rfc::TLS_AEAD_TAG_LEN;
-    guard ct_len <= rfc::TLS_MAX_INNER_PLAINTEXT_LEN && out_plaintext.len >= ct_len else {
-        return 0, 0, Alert.RecordOverflow, false;
-    }
-
-    let nonce, ok_nonce = compute_record_nonce(iv, seq_num);
-    guard ok_nonce else { return 0, 0, Alert.UnexpectedMessage, false; }
-
-    let ciphertext = record_payload[..ct_len];
-    let tag_slice = record_payload[ct_len..];
-    var tag: u8[16] = [0; 16];
-    guard tag_slice.len == 16 else { return 0, 0, Alert.DecodeError, false; }
-    for i in 16 { tag[i] = tag_slice[i]; }
-
-    let dec_len, ok_open = core::aes128_gcm_open_into(
-        key, nonce, ciphertext, record_header, tag, out_plaintext[..ct_len],
+    let nonce, tag, ct_len, alert, ok = record_prepare_decrypt(
+        iv, seq_num, record_header, record_payload, out_plaintext,
     );
-    guard ok_open && dec_len == ct_len else {
-        core::secure_zeroize_slice(out_plaintext[..ct_len]);
-        return 0, 0, Alert.BadRecordMac, false;
-    }
-
-    let plain, inner_type, alert = unpack_inner_plaintext(out_plaintext[..ct_len]);
-    guard alert == Alert.CloseNotify else {
-        core::secure_zeroize_slice(out_plaintext[..ct_len]);
+    guard ok && ct_len > 0 && ct_len <= record_payload.len && ct_len <= out_plaintext.len else {
         return 0, 0, alert, false;
     }
-
-    let plain_len = plain.len;
-    core::secure_zeroize_slice(out_plaintext[plain_len..ct_len]);
-    return plain_len, inner_type, Alert.CloseNotify, true;
+    let dec_len, ok_open = core::aes128_gcm_open_into(
+        key, nonce, record_payload[..ct_len], record_header, tag, out_plaintext[..ct_len],
+    );
+    return record_finish_decrypt(out_plaintext, ct_len, dec_len, ok_open);
 }
 
 // Decrypts and authenticates a TLS 1.3 record payload with AES-128-GCM (RFC 8446 §5.2).
@@ -566,57 +604,17 @@ fn record_decrypt_aes128_gcm(
     record_payload: const u8[:],
     out_plaintext:  u8[>..]&,
 ) -> u8, Alert {
-    var committed = false;
-    defer if !committed { out_plaintext.clear(); };
-    guard record_header.len == 5 else {
-        return 0, Alert.DecodeError;
-    }
-    guard record_payload.len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN else {
-        return 0, Alert.RecordOverflow;
-    }
-    guard record_payload.len >= rfc::TLS_AEAD_TAG_LEN + 1 else {
-        return 0, Alert.DecodeError;
-    }
-
-    let nonce, ok_nonce = compute_record_nonce(iv, seq_num);
-    guard ok_nonce else {
-        return 0, Alert.UnexpectedMessage;
-    }
-
-    let ct_len = record_payload.len - rfc::TLS_AEAD_TAG_LEN;
-    guard ct_len <= rfc::TLS_MAX_INNER_PLAINTEXT_LEN else {
-        return 0, Alert.RecordOverflow;
-    }
-    let ciphertext = record_payload[..ct_len];
-    let tag_slice = record_payload[ct_len..];
-    var tag: u8[16] = [0; 16];
-    guard tag_slice.len == 16 else { return 0, Alert.DecodeError; }
-    for i in 16 {
-        tag[i] = tag_slice[i];
-    }
-
     var temp_dec: u8[16624] = [0; 16624];
-    defer core::secure_zeroize_slice(temp_dec[..ct_len]);
-    let dec_len, ok_open = core::aes128_gcm_open_into(
-        key,
-        nonce,
-        ciphertext,
-        record_header,
-        tag,
-        temp_dec[..ct_len],
+    let plain_len, inner_type, alert, ok = record_decrypt_aes128_gcm_into(
+        key, iv, seq_num, record_header, record_payload, temp_dec[..],
     );
-    guard ok_open && dec_len == ct_len else {
-        return 0, Alert.BadRecordMac;
-    }
-
-    let plain, inner_type, alert = unpack_inner_plaintext(temp_dec[..ct_len]);
-    guard alert == Alert.CloseNotify else {
+    guard ok && plain_len >= 0 && plain_len <= temp_dec.len else {
+        out_plaintext.clear();
         return 0, alert;
     }
-
     out_plaintext.clear();
-    out_plaintext.append(plain);
-    committed = true;
+    out_plaintext.append(temp_dec[..plain_len]);
+    core::secure_zeroize_slice(temp_dec[..plain_len]);
     return inner_type, Alert.CloseNotify;
 }
 
@@ -628,52 +626,14 @@ fn record_seal_aes256_gcm_into(
     plaintext:      const u8[:],
     out_ciphertext: u8[:],
 ) -> i64, Alert, bool {
-    let inner_len = core::add_sat_i64(plaintext.len, 1);
-    let ct_body_len = core::add_sat_i64(inner_len, rfc::TLS_AEAD_TAG_LEN);
-    let ct_body_u16 = (ct_body_len & 0xFFFF) as u16;
-    let total_len = core::add_sat_i64(5, ct_body_len);
-    let plain_end = core::add_sat_i64(5, plaintext.len);
-    let inner_end = core::add_sat_i64(5, inner_len);
-    guard plaintext.len >= 0 && plaintext.len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
-        return 0, Alert.RecordOverflow, false;
-    }
-    guard inner_type >= rfc::TLS_CONTENT_ALERT && inner_type <= rfc::TLS_CONTENT_APPLICATION_DATA else {
-        return 0, Alert.UnexpectedMessage, false;
-    }
-    guard out_ciphertext.len >= total_len else {
-        return 0, Alert.RecordOverflow, false;
-    }
-
-    let nonce, ok_nonce = compute_record_nonce(iv, seq_num);
-    guard ok_nonce else {
-        return 0, Alert.UnexpectedMessage, false;
-    }
-
-    var hdr_buf: u8[..5] = [];
-    guard encode_ciphertext_header(
-        hdr_buf,
-        rfc::TLS_CONTENT_APPLICATION_DATA,
-        ct_body_u16,
-    ) else {
-        return 0, Alert.InternalError, false;
-    }
-
-    core::ct_copy_bytes(out_ciphertext[..5], hdr_buf[..]);
-    core::ct_copy_bytes(out_ciphertext[5..plain_end], plaintext);
-    out_ciphertext[plain_end] = inner_type;
-
-    let tag, ok_seal = core::aes256_gcm_seal_inplace(
-        key,
-        nonce,
-        out_ciphertext[5..inner_end],
-        out_ciphertext[..5],
+    let nonce, inner_end, total_len, alert, ok = record_prepare_seal(
+        iv, seq_num, inner_type, plaintext, out_ciphertext,
     );
-    guard ok_seal else {
-        core::secure_zeroize_slice(out_ciphertext[..total_len]);
-        return 0, Alert.InternalError, false;
+    guard ok && inner_end >= 5 && inner_end <= total_len && total_len <= out_ciphertext.len else {
+        return 0, alert, false;
     }
-    core::ct_copy_bytes(out_ciphertext[inner_end..total_len], tag[..]);
-    return total_len, Alert.CloseNotify, true;
+    let tag, ok_seal = core::aes256_gcm_seal_inplace(key, nonce, out_ciphertext[5..inner_end], out_ciphertext[..5]);
+    return record_finish_seal(out_ciphertext, inner_end, total_len, tag, ok_seal);
 }
 
 fn record_seal_chacha20_poly1305_into(
@@ -684,52 +644,16 @@ fn record_seal_chacha20_poly1305_into(
     plaintext:      const u8[:],
     out_ciphertext: u8[:],
 ) -> i64, Alert, bool {
-    let inner_len = core::add_sat_i64(plaintext.len, 1);
-    let ct_body_len = core::add_sat_i64(inner_len, rfc::TLS_AEAD_TAG_LEN);
-    let ct_body_u16 = (ct_body_len & 0xFFFF) as u16;
-    let total_len = core::add_sat_i64(5, ct_body_len);
-    let plain_end = core::add_sat_i64(5, plaintext.len);
-    let inner_end = core::add_sat_i64(5, inner_len);
-    guard plaintext.len >= 0 && plaintext.len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
-        return 0, Alert.RecordOverflow, false;
-    }
-    guard inner_type >= rfc::TLS_CONTENT_ALERT && inner_type <= rfc::TLS_CONTENT_APPLICATION_DATA else {
-        return 0, Alert.UnexpectedMessage, false;
-    }
-    guard out_ciphertext.len >= total_len else {
-        return 0, Alert.RecordOverflow, false;
-    }
-
-    let nonce, ok_nonce = compute_record_nonce(iv, seq_num);
-    guard ok_nonce else {
-        return 0, Alert.UnexpectedMessage, false;
-    }
-
-    var hdr_buf: u8[..5] = [];
-    guard encode_ciphertext_header(
-        hdr_buf,
-        rfc::TLS_CONTENT_APPLICATION_DATA,
-        ct_body_u16,
-    ) else {
-        return 0, Alert.InternalError, false;
-    }
-
-    core::ct_copy_bytes(out_ciphertext[..5], hdr_buf[..]);
-    core::ct_copy_bytes(out_ciphertext[5..plain_end], plaintext);
-    out_ciphertext[plain_end] = inner_type;
-
-    let tag, ok_seal = core::chacha20_poly1305_seal_inplace(
-        key,
-        nonce,
-        out_ciphertext[5..inner_end],
-        out_ciphertext[..5],
+    let nonce, inner_end, total_len, alert, ok = record_prepare_seal(
+        iv, seq_num, inner_type, plaintext, out_ciphertext,
     );
-    guard ok_seal else {
-        core::secure_zeroize_slice(out_ciphertext[..total_len]);
-        return 0, Alert.InternalError, false;
+    guard ok && inner_end >= 5 && inner_end <= total_len && total_len <= out_ciphertext.len else {
+        return 0, alert, false;
     }
-    core::ct_copy_bytes(out_ciphertext[inner_end..total_len], tag[..]);
-    return total_len, Alert.CloseNotify, true;
+    let tag, ok_seal = core::chacha20_poly1305_seal_inplace(
+        key, nonce, out_ciphertext[5..inner_end], out_ciphertext[..5],
+    );
+    return record_finish_seal(out_ciphertext, inner_end, total_len, tag, ok_seal);
 }
 
 fn record_decrypt_aes256_gcm_into(
@@ -740,45 +664,16 @@ fn record_decrypt_aes256_gcm_into(
     record_payload: const u8[:],
     out_plaintext:  u8[:],
 ) -> i64, u8, Alert, bool {
-    guard record_header.len == 5 else { return 0, 0, Alert.DecodeError, false; }
-    guard record_payload.len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN else {
-        return 0, 0, Alert.RecordOverflow, false;
-    }
-    guard record_payload.len >= rfc::TLS_AEAD_TAG_LEN + 1 else {
-        return 0, 0, Alert.DecodeError, false;
-    }
-
-    let ct_len = record_payload.len - rfc::TLS_AEAD_TAG_LEN;
-    guard ct_len <= rfc::TLS_MAX_INNER_PLAINTEXT_LEN && out_plaintext.len >= ct_len else {
-        return 0, 0, Alert.RecordOverflow, false;
-    }
-
-    let nonce, ok_nonce = compute_record_nonce(iv, seq_num);
-    guard ok_nonce else { return 0, 0, Alert.UnexpectedMessage, false; }
-
-    let ciphertext = record_payload[..ct_len];
-    let tag_slice = record_payload[ct_len..];
-    var tag: u8[16] = [0; 16];
-    guard tag_slice.len == 16 else { return 0, 0, Alert.DecodeError, false; }
-    for i in 16 { tag[i] = tag_slice[i]; }
-
-    let dec_len, ok_open = core::aes256_gcm_open_into(
-        key, nonce, ciphertext, record_header, tag, out_plaintext[..ct_len],
+    let nonce, tag, ct_len, alert, ok = record_prepare_decrypt(
+        iv, seq_num, record_header, record_payload, out_plaintext,
     );
-    guard ok_open && dec_len == ct_len else {
-        core::secure_zeroize_slice(out_plaintext[..ct_len]);
-        return 0, 0, Alert.BadRecordMac, false;
-    }
-
-    let plain, inner_type, alert = unpack_inner_plaintext(out_plaintext[..ct_len]);
-    guard alert == Alert.CloseNotify else {
-        core::secure_zeroize_slice(out_plaintext[..ct_len]);
+    guard ok && ct_len > 0 && ct_len <= record_payload.len && ct_len <= out_plaintext.len else {
         return 0, 0, alert, false;
     }
-
-    let plain_len = plain.len;
-    core::secure_zeroize_slice(out_plaintext[plain_len..ct_len]);
-    return plain_len, inner_type, Alert.CloseNotify, true;
+    let dec_len, ok_open = core::aes256_gcm_open_into(
+        key, nonce, record_payload[..ct_len], record_header, tag, out_plaintext[..ct_len],
+    );
+    return record_finish_decrypt(out_plaintext, ct_len, dec_len, ok_open);
 }
 
 fn record_decrypt_chacha20_poly1305_into(
@@ -789,45 +684,16 @@ fn record_decrypt_chacha20_poly1305_into(
     record_payload: const u8[:],
     out_plaintext:  u8[:],
 ) -> i64, u8, Alert, bool {
-    guard record_header.len == 5 else { return 0, 0, Alert.DecodeError, false; }
-    guard record_payload.len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN else {
-        return 0, 0, Alert.RecordOverflow, false;
-    }
-    guard record_payload.len >= rfc::TLS_AEAD_TAG_LEN + 1 else {
-        return 0, 0, Alert.DecodeError, false;
-    }
-
-    let ct_len = record_payload.len - rfc::TLS_AEAD_TAG_LEN;
-    guard ct_len <= rfc::TLS_MAX_INNER_PLAINTEXT_LEN && out_plaintext.len >= ct_len else {
-        return 0, 0, Alert.RecordOverflow, false;
-    }
-
-    let nonce, ok_nonce = compute_record_nonce(iv, seq_num);
-    guard ok_nonce else { return 0, 0, Alert.UnexpectedMessage, false; }
-
-    let ciphertext = record_payload[..ct_len];
-    let tag_slice = record_payload[ct_len..];
-    var tag: u8[16] = [0; 16];
-    guard tag_slice.len == 16 else { return 0, 0, Alert.DecodeError, false; }
-    for i in 16 { tag[i] = tag_slice[i]; }
-
-    let dec_len, ok_open = core::chacha20_poly1305_open_into(
-        key, nonce, ciphertext, record_header, tag, out_plaintext[..ct_len],
+    let nonce, tag, ct_len, alert, ok = record_prepare_decrypt(
+        iv, seq_num, record_header, record_payload, out_plaintext,
     );
-    guard ok_open && dec_len == ct_len else {
-        core::secure_zeroize_slice(out_plaintext[..ct_len]);
-        return 0, 0, Alert.BadRecordMac, false;
-    }
-
-    let plain, inner_type, alert = unpack_inner_plaintext(out_plaintext[..ct_len]);
-    guard alert == Alert.CloseNotify else {
-        core::secure_zeroize_slice(out_plaintext[..ct_len]);
+    guard ok && ct_len > 0 && ct_len <= record_payload.len && ct_len <= out_plaintext.len else {
         return 0, 0, alert, false;
     }
-
-    let plain_len = plain.len;
-    core::secure_zeroize_slice(out_plaintext[plain_len..ct_len]);
-    return plain_len, inner_type, Alert.CloseNotify, true;
+    let dec_len, ok_open = core::chacha20_poly1305_open_into(
+        key, nonce, record_payload[..ct_len], record_header, tag, out_plaintext[..ct_len],
+    );
+    return record_finish_decrypt(out_plaintext, ct_len, dec_len, ok_open);
 }
 
 fn record_seal_into(

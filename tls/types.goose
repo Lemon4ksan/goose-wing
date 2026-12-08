@@ -527,11 +527,11 @@ enum SniOfferState {
 
 // ---- Global Lazy Cipher Slot Table & CSPRNG Pool --------------------------
 
-var g_tls_entropy_pool:    u8[32]            = [0; 32];
-var g_tls_entropy_counter: u64               = 0;
-var g_tls_cipher_slots:    CipherSlot[>..]   = [];
-var g_tls_rsa_keys:        RsaServerKey[>..] = [];
-var g_tls_rsa_next_gen:    u32               = 0;
+var g_tls_entropy_pool: u8[32] = [0; 32];
+var g_tls_entropy_counter = 0 as u64;
+var g_tls_cipher_slots: CipherSlot[>..]   = [];
+var g_tls_rsa_keys:     RsaServerKey[>..] = [];
+var g_tls_rsa_next_gen: u32               = 0;
 
 inline fn next_rsa_key_generation() -> u32 {
     g_tls_rsa_next_gen = if g_tls_rsa_next_gen == 0xFFFFFFFF {
@@ -573,8 +573,7 @@ fn alloc_rsa_key_slot(n_be: const u8[:], e_be: const u8[:], d_be: const u8[:]) -
         d_be.len >= 1 && d_be.len <= 512 else {
         return -1, 0;
     }
-    for i in g_tls_rsa_keys.len {
-        let slot .= g_tls_rsa_keys[i];
+    for &slot, i in g_tls_rsa_keys {
         if !slot.in_use {
             guard fill_rsa_server_key(slot, n_be, e_be, d_be) else { return -1, 0; }
             let gen = next_rsa_key_generation();
@@ -585,6 +584,7 @@ fn alloc_rsa_key_slot(n_be: const u8[:], e_be: const u8[:], d_be: const u8[:]) -
     guard g_tls_rsa_keys.len < MAX_RSA_SERVER_KEYS else { return -1, 0; }
     let new_idx = g_tls_rsa_keys.len;
     g_tls_rsa_keys.push(RsaServerKey { .. });
+    guard new_idx < g_tls_rsa_keys.len else { return -1, 0; }
     let slot .= g_tls_rsa_keys[new_idx];
     guard fill_rsa_server_key(slot, n_be, e_be, d_be) else { return -1, 0; }
     let gen = next_rsa_key_generation();
