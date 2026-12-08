@@ -76,12 +76,34 @@ inline fn is_cookie_octet(b: u8) -> bool {
 
 // RFC 6265 Section 4.1.1: cookie-value (*cookie-octet / (DQUOTE *cookie-octet DQUOTE)).
 inline fn is_valid_cookie_val(val: const u8[:]) -> bool {
-    let is_quoted = val.len >= 2 && val[0] == '"' && val[core::sub_sat_i64(val.len, 1)] == '"';
-    let body = if is_quoted { val[1..^1] } else { val };
+    let no_open, has_open = val.strip_prefix("\"");
+    let stripped, has_close = no_open.strip_suffix("\"");
+    let body = if has_open && has_close { stripped } else { val };
     for b in body {
         guard is_cookie_octet(b) else { return false; }
     }
     return true;
+}
+
+inline fn is_valid_cookie_pair(name: const u8[:], val: const u8[:]) -> bool {
+    guard name.len <= K_MAX_COOKIE_NAME_VAL_LEN && val.len <= K_MAX_COOKIE_NAME_VAL_LEN
+        && name.len + val.len <= K_MAX_COOKIE_NAME_VAL_LEN else {
+        return false;
+    }
+    guard is_valid_cookie_name(name) && is_valid_cookie_val(val) else { return false; }
+    return !(name.len == 0 && val.contains_byte('='));
+}
+
+inline fn remove_ordered_at<A>(arr: A&, idx: i64) {
+    guard idx >= 0 && idx < arr.len else { return; }
+    let last = core::sub_sat_i64(arr.len, 1);
+    for j in idx..last {
+        let next_idx = j + 1;
+        guard j >= 0 && j < arr.len && next_idx >= 0 && next_idx < arr.len else { break; }
+        let shifted = arr[next_idx];
+        arr[j] = shifted;
+    }
+    let _ = arr.pop();
 }
 
 // Strips a leading dot and optional IPv6 brackets ONLY when the inner value is a valid IP literal.
@@ -94,22 +116,22 @@ fn normalize_match_domain(raw: const u8[:]) -> const u8[:], bool {
     let trimmed = raw.trim_start_byte('.');
     guard trimmed.len > 0 else { return "", false; }
     if trimmed.contains_byte('[') || trimmed.contains_byte(']') {
-        guard trimmed.len >= 3 && trimmed[0] == '[' && trimmed[core::sub_sat_i64(trimmed.len, 1)] == ']' else {
+        let after_open, has_open = trimmed.strip_prefix("[");
+        let inner, has_close = after_open.strip_suffix("]");
+        guard has_open && has_close && core::is_ip_address_literal(inner) else {
             return "", false;
         }
-        let inner = trimmed[1..^1];
-        guard core::is_ip_address_literal(inner) else { return "", false; }
         return inner, true;
     }
     return trimmed, true;
 }
 
 inline fn is_valid_domain_attr(dom: const u8[:]) -> bool {
-    guard dom.len > 0 && dom[core::sub_sat_i64(dom.len, 1)] != '.' else { return false; }
+    guard dom.len > 0 && !core::ends_with(dom, ".") && !core::contains(dom, "..") else {
+        return false;
+    }
     let is_ip = core::is_ip_address_literal(dom);
-    let has_non_ip_syntax = core::contains(dom, "..") || dom.contains_byte(':')
-        || dom.contains_byte('[') || dom.contains_byte(']');
-    if !is_ip && has_non_ip_syntax {
+    if !is_ip && (dom.contains_byte(':') || dom.contains_byte('[') || dom.contains_byte(']')) {
         return false;
     }
     for b in dom {
