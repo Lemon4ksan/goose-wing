@@ -85,10 +85,8 @@ struct RadixTree {
 }
 
 fn new_radix_tree() -> RadixTree {
-    var tree = RadixTree { .. };
-    var root_node = server_internal::RadixNode { node_type: server_internal::NodeType.Root, .. };
-    tree.nodes.push(root_node);
-    tree.root_idx = 0;
+    var tree = RadixTree { root_idx: 0, .. };
+    tree.nodes.push(server_internal::RadixNode { node_type: server_internal::NodeType.Root, .. });
     return tree;
 }
 
@@ -111,55 +109,30 @@ fn insert_route(
 ) -> bool {
     guard path.len > 0 && path[0] == '/' && tree.root_idx >= 0
         && server_internal::has_valid_route_braces(path) else { return false; }
+    let ep = server_internal::RouteEndpoint {
+        handler_id:   handler_id, entries_mask: entries_mask, pso_mask: pso_mask,
+        ingress_mask: ingress_mask, egress_mask: egress_mask,
+    };
     var cur_idx = tree.root_idx;
     var rem = path;
 
     while rem.len > 0 {
-        server_internal::inc_node_priority(tree, cur_idx);
-        var param_start = -1;
-        var param_end = -1;
-        var is_catchall = false;
-        var is_brace = false;
-        server_internal::find_param_delimiter(rem, param_start, param_end, is_catchall, is_brace);
-
-        if param_start < 0 {
+        guard cur_idx >= 0 && cur_idx < tree.nodes.len else { return false; }
+        tree.nodes[cur_idx].priority += 1;
+        let pm = server_internal::find_param_delimiter(rem);
+        if pm.start < 0 {
             guard server_internal::traverse_or_insert_static(tree, cur_idx, rem) else { return false; }
-            return server_internal::set_endpoint_handler(
-                tree, cur_idx, handler_id, entries_mask, pso_mask, ingress_mask, egress_mask,
-            );
+            return server_internal::set_endpoint_handler(tree, cur_idx, ep);
         }
-        guard param_end > param_start else { return false; }
-        if param_start > 0 {
-            guard server_internal::traverse_or_insert_static(tree, cur_idx, rem[..param_start]) else { return false; }
-            rem = rem[param_start..];
-            server_internal::sub_param_offset(param_end, param_start);
-            param_start = 0;
+        let ds = server_internal::split_dynamic_route_segment(rem, pm);
+        guard ds.ok && server_internal::traverse_or_insert_static(tree, cur_idx, ds.static_pfx) else {
+            return false;
         }
-
-        let name_start = if is_brace && is_catchall { 2 } else { 1 };
-        guard param_end > name_start else { return false; }
-        let name = rem[name_start..param_end];
-        let suffix_after = rem[if is_brace { server_internal::calc_next_char_pos(param_end) } else { param_end }..];
-
-        if is_catchall {
-            guard suffix_after.len == 0 else { return false; }
-            return server_internal::insert_catch_all_child(
-                tree, cur_idx, name, handler_id, entries_mask, pso_mask, ingress_mask, egress_mask,
-            );
+        let step = server_internal::insert_route_dynamic_step(tree, cur_idx, ds, ep);
+        if step != server_internal::RouteInsertStep.Advance {
+            return step == server_internal::RouteInsertStep.DoneOk;
         }
-
-        var param_node_idx: i32 = -1;
-        guard server_internal::insert_or_update_param_child(
-            tree, cur_idx, name, suffix_after, param_node_idx,
-        ) else { return false; }
-        if suffix_after.len > 0 {
-            cur_idx = param_node_idx;
-            rem = suffix_after;
-            continue;
-        }
-        return server_internal::set_endpoint_handler(
-            tree, param_node_idx, handler_id, entries_mask, pso_mask, ingress_mask, egress_mask,
-        );
+        rem = ds.suffix;
     }
     return true;
 }
@@ -180,31 +153,18 @@ fn canonicalize_route_path<B>(raw_path: const u8[:], out: B&) -> bool {
     let s, ok_comp = server_internal::extract_valid_route_path_component(raw_path);
     guard ok_comp else { return false; }
 
-    var scan_idx = 0;
-    while scan_idx < s.len && s[scan_idx] == '/' {
-        scan_idx += 1;
-    }
-
-    while scan_idx < s.len {
-        let seg_start = scan_idx;
-        while scan_idx < s.len && s[scan_idx] != '/' {
-            scan_idx += 1;
-        }
-        let seg = s[seg_start..scan_idx];
-
-        while scan_idx < s.len && s[scan_idx] == '/' {
-            scan_idx += 1;
-        }
+    var rem = s.trim_start_byte('/');
+    while rem.len > 0 {
+        let seg, tail, has_slash = rem.split_once_byte('/');
+        rem = if has_slash { tail.trim_start_byte('/') } else { "" };
 
         if seg == "." || seg.eq_ascii_fold("%2e") {
             continue;
         }
-
         if server_internal::is_dot_dot_segment(seg) {
-            server_internal::pop_last_canonical_segment(out);
+            out.resize(max(out[..].last_index_of_byte('/'), 0));
             continue;
         }
-
         guard out.try_push('/') && out.try_append(seg) else {
             out.clear();
             return false;
@@ -212,7 +172,7 @@ fn canonicalize_route_path<B>(raw_path: const u8[:], out: B&) -> bool {
     }
 
     if out.len == 0 {
-        out.push('/');
+        return out.try_push('/');
     }
     return true;
 }
@@ -244,29 +204,17 @@ inline fn match_path_resolved(
     guard tree.root_idx >= 0 && eff_path.len > 0 else { return RouteMatchResult.NotFound; }
     params.clear();
 
-    var cur_idx = tree.root_idx;
-    var cursor:   u16                                        = 0;
-    var bt_stack: server_internal::RouteBacktrackEntry[..32] = [];
-    var skip_pfx = false;
+    var st = server_internal::RouteMatchState { cur_idx: tree.root_idx, .. };
 
-    while cur_idx >= 0 {
-        let pfx_ok = server_internal::check_node_prefix_advance(tree, eff_path, cur_idx, cursor, skip_pfx);
-        let rem = eff_path[(cursor as i64)..];
-        if pfx_ok && rem.len == 0 && tree.nodes[cur_idx as i64].handler_id >= 0 {
-            return server_internal::make_found_route(tree.nodes[cur_idx as i64]);
-        }
-        if pfx_ok && rem.len > 0 &&
-            server_internal::try_advance_static_or_param_node(tree, rem, cur_idx, cursor, skip_pfx, params, bt_stack) {
-            continue;
-        }
-
-        var ca_res = RouteMatchResult.NotFound;
-        let ok_bt, is_ca = server_internal::pop_route_backtrack(
-            tree, eff_path, bt_stack, cur_idx, cursor, params, ca_res,
-        );
-        if !ok_bt { break; }
-        if is_ca { return ca_res; }
-        skip_pfx = true;
+    while st.cur_idx >= 0 {
+        var res = RouteMatchResult.NotFound;
+        let step = server_internal::step_route_node(tree, eff_path, st, params, res);
+        if step == server_internal::RouteStep.Matched { return res; }
+        if step == server_internal::RouteStep.Advanced { continue; }
+        let status = server_internal::pop_route_backtrack(tree, eff_path, st, params, res);
+        if status == server_internal::BacktrackStatus.Exhausted { break; }
+        if status == server_internal::BacktrackStatus.CatchAllMatched { return res; }
+        st.skip_pfx = true;
     }
 
     return RouteMatchResult.NotFound;
@@ -367,17 +315,10 @@ fn add_route(
     entries_mask: u32 = 0,
     pso_mask:     u64 = DEFAULT_ROUTE_PSO_MASK,
 ) -> bool {
-    let in_mask = server_internal::pso_mask_to_srv_ingress(pso_mask);
-    let out_mask = server_internal::pso_mask_to_srv_egress(pso_mask);
     return server_internal::add_route_masks(
-        router,
-        method,
-        path,
-        handler_id,
-        entries_mask,
-        pso_mask,
-        in_mask,
-        out_mask,
+        router, method, path, handler_id, entries_mask, pso_mask,
+        server_internal::pso_mask_to_srv_ingress(pso_mask),
+        server_internal::pso_mask_to_srv_egress(pso_mask),
     );
 }
 
@@ -401,8 +342,11 @@ fn add_route_pso(
     ingress_mask: u64,
     egress_mask:  u64,
 ) -> bool {
-    let pso_mask = server_internal::srv_masks_to_pso_mask(ingress_mask, egress_mask);
-    return server_internal::add_route_masks(router, method, path, handler_id, 0, pso_mask, ingress_mask, egress_mask);
+    return server_internal::add_route_masks(
+        router, method, path, handler_id, 0,
+        server_internal::srv_masks_to_pso_mask(ingress_mask, egress_mask),
+        ingress_mask, egress_mask,
+    );
 }
 
 // Attaches or updates a static payload for a given `handler_id` in `router.static_payloads`.
@@ -412,23 +356,14 @@ fn set_static_route_payload(
     content_type: const u8[:],
     body:         const u8[:],
 ) -> bool {
-    for idx in router.static_payloads.len {
-        if router.static_payloads[idx].handler_id == handler_id {
-            guard router.static_payloads[idx].content_type.try_set(content_type)
-                && router.static_payloads[idx].body.try_set(body) else {
-                return false;
-            }
-            server_internal::build_static_route_payload_frames(router.static_payloads[idx], content_type, body);
-            return true;
-        }
+    let idx = server_internal::find_static_payload_index(router, handler_id);
+    if idx >= 0 && idx < router.static_payloads.len {
+        let sp .= router.static_payloads[idx];
+        guard sp.content_type.try_set(content_type) && sp.body.try_set(body) else { return false; }
+        server_internal::build_static_route_payload_frames(sp, content_type, body);
+        return true;
     }
-    var sp = StaticRoutePayload {
-        handler_id:    handler_id,
-        content_type:  [],
-        body:          [],
-        payload_keep:  [],
-        payload_close: [],
-    };
+    var sp = StaticRoutePayload { handler_id: handler_id, .. };
     guard sp.content_type.try_set(content_type) && sp.body.try_set(body) else { return false; }
     server_internal::build_static_route_payload_frames(sp, content_type, body);
     return router.static_payloads.try_push(sp);
@@ -444,14 +379,8 @@ fn add_static_route(
 ) -> bool {
     guard content_type.len <= 64 && body.len <= 512 else { return false; }
     let eff_id = if handler_id != 0 { handler_id } else { 2048 | (router.static_payloads.len as i32) };
-    var has_existing = false;
-    for idx in router.static_payloads.len {
-        if router.static_payloads[idx].handler_id == eff_id {
-            has_existing = true;
-            break;
-        }
-    }
-    guard has_existing || router.static_payloads.len < router.static_payloads.cap else { return false; }
+    guard server_internal::find_static_payload_index(router, eff_id) >= 0
+        || router.static_payloads.len < router.static_payloads.cap else { return false; }
     guard add_route(router, method, path, eff_id, 0, DEFAULT_ROUTE_PSO_MASK) else { return false; }
     return set_static_route_payload(router, eff_id, content_type, body);
 }
@@ -482,9 +411,12 @@ fn match_route<B>(
 
     // Automatic HEAD routing: if method is HEAD and no explicit HEAD route matched,
     // route to GET handler if a GET route matches (RFC 9110 §9.3.2).
-    if method == "HEAD" && clean_path != "*" && router.trees[0].method[..] == "GET" {
-        let res_get = server_internal::match_tree_with_l0(router, 0, clean_path, params, out_canon_path);
-        if is_match_found(res_get) { return res_get; }
+    if method == "HEAD" && clean_path != "*" && router.trees.len > 0 {
+        let mt0 .= router.trees[0];
+        if mt0.method[..] == "GET" {
+            let res_get = server_internal::match_tree_with_l0(router, 0, clean_path, params, out_canon_path);
+            if is_match_found(res_get) { return res_get; }
+        }
     }
 
     return server_internal::resolve_method_not_allowed_or_not_found(router, target_tree_idx, method, clean_path);
@@ -524,7 +456,7 @@ struct InferredRouteMasks {
 // computes narrow extractor (`entries_mask`) and PSO (`pso_mask`) bitmasks.
 fn infer_contract_masks<T>(base_pso: u64 = DEFAULT_ROUTE_PSO_MASK) -> InferredRouteMasks {
     var entries: u32 = 0;
-    var pso:     u64 = base_pso & ~(STAGE_INGRESS_AUTH_COOKIE | STAGE_INGRESS_AUTH_JWT);
+    var pso = base_pso & ~(STAGE_INGRESS_AUTH_COOKIE | STAGE_INGRESS_AUTH_JWT);
 
     const for <Name, Acc> in fields<T> {
         if Name == "params" {
@@ -542,13 +474,11 @@ fn infer_contract_masks<T>(base_pso: u64 = DEFAULT_ROUTE_PSO_MASK) -> InferredRo
         }
     }
 
-    let in_mask = server_internal::pso_mask_to_srv_ingress(pso);
-    let out_mask = server_internal::pso_mask_to_srv_egress(pso);
     return InferredRouteMasks {
         entries_mask: entries,
         pso_mask:     pso,
-        ingress_mask: in_mask,
-        egress_mask:  out_mask,
+        ingress_mask: server_internal::pso_mask_to_srv_ingress(pso),
+        egress_mask:  server_internal::pso_mask_to_srv_egress(pso),
     };
 }
 
@@ -561,14 +491,13 @@ fn add_route_for_contract<Contract>(
     extra_pso:  u64 = 0,
 ) -> bool {
     let inferred = infer_contract_masks<Contract>();
-    let merged_pso = inferred.pso_mask | extra_pso;
     return add_route(
         router,
         method,
         path,
         handler_id,
         inferred.entries_mask,
-        merged_pso,
+        inferred.pso_mask | extra_pso,
     );
 }
 
@@ -596,12 +525,8 @@ fn make_route_group(
 //   out becomes "/api/v1/users", returns true
 fn join_route_prefix<B>(prefix: const u8[:], sub_path: const u8[:], out: B&) -> bool {
     let saved_len = out.len;
-    let last_idx = core::sub_sat_i64(prefix.len, 1);
-    let pfx = if prefix.len > 1 && prefix[last_idx] == '/' {
-        prefix[..^1]
-    } else {
-        prefix
-    };
+    let stripped, has_trail = prefix.strip_suffix("/");
+    let pfx = if prefix.len > 1 && has_trail { stripped } else { prefix };
     if pfx.len > 0 && pfx != "/" {
         guard out.try_append(pfx) else { out.resize(saved_len); return false; }
     }
@@ -632,29 +557,26 @@ fn split_trailing_optional_param<B>(
     let saved_base = base_out.len;
     let saved_full = full_out.len;
     let slash_idx = pattern.last_index_of_byte('/');
-    guard slash_idx >= 0 && core::add_sat_i64(slash_idx, 2) < pattern.len else { return false; }
-    let seg_start = core::add_sat_i64(slash_idx, 1);
-    let seg = pattern[seg_start..];
-    let seg_last = core::sub_sat_i64(seg.len, 1);
+    guard slash_idx >= 0 && pattern.len >= 3 && slash_idx < pattern.len - 2 else { return false; }
+    let seg = pattern[slash_idx + 1..];
     let base_slice = if slash_idx == 0 { "/" } else { pattern[..slash_idx] };
-    if seg[0] == ':' && seg.len >= 3 && seg[seg_last] == '?' {
-        guard base_out.try_append(base_slice) && full_out.try_append(pattern[..^1]) else {
+    if seg[0] == ':' && seg.len >= 3 && core::ends_with(seg, "?") {
+        let ok = base_out.try_append(base_slice) && full_out.try_append(pattern[..^1]);
+        if !ok {
             base_out.resize(saved_base);
             full_out.resize(saved_full);
-            return false;
         }
-        return true;
+        return ok;
     }
-    let seg_penult = core::sub_sat_i64(seg.len, 2);
-    if seg[0] == '{' && seg.len >= 4 && seg[seg_penult] == '?' && seg[seg_last] == '}' {
-        guard base_out.try_append(base_slice)
+    if seg[0] == '{' && seg.len >= 4 && core::ends_with(seg, "?}") {
+        let ok = base_out.try_append(base_slice)
             && full_out.try_append(pattern[..^2])
-            && full_out.try_push('}') else {
+            && full_out.try_push('}');
+        if !ok {
             base_out.resize(saved_base);
             full_out.resize(saved_full);
-            return false;
         }
-        return true;
+        return ok;
     }
     return false;
 }
@@ -671,7 +593,6 @@ fn add_optional_route(
     var base_path: u8[..512] = [];
     var full_path: u8[..512] = [];
     if split_trailing_optional_param(pattern, base_path, full_path) {
-        guard base_path.len > 0 && full_path.len > 0 else { return false; }
         guard add_route(router, method, base_path[..], handler_id, entries_mask, pso_mask) else {
             return false;
         }
