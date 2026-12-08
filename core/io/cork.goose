@@ -52,18 +52,12 @@ inline fn cork_as_slice(cb: const CorkBuffer&) -> const u8[:] {
     return cb.storage[..end];
 }
 
-// Copies `src` into `dst[off..off + src.len]` using 64-bit word moves and a scalar tail.
-inline fn copy_bytes_fast(dst: u8[:], off: i64, src: const u8[:]) {
+// Copies `src` into `dst[off..off + src.len]`.
+checkfree inline fn copy_bytes_fast(dst: u8[:], off: i64, src: const u8[:]) {
     guard off >= 0 && src.len >= 0 && off <= dst.len - src.len else { return; }
-    var i: i64 = 0;
-    while i + 8 <= src.len {
-        write_le_u64_at(dst, off + i, read_le_u64(src, i));
-        i += 8;
-    }
-    while i < src.len {
-        dst[off + i] = src[i];
-        i += 1;
-    }
+    let end = off + src.len;
+    guard end >= off && end <= dst.len else { return; }
+    dst[off..end].copy_from(src);
 }
 
 // Writes a slice into the cork buffer. Returns (bytes_written, IoError).
