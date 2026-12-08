@@ -75,16 +75,17 @@ struct ResponseStream {
 
 // ---- Protocol Stream Factories ---------------------------------------------
 
+inline fn set_stream_server_name(dst: u8[..64]&, name: const u8[:]) {
+    let trimmed = if name.len > dst.cap { name[..dst.cap] } else { name };
+    let _ = dst.try_set(trimmed);
+}
+
 fn make_http1_response_stream(
     sock_fd:     i64         = -1,
     server_name: const u8[:] = "goose-wing",
 ) -> ResponseStream {
-    var s = ResponseStream {
-        protocol: StreamProtocol.Http1,
-        cork:     new_server_cork(sock_fd),
-        ..
-    };
-    let _ = s.server_name.try_set(server_name[..min(server_name.len, s.server_name.cap)]);
+    var s = ResponseStream { protocol: StreamProtocol.Http1, cork: new_server_cork(sock_fd), .. };
+    set_stream_server_name(s.server_name, server_name);
     return s;
 }
 
@@ -96,17 +97,16 @@ fn make_http2_response_stream(
     sock_fd:        i64         = -1,
     server_name:    const u8[:] = "goose-wing",
 ) -> ResponseStream {
-    let clamped_frame = clamp(max_frame_size as i64, 16384, 16777215) as u32;
     var s = ResponseStream {
         protocol:              StreamProtocol.Http2,
         cork:                  new_server_cork(sock_fd),
         h2_stream_id:          stream_id & 0x7FFFFFFF,
-        h2_max_frame_size:     clamped_frame,
+        h2_max_frame_size:     clamp(max_frame_size as i64, 16384, 16777215) as u32,
         h2_conn_send_window:   min(conn_window, rfc::H2_MAX_WINDOW_SIZE),
         h2_stream_send_window: min(stream_window, rfc::H2_MAX_WINDOW_SIZE),
         ..
     };
-    let _ = s.server_name.try_set(server_name[..min(server_name.len, s.server_name.cap)]);
+    set_stream_server_name(s.server_name, server_name);
     return s;
 }
 
@@ -127,7 +127,7 @@ fn make_http3_response_stream(
         quic_stream:  qs,
         ..
     };
-    let _ = s.server_name.try_set(server_name[..min(server_name.len, s.server_name.cap)]);
+    set_stream_server_name(s.server_name, server_name);
     return s;
 }
 
@@ -176,13 +176,11 @@ fn stream_write(stream: ResponseStream&, chunk: const u8[:]) -> i64, StreamWrite
     guard !stream.closed && !stream.ended else { return 0, StreamWriteStatus.Closed; }
     guard stream.headers_sent else { return 0, StreamWriteStatus.Error; }
     guard chunk.len > 0 else { return 0, StreamWriteStatus.Ok; }
-    if stream.protocol == StreamProtocol.Http1 {
-        return server_internal::stream_write_http1(stream, chunk);
-    }
-    if stream.protocol == StreamProtocol.Http2 {
-        return server_internal::stream_write_http2(stream, chunk);
-    }
-    return server_internal::stream_write_http3(stream, chunk);
+    match stream.protocol {
+        Http1 => { return server_internal::stream_write_http1(stream, chunk); },
+        Http2 => { return server_internal::stream_write_http2(stream, chunk); },
+        Http3 => { return server_internal::stream_write_http3(stream, chunk); },
+    };
 }
 
 // Idempotently terminates the response stream (`0\r\n\r\n` for H1, `END_STREAM` for H2, QUIC `FIN` for H3).
@@ -190,39 +188,21 @@ fn stream_end(stream: ResponseStream&) -> StreamWriteStatus {
     guard !stream.closed else { return StreamWriteStatus.Closed; }
     if stream.ended { return stream_flush(stream); }
     guard stream.headers_sent else { return StreamWriteStatus.Error; }
-    if stream.protocol == StreamProtocol.Http1 {
-        let ctrl_st = server_internal::stream_flush_pending_ctrl(stream);
-        guard ctrl_st == StreamWriteStatus.Ok else { return ctrl_st; }
-        guard stream.h1_in_chunk_rem == 0 else { return StreamWriteStatus.Error; }
-        if stream.h1_need_chunk_crlf {
-            let cr_st = server_internal::stream_h1_queue_crlf(stream);
-            guard cr_st == StreamWriteStatus.Ok else { return cr_st; }
-        }
-        if stream.h1_chunked {
-            let term_st = server_internal::stream_emit_wire_parts(stream, "0\r\n\r\n", "");
-            guard term_st == StreamWriteStatus.Ok else { return term_st; }
-        }
-        stream.ended = true;
-        return stream_flush(stream);
-    }
-    if stream.protocol == StreamProtocol.Http2 {
-        let fhdr = http2::FrameHeader {
-            length:     0,
-            frame_type: rfc::H2_FRAME_DATA,
-            flags:      rfc::H2_FLAG_END_STREAM,
-            stream_id:  stream.h2_stream_id,
-        };
-        var raw_hdr: u8[9] = [0; 9];
-        http2::encode_frame_header(fhdr, raw_hdr);
-        let st = server_internal::stream_emit_wire_parts(stream, raw_hdr[..], "");
-        guard st == StreamWriteStatus.Ok else { return st; }
-        stream.ended = true;
-        stream.frames_emitted = core::add_sat_u64(stream.frames_emitted, 1);
-        return stream_flush(stream);
-    }
-    let _, ok_fin = quic::on_send_data(stream.quic_stream, stream.quic_stream.bytes_sent, 0, true);
-    guard ok_fin else { return StreamWriteStatus.Error; }
-    stream.h3_fin_emitted = true;
+    match stream.protocol {
+        Http1 => {
+            let st = server_internal::stream_end_http1(stream);
+            guard st == StreamWriteStatus.Ok else { return st; }
+        },
+        Http2 => {
+            let st = server_internal::stream_emit_h2_frame(stream, rfc::H2_FRAME_DATA, rfc::H2_FLAG_END_STREAM, "");
+            guard st == StreamWriteStatus.Ok else { return st; }
+        },
+        Http3 => {
+            let _, ok_fin = quic::on_send_data(stream.quic_stream, stream.quic_stream.bytes_sent, 0, true);
+            guard ok_fin else { return StreamWriteStatus.Error; }
+            stream.h3_fin_emitted = true;
+        },
+    };
     stream.ended = true;
     return stream_flush(stream);
 }

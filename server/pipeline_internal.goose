@@ -45,11 +45,30 @@ namespace server_internal = wing_server_internal;
 namespace server_prof = wing_server_prof;
 namespace wire = wing_wire;
 
-inline fn cors_short_circuit_outcome(status_code: u16) -> server::PipelineOutcome {
-    if status_code == 403 {
-        return server::PipelineOutcome.CsrfRejected;
+inline fn csrf_target_scheme(tls_enabled: bool) -> security::CsrfTargetScheme {
+    return if tls_enabled { security::CsrfTargetScheme.Https } else { security::CsrfTargetScheme.Http };
+}
+
+inline fn set_pipeline_error_status(
+    cfg:    const server::ServerPipelineConfig&,
+    res:    http::Response&,
+    code:   i32,
+    title:  const u8[:],
+    detail: const u8[:],
+) {
+    if cfg.emit_problem_details {
+        http::respond_problem(res, code, title, detail);
+    } else {
+        res.status_code = code;
     }
-    return server::PipelineOutcome.CorsPreflight;
+}
+
+inline fn cors_short_circuit_outcome(status_code: u16) -> server::PipelineOutcome {
+    return if status_code == 403 {
+        server::PipelineOutcome.CsrfRejected
+    } else {
+        server::PipelineOutcome.CorsPreflight
+    };
 }
 
 // Evaluates CORS policies and Sec-Fetch-* cross-origin isolation metadata.
@@ -71,13 +90,8 @@ fn evaluate_pipeline_cors_and_csrf(
     }
 
     if (mask & (server::STAGE_INGRESS_FETCH_CSRF | wire::STAGE_SRV_IN_CSRF)) != 0 {
-        let scheme = if cfg.tls_enabled {
-            security::CsrfTargetScheme.Https
-        } else {
-            security::CsrfTargetScheme.Http
-        };
         let v_csrf = stage_server_csrf(
-            cfg.csrf_guard, cfg.enable_csrf_guard, cfg.target_host[..], req, res, scheme,
+            cfg.csrf_guard, cfg.enable_csrf_guard, cfg.target_host[..], req, res, csrf_target_scheme(cfg.tls_enabled),
         );
         match v_csrf {
             ShortCircuit _ => { return server::PipelineOutcome.CsrfRejected, true; },
@@ -108,52 +122,49 @@ fn execute_bound_ingress_stage_verdict<UserStage>(
     if b.stage_id >= server::STAGE_ID_USER_0 && b.stage_id <= server::STAGE_ID_USER_3 {
         return server::on_server_custom_slot(user_stage, b.stage_id, b.param_slot, cfg, req, sctx, res);
     }
-    if b.stage_id == wire::STAGE_ID_SRV_IN_EXPECT_100 {
-        return stage_server_expect_100(req, res);
-    }
-    if b.stage_id == wire::STAGE_ID_SRV_IN_EDGE_FILTER {
-        return stage_server_edge_filter(cfg.edge_filter, req, res, ext.canon_url[..]);
-    }
-    if b.stage_id == wire::STAGE_ID_SRV_IN_RATELIMIT_IP {
-        let lim .= select_stage_limiter(cfg, b.param_slot);
-        return stage_server_ratelimit_ip(lim, cfg.enable_rate_limiter, ext.peer_ip[..], now_ns, res);
-    }
-    if b.stage_id == wire::STAGE_ID_SRV_IN_ROUTE_MATCH {
-        var dummy_match = server::RouteMatchResult.NotFound;
-        return stage_server_route_match(cfg.router, req, ext, dummy_match, res);
-    }
-    if b.stage_id == wire::STAGE_ID_SRV_IN_RATELIMIT_ROUTE {
-        let lim .= select_stage_limiter(cfg, b.param_slot);
-        let rpath = if ext.canon_url.len > 0 { ext.canon_url[..] } else { req.url[..] };
-        return stage_server_ratelimit_route(lim, cfg.enable_rate_limiter, ext.peer_ip[..], rpath, now_ns, res);
-    }
-    if b.stage_id == wire::STAGE_ID_SRV_IN_CORS {
-        return stage_server_cors(cfg.cors_policy, cfg.enable_cors, req, res);
-    }
-    if b.stage_id == wire::STAGE_ID_SRV_IN_CSRF {
-        let scheme = if cfg.tls_enabled {
-            security::CsrfTargetScheme.Https
-        } else {
-            security::CsrfTargetScheme.Http
-        };
-        return stage_server_csrf(
-            cfg.csrf_guard, cfg.enable_csrf_guard, cfg.target_host[..], req, res, scheme,
-        );
-    }
-    if b.stage_id == wire::STAGE_ID_SRV_IN_AUTH_COOKIE {
-        return stage_server_auth_cookie(cfg.private_jar, req, ext, now_ns);
-    }
-    if b.stage_id == wire::STAGE_ID_SRV_IN_AUTH_JWT {
-        return stage_server_auth_jwt(cfg.jwks, cfg.jwt_options, req, ext, now_ns, res);
-    }
-    if b.stage_id == wire::STAGE_ID_SRV_IN_RATELIMIT_SUBJECT {
-        let lim .= select_stage_limiter(cfg, b.param_slot);
-        return stage_server_ratelimit_subject(lim, cfg.enable_rate_limiter, ext.auth_subject[..], now_ns, res);
-    }
+    match b.stage_id {
+        wire::STAGE_ID_SRV_IN_EXPECT_100 => { return stage_server_expect_100(req, res); },
+        wire::STAGE_ID_SRV_IN_EDGE_FILTER => {
+            return stage_server_edge_filter(cfg.edge_filter, req, res, ext.canon_url[..]);
+        },
+        wire::STAGE_ID_SRV_IN_RATELIMIT_IP => {
+            let lim .= select_stage_limiter(cfg, b.param_slot);
+            return stage_server_ratelimit_ip(lim, cfg.enable_rate_limiter, ext.peer_ip[..], now_ns, res);
+        },
+        wire::STAGE_ID_SRV_IN_ROUTE_MATCH => {
+            var dummy_match = server::RouteMatchResult.NotFound;
+            return stage_server_route_match(cfg.router, req, ext, dummy_match, res);
+        },
+        wire::STAGE_ID_SRV_IN_RATELIMIT_ROUTE => {
+            let lim .= select_stage_limiter(cfg, b.param_slot);
+            let rpath = if ext.canon_url.len > 0 { ext.canon_url[..] } else { req.url[..] };
+            return stage_server_ratelimit_route(lim, cfg.enable_rate_limiter, ext.peer_ip[..], rpath, now_ns, res);
+        },
+        wire::STAGE_ID_SRV_IN_CORS => { return stage_server_cors(cfg.cors_policy, cfg.enable_cors, req, res); },
+        wire::STAGE_ID_SRV_IN_CSRF => {
+            return stage_server_csrf(
+                cfg.csrf_guard,
+                cfg.enable_csrf_guard,
+                cfg.target_host[..],
+                req,
+                res,
+                csrf_target_scheme(cfg.tls_enabled),
+            );
+        },
+        wire::STAGE_ID_SRV_IN_AUTH_COOKIE => { return stage_server_auth_cookie(cfg.private_jar, req, ext, now_ns); },
+        wire::STAGE_ID_SRV_IN_AUTH_JWT => {
+            return stage_server_auth_jwt(cfg.jwks, cfg.jwt_options, req, ext, now_ns, res);
+        },
+        wire::STAGE_ID_SRV_IN_RATELIMIT_SUBJECT => {
+            let lim .= select_stage_limiter(cfg, b.param_slot);
+            return stage_server_ratelimit_subject(lim, cfg.enable_rate_limiter, ext.auth_subject[..], now_ns, res);
+        },
+        _ => {},
+    };
     return wire::StageVerdict.Continue;
 }
 
-inline fn map_bound_stage_verdict(
+fn map_bound_stage_verdict(
     stage_id: u8,
     v:        wire::StageVerdict,
     res:      http::Response&,
@@ -170,16 +181,13 @@ inline fn map_bound_stage_verdict(
             if stage_id == wire::STAGE_ID_SRV_IN_CORS {
                 return cors_short_circuit_outcome(sc.status_code), true;
             }
-            if sc.status_code == 404 {
-                return server::PipelineOutcome.RouteNotFound, true;
-            }
-            if sc.status_code == 405 {
-                return server::PipelineOutcome.MethodNotAllowed, true;
-            }
-            if sc.status_code == 429 {
-                return server::PipelineOutcome.RateLimited, true;
-            }
-            return server::PipelineOutcome.CsrfRejected, true;
+            let out = match sc.status_code {
+                404 => server::PipelineOutcome.RouteNotFound,
+                405 => server::PipelineOutcome.MethodNotAllowed,
+                429 => server::PipelineOutcome.RateLimited,
+                _ => server::PipelineOutcome.CsrfRejected,
+            };
+            return out, true;
         },
         _ => { return server::PipelineOutcome.CsrfRejected, true; },
     };
@@ -194,21 +202,17 @@ fn evaluate_server_integrity_and_crypto(
     if cfg.verify_request_digest
         && http::header(req, rfc::HEADER_CONTENT_DIGEST).len > 0
         && !http::verify_request_content_digest(req) {
-        if cfg.emit_problem_details {
-            http::respond_problem(res, rfc::STATUS_BAD_REQUEST, "Bad Request", "Content-Digest verification failed");
-        } else {
-            res.status_code = rfc::STATUS_BAD_REQUEST;
-        }
+        set_pipeline_error_status(
+            cfg, res, rfc::STATUS_BAD_REQUEST, "Bad Request", "Content-Digest verification failed",
+        );
         return false;
     }
     if cfg.verify_request_digest
         && http::header(req, rfc::HEADER_REPR_DIGEST).len > 0
         && !http::verify_request_repr_digest(req) {
-        if cfg.emit_problem_details {
-            http::respond_problem(res, rfc::STATUS_BAD_REQUEST, "Bad Request", "Repr-Digest verification failed");
-        } else {
-            res.status_code = rfc::STATUS_BAD_REQUEST;
-        }
+        set_pipeline_error_status(
+            cfg, res, rfc::STATUS_BAD_REQUEST, "Bad Request", "Repr-Digest verification failed",
+        );
         return false;
     }
     let now_sec = if now_ns > 0 { div_euclid(now_ns, 1000000000) as i64 } else { core::now().wall_sec };
@@ -259,45 +263,40 @@ fn dispatch_ingress_pipeline<UserStage>(
 
     // Stage: Expect 100-continue validation (RFC 9110 Section 10.1.1)
     if (mask & server::STAGE_INGRESS_EXPECT_100) != 0 {
-        match stage_server_expect_100(req, res) {
-            ShortCircuit _ => { return server::PipelineOutcome.ExpectationFailed, true; },
-            _ => {},
-        };
+        let out, term = map_bound_stage_verdict(
+            wire::STAGE_ID_SRV_IN_EXPECT_100, stage_server_expect_100(req, res), res,
+        );
+        guard !term else { return out, true; }
     }
 
     // Stage: EdgeFilter L7 inspection
-    match stage_server_edge_filter(cfg.edge_filter, req, res, ext.canon_url[..]) {
-        ShortCircuit sc => {
-            if sc.status_code == 429 {
-                return server::PipelineOutcome.RateLimited, true;
-            }
-            return server::PipelineOutcome.CsrfRejected, true;
-        },
-        Abort _ => { return server::PipelineOutcome.CsrfRejected, true; },
-        _ => {},
-    };
+    let ef_out, ef_term = map_bound_stage_verdict(
+        wire::STAGE_ID_SRV_IN_EDGE_FILTER,
+        stage_server_edge_filter(cfg.edge_filter, req, res, ext.canon_url[..]),
+        res,
+    );
+    guard !ef_term else { return ef_out, true; }
 
     // Stage: Global GCRA IP rate limiter
     if (mask & server::STAGE_INGRESS_IP_RATELIMIT) != 0 {
-        match stage_server_ratelimit_ip(cfg.limiter, cfg.enable_rate_limiter, ext.peer_ip[..], now_ns, res) {
-            ShortCircuit _ => { return server::PipelineOutcome.RateLimited, true; },
-            _ => {},
-        };
+        let out, term = map_bound_stage_verdict(
+            wire::STAGE_ID_SRV_IN_RATELIMIT_IP,
+            stage_server_ratelimit_ip(cfg.limiter, cfg.enable_rate_limiter, ext.peer_ip[..], now_ns, res),
+            res,
+        );
+        guard !term else { return out, true; }
     }
 
     // Stage: Per-route GCRA rate limiter
     if (mask & server::STAGE_INGRESS_ROUTE_RATELIMIT) != 0 {
-        match stage_server_ratelimit_route(
-            cfg.limiter,
-            cfg.enable_rate_limiter,
-            ext.peer_ip[..],
-            ext.canon_url[..],
-            now_ns,
+        let out, term = map_bound_stage_verdict(
+            wire::STAGE_ID_SRV_IN_RATELIMIT_ROUTE,
+            stage_server_ratelimit_route(
+                cfg.limiter, cfg.enable_rate_limiter, ext.peer_ip[..], ext.canon_url[..], now_ns, res,
+            ),
             res,
-        ) {
-            ShortCircuit _ => { return server::PipelineOutcome.RateLimited, true; },
-            _ => {},
-        };
+        );
+        guard !term else { return out, true; }
     }
 
     // Stage: CORS preflight and Fetch Metadata CSRF isolation
@@ -314,10 +313,12 @@ fn dispatch_ingress_pipeline<UserStage>(
 
     // Stage: JWT Bearer token verification
     if (mask & server::STAGE_INGRESS_AUTH_JWT) != 0 {
-        match stage_server_auth_jwt(cfg.jwks, cfg.jwt_options, req, ext, now_ns, res) {
-            ShortCircuit _ => { return server::PipelineOutcome.CsrfRejected, true; },
-            _ => {},
-        };
+        let out, term = map_bound_stage_verdict(
+            wire::STAGE_ID_SRV_IN_AUTH_JWT,
+            stage_server_auth_jwt(cfg.jwks, cfg.jwt_options, req, ext, now_ns, res),
+            res,
+        );
+        guard !term else { return out, true; }
     }
 
     if !evaluate_server_integrity_and_crypto(cfg, req, now_ns, res) {
@@ -361,6 +362,28 @@ fn apply_route_payload(cfg: const server::ServerPipelineConfig&, handler_id: i32
     let _ = get_static_route_payload(cfg.router, handler_id, res);
 }
 
+fn try_serve_route_cache_hit(
+    cfg:    server::ServerPipelineConfig&,
+    req:    const http::Request&,
+    now_ns: u64,
+    res:    http::Response&,
+    f:      const RouteMatchFound&,
+    e_idx:  i64,
+) -> bool {
+    guard e_idx >= 0 && e_idx < cfg.ext_pool.slots.len else { return false; }
+    let wants_cookie = (f.entries_mask & server_internal::ENTRY_COOKIES) != 0;
+    let cookie_unpopulated = (cfg.ext_pool.slots[e_idx].populated_entries & server_internal::ENTRY_COOKIES) == 0;
+    if wants_cookie && cookie_unpopulated {
+        let _ = stage_server_auth_cookie(cfg.private_jar, req, cfg.ext_pool.slots[e_idx], now_ns);
+    }
+    guard e_idx < cfg.ext_pool.slots.len else { return false; }
+    let slot .= cfg.ext_pool.slots[e_idx];
+    let canon_url = slot.canon_url[..];
+    guard (f.ingress_mask & wire::STAGE_SRV_IN_CACHE_LOOKUP) != 0 else { return false; }
+    let c_v = stage_server_cache_lookup(cfg.route_cache, req, now_ns / 1000000, res, f.handler_id, canon_url);
+    return match c_v { ShortCircuit _ => true, _ => false };
+}
+
 fn execute_found_route_handler<UserStage>(
     cfg:          server::ServerPipelineConfig&,
     req:          const http::Request&,
@@ -377,20 +400,12 @@ fn execute_found_route_handler<UserStage>(
         return server::PipelineOutcome.Handled;
     }
 
-    let wants_cookie = (f.entries_mask & server_internal::ENTRY_COOKIES) != 0;
-    let cookie_unpopulated = (cfg.ext_pool.slots[ext_slot_idx].populated_entries & server_internal::ENTRY_COOKIES) == 0;
-    if wants_cookie && cookie_unpopulated {
-        let _ = stage_server_auth_cookie(cfg.private_jar, req, cfg.ext_pool.slots[ext_slot_idx], now_ns);
+    let e_idx: i64 = ext_slot_idx;
+    guard e_idx >= 0 && e_idx < cfg.ext_pool.slots.len else {
+        return server::PipelineOutcome.CsrfRejected;
     }
-
-    let canon_url = cfg.ext_pool.slots[ext_slot_idx].canon_url[..];
-    let now_ms = now_ns / 1000000;
-    if (f.ingress_mask & wire::STAGE_SRV_IN_CACHE_LOOKUP) != 0 {
-        let c_v = stage_server_cache_lookup(cfg.route_cache, req, now_ms, res, f.handler_id, canon_url);
-        let is_cached = match c_v { ShortCircuit _ => true, _ => false };
-        if is_cached {
-            return server::PipelineOutcome.Handled;
-        }
+    if try_serve_route_cache_hit(cfg, req, now_ns, res, f, e_idx) {
+        return server::PipelineOutcome.Handled;
     }
 
     let _prof_h = server_prof::lit_prof_enter("stage.handler");
@@ -425,9 +440,12 @@ fn execute_found_route_handler<UserStage>(
         apply_route_payload(cfg, f.handler_id, res);
     }
     server_prof::lit_prof_leave(_prof_h);
-    maybe_store_server_route_cache(
-        cfg, req, now_ns, res, f.handler_id, f.egress_mask, cfg.ext_pool.slots[ext_slot_idx].canon_url[..],
-    );
+    if e_idx >= 0 && e_idx < cfg.ext_pool.slots.len {
+        let end_slot .= cfg.ext_pool.slots[e_idx];
+        maybe_store_server_route_cache(cfg, req, now_ns, res, f.handler_id, f.egress_mask, end_slot.canon_url[..]);
+    } else {
+        cfg.route_cache.is_updating = false;
+    }
     return server::PipelineOutcome.Handled;
 }
 
@@ -444,20 +462,15 @@ fn dispatch_matched_route<UserStage>(
 ) -> server::PipelineOutcome {
     match match_res {
         NotFound => {
-            if cfg.emit_problem_details {
-                http::respond_problem(res, rfc::STATUS_NOT_FOUND, "Not Found", "The requested resource was not found");
-            } else {
-                res.status_code = rfc::STATUS_NOT_FOUND;
-            }
+            set_pipeline_error_status(
+                cfg, res, rfc::STATUS_NOT_FOUND, "Not Found", "The requested resource was not found",
+            );
             return server::PipelineOutcome.RouteNotFound;
         },
         MethodNotAllowed mna => {
-            if cfg.emit_problem_details {
-                let code = rfc::STATUS_METHOD_NOT_ALLOWED;
-                http::respond_problem(res, code, "Method Not Allowed", "The HTTP method is not allowed");
-            } else {
-                res.status_code = rfc::STATUS_METHOD_NOT_ALLOWED;
-            }
+            set_pipeline_error_status(
+                cfg, res, rfc::STATUS_METHOD_NOT_ALLOWED, "Method Not Allowed", "The HTTP method is not allowed",
+            );
             http::set_header(res, rfc::HEADER_ALLOW, mna.allow_header[..]);
             return server::PipelineOutcome.MethodNotAllowed;
         },
@@ -525,6 +538,18 @@ fn resolve_pipeline_route_match(
     return match_res;
 }
 
+inline fn is_body_verdict_continue(v: wire::StageVerdict, res: http::Response&) -> bool {
+    match v {
+        Continue => { return true; },
+        _ => {
+            if res.status_code < rfc::STATUS_BAD_REQUEST {
+                res.status_code = rfc::STATUS_BAD_REQUEST;
+            }
+            return false;
+        },
+    };
+}
+
 fn verify_pipeline_body_stream<UserStage>(
     cfg:        server::ServerPipelineConfig&,
     req:        const http::Request&,
@@ -541,26 +566,14 @@ fn verify_pipeline_body_stream<UserStage>(
         res.status_code = rfc::STATUS_BAD_REQUEST;
         return false;
     }
-    let chunk_v = feed_server_body_chunk(cfg, body_stream, req, sctx, req.body[..], true, res);
-    match chunk_v {
-        Continue => {},
-        _ => {
-            if res.status_code < rfc::STATUS_BAD_REQUEST {
-                res.status_code = rfc::STATUS_BAD_REQUEST;
-            }
-            return false;
-        },
-    };
-    let hook_v = server::on_server_stage(user_stage, wire::ServerHookPhase.BodyChunk, cfg, req, sctx, res);
-    return match hook_v {
-        Continue => true,
-        _ => {
-            if res.status_code < rfc::STATUS_BAD_REQUEST {
-                res.status_code = rfc::STATUS_BAD_REQUEST;
-            }
-            false
-        },
-    };
+    guard is_body_verdict_continue(
+        feed_server_body_chunk(cfg, body_stream, req, sctx, req.body[..], true, res), res,
+    ) else {
+        return false;
+    }
+    return is_body_verdict_continue(
+        server::on_server_stage(user_stage, wire::ServerHookPhase.BodyChunk, cfg, req, sctx, res), res,
+    );
 }
 
 // Finalizes slowloris request lifecycle tracking.
