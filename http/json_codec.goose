@@ -32,7 +32,7 @@ fn json_encode(v: u32, out: u8[>..]&) { json::format_int(out, v); }
 fn json_encode(v: i64, out: u8[>..]&) { json::format_int(out, v); }
 fn json_encode(v: u64, out: u8[>..]&) { v.format_u64_dec(out); }
 fn json_encode(v: f64, out: u8[>..]&) { json::format_number(out, v); }
-fn json_encode(v: const u8[:], out: u8[>..]&) { json::format_string(out, v); }
+fn json_encode(v: const u8[:], out: u8[>..]&) { core::format_json_string(out, v); }
 
 fn encode_json_field_val<T>(v: const T&, out: u8[>..]&) {
     v.json_encode(out);
@@ -47,7 +47,7 @@ fn wing_core::json_encode<T>(v: const core::Opt<T>&, out: u8[>..]&) {
 }
 
 fn encode_arr_by_tag(xs: const u8[:], out: u8[>..]&) {
-    json::format_string(out, xs);
+    core::format_json_string(out, xs);
 }
 
 fn encode_arr_by_tag<E>(xs: const E[:], out: u8[>..]&) {
@@ -71,7 +71,7 @@ fn encode_json_struct<T>(obj: const T&, out: u8[>..]&) {
         if !obj.Acc.is_omitted_json_field() {
             if !first { out.push(','); }
             first = false;
-            json::format_key(out, Name);
+            core::format_json_key(out, Name);
             obj.Acc.json_encode(out);
         }
     }
@@ -85,6 +85,78 @@ inline fn is_json_num_byte(b: u8) -> bool {
     return core::is_ascii_digit(b) || b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E';
 }
 
+fn skip_json_ws(text: const u8[:], pos: i64) -> i64 {
+    guard pos >= 0 else { return pos; }
+    var p = pos;
+    let n = text.len;
+    while p < n {
+        guard p >= 0 && p < text.len else { break; }
+        let c = text[p];
+        if c != ' ' && c != '\n' && c != '\r' && c != '\t' { break; }
+        p += 1;
+    }
+    return p;
+}
+
+fn peek_json_byte(r: json::Reader&) -> u8 {
+    let p = skip_json_ws(r.text, r.pos);
+    r.pos = p;
+    guard p >= 0 && p < r.text.len else { return 0; }
+    return r.text[p];
+}
+
+inline fn match_json_word(r: json::Reader&, word: const u8[:]) -> bool {
+    let pos = r.pos;
+    guard pos >= 0 && word.len >= 0 && pos <= r.text.len && r.text.len - pos >= word.len else {
+        json::fail(r, "expected a value");
+        return false;
+    }
+    let end = pos + word.len;
+    guard end >= pos && end <= r.text.len && r.text[pos..end] == word else {
+        json::fail(r, "expected a value");
+        return false;
+    }
+    r.pos = end;
+    return true;
+}
+
+fn read_json_bool(r: json::Reader&) -> bool {
+    let c = peek_json_byte(r);
+    if c == 't' {
+        return match_json_word(r, "true");
+    }
+    if c == 'f' {
+        let _ = match_json_word(r, "false");
+        return false;
+    }
+    json::fail(r, "expected true or false");
+    return false;
+}
+
+fn read_json_int(r: json::Reader&) -> i64 {
+    let at = skip_json_ws(r.text, r.pos);
+    let n = json::scan_number(r.text, at);
+    r.pos = at;
+    if n.end == at || !n.is_int {
+        json::fail(r, "expected an integer");
+        return 0;
+    }
+    r.pos = n.end;
+    return n.int;
+}
+
+fn read_json_number(r: json::Reader&) -> f64 {
+    let at = skip_json_ws(r.text, r.pos);
+    let n = json::scan_number(r.text, at);
+    r.pos = at;
+    if n.end == at {
+        json::fail(r, "expected a number");
+        return 0.0;
+    }
+    r.pos = n.end;
+    return n.value;
+}
+
 // Scans and validates a quoted JSON string starting at opening '"' and advances `pos` past '"'.
 // Leaves `pos` unchanged on invalid UTF-8 or escape syntax.
 //
@@ -92,13 +164,13 @@ inline fn is_json_num_byte(b: u8) -> bool {
 //   raw = "\"ok\",1", pos = 0
 //   returns: true, pos = 4
 inline fn scan_and_validate_json_string(raw: const u8[:], pos: i64&) -> bool {
-    guard pos >= 0 && pos < raw.len else { return false; }
-    let start = pos + 1;
+    let cur = pos;
+    guard cur >= 0 && cur < raw.len else { return false; }
+    let start = cur + 1;
     let end, escaped = json::scan_string(raw, start);
-    guard end >= start && end <= raw.len else { return false; }
+    guard start >= 0 && end >= start && end <= raw.len else { return false; }
     if escaped {
-        guard json::valid_escapes(raw, start, end) &&
-            core::validate_json_string_body(raw, start, end) else {
+        guard core::validate_json_string_body(raw, start, end) else {
             return false;
         }
     } else {
@@ -118,6 +190,7 @@ fn prevalidate_json_document(raw: const u8[:]) -> bool {
     var pos:   i64 = 0;
     let raw_len = raw.len;
     while pos < raw_len {
+        guard pos >= 0 && pos < raw.len else { break; }
         let b = raw[pos];
         if b == '"' {
             guard scan_and_validate_json_string(raw, pos) else { return false; }
@@ -137,7 +210,9 @@ fn prevalidate_json_document(raw: const u8[:]) -> bool {
         }
         if b == '-' || core::is_ascii_digit(b) {
             let start = pos;
-            while pos < raw_len && is_json_num_byte(raw[pos]) {
+            while pos < raw_len {
+                guard pos >= 0 && pos < raw.len else { break; }
+                if !is_json_num_byte(raw[pos]) { break; }
                 pos += 1;
             }
             guard pos - start <= MAX_JSON_NUMBER_TOKEN_LEN else { return false; }
@@ -149,12 +224,14 @@ fn prevalidate_json_document(raw: const u8[:]) -> bool {
 }
 
 fn check_json_number_token_len(r: json::Reader&) -> bool {
-    let at = json::skip_space(r.text, r.pos);
+    let at = skip_json_ws(r.text, r.pos);
     r.pos = at;
     guard at >= 0 && at <= r.text.len else { return true; }
     var pos = at;
     let txt_len = r.text.len;
-    while pos < txt_len && is_json_num_byte(r.text[pos]) {
+    while pos < txt_len {
+        guard pos >= 0 && pos < r.text.len else { break; }
+        if !is_json_num_byte(r.text[pos]) { break; }
         pos += 1;
     }
     guard pos - at <= MAX_JSON_NUMBER_TOKEN_LEN else {
@@ -165,7 +242,7 @@ fn check_json_number_token_len(r: json::Reader&) -> bool {
 }
 
 fn skip_json_value_strict(r: json::Reader&) {
-    let c = json::peek(r);
+    let c = peek_json_byte(r);
     if c == '"' {
         var pos = r.pos;
         guard scan_and_validate_json_string(r.text, pos) else {
@@ -177,7 +254,7 @@ fn skip_json_value_strict(r: json::Reader&) {
     }
     if c == '-' || core::is_ascii_digit(c) {
         guard check_json_number_token_len(r) else { return; }
-        let fv = json::read_number(r);
+        let fv = read_json_number(r);
         if r.error.len == 0 && fv - fv != 0.0 {
             json::fail(r, "non-finite float");
         }
@@ -185,22 +262,29 @@ fn skip_json_value_strict(r: json::Reader&) {
     }
     if c == '{' || c == '[' {
         let start_pos = r.pos;
-        json::skip(r);
-        if r.error.len == 0 && !prevalidate_json_document(r.text[start_pos..r.pos]) {
+        json::skip_value(r);
+        let end_pos = r.pos;
+        guard r.error.len == 0 else { return; }
+        guard start_pos >= 0 && end_pos >= start_pos && end_pos <= r.text.len &&
+              prevalidate_json_document(r.text[start_pos..end_pos]) else {
             json::fail(r, "invalid skipped container");
+            return;
         }
         return;
     }
-    json::skip(r);
+    if c == 't' { let _ = match_json_word(r, "true"); return; }
+    if c == 'f' { let _ = match_json_word(r, "false"); return; }
+    if c == 'n' { let _ = match_json_word(r, "null"); return; }
+    json::fail(r, "expected a value");
 }
 
 fn json_obj_begin(r: json::Reader&) -> bool, bool {
-    if json::peek(r) != '{' {
+    if peek_json_byte(r) != '{' {
         json::fail(r, "expected '{'");
         return false, false;
     }
     r.pos = core::add_sat_i64(r.pos, 1);
-    if json::peek(r) == '}' {
+    if peek_json_byte(r) == '}' {
         r.pos = core::add_sat_i64(r.pos, 1);
         return false, true;
     }
@@ -209,7 +293,7 @@ fn json_obj_begin(r: json::Reader&) -> bool, bool {
 
 fn json_obj_next_or_end(r: json::Reader&) -> bool, bool {
     if r.error.len > 0 { return false, false; }
-    let c = json::peek(r);
+    let c = peek_json_byte(r);
     if c == ',' {
         r.pos = core::add_sat_i64(r.pos, 1);
         return true, true;
@@ -224,7 +308,7 @@ fn json_obj_next_or_end(r: json::Reader&) -> bool, bool {
 
 fn json_obj_read_key(r: json::Reader&, key_out: u8[>..]&) -> bool {
     guard core::read_json_string_growable(r, key_out) else { return false; }
-    if json::peek(r) != ':' {
+    if peek_json_byte(r) != ':' {
         json::fail(r, "expected ':'");
         return false;
     }
@@ -391,12 +475,12 @@ fn arr_tag(_s: u8[:]) -> ByteBufTag { return ByteBufTag {}; }
 fn arr_tag<E>(_s: E[:]) -> ElemArrTag<E> { return ElemArrTag<E> {}; }
 
 fn read_checked_json_int(r: json::Reader&, lo: i64, hi: i64) -> i64, bool {
-    let c = json::peek(r);
+    let c = peek_json_byte(r);
     guard (c >= '0' && c <= '9') || c == '-' else {
         json::fail(r, "expected integer");
         return 0, false;
     }
-    let v = json::read_int(r);
+    let v = read_json_int(r);
     guard r.error.len == 0 else { return 0, false; }
     guard v >= lo && v <= hi else {
         json::fail(r, "integer out of range");
@@ -406,25 +490,25 @@ fn read_checked_json_int(r: json::Reader&, lo: i64, hi: i64) -> i64, bool {
 }
 
 fn json_decode(dst: bool&, r: json::Reader&) {
-    let c = json::peek(r);
+    let c = peek_json_byte(r);
     guard c == 't' || c == 'f' else {
         json::fail(r, "expected boolean");
         return;
     }
-    dst = json::read_bool(r);
+    dst = read_json_bool(r);
 }
 
 fn json_decode(dst: i64&, r: json::Reader&) {
-    let c = json::peek(r);
+    let c = peek_json_byte(r);
     guard (c >= '0' && c <= '9') || c == '-' else {
         json::fail(r, "expected integer");
         return;
     }
-    dst = json::read_int(r);
+    dst = read_json_int(r);
 }
 
 fn json_decode(dst: u64&, r: json::Reader&) {
-    let at = json::skip_space(r.text, r.pos);
+    let at = skip_json_ws(r.text, r.pos);
     r.pos = at;
     guard at >= 0 && at < r.text.len else {
         json::fail(r, "expected unsigned integer");
@@ -440,19 +524,25 @@ fn json_decode(dst: u64&, r: json::Reader&) {
     }
     var end = at;
     let txt_len = r.text.len;
-    while end < txt_len && core::is_ascii_digit(r.text[end]) {
+    while end < txt_len {
+        guard end >= 0 && end < r.text.len else { break; }
+        if !core::is_ascii_digit(r.text[end]) { break; }
         end += 1;
     }
     guard !(end - at > 1 && r.text[at] == '0') else {
         json::fail(r, "leading zero in integer");
         return;
     }
-    if end < r.text.len {
+    if end >= 0 && end < r.text.len {
         let next = r.text[end];
         guard next != '.' && next != 'e' && next != 'E' else {
             json::fail(r, "expected unsigned integer");
             return;
         }
+    }
+    guard at >= 0 && end >= at && end <= r.text.len else {
+        json::fail(r, "u64 out of range");
+        return;
     }
     let val, ok = r.text[at..end].parse_u64_dec();
     guard ok else {
@@ -494,13 +584,13 @@ fn json_decode(dst: u8&, r: json::Reader&) {
 }
 
 fn json_decode(dst: f64&, r: json::Reader&) {
-    let c = json::peek(r);
+    let c = peek_json_byte(r);
     guard (c >= '0' && c <= '9') || c == '-' else {
         json::fail(r, "expected number");
         return;
     }
     guard check_json_number_token_len(r) else { return; }
-    let v = json::read_number(r);
+    let v = read_json_number(r);
     guard r.error.len == 0 else { return; }
     guard v - v == 0.0 else {
         json::fail(r, "non-finite float");
@@ -518,8 +608,8 @@ fn decode_json_field_val<T>(dst: T&, r: json::Reader&) {
 }
 
 fn wing_core::json_decode<T>(dst: core::Opt<T>&, r: json::Reader&) {
-    if json::peek(r) == 'n' {
-        json::skip(r);
+    if peek_json_byte(r) == 'n' {
+        let _ = match_json_word(r, "null");
         dst.present = false;
         dst.value = default<T>();
         return;

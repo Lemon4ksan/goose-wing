@@ -414,6 +414,7 @@ fn parse_sfv_list(raw: const u8[:], out: SfvList&) -> bool {
     }
 
     while cursor < limit {
+        guard cursor >= 0 && cursor < raw.len else { return false; }
         var member = SfvMember { .. };
         if raw[cursor] == '(' {
             guard http_internal::parse_sfv_inner_list(raw, cursor, member) else { return false; }
@@ -556,11 +557,14 @@ fn serialize_sfv_decimal<B>(scaled_milli: i64, out: B&) -> bool {
     }
     padded.append(raw_digits[..]);
 
-    let split_idx = core::sub_sat_i64(padded.len, 3);
+    guard padded.len >= 4 else { return false; }
+    let split_idx = padded.len - 3;
+    guard split_idx >= 0 && split_idx <= padded.len else { return false; }
+    let int_part = padded[..split_idx];
     let frac_full = padded[split_idx..];
     let frac_t1, _ = frac_full.strip_suffix("0");
     let frac_t2, _ = frac_t1.strip_suffix("0");
-    guard out.try_append(padded[..split_idx]) &&
+    guard out.try_append(int_part) &&
           out.try_push('.' as u8) &&
           out.try_append(frac_t2) else {
         return false;

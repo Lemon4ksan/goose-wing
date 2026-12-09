@@ -33,9 +33,11 @@ const TRACE_FLAG_SAMPLED: u8 = 0x01; // Bit 0: parent recorded / sampled
 //   src = "002a", offset = 2
 //   returns: 42, ok = true
 fn parse_hex_u8(src: const u8[:], offset: i64) -> u8, bool {
-    guard offset + 2 <= src.len else { return 0, false; }
+    guard offset >= 0 && offset <= src.len - 2 else { return 0, false; }
+    let next_off = offset + 1;
+    guard next_off >= 0 && next_off < src.len else { return 0, false; }
     let h0 = http_internal::hex_val(src[offset]);
-    let h1 = http_internal::hex_val(src[offset + 1]);
+    let h1 = http_internal::hex_val(src[next_off]);
     guard h0 >= 0 && h1 >= 0 else { return 0, false; }
     return ((h0 << 4) | h1) as u8, true;
 }
@@ -168,10 +170,11 @@ fn parse_tracestate(raw: const u8[:]) -> Tracestate, bool {
     let limit = raw.len;
 
     while cursor < limit {
+        guard cursor >= 0 && cursor < raw.len else { break; }
         let rem = raw[cursor..];
         let trimmed_lead = rem.trim_lws_start();
         cursor += rem.len - trimmed_lead.len;
-        if cursor == limit { break; }
+        guard cursor >= 0 && cursor < raw.len else { break; }
         if raw[cursor] == ',' {
             cursor++;
             continue;
@@ -182,10 +185,15 @@ fn parse_tracestate(raw: const u8[:]) -> Tracestate, bool {
         http_internal::find_tracestate_entry_bounds(raw, cursor, eq_pos, comma_pos);
 
         let entry_end = if comma_pos >= 0 { comma_pos } else { limit };
-        guard eq_pos > cursor && eq_pos < entry_end else { return ts, false; }
+        let val_start = eq_pos + 1;
+        guard eq_pos > cursor &&
+              val_start <= entry_end &&
+              entry_end <= raw.len else {
+            return ts, false;
+        }
 
         let k_raw = raw[cursor..eq_pos];
-        let v_raw = raw[eq_pos + 1..entry_end].trim_lws_end();
+        let v_raw = raw[val_start..entry_end].trim_lws_end();
 
         guard http_internal::is_valid_tracestate_key(k_raw) else { return ts, false; }
         guard is_valid_tracestate_val(v_raw) else { return ts, false; }
@@ -214,13 +222,13 @@ fn format_tracestate<B>(ts: const Tracestate&, out: B&) {
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
-    for i in ts.members.len {
+    for &m, i in ts.members {
         if i > 0 {
             guard out.try_push(',') else { return; }
         }
-        guard out.try_append(ts.members[i].key[..]) &&
+        guard out.try_append(m.key[..]) &&
               out.try_push('=') &&
-              out.try_append(ts.members[i].val[..]) else {
+              out.try_append(m.val[..]) else {
             return;
         }
     }
@@ -243,8 +251,8 @@ fn tracestate_set(ts: Tracestate&, key: const u8[:], val: const u8[:]) -> bool {
 
     // Find and remove existing key if present
     var existing_idx: i64 = -1;
-    for i in ts.members.len {
-        if ts.members[i].key[..] == key {
+    for &m, i in ts.members {
+        if m.key[..] == key {
             existing_idx = i;
             break;
         }
@@ -255,9 +263,9 @@ fn tracestate_set(ts: Tracestate&, key: const u8[:], val: const u8[:]) -> bool {
     guard new_item.key.try_append(key) && new_item.val.try_append(val) else { return false; }
     new_members.push(new_item);
 
-    for i in ts.members.len {
+    for &m, i in ts.members {
         if i != existing_idx && new_members.len < 32 {
-            new_members.push(ts.members[i]);
+            new_members.push(m);
         }
     }
 

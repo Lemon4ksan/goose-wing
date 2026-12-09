@@ -43,7 +43,7 @@ fn validate_raw_boundary_chars(boundary: const u8[:]) -> bool {
 // The boundary must be between 1 and 70 ASCII characters (RFC 2046 Section 5.1.1).
 // Validates delimiter line endings and closing dashes per RFC 2046 Section 5.1.1.
 fn is_valid_delimiter_suffix(body: const u8[:], pos: i64) -> bool {
-    guard pos <= body.len else { return false; }
+    guard pos >= 0 && pos <= body.len else { return false; }
     if is_closing_boundary_at(body, pos) {
         return true;
     }
@@ -53,7 +53,7 @@ fn is_valid_delimiter_suffix(body: const u8[:], pos: i64) -> bool {
 }
 
 fn is_closing_boundary_at(body: const u8[:], cursor: i64) -> bool {
-    guard cursor <= body.len else { return false; }
+    guard cursor >= 0 && cursor <= body.len else { return false; }
     let rem = body[cursor..];
     if rem.len >= 2 && rem[0] == '-' && rem[1] == '-' {
         let after_close = rem[2..].trim_lws_start();
@@ -65,8 +65,10 @@ fn is_closing_boundary_at(body: const u8[:], cursor: i64) -> bool {
 }
 
 fn epilogue_bytes_after_closing(body: const u8[:], cursor: i64) -> i64 {
-    guard cursor + 2 <= body.len else { return 0; }
-    let after_pad = body[cursor + 2..].trim_lws_start();
+    guard cursor >= 0 && cursor <= body.len - 2 else { return 0; }
+    let start = cursor + 2;
+    guard start >= 0 && start <= body.len else { return 0; }
+    let after_pad = body[start..].trim_lws_start();
     if after_pad.len >= 2 && after_pad[0] == '\r' && after_pad[1] == '\n' {
         return after_pad.len - 2;
     }
@@ -84,12 +86,17 @@ fn find_initial_boundary(
     let limit = min(body.len - init_delim.len, max(0, max_preamble_bytes));
     var cursor: i64 = 0;
     while cursor <= limit {
-        let is_line_start = cursor == 0 || body[cursor - 1] == '\n';
-        if is_line_start && body[cursor..cursor + init_delim.len] == init_delim[..] {
-            let post_init = cursor + init_delim.len;
-            if is_valid_delimiter_suffix(body, post_init) {
-                return cursor;
-            }
+        guard cursor >= 0 && cursor <= body.len else { break; }
+        var is_line_start = cursor == 0;
+        if cursor > 0 {
+            let prev = cursor - 1;
+            guard prev >= 0 && prev < body.len else { break; }
+            is_line_start = body[prev] == '\n';
+        }
+        let end_pos = cursor + init_delim.len;
+        guard end_pos >= cursor && end_pos <= body.len else { break; }
+        if is_line_start && body[cursor..end_pos] == init_delim[..] && is_valid_delimiter_suffix(body, end_pos) {
+            return cursor;
         }
         cursor++;
     }
@@ -120,11 +127,18 @@ fn find_header_end(body: const u8[:], cursor: i64, max_scan: i64, delim_len: i64
 }
 
 fn resolve_part_header_end(body: const u8[:], cursor: i64, max_header_bytes: i64, delim_len: i64&) -> i64 {
-    if cursor + 2 <= body.len && body[cursor] == '\r' && body[cursor + 1] == '\n' {
-        delim_len = 2;
-        return cursor;
+    guard cursor >= 0 && cursor < body.len else {
+        delim_len = 0;
+        return -1;
     }
-    if cursor < body.len && body[cursor] == '\n' {
+    let next_pos = cursor + 1;
+    if next_pos < body.len {
+        if body[cursor] == '\r' && body[next_pos] == '\n' {
+            delim_len = 2;
+            return cursor;
+        }
+    }
+    if body[cursor] == '\n' {
         delim_len = 1;
         return cursor;
     }
@@ -167,7 +181,12 @@ fn sanitize_multipart_filename(raw_fn: const u8[:], out: u8[..256]&) -> bool {
     let slash_idx = raw_fn.last_index_of_byte('/');
     let bslash_idx = raw_fn.last_index_of_byte('\\');
     let sep_idx = max(slash_idx, bslash_idx);
-    let base = if sep_idx >= 0 { raw_fn[sep_idx + 1..] } else { raw_fn };
+    var base = raw_fn;
+    if sep_idx >= 0 {
+        let after_sep = sep_idx + 1;
+        guard after_sep >= 0 && after_sep <= raw_fn.len else { return false; }
+        base = raw_fn[after_sep..];
+    }
     guard base.len > 0 && base != "." && base != ".." && !base.contains_byte(':') else {
         return false;
     }
@@ -218,6 +237,7 @@ fn populate_part_metadata(part_headers: const http::HeaderMap&, part: http::Mult
     let ct_raw = http::get_header(part_headers, "content-type");
     if ct_raw.len > 0 {
         let ct_len = min(ct_raw.len, part.content_type.cap);
+        guard ct_len >= 0 && ct_len <= ct_raw.len else { return false; }
         part.content_type.append(ct_raw[..ct_len]);
     }
     return true;
@@ -248,10 +268,15 @@ fn parse_multipart_part(
         total_part_headers = saved_hdrs;
     };
 
-    if cursor + 2 <= body.len && body[cursor] == '\r' && body[cursor + 1] == '\n' {
-        cursor += 2;
-    } else if cursor < body.len && body[cursor] == '\n' {
-        cursor += 1;
+    let cur0 = cursor;
+    guard cur0 >= 0 && cur0 < body.len else {
+        return http::MultipartError.PrematureEOF;
+    }
+    let cur1 = cur0 + 1;
+    if cur1 < body.len && body[cur0] == '\r' && body[cur1] == '\n' {
+        cursor = cur0 + 2;
+    } else if body[cur0] == '\n' {
+        cursor = cur1;
     } else {
         return http::MultipartError.PrematureEOF;
     }
@@ -265,18 +290,19 @@ fn parse_multipart_part(
     }
 
     let next_delim_pos = find_next_boundary_delim(body, cursor, part_delim[..], shift_table);
-    guard next_delim_pos >= 0 else {
+    guard next_delim_pos >= 0 && next_delim_pos <= body.len else {
         return http::MultipartError.PrematureEOF;
     }
 
     var header_delim_len: i64 = 0;
     let part_slice = body[..next_delim_pos];
-    let header_end = resolve_part_header_end(part_slice, cursor, options.max_header_bytes, header_delim_len);
-    guard header_end >= 0 else {
+    let hdr_start = cursor;
+    let header_end = resolve_part_header_end(part_slice, hdr_start, options.max_header_bytes, header_delim_len);
+    guard hdr_start >= 0 && header_end >= hdr_start && header_end <= body.len else {
         return http::MultipartError.InvalidPartHeaders;
     }
 
-    let raw_part_headers = body[cursor..header_end];
+    let raw_part_headers = body[hdr_start..header_end];
     // Go #81741 & Go #65383 multipart header memory accounting: prevent memory limit bypass
     guard options.max_memory_bytes - total_memory_used >= raw_part_headers.len else {
         return http::MultipartError.ExceededMaxMemory;
@@ -303,14 +329,24 @@ fn parse_multipart_part(
         return http::MultipartError.InvalidPartHeaders;
     }
 
-    cursor = header_end + header_delim_len;
+    let body_start = header_end + header_delim_len;
+    cursor = body_start;
 
     var part_end = next_delim_pos;
-    if next_delim_pos > cursor && body[next_delim_pos - 1] == '\r' {
-        part_end = next_delim_pos - 1;
+    if next_delim_pos > body_start {
+        let cr_idx = next_delim_pos - 1;
+        guard cr_idx >= 0 && cr_idx < body.len else {
+            return http::MultipartError.InvalidPartHeaders;
+        }
+        if body[cr_idx] == '\r' {
+            part_end = cr_idx;
+        }
     }
 
-    let part_data = body[cursor..part_end];
+    guard body_start >= 0 && part_end >= body_start && part_end <= body.len else {
+        return http::MultipartError.InvalidPartHeaders;
+    }
+    let part_data = body[body_start..part_end];
     guard options.max_memory_bytes - total_memory_used >= part_data.len else {
         return http::MultipartError.ExceededMaxMemory;
     }

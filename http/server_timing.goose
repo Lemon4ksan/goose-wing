@@ -91,8 +91,16 @@ fn format_dur_ms_tenths<B>(dur_ns: u64, out: B&) -> bool {
         let _ = padded_ns.try_push('0');
     }
     let _ = padded_ns.try_append(ns_str[..]);
-    guard padded_ns.len >= 7 else { return false; }
-    guard out.try_append(padded_ns[..^6]) && out.try_push('.') && out.try_append(padded_ns[^6..^5]) else {
+    let total = padded_ns.len;
+    guard total >= 7 else { return false; }
+    let split_idx = total - 6;
+    let tenths_end = total - 5;
+    guard split_idx >= 0 && split_idx <= tenths_end && tenths_end <= padded_ns.len else {
+        return false;
+    }
+    let ms_whole = padded_ns[..split_idx];
+    let ms_tenths = padded_ns[split_idx..tenths_end];
+    guard out.try_append(ms_whole) && out.try_push('.') && out.try_append(ms_tenths) else {
         out.resize(saved_len);
         return false;
     }

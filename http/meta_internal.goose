@@ -552,19 +552,23 @@ fn read_quoted_status_val(raw: const u8[:], idx: i64&) -> const u8[:], bool {
 //   returns: "120", ok = true, idx becomes 3
 fn read_token_status_val(raw: const u8[:], idx: i64&) -> const u8[:], bool {
     let v_start = idx;
+    guard v_start >= 0 && v_start <= raw.len else { return raw[..0], false; }
+    var pos = v_start;
     let raw_len = raw.len;
-    while idx < raw_len {
-        let b = raw[idx];
+    while pos < raw_len {
+        guard pos >= 0 && pos < raw.len else { break; }
+        let b = raw[pos];
         if b == ';' || b == ',' || b == ' ' || b == '\t' {
             break;
         }
         if b < 0x20 || b == 0x7F || b == '"' || b == '\\' {
-            idx = v_start;
             return raw[..0], false;
         }
-        idx += 1;
+        pos += 1;
     }
-    return raw[v_start..idx], idx > v_start;
+    guard pos >= v_start && pos <= raw.len else { return raw[..0], false; }
+    idx = pos;
+    return raw[v_start..pos], pos > v_start;
 }
 
 // Reads parameter key-value pair.
@@ -575,25 +579,31 @@ fn read_token_status_val(raw: const u8[:], idx: i64&) -> const u8[:], bool {
 //   returns: p_name="ttl", p_val="120", ok=true
 fn read_status_param(raw: const u8[:], idx: i64&) -> const u8[:], const u8[:], bool {
     skip_status_param_delims(raw, idx);
-    guard idx < raw.len && raw[idx] != ',' else { return raw[..0], raw[..0], false; }
+    let name_pos = idx;
+    guard name_pos >= 0 && name_pos < raw.len else { return raw[..0], raw[..0], false; }
+    guard raw[name_pos] != ',' else { return raw[..0], raw[..0], false; }
 
     let param_name, name_ok = read_status_param_name(raw, idx);
     guard name_ok else { return raw[..0], raw[..0], false; }
     skip_lws_at(raw, idx);
 
     var param_val = raw[..0];
-    if idx < raw.len && raw[idx] == '=' {
-        idx += 1; // skip '='
-        skip_lws_at(raw, idx);
-        if idx < raw.len && raw[idx] == '"' {
-            let q_val, q_ok = read_quoted_status_val(raw, idx);
-            guard q_ok else { return raw[..0], raw[..0], false; }
-            param_val = q_val;
-        } else {
-            let tok_val, tok_ok = read_token_status_val(raw, idx);
-            guard tok_ok else { return raw[..0], raw[..0], false; }
-            param_val = tok_val;
-        }
+    let eq_pos = idx;
+    guard eq_pos >= 0 else { return raw[..0], raw[..0], false; }
+    guard eq_pos < raw.len else { return param_name, param_val, true; }
+    guard raw[eq_pos] == '=' else { return param_name, param_val, true; }
+    idx = eq_pos + 1; // skip '='
+    skip_lws_at(raw, idx);
+    let val_pos = idx;
+    guard val_pos >= 0 && val_pos < raw.len else { return raw[..0], raw[..0], false; }
+    if raw[val_pos] == '"' {
+        let q_val, q_ok = read_quoted_status_val(raw, idx);
+        guard q_ok else { return raw[..0], raw[..0], false; }
+        param_val = q_val;
+    } else {
+        let tok_val, tok_ok = read_token_status_val(raw, idx);
+        guard tok_ok else { return raw[..0], raw[..0], false; }
+        param_val = tok_val;
     }
     return param_name, param_val, true;
 }
@@ -773,7 +783,9 @@ fn is_valid_tracestate_key(key: const u8[:]) -> bool {
         let system_len = key.len - at_pos - 1;
         guard tenant_len >= 1 && tenant_len <= 241 else { return false; }
         guard system_len >= 1 && system_len <= 14 else { return false; }
-        let sys_first = key[at_pos + 1];
+        let sys_idx = at_pos + 1;
+        guard sys_idx >= 0 && sys_idx < key.len else { return false; }
+        let sys_first = key[sys_idx];
         guard sys_first >= 'a' && sys_first <= 'z' else { return false; }
         let tenant_first = key[0];
         let is_alnum = (tenant_first >= 'a' && tenant_first <= 'z') ||

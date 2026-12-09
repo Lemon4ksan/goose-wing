@@ -383,6 +383,7 @@ fn sf_parse_key(src: const u8[:], pos: i64) -> const u8[:], i64, bool {
 
 fn upsert_sf_param(out_params: http::SfParameter[..8]&, param: http::SfParameter) -> bool {
     for i in out_params.len {
+        guard i >= 0 && i < out_params.len else { break; }
         if out_params[i].key == param.key {
             out_params[i] = param;
             return true;
@@ -396,7 +397,9 @@ fn sf_parse_parameters(src: const u8[:], pos: i64, out_params: http::SfParameter
     guard pos >= 0 else { return false; }
     var p = pos;
     let n = src.len;
-    while p < n && src[p] == ';' {
+    while p < n {
+        guard p >= 0 && p < src.len else { break; }
+        if src[p] != ';' { break; }
         p = sf_skip_sp(src, p + 1); // skip ';' and *SP
         guard p >= 0 else { return false; }
         let key, k_next, ok_k = sf_parse_key(src, p);
@@ -404,10 +407,13 @@ fn sf_parse_parameters(src: const u8[:], pos: i64, out_params: http::SfParameter
         p = k_next;
 
         var val_item = http::SfItem { kind: http::SfType.Boolean, bool_val: true };
-        if p < n && src[p] == '=' {
-            var v_next: i64 = 0;
-            guard sf_parse_bare_item(src, p + 1, val_item, v_next) && v_next >= 0 else { return false; }
-            p = v_next;
+        if p < n {
+            guard p >= 0 && p < src.len else { return false; }
+            if src[p] == '=' {
+                var v_next: i64 = 0;
+                guard sf_parse_bare_item(src, p + 1, val_item, v_next) && v_next >= 0 else { return false; }
+                p = v_next;
+            }
         }
         guard upsert_sf_param(out_params, http::SfParameter { key: key, item: val_item }) else { return false; }
     }
@@ -494,6 +500,7 @@ fn sf_parse_single_dict_entry(src: const u8[:], pos: i64, entry: http::SfDictEnt
 // RFC 8941 Section 3.2.2: Duplicate dictionary keys overwrite the existing member in place.
 fn upsert_sf_dict_entry(out_entries: http::SfDictEntry[..16]&, entry: http::SfDictEntry) -> bool {
     for i in out_entries.len {
+        guard i >= 0 && i < out_entries.len else { break; }
         if out_entries[i].key == entry.key {
             out_entries[i] = entry;
             return true;

@@ -230,7 +230,12 @@ inline fn shift_hsts_arena_bytes(arena: u8[..8192]&, dst_off: i64, src_off: i64,
         return;
     }
     for k in count {
-        arena[dst_off + k] = arena[src_off + k];
+        let dst_idx = dst_off + k;
+        let src_idx = src_off + k;
+        guard dst_idx >= 0 && dst_idx < arena.len && src_idx >= 0 && src_idx < arena.len else {
+            break;
+        }
+        arena[dst_idx] = arena[src_idx];
     }
 }
 
@@ -482,10 +487,11 @@ fn parse_nvs_inner_list(
     var item_count: i64 = 0;
     let raw_len = raw.len;
     while cursor >= 0 && cursor < raw_len {
-        guard cursor < raw.len else { break; }
-        cursor = sf_skip_sp(raw, cursor);
-        if cursor >= 0 && cursor < raw.len && raw[cursor] == ')' {
-            cursor += 1;
+        let sp_pos = sf_skip_sp(raw, cursor);
+        cursor = sp_pos;
+        guard sp_pos >= 0 && sp_pos < raw.len else { return false; }
+        if raw[sp_pos] == ')' {
+            cursor = sp_pos + 1;
             closed = true;
             break;
         }
@@ -494,7 +500,10 @@ fn parse_nvs_inner_list(
         var bare = http::SfvBareItem { .. };
         guard parse_sfv_bare_item(raw, cursor, bare) && skip_sfv_parameters(raw, cursor) else { return false; }
         append_nvs_string_item(bare, out_strings, all_strings);
-        guard cursor >= 0 && cursor < raw.len && (raw[cursor] == ' ' || raw[cursor] == ')') else { return false; }
+        let cur = cursor;
+        guard cur >= 0 && cur < raw.len else { return false; }
+        let sep_ch = raw[cur];
+        guard sep_ch == ' ' || sep_ch == ')' else { return false; }
     }
     guard closed && skip_sfv_parameters(raw, cursor) else { return false; }
     committed = true;
@@ -564,26 +573,33 @@ fn parse_nvs_dict_member(raw: const u8[:], cursor: i64&, state: http::NvsDictPar
     var key: u8[..64] = [];
     guard http::parse_sfv_key(raw, cursor, key) && record_nvs_dict_key(state.seen_keys, key) else { return false; }
 
-    if cursor >= 0 && cursor < raw.len && raw[cursor] == '=' {
-        cursor += 1;
-        if cursor < raw.len && raw[cursor] == '(' {
-            var list_vals: u8[..64][..16] = [];
-            var all_strings = false;
-            guard parse_nvs_inner_list(raw, cursor, list_vals, all_strings) else { return false; }
-            apply_nvs_inner_list_entry(state, key[..], list_vals, all_strings);
-            committed = true;
-            return true;
-        }
-        var bare = http::SfvBareItem { .. };
-        guard parse_sfv_bare_item(raw, cursor, bare) && skip_sfv_parameters(raw, cursor) else { return false; }
-        apply_nvs_bare_entry(state, key[..], bare);
+    let cur = cursor;
+    var has_eq = false;
+    if cur >= 0 && cur < raw.len {
+        has_eq = raw[cur] == '=';
+    }
+    if !has_eq {
+        guard skip_sfv_parameters(raw, cursor) else { return false; }
+        let true_item = http::SfvBareItem { kind: http::SfvType.Boolean, bool_val: true, .. };
+        apply_nvs_bare_entry(state, key[..], true_item);
         committed = true;
         return true;
     }
 
-    guard skip_sfv_parameters(raw, cursor) else { return false; }
-    let true_item = http::SfvBareItem { kind: http::SfvType.Boolean, bool_val: true, .. };
-    apply_nvs_bare_entry(state, key[..], true_item);
+    let val_pos = cur + 1;
+    cursor = val_pos;
+    guard val_pos >= 0 && val_pos < raw.len else { return false; }
+    if raw[val_pos] == '(' {
+        var list_vals: u8[..64][..16] = [];
+        var all_strings = false;
+        guard parse_nvs_inner_list(raw, cursor, list_vals, all_strings) else { return false; }
+        apply_nvs_inner_list_entry(state, key[..], list_vals, all_strings);
+        committed = true;
+        return true;
+    }
+    var bare = http::SfvBareItem { .. };
+    guard parse_sfv_bare_item(raw, cursor, bare) && skip_sfv_parameters(raw, cursor) else { return false; }
+    apply_nvs_bare_entry(state, key[..], bare);
     committed = true;
     return true;
 }

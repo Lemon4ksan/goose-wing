@@ -581,9 +581,11 @@ fn decode_single_dict_encoding(
         guard ok_hdr else { return false, false; }
         let idx = http::find_matching_dict_entry(dict_cache, dict_hash[..], res.effective_url[..], now_sec);
         guard idx >= 0 && idx < dict_cache.entries.len else { return false, false; }
+        let entry .= dict_cache.entries[idx];
+        let dict_bytes = entry.content[..];
         var decompressed: u8[>..] = [];
         let ok_z, z_err = core::zstd_decompress_with_dict(
-            p_slice, dict_cache.entries[idx].content[..], decompressed, eff_limit,
+            p_slice, dict_bytes, decompressed, eff_limit,
         );
         guard ok_z else { return false, z_err == core::CompressError.OutputBufferOverflow; }
         res.body.clear();
@@ -596,9 +598,11 @@ fn decode_single_dict_encoding(
         guard ok_hdr else { return false, false; }
         let idx = http::find_matching_dict_entry(dict_cache, dict_hash[..], res.effective_url[..], now_sec);
         guard idx >= 0 && idx < dict_cache.entries.len else { return false, false; }
+        let entry .= dict_cache.entries[idx];
+        let dict_bytes = entry.content[..];
         var decompressed: u8[>..] = [];
         let ok_b, b_err = core::brotli_decompress_with_dict(
-            p_slice, dict_cache.entries[idx].content[..], decompressed, eff_limit,
+            p_slice, dict_bytes, decompressed, eff_limit,
         );
         guard ok_b else { return false, b_err == core::CompressError.OutputBufferOverflow; }
         res.body.clear();

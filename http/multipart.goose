@@ -93,15 +93,21 @@ fn bmh_find(haystack: const u8[:], needle: const u8[:], table: const u16[256]&, 
 
     var i = start_pos + (n_len - 1);
     while i < h_len {
+        guard i >= 0 && i < haystack.len else { break; }
         var k: i64 = 0;
-        while k < n_len && haystack[i - k] == needle[n_len - 1 - k] {
+        while k < n_len {
+            let h_idx = i - k;
+            let n_idx = n_len - 1 - k;
+            guard h_idx >= 0 && h_idx < haystack.len else { break; }
+            guard n_idx >= 0 && n_idx < needle.len else { break; }
+            if haystack[h_idx] != needle[n_idx] { break; }
             k++;
         }
         if k == n_len {
             return i - n_len + 1;
         }
-        let last_b = haystack[i] as i64;
-        let shift = table[last_b] as i64;
+        let last_b = haystack[i];
+        let shift: i64 = table[last_b];
         // Shift at least one byte on mismatch.
         i += max(shift, 1);
     }
@@ -407,6 +413,7 @@ fn parse_multipart(
     let body_len = body.len;
 
     while cursor < body_len {
+        guard cursor >= 0 && cursor < body.len else { break; }
         if http_internal::is_closing_boundary_at(body, cursor) {
             let epilogue_len = http_internal::epilogue_bytes_after_closing(body, cursor);
             guard epilogue_len <= options.max_epilogue_bytes else {
