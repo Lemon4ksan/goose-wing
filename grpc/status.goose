@@ -49,7 +49,7 @@ fn encode_message<B>(raw: const u8[:], out: B&, max_out_len: i64 = -1) {
         }
         if max_out_len >= 0 && max_out_len - out.len < 3 { break; }
         var esc: u8[..4] = ['%'];
-        b.format_u8_hex(esc, true);
+        core::format_u8_hex(b, esc, true);
         guard out.try_append(esc[..]) else { break; }
     }
 }
