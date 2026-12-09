@@ -271,12 +271,12 @@ fn apply_form_modifiers(modifiers: const u8[:], field: FormFieldSpec&) -> bool {
         let item, tail, _ = rem_mod.split_once_byte(';');
         rem_mod = tail;
         let trimmed = item.trim_lws();
-        if trimmed.starts_with_fold("type=") {
+        if trimmed.starts_with_fold("type=") && trimmed.len >= 5 {
             let ct_val = trimmed[5..];
             guard http::is_valid_header_value(ct_val) && field.content_type.try_set(ct_val) else {
                 return false;
             }
-        } else if trimmed.starts_with_fold("filename=") {
+        } else if trimmed.starts_with_fold("filename=") && trimmed.len >= 9 {
             let fn_val = trimmed[9..];
             guard http::is_valid_header_value(fn_val) && field.filename.try_set(fn_val) else {
                 return false;
@@ -305,10 +305,10 @@ fn parse_form_flag(raw: const u8[:], cfg: CliConfig&, literal_only: bool = false
     var rhs = rhs_raw;
     var modifiers = rhs[rhs.len..];
     if !literal_only {
-        let semi = rhs.index_of_byte(';');
-        if semi >= 0 {
-            modifiers = rhs[core::add_sat_i64(semi, 1)..];
-            rhs = rhs[..semi];
+        let lhs, mod_tail, has_semi = rhs.split_once_byte(';');
+        if has_semi {
+            rhs = lhs;
+            modifiers = mod_tail;
         }
     }
 
@@ -388,11 +388,13 @@ fn apply_data_urlencode_arg(raw: const u8[:], cfg: CliConfig&) -> bool {
     let eq_idx = raw.index_of_byte('=');
     let at_idx = raw.index_of_byte('@');
 
-    if eq_idx >= 0 && (at_idx < 0 || eq_idx < at_idx) {
-        prefix_name = raw[..eq_idx];
-        source_part = raw[core::add_sat_i64(eq_idx, 1)..];
-    } else if at_idx >= 0 {
-        prefix_name = raw[..at_idx];
+    if eq_idx >= 0 && eq_idx <= raw.len && (at_idx < 0 || eq_idx < at_idx) {
+        let eq_next = eq_idx + 1;
+        guard eq_next >= 0 && eq_next <= raw.len else { return false; }
+        prefix_name = raw[0..eq_idx];
+        source_part = raw[eq_next..];
+    } else if at_idx >= 0 && at_idx <= raw.len {
+        prefix_name = raw[0..at_idx];
         source_part = raw[at_idx..];
         is_file_ref = true;
     }
@@ -510,7 +512,13 @@ fn extract_path_basename(clean: const u8[:]) -> u8[..256] {
     for i in dec_view.len {
         if dec_view[i] == '/' || dec_view[i] == '\\' { last_slash = i; }
     }
-    let seg = if last_slash >= 0 { dec_view[core::add_sat_i64(last_slash, 1)..] } else { dec_view };
+    var seg = dec_view;
+    if last_slash >= 0 {
+        let next_seg = last_slash + 1;
+        if next_seg >= 0 && next_seg <= dec_view.len {
+            seg = dec_view[next_seg..];
+        }
+    }
     var out: u8[..256] = [];
     guard is_safe_basename_segment(seg) && out.try_set(seg) else {
         return fallback;
@@ -867,23 +875,25 @@ fn assign_positional_url(arg: const u8[:], cfg: CliConfig&) -> bool {
 //   argv = ["wing", "-X", "POST", "https://example.com"], idx = 1
 //   returns: true, idx = 3, cfg.method = "POST"
 fn step_cli_arg<S>(argv: const S[:], idx: i64&, cfg: CliConfig&) -> bool {
-    let arg = argv[idx];
+    let cur_idx = idx;
+    guard cur_idx >= 0 && cur_idx < argv.len else { return false; }
+    let arg = argv[cur_idx];
     if arg == "-h" || arg == "--help" {
         cfg.mode = CliMode.Help;
         idx = argv.len;
         return true;
     }
     if apply_cli_boolean_flag(arg, cfg) {
-        idx = core::add_sat_i64(idx, 1);
+        idx = core::add_sat_i64(cur_idx, 1);
         return true;
     }
     if arg.len > 0 && arg[0] == '-' {
-        let next_idx = core::add_sat_i64(idx, 1);
-        guard next_idx < argv.len else {
+        let next_idx = core::add_sat_i64(cur_idx, 1);
+        guard next_idx >= 0 && next_idx < argv.len else {
             return set_cli_error(cfg, "missing value for option", arg);
         }
         let val = argv[next_idx];
-        let after_val = core::add_sat_i64(idx, 2);
+        let after_val = core::add_sat_i64(cur_idx, 2);
         let matched_s, ok_s = apply_cli_string_opt(arg, val, cfg);
         if matched_s {
             idx = after_val;
@@ -915,12 +925,14 @@ fn finalize_get_query_mode(cfg: CliConfig&) -> bool {
         cfg.has_body = false;
         return true;
     }
-    let h_idx = cfg.url[..].index_of_byte('#');
-    let base_end = if h_idx >= 0 { h_idx } else { cfg.url.len };
-    let sep: u8 = if cfg.url[..base_end].contains_byte('?') { '&' } else { '?' };
-    let frag = if h_idx >= 0 { cfg.url[h_idx..] } else { "" };
+    let url_slice = cfg.url[..];
+    let h_idx = url_slice.index_of_byte('#');
+    let base_end = if h_idx >= 0 && h_idx <= url_slice.len { h_idx } else { url_slice.len };
+    guard base_end >= 0 && base_end <= url_slice.len else { return false; }
+    let sep: u8 = if url_slice[0..base_end].contains_byte('?') { '&' } else { '?' };
+    let frag = if h_idx >= 0 && h_idx <= url_slice.len { url_slice[h_idx..] } else { "" };
     var rebuilt: u8[..2048] = [];
-    guard rebuilt.try_set(cfg.url[..base_end]) && rebuilt.try_push(sep) &&
+    guard rebuilt.try_set(url_slice[0..base_end]) && rebuilt.try_push(sep) &&
         rebuilt.try_append(cfg.body[..]) && rebuilt.try_append(frag) else {
         return set_cli_error(cfg, "URL + query string exceeds maximum length");
     }

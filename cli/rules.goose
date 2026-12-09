@@ -41,15 +41,24 @@ struct ProgrammableServerStage {
 //   returns: "GET", pos = 5
 fn next_ws_token(s: const u8[:], pos: i64&) -> const u8[:] {
     let n = s.len;
-    guard pos >= 0 && pos <= n else { return s[0..0]; }
-    while pos < n && (s[pos] == ' ' || s[pos] == '\t') {
-        pos += 1;
+    var cur = pos;
+    guard cur >= 0 && cur <= n else { return s[0..0]; }
+    while cur < n {
+        guard cur >= 0 && cur < s.len else { break; }
+        let b = s[cur];
+        guard b == ' ' || b == '\t' else { break; }
+        cur += 1;
     }
-    let start = pos;
-    while pos < n && s[pos] != ' ' && s[pos] != '\t' {
-        pos += 1;
+    let start = cur;
+    while cur < n {
+        guard cur >= 0 && cur < s.len else { break; }
+        let b = s[cur];
+        guard b != ' ' && b != '\t' else { break; }
+        cur += 1;
     }
-    return s[start..pos];
+    pos = cur;
+    guard start >= 0 && start <= cur && cur <= s.len else { return s[0..0]; }
+    return s[start..cur];
 }
 
 // Parses a status specification token such as "200" or "503x2,200" or "503x2".
@@ -99,22 +108,36 @@ fn parse_status_spec(
 //   advances pos = 29, sets out_rule.location = "/new"
 fn parse_route_modifiers(trimmed: const u8[:], pos: i64&, out_rule: RouteRule&) {
     let n = trimmed.len;
-    guard pos >= 0 && pos <= n else { return; }
-    while pos < n {
-        while pos < n && (trimmed[pos] == ' ' || trimmed[pos] == '\t') {
-            pos += 1;
+    var cur = pos;
+    guard cur >= 0 && cur <= n else { return; }
+    defer { pos = cur; };
+    while cur < n {
+        while cur < n {
+            guard cur >= 0 && cur < trimmed.len else { break; }
+            let b = trimmed[cur];
+            guard b == ' ' || b == '\t' else { break; }
+            cur += 1;
         }
-        guard pos < n else { break; }
-        let rem = trimmed[pos..n];
+        guard cur >= 0 && cur < trimmed.len else { break; }
+        let rem = trimmed[cur..];
         if rem.starts_with_fold("location=") {
-            let tok = next_ws_token(trimmed, pos);
-            let _ = out_rule.location.try_set(tok[9..]);
+            let tok = next_ws_token(trimmed, cur);
+            let loc_val, ok_loc = tok.strip_prefix_fold("location=");
+            if ok_loc {
+                let _ = out_rule.location.try_set(loc_val);
+            }
         } else if rem.starts_with_fold("cookie=") {
-            let tok = next_ws_token(trimmed, pos);
-            let _ = out_rule.set_cookie.try_set(tok[7..]);
+            let tok = next_ws_token(trimmed, cur);
+            let ck_val, ok_ck = tok.strip_prefix_fold("cookie=");
+            if ok_ck {
+                let _ = out_rule.set_cookie.try_set(ck_val);
+            }
         } else if rem.starts_with_fold("type=") {
-            let tok = next_ws_token(trimmed, pos);
-            let _ = out_rule.content_type.try_set(tok[5..]);
+            let tok = next_ws_token(trimmed, cur);
+            let ct_val, ok_ct = tok.strip_prefix_fold("type=");
+            if ok_ct {
+                let _ = out_rule.content_type.try_set(ct_val);
+            }
         } else {
             break;
         }
@@ -173,7 +196,9 @@ fn parse_route_rule_line(line: const u8[:], out_rule: RouteRule&) -> bool {
     guard parse_status_spec(status_tok, trimmed, pos, out_rule) else { return false; }
 
     parse_route_modifiers(trimmed, pos, out_rule);
-    guard parse_route_body_spec(trimmed[pos..].trim_lws(), out_rule) else { return false; }
+    let body_pos = pos;
+    guard body_pos >= 0 && body_pos <= trimmed.len else { return false; }
+    guard parse_route_body_spec(trimmed[body_pos..].trim_lws(), out_rule) else { return false; }
     return true;
 }
 
@@ -354,8 +379,9 @@ fn try_serve_range_slice(
     res.set_header("Content-Type", "application/octet-stream");
     res.body.clear();
     let slice_end = min(total_len, core::add_sat_i64(r0.end_pos, 1));
-    if r0.start >= 0 && r0.start < slice_end {
-        res.body.append(full_buf[r0.start..slice_end]);
+    let start_pos = r0.start;
+    if start_pos >= 0 && start_pos < slice_end && slice_end <= full_buf.len {
+        res.body.append(full_buf[start_pos..slice_end]);
     }
     return true;
 }
@@ -365,9 +391,9 @@ fn handle_httpbin_range_or_bytes(
     req:  const http::Request&,
     res:  http::Response&,
 ) -> bool {
-    let is_bytes = core::starts_with(path, "/bytes/") && path.len > 7;
-    let is_range = core::starts_with(path, "/range/") && path.len > 7;
-    guard is_bytes || is_range else { return false; }
+    let is_bytes = core::starts_with(path, "/bytes/");
+    let is_range = core::starts_with(path, "/range/");
+    guard (is_bytes || is_range) && path.len > 7 else { return false; }
 
     let n_raw, ok = path[7..].parse_u64_dec();
     guard ok && n_raw <= 65536 else { return false; }
@@ -395,7 +421,8 @@ fn handle_httpbin_auth_routes(
 ) -> bool {
     if path == "/bearer" {
         let auth = req.header("Authorization");
-        let tok = if auth.starts_with_fold("Bearer ") { auth[7..].trim_lws() } else { "" };
+        let bearer_rest, has_bearer = auth.strip_prefix_fold("Bearer ");
+        let tok = if has_bearer { bearer_rest.trim_lws() } else { "" };
         if tok.len > 0 {
             res.status_code = 200;
             res.set_header("Content-Type", "application/json");
@@ -424,7 +451,8 @@ fn handle_httpbin_auth_routes(
         core::secure_zeroize_slice(raw_up[..]);
 
         let auth = req.header("Authorization");
-        let b64_part = if auth.starts_with_fold("Basic ") { auth[6..].trim_lws() } else { "" };
+        let basic_rest, has_basic = auth.strip_prefix_fold("Basic ");
+        let b64_part = if has_basic { basic_rest.trim_lws() } else { "" };
         let matched = b64_part.len > 0 && core::ct_eq_bytes(b64_part, exp_b64[..]);
         core::secure_zeroize_slice(exp_b64[..]);
 

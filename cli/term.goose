@@ -279,18 +279,21 @@ fn format_write_out<B>(
 ) {
     var rem = fmt;
     while rem.len > 0 {
-        if core::starts_with(rem, "\\n") {
+        let after_nl, is_nl = rem.strip_prefix("\\n");
+        if is_nl {
             out.push('\n');
-            rem = rem[2..];
+            rem = after_nl;
             continue;
         }
-        if core::starts_with(rem, "\\t") {
+        let after_tab, is_tab = rem.strip_prefix("\\t");
+        if is_tab {
             out.push('\t');
-            rem = rem[2..];
+            rem = after_tab;
             continue;
         }
-        if core::starts_with(rem, "%{") {
-            let var_name, after_brace, has_close = rem[2..].split_once_byte('}');
+        let after_open, is_var = rem.strip_prefix("%{");
+        if is_var {
+            let var_name, after_brace, has_close = after_open.split_once_byte('}');
             if has_close && var_name.len > 0 {
                 append_write_out_var(var_name, req, res, elapsed_ms, raw_output, out);
                 rem = after_brace;
