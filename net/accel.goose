@@ -623,20 +623,16 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
         }
     } else if accel.mode == ReactorAccelMode.Kqueue && accel.kq_fd >= 0 {
         let kq_udata = reactor_readiness_udata(accel, slot);
-        if kq_udata != 0 {
-            accel.kq_flush_err = false;
-            reactor_queue_kq_change(accel, client_fd, net_internal::EV_ADD | net_internal::EV_ENABLE, kq_udata);
-            guard !accel.kq_flush_err else { return false; }
-        }
-        return true;
+        guard client_fd > 0 && kq_udata != 0 else { return false; }
+        accel.kq_flush_err = false;
+        reactor_queue_kq_change(accel, client_fd, net_internal::EV_ADD | net_internal::EV_ENABLE, kq_udata);
+        return !accel.kq_flush_err;
     }
-    if accel.epfd >= 0 {
-        let ep_udata = reactor_readiness_udata(accel, slot);
-        if ep_udata != 0 && epoll_add(accel.epfd, client_fd, EPOLL_READ, ep_udata) {
-            accel.epfd_registered_count = core::add_sat_i64(accel.epfd_registered_count, 1) as i32;
-            reactor_arm_uring_epoll_poll(accel);
-        }
-    }
+    guard accel.epfd >= 0 else { return false; }
+    let ep_udata = reactor_readiness_udata(accel, slot);
+    guard ep_udata != 0 && epoll_add(accel.epfd, client_fd, EPOLL_READ, ep_udata) else { return false; }
+    accel.epfd_registered_count = core::add_sat_i64(accel.epfd_registered_count, 1) as i32;
+    reactor_arm_uring_epoll_poll(accel);
     return true;
 }
 

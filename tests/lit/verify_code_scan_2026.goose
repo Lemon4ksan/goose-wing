@@ -1412,7 +1412,7 @@ fn probe_260_to_270_net_io() {
     let _, ok_stale_ext = net::filter_readiness_udata_gen(accel, ud_ext);
     assert(!ok_stale_ext);
     assert(!net::reactor_post_rio_slot_rx(accel, 0));
-    assert(net::reactor_bind_slot_backend(accel, 0, -1) && !accel.slot_accel[0] && accel.active_accel_slots == 0);
+    assert(!net::reactor_bind_slot_backend(accel, 0, -1) && !accel.slot_accel[0] && accel.active_accel_slots == 0);
     for qk in 16 { net::reactor_queue_kq_change(accel, 100 + qk, 1, 1); }
     assert(accel.kq_changes.len == 0);
 

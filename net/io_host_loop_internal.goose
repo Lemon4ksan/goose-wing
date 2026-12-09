@@ -422,19 +422,24 @@ fn handle_readiness_slot_event<D, CtxA, CtxB>(
         guard host_slot_still_valid(host, slot, gen) else { return; }
     }
     guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
-    if (ev_flags & core::POLL_ERROR) != 0 && (host.links[slot].rx_paused || host.links[slot].eof_received) {
-        release_host_slot(host, slot);
-        let closed_ev = core::LinkEvent {
-            kind: core::LinkEventKind.Closed, link: link, tag: tag, err: core::IoError.Closed, ..
-        };
-        emit_host_event(host, driver, arg_a, arg_b, closed_ev, count);
+    let no_poll_write = (ev_flags & core::POLL_WRITE) == 0;
+    let is_fatal_err = (ev_flags & core::POLL_ERROR) != 0 &&
+        (host.links[slot].rx_paused || host.links[slot].eof_received);
+    let is_hangup_after_eof = (ev_flags & core::POLL_HANGUP) != 0 &&
+        no_poll_write && host.links[slot].eof_received;
+    if is_fatal_err || is_hangup_after_eof {
+        close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
         return;
     }
     if (ev_flags & core::POLL_HANGUP) != 0 && host.links[slot].rx_paused && !host.links[slot].eof_received {
+        let had_want_write = host.links[slot].want_write;
         host.links[slot].eof_received = true;
         sync_slot_interest(host, slot);
         let ev = core::LinkEvent { kind: core::LinkEventKind.Eof, link: link, tag: tag, .. };
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
+        if had_want_write && no_poll_write && host_slot_still_valid(host, slot, gen) {
+            close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
+        }
         return;
     }
     if (ev_flags & (core::POLL_READ | core::POLL_HANGUP | core::POLL_ERROR)) != 0 &&
@@ -736,6 +741,9 @@ inline fn handle_closing_uring_cqe(host: net::Host&, op: u64, slot: i64, cqe: co
     } else if op == HOST_URING_OP_ACCEPT {
         if (cqe.flags & URING_CQE_F_MORE) == 0 {
             host.links[slot].accept_armed = false;
+        }
+        if cqe.res > 0 {
+            net::tcp_close(cqe.res);
         }
     } else if op == HOST_URING_OP_CONNECT {
         host.links[slot].connect_armed = false;

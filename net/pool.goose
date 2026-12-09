@@ -291,7 +291,14 @@ fn matches_san_pattern(pattern: const u8[:], target_host: const u8[:]) -> bool {
         guard host_end >= 0 && host_end <= target_host.len else { return false; }
         host = target_host[..host_end];
     }
+    // RFC 6125 Section 1.7.2: Out of Scope - dNSName MUST NOT match IPv4 or IPv6 literals
     guard !host.contains_byte('*') &&
+          !host.contains_byte(0) &&
+          !pattern.contains_byte(0) &&
+          !host.contains_byte(':') &&
+          !host.contains_byte('[') &&
+          !host.contains_byte(']') &&
+          !net_internal::is_all_numeric_dot_host(host) &&
           !net_internal::has_empty_dns_label(host) &&
           !net_internal::has_empty_dns_label(pattern) else {
         return false;
@@ -300,10 +307,7 @@ fn matches_san_pattern(pattern: const u8[:], target_host: const u8[:]) -> bool {
     if pattern.eq_ascii_fold(host) {
         return true;
     }
-    // RFC 6125 Section 1.7.2: Out of Scope - wildcards MUST NOT match IPv4 or IPv6 literals
-    guard pattern.len >= 2 && pattern.starts_with("*.") &&
-          !host.contains_byte(':') &&
-          !net_internal::is_all_numeric_dot_host(host) else {
+    guard pattern.len >= 2 && pattern.starts_with("*.") else {
         return false;
     }
     let suffix = pattern[2..];

@@ -555,9 +555,7 @@ fn poller_collect_kqueue_events(
     guard avail > 0 && avail <= 64 else { return; }
     var kev_out: Kevent[64] = [Kevent { .. }; 64];
     let n = kqueue_poll_slice(p.kqueue_fd, p.kqueue_changes[..], kev_out[..avail], timeout_ms_to_ns(timeout_ms));
-    if n >= 0 {
-        p.kqueue_changes.clear();
-    }
+    p.kqueue_changes.clear();
     guard n > 0 else { return; }
 
     let limit = min(n as i64, avail);
