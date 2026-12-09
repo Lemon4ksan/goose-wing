@@ -231,7 +231,7 @@ fn bench_headermap_lookup(iters: i64) -> u64 {
         let present = http::has_header(map, key);
         let val = http::get_header(map, key);
         assert(present && val.len > 0);
-        checksum += (val.len as u64) + (val[0] as u64);
+        checksum += (val.len as u64) + val[0];
     }
     let dt = core::elapsed(watch);
     let total_bytes = core::mul_sat_u64(iters as u64, avg_bytes);
@@ -386,7 +386,7 @@ fn bench_hpack_encode(iters: i64) -> u64 {
     let watch = core::stopwatch();
     for k in iters {
         total_bytes += encode_sample_hpack_block(dt, out, paths[k & 1], req_ids[k & 1]);
-        checksum += (out.len as u64) + (out[0] as u64);
+        checksum += (out.len as u64) + out[0];
     }
     let dt_elapsed = core::elapsed(watch);
     report_bench("hpack_encode_huffman", iters, dt_elapsed.as_nanos(), total_bytes, checksum);
@@ -477,14 +477,14 @@ fn bench_aes128_gcm(
     for _ in warmup {
         let tag, ok = core::aes128_gcm_seal_inplace(key16, nonce, work[..], aad[..]);
         assert(ok);
-        checksum += tag[0] as u64;
+        checksum += tag[0];
     }
 
     let w_seal = core::stopwatch();
     for _ in iters {
         let tag, ok = core::aes128_gcm_seal_inplace(key16, nonce, work[..], aad[..]);
         assert(ok);
-        checksum += (tag[0] as u64) + (work[0] as u64);
+        checksum += tag[0] + work[0];
     }
     let dt_seal = core::elapsed(w_seal);
     let total_bytes = core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
@@ -501,7 +501,7 @@ fn bench_aes128_gcm(
             key16, nonce, work[..], aad[..], open_tag,
         );
         assert(ok && dec_len == AEAD_RECORD_SIZE && work[0] == pt[0] && work[1023] == pt[1023]);
-        checksum += work[512] as u64;
+        checksum += work[512];
     }
     let dt_open = core::elapsed(w_open);
     report_bench("aes128_gcm_open_1kb", iters, dt_open.as_nanos(), total_bytes, checksum);
@@ -522,14 +522,14 @@ fn bench_aes256_gcm(
     for _ in warmup {
         let tag, ok = core::aes256_gcm_seal_inplace(key32, nonce, work[..], aad[..]);
         assert(ok);
-        checksum += tag[0] as u64;
+        checksum += tag[0];
     }
 
     let w_seal = core::stopwatch();
     for _ in iters {
         let tag, ok = core::aes256_gcm_seal_inplace(key32, nonce, work[..], aad[..]);
         assert(ok);
-        checksum += (tag[0] as u64) + (work[0] as u64);
+        checksum += tag[0] + work[0];
     }
     let dt_seal = core::elapsed(w_seal);
     let total_bytes = core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
@@ -546,7 +546,7 @@ fn bench_aes256_gcm(
             key32, nonce, work[..], aad[..], open_tag,
         );
         assert(ok && dec_len == AEAD_RECORD_SIZE && work[0] == pt[0] && work[1023] == pt[1023]);
-        checksum += work[512] as u64;
+        checksum += work[512];
     }
     let dt_open = core::elapsed(w_open);
     report_bench("aes256_gcm_open_1kb", iters, dt_open.as_nanos(), total_bytes, checksum);
@@ -567,14 +567,14 @@ fn bench_chacha20_poly1305(
     for _ in warmup {
         let tag, ok = core::chacha20_poly1305_seal_inplace(key32, nonce, work[..], aad[..]);
         assert(ok);
-        checksum += tag[0] as u64;
+        checksum += tag[0];
     }
 
     let w_seal = core::stopwatch();
     for _ in iters {
         let tag, ok = core::chacha20_poly1305_seal_inplace(key32, nonce, work[..], aad[..]);
         assert(ok);
-        checksum += (tag[0] as u64) + (work[0] as u64);
+        checksum += tag[0] + work[0];
     }
     let dt_seal = core::elapsed(w_seal);
     let total_bytes = core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
@@ -591,7 +591,7 @@ fn bench_chacha20_poly1305(
             key32, nonce, work[..], aad[..], open_tag,
         );
         assert(ok && dec_len == AEAD_RECORD_SIZE && work[0] == pt[0] && work[1023] == pt[1023]);
-        checksum += work[512] as u64;
+        checksum += work[512];
     }
     let dt_open = core::elapsed(w_open);
     report_bench("chacha20_poly1305_open_1kb", iters, dt_open.as_nanos(), total_bytes, checksum);
@@ -649,14 +649,14 @@ fn bench_aes_gcm_prepared(
     for _ in warmup {
         let tag, n, ok = core::aes_gcm_seal_prepared_inplace(ctx, nonce, work[..], aad[..]);
         assert(ok && n == AEAD_RECORD_SIZE);
-        checksum += tag[0] as u64;
+        checksum += tag[0];
     }
 
     let w_seal = core::stopwatch();
     for _ in iters {
         let tag, n, ok = core::aes_gcm_seal_prepared_inplace(ctx, nonce, work[..], aad[..]);
         assert(ok && n == AEAD_RECORD_SIZE);
-        checksum += (tag[0] as u64) + (work[0] as u64);
+        checksum += tag[0] + work[0];
     }
     let dt_seal = core::elapsed(w_seal);
     let total_bytes = core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
@@ -672,7 +672,7 @@ fn bench_aes_gcm_prepared(
             ctx, nonce, ct[..], aad[..], open_tag, work[..],
         );
         assert(ok && dec_len == AEAD_RECORD_SIZE && work[0] == pt[0] && work[1023] == pt[1023]);
-        checksum += work[512] as u64;
+        checksum += work[512];
     }
     let dt_open = core::elapsed(w_open);
     report_bench(open_name, iters, dt_open.as_nanos(), total_bytes, checksum);
@@ -718,7 +718,7 @@ fn bench_deflate_compress(
         comp.clear();
         let ok = core::deflate(pt[..], comp, level);
         assert(ok && comp.len > 0);
-        checksum += comp[0] as u64;
+        checksum += comp[0];
     }
 
     let watch = core::stopwatch();
@@ -726,7 +726,7 @@ fn bench_deflate_compress(
         comp.clear();
         let ok = core::deflate(pt[..], comp, level);
         assert(ok && comp.len > 0);
-        checksum += (comp.len as u64) + (comp[0] as u64);
+        checksum += (comp.len as u64) + comp[0];
     }
     let dt = core::elapsed(watch);
     let total_bytes = core::mul_sat_u64(iters as u64, pt.len as u64);
@@ -748,7 +748,7 @@ fn bench_deflate_decompress(
         decomp.clear();
         let ok, _ = core::inflate(compressed, decomp);
         assert(ok && decomp.len == raw_len);
-        checksum += decomp[0] as u64;
+        checksum += decomp[0];
     }
 
     let watch = core::stopwatch();
@@ -756,7 +756,7 @@ fn bench_deflate_decompress(
         decomp.clear();
         let ok, _ = core::inflate(compressed, decomp);
         assert(ok && decomp.len == raw_len);
-        checksum += (decomp.len as u64) + (decomp[0] as u64);
+        checksum += (decomp.len as u64) + decomp[0];
     }
     let dt = core::elapsed(watch);
     let total_bytes = core::mul_sat_u64(iters as u64, raw_len as u64);
@@ -777,7 +777,7 @@ fn bench_zstd_compress(
         comp.clear();
         let ok = core::zstd_compress(pt[..], comp, true);
         assert(ok && comp.len > 0);
-        checksum += comp[0] as u64;
+        checksum += comp[0];
     }
 
     let watch = core::stopwatch();
@@ -785,7 +785,7 @@ fn bench_zstd_compress(
         comp.clear();
         let ok = core::zstd_compress(pt[..], comp, true);
         assert(ok && comp.len > 0);
-        checksum += (comp.len as u64) + (comp[0] as u64);
+        checksum += (comp.len as u64) + comp[0];
     }
     let dt = core::elapsed(watch);
     let total_bytes = core::mul_sat_u64(iters as u64, pt.len as u64);
@@ -807,7 +807,7 @@ fn bench_zstd_decompress(
         decomp.clear();
         let ok, _ = core::zstd_decompress(compressed, decomp);
         assert(ok && decomp.len == raw_len);
-        checksum += decomp[0] as u64;
+        checksum += decomp[0];
     }
 
     let watch = core::stopwatch();
@@ -815,7 +815,7 @@ fn bench_zstd_decompress(
         decomp.clear();
         let ok, _ = core::zstd_decompress(compressed, decomp);
         assert(ok && decomp.len == raw_len);
-        checksum += (decomp.len as u64) + (decomp[0] as u64);
+        checksum += (decomp.len as u64) + decomp[0];
     }
     let dt = core::elapsed(watch);
     let total_bytes = core::mul_sat_u64(iters as u64, raw_len as u64);
@@ -837,7 +837,7 @@ fn bench_brotli_compress(
         comp.clear();
         let ok = core::brotli_compress(pt[..], comp, level);
         assert(ok && comp.len > 0);
-        checksum += comp[0] as u64;
+        checksum += comp[0];
     }
 
     let watch = core::stopwatch();
@@ -845,7 +845,7 @@ fn bench_brotli_compress(
         comp.clear();
         let ok = core::brotli_compress(pt[..], comp, level);
         assert(ok && comp.len > 0);
-        checksum += (comp.len as u64) + (comp[0] as u64);
+        checksum += (comp.len as u64) + comp[0];
     }
     let dt = core::elapsed(watch);
     let total_bytes = core::mul_sat_u64(iters as u64, pt.len as u64);
@@ -867,7 +867,7 @@ fn bench_brotli_decompress(
         decomp.clear();
         let ok, _ = core::brotli_decompress(compressed, decomp);
         assert(ok && decomp.len == raw_len);
-        checksum += decomp[0] as u64;
+        checksum += decomp[0];
     }
 
     let watch = core::stopwatch();
@@ -875,7 +875,7 @@ fn bench_brotli_decompress(
         decomp.clear();
         let ok, _ = core::brotli_decompress(compressed, decomp);
         assert(ok && decomp.len == raw_len);
-        checksum += (decomp.len as u64) + (decomp[0] as u64);
+        checksum += (decomp.len as u64) + decomp[0];
     }
     let dt = core::elapsed(watch);
     let total_bytes = core::mul_sat_u64(iters as u64, raw_len as u64);
