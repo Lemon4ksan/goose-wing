@@ -425,8 +425,8 @@ fn format_via(buf: u8[..64]&, pseudonym: const u8[:], http_version: const u8[:])
 inline fn extract_via_received_by(hop: const u8[:]) -> const u8[:] {
     let trimmed = hop.trim_lws();
     let proto_end = core::find_byteset(trimmed, " \t");
-    let valid_proto = proto_end >= 0 && proto_end <= trimmed.len;
-    let after_proto = if valid_proto { trimmed[proto_end..].trim_lws_start() } else { "" };
+    guard proto_end >= 0 && proto_end <= trimmed.len else { return ""; }
+    let after_proto = trimmed[proto_end..].trim_lws_start();
     let end_idx = core::find_byteset(after_proto, " \t(");
     return if end_idx >= 0 && end_idx <= after_proto.len { after_proto[..end_idx] } else { after_proto };
 }
@@ -788,10 +788,12 @@ inline fn matches_backend_url_prefix(url_val: const u8[:], backend_url_prefix: c
     let scheme_idx = core::find(backend_url_prefix, "://");
     if scheme_idx >= 0 {
         let auth_start = core::add_sat_i64(scheme_idx, 3);
-        guard backend_url_prefix.len > auth_start else { return false; }
+        guard auth_start >= 0 && auth_start < backend_url_prefix.len else { return false; }
         let slash_rel = backend_url_prefix[auth_start..].index_of_byte('/');
         let origin_len = if slash_rel >= 0 { core::add_sat_i64(auth_start, slash_rel) } else { backend_url_prefix.len };
-        guard origin_len <= backend_url_prefix.len && origin_len <= url_val.len else { return false; }
+        guard origin_len >= 0 && origin_len <= backend_url_prefix.len && origin_len <= url_val.len else {
+            return false;
+        }
         guard url_val[..origin_len].eq_ascii_fold(backend_url_prefix[..origin_len]) &&
             core::starts_with(url_val[origin_len..], backend_url_prefix[origin_len..]) else {
             return false;
@@ -818,6 +820,7 @@ fn filter_single_upstream_response_header<B>(
     first_loc_entry_idx:  i64&,
     forward_cache_groups: bool = false,
 ) -> bool {
+    guard entry_idx >= 0 && entry_idx < in_headers.entries.len else { return false; }
     let entry .= in_headers.entries[entry_idx];
     let name = http::entry_name(in_headers, entry);
     let val = http::entry_value(in_headers, entry);
@@ -849,8 +852,10 @@ fn filter_single_upstream_response_header<B>(
     if name.eq_ascii_fold("location") {
         // RFC 9110 Section 10.2.2: Location - reject conflicting duplicate Location header fields.
         let clean_loc = val.trim_lws();
-        if first_loc_entry_idx >= 0 {
-            let prev_loc = http::entry_value(in_headers, in_headers.entries[first_loc_entry_idx]).trim_lws();
+        let prev_idx = first_loc_entry_idx;
+        if prev_idx >= 0 {
+            guard prev_idx >= 0 && prev_idx < in_headers.entries.len else { return false; }
+            let prev_loc = http::entry_value(in_headers, in_headers.entries[prev_idx]).trim_lws();
             return clean_loc == prev_loc;
         }
         first_loc_entry_idx = entry_idx;

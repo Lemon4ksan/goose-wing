@@ -44,7 +44,9 @@ fn parse_origin_frame(
     var idx: i64 = 0;
     let payload_len = payload.len;
     while idx < payload_len {
-        let entry, total, ok = h2_internal::decode_origin_slice(payload[idx..]);
+        let cur_idx = idx;
+        guard cur_idx >= 0 && cur_idx < payload.len else { break; }
+        let entry, total, ok = h2_internal::decode_origin_slice(payload[cur_idx..]);
         guard ok else { return saved_len as u32, rfc::H2_ERR_FRAME_SIZE_ERROR; }
         if h2_internal::is_valid_h2_origin_entry(entry) {
             guard out_entries.try_push(entry) else {

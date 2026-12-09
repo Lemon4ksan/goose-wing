@@ -201,7 +201,7 @@ fn on_probe_success(
         return HealthState.Down;
     }
     let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
-    guard slot_idx != proxy_internal::HEALTH_SLOT_NONE && slot_idx < checker.slots.len else {
+    guard slot_idx >= 0 && slot_idx < checker.slots.len else {
         return HealthState.Down;
     }
 
@@ -223,7 +223,7 @@ fn on_probe_failure(
         return HealthState.Down;
     }
     let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
-    guard slot_idx != proxy_internal::HEALTH_SLOT_NONE && slot_idx < checker.slots.len else {
+    guard slot_idx >= 0 && slot_idx < checker.slots.len else {
         return HealthState.Down;
     }
 
@@ -293,7 +293,7 @@ fn execute_active_health_probe(
 ) -> HealthState {
     guard target_idx >= 0 && target_idx < cluster.targets.len else { return HealthState.Down; }
     let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
-    guard slot_idx != proxy_internal::HEALTH_SLOT_NONE && slot_idx < checker.slots.len else {
+    guard slot_idx >= 0 && slot_idx < checker.slots.len else {
         return HealthState.Down;
     }
 

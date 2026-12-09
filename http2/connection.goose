@@ -230,12 +230,13 @@ fn find_stream_idx(s: const Connection&, stream_id: u32) -> i32, bool {
         s.stream_gens[..],
         stream_id,
     );
-    guard res.found && res.slot_idx >= 0 && res.slot_idx < s.streams.len else {
+    let slot_idx = res.slot_idx;
+    guard res.found && slot_idx >= 0 && slot_idx < s.streams.len else {
         return -1, false;
     }
-    let st .= s.streams[res.slot_idx];
+    let st .= s.streams[slot_idx];
     if st.active && st.stream_id == stream_id {
-        return res.slot_idx, true;
+        return slot_idx, true;
     }
     return -1, false;
 }
@@ -303,7 +304,7 @@ fn open_stream(s: Connection&, stream_id: u32, end_stream: bool) {
 // If the remote half is already closed, transitions stream to Closed and frees active slot.
 fn close_local_stream(s: Connection&, stream_id: u32) {
     let s_idx, found = find_stream_idx(s, stream_id);
-    guard found else { return; }
+    guard found && s_idx >= 0 && s_idx < s.streams.len else { return; }
 
     let st .= s.streams[s_idx];
     if st.state == StreamState.HalfClosedRemote {
@@ -318,7 +319,7 @@ fn close_local_stream(s: Connection&, stream_id: u32) {
 // Closes a stream descriptor and frees its active slot on stream error or RST_STREAM (RFC 9113 §5.1.2).
 fn reset_stream(s: Connection&, stream_id: u32) {
     let s_idx, found = find_stream_idx(s, stream_id);
-    guard found else { return; }
+    guard found && s_idx >= 0 && s_idx < s.streams.len else { return; }
 
     let st .= s.streams[s_idx];
     st.state = StreamState.Closed;
@@ -418,7 +419,7 @@ fn is_conn_error_on_window_update(s: const Connection&, stream_id: u32) -> bool 
         return true;
     }
     let s_idx, found = find_stream_idx(s, stream_id);
-    if !found {
+    guard found && s_idx >= 0 && s_idx < s.streams.len else {
         return !h2_internal::is_closed_stream_id(s, stream_id);
     }
     let st = s.streams[s_idx].state;
@@ -445,7 +446,7 @@ fn apply_window_update(s: Connection&, stream_id: u32, increment: u32) -> u32 {
     }
 
     let s_idx, found = find_stream_idx(s, stream_id);
-    guard found else {
+    guard found && s_idx >= 0 && s_idx < s.streams.len else {
         if h2_internal::is_closed_stream_id(s, stream_id) {
             return rfc::H2_ERR_NO_ERROR;
         }
@@ -476,7 +477,7 @@ fn compute_stream_send_quota(s: const Connection&, stream_id: u32) -> i64 {
         return 0;
     }
     let s_idx, found = find_stream_idx(s, stream_id);
-    guard found else { return 0; }
+    guard found && s_idx >= 0 && s_idx < s.streams.len else { return 0; }
 
     let st_win = s.streams[s_idx].send_window;
     if st_win <= 0 {
@@ -499,7 +500,7 @@ fn on_data_frame_received(s: Connection&, hdr: const FrameHeader&, payload_len: 
     }
 
     let s_idx, found = find_stream_idx(s, hdr.stream_id);
-    guard found else {
+    guard found && s_idx >= 0 && s_idx < s.streams.len else {
         if h2_internal::is_closed_stream_id(s, hdr.stream_id) {
             return rfc::H2_ERR_STREAM_CLOSED;
         }
@@ -573,7 +574,7 @@ fn sync_stream_urgency_node(s: Connection&, s_idx: i32) {
 // Enqueues pending outbound DATA bytes for `stream_id` and updates the O(1) urgency bitmask.
 fn enqueue_stream_send_bytes(s: Connection&, stream_id: u32, bytes: u32) -> bool {
     let s_idx, found = find_stream_idx(s, stream_id);
-    guard found else { return false; }
+    guard found && s_idx >= 0 && s_idx < s.streams.len else { return false; }
     s.streams[s_idx].pending_send_bytes += bytes;
     sync_stream_urgency_node(s, s_idx);
     return true;
@@ -601,6 +602,7 @@ fn apply_priority_update(s: Connection&, prioritized_stream_id: u32, prio: http:
         return rfc::H2_ERR_NO_ERROR;
     }
     s.client_sent_priority = true;
+    guard s_idx >= 0 && s_idx < s.streams.len else { return rfc::H2_ERR_PROTOCOL_ERROR; }
 
     let stream .= s.streams[s_idx];
     let old_u = stream.priority.urgency;
