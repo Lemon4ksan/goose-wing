@@ -96,6 +96,7 @@ const URING_ASYNC_CANCEL_FD:  u32 = 1 << 1;
 const URING_MSG_NOSIGNAL:     u32 = 0x4000;
 const URING_ERR_ENOBUFS:      i32 = -105;
 const URING_ERR_ECANCELED:    i32 = -125;
+const URING_NULL_HANDLE:      u64 = 0;
 
 // io_uring submission queue entry (SQE)
 struct UringSqe {
@@ -275,7 +276,7 @@ fn uring_alloc_pbuf_ring(ring_fd: i64, bgid: u16, entries: u32, buf_size: u32) -
     guard ring_fd >= 0 && entries >= 1 && entries <= 32768 && (entries & (entries - 1)) == 0 && buf_size > 0 else {
         return 0, false;
     }
-    var handle: u64 = 0;
+    var handle = URING_NULL_HANDLE;
     let rc = native_uring_alloc_pbuf_ring(ring_fd, bgid, entries, buf_size, handle);
     return handle, rc == 0 && handle != 0;
 }

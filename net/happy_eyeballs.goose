@@ -163,23 +163,25 @@ fn interleave_candidates_he(
     out.clear();
     var idx6: i64 = 0;
     var idx4: i64 = 0;
+    let n6 = ipv6_list.len;
+    let n4 = ipv4_list.len;
 
     // First, emit first_family_count from preferred family (IPv6)
-    var initial_count: i64 = 0;
-    let first_limit = max(first_family_count as i64, 0);
-    while idx6 < ipv6_list.len && initial_count < first_limit {
+    let first_limit: i64 = max(first_family_count, 0);
+    while idx6 < n6 && idx6 < first_limit {
+        guard idx6 >= 0 && idx6 < ipv6_list.len else { break; }
         guard out.try_push(copy(ipv6_list[idx6])) else { return; }
         idx6 += 1;
-        initial_count += 1;
     }
 
     // Interleave remaining 1-by-1
-    while (idx6 < ipv6_list.len || idx4 < ipv4_list.len) && out.len < 32 {
-        if idx4 < ipv4_list.len {
+    while idx6 < n6 || idx4 < n4 {
+        guard out.len < 32 else { break; }
+        if idx4 >= 0 && idx4 < ipv4_list.len {
             guard out.try_push(copy(ipv4_list[idx4])) else { return; }
             idx4 += 1;
         }
-        if idx6 < ipv6_list.len {
+        if idx6 >= 0 && idx6 < ipv6_list.len {
             guard out.try_push(copy(ipv6_list[idx6])) else { return; }
             idx6 += 1;
         }

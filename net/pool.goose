@@ -143,7 +143,7 @@ fn pool_key_equals(a: const PoolKey&, b: const PoolKey&) -> bool {
 
 // Computes 64-bit WyHash composite hash for PoolKey partitioning and socket grouping.
 fn pool_key_hash(k: const PoolKey&) -> u64 {
-    var h: u64 = net_internal::wyhash64_ascii_fold(k.origin_endpoint.host[..], k.origin_endpoint.port);
+    var h = net_internal::wyhash64_ascii_fold(k.origin_endpoint.host[..], k.origin_endpoint.port);
     h = core::hash_combine_u64(h, net_internal::pool_scheme_to_u64(k.scheme));
     h = core::hash_combine_u64(h, k.proxy_chain.servers.len as u64);
     for &srv in k.proxy_chain.servers {

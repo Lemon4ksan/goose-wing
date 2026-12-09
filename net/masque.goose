@@ -370,11 +370,12 @@ fn encode_address_request_capsule<B>(out: B&, req: const IpAddressRequest&) -> b
 fn decode_address_request_capsule(payload: const u8[:]) -> IpAddressRequest, bool {
     var req = IpAddressRequest { .. };
     guard payload.len > 0 else { return req, false; }
+    let plen = payload.len;
     var cur: i64 = 0;
-    while cur < payload.len {
+    while cur < plen {
         guard net_internal::decode_address_request_entry(payload, cur, req) else { return req, false; }
     }
-    return req, cur == payload.len && req.requested_ip.len > 0;
+    return req, cur == plen && req.requested_ip.len > 0;
 }
 
 // Encodes an ADDRESS_ASSIGN Capsule (RFC 9484 Section 4.7.1):
@@ -410,11 +411,12 @@ fn decode_address_assign_capsule(payload: const u8[:]) -> IpAddressAssign, bool 
         assign.prefix_len = 0;
         return assign, true;
     }
+    let plen = payload.len;
     var cur: i64 = 0;
-    while cur < payload.len {
+    while cur < plen {
         guard net_internal::decode_address_assign_entry(payload, cur, assign) else { return assign, false; }
     }
-    return assign, cur == payload.len && assign.assigned_ip.len > 0;
+    return assign, cur == plen && assign.assigned_ip.len > 0;
 }
 
 // Encodes a ROUTE_ADVERTISEMENT Capsule (RFC 9484 Section 4.7.3):
@@ -448,11 +450,12 @@ fn decode_route_advertisement_capsule(payload: const u8[:]) -> RouteAdvertisemen
     if payload.len == 0 {
         return route, true;
     }
+    let plen = payload.len;
     var cur: i64 = 0;
-    while cur < payload.len {
+    while cur < plen {
         guard net_internal::decode_route_entry(payload, cur, route) else { return route, false; }
     }
-    return route, cur == payload.len && net_internal::is_valid_ip_range(route.start_ip[..], route.end_ip[..]);
+    return route, cur == plen && net_internal::is_valid_ip_range(route.start_ip[..], route.end_ip[..]);
 }
 
 // ---- MASQUE Tunnel Session Manager ---------------------------------------

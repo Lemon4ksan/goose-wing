@@ -316,7 +316,7 @@ inline fn is_tunnel_fd(fd: i64) -> bool {
 //
 // Example:
 //   fd = (0x10000000 | (1 << 16) | 0) -> returns: 0, true (when slot 0 has gen 1)
-inline fn decode_tunnel_slot_fd(fd: i64) -> i64, bool {
+fn decode_tunnel_slot_fd(fd: i64) -> i64, bool {
     guard is_tunnel_fd(fd) else { return -1, false; }
     let idx = fd & 0xFFFF;
     let gen = ((fd >> VIRTUAL_FD_GEN_SHIFT) & VIRTUAL_FD_GEN_MASK) as u32;

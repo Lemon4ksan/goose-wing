@@ -468,7 +468,7 @@ inline fn tunnel_slot_to_fd(slot_idx: i64, gen: u32) -> i64 {
     return net::TUNNEL_FD_TAG | (((gen as i64) & 0xFFF) << 16) | (slot_idx & 0xFFFF);
 }
 
-inline fn remaining_connect_timeout_ms(deadline_ns: i64, timeout_ms: u32) -> u32, bool {
+fn remaining_connect_timeout_ms(deadline_ns: i64, timeout_ms: u32) -> u32, bool {
     if timeout_ms == 0 {
         return 0, true;
     }
@@ -532,7 +532,7 @@ inline fn copy_datagram_to_arena(
     arena[base_off..base_off + plen].copy_from(dgram.payload[..plen]);
 }
 
-inline fn unpack_arena_to_datagram(
+fn unpack_arena_to_datagram(
     slot:    i64,
     arena:   const u8[:],
     pkt_len: i32,

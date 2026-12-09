@@ -203,8 +203,8 @@ inline fn dst_push_event(world: net::DstWorld&, ev: const DstEvent&) -> bool {
 inline fn dst_find_earliest_event_idx(world: const net::DstWorld&) -> i64 {
     guard world.events.len > 0 else { return -1; }
     var best_idx: i64 = 0;
-    var best_ns:  u64 = world.events[0].deliver_ns;
-    var best_seq: u64 = world.events[0].seq;
+    var best_ns = world.events[0].deliver_ns;
+    var best_seq = world.events[0].seq;
     for i in world.events.len {
         let ev .= world.events[i];
         if ev.deliver_ns < best_ns || (ev.deliver_ns == best_ns && ev.seq < best_seq) {
@@ -395,10 +395,11 @@ fn dst_schedule_tcp_chunks(
 ) -> i64 {
     let idx = link_id as i64;
     guard idx >= 0 && idx < world.tcp_links.len else { return 0; }
+    let data_len = data.len;
     var off: i64 = 0;
-    while off < data.len {
+    while off < data_len {
         let cfg = world.tcp_links[idx].faults;
-        var take = dst_sample_frag_len(world.rng, cfg, data.len - off);
+        var take = dst_sample_frag_len(world.rng, cfg, data_len - off);
         guard take > 0 else { break; }
         let sent_so_far = dst_tcp_sent_bytes_for_dir(world.tcp_links[idx], dir);
         let action = dst_eval_tcp_chunk_rst(world.rng, cfg, sent_so_far, take);
@@ -407,7 +408,7 @@ fn dst_schedule_tcp_chunks(
             break;
         }
         let next_off = off + take;
-        guard next_off >= off && next_off <= data.len else { break; }
+        guard off >= 0 && next_off >= off && next_off <= data.len else { break; }
         guard dst_emit_single_tcp_chunk(world, link_id, dir, data[off..next_off]) else { break; }
         off = next_off;
         if action == DstChunkRstAction.SendThenRst {

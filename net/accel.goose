@@ -221,7 +221,7 @@ inline fn reactor_accel_slot_token(accel: const ReactorAccelRuntime&, slot: i64)
     return core::shl_sat_u64(accel.slot_gen[slot], REACTOR_ACCEL_GEN_SHIFT) | (slot as u64);
 }
 
-inline fn reactor_accel_match_any_token(
+fn reactor_accel_match_any_token(
     accel: const ReactorAccelRuntime&,
     token: u64,
 ) -> i64, bool, bool {
@@ -637,7 +637,9 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
 inline fn reactor_drain_cork_wire(conn: i64, wire: const u8[:]) -> bool {
     var sent_total: i64 = 0;
     var retries:    i32 = 0;
-    while sent_total < wire.len {
+    let wire_len = wire.len;
+    while sent_total < wire_len {
+        guard sent_total >= 0 && sent_total < wire.len else { break; }
         let sent = tcp_send(conn, wire[sent_total..]);
         if sent > 0 {
             sent_total += sent;
@@ -707,20 +709,24 @@ inline fn try_coalesce_staged_uring_tx(accel: ReactorAccelRuntime&, slot: i64, w
     guard buf_cap > 0 else { return false; }
     let want_udata = REACTOR_URING_TAG_SEND | reactor_accel_slot_token(accel, slot);
     var i = accel.uring_sqe_batch.len - 1;
-    while i >= 0 && i < accel.uring_sqe_batch.len {
+    var match_idx: i64 = -1;
+    while i >= 0 {
+        guard i < accel.uring_sqe_batch.len else { break; }
         if accel.uring_sqe_batch[i].user_data == want_udata {
-            let cur_len = accel.uring_sqe_batch[i].len as i64;
-            let new_len = core::add_sat_i64(cur_len, wire.len);
-            let dst_off = core::add_sat_i64(base_off, cur_len);
-            let dst_end = core::add_sat_i64(base_off, new_len);
-            guard new_len <= buf_cap && dst_off >= 0 && dst_end <= accel.slab.len else { return false; }
-            copy_bytes_to_slab(accel.slab[dst_off..dst_end], wire);
-            accel.uring_sqe_batch[i].len = new_len as u32;
-            return true;
+            match_idx = i;
+            break;
         }
         i -= 1;
     }
-    return false;
+    guard match_idx >= 0 && match_idx < accel.uring_sqe_batch.len else { return false; }
+    let cur_len: i64 = accel.uring_sqe_batch[match_idx].len;
+    let new_len = core::add_sat_i64(cur_len, wire.len);
+    let dst_off = core::add_sat_i64(base_off, cur_len);
+    let dst_end = core::add_sat_i64(base_off, new_len);
+    guard new_len <= buf_cap && dst_off >= 0 && dst_end <= accel.slab.len else { return false; }
+    copy_bytes_to_slab(accel.slab[dst_off..dst_end], wire);
+    accel.uring_sqe_batch[match_idx].len = new_len as u32;
+    return true;
 }
 
 inline fn try_submit_uring_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64, wire: const u8[:]) -> bool {

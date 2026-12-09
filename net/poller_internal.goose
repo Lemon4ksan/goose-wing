@@ -301,6 +301,18 @@ inline fn poller_bind_native_deregister(
     }
 }
 
+inline fn reschedule_or_retire_poller_timer(p: net::Poller&, idx: i64, now_ns: u64) {
+    guard idx >= 0 && idx < p.timers.len else { return; }
+    if p.timers[idx].interval_ns > 0 {
+        p.timers[idx].deadline_ns = core::add_sat_u64(now_ns, p.timers[idx].interval_ns);
+        return;
+    }
+    p.timers[idx].active = false;
+    if p.active_timer_count > 0 {
+        p.active_timer_count -= 1;
+    }
+}
+
 fn check_expired_timers(p: net::Poller&, now_ns: u64, out_events: core::PollReadyEvent[..64]&) -> i32 {
     let start_len = out_events.len;
     for i in p.timers.len {
@@ -314,15 +326,7 @@ fn check_expired_timers(p: net::Poller&, now_ns: u64, out_events: core::PollRead
             is_timer:        true,
         };
         guard out_events.try_push(ev) else { break; }
-
-        if p.timers[i].interval_ns > 0 {
-            p.timers[i].deadline_ns = core::add_sat_u64(now_ns, p.timers[i].interval_ns);
-        } else {
-            p.timers[i].active = false;
-            if p.active_timer_count > 0 {
-                p.active_timer_count -= 1;
-            }
-        }
+        reschedule_or_retire_poller_timer(p, i, now_ns);
     }
     return core::sub_sat_i64(out_events.len, start_len) as i32;
 }
@@ -431,7 +435,7 @@ fn has_pending_simulated_ready(p: const net::Poller&) -> bool {
 fn find_earliest_timer_deadline_ns(p: const net::Poller&) -> u64, bool {
     guard p.active_timer_count > 0 else { return 0, false; }
     var found = false;
-    var earliest_ns: u64 = 0xFFFFFFFFFFFFFFFF;
+    var earliest_ns = core::U64_MAX;
     for i in p.timers.len {
         guard p.timers[i].active else { continue; }
         found = true;
@@ -443,7 +447,7 @@ fn find_earliest_timer_deadline_ns(p: const net::Poller&) -> u64, bool {
 fn find_earliest_coarse_deadline_ns(p: const net::Poller&, now_ns: u64) -> u64, bool {
     guard p.active_fd_count > 0 else { return 0, false; }
     var found = false;
-    var min_ticks: u64 = 255;
+    var min_ticks: i64 = 255;
     let cur_tick: u64 = p.global_coarse_tick;
     for i in p.registrations.len {
         guard p.registrations[i].in_use else { continue; }
@@ -453,13 +457,13 @@ fn find_earliest_coarse_deadline_ns(p: const net::Poller&, now_ns: u64) -> u64, 
             return now_ns, true;
         }
         let _, dist = core::div_rem_u64(((t as u64) + 240) - cur_tick, 240);
-        let eff_dist = if dist == 0 { 240 } else { dist };
+        let eff_dist: i64 = if dist == 0 { 240 } else { dist as i64 };
         min_ticks = min(min_ticks, eff_dist);
         found = true;
     }
     guard found else { return 0, false; }
     let base_ns = if p.last_coarse_tick_ns > 0 { p.last_coarse_tick_ns } else { now_ns };
-    return core::add_sat_u64(base_ns, core::mul_sat_u64(min_ticks, net::COARSE_TIMEOUT_GRANULARITY_NS)), true;
+    return core::add_sat_u64(base_ns, core::mul_sat_u64(min_ticks as u64, net::COARSE_TIMEOUT_GRANULARITY_NS)), true;
 }
 
 fn clamp_timeout_to_timers(p: const net::Poller&, timeout_ms: i64, now_ns: u64) -> i64 {
@@ -469,13 +473,13 @@ fn clamp_timeout_to_timers(p: const net::Poller&, timeout_ms: i64, now_ns: u64) 
     let earliest_hr, has_hr = find_earliest_timer_deadline_ns(p);
     let earliest_coarse, has_coarse = find_earliest_coarse_deadline_ns(p, now_ns);
     guard has_hr || has_coarse else { return timeout_ms; }
-    var earliest_ns: u64 = 0xFFFFFFFFFFFFFFFF;
-    if has_hr {
-        earliest_ns = min(earliest_ns, earliest_hr);
-    }
-    if has_coarse {
-        earliest_ns = min(earliest_ns, earliest_coarse);
-    }
+    let earliest_ns = if has_hr && has_coarse {
+        min(earliest_hr, earliest_coarse)
+    } else if has_hr {
+        earliest_hr
+    } else {
+        earliest_coarse
+    };
     if now_ns >= earliest_ns {
         return 0;
     }

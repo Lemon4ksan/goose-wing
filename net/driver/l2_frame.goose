@@ -39,16 +39,18 @@ struct L2ParsedUdpFrame {
 
 fn sum_be16_slice(acc_in: u64, data: const u8[:]) -> u64 {
     var acc = acc_in;
-    var idx: i64 = 0;
-    let limit = data.len - 1;
-    while idx < limit {
+    let pairs = data.len >> 1;
+    for pair in pairs {
+        let idx = pair << 1;
+        let next = idx | 1;
+        guard idx >= 0 && next >= 0 && idx < data.len && next < data.len else { break; }
         let hi: u64 = (data[idx] as u64) << 8;
-        let lo: u64 = data[idx + 1];
+        let lo: u64 = data[next];
         acc += hi | lo;
-        idx += 2;
     }
-    if idx < data.len {
-        acc += (data[idx] as u64) << 8;
+    let tail_idx = pairs << 1;
+    if tail_idx >= 0 && tail_idx < data.len {
+        acc += (data[tail_idx] as u64) << 8;
     }
     return acc;
 }
@@ -64,19 +66,16 @@ fn calc_udp_pseudo_acc(
     dst:     const L2UdpEndpoint&,
     udp_len: u16,
 ) -> u64 {
-    var acc: u64 = 0;
     if src.is_ipv6 {
-        acc = sum_be16_slice(acc, src.ip[..16]);
-        acc = sum_be16_slice(acc, dst.ip[..16]);
-        acc = core::add_sat_u64(acc, udp_len);
-        acc = core::add_sat_u64(acc, IP_PROTO_UDP);
-    } else {
-        acc = sum_be16_slice(acc, src.ip[..4]);
-        acc = sum_be16_slice(acc, dst.ip[..4]);
-        acc = core::add_sat_u64(acc, IP_PROTO_UDP);
-        acc = core::add_sat_u64(acc, udp_len);
+        let s1 = sum_be16_slice(0, src.ip[..16]);
+        let s2 = sum_be16_slice(s1, dst.ip[..16]);
+        let s3 = core::add_sat_u64(s2, udp_len);
+        return core::add_sat_u64(s3, IP_PROTO_UDP);
     }
-    return acc;
+    let s1 = sum_be16_slice(0, src.ip[..4]);
+    let s2 = sum_be16_slice(s1, dst.ip[..4]);
+    let s3 = core::add_sat_u64(s2, IP_PROTO_UDP);
+    return core::add_sat_u64(s3, udp_len);
 }
 
 fn verify_udp_segment_checksum(

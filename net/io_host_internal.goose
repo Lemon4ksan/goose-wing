@@ -749,8 +749,10 @@ inline fn is_virtual_slot_ready(host: const net::Host&, slot: i64) -> bool {
 }
 
 inline fn has_pending_virtual_work(host: const net::Host&) -> bool {
+    let links_len = host.links.len;
     var cur: i64 = host.virt_head;
-    while cur >= 0 && cur < host.links.len {
+    while cur >= 0 && cur < links_len {
+        guard cur < host.links.len else { break; }
         if is_virtual_slot_ready(host, cur) {
             return true;
         }
@@ -764,8 +766,8 @@ fn clamp_host_timeout(host: const net::Host&, timeout_ms: i64, now_ns: u64) -> i
         return 0;
     }
     guard host.active_timers > 0 else { return timeout_ms; }
-    var earliest: u64  = 0xFFFFFFFFFFFFFFFF;
-    var found:    bool = false;
+    var earliest = core::U64_MAX;
+    var found: bool = false;
     for i in host.timers.len {
         if host.timers[i].active {
             earliest = min(earliest, host.timers[i].deadline_ns);

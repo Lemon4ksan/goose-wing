@@ -235,7 +235,7 @@ inline fn rio_hs_ensure_rx_posted() -> bool {
     return true;
 }
 
-inline fn rio_hs_poll_rx_once(batch: RioResult[64]&, dst: u8[:]) -> i32, bool {
+fn rio_hs_poll_rx_once(batch: RioResult[64]&, dst: u8[:]) -> i32, bool {
     let space = RIO_HS_DEFER_CAP - g_rio_hs.def_rx.len;
     guard space > 0 else { return -1, true; }
     let cap = min(space, 64);
@@ -328,11 +328,12 @@ fn rio_hs_send(sock_fd: i64, data: const u8[:]) -> i32 {
     guard g_rio_hs.active && !g_rio_hs.slab_quarantined && !g_rio_hs.corrupt &&
           !g_rio_hs.tx_inflight && sock_fd == g_rio_hs.fd && data.len > 0 else { return -1; }
     guard g_rio_hs.hs_buf_id != 0 else { return -1; }
+    let data_len = data.len;
     var off:   i64           = 0;
     var batch: RioResult[64] = [RioResult { .. }; 64];
 
-    while off < data.len {
-        let chunk = min(data.len - off, RIO_HS_BUF_SIZE);
+    while off < data_len {
+        let chunk = min(data_len - off, RIO_HS_BUF_SIZE);
         guard off >= 0 && chunk > 0 && chunk <= 4096 && off + chunk <= data.len else { return -1; }
         g_rio_hs.hs_slab[4096..4096 + chunk].copy_from(data[off..off + chunk]);
         let rc = native_rio_post_send(g_rio_hs.rq, g_rio_hs.hs_buf_id, 4096, chunk as u32, 2);

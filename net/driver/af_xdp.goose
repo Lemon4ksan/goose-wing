@@ -49,6 +49,7 @@ const XSK_LOOPBACK_SLOT_MASK:   i64 = 0xFF;
 const XSK_LOOPBACK_GEN_SHIFT:   u32 = 8;
 const XSK_LOOPBACK_GEN_MASK:    i64 = 0xFFFFF;
 const XSK_NATIVE_MAX_SOCKETS:   i64 = 64;
+const XSK_NULL_ADDR:            u64 = 0;
 
 struct XskUmemRun {
     off: u64 = 0,
@@ -445,7 +446,7 @@ fn af_xdp_rx_poll(sock: const AfXdpSocket&) -> XdpDesc, bool {
     guard xsk_native_is_valid(sock.fd, sock.gen) else {
         return XdpDesc { .. }, false;
     }
-    var addr: u64 = 0;
+    var addr = XSK_NULL_ADDR;
     var len:  u32 = 0;
     var opts: u32 = 0;
     let got = native_af_xdp_rx_poll(sock.fd, addr, len, opts);
@@ -468,7 +469,7 @@ fn af_xdp_complete_pop(sock: const AfXdpSocket&) -> u64, bool {
         return addr, true;
     }
     guard xsk_native_is_valid(sock.fd, sock.gen) else { return 0, false; }
-    var addr: u64 = 0;
+    var addr = XSK_NULL_ADDR;
     let got = native_af_xdp_complete_pop(sock.fd, addr);
     return addr, got != 0;
 }

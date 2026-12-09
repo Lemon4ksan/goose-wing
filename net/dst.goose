@@ -676,7 +676,8 @@ fn dst_cancel_timer(world: DstWorld&, timer_id: u64) -> bool {
     guard world.active && timer_id != 0 else { return false; }
     var removed = false;
     var i: i64 = 0;
-    while i < world.events.len {
+    loop {
+        guard i >= 0 && i < world.events.len else { break; }
         if world.events[i].kind == DstEventKind.Timer && world.events[i].timer_id == timer_id {
             let last = world.events.len - 1;
             if i != last && last >= 0 && last < world.events.len {

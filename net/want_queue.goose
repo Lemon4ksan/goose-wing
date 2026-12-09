@@ -48,11 +48,13 @@ fn push_want(q: WantQueue&, item: WantConn) -> bool {
     return q.tail.try_push(item);
 }
 
-inline fn pop_from_head(q: WantQueue&) -> WantConn, bool {
+fn pop_from_head(q: WantQueue&) -> WantConn, bool {
     if q.head_pos < 0 {
         q.head_pos = 0;
     }
-    while q.head_pos >= 0 && q.head_pos < q.head.len {
+    let head_len = q.head.len;
+    while q.head_pos >= 0 && q.head_pos < head_len {
+        guard q.head_pos < q.head.len else { break; }
         let item = q.head[q.head_pos];
         q.head_pos += 1;
         if !item.cancelled {

@@ -185,7 +185,7 @@ fn launch_next_candidate_attempt(manager: net::AttemptManager&, now_ms: i64) -> 
     return true;
 }
 
-inline fn find_nat64_ipv4_seed(manager: const net::AttemptManager&) -> net::DnsCandidate, bool {
+fn find_nat64_ipv4_seed(manager: const net::AttemptManager&) -> net::DnsCandidate, bool {
     for &c in manager.pending_candidates {
         if c.family == net::AddressFamily.IPv4 && c.valid && c.ip.len > 0 {
             return copy(c), true;
@@ -512,7 +512,7 @@ inline fn mark_multiplexed_acquired(c: net::PooledConnection&) {
     c.use_count = core::add_sat_i64(c.use_count, 1);
 }
 
-inline fn try_acquire_direct_conn(
+fn try_acquire_direct_conn(
     pool:                net::StreamPool&,
     c:                   net::PooledConnection&,
     key:                 const net::PoolKey&,
@@ -542,7 +542,7 @@ inline fn try_acquire_direct_conn(
     return c.conn_id, true;
 }
 
-inline fn try_acquire_coalesced_conn(
+fn try_acquire_coalesced_conn(
     pool:                net::StreamPool&,
     c:                   net::PooledConnection&,
     key:                 const net::PoolKey&,

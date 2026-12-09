@@ -402,8 +402,8 @@ fn link_cancel_timer(host: Host&, timer_id: u64) -> bool {
 // Returns the earliest active timer deadline on `host` in nanoseconds, or `(0, false)`.
 fn host_next_timer_ns(host: const Host&) -> u64, bool {
     guard host.is_open && host.active_timers > 0 else { return 0, false; }
-    var earliest: u64  = 0xFFFFFFFFFFFFFFFF;
-    var found:    bool = false;
+    var earliest = core::U64_MAX;
+    var found: bool = false;
     for i in host.timers.len {
         if host.timers[i].active {
             earliest = min(earliest, host.timers[i].deadline_ns);

@@ -145,8 +145,10 @@ inline fn is_valid_connect_header_name(name: const u8[:]) -> bool {
 // Validates all HTTP/1.x header lines in a CONNECT response block (RFC 9110 Section 9.3.6).
 // Rejects bare CR/LF, embedded NUL/C0 controls, malformed field lines, and framing headers on 1xx/2xx.
 fn validate_connect_response_headers(hdr_block: const u8[:], disallow_body_framing: bool) -> bool {
+    let block_len = hdr_block.len;
     var pos: i64 = 0;
-    while pos >= 0 && pos < hdr_block.len {
+    while pos >= 0 && pos < block_len {
+        guard pos < hdr_block.len else { break; }
         let rel_crlf = core::find(hdr_block[pos..], "\r\n");
         let end = pos + rel_crlf;
         guard rel_crlf > 0 && end >= pos && end <= hdr_block.len else { return false; }
@@ -299,11 +301,13 @@ fn socks5_rep_to_error(rep: u8) -> net::Socks5Error {
 }
 
 fn recv_exact_socks5_bytes(sock_fd: i64, dst: u8[:], timeout_ms: u32) -> bool {
+    let dst_len = dst.len;
     var off: i64 = 0;
-    while off >= 0 && off < dst.len {
+    while off >= 0 && off < dst_len {
+        guard off < dst.len else { break; }
         let n = net::tcp_recv_slice(sock_fd, dst[off..], timeout_ms);
         guard n > 0 else { return false; }
-        let step = min(n as i64, dst.len - off);
+        let step = min(n as i64, dst_len - off);
         off += step;
     }
     return true;
@@ -366,7 +370,7 @@ fn parse_strict_port_u16(port_slice: const u8[:]) -> u16, bool {
 // Example:
 //   trimmed = "[2001:db8::1]:8443", default_port = 443, port_rule = net::PortRequirement.Required
 //   returns: "2001:db8::1", 8443, true
-inline fn parse_bracketed_authority(
+fn parse_bracketed_authority(
     trimmed:      const u8[:],
     default_port: u16,
     port_rule:    net::PortRequirement,
@@ -604,8 +608,10 @@ fn decode_connect_udp_target_host(host_part: const u8[:], out_host: u8[..256]&) 
     let saved_len = out_host.len;
     var committed = false;
     defer if !committed { out_host.resize(saved_len); };
+    let host_len = host_part.len;
     var idx: i64 = 0;
-    while idx < host_part.len {
+    while idx < host_len {
+        guard idx >= 0 && idx < host_part.len else { break; }
         let b = host_part[idx];
         // RFC 9298 Section 3: Tunneling UDP over HTTP - literal colons in IPv6 MUST be percent-encoded
         guard b != ':' else { return false; }

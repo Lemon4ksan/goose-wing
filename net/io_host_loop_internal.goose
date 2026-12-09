@@ -81,6 +81,21 @@ fn dispatch_host_wakes<D, CtxA, CtxB>(
     host.wake_queue.resize(rem);
 }
 
+inline fn reschedule_or_retire_host_timer(host: net::Host&, slot: i64, now_ns: u64) {
+    guard slot >= 0 && slot < host.timers.len else { return; }
+    if host.timers[slot].interval_ns > 0 {
+        host.timers[slot].deadline_ns = core::add_sat_u64(now_ns, host.timers[slot].interval_ns);
+        return;
+    }
+    host.timers[slot].active = false;
+    host.timers[slot].timer_id = 0;
+    host.timers[slot].next_free = host.free_timer_head;
+    host.free_timer_head = slot as i32;
+    if host.active_timers > 0 {
+        host.active_timers -= 1;
+    }
+}
+
 fn dispatch_host_timers<D, CtxA, CtxB>(
     host:   net::Host&,
     driver: D&,
@@ -97,17 +112,7 @@ fn dispatch_host_timers<D, CtxA, CtxB>(
         let tid = host.timers[i].timer_id;
         let tag = host.timers[i].tag;
         let owner = host.timers[i].owner;
-        if host.timers[i].interval_ns > 0 {
-            host.timers[i].deadline_ns = core::add_sat_u64(now_ns, host.timers[i].interval_ns);
-        } else {
-            host.timers[i].active = false;
-            host.timers[i].timer_id = 0;
-            host.timers[i].next_free = host.free_timer_head;
-            host.free_timer_head = i as i32;
-            if host.active_timers > 0 {
-                host.active_timers -= 1;
-            }
-        }
+        reschedule_or_retire_host_timer(host, i, now_ns);
         let ev = core::LinkEvent {
             kind:     core::LinkEventKind.Timer,
             link:     core::make_io_link(owner, 1, 0),
@@ -191,9 +196,11 @@ fn dispatch_virtual_links<D, CtxA, CtxB>(
     count:      i32&,
 ) {
     guard host.virt_head >= 0 else { return; }
+    let links_len = host.links.len;
     var batch: i32[>..] = [];
     var cur:   i64      = host.virt_head;
-    while cur >= 0 && cur < host.links.len {
+    while cur >= 0 && cur < links_len {
+        guard cur < host.links.len else { break; }
         batch.push(cur as i32);
         cur = host.links[cur].virt_next;
     }
