@@ -379,7 +379,9 @@ fn classify_well_known_header(name: const u8[:]) -> WellKnownHeader {
     let b1 = (name[1] | 32) as u32;
     let b2 = (name[n - 2] | 32) as u32;
     let b3 = (name[n - 1] | 32) as u32;
-    let bm = (name[n - 1 - (n >> 2)] | 32) as u32;
+    let mid_idx = n - 1 - (n >> 2);
+    guard mid_idx >= 0 && mid_idx < name.len else { return WellKnownHeader.Unknown; }
+    let bm = (name[mid_idx] | 32) as u32;
     let sig = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) ^ (bm << 12) ^ ((n as u32) * 0x9e3779b1);
     let slot = WK_HEADER_HASH_SLOTS[(((sig * 0x442d425d) >> 24) & 0xFF) as i64];
     guard slot < 63 else { return WellKnownHeader.Unknown; }
@@ -483,11 +485,22 @@ fn handle_obs_fold_arena(
     arena:                OverflowArena&,
     in_spill:             bool,
 ) -> HeaderParseError {
-    var entry = if in_spill {
-        arena.spill_entries[arena.spill_entries.len - 1]
+    var entry = HeaderEntry { .. };
+    if in_spill {
+        let s_idx = arena.spill_entries.len - 1;
+        guard s_idx >= 0 && s_idx < arena.spill_entries.len else {
+            map.valid = false;
+            return HeaderParseError.InvalidHeaderValue;
+        }
+        entry = arena.spill_entries[s_idx];
     } else {
-        map.entries[map.entries.len - 1]
-    };
+        let m_idx = map.entries.len - 1;
+        guard m_idx >= 0 && m_idx < map.entries.len else {
+            map.valid = false;
+            return HeaderParseError.InvalidHeaderValue;
+        }
+        entry = map.entries[m_idx];
+    }
     let orig_name = entry_name_spill(map, arena, entry);
     let orig_val = entry_value_spill(map, arena, entry);
     let migrate_name = entry.reserved != HEADER_SRC_ARENA;
@@ -524,9 +537,18 @@ fn handle_obs_fold_arena(
         entry.flags |= HEADER_FLAG_CONTAINS_COMMA;
     }
     if in_spill {
-        arena.spill_entries[arena.spill_entries.len - 1] = entry;
+        let s_idx = arena.spill_entries.len - 1;
+        guard s_idx >= 0 && s_idx < arena.spill_entries.len else {
+            map.valid = false;
+            return HeaderParseError.InvalidHeaderValue;
+        }
+        arena.spill_entries[s_idx] = entry;
     } else {
         let m_idx = map.entries.len - 1;
+        guard m_idx >= 0 && m_idx < map.entries.len && m_idx < map.header_contains_comma.len else {
+            map.valid = false;
+            return HeaderParseError.InvalidHeaderValue;
+        }
         map.entries[m_idx] = entry;
         if cont_has_comma {
             map.header_contains_comma[m_idx] = true;
@@ -801,6 +823,9 @@ fn parse_response_headers_with_mode(
     if http_internal::has_embedded_nulls(raw_input) { return HeaderParseError.EmbeddedNull; }
 
     let line_end = find_line_end_idx(raw_input, 0);
+    guard line_end >= 0 && line_end <= raw_input.len else {
+        return HeaderParseError.MalformedStatusLine;
+    }
     var major: i32 = 0;
     var minor: i32 = 0;
     var code:  i32 = 0;
@@ -811,8 +836,12 @@ fn parse_response_headers_with_mode(
     guard advance_crlf(raw_input, header_start, line_end) else {
         return HeaderParseError.MalformedStatusLine;
     }
+    let h_start = header_start;
+    guard h_start >= 0 && h_start <= raw_input.len else {
+        return HeaderParseError.MalformedStatusLine;
+    }
 
-    let err = http_internal::parse_headers_body_validated(raw_input[header_start..], map, allow_obs_fold, mode);
+    let err = http_internal::parse_headers_body_validated(raw_input[h_start..], map, allow_obs_fold, mode);
     guard is_ok(err) else { return err; }
     map.status_code = code;
     map.http_major = major;
@@ -876,6 +905,9 @@ fn parse_request_headers(raw_input: const u8[:], map: HeaderMap&, allow_obs_fold
     map.valid = false;
     let header_start, err = locate_request_header_start(raw_input);
     guard is_ok(err) else { return err; }
+    guard header_start >= 0 && header_start <= raw_input.len else {
+        return HeaderParseError.MalformedStatusLine;
+    }
     return http_internal::parse_headers_body_validated(
         raw_input[header_start..], map, allow_obs_fold, H1ResponseParseMode.Strict,
     );
@@ -1312,14 +1344,15 @@ fn append_known_pipeline_header(
 
 inline fn update_single_vary_value(map: HeaderMap&, new_val: const u8[:]) -> bool {
     let v_idx = map.inline_slots[SLOT_VARY as i64] as i64;
-    guard v_idx < map.entries.len && map.entries[v_idx].next_idx == 0xFF else { return false; }
+    guard v_idx >= 0 && v_idx < map.entries.len && v_idx < map.header_contains_comma.len &&
+        map.entries[v_idx].next_idx == 0xFF else { return false; }
     guard core::add_sat_i64(map.raw_buf.len, new_val.len) <= 8192 else { return false; }
+    map.header_contains_comma[v_idx] = true;
     let new_v_begin = map.raw_buf.len as u16;
     map.raw_buf.append(new_val);
     map.entries[v_idx].values_begin = new_v_begin;
     map.entries[v_idx].values_end = map.raw_buf.len as u16;
     map.entries[v_idx].flags |= HEADER_FLAG_CONTAINS_COMMA;
-    map.header_contains_comma[v_idx] = true;
     return true;
 }
 
@@ -1356,7 +1389,9 @@ fn shift_raw_buf_left(map: HeaderMap&, from_offset: u16, delta: u16) {
     let total = map.raw_buf.len;
     guard d > 0 && start >= d && start <= total else { return; }
     for pos in start..total {
-        map.raw_buf[pos - d] = map.raw_buf[pos];
+        let dst = pos - d;
+        guard dst >= 0 && dst < map.raw_buf.len && pos >= 0 && pos < map.raw_buf.len else { break; }
+        map.raw_buf[dst] = map.raw_buf[pos];
     }
     let target_len = max(total - d, 0);
     map.raw_buf.resize(target_len);
@@ -1404,8 +1439,12 @@ fn set_or_replace(map: HeaderMap&, name: const u8[:], value: const u8[:], is_sen
 fn set_header(map: HeaderMap&, name: const u8[:], value: const u8[:], is_sensitive: bool = false) {
     if !http_internal::needs_header_byte_sanitization(name) && !http_internal::needs_header_byte_sanitization(value) {
         guard name.len > 0 else { return; }
-        let cname = name[..min(name.len, 128)];
-        let cval = value[..min(value.len, 4096)];
+        let cname_len = min(name.len, 128);
+        guard cname_len >= 0 && cname_len <= name.len else { return; }
+        let cname = name[..cname_len];
+        let cval_len = min(value.len, 4096);
+        guard cval_len >= 0 && cval_len <= value.len else { return; }
+        let cval = value[..cval_len];
         let _ = set_or_replace(map, cname, cval, is_sensitive);
         return;
     }
@@ -1531,6 +1570,7 @@ fn remove_header(map: HeaderMap&, name: const u8[:]) -> bool {
     defer core::secure_zeroize_slice(new_raw[..]);
 
     for read_i in total_entries {
+        guard read_i >= 0 && read_i < map.entries.len else { break; }
         if entry_name(map, map.entries[read_i]).eq_ascii_fold(name) {
             continue;
         }
@@ -1564,6 +1604,7 @@ fn remove_header_spill(map: HeaderMap&, arena: OverflowArena&, name: const u8[:]
     var new_raw:       u8[..8192] = [];
     defer core::secure_zeroize_slice(new_raw[..]);
     for read_i in map.entries.len {
+        guard read_i >= 0 && read_i < map.entries.len else { break; }
         let e .= map.entries[read_i];
         if entry_name_spill(map, arena, e).eq_ascii_fold(name) {
             continue;
@@ -1572,6 +1613,7 @@ fn remove_header_spill(map: HeaderMap&, arena: OverflowArena&, name: const u8[:]
     }
     var spill_write: i64 = 0;
     for si in arena.spill_entries.len {
+        guard si >= 0 && si < arena.spill_entries.len else { break; }
         let se = arena.spill_entries[si];
         if entry_name_spill(map, arena, se).eq_ascii_fold(name) {
             continue;
@@ -1712,6 +1754,7 @@ fn remove_sensitive_headers(map: HeaderMap&) {
     defer core::secure_zeroize_slice(new_raw[..]);
 
     for read_i in total_entries {
+        guard read_i >= 0 && read_i < map.entries.len else { break; }
         let e .= map.entries[read_i];
         let is_sens = (e.flags & HEADER_FLAG_SENSITIVE) != 0 ||
             is_heuristic_sensitive_header(entry_name(map, e));

@@ -265,10 +265,14 @@ fn hsts_upgrade_url<B>(
     let host = parsed.hostname();
     guard host.len > 0 && is_hsts_host(cache, host, now_sec) else { return false; }
 
+    let href = parsed.href[..];
+    guard href.len >= 7 else { return false; }
+    let rest = href[7..];
+
     out_url.clear();
     var committed = false;
     defer if !committed { out_url.clear(); };
-    guard out_url.try_append("https://") && out_url.try_append(parsed.href[7..]) else {
+    guard out_url.try_append("https://") && out_url.try_append(rest) else {
         return false;
     }
     committed = true;

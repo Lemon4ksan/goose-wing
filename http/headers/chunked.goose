@@ -189,17 +189,24 @@ fn parse_chunked_trailers_with_out(
     let total = raw.len;
 
     while cursor >= 0 && cursor < total {
-        let rel_nl = raw[cursor..].index_of_byte('\n');
-        guard rel_nl >= 0 && cursor + rel_nl < total else { return ChunkedDecodeError.UnexpectedEof; }
-        let tr_end = cursor + rel_nl;
+        let c = cursor;
+        guard c >= 0 && c < raw.len else { break; }
+        let rel_nl = raw[c..].index_of_byte('\n');
+        guard rel_nl >= 0 && rel_nl < raw.len - c else { return ChunkedDecodeError.UnexpectedEof; }
+        let tr_end = c + rel_nl;
 
         // RFC 9112 Section 7.1.2: Reject bare LF in trailer lines (prevent framing desync)
-        if tr_end <= cursor || raw[tr_end - 1] != '\r' {
+        let line_end = tr_end - 1;
+        guard line_end >= c && line_end >= 0 && line_end < raw.len else {
             return ChunkedDecodeError.BareLfInTrailer;
         }
-
-        let line_end = tr_end - 1;
-        let tr_line = raw[cursor..line_end];
+        guard raw[line_end] == '\r' else {
+            return ChunkedDecodeError.BareLfInTrailer;
+        }
+        guard c >= 0 && c <= line_end && line_end <= raw.len else {
+            return ChunkedDecodeError.BareLfInTrailer;
+        }
+        let tr_line = raw[c..line_end];
         cursor = tr_end + 1;
 
         if tr_line.len == 0 {

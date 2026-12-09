@@ -161,17 +161,24 @@ fn bhttp_decode_field_line(
 ) -> bool {
     var scan = idx;
     let name_len, ok1 = rfc::decode_varint_cursor(sec, scan);
-    guard ok1 && name_len >= 1 && name_len <= ((sec.len - scan) as u64) else { return false; }
-    let name_end = scan + (name_len as i64);
-    let name = sec[scan..name_end];
+    let name_start = scan;
+    guard ok1 && name_start >= 0 && name_start <= sec.len else { return false; }
+    guard name_len >= 1 && name_len <= ((sec.len - name_start) as u64) else { return false; }
+    let name_end = name_start + (name_len as i64);
+    guard name_start >= 0 && name_start <= name_end && name_end <= sec.len else { return false; }
+    let name = sec[name_start..name_end];
     scan = name_end;
 
     let val_len, ok2 = rfc::decode_varint_cursor(sec, scan);
-    guard ok2 && val_len <= ((sec.len - scan) as u64) else { return false; }
-    let val_end = scan + (val_len as i64);
-    let val = sec[scan..val_end];
+    let val_start = scan;
+    guard ok2 && val_start >= 0 && val_start <= sec.len else { return false; }
+    guard val_len <= ((sec.len - val_start) as u64) else { return false; }
+    let val_end = val_start + (val_len as i64);
+    guard val_start >= 0 && val_start <= val_end && val_end <= sec.len else { return false; }
+    let val = sec[val_start..val_end];
 
     guard http::is_valid_header_name_h2(name) && http::is_valid_header_value(val) else { return false; }
+    guard name.len >= 1 else { return false; }
     if name[0] == ':' {
         // Pseudo-fields must precede regular fields; reserved names are invalid (Section 3.6).
         guard !seen_regular && !rfc::bhttp_is_reserved_pseudo(name) else { return false; }
@@ -208,11 +215,14 @@ fn bhttp_decode_tail(
     body_len: i32&,
 ) -> bool {
     var scan = idx;
+    guard scan >= 0 else { return false; }
     if scan < raw.len {
         let sec_len, ok = rfc::decode_varint_cursor(raw, scan);
-        guard ok && sec_len <= ((raw.len - scan) as u64) else { return false; }
-        let sec_end = scan + (sec_len as i64);
-        let sec = raw[scan..sec_end];
+        let s = scan;
+        guard ok && s >= 0 && s <= raw.len && sec_len <= ((raw.len - s) as u64) else { return false; }
+        let sec_end = s + (sec_len as i64);
+        guard s >= 0 && s <= sec_end && sec_end <= raw.len else { return false; }
+        let sec = raw[s..sec_end];
         let sec_limit = sec.len;
         var jdx: i64 = 0;
         var seen_regular = false;
@@ -224,9 +234,11 @@ fn bhttp_decode_tail(
 
     if scan < raw.len {
         let clen, ok = rfc::decode_varint_cursor(raw, scan);
-        guard ok && clen <= ((raw.len - scan) as u64) else { return false; }
-        let cend = scan + (clen as i64);
-        guard body.try_set(raw[scan..cend]) else { return false; }
+        let s = scan;
+        guard ok && s >= 0 && s <= raw.len && clen <= ((raw.len - s) as u64) else { return false; }
+        let cend = s + (clen as i64);
+        guard s >= 0 && s <= cend && cend <= raw.len else { return false; }
+        guard body.try_set(raw[s..cend]) else { return false; }
         body_len = clen as i32;
         scan = cend;
     }
@@ -235,9 +247,11 @@ fn bhttp_decode_tail(
 
     if scan < raw.len {
         let tlen, ok = rfc::decode_varint_cursor(raw, scan);
-        guard ok && tlen <= ((raw.len - scan) as u64) else { return false; }
-        let tend = scan + (tlen as i64);
-        let trailers = raw[scan..tend];
+        let s = scan;
+        guard ok && s >= 0 && s <= raw.len && tlen <= ((raw.len - s) as u64) else { return false; }
+        let tend = s + (tlen as i64);
+        guard s >= 0 && s <= tend && tend <= raw.len else { return false; }
+        let trailers = raw[s..tend];
         let tr_limit = trailers.len;
         var jdx: i64 = 0;
         while jdx < tr_limit {
@@ -249,9 +263,10 @@ fn bhttp_decode_tail(
 
     // Remaining bytes are padding and must be zero-valued (Section 3.8).
     let raw_limit = raw.len;
-    while scan < raw_limit {
-        guard scan < raw.len && raw[scan] == 0 else { return false; }
-        scan += 1;
+    while scan >= 0 && scan < raw_limit {
+        let pos = scan;
+        guard pos >= 0 && pos < raw.len && raw[pos] == 0 else { return false; }
+        scan = pos + 1;
     }
     idx = scan;
     return true;
@@ -851,6 +866,7 @@ fn ohttp_derive_response_aead(
 
     var secret: u8[32] = [0; 32];
     defer core::secure_zeroize_32(secret);
+    guard exp_len >= 0 && exp_len <= secret.len else { return false; }
     guard core::hpke_export(session.ctx, rfc::OHTTP_INFO_RESPONSE, secret[..exp_len]) else { return false; }
 
     var salt: u8[..64] = [];
@@ -879,7 +895,7 @@ fn scan_supported_ohttp_sym_suite(
 ) -> bool {
     let limit = sym_len as i64;
     let sym_end = core::add_sat_i64(37, limit);
-    guard sym_end <= raw.len else { return false; }
+    guard 37 <= sym_end && sym_end <= raw.len else { return false; }
     var cur = core::cursor_from(raw[37..sym_end]);
     while cur.buf.len >= 4 {
         let kdf, ok_kdf = cur.read_u16();

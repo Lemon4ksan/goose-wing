@@ -122,11 +122,13 @@ fn feed_chunk_trailer(
     offset: i64&,
 ) -> ChunkFsmStatus {
     let total = data.len;
-    while offset < total {
+    while offset >= 0 && offset < total {
+        let pos = offset;
+        guard pos >= 0 && pos < data.len else { break; }
         dec.trailer_bytes++;
         guard dec.trailer_bytes <= 4096 else { return fail_chunk_trailer(dec); }
-        let c = data[offset];
-        offset++;
+        let c = data[pos];
+        offset = pos + 1;
         let sub_st = chunk_fsm_size(dec.state);
         if sub_st == 0 {
             if c == '\r' {

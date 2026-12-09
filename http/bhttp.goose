@@ -51,10 +51,12 @@ struct BhttpResponse {
 fn bhttp_read_len_bytes(raw: const u8[:], idx: i64&) -> const u8[:], bool {
     var scan = idx;
     let n, ok = rfc::decode_varint_cursor(raw, scan);
-    guard ok else { return "", false; }
-    guard n <= ((raw.len - scan) as u64) else { return "", false; }
-    let end = scan + (n as i64);
-    let val = raw[scan..end];
+    let pos = scan;
+    guard ok && pos >= 0 && pos <= raw.len else { return "", false; }
+    guard n <= ((raw.len - pos) as u64) else { return "", false; }
+    let end = pos + (n as i64);
+    guard pos >= 0 && pos <= end && end <= raw.len else { return "", false; }
+    let val = raw[pos..end];
     idx = end;
     return val, true;
 }
@@ -69,15 +71,21 @@ fn bhttp_read_len_bytes(raw: const u8[:], idx: i64&) -> const u8[:], bool {
 fn bhttp_decode_trailer_line(sec: const u8[:], idx: i64&) -> bool {
     var scan = idx;
     let name_len, ok1 = rfc::decode_varint_cursor(sec, scan);
-    guard ok1 && name_len >= 1 && name_len <= ((sec.len - scan) as u64) else { return false; }
-    let name_end = scan + (name_len as i64);
-    let name = sec[scan..name_end];
+    let name_start = scan;
+    guard ok1 && name_start >= 0 && name_start <= sec.len else { return false; }
+    guard name_len >= 1 && name_len <= ((sec.len - name_start) as u64) else { return false; }
+    let name_end = name_start + (name_len as i64);
+    guard name_start >= 0 && name_start <= name_end && name_end <= sec.len else { return false; }
+    let name = sec[name_start..name_end];
     scan = name_end;
 
     let val_len, ok2 = rfc::decode_varint_cursor(sec, scan);
-    guard ok2 && val_len <= ((sec.len - scan) as u64) else { return false; }
-    let val_end = scan + (val_len as i64);
-    let val = sec[scan..val_end];
+    let val_start = scan;
+    guard ok2 && val_start >= 0 && val_start <= sec.len else { return false; }
+    guard val_len <= ((sec.len - val_start) as u64) else { return false; }
+    let val_end = val_start + (val_len as i64);
+    guard val_start >= 0 && val_start <= val_end && val_end <= sec.len else { return false; }
+    let val = sec[val_start..val_end];
 
     guard !rfc::is_disallowed_trailer_field(name) else { return false; }
     guard is_valid_header_name_h2(name) && is_valid_header_value(val) else {
@@ -113,6 +121,7 @@ fn bhttp_encode_request(req: const BhttpRequest&, out: u8[..8192]&) -> i32 {
     guard http_internal::bhttp_put_len_bytes(out, auth_buf[..]) else { return -1; }
     guard http_internal::bhttp_put_len_bytes(out, path_buf[..]) else { return -1; }
     let blen = req.body_len as i64;
+    guard blen >= 0 && blen <= req.body.len else { return -1; }
     guard http_internal::bhttp_encode_tail(req.headers, req.body[..blen], out) else { return -1; }
     committed = true;
     return out.len as i32;
@@ -182,6 +191,7 @@ fn bhttp_encode_response(res: const BhttpResponse&, out: u8[..8192]&) -> i32 {
     out.push(rfc::BHTTP_FRAME_KNOWN_LEN_RESPONSE);
     guard rfc::encode_varint(res.status as u64, out) else { return -1; }
     let blen = res.body_len as i64;
+    guard blen >= 0 && blen <= res.body.len else { return -1; }
     guard http_internal::bhttp_encode_tail(res.headers, res.body[..blen], out) else { return -1; }
     committed = true;
     return out.len as i32;
@@ -212,11 +222,14 @@ fn bhttp_decode_response(raw: const u8[:], out: BhttpResponse&) -> bool {
         guard status < 200 else { break; }
         info_count += 1;
         guard info_count <= 8 else { return false; }
-        guard idx < raw.len else { return false; }
+        guard idx >= 0 && idx < raw.len else { return false; }
         let sec_len, ok_sec = rfc::decode_varint_cursor(raw, idx);
-        guard ok_sec && sec_len <= ((raw.len - idx) as u64) else { return false; }
-        let sec_end = idx + (sec_len as i64);
-        let sec = raw[idx..sec_end];
+        let sec_start = idx;
+        guard ok_sec && sec_start >= 0 && sec_start <= raw.len else { return false; }
+        guard sec_len <= ((raw.len - sec_start) as u64) else { return false; }
+        let sec_end = sec_start + (sec_len as i64);
+        guard sec_start >= 0 && sec_start <= sec_end && sec_end <= raw.len else { return false; }
+        let sec = raw[sec_start..sec_end];
         let sec_limit = sec.len;
         var jdx: i64 = 0;
         var seen_regular = false;

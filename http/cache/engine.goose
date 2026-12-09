@@ -334,6 +334,11 @@ fn lookup(
     // Touch LRU on access
     http_internal::lru_touch(cache, matched_idx);
 
+    guard matched_idx >= 0 && matched_idx < cache.entries.len else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        dec.kind = LookupResultKind.Miss;
+        return dec;
+    }
     let matched_entry .= cache.entries[matched_idx];
     var eval_dec = http_internal::evaluate_matched_cache_entry(
         matched_entry,
@@ -627,6 +632,7 @@ fn lookup(
     }
 
     http_internal::touch_scalable_lru(cache, matched_idx as i32);
+    guard matched_idx >= 0 && matched_idx < cache.entries.len else { return dec; }
     let matched_entry .= cache.entries[matched_idx];
     return http_internal::evaluate_matched_cache_entry(
         matched_entry,

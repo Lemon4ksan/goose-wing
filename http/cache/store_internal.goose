@@ -436,6 +436,7 @@ fn try_update_existing_scalable_entry(
     req_headers: const http::HeaderMap&,
 ) -> bool {
     for i in cache.entries.len {
+        guard i >= 0 && i < cache.entries.len else { break; }
         let existing .= cache.entries[i];
         guard existing.is_valid else { continue; }
         let exact_match = existing.url_hash == entry.url_hash && existing.url[..] == entry.url[..];
@@ -464,6 +465,7 @@ fn upsert_scalable_cache_entry(
         return true;
     }
     for i in cache.entries.len {
+        guard i >= 0 && i < cache.entries.len else { break; }
         let slot .= cache.entries[i];
         if !slot.is_valid {
             slot = copy(entry);

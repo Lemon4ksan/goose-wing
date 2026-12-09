@@ -404,8 +404,9 @@ fn validate_transfer_encoding_value(val: const u8[:]) -> bool {
 
     while cursor >= 0 && cursor <= limit {
         let rel_comma = trimmed[cursor..].find_unquoted_byte(',');
-        guard rel_comma >= 0 && cursor + rel_comma <= limit else { return false; }
+        guard rel_comma >= 0 && rel_comma <= trimmed.len - cursor else { return false; }
         let comma_idx = cursor + rel_comma;
+        guard cursor >= 0 && cursor <= comma_idx && comma_idx <= trimmed.len else { return false; }
         let piece = trimmed[cursor..comma_idx].trim_lws();
         guard piece.len > 0 && is_valid_transfer_coding(piece) else { return false; }
 
@@ -482,13 +483,14 @@ fn scan_header_field_name_swar(src: const u8[:]) -> i64, bool {
     let n = src.len;
     guard n > 0 else { return 0, false; }
     var i: i64 = 0;
-    while i + 8 <= n {
+    while i >= 0 && i <= n && i + 8 <= n {
         if !is_valid_token_word_swar(src, i) {
             break;
         }
         i += 8;
     }
-    while i < n {
+    while i >= 0 && i < n {
+        guard i >= 0 && i < src.len else { break; }
         let b = src[i];
         if b == ':' {
             guard i > 0 else { return 0, false; }
@@ -544,6 +546,7 @@ fn is_zero_qvalue(params: const u8[:]) -> bool {
         rem = tail;
         let item = head.trim_lws();
         if item.starts_with_fold("q=") {
+            guard item.len >= 2 else { continue; }
             let qv = item[2..].trim_lws();
             if qv == "0" || qv == "0." || qv == "0.0" || qv == "0.00" || qv == "0.000" {
                 return true;

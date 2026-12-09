@@ -182,12 +182,14 @@ fn parse_single_altsvc_entry(entry_str: const u8[:], ep: http::AltSvcEndpoint&) 
     }
 
     let q_end = scan_altsvc_quoted_end(rem_entry);
-    guard q_end >= 2 else { return false; }
+    guard q_end >= 2 && q_end <= rem_entry.len else { return false; }
+    let quoted_auth = rem_entry[..q_end];
+    let after_auth = rem_entry[q_end..];
 
     var authority: u8[..160] = [];
-    guard http::strict_unquote(rem_entry[..q_end], authority, 160) &&
+    guard http::strict_unquote(quoted_auth, authority, 160) &&
           http::parse_altsvc_authority(authority[..], ep) &&
-          parse_altsvc_params(rem_entry[q_end..], ep) else {
+          parse_altsvc_params(after_auth, ep) else {
         return false;
     }
     committed = true;
@@ -198,9 +200,14 @@ fn read_next_altsvc_entry(rem: const u8[:]) -> const u8[:], const u8[:] {
     let s = rem.trim_start_bytes(" \t,");
     guard s.len > 0 else { return "", ""; }
     let entry_len = s.find_unquoted_byte(',');
+    guard entry_len >= 0 && entry_len <= s.len else { return "", ""; }
     let entry_str = s[..entry_len].trim_lws();
-    let next_rem = if entry_len < s.len { s[entry_len + 1..] } else { s[entry_len..] };
-    return entry_str, next_rem;
+    if entry_len < s.len {
+        let next_start = entry_len + 1;
+        guard next_start >= 0 && next_start <= s.len else { return entry_str, ""; }
+        return entry_str, s[next_start..];
+    }
+    return entry_str, "";
 }
 
 fn update_altsvc_entry(
@@ -332,9 +339,14 @@ fn read_next_link_param(rem: const u8[:]) -> const u8[:], const u8[:] {
     let s = rem.trim_start_bytes(" \t;");
     guard s.len > 0 else { return "", ""; }
     let p_len = s.find_unquoted_byte(';');
+    guard p_len >= 0 && p_len <= s.len else { return "", ""; }
     let param = s[..p_len].trim_lws();
-    let next_rem = if p_len < s.len { s[p_len + 1..] } else { s[..0] };
-    return param, next_rem;
+    if p_len < s.len {
+        let next_start = p_len + 1;
+        guard next_start >= 0 && next_start <= s.len else { return param, ""; }
+        return param, s[next_start..];
+    }
+    return param, "";
 }
 
 // Parses RFC 8288 semicolon-separated link parameters.
@@ -364,12 +376,15 @@ fn parse_single_link(entry_str: const u8[:], link: http::EarlyHintLink&) -> bool
     defer if !committed { link = http::EarlyHintLink { .. }; };
     guard entry_str.len > 2 && entry_str[0] == '<' else { return false; }
     let rel_close = entry_str[1..].index_of_byte('>');
-    guard rel_close >= 0 else { return false; }
+    guard rel_close >= 0 && rel_close < entry_str.len - 1 else { return false; }
     let close_idx = 1 + rel_close;
+    guard close_idx >= 1 && close_idx <= entry_str.len else { return false; }
     let uri_slice = entry_str[1..close_idx];
     guard is_safe_link_uri(uri_slice) && link.uri.try_append(uri_slice) else { return false; }
 
-    let after_uri = entry_str[close_idx + 1..].trim_lws_start();
+    let after_idx = close_idx + 1;
+    guard after_idx >= 0 && after_idx <= entry_str.len else { return false; }
+    let after_uri = entry_str[after_idx..].trim_lws_start();
     if after_uri.len > 0 {
         guard after_uri[0] == ';' else { return false; }
         guard parse_link_params(after_uri, link) else { return false; }

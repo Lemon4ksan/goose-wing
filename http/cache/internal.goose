@@ -361,10 +361,9 @@ inline fn has_unsafe_target_encoding(raw_url: const u8[:]) -> bool {
 // Returns the normalized href of a parsed URL with any `#fragment` stripped.
 inline fn href_without_fragment(u: const core::Url&) -> const u8[:] {
     let full = core::href(u);
-    if u.hash_start >= 0 && u.hash_start <= full.len {
-        return full[..u.hash_start];
-    }
-    return full;
+    let hs = u.hash_start as i64;
+    guard hs >= 0 && hs <= full.len else { return full; }
+    return full[..hs];
 }
 
 // RFC 3986 Section 3.1: Scheme - Matches `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`.
@@ -757,8 +756,9 @@ fn evaluate_stale_if_error(
 // ---- http/cache/validators.goose internal helpers ----
 
 fn read_next_etag_token(s: const u8[:], cursor: i64&) -> const u8[:] {
-    guard cursor >= 0 && cursor <= s.len else { return ""; }
-    let rem = s[cursor..].trim_start_bytes(" \t,");
+    let c = cursor;
+    guard c >= 0 && c <= s.len else { return ""; }
+    let rem = s[c..].trim_start_bytes(" \t,");
     cursor = s.len - rem.len;
     let rem_len = rem.len;
     guard rem_len > 0 else { return ""; }
@@ -766,6 +766,7 @@ fn read_next_etag_token(s: const u8[:], cursor: i64&) -> const u8[:] {
     var in_quotes = false;
     var end_idx: i64 = 0;
     while end_idx < rem_len {
+        guard end_idx >= 0 && end_idx < rem.len else { break; }
         let b = rem[end_idx];
         if b == '"' {
             in_quotes = !in_quotes;

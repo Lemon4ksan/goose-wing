@@ -48,8 +48,9 @@ fn add_param(
     v_start: u16,
     v_end:   u16,
 ) -> bool {
-    guard params.len >= 0 && params.len < params.spans.len else { return false; }
-    params.spans[params.len] = ParamSpan {
+    let idx = params.len;
+    guard idx >= 0 && idx < params.spans.len else { return false; }
+    params.spans[idx] = ParamSpan {
         name:      [],
         key_start: k_start,
         key_end:   k_end,
@@ -68,13 +69,14 @@ fn add_param(
     v_start: u16,
     v_end:   u16,
 ) -> bool {
-    guard params.len >= 0 && params.len < params.spans.len else { return false; }
     let idx = params.len;
-    guard params.spans[idx].name.try_set(name) else { return false; }
-    params.spans[idx].key_start = k_start;
-    params.spans[idx].key_end = k_end;
-    params.spans[idx].val_start = v_start;
-    params.spans[idx].val_end = v_end;
+    guard idx >= 0 && idx < params.spans.len else { return false; }
+    let span .= params.spans[idx];
+    guard span.name.try_set(name) else { return false; }
+    span.key_start = k_start;
+    span.key_end = k_end;
+    span.val_start = v_start;
+    span.val_end = v_end;
     params.len += 1;
     return true;
 }
@@ -122,7 +124,9 @@ fn param_by_name(
     name:     const u8[:],
     req_path: const u8[:],
 ) -> const u8[:], bool {
-    for idx in params.len {
+    let limit = min(params.len, params.spans.len);
+    for idx in limit {
+        guard idx >= 0 && idx < params.spans.len else { break; }
         if params.spans[idx].name[..] == name {
             return params.param_val(idx, req_path), true;
         }

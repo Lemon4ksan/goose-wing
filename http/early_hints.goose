@@ -49,8 +49,15 @@ fn parse_link_header<E>(raw: const u8[:], out_links: E&) -> bool {
         guard rem.len > 0 else { break; }
 
         let entry_len = http_internal::find_link_entry_end(rem);
+        guard entry_len >= 0 && entry_len <= rem.len else { return false; }
         let entry_str = rem[..entry_len].trim_lws();
-        rem = if entry_len < rem.len { rem[entry_len + 1..] } else { rem[entry_len..] };
+        if entry_len < rem.len {
+            let next_start = entry_len + 1;
+            guard next_start >= 0 && next_start <= rem.len else { break; }
+            rem = rem[next_start..];
+        } else {
+            rem = "";
+        }
 
         var link = EarlyHintLink { .. };
         guard http_internal::parse_single_link(entry_str, link) else { return false; }
