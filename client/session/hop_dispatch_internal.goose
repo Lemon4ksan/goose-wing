@@ -49,9 +49,8 @@ fn validate_mock_route_dns(
     var ips_slice: const u8[:][4] = ["", "", "", ""];
     let n_ips = min(route.resolved_ips.len, ips_slice.len);
     for idx in n_ips {
-        if idx < route.resolved_ips.len {
-            ips_slice[idx] = route.resolved_ips[idx][..];
-        }
+        guard idx >= 0 && idx < ips_slice.len && idx < route.resolved_ips.len else { break; }
+        ips_slice[idx] = route.resolved_ips[idx][..];
     }
     guard n_ips >= 0 && n_ips <= ips_slice.len else { return client::RedirectError.None; }
     return validate_resolved_ips_against_ssrf(ips_slice[..n_ips], guard_config);
@@ -406,7 +405,11 @@ fn execute_live_network_hop(
     }
 
     let pool_key = build_live_hop_pool_key(session, ctx, host_str, port_num, is_https, proxy_chain);
-    let first_ip = if dns_candidates.len > 0 { dns_candidates[0].ip[..] } else { "" };
+    var first_ip: const u8[:] = "";
+    let first_idx: i64 = 0;
+    if first_idx >= 0 && first_idx < dns_candidates.len {
+        first_ip = dns_candidates[first_idx].ip[..];
+    }
     let dial_spec = PooledDialSpec {
         proxy_url:          eff_proxy_url[..],
         host_str:           host_str,

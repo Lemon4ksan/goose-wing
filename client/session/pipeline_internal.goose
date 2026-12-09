@@ -354,6 +354,7 @@ fn run_pre_hop_stages<UserStage>(
 ) -> wire::StageVerdict {
     var p = wire::begin_pipeline();
     for i in session.wire_pipeline.ingress_stages.len {
+        guard i >= 0 && i < session.wire_pipeline.ingress_stages.len else { break; }
         let stage_id = session.wire_pipeline.ingress_stages[i];
         guard wire::is_ingress_stage_enabled(session.wire_pipeline, stage_id) else { continue; }
         let v = if wire::is_user_stage_slot(stage_id) {
@@ -546,6 +547,7 @@ fn run_client_post_hop_stages<UserStage>(
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_GATEWAY };
     }
     for i in session.wire_pipeline.egress_stages.len {
+        guard i >= 0 && i < session.wire_pipeline.egress_stages.len else { break; }
         let stage_id = session.wire_pipeline.egress_stages[i];
         guard wire::is_egress_stage_enabled(session.wire_pipeline, stage_id) else { continue; }
         let v = if wire::is_user_stage_slot(stage_id) {
@@ -556,9 +558,7 @@ fn run_client_post_hop_stages<UserStage>(
                 cache_ts, cache_revalidate_idx, out_resp, out_err, out_arena,
             )
         };
-        if !p.step(v) {
-            return p.verdict;
-        }
+        guard p.step(v) else { return p.verdict; }
     }
     ctx.body_consumed = true;
     finalize_success_response(ctx, out_resp);

@@ -135,6 +135,8 @@ fn cork_consume(cb: CorkBuffer&, n: i64) {
         return;
     }
     let remaining = cur - n;
+    guard remaining >= 0 && remaining <= cb.storage.len else { return; }
+    guard n >= 0 && n <= cur && cur <= cb.storage.len else { return; }
     cb.storage[..remaining].move_from(cb.storage[n..cur]);
     cb.len = remaining;
 }

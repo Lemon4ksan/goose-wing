@@ -282,6 +282,7 @@ fn remove_payload_and_conditional_headers(headers: http::HeaderMap&) {
     let total_entries = headers.entries.len;
 
     for read_i in total_entries {
+        guard read_i >= 0 && read_i < headers.entries.len else { break; }
         let entry .= headers.entries[read_i];
         let name = http::entry_name(headers, entry);
         if is_redirect_rewritten_payload_header(name) {
@@ -308,6 +309,7 @@ fn remove_sec_headers_on_downgrade(headers: http::HeaderMap&, target_url: const 
     let total_entries = headers.entries.len;
 
     for read_i in total_entries {
+        guard read_i >= 0 && read_i < headers.entries.len else { break; }
         let entry .= headers.entries[read_i];
         let name = http::entry_name(headers, entry);
         if name.starts_with_fold("sec-fetch-") || name.starts_with_fold("sec-ch-") {

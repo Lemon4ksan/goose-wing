@@ -101,8 +101,10 @@ fn resolve_h3_target_ip(
     let dns_err = resolve_and_validate_live_host(
         session, target_host, target_port, now_sec, dns_candidates, unused_ech, false,
     );
-    guard http::ok(dns_err) && dns_candidates.len > 0 else { return 0, false; }
-    let chosen_ip = dns_candidates[0].ip[..];
+    guard http::ok(dns_err) else { return 0, false; }
+    let first_idx: i64 = 0;
+    guard first_idx >= 0 && first_idx < dns_candidates.len else { return 0, false; }
+    let chosen_ip = dns_candidates[first_idx].ip[..];
     let _, ok_ip = core::parse_ip_addr(chosen_ip);
     guard ok_ip && out_ip.try_set(chosen_ip) else { return 0, false; }
     return target_port, true;

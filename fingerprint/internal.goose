@@ -118,9 +118,11 @@ fn sha256_update_lower_ascii(ctx: core::Sha256Ctx&, s: const u8[:]) {
 
 fn append_two_digits<B>(n: i64, out: B&) {
     let d = min(max(n, 0), 99);
-    let idx = core::add_sat_i64(d, d);
-    let next_idx = core::add_sat_i64(idx, 1);
-    guard idx >= 0 && next_idx < 200 else { return; }
+    guard d >= 0 && d <= 99 else { return; }
+    let idx = d * 2;
+    let next_idx = idx + 1;
+    guard idx >= 0 && idx < core::DIGITS_LUT.len else { return; }
+    guard next_idx >= 0 && next_idx < core::DIGITS_LUT.len else { return; }
     out.push(core::DIGITS_LUT[idx]);
     out.push(core::DIGITS_LUT[next_idx]);
 }
@@ -181,8 +183,10 @@ fn ja4_alpn_string<B>(alpn_protocol: const u8[:], out: B&) {
         out.append("00");
         return;
     }
+    let last_idx = first_proto.len - 1;
+    guard last_idx >= 0 && last_idx < first_proto.len else { return; }
     let b_first = first_proto[0];
-    let b_last = first_proto[core::sub_sat_i64(first_proto.len, 1)];
+    let b_last = first_proto[last_idx];
 
     if core::is_ascii_alphanumeric(b_first) && core::is_ascii_alphanumeric(b_last) {
         out.push(b_first);
@@ -256,11 +260,20 @@ fn is_cookie_pair_less(
     a_idx:  i64,
     b_idx:  i64,
 ) -> bool {
-    if names[a_idx] != names[b_idx] {
-        return is_bytes_less(names[a_idx], names[b_idx]);
+    guard a_idx >= 0 && a_idx < names.len && b_idx >= 0 && b_idx < names.len else { return false; }
+    let name_a = names[a_idx];
+    let name_b = names[b_idx];
+    if name_a != name_b {
+        return is_bytes_less(name_a, name_b);
     }
-    let val_a = if a_idx < values.len { values[a_idx] } else { "" };
-    let val_b = if b_idx < values.len { values[b_idx] } else { "" };
+    var val_a: const u8[:] = "";
+    var val_b: const u8[:] = "";
+    if a_idx >= 0 && a_idx < values.len {
+        val_a = values[a_idx];
+    }
+    if b_idx >= 0 && b_idx < values.len {
+        val_b = values[b_idx];
+    }
     return is_bytes_less(val_a, val_b);
 }
 
@@ -318,15 +331,17 @@ fn append_ja4h_sorted_cookies_hashes<B>(
     var ctx_names = core::Sha256Ctx { .. };
     var ctx_vals = core::Sha256Ctx { .. };
     for i in order.len {
+        let idx = order[i];
+        guard idx >= 0 && idx < cookie_names.len else { continue; }
         if i > 0 {
             core::sha256_update(ctx_names, ",");
             core::sha256_update(ctx_vals, ",");
         }
-        let idx = order[i];
-        core::sha256_update(ctx_names, cookie_names[idx]);
-        core::sha256_update(ctx_vals, cookie_names[idx]);
+        let cname = cookie_names[idx];
+        core::sha256_update(ctx_names, cname);
+        core::sha256_update(ctx_vals, cname);
         core::sha256_update(ctx_vals, "=");
-        if idx < cookie_values.len {
+        if idx >= 0 && idx < cookie_values.len {
             core::sha256_update(ctx_vals, cookie_values[idx]);
         }
     }

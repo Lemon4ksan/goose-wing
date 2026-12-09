@@ -101,10 +101,9 @@ fn lookup_resolve_override(
             wild_idx = i;
         }
     }
-    if wild_idx >= 0 {
-        return out_ip.try_set(session.resolve_overrides[wild_idx].ip[..]);
-    }
-    return false;
+    let idx = wild_idx;
+    guard idx >= 0 && idx < session.resolve_overrides.len else { return false; }
+    return out_ip.try_set(session.resolve_overrides[idx].ip[..]);
 }
 
 fn try_resolve_override_candidate(
@@ -959,8 +958,13 @@ fn dial_proxy_hop(
     let p_user = p_url.username();
     let p_pass = p_url.password();
     if ps.scheme == net::ProxyScheme.Socks5 || ps.scheme == net::ProxyScheme.Socks5h {
-        let use_ip = ps.scheme == net::ProxyScheme.Socks5 && candidates.len > 0;
-        let t_host = if use_ip { candidates[0].ip[..] } else { host_str };
+        var t_host = host_str;
+        if ps.scheme == net::ProxyScheme.Socks5 {
+            let first_idx: i64 = 0;
+            if first_idx >= 0 && first_idx < candidates.len {
+                t_host = candidates[first_idx].ip[..];
+            }
+        }
         let s_err = net::socks5_client_handshake(sock, ps.scheme, t_host, port_num, p_user, p_pass, eff_timeout);
         guard s_err == net::Socks5Error.None else {
             return res, http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "SOCKS5 handshake failed");

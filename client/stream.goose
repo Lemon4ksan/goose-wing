@@ -173,11 +173,12 @@ fn step_chunk_data<B>(
     initial_out_len: i64,
     max_emit:        i64,
 ) -> bool {
-    guard cursor >= 0 && cursor <= input.len else {
+    let start_pos = cursor;
+    guard start_pos >= 0 && start_pos <= input.len else {
         dec.state = ChunkedStreamState.Error;
         return false;
     }
-    let avail = input.len - cursor;
+    let avail = input.len - start_pos;
     let needed = if dec.chunk_bytes_remaining > (avail as u64) {
         avail
     } else {
@@ -190,12 +191,12 @@ fn step_chunk_data<B>(
         to_take = min(to_take, cap_rem);
     }
 
-    let end_pos = cursor + to_take;
-    guard end_pos >= cursor && end_pos <= input.len else {
+    let end_pos = start_pos + to_take;
+    guard start_pos >= 0 && start_pos <= end_pos && end_pos <= input.len else {
         dec.state = ChunkedStreamState.Error;
         return false;
     }
-    guard out.try_append(input[cursor..end_pos]) else {
+    guard out.try_append(input[start_pos..end_pos]) else {
         dec.state = ChunkedStreamState.Error;
         return false;
     }

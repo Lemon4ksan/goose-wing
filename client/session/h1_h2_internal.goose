@@ -46,7 +46,7 @@ fn dispatch_pooled_h1_hop(
     resp:        http::Response&,
     out_arena:   http::OverflowArena&,
 ) -> bool {
-    let c_idx = session.pool.find_connection_index(conn_id);
+    let c_idx: i64 = session.pool.find_connection_index(conn_id);
     guard c_idx >= 0 else { return false; }
 
     var released = false;
@@ -64,6 +64,7 @@ fn dispatch_pooled_h1_hop(
     } else {
         wing::DEFAULT_MAX_RESPONSE_BODY_BYTES
     };
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
     let ok_ex, keep_alive = wing::execute_h1_exchange_spill(
         session.pool.conns[c_idx],
         hop_req,
@@ -75,6 +76,7 @@ fn dispatch_pooled_h1_hop(
     );
     guard ok_ex else { return false; }
 
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
     let h1_conn .= session.pool.conns[c_idx];
     let can_pool_h1 = keep_alive
         && resp.is_http1()
@@ -830,10 +832,10 @@ fn dispatch_pooled_h2_hop(
     resp:        http::Response&,
     out_arena:   http::OverflowArena&,
 ) -> bool {
-    let c_idx = session.pool.find_connection_index(conn_id);
-    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
+    let c_idx: i64 = session.pool.find_connection_index(conn_id);
     var released = false;
     defer if !released { session.pool.close_pooled_connection(conn_id); };
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
 
     let conn .= session.pool.conns[c_idx];
     let stream_id = conn.next_h2_stream_id;

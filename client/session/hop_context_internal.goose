@@ -139,14 +139,14 @@ fn append_query_params_preserving_fragment<B>(
     guard query_params.len > 0 else { return; }
 
     let hash_pos = out[..].index_of_byte('#');
-    let has_hash = hash_pos >= 0 && hash_pos <= out.len;
-    let pre_hash = if has_hash { out[..hash_pos] } else { out[..] };
-    let has_query_mark = pre_hash.contains_byte('?');
-
+    var has_query_mark = false;
     var hash_buf: u8[..2048] = [];
-    if has_hash {
+    if hash_pos >= 0 && hash_pos <= out.len {
+        has_query_mark = out[..hash_pos].contains_byte('?');
         let _ = hash_buf.try_set(out[hash_pos..]);
         out.resize(hash_pos);
+    } else {
+        has_query_mark = out[..].contains_byte('?');
     }
 
     for &query_item, param_idx in query_params {

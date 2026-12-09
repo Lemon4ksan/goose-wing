@@ -38,17 +38,24 @@ struct SvcParamParseFlags {
 
 // Detaches `idx` from the intrusive doubly-linked DNS LRU list in O(1).
 fn detach_lru(cache: dns::Cache&, idx: i32) {
-    guard idx >= 0 && idx < cache.entries.len else { return; }
-    let node .= cache.entries[idx as i64];
+    let slot: i64 = idx;
+    guard slot >= 0 && slot < cache.entries.len else { return; }
+    let node .= cache.entries[slot];
     let prev = node.lru_prev;
     let next = node.lru_next;
     if prev >= 0 {
-        cache.entries[prev as i64].lru_next = next;
+        let prev_idx: i64 = prev;
+        if prev_idx >= 0 && prev_idx < cache.entries.len {
+            cache.entries[prev_idx].lru_next = next;
+        }
     } else if cache.lru_head == idx {
         cache.lru_head = next;
     }
     if next >= 0 {
-        cache.entries[next as i64].lru_prev = prev;
+        let next_idx: i64 = next;
+        if next_idx >= 0 && next_idx < cache.entries.len {
+            cache.entries[next_idx].lru_prev = prev;
+        }
     } else if cache.lru_tail == idx {
         cache.lru_tail = prev;
     }
@@ -58,12 +65,14 @@ fn detach_lru(cache: dns::Cache&, idx: i32) {
 
 // Appends `idx` to the MRU tail (`lru_tail`) of the intrusive DNS LRU list in O(1).
 fn attach_lru_tail(cache: dns::Cache&, idx: i32) {
-    guard idx >= 0 && idx < cache.entries.len else { return; }
-    let node .= cache.entries[idx as i64];
+    let slot: i64 = idx;
+    guard slot >= 0 && slot < cache.entries.len else { return; }
+    let node .= cache.entries[slot];
+    let tail: i64 = cache.lru_tail;
     node.lru_prev = cache.lru_tail;
     node.lru_next = -1;
-    if cache.lru_tail >= 0 {
-        cache.entries[cache.lru_tail as i64].lru_next = idx;
+    if tail >= 0 && tail < cache.entries.len {
+        cache.entries[tail].lru_next = idx;
     } else {
         cache.lru_head = idx;
     }
@@ -81,7 +90,9 @@ fn touch_lru(cache: dns::Cache&, idx: i32) {
 }
 
 inline fn init_slot_at_tail(cache: dns::Cache&, idx: i32) {
-    let cur .= cache.entries[idx as i64];
+    let slot: i64 = idx;
+    guard slot >= 0 && slot < cache.entries.len else { return; }
+    let cur .= cache.entries[slot];
     cur.valid = true;
     cur.lru_prev = -1;
     cur.lru_next = -1;
@@ -89,7 +100,9 @@ inline fn init_slot_at_tail(cache: dns::Cache&, idx: i32) {
 }
 
 inline fn place_entry_at_tail(cache: dns::Cache&, idx: i32, entry: const dns::CacheEntry&) {
-    cache.entries[idx as i64] = entry;
+    let slot: i64 = idx;
+    guard slot >= 0 && slot < cache.entries.len else { return; }
+    cache.entries[slot] = entry;
     init_slot_at_tail(cache, idx);
 }
 

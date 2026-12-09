@@ -61,7 +61,9 @@ enum RedirectError {
 //   returns: ReferrerPolicy.StrictOriginWhenCrossOrigin
 fn parse_referrer_policy_with_fallback(val: const u8[:], fallback: ReferrerPolicy) -> ReferrerPolicy {
     var chosen = fallback;
-    each_split(val, ',') { raw_token =>
+    var rem = val;
+    loop {
+        let raw_token, rest, has_comma = rem.split_once_byte(',');
         let t = raw_token.trim_lws();
         if t.eq_ascii_fold("no-referrer") {
             chosen = ReferrerPolicy.NoReferrer;
@@ -80,7 +82,9 @@ fn parse_referrer_policy_with_fallback(val: const u8[:], fallback: ReferrerPolic
         } else if t.eq_ascii_fold("unsafe-url") {
             chosen = ReferrerPolicy.UnsafeUrl;
         }
-    };
+        guard has_comma else { break; }
+        rem = rest;
+    }
     return chosen;
 }
 
@@ -317,7 +321,9 @@ fn record_redirect_hop_cache_headers(taint: RedirectHopCacheTaint&, hop_headers:
         guard http::entry_name(hop_headers, entry).eq_ascii_fold("cache-control") else { continue; }
         let cc = http::entry_value(hop_headers, entry);
         guard cc.len > 0 else { continue; }
-        each_split(cc, ',') { raw_dir =>
+        var rem = cc;
+        loop {
+            let raw_dir, rest, has_comma = rem.split_once_byte(',');
             let d_name, _, _ = raw_dir.trim_lws().split_once_byte('=');
             let token = d_name.trim_lws();
             if token.eq_ascii_fold("no-store") {
@@ -325,7 +331,9 @@ fn record_redirect_hop_cache_headers(taint: RedirectHopCacheTaint&, hop_headers:
             } else if token.eq_ascii_fold("private") {
                 taint.saw_private = true;
             }
-        };
+            guard has_comma else { break; }
+            rem = rest;
+        }
     }
 }
 
