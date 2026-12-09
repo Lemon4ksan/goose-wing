@@ -891,6 +891,96 @@ fn receive<B>(ws: WebSocketSession&, wire: u8[:], out_msg: WsMessage&, out_reply
 
 // ---- WebSocket Session Drivers -------------------------------------------
 
+struct WsSessionTimerState {
+    start_ns:         u64 = 0,
+    last_activity_ns: u64 = 0,
+    last_ping_ns:     u64 = 0,
+}
+
+inline fn close_ws_session_timeout<OutBuf>(
+    conn_fd:     i64,
+    ws:          WebSocketSession&,
+    reason:      const u8[:],
+    close_reply: OutBuf&,
+) {
+    close_reply.clear();
+    close(ws, rfc::WS_STATUS_NORMAL, reason, close_reply);
+    ws.is_closed = true;
+    if close_reply.len > 0 {
+        let _ = net::tcp_send(conn_fd, close_reply[..]);
+    }
+    realtime_internal::ws_drain_and_close(conn_fd);
+}
+
+fn step_ws_session_timers<OutBuf>(
+    conn_fd:     i64,
+    ws:          WebSocketSession&,
+    timers:      WsSessionTimerState&,
+    close_reply: OutBuf&,
+) -> bool {
+    let now_ns = core::monotonic_now().as_nanos();
+    let prior_life_ns = core::mul_sat_u64(ws.elapsed_lifetime_s as u64, 1000000000);
+    let life_elapsed = core::add_sat_u64(prior_life_ns, core::sub_sat_u64(now_ns, timers.start_ns));
+    let max_life_ns = core::mul_sat_u64(ws.max_lifetime_s as u64, 1000000000);
+    if max_life_ns > 0 && life_elapsed >= max_life_ns {
+        close_ws_session_timeout(conn_fd, ws, "Max lifetime reached", close_reply);
+        return false;
+    }
+    let now_ms = now_ns / 1000000;
+    if ws.close_sent_ms > 0 && is_close_handshake_expired(ws, now_ms) {
+        ws.is_closed = true;
+        realtime_internal::ws_drain_and_close(conn_fd);
+        return false;
+    }
+    let idle_ns = core::mul_sat_u64(ws.idle_timeout_s as u64, 1000000000);
+    guard idle_ns > 0 else { return true; }
+    let idle_elapsed = core::sub_sat_u64(now_ns, timers.last_activity_ns);
+    if idle_elapsed >= idle_ns {
+        close_ws_session_timeout(conn_fd, ws, "Idle timeout", close_reply);
+        return false;
+    }
+    let ping_interval_ns = max(idle_ns / 2, 100000000);
+    if ws.send_pings_automatically && !ws.close_sent && !ws.close_received &&
+        idle_elapsed >= ping_interval_ns && core::sub_sat_u64(now_ns, timers.last_ping_ns) >= ping_interval_ns {
+        close_reply.clear();
+        send_ping(ws, "", close_reply);
+        if close_reply.len > 0 {
+            let _ = net::tcp_send(conn_fd, close_reply[..]);
+        }
+        timers.last_ping_ns = now_ns;
+    }
+    return true;
+}
+
+fn append_ws_session_rx_chunk<InBuf, OutBuf>(
+    conn_fd:     i64,
+    ws:          WebSocketSession&,
+    in_buf:      InBuf&,
+    chunk:       const u8[:],
+    recvd:       i64,
+    close_reply: OutBuf&,
+) -> bool {
+    let buf_cap = realtime_internal::ws_buf_cap(in_buf);
+    let max_pay_i64 = min(ws.max_payload_length, 0x7FFFFFFF) as i64;
+    let max_wire_cap = if max_pay_i64 > 0 { min(buf_cap, core::add_sat_i64(max_pay_i64, 65536)) } else { buf_cap };
+    guard in_buf.len <= max_wire_cap && recvd <= core::sub_sat_i64(max_wire_cap, in_buf.len) else {
+        close_reply.clear();
+        close(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "frame exceeds wire buffer capacity", close_reply);
+        ws.is_closed = true;
+        if close_reply.len > 0 {
+            let _ = net::tcp_send(conn_fd, close_reply[..]);
+        }
+        realtime_internal::ws_drain_and_close(conn_fd);
+        return false;
+    }
+    guard recvd > 0 && recvd <= chunk.len else {
+        net::tcp_close(conn_fd);
+        return false;
+    }
+    in_buf.append(chunk[..recvd]);
+    return true;
+}
+
 // Drives an upgraded RFC 6455 WebSocket session using caller-supplied wire and fragment buffers.
 fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
     conn_fd:  i64,
@@ -903,6 +993,8 @@ fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
     var chunk_buf:   u8[..65536] = [];
     var close_reply: u8[..256]   = [];
     var pmd = realtime_internal::WsPmdSessionState { .. };
+    let t0 = core::monotonic_now().as_nanos();
+    var timers = WsSessionTimerState { start_ns: t0, last_activity_ns: t0, last_ping_ns: t0 };
     loop {
         let consumed = realtime_internal::drain_ws_session_frames_pmd(
             conn_fd, ws, stage, in_buf[..], frag_buf, pmd, out_wire,
@@ -911,6 +1003,12 @@ fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
             return;
         }
         in_buf.compact_wire_buffer(consumed);
+        if consumed > 0 {
+            let act_ns = core::monotonic_now().as_nanos();
+            timers.last_activity_ns = act_ns;
+            timers.last_ping_ns = act_ns;
+        }
+        guard step_ws_session_timers(conn_fd, ws, timers, close_reply) else { return; }
         chunk_buf.clear();
         let recvd = net::tcp_recv(conn_fd, chunk_buf, 16384, 100);
         if recvd == -2 {
@@ -920,23 +1018,12 @@ fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
             net::tcp_close(conn_fd);
             return;
         }
-        let buf_cap = realtime_internal::ws_buf_cap(in_buf);
-        let max_pay_i64 = min(ws.max_payload_length, 0x7FFFFFFF) as i64;
-        let max_wire_cap = if max_pay_i64 > 0 { min(buf_cap, max_pay_i64 + 65536) } else { buf_cap };
-        guard in_buf.len <= max_wire_cap && recvd <= max_wire_cap - in_buf.len else {
-            close_reply.clear();
-            close(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "frame exceeds wire buffer capacity", close_reply);
-            if close_reply.len > 0 {
-                let _ = net::tcp_send(conn_fd, close_reply[..]);
-            }
-            realtime_internal::ws_drain_and_close(conn_fd);
+        let rx_ns = core::monotonic_now().as_nanos();
+        timers.last_activity_ns = rx_ns;
+        timers.last_ping_ns = rx_ns;
+        guard append_ws_session_rx_chunk(conn_fd, ws, in_buf, chunk_buf[..], recvd as i64, close_reply) else {
             return;
         }
-        guard recvd > 0 && recvd <= chunk_buf.len else {
-            net::tcp_close(conn_fd);
-            return;
-        }
-        in_buf.append(chunk_buf[..recvd]);
     }
 }
 
