@@ -303,7 +303,7 @@ fn slice_h2_headers_fragment(
         guard stream_id == 0 || dep_id != stream_id else { return "", false; }
         pad_offset = next_off;
     }
-    guard pad_offset <= pay_end else { return "", false; }
+    guard pad_offset >= 0 && pad_offset <= pay_end && pay_end <= payload.len else { return "", false; }
     return payload[pad_offset..pay_end], true;
 }
 
@@ -360,7 +360,7 @@ fn slice_h2_data_payload(payload: const u8[:], flags: u8) -> const u8[:], bool {
     guard payload.len > 0 else { return "", false; }
     let pad_len = payload[0] as i64;
     let data_end = core::sub_sat_i64(payload.len, pad_len);
-    guard 1 <= data_end && pad_len < payload.len else { return "", false; }
+    guard data_end >= 1 && data_end <= payload.len && pad_len < payload.len else { return "", false; }
     return payload[1..data_end], true;
 }
 

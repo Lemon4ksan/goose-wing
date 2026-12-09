@@ -95,30 +95,34 @@ const PSL_DAFSA_GRAPH: u8[920] = [
 //   PSL_DAFSA_GRAPH[0] = 0x1D, pos = 0, offset = 0
 //   returns: true, pos = 1, offset = 29
 fn dafsa_get_next_offset(pos: i64&, offset: i64&) -> bool {
-    guard pos >= 0 && pos < PSL_DAFSA_LEN else {
+    let p = pos;
+    guard p >= 0 && p < PSL_DAFSA_GRAPH.len else {
         return false;
     }
-    let b0 = PSL_DAFSA_GRAPH[pos];
+    let b0 = PSL_DAFSA_GRAPH[p];
     let offset_type = b0 & DAFSA_OFFSET_TYPE_MASK;
     var bytes_consumed: i64 = 1;
     var delta:          i64 = b0 & DAFSA_OFFSET_SINGLE_MASK;
 
     if offset_type == 0x60 {
-        guard core::add_sat_i64(pos, 2) < PSL_DAFSA_LEN else {
+        let p1 = p + 1;
+        let p2 = p + 2;
+        guard p1 >= 0 && p2 >= 0 && p1 < PSL_DAFSA_GRAPH.len && p2 < PSL_DAFSA_GRAPH.len else {
             return false;
         }
         let b0_low: u64 = b0 & DAFSA_OFFSET_LOW_MASK;
-        let b1:     u64 = PSL_DAFSA_GRAPH[core::add_sat_i64(pos, 1)];
-        let b2:     u64 = PSL_DAFSA_GRAPH[core::add_sat_i64(pos, 2)];
+        let b1:     u64 = PSL_DAFSA_GRAPH[p1];
+        let b2:     u64 = PSL_DAFSA_GRAPH[p2];
         let hi_mid = core::add_sat_u64(core::mul_sat_u64(b0_low, 65536), core::mul_sat_u64(b1, 256));
         delta = core::add_sat_u64(hi_mid, b2) as i64;
         bytes_consumed = 3;
     } else if offset_type == 0x40 {
-        guard core::add_sat_i64(pos, 1) < PSL_DAFSA_LEN else {
+        let p1 = p + 1;
+        guard p1 >= 0 && p1 < PSL_DAFSA_GRAPH.len else {
             return false;
         }
         let b0_low: u64 = b0 & DAFSA_OFFSET_LOW_MASK;
-        let b1:     u64 = PSL_DAFSA_GRAPH[core::add_sat_i64(pos, 1)];
+        let b1:     u64 = PSL_DAFSA_GRAPH[p1];
         delta = core::add_sat_u64(core::mul_sat_u64(b0_low, 256), b1) as i64;
         bytes_consumed = 2;
     }
@@ -126,7 +130,7 @@ fn dafsa_get_next_offset(pos: i64&, offset: i64&) -> bool {
     let next_pos = if (b0 & DAFSA_END_BIT) != 0 {
         PSL_DAFSA_LEN
     } else {
-        core::add_sat_i64(pos, bytes_consumed)
+        p + bytes_consumed
     };
     let next_offset = core::add_sat_i64(offset, delta);
     guard next_offset >= 0 && next_offset < PSL_DAFSA_LEN else {
@@ -165,25 +169,28 @@ fn dafsa_is_match(key_byte: u8, mb_mode: bool&, node_char: u8) -> bool {
 //   key = "co.uk", key_idx = 0, node_pos = 109 ('o', 'r' | 0x80)
 //   returns: true (when prefix matches up to terminal byte)
 fn dafsa_consume_prefix_label(key: const u8[:], key_idx: i64&, node_pos: i64&, mb_mode: bool&) -> bool {
-    while node_pos >= 0 && node_pos < PSL_DAFSA_LEN {
-        let b = PSL_DAFSA_GRAPH[node_pos];
+    loop {
+        let np = node_pos;
+        guard np >= 0 && np < PSL_DAFSA_GRAPH.len else { break; }
+        let b = PSL_DAFSA_GRAPH[np];
         if !mb_mode && b == DAFSA_KEY_MIN_CHAR {
             mb_mode = true;
-            node_pos += 1;
+            node_pos = np + 1;
             continue;
         }
         if b < DAFSA_KEY_MIN_CHAR || b >= DAFSA_KEY_MAX_CHAR {
             return true;
         }
-        guard key_idx >= 0 && key_idx < key.len else {
+        let ki = key_idx;
+        guard ki >= 0 && ki < key.len else {
             return false;
         }
-        let kb = key[key_idx];
+        let kb = key[ki];
         guard dafsa_is_match(kb, mb_mode, b) else {
             return false;
         }
-        key_idx += 1;
-        node_pos += 1;
+        key_idx = ki + 1;
+        node_pos = np + 1;
     }
     return false;
 }
@@ -201,10 +208,14 @@ fn dafsa_eval_node_terminal(
     node_pos: i64&,
     mb_mode:  bool&,
 ) -> i32, i32 {
-    guard dafsa_consume_prefix_label(key, key_idx, node_pos, mb_mode) && node_pos < PSL_DAFSA_LEN else {
+    guard dafsa_consume_prefix_label(key, key_idx, node_pos, mb_mode) else {
         return 0, 0;
     }
-    let term = PSL_DAFSA_GRAPH[node_pos];
+    let np = node_pos;
+    guard np >= 0 && np < PSL_DAFSA_GRAPH.len else {
+        return 0, 0;
+    }
+    let term = PSL_DAFSA_GRAPH[np];
     if !mb_mode && term >= DAFSA_RETURN_MIN && term <= DAFSA_RETURN_MAX {
         guard key_idx == key.len else {
             return 0, 0;
@@ -212,16 +223,17 @@ fn dafsa_eval_node_terminal(
         let v: i32 = term & DAFSA_RETURN_VAL_MASK;
         return 1, v;
     }
-    guard term >= DAFSA_END_CHAR_MIN && key_idx < key.len else {
+    let ki = key_idx;
+    guard term >= DAFSA_END_CHAR_MIN && ki >= 0 && ki < key.len else {
         return 0, 0;
     }
-    let kb = key[key_idx];
+    let kb = key[ki];
     let term_char = if mb_mode { term } else { term & DAFSA_CHAR_MASK };
     guard dafsa_is_match(kb, mb_mode, term_char) else {
         return 0, 0;
     }
-    key_idx = core::add_sat_i64(key_idx, 1);
-    node_pos = core::add_sat_i64(node_pos, 1);
+    key_idx = ki + 1;
+    node_pos = np + 1;
     return 2, 0;
 }
 
@@ -280,18 +292,24 @@ fn dafsa_resolve_rule_flags(
     prev_dot: i64,
     flags:    i32,
 ) -> const u8[:], bool, bool {
+    guard idx >= 0 && idx <= norm.len else {
+        return "", false, false;
+    }
     let candidate = norm[idx..norm.len];
     let is_icann = (flags & PSL_DAFSA_FLAG_PRIVATE) == 0;
     let is_exception = (flags & PSL_DAFSA_FLAG_EXCEPTION) != 0;
     if is_exception {
         let next_start = core::add_sat_i64(dafsa_scan_to_next_dot(norm, idx), 1);
-        if next_start < norm.len {
+        if next_start >= 0 && next_start <= norm.len {
             return norm[next_start..norm.len], is_icann, true;
         }
         return candidate, is_icann, true;
     }
     if (flags & PSL_DAFSA_FLAG_WILDCARD) != 0 && idx > 0 {
         let wild_start = core::add_sat_i64(prev_dot, 1);
+        guard wild_start >= 0 && wild_start <= norm.len else {
+            return candidate, is_icann, false;
+        }
         return norm[wild_start..norm.len], is_icann, false;
     }
     return candidate, is_icann, false;

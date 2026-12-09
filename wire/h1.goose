@@ -464,7 +464,7 @@ fn decode_h1_response_head(
     };
 
     let crlfcrlf_off = core::fast_find_crlfcrlf(raw);
-    guard crlfcrlf_off >= 0 else {
+    guard crlfcrlf_off >= 0 && crlfcrlf_off <= raw.len else {
         return 0, http::HeaderParseError.Incomplete;
     }
     let head_no_end = raw[..crlfcrlf_off];

@@ -32,6 +32,7 @@ fn error(code: StatusCode, message: const u8[:]) -> Status {
         message: [],
     };
     let take_len = min(message.len, status.message.cap);
+    guard take_len >= 0 && take_len <= message.len else { return status; }
     let _ = status.message.try_set(message[..take_len]);
     return status;
 }

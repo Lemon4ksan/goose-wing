@@ -58,7 +58,10 @@ fn wing_rfc_internal::validate_and_lowercase_psl_domain(domain: const u8[:]) -> 
         }
         return out, true;
     }
-    let last_idx = core::sub_sat_i64(domain.len, 1);
+    let last_idx = domain.len - 1;
+    guard last_idx >= 0 && last_idx < domain.len else {
+        return out, false;
+    }
     guard domain[0] != 0x2E && domain[last_idx] != 0x2E else {
         return out, false;
     }
@@ -122,8 +125,9 @@ fn wing_rfc_internal::psl_find_fallback_multi_label_suffix(
             found = true;
         }
     }
-    guard found && best_len <= norm.len else { return norm[0..0], false, false; }
-    let start = core::sub_sat_i64(norm.len, best_len);
+    guard found && best_len >= 0 && best_len <= norm.len else { return norm[0..0], false, false; }
+    let start = norm.len - best_len;
+    guard start >= 0 && start <= norm.len else { return norm[0..0], false, false; }
     return norm[start..], true, best_icann;
 }
 

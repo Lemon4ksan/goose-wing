@@ -118,8 +118,14 @@ fn build_http_request(
     let _ = out_req.method.try_set("POST");
 
     let _ = out_req.url.try_set(base_url);
-    let last_idx = core::sub_sat_i64(out_req.url.len, 1);
-    if out_req.url.len == 0 || out_req.url[last_idx] != '/' {
+    let need_slash = block {
+        let u = out_req.url[..];
+        guard u.len > 0 else { break true; }
+        let last_idx = u.len - 1;
+        guard last_idx >= 0 && last_idx < u.len else { break true; }
+        break u[last_idx] != '/';
+    };
+    if need_slash {
         let _ = out_req.url.try_push('/');
     }
     let _ = out_req.url.try_append(cfg.service[..]);
@@ -292,8 +298,10 @@ fn unary_call(
         } else {
             out_resp.status = StatusCode.Unavailable;
         }
-        let take_err = min(err.message.len, out_resp.message.cap);
-        let _ = out_resp.message.try_set(err.message[..take_err]);
+        let err_msg = err.message[..];
+        let take_err = min(err_msg.len, out_resp.message.cap);
+        guard take_err >= 0 && take_err <= err_msg.len else { return false; }
+        let _ = out_resp.message.try_set(err_msg[..take_err]);
         return false;
     }
 

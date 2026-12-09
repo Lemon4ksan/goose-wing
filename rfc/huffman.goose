@@ -161,13 +161,17 @@ fn huff_decode_bytes<B>(src: const u8[:], out: B&) -> bool {
         return true;
     }
     let start_len = out.len;
-    if start_len >= out.cap {
+    if start_len < 0 || start_len >= out.cap {
         return false;
     }
     let avail = core::sub_sat_i64(out.cap, start_len);
     let max_out = core::add_sat_i64(src.len, src.len);
     let probe = min(avail, max_out);
     out.resize(core::add_sat_i64(start_len, probe), 0);
+    guard start_len >= 0 && start_len <= out.len else {
+        out.resize(start_len);
+        return false;
+    }
     let n = huff_decode_packed(src, out[start_len..]);
     if n < 0 {
         out.resize(start_len);
@@ -194,6 +198,10 @@ fn huff_decode_bytes(src: const u8[:], out: u8[>..]&) -> bool {
         return false;
     }
     out.resize(target_len, 0);
+    guard start_len >= 0 && start_len <= out.len else {
+        out.resize(start_len);
+        return false;
+    }
     let n = huff_decode_packed(src, out[start_len..]);
     if n < 0 {
         out.resize(start_len);

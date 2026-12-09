@@ -112,9 +112,11 @@ fn decode_hpack_int_multibyte(src: const u8[:], offset: u64&, initial_offset: u6
     defer if !committed { offset = initial_offset; };
     var val = max_prefix;
     var m: i64 = 0;
-    guard offset <= (src.len as u64) else { return 0, false; }
+    guard offset <= 0x7FFFFFFFFFFFFFFF else { return 0, false; }
     let cur = offset as i64;
+    guard cur >= 0 && cur <= src.len else { return 0, false; }
     for i in cur..src.len {
+        guard i >= 0 && i < src.len else { break; }
         let nb = src[i];
         offset = (i + 1) as u64;
         let term = ((nb & 0x7F) as u64) << (m as u64);
@@ -138,12 +140,14 @@ fn decode_hpack_int_multibyte(src: const u8[:], offset: u64&, initial_offset: u6
 fn hpack_decode_int(src: const u8[:], offset: u64&, prefix_bits: u8) -> u64, bool {
     let initial_offset = offset;
     guard prefix_bits >= 1 && prefix_bits <= 8 else { return 0, false; }
-    guard offset < (src.len as u64) else { return 0, false; }
+    guard initial_offset <= 0x7FFFFFFFFFFFFFFF else { return 0, false; }
+    let off_i64 = initial_offset as i64;
+    guard off_i64 >= 0 && off_i64 < src.len else { return 0, false; }
 
     let max_prefix = hpack_prefix_mask(prefix_bits);
     let mask = max_prefix as u8;
-    let b = src[offset];
-    offset += 1;
+    let b = src[off_i64];
+    offset = initial_offset + 1;
 
     let val = (b & mask) as u64;
     guard val == max_prefix else { return val, true; }
@@ -160,14 +164,21 @@ fn hpack_decode_string<B>(src: const u8[:], offset: u64&, out: B&) -> bool {
     let initial_offset = offset;
     var committed = false;
     defer if !committed { offset = initial_offset; };
-    guard offset < (src.len as u64) else { return false; }
-    let is_huffman = (src[offset] & 0x80) != 0;
+    guard initial_offset <= 0x7FFFFFFFFFFFFFFF else { return false; }
+    let off_i64 = initial_offset as i64;
+    guard off_i64 >= 0 && off_i64 < src.len else { return false; }
+    let is_huffman = (src[off_i64] & 0x80) != 0;
 
     let str_len, len_ok = hpack_decode_int(src, offset, 7);
+    guard len_ok && offset <= (src.len as u64) else { return false; }
     let rem = (src.len as u64) - offset;
-    guard len_ok && str_len <= rem else { return false; }
+    guard str_len <= rem else { return false; }
     let end = offset + str_len;
-    let raw_slice = src[offset..end];
+    guard offset <= 0x7FFFFFFFFFFFFFFF && end <= 0x7FFFFFFFFFFFFFFF else { return false; }
+    let slice_start = offset as i64;
+    let slice_end = end as i64;
+    guard slice_start >= 0 && slice_start <= slice_end && slice_end <= src.len else { return false; }
+    let raw_slice = src[slice_start..slice_end];
     if is_huffman {
         guard rfc::huff_decode_bytes(raw_slice, out) else { return false; }
     } else {

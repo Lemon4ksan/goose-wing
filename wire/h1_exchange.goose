@@ -168,17 +168,21 @@ fn strip_conflicting_content_length_spill(resp: Response&, arena: http::Overflow
 //   hb = "Host: a\r\nContent-Length: 0", offset = 0
 //   returns: "Host: a", ok = true, offset = 9
 fn split_next_strict_crlf_line(hb: const u8[:], offset: i64&) -> const u8[:], bool {
-    let rem = hb[offset..];
+    let start = offset;
+    guard start >= 0 && start <= hb.len else { return "", false; }
+    let rem = hb[start..];
     let rel_nl = rem.index_of_byte('\n');
     if rel_nl < 0 {
         offset = hb.len;
         guard rem.len > 0 && !rem.contains_byte('\r') else { return "", false; }
         return rem, true;
     }
-    let cr_idx = core::sub_sat_i64(rel_nl, 1);
-    guard rel_nl >= 2 && rem[cr_idx] == '\r' else { return "", false; }
+    guard rel_nl >= 2 && rel_nl < rem.len else { return "", false; }
+    let cr_idx = rel_nl - 1;
+    guard cr_idx >= 0 && cr_idx < rem.len else { return "", false; }
+    guard rem[cr_idx] == '\r' else { return "", false; }
     let line = rem[..cr_idx];
-    offset = core::add_sat_i64(offset, core::add_sat_i64(rel_nl, 1));
+    offset = start + rel_nl + 1;
     guard !line.contains_byte('\r') else { return "", false; }
     return line, true;
 }
@@ -194,23 +198,21 @@ fn parse_h1_header_block(
     resp.presence_mask = 0;
     resp.had_te_cl_conflict = false;
 
-    let hb = if core::ends_with(header_bytes, "\r\n") { header_bytes[..^2] } else { header_bytes };
+    let trimmed_hb, has_crlf = header_bytes.strip_suffix("\r\n");
+    let hb = if has_crlf { trimmed_hb } else { header_bytes };
     let hb_len = hb.len;
     var offset: i64 = 0;
     while offset < hb_len {
         let line, line_ok = split_next_strict_crlf_line(hb, offset);
         guard line_ok else { return false; }
         let col = line.index_of_byte(':');
-        guard col > 0 else { return false; }
+        guard col > 0 && col < line.len else { return false; }
+        let val_start = col + 1;
+        guard val_start >= 0 && val_start <= line.len else { return false; }
 
         let hname = line[..col];
-        let raw_val = line[(col + 1)..];
-        let v_lead = raw_val.trim_lws_start();
-        let v_trim = v_lead.trim_lws_end();
-        let lead_spaces = raw_val.len - v_lead.len;
-        let v_start = col + 1 + lead_spaces;
-        let v_len = v_trim.len;
-        let hval = line[v_start..(v_start + v_len)];
+        let raw_val = line[val_start..];
+        let hval = raw_val.trim_lws();
 
         guard http::is_valid_header_name(hname) && http::is_valid_header_value(hval) else { return false; }
         if hname.eq_ascii_fold("content-length") {
@@ -242,23 +244,21 @@ fn parse_h1_header_block_spill(
     resp.presence_mask = 0;
     resp.had_te_cl_conflict = false;
 
-    let hb = if core::ends_with(header_bytes, "\r\n") { header_bytes[..^2] } else { header_bytes };
+    let trimmed_hb, has_crlf = header_bytes.strip_suffix("\r\n");
+    let hb = if has_crlf { trimmed_hb } else { header_bytes };
     let hb_len = hb.len;
     var offset: i64 = 0;
     while offset < hb_len {
         let line, line_ok = split_next_strict_crlf_line(hb, offset);
         guard line_ok else { return false; }
         let col = line.index_of_byte(':');
-        guard col > 0 else { return false; }
+        guard col > 0 && col < line.len else { return false; }
+        let val_start = col + 1;
+        guard val_start >= 0 && val_start <= line.len else { return false; }
 
         let hname = line[..col];
-        let raw_val = line[(col + 1)..];
-        let v_lead = raw_val.trim_lws_start();
-        let v_trim = v_lead.trim_lws_end();
-        let lead_spaces = raw_val.len - v_lead.len;
-        let v_start = col + 1 + lead_spaces;
-        let v_len = v_trim.len;
-        let hval = line[v_start..(v_start + v_len)];
+        let raw_val = line[val_start..];
+        let hval = raw_val.trim_lws();
 
         guard http::is_valid_header_name(hname) && http::is_valid_header_value(hval) else { return false; }
         if hname.eq_ascii_fold("content-length") {
@@ -387,7 +387,9 @@ fn pump_h1_fixed_body(
         }
         let chunk_cap: u64 = 4096;
         let to_read_u64 = min(bytes_left, chunk_cap);
+        guard to_read_u64 <= 0x7FFFFFFFFFFFFFFF else { return false; }
         let to_read = to_read_u64 as i64;
+        guard to_read >= 0 && to_read <= raw_chunk.len else { return false; }
         let recvd = conn.transport.recv_slice(raw_chunk[..to_read], step_tmo);
         guard recvd > 0 && recvd <= to_read else { return false; }
         guard append_response_body_bounded(resp, raw_chunk[..recvd], eff_max) else { return false; }
@@ -404,6 +406,7 @@ inline fn record_chunk_trailers(
     trailer_buf:     u8[..4096]&,
 ) -> bool {
     guard is_trailer_mode && consumed > 0 else { return true; }
+    guard consumed >= 0 && consumed <= remaining.len else { return false; }
     return trailer_buf.try_append(remaining[..consumed]);
 }
 
@@ -418,17 +421,20 @@ fn feed_chunk_slice(
     let eff_max = resolve_max_body_bytes(max_body_bytes);
     out_cursor = 0;
     for _ in buf.len {
-        guard out_cursor >= 0 && out_cursor < buf.len else { break; }
+        let cur = out_cursor;
+        guard cur >= 0 && cur < buf.len else { break; }
         let is_tr = (dec.state & 0x1000000000000000) != 0;
-        let remaining = buf[out_cursor..];
+        let remaining = buf[cur..];
         let st, consumed, chunk = http_internal::chunk_fsm_feed(dec, remaining);
+        let tr_start = dec.last_trailer_start;
         if is_tr {
             guard record_chunk_trailers(true, consumed, remaining, trailer_buf) else { return true, false; }
-        } else if dec.last_trailer_start >= 0 && dec.last_trailer_start < consumed && consumed <= remaining.len {
-            let tr_slice = remaining[dec.last_trailer_start..consumed];
+        } else if tr_start >= 0 && tr_start < consumed && consumed <= remaining.len {
+            guard tr_start >= 0 && tr_start <= consumed && consumed <= remaining.len else { return true, false; }
+            let tr_slice = remaining[tr_start..consumed];
             guard record_chunk_trailers(true, tr_slice.len, tr_slice, trailer_buf) else { return true, false; }
         }
-        out_cursor += consumed;
+        out_cursor = cur + consumed;
         guard append_response_body_bounded(resp, chunk, eff_max) else { return true, false; }
         if st == http_internal::ChunkFsmStatus.Complete {
             if trailer_buf.len > 0 {
@@ -461,8 +467,10 @@ fn pump_h1_chunked_body(
     if leftover.len > 0 {
         let done, ok = feed_chunk_slice(dec, leftover, resp, trailer_buf, consumed_cur, eff_max);
         if done {
-            if ok && consumed_cur < leftover.len {
-                guard conn.rx_buf.try_append(leftover[consumed_cur..]) else { return false; }
+            let rem_off = consumed_cur;
+            if ok && rem_off < leftover.len {
+                guard rem_off >= 0 && rem_off <= leftover.len else { return false; }
+                guard conn.rx_buf.try_append(leftover[rem_off..]) else { return false; }
             }
             return ok;
         }
@@ -476,11 +484,13 @@ fn pump_h1_chunked_body(
             return false;
         }
         let recvd = conn.transport.recv_slice(wire_buf[..], step_tmo);
-        guard recvd > 0 else { return false; }
+        guard recvd > 0 && recvd <= wire_buf.len else { return false; }
         let done, ok = feed_chunk_slice(dec, wire_buf[..recvd], resp, trailer_buf, consumed_cur, eff_max);
         if done {
-            if ok && consumed_cur < recvd {
-                guard conn.rx_buf.try_append(wire_buf[consumed_cur..recvd]) else { return false; }
+            let rem_off = consumed_cur;
+            if ok && rem_off < recvd {
+                guard rem_off >= 0 && rem_off <= recvd && recvd <= wire_buf.len else { return false; }
+                guard conn.rx_buf.try_append(wire_buf[rem_off..recvd]) else { return false; }
             }
             return ok;
         }
@@ -535,9 +545,11 @@ inline fn feed_h1_header_guard(
     hdr_end_idx:  i64,
     now_ns:       i64,
 ) -> bool {
-    let inspect_end = if hdr_end_idx >= 0 { hdr_end_idx + 4 } else { rx_buf.len };
+    let inspect_end = if hdr_end_idx >= 0 { core::add_sat_i64(hdr_end_idx, 4) } else { rx_buf.len };
     guard inspect_end > from_idx else { return true; }
-    return net::feed_header_bytes(guard_reader, rx_buf[from_idx..inspect_end], now_ns) == net::SlowlorisViolation.None;
+    guard from_idx >= 0 && from_idx <= inspect_end && inspect_end <= rx_buf.len else { return false; }
+    let fed = rx_buf[from_idx..inspect_end];
+    return net::feed_header_bytes(guard_reader, fed, now_ns) == net::SlowlorisViolation.None;
 }
 
 fn read_response_headers_into<B>(conn: net::PooledConnection&, dst: B&, timeout_ms: u32) -> i64, bool {
@@ -556,7 +568,7 @@ fn read_response_headers_into<B>(conn: net::PooledConnection&, dst: B&, timeout_
     while hdr_end_idx < 0 {
         let prev_len = dst.len;
         let recvd = conn.transport.recv_slice(raw_recv[..], timeout_ms);
-        guard recvd > 0 else { return 0, false; }
+        guard recvd > 0 && recvd <= raw_recv.len else { return 0, false; }
         guard dst.try_append(raw_recv[..recvd]) else { return 0, false; }
         hdr_end_idx = core::fast_find_crlfcrlf(dst[..]);
         let now_ns = (core::as_nanos(core::monotonic_now()) & 0x7FFFFFFFFFFFFFFF) as i64;
@@ -589,6 +601,7 @@ fn pump_cl_body(
     }
 
     let init_bytes = min(leftover.len, cl_val as i64);
+    guard init_bytes >= 0 && init_bytes <= leftover.len else { return false; }
     if init_bytes > 0 {
         resp.body.append(leftover[..init_bytes]);
     }
@@ -956,7 +969,7 @@ fn execute_h1_exchange(
 
     for interim_step in 6 {
         let hdr_end_idx, ok_hdr = read_response_headers_into(conn, hdr_buf, timeout_ms);
-        guard ok_hdr && hdr_end_idx >= 0 else { return false, false; }
+        guard ok_hdr && hdr_end_idx >= 0 && hdr_end_idx <= hdr_buf.len else { return false, false; }
 
         guard parse_response_headers(hdr_buf[..hdr_end_idx], resp) else { return false, false; }
         let leftover_start = hdr_end_idx + 4;
@@ -976,6 +989,7 @@ fn execute_h1_exchange(
             continue;
         }
 
+        guard leftover_start >= 0 && leftover_start <= hdr_buf.len else { return false, false; }
         return pump_response_body(conn, req, resp, hdr_buf[leftover_start..], timeout_ms, max_body_bytes);
     }
     return false, false;
@@ -1004,7 +1018,7 @@ fn execute_h1_exchange_spill(
 
     for interim_step in 6 {
         let hdr_end_idx, ok_hdr = read_response_headers_into(conn, hdr_buf, timeout_ms);
-        guard ok_hdr && hdr_end_idx >= 0 else { return false, false; }
+        guard ok_hdr && hdr_end_idx >= 0 && hdr_end_idx <= hdr_buf.len else { return false, false; }
 
         guard parse_response_headers_spill(hdr_buf[..hdr_end_idx], resp, arena) else { return false, false; }
         let leftover_start = hdr_end_idx + 4;
@@ -1022,6 +1036,7 @@ fn execute_h1_exchange_spill(
             continue;
         }
 
+        guard leftover_start >= 0 && leftover_start <= hdr_buf.len else { return false, false; }
         return pump_response_body_spill(conn, req, resp, hdr_buf[leftover_start..], timeout_ms, max_body_bytes, arena);
     }
     return false, false;
