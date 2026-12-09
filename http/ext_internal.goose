@@ -430,7 +430,7 @@ fn find_casper_key_slot(set: const http::CasperSet&, key: u64) -> i64, bool {
     return lo, false;
 }
 
-fn append_casper_bit<B>(out: B&, cur_byte: u64&, bit_pos: u64&, bit: u64) -> bool {
+fn append_casper_bit<B>(out: B&, cur_byte: i64&, bit_pos: i64&, bit: i64) -> bool {
     cur_byte = ((cur_byte << 1) | (bit & 1)) & 0xFF;
     bit_pos += 1;
     if bit_pos == 8 {
@@ -441,9 +441,9 @@ fn append_casper_bit<B>(out: B&, cur_byte: u64&, bit_pos: u64&, bit: u64) -> boo
     return true;
 }
 
-fn read_casper_bit(raw: const u8[:], byte_idx: i64&, bit_pos: u64&) -> i32 {
-    guard byte_idx < raw.len else { return -1; }
-    let bit = ((raw[byte_idx] as u64) >> ((7 - bit_pos) & 7)) & 1;
+fn read_casper_bit(raw: const u8[:], byte_idx: i64&, bit_pos: i64&) -> i32 {
+    guard byte_idx >= 0 && byte_idx < raw.len else { return -1; }
+    let bit = ((raw[byte_idx] as i64) >> ((7 - bit_pos) & 7)) & 1;
     bit_pos += 1;
     if bit_pos == 8 {
         bit_pos = 0;
@@ -459,11 +459,11 @@ fn read_casper_bit(raw: const u8[:], byte_idx: i64&, bit_pos: u64&) -> i32 {
 //   returns: delta = 16, has_val = true, valid = true, byte_idx = 0, bit_pos = 7
 fn decode_casper_golomb_step(
     raw:      const u8[:],
-    rem_bits: u64,
+    rem_bits: i64,
     byte_idx: i64&,
-    bit_pos:  u64&,
+    bit_pos:  i64&,
 ) -> u64, bool, bool {
-    var q: u64 = 0;
+    var q: i64 = 0;
     var got_zero = false;
     let total = raw.len;
     while byte_idx < total {
@@ -477,14 +477,15 @@ fn decode_casper_golomb_step(
         guard q <= 512 else { return 0, false, false; }
     }
     guard got_zero else { return 0, false, true; }
-    var r: u64 = 0;
-    let r_count = min(rem_bits, 63) as i64;
+    var r: i64 = 0;
+    let shift_bits = rem_bits & 63;
+    let r_count = min(rem_bits, 63);
     for _ in r_count {
         let rb = read_casper_bit(raw, byte_idx, bit_pos);
         guard rb >= 0 else { return 0, false, true; }
-        r = (r << 1) | (rb as u64);
+        r = (r << 1) | rb;
     }
-    return (q << (rem_bits & 63)) + r, true, true;
+    return ((q as u64) << (shift_bits as u64)) + (r as u64), true, true;
 }
 
 // ---- http/targeted_cache.goose internal helpers ----

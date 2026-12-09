@@ -44,7 +44,7 @@ fn parse_link_header<E>(raw: const u8[:], out_links: E&) -> bool {
     var committed = false;
     defer if !committed { out_links.clear(); };
     var rem = raw;
-    while rem.len > 0 {
+    loop {
         rem = rem.trim_start_bytes(" \t,");
         guard rem.len > 0 else { break; }
 
@@ -139,15 +139,14 @@ fn casper_lookup_and_insert(set: CasperSet&, path: const u8[:], etag: const u8[:
 //   returns: true, out_cookie populated with Base64URL Golomb-Rice bitstream
 fn encode_casper_cookie<B>(set: const CasperSet&, out_cookie: B&) -> bool {
     var raw_bits: u8[..256] = [];
-    var cur_byte: u64       = 0;
-    var bit_pos:  u64       = 0;
+    var cur_byte: i64       = 0;
+    var bit_pos:  i64       = 0;
     let rem_bits = min(set.remainder_bits as i64, 16);
     guard rem_bits > 0 else { return false; }
     let r_mask: u64 = 0xFFFFFFFFFFFFFFFF >> ((64 - rem_bits) as u64);
-    var prev: u64 = 0;
-    for k in set.keys {
+    for k, k_idx in set.keys {
+        let prev: u64 = if k_idx > 0 && k_idx <= set.keys.len { set.keys[k_idx - 1] } else { 0 };
         let delta = if k >= prev { k - prev } else { 0 };
-        prev = k;
         let q = delta >> (rem_bits as u64);
         let r = delta & r_mask;
         guard q <= 512 else { return false; }
@@ -158,7 +157,7 @@ fn encode_casper_cookie<B>(set: const CasperSet&, out_cookie: B&) -> bool {
         var b_idx = rem_bits;
         while b_idx > 0 {
             b_idx -= 1;
-            let bit = (r >> (b_idx as u64)) & 1;
+            let bit = ((r >> (b_idx as u64)) & 1) as i64;
             guard http_internal::append_casper_bit(raw_bits, cur_byte, bit_pos, bit) else { return false; }
         }
     }
@@ -183,19 +182,24 @@ fn decode_casper_cookie(cookie: const u8[:], set: CasperSet&) -> bool {
     defer if !committed { set.keys.clear(); };
     var raw_bits: u8[..256] = [];
     guard core::base64url_decode(cookie, raw_bits) else { return false; }
-    let rem_bits = min(set.remainder_bits as u64, 16);
+    let rem_bits = min(set.remainder_bits as i64, 16);
     guard rem_bits > 0 else { return false; }
     var byte_idx: i64 = 0;
-    var bit_pos:  u64 = 0;
-    var cur_key:  u64 = 0;
-    while byte_idx < raw_bits.len {
+    var bit_pos:  i64 = 0;
+    let total_bytes = raw_bits.len;
+    while byte_idx < total_bytes {
         let delta, has_val, valid = http_internal::decode_casper_golomb_step(
             raw_bits[..], rem_bits, byte_idx, bit_pos,
         );
         guard valid else { return false; }
         guard has_val else { break; }
-        cur_key = core::add_sat_u64(cur_key, delta);
-        guard set.keys.try_push(cur_key) else { return false; }
+        let prev_key: u64 = if set.keys.len > 0 { set.keys[set.keys.len - 1] } else { 0 };
+        let next_key = if delta <= (0xFFFFFFFFFFFFFFFF - prev_key) {
+            prev_key + delta
+        } else {
+            0xFFFFFFFFFFFFFFFF
+        };
+        guard set.keys.try_push(next_key) else { return false; }
     }
     committed = true;
     return true;

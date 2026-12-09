@@ -139,7 +139,8 @@ fn find_next_boundary_delim(
     shift_table: const u16[256]&,
 ) -> i64 {
     var search_pos = cursor;
-    while search_pos < body.len {
+    let body_len = body.len;
+    while search_pos < body_len {
         let found = http::bmh_find(body, part_delim[..], shift_table, search_pos);
         if found < 0 {
             return -1;
@@ -450,9 +451,10 @@ fn parse_range_spec_list(
     var empty_elements: i32 = 0;
     let max_empty: i32 = 16;
 
-    while cursor <= spec_list.len {
+    let spec_len = spec_list.len;
+    while cursor <= spec_len {
         var comma_pos = cursor;
-        while comma_pos < spec_list.len && spec_list[comma_pos] != ',' {
+        while comma_pos < spec_len && spec_list[comma_pos] != ',' {
             comma_pos++;
         }
 

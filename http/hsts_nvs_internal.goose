@@ -480,7 +480,9 @@ fn parse_nvs_inner_list(
     cursor += 1; // skip '('
     var closed = false;
     var item_count: i64 = 0;
-    while cursor >= 0 && cursor < raw.len {
+    let raw_len = raw.len;
+    while cursor >= 0 && cursor < raw_len {
+        guard cursor < raw.len else { break; }
         cursor = sf_skip_sp(raw, cursor);
         if cursor >= 0 && cursor < raw.len && raw[cursor] == ')' {
             cursor += 1;
@@ -627,7 +629,9 @@ fn try_decode_nvs_pct_octet(raw: const u8[:], i: i64) -> u8, i64 {
 fn decode_nvs_query_key(raw: const u8[:], out: u8[..128]&) -> bool {
     out.clear();
     var i: i64 = 0;
-    while i >= 0 && i < raw.len {
+    let raw_len = raw.len;
+    while i >= 0 && i < raw_len {
+        guard i < raw.len else { break; }
         let b = raw[i];
         var dec:  u8  = 0;
         var next: i64 = i + 1;

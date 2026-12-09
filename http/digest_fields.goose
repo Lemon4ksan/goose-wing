@@ -333,7 +333,8 @@ fn pump_chunk_fsm<Sink, B>(
 ) -> http_internal::ChunkFsmStatus, i64 {
     var total_consumed: i64 = 0;
     var cursor:         i64 = 0;
-    while cursor < wire.len {
+    let wire_len = wire.len;
+    while cursor < wire_len {
         let st, consumed, chunk = http_internal::chunk_fsm_feed(dec, wire[cursor..]);
         guard consumed >= 0 && consumed <= wire.len - cursor else {
             return http_internal::ChunkFsmStatus.Error, total_consumed;
@@ -360,7 +361,8 @@ fn pump_chunk_fsm_streaming<F>(
 ) -> http_internal::ChunkFsmStatus, i64 {
     var total_consumed: i64 = 0;
     var cursor:         i64 = 0;
-    while cursor < wire.len {
+    let wire_len = wire.len;
+    while cursor < wire_len {
         let st, consumed, chunk = http_internal::chunk_fsm_feed(dec, wire[cursor..]);
         guard consumed >= 0 && consumed <= wire.len - cursor else {
             return http_internal::ChunkFsmStatus.Error, total_consumed;

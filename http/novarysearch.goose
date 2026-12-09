@@ -52,7 +52,8 @@ fn parse_no_vary_search(raw: const u8[:]) -> NoVarySearch, bool {
         return state.nvs, true;
     }
 
-    while cursor < raw.len {
+    let raw_len = raw.len;
+    while cursor < raw_len {
         guard http_internal::parse_nvs_dict_member(raw, cursor, state) else {
             return NoVarySearch { .. }, false;
         }

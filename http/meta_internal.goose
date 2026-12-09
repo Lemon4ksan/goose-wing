@@ -461,7 +461,8 @@ fn read_status_target_name(raw: const u8[:], idx: i64&) -> const u8[:], bool {
         return read_quoted_status_val(raw, idx);
     }
     let start = pos;
-    while pos < raw.len {
+    let raw_len = raw.len;
+    while pos < raw_len {
         let b = raw[pos];
         if b == ';' || b == ',' || b == ' ' || b == '\t' {
             break;
@@ -486,7 +487,8 @@ fn read_status_param_name(raw: const u8[:], idx: i64&) -> const u8[:], bool {
     var pos = idx;
     guard pos >= 0 && pos <= raw.len else { return raw[..0], false; }
     let start = pos;
-    while pos < raw.len {
+    let raw_len = raw.len;
+    while pos < raw_len {
         let b = raw[pos];
         if b == '=' || b == ';' || b == ',' || b == ' ' || b == '\t' {
             break;
@@ -513,7 +515,8 @@ fn read_quoted_status_val(raw: const u8[:], idx: i64&) -> const u8[:], bool {
     var p = start_idx + 1; // skip opening quote
     let v_start = p;
     var escaped = false;
-    while p < raw.len {
+    let raw_len = raw.len;
+    while p < raw_len {
         let b = raw[p];
         if b < 0x20 || b == 0x7F {
             idx = start_idx;
@@ -549,7 +552,8 @@ fn read_quoted_status_val(raw: const u8[:], idx: i64&) -> const u8[:], bool {
 //   returns: "120", ok = true, idx becomes 3
 fn read_token_status_val(raw: const u8[:], idx: i64&) -> const u8[:], bool {
     let v_start = idx;
-    while idx < raw.len {
+    let raw_len = raw.len;
+    while idx < raw_len {
         let b = raw[idx];
         if b == ';' || b == ',' || b == ' ' || b == '\t' {
             break;
@@ -785,7 +789,8 @@ fn is_valid_tracestate_key(key: const u8[:]) -> bool {
 
 fn find_tracestate_entry_bounds(raw: const u8[:], cursor: i64, out_eq: i64&, out_comma: i64&) {
     var i = cursor;
-    while i < raw.len {
+    let raw_len = raw.len;
+    while i < raw_len {
         let b = raw[i];
         if b == '=' && out_eq < 0 {
             out_eq = i;

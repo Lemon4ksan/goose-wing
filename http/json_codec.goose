@@ -116,7 +116,8 @@ inline fn scan_and_validate_json_string(raw: const u8[:], pos: i64&) -> bool {
 fn prevalidate_json_document(raw: const u8[:]) -> bool {
     var depth: i64 = 0;
     var pos:   i64 = 0;
-    while pos < raw.len {
+    let raw_len = raw.len;
+    while pos < raw_len {
         let b = raw[pos];
         if b == '"' {
             guard scan_and_validate_json_string(raw, pos) else { return false; }
@@ -136,7 +137,7 @@ fn prevalidate_json_document(raw: const u8[:]) -> bool {
         }
         if b == '-' || core::is_ascii_digit(b) {
             let start = pos;
-            while pos < raw.len && is_json_num_byte(raw[pos]) {
+            while pos < raw_len && is_json_num_byte(raw[pos]) {
                 pos += 1;
             }
             guard pos - start <= MAX_JSON_NUMBER_TOKEN_LEN else { return false; }
@@ -152,7 +153,8 @@ fn check_json_number_token_len(r: json::Reader&) -> bool {
     r.pos = at;
     guard at >= 0 && at <= r.text.len else { return true; }
     var pos = at;
-    while pos < r.text.len && is_json_num_byte(r.text[pos]) {
+    let txt_len = r.text.len;
+    while pos < txt_len && is_json_num_byte(r.text[pos]) {
         pos += 1;
     }
     guard pos - at <= MAX_JSON_NUMBER_TOKEN_LEN else {
@@ -249,21 +251,28 @@ root struct JsonKeyTable {
     seeded:  bool             = false,
 }
 
-inline fn json_sip_round(v0: u64&, v1: u64&, v2: u64&, v3: u64&) {
-    v0 += v1;
-    v1 = core::rotl64(v1, 13);
-    v1 ^= v0;
-    v0 = core::rotl64(v0, 32);
-    v2 += v3;
-    v3 = core::rotl64(v3, 16);
-    v3 ^= v2;
-    v0 += v3;
-    v3 = core::rotl64(v3, 21);
-    v3 ^= v0;
-    v2 += v1;
-    v1 = core::rotl64(v1, 17);
-    v1 ^= v2;
-    v2 = core::rotl64(v2, 32);
+struct JsonSipState {
+    v0: u64 = 0,
+    v1: u64 = 0,
+    v2: u64 = 0,
+    v3: u64 = 0,
+}
+
+inline fn json_sip_round(st: JsonSipState&) {
+    st.v0 += st.v1;
+    st.v1 = core::rotl64(st.v1, 13);
+    st.v1 ^= st.v0;
+    st.v0 = core::rotl64(st.v0, 32);
+    st.v2 += st.v3;
+    st.v3 = core::rotl64(st.v3, 16);
+    st.v3 ^= st.v2;
+    st.v0 += st.v3;
+    st.v3 = core::rotl64(st.v3, 21);
+    st.v3 ^= st.v0;
+    st.v2 += st.v1;
+    st.v1 = core::rotl64(st.v1, 17);
+    st.v1 ^= st.v2;
+    st.v2 = core::rotl64(st.v2, 32);
 }
 
 inline fn ensure_json_key_table_seed(tbl: JsonKeyTable&) {
@@ -278,34 +287,38 @@ inline fn ensure_json_key_table_seed(tbl: JsonKeyTable&) {
 
 fn hash_json_key_keyed(tbl: JsonKeyTable&, key: const u8[:]) -> u64 {
     ensure_json_key_table_seed(tbl);
-    var v0: u64 = tbl.seed0 ^ 0x736f6d6570736575;
-    var v1: u64 = tbl.seed1 ^ 0x646f72616e646f6d;
-    var v2: u64 = tbl.seed0 ^ 0x6c7967656e657261;
-    var v3: u64 = tbl.seed1 ^ 0x7465646279746573;
+    var st = JsonSipState {
+        v0: tbl.seed0 ^ 0x736f6d6570736575,
+        v1: tbl.seed1 ^ 0x646f72616e646f6d,
+        v2: tbl.seed0 ^ 0x6c7967656e657261,
+        v3: tbl.seed1 ^ 0x7465646279746573,
+    };
 
     var rem = key;
     while rem.len >= 8 {
         let m = core::read_le_u64(rem, 0);
-        v3 ^= m;
-        json_sip_round(v0, v1, v2, v3);
-        json_sip_round(v0, v1, v2, v3);
-        v0 ^= m;
+        st.v3 ^= m;
+        json_sip_round(st);
+        json_sip_round(st);
+        st.v0 ^= m;
         rem = rem[8..];
     }
-    var b_last: u64 = ((key.len & 0xFF) as u64) << 56;
+    let tail_hi: u64 = ((key.len & 0xFF) as u64) << 56;
+    var tail_lo: i64 = 0;
     for j in rem.len {
-        b_last |= (rem[j] as u64) << ((j * 8) as u32);
+        tail_lo |= (rem[j] as i64) << (j * 8);
     }
-    v3 ^= b_last;
-    json_sip_round(v0, v1, v2, v3);
-    json_sip_round(v0, v1, v2, v3);
-    v0 ^= b_last;
-    v2 ^= 0xFF;
-    json_sip_round(v0, v1, v2, v3);
-    json_sip_round(v0, v1, v2, v3);
-    json_sip_round(v0, v1, v2, v3);
-    json_sip_round(v0, v1, v2, v3);
-    return v0 ^ v1 ^ v2 ^ v3;
+    let b_last = tail_hi | (tail_lo as u64);
+    st.v3 ^= b_last;
+    json_sip_round(st);
+    json_sip_round(st);
+    st.v0 ^= b_last;
+    st.v2 ^= 0xFF;
+    json_sip_round(st);
+    json_sip_round(st);
+    json_sip_round(st);
+    json_sip_round(st);
+    return st.v0 ^ st.v1 ^ st.v2 ^ st.v3;
 }
 
 fn rehash_json_key_table(tbl: JsonKeyTable&, new_cap: i64) {
@@ -340,7 +353,9 @@ fn record_unique_json_key(tbl: JsonKeyTable&, key: const u8[:]) -> bool {
     guard b >= 0 && b < tbl.buckets.len else { return false; }
     var cur = tbl.buckets[b];
     var steps: i64 = 0;
-    while cur >= 0 && cur < tbl.slots.len {
+    let slots_len = tbl.slots.len;
+    while cur >= 0 && cur < slots_len {
+        guard cur < tbl.slots.len else { break; }
         let s .= tbl.slots[cur];
         let k_off = s.key_off;
         let k_end = k_off + s.key_len;
@@ -424,7 +439,8 @@ fn json_decode(dst: u64&, r: json::Reader&) {
         return;
     }
     var end = at;
-    while end < r.text.len && core::is_ascii_digit(r.text[end]) {
+    let txt_len = r.text.len;
+    while end < txt_len && core::is_ascii_digit(r.text[end]) {
         end += 1;
     }
     guard !(end - at > 1 && r.text[at] == '0') else {

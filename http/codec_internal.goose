@@ -50,7 +50,7 @@ fn bhttp_put_len_bytes(out: u8[..8192]&, val: const u8[:]) -> bool {
     return true;
 }
 
-inline fn bhttp_stack_entry_slices(
+fn bhttp_stack_entry_slices(
     map:   const http::HeaderMap&,
     entry: const http::HeaderEntry&,
 ) -> const u8[:], const u8[:], bool {
@@ -67,17 +67,17 @@ inline fn bhttp_stack_entry_slices(
 // Serialized size in bytes of all field lines in a header map (Section 3.6).
 // Returns `(0, false)` if any entry is arena-spilled (`HEADER_SRC_ARENA`) or has out-of-bounds offsets.
 fn bhttp_field_section_size(map: const http::HeaderMap&) -> u64, bool {
-    var total: u64 = 0;
+    var total: i64 = 0;
     for &entry in map.entries {
         let name, val, ok = bhttp_stack_entry_slices(map, entry);
         guard ok else { return 0, false; }
         if name.len == 0 {
             continue;
         }
-        total += bhttp_varint_size(name.len as u64) + (name.len as u64);
-        total += bhttp_varint_size(val.len as u64) + (val.len as u64);
+        total += (bhttp_varint_size(name.len as u64) as i64) + name.len;
+        total += (bhttp_varint_size(val.len as u64) as i64) + val.len;
     }
-    return total, true;
+    return total as u64, true;
 }
 
 // RFC 9292 Section 3.6: Reject connection-specific hop-by-hop headers (RFC 9113 Section 8.2.2).
@@ -213,9 +213,10 @@ fn bhttp_decode_tail(
         guard ok && sec_len <= ((raw.len - scan) as u64) else { return false; }
         let sec_end = scan + (sec_len as i64);
         let sec = raw[scan..sec_end];
+        let sec_limit = sec.len;
         var jdx: i64 = 0;
         var seen_regular = false;
-        while jdx < sec.len {
+        while jdx < sec_limit {
             guard bhttp_decode_field_line(sec, jdx, headers, seen_regular) else { return false; }
         }
         scan = sec_end;
@@ -237,8 +238,9 @@ fn bhttp_decode_tail(
         guard ok && tlen <= ((raw.len - scan) as u64) else { return false; }
         let tend = scan + (tlen as i64);
         let trailers = raw[scan..tend];
+        let tr_limit = trailers.len;
         var jdx: i64 = 0;
-        while jdx < trailers.len {
+        while jdx < tr_limit {
             // Trailer field lines are validated but discarded (Section 3.1).
             guard http::bhttp_decode_trailer_line(trailers, jdx) else { return false; }
         }
@@ -246,8 +248,9 @@ fn bhttp_decode_tail(
     }
 
     // Remaining bytes are padding and must be zero-valued (Section 3.8).
-    while scan < raw.len {
-        guard raw[scan] == 0 else { return false; }
+    let raw_limit = raw.len;
+    while scan < raw_limit {
+        guard scan < raw.len && raw[scan] == 0 else { return false; }
         scan += 1;
     }
     idx = scan;
@@ -912,6 +915,10 @@ fn is_skippable_ohttp_key_config(raw: const u8[:]) -> bool {
     return ok_pk && ok_sym && cur.buf.len == 0 && sym_bytes.len >= 4 && (sym_bytes.len & 3) == 0;
 }
 
+inline fn is_ohttp_replay_stale(ts: i64, now_sec: i64, ttl_sec: i64) -> bool {
+    return now_sec >= ts && core::sub_sat_i64(now_sec, ts) > ttl_sec;
+}
+
 fn ohttp_replay_cache_has(
     cache:    const http::OhttpReplayCache&,
     enc_hash: const u8[32]&,
@@ -921,8 +928,7 @@ fn ohttp_replay_cache_has(
         if !cache.occupied[i] {
             continue;
         }
-        let ts = cache.timestamps[i];
-        if now_sec >= ts && core::sub_sat_i64(now_sec, ts) > cache.ttl_sec {
+        if is_ohttp_replay_stale(cache.timestamps[i], now_sec, cache.ttl_sec) {
             continue;
         }
         if core::ct_eq_tag32(cache.enc_hashes[i], enc_hash) {

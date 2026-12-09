@@ -203,12 +203,12 @@ fn bhttp_decode_response(raw: const u8[:], out: BhttpResponse&) -> bool {
     let frame, ok0 = rfc::decode_varint_cursor(raw, idx);
     guard ok0 && frame == rfc::BHTTP_FRAME_KNOWN_LEN_RESPONSE else { return false; }
 
-    var status:     u64 = 0;
+    var status:     i64 = 0;
     var info_count: i32 = 0;
     loop {
         let st, ok1 = rfc::decode_varint_cursor(raw, idx);
         guard ok1 && st >= 100 && st <= 599 && st != 101 else { return false; }
-        status = st;
+        status = st as i64;
         guard status < 200 else { break; }
         info_count += 1;
         guard info_count <= 8 else { return false; }
@@ -217,9 +217,10 @@ fn bhttp_decode_response(raw: const u8[:], out: BhttpResponse&) -> bool {
         guard ok_sec && sec_len <= ((raw.len - idx) as u64) else { return false; }
         let sec_end = idx + (sec_len as i64);
         let sec = raw[idx..sec_end];
+        let sec_limit = sec.len;
         var jdx: i64 = 0;
         var seen_regular = false;
-        while jdx < sec.len {
+        while jdx < sec_limit {
             guard http_internal::bhttp_decode_field_line(sec, jdx, out.headers, seen_regular) else {
                 out.headers.reset_for_keep_alive();
                 return false;

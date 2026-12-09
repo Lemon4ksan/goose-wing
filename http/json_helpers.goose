@@ -116,12 +116,15 @@ fn json_bool_or(n: json::Node?, fallback: bool = false) -> bool {
 fn eq_json_key_loose(wire_key: const u8[:], field_name: const u8[:]) -> bool {
     var wi: i64 = 0;
     var fi: i64 = 0;
+    let wk_len = wire_key.len;
+    let fn_len = field_name.len;
     loop {
-        while wi < wire_key.len && wire_key[wi] == '_' { wi += 1; }
-        while fi < field_name.len && field_name[fi] == '_' { fi += 1; }
-        if wi >= wire_key.len || fi >= field_name.len {
-            return wi >= wire_key.len && fi >= field_name.len;
+        while wi < wk_len && wire_key[wi] == '_' { wi += 1; }
+        while fi < fn_len && field_name[fi] == '_' { fi += 1; }
+        if wi >= wk_len || fi >= fn_len {
+            return wi >= wk_len && fi >= fn_len;
         }
+        guard wi < wire_key.len && fi < field_name.len else { return false; }
         let wb = core::to_lower_ascii_byte(wire_key[wi]);
         let fb = core::to_lower_ascii_byte(field_name[fi]);
         guard wb == fb else { return false; }
@@ -144,7 +147,8 @@ fn read_lenient_i64(r: json::Reader&) -> i64, bool {
     }
     guard check_json_number_token_len(r) else { return 0, false; }
     var scan = if r.text[at] == '-' { at + 1 } else { at };
-    while scan < r.text.len && core::is_ascii_digit(r.text[scan]) {
+    let text_len = r.text.len;
+    while scan < text_len && core::is_ascii_digit(r.text[scan]) {
         scan += 1;
     }
     let is_flt = scan < r.text.len &&
@@ -376,7 +380,7 @@ inline fn lenient_member_hash(tbl: JsonKeyTable&, field_idx: i64, key: const u8[
     return hash_json_key_keyed(tbl, key);
 }
 
-inline fn slice_trimmed_json_span(text: const u8[:], start: i64, end: i64) -> const u8[:], bool {
+fn slice_trimmed_json_span(text: const u8[:], start: i64, end: i64) -> const u8[:], bool {
     guard start >= 0 && end >= start && end <= text.len else { return "", false; }
     return core::trim_ascii_space(text[start..end]), true;
 }
@@ -398,7 +402,9 @@ fn check_lenient_member_conflict(
     guard b >= 0 && b < tbl.buckets.len else { return false; }
     var cur = tbl.buckets[b];
     var steps: i64 = 0;
-    while cur >= 0 && cur < tbl.slots.len {
+    let slots_len = tbl.slots.len;
+    while cur >= 0 && cur < slots_len {
+        guard cur < tbl.slots.len else { break; }
         let s .= tbl.slots[cur];
         if lenient_slot_matches(tbl, s, field_idx, h, key) {
             let prev_val, ok_prev = slice_trimmed_json_span(text, s.val_start, s.val_end);

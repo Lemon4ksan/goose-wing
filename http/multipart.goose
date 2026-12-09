@@ -15,7 +15,7 @@ namespace core = wing_core;
 namespace http_internal = wing_http_internal;
 namespace rfc = wing_rfc;
 
-var g_multipart_boundary_counter: u64 = 0;
+var g_multipart_boundary_counter: i64 = 0;
 
 // ---- multipart errors & options --------------------------------------------
 
@@ -184,9 +184,9 @@ fn generate_multipart_boundary() -> u8[..70], bool {
         core::write_le_u64_at(seed[..], 32, core::sim_now_ns() as u64);
     } else {
         guard core::csprng_fill(seed[0..32]) else { return [], false; }
-        g_multipart_boundary_counter = core::add_sat_u64(g_multipart_boundary_counter, 1);
+        g_multipart_boundary_counter = core::add_sat_i64(g_multipart_boundary_counter, 1);
         core::write_le_u64_at(seed[..], 32, core::sim_now_ns() as u64);
-        core::write_le_u64_at(seed[..], 40, g_multipart_boundary_counter);
+        core::write_le_u64_at(seed[..], 40, g_multipart_boundary_counter as u64);
     }
     let digest = core::sha256(seed[..]);
 
@@ -404,8 +404,9 @@ fn parse_multipart(
     var total_memory_used:  i64 = 0;
     var total_part_headers: i64 = 0;
     var has_closing_delimiter = false;
+    let body_len = body.len;
 
-    while cursor < body.len {
+    while cursor < body_len {
         if http_internal::is_closing_boundary_at(body, cursor) {
             let epilogue_len = http_internal::epilogue_bytes_after_closing(body, cursor);
             guard epilogue_len <= options.max_epilogue_bytes else {
