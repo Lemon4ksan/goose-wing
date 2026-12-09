@@ -299,6 +299,7 @@ fn put_private_token(
         target_idx = cache.entries.len;
         guard cache.entries.try_push(CachedToken { .. }) else { return false; }
     }
+    guard target_idx >= 0 && target_idx < cache.entries.len else { return false; }
 
     let entry .= cache.entries[target_idx];
     guard entry.raw_token.try_set(raw_token) else { return false; }

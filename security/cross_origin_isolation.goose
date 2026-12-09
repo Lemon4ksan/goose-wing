@@ -114,25 +114,29 @@ fn parse_corp(val: const u8[:]) -> CorpPolicy {
 //   returns: "example.com"
 fn extract_hostname_from_origin(origin_or_url: const u8[:]) -> const u8[:] {
     var s = origin_or_url.trim_lws();
-    if s.starts_with_fold("https://") {
+    if s.starts_with_fold("https://") && s.len >= 8 {
         s = s[8..];
-    } else if s.starts_with_fold("http://") {
+    } else if s.starts_with_fold("http://") && s.len >= 7 {
         s = s[7..];
     } else {
         return "";
     }
     let delim = core::find_byteset(s, "/?#");
-    let auth = if delim >= 0 { s[..delim] } else { s };
+    let auth = if delim >= 0 && delim <= s.len { s[..delim] } else { s };
     guard auth.len > 0 && !auth.contains_byte('@') && !auth.contains_byte('\\') else { return ""; }
 
     if auth[0] == '[' {
         let close_idx = auth.index_of_byte(']');
-        let end_bracket = core::add_sat_i64(close_idx, 1);
-        guard close_idx > 1 && security_internal::is_valid_ipv6_bracket_body(auth[1..close_idx]) else {
+        guard close_idx > 1 && close_idx < auth.len else { return ""; }
+        guard security_internal::is_valid_ipv6_bracket_body(auth[1..close_idx]) else {
             return "";
         }
+        let end_bracket = core::add_sat_i64(close_idx, 1);
+        guard end_bracket > 0 && end_bracket <= auth.len else { return ""; }
         if end_bracket < auth.len {
-            let port_part = auth[core::add_sat_i64(end_bracket, 1)..];
+            let port_start = core::add_sat_i64(end_bracket, 1);
+            guard port_start >= 0 && port_start <= auth.len else { return ""; }
+            let port_part = auth[port_start..];
             guard auth[end_bracket] == ':' && security_internal::is_valid_origin_port(port_part) else {
                 return "";
             }
@@ -141,8 +145,11 @@ fn extract_hostname_from_origin(origin_or_url: const u8[:]) -> const u8[:] {
     }
     let colon_idx = auth.index_of_byte(':');
     if colon_idx >= 0 {
-        let port_part = auth[core::add_sat_i64(colon_idx, 1)..];
-        guard colon_idx > 0 && security_internal::is_valid_origin_port(port_part) else { return ""; }
+        guard colon_idx > 0 && colon_idx < auth.len else { return ""; }
+        let port_start = core::add_sat_i64(colon_idx, 1);
+        guard port_start >= 0 && port_start <= auth.len else { return ""; }
+        let port_part = auth[port_start..];
+        guard security_internal::is_valid_origin_port(port_part) else { return ""; }
         let host_part = auth[..colon_idx];
         guard security_internal::is_valid_reg_hostname(host_part) else { return ""; }
         return host_part;

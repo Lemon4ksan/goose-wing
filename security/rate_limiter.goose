@@ -216,9 +216,10 @@ fn check_rate_limit(
         formatted = format_gcra_key(key_str);
         formatted[..]
     };
-    let existing, found = security_internal::find_existing_slot(limiter.shards[shard_idx].slots, eff_key);
-    if found {
-        return gcra_check_n(limiter.quota, limiter.shards[shard_idx].slots[existing].cell, cost_n, now_ns);
+    let shard .= limiter.shards[shard_idx];
+    let existing, found = security_internal::find_existing_slot(shard.slots, eff_key);
+    if found && existing >= 0 && existing < shard.slots.len {
+        return gcra_check_n(limiter.quota, shard.slots[existing].cell, cost_n, now_ns);
     }
     return security_internal::admit_or_reject_new_rate_limit_slot(
         limiter, shard_idx, eff_key, cost_n, now_ns,

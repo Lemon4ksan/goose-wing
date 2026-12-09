@@ -180,11 +180,14 @@ inline fn record_client_admission(
 ) {
     if dec.allowed {
         limiter.total_allowed = core::add_sat_u64(limiter.total_allowed, 1);
+        guard slot >= 0 && slot < limiter.entries.len else { return; }
         limiter.entries[slot].consecutive_rejects = 0;
     } else {
         limiter.total_rejected = core::add_sat_u64(limiter.total_rejected, 1);
-        let next_rej = core::add_sat_u64(limiter.entries[slot].consecutive_rejects, 1);
-        limiter.entries[slot].consecutive_rejects = min(next_rej, 0xFFFFFFFF) as u32;
+        guard slot >= 0 && slot < limiter.entries.len else { return; }
+        let entry .= limiter.entries[slot];
+        let next_rej = core::add_sat_u64(entry.consecutive_rejects, 1);
+        entry.consecutive_rejects = min(next_rej, 0xFFFFFFFF) as u32;
     }
 }
 
@@ -280,9 +283,13 @@ fn admit_or_reject_new_rate_limit_slot(
         };
     }
 
-    let slot_idx, ok_slot = allocate_shard_slot(limiter.shards[shard_idx], now_ns);
-    if ok_slot {
-        let slot .= limiter.shards[shard_idx].slots[slot_idx];
+    guard shard_idx >= 0 && shard_idx < 256 else {
+        return security::RateLimitDecision.Rejected { retry_after_ns: t, current_tat_ns: 0 };
+    }
+    let shard .= limiter.shards[shard_idx];
+    let slot_idx, ok_slot = allocate_shard_slot(shard, now_ns);
+    if ok_slot && slot_idx >= 0 && slot_idx < shard.slots.len {
+        let slot .= shard.slots[slot_idx];
         let _ = slot.key.try_set(eff_key);
         slot.cell.tat_ns = now_ns;
         slot.cell.penalty_until_ns = 0;
@@ -290,7 +297,7 @@ fn admit_or_reject_new_rate_limit_slot(
         return security::gcra_check_n(limiter.quota, slot.cell, cost_n, now_ns);
     }
     var min_tat = GCRA_U64_MAX;
-    for &slot in limiter.shards[shard_idx].slots {
+    for &slot in shard.slots {
         min_tat = min(min_tat, slot.cell.tat_ns);
     }
     let retry_ns = core::sub_sat_u64(min_tat, now_ns);
@@ -330,7 +337,9 @@ fn find_header_hash_entry_idx(
     wk_id: u8,
 ) -> i64, bool {
     if wk_id != 0xFF {
-        let slot_idx = map.inline_slots[wk_id as i64];
+        let wk: i64 = wk_id;
+        guard wk >= 0 && wk < 64 else { return 0, false; }
+        let slot_idx: i64 = map.inline_slots[wk];
         if slot_idx != 0xFF && slot_idx < map.entries.len {
             return slot_idx, true;
         }
@@ -351,11 +360,10 @@ inline fn try_overwrite_ratelimit_entry_same_len(
 ) -> bool {
     guard idx >= 0 && idx < map.entries.len else { return false; }
     let e .= map.entries[idx];
-    guard e.next_idx == 0xFF && e.reserved == http::HEADER_SRC_STACK && e.values_end <= map.raw_buf.len else {
-        return false;
-    }
-    let v_begin = e.values_begin as i64;
-    let v_end = e.values_end as i64;
+    guard e.next_idx == 0xFF && e.reserved == http::HEADER_SRC_STACK else { return false; }
+    let v_begin: i64 = e.values_begin;
+    let v_end:   i64 = e.values_end;
+    guard v_begin >= 0 && v_begin <= v_end && v_end <= map.raw_buf.len else { return false; }
     guard core::sub_sat_i64(v_end, v_begin) == val_str.len else { return false; }
     if map.raw_buf[v_begin..v_end] == val_str {
         return true;
@@ -382,8 +390,9 @@ fn set_ratelimit_u64_header(
         val.format_u64_dec(map.raw_buf);
         let v_end = map.raw_buf.len as u16;
         let new_idx = map.entries.len as u8;
-        if wk_id != 0xFF {
-            map.inline_slots[wk_id as i64] = new_idx;
+        let wk: i64 = wk_id;
+        if wk >= 0 && wk < 64 {
+            map.inline_slots[wk] = new_idx;
         }
         map.entries.push(http::HeaderEntry {
             name_begin:    n_begin,

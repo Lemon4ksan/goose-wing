@@ -252,7 +252,9 @@ fn generate_masked_csrf_token<B>(raw_secret: const u8[:], out: B&) -> bool {
 // Rejects tokens < 16 bytes and all-zero masks (AUTH-21).
 fn verify_masked_csrf_token(masked_token: const u8[:], expected_unmasked: const u8[:]) -> bool {
     let n = expected_unmasked.len;
-    guard n >= MIN_CSRF_TOKEN_LEN && masked_token.len == core::mul_sat_i64(n, 2) else { return false; }
+    guard n >= MIN_CSRF_TOKEN_LEN && n <= masked_token.len && masked_token.len == core::mul_sat_i64(n, 2) else {
+        return false;
+    }
     let mask = masked_token[..n];
     let secret = masked_token[n..];
     guard mask.len == n && secret.len == n else { return false; }
@@ -280,17 +282,22 @@ fn extract_origin_from_url(url_or_origin: const u8[:]) -> const u8[:] {
         if s.starts_with_fold("http://") { break 7; }
         0
     };
-    guard scheme_len > 0 else { return s[..0]; }
+    guard scheme_len > 0 && scheme_len <= s.len else { return s[..0]; }
     let rest = s[scheme_len..];
     let delim = core::find_byteset(rest, "/?#");
-    let end_idx = if delim >= 0 { delim } else { rest.len };
+    let end_idx = if delim >= 0 && delim <= rest.len { delim } else { rest.len };
 
-    let origin = s[..core::add_sat_i64(scheme_len, end_idx)];
+    let origin_end = core::add_sat_i64(scheme_len, end_idx);
+    guard origin_end >= scheme_len && origin_end <= s.len else { return s[..0]; }
+    let origin = s[..origin_end];
     guard extract_hostname_from_origin(origin).len > 0 else {
         return s[..0];
     }
+    guard scheme_len <= origin.len else { return s[..0]; }
     let norm_host = security_internal::strip_default_origin_port(origin[scheme_len..], scheme_len == 8);
-    return origin[..core::add_sat_i64(scheme_len, norm_host.len)];
+    let norm_end = core::add_sat_i64(scheme_len, norm_host.len);
+    guard norm_end >= scheme_len && norm_end <= origin.len else { return s[..0]; }
+    return origin[..norm_end];
 }
 
 // Extracts host from URL or Origin string (RFC 6454 / RFC 3986).
@@ -301,8 +308,8 @@ fn extract_origin_from_url(url_or_origin: const u8[:]) -> const u8[:] {
 //   returns: "example.com:8080"
 fn extract_host_from_url(url_or_origin: const u8[:]) -> const u8[:] {
     let origin = extract_origin_from_url(url_or_origin);
-    guard origin.len > 0 else { return origin; }
-    if origin.starts_with_fold("https://") {
+    guard origin.len >= 7 else { return origin[..0]; }
+    if origin.starts_with_fold("https://") && origin.len >= 8 {
         return origin[8..];
     }
     return origin[7..];
@@ -317,16 +324,16 @@ fn extract_host_from_url(url_or_origin: const u8[:]) -> const u8[:] {
 fn extract_path_from_url(raw: const u8[:]) -> const u8[:] {
     var s = raw.trim_lws();
     let query_idx = s.index_of_byte('?');
-    if query_idx >= 0 { s = s[..query_idx]; }
+    if query_idx >= 0 && query_idx <= s.len { s = s[..query_idx]; }
     let hash_idx = s.index_of_byte('#');
-    if hash_idx >= 0 { s = s[..hash_idx]; }
+    if hash_idx >= 0 && hash_idx <= s.len { s = s[..hash_idx]; }
 
     let prefixes: const u8[:][4] = ["https://", "http://", "wss://", "ws://"];
     for pref in prefixes {
         let rest, ok = s.strip_prefix_fold(pref);
         if ok {
             let slash = rest.index_of_byte('/');
-            s = if slash >= 0 { rest[slash..] } else { "/" };
+            s = if slash >= 0 && slash <= rest.len { rest[slash..] } else { "/" };
             break;
         }
     }
@@ -377,7 +384,9 @@ fn extract_fetch_context<Req>(
     var ctx = FetchContext { .. };
     ctx.is_sensitive_navigation_route = is_sensitive_nav;
     let m_len = min(req.method.len, ctx.method.cap);
-    let _ = ctx.method.try_set(req.method[..m_len]);
+    if m_len >= 0 && m_len <= req.method.len {
+        let _ = ctx.method.try_set(req.method[..m_len]);
+    }
 
     ctx.method_is_safe = security_internal::is_csrf_safe_method(req.method[..]);
     if target_scheme == CsrfTargetScheme.Http {

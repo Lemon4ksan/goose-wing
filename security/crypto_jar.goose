@@ -58,10 +58,11 @@ fn add_key(store: KeyStore&, slot: const KeySlot&) -> bool {
 
 // Returns the currently active, non-revoked KeySlot.
 fn active_key(store: const KeyStore&) -> KeySlot, bool {
-    guard store.active_idx >= 0 && store.active_idx < store.keys.len else {
+    let idx = store.active_idx;
+    guard idx >= 0 && idx < store.keys.len else {
         return KeySlot { .. }, false;
     }
-    let slot = store.keys[store.active_idx];
+    let slot = store.keys[idx];
     guard !slot.revoked else { return KeySlot { .. }, false; }
     return slot, true;
 }
@@ -164,7 +165,7 @@ fn seal_binary<B>(
     out:         B&,
 ) -> bool {
     let idx, ok_key = security_internal::find_active_key_idx(jar.store);
-    guard ok_key else { return false; }
+    guard ok_key && idx >= 0 && idx < jar.store.keys.len else { return false; }
     let slot .= jar.store.keys[idx];
     guard security_internal::is_jar_key_valid_at(slot, now_sec) else { return false; }
 
@@ -197,7 +198,7 @@ fn open_binary<B>(
     let key_id = core::read_be_u32(raw_wire, 1);
 
     let idx, ok_key = security_internal::find_key_idx(jar.store, key_id);
-    guard ok_key else { return false; }
+    guard ok_key && idx >= 0 && idx < jar.store.keys.len else { return false; }
     let slot .= jar.store.keys[idx];
     guard security_internal::is_jar_key_valid_at(slot, now_sec) else { return false; }
 
@@ -286,7 +287,7 @@ fn seal_binary<B>(
         }
 
     let idx, ok_key = security_internal::find_active_key_idx(jar.store);
-    guard ok_key else { return false; }
+    guard ok_key && idx >= 0 && idx < jar.store.keys.len else { return false; }
     let slot .= jar.store.keys[idx];
     guard security_internal::is_jar_key_valid_at(slot, now_sec) else { return false; }
 
@@ -323,16 +324,20 @@ fn open_binary<B>(
 
     let key_id = core::read_be_u32(raw_wire, 1);
     let idx, ok_key = security_internal::find_key_idx(jar.store, key_id);
-    guard ok_key else { return false; }
+    guard ok_key && idx >= 0 && idx < jar.store.keys.len else { return false; }
     let slot .= jar.store.keys[idx];
     guard security_internal::is_jar_key_valid_at(slot, now_sec) else { return false; }
 
     let cookie_u = core::read_be_u64(raw_wire, 5);
     let tag_off = core::add_sat_i64(13, payload_len);
+    let tag_end = core::add_sat_i64(tag_off, 32);
+    guard tag_off >= 13 && tag_off <= raw_wire.len && tag_end >= tag_off && tag_end <= raw_wire.len else {
+        return false;
+    }
     let payload = raw_wire[13..tag_off];
 
     var tag: u8[32] = [0; 32];
-    core::ct_copy_bytes(tag[..], raw_wire[tag_off..core::add_sat_i64(tag_off, 32)]);
+    core::ct_copy_bytes(tag[..], raw_wire[tag_off..tag_end]);
 
     var expected_mac = security_internal::compute_signed_jar_mac(
         slot.signing_key, slot.key_id, cookie_u, cookie_name, payload,

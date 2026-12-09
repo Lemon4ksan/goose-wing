@@ -29,7 +29,8 @@ inline fn is_valid_sf_param_key(key: const u8[:]) -> bool {
 
 inline fn is_valid_sf_quoted_val(val: const u8[:]) -> bool {
     guard val.len >= 2 else { return false; }
-    let end = core::sub_sat_i64(val.len, 1);
+    let end = val.len - 1;
+    guard end >= 1 && end < val.len else { return false; }
     guard val[0] == '"' && val[end] == '"' else { return false; }
     let inner = val[1..end];
     var escaped = false;
@@ -189,7 +190,11 @@ fn is_path_exempt(guard_cfg: const security::CrossOriginGuard&, path_str: const 
         let prefix = p[..];
         guard prefix.len > 0 && core::starts_with(path_str, prefix) else { continue; }
         let plen = prefix.len;
-        if path_str.len == plen || core::ends_with(prefix, "/") || path_str[plen] == '/' {
+        guard plen > 0 && plen <= path_str.len else { continue; }
+        if path_str.len == plen || core::ends_with(prefix, "/") {
+            return true;
+        }
+        if plen < path_str.len && path_str[plen] == '/' {
             return true;
         }
     }

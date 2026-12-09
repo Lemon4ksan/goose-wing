@@ -90,8 +90,8 @@ fn decode_auth_quoted_string<B>(quoted: const u8[:], out: B&) -> i64, bool {
 //   rem = "= \"abc\", def", idx = 0
 //   returns: true, idx = 7, out = "abc"
 fn parse_param_val<B>(rem: const u8[:], idx: i64&, out: B&) -> bool {
-    guard idx >= 0 && idx <= rem.len else { return false; }
     let saved_idx = idx;
+    guard saved_idx >= 0 && saved_idx <= rem.len else { return false; }
     let saved_len = out.len;
     var committed = false;
     defer if !committed {
@@ -99,7 +99,7 @@ fn parse_param_val<B>(rem: const u8[:], idx: i64&, out: B&) -> bool {
         out.resize(saved_len);
     };
 
-    let after_key = rem[idx..].trim_lws_start();
+    let after_key = rem[saved_idx..].trim_lws_start();
     guard after_key.len > 0 && after_key[0] == '=' else { return false; }
     let after_eq = after_key[1..].trim_lws_start();
     guard after_eq.len > 0 else { return false; }
@@ -109,7 +109,7 @@ fn parse_param_val<B>(rem: const u8[:], idx: i64&, out: B&) -> bool {
         let consumed_q, ok_q = decode_auth_quoted_string(after_eq, out);
         guard ok_q else { return false; }
         let next_idx = core::add_sat_i64(v_start, consumed_q);
-        guard next_idx <= rem.len else { return false; }
+        guard next_idx >= 0 && next_idx <= rem.len else { return false; }
         let tail = rem[next_idx..];
         guard tail.len == 0 || core::is_lws(tail[0]) || tail[0] == ',' else { return false; }
         idx = next_idx;
@@ -117,10 +117,9 @@ fn parse_param_val<B>(rem: const u8[:], idx: i64&, out: B&) -> bool {
         return true;
     }
     let delim = core::find_byteset(after_eq, ", \t");
-    let v_len = if delim >= 0 { delim } else { after_eq.len };
-    let val = after_eq[..v_len];
+    let val = if delim >= 0 && delim <= after_eq.len { after_eq[..delim] } else { after_eq };
     guard is_valid_cors_token(val) && out.try_set(val) else { return false; }
-    idx = core::add_sat_i64(v_start, v_len);
+    idx = core::add_sat_i64(v_start, val.len);
     committed = true;
     return true;
 }
@@ -156,13 +155,14 @@ fn decode_token_key_param(val: const u8[:], temp_token_key: u8[..512]&) -> bool 
 //   returns: "challenge"
 fn read_param_key(rem: const u8[:]) -> const u8[:] {
     let delim = core::find_byteset(rem, "=, \t");
-    return if delim >= 0 { rem[..delim] } else { rem };
+    return if delim >= 0 && delim <= rem.len { rem[..delim] } else { rem };
 }
 
 inline fn is_next_auth_challenge_start(rem: const u8[:]) -> bool {
     let tok = read_param_key(rem);
-    guard is_valid_cors_token(tok) else { return false; }
-    let rest = rem[tok.len..];
+    let tlen = tok.len;
+    guard is_valid_cors_token(tok) && tlen >= 0 && tlen <= rem.len else { return false; }
+    let rest = rem[tlen..];
     if rest.len == 0 || rest[0] == ',' {
         return true;
     }
@@ -177,12 +177,17 @@ inline fn is_next_auth_challenge_start(rem: const u8[:]) -> bool {
 //   params_str = ", max-age=60", idx = 0
 //   returns: true, idx = 1
 inline fn consume_challenge_param_delimiter(params_str: const u8[:], idx: i64&) -> bool {
-    let after_val = params_str[idx..].trim_lws_start();
-    idx = core::sub_sat_i64(params_str.len, after_val.len);
-    guard idx < params_str.len else { return true; }
-    guard params_str[idx] == ',' else { return false; }
-    idx = core::add_sat_i64(idx, 1);
-    return params_str[idx..].trim_lws().len > 0;
+    let cur = idx;
+    guard cur >= 0 && cur <= params_str.len else { return false; }
+    let after_val = params_str[cur..].trim_lws_start();
+    let comma_pos = core::sub_sat_i64(params_str.len, after_val.len);
+    idx = comma_pos;
+    guard comma_pos < params_str.len else { return true; }
+    guard comma_pos >= 0 && params_str[comma_pos] == ',' else { return false; }
+    let next_pos = core::add_sat_i64(comma_pos, 1);
+    guard next_pos >= 0 && next_pos <= params_str.len else { return false; }
+    idx = next_pos;
+    return params_str[next_pos..].trim_lws().len > 0;
 }
 
 inline fn apply_privacypass_param(
@@ -244,17 +249,19 @@ fn parse_challenge_params(
     var seen_mask: u8 = 0;
     var first_param = true;
     for _ in raw.len {
-        guard idx >= 0 && idx < raw.len else { break; }
-        let rem = raw[idx..].trim_lws_start();
+        let cur = idx;
+        guard cur >= 0 && cur < raw.len else { break; }
+        let rem = raw[cur..].trim_lws_start();
         guard rem.len > 0 && rem.len <= raw.len else { break; }
-        idx = raw.len - rem.len;
+        let next_cur = raw.len - rem.len;
+        idx = next_cur;
         if !first_param && is_next_auth_challenge_start(rem) {
             break;
         }
         first_param = false;
 
         let key = read_param_key(rem);
-        guard is_valid_cors_token(key) && key.len <= raw.len - idx else { return false; }
+        guard is_valid_cors_token(key) && key.len <= raw.len - next_cur else { return false; }
         idx += key.len;
 
         var val_buf: u8[..512] = [];
@@ -297,14 +304,18 @@ inline fn try_skip_token68_challenge_param(
     idx:      i64&,
 ) -> Token68SkipResult {
     let first_tok = read_param_key(rem_init);
-    let after_first = rem_init[first_tok.len..].trim_lws_start();
-    let tok68_cand = rem_init[..core::sub_sat_i64(rem_init.len, after_first.len)].trim_lws_end();
+    let flen = first_tok.len;
+    guard flen >= 0 && flen <= rem_init.len else { return Token68SkipResult.Invalid; }
+    let after_first = rem_init[flen..].trim_lws_start();
+    let cand_len = core::sub_sat_i64(rem_init.len, after_first.len);
+    guard cand_len >= 0 && cand_len <= rem_init.len else { return Token68SkipResult.Invalid; }
+    let tok68_cand = rem_init[..cand_len].trim_lws_end();
     let is_tok68 = after_first.len == 0 || (after_first[0] == ',' && is_valid_token68_slice(tok68_cand));
     guard is_tok68 else { return Token68SkipResult.NotToken68; }
     let tok68_end = core::find_byteset(rem_init, ", \t");
-    let tlen = if tok68_end >= 0 { tok68_end } else { rem_init.len };
-    guard is_valid_token68_slice(rem_init[..tlen]) else { return Token68SkipResult.Invalid; }
-    idx = core::add_sat_i64(idx, tlen);
+    let tok68_slice = if tok68_end >= 0 && tok68_end <= rem_init.len { rem_init[..tok68_end] } else { rem_init };
+    guard is_valid_token68_slice(tok68_slice) else { return Token68SkipResult.Invalid; }
+    idx = core::add_sat_i64(idx, tok68_slice.len);
     return if consume_challenge_param_delimiter(raw, idx) {
         Token68SkipResult.Skipped
     } else {
@@ -318,9 +329,12 @@ inline fn try_skip_token68_challenge_param(
 //   raw = "realm=\"grease\", PrivateToken challenge=\"AQID\"", idx = 0
 //   returns: true, idx = 16
 fn skip_other_auth_challenge_params(raw: const u8[:], idx: i64&) -> bool {
-    let rem_init = raw[idx..].trim_lws_start();
-    idx = core::sub_sat_i64(raw.len, rem_init.len);
-    guard idx < raw.len else { return true; }
+    let start_idx = idx;
+    guard start_idx >= 0 && start_idx <= raw.len else { return false; }
+    let rem_init = raw[start_idx..].trim_lws_start();
+    let cur_init = core::sub_sat_i64(raw.len, rem_init.len);
+    idx = cur_init;
+    guard cur_init < raw.len else { return true; }
 
     let tok68_res = try_skip_token68_challenge_param(raw, rem_init, idx);
     if tok68_res != Token68SkipResult.NotToken68 {
@@ -329,8 +343,9 @@ fn skip_other_auth_challenge_params(raw: const u8[:], idx: i64&) -> bool {
 
     var first_param = true;
     for _ in raw.len {
-        guard idx >= 0 && idx < raw.len else { break; }
-        let rem = raw[idx..].trim_lws_start();
+        let cur = idx;
+        guard cur >= 0 && cur < raw.len else { break; }
+        let rem = raw[cur..].trim_lws_start();
         guard rem.len > 0 && rem.len <= raw.len else { break; }
         idx = raw.len - rem.len;
         if !first_param && is_next_auth_challenge_start(rem) {
