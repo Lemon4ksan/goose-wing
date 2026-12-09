@@ -130,7 +130,8 @@ fn h3_quic_merge_interval<I>(intervals: I&, start: u64, end: u64, contig: u64&) 
     var cur_s = start;
     var cur_e = end;
     var pos: i64 = 0;
-    while pos >= 0 && pos < intervals.len {
+    loop {
+        guard pos >= 0 && pos < intervals.len else { break; }
         let it = intervals[pos];
         if cur_e < it.start {
             guard intervals.len < intervals.cap else { return false; }
@@ -488,18 +489,17 @@ fn h3_quic_send_stream_bytes(
         return h3_quic_send_1rtt(st, plain[..], true, now_us);
     }
     var rest = data;
-    var wire_off: u64 = 0;
     while rest.len > 0 {
         let take = min(rest.len, H3_QUIC_MAX_STREAM_CHUNK);
         guard take > 0 && take <= rest.len else { return false; }
+        let wire_off = data.len - rest.len;
         let is_last = take >= rest.len;
         var plain: u8[..1300] = [];
         let flags = quic::QuicStreamFlags { fin: is_last && fin, with_len: true, with_offset: wire_off > 0 };
-        guard quic::encode_stream_frame(stream_id, wire_off, rest[..take], plain, flags) else {
+        guard quic::encode_stream_frame(stream_id, wire_off as u64, rest[..take], plain, flags) else {
             return false;
         }
         guard h3_quic_send_1rtt(st, plain[..], true, now_us) else { return false; }
-        wire_off += take as u64;
         rest = rest[take..];
     }
     return true;
@@ -564,7 +564,8 @@ fn h3_quic_process_1rtt_plain(
     plain:    const u8[:],
 ) {
     var idx: i64 = 0;
-    while idx < plain.len && !st.protocol_error && !st.peer_closed {
+    loop {
+        guard idx < plain.len && !st.protocol_error && !st.peer_closed else { break; }
         let f, ok = quic::decode_frame_cursor(plain, idx);
         if !ok { break; }
         h3_quic_dispatch_1rtt_frame(st, resp_buf, out_body, f);
@@ -644,8 +645,8 @@ fn h3_quic_feed_datagram(
     now_us:     u64,
 ) -> bool {
     var off: i64 = 0;
-    while off < dgram.len && !st.protocol_error {
-        guard off >= 0 && off < dgram.len else { break; }
+    loop {
+        guard off >= 0 && off < dgram.len && !st.protocol_error else { break; }
         var ack = quic::AckFrame { .. };
         var plain: u8[..16384] = [];
         var htype = quic::QuicHeaderType.Initial;

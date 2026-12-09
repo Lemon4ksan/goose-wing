@@ -62,15 +62,14 @@ fn encode_chunked_payload<B>(
     let total_needed = client_internal::measure_chunked_payload_wire_len(body, trailers, chunk_size);
     guard client_internal::has_chunk_buf_space(out, total_needed) else { return false; }
     let step = if chunk_size > 0 { chunk_size } else { 4096 };
-    if body.len > 0 {
-        var offset: i64 = 0;
-        while offset >= 0 && offset < body.len {
-            let take = min(body.len - offset, step);
-            let end_off = offset + take;
-            guard end_off >= offset && end_off <= body.len else { return false; }
-            guard encode_chunk(body[offset..end_off], out) else { return false; }
-            offset = end_off;
-        }
+    var offset: i64 = 0;
+    loop {
+        guard offset >= 0 && offset < body.len else { break; }
+        let take = min(body.len - offset, step);
+        let end_off = offset + take;
+        guard end_off >= offset && end_off <= body.len else { return false; }
+        guard encode_chunk(body[offset..end_off], out) else { return false; }
+        offset = end_off;
     }
 
     if trailers.entries.len == 0 {
@@ -232,8 +231,11 @@ fn feed_chunked_stream<B>(
     var committed = false;
     defer if !committed { out.resize(initial_out_len); };
 
-    while cursor >= 0 && cursor < input.len &&
-        dec.state != ChunkedStreamState.Complete && dec.state != ChunkedStreamState.Error {
+    loop {
+        guard cursor >= 0 && cursor < input.len &&
+            dec.state != ChunkedStreamState.Complete && dec.state != ChunkedStreamState.Error else {
+            break;
+        }
         if max_emit >= 0 && (out.len - initial_out_len) >= max_emit {
             break;
         }

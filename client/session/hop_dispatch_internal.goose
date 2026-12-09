@@ -202,51 +202,49 @@ fn hash_tls_policy_for_pool(session: const client::Session&) -> u64 {
         Auto => 5,
         SystemOnly => 6,
     };
-    var h: u64 = if session.insecure_skip_verify { 1 } else { 0 };
-    h = core::hash_combine_u64(h, if session.tls_use_system_roots { 1 } else { 0 });
-    h = core::hash_combine_u64(h, if session.tls_enable_pq_hybrid { 1 } else { 0 });
-    h = core::hash_combine_u64(h, if session.tls_require_ocsp_stapling { 1 } else { 0 });
-    h = core::hash_combine_u64(h, session.tls_expired_leaf_grace_sec as! u64);
-    h = core::hash_combine_u64(h, min_v);
-    h = core::hash_combine_u64(h, bk);
-    h = core::hash_combine_u64(h, core::wyhash64(session.tls_client_cert_file[..], 0));
-    h = core::hash_combine_u64(h, core::wyhash64(session.tls_client_key_file[..], 0));
-    h = core::hash_combine_u64(h, core::wyhash64(session.tls_ca_file[..], 0));
-    h = core::hash_combine_u64(h, core::wyhash64(session.tls_crl_file[..], 0));
-    h = core::hash_combine_u64(h, core::wyhash64(session.tls_alpn[..], 0));
-    h = core::hash_combine_u64(h, session.trust_store.anchors.len as u64);
-    return h;
+    let h0: u64 = if session.insecure_skip_verify { 1 } else { 0 };
+    let h1 = core::hash_combine_u64(h0, if session.tls_use_system_roots { 1 } else { 0 });
+    let h2 = core::hash_combine_u64(h1, if session.tls_enable_pq_hybrid { 1 } else { 0 });
+    let h3 = core::hash_combine_u64(h2, if session.tls_require_ocsp_stapling { 1 } else { 0 });
+    let h4 = core::hash_combine_u64(h3, session.tls_expired_leaf_grace_sec as! u64);
+    let h5 = core::hash_combine_u64(h4, min_v);
+    let h6 = core::hash_combine_u64(h5, bk);
+    let h7 = core::hash_combine_u64(h6, core::wyhash64(session.tls_client_cert_file[..], 0));
+    let h8 = core::hash_combine_u64(h7, core::wyhash64(session.tls_client_key_file[..], 0));
+    let h9 = core::hash_combine_u64(h8, core::wyhash64(session.tls_ca_file[..], 0));
+    let h10 = core::hash_combine_u64(h9, core::wyhash64(session.tls_crl_file[..], 0));
+    let h11 = core::hash_combine_u64(h10, core::wyhash64(session.tls_alpn[..], 0));
+    return core::hash_combine_u64(h11, session.trust_store.anchors.len as u64);
 }
 
 fn hash_socket_auth_binding(session: const client::Session&, headers: const http::HeaderMap&) -> u64 {
-    var h: u64 = 0;
-    if session.creds.has_credentials {
-        h = core::hash_combine_u64(h, core::wyhash64(session.creds.username[..], 1));
-        h = core::hash_combine_u64(h, core::wyhash64(session.creds.password[..], 2));
-    }
+    let h0: u64 = if session.creds.has_credentials {
+        core::hash_combine_u64(
+            core::hash_combine_u64(0, core::wyhash64(session.creds.username[..], 1)),
+            core::wyhash64(session.creds.password[..], 2),
+        )
+    } else {
+        0
+    };
     let auth_hdr = http::get_header(headers, "authorization");
-    if auth_hdr.len > 0 {
-        h = core::hash_combine_u64(h, core::wyhash64(auth_hdr, 3));
-    }
+    let h1 = if auth_hdr.len > 0 { core::hash_combine_u64(h0, core::wyhash64(auth_hdr, 3)) } else { h0 };
     let pauth_hdr = http::get_header(headers, "proxy-authorization");
-    if pauth_hdr.len > 0 {
-        h = core::hash_combine_u64(h, core::wyhash64(pauth_hdr, 4));
-    }
-    return h;
+    return if pauth_hdr.len > 0 { core::hash_combine_u64(h1, core::wyhash64(pauth_hdr, 4)) } else { h1 };
 }
 
 fn hash_tenant_id(ctx: const RequestExecutionContext&) -> u64 {
-    var h: u64 = 0;
-    if ctx.has_initiator && ctx.initiator.host.len > 0 {
-        h = core::hash_combine_u64(h, core::wyhash64(ctx.initiator.host[..], ctx.initiator.port as u64));
-    }
+    let h0: u64 = if ctx.has_initiator && ctx.initiator.host.len > 0 {
+        core::hash_combine_u64(0, core::wyhash64(ctx.initiator.host[..], ctx.initiator.port as u64))
+    } else {
+        0
+    };
     if ctx.top_frame_origin.host.len > 0 {
-        h = core::hash_combine_u64(
-            h,
+        return core::hash_combine_u64(
+            h0,
             core::wyhash64(ctx.top_frame_origin.host[..], ctx.top_frame_origin.port as u64),
         );
     }
-    return h;
+    return h0;
 }
 
 fn build_live_hop_pool_key(

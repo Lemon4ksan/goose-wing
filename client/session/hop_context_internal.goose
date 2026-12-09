@@ -651,7 +651,7 @@ fn collect_redirect_referrer_policy(
     }
 }
 
-inline fn try_upgrade_hsts_redirect_target(
+fn try_upgrade_hsts_redirect_target(
     session:          const client::Session&,
     current_url:      const core::Url&,
     loc_hdr:          const u8[:],

@@ -199,7 +199,8 @@ fn download_stream<F: fn(const StreamProgress&)>(
 //   returns: true
 fn header_has_token(hdr: const u8[:], token: const u8[:]) -> bool {
     var offset: i64 = 0;
-    while offset >= 0 && offset < hdr.len {
+    loop {
+        guard offset >= 0 && offset < hdr.len else { break; }
         let comma = hdr[offset..].index_of_byte(',');
         let token_end = if comma >= 0 { offset + comma } else { hdr.len };
         guard token_end >= offset && token_end <= hdr.len else { break; }

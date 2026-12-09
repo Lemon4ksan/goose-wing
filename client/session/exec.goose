@@ -92,7 +92,7 @@ fn execute_request_with_arena(
     let max_retries_clamped = clamp(if has_retry { retry_pol.max_retries as i64 } else { 0 }, 0, 1000000);
     let max_attempts = max(max_retries_clamped, 3) + 1;
     var prev_sleep_ms: i64 = 0;
-    var rng_seed:      u64 = (start_us as u64) ^ 0x9E3779B97F4A7C15;
+    var rng = core::WyRand { state: (start_us as u64) ^ 0x9E3779B97F4A7C15 };
     var final_req = copy(req);
     defer zeroize_secret_request_bufs(final_req, req.is_secret_body);
     var final_resp = http::Response { .. };
@@ -113,7 +113,7 @@ fn execute_request_with_arena(
             attempts, has_retry, retry_pol.max_retries, retry_pol.retry_on_5xx,
         );
         if retry && net::allow_retry_budget(session.retry_budget, now_ns) {
-            let sleep_ms = net::compute_backoff_jitter_ms(session.backoff_config, attempts, prev_sleep_ms, rng_seed);
+            let sleep_ms = net::compute_backoff_jitter_ms(session.backoff_config, attempts, prev_sleep_ms, rng.state);
             advance_retry_clock(session, sleep_ms);
             continue;
         }

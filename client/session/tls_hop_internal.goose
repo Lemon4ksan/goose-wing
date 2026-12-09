@@ -166,7 +166,8 @@ fn parse_client_pem_cert_chain(
     guard tls::parse_x509_certificate(der[..], tmp_parsed) && tmp_leaf.try_set(der[..]) else {
         return false;
     }
-    while idx >= 0 && idx < raw_pem.len {
+    loop {
+        guard idx >= 0 && idx < raw_pem.len else { break; }
         if core::find(raw_pem[idx..], "-----BEGIN ") < 0 { break; }
         guard tls::pem_next_block(raw_pem, idx, label, der) else { return false; }
         guard label[..] == "CERTIFICATE" else { continue; }

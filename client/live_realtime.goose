@@ -382,7 +382,8 @@ fn append_valid_ws_extra_line(line: const u8[:], out: u8[..2048]&) -> bool {
 fn append_valid_ws_extra_headers(extra_headers: const u8[:], out: u8[..2048]&) -> bool {
     guard extra_headers.len > 0 else { return true; }
     var pos: i64 = 0;
-    while pos >= 0 && pos < extra_headers.len {
+    loop {
+        guard pos >= 0 && pos < extra_headers.len else { break; }
         let rel = core::find_crlf(extra_headers[pos..]);
         let end = if rel >= 0 { pos + rel } else { extra_headers.len };
         guard end >= pos && end <= extra_headers.len else { return false; }
@@ -625,7 +626,8 @@ fn sse_close(conn: SseConn&) {
 fn sse_feed_into_queue(conn: SseConn&, data: const u8[:]) {
     var batch: realtime::SseEvent[..8] = [];
     var off:   i64                     = 0;
-    while off >= 0 && off < data.len {
+    loop {
+        guard off >= 0 && off < data.len else { break; }
         let end = off + min(32, data.len - off);
         guard end >= off && end <= data.len else { break; }
         batch.clear();

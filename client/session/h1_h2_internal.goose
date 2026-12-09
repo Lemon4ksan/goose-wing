@@ -248,7 +248,8 @@ fn process_h2_control_frame<B>(
         }
         guard (payload.len % 6) == 0 else { return false; }
         var off: i64 = 0;
-        while off < payload.len {
+        loop {
+            guard off >= 0 && off < payload.len else { break; }
             let sid = core::read_be_u16(payload, off);
             let sval = core::read_be_u32(payload, off + 2);
             guard apply_h2_server_setting(sid, sval, conn, enc_dt, state) else { return false; }
