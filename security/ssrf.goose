@@ -93,7 +93,7 @@ inline fn is_non_canonical_ipv4(host: const u8[:]) -> bool {
             if octet_len == 0 && b == '0' {
                 first_zero = true;
             }
-            let d = (b - ('0' as u8)) as i64;
+            let d = (b - '0') as i64;
             octet_val = octet_val * 10 + d;
             octet_len++;
         }

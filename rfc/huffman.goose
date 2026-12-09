@@ -207,7 +207,7 @@ fn huff_decode_bytes(src: const u8[:], out: u8[>..]&) -> bool {
 checkfree fn huff_encoded_byte_len(src: const u8[:]) -> u64 {
     var total_bits: i64 = 0;
     for b in src {
-        total_bits += rfc_internal::HUFF_SYM_LENS[b] as i64;
+        total_bits += rfc_internal::HUFF_SYM_LENS[b];
     }
     return ((total_bits + 7) / 8) as u64;
 }

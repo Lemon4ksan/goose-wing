@@ -60,7 +60,7 @@ fn lookup(
         if elapsed < ttl_u64 {
             return e, CacheStatus.Fresh;
         }
-        let total_ttl_u64 = ttl_u64 + (e.stale_ttl_sec as u64);
+        let total_ttl_u64 = ttl_u64 + e.stale_ttl_sec;
         if elapsed < total_ttl_u64 {
             return e, CacheStatus.Stale;
         }
