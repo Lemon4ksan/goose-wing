@@ -342,13 +342,13 @@ inline fn is_valid_h2_settings_frame(hdr: const wire::WireFrameHeader&) -> bool 
 inline fn validate_h2_settings_payload(payload: const u8[:]) -> bool {
     var off: i64 = 0;
     let total = payload.len;
-    while core::add_sat_i64(off, 6) <= total {
+    while off <= total - 6 {
         let s = wire::WireSetting {
             id:  core::read_be_u16(payload, off),
-            val: core::read_be_u32(payload, core::add_sat_i64(off, 2)),
+            val: core::read_be_u32(payload, off + 2),
         };
         guard wire::is_valid_wire_setting(s) else { return false; }
-        off = core::add_sat_i64(off, 6);
+        off += 6;
     }
     return off == total;
 }
@@ -379,9 +379,10 @@ fn drain_h2_frames<
     out_wire:          u8[>..]&,
 ) -> bool {
     var cursor: i64 = 0;
+    let buf_len = in_buf.len;
     var is_running = true;
     while is_running {
-        if core::add_sat_i64(cursor, rfc::H2_FRAME_HEADER_LEN) <= in_buf.len {
+        if cursor >= 0 && cursor <= buf_len && buf_len - cursor >= rfc::H2_FRAME_HEADER_LEN {
             let raw_len = core::read_be_u24(in_buf[..], cursor);
             if raw_len > rfc::H2_DEFAULT_MAX_FRAME_SIZE {
                 return false;
@@ -442,7 +443,7 @@ fn serve_h2_connection<
     }
 
     var is_running = true;
-    var idle_ticks: u32 = 0;
+    var idle_ticks: i64 = 0;
     while is_running {
         is_running = drain_h2_frames(
             conn_fd,
@@ -464,15 +465,15 @@ fn serve_h2_connection<
         chunk.clear();
         let recvd = net::tcp_recv(conn_fd, chunk, 4096, 50);
         if recvd == -2 {
-            idle_ticks = core::add_sat_u32(idle_ticks, 1);
+            idle_ticks += 1;
             if idle_ticks >= 200 {
                 break;
             }
             continue;
         }
         idle_ticks = 0;
-        let next_in = core::add_sat_i64(in_buf.len, recvd as i64);
-        guard next_in <= in_buf.cap && server::try_append_recv_chunk(recvd, chunk, in_buf) else {
+        let rem_cap = in_buf.cap - in_buf.len;
+        guard (recvd as i64) <= rem_cap && server::try_append_recv_chunk(recvd, chunk, in_buf) else {
             break;
         }
     }
@@ -547,17 +548,17 @@ fn serve_connection<
 ) {
     var in_buf:     u8[..65536] = [];
     var chunk:      u8[..4096]  = [];
-    var wait_ticks: u64         = 0;
+    var wait_ticks: i64         = 0;
 
     while wait_ticks < 20 {
         chunk.clear();
         let recvd = net::tcp_recv(conn_fd, chunk, 4096, 100);
         if recvd == -2 {
-            wait_ticks = core::add_sat_u64(wait_ticks, 1);
+            wait_ticks += 1;
             continue;
         }
-        let next_in = core::add_sat_i64(in_buf.len, recvd as i64);
-        guard next_in <= in_buf.cap && server::try_append_recv_chunk(recvd, chunk, in_buf) else {
+        let rem_cap = in_buf.cap - in_buf.len;
+        guard (recvd as i64) <= rem_cap && server::try_append_recv_chunk(recvd, chunk, in_buf) else {
             break;
         }
         wait_ticks = 0;

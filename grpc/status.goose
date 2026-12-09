@@ -47,7 +47,7 @@ fn encode_message<B>(raw: const u8[:], out: B&, max_out_len: i64 = -1) {
             guard out.try_push(b) else { break; }
             continue;
         }
-        if max_out_len >= 0 && core::add_sat_i64(out.len, 3) > max_out_len { break; }
+        if max_out_len >= 0 && max_out_len - out.len < 3 { break; }
         var esc: u8[..4] = ['%'];
         b.format_u8_hex(esc, true);
         guard out.try_append(esc[..]) else { break; }
@@ -61,29 +61,22 @@ fn encode_message<B>(raw: const u8[:], out: B&, max_out_len: i64 = -1) {
 //   encoded = "unknown%20error"
 //   returns: out = "unknown error"
 fn decode_message<B>(encoded: const u8[:], out: B&) {
-    guard encoded.len > 0 else {
-        out.clear();
-        return;
-    }
     out.clear();
-    var i: u64 = 0;
-    let total = encoded.len as u64;
-    while i < total {
+    var rem = encoded;
+    while rem.len > 0 {
         guard out.len < 256 else { break; }
-        let idx = i as i64;
-        if encoded[idx] == '%' && core::add_sat_u64(i, 2) < total {
-            let i1 = core::add_sat_u64(i, 1) as i64;
-            let i2 = core::add_sat_u64(i, 2) as i64;
-            let h = core::hex_digit_to_val(encoded[i1]);
-            let l = core::hex_digit_to_val(encoded[i2]);
+        let b = rem[0];
+        if b == '%' && rem.len >= 3 {
+            let h = core::hex_digit_to_val(rem[1]);
+            let l = core::hex_digit_to_val(rem[2]);
             if h >= 0 && l >= 0 {
                 guard out.try_push((((h as u8) << 4) | (l as u8))) else { break; }
-                i = core::add_sat_u64(i, 3);
+                rem = rem[3..];
                 continue;
             }
         }
-        guard out.try_push(encoded[idx]) else { break; }
-        i = core::add_sat_u64(i, 1);
+        guard out.try_push(b) else { break; }
+        rem = rem[1..];
     }
 }
 
@@ -102,8 +95,8 @@ fn encode_timeout<B>(timeout_ms: u64, out: B&) {
     let cs, _ = core::div_rem_u64(core::add_sat_u64(timeout_ms, 999), 1000);
     let cm, _ = core::div_rem_u64(core::add_sat_u64(timeout_ms, 59999), 60000);
     let ch, _ = core::div_rem_u64(core::add_sat_u64(timeout_ms, 3599999), 3600000);
-    var val:  u64 = 0;
-    var unit: u8  = 'H';
+    var val = 0 as u64;
+    var unit: u8 = 'H';
     if rh == 0 && qh <= max_val {
         val = qh;
     } else if rm == 0 && qm <= max_val {
@@ -238,21 +231,25 @@ fn build_status_details(code: i32, msg: const u8[:], dst: u8[:]) -> i32, bool {
     };
     let required = core::add_sat_u64(code_len, msg_total);
 
-    guard (dst.len as u64) >= required else { return 0, false; }
+    guard (dst.len as u64) >= required && dst.len >= 1 else { return 0, false; }
 
-    var pos: u64 = 0;
-    dst[pos as i64] = rfc::PROTO_TAG_STATUS_CODE;
-    pos = core::add_sat_u64(pos, 1);
+    var pos = 0 as u64;
+    dst[0] = rfc::PROTO_TAG_STATUS_CODE;
+    pos = 1;
     grpc_internal::write_protowire_varint(code_u64, dst, pos);
 
     if msg.len > 0 {
-        dst[pos as i64] = rfc::PROTO_TAG_STATUS_MESSAGE;
-        pos = core::add_sat_u64(pos, 1);
+        let p0 = pos as i64;
+        guard p0 >= 0 && p0 < dst.len else { return 0, false; }
+        dst[p0] = rfc::PROTO_TAG_STATUS_MESSAGE;
+        pos = (p0 + 1) as u64;
         grpc_internal::write_protowire_varint(msg_len_u64, dst, pos);
-        for i in msg.len {
-            dst[pos as i64] = msg[i];
-            pos = core::add_sat_u64(pos, 1);
-        }
+        let p1 = pos as i64;
+        guard p1 >= 0 && p1 <= dst.len - msg.len else { return 0, false; }
+        let p2 = p1 + msg.len;
+        guard p2 >= p1 && p2 <= dst.len else { return 0, false; }
+        dst[p1..p2].copy_from(msg);
+        pos = p2 as u64;
     }
 
     return pos as i32, true;
@@ -281,8 +278,9 @@ fn decode_status_details<B>(
     var tmp_msg:     u8[..256]        = [];
     var tmp_details: ErrorDetail[..4] = [];
     let wire = raw_pb[..];
+    let wire_len = wire.len;
     var idx: i64 = 0;
-    while idx < wire.len {
+    while idx < wire_len {
         guard grpc_internal::parse_status_proto_field(wire, idx, proto_code, tmp_msg, tmp_details) else {
             return false;
         }

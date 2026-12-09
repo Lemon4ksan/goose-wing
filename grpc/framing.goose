@@ -354,7 +354,7 @@ fn pb_read_varint(wire: const u8[:], idx: i64&) -> u64, bool {
     let pos = idx;
     guard pos >= 0 && pos < wire.len else { return 0, false; }
     let tail = wire[pos..];
-    var result: u64 = 0;
+    var result = 0 as u64;
     for step in 10 {
         guard step < tail.len else { return 0, false; }
         let b = tail[step];
@@ -428,7 +428,7 @@ fn pb_read_varint_field(wire: const u8[:], field_num: u32) -> u64, bool {
     let wire_len = wire.len;
     var idx:   i64  = 0;
     var found: bool = false;
-    var best:  u64  = 0;
+    var best = 0 as u64;
     while idx < wire_len {
         let tag, ok_tag = pb_read_varint(wire, idx);
         let raw_fnum = tag >> 3;

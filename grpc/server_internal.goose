@@ -328,12 +328,12 @@ fn extract_server_context_status(
         return grpc::StatusCode.Unimplemented;
     }
 
-    var ct_count: i64 = 0;
+    var seen_ct = false;
     for &e in req.headers.entries {
         let h_name = http::entry_name(req.headers, e);
         if h_name.eq_ascii_fold("content-type") {
-            ct_count = core::add_sat_i64(ct_count, 1);
-            guard ct_count == 1 else { return grpc::StatusCode.InvalidArgument; }
+            guard !seen_ct else { return grpc::StatusCode.InvalidArgument; }
+            seen_ct = true;
         }
         let hdr_st = process_request_header(
             h_name,
