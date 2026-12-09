@@ -156,14 +156,15 @@ fn extract_url_component<B>(url_str: const u8[:], comp: const u8[:], out: B&) ->
 //   s = "a\r\n   b", start = 1
 //   returns: next = 6 (points to 'b'), ok = true
 fn consume_obs_fold_wsp(s: const u8[:], start: i64) -> i64, bool {
-    guard start >= 0 && start + 2 < s.len else { return start, false; }
+    let limit = s.len;
+    guard start >= 0 && start + 2 < limit else { return start, false; }
     let lf_idx = start + 1;
     let ws_start = start + 2;
     guard s[lf_idx] == '\n' && core::is_lws(s[ws_start]) else {
         return start, false;
     }
     var next = ws_start + 1;
-    while next < s.len && core::is_lws(s[next]) {
+    while next < limit && core::is_lws(s[next]) {
         next += 1;
     }
     return next, true;
@@ -172,11 +173,12 @@ fn consume_obs_fold_wsp(s: const u8[:], start: i64) -> i64, bool {
 fn normalize_header_value<B>(val: const u8[:], out: B&) -> bool {
     // RFC 9421 Section 2.1: Strip only OWS (SP/HTAB); trailing bare CR/LF MUST fail closed.
     let trimmed = val.trim_lws();
-    if trimmed.len == 0 {
+    let limit = trimmed.len;
+    if limit == 0 {
         return true;
     }
     var i: i64 = 0;
-    while i < trimmed.len {
+    while i < limit {
         let ch = trimmed[i];
         if ch == '\r' {
             let next_i, ok_fold = consume_obs_fold_wsp(trimmed, i);

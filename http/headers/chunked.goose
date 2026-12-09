@@ -49,10 +49,11 @@ checkfree inline fn is_valid_quoted_string_byte(b: u8) -> bool {
 //   returns: true, cursor advances past quote
 checkfree fn parse_chunk_ext_quoted_val(s: const u8[:], cursor: i64&) -> bool {
     var pos = cursor;
-    guard pos >= 0 && pos < s.len else { return false; }
+    let total = s.len;
+    guard pos >= 0 && pos < total else { return false; }
     guard s[pos] == '"' else { return false; }
     pos++; // skip opening quote
-    while pos < s.len {
+    while pos < total {
         let qc = s[pos];
         if qc == '\\' {
             let tail = s[pos..];
@@ -83,16 +84,21 @@ checkfree fn parse_chunk_extensions(s: const u8[:], cursor: i64&) -> ChunkedDeco
     defer if !committed { cursor = saved_cursor; };
 
     http_internal::skip_bws(s, cursor);
+    let total = s.len;
     let pos = cursor;
-    guard pos >= 0 && pos < s.len && s[pos] == ';' else {
+    guard pos >= 0 && pos < total && s[pos] == ';' else {
         return ChunkedDecodeError.InvalidChunkSizeHex;
     }
-    while cursor < s.len {
+    while cursor < total {
         let err = http_internal::parse_chunk_ext_param(s, cursor);
         guard err == ChunkedDecodeError.None else { return err; }
     }
     committed = true;
     return ChunkedDecodeError.None;
+}
+
+struct ChunkSizeOut {
+    value: u64 = 0,
 }
 
 // Parses hex chunk size line, validating extensions and bounds.
@@ -115,8 +121,8 @@ checkfree fn parse_chunk_size_hex(chunk_size_line: const u8[:]) -> u64, ChunkedD
         return 0, ChunkedDecodeError.ChunkSizeOverflow;
     }
 
-    var chunk_size: u64 = 0;
-    let hex_err = http_internal::parse_hex_chunk_value(chunk_size_line, sig_start, hex_len, chunk_size);
+    var parsed = ChunkSizeOut { .. };
+    let hex_err = http_internal::parse_hex_chunk_value(chunk_size_line, sig_start, hex_len, parsed.value);
     guard hex_err == ChunkedDecodeError.None else { return 0, hex_err; }
 
     if cursor < chunk_size_line.len {
@@ -124,7 +130,7 @@ checkfree fn parse_chunk_size_hex(chunk_size_line: const u8[:]) -> u64, ChunkedD
         guard ext_err == ChunkedDecodeError.None else { return 0, ext_err; }
     }
 
-    return chunk_size, ChunkedDecodeError.None;
+    return parsed.value, ChunkedDecodeError.None;
 }
 
 // Parses a single trailer field line into out_trailers.
@@ -180,10 +186,11 @@ fn parse_chunked_trailers_with_out(
 
     var trailer_count:       i32 = 0;
     var total_trailer_bytes: i64 = 0;
+    let total = raw.len;
 
-    while cursor >= 0 && cursor < raw.len {
+    while cursor >= 0 && cursor < total {
         let rel_nl = raw[cursor..].index_of_byte('\n');
-        guard rel_nl >= 0 && cursor + rel_nl < raw.len else { return ChunkedDecodeError.UnexpectedEof; }
+        guard rel_nl >= 0 && cursor + rel_nl < total else { return ChunkedDecodeError.UnexpectedEof; }
         let tr_end = cursor + rel_nl;
 
         // RFC 9112 Section 7.1.2: Reject bare LF in trailer lines (prevent framing desync)
@@ -274,7 +281,8 @@ fn decode_chunked_body_with_trailers(
 
     var cursor:         i64 = 0;
     var total_overhead: i64 = 0;
-    while cursor < raw.len {
+    let total = raw.len;
+    while cursor < total {
         let header_start = cursor;
         let chunk_size, line_err = read_chunk_size_line(raw, cursor);
         guard line_err == ChunkedDecodeError.None else { return line_err, 0; }

@@ -16,40 +16,52 @@ namespace http = wing_http;
 
 // ---- http/headers.goose internal helpers ----
 
-var g_bloom_key_init: bool = false;
-var g_bloom_k0:       u64  = 0;
-var g_bloom_k1:       u64  = 0;
+struct BloomKeyState {
+    init: bool = false,
+    k0:   u64  = 0,
+    k1:   u64  = 0,
+}
+
+var g_bloom_key: BloomKeyState = BloomKeyState { .. };
 
 fn ensure_bloom_key() -> u64, u64 {
     if core::sim_rng_is_active() {
         return 0x0706050403020100, 0x0f0e0d0c0b0a0908;
     }
-    if !g_bloom_key_init {
+    if !g_bloom_key.init {
         let r0, ok0 = core::csprng_u64();
         let r1, ok1 = core::csprng_u64();
         let fallback = clock_ns() as! u64;
-        g_bloom_k0 = if ok0 { r0 } else { fallback };
-        g_bloom_k1 = if ok1 { r1 } else { core::rotl64(fallback, 29) };
-        g_bloom_key_init = true;
+        g_bloom_key.k0 = if ok0 { r0 } else { fallback };
+        g_bloom_key.k1 = if ok1 { r1 } else { core::rotl64(fallback, 29) };
+        g_bloom_key.init = true;
     }
-    return g_bloom_k0, g_bloom_k1;
+    return g_bloom_key.k0, g_bloom_key.k1;
 }
 
-inline fn siphash_round(v0: u64&, v1: u64&, v2: u64&, v3: u64&) {
-    v0 += v1;
-    v1 = core::rotl64(v1, 13);
-    v1 ^= v0;
-    v0 = core::rotl64(v0, 32);
-    v2 += v3;
-    v3 = core::rotl64(v3, 16);
-    v3 ^= v2;
-    v0 += v3;
-    v3 = core::rotl64(v3, 21);
-    v3 ^= v0;
-    v2 += v1;
-    v1 = core::rotl64(v1, 17);
-    v1 ^= v2;
-    v2 = core::rotl64(v2, 32);
+struct SipHashState {
+    v0:   u64 = 0,
+    v1:   u64 = 0,
+    v2:   u64 = 0,
+    v3:   u64 = 0,
+    tail: u64 = 0,
+}
+
+inline fn siphash_round(s: SipHashState&) {
+    s.v0 += s.v1;
+    s.v1 = core::rotl64(s.v1, 13);
+    s.v1 ^= s.v0;
+    s.v0 = core::rotl64(s.v0, 32);
+    s.v2 += s.v3;
+    s.v3 = core::rotl64(s.v3, 16);
+    s.v3 ^= s.v2;
+    s.v0 += s.v3;
+    s.v3 = core::rotl64(s.v3, 21);
+    s.v3 ^= s.v0;
+    s.v2 += s.v1;
+    s.v1 = core::rotl64(s.v1, 17);
+    s.v1 ^= s.v2;
+    s.v2 = core::rotl64(s.v2, 32);
 }
 
 checkfree inline fn read_le_u64_lower(key: const u8[:], off: i64) -> u64 {
@@ -59,36 +71,38 @@ checkfree inline fn read_le_u64_lower(key: const u8[:], off: i64) -> u64 {
 // Keyed SipHash-1-3 over ASCII-lowercased header names (DoS collision defense).
 fn bloom_hash(key: const u8[:]) -> u64 {
     let k0, k1 = ensure_bloom_key();
-    var v0: u64 = k0 ^ 0x736f6d6570736575;
-    var v1: u64 = k1 ^ 0x646f72616e646f6d;
-    var v2: u64 = k0 ^ 0x6c7967656e657261;
-    var v3: u64 = k1 ^ 0x7465646279746573;
-
     let n = key.len;
+    var s = SipHashState {
+        v0:   k0 ^ 0x736f6d6570736575,
+        v1:   k1 ^ 0x646f72616e646f6d,
+        v2:   k0 ^ 0x6c7967656e657261,
+        v3:   k1 ^ 0x7465646279746573,
+        tail: ((n & 0xFF) as u64) << 56,
+    };
+
     let full_blocks = n >> 3;
     for blk in full_blocks {
         let m = read_le_u64_lower(key, blk << 3);
-        v3 ^= m;
-        siphash_round(v0, v1, v2, v3);
-        v0 ^= m;
+        s.v3 ^= m;
+        siphash_round(s);
+        s.v0 ^= m;
     }
 
     let tail_off = full_blocks << 3;
     let rem = n - tail_off;
-    var b_last: u64 = ((n & 0xFF) as u64) << 56;
     for j in rem {
         let ch = core::to_lower_ascii_byte(key[tail_off + j]);
-        b_last |= (ch as u64) << ((j * 8) as u32);
+        s.tail |= (ch as u64) << ((j * 8) as u32);
     }
-    v3 ^= b_last;
-    siphash_round(v0, v1, v2, v3);
-    v0 ^= b_last;
+    s.v3 ^= s.tail;
+    siphash_round(s);
+    s.v0 ^= s.tail;
 
-    v2 ^= 0xFF;
-    siphash_round(v0, v1, v2, v3);
-    siphash_round(v0, v1, v2, v3);
-    siphash_round(v0, v1, v2, v3);
-    return v0 ^ v1 ^ v2 ^ v3;
+    s.v2 ^= 0xFF;
+    siphash_round(s);
+    siphash_round(s);
+    siphash_round(s);
+    return s.v0 ^ s.v1 ^ s.v2 ^ s.v3;
 }
 
 // Parses a single wire header line (name: value) into HeaderMap.
@@ -640,7 +654,8 @@ fn rebuild_inline_slots_and_chains(
     for i in map.entries.len {
         map.entries[i].next_idx = 0xFF;
     }
-    for i in map.entries.len {
+    let entry_count = map.entries.len;
+    for i in entry_count {
         let idx_u8 = i as u8;
         let wk = map.entries[i].well_known_id;
         if wk != 0xFF && (wk as i64) < 64 {
@@ -651,10 +666,10 @@ fn rebuild_inline_slots_and_chains(
                 continue;
             }
             var cur = first as i64;
-            while cur >= 0 && cur < map.entries.len && map.entries[cur].next_idx != 0xFF {
+            while cur >= 0 && cur < entry_count && map.entries[cur].next_idx != 0xFF {
                 cur = map.entries[cur].next_idx;
             }
-            if cur >= 0 && cur < map.entries.len {
+            if cur >= 0 && cur < entry_count {
                 map.entries[cur].next_idx = idx_u8;
             }
             continue;
@@ -668,10 +683,10 @@ fn rebuild_inline_slots_and_chains(
             let match_name = name_p.len > 0 && name_p.eq_ascii_fold(name_i);
             guard match_name else { continue; }
             var cur = prev_i;
-            while cur >= 0 && cur < map.entries.len && map.entries[cur].next_idx != 0xFF {
+            while cur >= 0 && cur < entry_count && map.entries[cur].next_idx != 0xFF {
                 cur = map.entries[cur].next_idx;
             }
-            if cur >= 0 && cur < map.entries.len {
+            if cur >= 0 && cur < entry_count {
                 map.entries[cur].next_idx = idx_u8;
             }
             break;

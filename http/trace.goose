@@ -165,12 +165,13 @@ fn is_valid_tracestate_val(val: const u8[:]) -> bool {
 fn parse_tracestate(raw: const u8[:]) -> Tracestate, bool {
     var ts = Tracestate { .. };
     var cursor: i64 = 0;
+    let limit = raw.len;
 
-    while cursor < raw.len {
+    while cursor < limit {
         let rem = raw[cursor..];
         let trimmed_lead = rem.trim_lws_start();
         cursor += rem.len - trimmed_lead.len;
-        if cursor == raw.len { break; }
+        if cursor == limit { break; }
         if raw[cursor] == ',' {
             cursor++;
             continue;
@@ -180,7 +181,7 @@ fn parse_tracestate(raw: const u8[:]) -> Tracestate, bool {
         var comma_pos: i64 = -1;
         http_internal::find_tracestate_entry_bounds(raw, cursor, eq_pos, comma_pos);
 
-        let entry_end = if comma_pos >= 0 { comma_pos } else { raw.len };
+        let entry_end = if comma_pos >= 0 { comma_pos } else { limit };
         guard eq_pos > cursor && eq_pos < entry_end else { return ts, false; }
 
         let k_raw = raw[cursor..eq_pos];
@@ -200,7 +201,7 @@ fn parse_tracestate(raw: const u8[:]) -> Tracestate, bool {
             return ts, false;
         }
 
-        cursor = if comma_pos >= 0 { comma_pos + 1 } else { raw.len };
+        cursor = if comma_pos >= 0 { comma_pos + 1 } else { limit };
     }
 
     ts.valid = true;

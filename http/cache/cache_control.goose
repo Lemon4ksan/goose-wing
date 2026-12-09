@@ -201,7 +201,7 @@ inline fn has_unclosed_quote_cc(s: const u8[:]) -> bool {
 
 // Finds the comma separator ending the next directive in `rem`. If an unclosed
 // double quote swallows the remainder of the header, falls back to plain ','.
-inline fn split_cache_control_directive(rem: const u8[:]) -> const u8[:], const u8[:] {
+fn split_cache_control_directive(rem: const u8[:]) -> const u8[:], const u8[:] {
     var tok_len = rem.find_unquoted_byte(',');
     if tok_len >= rem.len && has_unclosed_quote_cc(rem) {
         let plain_comma = rem.index_of_byte(',');

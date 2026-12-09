@@ -119,7 +119,8 @@ struct SfvDict {
 
 fn sf_skip_ws_and_commas(src: const u8[:], pos: i64) -> i64 {
     var p = pos;
-    while p < src.len {
+    let total = src.len;
+    while p < total {
         let ch = src[p];
         if core::is_lws(ch) || ch == ',' {
             p = p + 1;
@@ -180,11 +181,12 @@ fn sf_unescape_string<B>(raw: const u8[:], out: B&) -> bool {
     var committed = false;
     defer if !committed { out.clear(); };
     var i: i64 = 0;
-    while i < raw.len {
+    let total = raw.len;
+    while i < total {
         let ch = raw[i];
         if ch == '\\' {
             let next_i = i + 1;
-            guard next_i < raw.len else { return false; }
+            guard next_i < total else { return false; }
             let esc = raw[next_i];
             guard (esc == '"' || esc == '\\') && out.try_push(esc) else { return false; }
             i += 2;
@@ -280,6 +282,25 @@ fn sf_parse_inner_list(src: const u8[:], pos: i64, entry: SfDictEntry&, out_next
     return http_internal::sf_parse_inner_list_items(src, pos, entry.inner_items, out_next);
 }
 
+// Advances `pos` past OWS and an optional comma separator in an SF list/dictionary.
+// Returns false on a non-comma byte or a trailing comma, leaving `pos` unchanged.
+//
+// Example:
+//   src = ", b=2", pos = 0
+//   returns: true, pos = 2
+inline fn sf_advance_member_comma(src: const u8[:], pos: i64&) -> bool {
+    let next_p = http_internal::sf_skip_ws(src, pos);
+    if next_p >= src.len {
+        pos = next_p;
+        return true;
+    }
+    guard next_p >= 0 && src[next_p] == ',' else { return false; }
+    let after_comma = http_internal::sf_skip_ws(src, core::add_sat_i64(next_p, 1));
+    guard after_comma < src.len else { return false; }
+    pos = after_comma;
+    return true;
+}
+
 // Parses an RFC 8941 Dictionary (Section 3.2): key=val, key2, key3=(a b);param
 //
 // Example:
@@ -288,26 +309,21 @@ fn sf_parse_inner_list(src: const u8[:], pos: i64, entry: SfDictEntry&, out_next
 fn parse_sf_dict(input: const u8[:], out_entries: SfDictEntry[..16]&) -> bool {
     out_entries.clear();
     let trimmed = input.trim_lws();
-    if trimmed.len == 0 {
+    let limit = trimmed.len;
+    if limit == 0 {
         return true;
     }
     var committed = false;
     defer if !committed { out_entries.clear(); };
     var p: i64 = 0;
-    while p < trimmed.len {
+    while p < limit {
         var entry = SfDictEntry { .. };
         var entry_next: i64 = 0;
         guard http_internal::sf_parse_single_dict_entry(trimmed, p, entry, entry_next) else { return false; }
         p = entry_next;
 
         guard http_internal::upsert_sf_dict_entry(out_entries, entry) else { return false; }
-
-        p = http_internal::sf_skip_ws(trimmed, p);
-        if p < trimmed.len {
-            guard trimmed[p] == ',' else { return false; }
-            p = http_internal::sf_skip_ws(trimmed, core::add_sat_i64(p, 1));
-            guard p < trimmed.len else { return false; }
-        }
+        guard sf_advance_member_comma(trimmed, p) else { return false; }
     }
     committed = true;
     return true;
@@ -321,26 +337,21 @@ fn parse_sf_dict(input: const u8[:], out_entries: SfDictEntry[..16]&) -> bool {
 fn parse_sf_list(input: const u8[:], out_items: SfParameterizedItem[..16]&) -> bool {
     out_items.clear();
     let trimmed = input.trim_lws();
-    if trimmed.len == 0 {
+    let limit = trimmed.len;
+    if limit == 0 {
         return true;
     }
     var committed = false;
     defer if !committed { out_items.clear(); };
     var p: i64 = 0;
-    while p < trimmed.len {
+    while p < limit {
         var p_item = SfParameterizedItem { .. };
         var item_next: i64 = 0;
         guard http_internal::sf_parse_single_list_entry(trimmed, p, p_item, item_next) else { return false; }
         p = item_next;
 
         guard out_items.try_push(p_item) else { return false; }
-
-        p = http_internal::sf_skip_ws(trimmed, p);
-        if p < trimmed.len {
-            guard trimmed[p] == ',' else { return false; }
-            p = http_internal::sf_skip_ws(trimmed, core::add_sat_i64(p, 1));
-            guard p < trimmed.len else { return false; }
-        }
+        guard sf_advance_member_comma(trimmed, p) else { return false; }
     }
     committed = true;
     return true;
@@ -395,13 +406,14 @@ fn parse_sfv_list(raw: const u8[:], out: SfvList&) -> bool {
     out.valid = false;
     defer if !out.valid { out.members.clear(); };
 
+    let limit = raw.len;
     var cursor = http_internal::sf_skip_ws(raw, 0);
-    if cursor == raw.len {
+    if cursor == limit {
         out.valid = true;
         return true; // Empty list is valid
     }
 
-    while cursor < raw.len {
+    while cursor < limit {
         var member = SfvMember { .. };
         if raw[cursor] == '(' {
             guard http_internal::parse_sfv_inner_list(raw, cursor, member) else { return false; }
@@ -430,13 +442,14 @@ fn parse_sfv_dict(raw: const u8[:], out: SfvDict&) -> bool {
     out.valid = false;
     defer if !out.valid { out.entries.clear(); };
 
+    let limit = raw.len;
     var cursor = http_internal::sf_skip_ws(raw, 0);
-    if cursor == raw.len {
+    if cursor == limit {
         out.valid = true;
         return true; // Empty dictionary is valid
     }
 
-    while cursor < raw.len {
+    while cursor < limit {
         var key: u8[..64] = [];
         guard parse_sfv_key(raw, cursor, key) else { return false; }
 
@@ -605,7 +618,8 @@ inline fn sf_serialize_item<B>(kind: SfType.String, item: const SfItem&, out: B&
     defer if !committed { out.resize(saved_len); };
     guard out.try_push('"' as u8) else { return false; }
     var i: i64 = 0;
-    while i < item.str_val.len {
+    let limit = item.str_val.len;
+    while i < limit {
         guard serialize_sf_string_step(item.str_val, i, out) else { return false; }
     }
     guard out.try_push('"' as u8) else { return false; }

@@ -233,13 +233,14 @@ checkfree inline fn is_valid_token_word_swar(src: const u8[:], i: i64) -> bool {
 
 // RFC 9110 Section 5.6.2: Tokens - Validates an HTTP token using 8-byte SWAR chunks and core::TCHAR_LUT.
 checkfree fn is_valid_token_swar(src: const u8[:]) -> bool {
-    guard src.len > 0 else { return false; }
+    let n = src.len;
+    guard n > 0 else { return false; }
     var i: i64 = 0;
-    while i >= 0 && i <= src.len && i + 8 <= src.len {
+    while i >= 0 && i <= n && i + 8 <= n {
         guard is_valid_token_word_swar(src, i) else { return false; }
         i += 8;
     }
-    guard i >= 0 && i <= src.len else { return false; }
+    guard i >= 0 && i <= n else { return false; }
     for b in src[i..] {
         guard core::is_tchar(b) else { return false; }
     }
@@ -252,15 +253,16 @@ checkfree fn is_valid_token_swar(src: const u8[:]) -> bool {
 //   src = "Content-Length: 42\r\n"
 //   returns: 14, true
 checkfree fn scan_token_swar(src: const u8[:]) -> i64, bool {
-    guard src.len > 0 else { return 0, false; }
+    let n = src.len;
+    guard n > 0 else { return 0, false; }
     var i: i64 = 0;
-    while i >= 0 && i <= src.len && i + 8 <= src.len {
+    while i >= 0 && i <= n && i + 8 <= n {
         if !is_valid_token_word_swar(src, i) {
             break;
         }
         i += 8;
     }
-    while i >= 0 && i < src.len && core::is_tchar(src[i]) {
+    while i >= 0 && i < n && core::is_tchar(src[i]) {
         i += 1;
     }
     guard i > 0 else { return 0, false; }
@@ -306,10 +308,11 @@ fn validate_content_length_value(val: const u8[:]) -> i64, bool {
     var first_parsed = false;
     var target_val: i64 = 0;
     var cursor:     i64 = 0;
+    let limit = trimmed.len;
 
-    while cursor < trimmed.len {
+    while cursor < limit {
         var comma_idx = cursor;
-        while comma_idx < trimmed.len && trimmed[comma_idx] != ',' {
+        while comma_idx < limit && trimmed[comma_idx] != ',' {
             comma_idx++;
         }
 
@@ -397,10 +400,11 @@ fn validate_transfer_encoding_value(val: const u8[:]) -> bool {
     var count:         i32 = 0;
     var chunked_count: i32 = 0;
     var last_is_chunked = false;
+    let limit = trimmed.len;
 
-    while cursor >= 0 && cursor <= trimmed.len {
+    while cursor >= 0 && cursor <= limit {
         let rel_comma = trimmed[cursor..].find_unquoted_byte(',');
-        guard rel_comma >= 0 && cursor + rel_comma <= trimmed.len else { return false; }
+        guard rel_comma >= 0 && cursor + rel_comma <= limit else { return false; }
         let comma_idx = cursor + rel_comma;
         let piece = trimmed[cursor..comma_idx].trim_lws();
         guard piece.len > 0 && is_valid_transfer_coding(piece) else { return false; }
@@ -418,7 +422,7 @@ fn validate_transfer_encoding_value(val: const u8[:]) -> bool {
         }
         count++;
 
-        if comma_idx == trimmed.len {
+        if comma_idx == limit {
             break;
         }
         cursor = comma_idx + 1;

@@ -44,8 +44,9 @@ fn parse_cache_group_list(raw: const u8[:], out_tags: CacheGroupTag[..32]&) -> b
     var parsed: CacheGroupTag[..32] = [];
 
     var cursor = http_internal::sf_skip_ws(raw, 0);
+    let limit = raw.len;
 
-    while cursor < raw.len {
+    while cursor < limit {
         var bare = SfvBareItem { .. };
         guard http_internal::parse_sfv_bare_item(raw, cursor, bare) else { return false; }
         guard bare.kind == SfvType.String else { return false; }

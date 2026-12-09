@@ -760,11 +760,12 @@ fn read_next_etag_token(s: const u8[:], cursor: i64&) -> const u8[:] {
     guard cursor >= 0 && cursor <= s.len else { return ""; }
     let rem = s[cursor..].trim_start_bytes(" \t,");
     cursor = s.len - rem.len;
-    guard rem.len > 0 else { return ""; }
+    let rem_len = rem.len;
+    guard rem_len > 0 else { return ""; }
 
     var in_quotes = false;
     var end_idx: i64 = 0;
-    while end_idx < rem.len {
+    while end_idx < rem_len {
         let b = rem[end_idx];
         if b == '"' {
             in_quotes = !in_quotes;
@@ -774,7 +775,7 @@ fn read_next_etag_token(s: const u8[:], cursor: i64&) -> const u8[:] {
         end_idx++;
     }
     let tag = rem[..end_idx].trim_lws();
-    cursor += if end_idx < rem.len { end_idx + 1 } else { end_idx };
+    cursor += if end_idx < rem_len { end_idx + 1 } else { end_idx };
     return tag;
 }
 

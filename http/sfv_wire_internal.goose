@@ -87,12 +87,13 @@ fn skip_sfv_parameters(raw: const u8[:], cursor: i64&) -> bool {
     var committed = false;
     defer if !committed { cursor = saved_cursor; };
 
-    while cursor < raw.len && raw[cursor] == ';' {
+    let limit = raw.len;
+    while cursor < limit && raw[cursor] == ';' {
         cursor = sf_skip_sp(raw, cursor + 1);
         let _, next_key, ok_key = sf_parse_key(raw, cursor);
         guard ok_key else { return false; }
         cursor = next_key;
-        if cursor < raw.len && raw[cursor] == '=' {
+        if cursor < limit && raw[cursor] == '=' {
             cursor += 1;
             var ignored = http::SfvBareItem { .. };
             guard parse_sfv_bare_item(raw, cursor, ignored) else { return false; }
@@ -114,14 +115,15 @@ fn parse_sfv_parameters(raw: const u8[:], cursor: i64&, out_params: http::SfvPar
     var committed = false;
     defer if !committed { cursor = saved_cursor; };
 
-    while cursor < raw.len && raw[cursor] == ';' {
+    let limit = raw.len;
+    while cursor < limit && raw[cursor] == ';' {
         cursor = sf_skip_sp(raw, cursor + 1); // skip ';' and *SP
 
         var param_key: u8[..64] = [];
         guard http::parse_sfv_key(raw, cursor, param_key) else { return false; }
 
         var param_val = http::SfvBareItem { kind: http::SfvType.Boolean, bool_val: true, .. };
-        if cursor < raw.len && raw[cursor] == '=' {
+        if cursor < limit && raw[cursor] == '=' {
             cursor += 1; // skip '='
             guard parse_sfv_bare_item(raw, cursor, param_val) else { return false; }
         }
@@ -139,13 +141,14 @@ fn parse_sfv_parameters(raw: const u8[:], cursor: i64&, out_params: http::SfvPar
 //   raw = "(1 2 3); q=0.5", cursor = 0, member = SfvMember { .. }
 //   returns: true, cursor advances past inner list
 fn parse_sfv_inner_list(raw: const u8[:], cursor: i64&, member: http::SfvMember&) -> bool {
-    guard cursor >= 0 && cursor < raw.len else { return false; }
+    let limit = raw.len;
+    guard cursor >= 0 && cursor < limit else { return false; }
     member.is_inner_list = true;
     cursor += 1; // skip '('
     var closed = false;
-    while cursor < raw.len {
+    while cursor < limit {
         cursor = sf_skip_sp(raw, cursor);
-        if cursor < raw.len && raw[cursor] == ')' {
+        if cursor < limit && raw[cursor] == ')' {
             cursor += 1;
             closed = true;
             break;
@@ -154,7 +157,7 @@ fn parse_sfv_inner_list(raw: const u8[:], cursor: i64&, member: http::SfvMember&
         guard parse_sfv_bare_item(raw, cursor, item.bare) else { return false; }
         guard parse_sfv_parameters(raw, cursor, item.params) else { return false; }
         guard member.inner_list.try_push(item) else { return false; }
-        guard cursor < raw.len && (raw[cursor] == ' ' || raw[cursor] == ')') else { return false; }
+        guard cursor < limit && (raw[cursor] == ' ' || raw[cursor] == ')') else { return false; }
     }
     guard closed else { return false; }
     return parse_sfv_parameters(raw, cursor, member.inner_params);
