@@ -84,11 +84,13 @@ fn send_h2_rst_cancel(conn: net::PooledConnection&, stream_id: u32) {
 }
 
 fn stream_drain_decoded_buf(stream: client::ResponseStream&, dst: u8[:]) -> i64 {
-    let avail = core::sub_sat_i64(stream.decoded_buf.len, stream.decoded_pos);
-    guard avail > 0 && dst.len > 0 else { return 0; }
+    let pos = stream.decoded_pos;
+    guard pos >= 0 && pos < stream.decoded_buf.len && dst.len > 0 else { return 0; }
+    let avail = stream.decoded_buf.len - pos;
     let take = min(avail, dst.len);
-    let end_pos = core::add_sat_i64(stream.decoded_pos, take);
-    core::copy_bytes_fast(dst, 0, stream.decoded_buf[stream.decoded_pos..end_pos]);
+    let end_pos = pos + take;
+    guard end_pos >= pos && end_pos <= stream.decoded_buf.len else { return 0; }
+    core::copy_bytes_fast(dst, 0, stream.decoded_buf[pos..end_pos]);
     stream.decoded_pos = end_pos;
     if stream.decoded_pos >= stream.decoded_buf.len {
         stream.decoded_buf.clear();
@@ -264,8 +266,8 @@ fn read_h1_response_head_abortable(
     var scratch: u8[4096] = [0; 4096];
     for _ in 512 {
         let sep = core::fast_find_crlfcrlf(out_stream.rx_buf[..]);
-        if sep >= 0 {
-            let body_off = core::add_sat_i64(sep, 4);
+        if sep >= 0 && sep <= out_stream.rx_buf.len {
+            let body_off = sep + 4;
             let is_interim, ok_head = parse_h1_head_block_into_stream(
                 out_stream.rx_buf[..sep], method, out_stream,
             );
@@ -283,7 +285,7 @@ fn read_h1_response_head_abortable(
         }
         let n, aborted = stream_recv_abortable(conn.transport, scratch[..], rem_ms, signal);
         guard !aborted else { return make_abort_error(signal); }
-        guard n > 0 && out_stream.rx_buf.try_append(scratch[..n]) else {
+        guard n > 0 && n <= scratch.len && out_stream.rx_buf.try_append(scratch[..n]) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "connection closed reading response head");
         }
     }
@@ -354,6 +356,7 @@ fn strip_h2_headers_fragment(flags: u8, payload: const u8[:]) -> const u8[:], bo
         guard core::add_sat_i64(start, 5) <= end else { return "", false; }
         start = core::add_sat_i64(start, 5);
     }
+    guard start >= 0 && start <= end && end <= payload.len else { return "", false; }
     return payload[start..end], true;
 }
 
@@ -366,8 +369,9 @@ fn strip_h2_data_payload(flags: u8, payload: const u8[:]) -> const u8[:], bool {
     guard (flags & rfc::H2_FLAG_PADDED) != 0 else { return payload, true; }
     guard payload.len >= 1 else { return "", false; }
     let pad_len = payload[0] as i64;
-    guard core::add_sat_i64(1, pad_len) <= payload.len else { return "", false; }
-    let end = core::sub_sat_i64(payload.len, pad_len);
+    guard 1 + pad_len <= payload.len else { return "", false; }
+    let end = payload.len - pad_len;
+    guard end >= 1 && end <= payload.len else { return "", false; }
     return payload[1..end], true;
 }
 
@@ -448,8 +452,8 @@ fn try_pop_buffered_h2_frame(
     guard rx_buf.len >= rfc::H2_FRAME_HEADER_LEN else { return false, true; }
     let hdr, h_err = http2::parse_frame_header(rx_buf[..], 16384);
     guard h_err == rfc::H2_ERR_NO_ERROR else { return false, false; }
-    let total = core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, hdr.length);
-    guard rx_buf.len >= total else { return false, true; }
+    let total = rfc::H2_FRAME_HEADER_LEN + (hdr.length as i64);
+    guard total >= rfc::H2_FRAME_HEADER_LEN && rx_buf.len >= total else { return false, true; }
     guard out_pay.try_set(rx_buf[rfc::H2_FRAME_HEADER_LEN..total]) else { return false, false; }
     rx_buf.compact_wire_buffer(total);
     out_hdr = hdr;
@@ -476,7 +480,7 @@ fn read_h2_frame_abortable(
         guard ok_t else { return false, false; }
         let n, aborted = stream_recv_abortable(conn.transport, scratch[..], rem_ms, signal);
         guard !aborted else { return false, true; }
-        guard n > 0 && stream.rx_buf.try_append(scratch[..n]) else { return false, false; }
+        guard n > 0 && n <= scratch.len && stream.rx_buf.try_append(scratch[..n]) else { return false, false; }
     }
     return false, false;
 }
@@ -650,8 +654,12 @@ fn read_h1_fixed_chunk(
         return 0, client::ResponseStreamReadStatus.Eof;
     }
     let want = min(dst.len as u64, rem_u64) as i64;
+    guard want > 0 && want <= dst.len else { return 0, client::ResponseStreamReadStatus.Error; }
     if stream.rx_buf.len > 0 {
         let take = min(stream.rx_buf.len, want);
+        guard take > 0 && take <= stream.rx_buf.len else {
+            return 0, client::ResponseStreamReadStatus.Error;
+        }
         core::copy_bytes_fast(dst, 0, stream.rx_buf[..take]);
         stream.rx_buf.compact_wire_buffer(take);
         guard stream_record_body_bytes(stream, take) else {
@@ -710,7 +718,7 @@ fn read_h1_chunked_chunk(
         }
         let n, aborted = stream_recv_abortable(conn.transport, scratch[..], stream.read_timeout_ms, signal);
         guard !aborted else { return 0, client::ResponseStreamReadStatus.Aborted; }
-        guard n > 0 && stream.rx_buf.try_append(scratch[..n]) else {
+        guard n > 0 && n <= scratch.len && stream.rx_buf.try_append(scratch[..n]) else {
             return 0, client::ResponseStreamReadStatus.Error;
         }
     }
@@ -725,6 +733,9 @@ fn read_h1_eof_chunk(
 ) -> i64, client::ResponseStreamReadStatus {
     if stream.rx_buf.len > 0 {
         let take = min(stream.rx_buf.len, dst.len);
+        guard take >= 0 && take <= stream.rx_buf.len else {
+            return 0, client::ResponseStreamReadStatus.Error;
+        }
         core::copy_bytes_fast(dst, 0, stream.rx_buf[..take]);
         stream.rx_buf.compact_wire_buffer(take);
         guard stream_record_body_bytes(stream, take) else {

@@ -64,8 +64,10 @@ fn encode_chunked_payload<B>(
     let step = if chunk_size > 0 { chunk_size } else { 4096 };
     if body.len > 0 {
         var offset: i64 = 0;
-        while offset < body.len {
-            let end_off = min(offset + step, body.len);
+        while offset >= 0 && offset < body.len {
+            let take = min(body.len - offset, step);
+            let end_off = offset + take;
+            guard end_off >= offset && end_off <= body.len else { return false; }
             guard encode_chunk(body[offset..end_off], out) else { return false; }
             offset = end_off;
         }
@@ -172,16 +174,28 @@ fn step_chunk_data<B>(
     initial_out_len: i64,
     max_emit:        i64,
 ) -> bool {
-    let avail = core::sub_sat_i64(input.len, cursor);
-    let needed = dec.chunk_bytes_remaining as i64;
+    guard cursor >= 0 && cursor <= input.len else {
+        dec.state = ChunkedStreamState.Error;
+        return false;
+    }
+    let avail = input.len - cursor;
+    let needed = if dec.chunk_bytes_remaining > (avail as u64) {
+        avail
+    } else {
+        dec.chunk_bytes_remaining as i64
+    };
     var to_take = min(avail, needed);
     if max_emit >= 0 {
         let emitted = core::sub_sat_i64(out.len, initial_out_len);
-        let cap_rem = core::sub_sat_i64(max_emit, emitted);
+        let cap_rem = max(core::sub_sat_i64(max_emit, emitted), 0);
         to_take = min(to_take, cap_rem);
     }
 
-    let end_pos = core::add_sat_i64(cursor, to_take);
+    let end_pos = cursor + to_take;
+    guard end_pos >= cursor && end_pos <= input.len else {
+        dec.state = ChunkedStreamState.Error;
+        return false;
+    }
     guard out.try_append(input[cursor..end_pos]) else {
         dec.state = ChunkedStreamState.Error;
         return false;
@@ -218,7 +232,8 @@ fn feed_chunked_stream<B>(
     var committed = false;
     defer if !committed { out.resize(initial_out_len); };
 
-    while cursor < input.len && dec.state != ChunkedStreamState.Complete && dec.state != ChunkedStreamState.Error {
+    while cursor >= 0 && cursor < input.len &&
+        dec.state != ChunkedStreamState.Complete && dec.state != ChunkedStreamState.Error {
         if max_emit >= 0 && (out.len - initial_out_len) >= max_emit {
             break;
         }
@@ -300,7 +315,9 @@ fn new_stream_reader(resp: const http::Response&) -> StreamReader {
     } else {
         resp.body.len
     };
-    reader.raw_data.append(resp.body[..body_len]);
+    if body_len > 0 && body_len <= resp.body.len {
+        reader.raw_data.append(resp.body[..body_len]);
+    }
     return reader;
 }
 
@@ -329,7 +346,12 @@ fn read_chunk<B>(reader: StreamReader&, max_bytes: i64, out: B&) -> StreamReadSt
 // Reads all remaining data from the stream into `out`.
 fn read_all<B>(reader: StreamReader&, out: B&) -> u64 {
     guard !reader.finished else { return 0; }
-    let remaining = core::sub_sat_i64(reader.raw_data.len, reader.cursor);
+    let cur = reader.cursor;
+    guard cur >= 0 && cur <= reader.raw_data.len else {
+        reader.finished = true;
+        return 0;
+    }
+    let remaining = reader.raw_data.len - cur;
     guard remaining > 0 || (reader.is_chunked && !is_complete(reader.chunk_decoder)) else {
         reader.finished = true;
         return 0;
@@ -340,9 +362,9 @@ fn read_all<B>(reader: StreamReader&, out: B&) -> u64 {
         var committed = false;
         defer if !committed { out.resize(prev_len); };
         let consumed, ok_dec = feed_chunked_stream(
-            reader.chunk_decoder, reader.raw_data[reader.cursor..], out, -1,
+            reader.chunk_decoder, reader.raw_data[cur..], out, -1,
         );
-        reader.cursor = core::add_sat_i64(reader.cursor, consumed);
+        reader.cursor = core::add_sat_i64(cur, consumed);
         reader.finished = true;
         // RFC 9112 Section 7.1: Chunked Transfer Coding - Reject incomplete or malformed chunked stream and roll back out.
         guard ok_dec && is_complete(reader.chunk_decoder) else {
@@ -355,7 +377,7 @@ fn read_all<B>(reader: StreamReader&, out: B&) -> u64 {
         return emitted;
     }
 
-    guard out.try_append(reader.raw_data[reader.cursor..]) else {
+    guard out.try_append(reader.raw_data[cur..]) else {
         reader.finished = true;
         return 0;
     }
@@ -458,7 +480,11 @@ struct AbortSignal {
 fn trigger_abort(signal: AbortSignal&, reason: const u8[:] = "aborted") {
     signal.aborted = true;
     let take = min(reason.len, signal.reason.cap);
-    let _ = signal.reason.try_set(reason[..take]);
+    if take > 0 && take <= reason.len {
+        let _ = signal.reason.try_set(reason[..take]);
+    } else {
+        signal.reason.clear();
+    }
 }
 
 fn reset_abort(signal: AbortSignal&) {

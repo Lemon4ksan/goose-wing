@@ -130,7 +130,7 @@ fn h3_quic_merge_interval<I>(intervals: I&, start: u64, end: u64, contig: u64&) 
     var cur_s = start;
     var cur_e = end;
     var pos: i64 = 0;
-    while pos < intervals.len {
+    while pos >= 0 && pos < intervals.len {
         let it = intervals[pos];
         if cur_e < it.start {
             guard intervals.len < intervals.cap else { return false; }
@@ -658,7 +658,8 @@ fn h3_quic_feed_datagram(
             st.protocol_error = true;
             return false;
         }
-        off = core::add_sat_i64(off, consumed);
+        guard consumed <= dgram.len - off else { break; }
+        off += consumed;
     }
     return !st.protocol_error;
 }
@@ -808,8 +809,9 @@ fn h3_quic_send_request_and_recv(
 }
 
 fn h3_quic_open_udp_socket(st: H3QuicHopState&, chosen_ip: const u8[:], target_port: u16) -> bool {
-    let send_ip = if chosen_ip.len >= 2 && chosen_ip[0] == '[' && chosen_ip[chosen_ip.len - 1] == ']' {
-        chosen_ip[1..^1]
+    let clen = chosen_ip.len;
+    let send_ip = if clen >= 2 && chosen_ip[0] == '[' && chosen_ip[clen - 1] == ']' {
+        chosen_ip[1..clen - 1]
     } else {
         chosen_ip
     };

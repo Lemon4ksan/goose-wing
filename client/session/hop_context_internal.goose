@@ -139,11 +139,12 @@ fn append_query_params_preserving_fragment<B>(
     guard query_params.len > 0 else { return; }
 
     let hash_pos = out[..].index_of_byte('#');
-    let pre_hash = if hash_pos >= 0 { out[..hash_pos] } else { out[..] };
+    let has_hash = hash_pos >= 0 && hash_pos <= out.len;
+    let pre_hash = if has_hash { out[..hash_pos] } else { out[..] };
     let has_query_mark = pre_hash.contains_byte('?');
 
     var hash_buf: u8[..2048] = [];
-    if hash_pos >= 0 {
+    if has_hash {
         let _ = hash_buf.try_set(out[hash_pos..]);
         out.resize(hash_pos);
     }
@@ -203,7 +204,9 @@ fn finalize_success_response(ctx: const RequestExecutionContext&, resp: http::Re
         var u_str: u8[..256] = [];
         let h = hop_u.href[..];
         let n = min(h.len, u_str.cap);
-        let _ = u_str.try_set(h[..n]);
+        if n > 0 && n <= h.len {
+            let _ = u_str.try_set(h[..n]);
+        }
         guard resp.url_chain.try_push(u_str) else { break; }
     }
 }
@@ -580,7 +583,7 @@ fn apply_redirect_transition(
 
     ctx.had_cross_site_hop = ctx.had_cross_site_hop || redirect_info.is_cross_site_tainted;
     if ctx.cors_mode && redirect_info.is_cross_origin && ctx.url_chain.len > 0 {
-        let prev_idx = core::sub_sat_i64(ctx.url_chain.len, 1);
+        let prev_idx = ctx.url_chain.len - 1;
         let prev_orig = core::origin_from_url(ctx.url_chain[prev_idx]);
         if !ctx.has_initiator || !core::is_same_origin(ctx.initiator, prev_orig) {
             ctx.tainted_origin = true;

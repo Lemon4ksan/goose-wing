@@ -380,8 +380,35 @@ fn push_log(pipeline: client::InterceptorPipeline&, msg: const u8[:]) {
     guard pipeline.record_logs else { return; }
     var entry: u8[..128] = [];
     let n = min(msg.len, entry.cap);
-    let _ = entry.try_set(msg[..n]);
+    if n > 0 && n <= msg.len {
+        let _ = entry.try_set(msg[..n]);
+    }
     let _ = pipeline.log_entries.try_push(entry);
+}
+
+fn log_redacted_headers(
+    pipeline: client::InterceptorPipeline&,
+    headers:  const http::HeaderMap&,
+    prefix:   const u8[:],
+    val_cap:  i64,
+) {
+    var h_line: u8[..256] = [];
+    let pfx_overhead = min(prefix.len, 16) + 2;
+    for &e in headers.entries {
+        let h_name = http::entry_name(headers, e);
+        let h_val = if http::is_sensitive(e) || http::is_heuristic_sensitive_header(h_name) {
+            "[REDACTED]"
+        } else {
+            http::entry_value(headers, e)
+        };
+        let n_len = min(h_name.len, 96);
+        let rem_cap = max(h_line.cap - n_len - pfx_overhead, 0);
+        let v_len = min(h_val.len, min(val_cap, rem_cap));
+        guard n_len >= 0 && n_len <= h_name.len && v_len >= 0 && v_len <= h_val.len else { continue; }
+        h_line.clear();
+        format(h_line, prefix, h_name[..n_len], ": ", h_val[..v_len]);
+        push_log(pipeline, h_line[..]);
+    }
 }
 
 fn log_interceptor_request(
@@ -391,27 +418,17 @@ fn log_interceptor_request(
 ) {
     guard lvl != client::LogLevel.None else { return; }
     var line: u8[..256] = [];
-    let m_len = min(req.method.len, 32);
-    let u_len = min(req.url.len, 180);
-    format(line, "--> ", req.method[..m_len], " ", req.url[..u_len]);
+    let m_slice = req.method[..];
+    let u_slice = req.url[..];
+    let m_len = min(m_slice.len, 32);
+    let u_len = min(u_slice.len, 180);
+    if m_len <= m_slice.len && u_len <= u_slice.len {
+        format(line, "--> ", m_slice[..m_len], " ", u_slice[..u_len]);
+    }
     push_log(pipeline, line[..]);
 
     if lvl == client::LogLevel.Headers || lvl == client::LogLevel.Body {
-        var h_line: u8[..256] = [];
-        for &e in req.headers.entries {
-            let h_name = http::entry_name(req.headers, e);
-            let h_val = if http::is_sensitive(e) || http::is_heuristic_sensitive_header(h_name) {
-                "[REDACTED]"
-            } else {
-                http::entry_value(req.headers, e)
-            };
-            let n_len = min(h_name.len, 96);
-            let rem_cap = core::sub_sat_i64(h_line.cap, core::add_sat_i64(n_len, 6));
-            let v_len = min(h_val.len, min(160, rem_cap));
-            h_line.clear();
-            format(h_line, "--> ", h_name[..n_len], ": ", h_val[..v_len]);
-            push_log(pipeline, h_line[..]);
-        }
+        log_redacted_headers(pipeline, req.headers, "--> ", 160);
     }
     if lvl == client::LogLevel.Body && req.body.len > 0 && !req.is_secret_body {
         line.clear();
@@ -432,27 +449,16 @@ fn log_interceptor_response(
     if http::ok(err) {
         format(line, "<-- ", resp.status_code, " (", duration_us, " us)");
     } else {
-        let m_len = min(err.message.len, 180);
-        format(line, "<-- FAILED (", err.message[..m_len], ")");
+        let m_slice = err.message[..];
+        let m_len = min(m_slice.len, 180);
+        if m_len <= m_slice.len {
+            format(line, "<-- FAILED (", m_slice[..m_len], ")");
+        }
     }
     push_log(pipeline, line[..]);
 
     if http::ok(err) && (lvl == client::LogLevel.Headers || lvl == client::LogLevel.Body) {
-        var h_line: u8[..256] = [];
-        for &e in resp.headers.entries {
-            let h_name = http::entry_name(resp.headers, e);
-            let h_val = if http::is_sensitive(e) || http::is_heuristic_sensitive_header(h_name) {
-                "[REDACTED]"
-            } else {
-                http::entry_value(resp.headers, e)
-            };
-            let n_len = min(h_name.len, 96);
-            let rem_cap = core::sub_sat_i64(h_line.cap, core::add_sat_i64(n_len, 6));
-            let v_len = min(h_val.len, min(160, rem_cap));
-            h_line.clear();
-            format(h_line, "<-- ", h_name[..n_len], ": ", h_val[..v_len]);
-            push_log(pipeline, h_line[..]);
-        }
+        log_redacted_headers(pipeline, resp.headers, "<-- ", 160);
     }
     if http::ok(err) && lvl == client::LogLevel.Body && resp.body.len > 0 {
         line.clear();
@@ -473,25 +479,13 @@ fn log_network_interceptor_request(
     var line: u8[..256] = [];
     let m_len = min(method.len, 32);
     let u_len = min(target_url.len, 160);
-    format(line, "--> (net hop ", hop_index, ") ", method[..m_len], " ", target_url[..u_len]);
+    if m_len <= method.len && u_len <= target_url.len {
+        format(line, "--> (net hop ", hop_index, ") ", method[..m_len], " ", target_url[..u_len]);
+    }
     push_log(pipeline, line[..]);
 
     if lvl == client::LogLevel.Headers || lvl == client::LogLevel.Body {
-        var h_line: u8[..256] = [];
-        for &e in headers.entries {
-            let h_name = http::entry_name(headers, e);
-            let h_val = if http::is_sensitive(e) || http::is_heuristic_sensitive_header(h_name) {
-                "[REDACTED]"
-            } else {
-                http::entry_value(headers, e)
-            };
-            let n_len = min(h_name.len, 96);
-            let rem_cap = core::sub_sat_i64(h_line.cap, core::add_sat_i64(n_len, 12));
-            let v_len = min(h_val.len, min(150, rem_cap));
-            h_line.clear();
-            format(h_line, "--> (net) ", h_name[..n_len], ": ", h_val[..v_len]);
-            push_log(pipeline, h_line[..]);
-        }
+        log_redacted_headers(pipeline, headers, "--> (net) ", 150);
     }
 }
 

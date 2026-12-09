@@ -729,7 +729,8 @@ fn verify_dict_encoding_precheck(
     var tokens: u8[..16][..4] = [];
     guard http::parse_content_encoding_chain(enc, tokens) else { return false; }
     guard tokens.len > 0 else { return true; }
-    let outer_enc = tokens[core::sub_sat_i64(tokens.len, 1)][..];
+    let last_tok = tokens.len - 1;
+    let outer_enc = tokens[last_tok][..];
     let is_dcz = outer_enc.eq_ascii_fold(rfc::ENCODING_DCZ);
     let is_dcb = outer_enc.eq_ascii_fold(rfc::ENCODING_DCB);
     guard is_dcz || is_dcb else { return true; }

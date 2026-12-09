@@ -665,12 +665,12 @@ fn normalize_no_proxy_host(raw: const u8[:]) -> const u8[:] {
     guard s.len > 0 else { return ""; }
     if s[0] == '[' {
         let rb = s.index_of_byte(']');
-        if rb > 1 {
+        if rb > 1 && rb <= s.len {
             s = s[1..rb];
         }
     } else {
         let c1 = s.index_of_byte(':');
-        if c1 > 0 && c1 == s.last_index_of_byte(':') {
+        if c1 > 0 && c1 < s.len && c1 == s.last_index_of_byte(':') {
             s = s[..c1];
         }
     }
@@ -678,7 +678,7 @@ fn normalize_no_proxy_host(raw: const u8[:]) -> const u8[:] {
 }
 
 fn match_no_proxy_domain_suffix(pat: const u8[:], norm_host: const u8[:]) -> bool {
-    let dot_sfx = if core::starts_with(pat, "*.") { pat[1..] } else { pat };
+    let dot_sfx = if pat.len >= 2 && core::starts_with(pat, "*.") { pat[1..] } else { pat };
     let clean_sfx = dot_sfx.trim_end_byte('.');
     guard clean_sfx.len > 1 else { return false; }
     return norm_host.ends_with_fold(clean_sfx) || norm_host.eq_ascii_fold(clean_sfx[1..]);
@@ -997,6 +997,10 @@ fn dial_proxy_hop(
     return res, http::Error { .. };
 }
 
+inline fn tick_attempt_cadence(mgr: net::AttemptManager&, now_ms: i64) {
+    let _ = mgr.tick_attempt_manager(core::add_sat_i64(now_ms, mgr.effective_cad_ms));
+}
+
 fn dial_live_tcp_or_proxy(
     session:     const client::Session&,
     proxy_url:   const u8[:],
@@ -1019,14 +1023,15 @@ fn dial_live_tcp_or_proxy(
         let sock = dial_session_tcp_ip(session, cand.ip[..], cand.port, eff_timeout);
         if sock > 0 {
             if mgr.attempts.len > 0 {
-                let win_id = mgr.attempts[core::sub_sat_i64(mgr.attempts.len, 1)].attempt_id;
+                let win_idx = mgr.attempts.len - 1;
+                let win_id = mgr.attempts[win_idx].attempt_id;
                 let _ = mgr.bind_winner_attempt(win_id, false);
             }
             var res = DialResult { sock: sock, .. };
             let _ = res.ip.try_set(cand.ip[..]);
             return res, http::Error { .. };
         }
-        let _ = mgr.tick_attempt_manager(core::add_sat_i64(now_ms, mgr.effective_cad_ms));
+        tick_attempt_cadence(mgr, now_ms);
     }
     return DialResult { .. }, http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "TCP connect failed");
 }

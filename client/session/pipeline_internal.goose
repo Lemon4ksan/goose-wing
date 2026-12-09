@@ -42,17 +42,28 @@ inline fn handle_cached_redirect_hit(
     out_err = http::Error { .. };
     let can_redir = http::is_redirect(out_resp) &&
         wire::is_egress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_OUT_REDIRECT);
-    guard can_redir else { return v_cache; }
+    guard can_redir else {
+        let cors_err = validate_cors_and_corp_response(ctx, parsed_initial, out_resp, out_arena);
+        if !http::ok(cors_err) {
+            out_resp = http::Response { .. };
+            out_err = cors_err;
+            return wire::StageVerdict.Abort { err_code: cors_err.code };
+        }
+        return v_cache;
+    }
     let redir_v = stage_client_redirect(session, ctx, out_resp, parsed_initial, out_err, out_arena);
-    let is_follow = match redir_v { FollowRedirect => true, _ => false };
-    if is_follow {
-        cache_revalidate_idx = -1;
-        return wire::StageVerdict.FollowRedirect;
-    }
-    let is_abort = match redir_v { Abort _ => true, _ => false };
-    if is_abort {
-        return redir_v;
-    }
+    match redir_v {
+        FollowRedirect => {
+            cache_revalidate_idx = -1;
+            return wire::StageVerdict.FollowRedirect;
+        },
+        Abort _ => {
+            return redir_v;
+        },
+        _ => {
+            return v_cache;
+        },
+    };
     return v_cache;
 }
 
@@ -133,7 +144,7 @@ fn run_preflight_user_hook<UserStage>(
         ShortCircuit sc => {
             out_resp = copy(s_ctx.resp);
             if out_resp.status_code == 0 {
-                out_resp.status_code = sc.status_code as i32;
+                out_resp.status_code = sc.status_code;
             }
             return u_verdict;
         },
@@ -273,8 +284,8 @@ fn dispatch_client_ingress_stage(
             );
             return v;
         }
-        let last_idx = core::sub_sat_i64(ctx.url_chain.len, 1);
-        if ctx.url_chain.len > 0 && last_idx < ctx.url_chain.len {
+        if ctx.url_chain.len > 0 {
+            let last_idx = ctx.url_chain.len - 1;
             ctx.url_chain[last_idx] = current_url;
         }
         return v;
@@ -568,8 +579,7 @@ fn redirect_chain_same_origin_no_downgrade(
     if !first_url.is_same_origin_url(current_url) {
         return false;
     }
-    for i in ctx.url_chain.len {
-        let hop_url = ctx.url_chain[i];
+    for &hop_url in ctx.url_chain {
         if hop_url.is_secure_scheme() && !current_url.is_secure_scheme() {
             return false;
         }
@@ -699,6 +709,14 @@ fn resolve_redirect_hop_cache_verdict(
         }
         return redir_done;
     }
+    if is_sc {
+        let cors_err = validate_cors_and_corp_response(ctx, current_url, resp, out_arena);
+        if !http::ok(cors_err) {
+            resp = http::Response { .. };
+            hop_err = cors_err;
+            return true;
+        }
+    }
     finalize_success_response(ctx, resp);
     let _ = resolve_client_verdict_outcome(
         v_redir_cache, resp, hop_err, "504 Gateway Timeout (only-if-cached miss)",
@@ -718,11 +736,11 @@ fn execute_single_client_hop_iteration<UserStage>(
     out_arena:            http::OverflowArena&,
 ) -> bool {
     let chain_len = ctx.url_chain.len;
-    let last_idx = core::sub_sat_i64(chain_len, 1);
-    guard chain_len > 0 && last_idx < ctx.url_chain.len else {
+    guard chain_len > 0 else {
         hop_err = http::make_error(rfc::STATUS_BAD_REQUEST, "url_parse", "empty request url chain");
         return true;
     }
+    let last_idx = chain_len - 1;
     var current_url = ctx.url_chain[last_idx];
     let safe_method = rfc::is_safe_http_method(ctx.current_method[..]);
     var samesite_eval = compute_hop_samesite_context(ctx, current_url, safe_method);
@@ -782,9 +800,4 @@ fn execute_request_inner_with_arena(
 ) -> http::Response, http::Error {
     var noop = wire::NoOpStage {};
     return client::execute_pipeline_with_stage_and_arena(session, req, noop, out_arena);
-}
-
-fn execute_request_inner(session: client::Client&, req: const http::Request&) -> http::Response, http::Error {
-    var noop = wire::NoOpStage {};
-    return client::execute_pipeline_with_stage(session, req, noop);
 }

@@ -382,11 +382,12 @@ fn append_valid_ws_extra_line(line: const u8[:], out: u8[..2048]&) -> bool {
 fn append_valid_ws_extra_headers(extra_headers: const u8[:], out: u8[..2048]&) -> bool {
     guard extra_headers.len > 0 else { return true; }
     var pos: i64 = 0;
-    while pos < extra_headers.len {
+    while pos >= 0 && pos < extra_headers.len {
         let rel = core::find_crlf(extra_headers[pos..]);
-        let end = if rel >= 0 { core::add_sat_i64(pos, rel) } else { extra_headers.len };
+        let end = if rel >= 0 { pos + rel } else { extra_headers.len };
+        guard end >= pos && end <= extra_headers.len else { return false; }
         guard append_valid_ws_extra_line(extra_headers[pos..end], out) else { return false; }
-        pos = if rel >= 0 { core::add_sat_i64(end, 2) } else { extra_headers.len };
+        pos = if rel >= 0 { end + 2 } else { extra_headers.len };
     }
     return true;
 }
@@ -624,8 +625,9 @@ fn sse_close(conn: SseConn&) {
 fn sse_feed_into_queue(conn: SseConn&, data: const u8[:]) {
     var batch: realtime::SseEvent[..8] = [];
     var off:   i64                     = 0;
-    while off < data.len {
-        let end = min(core::add_sat_i64(off, 32), data.len);
+    while off >= 0 && off < data.len {
+        let end = off + min(32, data.len - off);
+        guard end >= off && end <= data.len else { break; }
         batch.clear();
         realtime::sse_feed(conn.parser, data[off..end], batch);
         for &ev in batch {
@@ -651,7 +653,7 @@ fn parse_sse_chunk_size(raw_hex: const u8[:]) -> u64, bool {
 // Returns: `1` = chunk decoded, `0` = need more bytes, `2` = terminating 0-chunk, `-1` = malformed.
 fn consume_one_sse_chunk(conn: SseConn&) -> i32 {
     let crlf = core::find_crlf(conn.chunk_buf[..]);
-    guard crlf >= 0 else { return 0; }
+    guard crlf >= 0 && crlf <= conn.chunk_buf.len else { return 0; }
     let size_line = conn.chunk_buf[..crlf];
     let hex_part, _, has_ext = size_line.split_once_byte(';');
     let sz_u64, ok_sz = parse_sse_chunk_size((if has_ext { hex_part } else { size_line }).trim_lws());
@@ -664,11 +666,16 @@ fn consume_one_sse_chunk(conn: SseConn&) -> i32 {
         conn.open = false;
         return 2;
     }
-    let body_off = core::add_sat_i64(crlf, 2);
-    let body_end = core::add_sat_i64(body_off, sz_u64 as i64);
-    let cr_next = core::add_sat_i64(body_end, 1);
-    let need = core::add_sat_i64(body_end, 2);
-    guard conn.chunk_buf.len >= need else { return 0; }
+    let body_off = crlf + 2;
+    let body_end = body_off + (sz_u64 as i64);
+    let cr_next = body_end + 1;
+    let need = body_end + 2;
+    guard body_off >= 0 && body_off <= body_end && cr_next >= 0 && cr_next < need else {
+        conn.failed = true;
+        conn.open = false;
+        return -1;
+    }
+    guard need <= conn.chunk_buf.len else { return 0; }
     guard conn.chunk_buf[body_end] == '\r' && conn.chunk_buf[cr_next] == '\n' else {
         conn.failed = true;
         conn.open = false;
@@ -692,12 +699,11 @@ fn sse_feed_decoded_bytes(conn: SseConn&, raw: const u8[:]) -> bool {
         }
         conn.chunk_buf.append(raw);
     }
-    while true {
+    loop {
         let step = consume_one_sse_chunk(conn);
         if step == 1 { continue; }
         return step >= 0;
     }
-    return true;
 }
 
 fn build_sse_request_wire(
@@ -806,9 +812,10 @@ fn dial_sse(
 }
 
 fn pop_pending_sse_event(conn: SseConn&, out_ev: realtime::SseEvent&) -> bool {
-    guard conn.pending_head < conn.pending.len else { return false; }
-    out_ev = conn.pending[conn.pending_head];
-    conn.pending_head = core::add_sat_i64(conn.pending_head, 1);
+    let head = conn.pending_head;
+    guard head >= 0 && head < conn.pending.len else { return false; }
+    out_ev = conn.pending[head];
+    conn.pending_head = head + 1;
     if conn.pending_head >= conn.pending.len {
         conn.pending.clear();
         conn.pending_head = 0;
@@ -818,7 +825,7 @@ fn pop_pending_sse_event(conn: SseConn&, out_ev: realtime::SseEvent&) -> bool {
 
 fn read_sse_wire_chunk(conn: SseConn&, chunk: u8[2048]&, timeout_ms: u32) -> i32 {
     let n = conn.tr.recv_slice(chunk[..], timeout_ms);
-    if n > 0 {
+    if n > 0 && n <= chunk.len {
         return if sse_feed_decoded_bytes(conn, chunk[..n]) { 1 } else { -1 };
     }
     if n == -2 { return -2; }
@@ -831,12 +838,11 @@ fn read_sse_wire_chunk(conn: SseConn&, chunk: u8[2048]&, timeout_ms: u32) -> i32
 // Returns: `1` = event ready, `0` = EOF, `-2` = timeout, `-1` = protocol or transport error.
 fn sse_recv_event(conn: SseConn&, out_ev: realtime::SseEvent&, timeout_ms: u32 = 10000) -> i32 {
     var chunk: u8[2048] = [0; 2048];
-    while true {
+    loop {
         if pop_pending_sse_event(conn, out_ev) { return 1; }
         if conn.failed { return -1; }
         guard conn.open else { return 0; }
         let rd = read_sse_wire_chunk(conn, chunk, timeout_ms);
         if rd != 1 { return rd; }
     }
-    return -1;
 }

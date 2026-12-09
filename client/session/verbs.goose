@@ -199,11 +199,11 @@ fn download_stream<F: fn(const StreamProgress&)>(
 //   returns: true
 fn header_has_token(hdr: const u8[:], token: const u8[:]) -> bool {
     var offset: i64 = 0;
-    while offset < hdr.len {
+    while offset >= 0 && offset < hdr.len {
         let comma = hdr[offset..].index_of_byte(',');
         let token_end = if comma >= 0 { offset + comma } else { hdr.len };
-        let tok = hdr[offset..token_end].trim_lws();
-        if tok.eq_ascii_fold(token) {
+        guard token_end >= offset && token_end <= hdr.len else { break; }
+        if hdr[offset..token_end].trim_lws().eq_ascii_fold(token) {
             return true;
         }
         offset = token_end + 1;
@@ -241,7 +241,7 @@ fn ws<F: fn(http::Request&)>(
 }
 
 fn is_sse_content_type(ct: const u8[:]) -> bool {
-    guard ct.starts_with_fold("text/event-stream") else { return false; }
+    guard ct.len >= 17 && ct.starts_with_fold("text/event-stream") else { return false; }
     return ct.len == 17 || ct[17] == ';' || ct[17] == ' ' || ct[17] == '\t';
 }
 

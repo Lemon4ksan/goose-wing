@@ -47,10 +47,14 @@ fn validate_mock_route_dns(
         return client::RedirectError.None;
     }
     var ips_slice: const u8[:][4] = ["", "", "", ""];
-    for idx in route.resolved_ips.len {
-        ips_slice[idx] = route.resolved_ips[idx][..];
+    let n_ips = min(route.resolved_ips.len, ips_slice.len);
+    for idx in n_ips {
+        if idx < route.resolved_ips.len {
+            ips_slice[idx] = route.resolved_ips[idx][..];
+        }
     }
-    return validate_resolved_ips_against_ssrf(ips_slice[..route.resolved_ips.len], guard_config);
+    guard n_ips >= 0 && n_ips <= ips_slice.len else { return client::RedirectError.None; }
+    return validate_resolved_ips_against_ssrf(ips_slice[..n_ips], guard_config);
 }
 
 fn build_mock_response(
@@ -133,7 +137,7 @@ fn try_match_mock_route(
             break;
         }
     }
-    guard matched_idx >= 0 else { return false; }
+    guard matched_idx >= 0 && matched_idx < session.mock_routes.len else { return false; }
 
     let route .= session.mock_routes[matched_idx];
     let dns_err = validate_mock_route_dns(route, session.ssrf_guard);
