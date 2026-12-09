@@ -156,14 +156,15 @@ fn extract_url_component<B>(url_str: const u8[:], comp: const u8[:], out: B&) ->
 //   s = "a\r\n   b", start = 1
 //   returns: next = 6 (points to 'b'), ok = true
 fn consume_obs_fold_wsp(s: const u8[:], start: i64) -> i64, bool {
-    let lf_idx = core::add_sat_i64(start, 1);
-    let ws_start = core::add_sat_i64(start, 2);
-    guard ws_start < s.len && s[lf_idx] == '\n' && core::is_lws(s[ws_start]) else {
+    guard start >= 0 && start + 2 < s.len else { return start, false; }
+    let lf_idx = start + 1;
+    let ws_start = start + 2;
+    guard s[lf_idx] == '\n' && core::is_lws(s[ws_start]) else {
         return start, false;
     }
-    var next = core::add_sat_i64(ws_start, 1);
+    var next = ws_start + 1;
     while next < s.len && core::is_lws(s[next]) {
-        next = core::add_sat_i64(next, 1);
+        next += 1;
     }
     return next, true;
 }
@@ -190,7 +191,7 @@ fn normalize_header_value<B>(val: const u8[:], out: B&) -> bool {
             out.clear();
             return false;
         }
-        i = core::add_sat_i64(i, 1);
+        i += 1;
     }
     return true;
 }

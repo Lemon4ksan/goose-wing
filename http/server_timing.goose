@@ -87,10 +87,11 @@ fn format_dur_ms_tenths<B>(dur_ns: u64, out: B&) -> bool {
     var ns_str: u8[..24] = [];
     dur_ns.format_u64_dec(ns_str);
     var padded_ns: u8[..24] = [];
-    while core::add_sat_i64(padded_ns.len, ns_str.len) < 7 {
+    while padded_ns.len + ns_str.len < 7 {
         let _ = padded_ns.try_push('0');
     }
     let _ = padded_ns.try_append(ns_str[..]);
+    guard padded_ns.len >= 7 else { return false; }
     guard out.try_append(padded_ns[..^6]) && out.try_push('.') && out.try_append(padded_ns[^6..^5]) else {
         out.resize(saved_len);
         return false;

@@ -136,7 +136,7 @@ fn score_encoding_candidate(accept_enc: const u8[:], cand: const u8[:]) -> i32, 
     var cand_spec: u8  = 0;
     var cand_q:    i32 = -1;
     var tok = core::make_byte_tokenizer(accept_enc, ',');
-    while true {
+    loop {
         let item, has_more = core::token_next(tok);
         if !has_more { break; }
         let trimmed = item.trim_lws();
@@ -197,7 +197,7 @@ fn score_language_candidate(accept_lang: const u8[:], cand: const u8[:]) -> i32,
     var cand_spec: u8  = 0;
     var cand_q:    i32 = -1;
     var tok = core::make_byte_tokenizer(accept_lang, ',');
-    while true {
+    loop {
         let item, has_more = core::token_next(tok);
         if !has_more { break; }
         let trimmed = item.trim_lws();

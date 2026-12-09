@@ -183,16 +183,16 @@ fn sf_unescape_string<B>(raw: const u8[:], out: B&) -> bool {
     while i < raw.len {
         let ch = raw[i];
         if ch == '\\' {
-            let next_i = core::add_sat_i64(i, 1);
+            let next_i = i + 1;
             guard next_i < raw.len else { return false; }
             let esc = raw[next_i];
             guard (esc == '"' || esc == '\\') && out.try_push(esc) else { return false; }
-            i = core::add_sat_i64(i, 2);
+            i += 2;
         } else if ch == '"' || !core::is_ascii_printable(ch) {
             return false;
         } else {
             guard out.try_push(ch) else { return false; }
-            i = core::add_sat_i64(i, 1);
+            i += 1;
         }
     }
     committed = true;

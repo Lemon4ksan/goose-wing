@@ -92,18 +92,23 @@ inline fn is_json_num_byte(b: u8) -> bool {
 //   raw = "\"ok\",1", pos = 0
 //   returns: true, pos = 4
 inline fn scan_and_validate_json_string(raw: const u8[:], pos: i64&) -> bool {
-    let start = core::add_sat_i64(pos, 1);
+    guard pos >= 0 && pos < raw.len else { return false; }
+    let start = pos + 1;
     let end, escaped = json::scan_string(raw, start);
-    guard end >= 0 else { return false; }
+    guard end >= start && end <= raw.len else { return false; }
     if escaped {
         guard json::valid_escapes(raw, start, end) &&
             core::validate_json_string_body(raw, start, end) else {
             return false;
         }
     } else {
-        guard core::validate_utf8(raw[start..end]) else { return false; }
+        // RFC 8259 Section 7: Strings - Unescaped control characters (U+0000..U+001F) are forbidden.
+        let body = raw[start..end];
+        guard core::is_json_plain_string(body) && core::validate_utf8(body) else {
+            return false;
+        }
     }
-    pos = core::add_sat_i64(end, 1);
+    pos = end + 1;
     return true;
 }
 
@@ -145,11 +150,12 @@ fn prevalidate_json_document(raw: const u8[:]) -> bool {
 fn check_json_number_token_len(r: json::Reader&) -> bool {
     let at = json::skip_space(r.text, r.pos);
     r.pos = at;
+    guard at >= 0 && at <= r.text.len else { return true; }
     var pos = at;
     while pos < r.text.len && is_json_num_byte(r.text[pos]) {
-        pos = core::add_sat_i64(pos, 1);
+        pos += 1;
     }
-    guard core::sub_sat_i64(pos, at) <= MAX_JSON_NUMBER_TOKEN_LEN else {
+    guard pos - at <= MAX_JSON_NUMBER_TOKEN_LEN else {
         json::fail(r, "number token exceeds limit");
         return false;
     }
@@ -159,25 +165,12 @@ fn check_json_number_token_len(r: json::Reader&) -> bool {
 fn skip_json_value_strict(r: json::Reader&) {
     let c = json::peek(r);
     if c == '"' {
-        let start = core::add_sat_i64(r.pos, 1);
-        let end, escaped = json::scan_string(r.text, start);
-        guard end >= 0 else {
-            json::fail(r, "bad string");
+        var pos = r.pos;
+        guard scan_and_validate_json_string(r.text, pos) else {
+            json::fail(r, "invalid json string");
             return;
         }
-        if escaped {
-            guard json::valid_escapes(r.text, start, end) &&
-                core::validate_json_string_body(r.text, start, end) else {
-                json::fail(r, "invalid utf-8 or escape");
-                return;
-            }
-        } else {
-            guard core::validate_utf8(r.text[start..end]) else {
-                json::fail(r, "invalid utf-8");
-                return;
-            }
-        }
-        r.pos = core::add_sat_i64(end, 1);
+        r.pos = pos;
         return;
     }
     if c == '-' || core::is_ascii_digit(c) {
@@ -295,6 +288,7 @@ fn hash_json_key_keyed(tbl: JsonKeyTable&, key: const u8[:]) -> u64 {
         let m = core::read_le_u64(rem, 0);
         v3 ^= m;
         json_sip_round(v0, v1, v2, v3);
+        json_sip_round(v0, v1, v2, v3);
         v0 ^= m;
         rem = rem[8..];
     }
@@ -304,8 +298,10 @@ fn hash_json_key_keyed(tbl: JsonKeyTable&, key: const u8[:]) -> u64 {
     }
     v3 ^= b_last;
     json_sip_round(v0, v1, v2, v3);
+    json_sip_round(v0, v1, v2, v3);
     v0 ^= b_last;
     v2 ^= 0xFF;
+    json_sip_round(v0, v1, v2, v3);
     json_sip_round(v0, v1, v2, v3);
     json_sip_round(v0, v1, v2, v3);
     json_sip_round(v0, v1, v2, v3);
@@ -415,7 +411,7 @@ fn json_decode(dst: i64&, r: json::Reader&) {
 fn json_decode(dst: u64&, r: json::Reader&) {
     let at = json::skip_space(r.text, r.pos);
     r.pos = at;
-    guard at < r.text.len else {
+    guard at >= 0 && at < r.text.len else {
         json::fail(r, "expected unsigned integer");
         return;
     }
@@ -429,9 +425,9 @@ fn json_decode(dst: u64&, r: json::Reader&) {
     }
     var end = at;
     while end < r.text.len && core::is_ascii_digit(r.text[end]) {
-        end = core::add_sat_i64(end, 1);
+        end += 1;
     }
-    guard !(core::sub_sat_i64(end, at) > 1 && r.text[at] == '0') else {
+    guard !(end - at > 1 && r.text[at] == '0') else {
         json::fail(r, "leading zero in integer");
         return;
     }

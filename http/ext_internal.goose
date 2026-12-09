@@ -157,11 +157,11 @@ fn scan_altsvc_quoted_end(s: const u8[:]) -> i64 {
     while idx < total {
         let b = s[idx];
         if b == '\\' {
-            idx = core::add_sat_i64(idx, 2);
+            idx += 2;
             continue;
         }
-        if b == '"' { return core::add_sat_i64(idx, 1); }
-        idx = core::add_sat_i64(idx, 1);
+        if b == '"' { return idx + 1; }
+        idx += 1;
     }
     return -1;
 }

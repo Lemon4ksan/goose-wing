@@ -50,19 +50,34 @@ fn bhttp_put_len_bytes(out: u8[..8192]&, val: const u8[:]) -> bool {
     return true;
 }
 
+inline fn bhttp_stack_entry_slices(
+    map:   const http::HeaderMap&,
+    entry: const http::HeaderEntry&,
+) -> const u8[:], const u8[:], bool {
+    guard entry.reserved == http::HEADER_SRC_STACK else { return "", "", false; }
+    let nb: i64 = entry.name_begin;
+    let ne: i64 = entry.name_end;
+    let vb: i64 = entry.values_begin;
+    let ve: i64 = entry.values_end;
+    guard nb >= 0 && nb <= ne && ne <= map.raw_buf.len else { return "", "", false; }
+    guard vb >= 0 && vb <= ve && ve <= map.raw_buf.len else { return "", "", false; }
+    return map.raw_buf[nb..ne], map.raw_buf[vb..ve], true;
+}
+
 // Serialized size in bytes of all field lines in a header map (Section 3.6).
-fn bhttp_field_section_size(map: const http::HeaderMap&) -> u64 {
+// Returns `(0, false)` if any entry is arena-spilled (`HEADER_SRC_ARENA`) or has out-of-bounds offsets.
+fn bhttp_field_section_size(map: const http::HeaderMap&) -> u64, bool {
     var total: u64 = 0;
     for &entry in map.entries {
-        let name = map.raw_buf[entry.name_begin..entry.name_end];
+        let name, val, ok = bhttp_stack_entry_slices(map, entry);
+        guard ok else { return 0, false; }
         if name.len == 0 {
             continue;
         }
-        let val = map.raw_buf[entry.values_begin..entry.values_end];
         total += bhttp_varint_size(name.len as u64) + (name.len as u64);
         total += bhttp_varint_size(val.len as u64) + (val.len as u64);
     }
-    return total;
+    return total, true;
 }
 
 // RFC 9292 Section 3.6: Reject connection-specific hop-by-hop headers (RFC 9113 Section 8.2.2).
@@ -81,24 +96,26 @@ inline fn is_disallowed_bhttp_connection_header(name: const u8[:], val: const u8
 }
 
 // Writes header section (length prefix + field lines), content, and empty
-// trailers after control data; returns false on capacity overflow or invalid field.
+// trailers after control data; returns false on capacity overflow, spill maps, or invalid field.
 fn bhttp_encode_tail(map: const http::HeaderMap&, body: const u8[:], out: u8[..8192]&) -> bool {
-    let section_len = bhttp_field_section_size(map);
+    let section_len, ok_sec = bhttp_field_section_size(map);
+    guard ok_sec else { return false; }
     let section_need = bhttp_varint_size(section_len) + section_len;
     let content_need = bhttp_varint_size(body.len as u64) + (body.len as u64);
     // Pre-validate total capacity (section + content + 1-byte empty trailers)
     // so no partial write can occur on overflow.
+    guard section_need <= 8192 && content_need <= 8192 else { return false; }
     guard out.len + (section_need as i64) + (content_need as i64) + 1 <= out.cap else { return false; }
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
     guard rfc::encode_varint(section_len, out) else { return false; }
     for &entry in map.entries {
-        let name = map.raw_buf[entry.name_begin..entry.name_end];
+        let name, val, ok_e = bhttp_stack_entry_slices(map, entry);
+        guard ok_e else { return false; }
         if name.len == 0 {
             continue;
         }
-        let val = map.raw_buf[entry.values_begin..entry.values_end];
         guard !rfc::bhttp_is_reserved_pseudo(name) &&
               http::is_valid_header_name_h2(name) &&
               http::is_valid_header_value(val) &&
@@ -518,7 +535,7 @@ fn populate_dict_entry(
           entry.id.try_set(id_str) &&
           entry.sha256_base64.try_set(b64_hash) &&
           entry.content.try_set(body) else { return false; }
-    entry.valid = true;
+    entry.valid = ttl_sec > 0;
     entry.sha256_hash = hash;
     entry.inserted_at_sec = now_sec;
     entry.ttl_sec = ttl_sec;
@@ -531,9 +548,11 @@ fn dict_entry_matches_request(
     url_path: const u8[:],
     now_sec:  i64,
 ) -> bool {
-    guard entry.valid && entry.origin[..] == origin else { return false; }
-    let elapsed = now_sec - entry.inserted_at_sec;
-    guard elapsed >= 0 && elapsed < entry.ttl_sec else { return false; }
+    guard entry.valid && entry.ttl_sec > 0 && entry.origin[..] == origin else { return false; }
+    guard now_sec >= entry.inserted_at_sec &&
+        core::sub_sat_i64(now_sec, entry.inserted_at_sec) < (entry.ttl_sec as i64) else {
+        return false;
+    }
     return http::url_path_matches_pattern(url_path, entry.match_pattern[..]);
 }
 
@@ -548,49 +567,52 @@ fn scan_dcb_dict_commands(
     cmds:        core::BrotliLz77Cmd[..512]&,
 ) -> i64 {
     cmds.clear();
+    guard raw_content.len <= 16384 else { return 0; }
     let d_len = min(dict.len, 16384);
-    let d_slice = dict[core::sub_sat_i64(dict.len, d_len)..];
+    let d_start = dict.len - d_len;
+    guard d_start >= 0 && d_start <= dict.len else { return 0; }
+    let d_slice = dict[d_start..];
     var combined: u8[..32768] = [];
     guard combined.try_append(d_slice) && combined.try_append(raw_content) else { return 0; }
 
     var htable: i32[4096] = [-1; 4096];
     var d_pos:  i64       = 0;
-    while core::add_sat_i64(d_pos, 4) <= d_len {
-        let h = core::hash4_brotli(combined[..], d_pos);
+    while d_pos + 4 <= d_len {
+        let h = core::hash4_brotli(combined[..], d_pos) & 4095;
         htable[h] = d_pos as i32;
-        d_pos = core::add_sat_i64(d_pos, 1);
+        d_pos += 1;
     }
 
     var pos:           i64 = 0;
     var lit_start:     i64 = 0;
     var matched_bytes: i64 = 0;
-    while core::add_sat_i64(pos, 4) <= raw_content.len {
-        let c_pos = core::add_sat_i64(d_len, pos);
-        let h = core::hash4_brotli(combined[..], c_pos);
+    while pos + 4 <= raw_content.len {
+        let c_pos = d_len + pos;
+        let h = core::hash4_brotli(combined[..], c_pos) & 4095;
         let cand = htable[h] as i64;
         let mlen = core::measure_lz77_match(combined[..], cand, c_pos);
-        if mlen >= 4 {
+        if mlen >= 4 && mlen <= raw_content.len - pos && cand >= 0 && cand < c_pos {
             let cmd = core::BrotliLz77Cmd {
                 ins_start: lit_start as u32,
-                ins_len:   core::sub_sat_i64(pos, lit_start) as u32,
+                ins_len:   (pos - lit_start) as u32,
                 copy_len:  mlen as u32,
-                distance:  core::sub_sat_i64(c_pos, cand) as u32,
+                distance:  (c_pos - cand) as u32,
             };
             guard cmds.try_push(cmd) else { break; }
             htable[h] = c_pos as i32;
-            matched_bytes = core::add_sat_i64(matched_bytes, mlen);
-            pos = core::add_sat_i64(pos, mlen);
+            matched_bytes += mlen;
+            pos += mlen;
             lit_start = pos;
             continue;
         }
         htable[h] = c_pos as i32;
-        pos = core::add_sat_i64(pos, 1);
+        pos += 1;
     }
 
     if lit_start < raw_content.len && cmds.len > 0 {
         let tail_cmd = core::BrotliLz77Cmd {
             ins_start: lit_start as u32,
-            ins_len:   core::sub_sat_i64(raw_content.len, lit_start) as u32,
+            ins_len:   (raw_content.len - lit_start) as u32,
             copy_len:  2,
             distance:  1,
         };
@@ -646,8 +668,7 @@ fn negotiate_compression_dictionary(
 ) -> const u8[:], bool {
     guard expected_id.len <= 126 else { return "", false; }
     let avail_hdr = http::find_header(req.headers, "Available-Dictionary").trim_lws();
-    let last_idx = core::sub_sat_i64(avail_hdr.len, 1);
-    guard avail_hdr.len >= 3 && avail_hdr[0] == ':' && avail_hdr[last_idx] == ':' else {
+    guard avail_hdr.len >= 3 && avail_hdr[0] == ':' && avail_hdr[avail_hdr.len - 1] == ':' else {
         return "", false;
     }
 
@@ -841,9 +862,6 @@ fn ohttp_derive_response_aead(
     return ok_k && ok_n;
 }
 
-// Scans supported OHTTP symmetric suites and extracts the first supported pair (RFC 9458 §3.1).
-//
-// Example:
 // RFC 9458 Section 3.1: Key Configuration Encoding - Select the first supported (KDF, AEAD) pair and skip unsupported pairs.
 //
 // Example:

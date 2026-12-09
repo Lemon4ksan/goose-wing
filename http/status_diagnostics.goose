@@ -61,7 +61,7 @@ fn parse_single_cache_status_entry(raw: const u8[:], idx: i64&, out_entry: Cache
     let name, name_ok = http_internal::read_status_target_name(raw, idx);
     guard name_ok && out_entry.cache_name.try_append(name) else { return false; }
 
-    while true {
+    loop {
         let cur = idx;
         guard cur >= 0 && cur < raw.len && raw[cur] != ',' else { break; }
         let p_name, p_val, ok = http_internal::read_status_param(raw, idx);
@@ -133,7 +133,7 @@ fn parse_single_proxy_status_entry(raw: const u8[:], idx: i64&, out_entry: Proxy
     let name, name_ok = http_internal::read_status_target_name(raw, idx);
     guard name_ok && out_entry.proxy_name.try_append(name) else { return false; }
 
-    while true {
+    loop {
         let cur = idx;
         guard cur >= 0 && cur < raw.len && raw[cur] != ',' else { break; }
         let p_name, p_val, ok = http_internal::read_status_param(raw, idx);
