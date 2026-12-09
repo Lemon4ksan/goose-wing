@@ -15,7 +15,7 @@ namespace net = wing_net;
 namespace net_internal = wing_net_internal;
 
 const OWNER_CORO_ASYNC:     u16 = core::IO_OWNER_USER_START + 32;
-const MAX_CORO_READY_QUEUE: i64 = 4096;
+const MAX_CORO_TASKS:       i64 = 1048576;
 const MAX_CORO_READY_STEPS: i64 = 1024;
 const MAX_CORO_SEND_SPIN:   i64 = 16;
 
@@ -33,32 +33,42 @@ enum TaskWaitKind {
     YieldNow,
 }
 
+// Queued wakeup entry stamped with task generation to ignore stale entries after slot reuse.
+struct ReadyTaskEntry {
+    task_idx: i32 = 0,
+    gen:      u32 = 0,
+}
+
 // Tracked coroutine task owning linear handles to its frame and optional `AsyncConn`.
 struct CoroTask {
-    in_use:     bool                                                            = false,
-    done:       bool                                                            = false,
-    cancelled:  bool                                                            = false,
-    wait_kind:  TaskWaitKind                                                    = TaskWaitKind.Idle,
-    link:       core::IoLink                                                    = core::IoLink { .. },
-    timer_id:   u64                                                             = 0,
-    result_val: i64                                                             = 0,
-    conn:       linear AsyncConn&<u32 in g_async_conns.items>?                  = null,
-    srv_frame:  linear serve_http1&<u32 in g_h1_server_frames.items>?           = null,
-    cli_frame:  linear client_http1_requests&<u32 in g_h1_client_frames.items>? = null,
-    tmr_frame:  linear wait_timer_or_cancel&<u32 in g_timer_frames.items>?      = null,
+    in_use:         bool                                                            = false,
+    done:           bool                                                            = false,
+    cancelled:      bool                                                            = false,
+    in_ready_queue: bool                                                            = false,
+    gen:            u32                                                             = 1,
+    wait_kind:      TaskWaitKind                                                    = TaskWaitKind.Idle,
+    link:           core::IoLink                                                    = core::IoLink { .. },
+    timer_id:       u64                                                             = 0,
+    result_val:     i64                                                             = 0,
+    conn:           linear AsyncConn&<u32 in g_async_conns.items>?                  = null,
+    srv_frame:      linear serve_http1&<u32 in g_h1_server_frames.items>?           = null,
+    cli_frame:      linear client_http1_requests&<u32 in g_h1_client_frames.items>? = null,
+    tmr_frame:      linear wait_timer_or_cancel&<u32 in g_timer_frames.items>?      = null,
 }
 
 // Single-threaded per-worker coroutine scheduler integrated with `wing_net::Host`.
 root struct CoroRuntime {
-    listener_link:   core::IoLink  = core::IoLink { .. },
-    accept_server:   bool          = false,
-    now_ns:          u64           = 0,
-    next_timer_id:   u64           = 1,
-    completed_count: i64           = 0,
-    cancelled_count: i64           = 0,
-    ready_queue:     i32[..4096]   = [],
-    link_to_task:    i32[>..]      = [],
-    tasks:           CoroTask[>..] = [],
+    listener_link:   core::IoLink         = core::IoLink { .. },
+    accept_server:   bool                 = false,
+    now_ns:          u64                  = 0,
+    next_timer_id:   u64                  = 1,
+    completed_count: i64                  = 0,
+    cancelled_count: i64                  = 0,
+    ready_queue:     ReadyTaskEntry[>..<] = [],
+    ready_batch:     ReadyTaskEntry[>..<] = [],
+    free_tasks:      i32[>..<]            = [],
+    link_to_task:    i32[>..<]            = [],
+    tasks:           CoroTask[>..]        = [],
 }
 
 // Returns total currently leased coroutine frames across all global `wing_async` frame pools.
@@ -69,11 +79,12 @@ fn async_frame_pools_leased() -> i64 {
     return core::add_sat_i64(srv, core::add_sat_i64(cli, tmr));
 }
 
-// Releases all linear handles owned by `task_idx`, returning any linear slots to their pools.
+// Releases all linear handles owned by `task_idx`, returning linear and task slots to their pools.
 fn release_task_handles(rt: CoroRuntime&, host: net::Host&, task_idx: i32) {
     let ti = task_idx as i64;
     guard ti >= 0 && ti < rt.tasks.len else { return; }
     let t .= rt.tasks[ti];
+    guard t.in_use else { return; }
 
     let sf = take(t.srv_frame);
     if sf {
@@ -104,8 +115,20 @@ fn release_task_handles(rt: CoroRuntime&, host: net::Host&, task_idx: i32) {
         t.link = core::IoLink { .. };
     }
     t.wait_kind = TaskWaitKind.Idle;
+    t.in_ready_queue = false;
     t.done = true;
     t.in_use = false;
+    t.gen = if t.gen == 0xFFFFFFFF { 1 } else { t.gen + 1 };
+    rt.free_tasks.push(task_idx);
+}
+
+fn enqueue_ready_task(rt: CoroRuntime&, task_idx: i32) {
+    let ti = task_idx as i64;
+    guard ti >= 0 && ti < rt.tasks.len else { return; }
+    let t .= rt.tasks[ti];
+    guard t.in_use && !t.done && !t.in_ready_queue else { return; }
+    t.in_ready_queue = true;
+    rt.ready_queue.push(ReadyTaskEntry { task_idx: task_idx, gen: t.gen });
 }
 
 fn bind_link_to_task(rt: CoroRuntime&, link: core::IoLink, task_idx: i32) {
@@ -140,7 +163,7 @@ fn try_flush_task_tx(rt: CoroRuntime&, host: net::Host&, task_idx: i32) -> bool 
 
     let tx_b = take(c_opt.tx);
     guard tx_b else {
-        let _ = rt.ready_queue.try_push(task_idx);
+        enqueue_ready_task(rt, task_idx);
         return false;
     }
 
@@ -184,7 +207,7 @@ fn try_flush_task_tx(rt: CoroRuntime&, host: net::Host&, task_idx: i32) -> bool 
         return true;
     }
     if drained {
-        let _ = rt.ready_queue.try_push(task_idx);
+        enqueue_ready_task(rt, task_idx);
     }
     return false;
 }
@@ -203,7 +226,6 @@ fn apply_task_wait(rt: CoroRuntime&, host: net::Host&, task_idx: i32, w: Wait) {
         Flush => {
             t.wait_kind = TaskWaitKind.Flush;
             if try_flush_task_tx(rt, host, task_idx) {
-                t.wait_kind = TaskWaitKind.Idle;
                 release_task_handles(rt, host, task_idx);
             }
         },
@@ -219,7 +241,7 @@ fn apply_task_wait(rt: CoroRuntime&, host: net::Host&, task_idx: i32, w: Wait) {
         },
         YieldNow => {
             t.wait_kind = TaskWaitKind.YieldNow;
-            let _ = rt.ready_queue.try_push(task_idx);
+            enqueue_ready_task(rt, task_idx);
         },
     };
 }
@@ -273,23 +295,40 @@ fn resume_coro_task(rt: CoroRuntime&, host: net::Host&, task_idx: i32, ev: Event
     apply_task_wait(rt, host, task_idx, w);
 }
 
+fn drain_ready_batch_step(rt: CoroRuntime&, host: net::Host&) {
+    rt.ready_batch.clear();
+    let q_len = rt.ready_queue.len;
+    for qi in q_len {
+        guard qi < rt.ready_queue.len else { break; }
+        let item = rt.ready_queue[qi];
+        let ti = item.task_idx as i64;
+        if ti >= 0 && ti < rt.tasks.len && rt.tasks[ti].gen == item.gen {
+            rt.tasks[ti].in_ready_queue = false;
+        }
+        rt.ready_batch.push(item);
+    }
+    rt.ready_queue.clear();
+    let b_len = rt.ready_batch.len;
+    for bi in b_len {
+        guard bi < rt.ready_batch.len else { break; }
+        let item = rt.ready_batch[bi];
+        let ti = item.task_idx as i64;
+        guard ti >= 0 && ti < rt.tasks.len else { continue; }
+        guard rt.tasks[ti].in_use && !rt.tasks[ti].done && rt.tasks[ti].gen == item.gen else {
+            continue;
+        }
+        let wk = rt.tasks[ti].wait_kind;
+        if wk == TaskWaitKind.YieldNow || wk == TaskWaitKind.Flush {
+            resume_coro_task(rt, host, item.task_idx, Event.Ready);
+        }
+    }
+    rt.ready_batch.clear();
+}
+
 fn drain_ready_queue(rt: CoroRuntime&, host: net::Host&) {
     for _ in MAX_CORO_READY_STEPS {
         guard rt.ready_queue.len > 0 else { break; }
-        var batch: i32[..4096] = [];
-        for &q_idx in rt.ready_queue {
-            let _ = batch.try_push(q_idx);
-        }
-        rt.ready_queue.clear();
-        for &task_idx in batch {
-            let ti = task_idx as i64;
-            guard ti >= 0 && ti < rt.tasks.len else { continue; }
-            guard rt.tasks[ti].in_use && !rt.tasks[ti].done else { continue; }
-            let wk = rt.tasks[ti].wait_kind;
-            if wk == TaskWaitKind.YieldNow || wk == TaskWaitKind.Flush {
-                resume_coro_task(rt, host, task_idx, Event.Ready);
-            }
-        }
+        drain_ready_batch_step(rt, host);
     }
 }
 
@@ -299,18 +338,59 @@ fn runtime_attach_listener(rt: CoroRuntime&, listener: core::IoLink) {
     rt.accept_server = core::io_link_is_valid(listener);
 }
 
-// Spawns an HTTP/1.1 keep-alive server coroutine over `link` and starts its first step.
-fn spawn_h1_server_task(rt: CoroRuntime&, host: net::Host&, link: core::IoLink) -> i32 {
-    let conn_h = open_async_conn(link, true);
-    let frame_h = g_h1_server_frames.take(serve_http1 { c: conn_h });
+// Reuses a completed task slot from `rt.free_tasks` or allocates one within `MAX_CORO_TASKS`.
+fn alloc_task_slot(rt: CoroRuntime&, link: core::IoLink) -> i32 {
+    while rt.free_tasks.len > 0 {
+        let idx = rt.free_tasks.pop();
+        let ti = idx as i64;
+        guard ti >= 0 && ti < rt.tasks.len && !rt.tasks[ti].in_use else { continue; }
+        let t .= rt.tasks[ti];
+        t.in_use = true;
+        t.done = false;
+        t.cancelled = false;
+        t.in_ready_queue = false;
+        t.wait_kind = TaskWaitKind.Idle;
+        t.link = link;
+        t.timer_id = 0;
+        t.result_val = 0;
+        return idx;
+    }
+    guard rt.tasks.len < MAX_CORO_TASKS && rt.tasks.len < 0x7FFFFFFF else { return -1; }
     let task_idx = rt.tasks.len as i32;
     rt.tasks.push(CoroTask {
-        in_use:    true,
-        link:      link,
-        conn:      conn_h,
-        srv_frame: frame_h,
+        in_use: true,
+        link:   link,
         ..
     });
+    return task_idx;
+}
+
+// Spawns an HTTP/1.1 keep-alive server coroutine over `link` and starts its first step.
+fn spawn_h1_server_task(rt: CoroRuntime&, host: net::Host&, link: core::IoLink) -> i32 {
+    let task_idx = alloc_task_slot(rt, link);
+    guard task_idx >= 0 else {
+        let _ = core::host_close(host, link);
+        return -1;
+    }
+    let conn_h = open_async_conn(link, true);
+    let frame_h = g_h1_server_frames.take(serve_http1 { c: conn_h });
+    let ti = task_idx as i64;
+    if ti >= 0 && ti < rt.tasks.len {
+        let t .= rt.tasks[ti];
+        let prev_conn = replace(t.conn, conn_h);
+        if prev_conn {
+            close_async_conn(prev_conn);
+        }
+        let prev_srv = replace(t.srv_frame, frame_h);
+        if prev_srv {
+            g_h1_server_frames.release(prev_srv);
+        }
+    } else {
+        g_h1_server_frames.release(frame_h);
+        close_async_conn(conn_h);
+        let _ = core::host_close(host, link);
+        return -1;
+    }
     bind_link_to_task(rt, link, task_idx);
     resume_coro_task(rt, host, task_idx, Event.Ready);
     return task_idx;
@@ -324,19 +404,33 @@ fn spawn_h1_client_task(
     connected: bool,
     req_count: i64,
 ) -> i32 {
+    let task_idx = alloc_task_slot(rt, link);
+    guard task_idx >= 0 else {
+        let _ = core::host_close(host, link);
+        return -1;
+    }
     let conn_h = open_async_conn(link, connected);
     let frame_h = g_h1_client_frames.take(client_http1_requests {
         c:     conn_h,
         count: req_count,
     });
-    let task_idx = rt.tasks.len as i32;
-    rt.tasks.push(CoroTask {
-        in_use:    true,
-        link:      link,
-        conn:      conn_h,
-        cli_frame: frame_h,
-        ..
-    });
+    let ti = task_idx as i64;
+    if ti >= 0 && ti < rt.tasks.len {
+        let t .= rt.tasks[ti];
+        let prev_conn = replace(t.conn, conn_h);
+        if prev_conn {
+            close_async_conn(prev_conn);
+        }
+        let prev_cli = replace(t.cli_frame, frame_h);
+        if prev_cli {
+            g_h1_client_frames.release(prev_cli);
+        }
+    } else {
+        g_h1_client_frames.release(frame_h);
+        close_async_conn(conn_h);
+        let _ = core::host_close(host, link);
+        return -1;
+    }
     bind_link_to_task(rt, link, task_idx);
     resume_coro_task(rt, host, task_idx, Event.Ready);
     return task_idx;
@@ -344,13 +438,20 @@ fn spawn_h1_client_task(
 
 // Spawns a standalone timer coroutine that waits `delay_ms` unless cooperatively cancelled.
 fn spawn_timer_task(rt: CoroRuntime&, host: net::Host&, delay_ms: u64) -> i32 {
+    let task_idx = alloc_task_slot(rt, core::IoLink { .. });
+    guard task_idx >= 0 else { return -1; }
     let frame_h = g_timer_frames.take(wait_timer_or_cancel { delay_ms: delay_ms });
-    let task_idx = rt.tasks.len as i32;
-    rt.tasks.push(CoroTask {
-        in_use:    true,
-        tmr_frame: frame_h,
-        ..
-    });
+    let ti = task_idx as i64;
+    if ti >= 0 && ti < rt.tasks.len {
+        let t .= rt.tasks[ti];
+        let prev_tmr = replace(t.tmr_frame, frame_h);
+        if prev_tmr {
+            g_timer_frames.release(prev_tmr);
+        }
+    } else {
+        g_timer_frames.release(frame_h);
+        return -1;
+    }
     resume_coro_task(rt, host, task_idx, Event.Timeout);
     return task_idx;
 }
@@ -414,7 +515,7 @@ fn step_coro_runtime(rt: CoroRuntime&, host: net::Host&, timeout_ms: i64, now_ns
 fn shutdown_coro_runtime(rt: CoroRuntime&, host: net::Host&) {
     let n_tasks = rt.tasks.len;
     for i in n_tasks {
-        guard i >= 0 && i < rt.tasks.len else { break; }
+        guard i >= 0 && i < rt.tasks.len && i < 0x7FFFFFFF else { break; }
         if rt.tasks[i].in_use && !rt.tasks[i].done {
             let _ = cancel_coro_task(rt, host, i as i32);
         }
@@ -439,6 +540,9 @@ fn shutdown_coro_runtime(rt: CoroRuntime&, host: net::Host&) {
         }
     }
     rt.ready_queue.clear();
+    rt.ready_batch.clear();
+    rt.free_tasks.clear();
+    rt.link_to_task.clear();
 }
 
 fn handle_coro_data_event(rt: CoroRuntime&, host: net::Host&, task_idx: i32, data: const u8[:]) {
@@ -508,10 +612,10 @@ fn dispatch_runtime_link_event(rt: CoroRuntime&, host: net::Host&, ev: const cor
     match ev.kind {
         Timer => {
             let ti = ev.tag as i64;
-            if ti >= 0 && ti < rt.tasks.len && rt.tasks[ti].in_use &&
+            if ti >= 0 && ti < rt.tasks.len && ti < 0x7FFFFFFF && rt.tasks[ti].in_use &&
                rt.tasks[ti].wait_kind == TaskWaitKind.Timer && rt.tasks[ti].timer_id == ev.timer_id {
                 rt.tasks[ti].timer_id = 0;
-                resume_coro_task(rt, host, ev.tag as i32, Event.Timeout);
+                resume_coro_task(rt, host, ti as i32, Event.Timeout);
             }
         },
         Accepted => {
@@ -533,8 +637,8 @@ fn dispatch_runtime_link_event(rt: CoroRuntime&, host: net::Host&, ev: const cor
         },
         Writable => {
             let task_idx = find_task_by_link(rt, ev.link);
-            if task_idx >= 0 {
-                let _ = try_flush_task_tx(rt, host, task_idx);
+            if task_idx >= 0 && try_flush_task_tx(rt, host, task_idx) {
+                release_task_handles(rt, host, task_idx);
             }
         },
         Eof => {

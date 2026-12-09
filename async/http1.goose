@@ -77,10 +77,10 @@ fn step_h1_server_exchange<B>(rx_data: const u8[:], tx_out: B&) -> server::H1Wir
 }
 
 // Processes already-buffered ingress in `c.rx` once without suspending.
-// Returns `(status, want_more_rx, has_reply, close_after)`.
-fn try_process_h1_ingress(c: AsyncConn&<u32 in g_async_conns.items>) -> bool, bool, bool {
+// Returns `(has_reply, close_after)`.
+fn try_process_h1_ingress(c: AsyncConn&<u32 in g_async_conns.items>) -> bool, bool {
     let rx_b = take(c.rx);
-    guard rx_b else { return false, false, false; }
+    guard rx_b else { return false, false; }
     var st = server::H1WireParseStatus.Incomplete;
     var consumed: i64 = 0;
     var close_after = false;
@@ -105,15 +105,18 @@ fn try_process_h1_ingress(c: AsyncConn&<u32 in g_async_conns.items>) -> bool, bo
             rx_b.data.clear();
         }
     }
-    let has_leftover = rx_b.data.len > 0;
     let prev_rx = replace(c.rx, rx_b);
     if prev_rx {
         g_async_bufs.release(prev_rx);
     }
-    if st == server::H1WireParseStatus.Incomplete {
-        return false, has_reply, close_after;
-    }
-    return has_leftover, has_reply, close_after;
+    return has_reply, close_after;
+}
+
+// Reports whether `c.rx` currently holds unconsumed wire bytes.
+fn has_buffered_rx_bytes(c: AsyncConn&<u32 in g_async_conns.items>) -> bool {
+    let rx_b .= c.rx;
+    guard rx_b else { return false; }
+    return rx_b.data.len > 0;
 }
 
 // Encodes one HTTP/1.1 request into `c.tx` before flushing.
@@ -178,7 +181,7 @@ fn try_consume_h1_client_response(c: AsyncConn&<u32 in g_async_conns.items>) -> 
 coro fn serve_http1(c: AsyncConn&<u32 in g_async_conns.items>) -> i64 yield Wait resume Event {
     var batch: i64 = 0;
     loop {
-        let has_leftover, has_reply, close_after = try_process_h1_ingress(c);
+        let has_reply, close_after = try_process_h1_ingress(c);
         if has_reply {
             c.requests_served = core::add_sat_i64(c.requests_served, 1);
             batch = core::add_sat_i64(batch, 1);
@@ -190,7 +193,7 @@ coro fn serve_http1(c: AsyncConn&<u32 in g_async_conns.items>) -> i64 yield Wait
                 batch = 0;
                 guard yield_now() else { return c.requests_served; }
             }
-            if has_leftover {
+            if has_buffered_rx_bytes(c) {
                 continue;
             }
         } else if close_after {
