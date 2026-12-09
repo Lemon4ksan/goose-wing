@@ -45,13 +45,10 @@ fn ct_eq_bytes_bit(bytes_a: const u8[:], bytes_b: const u8[:]) -> u8 {
         diff_accum |= core::read_le_u32(bytes_a, off) ^ core::read_le_u32(bytes_b, off);
     }
     let tail_off = words * 4;
-    guard tail_off >= 0 && tail_off <= bytes_a.len && tail_off <= bytes_b.len else { return 0; }
-    let tail_a = bytes_a[tail_off..];
-    let tail_b = bytes_b[tail_off..];
-    let tail_len = min(tail_a.len, tail_b.len);
+    guard tail_off >= 0 && bytes_a.len == bytes_b.len else { return 0; }
     var tail_accum: u8 = 0;
-    for i in tail_len {
-        tail_accum |= tail_a[i] ^ tail_b[i];
+    for i in tail_off..bytes_a.len {
+        tail_accum |= bytes_a[i] ^ bytes_b[i];
     }
     let total_diff = diff_accum | tail_accum;
     let non_zero = (total_diff | (0 - total_diff)) >> 31;
@@ -194,8 +191,9 @@ inline fn secure_zeroize_buf_tail<A>(arr: A&, start_len: i64) {
 }
 
 inline fn secure_zeroize_buf_tail(cb: CorkBuffer&, start_len: i64) {
-    if start_len >= 0 && start_len < cb.len && cb.len <= CORK_BUFFER_CAP {
-        secure_zeroize_slice(cb.storage[start_len..cb.len]);
+    let end_len = cb.len;
+    if start_len >= 0 && start_len < end_len && end_len <= cb.storage.len {
+        secure_zeroize_slice(cb.storage[start_len..end_len]);
     }
 }
 

@@ -883,7 +883,7 @@ fn process_srv_initial_crypto(slot: QuicTlsServerSlot&, data: const u8[:]) -> Qu
         return quic_srv_fail(slot, Alert.UnexpectedMessage);
     }
     var ch_msg: u8[..8192] = [];
-    guard ch_msg.try_set(slot.rx_initial_buf[..total_len]) else {
+    guard ch_msg.try_set(slot.rx_initial_buf[..]) else {
         return quic_srv_fail(slot, Alert.DecodeError);
     }
     slot.rx_initial_buf.clear();
@@ -984,6 +984,17 @@ fn process_srv_hs_crypto(slot: QuicTlsServerSlot&, data: const u8[:]) -> QuicTls
     return QuicTlsStatus.WantMore;
 }
 
+inline fn alloc_quic_tls_srv_slot_idx() -> i64 {
+    for &s, i in g_quic_tls_srv_slots {
+        if !s.active {
+            return i;
+        }
+    }
+    let idx = g_quic_tls_srv_slots.len;
+    g_quic_tls_srv_slots.push(QuicTlsServerSlot { .. });
+    return idx;
+}
+
 // Opens an RFC 9001 QUIC TLS 1.3 server context storing opaque `local_tp` (extension 0x0039).
 fn quic_tls_server_open(
     alpn_wire: const u8[:],
@@ -996,21 +1007,9 @@ fn quic_tls_server_open(
     guard alpn_wire.len <= 255 && local_tp.len <= QUIC_TLS_MAX_TP_LEN else {
         return QuicTlsServer { .. };
     }
-    if !defer_sni {
-        guard cert_pem.len > 0 && key_pem.len > 0 else { return QuicTlsServer { .. }; }
-    }
+    guard defer_sni || (cert_pem.len > 0 && key_pem.len > 0) else { return QuicTlsServer { .. }; }
 
-    var idx: i64 = -1;
-    for &s, i in g_quic_tls_srv_slots {
-        if !s.active {
-            idx = i;
-            break;
-        }
-    }
-    if idx < 0 {
-        idx = g_quic_tls_srv_slots.len;
-        g_quic_tls_srv_slots.push(QuicTlsServerSlot { .. });
-    }
+    let idx = alloc_quic_tls_srv_slot_idx();
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return QuicTlsServer { .. }; }
     let gen = next_quic_generation(g_quic_tls_srv_next_gen);
     let slot .= g_quic_tls_srv_slots[idx];

@@ -29,11 +29,11 @@ inline fn validate_crl_serial_length(serial_bytes: const u8[:]) -> bool {
 }
 
 fn crl_next_non_critical_ext(
-    seq:     core::ByteCursor&,
-    out_oid: core::ByteCursor&,
-    out_oct: core::ByteCursor&,
+    seq:        core::ByteCursor&,
+    single_ext: core::ByteCursor&,
+    out_oid:    core::ByteCursor&,
+    out_oct:    core::ByteCursor&,
 ) -> bool {
-    var single_ext = core::cursor_from(seq.buf[..0]);
     guard tls::get_asn1_element(seq, rfc::ASN1_TAG_SEQUENCE, single_ext) else { return false; }
     guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OID, out_oid) && out_oid.buf.len > 0 else {
         return false;
@@ -50,10 +50,11 @@ fn crl_next_non_critical_ext(
 fn validate_no_critical_x509_extensions(ext_seq_raw: const u8[:]) -> bool {
     guard ext_seq_raw.len > 0 else { return false; }
     var seq = core::cursor_from(ext_seq_raw);
+    var single_ext = core::cursor_from(ext_seq_raw[..0]);
     var oid = core::cursor_from(ext_seq_raw[..0]);
     var oct = core::cursor_from(ext_seq_raw[..0]);
     while seq.buf.len > 0 {
-        guard crl_next_non_critical_ext(seq, oid, oct) else { return false; }
+        guard crl_next_non_critical_ext(seq, single_ext, oid, oct) else { return false; }
     }
     return true;
 }
@@ -151,11 +152,12 @@ fn validate_crl_number_value(ext_oct_raw: const u8[:]) -> bool {
 fn validate_v2_crl_extensions(ext_seq_raw: const u8[:]) -> bool {
     guard ext_seq_raw.len > 0 else { return false; }
     var seq = core::cursor_from(ext_seq_raw);
+    var single_ext = core::cursor_from(ext_seq_raw[..0]);
     var oid = core::cursor_from(ext_seq_raw[..0]);
     var ext_oct = core::cursor_from(ext_seq_raw[..0]);
     var has_crl_number = false;
     while seq.buf.len > 0 {
-        guard crl_next_non_critical_ext(seq, oid, ext_oct) else { return false; }
+        guard crl_next_non_critical_ext(seq, single_ext, oid, ext_oct) else { return false; }
         if oid.buf == rfc::OID_CRL_NUMBER[..] {
             guard !has_crl_number && validate_crl_number_value(ext_oct.buf) else { return false; }
             has_crl_number = true;

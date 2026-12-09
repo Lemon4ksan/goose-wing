@@ -81,19 +81,33 @@ inline fn make_packed_found(m: const PackedRouteMeta&) -> RouteMatchResult {
     };
 }
 
+fn packed_child_at_rev(children: const i32[:], rev: i64) -> i32 {
+    let i = core::sub_sat_i64(children.len - 1, rev);
+    guard i >= 0 && i < children.len else { return -1; }
+    return children[i];
+}
+
+inline fn packed_child_first_byte(tree: const RadixTree&, c_idx: i32) -> u8 {
+    guard c_idx >= 0 && c_idx < tree.nodes.len else { return 0; }
+    let c_node .= tree.nodes[c_idx];
+    return if c_node.prefix.len > 0 { c_node.prefix[0] } else { 0 };
+}
+
 recursive fn compile_packed_node(
     tree:     const RadixTree&,
     node_idx: i32,
     out:      PackedRoute..[>..]&,
 ) -> PackedRoute..& {
-    let n .= tree.nodes[node_idx];
+    let n_idx = node_idx as i64;
+    guard n_idx >= 0 && n_idx < tree.nodes.len else {
+        return out.push(PackedRoute.Leaf { prefix: "", meta: PackedRouteMeta { .. } });
+    }
+    let n .= tree.nodes[n_idx];
     var first_ch: PackedRoute..? = null;
     for rev in n.children.len {
-        let i = n.children.len - 1 - rev;
-        let c_idx = n.children[i];
+        let c_idx = packed_child_at_rev(n.children[..], rev);
         guard c_idx >= 0 && c_idx < tree.nodes.len else { continue; }
-        let c_node .= tree.nodes[c_idx];
-        let fb: u8 = if c_node.prefix.len > 0 { c_node.prefix[0] } else { 0 };
+        let fb = packed_child_first_byte(tree, c_idx);
         let c_ref .= compile_packed_node(tree, c_idx, out);
         first_ch .= out.push(PackedRoute.Sib {
             first_byte: fb,
@@ -213,6 +227,14 @@ inline fn packed_is_valid_suffix_end(n: const PackedRoute..&) -> bool {
     };
 }
 
+inline fn packed_step_suffix_child(cur: const PackedRoute..&, b0: u8) -> const PackedRoute..? {
+    return match cur {
+        Branch &b => packed_node_static_child(b.first_child, b0),
+        Param &p => packed_node_static_child(p.first_child, b0),
+        _ => null,
+    };
+}
+
 fn packed_matches_suffix_chain(start: const PackedRoute..&, rem_seg: const u8[:]) -> bool {
     var cur: const PackedRoute..? = start;
     var tail = rem_seg;
@@ -228,11 +250,7 @@ fn packed_matches_suffix_chain(start: const PackedRoute..&, rem_seg: const u8[:]
         guard tail[..pfx.len] == pfx else { return false; }
         tail = tail[pfx.len..];
         guard tail.len > 0 else { break; }
-        cur .= match cur {
-            Branch &b => packed_node_static_child(b.first_child, tail[0]),
-            Param &p => packed_node_static_child(p.first_child, tail[0]),
-            _ => null,
-        };
+        cur .= packed_step_suffix_child(cur, tail[0]);
     }
     return cur && tail.len == 0 && packed_is_valid_suffix_end(cur);
 }
@@ -368,8 +386,9 @@ inline fn advance_packed_node_prefix(
     guard !skip_pfx else { return true; }
     let pfx = packed_node_prefix(node);
     guard pfx.len > 0 else { return true; }
-    guard cursor <= eff_path.len else { return false; }
-    let rem_before = eff_path[cursor..];
+    let c = cursor as i64;
+    guard c >= 0 && c <= eff_path.len else { return false; }
+    let rem_before = eff_path[c..];
     guard rem_before.len >= pfx.len && rem_before[..pfx.len] == pfx else {
         return false;
     }

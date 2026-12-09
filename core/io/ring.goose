@@ -85,13 +85,8 @@ fn realign_ring(rb: RingBuffer&) {
         return;
     }
     let end = head + count;
-    if end >= head && end <= 4096 {
-        let dst = rb.storage[..count];
-        let src = rb.storage[head..end];
-        let n = min(dst.len, src.len);
-        for i in n {
-            dst[i] = src[i];
-        }
+    if end >= head && end <= rb.storage.len && count <= rb.storage.len {
+        rb.storage[..count].move_from(rb.storage[head..end]);
         rb.head = 0;
         rb.tail = count;
         rb.count = count;

@@ -423,6 +423,16 @@ inline fn make_two_way(s: const u8[:]) -> TwoWay {
     };
 }
 
+inline fn two_way_match_right(needle: const u8[:], window: const u8[:], start_i: i64) -> i64 {
+    var i = max(start_i, 0);
+    let wlen = min(needle.len, window.len);
+    for k in i..wlen {
+        guard k < needle.len && k < window.len && needle[k] == window[k] else { break; }
+        i = k + 1;
+    }
+    return i;
+}
+
 fn find_two_way_scan(haystack: const u8[:], needle: const u8[:], two: const TwoWay&, periodic: bool) -> i64 {
     let nlen = needle.len;
     guard nlen > 0 else { return 0; }
@@ -451,9 +461,7 @@ fn find_two_way_scan(haystack: const u8[:], needle: const u8[:], two: const TwoW
         }
         let window = haystack[pos..end];
         if i < nlen {
-            i += 1;
-            let wlen = min(nlen, window.len);
-            while i >= 0 && i < wlen && needle[i] == window[i] { i += 1; }
+            i = two_way_match_right(needle, window, i + 1);
         }
         if i < nlen {
             pos += i - two.critical + 1;

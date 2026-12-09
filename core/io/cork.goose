@@ -129,15 +129,13 @@ fn cork_write_u32_be(cb: CorkBuffer&, v: u32) -> IoError {
 // Consumes n bytes from the front of the cork buffer (e.g. after a partial socket send).
 fn cork_consume(cb: CorkBuffer&, n: i64) {
     guard n > 0 else { return; }
-    let cur = min(cb.len, CORK_BUFFER_CAP);
+    let cur = min(cb.len, cb.storage.len);
     if n >= cur {
         cb.len = 0;
         return;
     }
     let remaining = cur - n;
-    for i in remaining {
-        cb.storage[i] = cb.storage[n + i];
-    }
+    cb.storage[..remaining].move_from(cb.storage[n..cur]);
     cb.len = remaining;
 }
 
