@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.4.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.3.0...v0.4.0) (2026-12-09)
+
+
+### Features
+
+* **quic,crypto,client:** add BLAKE3, TLS EKM WebSocket hooks, QAD, and n0 NAT traversal ([#29](https://github.com/Lemon4ksan/goose-wing/issues/29)) ([e2da10c](https://github.com/Lemon4ksan/goose-wing/commit/e2da10cbf2bd075d8900432eb92b71f2fb91e1e1))
+* **quic:** add RFC 9221 DATAGRAM and Multipath QUIC endpoint support ([#31](https://github.com/Lemon4ksan/goose-wing/issues/31)) ([7c2b3e9](https://github.com/Lemon4ksan/goose-wing/commit/7c2b3e9f1ab7a4ab1ea54cbaf97c7985bd186ca7))
+* **tls,crypto,http2:** add shared TLS contexts, SIMD crypto fast paths, and lazy slot release ([#26](https://github.com/Lemon4ksan/goose-wing/issues/26)) ([55516db](https://github.com/Lemon4ksan/goose-wing/commit/55516dbe0bec75f929dd406b094217dc0c9f85ce))
+* **tls,quic:** add RFC 7250 RPK auth and bidirectional QuicEndpoint ([#27](https://github.com/Lemon4ksan/goose-wing/issues/27)) ([b09bf28](https://github.com/Lemon4ksan/goose-wing/commit/b09bf28a8466dc5f368d72ca4889d94b232fb49f))
+* **tls,quic:** support server X25519MLKEM768 hybrid KEX and selected group query ([#28](https://github.com/Lemon4ksan/goose-wing/issues/28)) ([55aca54](https://github.com/Lemon4ksan/goose-wing/commit/55aca54689454c810d1e0873181bb049e9f98199))
+
+
+### Bug Fixes
+
+* **core,crypto,compress,http,http3,quic,net,shim:** resolve code-scanning alerts ([#30](https://github.com/Lemon4ksan/goose-wing/issues/30)) ([20b09ef](https://github.com/Lemon4ksan/goose-wing/commit/20b09efdfa35df90e3c04a019254d2ba24c9c980))
+* resolve code scanning security alerts [#170](https://github.com/Lemon4ksan/goose-wing/issues/170) and [#195](https://github.com/Lemon4ksan/goose-wing/issues/195)-[#219](https://github.com/Lemon4ksan/goose-wing/issues/219) ([#23](https://github.com/Lemon4ksan/goose-wing/issues/23)) ([dd78326](https://github.com/Lemon4ksan/goose-wing/commit/dd7832613a55fbf91f4148b27b805c35cb6f3364))
+
+
+### Performance Improvements
+
+* eliminate all kept BCE checks, clear all SLOC smells, and lazily allocate DPDK/HPACK slots ([#32](https://github.com/Lemon4ksan/goose-wing/issues/32)) ([82a1e13](https://github.com/Lemon4ksan/goose-wing/commit/82a1e1372d428d9453658f988cbaaf1a52bcc489))
+* evolve Waves 0-3 hot paths and save 58-scope RDTSC baseline ([#24](https://github.com/Lemon4ksan/goose-wing/issues/24)) ([5341d25](https://github.com/Lemon4ksan/goose-wing/commit/5341d258c59f86a780e3aaf54f067652ff65665f))
+
 ## [0.3.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.2.0...v0.3.0) (2026-12-04)
 
 
