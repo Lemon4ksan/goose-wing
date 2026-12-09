@@ -193,15 +193,16 @@ fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
     } else {
         ws_buf_cap(frag_buf)
     };
-    while core::add_sat_i64(cursor, 2) <= in_slice.len && !ws.is_closed {
+    let in_len = in_slice.len;
+    while cursor <= in_len - 2 && !ws.is_closed {
         reply.clear();
         let consumed, handled, view = consume_frame_view_into(
             ws, in_slice[cursor..], frag_buf, eff_frag_cap, reply,
         );
-        if !handled || consumed <= 0 {
+        if !handled || consumed <= 0 || consumed > in_len - cursor {
             break;
         }
-        cursor = core::add_sat_i64(cursor, consumed);
+        cursor += consumed;
         flush_ws_wire(conn_fd, reply[..]);
         if is_ws_data_message(view) {
             dispatch_ws_data_turn(conn_fd, ws, stage, view, pmd, out_wire, reply);
@@ -246,11 +247,13 @@ fn update_dedicated_history(dedicated: realtime::DedicatedWsCompressor&, raw: co
 
     let total = core::add_sat_i64(dedicated.history.len, raw.len);
     if total > max_win {
+        let hist_len = dedicated.history.len;
         let drop_len = core::sub_sat_i64(total, max_win);
-        let keep_len = core::sub_sat_i64(dedicated.history.len, drop_len);
-        for i in keep_len {
-            let src_idx = core::add_sat_i64(drop_len, i);
-            dedicated.history[i] = dedicated.history[src_idx];
+        let keep_len = core::sub_sat_i64(hist_len, drop_len);
+        let src_end = drop_len + keep_len;
+        guard drop_len >= 0 && keep_len >= 0 && src_end >= drop_len && src_end <= hist_len else { return; }
+        if keep_len > 0 {
+            dedicated.history[..keep_len].move_from(dedicated.history[drop_len..src_end]);
         }
         dedicated.history.resize(keep_len);
     }
@@ -268,19 +271,20 @@ fn unescape_pmd_quoted_val(quoted: const u8[:], out: u8[..8]&) -> bool {
         return false;
     }
     let inner = quoted[1..last_idx];
+    let inner_len = inner.len;
     var i: i64 = 0;
-    while i < inner.len {
+    while i < inner_len {
         let b = inner[i];
         if b == '\\' {
-            let esc_idx = core::add_sat_i64(i, 1);
-            guard esc_idx < inner.len else { return false; }
+            let esc_idx = i + 1;
+            guard esc_idx < inner_len else { return false; }
             let esc = inner[esc_idx];
             guard core::is_tchar(esc) && out.try_push(esc) else { return false; }
-            i = core::add_sat_i64(i, 2);
+            i += 2;
             continue;
         }
         guard b != '"' && core::is_tchar(b) && out.try_push(b) else { return false; }
-        i = core::add_sat_i64(i, 1);
+        i += 1;
     }
     return true;
 }
@@ -374,7 +378,7 @@ inline fn apply_pmd_param(
 // Example:
 //   offer_raw = "permessage-deflate; server_no_context_takeover", server_cfg = PerMessageDeflateConfig { .. }
 //   returns: PerMessageDeflateConfig { server_no_context_takeover: true, .. }, ok = true
-inline fn parse_single_pmd_offer(
+fn parse_single_pmd_offer(
     offer_raw:  const u8[:],
     server_cfg: const realtime::PerMessageDeflateConfig&,
 ) -> realtime::PerMessageDeflateConfig, bool {
@@ -442,7 +446,7 @@ fn req_count_header(req: const http::Request&, header_name: const u8[:]) -> i64 
     var count: i64 = 0;
     for &e in req.headers.entries {
         if http::entry_name(req.headers, e).eq_ascii_fold(header_name) {
-            count = core::add_sat_i64(count, 1);
+            count += 1;
         }
     }
     return count;
@@ -528,7 +532,7 @@ fn map_extract_single_header(
     var count:     i64 = 0;
     for &e, i in map.entries {
         if resolve_hdr_entry_name(map, raw_buf, e).eq_ascii_fold(header_name) {
-            count = core::add_sat_i64(count, 1);
+            count += 1;
             if count == 1 {
                 first_idx = i;
             }
@@ -625,7 +629,7 @@ inline fn req_has_ws_host_authority(req: const http::Request&) -> bool {
 fn append_unique_ws_subprotocols(raw_val: const u8[:], seen: (const u8[:])[..32]&) -> bool {
     guard raw_val.len > 0 else { return false; }
     var tok = core::make_byte_tokenizer(raw_val, ',');
-    while true {
+    loop {
         let part, ok = tok.token_next();
         guard ok else { break; }
         let item = part.trim_lws();

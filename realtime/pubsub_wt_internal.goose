@@ -34,8 +34,8 @@ fn parse_sse_retry(field_val: const u8[:]) -> u32, bool {
     var num: u32 = 0;
     for b in field_val {
         guard core::is_ascii_digit(b) else { return 0, false; }
-        let digit = core::sub_sat_u64(b, '0') as u32;
-        num = core::add_sat_u32(core::mul_sat_u32(num, 10), digit);
+        let digit = (b - '0') as u32;
+        num = if num > (0xFFFFFFFF - digit) / 10 { 0xFFFFFFFF } else { num * 10 + digit };
     }
     return num, true;
 }
@@ -147,24 +147,25 @@ fn sse_clean_token_len(s: const u8[:]) -> i64 {
 }
 
 fn sse_format_data_lines<B>(out: B&, data: const u8[:]) -> bool {
+    let n = data.len;
     var start: i64 = 0;
     var i:     i64 = 0;
-    while i < data.len {
+    while i < n {
         if data[i] == '\r' || data[i] == '\n' {
             guard out.try_append("data: ") &&
                 out.try_append(data[start..i]) &&
                 out.try_push('\n') else {
                 return false;
             }
-            let next_i = core::add_sat_i64(i, 1);
-            if data[i] == '\r' && next_i < data.len && data[next_i] == '\n' {
-                i = core::add_sat_i64(i, 2);
+            let next_i = i + 1;
+            if data[i] == '\r' && next_i < n && data[next_i] == '\n' {
+                i = next_i + 1;
             } else {
                 i = next_i;
             }
             start = i;
         } else {
-            i = core::add_sat_i64(i, 1);
+            i += 1;
         }
     }
     return out.try_append("data: ") && out.try_append(data[start..]) && out.try_push('\n');
@@ -189,9 +190,10 @@ enum BatchSeenResult {
 //   raw = "sensors/temp", start = 0
 //   returns: 7
 fn scan_topic_segment_end(raw: const u8[:], start: i64) -> i64 {
-    var next = start;
-    while next < raw.len && raw[next] != '/' {
-        next = core::add_sat_i64(next, 1);
+    let n = raw.len;
+    var next = max(start, 0);
+    while next < n && raw[next] != '/' {
+        next += 1;
     }
     return next;
 }
@@ -276,7 +278,7 @@ fn get_or_create_topic_bucket(tree: realtime::TopicTree&, pattern: const u8[:]) 
             b_entry.subscriber_count = 0;
             b_entry.has_wildcard = pattern.contains_byte('+') || pattern.contains_byte('#');
             b_entry.in_use = true;
-            tree.active_buckets = core::add_sat_i64(tree.active_buckets, 1) as i32;
+            tree.active_buckets = min(tree.active_buckets, (TOPIC_TREE_MAX_BUCKETS as i32) - 1) + 1;
             return i as i32, true;
         }
     }
@@ -406,7 +408,7 @@ fn flush_node_palette_messages(
         if msg_idx >= 0 && msg_idx < tree.palette_len {
             let sent = net::tcp_send(fd, tree.palette[msg_idx].wire[..]);
             if sent > 0 {
-                sent_total = core::add_sat_i64(sent_total, 1);
+                sent_total += 1;
             }
         }
     }
@@ -789,13 +791,13 @@ fn read_varint(wire: const u8[:], idx: i64&) -> u64, bool {
     let first = wire[idx];
     let prefix = first >> 6;
     let needed = core::shl_sat_u64(1, prefix) as i64;
-    let end_idx = core::add_sat_i64(idx, needed);
-    guard end_idx <= wire.len else { return 0, false; }
+    guard needed >= 1 && needed <= wire.len - idx else { return 0, false; }
+    let end_idx = idx + needed;
+    let bytes = wire[idx..end_idx];
 
     var v = (first & 0x3F) as u64;
-    for i in 1..needed {
-        let byte_idx = core::add_sat_i64(idx, i);
-        v = core::shl_sat_u64(v, 8) | wire[byte_idx];
+    for i in 1..bytes.len {
+        v = (v << 8) | bytes[i];
     }
     idx = end_idx;
     return v, true;

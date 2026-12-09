@@ -35,8 +35,7 @@ fn compute_websocket_accept<B>(client_key: const u8[:], out: B&) {
             blk1[i] = client_key[i];
         }
         for i in 40 {
-            let dst_idx = core::add_sat_i64(24, i);
-            blk1[dst_idx] = realtime_internal::WS_SHA1_BLOCK1_GUID[i];
+            blk1[24 + i] = realtime_internal::WS_SHA1_BLOCK1_GUID[i];
         }
 
         var state: u32[5] = [
@@ -51,8 +50,7 @@ fn compute_websocket_accept<B>(client_key: const u8[:], out: B&) {
 
         var digest: u8[20] = [0; 20];
         for i in 5 {
-            let base = core::mul_sat_i64(i, 4);
-            core::write_be_u32_at(digest[..], base, state[i]);
+            core::write_be_u32_at(digest[..], i * 4, state[i]);
         }
         core::base64_encode(digest[..], out);
         return;

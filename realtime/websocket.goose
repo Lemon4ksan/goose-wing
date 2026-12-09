@@ -142,8 +142,8 @@ fn parse_ws_frame_header(src: const u8[:]) -> WsFrameHeader, bool {
         guard fin && raw_len <= rfc::WS_MAX_CONTROL_LEN else { return hdr, false; }
     }
 
-    var offset:      i64 = 2;
-    var payload_len: u64 = 0;
+    var offset: i64 = 2;
+    var payload_len = 0 as u64;
 
     if raw_len <= rfc::WS_MAX_CONTROL_LEN {
         payload_len = raw_len;
@@ -217,12 +217,14 @@ fn encode_close_payload<B>(out: B&, status_code: u16, reason: const u8[:]) {
     guard rfc::is_valid_ws_close_code(status_code) else { return; }
     // RFC 6455 §5.5 & §5.5.1 / uWS #1407: Control frame payload must NOT exceed 125 bytes.
     // Close payload contains 2-byte status code, so reason is clamped to at most 123 bytes.
-    var eff_len = min(reason.len, 123);
-    if reason.len > 123 {
-        while eff_len > 0 && (reason[eff_len] & 0xC0) == 0x80 {
-            eff_len = core::sub_sat_i64(eff_len, 1);
+    let r_len = reason.len;
+    var eff_len = min(r_len, 123);
+    if r_len > 123 {
+        while eff_len > 0 && eff_len < r_len && (reason[eff_len] & 0xC0) == 0x80 {
+            eff_len -= 1;
         }
     }
+    guard eff_len <= r_len else { return; }
     let reason_slice = reason[..eff_len];
     guard reason_slice.len == 0 || reason_slice.validate_utf8() else { return; }
 
@@ -902,13 +904,10 @@ fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
             net::tcp_close(conn_fd);
             return;
         }
-        let max_pay_i64 = min(ws.max_payload_length, 0x7FFFFFFFFFFFFFFF) as i64;
-        let max_wire_cap = if max_pay_i64 > 0 {
-            min(realtime_internal::ws_buf_cap(in_buf), core::add_sat_i64(max_pay_i64, 65536))
-        } else {
-            realtime_internal::ws_buf_cap(in_buf)
-        };
-        guard core::add_sat_i64(in_buf.len, recvd) <= max_wire_cap else {
+        let buf_cap = realtime_internal::ws_buf_cap(in_buf);
+        let max_pay_i64 = min(ws.max_payload_length, 0x7FFFFFFF) as i64;
+        let max_wire_cap = if max_pay_i64 > 0 { min(buf_cap, max_pay_i64 + 65536) } else { buf_cap };
+        guard in_buf.len <= max_wire_cap && recvd <= max_wire_cap - in_buf.len else {
             close_reply.clear();
             close(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "frame exceeds wire buffer capacity", close_reply);
             if close_reply.len > 0 {

@@ -55,8 +55,8 @@ fn match_topic(pattern: const u8[:], topic: const u8[:]) -> bool {
             return pattern[p_next..] == "/#";
         }
         guard p_has_more else { return false; }
-        p_cur = core::add_sat_i64(p_next, 1);
-        t_cur = core::add_sat_i64(t_next, 1);
+        p_cur = p_next + 1;
+        t_cur = t_next + 1;
     }
     return false;
 }

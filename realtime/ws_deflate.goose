@@ -289,19 +289,20 @@ fn ws_has_broken_compression(user_agent: const u8[:]) -> bool {
     let pos = core::find(user_agent, marker);
     guard pos >= 0 else { return false; }
 
+    let ua_len = user_agent.len;
     var idx = core::add_sat_i64(pos, marker.len);
-    guard idx < user_agent.len else { return false; }
+    guard idx >= 0 && idx < ua_len else { return false; }
 
     var minor: u32 = 0;
     var has_digits = false;
-    while idx < user_agent.len && core::is_ascii_digit(user_agent[idx]) {
+    while idx < ua_len && core::is_ascii_digit(user_agent[idx]) {
         let digit = (user_agent[idx] - '0') as u32;
-        minor = core::add_sat_u32(core::mul_sat_u32(minor, 10), digit);
+        minor = minor * 10 + digit;
         guard minor <= 3 else { return false; }
         has_digits = true;
-        idx = core::add_sat_i64(idx, 1);
+        idx += 1;
     }
-    guard has_digits && idx < user_agent.len && user_agent[idx] == ' ' else { return false; }
+    guard has_digits && idx < ua_len && user_agent[idx] == ' ' else { return false; }
 
     let safari_marker = " Safari/";
     let safari_pos = core::find(user_agent[idx..], safari_marker);

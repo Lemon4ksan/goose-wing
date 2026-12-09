@@ -342,13 +342,18 @@ fn encode_webtransport_close_session<B>(
     reason:     const u8[:],
     out:        B&,
 ) {
-    var eff_len = min(reason.len, 1024);
-    if reason.len > 1024 {
-        while eff_len > 0 && (reason[eff_len] & 0xC0) == 0x80 {
-            eff_len = core::sub_sat_i64(eff_len, 1);
+    let r_len = reason.len;
+    var eff_len = min(r_len, 1024);
+    if r_len > 1024 {
+        while eff_len > 0 && eff_len < r_len && (reason[eff_len] & 0xC0) == 0x80 {
+            eff_len -= 1;
         }
     }
-    let eff_reason = if eff_len > 0 && reason[..eff_len].validate_utf8() { reason[..eff_len] } else { "" };
+    let eff_reason = if eff_len > 0 && eff_len <= r_len && reason[..eff_len].validate_utf8() {
+        reason[..eff_len]
+    } else {
+        ""
+    };
 
     realtime_internal::write_varint(out, rfc::CAPSULE_CLOSE_WEBTRANSPORT);
     let payload_len = core::add_sat_i64(4, eff_reason.len);
