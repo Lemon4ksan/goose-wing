@@ -204,7 +204,7 @@ inline fn is_md5_digest_algo(algo: const u8[:]) -> bool {
     return algo.eq_ascii_fold(rfc::DIGEST_ALGO_MD5) || algo.eq_ascii_fold(rfc::DIGEST_ALGO_MD5_SESS);
 }
 
-inline fn resolve_stale_digest_algo(
+fn resolve_stale_digest_algo(
     stored_algo: const u8[:],
     incoming:    const auth::DigestChallenge&,
 ) -> const u8[:], bool {

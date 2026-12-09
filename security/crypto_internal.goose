@@ -147,7 +147,7 @@ fn generate_jar_entropy(
     let name_hash = core::fnv1a_64(cookie_name);
     var entropy_in: u8[64] = [0; 64];
     defer core::secure_zeroize_64(entropy_in);
-    var seq: u64 = 0;
+    var seq = 0 as u64;
     if core::sim_rng_is_active() {
         guard core::sim_rng_fill(entropy_in[0..32]) else { return [0; 32], false; }
         seq = core::sim_rng_next_u64();

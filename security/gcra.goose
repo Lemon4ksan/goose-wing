@@ -170,7 +170,7 @@ fn evict_idle_gateway_clients(limiter: GatewayRateLimiter&, max_idle_ns: u64, no
     for &entry in limiter.entries {
         if security_internal::should_evict_client(entry, max_idle_ns, now_ns) {
             security_internal::deactivate_client_slot(entry);
-            evicted = core::add_sat_i64(evicted, 1);
+            evicted++;
         }
     }
     return evicted as i32;

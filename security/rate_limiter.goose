@@ -458,7 +458,7 @@ fn retain_recent_shards(limiter: ShardedGcraLimiter&, drop_below_ns: i64) -> i64
                 slot.active = false;
                 slot.key.clear();
                 slot.cell.tat_ns = 0;
-                reclaimed = core::add_sat_i64(reclaimed, 1);
+                reclaimed++;
             }
         }
     }

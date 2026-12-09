@@ -14,6 +14,7 @@ namespace security = wing_security;
 
 const GCRA_MAX_CLOCK_DRIFT_NS: u64 = 5000000000; // 5.0 seconds
 const SLOT_RETRY_AFTER:        u8  = 60;
+const GCRA_U64_MAX:            u64 = 0xFFFFFFFFFFFFFFFF;
 
 // Clamps TAT if system clock drifted or jumped backward into the past, preserving explicit penalty floors.
 inline fn clamp_clock_drift(tat_old: u64, now_ns: u64, limit_window: u64, floor_tat: u64 = 0) -> u64 {
@@ -100,8 +101,8 @@ fn eval_gcra_config(
 
 fn find_idle_or_oldest_slot(limiter: const security::GatewayRateLimiter&, now_ns: u64) -> i64, bool {
     guard limiter.entries.len > 0 else { return 0, false; }
-    var idle_idx:  i64 = -1;
-    var idle_seen: u64 = 0xFFFFFFFFFFFFFFFF;
+    var idle_idx: i64 = -1;
+    var idle_seen = GCRA_U64_MAX;
 
     for &entry, i in limiter.entries {
         if !entry.in_use {
@@ -132,7 +133,7 @@ inline fn populate_entry(
     return true;
 }
 
-inline fn push_new_client_slot(
+fn push_new_client_slot(
     limiter:   security::GatewayRateLimiter&,
     client_id: const u8[:],
     now_ns:    u64,
@@ -223,7 +224,7 @@ inline fn reset_entry_slot(entry: security::GatewayClientEntry&) {
 
 // ---- Sharded & Probabilistic GCRA internal helpers -------------------------
 
-inline fn find_existing_slot(
+fn find_existing_slot(
     slots:   const security::KeyedGcraSlot[..16]&,
     key_str: const u8[:],
 ) -> i64, bool {
@@ -246,7 +247,7 @@ fn allocate_shard_slot(shard: security::GcraShard&, now_ns: u64) -> i64, bool {
     }
     guard shard.slots.len > 0 else { return 0, false; }
     var idle_idx: i64 = -1;
-    var idle_tat: u64 = 0xFFFFFFFFFFFFFFFF;
+    var idle_tat = GCRA_U64_MAX;
     for &slot, idx in shard.slots {
         if slot.cell.tat_ns <= now_ns && slot.cell.tat_ns <= idle_tat {
             idle_tat = slot.cell.tat_ns;
@@ -288,7 +289,7 @@ fn admit_or_reject_new_rate_limit_slot(
         slot.active = true;
         return security::gcra_check_n(limiter.quota, slot.cell, cost_n, now_ns);
     }
-    var min_tat: u64 = 0xFFFFFFFFFFFFFFFF;
+    var min_tat = GCRA_U64_MAX;
     for &slot in limiter.shards[shard_idx].slots {
         min_tat = min(min_tat, slot.cell.tat_ns);
     }
@@ -441,10 +442,10 @@ struct EdgeRateSlotMeta {
 }
 
 // Separate top-level resizable arrays avoid placing a `root struct` global on the worker thread-copy forbid list.
-var g_edge_rl_slots:    EdgeRateSlotMeta[>..]             = [];
-var g_edge_rl_entries:  security::GatewayClientEntry[>..] = [];
-var g_edge_rl_buckets:  i64[>..]                          = [];
-var g_edge_rl_next_gen: u64                               = 0;
+var g_edge_rl_slots:   EdgeRateSlotMeta[>..]             = [];
+var g_edge_rl_entries: security::GatewayClientEntry[>..] = [];
+var g_edge_rl_buckets: i64[>..]                          = [];
+var g_edge_rl_next_gen = 0 as u64;
 
 inline fn edge_next_generation() -> u64 {
     g_edge_rl_next_gen = core::add_sat_u64(g_edge_rl_next_gen, 1);
@@ -608,8 +609,8 @@ fn edge_pick_clock_victim(
     guard count > 0 else { return 0, 0, false; }
     var idx = if start_cursor >= 0 && start_cursor < count { start_cursor } else { 0 };
     let scan_len = min(EDGE_CLOCK_SCAN_LIMIT, count);
-    var idle_idx:  i64 = -1;
-    var idle_seen: u64 = 0xFFFFFFFFFFFFFFFF;
+    var idle_idx: i64 = -1;
+    var idle_seen = GCRA_U64_MAX;
 
     for _ in scan_len {
         let e .= g_edge_rl_entries[meta.entries_offset + idx];

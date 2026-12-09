@@ -196,15 +196,13 @@ fn attach_dpop<R>(req: R&, proof: const u8[:], access_token: const u8[:] = "") {
 //   returns: "server_nonce_retry_456", ok = true
 fn extract_dpop_nonce(headers: const http::HeaderMap&) -> const u8[:], bool {
     var found_idx: i64 = -1;
-    var count:     i64 = 0;
-    for i in headers.entries.len {
-        let e .= headers.entries[i];
+    for &e, i in headers.entries {
         if http::entry_name(headers, e).eq_ascii_fold(rfc::DPOP_NONCE_HEADER) {
-            count = core::add_sat_i64(count, 1);
+            guard found_idx < 0 else { return "", false; }
             found_idx = i;
         }
     }
-    guard count == 1 && found_idx >= 0 else { return "", false; }
+    guard found_idx >= 0 && found_idx < headers.entries.len else { return "", false; }
     let val = http::entry_value(headers, headers.entries[found_idx]);
     guard rfc::is_valid_dpop_nonce(val) else { return "", false; }
     return val, true;
@@ -283,15 +281,15 @@ fn check_and_record_dpop_jti(
     var is_dup = false;
     for i in cache.entries.len {
         let e .= cache.entries[i];
-        if e.expires_at_sec >= now_sec {
-            if core::ct_eq_tag32(e.jti_hash, jti_hash) {
-                is_dup = true;
-            }
-            if write_idx != i {
-                cache.entries[write_idx] = e;
-            }
-            write_idx = core::add_sat_i64(write_idx, 1);
+        guard e.expires_at_sec >= now_sec else { continue; }
+        if core::ct_eq_tag32(e.jti_hash, jti_hash) {
+            is_dup = true;
         }
+        guard write_idx >= 0 && write_idx < cache.entries.len else { break; }
+        if write_idx != i {
+            cache.entries[write_idx] = e;
+        }
+        write_idx++;
     }
     cache.entries.resize(write_idx);
     guard !is_dup else { return false; }

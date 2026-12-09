@@ -253,13 +253,15 @@ fn generate_masked_csrf_token<B>(raw_secret: const u8[:], out: B&) -> bool {
 fn verify_masked_csrf_token(masked_token: const u8[:], expected_unmasked: const u8[:]) -> bool {
     let n = expected_unmasked.len;
     guard n >= MIN_CSRF_TOKEN_LEN && masked_token.len == core::mul_sat_i64(n, 2) else { return false; }
+    let mask = masked_token[..n];
+    let secret = masked_token[n..];
+    guard mask.len == n && secret.len == n else { return false; }
     var mask_or: u32 = 0;
     var diff:    u32 = 0;
     for i in n {
-        let mask_byte = masked_token[i];
+        let mask_byte = mask[i];
         mask_or |= mask_byte;
-        let masked_secret_byte = masked_token[core::add_sat_i64(n, i)];
-        let unmasked_byte = masked_secret_byte ^ mask_byte;
+        let unmasked_byte = secret[i] ^ mask_byte;
         diff |= (unmasked_byte ^ expected_unmasked[i]);
     }
     return mask_or != 0 && diff == 0;

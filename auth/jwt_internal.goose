@@ -30,9 +30,9 @@ inline fn parse_crit_header_elements(
         had_error = true;
         return;
     }
-    var count: i64 = 0;
+    var has_elem = false;
     json::each_element(reader) {
-        count = core::add_sat_i64(count, 1);
+        has_elem = true;
         var cp_item = auth::CritParam { .. };
         if json::peek(reader) != '"' || !core::read_json_string_into(reader, cp_item.name) || cp_item.name.len == 0 {
             if json::peek(reader) != '"' { json::skip(reader); }
@@ -44,7 +44,7 @@ inline fn parse_crit_header_elements(
             if !out_crit.try_push(cp_item) { had_error = true; }
         }
     };
-    if count == 0 { had_error = true; }
+    if !has_elem { had_error = true; }
 }
 
 // Reads a unique non-empty JOSE header string member into `dst`.
@@ -165,12 +165,12 @@ inline fn parse_aud_claim(
         return;
     }
     if p == '[' {
-        var count: i64 = 0;
+        var has_elem = false;
         json::each_element(reader) {
-            count = core::add_sat_i64(count, 1);
+            has_elem = true;
             if !try_append_audience_element(reader, claims) { had_error = true; }
         };
-        if count == 0 { had_error = true; }
+        if !has_elem { had_error = true; }
         return;
     }
     json::skip(reader);
@@ -350,7 +350,8 @@ inline fn max_jwt_header_json_len(header: const auth::JwtHeader&) -> i64 {
         core::add_sat_i64(header.kid.len, header.cty.len),
     );
     for &cp in header.crit {
-        str_bytes = core::add_sat_i64(str_bytes, core::add_sat_i64(cp.name.len, 3));
+        guard str_bytes <= 1000000 else { break; }
+        str_bytes += cp.name.len + 3;
     }
     return core::add_sat_i64(96, core::mul_sat_i64(str_bytes, 6));
 }
@@ -362,14 +363,15 @@ inline fn max_jwt_claims_json_len(claims: const auth::JwtClaims&) -> i64 {
     );
     if claims.audiences.len > 0 {
         for &a in claims.audiences {
-            str_bytes = core::add_sat_i64(str_bytes, core::add_sat_i64(a.len, 3));
+            guard str_bytes <= 1000000 else { break; }
+            str_bytes += a.len + 3;
         }
     } else {
         str_bytes = core::add_sat_i64(str_bytes, claims.aud.len);
     }
     for &c in claims.custom_claims {
-        let entry = core::add_sat_i64(c.key.len, core::add_sat_i64(c.val_str.len, 32));
-        str_bytes = core::add_sat_i64(str_bytes, entry);
+        guard str_bytes <= 1000000 else { break; }
+        str_bytes += c.key.len + c.val_str.len + 32;
     }
     return core::add_sat_i64(192, core::mul_sat_i64(str_bytes, 6));
 }

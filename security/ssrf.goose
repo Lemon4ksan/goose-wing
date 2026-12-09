@@ -83,17 +83,19 @@ inline fn is_non_canonical_ipv4(host: const u8[:]) -> bool {
             if security_internal::is_invalid_ipv4_octet_state(octet_len, first_zero, octet_val) {
                 return true;
             }
-            dot_cnt = core::add_sat_i64(dot_cnt, 1);
+            guard dot_cnt < 3 else { return true; }
+            dot_cnt++;
             octet_len = 0;
             octet_val = 0;
             first_zero = false;
         } else {
+            guard octet_len < 3 else { return true; }
             if octet_len == 0 && b == '0' {
                 first_zero = true;
             }
-            let d = core::sub_sat_i64(b, '0');
-            octet_val = core::add_sat_i64(core::mul_sat_i64(octet_val, 10), d);
-            octet_len = core::add_sat_i64(octet_len, 1);
+            let d = (b - ('0' as u8)) as i64;
+            octet_val = octet_val * 10 + d;
+            octet_len++;
         }
     }
     if security_internal::is_invalid_ipv4_octet_state(octet_len, first_zero, octet_val) {

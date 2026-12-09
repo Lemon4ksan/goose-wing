@@ -64,20 +64,21 @@ fn decode_auth_quoted_string<B>(quoted: const u8[:], out: B&) -> i64, bool {
 
     out.clear();
     var pos: i64 = 1;
-    while pos < quoted.len {
+    for _ in quoted.len {
+        guard pos >= 1 && pos < quoted.len else { break; }
         let b = quoted[pos];
         if b == '"' {
             committed = true;
-            return core::add_sat_i64(pos, 1), true;
+            return pos + 1, true;
         }
         if b == '\\' {
-            pos = core::add_sat_i64(pos, 1);
+            pos++;
             guard pos < quoted.len && is_valid_quoted_pair_byte(quoted[pos]) else { return 0, false; }
             guard out.try_push(quoted[pos]) else { return 0, false; }
         } else {
             guard is_valid_qdtext_byte(b) && out.try_push(b) else { return 0, false; }
         }
-        pos = core::add_sat_i64(pos, 1);
+        pos++;
     }
     return 0, false;
 }
@@ -242,18 +243,19 @@ fn parse_challenge_params(
 
     var seen_mask: u8 = 0;
     var first_param = true;
-    while idx < raw.len {
+    for _ in raw.len {
+        guard idx >= 0 && idx < raw.len else { break; }
         let rem = raw[idx..].trim_lws_start();
-        idx = core::sub_sat_i64(raw.len, rem.len);
-        guard idx < raw.len else { break; }
+        guard rem.len > 0 && rem.len <= raw.len else { break; }
+        idx = raw.len - rem.len;
         if !first_param && is_next_auth_challenge_start(rem) {
             break;
         }
         first_param = false;
 
         let key = read_param_key(rem);
-        guard is_valid_cors_token(key) else { return false; }
-        idx = core::add_sat_i64(idx, key.len);
+        guard is_valid_cors_token(key) && key.len <= raw.len - idx else { return false; }
+        idx += key.len;
 
         var val_buf: u8[..512] = [];
         guard parse_param_val(raw, idx, val_buf) else { return false; }
@@ -326,17 +328,18 @@ fn skip_other_auth_challenge_params(raw: const u8[:], idx: i64&) -> bool {
     }
 
     var first_param = true;
-    while idx < raw.len {
+    for _ in raw.len {
+        guard idx >= 0 && idx < raw.len else { break; }
         let rem = raw[idx..].trim_lws_start();
-        idx = core::sub_sat_i64(raw.len, rem.len);
-        guard idx < raw.len else { break; }
+        guard rem.len > 0 && rem.len <= raw.len else { break; }
+        idx = raw.len - rem.len;
         if !first_param && is_next_auth_challenge_start(rem) {
             break;
         }
         first_param = false;
         let key = read_param_key(rem);
-        guard is_valid_cors_token(key) else { return false; }
-        idx = core::add_sat_i64(idx, key.len);
+        guard is_valid_cors_token(key) && key.len <= raw.len - idx else { return false; }
+        idx += key.len;
         var val_buf: u8[..512] = [];
         guard parse_param_val(raw, idx, val_buf) else { return false; }
         guard consume_challenge_param_delimiter(raw, idx) else { return false; }

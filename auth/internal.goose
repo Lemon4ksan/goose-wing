@@ -233,8 +233,9 @@ inline fn is_digest_token_delim(b: u8) -> bool {
 //   returns: 8 (length of "token123")
 inline fn scan_digest_token_len(s: const u8[:]) -> i64 {
     var n: i64 = 0;
-    while n < s.len && !is_digest_token_delim(s[n]) && core::is_tchar(s[n]) {
-        n = core::add_sat_i64(n, 1);
+    for b in s {
+        if is_digest_token_delim(b) || !core::is_tchar(b) { break; }
+        n++;
     }
     return n;
 }
@@ -246,8 +247,9 @@ inline fn scan_digest_token_len(s: const u8[:]) -> i64 {
 //   returns: 8
 inline fn scan_qop_token_len(s: const u8[:]) -> i64 {
     var n: i64 = 0;
-    while n < s.len && core::is_tchar(s[n]) {
-        n = core::add_sat_i64(n, 1);
+    for b in s {
+        if !core::is_tchar(b) { break; }
+        n++;
     }
     return n;
 }

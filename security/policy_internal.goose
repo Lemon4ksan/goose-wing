@@ -30,7 +30,7 @@ inline fn validate_cors_subdomain(sub: const u8[:]) -> bool {
             prev_dot = true;
         } else if b == '-' {
             if prev_dot || i == 0 || i == last_idx { return false; }
-            let next_idx = core::add_sat_i64(i, 1);
+            let next_idx = i + 1;
             if next_idx < sub.len && sub[next_idx] == '.' { return false; }
             prev_dot = false;
         } else if core::is_ascii_alphanumeric(b) {
@@ -265,30 +265,26 @@ fn is_private_ipv4_4octets(octet0: i32, octet1: i32, octet2: i32, octet3: i32) -
 //   returns: val = 127, ok = true
 fn parse_ipv4_part(part: const u8[:]) -> u64, bool {
     guard part.len > 0 else { return 0, false; }
-    var base: u64 = 10;
-    var start_idx = 0;
-    if part.starts_with_fold("0x") {
-        base = 16;
-        start_idx = 2;
-        guard part.len > 2 else { return 0, false; }
-    } else if part.len >= 2 && part[0] == '0' {
-        base = 8;
-        start_idx = 1;
-    }
+    let is_hex = part.starts_with_fold("0x");
+    let is_oct = !is_hex && part.len >= 2 && part[0] == '0';
+    guard !is_hex || part.len > 2 else { return 0, false; }
+    let base: u64 = if is_hex { 16 } else if is_oct { 8 } else { 10 };
+    let digits = if is_hex { part[2..] } else if is_oct { part[1..] } else { part };
 
-    var val: u64 = 0;
-    for i in start_idx..part.len {
-        let hex = core::hex_digit_to_val(part[i]);
+    var val = 0 as u64;
+    for b in digits {
+        let hex = core::hex_digit_to_val(b);
         guard hex >= 0 else { return 0, false; }
         let digit = hex as u64;
-        val = core::add_sat_u64(core::mul_sat_u64(val, base), digit);
-        guard digit < base && val <= 0xFFFFFFFF else { return 0, false; }
+        guard digit < base else { return 0, false; }
+        val = val * base + digit;
+        guard val <= 0xFFFFFFFF else { return 0, false; }
     }
     return val, true;
 }
 
 inline fn pack_flexible_ipv4_octets(nums: const u64[4]&, n: i64, octets: u8[4]&) -> bool {
-    var ip_u32: u64 = 0;
+    var ip_u32 = 0 as u64;
     if n == 1 {
         guard nums[0] <= 0xFFFFFFFF else { return false; }
         ip_u32 = nums[0];
@@ -327,11 +323,11 @@ fn parse_flexible_ipv4(clean_ip: const u8[:], octets: u8[4]&) -> bool {
     loop {
         let part, has_tok = core::token_next(tok);
         guard has_tok else { break; }
-        guard part.len > 0 && count < 4 else { return false; }
+        guard part.len > 0 && count >= 0 && count < 4 else { return false; }
         let val, ok = parse_ipv4_part(part);
         guard ok else { return false; }
         nums[count] = val;
-        count = core::add_sat_i64(count, 1);
+        count++;
     }
     return pack_flexible_ipv4_octets(nums, count, octets);
 }
@@ -533,8 +529,8 @@ inline fn has_hex_prefix(host: const u8[:]) -> bool {
     loop {
         let seg, ok = core::token_next(tok);
         guard ok else { break; }
-        seg_count = core::add_sat_i64(seg_count, 1);
-        guard seg_count <= 4 && is_ipv4_numeric_or_hex_segment(seg) else { return false; }
+        guard seg_count < 4 && is_ipv4_numeric_or_hex_segment(seg) else { return false; }
+        seg_count++;
         if seg.len >= 2 && seg[0] == '0' && (seg[1] == 'x' || seg[1] == 'X') {
             saw_hex = true;
         }
