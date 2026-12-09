@@ -298,13 +298,15 @@ fn emit_h2_headers_chunks<B>(
     max_frame_size: u32,
 ) -> bool {
     let max_chunk = max_frame_size as i64;
+    guard max_chunk > 0 else { return false; }
     var offset: i64 = 0;
     var first = true;
-    while first || offset < hpack_bytes.len {
-        let rem = core::sub_sat_i64(hpack_bytes.len, offset);
+    loop {
+        guard offset >= 0 && offset <= hpack_bytes.len else { return false; }
+        let rem = hpack_bytes.len - offset;
         let chunk_len = min(rem, max_chunk);
-        let rem_after = core::sub_sat_i64(rem, chunk_len);
-        let next_off = core::add_sat_i64(offset, chunk_len);
+        let rem_after = rem - chunk_len;
+        let next_off = offset + chunk_len;
         let f_type = if first { rfc::H2_FRAME_HEADERS } else { rfc::H2_FRAME_CONTINUATION };
         let hdr = WireFrameHeader {
             length:     chunk_len as u32,
@@ -317,6 +319,9 @@ fn emit_h2_headers_chunks<B>(
         }
         offset = next_off;
         first = false;
+        if offset >= hpack_bytes.len {
+            break;
+        }
     }
     return true;
 }

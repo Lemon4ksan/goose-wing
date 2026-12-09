@@ -115,9 +115,10 @@ fn canonicalize_path<B>(raw_path: const u8[:], out: B&) -> bool {
     let no_frag, _, _ = core::split_once_byte(raw_path, '#');
     let path_only, _, _ = core::split_once_byte(no_frag, '?');
     var idx: i64 = 0;
-    while idx < path_only.len {
+    for _ in path_only.len {
+        guard idx >= 0 && idx < path_only.len else { break; }
         let seg_start, seg_end = next_path_segment_bounds(path_only, idx);
-        if seg_end > seg_start {
+        if seg_end > seg_start && seg_start >= 0 && seg_end <= path_only.len {
             guard apply_canonical_segment(path_only[seg_start..seg_end], out) else { return false; }
         }
     }
@@ -130,9 +131,10 @@ fn canonicalize_path<B>(raw_path: const u8[:], out: B&) -> bool {
 
 inline fn pop_last_path_segment<B>(out: B&) {
     guard out.len > 0 else { return; }
-    var pos = core::sub_sat_i64(out.len, 1);
-    while pos > 0 && out[pos] != '/' {
-        pos = core::sub_sat_i64(pos, 1);
+    var pos = out.len - 1;
+    for _ in out.len {
+        guard pos > 0 && pos < out.len && out[pos] != '/' else { break; }
+        pos -= 1;
     }
     out.resize(pos);
 }
@@ -202,14 +204,19 @@ fn add_route(
 //   s = "/users/42", pos = 0
 //   returns: 1, 6 (segment "users"), pos = 6
 fn next_path_segment_bounds(s: const u8[:], pos: i64&) -> i64, i64 {
+    guard pos >= 0 && pos <= s.len else { return s.len, s.len; }
     if pos < s.len && s[pos] == '/' {
-        pos = core::add_sat_i64(pos, 1);
+        pos += 1;
     }
     let start = pos;
-    while pos < s.len && s[pos] != '/' {
-        pos = core::add_sat_i64(pos, 1);
+    for i in start..s.len {
+        if s[i] == '/' {
+            pos = i;
+            return start, i;
+        }
     }
-    return start, pos;
+    pos = s.len;
+    return start, s.len;
 }
 
 inline fn match_wildcard_tail(path: const u8[:], r_cur: i64, pname: const u8[:], params: RouteParams&) -> bool {
@@ -229,15 +236,18 @@ fn match_pattern_segments(pattern: const u8[:], path: const u8[:], params: Route
     }
     var p_cur: i64 = 0;
     var r_cur: i64 = 0;
-    while p_cur < pattern.len {
+    for _ in pattern.len {
+        guard p_cur >= 0 && p_cur < pattern.len else { break; }
         let ps, pe = next_path_segment_bounds(pattern, p_cur);
+        guard ps >= 0 && ps <= pe && pe <= pattern.len else { return false; }
         let p_seg = pattern[ps..pe];
         let pname, is_param, is_wild = inspect_pattern_segment(p_seg);
         if is_wild {
             return match_wildcard_tail(path, r_cur, pname, params);
         }
-        guard r_cur < path.len else { return false; }
+        guard r_cur >= 0 && r_cur < path.len else { return false; }
         let rs, re = next_path_segment_bounds(path, r_cur);
+        guard rs >= 0 && rs <= re && re <= path.len else { return false; }
         if is_param {
             guard re > rs && push_route_param(params, pname, rs, re) else { return false; }
             continue;

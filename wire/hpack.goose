@@ -110,12 +110,14 @@ fn hpack_encode_literal_never_indexed<B>(out: B&, name: const u8[:], val: const 
 fn decode_hpack_int_multibyte(src: const u8[:], offset: u64&, initial_offset: u64, max_prefix: u64) -> u64, bool {
     var committed = false;
     defer if !committed { offset = initial_offset; };
-    var val: u64 = max_prefix;
-    var m:   u64 = 0;
-    while offset < (src.len as u64) {
-        let nb = src[offset];
-        offset += 1;
-        let term = ((nb & 0x7F) as u64) << m;
+    var val = max_prefix;
+    var m: i64 = 0;
+    guard offset <= (src.len as u64) else { return 0, false; }
+    let cur = offset as i64;
+    for i in cur..src.len {
+        let nb = src[i];
+        offset = (i + 1) as u64;
+        let term = ((nb & 0x7F) as u64) << (m as u64);
         guard val <= (0xFFFFFFFFFFFFFFFF - term) else { return 0, false; }
         val += term;
         m += 7;
@@ -362,7 +364,7 @@ fn coalesce_h2_cookie_headers(map: http::HeaderMap&) -> bool {
     var count: i64 = 0;
     for &e in map.entries {
         if http::entry_name(map, e).eq_ascii_fold("cookie") {
-            count = core::add_sat_i64(count, 1);
+            count += 1;
         }
     }
     guard count >= 2 else { return true; }
@@ -393,7 +395,7 @@ fn decode_hpack_to_map(
     max_header_list_size: u32  = 8192,
     validate_http2_rules: bool = true,
 ) -> u32 {
-    var offset: u64 = 0;
+    var offset = 0 as u64;
     let src_len = src.len as u64;
     var updates_allowed = true;
     var update_count: u32 = 0;

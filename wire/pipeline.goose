@@ -346,7 +346,7 @@ fn replace_ingress_bindings(pipe: WirePipeline&, bindings: const StageBinding[:]
         pipe.has_custom_order = saved_custom;
     };
     pipe.custom_bindings.clear();
-    var new_mask: u64 = 0;
+    var new_mask = 0 as u64;
     for &b in bindings {
         guard is_valid_stage_id(b.stage_id) && b.param_slot < 4 else { return false; }
         guard pipe.custom_bindings.try_push(b) else { return false; }

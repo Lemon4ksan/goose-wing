@@ -211,7 +211,7 @@ fn encode_h3_headers_from_map<B1, B2>(
     };
 
     let base = tbl.insert_count;
-    var max_dyn_abs: u64 = 0;
+    var max_dyn_abs = 0 as u64;
     var used_any_dyn = false;
     var body_fields: u8[..16384] = [];
 

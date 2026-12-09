@@ -208,12 +208,13 @@ fn collect_response_headers(wire: const u8[:], start: i64, hdr_end: i64, res: Re
     var cursor = start;
     guard cursor >= 0 && hdr_end <= wire.len else { return ParseStatus.BadRequest; }
     while cursor >= 0 && cursor < hdr_end {
+        let rem = hdr_end - cursor;
         let rel = core::find_crlf(wire[cursor..hdr_end]);
-        let line_end = if rel >= 0 { core::add_sat_i64(cursor, rel) } else { hdr_end };
+        let line_end = if rel >= 0 && rel <= rem { cursor + rel } else { hdr_end };
         let st = record_response_header_line(wire, cursor, line_end, res);
         guard st == ParseStatus.Complete else { return st; }
-        if rel < 0 { break; }
-        cursor = core::add_sat_i64(line_end, 2);
+        if rel < 0 || hdr_end - line_end < 2 { break; }
+        cursor = line_end + 2;
     }
     return ParseStatus.Complete;
 }

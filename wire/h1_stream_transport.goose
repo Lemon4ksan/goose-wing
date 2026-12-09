@@ -36,12 +36,17 @@ struct H1StreamTransport<Io> {
 
 fn stream_send_all<Io>(io: Io&, data: const u8[:]) -> bool {
     var off: i64 = 0;
-    while off < data.len {
-        let sent = core::stream_send(io, data[off..]);
+    for _ in data.len {
+        guard off >= 0 && off < data.len else { return true; }
+        let sent = core::stream_send(io, data[off..]) as i64;
         guard sent > 0 else { return false; }
-        off = core::add_sat_i64(off, sent);
+        let rem = data.len - off;
+        if sent >= rem {
+            return true;
+        }
+        off += sent;
     }
-    return true;
+    return off >= data.len;
 }
 
 fn format_h1_stream_target(url_val: const core::Url&, out: u8[..4096]&) -> bool {
@@ -73,12 +78,12 @@ fn read_h1_stream_response_head<Io>(
             }
             guard err == http::HeaderParseError.Incomplete else { return 0, false; }
         }
-        let avail = core::sub_sat_i64(rx_buf.cap, rx_buf.len);
-        guard avail > 0 else { return 0, false; }
+        guard rx_buf.len < rx_buf.cap else { return 0, false; }
+        let avail = rx_buf.cap - rx_buf.len;
         var chunk: u8[4096] = [0; 4096];
         let want = min(avail, chunk.len);
-        let n = core::stream_recv(io, chunk[..want], timeout_ms);
-        guard n > 0 && rx_buf.try_append(chunk[..n]) else { return 0, false; }
+        let n = core::stream_recv(io, chunk[..want], timeout_ms) as i64;
+        guard n > 0 && n <= want && rx_buf.try_append(chunk[..n]) else { return 0, false; }
     }
     return 0, false;
 }
@@ -116,14 +121,14 @@ fn read_h1_stream_body_fixed<Io>(
     if take_init > 0 {
         out_body.append(initial[..take_init]);
     }
-    var rem = core::sub_sat_i64(content_len, take_init);
+    var rem = content_len - take_init;
     var chunk: u8[4096] = [0; 4096];
     while rem > 0 {
         let want = min(rem, chunk.len);
-        let n = core::stream_recv(io, chunk[..want], timeout_ms);
-        guard n > 0 else { return false; }
+        let n = core::stream_recv(io, chunk[..want], timeout_ms) as i64;
+        guard n > 0 && n <= want else { return false; }
         out_body.append(chunk[..n]);
-        rem = core::sub_sat_i64(rem, n);
+        rem -= n;
     }
     return true;
 }

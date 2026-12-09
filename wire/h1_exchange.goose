@@ -356,6 +356,18 @@ fn next_body_step_timeout_ms(deadline_ns: i64, timeout_ms: u32) -> u32, bool {
     return if timeout_ms > 0 { min(timeout_ms, rem_ms) } else { rem_ms }, true;
 }
 
+fn append_response_body_bounded(resp: Response&, chunk: const u8[:], eff_max: u64) -> bool {
+    guard chunk.len > 0 else { return true; }
+    let cur_len = resp.body.len as u64;
+    guard cur_len <= eff_max && (chunk.len as u64) <= eff_max - cur_len else {
+        resp.body_limit_exceeded = true;
+        resp.body.clear();
+        return false;
+    }
+    resp.body.append(chunk);
+    return true;
+}
+
 fn pump_h1_fixed_body(
     conn:           net::PooledConnection&,
     bytes_left:     u64&,
@@ -377,14 +389,8 @@ fn pump_h1_fixed_body(
         let to_read_u64 = min(bytes_left, chunk_cap);
         let to_read = to_read_u64 as i64;
         let recvd = conn.transport.recv_slice(raw_chunk[..to_read], step_tmo);
-        guard recvd > 0 else { return false; }
-        let next_len = core::add_sat_u64(resp.body.len as u64, recvd as u64);
-        guard next_len <= eff_max else {
-            resp.body_limit_exceeded = true;
-            resp.body.clear();
-            return false;
-        }
-        resp.body.append(raw_chunk[..recvd]);
+        guard recvd > 0 && recvd <= to_read else { return false; }
+        guard append_response_body_bounded(resp, raw_chunk[..recvd], eff_max) else { return false; }
         let recvd_u64 = recvd as u64;
         bytes_left = if bytes_left > recvd_u64 { bytes_left - recvd_u64 } else { 0 };
     }
@@ -411,26 +417,19 @@ fn feed_chunk_slice(
 ) -> bool, bool {
     let eff_max = resolve_max_body_bytes(max_body_bytes);
     out_cursor = 0;
-    while out_cursor < buf.len {
+    for _ in buf.len {
+        guard out_cursor >= 0 && out_cursor < buf.len else { break; }
         let is_tr = (dec.state & 0x1000000000000000) != 0;
         let remaining = buf[out_cursor..];
         let st, consumed, chunk = http_internal::chunk_fsm_feed(dec, remaining);
         if is_tr {
             guard record_chunk_trailers(true, consumed, remaining, trailer_buf) else { return true, false; }
-        } else if dec.last_trailer_start >= 0 && dec.last_trailer_start < consumed {
+        } else if dec.last_trailer_start >= 0 && dec.last_trailer_start < consumed && consumed <= remaining.len {
             let tr_slice = remaining[dec.last_trailer_start..consumed];
             guard record_chunk_trailers(true, tr_slice.len, tr_slice, trailer_buf) else { return true, false; }
         }
         out_cursor += consumed;
-        if chunk.len > 0 {
-            let next_len = core::add_sat_u64(resp.body.len as u64, chunk.len as u64);
-            guard next_len <= eff_max else {
-                resp.body_limit_exceeded = true;
-                resp.body.clear();
-                return true, false;
-            }
-            resp.body.append(chunk);
-        }
+        guard append_response_body_bounded(resp, chunk, eff_max) else { return true, false; }
         if st == http_internal::ChunkFsmStatus.Complete {
             if trailer_buf.len > 0 {
                 var tr_cur: i64 = 0;
@@ -498,12 +497,13 @@ fn pump_h1_chunked_body(
 //   returns: true
 fn send_all(trans: net::Transport&, buf: const u8[:]) -> bool {
     var sent_total: i64 = 0;
-    while sent_total < buf.len {
+    for _ in buf.len {
+        guard sent_total >= 0 && sent_total < buf.len else { return true; }
         let sent = trans.send(buf[sent_total..]);
         guard sent > 0 else { return false; }
         sent_total += sent;
     }
-    return true;
+    return sent_total >= buf.len;
 }
 
 fn send_h1_request(
@@ -766,13 +766,7 @@ fn pump_eof_response_body(
         let recvd = conn.transport.recv_slice(raw_recv[..], step_tmo);
         if recvd == 0 { return true; }
         guard recvd > 0 && recvd <= raw_recv.len else { return false; }
-        let next_len = core::add_sat_u64(resp.body.len as u64, recvd as u64);
-        guard next_len <= eff_max else {
-            resp.body_limit_exceeded = true;
-            resp.body.clear();
-            return false;
-        }
-        resp.body.append(raw_recv[..recvd]);
+        guard append_response_body_bounded(resp, raw_recv[..recvd], eff_max) else { return false; }
     }
     return false;
 }
@@ -1198,9 +1192,9 @@ fn stream_h1_fixed_body<Sink>(
     while remaining > 0 {
         let to_read = min(remaining, 4096) as i64;
         let recvd = conn.transport.recv_slice(raw_chunk[..to_read], body_timeout);
-        guard recvd > 0 else { return false; }
+        guard recvd > 0 && recvd <= to_read else { return false; }
         guard sink.on_data(raw_chunk[..recvd]) == StreamSinkVerdict.Continue else { return false; }
-        remaining = core::sub_sat_u64(remaining, recvd as u64);
+        remaining -= recvd as u64;
     }
     var empty_trailers = HeaderMap { .. };
     sink.on_complete(empty_trailers);
@@ -1222,8 +1216,8 @@ fn drain_h1_fixed_body_bounded(
     while remaining > 0 {
         let step = min(remaining, 4096) as i64;
         let recvd = conn.transport.recv_slice(scratch[..step], timeout_ms);
-        guard recvd > 0 else { return false; }
-        remaining = core::sub_sat_u64(remaining, recvd as u64);
+        guard recvd > 0 && recvd <= step else { return false; }
+        remaining -= recvd as u64;
     }
     return true;
 }

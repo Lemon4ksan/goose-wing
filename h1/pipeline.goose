@@ -7,7 +7,6 @@ namespace wing_h1;
 
 import std;
 import core.bytes.case;
-import core.math.arithmetic;
 import core.io.ring;
 import .transport;
 import .wire;
@@ -161,16 +160,18 @@ fn serve_wire_pipelined<Stage, Handler, OutBuf>(
     var should_close: bool = false;
     var res = ResponseView { .. };
 
-    while consumed < wire_in.len {
+    for _ in wire_in.len {
+        guard consumed >= 0 && consumed < wire_in.len else { break; }
+        let rem = wire_in.len - consumed;
         let req, step_len, st = parse_request_view(wire_in[consumed..]);
         if st == ParseStatus.Incomplete {
             break;
         }
-        if st != ParseStatus.Complete {
+        if st != ParseStatus.Complete || step_len <= 0 || step_len > rem {
             write_parse_error_response(st, wire_out);
             return handled, consumed, false, true;
         }
-        consumed = core::add_sat_i64(consumed, step_len);
+        consumed += step_len;
         guard dispatch_request(router, req, stage, handler, res) else {
             return handled, consumed, false, true;
         }
@@ -178,7 +179,7 @@ fn serve_wire_pipelined<Stage, Handler, OutBuf>(
         guard serialize_response(res, is_head, wire_out) else {
             return handled, consumed, false, true;
         }
-        handled = core::add_sat_i64(handled, 1);
+        handled += 1;
         if res.close_conn {
             should_close = true;
             break;
@@ -231,7 +232,9 @@ fn serve_stream<Io, Stage, Handler>(
         let handled, ok, should_close = serve_ring_pipelined(
             router, rx_ring, stage, handler, wire_out,
         );
-        total_handled = core::add_sat_i64(total_handled, handled);
+        if handled > 0 && handled <= 0x7FFFFFFFFFFFFFFF - total_handled {
+            total_handled += handled;
+        }
         if wire_out.len > 0 {
             guard send_all(io, wire_out[..]) else { break; }
         }
@@ -252,15 +255,15 @@ fn serve_tcp_listener<Stage, Handler>(
     timeout_ms: u32 = 2000,
 ) -> i64 {
     guard lis.fd > 0 && max_conns > 0 else { return 0; }
-    var total_reqs:   i64 = 0;
-    var served_conns: i64 = 0;
-    while served_conns < max_conns {
+    var total_reqs: i64 = 0;
+    for _ in max_conns {
         var conn, ok = accept(lis, timeout_ms);
         if !ok { break; }
         defer close(conn);
         let n = serve_stream(conn, router, stage, handler, timeout_ms);
-        total_reqs = core::add_sat_i64(total_reqs, n);
-        served_conns = core::add_sat_i64(served_conns, 1);
+        if n > 0 && n <= 0x7FFFFFFFFFFFFFFF - total_reqs {
+            total_reqs += n;
+        }
     }
     return total_reqs;
 }

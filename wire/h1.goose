@@ -388,20 +388,21 @@ inline fn is_valid_h1_reason_phrase(reason: const u8[:]) -> bool {
 fn scan_h1_wire_field_name(src: const u8[:]) -> i64, bool {
     guard src.len > 0 else { return 0, false; }
     var i: i64 = 0;
-    while core::add_sat_i64(i, 8) <= src.len {
-        if !http::is_valid_token_word_swar(src, i) {
+    for k in src.len / 8 {
+        let off = k * 8;
+        if !http::is_valid_token_word_swar(src, off) {
             break;
         }
-        i = core::add_sat_i64(i, 8);
+        i = off + 8;
     }
-    while i < src.len {
-        let b = src[i];
+    guard i >= 0 && i <= src.len else { return 0, false; }
+    for j in i..src.len {
+        let b = src[j];
         if b == ':' {
-            guard i > 0 else { return 0, false; }
-            return i, true;
+            guard j > 0 else { return 0, false; }
+            return j, true;
         }
         guard core::is_tchar(b) else { return 0, false; }
-        i = core::add_sat_i64(i, 1);
     }
     return 0, false;
 }
@@ -431,7 +432,7 @@ fn parse_h1_wire_status_line(line: const u8[:], out_status: u16&) -> bool {
 inline fn has_bare_cr_or_lf(s: const u8[:]) -> bool {
     for i in s.len {
         let b = s[i];
-        if b == '\r' && (core::add_sat_i64(i, 1) >= s.len || s[i + 1] != '\n') {
+        if b == '\r' && (i + 1 >= s.len || s[i + 1] != '\n') {
             return true;
         }
         if b == '\n' && (i == 0 || s[i - 1] != '\r') {

@@ -6,7 +6,6 @@
 namespace wing_h1;
 
 import std;
-import core.math.arithmetic;
 import core.io.types;
 import core.io.ring;
 import core.io.reactor;
@@ -85,12 +84,17 @@ fn send(s: TcpStream&, data: const u8[:]) -> i32 {
 // Sends all bytes of `data` over any stream `<Io>` until completion or error.
 fn send_all<Io>(io: Io&, data: const u8[:]) -> bool {
     var sent_total: i64 = 0;
-    while sent_total < data.len {
-        let n = io.send(data[sent_total..]);
+    for _ in data.len {
+        guard sent_total >= 0 && sent_total < data.len else { return true; }
+        let n = io.send(data[sent_total..]) as i64;
         guard n > 0 else { return false; }
-        sent_total = core::add_sat_i64(sent_total, n as i64);
+        let rem = data.len - sent_total;
+        if n >= rem {
+            return true;
+        }
+        sent_total += n;
     }
-    return true;
+    return sent_total >= data.len;
 }
 
 // Vectored zero-copy send of `hdr` and `body` in a single syscall (`WSASend` / `writev`).
