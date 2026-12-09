@@ -55,6 +55,7 @@ fn build_socks5_greeting(
     if opts.enable_gssapi {
         out.push(rfc::SOCKS5_AUTH_GSSAPI);
     }
+    guard out.len >= 2 else { return; }
     out[1] = (out.len - 2) as u8;
 }
 

@@ -176,16 +176,18 @@ fn close_poller(p: Poller&) {
 fn find_registration(p: const Poller&, fd: i32) -> i64 {
     guard fd >= 0 else { return -1; }
     let res = core::flat_index_get(p.fd_index[..], fd as u64);
-    guard res.found && res.slot_idx >= 0 && res.slot_idx < p.registrations.len else { return -1; }
-    guard p.registrations[res.slot_idx].in_use && p.registrations[res.slot_idx].fd == fd else { return -1; }
-    return res.slot_idx;
+    let slot: i64 = res.slot_idx;
+    guard res.found && slot >= 0 && slot < p.registrations.len else { return -1; }
+    guard p.registrations[slot].in_use && p.registrations[slot].fd == fd else { return -1; }
+    return slot;
 }
 
 fn find_by_tag(p: const Poller&, tag: u64) -> i64 {
     let res = core::flat_index_get(p.tag_index[..], tag);
-    guard res.found && res.slot_idx >= 0 && res.slot_idx < p.registrations.len else { return -1; }
-    guard p.registrations[res.slot_idx].in_use && p.registrations[res.slot_idx].tag == tag else { return -1; }
-    return res.slot_idx;
+    let slot: i64 = res.slot_idx;
+    guard res.found && slot >= 0 && slot < p.registrations.len else { return -1; }
+    guard p.registrations[slot].in_use && p.registrations[slot].tag == tag else { return -1; }
+    return slot;
 }
 
 fn register_socket(
@@ -229,11 +231,11 @@ fn register_socket(
 inline fn poller_release_tag_index(p: Poller&, old_tag: u64, exclude_slot: i64) {
     let cur = core::flat_index_get(p.tag_index[..], old_tag);
     guard cur.found else { return; }
-    if cur.slot_idx != exclude_slot &&
-       cur.slot_idx >= 0 && cur.slot_idx < p.registrations.len &&
-       p.registrations[cur.slot_idx].in_use &&
-       p.registrations[cur.slot_idx].tag == old_tag {
-        return;
+    let slot: i64 = cur.slot_idx;
+    if slot != exclude_slot && slot >= 0 && slot < p.registrations.len {
+        if p.registrations[slot].in_use && p.registrations[slot].tag == old_tag {
+            return;
+        }
     }
     let _ = core::flat_index_remove(p.tag_index[..], old_tag);
     for j in p.registrations.len {

@@ -27,8 +27,9 @@ namespace rfc = wing_rfc;
 
 inline fn compact_want_queue(q: net::WantQueue&) {
     var new_head: net::WantConn[..32] = [];
-    if q.head_pos >= 0 && q.head_pos < q.head.len {
-        for &item in q.head[q.head_pos..] {
+    let head_pos = q.head_pos;
+    if head_pos >= 0 && head_pos < q.head.len {
+        for &item in q.head[head_pos..] {
             if !item.cancelled {
                 new_head.push(copy(item));
             }
@@ -113,12 +114,14 @@ inline fn maybe_arm_last_resort_nat64(
     guard manager.enable_nat64_synthesis && cand.family == net::AddressFamily.IPv6 && !manager.last_resort_armed else {
         return;
     }
-    guard manager.current_attempt_idx >= 0 &&
-          manager.current_attempt_idx <= manager.pending_candidates.len else {
+    let start_idx = manager.current_attempt_idx;
+    let cand_len = manager.pending_candidates.len;
+    guard start_idx >= 0 && start_idx <= cand_len else {
         return;
     }
     var has_more_ipv6 = false;
-    for i in manager.current_attempt_idx..manager.pending_candidates.len {
+    for i in start_idx..cand_len {
+        guard i >= 0 && i < manager.pending_candidates.len else { break; }
         if manager.pending_candidates[i].family == net::AddressFamily.IPv6 {
             has_more_ipv6 = true;
             break;
@@ -149,8 +152,8 @@ inline fn has_in_flight_attempt(manager: const net::AttemptManager&) -> bool {
 }
 
 fn launch_next_candidate_attempt(manager: net::AttemptManager&, now_ms: i64) -> bool {
-    guard manager.current_attempt_idx >= 0 &&
-          manager.current_attempt_idx < manager.pending_candidates.len else {
+    let cur_idx = manager.current_attempt_idx;
+    guard cur_idx >= 0 && cur_idx < manager.pending_candidates.len else {
         return false;
     }
     let reuse_idx = if manager.attempts.len >= 4 {
@@ -159,9 +162,10 @@ fn launch_next_candidate_attempt(manager: net::AttemptManager&, now_ms: i64) -> 
         -1
     };
     guard manager.attempts.len < 4 || (reuse_idx >= 0 && reuse_idx < manager.attempts.len) else { return false; }
+    guard cur_idx >= 0 && cur_idx < manager.pending_candidates.len else { return false; }
 
-    let cand = manager.pending_candidates[manager.current_attempt_idx];
-    manager.current_attempt_idx += 1;
+    let cand = manager.pending_candidates[cur_idx];
+    manager.current_attempt_idx = cur_idx + 1;
 
     let aid = if manager.next_id > 0 { manager.next_id } else { 1 };
     manager.next_id = if aid >= 0x7FFFFFFF { 1 } else { aid + 1 };
@@ -291,7 +295,10 @@ inline fn wyhash64_ascii_fold(data: const u8[:], seed: u64) -> u64 {
 }
 
 inline fn has_empty_dns_label(name: const u8[:]) -> bool {
-    if name.len == 0 || name.starts_with(".") || name.ends_with(".") {
+    guard name.len > 0 else { return true; }
+    let last_idx = name.len - 1;
+    guard last_idx >= 0 && last_idx < name.len else { return true; }
+    if name[0] == '.' || name[last_idx] == '.' {
         return true;
     }
     return core::contains(name, "..");

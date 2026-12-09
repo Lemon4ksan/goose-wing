@@ -284,12 +284,13 @@ fn is_connection_healthy(
 // Checks if a candidate host matches an active TLS Subject Alternative Name (SAN).
 fn matches_san_pattern(pattern: const u8[:], target_host: const u8[:]) -> bool {
     // RFC 6125 Section 6.4.3: Checking of Wildcard Certificates - SAN DNSName MUST NOT end with trailing dot
-    guard pattern.len > 0 && !pattern.ends_with(".") else { return false; }
-    let host = if target_host.len > 1 && target_host.ends_with(".") {
-        target_host[..target_host.len - 1]
-    } else {
-        target_host
-    };
+    guard pattern.len > 0 && !core::ends_with(pattern, ".") else { return false; }
+    var host = target_host;
+    if target_host.len > 1 && core::ends_with(target_host, ".") {
+        let host_end = target_host.len - 1;
+        guard host_end >= 0 && host_end <= target_host.len else { return false; }
+        host = target_host[..host_end];
+    }
     guard !host.contains_byte('*') &&
           !net_internal::has_empty_dns_label(host) &&
           !net_internal::has_empty_dns_label(pattern) else {
@@ -446,8 +447,9 @@ fn configure_stream_pool(
 fn find_group_index(pool: const StreamPool&, key: const PoolKey&) -> i32 {
     let kh = pool_key_hash(key);
     let res = core::flat_index_get(pool.group_index[..], kh);
-    if res.found && res.slot_idx >= 0 && res.slot_idx < pool.groups.len {
-        if pool.groups[res.slot_idx].key.pool_key_equals(key) {
+    let slot: i64 = res.slot_idx;
+    if res.found && slot >= 0 && slot < pool.groups.len {
+        if pool.groups[slot].key.pool_key_equals(key) {
             return res.slot_idx;
         }
     }
@@ -517,6 +519,7 @@ fn can_allocate_group_socket(
 // Closes and evicts all connections from the stream pool, resetting buffers.
 fn drain_stream_pool(pool: StreamPool&) {
     for i in pool.conns.len {
+        guard i >= 0 && i < pool.conns.len else { break; }
         let c .= pool.conns[i];
         if !c.closed {
             net_internal::group_record_closed(pool, c.key, c.active_allocations > 0);
@@ -538,6 +541,7 @@ fn acquire_pooled_connection(
     guard !pool.disable_keepalive && !net_internal::is_pool_key_overflowed(key) else { return -1, false; }
     // 1. Direct pool match for exact key
     for i in pool.conns.len {
+        guard i >= 0 && i < pool.conns.len else { break; }
         let cid, ok = net_internal::try_acquire_direct_conn(pool, pool.conns[i], key, now_ns, do_extensive_checks);
         if ok {
             return cid, true;
@@ -547,6 +551,7 @@ fn acquire_pooled_connection(
     // 2. HTTP/2 IP coalescing match across origins
     if pool.enable_ip_coalescing_h2 && key.scheme == PoolScheme.Https && target_resolved_ip.len > 0 {
         for i in pool.conns.len {
+            guard i >= 0 && i < pool.conns.len else { break; }
             let cid, ok = net_internal::try_acquire_coalesced_conn(
                 pool, pool.conns[i], key, target_resolved_ip, now_ns, do_extensive_checks,
             );
@@ -624,7 +629,9 @@ fn register_connection(
         pool.conns.push(conn);
     }
 
-    pool.groups[grp_idx].active_conns = core::add_sat_i64(pool.groups[grp_idx].active_conns, 1) as i32;
+    let g_idx: i64 = grp_idx;
+    guard g_idx >= 0 && g_idx < pool.groups.len else { return -1; }
+    pool.groups[g_idx].active_conns = core::add_sat_i64(pool.groups[g_idx].active_conns, 1) as i32;
     return cid;
 }
 

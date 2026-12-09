@@ -90,14 +90,15 @@ fn skip_http_capsule(
     idx:             i64&,
     max_capsule_len: u64 = DEFAULT_MAX_HTTP_CAPSULE_LEN,
 ) -> HttpCapsuleHeader, CapsuleParseStatus {
-    guard idx >= 0 && idx <= src.len else { return HttpCapsuleHeader { .. }, CapsuleParseStatus.Malformed; }
-    let hdr, st = parse_http_capsule_header(src[idx..], max_capsule_len);
+    let start = idx;
+    guard start >= 0 && start <= src.len else { return HttpCapsuleHeader { .. }, CapsuleParseStatus.Malformed; }
+    let hdr, st = parse_http_capsule_header(src[start..], max_capsule_len);
     guard st == CapsuleParseStatus.Ok else { return hdr, st; }
     let total = core::add_sat_u64(hdr.header_len, hdr.payload_len);
-    guard total >= hdr.header_len && total <= ((src.len - idx) as u64) else {
+    guard total >= hdr.header_len && total <= ((src.len - start) as u64) else {
         return hdr, CapsuleParseStatus.Incomplete;
     }
-    idx = core::add_sat_i64(idx, total as i64);
+    idx = core::add_sat_i64(start, total as i64);
     return hdr, CapsuleParseStatus.Ok;
 }
 

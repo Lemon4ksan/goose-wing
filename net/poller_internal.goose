@@ -778,10 +778,14 @@ fn reactor_submit_rio_tx(accel: net::ReactorAccelRuntime&, slot: i64, wire: cons
             guard reactor_wait_rio_slot_tx(accel, slot) else { return false; }
         }
         let chunk_len = min(wire_len - off, net::REACTOR_ACCEL_BUF_SIZE);
+        let slab_end = tx_off + chunk_len;
+        let wire_end = off + chunk_len;
         guard tx_off >= 0 && chunk_len >= 0 &&
-            tx_off + chunk_len <= accel.slab.len &&
-            off + chunk_len <= wire_len else { return false; }
-        accel.slab[tx_off..tx_off + chunk_len].copy_from(wire[off..off + chunk_len]);
+            tx_off <= slab_end && slab_end <= accel.slab.len &&
+            off >= 0 && off <= wire_end && wire_end <= wire.len else {
+            return false;
+        }
+        accel.slab[tx_off..slab_end].copy_from(wire[off..wire_end]);
         let rc = native_rio_post_send(
             accel.slot_rio_rq[slot], accel.rio_buf_id, tx_off_u32, chunk_len as u32, net::REACTOR_REQ_TX_TAG,
         );

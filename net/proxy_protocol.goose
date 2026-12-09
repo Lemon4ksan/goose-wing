@@ -223,13 +223,18 @@ fn parse_proxy_v2_ssl_tlv(val: const u8[:], ssl: ProxySslInfo&) -> bool {
         ..
     };
 
+    let val_len = val.len;
     var sub_offset: i64 = 5;
-    while sub_offset >= 0 && sub_offset <= val.len - 3 {
+    while sub_offset >= 0 && sub_offset <= val_len - 3 {
+        guard sub_offset >= 0 && sub_offset <= val.len - 3 else { break; }
         let sub_type = val[sub_offset];
         let sub_len = core::read_be_u16(val, sub_offset + 1) as i64;
         let sub_start = sub_offset + 3;
-        guard sub_len >= 0 && sub_len <= val.len - sub_start else { return false; }
+        guard sub_len >= 0 && sub_start >= 0 && sub_start <= val.len && sub_len <= val.len - sub_start else {
+            return false;
+        }
         let sub_end = sub_start + sub_len;
+        guard sub_start <= sub_end && sub_end <= val.len else { return false; }
 
         let sub_val = val[sub_start..sub_end];
         if sub_type == net_internal::PP2_SUBTYPE_SSL_VERSION {
@@ -257,7 +262,7 @@ fn parse_proxy_v2_ssl_tlv(val: const u8[:], ssl: ProxySslInfo&) -> bool {
 //   returns: hdr.version = V2, consumed = 28, ok = true
 fn parse_proxy_v2(wire: const u8[:]) -> ProxyHeader, i64, bool {
     var hdr = ProxyHeader { version: ProxyProtocolVersion.V2, .. };
-    guard net_internal::validate_proxy_v2_preamble(wire) else { return hdr, 0, false; }
+    guard wire.len >= 16 && net_internal::validate_proxy_v2_preamble(wire) else { return hdr, 0, false; }
     let cmd, ok_cmd = net_internal::parse_proxy_v2_command(wire[12]);
     guard ok_cmd else { return hdr, 0, false; }
     hdr.command = cmd;

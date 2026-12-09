@@ -64,8 +64,10 @@ inline fn udp_fallback_send_batch(queue: const UdpBatchQueue&, fd: i32) -> i32 {
     guard fd != 0 else { return queue.msgs.len as i32; }
     var sent: i32 = 0;
     for i in queue.msgs.len {
+        guard i >= 0 && i < queue.msgs.len else { break; }
+        let msg .= queue.msgs[i];
         let r = net_internal::native_udp_sendto_ip4(
-            fd, queue.msgs[i].payload[..], queue.msgs[i].peer_ip4, queue.msgs[i].peer_port,
+            fd, msg.payload[..], msg.peer_ip4, msg.peer_port,
         );
         if r < 0 {
             return if sent == 0 { -1 } else { sent };
@@ -186,6 +188,7 @@ fn batch_recv_messages(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
         }
     }
     for i in staged.len {
+        guard i >= 0 && i < staged.len else { break; }
         guard queue.msgs.try_push(copy(staged[i])) else {
             queue.msgs.clear();
             return 0, false;

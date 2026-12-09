@@ -49,18 +49,18 @@ fn push_want(q: WantQueue&, item: WantConn) -> bool {
 }
 
 fn pop_from_head(q: WantQueue&) -> WantConn, bool {
-    if q.head_pos < 0 {
-        q.head_pos = 0;
-    }
+    var pos = if q.head_pos < 0 { 0 } else { q.head_pos };
     let head_len = q.head.len;
-    while q.head_pos >= 0 && q.head_pos < head_len {
-        guard q.head_pos < q.head.len else { break; }
-        let item = q.head[q.head_pos];
-        q.head_pos += 1;
+    while pos >= 0 && pos < head_len {
+        guard pos >= 0 && pos < q.head.len else { break; }
+        let item = q.head[pos];
+        pos += 1;
+        q.head_pos = pos;
         if !item.cancelled {
             return item, true;
         }
     }
+    q.head_pos = pos;
     return WantConn { .. }, false;
 }
 
@@ -84,8 +84,9 @@ fn pop_want(q: WantQueue&) -> WantConn, bool {
 
 // Cancels a waiter by request ID and compacts cancelled entries.
 fn cancel_want(q: WantQueue&, req_id: u64) -> bool {
-    if q.head_pos >= 0 && q.head_pos < q.head.len {
-        for &item in q.head[q.head_pos..] {
+    let head_pos = q.head_pos;
+    if head_pos >= 0 && head_pos < q.head.len {
+        for &item in q.head[head_pos..] {
             if item.req_id == req_id && !item.cancelled {
                 item.cancelled = true;
                 net_internal::compact_want_queue(q);

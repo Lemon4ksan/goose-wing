@@ -50,8 +50,9 @@ inline fn detect_header_end_across_chunks(reader: net::HeaderReader&, chunk: con
         combined.append(chunk);
     }
     let keep = min(combined.len, 3);
-    if keep > 0 && keep <= combined.len {
-        let _ = reader.tail_bytes.try_set(combined[^keep..]);
+    let keep_start = combined.len - keep;
+    if keep > 0 && keep_start >= 0 && keep_start <= combined.len {
+        let _ = reader.tail_bytes.try_set(combined[keep_start..]);
     } else {
         reader.tail_bytes.clear();
     }
@@ -96,7 +97,7 @@ inline fn is_valid_connect_host(host: const u8[:]) -> bool {
 }
 
 fn append_connect_authority<B>(out: B&, host: const u8[:], port: u16) -> bool {
-    let bare_ipv6 = host.contains_byte(':') && host[0] != '[';
+    let bare_ipv6 = if host.len > 0 && host.contains_byte(':') { host[0] != '[' } else { false };
     if bare_ipv6 {
         guard out.try_push('[') && out.try_append(host) && out.try_push(']') else { return false; }
     } else {
@@ -176,14 +177,14 @@ fn parse_connect_response_block(buf: const u8[:]) -> i32, i64, net::ConnectTunne
     guard buf.len >= 12 else { return 0, 0, net::ConnectTunnelError.InvalidStatusLine; }
     guard buf.starts_with("HTTP/1.") else { return 0, 0, net::ConnectTunnelError.InvalidStatusLine; }
 
-    let delim_idx = find(buf, "\r\n\r\n");
-    guard delim_idx >= 0 else { return 0, 0, net::ConnectTunnelError.MalformedHeaders; }
+    let delim_idx = core::find(buf, "\r\n\r\n");
+    guard delim_idx >= 0 && delim_idx <= buf.len - 4 else { return 0, 0, net::ConnectTunnelError.MalformedHeaders; }
     let header_end_pos = delim_idx + 4;
     guard header_end_pos >= 4 && header_end_pos <= buf.len else {
         return 0, 0, net::ConnectTunnelError.MalformedHeaders;
     }
 
-    let first_crlf = find(buf[..header_end_pos], "\r\n");
+    let first_crlf = core::find(buf[..header_end_pos], "\r\n");
     guard first_crlf >= 12 && first_crlf <= buf.len else { return 0, 0, net::ConnectTunnelError.MalformedHeaders; }
 
     let minor_ver = buf[7];
@@ -222,10 +223,10 @@ fn parse_connect_response_block(buf: const u8[:]) -> i32, i64, net::ConnectTunne
 fn has_final_connect_header_terminator(buf: const u8[:]) -> bool {
     var cur = buf;
     for _ in 5 {
-        let delim = find(cur, "\r\n\r\n");
-        guard delim >= 0 else { return false; }
+        let delim = core::find(cur, "\r\n\r\n");
+        guard delim >= 0 && delim <= cur.len - 4 else { return false; }
         let block_end = delim + 4;
-        guard block_end <= cur.len else { return true; }
+        guard block_end >= 0 && block_end <= cur.len else { return true; }
         if cur.len >= 13 && cur.starts_with("HTTP/1.") && cur[9] == '1' && !(cur[10] == '0' && cur[11] == '1') {
             cur = cur[block_end..];
             continue;
@@ -582,10 +583,16 @@ inline fn decode_connect_udp_pct_octet(
     idx:       i64&,
     out_host:  u8[..256]&,
 ) -> bool {
-    guard idx >= 0 && idx <= host_part.len - 3 else { return false; }
-    let p1 = idx + 1;
-    let p2 = idx + 2;
-    let p3 = idx + 3;
+    let cur = idx;
+    guard cur >= 0 && cur <= host_part.len - 3 else { return false; }
+    let p1 = cur + 1;
+    let p2 = cur + 2;
+    let p3 = cur + 3;
+    guard p1 >= 0 && p1 < host_part.len &&
+          p2 >= 0 && p2 < host_part.len &&
+          p1 <= p3 && p3 <= host_part.len else {
+        return false;
+    }
     guard core::is_ascii_hexdigit(host_part[p1]) &&
           core::is_ascii_hexdigit(host_part[p2]) else {
         return false;
@@ -743,16 +750,21 @@ fn is_valid_ip_range(start_ip: const u8[:], end_ip: const u8[:]) -> bool {
 //   payload = [4, 10, 0, 0, 0, 10, 0, 0, 255, 6], cur = 0
 //   returns: true, cur = 10
 fn decode_route_entry(payload: const u8[:], cur: i64&, out_route: net::RouteAdvertisement&) -> bool {
-    guard cur >= 0 && cur < payload.len else { return false; }
-    let ip_ver = payload[cur];
+    let pos = cur;
+    guard pos >= 0 && pos < payload.len else { return false; }
+    let ip_ver = payload[pos];
     let ip_len: i64 = if ip_ver == 4 { 4 } else if ip_ver == 6 { 16 } else { 0 };
     guard ip_len > 0 else { return false; }
-    let start_beg = cur + 1;
+    guard pos <= payload.len - 1 - ip_len - ip_len - 1 else { return false; }
+    let start_beg = pos + 1;
     let start_end = start_beg + ip_len;
     let end_end = start_end + ip_len;
     let entry_end = end_end + 1;
-    guard start_beg <= start_end && start_end <= end_end &&
-          end_end < payload.len && entry_end <= payload.len else { return false; }
+    guard start_beg >= 0 && start_beg <= start_end && start_end <= payload.len &&
+          start_end >= 0 && start_end <= end_end && end_end >= 0 &&
+          end_end < payload.len && entry_end <= payload.len else {
+        return false;
+    }
     let start_slice = payload[start_beg..start_end];
     let end_slice = payload[start_end..end_end];
     guard is_valid_ip_range(start_slice, end_slice) else { return false; }

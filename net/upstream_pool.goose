@@ -59,6 +59,7 @@ fn register_upstream_conn(
         healthy:         true,
     };
     for i in pool.entries.len {
+        guard i >= 0 && i < pool.entries.len else { break; }
         let cur .= pool.entries[i];
         if !cur.healthy && !cur.in_use {
             net_internal::close_upstream_entry_fd(cur);
@@ -77,6 +78,7 @@ fn register_upstream_conn(
 fn notify_upstream_epoll_events(pool: UpstreamPool&, fd: i64, events: u32) -> bool {
     var matched = false;
     for i in pool.entries.len {
+        guard i >= 0 && i < pool.entries.len else { break; }
         let cur .= pool.entries[i];
         guard cur.fd == fd && cur.healthy else { continue; }
         cur.epoll_events |= events;
@@ -98,6 +100,7 @@ fn acquire_upstream_conn(
 ) -> i64, bool {
     guard !endpoint.overflowed else { return -1, false; }
     for i in pool.entries.len {
+        guard i >= 0 && i < pool.entries.len else { break; }
         let cur .= pool.entries[i];
         guard cur.healthy && !cur.in_use else { continue; }
         if net_internal::is_epoll_rdhup_signaled(cur.epoll_events) {
@@ -115,6 +118,7 @@ fn acquire_upstream_conn(
 // Releases an acquired upstream connection back to the idle pool if healthy.
 fn release_upstream_conn(pool: UpstreamPool&, fd: i64, events: u32 = 0) -> bool {
     for i in pool.entries.len {
+        guard i >= 0 && i < pool.entries.len else { break; }
         let cur .= pool.entries[i];
         guard cur.fd == fd && cur.in_use else { continue; }
         cur.in_use = false;
