@@ -957,21 +957,36 @@ struct PooledHpackState {
 
 const MAX_POOLED_HPACK_SLOTS: i64 = 64;
 
-var g_hpack_slots: PooledHpackState[64] = [PooledHpackState { .. }; 64];
+var g_hpack_slots: PooledHpackState[>..] = [];
+
+fn ensure_and_get_hpack_slot(slot_idx: i32) -> PooledHpackState& {
+    let idx: i64 = if slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS { slot_idx } else { 0 };
+    for _ in MAX_POOLED_HPACK_SLOTS {
+        guard g_hpack_slots.len <= idx else { break; }
+        g_hpack_slots.push(PooledHpackState { .. });
+    }
+    if g_hpack_slots.len == 0 {
+        g_hpack_slots.push(PooledHpackState { .. });
+    }
+    if idx < g_hpack_slots.len {
+        return g_hpack_slots[idx];
+    }
+    return g_hpack_slots[0];
+}
 
 fn reset_hpack_slot(slot_idx: i32) {
     guard slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS else { return; }
-    let idx: i64 = slot_idx;
-    g_hpack_slots[idx].enc = new_dynamic_table(4096);
-    g_hpack_slots[idx].dec = new_dynamic_table(4096);
+    let slot .= ensure_and_get_hpack_slot(slot_idx);
+    slot.enc = new_dynamic_table(4096);
+    slot.dec = new_dynamic_table(4096);
 }
 
 fn hpack_enc_slot(slot_idx: i32) -> DynamicTable& {
-    let idx: i64 = if slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS { slot_idx } else { 0 };
-    return g_hpack_slots[idx].enc;
+    let slot .= ensure_and_get_hpack_slot(slot_idx);
+    return slot.enc;
 }
 
 fn hpack_dec_slot(slot_idx: i32) -> DynamicTable& {
-    let idx: i64 = if slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS { slot_idx } else { 0 };
-    return g_hpack_slots[idx].dec;
+    let slot .= ensure_and_get_hpack_slot(slot_idx);
+    return slot.dec;
 }
