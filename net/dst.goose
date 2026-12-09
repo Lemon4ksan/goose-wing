@@ -621,23 +621,32 @@ fn dst_udp_send(world: DstWorld&, link_id: u16, dir: DstDir, data: const u8[:]) 
     return true;
 }
 
+inline fn dst_udp_copy_payload(pkt: const DstUdpInboxItem&, dst: u8[:]) -> i64 {
+    let copy_len = min(pkt.payload.len, dst.len);
+    if copy_len > 0 && copy_len <= dst.len && copy_len <= pkt.payload.len {
+        let dst_slice = dst[0..copy_len];
+        dst_slice.copy_from(pkt.payload[0..copy_len]);
+    }
+    return copy_len;
+}
+
 // Pops the next delivered UDP datagram for `(link_id, dir)` into `dst`, returning `(len, src_ip4, src_port, ok)`.
 fn dst_udp_recv(world: DstWorld&, link_id: u16, dir: DstDir, dst: u8[:]) -> i32, u32, u16, bool {
     guard world.active && dst.len > 0 else { return 0, 0, 0, false; }
     var match_idx: i64 = -1;
-    for i in world.udp_inbox.len {
-        if world.udp_inbox[i].link_id == link_id && world.udp_inbox[i].dir == dir {
+    var src_ip4:   u32 = 0;
+    var src_port:  u16 = 0;
+    var copy_len:  i64 = 0;
+    for &pkt, i in world.udp_inbox {
+        if pkt.link_id == link_id && pkt.dir == dir {
             match_idx = i;
+            src_ip4 = pkt.src_ip4;
+            src_port = pkt.src_port;
+            copy_len = dst_udp_copy_payload(pkt, dst);
             break;
         }
     }
-    guard match_idx >= 0 && match_idx < world.udp_inbox.len else { return 0, 0, 0, false; }
-    let src_ip4 = world.udp_inbox[match_idx].src_ip4;
-    let src_port = world.udp_inbox[match_idx].src_port;
-    let copy_len = min(world.udp_inbox[match_idx].payload.len, dst.len);
-    if copy_len > 0 && copy_len <= dst.len && copy_len <= world.udp_inbox[match_idx].payload.len {
-        dst[..copy_len].copy_from(world.udp_inbox[match_idx].payload[..copy_len]);
-    }
+    guard match_idx >= 0 else { return 0, 0, 0, false; }
     let last = world.udp_inbox.len - 1;
     var pos = match_idx;
     while pos < last {

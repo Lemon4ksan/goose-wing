@@ -420,6 +420,21 @@ inline fn record_publish_stats(tree: realtime::TopicTree&, delivered: i64) {
     tree.total_messages_delivered = core::add_sat_u64(tree.total_messages_delivered, delivered as u64);
 }
 
+fn send_palette_message(
+    tree:    const realtime::TopicTree&,
+    fd:      i64,
+    msg_idx: i64,
+) -> bool {
+    guard msg_idx >= 0 && msg_idx < tree.palette_len else { return false; }
+    for &p, pi in tree.palette {
+        guard pi < tree.palette_len else { break; }
+        if pi == msg_idx {
+            return net::tcp_send(fd, p.wire[..]) > 0;
+        }
+    }
+    return false;
+}
+
 fn flush_node_palette_messages(
     tree:  const realtime::TopicTree&,
     n_i64: i64,
@@ -428,15 +443,12 @@ fn flush_node_palette_messages(
 ) -> i64 {
     guard n_i64 >= 0 && n_i64 < tree.nodes.len else { return 0; }
     let eff_count = min(count, 32);
+    let node .= tree.nodes[n_i64];
     var sent_total: i64 = 0;
-    for i in eff_count {
-        guard i >= 0 && i < 32 else { break; }
-        let msg_idx: i64 = tree.nodes[n_i64].message_indices[i];
-        if msg_idx >= 0 && msg_idx < tree.palette_len && msg_idx < tree.palette.len {
-            let sent = net::tcp_send(fd, tree.palette[msg_idx].wire[..]);
-            if sent > 0 {
-                sent_total += 1;
-            }
+    for raw_idx, i in node.message_indices {
+        guard i < eff_count else { break; }
+        if send_palette_message(tree, fd, raw_idx as i64) {
+            sent_total += 1;
         }
     }
     return sent_total;

@@ -301,9 +301,10 @@ fn dial_live_direct_fd(
             return -1;
         }
     }
-    let first_idx: i64 = 0;
-    guard first_idx >= 0 && first_idx < resolved_ips.len else { return -1; }
-    return net::tcp_connect(resolved_ips[first_idx][..], target_port, timeout_ms);
+    for &ip in resolved_ips {
+        return net::tcp_connect(ip[..], target_port, timeout_ms);
+    }
+    return -1;
 }
 
 fn dial_live_hop_fd(

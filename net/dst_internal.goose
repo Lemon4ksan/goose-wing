@@ -500,7 +500,11 @@ fn dst_dispatch_tcp_data(world: net::DstWorld&, ev: const DstEvent&) -> i32 {
         world.tcp_links[idx].inflight_a_to_b = max(0, core::sub_sat_i64(world.tcp_links[idx].inflight_a_to_b, plen));
         guard !world.tcp_links[idx].rst_recv_a_to_b else { return 0; }
     }
-    let seg = world.payload_arena[ev.payload_off..end_off];
+    let start_off = ev.payload_off;
+    guard start_off >= 0 && plen > 0 && start_off <= end_off && end_off <= world.payload_arena.len else {
+        return 0;
+    }
+    let seg = world.payload_arena[start_off..end_off];
     let pidx = world.tcp_links[idx].bridge_pipe_slot as i64;
     if pidx >= 0 {
         guard dst_deliver_tcp_to_bridge(world.tcp_links[idx], pidx, ev.pipe_gen, is_b_to_a, seg) else {
@@ -632,7 +636,11 @@ fn dst_dispatch_udp_dgram(world: net::DstWorld&, ev: const DstEvent&) -> i32 {
         src_port: ev.src_port,
         ..
     };
-    let dgram = world.payload_arena[ev.payload_off..end_off];
+    let start_off = ev.payload_off;
+    guard start_off >= 0 && plen >= 0 && start_off <= end_off && end_off <= world.payload_arena.len else {
+        return 0;
+    }
+    let dgram = world.payload_arena[start_off..end_off];
     guard item.payload.try_set(dgram) else { return 0; }
     world.udp_inbox.push(item);
     world.stats.udp_packets_delivered = core::add_sat_u64(world.stats.udp_packets_delivered, 1);

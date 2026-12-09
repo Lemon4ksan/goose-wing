@@ -972,7 +972,7 @@ const MAX_POOLED_HPACK_SLOTS: i64 = 64;
 
 var g_hpack_slots: PooledHpackState[>..] = [];
 
-fn ensure_and_get_hpack_slot(slot_idx: i32) -> PooledHpackState& {
+recursive fn ensure_and_get_hpack_slot(slot_idx: i32) -> PooledHpackState& {
     let idx: i64 = if slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS { slot_idx } else { 0 };
     for _ in MAX_POOLED_HPACK_SLOTS {
         guard g_hpack_slots.len <= idx else { break; }
@@ -981,7 +981,10 @@ fn ensure_and_get_hpack_slot(slot_idx: i32) -> PooledHpackState& {
     if g_hpack_slots.len == 0 {
         g_hpack_slots.push(PooledHpackState { .. });
     }
-    if idx < g_hpack_slots.len {
+    guard g_hpack_slots.len > 0 else {
+        return ensure_and_get_hpack_slot(0);
+    }
+    if idx >= 0 && idx < g_hpack_slots.len {
         return g_hpack_slots[idx];
     }
     return g_hpack_slots[0];

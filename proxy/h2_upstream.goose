@@ -1278,10 +1278,14 @@ fn decode_hpack_to_map_sensitive(
 ) -> u32 {
     http2::clear_pseudo_headers(pseudo);
     pseudo.is_trailer = is_trailer;
-    var rem = src;
+    var off: i64 = 0;
+    let total_len = src.len;
     var updates_allowed = true;
     var update_count: u32 = 0;
-    while rem.len > 0 {
+    while off < total_len {
+        let cur_off = off;
+        guard cur_off >= 0 && cur_off < src.len else { break; }
+        let rem = src[cur_off..];
         let is_never_idx = (rem[0] & H2_UP_HPACK_NEVER_INDEX_MASK) == H2_UP_HPACK_NEVER_INDEX_TAG;
         let prev_entries = out.entries.len;
         let prev_cookie_len = http::get_header(out, "cookie").len;
@@ -1299,10 +1303,14 @@ fn decode_hpack_to_map_sensitive(
         if err != rfc::H2_ERR_NO_ERROR {
             return err;
         }
-        guard consumed > 0 && consumed <= rem.len else {
+        guard consumed > 0 && consumed <= 0x7FFFFFFFFFFFFFFF else {
             return rfc::H2_ERR_COMPRESSION_ERROR;
         }
-        rem = rem[consumed..];
+        let step = consumed as i64;
+        guard step > 0 && step <= rem.len else {
+            return rfc::H2_ERR_COMPRESSION_ERROR;
+        }
+        off = cur_off + step;
         if is_never_idx {
             mark_new_header_sensitive(out, prev_entries, prev_cookie_len);
         }
@@ -1477,6 +1485,10 @@ fn decode_up_hpack_block(slot: H2UpSlot&, sid: u32, end_stream: bool) -> bool {
         is_trailer = slot.conn.streams[s_idx_pre].headers_received;
     }
     var pseudo = http2::PseudoHeaders { .. };
+    guard hdr_idx >= 0 && hdr_idx < g_h2_up_headers.len else {
+        slot.header_accum.clear();
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
     let dec_err = decode_hpack_to_map_sensitive(
         slot.hpack_dec,
         slot.header_accum[..],
