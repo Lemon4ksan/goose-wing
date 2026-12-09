@@ -2510,6 +2510,144 @@ fn test_nvs_cache_equivalence_range_and_304_security(t: lit::T&) {
     };
 }
 
+// ----------------------------------------------------------------------------
+// 38. Wave 4 Security Alerts (#346, #348, #353)
+// ----------------------------------------------------------------------------
+fn test_wave4_http_cache_security_alerts(t: lit::T&) {
+    t.run("Alert #346: parse_cache_control_headers_spill handles HEADER_SRC_ARENA & >128 spill_entries") { sub =>
+        // 1. Raw block > 8192B forces HEADER_SRC_ARENA inside map.entries.
+        var big_wire: u8[>..] = [];
+        big_wire.append("X-Pad: ");
+        for _ in 8250 { big_wire.push('z'); }
+        big_wire.append("\r\nCache-Control: no-store, max-age=42\r\n\r\n");
+
+        var arena_map = http::HeaderMap { .. };
+        var arena = http::OverflowArena { .. };
+        sub.assert_eq(
+            http::parse_headers_with_overflow(big_wire[..], arena_map, arena),
+            http::HeaderParseError.None,
+            "parse >8KB headers into arena",
+        );
+        // Non-spill parse_cache_control_headers MUST NOT panic OOB on HEADER_SRC_ARENA entries.
+        let cc_safe = http::parse_cache_control_headers(arena_map);
+        sub.assert_false(http::is_no_store(cc_safe), "non-spill parse safely skips arena entry without OOB");
+
+        // Spill-aware parse_cache_control_headers_spill MUST decode arena Cache-Control.
+        let cc_arena = http::parse_cache_control_headers_spill(arena_map, arena);
+        sub.assert_true(http::is_no_store(cc_arena), "spill parser reads no-store from HEADER_SRC_ARENA");
+        sub.assert_true(http::has_max_age(cc_arena) && cc_arena.max_age == 42, "spill parser reads max-age=42");
+
+        // 2. >128 headers forces Cache-Control into arena.spill_entries with inline_slots[cc_slot] == 0xFF.
+        var many_wire: u8[>..] = [];
+        for i in 130 {
+            many_wire.append("X-H-");
+            format(many_wire, i);
+            many_wire.append(": 1\r\n");
+        }
+        many_wire.append("Cache-Control: private, max-age=90\r\n\r\n");
+        var spill_map = http::HeaderMap { .. };
+        var spill_arena = http::OverflowArena { .. };
+        sub.assert_eq(
+            http::parse_headers_with_overflow(many_wire[..], spill_map, spill_arena),
+            http::HeaderParseError.None,
+            "parse >128 headers into spill_entries",
+        );
+        sub.assert_true(spill_arena.spill_entries.len > 0, "spill_entries populated");
+        let cc_spill = http::parse_cache_control_headers_spill(spill_map, spill_arena);
+        sub.assert_true(http::is_private(cc_spill), "spill parser reads private from spill_entries");
+        sub.assert_true(
+            http::has_max_age(cc_spill) && cc_spill.max_age == 90,
+            "spill parser reads max-age=90 from spill_entries",
+        );
+    };
+
+    t.run("Alert #348: entry_to_response resets stale 5xx mask/trailers and keeps Range presence_mask accurate") { sub =>
+        var cache = http::Cache { options: http::CacheOptions { shared: true, .. }, .. };
+        var req = http::new_request("GET", "https://cdn.example.com/asset.bin");
+        var resp = http::Response { status_code: 200, .. };
+        resp.set_header("Cache-Control", "public, max-age=10, stale-if-error=600");
+        resp.set_header("Date", "Wed, 21 Oct 2015 07:28:00 GMT");
+        resp.set_header("Server", "OriginSrv/1.0");
+        resp.set_header("Content-Type", "application/octet-stream");
+        resp.set_header("ETag", "\"v1\"");
+        resp.body.append("0123456789ABCDEF");
+
+        let ts0 = http::new_cache_timestamps(1000, 1000, 1000);
+        let sdec = cache.on_response(req, resp, ts0);
+        sub.assert_true(sdec.kind == http::ResponseDecisionKind.StoreAndReturn, "stored cacheable entry");
+
+        // 1. Range hit MUST preserve Date/Server/Content-Type bits alongside Content-Length in presence_mask.
+        var range_req = http::new_request("GET", "https://cdn.example.com/asset.bin");
+        http::set_header(range_req, "Range", "bytes=0-3");
+        let rdec = cache.lookup(range_req, 1005);
+        sub.assert_true(rdec.kind == http::LookupResultKind.Hit, "range lookup hit");
+        sub.assert_eq(rdec.cached_response.status_code, 206, "206 partial content");
+        let rmask = rdec.cached_response.presence_mask;
+        sub.assert_true((rmask & http::RES_PRESENCE_DATE) != 0, "presence_mask keeps Date bit");
+        sub.assert_true((rmask & http::RES_PRESENCE_SERVER) != 0, "presence_mask keeps Server bit");
+        sub.assert_true((rmask & http::RES_PRESENCE_CONTENT_TYPE) != 0, "presence_mask keeps Content-Type bit");
+        sub.assert_true((rmask & http::RES_PRESENCE_CONTENT_LENGTH) != 0, "presence_mask has Content-Length bit");
+
+        // 2. stale-if-error over 503 with stale Transfer-Encoding mask & trailer MUST clear both.
+        let reval_dec = cache.lookup(req, 1020);
+        sub.assert_true(reval_dec.kind == http::LookupResultKind.Revalidate, "stale entry requires revalidation");
+        var err_503 = http::Response { status_code: 503, .. };
+        err_503.set_header("Transfer-Encoding", "chunked");
+        http::add_trailer(err_503, "X-Err-Trace", "bad-503");
+        sub.assert_true(
+            (err_503.presence_mask & http::RES_PRESENCE_TRANSFER_ENCODING) != 0,
+            "503 has Transfer-Encoding presence bit",
+        );
+        let ts1 = http::new_cache_timestamps(1020, 1020, 1020);
+        let sie_dec = cache.on_response(req, err_503, ts1, reval_dec.entry_idx);
+        sub.assert_true(
+            sie_dec.kind == http::ResponseDecisionKind.FreshenAndReturn,
+            "stale-if-error serves cached entry",
+        );
+        sub.assert_eq(
+            sie_dec.response.presence_mask & http::RES_PRESENCE_TRANSFER_ENCODING,
+            0,
+            "stale 503 Transfer-Encoding mask bit cleared",
+        );
+        sub.assert_false(
+            http::has_trailer(sie_dec.response, "X-Err-Trace"),
+            "stale 503 trailers cleared",
+        );
+        sub.assert_true(
+            (sie_dec.response.presence_mask & http::RES_PRESENCE_DATE) != 0,
+            "cached Date bit populated on stale-if-error response",
+        );
+    };
+
+    t.run("Alert #353: normalize_query_for_cache validates nvs.is_valid and propagates bool failure") { sub =>
+        var out: u8[..256] = "dirty";
+        let invalid_nvs = http::NoVarySearch { .. };
+        sub.assert_false(
+            http::normalize_query_for_cache("a=1&b=2", invalid_nvs, out),
+            "invalid NoVarySearch returns false",
+        );
+        sub.assert_eq(out.len, 0, "out cleared on invalid NoVarySearch");
+
+        let valid_nvs, ok_nvs = http::parse_no_vary_search("params=(\"utm\")");
+        sub.assert_true(ok_nvs, "parse valid NVS");
+
+        var big_key_q: u8[..128] = [];
+        for _ in 70 { big_key_q.push('k'); }
+        big_key_q.append("=1");
+        sub.assert_false(
+            http::normalize_query_for_cache(big_key_q[..], valid_nvs, out),
+            "oversized >64B key returns false instead of colliding as empty key",
+        );
+        sub.assert_eq(out.len, 0, "out cleared on oversized key");
+
+        sub.assert_true(
+            http::normalize_query_for_cache("utm=1&id=9", valid_nvs, out),
+            "valid query normalization returns true",
+        );
+        sub.assert_bytes_eq(out[..], "id=9", "valid query normalized cleanly");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("HTTP Caching (RFC 9111), Structured Fields, and Metadata Suite", lit::Verbosity.Verbose);
 
@@ -2550,6 +2688,7 @@ fn main() {
     lit::run_case(runner, "35. NoVarySearch truncation and bounds (http/novarysearch.goose)", test_novarysearch_truncation_and_bounds);
     lit::run_case(runner, "36. Cache-Control & Vary RFC 9111 (http/cache/*)", test_cache_control_and_vary_poisoning_rfc9111);
     lit::run_case(runner, "37. No-Vary-Search, Range/206 Cache Slicing & 304 Security Headers", test_nvs_cache_equivalence_range_and_304_security);
+    lit::run_case(runner, "38. Wave 4 Security Alerts (#346, #348, #353)", test_wave4_http_cache_security_alerts);
 
     let ok = lit::finish(runner);
     assert(ok);

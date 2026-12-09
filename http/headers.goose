@@ -1351,10 +1351,10 @@ fn find_header_index(map: const HeaderMap&, name: const u8[:]) -> i64 {
 }
 
 fn shift_raw_buf_left(map: HeaderMap&, from_offset: u16, delta: u16) {
-    guard delta > 0 && from_offset >= delta else { return; }
     let start = from_offset as i64;
     let d = delta as i64;
     let total = map.raw_buf.len;
+    guard d > 0 && start >= d && start <= total else { return; }
     for pos in start..total {
         map.raw_buf[pos - d] = map.raw_buf[pos];
     }
@@ -1425,13 +1425,18 @@ fn compact_kept_entry_into(
     new_raw:       u8[..8192]&,
 ) {
     let w = write_entry_i;
+    guard read_i >= 0 && read_i < map.entries.len && read_i < map.header_contains_comma.len &&
+        w >= 0 && w < map.entries.len && w < map.header_contains_comma.len else {
+        return;
+    }
     var e = map.entries[read_i];
     let has_comma = map.header_contains_comma[read_i];
     let nb: i64 = e.name_begin;
     let ne: i64 = e.name_end;
     let vb: i64 = e.values_begin;
     let ve: i64 = e.values_end;
-    if e.reserved == HEADER_SRC_STACK && nb <= ne && ne <= map.raw_buf.len && vb <= ve && ve <= map.raw_buf.len {
+    if e.reserved == HEADER_SRC_STACK && nb >= 0 && nb <= ne && ne <= map.raw_buf.len &&
+        vb >= 0 && vb <= ve && ve <= map.raw_buf.len {
         let n_slice = map.raw_buf[nb..ne];
         let v_slice = map.raw_buf[vb..ve];
         let new_n_begin = new_raw.len as u16;
@@ -1512,34 +1517,55 @@ fn compact_arena_spill_raw(map: HeaderMap&, arena: OverflowArena&, kept_map_coun
 fn remove_header(map: HeaderMap&, name: const u8[:]) -> bool {
     let total_entries = map.entries.len;
     guard total_entries > 0 && name.len > 0 else { return false; }
-    var found = false;
+    var has_match = false;
+    for &e in map.entries {
+        if entry_name(map, e).eq_ascii_fold(name) {
+            has_match = true;
+            break;
+        }
+    }
+    guard has_match else { return false; }
+
     var write_entry_i: i64        = 0;
     var new_raw:       u8[..8192] = [];
     defer core::secure_zeroize_slice(new_raw[..]);
 
     for read_i in total_entries {
         if entry_name(map, map.entries[read_i]).eq_ascii_fold(name) {
-            found = true;
             continue;
         }
         compact_kept_entry_into(map, read_i, write_entry_i, new_raw);
     }
 
-    if found {
-        finish_compaction(map, write_entry_i, new_raw);
-    }
-    return found;
+    finish_compaction(map, write_entry_i, new_raw);
+    return true;
 }
 
 fn remove_header_spill(map: HeaderMap&, arena: OverflowArena&, name: const u8[:]) -> bool {
-    var found = false;
+    guard name.len > 0 else { return false; }
+    var has_match = false;
+    for &e in map.entries {
+        if entry_name_spill(map, arena, e).eq_ascii_fold(name) {
+            has_match = true;
+            break;
+        }
+    }
+    if !has_match {
+        for &se in arena.spill_entries {
+            if entry_name_spill(map, arena, se).eq_ascii_fold(name) {
+                has_match = true;
+                break;
+            }
+        }
+    }
+    guard has_match else { return false; }
+
     var write_entry_i: i64        = 0;
     var new_raw:       u8[..8192] = [];
     defer core::secure_zeroize_slice(new_raw[..]);
     for read_i in map.entries.len {
         let e .= map.entries[read_i];
         if entry_name_spill(map, arena, e).eq_ascii_fold(name) {
-            found = true;
             continue;
         }
         compact_kept_entry_into(map, read_i, write_entry_i, new_raw);
@@ -1548,24 +1574,22 @@ fn remove_header_spill(map: HeaderMap&, arena: OverflowArena&, name: const u8[:]
     for si in arena.spill_entries.len {
         let se = arena.spill_entries[si];
         if entry_name_spill(map, arena, se).eq_ascii_fold(name) {
-            found = true;
             continue;
         }
+        guard spill_write < arena.spill_entries.len else { break; }
         arena.spill_entries[spill_write] = se;
         spill_write += 1;
     }
-    if found {
-        arena.spill_entries.resize(spill_write);
-        compact_arena_spill_raw(map, arena, write_entry_i);
-        finish_compaction(map, write_entry_i, new_raw, arena.spill_raw[..]);
-        for &se in arena.spill_entries {
-            let sname = entry_name_spill(map, arena, se);
-            if sname.len > 0 {
-                map.bloom.add_header(sname);
-            }
+    arena.spill_entries.resize(spill_write);
+    compact_arena_spill_raw(map, arena, write_entry_i);
+    finish_compaction(map, write_entry_i, new_raw, arena.spill_raw[..]);
+    for &se in arena.spill_entries {
+        let sname = entry_name_spill(map, arena, se);
+        if sname.len > 0 {
+            map.bloom.add_header(sname);
         }
     }
-    return found;
+    return true;
 }
 
 fn entry_byte_cost(entry: const HeaderEntry&) -> i64 {
@@ -1674,7 +1698,15 @@ fn append_all_headers(src: const HeaderMap&, dst: HeaderMap&) {
 fn remove_sensitive_headers(map: HeaderMap&) {
     let total_entries = map.entries.len;
     guard total_entries > 0 else { return; }
-    var found = false;
+    var has_match = false;
+    for &e in map.entries {
+        if (e.flags & HEADER_FLAG_SENSITIVE) != 0 || is_heuristic_sensitive_header(entry_name(map, e)) {
+            has_match = true;
+            break;
+        }
+    }
+    guard has_match else { return; }
+
     var write_entry_i: i64        = 0;
     var new_raw:       u8[..8192] = [];
     defer core::secure_zeroize_slice(new_raw[..]);
@@ -1684,15 +1716,12 @@ fn remove_sensitive_headers(map: HeaderMap&) {
         let is_sens = (e.flags & HEADER_FLAG_SENSITIVE) != 0 ||
             is_heuristic_sensitive_header(entry_name(map, e));
         if is_sens {
-            found = true;
             continue;
         }
         compact_kept_entry_into(map, read_i, write_entry_i, new_raw);
     }
 
-    if found {
-        finish_compaction(map, write_entry_i, new_raw);
-    }
+    finish_compaction(map, write_entry_i, new_raw);
 }
 
 fn append_combined_from_entries<B>(
@@ -2074,7 +2103,7 @@ fn collect_connection_tokens(src: const HeaderMap&, out_tokens: u8[..64][..32]&)
 
         let val = entry_value(src, entry);
         var tok = core::make_byte_tokenizer(val, ',');
-        while true {
+        loop {
             let raw_tok, ok = core::token_next(tok);
             guard ok else { break; }
             let token = raw_tok.trim_lws();

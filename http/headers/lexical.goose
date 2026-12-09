@@ -340,6 +340,7 @@ fn is_valid_transfer_coding(coding: const u8[:]) -> bool {
     guard trimmed.len > 0 else { return false; }
 
     let semi_idx = trimmed.find_unquoted_byte(';');
+    guard semi_idx >= 0 && semi_idx <= trimmed.len else { return false; }
     let name = trimmed[..semi_idx].trim_lws();
     guard name.len > 0 && is_valid_token_swar(name) else { return false; }
 
@@ -363,6 +364,7 @@ fn is_valid_transfer_coding(coding: const u8[:]) -> bool {
     var rem = trimmed[semi_idx + 1..];
     while rem.len > 0 {
         let p_end = rem.find_unquoted_byte(';');
+        guard p_end >= 0 && p_end <= rem.len else { return false; }
         let p_str = rem[..p_end].trim_lws();
         guard p_str.len > 0 else { return false; }
         let k_raw, v_raw, has_eq = p_str.split_once_byte('=');
@@ -396,12 +398,15 @@ fn validate_transfer_encoding_value(val: const u8[:]) -> bool {
     var chunked_count: i32 = 0;
     var last_is_chunked = false;
 
-    while cursor <= trimmed.len {
-        let comma_idx = cursor + trimmed[cursor..].find_unquoted_byte(',');
+    while cursor >= 0 && cursor <= trimmed.len {
+        let rel_comma = trimmed[cursor..].find_unquoted_byte(',');
+        guard rel_comma >= 0 && cursor + rel_comma <= trimmed.len else { return false; }
+        let comma_idx = cursor + rel_comma;
         let piece = trimmed[cursor..comma_idx].trim_lws();
         guard piece.len > 0 && is_valid_transfer_coding(piece) else { return false; }
 
         let semi_idx = piece.find_unquoted_byte(';');
+        guard semi_idx >= 0 && semi_idx <= piece.len else { return false; }
         let coding_name = piece[..semi_idx].trim_lws();
 
         let is_chunked = coding_name.eq_ascii_fold("chunked");

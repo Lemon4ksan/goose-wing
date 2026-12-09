@@ -2942,6 +2942,163 @@ fn test_goose2rfc_http1_audit_regressions(t: lit::T&) {
     };
 }
 
+// ----------------------------------------------------------------------------
+// 55. Wave 4 Security Alerts (#345, #347, #352, #355)
+// ----------------------------------------------------------------------------
+fn test_wave4_http_core_security_alerts(t: lit::T&) {
+    t.run("Alert #345: non-matching remove_header / spill / sensitive keeps offsets & chains intact") { sub =>
+        let wire = "Host: api.example.com\r\nX-A: one\r\nX-A: two\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n\r\n";
+        var map = http::HeaderMap { .. };
+        sub.assert_eq(http::parse_headers(wire, map), http::HeaderParseError.None, "parse headers");
+
+        // Non-matching remove_header MUST NOT corrupt raw_buf offsets or next_idx chains.
+        sub.assert_false(http::remove_header(map, "X-Not-Present"), "non-matching remove_header returns false");
+        sub.assert_bytes_eq(http::get_header(map, "Host"), "api.example.com", "Host intact after miss");
+        var cur: i64 = 0;
+        let sc1, ok1 = http::next_header_value(map, "", "Set-Cookie", cur);
+        let sc2, ok2 = http::next_header_value(map, "", "Set-Cookie", cur);
+        sub.assert_true(ok1 && ok2, "Set-Cookie next_idx chain intact after miss");
+        sub.assert_bytes_eq(sc1, "a=1", "first Set-Cookie intact");
+        sub.assert_bytes_eq(sc2, "b=2", "second Set-Cookie intact");
+
+        // Non-matching remove_sensitive_headers on non-sensitive map MUST preserve offsets & chains.
+        var clean = http::HeaderMap { .. };
+        let clean_wire = "Host: clean.example\r\nAccept: text/html\r\nAccept: */*\r\n\r\n";
+        sub.assert_eq(http::parse_headers(clean_wire, clean), http::HeaderParseError.None, "parse clean");
+        http::remove_sensitive_headers(clean);
+        sub.assert_bytes_eq(http::get_header(clean, "Host"), "clean.example", "Host intact after no-op sens remove");
+        var acur: i64 = 0;
+        let a1, aok1 = http::next_header_value(clean, "", "Accept", acur);
+        let a2, aok2 = http::next_header_value(clean, "", "Accept", acur);
+        sub.assert_true(aok1 && aok2, "Accept chain intact after no-op remove_sensitive_headers");
+        sub.assert_bytes_eq(a1, "text/html", "first Accept intact");
+        sub.assert_bytes_eq(a2, "*/*", "second Accept intact");
+
+        // Non-matching remove_header_spill MUST preserve both stack and arena spill entries.
+        var smap = http::HeaderMap { .. };
+        var arena = http::OverflowArena { .. };
+        sub.assert_eq(
+            http::parse_headers_with_overflow(clean_wire, smap, arena),
+            http::HeaderParseError.None,
+            "parse overflow headers",
+        );
+        sub.assert_false(http::remove_header_spill(smap, arena, "X-Missing"), "miss spill remove returns false");
+        sub.assert_bytes_eq(http::get_header_spill(smap, arena, "Host"), "clean.example", "Host intact spill");
+        var scur: i64 = 0;
+        let sa1, sok1 = http::next_header_value(smap, arena.spill_raw[..], "Accept", scur);
+        let sa2, sok2 = http::next_header_value(smap, arena.spill_raw[..], "Accept", scur);
+        sub.assert_true(sok1 && sok2 && sa1 == "text/html" && sa2 == "*/*", "spill Accept chain intact");
+    };
+
+    t.run("Alert #347: append_vary preserves multiple Vary headers, Vary: *, and >256B lists") { sub =>
+        // Multi-line Vary: Accept-Encoding + Cookie -> appending Origin must retain Cookie.
+        var res = http::Response { status_code: 200, .. };
+        sub.assert_true(http::append_header(res.headers, "Vary", "Accept-Encoding"), "add Vary 1");
+        sub.assert_true(http::append_header(res.headers, "Vary", "Cookie"), "add Vary 2");
+        sub.assert_true(http::append_vary(res, "Origin"), "append Origin");
+        var combined: u8[..512] = [];
+        sub.assert_true(http::get_combined(res.headers, "Vary", combined, 512), "get combined Vary");
+        sub.assert_true(core::contains_fold(combined[..], "Accept-Encoding"), "Accept-Encoding preserved");
+        sub.assert_true(core::contains_fold(combined[..], "Cookie"), "Cookie preserved");
+        sub.assert_true(core::contains_fold(combined[..], "Origin"), "Origin appended");
+
+        // Second Vary header is '*' -> append_vary must NOT drop '*'.
+        var res_star = http::Response { status_code: 200, .. };
+        sub.assert_true(http::append_header(res_star.headers, "Vary", "Accept-Encoding"), "add Vary AE");
+        sub.assert_true(http::append_header(res_star.headers, "Vary", "*"), "add Vary *");
+        sub.assert_true(http::append_vary(res_star, "Origin"), "append_vary sees * in second Vary");
+        var star_combined: u8[..128] = [];
+        sub.assert_true(http::get_combined(res_star.headers, "Vary", star_combined, 128), "get star Vary");
+        sub.assert_true(core::contains(star_combined[..], "*"), "Vary * preserved");
+
+        // >256B existing Vary list must succeed without dropping tokens.
+        var res_long = http::Response { status_code: 200, .. };
+        var long_hdr: u8[..320] = [];
+        long_hdr.append("X-Custom-Vary-Header-Alpha-01, X-Custom-Vary-Header-Beta-02, ");
+        long_hdr.append("X-Custom-Vary-Header-Gamma-03, X-Custom-Vary-Header-Delta-04, ");
+        long_hdr.append("X-Custom-Vary-Header-Epsilon-05, X-Custom-Vary-Header-Zeta-06, ");
+        long_hdr.append("X-Custom-Vary-Header-Eta-07, X-Custom-Vary-Header-Theta-08, ");
+        long_hdr.append("X-Custom-Vary-Header-Iota-09");
+        sub.assert_true(long_hdr.len > 256, "existing Vary > 256B");
+        sub.assert_true(http::append_header(res_long.headers, "Vary", long_hdr[..]), "add >256B Vary");
+        sub.assert_true(http::append_vary(res_long, "Accept-Encoding"), "append_vary >256B succeeds");
+        sub.assert_true(
+            core::contains_fold(http::header(res_long, "Vary"), "Accept-Encoding"),
+            "new token present in >256B Vary",
+        );
+    };
+
+    t.run("Alert #352: bearer 4096B capacity, presence_mask sync, and transactional auth failure") { sub =>
+        // 4096-byte token MUST succeed without truncation.
+        var tok_4096: u8[..4096] = [];
+        for _ in 4096 { tok_4096.push('a'); }
+        var req = http::new_get("https://api.example.com/v1");
+        sub.assert_true(http::bearer(req, tok_4096[..]), "4096B bearer token accepted");
+        sub.assert_eq(http::header(req, "Authorization").len, 4103, "Bearer + 4096B token preserved intact");
+        sub.assert_true(
+            (req.presence_mask & http::HDR_PRESENCE_AUTHORIZATION) != 0,
+            "presence_mask has Authorization bit",
+        );
+
+        // Invalid token MUST remove Authorization AND clear HDR_PRESENCE_AUTHORIZATION.
+        sub.assert_false(http::bearer(req, "bad\r\ntok"), "invalid bearer returns false");
+        sub.assert_false(http::has_header(req, "Authorization"), "Authorization removed on invalid bearer");
+        sub.assert_eq(
+            req.presence_mask & http::HDR_PRESENCE_AUTHORIZATION,
+            0,
+            "presence_mask Authorization bit cleared on bearer failure",
+        );
+
+        // When req.headers is full, sensitive_header and basic_auth MUST return false (not true with stale auth).
+        var full_req = http::new_get("https://api.example.com/full");
+        sub.assert_true(http::sensitive_header(full_req, "Authorization", "Bearer old"), "set initial auth");
+        var pad_val: u8[..500] = [];
+        for _ in 500 { pad_val.push('p'); }
+        for i in 16 {
+            var hname: u8[..16] = "X-Pad-";
+            format(hname, i);
+            let _ = http::append_header(full_req.headers, hname[..], pad_val[..]);
+        }
+        sub.assert_false(
+            http::basic_auth(full_req, "alice-very-long-user", "secret-very-long-pass"),
+            "basic_auth returns false when HeaderMap cannot fit updated Authorization",
+        );
+        sub.assert_bytes_eq(
+            http::header(full_req, "Authorization"),
+            "Bearer old",
+            "failed basic_auth leaves previous headers untouched",
+        );
+    };
+
+    t.run("Alert #355: dict_entry_matches_response_origin rejects ttl_sec == 0 immediately") { sub =>
+        var dcache = http::DictionaryCache { .. };
+        let dict_seed = "shared-dict-ttl-zero-seed";
+        let dict_sha = core::sha256(dict_seed);
+        sub.assert_true(
+            http::dictionary_cache_insert(
+                dcache, "https://cdn.example.com", "/assets/*", "v0", dict_seed, 3600, 1000,
+            ),
+            "insert dict entry",
+        );
+        sub.assert_eq(
+            http::find_matching_dict_entry(dcache, dict_sha[..], "https://cdn.example.com/assets/a.js", 1000),
+            0,
+            "positive ttl matches response",
+        );
+        dcache.entries[0].ttl_sec = 0;
+        sub.assert_eq(
+            http::find_matching_dict_entry(dcache, dict_sha[..], "https://cdn.example.com/assets/a.js", 1000),
+            -1,
+            "ttl=0 dictionary MUST NOT match response at insertion timestamp",
+        );
+        sub.assert_eq(
+            http::find_matching_dict_entry(dcache, dict_sha[..], "https://cdn.example.com/assets/a.js", 1001),
+            -1,
+            "ttl=0 dictionary MUST NOT match response after insertion",
+        );
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("HTTP/1.1 Framing, Chunked Transfer, and Smuggling Defense Suite", lit::Verbosity.Verbose);
 
@@ -2999,6 +3156,7 @@ fn main() {
     lit::run_case(runner, "52. Chunk Extension Length Overhead Defense", test_chunk_fsm_extension_length_defense);
     lit::run_case(runner, "53. Chunk Trailer Length Flood Defense", test_chunk_fsm_trailer_flood_defense);
     lit::run_case(runner, "54. goose2rfc HTTP/1.1, Forwarded, Early Hints & Status Diagnostics Regressions", test_goose2rfc_http1_audit_regressions);
+    lit::run_case(runner, "55. Wave 4 Security Alerts (#345, #347, #352, #355)", test_wave4_http_core_security_alerts);
 
     let ok = lit::finish(runner);
     assert(ok);

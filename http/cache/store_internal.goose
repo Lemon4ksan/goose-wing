@@ -252,7 +252,7 @@ fn upsert_cache_entry(
 
     // Evict LRU tail in O(1) without shifting any elements
     let victim_idx = cache.lru_tail;
-    guard victim_idx >= 0 else { return -1; }
+    guard victim_idx >= 0 && victim_idx < cache.entries.len else { return -1; }
     lru_detach(cache, victim_idx);
     cache.entries[victim_idx as i64] = entry;
     lru_push_front(cache, victim_idx);

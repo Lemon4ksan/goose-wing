@@ -256,6 +256,24 @@ struct CacheControlParseOptions {
     ignore_cargo_cult: bool = true,
 }
 
+fn collect_cache_control_entries(
+    entries:           const HeaderEntry[:],
+    stack_raw:         const u8[:],
+    spill_raw:         const u8[:],
+    cc_slot_u8:        u8,
+    ignore_cargo_cult: bool,
+    cc:                CacheControl&,
+    has_cc_header:     bool&,
+) {
+    for &entry in entries {
+        if entry.well_known_id == cc_slot_u8 {
+            has_cc_header = true;
+            let val = resolve_entry_value_buf(stack_raw, spill_raw, entry);
+            parse_cache_control_str(val, cc, ignore_cargo_cult);
+        }
+    }
+}
+
 // Parses all Cache-Control (and optional Pragma fallback) headers from HeaderMap.
 //
 // Example:
@@ -268,19 +286,53 @@ fn parse_cache_control_headers(
     var cc = CacheControl { .. };
     var has_cc_header = false;
 
-    let cc_slot = well_known_to_slot(WellKnownHeader.CacheControl);
+    let cc_slot = well_known_to_slot(WellKnownHeader.CacheControl) & 63;
     if map.inline_slots[cc_slot] != 0xFF {
-        for &entry in map.entries {
-            if entry.well_known_id == (cc_slot as u8) {
-                has_cc_header = true;
-                let val = map.raw_buf[entry.values_begin..entry.values_end];
-                parse_cache_control_str(val, cc, opts.ignore_cargo_cult);
-            }
-        }
+        collect_cache_control_entries(
+            map.entries[..], map.raw_buf[..], "", cc_slot as u8, opts.ignore_cargo_cult, cc, has_cc_header,
+        );
     }
 
     if !has_cc_header {
         let pragma_val = get_header(map, "pragma");
+        if pragma_val.len > 0 && contains_pragma_no_cache(pragma_val) {
+            cc.flags |= CC_NO_CACHE;
+        }
+    }
+
+    return cc;
+}
+
+// Parses all Cache-Control (and optional Pragma fallback) headers across HeaderMap and OverflowArena.
+//
+// Example:
+//   map/arena = overflowed headers with "Cache-Control: no-store" in arena.spill_entries
+//   returns: cc with CC_NO_STORE set
+fn parse_cache_control_headers_spill(
+    map:   const HeaderMap&,
+    arena: const OverflowArena&,
+    opts:  CacheControlParseOptions = CacheControlParseOptions { .. },
+) -> CacheControl {
+    var cc = CacheControl { .. };
+    var has_cc_header = false;
+
+    let cc_slot = well_known_to_slot(WellKnownHeader.CacheControl) & 63;
+    let cc_slot_u8 = cc_slot as u8;
+    if map.inline_slots[cc_slot] != 0xFF {
+        collect_cache_control_entries(
+            map.entries[..], map.raw_buf[..], arena.spill_raw[..],
+            cc_slot_u8, opts.ignore_cargo_cult, cc, has_cc_header,
+        );
+    }
+    if arena.spill_entries.len > 0 {
+        collect_cache_control_entries(
+            arena.spill_entries[..], map.raw_buf[..], arena.spill_raw[..],
+            cc_slot_u8, opts.ignore_cargo_cult, cc, has_cc_header,
+        );
+    }
+
+    if !has_cc_header {
+        let pragma_val = get_header_spill(map, arena, "pragma");
         if pragma_val.len > 0 && contains_pragma_no_cache(pragma_val) {
             cc.flags |= CC_NO_CACHE;
         }

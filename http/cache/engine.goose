@@ -516,7 +516,7 @@ fn invalidate_matching_url(cache: Cache&, target_url: const u8[:]) -> i64 {
                 entry.is_valid = false;
                 entry.security_zeroed = true;
                 http_internal::lru_detach(cache, idx as i32);
-                count = core::add_sat_i64(count, 1);
+                count += 1;
             }
         }
     }
@@ -553,7 +553,7 @@ fn check_invalidation(cache: Cache&, req: const Request&, resp: const Response&)
         var group_tags: CacheGroupTag[..32] = [];
         if parse_cache_group_list(resp.headers.entry_value(e), group_tags) {
             for &tag in group_tags {
-                count = core::add_sat_i64(count, cache.invalidate_group(tag.name[..], target_url));
+                count += cache.invalidate_group(tag.name[..], target_url);
             }
         }
     }

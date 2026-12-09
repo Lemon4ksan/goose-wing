@@ -543,16 +543,45 @@ fn is_valid_vary_token(clean: const u8[:]) -> bool {
 fn append_vary(res: Response&, field_name: const u8[:]) -> bool {
     let clean = field_name.trim_lws();
     guard clean.len > 0 && is_valid_vary_token(clean) else { return false; }
-    let existing = header(res, "Vary").trim_lws();
-    if existing == "*" || http_internal::vary_list_contains_token(existing, clean) {
-        return true;
+
+    let vary_slot = well_known_to_slot(WellKnownHeader.Vary) as u8;
+    var combined: u8[..2048] = [];
+    var has_existing = false;
+    var combined_ok = true;
+    var has_arena_entry = false;
+
+    for &e in res.headers.entries {
+        let is_vary = e.well_known_id == vary_slot || entry_name(res.headers, e).eq_ascii_fold("vary");
+        guard is_vary else { continue; }
+        if e.reserved == HEADER_SRC_ARENA {
+            has_arena_entry = true;
+            continue;
+        }
+        let val = entry_value(res.headers, e).trim_lws();
+        guard val.len > 0 else { continue; }
+        if http_internal::vary_list_contains_token(val, "*") ||
+            http_internal::vary_list_contains_token(val, clean) {
+            return true;
+        }
+        has_existing = true;
+        if combined_ok && combined.len > 0 {
+            combined_ok = combined.try_append(", ");
+        }
+        if combined_ok {
+            combined_ok = combined.try_append(val);
+        }
     }
-    if clean == "*" || existing.len == 0 {
+
+    if clean == "*" {
+        return set_or_replace(res.headers, "Vary", "*");
+    }
+    if !has_existing && !has_arena_entry {
         return set_or_replace(res.headers, "Vary", clean);
     }
-    var combined: u8[..256] = [];
-    guard combined.try_append(existing) && combined.try_append(", ") && combined.try_append(clean) else {
-        return false;
+    if !has_arena_entry && combined_ok && combined.try_append(", ") && combined.try_append(clean) {
+        if set_or_replace(res.headers, "Vary", combined[..]) {
+            return true;
+        }
     }
-    return set_or_replace(res.headers, "Vary", combined[..]);
+    return append_header(res.headers, "Vary", clean);
 }

@@ -134,7 +134,7 @@ checkfree fn parse_chunk_size_hex(chunk_size_line: const u8[:]) -> u64, ChunkedD
 //   returns: ChunkedDecodeError.None, trailer appended
 fn parse_single_trailer_field(tr_line: const u8[:], out_trailers: HeaderMap&) -> ChunkedDecodeError {
     let col_idx = tr_line.index_of_byte(':');
-    guard col_idx > 0 else {
+    guard col_idx > 0 && col_idx < tr_line.len else {
         return ChunkedDecodeError.DisallowedTrailer;
     }
 
@@ -181,17 +181,18 @@ fn parse_chunked_trailers_with_out(
     var trailer_count:       i32 = 0;
     var total_trailer_bytes: i64 = 0;
 
-    while cursor < raw.len {
+    while cursor >= 0 && cursor < raw.len {
         let rel_nl = raw[cursor..].index_of_byte('\n');
-        guard rel_nl >= 0 else { return ChunkedDecodeError.UnexpectedEof; }
+        guard rel_nl >= 0 && cursor + rel_nl < raw.len else { return ChunkedDecodeError.UnexpectedEof; }
         let tr_end = cursor + rel_nl;
 
         // RFC 9112 Section 7.1.2: Reject bare LF in trailer lines (prevent framing desync)
-        if tr_end == cursor || raw[tr_end - 1] != '\r' {
+        if tr_end <= cursor || raw[tr_end - 1] != '\r' {
             return ChunkedDecodeError.BareLfInTrailer;
         }
 
-        let tr_line = raw[cursor..tr_end - 1];
+        let line_end = tr_end - 1;
+        let tr_line = raw[cursor..line_end];
         cursor = tr_end + 1;
 
         if tr_line.len == 0 {
@@ -277,13 +278,13 @@ fn decode_chunked_body_with_trailers(
         let header_start = cursor;
         let chunk_size, line_err = read_chunk_size_line(raw, cursor);
         guard line_err == ChunkedDecodeError.None else { return line_err, 0; }
-        total_overhead = core::add_sat_i64(total_overhead, core::sub_sat_i64(cursor, header_start));
+        total_overhead += cursor - header_start;
 
         if chunk_size == 0 {
             let tr_start = cursor;
             let tr_err = parse_chunked_trailers_with_out(raw, cursor, out_trailers);
             guard tr_err == ChunkedDecodeError.None else { return tr_err, 0; }
-            total_overhead = core::add_sat_i64(total_overhead, core::sub_sat_i64(cursor, tr_start));
+            total_overhead += cursor - tr_start;
             guard !is_chunk_overhead_excessive(cursor, total_overhead) else {
                 return ChunkedDecodeError.ExcessiveFramingOverhead, 0;
             }
@@ -293,7 +294,7 @@ fn decode_chunked_body_with_trailers(
 
         let data_err = http_internal::consume_chunk_data(raw, cursor, chunk_size, out_body);
         guard data_err == ChunkedDecodeError.None else { return data_err, 0; }
-        total_overhead = core::add_sat_i64(total_overhead, 2);
+        total_overhead += 2;
         if is_chunk_overhead_excessive(cursor, total_overhead) {
             return ChunkedDecodeError.ExcessiveFramingOverhead, 0;
         }

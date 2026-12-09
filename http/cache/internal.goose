@@ -188,20 +188,31 @@ fn entry_to_response(entry: const http::CachedEntry&, cur_now_sec: i64, out_resp
           out_resp.final_method.try_set(entry.method[..]) else {
         return false;
     }
+    var committed = false;
+    defer if !committed {
+        out_resp.headers.clear();
+        out_resp.trailers.clear();
+        out_resp.body.clear();
+        out_resp.presence_mask = 0;
+    };
     out_resp.status_code = entry.status_code;
     out_resp.body.clear();
     out_resp.body.append(entry.body[..]);
-
     out_resp.headers.clear();
+    out_resp.trailers.clear();
+    out_resp.presence_mask = 0;
+    out_resp.had_te_cl_conflict = false;
+    out_resp.body_limit_exceeded = false;
+
     for &h_entry in entry.headers.entries {
-        let h_name = entry.headers.raw_buf[h_entry.name_begin..h_entry.name_end];
-        let h_val = entry.headers.raw_buf[h_entry.values_begin..h_entry.values_end];
+        let h_name = http::entry_name(entry.headers, h_entry);
+        let h_val = http::entry_value(entry.headers, h_entry);
+        guard h_name.len > 0 else { continue; }
         if !h_name.eq_ascii_fold("age") {
             guard http::append_header(out_resp.headers, h_name, h_val) else {
-                out_resp.headers.clear();
-                out_resp.body.clear();
                 return false;
             }
+            http::update_response_presence(out_resp, h_name);
         }
     }
 
@@ -221,10 +232,9 @@ fn entry_to_response(entry: const http::CachedEntry&, cur_now_sec: i64, out_resp
     var age_str: u8[..64] = [];
     format(age_str, cur_age);
     guard http::append_header(out_resp.headers, "Age", age_str[..]) else {
-        out_resp.headers.clear();
-        out_resp.body.clear();
         return false;
     }
+    committed = true;
     return true;
 }
 
@@ -284,22 +294,36 @@ fn finalize_inflight_cache_writer(
 
 // Detaches entry at idx from the intrusive LRU list without copying struct data.
 fn lru_detach(cache: http::Cache&, idx: i32) {
-    guard idx >= 0 && idx < cache.entries.len else { return; }
-    let p = cache.entries[idx as i64].prev_lru;
-    let n = cache.entries[idx as i64].next_lru;
-    if p >= 0 { cache.entries[p as i64].next_lru = n; } else { cache.lru_head = n; }
-    if n >= 0 { cache.entries[n as i64].prev_lru = p; } else { cache.lru_tail = p; }
-    cache.entries[idx as i64].prev_lru = -1;
-    cache.entries[idx as i64].next_lru = -1;
+    let idx_i = idx as i64;
+    guard idx_i >= 0 && idx_i < cache.entries.len else { return; }
+    let p = cache.entries[idx_i].prev_lru;
+    let n = cache.entries[idx_i].next_lru;
+    let p_i = p as i64;
+    let n_i = n as i64;
+    if p_i >= 0 && p_i < cache.entries.len {
+        cache.entries[p_i].next_lru = n;
+    } else if p < 0 {
+        cache.lru_head = n;
+    }
+    if n_i >= 0 && n_i < cache.entries.len {
+        cache.entries[n_i].prev_lru = p;
+    } else if n < 0 {
+        cache.lru_tail = p;
+    }
+    cache.entries[idx_i].prev_lru = -1;
+    cache.entries[idx_i].next_lru = -1;
 }
 
 // Pushes entry at idx to the MRU head of the intrusive LRU list in O(1).
 fn lru_push_front(cache: http::Cache&, idx: i32) {
-    guard idx >= 0 && idx < cache.entries.len else { return; }
-    cache.entries[idx as i64].next_lru = cache.lru_head;
-    cache.entries[idx as i64].prev_lru = -1;
-    if cache.lru_head >= 0 {
-        cache.entries[cache.lru_head as i64].prev_lru = idx;
+    let idx_i = idx as i64;
+    guard idx_i >= 0 && idx_i < cache.entries.len else { return; }
+    let head = cache.lru_head;
+    cache.entries[idx_i].next_lru = head;
+    cache.entries[idx_i].prev_lru = -1;
+    let head_i = head as i64;
+    if head_i >= 0 && head_i < cache.entries.len {
+        cache.entries[head_i].prev_lru = idx;
     } else {
         cache.lru_tail = idx;
     }
@@ -323,9 +347,9 @@ inline fn has_unsafe_target_encoding(raw_url: const u8[:]) -> bool {
     for i in raw_url.len {
         let b = raw_url[i];
         if b <= 0x1F || b == 0x7F { return true; }
-        if b == '%' && core::add_sat_i64(i, 2) < raw_url.len {
-            let hi = raw_url[core::add_sat_i64(i, 1)];
-            let lo = raw_url[core::add_sat_i64(i, 2)];
+        if b == '%' && i + 2 < raw_url.len {
+            let hi = raw_url[i + 1];
+            let lo = raw_url[i + 2];
             if hi == '0' && (lo == '0' || lo == '9' || lo == 'a' || lo == 'A' || lo == 'd' || lo == 'D') {
                 return true;
             }
@@ -365,7 +389,7 @@ inline fn canonicalize_relative_cache_url(raw_url: const u8[:], out: u8[..2048]&
     if raw_url.len >= 2 && raw_url[1] == '/' {
         let clean = href_without_fragment(rel_u);
         let strip_off = core::add_sat_i64(rel_u.scheme_end, 1);
-        guard rel_u.scheme_end > 0 && strip_off <= clean.len else { return false; }
+        guard rel_u.scheme_end > 0 && strip_off >= 0 && strip_off <= clean.len else { return false; }
         return out.try_set(clean[strip_off..]);
     }
     if !out.try_append(path_part) || !out.try_append(core::search(rel_u)) {
@@ -460,16 +484,9 @@ inline fn is_same_cache_origin_urls(
 }
 
 fn has_nonempty_header_entry(map: const http::HeaderMap&, name: const u8[:]) -> bool {
-    let raw_len = map.raw_buf.len;
     for &entry in map.entries {
-        let nb = entry.name_begin as i64;
-        let ne = entry.name_end as i64;
-        let vb = entry.values_begin as i64;
-        let ve = entry.values_end as i64;
-        guard nb >= 0 && ne >= nb && ne <= raw_len && vb >= 0 && ve >= vb && ve <= raw_len else {
-            continue;
-        }
-        if map.raw_buf[nb..ne].eq_ascii_fold(name) && map.raw_buf[vb..ve].trim_lws().len > 0 {
+        if http::entry_name(map, entry).eq_ascii_fold(name) &&
+            http::entry_value(map, entry).trim_lws().len > 0 {
             return true;
         }
     }
@@ -585,7 +602,7 @@ fn evaluate_single_byte_range(raw_range: const u8[:], total_len: i64) -> i32, i6
 fn populate_cached_206_response(entry: const http::CachedEntry&, first_pos: i64, last_pos: i64, resp: http::Response&) {
     let total_len = entry.body.len;
     let slice_end = core::add_sat_i64(last_pos, 1);
-    guard first_pos >= 0 && slice_end >= first_pos && slice_end <= total_len else { return; }
+    guard first_pos >= 0 && slice_end >= first_pos && slice_end <= entry.body.len else { return; }
     let slice_len = core::sub_sat_i64(slice_end, first_pos);
     resp.status_code = rfc::STATUS_PARTIAL_CONTENT;
     resp.body.clear();
@@ -740,6 +757,7 @@ fn evaluate_stale_if_error(
 // ---- http/cache/validators.goose internal helpers ----
 
 fn read_next_etag_token(s: const u8[:], cursor: i64&) -> const u8[:] {
+    guard cursor >= 0 && cursor <= s.len else { return ""; }
     let rem = s[cursor..].trim_start_bytes(" \t,");
     cursor = s.len - rem.len;
     guard rem.len > 0 else { return ""; }

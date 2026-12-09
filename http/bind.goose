@@ -56,7 +56,7 @@ fn add_param(
         val_start: v_start,
         val_end:   v_end,
     };
-    params.len = core::add_sat_i64(params.len, 1);
+    params.len += 1;
     return true;
 }
 
@@ -75,22 +75,26 @@ fn add_param(
     params.spans[idx].key_end = k_end;
     params.spans[idx].val_start = v_start;
     params.spans[idx].val_end = v_end;
-    params.len = core::add_sat_i64(params.len, 1);
+    params.len += 1;
     return true;
 }
 
 fn param_val(params: const ZeroAllocParams&, idx: i64, req_path: const u8[:]) -> const u8[:] {
-    guard idx >= 0 && idx < params.len else { return ""; }
+    guard idx >= 0 && idx < params.len && idx < params.spans.len else { return ""; }
     let span = params.spans[idx];
-    guard span.val_end <= req_path.len && span.val_start <= span.val_end else { return ""; }
-    return req_path[(span.val_start as i64)..(span.val_end as i64)];
+    let s = span.val_start as i64;
+    let e = span.val_end as i64;
+    guard s >= 0 && s <= e && e <= req_path.len else { return ""; }
+    return req_path[s..e];
 }
 
 fn param_key(params: const ZeroAllocParams&, idx: i64, route_template: const u8[:]) -> const u8[:] {
-    guard idx >= 0 && idx < params.len else { return ""; }
+    guard idx >= 0 && idx < params.len && idx < params.spans.len else { return ""; }
     let span = &params.spans[idx];
-    if span.key_end <= route_template.len && span.key_start < span.key_end {
-        return route_template[(span.key_start as i64)..(span.key_end as i64)];
+    let s = span.key_start as i64;
+    let e = span.key_end as i64;
+    if s >= 0 && s < e && e <= route_template.len {
+        return route_template[s..e];
     }
     if span.name.len > 0 {
         return span.name[..];
@@ -199,12 +203,14 @@ fn bind_params<T>(
             var raw_val: const u8[:] = "";
             var found = false;
             for idx in limit {
+                guard idx < params.spans.len else { break; }
                 let span = params.spans[idx];
                 let s_idx = span.val_start as i64;
                 let e_idx = span.val_end as i64;
-                let ok_span = !found && span.name[..] == Name && s_idx >= 0 && e_idx >= s_idx && e_idx <= req_path.len;
-                raw_val = if ok_span { req_path[s_idx..e_idx] } else { raw_val };
-                found = found || ok_span;
+                guard !found && span.name[..] == Name else { continue; }
+                guard s_idx >= 0 && s_idx <= e_idx && e_idx <= req_path.len else { continue; }
+                raw_val = req_path[s_idx..e_idx];
+                found = true;
             }
             let ok_p = found && out.Acc.query_parse(raw_val);
             let loc = ValidationLocation.PathParam;

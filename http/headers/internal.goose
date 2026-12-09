@@ -428,6 +428,7 @@ fn parse_icy_status_line(
     minor:       i32&,
     code:        i32&,
 ) -> http::HeaderParseError {
+    guard status_line.len >= 4 else { return http::HeaderParseError.MalformedStatusLine; }
     let sc_slice = status_line[4..].trim_lws_start();
     guard sc_slice.len >= 3 && (sc_slice.len == 3 || sc_slice[3] == ' ') else {
         return http::HeaderParseError.MalformedStatusLine;
@@ -487,9 +488,12 @@ fn parse_http_status_line(
         }
     }
 
-    let sc_end = core::add_sat_i64(sp_idx, 3);
+    let sc_end = sp_idx + 3;
+    guard sp_idx >= 0 && sc_end <= status_line.len else {
+        return http::HeaderParseError.MalformedStatusLine;
+    }
     let sc_val, ok_sc = status_line[sp_idx..sc_end].parse_i32_dec();
-    let reason_off = min<i64>(core::add_sat_i64(sp_idx, 4), status_line.len);
+    let reason_off = min<i64>(sp_idx + 4, status_line.len);
     guard ok_sc && sc_val >= 100 && sc_val <= 599 &&
           is_valid_reason_phrase(status_line[reason_off..]) else {
         return http::HeaderParseError.MalformedStatusLine;
@@ -513,7 +517,7 @@ checkfree inline fn skip_single_preamble_empty_line(raw: const u8[:]) -> i64 {
 
 fn connection_val_has_token(val: const u8[:], target_name: const u8[:]) -> bool {
     var tok = core::make_byte_tokenizer(val, ',');
-    while true {
+    loop {
         let raw_tok, ok = core::token_next(tok);
         guard ok else { break; }
         let token = raw_tok.trim_lws();
@@ -587,12 +591,16 @@ fn try_overwrite_single_header_in_place(
     guard e.next_idx == 0xFF && e.reserved == http::HEADER_SRC_STACK else { return false; }
     let old_val_begin = e.values_begin;
     let old_val_end = e.values_end;
-    guard old_val_begin <= old_val_end && old_val_end <= map.raw_buf.len else { return false; }
-    let old_len = (old_val_end - old_val_begin) as i64;
-    guard trimmed.len <= old_len else { return false; }
+    let vb = old_val_begin as i64;
+    let ve = old_val_end as i64;
+    guard vb >= 0 && vb <= ve && ve <= map.raw_buf.len && idx < map.header_contains_comma.len else {
+        return false;
+    }
+    let old_len = ve - vb;
+    guard trimmed.len <= old_len && vb + trimmed.len <= map.raw_buf.len else { return false; }
 
     for k in trimmed.len {
-        map.raw_buf[old_val_begin + k] = trimmed[k];
+        map.raw_buf[vb + k] = trimmed[k];
     }
     let new_val_end = old_val_begin + (trimmed.len as u16);
     map.entries[idx].values_end = new_val_end;
@@ -636,17 +644,19 @@ fn rebuild_inline_slots_and_chains(
         let idx_u8 = i as u8;
         let wk = map.entries[i].well_known_id;
         if wk != 0xFF && (wk as i64) < 64 {
-            let slot = wk as i64;
+            let slot = (wk as i64) & 63;
             let first = map.inline_slots[slot];
             if first == 0xFF {
                 map.inline_slots[slot] = idx_u8;
                 continue;
             }
-            var cur = first;
-            while map.entries[cur as i64].next_idx != 0xFF {
-                cur = map.entries[cur as i64].next_idx;
+            var cur = first as i64;
+            while cur >= 0 && cur < map.entries.len && map.entries[cur].next_idx != 0xFF {
+                cur = map.entries[cur].next_idx as i64;
             }
-            map.entries[cur as i64].next_idx = idx_u8;
+            if cur >= 0 && cur < map.entries.len {
+                map.entries[cur].next_idx = idx_u8;
+            }
             continue;
         }
         let hname = map.entries[i].name_hash;
@@ -657,11 +667,13 @@ fn rebuild_inline_slots_and_chains(
             let name_p = http::resolve_entry_name_buf(map.raw_buf[..], spill_raw, map.entries[prev_i]);
             let match_name = name_p.len > 0 && name_p.eq_ascii_fold(name_i);
             guard match_name else { continue; }
-            var cur = prev_i as u8;
-            while map.entries[cur as i64].next_idx != 0xFF {
-                cur = map.entries[cur as i64].next_idx;
+            var cur = prev_i;
+            while cur >= 0 && cur < map.entries.len && map.entries[cur].next_idx != 0xFF {
+                cur = map.entries[cur].next_idx as i64;
             }
-            map.entries[cur as i64].next_idx = idx_u8;
+            if cur >= 0 && cur < map.entries.len {
+                map.entries[cur].next_idx = idx_u8;
+            }
             break;
         }
     }
@@ -675,7 +687,7 @@ fn find_first_header_index(
 ) -> i64 {
     let wk_id = http::classify_well_known_header(name);
     if wk_id != http::WellKnownHeader.Unknown {
-        let slot = http::well_known_to_slot(wk_id);
+        let slot = http::well_known_to_slot(wk_id) & 63;
         let first = map.inline_slots[slot];
         if first != 0xFF && first < map.entries.len {
             return first;

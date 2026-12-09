@@ -651,15 +651,15 @@ fn append_escaped_status_quoted<B>(out: B&, s: const u8[:]) -> bool {
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
-    guard out.try_push('"' as u8) else { return false; }
+    guard out.try_push('"') else { return false; }
     for b in s {
         guard b >= 0x20 && b != 0x7F else { return false; }
         if b == '\\' || b == '"' {
-            guard out.try_push('\\' as u8) else { return false; }
+            guard out.try_push('\\') else { return false; }
         }
         guard out.try_push(b) else { return false; }
     }
-    guard out.try_push('"' as u8) else { return false; }
+    guard out.try_push('"') else { return false; }
     committed = true;
     return true;
 }

@@ -147,12 +147,15 @@ fn add_trailer(req: Request&, name: const u8[:], value: const u8[:]) {
 // ---- ufcs request mutators -------------------------------------------------
 
 // Sets an HTTP header marked sensitive so it is purged on cross-origin redirects.
-fn sensitive_header(req: Request&, name: const u8[:], value: const u8[:]) {
+fn sensitive_header(req: Request&, name: const u8[:], value: const u8[:]) -> bool {
     var clean_name: u8[..128] = [];
     sanitize_header_bytes(name, clean_name);
-    guard clean_name.len > 0 else { return; }
-    set_header(req.headers, clean_name[..], value, true);
+    guard clean_name.len > 0 else { return false; }
+    guard set_or_replace(req.headers, clean_name[..], value, true) else {
+        return false;
+    }
     http_internal::sync_request_header_presence(req, clean_name[..]);
+    return true;
 }
 
 // Sets a header on the request. Matches existing headers case-insensitively,
@@ -183,15 +186,19 @@ inline fn clear_request_body_buffers(req: Request&) {
     req.is_secret_body = false;
 }
 
-fn bearer(req: Request&, token: const u8[:]) {
-    var stack_val: u8[..4096] = "Bearer ";
+fn bearer(req: Request&, token: const u8[:]) -> bool {
+    var stack_val: u8[..4104] = "Bearer ";
     defer core::secure_zeroize_slice(stack_val[..]);
-    guard token.len > 0 && core::swar_find_ctl(token) == token.len &&
+    guard token.len > 0 && token.len <= 4096 && core::swar_find_ctl(token) == token.len &&
           !token.contains_byte(0x7F) && stack_val.try_append(token) else {
-        let _ = remove_header(req.headers, "Authorization");
-        return;
+        let _ = remove_header(req, "Authorization");
+        return false;
     }
-    sensitive_header(req, "Authorization", stack_val[..]);
+    guard sensitive_header(req, "Authorization", stack_val[..]) else {
+        let _ = remove_header(req, "Authorization");
+        return false;
+    }
+    return true;
 }
 
 // Invariant 13: Strict capacity overflow error propagation.
@@ -243,8 +250,7 @@ fn basic_auth(req: Request&, user: const u8[:], pass: const u8[:]) -> bool {
     var hdr_val: u8[..1024] = "Basic ";
     defer core::secure_zeroize_slice(hdr_val[..]);
     core::base64_encode(cred[..], hdr_val);
-    sensitive_header(req, "Authorization", hdr_val[..]);
-    return has_header(req, "Authorization");
+    return sensitive_header(req, "Authorization", hdr_val[..]);
 }
 
 // Sets `Accept: application/json` on `req`.

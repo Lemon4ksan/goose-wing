@@ -226,8 +226,9 @@ fn sanitize_for_storage(
     strip_hop_by_hop_headers(src, intermediate);
 
     for &entry in intermediate.entries {
-        let name = intermediate.raw_buf[entry.name_begin..entry.name_end];
-        let val = intermediate.raw_buf[entry.values_begin..entry.values_end];
+        let name = entry_name(intermediate, entry);
+        let val = entry_value(intermediate, entry);
+        guard name.len > 0 else { continue; }
 
         let invalid = http_internal::has_embedded_nulls(name) ||
             http_internal::has_embedded_nulls(val) || !is_valid_header_value(val);
