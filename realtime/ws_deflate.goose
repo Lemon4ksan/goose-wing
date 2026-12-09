@@ -56,8 +56,10 @@ fn ws_deflate_message_slice(
     }
 
     let eff_len = realtime_internal::strip_pmd_sync_flush_tail(shared.compress_buf[..]);
+    guard eff_len >= 0 else { return "", false; }
     shared.total_compressed = core::add_sat_u64(shared.total_compressed, eff_len as u64);
     shared.total_uncompressed = core::add_sat_u64(shared.total_uncompressed, raw.len as u64);
+    guard eff_len <= shared.compress_buf.len else { return "", false; }
 
     return shared.compress_buf[..eff_len], true;
 }
@@ -168,6 +170,7 @@ fn deflate_message_dedicated<B>(
     guard ok && dedicated.compress_buf.len > 0 else { return false; }
 
     let eff_len = realtime_internal::strip_pmd_sync_flush_tail(dedicated.compress_buf[..]);
+    guard eff_len >= 0 && eff_len <= dedicated.compress_buf.len else { return false; }
     guard core::add_sat_i64(out_wire.len, eff_len) <= realtime_internal::ws_buf_cap(out_wire) else {
         return false;
     }
@@ -231,7 +234,9 @@ fn inflate_message_dedicated<B>(
         };
         let rx_plain = out_plain[..];
         if rx_plain.len >= win_bytes {
-            let _ = dedicated.rx_history.try_set(rx_plain[core::sub_sat_i64(rx_plain.len, win_bytes)..]);
+            let tail_start = core::sub_sat_i64(rx_plain.len, win_bytes);
+            guard tail_start >= 0 && tail_start <= rx_plain.len else { return false; }
+            let _ = dedicated.rx_history.try_set(rx_plain[tail_start..]);
         } else {
             let total = core::add_sat_i64(dedicated.rx_history.len, rx_plain.len);
             if total > win_bytes {
@@ -279,7 +284,12 @@ fn encode_ws_frame_compressed<B>(
         return;
     }
     if masked {
-        mask_websocket_payload(out[payload_start..out.len], mask_key);
+        let payload_end = out.len;
+        guard payload_start >= 0 && payload_start <= payload_end && payload_end <= out.len else {
+            out.resize(saved_len);
+            return;
+        }
+        mask_websocket_payload(out[payload_start..payload_end], mask_key);
     }
 }
 

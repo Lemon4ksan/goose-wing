@@ -26,6 +26,7 @@ namespace rfc = wing_rfc;
 // Matches an MQTT topic pattern (with optional '+' and '#' wildcards) against a concrete topic name.
 fn match_topic(pattern: const u8[:], topic: const u8[:]) -> bool {
     guard is_valid_topic_filter(pattern) && is_valid_publish_topic(topic) else { return false; }
+    guard topic.len > 0 && pattern.len > 0 else { return false; }
 
     // OASIS MQTT v5.0 §4.7.2: Topics starting with '$' MUST NOT match filters starting with '+' or '#'
     if topic[0] == '$' && (pattern[0] == '+' || pattern[0] == '#') {
@@ -39,10 +40,12 @@ fn match_topic(pattern: const u8[:], topic: const u8[:]) -> bool {
 
     loop {
         let p_next = realtime_internal::scan_topic_segment_end(pattern, p_cur);
+        guard p_cur >= 0 && p_cur <= p_next && p_next <= pattern.len else { return false; }
         let p_seg = pattern[p_cur..p_next];
         if p_seg == "#" { return true; }
 
         let t_next = realtime_internal::scan_topic_segment_end(topic, t_cur);
+        guard t_cur >= 0 && t_cur <= t_next && t_next <= topic.len else { return false; }
         let t_seg = topic[t_cur..t_next];
         guard p_seg == "+" || p_seg == t_seg else { return false; }
 
@@ -150,7 +153,8 @@ fn subscribe_ex(
 
     let b_idx, ok_b = realtime_internal::get_or_create_topic_bucket(tree, pattern);
     guard ok_b else { return 0, 0, false; }
-    let b = b_idx as i64;
+    let b: i64 = b_idx;
+    guard b >= 0 && b < tree.buckets.len else { return 0, 0, false; }
     var committed = false;
     defer if !committed { realtime_internal::reclaim_empty_bucket(tree, b); };
 
@@ -220,13 +224,15 @@ fn unsubscribe_ex(
 
     let b_idx, ok_b = realtime_internal::find_topic_bucket(tree, pattern);
     guard ok_b else { return 0, 0, false; }
-    let b = b_idx as i64;
+    let b: i64 = b_idx;
+    guard b >= 0 && b < tree.buckets.len else { return 0, 0, false; }
 
     var prev: i32 = -1;
     var cur = tree.buckets[b].head_sub;
 
     while cur >= 0 {
-        let cur_i64 = cur as i64;
+        let cur_i64: i64 = cur;
+        guard cur_i64 >= 0 && cur_i64 < tree.nodes.len else { break; }
         if tree.nodes[cur_i64].in_use && tree.nodes[cur_i64].sock_fd == sock_fd {
             let _, old_cnt = realtime_internal::release_subscription_node(tree, b, prev, cur);
             realtime_internal::reclaim_empty_bucket(tree, b);
@@ -273,7 +279,8 @@ fn unsubscribe_all(tree: TopicTree&, sock_fd: i64) -> i32 {
         var cur = tree.buckets[b].head_sub;
 
         while cur >= 0 {
-            let cur_i64 = cur as i64;
+            let cur_i64: i64 = cur;
+            guard cur_i64 >= 0 && cur_i64 < tree.nodes.len else { break; }
             if tree.nodes[cur_i64].in_use && tree.nodes[cur_i64].sock_fd == sock_fd {
                 let next, _ = realtime_internal::release_subscription_node(tree, b, prev, cur);
                 unsubs += 1;
@@ -305,11 +312,13 @@ fn unsubscribe_all_with_hook<HookFn: fn(const u8[:], i32, i32, i64)>(
         var cur = tree.buckets[b].head_sub;
 
         while cur >= 0 {
-            let cur_i64 = cur as i64;
+            let cur_i64: i64 = cur;
+            guard cur_i64 >= 0 && cur_i64 < tree.nodes.len else { break; }
             if tree.nodes[cur_i64].in_use && tree.nodes[cur_i64].sock_fd == sock_fd {
                 let next, old_cnt = realtime_internal::release_subscription_node(tree, b, prev, cur);
                 unsubs += 1;
                 let new_cnt = old_cnt - 1;
+                guard b >= 0 && b < tree.buckets.len else { break; }
                 HookFn(tree.buckets[b].topic_pattern[..], old_cnt, new_cnt, sock_fd);
                 cur = next;
             } else {
@@ -335,7 +344,9 @@ fn is_subscribed(tree: const TopicTree&, sock_fd: i64, pattern: const u8[:]) -> 
 fn subscriber_count(tree: const TopicTree&, pattern: const u8[:]) -> i32 {
     let b_idx, ok_b = realtime_internal::find_topic_bucket(tree, pattern);
     guard ok_b else { return 0; }
-    return tree.buckets[b_idx as i64].subscriber_count;
+    let b: i64 = b_idx;
+    guard b >= 0 && b < tree.buckets.len else { return 0; }
+    return tree.buckets[b].subscriber_count;
 }
 
 // Returns the number of distinct topic patterns a socket is currently subscribed to.
@@ -420,7 +431,8 @@ fn find_subscribers_checked(tree: const TopicTree&, topic: const u8[:], out_fds:
 
         var cur = b_entry.head_sub;
         while cur >= 0 {
-            let cur_i64 = cur as i64;
+            let cur_i64: i64 = cur;
+            guard cur_i64 >= 0 && cur_i64 < tree.nodes.len else { break; }
             let n_entry .= tree.nodes[cur_i64];
             if n_entry.in_use {
                 let _, add_ok = realtime_internal::add_distinct_subscriber(out_fds, seen_mask, n_entry.sock_fd);
@@ -590,7 +602,8 @@ fn drain(tree: TopicTree&) -> i64 {
 
     var total_delivered: i64 = 0;
     while cur >= 0 {
-        let c_i64 = cur as i64;
+        let c_i64: i64 = cur;
+        guard c_i64 >= 0 && c_i64 < tree.nodes.len else { break; }
         let next = tree.nodes[c_i64].next_drainable;
         let fd = tree.nodes[c_i64].sock_fd;
         let count = tree.nodes[c_i64].num_message_indices as i64;
@@ -627,10 +640,12 @@ fn publish_batch(
         drain(tree);
     }
 
-    let msg_idx = tree.palette_len as i64;
-    tree.palette[msg_idx].wire.clear();
+    let msg_idx: i64 = tree.palette_len;
+    guard msg_idx >= 0 && msg_idx < tree.palette.len else { return 0; }
+    let pal .= tree.palette[msg_idx];
+    pal.wire.clear();
     let no_mask: u8[4] = [0, 0, 0, 0];
-    encode_ws_frame(tree.palette[msg_idx].wire, opcode, payload, false, no_mask, true);
+    encode_ws_frame(pal.wire, opcode, payload, false, no_mask, true);
     tree.palette_len += 1;
 
     var seen_fds:  i64[..512] = [];
@@ -647,7 +662,9 @@ fn publish_batch(
             if realtime_internal::queue_subscriber_batch(tree, cur, msg_idx, sender_fd, seen_fds, seen_mask) {
                 queued += 1;
             }
-            cur = tree.nodes[cur as i64].next_sub;
+            let cur_i64: i64 = cur;
+            guard cur_i64 >= 0 && cur_i64 < tree.nodes.len else { break; }
+            cur = tree.nodes[cur_i64].next_sub;
         }
     }
 
@@ -664,8 +681,10 @@ fn drainable_count(tree: const TopicTree&) -> i32 {
     var count: i32 = 0;
     var cur = tree.drainable_head;
     while cur >= 0 {
+        let cur_i64: i64 = cur;
+        guard cur_i64 >= 0 && cur_i64 < tree.nodes.len else { break; }
         count += 1;
-        cur = tree.nodes[cur as i64].next_drainable;
+        cur = tree.nodes[cur_i64].next_drainable;
     }
     return count;
 }

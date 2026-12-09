@@ -75,6 +75,7 @@ fn format_webtransport_connect_request(
 ) {
     let _ = req.method.try_set("CONNECT");
     let copy_len = min(url_target.len, req.url.cap);
+    guard copy_len >= 0 && copy_len <= url_target.len else { return; }
     let _ = req.url.try_set(url_target[..copy_len]);
 
     // RFC 8441 / RFC 9220 / WebTransport draft-16:
@@ -225,7 +226,8 @@ fn decode_webtransport_datagram(
     guard ok1 && quarter_id <= 0x0FFFFFFFFFFFFFFF else { return false; }
     let ctx_id, ok2 = realtime_internal::read_varint(wire, idx);
     guard ok2 && ctx_id == 0 else { return false; }
-    guard idx <= wire.len && out.payload.try_set(wire[idx..]) else { return false; }
+    guard idx >= 0 && idx <= wire.len else { return false; }
+    guard out.payload.try_set(wire[idx..]) else { return false; }
 
     out.session_id = core::mul_sat_u64(quarter_id, 4);
     return true;
@@ -296,18 +298,22 @@ fn decode_quic_datagram_frame<B>(
     var payload_end = wire.len;
     if frame_type == rfc::QUIC_FRAME_DATAGRAM_LEN {
         let len, ok_l = realtime_internal::read_varint(wire, idx);
+        guard ok_l && idx >= 0 && idx <= wire.len else { return false; }
         let rem_len = core::sub_sat_i64(wire.len, idx) as u64;
-        guard ok_l && idx <= wire.len && len == rem_len else {
+        guard len == rem_len && len <= 0x7FFFFFFFFFFFFFFF else {
             return false;
         }
         payload_end = core::add_sat_i64(idx, len as i64);
     }
 
-    guard core::sub_sat_i64(payload_end, idx) <= realtime_internal::ws_buf_cap(out_payload) else {
+    let p_start = idx;
+    let p_end = payload_end;
+    guard p_start >= 0 && p_start <= p_end && p_end <= wire.len else { return false; }
+    guard core::sub_sat_i64(p_end, p_start) <= realtime_internal::ws_buf_cap(out_payload) else {
         return false;
     }
     out_payload.clear();
-    out_payload.append(wire[idx..payload_end]);
+    out_payload.append(wire[p_start..p_end]);
     return true;
 }
 
@@ -475,6 +481,7 @@ fn close_webtransport_session(session: WebTransportSession&, code: u32, reason: 
     session.is_active = false;
     session.close_code = code;
     let copy_len = min(reason.len, session.close_reason.cap);
+    guard copy_len >= 0 && copy_len <= reason.len else { return; }
     let _ = session.close_reason.try_set(reason[..copy_len]);
 }
 
@@ -547,7 +554,9 @@ fn demux_webtransport_bidi_stream(
 ) -> u64, const u8[:], bool {
     let hdr, ok = decode_webtransport_bidi_stream_header(wire);
     guard ok else { return 0, wire[..0], false; }
-    return hdr.session_id, wire[hdr.header_len..], true;
+    let h_len = hdr.header_len;
+    guard h_len >= 0 && h_len <= wire.len else { return 0, wire[..0], false; }
+    return hdr.session_id, wire[h_len..], true;
 }
 
 // draft-ietf-webtrans-http3 Section 4.1: Unidirectional Streams - WebTransport Stream Type and Session ID Demux
@@ -562,7 +571,9 @@ fn demux_webtransport_uni_stream(
 ) -> u64, const u8[:], bool {
     let hdr, ok = decode_webtransport_uni_stream_header(wire);
     guard ok else { return 0, wire[..0], false; }
-    return hdr.session_id, wire[hdr.header_len..], true;
+    let h_len = hdr.header_len;
+    guard h_len >= 0 && h_len <= wire.len else { return 0, wire[..0], false; }
+    return hdr.session_id, wire[h_len..], true;
 }
 
 // Registers a new active session into the demuxer, reusing closed session slots if full.
@@ -603,7 +614,7 @@ fn set_webtransport_session_state(
     state:      WebTransportSessionState,
 ) -> bool {
     let s_idx, has_s = realtime_internal::find_session_entry_index(demuxer, session_id);
-    guard has_s else { return false; }
+    guard has_s && s_idx >= 0 && s_idx < demuxer.sessions.len else { return false; }
     demuxer.sessions[s_idx].state = state;
     if state == WebTransportSessionState.Closed {
         realtime_internal::close_session_streams(demuxer, session_id);
@@ -617,7 +628,9 @@ fn get_webtransport_session_state(
     session_id: u64,
 ) -> WebTransportSessionState, bool {
     let s_idx, has_s = realtime_internal::find_session_entry_index(demuxer, session_id);
-    guard has_s else { return WebTransportSessionState.Closed, false; }
+    guard has_s && s_idx >= 0 && s_idx < demuxer.sessions.len else {
+        return WebTransportSessionState.Closed, false;
+    }
     return demuxer.sessions[s_idx].state, true;
 }
 
@@ -634,12 +647,14 @@ fn close_webtransport_demuxer_session(
     reason:     const u8[:],
 ) -> bool {
     let s_idx, has_s = realtime_internal::find_session_entry_index(demuxer, session_id);
-    guard has_s else { return false; }
+    guard has_s && s_idx >= 0 && s_idx < demuxer.sessions.len else { return false; }
     let sess .= demuxer.sessions[s_idx];
     sess.state = WebTransportSessionState.Closed;
     sess.close_code = code;
     let copy_len = min(reason.len, sess.close_reason.cap);
-    let _ = sess.close_reason.try_set(reason[..copy_len]);
+    if copy_len >= 0 && copy_len <= reason.len {
+        let _ = sess.close_reason.try_set(reason[..copy_len]);
+    }
     realtime_internal::close_session_streams(demuxer, session_id);
     return true;
 }

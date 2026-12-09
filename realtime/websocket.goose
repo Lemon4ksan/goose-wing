@@ -43,7 +43,11 @@ fn unmask_websocket_shifted(frame: u8[:], header_len: i64, payload_len: i64, mas
         i += 8;
     }
     while i < payload_len {
-        frame[i] = frame[header_len + i] ^ mask_key[i & 3];
+        let src_i = header_len + i;
+        let mk_i = i & 3;
+        guard i >= 0 && i < frame.len && src_i >= 0 && src_i < frame.len else { break; }
+        guard mk_i >= 0 && mk_i < mask_key.len else { break; }
+        frame[i] = frame[src_i] ^ mask_key[mk_i];
         i += 1;
     }
     return frame[..payload_len];
@@ -101,7 +105,9 @@ fn apply_mask_in_place(data: u8[:], mask_key: const u8[4]&) {
 
     // Scalar byte-by-byte tail (0..3 bytes)
     while i < n {
-        data[i] = data[i] ^ mask_key[i & 3];
+        let mk_i = i & 3;
+        guard i >= 0 && i < data.len && mk_i >= 0 && mk_i < mask_key.len else { break; }
+        data[i] = data[i] ^ mask_key[mk_i];
         i += 1;
     }
 }
@@ -155,13 +161,16 @@ fn parse_ws_frame_header(src: const u8[:]) -> WsFrameHeader, bool {
         offset = core::add_sat_i64(offset, 2);
     } else {
         // raw_len == 127
-        guard src.len >= core::add_sat_i64(offset, 8) else { return hdr, false; }
+        let off_i = offset;
+        guard off_i >= 0 && off_i < src.len && src.len >= core::add_sat_i64(off_i, 8) else {
+            return hdr, false;
+        }
         // High bit must be 0 per RFC 6455 Section 5.2
-        guard (src[offset] & rfc::WS_FIN_BIT) == 0 else { return hdr, false; }
-        payload_len = core::read_be_u64(src, offset);
+        guard (src[off_i] & rfc::WS_FIN_BIT) == 0 else { return hdr, false; }
+        payload_len = core::read_be_u64(src, off_i);
         // Minimal encoding check (must be > 65535)
         guard payload_len > 65535 else { return hdr, false; }
-        offset = core::add_sat_i64(offset, 8);
+        offset = core::add_sat_i64(off_i, 8);
     }
 
     if rfc::is_ws_control_opcode(opcode) {
@@ -170,14 +179,18 @@ fn parse_ws_frame_header(src: const u8[:]) -> WsFrameHeader, bool {
 
     var mask_key: u8[4] = [0; 4];
     if masked {
-        guard src.len >= core::add_sat_i64(offset, 4) else { return hdr, false; }
-        mask_key = [
-            src[offset],
-            src[core::add_sat_i64(offset, 1)],
-            src[core::add_sat_i64(offset, 2)],
-            src[core::add_sat_i64(offset, 3)],
-        ];
-        offset = core::add_sat_i64(offset, 4);
+        let o0 = offset;
+        let o1 = core::add_sat_i64(o0, 1);
+        let o2 = core::add_sat_i64(o0, 2);
+        let o3 = core::add_sat_i64(o0, 3);
+        let o_end = core::add_sat_i64(o0, 4);
+        guard o0 >= 0 && o0 < src.len && o1 >= 0 && o1 < src.len &&
+              o2 >= 0 && o2 < src.len && o3 >= 0 && o3 < src.len &&
+              o_end <= src.len else {
+            return hdr, false;
+        }
+        mask_key = [src[o0], src[o1], src[o2], src[o3]];
+        offset = o_end;
     }
 
     hdr.fin = fin;
@@ -451,13 +464,16 @@ fn new_ws_pending_upgrade(
         ..
     };
     let k_len = min(client_key.len, p.client_key.cap);
+    guard k_len >= 0 && k_len <= client_key.len else { return p; }
     p.client_key.append(client_key[..k_len]);
     if subprotocol.len > 0 {
         let s_len = min(subprotocol.len, p.subprotocol.cap);
+        guard s_len >= 0 && s_len <= subprotocol.len else { return p; }
         p.subprotocol.append(subprotocol[..s_len]);
     }
     if extensions.len > 0 {
         let e_len = min(extensions.len, p.extensions.cap);
+        guard e_len >= 0 && e_len <= extensions.len else { return p; }
         p.extensions.append(extensions[..e_len]);
     }
     return p;
@@ -914,6 +930,10 @@ fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
                 let _ = net::tcp_send(conn_fd, close_reply[..]);
             }
             realtime_internal::ws_drain_and_close(conn_fd);
+            return;
+        }
+        guard recvd > 0 && recvd <= chunk_buf.len else {
+            net::tcp_close(conn_fd);
             return;
         }
         in_buf.append(chunk_buf[..recvd]);

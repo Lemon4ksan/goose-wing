@@ -101,7 +101,12 @@ fn try_encode_ws_frame<B>(
         return false;
     }
     if is_client {
-        realtime::mask_websocket_payload(out[payload_start..out.len], mask_key);
+        let payload_end = out.len;
+        guard payload_start >= 0 && payload_start <= payload_end && payload_end <= out.len else {
+            out.resize(saved_len);
+            return false;
+        }
+        realtime::mask_websocket_payload(out[payload_start..payload_end], mask_key);
     }
     return true;
 }
@@ -390,8 +395,11 @@ fn receive_view_into<B, F>(
     let wire_len = wire.len as u64;
     let p_start_u = hdr.header_len as u64;
     guard p_start_u <= wire_len && hdr.payload_len <= (wire_len - p_start_u) else { return out_view, false; }
-    let p_start = hdr.header_len as i64;
-    let payload = wire[p_start..core::add_sat_i64(p_start, hdr.payload_len as i64)];
+    guard hdr.payload_len <= 0x7FFFFFFFFFFFFFFF else { return out_view, false; }
+    let p_start: i64 = hdr.header_len;
+    let p_end = core::add_sat_i64(p_start, hdr.payload_len as i64);
+    guard p_start >= 0 && p_start <= p_end && p_end <= wire.len else { return out_view, false; }
+    let payload = wire[p_start..p_end];
     if hdr.masked {
         realtime::mask_websocket_payload(payload, hdr.mask_key);
     }
@@ -423,7 +431,10 @@ fn consume_frame_view_into<B, F>(
         let hdr_len = hdr.header_len as u64;
         let wire_len = wire.len as u64;
         if hdr_len <= wire_len && hdr.payload_len <= (wire_len - hdr_len) {
-            let total_len = (hdr_len + hdr.payload_len) as i64;
+            let sum_u = hdr_len + hdr.payload_len;
+            guard sum_u <= 0x7FFFFFFFFFFFFFFF else { return 0, false, realtime::WsMessageView { .. }; }
+            let total_len = sum_u as i64;
+            guard total_len >= 0 && total_len <= wire.len else { return 0, false, realtime::WsMessageView { .. }; }
             let view, handled = receive_view_into(ws, wire[..total_len], frag_buf, max_frag_cap, out_reply);
             return total_len, handled || ws.is_closed, view;
         }

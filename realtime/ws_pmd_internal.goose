@@ -42,7 +42,9 @@ fn update_pmd_window_history(hist: u8[..32768]&, raw: const u8[:], win_bytes: i6
     let cap_win = max(256, min(win_bytes, 32768));
     guard raw.len > 0 else { return; }
     if raw.len >= cap_win {
-        let _ = hist.try_set(raw[core::sub_sat_i64(raw.len, cap_win)..]);
+        let tail_start = core::sub_sat_i64(raw.len, cap_win);
+        guard tail_start >= 0 && tail_start <= raw.len else { return; }
+        let _ = hist.try_set(raw[tail_start..]);
         return;
     }
     let keep = core::sub_sat_i64(cap_win, raw.len);
@@ -109,7 +111,7 @@ fn send_ws_pmd_echo<OutBuf>(
         return false;
     }
     let eff_len = strip_pmd_sync_flush_tail(pmd.tx_comp_buf[..]);
-    guard eff_len > 0 else { return false; }
+    guard eff_len > 0 && eff_len <= pmd.tx_comp_buf.len else { return false; }
 
     let mask, ok_mask = ws_next_mask_key(ws);
     guard ok_mask else { return false; }
@@ -241,17 +243,20 @@ fn update_dedicated_history(dedicated: realtime::DedicatedWsCompressor&, raw: co
 
     if raw.len >= max_win {
         let tail_start = core::sub_sat_i64(raw.len, max_win);
+        guard tail_start >= 0 && tail_start <= raw.len else { return; }
         let _ = dedicated.history.try_set(raw[tail_start..]);
         return;
     }
 
     let total = core::add_sat_i64(dedicated.history.len, raw.len);
     if total > max_win {
-        let hist_len = dedicated.history.len;
         let drop_len = core::sub_sat_i64(total, max_win);
-        let keep_len = core::sub_sat_i64(hist_len, drop_len);
+        let keep_len = core::sub_sat_i64(dedicated.history.len, drop_len);
         let src_end = drop_len + keep_len;
-        guard drop_len >= 0 && keep_len >= 0 && src_end >= drop_len && src_end <= hist_len else { return; }
+        guard drop_len >= 0 && keep_len >= 0 && keep_len <= dedicated.history.len &&
+              src_end >= drop_len && src_end <= dedicated.history.len else {
+            return;
+        }
         if keep_len > 0 {
             dedicated.history[..keep_len].move_from(dedicated.history[drop_len..src_end]);
         }
@@ -266,10 +271,10 @@ fn update_dedicated_history(dedicated: realtime::DedicatedWsCompressor&, raw: co
 //   quoted = "\"\\1\\2\"", out = []
 //   returns: true, out = "12"
 fn unescape_pmd_quoted_val(quoted: const u8[:], out: u8[..8]&) -> bool {
+    guard quoted.len >= 2 else { return false; }
     let last_idx = core::sub_sat_i64(quoted.len, 1);
-    guard quoted.len >= 2 && quoted[0] == '"' && quoted[last_idx] == '"' else {
-        return false;
-    }
+    guard last_idx >= 1 && last_idx < quoted.len else { return false; }
+    guard quoted[0] == '"' && quoted[last_idx] == '"' else { return false; }
     let inner = quoted[1..last_idx];
     let inner_len = inner.len;
     var i: i64 = 0;
@@ -479,11 +484,14 @@ inline fn resolve_hdr_entry_name(
     raw_buf: const u8[:],
     e:       const http::HeaderEntry&,
 ) -> const u8[:] {
-    if raw_buf.len > 0 && e.name_end <= raw_buf.len {
-        return raw_buf[(e.name_begin as i64)..(e.name_end as i64)];
+    let nb: i64 = e.name_begin;
+    let ne: i64 = e.name_end;
+    guard nb >= 0 && nb <= ne else { return ""; }
+    if raw_buf.len > 0 && ne <= raw_buf.len {
+        return raw_buf[nb..ne];
     }
-    if e.name_end <= map.raw_buf.len {
-        return map.raw_buf[(e.name_begin as i64)..(e.name_end as i64)];
+    if ne <= map.raw_buf.len {
+        return map.raw_buf[nb..ne];
     }
     return "";
 }
@@ -493,11 +501,14 @@ inline fn resolve_hdr_entry_val(
     raw_buf: const u8[:],
     e:       const http::HeaderEntry&,
 ) -> const u8[:] {
-    if raw_buf.len > 0 && e.values_end <= raw_buf.len {
-        return raw_buf[(e.values_begin as i64)..(e.values_end as i64)];
+    let vb: i64 = e.values_begin;
+    let ve: i64 = e.values_end;
+    guard vb >= 0 && vb <= ve else { return ""; }
+    if raw_buf.len > 0 && ve <= raw_buf.len {
+        return raw_buf[vb..ve];
     }
-    if e.values_end <= map.raw_buf.len {
-        return map.raw_buf[(e.values_begin as i64)..(e.values_end as i64)];
+    if ve <= map.raw_buf.len {
+        return map.raw_buf[vb..ve];
     }
     return "";
 }

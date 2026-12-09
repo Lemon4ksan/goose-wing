@@ -107,8 +107,10 @@ fn find_http1_header_counted(head: const u8[:], name: const u8[:]) -> const u8[:
     var first_val = head[..0];
     var count: i64 = 0;
     while pos < head_len {
+        guard pos >= 0 && pos < head.len else { break; }
         let rel = core::find_crlf(head[pos..]);
         let end = if rel >= 0 && rel <= head_len - pos { pos + rel } else { head_len };
+        guard pos <= end && end <= head.len else { break; }
         let line = head[pos..end];
         let k, v, ok_col = line.split_once_byte(':');
         if ok_col && k.eq_ascii_fold(name) {
@@ -144,8 +146,10 @@ fn http1_head_has_token(head: const u8[:], name: const u8[:], token: const u8[:]
     }
 
     while pos < head_len {
+        guard pos >= 0 && pos < head.len else { break; }
         let rel = core::find_crlf(head[pos..]);
         let end = if rel >= 0 && rel <= head_len - pos { pos + rel } else { head_len };
+        guard pos <= end && end <= head.len else { break; }
         let k, v, ok_col = head[pos..end].split_once_byte(':');
         if ok_col && k.eq_ascii_fold(name) && header_value_contains_token(v, token) {
             return true;
@@ -357,6 +361,10 @@ fn calc_remaining_deadline_ms(start_ns: i64, timeout_ms: u32) -> u32, bool {
 fn read_ws_wire_chunk(conn: WsConn&, chunk: u8[4096]&, rem_ms: u32) -> i32 {
     let n = conn.tr.recv_slice(chunk[..], rem_ms);
     if n > 0 {
+        guard n <= chunk.len else {
+            conn.open = false;
+            return -1;
+        }
         if core::add_sat_i64(conn.rx_buf.len, n) > WS_LIVE_MAX_RX_WIRE_BYTES {
             ws_close(conn, rfc::WS_STATUS_MESSAGE_TOO_BIG, "rx limit");
             return -1;
