@@ -470,7 +470,7 @@ fn resolve_multi_proxy_header_rtl(
     out_has_hdr:         bool&,
 ) -> const u8[:] {
     out_has_hdr = false;
-    var fallback_val = req.headers.raw_buf[0..0];
+    var fallback_val: const u8[:] = req.headers.raw_buf[0..0];
     let n = req.headers.entries.len;
     for rev in n {
         let idx = n - 1 - rev;
