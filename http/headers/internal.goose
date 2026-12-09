@@ -623,11 +623,10 @@ fn try_overwrite_single_header_in_place(
         return false;
     }
     let old_len = ve - vb;
-    guard trimmed.len <= old_len && vb + trimmed.len <= map.raw_buf.len else { return false; }
+    let new_end = core::add_sat_i64(vb, trimmed.len);
+    guard trimmed.len <= old_len && new_end >= vb && new_end <= map.raw_buf.len else { return false; }
 
-    for k in trimmed.len {
-        map.raw_buf[vb + k] = trimmed[k];
-    }
+    map.raw_buf[vb..new_end].copy_from(trimmed);
     let new_val_end = old_val_begin + (trimmed.len as u16);
     map.entries[idx].values_end = new_val_end;
 
@@ -787,16 +786,19 @@ fn should_update_header_304(entry_flags: u8, name: const u8[:]) -> bool {
 //   buf = "\r\n", cursor = 0
 //   returns: 1, cursor = 2
 inline fn consume_empty_header_terminator(buf: const u8[:], cursor: i64&) -> i32 {
-    let b = buf[cursor];
+    let cur = cursor;
+    guard cur >= 0 && cur < buf.len else { return 0; }
+    let b = buf[cur];
     if b == '\r' {
-        if cursor + 1 < buf.len && buf[cursor + 1] == '\n' {
-            cursor += 2;
+        let next_idx = cur + 1;
+        if next_idx >= 0 && next_idx < buf.len && buf[next_idx] == '\n' {
+            cursor = cur + 2;
             return 1;
         }
         return -1;
     }
     if b == '\n' {
-        cursor += 1;
+        cursor = cur + 1;
         return 1;
     }
     return 0;
