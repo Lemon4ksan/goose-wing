@@ -608,8 +608,8 @@ fn decode_json_field_val<T>(dst: T&, r: json::Reader&) {
 }
 
 fn wing_core::json_decode<T>(dst: core::Opt<T>&, r: json::Reader&) {
-    if peek_json_byte(r) == 'n' {
-        let _ = match_json_word(r, "null");
+    if http::peek_json_byte(r) == 'n' {
+        let _ = http::match_json_word(r, "null");
         dst.present = false;
         dst.value = default<T>();
         return;
