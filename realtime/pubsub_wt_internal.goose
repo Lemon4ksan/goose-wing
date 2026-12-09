@@ -447,7 +447,7 @@ fn flush_node_palette_messages(
     var sent_total: i64 = 0;
     for raw_idx, i in node.message_indices {
         guard i < eff_count else { break; }
-        if send_palette_message(tree, fd, raw_idx as i64) {
+        if send_palette_message(tree, fd, raw_idx) {
             sent_total += 1;
         }
     }

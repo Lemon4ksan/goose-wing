@@ -621,7 +621,7 @@ fn dst_udp_send(world: DstWorld&, link_id: u16, dir: DstDir, data: const u8[:]) 
     return true;
 }
 
-inline fn dst_udp_copy_payload(pkt: const DstUdpInboxItem&, dst: u8[:]) -> i64 {
+inline fn dst_udp_copy_payload(pkt: const net_internal::DstUdpInboxItem&, dst: u8[:]) -> i64 {
     let copy_len = min(pkt.payload.len, dst.len);
     if copy_len > 0 && copy_len <= dst.len && copy_len <= pkt.payload.len {
         let dst_slice = dst[0..copy_len];
