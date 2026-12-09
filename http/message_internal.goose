@@ -107,12 +107,12 @@ fn bind_json_member<T>(
                 let ok_chk = http::check_field(vp, ok_read, loc, Name, "invalid_json_field", msg);
                 field_ok = field_ok && ok_chk;
             } else {
-                json::skip(reader);
+                http::skip_json_value_strict(reader);
             }
         }
     }
     if !matched {
-        json::skip(reader);
+        http::skip_json_value_strict(reader);
     }
     return field_ok;
 }

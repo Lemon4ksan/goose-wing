@@ -184,6 +184,10 @@ inline fn advance_monotonic_for_age(cur_ts: http::CacheTimestamps&, cur_now_sec:
 // Converts a CachedEntry to an application Response, attaching calculated Age header (RFC 9111 §5.1).
 // Returns false if buffer capacities are exceeded (Invariant 13).
 fn entry_to_response(entry: const http::CachedEntry&, cur_now_sec: i64, out_resp: http::Response&) -> bool {
+    guard entry.url.len <= out_resp.effective_url.cap &&
+          entry.method.len <= out_resp.final_method.cap else {
+        return false;
+    }
     guard out_resp.effective_url.try_set(entry.url[..]) &&
           out_resp.final_method.try_set(entry.method[..]) else {
         return false;
