@@ -15,10 +15,13 @@ namespace core = wing_core;
 
 fn build_sample_json_4k<B>(out: B&) {
     out.clear();
-    let row: const u8[:] =
-        "{\"id\":42,\"service\":\"goose-wing\",\"status\":\"ok\",\"protocol\":\"http/3\",\"tags\":[\"zero-alloc\",\"bce\",\"simd\"],\"latency_us\":184,\"bytes\":4096}\n";
+    let row_a: const u8[:] =
+        "{\"id\":42,\"service\":\"goose-wing\",\"status\":\"ok\",\"protocol\":\"http/3\",";
+    let row_b: const u8[:] =
+        "\"tags\":[\"zero-alloc\",\"bce\",\"simd\"],\"latency_us\":184,\"bytes\":4096}\n";
     for _ in 28 {
-        let _ = out.try_append(row);
+        let _ = out.try_append(row_a);
+        let _ = out.try_append(row_b);
     }
 }
 

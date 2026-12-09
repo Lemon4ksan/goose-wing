@@ -156,11 +156,11 @@ fn main() {
     var port:  u16         = 8082;
     var iters: i64         = 10000;
 
-    var i: u64 = 1;
-    let argc = argv.len as u64;
+    var i: i64 = 1;
+    let argc = argv.len;
     while i < argc {
         let arg = argv[i];
-        let next_i = core::add_sat_u64(i, 1);
+        let next_i = i + 1;
         if arg == "--http-server" && next_i < argc {
             mode = "http-server";
             let p, ok = argv[next_i].parse_u32_dec();
@@ -191,7 +191,7 @@ fn main() {
                 i = next_i;
             }
         }
-        i = core::add_sat_u64(i, 1);
+        i += 1;
     }
 
     if mode == "http-server" {

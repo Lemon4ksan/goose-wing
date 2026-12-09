@@ -219,6 +219,17 @@ fn bench_http2_server_session_turn(suite: lit::BenchSuite&) {
     };
 }
 
+fn feed_qpack_encoder_stream(dec_tbl: http3::QpackTable&, enc_wire: const u8[:]) {
+    let enc_len = enc_wire.len;
+    var enc_off: i64 = 0;
+    while enc_off < enc_len {
+        let next_off, q_err =
+            http3::qpack_process_encoder_instruction(dec_tbl, enc_wire, enc_off as u64);
+        assert(q_err == http3::QpackError.None);
+        enc_off = next_off as i64;
+    }
+}
+
 fn bench_http3_qpack_encode_decode(suite: lit::BenchSuite&) {
     lit::bench(suite, "HTTP3_QPACK_Encode_Decode") { b =>
         var sec:        u8[..1024] = [];
@@ -249,16 +260,7 @@ fn bench_http3_qpack_encode_decode(suite: lit::BenchSuite&) {
             );
             assert(ok_ins);
 
-            var enc_off: u64 = 0;
-            while enc_off < (enc_wire.len as u64) {
-                let next_off, q_err = http3::qpack_process_encoder_instruction(
-                    dec_tbl,
-                    enc_wire[..],
-                    enc_off,
-                );
-                assert(q_err == http3::QpackError.None);
-                enc_off = next_off;
-            }
+            feed_qpack_encoder_stream(dec_tbl, enc_wire[..]);
 
             sec.clear();
             assert(sec.try_push(0x00) && sec.try_push(0x00));
