@@ -40,12 +40,14 @@ struct ProgrammableServerStage {
 //   s = "  GET /ping -> 200", pos = 0
 //   returns: "GET", pos = 5
 fn next_ws_token(s: const u8[:], pos: i64&) -> const u8[:] {
-    while pos < s.len && (s[pos] == ' ' || s[pos] == '\t') {
-        pos = core::add_sat_i64(pos, 1);
+    let n = s.len;
+    guard pos >= 0 && pos <= n else { return s[0..0]; }
+    while pos < n && (s[pos] == ' ' || s[pos] == '\t') {
+        pos += 1;
     }
     let start = pos;
-    while pos < s.len && s[pos] != ' ' && s[pos] != '\t' {
-        pos = core::add_sat_i64(pos, 1);
+    while pos < n && s[pos] != ' ' && s[pos] != '\t' {
+        pos += 1;
     }
     return s[start..pos];
 }
@@ -96,12 +98,14 @@ fn parse_status_spec(
 //   trimmed = "GET /old -> 302 Location=/new \"Moved\"", pos = 16
 //   advances pos = 29, sets out_rule.location = "/new"
 fn parse_route_modifiers(trimmed: const u8[:], pos: i64&, out_rule: RouteRule&) {
-    while pos < trimmed.len {
-        while pos < trimmed.len && (trimmed[pos] == ' ' || trimmed[pos] == '\t') {
-            pos = core::add_sat_i64(pos, 1);
+    let n = trimmed.len;
+    guard pos >= 0 && pos <= n else { return; }
+    while pos < n {
+        while pos < n && (trimmed[pos] == ' ' || trimmed[pos] == '\t') {
+            pos += 1;
         }
-        guard pos < trimmed.len else { break; }
-        let rem = trimmed[pos..];
+        guard pos < n else { break; }
+        let rem = trimmed[pos..n];
         if rem.starts_with_fold("location=") {
             let tok = next_ws_token(trimmed, pos);
             let _ = out_rule.location.try_set(tok[9..]);
@@ -174,20 +178,19 @@ fn parse_route_rule_line(line: const u8[:], out_rule: RouteRule&) -> bool {
 }
 
 fn load_scenario_text(text: const u8[:], stage: ProgrammableServerStage&) -> i64 {
-    var added:  i64 = 0;
-    var cursor: i64 = 0;
-    while cursor < text.len {
-        let nl = text[cursor..].index_of_byte('\n');
-        let line_end = if nl >= 0 { core::add_sat_i64(cursor, nl) } else { text.len };
-        let trimmed = text[cursor..line_end].trim_end_byte('\r').trim_lws();
+    var added: i64 = 0;
+    var tok = core::make_byte_tokenizer(text, '\n');
+    while true {
+        let line, has_more = core::token_next(tok);
+        guard has_more else { break; }
+        let trimmed = line.trim_end_byte('\r').trim_lws();
         if trimmed.len > 0 && trimmed[0] != '#' {
             var r = RouteRule { .. };
             if parse_route_rule_line(trimmed, r) {
                 guard stage.rules.try_push(r) else { break; }
-                added = core::add_sat_i64(added, 1);
+                added += 1;
             }
         }
-        cursor = core::add_sat_i64(line_end, 1);
     }
     return added;
 }
@@ -318,7 +321,7 @@ fn generate_synthetic_alphabet_bytes(total_len: i64, out: u8[>..]&) {
     while rem > 0 {
         let take = min(rem, alphabet.len);
         out.append(alphabet[..take]);
-        rem = core::sub_sat_i64(rem, take);
+        rem -= take;
     }
 }
 
@@ -678,15 +681,14 @@ fn seed_inline_cookies_to_jar(
     now_us:     i64,
 ) {
     guard cookie_hdr.len > 0 && req_url.len > 0 else { return; }
-    var pos: i64 = 0;
-    while pos < cookie_hdr.len {
-        let rel_semi = cookie_hdr[pos..].index_of_byte(';');
-        let end = if rel_semi >= 0 { core::add_sat_i64(pos, rel_semi) } else { cookie_hdr.len };
-        let pair = cookie_hdr[pos..end].trim_lws();
-        pos = core::add_sat_i64(end, 1);
+    var set_str: u8[..1024] = [];
+    var tok = core::make_byte_tokenizer(cookie_hdr, ';');
+    while true {
+        let raw_pair, has_more = core::token_next(tok);
+        guard has_more else { break; }
+        let pair = raw_pair.trim_lws();
         let key, _, has_eq = pair.split_once_byte('=');
         guard has_eq && key.len > 0 else { continue; }
-        var set_str: u8[..1024] = [];
         if set_str.try_set(pair) && set_str.try_append("; Path=/") {
             let _ = jar.set_cookie_header(req_url, set_str[..], now_us, "");
         }

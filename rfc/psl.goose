@@ -35,7 +35,7 @@ fn wing_rfc_internal::has_valid_dns_label_lengths(domain: const u8[:]) -> bool {
             guard label_len >= 1 && label_len <= 63 else { return false; }
             label_len = 0;
         } else {
-            label_len = core::add_sat_i64(label_len, 1);
+            label_len += 1;
             guard label_len <= 63 else { return false; }
         }
     }
@@ -108,14 +108,14 @@ fn wing_rfc_internal::psl_find_fallback_multi_label_suffix(
     var best_len: i64 = 0;
     var best_icann = false;
     var found = false;
-    for sfx in rfc_internal::PSL_FALLBACK_ICANN_SUFFIXES {
+    for &sfx in rfc_internal::PSL_FALLBACK_ICANN_SUFFIXES {
         if (norm == sfx || core::ends_with_dot_suffix(norm, sfx)) && sfx.len > best_len {
             best_len = sfx.len;
             best_icann = true;
             found = true;
         }
     }
-    for sfx in rfc_internal::PSL_FALLBACK_PRIVATE_SUFFIXES {
+    for &sfx in rfc_internal::PSL_FALLBACK_PRIVATE_SUFFIXES {
         if (norm == sfx || core::ends_with_dot_suffix(norm, sfx)) && sfx.len > best_len {
             best_len = sfx.len;
             best_icann = false;

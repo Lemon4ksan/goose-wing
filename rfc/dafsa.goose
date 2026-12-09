@@ -169,21 +169,21 @@ fn dafsa_consume_prefix_label(key: const u8[:], key_idx: i64&, node_pos: i64&, m
         let b = PSL_DAFSA_GRAPH[node_pos];
         if !mb_mode && b == DAFSA_KEY_MIN_CHAR {
             mb_mode = true;
-            node_pos = core::add_sat_i64(node_pos, 1);
+            node_pos += 1;
             continue;
         }
         if b < DAFSA_KEY_MIN_CHAR || b >= DAFSA_KEY_MAX_CHAR {
             return true;
         }
-        guard key_idx < key.len else {
+        guard key_idx >= 0 && key_idx < key.len else {
             return false;
         }
         let kb = key[key_idx];
         guard dafsa_is_match(kb, mb_mode, b) else {
             return false;
         }
-        key_idx = core::add_sat_i64(key_idx, 1);
-        node_pos = core::add_sat_i64(node_pos, 1);
+        key_idx += 1;
+        node_pos += 1;
     }
     return false;
 }
@@ -309,17 +309,21 @@ fn dafsa_find_public_suffix(norm: const u8[:]) -> const u8[:], bool, bool, bool 
     guard norm.len > 0 else {
         return norm[0..0], false, false, false;
     }
+    let norm_len = norm.len;
     var idx:      i64 = 0;
     var prev_dot: i64 = -1;
-    while idx < norm.len {
-        let flags, matched = dafsa_lookup_string(norm[idx..norm.len]);
+    while idx >= 0 && idx < norm_len {
+        let flags, matched = dafsa_lookup_string(norm[idx..norm_len]);
         if matched {
             let suf, is_icann, is_exc = dafsa_resolve_rule_flags(norm, idx, prev_dot, flags);
             return suf, true, is_icann, is_exc;
         }
         let next_dot = dafsa_scan_to_next_dot(norm, idx);
-        prev_dot = if idx == 0 { -1 } else { core::sub_sat_i64(idx, 1) };
-        idx = core::add_sat_i64(next_dot, 1);
+        if next_dot >= norm_len {
+            break;
+        }
+        prev_dot = if idx == 0 { -1 } else { idx - 1 };
+        idx = next_dot + 1;
     }
     return norm[0..0], false, false, false;
 }

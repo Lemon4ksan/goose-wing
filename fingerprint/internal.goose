@@ -22,7 +22,7 @@ fn count_non_grease_u16(vals: const u16[:]) -> i64 {
     var count: i64 = 0;
     for v in vals {
         if !rfc::is_grease_u16(v) {
-            count = core::add_sat_i64(count, 1);
+            count += 1;
         }
     }
     return count;
@@ -54,12 +54,12 @@ fn sort_u16(arr: u16[:]) {
     if arr.len <= 1 { return; }
     for i in 1..arr.len {
         let key = arr[i];
-        var j = core::sub_sat_i64(i, 1);
-        while j >= 0 && arr[j] > key {
-            arr[core::add_sat_i64(j, 1)] = arr[j];
-            j = core::sub_sat_i64(j, 1);
+        var j = i;
+        while j > 0 && arr[j - 1] > key {
+            arr[j] = arr[j - 1];
+            j -= 1;
         }
-        arr[core::add_sat_i64(j, 1)] = key;
+        arr[j] = key;
     }
 }
 
@@ -272,12 +272,12 @@ fn sort_cookie_indices(
     if order.len <= 1 { return; }
     for i in 1..order.len {
         let key_idx = order[i];
-        var j = core::sub_sat_i64(i, 1);
-        while j >= 0 && is_cookie_pair_less(names, values, key_idx, order[j]) {
-            order[core::add_sat_i64(j, 1)] = order[j];
-            j = core::sub_sat_i64(j, 1);
+        var j = i;
+        while j > 0 && is_cookie_pair_less(names, values, key_idx, order[j - 1]) {
+            order[j] = order[j - 1];
+            j -= 1;
         }
-        order[core::add_sat_i64(j, 1)] = key_idx;
+        order[j] = key_idx;
     }
 }
 
@@ -286,17 +286,17 @@ fn append_ja4h_language<B>(accept_lang: const u8[:], out: B&) {
         out.append("0000");
         return;
     }
-    var count: u64 = 0;
+    var count: i64 = 0;
     for b in accept_lang {
         if count == 4 || b == ',' || b == ';' { break; }
         if core::is_ascii_alphanumeric(b) {
             out.push(core::to_lower_ascii_byte(b));
-            count = core::add_sat_u64(count, 1);
+            count += 1;
         }
     }
     while count < 4 {
         out.push('0');
-        count = core::add_sat_u64(count, 1);
+        count += 1;
     }
 }
 
@@ -380,7 +380,7 @@ fn summarize_ja4h_headers(
         has_cookie:  flags.has_cookie || has_cookies,
         has_referer: flags.has_referer,
     };
-    for h in header_names {
+    for &h in header_names {
         if h.len == 0 || h[0] == ':' { continue; }
         if h.eq_ascii_fold("cookie") {
             res.has_cookie = true;
@@ -392,7 +392,7 @@ fn summarize_ja4h_headers(
         }
         if count > 0 { core::sha256_update(ctx, ","); }
         sha256_update_lower_ascii(ctx, h);
-        count = core::add_sat_i64(count, 1);
+        count += 1;
     }
     var hash12: u8[..12] = [];
     finish_hash_12_hex(ctx, count > 0, hash12);

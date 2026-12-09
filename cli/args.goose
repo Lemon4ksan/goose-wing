@@ -127,15 +127,14 @@ fn parse_header_flag(raw: const u8[:], cfg: CliConfig&) -> bool {
 }
 
 fn load_headers_from_text(content: const u8[:], cfg: CliConfig&) -> bool {
-    var cursor: i64 = 0;
-    while cursor < content.len {
-        let nl = content[cursor..].index_of_byte('\n');
-        let line_end = if nl >= 0 { core::add_sat_i64(cursor, nl) } else { content.len };
-        let trimmed = content[cursor..line_end].trim_end_byte('\r').trim_lws();
+    var tok = core::make_byte_tokenizer(content, '\n');
+    while true {
+        let line, has_more = core::token_next(tok);
+        guard has_more else { break; }
+        let trimmed = line.trim_end_byte('\r').trim_lws();
         if trimmed.len > 0 && trimmed[0] != '#' {
             guard parse_header_flag(trimmed, cfg) else { return false; }
         }
-        cursor = core::add_sat_i64(line_end, 1);
     }
     return true;
 }
@@ -183,7 +182,7 @@ fn load_secret_file(path: const u8[:], out: u8[>..]&, cfg: CliConfig&) -> bool {
 //   raw = "127.0.0.1"
 //   returns: 0x7F000001, true
 fn parse_ipv4_be_u32(raw: const u8[:]) -> u32, bool {
-    var acc: u64 = 0;
+    var acc: i64 = 0;
     var rem = raw;
     for part_idx in 4 {
         var part = rem;
@@ -197,7 +196,7 @@ fn parse_ipv4_be_u32(raw: const u8[:]) -> u32, bool {
         }
         let oct, ok = part.parse_u64_dec();
         guard ok && oct <= 255 else { return 0, false; }
-        acc = (core::shl_sat_u64(acc, 8) | oct) & 0xFFFFFFFF;
+        acc = ((acc << 8) | (oct as i64)) & 0xFFFFFFFF;
     }
     return acc as u32, rem.len == 0;
 }
@@ -370,12 +369,12 @@ fn load_data_arg(raw: const u8[:], allow_at_file: bool, cfg: CliConfig&) -> bool
 }
 
 fn append_percent_encoded_bytes<B>(src: const u8[:], out: B&) {
-    for b in src {
+    for &b in src {
         if core::is_uri_unreserved(b) {
             out.push(b);
         } else {
             out.push('%');
-            b.format_u8_hex(out, true);
+            core::format_u8_hex(b, out, true);
         }
     }
 }
@@ -423,41 +422,37 @@ fn apply_data_urlencode_arg(raw: const u8[:], cfg: CliConfig&) -> bool {
 //   returns: true, out = "dir/hello world.txt"
 fn single_percent_decode_strict<B>(raw: const u8[:], out: B&) -> bool {
     out.clear();
-    var i: i64 = 0;
-    while i < raw.len {
-        let b = raw[i];
+    var rem = raw;
+    while rem.len > 0 {
+        let b = rem[0];
         guard b != 0 else {
             out.clear();
             return false;
         }
         if b == '%' {
-            guard i + 2 < raw.len else {
+            guard rem.len >= 3 else {
                 out.clear();
                 return false;
             }
-            let hi = core::hex_digit_to_val(raw[i + 1]);
-            let lo = core::hex_digit_to_val(raw[i + 2]);
+            let hi = core::hex_digit_to_val(rem[1]);
+            let lo = core::hex_digit_to_val(rem[2]);
             guard hi >= 0 && lo >= 0 else {
                 out.clear();
                 return false;
             }
             let dec = ((hi << 4) | lo) as u8;
-            guard dec != 0 else {
+            guard dec != 0 && out.try_push(dec) else {
                 out.clear();
                 return false;
             }
-            guard out.try_push(dec) else {
-                out.clear();
-                return false;
-            }
-            i = core::add_sat_i64(i, 3);
+            rem = rem[3..];
             continue;
         }
         guard out.try_push(b) else {
             out.clear();
             return false;
         }
-        i = core::add_sat_i64(i, 1);
+        rem = rem[1..];
     }
     return true;
 }
@@ -981,7 +976,8 @@ fn parse_cli_args<S>(argv: const S[:], cfg: CliConfig&) -> bool {
         cfg.mode = CliMode.Client;
     }
 
-    while idx < argv.len {
+    let argc = argv.len;
+    while idx < argc {
         guard step_cli_arg(argv, idx, cfg) else { return false; }
     }
     return finalize_cli_config(cfg);

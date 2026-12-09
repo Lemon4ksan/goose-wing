@@ -55,13 +55,13 @@ fn lookup(
         guard e.valid && e.qtype == qtype && e.domain.len == domain.len else { continue; }
         guard e.domain[..].eq_ascii_fold(domain) else { continue; }
         guard e.ttl_sec > 0 && now_sec >= e.inserted_at_sec else { return null, CacheStatus.Expired; }
-        let elapsed = core::sub_sat_i64(now_sec, e.inserted_at_sec);
-        let ttl_i64: i64 = e.ttl_sec;
-        if elapsed < ttl_i64 {
+        let elapsed = (now_sec as u64) - (e.inserted_at_sec as u64);
+        let ttl_u64 = e.ttl_sec as u64;
+        if elapsed < ttl_u64 {
             return e, CacheStatus.Fresh;
         }
-        let total_ttl_i64 = core::add_sat_i64(ttl_i64, e.stale_ttl_sec);
-        if elapsed < total_ttl_i64 {
+        let total_ttl_u64 = ttl_u64 + (e.stale_ttl_sec as u64);
+        if elapsed < total_ttl_u64 {
             return e, CacheStatus.Stale;
         }
         return null, CacheStatus.Expired;
