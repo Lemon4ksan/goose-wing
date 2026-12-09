@@ -271,7 +271,7 @@ fn tcp_sendv_multi(fd: i64, arr: core::IoVecArray&) -> i32 {
             return if total_sent > 0 { min(total_sent, 0x7FFFFFFF) as i32 } else { sent };
         }
         arr.iovec_consume(sent);
-        total_sent += sent as i64;
+        total_sent += sent;
     }
     return min(total_sent, 0x7FFFFFFF) as i32;
 }

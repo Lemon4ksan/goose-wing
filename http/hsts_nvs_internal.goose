@@ -310,10 +310,12 @@ fn format_hsts_cache_line<B>(cache: const http::HstsCache&, entry: const http::H
     var line_buf: u8[..320] = [];
     guard line_buf.try_append(host) && line_buf.try_push('\t') else { return false; }
     entry.expiry_epoch_sec.format_i64_dec(line_buf);
+    let sub_b: u8 = if entry.include_subdomains { '1' } else { '0' };
+    let pre_b: u8 = if entry.is_preload { '1' } else { '0' };
     guard line_buf.try_push('\t') &&
-          line_buf.try_push(if entry.include_subdomains { '1' } else { '0' }) &&
+          line_buf.try_push(sub_b) &&
           line_buf.try_push('\t') &&
-          line_buf.try_push(if entry.is_preload { '1' } else { '0' }) &&
+          line_buf.try_push(pre_b) &&
           line_buf.try_push('\n') else {
         return false;
     }

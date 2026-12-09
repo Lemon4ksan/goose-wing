@@ -644,7 +644,7 @@ fn xsk_fill_ring_enqueue_burst(ring: XskRingState&, addrs: const u64[:]) -> u32 
     guard addrs.len > 0 else { return 0; }
     let eff_mask: u32 = ring.mask & 63;
     let cap:      i64 = (eff_mask as i64) + 1;
-    var used: i64 = (ring.prod_head - ring.cons_head) as i64;
+    var used: i64 = ring.prod_head - ring.cons_head;
     var prod = ring.prod_head;
     var staged: i64 = 0;
     for addr in addrs {

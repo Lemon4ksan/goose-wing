@@ -40,9 +40,8 @@ fn advance_retry_clock(session: Client&, sleep_ms: i64) {
     }
 }
 
-fn prepare_and_run_request_attempt(
+fn run_request_attempt(
     session:     Client&,
-    req:         const http::Request&,
     eff_url:     const u8[:],
     target_host: const u8[:],
     attempts:    i32,
@@ -50,10 +49,8 @@ fn prepare_and_run_request_attempt(
     final_req:   http::Request&,
     out_arena:   http::OverflowArena&,
 ) -> http::Response, http::Error {
-    zeroize_secret_request_bufs(final_req, req.is_secret_body);
-    final_req = copy(req);
-    final_req.rewindable = req.rewindable && !req.is_secret_body;
-    final_req.disallow_early_data = req.disallow_early_data || attempts > 0;
+    final_req.rewindable = final_req.rewindable && !final_req.is_secret_body;
+    final_req.disallow_early_data = final_req.disallow_early_data || attempts > 0;
     apply_app_interceptors_request(
         session.pipeline,
         final_req,
@@ -102,8 +99,12 @@ fn execute_request_with_arena(
     var final_err = http::Error { .. };
     for attempt_idx in max_attempts {
         let attempts = attempt_idx as i32;
-        let resp, err = prepare_and_run_request_attempt(
-            session, req, eff_url_buf[..], target_host, attempts, now_ns, final_req, out_arena,
+        if attempt_idx > 0 {
+            zeroize_secret_request_bufs(final_req, req.is_secret_body);
+            final_req = copy(req);
+        }
+        let resp, err = run_request_attempt(
+            session, eff_url_buf[..], target_host, attempts, now_ns, final_req, out_arena,
         );
         final_resp = copy(resp);
         final_err = err;

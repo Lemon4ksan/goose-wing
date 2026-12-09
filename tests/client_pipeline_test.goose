@@ -2481,7 +2481,8 @@ fn test_security_alerts_340_341_cache_cors_corp(t: lit::T&) {
 
         // Cross-origin request hits cache via execute_pipeline_with_stage and must be blocked by CORP
         var req_xorig = http::new_get("https://api.example.com/private");
-        req_xorig.initiator = core::origin_from_url(core::new_url("https://evil.example.net/page"));
+        let xorig_url = core::new_url("https://evil.example.net/page");
+        req_xorig.initiator = core::origin_from_url(xorig_url);
         req_xorig.has_initiator = true;
         var noop = wire::NoOpStage {};
         let hit_resp, hit_err = client::execute_pipeline_with_stage(sess, req_xorig, noop);
@@ -2498,7 +2499,8 @@ fn test_security_alerts_340_341_cache_cors_corp(t: lit::T&) {
         sub.assert_true(http::ok(warm_err2), "warm cors-data succeeds");
 
         var req_cors = http::new_get("https://api.example.com/cors-data");
-        req_cors.initiator = core::origin_from_url(core::new_url("https://app.other.test/ui"));
+        let app_u = core::new_url("https://app.other.test/ui");
+        req_cors.initiator = core::origin_from_url(app_u);
         req_cors.has_initiator = true;
         req_cors.cors_mode = true;
         let cors_resp, cors_err = client::execute_request(sess, req_cors);
@@ -2511,11 +2513,13 @@ fn test_security_alerts_340_341_cache_cors_corp(t: lit::T&) {
         client::add_mock_header(sess, "Cache-Control", "max-age=3600");
         client::add_mock_header(sess, "Access-Control-Allow-Origin", "*");
         client::add_mock_header(sess, "Cross-Origin-Resource-Policy", "cross-origin");
-        let _, warm_err3 = client::execute_request(sess, http::new_get("https://api.example.com/public-cors"));
+        let req_warm3 = http::new_get("https://api.example.com/public-cors");
+        let _, warm_err3 = client::execute_request(sess, req_warm3);
         sub.assert_true(http::ok(warm_err3), "warm public-cors succeeds");
 
         var req_pub = http::new_get("https://api.example.com/public-cors");
-        req_pub.initiator = core::origin_from_url(core::new_url("https://app.other.test/ui"));
+        let app_pub_u = core::new_url("https://app.other.test/ui");
+        req_pub.initiator = core::origin_from_url(app_pub_u);
         req_pub.has_initiator = true;
         req_pub.cors_mode = true;
         let pub_resp, pub_err = client::execute_request(sess, req_pub);
@@ -2531,7 +2535,8 @@ fn test_security_alerts_340_341_cache_cors_corp(t: lit::T&) {
         client::add_mock_header(sess, "Cross-Origin-Resource-Policy", "same-origin");
 
         // Warm target in cache from its own origin
-        let _, warm_err = client::execute_request(sess, http::new_get("https://cdn.other.test/final"));
+        let req_cdn_warm = http::new_get("https://cdn.other.test/final");
+        let _, warm_err = client::execute_request(sess, req_cdn_warm);
         sub.assert_true(http::ok(warm_err), "same-origin target warm succeeds");
 
         // Redirect from app.example.com to cached cdn.other.test/final
@@ -2539,7 +2544,8 @@ fn test_security_alerts_340_341_cache_cors_corp(t: lit::T&) {
         client::add_mock_header(sess, "Location", "https://cdn.other.test/final");
 
         let hits_before = sess.cache.total_hits;
-        let resp_hop, err_hop = client::execute_request(sess, http::new_get("https://app.example.com/go"));
+        let req_go = http::new_get("https://app.example.com/go");
+        let resp_hop, err_hop = client::execute_request(sess, req_go);
         sub.assert_eq(sess.cache.total_hits, hits_before + 1, "redirect hop hit cache");
         sub.assert_false(http::ok(err_hop), "Alert #341: redirect-hop cache hit rejects CORP same-origin");
         sub.assert_eq(err_hop.code, rfc::STATUS_FORBIDDEN, "redirect-hop CORP block returns 403");
@@ -2548,7 +2554,8 @@ fn test_security_alerts_340_341_cache_cors_corp(t: lit::T&) {
         // CORS enforcement on redirect-hop cache hit (missing ACAO)
         client::mock_route(sess, "GET", "https://cdn.other.test/cors-final", 200, "hop-secret-cors");
         client::add_mock_header(sess, "Cache-Control", "max-age=3600");
-        let _, warm_err2 = client::execute_request(sess, http::new_get("https://cdn.other.test/cors-final"));
+        let req_cors_warm = http::new_get("https://cdn.other.test/cors-final");
+        let _, warm_err2 = client::execute_request(sess, req_cors_warm);
         sub.assert_true(http::ok(warm_err2), "same-origin cors-final warm succeeds");
 
         client::mock_route(sess, "GET", "https://app.example.com/go-cors", 302, "");

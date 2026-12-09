@@ -640,7 +640,7 @@ inline fn reactor_drain_cork_wire(conn: i64, wire: const u8[:]) -> bool {
     while sent_total < wire.len {
         let sent = tcp_send(conn, wire[sent_total..]);
         if sent > 0 {
-            sent_total += sent as i64;
+            sent_total += sent;
             retries = 0;
             continue;
         }

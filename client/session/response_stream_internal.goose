@@ -452,7 +452,7 @@ fn try_pop_buffered_h2_frame(
     guard rx_buf.len >= rfc::H2_FRAME_HEADER_LEN else { return false, true; }
     let hdr, h_err = http2::parse_frame_header(rx_buf[..], 16384);
     guard h_err == rfc::H2_ERR_NO_ERROR else { return false, false; }
-    let total = rfc::H2_FRAME_HEADER_LEN + (hdr.length as i64);
+    let total = rfc::H2_FRAME_HEADER_LEN + hdr.length;
     guard total >= rfc::H2_FRAME_HEADER_LEN && rx_buf.len >= total else { return false, true; }
     guard out_pay.try_set(rx_buf[rfc::H2_FRAME_HEADER_LEN..total]) else { return false, false; }
     rx_buf.compact_wire_buffer(total);

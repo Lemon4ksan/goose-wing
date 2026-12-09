@@ -338,7 +338,7 @@ inline fn close_pooled_conn_fields(c: net::PooledConnection&) {
     c.no_new_exchanges = true;
 }
 
-inline fn evict_idle_slot(pool: net::StreamPool&, oldest_idx: i32) -> bool {
+inline fn evict_idle_slot(pool: net::StreamPool&, oldest_idx: i64) -> bool {
     guard oldest_idx >= 0 && oldest_idx < pool.conns.len else { return false; }
     let victim .= pool.conns[oldest_idx];
     group_record_closed(pool, victim.key, false);
@@ -388,7 +388,7 @@ fn evict_oldest_idle_connection(pool: net::StreamPool&, now_ns: i64) -> bool {
     for &c, idx in pool.conns {
         if !c.closed && c.active_allocations == 0 {
             if oldest_idx == -1 || c.idle_at_ns < oldest_idle_ns {
-                oldest_idx = idx as i32;
+                oldest_idx = idx;
                 oldest_idle_ns = c.idle_at_ns;
             }
         }
@@ -403,7 +403,7 @@ fn evict_oldest_idle_in_group(pool: net::StreamPool&, key: const net::PoolKey&) 
     for &c, idx in pool.conns {
         if !c.closed && c.active_allocations == 0 && c.key.pool_key_equals(key) {
             if oldest_idx == -1 || c.idle_at_ns < oldest_idle_ns {
-                oldest_idx = idx as i32;
+                oldest_idx = idx;
                 oldest_idle_ns = c.idle_at_ns;
             }
         }
@@ -433,7 +433,7 @@ fn evict_oldest_idle_for_proxy(pool: net::StreamPool&, proxy_chain: const net::P
     for &c, idx in pool.conns {
         if !c.closed && c.active_allocations == 0 && c.key.proxy_chain.proxy_chain_equals(proxy_chain) {
             if oldest_idx == -1 || c.idle_at_ns < oldest_idle_ns {
-                oldest_idx = idx as i32;
+                oldest_idx = idx;
                 oldest_idle_ns = c.idle_at_ns;
             }
         }
@@ -463,7 +463,7 @@ fn evict_oldest_idle_for_host(pool: net::StreamPool&, host: const u8[:]) -> bool
     for &c, idx in pool.conns {
         if !c.closed && c.active_allocations == 0 && c.key.origin_endpoint.host[..].eq_ascii_fold(host) {
             if oldest_idx == -1 || c.idle_at_ns < oldest_idle_ns {
-                oldest_idx = idx as i32;
+                oldest_idx = idx;
                 oldest_idle_ns = c.idle_at_ns;
             }
         }

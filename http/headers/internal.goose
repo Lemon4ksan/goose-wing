@@ -652,7 +652,7 @@ fn rebuild_inline_slots_and_chains(
             }
             var cur = first as i64;
             while cur >= 0 && cur < map.entries.len && map.entries[cur].next_idx != 0xFF {
-                cur = map.entries[cur].next_idx as i64;
+                cur = map.entries[cur].next_idx;
             }
             if cur >= 0 && cur < map.entries.len {
                 map.entries[cur].next_idx = idx_u8;
@@ -669,7 +669,7 @@ fn rebuild_inline_slots_and_chains(
             guard match_name else { continue; }
             var cur = prev_i;
             while cur >= 0 && cur < map.entries.len && map.entries[cur].next_idx != 0xFF {
-                cur = map.entries[cur].next_idx as i64;
+                cur = map.entries[cur].next_idx;
             }
             if cur >= 0 && cur < map.entries.len {
                 map.entries[cur].next_idx = idx_u8;

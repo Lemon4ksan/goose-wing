@@ -550,7 +550,7 @@ fn dict_entry_matches_request(
 ) -> bool {
     guard entry.valid && entry.ttl_sec > 0 && entry.origin[..] == origin else { return false; }
     guard now_sec >= entry.inserted_at_sec &&
-        core::sub_sat_i64(now_sec, entry.inserted_at_sec) < (entry.ttl_sec as i64) else {
+        core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
         return false;
     }
     return http::url_path_matches_pattern(url_path, entry.match_pattern[..]);

@@ -80,7 +80,7 @@ struct HstsCache {
 // Returns the hostname slice stored for `entry` inside `cache.host_arena`.
 inline fn hsts_entry_host(cache: const HstsCache&, entry: const HstsEntry&) -> const u8[:] {
     let off = entry.host_off as i64;
-    let end = off + (entry.host_len as i64);
+    let end = off + entry.host_len;
     guard off >= 0 && end >= off && end <= cache.host_arena.len else { return ""; }
     return cache.host_arena[off..end];
 }
