@@ -283,8 +283,9 @@ inline fn ensure_shared_buf_len(buf: u8[..65536]&, eff_max: i32) {
 }
 
 fn backpressure_data(bp: const net::BackPressure&) -> const u8[:] {
-    guard bp.pending_removal >= 0 && bp.pending_removal < bp.data.len else { return ""; }
-    return bp.data[bp.pending_removal..];
+    let off = bp.pending_removal;
+    guard off >= 0 && off < bp.data.len else { return ""; }
+    return bp.data[off..];
 }
 
 fn backpressure_compact(bp: net::BackPressure&) {
@@ -489,7 +490,13 @@ inline fn shift_unsent_messages(queue: net::UdpBatchQueue&, sent_count: i32, cou
         return;
     }
     for i in remaining {
-        queue.msgs[i] = queue.msgs[sent_i64 + i];
+        let src = sent_i64 + i;
+        guard i >= 0 && i < queue.msgs.len && src >= 0 && src < queue.msgs.len else {
+            queue.msgs.clear();
+            queue.count = 0;
+            return;
+        }
+        queue.msgs[i] = queue.msgs[src];
     }
     while queue.msgs.len > remaining {
         queue.msgs.pop();
@@ -543,7 +550,7 @@ fn unpack_arena_to_datagram(
     let base_off = core::mul_sat_u64(slot as u64, net::UDP_MAX_PAYLOAD_LEN as u64) as i64;
     let safe_len = min(net::UDP_MAX_PAYLOAD_LEN, max(0, pkt_len as i64));
     let end_off = core::add_sat_i64(base_off, safe_len);
-    guard base_off >= 0 && end_off <= arena.len else {
+    guard base_off >= 0 && base_off <= end_off && end_off <= arena.len else {
         return net::UdpDatagram { .. }, false;
     }
     var dgram = net::UdpDatagram {

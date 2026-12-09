@@ -113,7 +113,12 @@ inline fn compact_uring_sqe_prefix(accel: ReactorAccelRuntime&, submitted: i32) 
         return;
     }
     for i in rem {
-        accel.uring_sqe_batch[i] = accel.uring_sqe_batch[i + n];
+        let src_idx = i + n;
+        guard i >= 0 && i < accel.uring_sqe_batch.len &&
+              src_idx >= 0 && src_idx < accel.uring_sqe_batch.len else {
+            break;
+        }
+        accel.uring_sqe_batch[i] = accel.uring_sqe_batch[src_idx];
     }
     accel.uring_sqe_batch.resize(rem);
 }
@@ -176,6 +181,7 @@ fn alloc_uring_tx_buf(accel: ReactorAccelRuntime&, need_len: i64) -> i16, i64 {
         accel.tx_small_free_len > 0 &&
         accel.tx_small_free_len <= REACTOR_URING_SMALL_TX_COUNT {
         let top = (accel.tx_small_free_len as i64) - 1;
+        guard top >= 0 && top < accel.tx_small_free.len else { return -1, 0; }
         accel.tx_small_free_len = top as i32;
         let bid = accel.tx_small_free[top];
         return bid, core::shl_sat_u64(bid as u64, 12) as i64;
@@ -184,6 +190,7 @@ fn alloc_uring_tx_buf(accel: ReactorAccelRuntime&, need_len: i64) -> i16, i64 {
         accel.tx_large_free_len > 0 &&
         accel.tx_large_free_len <= REACTOR_URING_LARGE_TX_COUNT {
         let top = (accel.tx_large_free_len as i64) - 1;
+        guard top >= 0 && top < accel.tx_large_free.len else { return -1, 0; }
         accel.tx_large_free_len = top as i32;
         let bid = accel.tx_large_free[top];
         let lidx = core::sub_sat_i64(bid, REACTOR_URING_SMALL_TX_COUNT);
@@ -723,7 +730,9 @@ inline fn try_coalesce_staged_uring_tx(accel: ReactorAccelRuntime&, slot: i64, w
     let new_len = core::add_sat_i64(cur_len, wire.len);
     let dst_off = core::add_sat_i64(base_off, cur_len);
     let dst_end = core::add_sat_i64(base_off, new_len);
-    guard new_len <= buf_cap && dst_off >= 0 && dst_end <= accel.slab.len else { return false; }
+    guard new_len <= buf_cap && dst_off >= 0 && dst_off <= dst_end && dst_end <= accel.slab.len else {
+        return false;
+    }
     copy_bytes_to_slab(accel.slab[dst_off..dst_end], wire);
     accel.uring_sqe_batch[match_idx].len = new_len as u32;
     return true;
@@ -741,7 +750,7 @@ inline fn try_submit_uring_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64,
     let tx_bid, tx_off = alloc_uring_tx_buf(accel, wire.len);
     guard tx_bid >= 0 else { return false; }
     let tx_end = core::add_sat_i64(tx_off, wire.len);
-    if tx_off >= 0 && tx_end <= accel.slab.len {
+    if tx_off >= 0 && tx_off <= tx_end && tx_end <= accel.slab.len {
         copy_bytes_to_slab(accel.slab[tx_off..tx_end], wire);
         var sqe = net_internal::UringSqe { .. };
         let tok = reactor_accel_slot_token(accel, slot);

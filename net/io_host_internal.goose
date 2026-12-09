@@ -125,6 +125,7 @@ inline fn next_link_gen(cur: u16) -> u16 {
 }
 
 inline fn host_slot_link(host: const net::Host&, slot: i64) -> core::IoLink {
+    guard slot >= 0 && slot < host.links.len else { return core::IoLink { .. }; }
     return core::make_io_link(host.links[slot].owner, host.links[slot].gen, slot as u32);
 }
 
@@ -261,10 +262,11 @@ fn make_host_accel_slab(cfg: const TransportDriverConfig&) -> u8[>..] {
 fn alloc_host_slot(host: net::Host&, owner: u16, tag: u64, kind: LinkKind) -> i64 {
     var slot: i64 = -1;
     var gen:  u16 = 1;
-    if host.free_link_head >= 0 && host.free_link_head < host.links.len {
-        slot = host.free_link_head;
-        host.free_link_head = host.links[slot].next_free;
-        gen = host.links[slot].gen;
+    let free_slot = host.free_link_head;
+    if free_slot >= 0 && free_slot < host.links.len {
+        slot = free_slot;
+        host.free_link_head = host.links[free_slot].next_free;
+        gen = host.links[free_slot].gen;
         if gen == 0 {
             gen = 1;
         }
@@ -359,42 +361,47 @@ inline fn cancel_uring_op_tag(uring_fd: i64, op: u64, gen: u16, slot: i64) {
 }
 
 inline fn sync_uring_rx_interest(host: net::Host&, slot: i64, fd: i32, gen: u16, want_r: bool) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     if want_r && !host.links[slot].rx_armed && !host.links[slot].rx_canceling {
         var sqe = UringSqe { .. };
         uring_prep_sqe_recv_multishot(
             sqe, fd, HOST_URING_PBUF_BGID, host_uring_tag(HOST_URING_OP_RECV, gen, slot),
         );
         var b: UringSqe[1] = [sqe];
-        if uring_submit_sqes(host.uring_fd, b[..]) > 0 {
+        if uring_submit_sqes(host.uring_fd, b[..]) > 0 && slot >= 0 && slot < host.links.len {
             host.links[slot].rx_armed = true;
         }
         return;
     }
     if !want_r && host.links[slot].rx_armed && !host.links[slot].rx_canceling {
         cancel_uring_op_tag(host.uring_fd, HOST_URING_OP_RECV, gen, slot);
+        guard slot >= 0 && slot < host.links.len else { return; }
         host.links[slot].rx_canceling = true;
     }
 }
 
 inline fn sync_uring_tx_interest(host: net::Host&, slot: i64, fd: i32, gen: u16, want_w: bool) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     let can_arm_w = want_w && !host.links[slot].poll_w_armed && !host.links[slot].poll_w_canceling &&
         !host.links[slot].tx_inflight && !host.links[slot].tx_notif_pending;
     if can_arm_w {
         var sqe = UringSqe { .. };
         uring_prep_poll_add(sqe, fd, 4, host_uring_tag(HOST_URING_OP_POLL_W, gen, slot));
         var b: UringSqe[1] = [sqe];
-        if uring_submit_sqes(host.uring_fd, b[..]) > 0 {
+        if uring_submit_sqes(host.uring_fd, b[..]) > 0 && slot >= 0 && slot < host.links.len {
             host.links[slot].poll_w_armed = true;
         }
         return;
     }
     if !want_w && host.links[slot].poll_w_armed && !host.links[slot].poll_w_canceling {
         cancel_uring_op_tag(host.uring_fd, HOST_URING_OP_POLL_W, gen, slot);
+        guard slot >= 0 && slot < host.links.len else { return; }
         host.links[slot].poll_w_canceling = true;
     }
 }
 
 fn sync_uring_slot_interest(host: net::Host&, slot: i64, new_mask: u32) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     let gen = host.links[slot].gen;
     let fd = host.links[slot].fd as i32;
     let old_mask = host.links[slot].epoll_mask;
@@ -454,6 +461,7 @@ fn select_epoll_shard(host: net::Host&) -> i64 {
 }
 
 inline fn remove_slot_from_epoll_shard(host: net::Host&, slot: i64, fd: i64) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     let sh: i64 = host.links[slot].epfd_shard;
     if sh >= 0 && sh < host.epfd_shards.len && host.epfd_shards[sh].fd >= 0 {
         if fd > 0 {
@@ -477,7 +485,7 @@ fn sync_epoll_slot_interest(
     old_mask: u32,
     new_mask: u32,
 ) {
-    guard host.epfd >= 0 else { return; }
+    guard host.epfd >= 0 && slot >= 0 && slot < host.links.len else { return; }
     let want_epfd = (new_mask != 0) ||
         (host.links[slot].state == LinkSlotState.Open && !host.links[slot].eof_received);
     if !want_epfd {
@@ -490,7 +498,7 @@ fn sync_epoll_slot_interest(
     let udata = host_slot_link(host, slot).raw;
     if !host.links[slot].in_epfd {
         let sh = select_epoll_shard(host);
-        guard sh >= 0 else { return; }
+        guard sh >= 0 && sh < host.epfd_shards.len && slot >= 0 && slot < host.links.len else { return; }
         if net::epoll_add(host.epfd_shards[sh].fd, fd, new_mask, udata) {
             host.links[slot].in_epfd = true;
             host.links[slot].epfd_shard = sh as i16;
@@ -535,6 +543,7 @@ inline fn host_slot_has_inflight_ops(s: const IoLinkSlot&) -> bool {
 }
 
 inline fn cancel_closing_uring_ops(host: net::Host&, slot: i64) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     let gen = host.links[slot].gen;
     if host.links[slot].tx_inflight || host.links[slot].tx_notif_pending {
         cancel_uring_op_tag(host.uring_fd, HOST_URING_OP_SEND, gen, slot);
@@ -567,11 +576,14 @@ fn release_os_link_resources(host: net::Host&, slot: i64, was_listening: bool) {
     }
     if fd > 0 {
         net::tcp_close(fd);
-        host.links[slot].fd = -1;
+        if slot >= 0 && slot < host.links.len {
+            host.links[slot].fd = -1;
+        }
     }
 }
 
 inline fn virt_link_insert(host: net::Host&, slot: i64) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     let head = host.virt_head;
     host.links[slot].virt_prev = -1;
     host.links[slot].virt_next = head;
@@ -582,6 +594,7 @@ inline fn virt_link_insert(host: net::Host&, slot: i64) {
 }
 
 inline fn virt_link_remove(host: net::Host&, slot: i64) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     let prev = host.links[slot].virt_prev;
     let next = host.links[slot].virt_next;
     if prev >= 0 && prev < host.links.len {
@@ -597,6 +610,7 @@ inline fn virt_link_remove(host: net::Host&, slot: i64) {
 }
 
 inline fn finalize_host_slot(host: net::Host&, slot: i64) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     let next_gen = next_link_gen(host.links[slot].gen);
     host.links[slot] = IoLinkSlot {
         next_free: host.free_link_head,
@@ -631,6 +645,7 @@ fn release_host_slot(host: net::Host&, slot: i64) {
         host.links[slot].tx_pending_len = 0;
         host.links[slot].tx_sent_off = 0;
         release_os_link_resources(host, slot, was_listening);
+        guard slot >= 0 && slot < host.links.len else { return; }
         let needs_quarantine = (host.uring_fd >= 0 || host.links[slot].is_rio) &&
             host_slot_has_inflight_ops(host.links[slot]);
         if !needs_quarantine {
@@ -661,12 +676,15 @@ inline fn post_rio_slot_recv(host: net::Host&, slot: i64) -> bool {
 }
 
 fn rearm_uring_partial_tx(host: net::Host&, slot: i64) -> i32 {
+    guard slot >= 0 && slot < host.links.len else { return -1; }
     let rem = host.links[slot].tx_pending_len as i64;
     guard rem > 0 else { return 1; }
     let tx_base = host_rio_tx_offset(slot) as i64;
     let tx_start = core::add_sat_i64(tx_base, host.links[slot].tx_sent_off);
     let tx_end = core::add_sat_i64(tx_start, rem);
-    guard tx_start >= 0 && tx_end <= host.accel_slab.len && host.uring_fd >= 0 else { return -1; }
+    guard tx_start >= 0 && tx_start <= tx_end && tx_end <= host.accel_slab.len && host.uring_fd >= 0 else {
+        return -1;
+    }
     var sqe = UringSqe { .. };
     let tx_tag = host_uring_tag(HOST_URING_OP_SEND, host.links[slot].gen, slot);
     uring_prep_send_slice(sqe, host.links[slot].fd as i32, host.accel_slab[tx_start..tx_end], tx_tag);
@@ -691,7 +709,8 @@ fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, co
     let tx_off_u32 = host_rio_tx_offset(slot);
     let tx_off = tx_off_u32 as i64;
     let tx_end = core::add_sat_i64(tx_off, chunk_len);
-    guard tx_off >= 0 && tx_end <= host.accel_slab.len && chunk_len <= data.len else {
+    guard tx_off >= 0 && tx_off <= tx_end && tx_end <= host.accel_slab.len &&
+          chunk_len >= 0 && chunk_len <= data.len else {
         return 0, core::IoError.BufferFull;
     }
     host.accel_slab[tx_off..tx_end].copy_from(data[..chunk_len]);
@@ -724,28 +743,31 @@ fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, co
 }
 
 inline fn is_virtual_slot_ready(host: const net::Host&, slot: i64) -> bool {
-    guard host.links[slot].in_use && host.links[slot].kind == LinkKind.Virtual else { return false; }
-    let pidx = host.links[slot].virtual_pair;
-    guard pidx >= 0 && pidx < net::MAX_VIRTUAL_PIPES else { return false; }
+    guard slot >= 0 && slot < host.links.len else { return false; }
+    let s .= host.links[slot];
+    guard s.in_use && s.kind == LinkKind.Virtual else { return false; }
+    let pidx = s.virtual_pair as i64;
+    guard pidx >= 0 && pidx < net::g_virtual_pipes.len else { return false; }
+    let vp .= net::g_virtual_pipes[pidx];
     var rx_len:   i64 = 0;
     var tx_avail: i64 = 0;
     var peer_shut = false;
     var peer_rst = false;
-    if host.links[slot].is_b_end {
-        rx_len = net::g_virtual_pipes[pidx].a_to_b.count;
-        tx_avail = core::available(net::g_virtual_pipes[pidx].b_to_a);
-        peer_shut = net::g_virtual_pipes[pidx].closed_a;
-        peer_rst = net::g_virtual_pipes[pidx].rst_a;
+    if s.is_b_end {
+        rx_len = vp.a_to_b.count;
+        tx_avail = core::available(vp.b_to_a);
+        peer_shut = vp.closed_a;
+        peer_rst = vp.rst_a;
     } else {
-        rx_len = net::g_virtual_pipes[pidx].b_to_a.count;
-        tx_avail = core::available(net::g_virtual_pipes[pidx].a_to_b);
-        peer_shut = net::g_virtual_pipes[pidx].closed_b;
-        peer_rst = net::g_virtual_pipes[pidx].rst_b;
+        rx_len = vp.b_to_a.count;
+        tx_avail = core::available(vp.a_to_b);
+        peer_shut = vp.closed_b;
+        peer_rst = vp.rst_b;
     }
-    if !host.links[slot].rx_paused && (rx_len > 0 || peer_rst || (peer_shut && !host.links[slot].virtual_eof_sent)) {
+    if !s.rx_paused && (rx_len > 0 || peer_rst || (peer_shut && !s.virtual_eof_sent)) {
         return true;
     }
-    return host.links[slot].want_write && tx_avail > 0;
+    return s.want_write && tx_avail > 0;
 }
 
 inline fn has_pending_virtual_work(host: const net::Host&) -> bool {

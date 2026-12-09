@@ -171,7 +171,8 @@ fn dpdk_init_port(dev: DpdkDevice&, cfg: const DpdkPortConfig&) -> i32 {
         );
         guard rc == 0 else { return rc; }
     }
-    guard ensure_dpdk_lb_port(pid) && pid >= 0 && pid < g_dpdk_lb_ports.len else { return -1; }
+    guard ensure_dpdk_lb_port(pid) else { return -1; }
+    guard pid >= 0 && pid < g_dpdk_lb_ports.len else { return -1; }
     g_dpdk_lb_ports[pid] = DpdkLoopbackPort {
         rx_queues:    cfg.rx_queues,
         tx_queues:    cfg.tx_queues,

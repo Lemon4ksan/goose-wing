@@ -635,7 +635,7 @@ fn dst_udp_recv(world: DstWorld&, link_id: u16, dir: DstDir, dst: u8[:]) -> i32,
     let src_ip4 = world.udp_inbox[match_idx].src_ip4;
     let src_port = world.udp_inbox[match_idx].src_port;
     let copy_len = min(world.udp_inbox[match_idx].payload.len, dst.len);
-    if copy_len > 0 {
+    if copy_len > 0 && copy_len <= dst.len && copy_len <= world.udp_inbox[match_idx].payload.len {
         dst[..copy_len].copy_from(world.udp_inbox[match_idx].payload[..copy_len]);
     }
     let last = world.udp_inbox.len - 1;

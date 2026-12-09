@@ -63,6 +63,7 @@ fn new_host(driver_cfg: const net_internal::TransportDriverConfig&) -> Host {
 fn close_host(host: Host&) {
     guard host.is_open else { return; }
     for i in host.links.len {
+        guard i >= 0 && i < host.links.len else { break; }
         if host.links[i].in_use {
             net_internal::release_host_slot(host, i);
         }
@@ -275,6 +276,7 @@ fn link_send(host: Host&, link: core::IoLink, data: const u8[:]) -> i32, core::I
     let rc = tcp_send(host.links[slot].fd, data);
     let n, err = core::translate_send_result(rc, data.len);
     if err == core::IoError.WouldBlock || err == core::IoError.ShortWrite {
+        guard slot >= 0 && slot < host.links.len else { return n, err; }
         host.links[slot].want_write = true;
         net_internal::sync_slot_interest(host, slot);
     }
@@ -360,9 +362,10 @@ fn link_add_timer(
         }
     }
     var idx: i64 = -1;
-    if host.free_timer_head >= 0 && host.free_timer_head < host.timers.len {
-        idx = host.free_timer_head;
-        host.free_timer_head = host.timers[idx].next_free;
+    let free_head = host.free_timer_head;
+    if free_head >= 0 && free_head < host.timers.len {
+        idx = free_head;
+        host.free_timer_head = host.timers[free_head].next_free;
     } else {
         idx = host.timers.len;
         guard host.timers.try_push(net_internal::HostTimer { .. }) else { return false; }

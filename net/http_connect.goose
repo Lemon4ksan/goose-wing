@@ -96,7 +96,9 @@ fn verify_connect_tunnel_response(
         block_end = end_pos;
         // RFC 9110 Section 15.2: Informational 1xx - skip interim 1xx (excluding 101) before final status
         if code >= 100 && code < 200 && code != 101 {
-            cur = cur[block_end..];
+            let cut = block_end;
+            guard cut >= 0 && cut <= cur.len else { return ConnectTunnelError.MalformedHeaders; }
+            cur = cur[cut..];
             guard cur.len > 0 else { return ConnectTunnelError.MalformedHeaders; }
             continue;
         }

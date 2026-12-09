@@ -105,7 +105,9 @@ fn decode_udp_transport_tail(
     is_ipv6: bool,
     out_pkt: L2ParsedUdpFrame&,
 ) -> bool {
-    guard l4_off >= 0 && core::add_sat_i64(l4_off, UDP_HDR_LEN) <= ip_end && ip_end <= frame.len else {
+    guard l4_off >= 0 && l4_off <= ip_end &&
+          core::add_sat_i64(l4_off, UDP_HDR_LEN) <= ip_end &&
+          ip_end <= frame.len else {
         return false;
     }
     var cur = core::cursor_from(frame[l4_off..ip_end]);
@@ -117,7 +119,7 @@ fn decode_udp_transport_tail(
         return false;
     }
     let udp_end = core::add_sat_i64(l4_off, udp_len);
-    guard udp_end <= ip_end else { return false; }
+    guard l4_off >= 0 && l4_off <= udp_end && udp_end <= ip_end && udp_end <= frame.len else { return false; }
     out_pkt.src.is_ipv6 = is_ipv6;
     out_pkt.dst.is_ipv6 = is_ipv6;
     out_pkt.src.port = sport;
@@ -159,7 +161,9 @@ fn decode_ipv4_udp_body(frame: const u8[:], out_pkt: L2ParsedUdpFrame&) -> bool 
     guard (flags_frag & IPV4_FRAG_MASK) == 0 else { return false; }
     let ip_end = core::add_sat_i64(ETH_HDR_LEN, total_len);
     let l4_off = core::add_sat_i64(ETH_HDR_LEN, ihl_bytes);
-    guard l4_off <= ip_end && ip_end <= frame.len else { return false; }
+    guard ETH_HDR_LEN <= l4_off && l4_off <= ip_end && ip_end <= frame.len && l4_off <= frame.len else {
+        return false;
+    }
     guard fold_internet_checksum(sum_be16_slice(0, frame[ETH_HDR_LEN..l4_off])) == 0 else {
         return false;
     }
@@ -204,7 +208,8 @@ fn decode_ipv6_udp_body(frame: const u8[:], out_pkt: L2ParsedUdpFrame&) -> bool 
 //   returns: parsed (payload_offset = 42, payload_len = 9), ok = true
 fn decode_l2_udp_frame(frame: const u8[:]) -> L2ParsedUdpFrame, bool {
     var out_pkt = L2ParsedUdpFrame { .. };
-    guard frame.len >= core::add_sat_i64(ETH_HDR_LEN, core::add_sat_i64(IPV4_MIN_HDR_LEN, UDP_HDR_LEN)) else {
+    guard frame.len >= core::add_sat_i64(ETH_HDR_LEN, core::add_sat_i64(IPV4_MIN_HDR_LEN, UDP_HDR_LEN)) &&
+          ETH_HDR_LEN <= frame.len else {
         return L2ParsedUdpFrame { .. }, false;
     }
     var cur = core::cursor_from(frame[..ETH_HDR_LEN]);

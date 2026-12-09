@@ -175,6 +175,7 @@ inline fn xsk_trim_umem_tail() {
         trimmed = false;
         let cur_len = g_xsk_lb.umem.len as u64;
         for k in g_xsk_lb.free_runs.len {
+            guard k >= 0 && k < g_xsk_lb.free_runs.len else { break; }
             let r = g_xsk_lb.free_runs[k];
             if r.off <= cur_len && r.cap == (cur_len - r.off) {
                 g_xsk_lb.umem.resize(r.off as i64);
@@ -199,18 +200,23 @@ fn xsk_lb_free_umem(off: u64, cap: u64) {
             right_idx = k;
         }
     }
-    if left_idx >= 0 && right_idx >= 0 {
-        let r_cap = g_xsk_lb.free_runs[right_idx].cap;
-        g_xsk_lb.free_runs[left_idx].cap = core::add_sat_u64(
-            core::add_sat_u64(g_xsk_lb.free_runs[left_idx].cap, cap),
+    let l = left_idx;
+    let r = right_idx;
+    if l >= 0 && r >= 0 {
+        guard l >= 0 && l < g_xsk_lb.free_runs.len && r >= 0 && r < g_xsk_lb.free_runs.len else { return; }
+        let r_cap = g_xsk_lb.free_runs[r].cap;
+        g_xsk_lb.free_runs[l].cap = core::add_sat_u64(
+            core::add_sat_u64(g_xsk_lb.free_runs[l].cap, cap),
             r_cap,
         );
-        xsk_remove_free_run(right_idx);
-    } else if left_idx >= 0 {
-        g_xsk_lb.free_runs[left_idx].cap = core::add_sat_u64(g_xsk_lb.free_runs[left_idx].cap, cap);
-    } else if right_idx >= 0 {
-        g_xsk_lb.free_runs[right_idx].off = off;
-        g_xsk_lb.free_runs[right_idx].cap = core::add_sat_u64(g_xsk_lb.free_runs[right_idx].cap, cap);
+        xsk_remove_free_run(r);
+    } else if l >= 0 {
+        guard l >= 0 && l < g_xsk_lb.free_runs.len else { return; }
+        g_xsk_lb.free_runs[l].cap = core::add_sat_u64(g_xsk_lb.free_runs[l].cap, cap);
+    } else if r >= 0 {
+        guard r >= 0 && r < g_xsk_lb.free_runs.len else { return; }
+        g_xsk_lb.free_runs[r].off = off;
+        g_xsk_lb.free_runs[r].cap = core::add_sat_u64(g_xsk_lb.free_runs[r].cap, cap);
     } else {
         let _ = g_xsk_lb.free_runs.try_push(XskUmemRun { off: off, cap: cap });
     }
@@ -220,6 +226,7 @@ fn xsk_lb_free_umem(off: u64, cap: u64) {
 fn xsk_lb_alloc_umem(need: i64) -> u64 {
     let need_u64 = need as u64;
     for k in g_xsk_lb.free_runs.len {
+        guard k >= 0 && k < g_xsk_lb.free_runs.len else { break; }
         guard g_xsk_lb.free_runs[k].cap >= need_u64 else { continue; }
         let base_off = g_xsk_lb.free_runs[k].off;
         if g_xsk_lb.free_runs[k].cap > need_u64 {
@@ -231,7 +238,9 @@ fn xsk_lb_alloc_umem(need: i64) -> u64 {
         let base_i = base_off as i64;
         if base_i >= 0 && need > 0 && base_i + need <= g_xsk_lb.umem.len {
             for i in need {
-                g_xsk_lb.umem[base_i + i] = 0;
+                let u_idx = base_i + i;
+                guard u_idx >= 0 && u_idx < g_xsk_lb.umem.len else { break; }
+                g_xsk_lb.umem[u_idx] = 0;
             }
         }
         return base_off;
@@ -475,6 +484,7 @@ fn af_xdp_complete_pop(sock: const AfXdpSocket&) -> u64, bool {
 }
 
 inline fn xsk_lb_close_slot(lb_idx: i64) {
+    guard lb_idx >= 0 && lb_idx < g_xsk_lb.slots.len else { return; }
     let old_off = g_xsk_lb.slots[lb_idx].umem_off;
     let old_len = g_xsk_lb.slots[lb_idx].umem_len;
     let next_gen = xsk_next_lb_gen(g_xsk_lb.slots[lb_idx].gen);
@@ -524,11 +534,13 @@ fn af_xdp_open_loopback(num_frames: u32 = 64, frame_size: u32 = 2048) -> AfXdpSo
             break;
         }
     }
-    guard slot_idx >= 0 else { return new_af_xdp_socket(), false; }
-    let gen = xsk_next_lb_gen(g_xsk_lb.slots[slot_idx].gen);
+    let sidx = slot_idx;
+    guard sidx >= 0 && sidx < g_xsk_lb.slots.len else { return new_af_xdp_socket(), false; }
+    let gen = xsk_next_lb_gen(g_xsk_lb.slots[sidx].gen);
     let total_bytes = (num_frames as i64) * frame_size;
     let base_off = xsk_lb_alloc_umem(total_bytes);
-    g_xsk_lb.slots[slot_idx] = XskLoopbackSlot {
+    guard sidx >= 0 && sidx < g_xsk_lb.slots.len else { return new_af_xdp_socket(), false; }
+    g_xsk_lb.slots[sidx] = XskLoopbackSlot {
         active:     true,
         gen:        gen,
         umem_off:   base_off,
@@ -536,7 +548,7 @@ fn af_xdp_open_loopback(num_frames: u32 = 64, frame_size: u32 = 2048) -> AfXdpSo
         chunk_size: frame_size,
         ..
     };
-    let encoded_fd = XSK_LOOPBACK_FD_BASE | ((gen as i64) << XSK_LOOPBACK_GEN_SHIFT) | slot_idx;
+    let encoded_fd = XSK_LOOPBACK_FD_BASE | ((gen as i64) << XSK_LOOPBACK_GEN_SHIFT) | sidx;
     return AfXdpSocket {
         fd:       encoded_fd,
         ifindex:  0,
@@ -599,7 +611,7 @@ fn af_xdp_umem_read(
         }
         let start = core::add_sat_u64(s.umem_off, addr) as i64;
         let end = core::add_sat_i64(start, frame_len);
-        guard start >= 0 && end <= g_xsk_lb.umem.len else { return false; }
+        guard start >= 0 && start <= end && end <= g_xsk_lb.umem.len else { return false; }
         return out_frame.try_append(g_xsk_lb.umem[start..end]);
     }
     guard xsk_native_is_valid(sock.fd, sock.gen) else { return false; }

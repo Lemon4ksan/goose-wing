@@ -65,10 +65,10 @@ fn new_event_loop(driver_cfg: const net_internal::TransportDriverConfig&) -> Eve
 
 fn close_event_loop(ev_loop: EventLoop&) {
     close_poller(ev_loop.poller);
-    for i in ev_loop.buffers.len {
-        ev_loop.buffers[i].in_use = false;
-        ev_loop.buffers[i].read_buf.clear();
-        ev_loop.buffers[i].write_buf.clear();
+    for &buf in ev_loop.buffers {
+        buf.in_use = false;
+        buf.read_buf.clear();
+        buf.write_buf.clear();
     }
     ev_loop.deferred_count = 0;
     for &dt in ev_loop.deferred_tasks {
@@ -100,15 +100,15 @@ fn bind_connection(
     var committed = false;
     defer if !committed { deregister_socket(ev_loop.poller, fd); };
 
-    for i in ev_loop.buffers.len {
-        if !ev_loop.buffers[i].in_use {
-            ev_loop.buffers[i].fd = fd;
-            ev_loop.buffers[i].tag = tag;
-            ev_loop.buffers[i].read_buf.clear();
-            ev_loop.buffers[i].write_buf.clear();
-            ev_loop.buffers[i].write_offset = 0;
-            ev_loop.buffers[i].closed = false;
-            ev_loop.buffers[i].in_use = true;
+    for &buf in ev_loop.buffers {
+        if !buf.in_use {
+            buf.fd = fd;
+            buf.tag = tag;
+            buf.read_buf.clear();
+            buf.write_buf.clear();
+            buf.write_offset = 0;
+            buf.closed = false;
+            buf.in_use = true;
             committed = true;
             return true;
         }
@@ -122,9 +122,11 @@ fn unbind_connection(ev_loop: EventLoop&, tag: u64) -> bool {
     if b_idx >= 0 && b_idx < ev_loop.buffers.len {
         let fd = ev_loop.buffers[b_idx].fd;
         deregister_socket(ev_loop.poller, fd);
-        ev_loop.buffers[b_idx].in_use = false;
-        ev_loop.buffers[b_idx].read_buf.clear();
-        ev_loop.buffers[b_idx].write_buf.clear();
+        guard b_idx >= 0 && b_idx < ev_loop.buffers.len else { return false; }
+        let buf .= ev_loop.buffers[b_idx];
+        buf.in_use = false;
+        buf.read_buf.clear();
+        buf.write_buf.clear();
         return true;
     }
     return false;
@@ -163,16 +165,17 @@ fn feed_read(ev_loop: EventLoop&, tag: u64, data: const u8[:]) -> bool {
 fn consume_read<B>(ev_loop: EventLoop&, tag: u64, out: B&) -> i64 {
     let b_idx = find_connection_buffer(ev_loop, tag);
     guard b_idx >= 0 && b_idx < ev_loop.buffers.len else { return 0; }
-    let avail = ev_loop.buffers[b_idx].read_buf.len;
+    let buf .= ev_loop.buffers[b_idx];
+    let avail = buf.read_buf.len;
     let space = max(0, core::sub_sat_i64(out.cap, out.len));
     let to_copy = min(avail, space);
-    if to_copy > 0 && to_copy <= ev_loop.buffers[b_idx].read_buf.len {
-        out.append(ev_loop.buffers[b_idx].read_buf[..to_copy]);
-        ev_loop.buffers[b_idx].read_buf.compact_wire_buffer(to_copy);
+    if to_copy > 0 && to_copy <= buf.read_buf.len {
+        out.append(buf.read_buf[..to_copy]);
+        buf.read_buf.compact_wire_buffer(to_copy);
     }
 
-    let remaining = ev_loop.buffers[b_idx].read_buf.len;
-    let fd = ev_loop.buffers[b_idx].fd;
+    let remaining = buf.read_buf.len;
+    let fd = buf.fd;
     let r_idx = find_registration(ev_loop.poller, fd);
     if r_idx >= 0 && r_idx < ev_loop.poller.registrations.len {
         if remaining == 0 {
@@ -204,7 +207,7 @@ inline fn flush_ready_write_connection(ev_loop: EventLoop&, tag: u64) {
     let flushed = net_internal::flush_socket_writes(
         ev_loop.buffers[b_idx].fd, ev_loop.buffers[b_idx].write_buf,
     );
-    if flushed < 0 {
+    if flushed < 0 && b_idx >= 0 && b_idx < ev_loop.buffers.len {
         ev_loop.buffers[b_idx].closed = true;
     }
 }
@@ -223,7 +226,7 @@ fn run_loop_once<HandlerFn: fn(u64, const core::PollReadyEvent&, EventLoop&)>(
     let count = poll_events(ev_loop.poller, timeout_ms, now_ns, events);
 
     for i in events.len {
-        guard ev_loop.state != LoopState.Stopped else { break; }
+        guard ev_loop.state != LoopState.Stopped && i >= 0 && i < events.len else { break; }
         let ev = events[i];
         if (ev.events & core::POLL_WRITE) != 0 {
             flush_ready_write_connection(ev_loop, ev.tag);
@@ -313,10 +316,8 @@ fn poll_events(
 // Defers execution of a task to the event loop thread (uWebSockets / uSockets loop->defer pattern)
 fn defer_task(ev_loop: EventLoop&, tag: u64, user_data: u64, task_id: u32 = 0) -> bool {
     guard ev_loop.state != LoopState.Stopped else { return false; }
-    guard ev_loop.deferred_count >= 0 && ev_loop.deferred_count < ev_loop.deferred_tasks.len else {
-        return false;
-    }
     let idx = ev_loop.deferred_count;
+    guard idx >= 0 && idx < ev_loop.deferred_tasks.len else { return false; }
     ev_loop.deferred_tasks[idx].tag = tag;
     ev_loop.deferred_tasks[idx].user_data = user_data;
     ev_loop.deferred_tasks[idx].task_id = task_id;
@@ -363,6 +364,10 @@ fn drain_deferred_tasks<TaskFn: fn(u64, u64, u32, EventLoop&)>(ev_loop: EventLoo
         }
         for i in added {
             let src_idx = count + i;
+            guard i >= 0 && i < ev_loop.deferred_tasks.len &&
+                  src_idx >= 0 && src_idx < ev_loop.deferred_tasks.len else {
+                break;
+            }
             ev_loop.deferred_tasks[i] = ev_loop.deferred_tasks[src_idx];
             ev_loop.deferred_tasks[src_idx].in_use = false;
         }
