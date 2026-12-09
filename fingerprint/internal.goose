@@ -266,15 +266,16 @@ fn is_cookie_pair_less(
     if name_a != name_b {
         return is_bytes_less(name_a, name_b);
     }
-    var val_a: const u8[:] = "";
-    var val_b: const u8[:] = "";
+    if a_idx >= 0 && a_idx < values.len && b_idx >= 0 && b_idx < values.len {
+        return is_bytes_less(values[a_idx], values[b_idx]);
+    }
     if a_idx >= 0 && a_idx < values.len {
-        val_a = values[a_idx];
+        return is_bytes_less(values[a_idx], "");
     }
     if b_idx >= 0 && b_idx < values.len {
-        val_b = values[b_idx];
+        return is_bytes_less("", values[b_idx]);
     }
-    return is_bytes_less(val_a, val_b);
+    return false;
 }
 
 fn sort_cookie_indices(

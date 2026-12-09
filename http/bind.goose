@@ -124,10 +124,9 @@ fn param_by_name(
     name:     const u8[:],
     req_path: const u8[:],
 ) -> const u8[:], bool {
-    let limit = min(params.len, params.spans.len);
-    for idx in limit {
-        guard idx >= 0 && idx < params.spans.len else { break; }
-        if params.spans[idx].name[..] == name {
+    for &sp, idx in params.spans {
+        guard idx < params.len else { break; }
+        if sp.name[..] == name {
             return params.param_val(idx, req_path), true;
         }
     }

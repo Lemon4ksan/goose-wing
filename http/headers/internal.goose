@@ -245,12 +245,12 @@ fn parse_single_overflow_header_line(
 ) -> http::HeaderParseError {
     is_dup_cl = 0;
     let colon_pos = line.index_of_byte(':');
-    guard colon_pos > 0 else {
+    guard colon_pos > 0 && colon_pos < line.len else {
         map.valid = false;
         return http::HeaderParseError.InvalidHeaderName;
     }
 
-    let raw_name = line[..colon_pos];
+    let raw_name = line[0..colon_pos];
     if raw_name.len > 0 && (raw_name[raw_name.len - 1] == ' ' || raw_name[raw_name.len - 1] == '\t') {
         map.valid = false;
         return http::HeaderParseError.InvalidHeaderName;
@@ -260,7 +260,12 @@ fn parse_single_overflow_header_line(
         return http::HeaderParseError.InvalidHeaderName;
     }
 
-    let raw_val = line[colon_pos + 1..];
+    let val_start = colon_pos + 1;
+    guard val_start >= 0 && val_start <= line.len else {
+        map.valid = false;
+        return http::HeaderParseError.InvalidHeaderValue;
+    }
+    let raw_val = line[val_start..];
     let trimmed_start = raw_val.trim_lws_start();
     let lws_lead = raw_val.len - trimmed_start.len;
     let val_trimmed = trimmed_start.trim_lws_end();
@@ -380,33 +385,29 @@ fn parse_overflow_headers_loop(
     let buf_len = active_buf.len;
     var is_first_header = true;
     var prev_was_dup_cl = false;
+    var finished = false;
+    defer if !finished { map.valid = false; };
 
     while cursor < buf_len {
-        if active_buf[cursor] == '\r' {
-            if cursor + 1 < buf_len && active_buf[cursor + 1] == '\n' {
+        let pos = cursor;
+        guard pos >= 0 && pos < active_buf.len else { break; }
+        let b0 = active_buf[pos];
+        if b0 == '\r' || b0 == '\n' {
+            let next_pos = pos + 1;
+            if b0 == '\r' && next_pos >= 0 && next_pos < active_buf.len && active_buf[next_pos] == '\n' {
                 cursor += 2;
                 break;
             }
-            map.valid = false;
+            if b0 == '\n' { cursor += 1; break; }
             return http::HeaderParseError.InvalidHeaderValue;
         }
-        if active_buf[cursor] == '\n' {
-            cursor += 1;
-            break;
-        }
-
-        let line_end = http::find_line_end_idx(active_buf, cursor);
-        let line = active_buf[cursor..line_end];
-        let is_lead_ws = line.len == 0 || active_buf[cursor] == ' ' || active_buf[cursor] == '\t';
+        let line_end = http::find_line_end_idx(active_buf, pos);
+        guard line_end >= pos && line_end <= active_buf.len else { return http::HeaderParseError.InvalidHeaderValue; }
+        let line = active_buf[pos..line_end];
+        let is_lead_ws = line.len == 0 || b0 == ' ' || b0 == '\t';
         if is_lead_ws {
-            if is_line_whitespace_only(line) {
-                map.valid = false;
-                return http::HeaderParseError.WhitespaceOnlyLine;
-            }
-            if prev_was_dup_cl {
-                map.valid = false;
-                return http::HeaderParseError.ObsFoldForbidden;
-            }
+            if is_line_whitespace_only(line) { return http::HeaderParseError.WhitespaceOnlyLine; }
+            if prev_was_dup_cl { return http::HeaderParseError.ObsFoldForbidden; }
             let policy = http::ObsFoldPolicy { is_first_header: is_first_header, allow_obs_fold: allow_obs_fold };
             let fold_err = handle_obs_fold(line, policy, map, arena);
             guard http::is_ok(fold_err) else { return fold_err; }
@@ -421,13 +422,12 @@ fn parse_overflow_headers_loop(
                 is_first_header = false;
             }
         }
-
         guard http::advance_crlf(active_buf, cursor, line_end) else {
-            map.valid = false;
             return http::HeaderParseError.InvalidHeaderValue;
         }
     }
 
+    finished = true;
     map.valid = true;
     return http::HeaderParseError.None;
 }

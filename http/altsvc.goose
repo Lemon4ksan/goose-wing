@@ -86,10 +86,9 @@ fn parse_altsvc_header<E>(raw: const u8[:], out_endpoints: E&) -> bool, bool {
         var ep = AltSvcEndpoint { .. };
         guard http_internal::parse_single_altsvc_entry(entry_str, ep) else { continue; }
         if !out_endpoints.try_push(ep) && ep.proto[..] == "h3" {
-            for i in out_endpoints.len {
-                guard i >= 0 && i < out_endpoints.len else { break; }
-                guard out_endpoints[i].proto[..] != "h3" else { continue; }
-                out_endpoints[i] = ep;
+            for &cur in out_endpoints {
+                guard cur.proto[..] != "h3" else { continue; }
+                cur = ep;
                 break;
             }
         }

@@ -170,29 +170,33 @@ fn parse_tracestate(raw: const u8[:]) -> Tracestate, bool {
     let limit = raw.len;
 
     while cursor < limit {
-        guard cursor >= 0 && cursor < raw.len else { break; }
-        let rem = raw[cursor..];
+        let rem_pos = cursor;
+        guard rem_pos >= 0 && rem_pos < raw.len else { break; }
+        let rem = raw[rem_pos..];
         let trimmed_lead = rem.trim_lws_start();
         cursor += rem.len - trimmed_lead.len;
-        guard cursor >= 0 && cursor < raw.len else { break; }
-        if raw[cursor] == ',' {
+        let tok_pos = cursor;
+        guard tok_pos >= 0 && tok_pos < raw.len else { break; }
+        if raw[tok_pos] == ',' {
             cursor++;
             continue;
         }
 
         var eq_pos:    i64 = -1;
         var comma_pos: i64 = -1;
-        http_internal::find_tracestate_entry_bounds(raw, cursor, eq_pos, comma_pos);
+        http_internal::find_tracestate_entry_bounds(raw, tok_pos, eq_pos, comma_pos);
 
         let entry_end = if comma_pos >= 0 { comma_pos } else { limit };
         let val_start = eq_pos + 1;
-        guard eq_pos > cursor &&
+        guard eq_pos > tok_pos &&
+              eq_pos <= entry_end &&
+              val_start >= 0 &&
               val_start <= entry_end &&
               entry_end <= raw.len else {
             return ts, false;
         }
 
-        let k_raw = raw[cursor..eq_pos];
+        let k_raw = raw[tok_pos..eq_pos];
         let v_raw = raw[val_start..entry_end].trim_lws_end();
 
         guard http_internal::is_valid_tracestate_key(k_raw) else { return ts, false; }

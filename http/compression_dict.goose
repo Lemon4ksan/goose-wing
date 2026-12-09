@@ -368,10 +368,13 @@ fn dictionary_lookup_for_request(
 ) -> u8[..64], bool {
     var out_hash: u8[..64] = [];
     let best_idx = find_best_matching_dict_idx(cache, origin, url_path, now_sec);
-    let entries = cache.entries[..];
-    guard best_idx >= 0 && best_idx < entries.len else { return out_hash, false; }
-    let ok = out_hash.try_set(entries[best_idx].sha256_base64[..]);
-    return out_hash, ok;
+    for &entry, i in cache.entries {
+        if i == best_idx {
+            let ok = out_hash.try_set(entry.sha256_base64[..]);
+            return out_hash, ok;
+        }
+    }
+    return out_hash, false;
 }
 
 // Queries dictionary cache by its 32-byte SHA-256 hash
