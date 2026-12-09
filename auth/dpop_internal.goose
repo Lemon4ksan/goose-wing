@@ -35,11 +35,17 @@ fn verify_dpop_proof_into_claims(
 
     guard jwt.len > 0 && jwt.len <= MAX_DPOP_PROOF_LEN && jwt.index_of_byte('=') == -1 else { return false; }
     let dot1, dot2, ok_parts = auth::split_jwt_parts(jwt);
-    guard ok_parts && dot2 < core::sub_sat_i64(jwt.len, 1) else { return false; }
+    let max_dot2 = core::sub_sat_i64(jwt.len, 1);
+    guard ok_parts && dot1 > 0 && dot1 < dot2 && dot2 < max_dot2 else { return false; }
+    let clm_start = dot1 + 1;
+    let sig_start = dot2 + 1;
+    guard clm_start >= 0 && clm_start <= dot2 && sig_start >= 0 && sig_start <= jwt.len else {
+        return false;
+    }
 
     let hdr_b64 = jwt[..dot1];
-    let clm_b64 = jwt[dot1 + 1..dot2];
-    let sig_b64 = jwt[dot2 + 1..];
+    let clm_b64 = jwt[clm_start..dot2];
+    let sig_b64 = jwt[sig_start..];
     guard hdr_b64.index_of_byte('=') == -1 &&
         clm_b64.index_of_byte('=') == -1 &&
         sig_b64.index_of_byte('=') == -1 else { return false; }

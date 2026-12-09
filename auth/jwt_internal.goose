@@ -269,7 +269,7 @@ inline fn parse_jwt_cnf_claim(
     }
     seen_cnf = true;
     var seen_jkt = false;
-    json::each_member(reader) { sub_key =>
+    each_json_member(reader) { sub_key =>
         if sub_key.contains_byte('\\') {
             json::skip(reader);
             had_error = true;
@@ -624,7 +624,8 @@ inline fn is_crit_param_supported(
 }
 
 inline fn has_only_crit_param_in_header(header: const auth::JwtHeader&, name: const u8[:]) -> bool {
-    return header.crit.len == 1 && header.crit[0].name[..] == name;
+    guard header.crit.len == 1 else { return false; }
+    return header.crit[0].name[..] == name;
 }
 
 // Validates compact JWT signature segment syntax for unverified parsing (RFC 7515 §7.1).

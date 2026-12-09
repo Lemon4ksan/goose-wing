@@ -35,6 +35,7 @@ fn create_dpop_proof<B>(
     defer if !committed { out.resize(0); };
 
     guard key.len == 32 || key.len == 64 else { return false; }
+    guard key.len >= 32 else { return false; }
     var seed: u8[32] = [0; 32];
     defer core::secure_zeroize_32(seed);
     for i in 32 { seed[i] = key[i]; }

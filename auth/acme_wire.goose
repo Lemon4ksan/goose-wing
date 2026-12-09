@@ -238,6 +238,8 @@ fn acme_sign_jws_es256(
     core::base64url_encode(raw_sig[..], sig_b64);
 
     // RFC 7515 Section 7.2.2: Flattened JWS JSON Serialization Syntax.
+    guard prot_b64_len >= 0 && prot_b64_len <= signing_input.len else { return false; }
+    guard pay_b64_start >= 0 && pay_b64_start <= signing_input.len else { return false; }
     var jws_buf: u8[>..] = [];
     jws_buf.append("{\"protected\":\"");
     jws_buf.append(signing_input[..prot_b64_len]);

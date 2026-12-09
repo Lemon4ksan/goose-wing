@@ -20,14 +20,16 @@ namespace rfc = wing_rfc;
 //   raw = "realm=\"api\", nonce=\"xyz\"", idx = 0
 //   returns: "realm", ok = true, idx = 5 (points to '=')
 fn parse_digest_param_key(raw: const u8[:], idx: i64&) -> const u8[:], bool {
-    guard idx >= 0 && idx < raw.len else { return "", false; }
     let start = idx;
+    guard start >= 0 && start < raw.len else { return "", false; }
+    var pos = start;
     for b in raw[start..] {
         if !core::is_tchar(b) { break; }
-        idx++;
+        pos++;
     }
-    guard idx > start && idx <= raw.len else { return "", false; }
-    return raw[start..idx], true;
+    guard start >= 0 && pos > start && pos <= raw.len else { return "", false; }
+    idx = pos;
+    return raw[start..pos], true;
 }
 
 // Parses an RFC 9110 quoted-string starting at s[0] == '"' into `out`, unescaping quoted-pairs.
@@ -61,32 +63,38 @@ fn parse_quoted_param<B>(s: const u8[:], out: B&) -> i64, bool {
 fn parse_digest_param_val<B>(raw: const u8[:], idx: i64&, out: B&) -> bool {
     var committed = false;
     defer if !committed { out.resize(0); };
-    guard idx >= 0 && idx < raw.len else { return false; }
+    let s0 = idx;
+    guard s0 >= 0 && s0 < raw.len else { return false; }
 
-    for b in raw[idx..] {
+    var pos = s0;
+    for b in raw[s0..] {
         if !core::is_lws(b) { break; }
-        idx++;
+        pos++;
     }
-    guard idx >= 0 && idx < raw.len && raw[idx] == '=' else { return false; }
-    idx++;
-    guard idx < raw.len else { return false; }
-    for b in raw[idx..] {
+    guard pos >= 0 && pos < raw.len else { return false; }
+    guard raw[pos] == '=' else { return false; }
+    let s1 = pos + 1;
+    guard s1 >= 0 && s1 < raw.len else { return false; }
+    pos = s1;
+    for b in raw[s1..] {
         if !core::is_lws(b) { break; }
-        idx++;
+        pos++;
     }
-    guard idx >= 0 && idx < raw.len else { return false; }
+    let val_start = pos;
+    guard val_start >= 0 && val_start < raw.len else { return false; }
 
-    if raw[idx] == '"' {
-        let consumed, ok_q = parse_quoted_param(raw[idx..], out);
+    if raw[val_start] == '"' {
+        let consumed, ok_q = parse_quoted_param(raw[val_start..], out);
         guard ok_q else { return false; }
-        idx = core::add_sat_i64(idx, consumed);
+        idx = core::add_sat_i64(val_start, consumed);
         committed = true;
         return true;
     }
-    let tok_len = auth_internal::scan_digest_token_len(raw[idx..]);
+    let tok_len = auth_internal::scan_digest_token_len(raw[val_start..]);
     guard tok_len > 0 else { return false; }
-    let end = core::add_sat_i64(idx, tok_len);
-    guard end >= idx && end <= raw.len && out.try_set(raw[idx..end]) else { return false; }
+    let end = core::add_sat_i64(val_start, tok_len);
+    guard end >= val_start && end <= raw.len else { return false; }
+    guard out.try_set(raw[val_start..end]) else { return false; }
     idx = end;
     committed = true;
     return true;

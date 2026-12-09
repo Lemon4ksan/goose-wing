@@ -112,9 +112,9 @@ fn serialize_jwks<B>(jwks: const Jwks&, out: B&) -> bool {
     var committed = false;
     defer if !committed { out.resize(saved_len); };
     guard out.try_append("{\"keys\":[") else { return false; }
-    for i in jwks.keys.len {
+    for &k, i in jwks.keys {
         if i > 0 { guard out.try_push(',' as u8) else { return false; } }
-        guard auth_internal::serialize_jwk_key(jwks.keys[i], out) else { return false; }
+        guard auth_internal::serialize_jwk_key(k, out) else { return false; }
     }
     guard out.try_append("]}") else { return false; }
     committed = true;
@@ -190,7 +190,7 @@ fn verify_jwt(
     guard err == JwtError.None else { return err; }
 
     let idx, found = resolve_jwks_key_index(jwks, hdr.kid[..]);
-    guard found else {
+    guard found && idx >= 0 && idx < jwks.keys.len else {
         err = JwtError.KeyNotFound;
         return err;
     }

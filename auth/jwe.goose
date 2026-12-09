@@ -66,7 +66,7 @@ fn jwe_seal_dir_a256gcm<B>(
     defer core::secure_zeroize_slice(ct_buf[..]);
     ct_buf.resize(plaintext.len, 0);
     let tag, ct_len, ok_seal = core::aes256_gcm_seal(cek, iv, plaintext, protected_b64, ct_buf[..]);
-    guard ok_seal else { return false; }
+    guard ok_seal && ct_len >= 0 && ct_len <= ct_buf.len else { return false; }
 
     var iv_b64:  u8[..24] = [];
     var ct_b64:  u8[>..]  = [];
@@ -93,12 +93,23 @@ fn jwe_open_dir_a256gcm<B>(
     var committed = false;
     defer if !committed { out.resize(0); };
     let parts, ok_parts = auth_internal::split_jwe_compact_parts(compact_token);
-    guard ok_parts && parts.d2 == parts.d1 + 1 else { return false; }
+    guard ok_parts else { return false; }
+    let d1 = parts.d1;
+    let d2 = parts.d2;
+    let d3 = parts.d3;
+    let d4 = parts.d4;
+    guard d1 > 0 && d1 < d2 && d2 < d3 && d3 < d4 && d4 < compact_token.len else { return false; }
+    guard d2 == d1 + 1 else { return false; }
+    let iv_start = d2 + 1;
+    let ct_start = d3 + 1;
+    let tag_start = d4 + 1;
+    guard iv_start >= 0 && iv_start <= d3 && ct_start >= 0 && ct_start <= d4 else { return false; }
+    guard tag_start >= 0 && tag_start <= compact_token.len else { return false; }
 
-    let protected_b64 = compact_token[..parts.d1];
-    let iv_b64 = compact_token[parts.d2 + 1..parts.d3];
-    let ct_b64 = compact_token[parts.d3 + 1..parts.d4];
-    let tag_b64 = compact_token[parts.d4 + 1..];
+    let protected_b64 = compact_token[..d1];
+    let iv_b64 = compact_token[iv_start..d3];
+    let ct_b64 = compact_token[ct_start..d4];
+    let tag_b64 = compact_token[tag_start..];
     guard iv_b64.index_of_byte('=') == -1 &&
         ct_b64.index_of_byte('=') == -1 &&
         tag_b64.index_of_byte('=') == -1 else { return false; }
@@ -108,8 +119,10 @@ fn jwe_open_dir_a256gcm<B>(
     var tag_buf: u8[..24] = [];
     defer core::secure_zeroize_slice(iv_buf[..]);
     defer core::secure_zeroize_slice(tag_buf[..]);
-    guard core::base64url_decode(iv_b64, iv_buf) && iv_buf.len == 12 else { return false; }
-    guard core::base64url_decode(tag_b64, tag_buf) && tag_buf.len == 16 else { return false; }
+    guard core::base64url_decode(iv_b64, iv_buf) else { return false; }
+    guard iv_buf.len == 12 else { return false; }
+    guard core::base64url_decode(tag_b64, tag_buf) else { return false; }
+    guard tag_buf.len == 16 else { return false; }
 
     var ct_buf: u8[>..] = [];
     defer core::secure_zeroize_slice(ct_buf[..]);
@@ -119,6 +132,7 @@ fn jwe_open_dir_a256gcm<B>(
     var tag16:   u8[16] = [0; 16];
     defer core::secure_zeroize_slice(nonce12[..]);
     defer core::secure_zeroize_slice(tag16[..]);
+    guard iv_buf.len == 12 && tag_buf.len == 16 else { return false; }
     for i in 12 { nonce12[i] = iv_buf[i]; }
     for i in 16 { tag16[i] = tag_buf[i]; }
 

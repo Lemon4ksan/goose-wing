@@ -39,8 +39,9 @@ inline fn is_valid_acme_challenge_slot(ch: const auth::AcmeChallenge&) -> bool {
     guard tok_len >= ACME_MIN_TOKEN_LEN && tok_len <= ACME_MAX_TOKEN_LEN else { return false; }
     guard is_acme_base64url_chars(ch.token[..]) else { return false; }
     let thumb_idx = core::add_sat_i64(tok_len, 1);
-    guard ch.key_auth.len > thumb_idx else { return false; }
-    guard ch.key_auth[..tok_len] == ch.token[..] && ch.key_auth[tok_len] == '.' else { return false; }
+    guard tok_len < ch.key_auth.len && thumb_idx >= 0 && thumb_idx < ch.key_auth.len else { return false; }
+    guard ch.key_auth[..tok_len] == ch.token[..] else { return false; }
+    guard ch.key_auth[tok_len] == '.' else { return false; }
     return is_valid_acme_thumbprint(ch.key_auth[thumb_idx..]);
 }
 
