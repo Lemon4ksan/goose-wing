@@ -64,36 +64,16 @@ struct SocketP0fProfile {
 // Generates the socket option profile from a Layer-4 socket persona enum.
 fn p0f_socket_config(p: SocketP0fKind) -> SocketP0fProfile {
     var cfg = SocketP0fProfile { .. };
-
     if p == SocketP0fKind.None {
-        // Minimal / raw OS socket defaults
-        cfg.ttl = 64;
-        cfg.window_size = 65535;
         cfg.has_dont_fragment = false;
         cfg.tcp_nodelay = false;
-        cfg.mss = 1460;
         cfg.wscale = 7;
         let _ = cfg.os_name.try_set("Raw/None NetStack");
     } else if p == SocketP0fKind.Custom {
-        // User-customized L4 socket configuration
-        cfg.ttl = 64;
-        cfg.window_size = 65535;
-        cfg.has_dont_fragment = true;
-        cfg.tcp_nodelay = true;
-        cfg.mss = 1460;
-        cfg.wscale = 8;
         let _ = cfg.os_name.try_set("Custom NetStack");
     } else {
-        // Wing Authentic: TTL=64, Initial Window=65535, DF=1, WScale=8, TCP_NODELAY=1
-        cfg.ttl = 64;
-        cfg.window_size = 65535;
-        cfg.has_dont_fragment = true;
-        cfg.tcp_nodelay = true;
-        cfg.mss = 1460;
-        cfg.wscale = 8;
         let _ = cfg.os_name.try_set("Wing/1.0 NetStack");
     }
-
     return cfg;
 }
 

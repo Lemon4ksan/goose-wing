@@ -63,8 +63,9 @@ fn parse_http_capsule_header(
     let ctype, off1, ok1 = rfc::decode_varint(src, 0);
     guard ok1 else { return hdr, CapsuleParseStatus.Malformed; }
 
-    guard off1 < (src.len as u64) else { return hdr, CapsuleParseStatus.Incomplete; }
-    let l_need = varint_wire_len(src[off1 as i64]);
+    let o1 = off1 as i64;
+    guard o1 >= 0 && o1 < src.len else { return hdr, CapsuleParseStatus.Incomplete; }
+    let l_need = varint_wire_len(src[o1]);
     guard core::add_sat_u64(off1, l_need) <= (src.len as u64) else {
         return hdr, CapsuleParseStatus.Incomplete;
     }
@@ -121,6 +122,7 @@ fn parse_http_capsule(src: const u8[:]) -> HttpCapsule, bool {
 
     let start_idx = off2 as i64;
     let end_idx = total_len as i64;
+    guard start_idx >= 0 && start_idx <= end_idx && end_idx <= src.len else { return c, false; }
     c.capsule_type = ctype;
     c.payload = src[start_idx..end_idx];
     c.header_len = off2;
@@ -182,7 +184,9 @@ fn decode_http_datagram(wire: const u8[:]) -> u64, u64, const u8[:], bool {
     guard ok1 && q_id <= 0x0FFFFFFFFFFFFFFF else { return 0, 0, wire[..0], false; }
     let ctx_id, off2, ok2 = rfc::decode_varint(wire, off1);
     guard ok2 else { return 0, 0, wire[..0], false; }
-    let payload = wire[(off2 as i64)..];
+    let start_idx = off2 as i64;
+    guard start_idx >= 0 && start_idx <= wire.len else { return 0, 0, wire[..0], false; }
+    let payload = wire[start_idx..];
     return q_id, ctx_id, payload, true;
 }
 
@@ -250,7 +254,7 @@ fn parse_connect_udp_path(path: const u8[:]) -> u8[..256], u16, bool {
     var out_host: u8[..256] = [];
     var out_port: u16       = 0;
     let prefix = "/.well-known/masque/udp/";
-    guard path.starts_with(prefix) else { return out_host, 0, false; }
+    guard path.len >= prefix.len && path.starts_with(prefix) else { return out_host, 0, false; }
 
     let rem = path[prefix.len..];
     let host_part, rem_after_host, host_ok = rem.split_once_byte('/');
@@ -258,8 +262,8 @@ fn parse_connect_udp_path(path: const u8[:]) -> u8[..256], u16, bool {
     guard net_internal::decode_connect_udp_target_host(host_part, out_host) else { return out_host, 0, false; }
 
     var port_part = rem_after_host;
-    if port_part.len > 0 && port_part[core::sub_sat_i64(port_part.len, 1)] == '/' {
-        port_part = port_part[..^1];
+    if port_part.len > 0 && port_part[port_part.len - 1] == '/' {
+        port_part = port_part[..port_part.len - 1];
     }
     guard port_part.len > 0 && port_part.index_of_byte('/') < 0 else { return out_host, 0, false; }
 
@@ -290,6 +294,7 @@ fn parse_connect_udp_datagram(capsule_payload: const u8[:]) -> u64, const u8[:],
     let context_id, off, ok = rfc::decode_varint(capsule_payload, 0);
     guard ok else { return 0, capsule_payload[..0], false; }
     let start_idx = off as i64;
+    guard start_idx >= 0 && start_idx <= capsule_payload.len else { return 0, capsule_payload[..0], false; }
     let packet = capsule_payload[start_idx..];
     // RFC 9298 §5: Context ID 0 UDP Proxying Payload longer than 65527 bytes MUST abort stream
     guard context_id != 0 || packet.len <= MAX_CONNECT_UDP_PAYLOAD_LEN else {

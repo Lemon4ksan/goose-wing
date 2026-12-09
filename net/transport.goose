@@ -216,9 +216,7 @@ fn virtual_pipe_send(pipe_slot: u16, is_b_end: bool, data: const u8[:]) -> i32 {
     guard core::available(rb) > 0 else { return -2; }
     let span1, _ = core::write_slices(rb);
     if span1.len > 0 && data.len <= span1.len {
-        for i in data.len {
-            span1[i] = data[i];
-        }
+        span1[..data.len].copy_from(data);
         guard core::commit_written(rb, data.len) == core::IoError.None else { return -1; }
         return (data.len & 0x7FFFFFFF) as i32;
     }
@@ -253,9 +251,7 @@ fn virtual_pipe_recv(pipe_slot: u16, is_b_end: bool, dst: u8[:]) -> i32 {
         return -2;
     }
     if dst.len <= readable.len {
-        for i in dst.len {
-            dst[i] = readable[i];
-        }
+        dst.copy_from(readable[..dst.len]);
         let consumed = core::discard(rb, dst.len);
         return (consumed & 0x7FFFFFFF) as i32;
     }
@@ -338,7 +334,7 @@ fn is_virtual_fd(fd: i64) -> bool {
         return ok_vp;
     }
     let idx, ok_tun = decode_tunnel_slot_fd(fd);
-    guard ok_tun else { return false; }
+    guard ok_tun && idx >= 0 && idx < g_tunnel_slots.len else { return false; }
     let s = g_tunnel_slots[idx];
     return match s.kind {
         Virtual => true,
@@ -394,7 +390,7 @@ fn alloc_tunnel_fd(outer: Transport&) -> i64, bool {
 
 recursive fn tunnel_fd_send(fd: i64, data: const u8[:]) -> i32 {
     let idx, ok_tun = decode_tunnel_slot_fd(fd);
-    guard ok_tun else { return -1; }
+    guard ok_tun && idx >= 0 && idx < g_tunnel_slots.len else { return -1; }
     let s = g_tunnel_slots[idx];
     return match s.kind {
         PureTls => tls::transport_send(s.raw_fd, (s.tls_slot & 0xFFFF) as u16, data),
@@ -410,7 +406,7 @@ recursive fn tunnel_fd_send(fd: i64, data: const u8[:]) -> i32 {
 
 recursive fn tunnel_fd_recv(fd: i64, dst: u8[:], timeout_ms: u32 = 5000) -> i32 {
     let idx, ok_tun = decode_tunnel_slot_fd(fd);
-    guard ok_tun else { return -1; }
+    guard ok_tun && idx >= 0 && idx < g_tunnel_slots.len else { return -1; }
     let s = g_tunnel_slots[idx];
     return match s.kind {
         PureTls => tls::transport_recv_slice(s.raw_fd, (s.tls_slot & 0xFFFF) as u16, dst, timeout_ms),
@@ -426,7 +422,7 @@ recursive fn tunnel_fd_recv(fd: i64, dst: u8[:], timeout_ms: u32 = 5000) -> i32 
 
 recursive fn tunnel_fd_close(fd: i64) {
     let idx, ok_tun = decode_tunnel_slot_fd(fd);
-    guard ok_tun else { return; }
+    guard ok_tun && idx >= 0 && idx < g_tunnel_slots.len else { return; }
     let s = g_tunnel_slots[idx];
     let next_gen = next_virtual_pipe_gen(s.generation);
     g_tunnel_slots[idx] = TunnelTransportSlot { generation: next_gen, .. };
@@ -486,7 +482,8 @@ inline fn transport_send_all_connect(t: Transport, raw: const u8[:], deadline_ns
         }
         let n = t.send(raw[sent_off..]);
         if n > 0 {
-            sent_off = core::add_sat_i64(sent_off, n);
+            let step = min(n as i64, raw.len - sent_off);
+            sent_off += step;
             continue;
         }
         guard n == -2 else { return false; }

@@ -1217,6 +1217,75 @@ fn test_tcp_fastopen_and_ecn(t: lit::T&) {
     };
 }
 
+// ----------------------------------------------------------------------------
+// 31. Alerts #271, #272, #276, #282: Transport, Tunnel & TCP Peer IP Regressions
+// ----------------------------------------------------------------------------
+fn test_transport_tunnel_and_tcp_alert_regressions(t: lit::T&) {
+    t.run("Alert #282: tcp_get_peer_ip clears output on invalid fd without fabricating 127.0.0.1") { sub =>
+        var ip_buf: u8[..64] = [];
+        let _ = ip_buf.try_set("10.0.0.9");
+        net::tcp_get_peer_ip(-1, ip_buf);
+        sub.assert_eq(ip_buf.len, 0, "tcp_get_peer_ip(-1) leaves out_ip empty");
+    };
+
+    t.run("Alert #271/#272: Virtual pipe & tunnel generation checks and ownership transfer") { sub =>
+        var end_a, end_b, ok_pair = net::open_virtual_pipe_pair();
+        sub.assert_true(ok_pair, "opened virtual pipe pair");
+        let stale_a = end_a;
+        let slot_a: u16 = match end_a {
+            Virtual v => v.pipe_slot,
+            _ => 0xFFFF,
+        };
+        let stale_fd = net::virtual_pipe_to_fd(slot_a, false);
+        let _, _, ok_dec1 = net::decode_virtual_pipe_fd(stale_fd);
+        sub.assert_true(ok_dec1, "active virtual pipe fd decodes cleanly");
+
+        let tun_fd, ok_tun = net::alloc_tunnel_fd(end_a);
+        sub.assert_true(ok_tun && tun_fd > 0, "alloc_tunnel_fd wrapped Virtual transport");
+        sub.assert_false(net::is_connected(end_a), "alloc_tunnel_fd transitioned outer to Disconnected");
+
+        // Close both ends via tunnel + peer so slot frees and bumps generation
+        net::fd_close(tun_fd);
+        end_b.close();
+
+        // Re-allocate slot; stale virtual fd, stale Transport.Virtual, and stale tunnel fd must fail
+        var new_a, new_b, ok_pair2 = net::open_virtual_pipe_pair();
+        sub.assert_true(ok_pair2, "reallocated virtual pipe slot");
+        defer new_a.close();
+        defer new_b.close();
+
+        let _, _, ok_stale_fd = net::decode_virtual_pipe_fd(stale_fd);
+        sub.assert_false(ok_stale_fd, "stale virtual pipe fd rejected after generation bump");
+        sub.assert_eq(stale_a.send("nope"), -1, "stale Transport.Virtual send rejected");
+        sub.assert_eq(net::fd_send(tun_fd, "nope"), -1, "stale tunnel fd send rejected");
+
+        // Reject out-of-range cipher_slot in alloc_tunnel_fd
+        var bad_tls: net::Transport = net::Transport.Tls { fd: 1, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: 65535 };
+        let _, ok_bad = net::alloc_tunnel_fd(bad_tls);
+        sub.assert_false(ok_bad, "out-of-range TLS cipher_slot rejected by alloc_tunnel_fd");
+    };
+
+    t.run("Alert #276: http_connect_transport_handshake over Virtual pipe") { sub =>
+        var cli_t, srv_t, ok_p = net::open_virtual_pipe_pair();
+        sub.assert_true(ok_p, "opened virtual pipe pair for CONNECT");
+        defer cli_t.close();
+        defer srv_t.close();
+
+        let ok_resp = "HTTP/1.1 200 Connection Established\r\n\r\n";
+        sub.assert_eq(srv_t.send(ok_resp), ok_resp.len as i32, "seeded proxy 200 response");
+        let err = net::http_connect_transport_handshake(cli_t, "api.example.com", 443, "Basic dXNlcjpwYXNz", "wing", 1000);
+        sub.assert_true(err == net::ConnectTunnelError.None, "CONNECT handshake succeeded over Virtual transport");
+
+        var req_seen: u8[256] = [0; 256];
+        let n_req = srv_t.recv_slice(req_seen[..], 1000);
+        sub.assert_gt(n_req, 0, "proxy received CONNECT request");
+        sub.assert_contains(req_seen[..n_req as i64], "CONNECT api.example.com:443 HTTP/1.1\r\n", "CONNECT line verified");
+
+        let bad_err = net::http_connect_transport_handshake(cli_t, "bad host\r\n", 443, "", "wing", 1000);
+        sub.assert_true(bad_err == net::ConnectTunnelError.ConnectFailed, "invalid host rejected before send");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("TCP Socket IO, Corking, Abort, and Half-Close Verification Suite", lit::Verbosity.Verbose);
 
@@ -1249,6 +1318,7 @@ fn main() {
     lit::run_case(runner, "28. IoVec Consumption & Compact", test_iovec_consumption_and_compact);
     lit::run_case(runner, "29. Kernel TCP tcp_sendv", test_tcp_sendv_socket);
     lit::run_case(runner, "30. TCP Fast Open (RFC 7413) & ECN Options (RFC 3168)", test_tcp_fastopen_and_ecn);
+    lit::run_case(runner, "31. Alerts #271/#272/#276/#282 Transport, Tunnel & TCP Regressions", test_transport_tunnel_and_tcp_alert_regressions);
 
     let ok = lit::finish(runner);
     assert(ok);

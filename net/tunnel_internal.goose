@@ -50,7 +50,7 @@ inline fn detect_header_end_across_chunks(reader: net::HeaderReader&, chunk: con
         combined.append(chunk);
     }
     let keep = min(combined.len, 3);
-    if keep > 0 {
+    if keep > 0 && keep <= combined.len {
         let _ = reader.tail_bytes.try_set(combined[^keep..]);
     } else {
         reader.tail_bytes.clear();
@@ -146,10 +146,11 @@ inline fn is_valid_connect_header_name(name: const u8[:]) -> bool {
 // Rejects bare CR/LF, embedded NUL/C0 controls, malformed field lines, and framing headers on 1xx/2xx.
 fn validate_connect_response_headers(hdr_block: const u8[:], disallow_body_framing: bool) -> bool {
     var pos: i64 = 0;
-    while pos < hdr_block.len {
+    while pos >= 0 && pos < hdr_block.len {
         let rel_crlf = core::find(hdr_block[pos..], "\r\n");
-        guard rel_crlf > 0 else { return false; }
-        let line = hdr_block[pos..(pos + rel_crlf)];
+        let end = pos + rel_crlf;
+        guard rel_crlf > 0 && end >= pos && end <= hdr_block.len else { return false; }
+        let line = hdr_block[pos..end];
         let name, val, has_col = line.split_once_byte(':');
         guard has_col && is_valid_connect_header_name(name) && !has_invalid_header_value_byte(val) else {
             return false;
@@ -175,10 +176,13 @@ fn parse_connect_response_block(buf: const u8[:]) -> i32, i64, net::ConnectTunne
 
     let delim_idx = find(buf, "\r\n\r\n");
     guard delim_idx >= 0 else { return 0, 0, net::ConnectTunnelError.MalformedHeaders; }
-    let header_end_pos = core::add_sat_i64(delim_idx, 4);
+    let header_end_pos = delim_idx + 4;
+    guard header_end_pos >= 4 && header_end_pos <= buf.len else {
+        return 0, 0, net::ConnectTunnelError.MalformedHeaders;
+    }
 
     let first_crlf = find(buf[..header_end_pos], "\r\n");
-    guard first_crlf >= 12 else { return 0, 0, net::ConnectTunnelError.MalformedHeaders; }
+    guard first_crlf >= 12 && first_crlf <= buf.len else { return 0, 0, net::ConnectTunnelError.MalformedHeaders; }
 
     let minor_ver = buf[7];
     guard (minor_ver == '0' || minor_ver == '1') && buf[8] == ' ' else {
@@ -200,8 +204,11 @@ fn parse_connect_response_block(buf: const u8[:]) -> i32, i64, net::ConnectTunne
     guard ok_code else { return 0, 0, net::ConnectTunnelError.InvalidStatusLine; }
 
     if first_crlf < delim_idx {
-        let hdr_start = core::add_sat_i64(first_crlf, 2);
-        let hdr_end = core::add_sat_i64(delim_idx, 2);
+        let hdr_start = first_crlf + 2;
+        let hdr_end = delim_idx + 2;
+        guard hdr_start >= 0 && hdr_start <= hdr_end && hdr_end <= buf.len else {
+            return 0, 0, net::ConnectTunnelError.MalformedHeaders;
+        }
         let disallow_framing = code >= 100 && code < 300;
         guard validate_connect_response_headers(buf[hdr_start..hdr_end], disallow_framing) else {
             return 0, 0, net::ConnectTunnelError.MalformedHeaders;
@@ -215,7 +222,8 @@ fn has_final_connect_header_terminator(buf: const u8[:]) -> bool {
     for _ in 5 {
         let delim = find(cur, "\r\n\r\n");
         guard delim >= 0 else { return false; }
-        let block_end = core::add_sat_i64(delim, 4);
+        let block_end = delim + 4;
+        guard block_end <= cur.len else { return true; }
         if cur.len >= 13 && cur.starts_with("HTTP/1.") && cur[9] == '1' && !(cur[10] == '0' && cur[11] == '1') {
             cur = cur[block_end..];
             continue;
@@ -257,6 +265,7 @@ fn socks5_expected_frame_len_ct(buf: const u8[:]) -> u32 {
 }
 
 fn socks5_needed_length(buf: const u8[:], atyp: u8) -> i64, net::Socks5Error {
+    guard buf.len >= 4 else { return 0, net::Socks5Error.BufferTruncated; }
     if buf[2] != 0 {
         return 0, net::Socks5Error.InvalidReplyHeader;
     }
@@ -291,10 +300,11 @@ fn socks5_rep_to_error(rep: u8) -> net::Socks5Error {
 
 fn recv_exact_socks5_bytes(sock_fd: i64, dst: u8[:], timeout_ms: u32) -> bool {
     var off: i64 = 0;
-    while off < dst.len {
+    while off >= 0 && off < dst.len {
         let n = net::tcp_recv_slice(sock_fd, dst[off..], timeout_ms);
         guard n > 0 else { return false; }
-        off = core::add_sat_i64(off, n);
+        let step = min(n as i64, dst.len - off);
+        off += step;
     }
     return true;
 }
@@ -363,21 +373,21 @@ inline fn parse_bracketed_authority(
 ) -> u8[..256], u16, bool {
     var host_out: u8[..256] = [];
     let close_i = trimmed.index_of_byte(']');
-    guard close_i > 1 else { return host_out, 0, false; }
+    guard close_i > 1 && close_i < trimmed.len else { return host_out, 0, false; }
     let inner = trimmed[1..close_i];
     var comp_buf: u8[..64] = [];
     guard core::parse_and_compress_ipv6(inner, comp_buf) && host_out.try_set(inner) else {
         return host_out, 0, false;
     }
-    let after_bracket = core::add_sat_i64(close_i, 1);
+    let after_bracket = close_i + 1;
     if after_bracket == trimmed.len {
         guard port_rule == net::PortRequirement.Optional && default_port > 0 else {
             return host_out, 0, false;
         }
         return host_out, default_port, true;
     }
-    let port_start = core::add_sat_i64(close_i, 2);
-    guard port_start < trimmed.len && trimmed[after_bracket] == ':' else {
+    let port_start = close_i + 2;
+    guard after_bracket < trimmed.len && port_start < trimmed.len && trimmed[after_bracket] == ':' else {
         return host_out, 0, false;
     }
     let port, ok_p = parse_strict_port_u16(trimmed[port_start..]);
@@ -420,18 +430,19 @@ inline fn classify_and_assign_socks_domain(dom: const u8[:], out: net::SocksTarg
 //   buf = [0x01, 127, 0, 0, 1, 0x00, 0x50], addr_off = 1
 //   returns: net::SocksParseStatus.Ok, out.host = "127.0.0.1", out.port = 80
 inline fn decode_socks5_atyp_ipv4(buf: const u8[:], addr_off: i64, out: net::SocksTarget&) -> net::SocksParseStatus {
-    let total = core::add_sat_i64(addr_off, 6);
-    guard buf.len >= total else { return net::SocksParseStatus.NeedMore; }
+    guard addr_off >= 0 else { return net::SocksParseStatus.Invalid; }
+    let total = addr_off + 6;
+    guard total >= addr_off && buf.len >= total else { return net::SocksParseStatus.NeedMore; }
     let o0 = buf[addr_off];
-    let o1 = buf[core::add_sat_i64(addr_off, 1)];
-    let o2 = buf[core::add_sat_i64(addr_off, 2)];
-    let o3 = buf[core::add_sat_i64(addr_off, 3)];
+    let o1 = buf[addr_off + 1];
+    let o2 = buf[addr_off + 2];
+    let o3 = buf[addr_off + 3];
     out.ip = core::IpAddr {
         family: core::IpFamily.V4,
         bytes:  [o0, o1, o2, o3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     };
     out.is_ip_literal = true;
-    out.port = core::read_be_u16(buf, core::add_sat_i64(addr_off, 4));
+    out.port = core::read_be_u16(buf, addr_off + 4);
     out.consumed = total;
     guard core::format_ip_addr(out.ip, out.host) else { return net::SocksParseStatus.Invalid; }
     return net::SocksParseStatus.Ok;
@@ -443,15 +454,16 @@ inline fn decode_socks5_atyp_ipv4(buf: const u8[:], addr_off: i64, out: net::Soc
 //   buf = [0x04, ...16 bytes..., 0x01, 0xBB], addr_off = 1
 //   returns: net::SocksParseStatus.Ok, out.port = 443
 inline fn decode_socks5_atyp_ipv6(buf: const u8[:], addr_off: i64, out: net::SocksTarget&) -> net::SocksParseStatus {
-    let total = core::add_sat_i64(addr_off, 18);
-    guard buf.len >= total else { return net::SocksParseStatus.NeedMore; }
+    guard addr_off >= 0 else { return net::SocksParseStatus.Invalid; }
+    let total = addr_off + 18;
+    guard total >= addr_off && buf.len >= total else { return net::SocksParseStatus.NeedMore; }
     var ip = core::IpAddr { family: core::IpFamily.V6, .. };
     for i in 16 {
-        ip.bytes[i] = buf[core::add_sat_i64(addr_off, i)];
+        ip.bytes[i] = buf[addr_off + i];
     }
     out.ip = ip;
     out.is_ip_literal = true;
-    out.port = core::read_be_u16(buf, core::add_sat_i64(addr_off, 16));
+    out.port = core::read_be_u16(buf, addr_off + 16);
     out.consumed = total;
     guard core::format_ip_addr(out.ip, out.host) else { return net::SocksParseStatus.Invalid; }
     return net::SocksParseStatus.Ok;
@@ -463,13 +475,13 @@ inline fn decode_socks5_atyp_ipv6(buf: const u8[:], addr_off: i64, out: net::Soc
 //   buf = [0x03, 0x03, 'a', '.', 'b', 0x00, 0x50], addr_off = 1
 //   returns: net::SocksParseStatus.Ok, out.host = "a.b", out.port = 80
 inline fn decode_socks5_atyp_domain(buf: const u8[:], addr_off: i64, out: net::SocksTarget&) -> net::SocksParseStatus {
-    guard buf.len > addr_off else { return net::SocksParseStatus.NeedMore; }
+    guard addr_off >= 0 && buf.len > addr_off else { return net::SocksParseStatus.NeedMore; }
     let dlen = buf[addr_off] as i64;
     guard dlen >= 1 && dlen <= 255 else { return net::SocksParseStatus.Invalid; }
-    let d_start = core::add_sat_i64(addr_off, 1);
-    let p_off = core::add_sat_i64(d_start, dlen);
-    let total = core::add_sat_i64(p_off, 2);
-    guard buf.len >= total else { return net::SocksParseStatus.NeedMore; }
+    let d_start = addr_off + 1;
+    let p_off = d_start + dlen;
+    let total = p_off + 2;
+    guard d_start >= 0 && d_start <= p_off && total <= buf.len else { return net::SocksParseStatus.NeedMore; }
 
     let dom = buf[d_start..p_off];
     guard classify_and_assign_socks_domain(dom, out) else { return net::SocksParseStatus.Invalid; }
@@ -520,9 +532,9 @@ fn find_null_byte_bounded(buf: const u8[:], start: i64, max_len: i64) -> i64 {
     guard start >= 0 && max_len >= 0 else { return -1; }
     let limit = min(buf.len, core::add_sat_i64(start, max_len));
     var pos = start;
-    while pos < limit {
+    while pos >= 0 && pos < limit {
         if buf[pos] == 0 { return pos; }
-        pos = core::add_sat_i64(pos, 1);
+        pos += 1;
     }
     return -1;
 }
@@ -536,6 +548,9 @@ inline fn read_socks4a_domain_target(
     if dom_null < 0 {
         if buf.len >= core::add_sat_i64(dom_start, 256) { return net::SocksParseStatus.Invalid; }
         return net::SocksParseStatus.NeedMore;
+    }
+    guard dom_start >= 0 && dom_start <= dom_null && dom_null < buf.len else {
+        return net::SocksParseStatus.Invalid;
     }
     let dom = buf[dom_start..dom_null];
     guard classify_and_assign_socks_domain(dom, out) else {
@@ -563,7 +578,7 @@ inline fn decode_connect_udp_pct_octet(
     idx:       i64&,
     out_host:  u8[..256]&,
 ) -> bool {
-    guard idx <= host_part.len - 3 else { return false; }
+    guard idx >= 0 && idx <= host_part.len - 3 else { return false; }
     let p1 = idx + 1;
     let p2 = idx + 2;
     let p3 = idx + 3;
@@ -601,7 +616,7 @@ fn decode_connect_udp_target_host(host_part: const u8[:], out_host: u8[..256]&) 
             idx += 1;
         }
     }
-    guard out_host.len > saved_len else { return false; }
+    guard saved_len >= 0 && out_host.len > saved_len else { return false; }
     let decoded_host = out_host[saved_len..];
     if decoded_host.contains_byte(':') {
         let _, ok_v6 = core::parse_ipv6_addr(decoded_host);
@@ -637,7 +652,7 @@ fn has_zero_host_bits(ip: const u8[:], prefix_len: u8) -> bool {
     for b in ip {
         let mask = host_mask_for_rem_bits(rem);
         guard (b & mask) == 0 else { return false; }
-        rem = max(core::sub_sat_i64(rem, 8), 0);
+        rem = if rem > 8 { rem - 8 } else { 0 };
     }
     return true;
 }
@@ -649,24 +664,25 @@ fn has_zero_host_bits(ip: const u8[:], prefix_len: u8) -> bool {
 //   payload = [0x01, 4, 10, 0, 0, 1, 32], cur = 0
 //   returns: true, cur = 7
 fn decode_address_request_entry(payload: const u8[:], cur: i64&, out_req: net::IpAddressRequest&) -> bool {
+    guard cur >= 0 else { return false; }
     let req_id, off, ok = rfc::decode_varint(payload, cur as u64);
-    guard ok && req_id != 0 && (off as i64) < payload.len else { return false; }
     let ver_idx = off as i64;
+    guard ok && req_id != 0 && ver_idx >= 0 && ver_idx < payload.len else { return false; }
     let ip_ver = payload[ver_idx];
-    let ip_start = core::add_sat_i64(ver_idx, 1);
+    let ip_start = ver_idx + 1;
     let ip_len: i64 = if ip_ver == 4 { 4 } else if ip_ver == 6 { 16 } else { 0 };
     guard ip_len > 0 else { return false; }
     let max_prefix: u8 = if ip_ver == 4 { 32 } else { 128 };
-    let ip_end = core::add_sat_i64(ip_start, ip_len);
-    let entry_end = core::add_sat_i64(ip_end, 1);
-    guard entry_end <= payload.len else { return false; }
+    let ip_end = ip_start + ip_len;
+    let entry_end = ip_end + 1;
+    guard ip_start <= ip_end && ip_end < payload.len && entry_end <= payload.len else { return false; }
     let ip_slice = payload[ip_start..ip_end];
     let p_len = payload[ip_end];
     guard p_len <= max_prefix && has_zero_host_bits(ip_slice, p_len) else { return false; }
     if out_req.requested_ip.len == 0 {
+        guard out_req.requested_ip.try_append(ip_slice) else { return false; }
         out_req.request_id = req_id;
         out_req.ip_version = ip_ver;
-        out_req.requested_ip.append(ip_slice);
         out_req.prefix_len = p_len;
     }
     cur = entry_end;
@@ -680,24 +696,25 @@ fn decode_address_request_entry(payload: const u8[:], cur: i64&, out_req: net::I
 //   payload = [0x01, 4, 10, 0, 0, 2, 32], cur = 0
 //   returns: true, cur = 7
 fn decode_address_assign_entry(payload: const u8[:], cur: i64&, out_assign: net::IpAddressAssign&) -> bool {
+    guard cur >= 0 else { return false; }
     let req_id, off, ok = rfc::decode_varint(payload, cur as u64);
-    guard ok && (off as i64) < payload.len else { return false; }
     let ver_idx = off as i64;
+    guard ok && ver_idx >= 0 && ver_idx < payload.len else { return false; }
     let ip_ver = payload[ver_idx];
-    let ip_start = core::add_sat_i64(ver_idx, 1);
+    let ip_start = ver_idx + 1;
     let ip_len: i64 = if ip_ver == 4 { 4 } else if ip_ver == 6 { 16 } else { 0 };
     guard ip_len > 0 else { return false; }
     let max_prefix: u8 = if ip_ver == 4 { 32 } else { 128 };
-    let ip_end = core::add_sat_i64(ip_start, ip_len);
-    let entry_end = core::add_sat_i64(ip_end, 1);
-    guard entry_end <= payload.len else { return false; }
+    let ip_end = ip_start + ip_len;
+    let entry_end = ip_end + 1;
+    guard ip_start <= ip_end && ip_end < payload.len && entry_end <= payload.len else { return false; }
     let ip_slice = payload[ip_start..ip_end];
     let p_len = payload[ip_end];
     guard p_len <= max_prefix && has_zero_host_bits(ip_slice, p_len) else { return false; }
     if out_assign.assigned_ip.len == 0 {
+        guard out_assign.assigned_ip.try_append(ip_slice) else { return false; }
         out_assign.request_id = req_id;
         out_assign.ip_version = ip_ver;
-        out_assign.assigned_ip.append(ip_slice);
         out_assign.prefix_len = p_len;
     }
     cur = entry_end;
@@ -720,22 +737,26 @@ fn is_valid_ip_range(start_ip: const u8[:], end_ip: const u8[:]) -> bool {
 //   payload = [4, 10, 0, 0, 0, 10, 0, 0, 255, 6], cur = 0
 //   returns: true, cur = 10
 fn decode_route_entry(payload: const u8[:], cur: i64&, out_route: net::RouteAdvertisement&) -> bool {
-    guard cur < payload.len else { return false; }
+    guard cur >= 0 && cur < payload.len else { return false; }
     let ip_ver = payload[cur];
     let ip_len: i64 = if ip_ver == 4 { 4 } else if ip_ver == 6 { 16 } else { 0 };
     guard ip_len > 0 else { return false; }
-    let start_beg = core::add_sat_i64(cur, 1);
-    let start_end = core::add_sat_i64(start_beg, ip_len);
-    let end_end = core::add_sat_i64(start_end, ip_len);
-    let entry_end = core::add_sat_i64(end_end, 1);
-    guard entry_end <= payload.len else { return false; }
+    let start_beg = cur + 1;
+    let start_end = start_beg + ip_len;
+    let end_end = start_end + ip_len;
+    let entry_end = end_end + 1;
+    guard start_beg <= start_end && start_end <= end_end &&
+          end_end < payload.len && entry_end <= payload.len else { return false; }
     let start_slice = payload[start_beg..start_end];
     let end_slice = payload[start_end..end_end];
     guard is_valid_ip_range(start_slice, end_slice) else { return false; }
     if out_route.start_ip.len == 0 {
+        guard out_route.start_ip.try_append(start_slice) && out_route.end_ip.try_append(end_slice) else {
+            out_route.start_ip.clear();
+            out_route.end_ip.clear();
+            return false;
+        }
         out_route.ip_version = ip_ver;
-        out_route.start_ip.append(start_slice);
-        out_route.end_ip.append(end_slice);
         out_route.ip_protocol = payload[end_end];
     }
     cur = entry_end;

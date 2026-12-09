@@ -43,6 +43,12 @@ fn build_http_connect_request<B>(
     return out.try_set(tmp[..]);
 }
 
+inline fn is_tunnel_hop_by_hop_header(headers: const http::HeaderMap&, h_name: const u8[:]) -> bool {
+    let is_dyn_hop = http::is_token_in_connection_header_map(headers, h_name)
+        && !http::is_protected_end_to_end_header(h_name);
+    return http::is_hop_by_hop_header_name(h_name) || is_dyn_hop;
+}
+
 // Strips Proxy-Authorization, Proxy-Connection, and standard hop-by-hop headers
 // so credentials never leak to origin (RFC 9110 §7.6.1).
 //
@@ -50,23 +56,28 @@ fn build_http_connect_request<B>(
 //   headers contains [("Proxy-Authorization", "Basic ..."), ("Host", "example.com")]
 //   after: headers contains only [("Host", "example.com")]
 fn sanitize_tunnel_headers_for_origin(headers: http::HeaderMap&) {
+    var has_hop_by_hop = false;
+    for read_i in headers.entries.len {
+        let h_name = http::entry_name(headers, headers.entries[read_i]);
+        if is_tunnel_hop_by_hop_header(headers, h_name) {
+            has_hop_by_hop = true;
+            break;
+        }
+    }
+    guard has_hop_by_hop else { return; }
+
     var orig_headers = copy(headers);
     defer core::secure_zeroize_slice(orig_headers.raw_buf[..]);
     var write_entry_i: i64        = 0;
     var new_raw:       u8[..8192] = [];
     defer core::secure_zeroize_slice(new_raw[..]);
-    let total_entries = orig_headers.entries.len;
-    for read_i in total_entries {
+    for read_i in orig_headers.entries.len {
         let h_name = http::entry_name(orig_headers, orig_headers.entries[read_i]);
-        let is_dyn_hop = http::is_token_in_connection_header_map(orig_headers, h_name)
-            && !http::is_protected_end_to_end_header(h_name);
-        if !http::is_hop_by_hop_header_name(h_name) && !is_dyn_hop {
+        if !is_tunnel_hop_by_hop_header(orig_headers, h_name) {
             http::compact_kept_entry_into(headers, read_i, write_entry_i, new_raw);
         }
     }
-    if write_entry_i < total_entries {
-        http::finish_compaction(headers, write_entry_i, new_raw);
-    }
+    http::finish_compaction(headers, write_entry_i, new_raw);
 }
 
 // Inspects HTTP CONNECT response and defends against data injection before TLS handshake.
@@ -128,7 +139,8 @@ inline fn tcp_send_all_connect(
         }
         let n = tcp_send(sock_fd, raw[sent_off..]);
         if n > 0 {
-            sent_off = core::add_sat_i64(sent_off, n);
+            let step = min(n as i64, raw.len - sent_off);
+            sent_off += step;
             continue;
         }
         guard n == -2 else { return false; }
@@ -163,7 +175,7 @@ fn http_connect_client_handshake(
         guard has_time else { break; }
         let n = tcp_recv_slice(sock_fd, chunk[..], rem_ms);
         if n == -2 { continue; }
-        guard n > 0 else { break; }
+        guard n > 0 && n <= chunk.len else { break; }
         guard resp_buf.try_append(chunk[..n]) else { return ConnectTunnelError.TunnelBufferedTooManyBytes; }
         if net_internal::has_final_connect_header_terminator(resp_buf[..]) {
             break;
@@ -207,7 +219,8 @@ fn parse_authority_host_port(
         }
         return host_out, default_port, true;
     }
-    let p_start = core::add_sat_i64(col, 1);
+    guard col >= 0 && col < trimmed.len else { return host_out, 0, false; }
+    let p_start = col + 1;
     let h_part = trimmed[..col];
     let p_part = trimmed[p_start..];
     guard net_internal::is_valid_unbracketed_host(h_part) && !p_part.contains_byte(':') else {

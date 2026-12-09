@@ -166,22 +166,22 @@ fn interleave_candidates_he(
 
     // First, emit first_family_count from preferred family (IPv6)
     var initial_count: i64 = 0;
-    let first_limit = first_family_count as i64;
+    let first_limit = max(first_family_count as i64, 0);
     while idx6 < ipv6_list.len && initial_count < first_limit {
-        let _ = out.try_push(copy(ipv6_list[idx6]));
-        idx6 = core::add_sat_i64(idx6, 1);
-        initial_count = core::add_sat_i64(initial_count, 1);
+        guard out.try_push(copy(ipv6_list[idx6])) else { return; }
+        idx6 += 1;
+        initial_count += 1;
     }
 
     // Interleave remaining 1-by-1
     while (idx6 < ipv6_list.len || idx4 < ipv4_list.len) && out.len < 32 {
         if idx4 < ipv4_list.len {
-            let _ = out.try_push(copy(ipv4_list[idx4]));
-            idx4 = core::add_sat_i64(idx4, 1);
+            guard out.try_push(copy(ipv4_list[idx4])) else { return; }
+            idx4 += 1;
         }
         if idx6 < ipv6_list.len {
-            let _ = out.try_push(copy(ipv6_list[idx6]));
-            idx6 = core::add_sat_i64(idx6, 1);
+            guard out.try_push(copy(ipv6_list[idx6])) else { return; }
+            idx6 += 1;
         }
     }
 }
@@ -377,7 +377,7 @@ fn record_preferred_family(
     }
     for &entry in cache.entries {
         if entry.expires_at_sec <= now_sec {
-            let _ = entry.host.try_set(host);
+            guard entry.host.try_set(host) else { return; }
             entry.preferred_family = family;
             entry.expires_at_sec = exp;
             return;
@@ -388,7 +388,7 @@ fn record_preferred_family(
         expires_at_sec:   exp,
         ..
     };
-    let _ = new_entry.host.try_set(host);
+    guard new_entry.host.try_set(host) else { return; }
     let _ = cache.entries.try_push(new_entry);
 }
 

@@ -256,10 +256,7 @@ fn is_connection_healthy(
     if conn.source_exhausted {
         conn.no_new_exchanges = true;
         if conn.active_allocations == 0 {
-            conn.transport.close();
-            release_hpack_slot(conn);
-            conn.rx_buf.clear();
-            conn.closed = true;
+            net_internal::close_pooled_conn_fields(conn);
         }
         return false;
     }
@@ -270,22 +267,14 @@ fn is_connection_healthy(
     }
 
     if conn.protocol == NegotiatedProtocol.Http11 && conn.rx_buf.len > 0 {
-        conn.transport.close();
-        release_hpack_slot(conn);
-        conn.rx_buf.clear();
-        conn.no_new_exchanges = true;
-        conn.closed = true;
+        net_internal::close_pooled_conn_fields(conn);
         return false;
     }
 
     let idle_duration_ns = core::ct_max_i64(0, core::sub_sat_i64(now_ns, conn.idle_at_ns));
 
     if max_idle_ns > 0 && idle_duration_ns > max_idle_ns {
-        conn.transport.close();
-        release_hpack_slot(conn);
-        conn.rx_buf.clear();
-        conn.no_new_exchanges = true;
-        conn.closed = true;
+        net_internal::close_pooled_conn_fields(conn);
         return false;
     }
 
@@ -297,7 +286,7 @@ fn matches_san_pattern(pattern: const u8[:], target_host: const u8[:]) -> bool {
     // RFC 6125 Section 6.4.3: Checking of Wildcard Certificates - SAN DNSName MUST NOT end with trailing dot
     guard pattern.len > 0 && !pattern.ends_with(".") else { return false; }
     let host = if target_host.len > 1 && target_host.ends_with(".") {
-        target_host[..core::sub_sat_i64(target_host.len, 1)]
+        target_host[..target_host.len - 1]
     } else {
         target_host
     };
@@ -311,7 +300,7 @@ fn matches_san_pattern(pattern: const u8[:], target_host: const u8[:]) -> bool {
         return true;
     }
     // RFC 6125 Section 1.7.2: Out of Scope - wildcards MUST NOT match IPv4 or IPv6 literals
-    guard pattern.starts_with("*.") &&
+    guard pattern.len >= 2 && pattern.starts_with("*.") &&
           !host.contains_byte(':') &&
           !net_internal::is_all_numeric_dot_host(host) else {
         return false;
@@ -491,7 +480,7 @@ fn find_or_create_group(pool: StreamPool&, key: const PoolKey&) -> i32 {
         ..
     };
     guard pool.groups.try_push(grp) else { return -1; }
-    let new_idx = core::sub_sat_i64(pool.groups.len, 1);
+    let new_idx = pool.groups.len - 1;
     if !probe.found && probe.bucket_idx >= 0 {
         let _, _ = core::flat_index_commit_put(pool.group_index[..], probe.bucket_idx, kh, new_idx as u16);
     }
@@ -503,11 +492,7 @@ fn close_pooled_connection(pool: StreamPool&, conn_id: i32) -> bool {
     for &c in pool.conns {
         if c.conn_id == conn_id && !c.closed {
             net_internal::group_record_closed(pool, c.key, c.active_allocations > 0);
-            c.transport.close();
-            release_hpack_slot(c);
-            c.rx_buf.clear();
-            c.closed = true;
-            c.no_new_exchanges = true;
+            net_internal::close_pooled_conn_fields(c);
             c.active_allocations = 0;
             return true;
         }
@@ -535,11 +520,7 @@ fn drain_stream_pool(pool: StreamPool&) {
         let c .= pool.conns[i];
         if !c.closed {
             net_internal::group_record_closed(pool, c.key, c.active_allocations > 0);
-            c.transport.close();
-            release_hpack_slot(c);
-            c.rx_buf.clear();
-            c.closed = true;
-            c.no_new_exchanges = true;
+            net_internal::close_pooled_conn_fields(c);
             c.active_allocations = 0;
         }
     }
@@ -617,7 +598,7 @@ fn register_connection(
     guard slot_idx != -2 else { return -1; }
 
     let grp_idx = pool.find_or_create_group(key);
-    guard grp_idx >= 0 else { return -1; }
+    guard grp_idx >= 0 && grp_idx < pool.groups.len else { return -1; }
 
     let cid = alloc_next_conn_id(pool);
     guard cid > 0 else { return -1; }
@@ -636,7 +617,7 @@ fn register_connection(
     };
     guard conn.resolved_ip.try_append(resolved_ip) else { return -1; }
 
-    if slot_idx >= 0 {
+    if slot_idx >= 0 && slot_idx < pool.conns.len {
         release_hpack_slot(pool.conns[slot_idx]);
         pool.conns[slot_idx] = conn;
     } else {
@@ -672,7 +653,7 @@ fn register_transport(
 ) -> i32 {
     let cid = register_connection(pool, key, proto, resolved_ip, max_streams, now_ns, respect_limits);
     let idx = if cid > 0 { pool.find_connection_index(cid) } else { -1 };
-    if idx >= 0 {
+    if idx >= 0 && idx < pool.conns.len {
         let conn .= pool.conns[idx];
         conn.transport = t;
         t = Transport.Disconnected;
@@ -703,7 +684,7 @@ fn register_connection(
 // Enqueues a waiter into the ConnectionGroup's `WantQueue` when per-group socket limits are reached.
 fn enqueue_group_waiter(pool: StreamPool&, key: const PoolKey&, req_id: u64) -> bool {
     let grp_idx = pool.find_or_create_group(key);
-    guard grp_idx >= 0 else { return false; }
+    guard grp_idx >= 0 && grp_idx < pool.groups.len else { return false; }
     let w = WantConn {
         req_id:           req_id,
         ready:            false,
@@ -789,9 +770,10 @@ fn settle_alpn_probe(
         gate = ProbeGateState.Unprobed;
         return;
     }
-    gate = match negotiated {
-        Http2 => ProbeGateState.ResolvedHttp2,
-        _ => ProbeGateState.ResolvedHttp11,
+    gate = if negotiated == NegotiatedProtocol.Http2 {
+        ProbeGateState.ResolvedHttp2
+    } else {
+        ProbeGateState.ResolvedHttp11
     };
 }
 
@@ -848,7 +830,7 @@ fn reclaim_idle_origin_groups(pool: StreamPool&) -> i32 {
     var reclaimed: i64                   = 0;
     for &grp in pool.groups {
         if net_internal::is_origin_group_unused(grp) {
-            reclaimed = core::add_sat_i64(reclaimed, 1);
+            reclaimed += 1;
         } else {
             let _ = kept.try_push(copy(grp));
         }

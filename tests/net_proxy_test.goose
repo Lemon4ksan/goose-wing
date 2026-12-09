@@ -2744,6 +2744,135 @@ fn test_warm_upstream_pool_and_slowloris_h1_guard(t: lit::T&) {
     };
 }
 
+// ----------------------------------------------------------------------------
+// 44. Alerts #273-#284, #287: Proxy, Pool, MASQUE, SOCKS, Slowloris & Retry Regressions
+// ----------------------------------------------------------------------------
+fn test_net_proxy_wave4_alert_regressions(t: lit::T&) {
+    t.run("Alert #273: UpstreamPool i64 FD validation & duplicate active FD rejection") { sub =>
+        var up = net::UpstreamPool { .. };
+        let ep = net::new_origin_endpoint("origin.internal", 443);
+        sub.assert_false(net::register_upstream_conn(up, 0, ep, 1, 1), "fd=0 rejected");
+        sub.assert_false(net::register_upstream_conn(up, -1, ep, 1, 1), "fd=-1 rejected");
+        let big_fd: i64 = 0x100000007;
+        sub.assert_true(net::register_upstream_conn(up, big_fd, ep, 1, 1), "64-bit fd registered");
+        sub.assert_false(net::register_upstream_conn(up, big_fd, ep, 1, 1), "duplicate healthy fd rejected");
+        let acq_fd, ok_acq = net::acquire_upstream_conn(up, ep, 1, 1);
+        sub.assert_true(ok_acq && acq_fd == big_fd, "acquired 64-bit fd cleanly");
+        up.entries[0].healthy = false;
+        sub.assert_false(net::register_upstream_conn(up, big_fd, ep, 1, 1), "duplicate in-use fd rejected");
+    };
+
+    t.run("Alert #274/#275: Tunnel header sanitization (clean & hop-by-hop) & 2048B CONNECT auth") { sub =>
+        var clean_hdrs = http::HeaderMap { .. };
+        let _ = http::append_header(clean_hdrs, "Host", "origin.example");
+        let _ = http::append_header(clean_hdrs, "X-Trace", "abc123");
+        net::sanitize_tunnel_headers_for_origin(clean_hdrs);
+        sub.assert_eq(clean_hdrs.entries.len, 2, "clean headers untouched");
+        sub.assert_eq(http::get_header(clean_hdrs, "Host"), "origin.example", "Host intact after no-op sanitize");
+        sub.assert_eq(http::get_header(clean_hdrs, "X-Trace"), "abc123", "X-Trace intact after no-op sanitize");
+
+        var secret_hdrs = http::HeaderMap { .. };
+        let _ = http::append_header(secret_hdrs, "Proxy-Authorization", "Basic c2VjcmV0");
+        let _ = http::append_header(secret_hdrs, "Host", "origin.example");
+        net::sanitize_tunnel_headers_for_origin(secret_hdrs);
+        sub.assert_eq(secret_hdrs.entries.len, 1, "Proxy-Authorization stripped");
+        sub.assert_eq(http::get_header(secret_hdrs, "Host"), "origin.example", "Host preserved");
+
+        var long_auth: u8[..1200] = [];
+        let _ = long_auth.try_append("Bearer ");
+        for _ in 1100 { let _ = long_auth.try_push('A'); }
+        var req_out: u8[..2048] = [];
+        sub.assert_true(
+            net::build_http_connect_request("api.example.com", 443, long_auth[..], "wing", req_out),
+            "2048B CONNECT buffer accepts >1KB Proxy-Authorization token",
+        );
+    };
+
+    t.run("Alert #277/#278/#279: SOCKS5 auth downgrade, local DNS & SOCKS4 0.0.0.0/port=0 guards") { sub =>
+        var greet: u8[..16] = [];
+        net::build_socks5_greeting(net::Socks5GreetingOptions { has_credentials: true, .. }, greet);
+        sub.assert_eq(greet.len, 3, "greeting offers only USERPASS when credentials set");
+        sub.assert_eq(greet[2], rfc::SOCKS5_AUTH_USERPASS, "SOCKS5_AUTH_NONE omitted when credentials set");
+
+        var req_buf: u8[..300] = [];
+        let zero_ip4: u8[4] = [0, 0, 0, 0];
+        let dns_err = net::build_socks5_connect_request(
+            net::ProxyScheme.Socks5, "secret.internal", zero_ip4, false, 443, req_buf,
+        );
+        sub.assert_true(
+            dns_err == net::Socks5Error.AddressTypeNotSupported,
+            "Socks5 rejects unresolved hostname instead of leaking ATYP_DOMAIN",
+        );
+
+        let s4_port0: const u8[9] = [0x04, 0x01, 0x00, 0x00, 93, 184, 216, 34, 0x00];
+        let _, _, st_p0 = net::parse_socks4_client_request(s4_port0[..]);
+        sub.assert_true(st_p0 == net::SocksParseStatus.Invalid, "SOCKS4 port=0 rejected");
+
+        let s4_ip0: const u8[9] = [0x04, 0x01, 0x00, 0x50, 0, 0, 0, 0, 0x00];
+        let _, _, st_ip0 = net::parse_socks4_client_request(s4_ip0[..]);
+        sub.assert_true(st_ip0 == net::SocksParseStatus.Invalid, "SOCKS4 0.0.0.0 SSRF target rejected");
+    };
+
+    t.run("Alert #280/#281/#283/#284/#287: Slowloris, MASQUE, Retry, Pool ID wrap & Happy Eyeballs") { sub =>
+        // #280: poisoned HeaderReader stays rejected on subsequent chunks
+        var hr = net::new_header_reader(net::SlowlorisDefenseConfig { max_header_count: 1, .. }, 0);
+        hr.header_lines_count = 0x7FFFFFFF;
+        let v1 = net::feed_header_bytes(hr, "X-A: 1\r\n", 1000);
+        sub.assert_true(v1 == net::SlowlorisViolation.MaxHeaderCountExceeded, "line count overflow caught without wrap");
+        let v2 = net::feed_header_bytes(hr, "X-B: 2\r\n", 1001);
+        sub.assert_true(v2 != net::SlowlorisViolation.None, "poisoned reader stays rejected");
+
+        // #281: MASQUE rejects non-http(s) scheme and ConnectIp capsules on ConnectUdp session
+        var bad_masq = net::new_connect_udp_tunnel("ftp://proxy.example:443", "1.1.1.1", 53);
+        var m_hdrs = http::HeaderMap { .. };
+        var m_path: u8[..128] = [];
+        sub.assert_false(net::build_masque_connect_request(bad_masq, m_hdrs, m_path), "ftp:// MASQUE proxy rejected");
+        sub.assert_eq(m_path.len, 0, "MASQUE path rolled back on scheme error");
+
+        var udp_sess = net::new_connect_udp_tunnel("https://proxy.example:443", "1.1.1.1", 53);
+        udp_sess.state = net::MasqueTunnelState.Established;
+        var cap_wire: u8[..64] = [];
+        let _ = net::encode_http_capsule(cap_wire, rfc::CAPSULE_ADDRESS_ASSIGN, "");
+        var out_pkt: u8[..64] = [];
+        sub.assert_false(net::receive_capsule(udp_sess, cap_wire[..], out_pkt), "ADDRESS_ASSIGN rejected on ConnectUdp");
+
+        // #283: Retry budget and circuit breaker clamping
+        let big_budget = net::new_adaptive_retry_budget(20, 2, 0x7FFFFFFFFFFFFFFF);
+        sub.assert_gt(big_budget.window_duration_ns, 0, "huge window_dur_sec clamped cleanly to positive i64");
+        var breaker = net::new_host_circuit_breaker(1000);
+        sub.assert_false(net::trip_circuit_breaker_if_exceeded(breaker, "a.test", -500, 1000), "negative retry_after ignored");
+        sub.assert_true(
+            net::trip_circuit_breaker_if_exceeded(breaker, "a.test", 0x7FFFFFFFFFFFFFFF, 1000),
+            "huge retry_after clamped safely",
+        );
+
+        // #284: StreamPool next_conn_id and AttemptManager next_id wrap positively
+        var sp = net::new_stream_pool(6, 32, 4);
+        sp.next_conn_id = 0x7FFFFFFF;
+        let pk = net::new_pool_key(
+            net::PoolScheme.Http, "wrap.test", 80, net::new_direct_proxy_chain(),
+            net::NetworkAnonymizationKey { .. }, net::TlsAndDnsPolicy { .. },
+        );
+        let cid1 = net::register_connection(sp, pk, net::NegotiatedProtocol.Http11, "127.0.0.1", 1, 1000);
+        let cid2 = net::register_connection(sp, pk, net::NegotiatedProtocol.Http11, "127.0.0.1", 1, 1001);
+        sub.assert_gt(cid1 as i64, 0, "wrapped conn_id 1 positive");
+        sub.assert_gt(cid2 as i64, 0, "wrapped conn_id 2 positive");
+        sub.assert_true(cid1 != cid2, "wrapped conn_ids distinct");
+
+        // #287: Oversize IP candidate rejected and interleave_protocols_hev3 rolls back
+        var huge_ip: u8[..300] = [];
+        for _ in 260 { let _ = huge_ip.try_push('1'); }
+        let bad_cand = net::new_dns_candidate(net::AddressFamily.IPv4, huge_ip[..], 443);
+        sub.assert_false(bad_cand.valid, "oversize IP candidate marked invalid");
+        var cands: net::DnsCandidate[..4] = [];
+        let _ = cands.try_push(net::new_dns_candidate(net::AddressFamily.IPv4, "1.1.1.1", 443));
+        let _ = cands.try_push(bad_cand);
+        var interleaved: net::DnsCandidate[..32] = [];
+        sub.assert_false(net::interleave_protocols_hev3(cands[..], interleaved), "invalid candidate fails interleave");
+        sub.assert_eq(interleaved.len, 0, "interleaved output rolled back on error");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("Reverse Proxy, GCRA Rate Limiter, MASQUE, and Alt-Svc Suite", lit::Verbosity.Verbose);
 
@@ -2790,6 +2919,7 @@ fn main() {
     lit::run_case(runner, "41. MASQUE Address Request Capsule Bounds", test_masque_address_capsule_bounds);
     lit::run_case(runner, "42. goose2rfc net/ RFC Audit Regressions", test_goose2rfc_net_audit_regressions);
     lit::run_case(runner, "43. Warm UpstreamPool & Slowloris H1 Guard", test_warm_upstream_pool_and_slowloris_h1_guard);
+    lit::run_case(runner, "44. Alerts #273-#284, #287 Wave 4 Net/Proxy Regressions", test_net_proxy_wave4_alert_regressions);
 
     let ok = lit::finish(runner);
     assert(ok);

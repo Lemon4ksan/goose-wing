@@ -88,7 +88,12 @@ fn udp_fallback_recv_batch(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
         if r < 0 {
             return if recvd == 0 { -1 } else { recvd }, recvd > 0;
         }
-        let dgram, ok_d = build_udp_datagram(scratch[..r], ip4, port);
+        let r_len: i64 = r;
+        guard r_len >= 0 && r_len <= scratch.len else {
+            queue.msgs.clear();
+            return 0, false;
+        }
+        let dgram, ok_d = build_udp_datagram(scratch[..r_len], ip4, port);
         guard ok_d && queue.msgs.try_push(dgram) else {
             queue.msgs.clear();
             return 0, false;
@@ -171,6 +176,9 @@ fn batch_recv_messages(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
 
     var staged: UdpDatagram[..32] = [];
     let count_i64: i64 = recvd;
+    guard count_i64 >= 0 && count_i64 <= 32 else {
+        return 0, false;
+    }
     for i in count_i64 {
         let dgram, ok = net_internal::unpack_arena_to_datagram(i, arena[..], lengths[i], ips[i], ports[i]);
         guard ok && staged.try_push(dgram) else {

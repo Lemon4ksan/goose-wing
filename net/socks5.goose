@@ -55,7 +55,7 @@ fn build_socks5_greeting(
     if opts.enable_gssapi {
         out.push(rfc::SOCKS5_AUTH_GSSAPI);
     }
-    out[1] = core::sub_sat_i64(out.len, 2) as u8;
+    out[1] = (out.len - 2) as u8;
 }
 
 // Parses Phase 1 Server Greeting Reply [VER, METHOD] (RFC 1928 Section 3).
@@ -111,21 +111,20 @@ fn parse_socks5_rfc1929_reply(buf: const u8[:]) -> Socks5Error {
     return Socks5Error.None;
 }
 
-// Builds Phase 3 Connect Request [VER=0x05, CMD=0x01, RSV=0x00, ATYP, DST.ADDR, DST.PORT].
-// Enforces socks5:// (local DNS ATYP=0x01/0x04) vs socks5h:// (proxy DNS ATYP=0x03) distinction.
-fn build_socks5_connect_request(
-    scheme:        ProxyScheme,
-    host_str:      const u8[:],
-    resolved_ipv4: const u8[4]&,
-    has_ipv4:      bool,
-    port:          u16,
-    out:           u8[..300]&,
+inline fn build_socks5_connect_frame(
+    scheme:   ProxyScheme,
+    host_str: const u8[:],
+    atyp:     u8,
+    ip_bytes: const u8[:],
+    has_ip:   bool,
+    port:     u16,
+    out:      u8[..300]&,
 ) -> Socks5Error {
     let is_domain = scheme == ProxyScheme.Socks5h;
     if is_domain {
         guard host_str.len >= 1 && host_str.len <= 255 else { return Socks5Error.AddressTypeNotSupported; }
     } else {
-        guard has_ipv4 else { return Socks5Error.AddressTypeNotSupported; }
+        guard has_ip else { return Socks5Error.AddressTypeNotSupported; }
     }
 
     out.clear();
@@ -138,12 +137,25 @@ fn build_socks5_connect_request(
         out.push(host_str.len as u8);
         out.append(host_str);
     } else {
-        out.push(rfc::SOCKS5_ATYP_IPV4);
-        out.append(resolved_ipv4[..]);
+        out.push(atyp);
+        out.append(ip_bytes);
     }
 
     out.append_u16_be(port);
     return Socks5Error.None;
+}
+
+// Builds Phase 3 Connect Request [VER=0x05, CMD=0x01, RSV=0x00, ATYP, DST.ADDR, DST.PORT].
+// Enforces socks5:// (local DNS ATYP=0x01/0x04) vs socks5h:// (proxy DNS ATYP=0x03) distinction.
+fn build_socks5_connect_request(
+    scheme:        ProxyScheme,
+    host_str:      const u8[:],
+    resolved_ipv4: const u8[4]&,
+    has_ipv4:      bool,
+    port:          u16,
+    out:           u8[..300]&,
+) -> Socks5Error {
+    return build_socks5_connect_frame(scheme, host_str, rfc::SOCKS5_ATYP_IPV4, resolved_ipv4[..], has_ipv4, port, out);
 }
 
 // Builds a binary SOCKS5 CONNECT request with IPv6 or domain destination (RFC 1928 §4).
@@ -159,29 +171,7 @@ fn build_socks5_connect_request_v6(
     port:          u16,
     out:           u8[..300]&,
 ) -> Socks5Error {
-    let is_domain = scheme == ProxyScheme.Socks5h;
-    if is_domain {
-        guard host_str.len >= 1 && host_str.len <= 255 else { return Socks5Error.AddressTypeNotSupported; }
-    } else {
-        guard has_ipv6 else { return Socks5Error.AddressTypeNotSupported; }
-    }
-
-    out.clear();
-    out.push(rfc::SOCKS5_VER);
-    out.push(rfc::SOCKS5_CMD_CONNECT);
-    out.push(0x00);
-
-    if is_domain {
-        out.push(rfc::SOCKS5_ATYP_DOMAIN);
-        out.push(host_str.len as u8);
-        out.append(host_str);
-    } else {
-        out.push(rfc::SOCKS5_ATYP_IPV6);
-        out.append(resolved_ipv6[..]);
-    }
-
-    out.append_u16_be(port);
-    return Socks5Error.None;
+    return build_socks5_connect_frame(scheme, host_str, rfc::SOCKS5_ATYP_IPV6, resolved_ipv6[..], has_ipv6, port, out);
 }
 
 struct Socks5Reply {
@@ -207,9 +197,9 @@ fn parse_socks5_connect_reply(buf: const u8[:]) -> Socks5Reply, Socks5Error {
     guard err == Socks5Error.None else { return Socks5Reply { .. }, err; }
     guard buf.len >= needed_len else { return Socks5Reply { .. }, Socks5Error.BufferTruncated; }
     // RFC 1928 Section 6: Replies - reject trailing bytes beyond the reply frame boundary
-    guard buf.len == needed_len else { return Socks5Reply { .. }, Socks5Error.InvalidReplyHeader; }
+    guard needed_len >= 4 && buf.len == needed_len else { return Socks5Reply { .. }, Socks5Error.InvalidReplyHeader; }
 
-    let bnd_port = core::read_be_u16(buf, core::sub_sat_i64(needed_len, 2));
+    let bnd_port = core::read_be_u16(buf, needed_len - 2);
 
     let res = Socks5Reply {
         reply_code:     rep,
@@ -263,6 +253,7 @@ fn socks5_client_handshake(
     guard g_err == Socks5Error.None else { return g_err; }
 
     if method == rfc::SOCKS5_AUTH_USERPASS {
+        guard has_creds else { return Socks5Error.NoAcceptableAuth; }
         let auth_res = socks5_auth_userpass_step(sock_fd, username, password, timeout_ms);
         guard auth_res == Socks5Error.None else { return auth_res; }
     } else if method != rfc::SOCKS5_AUTH_NONE || has_creds {
@@ -282,7 +273,9 @@ fn socks5_client_handshake(
 
     var conn_reply_raw: u8[300] = [0; 300];
     let exact_len, r_err = net_internal::recv_socks5_connect_reply_wire(sock_fd, conn_reply_raw, timeout_ms);
-    guard r_err == Socks5Error.None else { return r_err; }
+    guard r_err == Socks5Error.None && exact_len >= 0 && exact_len <= conn_reply_raw.len else {
+        return if r_err != Socks5Error.None { r_err } else { Socks5Error.InvalidReplyHeader };
+    }
     let _, c_err = parse_socks5_connect_reply(conn_reply_raw[..exact_len]);
     return c_err;
 }
@@ -346,11 +339,11 @@ fn parse_socks5_client_greeting(buf: const u8[:]) -> Socks5ClientGreeting, Socks
 
     let nmethods = buf[1] as i64;
     guard nmethods >= 1 else { return out, SocksParseStatus.Invalid; }
-    let total = core::add_sat_i64(2, nmethods);
+    let total = 2 + nmethods;
     guard buf.len >= total else { return out, SocksParseStatus.NeedMore; }
 
     for i in nmethods {
-        let m = buf[core::add_sat_i64(2, i)];
+        let m = buf[2 + i];
         if m == rfc::SOCKS5_AUTH_NONE { out.has_no_auth = true; }
         if m == rfc::SOCKS5_AUTH_USERPASS { out.has_userpass = true; }
     }
@@ -374,14 +367,14 @@ fn parse_socks5_userpass_request(buf: const u8[:]) -> Socks5UserPassCreds, Socks
 
     let ulen = buf[1] as i64;
     guard ulen >= 1 else { return out, SocksParseStatus.Invalid; }
-    let p_len_off = core::add_sat_i64(2, ulen);
-    let min_hdr = core::add_sat_i64(p_len_off, 1);
+    let p_len_off = 2 + ulen;
+    let min_hdr = p_len_off + 1;
     guard buf.len >= min_hdr else { return out, SocksParseStatus.NeedMore; }
 
     let plen = buf[p_len_off] as i64;
     guard plen >= 1 else { return out, SocksParseStatus.Invalid; }
-    let p_start = core::add_sat_i64(p_len_off, 1);
-    let total = core::add_sat_i64(p_start, plen);
+    let p_start = p_len_off + 1;
+    let total = p_start + plen;
     guard buf.len >= total else { return out, SocksParseStatus.NeedMore; }
 
     guard out.username.try_set(buf[2..p_len_off]) else {
@@ -433,10 +426,13 @@ fn encode_socks5_server_reply(
 ) -> bool {
     out.clear();
     let needed: i64 = if bind_ip.family == core::IpFamily.V6 { 22 } else { 10 };
-    guard out.cap >= needed else { return false; }
-    let _ = out.try_push(rfc::SOCKS5_VER);
-    let _ = out.try_push(rep_code);
-    let _ = out.try_push(0x00);
+    guard out.cap >= needed &&
+          out.try_push(rfc::SOCKS5_VER) &&
+          out.try_push(rep_code) &&
+          out.try_push(0x00) else {
+        out.clear();
+        return false;
+    }
     return net_internal::append_socks5_addr_and_port(bind_ip, bind_port, out);
 }
 
@@ -464,10 +460,13 @@ fn parse_socks5_udp_header(pkt: const u8[:]) -> Socks5UdpHeader, SocksParseStatu
 fn encode_socks5_udp_header(src_ip: const core::IpAddr&, src_port: u16, out: u8[..32]&) -> bool {
     out.clear();
     let needed: i64 = if src_ip.family == core::IpFamily.V6 { 22 } else { 10 };
-    guard out.cap >= needed else { return false; }
-    let _ = out.try_push(0x00);
-    let _ = out.try_push(0x00);
-    let _ = out.try_push(0x00);
+    guard out.cap >= needed &&
+          out.try_push(0x00) &&
+          out.try_push(0x00) &&
+          out.try_push(0x00) else {
+        out.clear();
+        return false;
+    }
     return net_internal::append_socks5_addr_and_port(src_ip, src_port, out);
 }
 

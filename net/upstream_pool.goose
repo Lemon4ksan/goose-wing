@@ -47,7 +47,7 @@ fn register_upstream_conn(
 ) -> bool {
     guard fd > 0 && !endpoint.overflowed else { return false; }
     for &existing in pool.entries {
-        guard !(existing.healthy && existing.fd == fd) else { return false; }
+        guard !((existing.healthy || existing.in_use) && existing.fd == fd) else { return false; }
     }
     let entry = UpstreamConnEntry {
         fd:              fd,
