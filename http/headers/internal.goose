@@ -91,7 +91,9 @@ fn bloom_hash(key: const u8[:]) -> u64 {
     let tail_off = full_blocks << 3;
     let rem = n - tail_off;
     for j in rem {
-        let ch = core::to_lower_ascii_byte(key[tail_off + j]);
+        let idx = tail_off + j;
+        guard idx >= 0 && idx < key.len else { break; }
+        let ch = core::to_lower_ascii_byte(key[idx]);
         s.tail |= (ch as u64) << ((j * 8) as u32);
     }
     s.v3 ^= s.tail;
@@ -118,7 +120,7 @@ fn parse_single_header_line(
     mode:      http::H1ResponseParseMode = http::H1ResponseParseMode.Strict,
 ) -> http::HeaderParseError {
     let colon_pos = line.index_of_byte(':');
-    guard colon_pos > 0 else {
+    guard colon_pos > 0 && colon_pos < line.len else {
         map.valid = false;
         return http::HeaderParseError.InvalidHeaderName;
     }
@@ -135,7 +137,12 @@ fn parse_single_header_line(
         return http::HeaderParseError.InvalidHeaderName;
     }
 
-    let raw_val = line[colon_pos + 1..];
+    let after_colon = core::add_sat_i64(colon_pos, 1);
+    guard after_colon >= 0 && after_colon <= line.len else {
+        map.valid = false;
+        return http::HeaderParseError.InvalidHeaderValue;
+    }
+    let raw_val = line[after_colon..];
     let trimmed_start = raw_val.trim_lws_start();
     let lws_lead = raw_val.len - trimmed_start.len;
     let val_trimmed = trimmed_start.trim_lws_end();
@@ -325,8 +332,12 @@ fn process_header_line(
     prev_was_dup_cl: bool&,
     mode:            http::H1ResponseParseMode = http::H1ResponseParseMode.Strict,
 ) -> http::HeaderParseError {
+    guard cursor >= 0 && cursor <= line_end && line_end <= raw_buf.len else {
+        map.valid = false;
+        return http::HeaderParseError.MalformedStatusLine;
+    }
     let line = raw_buf[cursor..line_end];
-    let is_lead_ws = line.len == 0 || raw_buf[cursor] == ' ' || raw_buf[cursor] == '\t';
+    let is_lead_ws = line.len == 0 || line[0] == ' ' || line[0] == '\t';
     if is_lead_ws {
         if is_line_whitespace_only(line) {
             map.valid = false;
@@ -488,7 +499,7 @@ fn parse_http_status_line(
 
     var sp_idx: i64 = 9;
     if mode == http::H1ResponseParseMode.Strict {
-        guard status_line[12] == ' ' else {
+        guard status_line.len >= 13 && status_line[12] == ' ' else {
             return http::HeaderParseError.MalformedStatusLine;
         }
     } else {
@@ -507,8 +518,9 @@ fn parse_http_status_line(
         return http::HeaderParseError.MalformedStatusLine;
     }
     let sc_val, ok_sc = status_line[sp_idx..sc_end].parse_i32_dec();
-    let reason_off = min<i64>(sp_idx + 4, status_line.len);
-    guard ok_sc && sc_val >= 100 && sc_val <= 599 &&
+    let reason_off = min<i64>(core::add_sat_i64(sp_idx, 4), status_line.len);
+    guard reason_off >= 0 && reason_off <= status_line.len &&
+          ok_sc && sc_val >= 100 && sc_val <= 599 &&
           is_valid_reason_phrase(status_line[reason_off..]) else {
         return http::HeaderParseError.MalformedStatusLine;
     }

@@ -236,16 +236,22 @@ fn validate_field_syntax(name: const u8[:], val: const u8[:]) -> bool {
 //   src = [0x05, 'c', 'u', 's', 't', 'm'], offset = 0, out: appends "custm"
 //   returns: consumed_offset = 6, ok = true
 fn decode_hpack_string<B>(src: const u8[:], offset: u64, out: B&) -> u64, bool {
-    guard offset < (src.len as u64) else { return offset, false; }
-    let is_huff = (src[offset] & 0x80) != 0;
+    guard offset <= 0x7FFFFFFFFFFFFFFF else { return offset, false; }
+    let off_i = offset as i64;
+    guard off_i >= 0 && off_i < src.len else { return offset, false; }
+    let is_huff = (src[off_i] & 0x80) != 0;
     let str_len, next_off, ok_len = rfc::hpack_decode_int(src, offset, 7);
     guard ok_len && str_len <= (rfc::HPACK_MAX_HUFF_OUT_BYTES as u64) else { return offset, false; }
+    guard next_off <= 0x7FFFFFFFFFFFFFFF && str_len <= 0x7FFFFFFFFFFFFFFF else { return offset, false; }
 
-    guard (next_off + str_len) <= (src.len as u64) else {
+    let n_start = next_off as i64;
+    let n_len = str_len as i64;
+    let n_end = core::add_sat_i64(n_start, n_len);
+    guard n_start >= 0 && n_end >= n_start && n_end <= src.len else {
         return offset, false;
     }
 
-    let raw_slice = src[next_off..next_off + str_len];
+    let raw_slice = src[n_start..n_end];
     if is_huff {
         let ok_huff = rfc::huff_decode_bytes(raw_slice, out);
         guard ok_huff else { return offset, false; }
@@ -428,7 +434,9 @@ fn append_regular_entry_impl(
     }
     guard http::append_validated_header(out_headers, name, val) else { return false; }
     if extra_flags != 0 && out_headers.entries.len > 0 {
-        out_headers.entries[core::sub_sat_i64(out_headers.entries.len, 1)].flags |= extra_flags;
+        let last_idx = core::sub_sat_i64(out_headers.entries.len, 1);
+        guard last_idx >= 0 && last_idx < out_headers.entries.len else { return false; }
+        out_headers.entries[last_idx].flags |= extra_flags;
     }
     return true;
 }
@@ -501,6 +509,7 @@ fn validate_header_ordering_impl<C>(
     } else {
         guard name.len > 0 else { return rfc::H2_ERR_PROTOCOL_ERROR; }
     }
+    guard name.len > 0 else { return rfc::H2_ERR_PROTOCOL_ERROR; }
 
     if name[0] == ':' {
         if validate_http2_rules && (name == ":path" || name == ":scheme") &&
@@ -589,7 +598,11 @@ fn decode_literal_field_slices<B>(
     guard name_idx >= 1 && name_idx <= 61 else {
         return val_next_off, name_buf[..], FieldOrigin.Wire, rfc::H2_ERR_NO_ERROR;
     }
-    return val_next_off, h2_internal::HPACK_STATIC_TABLE[name_idx].name, FieldOrigin.StaticName, rfc::H2_ERR_NO_ERROR;
+    let st_idx = name_idx as i64;
+    guard st_idx >= 1 && st_idx < h2_internal::HPACK_STATIC_TABLE.len else {
+        return val_next_off, name_buf[..], FieldOrigin.Wire, rfc::H2_ERR_NO_ERROR;
+    }
+    return val_next_off, h2_internal::HPACK_STATIC_TABLE[st_idx].name, FieldOrigin.StaticName, rfc::H2_ERR_NO_ERROR;
 }
 
 // Decodes a single HPACK field representation step directly into `out_pseudo` and `out_headers`.
