@@ -30,12 +30,12 @@ fn aes256_key_schedule(key: const u8[32]&) -> Aes256KeySchedule {
 }
 
 fn aes_encrypt_block(ks: const Aes256KeySchedule&, input: const u8[16]&) -> u8[16] {
-    defer secure_scrub_stack_bytes(1024);
+    defer secure_scrub_stack();
     return bignum::aes_encrypt_block(ks.inner, input[..]);
 }
 
 fn aes256_decrypt_block(ks: const Aes256KeySchedule&, input: const u8[16]&) -> u8[16] {
-    defer secure_scrub_stack_bytes(1024);
+    defer secure_scrub_stack();
     return bignum::aes_decrypt_block(ks.inner, input[..]);
 }
 
@@ -53,7 +53,7 @@ fn aes128_key_schedule(key: const u8[16]&) -> Aes128KeySchedule {
 }
 
 fn aes128_encrypt_block(ks: const Aes128KeySchedule&, input: const u8[16]&) -> u8[16] {
-    defer secure_scrub_stack_bytes(1024);
+    defer secure_scrub_stack();
     return bignum::aes_encrypt_block(ks.inner, input[..]);
 }
 
@@ -144,7 +144,7 @@ fn aes_gcm_open_prepared_inplace(
         secure_zeroize_slice(in_out);
         return 0, false;
     }
-    defer secure_scrub_stack_bytes(1024);
+    defer secure_scrub_stack();
     guard bignum::gcm_decrypt(ctx.inner, iv12[..], aad, in_out, tag[..]) else {
         secure_zeroize_slice(in_out);
         return 0, false;
@@ -167,7 +167,7 @@ fn aes_gcm_seal_prepared_inplace(
     guard ctx.valid && buf.len <= AES_GCM_MAX_BYTES else {
         return tag, 0, false;
     }
-    defer secure_scrub_stack_bytes(1024);
+    defer secure_scrub_stack();
     tag = bignum::gcm_encrypt(ctx.inner, iv12[..], aad, buf);
     return tag, buf.len, true;
 }

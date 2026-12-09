@@ -288,6 +288,7 @@ fn blake3_hasher_new_keyed(key: const u8[32]&) -> Blake3Hasher {
 
 // Constructs a new BLAKE3 hasher for key derivation (`derive_key`) from a domain context string.
 fn blake3_hasher_new_derive_key(context: const u8[:]) -> Blake3Hasher {
+    defer secure_scrub_stack();
     var ctx_hasher = blake3_new_internal(BLAKE3_IV, BLAKE3_DERIVE_KEY_CONTEXT);
     defer zeroize_blake3_hasher(ctx_hasher);
     blake3_update(ctx_hasher, context);
@@ -308,7 +309,9 @@ fn zeroize_blake3_hasher(h: Blake3Hasher&) {
     h.chunk.chunk_counter = 0;
     h.chunk.block_len = 0;
     h.chunk.blocks_compressed = 0;
+    h.chunk.flags = 0;
     h.cv_stack_len = 0;
+    h.flags = 0;
 }
 
 fn blake3_push_cv(h: Blake3Hasher&, cv: const u32[8]&) {
@@ -363,6 +366,8 @@ inline fn blake3_rollover_chunk(
     chunk_cv = blake3_output_cv(chunk_out);
     let total_chunks = h.chunk.chunk_counter + 1;
     blake3_add_chunk_cv(h, chunk_cv, total_chunks);
+    secure_zeroize_u32_slice(h.chunk.cv[..]);
+    secure_zeroize_slice(h.chunk.blk_buf[..]);
     h.chunk = blake3_new_chunk_state(h.key_words, total_chunks, h.flags);
 }
 
