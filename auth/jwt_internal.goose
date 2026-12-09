@@ -625,7 +625,10 @@ inline fn is_crit_param_supported(
 
 inline fn has_only_crit_param_in_header(header: const auth::JwtHeader&, name: const u8[:]) -> bool {
     guard header.crit.len == 1 else { return false; }
-    return header.crit[0].name[..] == name;
+    for &cp in header.crit {
+        return cp.name[..] == name;
+    }
+    return false;
 }
 
 // Validates compact JWT signature segment syntax for unverified parsing (RFC 7515 §7.1).

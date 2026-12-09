@@ -91,19 +91,18 @@ fn lookup_resolve_override(
 ) -> bool {
     let clean_host = host_str.trim_lws().trim_end_byte('.');
     guard clean_host.len > 0 else { return false; }
-    var wild_idx: i64 = -1;
-    for &ov, i in session.resolve_overrides {
+    var wild_ip: u8[..64] = [];
+    for &ov in session.resolve_overrides {
         guard ov.host[..].eq_ascii_fold(clean_host) else { continue; }
         if ov.port == port_num {
             return out_ip.try_set(ov.ip[..]);
         }
-        if ov.port == 0 && wild_idx < 0 {
-            wild_idx = i;
+        if ov.port == 0 && wild_ip.len == 0 {
+            guard wild_ip.try_set(ov.ip[..]) else { return false; }
         }
     }
-    let idx = wild_idx;
-    guard idx >= 0 && idx < session.resolve_overrides.len else { return false; }
-    return out_ip.try_set(session.resolve_overrides[idx].ip[..]);
+    guard wild_ip.len > 0 else { return false; }
+    return out_ip.try_set(wild_ip[..]);
 }
 
 fn try_resolve_override_candidate(
@@ -937,6 +936,24 @@ fn dial_session_tcp_ip(
     return sock;
 }
 
+fn perform_socks5_proxy_handshake(
+    sock:        i64,
+    ps:          const net::ProxyServer&,
+    host_str:    const u8[:],
+    candidates:  const net::DnsCandidate[:],
+    port_num:    u16,
+    p_user:      const u8[:],
+    p_pass:      const u8[:],
+    eff_timeout: u32,
+) -> net::Socks5Error {
+    if ps.scheme == net::ProxyScheme.Socks5 {
+        for &c in candidates {
+            return net::socks5_client_handshake(sock, ps.scheme, c.ip[..], port_num, p_user, p_pass, eff_timeout);
+        }
+    }
+    return net::socks5_client_handshake(sock, ps.scheme, host_str, port_num, p_user, p_pass, eff_timeout);
+}
+
 fn dial_proxy_hop(
     session:     const client::Session&,
     proxy_url:   const u8[:],
@@ -958,14 +975,9 @@ fn dial_proxy_hop(
     let p_user = p_url.username();
     let p_pass = p_url.password();
     if ps.scheme == net::ProxyScheme.Socks5 || ps.scheme == net::ProxyScheme.Socks5h {
-        var t_host = host_str;
-        if ps.scheme == net::ProxyScheme.Socks5 {
-            let first_idx: i64 = 0;
-            if first_idx >= 0 && first_idx < candidates.len {
-                t_host = candidates[first_idx].ip[..];
-            }
-        }
-        let s_err = net::socks5_client_handshake(sock, ps.scheme, t_host, port_num, p_user, p_pass, eff_timeout);
+        let s_err = perform_socks5_proxy_handshake(
+            sock, ps, host_str, candidates, port_num, p_user, p_pass, eff_timeout,
+        );
         guard s_err == net::Socks5Error.None else {
             return res, http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "SOCKS5 handshake failed");
         }

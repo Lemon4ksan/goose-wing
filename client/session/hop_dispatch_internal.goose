@@ -46,14 +46,11 @@ fn validate_mock_route_dns(
     if route.resolved_ips.len == 0 {
         return client::RedirectError.None;
     }
-    var ips_slice: const u8[:][4] = ["", "", "", ""];
-    let n_ips = min(route.resolved_ips.len, ips_slice.len);
-    for idx in n_ips {
-        guard idx >= 0 && idx < ips_slice.len && idx < route.resolved_ips.len else { break; }
-        ips_slice[idx] = route.resolved_ips[idx][..];
+    var ips_slice: const u8[:][..4] = [];
+    for &rip in route.resolved_ips {
+        guard ips_slice.try_push(rip[..]) else { break; }
     }
-    guard n_ips >= 0 && n_ips <= ips_slice.len else { return client::RedirectError.None; }
-    return validate_resolved_ips_against_ssrf(ips_slice[..n_ips], guard_config);
+    return validate_resolved_ips_against_ssrf(ips_slice[..], guard_config);
 }
 
 fn build_mock_response(
@@ -363,6 +360,18 @@ fn validate_live_hop_target(
     return port_num, http::Error { .. };
 }
 
+fn acquire_primary_pooled_connection(
+    session:        client::Session&,
+    pool_key:       const net::PoolKey&,
+    dns_candidates: const net::DnsCandidate[:],
+    now_ns:         i64,
+) -> i32, bool {
+    for &cand in dns_candidates {
+        return session.pool.acquire_pooled_connection(pool_key, cand.ip[..], now_ns);
+    }
+    return session.pool.acquire_pooled_connection(pool_key, "", now_ns);
+}
+
 fn execute_live_network_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
@@ -405,11 +414,6 @@ fn execute_live_network_hop(
     }
 
     let pool_key = build_live_hop_pool_key(session, ctx, host_str, port_num, is_https, proxy_chain);
-    var first_ip: const u8[:] = "";
-    let first_idx: i64 = 0;
-    if first_idx >= 0 && first_idx < dns_candidates.len {
-        first_ip = dns_candidates[first_idx].ip[..];
-    }
     let dial_spec = PooledDialSpec {
         proxy_url:          eff_proxy_url[..],
         host_str:           host_str,
@@ -422,7 +426,11 @@ fn execute_live_network_hop(
         now_ms:             now_ms,
         now_ns:             now_ns,
     };
-    var conn_id, has_pooled = session.pool.acquire_pooled_connection(pool_key, first_ip, now_ns);
+    var conn_id: i32 = -1;
+    var has_pooled = false;
+    conn_id, has_pooled = acquire_primary_pooled_connection(
+        session, pool_key, dns_candidates[..], now_ns,
+    );
     if !has_pooled {
         let new_id, conn_err = establish_pooled_connection(
             session, pool_key, proxy_chain, dns_candidates[..], dial_spec,

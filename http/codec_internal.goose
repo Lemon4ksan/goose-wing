@@ -864,16 +864,17 @@ fn ohttp_derive_response_aead(
     guard response_nonce.len == exp_len else { return false; }
     guard session.enc_len == 32 && session.enc.len == 32 else { return false; }
 
+    let exp_i: i64 = exp_len;
     var secret: u8[32] = [0; 32];
     defer core::secure_zeroize_32(secret);
-    guard exp_len >= 0 && exp_len <= secret.len else { return false; }
-    guard core::hpke_export(session.ctx, rfc::OHTTP_INFO_RESPONSE, secret[..exp_len]) else { return false; }
+    guard exp_i >= 0 && exp_i <= secret.len else { return false; }
+    guard core::hpke_export(session.ctx, rfc::OHTTP_INFO_RESPONSE, secret[..exp_i]) else { return false; }
 
     var salt: u8[..64] = [];
     defer core::secure_zeroize_slice(salt[..]);
     salt.append(session.enc[..]);
     salt.append(response_nonce);
-    let prk = core::hkdf_extract(salt[..], secret[..exp_len]);
+    let prk = core::hkdf_extract(salt[..], secret[..exp_i]);
     defer core::secure_zeroize_32(prk);
 
     let ok_k = core::hkdf_expand_bytes_256(prk[..], "key", nk, out_key[..nk]);
