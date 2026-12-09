@@ -242,13 +242,10 @@ fn find_stream_idx(s: const Connection&, stream_id: u32) -> i32, bool {
 
 // Finds a previously opened stream that has transitioned to Closed.
 fn find_closed_stream_idx(s: const Connection&, stream_id: u32) -> i32, bool {
-    var idx: i32 = 0;
-    while idx < (s.streams.len as i32) {
-        let st .= s.streams[idx];
+    for &st, idx in s.streams {
         if !st.active && st.state == StreamState.Closed && st.stream_id == stream_id {
-            return idx, true;
+            return idx as i32, true;
         }
-        idx++;
     }
     return -1, false;
 }
@@ -372,10 +369,10 @@ fn apply_peer_initial_window_size_delta(s: Connection&, new_init_win: u32) -> u3
         return rfc::H2_ERR_FLOW_CONTROL_ERROR;
     }
 
-    let delta = core::sub_sat_i64(new_win_i64, s.peer_initial_window_size);
+    let delta = new_win_i64 - s.peer_initial_window_size;
     for &stream in s.streams {
         if stream.active && stream.state != StreamState.Closed {
-            if core::add_sat_i64(stream.send_window, delta) > rfc::H2_MAX_WINDOW_SIZE {
+            if stream.send_window > rfc::H2_MAX_WINDOW_SIZE - delta {
                 return rfc::H2_ERR_FLOW_CONTROL_ERROR;
             }
         }
@@ -391,7 +388,7 @@ fn apply_peer_initial_window_size_delta(s: Connection&, new_init_win: u32) -> u3
     s.peer_initial_window_size = new_win_i64;
     for &stream in s.streams {
         if stream.active && stream.state != StreamState.Closed {
-            stream.send_window = core::add_sat_i64(stream.send_window, delta);
+            stream.send_window += delta;
         }
     }
 

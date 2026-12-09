@@ -136,9 +136,9 @@ struct H2EdgeSlot {
     tls_sni:                       u8[..255]                = [],
 }
 
-var g_h2_edge_slots:         H2EdgeSlot[>..]      = [];
-var g_h2_edge_active_count:  i64                  = 0;
-var g_h2_edge_next_gen:      u64                  = 0;
+var g_h2_edge_slots:        H2EdgeSlot[>..] = [];
+var g_h2_edge_active_count: i64             = 0;
+var g_h2_edge_next_gen = 0 as u64;
 var g_h2_edge_events:        H2EdgeEventNode[>..] = [];
 var g_h2_edge_free_event:    i64                  = -1;
 var g_h2_edge_live_events:   i64                  = 0;

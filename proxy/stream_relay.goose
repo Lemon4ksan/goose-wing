@@ -240,8 +240,9 @@ fn parse_upstream_response_head(
         let local_body_off, err = wire::decode_h1_response_head(tail, sc_u16, tmp_hdrs, false);
         guard err == http::HeaderParseError.None else { return -1; }
 
+        guard local_body_off >= 0 && local_body_off <= tail.len else { return -1; }
         let sc = sc_u16 as i32;
-        let abs_body_off = core::add_sat_i64(cursor, local_body_off);
+        let abs_body_off = cursor + local_body_off;
         if is_interim_1xx_status(sc) {
             guard handle_interim_1xx_block(
                 tmp_hdrs, sc, abs_body_off, cursor, early_hints, has_early_hints,
@@ -322,14 +323,18 @@ fn relay_feed_chunked_dir(
     let avail = prepare_ring_space(ring, data.len);
     guard avail > 0 else { return 0, true; }
 
-    let slice = data[..min(data.len, avail)];
+    let slice_len = min(data.len, avail);
+    let slice = data[..slice_len];
     var cursor: i64 = 0;
-    while cursor < slice.len {
+    while cursor < slice_len {
         let st_c, consumed, _ = http_internal::chunk_fsm_feed(fsm, slice[cursor..]);
         guard st_c != http_internal::ChunkFsmStatus.Error else {
             return 0, false;
         }
-        cursor = core::add_sat_i64(cursor, consumed);
+        guard consumed >= 0 && consumed <= slice_len - cursor else {
+            return 0, false;
+        }
+        cursor += consumed;
         if st_c == http_internal::ChunkFsmStatus.Complete {
             done = true;
             break;
@@ -338,7 +343,7 @@ fn relay_feed_chunked_dir(
             break;
         }
     }
-    if cursor > 0 {
+    if cursor > 0 && cursor <= slice_len {
         guard feed_stream_chunk(ring, slice[..cursor]) else { return 0, false; }
     }
     return cursor, true;

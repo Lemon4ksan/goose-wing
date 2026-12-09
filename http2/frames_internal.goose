@@ -125,11 +125,11 @@ fn encode_origin_entry<B>(out: B&, origin: const u8[:]) -> bool {
 }
 
 fn sum_origins_payload_len(origins: const u8[:][..16]&) -> u32, bool {
-    var payload_len: u64 = 0;
-    for org in origins {
-        payload_len = core::add_sat_u64(payload_len, core::add_sat_u64(2, org.len as u64));
+    var payload_len: i64 = 0;
+    for &org in origins {
+        guard org.len <= 16384 - 2 - payload_len else { return 0, false; }
+        payload_len += 2 + org.len;
     }
-    guard payload_len <= 16384 else { return 0, false; }
     return payload_len as u32, true;
 }
 

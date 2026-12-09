@@ -483,7 +483,7 @@ inline fn ctz_urgency_mask(mask: u8) -> u8 {
     return 7;
 }
 
-inline fn commit_stream_send_quota(
+fn commit_stream_send_quota(
     s:             http2::Connection&,
     chosen_idx:    i32,
     max_frame_len: u32,
@@ -641,7 +641,12 @@ inline fn apply_urgency_anti_starvation(s: http2::Connection&, mask: u8) -> u8 {
     return mask;
 }
 
-inline fn scan_urgency_mask_for_write(
+// Scans active urgency levels in `initial_mask` from lowest to highest and commits the first ready stream.
+//
+// Example:
+//   initial_mask = 0x05 (urgencies 0 and 2), max_frame_len = 16384
+//   returns: stream_id = 3, send_len = 1024, ok = true
+fn scan_urgency_mask_for_write(
     s:             http2::Connection&,
     initial_mask:  u8,
     max_frame_len: u32,
@@ -653,7 +658,7 @@ inline fn scan_urgency_mask_for_write(
         if ok {
             return target_stream_id, send_len, true;
         }
-        mask &= core::sub_sat_u64(mask, 1) as u8;
+        mask &= mask - 1;
     }
     return 0, 0, false;
 }

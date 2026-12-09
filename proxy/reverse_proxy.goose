@@ -748,9 +748,9 @@ fn forward_userspace_stream_chunk(
         // RFC 6455 Section 5.3: Client-to-Server Masking - Octet i of transformed data is XORed with masking-key octet i MOD 4.
         var masked: u8[..16384] = [];
         guard view.len <= masked.cap else { return 0, false; }
-        let base_offset = src.total_sent;
+        let base_mod = (src.total_sent & 3) as i64;
         for i in view.len {
-            let mask_idx = (core::add_sat_u64(base_offset, i as u64) & 3) as i64;
+            let mask_idx = (base_mod + i) & 3;
             masked.push(view[i] ^ ws_mask[mask_idx]);
         }
         guard dst.buf.try_append(masked[..]) else { return 0, false; }

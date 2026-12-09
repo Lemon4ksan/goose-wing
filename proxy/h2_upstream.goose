@@ -178,9 +178,9 @@ struct H2UpSlot {
     ev_tail:                     i32                 = H2_UP_INVALID_IDX,
 }
 
-var g_h2_up_slots:      H2UpSlot[>..]       = [];
-var g_h2_up_free_slot:  i64                 = -1;
-var g_h2_up_next_gen:   u64                 = 1;
+var g_h2_up_slots:     H2UpSlot[>..] = [];
+var g_h2_up_free_slot: i64           = -1;
+var g_h2_up_next_gen = 1 as u64;
 var g_h2_up_events:     H2UpEventNode[>..]  = [];
 var g_h2_up_free_ev:    i32                 = H2_UP_INVALID_IDX;
 var g_h2_up_headers:    H2UpHeaderNode[>..] = [];

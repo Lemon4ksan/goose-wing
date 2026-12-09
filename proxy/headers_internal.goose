@@ -744,7 +744,7 @@ fn apply_max_forwards_policy_spill(
         return proxy::ProxyPrepareStatus.Ok;
     }
     var found = false;
-    var hops: u64 = 0;
+    var hops = 0 as u64;
     let total = http::header_count_spill(forward_headers, forward_arena);
     for i in total {
         let entry, ok_e = http::header_entry_at_spill(forward_headers, forward_arena, i);

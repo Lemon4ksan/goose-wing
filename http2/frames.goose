@@ -42,7 +42,8 @@ fn parse_origin_frame(
         return saved_len as u32, rfc::H2_ERR_NO_ERROR;
     }
     var idx: i64 = 0;
-    while idx < payload.len {
+    let payload_len = payload.len;
+    while idx < payload_len {
         let entry, total, ok = h2_internal::decode_origin_slice(payload[idx..]);
         guard ok else { return saved_len as u32, rfc::H2_ERR_FRAME_SIZE_ERROR; }
         if h2_internal::is_valid_h2_origin_entry(entry) {

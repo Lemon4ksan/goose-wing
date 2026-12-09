@@ -785,11 +785,10 @@ fn is_valid_connect_authority(auth: const u8[:]) -> bool {
 }
 
 fn find_hpack_dynamic_field(dt: const http2::DynamicTable&, name: const u8[:], val: const u8[:]) -> u64, bool {
-    var d_match_idx: u64 = 0;
-    var i:           u64 = 0;
-    while i < dt.count {
-        let ext_idx = core::add_sat_u64(62, i);
-        i = core::add_sat_u64(i, 1);
+    var d_match_idx: i64 = 0;
+    let count = min(dt.count, HPACK_MAX_RING_ENTRIES) as i64;
+    for i in count {
+        let ext_idx = (62 + i) as u64;
         let entry, ok_e = lookup_dynamic_index(dt, ext_idx);
         guard ok_e && !entry.never_index else { continue; }
         let t_name, t_val, ok_get = http2::get_indexed_header_slices(dt, ext_idx);
@@ -798,10 +797,10 @@ fn find_hpack_dynamic_field(dt: const http2::DynamicTable&, name: const u8[:], v
             return ext_idx, true;
         }
         if d_match_idx == 0 {
-            d_match_idx = ext_idx;
+            d_match_idx = 62 + i;
         }
     }
-    return d_match_idx, false;
+    return d_match_idx as u64, false;
 }
 
 inline fn is_hpack_volatile_header(name: const u8[:]) -> bool {

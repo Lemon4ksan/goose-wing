@@ -675,8 +675,8 @@ fn decode_hpack_to_map_loop<B, C>(
     max_header_list_size: u32,
     validate_http2_rules: bool,
 ) -> u32 {
-    var offset: u64 = 0;
-    let src_len = src.len as u64;
+    var offset: i64 = 0;
+    let src_len = src.len;
     var updates_allowed = true;
     var update_count: u32 = 0;
     var first_err:    u32 = rfc::H2_ERR_NO_ERROR;
@@ -685,7 +685,7 @@ fn decode_hpack_to_map_loop<B, C>(
         let next_off, err = h2_internal::decode_hpack_field_step_impl(
             dt,
             src,
-            offset,
+            offset as u64,
             updates_allowed,
             update_count,
             out_pseudo,
@@ -704,7 +704,7 @@ fn decode_hpack_to_map_loop<B, C>(
         if err != rfc::H2_ERR_NO_ERROR && first_err == rfc::H2_ERR_NO_ERROR {
             first_err = err;
         }
-        offset = next_off;
+        offset = next_off as i64;
     }
 
     guard !dt.pending_size_update_req && dt.current_max_size <= dt.max_allowed_size else {
@@ -877,8 +877,8 @@ fn encode_hpack_field<B>(
     let is_inc = (indexing == HpackIndexing.Incremental);
     let eff_huffman = use_huffman && !is_never;
 
-    var s_idx:       u64 = 0;
-    var d_match_idx: u64 = 0;
+    var s_idx = 0 as u64;
+    var d_match_idx = 0 as u64;
     if !is_never {
         // 1. Check for exact match in static table
         let found_s, exact_s = h2_internal::find_hpack_static_field(name, val);
