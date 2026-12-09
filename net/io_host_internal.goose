@@ -115,12 +115,13 @@ struct EpfdShard {
 
 inline fn ensure_rx_scratch(rx_scratch: u8[>..]&) {
     if rx_scratch.len < NET_HOST_RX_CAP {
-        push_n(rx_scratch, 0 as u8, core::sub_sat_i64(NET_HOST_RX_CAP, rx_scratch.len));
+        let zero: u8 = 0;
+        push_n(rx_scratch, zero, NET_HOST_RX_CAP - rx_scratch.len);
     }
 }
 
 inline fn next_link_gen(cur: u16) -> u16 {
-    return if cur >= 65535 { 1 } else { core::add_sat_u64(cur, 1) as u16 };
+    return if cur >= 65535 { 1 } else { cur + 1 };
 }
 
 inline fn host_slot_link(host: const net::Host&, slot: i64) -> core::IoLink {
@@ -251,7 +252,8 @@ fn init_host_backend(host: net::Host&, cfg: const TransportDriverConfig&) {
 fn make_host_accel_slab(cfg: const TransportDriverConfig&) -> u8[>..] {
     var slab: u8[>..] = [];
     if wants_host_accel_slab(cfg) {
-        push_n(slab, 0 as u8, NET_HOST_SLAB_BYTES);
+        let zero: u8 = 0;
+        push_n(slab, zero, NET_HOST_SLAB_BYTES);
     }
     return slab;
 }
@@ -259,7 +261,7 @@ fn make_host_accel_slab(cfg: const TransportDriverConfig&) -> u8[>..] {
 fn alloc_host_slot(host: net::Host&, owner: u16, tag: u64, kind: LinkKind) -> i64 {
     var slot: i64 = -1;
     var gen:  u16 = 1;
-    if host.free_link_head >= 0 {
+    if host.free_link_head >= 0 && host.free_link_head < host.links.len {
         slot = host.free_link_head;
         host.free_link_head = host.links[slot].next_free;
         gen = host.links[slot].gen;
@@ -271,6 +273,7 @@ fn alloc_host_slot(host: net::Host&, owner: u16, tag: u64, kind: LinkKind) -> i6
         slot = host.links.len;
         host.links.push(IoLinkSlot { .. });
     }
+    guard slot >= 0 && slot < host.links.len else { return -1; }
     host.links[slot] = IoLinkSlot {
         tag:    tag,
         gen:    gen,
@@ -548,7 +551,8 @@ inline fn cancel_closing_uring_ops(host: net::Host&, slot: i64) {
     }
 }
 
-fn release_os_link_resources(host: net::Host&, slot: i64) {
+fn release_os_link_resources(host: net::Host&, slot: i64, was_listening: bool) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     let fd = host.links[slot].fd;
     if host.uring_fd >= 0 {
         sync_uring_slot_interest(host, slot, 0);
@@ -558,7 +562,7 @@ fn release_os_link_resources(host: net::Host&, slot: i64) {
     } else if host.links[slot].in_epfd && !host.links[slot].is_rio {
         remove_slot_from_epoll_shard(host, slot, fd);
     }
-    if host.links[slot].is_rio && host.links[slot].state == LinkSlotState.Listening && fd > 0 {
+    if host.links[slot].is_rio && was_listening && fd > 0 {
         let _ = native_rio_cancel_accept(fd);
     }
     if fd > 0 {
@@ -620,11 +624,13 @@ fn release_host_slot(host: net::Host&, slot: i64) {
         }
         finalize_host_slot(host, slot);
     } else {
+        let was_listening = host.links[slot].state == LinkSlotState.Listening;
         host.links[slot].in_use = false;
         host.links[slot].state = LinkSlotState.Closing;
+        host.links[slot].want_write = false;
         host.links[slot].tx_pending_len = 0;
         host.links[slot].tx_sent_off = 0;
-        release_os_link_resources(host, slot);
+        release_os_link_resources(host, slot, was_listening);
         let needs_quarantine = (host.uring_fd >= 0 || host.links[slot].is_rio) &&
             host_slot_has_inflight_ops(host.links[slot]);
         if !needs_quarantine {
@@ -632,12 +638,13 @@ fn release_host_slot(host: net::Host&, slot: i64) {
         }
     }
     if host.active_links > 0 {
-        host.active_links = core::sub_sat_i64(host.active_links, 1);
+        host.active_links -= 1;
     }
 }
 
 inline fn post_rio_slot_recv(host: net::Host&, slot: i64) -> bool {
-    guard slot >= 0 && slot < NET_HOST_ACCEL_SLOTS && host.links[slot].rio_rq != 0 &&
+    guard slot >= 0 && slot < NET_HOST_ACCEL_SLOTS && slot < host.links.len &&
+        host.links[slot].rio_rq != 0 &&
         !host.links[slot].rx_inflight && host.links[slot].state == LinkSlotState.Open else {
         return false;
     }
@@ -675,6 +682,7 @@ fn rearm_uring_partial_tx(host: net::Host&, slot: i64) -> i32 {
 }
 
 fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, core::IoError {
+    guard slot >= 0 && slot < host.links.len else { return 0, core::IoError.InvalidArgument; }
     if host.links[slot].tx_inflight || host.links[slot].tx_notif_pending || host.links[slot].tx_pending_len > 0 {
         host.links[slot].want_write = true;
         return 0, core::IoError.WouldBlock;
@@ -683,10 +691,10 @@ fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, co
     let tx_off_u32 = host_rio_tx_offset(slot);
     let tx_off = tx_off_u32 as i64;
     let tx_end = core::add_sat_i64(tx_off, chunk_len);
-    guard tx_end <= host.accel_slab.len else { return 0, core::IoError.BufferFull; }
-    for i in chunk_len {
-        host.accel_slab[tx_off + i] = data[i];
+    guard tx_off >= 0 && tx_end <= host.accel_slab.len && chunk_len <= data.len else {
+        return 0, core::IoError.BufferFull;
     }
+    host.accel_slab[tx_off..tx_end].copy_from(data[..chunk_len]);
     if host.links[slot].is_rio && host.links[slot].rio_rq != 0 {
         let rc = native_rio_post_send(
             host.links[slot].rio_rq, host.rio_buf_id, tx_off_u32, chunk_len as u32, HOST_RIO_REQ_TX,

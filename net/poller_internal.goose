@@ -18,7 +18,8 @@ namespace net = wing_net;
 // ---- Reactor Accelerator Helpers -------------------------------------------
 
 inline fn reactor_cancel_uring_slot(accel: net::ReactorAccelRuntime&, slot: i64) {
-    guard (accel.slot_accel[slot] || accel.slot_quarantined[slot]) &&
+    guard slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS &&
+        (accel.slot_accel[slot] || accel.slot_quarantined[slot]) &&
         accel.mode == net::ReactorAccelMode.IoUring && accel.uring_fd >= 0 else { return; }
     let tok = net::reactor_accel_slot_token(accel, slot);
     let rx_tag = if accel.slot_ktls_rx[slot] {
@@ -624,7 +625,7 @@ inline fn poller_process_uring_cqe(
         is_timer:        false,
     };
     guard out_events.try_push(ev) else { return false; }
-    p.total_events_dispatched = core::add_sat_u64(p.total_events_dispatched, 1);
+    p.total_events_dispatched += 1;
     return true;
 }
 
@@ -648,7 +649,7 @@ fn poller_collect_uring_events(
 }
 
 inline fn poller_emit_pending_rio_errors(p: net::Poller&, out_events: core::PollReadyEvent[..64]&) {
-    while true {
+    loop {
         let idx = p.rio_cq_err_cursor;
         guard idx >= 0 && idx < p.registrations.len else { break; }
         if p.registrations[idx].in_use {
@@ -773,7 +774,9 @@ fn reactor_submit_rio_tx(accel: net::ReactorAccelRuntime&, slot: i64, wire: cons
             guard reactor_wait_rio_slot_tx(accel, slot) else { return false; }
         }
         let chunk_len = min(wire_len - off, net::REACTOR_ACCEL_BUF_SIZE);
-        guard tx_off >= 0 && chunk_len >= 0 && tx_off + chunk_len <= accel.slab.len else { return false; }
+        guard tx_off >= 0 && chunk_len >= 0 &&
+            tx_off + chunk_len <= accel.slab.len &&
+            off + chunk_len <= wire_len else { return false; }
         accel.slab[tx_off..tx_off + chunk_len].copy_from(wire[off..off + chunk_len]);
         let rc = native_rio_post_send(
             accel.slot_rio_rq[slot], accel.rio_buf_id, tx_off_u32, chunk_len as u32, net::REACTOR_REQ_TX_TAG,
@@ -891,5 +894,5 @@ inline fn uring_consume_poll_cqe(
     if ready < out_fds.len { out_fds[ready] = w.fd; }
     out_udata[ready] = w.udata;
     out_events[ready] = mask;
-    ready = core::add_sat_i64(ready, 1);
+    ready += 1;
 }

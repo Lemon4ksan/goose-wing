@@ -223,9 +223,10 @@ fn dpdk_tx_burst(dev: const DpdkDevice&, queue_id: u16, mbufs: const u64[:]) -> 
         return native_dpdk_tx_burst(dev.port_id, queue_id, mbufs[0], nb);
     }
     var sent: i64 = 0;
-    while sent < nb && st.count < DPDK_RING_CAP {
-        st.mbuf_ring[st.tail] = mbufs[sent];
-        st.tail = (st.tail + 1) % DPDK_RING_CAP;
+    while sent < nb && sent < mbufs.len && st.count < DPDK_RING_CAP {
+        let tail = st.tail % DPDK_RING_CAP;
+        st.mbuf_ring[tail] = mbufs[sent];
+        st.tail = (tail + 1) % DPDK_RING_CAP;
         st.count += 1;
         sent += 1;
     }
@@ -256,8 +257,9 @@ fn dpdk_rx_burst(dev: const DpdkDevice&, queue_id: u16, out_mbufs: u64[..32]&, m
     }
     var recvd: i64 = 0;
     while recvd < limit && st.count > 0 {
-        let _ = out_mbufs.try_push(st.mbuf_ring[st.head]);
-        st.head = (st.head + 1) % DPDK_RING_CAP;
+        let head = st.head % DPDK_RING_CAP;
+        let _ = out_mbufs.try_push(st.mbuf_ring[head]);
+        st.head = (head + 1) % DPDK_RING_CAP;
         st.count -= 1;
         recvd += 1;
     }
@@ -282,13 +284,13 @@ struct DpdkContext {
 // Stages a burst of mbuf pointers into `ctx.tx_burst` using bounded contiguous slice copying.
 fn dpdk_stage_tx_burst(ctx: DpdkContext&, mbufs: const u64[:]) -> u32 {
     guard mbufs.len > 0 else { return 0; }
-    var idx = min(ctx.tx_count as u64, 64);
-    var staged: u64 = 0;
+    var idx = min(ctx.tx_count as i64, 64);
+    var staged: i64 = 0;
     for m in mbufs {
-        guard idx < 64 else { break; }
+        guard idx >= 0 && idx < 64 else { break; }
         ctx.tx_burst[idx] = m;
-        idx = core::add_sat_u64(idx, 1);
-        staged = core::add_sat_u64(staged, 1);
+        idx += 1;
+        staged += 1;
     }
     ctx.tx_count = idx as u32;
     return staged as u32;
@@ -305,10 +307,8 @@ fn dpdk_tx_packet_push(port_id: u16, queue_id: u16, frame: const u8[:]) -> bool 
         return native_dpdk_tx_packet_push(port_id, queue_id, frame) > 0;
     }
     guard st.pkt_count < DPDK_PKT_RING_CAP else { return false; }
-    let idx = st.pkt_tail;
-    for i in frame.len {
-        st.pkt_data[idx][i] = frame[i];
-    }
+    let idx = st.pkt_tail % DPDK_PKT_RING_CAP;
+    st.pkt_data[idx][..frame.len].copy_from(frame);
     st.pkt_len[idx] = frame.len as u16;
     st.pkt_tail = (idx + 1) % DPDK_PKT_RING_CAP;
     st.pkt_count += 1;
@@ -330,7 +330,7 @@ inline fn dpdk_read_one_frame(
         return true;
     }
     guard st.pkt_count > 0 else { return false; }
-    let idx = st.pkt_head;
+    let idx = st.pkt_head % DPDK_PKT_RING_CAP;
     let plen = min(st.pkt_len[idx] as i64, 2048);
     guard item.try_append(st.pkt_data[idx][..plen]) else { return false; }
     st.pkt_head = (idx + 1) % DPDK_PKT_RING_CAP;
@@ -346,7 +346,7 @@ fn dpdk_rx_burst_read(port_id: u16, queue_id: u16, out_frames: u8[..2048][..32]&
     let st .= g_dpdk_lb_ports[pid];
     guard st.started && queue_id < st.rx_queues else { return 0; }
     let use_hw = dpdk_is_hardware();
-    var count: u64 = 0;
+    var count: i64 = 0;
     for _ in 32 {
         var item: u8[..2048] = [];
         guard dpdk_read_one_frame(port_id, queue_id, use_hw, st, item) else { break; }

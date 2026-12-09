@@ -57,8 +57,9 @@ var g_wasm_rx_slab: u8[>..]         = [];
 
 inline fn wasm_ensure_slab() {
     let want_bytes = WASM_MAX_SOCKETS * WASM_SOCK_BUF_SIZE;
-    while g_wasm_rx_slab.len < want_bytes {
-        g_wasm_rx_slab.push(0);
+    if g_wasm_rx_slab.len < want_bytes {
+        let zero: u8 = 0;
+        push_n(g_wasm_rx_slab, zero, want_bytes - g_wasm_rx_slab.len);
     }
 }
 
@@ -86,7 +87,7 @@ fn wasm_tcp_listen(host: const u8[:], port: u16, backlog: i32) -> i64 {
     guard host.len <= 64 else { return -1; }
     wasm_ensure_slab();
     let slot = wasm_alloc_slot();
-    guard slot > 0 else { return -1; }
+    guard slot > 0 && slot < WASM_MAX_SOCKETS else { return -1; }
     var host_buf: u8[..64] = [];
     guard host_buf.try_set(host) else { return -1; }
     let eff_port = if port == 0 { wasm_next_port() } else { port };
@@ -104,7 +105,9 @@ fn wasm_tcp_listen(host: const u8[:], port: u16, backlog: i32) -> i64 {
 
 // Accepts a queued loopback connection from listener `listener_fd` (`0` if queue is empty).
 fn wasm_tcp_accept(listener_fd: i64) -> i64 {
-    guard wasm_slot_valid(listener_fd) && g_wasm_table.sockets[listener_fd].is_listener else {
+    guard listener_fd > 0 && listener_fd < WASM_MAX_SOCKETS &&
+        g_wasm_table.sockets[listener_fd].active &&
+        g_wasm_table.sockets[listener_fd].is_listener else {
         return -1;
     }
     let lis .= g_wasm_table.sockets[listener_fd];
@@ -146,13 +149,13 @@ fn wasm_tcp_connect(host: const u8[:], port: u16) -> i64 {
     guard host.len <= 64 else { return -1; }
     wasm_ensure_slab();
     let lis_idx = wasm_find_listener_by_port(port);
-    guard lis_idx > 0 else { return -1; }
+    guard lis_idx > 0 && lis_idx < WASM_MAX_SOCKETS else { return -1; }
     let lis .= g_wasm_table.sockets[lis_idx];
     let pending = lis.pending_tail - lis.pending_head;
     guard pending < lis.backlog && pending < 16 else { return -1; }
 
     let c_slot, s_slot = wasm_find_pair_slots();
-    guard c_slot > 0 && s_slot > 0 else { return -1; }
+    guard c_slot > 0 && c_slot < WASM_MAX_SOCKETS && s_slot > 0 && s_slot < WASM_MAX_SOCKETS else { return -1; }
     var host_buf: u8[..64] = [];
     guard host_buf.try_set(host) else { return -1; }
 
@@ -178,12 +181,12 @@ fn wasm_tcp_connect(host: const u8[:], port: u16) -> i64 {
 
 // Writes `data` into the peer socket's 16 KB loopback ring (`-2` if full, `-1` if disconnected).
 fn wasm_tcp_send(fd: i64, data: const u8[:]) -> i32 {
-    guard wasm_slot_valid(fd) else { return -1; }
-    guard data.len > 0 else { return 0; }
+    guard fd > 0 && fd < WASM_MAX_SOCKETS && g_wasm_table.sockets[fd].active else { return -1; }
     let s .= g_wasm_table.sockets[fd];
-    guard !s.write_shut else { return -1; }
+    guard !s.is_listener && !s.write_shut else { return -1; }
+    guard data.len > 0 else { return 0; }
     let peer = s.peer_slot;
-    guard wasm_slot_valid(peer) else { return -1; }
+    guard peer > 0 && peer < WASM_MAX_SOCKETS && g_wasm_table.sockets[peer].active else { return -1; }
 
     let p .= g_wasm_table.sockets[peer];
     let used = p.rx_tail - p.rx_head;
@@ -192,6 +195,7 @@ fn wasm_tcp_send(fd: i64, data: const u8[:]) -> i32 {
 
     let to_write = min(data.len, avail);
     let base = peer * WASM_SOCK_BUF_SIZE;
+    guard base >= 0 && base + WASM_SOCK_BUF_SIZE <= g_wasm_rx_slab.len else { return -1; }
     for i in to_write {
         let ring_off = (p.rx_tail + i) % WASM_SOCK_BUF_SIZE;
         g_wasm_rx_slab[base + ring_off] = data[i];
@@ -217,7 +221,7 @@ inline fn wasm_advance_rx_head(s: WasmSocket&, to_read: i64) {
 }
 
 fn wasm_tcp_recv(fd: i64, dst: u8[:], peek: bool) -> i32 {
-    guard wasm_slot_valid(fd) && dst.len > 0 else { return -1; }
+    guard fd > 0 && fd < WASM_MAX_SOCKETS && g_wasm_table.sockets[fd].active && dst.len > 0 else { return -1; }
     let s .= g_wasm_table.sockets[fd];
     guard !s.is_listener else { return -1; }
     let readable = s.rx_tail - s.rx_head;
@@ -231,6 +235,7 @@ fn wasm_tcp_recv(fd: i64, dst: u8[:], peek: bool) -> i32 {
     }
     let to_read = min(dst.len, readable);
     let base = fd * WASM_SOCK_BUF_SIZE;
+    guard base >= 0 && base + WASM_SOCK_BUF_SIZE <= g_wasm_rx_slab.len else { return -1; }
     for i in to_read {
         let ring_off = (s.rx_head + i) % WASM_SOCK_BUF_SIZE;
         dst[i] = g_wasm_rx_slab[base + ring_off];
@@ -242,14 +247,14 @@ fn wasm_tcp_recv(fd: i64, dst: u8[:], peek: bool) -> i32 {
 }
 
 fn wasm_drain_listener_pending(fd: i64) {
-    guard g_wasm_table.sockets[fd].is_listener else { return; }
+    guard fd > 0 && fd < WASM_MAX_SOCKETS && g_wasm_table.sockets[fd].is_listener else { return; }
     while g_wasm_table.sockets[fd].pending_head < g_wasm_table.sockets[fd].pending_tail {
         let q_idx = g_wasm_table.sockets[fd].pending_head % 16;
         let srv_fd = g_wasm_table.sockets[fd].pending_conns[q_idx];
         g_wasm_table.sockets[fd].pending_head += 1;
-        if wasm_slot_valid(srv_fd) {
+        if srv_fd > 0 && srv_fd < WASM_MAX_SOCKETS && g_wasm_table.sockets[srv_fd].active {
             let c_peer = g_wasm_table.sockets[srv_fd].peer_slot;
-            if wasm_slot_valid(c_peer) {
+            if c_peer > 0 && c_peer < WASM_MAX_SOCKETS && g_wasm_table.sockets[c_peer].active {
                 g_wasm_table.sockets[c_peer].peer_slot = -1;
             }
             g_wasm_table.sockets[srv_fd] = WasmSocket { .. };
@@ -267,11 +272,11 @@ inline fn wasm_remove_fd_from_all_epolls(fd: i64) {
 
 // Closes a virtual WASM socket, draining queued unaccepted children if it is a listener.
 fn wasm_tcp_close(fd: i64) {
-    guard wasm_slot_valid(fd) else { return; }
+    guard fd > 0 && fd < WASM_MAX_SOCKETS && g_wasm_table.sockets[fd].active else { return; }
     wasm_remove_fd_from_all_epolls(fd);
     wasm_drain_listener_pending(fd);
     let peer = g_wasm_table.sockets[fd].peer_slot;
-    if wasm_slot_valid(peer) {
+    if peer > 0 && peer < WASM_MAX_SOCKETS && g_wasm_table.sockets[peer].active {
         g_wasm_table.sockets[peer].peer_slot = -1;
     }
     g_wasm_table.sockets[fd] = WasmSocket { .. };
@@ -318,14 +323,15 @@ fn wasm_epoll_add(epfd: i64, sock_fd: i64, events: u32, udata: u64) -> bool {
         return false;
     }
     let ep .= g_wasm_table.epolls[idx];
-    for i in ep.count {
+    let count = min(ep.count, WASM_MAX_EPOLL_FDS);
+    for i in count {
         if ep.fds[i] == sock_fd {
             ep.events[i] = events;
             ep.udata[i] = udata;
             return true;
         }
     }
-    guard ep.count < WASM_MAX_EPOLL_FDS else { return false; }
+    guard ep.count >= 0 && ep.count < WASM_MAX_EPOLL_FDS else { return false; }
     ep.fds[ep.count] = sock_fd;
     ep.events[ep.count] = events;
     ep.udata[ep.count] = udata;
@@ -339,7 +345,8 @@ fn wasm_epoll_mod(epfd: i64, sock_fd: i64, events: u32, udata: u64) -> bool {
         return false;
     }
     let ep .= g_wasm_table.epolls[idx];
-    for i in ep.count {
+    let count = min(ep.count, WASM_MAX_EPOLL_FDS);
+    for i in count {
         if ep.fds[i] == sock_fd {
             ep.events[i] = events;
             ep.udata[i] = udata;
@@ -355,9 +362,10 @@ fn wasm_epoll_del(epfd: i64, sock_fd: i64) -> bool {
         return false;
     }
     let ep .= g_wasm_table.epolls[idx];
-    for i in ep.count {
+    let count = min(ep.count, WASM_MAX_EPOLL_FDS);
+    for i in count {
         if ep.fds[i] == sock_fd {
-            let last = ep.count - 1;
+            let last = count - 1;
             ep.fds[i] = ep.fds[last];
             ep.events[i] = ep.events[last];
             ep.udata[i] = ep.udata[last];
@@ -370,7 +378,7 @@ fn wasm_epoll_del(epfd: i64, sock_fd: i64) -> bool {
 
 inline fn wasm_stream_read_hangup_mask(s: const WasmSocket&, interest: u32, peer_valid: bool) -> u32 {
     let want_r = (interest & WASM_EPOLL_READ) != 0;
-    if !peer_valid {
+    if !peer_valid || s.peer_slot <= 0 || s.peer_slot >= WASM_MAX_SOCKETS {
         var m = WASM_POLL_HANGUP;
         if want_r { m |= WASM_POLL_READ; }
         if (interest & WASM_EPOLL_WRITE) != 0 { m |= WASM_POLL_ERROR; }
@@ -386,7 +394,7 @@ inline fn wasm_stream_read_hangup_mask(s: const WasmSocket&, interest: u32, peer
 }
 
 inline fn wasm_socket_ready_mask(fd: i64, interest: u32) -> u32 {
-    guard wasm_slot_valid(fd) else { return 0; }
+    guard fd > 0 && fd < WASM_MAX_SOCKETS && g_wasm_table.sockets[fd].active else { return 0; }
     let s .= g_wasm_table.sockets[fd];
     if s.is_listener {
         if (interest & WASM_EPOLL_READ) != 0 && s.pending_head < s.pending_tail {
@@ -396,7 +404,8 @@ inline fn wasm_socket_ready_mask(fd: i64, interest: u32) -> u32 {
     }
     let peer_valid = wasm_slot_valid(s.peer_slot);
     var ready = wasm_stream_read_hangup_mask(s, interest, peer_valid);
-    if (interest & WASM_EPOLL_WRITE) != 0 && !s.write_shut && peer_valid {
+    if (interest & WASM_EPOLL_WRITE) != 0 && !s.write_shut && peer_valid &&
+        s.peer_slot > 0 && s.peer_slot < WASM_MAX_SOCKETS {
         let p .= g_wasm_table.sockets[s.peer_slot];
         if (p.rx_tail - p.rx_head) < WASM_SOCK_BUF_SIZE {
             ready |= WASM_POLL_WRITE;
@@ -420,8 +429,9 @@ fn wasm_epoll_wait(
     if out_events.len > 0 {
         cap = min(cap, out_events.len);
     }
+    let count = min(ep.count, WASM_MAX_EPOLL_FDS);
     var ready_n: i64 = 0;
-    for i in ep.count {
+    for i in count {
         if ready_n >= cap { break; }
         let mask = wasm_socket_ready_mask(ep.fds[i], ep.events[i]);
         guard mask != 0 else { continue; }

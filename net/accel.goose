@@ -54,7 +54,6 @@ const REACTOR_EXT_UDATA_BIT:       u64 = 0x4000000000000000;
 const REACTOR_EXT_SLOT_MASK:       u64 = 0xFFFFFFFF;
 const REACTOR_EXT_GEN_SHIFT:       u32 = 32;
 const REACTOR_EXT_GEN_SLOTS:       i64 = 65536;
-const REACTOR_EXT_GEN_MASK:        i64 = 65535;
 const REACTOR_URING_PBUF_BGID:     u16 = 1;
 const REACTOR_KQUEUE_EV_ERROR:     u16 = 0x4000;
 
@@ -62,6 +61,8 @@ struct ReactorAccelRuntime {
     mode:                  ReactorAccelMode              = ReactorAccelMode.PollFallback,
     epfd:                  i64                           = -1,
     kq_fd:                 i64                           = -1,
+    kq_flush_err:          bool                          = false,
+    rio_tx_close_overflow: bool                          = false,
     kq_changes:            net_internal::Kevent[..16]    = [],
     uring_fd:              i64                           = -1,
     uring_pbuf:            u64                           = 0,
@@ -106,9 +107,13 @@ inline fn compact_uring_sqe_prefix(accel: ReactorAccelRuntime&, submitted: i32) 
         accel.uring_sqe_batch.clear();
         return;
     }
-    let rem = core::sub_sat_i64(total, n);
+    let rem = total - n;
+    guard rem > 0 && n > 0 && n + rem <= accel.uring_sqe_batch.len else {
+        accel.uring_sqe_batch.clear();
+        return;
+    }
     for i in rem {
-        accel.uring_sqe_batch[i] = accel.uring_sqe_batch[core::add_sat_i64(i, n)];
+        accel.uring_sqe_batch[i] = accel.uring_sqe_batch[i + n];
     }
     accel.uring_sqe_batch.resize(rem);
 }
@@ -156,25 +161,29 @@ fn init_uring_tx_pool(accel: ReactorAccelRuntime&) {
         accel.slot_tx_buf_id[i] = -1;
     }
     for i in REACTOR_URING_SMALL_TX_COUNT {
-        accel.tx_small_free[i] = core::sub_sat_i64(REACTOR_URING_SMALL_TX_COUNT - 1, i) as i16;
+        accel.tx_small_free[i] = (REACTOR_URING_SMALL_TX_COUNT - 1 - i) as i16;
     }
     accel.tx_small_free_len = REACTOR_URING_SMALL_TX_COUNT as i32;
     for i in REACTOR_URING_LARGE_TX_COUNT {
-        let rev = core::sub_sat_i64(REACTOR_URING_LARGE_TX_COUNT - 1, i);
-        accel.tx_large_free[i] = core::add_sat_i64(REACTOR_URING_SMALL_TX_COUNT, rev) as i16;
+        let rev = REACTOR_URING_LARGE_TX_COUNT - 1 - i;
+        accel.tx_large_free[i] = (REACTOR_URING_SMALL_TX_COUNT + rev) as i16;
     }
     accel.tx_large_free_len = REACTOR_URING_LARGE_TX_COUNT as i32;
 }
 
 fn alloc_uring_tx_buf(accel: ReactorAccelRuntime&, need_len: i64) -> i16, i64 {
-    if need_len <= REACTOR_URING_SMALL_TX_SIZE && accel.tx_small_free_len > 0 {
-        let top = core::sub_sat_i64(accel.tx_small_free_len, 1);
+    if need_len <= REACTOR_URING_SMALL_TX_SIZE &&
+        accel.tx_small_free_len > 0 &&
+        accel.tx_small_free_len <= REACTOR_URING_SMALL_TX_COUNT {
+        let top = (accel.tx_small_free_len as i64) - 1;
         accel.tx_small_free_len = top as i32;
         let bid = accel.tx_small_free[top];
         return bid, core::shl_sat_u64(bid as u64, 12) as i64;
     }
-    if need_len <= REACTOR_URING_LARGE_TX_SIZE && accel.tx_large_free_len > 0 {
-        let top = core::sub_sat_i64(accel.tx_large_free_len, 1);
+    if need_len <= REACTOR_URING_LARGE_TX_SIZE &&
+        accel.tx_large_free_len > 0 &&
+        accel.tx_large_free_len <= REACTOR_URING_LARGE_TX_COUNT {
+        let top = (accel.tx_large_free_len as i64) - 1;
         accel.tx_large_free_len = top as i32;
         let bid = accel.tx_large_free[top];
         let lidx = core::sub_sat_i64(bid, REACTOR_URING_SMALL_TX_COUNT);
@@ -193,16 +202,18 @@ fn release_uring_tx_buf(accel: ReactorAccelRuntime&, slot: i64) {
     accel.slot_tx_buf_id[slot] = -1;
     let bid_i = bid as i64;
     if bid_i < REACTOR_URING_SMALL_TX_COUNT {
-        if accel.tx_small_free_len < REACTOR_URING_SMALL_TX_COUNT {
-            accel.tx_small_free[accel.tx_small_free_len as i64] = bid;
-            accel.tx_small_free_len = core::add_sat_i64(accel.tx_small_free_len, 1) as i32;
+        let idx = accel.tx_small_free_len as i64;
+        if idx >= 0 && idx < REACTOR_URING_SMALL_TX_COUNT {
+            accel.tx_small_free[idx] = bid;
+            accel.tx_small_free_len = (idx + 1) as i32;
         }
         return;
     }
-    let total_bufs = core::add_sat_i64(REACTOR_URING_SMALL_TX_COUNT, REACTOR_URING_LARGE_TX_COUNT);
-    if bid_i < total_bufs && accel.tx_large_free_len < REACTOR_URING_LARGE_TX_COUNT {
-        accel.tx_large_free[accel.tx_large_free_len as i64] = bid;
-        accel.tx_large_free_len = core::add_sat_i64(accel.tx_large_free_len, 1) as i32;
+    let total_bufs = REACTOR_URING_SMALL_TX_COUNT + REACTOR_URING_LARGE_TX_COUNT;
+    let lidx = accel.tx_large_free_len as i64;
+    if bid_i < total_bufs && lidx >= 0 && lidx < REACTOR_URING_LARGE_TX_COUNT {
+        accel.tx_large_free[lidx] = bid;
+        accel.tx_large_free_len = (lidx + 1) as i32;
     }
 }
 
@@ -334,8 +345,13 @@ fn reactor_queue_kq_change(accel: ReactorAccelRuntime&, fd: i64, flags: u16, uda
     };
     if !accel.kq_changes.try_push(ev) {
         var ignored: net_internal::Kevent[1] = [net_internal::Kevent { .. }];
-        let _ = net_internal::kqueue_poll_slice(accel.kq_fd, accel.kq_changes[..], ignored[..0], 0);
+        let rc = net_internal::kqueue_poll_slice(accel.kq_fd, accel.kq_changes[..], ignored[..0], 0);
         accel.kq_changes.clear();
+        if rc < 0 {
+            accel.kq_flush_err = true;
+            return;
+        }
+        accel.kq_flush_err = false;
         let _ = accel.kq_changes.try_push(ev);
     }
 }
@@ -503,6 +519,8 @@ fn reactor_close_accel(accel: ReactorAccelRuntime&) {
         accel.rio_tx_cq = 0;
     }
     accel.rio_tx_close_queue.clear();
+    accel.rio_tx_close_overflow = false;
+    accel.kq_flush_err = false;
     if accel.uring_pbuf != 0 {
         net_internal::uring_free_pbuf_ring(accel.uring_pbuf);
         accel.uring_pbuf = 0;
@@ -587,6 +605,7 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
             }
             accel.slot_accel[slot] = false;
             accel.slot_rio_rq[slot] = 0;
+            accel.slot_gen[slot] = next_reactor_slot_gen(accel.slot_gen[slot]);
             return false;
         }
     } else if accel.mode == ReactorAccelMode.IoUring && slot >= 0 && slot < REACTOR_ACCEL_SLOTS {
@@ -598,7 +617,9 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
     } else if accel.mode == ReactorAccelMode.Kqueue && accel.kq_fd >= 0 {
         let kq_udata = reactor_readiness_udata(accel, slot);
         if kq_udata != 0 {
+            accel.kq_flush_err = false;
             reactor_queue_kq_change(accel, client_fd, net_internal::EV_ADD | net_internal::EV_ENABLE, kq_udata);
+            guard !accel.kq_flush_err else { return false; }
         }
         return true;
     }
@@ -619,12 +640,12 @@ inline fn reactor_drain_cork_wire(conn: i64, wire: const u8[:]) -> bool {
     while sent_total < wire.len {
         let sent = tcp_send(conn, wire[sent_total..]);
         if sent > 0 {
-            sent_total = core::add_sat_i64(sent_total, sent);
+            sent_total += sent as i64;
             retries = 0;
             continue;
         }
         guard sent == -2 && retries < 2000 else { return false; }
-        retries = core::add_sat_i64(retries, 1) as i32;
+        retries += 1;
         if retries > 512 {
             sleep_ms(1);
         }
@@ -632,13 +653,13 @@ inline fn reactor_drain_cork_wire(conn: i64, wire: const u8[:]) -> bool {
     return true;
 }
 
-inline fn queue_rio_tx_close(accel: ReactorAccelRuntime&, s: i64) {
+inline fn queue_rio_tx_close(accel: ReactorAccelRuntime&, s: i64) -> bool {
     for q in accel.rio_tx_close_queue {
         if q == s {
-            return;
+            return true;
         }
     }
-    guard accel.rio_tx_close_queue.try_push(s) else { return; }
+    return accel.rio_tx_close_queue.try_push(s);
 }
 
 fn reactor_drain_rio_tx_cq(accel: ReactorAccelRuntime&) -> i32 {
@@ -646,16 +667,21 @@ fn reactor_drain_rio_tx_cq(accel: ReactorAccelRuntime&) -> i32 {
     var tx_results: net_internal::RioResult[..64] = [];
     let n = net_internal::rio_drain_completions(accel.rio_tx_cq, tx_results);
     guard n >= 0 else { return -1; }
+    var overflow = false;
     for i in tx_results.len {
         let s, ok_tok, _ = reactor_accel_match_any_token(accel, tx_results[i].socket_context);
-        if !ok_tok { continue; }
+        guard ok_tok && s >= 0 && s < REACTOR_ACCEL_SLOTS else { continue; }
         accel.slot_tx_inflight[s] = false;
         if tx_results[i].status != 0 {
             accel.slot_close_after_tx[s] = true;
         }
-        if accel.slot_close_after_tx[s] {
-            queue_rio_tx_close(accel, s);
+        if accel.slot_close_after_tx[s] && !queue_rio_tx_close(accel, s) {
+            overflow = true;
         }
+    }
+    if overflow {
+        accel.rio_tx_close_overflow = true;
+        return -1;
     }
     return n;
 }
@@ -680,19 +706,19 @@ inline fn try_coalesce_staged_uring_tx(accel: ReactorAccelRuntime&, slot: i64, w
     let base_off, buf_cap = uring_tx_buf_span(bid);
     guard buf_cap > 0 else { return false; }
     let want_udata = REACTOR_URING_TAG_SEND | reactor_accel_slot_token(accel, slot);
-    var i = core::sub_sat_i64(accel.uring_sqe_batch.len, 1);
-    while i >= 0 {
+    var i = accel.uring_sqe_batch.len - 1;
+    while i >= 0 && i < accel.uring_sqe_batch.len {
         if accel.uring_sqe_batch[i].user_data == want_udata {
             let cur_len = accel.uring_sqe_batch[i].len as i64;
             let new_len = core::add_sat_i64(cur_len, wire.len);
             let dst_off = core::add_sat_i64(base_off, cur_len);
             let dst_end = core::add_sat_i64(base_off, new_len);
-            guard new_len <= buf_cap && dst_end <= accel.slab.len else { return false; }
+            guard new_len <= buf_cap && dst_off >= 0 && dst_end <= accel.slab.len else { return false; }
             copy_bytes_to_slab(accel.slab[dst_off..dst_end], wire);
             accel.uring_sqe_batch[i].len = new_len as u32;
             return true;
         }
-        i = core::sub_sat_i64(i, 1);
+        i -= 1;
     }
     return false;
 }
@@ -709,7 +735,7 @@ inline fn try_submit_uring_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64,
     let tx_bid, tx_off = alloc_uring_tx_buf(accel, wire.len);
     guard tx_bid >= 0 else { return false; }
     let tx_end = core::add_sat_i64(tx_off, wire.len);
-    if tx_end <= accel.slab.len {
+    if tx_off >= 0 && tx_end <= accel.slab.len {
         copy_bytes_to_slab(accel.slab[tx_off..tx_end], wire);
         var sqe = net_internal::UringSqe { .. };
         let tok = reactor_accel_slot_token(accel, slot);
@@ -784,8 +810,14 @@ inline fn reactor_wait_kqueue_events(
         accel.kq_fd, accel.kq_changes[..], kev_out[..kq_cap], timeout_ns,
     );
     accel.kq_changes.clear();
+    if n_kq < 0 {
+        accel.kq_flush_err = true;
+        return 0;
+    }
+    accel.kq_flush_err = false;
     guard n_kq > 0 && kq_cap > 0 else { return 0; }
     let limit = min(n_kq as i64, kq_cap);
+    guard limit <= 128 else { return 0; }
     var out_idx: i64 = 0;
     for i in limit {
         guard (kev_out[i].flags & REACTOR_KQUEUE_EV_ERROR) == 0 else { continue; }
@@ -814,6 +846,7 @@ inline fn reactor_wait_epoll_events(
     let n_ep = net_internal::epoll_wait_direct(accel.epfd, empty_fds[..], raw_udata[..raw_cap], eff_timeout);
     guard n_ep > 0 else { return 0; }
     let ep_lim = min(n_ep as i64, raw_cap);
+    guard ep_lim <= 512 else { return 0; }
     var out_ep: i64 = 0;
     for i in ep_lim {
         let raw, ok = filter_readiness_udata_gen(accel, raw_udata[i]);

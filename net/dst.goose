@@ -379,7 +379,9 @@ fn dst_attach_host_pair(
     let la, lb, ok = open_virtual_pair(host, owner_a, owner_b, link_id, link_id);
     guard ok else { return core::IoLink { .. }, core::IoLink { .. }, false; }
     let slot_a, ok_sa = net_internal::host_match_link(host, la);
-    guard ok_sa else { return core::IoLink { .. }, core::IoLink { .. }, false; }
+    guard ok_sa && slot_a >= 0 && slot_a < host.links.len else {
+        return core::IoLink { .. }, core::IoLink { .. }, false;
+    }
     let pidx = host.links[slot_a].virtual_pair;
     world.tcp_links[idx].bridge_pipe_slot = pidx;
     if pidx >= 0 && pidx < g_virtual_pipes.len {
@@ -466,6 +468,9 @@ fn dst_tcp_send(
     world.stats.tcp_backpressure_stalls = core::add_sat_u64(
         world.stats.tcp_backpressure_stalls, 1,
     );
+    if sent == 0 {
+        return 0, core::IoError.BufferFull;
+    }
     return sent, core::IoError.ShortWrite;
 }
 
@@ -630,13 +635,13 @@ fn dst_udp_recv(world: DstWorld&, link_id: u16, dir: DstDir, dst: u8[:]) -> i32,
     let src_ip4 = world.udp_inbox[match_idx].src_ip4;
     let src_port = world.udp_inbox[match_idx].src_port;
     let copy_len = min(world.udp_inbox[match_idx].payload.len, dst.len);
-    for k in copy_len {
-        dst[k] = world.udp_inbox[match_idx].payload[k];
+    if copy_len > 0 {
+        dst[..copy_len].copy_from(world.udp_inbox[match_idx].payload[..copy_len]);
     }
-    let last = core::sub_sat_i64(world.udp_inbox.len, 1);
+    let last = world.udp_inbox.len - 1;
     var pos = match_idx;
     while pos < last {
-        let next_pos = core::add_sat_i64(pos, 1);
+        let next_pos = pos + 1;
         if next_pos < world.udp_inbox.len {
             world.udp_inbox[pos] = world.udp_inbox[next_pos];
         }
@@ -673,7 +678,7 @@ fn dst_cancel_timer(world: DstWorld&, timer_id: u64) -> bool {
     var i: i64 = 0;
     while i < world.events.len {
         if world.events[i].kind == DstEventKind.Timer && world.events[i].timer_id == timer_id {
-            let last = core::sub_sat_i64(world.events.len, 1);
+            let last = world.events.len - 1;
             if i != last && last >= 0 && last < world.events.len {
                 world.events[i] = world.events[last];
             }
@@ -681,7 +686,7 @@ fn dst_cancel_timer(world: DstWorld&, timer_id: u64) -> bool {
             removed = true;
             continue;
         }
-        i = core::add_sat_i64(i, 1);
+        i += 1;
     }
     net_internal::dst_maybe_reclaim_arena(world);
     return removed;
@@ -739,7 +744,7 @@ fn dst_run_until(world: DstWorld&, max_ns: u64, max_steps: i64 = 100000) -> i64 
         guard has_ev && next_ns <= max_ns else { break; }
         let res = dst_step(world);
         guard res.fired else { break; }
-        steps = core::add_sat_i64(steps, 1);
+        steps += 1;
     }
     net_internal::dst_sync_clock(world, max_ns);
     return steps;

@@ -180,24 +180,28 @@ inline fn link_of(ev: Event) -> Link {
 
 fn require_core<Io>(io: Io&) {
     if false {
-        let lst, lerr = io.listen("127.0.0.1:0", 0 as u16);
+        let zero_u16:   u16 = 0;
+        let zero_u32:   u32 = 0;
+        let zero_i64:   i64 = 0;
+        let timeout_ms: i64 = 1000;
+        let lst, lerr = io.listen("127.0.0.1:0", zero_u16);
         let _lp:   Listener    = lst;
         let _le:   ListenError = lerr;
         let _port: u16         = io.listener_port(lst);
-        let lnk:   Link        = io.dial("127.0.0.1:1", 0 as u16, 1000 as i64);
+        let lnk:   Link        = io.dial("127.0.0.1:1", zero_u16, timeout_ms);
         var sample: u8[1] = [0];
         let _st: SendStatus = io.send(lnk, sample[..]);
         let _ms: i64        = io.max_send();
         io.pause_reading(lnk, true);
         io.close(lnk);
-        io.set_user(lnk, 0 as u32);
+        io.set_user(lnk, zero_u32);
         let _now: i64 = io.now_ms();
-        io.tick_by(0 as i64);
+        io.tick_by(zero_i64);
         io.serve() { loop_ref, ev =>
             let _ev_chk: Event = ev;
-            loop_ref.stop(0 as i64);
+            loop_ref.stop(zero_i64);
         };
-        io.stop(0 as i64);
+        io.stop(zero_i64);
         let _dr: bool = io.draining();
     }
 }
@@ -455,9 +459,11 @@ fn wing_core::on_link_event(batch: goose_io::PollBatch&, _host: net::Host&, ev: 
     };
     if ev.kind == core::LinkEventKind.Data && ev.data.len > 0 {
         let start = batch.bytes.len;
-        batch.bytes.append(ev.data);
-        item.data_off = start as u32;
-        item.data_len = ev.data.len as u32;
+        if start <= 0xFFFFFFFF && core::add_sat_i64(start, ev.data.len) <= 0xFFFFFFFF {
+            batch.bytes.append(ev.data);
+            item.data_off = start as u32;
+            item.data_len = ev.data.len as u32;
+        }
     }
     batch.events.push(item);
 }
@@ -518,7 +524,8 @@ fn pool_alloc_run(io: HostLoop&, min_cap: i64) -> u32, u32 {
         return 0, 0;
     }
     let off = io.out_bytes.len as u32;
-    push_n(io.out_bytes, 0 as u8, cap);
+    let zero: u8 = 0;
+    push_n(io.out_bytes, zero, cap);
     return off, cap as u32;
 }
 
@@ -643,7 +650,8 @@ fn bind_host_link(io: HostLoop&, slot_idx: i64, h_link: core::IoLink) {
     let h_slot = core::io_link_slot(h_link);
     guard h_slot >= 0 else { return; }
     if h_slot >= io.host_to_adapter.len {
-        push_n(io.host_to_adapter, -1 as i32, (h_slot - io.host_to_adapter.len) + 1);
+        let empty_slot: i32 = -1;
+        push_n(io.host_to_adapter, empty_slot, (h_slot - io.host_to_adapter.len) + 1);
     }
     guard h_slot < io.host_to_adapter.len else { return; }
     io.host_to_adapter[h_slot] = slot_idx as i32;
@@ -992,7 +1000,7 @@ fn listen(io: HostLoop&, address: const u8[:], tag: u16) -> Listener, ListenErro
     if has_conflicting_listener_port(io, ep.host[..], ep.port) {
         return Listener { .. }, ListenError { kind: ListenErrorKind.AddressInUse, code: 0 };
     }
-    let id = if io.next_listener_id == 0 { 1 as u32 } else { io.next_listener_id };
+    let id: u32 = if io.next_listener_id == 0 { 1 } else { io.next_listener_id };
     let h_link, err = net::link_listen(
         io.host,
         core::ConnectAddr.Tcp { host: ep.host[..], port: ep.port },
@@ -1846,7 +1854,7 @@ fn serve<F>(io: HostLoop&) {
     var cur = PassCursor { .. };
     while !(io.run_state == LoopRunState.Draining && io.active_slot_count == 0) {
         begin_pass(io, batch, cur);
-        while true {
+        loop {
             let ev, has_ev = next_pass_event(io, batch, cur);
             if !has_ev {
                 break;

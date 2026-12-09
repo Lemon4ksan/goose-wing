@@ -254,7 +254,8 @@ fn uring_prep_poll_remove(sqe: UringSqe&, target_user_data: u64, user_data: u64)
 
 // Prepares a `URING_OP_SEND` SQE referencing `buf` (which must remain pinned until CQE completion).
 fn uring_prep_send_slice(sqe: UringSqe&, fd: i32, buf: const u8[:], user_data: u64) {
-    uring_prep_send(sqe, fd, native_uring_slice_addr(buf), buf.len as u32, user_data, false);
+    let clamped = min(buf.len, 0xFFFFFFFF) as u32;
+    uring_prep_send(sqe, fd, native_uring_slice_addr(buf), clamped, user_data, false);
 }
 
 // Submits a slice of SQEs into `ring_fd` via mmap SQ ring and `io_uring_enter`.
@@ -358,6 +359,7 @@ fn uring_buf_ring_recycle(br: UringBufRing&, bid: u16, addr: u64, len: u32) {
         br.entries.resize(64, UringBufEntry { .. });
     }
     let idx = (br.tail & br.mask & 63) as i64;
+    guard idx >= 0 && idx < br.entries.len else { return; }
     br.entries[idx] = UringBufEntry {
         addr: addr,
         len:  len,
@@ -436,12 +438,13 @@ inline fn record_sqe_submission(
 
 inline fn uring_reap_kernel_cqes(state: RingQueueState&, cqes: UringCqe[..32]&, used_mmap: bool) {
     guard used_mmap && state.ring_fd >= 0 else { return; }
-    let avail = cqes.cap - cqes.len;
-    guard avail > 0 else { return; }
+    let avail = min(cqes.cap - cqes.len, 32);
+    guard avail > 0 && avail <= 32 else { return; }
     var tmp: UringCqe[32] = [UringCqe { .. }; 32];
     let n = native_uring_wait_cqes(state.ring_fd, tmp[..avail], 0, 0);
     guard n > 0 else { return; }
     let count = min(n as i64, avail);
+    guard count <= 32 else { return; }
     for i in count {
         guard cqes.try_push(tmp[i]) else { break; }
         state.completions_total += 1;
@@ -479,10 +482,10 @@ fn uring_submit_batch(state: RingQueueState&, sqes: const UringSqe[:], cqes: Uri
         return 0;
     }
     let rc = native_uring_submit_sqes(state.ring_fd, sqes[..cap_sqes]);
-    let accepted = if rc > 0 { rc } else { 0 };
+    let accepted = if rc > 0 { min(rc as i64, cap_sqes) as i32 } else { 0 };
     if accepted > 0 {
         state.submissions_total = core::add_sat_u64(state.submissions_total, accepted as u64);
-        state.active_pending = core::add_sat_i64(state.active_pending, accepted) as u32;
+        state.active_pending = core::add_sat_u64(state.active_pending, accepted as u64) as u32;
     }
     uring_reap_kernel_cqes(state, cqes, true);
     return accepted;
