@@ -81,25 +81,39 @@ inline fn make_packed_found(m: const PackedRouteMeta&) -> RouteMatchResult {
     };
 }
 
+fn packed_child_at_rev(children: const i32[:], rev: i64) -> i32 {
+    let i = core::sub_sat_i64(children.len - 1, rev);
+    guard i >= 0 && i < children.len else { return -1; }
+    return children[i];
+}
+
+inline fn packed_child_first_byte(tree: const RadixTree&, c_idx: i32) -> u8 {
+    guard c_idx >= 0 && c_idx < tree.nodes.len else { return 0; }
+    let c_node .= tree.nodes[c_idx];
+    return if c_node.prefix.len > 0 { c_node.prefix[0] } else { 0 };
+}
+
 recursive fn compile_packed_node(
     tree:     const RadixTree&,
     node_idx: i32,
     out:      PackedRoute..[>..]&,
 ) -> PackedRoute..& {
-    let n .= tree.nodes[node_idx];
+    let n_idx = node_idx as i64;
+    guard n_idx >= 0 && n_idx < tree.nodes.len else {
+        return out.push(PackedRoute.Leaf { prefix: "", meta: PackedRouteMeta { .. } });
+    }
+    let n .= tree.nodes[n_idx];
     var first_ch: PackedRoute..? = null;
-    var i = core::sub_sat_i64(n.children.len, 1);
-    while i >= 0 {
-        let c_idx = n.children[i];
-        let c_node .= tree.nodes[c_idx];
-        let fb: u8 = if c_node.prefix.len > 0 { c_node.prefix[0] } else { 0 };
+    for rev in n.children.len {
+        let c_idx = packed_child_at_rev(n.children[..], rev);
+        guard c_idx >= 0 && c_idx < tree.nodes.len else { continue; }
+        let fb = packed_child_first_byte(tree, c_idx);
         let c_ref .= compile_packed_node(tree, c_idx, out);
         first_ch .= out.push(PackedRoute.Sib {
             first_byte: fb,
             child:      c_ref,
             next:       first_ch,
         });
-        i = core::sub_sat_i64(i, 1);
     }
 
     var p_ch: PackedRoute..? = null;
@@ -213,12 +227,20 @@ inline fn packed_is_valid_suffix_end(n: const PackedRoute..&) -> bool {
     };
 }
 
+inline fn packed_step_suffix_child(cur: const PackedRoute..&, b0: u8) -> const PackedRoute..? {
+    return match cur {
+        Branch &b => packed_node_static_child(b.first_child, b0),
+        Param &p => packed_node_static_child(p.first_child, b0),
+        _ => null,
+    };
+}
+
 fn packed_matches_suffix_chain(start: const PackedRoute..&, rem_seg: const u8[:]) -> bool {
     var cur: const PackedRoute..? = start;
-    var off: i64                  = 0;
-    while cur && off < rem_seg.len {
+    var tail = rem_seg;
+    for _ in rem_seg.len {
+        guard cur && tail.len > 0 else { break; }
         let pfx = packed_node_prefix(cur);
-        let tail = rem_seg[off..];
         if tail.len < pfx.len {
             return pfx[..tail.len] == tail && pfx[tail.len] == '/';
         }
@@ -226,18 +248,11 @@ fn packed_matches_suffix_chain(start: const PackedRoute..&, rem_seg: const u8[:]
             return pfx == tail && packed_is_valid_suffix_end(cur);
         }
         guard tail[..pfx.len] == pfx else { return false; }
-        off = core::add_sat_i64(off, pfx.len);
-        guard off < rem_seg.len else { break; }
-        cur .= match cur {
-            Branch &b => packed_node_static_child(b.first_child, rem_seg[off]),
-            Param &p => packed_node_static_child(p.first_child, rem_seg[off]),
-            _ => null,
-        };
+        tail = tail[pfx.len..];
+        guard tail.len > 0 else { break; }
+        cur .= packed_step_suffix_child(cur, tail[0]);
     }
-    if cur && off >= rem_seg.len {
-        return packed_is_valid_suffix_end(cur);
-    }
-    return false;
+    return cur && tail.len == 0 && packed_is_valid_suffix_end(cur);
 }
 
 fn packed_find_param_suffix_split(
@@ -245,6 +260,7 @@ fn packed_find_param_suffix_split(
     rem:           const u8[:],
     seg_end:       i64,
 ) -> i64 {
+    guard seg_end >= 0 && seg_end <= rem.len else { return seg_end; }
     for i in seg_end {
         guard i > 0 else { continue; }
         let ch = packed_node_static_child(p_first_child, rem[i]);
@@ -266,6 +282,7 @@ inline fn match_packed_catchall(
     cursor: u16,
     params: http::ZeroAllocParams&,
 ) -> RouteMatchResult {
+    guard rem.len > 0 else { return RouteMatchResult.NotFound; }
     return match c_node {
         CatchAll &c => {
             let skip_slash = rem[0] == '/';
@@ -292,6 +309,7 @@ recursive fn match_packed_static_child(
     cursor:      u16,
     params:      http::ZeroAllocParams&,
 ) -> RouteMatchResult {
+    guard rem.len > 0 else { return RouteMatchResult.NotFound; }
     let sc = packed_node_static_child(first_child, rem[0]);
     guard sc else { return RouteMatchResult.NotFound; }
     let s_pfx = packed_node_prefix(sc);
@@ -310,6 +328,7 @@ recursive fn match_packed_children(
     cursor:          u16,
     params:          http::ZeroAllocParams&,
 ) -> RouteMatchResult {
+    guard cursor <= eff_path.len else { return RouteMatchResult.NotFound; }
     let rem = eff_path[cursor..];
     let saved_param_len = params.len;
 
@@ -341,7 +360,7 @@ recursive fn match_packed_param_node(
     return match p_node {
         Param &p => {
             let slash_idx = rem.index_of_byte('/');
-            let seg_end = if slash_idx >= 0 { slash_idx } else { rem.len };
+            let seg_end = if slash_idx >= 0 && slash_idx <= rem.len { slash_idx } else { rem.len };
             let val_end = if p.has_suffix {
                 packed_find_param_suffix_split(p.first_child, rem, seg_end)
             } else {
@@ -367,7 +386,9 @@ inline fn advance_packed_node_prefix(
     guard !skip_pfx else { return true; }
     let pfx = packed_node_prefix(node);
     guard pfx.len > 0 else { return true; }
-    let rem_before = eff_path[cursor..];
+    let c = cursor as i64;
+    guard c >= 0 && c <= eff_path.len else { return false; }
+    let rem_before = eff_path[c..];
     guard rem_before.len >= pfx.len && rem_before[..pfx.len] == pfx else {
         return false;
     }
@@ -406,6 +427,7 @@ recursive fn match_packed_node(
     guard advance_packed_node_prefix(node, eff_path, cur_cursor, skip_pfx) else {
         return RouteMatchResult.NotFound;
     }
+    guard cur_cursor <= eff_path.len else { return RouteMatchResult.NotFound; }
     let at_end = eff_path[cur_cursor..].len == 0;
     return match node {
         Leaf &l => if at_end && l.meta.handler_id >= 0 {

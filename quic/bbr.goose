@@ -128,40 +128,13 @@ fn check_probe_rtt(bbr: BbrState&, now_us: u64, rtt_sample_us: u64) {
 // Updates pacing rate and cwnd according to active BBR state, bounding growth by acknowledged bytes.
 fn update_pacing_and_cwnd(bbr: BbrState&, acked_bytes: u64 = 0xFFFFFFFFFFFFFFFF) {
     let eff_bw = if bbr.bw_hi_bps > 0 { bbr.bw_hi_bps } else { 10000000 };
-    var gain_num:   u64 = 1000;
-    var gain_denom: u64 = 1000;
-
-    match bbr.mode {
-        Startup => {
-            gain_num = 2885; // 2.885
-            gain_denom = 1000;
-        },
-        Drain => {
-            gain_num = 1000;
-            gain_denom = 2885;
-        },
-        ProbeBwDown => {
-            gain_num = 750;  // 0.75
-            gain_denom = 1000;
-        },
-        ProbeBwCruise => {
-            gain_num = 1000; // 1.00
-            gain_denom = 1000;
-        },
-        ProbeBwRefill => {
-            gain_num = 1000; // 1.00
-            gain_denom = 1000;
-        },
-        ProbeBwUp => {
-            gain_num = 1250; // 1.25
-            gain_denom = 1000;
-        },
-        ProbeRtt => {
-            gain_num = 1000;
-            gain_denom = 1000;
-        },
-        _ => {},
-    }
+    let gain_num: u64 = match bbr.mode {
+        Startup => 2885,
+        ProbeBwDown => 750,
+        ProbeBwUp => 1250,
+        _ => 1000,
+    };
+    let gain_denom: u64 = if bbr.mode == BbrMode.Drain { 2885 } else { 1000 };
 
     let pacing_bps = core::mul_sat_u64(eff_bw, gain_num) / gain_denom;
     quic_internal::pacer_set_rate(bbr.pacer, pacing_bps);
@@ -222,27 +195,15 @@ fn on_congestion_signal(
 // Advances BBR cycle phase transitions.
 fn advance_cycle(bbr: BbrState&, round_done: bool, acked_bytes: u64 = 0xFFFFFFFFFFFFFFFF) {
     guard round_done else { return; }
-    match bbr.mode {
-        Startup => {
-            bbr.mode = BbrMode.Drain;
-        },
-        Drain => {
-            bbr.mode = BbrMode.ProbeBwCruise;
-        },
-        ProbeBwDown => {
-            bbr.mode = BbrMode.ProbeBwCruise;
-        },
-        ProbeBwCruise => {
-            bbr.mode = BbrMode.ProbeBwRefill;
-        },
-        ProbeBwRefill => {
-            bbr.mode = BbrMode.ProbeBwUp;
-        },
-        ProbeBwUp => {
-            bbr.mode = BbrMode.ProbeBwDown;
-        },
-        _ => {},
-    }
+    bbr.mode = match bbr.mode {
+        Startup => BbrMode.Drain,
+        Drain => BbrMode.ProbeBwCruise,
+        ProbeBwDown => BbrMode.ProbeBwCruise,
+        ProbeBwCruise => BbrMode.ProbeBwRefill,
+        ProbeBwRefill => BbrMode.ProbeBwUp,
+        ProbeBwUp => BbrMode.ProbeBwDown,
+        _ => bbr.mode,
+    };
     update_pacing_and_cwnd(bbr, acked_bytes);
 }
 
@@ -287,29 +248,19 @@ fn on_ack(
     }
 
     let t_ms = if now_us > cubic.epoch_start_us { (now_us - cubic.epoch_start_us) / 1000 } else { 0 };
-    var w_cubic: u64 = cubic.w_max_segments;
-
     let diff_ms = if t_ms < cubic.k_ms { cubic.k_ms - t_ms } else { t_ms - cubic.k_ms };
-    var delta: u64 = 0;
-    if diff_ms <= 1664000 {
-        let d3 = diff_ms * diff_ms * diff_ms;
-        delta = (4 * d3) / 10000000000;
+    let delta: u64 = if diff_ms <= 1664000 {
+        (4 * diff_ms * diff_ms * diff_ms) / 10000000000
     } else {
         let diff_sec = min(diff_ms / 1000, 1664000);
         let d2 = core::mul_sat_u64(diff_sec, diff_sec);
-        let d3 = core::mul_sat_u64(d2, diff_sec);
-        delta = core::mul_sat_u64(4, d3) / 10;
-    }
-
-    if t_ms < cubic.k_ms {
-        if cubic.w_max_segments > delta {
-            w_cubic = cubic.w_max_segments - delta;
-        } else {
-            w_cubic = 1;
-        }
+        core::mul_sat_u64(4, core::mul_sat_u64(d2, diff_sec)) / 10
+    };
+    let w_cubic = if t_ms < cubic.k_ms {
+        max(core::sub_sat_u64(cubic.w_max_segments, delta), 1)
     } else {
-        w_cubic = core::add_sat_u64(cubic.w_max_segments, delta);
-    }
+        core::add_sat_u64(cubic.w_max_segments, delta)
+    };
 
     // Reno-friendly region calculation: W_est(t) = W_max * 0.7 + (9/17) * (t / RTT)
     let rtt_ms = max(rtt_us / 1000, 1);

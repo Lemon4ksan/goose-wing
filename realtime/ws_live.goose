@@ -34,11 +34,12 @@ struct WsConn {
 
 // Writes all bytes of `data` to `t`, looping on partial writes until completion or transport error.
 fn send_all_transport(t: net::Transport, data: const u8[:]) -> bool {
+    let n_total = data.len;
     var off: i64 = 0;
-    while off < data.len {
+    while off < n_total {
         let n = t.send(data[off..]);
-        guard n > 0 else { return false; }
-        off = core::add_sat_i64(off, n);
+        guard n > 0 && n <= n_total - off else { return false; }
+        off += n;
     }
     return true;
 }
@@ -61,12 +62,12 @@ fn read_http1_head(
 
     while raw.len < WS_LIVE_HEAD_MAX_BYTES {
         let n = t.recv_slice(buf[..], timeout_ms);
-        guard n > 0 else { return false; }
+        guard n > 0 && n <= buf.len else { return false; }
         raw.append(buf[..n]);
         let end_idx = core::fast_find_crlfcrlf(raw[..]);
-        if end_idx >= 0 {
+        if end_idx >= 0 && end_idx <= raw.len - 4 {
             guard out_head.try_set(raw[..end_idx]) else { return false; }
-            let trail_off = core::add_sat_i64(end_idx, 4);
+            let trail_off = end_idx + 4;
             if trail_off < raw.len {
                 out_leftover.append(raw[trail_off..]);
             }
@@ -96,30 +97,35 @@ fn parse_http1_status_code(head: const u8[:]) -> i32, bool {
 //   head = "HTTP/1.1 101...\r\nSec-WebSocket-Accept: abc=\r\n", name = "Sec-WebSocket-Accept"
 //   returns: ("abc=", 1)
 fn find_http1_header_counted(head: const u8[:], name: const u8[:]) -> const u8[:], i64 {
+    let head_len = head.len;
     var pos: i64 = 0;
     let first_nl = core::find_crlf(head);
-    if first_nl >= 0 { pos = core::add_sat_i64(first_nl, 2); }
+    if first_nl >= 0 && first_nl <= head_len - 2 {
+        pos = first_nl + 2;
+    }
 
     var first_val = head[..0];
     var count: i64 = 0;
-    while pos < head.len {
+    while pos < head_len {
+        guard pos >= 0 && pos < head.len else { break; }
         let rel = core::find_crlf(head[pos..]);
-        let end = if rel >= 0 { core::add_sat_i64(pos, rel) } else { head.len };
+        let end = if rel >= 0 && rel <= head_len - pos { pos + rel } else { head_len };
+        guard pos <= end && end <= head.len else { break; }
         let line = head[pos..end];
         let k, v, ok_col = line.split_once_byte(':');
         if ok_col && k.eq_ascii_fold(name) {
             if count == 0 { first_val = v.trim_lws(); }
-            count = core::add_sat_i64(count, 1);
+            count += 1;
         }
-        if rel < 0 { break; }
-        pos = core::add_sat_i64(end, 2);
+        if rel < 0 || end > head_len - 2 { break; }
+        pos = end + 2;
     }
     return first_val, count;
 }
 
 fn header_value_contains_token(val: const u8[:], token: const u8[:]) -> bool {
     var tok = core::make_byte_tokenizer(val, ',');
-    while true {
+    loop {
         let part, has_part = core::token_next(tok);
         if !has_part { return false; }
         if part.trim_lws().eq_ascii_fold(token) { return true; }
@@ -132,19 +138,24 @@ fn header_value_contains_token(val: const u8[:], token: const u8[:]) -> bool {
 // Example:
 //   head = "...\r\nConnection: keep-alive, Upgrade\r\n", name = "Connection", token = "upgrade" -> true
 fn http1_head_has_token(head: const u8[:], name: const u8[:], token: const u8[:]) -> bool {
+    let head_len = head.len;
     var pos: i64 = 0;
     let first_nl = core::find_crlf(head);
-    if first_nl >= 0 { pos = core::add_sat_i64(first_nl, 2); }
+    if first_nl >= 0 && first_nl <= head_len - 2 {
+        pos = first_nl + 2;
+    }
 
-    while pos < head.len {
+    while pos < head_len {
+        guard pos >= 0 && pos < head.len else { break; }
         let rel = core::find_crlf(head[pos..]);
-        let end = if rel >= 0 { core::add_sat_i64(pos, rel) } else { head.len };
+        let end = if rel >= 0 && rel <= head_len - pos { pos + rel } else { head_len };
+        guard pos <= end && end <= head.len else { break; }
         let k, v, ok_col = head[pos..end].split_once_byte(':');
         if ok_col && k.eq_ascii_fold(name) && header_value_contains_token(v, token) {
             return true;
         }
-        if rel < 0 { break; }
-        pos = core::add_sat_i64(end, 2);
+        if rel < 0 || end > head_len - 2 { break; }
+        pos = end + 2;
     }
     return false;
 }
@@ -350,6 +361,10 @@ fn calc_remaining_deadline_ms(start_ns: i64, timeout_ms: u32) -> u32, bool {
 fn read_ws_wire_chunk(conn: WsConn&, chunk: u8[4096]&, rem_ms: u32) -> i32 {
     let n = conn.tr.recv_slice(chunk[..], rem_ms);
     if n > 0 {
+        guard n <= chunk.len else {
+            conn.open = false;
+            return -1;
+        }
         if core::add_sat_i64(conn.rx_buf.len, n) > WS_LIVE_MAX_RX_WIRE_BYTES {
             ws_close(conn, rfc::WS_STATUS_MESSAGE_TOO_BIG, "rx limit");
             return -1;
@@ -376,24 +391,26 @@ fn ws_recv_frame(
     guard conn.open else { return 0; }
 
     let start_ns = time_ns();
-    var ctrl_frames: u64       = 0;
-    var frag_frames: u64       = 0;
+    var ctrl_frames: i64       = 0;
+    var frag_frames: i64       = 0;
     var reply:       u8[..256] = [];
     var chunk:       u8[4096]  = [0; 4096];
+    let max_ctrl = WS_LIVE_MAX_CTRL_FRAMES as i64;
+    let max_frag = WS_LIVE_MAX_FRAG_FRAMES as i64;
 
-    while true {
+    loop {
         let step = try_consume_buffered_ws_frame(conn, out_opcode, out_payload, reply);
         if step == 1 || step == 0 || step == -1 { return step; }
         if step == 3 {
-            frag_frames = core::add_sat_u64(frag_frames, 1);
-            guard frag_frames < WS_LIVE_MAX_FRAG_FRAMES else { return -2; }
+            frag_frames += 1;
+            guard frag_frames < max_frag else { return -2; }
             let _, has_frag_budget = calc_remaining_deadline_ms(start_ns, timeout_ms);
             guard has_frag_budget else { return -2; }
             continue;
         }
         if step == 2 {
-            ctrl_frames = core::add_sat_u64(ctrl_frames, 1);
-            guard ctrl_frames < WS_LIVE_MAX_CTRL_FRAMES else { return -2; }
+            ctrl_frames += 1;
+            guard ctrl_frames < max_ctrl else { return -2; }
             continue;
         }
         let rem_ms, has_budget = calc_remaining_deadline_ms(start_ns, timeout_ms);

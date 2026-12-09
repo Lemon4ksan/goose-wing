@@ -48,43 +48,50 @@ fn push_want(q: WantQueue&, item: WantConn) -> bool {
     return q.tail.try_push(item);
 }
 
-// Pops the front item from the queue, promoting tail to head when head is exhausted.
-fn pop_want(q: WantQueue&) -> WantConn, bool {
-    while q.head_pos < q.head.len {
-        let item = q.head[q.head_pos];
-        q.head_pos = core::add_sat_i64(q.head_pos, 1);
+fn pop_from_head(q: WantQueue&) -> WantConn, bool {
+    var pos = if q.head_pos < 0 { 0 } else { q.head_pos };
+    let head_len = q.head.len;
+    while pos >= 0 && pos < head_len {
+        guard pos >= 0 && pos < q.head.len else { break; }
+        let item = q.head[pos];
+        pos += 1;
+        q.head_pos = pos;
         if !item.cancelled {
             return item, true;
         }
     }
+    q.head_pos = pos;
+    return WantConn { .. }, false;
+}
 
+// Pops the front item from the queue, promoting tail to head when head is exhausted.
+fn pop_want(q: WantQueue&) -> WantConn, bool {
+    let item, ok = pop_from_head(q);
+    if ok {
+        return item, true;
+    }
     if q.tail.len > 0 {
         q.head.clear();
         for &t_item in q.tail {
-            q.head.push(copy(t_item));
+            guard q.head.try_push(copy(t_item)) else { break; }
         }
         q.head_pos = 0;
         q.tail.clear();
-
-        while q.head_pos < q.head.len {
-            let item = q.head[q.head_pos];
-            q.head_pos = core::add_sat_i64(q.head_pos, 1);
-            if !item.cancelled {
-                return item, true;
-            }
-        }
+        return pop_from_head(q);
     }
-
     return WantConn { .. }, false;
 }
 
 // Cancels a waiter by request ID and compacts cancelled entries.
 fn cancel_want(q: WantQueue&, req_id: u64) -> bool {
-    for &item in q.head[q.head_pos..] {
-        if item.req_id == req_id && !item.cancelled {
-            item.cancelled = true;
-            net_internal::compact_want_queue(q);
-            return true;
+    let head_pos = q.head_pos;
+    if head_pos >= 0 && head_pos < q.head.len {
+        for &item in q.head[head_pos..] {
+            if item.req_id == req_id && !item.cancelled {
+                item.cancelled = true;
+                net_internal::compact_want_queue(q);
+                return true;
+            }
         }
     }
     for &item in q.tail {

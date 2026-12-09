@@ -52,7 +52,8 @@ fn parse_no_vary_search(raw: const u8[:]) -> NoVarySearch, bool {
         return state.nvs, true;
     }
 
-    while cursor < raw.len {
+    let raw_len = raw.len;
+    while cursor < raw_len {
         guard http_internal::parse_nvs_dict_member(raw, cursor, state) else {
             return NoVarySearch { .. }, false;
         }
@@ -98,9 +99,12 @@ fn is_param_ignored(nvs: const NoVarySearch&, key: const u8[:]) -> bool {
 }
 
 // Normalizes a raw query string (e.g. `utm_source=tw&id=10&utm_medium=web`)
-// into a canonical sorted string without ignored parameters (`id=10`)
-fn normalize_query_for_cache<B>(raw_query: const u8[:], nvs: const NoVarySearch&, out: B&) {
-    let _ = http_internal::try_normalize_query_for_cache(raw_query, nvs, out);
+// into a canonical sorted string without ignored parameters (`id=10`).
+// Returns false and clears `out` if `nvs` is invalid or query limits are exceeded.
+fn normalize_query_for_cache<B>(raw_query: const u8[:], nvs: const NoVarySearch&, out: B&) -> bool {
+    out.clear();
+    guard nvs.is_valid else { return false; }
+    return http_internal::try_normalize_query_for_cache(raw_query, nvs, out);
 }
 
 // Evaluates whether two URLs are cache-equivalent under a W3C No-Vary-Search policy.

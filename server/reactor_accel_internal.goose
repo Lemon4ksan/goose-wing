@@ -65,6 +65,12 @@ namespace server = wing_server;
 namespace server_internal = wing_server_internal;
 namespace tls = wing_tls;
 
+inline fn reactor_finalize_quarantined(slot_pool: ReactorSlotPool&, slot: i64) {
+    if net::reactor_finalize_quarantined_slot(server::g_reactor_accel, slot) {
+        free_reactor_conn_slot(slot_pool, slot);
+    }
+}
+
 fn reactor_dispatch_single_rio_result<Stage>(
     server:        server::HttpServer&,
     res:           const net_internal::RioResult&,
@@ -82,15 +88,13 @@ fn reactor_dispatch_single_rio_result<Stage>(
     let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
         server::g_reactor_accel, res.socket_context,
     );
-    guard ok_tok else { return; }
+    guard ok_tok && slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return; }
     let epfd = server::g_reactor_accel.epfd;
 
     if res.request_context == net::REACTOR_REQ_TX_TAG {
         server::g_reactor_accel.slot_tx_inflight[slot] = false;
         if is_quarantined {
-            if net::reactor_finalize_quarantined_slot(server::g_reactor_accel, slot) {
-                free_reactor_conn_slot(slot_pool, slot);
-            }
+            reactor_finalize_quarantined(slot_pool, slot);
             return;
         }
         guard is_active_slot(table, slot) else { return; }
@@ -105,9 +109,7 @@ fn reactor_dispatch_single_rio_result<Stage>(
     guard res.request_context == net::REACTOR_REQ_RX_TAG else { return; }
     server::g_reactor_accel.slot_rx_inflight[slot] = false;
     if is_quarantined {
-        if net::reactor_finalize_quarantined_slot(server::g_reactor_accel, slot) {
-            free_reactor_conn_slot(slot_pool, slot);
-        }
+        reactor_finalize_quarantined(slot_pool, slot);
         return;
     }
     guard is_active_slot(table, slot) else { return; }
@@ -117,8 +119,9 @@ fn reactor_dispatch_single_rio_result<Stage>(
     }
 
     let rx_len = min(res.bytes_transferred as i64, net::REACTOR_ACCEL_BUF_SIZE);
-    let rx_off = (core::shl_sat_u64(slot as u64, 13) as u32) as i64;
-    let rx_end = core::add_sat_i64(rx_off, rx_len);
+    let rx_off = slot << 13;
+    let rx_end = rx_off + rx_len;
+    guard rx_off >= 0 && rx_len >= 0 && rx_end <= server::g_reactor_accel.slab.len else { return; }
     reactor_handle_completed_rx(
         server, epfd, table, leftover_pool, slot, server::g_reactor_accel.slab[rx_off..rx_end],
         tls_config, slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
@@ -145,15 +148,12 @@ fn reactor_accept_rio_tls_fd(
         let _ = net::tcp_set_user_timeout(client_fd, server.tcp_user_timeout_ms);
     }
     let _ = net::tcp_set_nonblocking(client_fd, true);
-    var slot = alloc_reactor_conn_slot(slot_pool, table);
-    if slot < 0 {
-        slot = reactor_evict_stale_slot(
-            epfd, table, leftover_pool, slot_pool, server.pipeline, timer_wheel, total_served,
-        );
-    }
+    let slot = reactor_alloc_or_evict_slot(
+        server.pipeline, epfd, table, leftover_pool, slot_pool, timer_wheel, total_served,
+    );
     guard slot >= 0 && slot < net::REACTOR_RIO_SLOTS else {
         net::tcp_close(client_fd);
-        total_served = core::add_sat_i64(total_served, 1);
+        total_served += 1;
         return;
     }
     reactor_init_slot_record(
@@ -165,30 +165,22 @@ fn reactor_accept_rio_tls_fd(
         client_fd, 16, 16, server::g_reactor_accel.rio_cq, server::g_reactor_accel.rio_tx_cq, tok,
     );
     guard rq != 0 else {
-        reactor_cleanup_slot(epfd, table, leftover_pool, slot, slot_pool, server.pipeline);
-        total_served = core::add_sat_i64(total_served, 1);
+        reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
     server::g_reactor_accel.slot_rio_rq[slot] = rq;
     server::g_reactor_accel.slot_accel[slot] = true;
-    server::g_reactor_accel.active_accel_slots = core::add_sat_i64(server::g_reactor_accel.active_accel_slots, 1);
+    server::g_reactor_accel.active_accel_slots += 1;
 
-    if server::sni_registry_count(server.sni_registry) > 0 {
-        table.tls_hs_map[slot] = REACTOR_TLS_HS_WAIT_SNI;
-    } else {
-        var ep, ok_start = tls::server_handshake_start(tls_config);
-        guard ok_start else {
-            reactor_cleanup_slot(epfd, table, leftover_pool, slot, slot_pool, server.pipeline);
-            total_served = core::add_sat_i64(total_served, 1);
-            return;
-        }
-        let hs_idx = alloc_reactor_tls_hs_slot(ep);
+    var hs_idx: i16 = REACTOR_TLS_HS_WAIT_SNI;
+    if server::sni_registry_count(server.sni_registry) == 0 {
+        hs_idx = reactor_alloc_hs_from_cfg(tls_config);
         guard hs_idx >= 0 else {
-            tls::tls_endpoint_close(ep);
-            reactor_cleanup_slot(epfd, table, leftover_pool, slot, slot_pool, server.pipeline);
-            total_served = core::add_sat_i64(total_served, 1);
+            reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
             return;
         }
+    }
+    if slot < table.tls_hs_map.len {
         table.tls_hs_map[slot] = hs_idx;
     }
     let now_ms = (core::monotonic_now().as_nanos() / 1000000) as i64;
@@ -242,6 +234,7 @@ fn reactor_flush_rio_tx_closes(
 ) {
     let epfd = server::g_reactor_accel.epfd;
     for i in server::g_reactor_accel.rio_tx_close_queue.len {
+        guard i < server::g_reactor_accel.rio_tx_close_queue.len else { break; }
         let s = server::g_reactor_accel.rio_tx_close_queue[i];
         if is_active_slot(table, s) {
             reactor_close_and_inc(server, epfd, table, leftover_pool, s, slot_pool, total_served);
@@ -348,9 +341,9 @@ fn reactor_step_rio_completions<Stage>(
         reactor_handle_corrupt_rio_cq(server, table, leftover_pool, slot_pool, total_served);
         return 0;
     }
-    for i in rio_results.len {
+    for &res in rio_results {
         reactor_dispatch_single_rio_result(
-            server, rio_results[i], tls_config, table, leftover_pool, slot_pool,
+            server, res, tls_config, table, leftover_pool, slot_pool,
             timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
         );
     }
@@ -382,14 +375,15 @@ inline fn reactor_dispatch_uring_tls_recv_cqe<Stage>(
     stage:         Stage&,
 ) {
     let rx_tmp .= reactor_tls_rx_scratch();
-    var copied: i32 = 0;
+    var copied: i64 = 0;
     if has_buf {
         copied = net_internal::uring_read_pbuf(server::g_reactor_accel.uring_pbuf, bid, cqe_res, rx_tmp[..]);
         net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
     }
     if copied > 0 {
+        let rx_n = min(copied, rx_tmp.len);
         reactor_handle_completed_rx(
-            server, epfd, table, leftover_pool, slot, rx_tmp[..copied],
+            server, epfd, table, leftover_pool, slot, rx_tmp[..rx_n],
             tls_config, slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
         );
     }
@@ -412,13 +406,13 @@ inline fn reactor_dispatch_uring_plain_recv_cqe<Stage>(
     total_served:  i64&,
     stage:         Stage&,
 ) {
-    let conn = table.fds[slot];
-    guard conn > 0 else {
+    guard slot >= 0 && slot < table.fds.len && table.fds[slot] > 0 else {
         if has_buf {
             net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
         }
         return;
     }
+    let conn = table.fds[slot];
     if server.pipeline.enable_slowloris_timer {
         let phase_sec = resolve_slot_phase_timeout_sec(server, table, slot);
         table.soa_table_touch(slot, core::tick_timer_arm(timer_wheel, phase_sec));
@@ -426,18 +420,18 @@ inline fn reactor_dispatch_uring_plain_recv_cqe<Stage>(
     chunk.len = 0;
     reactor_load_leftover(table, leftover_pool, slot, chunk);
     if has_buf {
-        let can_fit = chunk.len < REACTOR_INGRESS_CAP && chunk.len < chunk.bytes.len;
-        if !can_fit {
+        let start = chunk.len;
+        guard start >= 0 && start < REACTOR_INGRESS_CAP && REACTOR_INGRESS_CAP <= chunk.bytes.len else {
             net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
             reactor_close_and_inc(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
             return;
         }
-        let copied = net_internal::uring_read_pbuf(
-            server::g_reactor_accel.uring_pbuf, bid, cqe_res, chunk.bytes[chunk.len..REACTOR_INGRESS_CAP],
+        let copied: i64 = net_internal::uring_read_pbuf(
+            server::g_reactor_accel.uring_pbuf, bid, cqe_res, chunk.bytes[start..REACTOR_INGRESS_CAP],
         );
         net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
         if copied > 0 {
-            chunk.len = core::add_sat_i64(chunk.len, copied);
+            chunk.len = min(start + copied, REACTOR_INGRESS_CAP);
         }
     }
     if chunk.len > 0 {
@@ -463,57 +457,40 @@ fn reactor_dispatch_uring_recv_cqe<Stage>(
 ) {
     let has_buf = (cqe.flags & net_internal::URING_CQE_F_BUFFER) != 0;
     let bid = ((cqe.flags >> 16) & 0xFFFF) as u16;
+    var pbuf_pending = has_buf;
+    defer if pbuf_pending {
+        net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
+    };
     let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
         server::g_reactor_accel, cqe.user_data,
     );
-    guard ok_tok else {
-        if has_buf {
-            net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
-        }
-        return;
-    }
+    guard ok_tok && slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return; }
     if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 {
         server::g_reactor_accel.slot_rx_armed[slot] = false;
         server::g_reactor_accel.slot_rx_canceling[slot] = false;
     }
     if is_quarantined {
-        if has_buf {
-            net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
-        }
-        if net::reactor_finalize_quarantined_slot(server::g_reactor_accel, slot) {
-            free_reactor_conn_slot(slot_pool, slot);
-        }
+        reactor_finalize_quarantined(slot_pool, slot);
         return;
     }
-    guard is_active_slot(table, slot) else {
-        if has_buf {
-            net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
-        }
-        return;
-    }
+    guard is_active_slot(table, slot) else { return; }
     let epfd = server::g_reactor_accel.epfd;
     if cqe.res == net_internal::URING_ERR_ENOBUFS || cqe.res == net_internal::URING_ERR_ECANCELED {
-        if has_buf {
-            net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
-        }
-        if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 && !server::g_reactor_accel.slot_close_after_tx[slot] {
+        if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 &&
+            !server::g_reactor_accel.slot_close_after_tx[slot] && slot < table.fds.len {
             net::reactor_arm_uring_slot_rx(server::g_reactor_accel, slot, table.fds[slot]);
         }
         return;
     }
     if cqe.res <= 0 {
-        if has_buf {
-            net_internal::uring_recycle_pbuf(server::g_reactor_accel.uring_pbuf, bid);
-        }
         reactor_request_slot_close(server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
 
+    pbuf_pending = false;
     let is_tls_hs = slot < table.tls_hs_map.len && table.tls_hs_map[slot] != -1;
-    let is_tls = slot < table.has_tls.len &&
-        slot < table.tls_slots.len &&
-        table.has_tls[slot] &&
-        table.tls_slots[slot] != 0xFFFF;
+    let is_tls = slot < table.has_tls.len && slot < table.tls_slots.len &&
+        table.has_tls[slot] && table.tls_slots[slot] != 0xFFFF;
     if is_tls || is_tls_hs {
         reactor_dispatch_uring_tls_recv_cqe(
             server, epfd, table, leftover_pool, slot, has_buf, bid, cqe.res,
@@ -526,9 +503,8 @@ fn reactor_dispatch_uring_recv_cqe<Stage>(
         );
     }
 
-    if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 &&
-        is_active_slot(table, slot) &&
-        !server::g_reactor_accel.slot_close_after_tx[slot] {
+    if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 && is_active_slot(table, slot) &&
+        !server::g_reactor_accel.slot_close_after_tx[slot] && slot < table.fds.len {
         net::reactor_arm_uring_slot_rx(server::g_reactor_accel, slot, table.fds[slot]);
     }
 }
@@ -579,7 +555,7 @@ fn reactor_dispatch_uring_send_cqe(
     let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
         server::g_reactor_accel, cqe.user_data,
     );
-    guard ok_tok else { return; }
+    guard ok_tok && slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return; }
     let is_notif = (cqe.flags & net_internal::URING_CQE_F_NOTIF) != 0;
     if is_notif {
         server::g_reactor_accel.slot_tx_notif_pending[slot] = false;
@@ -597,9 +573,7 @@ fn reactor_dispatch_uring_send_cqe(
         }
     }
     if is_quarantined {
-        if net::reactor_finalize_quarantined_slot(server::g_reactor_accel, slot) {
-            free_reactor_conn_slot(slot_pool, slot);
-        }
+        reactor_finalize_quarantined(slot_pool, slot);
         return;
     }
     guard is_active_slot(table, slot) else { return; }
@@ -637,15 +611,13 @@ fn reactor_dispatch_uring_poll_cqe<Stage>(
     let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
         server::g_reactor_accel, cqe.user_data,
     );
-    guard ok_tok else { return; }
+    guard ok_tok && slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return; }
     if (cqe.flags & net_internal::URING_CQE_F_MORE) == 0 {
         server::g_reactor_accel.slot_rx_armed[slot] = false;
         server::g_reactor_accel.slot_rx_canceling[slot] = false;
     }
     if is_quarantined {
-        if net::reactor_finalize_quarantined_slot(server::g_reactor_accel, slot) {
-            free_reactor_conn_slot(slot_pool, slot);
-        }
+        reactor_finalize_quarantined(slot_pool, slot);
         return;
     }
     guard is_active_slot(table, slot) else { return; }
@@ -661,7 +633,7 @@ fn reactor_dispatch_uring_poll_cqe<Stage>(
         server, epfd, table, leftover_pool, slot, slot_pool,
         timer_wheel, tls_config, now_ns, chunk, cork_wire, total_served, stage,
     );
-    if is_active_slot(table, slot) && !server::g_reactor_accel.slot_close_after_tx[slot] {
+    if is_active_slot(table, slot) && !server::g_reactor_accel.slot_close_after_tx[slot] && slot < table.fds.len {
         net::reactor_arm_uring_slot_rx(server::g_reactor_accel, slot, table.fds[slot]);
     }
 }
@@ -734,19 +706,13 @@ fn reactor_step_uring_completions<Stage>(
     let timeout_ns = net_internal::timeout_ms_to_ns(timeout_ms);
     let n = net_internal::uring_wait_cqes(server::g_reactor_accel.uring_fd, cqes[..], min_c, timeout_ns);
     guard n > 0 else { return 0; }
-    let limit = min(n as i64, 256);
-    for i in limit {
-        let kind = cqes[i].user_data & net::REACTOR_URING_TAG_KIND_MASK;
-        if kind == net::REACTOR_URING_TAG_SEND || kind == net::REACTOR_URING_TAG_EPOLL {
-            reactor_dispatch_single_uring_cqe(
-                server, listener_fd, draining, tls_config, is_tls, cqes[i], table,
-                leftover_pool, slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
-            );
-        }
-    }
-    for i in limit {
-        let kind = cqes[i].user_data & net::REACTOR_URING_TAG_KIND_MASK;
-        if kind != net::REACTOR_URING_TAG_SEND && kind != net::REACTOR_URING_TAG_EPOLL {
+    let n64: i64 = n;
+    let limit = min(n64, cqes.len);
+    for pass in 2 {
+        for i in limit {
+            let kind = cqes[i].user_data & net::REACTOR_URING_TAG_KIND_MASK;
+            let is_prio = kind == net::REACTOR_URING_TAG_SEND || kind == net::REACTOR_URING_TAG_EPOLL;
+            guard (pass == 0) == is_prio else { continue; }
             reactor_dispatch_single_uring_cqe(
                 server, listener_fd, draining, tls_config, is_tls, cqes[i], table,
                 leftover_pool, slot_pool, timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
@@ -757,6 +723,24 @@ fn reactor_step_uring_completions<Stage>(
         let _ = net::reactor_flush_uring_sqes(server::g_reactor_accel);
     }
     return n;
+}
+
+inline fn reset_h3_stream_slot(conn: http3::Connection&, stream_id: u64) {
+    for &st in conn.streams {
+        if st.stream_id == stream_id {
+            st = http3::StreamEntry { stream_id: stream_id, .. };
+        }
+    }
+}
+
+inline fn format_ipv4_octets<B>(a: u64, b: u64, c: u64, d: u64, out: B&) {
+    core::format_u64_dec(a, out);
+    let _ = out.try_push('.');
+    core::format_u64_dec(b, out);
+    let _ = out.try_push('.');
+    core::format_u64_dec(c, out);
+    let _ = out.try_push('.');
+    core::format_u64_dec(d, out);
 }
 
 inline fn dispatch_h3_udp_datagram(
@@ -771,20 +755,12 @@ inline fn dispatch_h3_udp_datagram(
     tx_wire:   u8[..1472]&,
     tx_queue:  net::UdpBatchQueue&,
 ) {
-    let stream_id = core::shl_sat_u64((served & 15) as u64, 2);
-    for st_i in h3_conn.streams.len {
-        if h3_conn.streams[st_i].stream_id == stream_id {
-            h3_conn.streams[st_i] = http3::StreamEntry { stream_id: stream_id, .. };
-        }
-    }
+    let stream_id = ((served & 15) as u64) << 2;
+    reset_h3_stream_slot(h3_conn, stream_id);
     var peer_ip_str: u8[..32] = [];
-    core::format_u64_dec((peer_ip4 >> 24) & 0xFF, peer_ip_str);
-    let _ = peer_ip_str.try_push('.');
-    core::format_u64_dec((peer_ip4 >> 16) & 0xFF, peer_ip_str);
-    let _ = peer_ip_str.try_push('.');
-    core::format_u64_dec((peer_ip4 >> 8) & 0xFF, peer_ip_str);
-    let _ = peer_ip_str.try_push('.');
-    core::format_u64_dec(peer_ip4 & 0xFF, peer_ip_str);
+    format_ipv4_octets(
+        (peer_ip4 >> 24) & 0xFF, (peer_ip4 >> 16) & 0xFF, (peer_ip4 >> 8) & 0xFF, peer_ip4 & 0xFF, peer_ip_str,
+    );
     let _ = server_internal::with_connection_slot(server::g_reactor_conn_pool, udp_fd, now_ns as i64) { conn_slot =>
         server_internal::notify_request_start(conn_slot.timer);
         if server.handle_h3_server_datagram(h3_conn, stream_id, peer_ip_str[..], rx_slice, now_ns, tx_wire) {
@@ -793,11 +769,7 @@ inline fn dispatch_h3_udp_datagram(
                 let _, _ = net::enqueue_udp_datagram(tx_queue, udp_fd as i32, dgram);
             }
         }
-        for st_i in h3_conn.streams.len {
-            if h3_conn.streams[st_i].stream_id == stream_id {
-                h3_conn.streams[st_i] = http3::StreamEntry { stream_id: stream_id, .. };
-            }
-        }
+        reset_h3_stream_slot(h3_conn, stream_id);
         server_internal::notify_request_end(conn_slot.timer);
     };
 }
@@ -807,10 +779,6 @@ fn encode_h3_connection_close<B>(err_code: u64, out_wire: B&) {
     rfc::encode_varint(0x1D, out_wire);
     rfc::encode_varint(err_code, out_wire);
     rfc::encode_varint(0, out_wire);
-}
-
-inline fn is_h3_wire_frame_bounded(datagram: const u8[:], hdr: const http3::FrameHeader&) -> bool {
-    return (core::add_sat_u64(hdr.header_len, hdr.payload_len) as i64) <= datagram.len;
 }
 
 fn handle_h3_endpoint_settings<B>(
@@ -838,11 +806,7 @@ fn handle_h3_endpoint_request<B>(
     now_ns:    u64,
     out_wire:  B&,
 ) -> bool {
-    for st_i in ep.conn.streams.len {
-        if ep.conn.streams[st_i].stream_id == 0 {
-            ep.conn.streams[st_i] = http3::StreamEntry { stream_id: 0, .. };
-        }
-    }
+    reset_h3_stream_slot(ep.conn, 0);
     ep.conn.state = http3::ConnState.Active;
     ep.conn.error_code = rfc::H3_ERR_NO_ERROR;
 
@@ -870,10 +834,10 @@ fn handle_h3_endpoint_frame<B>(
     out_wire:  B&,
 ) -> bool {
     let hdr, ok_hdr = http3::parse_frame_header(datagram, 0);
-    guard ok_hdr && is_h3_wire_frame_bounded(datagram, hdr) else { return false; }
-
     let start = hdr.header_len as i64;
-    let end = core::add_sat_u64(hdr.header_len, hdr.payload_len) as i64;
+    let plen = hdr.payload_len as i64;
+    let end = start + plen;
+    guard ok_hdr && start >= 0 && plen >= 0 && start <= end && end <= datagram.len else { return false; }
     let payload = datagram[start..end];
 
     if hdr.frame_type == rfc::H3_FRAME_SETTINGS {
@@ -928,13 +892,7 @@ fn format_l2_client_ip(ep: const net_internal::L2UdpEndpoint&) -> u8[..48] {
         let _ = out_ip.try_append("ipv6-l2");
         return out_ip;
     }
-    core::format_u64_dec(ep.ip[0], out_ip);
-    let _ = out_ip.try_push('.');
-    core::format_u64_dec(ep.ip[1], out_ip);
-    let _ = out_ip.try_push('.');
-    core::format_u64_dec(ep.ip[2], out_ip);
-    let _ = out_ip.try_push('.');
-    core::format_u64_dec(ep.ip[3], out_ip);
+    format_ipv4_octets(ep.ip[0], ep.ip[1], ep.ip[2], ep.ip[3], out_ip);
     return out_ip;
 }
 
@@ -950,17 +908,14 @@ fn process_h3_l2_frame<B>(
     let parsed, ok_dec = net_internal::decode_l2_udp_frame(rx_frame);
     guard ok_dec else { return false; }
     guard local_ep.port == 0 || parsed.dst.port == local_ep.port else { return false; }
-    let pay_end = core::add_sat_i64(parsed.payload_offset, parsed.payload_len);
-    guard pay_end <= rx_frame.len else { return false; }
+    let pay_off = parsed.payload_offset;
+    let pay_len = parsed.payload_len;
+    let pay_end = pay_off + pay_len;
+    guard pay_off >= 0 && pay_len >= 0 && pay_off <= pay_end && pay_end <= rx_frame.len else { return false; }
     let cli_ip = format_l2_client_ip(parsed.src);
     var udp_reply: u8[..1472] = [];
     guard server::handle_h3_quic_datagram(
-        server,
-        ep,
-        cli_ip[..],
-        rx_frame[parsed.payload_offset..pay_end],
-        now_ns,
-        udp_reply,
+        server, ep, cli_ip[..], rx_frame[pay_off..pay_end], now_ns, udp_reply,
     ) else {
         return false;
     }
@@ -986,7 +941,7 @@ fn serve_h3_af_xdp(
     var rx_frame: u8[..2048] = [];
     var tx_frame: u8[..2048] = [];
     var served:   i64        = 0;
-    var ip_seq:   u64        = 1;
+    var ip_seq:   i64        = 1;
 
     while max_packets == 0 || served < max_packets {
         recycle_af_xdp_completions(xsk);
@@ -998,7 +953,7 @@ fn serve_h3_af_xdp(
         }
         let now_ns = core::monotonic_now().as_nanos();
         let pkt_id = (ip_seq & 0xFFFF) as u16;
-        ip_seq = core::add_sat_u64(ip_seq, 1);
+        ip_seq = (ip_seq + 1) & 0xFFFF;
         let built = process_h3_l2_frame(server, ep, cfg.local_ep, rx_frame[..], pkt_id, now_ns, tx_frame);
         guard built && net_internal::af_xdp_umem_write(xsk, desc.addr, tx_frame[..]) else {
             let _ = net_internal::af_xdp_fill_push(xsk, desc.addr);
@@ -1006,7 +961,7 @@ fn serve_h3_af_xdp(
         }
         let tx_desc = net_internal::XdpDesc { addr: desc.addr, len: tx_frame.len as u32, options: 0 };
         if net_internal::af_xdp_tx_submit(xsk, tx_desc) {
-            served = core::add_sat_i64(served, 1);
+            served += 1;
         } else {
             let _ = net_internal::af_xdp_fill_push(xsk, desc.addr);
         }
@@ -1023,20 +978,22 @@ fn serve_h3_dpdk(
     var rx_burst: u8[..2048][..32] = [];
     var tx_frame: u8[..2048]       = [];
     var served:   i64              = 0;
-    var ip_seq:   u64              = 1;
+    var ip_seq:   u16              = 1;
 
     while max_packets == 0 || served < max_packets {
-        let n_rx = net_internal::dpdk_rx_burst_read(cfg.dpdk_port_id, cfg.dpdk_queue_id, rx_burst);
+        let n_rx: i64 = net_internal::dpdk_rx_burst_read(cfg.dpdk_port_id, cfg.dpdk_queue_id, rx_burst);
         guard n_rx > 0 else { break; }
         let now_ns = core::monotonic_now().as_nanos();
-        for i in n_rx {
-            if max_packets > 0 && served >= max_packets { break; }
-            let pkt_id = (ip_seq & 0xFFFF) as u16;
-            let encoded = process_h3_l2_frame(server, ep, cfg.local_ep, rx_burst[i][..], pkt_id, now_ns, tx_frame);
+        let avail = min(n_rx, rx_burst.len);
+        let limit = if max_packets > 0 { min(avail, max(0, max_packets - served)) } else { avail };
+        guard limit >= 0 && limit <= rx_burst.len else { continue; }
+        for &frame in rx_burst[..limit] {
+            let pkt_id = ip_seq;
+            ip_seq += 1;
+            let encoded = process_h3_l2_frame(server, ep, cfg.local_ep, frame[..], pkt_id, now_ns, tx_frame);
             if encoded && net_internal::dpdk_tx_packet_push(cfg.dpdk_port_id, cfg.dpdk_queue_id, tx_frame[..]) {
-                served = core::add_sat_i64(served, 1);
+                served += 1;
             }
-            ip_seq = core::add_sat_u64(ip_seq, 1);
         }
     }
     return served;

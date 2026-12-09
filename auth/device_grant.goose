@@ -9,6 +9,7 @@ import json;
 import core;
 import rfc.http;
 import .types;
+import .internal;
 import .oauth_internal;
 
 namespace auth_internal = wing_auth_internal;
@@ -27,7 +28,7 @@ fn parse_device_auth_response(raw_json: const u8[:]) -> DeviceAuthResponse, bool
 
     var seen_mask: u32 = 0;
     var had_err = false;
-    json::each_member(reader) { key =>
+    auth_internal::each_json_member(reader) { key =>
         auth_internal::parse_device_auth_field(key, reader, resp, seen_mask, had_err);
     };
 

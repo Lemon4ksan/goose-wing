@@ -234,7 +234,7 @@ fn handle_h2_pipe_ingress<Stage, B>(
 ) -> i64, bool {
     let stream = pipe.readable_slice();
     let pref_len, pref_ok = prepare_h2_server_preface(h2_sess, server, stream, wire_out);
-    guard pref_ok else { return 0, false; }
+    guard pref_ok && pref_len >= 0 && pref_len <= stream.len else { return 0, false; }
     let consumed_body, ok_h2 = server_internal::handle_h2_server_ingress(
         h2_sess, server.pipeline, server.timer, client_ip, stream[pref_len..],
         div_euclid(now_ns, 1000000), wire_out, stage,
@@ -259,13 +259,14 @@ inline fn step_h2_server_session_buf<InBuf, OutBuf>(
     now_ns:   u64,
     out_wire: OutBuf&,
 ) -> bool {
+    let sessions = server::g_default_reactor.h2_sessions[..];
+    guard h2_idx >= 0 && h2_idx < sessions.len else { return false; }
+    let h2_sess .= sessions[h2_idx];
     out_wire.clear();
-    let pref_len, pref_ok = prepare_h2_server_preface(
-        server::g_default_reactor.h2_sessions[h2_idx], server, h2_in[..], out_wire,
-    );
-    guard pref_ok else { return false; }
+    let pref_len, pref_ok = prepare_h2_server_preface(h2_sess, server, h2_in[..], out_wire);
+    guard pref_ok && pref_len >= 0 && pref_len <= h2_in.len else { return false; }
     let consumed_body, ok = server_internal::handle_h2_server_ingress(
-        server::g_default_reactor.h2_sessions[h2_idx],
+        h2_sess,
         server.pipeline,
         server.timer,
         peer_ip,
@@ -356,7 +357,7 @@ fn serve_http1_upgraded_ws<Stage, InBuf, FragBuf, OutBuf>(
     out_wire:    OutBuf&,
 ) -> bool {
     let r_idx = server::find_ws_route(server, req.url[..]);
-    guard r_idx >= 0 else { return false; }
+    guard r_idx >= 0 && r_idx < server.ws_routes.len else { return false; }
     var ws_res = http::Response { .. };
     out_wire.clear();
     if !authorize_ws_upgrade_stage(server, req, r_idx, 0, ws_res, out_wire, stage) {
@@ -365,7 +366,9 @@ fn serve_http1_upgraded_ws<Stage, InBuf, FragBuf, OutBuf>(
         return true;
     }
     reset_server_response_fast(ws_res);
-    let behavior = server.ws_routes[r_idx as i64].behavior;
+    let routes = server.ws_routes[..];
+    guard r_idx < routes.len else { return false; }
+    let behavior = routes[r_idx].behavior;
     var ws, ok_ws = realtime::ws_upgrade_request(req, ws_res, behavior.subprotocol[..]);
     guard ok_ws else { return false; }
     apply_ws_behavior_limits(ws, behavior);
@@ -553,13 +556,13 @@ inline fn step_idle_connection_poll(
     server:          server::HttpServer&,
     in_buf_len:      i64,
     recv_timeout_ms: u32,
-    idle_ticks:      u64&,
+    idle_ticks:      i64&,
 ) {
     if in_buf_len == 0 && serve_idle_aux_connection(listener_fd, server, recv_timeout_ms) {
         idle_ticks = 0;
         return;
     }
-    idle_ticks = core::add_sat_u64(idle_ticks, 1);
+    idle_ticks += 1;
 }
 
 // Polls `conn_fd` once and appends received bytes to `in_buf`, handling idle timeouts and HTTP/2 prefaces.
@@ -571,7 +574,7 @@ fn poll_http_connection_ingress_buf<InBuf>(
     in_buf:          InBuf&,
     poll_ms:         u32,
     recv_timeout_ms: u32,
-    idle_ticks:      u64&,
+    idle_ticks:      i64&,
 ) -> bool {
     var chunk: u8[..4096] = [];
     let recvd = net::tcp_recv(conn_fd, chunk, 4096, poll_ms);
@@ -657,7 +660,7 @@ fn step_page_ring_conn<Stage>(
         ensure_reactor_ingress_buf(peek_chunk);
         peek_chunk.len = 0;
         let peek_n = ring.page_ring_peek(peek_chunk.bytes[..]);
-        if peek_n > 0 {
+        if peek_n > 0 && peek_n <= peek_chunk.bytes.len {
             let _, ok_next = server::dispatch_page_ring_stripped(
                 server, peer_ip[..], ring, peek_chunk.bytes[..peek_n], now_ns, cork, stage,
             );
@@ -730,6 +733,7 @@ fn step_pipe_loop_conn<Stage>(
     let recv_ms = resolve_server_recv_timeout_ms(server, pipe.readable_len() > 0);
     let recvd = net::tcp_recv_pipe(conn, pipe, 4096, recv_ms);
     guard recvd > 0 else { return false; }
+    guard h2_idx >= 0 && h2_idx < server::g_default_reactor.h2_sessions.len else { return false; }
     let now_ns = core::monotonic_now().as_nanos();
     let _, ok = server::handle_connection_pipe(
         server, peer_ip, pipe, now_ns, cork, server::g_default_reactor.h2_sessions[h2_idx], stage,
@@ -866,6 +870,7 @@ fn step_tls_loop_conn(
     let recvd = server::tls_recv_pipe(conn, slot_idx, pipe, 4096, recv_ms);
     guard recvd > 0 else { return false; }
 
+    guard h2_idx >= 0 && h2_idx < server::g_default_reactor.h2_sessions.len else { return false; }
     let now_ns = core::monotonic_now().as_nanos();
     let _, ok = server::handle_connection_pipe(
         server, peer_ip, pipe, now_ns, cork, server::g_default_reactor.h2_sessions[h2_idx],
@@ -901,18 +906,24 @@ fn handle_page_ring_h2_preface<Stage, B>(
     let h2_idx = server::alloc_temp_h2_session(
         server.pipeline, server.server_name[..], now_ns, server.max_h2_concurrent_streams,
     );
-    guard h2_idx >= 0 && h2_idx < server::REACTOR_MAX_H2_SESSIONS else {
+    let sessions = server::g_default_reactor.h2_sessions[..];
+    guard h2_idx >= 0 && h2_idx < sessions.len else {
         out_done = true;
         out_ok = false;
         ring.page_ring_clear();
         return 0;
     }
+    let h2_sess .= sessions[h2_idx];
     defer server::free_reactor_h2_session(h2_idx as i16, server.pipeline);
-    let pref_len = prepare_h2_server_preface(
-        server::g_default_reactor.h2_sessions[h2_idx], server, peek_slice, wire_out,
-    );
+    let pref_len, pref_ok = prepare_h2_server_preface(h2_sess, server, peek_slice, wire_out);
+    guard pref_ok && pref_len >= 0 && pref_len <= peek_slice.len else {
+        out_done = true;
+        out_ok = false;
+        ring.page_ring_clear();
+        return 0;
+    }
     let consumed_body, ok_h2 = server_internal::handle_h2_server_ingress(
-        server::g_default_reactor.h2_sessions[h2_idx],
+        h2_sess,
         server.pipeline,
         server.timer,
         client_ip,

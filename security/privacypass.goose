@@ -182,18 +182,22 @@ fn parse_private_token_challenge<B>(header_val: const u8[:], out: B&) -> TokenCh
     var best_age: i64       = 0;
 
     var idx: i64 = 0;
-    while idx < clean.len {
+    for _ in clean.len {
+        guard idx >= 0 && idx < clean.len else { break; }
         let rem = clean[idx..].trim_lws_start();
-        idx = core::sub_sat_i64(clean.len, rem.len);
-        guard idx < clean.len else { break; }
+        guard rem.len > 0 && rem.len <= clean.len else { break; }
+        idx = clean.len - rem.len;
 
         let scheme = security_internal::read_param_key(rem);
-        guard security_internal::is_valid_cors_token(scheme) else { return TokenChallenge { .. }, 0, false; }
-        idx = core::add_sat_i64(idx, scheme.len);
+        guard security_internal::is_valid_cors_token(scheme) && scheme.len <= rem.len else {
+            return TokenChallenge { .. }, 0, false;
+        }
+        idx += scheme.len;
+        guard idx >= 0 && idx <= clean.len else { return TokenChallenge { .. }, 0, false; }
 
         if scheme.eq_ascii_fold(rfc::SCHEME_PRIVATE_TOKEN) {
             guard idx < clean.len && core::is_lws(clean[idx]) else { return TokenChallenge { .. }, 0, false; }
-            idx = core::add_sat_i64(idx, 1);
+            idx++;
             var challenge_b64:  u8[..512] = [];
             var temp_token_key: u8[..512] = [];
             var temp_max_age:   i64       = 0;
@@ -218,7 +222,7 @@ fn parse_private_token_challenge<B>(header_val: const u8[:], out: B&) -> TokenCh
             }
         } else {
             guard idx < clean.len && core::is_lws(clean[idx]) else { return TokenChallenge { .. }, 0, false; }
-            idx = core::add_sat_i64(idx, 1);
+            idx++;
             guard security_internal::skip_other_auth_challenge_params(clean, idx) else {
                 return TokenChallenge { .. }, 0, false;
             }
@@ -295,6 +299,7 @@ fn put_private_token(
         target_idx = cache.entries.len;
         guard cache.entries.try_push(CachedToken { .. }) else { return false; }
     }
+    guard target_idx >= 0 && target_idx < cache.entries.len else { return false; }
 
     let entry .= cache.entries[target_idx];
     guard entry.raw_token.try_set(raw_token) else { return false; }

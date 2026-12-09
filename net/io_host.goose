@@ -63,6 +63,7 @@ fn new_host(driver_cfg: const net_internal::TransportDriverConfig&) -> Host {
 fn close_host(host: Host&) {
     guard host.is_open else { return; }
     for i in host.links.len {
+        guard i >= 0 && i < host.links.len else { break; }
         if host.links[i].in_use {
             net_internal::release_host_slot(host, i);
         }
@@ -132,7 +133,7 @@ fn link_listen(
         Unix _ => net_internal::LinkKind.Unix,
     };
     let slot = net_internal::alloc_host_slot(host, owner, tag, kind);
-    guard slot >= 0 else { return core::IoLink { .. }, core::IoError.BufferFull; }
+    guard slot >= 0 && slot < host.links.len else { return core::IoLink { .. }, core::IoError.BufferFull; }
 
     var fd: i64 = -1;
     var is_rio = false;
@@ -169,7 +170,8 @@ fn link_listen(
 // Queries the OS-assigned local TCP port bound to a listening or connected `link`.
 fn link_local_port(host: const Host&, link: core::IoLink) -> u16 {
     let slot, ok = net_internal::host_match_link(host, link);
-    guard ok && host.links[slot].kind == net_internal::LinkKind.Tcp && host.links[slot].fd > 0 else { return 0; }
+    guard ok && slot >= 0 && slot < host.links.len &&
+        host.links[slot].kind == net_internal::LinkKind.Tcp && host.links[slot].fd > 0 else { return 0; }
     return tcp_getsockname_port(host.links[slot].fd);
 }
 
@@ -188,7 +190,7 @@ fn link_connect(
         Unix _ => net_internal::LinkKind.Unix,
     };
     let slot = net_internal::alloc_host_slot(host, owner, tag, kind);
-    guard slot >= 0 else { return core::IoLink { .. }, core::ConnectStatus.Failed; }
+    guard slot >= 0 && slot < host.links.len else { return core::IoLink { .. }, core::ConnectStatus.Failed; }
 
     var conn_state: i32 = -1;
     let fd = match addr {
@@ -226,14 +228,19 @@ fn open_virtual_pair(
     guard ok_pipe else { return core::IoLink { .. }, core::IoLink { .. }, false; }
 
     let slot_a = net_internal::alloc_host_slot(host, owner_a, tag_a, net_internal::LinkKind.Virtual);
-    if slot_a < 0 {
+    if slot_a < 0 || slot_a >= host.links.len {
         free_virtual_pipe_slot(pipe_slot);
         return core::IoLink { .. }, core::IoLink { .. }, false;
     }
     let slot_b = net_internal::alloc_host_slot(host, owner_b, tag_b, net_internal::LinkKind.Virtual);
-    if slot_b < 0 {
+    if slot_b < 0 || slot_b >= host.links.len {
         free_virtual_pipe_slot(pipe_slot);
         net_internal::release_host_slot(host, slot_a);
+        return core::IoLink { .. }, core::IoLink { .. }, false;
+    }
+    guard slot_a < host.links.len else {
+        free_virtual_pipe_slot(pipe_slot);
+        net_internal::release_host_slot(host, slot_b);
         return core::IoLink { .. }, core::IoLink { .. }, false;
     }
     host.links[slot_a].virtual_pair = pipe_slot;
@@ -250,7 +257,7 @@ fn open_virtual_pair(
 // Writes wire bytes to `link` (satisfies `core::host_send`).
 fn link_send(host: Host&, link: core::IoLink, data: const u8[:]) -> i32, core::IoError {
     let slot, ok = net_internal::host_match_link(host, link);
-    guard ok && data.len > 0 else { return 0, core::IoError.InvalidArgument; }
+    guard ok && slot >= 0 && slot < host.links.len && data.len > 0 else { return 0, core::IoError.InvalidArgument; }
     guard host.links[slot].state == net_internal::LinkSlotState.Open && !host.links[slot].write_shut else {
         return 0, core::IoError.Closed;
     }
@@ -269,6 +276,7 @@ fn link_send(host: Host&, link: core::IoLink, data: const u8[:]) -> i32, core::I
     let rc = tcp_send(host.links[slot].fd, data);
     let n, err = core::translate_send_result(rc, data.len);
     if err == core::IoError.WouldBlock || err == core::IoError.ShortWrite {
+        guard slot >= 0 && slot < host.links.len else { return n, err; }
         host.links[slot].want_write = true;
         net_internal::sync_slot_interest(host, slot);
     }
@@ -278,7 +286,7 @@ fn link_send(host: Host&, link: core::IoLink, data: const u8[:]) -> i32, core::I
 // Pauses or resumes incoming byte delivery for backpressure (satisfies `core::host_set_rx_paused`).
 fn link_set_rx_paused(host: Host&, link: core::IoLink, paused: bool) -> bool {
     let slot, ok = net_internal::host_match_link(host, link);
-    guard ok else { return false; }
+    guard ok && slot >= 0 && slot < host.links.len else { return false; }
     host.links[slot].rx_paused = paused;
     if host.links[slot].is_rio && !paused && host.links[slot].state == net_internal::LinkSlotState.Open {
         let _ = net_internal::post_rio_slot_recv(host, slot);
@@ -291,7 +299,9 @@ fn link_set_rx_paused(host: Host&, link: core::IoLink, paused: bool) -> bool {
 // Half-closes the write direction of `link` (satisfies `core::host_shutdown_write`).
 fn link_shutdown_write(host: Host&, link: core::IoLink) -> bool {
     let slot, ok = net_internal::host_match_link(host, link);
-    guard ok && host.links[slot].state == net_internal::LinkSlotState.Open else { return false; }
+    guard ok && slot >= 0 && slot < host.links.len && host.links[slot].state == net_internal::LinkSlotState.Open else {
+        return false;
+    }
     host.links[slot].write_shut = true;
     if host.links[slot].kind == net_internal::LinkKind.Virtual {
         let pidx = host.links[slot].virtual_pair;
@@ -317,7 +327,7 @@ fn link_close(host: Host&, link: core::IoLink) -> bool {
 // Aborts `link` immediately via SO_LINGER(1, 0) RST on TCP sockets (or virtual RST) and releases its slot.
 fn link_abort(host: Host&, link: core::IoLink) -> bool {
     let slot, ok = net_internal::host_match_link(host, link);
-    guard ok else { return false; }
+    guard ok && slot >= 0 && slot < host.links.len else { return false; }
     if host.links[slot].kind == net_internal::LinkKind.Tcp && host.links[slot].fd > 0 {
         let _ = tcp_set_linger(host.links[slot].fd, true, 0);
     } else if host.links[slot].kind == net_internal::LinkKind.Virtual && host.links[slot].virtual_pair >= 0 {
@@ -352,13 +362,15 @@ fn link_add_timer(
         }
     }
     var idx: i64 = -1;
-    if host.free_timer_head >= 0 {
-        idx = host.free_timer_head;
-        host.free_timer_head = host.timers[idx].next_free;
+    let free_head = host.free_timer_head;
+    if free_head >= 0 && free_head < host.timers.len {
+        idx = free_head;
+        host.free_timer_head = host.timers[free_head].next_free;
     } else {
         idx = host.timers.len;
         guard host.timers.try_push(net_internal::HostTimer { .. }) else { return false; }
     }
+    guard idx >= 0 && idx < host.timers.len else { return false; }
     host.timers[idx] = net_internal::HostTimer {
         timer_id:    timer_id,
         tag:         tag,
@@ -382,7 +394,7 @@ fn link_cancel_timer(host: Host&, timer_id: u64) -> bool {
             host.timers[i].next_free = host.free_timer_head;
             host.free_timer_head = i as i32;
             if host.active_timers > 0 {
-                host.active_timers = core::sub_sat_i64(host.active_timers, 1);
+                host.active_timers -= 1;
             }
             return true;
         }
@@ -393,8 +405,8 @@ fn link_cancel_timer(host: Host&, timer_id: u64) -> bool {
 // Returns the earliest active timer deadline on `host` in nanoseconds, or `(0, false)`.
 fn host_next_timer_ns(host: const Host&) -> u64, bool {
     guard host.is_open && host.active_timers > 0 else { return 0, false; }
-    var earliest: u64  = 0xFFFFFFFFFFFFFFFF;
-    var found:    bool = false;
+    var earliest = core::U64_MAX;
+    var found: bool = false;
     for i in host.timers.len {
         if host.timers[i].active {
             earliest = min(earliest, host.timers[i].deadline_ns);
@@ -432,11 +444,15 @@ fn link_poll_dispatch_ctx<D, CtxA, CtxB>(
             let rio_tmo = if host.epfd_count > 0 { 0 } else { eff_timeout };
             net_internal::poll_rio_backend(host, driver, arg_a, arg_b, rio_tmo, count);
         }
+        guard host.is_open else { return count; }
         let ep_tmo = if count > 0 || host.wake_queue.len > 0 { 0 } else { eff_timeout };
         net_internal::poll_epoll_backend(host, driver, arg_a, arg_b, rx_scratch, ep_tmo, count);
     }
+    guard host.is_open else { return count; }
     net_internal::dispatch_virtual_links(host, driver, arg_a, arg_b, rx_scratch, count);
+    guard host.is_open else { return count; }
     net_internal::dispatch_host_timers(host, driver, arg_a, arg_b, now_ns, count);
+    guard host.is_open else { return count; }
     net_internal::dispatch_host_wakes(host, driver, arg_a, arg_b, count);
     return count;
 }

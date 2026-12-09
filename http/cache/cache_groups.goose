@@ -44,8 +44,9 @@ fn parse_cache_group_list(raw: const u8[:], out_tags: CacheGroupTag[..32]&) -> b
     var parsed: CacheGroupTag[..32] = [];
 
     var cursor = http_internal::sf_skip_ws(raw, 0);
+    let limit = raw.len;
 
-    while cursor < raw.len {
+    while cursor < limit {
         var bare = SfvBareItem { .. };
         guard http_internal::parse_sfv_bare_item(raw, cursor, bare) else { return false; }
         guard bare.kind == SfvType.String else { return false; }
@@ -81,7 +82,7 @@ fn cache_group_list_wire_len(tags: const CacheGroupTag[:]) -> i64 {
             guard b >= 0x20 && b <= 0x7E else { return -1; }
             if b == '"' || b == '\\' { escapes += 1; }
         }
-        total = core::add_sat_i64(total, tag.name.len + escapes + 4);
+        total += tag.name.len + escapes + 4;
     }
     return total - 2;
 }
@@ -155,7 +156,7 @@ fn invalidate_group(
         entry.is_valid = false;
         entry.security_zeroed = true;
         http_internal::lru_detach(cache, idx as i32);
-        count = core::add_sat_i64(count, 1);
+        count += 1;
     }
     return count;
 }

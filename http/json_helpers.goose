@@ -24,7 +24,7 @@ fn truncate_utf8_safe(s: const u8[:], max_bytes: i64) -> const u8[:] {
     guard s.len > max_bytes else { return s; }
     var cut = max_bytes;
     while cut > 0 && (s[cut] & 0xC0) == 0x80 {
-        cut = core::sub_sat_i64(cut, 1);
+        cut -= 1;
     }
     return s[..cut];
 }
@@ -116,17 +116,20 @@ fn json_bool_or(n: json::Node?, fallback: bool = false) -> bool {
 fn eq_json_key_loose(wire_key: const u8[:], field_name: const u8[:]) -> bool {
     var wi: i64 = 0;
     var fi: i64 = 0;
+    let wk_len = wire_key.len;
+    let fn_len = field_name.len;
     loop {
-        while wi < wire_key.len && wire_key[wi] == '_' { wi = core::add_sat_i64(wi, 1); }
-        while fi < field_name.len && field_name[fi] == '_' { fi = core::add_sat_i64(fi, 1); }
-        if wi >= wire_key.len || fi >= field_name.len {
-            return wi >= wire_key.len && fi >= field_name.len;
+        while wi < wk_len && wire_key[wi] == '_' { wi += 1; }
+        while fi < fn_len && field_name[fi] == '_' { fi += 1; }
+        if wi >= wk_len || fi >= fn_len {
+            return wi >= wk_len && fi >= fn_len;
         }
+        guard wi < wire_key.len && fi < field_name.len else { return false; }
         let wb = core::to_lower_ascii_byte(wire_key[wi]);
         let fb = core::to_lower_ascii_byte(field_name[fi]);
         guard wb == fb else { return false; }
-        wi = core::add_sat_i64(wi, 1);
-        fi = core::add_sat_i64(fi, 1);
+        wi += 1;
+        fi += 1;
     }
     return false;
 }
@@ -136,24 +139,32 @@ inline fn is_json_num_start(c: u8) -> bool {
 }
 
 fn read_lenient_i64(r: json::Reader&) -> i64, bool {
-    let at = json::skip_space(r.text, r.pos);
+    let at = skip_json_ws(r.text, r.pos);
     r.pos = at;
-    guard at < r.text.len && is_json_num_start(r.text[at]) else {
+    guard at >= 0 && at < r.text.len else {
+        skip_json_value_strict(r);
+        return 0, false;
+    }
+    let first_b = r.text[at];
+    guard is_json_num_start(first_b) else {
         skip_json_value_strict(r);
         return 0, false;
     }
     guard check_json_number_token_len(r) else { return 0, false; }
-    var scan = if r.text[at] == '-' { core::add_sat_i64(at, 1) } else { at };
-    while scan < r.text.len && core::is_ascii_digit(r.text[scan]) {
-        scan = core::add_sat_i64(scan, 1);
+    var scan = if first_b == '-' { at + 1 } else { at };
+    let text_len = r.text.len;
+    while scan < text_len {
+        guard scan >= 0 && scan < r.text.len else { break; }
+        if !core::is_ascii_digit(r.text[scan]) { break; }
+        scan += 1;
     }
-    let is_flt = scan < r.text.len &&
+    let is_flt = scan >= 0 && scan < r.text.len &&
         (r.text[scan] == '.' || r.text[scan] == 'e' || r.text[scan] == 'E');
     if !is_flt {
-        let iv = json::read_int(r);
+        let iv = read_json_int(r);
         return iv, r.error.len == 0;
     }
-    let fv = json::read_number(r);
+    let fv = read_json_number(r);
     guard r.error.len == 0 else { return 0, false; }
     guard fv - fv == 0.0 && fv >= -9223372036854774784.0 && fv <= 9223372036854774784.0 else {
         json::fail(r, "non-finite or out-of-range float");
@@ -163,9 +174,9 @@ fn read_lenient_i64(r: json::Reader&) -> i64, bool {
 }
 
 fn json_decode_lenient(dst: bool&, r: json::Reader&) {
-    let c = json::peek(r);
+    let c = peek_json_byte(r);
     if c == 't' || c == 'f' {
-        dst = json::read_bool(r);
+        dst = read_json_bool(r);
         return;
     }
     if is_json_num_start(c) {
@@ -182,7 +193,7 @@ fn json_decode_lenient(dst: i64&, r: json::Reader&) {
 }
 
 fn json_decode_lenient(dst: u64&, r: json::Reader&) {
-    let c = json::peek(r);
+    let c = peek_json_byte(r);
     if core::is_ascii_digit(c) {
         json_decode(dst, r);
         return;
@@ -221,9 +232,9 @@ fn json_decode_lenient(dst: u8&, r: json::Reader&) {
 }
 
 fn json_decode_lenient(dst: f64&, r: json::Reader&) {
-    if is_json_num_start(json::peek(r)) {
+    if is_json_num_start(peek_json_byte(r)) {
         guard check_json_number_token_len(r) else { return; }
-        let v = json::read_number(r);
+        let v = read_json_number(r);
         guard r.error.len == 0 else { return; }
         guard v - v == 0.0 else {
             json::fail(r, "non-finite float");
@@ -244,8 +255,8 @@ fn decode_lenient_field_val<T>(dst: T&, r: json::Reader&) {
 }
 
 fn wing_core::json_decode_lenient<T>(dst: core::Opt<T>&, r: json::Reader&) {
-    if json::peek(r) == 'n' {
-        json::skip(r);
+    if http::peek_json_byte(r) == 'n' {
+        let _ = http::match_json_word(r, "null");
         dst.present = false;
         dst.value = default<T>();
         return;
@@ -264,7 +275,7 @@ fn wing_core::json_decode_lenient<T>(dst: core::Opt<T>&, r: json::Reader&) {
 //   r at `1234` -> dst = "1234"
 fn decode_lenient_tagged(_t: ByteBufTag, dst: u8[>..]&, r: json::Reader&) {
     dst.clear();
-    let c = json::peek(r);
+    let c = peek_json_byte(r);
     if c == '"' {
         let _ = core::read_json_string_growable(r, dst);
         return;
@@ -283,7 +294,7 @@ fn decode_lenient_tagged(_t: ByteBufTag, dst: u8[>..]&, r: json::Reader&) {
 //   r at `"Привет"`, dst: u8[..4] -> dst = "Пр"
 fn decode_lenient_tagged<B>(_t: ByteBufTag, dst: B&, r: json::Reader&) {
     dst.clear();
-    let c = json::peek(r);
+    let c = peek_json_byte(r);
     if c == '"' {
         var scratch: u8[>..] = [];
         if core::read_json_string_growable(r, scratch) {
@@ -309,7 +320,7 @@ fn decode_lenient_tagged<B>(_t: ByteBufTag, dst: B&, r: json::Reader&) {
 //   r at `["a","b"]`, dst: u8[..16][>..] -> dst.len = 2
 fn decode_lenient_tagged<E>(_t: ElemArrTag<E>, dst: E[>..]&, r: json::Reader&) {
     dst.clear();
-    guard json::peek(r) == '[' else {
+    guard peek_json_byte(r) == '[' else {
         json::skip(r);
         return;
     }
@@ -328,7 +339,7 @@ fn decode_lenient_tagged<E>(_t: ElemArrTag<E>, dst: E[>..]&, r: json::Reader&) {
 //   r at `[{"v":"1"},{"v":"2"}]`, dst: Item[..1] -> dst.len = 1
 fn decode_bounded_array_lenient<B, E>(dst: B&, r: json::Reader&) {
     dst.clear();
-    guard json::peek(r) == '[' else {
+    guard peek_json_byte(r) == '[' else {
         json::skip(r);
         return;
     }
@@ -359,20 +370,26 @@ inline fn lenient_slot_matches(
     if field_idx >= 0 {
         return s.field_idx == field_idx;
     }
-    guard s.field_idx < 0 && s.hash == hash && s.key_len == key.len else { return false; }
-    let end_off = s.key_off + s.key_len;
-    guard s.key_off >= 0 && end_off >= s.key_off && end_off <= tbl.blob.len else { return false; }
-    return tbl.blob[s.key_off..end_off] == key;
+    let k_off = s.key_off;
+    let k_len = s.key_len;
+    guard s.field_idx < 0 && s.hash == hash && k_len == key.len else { return false; }
+    let end_off = k_off + k_len;
+    guard k_off >= 0 && end_off >= k_off && end_off <= tbl.blob.len else { return false; }
+    return tbl.blob[k_off..end_off] == key;
 }
 
-inline fn lenient_member_hash(field_idx: i64, key: const u8[:]) -> u64 {
+const MAX_LENIENT_JSON_PROBE_STEPS: i64 = 256;
+const MAX_LENIENT_JSON_KEYS:        i64 = 1048576;
+
+inline fn lenient_member_hash(tbl: JsonKeyTable&, field_idx: i64, key: const u8[:]) -> u64 {
     if field_idx >= 0 {
-        return core::hash_combine_u64(0x9E3779B97F4A7C15, field_idx as u64);
+        ensure_json_key_table_seed(tbl);
+        return core::hash_combine_u64(tbl.seed0 ^ 0x9E3779B97F4A7C15, field_idx as u64);
     }
-    return core::fnv1a_64(key);
+    return hash_json_key_keyed(tbl, key);
 }
 
-inline fn slice_trimmed_json_span(text: const u8[:], start: i64, end: i64) -> const u8[:], bool {
+fn slice_trimmed_json_span(text: const u8[:], start: i64, end: i64) -> const u8[:], bool {
     guard start >= 0 && end >= start && end <= text.len else { return "", false; }
     return core::trim_ascii_space(text[start..end]), true;
 }
@@ -388,17 +405,23 @@ fn check_lenient_member_conflict(
     let cur_val, ok_cur = slice_trimmed_json_span(text, val_start, val_end);
     guard ok_cur else { return false; }
     ensure_json_key_table_buckets(tbl);
-    let h = lenient_member_hash(field_idx, key);
+    guard tbl.buckets.len > 0 && tbl.slots.len < MAX_LENIENT_JSON_KEYS else { return false; }
+    let h = lenient_member_hash(tbl, field_idx, key);
     let b = (h & ((tbl.buckets.len - 1) as u64)) as i64;
     guard b >= 0 && b < tbl.buckets.len else { return false; }
     var cur = tbl.buckets[b];
-    while cur >= 0 && cur < tbl.slots.len {
+    var steps: i64 = 0;
+    let slots_len = tbl.slots.len;
+    while cur >= 0 && cur < slots_len {
+        guard cur < tbl.slots.len else { break; }
         let s .= tbl.slots[cur];
         if lenient_slot_matches(tbl, s, field_idx, h, key) {
             let prev_val, ok_prev = slice_trimmed_json_span(text, s.val_start, s.val_end);
             return ok_prev && prev_val == cur_val;
         }
         cur = s.next;
+        steps += 1;
+        guard steps < MAX_LENIENT_JSON_PROBE_STEPS else { return false; }
     }
     let k_off = tbl.blob.len;
     if field_idx < 0 {
@@ -450,7 +473,7 @@ fn decode_json_struct_lenient<T>(out: T&, r: json::Reader&) {
             return;
         }
     }
-    guard json::peek(r) == '{' else {
+    guard peek_json_byte(r) == '{' else {
         skip_json_value_strict(r);
         return;
     }
@@ -461,7 +484,7 @@ fn decode_json_struct_lenient<T>(out: T&, r: json::Reader&) {
     loop {
         key_buf.clear();
         guard json_obj_read_key(r, key_buf) else { return; }
-        let val_start = json::skip_space(r.text, r.pos);
+        let val_start = skip_json_ws(r.text, r.pos);
         let matched_idx = decode_lenient_struct_member(out, key_buf[..], r);
         guard r.error.len == 0 else { return; }
         let val_end = r.pos;
@@ -546,22 +569,22 @@ fn end_arr(w: JsonWriter&) {
 
 fn key_obj(w: JsonWriter&, key: const u8[:]) {
     jw_comma(w);
-    json::format_key(w.out, key);
+    core::format_json_key(w.out, key);
     w.out.push('{');
     jw_push_depth(w);
 }
 
 fn key_arr(w: JsonWriter&, key: const u8[:]) {
     jw_comma(w);
-    json::format_key(w.out, key);
+    core::format_json_key(w.out, key);
     w.out.push('[');
     jw_push_depth(w);
 }
 
 fn field_str(w: JsonWriter&, key: const u8[:], val: const u8[:]) {
     jw_comma(w);
-    json::format_key(w.out, key);
-    json::format_string(w.out, val);
+    core::format_json_key(w.out, key);
+    core::format_json_string(w.out, val);
 }
 
 fn field_str_ne(w: JsonWriter&, key: const u8[:], val: const u8[:]) {
@@ -570,7 +593,7 @@ fn field_str_ne(w: JsonWriter&, key: const u8[:], val: const u8[:]) {
 
 fn field_i64(w: JsonWriter&, key: const u8[:], val: i64) {
     jw_comma(w);
-    json::format_key(w.out, key);
+    core::format_json_key(w.out, key);
     json::format_int(w.out, val);
 }
 
@@ -580,7 +603,7 @@ fn field_i64_pos(w: JsonWriter&, key: const u8[:], val: i64) {
 
 fn field_bool(w: JsonWriter&, key: const u8[:], val: bool) {
     jw_comma(w);
-    json::format_key(w.out, key);
+    core::format_json_key(w.out, key);
     json::format_bool(w.out, val);
 }
 

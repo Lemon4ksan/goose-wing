@@ -305,10 +305,14 @@ fn cache_session_ticket(cache: SessionTicketCache&, ticket: const NewSessionTick
         cache.tickets.push(ticket);
         return true;
     }
-    for i in cache.tickets.len - 1 {
+    guard cache.tickets.len > 0 else { return false; }
+    let last = cache.tickets.len - 1;
+    for i in last {
+        guard i + 1 < cache.tickets.len else { break; }
         cache.tickets[i] = cache.tickets[i + 1];
     }
-    cache.tickets[cache.tickets.len - 1] = ticket;
+    guard last >= 0 && last < cache.tickets.len else { return false; }
+    cache.tickets[last] = ticket;
     return true;
 }
 

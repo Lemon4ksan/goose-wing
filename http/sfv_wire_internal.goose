@@ -87,13 +87,21 @@ fn skip_sfv_parameters(raw: const u8[:], cursor: i64&) -> bool {
     var committed = false;
     defer if !committed { cursor = saved_cursor; };
 
-    while cursor < raw.len && raw[cursor] == ';' {
-        cursor = sf_skip_sp(raw, core::add_sat_i64(cursor, 1));
-        let _, next_key, ok_key = sf_parse_key(raw, cursor);
+    let limit = raw.len;
+    while cursor < limit {
+        let semi_pos = cursor;
+        guard semi_pos >= 0 && semi_pos < raw.len else { return false; }
+        if raw[semi_pos] != ';' { break; }
+        let key_pos = sf_skip_sp(raw, semi_pos + 1);
+        let _, next_key, ok_key = sf_parse_key(raw, key_pos);
         guard ok_key else { return false; }
         cursor = next_key;
-        if cursor < raw.len && raw[cursor] == '=' {
-            cursor = core::add_sat_i64(cursor, 1);
+        var has_eq = false;
+        if next_key >= 0 && next_key < raw.len {
+            has_eq = raw[next_key] == '=';
+        }
+        if has_eq {
+            cursor = next_key + 1;
             var ignored = http::SfvBareItem { .. };
             guard parse_sfv_bare_item(raw, cursor, ignored) else { return false; }
         }
@@ -114,15 +122,24 @@ fn parse_sfv_parameters(raw: const u8[:], cursor: i64&, out_params: http::SfvPar
     var committed = false;
     defer if !committed { cursor = saved_cursor; };
 
-    while cursor < raw.len && raw[cursor] == ';' {
-        cursor = sf_skip_sp(raw, core::add_sat_i64(cursor, 1)); // skip ';' and *SP
+    let limit = raw.len;
+    while cursor < limit {
+        let semi_pos = cursor;
+        guard semi_pos >= 0 && semi_pos < raw.len else { return false; }
+        if raw[semi_pos] != ';' { break; }
+        cursor = sf_skip_sp(raw, semi_pos + 1); // skip ';' and *SP
 
         var param_key: u8[..64] = [];
         guard http::parse_sfv_key(raw, cursor, param_key) else { return false; }
 
         var param_val = http::SfvBareItem { kind: http::SfvType.Boolean, bool_val: true, .. };
-        if cursor < raw.len && raw[cursor] == '=' {
-            cursor = core::add_sat_i64(cursor, 1); // skip '='
+        let eq_pos = cursor;
+        var has_eq = false;
+        if eq_pos >= 0 && eq_pos < raw.len {
+            has_eq = raw[eq_pos] == '=';
+        }
+        if has_eq {
+            cursor = eq_pos + 1; // skip '='
             guard parse_sfv_bare_item(raw, cursor, param_val) else { return false; }
         }
 
@@ -139,13 +156,17 @@ fn parse_sfv_parameters(raw: const u8[:], cursor: i64&, out_params: http::SfvPar
 //   raw = "(1 2 3); q=0.5", cursor = 0, member = SfvMember { .. }
 //   returns: true, cursor advances past inner list
 fn parse_sfv_inner_list(raw: const u8[:], cursor: i64&, member: http::SfvMember&) -> bool {
+    let limit = raw.len;
+    guard cursor >= 0 && cursor < limit else { return false; }
     member.is_inner_list = true;
-    cursor = core::add_sat_i64(cursor, 1); // skip '('
+    cursor += 1; // skip '('
     var closed = false;
-    while cursor < raw.len {
-        cursor = sf_skip_sp(raw, cursor);
-        if cursor < raw.len && raw[cursor] == ')' {
-            cursor = core::add_sat_i64(cursor, 1);
+    while cursor < limit {
+        let sp_pos = sf_skip_sp(raw, cursor);
+        cursor = sp_pos;
+        guard sp_pos >= 0 && sp_pos < raw.len else { return false; }
+        if raw[sp_pos] == ')' {
+            cursor = sp_pos + 1;
             closed = true;
             break;
         }
@@ -153,7 +174,10 @@ fn parse_sfv_inner_list(raw: const u8[:], cursor: i64&, member: http::SfvMember&
         guard parse_sfv_bare_item(raw, cursor, item.bare) else { return false; }
         guard parse_sfv_parameters(raw, cursor, item.params) else { return false; }
         guard member.inner_list.try_push(item) else { return false; }
-        guard cursor < raw.len && (raw[cursor] == ' ' || raw[cursor] == ')') else { return false; }
+        let cur = cursor;
+        guard cur >= 0 && cur < raw.len else { return false; }
+        let sep_ch = raw[cur];
+        guard sep_ch == ' ' || sep_ch == ')' else { return false; }
     }
     guard closed else { return false; }
     return parse_sfv_parameters(raw, cursor, member.inner_params);
@@ -177,13 +201,16 @@ fn parse_sfv_member_item(raw: const u8[:], cursor: i64&, member: http::SfvMember
 //   returns: true, cursor = 2, has_more = true
 fn sfv_advance_comma(raw: const u8[:], cursor: i64&, has_more: bool&) -> bool {
     has_more = false;
-    cursor = sf_skip_ws(raw, cursor);
-    if cursor == raw.len {
+    let cur = sf_skip_ws(raw, cursor);
+    cursor = cur;
+    if cur == raw.len {
         return true;
     }
-    guard raw[cursor] == ',' else { return false; }
-    cursor = sf_skip_ws(raw, core::add_sat_i64(cursor, 1)); // skip ',' and OWS
-    guard cursor < raw.len else { return false; } // Trailing comma without following member
+    guard cur >= 0 && cur < raw.len else { return false; }
+    guard raw[cur] == ',' else { return false; }
+    let next_pos = sf_skip_ws(raw, cur + 1); // skip ',' and OWS
+    cursor = next_pos;
+    guard next_pos < raw.len else { return false; } // Trailing comma without following member
     has_more = true;
     return true;
 }
@@ -208,16 +235,23 @@ fn upsert_sfv_dict_entry(
 //   raw = "=123; a=1", cursor = 0, member = SfvMember { .. }
 //   returns: true, cursor = 9
 fn parse_sfv_dict_entry_member(raw: const u8[:], cursor: i64&, member: http::SfvMember&) -> bool {
-    if cursor < raw.len && raw[cursor] == '=' {
-        cursor = core::add_sat_i64(cursor, 1); // skip '='
-        if cursor < raw.len && raw[cursor] == '(' {
-            return parse_sfv_inner_list(raw, cursor, member);
-        }
-        return parse_sfv_member_item(raw, cursor, member);
+    let cur = cursor;
+    var has_eq = false;
+    if cur >= 0 && cur < raw.len {
+        has_eq = raw[cur] == '=';
     }
-    member.is_inner_list = false;
-    member.item.bare = http::SfvBareItem { kind: http::SfvType.Boolean, bool_val: true, .. };
-    return parse_sfv_parameters(raw, cursor, member.item.params);
+    if !has_eq {
+        member.is_inner_list = false;
+        member.item.bare = http::SfvBareItem { kind: http::SfvType.Boolean, bool_val: true, .. };
+        return parse_sfv_parameters(raw, cursor, member.item.params);
+    }
+    let val_pos = cur + 1;
+    cursor = val_pos;
+    guard val_pos >= 0 && val_pos < raw.len else { return false; }
+    if raw[val_pos] == '(' {
+        return parse_sfv_inner_list(raw, cursor, member);
+    }
+    return parse_sfv_member_item(raw, cursor, member);
 }
 
 fn sf_serialize_item_params<B>(params: const http::SfItemParam[:], out: B&) -> bool {

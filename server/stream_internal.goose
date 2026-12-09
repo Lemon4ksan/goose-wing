@@ -47,9 +47,9 @@ inline fn stream_is_hop_by_hop_header(name: const u8[:]) -> bool {
 }
 
 fn stream_flush_pending_ctrl(stream: server::ResponseStream&) -> server::StreamWriteStatus {
-    let rem = core::sub_sat_i64(stream.h1_pending_ctrl.len, stream.h1_pending_ctrl_pos);
-    guard rem > 0 else { return server::StreamWriteStatus.Ok; }
-    let tail = stream.h1_pending_ctrl[stream.h1_pending_ctrl_pos..];
+    let pos = stream.h1_pending_ctrl_pos;
+    guard pos >= 0 && pos < stream.h1_pending_ctrl.len else { return server::StreamWriteStatus.Ok; }
+    let tail = stream.h1_pending_ctrl[pos..];
     if stream.cork.sock_fd <= 0 {
         guard tail.len <= stream.cork.buffer.cork_available() else { return server::StreamWriteStatus.WouldBlock; }
         let _ = stream.cork.buffer.cork_write(tail);
@@ -137,74 +137,89 @@ fn stream_begin_http1(stream: server::ResponseStream&, res: http::Response&) -> 
     return server::StreamWriteStatus.Ok;
 }
 
-fn stream_begin_http2(stream: server::ResponseStream&, res: http::Response&) -> server::StreamWriteStatus {
-    if res.status_code == 0 { res.status_code = rfc::STATUS_OK; }
-    let is_empty = rfc::is_empty_body_status(res.status_code);
-    var dt = http2::new_dynamic_table(0);
-    var hpack_block: u8[..8192] = [];
-    var status_str:  u8[..16]   = [];
-    res.status_code.format_i64_dec(status_str);
-    guard http2::encode_hpack_field(dt, hpack_block, ":status", status_str[..], http2::HpackIndexing.None, true) else {
-        return server::StreamWriteStatus.Error;
-    }
-    if stream.server_name.len > 0 && !http::has_header(res, "server") {
-        let _ = http2::encode_hpack_field(
-            dt, hpack_block, "server", stream.server_name[..], http2::HpackIndexing.None, true,
-        );
-    }
-    for &e in res.headers.entries {
-        let name = http::entry_name(res.headers, e);
-        let val = http::entry_value(res.headers, e);
-        guard !stream_is_hop_by_hop_header(name) else { continue; }
-        var lower: u8[..256] = [];
-        guard name.len > 0 && name.len <= lower.cap else { return server::StreamWriteStatus.Error; }
-        name.to_lower_ascii(lower);
-        guard http2::encode_hpack_field(dt, hpack_block, lower[..], val, http2::HpackIndexing.None, true) else {
-            return server::StreamWriteStatus.Error;
-        }
-    }
-    var flags: u8 = rfc::H2_FLAG_END_HEADERS;
-    if is_empty { flags |= rfc::H2_FLAG_END_STREAM; }
+fn stream_emit_h2_frame(
+    stream:     server::ResponseStream&,
+    frame_type: u8,
+    flags:      u8,
+    payload:    const u8[:],
+) -> server::StreamWriteStatus {
     let fhdr = http2::FrameHeader {
-        length:     hpack_block.len as u32,
-        frame_type: rfc::H2_FRAME_HEADERS,
+        length:     payload.len as u32,
+        frame_type: frame_type,
         flags:      flags,
         stream_id:  stream.h2_stream_id,
     };
     var raw_hdr: u8[9] = [0; 9];
     http2::encode_frame_header(fhdr, raw_hdr);
-    let st = stream_emit_wire_parts(stream, raw_hdr[..], hpack_block[..]);
+    let st = stream_emit_wire_parts(stream, raw_hdr[..], payload);
     guard st == server::StreamWriteStatus.Ok else { return st; }
-    stream.headers_sent = true;
-    stream.frames_emitted = core::add_sat_u64(stream.frames_emitted, 1);
-    if is_empty { stream.ended = true; }
+    stream.frames_emitted += 1;
     return server::StreamWriteStatus.Ok;
 }
 
-fn stream_begin_http3(stream: server::ResponseStream&, res: http::Response&) -> server::StreamWriteStatus {
+fn stream_encode_header_pair(
+    is_h3:     bool,
+    dt:        http2::DynamicTable&,
+    hdr_block: u8[..8192]&,
+    name:      const u8[:],
+    val:       const u8[:],
+) -> bool {
+    if is_h3 { return http3::encode_qpack_field(hdr_block, name, val, true); }
+    return http2::encode_hpack_field(dt, hdr_block, name, val, http2::HpackIndexing.None, true);
+}
+
+fn stream_encode_binary_headers(
+    stream:    const server::ResponseStream&,
+    res:       http::Response&,
+    is_h3:     bool,
+    hdr_block: u8[..8192]&,
+) -> bool {
     if res.status_code == 0 { res.status_code = rfc::STATUS_OK; }
-    let is_empty = rfc::is_empty_body_status(res.status_code);
-    var qpack_block: u8[..8192] = [];
-    // RFC 9204 Section 4.5.1: Static-only QPACK prefix (RIC = 0, DeltaBase = 0).
-    guard qpack_block.try_push(0x00) && qpack_block.try_push(0x00) else { return server::StreamWriteStatus.Error; }
+    if is_h3 {
+        // RFC 9204 Section 4.5.1: Static-only QPACK prefix (RIC = 0, DeltaBase = 0).
+        guard hdr_block.try_push(0x00) && hdr_block.try_push(0x00) else { return false; }
+    }
+    var dt = http2::new_dynamic_table(0);
     var status_str: u8[..16] = [];
     res.status_code.format_i64_dec(status_str);
-    guard http3::encode_qpack_field(qpack_block, ":status", status_str[..], true) else {
-        return server::StreamWriteStatus.Error;
-    }
+    guard stream_encode_header_pair(is_h3, dt, hdr_block, ":status", status_str[..]) else { return false; }
     if stream.server_name.len > 0 && !http::has_header(res, "server") {
-        let _ = http3::encode_qpack_field(qpack_block, "server", stream.server_name[..], true);
+        let _ = stream_encode_header_pair(is_h3, dt, hdr_block, "server", stream.server_name[..]);
     }
     for &e in res.headers.entries {
         let name = http::entry_name(res.headers, e);
         let val = http::entry_value(res.headers, e);
         guard !stream_is_hop_by_hop_header(name) else { continue; }
         var lower: u8[..256] = [];
-        guard name.len > 0 && name.len <= lower.cap else { return server::StreamWriteStatus.Error; }
+        guard name.len > 0 && name.len <= lower.cap else { return false; }
         name.to_lower_ascii(lower);
-        guard http3::encode_qpack_field(qpack_block, lower[..], val, true) else {
-            return server::StreamWriteStatus.Error;
-        }
+        guard stream_encode_header_pair(is_h3, dt, hdr_block, lower[..], val) else { return false; }
+    }
+    return true;
+}
+
+fn stream_begin_http2(stream: server::ResponseStream&, res: http::Response&) -> server::StreamWriteStatus {
+    var hpack_block: u8[..8192] = [];
+    guard stream_encode_binary_headers(stream, res, false, hpack_block) else {
+        return server::StreamWriteStatus.Error;
+    }
+    let is_empty = rfc::is_empty_body_status(res.status_code);
+    let flags: u8 = if is_empty {
+        rfc::H2_FLAG_END_HEADERS | rfc::H2_FLAG_END_STREAM
+    } else {
+        rfc::H2_FLAG_END_HEADERS
+    };
+    let st = stream_emit_h2_frame(stream, rfc::H2_FRAME_HEADERS, flags, hpack_block[..]);
+    guard st == server::StreamWriteStatus.Ok else { return st; }
+    stream.headers_sent = true;
+    if is_empty { stream.ended = true; }
+    return server::StreamWriteStatus.Ok;
+}
+
+fn stream_begin_http3(stream: server::ResponseStream&, res: http::Response&) -> server::StreamWriteStatus {
+    var qpack_block: u8[..8192] = [];
+    guard stream_encode_binary_headers(stream, res, true, qpack_block) else {
+        return server::StreamWriteStatus.Error;
     }
     var h3_hdr: u8[..16] = [];
     guard http3::encode_frame_header(h3_hdr, rfc::H3_FRAME_HEADERS, qpack_block.len as u64) else {
@@ -213,8 +228,8 @@ fn stream_begin_http3(stream: server::ResponseStream&, res: http::Response&) -> 
     let st = stream_emit_wire_parts(stream, h3_hdr[..], qpack_block[..]);
     guard st == server::StreamWriteStatus.Ok else { return st; }
     stream.headers_sent = true;
-    stream.frames_emitted = core::add_sat_u64(stream.frames_emitted, 1);
-    if is_empty {
+    stream.frames_emitted += 1;
+    if rfc::is_empty_body_status(res.status_code) {
         let _, _ = quic::on_send_data(stream.quic_stream, stream.quic_stream.bytes_sent, 0, true);
         stream.h3_fin_emitted = true;
         stream.ended = true;
@@ -246,7 +261,10 @@ fn stream_h1_continue_partial_chunk(
     stream: server::ResponseStream&,
     chunk:  const u8[:],
 ) -> i64, server::StreamWriteStatus {
-    let to_send = min(chunk.len, stream.h1_in_chunk_rem);
+    let rem = stream.h1_in_chunk_rem;
+    guard rem > 0 && chunk.len > 0 else { return 0, server::StreamWriteStatus.Ok; }
+    let to_send = if chunk.len < rem { chunk.len } else { rem };
+    guard to_send >= 0 && to_send <= chunk.len else { return 0, server::StreamWriteStatus.Error; }
     let sent = server::cork_send_raw(stream.cork.sock_fd, chunk[..to_send]);
     if sent == server::CORK_WOULD_BLOCK || sent == 0 { return 0, server::StreamWriteStatus.WouldBlock; }
     if sent < 0 {
@@ -308,16 +326,20 @@ fn stream_h1_write_chunked_sans_io(
         let avail = stream.cork.buffer.cork_available();
         // Reserve up to 12 bytes for `<hex>\r\n` + `\r\n` framing overhead.
         guard avail > 12 else { return offset, server::StreamWriteStatus.WouldBlock; }
-        let take = min(core::sub_sat_i64(total, offset), core::sub_sat_i64(avail, 12));
+        let rem = total - offset;
+        let space = avail - 12;
+        let take = if rem < space { rem } else { space };
+        let end_off = offset + take;
+        guard offset >= 0 && end_off >= offset && end_off <= chunk.len else { break; }
         var chdr: u8[..24] = [];
         (take as u64).format_u64_hex(chdr, false);
         chdr.append("\r\n");
         let _ = stream.cork.buffer.cork_write(chdr[..]);
-        let _ = stream.cork.buffer.cork_write(chunk[offset..core::add_sat_i64(offset, take)]);
+        let _ = stream.cork.buffer.cork_write(chunk[offset..end_off]);
         let _ = stream.cork.buffer.cork_write("\r\n");
-        offset = core::add_sat_i64(offset, take);
-        stream.body_bytes_sent = core::add_sat_u64(stream.body_bytes_sent, take as u64);
-        stream.frames_emitted = core::add_sat_u64(stream.frames_emitted, 1);
+        offset = end_off;
+        stream.body_bytes_sent += take as u64;
+        stream.frames_emitted += 1;
     }
     return offset, server::StreamWriteStatus.Ok;
 }
@@ -355,6 +377,20 @@ fn stream_h1_write_chunked_direct(
     return body_sent, server::StreamWriteStatus.Ok;
 }
 
+fn stream_end_http1(stream: server::ResponseStream&) -> server::StreamWriteStatus {
+    let ctrl_st = stream_flush_pending_ctrl(stream);
+    guard ctrl_st == server::StreamWriteStatus.Ok else { return ctrl_st; }
+    guard stream.h1_in_chunk_rem == 0 else { return server::StreamWriteStatus.Error; }
+    if stream.h1_need_chunk_crlf {
+        let cr_st = stream_h1_queue_crlf(stream);
+        guard cr_st == server::StreamWriteStatus.Ok else { return cr_st; }
+    }
+    if stream.h1_chunked {
+        return stream_emit_wire_parts(stream, "0\r\n\r\n", "");
+    }
+    return server::StreamWriteStatus.Ok;
+}
+
 fn stream_write_http1(stream: server::ResponseStream&, chunk: const u8[:]) -> i64, server::StreamWriteStatus {
     let ctrl_st = stream_flush_pending_ctrl(stream);
     guard ctrl_st == server::StreamWriteStatus.Ok else { return 0, ctrl_st; }
@@ -364,7 +400,7 @@ fn stream_write_http1(stream: server::ResponseStream&, chunk: const u8[:]) -> i6
     var offset: i64 = 0;
     if stream.h1_in_chunk_rem > 0 {
         let n_cont, st_cont = stream_h1_continue_partial_chunk(stream, chunk);
-        offset = core::add_sat_i64(offset, n_cont);
+        offset = n_cont;
         if st_cont != server::StreamWriteStatus.Ok || offset >= chunk.len { return offset, st_cont; }
     }
     if stream.h1_need_chunk_crlf {
@@ -372,6 +408,7 @@ fn stream_write_http1(stream: server::ResponseStream&, chunk: const u8[:]) -> i6
         guard st_cr == server::StreamWriteStatus.Ok else { return offset, st_cr; }
     }
 
+    guard offset >= 0 && offset < chunk.len else { return offset, server::StreamWriteStatus.Ok; }
     let sub = chunk[offset..];
     var chdr: u8[..24] = [];
     (sub.len as u64).format_u64_hex(chdr, false);
@@ -395,6 +432,23 @@ fn stream_write_http1(stream: server::ResponseStream&, chunk: const u8[:]) -> i6
 
 // ---- HTTP/2 Streaming Body Writer (Two-Level Flow Control) -----------------
 
+fn clamp_stream_payload_len(
+    rem:         i64,
+    limit:       i64,
+    stream:      const server::ResponseStream&,
+    hdr_reserve: i64,
+) -> i64 {
+    guard limit > 0 && rem > 0 else { return 0; }
+    var flen = if rem < limit { rem } else { limit };
+    if stream.cork.sock_fd <= 0 {
+        let avail = stream.cork.buffer.cork_available();
+        guard avail > hdr_reserve else { return 0; }
+        let max_pay = avail - hdr_reserve;
+        if max_pay < flen { flen = max_pay; }
+    }
+    return flen;
+}
+
 fn stream_write_http2(stream: server::ResponseStream&, chunk: const u8[:]) -> i64, server::StreamWriteStatus {
     let total = chunk.len;
     var offset: i64 = 0;
@@ -402,30 +456,18 @@ fn stream_write_http2(stream: server::ResponseStream&, chunk: const u8[:]) -> i6
     let max_frame = min(clamp(stream.h2_max_frame_size as i64, 16384, 16777215), max_cork_h2);
     while offset < total {
         let quota = min(max(0, stream.h2_conn_send_window), max(0, stream.h2_stream_send_window));
-        if quota <= 0 { return offset, server::StreamWriteStatus.WouldBlock; }
-        var flen = min(min(total - offset, max_frame), quota);
-        if stream.cork.sock_fd <= 0 {
-            let avail = stream.cork.buffer.cork_available();
-            if avail <= rfc::H2_FRAME_HEADER_LEN { return offset, server::StreamWriteStatus.WouldBlock; }
-            flen = min(flen, avail - rfc::H2_FRAME_HEADER_LEN);
-        }
-        let fhdr = http2::FrameHeader {
-            length:     flen as u32,
-            frame_type: rfc::H2_FRAME_DATA,
-            flags:      0,
-            stream_id:  stream.h2_stream_id,
-        };
-        var raw_hdr: u8[9] = [0; 9];
-        http2::encode_frame_header(fhdr, raw_hdr);
+        let flen = clamp_stream_payload_len(total - offset, min(max_frame, quota), stream, rfc::H2_FRAME_HEADER_LEN);
         let end_off = offset + flen;
-        let st = stream_emit_wire_parts(stream, raw_hdr[..], chunk[offset..end_off]);
+        guard flen > 0 && offset >= 0 && end_off >= offset && end_off <= chunk.len else {
+            return offset, server::StreamWriteStatus.WouldBlock;
+        }
+        let st = stream_emit_h2_frame(stream, rfc::H2_FRAME_DATA, 0, chunk[offset..end_off]);
         guard st == server::StreamWriteStatus.Ok else { return offset, st; }
         // RFC 9113 Section 6.9.1: Atomically deduct connection and stream send windows.
         stream.h2_conn_send_window -= flen;
         stream.h2_stream_send_window -= flen;
         offset = end_off;
         stream.body_bytes_sent += flen as u64;
-        stream.frames_emitted += 1;
     }
     return offset, server::StreamWriteStatus.Ok;
 }
@@ -440,19 +482,16 @@ fn stream_write_http3(stream: server::ResponseStream&, chunk: const u8[:]) -> i6
         let conn_cr = quic::remaining_conn_credit(stream.quic_flow);
         let strm_cr = quic::remaining_stream_credit(stream.quic_stream);
         let credit = min(min(conn_cr, strm_cr), 0x7FFFFFFF) as i64;
-        if credit <= 0 { return offset, server::StreamWriteStatus.WouldBlock; }
-        var flen = min(min(total - offset, credit), max_cork_h3);
-        if stream.cork.sock_fd <= 0 {
-            let avail = stream.cork.buffer.cork_available();
-            // Reserve up to 10 bytes for H3_FRAME_DATA type + length VarInts.
-            if avail <= 10 { return offset, server::StreamWriteStatus.WouldBlock; }
-            flen = min(flen, avail - 10);
+        // Reserve up to 10 bytes for H3_FRAME_DATA type + length VarInts.
+        let flen = clamp_stream_payload_len(total - offset, min(credit, max_cork_h3), stream, 10);
+        let end_off = offset + flen;
+        guard flen > 0 && offset >= 0 && end_off >= offset && end_off <= chunk.len else {
+            return offset, server::StreamWriteStatus.WouldBlock;
         }
         var h3_hdr: u8[..16] = [];
         guard http3::encode_frame_header(h3_hdr, rfc::H3_FRAME_DATA, flen as u64) else {
             return offset, server::StreamWriteStatus.Error;
         }
-        let end_off = offset + flen;
         let st = stream_emit_wire_parts(stream, h3_hdr[..], chunk[offset..end_off]);
         guard st == server::StreamWriteStatus.Ok else { return offset, st; }
         guard quic::record_send(

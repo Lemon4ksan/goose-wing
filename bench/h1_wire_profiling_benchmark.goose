@@ -63,8 +63,15 @@ fn bench_h1_wire_serialize_response(suite: lit::BenchSuite&, res: const h1::Resp
 }
 
 fn main() {
-    let req_wire: const u8[:] =
-        "GET /api/v1/orders?page=2&limit=50 HTTP/1.1\r\nHost: api.example.com\r\nUser-Agent: goose-wing/2.0\r\nAccept: application/json\r\nAccept-Encoding: gzip, br\r\nX-Request-Id: req-9f3d2a1b-4c5e\r\nConnection: keep-alive\r\n\r\n";
+    var req_buf: u8[..256] = [];
+    req_buf.append("GET /api/v1/orders?page=2&limit=50 HTTP/1.1\r\n");
+    req_buf.append("Host: api.example.com\r\n");
+    req_buf.append("User-Agent: goose-wing/2.0\r\n");
+    req_buf.append("Accept: application/json\r\n");
+    req_buf.append("Accept-Encoding: gzip, br\r\n");
+    req_buf.append("X-Request-Id: req-9f3d2a1b-4c5e\r\n");
+    req_buf.append("Connection: keep-alive\r\n\r\n");
+    let req_wire = req_buf[..];
     let chunk_wire: const u8[:] =
         "5\r\nhello\r\n6\r\n world\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n";
 

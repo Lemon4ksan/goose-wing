@@ -161,13 +161,17 @@ fn huff_decode_bytes<B>(src: const u8[:], out: B&) -> bool {
         return true;
     }
     let start_len = out.len;
-    if start_len >= out.cap {
+    if start_len < 0 || start_len >= out.cap {
         return false;
     }
     let avail = core::sub_sat_i64(out.cap, start_len);
     let max_out = core::add_sat_i64(src.len, src.len);
     let probe = min(avail, max_out);
     out.resize(core::add_sat_i64(start_len, probe), 0);
+    guard start_len >= 0 && start_len <= out.len else {
+        out.resize(start_len);
+        return false;
+    }
     let n = huff_decode_packed(src, out[start_len..]);
     if n < 0 {
         out.resize(start_len);
@@ -194,6 +198,10 @@ fn huff_decode_bytes(src: const u8[:], out: u8[>..]&) -> bool {
         return false;
     }
     out.resize(target_len, 0);
+    guard start_len >= 0 && start_len <= out.len else {
+        out.resize(start_len);
+        return false;
+    }
     let n = huff_decode_packed(src, out[start_len..]);
     if n < 0 {
         out.resize(start_len);
@@ -205,11 +213,11 @@ fn huff_decode_bytes(src: const u8[:], out: u8[>..]&) -> bool {
 
 // Calculates the exact Huffman-encoded byte length of an uncompressed string.
 checkfree fn huff_encoded_byte_len(src: const u8[:]) -> u64 {
-    var total_bits: u64 = 0;
+    var total_bits: i64 = 0;
     for b in src {
         total_bits += rfc_internal::HUFF_SYM_LENS[b];
     }
-    return (total_bits + 7) / 8;
+    return ((total_bits + 7) / 8) as u64;
 }
 
 // Encodes uncompressed bytes using canonical RFC 7541 Huffman code into out.
@@ -217,7 +225,7 @@ fn huff_encode_bytes<B>(src: const u8[:], out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
-    var acc:   u64 = 0;
+    var acc = 0 as u64;
     var nbits: u32 = 0;
 
     for b in src {
@@ -258,16 +266,18 @@ checkfree fn hpack_decode_int(src: const u8[:], offset: u64, prefix_bits: u8) ->
 
     let mask = (((1 as u32) << prefix_bits) - 1) as u8;
     var val = (src[off_i] & mask) as u64;
-    var idx = off_i + 1;
+    let start_idx = off_i + 1;
 
     if val < mask {
-        return val, idx as u64, true;
+        return val, start_idx as u64, true;
     }
 
     // Multibyte continuation
+    guard start_idx >= 0 && start_idx <= src.len else { return 0, offset, false; }
+    let tail = src[start_idx..];
     var shift: u32 = 0;
-    while idx >= 0 && idx < src.len {
-        let b = src[idx];
+    for b, rel in tail {
+        let idx = start_idx + rel;
         let payload = (b & 0x7F) as u64;
 
         if shift >= rfc_internal::HPACK_MAX_INT_SHIFT {
@@ -281,10 +291,9 @@ checkfree fn hpack_decode_int(src: const u8[:], offset: u64, prefix_bits: u8) ->
             return 0, idx as u64, false;
         }
         val += term;
-        idx += 1;
 
         if (b & 0x80) == 0 {
-            return val, idx as u64, true;
+            return val, (idx + 1) as u64, true;
         }
         shift += 7;
     }

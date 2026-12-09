@@ -41,85 +41,80 @@ namespace server = wing_server;
 namespace server_prof = wing_server_prof;
 namespace wire = wing_wire;
 
+enum PipelineHeaderWriteMode {
+    Append,
+    Replace,
+}
+
+inline fn set_known_pipeline_header(
+    headers:   http::HeaderMap&,
+    name:      const u8[:],
+    val:       const u8[:],
+    slot:      u8,
+    flags:     u8,
+    name_hash: u32,
+    has_comma: bool,
+    mode:      PipelineHeaderWriteMode = PipelineHeaderWriteMode.Append,
+) {
+    if !headers.append_known_pipeline_header(name, val, slot, flags, name_hash, has_comma) {
+        if mode == PipelineHeaderWriteMode.Replace {
+            let _ = http::set_or_replace(headers, name, val, false);
+        } else {
+            let _ = http::append_header(headers, name, val);
+        }
+    }
+}
+
+inline fn build_body_etag(body: const u8[:]) -> u8[..32] {
+    var etag_buf: u8[..32] = [];
+    etag_buf.push('"');
+    core::xxh64(body, 0).format_u64_hex(etag_buf);
+    etag_buf.push('"');
+    return etag_buf;
+}
+
 fn populate_cached_response(cache: const server::HttpRouteCache&, res: http::Response&) -> wire::StageVerdict {
     res.status_code = rfc::STATUS_OK;
     let _ = res.body.try_set(cache.wire[..]);
     if cache.content_type.len > 0 {
-        if !res.headers.append_known_pipeline_header(
-            rfc::HEADER_CONTENT_TYPE,
-            cache.content_type[..],
-            http::SLOT_CONTENT_TYPE,
-            0,
-            HASH_HDR_CONTENT_TYPE,
-            false,
-        ) {
-            let _ = http::append_header(res.headers, rfc::HEADER_CONTENT_TYPE, cache.content_type[..]);
-        }
+        set_known_pipeline_header(
+            res.headers, rfc::HEADER_CONTENT_TYPE, cache.content_type[..],
+            http::SLOT_CONTENT_TYPE, 0, HASH_HDR_CONTENT_TYPE, false,
+        );
         res.presence_mask |= http::RES_PRESENCE_CONTENT_TYPE;
     }
     if cache.etag.len > 0 {
-        if !res.headers.append_known_pipeline_header(
-            rfc::HEADER_ETAG,
-            cache.etag[..],
-            http::SLOT_ETAG,
-            0,
-            http::HASH_HDR_ETAG,
-            false,
-        ) {
-            let _ = http::append_header(res.headers, rfc::HEADER_ETAG, cache.etag[..]);
-        }
+        set_known_pipeline_header(
+            res.headers, rfc::HEADER_ETAG, cache.etag[..], http::SLOT_ETAG, 0, http::HASH_HDR_ETAG, false,
+        );
     }
     return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_OK as u16 };
 }
 
 fn populate_missing_response_etag(res: http::Response&, memo: server::ServerCompressAndEtagMemo&) {
     if res.body.len <= 512 && memo.etag_src.len > 0 && res.body[..] == memo.etag_src[..] {
-        if !res.headers.append_known_pipeline_header(
-            rfc::HEADER_ETAG,
-            memo.etag_val[..],
-            http::SLOT_ETAG,
-            0,
-            http::HASH_HDR_ETAG,
-            false,
-        ) {
-            let _ = http::append_header(res.headers, rfc::HEADER_ETAG, memo.etag_val[..]);
-        }
+        set_known_pipeline_header(
+            res.headers, rfc::HEADER_ETAG, memo.etag_val[..], http::SLOT_ETAG, 0, http::HASH_HDR_ETAG, false,
+        );
         return;
     }
-    var etag_hdr: u8[..32] = [];
-    etag_hdr.push('"');
-    let body_hash = core::xxh64(res.body[..], 0);
-    body_hash.format_u64_hex(etag_hdr);
-    etag_hdr.push('"');
+    let etag_hdr = build_body_etag(res.body[..]);
     if res.body.len <= 512 {
         let _ = memo.etag_src.try_set(res.body[..]);
         let _ = memo.etag_val.try_set(etag_hdr[..]);
     }
-    if !res.headers.append_known_pipeline_header(
-        rfc::HEADER_ETAG,
-        etag_hdr[..],
-        http::SLOT_ETAG,
-        0,
-        http::HASH_HDR_ETAG,
-        false,
-    ) {
-        let _ = http::append_header(res.headers, rfc::HEADER_ETAG, etag_hdr[..]);
-    }
+    set_known_pipeline_header(
+        res.headers, rfc::HEADER_ETAG, etag_hdr[..], http::SLOT_ETAG, 0, http::HASH_HDR_ETAG, false,
+    );
 }
 
 fn append_vary_accept_encoding(res: http::Response&) {
     let cur = http::get_inline(res.headers, http::WellKnownHeader.Vary);
     if cur.len == 0 {
-        if !res.headers.append_known_pipeline_header(
-            rfc::HEADER_VARY,
-            rfc::HEADER_ACCEPT_ENCODING,
-            http::SLOT_VARY,
-            0,
-            rfc::HASH_HDR_VARY,
-            false,
-        ) {
-            let _ = http::append_header(res.headers, rfc::HEADER_VARY, rfc::HEADER_ACCEPT_ENCODING);
-        }
+        set_known_pipeline_header(
+            res.headers, rfc::HEADER_VARY, rfc::HEADER_ACCEPT_ENCODING,
+            http::SLOT_VARY, 0, rfc::HASH_HDR_VARY, false,
+        );
     } else if cur == rfc::FETCH_METADATA_VARY_VALUE {
         let combined = "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site, Origin, Accept-Encoding";
         if !res.headers.update_single_vary_value(combined) {
@@ -135,24 +130,18 @@ fn append_vary_accept_encoding(res: http::Response&) {
 }
 
 fn finalize_compressed_response(res: http::Response&, encoding: const u8[:], suffix: const u8[:]) {
-    if !res.headers.append_known_pipeline_header(
-        rfc::HEADER_CONTENT_ENCODING,
-        encoding,
-        http::SLOT_CONTENT_ENCODING,
-        0,
-        http::HASH_HDR_CONTENT_ENCODING,
-        false,
-    ) {
-        let _ = http::set_or_replace(res.headers, rfc::HEADER_CONTENT_ENCODING, encoding, false);
-    }
+    set_known_pipeline_header(
+        res.headers, rfc::HEADER_CONTENT_ENCODING, encoding,
+        http::SLOT_CONTENT_ENCODING, 0, http::HASH_HDR_CONTENT_ENCODING, false, PipelineHeaderWriteMode.Replace,
+    );
     if http::get_inline(res.headers, http::WellKnownHeader.ContentLength).len > 0 {
         http::remove_header(res, rfc::HEADER_CONTENT_LENGTH);
     }
     let etag = http::get_inline(res.headers, http::WellKnownHeader.ETag);
-    let last_idx = core::sub_sat_i64(etag.len, 1);
-    if etag.len >= 2 && etag[last_idx] == '"' && core::add_sat_i64(etag.len, suffix.len) <= 64 {
+    let body_etag, has_quote = etag.strip_suffix("\"");
+    if etag.len >= 2 && has_quote && core::add_sat_i64(etag.len, suffix.len) <= 64 {
         var new_etag: u8[..64] = [];
-        new_etag.append(etag[..last_idx]);
+        new_etag.append(body_etag);
         new_etag.append(suffix);
         new_etag.push('"');
         let _ = http::set_or_replace(res.headers, rfc::HEADER_ETAG, new_etag[..], false);
@@ -162,36 +151,18 @@ fn finalize_compressed_response(res: http::Response&, encoding: const u8[:], suf
 
 const COMPRESS_INLINE_BODY_MAX: i64 = 7680;
 
-fn try_compress_zstd(res: http::Response&, memo: server::ServerCompressAndEtagMemo&) -> bool {
-    if res.body.len <= COMPRESS_INLINE_BODY_MAX {
-        memo.compress_scratch.clear();
-        if core::zstd_compress(res.body[..], memo.compress_scratch) {
-            let _ = res.body.try_set(memo.compress_scratch[..]);
-            finalize_compressed_response(res, "zstd", "-zstd");
-            return true;
-        }
-    }
-    var large_scratch: u8[>..] = [];
-    guard core::zstd_compress(res.body[..], large_scratch) else { return false; }
-    let _ = res.body.try_set(large_scratch[..]);
-    finalize_compressed_response(res, "zstd", "-zstd");
-    return true;
+enum EgressCompressAlgo {
+    Zstd,
+    Brotli,
+    Gzip,
 }
 
-fn try_compress_brotli(res: http::Response&, memo: server::ServerCompressAndEtagMemo&) -> bool {
-    if res.body.len <= COMPRESS_INLINE_BODY_MAX {
-        memo.compress_scratch.clear();
-        if core::brotli_compress(res.body[..], memo.compress_scratch, 1) {
-            let _ = res.body.try_set(memo.compress_scratch[..]);
-            finalize_compressed_response(res, "br", "-br");
-            return true;
-        }
-    }
-    var large_scratch: u8[>..] = [];
-    guard core::brotli_compress(res.body[..], large_scratch, 1) else { return false; }
-    let _ = res.body.try_set(large_scratch[..]);
-    finalize_compressed_response(res, "br", "-br");
-    return true;
+inline fn run_compress_algo<B>(src: const u8[:], dst: B&, algo: EgressCompressAlgo, level: i32) -> bool {
+    return match algo {
+        Zstd => core::zstd_compress(src, dst),
+        Brotli => core::brotli_compress(src, dst, 1),
+        Gzip => core::gzip_compress(src, dst, level),
+    };
 }
 
 fn maybe_store_gzip_memo(
@@ -205,6 +176,32 @@ fn maybe_store_gzip_memo(
         let _ = memo.gzip_dst.try_set(compressed);
         memo.gzip_level = gz_level;
     }
+}
+
+fn apply_compressed_encoding(
+    res:      http::Response&,
+    memo:     server::ServerCompressAndEtagMemo&,
+    algo:     EgressCompressAlgo,
+    encoding: const u8[:],
+    suffix:   const u8[:],
+    level:    i32 = 1,
+) -> bool {
+    if res.body.len <= COMPRESS_INLINE_BODY_MAX {
+        memo.compress_scratch.clear();
+        if run_compress_algo(res.body[..], memo.compress_scratch, algo, level) {
+            if algo == EgressCompressAlgo.Gzip {
+                maybe_store_gzip_memo(res.body[..], memo.compress_scratch[..], level, memo);
+            }
+            let _ = res.body.try_set(memo.compress_scratch[..]);
+            finalize_compressed_response(res, encoding, suffix);
+            return true;
+        }
+    }
+    var large_scratch: u8[>..] = [];
+    guard run_compress_algo(res.body[..], large_scratch, algo, level) else { return false; }
+    let _ = res.body.try_set(large_scratch[..]);
+    finalize_compressed_response(res, encoding, suffix);
+    return true;
 }
 
 fn try_apply_gzip_memo(
@@ -221,24 +218,6 @@ fn try_apply_gzip_memo(
     let _ = res.body.try_set(memo.gzip_dst[..]);
     finalize_compressed_response(res, "gzip", "-gzip");
     return true;
-}
-
-fn compress_gzip_uncached(res: http::Response&, memo: server::ServerCompressAndEtagMemo&, level: i32 = 1) {
-    let gz_level = select_dynamic_gzip_level(res.body.len, level);
-    if res.body.len <= COMPRESS_INLINE_BODY_MAX {
-        memo.compress_scratch.clear();
-        if core::gzip_compress(res.body[..], memo.compress_scratch, gz_level) {
-            maybe_store_gzip_memo(res.body[..], memo.compress_scratch[..], gz_level, memo);
-            let _ = res.body.try_set(memo.compress_scratch[..]);
-            finalize_compressed_response(res, "gzip", "-gzip");
-            return;
-        }
-    }
-    var large_scratch: u8[>..] = [];
-    if core::gzip_compress(res.body[..], large_scratch, gz_level) {
-        let _ = res.body.try_set(large_scratch[..]);
-        finalize_compressed_response(res, "gzip", "-gzip");
-    }
 }
 
 fn has_custom_header_hash(map: const http::HeaderMap&, name: const u8[:], hname: u32) -> bool {
@@ -263,16 +242,9 @@ fn append_matched_route_log_header(map: http::HeaderMap&, route_slice: const u8[
     if is_clean_header_bytes(route_slice) {
         let has_comma = route_slice.contains_byte(',');
         let flags = if has_comma { http::HEADER_FLAG_CONTAINS_COMMA } else { 0 };
-        if !map.append_known_pipeline_header(
-            "X-Matched-Route",
-            route_slice,
-            0xFF,
-            flags,
-            http::HASH_HDR_X_MATCHED_ROUTE,
-            has_comma,
-        ) {
-            let _ = http::append_header(map, "X-Matched-Route", route_slice);
-        }
+        set_known_pipeline_header(
+            map, "X-Matched-Route", route_slice, 0xFF, flags, http::HASH_HDR_X_MATCHED_ROUTE, has_comma,
+        );
         return;
     }
     var clean_route: u8[..256] = [];
@@ -334,12 +306,11 @@ fn feed_server_body_chunk(
 
 inline fn is_bad_route_cache_target(url: const u8[:]) -> bool {
     if url.contains_byte(';') { return true; }
-    for i in url.len {
-        let b = url[i];
+    for b, i in url {
         if b <= 0x1F || b == 0x7F { return true; }
-        if b == '%' && core::add_sat_i64(i, 2) < url.len {
-            let hi = url[core::add_sat_i64(i, 1)];
-            let lo = url[core::add_sat_i64(i, 2)];
+        if b == '%' && i < url.len - 2 {
+            let hi = url[i + 1];
+            let lo = url[i + 2];
             if hi == '0' && (lo == '0' || lo == '9' || lo == 'a' || lo == 'A' || lo == 'd' || lo == 'D') {
                 return true;
             }
@@ -355,6 +326,14 @@ inline fn has_route_cache_blocking_request_headers(req: const http::Request&) ->
     let has_cookie = (req.presence_mask & http::HDR_PRESENCE_COOKIE) != 0
         || http::has_header(req.headers, rfc::HEADER_COOKIE);
     return has_auth || has_cookie || req.body.len > 0;
+}
+
+inline fn cache_key_query_part(raw_url: const u8[:]) -> const u8[:] {
+    let q_idx = raw_url.index_of_byte('?');
+    guard q_idx >= 0 && q_idx < raw_url.len else { return raw_url[..0]; }
+    let q_slice = raw_url[q_idx..];
+    let hash_idx = q_slice.index_of_byte('#');
+    return if hash_idx >= 0 && hash_idx <= q_slice.len { q_slice[..hash_idx] } else { q_slice };
 }
 
 fn build_route_cache_key(
@@ -376,14 +355,7 @@ fn build_route_cache_key(
     };
     guard !is_bad_route_cache_target(eff_path) else { return false; }
 
-    let q_idx = raw_url.index_of_byte('?');
-    let query_part: const u8[:] = if q_idx >= 0 {
-        let q_slice = raw_url[q_idx..];
-        let hash_idx = q_slice.index_of_byte('#');
-        if hash_idx >= 0 { q_slice[..hash_idx] } else { q_slice }
-    } else {
-        raw_url[..0]
-    };
+    let query_part = cache_key_query_part(raw_url);
     if query_part.len > 0 {
         guard !is_bad_route_cache_target(query_part) else { return false; }
     }
@@ -527,16 +499,18 @@ fn stage_server_compress(
     let allow_br = (mask & (server::STAGE_EGRESS_COMPRESS_BROTLI | wire::STAGE_SRV_OUT_COMPRESS_BR)) != 0;
     let allow_gzip = (mask & (server::STAGE_EGRESS_COMPRESS_GZIP | wire::STAGE_SRV_OUT_COMPRESS_GZIP)) != 0;
 
-    if allow_zstd && server::client_accepts_encoding(accept_enc, "zstd") && try_compress_zstd(res, memo) {
+    if allow_zstd && server::client_accepts_encoding(accept_enc, "zstd")
+        && apply_compressed_encoding(res, memo, EgressCompressAlgo.Zstd, "zstd", "-zstd") {
         return wire::StageVerdict.Continue;
     }
-    if allow_br && server::client_accepts_encoding(accept_enc, "br") && try_compress_brotli(res, memo) {
+    if allow_br && server::client_accepts_encoding(accept_enc, "br")
+        && apply_compressed_encoding(res, memo, EgressCompressAlgo.Brotli, "br", "-br") {
         return wire::StageVerdict.Continue;
     }
     if allow_gzip && server::client_accepts_encoding(accept_enc, "gzip") {
         let gz_level = select_dynamic_gzip_level(res.body.len, level);
         if !try_apply_gzip_memo(res, memo, gz_level) {
-            compress_gzip_uncached(res, memo, level);
+            let _ = apply_compressed_encoding(res, memo, EgressCompressAlgo.Gzip, "gzip", "-gzip", gz_level);
         }
     }
     return wire::StageVerdict.Continue;
@@ -565,21 +539,10 @@ fn stage_server_cache_store(
         if existing_etag.len > 0 {
             let _ = cache.cache_store(now_ms, res.body[..], handler_id, ctype, url_key, existing_etag);
         } else {
-            var etag_buf: u8[..32] = [];
-            etag_buf.push('"');
-            let body_hash = core::xxh64(res.body[..], 0);
-            body_hash.format_u64_hex(etag_buf);
-            etag_buf.push('"');
-            if !res.headers.append_known_pipeline_header(
-                rfc::HEADER_ETAG,
-                etag_buf[..],
-                http::SLOT_ETAG,
-                0,
-                http::HASH_HDR_ETAG,
-                false,
-            ) {
-                let _ = http::append_header(res.headers, rfc::HEADER_ETAG, etag_buf[..]);
-            }
+            let etag_buf = build_body_etag(res.body[..]);
+            set_known_pipeline_header(
+                res.headers, rfc::HEADER_ETAG, etag_buf[..], http::SLOT_ETAG, 0, http::HASH_HDR_ETAG, false,
+            );
             let _ = cache.cache_store(now_ms, res.body[..], handler_id, ctype, url_key, etag_buf[..]);
         }
     } else {
@@ -598,26 +561,14 @@ fn stage_server_security_headers(res: http::Response&) -> wire::StageVerdict {
         return wire::StageVerdict.Continue;
     }
     if existing_vary.len == 0 && existing_hsts.len == 0 {
-        if !res.headers.append_known_pipeline_header(
-            rfc::HEADER_VARY,
-            rfc::FETCH_METADATA_VARY_VALUE,
-            http::SLOT_VARY,
-            http::HEADER_FLAG_CONTAINS_COMMA,
-            rfc::HASH_HDR_VARY,
-            true,
-        ) {
-            let _ = http::append_header(res.headers, rfc::HEADER_VARY, rfc::FETCH_METADATA_VARY_VALUE);
-        }
-        if !res.headers.append_known_pipeline_header(
-            rfc::HEADER_STRICT_TRANSPORT_SECURITY,
-            rfc::HSTS_DEFAULT_VALUE,
-            http::SLOT_HSTS,
-            http::HEADER_FLAG_SECURITY_STATE,
-            rfc::HASH_HDR_STRICT_TRANSPORT_SECURITY,
-            false,
-        ) {
-            let _ = http::append_header(res.headers, rfc::HEADER_STRICT_TRANSPORT_SECURITY, rfc::HSTS_DEFAULT_VALUE);
-        }
+        set_known_pipeline_header(
+            res.headers, rfc::HEADER_VARY, rfc::FETCH_METADATA_VARY_VALUE,
+            http::SLOT_VARY, http::HEADER_FLAG_CONTAINS_COMMA, rfc::HASH_HDR_VARY, true,
+        );
+        set_known_pipeline_header(
+            res.headers, rfc::HEADER_STRICT_TRANSPORT_SECURITY, rfc::HSTS_DEFAULT_VALUE,
+            http::SLOT_HSTS, http::HEADER_FLAG_SECURITY_STATE, rfc::HASH_HDR_STRICT_TRANSPORT_SECURITY, false,
+        );
         return wire::StageVerdict.Continue;
     }
     security::apply_isolation_headers(res);
@@ -649,16 +600,9 @@ fn stage_server_metrics_log(
         var timing_buf: u8[..64] = [];
         timing_buf.append("wing;dur=");
         let _ = http::format_dur_ms_tenths(dur_ns, timing_buf);
-        if !res.headers.append_known_pipeline_header(
-            rfc::HEADER_SERVER_TIMING,
-            timing_buf[..],
-            0xFF,
-            0,
-            http::HASH_HDR_SERVER_TIMING,
-            false,
-        ) {
-            let _ = http::append_header(res.headers, rfc::HEADER_SERVER_TIMING, timing_buf[..]);
-        }
+        set_known_pipeline_header(
+            res.headers, rfc::HEADER_SERVER_TIMING, timing_buf[..], 0xFF, 0, http::HASH_HDR_SERVER_TIMING, false,
+        );
     }
     if want_log
         && ext.matched_route.len > 0
@@ -694,8 +638,9 @@ fn dispatch_egress_pipeline(
         let _ = stage_server_security_headers(res);
     }
     if (egress_mask & (server::STAGE_EGRESS_METRICS | server::STAGE_EGRESS_ACCESS_LOG)) != 0 {
-        if ext_slot_idx >= 0 && ext_slot_idx < cfg.ext_pool.slots.len {
-            let _ = stage_server_metrics_log(cfg.ext_pool.slots[ext_slot_idx], res, egress_mask, now_ns);
+        let e_idx: i64 = ext_slot_idx;
+        if e_idx >= 0 && e_idx < cfg.ext_pool.slots.len {
+            let _ = stage_server_metrics_log(cfg.ext_pool.slots[e_idx], res, egress_mask, now_ns);
         } else {
             var dummy_ext = RequestExtensions { start_time_ns: now_ns, .. };
             let _ = stage_server_metrics_log(dummy_ext, res, egress_mask, now_ns);

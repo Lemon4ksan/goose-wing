@@ -43,9 +43,9 @@ inline fn is_escaped_terminal_codepoint(cp: i64) -> bool {
 }
 
 inline fn append_escaped_hex_bytes<B>(bytes: const u8[:], out: B&) {
-    for b in bytes {
+    for &b in bytes {
         out.append("\\x");
-        b.format_u8_hex(out, true);
+        core::format_u8_hex(b, out, true);
     }
 }
 
@@ -57,28 +57,29 @@ inline fn append_escaped_hex_bytes<B>(bytes: const u8[:], out: B&) {
 //   input = "hi\x1b]52;c;AA\x07"
 //   appends: "hi\\x1B]52;c;AA\\x07"
 fn sanitize_terminal_text<B>(input: const u8[:], out: B&) {
-    var i: i64 = 0;
-    while i < input.len {
-        let b = input[i];
+    var rem = input;
+    while rem.len > 0 {
+        let b = rem[0];
         if b < 0x80 {
             if b == '\n' || b == '\t' || (b >= 0x20 && b != 0x7F) {
                 out.push(b);
             } else {
                 out.append("\\x");
-                b.format_u8_hex(out, true);
+                core::format_u8_hex(b, out, true);
             }
-            i = core::add_sat_i64(i, 1);
+            rem = rem[1..];
             continue;
         }
-        let cp, size, valid = core::decode_utf8(input[i..]);
-        let step = max(1, min(size, core::sub_sat_i64(input.len, i)));
-        let seq = input[i..core::add_sat_i64(i, step)];
+        let cp, size, valid = core::decode_utf8(rem);
+        let step = max(1, min(size, rem.len));
+        guard step >= 1 && step <= rem.len else { break; }
+        let seq = rem[..step];
         if !valid || is_escaped_terminal_codepoint(cp) {
             append_escaped_hex_bytes(seq, out);
         } else {
             out.append(seq);
         }
-        i = core::add_sat_i64(i, step);
+        rem = rem[step..];
     }
 }
 
@@ -278,18 +279,21 @@ fn format_write_out<B>(
 ) {
     var rem = fmt;
     while rem.len > 0 {
-        if core::starts_with(rem, "\\n") {
+        let after_nl, is_nl = rem.strip_prefix("\\n");
+        if is_nl {
             out.push('\n');
-            rem = rem[2..];
+            rem = after_nl;
             continue;
         }
-        if core::starts_with(rem, "\\t") {
+        let after_tab, is_tab = rem.strip_prefix("\\t");
+        if is_tab {
             out.push('\t');
-            rem = rem[2..];
+            rem = after_tab;
             continue;
         }
-        if core::starts_with(rem, "%{") {
-            let var_name, after_brace, has_close = rem[2..].split_once_byte('}');
+        let after_open, is_var = rem.strip_prefix("%{");
+        if is_var {
+            let var_name, after_brace, has_close = after_open.split_once_byte('}');
             if has_close && var_name.len > 0 {
                 append_write_out_var(var_name, req, res, elapsed_ms, raw_output, out);
                 rem = after_brace;

@@ -49,11 +49,12 @@ inline fn is_nonzero_key_32(key: const u8[32]&) -> bool {
 }
 
 fn find_active_key_idx(store: const security::KeyStore&) -> i64, bool {
-    guard store.active_idx >= 0 && store.active_idx < store.keys.len else {
+    let idx = store.active_idx;
+    guard idx >= 0 && idx < store.keys.len else {
         return -1, false;
     }
-    guard !store.keys[store.active_idx].revoked else { return -1, false; }
-    return store.active_idx, true;
+    guard !store.keys[idx].revoked else { return -1, false; }
+    return idx, true;
 }
 
 fn find_key_idx(store: const security::KeyStore&, key_id: u32) -> i64, bool {
@@ -147,7 +148,7 @@ fn generate_jar_entropy(
     let name_hash = core::fnv1a_64(cookie_name);
     var entropy_in: u8[64] = [0; 64];
     defer core::secure_zeroize_64(entropy_in);
-    var seq: u64 = 0;
+    var seq = 0 as u64;
     if core::sim_rng_is_active() {
         guard core::sim_rng_fill(entropy_in[0..32]) else { return [0; 32], false; }
         seq = core::sim_rng_next_u64();
@@ -222,6 +223,11 @@ fn seal_binary_hkdf_aes<B>(
     build_cookie_aad(WIRE_VER_HKDF_AES_GCM, slot.key_id, now_sec as u64, cookie_name, aad_stack, context, aad_salt);
     let ct_start = out.len;
     out.resize(core::add_sat_i64(ct_start, plaintext.len), 0);
+    guard ct_start >= 0 && ct_start <= out.len else {
+        core::secure_zeroize_slice(out[..]);
+        out.clear();
+        return false;
+    }
     let tag, _, ok_seal = core::hkdf_aes256_gcm_seal(
         slot.encryption_key, salt, nonce12, plaintext, aad_stack[..], out[ct_start..],
     );
@@ -303,7 +309,9 @@ fn open_binary_xchacha20<B>(
 
     var committed = false;
     defer if !committed {
-        core::secure_zeroize_slice(out[saved_len..]);
+        if saved_len >= 0 && saved_len <= out.len {
+            core::secure_zeroize_slice(out[saved_len..]);
+        }
         out.resize(saved_len);
     };
 
@@ -311,10 +319,14 @@ fn open_binary_xchacha20<B>(
     core::ct_copy_bytes(nonce24[..], raw_wire[13..37]);
 
     let tag_off = core::add_sat_i64(37, ct_len);
+    let tag_end = core::add_sat_i64(tag_off, 16);
+    guard tag_off >= 37 && tag_off <= raw_wire.len && tag_end >= tag_off && tag_end <= raw_wire.len else {
+        return false;
+    }
     let ct = raw_wire[37..tag_off];
 
     var tag: u8[16] = [0; 16];
-    core::ct_copy_bytes(tag[..], raw_wire[tag_off..core::add_sat_i64(tag_off, 16)]);
+    core::ct_copy_bytes(tag[..], raw_wire[tag_off..tag_end]);
 
     var aad_stack: u8[..4224] = [];
     defer core::secure_zeroize_slice(aad_stack[..]);
@@ -351,17 +363,23 @@ fn open_binary_hkdf_aes<B>(
 
     var committed = false;
     defer if !committed {
-        core::secure_zeroize_slice(out[saved_len..]);
+        if saved_len >= 0 && saved_len <= out.len {
+            core::secure_zeroize_slice(out[saved_len..]);
+        }
         out.resize(saved_len);
     };
 
     var nonce12: u8[12] = [0; 12];
     core::ct_copy_bytes(nonce12[..], raw_wire[37..49]);
     let tag_off = core::add_sat_i64(49, ct_len);
+    let tag_end = core::add_sat_i64(tag_off, 16);
+    guard tag_off >= 49 && tag_off <= raw_wire.len && tag_end >= tag_off && tag_end <= raw_wire.len else {
+        return false;
+    }
     let ct = raw_wire[49..tag_off];
 
     var tag: u8[16] = [0; 16];
-    core::ct_copy_bytes(tag[..], raw_wire[tag_off..core::add_sat_i64(tag_off, 16)]);
+    core::ct_copy_bytes(tag[..], raw_wire[tag_off..tag_end]);
 
     var aad_stack: u8[..4224] = [];
     defer core::secure_zeroize_slice(aad_stack[..]);

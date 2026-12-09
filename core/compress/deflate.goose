@@ -5,6 +5,7 @@
 namespace wing_core;
 
 import std;
+import core.ufcs;
 
 extern fn native_deflate_l1_chunk(
     src:         const u8[:],
@@ -44,28 +45,6 @@ inline fn ok(err: CompressError) -> bool {
     return err == CompressError.None;
 }
 
-inline fn comp_try_push<B>(out: B&, b: u8) -> bool {
-    guard out.len < out.cap else { return false; }
-    out.push(b);
-    return true;
-}
-
-inline fn comp_try_push(out: u8[>..]&, b: u8) -> bool {
-    out.push(b);
-    return true;
-}
-
-inline fn comp_try_append<B>(out: B&, src: const u8[:]) -> bool {
-    guard out.len <= out.cap && src.len <= out.cap - out.len else { return false; }
-    out.append(src);
-    return true;
-}
-
-inline fn comp_try_append(out: u8[>..]&, src: const u8[:]) -> bool {
-    out.append(src);
-    return true;
-}
-
 inline fn comp_has_room<B>(out: B&, needed: i64) -> bool {
     return needed >= 0 && out.len <= out.cap && needed <= sub_sat_i64(out.cap, out.len);
 }
@@ -101,7 +80,7 @@ inline fn comp_try_write_le_u16<B>(out: B&, val: u16) -> bool {
         (val & 0xFF) as u8,
         ((val >> 8) & 0xFF) as u8,
     ];
-    return comp_try_append(out, bytes[..]);
+    return out.try_append(bytes[..]);
 }
 
 inline fn comp_try_write_le_u32<B>(out: B&, val: u32) -> bool {
@@ -111,21 +90,7 @@ inline fn comp_try_write_le_u32<B>(out: B&, val: u32) -> bool {
         ((val >> 16) & 0xFF) as u8,
         ((val >> 24) & 0xFF) as u8,
     ];
-    return comp_try_append(out, bytes[..]);
-}
-
-inline fn comp_try_write_le_u64<B>(out: B&, val: u64) -> bool {
-    let bytes: u8[8] = [
-        (val & 0xFF) as u8,
-        ((val >> 8) & 0xFF) as u8,
-        ((val >> 16) & 0xFF) as u8,
-        ((val >> 24) & 0xFF) as u8,
-        ((val >> 32) & 0xFF) as u8,
-        ((val >> 40) & 0xFF) as u8,
-        ((val >> 48) & 0xFF) as u8,
-        ((val >> 56) & 0xFF) as u8,
-    ];
-    return comp_try_append(out, bytes[..]);
+    return out.try_append(bytes[..]);
 }
 
 inline fn comp_try_write_be_u32<B>(out: B&, val: u32) -> bool {
@@ -135,7 +100,7 @@ inline fn comp_try_write_be_u32<B>(out: B&, val: u32) -> bool {
         ((val >> 8) & 0xFF) as u8,
         (val & 0xFF) as u8,
     ];
-    return comp_try_append(out, bytes[..]);
+    return out.try_append(bytes[..]);
 }
 
 // ---- rfc 1951 constants & lookup tables -----------------------------------
@@ -478,7 +443,7 @@ inline fn emit_bits_fast<B>(w: BitWriter&, val: u64, n_bits: u32, out: B&) {
 
 inline fn drain_full_bytes<B>(w: BitWriter&, out: B&) {
     while w.bit_count >= 8 {
-        record_bw_write(w, comp_try_push(out, (w.bit_buf & 0xFF) as! u8));
+        record_bw_write(w, out.try_push((w.bit_buf & 0xFF) as! u8));
         w.bit_buf >>= 8;
         w.bit_count = ((w.bit_count as! u32) - 8) as! i32;
     }
@@ -487,7 +452,7 @@ inline fn drain_full_bytes<B>(w: BitWriter&, out: B&) {
 fn flush_bits<B>(w: BitWriter&, out: B&) {
     drain_full_bytes(w, out);
     if w.bit_count > 0 {
-        record_bw_write(w, comp_try_push(out, (w.bit_buf & 0xFF) as! u8));
+        record_bw_write(w, out.try_push((w.bit_buf & 0xFF) as! u8));
         w.bit_buf = 0;
         w.bit_count = 0;
     }
@@ -858,19 +823,24 @@ fn decode_codelen_symbol(r: BitReader&, table: const HuffmanTable&) -> i32, bool
 // ---- decompressor: rfc 1951 inflate ----------------------------------------
 
 inline fn copy_fast_match<B>(out: B&, dist: i64, m_len: i64) -> bool {
-    let back_idx = out.len - dist;
-    guard back_idx >= 0 && dist > 0 && m_len >= 0 else { return false; }
+    let out_len = out.len;
+    let back_idx = out_len - dist;
+    guard back_idx >= 0 && dist > 0 && m_len >= 0 && back_idx < out_len else { return false; }
     if dist >= m_len {
-        return comp_try_append(out, out[back_idx..back_idx + m_len]);
+        let end_idx = back_idx + m_len;
+        guard end_idx >= back_idx && end_idx <= out_len else { return false; }
+        return out.try_append(out[back_idx..end_idx]);
     }
     if dist == 1 {
         return comp_try_fill(out, m_len, out[back_idx]);
     }
     var curr: i64 = 0;
-    while curr < m_len {
+    while curr >= 0 && curr < m_len {
+        let cur_len = out.len;
         let step = min(curr + dist, m_len - curr);
-        guard step >= 0 && back_idx + step <= out.len else { return false; }
-        guard comp_try_append(out, out[back_idx..back_idx + step]) else { return false; }
+        let end_idx = back_idx + step;
+        guard step >= 0 && back_idx <= end_idx && end_idx <= cur_len else { return false; }
+        guard out.try_append(out[back_idx..end_idx]) else { return false; }
         curr += step;
     }
     return true;
@@ -891,12 +861,14 @@ fn apply_deflate_match<B>(
         return copy_fast_match(out, dist_i64, match_len as i64);
     }
 
+    let dlen = dict.len;
     let need_dict = dist_i64 - curr_decoded;
-    guard need_dict <= dict.len else { return false; }
-    let d_start = dict.len - need_dict;
+    guard need_dict >= 0 && need_dict <= dlen else { return false; }
+    let d_start = dlen - need_dict;
     let from_dict = min(match_len as i64, need_dict);
-    guard d_start >= 0 && from_dict >= 0 && d_start + from_dict <= dict.len else { return false; }
-    guard comp_try_append(out, dict[d_start..d_start + from_dict]) else { return false; }
+    let d_end = d_start + from_dict;
+    guard d_start >= 0 && from_dict >= 0 && d_start <= d_end && d_end <= dlen else { return false; }
+    guard out.try_append(dict[d_start..d_end]) else { return false; }
     let rem = (match_len as i64) - from_dict;
     if rem > 0 {
         return copy_fast_match(out, dist_i64, rem);
@@ -1159,7 +1131,7 @@ fn decode_block_codes<B>(
             if max_output_bytes >= 0 && out.len - out_start_pos >= max_output_bytes {
                 return CompressError.OutputBufferOverflow;
             }
-            guard comp_try_push(out, (val & 0xFF) as! u8) else {
+            guard out.try_push((val & 0xFF) as! u8) else {
                 return CompressError.OutputBufferOverflow;
             }
             continue;
@@ -1213,7 +1185,7 @@ fn inflate_stored_block<B>(
         return CompressError.OutputBufferOverflow;
     }
     if len_i64 > 0 && src_pos <= end_pos {
-        guard comp_try_append(out, r.src[src_pos..end_pos]) else {
+        guard out.try_append(r.src[src_pos..end_pos]) else {
             return CompressError.OutputBufferOverflow;
         }
     }
@@ -1245,11 +1217,12 @@ fn fill_repeated_code_len(
     let cur_i64 = cur_idx as i64;
     let cnt_i64 = count as i64;
     let tot_i64 = total_codes as i64;
-    guard cur_i64 >= 0 && cnt_i64 >= 0 && cur_i64 + cnt_i64 <= tot_i64 && cur_i64 + cnt_i64 <= 320 else {
+    let end_i64 = cur_i64 + cnt_i64;
+    guard cur_i64 >= 0 && cnt_i64 >= 0 && cur_i64 <= end_i64 && end_i64 <= tot_i64 && end_i64 <= 320 else {
         return false;
     }
-    let seg = lit_dist_lens[cur_i64..cur_i64 + cnt_i64];
-    for i in cnt_i64 {
+    let seg = lit_dist_lens[cur_i64..end_i64];
+    for i in seg.len {
         seg[i] = val;
     }
     cur_idx += count;
@@ -1616,10 +1589,6 @@ fn enforce_max_code_size(num_codes: i32[33]&, code_list_len: i32, max_code_size:
     }
 }
 
-inline fn reverse_bits_16(c: u32, l: i32) -> u16 {
-    return reverse_bits_u32(c, l as! u32) as! u16;
-}
-
 fn assign_huffman_code_lens(
     syms:          const SymFreq[:],
     num_codes:     const i32[:],
@@ -1674,10 +1643,9 @@ fn build_huffman_codes(
 
     var num_codes: i32[33] = [0; 33];
     for &s in syms {
-        if s.key >= 0 {
-            let depth = min(s.key, 32);
-            num_codes[depth] = ((num_codes[depth] as! u32) + 1) as! i32;
-        }
+        let depth = min(s.key, 32);
+        guard depth >= 0 && depth <= 32 else { continue; }
+        num_codes[depth] = ((num_codes[depth] as! u32) + 1) as! i32;
     }
 
     enforce_max_code_size(num_codes, syms.len as! i32, max_code_size);
@@ -1697,7 +1665,7 @@ fn build_huffman_codes(
             let li = (l as! u32) & 31;
             let c = next_code[li as i64];
             next_code[li as i64] = c + 1;
-            codes[i] = reverse_bits_16(c, l);
+            codes[i] = reverse_bits_u32(c, l as! u32) as! u16;
         }
     }
 }
@@ -1713,10 +1681,12 @@ fn rle_encode_lengths(lens: const i32[:], out: RleToken[..320]&) {
     out.clear();
     var i: i64 = 0;
     let n = lens.len;
-    while i < n {
+    while i >= 0 && i < n {
         let cur = lens[i];
+        let rem = lens[i..];
+        let rem_len = rem.len;
         var run: i64 = 1;
-        while i + run < n && lens[i + run] == cur {
+        while run >= 0 && run < rem_len && rem[run] == cur {
             run++;
         }
         if cur == 0 {
@@ -1802,26 +1772,29 @@ fn get_deflate_config(level: i32) -> DeflateConfig {
 // Emits uncompressed RFC 1951 Stored blocks (BTYPE 00).
 fn emit_stored_blocks<B>(src: const u8[:], out: B&, w: BitWriter&, is_final: bool) {
     let total = src.len;
+    if total == 0 {
+        write_bits(w, if is_final { 1 } else { 0 }, 3, out);
+        flush_bits(w, out);
+        record_bw_write(w, comp_try_write_le_u32(out, 0xFFFF0000));
+        return;
+    }
     var offset: i64 = 0;
-    while offset < total || (total == 0 && offset == 0) {
+    while offset >= 0 && offset < total {
         let block_size = min(total - offset, 65535);
         let next_off = offset + block_size;
-        let is_last = is_final && (next_off >= total);
-        let bfinal_bit: u32 = if is_last { 1 } else { 0 };
+        let bfinal_bit: u32 = if is_final && next_off >= total { 1 } else { 0 };
 
         write_bits(w, bfinal_bit, 3, out);
         flush_bits(w, out);
 
         let len_u16 = block_size as! u16;
-        let nlen_u16 = ~len_u16;
-        record_bw_write(w, comp_try_write_le_u16(out, len_u16));
-        record_bw_write(w, comp_try_write_le_u16(out, nlen_u16));
-        if block_size > 0 {
-            record_bw_write(w, comp_try_append(out, src[offset..next_off]));
+        let hdr_u32 = (len_u16 as u32) | (((~len_u16) as u32) << 16);
+        record_bw_write(w, comp_try_write_le_u32(out, hdr_u32));
+        if block_size > 0 && offset <= next_off && next_off <= total {
+            record_bw_write(w, out.try_append(src[offset..next_off]));
         }
         if w.overflow { return; }
         offset = next_off;
-        if src.len == 0 { break; }
     }
 }
 
@@ -1835,10 +1808,11 @@ inline fn emit_fixed_match<B>(w: BitWriter&, m_len: i32, dist: i32, out: B&) {
     let l_bits = (lp & 0xFFFF) as u64;
     let l_nbits = lp >> 16;
 
-    let dsym = dist_code_index(dist);
-    let d_extra_bits = DISTS_EXTRA[dsym as i64] as! u32;
-    let d_extra_val = ((dist as! u32) - (DISTS_BASE[dsym as i64] as! u32)) as u64;
-    let d_bits = (FIXED_DIST_CODE[dsym as i64] as u64) | (d_extra_val << 5);
+    let dsym = dist_code_index(dist) as i64;
+    guard dsym >= 0 && dsym < 30 else { return; }
+    let d_extra_bits = DISTS_EXTRA[dsym] as! u32;
+    let d_extra_val = ((dist as! u32) - (DISTS_BASE[dsym] as! u32)) as u64;
+    let d_bits = (FIXED_DIST_CODE[dsym] as u64) | (d_extra_val << 5);
     let comb = l_bits | (d_bits << (l_nbits as u64));
     emit_bits_fast(w, comb, l_nbits + 5 + d_extra_bits, out);
 }
@@ -1872,21 +1846,25 @@ fn emit_fixed_block<B>(tokens: const LzToken[:], out: B&, w: BitWriter&, is_fina
 // ---- level-1 single-pass fast compressor (zero token materialization) ------
 
 fn match_len_nodict(src: const u8[:], pos: i64, cand: i64, max_l: i64) -> i32 {
+    let p_end = pos + max_l;
+    let c_end = cand + max_l;
     guard pos >= 0 && cand >= 0 && max_l >= 0
-        && pos + max_l <= src.len && cand + max_l <= src.len else {
+        && pos <= p_end && cand <= c_end
+        && p_end <= src.len && c_end <= src.len else {
         return 0;
     }
-    let ps = src[pos..pos + max_l];
-    let cs = src[cand..cand + max_l];
+    let ps = src[pos..p_end];
+    let cs = src[cand..c_end];
+    let limit = min(ps.len, cs.len);
     var l: i64 = 0;
-    while l + 8 <= max_l {
+    while l >= 0 && l + 8 <= limit {
         let diff = read_le_u64(ps, l) ^ read_le_u64(cs, l);
         if diff != 0 {
             return (l + (ctz(diff) >> 3)) as! i32;
         }
         l += 8;
     }
-    while l < max_l {
+    while l >= 0 && l < limit {
         if ps[l] != cs[l] { break; }
         l += 1;
     }
@@ -1921,6 +1899,7 @@ fn finish_fast_l1_fixed<B>(
 }
 
 inline fn emit_literal_span<B>(src: const u8[:], start: i64, end_pos: i64, w: BitWriter&, out: B&) {
+    guard start >= 0 && start <= end_pos && end_pos <= src.len else { return; }
     for b in src[start..end_pos] {
         emit_fixed_literal(w, b, out);
     }
@@ -2064,7 +2043,7 @@ inline fn deflate_l1_native_one<B>(
 ) -> bool {
     let n = native_deflate_l1_chunk(src, 0, src.len, 1, head, bit_state, dst);
     guard n >= 0 && n <= dst.len else { return false; }
-    guard comp_try_append(out, dst[..n]) else {
+    guard out.try_append(dst[..n]) else {
         w.overflow = true;
         return false;
     }
@@ -2099,7 +2078,7 @@ fn deflate_fast_l1_simd<B>(src: const u8[:], out: B&, w: BitWriter&) -> bool {
             out.resize(out_mark);
             return false;
         }
-        guard comp_try_append(out, dst[..n]) else {
+        guard out.try_append(dst[..n]) else {
             w.overflow = true;
             out.resize(out_mark);
             return false;
@@ -2134,14 +2113,6 @@ fn deflate_fast_level1<B>(src: const u8[:], out: B&, w: BitWriter&, is_final: bo
 
 // ---- general lz77 match finder (levels 2..9 & preset dictionaries) ---------
 
-inline fn hash3_nodict(src: const u8[:], pos: i64) -> i64 {
-    return ((read_le_u24(src, pos) * LZ_HASH_MUL) >> 17) & 32767;
-}
-
-inline fn hash3_small(src: const u8[:], pos: i64) -> i64 {
-    return ((read_le_u24(src, pos) * LZ_HASH_MUL) >> 20) & 4095;
-}
-
 fn probe_cand_len_nodict(
     src:        const u8[:],
     pos:        i64,
@@ -2154,7 +2125,7 @@ fn probe_cand_len_nodict(
     guard pos >= 0 && cand_i64 >= 0 && cur_len >= 0 else { return 0; }
     let end_idx = pos + cur_len;
     let c_end = cand_i64 + cur_len;
-    if cur_len > 0 && end_idx < src.len && c_end < src.len {
+    if cur_len > 0 && end_idx >= 0 && end_idx < src.len && c_end >= 0 && c_end < src.len {
         if src[end_idx] != src[c_end] { return 0; }
     }
     if has_u32 {
@@ -2179,8 +2150,9 @@ fn find_longest_match_nodict(
     max_dist:  i64 = 32768,
 ) -> i32, i32 {
     let max_l = min(sub_sat_i64(src.len, pos), 258);
-    guard max_l >= 3 else { return 0, 0; }
+    guard max_l >= 3 && mask >= 0 && mask < prev.len else { return 0, 0; }
 
+    let eff_nice = min(nice_len, 258);
     let has_u32 = max_l >= 4;
     let target_u32 = if has_u32 { read_le_u32(src, pos) } else { 0 };
     var cur_len:  i32 = 0;
@@ -2198,7 +2170,7 @@ fn find_longest_match_nodict(
         if l > cur_len {
             cur_len = l;
             cur_dist = dist as! i32;
-            if cur_len >= nice_len || cur_len >= 258 { break; }
+            if cur_len >= eff_nice { break; }
         }
         if dist == max_dist { break; }
         cand = prev[cand_i64 & mask];
@@ -2216,10 +2188,11 @@ inline fn push_match_token(
     dist_count: i32[32]&,
 ) {
     let l_sym = 257 + (length_code_index(match_len) as i64);
-    let d_sym = dist_code_index(match_dist);
+    let d_sym = dist_code_index(match_dist) as i64;
+    guard l_sym >= 0 && l_sym < 288 && d_sym >= 0 && d_sym < 32 else { return; }
     tokens.push(LzToken { lit_len: match_len as! u16, dist: match_dist as! u16 });
     lit_count[l_sym] = ((lit_count[l_sym] as! u32) + 1) as! i32;
-    dist_count[d_sym as i64] = ((dist_count[d_sym as i64] as! u32) + 1) as! i32;
+    dist_count[d_sym] = ((dist_count[d_sym] as! u32) + 1) as! i32;
 }
 
 inline fn push_literal_byte(b: u8, tokens: LzToken[>..]&, lit_count: i32[288]&) {
@@ -2250,9 +2223,12 @@ fn insert_skip_hashes_nodict(
     prev:       i32[:],
     small_hash: bool,
 ) {
-    guard start_pos >= 0 else { return; }
     let m_len = match_len as i64;
-    let mask: i64 = if small_hash { 8191 } else { 32767 };
+    var mask:   i64 = 32767;
+    var hmask:  i64 = 32767;
+    var hshift: u32 = 17;
+    if small_hash { mask = 8191; hmask = 4095; hshift = 20; }
+    guard start_pos >= 0 && mask < prev.len && hmask < head.len else { return; }
     let limit = src.len - 2;
     let skip_mode = match_len >= nice_len && m_len > 12;
     let k_start: i64 = if skip_mode { m_len - 2 } else { 1 };
@@ -2260,7 +2236,7 @@ fn insert_skip_hashes_nodict(
     for k in k_start..k_end {
         let p = start_pos + k;
         if p >= limit { break; }
-        let h = if small_hash { hash3_small(src, p) } else { hash3_nodict(src, p) };
+        let h = ((read_le_u24(src, p) * LZ_HASH_MUL) >> hshift) & hmask;
         prev[p & mask] = head[h];
         head[h] = p as! i32;
     }
@@ -2285,7 +2261,8 @@ inline fn emit_miss_step_nodict(
     if st.miss_run > 128 {
         let run_step = (1 + ((st.miss_run - 128) >> 5)) as i64;
         let rem_src = src[pos..];
-        let step = if run_step < rem_src.len { run_step } else { rem_src.len };
+        let step = min(run_step, rem_src.len);
+        guard step >= 0 && step <= rem_src.len else { return pos; }
         for b in rem_src[..step] {
             push_literal_byte(b, tokens, lit_count);
         }
@@ -2367,15 +2344,19 @@ fn lz77_run_nodict_tables(
     lit_count:  i32[288]&,
     dist_count: i32[32]&,
 ) {
-    let mask: i64 = if small_hash { 8191 } else { 32767 };
+    var mask:   i64 = 32767;
+    var hmask:  i64 = 32767;
+    var hshift: u32 = 17;
+    if small_hash { mask = 8191; hmask = 4095; hshift = 20; }
+    guard mask < prev.len && hmask < head.len else { return; }
     var pos: i64 = 0;
     var st = LazyState {};
 
     let total = src.len;
-    while pos < total {
+    while pos >= 0 && pos < total {
         var cand: i32 = -1;
         if pos + 2 < total {
-            let h = if small_hash { hash3_small(src, pos) } else { hash3_nodict(src, pos) };
+            let h = ((read_le_u24(src, pos) * LZ_HASH_MUL) >> hshift) & hmask;
             cand = head[h];
             prev[pos & mask] = cand;
             head[h] = pos as! i32;
@@ -2426,28 +2407,27 @@ inline fn get_deflate_byte(pos: i64, dict_slice: const u8[:], dict_len: i64, src
     guard pos >= 0 else { return 0; }
     if pos >= dict_len {
         let s_pos = pos - dict_len;
-        return if s_pos < src.len { src[s_pos] } else { 0 };
+        return if s_pos >= 0 && s_pos < src.len { src[s_pos] } else { 0 };
     }
     return if pos < dict_slice.len { dict_slice[pos] } else { 0 };
 }
 
-fn update_skip_hash_dict(
-    skip_pos:   i64,
-    total_len:  i64,
+inline fn insert_hash_dict(
+    pos:        i64,
     dict_slice: const u8[:],
     dict_len:   i64,
     src:        const u8[:],
     head:       i32[4096]&,
     prev:       i32[32768]&,
-) {
-    if skip_pos >= 0 && skip_pos + 2 < total_len {
-        let sb0 = get_deflate_byte(skip_pos, dict_slice, dict_len, src) as u32;
-        let sb1 = get_deflate_byte(skip_pos + 1, dict_slice, dict_len, src) as u32;
-        let sb2 = get_deflate_byte(skip_pos + 2, dict_slice, dict_len, src) as u32;
-        let sh = (((sb0 << 8) ^ (sb1 << 4) ^ sb2) & 4095) as i64;
-        prev[skip_pos & 32767] = head[sh];
-        head[sh] = skip_pos as! i32;
-    }
+) -> i32 {
+    let b0 = get_deflate_byte(pos, dict_slice, dict_len, src) as u32;
+    let b1 = get_deflate_byte(pos + 1, dict_slice, dict_len, src) as u32;
+    let b2 = get_deflate_byte(pos + 2, dict_slice, dict_len, src) as u32;
+    let h = (((b0 << 8) ^ (b1 << 4) ^ b2) & 4095) as i64;
+    let cand = head[h];
+    prev[pos & 32767] = cand;
+    head[h] = pos as! i32;
+    return cand;
 }
 
 fn match_len_at_offset_dict(
@@ -2554,8 +2534,12 @@ fn update_range_hashes_dict(
     head:       i32[4096]&,
     prev:       i32[32768]&,
 ) {
-    for k in start_pos..end_pos {
-        update_skip_hash_dict(k, total_len, dict_slice, dict_len, src, head, prev);
+    let lo = max(0, start_pos);
+    let hi = min(end_pos, total_len - 2);
+    if lo < hi {
+        for k in lo..hi {
+            let _ = insert_hash_dict(k, dict_slice, dict_len, src, head, prev);
+        }
     }
 }
 
@@ -2621,13 +2605,7 @@ fn lz77_find_matches_dict(
     while pos < total_len {
         var cand: i32 = -1;
         if pos + 2 < total_len {
-            let b0 = get_deflate_byte(pos, dict_slice, dict_len, src) as u32;
-            let b1 = get_deflate_byte(pos + 1, dict_slice, dict_len, src) as u32;
-            let b2 = get_deflate_byte(pos + 2, dict_slice, dict_len, src) as u32;
-            let h = (((b0 << 8) ^ (b1 << 4) ^ b2) & 4095) as i64;
-            cand = head[h];
-            prev[pos & 32767] = cand;
-            head[h] = pos as! i32;
+            cand = insert_hash_dict(pos, dict_slice, dict_len, src, head, prev);
         }
 
         var cur_len:  i32 = 0;
@@ -2956,7 +2934,8 @@ fn deflate_block_chunk<B>(
     if dict.len == 0 {
         lz77_find_matches_nodict(src, cfg, tokens, lit_count, dist_count);
     } else {
-        let dict_slice = if dict.len > eff_dist { dict[^eff_dist..] } else { dict };
+        let d_off = dict.len - eff_dist;
+        let dict_slice = if eff_dist >= 0 && d_off > 0 && d_off <= dict.len { dict[d_off..] } else { dict };
         let dict_len = dict_slice.len;
         let total_len = add_sat_i64(dict_len, src.len);
         lz77_find_matches_dict(
@@ -3079,8 +3058,7 @@ fn deflate_sync_flush_with_dict<B>(
     }
     write_bits(w, 0, 3, out);
     flush_bits(w, out);
-    record_bw_write(w, comp_try_write_le_u16(out, 0));
-    record_bw_write(w, comp_try_write_le_u16(out, 0xFFFF));
+    record_bw_write(w, comp_try_write_le_u32(out, 0xFFFF0000));
     if w.overflow {
         out.resize(out_mark);
         return false;

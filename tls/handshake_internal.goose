@@ -226,7 +226,7 @@ fn is_ip_literal_or_invalid(raw: const u8[:]) -> bool {
 
 // RFC 1035 Section 2.3.4: Size limits - Enforces 1..63 byte LDH labels without leading or trailing hyphens.
 fn is_valid_sni_ldh_labels(raw: const u8[:]) -> bool {
-    var label_len:   u64  = 0;
+    var label_len:   i64  = 0;
     var prev_hyphen: bool = false;
     for b in raw {
         if b == '.' {
@@ -236,7 +236,7 @@ fn is_valid_sni_ldh_labels(raw: const u8[:]) -> bool {
         } else {
             guard core::is_ascii_alphanumeric(b) || b == '-' else { return false; }
             guard label_len > 0 || b != '-' else { return false; }
-            label_len = core::add_sat_u64(label_len, 1);
+            label_len += 1;
             guard label_len <= 63 else { return false; }
             prev_hyphen = b == '-';
         }
@@ -435,11 +435,10 @@ fn read_ticket_early_data(ext_data: core::ByteCursor&, out: tls::NewSessionTicke
 // Rejects empty flag vectors with DecodeError and trailing zero octets with IllegalParameter.
 fn validate_ticket_tls_flags(ext_data: core::ByteCursor&) -> tls::Alert {
     let flags_c, ok_f = ext_data.read_u8_sub_cursor();
-    guard ok_f && ext_data.cursor_len() == 0 && flags_c.cursor_len() >= 1 else {
+    guard ok_f && ext_data.cursor_len() == 0 && flags_c.buf.len >= 1 else {
         return tls::Alert.DecodeError;
     }
-    let last_idx = core::sub_sat_i64(flags_c.buf.len, 1);
-    guard flags_c.buf[last_idx] != 0 else {
+    guard flags_c.buf[flags_c.buf.len - 1] != 0 else {
         return tls::Alert.IllegalParameter;
     }
     return tls::Alert.CloseNotify;
@@ -504,8 +503,7 @@ fn read_ticket_bytes(c: core::ByteCursor&, out: tls::NewSessionTicketMsg&) -> bo
 }
 
 fn has_conflicting_ticket(cache: const tls::SessionTicketCache&, ticket: const tls::NewSessionTicketMsg&) -> bool {
-    for i in cache.tickets.len {
-        let existing = cache.tickets[i];
+    for &existing in cache.tickets {
         if ticket.ticket_nonce.len > 0 && existing.ticket_nonce.len == ticket.ticket_nonce.len {
             if core::ct_eq_bytes(existing.ticket_nonce[..], ticket.ticket_nonce[..]) {
                 return true;

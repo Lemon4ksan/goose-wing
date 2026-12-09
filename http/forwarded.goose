@@ -99,13 +99,14 @@ fn parse_forwarded_element(raw: const u8[:], out: ForwardedElement&) -> bool {
     var rem = trimmed;
     while rem.len > 0 {
         let p_len = rem.find_unquoted_byte(';');
+        guard p_len >= 0 && p_len <= rem.len else { return false; }
         let p_str = rem[..p_len].trim_lws();
         guard p_str.len > 0 && http_internal::apply_forwarded_param(p_str, out, ext_keys) else { return false; }
         has_param = true;
         if p_len >= rem.len {
             break;
         }
-        rem = rem[core::add_sat_i64(p_len, 1)..];
+        rem = rem[p_len + 1..];
     }
     committed = has_param;
     return committed;
@@ -129,6 +130,7 @@ fn parse_forwarded_header(raw: const u8[:], out_elements: ForwardedElement[..8]&
     var rem = trimmed;
     while rem.len > 0 {
         let elem_len = rem.find_unquoted_byte(',');
+        guard elem_len >= 0 && elem_len <= rem.len else { return 0; }
         let elem_str = rem[..elem_len].trim_lws();
         var elem = ForwardedElement { .. };
         guard elem_str.len > 0 &&
@@ -139,7 +141,7 @@ fn parse_forwarded_header(raw: const u8[:], out_elements: ForwardedElement[..8]&
         if elem_len >= rem.len {
             break;
         }
-        rem = rem[core::add_sat_i64(elem_len, 1)..];
+        rem = rem[elem_len + 1..];
     }
     committed = out_elements.len > 0;
     return out_elements.len;

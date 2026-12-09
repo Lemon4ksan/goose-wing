@@ -4,20 +4,15 @@
 // Internal helpers for server cache, cork, edge_filter, profiler, sni, soa_timer, and stream_consumer.
 namespace wing_server_internal;
 
-import std;
 import core;
 import rfc.http;
 import http.headers;
-import http.headers.lexical;
 import http.headers.chunked;
 import http.response;
 import net.tcp;
 import tls.x509;
 import .cache;
 import .cork;
-import .edge_filter;
-import .h1_codec;
-import .h1_codec_internal;
 import .h1_serialize_internal;
 import .sni;
 import .soa_timer;
@@ -30,36 +25,43 @@ namespace rfc = wing_rfc;
 namespace server = wing_server;
 namespace tls = wing_tls;
 
+inline fn unlink_cache_prev(cache: server::HttpRouteCache&, idx: i32, prev: i64, next: i64) {
+    if prev < 0 && cache.lru_head == idx {
+        cache.lru_head = next as i32;
+    } else if prev >= 0 && prev < cache.entries.len {
+        cache.entries[prev].next_lru = next as i32;
+    }
+}
+
 // Detaches `idx` from the intrusive doubly-linked LRU list in O(1).
 fn detach_cache_lru(cache: server::HttpRouteCache&, idx: i32) {
-    guard idx >= 0 && idx < cache.entries.len else { return; }
-    let node .= cache.entries[idx as i64];
-    let prev = node.prev_lru;
-    let next = node.next_lru;
-    if prev >= 0 {
-        cache.entries[prev as i64].next_lru = next;
-    } else if cache.lru_head == idx {
-        cache.lru_head = next;
-    }
-    if next >= 0 {
-        cache.entries[next as i64].prev_lru = prev;
-    } else if cache.lru_tail == idx {
-        cache.lru_tail = prev;
-    }
+    let i: i64 = idx;
+    guard i >= 0 && i < cache.entries.len else { return; }
+    let node .= cache.entries[i];
+    let prev: i64 = node.prev_lru;
+    let next: i64 = node.next_lru;
     node.prev_lru = -1;
     node.next_lru = -1;
+    unlink_cache_prev(cache, idx, prev, next);
+    if next < 0 && cache.lru_tail == idx {
+        cache.lru_tail = prev as i32;
+    } else if next >= 0 && next < cache.entries.len {
+        cache.entries[next].prev_lru = prev as i32;
+    }
 }
 
 // Appends `idx` to the MRU tail (`lru_tail`) of the intrusive LRU list in O(1).
 fn attach_cache_lru_tail(cache: server::HttpRouteCache&, idx: i32) {
-    guard idx >= 0 && idx < cache.entries.len else { return; }
-    let node .= cache.entries[idx as i64];
-    node.prev_lru = cache.lru_tail;
+    let i: i64 = idx;
+    guard i >= 0 && i < cache.entries.len else { return; }
+    let tail = cache.lru_tail;
+    let node .= cache.entries[i];
+    node.prev_lru = tail;
     node.next_lru = -1;
-    if cache.lru_tail >= 0 {
-        cache.entries[cache.lru_tail as i64].next_lru = idx;
-    } else {
+    if tail < 0 {
         cache.lru_head = idx;
+    } else if tail < cache.entries.len {
+        cache.entries[tail].next_lru = idx;
     }
     cache.lru_tail = idx;
 }
@@ -74,11 +76,7 @@ fn touch_cache_lru(cache: server::HttpRouteCache&, idx: i32) {
     attach_cache_lru_tail(cache, idx);
 }
 
-inline fn route_entry_matches(
-    e:          const server::CacheEntry&,
-    handler_id: i32,
-    url_key:    const u8[:],
-) -> bool {
+inline fn route_entry_matches(e: const server::CacheEntry&, handler_id: i32, url_key: const u8[:]) -> bool {
     guard e.is_valid && e.wire.len > 0 else { return false; }
     if e.handler_id >= 0 {
         return handler_id == e.handler_id && e.url_key[..] == url_key;
@@ -89,31 +87,8 @@ inline fn route_entry_matches(
     return handler_id < 0;
 }
 
-inline fn sync_active_cache_entry(c: server::HttpRouteCache&, e: const server::CacheEntry&) {
-    if !c.is_valid || c.handler_id != e.handler_id || c.created_ms != e.created_ms || c.url_key[..] != e.url_key[..] {
-        let _ = c.wire.try_set(e.wire[..]);
-        let _ = c.content_type.try_set(e.content_type[..]);
-        let _ = c.url_key.try_set(e.url_key[..]);
-        let _ = c.etag.try_set(e.etag[..]);
-        c.handler_id = e.handler_id;
-        c.created_ms = e.created_ms;
-        c.is_valid = true;
-    }
-}
-
-inline fn classify_cache_age(c: const server::HttpRouteCache&, created_ms: u64, now_ms: u64) -> server::CacheLookup {
-    let age = core::sub_sat_u64(now_ms, created_ms);
-    if age <= c.lower_expiry_ms {
-        return server::CacheLookup.HitFresh;
-    }
-    if age <= c.upper_expiry_ms {
-        return server::CacheLookup.HitStaleNeedsUpdate;
-    }
-    return server::CacheLookup.Miss;
-}
-
-inline fn populate_cache_entry(
-    entry:        server::CacheEntry&,
+inline fn populate_cache_entry<Dst>(
+    entry:        Dst&,
     now_ms:       u64,
     wire_data:    const u8[:],
     handler_id:   i32,
@@ -130,22 +105,34 @@ inline fn populate_cache_entry(
     entry.is_valid = true;
 }
 
+inline fn sync_active_cache_entry(c: server::HttpRouteCache&, e: const server::CacheEntry&) {
+    if !c.is_valid || c.handler_id != e.handler_id || c.created_ms != e.created_ms || c.url_key[..] != e.url_key[..] {
+        populate_cache_entry(
+            c, e.created_ms, e.wire[..], e.handler_id, e.content_type[..], e.url_key[..], e.etag[..]);
+    }
+}
+
+inline fn classify_cache_age(c: const server::HttpRouteCache&, created_ms: u64, now_ms: u64) -> server::CacheLookup {
+    let age = core::sub_sat_u64(now_ms, created_ms);
+    if age <= c.lower_expiry_ms {
+        return server::CacheLookup.HitFresh;
+    }
+    if age <= c.upper_expiry_ms {
+        return server::CacheLookup.HitStaleNeedsUpdate;
+    }
+    return server::CacheLookup.Miss;
+}
+
 // RFC 9112 Section 7.1: Chunked Transfer Coding - writes `<hex>\r\n<payload>\r\n` atomically into `sc`.
 fn cork_write_chunk_frame(sc: server::ServerCork&, chunk_hdr: const u8[:], payload: const u8[:]) -> i32 {
     guard sc.sock_fd > 0 else { return -1; }
     let head_body_len = core::add_sat_i64(chunk_hdr.len, payload.len);
     let frame_len = core::add_sat_i64(head_body_len, 2);
-    if frame_len <= sc.buffer.cork_available() {
-        let _ = sc.buffer.cork_write(chunk_hdr);
-        let _ = sc.buffer.cork_write(payload);
-        let _ = sc.buffer.cork_write("\r\n");
-        return frame_len as i32;
+    if frame_len > sc.buffer.cork_available() {
+        let flushed = server::server_cork_flush(sc);
+        guard flushed >= 0 && sc.buffer.cork_is_empty() else { return -1; }
     }
-
-    let flushed = server::server_cork_flush(sc);
-    guard flushed >= 0 && sc.buffer.cork_is_empty() else { return -1; }
-
-    if frame_len < core::CORK_BUFFER_CAP {
+    if frame_len <= sc.buffer.cork_available() {
         let _ = sc.buffer.cork_write(chunk_hdr);
         let _ = sc.buffer.cork_write(payload);
         let _ = sc.buffer.cork_write("\r\n");
@@ -159,13 +146,26 @@ fn cork_write_chunk_frame(sc: server::ServerCork&, chunk_hdr: const u8[:], paylo
     return core::add_sat_i64(w1, w2) as i32;
 }
 
+inline fn cork_write_next_chunk_frame(
+    sc: server::ServerCork&, body: const u8[:], off: i64&, total_written: i64&) -> bool {
+    let off_v: i64 = off;
+    let cur = clamp(off_v, 0, body.len);
+    let chunk_n = min(core::sub_sat_i64(body.len, cur), 4096);
+    let chunk_end = clamp(core::add_sat_i64(cur, chunk_n), cur, body.len);
+    var chunk_hdr: u8[..32] = [];
+    (chunk_n as u64).format_u64_hex(chunk_hdr);
+    chunk_hdr.append("\r\n");
+    let w_chunk = cork_write_chunk_frame(sc, chunk_hdr[..], body[cur..chunk_end]);
+    guard w_chunk >= 0 else { return false; }
+    total_written = core::add_sat_i64(total_written, w_chunk);
+    off = chunk_end;
+    return true;
+}
+
 fn write_cork_chunked_response_stream<Res>(sc: server::ServerCork&, res: const Res&, server_name: const u8[:]) -> i32 {
     // RFC 9112 Section 6.1: Transfer-Encoding - forbidden in 1xx/204/304 and HTTP/1.0 responses
-    guard sc.sock_fd > 0
-        && !rfc::is_empty_body_status(res.status_code)
-        && res.protocol[..] != "HTTP/1.0" else {
-        return -1;
-    }
+    guard sc.sock_fd > 0 && !rfc::is_empty_body_status(res.status_code) &&
+        res.protocol[..] != "HTTP/1.0" else { return -1; }
     if res.body.len <= 8192 {
         var wire_out: u8[..16384] = [];
         if try_serialize_http1_chunked_response(res, server_name, 4096, wire_out) {
@@ -173,36 +173,25 @@ fn write_cork_chunked_response_stream<Res>(sc: server::ServerCork&, res: const R
         }
     }
     var empty_res = http::Response {
-        status_code:   res.status_code,
-        headers:       res.headers,
-        trailers:      res.trailers,
-        presence_mask: res.presence_mask,
-        ..
+        status_code: res.status_code, headers: res.headers,
+        trailers:    res.trailers, presence_mask: res.presence_mask, ..
     };
     var hdr_wire: u8[..8192] = [];
-    guard try_serialize_http1_chunked_response(empty_res, server_name, 4096, hdr_wire) else {
-        return -1;
-    }
-    let term_idx = core::fast_find_crlfcrlf(hdr_wire[..]);
-    guard term_idx >= 0 else { return -1; }
-    let hdr_end = core::add_sat_i64(term_idx, 4);
-    let hdr_sent = server::server_cork_write(sc, hdr_wire[..hdr_end]);
+    guard try_serialize_http1_chunked_response(empty_res, server_name, 4096, hdr_wire) else { return -1; }
+    let hw = hdr_wire[..];
+    let term_idx = core::fast_find_crlfcrlf(hw);
+    let hdr_end = term_idx + 4;
+    guard term_idx >= 0 && hdr_end >= 0 && hdr_end <= hw.len else { return -1; }
+    let hdr_slice = hw[..hdr_end];
+    let tail_slice = hw[hdr_end..];
+    let hdr_sent = server::server_cork_write(sc, hdr_slice);
     guard hdr_sent >= 0 else { return -1; }
-    var total_written: i32 = hdr_sent;
-    var off:           i64 = 0;
-    while off < res.body.len {
-        let chunk_n = min(core::sub_sat_i64(res.body.len, off), 4096);
-        let chunk_u64 = chunk_n as u64;
-        var chunk_hdr: u8[..32] = [];
-        chunk_u64.format_u64_hex(chunk_hdr);
-        chunk_hdr.append("\r\n");
-        let chunk_end = core::add_sat_i64(off, chunk_n);
-        let w_chunk = cork_write_chunk_frame(sc, chunk_hdr[..], res.body[off..chunk_end]);
-        guard w_chunk >= 0 else { return -1; }
-        total_written = core::add_sat_i64(total_written, w_chunk) as i32;
-        off = chunk_end;
+    var total_written: i64 = hdr_sent;
+    let body_len = res.body.len;
+    var off: i64 = 0;
+    while off < body_len {
+        guard cork_write_next_chunk_frame(sc, res.body, off, total_written) else { return -1; }
     }
-    let tail_slice = hdr_wire[hdr_end..];
     let w_tail = server::server_cork_write(sc, tail_slice);
     guard w_tail >= 0 else { return -1; }
     return core::add_sat_i64(total_written, w_tail) as i32;
@@ -218,19 +207,17 @@ fn has_non_empty_header_value(headers: const http::HeaderMap&, req_name: const u
 }
 
 inline fn is_valid_sni_pattern(p_norm: const u8[:]) -> bool {
-    guard p_norm.len > 0 && p_norm.len <= server::MAX_SNI_HOSTNAME_LEN && p_norm != "*" else { return false; }
-    guard !tls::x509_is_ip_literal(p_norm) && !p_norm.contains_byte(':') else { return false; }
+    guard p_norm.len > 0 && p_norm.len <= server::MAX_SNI_HOSTNAME_LEN && p_norm != "*" &&
+        !tls::x509_is_ip_literal(p_norm) && !p_norm.contains_byte(':') else { return false; }
     if p_norm[0] == '*' {
-        guard p_norm.len >= 3 && p_norm[1] == '.' && p_norm[2..].contains_byte('.') else {
-            return false;
-        }
+        guard p_norm.len >= 3 && p_norm[1] == '.' && p_norm[2..].contains_byte('.') else { return false; }
     }
     return tls::validate_san_dns_name(p_norm);
 }
 
 inline fn is_valid_sni_hostname(h_norm: const u8[:]) -> bool {
-    guard h_norm.len > 0 && !h_norm.contains_byte('*') else { return false; }
-    guard !tls::x509_is_ip_literal(h_norm) && !h_norm.contains_byte(':') else { return false; }
+    guard h_norm.len > 0 && !h_norm.contains_byte('*') &&
+        !tls::x509_is_ip_literal(h_norm) && !h_norm.contains_byte(':') else { return false; }
     return tls::validate_san_dns_name(h_norm);
 }
 
@@ -240,12 +227,6 @@ inline fn advance_high_water_mark(current_limit: i64, slot: i64) -> i64 {
     return max(next_slot, current_limit);
 }
 
-// Records an expired connection slot into output array and returns incremented count.
-inline fn record_expired_conn(dst: i64[:], current_count: i64, slot: i64) -> i64 {
-    dst[current_count] = slot;
-    return core::add_sat_i64(current_count, 1);
-}
-
 // Returns whether `slot` is within the materialized bounds of the SoA connection table.
 inline fn is_valid_slot(table: const server::SoAConnTable&, slot: i64) -> bool {
     return slot >= 0 && slot < table.fds.len;
@@ -253,101 +234,106 @@ inline fn is_valid_slot(table: const server::SoAConnTable&, slot: i64) -> bool {
 
 // Returns whether `slot` is in bounds and currently holds an active file descriptor.
 inline fn is_active_slot(table: const server::SoAConnTable&, slot: i64) -> bool {
-    return is_valid_slot(table, slot) && table.fds[slot] > 0;
+    return slot >= 0 && slot < table.fds.len && table.fds[slot] > 0;
 }
 
 inline fn soa_free_mark_free(table: server::SoAConnTable&, slot: i64) {
     guard slot >= 0 else { return; }
     let l0_idx = slot >> 6;
-    let l0_bit = (slot & 63) as u32;
     while table.free_l0.len <= l0_idx {
         table.free_l0.push(0);
     }
-    table.free_l0[l0_idx] |= (1 as u64) << l0_bit;
+    table.free_l0[l0_idx] |= (1 as u64) << ((slot & 63) as u32);
     let l1_idx = l0_idx >> 6;
-    let l1_bit = (l0_idx & 63) as u32;
     while table.free_l1.len <= l1_idx {
         table.free_l1.push(0);
     }
-    table.free_l1[l1_idx] |= (1 as u64) << l1_bit;
+    table.free_l1[l1_idx] |= (1 as u64) << ((l0_idx & 63) as u32);
 }
 
 inline fn soa_free_mark_used(table: server::SoAConnTable&, slot: i64) {
     guard slot >= 0 else { return; }
     let l0_idx = slot >> 6;
     guard l0_idx < table.free_l0.len else { return; }
-    let l0_bit = (slot & 63) as u32;
-    table.free_l0[l0_idx] &= ~((1 as u64) << l0_bit);
+    table.free_l0[l0_idx] &= ~((1 as u64) << ((slot & 63) as u32));
     if table.free_l0[l0_idx] == 0 {
         let l1_idx = l0_idx >> 6;
-        let l1_bit = (l0_idx & 63) as u32;
         if l1_idx < table.free_l1.len {
-            table.free_l1[l1_idx] &= ~((1 as u64) << l1_bit);
+            table.free_l1[l1_idx] &= ~((1 as u64) << ((l0_idx & 63) as u32));
         }
     }
+}
+
+inline fn soa_free_decode_l1(table: const server::SoAConnTable&, l1_i: i64, limit: i64) -> i64 {
+    guard l1_i >= 0 && l1_i < table.free_l1.len else { return -1; }
+    let l0_idx = core::add_sat_i64(l1_i << 6, ctz(table.free_l1[l1_i]));
+    guard l0_idx >= 0 && l0_idx < table.free_l0.len && table.free_l0[l0_idx] != 0 else { return -1; }
+    let slot = core::add_sat_i64(l0_idx << 6, ctz(table.free_l0[l0_idx]));
+    return if slot >= 0 && slot < limit { slot } else { -1 };
 }
 
 inline fn soa_free_find_lowest(table: const server::SoAConnTable&, limit: i64) -> i64 {
+    var found_l1: i64 = -1;
     for l1_i in table.free_l1.len {
-        let w1 = table.free_l1[l1_i];
-        guard w1 != 0 else { continue; }
-        let l0_idx = core::add_sat_i64(l1_i << 6, ctz(w1));
-        guard l0_idx < table.free_l0.len else { return -1; }
-        let w0 = table.free_l0[l0_idx];
-        guard w0 != 0 else { return -1; }
-        let slot = core::add_sat_i64(l0_idx << 6, ctz(w0));
-        if slot < limit {
-            return slot;
+        if table.free_l1[l1_i] != 0 {
+            found_l1 = l1_i;
+            break;
         }
-        return -1;
     }
-    return -1;
+    return soa_free_decode_l1(table, found_l1, limit);
+}
+
+inline fn unlink_soa_timer_neighbors(
+    table: server::SoAConnTable&, slot: i64, old_b: i64, prev_s: i64, next_s: i64) {
+    guard old_b >= 0 && old_b < 240 else { return; }
+    if prev_s < 0 {
+        if table.wheel_heads[old_b] == (slot as i32) {
+            table.wheel_heads[old_b] = next_s as i32;
+        }
+    } else if prev_s < table.timer_links.len {
+        table.timer_links[prev_s].next = next_s as i32;
+    }
+    if next_s >= 0 && next_s < table.timer_links.len {
+        table.timer_links[next_s].prev = prev_s as i32;
+    }
 }
 
 inline fn soa_wheel_unlink(table: server::SoAConnTable&, slot: i64) {
-    guard is_valid_slot(table, slot) else { return; }
+    guard slot >= 0 && slot < table.timeout_ticks.len && slot < table.timer_links.len else { return; }
     let old_b = table.timeout_ticks[slot] as i64;
     table.timeout_ticks[slot] = server::SOA_INVALID_TICK;
     guard old_b >= 0 && old_b < 240 else { return; }
-    let prev_s = table.timer_links[slot].prev;
-    let next_s = table.timer_links[slot].next;
-    if prev_s >= 0 {
-        table.timer_links[prev_s].next = next_s;
-    } else if table.wheel_heads[old_b] == (slot as i32) {
-        table.wheel_heads[old_b] = next_s;
-    }
-    if next_s >= 0 {
-        table.timer_links[next_s].prev = prev_s;
-    }
-    table.timer_links[slot].prev = -1;
-    table.timer_links[slot].next = -1;
-    if table.wheel_heads[old_b] < 0 {
-        let w = old_b >> 6;
-        let bit = (old_b & 63) as u32;
-        table.wheel_mask[w] &= ~((1 as u64) << bit);
+    let link .= table.timer_links[slot];
+    let prev_s: i64 = link.prev;
+    let next_s: i64 = link.next;
+    link.prev = -1;
+    link.next = -1;
+    unlink_soa_timer_neighbors(table, slot, old_b, prev_s, next_s);
+    let w = old_b >> 6;
+    if table.wheel_heads[old_b] < 0 && w >= 0 && w < 4 {
+        table.wheel_mask[w] &= ~((1 as u64) << ((old_b & 63) as u32));
     }
 }
 
 inline fn soa_wheel_link(table: server::SoAConnTable&, slot: i64, new_tick: u8) {
-    guard is_valid_slot(table, slot) else { return; }
-    table.timeout_ticks[slot] = new_tick;
     let b = new_tick as i64;
-    guard b >= 0 && b < 240 else { return; }
+    let w = b >> 6;
+    guard slot >= 0 && slot < table.timeout_ticks.len && slot < table.timer_links.len &&
+        b >= 0 && b < 240 && w >= 0 && w < 4 else { return; }
+    table.timeout_ticks[slot] = new_tick;
     let old_head = table.wheel_heads[b];
-    table.timer_links[slot].prev = -1;
-    table.timer_links[slot].next = old_head;
-    if old_head >= 0 {
+    let link .= table.timer_links[slot];
+    link.prev = -1;
+    link.next = old_head;
+    if old_head >= 0 && old_head < table.timer_links.len {
         table.timer_links[old_head].prev = slot as i32;
     }
     table.wheel_heads[b] = slot as i32;
-    let w = b >> 6;
-    let bit = (b & 63) as u32;
-    table.wheel_mask[w] |= (1 as u64) << bit;
+    table.wheel_mask[w] |= (1 as u64) << ((b & 63) as u32);
 }
 
 inline fn soa_wheel_relink(table: server::SoAConnTable&, slot: i64, new_tick: u8) {
-    guard is_valid_slot(table, slot) else { return; }
-    guard table.timeout_ticks[slot] != new_tick else { return; }
+    guard slot >= 0 && slot < table.timeout_ticks.len && table.timeout_ticks[slot] != new_tick else { return; }
     soa_wheel_unlink(table, slot);
     soa_wheel_link(table, slot, new_tick);
 }
@@ -356,7 +342,8 @@ inline fn set_wheel_mask_range(mask: u64[4]&, lo: i64, hi: i64) {
     guard lo >= 0 && hi >= lo && hi < 240 else { return; }
     let lo_w = lo >> 6;
     let hi_w = hi >> 6;
-    for w in lo_w..core::add_sat_i64(hi_w, 1) {
+    let hi_end = min(core::add_sat_i64(hi_w, 1), 4);
+    for w in lo_w..hi_end {
         let start_bit = if w == lo_w { (lo & 63) as u32 } else { 0 };
         let end_bit = if w == hi_w { (hi & 63) as u32 } else { 63 };
         let lo_m = ~(((1 as u64) << start_bit) - 1);
@@ -371,10 +358,8 @@ inline fn build_elapsed_wheel_mask(wheel: const core::TickTimerWheel&) -> u64[4]
     }
     var mask: u64[4] = [0; 4];
     let mod_n = core::TICK_TIMER_MODULO as i64;
-    let prev = wheel.prev_tick as i64;
-    let el = wheel.last_elapsed as i64;
-    let start = core::rem_euclid_i64(core::add_sat_i64(prev, 1), mod_n);
-    let end = core::rem_euclid_i64(core::add_sat_i64(prev, el), mod_n);
+    let start = core::rem_euclid_i64(core::add_sat_i64(wheel.prev_tick, 1), mod_n);
+    let end = core::rem_euclid_i64(core::add_sat_i64(wheel.prev_tick, wheel.last_elapsed), mod_n);
     if start <= end {
         set_wheel_mask_range(mask, start, end);
     } else {
@@ -384,21 +369,31 @@ inline fn build_elapsed_wheel_mask(wheel: const core::TickTimerWheel&) -> u64[4]
     return mask;
 }
 
+inline fn step_wheel_bucket_node(
+    table: const server::SoAConnTable&, bucket: i64, out_expired: i64[:], cur: i64&, count: i64&) {
+    let c = cur;
+    let cnt = count;
+    guard c >= 0 && c < table.timer_links.len && c < table.fds.len &&
+        c < table.timeout_ticks.len && cnt >= 0 && cnt < out_expired.len else {
+        cur = -1;
+        return;
+    }
+    let next_s: i64 = table.timer_links[c].next;
+    if table.fds[c] > 0 && table.timeout_ticks[c] == (bucket as u8) {
+        out_expired[cnt] = c;
+        count = core::add_sat_i64(cnt, 1);
+    }
+    cur = next_s;
+}
+
 inline fn collect_wheel_bucket_expired(
-    table:       const server::SoAConnTable&,
-    bucket:      i64,
-    out_expired: i64[:],
-    expired_n:   i64,
-) -> i64 {
-    guard bucket >= 0 && bucket < 240 else { return expired_n; }
+    table: const server::SoAConnTable&, bucket: i64, out_expired: i64[:], expired_n: i64) -> i64 {
+    guard bucket >= 0 && bucket < 240 && expired_n >= 0 else { return expired_n; }
     var count = expired_n;
-    var cur = table.wheel_heads[bucket];
-    while cur >= 0 && count < out_expired.len {
-        let next_s = table.timer_links[cur].next;
-        if is_active_slot(table, cur) && table.timeout_ticks[cur] == (bucket as u8) {
-            count = record_expired_conn(out_expired, count, cur);
-        }
-        cur = next_s;
+    var cur: i64 = table.wheel_heads[bucket];
+    let out_cap = out_expired.len;
+    while cur >= 0 && count < out_cap {
+        step_wheel_bucket_node(table, bucket, out_expired, cur, count);
     }
     return count;
 }
@@ -429,19 +424,10 @@ fn push_inactive_soa_slot(table: server::SoAConnTable&) {
     soa_free_mark_free(table, slot);
 }
 
-// Resets all parallel SoA columns for `slot`.
-inline fn reset_soa_slot_fields(table: server::SoAConnTable&, slot: i64, fd: i64, timeout_tick: u8) {
-    soa_wheel_unlink(table, slot);
-    let next_gen = core::add_sat_u64(table.generations[slot], 1);
-    table.generations[slot] = if next_gen > 0xFFFFFFFF || next_gen == 0 { 1 } else { next_gen as u32 };
-    table.fds[slot] = fd;
-    if fd > 0 {
-        soa_free_mark_used(table, slot);
-        soa_wheel_link(table, slot, timeout_tick);
-    } else {
-        soa_free_mark_free(table, slot);
-        table.timeout_ticks[slot] = server::SOA_INVALID_TICK;
-    }
+inline fn reset_soa_slot_io_state(table: server::SoAConnTable&, slot: i64) {
+    guard slot >= 0 && slot < table.half_close_deadlines_ms.len && slot < table.tx_stall_deadlines_ms.len &&
+        slot < table.phase_deadlines_ms.len && slot < table.leftover_lens.len && slot < table.leftover_offs.len &&
+        slot < table.tls_ct_lens.len && slot < table.tls_ct_offs.len && slot < table.conn_slots.len else { return; }
     table.half_close_deadlines_ms[slot] = 0;
     table.tx_stall_deadlines_ms[slot] = 0;
     table.phase_deadlines_ms[slot] = 0;
@@ -450,6 +436,12 @@ inline fn reset_soa_slot_fields(table: server::SoAConnTable&, slot: i64, fd: i64
     table.tls_ct_lens[slot] = 0;
     table.tls_ct_offs[slot] = -1;
     table.conn_slots[slot] = -1;
+}
+
+inline fn reset_soa_slot_tls_and_peer(table: server::SoAConnTable&, slot: i64) {
+    guard slot >= 0 && slot < table.is_h2.len && slot < table.h2_slot_map.len && slot < table.has_tls.len &&
+        slot < table.tls_slots.len && slot < table.tls_hs_map.len && slot < table.tls_snis.len &&
+        slot < table.has_peer_ip.len && slot < table.peer_ip_hashes.len && slot < table.peer_ips.len else { return; }
     table.is_h2[slot] = false;
     table.h2_slot_map[slot] = -1;
     table.has_tls[slot] = false;
@@ -461,14 +453,40 @@ inline fn reset_soa_slot_fields(table: server::SoAConnTable&, slot: i64, fd: i64
     table.peer_ips[slot].clear();
 }
 
-inline fn trim_soa_high_water_mark(table: server::SoAConnTable&) {
-    while table.count > 0 && table.count <= table.fds.len {
-        let last_idx = core::sub_sat_i64(table.count, 1);
-        guard is_valid_slot(table, last_idx) && table.fds[last_idx] < 0 else {
-            break;
-        }
-        table.count = last_idx;
+inline fn reset_soa_slot_gen_and_fd(table: server::SoAConnTable&, slot: i64, fd: i64, timeout_tick: u8) {
+    guard slot >= 0 && slot < table.generations.len && slot < table.fds.len else { return; }
+    let next_gen = core::add_sat_u64(table.generations[slot], 1);
+    table.generations[slot] = if next_gen > 0xFFFFFFFF || next_gen == 0 { 1 } else { next_gen as u32 };
+    table.fds[slot] = fd;
+    if fd > 0 {
+        soa_free_mark_used(table, slot);
+        soa_wheel_link(table, slot, timeout_tick);
+        return;
     }
+    soa_free_mark_free(table, slot);
+    if slot < table.timeout_ticks.len {
+        table.timeout_ticks[slot] = server::SOA_INVALID_TICK;
+    }
+}
+
+// Resets all parallel SoA columns for `slot`.
+inline fn reset_soa_slot_fields(table: server::SoAConnTable&, slot: i64, fd: i64, timeout_tick: u8) {
+    soa_wheel_unlink(table, slot);
+    reset_soa_slot_gen_and_fd(table, slot, fd, timeout_tick);
+    reset_soa_slot_io_state(table, slot);
+    reset_soa_slot_tls_and_peer(table, slot);
+}
+
+inline fn step_trim_soa_high_water_mark(table: server::SoAConnTable&) -> bool {
+    guard table.count > 0 && table.count <= table.fds.len else { return false; }
+    let last_idx = core::sub_sat_i64(table.count, 1);
+    guard last_idx >= 0 && last_idx < table.fds.len && table.fds[last_idx] < 0 else { return false; }
+    table.count = last_idx;
+    return true;
+}
+
+inline fn trim_soa_high_water_mark(table: server::SoAConnTable&) {
+    while table.count > 0 && step_trim_soa_high_water_mark(table) {}
 }
 
 inline fn peek_terminal_zero_chunk(incoming: const u8[:], cursor: i64&) -> bool {
@@ -476,29 +494,41 @@ inline fn peek_terminal_zero_chunk(incoming: const u8[:], cursor: i64&) -> bool 
     var peek_cur = cursor;
     let next_sz, next_err = http::read_chunk_size_line(incoming, peek_cur);
     guard next_err == http::ChunkedDecodeError.None && next_sz == 0 else { return false; }
-    let tr_err = http::parse_chunked_trailers(incoming, peek_cur);
-    guard tr_err == http::ChunkedDecodeError.None else { return false; }
+    guard http::parse_chunked_trailers(incoming, peek_cur) == http::ChunkedDecodeError.None else { return false; }
     cursor = peek_cur;
     return true;
 }
 
-inline fn feed_fixed_length_http_stream(
-    consumer: server::HttpStreamConsumer&,
-    incoming: const u8[:],
-) -> i64, bool, bool {
+inline fn feed_fixed_length_http_stream(consumer: server::HttpStreamConsumer&, incoming: const u8[:]) -> i64 {
     let remaining = core::sub_sat_i64(consumer.content_length, consumer.bytes_received);
     guard remaining > 0 else {
         consumer.is_finished = true;
-        return 0, true, true;
+        return 0;
     }
 
     let chunk_len = min(incoming.len, remaining);
     consumer.bytes_received = core::add_sat_i64(consumer.bytes_received, chunk_len);
-    let is_last = consumer.bytes_received >= consumer.content_length;
-    if is_last {
+    if consumer.bytes_received >= consumer.content_length {
         consumer.is_finished = true;
     }
-    return chunk_len, is_last, true;
+    return chunk_len;
+}
+
+// Extracts one chunk body slice and trailing CRLF starting at `cur`.
+//
+// Example:
+//   incoming = "5\r\nhello\r\n", cur = 3, csize = 5
+//   returns: data_slice = "hello", next_cur = 10, is_eof = false, ok = true
+fn read_chunked_frame_body(
+    incoming: const u8[:], cur: i64, csize: i64) -> const u8[:], i64, bool, bool {
+    guard cur >= 0 && cur <= incoming.len && csize > 0 else { return "", -1, false, false; }
+    let rest = incoming[cur..];
+    let frame_len = core::add_sat_i64(csize, 2);
+    let lf_i = core::add_sat_i64(csize, 1);
+    guard frame_len <= rest.len else { return "", -1, true, false; }
+    guard csize < rest.len && lf_i > 0 && lf_i < rest.len &&
+        rest[csize] == '\r' && rest[lf_i] == '\n' else { return "", -1, false, false; }
+    return rest[..csize], core::add_sat_i64(cur, frame_len), false, true;
 }
 
 // Steps one frame of a chunked HTTP stream at `cursor`, returning `(data_slice, has_data, is_last, ok)`.
@@ -515,47 +545,28 @@ fn step_chunked_http_stream_frame(
 ) -> const u8[:], bool, bool, bool {
     let chunk_start = cursor;
     let chunk_size, line_err = http::read_chunk_size_line(incoming, cursor);
-    if line_err == http::ChunkedDecodeError.UnexpectedEof {
+    if line_err != http::ChunkedDecodeError.None || chunk_size > (server::MAX_SERVER_BODY_LIMIT as u64) {
         cursor = chunk_start;
-        return "", false, false, true;
-    }
-    guard line_err == http::ChunkedDecodeError.None && chunk_size <= (server::MAX_SERVER_BODY_LIMIT as u64) else {
-        cursor = chunk_start;
-        return "", false, false, false;
+        return "", false, false, line_err == http::ChunkedDecodeError.UnexpectedEof;
     }
     if chunk_size == 0 {
         let tr_err = http::parse_chunked_trailers(incoming, cursor);
-        if tr_err == http::ChunkedDecodeError.UnexpectedEof {
+        if tr_err != http::ChunkedDecodeError.None {
             cursor = chunk_start;
-            return "", false, false, true;
-        }
-        guard tr_err == http::ChunkedDecodeError.None else {
-            cursor = chunk_start;
-            return "", false, false, false;
+            return "", false, false, tr_err == http::ChunkedDecodeError.UnexpectedEof;
         }
         consumer.is_finished = true;
         return "", false, true, true;
     }
     let csize = chunk_size as i64;
-    let data_end = core::add_sat_i64(cursor, csize);
-    let frame_end = core::add_sat_i64(data_end, 2);
-    if frame_end > incoming.len {
-        cursor = chunk_start;
-        return "", false, false, true;
-    }
-    guard incoming[data_end] == '\r' && incoming[core::add_sat_i64(data_end, 1)] == '\n' else {
-        cursor = chunk_start;
-        return "", false, false, false;
-    }
+    let data_slice, next_cur, is_eof, ok_body = read_chunked_frame_body(incoming, cursor, csize);
     let next_received = core::add_sat_i64(consumer.bytes_received, csize);
-    guard next_received <= server::MAX_SERVER_BODY_LIMIT else {
+    guard ok_body && next_received <= server::MAX_SERVER_BODY_LIMIT else {
         cursor = chunk_start;
-        return "", false, false, false;
+        return "", false, false, is_eof;
     }
-    let data_slice = incoming[cursor..data_end];
-    cursor = frame_end;
+    cursor = next_cur;
     consumer.bytes_received = next_received;
-
     let finished_now = peek_terminal_zero_chunk(incoming, cursor);
     if finished_now {
         consumer.is_finished = true;

@@ -233,13 +233,14 @@ checkfree inline fn is_valid_token_word_swar(src: const u8[:], i: i64) -> bool {
 
 // RFC 9110 Section 5.6.2: Tokens - Validates an HTTP token using 8-byte SWAR chunks and core::TCHAR_LUT.
 checkfree fn is_valid_token_swar(src: const u8[:]) -> bool {
-    guard src.len > 0 else { return false; }
+    let n = src.len;
+    guard n > 0 else { return false; }
     var i: i64 = 0;
-    while i >= 0 && i <= src.len && i + 8 <= src.len {
+    while i >= 0 && i <= n && i + 8 <= n {
         guard is_valid_token_word_swar(src, i) else { return false; }
         i += 8;
     }
-    guard i >= 0 && i <= src.len else { return false; }
+    guard i >= 0 && i <= n else { return false; }
     for b in src[i..] {
         guard core::is_tchar(b) else { return false; }
     }
@@ -252,15 +253,16 @@ checkfree fn is_valid_token_swar(src: const u8[:]) -> bool {
 //   src = "Content-Length: 42\r\n"
 //   returns: 14, true
 checkfree fn scan_token_swar(src: const u8[:]) -> i64, bool {
-    guard src.len > 0 else { return 0, false; }
+    let n = src.len;
+    guard n > 0 else { return 0, false; }
     var i: i64 = 0;
-    while i >= 0 && i <= src.len && i + 8 <= src.len {
+    while i >= 0 && i <= n && i + 8 <= n {
         if !is_valid_token_word_swar(src, i) {
             break;
         }
         i += 8;
     }
-    while i >= 0 && i < src.len && core::is_tchar(src[i]) {
+    while i >= 0 && i < n && core::is_tchar(src[i]) {
         i += 1;
     }
     guard i > 0 else { return 0, false; }
@@ -306,10 +308,11 @@ fn validate_content_length_value(val: const u8[:]) -> i64, bool {
     var first_parsed = false;
     var target_val: i64 = 0;
     var cursor:     i64 = 0;
+    let limit = trimmed.len;
 
-    while cursor < trimmed.len {
+    while cursor < limit {
         var comma_idx = cursor;
-        while comma_idx < trimmed.len && trimmed[comma_idx] != ',' {
+        while comma_idx < limit && trimmed[comma_idx] != ',' {
             comma_idx++;
         }
 
@@ -340,6 +343,7 @@ fn is_valid_transfer_coding(coding: const u8[:]) -> bool {
     guard trimmed.len > 0 else { return false; }
 
     let semi_idx = trimmed.find_unquoted_byte(';');
+    guard semi_idx >= 0 && semi_idx <= trimmed.len else { return false; }
     let name = trimmed[..semi_idx].trim_lws();
     guard name.len > 0 && is_valid_token_swar(name) else { return false; }
 
@@ -363,6 +367,7 @@ fn is_valid_transfer_coding(coding: const u8[:]) -> bool {
     var rem = trimmed[semi_idx + 1..];
     while rem.len > 0 {
         let p_end = rem.find_unquoted_byte(';');
+        guard p_end >= 0 && p_end <= rem.len else { return false; }
         let p_str = rem[..p_end].trim_lws();
         guard p_str.len > 0 else { return false; }
         let k_raw, v_raw, has_eq = p_str.split_once_byte('=');
@@ -395,13 +400,18 @@ fn validate_transfer_encoding_value(val: const u8[:]) -> bool {
     var count:         i32 = 0;
     var chunked_count: i32 = 0;
     var last_is_chunked = false;
+    let limit = trimmed.len;
 
-    while cursor <= trimmed.len {
-        let comma_idx = cursor + trimmed[cursor..].find_unquoted_byte(',');
+    while cursor >= 0 && cursor <= limit {
+        let rel_comma = trimmed[cursor..].find_unquoted_byte(',');
+        guard rel_comma >= 0 && rel_comma <= trimmed.len - cursor else { return false; }
+        let comma_idx = cursor + rel_comma;
+        guard cursor >= 0 && cursor <= comma_idx && comma_idx <= trimmed.len else { return false; }
         let piece = trimmed[cursor..comma_idx].trim_lws();
         guard piece.len > 0 && is_valid_transfer_coding(piece) else { return false; }
 
         let semi_idx = piece.find_unquoted_byte(';');
+        guard semi_idx >= 0 && semi_idx <= piece.len else { return false; }
         let coding_name = piece[..semi_idx].trim_lws();
 
         let is_chunked = coding_name.eq_ascii_fold("chunked");
@@ -413,7 +423,7 @@ fn validate_transfer_encoding_value(val: const u8[:]) -> bool {
         }
         count++;
 
-        if comma_idx == trimmed.len {
+        if comma_idx == limit {
             break;
         }
         cursor = comma_idx + 1;
@@ -473,13 +483,14 @@ fn scan_header_field_name_swar(src: const u8[:]) -> i64, bool {
     let n = src.len;
     guard n > 0 else { return 0, false; }
     var i: i64 = 0;
-    while i + 8 <= n {
+    while i >= 0 && i <= n && i + 8 <= n {
         if !is_valid_token_word_swar(src, i) {
             break;
         }
         i += 8;
     }
-    while i < n {
+    while i >= 0 && i < n {
+        guard i >= 0 && i < src.len else { break; }
         let b = src[i];
         if b == ':' {
             guard i > 0 else { return 0, false; }
@@ -535,6 +546,7 @@ fn is_zero_qvalue(params: const u8[:]) -> bool {
         rem = tail;
         let item = head.trim_lws();
         if item.starts_with_fold("q=") {
+            guard item.len >= 2 else { continue; }
             let qv = item[2..].trim_lws();
             if qv == "0" || qv == "0." || qv == "0.0" || qv == "0.00" || qv == "0.000" {
                 return true;

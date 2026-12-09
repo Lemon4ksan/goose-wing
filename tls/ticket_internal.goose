@@ -28,6 +28,7 @@ var g_pure_server_stek_ring:  tls::TicketKeyRing = tls::TicketKeyRing { .. };
 var g_pure_server_stek_ready: bool               = false;
 
 fn install_pure_stek_from_bytes(key36: const u8[:]) {
+    guard key36.len >= 36 else { return; }
     let stek .= g_pure_server_stek_ring.keys[0];
     for i in 4 { stek.key_name[i] = key36[i]; }
     for i in 32 { stek.aead_key[i] = key36[4 + i]; }
@@ -437,26 +438,25 @@ inline fn compute_obfuscated_ticket_age(cur_ms: i64, issued_at_ms: i64, age_add:
     return (sum & 0xFFFFFFFF) as u32;
 }
 
-// Looks up a client-cached TLS 1.3 session ticket scoped by `(server_name, port, tenant_hash, alpn_hash, policy_hash)`
-// and computes RFC 8446 Section 4.2.11.1 obfuscated_ticket_age.
-fn lookup_client_ticket_for_ch<B>(
-    server_name:        const u8[:],
-    out_ticket:         B&,
-    out_psk:            u8[..48]&,
-    out_obfuscated_age: u32&,
-    out_cipher_suite:   u16&,
-    now_ms:             i64 = 0,
-    port:               u16 = 0,
-    tenant_hash:        u64 = 0,
-    alpn_hash:          u64 = 0,
-    policy_hash:        u64 = 0,
+fn lookup_client_ticket_scoped<B>(
+    server_name:      const u8[:],
+    out_ticket:       B&,
+    out_psk:          u8[..48]&,
+    out_age_val:      u32&,
+    out_cipher_suite: u16&,
+    obfuscate_age:    bool,
+    now_ms:           i64 = 0,
+    port:             u16 = 0,
+    tenant_hash:      u64 = 0,
+    alpn_hash:        u64 = 0,
+    policy_hash:      u64 = 0,
 ) -> bool {
     var committed = false;
     defer if !committed {
         out_ticket.clear();
         core::secure_zeroize_slice(out_psk[..]);
         out_psk.clear();
-        out_obfuscated_age = 0;
+        out_age_val = 0;
         out_cipher_suite = 0;
     };
     guard server_name.len > 0 else { return false; }
@@ -477,10 +477,34 @@ fn lookup_client_ticket_for_ch<B>(
             out_psk.try_set(entry.psk[..]) else {
             continue;
         }
-        out_obfuscated_age = compute_obfuscated_ticket_age(cur_ms, entry.issued_at_ms, entry.age_add);
+        out_age_val = if obfuscate_age {
+            compute_obfuscated_ticket_age(cur_ms, entry.issued_at_ms, entry.age_add)
+        } else {
+            entry.age_add
+        };
         out_cipher_suite = entry.cipher_suite;
         committed = true;
         return true;
     }
     return false;
+}
+
+// Looks up a client-cached TLS 1.3 session ticket scoped by `(server_name, port, tenant_hash, alpn_hash, policy_hash)`
+// and computes RFC 8446 Section 4.2.11.1 obfuscated_ticket_age.
+fn lookup_client_ticket_for_ch<B>(
+    server_name:        const u8[:],
+    out_ticket:         B&,
+    out_psk:            u8[..48]&,
+    out_obfuscated_age: u32&,
+    out_cipher_suite:   u16&,
+    now_ms:             i64 = 0,
+    port:               u16 = 0,
+    tenant_hash:        u64 = 0,
+    alpn_hash:          u64 = 0,
+    policy_hash:        u64 = 0,
+) -> bool {
+    return lookup_client_ticket_scoped(
+        server_name, out_ticket, out_psk, out_obfuscated_age, out_cipher_suite,
+        true, now_ms, port, tenant_hash, alpn_hash, policy_hash,
+    );
 }

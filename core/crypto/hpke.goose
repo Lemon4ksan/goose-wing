@@ -67,7 +67,7 @@ fn hpke_labeled_expand(
     length:   u16,
     out:      u8[:],
 ) -> bool {
-    // RFC 9180 Section 7.2.1: Input Length Restrictions - Support multi-kilobyte ECHConfig and application info buffers.
+    // RFC 9180 Section 7.2.1: Input Length Restrictions - Support multi-KB ECHConfig and application info buffers.
     var labeled_info: u8[..4096] = [];
     let needed = add_sat_i64(9, add_sat_i64(suite_id.len, add_sat_i64(label.len, info.len)));
     guard needed <= labeled_info.cap && length <= out.len && length <= 8160 else {
@@ -182,7 +182,7 @@ fn hpke_open<B>(
 ) -> bool {
     guard ctx.role == HpkeRole.Recipient && ctx.seq < 0xFFFFFFFFFFFFFFFF else { return false; }
     guard ct_with_tag.len >= 16 else { return false; }
-    let ct_len = sub_sat_i64(ct_with_tag.len, 16);
+    let ct_len = ct_with_tag.len - 16;
     guard crypto_buf_has_room(out, ct_len) else { return false; }
 
     let saved_len = out.len;
@@ -278,12 +278,7 @@ fn hpke_seal_base_random<B>(
 ) -> bool {
     var ephemeral_sk: u8[32] = [0; 32];
     defer secure_zeroize_32(ephemeral_sk);
-    let got_rng = if sim_rng_is_active() {
-        sim_rng_fill(ephemeral_sk[..])
-    } else {
-        csprng_fill(ephemeral_sk[..])
-    };
-    guard got_rng else {
+    guard csprng_fill(ephemeral_sk[..]) else {
         secure_zeroize_32(out_enc);
         return false;
     }

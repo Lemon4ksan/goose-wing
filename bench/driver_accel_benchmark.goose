@@ -32,13 +32,16 @@ fn format_x100<B>(val: i64, div_scale: i64, out: B&) {
 }
 
 fn count_substr(hay: const u8[:], needle: const u8[:]) -> i64 {
+    let needle_len = needle.len;
+    let hay_len = hay.len;
+    guard needle_len > 0 else { return 0; }
     var cnt: i64 = 0;
     var pos: i64 = 0;
-    while pos + needle.len <= hay.len {
+    while pos + needle_len <= hay_len {
         let hit = core::find(hay[pos..], needle);
         if hit < 0 { break; }
         cnt += 1;
-        pos += hit + needle.len;
+        pos += hit + needle_len;
     }
     return cnt;
 }
@@ -71,8 +74,9 @@ fn run_rio_server(port: u16, accel_str: const u8[:], max_conns: i64) {
 }
 
 fn send_recv_batch(fd: i64, wire: const u8[:], pipeline: i64, rx_buf: u8[65536]&) -> bool {
+    let wire_len = wire.len;
     var sent: i64 = 0;
-    while sent < wire.len {
+    while sent < wire_len {
         let n = net::tcp_send(fd, wire[sent..]);
         if n <= 0 { return false; }
         sent += n;
@@ -358,11 +362,11 @@ fn main() {
     var pipeline:  i64         = 1;
     var max_conns: i64         = 0;
 
-    var i: u64 = 1;
-    let argc = argv.len as u64;
+    var i: i64 = 1;
+    let argc = argv.len;
     while i < argc {
         let arg = argv[i];
-        let next_i = core::add_sat_u64(i, 1);
+        let next_i = i + 1;
         if arg == "--rio-server" && next_i < argc {
             mode = "rio-server";
             let p, ok = argv[next_i].parse_u32_dec();
@@ -401,7 +405,7 @@ fn main() {
                 i = next_i;
             }
         }
-        i = core::add_sat_u64(i, 1);
+        i += 1;
     }
 
     if mode == "rio-server" {

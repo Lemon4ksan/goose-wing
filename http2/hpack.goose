@@ -236,16 +236,22 @@ fn validate_field_syntax(name: const u8[:], val: const u8[:]) -> bool {
 //   src = [0x05, 'c', 'u', 's', 't', 'm'], offset = 0, out: appends "custm"
 //   returns: consumed_offset = 6, ok = true
 fn decode_hpack_string<B>(src: const u8[:], offset: u64, out: B&) -> u64, bool {
-    guard offset < (src.len as u64) else { return offset, false; }
-    let is_huff = (src[offset] & 0x80) != 0;
+    guard offset <= 0x7FFFFFFFFFFFFFFF else { return offset, false; }
+    let off_i = offset as i64;
+    guard off_i >= 0 && off_i < src.len else { return offset, false; }
+    let is_huff = (src[off_i] & 0x80) != 0;
     let str_len, next_off, ok_len = rfc::hpack_decode_int(src, offset, 7);
     guard ok_len && str_len <= (rfc::HPACK_MAX_HUFF_OUT_BYTES as u64) else { return offset, false; }
+    guard next_off <= 0x7FFFFFFFFFFFFFFF && str_len <= 0x7FFFFFFFFFFFFFFF else { return offset, false; }
 
-    guard (next_off + str_len) <= (src.len as u64) else {
+    let n_start = next_off as i64;
+    let n_len = str_len as i64;
+    let n_end = core::add_sat_i64(n_start, n_len);
+    guard n_start >= 0 && n_end >= n_start && n_end <= src.len else {
         return offset, false;
     }
 
-    let raw_slice = src[next_off..next_off + str_len];
+    let raw_slice = src[n_start..n_end];
     if is_huff {
         let ok_huff = rfc::huff_decode_bytes(raw_slice, out);
         guard ok_huff else { return offset, false; }
@@ -428,7 +434,9 @@ fn append_regular_entry_impl(
     }
     guard http::append_validated_header(out_headers, name, val) else { return false; }
     if extra_flags != 0 && out_headers.entries.len > 0 {
-        out_headers.entries[core::sub_sat_i64(out_headers.entries.len, 1)].flags |= extra_flags;
+        let last_idx = core::sub_sat_i64(out_headers.entries.len, 1);
+        guard last_idx >= 0 && last_idx < out_headers.entries.len else { return false; }
+        out_headers.entries[last_idx].flags |= extra_flags;
     }
     return true;
 }
@@ -501,6 +509,7 @@ fn validate_header_ordering_impl<C>(
     } else {
         guard name.len > 0 else { return rfc::H2_ERR_PROTOCOL_ERROR; }
     }
+    guard name.len > 0 else { return rfc::H2_ERR_PROTOCOL_ERROR; }
 
     if name[0] == ':' {
         if validate_http2_rules && (name == ":path" || name == ":scheme") &&
@@ -589,7 +598,11 @@ fn decode_literal_field_slices<B>(
     guard name_idx >= 1 && name_idx <= 61 else {
         return val_next_off, name_buf[..], FieldOrigin.Wire, rfc::H2_ERR_NO_ERROR;
     }
-    return val_next_off, h2_internal::HPACK_STATIC_TABLE[name_idx].name, FieldOrigin.StaticName, rfc::H2_ERR_NO_ERROR;
+    let st_idx = name_idx as i64;
+    guard st_idx >= 1 && st_idx < h2_internal::HPACK_STATIC_TABLE.len else {
+        return val_next_off, name_buf[..], FieldOrigin.Wire, rfc::H2_ERR_NO_ERROR;
+    }
+    return val_next_off, h2_internal::HPACK_STATIC_TABLE[st_idx].name, FieldOrigin.StaticName, rfc::H2_ERR_NO_ERROR;
 }
 
 // Decodes a single HPACK field representation step directly into `out_pseudo` and `out_headers`.
@@ -675,8 +688,8 @@ fn decode_hpack_to_map_loop<B, C>(
     max_header_list_size: u32,
     validate_http2_rules: bool,
 ) -> u32 {
-    var offset: u64 = 0;
-    let src_len = src.len as u64;
+    var offset: i64 = 0;
+    let src_len = src.len;
     var updates_allowed = true;
     var update_count: u32 = 0;
     var first_err:    u32 = rfc::H2_ERR_NO_ERROR;
@@ -685,7 +698,7 @@ fn decode_hpack_to_map_loop<B, C>(
         let next_off, err = h2_internal::decode_hpack_field_step_impl(
             dt,
             src,
-            offset,
+            offset as u64,
             updates_allowed,
             update_count,
             out_pseudo,
@@ -704,7 +717,7 @@ fn decode_hpack_to_map_loop<B, C>(
         if err != rfc::H2_ERR_NO_ERROR && first_err == rfc::H2_ERR_NO_ERROR {
             first_err = err;
         }
-        offset = next_off;
+        offset = next_off as i64;
     }
 
     guard !dt.pending_size_update_req && dt.current_max_size <= dt.max_allowed_size else {
@@ -877,8 +890,8 @@ fn encode_hpack_field<B>(
     let is_inc = (indexing == HpackIndexing.Incremental);
     let eff_huffman = use_huffman && !is_never;
 
-    var s_idx:       u64 = 0;
-    var d_match_idx: u64 = 0;
+    var s_idx = 0 as u64;
+    var d_match_idx = 0 as u64;
     if !is_never {
         // 1. Check for exact match in static table
         let found_s, exact_s = h2_internal::find_hpack_static_field(name, val);
@@ -957,21 +970,39 @@ struct PooledHpackState {
 
 const MAX_POOLED_HPACK_SLOTS: i64 = 64;
 
-var g_hpack_slots: PooledHpackState[64] = [PooledHpackState { .. }; 64];
+var g_hpack_slots: PooledHpackState[>..] = [];
+
+recursive fn ensure_and_get_hpack_slot(slot_idx: i32) -> PooledHpackState& {
+    let idx: i64 = if slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS { slot_idx } else { 0 };
+    for _ in MAX_POOLED_HPACK_SLOTS {
+        guard g_hpack_slots.len <= idx else { break; }
+        g_hpack_slots.push(PooledHpackState { .. });
+    }
+    if g_hpack_slots.len == 0 {
+        g_hpack_slots.push(PooledHpackState { .. });
+    }
+    guard g_hpack_slots.len > 0 else {
+        return ensure_and_get_hpack_slot(0);
+    }
+    if idx >= 0 && idx < g_hpack_slots.len {
+        return g_hpack_slots[idx];
+    }
+    return g_hpack_slots[0];
+}
 
 fn reset_hpack_slot(slot_idx: i32) {
     guard slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS else { return; }
-    let idx: i64 = slot_idx;
-    g_hpack_slots[idx].enc = new_dynamic_table(4096);
-    g_hpack_slots[idx].dec = new_dynamic_table(4096);
+    let slot .= ensure_and_get_hpack_slot(slot_idx);
+    slot.enc = new_dynamic_table(4096);
+    slot.dec = new_dynamic_table(4096);
 }
 
 fn hpack_enc_slot(slot_idx: i32) -> DynamicTable& {
-    let idx: i64 = if slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS { slot_idx } else { 0 };
-    return g_hpack_slots[idx].enc;
+    let slot .= ensure_and_get_hpack_slot(slot_idx);
+    return slot.enc;
 }
 
 fn hpack_dec_slot(slot_idx: i32) -> DynamicTable& {
-    let idx: i64 = if slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS { slot_idx } else { 0 };
-    return g_hpack_slots[idx].dec;
+    let slot .= ensure_and_get_hpack_slot(slot_idx);
+    return slot.dec;
 }

@@ -225,7 +225,7 @@ fn rio_listen(host: const u8[:], port: u16, backlog: i32 = 128) -> i64 {
 fn rio_accept(listen_fd: i64) -> i64 {
     guard listen_fd > 0 else { return -1; }
     let deadline_ns = (clock_ns() as u64) + 200000000;
-    while true {
+    loop {
         let sfd = native_rio_poll_accept(listen_fd, 200);
         if sfd != 0 {
             return sfd;

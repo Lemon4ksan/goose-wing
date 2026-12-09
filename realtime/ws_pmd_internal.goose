@@ -42,7 +42,9 @@ fn update_pmd_window_history(hist: u8[..32768]&, raw: const u8[:], win_bytes: i6
     let cap_win = max(256, min(win_bytes, 32768));
     guard raw.len > 0 else { return; }
     if raw.len >= cap_win {
-        let _ = hist.try_set(raw[core::sub_sat_i64(raw.len, cap_win)..]);
+        let tail_start = core::sub_sat_i64(raw.len, cap_win);
+        guard tail_start >= 0 && tail_start <= raw.len else { return; }
+        let _ = hist.try_set(raw[tail_start..]);
         return;
     }
     let keep = core::sub_sat_i64(cap_win, raw.len);
@@ -109,7 +111,7 @@ fn send_ws_pmd_echo<OutBuf>(
         return false;
     }
     let eff_len = strip_pmd_sync_flush_tail(pmd.tx_comp_buf[..]);
-    guard eff_len > 0 else { return false; }
+    guard eff_len > 0 && eff_len <= pmd.tx_comp_buf.len else { return false; }
 
     let mask, ok_mask = ws_next_mask_key(ws);
     guard ok_mask else { return false; }
@@ -193,15 +195,16 @@ fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
     } else {
         ws_buf_cap(frag_buf)
     };
-    while core::add_sat_i64(cursor, 2) <= in_slice.len && !ws.is_closed {
+    let in_len = in_slice.len;
+    while cursor <= in_len - 2 && !ws.is_closed {
         reply.clear();
         let consumed, handled, view = consume_frame_view_into(
             ws, in_slice[cursor..], frag_buf, eff_frag_cap, reply,
         );
-        if !handled || consumed <= 0 {
+        if !handled || consumed <= 0 || consumed > in_len - cursor {
             break;
         }
-        cursor = core::add_sat_i64(cursor, consumed);
+        cursor += consumed;
         flush_ws_wire(conn_fd, reply[..]);
         if is_ws_data_message(view) {
             dispatch_ws_data_turn(conn_fd, ws, stage, view, pmd, out_wire, reply);
@@ -240,6 +243,7 @@ fn update_dedicated_history(dedicated: realtime::DedicatedWsCompressor&, raw: co
 
     if raw.len >= max_win {
         let tail_start = core::sub_sat_i64(raw.len, max_win);
+        guard tail_start >= 0 && tail_start <= raw.len else { return; }
         let _ = dedicated.history.try_set(raw[tail_start..]);
         return;
     }
@@ -248,9 +252,13 @@ fn update_dedicated_history(dedicated: realtime::DedicatedWsCompressor&, raw: co
     if total > max_win {
         let drop_len = core::sub_sat_i64(total, max_win);
         let keep_len = core::sub_sat_i64(dedicated.history.len, drop_len);
-        for i in keep_len {
-            let src_idx = core::add_sat_i64(drop_len, i);
-            dedicated.history[i] = dedicated.history[src_idx];
+        let src_end = drop_len + keep_len;
+        guard drop_len >= 0 && keep_len >= 0 && keep_len <= dedicated.history.len &&
+              src_end >= drop_len && src_end <= dedicated.history.len else {
+            return;
+        }
+        if keep_len > 0 {
+            dedicated.history[..keep_len].move_from(dedicated.history[drop_len..src_end]);
         }
         dedicated.history.resize(keep_len);
     }
@@ -263,24 +271,25 @@ fn update_dedicated_history(dedicated: realtime::DedicatedWsCompressor&, raw: co
 //   quoted = "\"\\1\\2\"", out = []
 //   returns: true, out = "12"
 fn unescape_pmd_quoted_val(quoted: const u8[:], out: u8[..8]&) -> bool {
+    guard quoted.len >= 2 else { return false; }
     let last_idx = core::sub_sat_i64(quoted.len, 1);
-    guard quoted.len >= 2 && quoted[0] == '"' && quoted[last_idx] == '"' else {
-        return false;
-    }
+    guard last_idx >= 1 && last_idx < quoted.len else { return false; }
+    guard quoted[0] == '"' && quoted[last_idx] == '"' else { return false; }
     let inner = quoted[1..last_idx];
+    let inner_len = inner.len;
     var i: i64 = 0;
-    while i < inner.len {
+    while i < inner_len {
         let b = inner[i];
         if b == '\\' {
-            let esc_idx = core::add_sat_i64(i, 1);
-            guard esc_idx < inner.len else { return false; }
+            let esc_idx = i + 1;
+            guard esc_idx < inner_len else { return false; }
             let esc = inner[esc_idx];
             guard core::is_tchar(esc) && out.try_push(esc) else { return false; }
-            i = core::add_sat_i64(i, 2);
+            i += 2;
             continue;
         }
         guard b != '"' && core::is_tchar(b) && out.try_push(b) else { return false; }
-        i = core::add_sat_i64(i, 1);
+        i += 1;
     }
     return true;
 }
@@ -374,7 +383,7 @@ inline fn apply_pmd_param(
 // Example:
 //   offer_raw = "permessage-deflate; server_no_context_takeover", server_cfg = PerMessageDeflateConfig { .. }
 //   returns: PerMessageDeflateConfig { server_no_context_takeover: true, .. }, ok = true
-inline fn parse_single_pmd_offer(
+fn parse_single_pmd_offer(
     offer_raw:  const u8[:],
     server_cfg: const realtime::PerMessageDeflateConfig&,
 ) -> realtime::PerMessageDeflateConfig, bool {
@@ -442,7 +451,7 @@ fn req_count_header(req: const http::Request&, header_name: const u8[:]) -> i64 
     var count: i64 = 0;
     for &e in req.headers.entries {
         if http::entry_name(req.headers, e).eq_ascii_fold(header_name) {
-            count = core::add_sat_i64(count, 1);
+            count += 1;
         }
     }
     return count;
@@ -475,11 +484,14 @@ inline fn resolve_hdr_entry_name(
     raw_buf: const u8[:],
     e:       const http::HeaderEntry&,
 ) -> const u8[:] {
-    if raw_buf.len > 0 && e.name_end <= raw_buf.len {
-        return raw_buf[(e.name_begin as i64)..(e.name_end as i64)];
+    let nb: i64 = e.name_begin;
+    let ne: i64 = e.name_end;
+    guard nb >= 0 && nb <= ne else { return ""; }
+    if raw_buf.len > 0 && ne <= raw_buf.len {
+        return raw_buf[nb..ne];
     }
-    if e.name_end <= map.raw_buf.len {
-        return map.raw_buf[(e.name_begin as i64)..(e.name_end as i64)];
+    if ne <= map.raw_buf.len {
+        return map.raw_buf[nb..ne];
     }
     return "";
 }
@@ -489,11 +501,14 @@ inline fn resolve_hdr_entry_val(
     raw_buf: const u8[:],
     e:       const http::HeaderEntry&,
 ) -> const u8[:] {
-    if raw_buf.len > 0 && e.values_end <= raw_buf.len {
-        return raw_buf[(e.values_begin as i64)..(e.values_end as i64)];
+    let vb: i64 = e.values_begin;
+    let ve: i64 = e.values_end;
+    guard vb >= 0 && vb <= ve else { return ""; }
+    if raw_buf.len > 0 && ve <= raw_buf.len {
+        return raw_buf[vb..ve];
     }
-    if e.values_end <= map.raw_buf.len {
-        return map.raw_buf[(e.values_begin as i64)..(e.values_end as i64)];
+    if ve <= map.raw_buf.len {
+        return map.raw_buf[vb..ve];
     }
     return "";
 }
@@ -528,7 +543,7 @@ fn map_extract_single_header(
     var count:     i64 = 0;
     for &e, i in map.entries {
         if resolve_hdr_entry_name(map, raw_buf, e).eq_ascii_fold(header_name) {
-            count = core::add_sat_i64(count, 1);
+            count += 1;
             if count == 1 {
                 first_idx = i;
             }
@@ -625,7 +640,7 @@ inline fn req_has_ws_host_authority(req: const http::Request&) -> bool {
 fn append_unique_ws_subprotocols(raw_val: const u8[:], seen: (const u8[:])[..32]&) -> bool {
     guard raw_val.len > 0 else { return false; }
     var tok = core::make_byte_tokenizer(raw_val, ',');
-    while true {
+    loop {
         let part, ok = tok.token_next();
         guard ok else { break; }
         let item = part.trim_lws();

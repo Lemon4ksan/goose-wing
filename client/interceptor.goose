@@ -128,8 +128,7 @@ fn add_interceptor(pipeline: InterceptorPipeline&, entry: InterceptorEntry) -> b
                 return true;
             },
             AuthBearer => {
-                let raw_tok = entry.header_val[..];
-                let stripped = if raw_tok.starts_with_fold("Bearer ") { raw_tok[7..] } else { raw_tok };
+                let stripped, _ = entry.header_val[..].strip_prefix_fold("Bearer ");
                 return add_bearer_auth(pipeline, stripped);
             },
             Header => {

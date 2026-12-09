@@ -38,19 +38,20 @@ inline fn ct_select_u8(bit: u8, if_true: u8, if_false: u8) -> u8 {
 // Constant-time slice equality check returning 1 if equal, 0 otherwise without branching on bytes.
 fn ct_eq_bytes_bit(bytes_a: const u8[:], bytes_b: const u8[:]) -> u8 {
     guard bytes_a.len == bytes_b.len else { return 0; }
-    var diff_accum: u64 = 0;
-    var idx = 0;
-    while idx + 8 <= bytes_a.len {
-        diff_accum |= core::read_le_u64(bytes_a, idx) ^ core::read_le_u64(bytes_b, idx);
-        idx += 8;
+    let words = bytes_a.len / 4;
+    var diff_accum: u32 = 0;
+    for w in words {
+        let off = w * 4;
+        diff_accum |= core::read_le_u32(bytes_a, off) ^ core::read_le_u32(bytes_b, off);
     }
+    let tail_off = words * 4;
+    guard tail_off >= 0 && bytes_a.len == bytes_b.len else { return 0; }
     var tail_accum: u8 = 0;
-    while idx < bytes_a.len {
-        tail_accum |= bytes_a[idx] ^ bytes_b[idx];
-        idx += 1;
+    for i in tail_off..bytes_a.len {
+        tail_accum |= bytes_a[i] ^ bytes_b[i];
     }
     let total_diff = diff_accum | tail_accum;
-    let non_zero = (total_diff | (0 - total_diff)) >> 63;
+    let non_zero = (total_diff | (0 - total_diff)) >> 31;
     return (1 - non_zero) as u8;
 }
 
@@ -97,11 +98,13 @@ fn ct_eq_tag32(tag_a: const u8[32]&, tag_b: const u8[32]&) -> bool {
 
 // Constant-time 48-byte MAC comparison (HMAC-SHA384).
 fn ct_eq_tag48(tag_a: const u8[48]&, tag_b: const u8[48]&) -> bool {
-    var diff: u64 = 0;
-    for i in 6 {
-        let off = i * 8;
-        diff |= core::read_le_u64(tag_a[..], off) ^ core::read_le_u64(tag_b[..], off);
-    }
+    let d0 = core::read_le_u64(tag_a[..], 0) ^ core::read_le_u64(tag_b[..], 0);
+    let d1 = core::read_le_u64(tag_a[..], 8) ^ core::read_le_u64(tag_b[..], 8);
+    let d2 = core::read_le_u64(tag_a[..], 16) ^ core::read_le_u64(tag_b[..], 16);
+    let d3 = core::read_le_u64(tag_a[..], 24) ^ core::read_le_u64(tag_b[..], 24);
+    let d4 = core::read_le_u64(tag_a[..], 32) ^ core::read_le_u64(tag_b[..], 32);
+    let d5 = core::read_le_u64(tag_a[..], 40) ^ core::read_le_u64(tag_b[..], 40);
+    let diff = d0 | d1 | d2 | d3 | d4 | d5;
     let non_zero = (diff | (0 - diff)) >> 63;
     return non_zero == 0;
 }
@@ -188,7 +191,19 @@ inline fn secure_zeroize_buf_tail<A>(arr: A&, start_len: i64) {
 }
 
 inline fn secure_zeroize_buf_tail(cb: CorkBuffer&, start_len: i64) {
-    if start_len >= 0 && start_len < cb.len && cb.len <= CORK_BUFFER_CAP {
-        secure_zeroize_slice(cb.storage[start_len..cb.len]);
+    let end_len = cb.len;
+    if start_len >= 0 && start_len < end_len && end_len <= cb.storage.len {
+        secure_zeroize_slice(cb.storage[start_len..end_len]);
     }
+}
+
+inline fn finish_crypto_out<B>(out: B&, start_len: i64, expected: i64) -> bool {
+    guard out.len - start_len == expected else {
+        if out.len > start_len {
+            secure_zeroize_buf_tail(out, start_len);
+            out.resize(start_len);
+        }
+        return false;
+    }
+    return true;
 }

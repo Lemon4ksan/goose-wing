@@ -6,11 +6,6 @@ namespace wing_core;
 
 import std;
 
-// Checks whether byte is ASCII uppercase letter ('A'..'Z').
-fn is_ascii_upper(b: u8) -> bool {
-    return b >= 'A' && b <= 'Z';
-}
-
 // Checks whether byte is ASCII lowercase letter ('a'..'z').
 fn is_ascii_lower(b: u8) -> bool {
     return b >= 'a' && b <= 'z';
@@ -123,12 +118,9 @@ fn make_ascii_lowercase(buf: u8[:]) {
         write_le_u64_at(buf, i, swar_to_lower_64(read_le_u64(buf, i)));
         i += 8;
     }
-    while i >= 0 && i < buf.len {
-        let b = buf[i];
-        if b >= 'A' && b <= 'Z' {
-            buf[i] = b | 32;
-        }
-        i += 1;
+    guard i >= 0 && i <= buf.len else { return; }
+    for &b in buf[i..] {
+        if b >= 'A' && b <= 'Z' { b |= 32; }
     }
 }
 
@@ -140,12 +132,9 @@ fn make_ascii_uppercase(buf: u8[:]) {
         write_le_u64_at(buf, i, swar_to_upper_64(read_le_u64(buf, i)));
         i += 8;
     }
-    while i >= 0 && i < buf.len {
-        let b = buf[i];
-        if b >= 'a' && b <= 'z' {
-            buf[i] = b - 32;
-        }
-        i += 1;
+    guard i >= 0 && i <= buf.len else { return; }
+    for &b in buf[i..] {
+        if b >= 'a' && b <= 'z' { b -= 32; }
     }
 }
 
@@ -161,11 +150,14 @@ inline fn eq_ascii_fold(str_a: const u8[:], str_b: const u8[:]) -> bool {
         if wa != wb { return false; }
         i += 8;
     }
-    while i >= 0 && i < str_a.len {
-        if to_lower_ascii_byte(str_a[i]) != to_lower_ascii_byte(str_b[i]) {
+    guard i >= 0 && i <= str_a.len else { return false; }
+    let ra = str_a[i..];
+    let rb = str_b[i..];
+    guard ra.len == rb.len else { return false; }
+    for b, k in ra {
+        if to_lower_ascii_byte(b) != to_lower_ascii_byte(rb[k]) {
             return false;
         }
-        i += 1;
     }
     return true;
 }
@@ -209,12 +201,5 @@ fn contains_fold(haystack: const u8[:], needle: const u8[:]) -> bool {
 fn to_lower_ascii<B>(src: const u8[:], out: B&) {
     for b in src {
         out.push(to_lower_ascii_byte(b));
-    }
-}
-
-// Appends ASCII uppercase transformed bytes from src into out buffer.
-fn to_upper_ascii<B>(src: const u8[:], out: B&) {
-    for b in src {
-        out.push(to_upper_ascii_byte(b));
     }
 }

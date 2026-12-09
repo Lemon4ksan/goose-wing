@@ -125,6 +125,14 @@ fn set_header_memoization(server: HttpServer&, enabled: bool) {
     }
 }
 
+inline fn set_bounded_slice<B>(dst: B&, src: const u8[:]) {
+    if src.len <= dst.cap {
+        let _ = dst.try_set(src);
+    } else if dst.cap >= 0 && dst.cap <= src.len {
+        let _ = dst.try_set(src[..dst.cap]);
+    }
+}
+
 fn new_http_server(
     host_str: const u8[:] = "127.0.0.1",
     port_num: u16         = 8080,
@@ -137,7 +145,7 @@ fn new_http_server(
         requests_processed: 0,
         ..
     };
-    let _ = server.host.try_set(host_str[..min(host_str.len, 256)]);
+    set_bounded_slice(server.host, host_str);
     return server;
 }
 
@@ -156,7 +164,7 @@ fn init_http_server_inplace(
     server.timer = server_internal::new_connection_timer(30000000000, 1000000000);
     server.is_running = true;
     server.requests_processed = 0;
-    let _ = server.host.try_set(host_str[..min(host_str.len, 256)]);
+    set_bounded_slice(server.host, host_str);
 }
 
 fn new_http_server_with_quota<Q>(
@@ -172,7 +180,7 @@ fn new_http_server_with_quota<Q>(
         requests_processed: 0,
         ..
     };
-    let _ = server.host.try_set(host_str[..min(host_str.len, 256)]);
+    set_bounded_slice(server.host, host_str);
     return server;
 }
 
@@ -218,19 +226,19 @@ fn add_ws_route(
     guard path.len > 0 && path.len <= 128 else { return false; }
     var canon_path: u8[..128] = [];
     guard canonicalize_route_path(path, canon_path) else { return false; }
-    for i in server.ws_routes.len {
-        if server.ws_routes[i].in_use && server.ws_routes[i].path[..] == canon_path[..] {
-            server.ws_routes[i].behavior = behavior;
+    for &route in server.ws_routes {
+        if route.in_use && route.path[..] == canon_path[..] {
+            route.behavior = behavior;
             add_get_route(server, canon_path[..], behavior.handler_id);
             return true;
         }
     }
     guard server.ws_route_count < server.ws_routes.len as i32 else { return false; }
-    for i in server.ws_routes.len {
-        if !server.ws_routes[i].in_use {
-            let _ = server.ws_routes[i].path.try_set(canon_path[..]);
-            server.ws_routes[i].behavior = behavior;
-            server.ws_routes[i].in_use = true;
+    for &route in server.ws_routes {
+        if !route.in_use {
+            let _ = route.path.try_set(canon_path[..]);
+            route.behavior = behavior;
+            route.in_use = true;
             server.ws_route_count += 1;
             add_get_route(server, canon_path[..], behavior.handler_id);
             return true;
@@ -242,8 +250,8 @@ fn add_ws_route(
 fn find_ws_route(server: const HttpServer&, path: const u8[:]) -> i32 {
     var canon_path: u8[..256] = [];
     guard canonicalize_route_path(path, canon_path) else { return -1; }
-    for i in server.ws_routes.len {
-        if server.ws_routes[i].in_use && server.ws_routes[i].path[..] == canon_path[..] {
+    for &route, i in server.ws_routes {
+        if route.in_use && route.path[..] == canon_path[..] {
             return i as i32;
         }
     }
@@ -372,8 +380,10 @@ fn complete_ws_upgrade<B>(
         return realtime::WebSocketSession { .. }, false;
     }
 
-    let route_behavior = if pending.route_idx >= 0 && pending.route_idx < server.ws_routes.len as i32 {
-        server.ws_routes[pending.route_idx as i64].behavior
+    let routes = server.ws_routes[..];
+    let r_idx = pending.route_idx as i64;
+    let route_behavior = if r_idx >= 0 && r_idx < routes.len {
+        routes[r_idx].behavior
     } else {
         realtime::WsBehavior { .. }
     };
@@ -401,13 +411,7 @@ fn complete_ws_upgrade<Req, B>(
     var sess, ok_upg = realtime::ws_upgrade_request(req, ws_res, subproto);
     guard ok_upg else { return false; }
 
-    sess.max_payload_length = entry.behavior.max_payload_length;
-    sess.max_backpressure = entry.behavior.max_backpressure;
-    sess.close_on_backpressure_limit = entry.behavior.close_on_backpressure_limit;
-    sess.idle_timeout_s = entry.behavior.idle_timeout_s;
-    sess.max_lifetime_s = entry.behavior.max_lifetime_s;
-    sess.send_pings_automatically = entry.behavior.send_pings_automatically;
-    sess.reset_idle_timeout_on_send = entry.behavior.reset_idle_timeout_on_send;
+    server_internal::apply_ws_behavior_limits(sess, entry.behavior);
     server_internal::negotiate_ws_route_compression(req, ws_res, sess, entry.behavior.compression);
     serialize_http1_response(
         ws_res, server.server_name[..], wire_out, 0, server_internal::resolve_server_header_policy(server),
@@ -436,7 +440,7 @@ fn handle_connection_wire<Stage, B>(
     wire_out.clear();
 
     var effective_ip: u8[..64] = [];
-    let _ = effective_ip.try_set(client_ip[..min(client_ip.len, 64)]);
+    set_bounded_slice(effective_ip, client_ip);
     var raw_stream = wire_in;
 
     if server.accept_proxy_protocol {
@@ -458,7 +462,10 @@ fn handle_connection_wire<Stage, B>(
         let now_ms = div_euclid(now_ns, 1000000);
         var sess = server_internal::new_h2_server_session(server.server_name[..], now_ms);
         defer server_internal::cleanup_h2_server_session(sess, server.pipeline);
-        let pref_len = server_internal::prepare_h2_server_preface(sess, server, raw_stream, wire_out);
+        let pref_len, pref_ok = server_internal::prepare_h2_server_preface(sess, server, raw_stream, wire_out);
+        guard pref_ok && pref_len >= 0 && pref_len <= raw_stream.len else {
+            return PipelineOutcome.Handled, false;
+        }
         let _, ok_h2 = server_internal::handle_h2_server_ingress(
             sess, server.pipeline, server.timer, effective_ip[..], raw_stream[pref_len..], now_ms, wire_out, stage,
         );
@@ -539,14 +546,14 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
         }
     }
 
-    let rem_off = min(total_consumed, raw_in.len);
+    let rem_off = min(max(total_consumed, 0), raw_in.len);
     let saved_consumed = total_consumed;
     var has_fast_req = false;
     let is_fast = server_internal::try_prepare_single_pipeline_turn(
         server, raw_in[rem_off..], wire_out, total_consumed, has_fast_req,
     );
     var local_ip: u8[..64] = [];
-    let _ = local_ip.try_set(client_ip[..min(client_ip.len, 64)]);
+    set_bounded_slice(local_ip, client_ip);
     if !is_fast {
         var req = http::new_request("GET", "");
         var res = http::Response { .. };
@@ -583,7 +590,7 @@ fn handle_connection_wire_pipelined_stream<Stage, B>(
     wire_out.clear();
 
     var eff_ip: u8[..64] = [];
-    let _ = eff_ip.try_set(client_ip[..min(client_ip.len, 64)]);
+    set_bounded_slice(eff_ip, client_ip);
     var raw_in = wire_in;
     var proxy_prefix_len: i64 = 0;
 
@@ -721,7 +728,7 @@ fn handle_connection_pipe<Stage, B>(
     guard unread_len > 0 else { return 0, true; }
 
     var eff_ip: u8[..64] = [];
-    let _ = eff_ip.try_set(client_ip[..min(client_ip.len, 64)]);
+    set_bounded_slice(eff_ip, client_ip);
     var proxy_prefix_end: i64 = 0;
 
     if server.accept_proxy_protocol && pipe.consumed == 0 {
@@ -797,10 +804,12 @@ fn handle_connection_pipe_with_stage<Stage, B>(
     let h2_idx = alloc_temp_h2_session(
         server.pipeline, server.server_name[..], now_ns, server.max_h2_concurrent_streams,
     );
-    guard h2_idx >= 0 && h2_idx < REACTOR_MAX_H2_SESSIONS else { return 0, false; }
+    let sessions = g_default_reactor.h2_sessions[..];
+    guard h2_idx >= 0 && h2_idx < sessions.len else { return 0, false; }
+    let h2_sess .= sessions[h2_idx];
     defer free_reactor_h2_session(h2_idx as i16, server.pipeline);
     return handle_connection_pipe(
-        server, client_ip, pipe, now_ns, wire_out, g_default_reactor.h2_sessions[h2_idx], stage,
+        server, client_ip, pipe, now_ns, wire_out, h2_sess, stage,
     );
 }
 
@@ -853,10 +862,15 @@ fn is_chunked_body_ready(chunk_slice: const u8[:]) -> bool {
             return tr_err != http::ChunkedDecodeError.UnexpectedEof;
         }
         let sz_i = csize as i64;
-        if chunk_slice.len - cur < sz_i + 2 { return false; }
         let end_data = cur + sz_i;
-        guard chunk_slice[end_data] == '\r' && chunk_slice[end_data + 1] == '\n' else { return true; }
-        cur = end_data + 2;
+        let lf_pos = end_data + 1;
+        let next_cur = end_data + 2;
+        guard cur >= 0 && end_data >= 0 && end_data < chunk_slice.len &&
+            lf_pos >= 0 && lf_pos < chunk_slice.len && next_cur <= chunk_slice.len else {
+            return false;
+        }
+        guard chunk_slice[end_data] == '\r' && chunk_slice[lf_pos] == '\n' else { return true; }
+        cur = next_cur;
     }
 }
 
@@ -876,7 +890,7 @@ fn is_http1_request_ready(in_buf: const u8[:], hdr_end: i64) -> bool {
     if has_te && has_cl { return true; }
     if has_cl { return in_buf.len >= core::add_sat_i64(body_start, tracker.parsed_cl); }
     guard has_te else { return true; }
-    guard body_start <= in_buf.len else { return false; }
+    guard body_start >= 0 && body_start <= in_buf.len else { return false; }
     return is_chunked_body_ready(in_buf[body_start..]);
 }
 
@@ -926,7 +940,7 @@ fn serve_http_connection_on_listener_buf<Stage, InBuf, FragBuf, OutBuf>(
     in_buf.clear();
     out_wire.clear();
     var peer_ip:    u8[..64] = [];
-    var idle_ticks: u64      = 0;
+    var idle_ticks: i64      = 0;
     server.pipeline.hdr_scan_cursor = 0;
     var proxy_verified, ok_peer = server_internal::init_listener_peer_and_proxy(
         conn_fd, server, peer_ip, out_wire,
@@ -981,15 +995,12 @@ fn serve_http_listener_buf<Stage, InBuf, FragBuf, OutBuf>(
         if conn <= 0 {
             continue;
         }
-        let _ = net::tcp_set_nodelay(conn, server.tcp_nodelay);
-        if server.tcp_user_timeout_ms > 0 {
-            let _ = net::tcp_set_user_timeout(conn, server.tcp_user_timeout_ms);
-        }
+        server_internal::configure_accepted_tcp_conn(conn, server);
         let _ = serve_http_connection_on_listener_buf(
             listener_fd, conn, server, stage, in_buf, ws_frag_buf, out_wire, recv_timeout_ms,
         );
         net::tcp_close(conn);
-        accepted = core::add_sat_i64(accepted, 1);
+        accepted += 1;
     }
     server.is_running = false;
 }
@@ -1205,24 +1216,8 @@ fn set_server_limits(
 
 // Configures automatic `Server` and `Date` header visibility on HTTP/1.1 wire responses.
 fn set_server_header_visibility(srv: HttpServer&, policy: ServerHeaderPolicy) {
-    match policy {
-        Standard => {
-            srv.omit_server_header = false;
-            srv.omit_date_header = false;
-        },
-        OmitServer => {
-            srv.omit_server_header = true;
-            srv.omit_date_header = false;
-        },
-        OmitDate => {
-            srv.omit_server_header = false;
-            srv.omit_date_header = true;
-        },
-        OmitBoth => {
-            srv.omit_server_header = true;
-            srv.omit_date_header = true;
-        },
-    };
+    srv.omit_server_header = server_internal::policy_omits_server_header(policy);
+    srv.omit_date_header = server_internal::policy_omits_date_header(policy);
 }
 
 // Applies listening TCP socket tuning options (`listen_backlog`, `so_reuseport`, `tcp_nodelay`) on `srv`.
@@ -1288,10 +1283,7 @@ inline fn serve_single_tls_conn(
     cork:       core::CorkBuffer&,
     peer_ip:    u8[..64]&,
 ) {
-    let _ = net::tcp_set_nodelay(conn, server.tcp_nodelay);
-    if server.tcp_user_timeout_ms > 0 {
-        let _ = net::tcp_set_user_timeout(conn, server.tcp_user_timeout_ms);
-    }
+    server_internal::configure_accepted_tcp_conn(conn, server);
     peer_ip.clear();
     if server.accept_proxy_protocol {
         guard server_internal::consume_tls_socket_proxy_protocol(server, conn, peer_ip) else {
@@ -1319,9 +1311,11 @@ inline fn serve_single_tls_conn(
         core::monotonic_now().as_nanos(),
         server.max_h2_concurrent_streams,
     );
-    guard h2_idx >= 0 && h2_idx < REACTOR_MAX_H2_SESSIONS else { return; }
+    let sessions = g_default_reactor.h2_sessions[..];
+    guard h2_idx >= 0 && h2_idx < sessions.len else { return; }
+    let h2_sess .= sessions[h2_idx];
     defer free_reactor_h2_session(h2_idx as i16, server.pipeline);
-    let _ = g_default_reactor.h2_sessions[h2_idx].tls_sni.try_set(negotiated_sni[..]);
+    let _ = h2_sess.tls_sni.try_set(negotiated_sni[..]);
     while !should_stop(server) {
         if !server_internal::step_tls_loop_conn(server, conn, slot_idx, peer_ip[..], pipe, cork, h2_idx) {
             break;
@@ -1348,7 +1342,7 @@ fn serve_tls(
         let conn = net::tcp_accept(listener_fd, 200);
         if conn <= 0 { continue; }
         serve_single_tls_conn(server, conn, tls_config, pipe, cork, peer_ip);
-        total_served = core::add_sat_i64(total_served, 1);
+        total_served += 1;
     }
     server.is_running = false;
     return total_served;
@@ -1405,10 +1399,10 @@ fn handle_connection_page_ring_scratch<Stage, B>(
     server_internal::ensure_reactor_ingress_buf(peek_chunk);
     peek_chunk.len = 0;
     let peek_n = ring.page_ring_peek(peek_chunk.bytes[..]);
-    guard peek_n > 0 else { return 0, true; }
+    guard peek_n > 0 && peek_n <= peek_chunk.bytes.len else { return 0, true; }
     var eff_slice: const u8[:] = peek_chunk.bytes[..peek_n];
     var eff_ip:    u8[..64]    = [];
-    let _ = eff_ip.try_set(client_ip[..min(client_ip.len, 64)]);
+    set_bounded_slice(eff_ip, client_ip);
 
     if server.accept_proxy_protocol {
         guard is_trusted_proxy_protocol_peer(server, eff_ip[..]) else {
@@ -1472,6 +1466,14 @@ fn serve_page_ring(server: HttpServer&, listener_fd: i64, max_connections: i64 =
     return server_internal::serve_page_ring_loop(server, listener_fd, eff_max, ring);
 }
 
+inline fn build_mmap_ok_headers(content_type: const u8[:], size: u64, hdr_buf: u8[..512]&) {
+    hdr_buf.append("HTTP/1.1 200 OK\r\nContent-Type: ");
+    hdr_buf.append(content_type);
+    hdr_buf.append("\r\nContent-Length: ");
+    size.format_u64_dec(hdr_buf);
+    hdr_buf.append("\r\nConnection: keep-alive\r\n\r\n");
+}
+
 // Serves a static file using memory-mapped pages directly to the wire response buffer.
 fn serve_static_mmap_file<B>(
     path:         const u8[:],
@@ -1482,13 +1484,10 @@ fn serve_static_mmap_file<B>(
     var mf, ok = core::mmap_file_open(path);
     guard ok else { return false; }
     defer mf.mmap_file_close();
+    guard mf.size <= 0x7FFFFFFFFFFFFFFE else { return false; }
 
     var hdr_buf: u8[..512] = [];
-    hdr_buf.append("HTTP/1.1 200 OK\r\nContent-Type: ");
-    hdr_buf.append(content_type);
-    hdr_buf.append("\r\nContent-Length: ");
-    mf.size.format_u64_dec(hdr_buf);
-    hdr_buf.append("\r\nConnection: keep-alive\r\n\r\n");
+    build_mmap_ok_headers(content_type, mf.size, hdr_buf);
 
     let prev_len = wire_out.len;
     var committed = false;
@@ -1496,16 +1495,19 @@ fn serve_static_mmap_file<B>(
     guard wire_out.try_append(hdr_buf[..]) else { return false; }
 
     var chunk_buf: u8[4096] = [0; 4096];
-    var offset:    u64      = 0;
-    while offset < mf.size {
-        let rem = mf.size - offset;
-        let ask = min(rem, 4096);
-        let n, r_ok = mf.mmap_file_read(offset, chunk_buf[..(ask as i64)]);
-        guard r_ok && n > 0 else { break; }
+    let total = mf.size as i64;
+    var offset: i64 = 0;
+    while offset < total {
+        let ask = min(total - offset, chunk_buf.len);
+        guard ask > 0 && ask <= chunk_buf.len else { break; }
+        let n, r_ok = mf.mmap_file_read(offset as u64, chunk_buf[..ask]);
+        guard r_ok && n > 0 && n <= chunk_buf.len else { break; }
         guard wire_out.try_append(chunk_buf[..n]) else { return false; }
-        offset = offset + (n as u64);
+        offset += n;
     }
-    committed = server_internal::verify_mmap_transfer_complete(offset, mf.size, prev_len, hdr_buf.len, wire_out.len);
+    committed = server_internal::verify_mmap_transfer_complete(
+        offset as u64, mf.size, prev_len, hdr_buf.len, wire_out.len,
+    );
     return committed;
 }
 
@@ -1522,11 +1524,7 @@ fn send_static_mmap_file(
     guard mf.size <= 0x7FFFFFFF else { return false; }
 
     var hdr_buf: u8[..512] = [];
-    hdr_buf.append("HTTP/1.1 200 OK\r\nContent-Type: ");
-    hdr_buf.append(content_type);
-    hdr_buf.append("\r\nContent-Length: ");
-    mf.size.format_u64_dec(hdr_buf);
-    hdr_buf.append("\r\nConnection: keep-alive\r\n\r\n");
+    build_mmap_ok_headers(content_type, mf.size, hdr_buf);
 
     let sent_hdr = net_internal::native_tcp_send(sock_fd, hdr_buf[..]);
     guard sent_hdr == (hdr_buf.len as i32) else { return false; }

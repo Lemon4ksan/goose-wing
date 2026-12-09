@@ -125,10 +125,10 @@ fn get_asn1_integer(c: core::ByteCursor&, out_val: i64&) -> bool {
     let is_neg = (raw.buf[0] & 0x80) != 0;
     var acc: i64 = 0;
     for b in raw.buf {
-        let part = if is_neg { core::sub_sat_i64(255, b) } else { b as i64 };
-        acc = core::add_sat_i64(core::mul_sat_i64(acc, 256), part);
+        let part: i64 = if is_neg { 255 - (b as i64) } else { b };
+        acc = (acc << 8) | part;
     }
-    out_val = if is_neg { core::sub_sat_i64(-1, acc) } else { acc };
+    out_val = if is_neg { -1 - acc } else { acc };
     return true;
 }
 
@@ -162,6 +162,25 @@ checkfree fn get_asn1_bit_string(c: core::ByteCursor&, out_bits: core::ByteCurso
 
 // ---- Date & Time Parser (UTCTime & GeneralizedTime) -----------------------
 
+// Parses MMDDHHMMSS suffix of an ASN.1 UTCTime/GeneralizedTime and converts to Unix epoch seconds.
+//
+// Example:
+//   year = 2026, rest = "1028000000Z"
+//   returns: epoch_secs = 1793145600, ok = true
+fn parse_asn1_date_tail(year: i64, rest: const u8[:]) -> i64, bool {
+    let month, ok_m = tls_internal::parse_2digit(rest, 0);
+    guard ok_m else { return 0, false; }
+    let day, ok_d = tls_internal::parse_2digit(rest, 2);
+    guard ok_d else { return 0, false; }
+    let hour, ok_h = tls_internal::parse_2digit(rest, 4);
+    guard ok_h else { return 0, false; }
+    let min, ok_min = tls_internal::parse_2digit(rest, 6);
+    guard ok_min else { return 0, false; }
+    let sec, ok_s = tls_internal::parse_2digit(rest, 8);
+    guard ok_s else { return 0, false; }
+    return tls_internal::civil_to_epoch_seconds(year, month, day, hour, min, sec);
+}
+
 // Parses UTCTime ("YYMMDDHHMMSSZ") per RFC 5280 Section 4.1.2.5.1:
 // - Must be exactly 13 bytes ending with 'Z'.
 // - Conforming systems MUST interpret YY >= 50 as 19YY (1950..1999) and YY < 50 as 20YY (2000..2049).
@@ -175,23 +194,9 @@ fn parse_utc_time(time_bytes: const u8[:]) -> i64, bool {
     guard time_bytes.len == 13 && time_bytes[12] == 'Z' else { return 0, false; }
     let y2, ok_y = tls_internal::parse_2digit(time_bytes, 0);
     guard ok_y else { return 0, false; }
-
     // RFC 5280 Section 4.1.2.5.1: YY >= 50 -> 19YY, YY < 50 -> 20YY
-    let century: i64 = if y2 >= 50 { 1900 } else { 2000 };
-    let year = core::add_sat_i64(century, y2);
-
-    let month, ok_m = tls_internal::parse_2digit(time_bytes, 2);
-    guard ok_m else { return 0, false; }
-    let day, ok_d = tls_internal::parse_2digit(time_bytes, 4);
-    guard ok_d else { return 0, false; }
-    let hour, ok_h = tls_internal::parse_2digit(time_bytes, 6);
-    guard ok_h else { return 0, false; }
-    let min, ok_min = tls_internal::parse_2digit(time_bytes, 8);
-    guard ok_min else { return 0, false; }
-    let sec, ok_s = tls_internal::parse_2digit(time_bytes, 10);
-    guard ok_s else { return 0, false; }
-
-    return tls_internal::civil_to_epoch_seconds(year, month, day, hour, min, sec);
+    let year: i64 = (if y2 >= 50 { 1900 } else { 2000 }) + y2;
+    return parse_asn1_date_tail(year, time_bytes[2..]);
 }
 
 // Parses GeneralizedTime ("YYYYMMDDHHMMSSZ") per RFC 5280 Section 4.1.2.5.2:
@@ -205,23 +210,9 @@ fn parse_utc_time(time_bytes: const u8[:]) -> i64, bool {
 fn parse_generalized_time(time_bytes: const u8[:]) -> i64, bool {
     guard time_bytes.len == 15 && time_bytes[14] == 'Z' else { return 0, false; }
     let y1, ok_y1 = tls_internal::parse_2digit(time_bytes, 0);
-    guard ok_y1 else { return 0, false; }
     let y2, ok_y2 = tls_internal::parse_2digit(time_bytes, 2);
-    guard ok_y2 else { return 0, false; }
-    let year = core::add_sat_i64(core::mul_sat_i64(y1, 100), y2);
-
-    let month, ok_m = tls_internal::parse_2digit(time_bytes, 4);
-    guard ok_m else { return 0, false; }
-    let day, ok_d = tls_internal::parse_2digit(time_bytes, 6);
-    guard ok_d else { return 0, false; }
-    let hour, ok_h = tls_internal::parse_2digit(time_bytes, 8);
-    guard ok_h else { return 0, false; }
-    let min, ok_min = tls_internal::parse_2digit(time_bytes, 10);
-    guard ok_min else { return 0, false; }
-    let sec, ok_s = tls_internal::parse_2digit(time_bytes, 12);
-    guard ok_s else { return 0, false; }
-
-    return tls_internal::civil_to_epoch_seconds(year, month, day, hour, min, sec);
+    guard ok_y1 && ok_y2 else { return 0, false; }
+    return parse_asn1_date_tail(y1 * 100 + y2, time_bytes[4..]);
 }
 
 // Parses UTCTime ("YYMMDDHHMMSSZ") or GeneralizedTime ("YYYYMMDDHHMMSSZ") to Unix timestamp seconds.
@@ -271,17 +262,12 @@ checkfree inline fn span_from_end(container_end: i64, rem_after: i64, elem_len: 
 
 fn make_span(base: const u8[:], target: const u8[:], start_hint: i64 = 0) -> Span16 {
     let target_len = target.len;
-    guard target_len > 0 && target_len <= 65535 else { return Span16 { offset: 0, length: 0 }; }
+    guard target_len > 0 && target_len <= 65535 else { return Span16 { .. }; }
     let base_len = base.len;
-    guard base_len >= target_len && base_len <= 65536 else { return Span16 { offset: 0, length: 0 }; }
-    let max_idx = core::sub_sat_i64(base_len, target_len);
-    var i: i64 = max(0, start_hint);
-    while i <= max_idx {
-        let end_idx = core::add_sat_i64(i, target_len);
-        if base[i..end_idx] == target {
-            return Span16 { offset: i as u16, length: target_len as u16 };
-        }
-        i = core::add_sat_i64(i, 1);
-    }
-    return Span16 { offset: 0, length: 0 };
+    guard base_len >= target_len && base_len <= 65536 else { return Span16 { .. }; }
+    let start = max(0, start_hint);
+    guard start <= base_len - target_len else { return Span16 { .. }; }
+    let rel = core::find(base[start..], target);
+    guard rel >= 0 else { return Span16 { .. }; }
+    return Span16 { offset: (start + rel) as u16, length: target_len as u16 };
 }

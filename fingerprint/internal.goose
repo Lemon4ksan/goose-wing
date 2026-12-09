@@ -22,7 +22,7 @@ fn count_non_grease_u16(vals: const u16[:]) -> i64 {
     var count: i64 = 0;
     for v in vals {
         if !rfc::is_grease_u16(v) {
-            count = core::add_sat_i64(count, 1);
+            count += 1;
         }
     }
     return count;
@@ -54,12 +54,12 @@ fn sort_u16(arr: u16[:]) {
     if arr.len <= 1 { return; }
     for i in 1..arr.len {
         let key = arr[i];
-        var j = core::sub_sat_i64(i, 1);
-        while j >= 0 && arr[j] > key {
-            arr[core::add_sat_i64(j, 1)] = arr[j];
-            j = core::sub_sat_i64(j, 1);
+        var j = i;
+        while j > 0 && arr[j - 1] > key {
+            arr[j] = arr[j - 1];
+            j -= 1;
         }
-        arr[core::add_sat_i64(j, 1)] = key;
+        arr[j] = key;
     }
 }
 
@@ -118,9 +118,11 @@ fn sha256_update_lower_ascii(ctx: core::Sha256Ctx&, s: const u8[:]) {
 
 fn append_two_digits<B>(n: i64, out: B&) {
     let d = min(max(n, 0), 99);
-    let idx = core::add_sat_i64(d, d);
-    let next_idx = core::add_sat_i64(idx, 1);
-    guard idx >= 0 && next_idx < 200 else { return; }
+    guard d >= 0 && d <= 99 else { return; }
+    let idx = d * 2;
+    let next_idx = idx + 1;
+    guard idx >= 0 && idx < core::DIGITS_LUT.len else { return; }
+    guard next_idx >= 0 && next_idx < core::DIGITS_LUT.len else { return; }
     out.push(core::DIGITS_LUT[idx]);
     out.push(core::DIGITS_LUT[next_idx]);
 }
@@ -181,8 +183,10 @@ fn ja4_alpn_string<B>(alpn_protocol: const u8[:], out: B&) {
         out.append("00");
         return;
     }
+    let last_idx = first_proto.len - 1;
+    guard last_idx >= 0 && last_idx < first_proto.len else { return; }
     let b_first = first_proto[0];
-    let b_last = first_proto[core::sub_sat_i64(first_proto.len, 1)];
+    let b_last = first_proto[last_idx];
 
     if core::is_ascii_alphanumeric(b_first) && core::is_ascii_alphanumeric(b_last) {
         out.push(b_first);
@@ -256,12 +260,22 @@ fn is_cookie_pair_less(
     a_idx:  i64,
     b_idx:  i64,
 ) -> bool {
-    if names[a_idx] != names[b_idx] {
-        return is_bytes_less(names[a_idx], names[b_idx]);
+    guard a_idx >= 0 && a_idx < names.len && b_idx >= 0 && b_idx < names.len else { return false; }
+    let name_a = names[a_idx];
+    let name_b = names[b_idx];
+    if name_a != name_b {
+        return is_bytes_less(name_a, name_b);
     }
-    let val_a = if a_idx < values.len { values[a_idx] } else { "" };
-    let val_b = if b_idx < values.len { values[b_idx] } else { "" };
-    return is_bytes_less(val_a, val_b);
+    if a_idx >= 0 && a_idx < values.len && b_idx >= 0 && b_idx < values.len {
+        return is_bytes_less(values[a_idx], values[b_idx]);
+    }
+    if a_idx >= 0 && a_idx < values.len {
+        return is_bytes_less(values[a_idx], "");
+    }
+    if b_idx >= 0 && b_idx < values.len {
+        return is_bytes_less("", values[b_idx]);
+    }
+    return false;
 }
 
 fn sort_cookie_indices(
@@ -272,12 +286,12 @@ fn sort_cookie_indices(
     if order.len <= 1 { return; }
     for i in 1..order.len {
         let key_idx = order[i];
-        var j = core::sub_sat_i64(i, 1);
-        while j >= 0 && is_cookie_pair_less(names, values, key_idx, order[j]) {
-            order[core::add_sat_i64(j, 1)] = order[j];
-            j = core::sub_sat_i64(j, 1);
+        var j = i;
+        while j > 0 && is_cookie_pair_less(names, values, key_idx, order[j - 1]) {
+            order[j] = order[j - 1];
+            j -= 1;
         }
-        order[core::add_sat_i64(j, 1)] = key_idx;
+        order[j] = key_idx;
     }
 }
 
@@ -286,17 +300,17 @@ fn append_ja4h_language<B>(accept_lang: const u8[:], out: B&) {
         out.append("0000");
         return;
     }
-    var count: u64 = 0;
+    var count: i64 = 0;
     for b in accept_lang {
         if count == 4 || b == ',' || b == ';' { break; }
         if core::is_ascii_alphanumeric(b) {
             out.push(core::to_lower_ascii_byte(b));
-            count = core::add_sat_u64(count, 1);
+            count += 1;
         }
     }
     while count < 4 {
         out.push('0');
-        count = core::add_sat_u64(count, 1);
+        count += 1;
     }
 }
 
@@ -318,15 +332,17 @@ fn append_ja4h_sorted_cookies_hashes<B>(
     var ctx_names = core::Sha256Ctx { .. };
     var ctx_vals = core::Sha256Ctx { .. };
     for i in order.len {
+        let idx = order[i];
+        guard idx >= 0 && idx < cookie_names.len else { continue; }
         if i > 0 {
             core::sha256_update(ctx_names, ",");
             core::sha256_update(ctx_vals, ",");
         }
-        let idx = order[i];
-        core::sha256_update(ctx_names, cookie_names[idx]);
-        core::sha256_update(ctx_vals, cookie_names[idx]);
+        let cname = cookie_names[idx];
+        core::sha256_update(ctx_names, cname);
+        core::sha256_update(ctx_vals, cname);
         core::sha256_update(ctx_vals, "=");
-        if idx < cookie_values.len {
+        if idx >= 0 && idx < cookie_values.len {
             core::sha256_update(ctx_vals, cookie_values[idx]);
         }
     }
@@ -380,7 +396,7 @@ fn summarize_ja4h_headers(
         has_cookie:  flags.has_cookie || has_cookies,
         has_referer: flags.has_referer,
     };
-    for h in header_names {
+    for &h in header_names {
         if h.len == 0 || h[0] == ':' { continue; }
         if h.eq_ascii_fold("cookie") {
             res.has_cookie = true;
@@ -392,7 +408,7 @@ fn summarize_ja4h_headers(
         }
         if count > 0 { core::sha256_update(ctx, ","); }
         sha256_update_lower_ascii(ctx, h);
-        count = core::add_sat_i64(count, 1);
+        count += 1;
     }
     var hash12: u8[..12] = [];
     finish_hash_12_hex(ctx, count > 0, hash12);

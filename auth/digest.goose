@@ -30,11 +30,13 @@ fn parse_digest_challenge(raw_header: const u8[:]) -> DigestChallenge, bool {
     var seen_mask: u32            = 0;
     var ext_keys:  u8[..64][..16] = [];
     var need_comma = false;
-    while idx < raw_header.len {
+    for _ in raw_header.len {
+        guard idx >= 0 && idx < raw_header.len else { break; }
         var saw_comma = false;
-        while idx < raw_header.len && (core::is_lws(raw_header[idx]) || raw_header[idx] == ',') {
-            if raw_header[idx] == ',' { saw_comma = true; }
-            idx = core::add_sat_i64(idx, 1);
+        for b in raw_header[idx..] {
+            if !core::is_lws(b) && b != ',' { break; }
+            if b == ',' { saw_comma = true; }
+            idx++;
         }
         if idx >= raw_header.len { break; }
         if need_comma { guard saw_comma else { return DigestChallenge { .. }, false; } }

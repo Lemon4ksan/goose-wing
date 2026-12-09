@@ -226,12 +226,19 @@ fn read_pb_tag(wire: const u8[:], idx: i64&) -> u32, u32, bool {
 //   returns: "type", true, idx = 5
 fn read_pb_len_bytes(wire: const u8[:], idx: i64&) -> const u8[:], bool {
     let len_u64, ok_len = grpc::pb_read_varint(wire, idx);
-    let len_i64 = len_u64 as i64;
-    guard ok_len && idx >= 0 && idx <= wire.len && len_i64 >= 0 && len_i64 <= wire.len - idx else {
+    guard ok_len && len_u64 <= 0x7FFFFFFFFFFFFFFF else {
         return "", false;
     }
-    let end_pos = min(max(idx + len_i64, idx), wire.len);
-    let slice = wire[idx..end_pos];
+    let start_pos = idx;
+    let len_i64 = len_u64 as i64;
+    guard start_pos >= 0 && start_pos <= wire.len && len_i64 >= 0 && len_i64 <= wire.len - start_pos else {
+        return "", false;
+    }
+    let end_pos = start_pos + len_i64;
+    guard start_pos >= 0 && start_pos <= end_pos && end_pos <= wire.len else {
+        return "", false;
+    }
+    let slice = wire[start_pos..end_pos];
     idx = end_pos;
     return slice, true;
 }

@@ -95,17 +95,19 @@ fn is_whatwg_ipv4_literal(host: const u8[:]) -> bool {
     return ok;
 }
 
+inline fn strip_ipv6_brackets(s: const u8[:]) -> const u8[:] {
+    if s.len >= 2 && s[0] == '[' && s[s.len - 1] == ']' {
+        return s[1..s.len - 1];
+    }
+    return s;
+}
+
 fn is_ip_address_literal(host: const u8[:]) -> bool {
     guard host.len > 0 else { return false; }
     if is_valid_ipv4_format(host) || is_whatwg_ipv4_literal(host) { return true; }
-    let inner = if host.len >= 2 && host[0] == '[' && host[host.len - 1] == ']' {
-        host[1..^1]
-    } else {
-        host
-    };
+    let inner = strip_ipv6_brackets(host);
     guard contains_byte(inner, ':') else { return false; }
-    let pct_idx = index_of_byte(inner, '%');
-    let addr = if pct_idx >= 0 && pct_idx <= inner.len { inner[..pct_idx] } else { inner };
+    let addr, _, _ = split_once_byte(inner, '%');
     var comp_buf: u8[..64] = [];
     return parse_and_compress_ipv6(addr, comp_buf);
 }
@@ -211,26 +213,12 @@ fn parse_ipv4_mapped_pieces(
 ) -> bool {
     let p_idx = piece_count;
     guard p_idx >= 0 && p_idx + 1 < 8 else { return false; }
-    var octets: u16[4] = [0; 4];
-    var rest = rem_slice;
-    for idx in 3 {
-        let dot_pos = index_of_byte(rest, '.');
-        guard dot_pos > 0 && dot_pos < rest.len else { return false; }
-        let oct, ok = parse_ipv4_decimal_octet(rest[..dot_pos]);
-        guard ok else { return false; }
-        octets[idx] = oct;
-        rest = rest[dot_pos + 1..];
-    }
-    let last_oct, ok_last = parse_ipv4_decimal_octet(rest);
-    guard ok_last else { return false; }
-    octets[3] = last_oct;
-
-    let out0 = piece_count;
-    let out1 = out0 + 1;
-    guard out0 >= 0 && out0 < 8 && out1 > 0 && out1 < 8 else { return false; }
-    pieces[out0] = (octets[0] << 8) | octets[1];
-    pieces[out1] = (octets[2] << 8) | octets[3];
-    piece_count = out0 + 2;
+    let octs, ok = parse_ipv4_octets(rem_slice);
+    let p1 = p_idx + 1;
+    guard ok && p_idx >= 0 && p_idx < 8 && p1 >= 0 && p1 < 8 else { return false; }
+    pieces[p_idx] = ((octs[0] as u16) << 8) | octs[1];
+    pieces[p1] = ((octs[2] as u16) << 8) | octs[3];
+    piece_count = p_idx + 2;
     return true;
 }
 
@@ -356,7 +344,7 @@ fn step_ipv6_piece(
     let colon_idx = index_of_byte(rem_slice, ':');
     let piece_str = if colon_idx >= 0 && colon_idx <= rem_slice.len { rem_slice[..colon_idx] } else { rem_slice };
     if piece_str.len == 0 {
-        guard double_colon_pos < 0 else { return "", false; }
+        guard double_colon_pos < 0 && rem_slice.len >= 1 else { return "", false; }
         double_colon_pos = piece_count;
         return rem_slice[1..], true;
     }
@@ -410,7 +398,9 @@ fn parse_and_compress_ipv6<B>(raw_ipv6: const u8[:], out: B&) -> bool {
     var formatted: u8[..40] = [];
     format_compressed_ipv6(pieces, formatted);
     let f = formatted[..];
-    guard f.len <= sub_sat_i64(out.cap, out.len) else { return false; }
+    guard out.len >= 0 && out.len <= out.cap && f.len >= 0 && f.len <= out.cap - out.len else {
+        return false;
+    }
     out.append(f);
     return true;
 }
@@ -539,11 +529,7 @@ fn parse_ipv6_addr(raw: const u8[:]) -> IpAddr, bool {
 fn parse_ip_addr(raw: const u8[:]) -> IpAddr, bool {
     guard raw.len > 0 else { return IpAddr { .. }, false; }
     if contains_byte(raw, ':') {
-        var clean = raw;
-        if clean.len >= 2 && clean[0] == '[' && clean[clean.len - 1] == ']' {
-            clean = clean[1..^1];
-        }
-        return parse_ipv6_addr(clean);
+        return parse_ipv6_addr(strip_ipv6_brackets(raw));
     }
     return parse_ipv4_addr(raw);
 }
@@ -639,17 +625,21 @@ fn cidr_contains_cidr(outer: const IpCidr&, inner: const IpCidr&) -> bool {
     return cidr_contains_ip(no, ni.addr);
 }
 
-fn format_ipv4_octets<B>(octs: const u8[4]&, out: B&) -> bool {
-    let packed = read_be_u32(octs[..], 0);
-    var tmp: u8[..64] = [];
-    format_ipv4_u32(packed, tmp);
-    guard tmp.len <= out.cap else {
+inline fn set_ip_out<B>(src: const u8[:], out: B&) -> bool {
+    guard src.len >= 0 && src.len <= out.cap else {
         out.clear();
         return false;
     }
     out.clear();
-    out.append(tmp[..]);
+    out.append(src);
     return true;
+}
+
+fn format_ipv4_octets<B>(octs: const u8[4]&, out: B&) -> bool {
+    let packed = read_be_u32(octs[..], 0);
+    var tmp: u8[..64] = [];
+    format_ipv4_u32(packed, tmp);
+    return set_ip_out(tmp[..], out);
 }
 
 fn format_ipv6_compressed<B>(octs: const u8[16]&, out: B&) -> bool {
@@ -659,13 +649,7 @@ fn format_ipv6_compressed<B>(octs: const u8[16]&, out: B&) -> bool {
     }
     var tmp: u8[..64] = [];
     format_compressed_ipv6(pieces, tmp);
-    guard tmp.len <= out.cap else {
-        out.clear();
-        return false;
-    }
-    out.clear();
-    out.append(tmp[..]);
-    return true;
+    return set_ip_out(tmp[..], out);
 }
 
 fn format_ip_addr<B>(ip: const IpAddr&, out: B&) -> bool {

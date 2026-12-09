@@ -144,17 +144,25 @@ const CT_DEFAULT_LOG_XY: const u8[768] = [
     0x53, 0xC7, 0x9E, 0x94, 0xEA, 0x9B, 0x57, 0x46, 0xBF, 0x4F, 0xA4, 0x7E, 0xFB, 0xDF, 0xFA, 0x85,
 ];
 
+fn append_default_ct_log_spki(idx: i64, out_spki: u8[..320]&) -> bool {
+    guard idx >= 0 && idx < CT_DEFAULT_LOG_COUNT else { return false; }
+    let xy_off = idx * 64;
+    guard xy_off >= 0 && xy_off + 64 <= CT_DEFAULT_LOG_XY.len else { return false; }
+    guard out_spki.try_append(CT_P256_SPKI_PREFIX[..]) &&
+        out_spki.try_append(CT_DEFAULT_LOG_XY[xy_off..xy_off + 64]) else {
+        out_spki.clear();
+        return false;
+    }
+    return true;
+}
+
 fn lookup_default_ct_log(log_id: const u8[32]&, out_spki: u8[..320]&) -> u16, bool {
     out_spki.clear();
     for i in CT_DEFAULT_LOG_COUNT {
-        let id_off = core::mul_sat_i64(i, 32);
-        if core::ct_eq_bytes(log_id[..], CT_DEFAULT_LOG_IDS[id_off..core::add_sat_i64(id_off, 32)]) {
-            let xy_off = core::mul_sat_i64(i, 64);
-            guard out_spki.try_append(CT_P256_SPKI_PREFIX[..]) &&
-                out_spki.try_append(CT_DEFAULT_LOG_XY[xy_off..core::add_sat_i64(xy_off, 64)]) else {
-                out_spki.clear();
-                return 0, false;
-            }
+        let id_off = i * 32;
+        guard id_off >= 0 && id_off + 32 <= CT_DEFAULT_LOG_IDS.len else { return 0, false; }
+        if core::ct_eq_bytes(log_id[..], CT_DEFAULT_LOG_IDS[id_off..id_off + 32]) {
+            guard append_default_ct_log_spki(i, out_spki) else { return 0, false; }
             return CT_DEFAULT_LOG_OPS[i], true;
         }
     }

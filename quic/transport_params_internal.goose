@@ -134,7 +134,10 @@ inline fn is_valid_tp_preferred_address(val: const u8[:]) -> bool {
     let p6, okp6 = cur.read_u16();
     let cid_slice, ok_cid = cur.read_u8_prefixed();
     let _, ok_tok = cur.read_bytes(16);
-    guard ok4 && okp4 && ok6 && okp6 && ok_cid && ok_tok && cur.buf.len == 0 else { return false; }
+    guard ok4 && okp4 && ok6 && okp6 && ok_cid && ok_tok && cur.buf.len == 0
+        && v4.len == 4 && v6.len == 16 else {
+        return false;
+    }
     guard cid_slice.len >= 1 && cid_slice.len <= 20 else { return false; }
     let has_v4 = (v4[0] | v4[1] | v4[2] | v4[3]) != 0;
     var v6_or: u8 = 0;

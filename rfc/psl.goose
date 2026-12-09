@@ -35,7 +35,7 @@ fn wing_rfc_internal::has_valid_dns_label_lengths(domain: const u8[:]) -> bool {
             guard label_len >= 1 && label_len <= 63 else { return false; }
             label_len = 0;
         } else {
-            label_len = core::add_sat_i64(label_len, 1);
+            label_len += 1;
             guard label_len <= 63 else { return false; }
         }
     }
@@ -58,7 +58,10 @@ fn wing_rfc_internal::validate_and_lowercase_psl_domain(domain: const u8[:]) -> 
         }
         return out, true;
     }
-    let last_idx = core::sub_sat_i64(domain.len, 1);
+    let last_idx = domain.len - 1;
+    guard last_idx >= 0 && last_idx < domain.len else {
+        return out, false;
+    }
     guard domain[0] != 0x2E && domain[last_idx] != 0x2E else {
         return out, false;
     }
@@ -108,22 +111,23 @@ fn wing_rfc_internal::psl_find_fallback_multi_label_suffix(
     var best_len: i64 = 0;
     var best_icann = false;
     var found = false;
-    for sfx in rfc_internal::PSL_FALLBACK_ICANN_SUFFIXES {
+    for &sfx in rfc_internal::PSL_FALLBACK_ICANN_SUFFIXES {
         if (norm == sfx || core::ends_with_dot_suffix(norm, sfx)) && sfx.len > best_len {
             best_len = sfx.len;
             best_icann = true;
             found = true;
         }
     }
-    for sfx in rfc_internal::PSL_FALLBACK_PRIVATE_SUFFIXES {
+    for &sfx in rfc_internal::PSL_FALLBACK_PRIVATE_SUFFIXES {
         if (norm == sfx || core::ends_with_dot_suffix(norm, sfx)) && sfx.len > best_len {
             best_len = sfx.len;
             best_icann = false;
             found = true;
         }
     }
-    guard found && best_len <= norm.len else { return norm[0..0], false, false; }
-    let start = core::sub_sat_i64(norm.len, best_len);
+    guard found && best_len >= 0 && best_len <= norm.len else { return norm[0..0], false, false; }
+    let start = norm.len - best_len;
+    guard start >= 0 && start <= norm.len else { return norm[0..0], false, false; }
     return norm[start..], true, best_icann;
 }
 

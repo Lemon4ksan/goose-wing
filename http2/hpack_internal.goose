@@ -159,10 +159,16 @@ fn hpack_hash_lookup(dt: const http2::DynamicTable&, name: const u8[:], val: con
     let entry .= dt.entries[ring_idx];
     guard entry.generation == slot_gen && !entry.never_index else { return 0, false; }
 
-    let n_end = core::add_sat_u64(entry.name_off, entry.name_len);
-    let v_end = core::add_sat_u64(entry.val_off, entry.val_len);
-    let entry_name = dt.arena[entry.name_off..n_end];
-    let entry_val = dt.arena[entry.val_off..v_end];
+    let n_off: i64 = entry.name_off;
+    let v_off: i64 = entry.val_off;
+    let n_end = core::add_sat_i64(n_off, entry.name_len);
+    let v_end = core::add_sat_i64(v_off, entry.val_len);
+    guard n_off >= 0 && n_off <= n_end && n_end <= 4096 &&
+          v_off >= 0 && v_off <= v_end && v_end <= 4096 else {
+        return 0, false;
+    }
+    let entry_name = dt.arena[n_off..n_end];
+    let entry_val = dt.arena[v_off..v_end];
 
     guard core::ct_eq_bytes(entry_name, name) && core::ct_eq_bytes(entry_val, val) else {
         return 0, false;
@@ -221,13 +227,15 @@ fn validate_h2_field_name(name: const u8[:]) -> bool {
 fn validate_h2_field_value(val: const u8[:]) -> bool {
     guard val.len > 0 else { return true; }
     let head = val[0];
-    let tail = val[core::sub_sat_i64(val.len, 1)];
+    let last_idx = core::sub_sat_i64(val.len, 1);
+    guard last_idx >= 0 && last_idx < val.len else { return false; }
+    let tail = val[last_idx];
     if head == ' ' || head == '\t' || tail == ' ' || tail == '\t' {
         return false;
     }
     guard !val.contains_byte(0x7F) else { return false; }
     let ctl_idx = core::swar_find_ctl(val);
-    if ctl_idx < val.len {
+    if ctl_idx >= 0 && ctl_idx < val.len {
         for b in val[ctl_idx..] {
             if b < 0x20 && b != '\t' {
                 return false;
@@ -623,7 +631,10 @@ fn decode_hpack_field_step_impl<B, C>(
     val_buf:              B&,
     cookie_buf:           C&,
 ) -> u64, u32 {
-    let b = src[offset];
+    guard offset <= 0x7FFFFFFFFFFFFFFF else { return offset, rfc::H2_ERR_COMPRESSION_ERROR; }
+    let off_i = offset as i64;
+    guard off_i >= 0 && off_i < src.len else { return offset, rfc::H2_ERR_COMPRESSION_ERROR; }
+    let b = src[off_i];
     if (b & 0xE0) != 0x20 {
         // RFC 7541 Section 4.2: Maximum Table Size - Reject missing or oversized dynamic table size update.
         guard !dt.pending_size_update_req && dt.current_max_size <= dt.max_allowed_size else {
@@ -785,11 +796,10 @@ fn is_valid_connect_authority(auth: const u8[:]) -> bool {
 }
 
 fn find_hpack_dynamic_field(dt: const http2::DynamicTable&, name: const u8[:], val: const u8[:]) -> u64, bool {
-    var d_match_idx: u64 = 0;
-    var i:           u64 = 0;
-    while i < dt.count {
-        let ext_idx = core::add_sat_u64(62, i);
-        i = core::add_sat_u64(i, 1);
+    var d_match_idx: i64 = 0;
+    let count = min(dt.count, HPACK_MAX_RING_ENTRIES) as i64;
+    for i in count {
+        let ext_idx = (62 + i) as u64;
         let entry, ok_e = lookup_dynamic_index(dt, ext_idx);
         guard ok_e && !entry.never_index else { continue; }
         let t_name, t_val, ok_get = http2::get_indexed_header_slices(dt, ext_idx);
@@ -798,10 +808,10 @@ fn find_hpack_dynamic_field(dt: const http2::DynamicTable&, name: const u8[:], v
             return ext_idx, true;
         }
         if d_match_idx == 0 {
-            d_match_idx = ext_idx;
+            d_match_idx = 62 + i;
         }
     }
-    return d_match_idx, false;
+    return d_match_idx as u64, false;
 }
 
 inline fn is_hpack_volatile_header(name: const u8[:]) -> bool {

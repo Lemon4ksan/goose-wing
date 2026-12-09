@@ -101,8 +101,14 @@ fn resolve_h3_target_ip(
     let dns_err = resolve_and_validate_live_host(
         session, target_host, target_port, now_sec, dns_candidates, unused_ech, false,
     );
-    guard http::ok(dns_err) && dns_candidates.len > 0 else { return 0, false; }
-    let chosen_ip = dns_candidates[0].ip[..];
+    guard http::ok(dns_err) else { return 0, false; }
+    var chosen_ip_buf: u8[..64] = [];
+    for &c in dns_candidates {
+        guard chosen_ip_buf.try_set(c.ip[..]) else { return 0, false; }
+        break;
+    }
+    guard chosen_ip_buf.len > 0 else { return 0, false; }
+    let chosen_ip = chosen_ip_buf[..];
     let _, ok_ip = core::parse_ip_addr(chosen_ip);
     guard ok_ip && out_ip.try_set(chosen_ip) else { return 0, false; }
     return target_port, true;
@@ -130,7 +136,7 @@ fn execute_cleartext_h3_datagram_hop(
     var rx_buf: u8[1472] = [0; 1472];
     let eff_timeout = calc_effective_timeout_ms(session.timeout_ms, ctx.timeout_ms);
     let recvd = net::udp_exchange_dual(chosen_ip, target_port, req_wire[..], rx_buf[..], min(eff_timeout, 250));
-    guard recvd > 0 else { return false; }
+    guard recvd > 0 && recvd <= rx_buf.len else { return false; }
 
     let h_err = http3::handle_stream_data(h3_conn, sid, true, rx_buf[..recvd], true);
     guard h_err == rfc::H3_ERR_NO_ERROR else { return false; }

@@ -73,27 +73,29 @@ fn build_dot_query<B>(domain: const u8[:], qtype: u16, tx_id: u16, out: B&) -> b
 }
 
 fn dot_write_all<Io>(io: Io&, data: const u8[:]) -> bool {
-    var off: i64 = 0;
-    while off < data.len {
-        let sent = core::stream_send(io, data[off..]);
-        guard sent > 0 else { return false; }
-        off = core::add_sat_i64(off, sent);
+    var rem = data;
+    while rem.len > 0 {
+        let sent = core::stream_send(io, rem);
+        guard sent > 0 && sent <= rem.len else { return false; }
+        rem = rem[sent..];
     }
     return true;
 }
 
 fn dot_read_exact<Io>(io: Io&, dst: u8[:], timeout_ms: u32) -> bool {
+    let total = dst.len;
     var off:    i64 = 0;
     var stalls: i32 = 0;
-    while off < dst.len {
-        let n = core::stream_recv(io, dst[off..], timeout_ms);
+    while off >= 0 && off < total {
+        let n = core::stream_recv(io, dst[off..total], timeout_ms);
         if n > 0 {
-            off = core::add_sat_i64(off, n);
+            guard n <= total - off else { return false; }
+            off += n;
             stalls = 0;
             continue;
         }
         guard n == -2 && stalls < 4 else { return false; }
-        stalls = core::add_sat_i64(stalls, 1) as i32;
+        stalls += 1;
     }
     return true;
 }

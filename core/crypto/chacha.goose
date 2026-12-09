@@ -56,11 +56,7 @@ fn chacha20_xor<B>(
         }
         out.append(tmp[..]);
     }
-    if core::sub_sat_i64(out.len, start_len) != input.len {
-        out.resize(start_len);
-        return false;
-    }
-    return true;
+    return finish_crypto_out(out, start_len, input.len);
 }
 
 fn poly1305_mac(key32: const u8[32]&, msg: const u8[:]) -> u8[16] {
@@ -97,7 +93,7 @@ fn xchacha20_poly1305_seal<B>(
         tag = bignum::xchacha20_poly1305_encrypt(key[..], nonce24[..], aad, tmp[..]);
         out_ciphertext.append(tmp[..]);
     }
-    guard core::sub_sat_i64(out_ciphertext.len, start_len) == plaintext.len else {
+    guard finish_crypto_out(out_ciphertext, start_len, plaintext.len) else {
         out_ciphertext.resize(start_len);
         secure_zeroize_16(tag);
         return empty_tag, false;
@@ -138,14 +134,7 @@ fn xchacha20_poly1305_open<B>(
         }
         out_plaintext.append(tmp[..]);
     }
-    if core::sub_sat_i64(out_plaintext.len, start_len) != ciphertext.len {
-        if out_plaintext.len > start_len {
-            secure_zeroize_buf_tail(out_plaintext, start_len);
-            out_plaintext.resize(start_len);
-        }
-        return false;
-    }
-    return true;
+    return finish_crypto_out(out_plaintext, start_len, ciphertext.len);
 }
 
 fn chacha20_poly1305_seal_pure(
@@ -272,12 +261,5 @@ fn chacha20_poly1305_open<B>(
         }
         out_plaintext.append(tmp[..]);
     }
-    if core::sub_sat_i64(out_plaintext.len, start_len) != ciphertext.len {
-        if out_plaintext.len > start_len {
-            secure_zeroize_buf_tail(out_plaintext, start_len);
-            out_plaintext.resize(start_len);
-        }
-        return false;
-    }
-    return true;
+    return finish_crypto_out(out_plaintext, start_len, ciphertext.len);
 }

@@ -7,6 +7,7 @@ namespace wing_quic_internal;
 import std;
 import core;
 import .packet;
+import .packet_internal;
 import .AckFrame;
 import .bbr;
 import .dplpmtud;
@@ -53,9 +54,9 @@ fn decode_ack_frame_ranges(
         cur = saved_cur;
         ack.ranges.resize(saved_len);
     };
+    guard range_cnt <= (src.len as u64) else { return false; }
     var cur_smallest = core::sub_sat_u64(largest_acked, first_range);
-    var r_idx: u64 = 0;
-    while r_idx < range_cnt {
+    for _ in (range_cnt as i64) {
         let gap, next_cur_g, okg = rfc::decode_varint(src, cur);
         guard okg else { return false; }
         cur = next_cur_g;
@@ -72,7 +73,6 @@ fn decode_ack_frame_ranges(
         } else {
             // Saturated capacity; RFC 9000 §19.3.1 permits ignoring older ranges.
         }
-        r_idx = core::add_sat_u64(r_idx, 1);
     }
     committed = true;
     return true;
@@ -110,18 +110,20 @@ inline fn update_space_next_loss_time(
     }
 }
 
-inline fn compact_remaining_sent_packets(space: quic::PnSpaceState&, start_idx: i64, write_idx: u64) {
+inline fn compact_remaining_sent_packets(space: quic::PnSpaceState&, start_idx: i64, write_idx: i64) {
+    guard start_idx >= 0 && write_idx >= 0 && write_idx <= start_idx else { return; }
     var w = write_idx;
     for rem_i in start_idx..space.sent_packets.len {
-        space.sent_packets[w as i64] = space.sent_packets[rem_i];
-        w = core::add_sat_u64(w, 1);
+        guard w < space.sent_packets.len else { break; }
+        space.sent_packets[w] = space.sent_packets[rem_i];
+        w += 1;
     }
-    space.sent_packets.resize(w as i64, quic::SentPacketMeta { .. });
+    space.sent_packets.resize(w, quic::SentPacketMeta { .. });
 }
 
 // Finds earliest loss detection time across all active spaces (Priority 1).
 fn get_earliest_loss_time(spaces: const quic::PnSpaceState[3]&) -> u64, quic::PnSpaceId {
-    var earliest: u64 = 0;
+    var earliest = 0 as u64;
     var space_id = quic::PnSpaceId.Initial;
 
     for i in 3 {
@@ -135,18 +137,19 @@ fn get_earliest_loss_time(spaces: const quic::PnSpaceState[3]&) -> u64, quic::Pn
 }
 
 fn count_in_flight_eliciting(spaces: const quic::PnSpaceState[3]&, handshake_confirmed: bool = true) -> u64 {
-    var count: u64 = 0;
+    var count: i64 = 0;
     for s in 3 {
-        if spaces[s].space_id == quic::PnSpaceId.ApplicationData && !handshake_confirmed {
+        let sp .= spaces[s];
+        if sp.space_id == quic::PnSpaceId.ApplicationData && !handshake_confirmed {
             continue;
         }
-        for p in spaces[s].sent_packets.len {
-            if spaces[s].sent_packets[p].ack_eliciting {
-                count = core::add_sat_u64(count, 1);
+        for &pkt in sp.sent_packets {
+            if pkt.ack_eliciting {
+                count += 1;
             }
         }
     }
-    return count;
+    return count as u64;
 }
 
 fn find_earliest_standard_pto(
@@ -155,13 +158,13 @@ fn find_earliest_standard_pto(
     pto_count:           u32,
     handshake_confirmed: bool,
 ) -> u64, quic::PnSpaceId {
-    var earliest_pto: u64 = 0;
+    var earliest_pto = 0 as u64;
     var target_sp = quic::PnSpaceId.Initial;
     for s in 3 {
         let space .= spaces[s];
         var space_has_eliciting = false;
-        for p in space.sent_packets.len {
-            if space.sent_packets[p].ack_eliciting { space_has_eliciting = true; break; }
+        for &pkt in space.sent_packets {
+            if pkt.ack_eliciting { space_has_eliciting = true; break; }
         }
         if !space_has_eliciting { continue; }
         if space.space_id == quic::PnSpaceId.ApplicationData && !handshake_confirmed {
@@ -170,7 +173,8 @@ fn find_earliest_standard_pto(
 
         let is_app = space.space_id == quic::PnSpaceId.ApplicationData;
         let dur = quic::compute_pto_duration(rtt, pto_count, is_app);
-        let t = core::add_sat_u64(space.time_of_last_ack_eliciting_us, dur);
+        let base = space.time_of_last_ack_eliciting_us;
+        let t = if dur > 0xFFFFFFFFFFFFFFFF - base { 0xFFFFFFFFFFFFFFFF } else { base + dur };
         if earliest_pto == 0 || t < earliest_pto {
             earliest_pto = t;
             target_sp = space.space_id;
@@ -187,21 +191,22 @@ const BBR_BETA_DENOM: u64 = 100;
 // Computes floor(cbrt(val)) using integer binary search up to 2,642,245.
 fn int_cbrt(val: u64) -> u64 {
     guard val > 0 else { return 0; }
-    var low:  u64 = 1;
-    var high: u64 = 2642245; // 2_642_245^3 = 18_446_742_000_000_000_000 <= u64::MAX
-    var ans:  u64 = 1;
+    var low:  i64 = 1;
+    var high: i64 = 2642245; // 2_642_245^3 = 18_446_742_000_000_000_000 <= u64::MAX
+    var ans:  i64 = 1;
 
     while low <= high {
         let mid = (low + high) / 2;
-        let sq = mid * mid;
-        if sq <= (0xFFFFFFFFFFFFFFFF / mid) && (sq * mid) <= val {
+        let m = mid as u64;
+        let sq = m * m;
+        if sq <= (0xFFFFFFFFFFFFFFFF / m) && (sq * m) <= val {
             ans = mid;
             low = mid + 1;
         } else {
             high = mid - 1;
         }
     }
-    return ans;
+    return ans as u64;
 }
 
 // Sets current pacing rate, enforcing a 64 kbps safety floor.
@@ -333,28 +338,7 @@ inline fn validate_recv_final_size(
 }
 
 inline fn record_stream_recv_range(s: quic::QuicStream&, start: u64, end: u64) -> bool {
-    guard start < end else { return true; }
-    var cur_s = start;
-    var cur_e = end;
-    var i: i64 = 0;
-    while i < s.recv_ranges.len {
-        let it = s.recv_ranges[i];
-        if cur_e < it.start {
-            guard s.recv_ranges.len < s.recv_ranges.cap else { return false; }
-            s.recv_ranges.insert_at(i, quic::Interval { start: cur_s, end: cur_e });
-            break;
-        }
-        if cur_s > it.end {
-            i = i + 1;
-            continue;
-        }
-        cur_s = min(cur_s, it.start);
-        cur_e = max(cur_e, it.end);
-        s.recv_ranges.remove_at(i);
-    }
-    if i == s.recv_ranges.len {
-        guard s.recv_ranges.try_push(quic::Interval { start: cur_s, end: cur_e }) else { return false; }
-    }
+    guard merge_reassembly_interval(s.recv_ranges, start, end) else { return false; }
     if s.recv_ranges.len > 0 && s.recv_ranges[0].start == 0 {
         s.contiguous_recv_bytes = s.recv_ranges[0].end;
     }
@@ -421,9 +405,9 @@ inline fn sweep_retired_contiguous_ordinals(tbl: quic::QuicStreamTable&, stype: 
                 break;
             }
         }
-        guard found_idx >= 0 else { return; }
-        tbl.evicted_closed_ids.remove_at(found_idx);
-        tbl.retired_contiguous_ord[stype] = core::add_sat_u64(tbl.retired_contiguous_ord[stype], 1);
+        guard found_idx >= 0 && found_idx < tbl.evicted_closed_ids.len else { return; }
+        quic_shift_remove_at(tbl.evicted_closed_ids, found_idx);
+        tbl.retired_contiguous_ord[stype] += 1;
     }
 }
 
@@ -444,8 +428,8 @@ inline fn record_evicted_closed_stream(tbl: quic::QuicStreamTable&, stream_id: u
             return;
         }
     }
-    if tbl.evicted_closed_ids.len == tbl.evicted_closed_ids.cap {
-        tbl.evicted_closed_ids.remove_at(0);
+    if tbl.evicted_closed_ids.len >= tbl.evicted_closed_ids.cap && tbl.evicted_closed_ids.len > 0 {
+        quic_shift_remove_at(tbl.evicted_closed_ids, 0);
     }
     tbl.evicted_closed_ids.push(stream_id);
 }
@@ -460,4 +444,10 @@ inline fn advance_stream_counter(tbl: quic::QuicStreamTable&, is_bidi: bool) -> 
     let sid = tbl.next_local_uni_id;
     tbl.next_local_uni_id = sid + 4;
     return sid;
+}
+
+// Securely wipes active secret bytes in `buf` before resetting its length to zero.
+inline fn zeroize_clear_buf<B>(buf: B&) {
+    core::secure_zeroize_slice(buf[..]);
+    buf.clear();
 }

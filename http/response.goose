@@ -43,8 +43,12 @@ struct Error {
 fn make_error(code: i32, stage: const u8[:], message: const u8[:], kind: ErrorKind = ErrorKind.None) -> Error {
     let resolved_kind = if kind != ErrorKind.None { kind } else { http_internal::error_stage_to_kind(stage) };
     var err = Error { kind: resolved_kind, code: code, .. };
-    err.stage.append(stage[..min(stage.len, err.stage.cap)]);
-    err.message.append(message[..min(message.len, err.message.cap)]);
+    let stage_len = min(stage.len, err.stage.cap);
+    let msg_len = min(message.len, err.message.cap);
+    guard stage_len >= 0 && stage_len <= stage.len else { return err; }
+    guard msg_len >= 0 && msg_len <= message.len else { return err; }
+    err.stage.append(stage[..stage_len]);
+    err.message.append(message[..msg_len]);
     return err;
 }
 
@@ -286,8 +290,10 @@ fn decode_body(res: Response&, max_decompressed_bytes: i64 = 16777216) -> bool {
     var rev_idx = tokens.len;
     while rev_idx > 0 {
         rev_idx--;
+        guard rev_idx >= 0 && rev_idx < tokens.len else { break; }
+        let tok_buf .= tokens[rev_idx];
         let ok_layer, _ = http_internal::decode_single_standard_encoding(
-            tokens[rev_idx][..], res, max_decompressed_bytes,
+            tok_buf[..], res, max_decompressed_bytes,
         );
         guard ok_layer else { return false; }
     }
@@ -322,8 +328,10 @@ fn decode_body_with_enc_checked(
     var rev_idx = tokens.len;
     while rev_idx > 0 {
         rev_idx--;
+        guard rev_idx >= 0 && rev_idx < tokens.len else { break; }
+        let tok_buf .= tokens[rev_idx];
         let ok_layer, limit_hit = http_internal::decode_single_dict_encoding(
-            tokens[rev_idx][..], res, dict_cache, now_sec, max_decompressed_bytes,
+            tok_buf[..], res, dict_cache, now_sec, max_decompressed_bytes,
         );
         guard ok_layer else { return false, limit_hit; }
     }
@@ -543,16 +551,45 @@ fn is_valid_vary_token(clean: const u8[:]) -> bool {
 fn append_vary(res: Response&, field_name: const u8[:]) -> bool {
     let clean = field_name.trim_lws();
     guard clean.len > 0 && is_valid_vary_token(clean) else { return false; }
-    let existing = header(res, "Vary").trim_lws();
-    if existing == "*" || http_internal::vary_list_contains_token(existing, clean) {
-        return true;
+
+    let vary_slot = well_known_to_slot(WellKnownHeader.Vary) as u8;
+    var combined: u8[..2048] = [];
+    var has_existing = false;
+    var combined_ok = true;
+    var has_arena_entry = false;
+
+    for &e in res.headers.entries {
+        let is_vary = e.well_known_id == vary_slot || entry_name(res.headers, e).eq_ascii_fold("vary");
+        guard is_vary else { continue; }
+        if e.reserved == HEADER_SRC_ARENA {
+            has_arena_entry = true;
+            continue;
+        }
+        let val = entry_value(res.headers, e).trim_lws();
+        guard val.len > 0 else { continue; }
+        if http_internal::vary_list_contains_token(val, "*") ||
+            http_internal::vary_list_contains_token(val, clean) {
+            return true;
+        }
+        has_existing = true;
+        if combined_ok && combined.len > 0 {
+            combined_ok = combined.try_append(", ");
+        }
+        if combined_ok {
+            combined_ok = combined.try_append(val);
+        }
     }
-    if clean == "*" || existing.len == 0 {
+
+    if clean == "*" {
+        return set_or_replace(res.headers, "Vary", "*");
+    }
+    if !has_existing && !has_arena_entry {
         return set_or_replace(res.headers, "Vary", clean);
     }
-    var combined: u8[..256] = [];
-    guard combined.try_append(existing) && combined.try_append(", ") && combined.try_append(clean) else {
-        return false;
+    if !has_arena_entry && combined_ok && combined.try_append(", ") && combined.try_append(clean) {
+        if set_or_replace(res.headers, "Vary", combined[..]) {
+            return true;
+        }
     }
-    return set_or_replace(res.headers, "Vary", combined[..]);
+    return append_header(res.headers, "Vary", clean);
 }

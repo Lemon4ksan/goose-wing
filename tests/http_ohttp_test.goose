@@ -6,6 +6,7 @@
 // RUN: goose build -o %t.exe %s
 // RUN: %t.exe
 import std;
+import json;
 import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
@@ -884,6 +885,176 @@ fn test_goose2rfc_http_audit_regressions(t: lit::T&) {
     };
 }
 
+struct Wave4JsonDto {
+    name: u8[..32] = [],
+}
+
+fn wing_http::json_decode(dst: Wave4JsonDto&, r: json::Reader&) {
+    http::decode_json_struct(dst, r);
+}
+
+fn wing_http::json_decode_lenient(dst: Wave4JsonDto&, r: json::Reader&) {
+    http::decode_json_struct_lenient(dst, r);
+}
+
+// ----------------------------------------------------------------------------
+// 14. Wave 4 Security Alerts (#349, #350, #351, #354, #355) & Repr-Digest
+// ----------------------------------------------------------------------------
+fn test_wave4_dict_and_bhttp_alerts(t: lit::T&) {
+    t.run("Alert #349: apply_negotiated_dictionary_response clears Content-Length and presence bit") { sub =>
+        let dict_body = "shared-dictionary-payload-for-alert-349-test-0001";
+        let raw_body = "shared-dictionary-payload-for-alert-349-test-0001-extra";
+        let dict_hash = core::sha256(dict_body);
+        var avail_hdr: u8[..64] = [];
+        sub.assert_true(http::format_available_dictionary_header(avail_hdr, dict_hash), "format Available-Dictionary");
+
+        var req = http::new_request("GET", "https://cdn349.example/app.js");
+        http::set_header(req.headers, "Available-Dictionary", avail_hdr[..], true);
+        http::set_header(req.headers, "Dictionary-ID", "\"v1\"", true);
+        http::set_header(req.headers, "Accept-Encoding", "dcb, br", true);
+
+        var res = http::Response { status_code: 200, .. };
+        http::set_header(res, "Content-Length", "99999");
+        sub.assert_true(res.has_header("content-length"), "stale Content-Length present initially");
+        sub.assert_true((res.presence_mask & http::RES_PRESENCE_CONTENT_LENGTH) != 0, "presence bit set initially");
+
+        let ok = http::apply_negotiated_dictionary_response(req, res, dict_hash, raw_body, "v1", dict_body);
+        sub.assert_true(ok, "apply_negotiated_dictionary_response succeeds");
+        sub.assert_false(res.has_header("content-length"), "stale Content-Length removed");
+        sub.assert_eq(res.presence_mask & http::RES_PRESENCE_CONTENT_LENGTH, 0, "RES_PRESENCE_CONTENT_LENGTH cleared");
+        sub.assert_bytes_eq(http::header(res, "Content-Encoding"), "dcb", "Content-Encoding updated");
+    };
+
+    t.run("Alert #351: bhttp_encode rejects HEADER_SRC_ARENA spill entries and OOB offsets") { sub =>
+        var req = http::BhttpRequest { .. };
+        let _ = req.target.try_set("/spill");
+        req.headers.entries.push(http::HeaderEntry {
+            name_begin:   9000,
+            name_end:     9004,
+            values_begin: 9004,
+            values_end:   9008,
+            reserved:     http::HEADER_SRC_ARENA,
+            ..
+        });
+        var out: u8[..8192] = [];
+        sub.assert_eq(http::bhttp_encode_request(req, out), -1, "HEADER_SRC_ARENA request rejected");
+
+        var res = http::BhttpResponse { status: 200, .. };
+        res.headers.entries.push(http::HeaderEntry {
+            name_begin:   0,
+            name_end:     9000,
+            values_begin: 0,
+            values_end:   4,
+            reserved:     http::HEADER_SRC_STACK,
+            ..
+        });
+        sub.assert_eq(http::bhttp_encode_response(res, out), -1, "OOB stack offsets response rejected");
+    };
+
+    t.run("Alert #355: ttl=0 compression dictionaries are invalidated and never match") { sub =>
+        let p0, ok_p0 = http::parse_use_as_dictionary_header("match=\"/zero/*\", ttl=0");
+        sub.assert_true(ok_p0, "ttl=0 header parses");
+        sub.assert_eq(p0.ttl_sec, 0, "ttl=0 stored as 0");
+
+        var dcache = http::DictionaryCache { .. };
+        sub.assert_true(
+            http::dictionary_cache_insert(dcache, "https://ex.com", "/zero/*", "z1", "dict-body", 3600, 100),
+            "initial non-zero ttl insert succeeds",
+        );
+        sub.assert_false(
+            http::dictionary_cache_insert(dcache, "https://ex.com", "/zero/*", "z1", "dict-body", 0, 101),
+            "ttl=0 insert returns false",
+        );
+        let _, found_after = http::dictionary_lookup_for_request(dcache, "https://ex.com", "/zero/a", 101);
+        sub.assert_false(found_after, "ttl=0 invalidates prior matching dictionary");
+
+        let h = core::sha256("dict-body");
+        var manual = http::DictionaryEntry {
+            origin:          "https://ex.com",
+            match_pattern:   "/zero/*",
+            sha256_hash:     h,
+            inserted_at_sec: 100,
+            ttl_sec:         0,
+            valid:           true,
+            ..
+        };
+        dcache.entries.clear();
+        dcache.entries.push(manual);
+        let _, found_req = http::dictionary_lookup_for_request(dcache, "https://ex.com", "/zero/a", 100);
+        sub.assert_false(found_req, "manual ttl=0 entry rejected on request lookup");
+        var out_e = http::DictionaryEntry { .. };
+        sub.assert_false(http::dictionary_lookup_by_hash(dcache, h, out_e), "manual ttl=0 entry rejected by hash");
+    };
+}
+
+fn test_wave4_json_and_repr_digest(t: lit::T&) {
+    t.run("Alert #350: lenient JSON unknown keys use keyed SipHash and reject conflicts") { sub =>
+        var dto = Wave4JsonDto { .. };
+        sub.assert_true(
+            http::from_json_lenient("{\"name\":\"ok\",\"u1\":1,\"u2\":2,\"u1\":1}", dto),
+            "identical duplicate unknown keys accepted",
+        );
+        sub.assert_bytes_eq(dto.name[..], "ok", "known field decoded");
+
+        var dto_bad = Wave4JsonDto { .. };
+        sub.assert_false(
+            http::from_json_lenient("{\"name\":\"ok\",\"u1\":1,\"u1\":2}", dto_bad),
+            "conflicting duplicate unknown keys rejected",
+        );
+
+        var big: u8[>..] = [];
+        big.append("{\"name\":\"many\"");
+        for i in 64 {
+            big.append(",\"k");
+            var nbuf: u8[..16] = [];
+            i.format_i64_dec(nbuf);
+            big.append(nbuf[..]);
+            big.append("\":1");
+        }
+        big.append("}");
+        var dto_many = Wave4JsonDto { .. };
+        sub.assert_true(http::from_json_lenient(big[..], dto_many), "64 unknown keys hashed cleanly");
+        sub.assert_bytes_eq(dto_many.name[..], "many", "known field preserved with many unknown keys");
+    };
+
+    t.run("Alert #354: backslash-free JSON strings reject raw < 0x20 control bytes") { sub =>
+        var dto = Wave4JsonDto { .. };
+        let bad_lf:  u8[15] = ['{', '"', 'n', 'a', 'm', 'e', '"', ':', '"', 'a', '\n', 'b', '"', '}', ' '];
+        let bad_nul: u8[15] = ['{', '"', 'n', 'a', 'm', 'e', '"', ':', '"', 'a', 0x00, 'b', '"', '}', ' '];
+        let bad_cr:  u8[15] = ['{', '"', 'n', 'a', 'm', 'e', '"', ':', '"', 'a', '\r', 'b', '"', '}', ' '];
+        let bad_ctl: u8[15] = ['{', '"', 'n', 'a', 'm', 'e', '"', ':', '"', 'a', 0x1F, 'b', '"', '}', ' '];
+        sub.assert_false(http::from_json(bad_lf[..], dto), "strict rejects unescaped LF");
+        sub.assert_false(http::from_json(bad_nul[..], dto), "strict rejects unescaped NUL");
+        sub.assert_false(http::from_json(bad_cr[..], dto), "strict rejects unescaped CR");
+        sub.assert_false(http::from_json(bad_ctl[..], dto), "strict rejects unescaped 0x1F");
+        sub.assert_false(http::from_json_lenient(bad_lf[..], dto), "lenient rejects unescaped LF");
+
+        let raw_skip: u8[5] = ['"', 'a', '\n', 'b', '"'];
+        var r = json::reader(raw_skip[..]);
+        http::skip_json_value_strict(r);
+        sub.assert_true(r.error.len > 0, "skip_json_value_strict rejects unescaped LF");
+
+        sub.assert_true(http::from_json("{\"name\":\"a\\nb\"}", dto), "escaped \\n remains valid");
+        let ok_del: u8[14] = ['{', '"', 'n', 'a', 'm', 'e', '"', ':', '"', 'a', 0x7F, 'b', '"', '}'];
+        sub.assert_true(http::from_json(ok_del[..], dto), "RFC 8259 §7 allows unescaped 0x7F");
+    };
+
+    t.run("RFC 9530: verify_response_repr_digest validates and rejects tampered bodies") { sub =>
+        var res = http::Response { status_code: 200, .. };
+        res.body.append("hello repr digest");
+        var hdr: u8[..256] = [];
+        sub.assert_true(
+            http::format_digest_field_value(rfc::DIGEST_ALG_SHA256, res.body[..], hdr),
+            "format sha-256 repr digest",
+        );
+        http::set_header(res, rfc::HEADER_REPR_DIGEST, hdr[..]);
+        sub.assert_true(http::verify_response_repr_digest(res), "valid Repr-Digest verifies");
+
+        res.body[0] = 'X';
+        sub.assert_false(http::verify_response_repr_digest(res), "tampered body fails Repr-Digest");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("Binary HTTP (RFC 9292) and Oblivious HTTP (RFC 9458) Suite", lit::Verbosity.Verbose);
 
@@ -900,6 +1071,8 @@ fn main() {
     lit::run_case(runner, "11. F024-F028 HSTS, Alt-Svc, Early Hints, BHTTP, Dict & Digest", test_f024_f028_hsts_altsvc_bhttp_dict_digest);
     lit::run_case(runner, "12. F032-F037 OHTTP, NVS, MIME, Problem, SFV, Signatures & Status", test_f032_f037_ohttp_nvs_mime_problem_sfv_signatures);
     lit::run_case(runner, "13. goose2rfc RFC 9421, 9651, 9457, 9110, 6797 & 7838 Conformance Regressions", test_goose2rfc_http_audit_regressions);
+    lit::run_case(runner, "14. Wave 4 Dict & BHTTP Security Alerts (#349, #351, #355)", test_wave4_dict_and_bhttp_alerts);
+    lit::run_case(runner, "15. Wave 4 JSON & Repr-Digest Security Alerts (#350, #354, RFC 9530)", test_wave4_json_and_repr_digest);
 
     let ok = lit::finish(runner);
     assert(ok);

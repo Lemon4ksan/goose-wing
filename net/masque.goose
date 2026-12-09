@@ -63,8 +63,9 @@ fn parse_http_capsule_header(
     let ctype, off1, ok1 = rfc::decode_varint(src, 0);
     guard ok1 else { return hdr, CapsuleParseStatus.Malformed; }
 
-    guard off1 < (src.len as u64) else { return hdr, CapsuleParseStatus.Incomplete; }
-    let l_need = varint_wire_len(src[off1 as i64]);
+    let o1 = off1 as i64;
+    guard o1 >= 0 && o1 < src.len else { return hdr, CapsuleParseStatus.Incomplete; }
+    let l_need = varint_wire_len(src[o1]);
     guard core::add_sat_u64(off1, l_need) <= (src.len as u64) else {
         return hdr, CapsuleParseStatus.Incomplete;
     }
@@ -89,14 +90,15 @@ fn skip_http_capsule(
     idx:             i64&,
     max_capsule_len: u64 = DEFAULT_MAX_HTTP_CAPSULE_LEN,
 ) -> HttpCapsuleHeader, CapsuleParseStatus {
-    guard idx >= 0 && idx <= src.len else { return HttpCapsuleHeader { .. }, CapsuleParseStatus.Malformed; }
-    let hdr, st = parse_http_capsule_header(src[idx..], max_capsule_len);
+    let start = idx;
+    guard start >= 0 && start <= src.len else { return HttpCapsuleHeader { .. }, CapsuleParseStatus.Malformed; }
+    let hdr, st = parse_http_capsule_header(src[start..], max_capsule_len);
     guard st == CapsuleParseStatus.Ok else { return hdr, st; }
     let total = core::add_sat_u64(hdr.header_len, hdr.payload_len);
-    guard total >= hdr.header_len && total <= ((src.len - idx) as u64) else {
+    guard total >= hdr.header_len && total <= ((src.len - start) as u64) else {
         return hdr, CapsuleParseStatus.Incomplete;
     }
-    idx = core::add_sat_i64(idx, total as i64);
+    idx = core::add_sat_i64(start, total as i64);
     return hdr, CapsuleParseStatus.Ok;
 }
 
@@ -121,6 +123,7 @@ fn parse_http_capsule(src: const u8[:]) -> HttpCapsule, bool {
 
     let start_idx = off2 as i64;
     let end_idx = total_len as i64;
+    guard start_idx >= 0 && start_idx <= end_idx && end_idx <= src.len else { return c, false; }
     c.capsule_type = ctype;
     c.payload = src[start_idx..end_idx];
     c.header_len = off2;
@@ -182,7 +185,9 @@ fn decode_http_datagram(wire: const u8[:]) -> u64, u64, const u8[:], bool {
     guard ok1 && q_id <= 0x0FFFFFFFFFFFFFFF else { return 0, 0, wire[..0], false; }
     let ctx_id, off2, ok2 = rfc::decode_varint(wire, off1);
     guard ok2 else { return 0, 0, wire[..0], false; }
-    let payload = wire[(off2 as i64)..];
+    let start_idx = off2 as i64;
+    guard start_idx >= 0 && start_idx <= wire.len else { return 0, 0, wire[..0], false; }
+    let payload = wire[start_idx..];
     return q_id, ctx_id, payload, true;
 }
 
@@ -250,7 +255,7 @@ fn parse_connect_udp_path(path: const u8[:]) -> u8[..256], u16, bool {
     var out_host: u8[..256] = [];
     var out_port: u16       = 0;
     let prefix = "/.well-known/masque/udp/";
-    guard path.starts_with(prefix) else { return out_host, 0, false; }
+    guard path.len >= prefix.len && path.starts_with(prefix) else { return out_host, 0, false; }
 
     let rem = path[prefix.len..];
     let host_part, rem_after_host, host_ok = rem.split_once_byte('/');
@@ -258,8 +263,8 @@ fn parse_connect_udp_path(path: const u8[:]) -> u8[..256], u16, bool {
     guard net_internal::decode_connect_udp_target_host(host_part, out_host) else { return out_host, 0, false; }
 
     var port_part = rem_after_host;
-    if port_part.len > 0 && port_part[core::sub_sat_i64(port_part.len, 1)] == '/' {
-        port_part = port_part[..^1];
+    if port_part.len > 0 && port_part[port_part.len - 1] == '/' {
+        port_part = port_part[..port_part.len - 1];
     }
     guard port_part.len > 0 && port_part.index_of_byte('/') < 0 else { return out_host, 0, false; }
 
@@ -290,6 +295,7 @@ fn parse_connect_udp_datagram(capsule_payload: const u8[:]) -> u64, const u8[:],
     let context_id, off, ok = rfc::decode_varint(capsule_payload, 0);
     guard ok else { return 0, capsule_payload[..0], false; }
     let start_idx = off as i64;
+    guard start_idx >= 0 && start_idx <= capsule_payload.len else { return 0, capsule_payload[..0], false; }
     let packet = capsule_payload[start_idx..];
     // RFC 9298 §5: Context ID 0 UDP Proxying Payload longer than 65527 bytes MUST abort stream
     guard context_id != 0 || packet.len <= MAX_CONNECT_UDP_PAYLOAD_LEN else {
@@ -365,11 +371,12 @@ fn encode_address_request_capsule<B>(out: B&, req: const IpAddressRequest&) -> b
 fn decode_address_request_capsule(payload: const u8[:]) -> IpAddressRequest, bool {
     var req = IpAddressRequest { .. };
     guard payload.len > 0 else { return req, false; }
+    let plen = payload.len;
     var cur: i64 = 0;
-    while cur < payload.len {
+    while cur < plen {
         guard net_internal::decode_address_request_entry(payload, cur, req) else { return req, false; }
     }
-    return req, cur == payload.len && req.requested_ip.len > 0;
+    return req, cur == plen && req.requested_ip.len > 0;
 }
 
 // Encodes an ADDRESS_ASSIGN Capsule (RFC 9484 Section 4.7.1):
@@ -405,11 +412,12 @@ fn decode_address_assign_capsule(payload: const u8[:]) -> IpAddressAssign, bool 
         assign.prefix_len = 0;
         return assign, true;
     }
+    let plen = payload.len;
     var cur: i64 = 0;
-    while cur < payload.len {
+    while cur < plen {
         guard net_internal::decode_address_assign_entry(payload, cur, assign) else { return assign, false; }
     }
-    return assign, cur == payload.len && assign.assigned_ip.len > 0;
+    return assign, cur == plen && assign.assigned_ip.len > 0;
 }
 
 // Encodes a ROUTE_ADVERTISEMENT Capsule (RFC 9484 Section 4.7.3):
@@ -443,11 +451,12 @@ fn decode_route_advertisement_capsule(payload: const u8[:]) -> RouteAdvertisemen
     if payload.len == 0 {
         return route, true;
     }
+    let plen = payload.len;
     var cur: i64 = 0;
-    while cur < payload.len {
+    while cur < plen {
         guard net_internal::decode_route_entry(payload, cur, route) else { return route, false; }
     }
-    return route, cur == payload.len && net_internal::is_valid_ip_range(route.start_ip[..], route.end_ip[..]);
+    return route, cur == plen && net_internal::is_valid_ip_range(route.start_ip[..], route.end_ip[..]);
 }
 
 // ---- MASQUE Tunnel Session Manager ---------------------------------------

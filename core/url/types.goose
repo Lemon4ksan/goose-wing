@@ -123,7 +123,7 @@ struct RegistrableSite {
 }
 
 // Global monotonic nonce generator for opaque origins
-var g_opaque_nonce_counter: u64 = 1;
+var g_opaque_nonce_counter = 1 as u64;
 
 fn new_opaque_origin() -> Origin {
     var orig = Origin { kind: OriginKind.Opaque, nonce: g_opaque_nonce_counter, .. };
@@ -139,6 +139,20 @@ fn default_port_for_scheme(scheme_str: const u8[:]) -> i32 {
     return -1;
 }
 
+inline fn format_bracketed_ipv6_no_zone<B>(host: const u8[:], out: B&) -> bool {
+    let inner = strip_ipv6_brackets(host);
+    let addr_part, _, _ = split_once_byte(inner, '%');
+    var comp_ipv6: u8[..64] = [];
+    guard parse_and_compress_ipv6(addr_part, comp_ipv6) &&
+          out.try_push('[') &&
+          out.try_append(comp_ipv6[..]) &&
+          out.try_push(']') else {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
 fn new_origin_tuple(scheme: const u8[:], host: const u8[:], port: i32) -> Origin {
     guard scheme.len > 0 && scheme.len <= 64 else { return new_opaque_origin(); }
     var eff_port = port;
@@ -150,18 +164,7 @@ fn new_origin_tuple(scheme: const u8[:], host: const u8[:], port: i32) -> Origin
     to_lower(orig.scheme[..]);
 
     if contains_byte(host, ':') {
-        let inner = if host.len >= 2 && host[0] == '[' && host[host.len - 1] == ']' {
-            host[1..^1]
-        } else {
-            host
-        };
-        let pct_idx = index_of_byte(inner, '%');
-        let addr_part = if pct_idx >= 0 { inner[..pct_idx] } else { inner };
-        var comp_ipv6: u8[..64] = [];
-        guard parse_and_compress_ipv6(addr_part, comp_ipv6) &&
-              orig.host.try_push('[') &&
-              orig.host.try_append(comp_ipv6[..]) &&
-              orig.host.try_push(']') else {
+        guard format_bracketed_ipv6_no_zone(host, orig.host) else {
             return new_opaque_origin();
         }
         return orig;
@@ -218,28 +221,29 @@ fn new_url(raw_input: const u8[:], base_url: const Url&) -> Url {
 
 // ---- url component accessors (ufcs friendly) -------------------------------
 
+checkfree inline fn url_slice(url_val: const Url&, start_i: i32, end_i: i32) -> const u8[:] {
+    let s = start_i as i64;
+    let e = end_i as i64;
+    guard url_val.valid && s >= 0 && e >= s && e <= url_val.href.len else { return ""; }
+    return url_val.href[s..e];
+}
+
 fn href(url_val: const Url&) -> const u8[:] {
     guard url_val.valid else { return ""; }
     return url_val.href[..];
 }
 
 fn scheme(url_val: const Url&) -> const u8[:] {
-    guard url_val.valid && url_val.scheme_end > 0 else { return ""; }
-    return url_val.href[..url_val.scheme_end];
+    guard url_val.scheme_end > 0 else { return ""; }
+    return url_slice(url_val, 0, url_val.scheme_end);
 }
 
 fn username(url_val: const Url&) -> const u8[:] {
-    let valid_user = url_val.valid && url_val.username_start >= 0 &&
-        url_val.username_end >= url_val.username_start;
-    guard valid_user else { return ""; }
-    return url_val.href[url_val.username_start..url_val.username_end];
+    return url_slice(url_val, url_val.username_start, url_val.username_end);
 }
 
 fn password(url_val: const Url&) -> const u8[:] {
-    let valid_pass = url_val.valid && url_val.password_start >= 0 &&
-        url_val.password_end >= url_val.password_start;
-    guard valid_pass else { return ""; }
-    return url_val.href[url_val.password_start..url_val.password_end];
+    return url_slice(url_val, url_val.password_start, url_val.password_end);
 }
 
 fn has_credentials(url_val: const Url&) -> bool {
@@ -247,19 +251,16 @@ fn has_credentials(url_val: const Url&) -> bool {
 }
 
 fn hostname(url_val: const Url&) -> const u8[:] {
-    guard url_val.valid && url_val.host_start >= 0 && url_val.host_end >= url_val.host_start else { return ""; }
-    return url_val.href[url_val.host_start..url_val.host_end];
+    return url_slice(url_val, url_val.host_start, url_val.host_end);
 }
 
 fn host(url_val: const Url&) -> const u8[:] {
-    guard url_val.valid && url_val.host_start >= 0 else { return ""; }
-    let end_pos = max(url_val.port_end, url_val.host_end);
-    return url_val.href[url_val.host_start..end_pos];
+    return url_slice(url_val, url_val.host_start, max(url_val.port_end, url_val.host_end));
 }
 
 fn port_str(url_val: const Url&) -> const u8[:] {
-    guard url_val.valid && url_val.port_start >= 0 && url_val.port_end > url_val.port_start else { return ""; }
-    return url_val.href[url_val.port_start + 1..url_val.port_end];
+    guard url_val.port_start >= 0 && url_val.port_end > url_val.port_start else { return ""; }
+    return url_slice(url_val, url_val.port_start + 1, url_val.port_end);
 }
 
 fn effective_port(url_val: const Url&) -> i32 {
@@ -276,17 +277,15 @@ fn pathname(url_val: const Url&) -> const u8[:] {
     guard url_val.valid && url_val.pathname_start >= 0 && url_val.pathname_end >= url_val.pathname_start else {
         return if url_val.is_special { "/" } else { "" };
     }
-    return url_val.href[url_val.pathname_start..url_val.pathname_end];
+    return url_slice(url_val, url_val.pathname_start, url_val.pathname_end);
 }
 
 fn search(url_val: const Url&) -> const u8[:] {
-    guard url_val.valid && url_val.search_start >= 0 && url_val.search_end >= url_val.search_start else { return ""; }
-    return url_val.href[url_val.search_start..url_val.search_end];
+    return url_slice(url_val, url_val.search_start, url_val.search_end);
 }
 
 fn hash(url_val: const Url&) -> const u8[:] {
-    guard url_val.valid && url_val.hash_start >= 0 && url_val.hash_end >= url_val.hash_start else { return ""; }
-    return url_val.href[url_val.hash_start..url_val.hash_end];
+    return url_slice(url_val, url_val.hash_start, url_val.hash_end);
 }
 
 fn is_special(url_val: const Url&) -> bool {
@@ -317,18 +316,7 @@ fn is_valid_http_target_uri_chars(s: const u8[:]) -> bool {
 fn normalize_target_uri_host(raw_host: const u8[:], host_out: u8[..256]&) -> bool {
     host_out.clear();
     if raw_host.len >= 2 && raw_host[0] == '[' && raw_host[^1..][0] == ']' {
-        let inside = raw_host[1..^1];
-        let pct_pos = index_of_byte(inside, '%');
-        let addr_slice = if pct_pos >= 0 { inside[..pct_pos] } else { inside };
-        var comp_ipv6: u8[..64] = [];
-        guard parse_and_compress_ipv6(addr_slice, comp_ipv6) else { return false; }
-        guard host_out.try_push('[') &&
-              host_out.try_append(comp_ipv6[..]) &&
-              host_out.try_push(']') else {
-            host_out.clear();
-            return false;
-        }
-        return true;
+        return format_bracketed_ipv6_no_zone(raw_host, host_out);
     }
     guard raw_host.len <= host_out.cap else { return false; }
     to_lower_ascii(raw_host, host_out);
@@ -379,11 +367,12 @@ fn normalize_http_target_uri<B>(raw_uri: const u8[:], out: B&) -> bool {
     let scheme_len: i64 = if is_https { 8 } else { 7 };
     guard raw_uri.len > scheme_len && raw_uri[scheme_len] != '/' else { return false; }
 
-    let auth_end = find_any(raw_uri[scheme_len..], URL_AUTH_SPECIAL_DELIM_SET);
-    let auth_slice = if auth_end >= 0 {
-        raw_uri[scheme_len..add_sat_i64(scheme_len, auth_end)]
+    let after_scheme = raw_uri[scheme_len..];
+    let auth_end = find_any(after_scheme, URL_AUTH_SPECIAL_DELIM_SET);
+    let auth_slice = if auth_end >= 0 && auth_end <= after_scheme.len {
+        after_scheme[..auth_end]
     } else {
-        raw_uri[scheme_len..]
+        after_scheme
     };
     guard !contains_byte(auth_slice, '@') else { return false; }
 

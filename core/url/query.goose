@@ -10,17 +10,21 @@ fn percent_decode_query<B>(input_bytes: const u8[:], out: B&) -> bool {
     out.clear();
     var scan_idx: i64 = 0;
     let total = input_bytes.len;
-    while scan_idx < total {
-        let has_hex = input_bytes[scan_idx] == '%' && scan_idx + 2 < total;
-        let hi = if has_hex { hex_digit_to_val(input_bytes[scan_idx + 1]) } else { -1 };
-        let lo = if has_hex { hex_digit_to_val(input_bytes[scan_idx + 2]) } else { -1 };
-        let is_esc = hi >= 0 && lo >= 0;
-        let decoded_char = if is_esc { (((hi << 4) | lo) & 0xFF) as u8 } else { input_bytes[scan_idx] };
+    while scan_idx >= 0 && scan_idx < total {
+        var decoded_char = input_bytes[scan_idx];
+        var step: i64 = 1;
+        if decoded_char == '%' && scan_idx + 2 < total {
+            let dec = decode_pct_byte(input_bytes[scan_idx + 1], input_bytes[scan_idx + 2]);
+            if dec >= 0 {
+                decoded_char = dec as! u8;
+                step = 3;
+            }
+        }
         guard out.try_push(decoded_char) else {
             out.clear();
             return false;
         }
-        scan_idx += if is_esc { 3 } else { 1 };
+        scan_idx += step;
     }
     return true;
 }
@@ -36,7 +40,7 @@ fn sanitize_query_input(raw: const u8[:]) -> const u8[:], i64 {
     var input = input_no_q;
     let base: i64 = if had_q { 1 } else { 0 };
     let hash_idx = index_of_byte(input, '#');
-    if hash_idx >= 0 { input = input[..hash_idx]; }
+    if hash_idx >= 0 && hash_idx <= input.len { input = input[..hash_idx]; }
     return input, base;
 }
 
@@ -124,7 +128,7 @@ inline fn append_form_urlencoded(src: const u8[:], dst: u8[..1024]&) -> bool {
             guard temp.len < rem else { return false; }
             temp.push(if b == ' ' { '+' } else { b });
         } else {
-            guard sub_sat_i64(rem, temp.len) >= 3 else { return false; }
+            guard temp.len + 3 <= rem else { return false; }
             temp.push('%');
             temp.push(UPPER_HEX_DIGITS[(b >> 4) & 0x0F]);
             temp.push(UPPER_HEX_DIGITS[b & 0x0F]);
@@ -152,11 +156,8 @@ fn decode_form_urlencoded(src: const u8[:], out: u8[..256]&) -> bool {
             i += 1;
         } else if b == '%' {
             guard i + 2 < total else { return false; }
-            let hi = hex_digit_to_val(src[i + 1]);
-            let lo = hex_digit_to_val(src[i + 2]);
-            guard hi >= 0 && lo >= 0 else { return false; }
-            let decoded = ((hi << 4) | lo) as u8;
-            guard decoded != 0 && temp.try_push(decoded) else { return false; }
+            let dec = decode_pct_byte(src[i + 1], src[i + 2]);
+            guard dec > 0 && temp.try_push(dec as! u8) else { return false; }
             i += 3;
         } else {
             guard b != 0 && temp.try_push(b) else { return false; }

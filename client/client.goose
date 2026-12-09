@@ -513,9 +513,10 @@ fn set_redirect_mode(session: Session&, mode: RedirectMode) {
 
 fn enable_doh(session: Session&, endpoint: const u8[:] = "https://cloudflare-dns.com/dns-query", use_post: bool = true) {
     session.enable_doh = true;
-    let n = min(endpoint.len, session.doh.endpoint.cap);
-    let _ = session.doh.endpoint.try_set(endpoint[..n]);
     session.doh.use_post = use_post;
+    let n = min(endpoint.len, session.doh.endpoint.cap);
+    guard n >= 0 && n <= endpoint.len else { return; }
+    let _ = session.doh.endpoint.try_set(endpoint[..n]);
 }
 
 // Configures and enables DNS-over-TLS (DoT, RFC 7858) on `session`.
@@ -526,11 +527,12 @@ fn enable_dot(
     port:    u16         = rfc::DOT_DEFAULT_PORT,
 ) {
     session.enable_dot = true;
+    session.dot.port = if port > 0 { port } else { rfc::DOT_DEFAULT_PORT };
     let nh = min(host.len, session.dot.host.cap);
     let ns = min(sni.len, session.dot.sni.cap);
+    guard nh >= 0 && nh <= host.len && ns >= 0 && ns <= sni.len else { return; }
     let _ = session.dot.host.try_set(host[..nh]);
     let _ = session.dot.sni.try_set(sni[..ns]);
-    session.dot.port = if port > 0 { port } else { rfc::DOT_DEFAULT_PORT };
 }
 
 // Executes a live DNS-over-TLS (RFC 7858) query over `tls::TlsIoStream<net::Transport.Tcp>`.
@@ -980,7 +982,14 @@ fn mock_route(
         route.body.append(body_str);
         return session.mock_routes.push(route);
     }
-    return session.mock_routes[0];
+    let first_idx: i64 = 0;
+    guard first_idx >= 0 && first_idx < session.mock_routes.len else {
+        return session.mock_routes.push(MockExchange {
+            status_code: status_code,
+            ..
+        });
+    }
+    return session.mock_routes[first_idx];
 }
 
 fn mock_route<F: fn(MockExchange&)>(

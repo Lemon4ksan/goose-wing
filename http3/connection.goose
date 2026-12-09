@@ -73,39 +73,11 @@ fn send_max_push_id<B>(conn: Connection&, max_push_id: u64, out: B&) -> bool {
 
 // ---- Preamble & Unidirectional Stream Creation -----------------------------
 
-// Encodes client preambles for control, QPACK encoder, and QPACK decoder streams.
-fn encode_client_preambles<B1, B2, B3>(
-    conn:          Connection&,
-    out_ctrl:      B1&,
-    out_qpack_enc: B2&,
-    out_qpack_dec: B3&,
-) -> bool {
-    let saved_ctrl = out_ctrl.len;
-    let saved_enc = out_qpack_enc.len;
-    let saved_dec = out_qpack_dec.len;
-    var committed = false;
-    defer if !committed {
-        out_ctrl.resize(saved_ctrl);
-        out_qpack_enc.resize(saved_enc);
-        out_qpack_dec.resize(saved_dec);
-    };
-
-    guard rfc::encode_varint(rfc::H3_STREAM_CONTROL, out_ctrl) else { return false; }
-    guard encode_settings_frame(out_ctrl, conn.local_settings) else { return false; }
-    guard rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, out_qpack_enc) else { return false; }
-    guard rfc::encode_varint(rfc::H3_STREAM_QPACK_DECODER, out_qpack_dec) else { return false; }
-
-    conn.local_settings_sent = true;
-    committed = true;
-    return true;
-}
-
-// Encodes server preambles for control, QPACK encoder, and QPACK decoder streams.
-fn encode_server_preambles(
-    conn:     const Connection&,
-    out_ctrl: u8[..128]&,
-    out_qenc: u8[..16]&,
-    out_qdec: u8[..16]&,
+fn encode_h3_preambles_with_settings<B1, B2, B3>(
+    settings: const rfc::H3Settings&,
+    out_ctrl: B1&,
+    out_qenc: B2&,
+    out_qdec: B3&,
 ) -> bool {
     let saved_ctrl = out_ctrl.len;
     let saved_enc = out_qenc.len;
@@ -117,13 +89,38 @@ fn encode_server_preambles(
         out_qdec.resize(saved_dec);
     };
 
-    guard rfc::encode_varint(rfc::H3_STREAM_CONTROL, out_ctrl) else { return false; }
-    guard encode_settings_frame(out_ctrl, conn.local_settings) else { return false; }
-    guard rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, out_qenc) else { return false; }
-    guard rfc::encode_varint(rfc::H3_STREAM_QPACK_DECODER, out_qdec) else { return false; }
-
+    guard rfc::encode_varint(rfc::H3_STREAM_CONTROL, out_ctrl) &&
+          encode_settings_frame(out_ctrl, settings) &&
+          rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, out_qenc) &&
+          rfc::encode_varint(rfc::H3_STREAM_QPACK_DECODER, out_qdec) else {
+        return false;
+    }
     committed = true;
     return true;
+}
+
+// Encodes client preambles for control, QPACK encoder, and QPACK decoder streams.
+fn encode_client_preambles<B1, B2, B3>(
+    conn:          Connection&,
+    out_ctrl:      B1&,
+    out_qpack_enc: B2&,
+    out_qpack_dec: B3&,
+) -> bool {
+    guard encode_h3_preambles_with_settings(
+        conn.local_settings, out_ctrl, out_qpack_enc, out_qpack_dec,
+    ) else { return false; }
+    conn.local_settings_sent = true;
+    return true;
+}
+
+// Encodes server preambles for control, QPACK encoder, and QPACK decoder streams.
+fn encode_server_preambles(
+    conn:     const Connection&,
+    out_ctrl: u8[..128]&,
+    out_qenc: u8[..16]&,
+    out_qdec: u8[..16]&,
+) -> bool {
+    return encode_h3_preambles_with_settings(conn.local_settings, out_ctrl, out_qenc, out_qdec);
 }
 
 // ---- Request Stream Lifecycle ----------------------------------------------
@@ -172,7 +169,7 @@ fn open_request_stream(conn: Connection&) -> u64, bool {
         received_body:     [],
     };
 
-    if slot_idx >= 0 {
+    if slot_idx >= 0 && slot_idx < conn.streams.len {
         conn.streams[slot_idx] = ent;
     } else {
         guard conn.streams.try_push(ent) else { return 0, false; }
@@ -214,6 +211,27 @@ fn prepend_qpack_section_prefix<B>(
     return true;
 }
 
+fn finish_qpack_headers_frame<B>(
+    tbl:          QpackTable&,
+    stream_id:    u64,
+    base:         u64,
+    max_dyn_abs:  u64,
+    used_any_dyn: bool,
+    body_fields:  const u8[:],
+    out:          B&,
+) -> bool {
+    var qpack_payload: u8[..4096] = [];
+    return prepend_qpack_section_prefix(
+        tbl, stream_id, base, max_dyn_abs, used_any_dyn, qpack_payload,
+    ) && qpack_payload.try_append(body_fields) &&
+        encode_headers_frame(out, qpack_payload[..]);
+}
+
+inline fn mark_stream_fin_sent(st: StreamEntry&) {
+    st.fin_sent = true;
+    st.state = if st.fin_received { StreamState.Closed } else { StreamState.HalfClosedLocal };
+}
+
 // RFC 9114 Section 4.1: HTTP Message Framing - Encodes a single client request HEADERS frame with atomic QPACK rollback on overflow.
 fn send_request_headers<B>(
     conn:          Connection&,
@@ -247,7 +265,7 @@ fn send_request_headers<B>(
     };
 
     let base = enc_tbl.insert_count;
-    var max_dyn_abs: u64 = 0;
+    var max_dyn_abs = 0 as u64;
     var used_any_dyn = false;
     var body_fields: u8[..4096] = [];
 
@@ -270,23 +288,18 @@ fn send_request_headers<B>(
         return false;
     }
 
-    var qpack_payload: u8[..4096] = [];
-    guard prepend_qpack_section_prefix(
-        enc_tbl, stream_id, base, max_dyn_abs, used_any_dyn, qpack_payload,
-    ) && qpack_payload.try_append(body_fields[..]) &&
-          encode_headers_frame(out, qpack_payload[..]) else {
+    guard finish_qpack_headers_frame(
+        enc_tbl, stream_id, base, max_dyn_abs, used_any_dyn, body_fields[..], out,
+    ) else {
         return false;
     }
 
-    let _ = conn.streams[s_idx].req_method.try_set(method);
-    conn.streams[s_idx].headers_sent = true;
+    guard s_idx >= 0 && s_idx < conn.streams.len else { return false; }
+    let st .= conn.streams[s_idx];
+    let _ = st.req_method.try_set(method);
+    st.headers_sent = true;
     if end_stream {
-        conn.streams[s_idx].fin_sent = true;
-        conn.streams[s_idx].state = if conn.streams[s_idx].fin_received {
-            StreamState.Closed
-        } else {
-            StreamState.HalfClosedLocal
-        };
+        mark_stream_fin_sent(st);
     }
     committed = true;
     return true;
@@ -318,18 +331,14 @@ fn send_request_data<B>(
     guard conn.role == ConnRole.Client && conn.state != ConnState.Closed else { return false; }
     let s_idx, found = find_stream_idx(conn, stream_id);
     guard found && s_idx >= 0 && s_idx < conn.streams.len else { return false; }
-    guard conn.streams[s_idx].headers_sent && !conn.streams[s_idx].fin_sent else { return false; }
+    let st .= conn.streams[s_idx];
+    guard st.headers_sent && !st.fin_sent else { return false; }
 
     let ok_frame = encode_data_frame(out, data);
     guard ok_frame else { return false; }
 
     if end_stream {
-        conn.streams[s_idx].fin_sent = true;
-        conn.streams[s_idx].state = if conn.streams[s_idx].fin_received {
-            StreamState.Closed
-        } else {
-            StreamState.HalfClosedLocal
-        };
+        mark_stream_fin_sent(st);
     }
     return true;
 }
@@ -341,15 +350,11 @@ fn handle_peer_control_frame(conn: Connection&, hdr: const FrameHeader&, payload
     // First frame on Control Stream MUST be SETTINGS (RFC 9114 §6.2.1 & §7.2.4)
     if !conn.peer_settings_received {
         if hdr.frame_type != rfc::H3_FRAME_SETTINGS {
-            conn.state = ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_MISSING_SETTINGS;
-            return rfc::H3_ERR_MISSING_SETTINGS;
+            return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_MISSING_SETTINGS);
         }
         let parsed_settings, set_err = parse_settings_frame(payload);
         guard set_err == rfc::H3_ERR_NO_ERROR else {
-            conn.state = ConnState.Closed;
-            conn.error_code = set_err;
-            return set_err;
+            return h3_internal::fail_h3_conn(conn, set_err);
         }
         conn.peer_settings = parsed_settings;
         conn.peer_settings_received = true;
@@ -358,36 +363,19 @@ fn handle_peer_control_frame(conn: Connection&, hdr: const FrameHeader&, payload
     }
 
     // Subsequent strictly forbidden frames on control stream (RFC 9114 §7.2.1, §7.2.2, §7.2.5, §7.2.8)
-    guard rfc::is_allowed_on_control_stream(hdr.frame_type) else {
-        conn.state = ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_FRAME_UNEXPECTED;
-        return rfc::H3_ERR_FRAME_UNEXPECTED;
-    }
-
-    // Subsequent frames must not be SETTINGS
-    guard hdr.frame_type != rfc::H3_FRAME_SETTINGS else {
-        conn.state = ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_FRAME_UNEXPECTED;
-        return rfc::H3_ERR_FRAME_UNEXPECTED;
+    guard rfc::is_allowed_on_control_stream(hdr.frame_type) && hdr.frame_type != rfc::H3_FRAME_SETTINGS else {
+        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_FRAME_UNEXPECTED);
     }
 
     if hdr.frame_type == rfc::H3_FRAME_GOAWAY {
         let max_sid, ok_ga = parse_goaway_frame(payload);
         guard ok_ga else {
-            conn.state = ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_FRAME_ERROR;
-            return rfc::H3_ERR_FRAME_ERROR;
+            return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
         }
         // RFC 9114 Section 7.2.6: GOAWAY - Clients receive client-bidi stream IDs; servers receive push IDs.
-        if conn.role == ConnRole.Client && (max_sid & 0x03) != 0 {
-            conn.state = ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_ID_ERROR;
-            return rfc::H3_ERR_ID_ERROR;
-        }
-        if conn.goaway_received && max_sid > conn.goaway_max_stream_id {
-            conn.state = ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_ID_ERROR;
-            return rfc::H3_ERR_ID_ERROR;
+        if (conn.role == ConnRole.Client && (max_sid & 0x03) != 0) ||
+           (conn.goaway_received && max_sid > conn.goaway_max_stream_id) {
+            return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
         }
         conn.goaway_received = true;
         conn.goaway_max_stream_id = max_sid;
@@ -398,19 +386,13 @@ fn handle_peer_control_frame(conn: Connection&, hdr: const FrameHeader&, payload
     if hdr.frame_type == rfc::H3_FRAME_CANCEL_PUSH {
         let push_id, ok_cp = parse_cancel_push(payload);
         guard ok_cp else {
-            conn.state = ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_FRAME_ERROR;
-            return rfc::H3_ERR_FRAME_ERROR;
+            return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
         }
         if conn.has_received_max_push_id && push_id > conn.max_push_id_received {
-            conn.state = ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_ID_ERROR;
-            return rfc::H3_ERR_ID_ERROR;
+            return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
         }
         if conn.role == ConnRole.Client && (!conn.max_push_id_sent || push_id > conn.max_push_id_advertised) {
-            conn.state = ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_ID_ERROR;
-            return rfc::H3_ERR_ID_ERROR;
+            return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_ID_ERROR);
         }
         return rfc::H3_ERR_NO_ERROR;
     }
@@ -425,11 +407,12 @@ fn record_pending_priority(conn: Connection&, stream_id: u64, prio: const http::
             return;
         }
     }
-    if conn.pending_priorities.len >= conn.pending_priorities.cap {
-        let last = conn.pending_priorities.cap - 1;
+    let n = conn.pending_priorities.len;
+    if n >= conn.pending_priorities.cap && conn.pending_priorities.cap > 0 {
+        let last = n - 1;
         for i in last {
             let nxt = i + 1;
-            guard i >= 0 && nxt > i && nxt < conn.pending_priorities.len else { break; }
+            guard nxt < n else { break; }
             conn.pending_priorities[i] = conn.pending_priorities[nxt];
         }
         conn.pending_priorities.resize(last);
@@ -441,22 +424,22 @@ fn record_pending_priority(conn: Connection&, stream_id: u64, prio: const http::
 }
 
 fn apply_pending_priority(conn: Connection&, entry: StreamEntry&) {
-    for &p, i in conn.pending_priorities {
-        if p.stream_id == entry.stream_id {
-            entry.priority = p.priority;
-            entry.priority_updated = true;
-            let last = conn.pending_priorities.len - 1;
-            var j = i;
-            while j < last {
-                let nxt = j + 1;
-                guard j >= 0 && nxt > j && nxt < conn.pending_priorities.len else { break; }
-                conn.pending_priorities[j] = conn.pending_priorities[nxt];
-                j = nxt;
-            }
-            conn.pending_priorities.resize(last);
-            return;
+    var found: i64 = -1;
+    let n = conn.pending_priorities.len;
+    for i in n {
+        if conn.pending_priorities[i].stream_id == entry.stream_id {
+            found = i;
+            break;
         }
     }
+    guard found >= 0 && found < n && n == conn.pending_priorities.len else { return; }
+    entry.priority = conn.pending_priorities[found].priority;
+    entry.priority_updated = true;
+    let last = n - 1;
+    if found < last {
+        conn.pending_priorities[found] = conn.pending_priorities[last];
+    }
+    conn.pending_priorities.resize(last);
 }
 
 fn get_or_create_bidi_stream(conn: Connection&, stream_id: u64) -> i32, u64 {
@@ -465,9 +448,7 @@ fn get_or_create_bidi_stream(conn: Connection&, stream_id: u64) -> i32, u64 {
         return s_idx, rfc::H3_ERR_NO_ERROR;
     }
     if conn.role == ConnRole.Client {
-        conn.state = ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_STREAM_CREATION;
-        return -1, rfc::H3_ERR_STREAM_CREATION;
+        return -1, h3_internal::fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
     }
     var reuse_slot: i32 = -1;
     for &s, i in conn.streams {
@@ -501,7 +482,48 @@ fn get_or_create_bidi_stream(conn: Connection&, stream_id: u64) -> i32, u64 {
     return (conn.streams.len - 1) as i32, rfc::H3_ERR_NO_ERROR;
 }
 
+fn finalize_h3_header_validation(
+    conn:     Connection&,
+    s_idx:    i32,
+    counts:   const h3_internal::H3HeaderCounts&,
+    auth_val: const u8[:],
+    host_val: const u8[:],
+) -> u64 {
+    guard s_idx >= 0 && s_idx < conn.streams.len else {
+        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    let st .= conn.streams[s_idx];
+    if conn.role == ConnRole.Client && st.status_code >= 100 &&
+       st.status_code < 200 && st.content_length >= 0 {
+        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    if counts.pseudo_authority > 0 && counts.host > 0 && !auth_val.eq_ascii_fold(host_val) {
+        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    if conn.role == ConnRole.Server && !counts.is_connect &&
+       counts.pseudo_authority == 0 && counts.host == 0 {
+        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    let ok_pseudos = h3_internal::validate_h3_pseudo_headers(
+        conn.role, counts.pseudo_status, counts.pseudo_method,
+        counts.pseudo_scheme, counts.pseudo_path, counts.pseudo_authority,
+        counts.is_connect, counts.pseudo_protocol,
+    );
+    let bad_asterisk = conn.role == ConnRole.Server && st.req_path[..] == "*" &&
+        st.req_method[..] != "OPTIONS";
+    guard ok_pseudos && !bad_asterisk else {
+        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
+    if conn.role == ConnRole.Server || st.status_code >= 200 {
+        st.headers_received = true;
+    }
+    return rfc::H3_ERR_NO_ERROR;
+}
+
 fn validate_h3_headers<F>(conn: Connection&, s_idx: i32, fields: const F&) -> u64 {
+    guard s_idx >= 0 && s_idx < conn.streams.len else {
+        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+    }
     var seen_regular = false;
     var counts = h3_internal::H3HeaderCounts { .. };
     var auth_val: u8[..256] = [];
@@ -514,44 +536,22 @@ fn validate_h3_headers<F>(conn: Connection&, s_idx: i32, fields: const F&) -> u6
         );
         guard h_err == rfc::H3_ERR_NO_ERROR else { return h_err; }
     }
+    return finalize_h3_header_validation(conn, s_idx, counts, auth_val[..], host_val[..]);
+}
 
-    if conn.role == ConnRole.Client && conn.streams[s_idx].status_code >= 100 &&
-       conn.streams[s_idx].status_code < 200 && conn.streams[s_idx].content_length >= 0 {
-        conn.state = ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-        return rfc::H3_ERR_GENERAL_PROTOCOL;
+inline fn handle_bidi_stream_fin(conn: Connection&, s_idx: i32, stream_id: u64) -> u64 {
+    guard s_idx >= 0 && s_idx < conn.streams.len else {
+        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
-
-    if counts.pseudo_authority > 0 && counts.host > 0 {
-        if !auth_val[..].eq_ascii_fold(host_val[..]) {
-            conn.state = ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-            return rfc::H3_ERR_GENERAL_PROTOCOL;
-        }
+    let st .= conn.streams[s_idx];
+    st.fin_received = true;
+    st.state = if st.fin_sent { StreamState.Closed } else { StreamState.HalfClosedRemote };
+    var dec_tbl .= conn.qpack_table;
+    if conn.local_qpack_enc_activated {
+        dec_tbl .= conn.qpack_dec_table;
     }
-
-    if conn.role == ConnRole.Server && !counts.is_connect {
-        guard counts.pseudo_authority > 0 || counts.host > 0 else {
-            conn.state = ConnState.Closed;
-            conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-            return rfc::H3_ERR_GENERAL_PROTOCOL;
-        }
-    }
-
-    let ok_pseudos = h3_internal::validate_h3_pseudo_headers(
-        conn.role, counts.pseudo_status, counts.pseudo_method,
-        counts.pseudo_scheme, counts.pseudo_path, counts.pseudo_authority,
-        counts.is_connect, counts.pseudo_protocol,
-    );
-    let bad_asterisk = conn.role == ConnRole.Server && conn.streams[s_idx].req_path[..] == "*"
-        && conn.streams[s_idx].req_method[..] != "OPTIONS";
-    guard ok_pseudos && !bad_asterisk else {
-        conn.state = ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_GENERAL_PROTOCOL;
-        return rfc::H3_ERR_GENERAL_PROTOCOL;
-    }
-    if conn.role == ConnRole.Server || conn.streams[s_idx].status_code >= 200 {
-        conn.streams[s_idx].headers_received = true;
+    if !qpack_is_stream_blocked(dec_tbl, stream_id) {
+        return h3_internal::check_bidi_stream_fin_complete(conn, s_idx);
     }
     return rfc::H3_ERR_NO_ERROR;
 }
@@ -576,40 +576,24 @@ fn handle_stream_data(
         conn.peer_settings.enable_webtransport > 0;
     let is_server_wt_bidi = wt_enabled && ((stream_id & 0x03) == 1);
     guard is_client_bidi || is_server_wt_bidi else {
-        conn.state = ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_STREAM_CREATION;
-        return rfc::H3_ERR_STREAM_CREATION;
+        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
     }
 
     let s_idx, err = get_or_create_bidi_stream(conn, stream_id);
-    guard err == rfc::H3_ERR_NO_ERROR else { return err; }
+    guard err == rfc::H3_ERR_NO_ERROR && s_idx >= 0 && s_idx < conn.streams.len else {
+        return err;
+    }
 
     guard !conn.streams[s_idx].fin_received else {
-        conn.state = ConnState.Closed;
-        conn.error_code = rfc::H3_ERR_FRAME_UNEXPECTED;
-        return rfc::H3_ERR_FRAME_UNEXPECTED;
+        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_FRAME_UNEXPECTED);
     }
 
     let f_err = h3_internal::handle_bidi_stream_frames(conn, s_idx, data, fin);
     guard f_err == rfc::H3_ERR_NO_ERROR else { return f_err; }
 
     if fin {
-        conn.streams[s_idx].fin_received = true;
-        if conn.streams[s_idx].fin_sent {
-            conn.streams[s_idx].state = StreamState.Closed;
-        } else {
-            conn.streams[s_idx].state = StreamState.HalfClosedRemote;
-        }
-        var dec_tbl .= conn.qpack_table;
-        if conn.local_qpack_enc_activated {
-            dec_tbl .= conn.qpack_dec_table;
-        }
-        if !qpack_is_stream_blocked(dec_tbl, stream_id) {
-            let fin_err = h3_internal::check_bidi_stream_fin_complete(conn, s_idx);
-            guard fin_err == rfc::H3_ERR_NO_ERROR else { return fin_err; }
-        }
+        return handle_bidi_stream_fin(conn, s_idx, stream_id);
     }
-
     return rfc::H3_ERR_NO_ERROR;
 }
 
@@ -626,7 +610,10 @@ fn get_status_code(conn: const Connection&, stream_id: u64) -> i32, bool {
 fn get_response_body(conn: const Connection&, stream_id: u64) -> const u8[:], bool {
     let s_idx, found = find_stream_idx(conn, stream_id);
     if found && s_idx >= 0 && s_idx < conn.streams.len {
-        return conn.streams[s_idx].received_body[..], true;
+        let st .= conn.streams[s_idx];
+        let rlen = st.received_body.len;
+        guard rlen >= 0 && rlen <= st.received_body.cap else { return "", false; }
+        return st.received_body[0..rlen], true;
     }
     return "", false;
 }
@@ -634,12 +621,24 @@ fn get_response_body(conn: const Connection&, stream_id: u64) -> const u8[:], bo
 fn drain_response_body(conn: Connection&, stream_id: u64, out: u8[>..]&) -> i64 {
     let s_idx, found = find_stream_idx(conn, stream_id);
     guard found && s_idx >= 0 && s_idx < conn.streams.len else { return 0; }
-    let n = conn.streams[s_idx].received_body.len;
-    if n > 0 {
-        out.append(conn.streams[s_idx].received_body[..]);
-        conn.streams[s_idx].received_body.clear();
+    let st .= conn.streams[s_idx];
+    let n = st.received_body.len;
+    if n > 0 && n <= st.received_body.cap {
+        out.append(st.received_body[0..n]);
+        st.received_body.clear();
     }
     return n;
+}
+
+fn copy_h3_header_map(src: const http::HeaderMap&, out_map: http::HeaderMap&) -> bool {
+    out_map.clear();
+    for &e in src.entries {
+        if !http::append_header(out_map, http::entry_name(src, e), http::entry_value(src, e)) {
+            out_map.clear();
+            return false;
+        }
+    }
+    return true;
 }
 
 fn copy_stream_headers(conn: const Connection&, stream_id: u64, out_headers: http::HeaderMap&) -> bool {
@@ -647,17 +646,7 @@ fn copy_stream_headers(conn: const Connection&, stream_id: u64, out_headers: htt
     guard found && s_idx >= 0 && s_idx < conn.streams.len && conn.streams[s_idx].headers_received else {
         return false;
     }
-    out_headers.clear();
-    let src .= conn.streams[s_idx].headers;
-    for &e in src.entries {
-        let name = http::entry_name(src, e);
-        let val = http::entry_value(src, e);
-        if !http::append_header(out_headers, name, val) {
-            out_headers.clear();
-            return false;
-        }
-    }
-    return true;
+    return copy_h3_header_map(conn.streams[s_idx].headers, out_headers);
 }
 
 fn copy_stream_trailers(conn: const Connection&, stream_id: u64, out_trailers: http::HeaderMap&) -> bool {
@@ -665,17 +654,7 @@ fn copy_stream_trailers(conn: const Connection&, stream_id: u64, out_trailers: h
     guard found && s_idx >= 0 && s_idx < conn.streams.len && conn.streams[s_idx].trailers_received else {
         return false;
     }
-    out_trailers.clear();
-    let src .= conn.streams[s_idx].trailers;
-    for &e in src.entries {
-        let name = http::entry_name(src, e);
-        let val = http::entry_value(src, e);
-        if !http::append_header(out_trailers, name, val) {
-            out_trailers.clear();
-            return false;
-        }
-    }
-    return true;
+    return copy_h3_header_map(conn.streams[s_idx].trailers, out_trailers);
 }
 
 fn is_stream_finished(conn: const Connection&, stream_id: u64) -> bool {
@@ -701,7 +680,7 @@ fn encode_h3_response_trailers<B>(
     out:       B&,
 ) -> bool {
     let tr_base = enc_tbl.insert_count;
-    var tr_max_dyn: u64 = 0;
+    var tr_max_dyn = 0 as u64;
     var tr_used_dyn = false;
     var tr_fields: u8[..4096] = [];
     guard h3_internal::encode_h3_extra_headers(
@@ -711,22 +690,16 @@ fn encode_h3_response_trailers<B>(
     ) else {
         return false;
     }
-    var tr_payload: u8[..4096] = [];
-    guard prepend_qpack_section_prefix(
-        enc_tbl, stream_id, tr_base, tr_max_dyn, tr_used_dyn, tr_payload,
-    ) && tr_payload.try_append(tr_fields[..]) &&
-          encode_headers_frame(out, tr_payload[..]) else {
-        return false;
-    }
-    return true;
+    return finish_qpack_headers_frame(
+        enc_tbl, stream_id, tr_base, tr_max_dyn, tr_used_dyn, tr_fields[..], out,
+    );
 }
 
 inline fn mark_h3_response_stream_sent(conn: Connection&, s_idx: i32) {
     guard s_idx >= 0 && s_idx < conn.streams.len else { return; }
     let st .= conn.streams[s_idx];
     st.headers_sent = true;
-    st.fin_sent = true;
-    st.state = if st.fin_received { StreamState.Closed } else { StreamState.HalfClosedLocal };
+    mark_stream_fin_sent(st);
 }
 
 fn send_response_headers_body_and_trailers<B>(
@@ -760,7 +733,7 @@ fn send_response_headers_body_and_trailers<B>(
     status_code.format_i64_dec(sc_str);
 
     let base = enc_tbl.insert_count;
-    var max_dyn_abs: u64 = 0;
+    var max_dyn_abs = 0 as u64;
     var used_any_dyn = false;
     var body_fields: u8[..4096] = [];
 
@@ -774,11 +747,9 @@ fn send_response_headers_body_and_trailers<B>(
         return false;
     }
 
-    var qpack_payload: u8[..4096] = [];
-    guard prepend_qpack_section_prefix(
-        enc_tbl, stream_id, base, max_dyn_abs, used_any_dyn, qpack_payload,
-    ) && qpack_payload.try_append(body_fields[..]) &&
-          encode_headers_frame(out, qpack_payload[..]) else {
+    guard finish_qpack_headers_frame(
+        enc_tbl, stream_id, base, max_dyn_abs, used_any_dyn, body_fields[..], out,
+    ) else {
         return false;
     }
 

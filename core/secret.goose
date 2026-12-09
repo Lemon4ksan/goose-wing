@@ -14,8 +14,15 @@ struct Secret<B> {
     val: B = default<B>(),
 }
 
-// Wipes underlying secret bytes and clears slice length.
+// Wipes full underlying capacity (including slack bytes) and clears slice length.
 fn zeroize<B>(s: Secret<B>&) {
+    s.val.resize(s.val.cap, 0);
+    secure_zeroize_slice(s.val[..]);
+    s.val.clear();
+}
+
+// Wipes active slice bytes of a growable Secret buffer and clears slice length.
+fn zeroize(s: Secret<u8[>..]>&) {
     secure_zeroize_slice(s.val[..]);
     s.val.clear();
 }

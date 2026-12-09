@@ -127,7 +127,9 @@ fn apply_digest_param(
 //   raw = ",  realm=\"api\"", idx = 0
 //   advances `idx` to 3 (pointing to 'r')
 fn skip_whitespace_and_commas(raw: const u8[:], idx: i64&) {
-    let rem = raw[idx..].trim_start_bytes(" \t,\r\n");
+    let start = idx;
+    guard start >= 0 && start <= raw.len else { return; }
+    let rem = raw[start..].trim_start_bytes(" \t,\r\n");
     idx = core::sub_sat_i64(raw.len, rem.len);
 }
 
@@ -137,10 +139,13 @@ fn skip_whitespace_and_commas(raw: const u8[:], idx: i64&) {
 //   raw = "Digest realm=\"api\"", idx = 0
 //   advances `idx` to 7 (pointing to 'r')
 inline fn skip_digest_scheme(raw: const u8[:], idx: i64&) {
-    let rem = raw[idx..];
-    guard rem.len >= 7 && rem[..6].eq_ascii_fold("digest") else { return; }
+    let start = idx;
+    guard start >= 0 && start <= raw.len else { return; }
+    let rem = raw[start..];
+    guard rem.len >= 7 else { return; }
+    guard rem[..6].eq_ascii_fold("digest") else { return; }
     guard rem[6] == ' ' || rem[6] == '\t' else { return; }
-    idx = core::add_sat_i64(idx, 7);
+    idx = core::add_sat_i64(start, 7);
 }
 
 inline fn is_ascii_hex_str(s: const u8[:]) -> bool {
@@ -204,7 +209,7 @@ inline fn is_md5_digest_algo(algo: const u8[:]) -> bool {
     return algo.eq_ascii_fold(rfc::DIGEST_ALGO_MD5) || algo.eq_ascii_fold(rfc::DIGEST_ALGO_MD5_SESS);
 }
 
-inline fn resolve_stale_digest_algo(
+fn resolve_stale_digest_algo(
     stored_algo: const u8[:],
     incoming:    const auth::DigestChallenge&,
 ) -> const u8[:], bool {

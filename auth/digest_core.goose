@@ -21,11 +21,15 @@ namespace rfc = wing_rfc;
 //   returns: "realm", ok = true, idx = 5 (points to '=')
 fn parse_digest_param_key(raw: const u8[:], idx: i64&) -> const u8[:], bool {
     let start = idx;
-    while idx < raw.len && core::is_tchar(raw[idx]) {
-        idx = core::add_sat_i64(idx, 1);
+    guard start >= 0 && start < raw.len else { return "", false; }
+    var pos = start;
+    for b in raw[start..] {
+        if !core::is_tchar(b) { break; }
+        pos++;
     }
-    guard idx > start else { return "", false; }
-    return raw[start..idx], true;
+    guard start >= 0 && pos > start && pos <= raw.len else { return "", false; }
+    idx = pos;
+    return raw[start..pos], true;
 }
 
 // Parses an RFC 9110 quoted-string starting at s[0] == '"' into `out`, unescaping quoted-pairs.
@@ -40,10 +44,11 @@ fn parse_quoted_param<B>(s: const u8[:], out: B&) -> i64, bool {
 
     out.clear();
     var pos: i64 = 1;
-    while pos < s.len {
+    for _ in s.len {
+        guard pos >= 1 && pos < s.len else { break; }
         if s[pos] == '"' {
             committed = true;
-            return core::add_sat_i64(pos, 1), true;
+            return pos + 1, true;
         }
         guard auth_internal::try_consume_quoted_char(s, pos, out) else { return 0, false; }
     }
@@ -58,28 +63,38 @@ fn parse_quoted_param<B>(s: const u8[:], out: B&) -> i64, bool {
 fn parse_digest_param_val<B>(raw: const u8[:], idx: i64&, out: B&) -> bool {
     var committed = false;
     defer if !committed { out.resize(0); };
+    let s0 = idx;
+    guard s0 >= 0 && s0 < raw.len else { return false; }
 
-    while idx < raw.len && core::is_lws(raw[idx]) {
-        idx = core::add_sat_i64(idx, 1);
+    var pos = s0;
+    for b in raw[s0..] {
+        if !core::is_lws(b) { break; }
+        pos++;
     }
-    guard idx < raw.len && raw[idx] == '=' else { return false; }
-    idx = core::add_sat_i64(idx, 1);
-    while idx < raw.len && core::is_lws(raw[idx]) {
-        idx = core::add_sat_i64(idx, 1);
+    guard pos >= 0 && pos < raw.len else { return false; }
+    guard raw[pos] == '=' else { return false; }
+    let s1 = pos + 1;
+    guard s1 >= 0 && s1 < raw.len else { return false; }
+    pos = s1;
+    for b in raw[s1..] {
+        if !core::is_lws(b) { break; }
+        pos++;
     }
-    guard idx < raw.len else { return false; }
+    let val_start = pos;
+    guard val_start >= 0 && val_start < raw.len else { return false; }
 
-    if raw[idx] == '"' {
-        let consumed, ok_q = parse_quoted_param(raw[idx..], out);
+    if raw[val_start] == '"' {
+        let consumed, ok_q = parse_quoted_param(raw[val_start..], out);
         guard ok_q else { return false; }
-        idx = core::add_sat_i64(idx, consumed);
+        idx = core::add_sat_i64(val_start, consumed);
         committed = true;
         return true;
     }
-    let tok_len = auth_internal::scan_digest_token_len(raw[idx..]);
+    let tok_len = auth_internal::scan_digest_token_len(raw[val_start..]);
     guard tok_len > 0 else { return false; }
-    let end = core::add_sat_i64(idx, tok_len);
-    guard out.try_set(raw[idx..end]) else { return false; }
+    let end = core::add_sat_i64(val_start, tok_len);
+    guard end >= val_start && end <= raw.len else { return false; }
+    guard out.try_set(raw[val_start..end]) else { return false; }
     idx = end;
     committed = true;
     return true;
@@ -91,13 +106,13 @@ fn digest_hash_hex(algorithm: const u8[:], data: const u8[:]) -> u8[..64] {
     if algorithm.eq_ascii_fold(rfc::DIGEST_ALGO_MD5) || algorithm.eq_ascii_fold(rfc::DIGEST_ALGO_MD5_SESS) {
         var d = core::md5(data);
         defer core::secure_zeroize_16(d);
-        for b in d { b.format_u8_hex(out, false); }
+        for b in d { core::format_u8_hex(b, out, false); }
         return out;
     }
     if algorithm.eq_ascii_fold(rfc::DIGEST_ALGO_SHA256) || algorithm.eq_ascii_fold(rfc::DIGEST_ALGO_SHA256_SESS) {
         var d = core::sha256(data);
         defer core::secure_zeroize_32(d);
-        for b in d { b.format_u8_hex(out, false); }
+        for b in d { core::format_u8_hex(b, out, false); }
         return out;
     }
     if algorithm.eq_ascii_fold(rfc::DIGEST_ALGO_SHA512_256) ||
@@ -105,7 +120,7 @@ fn digest_hash_hex(algorithm: const u8[:], data: const u8[:]) -> u8[..64] {
         // RFC 7616 Section 3.9.2 & FIPS 180-4 §5.3.6.2: SHA-512/256 uses distinct IVs, not truncated SHA-512.
         var d = core::sha512_256(data);
         defer core::secure_zeroize_32(d);
-        for b in d { b.format_u8_hex(out, false); }
+        for b in d { core::format_u8_hex(b, out, false); }
         return out;
     }
     return out;
@@ -260,23 +275,20 @@ fn resolve_userhash(username: const u8[:], realm: const u8[:], algo: const u8[:]
 // Checks whether a comma-separated RFC 7616 `qop` list contains `target` and validates all list tokens.
 fn qop_list_has_token(raw_qop: const u8[:], target: const u8[:]) -> bool {
     guard target.len > 0 else { return false; }
-    var idx:   i64  = 0;
+    var rem = raw_qop;
     var found: bool = false;
-    while idx < raw_qop.len {
-        let rem = raw_qop[idx..].trim_start_bytes(" \t,\"");
+    for _ in raw_qop.len {
+        rem = rem.trim_start_bytes(" \t,\"");
         guard rem.len > 0 else { break; }
         let tok_len = auth_internal::scan_qop_token_len(rem);
-        guard tok_len > 0 else { return false; }
+        guard tok_len > 0 && tok_len <= rem.len else { return false; }
         let tok = rem[..tok_len];
         let after_tok = rem[tok_len..].trim_start_bytes(" \t\"");
         guard after_tok.len == 0 || after_tok[0] == ',' else { return false; }
         if tok.eq_ascii_fold(target) {
             found = true;
         }
-        idx = core::sub_sat_i64(raw_qop.len, after_tok.len);
-        if idx < raw_qop.len && raw_qop[idx] == ',' {
-            idx = core::add_sat_i64(idx, 1);
-        }
+        rem = if after_tok.len > 0 { after_tok[1..] } else { after_tok };
     }
     return found;
 }

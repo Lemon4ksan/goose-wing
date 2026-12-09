@@ -225,8 +225,17 @@ fn find_hsts_evict_index(cache: const http::HstsCache&, now_sec: i64) -> i64 {
 }
 
 inline fn shift_hsts_arena_bytes(arena: u8[..8192]&, dst_off: i64, src_off: i64, count: i64) {
+    guard dst_off >= 0 && src_off >= 0 && count > 0 &&
+        dst_off + count <= arena.len && src_off + count <= arena.len else {
+        return;
+    }
     for k in count {
-        arena[core::add_sat_i64(dst_off, k)] = arena[core::add_sat_i64(src_off, k)];
+        let dst_idx = dst_off + k;
+        let src_idx = src_off + k;
+        guard dst_idx >= 0 && dst_idx < arena.len && src_idx >= 0 && src_idx < arena.len else {
+            break;
+        }
+        arena[dst_idx] = arena[src_idx];
     }
 }
 
@@ -238,19 +247,20 @@ fn compact_hsts_host_arena(cache: http::HstsCache&, now_sec: i64) {
         guard e.valid && e.expiry_epoch_sec >= now_sec else { continue; }
         let src_off = e.host_off as i64;
         let hlen = e.host_len as i64;
-        let src_end = core::add_sat_i64(src_off, hlen);
+        let src_end = src_off + hlen;
         guard hlen > 0 && src_off >= write_byte && src_end <= cache.host_arena.len else { continue; }
         if src_off != write_byte {
             shift_hsts_arena_bytes(cache.host_arena, write_byte, src_off, hlen);
         }
+        guard write_entry >= 0 && write_entry < cache.entries.len else { break; }
         var moved = e;
         moved.host_off = write_byte as u16;
         cache.entries[write_entry] = moved;
         if write_entry < cache.host_hashes.len && i < cache.host_hashes.len {
             cache.host_hashes[write_entry] = cache.host_hashes[i];
         }
-        write_entry = core::add_sat_i64(write_entry, 1);
-        write_byte = core::add_sat_i64(write_byte, hlen);
+        write_entry += 1;
+        write_byte += hlen;
     }
     cache.entries.resize(write_entry);
     cache.host_hashes.resize(write_entry);
@@ -264,12 +274,10 @@ fn store_hsts_entry(
     now_sec: i64,
 ) {
     guard host.len > 0 && host.len <= 256 else { return; }
-    if cache.entries.len >= cache.entries.cap ||
-        core::add_sat_i64(cache.host_arena.len, host.len) > cache.host_arena.cap {
+    if cache.entries.len >= cache.entries.cap || cache.host_arena.len + host.len > cache.host_arena.cap {
         compact_hsts_host_arena(cache, now_sec);
     }
-    while cache.entries.len >= cache.entries.cap ||
-        core::add_sat_i64(cache.host_arena.len, host.len) > cache.host_arena.cap {
+    while cache.entries.len >= cache.entries.cap || cache.host_arena.len + host.len > cache.host_arena.cap {
         guard cache.entries.len > 0 else { return; }
         let evict_idx = find_hsts_evict_index(cache, now_sec);
         guard evict_idx >= 0 && evict_idx < cache.entries.len else { return; }
@@ -305,13 +313,15 @@ fn format_hsts_cache_line<B>(cache: const http::HstsCache&, entry: const http::H
     let host = http::hsts_entry_host(cache, entry);
     guard is_valid_hsts_hostname(host) else { return false; }
     var line_buf: u8[..320] = [];
-    guard line_buf.try_append(host) && line_buf.try_push('\t' as u8) else { return false; }
+    guard line_buf.try_append(host) && line_buf.try_push('\t') else { return false; }
     entry.expiry_epoch_sec.format_i64_dec(line_buf);
-    guard line_buf.try_push('\t' as u8) &&
-          line_buf.try_push(if entry.include_subdomains { '1' as u8 } else { '0' as u8 }) &&
-          line_buf.try_push('\t' as u8) &&
-          line_buf.try_push(if entry.is_preload { '1' as u8 } else { '0' as u8 }) &&
-          line_buf.try_push('\n' as u8) else {
+    let sub_b: u8 = if entry.include_subdomains { '1' } else { '0' };
+    let pre_b: u8 = if entry.is_preload { '1' } else { '0' };
+    guard line_buf.try_push('\t') &&
+          line_buf.try_push(sub_b) &&
+          line_buf.try_push('\t') &&
+          line_buf.try_push(pre_b) &&
+          line_buf.try_push('\n') else {
         return false;
     }
     return out.try_append(line_buf[..]);
@@ -387,7 +397,7 @@ fn find_authority_end(url: const u8[:]) -> i64 {
 fn split_ipv6_host_port(host_port: const u8[:]) -> const u8[:], const u8[:], bool {
     let close_idx = host_port.index_of_byte(']');
     guard close_idx > 1 && close_idx < host_port.len else { return "", "", false; }
-    let after = core::add_sat_i64(close_idx, 1);
+    let after = close_idx + 1;
     let host = host_port[..after];
     if after == host_port.len {
         return host, "", true;
@@ -407,9 +417,8 @@ fn split_authority_components(auth: const u8[:]) -> const u8[:], const u8[:], co
     let at_idx = auth.last_index_of_byte('@');
     var userinfo = auth[..0];
     var host_port = auth;
-    if at_idx >= 0 {
-        let split_at = core::add_sat_i64(at_idx, 1);
-        guard split_at <= auth.len else { return "", "", "", false; }
+    if at_idx >= 0 && at_idx < auth.len {
+        let split_at = at_idx + 1;
         userinfo = auth[..split_at];
         host_port = auth[split_at..];
     }
@@ -472,22 +481,29 @@ fn parse_nvs_inner_list(
         out_strings.clear();
     };
 
-    cursor = core::add_sat_i64(cursor, 1); // skip '('
+    guard cursor >= 0 && cursor < raw.len else { return false; }
+    cursor += 1; // skip '('
     var closed = false;
     var item_count: i64 = 0;
-    while cursor < raw.len {
-        cursor = sf_skip_sp(raw, cursor);
-        if cursor < raw.len && raw[cursor] == ')' {
-            cursor = core::add_sat_i64(cursor, 1);
+    let raw_len = raw.len;
+    while cursor >= 0 && cursor < raw_len {
+        let sp_pos = sf_skip_sp(raw, cursor);
+        cursor = sp_pos;
+        guard sp_pos >= 0 && sp_pos < raw.len else { return false; }
+        if raw[sp_pos] == ')' {
+            cursor = sp_pos + 1;
             closed = true;
             break;
         }
-        item_count = core::add_sat_i64(item_count, 1);
+        item_count += 1;
         guard item_count <= 32 else { return false; }
         var bare = http::SfvBareItem { .. };
         guard parse_sfv_bare_item(raw, cursor, bare) && skip_sfv_parameters(raw, cursor) else { return false; }
         append_nvs_string_item(bare, out_strings, all_strings);
-        guard cursor < raw.len && (raw[cursor] == ' ' || raw[cursor] == ')') else { return false; }
+        let cur = cursor;
+        guard cur >= 0 && cur < raw.len else { return false; }
+        let sep_ch = raw[cur];
+        guard sep_ch == ' ' || sep_ch == ')' else { return false; }
     }
     guard closed && skip_sfv_parameters(raw, cursor) else { return false; }
     committed = true;
@@ -557,26 +573,33 @@ fn parse_nvs_dict_member(raw: const u8[:], cursor: i64&, state: http::NvsDictPar
     var key: u8[..64] = [];
     guard http::parse_sfv_key(raw, cursor, key) && record_nvs_dict_key(state.seen_keys, key) else { return false; }
 
-    if cursor < raw.len && raw[cursor] == '=' {
-        cursor = core::add_sat_i64(cursor, 1);
-        if cursor < raw.len && raw[cursor] == '(' {
-            var list_vals: u8[..64][..16] = [];
-            var all_strings = false;
-            guard parse_nvs_inner_list(raw, cursor, list_vals, all_strings) else { return false; }
-            apply_nvs_inner_list_entry(state, key[..], list_vals, all_strings);
-            committed = true;
-            return true;
-        }
-        var bare = http::SfvBareItem { .. };
-        guard parse_sfv_bare_item(raw, cursor, bare) && skip_sfv_parameters(raw, cursor) else { return false; }
-        apply_nvs_bare_entry(state, key[..], bare);
+    let cur = cursor;
+    var has_eq = false;
+    if cur >= 0 && cur < raw.len {
+        has_eq = raw[cur] == '=';
+    }
+    if !has_eq {
+        guard skip_sfv_parameters(raw, cursor) else { return false; }
+        let true_item = http::SfvBareItem { kind: http::SfvType.Boolean, bool_val: true, .. };
+        apply_nvs_bare_entry(state, key[..], true_item);
         committed = true;
         return true;
     }
 
-    guard skip_sfv_parameters(raw, cursor) else { return false; }
-    let true_item = http::SfvBareItem { kind: http::SfvType.Boolean, bool_val: true, .. };
-    apply_nvs_bare_entry(state, key[..], true_item);
+    let val_pos = cur + 1;
+    cursor = val_pos;
+    guard val_pos >= 0 && val_pos < raw.len else { return false; }
+    if raw[val_pos] == '(' {
+        var list_vals: u8[..64][..16] = [];
+        var all_strings = false;
+        guard parse_nvs_inner_list(raw, cursor, list_vals, all_strings) else { return false; }
+        apply_nvs_inner_list_entry(state, key[..], list_vals, all_strings);
+        committed = true;
+        return true;
+    }
+    var bare = http::SfvBareItem { .. };
+    guard parse_sfv_bare_item(raw, cursor, bare) && skip_sfv_parameters(raw, cursor) else { return false; }
+    apply_nvs_bare_entry(state, key[..], bare);
     committed = true;
     return true;
 }
@@ -605,8 +628,9 @@ fn parse_single_query_param(pair: const u8[:], p: http::QueryParam&) -> bool {
 }
 
 fn try_decode_nvs_pct_octet(raw: const u8[:], i: i64) -> u8, i64 {
-    let next = core::add_sat_i64(i, 1);
-    let hex_end = core::add_sat_i64(i, 3);
+    guard i >= 0 && i < raw.len else { return '%', i; }
+    let next = i + 1;
+    let hex_end = i + 3;
     guard hex_end <= raw.len else { return '%', next; }
     let hval, ok_h = raw[next..hex_end].parse_u8_hex();
     guard ok_h else { return '%', next; }
@@ -621,10 +645,12 @@ fn try_decode_nvs_pct_octet(raw: const u8[:], i: i64) -> u8, i64 {
 fn decode_nvs_query_key(raw: const u8[:], out: u8[..128]&) -> bool {
     out.clear();
     var i: i64 = 0;
-    while i < raw.len {
+    let raw_len = raw.len;
+    while i >= 0 && i < raw_len {
+        guard i < raw.len else { break; }
         let b = raw[i];
         var dec:  u8  = 0;
-        var next: i64 = core::add_sat_i64(i, 1);
+        var next: i64 = i + 1;
         if b == '+' {
             dec = ' ';
         } else if b == '%' {

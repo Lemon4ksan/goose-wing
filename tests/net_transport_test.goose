@@ -2521,6 +2521,148 @@ fn test_os_shim_regression_guards(t: lit::T&) {
     };
 }
 
+struct HostCloseOnEventDriver {
+    events_seen: i32 = 0,
+}
+
+fn wing_core::on_link_event(
+    drv:  HostCloseOnEventDriver&,
+    host: net::Host&,
+    _ev:  const core::LinkEvent&,
+) {
+    drv.events_seen += 1;
+    net::close_host(host);
+}
+
+fn test_wave4_host_accel_dst_regressions(t: lit::T&) {
+    t.run("#260/#261 Host close in callback and slot cleanup") { sub =>
+        let std_cfg = net_internal::TransportDriverConfig {
+            active_kind: net_internal::TransportDriverKind.Standard,
+            is_probed:   true,
+            ..
+        };
+        var host = net::new_host(std_cfg);
+        defer net::close_host(host);
+        let la, lb, ok_vp = net::open_virtual_pair(host, 1, 2, 10, 20);
+        sub.assert_true(ok_vp, "open_virtual_pair succeeds");
+        let n_sent, err_s = net::link_send(host, la, "ping");
+        sub.assert_true(n_sent == 4 && err_s == core::IoError.None, "virtual send succeeds");
+        sub.assert_true(net::link_add_timer(host, 99, 0, 1, 1, false, 1000), "add immediate timer");
+        sub.assert_true(net::link_wake(host, core::WakeToken { slot: 1, gen: 1 }), "queue wake");
+        var drv = HostCloseOnEventDriver { .. };
+        let dispatched = net::link_poll_dispatch(host, drv, 0, 2000);
+        sub.assert_eq(dispatched, 1, "Stops dispatching immediately after close_host in callback");
+        sub.assert_false(host.is_open, "Host closed cleanly inside callback");
+        let _ = lb;
+
+        var host2 = net::new_host(std_cfg);
+        defer net::close_host(host2);
+        let s = net_internal::alloc_host_slot(host2, 1, 7, net_internal::LinkKind.Tcp);
+        sub.assert_true(s >= 0, "alloc_host_slot succeeds");
+        host2.links[s].state = net_internal::LinkSlotState.Listening;
+        host2.links[s].tx_pending_len = 128;
+        host2.links[s].want_write = true;
+        net_internal::release_host_slot(host2, s);
+        sub.assert_eq(host2.links[s].tx_pending_len, 0 as u16, "release_host_slot clears tx_pending_len");
+        sub.assert_false(host2.links[s].want_write, "release_host_slot clears want_write");
+    };
+
+    t.run("#262/#263/#264/#266 Accel kq flush, RIO tx close overflow, and RIO HS bridge") { sub =>
+        var accel = net::ReactorAccelRuntime { mode: net::ReactorAccelMode.Kqueue, kq_fd: 999999, .. };
+        for i in 16 {
+            net::reactor_queue_kq_change(accel, 100 + i, net_internal::EV_ADD, (i + 1) as u64);
+        }
+        sub.assert_eq(accel.kq_changes.len, 16, "16 changes buffered before flush");
+        net::reactor_queue_kq_change(accel, 200, net_internal::EV_ADD, 99);
+        sub.assert_eq(accel.kq_changes.len, 0, "Failed flush clears kq_changes cleanly");
+        sub.assert_true(accel.kq_flush_err, "Failed flush flags kq_flush_err");
+
+        let ud_hi = net::reactor_readiness_udata(accel, net::REACTOR_ACCEL_SLOTS + net::REACTOR_EXT_GEN_SLOTS);
+        sub.assert_eq(ud_hi, 0 as u64, "Out-of-range ext slot rejected without modular aliasing");
+
+        for i in net::REACTOR_RIO_SLOTS {
+            sub.assert_true(net::queue_rio_tx_close(accel, i), "queue_rio_tx_close fills to cap");
+        }
+        sub.assert_false(net::queue_rio_tx_close(accel, 999), "queue_rio_tx_close reports overflow");
+
+        net_internal::rio_hs_begin(-1, 0, 0, 0, 42);
+        sub.assert_false(net_internal::rio_hs_is_rx_inflight(), "rio_hs_begin resets rx_inflight");
+        var rio_batch: net_internal::RioResult[64] = [net_internal::RioResult { .. }; 64];
+        rio_batch[0].socket_context = 42;
+        rio_batch[0].request_context = 2;
+        let _, matched_rx, _ = net_internal::rio_hs_scan_rx_batch(rio_batch, 1);
+        sub.assert_false(matched_rx, "RX batch ignores TX request_context=2");
+        rio_batch[0].request_context = 1;
+        sub.assert_eq(net_internal::rio_hs_scan_tx_batch(rio_batch, 1), -1, "TX batch rejects RX ctx without cq");
+        var left: u8[8] = [0; 8];
+        sub.assert_eq(net_internal::rio_hs_end(left[..]), 0, "rio_hs_end cleans up");
+    };
+
+    t.run("#270/#286 EventLoop duplicate tag & WASM loopback close/send/recv guards") { sub =>
+        let std_cfg = net_internal::TransportDriverConfig {
+            active_kind: net_internal::TransportDriverKind.Standard,
+            is_probed:   true,
+            ..
+        };
+        var ev_loop = net::new_event_loop(std_cfg);
+        sub.assert_true(net::bind_connection(ev_loop, 10, 777, core::PollInterest.Read), "first bind ok");
+        sub.assert_false(net::bind_connection(ev_loop, 11, 777, core::PollInterest.Read), "dup tag rejected");
+        sub.assert_true(net::defer_task(ev_loop, 1, 2, 3), "defer_task ok");
+        net::close_event_loop(ev_loop);
+        sub.assert_eq(ev_loop.deferred_count, 0, "close_event_loop clears deferred_count");
+        sub.assert_false(ev_loop.deferred_tasks[0].in_use, "close_event_loop clears task slot");
+
+        let lfd = net_internal::wasm_tcp_listen("127.0.0.1", 0, 4);
+        sub.assert_gt(lfd, 0, "wasm_tcp_listen opens");
+        let epfd = net_internal::wasm_epoll_create();
+        sub.assert_gt(epfd, 0, "wasm_epoll_create opens");
+        sub.assert_true(net_internal::wasm_epoll_add(epfd, lfd, net_internal::WASM_EPOLL_READ, 1), "epoll add ok");
+        var recv_buf: u8[8] = [0; 8];
+        sub.assert_eq(net_internal::wasm_tcp_recv(lfd, recv_buf[..], false), -1, "recv on listener returns -1");
+        sub.assert_eq(net_internal::wasm_tcp_send(lfd, ""), -1, "send empty on listener returns -1");
+        sub.assert_eq(net_internal::wasm_tcp_send(-1, ""), -1, "send empty on invalid fd returns -1");
+        net_internal::wasm_tcp_close(lfd);
+        sub.assert_false(net_internal::wasm_epoll_del(epfd, lfd), "wasm_tcp_close removed fd from epolls");
+        net_internal::wasm_epoll_close(epfd);
+    };
+
+    t.run("#288 DstWorld sustained arena prefix compaction and queue-full rollback") { sub =>
+        var world = net::DstWorld { .. };
+        net::dst_init(world, 12345);
+        defer net::dst_shutdown(world);
+        let ep_a, ok_a = net::dst_add_endpoint(world, 0x7F000001, 4000);
+        let ep_b, ok_b = net::dst_add_endpoint(world, 0x7F000001, 4001);
+        sub.assert_true(ok_a && ok_b, "endpoints added");
+        let cfg = net::dst_fault_profile(net::DstFaultProfile.Clean);
+        let tid, ok_t = net::dst_open_tcp_link(world, ep_a, ep_b, cfg);
+        sub.assert_true(ok_t, "tcp link opened");
+        // Keep one far-future timer so events.len never drops to 0 during sustained transfers
+        sub.assert_true(net::dst_schedule_timer(world, 7, 999999999999, 1, 1), "standing timer scheduled");
+        var chunk: u8[2048] = [0x5A; 2048];
+        var rx:    u8[2048] = [0; 2048];
+        for _ in 40 {
+            let sent, err = net::dst_tcp_send(world, tid, net::DstDir.AToB, chunk[..]);
+            sub.assert_true(sent == 2048 && err == core::IoError.None, "sustained send ok");
+            let step = net::dst_step(world);
+            sub.assert_true(step.fired, "segment delivered");
+            let got, rerr = net::dst_tcp_recv(world, tid, net::DstDir.AToB, rx[..]);
+            sub.assert_true(got == 2048 && rerr == core::IoError.None, "segment received");
+        }
+        sub.assert_true(world.payload_arena.len < 65536, "dead arena prefix compacted despite standing timer");
+
+        // Fill event queue and verify rollback of fin_sent, rst_sent, and payload_arena
+        world.events.resize(net_internal::DST_MAX_EVENTS, net_internal::DstEvent { .. });
+        let arena_before = world.payload_arena.len;
+        sub.assert_false(net::dst_tcp_shutdown_write(world, tid, net::DstDir.AToB), "FIN fails when queue full");
+        sub.assert_false(world.tcp_links[tid as i64].fin_sent_a_to_b, "fin_sent not mutated on failure");
+        sub.assert_false(net::dst_tcp_inject_rst(world, tid, net::DstDir.AToB, 0), "RST fails when queue full");
+        sub.assert_false(world.tcp_links[tid as i64].rst_sent_a_to_b, "rst_sent not mutated on failure");
+        let s_full, err_full = net::dst_tcp_send(world, tid, net::DstDir.AToB, "hello");
+        sub.assert_true(s_full == 0 && err_full == core::IoError.BufferFull, "full queue returns BufferFull");
+        sub.assert_eq(world.payload_arena.len, arena_before, "payload_arena rolled back on queue full");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("Network Transport Drivers, Connection Pool, and Poller Suite", lit::Verbosity.Verbose);
 
@@ -2563,6 +2705,7 @@ fn main() {
     lit::run_case(runner, "37. Core Cross-Framework UFCS Async Reactor & Backpressure Contract", test_core_reactor_and_wake_contract);
     lit::run_case(runner, "38. Live OS Loopback E2E & VirtualPipe Backpressure Parity", test_live_os_loopback_reactor_e2e);
     lit::run_case(runner, "39. OS Shim Regression Guards (URING-5, KQUEUE-5, RIO-3/6, ACCEL-ABBA)", test_os_shim_regression_guards);
+    lit::run_case(runner, "40. Wave 4 Host, Accel, EventLoop, WASM, and DST Regressions", test_wave4_host_accel_dst_regressions);
 
     let ok = lit::finish(runner);
     assert(ok);

@@ -176,16 +176,18 @@ fn close_poller(p: Poller&) {
 fn find_registration(p: const Poller&, fd: i32) -> i64 {
     guard fd >= 0 else { return -1; }
     let res = core::flat_index_get(p.fd_index[..], fd as u64);
-    guard res.found && res.slot_idx >= 0 && res.slot_idx < p.registrations.len else { return -1; }
-    guard p.registrations[res.slot_idx].in_use && p.registrations[res.slot_idx].fd == fd else { return -1; }
-    return res.slot_idx;
+    let slot: i64 = res.slot_idx;
+    guard res.found && slot >= 0 && slot < p.registrations.len else { return -1; }
+    guard p.registrations[slot].in_use && p.registrations[slot].fd == fd else { return -1; }
+    return slot;
 }
 
 fn find_by_tag(p: const Poller&, tag: u64) -> i64 {
     let res = core::flat_index_get(p.tag_index[..], tag);
-    guard res.found && res.slot_idx >= 0 && res.slot_idx < p.registrations.len else { return -1; }
-    guard p.registrations[res.slot_idx].in_use && p.registrations[res.slot_idx].tag == tag else { return -1; }
-    return res.slot_idx;
+    let slot: i64 = res.slot_idx;
+    guard res.found && slot >= 0 && slot < p.registrations.len else { return -1; }
+    guard p.registrations[slot].in_use && p.registrations[slot].tag == tag else { return -1; }
+    return slot;
 }
 
 fn register_socket(
@@ -212,7 +214,7 @@ fn register_socket(
             p.registrations[i].sim.ready = core::POLL_NONE;
             p.registrations[i].sim.bytes = 0;
             p.registrations[i].sim.eof = false;
-            p.active_fd_count = core::add_sat_u64(p.active_fd_count, 1) as u32;
+            p.active_fd_count += 1;
             let _, _ = core::flat_index_commit_put(p.fd_index[..], fd_probe.bucket_idx, fd as u64, i as u16);
             let tag_probe = core::flat_index_get_or_put(p.tag_index[..], tag);
             if !tag_probe.found && tag_probe.bucket_idx >= 0 {
@@ -229,11 +231,11 @@ fn register_socket(
 inline fn poller_release_tag_index(p: Poller&, old_tag: u64, exclude_slot: i64) {
     let cur = core::flat_index_get(p.tag_index[..], old_tag);
     guard cur.found else { return; }
-    if cur.slot_idx != exclude_slot &&
-       cur.slot_idx >= 0 && cur.slot_idx < p.registrations.len &&
-       p.registrations[cur.slot_idx].in_use &&
-       p.registrations[cur.slot_idx].tag == old_tag {
-        return;
+    let slot: i64 = cur.slot_idx;
+    if slot != exclude_slot && slot >= 0 && slot < p.registrations.len {
+        if p.registrations[slot].in_use && p.registrations[slot].tag == old_tag {
+            return;
+        }
     }
     let _ = core::flat_index_remove(p.tag_index[..], old_tag);
     for j in p.registrations.len {
@@ -256,7 +258,7 @@ fn modify_socket(
     trigger:  core::PollTrigger = core::PollTrigger.Level,
 ) -> bool {
     let idx = find_registration(p, fd);
-    guard idx >= 0 else { return false; }
+    guard idx >= 0 && idx < p.registrations.len else { return false; }
 
     let old_tag = p.registrations[idx].tag;
     let old_interest = p.registrations[idx].interest;
@@ -281,7 +283,7 @@ fn modify_socket(
 
 fn deregister_socket(p: Poller&, fd: i32) -> bool {
     let idx = find_registration(p, fd);
-    guard idx >= 0 else { return false; }
+    guard idx >= 0 && idx < p.registrations.len else { return false; }
 
     let old_tag = p.registrations[idx].tag;
     let old_interest = p.registrations[idx].interest;
@@ -296,7 +298,7 @@ fn deregister_socket(p: Poller&, fd: i32) -> bool {
     p.registrations[idx].sim.ready = core::POLL_NONE;
     poller_release_tag_index(p, old_tag, idx);
     if p.active_fd_count > 0 {
-        p.active_fd_count = core::sub_sat_u64(p.active_fd_count, 1) as u32;
+        p.active_fd_count -= 1;
     }
     net_internal::poller_bind_native_deregister(p, fd, old_uring, old_interest);
     return true;
@@ -355,7 +357,7 @@ fn add_timer(
             p.timers[i].deadline_ns = deadline;
             p.timers[i].interval_ns = interval;
             p.timers[i].active = true;
-            p.active_timer_count = core::add_sat_u64(p.active_timer_count, 1) as u32;
+            p.active_timer_count += 1;
             return true;
         }
     }
@@ -368,7 +370,7 @@ fn cancel_timer(p: Poller&, timer_id: u64) -> bool {
             p.timers[i].active = false;
             p.timers[i].timer_id = 0;
             if p.active_timer_count > 0 {
-                p.active_timer_count = core::sub_sat_u64(p.active_timer_count, 1) as u32;
+                p.active_timer_count -= 1;
             }
             return true;
         }
@@ -382,7 +384,7 @@ fn cancel_timer(p: Poller&, timer_id: u64) -> bool {
 // If seconds == 0, the timeout is disabled.
 fn set_socket_timeout(p: Poller&, fd: i32, seconds: u32) -> bool {
     let idx = find_registration(p, fd);
-    guard idx >= 0 else { return false; }
+    guard idx >= 0 && idx < p.registrations.len else { return false; }
     if seconds == 0 {
         p.registrations[idx].timeout = COARSE_TIMEOUT_DISABLED;
     } else {
@@ -396,7 +398,7 @@ fn set_socket_timeout(p: Poller&, fd: i32, seconds: u32) -> bool {
 // Retrieves the remaining timeout tick value or 255 if disabled
 fn get_socket_timeout(p: const Poller&, fd: i32) -> u8 {
     let idx = find_registration(p, fd);
-    guard idx >= 0 else { return COARSE_TIMEOUT_DISABLED; }
+    guard idx >= 0 && idx < p.registrations.len else { return COARSE_TIMEOUT_DISABLED; }
     return p.registrations[idx].timeout;
 }
 
@@ -434,7 +436,7 @@ fn wake_tag(p: Poller&, tag: u64) -> bool {
 
 fn simulate_read_ready(p: Poller&, fd: i32, bytes_avail: i64 = 0) -> bool {
     let idx = find_registration(p, fd);
-    guard idx >= 0 else { return false; }
+    guard idx >= 0 && idx < p.registrations.len else { return false; }
     p.registrations[idx].sim.ready |= core::POLL_READ;
     p.registrations[idx].sim.bytes = bytes_avail;
     return true;
@@ -442,21 +444,21 @@ fn simulate_read_ready(p: Poller&, fd: i32, bytes_avail: i64 = 0) -> bool {
 
 fn simulate_write_ready(p: Poller&, fd: i32) -> bool {
     let idx = find_registration(p, fd);
-    guard idx >= 0 else { return false; }
+    guard idx >= 0 && idx < p.registrations.len else { return false; }
     p.registrations[idx].sim.ready |= core::POLL_WRITE;
     return true;
 }
 
 fn simulate_error(p: Poller&, fd: i32) -> bool {
     let idx = find_registration(p, fd);
-    guard idx >= 0 else { return false; }
+    guard idx >= 0 && idx < p.registrations.len else { return false; }
     p.registrations[idx].sim.ready |= core::POLL_ERROR;
     return true;
 }
 
 fn simulate_hangup(p: Poller&, fd: i32) -> bool {
     let idx = find_registration(p, fd);
-    guard idx >= 0 else { return false; }
+    guard idx >= 0 && idx < p.registrations.len else { return false; }
     p.registrations[idx].sim.ready |= core::POLL_HANGUP;
     p.registrations[idx].sim.eof = true;
     return true;
@@ -499,7 +501,7 @@ fn poll_events(
                 is_timer:        false,
             };
             guard out_events.try_push(ev) else { break; }
-            p.total_events_dispatched = core::add_sat_u64(p.total_events_dispatched, 1);
+            p.total_events_dispatched += 1;
             net_internal::apply_trigger_clear_mask(p.registrations[i].trigger, p.registrations[i].sim, triggered);
         }
     }
@@ -564,6 +566,7 @@ fn uring_poll_add(up: UringPoller&, fd: i64, events: u32, udata: u64) -> bool {
     while up.watches.len <= fd {
         up.watches.push(UringWatchSlot { .. });
     }
+    guard fd < up.watches.len else { return false; }
     if up.watches[fd].active {
         let old_tag = core::shl_sat_u64(up.watches[fd].gen, URING_POLL_GEN_SHIFT) | (fd as u64);
         net_internal::poller_submit_uring_poll_remove(up.ring_fd, old_tag);

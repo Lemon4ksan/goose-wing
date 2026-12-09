@@ -86,9 +86,9 @@ fn parse_altsvc_header<E>(raw: const u8[:], out_endpoints: E&) -> bool, bool {
         var ep = AltSvcEndpoint { .. };
         guard http_internal::parse_single_altsvc_entry(entry_str, ep) else { continue; }
         if !out_endpoints.try_push(ep) && ep.proto[..] == "h3" {
-            for i in out_endpoints.len {
-                guard out_endpoints[i].proto[..] != "h3" else { continue; }
-                out_endpoints[i] = ep;
+            for &cur in out_endpoints {
+                guard cur.proto[..] != "h3" else { continue; }
+                cur = ep;
                 break;
             }
         }
@@ -138,16 +138,17 @@ fn lookup_h3(
     out_ep:  AltSvcEndpoint&,
 ) -> bool {
     let idx = http_internal::find_origin_entry_idx(cache, origin);
-    guard idx >= 0 else { return false; }
+    guard idx >= 0 && idx < cache.entries.len else { return false; }
 
+    let entry .= cache.entries[idx];
     // Check if marked broken (failure backoff)
-    if now_sec < cache.entries[idx].broken_until_sec {
+    if now_sec < entry.broken_until_sec {
         return false;
     }
 
-    for &ep in cache.entries[idx].endpoints {
+    for &ep in entry.endpoints {
         if ep.proto[..] == "h3" {
-            let elapsed = now_sec - cache.entries[idx].inserted_at_sec;
+            let elapsed = now_sec - entry.inserted_at_sec;
             if elapsed >= 0 && elapsed < ep.max_age_sec {
                 out_ep = ep;
                 return true;
@@ -160,37 +161,39 @@ fn lookup_h3(
 // Records an alternative service connection failure with exponential backoff (Chromium/Mach model)
 fn record_failure(cache: AltSvcCache&, origin: const u8[:], now_sec: i64) {
     let idx = http_internal::find_origin_entry_idx(cache, origin);
-    guard idx >= 0 else { return; }
+    guard idx >= 0 && idx < cache.entries.len else { return; }
 
-    if cache.entries[idx].failed_attempts < 255 {
-        cache.entries[idx].failed_attempts++;
+    let entry .= cache.entries[idx];
+    if entry.failed_attempts < 255 {
+        entry.failed_attempts++;
     }
-    let shift = min(max(cache.entries[idx].failed_attempts as i64, 1), 6);
+    let shift = min(max(entry.failed_attempts as i64, 1), 6);
     // Backoff: 5s, 10s, 20s, 40s, 80s, 160s, max 320s
     let backoff_sec: i64 = 5 * (1 << (shift - 1));
-    cache.entries[idx].broken_until_sec = core::add_sat_i64(now_sec, backoff_sec);
+    entry.broken_until_sec = core::add_sat_i64(now_sec, backoff_sec);
 }
 
 // Records an alternative service connection success, resetting consecutive failures and clearing broken status.
 fn record_success(cache: AltSvcCache&, origin: const u8[:]) {
     let idx = http_internal::find_origin_entry_idx(cache, origin);
-    guard idx >= 0 else { return; }
+    guard idx >= 0 && idx < cache.entries.len else { return; }
 
-    cache.entries[idx].failed_attempts = 0;
-    cache.entries[idx].broken_until_sec = 0;
+    let entry .= cache.entries[idx];
+    entry.failed_attempts = 0;
+    entry.broken_until_sec = 0;
 }
 
 // Checks if an origin's alternative service is currently marked broken (within exponential backoff).
 fn is_broken(cache: const AltSvcCache&, origin: const u8[:], now_sec: i64) -> bool {
     let idx = http_internal::find_origin_entry_idx(cache, origin);
-    guard idx >= 0 else { return false; }
+    guard idx >= 0 && idx < cache.entries.len else { return false; }
     return now_sec < cache.entries[idx].broken_until_sec;
 }
 
 // Returns the number of consecutive failure attempts recorded for an origin.
 fn failed_attempts(cache: const AltSvcCache&, origin: const u8[:]) -> u8 {
     let idx = http_internal::find_origin_entry_idx(cache, origin);
-    guard idx >= 0 else { return 0; }
+    guard idx >= 0 && idx < cache.entries.len else { return 0; }
     return cache.entries[idx].failed_attempts;
 }
 

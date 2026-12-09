@@ -198,14 +198,12 @@ fn extract_spki_pubkey_material(spki_raw: const u8[:], out_pk: u8[..600]&) -> bo
     var spki_pk = core::cursor_from(spki_raw[..0]);
     guard tls::get_asn1_element(top, rfc::ASN1_TAG_SEQUENCE, spki) && top.cursor_len() == 0 else { return false; }
     guard tls::get_asn1_element(spki, rfc::ASN1_TAG_SEQUENCE, spki_alg) else { return false; }
-    guard tls::get_asn1_element(spki, rfc::ASN1_TAG_BIT_STRING, spki_pk) &&
-        spki.cursor_len() == 0 &&
-        tls::validate_asn1_bit_string(spki_pk.buf) &&
-        spki_pk.buf.len >= 2 &&
-        spki_pk.buf[0] == 0 else {
+    guard tls::get_asn1_element(spki, rfc::ASN1_TAG_BIT_STRING, spki_pk) && spki.buf.len == 0 else {
         return false;
     }
-    guard out_pk.try_set(spki_pk.buf[1..]) else { return false; }
+    let pk = spki_pk.buf;
+    guard tls::validate_asn1_bit_string(pk) && pk.len >= 2 && pk[0] == 0 else { return false; }
+    guard out_pk.try_set(pk[1..]) else { return false; }
     committed = true;
     return true;
 }
@@ -223,7 +221,7 @@ fn extract_tbs_pss_hash_id(tbs_data: const u8[:]) -> u8 {
     guard tls::get_asn1_element(c, rfc::ASN1_TAG_SEQUENCE, tbs_seq) && c.cursor_len() == 0 else {
         return PSS_HASH_NONE;
     }
-    if tbs_seq.cursor_len() > 0 && tbs_seq.buf[0] == 0xA0 {
+    if tbs_seq.buf.len > 0 && tbs_seq.buf[0] == 0xA0 {
         var ver_el = core::cursor_from(tbs_seq.buf[..0]);
         guard tls::get_asn1_element(tbs_seq, 0xA0, ver_el) else { return PSS_HASH_NONE; }
     }
@@ -337,28 +335,28 @@ fn x509_verify_signature_by_oid(
 }
 
 inline fn sec1_check_curve_oid(ec_seq: core::ByteCursor&, der_ref: const u8[:]) -> bool {
-    if ec_seq.cursor_len() > 0 && ec_seq.buf[0] == 0xA0 {
+    if ec_seq.buf.len > 0 && ec_seq.buf[0] == 0xA0 {
         var opt_params = core::cursor_from(der_ref[..0]);
         var curve_oid = core::cursor_from(der_ref[..0]);
         guard tls::get_asn1_element(ec_seq, 0xA0, opt_params)
             && tls::get_asn1_element(opt_params, rfc::ASN1_TAG_OID, curve_oid)
-            && opt_params.cursor_len() == 0
+            && opt_params.buf.len == 0
             && curve_oid.buf == rfc::OID_SECP256R1[..] else {
             return false;
         }
     }
-    if ec_seq.cursor_len() > 0 && ec_seq.buf[0] == 0xA1 {
+    if ec_seq.buf.len > 0 && ec_seq.buf[0] == 0xA1 {
         var opt_pub = core::cursor_from(der_ref[..0]);
         var pub_bits = core::cursor_from(der_ref[..0]);
         var unused: u8 = 0;
         guard tls::get_asn1_element(ec_seq, 0xA1, opt_pub)
             && tls::get_asn1_bit_string(opt_pub, pub_bits, unused)
             && unused == 0
-            && opt_pub.cursor_len() == 0 else {
+            && opt_pub.buf.len == 0 else {
             return false;
         }
     }
-    return ec_seq.cursor_len() == 0;
+    return ec_seq.buf.len == 0;
 }
 
 // Parses an unencrypted SEC 1 `ECPrivateKey` DER sequence for P-256 (RFC 5915 Section 3).
@@ -382,30 +380,29 @@ fn parse_sec1_ec_private_key_der(der: const u8[:], out_key: u8[32]&) -> bool {
 
     var priv_oct = core::cursor_from(der[..0]);
     guard tls::get_asn1_element(ec_seq, rfc::ASN1_TAG_OCTET_STRING, priv_oct) else { return false; }
-    guard is_valid_p256_scalar(priv_oct.buf) else { return false; }
+    let kb = priv_oct.buf;
+    guard kb.len == 32 && is_valid_p256_scalar(kb) else { return false; }
     guard sec1_check_curve_oid(ec_seq, der) else { return false; }
 
     for i in 32 {
-        out_key[i] = priv_oct.buf[i];
+        out_key[i] = kb[i];
     }
     committed = true;
     return true;
 }
 
 inline fn pki_check_optional_tail(pki_seq: core::ByteCursor&) -> bool {
-    if pki_seq.cursor_len() > 0 && pki_seq.buf[0] == 0xA0 {
+    if pki_seq.buf.len > 0 && pki_seq.buf[0] == 0xA0 {
         var attrs = core::cursor_from(pki_seq.buf[..0]);
         guard tls::get_asn1_element(pki_seq, 0xA0, attrs) else { return false; }
     }
-    if pki_seq.cursor_len() > 0 && pki_seq.buf[0] == 0x81 {
+    if pki_seq.buf.len > 0 && pki_seq.buf[0] == 0x81 {
         var pub_im = core::cursor_from(pki_seq.buf[..0]);
-        guard tls::get_asn1_element(pki_seq, 0x81, pub_im)
-            && tls::validate_asn1_bit_string(pub_im.buf)
-            && pub_im.buf[0] == 0 else {
-            return false;
-        }
+        guard tls::get_asn1_element(pki_seq, 0x81, pub_im) else { return false; }
+        let pb = pub_im.buf;
+        guard pb.len >= 1 && tls::validate_asn1_bit_string(pb) && pb[0] == 0 else { return false; }
     }
-    return pki_seq.cursor_len() == 0;
+    return pki_seq.buf.len == 0;
 }
 
 inline fn pkcs8_extract_ed25519(
@@ -415,13 +412,13 @@ inline fn pkcs8_extract_ed25519(
 ) -> bool {
     guard alg_seq.cursor_len() == 0 else { return false; }
     var curve_key = core::cursor_from(priv_oct.buf[..0]);
-    guard tls::get_asn1_element(priv_oct, rfc::ASN1_TAG_OCTET_STRING, curve_key)
-        && priv_oct.cursor_len() == 0
-        && curve_key.buf.len == 32 else {
+    guard tls::get_asn1_element(priv_oct, rfc::ASN1_TAG_OCTET_STRING, curve_key) && priv_oct.buf.len == 0 else {
         return false;
     }
+    let kb = curve_key.buf;
+    guard kb.len == 32 else { return false; }
     for i in 32 {
-        out_key[i] = curve_key.buf[i];
+        out_key[i] = kb[i];
     }
     return true;
 }
@@ -498,26 +495,25 @@ fn parse_pkcs8_private_key_der(der: const u8[:], out_key: u8[32]&) -> tls::Priva
 fn extract_asn1_positive_int(c: core::ByteCursor&) -> const u8[:], bool {
     var val = core::cursor_from(c.buf[..0]);
     guard tls::get_asn1_element(c, rfc::ASN1_TAG_INTEGER, val) else { return "", false; }
-    guard tls::validate_asn1_integer(val.buf, false) && (val.buf[0] & 0x80) == 0 else { return "", false; }
-    if val.buf[0] == 0x00 {
-        guard val.buf.len > 1 else { return "", false; }
-        return val.buf[1..], true;
+    let v = val.buf;
+    guard v.len >= 1 && tls::validate_asn1_integer(v, false) && (v[0] & 0x80) == 0 else { return "", false; }
+    if v[0] == 0x00 {
+        guard v.len > 1 else { return "", false; }
+        return v[1..], true;
     }
-    return val.buf, true;
+    return v, true;
 }
 
 fn validate_rsa_crt_tail(seq: core::ByteCursor&, mod_len: i64) -> bool {
     let p, ok_p = extract_asn1_positive_int(seq);
     let q, ok_q = extract_asn1_positive_int(seq);
-    guard ok_p && ok_q && p.len <= mod_len && q.len <= mod_len else { return false; }
-    let p_lsb = p[core::sub_sat_i64(p.len, 1)];
-    let q_lsb = q[core::sub_sat_i64(q.len, 1)];
-    guard (p_lsb & 1) == 1 && (q_lsb & 1) == 1 else { return false; }
+    guard ok_p && ok_q && p.len > 0 && q.len > 0 && p.len <= mod_len && q.len <= mod_len else { return false; }
+    guard (p[p.len - 1] & 1) == 1 && (q[q.len - 1] & 1) == 1 else { return false; }
     for _ in 3 {
         let crt_comp, ok_c = extract_asn1_positive_int(seq);
         guard ok_c && crt_comp.len <= mod_len else { return false; }
     }
-    return seq.cursor_len() == 0;
+    return seq.buf.len == 0;
 }
 
 // Parses a DER PKCS#1 two-prime RSAPrivateKey sequence (2048..4096 bits) into `(n, e, d)` slices.
@@ -538,12 +534,11 @@ fn parse_rsa_pkcs1_private_key_der(der: const u8[:]) -> const u8[:], const u8[:]
     let n_be, ok_n = extract_asn1_positive_int(seq);
     let e_be, ok_e = extract_asn1_positive_int(seq);
     let d_be, ok_d = extract_asn1_positive_int(seq);
-    guard ok_n && ok_e && ok_d else { return "", "", "", false; }
-    let d_lsb = d_be[core::sub_sat_i64(d_be.len, 1)];
+    guard ok_n && ok_e && ok_d && d_be.len > 0 else { return "", "", "", false; }
     guard n_be.len >= MIN_RSA_MODULUS_BYTES && n_be.len <= 512 &&
         (n_be.len > MIN_RSA_MODULUS_BYTES || (n_be[0] & 0x80) != 0) &&
         core::is_valid_rsa_public_exponent(e_be, n_be) &&
-        d_be.len <= n_be.len && (d_lsb & 1) == 1 else {
+        d_be.len <= n_be.len && (d_be[d_be.len - 1] & 1) == 1 else {
         return "", "", "", false;
     }
     guard validate_rsa_crt_tail(seq, n_be.len) else { return "", "", "", false; }

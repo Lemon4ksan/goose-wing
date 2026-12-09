@@ -219,7 +219,7 @@ checkfree fn decode_connection_close_frame(
     }
     let err, ok_err = rfc::decode_varint_cursor(src, idx);
     guard ok_err else { return quic::QuicFrame { .. }, false; }
-    var trigger_type: u64 = 0;
+    var trigger_type = 0 as u64;
     if ftype == rfc::QUIC_FRAME_CONNECTION_CLOSE {
         let trg, ok_trg = rfc::decode_varint_cursor(src, idx);
         guard ok_trg else { return quic::QuicFrame { .. }, false; }
@@ -307,7 +307,7 @@ checkfree inline fn is_nat_discovery_frame_type(ftype: u64) -> bool {
         || (ftype >= rfc::QUIC_FRAME_ADD_ADDRESS_V4 && ftype <= rfc::QUIC_FRAME_REMOVE_ADDRESS);
 }
 
-checkfree inline fn nat_discovery_frame_spec(ftype: u64) -> quic::QuicFrameType, i64, bool {
+checkfree fn nat_discovery_frame_spec(ftype: u64) -> quic::QuicFrameType, i64, bool {
     if ftype == rfc::QUIC_FRAME_OBSERVED_ADDRESS_V4 {
         return quic::QuicFrameType.ObservedAddress, 4, true;
     }

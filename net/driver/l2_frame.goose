@@ -39,15 +39,18 @@ struct L2ParsedUdpFrame {
 
 fn sum_be16_slice(acc_in: u64, data: const u8[:]) -> u64 {
     var acc = acc_in;
-    var idx: i64 = 0;
-    while core::add_sat_i64(idx, 2) <= data.len {
-        let hi = core::shl_sat_u64(data[idx], 8);
-        let lo: u64 = data[core::add_sat_i64(idx, 1)];
-        acc = core::add_sat_u64(acc, hi | lo);
-        idx = core::add_sat_i64(idx, 2);
+    let pairs = data.len >> 1;
+    for pair in pairs {
+        let idx = pair << 1;
+        let next = idx | 1;
+        guard idx >= 0 && next >= 0 && idx < data.len && next < data.len else { break; }
+        let hi: u64 = (data[idx] as u64) << 8;
+        let lo: u64 = data[next];
+        acc += hi | lo;
     }
-    if idx < data.len {
-        acc = core::add_sat_u64(acc, core::shl_sat_u64(data[idx], 8));
+    let tail_idx = pairs << 1;
+    if tail_idx >= 0 && tail_idx < data.len {
+        acc += (data[tail_idx] as u64) << 8;
     }
     return acc;
 }
@@ -63,19 +66,16 @@ fn calc_udp_pseudo_acc(
     dst:     const L2UdpEndpoint&,
     udp_len: u16,
 ) -> u64 {
-    var acc: u64 = 0;
     if src.is_ipv6 {
-        acc = sum_be16_slice(acc, src.ip[..16]);
-        acc = sum_be16_slice(acc, dst.ip[..16]);
-        acc = core::add_sat_u64(acc, udp_len);
-        acc = core::add_sat_u64(acc, IP_PROTO_UDP);
-    } else {
-        acc = sum_be16_slice(acc, src.ip[..4]);
-        acc = sum_be16_slice(acc, dst.ip[..4]);
-        acc = core::add_sat_u64(acc, IP_PROTO_UDP);
-        acc = core::add_sat_u64(acc, udp_len);
+        let s1 = sum_be16_slice(0, src.ip[..16]);
+        let s2 = sum_be16_slice(s1, dst.ip[..16]);
+        let s3 = core::add_sat_u64(s2, udp_len);
+        return core::add_sat_u64(s3, IP_PROTO_UDP);
     }
-    return acc;
+    let s1 = sum_be16_slice(0, src.ip[..4]);
+    let s2 = sum_be16_slice(s1, dst.ip[..4]);
+    let s3 = core::add_sat_u64(s2, IP_PROTO_UDP);
+    return core::add_sat_u64(s3, udp_len);
 }
 
 fn verify_udp_segment_checksum(
@@ -105,7 +105,9 @@ fn decode_udp_transport_tail(
     is_ipv6: bool,
     out_pkt: L2ParsedUdpFrame&,
 ) -> bool {
-    guard core::add_sat_i64(l4_off, UDP_HDR_LEN) <= ip_end && ip_end <= frame.len else {
+    guard l4_off >= 0 && l4_off <= ip_end &&
+          core::add_sat_i64(l4_off, UDP_HDR_LEN) <= ip_end &&
+          ip_end <= frame.len else {
         return false;
     }
     var cur = core::cursor_from(frame[l4_off..ip_end]);
@@ -117,7 +119,7 @@ fn decode_udp_transport_tail(
         return false;
     }
     let udp_end = core::add_sat_i64(l4_off, udp_len);
-    guard udp_end <= ip_end else { return false; }
+    guard l4_off >= 0 && l4_off <= udp_end && udp_end <= ip_end && udp_end <= frame.len else { return false; }
     out_pkt.src.is_ipv6 = is_ipv6;
     out_pkt.dst.is_ipv6 = is_ipv6;
     out_pkt.src.port = sport;
@@ -159,14 +161,15 @@ fn decode_ipv4_udp_body(frame: const u8[:], out_pkt: L2ParsedUdpFrame&) -> bool 
     guard (flags_frag & IPV4_FRAG_MASK) == 0 else { return false; }
     let ip_end = core::add_sat_i64(ETH_HDR_LEN, total_len);
     let l4_off = core::add_sat_i64(ETH_HDR_LEN, ihl_bytes);
-    guard l4_off <= ip_end && ip_end <= frame.len else { return false; }
+    guard ETH_HDR_LEN <= l4_off && l4_off <= ip_end && ip_end <= frame.len && l4_off <= frame.len else {
+        return false;
+    }
     guard fold_internet_checksum(sum_be16_slice(0, frame[ETH_HDR_LEN..l4_off])) == 0 else {
         return false;
     }
-    for i in 4 {
-        out_pkt.src.ip[i] = src_ip[i];
-        out_pkt.dst.ip[i] = dst_ip[i];
-    }
+    guard src_ip.len >= 4 && dst_ip.len >= 4 else { return false; }
+    out_pkt.src.ip[..4].copy_from(src_ip[..4]);
+    out_pkt.dst.ip[..4].copy_from(dst_ip[..4]);
     return decode_udp_transport_tail(frame, l4_off, ip_end, false, out_pkt);
 }
 
@@ -191,10 +194,9 @@ fn decode_ipv6_udp_body(frame: const u8[:], out_pkt: L2ParsedUdpFrame&) -> bool 
     let l4_off = core::add_sat_i64(ETH_HDR_LEN, IPV6_HDR_LEN);
     let ip_end = core::add_sat_i64(l4_off, plen);
     guard ip_end <= frame.len else { return false; }
-    for i in 16 {
-        out_pkt.src.ip[i] = src_ip[i];
-        out_pkt.dst.ip[i] = dst_ip[i];
-    }
+    guard src_ip.len >= 16 && dst_ip.len >= 16 else { return false; }
+    out_pkt.src.ip[..16].copy_from(src_ip[..16]);
+    out_pkt.dst.ip[..16].copy_from(dst_ip[..16]);
     return decode_udp_transport_tail(frame, l4_off, ip_end, true, out_pkt);
 }
 
@@ -206,18 +208,19 @@ fn decode_ipv6_udp_body(frame: const u8[:], out_pkt: L2ParsedUdpFrame&) -> bool 
 //   returns: parsed (payload_offset = 42, payload_len = 9), ok = true
 fn decode_l2_udp_frame(frame: const u8[:]) -> L2ParsedUdpFrame, bool {
     var out_pkt = L2ParsedUdpFrame { .. };
-    guard frame.len >= core::add_sat_i64(ETH_HDR_LEN, core::add_sat_i64(IPV4_MIN_HDR_LEN, UDP_HDR_LEN)) else {
+    guard frame.len >= core::add_sat_i64(ETH_HDR_LEN, core::add_sat_i64(IPV4_MIN_HDR_LEN, UDP_HDR_LEN)) &&
+          ETH_HDR_LEN <= frame.len else {
         return L2ParsedUdpFrame { .. }, false;
     }
     var cur = core::cursor_from(frame[..ETH_HDR_LEN]);
     let dmac, ok_dm = core::read_bytes(cur, 6);
     let smac, ok_sm = core::read_bytes(cur, 6);
     let ethertype, ok_et = core::read_u16(cur);
-    guard ok_dm && ok_sm && ok_et else { return L2ParsedUdpFrame { .. }, false; }
-    for i in 6 {
-        out_pkt.dst.mac[i] = dmac[i];
-        out_pkt.src.mac[i] = smac[i];
+    guard ok_dm && ok_sm && ok_et && dmac.len >= 6 && smac.len >= 6 else {
+        return L2ParsedUdpFrame { .. }, false;
     }
+    out_pkt.dst.mac[..6].copy_from(dmac[..6]);
+    out_pkt.src.mac[..6].copy_from(smac[..6]);
     if ethertype == ETH_TYPE_IPV4 {
         guard decode_ipv4_udp_body(frame, out_pkt) else {
             return L2ParsedUdpFrame { .. }, false;

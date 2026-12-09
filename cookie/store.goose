@@ -106,14 +106,7 @@ struct WriteBackBatcher {
 
 // Constructs a WriteBackBatcher initialized at now_ms.
 fn new_write_back_batcher(now_ms: i64 = 0) -> WriteBackBatcher {
-    return WriteBackBatcher {
-        max_batch_size:      cookie_internal::K_COMMIT_AFTER_BATCH_SIZE,
-        commit_interval_ms:  cookie_internal::K_COMMIT_INTERVAL_MS,
-        last_commit_ms:      now_ms,
-        total_committed_ops: 0,
-        total_coalesced_ops: 0,
-        ops:                 [],
-    };
+    return WriteBackBatcher { last_commit_ms: now_ms, .. };
 }
 
 fn wing_cookie_internal::queue_store_mutation(
@@ -121,15 +114,13 @@ fn wing_cookie_internal::queue_store_mutation(
     operation_type: cookie::StoreOpType,
     cookie_val:     const cookie::CanonicalCookie&,
 ) -> bool {
-    for op_idx in batcher.ops.len {
-        if cookie_internal::are_cookies_store_identical(batcher.ops[op_idx].cookie, cookie_val)
-            && cookie_internal::coalesce_store_mutation(batcher, op_idx, operation_type, cookie_val) {
-            return true;
+    for &op, op_idx in batcher.ops {
+        if cookie_internal::are_cookies_store_identical(op.cookie, cookie_val) {
+            return cookie_internal::coalesce_store_mutation(batcher, op_idx, operation_type, cookie_val);
         }
     }
 
-    var pending = cookie::PendingStoreOp { op_type: operation_type, cookie: cookie_val };
-    return batcher.ops.try_push(pending);
+    return batcher.ops.try_push(cookie::PendingStoreOp { op_type: operation_type, cookie: cookie_val });
 }
 
 // Enqueues a cookie insert or update into batcher, coalescing duplicate keys.
@@ -266,19 +257,14 @@ inline fn wing_cookie_internal::has_netscape_ctl(s: const u8[:]) -> bool {
     return false;
 }
 
-inline fn wing_cookie_internal::has_unsafe_netscape_cookie_ctl(
-    cookie_val: const cookie::CanonicalCookie&,
-) -> bool {
+inline fn wing_cookie_internal::has_unsafe_netscape_cookie_ctl(cookie_val: const cookie::CanonicalCookie&) -> bool {
     return cookie_internal::has_netscape_ctl(cookie_val.domain[..])
         || cookie_internal::has_netscape_ctl(cookie_val.path[..])
         || cookie_internal::has_netscape_ctl(cookie_val.name[..])
         || cookie_internal::has_netscape_ctl(cookie_val.value[..]);
 }
 
-fn wing_cookie_internal::try_append_netscape_scope<B>(
-    cookie_val: const cookie::CanonicalCookie&,
-    out:        B&,
-) -> bool {
+fn wing_cookie_internal::try_append_netscape_scope<B>(cookie_val: const cookie::CanonicalCookie&, out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
@@ -298,21 +284,18 @@ fn wing_cookie_internal::try_append_netscape_scope<B>(
     return true;
 }
 
-fn wing_cookie_internal::try_append_netscape_cookie_line<B>(
-    cookie_val: const cookie::CanonicalCookie&,
-    out:        B&,
-) -> bool {
+fn wing_cookie_internal::try_append_netscape_cookie_line<B>(c: const cookie::CanonicalCookie&, out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
 
-    let expires_sec: i64 = if cookie_val.persistent { cookie_val.expires_utc / 1000000 } else { 0 };
-    guard cookie_internal::try_append_netscape_scope(cookie_val, out)
+    let expires_sec: i64 = if c.persistent { c.expires_utc / 1000000 } else { 0 };
+    guard cookie_internal::try_append_netscape_scope(c, out)
         && cookie_internal::try_append_i64_dec(expires_sec, out)
         && out.try_push('\t')
-        && out.try_append(cookie_val.name[..])
+        && out.try_append(c.name[..])
         && out.try_push('\t')
-        && out.try_append(cookie_val.value[..])
+        && out.try_append(c.value[..])
         && out.try_push('\n') else {
         return false;
     }
@@ -343,26 +326,6 @@ fn export_netscape<B>(jar: const CanonicalCookieJar&, out: B&) -> bool {
     return true;
 }
 
-inline fn wing_cookie_internal::is_netscape_eol(b: u8) -> bool {
-    return b == '\n' || b == '\r';
-}
-
-// Finds the exclusive line end and the start of the following line after EOL bytes.
-//
-// Example:
-//   content = "a\r\nb", start = 0 -> returns: line_end = 1, next_start = 3
-fn wing_cookie_internal::find_netscape_line_range(content: const u8[:], start: i64) -> i64, i64 {
-    var line_end = start;
-    while line_end < content.len && !cookie_internal::is_netscape_eol(content[line_end]) {
-        line_end = core::add_sat_i64(line_end, 1);
-    }
-    var next_start = line_end;
-    while next_start < content.len && cookie_internal::is_netscape_eol(content[next_start]) {
-        next_start = core::add_sat_i64(next_start, 1);
-    }
-    return line_end, next_start;
-}
-
 inline fn wing_cookie_internal::try_import_netscape_cookie(
     jar:      cookie::CanonicalCookieJar&,
     raw_line: const u8[:],
@@ -374,24 +337,52 @@ inline fn wing_cookie_internal::try_import_netscape_cookie(
     return jar.set_canonical_cookie(parsed_cookie, src_opts, now_us);
 }
 
+// Extracts the next non-empty line slice from Netscape cookies.txt, skipping leading CR/LF bytes.
+// Advances `pos` past the returned line; leaves `pos` unchanged and returns false at EOF.
+//
+// Example:
+//   content = "\n# comment\r\n", pos = 0
+//   returns: "# comment", ok = true, pos = 10
+fn wing_cookie_internal::next_netscape_line(content: const u8[:], pos: i64&) -> const u8[:], bool {
+    let start_pos = pos;
+    guard start_pos >= 0 && start_pos < content.len else { return "", false; }
+    let skip = core::find_not_byteset(content[start_pos..], "\r\n");
+    guard skip >= 0 else { return "", false; }
+    let line_start = start_pos + skip;
+    guard line_start >= 0 && line_start < content.len else { return "", false; }
+    let eol_rel = core::find_byteset(content[line_start..], "\r\n");
+    let line_end = if eol_rel >= 0 { line_start + eol_rel } else { content.len };
+    guard line_end >= line_start && line_end <= content.len else { return "", false; }
+    pos = line_end;
+    return content[line_start..line_end], true;
+}
+
+// Imports the next Netscape cookie line at `pos`, incrementing `imported_count` on insert.
+// Advances `pos` past the processed line; returns false and leaves `pos` unchanged at EOF.
+//
+// Example:
+//   content = "example.com\tFALSE\t/\tFALSE\t0\ta\t1\n", pos = 0 -> returns: true, pos = 34
+fn wing_cookie_internal::import_netscape_step(
+    jar:            cookie::CanonicalCookieJar&,
+    content:        const u8[:],
+    pos:            i64&,
+    now_us:         i64,
+    imported_count: i64&,
+) -> bool {
+    let line, has_line = cookie_internal::next_netscape_line(content, pos);
+    guard has_line else { return false; }
+    if cookie_internal::try_import_netscape_cookie(jar, line, now_us) {
+        imported_count += 1;
+    }
+    return true;
+}
+
 // Imports cookies from Netscape cookies.txt format into CanonicalCookieJar.
 fn import_netscape(jar: CanonicalCookieJar&, content: const u8[:], now_us: i64) -> i64 {
-    guard content.len > 0 else { return 0; }
-
     var imported_count: i64 = 0;
-    var line_start:     i64 = 0;
-
-    while line_start < content.len {
-        guard imported_count < cookie_internal::K_MAX_COOKIES else { break; }
-
-        let line_end, next_start = cookie_internal::find_netscape_line_range(content, line_start);
-        if cookie_internal::try_import_netscape_cookie(jar, content[line_start..line_end], now_us) {
-            imported_count = core::add_sat_i64(imported_count, 1);
-        }
-
-        line_start = next_start;
-    }
-
+    var pos:            i64 = 0;
+    while imported_count < cookie_internal::K_MAX_COOKIES
+        && cookie_internal::import_netscape_step(jar, content, pos, now_us, imported_count) {}
     return imported_count;
 }
 
@@ -404,8 +395,7 @@ fn import_netscape(jar: CanonicalCookieJar&, content: const u8[:], now_us: i64) 
 fn try_parse_netscape_cookie_line(raw_line: const u8[:]) -> CanonicalCookie, bool {
     var result = CanonicalCookie { .. };
     var line = raw_line;
-    guard line.len > 0 else { return result, false; }
-    if cookie_internal::has_prohibited_ctl(line) { return result, false; }
+    guard line.len > 0 && !cookie_internal::has_prohibited_ctl(line) else { return result, false; }
 
     var is_httponly = false;
     let stripped, has_http_only = line.strip_prefix("#HttpOnly_");
@@ -415,30 +405,23 @@ fn try_parse_netscape_cookie_line(raw_line: const u8[:]) -> CanonicalCookie, boo
     }
     guard line.len > 0 && line[0] != '#' else { return result, false; }
 
-    var tab_positions: i64[..8] = [];
-    for char_idx in line.len {
-        if line[char_idx] == '\t' {
-            guard tab_positions.try_push(char_idx) else { return result, false; }
-        }
-    }
-    guard tab_positions.len >= 6 else { return result, false; }
+    let d_part, r1, ok0 = line.split_once_byte('\t');
+    let subdom_part, r2, ok1 = r1.split_once_byte('\t');
+    let p_part, r3, ok2 = r2.split_once_byte('\t');
+    let sec_part, r4, ok3 = r3.split_once_byte('\t');
+    let exp_part, r5, ok4 = r4.split_once_byte('\t');
+    let n_part, v_part, ok5 = r5.split_once_byte('\t');
+    guard ok0 && ok1 && ok2 && ok3 && ok4 && ok5 else { return result, false; }
 
-    let d_part = line[..tab_positions[0]];
-    let subdom_part = line[core::add_sat_i64(tab_positions[0], 1)..tab_positions[1]];
-    let p_part = line[core::add_sat_i64(tab_positions[1], 1)..tab_positions[2]];
-    let sec_part = line[core::add_sat_i64(tab_positions[2], 1)..tab_positions[3]];
-    let exp_part = line[core::add_sat_i64(tab_positions[3], 1)..tab_positions[4]];
-    let n_part = line[core::add_sat_i64(tab_positions[4], 1)..tab_positions[5]];
-    let v_part = line[core::add_sat_i64(tab_positions[5], 1)..];
-
-    let clean_dom = if d_part.len > 0 && d_part[0] == '.' { d_part[1..] } else { d_part };
+    let clean_dom, _ = d_part.strip_prefix(".");
     guard clean_dom.len > 0 && clean_dom[0] != '.' && cookie_internal::is_valid_domain_attr(clean_dom) else {
         return result, false;
     }
-    guard cookie_internal::is_valid_cookie_name(n_part) && cookie_internal::is_valid_cookie_val(v_part) else {
-        return result, false;
-    }
-    guard core::add_sat_i64(n_part.len, v_part.len) <= cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN else {
+    guard n_part.len <= cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN
+        && v_part.len <= cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN
+        && n_part.len + v_part.len <= cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN
+        && cookie_internal::is_valid_cookie_name(n_part)
+        && cookie_internal::is_valid_cookie_val(v_part) else {
         return result, false;
     }
 
@@ -454,11 +437,7 @@ fn try_parse_netscape_cookie_line(raw_line: const u8[:]) -> CanonicalCookie, boo
     );
     core::make_ascii_lowercase(result.domain[..]);
 
-    let psl_check_dom = if result.domain.len > 0 && result.domain[0] == '.' {
-        result.domain[1..]
-    } else {
-        result.domain[..]
-    };
+    let psl_check_dom, _ = result.domain[..].strip_prefix(".");
     if !result.host_only && is_public_suffix_domain(psl_check_dom) {
         return CanonicalCookie { .. }, false;
     }
@@ -563,6 +542,14 @@ fn export_json<B>(jar: const CanonicalCookieJar&, out: B&) -> bool {
     return true;
 }
 
+fn wing_cookie_internal::is_importable_json_cookie(c: const cookie::CanonicalCookie&, read_ok: bool) -> bool {
+    guard read_ok && (c.name.len > 0 || c.value.len > 0) else { return false; }
+    guard c.value.len == 0 || c.encrypted_value.len == 0 else { return false; }
+    return !cookie_internal::has_prohibited_ctl(c.name[..])
+        && !cookie_internal::has_prohibited_ctl(c.value[..])
+        && !cookie_internal::has_prohibited_ctl(c.path[..]);
+}
+
 // Imports cookies from structured Chromium V24 JSON into CanonicalCookieJar.
 fn import_json(jar: CanonicalCookieJar&, json_text: const u8[:], now_us: i64) -> i64 {
     guard json_text.len > 0 else { return 0; }
@@ -573,17 +560,10 @@ fn import_json(jar: CanonicalCookieJar&, json_text: const u8[:], now_us: i64) ->
         guard imported_count < cookie_internal::K_MAX_COOKIES else { return imported_count; }
         var parsed_cookie = CanonicalCookie { .. };
         let read_ok = cookie_internal::read_canonical_cookie_json_object(json_reader, parsed_cookie);
-
-        let has_ctl = cookie_internal::has_prohibited_ctl(parsed_cookie.name[..])
-            || cookie_internal::has_prohibited_ctl(parsed_cookie.value[..])
-            || cookie_internal::has_prohibited_ctl(parsed_cookie.path[..]);
-        let has_payload = parsed_cookie.name.len > 0 || parsed_cookie.value.len > 0;
-        let both_encrypted_and_plain = parsed_cookie.value.len > 0 && parsed_cookie.encrypted_value.len > 0;
-
-        let is_valid = read_ok && !has_ctl && has_payload && !both_encrypted_and_plain;
         let src_opts = SourceOptions { is_http_api: true, url_is_secure: parsed_cookie.secure };
-        if is_valid && jar.set_canonical_cookie(parsed_cookie, src_opts, now_us) {
-            imported_count = core::add_sat_i64(imported_count, 1);
+        if cookie_internal::is_importable_json_cookie(parsed_cookie, read_ok)
+            && jar.set_canonical_cookie(parsed_cookie, src_opts, now_us) {
+            imported_count += 1;
         }
     };
 
@@ -603,10 +583,9 @@ fn wing_cookie_internal::same_site_sqlite_code(same_site: cookie::SameSite) -> i
 
 fn wing_cookie_internal::source_scheme_sqlite_code(scheme: cookie::SourceScheme) -> i64 {
     return match scheme {
-        Unset => 0,
         NonSecure => 1,
         Secure => 2,
-        Unknown => 0,
+        _ => 0,
     };
 }
 
@@ -616,10 +595,7 @@ inline fn wing_cookie_internal::try_append_i64_dec<B>(val: i64, out: B&) -> bool
     return out.try_append(num_buf[..]);
 }
 
-fn wing_cookie_internal::append_sqlite_insert_tail<B>(
-    cookie_val: const cookie::CanonicalCookie&,
-    out:        B&,
-) -> bool {
+fn wing_cookie_internal::append_sqlite_insert_tail<B>(cookie_val: const cookie::CanonicalCookie&, out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
@@ -692,10 +668,7 @@ fn wing_cookie_internal::append_sql_escaped_string<B>(sql_str: const u8[:], out:
     return true;
 }
 
-fn wing_cookie_internal::append_sqlite_host_key<B>(
-    cookie_val: const cookie::CanonicalCookie&,
-    out:        B&,
-) -> bool {
+fn wing_cookie_internal::append_sqlite_host_key<B>(cookie_val: const cookie::CanonicalCookie&, out: B&) -> bool {
     guard !cookie_val.domain[..].contains_byte(0) else { return false; }
     let saved_len = out.len;
     var committed = false;
@@ -718,32 +691,26 @@ fn wing_cookie_internal::coalesce_store_mutation(
     operation_type: cookie::StoreOpType,
     cookie_val:     const cookie::CanonicalCookie&,
 ) -> bool {
+    guard op_idx >= 0 && op_idx < batcher.ops.len else { return false; }
     let existing_op = batcher.ops[op_idx].op_type;
-    if existing_op == cookie::StoreOpType.InsertOrUpdate && operation_type == cookie::StoreOpType.InsertOrUpdate {
-        let orig_creation = batcher.ops[op_idx].cookie.creation_utc;
-        let orig_seq = batcher.ops[op_idx].cookie.creation_seq;
-        batcher.ops[op_idx].cookie = cookie_val;
-        batcher.ops[op_idx].cookie.creation_utc = orig_creation;
-        batcher.ops[op_idx].cookie.creation_seq = orig_seq;
+    if operation_type == cookie::StoreOpType.Delete {
+        if existing_op == cookie::StoreOpType.InsertOrUpdate {
+            cookie_internal::remove_ordered_at(batcher.ops, op_idx);
+        }
         batcher.total_coalesced_ops = core::add_sat_i64(batcher.total_coalesced_ops, 1);
         return true;
     }
-    if existing_op == cookie::StoreOpType.InsertOrUpdate && operation_type == cookie::StoreOpType.Delete {
-        remove_at(batcher.ops, op_idx);
-        batcher.total_coalesced_ops = core::add_sat_i64(batcher.total_coalesced_ops, 1);
-        return true;
+    let slot .= batcher.ops[op_idx];
+    let orig_creation = slot.cookie.creation_utc;
+    let orig_seq = slot.cookie.creation_seq;
+    slot.cookie = cookie_val;
+    if existing_op == cookie::StoreOpType.InsertOrUpdate {
+        slot.cookie.creation_utc = orig_creation;
+        slot.cookie.creation_seq = orig_seq;
     }
-    if existing_op == cookie::StoreOpType.Delete && operation_type == cookie::StoreOpType.InsertOrUpdate {
-        batcher.ops[op_idx].op_type = cookie::StoreOpType.InsertOrUpdate;
-        batcher.ops[op_idx].cookie = cookie_val;
-        batcher.total_coalesced_ops = core::add_sat_i64(batcher.total_coalesced_ops, 1);
-        return true;
-    }
-    if existing_op == cookie::StoreOpType.Delete && operation_type == cookie::StoreOpType.Delete {
-        batcher.total_coalesced_ops = core::add_sat_i64(batcher.total_coalesced_ops, 1);
-        return true;
-    }
-    return false;
+    slot.op_type = cookie::StoreOpType.InsertOrUpdate;
+    batcher.total_coalesced_ops = core::add_sat_i64(batcher.total_coalesced_ops, 1);
+    return true;
 }
 
 fn wing_cookie_internal::are_cookies_store_identical(
@@ -775,10 +742,7 @@ inline fn wing_cookie_internal::push_server_cookie(
     return true;
 }
 
-inline fn wing_cookie_internal::push_server_cookie<C>(
-    out: C&,
-    c:   const cookie::CanonicalCookie&,
-) -> bool {
+inline fn wing_cookie_internal::push_server_cookie<C>(out: C&, c: const cookie::CanonicalCookie&) -> bool {
     return out.try_push(c);
 }
 
@@ -801,11 +765,10 @@ fn wing_cookie_internal::parse_single_server_cookie_pair<C>(
     guard has_eq else { return true; }
     let cookie_name = lhs.trim_lws();
     let cookie_val = rhs.trim_lws();
-    guard cookie_name.len > 0 else { return true; }
-    if core::add_sat_i64(cookie_name.len, cookie_val.len) > cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN {
-        return true;
-    }
-    guard cookie_internal::is_valid_cookie_name(cookie_name)
+    guard cookie_name.len > 0 && cookie_name.len <= cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN
+        && cookie_val.len <= cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN
+        && cookie_name.len + cookie_val.len <= cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN
+        && cookie_internal::is_valid_cookie_name(cookie_name)
         && cookie_internal::is_valid_cookie_val(cookie_val) else {
         return true;
     }
@@ -854,16 +817,97 @@ fn wing_cookie_internal::populate_netscape_cookie_fields(
     }
 }
 
-fn wing_cookie_internal::read_canonical_cookie_json_object(
+fn wing_cookie_internal::peek_json_byte(r: json::Reader&) -> u8 {
+    let cur = r.pos;
+    guard cur >= 0 && cur < r.text.len else {
+        r.pos = r.text.len;
+        return 0;
+    }
+    let skip = core::find_not_byteset(r.text[cur..], " \t\r\n");
+    let pos = if skip >= 0 { core::add_sat_i64(cur, skip) } else { r.text.len };
+    guard pos >= 0 && pos < r.text.len else {
+        r.pos = r.text.len;
+        return 0;
+    }
+    let ch = r.text[pos];
+    r.pos = pos;
+    return ch;
+}
+
+fn wing_cookie_internal::open_json_object(r: json::Reader&) -> bool {
+    guard cookie_internal::peek_json_byte(r) == '{' else {
+        json::fail(r, "expected '{'");
+        return false;
+    }
+    r.pos += 1;
+    if cookie_internal::peek_json_byte(r) == '}' { r.pos += 1; return false; }
+    return true;
+}
+
+fn wing_cookie_internal::next_json_object_sep(r: json::Reader&) -> bool {
+    let sep = cookie_internal::peek_json_byte(r);
+    if sep == ',' { r.pos += 1; return true; }
+    if sep == '}' { r.pos += 1; } else { json::fail(r, "expected ',' or '}'"); }
+    return false;
+}
+
+fn wing_cookie_internal::read_json_member_key_span(r: json::Reader&) -> i64, i64, bool {
+    guard cookie_internal::peek_json_byte(r) == '"' else {
+        json::fail(r, "expected a key");
+        return 0, 0, false;
+    }
+    let start = r.pos + 1;
+    let end, escaped = json::scan_string(r.text, start);
+    guard start >= 0 && end >= start && end <= r.text.len else {
+        json::fail(r, "bad string");
+        return 0, 0, false;
+    }
+    if escaped && !json::valid_escapes(r.text, start, end) {
+        json::fail(r, "bad string");
+        return 0, 0, false;
+    }
+    r.pos = end + 1;
+    guard cookie_internal::peek_json_byte(r) == ':' else {
+        json::fail(r, "expected ':'");
+        return 0, 0, false;
+    }
+    r.pos += 1;
+    return start, end, true;
+}
+
+fn wing_cookie_internal::read_json_object_step(
     json_reader:   json::Reader&,
     parsed_cookie: cookie::CanonicalCookie&,
+    enum_scratch:  u8[..256]&,
+    ok:            bool&,
 ) -> bool {
-    var enum_scratch: u8[..256] = [];
+    let start, end, key_ok = cookie_internal::read_json_member_key_span(json_reader);
+    guard key_ok && start >= 0 && end >= start && end <= json_reader.text.len else {
+        return false;
+    }
+    cookie_internal::read_json_cookie_member(
+        json_reader, json_reader.text[start..end], parsed_cookie, enum_scratch, ok,
+    );
+    return cookie_internal::next_json_object_sep(json_reader);
+}
+
+fn wing_cookie_internal::read_json_object_body(
+    json_reader:   json::Reader&,
+    parsed_cookie: cookie::CanonicalCookie&,
+    enum_scratch:  u8[..256]&,
+) -> bool {
     var ok = true;
-    json::each_member(json_reader) { key =>
-        cookie_internal::read_json_cookie_member(json_reader, key, parsed_cookie, enum_scratch, ok);
-    };
+    while cookie_internal::read_json_object_step(json_reader, parsed_cookie, enum_scratch, ok) {}
     return ok;
+}
+
+fn wing_cookie_internal::read_canonical_cookie_json_object(r: json::Reader&, c: cookie::CanonicalCookie&) -> bool {
+    guard cookie_internal::open_json_object(r) else {
+        return r.error.len == 0;
+    }
+    var enum_scratch: u8[..256] = [];
+    let ok = cookie_internal::read_json_object_body(r, c, enum_scratch);
+    return ok && r.error.len == 0;
 }
 
 fn wing_cookie_internal::read_json_cookie_string_member(
@@ -955,6 +999,6 @@ fn wing_cookie_internal::read_json_cookie_member(
         return;
     }
     if !cookie_internal::read_json_cookie_scalar_member(json_reader, key, cookie_ref) {
-        json::skip(json_reader);
+        json::skip_value(json_reader);
     }
 }

@@ -60,7 +60,7 @@ fn parse_introspection_response(raw_json: const u8[:]) -> IntrospectionResponse,
     var seen_mask: u32                                = 0;
     var seen_ext:  auth_internal::SeenHeaderKey[..32] = [];
     var had_err = false;
-    json::each_member(reader) { key =>
+    auth_internal::each_json_member(reader) { key =>
         auth_internal::parse_introspection_field(key, reader, resp, seen_mask, seen_ext, had_err);
     };
 

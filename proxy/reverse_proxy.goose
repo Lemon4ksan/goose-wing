@@ -689,8 +689,9 @@ struct StreamRing {
 
 // Vends unread slice directly from the streaming ring buffer (Invariant 10).
 fn incoming_slice(ring: const StreamRing&) -> const u8[:] {
-    guard ring.read_pos >= 0 && ring.read_pos <= ring.buf.len else { return ""; }
-    return ring.buf[ring.read_pos..ring.buf.len];
+    let rpos = ring.read_pos;
+    guard rpos >= 0 && rpos <= ring.buf.len else { return ""; }
+    return ring.buf[rpos..ring.buf.len];
 }
 
 // Advances read cursor after downstream/upstream consumption, resetting when fully drained.
@@ -748,9 +749,9 @@ fn forward_userspace_stream_chunk(
         // RFC 6455 Section 5.3: Client-to-Server Masking - Octet i of transformed data is XORed with masking-key octet i MOD 4.
         var masked: u8[..16384] = [];
         guard view.len <= masked.cap else { return 0, false; }
-        let base_offset = src.total_sent;
+        let base_mod = (src.total_sent & 3) as i64;
         for i in view.len {
-            let mask_idx = (core::add_sat_u64(base_offset, i as u64) & 3) as i64;
+            let mask_idx = (base_mod + i) & 3;
             masked.push(view[i] ^ ws_mask[mask_idx]);
         }
         guard dst.buf.try_append(masked[..]) else { return 0, false; }
@@ -886,8 +887,10 @@ fn parse_x_accel_control_header(name: const u8[:], val: const u8[:], accel: Upst
 
 inline fn has_leading_url_scheme(s: const u8[:]) -> bool {
     let sep = core::find(s, "://");
-    guard sep > 0 && core::is_ascii_alpha(s[0]) else { return false; }
+    guard sep > 0 && sep <= s.len && s.len > 0 else { return false; }
+    guard core::is_ascii_alpha(s[0]) else { return false; }
     for i in 1..sep {
+        guard i >= 0 && i < s.len else { break; }
         let b = s[i];
         guard core::is_ascii_alphanumeric(b) || b == '+' || b == '-' || b == '.' else {
             return false;
@@ -905,7 +908,9 @@ fn try_rewrite_upstream_url<B>(
     guard proxy_internal::matches_backend_url_prefix(url_val, backend_url_prefix) else {
         return url_val, true;
     }
-    let suffix = url_val[backend_url_prefix.len..];
+    let pfx_len = backend_url_prefix.len;
+    guard pfx_len >= 0 && pfx_len <= url_val.len else { return url_val, true; }
+    let suffix = url_val[pfx_len..];
     var committed = false;
     defer if !committed { out.clear(); };
     guard out.try_set(public_url_prefix) else { return "", false; }
@@ -1068,7 +1073,7 @@ fn execute_pooled_exchange(
     now_i64:    i64,
 ) -> bool {
     let c_idx = pool.find_connection_index(conn_id);
-    guard c_idx >= 0 else {
+    guard c_idx >= 0 && c_idx < pool.conns.len else {
         if warm_fd > 0 {
             let _ = net::release_upstream_conn(rp.warm_upstreams, warm_fd, net::EPOLLRDHUP);
         } else {
@@ -1111,7 +1116,7 @@ fn execute_proxy_exchange_with_key(
     let target_idx, ok_prep = prepare_proxy_request_with_key_at(
         rp, method, uri, in_headers, client_ip, proto, hash_key, body, wire_req, effective_now,
     );
-    guard ok_prep && target_idx >= 0 else { return false; }
+    guard ok_prep && target_idx >= 0 && target_idx < rp.cluster.targets.len else { return false; }
 
     let target .= rp.cluster.targets[target_idx];
     let now_i64 = effective_now as i64;

@@ -65,9 +65,9 @@ fn serialize_jwt_header<B>(header: const JwtHeader&, out: B&) -> bool {
     }
     if header.crit.len > 0 {
         guard out.try_append(",\"crit\":[") else { return false; }
-        for i in header.crit.len {
+        for &cp, i in header.crit {
             if i > 0 { guard out.try_push(',' as u8) else { return false; } }
-            guard core::try_format_json_string(out, header.crit[i].name[..]) else { return false; }
+            guard core::try_format_json_string(out, cp.name[..]) else { return false; }
         }
         guard out.try_push(']' as u8) else { return false; }
     }

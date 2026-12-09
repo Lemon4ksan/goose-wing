@@ -268,10 +268,10 @@ fn tcp_sendv_multi(fd: i64, arr: core::IoVecArray&) -> i32 {
         let c = arr.iovec_get(0);
         let sent = net::tcp_send(fd, c);
         guard sent > 0 else {
-            return if total_sent > 0 { total_sent as i32 } else { sent };
+            return if total_sent > 0 { min(total_sent, 0x7FFFFFFF) as i32 } else { sent };
         }
         arr.iovec_consume(sent);
-        total_sent = core::add_sat_i64(total_sent, sent);
+        total_sent += sent;
     }
     return min(total_sent, 0x7FFFFFFF) as i32;
 }
@@ -283,8 +283,9 @@ inline fn ensure_shared_buf_len(buf: u8[..65536]&, eff_max: i32) {
 }
 
 fn backpressure_data(bp: const net::BackPressure&) -> const u8[:] {
-    guard bp.pending_removal < bp.data.len else { return ""; }
-    return bp.data[bp.pending_removal..];
+    let off = bp.pending_removal;
+    guard off >= 0 && off < bp.data.len else { return ""; }
+    return bp.data[off..];
 }
 
 fn backpressure_compact(bp: net::BackPressure&) {
@@ -468,7 +469,7 @@ inline fn tunnel_slot_to_fd(slot_idx: i64, gen: u32) -> i64 {
     return net::TUNNEL_FD_TAG | (((gen as i64) & 0xFFF) << 16) | (slot_idx & 0xFFFF);
 }
 
-inline fn remaining_connect_timeout_ms(deadline_ns: i64, timeout_ms: u32) -> u32, bool {
+fn remaining_connect_timeout_ms(deadline_ns: i64, timeout_ms: u32) -> u32, bool {
     if timeout_ms == 0 {
         return 0, true;
     }
@@ -480,10 +481,22 @@ inline fn remaining_connect_timeout_ms(deadline_ns: i64, timeout_ms: u32) -> u32
 // ---- Batched UDP Helpers ---------------------------------------------------
 
 inline fn shift_unsent_messages(queue: net::UdpBatchQueue&, sent_count: i32, count: i32) {
-    let remaining = core::sub_sat_i64(count, sent_count);
     let sent_i64 = sent_count as i64;
+    let count_i64 = count as i64;
+    let remaining = count_i64 - sent_i64;
+    guard sent_i64 >= 0 && remaining >= 0 && sent_i64 + remaining <= queue.msgs.len else {
+        queue.msgs.clear();
+        queue.count = 0;
+        return;
+    }
     for i in remaining {
-        queue.msgs[i] = queue.msgs[core::add_sat_i64(sent_i64, i)];
+        let src = sent_i64 + i;
+        guard i >= 0 && i < queue.msgs.len && src >= 0 && src < queue.msgs.len else {
+            queue.msgs.clear();
+            queue.count = 0;
+            return;
+        }
+        queue.msgs[i] = queue.msgs[src];
     }
     while queue.msgs.len > remaining {
         queue.msgs.pop();
@@ -516,27 +529,28 @@ inline fn copy_datagram_to_arena(
     ips:     u32[32]&,
     ports:   u16[32]&,
 ) {
-    let base_off = core::mul_sat_u64(slot as u64, net::UDP_MAX_PAYLOAD_LEN as u64) as i64;
+    guard slot >= 0 && slot < 32 else { return; }
+    let base_off = slot * net::UDP_MAX_PAYLOAD_LEN;
     let plen = dgram.payload.len;
+    guard base_off >= 0 && base_off + plen <= 47104 else { return; }
     lengths[slot] = plen as i32;
     ips[slot] = dgram.peer_ip4;
     ports[slot] = dgram.peer_port;
-    for b_idx in plen {
-        arena[core::add_sat_i64(base_off, b_idx)] = dgram.payload[b_idx];
-    }
+    arena[base_off..base_off + plen].copy_from(dgram.payload[..plen]);
 }
 
-inline fn unpack_arena_to_datagram(
+fn unpack_arena_to_datagram(
     slot:    i64,
     arena:   const u8[:],
     pkt_len: i32,
     ip4:     u32,
     port:    u16,
 ) -> net::UdpDatagram, bool {
+    guard slot >= 0 else { return net::UdpDatagram { .. }, false; }
     let base_off = core::mul_sat_u64(slot as u64, net::UDP_MAX_PAYLOAD_LEN as u64) as i64;
     let safe_len = min(net::UDP_MAX_PAYLOAD_LEN, max(0, pkt_len as i64));
     let end_off = core::add_sat_i64(base_off, safe_len);
-    guard end_off <= arena.len else {
+    guard base_off >= 0 && base_off <= end_off && end_off <= arena.len else {
         return net::UdpDatagram { .. }, false;
     }
     var dgram = net::UdpDatagram {

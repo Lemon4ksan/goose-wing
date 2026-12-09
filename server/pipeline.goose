@@ -112,24 +112,8 @@ fn init_server_pipeline_config_inplace(
 
 fn new_server_pipeline_config(target_host: const u8[:], quota: security::GcraQuota) -> ServerPipelineConfig {
     var cfg = ServerPipelineConfig {
-        limiter:                 security::new_sharded_limiter(quota),
-        csrf_guard:              security::CrossOriginGuard { .. },
-        cors_policy:             security::CorsPolicy { .. },
-        router:                  new_radix_router(),
-        private_jar:             security::new_private_jar(security::KeyStore { .. }),
-        edge_filter:             EdgeFilter { .. },
-        route_cache:             HttpRouteCache { .. },
-        jwks:                    auth::Jwks { .. },
-        jwt_options:             auth::JwtValidationOptions { .. },
-        wire_pipeline:           wire::default_server_pipeline(),
-        header_pool:             server_internal::HeaderMapPool { .. },
-        ext_pool:                server_internal::ExtensionsPool { .. },
-        slab_pool:               server_internal::SpillSlabPool { .. },
-        target_host:             [],
-        deadline_ns:             30000000000,
-        gzip_level:              1,
-        trust_proxy_headers:     false,
-        server_pso_capabilities: 0xFFFFFFFFFFFFFFFF,
+        limiter: security::new_sharded_limiter(quota),
+        router:  new_radix_router(),
         ..
     };
     let _ = cfg.target_host.try_set(target_host);
@@ -143,10 +127,16 @@ fn new_default_server_pipeline_config(target_host: const u8[:]) -> ServerPipelin
 // Configures or updates a parameter-slot GCRA rate limiter (slot 0..3) in `cfg.tier_limiters`.
 fn configure_tier_limiter(cfg: ServerPipelineConfig&, slot: u8, quota: security::GcraQuota) -> bool {
     guard slot < 4 else { return false; }
-    while cfg.tier_limiters.len <= slot {
-        guard cfg.tier_limiters.try_push(security::ShardedGcraLimiter { .. }) else { return false; }
+    let target_len: i64 = (slot as i64) + 1;
+    let missing = target_len - cfg.tier_limiters.len;
+    if missing > 0 {
+        for _ in missing {
+            guard cfg.tier_limiters.try_push(security::ShardedGcraLimiter { .. }) else { return false; }
+        }
     }
-    cfg.tier_limiters[slot] = security::new_sharded_limiter(quota);
+    let s_idx: i64 = slot;
+    guard s_idx >= 0 && s_idx < cfg.tier_limiters.len else { return false; }
+    cfg.tier_limiters[s_idx] = security::new_sharded_limiter(quota);
     return true;
 }
 
@@ -192,11 +182,12 @@ fn route_param(
     ctx:  const ServerStageCtx&,
     name: const u8[:],
 ) -> const u8[:], bool {
-    guard ctx.ext_slot_idx >= 0 && ctx.ext_slot_idx < cfg.ext_pool.slots.len else {
+    let idx: i64 = ctx.ext_slot_idx;
+    guard idx >= 0 && idx < cfg.ext_pool.slots.len else {
         return "", false;
     }
-    let idx = ctx.ext_slot_idx;
-    return http::param_by_name(cfg.ext_pool.slots[idx].params, name, cfg.ext_pool.slots[idx].canon_url[..]);
+    let slot .= cfg.ext_pool.slots[idx];
+    return http::param_by_name(slot.params, name, slot.canon_url[..]);
 }
 
 // Extracts a route path parameter by name, returning `default_val` if absent.
@@ -212,14 +203,17 @@ fn route_param_or(
 
 // Returns the effective client IP address for the active request extension slot.
 fn peer_ip(cfg: const ServerPipelineConfig&, ctx: const ServerStageCtx&) -> const u8[:] {
-    guard ctx.ext_slot_idx >= 0 && ctx.ext_slot_idx < cfg.ext_pool.slots.len else { return ""; }
-    return cfg.ext_pool.slots[ctx.ext_slot_idx].peer_ip[..];
+    let idx: i64 = ctx.ext_slot_idx;
+    guard idx >= 0 && idx < cfg.ext_pool.slots.len else { return ""; }
+    let slot .= cfg.ext_pool.slots[idx];
+    return slot.peer_ip[..];
 }
 
 // Returns the verified JWT `sub` claim populated by `stage_server_auth_jwt`.
 fn auth_subject(cfg: const ServerPipelineConfig&, ctx: const ServerStageCtx&) -> const u8[:] {
-    guard ctx.ext_slot_idx >= 0 && ctx.ext_slot_idx < cfg.ext_pool.slots.len else { return ""; }
-    let slot .= cfg.ext_pool.slots[ctx.ext_slot_idx];
+    let idx: i64 = ctx.ext_slot_idx;
+    guard idx >= 0 && idx < cfg.ext_pool.slots.len else { return ""; }
+    let slot .= cfg.ext_pool.slots[idx];
     guard (slot.populated_entries & server_internal::ENTRY_SECURITY) != 0 else { return ""; }
     return slot.auth_subject[..];
 }
@@ -227,10 +221,11 @@ fn auth_subject(cfg: const ServerPipelineConfig&, ctx: const ServerStageCtx&) ->
 // Returns the verified `JwtClaims` populated by `stage_server_auth_jwt` and `true`,
 // or `(empty, false)` when the request has no authenticated security slot.
 fn auth_claims(cfg: const ServerPipelineConfig&, ctx: const ServerStageCtx&) -> auth::JwtClaims, bool {
-    guard ctx.ext_slot_idx >= 0 && ctx.ext_slot_idx < cfg.ext_pool.slots.len else {
+    let idx: i64 = ctx.ext_slot_idx;
+    guard idx >= 0 && idx < cfg.ext_pool.slots.len else {
         return auth::JwtClaims { .. }, false;
     }
-    let slot .= cfg.ext_pool.slots[ctx.ext_slot_idx];
+    let slot .= cfg.ext_pool.slots[idx];
     guard (slot.populated_entries & server_internal::ENTRY_SECURITY) != 0 else {
         return auth::JwtClaims { .. }, false;
     }
@@ -239,8 +234,10 @@ fn auth_claims(cfg: const ServerPipelineConfig&, ctx: const ServerStageCtx&) -> 
 
 // Returns the decrypted `PrivateJar` session cookie payload populated by `stage_server_auth_cookie`.
 fn session_data(cfg: const ServerPipelineConfig&, ctx: const ServerStageCtx&) -> const u8[:] {
-    guard ctx.ext_slot_idx >= 0 && ctx.ext_slot_idx < cfg.ext_pool.slots.len else { return ""; }
-    return cfg.ext_pool.slots[ctx.ext_slot_idx].session_data[..];
+    let idx: i64 = ctx.ext_slot_idx;
+    guard idx >= 0 && idx < cfg.ext_pool.slots.len else { return ""; }
+    let slot .= cfg.ext_pool.slots[idx];
+    return slot.session_data[..];
 }
 
 // Programmable user stage slot identifiers (slots 16..19 in `WirePipeline.custom_bindings`).
@@ -381,7 +378,36 @@ fn validate_pipeline_expect_header(req: const http::Request&) -> bool {
     return true;
 }
 
-// Extracts the client IP from the first element of an RFC 7239 Forwarded header.
+fn step_forwarded_header_rtl(
+    fwd:                 const u8[:],
+    trusted_proxy_cidrs: const u8[..64][..8],
+) -> const u8[:], bool {
+    var elems: (const u8[:])[..32] = [];
+    var rest = fwd;
+    loop {
+        guard rest.len > 0 else { break; }
+        let elem, tail, has_comma = rest.split_once_unquoted_byte(',');
+        guard elems.try_push(elem) else { return "", true; }
+        guard has_comma else { break; }
+        rest = tail;
+    }
+    var last_trusted = fwd[0..0];
+    let n = elems.len;
+    for rev in n {
+        let e_idx = n - 1 - rev;
+        guard e_idx >= 0 && e_idx < elems.len else { break; }
+        let ip = server_internal::extract_forwarded_element_ip(elems[e_idx]);
+        guard ip.len > 0 && ip.len <= 48 else { return last_trusted, true; }
+        if server_internal::is_ip_in_cidr_list(ip, trusted_proxy_cidrs) {
+            last_trusted = ip;
+            continue;
+        }
+        return ip, true;
+    }
+    return last_trusted, false;
+}
+
+// Extracts the client IP from the first untrusted element of an RFC 7239 Forwarded header.
 //
 // Example:
 //   fwd = "for=\"192.0.2.60:4711\";proto=http, for=198.51.100.17"
@@ -390,74 +416,29 @@ fn extract_rfc7239_forwarded_for(
     fwd:                 const u8[:],
     trusted_proxy_cidrs: const u8[..64][..8] = [],
 ) -> const u8[:] {
-    var starts: i64[..32] = [];
-    var ends:   i64[..32] = [];
-    var offset: i64       = 0;
-    while offset < fwd.len {
-        let comma_rel = fwd[offset..].find_unquoted_byte(',');
-        let elem_end = core::add_sat_i64(offset, comma_rel);
-        guard starts.try_push(offset) && ends.try_push(elem_end) else { return ""; }
-        offset = if elem_end < fwd.len { core::add_sat_i64(elem_end, 1) } else { fwd.len };
-    }
-    var last_trusted = fwd[0..0];
-    var i = starts.len;
-    while i > 0 {
-        i -= 1;
-        let ip = server_internal::extract_forwarded_element_ip(fwd[starts[i]..ends[i]]);
-        guard ip.len > 0 && ip.len <= 48 else { break; }
-        if server_internal::is_ip_in_cidr_list(ip, trusted_proxy_cidrs) {
-            last_trusted = ip;
-            continue;
-        }
-        return ip;
-    }
-    return last_trusted;
+    let ip, _ = step_forwarded_header_rtl(fwd, trusted_proxy_cidrs);
+    return ip;
 }
 
-inline fn step_forwarded_header_rtl(
-    fwd:                 const u8[:],
-    trusted_proxy_cidrs: const u8[..64][..8],
-) -> const u8[:], bool {
-    var last_trusted = fwd[0..0];
-    var starts: i64[..32] = [];
-    var ends:   i64[..32] = [];
-    var offset: i64       = 0;
-    while offset < fwd.len {
-        let comma_rel = fwd[offset..].find_unquoted_byte(',');
-        let elem_end = core::add_sat_i64(offset, comma_rel);
-        guard starts.try_push(offset) && ends.try_push(elem_end) else { return "", true; }
-        offset = if elem_end < fwd.len { core::add_sat_i64(elem_end, 1) } else { fwd.len };
-    }
-    var i = starts.len;
-    while i > 0 {
-        i -= 1;
-        let ip = server_internal::extract_forwarded_element_ip(fwd[starts[i]..ends[i]]);
-        guard ip.len > 0 && ip.len <= 48 else { return last_trusted, true; }
-        if server_internal::is_ip_in_cidr_list(ip, trusted_proxy_cidrs) {
-            last_trusted = ip;
-            continue;
-        }
-        return ip, true;
-    }
-    return last_trusted, false;
-}
-
-inline fn step_xff_header_rtl(
+fn step_xff_header_rtl(
     xff:                 const u8[:],
     trusted_proxy_cidrs: const u8[..64][..8],
 ) -> const u8[:], bool {
     var last_trusted = xff[0..0];
-    var end = xff.len;
-    while end > 0 {
-        let comma_idx = xff[..end].last_index_of_byte(',');
-        let seg_start = if comma_idx >= 0 { core::add_sat_i64(comma_idx, 1) } else { 0 };
-        let token = xff[seg_start..end].trim_lws();
-        end = if comma_idx >= 0 { comma_idx } else { 0 };
+    var rem = xff;
+    loop {
+        guard rem.len > 0 else { break; }
+        let head, tail, has_comma = rem.rsplit_once_byte(',');
+        let raw_tok = if has_comma { tail } else { head };
+        let token = raw_tok.trim_lws();
         guard token.len > 0 else { return last_trusted, true; }
         let ip = server_internal::normalize_forwarded_ip(token);
         guard ip.len > 0 && ip.len <= 48 else { return last_trusted, true; }
         if server_internal::is_ip_in_cidr_list(ip, trusted_proxy_cidrs) {
             last_trusted = ip;
+            guard has_comma else { break; }
+            guard head.len > 0 else { return last_trusted, true; }
+            rem = head;
             continue;
         }
         return ip, true;
@@ -465,62 +446,49 @@ inline fn step_xff_header_rtl(
     return last_trusted, false;
 }
 
-inline fn resolve_multi_forwarded_rtl(
-    req:                 const http::Request&,
+// Steps a single Forwarded or X-Forwarded-For header right-to-left, skipping trusted proxy CIDRs.
+//
+// Example:
+//   raw = "1.2.3.4, 10.0.0.1", is_rfc7239 = false, trusted_proxy_cidrs = ["10.0.0.0/8"]
+//   returns: "1.2.3.4", true
+fn step_proxy_header_rtl(
+    raw:                 const u8[:],
+    is_rfc7239:          bool,
     trusted_proxy_cidrs: const u8[..64][..8],
-    out_has_hdr:         bool&,
-) -> const u8[:] {
-    out_has_hdr = false;
-    var fallback_idx: i64 = -1;
-    var i = req.headers.entries.len;
-    while i > 0 {
-        i -= 1;
-        let ent .= req.headers.entries[i];
-        guard http::entry_name(req.headers, ent).eq_ascii_fold(rfc::HEADER_FORWARDED) else { continue; }
-        out_has_hdr = true;
-        let resolved, done = step_forwarded_header_rtl(http::entry_value(req.headers, ent), trusted_proxy_cidrs);
-        if done {
-            if resolved.len > 0 { return resolved; }
-            break;
-        }
-        if resolved.len > 0 { fallback_idx = i; }
+) -> const u8[:], bool {
+    if is_rfc7239 {
+        return step_forwarded_header_rtl(raw, trusted_proxy_cidrs);
     }
-    if fallback_idx >= 0 {
-        let fb, _ = step_forwarded_header_rtl(
-            http::entry_value(req.headers, req.headers.entries[fallback_idx]), trusted_proxy_cidrs,
-        );
-        return fb;
-    }
-    return "";
+    return step_xff_header_rtl(raw, trusted_proxy_cidrs);
 }
 
-inline fn resolve_multi_xff_rtl(
+fn resolve_multi_proxy_header_rtl(
     req:                 const http::Request&,
+    hdr_name:            const u8[:],
+    is_rfc7239:          bool,
     trusted_proxy_cidrs: const u8[..64][..8],
     out_has_hdr:         bool&,
 ) -> const u8[:] {
     out_has_hdr = false;
-    var fallback_idx: i64 = -1;
-    var i = req.headers.entries.len;
-    while i > 0 {
-        i -= 1;
-        let ent .= req.headers.entries[i];
-        guard http::entry_name(req.headers, ent).eq_ascii_fold(rfc::HEADER_X_FORWARDED_FOR) else { continue; }
+    var fallback_val = req.headers.raw_buf[0..0];
+    let n = req.headers.entries.len;
+    for rev in n {
+        let idx = n - 1 - rev;
+        guard idx >= 0 && idx < req.headers.entries.len else { break; }
+        let ent .= req.headers.entries[idx];
+        guard http::entry_name(req.headers, ent).eq_ascii_fold(hdr_name) else { continue; }
         out_has_hdr = true;
-        let resolved, done = step_xff_header_rtl(http::entry_value(req.headers, ent), trusted_proxy_cidrs);
+        let val = http::entry_value(req.headers, ent);
+        let resolved, done = step_proxy_header_rtl(val, is_rfc7239, trusted_proxy_cidrs);
         if done {
             if resolved.len > 0 { return resolved; }
             break;
         }
-        if resolved.len > 0 { fallback_idx = i; }
+        if resolved.len > 0 && fallback_val.len == 0 {
+            fallback_val = resolved;
+        }
     }
-    if fallback_idx >= 0 {
-        let fb, _ = step_xff_header_rtl(
-            http::entry_value(req.headers, req.headers.entries[fallback_idx]), trusted_proxy_cidrs,
-        );
-        return fb;
-    }
-    return "";
+    return fallback_val;
 }
 
 // Extracts the effective client IP, checking proxy forwarding headers only from trusted peers.
@@ -540,12 +508,14 @@ fn extract_effective_client_ip(
         return client_ip;
     }
     var has_fwd = false;
-    let fwd_ip = resolve_multi_forwarded_rtl(req, trusted_proxy_cidrs, has_fwd);
+    let fwd_ip = resolve_multi_proxy_header_rtl(req, rfc::HEADER_FORWARDED, true, trusted_proxy_cidrs, has_fwd);
     if has_fwd {
         return if fwd_ip.len > 0 { fwd_ip } else { client_ip };
     }
     var has_xff = false;
-    let xff_ip = resolve_multi_xff_rtl(req, trusted_proxy_cidrs, has_xff);
+    let xff_ip = resolve_multi_proxy_header_rtl(
+        req, rfc::HEADER_X_FORWARDED_FOR, false, trusted_proxy_cidrs, has_xff,
+    );
     if has_xff {
         return if xff_ip.len > 0 { xff_ip } else { client_ip };
     }
@@ -558,30 +528,15 @@ fn extract_effective_client_ip(
 
 fn client_accepts_encoding(accept_enc: const u8[:], token: const u8[:]) -> bool {
     guard accept_enc.len > 0 && token.len > 0 else { return false; }
-    if accept_enc.eq_ascii_fold(token) {
-        return true;
-    }
-    var pos: i64 = 0;
-    while pos < accept_enc.len {
-        let comma = accept_enc[pos..].index_of_byte(',');
-        let item = if comma >= 0 {
-            accept_enc[pos..pos + comma]
-        } else {
-            accept_enc[pos..]
-        };
-        let trimmed = item.trim_lws();
-        let semi = trimmed.index_of_byte(';');
-        let coding = if semi >= 0 {
-            trimmed[..semi].trim_lws()
-        } else {
-            trimmed
-        };
-        let params = if semi >= 0 { trimmed[semi + 1..] } else { "" };
-        if coding.eq_ascii_fold(token) && !http::is_zero_qvalue(params) {
+    if accept_enc.eq_ascii_fold(token) { return true; }
+    var tok = core::make_byte_tokenizer(accept_enc, ',');
+    loop {
+        let item, ok = core::token_next(tok);
+        guard ok else { break; }
+        let head, params, has_semi = item.trim_lws().split_once_byte(';');
+        if head.trim_lws().eq_ascii_fold(token) && (!has_semi || !http::is_zero_qvalue(params)) {
             return true;
         }
-        if comma < 0 { break; }
-        pos += comma + 1;
     }
     return false;
 }
@@ -658,6 +613,16 @@ inline fn on_server_body_chunk<First, Next>(
     return p.verdict;
 }
 
+inline fn body_stream_short_circuit(
+    state: ServerBodyStreamState&,
+    res:   http::Response&,
+    code:  i32,
+) -> wire::StageVerdict {
+    state.has_error = true;
+    res.status_code = code;
+    return wire::StageVerdict.ShortCircuit { status_code: code as u16 };
+}
+
 // Processes a streaming body chunk through decompression, SHA-256 digest verification, and `<UserStage>`.
 fn feed_server_body_chunk_with_stage<UserStage>(
     cfg:        ServerPipelineConfig&,
@@ -677,34 +642,24 @@ fn feed_server_body_chunk_with_stage<UserStage>(
     let is_compressed = state.decompress_zstd || state.decompress_gzip;
     if is_compressed {
         guard state.compressed_buf.try_append(chunk) else {
-            state.has_error = true;
-            res.status_code = rfc::STATUS_CONTENT_TOO_LARGE;
-            return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_CONTENT_TOO_LARGE as u16 };
+            return body_stream_short_circuit(state, res, rfc::STATUS_CONTENT_TOO_LARGE);
         }
-        if !is_last {
-            return wire::StageVerdict.Continue;
-        }
+        if !is_last { return wire::StageVerdict.Continue; }
         guard server_internal::decompress_buffered_server_stream(state, decoded) else {
-            state.has_error = true;
-            res.status_code = rfc::STATUS_BAD_REQUEST;
-            return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_BAD_REQUEST as u16 };
+            return body_stream_short_circuit(state, res, rfc::STATUS_BAD_REQUEST);
         }
     }
     let active_chunk = if is_compressed { decoded[..] } else { chunk };
     state.bytes_processed = core::add_sat_u64(state.bytes_processed, active_chunk.len as u64);
     if cfg.max_body_bytes >= 0 && state.bytes_processed > (cfg.max_body_bytes as u64) {
-        state.has_error = true;
-        res.status_code = rfc::STATUS_CONTENT_TOO_LARGE;
-        return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_CONTENT_TOO_LARGE as u16 };
+        return body_stream_short_circuit(state, res, rfc::STATUS_CONTENT_TOO_LARGE);
     }
     if state.verify_digest {
         core::sha256_update(state.sha256_ctx, active_chunk);
         if is_last {
             let actual = core::sha256_final(state.sha256_ctx);
             guard core::ct_eq_bytes(actual[..], state.expected_sha256[..]) else {
-                state.has_error = true;
-                res.status_code = rfc::STATUS_BAD_REQUEST;
-                return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_BAD_REQUEST as u16 };
+                return body_stream_short_circuit(state, res, rfc::STATUS_BAD_REQUEST);
             }
         }
     }
@@ -848,23 +803,24 @@ fn execute_server_pipeline_async<UserStage>(
         Abort _ => { return PipelineOutcome.SlowlorisClosed; },
         _ => {},
     };
-    let ext_slot_idx = server_internal::acquire_extensions(cfg.ext_pool);
-    guard ext_slot_idx >= 0 else {
+    let e_idx: i64 = server_internal::acquire_extensions(cfg.ext_pool);
+    guard e_idx >= 0 && e_idx < cfg.ext_pool.slots.len else {
         server_internal::notify_pipeline_timer_end(cfg.enable_slowloris_timer, conn_timer);
         res.status_code = rfc::STATUS_SERVICE_UNAVAILABLE;
         return PipelineOutcome.RateLimited;
     }
-    defer server_internal::release_extensions(cfg.ext_pool, ext_slot_idx);
+    defer server_internal::release_extensions(cfg.ext_pool, e_idx as i32);
     defer sctx.ext_slot_idx = -1;
     defer server_internal::notify_pipeline_timer_end(cfg.enable_slowloris_timer, conn_timer);
 
-    let e_idx = ext_slot_idx as i64;
-    let _ = cfg.ext_pool.slots[e_idx].peer_ip.try_set(eff_ip[..min(eff_ip.len, 48)]);
-    cfg.ext_pool.slots[e_idx].start_time_ns = now_ns;
-    guard server_internal::canonicalize_pipeline_ingress_url(req, cfg.ext_pool.slots[e_idx], res) else {
+    guard e_idx < cfg.ext_pool.slots.len else { return PipelineOutcome.Handled; }
+    let slot .= cfg.ext_pool.slots[e_idx];
+    let _ = slot.peer_ip.try_set(server_internal::truncate_bytes(eff_ip, 48));
+    slot.start_time_ns = now_ns;
+    guard server_internal::canonicalize_pipeline_ingress_url(req, slot, res) else {
         return PipelineOutcome.Handled;
     }
-    init_server_stage_ctx(sctx, cfg, ext_slot_idx, now_ns);
+    init_server_stage_ctx(sctx, cfg, e_idx as i32, now_ns);
 
     let pre_route_v = user_stage.on_server_stage(wire::ServerHookPhase.PreRoute, cfg, req, sctx, res);
     match pre_route_v {
@@ -875,20 +831,24 @@ fn execute_server_pipeline_async<UserStage>(
         Abort _ => { return PipelineOutcome.CsrfRejected; },
         _ => {},
     };
-    if try_serve_security_txt(cfg, cfg.ext_pool.slots[e_idx].canon_url[..], req.method[..], res) {
+    guard e_idx < cfg.ext_pool.slots.len else { return PipelineOutcome.Handled; }
+    let post_slot .= cfg.ext_pool.slots[e_idx];
+    if try_serve_security_txt(cfg, post_slot.canon_url[..], req.method[..], res) {
         return PipelineOutcome.Handled;
     }
-    let match_res = server_internal::resolve_pipeline_route_match(cfg, req, cfg.ext_pool.slots[e_idx], sctx, res);
+    let match_res = server_internal::resolve_pipeline_route_match(cfg, req, post_slot, sctx, res);
     let effective_pso = server_internal::resolve_route_effective_pso(match_res, cfg.server_pso_capabilities);
+    guard e_idx < cfg.ext_pool.slots.len else { return PipelineOutcome.Handled; }
     cfg.ext_pool.slots[e_idx].effective_pso = effective_pso;
     sctx.pso_mask = effective_pso;
 
+    guard e_idx < cfg.ext_pool.slots.len else { return PipelineOutcome.Handled; }
     let ingress_outcome, is_terminal = server_internal::dispatch_ingress_pipeline(
         cfg, req, res, cfg.ext_pool.slots[e_idx], effective_pso, now_ns, sctx, user_stage,
     );
     if is_terminal { return ingress_outcome; }
     return server_internal::finalize_post_auth_and_egress(
-        cfg, req, now_ns, res, out_future, match_res, ext_slot_idx, effective_pso, sctx, user_stage,
+        cfg, req, now_ns, res, out_future, match_res, e_idx as i32, effective_pso, sctx, user_stage,
     );
 }
 

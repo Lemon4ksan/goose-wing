@@ -80,32 +80,27 @@ fn read_tbs_sig_alg(
 
 const RFC5280_GENERALIZED_TIME_MIN_EPOCH: i64 = 2524608000; // 2050-01-01T00:00:00Z (RFC 5280 Section 4.1.2.5)
 
+fn read_tbs_validity_time(validity: core::ByteCursor&) -> i64, bool {
+    var elem = core::cursor_from(validity.buf[..0]);
+    var tag: u8 = 0;
+    guard tls::get_any_asn1_element(validity, tag, elem) else { return 0, false; }
+    let t, ok = tls::parse_asn1_time(tag, elem.buf);
+    // RFC 5280 Section 4.1.2.5: Validity - Dates through 2049 MUST use UTCTime; GeneralizedTime MUST be >= 2050.
+    guard ok && (tag != rfc::ASN1_TAG_GENERALIZED_TIME || t >= RFC5280_GENERALIZED_TIME_MIN_EPOCH) else {
+        return 0, false;
+    }
+    return t, true;
+}
+
 fn read_tbs_validity(raw_cert: const u8[:], tbs_seq: core::ByteCursor&, out: tls::ParsedCert&) -> bool {
     var validity = core::cursor_from(raw_cert[..0]);
-    if !tls::get_asn1_element(tbs_seq, rfc::ASN1_TAG_SEQUENCE, validity) { return false; }
-    var nb_val = core::cursor_from(raw_cert[..0]);
-    var nb_tag: u8 = 0;
-    if !tls::get_any_asn1_element(validity, nb_tag, nb_val) { return false; }
-    let nb_time, ok_nb = tls::parse_asn1_time(nb_tag, nb_val.buf);
-    guard ok_nb else { return false; }
-    // RFC 5280 Section 4.1.2.5: Validity - Dates through 2049 MUST use UTCTime; GeneralizedTime MUST be >= 2050.
-    if nb_tag == rfc::ASN1_TAG_GENERALIZED_TIME && nb_time < RFC5280_GENERALIZED_TIME_MIN_EPOCH {
-        return false;
-    }
-    out.validity_not_before = nb_time;
-
-    var na_val = core::cursor_from(raw_cert[..0]);
-    var na_tag: u8 = 0;
-    if !tls::get_any_asn1_element(validity, na_tag, na_val) { return false; }
-    let na_time, ok_na = tls::parse_asn1_time(na_tag, na_val.buf);
-    guard ok_na else { return false; }
-    if na_tag == rfc::ASN1_TAG_GENERALIZED_TIME && na_time < RFC5280_GENERALIZED_TIME_MIN_EPOCH {
-        return false;
-    }
-    out.validity_not_after = na_time;
-
+    guard tls::get_asn1_element(tbs_seq, rfc::ASN1_TAG_SEQUENCE, validity) else { return false; }
+    let nb_time, ok_nb = read_tbs_validity_time(validity);
+    let na_time, ok_na = read_tbs_validity_time(validity);
     // RFC 5280 §4.1.2.5: Validity period inversion check (notBefore <= notAfter)
-    guard validity.cursor_len() == 0 && out.validity_not_before <= out.validity_not_after else { return false; }
+    guard ok_nb && ok_na && validity.buf.len == 0 && nb_time <= na_time else { return false; }
+    out.validity_not_before = nb_time;
+    out.validity_not_after = na_time;
     return true;
 }
 
@@ -143,21 +138,24 @@ fn read_tbs_spki(
 }
 
 fn x509_parse_bc_ca_bool(bc_seq: core::ByteCursor&, cert: tls::ParsedCert&) {
-    guard bc_seq.cursor_len() > 0 && bc_seq.buf[0] == rfc::ASN1_TAG_BOOLEAN else { return; }
+    guard bc_seq.buf.len > 0 && bc_seq.buf[0] == rfc::ASN1_TAG_BOOLEAN else { return; }
     var ca_bool = core::cursor_from(bc_seq.buf[..0]);
-    guard tls::get_asn1_element(bc_seq, rfc::ASN1_TAG_BOOLEAN, ca_bool) &&
-        ca_bool.buf.len == 1 &&
-        (ca_bool.buf[0] == 0x00 || ca_bool.buf[0] == 0xFF) else {
+    guard tls::get_asn1_element(bc_seq, rfc::ASN1_TAG_BOOLEAN, ca_bool) else {
         cert.has_unsupported_critical = true;
         return;
     }
-    if ca_bool.buf[0] == 0xFF {
+    let b = ca_bool.buf;
+    guard b.len == 1 && (b[0] == 0x00 || b[0] == 0xFF) else {
+        cert.has_unsupported_critical = true;
+        return;
+    }
+    if b[0] == 0xFF {
         cert.is_ca = true;
     }
 }
 
 fn x509_parse_bc_path_len(bc_seq: core::ByteCursor&, cert: tls::ParsedCert&) {
-    guard bc_seq.cursor_len() > 0 && bc_seq.buf[0] == rfc::ASN1_TAG_INTEGER else { return; }
+    guard bc_seq.buf.len > 0 && bc_seq.buf[0] == rfc::ASN1_TAG_INTEGER else { return; }
     var path_len: i64 = 0;
     guard tls::get_asn1_integer(bc_seq, path_len) else {
         cert.has_unsupported_critical = true;
@@ -212,7 +210,7 @@ fn x509_parse_key_usage_ext(ext_val: core::ByteCursor&, cert: tls::ParsedCert&) 
         return;
     }
 
-    var ku: u16 = core::shl_sat_u64(ku_bits.buf[1], 8) as u16;
+    var ku: u16 = (ku_bits.buf[1] as u16) << 8;
     if ku_bits.buf.len >= 3 {
         ku = ku | ku_bits.buf[2];
     }
@@ -237,7 +235,7 @@ fn x509_parse_akid_ext(
         return;
     }
     let akid_seq_end = core::sub_sat_i64(ext_val_end, ext_val.cursor_len());
-    guard akid_seq.cursor_len() > 0 else { return; }
+    guard akid_seq.buf.len > 0 else { return; }
     if akid_seq.buf[0] != 0x80 {
         cert.akid_has_extra_fields = true;
         return;
@@ -283,7 +281,7 @@ fn x509_parse_skid_ext(
 }
 
 inline fn x509_check_policy_skip_certs(elem_buf: const u8[:]) -> bool {
-    return tls::validate_asn1_integer(elem_buf, false) && (elem_buf[0] & 0x80) == 0;
+    return elem_buf.len >= 1 && tls::validate_asn1_integer(elem_buf, false) && (elem_buf[0] & 0x80) == 0;
 }
 
 fn x509_parse_policy_constraints_ext(
@@ -555,15 +553,18 @@ fn x509_dispatch_extension(
 
 inline fn x509_check_ext_critical(single_ext: core::ByteCursor&, out_ok: bool&) -> bool {
     out_ok = true;
-    guard single_ext.cursor_len() > 0 && single_ext.buf[0] == rfc::ASN1_TAG_BOOLEAN else { return false; }
+    guard single_ext.buf.len > 0 && single_ext.buf[0] == rfc::ASN1_TAG_BOOLEAN else { return false; }
     var maybe_crit = core::cursor_from(single_ext.buf[..0]);
-    guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_BOOLEAN, maybe_crit) &&
-        maybe_crit.buf.len == 1 &&
-        (maybe_crit.buf[0] == 0x00 || maybe_crit.buf[0] == 0xFF) else {
+    guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_BOOLEAN, maybe_crit) else {
         out_ok = false;
         return false;
     }
-    return maybe_crit.buf[0] == 0xFF;
+    let b = maybe_crit.buf;
+    guard b.len == 1 && (b[0] == 0x00 || b[0] == 0xFF) else {
+        out_ok = false;
+        return false;
+    }
+    return b[0] == 0xFF;
 }
 
 inline fn x509_record_seen_ext_oid(seen_oids: (const u8[:])[..64]&, oid: const u8[:]) -> bool {
@@ -632,13 +633,13 @@ fn read_cert_extensions(
 ) -> bool {
     let eff_end = if ext_seq_end >= 0 { ext_seq_end } else { raw_cert.len };
     var seen_oids: (const u8[:])[..64] = [];
-    while ext_seq.cursor_len() > 0 {
+    while ext_seq.buf.len > 0 {
         var single_ext = core::cursor_from(ext_seq.buf[..0]);
         if !tls::get_asn1_element(ext_seq, rfc::ASN1_TAG_SEQUENCE, single_ext) {
             cert.has_unsupported_critical = true;
             return false;
         }
-        let single_ext_end = core::sub_sat_i64(eff_end, ext_seq.cursor_len());
+        let single_ext_end = eff_end - ext_seq.buf.len;
         if !x509_parse_single_cert_extension(single_ext, single_ext_end, seen_oids, cert) {
             return false;
         }
@@ -687,14 +688,14 @@ fn read_tbs_extensions(
     out:      tls::ParsedCert&,
 ) -> bool {
     var last_ctx_tag: i32 = 0;
-    while tbs_seq.cursor_len() > 0 {
+    while tbs_seq.buf.len > 0 {
         var ext_container = core::cursor_from(raw_cert[..0]);
         var ext_tag: u8 = 0;
         if !tls::get_any_asn1_element(tbs_seq, ext_tag, ext_container) {
             out.has_unsupported_critical = true;
             return false;
         }
-        let container_end = core::sub_sat_i64(tbs_end, tbs_seq.cursor_len());
+        let container_end = tbs_end - tbs_seq.buf.len;
         if !read_tbs_optional_elem(raw_cert, ext_tag, ext_container, container_end, tbs_ver, last_ctx_tag, out) {
             return false;
         }
@@ -711,7 +712,7 @@ fn x509_read_outer_sequence(raw_cert: const u8[:], cert_seq: core::ByteCursor&) 
 
 fn x509_read_tbs_version(tbs_seq: core::ByteCursor&, out_ver: u8&) -> bool {
     out_ver = 0;
-    if tbs_seq.cursor_len() > 0 && tbs_seq.buf[0] == 0xA0 {
+    if tbs_seq.buf.len > 0 && tbs_seq.buf[0] == 0xA0 {
         var ver_elem = core::cursor_from(tbs_seq.buf[..0]);
         var tag: u8 = 0;
         guard tls::get_any_asn1_element(tbs_seq, tag, ver_elem) else { return false; }

@@ -32,10 +32,12 @@ fn new_pipe_buffer() -> PipeBuffer {
 
 // Yields the contiguous slice of readable bytes that have not yet been consumed.
 fn readable_slice(p: const PipeBuffer&) -> const u8[:] {
-    if p.consumed >= p.written {
+    let c = p.consumed;
+    let w = p.written;
+    guard c >= 0 && c < w && w <= PIPE_BUFFER_CAP else {
         return "";
     }
-    return p.storage[p.consumed..p.written];
+    return p.storage[c..w];
 }
 
 // Returns the number of readable unconsumed bytes currently available.
@@ -56,14 +58,24 @@ fn total_available(p: const PipeBuffer&) -> i64 {
 
 // Compacts the buffer by sliding unconsumed bytes to the front of storage.
 fn compact_pipe(p: PipeBuffer&) {
-    guard p.consumed > 0 else { return; }
-    let unconsumed = p.written - p.consumed;
-    if unconsumed > 0 {
-        for i in unconsumed {
-            p.storage[i] = p.storage[p.consumed + i];
-        }
+    let c = p.consumed;
+    guard c > 0 else { return; }
+    let w = min(p.written, PIPE_BUFFER_CAP);
+    if c >= w {
+        p.examined = 0;
+        p.written = 0;
+        p.consumed = 0;
+        return;
     }
-    p.examined = max(0, p.examined - p.consumed);
+    let unconsumed = w - c;
+    guard unconsumed > 0 && unconsumed <= PIPE_BUFFER_CAP else { return; }
+    let dst = p.storage[..unconsumed];
+    let src = p.storage[c..w];
+    let n = min(dst.len, src.len);
+    for i in n {
+        dst[i] = src[i];
+    }
+    p.examined = max(0, p.examined - c);
     p.written = unconsumed;
     p.consumed = 0;
 }
@@ -125,7 +137,11 @@ fn get_write_span(p: PipeBuffer&, min_size: i64 = 1) -> u8[:], IoError {
     if write_space(p) < min_size && p.consumed > 0 {
         compact_pipe(p);
     }
-    return p.storage[p.written..], IoError.None;
+    let w = p.written;
+    guard w >= 0 && w <= PIPE_BUFFER_CAP else {
+        return p.storage[..0], IoError.InvalidArgument;
+    }
+    return p.storage[w..], IoError.None;
 }
 
 // Commits bytes written by transport driver into the pipe.
@@ -155,10 +171,13 @@ fn write(p: PipeBuffer&, src: const u8[:]) -> i64, IoError {
     if write_space(p) < src.len && p.consumed > 0 {
         compact_pipe(p);
     }
-    for i in src.len {
-        p.storage[p.written + i] = src[i];
+    let w = p.written;
+    let end = w + src.len;
+    guard w >= 0 && end >= w && end <= PIPE_BUFFER_CAP else {
+        return 0, IoError.BufferFull;
     }
-    p.written += src.len;
+    p.storage[w..end].copy_from(src);
+    p.written = end;
     return src.len, IoError.None;
 }
 
@@ -166,13 +185,9 @@ fn write(p: PipeBuffer&, src: const u8[:]) -> i64, IoError {
 // Returns (bytes_read, IoError).
 fn read(p: PipeBuffer&, dst: u8[:]) -> i64, IoError {
     guard dst.len > 0 else { return 0, IoError.None; }
-    let avail = readable_len(p);
-    if avail == 0 {
+    let to_read = peek(p, dst);
+    if to_read == 0 {
         return 0, if p.is_completed { IoError.Eof } else { IoError.None };
-    }
-    let to_read = min(dst.len, avail);
-    for i in to_read {
-        dst[i] = p.storage[p.consumed + i];
     }
     advance_to(p, to_read, to_read);
     return to_read, IoError.None;
@@ -180,13 +195,10 @@ fn read(p: PipeBuffer&, dst: u8[:]) -> i64, IoError {
 
 // Peeks at bytes in the pipe without advancing read cursors.
 fn peek(p: const PipeBuffer&, dst: u8[:]) -> i64 {
-    guard dst.len > 0 else { return 0; }
-    let avail = readable_len(p);
-    if avail == 0 { return 0; }
-    let to_peek = min(dst.len, avail);
-    for i in to_peek {
-        dst[i] = p.storage[p.consumed + i];
-    }
+    let src = readable_slice(p);
+    let to_peek = min(dst.len, src.len);
+    guard to_peek > 0 else { return 0; }
+    dst[..to_peek].copy_from(src[..to_peek]);
     return to_peek;
 }
 

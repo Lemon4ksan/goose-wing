@@ -147,9 +147,8 @@ fn parse_forwarded_pair(pair: const u8[:]) -> const u8[:] {
     let key, raw_val, has_eq = trimmed.split_once_byte('=');
     guard has_eq && key.eq_ascii_fold("for") && raw_val.len > 0 else { return ""; }
     if raw_val[0] == '"' {
-        let after_q, ok_l = raw_val.strip_prefix("\"");
-        let inner, ok_r = after_q.strip_suffix("\"");
-        guard ok_l && ok_r && inner.len > 0 && is_valid_forwarded_quoted_body(inner) else { return ""; }
+        let inner = unquote_forwarded_node(raw_val);
+        guard inner.len > 0 else { return ""; }
         let _, after_c1, has_c1 = inner.split_once_byte(':');
         if inner[0] != '[' && has_c1 && after_c1.contains_byte(':') {
             return "";
@@ -200,43 +199,34 @@ inline fn is_trusted_proxy_peer(
 fn extract_forwarded_element_ip(elem: const u8[:]) -> const u8[:] {
     var elem_rem = elem;
     while elem_rem.len > 0 {
-        let sc = elem_rem.find_unquoted_byte(';');
-        let pair = elem_rem[..sc];
-        elem_rem = if sc < elem_rem.len { elem_rem[core::add_sat_i64(sc, 1)..] } else { "" };
+        let pair, rest, has_sc = elem_rem.split_once_unquoted_byte(';');
         let ip = parse_forwarded_pair(pair);
         if ip.len > 0 {
             return ip;
         }
+        guard has_sc else { break; }
+        elem_rem = rest;
     }
     return "";
 }
 
-// Walks comma-separated X-Forwarded-For hops right-to-left, skipping trusted proxy CIDRs.
-//
-// Example:
-//   xff = "1.2.3.4, 203.0.113.9, 10.0.0.5", trusted_proxy_cidrs = ["10.0.0.0/8"]
-//   returns: "203.0.113.9"
-fn extract_xff_right_to_left(
-    xff:                 const u8[:],
-    trusted_proxy_cidrs: const u8[..64][..8],
-) -> const u8[:] {
-    var end = xff.len;
-    var last_trusted = xff[0..0];
-    while end > 0 {
-        let comma_idx = xff[..end].last_index_of_byte(',');
-        let seg_start = if comma_idx >= 0 { core::add_sat_i64(comma_idx, 1) } else { 0 };
-        let token = xff[seg_start..end].trim_lws();
-        end = if comma_idx >= 0 { comma_idx } else { 0 };
-        guard token.len > 0 else { break; }
-        let ip = normalize_forwarded_ip(token);
-        guard ip.len > 0 && ip.len <= 48 else { break; }
-        if is_ip_in_cidr_list(ip, trusted_proxy_cidrs) {
-            last_trusted = ip;
-            continue;
-        }
-        return ip;
+inline fn truncate_bytes(s: const u8[:], max_len: i64) -> const u8[:] {
+    guard max_len > 0 else { return ""; }
+    return if s.len > max_len { s[..max_len] } else { s };
+}
+
+inline fn eval_ratelimit_key<Limiter>(
+    limiter: Limiter&,
+    key:     const u8[:],
+    now_ns:  u64,
+    res:     http::Response&,
+) -> wire::StageVerdict {
+    let rl_decision = limiter.check_rate_limit(key, 1, now_ns);
+    security::apply_rate_limit_headers(res, limiter.quota, rl_decision);
+    guard rl_decision.is_allowed() else {
+        return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_TOO_MANY_REQUESTS as u16 };
     }
-    return last_trusted;
+    return wire::StageVerdict.Continue;
 }
 
 fn has_custom_forwarding_header(map: const http::HeaderMap&) -> bool {
@@ -261,13 +251,8 @@ fn stage_server_ratelimit_subject<Limiter>(
     defer server_prof::lit_prof_leave(_prof);
     var composite_key: u8[..128] = [];
     composite_key.append("sub:");
-    composite_key.append(subject[..min(subject.len, 96)]);
-    let rl_decision = limiter.check_rate_limit(composite_key[..], 1, now_ns);
-    security::apply_rate_limit_headers(res, limiter.quota, rl_decision);
-    guard rl_decision.is_allowed() else {
-        return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_TOO_MANY_REQUESTS as u16 };
-    }
-    return wire::StageVerdict.Continue;
+    composite_key.append(truncate_bytes(subject, 96));
+    return eval_ratelimit_key(limiter, composite_key[..], now_ns, res);
 }
 
 // RFC 6750 Section 2.1: Authorization Request Header Field - "Bearer" 1*SP b64token
@@ -364,7 +349,7 @@ fn normalize_rate_limit_ip_key(ip: const u8[:], out: u8[..64]&) {
     out.clear();
     let parsed, ok = core::parse_ip_addr(ip);
     guard ok else {
-        let _ = out.try_set(ip[..min(ip.len, 48)]);
+        let _ = out.try_set(truncate_bytes(ip, 48));
         return;
     }
     guard parsed.family == core::IpFamily.V6 else {
@@ -410,12 +395,7 @@ fn stage_server_ratelimit_ip<Limiter>(
     defer server_prof::lit_prof_leave(_prof);
     var rl_ip: u8[..64] = [];
     normalize_rate_limit_ip_key(peer_ip, rl_ip);
-    let rl_decision = limiter.check_rate_limit(rl_ip[..], 1, now_ns);
-    security::apply_rate_limit_headers(res, limiter.quota, rl_decision);
-    guard rl_decision.is_allowed() else {
-        return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_TOO_MANY_REQUESTS as u16 };
-    }
-    return wire::StageVerdict.Continue;
+    return eval_ratelimit_key(limiter, rl_ip[..], now_ns, res);
 }
 
 // Stage 4 (Server Ingress): L0 SIMD / Radix trie route matching via UFCS `router.match_route(...)`.
@@ -445,7 +425,7 @@ fn stage_server_route_match<Router>(
             wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_METHOD_NOT_ALLOWED as u16 }
         },
         Found _ => {
-            let _ = ext.matched_route.try_set(ext.canon_url[..min(ext.canon_url.len, 64)]);
+            let _ = ext.matched_route.try_set(truncate_bytes(ext.canon_url[..], 64));
             wire::StageVerdict.Continue
         },
     };
@@ -466,15 +446,10 @@ fn stage_server_ratelimit_route<Limiter>(
     var rl_ip: u8[..64] = [];
     normalize_rate_limit_ip_key(peer_ip, rl_ip);
     var composite_key: u8[..128] = [];
-    composite_key.append(rl_ip[..min(rl_ip.len, 48)]);
+    composite_key.append(truncate_bytes(rl_ip[..], 48));
     composite_key.push(':');
-    composite_key.append(route_path[..min(route_path.len, 64)]);
-    let rl_decision = limiter.check_rate_limit(composite_key[..], 1, now_ns);
-    security::apply_rate_limit_headers(res, limiter.quota, rl_decision);
-    guard rl_decision.is_allowed() else {
-        return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_TOO_MANY_REQUESTS as u16 };
-    }
-    return wire::StageVerdict.Continue;
+    composite_key.append(truncate_bytes(route_path, 64));
+    return eval_ratelimit_key(limiter, composite_key[..], now_ns, res);
 }
 
 // Stage 6 (Server Ingress): W3C CORS preflight and origin validation.
@@ -531,6 +506,31 @@ fn stage_server_csrf(
 
 const MAX_SESSION_COOKIE_ATTEMPTS: i64 = 4;
 
+fn try_open_session_cookie_header<Jar>(
+    jar:      const Jar&,
+    hdr_val:  const u8[:],
+    now_sec:  i64,
+    ext:      RequestExtensions&,
+    attempts: i64&,
+) -> bool {
+    var tok = core::make_byte_tokenizer(hdr_val, ';');
+    loop {
+        guard attempts < MAX_SESSION_COOKIE_ATTEMPTS else { return false; }
+        let pair, ok = core::token_next(tok);
+        guard ok else { return false; }
+        let k, v, has_eq = pair.split_once_byte('=');
+        guard has_eq && k.trim_lws() == "session" else { continue; }
+        let session_val = v.trim_lws();
+        guard session_val.len > 0 else { continue; }
+        attempts += 1;
+        ext.session_data.clear();
+        if jar.open("session", session_val, now_sec, ext.session_data) {
+            ext.populated_entries |= ENTRY_COOKIES;
+            return true;
+        }
+    }
+}
+
 // Stage 8 (Server Ingress): Authenticated session cookie decryption via UFCS `jar.open(...)`.
 fn stage_server_auth_cookie<Jar>(
     jar:    const Jar&,
@@ -548,24 +548,17 @@ fn stage_server_auth_cookie<Jar>(
     for &e in req.headers.entries {
         guard attempts < MAX_SESSION_COOKIE_ATTEMPTS else { break; }
         guard http::entry_name(req.headers, e).eq_ascii_fold(rfc::HEADER_COOKIE) else { continue; }
-        var tok = core::make_byte_tokenizer(http::entry_value(req.headers, e), ';');
-        loop {
-            let pair, ok = core::token_next(tok);
-            guard ok else { break; }
-            let k, v, has_eq = pair.split_once_byte('=');
-            guard has_eq && k.trim_lws() == "session" else { continue; }
-            let session_val = v.trim_lws();
-            guard session_val.len > 0 else { continue; }
-            attempts = core::add_sat_i64(attempts, 1);
-            ext.session_data.clear();
-            if jar.open("session", session_val, now_sec, ext.session_data) {
-                ext.populated_entries |= ENTRY_COOKIES;
-                return wire::StageVerdict.Continue;
-            }
-            guard attempts < MAX_SESSION_COOKIE_ATTEMPTS else { return wire::StageVerdict.Continue; }
+        if try_open_session_cookie_header(jar, http::entry_value(req.headers, e), now_sec, ext, attempts) {
+            return wire::StageVerdict.Continue;
         }
     }
     return wire::StageVerdict.Continue;
+}
+
+inline fn reject_jwt_unauthorized(res: http::Response&, challenge: const u8[:]) -> wire::StageVerdict {
+    res.status_code = rfc::STATUS_UNAUTHORIZED;
+    http::set_header(res, rfc::HEADER_WWW_AUTHENTICATE, challenge);
+    return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_UNAUTHORIZED as u16 };
 }
 
 // Stage 9 (Server Ingress): RFC 7519 / RFC 8725 JWT Bearer token verification against `Jwks`.
@@ -583,29 +576,22 @@ fn stage_server_auth_jwt(
     }
     let _prof = server_prof::lit_prof_enter("stage.auth_jwt");
     defer server_prof::lit_prof_leave(_prof);
-    let auth_val = http::header(req, rfc::HEADER_AUTHORIZATION);
-    let token = extract_bearer_token(auth_val);
+    let token = extract_bearer_token(http::header(req, rfc::HEADER_AUTHORIZATION));
     guard token.len > 0 else {
-        res.status_code = rfc::STATUS_UNAUTHORIZED;
-        http::set_header(res, rfc::HEADER_WWW_AUTHENTICATE, "Bearer");
-        return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_UNAUTHORIZED as u16 };
+        return reject_jwt_unauthorized(res, "Bearer");
     }
     var out_hdr = auth::JwtHeader { .. };
     var out_claims = auth::JwtClaims { .. };
     let now_sec = if now_ns > 0 { div_euclid(now_ns, 1000000000) as i64 } else { core::now().wall_sec };
     let err = auth::verify_jwt(jwks, token, jwt_options, now_sec, out_hdr, out_claims);
     guard err == auth::JwtError.None else {
-        res.status_code = rfc::STATUS_UNAUTHORIZED;
-        http::set_header(res, rfc::HEADER_WWW_AUTHENTICATE, "Bearer error=\"invalid_token\"");
-        return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_UNAUTHORIZED as u16 };
+        return reject_jwt_unauthorized(res, "Bearer error=\"invalid_token\"");
     }
     // RFC 9449 Section 7.2: DPoP-bound access tokens MUST NOT be accepted as plain Bearer tokens.
     guard out_claims.cnf_jkt.len == 0 else {
-        res.status_code = rfc::STATUS_UNAUTHORIZED;
-        http::set_header(res, rfc::HEADER_WWW_AUTHENTICATE, "DPoP error=\"invalid_token\"");
-        return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_UNAUTHORIZED as u16 };
+        return reject_jwt_unauthorized(res, "DPoP error=\"invalid_token\"");
     }
-    let _ = ext.auth_subject.try_set(out_claims.sub[..min(out_claims.sub.len, 64)]);
+    let _ = ext.auth_subject.try_set(truncate_bytes(out_claims.sub[..], 64));
     ext.jwt_claims = out_claims;
     ext.populated_entries |= ENTRY_SECURITY;
     return wire::StageVerdict.Continue;

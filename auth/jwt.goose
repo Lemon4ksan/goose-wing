@@ -43,7 +43,7 @@ fn parse_jwt_header_json(json_bytes: const u8[:], out_header: JwtHeader&) -> boo
     var seen_b64 = false;
     var seen_others: auth_internal::SeenHeaderKey[..8] = [];
     var had_error = false;
-    json::each_member(reader) { key =>
+    auth_internal::each_json_member(reader) { key =>
         auth_internal::parse_jwt_header_member(
             key,
             reader,
@@ -333,7 +333,7 @@ fn decode_jwt_claims(clm_b64: const u8[:], out_claims: JwtClaims&) -> JwtError {
 //   returns: JwtError.None, out_header.kid = "k1"
 fn parse_jwt_header_only(token: const u8[:], out_header: JwtHeader&) -> JwtError {
     let dot1, _, ok_parts = split_jwt_parts(token);
-    guard ok_parts else {
+    guard ok_parts && dot1 > 0 && dot1 <= token.len else {
         out_header = JwtHeader { .. };
         return JwtError.MalformedToken;
     }
@@ -358,19 +358,28 @@ fn parse_jwt_unverified(
         out_claims = JwtClaims { .. };
     };
     let dot1, dot2, ok_parts = split_jwt_parts(token);
-    guard ok_parts && token.index_of_byte('=') == -1 else { return JwtError.MalformedToken; }
+    guard ok_parts && dot1 > 0 && dot1 < dot2 && dot2 < token.len else { return JwtError.MalformedToken; }
+    let clm_start = dot1 + 1;
+    let sig_start = dot2 + 1;
+    guard clm_start >= 0 && clm_start <= dot2 && sig_start >= 0 && sig_start <= token.len else {
+        return JwtError.MalformedToken;
+    }
+    guard token.index_of_byte('=') == -1 else { return JwtError.MalformedToken; }
+    let hdr_b64 = token[..dot1];
+    let clm_b64 = token[clm_start..dot2];
+    let sig_b64 = token[sig_start..];
 
-    err = decode_jwt_header(token[..dot1], temp_hdr);
+    err = decode_jwt_header(hdr_b64, temp_hdr);
     guard err == JwtError.None else { return err; }
     if temp_hdr.has_b64 && !temp_hdr.b64 {
         err = JwtError.CriticalHeaderUnsupported;
         return err;
     }
 
-    err = auth_internal::check_unverified_sig_part(temp_hdr.alg, token[dot2 + 1..]);
+    err = auth_internal::check_unverified_sig_part(temp_hdr.alg, sig_b64);
     guard err == JwtError.None else { return err; }
 
-    err = decode_jwt_claims(token[dot1 + 1..dot2], temp_clm);
+    err = decode_jwt_claims(clm_b64, temp_clm);
     guard err == JwtError.None else { return err; }
 
     out_header = copy(temp_hdr);
@@ -393,9 +402,19 @@ fn verify_jwt_hmac(
         out_claims = JwtClaims { .. };
     };
     let dot1, dot2, ok_parts = split_jwt_parts(token);
-    guard ok_parts && token.index_of_byte('=') == -1 else { return JwtError.MalformedToken; }
+    guard ok_parts && dot1 > 0 && dot1 < dot2 && dot2 < token.len else { return JwtError.MalformedToken; }
+    let clm_start = dot1 + 1;
+    let sig_start = dot2 + 1;
+    guard clm_start >= 0 && clm_start <= dot2 && sig_start >= 0 && sig_start <= token.len else {
+        return JwtError.MalformedToken;
+    }
+    guard token.index_of_byte('=') == -1 else { return JwtError.MalformedToken; }
+    let hdr_b64 = token[..dot1];
+    let clm_b64 = token[clm_start..dot2];
+    let signed_part = token[..dot2];
+    let sig_b64 = token[sig_start..];
 
-    err = decode_jwt_header(token[..dot1], out_header);
+    err = decode_jwt_header(hdr_b64, out_header);
     guard err == JwtError.None else { return err; }
     err = auth_internal::verify_jwt_header_rules(out_header, options);
     guard err == JwtError.None else { return err; }
@@ -410,7 +429,6 @@ fn verify_jwt_hmac(
         return err;
     }
 
-    let sig_b64 = token[dot2 + 1..];
     guard sig_b64.len > 0 && sig_b64.len <= 172 else {
         err = JwtError.SignatureInvalid;
         return err;
@@ -420,12 +438,12 @@ fn verify_jwt_hmac(
         err = JwtError.InvalidBase64;
         return err;
     }
-    guard verify_jwt_hmac_signature(out_header.alg, secret_key, token[..dot2], sig_bytes[..]) else {
+    guard verify_jwt_hmac_signature(out_header.alg, secret_key, signed_part, sig_bytes[..]) else {
         err = JwtError.SignatureInvalid;
         return err;
     }
 
-    err = decode_jwt_claims(token[dot1 + 1..dot2], out_claims);
+    err = decode_jwt_claims(clm_b64, out_claims);
     guard err == JwtError.None else { return err; }
     err = validate_jwt_claims_rules(out_claims, options, now_unix_sec);
     return err;
@@ -446,9 +464,18 @@ fn verify_jwt_eddsa(
         out_claims = JwtClaims { .. };
     };
     let dot1, dot2, ok_parts = split_jwt_parts(token);
-    guard ok_parts else { return JwtError.MalformedToken; }
+    guard ok_parts && dot1 > 0 && dot1 < dot2 && dot2 < token.len else { return JwtError.MalformedToken; }
+    let clm_start = dot1 + 1;
+    let sig_start = dot2 + 1;
+    guard clm_start >= 0 && clm_start <= dot2 && sig_start >= 0 && sig_start <= token.len else {
+        return JwtError.MalformedToken;
+    }
+    let hdr_b64 = token[..dot1];
+    let clm_b64 = token[clm_start..dot2];
+    let signed_part = token[..dot2];
+    let sig_b64 = token[sig_start..];
 
-    err = decode_jwt_header(token[..dot1], out_header);
+    err = decode_jwt_header(hdr_b64, out_header);
     guard err == JwtError.None else { return err; }
     err = auth_internal::verify_jwt_header_rules(out_header, options);
     guard err == JwtError.None else { return err; }
@@ -457,7 +484,6 @@ fn verify_jwt_eddsa(
         return err;
     }
 
-    let sig_b64 = token[dot2 + 1..];
     guard sig_b64.len == 86 && sig_b64.index_of_byte('=') == -1 else {
         err = JwtError.SignatureInvalid;
         return err;
@@ -467,12 +493,12 @@ fn verify_jwt_eddsa(
         err = JwtError.InvalidBase64;
         return err;
     }
-    guard verify_jwt_eddsa_signature(public_key, token[..dot2], sig_bytes[..]) else {
+    guard verify_jwt_eddsa_signature(public_key, signed_part, sig_bytes[..]) else {
         err = JwtError.SignatureInvalid;
         return err;
     }
 
-    err = decode_jwt_claims(token[dot1 + 1..dot2], out_claims);
+    err = decode_jwt_claims(clm_b64, out_claims);
     guard err == JwtError.None else { return err; }
     err = validate_jwt_claims_rules(out_claims, options, now_unix_sec);
     return err;
@@ -493,9 +519,18 @@ fn verify_jwt_es256(
         out_claims = JwtClaims { .. };
     };
     let dot1, dot2, ok_parts = split_jwt_parts(token);
-    guard ok_parts else { return JwtError.MalformedToken; }
+    guard ok_parts && dot1 > 0 && dot1 < dot2 && dot2 < token.len else { return JwtError.MalformedToken; }
+    let clm_start = dot1 + 1;
+    let sig_start = dot2 + 1;
+    guard clm_start >= 0 && clm_start <= dot2 && sig_start >= 0 && sig_start <= token.len else {
+        return JwtError.MalformedToken;
+    }
+    let hdr_b64 = token[..dot1];
+    let clm_b64 = token[clm_start..dot2];
+    let signed_part = token[..dot2];
+    let sig_b64 = token[sig_start..];
 
-    err = decode_jwt_header(token[..dot1], out_header);
+    err = decode_jwt_header(hdr_b64, out_header);
     guard err == JwtError.None else { return err; }
     err = auth_internal::verify_jwt_header_rules(out_header, options);
     guard err == JwtError.None else { return err; }
@@ -504,7 +539,6 @@ fn verify_jwt_es256(
         return err;
     }
 
-    let sig_b64 = token[dot2 + 1..];
     guard sig_b64.len == 86 && sig_b64.index_of_byte('=') == -1 else {
         err = JwtError.SignatureInvalid;
         return err;
@@ -514,12 +548,12 @@ fn verify_jwt_es256(
         err = JwtError.SignatureInvalid;
         return err;
     }
-    guard core::ecdsa_p256_verify_p1363(public_key, token[..dot2], sig_bytes[..]) else {
+    guard core::ecdsa_p256_verify_p1363(public_key, signed_part, sig_bytes[..]) else {
         err = JwtError.SignatureInvalid;
         return err;
     }
 
-    err = decode_jwt_claims(token[dot1 + 1..dot2], out_claims);
+    err = decode_jwt_claims(clm_b64, out_claims);
     guard err == JwtError.None else { return err; }
     err = validate_jwt_claims_rules(out_claims, options, now_unix_sec);
     return err;
@@ -541,9 +575,18 @@ fn verify_jwt_rsa(
         out_claims = JwtClaims { .. };
     };
     let dot1, dot2, ok_parts = split_jwt_parts(token);
-    guard ok_parts else { return JwtError.MalformedToken; }
+    guard ok_parts && dot1 > 0 && dot1 < dot2 && dot2 < token.len else { return JwtError.MalformedToken; }
+    let clm_start = dot1 + 1;
+    let sig_start = dot2 + 1;
+    guard clm_start >= 0 && clm_start <= dot2 && sig_start >= 0 && sig_start <= token.len else {
+        return JwtError.MalformedToken;
+    }
+    let hdr_b64 = token[..dot1];
+    let clm_b64 = token[clm_start..dot2];
+    let signed_part = token[..dot2];
+    let sig_b64 = token[sig_start..];
 
-    err = decode_jwt_header(token[..dot1], out_header);
+    err = decode_jwt_header(hdr_b64, out_header);
     guard err == JwtError.None else { return err; }
     err = auth_internal::verify_jwt_header_rules(out_header, options);
     guard err == JwtError.None else { return err; }
@@ -552,7 +595,6 @@ fn verify_jwt_rsa(
         return err;
     }
 
-    let sig_b64 = token[dot2 + 1..];
     guard sig_b64.len > 0 && sig_b64.len <= 1024 && sig_b64.index_of_byte('=') == -1 else {
         err = JwtError.SignatureInvalid;
         return err;
@@ -562,12 +604,12 @@ fn verify_jwt_rsa(
         err = JwtError.InvalidBase64;
         return err;
     }
-    guard verify_jwt_rsa_signature(out_header.alg, n_be, e_be, token[..dot2], sig_bytes[..]) else {
+    guard verify_jwt_rsa_signature(out_header.alg, n_be, e_be, signed_part, sig_bytes[..]) else {
         err = JwtError.SignatureInvalid;
         return err;
     }
 
-    err = decode_jwt_claims(token[dot1 + 1..dot2], out_claims);
+    err = decode_jwt_claims(clm_b64, out_claims);
     guard err == JwtError.None else { return err; }
     err = validate_jwt_claims_rules(out_claims, options, now_unix_sec);
     return err;
@@ -579,17 +621,25 @@ fn verify_jws_unencoded_hs256(compact_token: const u8[:], secret: const u8[:]) -
     guard compact_token.len >= 3 && compact_token.len <= MAX_JWT_TOKEN_LEN else { return false; }
     let dot1 = compact_token.index_of_byte('.');
     let dot2 = compact_token.last_index_of_byte('.');
-    guard dot1 > 0 && dot2 > dot1 + 1 && dot1 <= MAX_JWT_HEADER_PART_LEN else { return false; }
-    guard compact_token[dot1 + 1..dot2].index_of_byte('.') == -1 else { return false; }
+    guard dot1 > 0 && dot1 <= MAX_JWT_HEADER_PART_LEN && dot2 < compact_token.len else { return false; }
+    let pay_start = dot1 + 1;
+    let sig_start = dot2 + 1;
+    guard pay_start >= 0 && pay_start < dot2 && sig_start >= 0 && sig_start <= compact_token.len else {
+        return false;
+    }
+    let hdr_b64 = compact_token[..dot1];
+    let pay_b64 = compact_token[pay_start..dot2];
+    let signed_part = compact_token[..dot2];
+    let sig_b64 = compact_token[sig_start..];
+    guard pay_b64.index_of_byte('.') == -1 else { return false; }
 
     var hdr = JwtHeader { .. };
-    guard decode_jwt_header(compact_token[..dot1], hdr) == JwtError.None else { return false; }
+    guard decode_jwt_header(hdr_b64, hdr) == JwtError.None else { return false; }
     guard hdr.alg == JwtAlg.HS256 && hdr.has_b64 && !hdr.b64 else { return false; }
     guard auth_internal::has_only_crit_param_in_header(hdr, "b64") else { return false; }
 
-    let sig_b64 = compact_token[dot2 + 1..];
     guard sig_b64.len == 43 && sig_b64.index_of_byte('=') == -1 else { return false; }
     var sig_bytes: u8[..64] = [];
     guard core::base64url_decode(sig_b64, sig_bytes) else { return false; }
-    return verify_jwt_hmac_signature(JwtAlg.HS256, secret, compact_token[..dot2], sig_bytes[..]);
+    return verify_jwt_hmac_signature(JwtAlg.HS256, secret, signed_part, sig_bytes[..]);
 }

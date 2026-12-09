@@ -17,16 +17,25 @@ namespace security = wing_security;
 namespace server = wing_server;
 namespace wire = wing_wire;
 
-fn wire_req_plaintext() -> const u8[:] {
-    return "GET /plaintext HTTP/1.1\r\nHost: localhost:8080\r\nUser-Agent: goose-client/1.0\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n";
+fn wire_req_plaintext() -> u8[..256] {
+    var out: u8[..256] = [];
+    out.append("GET /plaintext HTTP/1.1\r\nHost: localhost:8080\r\n");
+    out.append("User-Agent: goose-client/1.0\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n");
+    return out;
 }
 
-fn wire_req_api() -> const u8[:] {
-    return "GET /api/v1/users/42 HTTP/1.1\r\nHost: example.com\r\nAccept: application/json\r\nUser-Agent: goose-bench/1.0\r\nConnection: keep-alive\r\n\r\n";
+fn wire_req_api() -> u8[..256] {
+    var out: u8[..256] = [];
+    out.append("GET /api/v1/users/42 HTTP/1.1\r\nHost: example.com\r\n");
+    out.append("Accept: application/json\r\nUser-Agent: goose-bench/1.0\r\nConnection: keep-alive\r\n\r\n");
+    return out;
 }
 
-fn wire_req_gzip() -> const u8[:] {
-    return "GET /metrics HTTP/1.1\r\nHost: example.com\r\nAccept-Encoding: gzip\r\nUser-Agent: goose-bench/1.0\r\nConnection: keep-alive\r\n\r\n";
+fn wire_req_gzip() -> u8[..256] {
+    var out: u8[..256] = [];
+    out.append("GET /metrics HTTP/1.1\r\nHost: example.com\r\n");
+    out.append("Accept-Encoding: gzip\r\nUser-Agent: goose-bench/1.0\r\nConnection: keep-alive\r\n\r\n");
+    return out;
 }
 
 fn setup_l0_server() -> server::HttpServer {
@@ -90,7 +99,8 @@ fn main() {
 
     lit::bench(suite, "L0_Plaintext_GET") { b =>
         var server = setup_l0_server();
-        let req_wire = wire_req_plaintext();
+        let req_buf = wire_req_plaintext();
+        let req_wire = req_buf[..];
         var resp_wire: u8[..2048] = [];
         lit::bench_set_bytes(b, req_wire.len);
         lit::bench_reset_timer(b);
@@ -104,7 +114,8 @@ fn main() {
     lit::bench(suite, "L0_Plaintext_GET_Memoized") { b =>
         var server = setup_l0_server();
         server::set_header_memoization(server, true);
-        let req_wire = wire_req_plaintext();
+        let req_buf = wire_req_plaintext();
+        let req_wire = req_buf[..];
         var resp_wire: u8[..2048] = [];
         lit::bench_set_bytes(b, req_wire.len);
         lit::bench_reset_timer(b);
@@ -122,7 +133,8 @@ fn main() {
         server.pipeline.enable_csrf_guard = false;
         server.pipeline.enable_cors = false;
         server.pipeline.enable_slowloris_timer = false;
-        let req_wire = wire_req_api();
+        let req_buf = wire_req_api();
+        let req_wire = req_buf[..];
         var resp_wire: u8[..2048] = [];
         lit::bench_set_bytes(b, req_wire.len);
         lit::bench_reset_timer(b);
@@ -136,7 +148,8 @@ fn main() {
 
     lit::bench(suite, "Full_Pipeline_Auth_Cache_Hit") { b =>
         var server = setup_full_pipeline_server();
-        let req_wire = wire_req_api();
+        let req_buf = wire_req_api();
+        let req_wire = req_buf[..];
         var resp_wire: u8[..2048] = [];
         let _, _, _, _ = server::handle_connection_wire_pipelined_stream(
             server, "127.0.0.1", req_wire, 1000000000, resp_wire,
@@ -152,7 +165,8 @@ fn main() {
 
     lit::bench(suite, "Full_Pipeline_Auth_Cache_Miss") { b =>
         var server = setup_full_pipeline_server();
-        let req_wire = wire_req_api();
+        let req_buf = wire_req_api();
+        let req_wire = req_buf[..];
         var resp_wire: u8[..2048] = [];
         lit::bench_set_bytes(b, req_wire.len);
         lit::bench_reset_timer(b);
@@ -166,7 +180,8 @@ fn main() {
 
     lit::bench(suite, "Full_Pipeline_Gzip_Compress") { b =>
         var server = setup_full_pipeline_server();
-        let req_wire = wire_req_gzip();
+        let req_buf = wire_req_gzip();
+        let req_wire = req_buf[..];
         var resp_wire: u8[..2048] = [];
         lit::bench_set_bytes(b, req_wire.len);
         lit::bench_reset_timer(b);
@@ -179,7 +194,8 @@ fn main() {
 
     lit::bench(suite, "HTTP1_Pipelined_16x") { b =>
         var server = setup_l0_server();
-        let single_req = wire_req_plaintext();
+        let single_buf = wire_req_plaintext();
+        let single_req = single_buf[..];
         var batch_wire: u8[..4096] = [];
         for _ in 16 {
             batch_wire.append(single_req);
@@ -198,7 +214,8 @@ fn main() {
     lit::bench(suite, "HTTP1_Pipelined_16x_Memoized") { b =>
         var server = setup_l0_server();
         server::set_header_memoization(server, true);
-        let single_req = wire_req_plaintext();
+        let single_buf = wire_req_plaintext();
+        let single_req = single_buf[..];
         var batch_wire: u8[..4096] = [];
         for _ in 16 {
             batch_wire.append(single_req);
@@ -217,7 +234,8 @@ fn main() {
 
     lit::bench(suite, "Live_TCP_Roundtrip") { b =>
         var server = setup_l0_server();
-        let req_wire = wire_req_plaintext();
+        let req_buf = wire_req_plaintext();
+        let req_wire = req_buf[..];
         let listener = net::tcp_listen("127.0.0.1", 0, 16);
         guard listener > 0 else { return; }
         let srv_port = net::tcp_getsockname_port(listener);

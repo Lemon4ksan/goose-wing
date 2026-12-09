@@ -334,6 +334,11 @@ fn lookup(
     // Touch LRU on access
     http_internal::lru_touch(cache, matched_idx);
 
+    guard matched_idx >= 0 && matched_idx < cache.entries.len else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        dec.kind = LookupResultKind.Miss;
+        return dec;
+    }
     let matched_entry .= cache.entries[matched_idx];
     var eval_dec = http_internal::evaluate_matched_cache_entry(
         matched_entry,
@@ -516,7 +521,7 @@ fn invalidate_matching_url(cache: Cache&, target_url: const u8[:]) -> i64 {
                 entry.is_valid = false;
                 entry.security_zeroed = true;
                 http_internal::lru_detach(cache, idx as i32);
-                count = core::add_sat_i64(count, 1);
+                count += 1;
             }
         }
     }
@@ -553,7 +558,7 @@ fn check_invalidation(cache: Cache&, req: const Request&, resp: const Response&)
         var group_tags: CacheGroupTag[..32] = [];
         if parse_cache_group_list(resp.headers.entry_value(e), group_tags) {
             for &tag in group_tags {
-                count = core::add_sat_i64(count, cache.invalidate_group(tag.name[..], target_url));
+                count += cache.invalidate_group(tag.name[..], target_url);
             }
         }
     }
@@ -627,6 +632,7 @@ fn lookup(
     }
 
     http_internal::touch_scalable_lru(cache, matched_idx as i32);
+    guard matched_idx >= 0 && matched_idx < cache.entries.len else { return dec; }
     let matched_entry .= cache.entries[matched_idx];
     return http_internal::evaluate_matched_cache_entry(
         matched_entry,

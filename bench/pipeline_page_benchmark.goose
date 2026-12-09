@@ -21,10 +21,11 @@ fn test_pipeline_http_ingestion_benchmark(t: lit::T&) {
         var server = server::new_http_server("127.0.0.1", 8080);
         server::add_get_route(server, "/greet", 1);
 
-        let req_template:     const u8[:] = "GET /greet HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: same-origin\r\n\r\n";
-        let batch_size:       i64         = 10;
-        let total_iterations: i64         = 2000; // 20,000 requests total
-        let now_ns:           u64         = 1000000000;
+        let req_template: const u8[:] =
+            "GET /greet HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: same-origin\r\n\r\n";
+        let batch_size:       i64 = 10;
+        let total_iterations: i64 = 2000; // 20,000 requests total
+        let now_ns:           u64 = 1000000000;
 
         // --- 1. PipeBuffer Ingestion Pipeline ---
         var pipe = core::new_pipe_buffer();

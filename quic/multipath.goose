@@ -9,6 +9,7 @@ import std;
 import core;
 import rfc.h3_quic;
 import .packet;
+import .packet_internal;
 import .AckFrame;
 import .bbr;
 import .frames;
@@ -366,7 +367,7 @@ fn mp_mark_path_abandoned(mp: QuicMultipathState&, path_id: u64) {
             break;
         }
     }
-    if mp.abandoned_extra.len >= mp.abandoned_extra.cap {
+    if mp.abandoned_extra.len >= mp.abandoned_extra.cap && mp.abandoned_extra.len > 0 {
         if ins_idx == 0 {
             mp.abandoned_floor = path_id;
             mp.has_abandoned_floor = true;
@@ -377,8 +378,11 @@ fn mp_mark_path_abandoned(mp: QuicMultipathState&, path_id: u64) {
             mp.abandoned_floor = evicted;
             mp.has_abandoned_floor = true;
         }
-        mp.abandoned_extra.remove_at(0);
+        quic_internal::quic_shift_remove_at(mp.abandoned_extra, 0);
         ins_idx -= 1;
+    }
+    guard ins_idx >= 0 && ins_idx <= mp.abandoned_extra.len && mp.abandoned_extra.len < mp.abandoned_extra.cap else {
+        return;
     }
     mp.abandoned_extra.insert_at(ins_idx, path_id);
 }
@@ -398,9 +402,9 @@ fn mp_ensure_path_slot(mp: QuicMultipathState&, path_id: u64) -> i64 {
     if existing >= 0 {
         return existing;
     }
-    for i in mp.paths.len {
-        if !mp.paths[i].active {
-            mp.paths[i] = QuicMpPathSlot { active: true, path_id: path_id, .. };
+    for &p, i in mp.paths {
+        if !p.active {
+            p = QuicMpPathSlot { active: true, path_id: path_id, .. };
             return i;
         }
     }
@@ -438,10 +442,9 @@ fn mp_next_open_path_id(mp: const QuicMultipathState&, skip_path_id: u64) -> u64
 
 fn mp_find_next_open_path_id(mp: const QuicMultipathState&) -> u64 {
     var candidate = if mp.has_abandoned { core::add_sat_u64(mp.max_abandoned_path_id, 1) } else { 1 };
-    for i in mp.paths.len {
-        let p .= mp.paths[i];
+    for &p in mp.paths {
         if p.active && p.path_id >= candidate && p.lifecycle != QuicMpPathLifecycle.CidReady {
-            candidate = core::add_sat_u64(p.path_id, 1);
+            candidate = if p.path_id < 0xFFFFFFFFFFFFFFFF { p.path_id + 1 } else { 0xFFFFFFFFFFFFFFFF };
         }
     }
     return candidate;
@@ -471,12 +474,12 @@ fn mp_record_path_tx_packet(
     if pn > slot.tx_largest_sent_pn || was_empty {
         slot.tx_largest_sent_pn = pn;
     }
-    if slot.tx_sent_packets.len >= slot.tx_sent_packets.cap {
+    if slot.tx_sent_packets.len >= slot.tx_sent_packets.cap && slot.tx_sent_packets.len > 0 {
         let ev = slot.tx_sent_packets[0];
         if ev.in_flight {
             slot.bytes_in_flight = core::sub_sat_u64(slot.bytes_in_flight, ev.size_bytes);
         }
-        slot.tx_sent_packets.remove_at(0);
+        quic_internal::quic_shift_remove_at(slot.tx_sent_packets, 0);
     }
     let meta = SentPacketMeta {
         pn:            pn,
@@ -509,28 +512,37 @@ fn mp_match_ack_ranges_in_path(
 ) -> bool {
     out_acked = 0;
     out_latest_rtt = 0;
-    let is_new_largest = !slot.tx_has_acked || ranges[0].largest >= slot.tx_largest_acked_pn;
+    guard ranges.len > 0 else { return false; }
+    let largest_acked = ranges[0].largest;
+    let is_new_largest = !slot.tx_has_acked || largest_acked >= slot.tx_largest_acked_pn;
     if is_new_largest {
-        slot.tx_largest_acked_pn = ranges[0].largest;
+        slot.tx_largest_acked_pn = largest_acked;
         slot.tx_has_acked = true;
     }
-    var write_idx:     i64 = 0;
-    var rem_in_flight: u64 = 0;
+    var write_idx: i64 = 0;
+    var rem_in_flight = 0 as u64;
     var any_ack_el = false;
-    let largest_acked = ranges[0].largest;
     for i in slot.tx_sent_packets.len {
         let pkt = slot.tx_sent_packets[i];
         let pkt_bytes = if pkt.in_flight { pkt.size_bytes } else { 0 };
         if !mp_is_pn_acked(ranges, pkt.pn) {
-            rem_in_flight = core::add_sat_u64(rem_in_flight, pkt_bytes);
+            rem_in_flight = if pkt_bytes > 0xFFFFFFFFFFFFFFFF - rem_in_flight {
+                0xFFFFFFFFFFFFFFFF
+            } else {
+                rem_in_flight + pkt_bytes
+            };
             slot.tx_sent_packets[write_idx] = pkt;
             write_idx += 1;
             continue;
         }
-        out_acked = core::add_sat_u64(out_acked, pkt_bytes);
+        out_acked = if pkt_bytes > 0xFFFFFFFFFFFFFFFF - out_acked {
+            0xFFFFFFFFFFFFFFFF
+        } else {
+            out_acked + pkt_bytes
+        };
         any_ack_el = any_ack_el || pkt.ack_eliciting;
-        if is_new_largest && pkt.pn == largest_acked {
-            out_latest_rtt = core::sub_sat_u64(now_us, pkt.time_sent_us);
+        if is_new_largest && pkt.pn == largest_acked && now_us > pkt.time_sent_us {
+            out_latest_rtt = now_us - pkt.time_sent_us;
         }
     }
     slot.tx_sent_packets.resize(write_idx, SentPacketMeta { .. });
@@ -545,8 +557,8 @@ fn mp_apply_path_ack(slot: QuicMpPathSlot&, ack_frame: const AckFrame&, now_us: 
     ) else {
         return false;
     }
-    var acked_bytes:   u64 = 0;
-    var latest_rtt_us: u64 = 0;
+    var acked_bytes = 0 as u64;
+    var latest_rtt_us = 0 as u64;
     let any_ack_el = mp_match_ack_ranges_in_path(slot, ranges, now_us, acked_bytes, latest_rtt_us);
     if any_ack_el && latest_rtt_us > 0 {
         let ack_delay_us = core::mul_sat_u64(ack_frame.ack_delay, 8);
@@ -561,20 +573,25 @@ fn mp_apply_path_ack(slot: QuicMpPathSlot&, ack_frame: const AckFrame&, now_us: 
 fn mp_detect_lost_path_packets(slot: QuicMpPathSlot&, now_us: u64) -> bool {
     guard slot.tx_has_acked else { return false; }
     let loss_delay = quic_internal::calc_space_loss_delay(slot.rtt);
-    var write_idx:     i64 = 0;
-    var rem_in_flight: u64 = 0;
+    let lost_send_time = core::sub_sat_u64(now_us, loss_delay);
+    var write_idx: i64 = 0;
+    var rem_in_flight = 0 as u64;
     var any_lost = false;
     for i in slot.tx_sent_packets.len {
         let pkt = slot.tx_sent_packets[i];
-        let pkt_thresh = core::add_sat_u64(pkt.pn, 3) <= slot.tx_largest_acked_pn;
-        let time_thresh = now_us > 0 && core::add_sat_u64(pkt.time_sent_us, loss_delay) <= now_us;
+        let pkt_thresh = pkt.pn <= rfc::QUIC_MAX_PN && (pkt.pn + 3) <= slot.tx_largest_acked_pn;
+        let time_thresh = now_us > 0 && pkt.time_sent_us <= lost_send_time;
         if pkt_thresh || time_thresh {
             any_lost = true;
-        } else {
-            if pkt.in_flight { rem_in_flight = core::add_sat_u64(rem_in_flight, pkt.size_bytes); }
-            slot.tx_sent_packets[write_idx] = pkt;
-            write_idx += 1;
+            continue;
         }
+        let inc = if pkt.in_flight { pkt.size_bytes } else { 0 };
+        let cap_rem = 0xFFFFFFFFFFFFFFFF - rem_in_flight;
+        rem_in_flight = if inc > cap_rem { 0xFFFFFFFFFFFFFFFF } else { rem_in_flight + inc };
+        if write_idx < slot.tx_sent_packets.len {
+            slot.tx_sent_packets[write_idx] = pkt;
+        }
+        write_idx += 1;
     }
     slot.tx_sent_packets.resize(write_idx, SentPacketMeta { .. });
     slot.bytes_in_flight = rem_in_flight;
@@ -588,7 +605,7 @@ fn mp_apply_path_status(
     seq_no:  u64,
 ) -> bool {
     let p_idx = mp_ensure_path_slot(mp, path_id);
-    guard p_idx >= 0 else { return false; }
+    guard p_idx >= 0 && p_idx < mp.paths.len else { return false; }
     let slot .= mp.paths[p_idx];
     guard !mp_is_slot_abandoned(slot) else { return false; }
     if slot.has_remote_status && seq_no <= slot.remote_status_seq {

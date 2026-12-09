@@ -126,20 +126,20 @@ const HPACK_STATIC_VALS: const u8[:][16] = [
 // Returns (1-based index, exact_value_match).
 checkfree fn find_hpack_static_field(name: const u8[:], val: const u8[:]) -> u64, bool {
     guard name.len > 0 else { return 0, false; }
-    var name_match_idx: u64 = 0;
+    var name_match_idx: i64 = 0;
     for i in 61 {
         let entry_name = HPACK_STATIC_NAMES[i];
         guard entry_name.len == name.len && entry_name.len > 0 && entry_name[0] == name[0] && entry_name == name else {
             continue;
         }
-        let idx1 = core::add_sat_u64(i as u64, 1);
+        let idx1 = i + 1;
         let entry_val = if i < 16 { HPACK_STATIC_VALS[i] } else { "" };
         if entry_val == val {
-            return idx1, true;
+            return idx1 as u64, true;
         }
         if name_match_idx == 0 {
             name_match_idx = idx1;
         }
     }
-    return name_match_idx, false;
+    return name_match_idx as u64, false;
 }

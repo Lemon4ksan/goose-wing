@@ -29,7 +29,7 @@ fn parse_ech_config(raw: const u8[:], out: EchConfig&) -> bool {
         return false;
     }
     let declared_len = core::read_be_u16(raw, 2);
-    let total_len = core::add_sat_i64(4, declared_len);
+    let total_len = 4 + (declared_len as i64);
     guard total_len <= raw.len else {
         out = EchConfig { .. };
         return false;

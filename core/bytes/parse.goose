@@ -31,6 +31,34 @@ checkfree inline fn hex_digit_to_val(b: u8) -> i32 {
     return HEX_VAL_LUT[b];
 }
 
+// Parses base-10 digits in `s` up to `max_digits` significant digits and `max_div10 * 10 + max_last`.
+//
+// Example:
+//   s = "0042", max_digits = 20, max_div10 = 1844674407370955161, max_last = 5
+//   returns: 42, ok = true
+fn parse_dec_bounded(
+    s:          const u8[:],
+    max_digits: i64,
+    max_div10:  u64,
+    max_last:   u64,
+) -> u64, bool {
+    guard s.len > 0 else { return 0, false; }
+    var num = 0 as u64;
+    var digits: i64 = 0;
+    for b in s {
+        guard b >= '0' && b <= '9' else { return 0, false; }
+        let d = (b - '0') as! u64;
+        if digits == 0 && d == 0 { continue; }
+        digits += 1;
+        guard digits <= max_digits else { return 0, false; }
+        if digits == max_digits && (num > max_div10 || (num == max_div10 && d > max_last)) {
+            return 0, false;
+        }
+        num = num * 10 + d;
+    }
+    return num, true;
+}
+
 // Parses an unsigned 64-bit integer in base 10 from ASCII byte slice s.
 // Rejects empty input, non-digit characters, and values exceeding u64::MAX (18446744073709551615).
 //
@@ -38,32 +66,8 @@ checkfree inline fn hex_digit_to_val(b: u8) -> i32 {
 //   s = "12345"
 //   returns: 12345, ok = true
 fn parse_u64_dec(s: const u8[:]) -> u64, bool {
-    guard s.len > 0 else { return 0, false; }
-    for b in s {
-        guard b >= '0' && b <= '9' else { return 0, false; }
-    }
-    var sig = s;
-    while sig.len > 0 && sig[0] == '0' {
-        sig = sig[1..];
-    }
-    guard sig.len > 0 else { return 0, true; }
-    guard sig.len <= 20 else { return 0, false; }
-
-    var num:    u64 = 0;
-    var digits: i64 = 0;
-    for b in sig {
-        digits++;
-        let d = (b - '0') as! u64;
-        if digits == 20 {
-            // u64::MAX is 18446744073709551615
-            // 18446744073709551615 / 10 = 1844674407370955161, remainder 5
-            if num > 1844674407370955161 || (num == 1844674407370955161 && d > 5) {
-                return 0, false;
-            }
-        }
-        num = num * 10 + d;
-    }
-    return num, true;
+    // u64::MAX is 18446744073709551615
+    return parse_dec_bounded(s, 20, 1844674407370955161, 5);
 }
 
 // Parses a signed 64-bit integer in base 10 from ASCII byte slice s.
@@ -83,35 +87,10 @@ fn parse_i64_dec(s: const u8[:]) -> i64, bool {
     } else if s[0] == '+' {
         digits_slice = s[1..];
     }
-    guard digits_slice.len > 0 else { return 0, false; }
-
-    for b in digits_slice {
-        guard b >= '0' && b <= '9' else { return 0, false; }
-    }
-
-    var sig = digits_slice;
-    while sig.len > 0 && sig[0] == '0' {
-        sig = sig[1..];
-    }
-    guard sig.len > 0 else { return 0, true; }
-    guard sig.len <= 19 else { return 0, false; }
-
-    var num:    u64 = 0;
-    var digits: i64 = 0;
-    for b in sig {
-        digits++;
-        let d = (b - '0') as! u64;
-        if digits == 19 {
-            // i64::MAX is 9223372036854775807
-            // |i64::MIN| is 9223372036854775808
-            let max_limit_last: u64 = if is_neg { 8 } else { 7 };
-            if num > 922337203685477580 || (num == 922337203685477580 && d > max_limit_last) {
-                return 0, false;
-            }
-        }
-        num = num * 10 + d;
-    }
-
+    // i64::MAX is 9223372036854775807; |i64::MIN| is 9223372036854775808
+    let max_last: u64 = if is_neg { 8 } else { 7 };
+    let num, ok = parse_dec_bounded(digits_slice, 19, 922337203685477580, max_last);
+    guard ok else { return 0, false; }
     if is_neg {
         if num == 9223372036854775808 {
             return -9223372036854775807 - 1, true;
@@ -151,24 +130,16 @@ fn parse_i32_dec(s: const u8[:]) -> i32, bool {
 //   s = "0x1A2B"
 //   returns: 0x1A2B, ok = true
 fn parse_u64_hex(s: const u8[:]) -> u64, bool {
-    var raw = s;
-    if raw.len >= 2 && raw[0] == '0' && (raw[1] == 'x' || raw[1] == 'X') {
-        raw = raw[2..];
-    }
+    let raw, _ = strip_prefix_fold(s, "0x");
     guard raw.len > 0 else { return 0, false; }
+    var val = 0 as u64;
+    var digits: i64 = 0;
     for b in raw {
-        guard hex_digit_to_val(b) >= 0 else { return 0, false; }
-    }
-    var sig = raw;
-    while sig.len > 0 && sig[0] == '0' {
-        sig = sig[1..];
-    }
-    guard sig.len > 0 else { return 0, true; }
-    guard sig.len <= 16 else { return 0, false; }
-
-    var val: u64 = 0;
-    for b in sig {
         let d = hex_digit_to_val(b);
+        guard d >= 0 else { return 0, false; }
+        if digits == 0 && d == 0 { continue; }
+        digits += 1;
+        guard digits <= 16 else { return 0, false; }
         val = (val << 4) | (d as! u64);
     }
     return val, true;

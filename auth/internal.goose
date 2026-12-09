@@ -209,15 +209,18 @@ inline fn is_valid_quoted_digest_byte(b: u8) -> bool {
 //   s = "\"\\a\"", pos = 1
 //   returns: ok = true, pos = 3, out = "a"
 inline fn try_consume_quoted_char<B>(s: const u8[:], pos: i64&, out: B&) -> bool {
-    let b = s[pos];
-    let next_pos = core::add_sat_i64(pos, 1);
-    if b == '\\' && next_pos < s.len {
+    let cur = pos;
+    guard cur >= 0 && cur < s.len else { return false; }
+    let b = s[cur];
+    let next_pos = core::add_sat_i64(cur, 1);
+    if b == '\\' {
+        guard next_pos >= 0 && next_pos < s.len else { return false; }
         let esc = s[next_pos];
         guard is_valid_quoted_digest_byte(esc) && out.try_push(esc) else { return false; }
         pos = core::add_sat_i64(next_pos, 1);
         return true;
     }
-    guard b != '\\' && is_valid_quoted_digest_byte(b) && out.try_push(b) else { return false; }
+    guard is_valid_quoted_digest_byte(b) && out.try_push(b) else { return false; }
     pos = next_pos;
     return true;
 }
@@ -233,8 +236,9 @@ inline fn is_digest_token_delim(b: u8) -> bool {
 //   returns: 8 (length of "token123")
 inline fn scan_digest_token_len(s: const u8[:]) -> i64 {
     var n: i64 = 0;
-    while n < s.len && !is_digest_token_delim(s[n]) && core::is_tchar(s[n]) {
-        n = core::add_sat_i64(n, 1);
+    for b in s {
+        if is_digest_token_delim(b) || !core::is_tchar(b) { break; }
+        n++;
     }
     return n;
 }
@@ -246,8 +250,9 @@ inline fn scan_digest_token_len(s: const u8[:]) -> i64 {
 //   returns: 8
 inline fn scan_qop_token_len(s: const u8[:]) -> i64 {
     var n: i64 = 0;
-    while n < s.len && core::is_tchar(s[n]) {
-        n = core::add_sat_i64(n, 1);
+    for b in s {
+        if !core::is_tchar(b) { break; }
+        n++;
     }
     return n;
 }
@@ -307,7 +312,9 @@ inline fn is_valid_jwk_ec_p256_coords(x: const u8[:], y: const u8[:]) -> bool {
 inline fn is_canonical_jwk_rsa_params(n_be: const u8[:], e_be: const u8[:]) -> bool {
     guard n_be.len >= 256 && n_be.len <= 512 && e_be.len >= 1 && e_be.len <= 8 else { return false; }
     let n_last = core::sub_sat_i64(n_be.len, 1);
-    guard (n_be[0] & 0x80) != 0 && (n_be[n_last] & 1) == 1 else { return false; }
+    guard n_last >= 0 && n_last < n_be.len else { return false; }
+    guard (n_be[0] & 0x80) != 0 else { return false; }
+    guard (n_be[n_last] & 1) == 1 else { return false; }
     return e_be[0] != 0 && core::is_valid_rsa_public_exponent(e_be, n_be);
 }
 
@@ -352,15 +359,19 @@ inline fn serialize_audiences_member<B>(
         if !first { guard out.try_push(',' as u8) else { return false; } }
         first = false;
         guard out.try_append("\"aud\":[") else { return false; }
-        for i in claims.audiences.len {
+        for &a, i in claims.audiences {
             if i > 0 { guard out.try_push(',' as u8) else { return false; } }
-            guard core::try_format_json_string(out, claims.audiences[i][..]) else { return false; }
+            guard core::try_format_json_string(out, a[..]) else { return false; }
         }
         return out.try_push(']' as u8);
     }
-    if claims.audiences.len == 1 || claims.aud.len > 0 {
-        let one_aud = if claims.audiences.len == 1 { claims.audiences[0][..] } else { claims.aud[..] };
-        return append_json_str_member("aud", one_aud, first, out);
+    if claims.audiences.len == 1 {
+        for &a in claims.audiences {
+            return append_json_str_member("aud", a[..], first, out);
+        }
+    }
+    if claims.aud.len > 0 {
+        return append_json_str_member("aud", claims.aud[..], first, out);
     }
     return true;
 }
@@ -390,4 +401,77 @@ inline fn append_unique_crit_param(list: auth::CritParam[..8]&, name: const u8[:
     }
     var item = auth::CritParam { .. };
     return item.name.try_set(name) && list.try_push(item);
+}
+
+// ---- BCE-Safe JSON Object Member Scanner ---------------------------------
+
+inline fn peek_json_ws(r: json::Reader&) -> u8 {
+    let text = r.text;
+    var pos = r.pos;
+    guard pos >= 0 else { return 0; }
+    for _ in text.len {
+        guard pos >= 0 && pos < text.len else { break; }
+        let b = text[pos];
+        if b != ' ' && b != '\n' && b != '\r' && b != '\t' {
+            r.pos = pos;
+            return b;
+        }
+        pos++;
+    }
+    r.pos = text.len;
+    return 0;
+}
+
+inline fn consume_json_char(r: json::Reader&, expected: u8) -> bool {
+    let c = peek_json_ws(r);
+    let pos = r.pos;
+    guard c == expected && pos >= 0 && pos < r.text.len else { return false; }
+    r.pos = pos + 1;
+    return true;
+}
+
+// Scans a JSON object member key and trailing ':' at `r.pos`, setting `r.error` on failure.
+//
+// Example:
+//   r at "\"sub\":\"u1\""
+//   returns: "sub", ok = true (advances r.pos past ':')
+fn read_json_member_key(r: json::Reader&) -> const u8[:], bool {
+    guard consume_json_char(r, '"') else {
+        json::fail(r, "expected a key");
+        return "", false;
+    }
+    let text = r.text;
+    let start = r.pos;
+    let end, escaped = json::scan_string(text, start);
+    guard start >= 0 && end >= start && end < text.len else {
+        json::fail(r, "bad string");
+        return "", false;
+    }
+    let key_slice = text[start..end];
+    if escaped && !core::validate_json_string_body(text, start, end) {
+        json::fail(r, "bad string");
+        return "", false;
+    }
+    r.pos = end + 1;
+    guard consume_json_char(r, ':') else {
+        json::fail(r, "expected ':'");
+        return "", false;
+    }
+    return key_slice, true;
+}
+
+fn each_json_member<F>(r: json::Reader&) {
+    guard consume_json_char(r, '{') else {
+        json::fail(r, "expected '{'");
+        return;
+    }
+    if consume_json_char(r, '}') { return; }
+    loop {
+        let key_slice, ok_key = read_json_member_key(r);
+        guard ok_key else { return; }
+        F(key_slice);
+        if consume_json_char(r, ',') { continue; }
+        if !consume_json_char(r, '}') { json::fail(r, "expected ',' or '}'"); }
+        return;
+    }
 }

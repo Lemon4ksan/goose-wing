@@ -6,24 +6,39 @@ namespace wing_core;
 
 import std;
 
+// Decodes two ASCII hex characters (`b1`, `b2`) from a `%XX` escape into 0..255, or -1 if invalid.
+//
+// Example:
+//   b1 = '2', b2 = 'F' -> returns 47
+inline fn decode_pct_byte(b1: u8, b2: u8) -> i32 {
+    let hi = hex_digit_to_val(b1);
+    let lo = hex_digit_to_val(b2);
+    return if hi >= 0 && lo >= 0 { (hi << 4) | lo } else { -1 };
+}
+
 fn percent_decode<B>(input_bytes: const u8[:], out: B&) -> bool {
     out.clear();
     guard input_bytes.len > 0 else { return true; }
     if index_of_byte(input_bytes, '%') < 0 {
         return out.try_set(input_bytes);
     }
-    var scan_idx = 0;
-    while scan_idx < input_bytes.len {
-        let has_hex = input_bytes[scan_idx] == '%' && scan_idx + 2 < input_bytes.len;
-        let hi = if has_hex { hex_digit_to_val(input_bytes[scan_idx + 1]) } else { -1 };
-        let lo = if has_hex { hex_digit_to_val(input_bytes[scan_idx + 2]) } else { -1 };
-        let is_esc = hi >= 0 && lo >= 0;
-        let decoded_char = if is_esc { ((hi << 4) | lo) as u8 } else { input_bytes[scan_idx] };
+    var scan_idx: i64 = 0;
+    let total = input_bytes.len;
+    while scan_idx >= 0 && scan_idx < total {
+        var decoded_char = input_bytes[scan_idx];
+        var step: i64 = 1;
+        if decoded_char == '%' && scan_idx + 2 < total {
+            let dec = decode_pct_byte(input_bytes[scan_idx + 1], input_bytes[scan_idx + 2]);
+            if dec >= 0 {
+                decoded_char = dec as! u8;
+                step = 3;
+            }
+        }
         guard out.try_push(decoded_char) else {
             out.clear();
             return false;
         }
-        scan_idx += if is_esc { 3 } else { 1 };
+        scan_idx += step;
     }
     return true;
 }
@@ -56,7 +71,8 @@ inline fn apply_normalized_path_segment<B>(
     if is_double_dot_segment(seg) {
         last_was_dot = true;
         if seg_starts.len > 0 {
-            let pop_to = sub_sat_i64(seg_starts[sub_sat_i64(seg_starts.len, 1)] as i64, 1);
+            let pop_to = (seg_starts[seg_starts.len - 1] as i64) - 1;
+            guard pop_to >= 0 && pop_to <= out.len else { return false; }
             out.resize(pop_to);
             seg_starts.pop();
         }
@@ -74,10 +90,10 @@ inline fn needs_trailing_path_slash(
     saved_len:    i64,
     last_was_dot: bool,
 ) -> bool {
-    guard out_slice.len > saved_len else { return true; }
-    let ended_slash = clean_slice.len > 0 && clean_slice[sub_sat_i64(clean_slice.len, 1)] == '/';
+    guard out_slice.len > saved_len && out_slice.len > 0 else { return true; }
+    let ended_slash = clean_slice.len > 0 && clean_slice[clean_slice.len - 1] == '/';
     guard last_was_dot || ended_slash else { return false; }
-    return out_slice[sub_sat_i64(out_slice.len, 1)] != '/';
+    return out_slice[out_slice.len - 1] != '/';
 }
 
 // Strips ASCII control bytes (<= 0x1F, 0x7F), treats '\' as '/' (WHATWG special-scheme path),
@@ -95,21 +111,18 @@ fn normalize_url_path<B>(raw_path: const u8[:], out: B&) -> bool {
     var cleaned: u8[..2048] = [];
     guard sanitize_url_path_bytes(raw_path, cleaned) else { return false; }
 
-    let clean_slice = cleaned[..];
-    let clean_len = clean_slice.len;
-    var seg_starts:   i32[..512] = [];
-    var seg_start:    i64        = if clean_len > 0 && clean_slice[0] == '/' { 1 } else { 0 };
-    var last_was_dot: bool       = false;
-
-    while seg_start <= clean_len {
-        let rel = index_of_byte(clean_slice[seg_start..], '/');
-        let seg_end = if rel >= 0 { seg_start + rel } else { clean_len };
-        guard apply_normalized_path_segment(
-            clean_slice[seg_start..seg_end], seg_starts, out, last_was_dot,
-        ) else {
+    let clean_slice: const u8[:] = cleaned[..];
+    var seg_starts:   i32[..512]  = [];
+    var last_was_dot: bool        = false;
+    var rem:          const u8[:] = clean_slice;
+    if rem.len > 0 && rem[0] == '/' { rem = rem[1..]; }
+    loop {
+        let seg, tail, has_slash = rem.split_once_byte('/');
+        guard apply_normalized_path_segment(seg, seg_starts, out, last_was_dot) else {
             return false;
         }
-        seg_start = seg_end + 1;
+        guard has_slash else { break; }
+        rem = tail;
     }
 
     if needs_trailing_path_slash(clean_slice, out[..], saved_len, last_was_dot) {
@@ -153,12 +166,28 @@ inline fn find_query_or_hash_start(s: const u8[:]) -> i64 {
     return before_h.len;
 }
 
-inline fn skip_leading_slashes(s: const u8[:]) -> i64 {
-    var sub_start = 0;
-    while sub_start < s.len && (s[sub_start] == '/' || s[sub_start] == '\\') {
-        sub_start++;
+inline fn strip_leading_slashes(s: const u8[:]) -> const u8[:] {
+    for b, i in s {
+        if b != '/' && b != '\\' { return s[i..]; }
     }
-    return sub_start;
+    return "";
+}
+
+inline fn append_endpoint_combined_path(
+    base_url: const Url&,
+    ep_str:   const u8[:],
+    combined: u8[..2048]&,
+) -> bool {
+    let path_end = find_query_or_hash_start(ep_str);
+    guard path_end >= 0 && path_end <= ep_str.len else { return false; }
+    guard combined.try_append(pathname(base_url)) else { return false; }
+    if !ends_with(combined[..], "/") {
+        guard combined.try_push('/') else { return false; }
+    }
+    let prefix_len = collapse_repeats_in_place(combined[..], '/');
+    combined.resize(prefix_len);
+    return combined.try_append(strip_leading_slashes(ep_str[..path_end])) &&
+        combined.try_append(ep_str[path_end..]);
 }
 
 // parse_endpoint resolves an API endpoint against base_url using API Client / Microservice semantics.
@@ -198,7 +227,7 @@ fn parse_endpoint(base_url: const Url&, endpoint: const u8[:]) -> Url, UrlParseE
     // Delegate explicit-scheme endpoints through base resolution so same-scheme relative forms
     // (e.g. "https:evil.com/path") match WHATWG URL semantics instead of switching authorities.
     let colon_pos = find_scheme_colon(ep_str);
-    if colon_pos > 0 && is_valid_scheme_slice(ep_str[..colon_pos]) {
+    if colon_pos > 0 && colon_pos <= ep_str.len && is_valid_scheme_slice(ep_str[..colon_pos]) {
         return parse_url_with_base(ep_str, base_url);
     }
 
@@ -212,34 +241,9 @@ fn parse_endpoint(base_url: const Url&, endpoint: const u8[:]) -> Url, UrlParseE
         return parse_url_with_base(ep_str, base_url);
     }
 
-    // Split endpoint into path vs query/hash
-    let path_end = find_query_or_hash_start(ep_str);
-    let raw_subpath = ep_str[..path_end];
-    let query_and_hash = ep_str[path_end..];
-
-    // Build combined path: base_pathname + "/" + subpath (stripping leading slashes from subpath)
     var combined: u8[..2048] = [];
-    let base_path = pathname(base_url);
-    guard combined.try_append(base_path) else {
+    guard append_endpoint_combined_path(base_url, ep_str, combined) else {
         return Url { valid: false, .. }, UrlParseError.InputTooLong;
     }
-
-    if !ends_with(combined[..], "/") {
-        guard combined.try_push('/') else {
-            return Url { valid: false, .. }, UrlParseError.InputTooLong;
-        }
-    }
-    let prefix_len = collapse_repeats_in_place(combined[..], '/');
-    combined.resize(prefix_len);
-
-    let sub_start = skip_leading_slashes(raw_subpath);
-    guard combined.try_append(raw_subpath[sub_start..]) else {
-        return Url { valid: false, .. }, UrlParseError.InputTooLong;
-    }
-    guard combined.try_append(query_and_hash) else {
-        return Url { valid: false, .. }, UrlParseError.InputTooLong;
-    }
-
-    // Resolve combined path against base URL authority
     return parse_url_with_base(combined[..], base_url);
 }

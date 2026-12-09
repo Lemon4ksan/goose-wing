@@ -16,40 +16,52 @@ namespace http = wing_http;
 
 // ---- http/headers.goose internal helpers ----
 
-var g_bloom_key_init: bool = false;
-var g_bloom_k0:       u64  = 0;
-var g_bloom_k1:       u64  = 0;
+struct BloomKeyState {
+    init: bool = false,
+    k0:   u64  = 0,
+    k1:   u64  = 0,
+}
+
+var g_bloom_key: BloomKeyState = BloomKeyState { .. };
 
 fn ensure_bloom_key() -> u64, u64 {
     if core::sim_rng_is_active() {
         return 0x0706050403020100, 0x0f0e0d0c0b0a0908;
     }
-    if !g_bloom_key_init {
+    if !g_bloom_key.init {
         let r0, ok0 = core::csprng_u64();
         let r1, ok1 = core::csprng_u64();
         let fallback = clock_ns() as! u64;
-        g_bloom_k0 = if ok0 { r0 } else { fallback };
-        g_bloom_k1 = if ok1 { r1 } else { core::rotl64(fallback, 29) };
-        g_bloom_key_init = true;
+        g_bloom_key.k0 = if ok0 { r0 } else { fallback };
+        g_bloom_key.k1 = if ok1 { r1 } else { core::rotl64(fallback, 29) };
+        g_bloom_key.init = true;
     }
-    return g_bloom_k0, g_bloom_k1;
+    return g_bloom_key.k0, g_bloom_key.k1;
 }
 
-inline fn siphash_round(v0: u64&, v1: u64&, v2: u64&, v3: u64&) {
-    v0 += v1;
-    v1 = core::rotl64(v1, 13);
-    v1 ^= v0;
-    v0 = core::rotl64(v0, 32);
-    v2 += v3;
-    v3 = core::rotl64(v3, 16);
-    v3 ^= v2;
-    v0 += v3;
-    v3 = core::rotl64(v3, 21);
-    v3 ^= v0;
-    v2 += v1;
-    v1 = core::rotl64(v1, 17);
-    v1 ^= v2;
-    v2 = core::rotl64(v2, 32);
+struct SipHashState {
+    v0:   u64 = 0,
+    v1:   u64 = 0,
+    v2:   u64 = 0,
+    v3:   u64 = 0,
+    tail: u64 = 0,
+}
+
+inline fn siphash_round(s: SipHashState&) {
+    s.v0 += s.v1;
+    s.v1 = core::rotl64(s.v1, 13);
+    s.v1 ^= s.v0;
+    s.v0 = core::rotl64(s.v0, 32);
+    s.v2 += s.v3;
+    s.v3 = core::rotl64(s.v3, 16);
+    s.v3 ^= s.v2;
+    s.v0 += s.v3;
+    s.v3 = core::rotl64(s.v3, 21);
+    s.v3 ^= s.v0;
+    s.v2 += s.v1;
+    s.v1 = core::rotl64(s.v1, 17);
+    s.v1 ^= s.v2;
+    s.v2 = core::rotl64(s.v2, 32);
 }
 
 checkfree inline fn read_le_u64_lower(key: const u8[:], off: i64) -> u64 {
@@ -59,36 +71,40 @@ checkfree inline fn read_le_u64_lower(key: const u8[:], off: i64) -> u64 {
 // Keyed SipHash-1-3 over ASCII-lowercased header names (DoS collision defense).
 fn bloom_hash(key: const u8[:]) -> u64 {
     let k0, k1 = ensure_bloom_key();
-    var v0: u64 = k0 ^ 0x736f6d6570736575;
-    var v1: u64 = k1 ^ 0x646f72616e646f6d;
-    var v2: u64 = k0 ^ 0x6c7967656e657261;
-    var v3: u64 = k1 ^ 0x7465646279746573;
-
     let n = key.len;
+    var s = SipHashState {
+        v0:   k0 ^ 0x736f6d6570736575,
+        v1:   k1 ^ 0x646f72616e646f6d,
+        v2:   k0 ^ 0x6c7967656e657261,
+        v3:   k1 ^ 0x7465646279746573,
+        tail: ((n & 0xFF) as u64) << 56,
+    };
+
     let full_blocks = n >> 3;
     for blk in full_blocks {
         let m = read_le_u64_lower(key, blk << 3);
-        v3 ^= m;
-        siphash_round(v0, v1, v2, v3);
-        v0 ^= m;
+        s.v3 ^= m;
+        siphash_round(s);
+        s.v0 ^= m;
     }
 
     let tail_off = full_blocks << 3;
     let rem = n - tail_off;
-    var b_last: u64 = ((n & 0xFF) as u64) << 56;
     for j in rem {
-        let ch = core::to_lower_ascii_byte(key[tail_off + j]);
-        b_last |= (ch as u64) << ((j * 8) as u32);
+        let idx = tail_off + j;
+        guard idx >= 0 && idx < key.len else { break; }
+        let ch = core::to_lower_ascii_byte(key[idx]);
+        s.tail |= (ch as u64) << ((j * 8) as u32);
     }
-    v3 ^= b_last;
-    siphash_round(v0, v1, v2, v3);
-    v0 ^= b_last;
+    s.v3 ^= s.tail;
+    siphash_round(s);
+    s.v0 ^= s.tail;
 
-    v2 ^= 0xFF;
-    siphash_round(v0, v1, v2, v3);
-    siphash_round(v0, v1, v2, v3);
-    siphash_round(v0, v1, v2, v3);
-    return v0 ^ v1 ^ v2 ^ v3;
+    s.v2 ^= 0xFF;
+    siphash_round(s);
+    siphash_round(s);
+    siphash_round(s);
+    return s.v0 ^ s.v1 ^ s.v2 ^ s.v3;
 }
 
 // Parses a single wire header line (name: value) into HeaderMap.
@@ -104,7 +120,7 @@ fn parse_single_header_line(
     mode:      http::H1ResponseParseMode = http::H1ResponseParseMode.Strict,
 ) -> http::HeaderParseError {
     let colon_pos = line.index_of_byte(':');
-    guard colon_pos > 0 else {
+    guard colon_pos > 0 && colon_pos < line.len else {
         map.valid = false;
         return http::HeaderParseError.InvalidHeaderName;
     }
@@ -121,7 +137,12 @@ fn parse_single_header_line(
         return http::HeaderParseError.InvalidHeaderName;
     }
 
-    let raw_val = line[colon_pos + 1..];
+    let after_colon = core::add_sat_i64(colon_pos, 1);
+    guard after_colon >= 0 && after_colon <= line.len else {
+        map.valid = false;
+        return http::HeaderParseError.InvalidHeaderValue;
+    }
+    let raw_val = line[after_colon..];
     let trimmed_start = raw_val.trim_lws_start();
     let lws_lead = raw_val.len - trimmed_start.len;
     let val_trimmed = trimmed_start.trim_lws_end();
@@ -224,12 +245,12 @@ fn parse_single_overflow_header_line(
 ) -> http::HeaderParseError {
     is_dup_cl = 0;
     let colon_pos = line.index_of_byte(':');
-    guard colon_pos > 0 else {
+    guard colon_pos > 0 && colon_pos < line.len else {
         map.valid = false;
         return http::HeaderParseError.InvalidHeaderName;
     }
 
-    let raw_name = line[..colon_pos];
+    let raw_name = line[0..colon_pos];
     if raw_name.len > 0 && (raw_name[raw_name.len - 1] == ' ' || raw_name[raw_name.len - 1] == '\t') {
         map.valid = false;
         return http::HeaderParseError.InvalidHeaderName;
@@ -239,7 +260,12 @@ fn parse_single_overflow_header_line(
         return http::HeaderParseError.InvalidHeaderName;
     }
 
-    let raw_val = line[colon_pos + 1..];
+    let val_start = colon_pos + 1;
+    guard val_start >= 0 && val_start <= line.len else {
+        map.valid = false;
+        return http::HeaderParseError.InvalidHeaderValue;
+    }
+    let raw_val = line[val_start..];
     let trimmed_start = raw_val.trim_lws_start();
     let lws_lead = raw_val.len - trimmed_start.len;
     let val_trimmed = trimmed_start.trim_lws_end();
@@ -311,8 +337,12 @@ fn process_header_line(
     prev_was_dup_cl: bool&,
     mode:            http::H1ResponseParseMode = http::H1ResponseParseMode.Strict,
 ) -> http::HeaderParseError {
+    guard cursor >= 0 && cursor <= line_end && line_end <= raw_buf.len else {
+        map.valid = false;
+        return http::HeaderParseError.MalformedStatusLine;
+    }
     let line = raw_buf[cursor..line_end];
-    let is_lead_ws = line.len == 0 || raw_buf[cursor] == ' ' || raw_buf[cursor] == '\t';
+    let is_lead_ws = line.len == 0 || line[0] == ' ' || line[0] == '\t';
     if is_lead_ws {
         if is_line_whitespace_only(line) {
             map.valid = false;
@@ -355,33 +385,29 @@ fn parse_overflow_headers_loop(
     let buf_len = active_buf.len;
     var is_first_header = true;
     var prev_was_dup_cl = false;
+    var finished = false;
+    defer if !finished { map.valid = false; };
 
     while cursor < buf_len {
-        if active_buf[cursor] == '\r' {
-            if cursor + 1 < buf_len && active_buf[cursor + 1] == '\n' {
+        let pos = cursor;
+        guard pos >= 0 && pos < active_buf.len else { break; }
+        let b0 = active_buf[pos];
+        if b0 == '\r' || b0 == '\n' {
+            let next_pos = pos + 1;
+            if b0 == '\r' && next_pos >= 0 && next_pos < active_buf.len && active_buf[next_pos] == '\n' {
                 cursor += 2;
                 break;
             }
-            map.valid = false;
+            if b0 == '\n' { cursor += 1; break; }
             return http::HeaderParseError.InvalidHeaderValue;
         }
-        if active_buf[cursor] == '\n' {
-            cursor += 1;
-            break;
-        }
-
-        let line_end = http::find_line_end_idx(active_buf, cursor);
-        let line = active_buf[cursor..line_end];
-        let is_lead_ws = line.len == 0 || active_buf[cursor] == ' ' || active_buf[cursor] == '\t';
+        let line_end = http::find_line_end_idx(active_buf, pos);
+        guard line_end >= pos && line_end <= active_buf.len else { return http::HeaderParseError.InvalidHeaderValue; }
+        let line = active_buf[pos..line_end];
+        let is_lead_ws = line.len == 0 || b0 == ' ' || b0 == '\t';
         if is_lead_ws {
-            if is_line_whitespace_only(line) {
-                map.valid = false;
-                return http::HeaderParseError.WhitespaceOnlyLine;
-            }
-            if prev_was_dup_cl {
-                map.valid = false;
-                return http::HeaderParseError.ObsFoldForbidden;
-            }
+            if is_line_whitespace_only(line) { return http::HeaderParseError.WhitespaceOnlyLine; }
+            if prev_was_dup_cl { return http::HeaderParseError.ObsFoldForbidden; }
             let policy = http::ObsFoldPolicy { is_first_header: is_first_header, allow_obs_fold: allow_obs_fold };
             let fold_err = handle_obs_fold(line, policy, map, arena);
             guard http::is_ok(fold_err) else { return fold_err; }
@@ -396,13 +422,12 @@ fn parse_overflow_headers_loop(
                 is_first_header = false;
             }
         }
-
         guard http::advance_crlf(active_buf, cursor, line_end) else {
-            map.valid = false;
             return http::HeaderParseError.InvalidHeaderValue;
         }
     }
 
+    finished = true;
     map.valid = true;
     return http::HeaderParseError.None;
 }
@@ -428,6 +453,7 @@ fn parse_icy_status_line(
     minor:       i32&,
     code:        i32&,
 ) -> http::HeaderParseError {
+    guard status_line.len >= 4 else { return http::HeaderParseError.MalformedStatusLine; }
     let sc_slice = status_line[4..].trim_lws_start();
     guard sc_slice.len >= 3 && (sc_slice.len == 3 || sc_slice[3] == ' ') else {
         return http::HeaderParseError.MalformedStatusLine;
@@ -473,7 +499,7 @@ fn parse_http_status_line(
 
     var sp_idx: i64 = 9;
     if mode == http::H1ResponseParseMode.Strict {
-        guard status_line[12] == ' ' else {
+        guard status_line.len >= 13 && status_line[12] == ' ' else {
             return http::HeaderParseError.MalformedStatusLine;
         }
     } else {
@@ -487,10 +513,14 @@ fn parse_http_status_line(
         }
     }
 
-    let sc_end = core::add_sat_i64(sp_idx, 3);
+    let sc_end = sp_idx + 3;
+    guard sp_idx >= 0 && sc_end <= status_line.len else {
+        return http::HeaderParseError.MalformedStatusLine;
+    }
     let sc_val, ok_sc = status_line[sp_idx..sc_end].parse_i32_dec();
     let reason_off = min<i64>(core::add_sat_i64(sp_idx, 4), status_line.len);
-    guard ok_sc && sc_val >= 100 && sc_val <= 599 &&
+    guard reason_off >= 0 && reason_off <= status_line.len &&
+          ok_sc && sc_val >= 100 && sc_val <= 599 &&
           is_valid_reason_phrase(status_line[reason_off..]) else {
         return http::HeaderParseError.MalformedStatusLine;
     }
@@ -513,7 +543,7 @@ checkfree inline fn skip_single_preamble_empty_line(raw: const u8[:]) -> i64 {
 
 fn connection_val_has_token(val: const u8[:], target_name: const u8[:]) -> bool {
     var tok = core::make_byte_tokenizer(val, ',');
-    while true {
+    loop {
         let raw_tok, ok = core::token_next(tok);
         guard ok else { break; }
         let token = raw_tok.trim_lws();
@@ -587,13 +617,16 @@ fn try_overwrite_single_header_in_place(
     guard e.next_idx == 0xFF && e.reserved == http::HEADER_SRC_STACK else { return false; }
     let old_val_begin = e.values_begin;
     let old_val_end = e.values_end;
-    guard old_val_begin <= old_val_end && old_val_end <= map.raw_buf.len else { return false; }
-    let old_len = (old_val_end - old_val_begin) as i64;
-    guard trimmed.len <= old_len else { return false; }
-
-    for k in trimmed.len {
-        map.raw_buf[old_val_begin + k] = trimmed[k];
+    let vb = old_val_begin as i64;
+    let ve = old_val_end as i64;
+    guard vb >= 0 && vb <= ve && ve <= map.raw_buf.len && idx < map.header_contains_comma.len else {
+        return false;
     }
+    let old_len = ve - vb;
+    let new_end = core::add_sat_i64(vb, trimmed.len);
+    guard trimmed.len <= old_len && new_end >= vb && new_end <= map.raw_buf.len else { return false; }
+
+    map.raw_buf[vb..new_end].copy_from(trimmed);
     let new_val_end = old_val_begin + (trimmed.len as u16);
     map.entries[idx].values_end = new_val_end;
 
@@ -632,21 +665,24 @@ fn rebuild_inline_slots_and_chains(
     for i in map.entries.len {
         map.entries[i].next_idx = 0xFF;
     }
-    for i in map.entries.len {
+    let entry_count = map.entries.len;
+    for i in entry_count {
         let idx_u8 = i as u8;
         let wk = map.entries[i].well_known_id;
         if wk != 0xFF && (wk as i64) < 64 {
-            let slot = wk as i64;
+            let slot = (wk as i64) & 63;
             let first = map.inline_slots[slot];
             if first == 0xFF {
                 map.inline_slots[slot] = idx_u8;
                 continue;
             }
-            var cur = first;
-            while map.entries[cur as i64].next_idx != 0xFF {
-                cur = map.entries[cur as i64].next_idx;
+            var cur = first as i64;
+            while cur >= 0 && cur < entry_count && map.entries[cur].next_idx != 0xFF {
+                cur = map.entries[cur].next_idx;
             }
-            map.entries[cur as i64].next_idx = idx_u8;
+            if cur >= 0 && cur < entry_count {
+                map.entries[cur].next_idx = idx_u8;
+            }
             continue;
         }
         let hname = map.entries[i].name_hash;
@@ -657,11 +693,13 @@ fn rebuild_inline_slots_and_chains(
             let name_p = http::resolve_entry_name_buf(map.raw_buf[..], spill_raw, map.entries[prev_i]);
             let match_name = name_p.len > 0 && name_p.eq_ascii_fold(name_i);
             guard match_name else { continue; }
-            var cur = prev_i as u8;
-            while map.entries[cur as i64].next_idx != 0xFF {
-                cur = map.entries[cur as i64].next_idx;
+            var cur = prev_i;
+            while cur >= 0 && cur < entry_count && map.entries[cur].next_idx != 0xFF {
+                cur = map.entries[cur].next_idx;
             }
-            map.entries[cur as i64].next_idx = idx_u8;
+            if cur >= 0 && cur < entry_count {
+                map.entries[cur].next_idx = idx_u8;
+            }
             break;
         }
     }
@@ -675,7 +713,7 @@ fn find_first_header_index(
 ) -> i64 {
     let wk_id = http::classify_well_known_header(name);
     if wk_id != http::WellKnownHeader.Unknown {
-        let slot = http::well_known_to_slot(wk_id);
+        let slot = http::well_known_to_slot(wk_id) & 63;
         let first = map.inline_slots[slot];
         if first != 0xFF && first < map.entries.len {
             return first;
@@ -748,16 +786,19 @@ fn should_update_header_304(entry_flags: u8, name: const u8[:]) -> bool {
 //   buf = "\r\n", cursor = 0
 //   returns: 1, cursor = 2
 inline fn consume_empty_header_terminator(buf: const u8[:], cursor: i64&) -> i32 {
-    let b = buf[cursor];
+    let cur = cursor;
+    guard cur >= 0 && cur < buf.len else { return 0; }
+    let b = buf[cur];
     if b == '\r' {
-        if cursor + 1 < buf.len && buf[cursor + 1] == '\n' {
-            cursor += 2;
+        let next_idx = cur + 1;
+        if next_idx >= 0 && next_idx < buf.len && buf[next_idx] == '\n' {
+            cursor = cur + 2;
             return 1;
         }
         return -1;
     }
     if b == '\n' {
-        cursor += 1;
+        cursor = cur + 1;
         return 1;
     }
     return 0;

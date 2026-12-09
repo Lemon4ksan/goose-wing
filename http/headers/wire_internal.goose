@@ -267,7 +267,7 @@ fn parse_cl_digits(s: const u8[:], out_val: i64&) -> bool {
 fn is_valid_rfc9110_quoted_string(v: const u8[:]) -> bool {
     guard v.len >= 2 && v[0] == '"' && core::ends_with(v, "\"") else { return false; }
     var escaped = false;
-    for b in v[1..core::sub_sat_i64(v.len, 1)] {
+    for b in v[1..^1] {
         let prev_escaped = escaped;
         escaped = !prev_escaped && b == '\\';
         if prev_escaped {
@@ -398,12 +398,15 @@ fn validate_folded_framing(buf: const u8[:], begin: u16, end: u16, wk: u8) -> bo
     if wk == http::SLOT_HOST {
         return false;
     }
+    let b = begin as i64;
+    let e = end as i64;
+    guard b >= 0 && b <= e && e <= buf.len else { return false; }
     if wk == http::SLOT_CONTENT_LENGTH {
-        let _, ok_cl = http::validate_content_length_value(buf[begin..end]);
+        let _, ok_cl = http::validate_content_length_value(buf[b..e]);
         return ok_cl;
     }
     if wk == http::SLOT_TRANSFER_ENCODING {
-        return http::validate_transfer_encoding_value(buf[begin..end]);
+        return http::validate_transfer_encoding_value(buf[b..e]);
     }
     return true;
 }
@@ -412,9 +415,17 @@ fn handle_obs_fold_stack(
     trimmed_continuation: const u8[:],
     map:                  http::HeaderMap&,
 ) -> http::HeaderParseError {
-    let prev_idx = core::sub_sat_i64(map.entries.len, 1);
-    let orig_begin = map.entries[prev_idx].values_begin;
-    let orig_end = map.entries[prev_idx].values_end;
+    guard map.entries.len > 0 && map.entries.len <= map.header_contains_comma.len else {
+        map.valid = false;
+        return http::HeaderParseError.LeadingWhitespaceOnFirstHeader;
+    }
+    let prev_idx = map.entries.len - 1;
+    let orig_begin = map.entries[prev_idx].values_begin as i64;
+    let orig_end = map.entries[prev_idx].values_end as i64;
+    guard orig_begin >= 0 && orig_begin <= orig_end && orig_end <= map.raw_buf.len else {
+        map.valid = false;
+        return http::HeaderParseError.InvalidHeaderValue;
+    }
     let orig_val = map.raw_buf[orig_begin..orig_end];
 
     let needed = core::add_sat_i64(core::add_sat_i64(orig_val.len, 1), trimmed_continuation.len);

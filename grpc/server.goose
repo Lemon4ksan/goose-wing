@@ -279,26 +279,24 @@ fn parse_client_stream(
         out_reader.wire.append(raw_body);
     }
 
-    var idx: u64 = 0;
+    var idx: i64 = 0;
     let wire_slice = out_reader.wire[..];
-    let total_len = wire_slice.len as u64;
+    let total_len = wire_slice.len;
+    let hdr_len = rfc::GRPC_LPM_HEADER_LEN as i64;
     guard total_len <= 0xFFFFFFFF else { return false; }
-    while core::add_sat_u64(idx, rfc::GRPC_LPM_HEADER_LEN) <= total_len {
-        let idx_i = idx as i64;
-        guard idx_i >= 0 && idx_i < wire_slice.len else { return false; }
-        let flag = wire_slice[idx_i];
+    while idx <= total_len - hdr_len {
+        guard idx >= 0 && idx < wire_slice.len else { return false; }
+        let flag = wire_slice[idx];
         guard (flag & ~rfc::GRPC_FLAG_COMPRESSED) == 0 else { return false; }
         let is_comp = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
 
-        let hdr_off = (core::add_sat_u64(idx, 1)) as i64;
-        let len_val = core::read_be_u32(wire_slice, hdr_off);
-        idx = core::add_sat_u64(idx, 5);
+        let len_val = core::read_be_u32(wire_slice, idx + 1);
+        idx += hdr_len;
 
-        guard idx <= 0xFFFFFFFF else { return false; }
+        let len_i64 = len_val as i64;
+        guard len_i64 <= total_len - idx else { return false; }
         let payload_offset = idx as u32;
-        let next_idx = core::add_sat_u64(idx, len_val);
-        guard next_idx <= total_len else { return false; }
-        idx = next_idx;
+        idx += len_i64;
 
         let span = MessageSpan {
             offset:     payload_offset,
@@ -664,29 +662,30 @@ fn feed_lpm_reader(reader: LpmReader&, raw: const u8[:]) -> bool {
     reader.spans.clear();
     reader.read_cursor = 0;
 
-    var idx: u64 = 0;
+    var idx: i64 = 0;
     let wire_slice = reader.wire_buf[..];
-    let total_len = wire_slice.len as u64;
+    let total_len = wire_slice.len;
+    let hdr_len = rfc::GRPC_LPM_HEADER_LEN as i64;
     let limit = if reader.max_msg_size > 0 {
         reader.max_msg_size
     } else {
         rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE
     };
 
-    while core::add_sat_u64(idx, rfc::GRPC_LPM_HEADER_LEN) <= total_len {
-        let flag = wire_slice[idx as i64];
+    while idx <= total_len - hdr_len {
+        guard idx >= 0 && idx < wire_slice.len else { return false; }
+        let flag = wire_slice[idx];
         guard (flag & ~rfc::GRPC_FLAG_COMPRESSED) == 0 else { return false; }
         let is_comp = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
 
-        let hdr_off = (core::add_sat_u64(idx, 1)) as i64;
-        let len_val = core::read_be_u32(wire_slice, hdr_off);
+        let len_val = core::read_be_u32(wire_slice, idx + 1);
         guard len_val <= limit else { return false; }
-        idx = core::add_sat_u64(idx, 5);
+        idx += hdr_len;
 
+        let len_i64 = len_val as i64;
+        guard len_i64 <= total_len - idx else { return false; }
         let payload_offset = idx as u32;
-        let next_idx = core::add_sat_u64(idx, len_val);
-        guard next_idx <= total_len else { return false; }
-        idx = next_idx;
+        idx += len_i64;
 
         let span = MessageSpan {
             offset:     payload_offset,
@@ -763,16 +762,19 @@ fn dispatch_bidi_streaming(
     } else {
         rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE
     };
+    let span_count = reader.spans.len;
     var consumed_in: i64 = 0;
-    while reader.read_cursor < reader.spans.len {
-        let span = reader.spans[reader.read_cursor];
+    while reader.read_cursor < span_count {
+        let cur = reader.read_cursor;
+        guard cur >= 0 && cur < reader.spans.len else { return false; }
+        let span = reader.spans[cur];
         let msg, ok = read_next_lpm(reader);
         guard ok else { return false; }
         guard validate_recv_compression(span.compressed, encoding, true) == StatusCode.Ok else {
             return false;
         }
-        let frame_in = core::add_sat_i64(5, span.len);
-        consumed_in = core::add_sat_i64(consumed_in, frame_in);
+        let frame_in = 5 + (span.len as i64);
+        consumed_in += frame_in;
         if span.compressed {
             var decomp_buf: u8[..16384] = [];
             let ok_gz, _ = core::gzip_decompress_with_limit(msg, decomp_buf, limit);
@@ -822,17 +824,21 @@ fn emit_h2_response_frames<B>(
         return false;
     }
 
-    if res.body.len > 0 {
+    let body = res.body[..];
+    let body_len = body.len;
+    if body_len > 0 {
         let has_trailers = res.trailers.entries.len > 0;
+        let max_frame = rfc::H2_DEFAULT_MAX_FRAME_SIZE as i64;
         var offset: i64 = 0;
-        while offset < res.body.len {
-            let rem = core::sub_sat_i64(res.body.len, offset);
-            let chunk_len = min(rem, rfc::H2_DEFAULT_MAX_FRAME_SIZE as i64);
-            let next_offset = core::add_sat_i64(offset, chunk_len);
-            let is_last = next_offset >= res.body.len;
+        while offset < body_len {
+            let rem = body_len - offset;
+            let chunk_len = min(rem, max_frame);
+            let next_offset = offset + chunk_len;
+            guard offset >= 0 && next_offset >= offset && next_offset <= body_len else { return false; }
+            let is_last = next_offset >= body_len;
             let end_data = is_last && !has_trailers;
             guard wire::encode_data_frame(
-                stream_id, res.body[offset..next_offset], end_data, out,
+                stream_id, body[offset..next_offset], end_data, out,
             ) else {
                 return false;
             }

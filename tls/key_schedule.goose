@@ -143,39 +143,49 @@ fn ks_init(cipher_suite: u16) -> KeySchedule, bool {
     return ks, false;
 }
 
+fn ks_hkdf_extract_to_48(hash_id: u8, salt: const u8[:], ikm: const u8[:], out: u8[48]&) -> bool {
+    if hash_id == HASH_SHA256 {
+        var es = core::hkdf_extract(salt, ikm);
+        for i in 32 { out[i] = es[i]; }
+        core::secure_zeroize_32(es);
+        return true;
+    }
+    if hash_id == HASH_SHA384 {
+        var es = core::hkdf_extract_384(salt, ikm);
+        for i in 48 { out[i] = es[i]; }
+        core::secure_zeroize_48(es);
+        return true;
+    }
+    return false;
+}
+
+fn ks_derive_48(
+    ks:         const KeySchedule&,
+    secret:     const u8[48]&,
+    label:      const u8[:],
+    transcript: const u8[:],
+    out:        u8[48]&,
+) -> bool {
+    let hlen = ks.hash_len as i64;
+    guard hlen <= 48 && (hlen == 32 || hlen == 48) else { return false; }
+    return derive_secret(ks.hash_id, ks.hash_len, secret[..hlen], label, transcript, out[..hlen]);
+}
+
 // Initializes Early Secret from either zero-filled secret (no PSK) or external/resumption PSK (RFC 8446 §7.1).
 // For external PSK: derives "ext binder"
 // For resumption PSK / no PSK: derives "res binder"
 fn ks_init_early_secret_with_mode(ks: KeySchedule&, psk: const u8[:], is_external: bool) -> bool {
     var committed = false;
     defer if !committed { ks_zeroize(ks); };
+    let hlen = ks.hash_len as i64;
+    guard hlen <= 48 && (hlen == 32 || hlen == 48) else { return false; }
     let zeros: u8[48] = [0; 48];
-    let zero_salt = zeros[..ks.hash_len];
+    let zero_salt = zeros[..hlen];
     let ikm = if psk.len > 0 { psk } else { zero_salt };
-
-    if ks.hash_id == HASH_SHA256 {
-        var es = core::hkdf_extract(zero_salt, ikm);
-        for i in 32 { ks.current_secret[i] = es[i]; }
-        core::secure_zeroize_32(es);
-    } else if ks.hash_id == HASH_SHA384 {
-        var es = core::hkdf_extract_384(zero_salt, ikm);
-        for i in 48 { ks.current_secret[i] = es[i]; }
-        core::secure_zeroize_48(es);
-    } else {
-        return false;
-    }
+    guard ks_hkdf_extract_to_48(ks.hash_id, zero_salt, ikm, ks.current_secret) else { return false; }
 
     let binder_label = if is_external { "ext binder" } else { "res binder" };
-    guard derive_secret(
-        ks.hash_id,
-        ks.hash_len,
-        ks.current_secret[..ks.hash_len],
-        binder_label,
-        [],
-        ks.binder_key[..ks.hash_len],
-    ) else {
-        return false;
-    }
+    guard ks_derive_48(ks, ks.current_secret, binder_label, [], ks.binder_key) else { return false; }
     ks.stage = KS_STAGE_EARLY;
     committed = true;
     return true;
@@ -189,61 +199,28 @@ fn ks_init_early_secret(ks: KeySchedule&, psk: const u8[:]) -> bool {
 // client_early_traffic_secret = Derive-Secret(Early Secret, "c e traffic", ClientHello)
 // early_exporter_master_secret = Derive-Secret(Early Secret, "e exp master", ClientHello)
 fn ks_derive_early_traffic(ks: KeySchedule&, client_hello_hash: const u8[:]) -> bool {
-    guard ks.stage == KS_STAGE_EARLY else { return false; }
-    guard client_hello_hash.len == ks.hash_len else { return false; }
-    let ok_ce = derive_secret(
-        ks.hash_id,
-        ks.hash_len,
-        ks.current_secret[..ks.hash_len],
-        "c e traffic",
-        client_hello_hash,
-        ks.client_early_traffic[..ks.hash_len],
-    );
+    let hlen = ks.hash_len as i64;
+    guard ks.stage == KS_STAGE_EARLY && hlen <= 48 && (hlen == 32 || hlen == 48) else { return false; }
+    guard client_hello_hash.len == hlen else { return false; }
+    let ok_ce = ks_derive_48(ks, ks.current_secret, "c e traffic", client_hello_hash, ks.client_early_traffic);
     var ee_sec: u8[48] = [0; 48];
     defer core::secure_zeroize_48(ee_sec);
-    let ok_ee = derive_secret(
-        ks.hash_id,
-        ks.hash_len,
-        ks.current_secret[..ks.hash_len],
-        "e exp master",
-        client_hello_hash,
-        ee_sec[..ks.hash_len],
-    );
-    let ok_set = ks.early_exporter_secret.try_set(ee_sec[..ks.hash_len]);
-    return ok_ce && ok_ee && ok_set;
+    let ok_ee = ks_derive_48(ks, ks.current_secret, "e exp master", client_hello_hash, ee_sec);
+    return ok_ce && ok_ee && ks.early_exporter_secret.try_set(ee_sec[..hlen]);
 }
 
 // Handshake Secret = HKDF-Extract(Derive-Secret(Early Secret, "derived", ""), (EC)DHE)
 fn ks_advance_to_handshake(ks: KeySchedule&, ecdhe_shared_secret: const u8[:]) -> bool {
-    guard ks.stage == KS_STAGE_EARLY else { return false; }
-    guard ecdhe_shared_secret.len > 0 else { return false; }
-    guard !is_all_zero_slice(ecdhe_shared_secret) else { return false; }
+    let hlen = ks.hash_len as i64;
+    guard ks.stage == KS_STAGE_EARLY && hlen <= 48 && (hlen == 32 || hlen == 48) else { return false; }
+    guard ecdhe_shared_secret.len > 0 && !is_all_zero_slice(ecdhe_shared_secret) else { return false; }
 
     var derived: u8[48] = [0; 48];
     defer core::secure_zeroize_48(derived);
-    if !derive_secret(
-        ks.hash_id,
-        ks.hash_len,
-        ks.current_secret[..ks.hash_len],
-        "derived",
-        [],
-        derived[..ks.hash_len],
-    ) {
+    guard ks_derive_48(ks, ks.current_secret, "derived", [], derived) else { return false; }
+    guard ks_hkdf_extract_to_48(ks.hash_id, derived[..hlen], ecdhe_shared_secret, ks.current_secret) else {
         return false;
     }
-
-    if ks.hash_id == HASH_SHA256 {
-        var hs = core::hkdf_extract(derived[..32], ecdhe_shared_secret);
-        for i in 32 { ks.current_secret[i] = hs[i]; }
-        core::secure_zeroize_32(hs);
-    } else if ks.hash_id == HASH_SHA384 {
-        var hs = core::hkdf_extract_384(derived[..48], ecdhe_shared_secret);
-        for i in 48 { ks.current_secret[i] = hs[i]; }
-        core::secure_zeroize_48(hs);
-    } else {
-        return false;
-    }
-
     ks.stage = KS_STAGE_HANDSHAKE;
     return true;
 }
@@ -252,25 +229,9 @@ fn ks_advance_to_handshake(ks: KeySchedule&, ecdhe_shared_secret: const u8[:]) -
 // c hs traffic = Derive-Secret(Handshake Secret, "c hs traffic", CH...SH)
 // s hs traffic = Derive-Secret(Handshake Secret, "s hs traffic", CH...SH)
 fn ks_derive_handshake_traffic(ks: KeySchedule&, ch_sh_hash: const u8[:]) -> bool {
-    guard ks.stage == KS_STAGE_HANDSHAKE else { return false; }
-    guard ch_sh_hash.len == ks.hash_len else { return false; }
-
-    let ok_c = derive_secret(
-        ks.hash_id,
-        ks.hash_len,
-        ks.current_secret[..ks.hash_len],
-        "c hs traffic",
-        ch_sh_hash,
-        ks.client_hs_traffic[..ks.hash_len],
-    );
-    let ok_s = derive_secret(
-        ks.hash_id,
-        ks.hash_len,
-        ks.current_secret[..ks.hash_len],
-        "s hs traffic",
-        ch_sh_hash,
-        ks.server_hs_traffic[..ks.hash_len],
-    );
+    guard ks.stage == KS_STAGE_HANDSHAKE && ch_sh_hash.len == ks.hash_len else { return false; }
+    let ok_c = ks_derive_48(ks, ks.current_secret, "c hs traffic", ch_sh_hash, ks.client_hs_traffic);
+    let ok_s = ks_derive_48(ks, ks.current_secret, "s hs traffic", ch_sh_hash, ks.server_hs_traffic);
     return ok_c && ok_s;
 }
 
@@ -279,64 +240,25 @@ fn ks_derive_handshake_traffic(ks: KeySchedule&, ch_sh_hash: const u8[:]) -> boo
 // s ap traffic = Derive-Secret(Master Secret, "s ap traffic", Transcript)
 // exp master = Derive-Secret(Master Secret, "exp master", Transcript)
 fn ks_advance_to_master(ks: KeySchedule&, transcript_hash: const u8[:]) -> bool {
-    guard ks.stage == KS_STAGE_HANDSHAKE else { return false; }
-    guard transcript_hash.len == ks.hash_len else { return false; }
+    let hlen = ks.hash_len as i64;
+    guard ks.stage == KS_STAGE_HANDSHAKE && hlen <= 48 && (hlen == 32 || hlen == 48) else { return false; }
+    guard transcript_hash.len == hlen else { return false; }
 
     var committed = false;
     defer if !committed { ks_zeroize(ks); };
 
     var derived: u8[48] = [0; 48];
     defer core::secure_zeroize_48(derived);
-    if !derive_secret(
-        ks.hash_id,
-        ks.hash_len,
-        ks.current_secret[..ks.hash_len],
-        "derived",
-        [],
-        derived[..ks.hash_len],
-    ) {
-        return false;
-    }
+    guard ks_derive_48(ks, ks.current_secret, "derived", [], derived) else { return false; }
 
     let zeros: u8[48] = [0; 48];
-    let zero_ikm = zeros[..ks.hash_len];
-
-    if ks.hash_id == HASH_SHA256 {
-        var ms = core::hkdf_extract(derived[..32], zero_ikm);
-        for i in 32 { ks.current_secret[i] = ms[i]; }
-        core::secure_zeroize_32(ms);
-    } else if ks.hash_id == HASH_SHA384 {
-        var ms = core::hkdf_extract_384(derived[..48], zero_ikm);
-        for i in 48 { ks.current_secret[i] = ms[i]; }
-        core::secure_zeroize_48(ms);
-    } else {
+    guard ks_hkdf_extract_to_48(ks.hash_id, derived[..hlen], zeros[..hlen], ks.current_secret) else {
         return false;
     }
 
-    let ok_c = derive_secret(
-        ks.hash_id,
-        ks.hash_len,
-        ks.current_secret[..ks.hash_len],
-        "c ap traffic",
-        transcript_hash,
-        ks.client_ap_traffic[..ks.hash_len],
-    );
-    let ok_s = derive_secret(
-        ks.hash_id,
-        ks.hash_len,
-        ks.current_secret[..ks.hash_len],
-        "s ap traffic",
-        transcript_hash,
-        ks.server_ap_traffic[..ks.hash_len],
-    );
-    let ok_exp = derive_secret(
-        ks.hash_id,
-        ks.hash_len,
-        ks.current_secret[..ks.hash_len],
-        "exp master",
-        transcript_hash,
-        ks.exporter_secret[..ks.hash_len],
-    );
+    let ok_c = ks_derive_48(ks, ks.current_secret, "c ap traffic", transcript_hash, ks.client_ap_traffic);
+    let ok_s = ks_derive_48(ks, ks.current_secret, "s ap traffic", transcript_hash, ks.server_ap_traffic);
+    let ok_exp = ks_derive_48(ks, ks.current_secret, "exp master", transcript_hash, ks.exporter_secret);
     guard ok_c && ok_s && ok_exp else { return false; }
     ks.stage = KS_STAGE_MASTER;
     committed = true;
@@ -345,20 +267,9 @@ fn ks_advance_to_master(ks: KeySchedule&, transcript_hash: const u8[:]) -> bool 
 
 // Resumption Master Secret = Derive-Secret(Master Secret, "res master", ClientHello...server Finished)
 fn ks_advance_to_resumption(ks: KeySchedule&, finished_transcript_hash: const u8[:]) -> bool {
-    guard ks.stage == KS_STAGE_MASTER else { return false; }
-    guard finished_transcript_hash.len == ks.hash_len else { return false; }
-
-    let ok = derive_secret(
-        ks.hash_id,
-        ks.hash_len,
-        ks.current_secret[..ks.hash_len],
-        "res master",
-        finished_transcript_hash,
-        ks.resumption_secret[..ks.hash_len],
-    );
-    if ok {
-        ks.stage = KS_STAGE_RESUMPTION;
-    }
+    guard ks.stage == KS_STAGE_MASTER && finished_transcript_hash.len == ks.hash_len else { return false; }
+    let ok = ks_derive_48(ks, ks.current_secret, "res master", finished_transcript_hash, ks.resumption_secret);
+    if ok { ks.stage = KS_STAGE_RESUMPTION; }
     return ok;
 }
 
@@ -375,23 +286,13 @@ fn ks_export_keying_material(
     key_length: u16,
     out:        u8[:],
 ) -> bool {
-    guard ks.stage >= KS_STAGE_MASTER else { return false; }
-    guard label.len > 0 && label.len <= 245 else { return false; }
-    guard key_length > 0 else { return false; }
-    guard out.len >= key_length else { return false; }
+    let hlen = ks.hash_len as i64;
+    guard ks.stage >= KS_STAGE_MASTER && hlen <= 48 && (hlen == 32 || hlen == 48) else { return false; }
+    guard label.len > 0 && label.len <= 245 && key_length > 0 && out.len >= key_length else { return false; }
 
     var intermediate: u8[48] = [0; 48];
     defer core::secure_zeroize_48(intermediate);
-    if !derive_secret(
-        ks.hash_id,
-        ks.hash_len,
-        ks.exporter_secret[..ks.hash_len],
-        label,
-        [],
-        intermediate[..ks.hash_len],
-    ) {
-        return false;
-    }
+    guard ks_derive_48(ks, ks.exporter_secret, label, [], intermediate) else { return false; }
 
     var ctx_hash: u8[48] = [0; 48];
     defer core::secure_zeroize_48(ctx_hash);
@@ -405,14 +306,7 @@ fn ks_export_keying_material(
         return false;
     }
 
-    return hkdf_expand_label(
-        ks.hash_id,
-        intermediate[..ks.hash_len],
-        "exporter",
-        ctx_hash[..ks.hash_len],
-        key_length,
-        out,
-    );
+    return hkdf_expand_label(ks.hash_id, intermediate[..hlen], "exporter", ctx_hash[..hlen], key_length, out);
 }
 
 // Derives the resumption PSK for a NewSessionTicket from resumption_master_secret
@@ -423,16 +317,11 @@ fn ks_derive_resumption_psk(
     ticket_nonce: const u8[:],
     out_psk:      u8[:],
 ) -> bool {
-    guard ks.stage == KS_STAGE_RESUMPTION else { return false; }
-    guard ticket_nonce.len <= 255 else { return false; }
-    guard out_psk.len >= ks.hash_len else { return false; }
+    let hlen = ks.hash_len as i64;
+    guard ks.stage == KS_STAGE_RESUMPTION && hlen <= 48 && (hlen == 32 || hlen == 48) else { return false; }
+    guard ticket_nonce.len <= 255 && out_psk.len >= hlen else { return false; }
     return hkdf_expand_label(
-        ks.hash_id,
-        ks.resumption_secret[..ks.hash_len],
-        "resumption",
-        ticket_nonce,
-        ks.hash_len,
-        out_psk,
+        ks.hash_id, ks.resumption_secret[..hlen], "resumption", ticket_nonce, ks.hash_len, out_psk,
     );
 }
 
@@ -489,11 +378,13 @@ fn ks_compute_finished_verify_data(
     }
 
     if hash_id == HASH_SHA256 {
+        guard out_verify_data.len >= 32 else { return false; }
         var vd = core::hmac_sha256(finished_key[..32], transcript_hash);
         for i in 32 { out_verify_data[i] = vd[i]; }
         core::secure_zeroize_32(vd);
         return true;
     } else if hash_id == HASH_SHA384 {
+        guard out_verify_data.len >= 48 else { return false; }
         var vd = core::hmac_sha384(finished_key[..48], transcript_hash);
         for i in 48 { out_verify_data[i] = vd[i]; }
         core::secure_zeroize_48(vd);
@@ -567,12 +458,14 @@ fn verify_psk_binder_hash(
     }
 
     if hash_id == HASH_SHA256 {
+        guard expected_binder.len == 32 else { return false; }
         var calc_binder = core::hmac_sha256(finished_key[..32], ch_hash);
         defer core::secure_zeroize_32(calc_binder);
         var exp: u8[32] = [0; 32];
         for i in 32 { exp[i] = expected_binder[i]; }
         return core::ct_eq_tag32(calc_binder, exp);
     }
+    guard expected_binder.len == 48 else { return false; }
     var calc_binder = core::hmac_sha384(finished_key[..48], ch_hash);
     defer core::secure_zeroize_48(calc_binder);
     var exp: u8[48] = [0; 48];
@@ -616,11 +509,7 @@ fn strike_register_init(epoch_window_ms: i64 = 10000, max_age_tolerance_ms: i64 
     var reg = ZeroRttStrikeRegister {
         epoch_window_ms:      epoch_window_ms,
         max_age_tolerance_ms: max_age_tolerance_ms,
-        current_epoch:        0,
-        bitmap_current:       [0; 64],
-        bitmap_previous:      [0; 64],
-        hash_key:             [0; 32],
-        keyed:                false,
+        ..
     };
     reg.keyed = core::csprng_fill(reg.hash_key[..]);
     return reg;
@@ -632,30 +521,19 @@ inline fn strike_reg_hash_bits(hash_key: const u8[32]&, data: const u8[:]) -> u3
     let mac = core::hmac_sha256(hash_key[..], data);
     var bits: u32[4] = [0; 4];
     for i in 4 {
-        let off = core::add_sat_i64(i, i);
-        bits[i] = (core::read_be_u16(mac[..], off) as u32) & 4095;
+        bits[i] = (core::read_be_u16(mac[..], i * 2) as u32) & 4095;
     }
     return bits;
 }
 
 // Rotates epoch bitmaps when epoch_window_ms has elapsed.
 fn strike_register_rotate(reg: ZeroRttStrikeRegister&, now_ms: i64) {
-    if reg.epoch_window_ms <= 0 { return; }
+    guard reg.epoch_window_ms > 0 else { return; }
     let epoch = now_ms / reg.epoch_window_ms;
-    if epoch > reg.current_epoch {
-        if epoch == reg.current_epoch + 1 {
-            for i in 64 {
-                reg.bitmap_previous[i] = reg.bitmap_current[i];
-                reg.bitmap_current[i] = 0;
-            }
-        } else {
-            for i in 64 {
-                reg.bitmap_previous[i] = 0;
-                reg.bitmap_current[i] = 0;
-            }
-        }
-        reg.current_epoch = epoch;
-    }
+    guard epoch > reg.current_epoch else { return; }
+    reg.bitmap_previous = if epoch == reg.current_epoch + 1 { reg.bitmap_current } else { [0; 64] };
+    reg.bitmap_current = [0; 64];
+    reg.current_epoch = epoch;
 }
 
 fn strike_register_insert_bits(bitmap: u64[64]&, bits: const u32[4]&) {
@@ -739,10 +617,11 @@ inline fn validate_ticket_age(
 // vector length field followed by binders_len bytes.
 // Returns the truncated ClientHello slice and true on success, or empty slice and false on error.
 fn truncate_client_hello_for_binder(client_hello: const u8[:], binders_len: u16) -> const u8[:], bool {
-    let binders_overhead = 2 + (binders_len as i64);
     guard binders_len > 0 else { return client_hello[..0], false; }
+    let binders_overhead = 2 + (binders_len as i64);
     guard client_hello.len > binders_overhead else { return client_hello[..0], false; }
     let truncated_len = client_hello.len - binders_overhead;
+    guard truncated_len > 0 && truncated_len < client_hello.len else { return client_hello[..0], false; }
     return client_hello[..truncated_len], true;
 }
 

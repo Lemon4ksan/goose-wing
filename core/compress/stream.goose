@@ -7,6 +7,7 @@ namespace wing_core;
 import std;
 import core.math.arithmetic;
 import core.math.bits;
+import core.ufcs;
 import core.compress.checksum;
 import core.compress.deflate;
 import core.compress.gzip;
@@ -72,20 +73,7 @@ struct ZStreamCompressor {
 }
 
 fn new_zstream_compressor(format: ContainerFormat = ContainerFormat.Raw, level: i32 = 6) -> ZStreamCompressor {
-    return ZStreamCompressor {
-        format:         format,
-        level:          level,
-        w:              BitWriter { bit_buf: 0, bit_count: 0 },
-        window:         [0; 32768],
-        window_len:     0,
-        dict:           "",
-        total_in:       0,
-        total_out:      0,
-        adler:          1,
-        crc:            0,
-        header_written: false,
-        is_finished:    false,
-    };
+    return ZStreamCompressor { format: format, level: level, .. };
 }
 
 fn write_container_header<B>(s: ZStreamCompressor&, out: B&) -> bool {
@@ -98,7 +86,7 @@ fn write_container_header<B>(s: ZStreamCompressor&, out: B&) -> bool {
         }
         let rem = ((cmf as u32) * 256 + flg) % 31;
         if rem != 0 { flg += 31 - rem; }
-        guard comp_try_push(out, cmf) && comp_try_push(out, (flg & 0xFF) as u8) else {
+        guard out.try_push(cmf) && out.try_push((flg & 0xFF) as u8) else {
             return false;
         }
         if s.dict.len > 0 {
@@ -106,7 +94,7 @@ fn write_container_header<B>(s: ZStreamCompressor&, out: B&) -> bool {
         }
     } else if s.format == ContainerFormat.Gzip {
         let hdr: u8[10] = [0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF];
-        guard comp_try_append(out, hdr[..]) else { return false; }
+        guard out.try_append(hdr[..]) else { return false; }
     }
     s.header_written = true;
     return true;
@@ -122,27 +110,38 @@ fn update_stream_checksums(s: ZStreamCompressor&, chunk: const u8[:]) {
     s.total_in += chunk.len as u64;
 }
 
-fn update_stream_sliding_window(s: ZStreamCompressor&, chunk: const u8[:]) {
+fn slide_window_32k(window: u8[32768]&, window_len: i32&, chunk: const u8[:]) {
     if chunk.len >= 32768 {
         let start = chunk.len - 32768;
-        for i in 32768 {
-            s.window[i] = chunk[start + i];
-        }
-        s.window_len = 32768;
-    } else if chunk.len > 0 {
-        let clen = chunk.len as i32;
-        let to_keep = min(s.window_len, 32768 - clen);
-        let shift = s.window_len - to_keep;
-        if shift > 0 {
-            for i in to_keep {
-                s.window[i] = s.window[shift + i];
-            }
-        }
-        for i in chunk.len {
-            s.window[to_keep + i] = chunk[i];
-        }
-        s.window_len = to_keep + clen;
+        guard start >= 0 else { return; }
+        window[..].copy_from(chunk[start..]);
+        window_len = 32768;
+        return;
     }
+    guard chunk.len > 0 else { return; }
+    guard window_len >= 0 && window_len <= 32768 else {
+        window_len = 0;
+        return;
+    }
+    let wlen = window_len as i64;
+    let to_keep = min(wlen, 32768 - chunk.len);
+    let shift = wlen - to_keep;
+    let shift_end = shift + to_keep;
+    guard to_keep >= 0 && to_keep <= 32768 && shift >= 0 && shift <= shift_end && shift_end <= 32768 else {
+        return;
+    }
+    if shift > 0 {
+        let dst = window[..to_keep];
+        let src = window[shift..shift_end];
+        let n = min(dst.len, src.len);
+        for i in n {
+            dst[i] = src[i];
+        }
+    }
+    let end_keep = to_keep + chunk.len;
+    guard end_keep >= to_keep && end_keep <= 32768 else { return; }
+    window[to_keep..end_keep].copy_from(chunk);
+    window_len = (to_keep + chunk.len) as i32;
 }
 
 fn emit_sync_flush_marker<B>(s: ZStreamCompressor&, out: B&) -> bool {
@@ -150,7 +149,7 @@ fn emit_sync_flush_marker<B>(s: ZStreamCompressor&, out: B&) -> bool {
     flush_bits(s.w, out);
     guard !s.w.overflow else { return false; }
     let marker: u8[4] = [0x00, 0x00, 0xFF, 0xFF];
-    return comp_try_append(out, marker[..]);
+    return out.try_append(marker[..]);
 }
 
 fn emit_stream_trailer<B>(s: ZStreamCompressor&, out: B&) -> bool {
@@ -165,6 +164,22 @@ fn emit_stream_trailer<B>(s: ZStreamCompressor&, out: B&) -> bool {
         }
     }
     s.is_finished = true;
+    return true;
+}
+
+fn flush_zstream_output<B>(s: ZStreamCompressor&, out: B&, flush: FlushMode) -> bool {
+    if flush == FlushMode.SyncFlush {
+        return emit_sync_flush_marker(s, out);
+    }
+    if flush == FlushMode.FullFlush {
+        guard emit_sync_flush_marker(s, out) else { return false; }
+        s.window_len = 0;
+        s.dict = "";
+        return true;
+    }
+    if flush == FlushMode.Finish {
+        return emit_stream_trailer(s, out);
+    }
     return true;
 }
 
@@ -185,24 +200,15 @@ fn zstream_write<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, flush: F
     let is_final = (flush == FlushMode.Finish);
     if chunk.len > 0 || (is_final && !s.is_finished) {
         if s.window_len == 0 && s.dict.len > 0 && s.format != ContainerFormat.Gzip {
-            update_stream_sliding_window(s, s.dict);
+            slide_window_32k(s.window, s.window_len, s.dict);
         }
-        let hist = s.window[..s.window_len];
-        let ok = deflate_block(chunk, out, s.w, s.level, is_final, hist);
-        guard ok else { return false; }
-        update_stream_sliding_window(s, chunk);
+        let wlen = s.window_len as i64;
+        guard wlen >= 0 && wlen <= 32768 else { return false; }
+        guard deflate_block(chunk, out, s.w, s.level, is_final, s.window[..wlen]) else { return false; }
+        slide_window_32k(s.window, s.window_len, chunk);
     }
 
-    if flush == FlushMode.SyncFlush {
-        guard emit_sync_flush_marker(s, out) else { return false; }
-    } else if flush == FlushMode.FullFlush {
-        guard emit_sync_flush_marker(s, out) else { return false; }
-        s.window_len = 0;
-        s.dict = "";
-    } else if flush == FlushMode.Finish {
-        guard emit_stream_trailer(s, out) else { return false; }
-    }
-
+    guard flush_zstream_output(s, out, flush) else { return false; }
     s.total_out += (out.len - out_before) as u64;
     committed = true;
     return true;
@@ -237,61 +243,29 @@ fn new_zstream_decompressor(
     format: ContainerFormat = ContainerFormat.Auto,
     dict:   const u8[:]     = "",
 ) -> ZStreamDecompressor {
-    return ZStreamDecompressor {
-        format:           format,
-        dict:             dict,
-        window:           [0; 32768],
-        window_len:       0,
-        total_in:         0,
-        total_out:        0,
-        adler:            1,
-        crc:              0,
-        member_start_out: 0,
-        allow_dict:       true,
-        max_window_dist:  32768,
-        header_parsed:    false,
-        deflate_finished: false,
-        is_finished:      false,
-        in_buf:           [],
-    };
+    return ZStreamDecompressor { format: format, dict: dict, .. };
 }
 
 // Discards consumed bytes from front of internal input buffer.
 fn drain_in_buf(d: ZStreamDecompressor&, consumed: i64) {
+    guard consumed > 0 else { return; }
     if consumed >= d.in_buf.len {
         d.in_buf.clear();
-    } else if consumed > 0 {
-        let remaining = d.in_buf.len - consumed;
-        for i in remaining {
-            d.in_buf[i] = d.in_buf[consumed + i];
-        }
-        d.in_buf.resize(remaining);
-    }
-}
-
-// Updates the internal 32KB sliding dictionary window with newly decompressed bytes.
-fn update_sliding_window(d: ZStreamDecompressor&, temp_out: const u8[:]) {
-    if temp_out.len >= 32768 {
-        let start = temp_out.len - 32768;
-        for i in 32768 {
-            d.window[i] = temp_out[start + i];
-        }
-        d.window_len = 32768;
         return;
     }
-    guard temp_out.len > 0 else { return; }
-    let nlen = temp_out.len as i32;
-    let to_keep = min(d.window_len, 32768 - nlen);
-    let shift = d.window_len - to_keep;
-    if shift > 0 {
-        for i in to_keep {
-            d.window[i] = d.window[shift + i];
-        }
+    let remaining = d.in_buf.len - consumed;
+    let end = consumed + remaining;
+    guard remaining >= 0 && remaining <= d.in_buf.len && consumed <= end && end <= d.in_buf.len else {
+        d.in_buf.clear();
+        return;
     }
-    for i in temp_out.len {
-        d.window[to_keep + i] = temp_out[i];
+    let dst = d.in_buf[..remaining];
+    let src = d.in_buf[consumed..end];
+    let n = min(dst.len, src.len);
+    for i in n {
+        dst[i] = src[i];
     }
-    d.window_len = to_keep + nlen;
+    d.in_buf.resize(remaining);
 }
 
 // Resolves `ContainerFormat.Auto` once enough magic/header bytes have arrived.
@@ -379,6 +353,19 @@ fn parse_stream_header(d: ZStreamDecompressor&) -> CompressError {
     return CompressError.None;
 }
 
+fn calc_stream_step_limit(total_out: u64, max_output_bytes: i64, rem_cap: i64) -> i64, bool {
+    var limit: i64 = -1;
+    if max_output_bytes >= 0 {
+        let produced = total_out as i64;
+        guard produced <= max_output_bytes else { return 0, false; }
+        limit = max_output_bytes - produced;
+    }
+    if rem_cap >= 0 {
+        limit = if limit >= 0 { min(limit, rem_cap) } else { rem_cap };
+    }
+    return limit, true;
+}
+
 // Incrementally decompresses complete Zstd frames in `d.in_buf` and compacts consumed frames.
 fn zstream_decompress_zstd_step<B>(
     d:                ZStreamDecompressor&,
@@ -386,21 +373,14 @@ fn zstream_decompress_zstd_step<B>(
     max_output_bytes: i64,
 ) -> CompressError {
     var temp_out: u8[>..] = [];
-    let produced = d.total_out as i64;
-    if max_output_bytes >= 0 && produced > max_output_bytes {
-        return CompressError.OutputBufferOverflow;
-    }
-    var z_limit: i64 = if max_output_bytes >= 0 { sub_sat_i64(max_output_bytes, produced) } else { -1 };
-    let rem_cap = comp_remaining_cap(out);
-    if rem_cap >= 0 {
-        z_limit = if z_limit >= 0 { min(z_limit, rem_cap) } else { rem_cap };
-    }
+    let z_limit, ok_lim = calc_stream_step_limit(d.total_out, max_output_bytes, comp_remaining_cap(out));
+    guard ok_lim else { return CompressError.OutputBufferOverflow; }
     let consumed, err = zstd_decompress_frames_incremental(d.in_buf[..], temp_out, z_limit, d.dict);
     if err == CompressError.InputBufferTruncated {
         return CompressError.None;
     }
     guard err == CompressError.None else { return err; }
-    guard comp_try_append(out, temp_out[..]) else { return CompressError.OutputBufferOverflow; }
+    guard out.try_append(temp_out[..]) else { return CompressError.OutputBufferOverflow; }
 
     d.total_out = add_sat_u64(d.total_out, temp_out.len as u64);
     drain_in_buf(d, consumed);
@@ -459,26 +439,25 @@ fn zstream_decompress_deflate_step<B>(
     max_output_bytes: i64,
 ) -> CompressError, bool {
     if d.allow_dict && d.window_len == 0 && d.dict.len > 0 {
-        update_sliding_window(d, d.dict);
+        slide_window_32k(d.window, d.window_len, d.dict);
     }
     var temp_out: u8[>..] = [];
-    var stream_limit: i64 = if max_output_bytes >= 0 {
-        let produced = d.total_out as i64;
-        if produced > max_output_bytes { return CompressError.OutputBufferOverflow, false; }
-        max_output_bytes - produced
-    } else { -1 };
-    let rem_cap = comp_remaining_cap(out);
-    if rem_cap >= 0 {
-        stream_limit = if stream_limit >= 0 { min(stream_limit, rem_cap) } else { rem_cap };
+    let stream_limit, ok_lim = calc_stream_step_limit(
+        d.total_out, max_output_bytes, comp_remaining_cap(out),
+    );
+    guard ok_lim else { return CompressError.OutputBufferOverflow, false; }
+    let wlen = d.window_len as i64;
+    guard wlen >= 0 && wlen <= 32768 else {
+        return CompressError.CorruptedBitstream, false;
     }
     let err, consumed = inflate_ex(
-        d.in_buf[..], temp_out, d.window[..d.window_len], stream_limit, d.max_window_dist,
+        d.in_buf[..], temp_out, d.window[..wlen], stream_limit, d.max_window_dist,
     );
     guard err == CompressError.None || err == CompressError.InputBufferTruncated else {
         return err, false;
     }
     if consumed > 0 {
-        guard comp_try_append(out, temp_out[..]) else {
+        guard out.try_append(temp_out[..]) else {
             return CompressError.OutputBufferOverflow, false;
         }
         d.total_out += temp_out.len as u64;
@@ -487,7 +466,7 @@ fn zstream_decompress_deflate_step<B>(
         } else if d.format == ContainerFormat.Gzip {
             d.crc = crc32_update(d.crc, temp_out[..]);
         }
-        update_sliding_window(d, temp_out[..]);
+        slide_window_32k(d.window, d.window_len, temp_out[..]);
         drain_in_buf(d, consumed);
     }
     if err == CompressError.InputBufferTruncated {
@@ -540,13 +519,13 @@ fn zstream_decompress_write_limit<B>(
             if truncated { return CompressError.None; }
         }
         var resume_next = false;
-        let member_bytes = sub_sat_u64(d.total_out, d.member_start_out);
+        let is_empty_member = d.total_out <= d.member_start_out;
         if d.deflate_finished && !d.is_finished {
             let tr_err = validate_zstream_trailer(d, resume_next);
             guard tr_err == CompressError.None else { return tr_err; }
         }
         guard resume_next else { return CompressError.None; }
-        empty_members = if member_bytes == 0 { empty_members + 1 } else { 0 };
+        empty_members = if is_empty_member { empty_members + 1 } else { 0 };
         guard empty_members <= MAX_CONSECUTIVE_EMPTY_GZIP_MEMBERS else {
             return CompressError.CorruptedBitstream;
         }

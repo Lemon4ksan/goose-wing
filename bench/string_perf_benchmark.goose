@@ -49,9 +49,8 @@ fn bench_bytes_equal_short_8x(suite: lit::BenchSuite&) {
             slots[16] = ('a' as u8) ^ toggle;
             for i in 8 {
                 let off = i * 32;
-                if core::equal_short(slots[off..off + 14], pfx[..14]) {
-                    checksum += (slots[off + 16] as u64) + 1;
-                }
+                if !core::equal_short(slots[off..off + 14], pfx[..14]) { continue; }
+                checksum += (slots[off + 16] as u64) + 1;
             }
         }
         lit::bench_stop_timer(b);
@@ -100,8 +99,15 @@ fn bench_bytes_ascii_lower_64b(suite: lit::BenchSuite&) {
 
 fn bench_bytes_find_simd_hit_miss(suite: lit::BenchSuite&) {
     lit::bench(suite, "Bytes_Find_SIMD_HitMiss") { b =>
-        let haystack: const u8[:] =
-            "GET /v1/projects/goose-wing/branches/perf-fast-string-search/commits HTTP/1.1\r\nHost: api.github.com\r\nUser-Agent: goose-wing/1.0\r\nAccept: application/json\r\nAuthorization: Bearer secret_token_xyz\r\n\r\n";
+        var hay_buf: u8[..256] = [];
+        assert(hay_buf.try_append(
+            "GET /v1/projects/goose-wing/branches/perf-fast-string-search/commits HTTP/1.1\r\n",
+        ));
+        assert(hay_buf.try_append("Host: api.github.com\r\nUser-Agent: goose-wing/1.0\r\n"));
+        assert(hay_buf.try_append(
+            "Accept: application/json\r\nAuthorization: Bearer secret_token_xyz\r\n\r\n",
+        ));
+        let haystack = hay_buf[..];
         let needle_hit:  const u8[:] = "Authorization: Bearer";
         let needle_miss: const u8[:] = "X-Non-Existent-Header: True";
         var hits: i64 = 0;

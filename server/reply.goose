@@ -167,20 +167,12 @@ fn fail<T>(err: DomainError) -> Reply<T> {
 
 // Appends a custom response header to `r`. Marks `r.headers_overflowed = true` and returns `false` on overflow.
 fn with_header<T>(r: Reply<T>&, name: const u8[:], value: const u8[:]) -> bool {
-    guard name.len > 0 && name.len <= 64 && value.len <= 256 && r.headers.len < r.headers.cap else {
-        r.headers_overflowed = true;
-        return false;
-    }
     var item = ReplyHeader { .. };
-    guard item.name.try_set(name) && item.value.try_set(value) else {
-        r.headers_overflowed = true;
-        return false;
+    if name.len > 0 && item.name.try_set(name) && item.value.try_set(value) && r.headers.try_push(item) {
+        return true;
     }
-    guard r.headers.try_push(item) else {
-        r.headers_overflowed = true;
-        return false;
-    }
-    return true;
+    r.headers_overflowed = true;
+    return false;
 }
 
 // Attaches a `Cache-Control` response header to `r`, propagating capacity overflow.
@@ -270,20 +262,8 @@ fn write_reply<T>(res: http::Response&, rep: const Reply<T>&) {
 // Serializes a `Reply<EmptyBody>` status/error/headers paired with a caller-owned `out` DTO.
 // Supports both fixed and resizable `T[>..]` output structs without copying `out` into `Reply<T>`.
 fn write_out_reply<T>(res: http::Response&, rep: const Reply<EmptyBody>&, out: const T&) {
-    if rep.is_error {
-        write_domain_error_response(res, rep.err);
-        return;
-    }
-    if rep.headers_overflowed {
-        http::respond_problem(
-            res, rfc::STATUS_INTERNAL_SERVER_ERROR, "Internal Server Error",
-            "response header capacity exceeded",
-        );
-        return;
-    }
-    if rfc::is_redirect_status(rep.status) ||
-        rep.status == rfc::STATUS_NO_CONTENT ||
-        rep.status == rfc::STATUS_NOT_MODIFIED {
+    if rep.is_error || rep.headers_overflowed || rfc::is_redirect_status(rep.status) ||
+        rep.status == rfc::STATUS_NO_CONTENT || rep.status == rfc::STATUS_NOT_MODIFIED {
         write_reply(res, rep);
         return;
     }

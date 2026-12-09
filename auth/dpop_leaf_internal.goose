@@ -306,7 +306,8 @@ fn verify_dpop_signature_with_jwk(
         guard jwk_info.kty[..] == "OKP" && jwk_info.crv[..] == "Ed25519" else { return false; }
         guard jwk_info.x[..].index_of_byte('=') == -1 else { return false; }
         var decoded_x: u8[..64] = [];
-        guard core::base64url_decode(jwk_info.x[..], decoded_x) && decoded_x.len == 32 else { return false; }
+        guard core::base64url_decode(jwk_info.x[..], decoded_x) else { return false; }
+        guard decoded_x.len == 32 else { return false; }
         var pub_arr: u8[32] = [0; 32];
         for i in 32 { pub_arr[i] = decoded_x[i]; }
         return verify_dpop_signature(signing_input, sig_b64, pub_arr);
@@ -342,6 +343,36 @@ fn verify_dpop_signature_with_jwk(
     return false;
 }
 
+// Scans a positive base-10 JSON integer at `reader.pos` without fraction or exponent (RFC 8259 §6).
+//
+// Example:
+//   reader at "1700000000,"
+//   returns: 1700000000, ok = true (advances reader.pos to ',')
+fn scan_positive_json_int(reader: json::Reader&) -> i64, bool {
+    let text = reader.text;
+    let start = reader.pos;
+    guard start >= 0 && start < text.len else { return 0, false; }
+    var end = start;
+    for b in text[start..] {
+        if !core::is_ascii_digit(b) { break; }
+        end++;
+    }
+    guard start >= 0 && end > start && end <= text.len else { return 0, false; }
+    let digits = text[start..end];
+    guard digits.len >= 1 else { return 0, false; }
+    if digits.len > 1 {
+        guard digits[0] != '0' else { return 0, false; }
+    }
+    if end >= 0 && end < text.len {
+        let next_b = text[end];
+        guard next_b != '.' && next_b != 'e' && next_b != 'E' else { return 0, false; }
+    }
+    let val, ok = digits.parse_i64_dec();
+    guard ok && val > 0 else { return 0, false; }
+    reader.pos = end;
+    return val, true;
+}
+
 // Parses a JSON numeric `iat` claim value from `reader` into `claims.iat` (RFC 9449 §4.2).
 //
 // Example:
@@ -354,9 +385,14 @@ inline fn parse_dpop_iat_field(reader: json::Reader&, claims: auth::DPoPClaims&,
         had_error = true;
         return;
     }
-    let val = json::read_int(reader);
+    let val, ok = scan_positive_json_int(reader);
+    guard ok else {
+        json::fail(reader, "expected an integer");
+        had_error = true;
+        return;
+    }
     let next_ch = json::peek(reader);
-    guard val > 0 && next_ch != '.' && next_ch != 'e' && next_ch != 'E' else {
+    guard next_ch != '.' && next_ch != 'e' && next_ch != 'E' else {
         had_error = true;
         return;
     }

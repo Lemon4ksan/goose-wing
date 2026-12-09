@@ -154,7 +154,7 @@ fn tcp_get_peer_ip(fd: i64, out_ip: u8[..64]&) {
         return;
     }
     var raw: u8[64] = [0; 64];
-    let n = net_internal::native_tcp_get_peer_ip(fd, raw[..]);
+    let n: i64 = net_internal::native_tcp_get_peer_ip(fd, raw[..]);
     if n > 0 && n <= 64 {
         let _ = out_ip.try_set(raw[..n]);
     }
@@ -221,11 +221,11 @@ fn resolve_host_ips(
 
     var raw_buf: u8[1024] = [0; 1024];
     let fam_i32 = net_internal::ip_family_to_native_i32(ip_family);
-    let n = net_internal::native_net_resolve_host(host, fam_i32, raw_buf[..]);
+    let n: i64 = net_internal::native_net_resolve_host(host, fam_i32, raw_buf[..]);
     guard n > 0 && n <= raw_buf.len else { return false; }
 
     var tok = core::make_byte_tokenizer(raw_buf[..n], '\n');
-    while true {
+    for _ in 1024 {
         let line, more = core::token_next(tok);
         guard more else { break; }
         guard line.len > 0 else { continue; }
@@ -391,9 +391,13 @@ fn tcp_recv_shared(fd: i64, buf: u8[..65536]&, max_len: i32 = 65536, timeout_ms:
     guard fd > 0 else { return -1, ""; }
     let eff_max = min(RECV_BUFFER_CAP as i32, max(1, max_len));
     net_internal::ensure_shared_buf_len(buf, eff_max);
-    let recvd = tcp_recv_slice(fd, buf[..eff_max], timeout_ms);
+    let eff = min(eff_max as i64, buf.len);
+    guard eff > 0 else { return -1, ""; }
+    let recvd = tcp_recv_slice(fd, buf[..eff], timeout_ms);
     if recvd > 0 {
-        return recvd, buf[..recvd];
+        let r = min(recvd as i64, eff);
+        guard r > 0 && r <= buf.len else { return -1, ""; }
+        return recvd, buf[..r];
     }
     return recvd, "";
 }
@@ -411,9 +415,11 @@ fn tcp_recv<B>(fd: i64, out: B&, max_len: i32 = 4096, timeout_ms: u32 = 5000) ->
     var buf: u8[16384] = [0; 16384];
     let req_max = min(16384, max(1, max_len)) as i64;
     let eff_max = min(req_max, avail);
+    guard eff_max > 0 && eff_max <= buf.len else { return -1; }
     let recvd = tcp_recv_slice(fd, buf[..eff_max], timeout_ms);
     if recvd > 0 {
         let copy_len = min(recvd as i64, eff_max);
+        guard copy_len > 0 && copy_len <= buf.len else { return recvd; }
         out.append(buf[..copy_len]);
         return copy_len as i32;
     }
@@ -861,9 +867,11 @@ fn tcp_recv_nonblocking<B>(fd: i64, out: B&) -> i32 {
     guard avail > 0 else { return -1; }
     var buf: u8[16384] = [0; 16384];
     let eff_max = min(16384, avail);
+    guard eff_max > 0 && eff_max <= buf.len else { return -1; }
     let recvd = tcp_recv_slice(fd, buf[..eff_max], 0);
     if recvd > 0 {
         let copy_len = min(recvd as i64, eff_max);
+        guard copy_len > 0 && copy_len <= buf.len else { return recvd; }
         out.append(buf[..copy_len]);
         return copy_len as i32;
     }
@@ -922,6 +930,7 @@ fn epoll_wait<F, U>(epfd: i64, out_fds: F&, out_udata: U&, timeout_ms: i32 = -1)
     let n = net_internal::epoll_wait_direct(epfd, raw_fds[..], raw_udata[..], timeout_ms);
     guard n > 0 else { return 0; }
     let limit = min(min(n as i64, 256), min(out_fds.cap, out_udata.cap));
+    guard limit > 0 && limit <= raw_fds.len else { return 0; }
     out_fds.append(raw_fds[..limit]);
     out_udata.append(raw_udata[..limit]);
     return limit as i32;
@@ -988,9 +997,10 @@ fn init_free_slots(stack: FreeSlotStack&, count: i64) {
     let n = min(max(count, 0), FREE_SLOT_STACK_CAP);
     stack.top = n;
     stack.capacity = n;
-    let last = core::sub_sat_i64(n, 1);
+    guard n > 0 && n <= stack.indices.len else { return; }
+    let last = n - 1;
     for i in n {
-        stack.indices[i] = core::sub_sat_i64(last, i) as u16;
+        stack.indices[i] = (last - i) as u16;
     }
 }
 
@@ -998,16 +1008,19 @@ fn init_free_slots(stack: FreeSlotStack&, count: i64) {
 fn pop_free_slot(stack: FreeSlotStack&) -> i64 {
     let top = stack.top;
     guard top > 0 && top <= FREE_SLOT_STACK_CAP else { return -1; }
-    let next_top = core::sub_sat_i64(top, 1);
+    let next_top = top - 1;
+    guard next_top >= 0 && next_top < stack.indices.len else { return -1; }
     stack.top = next_top;
     return stack.indices[next_top];
 }
 
 // Restores slot index back into the free stack in O(1).
 fn push_free_slot(stack: FreeSlotStack&, slot: i64) -> bool {
-    guard slot >= 0 && slot < stack.capacity && stack.top < stack.capacity else { return false; }
-    stack.indices[stack.top] = slot as u16;
-    stack.top = core::add_sat_i64(stack.top, 1);
+    let top = stack.top;
+    guard slot >= 0 && slot < stack.capacity && top >= 0 &&
+          top < stack.capacity && top < stack.indices.len else { return false; }
+    stack.indices[top] = slot as u16;
+    stack.top = top + 1;
     return true;
 }
 
@@ -1030,10 +1043,8 @@ fn clear_backpressure_slot(bp: BackpressureSlot&) {
 // Buffers unsent payload bytes when socket send() cannot complete immediately.
 // Returns true if buffered, false if unsent data exceeds 16384 buffer capacity.
 fn buffer_backpressure(bp: BackpressureSlot&, unsent: const u8[:]) -> bool {
-    guard unsent.len > 0 && unsent.len <= 16384 else { return false; }
-    for i in unsent.len {
-        bp.buf[i] = unsent[i];
-    }
+    guard unsent.len > 0 && unsent.len <= bp.buf.len else { return false; }
+    bp.buf[..unsent.len].copy_from(unsent);
     bp.len = unsent.len;
     bp.offset = 0;
     bp.is_active = true;
@@ -1044,7 +1055,7 @@ fn buffer_backpressure(bp: BackpressureSlot&, unsent: const u8[:]) -> bool {
 // Returns (bytes_written, is_fully_drained).
 fn drain_backpressure(bp: BackpressureSlot&, sock_fd: i64) -> i64, bool {
     guard bp.is_active else { return 0, true; }
-    guard bp.offset < bp.len && bp.len <= 16384 else {
+    guard bp.offset >= 0 && bp.offset < bp.len && bp.len <= bp.buf.len else {
         clear_backpressure_slot(bp);
         return 0, true;
     }
@@ -1349,10 +1360,11 @@ fn udp_exchange_dual(
         let got = udp_recvfrom_dual(sock_fd, out_resp, peer_ip[..], peer_len, peer_port);
         if got == -2 { continue; }
         if got < 0 { return -1; }
-        if got == 0 || peer_port != server_port || peer_len <= 0 || peer_len > 128 {
+        let plen: i64 = peer_len;
+        if got == 0 || peer_port != server_port || plen <= 0 || plen > peer_ip.len {
             continue;
         }
-        let actual_addr, ok_actual = canonicalize_udp_peer_ip(peer_ip[..peer_len]);
+        let actual_addr, ok_actual = canonicalize_udp_peer_ip(peer_ip[..plen]);
         if ok_actual && core::ip_addr_equals(actual_addr, expected_addr) {
             return got;
         }

@@ -157,11 +157,11 @@ fn scan_altsvc_quoted_end(s: const u8[:]) -> i64 {
     while idx < total {
         let b = s[idx];
         if b == '\\' {
-            idx = core::add_sat_i64(idx, 2);
+            idx += 2;
             continue;
         }
-        if b == '"' { return core::add_sat_i64(idx, 1); }
-        idx = core::add_sat_i64(idx, 1);
+        if b == '"' { return idx + 1; }
+        idx += 1;
     }
     return -1;
 }
@@ -182,12 +182,14 @@ fn parse_single_altsvc_entry(entry_str: const u8[:], ep: http::AltSvcEndpoint&) 
     }
 
     let q_end = scan_altsvc_quoted_end(rem_entry);
-    guard q_end >= 2 else { return false; }
+    guard q_end >= 2 && q_end <= rem_entry.len else { return false; }
+    let quoted_auth = rem_entry[..q_end];
+    let after_auth = rem_entry[q_end..];
 
     var authority: u8[..160] = [];
-    guard http::strict_unquote(rem_entry[..q_end], authority, 160) &&
+    guard http::strict_unquote(quoted_auth, authority, 160) &&
           http::parse_altsvc_authority(authority[..], ep) &&
-          parse_altsvc_params(rem_entry[q_end..], ep) else {
+          parse_altsvc_params(after_auth, ep) else {
         return false;
     }
     committed = true;
@@ -198,9 +200,14 @@ fn read_next_altsvc_entry(rem: const u8[:]) -> const u8[:], const u8[:] {
     let s = rem.trim_start_bytes(" \t,");
     guard s.len > 0 else { return "", ""; }
     let entry_len = s.find_unquoted_byte(',');
+    guard entry_len >= 0 && entry_len <= s.len else { return "", ""; }
     let entry_str = s[..entry_len].trim_lws();
-    let next_rem = if entry_len < s.len { s[entry_len + 1..] } else { s[entry_len..] };
-    return entry_str, next_rem;
+    if entry_len < s.len {
+        let next_start = entry_len + 1;
+        guard next_start >= 0 && next_start <= s.len else { return entry_str, ""; }
+        return entry_str, s[next_start..];
+    }
+    return entry_str, "";
 }
 
 fn update_altsvc_entry(
@@ -332,9 +339,14 @@ fn read_next_link_param(rem: const u8[:]) -> const u8[:], const u8[:] {
     let s = rem.trim_start_bytes(" \t;");
     guard s.len > 0 else { return "", ""; }
     let p_len = s.find_unquoted_byte(';');
+    guard p_len >= 0 && p_len <= s.len else { return "", ""; }
     let param = s[..p_len].trim_lws();
-    let next_rem = if p_len < s.len { s[p_len + 1..] } else { s[..0] };
-    return param, next_rem;
+    if p_len < s.len {
+        let next_start = p_len + 1;
+        guard next_start >= 0 && next_start <= s.len else { return param, ""; }
+        return param, s[next_start..];
+    }
+    return param, "";
 }
 
 // Parses RFC 8288 semicolon-separated link parameters.
@@ -364,12 +376,15 @@ fn parse_single_link(entry_str: const u8[:], link: http::EarlyHintLink&) -> bool
     defer if !committed { link = http::EarlyHintLink { .. }; };
     guard entry_str.len > 2 && entry_str[0] == '<' else { return false; }
     let rel_close = entry_str[1..].index_of_byte('>');
-    guard rel_close >= 0 else { return false; }
+    guard rel_close >= 0 && rel_close < entry_str.len - 1 else { return false; }
     let close_idx = 1 + rel_close;
+    guard close_idx >= 1 && close_idx <= entry_str.len else { return false; }
     let uri_slice = entry_str[1..close_idx];
     guard is_safe_link_uri(uri_slice) && link.uri.try_append(uri_slice) else { return false; }
 
-    let after_uri = entry_str[close_idx + 1..].trim_lws_start();
+    let after_idx = close_idx + 1;
+    guard after_idx >= 0 && after_idx <= entry_str.len else { return false; }
+    let after_uri = entry_str[after_idx..].trim_lws_start();
     if after_uri.len > 0 {
         guard after_uri[0] == ';' else { return false; }
         guard parse_link_params(after_uri, link) else { return false; }
@@ -430,7 +445,7 @@ fn find_casper_key_slot(set: const http::CasperSet&, key: u64) -> i64, bool {
     return lo, false;
 }
 
-fn append_casper_bit<B>(out: B&, cur_byte: u64&, bit_pos: u64&, bit: u64) -> bool {
+fn append_casper_bit<B>(out: B&, cur_byte: i64&, bit_pos: i64&, bit: i64) -> bool {
     cur_byte = ((cur_byte << 1) | (bit & 1)) & 0xFF;
     bit_pos += 1;
     if bit_pos == 8 {
@@ -441,9 +456,9 @@ fn append_casper_bit<B>(out: B&, cur_byte: u64&, bit_pos: u64&, bit: u64) -> boo
     return true;
 }
 
-fn read_casper_bit(raw: const u8[:], byte_idx: i64&, bit_pos: u64&) -> i32 {
-    guard byte_idx < raw.len else { return -1; }
-    let bit = ((raw[byte_idx] as u64) >> ((7 - bit_pos) & 7)) & 1;
+fn read_casper_bit(raw: const u8[:], byte_idx: i64&, bit_pos: i64&) -> i32 {
+    guard byte_idx >= 0 && byte_idx < raw.len else { return -1; }
+    let bit = ((raw[byte_idx] as i64) >> ((7 - bit_pos) & 7)) & 1;
     bit_pos += 1;
     if bit_pos == 8 {
         bit_pos = 0;
@@ -459,11 +474,11 @@ fn read_casper_bit(raw: const u8[:], byte_idx: i64&, bit_pos: u64&) -> i32 {
 //   returns: delta = 16, has_val = true, valid = true, byte_idx = 0, bit_pos = 7
 fn decode_casper_golomb_step(
     raw:      const u8[:],
-    rem_bits: u64,
+    rem_bits: i64,
     byte_idx: i64&,
-    bit_pos:  u64&,
+    bit_pos:  i64&,
 ) -> u64, bool, bool {
-    var q: u64 = 0;
+    var q: i64 = 0;
     var got_zero = false;
     let total = raw.len;
     while byte_idx < total {
@@ -477,14 +492,15 @@ fn decode_casper_golomb_step(
         guard q <= 512 else { return 0, false, false; }
     }
     guard got_zero else { return 0, false, true; }
-    var r: u64 = 0;
-    let r_count = min(rem_bits, 63) as i64;
+    var r: i64 = 0;
+    let shift_bits = rem_bits & 63;
+    let r_count = min(rem_bits, 63);
     for _ in r_count {
         let rb = read_casper_bit(raw, byte_idx, bit_pos);
         guard rb >= 0 else { return 0, false, true; }
-        r = (r << 1) | (rb as u64);
+        r = (r << 1) | rb;
     }
-    return (q << (rem_bits & 63)) + r, true, true;
+    return ((q as u64) << (shift_bits as u64)) + (r as u64), true, true;
 }
 
 // ---- http/targeted_cache.goose internal helpers ----

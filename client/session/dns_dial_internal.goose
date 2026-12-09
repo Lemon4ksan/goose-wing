@@ -91,20 +91,18 @@ fn lookup_resolve_override(
 ) -> bool {
     let clean_host = host_str.trim_lws().trim_end_byte('.');
     guard clean_host.len > 0 else { return false; }
-    var wild_idx: i64 = -1;
-    for &ov, i in session.resolve_overrides {
+    var wild_ip: u8[..64] = [];
+    for &ov in session.resolve_overrides {
         guard ov.host[..].eq_ascii_fold(clean_host) else { continue; }
         if ov.port == port_num {
             return out_ip.try_set(ov.ip[..]);
         }
-        if ov.port == 0 && wild_idx < 0 {
-            wild_idx = i;
+        if ov.port == 0 && wild_ip.len == 0 {
+            guard wild_ip.try_set(ov.ip[..]) else { return false; }
         }
     }
-    if wild_idx >= 0 {
-        return out_ip.try_set(session.resolve_overrides[wild_idx].ip[..]);
-    }
-    return false;
+    guard wild_ip.len > 0 else { return false; }
+    return out_ip.try_set(wild_ip[..]);
 }
 
 fn try_resolve_override_candidate(
@@ -665,12 +663,12 @@ fn normalize_no_proxy_host(raw: const u8[:]) -> const u8[:] {
     guard s.len > 0 else { return ""; }
     if s[0] == '[' {
         let rb = s.index_of_byte(']');
-        if rb > 1 {
+        if rb > 1 && rb <= s.len {
             s = s[1..rb];
         }
     } else {
         let c1 = s.index_of_byte(':');
-        if c1 > 0 && c1 == s.last_index_of_byte(':') {
+        if c1 > 0 && c1 < s.len && c1 == s.last_index_of_byte(':') {
             s = s[..c1];
         }
     }
@@ -678,7 +676,7 @@ fn normalize_no_proxy_host(raw: const u8[:]) -> const u8[:] {
 }
 
 fn match_no_proxy_domain_suffix(pat: const u8[:], norm_host: const u8[:]) -> bool {
-    let dot_sfx = if core::starts_with(pat, "*.") { pat[1..] } else { pat };
+    let dot_sfx = if pat.len >= 2 && core::starts_with(pat, "*.") { pat[1..] } else { pat };
     let clean_sfx = dot_sfx.trim_end_byte('.');
     guard clean_sfx.len > 1 else { return false; }
     return norm_host.ends_with_fold(clean_sfx) || norm_host.eq_ascii_fold(clean_sfx[1..]);
@@ -938,6 +936,24 @@ fn dial_session_tcp_ip(
     return sock;
 }
 
+fn perform_socks5_proxy_handshake(
+    sock:        i64,
+    ps:          const net::ProxyServer&,
+    host_str:    const u8[:],
+    candidates:  const net::DnsCandidate[:],
+    port_num:    u16,
+    p_user:      const u8[:],
+    p_pass:      const u8[:],
+    eff_timeout: u32,
+) -> net::Socks5Error {
+    if ps.scheme == net::ProxyScheme.Socks5 {
+        for &c in candidates {
+            return net::socks5_client_handshake(sock, ps.scheme, c.ip[..], port_num, p_user, p_pass, eff_timeout);
+        }
+    }
+    return net::socks5_client_handshake(sock, ps.scheme, host_str, port_num, p_user, p_pass, eff_timeout);
+}
+
 fn dial_proxy_hop(
     session:     const client::Session&,
     proxy_url:   const u8[:],
@@ -959,9 +975,9 @@ fn dial_proxy_hop(
     let p_user = p_url.username();
     let p_pass = p_url.password();
     if ps.scheme == net::ProxyScheme.Socks5 || ps.scheme == net::ProxyScheme.Socks5h {
-        let use_ip = ps.scheme == net::ProxyScheme.Socks5 && candidates.len > 0;
-        let t_host = if use_ip { candidates[0].ip[..] } else { host_str };
-        let s_err = net::socks5_client_handshake(sock, ps.scheme, t_host, port_num, p_user, p_pass, eff_timeout);
+        let s_err = perform_socks5_proxy_handshake(
+            sock, ps, host_str, candidates, port_num, p_user, p_pass, eff_timeout,
+        );
         guard s_err == net::Socks5Error.None else {
             return res, http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "SOCKS5 handshake failed");
         }
@@ -997,6 +1013,10 @@ fn dial_proxy_hop(
     return res, http::Error { .. };
 }
 
+inline fn tick_attempt_cadence(mgr: net::AttemptManager&, now_ms: i64) {
+    let _ = mgr.tick_attempt_manager(core::add_sat_i64(now_ms, mgr.effective_cad_ms));
+}
+
 fn dial_live_tcp_or_proxy(
     session:     const client::Session&,
     proxy_url:   const u8[:],
@@ -1019,14 +1039,15 @@ fn dial_live_tcp_or_proxy(
         let sock = dial_session_tcp_ip(session, cand.ip[..], cand.port, eff_timeout);
         if sock > 0 {
             if mgr.attempts.len > 0 {
-                let win_id = mgr.attempts[core::sub_sat_i64(mgr.attempts.len, 1)].attempt_id;
+                let win_idx = mgr.attempts.len - 1;
+                let win_id = mgr.attempts[win_idx].attempt_id;
                 let _ = mgr.bind_winner_attempt(win_id, false);
             }
             var res = DialResult { sock: sock, .. };
             let _ = res.ip.try_set(cand.ip[..]);
             return res, http::Error { .. };
         }
-        let _ = mgr.tick_attempt_manager(core::add_sat_i64(now_ms, mgr.effective_cad_ms));
+        tick_attempt_cadence(mgr, now_ms);
     }
     return DialResult { .. }, http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "TCP connect failed");
 }

@@ -33,10 +33,15 @@ struct ServerCork {
 }
 
 fn new_server_cork(fd: i64) -> ServerCork {
-    return ServerCork {
-        buffer:  core::new_cork_buffer(),
-        sock_fd: fd,
-    };
+    return ServerCork { sock_fd: fd, .. };
+}
+
+fn cork_ensure_flushed(sc: ServerCork&) -> i32 {
+    let flushed = server_cork_flush(sc);
+    if flushed >= 0 && sc.buffer.cork_is_empty() {
+        return 0;
+    }
+    return server_internal::cork_flush_error_code(flushed, sc.buffer.cork_is_empty());
 }
 
 // Dispatches a raw write to either an in-memory virtual pipe FD or a live OS TCP socket,
@@ -70,23 +75,13 @@ fn cork_send_raw2(fd: i64, head: const u8[:], body: const u8[:]) -> i32 {
 // Returns bytes written (>= 0), `-2` on non-blocking WouldBlock, or `-1` on socket error.
 fn server_cork_write(sc: ServerCork&, data: const u8[:]) -> i32 {
     guard sc.sock_fd > 0 && data.len > 0 else { return 0; }
-    let avail = sc.buffer.cork_available();
-    if data.len <= avail {
-        let written, _ = sc.buffer.cork_write(data);
-        return written as i32;
+    if data.len > sc.buffer.cork_available() {
+        let fl = cork_ensure_flushed(sc);
+        guard fl == 0 else { return fl; }
+        if data.len >= core::CORK_BUFFER_CAP {
+            return cork_send_raw(sc.sock_fd, data);
+        }
     }
-
-    // Buffer would overflow: flush current pending bytes first
-    let flushed = server_cork_flush(sc);
-    guard flushed >= 0 && sc.buffer.cork_is_empty() else {
-        return server_internal::cork_flush_error_code(flushed, sc.buffer.cork_is_empty());
-    }
-
-    if data.len >= core::CORK_BUFFER_CAP {
-        // Larger than cork buffer: bypass copy and send directly
-        return cork_send_raw(sc.sock_fd, data);
-    }
-
     let written, _ = sc.buffer.cork_write(data);
     return written as i32;
 }
@@ -98,23 +93,13 @@ fn server_cork_write2(sc: ServerCork&, head: const u8[:], body: const u8[:]) -> 
     guard sc.sock_fd > 0 else { return 0; }
     let total_len = core::add_sat_i64(head.len, body.len);
     guard total_len > 0 else { return 0; }
-
-    let avail = sc.buffer.cork_available();
-    if total_len <= avail {
-        let _ = sc.buffer.cork_write(head);
-        let _ = sc.buffer.cork_write(body);
-        return total_len as i32;
+    if total_len > sc.buffer.cork_available() {
+        let fl = cork_ensure_flushed(sc);
+        guard fl == 0 else { return fl; }
+        if total_len >= core::CORK_BUFFER_CAP {
+            return cork_send_raw2(sc.sock_fd, head, body);
+        }
     }
-
-    let flushed = server_cork_flush(sc);
-    guard flushed >= 0 && sc.buffer.cork_is_empty() else {
-        return server_internal::cork_flush_error_code(flushed, sc.buffer.cork_is_empty());
-    }
-
-    if total_len >= core::CORK_BUFFER_CAP {
-        return cork_send_raw2(sc.sock_fd, head, body);
-    }
-
     let _ = sc.buffer.cork_write(head);
     let _ = sc.buffer.cork_write(body);
     return total_len as i32;
@@ -183,38 +168,18 @@ fn cork_begin_http1_chunked(
     }
     let term_idx = core::fast_find_crlfcrlf(hdr_wire[..]);
     guard term_idx >= 0 else { return -1; }
-    let hdr_end = core::add_sat_i64(term_idx, 4);
+    let hdr_end = clamp(core::add_sat_i64(term_idx, 4), 0, hdr_wire.len);
     return server_cork_write(sc, hdr_wire[..hdr_end]);
 }
 
-// RFC 9112 Section 7.1: Chunked Transfer Coding - writes `<hex>\r\n<payload>\r\n` into `sc`.
-// Chunks fitting below `CORK_BUFFER_CAP` coalesce in `sc.buffer`; larger chunks bypass copy
-// via vectored `cork_send_raw2` without any 16 KB ceiling. Empty `payload` is a no-op.
-fn cork_write_http1_chunk(sc: ServerCork&, payload: const u8[:]) -> i32 {
-    guard sc.sock_fd > 0 else { return -1; }
-    guard payload.len > 0 else { return 0; }
-    var chunk_hdr: u8[..24] = [];
-    (payload.len as u64).format_u64_hex(chunk_hdr, false);
-    guard chunk_hdr.try_append("\r\n") else { return -1; }
-    let head_body_len = core::add_sat_i64(chunk_hdr.len, payload.len);
-    let frame_len = core::add_sat_i64(head_body_len, 2);
-    if frame_len <= sc.buffer.cork_available() {
-        let _ = sc.buffer.cork_write(chunk_hdr[..]);
-        let _ = sc.buffer.cork_write(payload);
-        let _ = sc.buffer.cork_write("\r\n");
-        return frame_len as i32;
-    }
-    let flushed = server_cork_flush(sc);
-    guard flushed >= 0 && sc.buffer.cork_is_empty() else {
-        return server_internal::cork_flush_error_code(flushed, sc.buffer.cork_is_empty());
-    }
-    if frame_len < core::CORK_BUFFER_CAP {
-        let _ = sc.buffer.cork_write(chunk_hdr[..]);
-        let _ = sc.buffer.cork_write(payload);
-        let _ = sc.buffer.cork_write("\r\n");
-        return frame_len as i32;
-    }
-    let w1 = cork_send_raw2(sc.sock_fd, chunk_hdr[..], payload);
+fn cork_send_chunk_direct(
+    sc:            ServerCork&,
+    chunk_hdr:     const u8[:],
+    payload:       const u8[:],
+    head_body_len: i64,
+    frame_len:     i64,
+) -> i32 {
+    let w1 = cork_send_raw2(sc.sock_fd, chunk_hdr, payload);
     guard w1 >= 0 else { return w1; }
     guard w1 == head_body_len else { return -1; }
     let w2 = cork_send_raw(sc.sock_fd, "\r\n");
@@ -233,15 +198,37 @@ fn cork_write_http1_chunk(sc: ServerCork&, payload: const u8[:]) -> i32 {
     return -1;
 }
 
+// RFC 9112 Section 7.1: Chunked Transfer Coding - writes `<hex>\r\n<payload>\r\n` into `sc`.
+// Chunks fitting below `CORK_BUFFER_CAP` coalesce in `sc.buffer`; larger chunks bypass copy
+// via vectored `cork_send_raw2` without any 16 KB ceiling. Empty `payload` is a no-op.
+fn cork_write_http1_chunk(sc: ServerCork&, payload: const u8[:]) -> i32 {
+    guard sc.sock_fd > 0 else { return -1; }
+    guard payload.len > 0 else { return 0; }
+    var chunk_hdr: u8[..24] = [];
+    (payload.len as u64).format_u64_hex(chunk_hdr, false);
+    guard chunk_hdr.try_append("\r\n") else { return -1; }
+    let head_body_len = core::add_sat_i64(chunk_hdr.len, payload.len);
+    let frame_len = core::add_sat_i64(head_body_len, 2);
+    if frame_len > sc.buffer.cork_available() {
+        let fl = cork_ensure_flushed(sc);
+        guard fl == 0 else { return fl; }
+        if frame_len >= core::CORK_BUFFER_CAP {
+            return cork_send_chunk_direct(sc, chunk_hdr[..], payload, head_body_len, frame_len);
+        }
+    }
+    let _ = sc.buffer.cork_write(chunk_hdr[..]);
+    let _ = sc.buffer.cork_write(payload);
+    let _ = sc.buffer.cork_write("\r\n");
+    return frame_len as i32;
+}
+
 // RFC 9112 Section 7.1: Chunked Transfer Coding - writes terminating `0\r\n\r\n` and flushes `sc`.
 fn cork_end_http1_chunked(sc: ServerCork&, flush_now: bool = true) -> i32 {
     let w = server_cork_write(sc, "0\r\n\r\n");
     guard w >= 0 else { return w; }
     if flush_now {
-        let flushed = server_cork_flush(sc);
-        guard flushed >= 0 && sc.buffer.cork_is_empty() else {
-            return server_internal::cork_flush_error_code(flushed, sc.buffer.cork_is_empty());
-        }
+        let fl = cork_ensure_flushed(sc);
+        guard fl == 0 else { return fl; }
     }
     return w;
 }

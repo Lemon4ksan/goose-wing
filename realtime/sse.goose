@@ -115,14 +115,16 @@ fn sse_format_event<B>(
     }
     if id.len > 0 {
         let clean_id_len = realtime_internal::sse_clean_token_len(id);
-        if clean_id_len > 0 {
-            guard out.try_append("id: ") && out.try_append(id[..clean_id_len]) && out.try_push('\n') else {
+        if clean_id_len > 0 && clean_id_len <= id.len {
+            let clean_id = id[..clean_id_len];
+            guard out.try_append("id: ") && out.try_append(clean_id) && out.try_push('\n') else {
                 return false;
             }
         }
     }
     if event_type.len > 0 {
         let clean_ev_len = realtime_internal::sse_clean_token_len(event_type);
+        guard clean_ev_len >= 0 && clean_ev_len <= event_type.len else { return false; }
         let clean_ev = event_type[..clean_ev_len];
         if clean_ev.len > 0 && clean_ev != "message" {
             guard out.try_append("event: ") && out.try_append(clean_ev) && out.try_push('\n') else {
@@ -150,6 +152,7 @@ fn new_sse_subscription(url: const u8[:] = "") -> SseSubscription {
     var sub = SseSubscription { .. };
     if url.len > 0 {
         let copy_len = min(url.len, sub.url.cap);
+        guard copy_len >= 0 && copy_len <= url.len else { return sub; }
         sub.url.append(url[..copy_len]);
     }
     return sub;
@@ -180,7 +183,9 @@ fn sse_build_request_headers<B>(
     }
     if sub.parser.last_event_id.len > 0 {
         let raw_id = sub.parser.last_event_id[..];
-        let clean_id = raw_id[..realtime_internal::sse_clean_token_len(raw_id)];
+        let clean_len = realtime_internal::sse_clean_token_len(raw_id);
+        guard clean_len >= 0 && clean_len <= raw_id.len else { return false; }
+        let clean_id = raw_id[..clean_len];
         if clean_id.len > 0 {
             guard out.try_append("\r\nLast-Event-ID: ") && out.try_append(clean_id) else {
                 return false;
@@ -204,8 +209,9 @@ fn prepare_request(sub: const SseSubscription&, req: http::Request&) {
     http::set_header(req, "Connection", "keep-alive");
     if sub.parser.last_event_id.len > 0 {
         let raw_id = sub.parser.last_event_id[..];
-        let clean_id = raw_id[..realtime_internal::sse_clean_token_len(raw_id)];
-        if clean_id.len > 0 {
+        let clean_len = realtime_internal::sse_clean_token_len(raw_id);
+        if clean_len > 0 && clean_len <= raw_id.len {
+            let clean_id = raw_id[..clean_len];
             http::set_header(req, "Last-Event-ID", clean_id);
         }
     }

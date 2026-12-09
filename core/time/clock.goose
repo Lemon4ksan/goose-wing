@@ -89,7 +89,7 @@ fn remaining(deadline_val: const Deadline&) -> Duration {
 
 fn sleep(dur: Duration) {
     if dur.nanos <= 0 { return; }
-    if g_sim_clock_active {
+    if sim_clock_is_active() {
         let _ = sim_clock_advance(dur.nanos);
         return;
     }

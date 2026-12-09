@@ -97,24 +97,22 @@ fn async_reactor_register_client_link(reactor: AsyncServerReactor&, link: core::
 
     var idx: i64 = -1;
     if reactor.free_conns.len > 0 {
-        let top = core::sub_sat_i64(reactor.free_conns.len, 1);
-        idx = reactor.free_conns[top];
-        reactor.free_conns.resize(top);
+        idx = reactor.free_conns.pop();
     } else {
         guard reactor.conns.len < ASYNC_REACTOR_MAX_CONNS else { return -1; }
         idx = reactor.conns.len;
         reactor.conns.push(server_internal::AsyncHttpConn { .. });
     }
+    guard idx >= 0 && idx < reactor.conns.len else { return -1; }
     if lslot >= reactor.link_to_conn.len {
-        let need_map = core::sub_sat_i64(core::add_sat_i64(lslot, 1), reactor.link_to_conn.len);
-        push_n(reactor.link_to_conn, -1 as i32, need_map);
+        push_n(reactor.link_to_conn, -1 as i32, lslot + 1 - reactor.link_to_conn.len);
     }
+    guard lslot < reactor.link_to_conn.len else { return -1; }
 
-    let seq = server_internal::next_non_zero_seq_u32(reactor.next_conn_seq);
-    reactor.next_conn_seq = seq;
+    reactor.next_conn_seq = server_internal::next_non_zero_seq_u32(reactor.next_conn_seq);
     reactor.conns[idx] = server_internal::AsyncHttpConn {
         link:           link,
-        req_seq:        seq,
+        req_seq:        reactor.next_conn_seq,
         last_active_ns: reactor.cur_now_ns,
         in_use:         true,
         ..
@@ -155,9 +153,7 @@ fn async_reactor_step<App>(
     timeout_ms: i64,
     now_ns:     u64,
 ) -> i32 {
-    if server.trust_proxy_headers {
-        server.pipeline.trust_proxy_headers = true;
-    }
+    server.pipeline.trust_proxy_headers = server.pipeline.trust_proxy_headers || server.trust_proxy_headers;
     reactor.cur_now_ns = now_ns;
     server_internal::sweep_async_reactor_timeouts(host, server, reactor, now_ns);
     server_internal::emit_app_pump(host, app);
@@ -179,13 +175,9 @@ fn serve_reactor_with_app<App>(
     guard async_reactor_listen_http(host, reactor, addr, backlog) else { return false; }
     server.is_running = true;
     var iter: i64 = 0;
-    while server.is_running {
-        if max_iters > 0 && iter >= max_iters {
-            break;
-        }
-        let now_ns = core::monotonic_now().as_nanos();
-        let _ = async_reactor_step(host, server, reactor, app, poll_timeout_ms, now_ns);
-        iter = core::add_sat_i64(iter, 1);
+    while server.is_running && (max_iters <= 0 || iter < max_iters) {
+        if max_iters > 0 { iter += 1; }
+        let _ = async_reactor_step(host, server, reactor, app, poll_timeout_ms, core::monotonic_now().as_nanos());
     }
     if core::io_link_is_valid(reactor.listener_link) {
         let _ = core::host_close(host, reactor.listener_link);

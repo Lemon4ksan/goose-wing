@@ -61,7 +61,7 @@ fn parse_single_cache_status_entry(raw: const u8[:], idx: i64&, out_entry: Cache
     let name, name_ok = http_internal::read_status_target_name(raw, idx);
     guard name_ok && out_entry.cache_name.try_append(name) else { return false; }
 
-    while true {
+    loop {
         let cur = idx;
         guard cur >= 0 && cur < raw.len && raw[cur] != ',' else { break; }
         let p_name, p_val, ok = http_internal::read_status_param(raw, idx);
@@ -83,9 +83,11 @@ fn parse_cache_status_header(
 ) -> i64 {
     out_entries.clear();
     var idx = 0;
-    while idx < raw.len && out_entries.len < out_entries.cap {
+    let raw_len = raw.len;
+    while idx < raw_len {
+        guard out_entries.len < out_entries.cap else { break; }
         http_internal::skip_status_list_delims(raw, idx);
-        if idx >= raw.len { break; }
+        if idx >= raw_len { break; }
         var entry = CacheStatusEntry { .. };
         guard parse_single_cache_status_entry(raw, idx, entry) else {
             out_entries.clear();
@@ -133,7 +135,7 @@ fn parse_single_proxy_status_entry(raw: const u8[:], idx: i64&, out_entry: Proxy
     let name, name_ok = http_internal::read_status_target_name(raw, idx);
     guard name_ok && out_entry.proxy_name.try_append(name) else { return false; }
 
-    while true {
+    loop {
         let cur = idx;
         guard cur >= 0 && cur < raw.len && raw[cur] != ',' else { break; }
         let p_name, p_val, ok = http_internal::read_status_param(raw, idx);
@@ -155,9 +157,11 @@ fn parse_proxy_status_header(
 ) -> i64 {
     out_entries.clear();
     var idx = 0;
-    while idx < raw.len && out_entries.len < out_entries.cap {
+    let raw_len = raw.len;
+    while idx < raw_len {
+        guard out_entries.len < out_entries.cap else { break; }
         http_internal::skip_status_list_delims(raw, idx);
-        if idx >= raw.len { break; }
+        if idx >= raw_len { break; }
         var entry = ProxyStatusEntry { .. };
         guard parse_single_proxy_status_entry(raw, idx, entry) else {
             out_entries.clear();

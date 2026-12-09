@@ -78,6 +78,11 @@ fn encode_push_promise<B>(out: B&, push_id: u64, qpack_field_section: const u8[:
 
 // ---- SETTINGS Frame (RFC 9114 Section 7.2.4 & RFC 9204 Section 5) -----------
 
+inline fn append_setting_kv(out: u8[..128]&, id: u64, val: u64, skip_zero: bool = false) -> bool {
+    if skip_zero && val == 0 { return true; }
+    return rfc::encode_varint(id, out) && rfc::encode_varint(val, out);
+}
+
 // Encodes a SETTINGS frame (Type 0x04).
 fn encode_settings_frame<B>(out: B&, settings: const rfc::H3Settings&) -> bool {
     // RFC 9220 Section 3: WebSockets Upgrade over HTTP/3 - SETTINGS_ENABLE_CONNECT_PROTOCOL value MUST be 0 or 1.
@@ -88,42 +93,18 @@ fn encode_settings_frame<B>(out: B&, settings: const rfc::H3Settings&) -> bool {
     }
 
     var payload: u8[..128] = [];
-    guard rfc::encode_varint(rfc::H3_SETTING_QPACK_MAX_TABLE_CAPACITY, payload) &&
-          rfc::encode_varint(settings.qpack_max_table_capacity, payload) &&
-          rfc::encode_varint(rfc::H3_SETTING_MAX_FIELD_SECTION_SIZE, payload) &&
-          rfc::encode_varint(settings.max_field_section_size, payload) &&
-          rfc::encode_varint(rfc::H3_SETTING_QPACK_BLOCKED_STREAMS, payload) &&
-          rfc::encode_varint(settings.qpack_blocked_streams, payload) else {
-        return false;
-    }
-
-    if settings.enable_connect_protocol > 0 {
-        guard rfc::encode_varint(rfc::H3_SETTING_ENABLE_CONNECT_PROTOCOL, payload) &&
-              rfc::encode_varint(settings.enable_connect_protocol, payload) else {
-            return false;
-        }
-    }
-
-    if settings.h3_datagram > 0 {
-        guard rfc::encode_varint(rfc::H3_SETTING_H3_DATAGRAM, payload) &&
-              rfc::encode_varint(settings.h3_datagram, payload) else {
-            return false;
-        }
-    }
-
-    if settings.enable_webtransport > 0 {
-        guard rfc::encode_varint(rfc::H3_SETTINGS_ENABLE_WEBTRANSPORT, payload) &&
-              rfc::encode_varint(settings.enable_webtransport, payload) else {
-            return false;
-        }
-    }
-
-    if settings.webtransport_max_sessions > 0 {
-        guard rfc::encode_varint(rfc::H3_SETTINGS_WEBTRANSPORT_MAX_SESSIONS, payload) &&
-              rfc::encode_varint(settings.webtransport_max_sessions, payload) else {
-            return false;
-        }
-    }
+    guard append_setting_kv(payload, rfc::H3_SETTING_QPACK_MAX_TABLE_CAPACITY, settings.qpack_max_table_capacity) &&
+          append_setting_kv(payload, rfc::H3_SETTING_MAX_FIELD_SECTION_SIZE, settings.max_field_section_size) &&
+          append_setting_kv(payload, rfc::H3_SETTING_QPACK_BLOCKED_STREAMS, settings.qpack_blocked_streams) &&
+          append_setting_kv(payload, rfc::H3_SETTING_ENABLE_CONNECT_PROTOCOL, settings.enable_connect_protocol, true) &&
+          append_setting_kv(payload, rfc::H3_SETTING_H3_DATAGRAM, settings.h3_datagram, true) &&
+          append_setting_kv(payload, rfc::H3_SETTINGS_ENABLE_WEBTRANSPORT, settings.enable_webtransport, true) &&
+          append_setting_kv(
+              payload, rfc::H3_SETTINGS_WEBTRANSPORT_MAX_SESSIONS,
+              settings.webtransport_max_sessions, true,
+          ) else {
+              return false;
+          }
 
     var hdr: u8[..16] = [];
     guard encode_frame_header(hdr, rfc::H3_FRAME_SETTINGS, payload.len as u64) else { return false; }
@@ -146,18 +127,18 @@ fn parse_settings_frame(payload: const u8[:]) -> rfc::H3Settings, u64 {
         return settings, rfc::H3_ERR_EXCESSIVE_LOAD;
     }
 
-    var offset: u64 = 0;
-    let total = payload.len as u64;
+    var offset:   i64        = 0;
     var seen_ids: u64[..128] = [];
 
-    while offset < total {
-        let id, off1, ok1 = rfc::decode_varint(payload, offset);
+    for _ in payload.len {
+        if offset >= payload.len { break; }
+        let id, off1, ok1 = rfc::decode_varint(payload, offset as u64);
         guard ok1 else { return rfc::H3Settings { .. }, rfc::H3_ERR_FRAME_ERROR; }
 
         let val, off2, ok2 = rfc::decode_varint(payload, off1);
         guard ok2 else { return rfc::H3Settings { .. }, rfc::H3_ERR_FRAME_ERROR; }
 
-        offset = off2;
+        offset = off2 as i64;
 
         guard !rfc::is_h2_reserved_setting_in_h3(id) &&
               h3_internal::record_setting_identifier(seen_ids, id) &&
@@ -171,13 +152,17 @@ fn parse_settings_frame(payload: const u8[:]) -> rfc::H3Settings, u64 {
 
 // ---- GOAWAY, CANCEL_PUSH, and MAX_PUSH_ID Frames ---------------------------
 
+inline fn encode_varint_payload_frame<B>(out: B&, frame_type: u64, val: u64) -> bool {
+    var payload: u8[..8] = [];
+    guard rfc::encode_varint(val, payload) else { return false; }
+    var hdr: u8[..16] = [];
+    guard encode_frame_header(hdr, frame_type, payload.len as u64) else { return false; }
+    return h3_internal::append_h3_frame_parts(out, hdr[..], payload[..]);
+}
+
 // Encodes a GOAWAY frame (Type 0x07).
 fn encode_goaway_frame<B>(out: B&, stream_id: u64) -> bool {
-    var payload: u8[..8] = [];
-    guard rfc::encode_varint(stream_id, payload) else { return false; }
-    var hdr: u8[..16] = [];
-    guard encode_frame_header(hdr, rfc::H3_FRAME_GOAWAY, payload.len as u64) else { return false; }
-    return h3_internal::append_h3_frame_parts(out, hdr[..], payload[..]);
+    return encode_varint_payload_frame(out, rfc::H3_FRAME_GOAWAY, stream_id);
 }
 
 // Parses a GOAWAY frame payload.
@@ -193,11 +178,7 @@ checkfree fn parse_goaway_frame(payload: const u8[:]) -> u64, bool {
 
 // Encodes a CANCEL_PUSH frame (Type 0x03).
 fn encode_cancel_push<B>(out: B&, push_id: u64) -> bool {
-    var payload: u8[..8] = [];
-    guard rfc::encode_varint(push_id, payload) else { return false; }
-    var hdr: u8[..16] = [];
-    guard encode_frame_header(hdr, rfc::H3_FRAME_CANCEL_PUSH, payload.len as u64) else { return false; }
-    return h3_internal::append_h3_frame_parts(out, hdr[..], payload[..]);
+    return encode_varint_payload_frame(out, rfc::H3_FRAME_CANCEL_PUSH, push_id);
 }
 
 // Parses a CANCEL_PUSH frame payload.
@@ -213,11 +194,7 @@ checkfree fn parse_cancel_push(payload: const u8[:]) -> u64, bool {
 
 // Encodes a MAX_PUSH_ID frame (Type 0x0D).
 fn encode_max_push_id<B>(out: B&, push_id: u64) -> bool {
-    var payload: u8[..8] = [];
-    guard rfc::encode_varint(push_id, payload) else { return false; }
-    var hdr: u8[..16] = [];
-    guard encode_frame_header(hdr, rfc::H3_FRAME_MAX_PUSH_ID, payload.len as u64) else { return false; }
-    return h3_internal::append_h3_frame_parts(out, hdr[..], payload[..]);
+    return encode_varint_payload_frame(out, rfc::H3_FRAME_MAX_PUSH_ID, push_id);
 }
 
 // Parses a MAX_PUSH_ID frame payload.
@@ -233,16 +210,25 @@ checkfree fn parse_max_push_id(payload: const u8[:]) -> u64, bool {
 
 // ---- RFC 9218 PRIORITY_UPDATE Frames for HTTP/3 ----------------------------
 
-// RFC 9218 Section 7.2: HTTP/3 PRIORITY_UPDATE Frame - Request-stream Prioritized Element ID MUST be a client-initiated bidirectional stream ID.
-fn encode_priority_update_request<B>(out: B&, stream_id: u64, prio: const http::PriorityParam&) -> bool {
-    guard (stream_id & 0x03) == 0 && prio.urgency <= 7 else { return false; }
+inline fn encode_priority_update_frame<B>(
+    out:        B&,
+    frame_type: u64,
+    elem_id:    u64,
+    prio:       const http::PriorityParam&,
+) -> bool {
+    guard prio.urgency <= 7 else { return false; }
     var payload: u8[..64] = [];
-    guard rfc::encode_varint(stream_id, payload) else { return false; }
+    guard rfc::encode_varint(elem_id, payload) else { return false; }
     http::serialize_priority(prio, payload);
     var hdr: u8[..16] = [];
-    let plen = payload.len as u64;
-    guard encode_frame_header(hdr, rfc::H3_FRAME_PRIORITY_UPDATE_REQUEST, plen) else { return false; }
+    guard encode_frame_header(hdr, frame_type, payload.len as u64) else { return false; }
     return h3_internal::append_h3_frame_parts(out, hdr[..], payload[..]);
+}
+
+// RFC 9218 Section 7.2: HTTP/3 PRIORITY_UPDATE Frame - Request-stream Prioritized Element ID MUST be a client-initiated bidirectional stream ID.
+fn encode_priority_update_request<B>(out: B&, stream_id: u64, prio: const http::PriorityParam&) -> bool {
+    guard (stream_id & 0x03) == 0 else { return false; }
+    return encode_priority_update_frame(out, rfc::H3_FRAME_PRIORITY_UPDATE_REQUEST, stream_id, prio);
 }
 
 // Parses a PRIORITY_UPDATE frame for a request stream (RFC 9218 Section 7.2).
@@ -258,21 +244,16 @@ fn parse_priority_update_request(
     let default_prio = http::PriorityParam { urgency: 3, incremental: default_incremental };
     guard payload.len > 0 else { return 0, default_prio, false; }
     let stream_id, off, ok = rfc::decode_varint(payload, 0);
-    guard ok else { return 0, default_prio, false; }
-    let parsed, ok_prio = h3_internal::parse_h3_priority_field_value(payload[off..], default_incremental);
+    let off_i = off as i64;
+    guard ok && off_i >= 0 && off_i <= payload.len else { return 0, default_prio, false; }
+    let parsed, ok_prio = h3_internal::parse_h3_priority_field_value(payload[off_i..], default_incremental);
     guard ok_prio else { return stream_id, default_prio, false; }
     return stream_id, parsed, true;
 }
 
 // Encodes a PRIORITY_UPDATE frame for a push stream (RFC 9218 Section 7.2, Type 0xF0701).
 fn encode_priority_update_push<B>(out: B&, push_id: u64, prio: const http::PriorityParam&) -> bool {
-    guard prio.urgency <= 7 else { return false; }
-    var payload: u8[..64] = [];
-    guard rfc::encode_varint(push_id, payload) else { return false; }
-    http::serialize_priority(prio, payload);
-    var hdr: u8[..16] = [];
-    guard encode_frame_header(hdr, rfc::H3_FRAME_PRIORITY_UPDATE_PUSH, payload.len as u64) else { return false; }
-    return h3_internal::append_h3_frame_parts(out, hdr[..], payload[..]);
+    return encode_priority_update_frame(out, rfc::H3_FRAME_PRIORITY_UPDATE_PUSH, push_id, prio);
 }
 
 // Parses a PRIORITY_UPDATE frame for a push stream (RFC 9218 Section 7.2).
@@ -287,22 +268,20 @@ fn parse_priority_update_push(
     let default_prio = http::PriorityParam { urgency: 3, incremental: default_incremental };
     guard payload.len > 0 else { return 0, default_prio, false; }
     let push_id, off, ok = rfc::decode_varint(payload, 0);
-    guard ok else { return 0, default_prio, false; }
-    let parsed, ok_prio = h3_internal::parse_h3_priority_field_value(payload[off..], default_incremental);
+    let off_i = off as i64;
+    guard ok && off_i >= 0 && off_i <= payload.len else { return 0, default_prio, false; }
+    let parsed, ok_prio = h3_internal::parse_h3_priority_field_value(payload[off_i..], default_incremental);
     guard ok_prio else { return push_id, default_prio, false; }
     return push_id, parsed, true;
 }
 
-// ---- RFC 8336 ORIGIN Frame for HTTP/3 --------------------------------------
-
 // RFC 8336 Section 2.1: Syntax - Encodes an ORIGIN frame (Type 0x0c) containing ASCII-Origin entries.
 fn encode_origin_frame<B>(out: B&, origins: const (const u8[:])[:]) -> bool {
     var payload: u8[..2048] = [];
-    for org in origins {
-        let rem = core::sub_sat_i64(payload.cap, payload.len);
+    for &org in origins {
         guard h3_internal::is_valid_ascii_origin(org) &&
               org.len <= 0xFFFF &&
-              core::sub_sat_i64(rem, 2) >= org.len else {
+              payload.len + 2 + org.len <= payload.cap else {
             return false;
         }
         payload.append_u16_be(org.len as u16);

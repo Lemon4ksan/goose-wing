@@ -115,72 +115,64 @@ fn wing_cookie_internal::psl_match_exception(rule: const cookie::PslRule&, norm:
 }
 
 fn wing_cookie_internal::psl_match_normal(pat: const u8[:], norm: const u8[:]) -> i64, i32, bool {
-    let pat_len = pat.len;
-    let norm_len = norm.len;
-    let dots = pat.count_byte('.');
-    let num_labels = core::add_sat_i64(dots, 1) as i32;
-    if norm == pat {
-        return 0, num_labels, true;
-    }
-    if !core::ends_with_dot_suffix(norm, pat) {
+    guard norm == pat || core::ends_with_dot_suffix(norm, pat) else {
         return 0, 0, false;
     }
-    if norm_len < pat_len {
-        return 0, 0, false;
-    }
-    return core::sub_sat_i64(norm_len, pat_len), num_labels, true;
+    return pat.len, core::add_sat_i64(pat.count_byte('.'), 1) as i32, true;
 }
 
-fn wing_cookie_internal::psl_match_wildcard(pat: const u8[:], norm: const u8[:]) -> i64, i32, bool {
-    let dots = pat.count_byte('.');
-    guard norm != pat && core::ends_with_dot_suffix(norm, pat) else {
-        return 0, 0, false;
+fn wing_cookie_internal::psl_match_wildcard(pat: const u8[:], norm: const u8[:]) -> const u8[:], i32, bool {
+    guard norm != pat && norm.len > pat.len && core::ends_with_dot_suffix(norm, pat) else {
+        return norm[0..0], 0, false;
     }
-    let n_len = norm.len;
-    let p_len = pat.len;
-    if n_len <= p_len {
-        return 0, 0, false;
-    }
-    let rem_len = core::sub_sat_i64(n_len, p_len);
-    let prefix_len = core::sub_sat_i64(rem_len, 1);
-    if prefix_len < 0 || prefix_len > n_len {
-        return 0, 0, false;
-    }
+    let prefix_len = core::sub_sat_i64(core::sub_sat_i64(norm.len, pat.len), 1);
+    guard prefix_len >= 0 && prefix_len <= norm.len else { return norm[0..0], 0, false; }
     let prefix = norm[..prefix_len];
     let last_dot = prefix.last_index_of_byte('.');
-    let start: i64 = if last_dot >= 0 { core::add_sat_i64(last_dot, 1) } else { 0 };
-    return start, core::add_sat_i64(dots, 2) as i32, true;
+    let matched_start = core::add_sat_i64(last_dot, 1);
+    let matched = if last_dot >= 0 && matched_start >= 0 && matched_start <= norm.len {
+        norm[matched_start..]
+    } else {
+        norm
+    };
+    return matched, core::add_sat_i64(pat.count_byte('.'), 2) as i32, true;
+}
+
+fn wing_cookie_internal::psl_match_rule(rule: const cookie::PslRule&, norm: const u8[:]) -> i64, i32, bool {
+    if rule.rule_type == cookie::PslRuleType.Normal {
+        return cookie_internal::psl_match_normal(rule.pattern[..], norm);
+    }
+    if rule.rule_type == cookie::PslRuleType.Wildcard {
+        let suf, labels, ok = cookie_internal::psl_match_wildcard(rule.pattern[..], norm);
+        return suf.len, labels, ok;
+    }
+    return 0, 0, false;
 }
 
 fn wing_cookie_internal::psl_find_best_rule(
     db:   const cookie::PslDatabase&,
     norm: const u8[:],
-) -> i64, cookie::PslSection, bool {
+) -> const u8[:], cookie::PslSection, bool {
     var best_labels: i32 = 0;
-    var best_start:  i64 = 0;
+    var best_len:    i64 = 0;
     var best_sec = cookie::PslSection.Icann;
     var found = false;
 
     for &rule in db.rules {
-        var start_idx: i64 = 0;
-        var labels:    i32 = 0;
-        var matched = false;
-
-        if rule.rule_type == cookie::PslRuleType.Normal {
-            start_idx, labels, matched = cookie_internal::psl_match_normal(rule.pattern[..], norm);
-        } else if rule.rule_type == cookie::PslRuleType.Wildcard {
-            start_idx, labels, matched = cookie_internal::psl_match_wildcard(rule.pattern[..], norm);
-        }
-
+        let matched_len, labels, matched = cookie_internal::psl_match_rule(rule, norm);
         if matched && labels > best_labels {
             best_labels = labels;
-            best_start = start_idx;
+            best_len = matched_len;
             best_sec = rule.section;
             found = true;
         }
     }
 
-    return best_start, best_sec, found;
+    let start = core::sub_sat_i64(norm.len, best_len);
+    guard found && start >= 0 && start <= norm.len else {
+        return norm[0..0], best_sec, false;
+    }
+    return norm[start..], best_sec, true;
 }
 
 // Evaluates custom exception rules in `db.rules` against `norm`.
@@ -229,9 +221,7 @@ fn wing_cookie_internal::psl_find_known_suffix(
     if dafsa_matched && dafsa_is_exc {
         return dafsa_suf, true, dafsa_icann;
     }
-    let best_start, best_sec, has_rule = cookie_internal::psl_find_best_rule(db, norm);
-    var best_suf = if has_rule { norm[best_start..] } else { norm[0..0] };
-    var best_matched = has_rule;
+    var best_suf, best_sec, best_matched = cookie_internal::psl_find_best_rule(db, norm);
     var best_icann = (best_sec == cookie::PslSection.Icann);
     if dafsa_matched && (!best_matched || dafsa_suf.len > best_suf.len) {
         best_suf = dafsa_suf;
@@ -274,10 +264,8 @@ fn wing_cookie_internal::match_public_suffix(
     }
 
     if norm.len > m.suffix.len && norm.count_byte('.') > 0 {
-        let reg_start = cookie_internal::psl_find_registrable_start(norm, m.suffix.len);
-        if reg_start >= 0 && reg_start <= norm.len {
-            let _ = m.registrable_domain.try_set(norm[reg_start..]);
-        }
+        let reg = cookie_internal::psl_find_registrable_domain(norm, m.suffix.len);
+        let _ = m.registrable_domain.try_set(reg);
     }
     return m, true;
 }
@@ -309,22 +297,18 @@ fn is_public_suffix(db: const PslDatabase&, domain: const u8[:], is_icann_only: 
     return norm.eq_ascii_fold(suffix[..]);
 }
 
-fn wing_cookie_internal::psl_find_registrable_start(clean_host: const u8[:], suffix_len: i64) -> i64 {
-    let host_len = clean_host.len;
-    let min_needed = core::add_sat_i64(suffix_len, 1);
-    if host_len <= min_needed {
-        return 0;
-    }
-    let prefix_len = core::sub_sat_i64(host_len, min_needed);
-    if prefix_len < 0 || prefix_len > host_len {
-        return 0;
+fn wing_cookie_internal::psl_find_registrable_domain(clean_host: const u8[:], suffix_len: i64) -> const u8[:] {
+    let prefix_len = core::sub_sat_i64(core::sub_sat_i64(clean_host.len, suffix_len), 1);
+    guard suffix_len >= 0 && prefix_len >= 0 && prefix_len <= clean_host.len else {
+        return clean_host;
     }
     let prefix = clean_host[..prefix_len];
     let last_dot = prefix.last_index_of_byte('.');
-    if last_dot >= 0 {
-        return core::add_sat_i64(last_dot, 1);
+    let start = core::add_sat_i64(last_dot, 1);
+    if last_dot >= 0 && start >= 0 && start <= clean_host.len {
+        return clean_host[start..];
     }
-    return 0;
+    return clean_host;
 }
 
 // Extracts the effective top-level domain plus one (eTLD+1 / registrable domain) using database.
@@ -353,12 +337,7 @@ fn extract_etld_plus_one<B>(db: const PslDatabase&, host: const u8[:], out: B&) 
         return;
     }
 
-    let start_pos = cookie_internal::psl_find_registrable_start(clean_host, suffix.len);
-    guard start_pos >= 0 && start_pos <= clean_host.len else {
-        let _ = out.try_set(clean_host);
-        return;
-    }
-    let _ = out.try_set(clean_host[start_pos..]);
+    let _ = out.try_set(cookie_internal::psl_find_registrable_domain(clean_host, suffix.len));
 }
 
 // Extracts eTLD+1 from host using the full compiled DAFSA automaton.
@@ -413,13 +392,11 @@ fn compute_default_path<B>(uri_path: const u8[:], out: B&) {
         let _ = out.try_set("/");
         return;
     }
-    let bounded_len = min(dir_prefix.len, out.cap);
-    let prefix = if bounded_len < dir_prefix.len {
-        let trunc_dir, _, has_prev = uri_path[..bounded_len].rsplit_once_byte('/');
-        if has_prev && trunc_dir.len > 0 { trunc_dir } else { "/" }
-    } else {
-        dir_prefix
-    };
+    var prefix = dir_prefix;
+    if prefix.len > out.cap && out.cap >= 0 && out.cap <= uri_path.len {
+        let trunc_dir, _, has_prev = uri_path[..out.cap].rsplit_once_byte('/');
+        prefix = if has_prev && trunc_dir.len > 0 { trunc_dir } else { "/" };
+    }
     let _ = out.try_set(prefix);
 }
 
@@ -427,11 +404,9 @@ fn compute_default_path<B>(uri_path: const u8[:], out: B&) {
 fn path_match(req_path: const u8[:], cookie_path: const u8[:]) -> bool {
     let req = if req_path.len == 0 { "/" } else { req_path };
     let cpath = if cookie_path.len == 0 { "/" } else { cookie_path };
-
-    if req == cpath { return true; }
-    guard core::starts_with(req, cpath) else { return false; }
-    if core::ends_with(cpath, "/") { return true; }
-    return core::starts_with(req[cpath.len..], "/");
+    let rest, ok = req.strip_prefix(cpath);
+    guard ok else { return false; }
+    return rest.len == 0 || core::ends_with(cpath, "/") || rest[0] == '/';
 }
 
 // ---- runtime updatable psl database ----------------------------------------

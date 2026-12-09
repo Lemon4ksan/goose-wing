@@ -30,9 +30,10 @@ fn x509_process_ipv4_char(
     out_ip:    u8[4]&,
 ) -> bool {
     if b == '.' {
-        guard digits > 0 && current <= 255 && octet_idx < 3 else { return false; }
-        out_ip[octet_idx] = current as u8;
-        octet_idx = core::add_sat_i64(octet_idx, 1);
+        let oi = octet_idx;
+        guard digits > 0 && current <= 255 && oi >= 0 && oi < 3 else { return false; }
+        out_ip[oi] = current as u8;
+        octet_idx = oi + 1;
         current = 0;
         digits = 0;
         return true;
@@ -40,9 +41,8 @@ fn x509_process_ipv4_char(
     guard core::is_ascii_digit(b) else { return false; }
     // RFC 3986 Section 3.2.2: Reject leading-zero decimal octets (e.g. "010.0.0.1") to prevent octal ambiguity.
     guard !(digits == 1 && current == 0) else { return false; }
-    let digit = core::sub_sat_u64(b, '0');
-    current = core::add_sat_u64(core::mul_sat_u64(current, 10), digit) as u32;
-    digits = core::add_sat_i64(digits, 1);
+    current = current * 10 + (b - '0');
+    digits++;
     return digits <= 3 && current <= 255;
 }
 
@@ -76,8 +76,7 @@ fn x509_validate_dns_label(label: const u8[:], label_idx: i64) -> bool {
     if label_idx == 0 && label.len == 1 && label[0] == '*' {
         return true;
     }
-    let last_idx = core::sub_sat_i64(label.len, 1);
-    guard label[0] != '-' && label[last_idx] != '-' else { return false; }
+    guard label[0] != '-' && label[label.len - 1] != '-' else { return false; }
     for b in label {
         guard x509_is_dns_label_char(b) else { return false; }
     }
@@ -86,7 +85,7 @@ fn x509_validate_dns_label(label: const u8[:], label_idx: i64) -> bool {
 
 inline fn x509_has_valid_uri_scheme(uri: const u8[:]) -> bool {
     let colon_idx = uri.index_of_byte(':');
-    guard colon_idx > 0 else { return false; }
+    guard colon_idx > 0 && colon_idx < uri.len else { return false; }
     let first = uri[0];
     guard core::is_ascii_alpha(first) else { return false; }
     for i in colon_idx {
@@ -121,8 +120,7 @@ fn match_ip_san_text(san_ip: const u8[:], host: const u8[:]) -> bool {
 // In network byte order, once a 0 bit appears, no 1 bit may follow.
 inline fn x509_check_mask_byte(b: u8, seen_zero_bit: bool&) -> bool {
     for bit_idx in 8 {
-        let shift = core::sub_sat_u64(7, bit_idx as u64) as u32;
-        let bit = ((b as u32) >> shift) & 1;
+        let bit = ((b as u32) >> ((7 - bit_idx) as u32)) & 1;
         if bit == 0 {
             seen_zero_bit = true;
         } else if seen_zero_bit {
@@ -138,7 +136,7 @@ inline fn x509_validate_dns_candidate(cand: const u8[:]) -> bool {
         !cand.contains_byte(0x7F) && !cand.contains_byte(' ') else {
         return false;
     }
-    return find(cand, "..") < 0;
+    return core::find(cand, "..") < 0;
 }
 
 inline fn x509_match_dns_dotted_constraint(cand: const u8[:], cons: const u8[:]) -> bool {
@@ -148,43 +146,46 @@ inline fn x509_match_dns_dotted_constraint(cand: const u8[:], cons: const u8[:])
 }
 
 fn x509_match_dns_subdomain(cand: const u8[:], cons: const u8[:]) -> bool {
-    guard cons.len > 0 else { return false; }
-    guard cand.len > cons.len else { return false; }
-    guard cand.ends_with_fold(cons) else { return false; }
-    let idx = core::sub_sat_i64(core::sub_sat_i64(cand.len, cons.len), 1);
-    return cand[idx] == '.';
+    guard cons.len > 0 && cand.len > cons.len && cand.ends_with_fold(cons) else { return false; }
+    let dot_idx = cand.len - cons.len - 1;
+    guard dot_idx >= 0 && dot_idx < cand.len else { return false; }
+    return cand[dot_idx] == '.';
 }
 
 fn x509_extract_uri_authority(candidate_uri: const u8[:]) -> const u8[:] {
     var s = candidate_uri;
-    if core::starts_with(s, "http://") {
-        s = s[7..];
-    } else if core::starts_with(s, "https://") {
-        s = s[8..];
+    let r_http, ok_http = s.strip_prefix("http://");
+    if ok_http {
+        s = r_http;
     } else {
-        let scheme_end = find(s, "://");
-        guard scheme_end >= 0 else { return s[..0]; }
-        let after_scheme = core::add_sat_i64(scheme_end, 3);
-        guard after_scheme <= s.len else { return s[..0]; }
-        s = s[after_scheme..];
+        let r_https, ok_https = s.strip_prefix("https://");
+        if ok_https {
+            s = r_https;
+        } else {
+            let scheme_end = core::find(s, "://");
+            guard scheme_end >= 0 else { return s[..0]; }
+            let after_scheme = scheme_end + 3;
+            guard after_scheme >= 0 && after_scheme <= s.len else { return s[..0]; }
+            s = s[after_scheme..];
+        }
     }
 
     let delim_idx = core::find_byteset(s, "/?#");
-    let auth_end = if delim_idx >= 0 { delim_idx } else { s.len };
+    let auth_end = if delim_idx >= 0 && delim_idx <= s.len { delim_idx } else { s.len };
     return s[..auth_end];
 }
 
 fn x509_match_ipv6_uri_constraint_3state(host_part: const u8[:], constraint: const u8[:]) -> NcMatchResult {
     let close_bracket = host_part.index_of_byte(']');
-    guard close_bracket > 1 else { return NcMatchResult.Invalid; }
-    let after_bracket = core::add_sat_i64(close_bracket, 1);
+    guard close_bracket > 1 && close_bracket < host_part.len else { return NcMatchResult.Invalid; }
+    let after_bracket = close_bracket + 1;
     if after_bracket < host_part.len {
         guard host_part[after_bracket] == ':' else { return NcMatchResult.Invalid; }
     }
     var inner_ip = host_part[1..close_bracket];
     let pct_idx = inner_ip.index_of_byte('%');
     if pct_idx >= 0 {
-        guard pct_idx > 0 && core::add_sat_i64(pct_idx, 1) < inner_ip.len else {
+        guard pct_idx > 0 && pct_idx < inner_ip.len && pct_idx + 1 < inner_ip.len else {
             return NcMatchResult.Invalid;
         }
         inner_ip = inner_ip[..pct_idx];
@@ -193,11 +194,8 @@ fn x509_match_ipv6_uri_constraint_3state(host_part: const u8[:], constraint: con
     guard ok_cand else { return NcMatchResult.Invalid; }
 
     var cons_cmp = constraint;
-    if cons_cmp.len > 2 {
-        let last_idx = core::sub_sat_i64(cons_cmp.len, 1);
-        if cons_cmp[0] == '[' && cons_cmp[last_idx] == ']' {
-            cons_cmp = cons_cmp[1..^1];
-        }
+    if cons_cmp.len > 2 && cons_cmp[0] == '[' && cons_cmp[cons_cmp.len - 1] == ']' {
+        cons_cmp = cons_cmp[1..^1];
     }
     let cons_v6, ok_cons = core::parse_ipv6_octets(cons_cmp);
     guard ok_cons else { return NcMatchResult.NoMatch; }
@@ -215,9 +213,9 @@ inline fn x509_is_ipv4_literal(host_part: const u8[:]) -> bool {
 }
 
 inline fn x509_validate_subtree_ip(buf: const u8[:]) -> bool {
-    guard buf.len == 8 || buf.len == 32 else { return false; }
-    let half: i64 = if buf.len == 8 { 4 } else { 16 };
-    return tls::validate_cidr_mask(buf[half..]);
+    if buf.len == 8 { return tls::validate_cidr_mask(buf[4..]); }
+    if buf.len == 32 { return tls::validate_cidr_mask(buf[16..]); }
+    return false;
 }
 
 inline fn x509_validate_subtree_nonempty_text(buf: const u8[:], forbid_leading_dot: bool) -> bool {
@@ -303,23 +301,23 @@ fn x509_parse_subtrees_sequence(
     count:           i64&,
 ) -> bool {
     var subtrees_seq = subtrees_elem;
-    if subtrees_elem.cursor_len() > 0 && subtrees_elem.buf[0] == rfc::ASN1_TAG_SEQUENCE {
+    if subtrees_elem.buf.len > 0 && subtrees_elem.buf[0] == rfc::ASN1_TAG_SEQUENCE {
         var probe = subtrees_elem;
         var inner = core::cursor_from(subtrees_elem.buf[..0]);
-        if tls::get_asn1_element(probe, rfc::ASN1_TAG_SEQUENCE, inner) &&
-            probe.cursor_len() == 0 &&
-            inner.cursor_len() > 0 &&
-            inner.buf[0] == rfc::ASN1_TAG_SEQUENCE {
-            subtrees_seq = inner;
+        if tls::get_asn1_element(probe, rfc::ASN1_TAG_SEQUENCE, inner) && probe.buf.len == 0 {
+            let ib = inner.buf;
+            if ib.len > 0 && ib[0] == rfc::ASN1_TAG_SEQUENCE {
+                subtrees_seq = inner;
+            }
         }
     }
-    guard subtrees_seq.cursor_len() > 0 else { return false; }
+    guard subtrees_seq.buf.len > 0 else { return false; }
 
-    while subtrees_seq.cursor_len() > 0 {
+    while subtrees_seq.buf.len > 0 {
         var subtree = core::cursor_from(subtrees_seq.buf[..0]);
         if !tls::get_asn1_element(subtrees_seq, rfc::ASN1_TAG_SEQUENCE, subtree) { return false; }
         guard x509_parse_general_subtree(nc_der, subtree, is_excluded, out_constraints) else { return false; }
-        count = core::add_sat_i64(count, 1);
+        count++;
     }
     return true;
 }
@@ -425,11 +423,6 @@ inline fn x509_is_dn_unsupported_string_tag(tag: u8) -> bool {
     return tag == 0x1E || tag == 0x1C; // BMPString / UniversalString
 }
 
-struct DnAvaSpan {
-    off: i64 = 0,
-    len: i64 = 0,
-}
-
 // RFC 5280 Section 7.1: Canonicalizes a Distinguished Name string attribute by trimming outer
 // spaces, collapsing internal runs of ASCII spaces to a single space, and lowercasing ASCII.
 fn x509_canonicalize_dn_value(raw: const u8[:], out: u8[..256]&) -> bool {
@@ -489,27 +482,19 @@ fn x509_dn_ava_match_3state(cand_ava: core::ByteCursor&, cons_ava: core::ByteCur
     return if cand_val.buf == cons_val.buf { NcMatchResult.Match } else { NcMatchResult.NoMatch };
 }
 
-// Collects DER SEQUENCE AVA body spans from an RDN SET cursor into `out_spans` (max 8 AVAs).
+// Collects DER SEQUENCE AVA body slices from an RDN SET cursor into `out_avas` (max 8 AVAs).
 //
 // Example:
 //   rdn = SET{AVA0, AVA1}
-//   returns: true, out_spans.len == 2
-fn x509_collect_rdn_avas(rdn: core::ByteCursor&, out_spans: DnAvaSpan[..8]&) -> bool {
-    out_spans.clear();
-    let base = rdn.buf;
-    var off: i64 = 0;
-    while rdn.cursor_len() > 0 {
-        let before_len = rdn.cursor_len();
-        var ava = core::cursor_from(base[..0]);
+//   returns: true, out_avas.len == 2
+fn x509_collect_rdn_avas(rdn: core::ByteCursor&, out_avas: (const u8[:])[..8]&) -> bool {
+    out_avas.clear();
+    while rdn.buf.len > 0 {
+        var ava = core::cursor_from(rdn.buf[..0]);
         guard tls::get_asn1_element(rdn, rfc::ASN1_TAG_SEQUENCE, ava) else { return false; }
-        let elem_bytes = before_len - rdn.cursor_len();
-        let header_bytes = elem_bytes - ava.cursor_len();
-        guard out_spans.try_push(DnAvaSpan { off: off + header_bytes, len: ava.cursor_len() }) else {
-            return false;
-        }
-        off += elem_bytes;
+        guard out_avas.try_push(ava.buf) else { return false; }
     }
-    return out_spans.len > 0;
+    return out_avas.len > 0;
 }
 
 // Compares a candidate RDN SET against a constraint RDN SET order-independently (RFC 5280 §7.1).
@@ -518,24 +503,20 @@ fn x509_collect_rdn_avas(rdn: core::ByteCursor&, out_spans: DnAvaSpan[..8]&) -> 
 //   cand_rdn = SET{OU=Ops, CN=Ex}, cons_rdn = SET{CN=Ex, OU=Ops}
 //   returns: NcMatchResult.Match
 fn x509_dn_rdn_match_3state(cand_rdn: core::ByteCursor&, cons_rdn: core::ByteCursor&) -> NcMatchResult {
-    let cand_raw = cand_rdn.buf;
-    let cons_raw = cons_rdn.buf;
-    var cand_avas: DnAvaSpan[..8] = [];
-    var cons_avas: DnAvaSpan[..8] = [];
+    var cand_avas: (const u8[:])[..8] = [];
+    var cons_avas: (const u8[:])[..8] = [];
     guard x509_collect_rdn_avas(cand_rdn, cand_avas) &&
         x509_collect_rdn_avas(cons_rdn, cons_avas) else {
         return NcMatchResult.Invalid;
     }
     guard cand_avas.len == cons_avas.len else { return NcMatchResult.NoMatch; }
     var matched_cand: bool[8] = [false; 8];
-    for i in cons_avas.len {
+    for &cons_slice in cons_avas {
         var found = false;
-        let cs = cons_avas[i];
-        let cons_slice = cons_raw[cs.off..cs.off + cs.len];
-        for j in cand_avas.len {
+        for &cand_slice, j in cand_avas {
+            guard j < 8 else { return NcMatchResult.Invalid; }
             if matched_cand[j] { continue; }
-            let ds = cand_avas[j];
-            var c_ava = core::cursor_from(cand_raw[ds.off..ds.off + ds.len]);
+            var c_ava = core::cursor_from(cand_slice);
             var r_ava = core::cursor_from(cons_slice);
             let res = x509_dn_ava_match_3state(c_ava, r_ava);
             if res == NcMatchResult.Invalid { return NcMatchResult.Invalid; }
@@ -583,7 +564,7 @@ fn match_dn_name_constraint(candidate_dn: const u8[:], constraint_dn: const u8[:
 }
 
 inline fn x509_match_host_constraint_3state(cand_host: const u8[:], cons_host: const u8[:]) -> NcMatchResult {
-    guard cons_host.len > 0 && find(cons_host, "..") < 0 else { return NcMatchResult.Invalid; }
+    guard cons_host.len > 0 && core::find(cons_host, "..") < 0 else { return NcMatchResult.Invalid; }
     // RFC 5280 Section 4.2.1.10: Leading '.' matches subdomains; without '.' matches exact host.
     let matched = if cons_host[0] == '.' {
         x509_match_dns_dotted_constraint(cand_host, cons_host)
@@ -609,7 +590,7 @@ fn x509_match_uri_nc_3state(candidate_uri: const u8[:], constraint: const u8[:])
     }
 
     let colon_idx = host_part.index_of_byte(':');
-    if colon_idx >= 0 {
+    if colon_idx >= 0 && colon_idx <= host_part.len {
         host_part = host_part[..colon_idx];
     }
     guard host_part.len > 0 && !x509_is_ipv4_literal(host_part) else { return NcMatchResult.Invalid; }

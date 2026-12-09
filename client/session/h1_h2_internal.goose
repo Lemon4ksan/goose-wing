@@ -46,7 +46,7 @@ fn dispatch_pooled_h1_hop(
     resp:        http::Response&,
     out_arena:   http::OverflowArena&,
 ) -> bool {
-    let c_idx = session.pool.find_connection_index(conn_id);
+    let c_idx: i64 = session.pool.find_connection_index(conn_id);
     guard c_idx >= 0 else { return false; }
 
     var released = false;
@@ -64,6 +64,7 @@ fn dispatch_pooled_h1_hop(
     } else {
         wing::DEFAULT_MAX_RESPONSE_BODY_BYTES
     };
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
     let ok_ex, keep_alive = wing::execute_h1_exchange_spill(
         session.pool.conns[c_idx],
         hop_req,
@@ -75,6 +76,7 @@ fn dispatch_pooled_h1_hop(
     );
     guard ok_ex else { return false; }
 
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
     let h1_conn .= session.pool.conns[c_idx];
     let can_pool_h1 = keep_alive
         && resp.is_http1()
@@ -184,6 +186,7 @@ fn encode_h2_request<B>(
     var rem = ctx.body[..];
     while rem.len > 0 {
         let chunk_len = min(rem.len, rfc::H2_DEFAULT_MAX_FRAME_SIZE as i64);
+        guard chunk_len > 0 && chunk_len <= rem.len else { return false; }
         guard wire::encode_data_frame(stream_id, rem[..chunk_len], chunk_len >= rem.len, out) else {
             return false;
         }
@@ -247,7 +250,8 @@ fn process_h2_control_frame<B>(
         }
         guard (payload.len % 6) == 0 else { return false; }
         var off: i64 = 0;
-        while off < payload.len {
+        loop {
+            guard off >= 0 && off < payload.len else { break; }
             let sid = core::read_be_u16(payload, off);
             let sval = core::read_be_u32(payload, off + 2);
             guard apply_h2_server_setting(sid, sval, conn, enc_dt, state) else { return false; }
@@ -655,14 +659,16 @@ fn drain_h2_response_frames<B1, B2>(
     let prev_defer = state.defer_window_updates;
     state.defer_window_updates = true;
     defer state.defer_window_updates = prev_defer;
-    while core::sub_sat_i64(rx_accum.len, consumed) >= 9 {
+    while consumed >= 0 && consumed <= rx_accum.len && rx_accum.len - consumed >= 9 {
         let hdr, h_err = http2::parse_frame_header(rx_accum[consumed..], 16384);
         guard h_err == rfc::H2_ERR_NO_ERROR else { return H2RecvStatus.Error; }
-        let frame_total = core::add_sat_i64(9, hdr.length as i64);
-        guard core::sub_sat_i64(rx_accum.len, consumed) >= frame_total else { break; }
-        let pay_start = core::add_sat_i64(consumed, 9);
-        let pay_end = core::add_sat_i64(consumed, frame_total);
-        guard pay_start <= pay_end && pay_end <= rx_accum.len else { return H2RecvStatus.Error; }
+        let frame_total = 9 + (hdr.length as i64);
+        guard rx_accum.len - consumed >= frame_total else { break; }
+        let pay_start = consumed + 9;
+        let pay_end = consumed + frame_total;
+        guard pay_start >= 0 && pay_start <= pay_end && pay_end <= rx_accum.len else {
+            return H2RecvStatus.Error;
+        }
         let payload = rx_accum[pay_start..pay_end];
         consumed = pay_end;
         let st = process_h2_response_frame(
@@ -756,7 +762,7 @@ fn run_h2_recv_frame_loop(
         guard ok_tmo else { return false; }
         let n = conn.transport.recv_slice(chunk[..], step_tmo);
         if n > 0 {
-            guard rx_accum.try_append(chunk[..n]) else { return false; }
+            guard n <= chunk.len && rx_accum.try_append(chunk[..n]) else { return false; }
         }
         let st = pump_h2_response_frames(
             conn, rx_accum, stream_id, is_head, hpack_enc, hpack_dec, resp, out_arena, state, ctrl_out,
@@ -826,10 +832,10 @@ fn dispatch_pooled_h2_hop(
     resp:        http::Response&,
     out_arena:   http::OverflowArena&,
 ) -> bool {
-    let c_idx = session.pool.find_connection_index(conn_id);
-    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
+    let c_idx: i64 = session.pool.find_connection_index(conn_id);
     var released = false;
     defer if !released { session.pool.close_pooled_connection(conn_id); };
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
 
     let conn .= session.pool.conns[c_idx];
     let stream_id = conn.next_h2_stream_id;

@@ -43,27 +43,20 @@ fn spsc_init(min_capacity: u32) -> SpscRing, bool {
         return SpscRing {}, false;
     }
 
-    var handle:     u64 = 0;
-    var actual_cap: u32 = 0;
-    let rc = native_spsc_create(min_capacity, handle, actual_cap);
-    guard rc == 0 && handle != 0 else {
+    var ring = SpscRing {};
+    let rc = native_spsc_create(min_capacity, ring.handle, ring.capacity);
+    guard rc == 0 && ring.handle != 0 else {
         return SpscRing {}, false;
     }
-
-    return SpscRing {
-        handle:   handle,
-        capacity: actual_cap,
-        is_open:  true,
-    }, true;
+    ring.is_open = true;
+    return ring, true;
 }
 
 // Releases ring queue memory buffers.
 fn spsc_close(ring: SpscRing&) {
     if ring.is_open && ring.handle != 0 {
         native_spsc_destroy(ring.handle);
-        ring.handle = 0;
-        ring.capacity = 0;
-        ring.is_open = false;
+        ring = SpscRing {};
     }
 }
 

@@ -126,7 +126,7 @@ fn bench_header_bloom_filter_miss(suite: lit::BenchSuite&) {
             "X-Request-Id",
             "User-Agent",
         ];
-        for key in present_keys {
+        for &key in present_keys {
             http::add_header(bf, key);
             assert(http::might_have_header(bf, key));
         }
@@ -152,8 +152,11 @@ fn bench_header_bloom_filter_miss(suite: lit::BenchSuite&) {
 
 fn bench_sfv_parse_sig_input_dict(suite: lit::BenchSuite&) {
     lit::bench(suite, "SFV_Parse_SigInput_Dict") { b =>
-        let sig_input: const u8[:] =
-            "sig1=(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\");created=1618884473;keyid=\"test-key-rsa-pss\";alg=\"rsa-pss-sha512\", sig2=(\"@status\");tag=\"app-v1\"";
+        var sig_buf: u8[..256] = [];
+        assert(sig_buf.try_append("sig1=(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\")"));
+        assert(sig_buf.try_append(";created=1618884473;keyid=\"test-key-rsa-pss\""));
+        assert(sig_buf.try_append(";alg=\"rsa-pss-sha512\", sig2=(\"@status\");tag=\"app-v1\""));
+        let sig_input = sig_buf[..];
         let sf_list: const u8[:] =
             "sugar, (\"a\";x=1 \"b\";y=\"hi \\\"there\\\"\");lvl=3, :AQIDBA==:, ?1, 3.14";
         var dict_entries: http::SfDictEntry[..16]         = [];

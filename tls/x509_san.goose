@@ -72,7 +72,7 @@ fn x509_match_wildcard_san(pat: const u8[:], host: const u8[:]) -> bool {
     guard !x509_is_ip_literal(host) else { return false; }
 
     let dot_idx = host.index_of_byte('.');
-    guard dot_idx > 0 else { return false; }
+    guard dot_idx > 0 && dot_idx < host.len else { return false; }
     let host_remainder = host[dot_idx + 1..];
     return host_remainder.eq_ascii_fold(suffix);
 }
@@ -124,20 +124,15 @@ fn validate_san_dns_name(dns: const u8[:]) -> bool {
     guard dns.len >= 1 && dns.len <= 253 else { return false; }
     guard dns[0] != '.' && dns[dns.len - 1] != '.' else { return false; }
 
-    var label_start: i64 = 0;
-    var label_idx:   i64 = 0;
-
-    for i in dns.len + 1 {
-        let is_end = (i == dns.len);
-        let is_dot = !is_end && (dns[i] == '.');
-        if is_end || is_dot {
-            let label = dns[label_start..i];
-            guard tls_internal::x509_validate_dns_label(label, label_idx) else { return false; }
-            label_start = i + 1;
-            label_idx++;
-        }
+    var tok = core::make_byte_tokenizer(dns, '.');
+    var label_idx: i64 = 0;
+    while true {
+        let label, ok = core::token_next(tok);
+        if !ok { break; }
+        guard tls_internal::x509_validate_dns_label(label, label_idx) else { return false; }
+        label_idx++;
     }
-    return true;
+    return label_idx > 0;
 }
 
 // RFC 5280 Section 4.2.1.6: Subject Alternative Name - Parses GeneralNames with transactional rollback.
@@ -206,8 +201,8 @@ fn match_san(san: const SanEntry&, host: const u8[:]) -> bool {
 
 // Matches target host against an array of parsed SAN entries.
 fn match_any_san<S>(sans: const S&, host: const u8[:]) -> bool {
-    for i in sans.len {
-        if match_san(sans[i], host) {
+    for &san in sans {
+        if match_san(san, host) {
             return true;
         }
     }
@@ -243,7 +238,7 @@ fn match_dns_name_constraint(candidate_dns: const u8[:], constraint: const u8[:]
     let cand = x509_strip_trailing_dot(candidate_dns);
     let cons = x509_strip_trailing_dot(constraint);
     guard tls_internal::x509_validate_dns_candidate(cand) else { return false; }
-    guard cons.len > 0 && find(cons, "..") < 0 else { return false; }
+    guard cons.len > 0 && core::find(cons, "..") < 0 else { return false; }
 
     if cons[0] == '.' {
         return tls_internal::x509_match_dns_dotted_constraint(cand, cons);
@@ -262,8 +257,10 @@ fn match_ip_name_constraint(candidate_ip: const u8[:], constraint: const u8[:]) 
     let is_ipv6 = candidate_ip.len == 16 && constraint.len == 32;
     guard is_ipv4 || is_ipv6 else { return false; }
     let half = candidate_ip.len;
+    guard half <= constraint.len else { return false; }
     let subnet_ip = constraint[..half];
     let mask = constraint[half..];
+    guard mask.len >= half else { return false; }
 
     for i in half {
         let cand_masked = candidate_ip[i] & mask[i];
@@ -337,8 +334,8 @@ fn check_name_constraints(
     var has_permitted = false;
     var matched_permitted = false;
 
-    for i in constraints.len {
-        guard tls_internal::x509_eval_single_nc(constraints[i], san, has_permitted, matched_permitted) else {
+    for &nc in constraints {
+        guard tls_internal::x509_eval_single_nc(nc, san, has_permitted, matched_permitted) else {
             return false;
         }
     }

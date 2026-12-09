@@ -64,25 +64,16 @@ fn wing_cookie_internal::validate_script_cookie_name(name: const u8[:]) -> bool 
 
 // Validates cookie security invariants for prefixes (__Secure-, __Host-,
 // __Http-, __Host-Http-), Partitioned attributes, and SameSite=None (RFC 6265bis Section 5.6).
-fn validate_security(
-    cookie_val: const CanonicalCookie&,
-    opts:       SourceOptions = SourceOptions { .. },
-) -> bool {
+fn validate_security(cookie_val: const CanonicalCookie&, opts: SourceOptions = SourceOptions { .. }) -> bool {
     let cookie_name = cookie_val.name[..];
-    if core::add_sat_i64(cookie_name.len, cookie_val.value.len) > cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN {
+    guard cookie_internal::is_valid_cookie_pair(cookie_name, cookie_val.value[..]) else {
         return false;
     }
-
-    // Reject control characters and invalid RFC 6265 name/value/domain syntax
+    // Reject control characters in domain/path/value/name (HTAB allowed per RFC 6265bis Section 5.5)
     if cookie_internal::has_prohibited_ctl(cookie_name) ||
        cookie_internal::has_prohibited_ctl(cookie_val.value[..]) ||
        cookie_internal::has_prohibited_ctl(cookie_val.domain[..]) ||
        cookie_internal::has_prohibited_ctl(cookie_val.path[..]) {
-        return false;
-    }
-    if !cookie_internal::is_valid_cookie_name(cookie_name) ||
-       !cookie_internal::is_valid_cookie_val(cookie_val.value[..]) ||
-       (cookie_name.len == 0 && cookie_val.value[..].contains_byte('=')) {
         return false;
     }
     if cookie_val.domain.len > 0 && !cookie_internal::is_valid_domain_attr(cookie_val.domain[..]) {
@@ -147,11 +138,7 @@ fn is_schemeful_same_site(scheme1: const u8[:], host1: const u8[:], scheme2: con
 // ---- request sendability evaluation ----------------------------------------
 
 // Whether a cookie is sendable in the given request context (RFC 6265bis).
-fn is_sendable_for_samesite(
-    cookie_val: const CanonicalCookie&,
-    access:     AccessOptions,
-    now_us:     i64,
-) -> bool {
+fn is_sendable_for_samesite(cookie_val: const CanonicalCookie&, access: AccessOptions, now_us: i64) -> bool {
     if access.is_same_site {
         return true;
     }
@@ -225,28 +212,34 @@ fn wing_cookie_internal::validate_security_prefixes(
 
 // ---- site for cookies and navigation context -------------------------------
 
-fn site_for_cookies_from_url(url: const u8[:]) -> http::SiteForCookies {
-    let parsed = parse_canonical_cookie_url(url);
+fn wing_cookie_internal::build_site_for_cookies(
+    is_http: bool,
+    scheme:  const u8[:],
+    host:    const u8[:],
+) -> http::SiteForCookies {
     var site = http::SiteForCookies { schemefully_same: true, is_null: false, .. };
-    guard cookie_internal::is_http_cookie_scheme(parsed.scheme[..])
-        && site.scheme.try_set(parsed.scheme[..]) else {
-        return null_site_for_cookies();
-    }
-    guard cookie_internal::extract_site_domain(parsed.host[..], site.registrable_domain) else {
-        return null_site_for_cookies();
+    guard is_http && site.scheme.try_set(scheme)
+        && cookie_internal::extract_site_domain(host, site.registrable_domain) else {
+        return cookie::null_site_for_cookies();
     }
     return site;
 }
 
+fn site_for_cookies_from_url(url: const u8[:]) -> http::SiteForCookies {
+    let parsed = parse_canonical_cookie_url(url);
+    return cookie_internal::build_site_for_cookies(
+        cookie_internal::is_http_cookie_scheme(parsed.scheme[..]),
+        parsed.scheme[..],
+        parsed.host[..],
+    );
+}
+
 fn site_for_cookies_from_parsed_url(url_val: const core::Url&) -> http::SiteForCookies {
-    var site = http::SiteForCookies { schemefully_same: true, is_null: false, .. };
-    guard url_val.is_http_or_https() && site.scheme.try_set(url_val.scheme()) else {
-        return null_site_for_cookies();
-    }
-    guard cookie_internal::extract_site_domain(url_val.hostname(), site.registrable_domain) else {
-        return null_site_for_cookies();
-    }
-    return site;
+    return cookie_internal::build_site_for_cookies(
+        url_val.is_http_or_https(),
+        url_val.scheme(),
+        url_val.hostname(),
+    );
 }
 
 fn null_site_for_cookies() -> http::SiteForCookies {
@@ -281,10 +274,7 @@ fn compare_with_frame_tree_site_and_revise(site: http::SiteForCookies&, frame_ur
     if frame_site.is_null
         || !cookie_internal::is_http_cookie_scheme(site.scheme[..])
         || !site.registrable_domain[..].eq_ascii_fold(frame_site.registrable_domain[..]) {
-        site.is_null = true;
-        site.schemefully_same = false;
-        site.scheme.clear();
-        site.registrable_domain.clear();
+        site = null_site_for_cookies();
         return;
     }
 
@@ -369,17 +359,14 @@ fn can_set_for_context(
     guard context.context_type == SameSiteContextType.CrossSite else {
         return cookie_internal::EXCLUDE_UNKNOWN, true;
     }
-    if cookie_val.same_site == SameSite.Strict {
-        return cookie_internal::EXCLUDE_SAMESITE_STRICT, false;
+    if cookie_val.same_site == SameSite.None {
+        return cookie_internal::EXCLUDE_UNKNOWN, true;
     }
-    if cookie_val.same_site == SameSite.Lax {
-        return cookie_internal::EXCLUDE_SAMESITE_LAX, false;
-    }
-    if cookie_val.same_site == SameSite.Default {
-        return cookie_internal::EXCLUDE_SAMESITE_UNSPECIFIED_TREATED_AS_LAX, false;
-    }
-    if cookie_val.same_site == SameSite.Unknown {
-        return cookie_internal::EXCLUDE_UNKNOWN, false;
-    }
-    return cookie_internal::EXCLUDE_UNKNOWN, true;
+    let code = match cookie_val.same_site {
+        Strict => cookie_internal::EXCLUDE_SAMESITE_STRICT,
+        Lax => cookie_internal::EXCLUDE_SAMESITE_LAX,
+        Default => cookie_internal::EXCLUDE_SAMESITE_UNSPECIFIED_TREATED_AS_LAX,
+        _ => cookie_internal::EXCLUDE_UNKNOWN,
+    };
+    return code, false;
 }

@@ -49,25 +49,19 @@ fn mmap_file_open(path: const u8[:]) -> MmapFile, bool {
         return MmapFile {}, false;
     }
 
-    var handle: u64 = 0;
-    var size:   u64 = 0;
-    let rc = native_mmap_file_open(path, handle, size);
-    guard rc == 0 && handle != 0 else {
+    var mf = MmapFile {};
+    let rc = native_mmap_file_open(path, mf.handle, mf.size);
+    guard rc == 0 && mf.handle != 0 else {
         return MmapFile {}, false;
     }
-
-    return MmapFile {
-        handle: handle,
-        size:   size,
-    }, true;
+    return mf, true;
 }
 
 // Unmaps and closes the memory-mapped file handle.
 fn mmap_file_close(mf: MmapFile&) {
     if mf.handle != 0 {
         native_mmap_file_close(mf.handle);
-        mf.handle = 0;
-        mf.size = 0;
+        mf = MmapFile {};
     }
 }
 

@@ -27,8 +27,9 @@ namespace rfc = wing_rfc;
 
 inline fn compact_want_queue(q: net::WantQueue&) {
     var new_head: net::WantConn[..32] = [];
-    if q.head_pos < q.head.len {
-        for &item in q.head[q.head_pos..] {
+    let head_pos = q.head_pos;
+    if head_pos >= 0 && head_pos < q.head.len {
+        for &item in q.head[head_pos..] {
             if !item.cancelled {
                 new_head.push(copy(item));
             }
@@ -113,8 +114,14 @@ inline fn maybe_arm_last_resort_nat64(
     guard manager.enable_nat64_synthesis && cand.family == net::AddressFamily.IPv6 && !manager.last_resort_armed else {
         return;
     }
+    let start_idx = manager.current_attempt_idx;
+    let cand_len = manager.pending_candidates.len;
+    guard start_idx >= 0 && start_idx <= cand_len else {
+        return;
+    }
     var has_more_ipv6 = false;
-    for i in manager.current_attempt_idx..manager.pending_candidates.len {
+    for i in start_idx..cand_len {
+        guard i >= 0 && i < manager.pending_candidates.len else { break; }
         if manager.pending_candidates[i].family == net::AddressFamily.IPv6 {
             has_more_ipv6 = true;
             break;
@@ -145,16 +152,20 @@ inline fn has_in_flight_attempt(manager: const net::AttemptManager&) -> bool {
 }
 
 fn launch_next_candidate_attempt(manager: net::AttemptManager&, now_ms: i64) -> bool {
-    guard manager.current_attempt_idx < manager.pending_candidates.len else { return false; }
+    let cur_idx = manager.current_attempt_idx;
+    guard cur_idx >= 0 && cur_idx < manager.pending_candidates.len else {
+        return false;
+    }
     let reuse_idx = if manager.attempts.len >= 4 {
         find_reusable_attempt_slot(manager)
     } else {
         -1
     };
-    guard manager.attempts.len < 4 || reuse_idx >= 0 else { return false; }
+    guard manager.attempts.len < 4 || (reuse_idx >= 0 && reuse_idx < manager.attempts.len) else { return false; }
+    guard cur_idx >= 0 && cur_idx < manager.pending_candidates.len else { return false; }
 
-    let cand = manager.pending_candidates[manager.current_attempt_idx];
-    manager.current_attempt_idx = core::add_sat_i64(manager.current_attempt_idx, 1);
+    let cand = manager.pending_candidates[cur_idx];
+    manager.current_attempt_idx = cur_idx + 1;
 
     let aid = if manager.next_id > 0 { manager.next_id } else { 1 };
     manager.next_id = if aid >= 0x7FFFFFFF { 1 } else { aid + 1 };
@@ -165,7 +176,7 @@ fn launch_next_candidate_attempt(manager: net::AttemptManager&, now_ms: i64) -> 
         start_time_ms: now_ms,
         state:         net::AttemptState.Connecting,
     };
-    if reuse_idx >= 0 {
+    if reuse_idx >= 0 && reuse_idx < manager.attempts.len {
         manager.attempts[reuse_idx] = attempt;
     } else {
         manager.attempts.push(attempt);
@@ -178,14 +189,14 @@ fn launch_next_candidate_attempt(manager: net::AttemptManager&, now_ms: i64) -> 
     return true;
 }
 
-inline fn find_nat64_ipv4_seed(manager: const net::AttemptManager&) -> net::DnsCandidate, bool {
+fn find_nat64_ipv4_seed(manager: const net::AttemptManager&) -> net::DnsCandidate, bool {
     for &c in manager.pending_candidates {
-        if c.family == net::AddressFamily.IPv4 {
+        if c.family == net::AddressFamily.IPv4 && c.valid && c.ip.len > 0 {
             return copy(c), true;
         }
     }
     for &att in manager.attempts {
-        if att.candidate.family == net::AddressFamily.IPv4 {
+        if att.candidate.family == net::AddressFamily.IPv4 && att.candidate.valid && att.candidate.ip.len > 0 {
             return copy(att.candidate), true;
         }
     }
@@ -211,7 +222,7 @@ fn synthesize_nat64_candidate(manager: net::AttemptManager&) {
         v4_proto,
         v4_prec,
     );
-    let _ = manager.pending_candidates.try_push(nat64_cand);
+    guard nat64_cand.valid && manager.pending_candidates.try_push(nat64_cand) else { return; }
 }
 
 // ---- StreamPool Helpers ----------------------------------------------------
@@ -284,7 +295,10 @@ inline fn wyhash64_ascii_fold(data: const u8[:], seed: u64) -> u64 {
 }
 
 inline fn has_empty_dns_label(name: const u8[:]) -> bool {
-    if name.len == 0 || name.starts_with(".") || name.ends_with(".") {
+    guard name.len > 0 else { return true; }
+    let last_idx = name.len - 1;
+    guard last_idx >= 0 && last_idx < name.len else { return true; }
+    if name[0] == '.' || name[last_idx] == '.' {
         return true;
     }
     return core::contains(name, "..");
@@ -323,9 +337,25 @@ fn acquire_connection_slot(pool: net::StreamPool&, now_ns: i64) -> i32 {
     return find_closed_connection_slot(pool);
 }
 
+inline fn close_pooled_conn_fields(c: net::PooledConnection&) {
+    c.transport.close();
+    net::release_hpack_slot(c);
+    c.rx_buf.clear();
+    c.closed = true;
+    c.no_new_exchanges = true;
+}
+
+inline fn evict_idle_slot(pool: net::StreamPool&, oldest_idx: i64) -> bool {
+    guard oldest_idx >= 0 && oldest_idx < pool.conns.len else { return false; }
+    let victim .= pool.conns[oldest_idx];
+    group_record_closed(pool, victim.key, false);
+    close_pooled_conn_fields(victim);
+    return true;
+}
+
 fn group_record_closed(pool: net::StreamPool&, key: const net::PoolKey&, active: bool) {
     let grp_idx = pool.find_group_index(key);
-    guard grp_idx >= 0 else { return; }
+    guard grp_idx >= 0 && grp_idx < pool.groups.len else { return; }
     let grp .= pool.groups[grp_idx];
     if active {
         if grp.active_conns > 0 {
@@ -340,7 +370,7 @@ fn group_record_closed(pool: net::StreamPool&, key: const net::PoolKey&, active:
 
 fn group_record_acquired(pool: net::StreamPool&, key: const net::PoolKey&) {
     let grp_idx = pool.find_group_index(key);
-    guard grp_idx >= 0 else { return; }
+    guard grp_idx >= 0 && grp_idx < pool.groups.len else { return; }
     let grp .= pool.groups[grp_idx];
     grp.active_conns = core::add_sat_i64(grp.active_conns, 1) as i32;
     if grp.idle_conns > 0 {
@@ -350,7 +380,7 @@ fn group_record_acquired(pool: net::StreamPool&, key: const net::PoolKey&) {
 
 fn group_record_released(pool: net::StreamPool&, key: const net::PoolKey&) {
     let grp_idx = pool.find_group_index(key);
-    guard grp_idx >= 0 else { return; }
+    guard grp_idx >= 0 && grp_idx < pool.groups.len else { return; }
     let grp .= pool.groups[grp_idx];
     if grp.active_conns > 0 {
         grp.active_conns = core::sub_sat_i64(grp.active_conns, 1) as i32;
@@ -365,23 +395,12 @@ fn evict_oldest_idle_connection(pool: net::StreamPool&, now_ns: i64) -> bool {
     for &c, idx in pool.conns {
         if !c.closed && c.active_allocations == 0 {
             if oldest_idx == -1 || c.idle_at_ns < oldest_idle_ns {
-                oldest_idx = idx as i32;
+                oldest_idx = idx;
                 oldest_idle_ns = c.idle_at_ns;
             }
         }
     }
-
-    if oldest_idx >= 0 {
-        let victim .= pool.conns[oldest_idx];
-        group_record_closed(pool, victim.key, false);
-        victim.transport.close();
-        net::release_hpack_slot(victim);
-        victim.rx_buf.clear();
-        victim.closed = true;
-        victim.no_new_exchanges = true;
-        return true;
-    }
-    return false;
+    return evict_idle_slot(pool, oldest_idx);
 }
 
 fn evict_oldest_idle_in_group(pool: net::StreamPool&, key: const net::PoolKey&) -> bool {
@@ -391,21 +410,12 @@ fn evict_oldest_idle_in_group(pool: net::StreamPool&, key: const net::PoolKey&) 
     for &c, idx in pool.conns {
         if !c.closed && c.active_allocations == 0 && c.key.pool_key_equals(key) {
             if oldest_idx == -1 || c.idle_at_ns < oldest_idle_ns {
-                oldest_idx = idx as i32;
+                oldest_idx = idx;
                 oldest_idle_ns = c.idle_at_ns;
             }
         }
     }
-
-    guard oldest_idx >= 0 else { return false; }
-    let victim .= pool.conns[oldest_idx];
-    group_record_closed(pool, victim.key, false);
-    victim.transport.close();
-    net::release_hpack_slot(victim);
-    victim.rx_buf.clear();
-    victim.closed = true;
-    victim.no_new_exchanges = true;
-    return true;
+    return evict_idle_slot(pool, oldest_idx);
 }
 
 fn count_proxy_chain_sockets(pool: const net::StreamPool&, proxy_chain: const net::ProxyChain&) -> i64, i64 {
@@ -414,9 +424,9 @@ fn count_proxy_chain_sockets(pool: const net::StreamPool&, proxy_chain: const ne
     for &c in pool.conns {
         if !c.closed && c.key.proxy_chain.proxy_chain_equals(proxy_chain) {
             if c.active_allocations > 0 {
-                active = core::add_sat_i64(active, 1);
+                active += 1;
             } else {
-                idle = core::add_sat_i64(idle, 1);
+                idle += 1;
             }
         }
     }
@@ -430,21 +440,12 @@ fn evict_oldest_idle_for_proxy(pool: net::StreamPool&, proxy_chain: const net::P
     for &c, idx in pool.conns {
         if !c.closed && c.active_allocations == 0 && c.key.proxy_chain.proxy_chain_equals(proxy_chain) {
             if oldest_idx == -1 || c.idle_at_ns < oldest_idle_ns {
-                oldest_idx = idx as i32;
+                oldest_idx = idx;
                 oldest_idle_ns = c.idle_at_ns;
             }
         }
     }
-
-    guard oldest_idx >= 0 else { return false; }
-    let victim .= pool.conns[oldest_idx];
-    group_record_closed(pool, victim.key, false);
-    victim.transport.close();
-    net::release_hpack_slot(victim);
-    victim.rx_buf.clear();
-    victim.closed = true;
-    victim.no_new_exchanges = true;
-    return true;
+    return evict_idle_slot(pool, oldest_idx);
 }
 
 fn count_host_sockets(pool: const net::StreamPool&, host: const u8[:]) -> i64, i64 {
@@ -453,9 +454,9 @@ fn count_host_sockets(pool: const net::StreamPool&, host: const u8[:]) -> i64, i
     for &c in pool.conns {
         if !c.closed && c.key.origin_endpoint.host[..].eq_ascii_fold(host) {
             if c.active_allocations > 0 {
-                active = core::add_sat_i64(active, 1);
+                active += 1;
             } else {
-                idle = core::add_sat_i64(idle, 1);
+                idle += 1;
             }
         }
     }
@@ -469,21 +470,12 @@ fn evict_oldest_idle_for_host(pool: net::StreamPool&, host: const u8[:]) -> bool
     for &c, idx in pool.conns {
         if !c.closed && c.active_allocations == 0 && c.key.origin_endpoint.host[..].eq_ascii_fold(host) {
             if oldest_idx == -1 || c.idle_at_ns < oldest_idle_ns {
-                oldest_idx = idx as i32;
+                oldest_idx = idx;
                 oldest_idle_ns = c.idle_at_ns;
             }
         }
     }
-
-    guard oldest_idx >= 0 else { return false; }
-    let victim .= pool.conns[oldest_idx];
-    group_record_closed(pool, victim.key, false);
-    victim.transport.close();
-    net::release_hpack_slot(victim);
-    victim.rx_buf.clear();
-    victim.closed = true;
-    victim.no_new_exchanges = true;
-    return true;
+    return evict_idle_slot(pool, oldest_idx);
 }
 
 fn enforce_host_socket_quota(pool: net::StreamPool&, key: const net::PoolKey&) -> bool {
@@ -501,7 +493,7 @@ fn enforce_host_socket_quota(pool: net::StreamPool&, key: const net::PoolKey&) -
 
 fn enforce_group_socket_quota(pool: net::StreamPool&, key: const net::PoolKey&) -> bool {
     let grp_idx = pool.find_group_index(key);
-    guard grp_idx >= 0 && pool.max_sockets_per_group > 0 else { return true; }
+    guard grp_idx >= 0 && grp_idx < pool.groups.len && pool.max_sockets_per_group > 0 else { return true; }
     let grp .= pool.groups[grp_idx];
     let total_grp = core::add_sat_i64(grp.active_conns, grp.idle_conns);
     guard total_grp >= pool.max_sockets_per_group else { return true; }
@@ -527,7 +519,7 @@ inline fn mark_multiplexed_acquired(c: net::PooledConnection&) {
     c.use_count = core::add_sat_i64(c.use_count, 1);
 }
 
-inline fn try_acquire_direct_conn(
+fn try_acquire_direct_conn(
     pool:                net::StreamPool&,
     c:                   net::PooledConnection&,
     key:                 const net::PoolKey&,
@@ -557,7 +549,7 @@ inline fn try_acquire_direct_conn(
     return c.conn_id, true;
 }
 
-inline fn try_acquire_coalesced_conn(
+fn try_acquire_coalesced_conn(
     pool:                net::StreamPool&,
     c:                   net::PooledConnection&,
     key:                 const net::PoolKey&,
@@ -598,7 +590,8 @@ fn try_handoff_to_group_waiter(
         return false;
     }
     let grp_idx = pool.find_group_index(c.key);
-    guard grp_idx >= 0 && !pool.groups[grp_idx].wait_queue.is_queue_empty() else { return false; }
+    guard grp_idx >= 0 && grp_idx < pool.groups.len &&
+          !pool.groups[grp_idx].wait_queue.is_queue_empty() else { return false; }
     let w_item, ok_w = pool.groups[grp_idx].wait_queue.pop_want();
     guard ok_w else { return false; }
     c.use_count = core::add_sat_i64(c.use_count, 1);
@@ -613,11 +606,7 @@ fn finalize_idle_or_draining_conn(pool: net::StreamPool&, c: net::PooledConnecti
     if pool.disable_keepalive || c.no_new_exchanges || c.remote_rst || c.source_exhausted ||
        (c.protocol == net::NegotiatedProtocol.Http11 && c.rx_buf.len > 0) {
         group_record_closed(pool, c.key, true);
-        c.transport.close();
-        net::release_hpack_slot(c);
-        c.rx_buf.clear();
-        c.closed = true;
-        c.no_new_exchanges = true;
+        close_pooled_conn_fields(c);
         return;
     }
     c.idle_at_ns = now_ns;

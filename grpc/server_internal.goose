@@ -209,7 +209,9 @@ inline fn is_valid_bin_segment(seg: const u8[:]) -> bool {
     for b in seg {
         guard core::base64_val(b) >= 0 else { return false; }
     }
-    let last_val = core::base64_val(seg[core::sub_sat_i64(seg.len, 1)]);
+    let last_idx = seg.len - 1;
+    guard last_idx >= 0 && last_idx < seg.len else { return false; }
+    let last_val = core::base64_val(seg[last_idx]);
     return if rem == 2 { (last_val & 0x0F) == 0 } else { (last_val & 0x03) == 0 };
 }
 
@@ -323,17 +325,22 @@ fn extract_server_context_status(
 
     let raw_url = req.url[..];
     let q_idx = raw_url.index_of_byte('?');
-    let path_only = if q_idx >= 0 && is_connect_get_request(req) { raw_url[..q_idx] } else { raw_url };
+    var path_only = raw_url;
+    if q_idx >= 0 && q_idx <= raw_url.len {
+        if is_connect_get_request(req) {
+            path_only = raw_url[..q_idx];
+        }
+    }
     guard grpc::parse_path(path_only, ctx.service, ctx.method) else {
         return grpc::StatusCode.Unimplemented;
     }
 
-    var ct_count: i64 = 0;
+    var seen_ct = false;
     for &e in req.headers.entries {
         let h_name = http::entry_name(req.headers, e);
         if h_name.eq_ascii_fold("content-type") {
-            ct_count = core::add_sat_i64(ct_count, 1);
-            guard ct_count == 1 else { return grpc::StatusCode.InvalidArgument; }
+            guard !seen_ct else { return grpc::StatusCode.InvalidArgument; }
+            seen_ct = true;
         }
         let hdr_st = process_request_header(
             h_name,

@@ -70,11 +70,32 @@ fn dispatch_host_wakes<D, CtxA, CtxB>(
         host.wake_queue.clear();
         return;
     }
-    let rem = core::sub_sat_i64(host.wake_queue.len, pending);
+    let rem = host.wake_queue.len - pending;
+    guard rem > 0 && pending >= 0 && pending + rem <= host.wake_queue.len else {
+        host.wake_queue.clear();
+        return;
+    }
     for j in rem {
-        host.wake_queue[j] = host.wake_queue[core::add_sat_i64(pending, j)];
+        let src = pending + j;
+        guard j >= 0 && j < host.wake_queue.len && src >= 0 && src < host.wake_queue.len else { break; }
+        host.wake_queue[j] = host.wake_queue[src];
     }
     host.wake_queue.resize(rem);
+}
+
+inline fn reschedule_or_retire_host_timer(host: net::Host&, slot: i64, now_ns: u64) {
+    guard slot >= 0 && slot < host.timers.len else { return; }
+    if host.timers[slot].interval_ns > 0 {
+        host.timers[slot].deadline_ns = core::add_sat_u64(now_ns, host.timers[slot].interval_ns);
+        return;
+    }
+    host.timers[slot].active = false;
+    host.timers[slot].timer_id = 0;
+    host.timers[slot].next_free = host.free_timer_head;
+    host.free_timer_head = slot as i32;
+    if host.active_timers > 0 {
+        host.active_timers -= 1;
+    }
 }
 
 fn dispatch_host_timers<D, CtxA, CtxB>(
@@ -93,17 +114,7 @@ fn dispatch_host_timers<D, CtxA, CtxB>(
         let tid = host.timers[i].timer_id;
         let tag = host.timers[i].tag;
         let owner = host.timers[i].owner;
-        if host.timers[i].interval_ns > 0 {
-            host.timers[i].deadline_ns = core::add_sat_u64(now_ns, host.timers[i].interval_ns);
-        } else {
-            host.timers[i].active = false;
-            host.timers[i].timer_id = 0;
-            host.timers[i].next_free = host.free_timer_head;
-            host.free_timer_head = i as i32;
-            if host.active_timers > 0 {
-                host.active_timers = core::sub_sat_i64(host.active_timers, 1);
-            }
-        }
+        reschedule_or_retire_host_timer(host, i, now_ns);
         let ev = core::LinkEvent {
             kind:     core::LinkEventKind.Timer,
             link:     core::make_io_link(owner, 1, 0),
@@ -124,10 +135,11 @@ fn drain_virtual_slot<D, CtxA, CtxB>(
     slot:       i64,
     count:      i32&,
 ) {
+    guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
     let gen = host.links[slot].gen;
     let link = host_slot_link(host, slot);
-    let pidx = host.links[slot].virtual_pair;
-    guard pidx >= 0 && pidx < net::MAX_VIRTUAL_PIPES else { return; }
+    let pidx = host.links[slot].virtual_pair as i64;
+    guard pidx >= 0 && pidx < net::g_virtual_pipes.len else { return; }
     let is_b = host.links[slot].is_b_end;
     if host.links[slot].want_write {
         let tx_avail = if is_b {
@@ -144,15 +156,18 @@ fn drain_virtual_slot<D, CtxA, CtxB>(
             guard host_slot_still_valid(host, slot, gen) else { return; }
         }
     }
-    guard !host.links[slot].rx_paused else { return; }
+    guard host.is_open && slot >= 0 && slot < host.links.len && !host.links[slot].rx_paused else { return; }
     ensure_rx_scratch(rx_scratch);
     let rc = net::virtual_pipe_recv(pidx as u16, is_b, rx_scratch[..]);
+    guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
     if rc > 0 {
+        let rlen = min(rc as i64, rx_scratch.len);
+        guard rlen >= 0 && rlen <= rx_scratch.len else { return; }
         let ev = core::LinkEvent {
             kind: core::LinkEventKind.Data,
             link: link,
             tag:  host.links[slot].tag,
-            data: rx_scratch[..rc],
+            data: rx_scratch[..rlen],
             ..
         };
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
@@ -185,9 +200,11 @@ fn dispatch_virtual_links<D, CtxA, CtxB>(
     count:      i32&,
 ) {
     guard host.virt_head >= 0 else { return; }
+    let links_len = host.links.len;
     var batch: i32[>..] = [];
     var cur:   i64      = host.virt_head;
-    while cur >= 0 && cur < host.links.len {
+    while cur >= 0 && cur < links_len {
+        guard cur < host.links.len else { break; }
         batch.push(cur as i32);
         cur = host.links[cur].virt_next;
     }
@@ -212,11 +229,15 @@ fn handle_accepted_fd<D, CtxA, CtxB>(
     is_rio: bool,
     count:  i32&,
 ) {
+    guard host.is_open && l_slot >= 0 && l_slot < host.links.len else {
+        net::tcp_close(cfd);
+        return;
+    }
     let owner = host.links[l_slot].owner;
     let tag = host.links[l_slot].tag;
     let kind = host.links[l_slot].kind;
     let c_slot = alloc_host_slot(host, owner, tag, kind);
-    guard c_slot >= 0 else {
+    guard c_slot >= 0 && c_slot < host.links.len else {
         net::tcp_close(cfd);
         return;
     }
@@ -261,10 +282,11 @@ fn accept_ready_listener<D, CtxA, CtxB>(
     gen:    u16,
     count:  i32&,
 ) {
+    guard host_slot_still_valid(host, slot, gen) && slot >= 0 && slot < host.links.len else { return; }
     let lfd = host.links[slot].fd;
     let is_rio = host.links[slot].is_rio;
     for _ in 16 {
-        guard host_slot_still_valid(host, slot, gen) else { break; }
+        guard host_slot_still_valid(host, slot, gen) && slot >= 0 && slot < host.links.len else { break; }
         let cfd = if is_rio {
             native_rio_poll_accept(lfd, 0)
         } else {
@@ -285,6 +307,7 @@ fn finish_connecting_slot<D, CtxA, CtxB>(
     ev_flags: u32,
     count:    i32&,
 ) {
+    guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
     let link = host_slot_link(host, slot);
     let tag = host.links[slot].tag;
     let has_err = (ev_flags & core::POLL_ERROR) != 0;
@@ -321,12 +344,15 @@ fn step_socket_read<D, CtxA, CtxB>(
     let tag = host.links[slot].tag;
     ensure_rx_scratch(rx_scratch);
     let recvd = net::tcp_recv_nonblocking_slice(host.links[slot].fd, rx_scratch[..]);
+    guard slot >= 0 && slot < host.links.len else { return false; }
     if recvd > 0 {
+        let rlen = min(recvd as i64, rx_scratch.len);
+        guard rlen >= 0 && rlen <= rx_scratch.len else { return false; }
         let ev = core::LinkEvent {
             kind: core::LinkEventKind.Data,
             link: link,
             tag:  tag,
-            data: rx_scratch[..recvd],
+            data: rx_scratch[..rlen],
             ..
         };
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
@@ -376,6 +402,7 @@ fn handle_readiness_slot_event<D, CtxA, CtxB>(
     ev_flags:   u32,
     count:      i32&,
 ) {
+    guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
     if host.links[slot].state == LinkSlotState.Listening {
         accept_ready_listener(host, driver, arg_a, arg_b, slot, gen, count);
         return;
@@ -394,6 +421,7 @@ fn handle_readiness_slot_event<D, CtxA, CtxB>(
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
         guard host_slot_still_valid(host, slot, gen) else { return; }
     }
+    guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
     if (ev_flags & core::POLL_ERROR) != 0 && (host.links[slot].rx_paused || host.links[slot].eof_received) {
         release_host_slot(host, slot);
         let closed_ev = core::LinkEvent {
@@ -433,9 +461,10 @@ fn poll_single_epoll_shard<D, CtxA, CtxB>(
     guard n > 0 else { return 0; }
     let limit = min(n as i64, 64);
     for k in limit {
+        guard host.is_open else { break; }
         let link = core::IoLink { raw: raw_udata[k] };
         let slot, ok = host_match_link(host, link);
-        guard ok else { continue; }
+        guard ok && slot >= 0 && slot < host.links.len else { continue; }
         handle_readiness_slot_event(
             host, driver, arg_a, arg_b, rx_scratch, slot, core::io_link_gen(link), raw_events[k], count,
         );
@@ -456,7 +485,7 @@ inline fn poll_multi_epoll_shards<D, CtxA, CtxB>(
     var wait_shard_fd: i64 = -1;
     let n_shards = host.epfd_shards.len;
     for i in n_shards {
-        guard i < host.epfd_shards.len else { return; }
+        guard host.is_open && i < host.epfd_shards.len else { return; }
         guard host.epfd_shards[i].count > 0 else { continue; }
         if wait_shard_fd < 0 {
             wait_shard_fd = host.epfd_shards[i].fd;
@@ -464,9 +493,9 @@ inline fn poll_multi_epoll_shards<D, CtxA, CtxB>(
         let n = poll_single_epoll_shard(
             host, driver, arg_a, arg_b, rx_scratch, host.epfd_shards[i].fd, 0, count,
         );
-        total_ready = core::add_sat_i64(total_ready, n);
+        total_ready += n as i64;
     }
-    guard total_ready == 0 && timeout_ms != 0 else { return; }
+    guard host.is_open && total_ready == 0 && timeout_ms != 0 else { return; }
     let wait_ms = if timeout_ms < 0 { 5 } else { max(min(timeout_ms, 5), 1) };
     if wait_shard_fd >= 0 {
         let _ = poll_single_epoll_shard(
@@ -514,7 +543,7 @@ fn dispatch_single_kevent<D, CtxA, CtxB>(
     guard (kev.flags & HOST_KQ_EV_ERROR) == 0 else { return; }
     let link = core::IoLink { raw: kev.udata };
     let slot, ok = host_match_link(host, link);
-    guard ok else { return; }
+    guard ok && slot >= 0 && slot < host.links.len else { return; }
     var flags: u32 = core::POLL_NONE;
     if kev.filter == EVFILT_READ { flags |= core::POLL_READ; }
     if kev.filter == EVFILT_WRITE { flags |= core::POLL_WRITE; }
@@ -557,7 +586,7 @@ fn dispatch_single_rio_result<D, CtxA, CtxB>(
 ) {
     let link = core::IoLink { raw: res.socket_context };
     let slot, is_closing, ok_any = host_match_any_link(host, link);
-    guard ok_any else { return; }
+    guard ok_any && slot >= 0 && slot < host.links.len else { return; }
     if res.request_context == HOST_RIO_REQ_TX {
         host.links[slot].tx_inflight = false;
         host.links[slot].tx_sent_off = 0;
@@ -606,8 +635,9 @@ fn dispatch_single_rio_result<D, CtxA, CtxB>(
     let rx_off = host_rio_rx_offset(slot) as i64;
     let rx_len = min(res.bytes_transferred as i64, NET_HOST_ACCEL_CHUNK);
     let rx_end = core::add_sat_i64(rx_off, rx_len);
+    guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
     let gen = host.links[slot].gen;
-    if rx_end <= host.accel_slab.len {
+    if rx_off >= 0 && rx_off <= rx_end && rx_end <= host.accel_slab.len {
         let ev = core::LinkEvent {
             kind: core::LinkEventKind.Data, link: link, tag: tag, data: host.accel_slab[rx_off..rx_end], ..
         };
@@ -638,8 +668,10 @@ inline fn close_corrupt_rio_links<D, CtxA, CtxB>(
         };
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
     }
-    native_rio_close_cq(host.rio_cq);
-    host.rio_cq = 0;
+    if host.rio_cq != 0 {
+        native_rio_close_cq(host.rio_cq);
+        host.rio_cq = 0;
+    }
 }
 
 inline fn drain_or_wait_rio_cq(
@@ -670,6 +702,7 @@ fn poll_rio_backend<D, CtxA, CtxB>(
             accept_ready_listener(host, driver, arg_a, arg_b, i, host.links[i].gen, count);
         }
     }
+    guard host.is_open && host.rio_cq != 0 else { return; }
     var rio_results: RioResult[..64] = [];
     let n = drain_or_wait_rio_cq(host, timeout_ms, rio_results);
     if n < 0 {
@@ -677,11 +710,13 @@ fn poll_rio_backend<D, CtxA, CtxB>(
         return;
     }
     for k in rio_results.len {
+        guard host.is_open && k >= 0 && k < rio_results.len else { break; }
         dispatch_single_rio_result(host, driver, arg_a, arg_b, rio_results[k], count);
     }
 }
 
 inline fn handle_closing_uring_cqe(host: net::Host&, op: u64, slot: i64, cqe: const UringCqe&) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     if op == HOST_URING_OP_RECV {
         if (cqe.flags & URING_CQE_F_MORE) == 0 {
             host.links[slot].rx_armed = false;
@@ -719,6 +754,7 @@ inline fn close_host_slot_and_emit<D, CtxA, CtxB>(
     slot:   i64,
     count:  i32&,
 ) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     let link = host_slot_link(host, slot);
     let tag = host.links[slot].tag;
     host.links[slot].tx_sent_off = 0;
@@ -738,7 +774,7 @@ inline fn emit_host_writable_if_wanted<D, CtxA, CtxB>(
     slot:   i64,
     count:  i32&,
 ) {
-    guard host.links[slot].want_write else { return; }
+    guard slot >= 0 && slot < host.links.len && host.links[slot].want_write else { return; }
     host.links[slot].want_write = false;
     host.links[slot].epoll_mask &= ~net::EPOLL_WRITE;
     let ev = core::LinkEvent {
@@ -759,6 +795,7 @@ fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
     cqe:    const UringCqe&,
     count:  i32&,
 ) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     if (cqe.flags & URING_CQE_F_NOTIF) != 0 {
         host.links[slot].tx_notif_pending = false;
         guard !host.links[slot].tx_inflight else { return; }
@@ -810,6 +847,10 @@ fn dispatch_uring_recv_cqe<D, CtxA, CtxB>(
     bid:        u16,
     count:      i32&,
 ) {
+    guard slot >= 0 && slot < host.links.len else {
+        if has_buf { uring_recycle_pbuf(host.uring_pbuf, bid); }
+        return;
+    }
     if (cqe.flags & URING_CQE_F_MORE) == 0 {
         host.links[slot].rx_armed = false;
         host.links[slot].rx_canceling = false;
@@ -851,13 +892,15 @@ fn dispatch_uring_recv_cqe<D, CtxA, CtxB>(
         uring_recycle_pbuf(host.uring_pbuf, bid);
     }
     if copied > 0 {
+        let clen = min(copied as i64, rx_scratch.len);
         let ev = core::LinkEvent {
-            kind: core::LinkEventKind.Data, link: link, tag: tag, data: rx_scratch[..copied], ..
+            kind: core::LinkEventKind.Data, link: link, tag: tag, data: rx_scratch[..clen], ..
         };
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
     }
     if (cqe.flags & URING_CQE_F_MORE) == 0 &&
         host_slot_still_valid(host, slot, gen) &&
+        slot >= 0 && slot < host.links.len &&
         !host.links[slot].rx_paused &&
         !host.links[slot].eof_received {
         host.links[slot].epoll_mask &= ~net::EPOLL_READ;
@@ -879,6 +922,7 @@ fn dispatch_uring_accept_cqe<D, CtxA, CtxB>(
     cqe:    const UringCqe&,
     count:  i32&,
 ) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     if (cqe.flags & URING_CQE_F_MORE) == 0 {
         host.links[slot].accept_armed = false;
     }
@@ -888,6 +932,7 @@ fn dispatch_uring_accept_cqe<D, CtxA, CtxB>(
     let should_rearm = cqe.res > 0 || is_transient_uring_accept_err(cqe.res);
     if (cqe.flags & URING_CQE_F_MORE) == 0 && should_rearm &&
         host_slot_still_valid(host, slot, gen) &&
+        slot >= 0 && slot < host.links.len &&
         host.links[slot].state == LinkSlotState.Listening {
         host.links[slot].epoll_mask = 0;
         sync_slot_interest(host, slot);
@@ -903,6 +948,7 @@ fn dispatch_uring_poll_w_cqe<D, CtxA, CtxB>(
     cqe:    const UringCqe&,
     count:  i32&,
 ) {
+    guard slot >= 0 && slot < host.links.len else { return; }
     host.links[slot].poll_w_armed = false;
     host.links[slot].poll_w_canceling = false;
     if cqe.res == URING_ERR_ECANCELED {
@@ -945,7 +991,7 @@ fn dispatch_uring_cqe<D, CtxA, CtxB>(
     let has_buf = (cqe.flags & URING_CQE_F_BUFFER) != 0;
     let bid = ((cqe.flags >> 16) & 0xFFFF) as u16;
     let op, slot, is_closing, ok = host_match_any_uring_tag(host, cqe.user_data);
-    guard ok else {
+    guard ok && slot >= 0 && slot < host.links.len else {
         if has_buf { uring_recycle_pbuf(host.uring_pbuf, bid); }
         return;
     }
@@ -961,6 +1007,7 @@ fn dispatch_uring_cqe<D, CtxA, CtxB>(
         return;
     }
     if has_buf { uring_recycle_pbuf(host.uring_pbuf, bid); }
+    guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
     let gen = host.links[slot].gen;
     if op == HOST_URING_OP_ACCEPT {
         dispatch_uring_accept_cqe(host, driver, arg_a, arg_b, slot, gen, cqe, count);

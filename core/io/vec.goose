@@ -44,24 +44,25 @@ fn iovec_count(arr: const IoVecArray&) -> i32 {
 // ---- Compaction and Insertion --------------------------------------------
 
 fn iovec_compact(arr: IoVecArray&) {
-    guard arr.head > 0 else { return; }
-    let entries_len = arr.entries.len as i32;
-    var write_idx: i32 = 0;
-    var read_idx:  i32 = arr.head;
-    while read_idx < entries_len {
-        if read_idx == arr.head && arr.head_offset > 0 {
-            let orig = arr.entries[read_idx].base;
-            if arr.head_offset < orig.len {
-                arr.entries[write_idx] = IoVec { base: orig[arr.head_offset..] };
+    let head = arr.head as i64;
+    guard head > 0 else { return; }
+    let hoff = arr.head_offset;
+    let entries = arr.entries[..];
+    var write_idx: i64 = 0;
+    for read_idx in head..entries.len {
+        guard write_idx < entries.len else { break; }
+        if read_idx == head && hoff > 0 {
+            let orig = entries[read_idx].base;
+            if hoff < orig.len {
+                entries[write_idx] = IoVec { base: orig[hoff..] };
                 write_idx += 1;
             }
         } else {
-            arr.entries[write_idx] = arr.entries[read_idx];
+            entries[write_idx] = entries[read_idx];
             write_idx += 1;
         }
-        read_idx += 1;
     }
-    while (arr.entries.len as i32) > write_idx {
+    while arr.entries.len > write_idx {
         arr.entries.pop();
     }
     arr.head = 0;
@@ -85,9 +86,10 @@ fn iovec_get(arr: const IoVecArray&, index: i32) -> const u8[:] {
     let eff_idx = (arr.head as i64) + index;
     guard eff_idx >= 0 && eff_idx < arr.entries.len else { return ""; }
     let raw = arr.entries[eff_idx].base;
-    if index == 0 && arr.head_offset > 0 {
-        guard arr.head_offset <= raw.len else { return ""; }
-        return raw[arr.head_offset..];
+    let hoff = arr.head_offset;
+    if index == 0 && hoff > 0 {
+        guard hoff <= raw.len else { return ""; }
+        return raw[hoff..];
     }
     return raw;
 }
@@ -95,8 +97,9 @@ fn iovec_get(arr: const IoVecArray&, index: i32) -> const u8[:] {
 // ---- Partial Write Consumption -------------------------------------------
 
 fn iovec_consume_head(arr: IoVecArray&, avail: i64, needed: i64) -> i64 {
-    guard avail > 0 && needed > 0 && arr.head >= 0 && arr.head < arr.entries.len else { return 0; }
-    let head_len = arr.entries[arr.head].base.len;
+    let head = arr.head as i64;
+    guard avail > 0 && needed > 0 && head >= 0 && head < arr.entries.len else { return 0; }
+    let head_len = arr.entries[head].base.len;
     let rem = if arr.head_offset >= 0 && arr.head_offset < head_len {
         head_len - arr.head_offset
     } else {

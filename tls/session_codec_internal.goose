@@ -30,7 +30,6 @@ import .pki_x509_ext_internal;
 import .pki_nc_san_internal;
 import .pki_ocsp_internal;
 import .pki_crl_internal;
-import .session_internal;
 import .handshake_wire_internal;
 import .session_wire_internal;
 
@@ -43,22 +42,17 @@ namespace tls_internal = wing_tls_internal;
 fn encode_alpn_extension_from_csv<B>(out: B&, alpn_csv: const u8[:]) {
     guard alpn_csv.len > 0 && alpn_csv.len <= 255 else { return; }
     var proto_list: u8[..256] = [];
-    var cursor:     i64       = 0;
-    while cursor < alpn_csv.len {
-        var comma_idx = cursor;
-        while comma_idx < alpn_csv.len && alpn_csv[comma_idx] != ',' {
-            comma_idx = core::add_sat_i64(comma_idx, 1);
-        }
-        let item = alpn_csv[cursor..comma_idx];
+    var tok = core::make_byte_tokenizer(alpn_csv, ',');
+    while true {
+        let item, ok = core::token_next(tok);
+        if !ok { break; }
         if item.len > 0 && item.len <= 255 {
-            proto_list.push(item.len as u8);
-            proto_list.append(item);
+            guard proto_list.try_push(item.len as u8) && proto_list.try_append(item) else { return; }
         }
-        cursor = core::add_sat_i64(comma_idx, 1);
     }
     guard proto_list.len >= 2 else { return; }
     out.append_u16_be(rfc::TLS_EXT_ALPN);
-    out.append_u16_be(core::add_sat_i64(proto_list.len, 2) as u16);
+    out.append_u16_be((proto_list.len + 2) as u16);
     out.append_u16_be(proto_list.len as u16);
     out.append(proto_list[..]);
 }
@@ -314,7 +308,7 @@ fn try_match_single_psk_binder(
     defer tls_internal::ks_zeroize(ks_early);
     guard ok_kse && tls_internal::ks_init_early_secret(ks_early, full_psk[..]) else { return false, false; }
     let hlen = ks_early.hash_len as i64;
-    guard binder_slice.len == hlen else { return false, false; }
+    guard (hlen == 32 || hlen == 48) && hlen <= 48 && binder_slice.len == hlen else { return false, false; }
 
     let trunc_ch, ok_tr = tls_internal::truncate_client_hello_for_binder(ch_msg, binders_len);
     guard ok_tr else { return false, false; }
@@ -342,7 +336,7 @@ fn try_match_single_psk_binder(
 // Example:
 //   ic = [0x00, 0x04, 'T', 'K', 'T', '1', 0, 0, 0, 0], bc = [0x20, ...32 bytes...]
 //   returns: ticket_id = "TKT1", binder_slice = [32 bytes], ok = true
-inline fn read_psk_identity_and_binder(
+fn read_psk_identity_and_binder(
     ic: core::ByteCursor&,
     bc: core::ByteCursor&,
 ) -> const u8[:], const u8[:], bool {
@@ -410,7 +404,7 @@ fn eval_client_hello_psk_binders(
                 chosen_id = cur_idx;
             }
         }
-        cur_idx = core::add_sat_u64(cur_idx, 1) as u16;
+        cur_idx += 1;
     }
     guard ic.buf.len == 0 && bc.buf.len == 0 else { return false, false; }
     if !matched {
@@ -447,9 +441,8 @@ fn eval_client_hello_psk_entry(
     ca_policy_hash:      u64                   = 0,
     lookup_mode:         ServerPskLookupMode   = ServerPskLookupMode.StatefulAndStateless,
 ) -> bool, bool {
-    let last_idx = core::sub_sat_i64(entries.len, 1);
-    guard entries.len > 0 && last_idx >= 0 && last_idx < entries.len else { return false, false; }
-    guard entries[last_idx].ext_type == rfc::TLS_EXT_PRE_SHARED_KEY else { return false, false; }
+    guard entries.len > 0 else { return false, false; }
+    guard entries[entries.len - 1].ext_type == rfc::TLS_EXT_PRE_SHARED_KEY else { return false, false; }
     let modes_ext, has_modes = tls::find_extension(entries, rfc::TLS_EXT_PSK_KEY_EXCHANGE_MODES);
     guard has_modes && has_valid_psk_dhe_ke_mode(modes_ext) else { return false, false; }
     return eval_client_hello_psk_binders(
@@ -833,7 +826,7 @@ fn append_keylog_secret_line(
     let saved = out.len;
     var committed = false;
     defer if !committed {
-        if out.len > saved {
+        if saved >= 0 && out.len > saved {
             core::secure_zeroize_slice(out[saved..out.len]);
         }
         out.resize(saved);
@@ -864,7 +857,7 @@ fn emit_tls13_hs_keylog(
 ) {
     guard keylog_path.len > 0 else { return; }
     let hlen = ks.hash_len as i64;
-    guard hlen == 32 || hlen == 48 else { return; }
+    guard (hlen == 32 || hlen == 48) && hlen <= 48 else { return; }
     var buf: u8[..1024] = [];
     defer core::secure_zeroize_slice(buf[..]);
     guard append_keylog_secret_line(
@@ -884,7 +877,7 @@ fn emit_tls13_app_keylog(
 ) {
     guard keylog_path.len > 0 else { return; }
     let hlen = ks.hash_len as i64;
-    guard hlen == 32 || hlen == 48 else { return; }
+    guard (hlen == 32 || hlen == 48) && hlen <= 48 else { return; }
     var buf: u8[..1024] = [];
     defer core::secure_zeroize_slice(buf[..]);
     guard append_keylog_secret_line(

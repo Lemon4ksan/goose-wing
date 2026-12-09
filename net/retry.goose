@@ -244,8 +244,11 @@ fn trip_circuit_breaker_if_exceeded(
         return true;
     }
 
+    guard breaker.hosts.len > 0 else { return false; }
     var reclaim_idx: i64 = 0;
     for i in breaker.hosts.len {
+        guard i >= 0 && i < breaker.hosts.len &&
+              reclaim_idx >= 0 && reclaim_idx < breaker.hosts.len else { break; }
         if !breaker.hosts[i].is_blocked || now_mono_ns >= breaker.hosts[i].blocked_until_mono_ns {
             reclaim_idx = i;
             break;
@@ -254,6 +257,7 @@ fn trip_circuit_breaker_if_exceeded(
             reclaim_idx = i;
         }
     }
+    guard reclaim_idx >= 0 && reclaim_idx < breaker.hosts.len else { return false; }
     let _ = breaker.hosts[reclaim_idx].host.try_set(host_str);
     breaker.hosts[reclaim_idx].blocked_until_mono_ns = unblock_at;
     breaker.hosts[reclaim_idx].is_blocked = true;

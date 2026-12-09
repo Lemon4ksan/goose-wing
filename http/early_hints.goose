@@ -44,13 +44,20 @@ fn parse_link_header<E>(raw: const u8[:], out_links: E&) -> bool {
     var committed = false;
     defer if !committed { out_links.clear(); };
     var rem = raw;
-    while rem.len > 0 {
+    loop {
         rem = rem.trim_start_bytes(" \t,");
         guard rem.len > 0 else { break; }
 
         let entry_len = http_internal::find_link_entry_end(rem);
+        guard entry_len >= 0 && entry_len <= rem.len else { return false; }
         let entry_str = rem[..entry_len].trim_lws();
-        rem = if entry_len < rem.len { rem[entry_len + 1..] } else { rem[entry_len..] };
+        if entry_len < rem.len {
+            let next_start = entry_len + 1;
+            guard next_start >= 0 && next_start <= rem.len else { break; }
+            rem = rem[next_start..];
+        } else {
+            rem = "";
+        }
 
         var link = EarlyHintLink { .. };
         guard http_internal::parse_single_link(entry_str, link) else { return false; }
@@ -122,14 +129,13 @@ fn casper_lookup_and_insert(set: CasperSet&, path: const u8[:], etag: const u8[:
         return true;
     }
     guard set.keys.try_push(key) else { return false; }
-    var pos: u64 = core::sub_sat_u64(set.keys.len as u64, 1);
-    let target = ins_idx as u64;
-    while pos > target {
-        let prev = core::sub_sat_u64(pos, 1);
-        set.keys[pos as i64] = set.keys[prev as i64];
-        pos = prev;
+    guard ins_idx >= 0 && ins_idx < set.keys.len else { return false; }
+    var pos = set.keys.len - 1;
+    while pos > ins_idx {
+        set.keys[pos] = set.keys[pos - 1];
+        pos -= 1;
     }
-    set.keys[target as i64] = key;
+    set.keys[ins_idx] = key;
     return false;
 }
 
@@ -140,39 +146,34 @@ fn casper_lookup_and_insert(set: CasperSet&, path: const u8[:], etag: const u8[:
 //   returns: true, out_cookie populated with Base64URL Golomb-Rice bitstream
 fn encode_casper_cookie<B>(set: const CasperSet&, out_cookie: B&) -> bool {
     var raw_bits: u8[..256] = [];
-    var cur_byte: u64       = 0;
-    var bit_pos:  u64       = 0;
-    let rem_bits = min(set.remainder_bits as u64, 16);
+    var cur_byte: i64       = 0;
+    var bit_pos:  i64       = 0;
+    let rem_bits = min(set.remainder_bits as i64, 16);
     guard rem_bits > 0 else { return false; }
-    let r_mask = 0xFFFFFFFFFFFFFFFF >> core::sub_sat_u64(64, rem_bits);
-    var prev: u64 = 0;
-    for k in set.keys {
-        let delta = if k >= prev { core::sub_sat_u64(k, prev) } else { 0 };
-        prev = k;
-        let q = delta >> rem_bits;
+    let r_mask: u64 = 0xFFFFFFFFFFFFFFFF >> ((64 - rem_bits) as u64);
+    for k, k_idx in set.keys {
+        let prev: u64 = if k_idx > 0 && k_idx <= set.keys.len { set.keys[k_idx - 1] } else { 0 };
+        let delta = if k >= prev { k - prev } else { 0 };
+        let q = delta >> (rem_bits as u64);
         let r = delta & r_mask;
         guard q <= 512 else { return false; }
-        var q_rem: u64 = q;
-        while q_rem > 0 {
-            q_rem = core::sub_sat_u64(q_rem, 1);
+        for _ in q as i64 {
             guard http_internal::append_casper_bit(raw_bits, cur_byte, bit_pos, 1) else { return false; }
         }
         guard http_internal::append_casper_bit(raw_bits, cur_byte, bit_pos, 0) else { return false; }
-        var b_idx: u64 = rem_bits;
+        var b_idx = rem_bits;
         while b_idx > 0 {
-            b_idx = core::sub_sat_u64(b_idx, 1);
-            let bit = (r >> b_idx) & 1;
+            b_idx -= 1;
+            let bit = ((r >> (b_idx as u64)) & 1) as i64;
             guard http_internal::append_casper_bit(raw_bits, cur_byte, bit_pos, bit) else { return false; }
         }
     }
-    if bit_pos > 0 {
-        let pad_shift = core::sub_sat_u64(8, bit_pos);
-        let padded = (cur_byte << pad_shift) & 0xFF;
+    if bit_pos > 0 && bit_pos < 8 {
+        let padded = (cur_byte << (8 - bit_pos)) & 0xFF;
         guard raw_bits.try_push(padded as u8) else { return false; }
     }
     out_cookie.clear();
-    let enc_cap = core::add_sat_u64(raw_bits.len as u64, raw_bits.len as u64);
-    guard enc_cap <= (out_cookie.cap as u64) else { return false; }
+    guard raw_bits.len * 2 <= out_cookie.cap else { return false; }
     core::base64url_encode(raw_bits[..], out_cookie);
     return true;
 }
@@ -188,19 +189,24 @@ fn decode_casper_cookie(cookie: const u8[:], set: CasperSet&) -> bool {
     defer if !committed { set.keys.clear(); };
     var raw_bits: u8[..256] = [];
     guard core::base64url_decode(cookie, raw_bits) else { return false; }
-    let rem_bits = min(set.remainder_bits as u64, 16);
+    let rem_bits = min(set.remainder_bits as i64, 16);
     guard rem_bits > 0 else { return false; }
     var byte_idx: i64 = 0;
-    var bit_pos:  u64 = 0;
-    var cur_key:  u64 = 0;
-    while byte_idx < raw_bits.len {
+    var bit_pos:  i64 = 0;
+    let total_bytes = raw_bits.len;
+    while byte_idx < total_bytes {
         let delta, has_val, valid = http_internal::decode_casper_golomb_step(
             raw_bits[..], rem_bits, byte_idx, bit_pos,
         );
         guard valid else { return false; }
         guard has_val else { break; }
-        cur_key = core::add_sat_u64(cur_key, delta);
-        guard set.keys.try_push(cur_key) else { return false; }
+        let prev_key: u64 = if set.keys.len > 0 { set.keys[set.keys.len - 1] } else { 0 };
+        let next_key = if delta <= (0xFFFFFFFFFFFFFFFF - prev_key) {
+            prev_key + delta
+        } else {
+            0xFFFFFFFFFFFFFFFF
+        };
+        guard set.keys.try_push(next_key) else { return false; }
     }
     committed = true;
     return true;

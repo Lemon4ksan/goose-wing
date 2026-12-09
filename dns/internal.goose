@@ -38,17 +38,24 @@ struct SvcParamParseFlags {
 
 // Detaches `idx` from the intrusive doubly-linked DNS LRU list in O(1).
 fn detach_lru(cache: dns::Cache&, idx: i32) {
-    guard idx >= 0 && idx < cache.entries.len else { return; }
-    let node .= cache.entries[idx as i64];
+    let slot: i64 = idx;
+    guard slot >= 0 && slot < cache.entries.len else { return; }
+    let node .= cache.entries[slot];
     let prev = node.lru_prev;
     let next = node.lru_next;
     if prev >= 0 {
-        cache.entries[prev as i64].lru_next = next;
+        let prev_idx: i64 = prev;
+        if prev_idx >= 0 && prev_idx < cache.entries.len {
+            cache.entries[prev_idx].lru_next = next;
+        }
     } else if cache.lru_head == idx {
         cache.lru_head = next;
     }
     if next >= 0 {
-        cache.entries[next as i64].lru_prev = prev;
+        let next_idx: i64 = next;
+        if next_idx >= 0 && next_idx < cache.entries.len {
+            cache.entries[next_idx].lru_prev = prev;
+        }
     } else if cache.lru_tail == idx {
         cache.lru_tail = prev;
     }
@@ -58,12 +65,14 @@ fn detach_lru(cache: dns::Cache&, idx: i32) {
 
 // Appends `idx` to the MRU tail (`lru_tail`) of the intrusive DNS LRU list in O(1).
 fn attach_lru_tail(cache: dns::Cache&, idx: i32) {
-    guard idx >= 0 && idx < cache.entries.len else { return; }
-    let node .= cache.entries[idx as i64];
+    let slot: i64 = idx;
+    guard slot >= 0 && slot < cache.entries.len else { return; }
+    let node .= cache.entries[slot];
+    let tail: i64 = cache.lru_tail;
     node.lru_prev = cache.lru_tail;
     node.lru_next = -1;
-    if cache.lru_tail >= 0 {
-        cache.entries[cache.lru_tail as i64].lru_next = idx;
+    if tail >= 0 && tail < cache.entries.len {
+        cache.entries[tail].lru_next = idx;
     } else {
         cache.lru_head = idx;
     }
@@ -81,7 +90,9 @@ fn touch_lru(cache: dns::Cache&, idx: i32) {
 }
 
 inline fn init_slot_at_tail(cache: dns::Cache&, idx: i32) {
-    let cur .= cache.entries[idx as i64];
+    let slot: i64 = idx;
+    guard slot >= 0 && slot < cache.entries.len else { return; }
+    let cur .= cache.entries[slot];
     cur.valid = true;
     cur.lru_prev = -1;
     cur.lru_next = -1;
@@ -89,7 +100,9 @@ inline fn init_slot_at_tail(cache: dns::Cache&, idx: i32) {
 }
 
 inline fn place_entry_at_tail(cache: dns::Cache&, idx: i32, entry: const dns::CacheEntry&) {
-    cache.entries[idx as i64] = entry;
+    let slot: i64 = idx;
+    guard slot >= 0 && slot < cache.entries.len else { return; }
+    cache.entries[slot] = entry;
     init_slot_at_tail(cache, idx);
 }
 
@@ -123,14 +136,13 @@ checkfree fn parse_alpn_param(rec: dns::HttpsRecord&, val: const u8[:]) -> bool 
     var committed = false;
     defer if !committed { rec.alpns.resize(saved_len); };
     guard val.len > 0 else { return false; }
-    var alpn_off: i64      = 0;
-    var entry:    u8[..32] = [];
-    while alpn_off < val.len {
-        let slen = val[alpn_off] as i64;
-        alpn_off += 1;
-        let end = alpn_off + slen;
-        guard slen > 0 && end <= val.len else { return false; }
-        let s = val[alpn_off..end];
+    var rem = val;
+    var entry: u8[..32] = [];
+    while rem.len > 0 {
+        let slen = rem[0] as i64;
+        let end = 1 + slen;
+        guard slen > 0 && end <= rem.len else { return false; }
+        let s = rem[1..end];
         if s.len <= 32 && rec.alpns.len < rec.alpns.cap {
             entry.clear();
             entry.append(s);
@@ -138,10 +150,10 @@ checkfree fn parse_alpn_param(rec: dns::HttpsRecord&, val: const u8[:]) -> bool 
         } else {
             // RFC 9460 Section 7.1.1: skip ALPN tokens exceeding local storage slots or 32-byte limit.
         }
-        alpn_off = end;
+        rem = rem[end..];
     }
-    committed = alpn_off == val.len;
-    return committed;
+    committed = true;
+    return true;
 }
 
 // Parses IPv4 hints parameter from SVCB/HTTPS RDATA (RFC 9460 Section 7.1.1).
@@ -392,16 +404,15 @@ fn encode_clean_name<B>(clean: const u8[:], out: B&) -> bool {
     var committed = false;
     defer if !committed { out.resize(saved_len); };
 
-    var start = 0;
-    while start < clean.len {
-        let rem = clean[start..];
-        let rel_dot = rem.index_of_byte('.');
-        let dot_pos = if rel_dot >= 0 { start + rel_dot } else { clean.len };
-        let label_len = dot_pos - start;
-        guard label_len > 0 && label_len <= 63 else { return false; }
-        guard out.try_push(label_len as u8) else { return false; }
-        guard out.try_append(clean[start..dot_pos]) else { return false; }
-        start = dot_pos + 1;
+    var rem = clean;
+    while rem.len > 0 {
+        let head, tail, has_dot = rem.split_once_byte('.');
+        let label = if has_dot { head } else { rem };
+        guard label.len > 0 && label.len <= 63 else { return false; }
+        guard out.try_push(label.len as u8) else { return false; }
+        guard out.try_append(label) else { return false; }
+        if !has_dot { break; }
+        rem = tail;
     }
 
     guard out.try_push(0 as u8) else { return false; }
@@ -485,7 +496,8 @@ checkfree fn decode_name_with_budget<B>(
     rem_jumps: i64&,
     out:       B&,
 ) -> bool {
-    guard raw.len <= rfc::DOH_MAX_MESSAGE_OCTETS && idx >= 0 && idx < raw.len else {
+    let raw_len = raw.len;
+    guard raw_len <= rfc::DOH_MAX_MESSAGE_OCTETS && idx >= 0 && idx < raw_len else {
         return false;
     }
     var jumps: i64 = 0;
@@ -494,7 +506,7 @@ checkfree fn decode_name_with_budget<B>(
     var advanced_original = false;
     var scratch: u8[..255] = [];
 
-    while current_off >= 0 && current_off < raw.len {
+    while current_off >= 0 && current_off < raw_len {
         let b = raw[current_off];
         if b == 0 {
             if !advanced_original { final_off = current_off + 1; }
@@ -503,7 +515,7 @@ checkfree fn decode_name_with_budget<B>(
             return true;
         }
         if (b & rfc::DNS_POINTER_TAG) == rfc::DNS_POINTER_TAG {
-            guard current_off < raw.len - 1 else { return false; }
+            guard current_off < raw_len - 1 else { return false; }
             let ptr_off = (((b & 0x3F) as i64) << 8) | (raw[current_off + 1] as i64);
             // RFC 1035 Section 4.1.4: Message compression - pointers must point backwards past 12-byte header
             guard ptr_off < current_off && ptr_off >= rfc::DNS_HEADER_LEN else { return false; }
@@ -517,7 +529,7 @@ checkfree fn decode_name_with_budget<B>(
             rem_jumps -= 1;
             continue;
         }
-        guard append_wire_label(raw, current_off, raw.len, scratch) else { return false; }
+        guard append_wire_label(raw, current_off, raw_len, scratch) else { return false; }
         if !advanced_original { final_off = current_off; }
     }
     return false;

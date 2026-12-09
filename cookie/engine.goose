@@ -165,6 +165,21 @@ fn set(jar: CanonicalCookieJar&, cookie_val: const CanonicalCookie&, now_us: i64
     );
 }
 
+fn wing_cookie_internal::is_elapsed_at_least(since_us: i64, now_us: i64, threshold_us: i64) -> bool {
+    if threshold_us <= 0 { return true; }
+    return now_us >= since_us
+        && ((now_us as u64) - (since_us as u64)) >= (threshold_us as u64);
+}
+
+fn wing_cookie_internal::is_better_request_cookie(
+    jar:       const cookie::CanonicalCookieJar&,
+    best_idx:  i64,
+    candidate: const cookie::CanonicalCookie&,
+) -> bool {
+    guard best_idx >= 0 && best_idx < jar.cookies.len else { return true; }
+    return cookie_internal::request_cookie_order_less(candidate, jar.cookies[best_idx]);
+}
+
 // Queries a cookie value by name for a specific request URL.
 fn get(
     jar:           CanonicalCookieJar&,
@@ -177,8 +192,7 @@ fn get(
     let parsed_url = parse_canonical_cookie_url(req_url);
     guard cookie_internal::is_http_cookie_scheme(parsed_url.scheme[..])
         && parsed_url.host.len > 0 else { return ""; }
-    var best_idx: i64  = 0;
-    var has_best: bool = false;
+    var best_idx: i64 = -1;
     for &cookie_val, idx in jar.cookies {
         if cookie_val.name[..] != name { continue; }
         if !cookie_internal::cookie_matches_request(
@@ -190,18 +204,17 @@ fn get(
         ) {
             continue;
         }
-        if !has_best || cookie_internal::request_cookie_order_less(cookie_val, jar.cookies[best_idx]) {
+        if cookie_internal::is_better_request_cookie(jar, best_idx, cookie_val) {
             best_idx = idx;
-            has_best = true;
         }
     }
 
-    guard has_best else { return ""; }
-    let delta_us = core::sub_sat_i64(now_us, jar.cookies[best_idx].last_access_utc);
-    if jar.access_update_threshold_us <= 0 || delta_us >= jar.access_update_threshold_us {
-        jar.cookies[best_idx].last_access_utc = now_us;
+    guard best_idx >= 0 && best_idx < jar.cookies.len else { return ""; }
+    let slot .= jar.cookies[best_idx];
+    if cookie_internal::is_elapsed_at_least(slot.last_access_utc, now_us, jar.access_update_threshold_us) {
+        slot.last_access_utc = now_us;
     }
-    return jar.cookies[best_idx].value[..];
+    return slot.value[..];
 }
 
 // Queries a cookie value by name globally from the jar (first match).
@@ -217,16 +230,16 @@ fn get(jar: const CanonicalCookieJar&, name: const u8[:]) -> const u8[:] {
 // ---- ingestion & insertion pipeline ----------------------------------------
 
 fn wing_cookie_internal::insert_fresh_cookie(
-    jar:        cookie::CanonicalCookieJar&,
-    new_cookie: const cookie::CanonicalCookie&,
-    now_us:     i64,
+    jar: cookie::CanonicalCookieJar&,
+    c:   const cookie::CanonicalCookie&,
+    now: i64,
 ) {
     let idx = jar.cookies.len;
-    jar.cookies.push(new_cookie);
+    jar.cookies.push(c);
     let slot .= jar.cookies[idx];
-    if slot.creation_utc <= 0 { slot.creation_utc = now_us; }
-    if slot.last_update_utc <= 0 { slot.last_update_utc = now_us; }
-    if slot.last_access_utc <= 0 { slot.last_access_utc = now_us; }
+    if slot.creation_utc <= 0 { slot.creation_utc = now; }
+    if slot.last_update_utc <= 0 { slot.last_update_utc = now; }
+    if slot.last_access_utc <= 0 { slot.last_access_utc = now; }
     slot.creation_seq = jar.seq_counter;
     jar.seq_counter = core::add_sat_i64(jar.seq_counter, 1);
 }
@@ -400,21 +413,7 @@ fn build_cookie_header<B>(
     partition_key: const u8[:],
     out:           B&,
 ) {
-    let parsed_url = parse_canonical_cookie_url(req_url);
-    guard cookie_internal::is_http_cookie_scheme(parsed_url.scheme[..])
-        && parsed_url.host.len > 0 else { return; }
-    var matched_indices: u16[..180] = [];
-    jar.get_canonical_cookies_for_request(
-        parsed_url.host[..],
-        parsed_url.path[..],
-        parsed_url.scheme[..],
-        parsed_url.port,
-        SourceOptions { is_http_api: true, url_is_secure: parsed_url.is_secure },
-        partition_key,
-        now_us,
-        matched_indices,
-    );
-    cookie_internal::format_cookie_header_from_indices(jar, matched_indices[..], out);
+    jar.build_request_cookie_header(req_url, true, partition_key, now_us, out);
 }
 
 // Formats an outgoing HTTP Cookie header with explicit is_http_api and partition_key into out.
@@ -496,27 +495,48 @@ fn wing_cookie_internal::collect_matching_cookie_indices(
     }
 }
 
-fn wing_cookie_internal::stamp_accessed_cookies(
-    jar:     cookie::CanonicalCookieJar&,
-    indices: const u16[:],
-    now_us:  i64,
-) {
-    for i in indices.len {
-        let idx = indices[i] as i64;
+enum wing_cookie_internal::CookieSortOrder {
+    RequestOrder,
+    ChipsLra,
+    DomainGc,
+    GlobalGc,
+}
+
+fn wing_cookie_internal::cookie_pair_less_at(
+    jar:   const cookie::CanonicalCookieJar&,
+    idx_a: i64,
+    idx_b: i64,
+    order: cookie_internal::CookieSortOrder,
+) -> bool {
+    guard idx_a >= 0 && idx_a < jar.cookies.len && idx_b >= 0 && idx_b < jar.cookies.len else {
+        return false;
+    }
+    let a .= jar.cookies[idx_a];
+    let b .= jar.cookies[idx_b];
+    return match order {
+        RequestOrder => cookie_internal::request_cookie_order_less(a, b),
+        ChipsLra => cookie_internal::chips_lra_candidate_less(a, b),
+        DomainGc => cookie_internal::domain_gc_candidate_less(a, b),
+        GlobalGc => cookie_internal::global_gc_candidate_less(a, b),
+    };
+}
+
+fn wing_cookie_internal::stamp_accessed_cookies(jar: cookie::CanonicalCookieJar&, indices: const u16[:], now_us: i64) {
+    for raw_idx in indices {
+        let idx = raw_idx as i64;
         guard idx >= 0 && idx < jar.cookies.len else { continue; }
-        let delta_us = core::sub_sat_i64(now_us, jar.cookies[idx].last_access_utc);
-        if jar.access_update_threshold_us <= 0 || delta_us >= jar.access_update_threshold_us {
-            jar.cookies[idx].last_access_utc = now_us;
+        let slot .= jar.cookies[idx];
+        if cookie_internal::is_elapsed_at_least(slot.last_access_utc, now_us, jar.access_update_threshold_us) {
+            slot.last_access_utc = now_us;
         }
     }
 }
 
-fn wing_cookie_internal::sort_cookie_indices(
-    jar:         const cookie::CanonicalCookieJar&,
-    out_indices: u16[..180]&,
-) {
+fn wing_cookie_internal::sort_cookie_indices(jar: const cookie::CanonicalCookieJar&, out_indices: u16[..180]&) {
     out_indices.stable_sort() { idx_a, idx_b =>
-        cookie_internal::request_cookie_order_less(jar.cookies[idx_a as i64], jar.cookies[idx_b as i64])
+        cookie_internal::cookie_pair_less_at(
+            jar, idx_a as i64, idx_b as i64, cookie_internal::CookieSortOrder.RequestOrder,
+        )
     };
 }
 
@@ -565,8 +585,8 @@ fn encode_cookie_header_to_map(
     }
 
     var cookie_hdr_val: u8[..8192] = [];
-    for i in matched_indices.len {
-        let idx = matched_indices[i] as i64;
+    for raw_idx in matched_indices[..] {
+        let idx = raw_idx as i64;
         guard idx >= 0 && idx < jar.cookies.len else { continue; }
         guard cookie_internal::try_append_cookie_pair(
             cookie_hdr_val, jar.cookies[idx], cookie_hdr_val.len > 0,
@@ -596,12 +616,14 @@ fn wing_cookie_internal::garbage_collect_per_domain(
     guard domain_count > jar.max_cookies_per_domain else { return 0; }
 
     var total_evicted: i64 = 0;
-    let expired_evicted = cookie_internal::evict_domain_expired_cookies(jar, etld_plus_one, now_us);
+    let expired_evicted = cookie_internal::evict_domain_matching(jar, etld_plus_one, now_us, true);
+    jar.evicted_expired_count = core::add_sat_i64(jar.evicted_expired_count, expired_evicted);
     total_evicted = core::add_sat_i64(total_evicted, expired_evicted);
     domain_count = core::sub_sat_i64(domain_count, expired_evicted);
 
     if jar.strict_secure_cookies {
-        let non_sec_evicted = cookie_internal::evict_domain_non_secure_cookies(jar, etld_plus_one);
+        let non_sec_evicted = cookie_internal::evict_domain_matching(jar, etld_plus_one, 0, false);
+        jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, non_sec_evicted);
         total_evicted = core::add_sat_i64(total_evicted, non_sec_evicted);
         domain_count = core::sub_sat_i64(domain_count, non_sec_evicted);
     }
@@ -652,6 +674,33 @@ fn garbage_collect_global(jar: CanonicalCookieJar&, now_us: i64) -> i64 {
     return total_evicted;
 }
 
+fn wing_cookie_internal::retain_without_creation_seqs(jar: cookie::CanonicalCookieJar&, seqs: const i64[:]) -> i64 {
+    guard seqs.len > 0 else { return 0; }
+    jar.cookies.retain() { !seqs.contains(it.creation_seq) };
+    return seqs.len;
+}
+
+fn wing_cookie_internal::collect_chips_eviction_seqs(
+    jar:               const cookie::CanonicalCookieJar&,
+    candidate_indices: const u16[:],
+    max_part_bytes:    i64,
+    total_bytes:       i64&,
+    rem_count:         i64&,
+    to_delete_seqs:    i64[..512]&,
+) {
+    for raw_idx in candidate_indices {
+        if total_bytes <= max_part_bytes && rem_count <= jar.max_cookies_per_domain {
+            break;
+        }
+        let idx = raw_idx as i64;
+        guard idx >= 0 && idx < jar.cookies.len else { continue; }
+        let candidate_cookie .= jar.cookies[idx];
+        total_bytes -= candidate_cookie.payload_size();
+        rem_count -= 1;
+        guard to_delete_seqs.try_push(candidate_cookie.creation_seq) else { break; }
+    }
+}
+
 fn wing_cookie_internal::enforce_chips_quota(
     jar:           cookie::CanonicalCookieJar&,
     partition_key: const u8[:],
@@ -673,50 +722,81 @@ fn wing_cookie_internal::enforce_chips_quota(
     }
 
     candidate_indices.stable_sort() { idx_a, idx_b =>
-        cookie_internal::chips_lra_candidate_less(
-            jar.cookies[idx_a as i64], jar.cookies[idx_b as i64],
+        cookie_internal::cookie_pair_less_at(
+            jar, idx_a as i64, idx_b as i64, cookie_internal::CookieSortOrder.ChipsLra,
         )
     };
 
     var to_delete_seqs: i64[..512] = [];
-    for i in candidate_indices.len {
-        if total_bytes <= max_part_bytes && rem_count <= jar.max_cookies_per_domain {
-            break;
-        }
-        let idx = candidate_indices[i] as i64;
-        guard idx >= 0 && idx < jar.cookies.len else { continue; }
-        let candidate_cookie .= jar.cookies[idx];
-        total_bytes = core::sub_sat_i64(total_bytes, candidate_cookie.payload_size());
-        rem_count = core::sub_sat_i64(rem_count, 1);
-        guard to_delete_seqs.try_push(candidate_cookie.creation_seq) else { break; }
-    }
-
-    if to_delete_seqs.len > 0 {
-        jar.cookies.retain() { !to_delete_seqs.contains(it.creation_seq) };
-        jar.evicted_chips_count = core::add_sat_i64(jar.evicted_chips_count, to_delete_seqs.len);
-    }
-
-    return to_delete_seqs.len;
+    cookie_internal::collect_chips_eviction_seqs(
+        jar, candidate_indices[..], max_part_bytes, total_bytes, rem_count, to_delete_seqs,
+    );
+    let evicted = cookie_internal::retain_without_creation_seqs(jar, to_delete_seqs[..]);
+    jar.evicted_chips_count = core::add_sat_i64(jar.evicted_chips_count, evicted);
+    return evicted;
 }
 
 // ---- internal implementation helpers ---------------------------------------
 
-fn wing_cookie_internal::evict_top_creation_seqs<I>(
-    jar:               cookie::CanonicalCookieJar&,
+fn wing_cookie_internal::collect_candidate_seqs<I>(
+    jar:               const cookie::CanonicalCookieJar&,
     candidate_indices: const I[:],
-    limit:             i64,
-) -> i64 {
-    var to_delete_seqs: i64[..512] = [];
-    let evict_count = min(limit, candidate_indices.len);
-    for i in evict_count {
-        let idx = candidate_indices[i] as i64;
+    to_delete_seqs:    i64[..512]&,
+) {
+    for raw_idx in candidate_indices {
+        let idx = raw_idx as i64;
         guard idx >= 0 && idx < jar.cookies.len else { continue; }
         guard to_delete_seqs.try_push(jar.cookies[idx].creation_seq) else { break; }
     }
-    if to_delete_seqs.len > 0 {
-        jar.cookies.retain() { !to_delete_seqs.contains(it.creation_seq) };
-    }
-    return to_delete_seqs.len;
+}
+
+fn wing_cookie_internal::evict_top_creation_seqs<I>(
+    jar:   cookie::CanonicalCookieJar&,
+    idxs:  const I[:],
+    limit: i64,
+) -> i64 {
+    let evict_count = min(limit, idxs.len);
+    guard evict_count > 0 && evict_count <= idxs.len else { return 0; }
+    var to_delete_seqs: i64[..512] = [];
+    cookie_internal::collect_candidate_seqs(jar, idxs[..evict_count], to_delete_seqs);
+    return cookie_internal::retain_without_creation_seqs(jar, to_delete_seqs[..]);
+}
+
+fn wing_cookie_internal::sort_and_evict_candidates<I>(
+    jar:               cookie::CanonicalCookieJar&,
+    candidate_indices: I[:],
+    limit:             i64,
+    order:             cookie_internal::CookieSortOrder,
+) -> i64 {
+    guard candidate_indices.len > 0 && limit > 0 else { return 0; }
+    candidate_indices.stable_sort() { idx_a, idx_b =>
+        cookie_internal::cookie_pair_less_at(jar, idx_a as i64, idx_b as i64, order)
+    };
+    return cookie_internal::evict_top_creation_seqs(jar, candidate_indices, limit);
+}
+
+fn wing_cookie_internal::run_domain_purge_round(
+    jar:           cookie::CanonicalCookieJar&,
+    etld_plus_one: const u8[:],
+    round_idx:     i64,
+    need_to_evict: i64&,
+    low_excess:    i64&,
+    med_excess:    i64&,
+    high_excess:   i64&,
+) -> i64 {
+    let target_prio, protect_sec, quota_allowed = cookie_internal::resolve_domain_purge_round_params(
+        round_idx, need_to_evict, low_excess, med_excess, high_excess,
+    );
+    guard quota_allowed > 0 else { return 0; }
+    let round_evicted = cookie_internal::purge_domain_priority_round(
+        jar, etld_plus_one, target_prio, protect_sec, quota_allowed,
+    );
+    guard round_evicted > 0 else { return 0; }
+    cookie_internal::deduct_domain_priority_excess(
+        target_prio, round_evicted, low_excess, med_excess, high_excess,
+    );
+    need_to_evict = core::sub_sat_i64(need_to_evict, round_evicted);
+    return round_evicted;
 }
 
 fn wing_cookie_internal::purge_domain_priority_rounds(
@@ -730,24 +810,11 @@ fn wing_cookie_internal::purge_domain_priority_rounds(
     var evicted_count: i64 = 0;
     for round_idx in 1..7 {
         if need_to_evict <= 0 { break; }
-
-        let target_prio, protect_sec, quota_allowed = cookie_internal::resolve_domain_purge_round_params(
-            round_idx, need_to_evict, low_excess, med_excess, high_excess,
+        evicted_count += cookie_internal::run_domain_purge_round(
+            jar, etld_plus_one, round_idx, need_to_evict, low_excess, med_excess, high_excess,
         );
-        if quota_allowed <= 0 { continue; }
-
-        let round_evicted = cookie_internal::purge_domain_priority_round(
-            jar, etld_plus_one, target_prio, protect_sec, quota_allowed,
-        );
-        if round_evicted <= 0 { continue; }
-
-        cookie_internal::deduct_domain_priority_excess(
-            target_prio, round_evicted, low_excess, med_excess, high_excess,
-        );
-        jar.evicted_domain_count = core::add_sat_i64(jar.evicted_domain_count, round_evicted);
-        evicted_count = core::add_sat_i64(evicted_count, round_evicted);
-        need_to_evict = core::sub_sat_i64(need_to_evict, round_evicted);
     }
+    jar.evicted_domain_count = core::add_sat_i64(jar.evicted_domain_count, evicted_count);
     return evicted_count;
 }
 
@@ -805,11 +872,13 @@ fn wing_cookie_internal::gather_chips_candidates(
     total_bytes:       i64&,
 ) {
     candidate_indices.clear();
+    guard partition_key.len > 0 else { return; }
     for &cookie_val, idx in jar.cookies {
-        guard cookie_val.partitioned || cookie_val.partition_key.len > 0 else { continue; }
-        guard cookie_val.partition_key[..] == partition_key else { continue; }
-        guard cookie_internal::matches_effective_domain(cookie_val, etld_plus_one) else { continue; }
-        total_bytes = core::add_sat_i64(total_bytes, cookie_val.payload_size());
+        guard cookie_val.partition_key[..] == partition_key
+            && cookie_internal::matches_effective_domain(cookie_val, etld_plus_one) else {
+            continue;
+        }
+        total_bytes += cookie_val.payload_size();
         guard candidate_indices.try_push(idx as u16) else { break; }
     }
 }
@@ -823,13 +892,10 @@ fn wing_cookie_internal::priority_rank(priority_level: cookie::Priority) -> i32 
     };
 }
 
-fn wing_cookie_internal::matches_effective_domain(
-    cookie_val:           const cookie::CanonicalCookie&,
-    target_etld_plus_one: const u8[:],
-) -> bool {
+fn wing_cookie_internal::matches_effective_domain(c: const cookie::CanonicalCookie&, etld: const u8[:]) -> bool {
     var candidate_etld: u8[..256] = [];
-    cookie::extract_etld_plus_one(cookie_val.domain[..], candidate_etld);
-    return candidate_etld[..].eq_ascii_fold(target_etld_plus_one);
+    cookie::extract_etld_plus_one(c.domain[..], candidate_etld);
+    return candidate_etld[..].eq_ascii_fold(etld);
 }
 
 // Finds an existing cookie slot matching `new_cookie`'s tuple key
@@ -882,105 +948,105 @@ fn wing_cookie_internal::would_insecure_overwrite_secure(
         || cookie::path_match(existing.path[..], new_cookie.path[..]);
 }
 
-fn wing_cookie_internal::count_domain_cookies(
-    jar:           const cookie::CanonicalCookieJar&,
-    etld_plus_one: const u8[:],
-) -> i64 {
-    var count: i64 = 0;
+fn wing_cookie_internal::count_domain_priority_buckets(
+    jar:  const cookie::CanonicalCookieJar&,
+    etld: const u8[:],
+) -> i64, i64, i64 {
+    var low_count:  i64 = 0;
+    var med_count:  i64 = 0;
+    var high_count: i64 = 0;
     for &cookie_val in jar.cookies {
-        if cookie_internal::matches_effective_domain(cookie_val, etld_plus_one) {
-            count = core::add_sat_i64(count, 1);
-        }
+        if !cookie_internal::matches_effective_domain(cookie_val, etld) { continue; }
+        cookie_internal::count_cookie_priority(cookie_val.priority, low_count, med_count, high_count);
     }
-    return count;
+    return low_count, med_count, high_count;
+}
+
+fn wing_cookie_internal::count_domain_cookies(jar: const cookie::CanonicalCookieJar&, etld: const u8[:]) -> i64 {
+    let low_count, med_count, high_count = cookie_internal::count_domain_priority_buckets(jar, etld);
+    return core::add_sat_i64(low_count, core::add_sat_i64(med_count, high_count));
 }
 
 fn wing_cookie_internal::domain_gc_candidate_less(
-    cookie_a: const cookie::CanonicalCookie&,
-    cookie_b: const cookie::CanonicalCookie&,
+    a: const cookie::CanonicalCookie&,
+    b: const cookie::CanonicalCookie&,
 ) -> bool {
-    if cookie_a.secure != cookie_b.secure {
-        return !cookie_a.secure;
+    if a.secure != b.secure {
+        return !a.secure;
     }
-    let a_host_pfx = cookie_a.name[..].starts_with_fold("__host-");
-    let b_host_pfx = cookie_b.name[..].starts_with_fold("__host-");
+    let a_host_pfx = a.name[..].starts_with_fold("__host-");
+    let b_host_pfx = b.name[..].starts_with_fold("__host-");
     if a_host_pfx != b_host_pfx {
         return !a_host_pfx;
     }
-    if cookie_a.httponly != cookie_b.httponly {
-        return !cookie_a.httponly;
+    if a.httponly != b.httponly {
+        return !a.httponly;
     }
-    if cookie_a.host_only != cookie_b.host_only {
-        return !cookie_a.host_only;
+    if a.host_only != b.host_only {
+        return !a.host_only;
     }
-    if cookie_a.last_access_utc != cookie_b.last_access_utc {
-        return cookie_a.last_access_utc < cookie_b.last_access_utc;
-    }
-    return cookie_a.creation_seq < cookie_b.creation_seq;
+    return cookie_internal::chips_lra_candidate_less(a, b);
 }
 
 fn wing_cookie_internal::global_gc_candidate_less(
-    cookie_a: const cookie::CanonicalCookie&,
-    cookie_b: const cookie::CanonicalCookie&,
+    a: const cookie::CanonicalCookie&,
+    b: const cookie::CanonicalCookie&,
 ) -> bool {
-    if cookie_a.secure != cookie_b.secure {
-        return !cookie_a.secure;
+    if a.secure != b.secure {
+        return !a.secure;
     }
-    if cookie_a.priority != cookie_b.priority {
-        return cookie_internal::priority_rank(cookie_a.priority)
-            < cookie_internal::priority_rank(cookie_b.priority);
+    if a.priority != b.priority {
+        return cookie_internal::priority_rank(a.priority)
+            < cookie_internal::priority_rank(b.priority);
     }
-    return cookie_internal::domain_gc_candidate_less(cookie_a, cookie_b);
+    return cookie_internal::domain_gc_candidate_less(a, b);
 }
 
 fn wing_cookie_internal::chips_lra_candidate_less(
-    cookie_a: const cookie::CanonicalCookie&,
-    cookie_b: const cookie::CanonicalCookie&,
+    a: const cookie::CanonicalCookie&,
+    b: const cookie::CanonicalCookie&,
 ) -> bool {
-    if cookie_a.last_access_utc != cookie_b.last_access_utc {
-        return cookie_a.last_access_utc < cookie_b.last_access_utc;
+    if a.last_access_utc != b.last_access_utc {
+        return a.last_access_utc < b.last_access_utc;
     }
-    return cookie_a.creation_seq < cookie_b.creation_seq;
+    return a.creation_seq < b.creation_seq;
 }
 
 fn wing_cookie_internal::request_cookie_order_less(
-    cookie_a: const cookie::CanonicalCookie&,
-    cookie_b: const cookie::CanonicalCookie&,
+    a: const cookie::CanonicalCookie&,
+    b: const cookie::CanonicalCookie&,
 ) -> bool {
-    if cookie_a.path.len != cookie_b.path.len {
-        return cookie_a.path.len > cookie_b.path.len;
+    if a.path.len != b.path.len {
+        return a.path.len > b.path.len;
     }
-    if cookie_a.creation_utc != cookie_b.creation_utc {
-        return cookie_a.creation_utc < cookie_b.creation_utc;
+    if a.creation_utc != b.creation_utc {
+        return a.creation_utc < b.creation_utc;
     }
-    return cookie_a.creation_seq < cookie_b.creation_seq;
+    return a.creation_seq < b.creation_seq;
 }
 
-fn wing_cookie_internal::evict_domain_expired_cookies(
+fn wing_cookie_internal::evict_domain_matching(
     jar:           cookie::CanonicalCookieJar&,
     etld_plus_one: const u8[:],
     now_us:        i64,
+    expired_only:  bool,
 ) -> i64 {
     let before_count = jar.cookies.len;
-    jar.cookies.retain() {
-        !(cookie_internal::matches_effective_domain(it, etld_plus_one) && it.is_expired(now_us))
-    };
-    let evicted_count = core::sub_sat_i64(before_count, jar.cookies.len);
-    jar.evicted_expired_count = core::add_sat_i64(jar.evicted_expired_count, evicted_count);
-    return evicted_count;
-}
-
-fn wing_cookie_internal::evict_domain_non_secure_cookies(
-    jar:           cookie::CanonicalCookieJar&,
-    etld_plus_one: const u8[:],
-) -> i64 {
-    let before_count = jar.cookies.len;
-    jar.cookies.retain() {
-        !(cookie_internal::matches_effective_domain(it, etld_plus_one) && !it.secure)
-    };
-    let evicted_count = core::sub_sat_i64(before_count, jar.cookies.len);
-    jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, evicted_count);
-    return evicted_count;
+    var write_idx: i64 = 0;
+    for read_idx in jar.cookies.len {
+        guard read_idx < jar.cookies.len else { break; }
+        let c .= jar.cookies[read_idx];
+        let evict = cookie_internal::matches_effective_domain(c, etld_plus_one)
+            && (if expired_only { c.is_expired(now_us) } else { !c.secure });
+        if !evict {
+            if write_idx >= 0 && write_idx < read_idx && read_idx < jar.cookies.len {
+                jar.cookies[write_idx] = jar.cookies[read_idx];
+            }
+            write_idx += 1;
+        }
+    }
+    jar.cookies.resize(write_idx);
+    return before_count - jar.cookies.len;
 }
 
 inline fn wing_cookie_internal::count_cookie_priority(
@@ -1003,15 +1069,7 @@ fn wing_cookie_internal::calculate_domain_priority_excesses(
     med_excess:    i64&,
     high_excess:   i64&,
 ) {
-    var low_count:  i64 = 0;
-    var med_count:  i64 = 0;
-    var high_count: i64 = 0;
-
-    for &cookie_val in jar.cookies {
-        if !cookie_internal::matches_effective_domain(cookie_val, etld_plus_one) { continue; }
-        cookie_internal::count_cookie_priority(cookie_val.priority, low_count, med_count, high_count);
-    }
-
+    let low_count, med_count, high_count = cookie_internal::count_domain_priority_buckets(jar, etld_plus_one);
     low_excess = max(0, core::sub_sat_i64(low_count, jar.quota_low));
     med_excess = max(0, core::sub_sat_i64(med_count, jar.quota_medium));
     high_excess = max(0, core::sub_sat_i64(high_count, jar.quota_high));
@@ -1024,22 +1082,14 @@ fn wing_cookie_internal::resolve_domain_purge_round_params(
     med_excess:    i64,
     high_excess:   i64,
 ) -> cookie::Priority, bool, i64 {
-    if round_idx == 1 {
-        return cookie::Priority.Low, true, min(need_to_evict, low_excess);
+    let protect_sec = round_idx <= 3;
+    if round_idx == 1 || round_idx == 4 {
+        return cookie::Priority.Low, protect_sec, min(need_to_evict, low_excess);
     }
-    if round_idx == 2 {
-        return cookie::Priority.Medium, true, min(need_to_evict, med_excess);
+    if round_idx == 2 || round_idx == 5 {
+        return cookie::Priority.Medium, protect_sec, min(need_to_evict, med_excess);
     }
-    if round_idx == 3 {
-        return cookie::Priority.High, true, min(need_to_evict, high_excess);
-    }
-    if round_idx == 4 {
-        return cookie::Priority.Low, false, min(need_to_evict, low_excess);
-    }
-    if round_idx == 5 {
-        return cookie::Priority.Medium, false, min(need_to_evict, med_excess);
-    }
-    return cookie::Priority.High, false, min(need_to_evict, high_excess);
+    return cookie::Priority.High, protect_sec, min(need_to_evict, high_excess);
 }
 
 fn wing_cookie_internal::purge_domain_priority_round(
@@ -1056,14 +1106,9 @@ fn wing_cookie_internal::purge_domain_priority_round(
         guard cookie_internal::matches_effective_domain(cookie_val, etld_plus_one) else { continue; }
         guard candidate_indices.try_push(idx as u16) else { break; }
     }
-    guard candidate_indices.len > 0 else { return 0; }
-
-    candidate_indices.stable_sort() { idx_a, idx_b =>
-        cookie_internal::domain_gc_candidate_less(
-            jar.cookies[idx_a as i64], jar.cookies[idx_b as i64],
-        )
-    };
-    return cookie_internal::evict_top_creation_seqs(jar, candidate_indices[..], quota_allowed);
+    return cookie_internal::sort_and_evict_candidates(
+        jar, candidate_indices[..], quota_allowed, cookie_internal::CookieSortOrder.DomainGc,
+    );
 }
 
 fn wing_cookie_internal::deduct_domain_priority_excess(
@@ -1091,14 +1136,9 @@ fn wing_cookie_internal::purge_domain_fallback(
             guard candidate_indices.try_push(idx as u16) else { break; }
         }
     }
-    guard candidate_indices.len > 0 else { return 0; }
-
-    candidate_indices.stable_sort() { idx_a, idx_b =>
-        cookie_internal::global_gc_candidate_less(
-            jar.cookies[idx_a as i64], jar.cookies[idx_b as i64],
-        )
-    };
-    return cookie_internal::evict_top_creation_seqs(jar, candidate_indices[..], need_to_evict);
+    return cookie_internal::sort_and_evict_candidates(
+        jar, candidate_indices[..], need_to_evict, cookie_internal::CookieSortOrder.GlobalGc,
+    );
 }
 
 fn wing_cookie_internal::evict_global_non_immune_cookies(
@@ -1108,47 +1148,62 @@ fn wing_cookie_internal::evict_global_non_immune_cookies(
 ) -> i64 {
     var candidate_indices: i32[..3400] = [];
     for &cookie_val, idx in jar.cookies {
-        let elapsed_us = core::sub_sat_i64(now_us, cookie_val.last_access_utc);
-        if elapsed_us >= cookie_internal::K_SAFE_FROM_GLOBAL_PURGE_US {
+        if cookie_internal::is_elapsed_at_least(
+            cookie_val.last_access_utc, now_us, cookie_internal::K_SAFE_FROM_GLOBAL_PURGE_US,
+        ) {
             guard candidate_indices.try_push(idx as i32) else { break; }
         }
     }
-    guard candidate_indices.len > 0 else { return 0; }
-
-    candidate_indices.stable_sort() { idx_a, idx_b =>
-        cookie_internal::global_gc_candidate_less(
-            jar.cookies[idx_a as i64], jar.cookies[idx_b as i64],
-        )
-    };
-    return cookie_internal::evict_top_creation_seqs(jar, candidate_indices[..], need_to_evict);
+    return cookie_internal::sort_and_evict_candidates(
+        jar, candidate_indices[..], need_to_evict, cookie_internal::CookieSortOrder.GlobalGc,
+    );
 }
 
-fn wing_cookie_internal::evict_global_lru_fallback_cookies(
-    jar:           cookie::CanonicalCookieJar&,
-    need_to_evict: i64,
-) -> i64 {
-    guard need_to_evict > 0 else { return 0; }
+fn wing_cookie_internal::evict_global_lru_fallback_cookies(jar: cookie::CanonicalCookieJar&, limit: i64) -> i64 {
+    guard limit > 0 else { return 0; }
     var candidate_indices: i32[..3400] = [];
     for &cookie_val, idx in jar.cookies {
         if !cookie_val.secure {
             guard candidate_indices.try_push(idx as i32) else { break; }
         }
     }
-    if candidate_indices.len < need_to_evict && jar.cookies.len >= cookie_internal::K_MAX_COOKIES {
+    if candidate_indices.len < limit && jar.cookies.len >= cookie_internal::K_MAX_COOKIES {
         for &cookie_val, idx in jar.cookies {
             if cookie_val.secure {
                 guard candidate_indices.try_push(idx as i32) else { break; }
             }
         }
     }
-    guard candidate_indices.len > 0 else { return 0; }
+    return cookie_internal::sort_and_evict_candidates(
+        jar, candidate_indices[..], limit, cookie_internal::CookieSortOrder.GlobalGc,
+    );
+}
 
-    candidate_indices.stable_sort() { idx_a, idx_b =>
-        cookie_internal::global_gc_candidate_less(
-            jar.cookies[idx_a as i64], jar.cookies[idx_b as i64],
-        )
-    };
-    return cookie_internal::evict_top_creation_seqs(jar, candidate_indices[..], need_to_evict);
+fn wing_cookie_internal::overwrite_collision_slot(
+    jar:           cookie::CanonicalCookieJar&,
+    collision_idx: i64,
+    new_cookie:    const cookie::CanonicalCookie&,
+    now_us:        i64,
+) -> bool {
+    guard collision_idx >= 0 && collision_idx < jar.cookies.len else { return false; }
+    if new_cookie.is_expired(now_us) {
+        cookie_internal::remove_ordered_at(jar.cookies, collision_idx);
+        jar.evicted_expired_count = core::add_sat_i64(jar.evicted_expired_count, 1);
+        jar.overwritten_count = core::add_sat_i64(jar.overwritten_count, 1);
+        jar.expired_overwrite_count = core::add_sat_i64(jar.expired_overwrite_count, 1);
+        return true;
+    }
+
+    let existing .= jar.cookies[collision_idx];
+    let orig_creation_utc = existing.creation_utc;
+    let orig_creation_seq = existing.creation_seq;
+    existing = new_cookie;
+    existing.creation_utc = orig_creation_utc;
+    existing.creation_seq = orig_creation_seq;
+    existing.last_update_utc = now_us;
+    existing.last_access_utc = now_us;
+    jar.overwritten_count = core::add_sat_i64(jar.overwritten_count, 1);
+    return true;
 }
 
 fn wing_cookie_internal::handle_cookie_collision(
@@ -1158,32 +1213,14 @@ fn wing_cookie_internal::handle_cookie_collision(
     url_is_secure: bool,
     now_us:        i64,
 ) -> bool {
-    let existing .= jar.cookies[collision_idx];
-
-    if cookie_internal::would_insecure_overwrite_secure(existing, new_cookie, url_is_secure) {
+    guard collision_idx >= 0 && collision_idx < jar.cookies.len else { return false; }
+    if cookie_internal::would_insecure_overwrite_secure(
+        jar.cookies[collision_idx], new_cookie, url_is_secure,
+    ) {
         jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
         return false;
     }
-
-    if new_cookie.is_expired(now_us) {
-        jar.cookies.remove_at(collision_idx);
-        jar.evicted_expired_count = core::add_sat_i64(jar.evicted_expired_count, 1);
-        jar.overwritten_count = core::add_sat_i64(jar.overwritten_count, 1);
-        jar.expired_overwrite_count = core::add_sat_i64(jar.expired_overwrite_count, 1);
-        return true;
-    }
-
-    // Preserve original creation_utc and creation_seq across overwrites.
-    let orig_creation_utc = existing.creation_utc;
-    let orig_creation_seq = existing.creation_seq;
-    jar.cookies[collision_idx] = new_cookie;
-    let slot .= jar.cookies[collision_idx];
-    slot.creation_utc = orig_creation_utc;
-    slot.creation_seq = orig_creation_seq;
-    slot.last_update_utc = now_us;
-    slot.last_access_utc = now_us;
-    jar.overwritten_count = core::add_sat_i64(jar.overwritten_count, 1);
-    return true;
+    return cookie_internal::overwrite_collision_slot(jar, collision_idx, new_cookie, now_us);
 }
 
 fn wing_cookie_internal::cookie_matches_request(

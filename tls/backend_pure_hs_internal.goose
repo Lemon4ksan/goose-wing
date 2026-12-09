@@ -103,7 +103,7 @@ fn pure_client_step_init(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTls
         return tls::TlsBackendStatus.HandshakeError;
     }
     let io_i = ensure_pure_io_bufs(slot);
-    guard io_i >= 0 else { return tls::TlsBackendStatus.Error; }
+    guard io_i >= 0 && io_i < g_pure_tls_io_pool.len else { return tls::TlsBackendStatus.Error; }
     let io .= g_pure_tls_io_pool[io_i];
     let ccs: u8[6] = [rfc::TLS_CONTENT_CHANGE_CIPHER_SPEC, 0x03, 0x03, 0x00, 0x01, 0x01];
     guard pure_append_plaintext_hs(io.wire_out, ch_msg[..], 0x01) && io.wire_out.try_append(ccs[..]) else {
@@ -282,7 +282,8 @@ fn pure_client_handle_hrr(
         return pure_fail_with_alert(slot, tls::Alert.IllegalParameter, tls::TlsBackendStatus.HandshakeError);
     }
     let io_i = ensure_pure_io_bufs(slot);
-    guard io_i >= 0 && pure_append_plaintext_hs(g_pure_tls_io_pool[io_i].wire_out, ch2_msg[..], 0x03) else {
+    guard io_i >= 0 && io_i < g_pure_tls_io_pool.len &&
+        pure_append_plaintext_hs(g_pure_tls_io_pool[io_i].wire_out, ch2_msg[..], 0x03) else {
         return tls::TlsBackendStatus.Error;
     }
     transcript_update(slot.transcript, ch2_msg[..]);
@@ -434,7 +435,8 @@ fn pure_client_verify_cv(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::TlsBack
         ext.peer_cert_body[..], ext.hs_msg_body[..], h_to_cert[..], ext.client_cfg, 0xFFFF,
     );
     let pc_i = if ok_v { alloc_pure_peer_cert_slot(slot) } else { -1 };
-    let ok_leaf = ok_v && pc_i >= 0 && extract_leaf_cert_der(ext.peer_cert_body[..], g_pure_peer_cert_pool[pc_i].der);
+    let ok_leaf = ok_v && pc_i >= 0 && pc_i < g_pure_peer_cert_pool.len &&
+        extract_leaf_cert_der(ext.peer_cert_body[..], g_pure_peer_cert_pool[pc_i].der);
     if !ok_v || !ok_leaf {
         let cert_alert = classify_cert_failure_alert(ext.peer_cert_body[..]);
         ext.peer_cert_body.clear();
@@ -469,12 +471,13 @@ fn pure_client_emit_client_cert_flight(slot: PureTlsSlot&, ext: PureTlsHsExt&) -
     transcript_current_hash(slot.transcript, slot.ks.hash_id, h_to_cert);
     var cv_input: u8[160] = [0; 160];
     let cv_len, ok_cv = tls::build_certificate_verify_message(false, h_to_cert[..], cv_input[..]);
+    guard ok_cv && cv_len >= 0 && cv_len <= cv_input.len else { return false; }
     var sig_buf: u8[..128] = [];
     let sig_scheme, ok_sig = sign_certificate_verify(
         ext.client_cfg.client_cert_der[..], ext.client_cfg.client_priv_seed, cv_input[..cv_len], sig_buf,
     );
     // RFC 8446 Section 4.4.3: Certificate Verify - Selected scheme must appear in CertificateRequest.signature_algorithms.
-    guard ok_cv && ok_sig && ext.cert_req.sig_algorithms.contains(sig_scheme) else { return false; }
+    guard ok_sig && ext.cert_req.sig_algorithms.contains(sig_scheme) else { return false; }
 
     var cv_pay: u8[..512] = [];
     guard tls::encode_client_certificate_verify(cv_pay, sig_scheme, sig_buf[..]) else { return false; }
@@ -487,9 +490,39 @@ fn pure_client_emit_client_cert_flight(slot: PureTlsSlot&, ext: PureTlsHsExt&) -
     return true;
 }
 
+fn pure_emit_finished_msg(
+    slot:           PureTlsSlot&,
+    traffic_secret: const u8[48]&,
+    hid:            u8,
+    update_all:     bool,
+) -> bool {
+    let hlen = slot.ks.hash_len as i64;
+    guard hlen >= 0 && hlen <= 48 else { return false; }
+    var h_before: u8[..48] = [];
+    transcript_current_hash(slot.transcript, hid, h_before);
+    var fin_vd: u8[48] = [0; 48];
+    defer core::secure_zeroize_48(fin_vd);
+    guard ks_compute_finished_verify_data(
+        hid, slot.ks.hash_len, traffic_secret[..hlen], h_before[..], fin_vd[..hlen],
+    ) else { return false; }
+    var fin_msg: u8[64] = [0; 64];
+    fin_msg[0] = rfc::TLS_HS_FINISHED;
+    fin_msg[3] = slot.ks.hash_len;
+    let total_len = 4 + hlen;
+    core::ct_copy_bytes(fin_msg[4..total_len], fin_vd[..hlen]);
+    let msg_slice = fin_msg[..total_len];
+    guard pure_seal_hs_to_wire(slot, msg_slice) else { return false; }
+    if update_all {
+        transcript_update(slot.transcript, msg_slice);
+    } else {
+        transcript_update_for_hash(slot.transcript, hid, msg_slice);
+    }
+    return true;
+}
+
 fn pure_client_finish_hs(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHsExt&) -> tls::TlsBackendStatus {
     let hlen = slot.ks.hash_len as i64;
-    guard ext.hs_msg_body.len == hlen else {
+    guard hlen >= 0 && hlen <= 48 && ext.hs_msg_body.len == hlen else {
         return pure_fail_with_alert(slot, tls::Alert.DecryptError, tls::TlsBackendStatus.HandshakeError);
     }
     // RFC 8446 Section 5.1: Record Layer - No handshake bytes may cross the Finished key-change epoch.
@@ -502,10 +535,10 @@ fn pure_client_finish_hs(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTls
     defer core::secure_zeroize_48(exp_srv_fin);
     guard ks_compute_finished_verify_data(
         slot.ks.hash_id, slot.ks.hash_len, slot.ks.server_hs_traffic[..hlen], h_to_cv[..], exp_srv_fin[..hlen],
-    ) && core::ct_eq_bytes(exp_srv_fin[..hlen], ext.hs_msg_body[..hlen]) else {
+    ) && core::ct_eq_bytes(exp_srv_fin[..hlen], ext.hs_msg_body[..]) else {
         return pure_fail_with_alert(slot, tls::Alert.DecryptError, tls::TlsBackendStatus.HandshakeError);
     }
-    transcript_update_msg(slot.transcript, rfc::TLS_HS_FINISHED, ext.hs_msg_body[..hlen]);
+    transcript_update_msg(slot.transcript, rfc::TLS_HS_FINISHED, ext.hs_msg_body[..]);
 
     // RFC 9849 Section 6.1.6: Abort with ech_required if ECH was offered and rejected by server.
     if ext.ech_state.active && ext.ech_state.fsm.mode != tls::EchHandshakeMode.Accepted {
@@ -524,22 +557,9 @@ fn pure_client_finish_hs(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTls
         }
     }
 
-    var h_before_fin: u8[..48] = [];
-    transcript_current_hash(slot.transcript, slot.ks.hash_id, h_before_fin);
-    var cli_fin: u8[48] = [0; 48];
-    defer core::secure_zeroize_48(cli_fin);
-    guard ks_compute_finished_verify_data(
-        slot.ks.hash_id, slot.ks.hash_len, slot.ks.client_hs_traffic[..hlen], h_before_fin[..], cli_fin[..hlen],
-    ) else { return tls::TlsBackendStatus.HandshakeError; }
-
-    var cli_msg: u8[64] = [0; 64];
-    cli_msg[0] = rfc::TLS_HS_FINISHED;
-    cli_msg[3] = slot.ks.hash_len;
-    core::ct_copy_bytes(cli_msg[4..core::add_sat_i64(4, hlen)], cli_fin[..hlen]);
-    let msg_slice = cli_msg[..core::add_sat_i64(4, hlen)];
-    guard pure_seal_hs_to_wire(slot, msg_slice) else { return tls::TlsBackendStatus.Error; }
-
-    transcript_update(slot.transcript, msg_slice);
+    guard pure_emit_finished_msg(slot, slot.ks.client_hs_traffic, slot.ks.hash_id, true) else {
+        return tls::TlsBackendStatus.HandshakeError;
+    }
     var h_through_cli: u8[..48] = [];
     transcript_current_hash(slot.transcript, slot.ks.hash_id, h_through_cli);
     let _ = ks_advance_to_resumption(slot.ks, h_through_cli[..]);
@@ -622,19 +642,31 @@ fn pure_sign_cached_cv<B>(
     );
 }
 
+fn pure_server_emit_cv_msg(slot: PureTlsSlot&, hid: u8, sig_scheme: u16, sig: const u8[:]) -> bool {
+    var cv_pay: u8[..1024] = [];
+    guard tls::encode_client_certificate_verify(cv_pay, sig_scheme, sig) else { return false; }
+    var cv_msg: u8[..1024] = [];
+    guard frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE_VERIFY, cv_pay[..], cv_msg) &&
+        pure_seal_hs_to_wire(slot, cv_msg[..]) else {
+        return false;
+    }
+    transcript_update_for_hash(slot.transcript, hid, cv_msg[..]);
+    return true;
+}
+
 fn pure_server_emit_cert_and_cv(slot: PureTlsSlot&, hs: const PureTlsHsScratch&) -> bool {
     defer release_pure_server_signing_creds(slot);
     let hid = slot.ks.hash_id;
     let ext_i = hs.ext_idx as i64;
-    let has_ext = ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len;
-    let has_sct = has_ext && g_pure_tls_hs_ext_pool[ext_i].stapled_sct_list.len > 0;
+    var has_sct = false;
+    if ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len {
+        has_sct = g_pure_tls_hs_ext_pool[ext_i].stapled_sct_list.len > 0;
+    }
     let ci = slot.cred_cache_idx as i64;
-    let use_cached = ci >= 0 &&
-        ci < g_pure_parsed_creds.len &&
+    if ci >= 0 && ci < g_pure_parsed_creds.len &&
         g_pure_parsed_creds[ci].in_use &&
         slot.compressed_cert_algo == 0 &&
-        !has_sct;
-    if use_cached {
+        !has_sct {
         let cred .= g_pure_parsed_creds[ci];
         guard pure_seal_hs_to_wire(slot, cred.encoded_cert_msg[..]) else { return false; }
         transcript_update_for_hash(slot.transcript, hid, cred.encoded_cert_msg[..]);
@@ -642,22 +674,14 @@ fn pure_server_emit_cert_and_cv(slot: PureTlsSlot&, hs: const PureTlsHsScratch&)
         transcript_current_hash(slot.transcript, hid, h_to_cert);
         var cv_input: u8[160] = [0; 160];
         let cv_len, ok_cv = tls::build_certificate_verify_message(true, h_to_cert[..], cv_input[..]);
+        guard ok_cv && cv_len >= 0 && cv_len <= cv_input.len else { return false; }
         var sig_buf: u8[..512] = [];
         let sig_scheme, ok_sig = pure_sign_cached_cv(cred, cv_input[..cv_len], sig_buf);
-        var cv_pay: u8[..1024] = [];
-        guard ok_cv && ok_sig && tls::encode_client_certificate_verify(cv_pay, sig_scheme, sig_buf[..]) else {
-            return false;
-        }
-        var cv_msg: u8[..1024] = [];
-        guard frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE_VERIFY, cv_pay[..], cv_msg) &&
-            pure_seal_hs_to_wire(slot, cv_msg[..]) else {
-            return false;
-        }
-        transcript_update_for_hash(slot.transcript, hid, cv_msg[..]);
-        return true;
+        guard ok_sig else { return false; }
+        return pure_server_emit_cv_msg(slot, hid, sig_scheme, sig_buf[..]);
     }
 
-    guard has_ext else { return false; }
+    guard ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len else { return false; }
     let ext .= g_pure_tls_hs_ext_pool[ext_i];
     var cert_msg: u8[..20480] = [];
     guard encode_server_cert_with_optional_compression(
@@ -677,24 +701,14 @@ fn pure_server_emit_cert_and_cv(slot: PureTlsSlot&, hs: const PureTlsHsScratch&)
     transcript_current_hash(slot.transcript, hid, h_to_cert);
     var cv_input: u8[160] = [0; 160];
     let cv_len, ok_cv = tls::build_certificate_verify_message(true, h_to_cert[..], cv_input[..]);
+    guard ok_cv && cv_len >= 0 && cv_len <= cv_input.len else { return false; }
     var sig_buf: u8[..512] = [];
     let sig_scheme, ok_sig = sign_certificate_verify(
         ext.cert_der[..], slot.priv_seed, cv_input[..cv_len],
         sig_buf, slot.rsa_key_slot, slot.rsa_key_gen,
     );
-    var cv_pay: u8[..1024] = [];
-    guard ok_cv &&
-        ok_sig &&
-        tls::encode_client_certificate_verify(cv_pay, sig_scheme, sig_buf[..]) else {
-        return false;
-    }
-    var cv_msg: u8[..1024] = [];
-    guard frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE_VERIFY, cv_pay[..], cv_msg) &&
-        pure_seal_hs_to_wire(slot, cv_msg[..]) else {
-        return false;
-    }
-    transcript_update_for_hash(slot.transcript, hid, cv_msg[..]);
-    return true;
+    guard ok_sig else { return false; }
+    return pure_server_emit_cv_msg(slot, hid, sig_scheme, sig_buf[..]);
 }
 
 fn pure_server_emit_encrypted_flight(slot: PureTlsSlot&, hs: const PureTlsHsScratch&) -> bool {
@@ -719,22 +733,7 @@ fn pure_server_emit_encrypted_flight(slot: PureTlsSlot&, hs: const PureTlsHsScra
         release_pure_server_signing_creds(slot);
     }
 
-    var h_to_cv: u8[..48] = [];
-    transcript_current_hash(slot.transcript, hid, h_to_cv);
-    let hlen = slot.ks.hash_len as i64;
-    var srv_fin: u8[48] = [0; 48];
-    defer core::secure_zeroize_48(srv_fin);
-    guard ks_compute_finished_verify_data(
-        hid, slot.ks.hash_len, slot.ks.server_hs_traffic[..hlen], h_to_cv[..], srv_fin[..hlen],
-    ) else { return false; }
-    var fin_msg: u8[64] = [0; 64];
-    fin_msg[0] = rfc::TLS_HS_FINISHED;
-    fin_msg[3] = slot.ks.hash_len;
-    core::ct_copy_bytes(fin_msg[4..core::add_sat_i64(4, hlen)], srv_fin[..hlen]);
-    let fin_slice = fin_msg[..core::add_sat_i64(4, hlen)];
-    guard pure_seal_hs_to_wire(slot, fin_slice) else { return false; }
-    transcript_update_for_hash(slot.transcript, hid, fin_slice);
-    return true;
+    return pure_emit_finished_msg(slot, slot.ks.server_hs_traffic, hid, false);
 }
 
 fn pure_server_emit_hrr(
@@ -744,12 +743,15 @@ fn pure_server_emit_hrr(
     var hrr_pay: u8[..256] = [];
     build_hrr_payload(ch_choice.session_id[..], ch_choice.cipher_suite, ch_choice.selected_group, hrr_pay);
     var hrr_msg: u8[..280] = [];
+    guard frame_handshake_msg_4k(rfc::TLS_HS_SERVER_HELLO, hrr_pay[..], hrr_msg) else {
+        return tls::TlsBackendStatus.Error;
+    }
     let ccs: u8[6] = [rfc::TLS_CONTENT_CHANGE_CIPHER_SPEC, 0x03, 0x03, 0x00, 0x01, 0x01];
     let io_i = ensure_pure_io_bufs(slot);
-    guard io_i >= 0 &&
-        frame_handshake_msg_4k(rfc::TLS_HS_SERVER_HELLO, hrr_pay[..], hrr_msg) &&
-        pure_append_plaintext_hs(g_pure_tls_io_pool[io_i].wire_out, hrr_msg[..], 0x03) &&
-        g_pure_tls_io_pool[io_i].wire_out.try_append(ccs[..]) else {
+    guard io_i >= 0 && io_i < g_pure_tls_io_pool.len else { return tls::TlsBackendStatus.Error; }
+    let io .= g_pure_tls_io_pool[io_i];
+    guard pure_append_plaintext_hs(io.wire_out, hrr_msg[..], 0x03) &&
+        io.wire_out.try_append(ccs[..]) else {
         return tls::TlsBackendStatus.Error;
     }
     var ks_hrr, ok_kshr = ks_init(ch_choice.cipher_suite);
@@ -875,15 +877,18 @@ fn pure_server_emit_sh_and_flight(
         sh_pay, slot.psk_resumed, slot.cipher_suite, slot.selected_psk_id,
     );
     var sh_msg: u8[..2048] = [];
+    guard frame_handshake_msg_4k(rfc::TLS_HS_SERVER_HELLO, sh_pay[..], sh_msg) else {
+        return tls::TlsBackendStatus.Error;
+    }
     let io_i = ensure_pure_io_bufs(slot);
-    guard io_i >= 0 &&
-        frame_handshake_msg_4k(rfc::TLS_HS_SERVER_HELLO, sh_pay[..], sh_msg) &&
-        pure_append_plaintext_hs(g_pure_tls_io_pool[io_i].wire_out, sh_msg[..], 0x03) else {
+    guard io_i >= 0 && io_i < g_pure_tls_io_pool.len else { return tls::TlsBackendStatus.Error; }
+    let io .= g_pure_tls_io_pool[io_i];
+    guard pure_append_plaintext_hs(io.wire_out, sh_msg[..], 0x03) else {
         return tls::TlsBackendStatus.Error;
     }
     if !slot.hrr_sent {
         let ccs: u8[6] = [rfc::TLS_CONTENT_CHANGE_CIPHER_SPEC, 0x03, 0x03, 0x00, 0x01, 0x01];
-        guard g_pure_tls_io_pool[io_i].wire_out.try_append(ccs[..]) else { return tls::TlsBackendStatus.Error; }
+        guard io.wire_out.try_append(ccs[..]) else { return tls::TlsBackendStatus.Error; }
     }
     let sh_hid = if slot.cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384 {
         HASH_SHA384
@@ -916,7 +921,8 @@ inline fn pure_server_resolve_req_sig(slot: const PureTlsSlot&, hs: const PureTl
     }
     let ext_i = hs.ext_idx as i64;
     guard ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len else { return 0; }
-    return detect_cert_sig_scheme(g_pure_tls_hs_ext_pool[ext_i].cert_der[..]);
+    let ext .= g_pure_tls_hs_ext_pool[ext_i];
+    return detect_cert_sig_scheme(ext.cert_der[..]);
 }
 
 fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBackendStatus {
@@ -1017,7 +1023,8 @@ fn pure_server_step_client_cv(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::Tl
         ext.peer_cert_body[..], ext.hs_msg_body[..], h_to_cert[..], ext.client_cfg.trust_store, now_unix,
     );
     let pc_i = if ok_cli { alloc_pure_peer_cert_slot(slot) } else { -1 };
-    let ok_leaf = ok_cli && pc_i >= 0 && extract_leaf_cert_der(ext.peer_cert_body[..], g_pure_peer_cert_pool[pc_i].der);
+    let ok_leaf = ok_cli && pc_i >= 0 && pc_i < g_pure_peer_cert_pool.len &&
+        extract_leaf_cert_der(ext.peer_cert_body[..], g_pure_peer_cert_pool[pc_i].der);
     ext.peer_cert_body.clear();
     guard ok_cli && ok_leaf else {
         release_pure_peer_cert(slot);
@@ -1032,12 +1039,16 @@ fn pure_server_step_fin(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBa
     var msg_t:    u8       = 0;
     var fin_body: u8[..64] = [];
     let ext_i = hs.ext_idx as i64;
-    let use_ext = ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len;
-    let st = if use_ext {
-        pure_next_encrypted_hs_msg_buf(slot, g_pure_tls_hs_ext_pool[ext_i].hs_plain, msg_t, fin_body, 64)
+    var plain_len: i64 = 0;
+    var st = tls::TlsBackendStatus.Ok;
+    if ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len {
+        let ext .= g_pure_tls_hs_ext_pool[ext_i];
+        st = pure_next_encrypted_hs_msg_buf(slot, ext.hs_plain, msg_t, fin_body, 64);
+        plain_len = ext.hs_plain.len;
     } else {
-        pure_next_encrypted_hs_msg_buf(slot, hs.hs_plain_small, msg_t, fin_body, 64)
-    };
+        st = pure_next_encrypted_hs_msg_buf(slot, hs.hs_plain_small, msg_t, fin_body, 64);
+        plain_len = hs.hs_plain_small.len;
+    }
     guard st == tls::TlsBackendStatus.Ok else { return st; }
 
     let hlen = slot.ks.hash_len as i64;
@@ -1045,8 +1056,7 @@ fn pure_server_step_fin(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBa
         return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
     }
     // RFC 8446 Section 5.1: Record Layer - No handshake bytes may cross the Finished key-change epoch.
-    let plain_len = if use_ext { g_pure_tls_hs_ext_pool[ext_i].hs_plain.len } else { hs.hs_plain_small.len };
-    guard fin_body.len == hlen && slot.hs_plain_pos == plain_len else {
+    guard hlen > 0 && hlen <= 48 && fin_body.len == hlen && slot.hs_plain_pos == plain_len else {
         return pure_fail_with_alert(slot, tls::Alert.DecryptError, tls::TlsBackendStatus.HandshakeError);
     }
     var h_before_fin: u8[..48] = [];
@@ -1055,10 +1065,10 @@ fn pure_server_step_fin(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBa
     defer core::secure_zeroize_48(exp_fin);
     guard ks_compute_finished_verify_data(
         slot.ks.hash_id, slot.ks.hash_len, slot.ks.client_hs_traffic[..hlen], h_before_fin[..], exp_fin[..hlen],
-    ) && core::ct_eq_bytes(exp_fin[..hlen], fin_body[..hlen]) else {
+    ) && core::ct_eq_bytes(exp_fin[..hlen], fin_body[..]) else {
         return pure_fail_with_alert(slot, tls::Alert.DecryptError, tls::TlsBackendStatus.HandshakeError);
     }
-    transcript_update_msg_for_hash(slot.transcript, slot.ks.hash_id, msg_t, fin_body[..hlen]);
+    transcript_update_msg_for_hash(slot.transcript, slot.ks.hash_id, msg_t, fin_body[..]);
     var h_cli: u8[..48] = [];
     transcript_current_hash(slot.transcript, slot.ks.hash_id, h_cli);
     let _ = ks_advance_to_resumption(slot.ks, h_cli[..]);
@@ -1171,7 +1181,7 @@ fn pure_init_server_credentials(
         return tls::TlsBackendStatus.Ok;
     }
     let ext_i = ensure_pure_hs_ext(hs);
-    guard ext_i >= 0 else { return tls::TlsBackendStatus.Error; }
+    guard ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len else { return tls::TlsBackendStatus.Error; }
     let ext .= g_pure_tls_hs_ext_pool[ext_i];
     if cfg.cert_der.len > 0 {
         guard ext.cert_der.try_set(cfg.cert_der[..]) else {
@@ -1213,7 +1223,7 @@ fn pure_init_client_credentials(
         return tls::TlsBackendStatus.Unavailable;
     }
     let ext_i = ensure_pure_hs_ext(hs);
-    guard ext_i >= 0 else { return tls::TlsBackendStatus.Error; }
+    guard ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len else { return tls::TlsBackendStatus.Error; }
     let ext .= g_pure_tls_hs_ext_pool[ext_i];
     ext.client_cfg_set = true;
     ext.client_cfg.insecure_skip_verify = cfg.insecure_skip_verify;
@@ -1251,8 +1261,11 @@ fn open_pure_endpoint(cfg: const tls::TlsBackendConfig&, is_server: bool) -> tls
         return tls::TlsEndpoint { .. }, tls::TlsBackendStatus.HandshakeError;
     }
     let idx, gen = alloc_pure_tls_slot();
-    guard idx >= 0 else { return tls::TlsEndpoint { .. }, tls::TlsBackendStatus.Error; }
-    let slot .= g_pure_tls_slots[idx as i64];
+    let idx_i = idx as i64;
+    guard idx_i >= 0 && idx_i < g_pure_tls_slots.len else {
+        return tls::TlsEndpoint { .. }, tls::TlsBackendStatus.Error;
+    }
+    let slot .= g_pure_tls_slots[idx_i];
     slot.is_server = is_server;
     slot.defer_sni_credentials = is_server && cfg.defer_sni_credentials;
     slot.enable_pq_hybrid = cfg.enable_pq_hybrid;

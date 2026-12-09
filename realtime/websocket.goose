@@ -43,7 +43,11 @@ fn unmask_websocket_shifted(frame: u8[:], header_len: i64, payload_len: i64, mas
         i += 8;
     }
     while i < payload_len {
-        frame[i] = frame[header_len + i] ^ mask_key[i & 3];
+        let src_i = header_len + i;
+        let mk_i = i & 3;
+        guard i >= 0 && i < frame.len && src_i >= 0 && src_i < frame.len else { break; }
+        guard mk_i >= 0 && mk_i < mask_key.len else { break; }
+        frame[i] = frame[src_i] ^ mask_key[mk_i];
         i += 1;
     }
     return frame[..payload_len];
@@ -101,7 +105,9 @@ fn apply_mask_in_place(data: u8[:], mask_key: const u8[4]&) {
 
     // Scalar byte-by-byte tail (0..3 bytes)
     while i < n {
-        data[i] = data[i] ^ mask_key[i & 3];
+        let mk_i = i & 3;
+        guard i >= 0 && i < data.len && mk_i >= 0 && mk_i < mask_key.len else { break; }
+        data[i] = data[i] ^ mask_key[mk_i];
         i += 1;
     }
 }
@@ -142,8 +148,8 @@ fn parse_ws_frame_header(src: const u8[:]) -> WsFrameHeader, bool {
         guard fin && raw_len <= rfc::WS_MAX_CONTROL_LEN else { return hdr, false; }
     }
 
-    var offset:      i64 = 2;
-    var payload_len: u64 = 0;
+    var offset: i64 = 2;
+    var payload_len = 0 as u64;
 
     if raw_len <= rfc::WS_MAX_CONTROL_LEN {
         payload_len = raw_len;
@@ -155,13 +161,16 @@ fn parse_ws_frame_header(src: const u8[:]) -> WsFrameHeader, bool {
         offset = core::add_sat_i64(offset, 2);
     } else {
         // raw_len == 127
-        guard src.len >= core::add_sat_i64(offset, 8) else { return hdr, false; }
+        let off_i = offset;
+        guard off_i >= 0 && off_i < src.len && src.len >= core::add_sat_i64(off_i, 8) else {
+            return hdr, false;
+        }
         // High bit must be 0 per RFC 6455 Section 5.2
-        guard (src[offset] & rfc::WS_FIN_BIT) == 0 else { return hdr, false; }
-        payload_len = core::read_be_u64(src, offset);
+        guard (src[off_i] & rfc::WS_FIN_BIT) == 0 else { return hdr, false; }
+        payload_len = core::read_be_u64(src, off_i);
         // Minimal encoding check (must be > 65535)
         guard payload_len > 65535 else { return hdr, false; }
-        offset = core::add_sat_i64(offset, 8);
+        offset = core::add_sat_i64(off_i, 8);
     }
 
     if rfc::is_ws_control_opcode(opcode) {
@@ -170,14 +179,18 @@ fn parse_ws_frame_header(src: const u8[:]) -> WsFrameHeader, bool {
 
     var mask_key: u8[4] = [0; 4];
     if masked {
-        guard src.len >= core::add_sat_i64(offset, 4) else { return hdr, false; }
-        mask_key = [
-            src[offset],
-            src[core::add_sat_i64(offset, 1)],
-            src[core::add_sat_i64(offset, 2)],
-            src[core::add_sat_i64(offset, 3)],
-        ];
-        offset = core::add_sat_i64(offset, 4);
+        let o0 = offset;
+        let o1 = core::add_sat_i64(o0, 1);
+        let o2 = core::add_sat_i64(o0, 2);
+        let o3 = core::add_sat_i64(o0, 3);
+        let o_end = core::add_sat_i64(o0, 4);
+        guard o0 >= 0 && o0 < src.len && o1 >= 0 && o1 < src.len &&
+              o2 >= 0 && o2 < src.len && o3 >= 0 && o3 < src.len &&
+              o_end <= src.len else {
+            return hdr, false;
+        }
+        mask_key = [src[o0], src[o1], src[o2], src[o3]];
+        offset = o_end;
     }
 
     hdr.fin = fin;
@@ -217,12 +230,14 @@ fn encode_close_payload<B>(out: B&, status_code: u16, reason: const u8[:]) {
     guard rfc::is_valid_ws_close_code(status_code) else { return; }
     // RFC 6455 §5.5 & §5.5.1 / uWS #1407: Control frame payload must NOT exceed 125 bytes.
     // Close payload contains 2-byte status code, so reason is clamped to at most 123 bytes.
-    var eff_len = min(reason.len, 123);
-    if reason.len > 123 {
-        while eff_len > 0 && (reason[eff_len] & 0xC0) == 0x80 {
-            eff_len = core::sub_sat_i64(eff_len, 1);
+    let r_len = reason.len;
+    var eff_len = min(r_len, 123);
+    if r_len > 123 {
+        while eff_len > 0 && eff_len < r_len && (reason[eff_len] & 0xC0) == 0x80 {
+            eff_len -= 1;
         }
     }
+    guard eff_len <= r_len else { return; }
     let reason_slice = reason[..eff_len];
     guard reason_slice.len == 0 || reason_slice.validate_utf8() else { return; }
 
@@ -449,13 +464,16 @@ fn new_ws_pending_upgrade(
         ..
     };
     let k_len = min(client_key.len, p.client_key.cap);
+    guard k_len >= 0 && k_len <= client_key.len else { return p; }
     p.client_key.append(client_key[..k_len]);
     if subprotocol.len > 0 {
         let s_len = min(subprotocol.len, p.subprotocol.cap);
+        guard s_len >= 0 && s_len <= subprotocol.len else { return p; }
         p.subprotocol.append(subprotocol[..s_len]);
     }
     if extensions.len > 0 {
         let e_len = min(extensions.len, p.extensions.cap);
+        guard e_len >= 0 && e_len <= extensions.len else { return p; }
         p.extensions.append(extensions[..e_len]);
     }
     return p;
@@ -902,19 +920,20 @@ fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
             net::tcp_close(conn_fd);
             return;
         }
-        let max_pay_i64 = min(ws.max_payload_length, 0x7FFFFFFFFFFFFFFF) as i64;
-        let max_wire_cap = if max_pay_i64 > 0 {
-            min(realtime_internal::ws_buf_cap(in_buf), core::add_sat_i64(max_pay_i64, 65536))
-        } else {
-            realtime_internal::ws_buf_cap(in_buf)
-        };
-        guard core::add_sat_i64(in_buf.len, recvd) <= max_wire_cap else {
+        let buf_cap = realtime_internal::ws_buf_cap(in_buf);
+        let max_pay_i64 = min(ws.max_payload_length, 0x7FFFFFFF) as i64;
+        let max_wire_cap = if max_pay_i64 > 0 { min(buf_cap, max_pay_i64 + 65536) } else { buf_cap };
+        guard in_buf.len <= max_wire_cap && recvd <= max_wire_cap - in_buf.len else {
             close_reply.clear();
             close(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "frame exceeds wire buffer capacity", close_reply);
             if close_reply.len > 0 {
                 let _ = net::tcp_send(conn_fd, close_reply[..]);
             }
             realtime_internal::ws_drain_and_close(conn_fd);
+            return;
+        }
+        guard recvd > 0 && recvd <= chunk_buf.len else {
+            net::tcp_close(conn_fd);
             return;
         }
         in_buf.append(chunk_buf[..recvd]);

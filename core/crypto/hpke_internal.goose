@@ -184,7 +184,7 @@ inline fn hpke_compute_nonce(ctx: const HpkeContext&) -> u8[12] {
     var seq_bytes: u8[8] = [0; 8];
     write_be_u64_at(seq_bytes[..], 0, ctx.seq);
     for i in 8 {
-        nonce[add_sat_i64(4, i)] ^= seq_bytes[i];
+        nonce[4 + i] ^= seq_bytes[i];
     }
     return nonce;
 }
@@ -204,21 +204,20 @@ fn hpke_dispatch_seal<B>(
     }
     let ct_start = out.len;
     out.resize(add_sat_i64(ct_start, pt.len), 0);
+    guard ct_start >= 0 && ct_start <= out.len else {
+        out.resize(ct_start);
+        return false;
+    }
+    let ct_dst = out[ct_start..];
     var tag: u8[16] = [0; 16];
     var ok = false;
-    if aead_id == HPKE_AEAD_AES_128_GCM {
-        var key16: u8[16] = [0; 16];
-        defer secure_zeroize_16(key16);
-        ct_copy_bytes(key16[..], key[..16]);
-        let t, _, s = aes128_gcm_seal(key16, nonce, pt, aad, out[ct_start..]);
+    if aead_id == HPKE_AEAD_CHACHA20_POLY1305 {
+        let t, _, s = chacha20_poly1305_seal(key, nonce, pt, aad, ct_dst);
         tag = t;
         ok = s;
-    } else if aead_id == HPKE_AEAD_AES_256_GCM {
-        let t, _, s = aes256_gcm_seal(key, nonce, pt, aad, out[ct_start..]);
-        tag = t;
-        ok = s;
-    } else if aead_id == HPKE_AEAD_CHACHA20_POLY1305 {
-        let t, _, s = chacha20_poly1305_seal(key, nonce, pt, aad, out[ct_start..]);
+    } else {
+        let gcm_key = if aead_id == HPKE_AEAD_AES_128_GCM { key[..16] } else { key[..] };
+        let t, _, s = aes_gcm_seal_pure(gcm_key, nonce, pt, aad, ct_dst);
         tag = t;
         ok = s;
     }
@@ -239,14 +238,9 @@ inline fn hpke_dispatch_open<B>(
     tag:     const u8[16]&,
     out:     B&,
 ) -> bool {
-    if aead_id == HPKE_AEAD_AES_128_GCM {
-        var key16: u8[16] = [0; 16];
-        defer secure_zeroize_16(key16);
-        ct_copy_bytes(key16[..], key[..16]);
-        return aes128_gcm_open(key16, nonce, ct, aad, tag, out);
-    }
-    if aead_id == HPKE_AEAD_AES_256_GCM {
-        return aes256_gcm_open(key, nonce, ct, aad, tag, out);
+    if aead_id == HPKE_AEAD_AES_128_GCM || aead_id == HPKE_AEAD_AES_256_GCM {
+        let gcm_key = if aead_id == HPKE_AEAD_AES_128_GCM { key[..16] } else { key[..] };
+        return aes_gcm_open_buf(gcm_key, nonce, ct, aad, tag, out);
     }
     if aead_id == HPKE_AEAD_CHACHA20_POLY1305 {
         return chacha20_poly1305_open(key, nonce, ct, aad, tag, out);

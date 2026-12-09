@@ -72,28 +72,30 @@ fn rotate_left_in_place(buf: u8[:], amount: i64) {
 //   rb.head = 4090, rb.tail = 2, rb.count = 8
 //   post: rb.head = 0, rb.tail = 8, rb.count = 8
 fn realign_ring(rb: RingBuffer&) {
-    if rb.count <= 0 {
+    let count = min(rb.count, 4096);
+    if count <= 0 {
+        clear(rb);
+        return;
+    }
+    let head = rb.head;
+    guard head > 0 && head < 4096 else {
         rb.head = 0;
-        rb.tail = 0;
-        rb.count = 0;
+        rb.tail = count & 4095;
+        rb.count = count;
         return;
     }
-    guard rb.head > 0 else {
-        rb.tail = rb.count & 4095;
-        return;
-    }
-    if core::add_sat_i64(rb.head, rb.count) <= rb.storage.len {
-        for i in rb.count {
-            let src_idx = core::add_sat_i64(rb.head, i);
-            rb.storage[i] = rb.storage[src_idx];
-        }
+    let end = head + count;
+    if end >= head && end <= rb.storage.len && count <= rb.storage.len {
+        rb.storage[..count].move_from(rb.storage[head..end]);
         rb.head = 0;
-        rb.tail = rb.count;
+        rb.tail = count;
+        rb.count = count;
         return;
     }
-    rotate_left_in_place(rb.storage[..], rb.head);
+    rotate_left_in_place(rb.storage[..], head);
     rb.head = 0;
-    rb.tail = rb.count & 4095;
+    rb.tail = count & 4095;
+    rb.count = count;
 }
 
 // Writes bytes into the ring buffer up to available space.
@@ -101,20 +103,19 @@ fn realign_ring(rb: RingBuffer&) {
 // Returns (bytes_written, IoError).
 fn write(rb: RingBuffer&, src: const u8[:]) -> i64, IoError {
     guard src.len > 0 else { return 0, IoError.None; }
-    let avail = available(rb);
-    if avail == 0 {
-        return 0, IoError.BufferFull;
-    }
+    let avail = min(max(4096 - rb.count, 0), 4096);
+    guard avail > 0 else { return 0, IoError.BufferFull; }
     let to_write = min(src.len, avail);
-    let first_chunk = min(core::sub_sat_i64(4096, rb.tail), to_write);
-    for i in first_chunk {
-        let dst_idx = core::add_sat_i64(rb.tail, i);
-        rb.storage[dst_idx] = src[i];
+    let tail = rb.tail;
+    guard tail >= 0 && tail < 4096 else { return 0, IoError.InvalidArgument; }
+    let first_chunk = min(4096 - tail, to_write);
+    let first_end = tail + first_chunk;
+    if first_chunk > 0 && first_end >= tail && first_end <= 4096 {
+        rb.storage[tail..first_end].copy_from(src[..first_chunk]);
     }
-    let second_chunk = core::sub_sat_i64(to_write, first_chunk);
-    for i in second_chunk {
-        let src_idx = core::add_sat_i64(first_chunk, i);
-        rb.storage[i] = src[src_idx];
+    let second_chunk = to_write - first_chunk;
+    if second_chunk > 0 && second_chunk <= 4096 && first_chunk >= 0 && first_chunk <= to_write && to_write <= src.len {
+        rb.storage[..second_chunk].copy_from(src[first_chunk..to_write]);
     }
     let _ = commit_written(rb, to_write);
     return to_write, if to_write < src.len { IoError.ShortWrite } else { IoError.None };
@@ -138,16 +139,13 @@ fn peek(rb: const RingBuffer&, dst: u8[:]) -> i64 {
     guard dst.len > 0 && !is_empty(rb) else { return 0; }
     let s1, s2 = read_slices(rb);
     let first_chunk = min(s1.len, dst.len);
-    for i in first_chunk {
-        dst[i] = s1[i];
+    dst[..first_chunk].copy_from(s1[..first_chunk]);
+    let second_chunk = min(s2.len, dst.len - first_chunk);
+    let end = first_chunk + second_chunk;
+    if second_chunk > 0 && end >= first_chunk && end <= dst.len {
+        dst[first_chunk..end].copy_from(s2[..second_chunk]);
     }
-    let rem = core::sub_sat_i64(dst.len, first_chunk);
-    let second_chunk = min(s2.len, rem);
-    for i in second_chunk {
-        let dst_idx = core::add_sat_i64(first_chunk, i);
-        dst[dst_idx] = s2[i];
-    }
-    return core::add_sat_i64(first_chunk, second_chunk);
+    return end;
 }
 
 // Discards n bytes from the front of the ring buffer.
@@ -168,37 +166,37 @@ fn discard(rb: RingBuffer&, n: i64) -> i64 {
 // When wrapped around the buffer boundary, returns (head_to_end, start_to_tail).
 // When contiguous (no wrap), returns (head_to_tail, "").
 fn read_slices(rb: const RingBuffer&) -> const u8[:], const u8[:] {
-    guard rb.count > 0 else { return "", ""; }
-    let end_pos = core::add_sat_i64(rb.head, rb.count);
-    if end_pos <= 4096 {
-        return rb.storage[rb.head..end_pos], "";
+    let count = min(rb.count, 4096);
+    let head = rb.head;
+    guard count > 0 && head >= 0 && head < 4096 else { return "", ""; }
+    let end = head + count;
+    if end >= head && end <= 4096 {
+        return rb.storage[head..end], "";
     }
-    let first_len = core::sub_sat_i64(4096, rb.head);
-    let second_len = core::sub_sat_i64(rb.count, first_len);
-    return rb.storage[rb.head..4096], rb.storage[..second_len];
+    let second_len = end - 4096;
+    guard second_len >= 0 && second_len <= 4096 else { return rb.storage[head..4096], ""; }
+    return rb.storage[head..4096], rb.storage[..second_len];
 }
 
 // Yields writable slice spans for zero-copy socket / transport receiving.
 // Returns (first_span, second_span) representing available tail and wrapped capacity.
 fn write_slices(rb: RingBuffer&) -> u8[:], u8[:] {
-    let avail = available(rb);
+    let avail = min(max(4096 - rb.count, 0), 4096);
     guard avail > 0 else { return rb.storage[..0], rb.storage[..0]; }
-    if rb.tail >= rb.head && rb.count > 0 {
-        let first_len = core::sub_sat_i64(4096, rb.tail);
-        let second_len = core::sub_sat_i64(avail, first_len);
-        if second_len > 0 {
-            return rb.storage[rb.tail..4096], rb.storage[..second_len];
-        }
-        let end_pos = core::add_sat_i64(rb.tail, avail);
-        return rb.storage[rb.tail..end_pos], rb.storage[..0];
-    }
-    if rb.count == 0 {
+    if rb.count <= 0 {
         rb.head = 0;
         rb.tail = 0;
         return rb.storage[..4096], rb.storage[..0];
     }
-    let end_pos = core::add_sat_i64(rb.tail, avail);
-    return rb.storage[rb.tail..end_pos], rb.storage[..0];
+    let tail = rb.tail;
+    guard tail >= 0 && tail < 4096 else { return rb.storage[..0], rb.storage[..0]; }
+    let end = tail + avail;
+    if end >= tail && end <= 4096 {
+        return rb.storage[tail..end], rb.storage[..0];
+    }
+    let second_len = end - 4096;
+    guard second_len >= 0 && second_len <= 4096 else { return rb.storage[tail..4096], rb.storage[..0]; }
+    return rb.storage[tail..4096], rb.storage[..second_len];
 }
 
 // Commits n bytes written into the ring buffer via zero-copy write spans.

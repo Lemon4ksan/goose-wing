@@ -134,7 +134,7 @@ inline fn filter_profile_ciphers(ciphers: u16[..32]&) -> bool {
         let is_g = rfc::is_grease_u16(c);
         guard is_g || is_allowed_tls_cipher(c) else { continue; }
         if !filtered.contains(c) && filtered.try_push(c) && !is_g {
-            real_count = core::add_sat_i64(real_count, 1);
+            real_count += 1;
         }
     }
     ciphers = filtered;
@@ -149,7 +149,7 @@ inline fn filter_profile_versions(versions: u16[..8]&) -> bool {
         let is_g = rfc::is_grease_u16(v);
         guard is_g || v == 0x0304 || v == 0x0303 else { continue; }
         if !filtered.contains(v) && filtered.try_push(v) && !is_g {
-            real_count = core::add_sat_i64(real_count, 1);
+            real_count += 1;
         }
     }
     versions = filtered;

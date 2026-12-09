@@ -42,6 +42,9 @@ fn parse_connect_get_query(
     let rem = if query.len > 0 && query[0] == '?' { query[1..] } else { query };
     let scan_st = grpc_internal::scan_connect_query_pairs(rem, tmp_params, msg_start, msg_end);
     guard scan_st == StatusCode.Ok else { return scan_st; }
+    guard msg_start >= 0 && msg_start <= msg_end && msg_end <= rem.len else {
+        return StatusCode.Unknown;
+    }
     var decoded_payload: u8[>..] = [];
     let pay_st = grpc_internal::decode_connect_get_payload(rem[msg_start..msg_end], tmp_params, decoded_payload);
     if pay_st == StatusCode.Ok {

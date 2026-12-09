@@ -108,15 +108,13 @@ inline fn consume_retry_budget<Inner>(svc: RetryService<Inner>&) -> bool {
 fn exchange<Inner, Req, Res>(svc: RetryService<Inner>&, req: const Req&, res: Res&) -> StageVerdict {
     let max_tries = max(svc.config.max_attempts, 1) as i64;
     var last_verdict: StageVerdict = StageVerdict.Abort { err_code: SERVICE_ERR_EXCHANGE_ABORTED };
-    var attempt:      i64          = 0;
-    while attempt < max_tries {
-        attempt = core::add_sat_i64(attempt, 1);
+    for attempt in max_tries {
         last_verdict = svc.inner.exchange(req, res);
         if last_verdict == StageVerdict.Continue {
             replenish_retry_budget(svc.config);
             return last_verdict;
         }
-        guard attempt < max_tries else { return last_verdict; }
+        guard attempt + 1 < max_tries else { return last_verdict; }
         guard is_transient_service_verdict(last_verdict) && req.is_retryable_request() else {
             return last_verdict;
         }

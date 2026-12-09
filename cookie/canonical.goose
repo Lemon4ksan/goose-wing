@@ -66,16 +66,7 @@ struct CanonicalCookie {
 // 4096 bytes and contain no prohibited octets or control characters (RFC 6265 Section 4.1.1).
 fn new_canonical_cookie(name: const u8[:], val: const u8[:]) -> CanonicalCookie {
     var new_cookie = CanonicalCookie { .. };
-    guard core::add_sat_i64(name.len, val.len) <= cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN else {
-        return new_cookie;
-    }
-    guard cookie_internal::is_valid_cookie_name(name)
-        && cookie_internal::is_valid_cookie_val(val) else {
-        return new_cookie;
-    }
-    if name.len == 0 && val.contains_byte('=') {
-        return new_cookie;
-    }
+    guard cookie_internal::is_valid_cookie_pair(name, val) else { return new_cookie; }
     var committed = false;
     defer if !committed {
         new_cookie.name.clear();
@@ -146,11 +137,7 @@ fn wing_cookie_internal::set_normalized_domain(
 
 // Replaces the cookie value in-place and returns cookie_ref for chaining.
 fn with_value(cookie_ref: CanonicalCookie&, val: const u8[:]) -> CanonicalCookie& {
-    guard core::add_sat_i64(cookie_ref.name.len, val.len) <= cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN
-        && cookie_internal::is_valid_cookie_val(val) else {
-        return cookie_ref;
-    }
-    if cookie_ref.name.len == 0 && val.contains_byte('=') {
+    guard cookie_internal::is_valid_cookie_pair(cookie_ref.name[..], val) else {
         return cookie_ref;
     }
     let _ = cookie_ref.value.try_set(val);
@@ -159,8 +146,7 @@ fn with_value(cookie_ref: CanonicalCookie&, val: const u8[:]) -> CanonicalCookie
 
 // Sets the Domain attribute in-place, stripping any leading dot (RFC 6265 Section 5.2.3).
 fn with_domain(cookie_ref: CanonicalCookie&, domain_val: const u8[:], host_only: bool = false) -> CanonicalCookie& {
-    let has_lead_dot = domain_val.len > 0 && domain_val[0] == '.';
-    let clean_domain = if has_lead_dot { domain_val[1..] } else { domain_val };
+    let clean_domain, has_lead_dot = domain_val.strip_prefix(".");
     let is_host = if has_lead_dot { false } else { host_only };
     if cookie_internal::set_normalized_domain(cookie_ref, clean_domain, is_host) {
         cookie_ref.has_domain_attr = true;
@@ -170,7 +156,7 @@ fn with_domain(cookie_ref: CanonicalCookie&, domain_val: const u8[:], host_only:
 
 // Configures the cookie as host-only for host_val (RFC 6265 Section 5.3).
 fn with_host(cookie_ref: CanonicalCookie&, host_val: const u8[:]) -> CanonicalCookie& {
-    let clean = if host_val.len > 0 && host_val[0] == '.' { host_val[1..] } else { host_val };
+    let clean, _ = host_val.strip_prefix(".");
     let _ = cookie_internal::set_normalized_domain(cookie_ref, clean, true);
     return cookie_ref;
 }
@@ -298,26 +284,13 @@ inline fn wing_cookie_internal::is_serializable_cookie(cookie_val: const cookie:
     return true;
 }
 
-inline fn wing_cookie_internal::try_format_bool_flags<B>(
-    cookie_val: const cookie::CanonicalCookie&,
-    out:        B&,
-) -> bool {
-    if cookie_val.secure {
-        guard out.try_append("; Secure") else { return false; }
-    }
-    if cookie_val.httponly {
-        guard out.try_append("; HttpOnly") else { return false; }
-    }
-    if cookie_val.partitioned {
-        guard out.try_append("; Partitioned") else { return false; }
-    }
-    return true;
+inline fn wing_cookie_internal::try_format_bool_flags<B>(cookie_val: const cookie::CanonicalCookie&, out: B&) -> bool {
+    return (!cookie_val.secure || out.try_append("; Secure"))
+        && (!cookie_val.httponly || out.try_append("; HttpOnly"))
+        && (!cookie_val.partitioned || out.try_append("; Partitioned"));
 }
 
-inline fn wing_cookie_internal::try_format_enum_attrs<B>(
-    cookie_val: const cookie::CanonicalCookie&,
-    out:        B&,
-) -> bool {
+inline fn wing_cookie_internal::try_format_enum_attrs<B>(cookie_val: const cookie::CanonicalCookie&, out: B&) -> bool {
     if cookie_val.same_site != cookie::SameSite.Default &&
         cookie_val.same_site != cookie::SameSite.Unknown {
         guard out.try_append("; SameSite=") &&
@@ -368,9 +341,7 @@ fn wing_cookie_internal::try_format_cookie<B>(cookie_val: const cookie::Canonica
 
 // Serializes cookie into a Set-Cookie header string.
 fn format<B>(cookie_val: const CanonicalCookie&, out: B&) {
-    if !cookie_internal::try_format_cookie(cookie_val, out) {
-        return;
-    }
+    let _ = cookie_internal::try_format_cookie(cookie_val, out);
 }
 
 // Converts `c` into a removal cookie in-place (clears value, marks persistent, and sets expires_utc = 0)
@@ -391,95 +362,106 @@ struct ServerCookieDeltaJar {
     states:  u8[..64]              = [],
 }
 
-fn wing_cookie_internal::find_delta_cookie_idx(
-    jar:  const cookie::ServerCookieDeltaJar&,
-    name: const u8[:],
-) -> i64, bool {
+fn wing_cookie_internal::find_delta_cookie_idx(jar: const cookie::ServerCookieDeltaJar&, name: const u8[:]) -> i64 {
     for &c, idx in jar.cookies {
-        if c.name[..] == name {
-            return idx, true;
-        }
+        if c.name[..] == name { return idx; }
     }
-    return 0, false;
+    return -1;
+}
+
+fn wing_cookie_internal::set_delta_cookie(
+    jar:   cookie::ServerCookieDeltaJar&,
+    c:     cookie::CanonicalCookie,
+    state: u8,
+) -> bool {
+    let idx = cookie_internal::find_delta_cookie_idx(jar, c.name[..]);
+    if idx >= 0 && idx < jar.cookies.len && idx < jar.states.len {
+        jar.cookies[idx] = c;
+        if idx < jar.states.len { jar.states[idx] = state; }
+        return true;
+    }
+    let saved_cookies = jar.cookies.len;
+    let saved_states = jar.states.len;
+    var committed = false;
+    defer if !committed {
+        jar.cookies.resize(saved_cookies);
+        jar.states.resize(saved_states);
+    };
+    guard jar.cookies.try_push(c) && jar.states.try_push(state) else { return false; }
+    committed = true;
+    return true;
 }
 
 // Records a cookie parsed from an incoming HTTP `Cookie` request header without marking it as a response delta.
 fn add_original(jar: ServerCookieDeltaJar&, c: CanonicalCookie) -> bool {
-    let idx, found = cookie_internal::find_delta_cookie_idx(jar, c.name[..]);
-    if found {
-        jar.cookies[idx] = c;
-        jar.states[idx] = cookie_internal::COOKIE_DELTA_ORIGINAL;
-        return true;
-    }
-    let saved_len = jar.cookies.len;
-    var committed = false;
-    defer if !committed {
-        jar.cookies.resize(saved_len);
-        jar.states.resize(saved_len);
-    };
-    guard jar.cookies.try_push(c)
-        && jar.states.try_push(cookie_internal::COOKIE_DELTA_ORIGINAL) else { return false; }
-    committed = true;
-    return true;
+    return cookie_internal::set_delta_cookie(jar, c, cookie_internal::COOKIE_DELTA_ORIGINAL);
 }
 
 // Adds or updates a cookie in the server jar and marks it for emission in `Set-Cookie` response deltas.
 fn add(jar: ServerCookieDeltaJar&, c: CanonicalCookie) -> bool {
-    let idx, found = cookie_internal::find_delta_cookie_idx(jar, c.name[..]);
-    if found {
-        jar.cookies[idx] = c;
-        jar.states[idx] = cookie_internal::COOKIE_DELTA_ADDED;
-        return true;
+    return cookie_internal::set_delta_cookie(jar, c, cookie_internal::COOKIE_DELTA_ADDED);
+}
+
+fn wing_cookie_internal::make_delta_removal_cookie(
+    existing: const cookie::CanonicalCookie&,
+    incoming: cookie::CanonicalCookie,
+) -> cookie::CanonicalCookie {
+    var rem = incoming;
+    if !incoming.has_domain_attr && incoming.domain.len == 0 && existing.domain.len > 0 {
+        let _ = rem.domain.try_set(existing.domain[..]);
+        rem.host_only = existing.host_only;
+        rem.has_domain_attr = existing.has_domain_attr;
     }
-    let saved_len = jar.cookies.len;
-    var committed = false;
-    defer if !committed {
-        jar.cookies.resize(saved_len);
-        jar.states.resize(saved_len);
-    };
-    guard jar.cookies.try_push(c)
-        && jar.states.try_push(cookie_internal::COOKIE_DELTA_ADDED) else { return false; }
-    committed = true;
-    return true;
+    if !incoming.has_path_attr && existing.path.len > 0 {
+        let _ = rem.path.try_set(existing.path[..]);
+        rem.has_path_attr = existing.has_path_attr;
+    }
+    rem.secure = existing.secure || incoming.secure;
+    rem.partitioned = existing.partitioned || incoming.partitioned;
+    if rem.partitioned && rem.partition_key.len == 0 && existing.partition_key.len > 0 {
+        let _ = rem.partition_key.try_set(existing.partition_key[..]);
+    }
+    cookie_internal::make_removal(rem);
+    return rem;
 }
 
 // Removes a cookie from the server jar. If the cookie was present in `original` cookies, converts it into
 // a removal cookie (`Max-Age=0`) in the response delta; otherwise deletes it from the jar.
 fn remove(jar: ServerCookieDeltaJar&, c: CanonicalCookie) -> bool {
-    let idx, found = cookie_internal::find_delta_cookie_idx(jar, c.name[..]);
-    guard found else { return false; }
+    let idx = cookie_internal::find_delta_cookie_idx(jar, c.name[..]);
+    guard idx >= 0 && idx < jar.cookies.len && idx < jar.states.len else { return false; }
     let cur_state = jar.states[idx];
     if cur_state == cookie_internal::COOKIE_DELTA_ORIGINAL
         || cur_state == cookie_internal::COOKIE_DELTA_REMOVED {
-        let existing .= jar.cookies[idx];
-        var rem = c;
-        if !c.has_domain_attr && c.domain.len == 0 && existing.domain.len > 0 {
-            let _ = rem.domain.try_set(existing.domain[..]);
-            rem.host_only = existing.host_only;
-            rem.has_domain_attr = existing.has_domain_attr;
-        }
-        if !c.has_path_attr && existing.path.len > 0 {
-            let _ = rem.path.try_set(existing.path[..]);
-            rem.has_path_attr = existing.has_path_attr;
-        }
-        rem.secure = existing.secure || c.secure;
-        rem.partitioned = existing.partitioned || c.partitioned;
-        if rem.partitioned && rem.partition_key.len == 0 && existing.partition_key.len > 0 {
-            let _ = rem.partition_key.try_set(existing.partition_key[..]);
-        }
-        cookie_internal::make_removal(rem);
-        jar.cookies[idx] = rem;
-        jar.states[idx] = cookie_internal::COOKIE_DELTA_REMOVED;
+        jar.cookies[idx] = cookie_internal::make_delta_removal_cookie(jar.cookies[idx], c);
+        if idx < jar.states.len { jar.states[idx] = cookie_internal::COOKIE_DELTA_REMOVED; }
         return true;
     }
     let last_idx = core::sub_sat_i64(jar.cookies.len, 1);
-    if idx < last_idx {
+    if idx < last_idx && last_idx < jar.cookies.len && last_idx < jar.states.len {
         jar.cookies[idx] = jar.cookies[last_idx];
-        jar.states[idx] = jar.states[last_idx];
+        if idx < jar.states.len && last_idx < jar.states.len {
+            jar.states[idx] = jar.states[last_idx];
+        }
     }
     let _ = jar.cookies.pop();
     let _ = jar.states.pop();
     return true;
+}
+
+fn wing_cookie_internal::try_flush_delta_cookie(
+    c:           const cookie::CanonicalCookie&,
+    state:       u8,
+    cookie_line: u8[..5120]&,
+    headers:     http::HeaderMap&,
+) -> bool {
+    guard state == cookie_internal::COOKIE_DELTA_ADDED
+        || state == cookie_internal::COOKIE_DELTA_REMOVED else {
+        return true;
+    }
+    cookie_line.clear();
+    return cookie_internal::try_format_cookie(c, cookie_line)
+        && headers.append_header("Set-Cookie", cookie_line[..]);
 }
 
 // Emits `Set-Cookie` headers into `headers` exclusively for `COOKIE_DELTA_ADDED`
@@ -491,18 +473,12 @@ fn flush_deltas(jar: const ServerCookieDeltaJar&, headers: http::HeaderMap&) -> 
         headers = saved_headers;
     };
     var cookie_line: u8[..5120] = [];
-    let n = min(jar.cookies.len, jar.states.len);
-    for idx in n {
-        let state = jar.states[idx];
-        if state == cookie_internal::COOKIE_DELTA_ADDED
-            || state == cookie_internal::COOKIE_DELTA_REMOVED {
-            cookie_line.clear();
-            guard cookie_internal::try_format_cookie(jar.cookies[idx], cookie_line) else {
-                return false;
-            }
-            guard headers.append_header("Set-Cookie", cookie_line[..]) else {
-                return false;
-            }
+    for &c, idx in jar.cookies {
+        guard idx < jar.states.len else { break; }
+        guard cookie_internal::try_flush_delta_cookie(
+            c, jar.states[idx], cookie_line, headers,
+        ) else {
+            return false;
         }
     }
     committed = true;

@@ -18,7 +18,8 @@ namespace net = wing_net;
 // ---- Reactor Accelerator Helpers -------------------------------------------
 
 inline fn reactor_cancel_uring_slot(accel: net::ReactorAccelRuntime&, slot: i64) {
-    guard (accel.slot_accel[slot] || accel.slot_quarantined[slot]) &&
+    guard slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS &&
+        (accel.slot_accel[slot] || accel.slot_quarantined[slot]) &&
         accel.mode == net::ReactorAccelMode.IoUring && accel.uring_fd >= 0 else { return; }
     let tok = net::reactor_accel_slot_token(accel, slot);
     let rx_tag = if accel.slot_ktls_rx[slot] {
@@ -300,6 +301,18 @@ inline fn poller_bind_native_deregister(
     }
 }
 
+inline fn reschedule_or_retire_poller_timer(p: net::Poller&, idx: i64, now_ns: u64) {
+    guard idx >= 0 && idx < p.timers.len else { return; }
+    if p.timers[idx].interval_ns > 0 {
+        p.timers[idx].deadline_ns = core::add_sat_u64(now_ns, p.timers[idx].interval_ns);
+        return;
+    }
+    p.timers[idx].active = false;
+    if p.active_timer_count > 0 {
+        p.active_timer_count -= 1;
+    }
+}
+
 fn check_expired_timers(p: net::Poller&, now_ns: u64, out_events: core::PollReadyEvent[..64]&) -> i32 {
     let start_len = out_events.len;
     for i in p.timers.len {
@@ -313,15 +326,7 @@ fn check_expired_timers(p: net::Poller&, now_ns: u64, out_events: core::PollRead
             is_timer:        true,
         };
         guard out_events.try_push(ev) else { break; }
-
-        if p.timers[i].interval_ns > 0 {
-            p.timers[i].deadline_ns = core::add_sat_u64(now_ns, p.timers[i].interval_ns);
-        } else {
-            p.timers[i].active = false;
-            if p.active_timer_count > 0 {
-                p.active_timer_count -= 1;
-            }
-        }
+        reschedule_or_retire_poller_timer(p, i, now_ns);
     }
     return core::sub_sat_i64(out_events.len, start_len) as i32;
 }
@@ -430,7 +435,7 @@ fn has_pending_simulated_ready(p: const net::Poller&) -> bool {
 fn find_earliest_timer_deadline_ns(p: const net::Poller&) -> u64, bool {
     guard p.active_timer_count > 0 else { return 0, false; }
     var found = false;
-    var earliest_ns: u64 = 0xFFFFFFFFFFFFFFFF;
+    var earliest_ns = core::U64_MAX;
     for i in p.timers.len {
         guard p.timers[i].active else { continue; }
         found = true;
@@ -442,7 +447,7 @@ fn find_earliest_timer_deadline_ns(p: const net::Poller&) -> u64, bool {
 fn find_earliest_coarse_deadline_ns(p: const net::Poller&, now_ns: u64) -> u64, bool {
     guard p.active_fd_count > 0 else { return 0, false; }
     var found = false;
-    var min_ticks: u64 = 255;
+    var min_ticks: i64 = 255;
     let cur_tick: u64 = p.global_coarse_tick;
     for i in p.registrations.len {
         guard p.registrations[i].in_use else { continue; }
@@ -452,13 +457,13 @@ fn find_earliest_coarse_deadline_ns(p: const net::Poller&, now_ns: u64) -> u64, 
             return now_ns, true;
         }
         let _, dist = core::div_rem_u64(((t as u64) + 240) - cur_tick, 240);
-        let eff_dist = if dist == 0 { 240 } else { dist };
+        let eff_dist: i64 = if dist == 0 { 240 } else { dist as i64 };
         min_ticks = min(min_ticks, eff_dist);
         found = true;
     }
     guard found else { return 0, false; }
     let base_ns = if p.last_coarse_tick_ns > 0 { p.last_coarse_tick_ns } else { now_ns };
-    return core::add_sat_u64(base_ns, core::mul_sat_u64(min_ticks, net::COARSE_TIMEOUT_GRANULARITY_NS)), true;
+    return core::add_sat_u64(base_ns, core::mul_sat_u64(min_ticks as u64, net::COARSE_TIMEOUT_GRANULARITY_NS)), true;
 }
 
 fn clamp_timeout_to_timers(p: const net::Poller&, timeout_ms: i64, now_ns: u64) -> i64 {
@@ -468,13 +473,13 @@ fn clamp_timeout_to_timers(p: const net::Poller&, timeout_ms: i64, now_ns: u64) 
     let earliest_hr, has_hr = find_earliest_timer_deadline_ns(p);
     let earliest_coarse, has_coarse = find_earliest_coarse_deadline_ns(p, now_ns);
     guard has_hr || has_coarse else { return timeout_ms; }
-    var earliest_ns: u64 = 0xFFFFFFFFFFFFFFFF;
-    if has_hr {
-        earliest_ns = min(earliest_ns, earliest_hr);
-    }
-    if has_coarse {
-        earliest_ns = min(earliest_ns, earliest_coarse);
-    }
+    let earliest_ns = if has_hr && has_coarse {
+        min(earliest_hr, earliest_coarse)
+    } else if has_hr {
+        earliest_hr
+    } else {
+        earliest_coarse
+    };
     if now_ns >= earliest_ns {
         return 0;
     }
@@ -624,7 +629,7 @@ inline fn poller_process_uring_cqe(
         is_timer:        false,
     };
     guard out_events.try_push(ev) else { return false; }
-    p.total_events_dispatched = core::add_sat_u64(p.total_events_dispatched, 1);
+    p.total_events_dispatched += 1;
     return true;
 }
 
@@ -648,7 +653,7 @@ fn poller_collect_uring_events(
 }
 
 inline fn poller_emit_pending_rio_errors(p: net::Poller&, out_events: core::PollReadyEvent[..64]&) {
-    while true {
+    loop {
         let idx = p.rio_cq_err_cursor;
         guard idx >= 0 && idx < p.registrations.len else { break; }
         if p.registrations[idx].in_use {
@@ -773,8 +778,14 @@ fn reactor_submit_rio_tx(accel: net::ReactorAccelRuntime&, slot: i64, wire: cons
             guard reactor_wait_rio_slot_tx(accel, slot) else { return false; }
         }
         let chunk_len = min(wire_len - off, net::REACTOR_ACCEL_BUF_SIZE);
-        guard tx_off >= 0 && chunk_len >= 0 && tx_off + chunk_len <= accel.slab.len else { return false; }
-        accel.slab[tx_off..tx_off + chunk_len].copy_from(wire[off..off + chunk_len]);
+        let slab_end = tx_off + chunk_len;
+        let wire_end = off + chunk_len;
+        guard tx_off >= 0 && chunk_len >= 0 &&
+            tx_off <= slab_end && slab_end <= accel.slab.len &&
+            off >= 0 && off <= wire_end && wire_end <= wire.len else {
+            return false;
+        }
+        accel.slab[tx_off..slab_end].copy_from(wire[off..wire_end]);
         let rc = native_rio_post_send(
             accel.slot_rio_rq[slot], accel.rio_buf_id, tx_off_u32, chunk_len as u32, net::REACTOR_REQ_TX_TAG,
         );
@@ -891,5 +902,5 @@ inline fn uring_consume_poll_cqe(
     if ready < out_fds.len { out_fds[ready] = w.fd; }
     out_udata[ready] = w.udata;
     out_events[ready] = mask;
-    ready = core::add_sat_i64(ready, 1);
+    ready += 1;
 }

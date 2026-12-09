@@ -31,10 +31,10 @@ checkfree fn get_qpack_static_field(idx: u64) -> QpackStaticEntry, bool {
 // Returns (0-based index, exact_value_match).
 fn find_qpack_static_field(name: const u8[:], val: const u8[:]) -> u64, bool {
     let start, end = h3_internal::qpack_candidate_range(name.len);
-    var matched_name_idx: u64 = 0;
+    guard start >= 0 && end >= start && end <= 99 else { return 0, false; }
+    var matched_name_idx: i64 = 0;
     var name_found = false;
-    var i = max(0, start);
-    while i < end {
+    for i in start..end {
         let idx: i64 = min(h3_internal::QPACK_LENGTH_CANDIDATES[i] as i64, 98);
         let entry = h3_internal::QPACK_STATIC_TABLE[idx];
         if entry.name == name {
@@ -42,13 +42,12 @@ fn find_qpack_static_field(name: const u8[:], val: const u8[:]) -> u64, bool {
                 return idx as u64, true;
             }
             if !name_found {
-                matched_name_idx = idx as u64;
+                matched_name_idx = idx;
                 name_found = true;
             }
         }
-        i = core::add_sat_i64(i, 1);
     }
-    return matched_name_idx, false;
+    return matched_name_idx as u64, false;
 }
 
 // ---- Prefix Integer, RIC, Base, and String Codecs --------------------------
@@ -67,15 +66,13 @@ checkfree fn qpack_decode_int(src: const u8[:], offset: u64, prefix_bits: u8) ->
 
     let mask = (((1 as u32) << prefix_bits) - 1) as u8;
     var val = (src[off_i] & mask) as u64;
-    var idx = off_i + 1;
-
     if val < mask {
-        return val, idx as u64, true;
+        return val, (off_i + 1) as u64, true;
     }
 
     // Multibyte continuation (RFC 7541 Section 5.1 & RFC 9204 Section 4.1.1)
     var shift: u32 = 0;
-    while idx >= 0 && idx < src.len {
+    for idx in (off_i + 1)..src.len {
         let b = src[idx];
         let payload = (b & 0x7F) as u64;
 
@@ -89,10 +86,9 @@ checkfree fn qpack_decode_int(src: const u8[:], offset: u64, prefix_bits: u8) ->
             return 0, idx as u64, false; // Overflow beyond 2^62 - 1
         }
         val += term;
-        idx += 1;
 
         if (b & 0x80) == 0 {
-            return val, idx as u64, true;
+            return val, (idx + 1) as u64, true;
         }
         shift += 7;
     }
@@ -202,16 +198,19 @@ checkfree fn encode_base(base: u64, ric: u64) -> u8, u64 {
 //   src = [0x05, 0x68, 0x65, 0x6C, 0x6C, 0x6F], offset = 0, prefix_bits = 7, out = []
 //   returns: 6, true, out = "hello"
 fn decode_qpack_string<B>(src: const u8[:], offset: u64, prefix_bits: u8, out: B&) -> u64, bool {
-    guard offset < (src.len as u64) else { return offset, false; }
-    let is_huff = (src[offset] & ((1 as u8) << prefix_bits)) != 0;
+    let off_i = offset as i64;
+    guard off_i >= 0 && off_i < src.len else { return offset, false; }
+    let is_huff = (src[off_i] & ((1 as u8) << prefix_bits)) != 0;
     let str_len, next_off, ok_len = qpack_decode_int(src, offset, prefix_bits);
     guard ok_len else { return offset, false; }
 
     let noff = next_off as i64;
     let slen = str_len as i64;
-    guard noff >= 0 && slen >= 0 && noff <= (src.len - slen) else { return offset, false; }
+    guard noff >= 0 && slen >= 0 && slen <= src.len && noff <= src.len - slen else { return offset, false; }
+    let end_i = noff + slen;
+    guard end_i >= noff && end_i <= src.len else { return offset, false; }
 
-    let raw_slice = src[noff..noff + slen];
+    let raw_slice = src[noff..end_i];
     if is_huff {
         let ok_huff = rfc::huff_decode_bytes(raw_slice, out);
         guard ok_huff else { return offset, false; }

@@ -50,10 +50,25 @@ fn pem_next_block<B>(
     guard tls_internal::pem_find_end_line(raw, body_start, out_label[..], body_end, next_idx) else {
         return false;
     }
+    guard body_start >= 0 && body_start <= body_end && body_end <= raw.len else { return false; }
     guard tls_internal::pem_decode_body(raw[body_start..body_end], out_der) else { return false; }
 
     idx = next_idx;
     committed = true;
+    return true;
+}
+
+fn pem_advance_cursor<B>(
+    cur:       core::ByteCursor&,
+    out_label: u8[..64]&,
+    out_der:   B&,
+) -> bool {
+    let buf = cur.buf;
+    var idx: i64 = 0;
+    guard pem_next_block(buf, idx, out_label, out_der) else { return false; }
+    let step = idx;
+    guard step > 0 && step <= buf.len else { return false; }
+    cur.buf = buf[step..];
     return true;
 }
 
@@ -65,18 +80,17 @@ fn pem_next_block<B>(
 //   pem_bundle = "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n"
 //   returns: added_count = 1, ok = true
 fn add_trust_anchors_pem(store: TrustAnchorStore&, pem_bundle: const u8[:]) -> i64, bool {
-    var idx:   i64        = 0;
+    var cur = core::cursor_from(pem_bundle);
     var count: i64        = 0;
     var label: u8[..64]   = [];
     var der:   u8[..8192] = [];
 
-    while idx < pem_bundle.len {
-        let rel_begin = core::find(pem_bundle[idx..], tls_internal::PEM_PRE_EB);
-        if rel_begin < 0 { break; }
-        guard pem_next_block(pem_bundle, idx, label, der) else { return count, false; }
+    while cur.buf.len > 0 {
+        if core::find(cur.buf, tls_internal::PEM_PRE_EB) < 0 { break; }
+        guard pem_advance_cursor(cur, label, der) else { return count, false; }
         if label[..] == "CERTIFICATE" {
             guard add_trust_anchor_cert_der(store, der[..]) else { return count, false; }
-            count = core::add_sat_i64(count, 1);
+            count++;
         }
     }
     return count, count > 0;
@@ -213,15 +227,15 @@ fn pem_load_extra_certs(
     start_idx: i64,
     out_cfg:   ServerHandshakeConfig&,
 ) -> bool {
-    var idx = start_idx;
+    guard start_idx >= 0 && start_idx <= cert_pem.len else { return false; }
+    var cur = core::cursor_from(cert_pem[start_idx..]);
     var label: u8[..64]   = [];
     var der:   u8[..4096] = [];
     defer core::secure_zeroize_slice(der[..]);
     var parsed = ParsedCert { .. };
-    while idx < cert_pem.len {
-        let rel_begin = core::find(cert_pem[idx..], tls_internal::PEM_PRE_EB);
-        if rel_begin < 0 { break; }
-        guard pem_next_block(cert_pem, idx, label, der) else { return false; }
+    while cur.buf.len > 0 {
+        if core::find(cur.buf, tls_internal::PEM_PRE_EB) < 0 { break; }
+        guard pem_advance_cursor(cur, label, der) else { return false; }
         if label[..] == "CERTIFICATE" {
             guard parse_x509_certificate(der[..], parsed) else { return false; }
             guard out_cfg.extra_certs_der.try_push(copy(der)) else { return false; }
@@ -289,24 +303,24 @@ fn cert_expires_within_sec(
     now_unix:         i64,
     renew_before_sec: i64,
 ) -> bool {
-    var idx:   i64        = 0;
-    var label: u8[..64]   = [];
-    var der:   u8[..4096] = [];
-    while idx < cert_pem.len {
-        let rel = core::find(cert_pem[idx..], tls_internal::PEM_PRE_EB);
-        if rel < 0 { break; }
-        guard pem_next_block(cert_pem, idx, label, der) else { return true; }
+    var cur = core::cursor_from(cert_pem);
+    var label:     u8[..64]   = [];
+    var der:       u8[..4096] = [];
+    var not_after: i64        = 0;
+    while cur.buf.len > 0 {
+        if core::find(cur.buf, tls_internal::PEM_PRE_EB) < 0 { break; }
+        guard pem_advance_cursor(cur, label, der) else { return true; }
         if label[..] == "CERTIFICATE" {
             var parsed = ParsedCert { .. };
-            guard parse_x509_certificate(der[..], parsed) &&
-                parsed.validity_not_after > 0 else {
+            guard parse_x509_certificate(der[..], parsed) && parsed.validity_not_after > 0 else {
                 return true;
             }
-            let window = max(0, renew_before_sec);
-            return core::sub_sat_i64(parsed.validity_not_after, now_unix) <= window;
+            not_after = parsed.validity_not_after;
+            break;
         }
     }
-    return true;
+    guard not_after > 0 else { return true; }
+    return core::sub_sat_i64(not_after, now_unix) <= max(0, renew_before_sec);
 }
 
 extern fn native_tls_system_roots_by_subject(
@@ -349,20 +363,22 @@ fn load_matching_roots_from_pem_file(
         return 0;
     }
 
-    var idx:   i64        = 0;
+    var cur = core::cursor_from(raw_pem[..]);
     var added: i64        = 0;
     var label: u8[..64]   = [];
     var der:   u8[..8192] = [];
     var parsed = ParsedCert { .. };
-    while idx < raw_pem.len && store.anchors.len < store.anchors.cap {
-        let rel = core::find(raw_pem[idx..], tls_internal::PEM_PRE_EB);
+    while cur.buf.len > 0 && store.anchors.len < store.anchors.cap {
+        let rel = core::find(cur.buf, tls_internal::PEM_PRE_EB);
         if rel < 0 { break; }
-        if !pem_next_block(raw_pem[..], idx, label, der) {
-            idx = core::add_sat_i64(idx, core::add_sat_i64(rel, tls_internal::PEM_PRE_EB.len));
+        if !pem_advance_cursor(cur, label, der) {
+            let skip = rel + tls_internal::PEM_PRE_EB.len;
+            guard skip > 0 && skip <= cur.buf.len else { break; }
+            cur.buf = cur.buf[skip..];
             continue;
         }
         if try_add_matching_pem_cert(store, label[..], der[..], issuer_raw, parsed) {
-            added = core::add_sat_i64(added, 1);
+            added++;
         }
     }
     return added;
@@ -377,7 +393,7 @@ fn ingest_packed_der_roots(store: TrustAnchorStore&, packed: const u8[:]) -> i64
         let der, ok_d = cur.read_bytes(der_len);
         guard ok_d else { break; }
         if add_trust_anchor_cert_der(store, der) {
-            added = core::add_sat_i64(added, 1);
+            added++;
         }
     }
     return added;

@@ -63,7 +63,7 @@ var g_sni_cert_arena:      u8[>..]                    = [];
 var g_sni_key_arena:       u8[>..]                    = [];
 var g_sni_mtls_stores:     tls::TrustAnchorStore[>..] = [];
 var g_sni_mtls_store_used: bool[>..]                  = [];
-var g_sni_next_gen:        u64                        = 0;
+var g_sni_next_gen = 0 as u64;
 
 // Fixed-size SNI registry handle referencing a lazily allocated, generation-tagged slot in `g_sni_regs`.
 struct SniRegistry {
@@ -79,11 +79,11 @@ struct SniCredentials {
 }
 
 inline fn sni_zeroize_slot_key(slot: SniCertSlot&) {
-    guard slot.key_len > 0 && slot.key_off >= 0 else { return; }
-    let end = core::add_sat_i64(slot.key_off, slot.key_len);
-    if end <= g_sni_key_arena.len {
-        core::secure_zeroize_slice(g_sni_key_arena[slot.key_off..end]);
-    }
+    let arena = g_sni_key_arena[..];
+    let off = slot.key_off;
+    let end = core::add_sat_i64(off, slot.key_len);
+    guard slot.key_len > 0 && off >= 0 && off <= end && end <= arena.len else { return; }
+    core::secure_zeroize_slice(arena[off..end]);
 }
 
 inline fn sni_free_mtls_store(slot: SniCertSlot&) {
@@ -129,30 +129,20 @@ fn sni_store_mtls_policy(
 inline fn sni_clear_slot(slot: SniCertSlot&) {
     sni_zeroize_slot_key(slot);
     sni_free_mtls_store(slot);
-    slot.in_use = false;
-    slot.pattern.clear();
-    slot.cert_len = 0;
-    slot.key_len = 0;
-    slot.has_mtls_override = false;
-    slot.require_client_cert = false;
-    slot.ca_policy_hash = 0;
+    slot = SniCertSlot {
+        cert_off: slot.cert_off, cert_cap: slot.cert_cap,
+        key_off:  slot.key_off, key_cap: slot.key_cap,
+        ..
+    };
 }
 
 fn sni_clear_meta_slots(meta: const SniRegistryMeta&) {
+    let start = max(meta.slots_off, 0);
     let end = min(core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
-    var idx = max(meta.slots_off, 0);
-    while idx < end {
-        sni_clear_slot(g_sni_slots[idx]);
-        idx = core::add_sat_i64(idx, 1);
+    guard start < end else { return; }
+    for &slot in g_sni_slots[start..end] {
+        sni_clear_slot(slot);
     }
-}
-
-inline fn sni_next_generation() -> u64 {
-    g_sni_next_gen = core::add_sat_u64(g_sni_next_gen, 1);
-    if g_sni_next_gen == 0 {
-        g_sni_next_gen = 1;
-    }
-    return g_sni_next_gen;
 }
 
 inline fn sni_effective_cap(reg: const SniRegistry&) -> i64 {
@@ -160,10 +150,10 @@ inline fn sni_effective_cap(reg: const SniRegistry&) -> i64 {
 }
 
 inline fn sni_is_live_handle(reg: const SniRegistry&) -> bool {
-    guard reg.arena_slot >= 0 && reg.arena_slot < g_sni_regs.len && reg.generation != 0 else {
-        return false;
-    }
-    let meta = &g_sni_regs[reg.arena_slot];
+    let regs = g_sni_regs[..];
+    let slot_i = reg.arena_slot;
+    guard slot_i >= 0 && slot_i < regs.len && reg.generation != 0 else { return false; }
+    let meta = &regs[slot_i];
     return meta.active && meta.generation == reg.generation;
 }
 
@@ -172,11 +162,10 @@ fn sni_ensure_arena_slot(reg: SniRegistry&) -> bool {
         return sni_is_live_handle(reg);
     }
     let want_cap = sni_effective_cap(reg);
-    for i in g_sni_regs.len {
-        let meta .= g_sni_regs[i];
+    for &meta, i in g_sni_regs {
         if !meta.active && meta.slots_cap >= want_cap {
             sni_clear_meta_slots(meta);
-            let gen = sni_next_generation();
+            let gen = core::next_generation(g_sni_next_gen);
             meta.active = true;
             meta.count = 0;
             meta.generation = gen;
@@ -190,7 +179,7 @@ fn sni_ensure_arena_slot(reg: SniRegistry&) -> bool {
     for _ in want_cap {
         g_sni_slots.push(SniCertSlot { .. });
     }
-    let gen = sni_next_generation();
+    let gen = core::next_generation(g_sni_next_gen);
     g_sni_regs.push(SniRegistryMeta {
         slots_off:  slots_off,
         slots_cap:  want_cap,
@@ -210,9 +199,11 @@ fn sni_store_slot_pems(
     key_pem:  const u8[:],
 ) {
     sni_zeroize_slot_key(slot);
-    let cert_end = core::add_sat_i64(slot.cert_off, cert_pem.len);
-    if cert_pem.len <= slot.cert_cap && slot.cert_off >= 0 && cert_end <= g_sni_cert_arena.len {
-        core::ct_copy_bytes(g_sni_cert_arena[slot.cert_off..cert_end], cert_pem);
+    let cert_arena = g_sni_cert_arena[..];
+    let c_off = slot.cert_off;
+    let c_end = core::add_sat_i64(c_off, cert_pem.len);
+    if cert_pem.len <= slot.cert_cap && c_off >= 0 && c_off <= c_end && c_end <= cert_arena.len {
+        core::ct_copy_bytes(cert_arena[c_off..c_end], cert_pem);
         slot.cert_len = cert_pem.len;
     } else {
         slot.cert_off = g_sni_cert_arena.len;
@@ -220,9 +211,11 @@ fn sni_store_slot_pems(
         slot.cert_len = cert_pem.len;
         slot.cert_cap = cert_pem.len;
     }
-    let key_end = core::add_sat_i64(slot.key_off, key_pem.len);
-    if key_pem.len <= slot.key_cap && slot.key_off >= 0 && key_end <= g_sni_key_arena.len {
-        core::ct_copy_bytes(g_sni_key_arena[slot.key_off..key_end], key_pem);
+    let key_arena = g_sni_key_arena[..];
+    let k_off = slot.key_off;
+    let k_end = core::add_sat_i64(k_off, key_pem.len);
+    if key_pem.len <= slot.key_cap && k_off >= 0 && k_off <= k_end && k_end <= key_arena.len {
+        core::ct_copy_bytes(key_arena[k_off..k_end], key_pem);
         slot.key_len = key_pem.len;
     } else {
         slot.key_off = g_sni_key_arena.len;
@@ -233,55 +226,57 @@ fn sni_store_slot_pems(
 }
 
 inline fn sni_slot_credentials(slot: const SniCertSlot&) -> SniCredentials {
-    let c_end = core::add_sat_i64(slot.cert_off, slot.cert_len);
-    let k_end = core::add_sat_i64(slot.key_off, slot.key_len);
-    guard slot.cert_off >= 0 && slot.cert_len > 0 && c_end <= g_sni_cert_arena.len &&
-        slot.key_off >= 0 && slot.key_len > 0 && k_end <= g_sni_key_arena.len else {
+    let cert_arena = g_sni_cert_arena[..];
+    let key_arena = g_sni_key_arena[..];
+    let c_off = slot.cert_off;
+    let c_end = core::add_sat_i64(c_off, slot.cert_len);
+    let k_off = slot.key_off;
+    let k_end = core::add_sat_i64(k_off, slot.key_len);
+    guard c_off >= 0 && slot.cert_len > 0 && c_off <= c_end && c_end <= cert_arena.len &&
+        k_off >= 0 && slot.key_len > 0 && k_off <= k_end && k_end <= key_arena.len else {
         return SniCredentials { .. };
     }
     return SniCredentials {
-        cert_pem: g_sni_cert_arena[slot.cert_off..c_end],
-        key_pem:  g_sni_key_arena[slot.key_off..k_end],
+        cert_pem: cert_arena[c_off..c_end],
+        key_pem:  key_arena[k_off..k_end],
     };
 }
 
 fn sni_find_exact_slot(meta: const SniRegistryMeta&, norm_name: const u8[:]) -> i64 {
+    let start = max(meta.slots_off, 0);
     let end = min(core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
-    var idx = max(meta.slots_off, 0);
-    while idx < end {
-        let slot = &g_sni_slots[idx];
+    guard start < end else { return -1; }
+    for &slot, off in g_sni_slots[start..end] {
         if slot.in_use && tls::x509_strip_trailing_dot(slot.pattern[..]).eq_ascii_fold(norm_name) {
-            return idx;
+            return start + off;
         }
-        idx = core::add_sat_i64(idx, 1);
     }
     return -1;
 }
 
 fn sni_find_wildcard_slot(meta: const SniRegistryMeta&, norm_host: const u8[:]) -> i64 {
+    let start = max(meta.slots_off, 0);
     let end = min(core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
-    var idx = max(meta.slots_off, 0);
-    while idx < end {
-        let slot = &g_sni_slots[idx];
+    guard start < end else { return -1; }
+    for &slot, off in g_sni_slots[start..end] {
         if slot.in_use {
             let pat = tls::x509_strip_trailing_dot(slot.pattern[..]);
             if pat.len >= 3 && pat[0] == '*' && pat[1] == '.' && tls::match_dns_san(pat, norm_host) {
-                return idx;
+                return start + off;
             }
         }
-        idx = core::add_sat_i64(idx, 1);
     }
     return -1;
 }
 
 fn sni_find_free_slot(meta: const SniRegistryMeta&) -> i64 {
+    let start = max(meta.slots_off, 0);
     let end = min(core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
-    var idx = max(meta.slots_off, 0);
-    while idx < end {
-        if !g_sni_slots[idx].in_use {
-            return idx;
+    guard start < end else { return -1; }
+    for &slot, off in g_sni_slots[start..end] {
+        if !slot.in_use {
+            return start + off;
         }
-        idx = core::add_sat_i64(idx, 1);
     }
     return -1;
 }
@@ -307,19 +302,23 @@ fn sni_pattern_matches(pattern: const u8[:], hostname: const u8[:]) -> bool {
 
 // Returns the authoritative count of registered SNI entries in `reg`, or 0 for unallocated/stale handles.
 fn sni_registry_count(reg: const SniRegistry&) -> i32 {
-    guard sni_is_live_handle(reg) else { return 0; }
-    return g_sni_regs[reg.arena_slot].count;
+    let regs = g_sni_regs[..];
+    let slot_i = reg.arena_slot;
+    guard sni_is_live_handle(reg) && slot_i >= 0 && slot_i < regs.len else { return 0; }
+    return regs[slot_i].count;
 }
 
 // Zeroizes every private key span belonging to `reg`, marks its arena slot inactive for reuse,
 // and resets `reg` to an unallocated empty state. Ignores stale handles whose generation no longer matches.
 fn clear_sni_registry(reg: SniRegistry&) {
-    if sni_is_live_handle(reg) {
-        let meta .= g_sni_regs[reg.arena_slot];
+    let regs = g_sni_regs[..];
+    let slot_i = reg.arena_slot;
+    if sni_is_live_handle(reg) && slot_i >= 0 && slot_i < regs.len {
+        let meta .= regs[slot_i];
         sni_clear_meta_slots(meta);
         meta.active = false;
         meta.count = 0;
-        meta.generation = sni_next_generation();
+        meta.generation = core::next_generation(g_sni_next_gen);
     }
     reg.count = 0;
     reg.arena_slot = -1;
@@ -380,10 +379,14 @@ fn add_sni_registry_entry_with_policy(
     } else {
         mtls_policy.ca_policy_hash
     };
-    let meta .= g_sni_regs[reg.arena_slot];
+    let regs = g_sni_regs[..];
+    let reg_slot = reg.arena_slot;
+    guard reg_slot >= 0 && reg_slot < regs.len else { return false; }
+    let meta .= regs[reg_slot];
     let existing_idx = sni_find_exact_slot(meta, p_norm);
-    if existing_idx >= 0 {
-        let ex_slot .= g_sni_slots[existing_idx];
+    let slots = g_sni_slots[..];
+    if existing_idx >= 0 && existing_idx < slots.len {
+        let ex_slot .= slots[existing_idx];
         sni_store_slot_pems(ex_slot, cert_pem, key_pem);
         sni_store_mtls_policy(ex_slot, mtls_policy, eff_hash);
         reg.count = meta.count;
@@ -392,8 +395,8 @@ fn add_sni_registry_entry_with_policy(
     let cap_limit = min(meta.slots_cap, sni_effective_cap(reg));
     guard meta.count < cap_limit else { return false; }
     let free_idx = sni_find_free_slot(meta);
-    guard free_idx >= 0 else { return false; }
-    let slot .= g_sni_slots[free_idx];
+    guard free_idx >= 0 && free_idx < slots.len else { return false; }
+    let slot .= slots[free_idx];
     guard slot.pattern.try_set(p_norm) else { return false; }
     sni_store_slot_pems(slot, cert_pem, key_pem);
     sni_store_mtls_policy(slot, mtls_policy, eff_hash);
@@ -437,15 +440,31 @@ fn add_sni_registry_entry_mtls(
 // Removes a registered SNI domain pattern from `reg` and zeroizes its key span in `g_sni_key_arena`.
 fn remove_sni_registry_entry(reg: SniRegistry&, pattern: const u8[:]) -> bool {
     let p_norm = tls::x509_strip_trailing_dot(pattern);
-    guard p_norm.len > 0 && sni_is_live_handle(reg) else { return false; }
-    let meta .= g_sni_regs[reg.arena_slot];
+    let regs = g_sni_regs[..];
+    let reg_slot = reg.arena_slot;
+    guard p_norm.len > 0 && sni_is_live_handle(reg) && reg_slot >= 0 && reg_slot < regs.len else { return false; }
+    let meta .= regs[reg_slot];
     guard meta.count > 0 else { return false; }
     let idx = sni_find_exact_slot(meta, p_norm);
-    guard idx >= 0 else { return false; }
-    sni_clear_slot(g_sni_slots[idx]);
+    let slots = g_sni_slots[..];
+    guard idx >= 0 && idx < slots.len else { return false; }
+    sni_clear_slot(slots[idx]);
     meta.count = core::sub_sat_i64(meta.count, 1) as i32;
     reg.count = meta.count;
     return true;
+}
+
+inline fn sni_resolve_slot_index(reg: const SniRegistry&, sni_hostname: const u8[:]) -> i64 {
+    let h_norm = tls::x509_strip_trailing_dot(sni_hostname);
+    let regs = g_sni_regs[..];
+    let reg_slot = reg.arena_slot;
+    guard sni_is_live_handle(reg) && reg_slot >= 0 && reg_slot < regs.len &&
+        server_internal::is_valid_sni_hostname(h_norm) else { return -1; }
+    let meta = &regs[reg_slot];
+    guard meta.count > 0 else { return -1; }
+    let exact_idx = sni_find_exact_slot(meta, h_norm);
+    if exact_idx >= 0 { return exact_idx; }
+    return sni_find_wildcard_slot(meta, h_norm);
 }
 
 // Resolves TLS credentials from `reg` using exact match first, then wildcard (RFC 6125 Section 6.4.3).
@@ -453,22 +472,9 @@ fn resolve_sni_registry(
     reg:          const SniRegistry&,
     sni_hostname: const u8[:],
 ) -> SniCredentials, bool {
-    let h_norm = tls::x509_strip_trailing_dot(sni_hostname);
-    guard sni_is_live_handle(reg) && server_internal::is_valid_sni_hostname(h_norm) else {
-        return SniCredentials { .. }, false;
-    }
-    let meta = &g_sni_regs[reg.arena_slot];
-    guard meta.count > 0 else { return SniCredentials { .. }, false; }
-
-    let exact_idx = sni_find_exact_slot(meta, h_norm);
-    if exact_idx >= 0 {
-        return sni_slot_credentials(g_sni_slots[exact_idx]), true;
-    }
-    let wild_idx = sni_find_wildcard_slot(meta, h_norm);
-    if wild_idx >= 0 {
-        return sni_slot_credentials(g_sni_slots[wild_idx]), true;
-    }
-    return SniCredentials { .. }, false;
+    let idx = sni_resolve_slot_index(reg, sni_hostname);
+    guard idx >= 0 && idx < g_sni_slots.len else { return SniCredentials { .. }, false; }
+    return sni_slot_credentials(g_sni_slots[idx]), true;
 }
 
 // Registers or updates an SNI domain pattern with certificate and private key credentials.
@@ -492,22 +498,9 @@ fn resolve_sni_mtls_policy<S>(
     server:       const S&,
     sni_hostname: const u8[:],
 ) -> SniMtlsPolicy, bool {
-    let h_norm = tls::x509_strip_trailing_dot(sni_hostname);
-    guard sni_is_live_handle(server.sni_registry) && server_internal::is_valid_sni_hostname(h_norm) else {
-        return SniMtlsPolicy { .. }, false;
-    }
-    let meta = &g_sni_regs[server.sni_registry.arena_slot];
-    guard meta.count > 0 else { return SniMtlsPolicy { .. }, false; }
-
-    let exact_idx = sni_find_exact_slot(meta, h_norm);
-    if exact_idx >= 0 {
-        return sni_slot_mtls_policy(g_sni_slots[exact_idx]), true;
-    }
-    let wild_idx = sni_find_wildcard_slot(meta, h_norm);
-    if wild_idx >= 0 {
-        return sni_slot_mtls_policy(g_sni_slots[wild_idx]), true;
-    }
-    return SniMtlsPolicy { .. }, false;
+    let idx = sni_resolve_slot_index(server.sni_registry, sni_hostname);
+    guard idx >= 0 && idx < g_sni_slots.len else { return SniMtlsPolicy { .. }, false; }
+    return sni_slot_mtls_policy(g_sni_slots[idx]), true;
 }
 
 // Resolves TLS credentials for an SNI hostname using exact match first, then wildcard (RFC 6125 Section 6.4.3).

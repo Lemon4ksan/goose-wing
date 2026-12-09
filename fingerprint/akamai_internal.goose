@@ -336,14 +336,14 @@ inline fn try_append_u32_be_buf<B>(val: u32, out: B&) -> bool {
 }
 
 fn try_encode_akamai_settings_frame<B>(settings: const fingerprint::AkamaiSetting[:], out: B&) -> bool {
-    var valid_settings: u64 = 0;
+    var valid_settings: i64 = 0;
     for &s in settings {
         if is_valid_akamai_wire_setting(s) {
-            valid_settings = core::add_sat_u64(valid_settings, 1);
+            valid_settings += 1;
         }
     }
     let settings_hdr = http2::FrameHeader {
-        length:     core::mul_sat_u64(valid_settings, 6) as u32,
+        length:     core::mul_sat_u64(valid_settings as u64, 6) as u32,
         frame_type: rfc::H2_FRAME_SETTINGS,
         flags:      0,
         stream_id:  0,

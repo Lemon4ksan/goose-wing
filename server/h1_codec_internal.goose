@@ -57,9 +57,9 @@ checkfree fn swar_find_space(s: const u8[:], start: i64) -> i64 {
         }
         i += 8;
     }
-    while i < s.len {
-        if s[i] == ' ' { return i; }
-        i++;
+    guard i <= s.len else { return -1; }
+    for b, off in s[i..] {
+        if b == ' ' { return i + off; }
     }
     return -1;
 }
@@ -129,22 +129,26 @@ inline fn validate_connect_authority(target: const u8[:]) -> bool {
     guard target.len >= 3 else { return false; }
     if target[0] == '[' {
         let close_idx = target.index_of_byte(']');
-        guard close_idx > 1 && close_idx + 2 < target.len && target[close_idx + 1] == ':' else {
+        let colon_idx = core::add_sat_i64(close_idx, 1);
+        let port_idx = core::add_sat_i64(close_idx, 2);
+        guard close_idx > 1 && close_idx < target.len && colon_idx >= 0 && colon_idx < target.len &&
+            port_idx >= 0 && port_idx < target.len && target[colon_idx] == ':' else {
             return false;
         }
         var comp_buf: u8[..64] = [];
         guard core::parse_and_compress_ipv6(target[1..close_idx], comp_buf) else {
             return false;
         }
-        let port_num, port_ok = core::parse_port_number(target[(close_idx + 2)..]);
+        let port_num, port_ok = core::parse_port_number(target[port_idx..]);
         return port_ok && port_num > 0;
     }
     let col = target.index_of_byte(':');
-    guard col > 0 && col + 1 < target.len else { return false; }
+    let port_idx = core::add_sat_i64(col, 1);
+    guard col > 0 && col < target.len && port_idx >= 0 && port_idx < target.len else { return false; }
     guard validate_host_header_chars(target[..col]) && server::validate_host_header_structure(target) else {
         return false;
     }
-    let port_num, port_ok = core::parse_port_number(target[(col + 1)..]);
+    let port_num, port_ok = core::parse_port_number(target[port_idx..]);
     return port_ok && port_num > 0;
 }
 
@@ -234,11 +238,13 @@ checkfree fn validate_host_header_chars(host_val: const u8[:]) -> bool {
 
 checkfree fn trim_header_value_bounds(slice: const u8[:]) -> i64, i64 {
     var start: i64 = 0;
-    while start >= 0 && start < slice.len && (slice[start] == ' ' || slice[start] == '\t') {
+    for b in slice {
+        if b != ' ' && b != '\t' { break; }
         start++;
     }
     var end_pos: i64 = slice.len;
-    while end_pos > start && end_pos <= slice.len && (slice[end_pos - 1] == ' ' || slice[end_pos - 1] == '\t') {
+    while end_pos > start && end_pos > 0 && end_pos <= slice.len &&
+          (slice[end_pos - 1] == ' ' || slice[end_pos - 1] == '\t') {
         end_pos--;
     }
     return start, end_pos;
@@ -260,18 +266,14 @@ fn validate_span_host_header(
 // unparameterized `chunked` when no transfer-coding decompression layer is installed.
 fn validate_decodeable_chunked_te(val: const u8[:]) -> bool {
     guard http::validate_transfer_encoding_value(val) else { return false; }
-    let trimmed = val.trim_lws();
-    var cursor: i64 = 0;
-    while cursor <= trimmed.len {
-        let comma_idx = core::add_sat_i64(cursor, trimmed[cursor..].find_unquoted_byte(','));
-        let piece = trimmed[cursor..comma_idx].trim_lws();
-        let semi_idx = piece.find_unquoted_byte(';');
-        guard semi_idx == piece.len else { return false; }
+    var rem = val.trim_lws();
+    for _ in rem.len + 1 {
+        let head, tail, found = rem.split_once_unquoted_byte(',');
+        let piece = head.trim_lws();
+        guard piece.find_unquoted_byte(';') == piece.len else { return false; }
         guard piece.eq_ascii_fold("identity") || piece.eq_ascii_fold("chunked") else { return false; }
-        if comma_idx == trimmed.len {
-            break;
-        }
-        cursor = core::add_sat_i64(comma_idx, 1);
+        guard found else { break; }
+        rem = tail;
     }
     return true;
 }
@@ -345,13 +347,31 @@ inline fn store_parsed_header_item<Req>(
     return http::append_header(out_req.headers, hname, hval);
 }
 
-checkfree inline fn advance_header_cursor(
-    cursor:   i64&,
-    name_len: i64,
-    val_len:  i64,
-    crlf_len: i64,
-) {
-    cursor += name_len + 1 + val_len + crlf_len;
+struct H1HeaderPair {
+    name: const u8[:] = "",
+    val:  const u8[:] = "",
+    step: i64         = 0,
+    ok:   bool        = false,
+}
+
+// Scans one HTTP/1.x `Name: Value\r\n` header line via SWAR, returning trimmed name/value slices and byte step.
+//
+// Example:
+//   rem = "Host: example.com\r\n\r\n" -> H1HeaderPair { name: "Host", val: "example.com", step: 19, ok: true }
+inline fn scan_h1_header_pair(rem: const u8[:]) -> H1HeaderPair {
+    let name_len, ok_name = http::scan_header_field_name_swar(rem);
+    guard ok_name && name_len > 0 && name_len < rem.len else { return H1HeaderPair { .. }; }
+    let val_slice = rem[(name_len + 1)..];
+    let val_len, crlf_len, ok_val = http::scan_header_field_value_swar(val_slice);
+    guard ok_val && crlf_len == 2 && val_len >= 0 && val_len <= val_slice.len else { return H1HeaderPair { .. }; }
+    let lead_ws, end_ws = trim_header_value_bounds(val_slice[..val_len]);
+    guard lead_ws >= 0 && lead_ws <= end_ws && end_ws <= val_slice.len else { return H1HeaderPair { .. }; }
+    return H1HeaderPair {
+        name: rem[..name_len],
+        val:  val_slice[lead_ws..end_ws],
+        step: name_len + 1 + val_len + crlf_len,
+        ok:   true,
+    };
 }
 
 // Parses a single wire header line using single-pass SWAR scanning and tchar validation.
@@ -367,37 +387,29 @@ fn parse_http1_wire_header_line<Req>(
     out_req:          Req&,
     base_offset:      i64 = 0,
 ) -> bool {
-    // Single-pass SWAR header name scanning & RFC 9110 tchar validation
-    let name_len, ok_name = http::scan_header_field_name_swar(rest_headers[cursor..]);
-    guard ok_name && name_len > 0 else { return false; }
-    let hname = rest_headers[cursor..(cursor + name_len)];
+    let cur = cursor;
+    guard cur >= 0 && cur < rest_headers.len else { return false; }
+    let pair = scan_h1_header_pair(rest_headers[cur..]);
+    guard pair.ok else { return false; }
 
-    // Single-pass SWAR header value scanning & CTL/CRLF detection
-    let val_slice = rest_headers[(cursor + name_len + 1)..];
-    let val_len, crlf_len, ok_val = http::scan_header_field_value_swar(val_slice);
-    guard ok_val && crlf_len == 2 else { return false; }
-    let lead_ws, end_ws = trim_header_value_bounds(val_slice[..val_len]);
-    let hval = val_slice[lead_ws..end_ws];
-
-    // O(1) Header Presence & Duplicate/Smuggling Verification (uWebSockets bitmask pattern)
     let cur_hdr_idx = out_req.headers.entries.len as i16;
-    let known_id = http::identify_known_header(hname);
+    let known_id = http::identify_known_header(pair.name);
     let saved_tracker = presence_tracker;
     let saved_mask = out_req.presence_mask;
-    guard http::track_known_header_presence(presence_tracker, known_id, hval, cur_hdr_idx) else {
+    guard http::track_known_header_presence(presence_tracker, known_id, pair.val, cur_hdr_idx) else {
         return false;
     }
 
     out_req.presence_mask |= http::header_id_to_bit(known_id);
 
-    guard store_parsed_header_item(out_req, hname, hval) else {
+    guard store_parsed_header_item(out_req, pair.name, pair.val) else {
         presence_tracker = saved_tracker;
         presence_tracker.has_capacity_overflow = true;
         out_req.presence_mask = saved_mask;
         return false;
     }
 
-    advance_header_cursor(cursor, name_len, val_len, crlf_len);
+    cursor += pair.step;
     return true;
 }
 
@@ -494,19 +506,21 @@ fn parse_http1_request_preamble<Req>(
     if hdr_end > eff_hdr_limit || (hdr_end < 0 && active_wire.len > eff_hdr_limit) {
         return "", 0, false;
     }
-    guard hdr_end >= 0 else { return "", 0, false; }
-    let header_end_idx = core::add_sat_i64(hdr_end, 4);
+    guard hdr_end >= 0 && hdr_end <= active_wire.len - 4 else { return "", 0, false; }
+    let header_end_idx = hdr_end + 4;
     guard header_end_idx <= eff_hdr_limit else { return "", 0, false; }
     let header_bytes = active_wire[..header_end_idx];
 
     // Find end of request line
-    let line_end = find(header_bytes, "\r\n");
-    guard line_end > 0 else { return "", 0, false; }
+    let line_end = core::find_crlf(header_bytes);
+    let rest_start = core::add_sat_i64(line_end, 2);
+    guard line_end > 0 && line_end <= header_bytes.len && rest_start >= 2 && rest_start <= header_bytes.len else {
+        return "", 0, false;
+    }
     guard server::parse_http1_request_line(header_bytes[..line_end], out_req) else { return "", 0, false; }
 
-    let rest_start = core::add_sat_i64(line_end, 2);
-    body_start_idx = core::add_sat_i64(req_offset, header_end_idx);
-    return header_bytes[rest_start..], core::add_sat_i64(req_offset, rest_start), true;
+    body_start_idx = req_offset + header_end_idx;
+    return header_bytes[rest_start..], req_offset + rest_start, true;
 }
 
 // Parses HTTP/1.1 request-line and headers up to the body boundary without shrinking `out_req.body`.
@@ -610,19 +624,12 @@ fn parse_http1_wire_response_header_line<Res>(
     out_res:      Res&,
     base_offset:  i64 = 0,
 ) -> bool {
-    let name_len, ok_name = http::scan_header_field_name_swar(rest_headers[cursor..]);
-    guard ok_name && name_len > 0 else { return false; }
-    let hname = rest_headers[cursor..(cursor + name_len)];
-
-    let val_slice = rest_headers[(cursor + name_len + 1)..];
-    let val_len, crlf_len, ok_val = http::scan_header_field_value_swar(val_slice);
-    guard ok_val && crlf_len == 2 else { return false; }
-    let lead_ws, end_ws = trim_header_value_bounds(val_slice[..val_len]);
-    let hval = val_slice[lead_ws..end_ws];
-
-    guard hname.len <= 256 && hval.len <= 4096 else { return false; }
-    guard http::append_header(out_res.headers, hname, hval) else { return false; }
-    advance_header_cursor(cursor, name_len, val_len, crlf_len);
+    let cur = cursor;
+    guard cur >= 0 && cur < rest_headers.len else { return false; }
+    let pair = scan_h1_header_pair(rest_headers[cur..]);
+    guard pair.ok && pair.name.len <= 256 && pair.val.len <= 4096 else { return false; }
+    guard http::append_header(out_res.headers, pair.name, pair.val) else { return false; }
+    cursor += pair.step;
     return true;
 }
 
@@ -636,7 +643,8 @@ fn parse_http1_response_headers_block<Res>(
 ) -> bool {
     var cursor: i64 = 0;
     out_res.headers.clear();
-    while cursor < rest_headers.len {
+    for _ in rest_headers.len {
+        guard cursor >= 0 && cursor < rest_headers.len else { break; }
         if rest_headers[cursor] == '\r' && cursor + 1 < rest_headers.len && rest_headers[cursor + 1] == '\n' {
             if cursor + 2 == rest_headers.len {
                 return true;
@@ -752,6 +760,7 @@ inline fn validate_http1_request_target_for_mode(
     verb:        server::RequestTargetVerb,
     target_mode: server::RequestTargetMode,
 ) -> bool {
+    guard path_slice.len > 0 else { return false; }
     if path_slice[0] == '/' {
         return verb != server::RequestTargetVerb.Connect;
     }
@@ -799,7 +808,8 @@ fn validate_span_host_header_memoized(
 fn scan_crlfcrlf_incremental(active_wire: const u8[:], hdr_scan_cursor: i64&) -> i64 {
     let cur_val = hdr_scan_cursor;
     let clamped_cursor = min(max(cur_val, 0), active_wire.len);
-    let scan_start = max(core::sub_sat_i64(clamped_cursor, 3), 0);
+    let scan_start = if clamped_cursor > 3 { clamped_cursor - 3 } else { 0 };
+    guard scan_start >= 0 && scan_start <= active_wire.len else { return -1; }
     let rel_idx = core::fast_find_crlfcrlf(active_wire[scan_start..]);
     if rel_idx < 0 {
         hdr_scan_cursor = active_wire.len;
@@ -861,6 +871,10 @@ fn parse_http1_wire_chunked_body_with_limit<Req>(
     let _pbf = server_prof::lit_prof_enter("http1.body_framing");
     defer server_prof::lit_prof_leave(_pbf);
     guard validate_span_te_header(out_req.headers, te_idx) else {
+        clear_request_headers_state(out_req);
+        return server::H1WireParseStatus.BadRequest, 0;
+    }
+    guard body_start_idx >= 0 && body_start_idx <= wire.len else {
         clear_request_headers_state(out_req);
         return server::H1WireParseStatus.BadRequest, 0;
     }

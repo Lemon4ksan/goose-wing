@@ -43,6 +43,7 @@ fn parse_hsts_header(raw: const u8[:]) -> HstsDirective, bool {
     var rem = raw;
     while rem.len > 0 {
         let semi_idx = rem.find_unquoted_byte(';');
+        guard semi_idx >= 0 && semi_idx <= rem.len else { break; }
         let part = rem[..semi_idx].trim_lws();
         rem = if semi_idx < rem.len { rem[semi_idx + 1..] } else { rem[..0] };
         guard part.len > 0 else { continue; }
@@ -79,8 +80,8 @@ struct HstsCache {
 // Returns the hostname slice stored for `entry` inside `cache.host_arena`.
 inline fn hsts_entry_host(cache: const HstsCache&, entry: const HstsEntry&) -> const u8[:] {
     let off = entry.host_off as i64;
-    let end = core::add_sat_i64(off, entry.host_len);
-    guard off >= 0 && end <= cache.host_arena.len else { return ""; }
+    let end = off + entry.host_len;
+    guard off >= 0 && end >= off && end <= cache.host_arena.len else { return ""; }
     return cache.host_arena[off..end];
 }
 
@@ -89,7 +90,7 @@ fn hsts_active_count(cache: const HstsCache&, now_sec: i64) -> i64 {
     var active: i64 = 0;
     for &entry in cache.entries {
         if entry.valid && entry.expiry_epoch_sec >= now_sec {
-            active = core::add_sat_i64(active, 1);
+            active += 1;
         }
     }
     return active;
@@ -238,6 +239,7 @@ fn split_http_url(raw_url: const u8[:]) -> const u8[:], const u8[:], const u8[:]
     guard raw_url.starts_with_fold("http://") else { return "", "", "", false; }
 
     let auth_end = http_internal::find_authority_end(raw_url);
+    guard auth_end >= 7 && auth_end <= raw_url.len else { return "", "", "", false; }
     let auth = raw_url[7..auth_end];
     let _, host, port, ok = http_internal::split_authority_components(auth);
     guard ok else { return "", "", "", false; }
@@ -257,16 +259,20 @@ fn hsts_upgrade_url<B>(
     guard err == core::UrlParseError.None && parsed.valid && !parsed.has_opaque_path else {
         return false;
     }
-    guard parsed.scheme() == "http" && core::starts_with(parsed.href[..], "http://") else {
+    guard parsed.scheme() == "http" && parsed.href.len >= 7 && core::starts_with(parsed.href[..], "http://") else {
         return false;
     }
     let host = parsed.hostname();
     guard host.len > 0 && is_hsts_host(cache, host, now_sec) else { return false; }
 
+    let href = parsed.href[..];
+    guard href.len >= 7 else { return false; }
+    let rest = href[7..];
+
     out_url.clear();
     var committed = false;
     defer if !committed { out_url.clear(); };
-    guard out_url.try_append("https://") && out_url.try_append(parsed.href[7..]) else {
+    guard out_url.try_append("https://") && out_url.try_append(rest) else {
         return false;
     }
     committed = true;

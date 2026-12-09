@@ -94,7 +94,7 @@ fn parse_rfc3339(raw_str: const u8[:]) -> Time, bool {
     guard valid_date else { return Time { .. }, false; }
 
     let nsec_val, cursor, ok_frac = parse_fractional_nanos(text, 19);
-    guard ok_frac && cursor < text.len else { return Time { .. }, false; }
+    guard ok_frac && cursor >= 0 && cursor < text.len else { return Time { .. }, false; }
 
     let offset_val, ok_offset = parse_timezone_offset(text[cursor..]);
     guard ok_offset && is_valid_rfc3339_clock(hour_val, min_val, sec_val, offset_val) else {
@@ -146,20 +146,14 @@ fn parse_http_date(raw_str: const u8[:]) -> Time, bool {
     let text = trim_lws(raw_str);
     guard text.len >= 24 else { return Time { .. }, false; }
 
-    var comma_idx = -1;
-    for scan_idx in text.len {
-        if text[scan_idx] == ',' { comma_idx = scan_idx; break; }
-    }
-
+    let comma_idx = index_of_byte(text, ',');
     if comma_idx > 0 {
-        guard comma_idx + 1 < text.len && text[comma_idx + 1] == ' ' else { return Time { .. }, false; }
+        guard comma_idx < text.len else { return Time { .. }, false; }
+        let tail = text[comma_idx..];
+        guard tail.len >= 2 && tail[1] == ' ' else { return Time { .. }, false; }
         let day_prefix = text[..comma_idx];
-        let rest = text[comma_idx + 2..];
-        var has_dash = false;
-        for scan_idx in rest.len {
-            if rest[scan_idx] == '-' { has_dash = true; break; }
-        }
-        if has_dash {
+        let rest = tail[2..];
+        if contains_byte(rest, '-') {
             let expected_wday = parse_weekday_name(day_prefix);
             guard expected_wday >= 0 else { return Time { .. }, false; }
             return parse_rfc850_date(rest, expected_wday);
@@ -193,18 +187,17 @@ fn append_trimmed_fraction<B>(out: B&, fraction_val: i64, num_digits: i64) {
     guard fraction_val > 0 && num_digits >= 1 && num_digits <= 9 else { return; }
     var digits: u8[9] = [0; 9];
     var current_val = fraction_val as u64;
-    let last_slot = sub_sat_i64(num_digits, 1);
     for digit_idx in num_digits {
-        let array_idx = sub_sat_i64(last_slot, digit_idx);
+        let array_idx = num_digits - 1 - digit_idx;
+        guard array_idx >= 0 && array_idx < 9 else { break; }
         digits[array_idx] = ((current_val % 10) + ('0' as u64)) as u8;
         current_val /= 10;
     }
-    var last_non_zero = last_slot;
-    while last_non_zero >= 0 && digits[last_non_zero] == '0' {
-        last_non_zero = sub_sat_i64(last_non_zero, 1);
+    var emit_len = num_digits;
+    while emit_len > 0 && digits[emit_len - 1] == '0' {
+        emit_len -= 1;
     }
-    if last_non_zero >= 0 {
-        let emit_len = add_sat_i64(last_non_zero, 1);
+    if emit_len > 0 && emit_len <= 9 {
         out.push('.');
         out.append(digits[..emit_len]);
     }
@@ -232,13 +225,11 @@ fn parse_digits(str_val: const u8[:]) -> i64, bool {
 //   returns: 0
 fn parse_weekday_short(token: const u8[:]) -> i64 {
     guard token.len == 3 else { return -1; }
-    if eq_ascii_fold(token, "sun") { return 0; }
-    if eq_ascii_fold(token, "mon") { return 1; }
-    if eq_ascii_fold(token, "tue") { return 2; }
-    if eq_ascii_fold(token, "wed") { return 3; }
-    if eq_ascii_fold(token, "thu") { return 4; }
-    if eq_ascii_fold(token, "fri") { return 5; }
-    if eq_ascii_fold(token, "sat") { return 6; }
+    var idx: i64 = 0;
+    const for <N, V> in variants<Weekday> {
+        if starts_with_fold(N, token) { return idx; }
+        idx += 1;
+    }
     return -1;
 }
 
@@ -247,13 +238,11 @@ fn parse_weekday_short(token: const u8[:]) -> i64 {
 //   returns: 0
 fn parse_weekday_name(token: const u8[:]) -> i64 {
     guard token.len >= 6 && token.len <= 9 else { return -1; }
-    if eq_ascii_fold(token, "sunday") { return 0; }
-    if eq_ascii_fold(token, "monday") { return 1; }
-    if eq_ascii_fold(token, "tuesday") { return 2; }
-    if eq_ascii_fold(token, "wednesday") { return 3; }
-    if eq_ascii_fold(token, "thursday") { return 4; }
-    if eq_ascii_fold(token, "friday") { return 5; }
-    if eq_ascii_fold(token, "saturday") { return 6; }
+    var idx: i64 = 0;
+    const for <N, V> in variants<Weekday> {
+        if eq_ascii_fold(token, N) { return idx; }
+        idx += 1;
+    }
     return -1;
 }
 
@@ -262,16 +251,18 @@ fn parse_weekday_name(token: const u8[:]) -> i64 {
 //   returns: 500000000, cursor = 4, ok = true
 fn parse_fractional_nanos(text: const u8[:], start_pos: i64) -> i64, i64, bool {
     var cursor = start_pos;
-    if cursor >= text.len || (text[cursor] != '.' && text[cursor] != ',') {
+    if cursor < 0 || cursor >= text.len || (text[cursor] != '.' && text[cursor] != ',') {
         return 0, cursor, true;
     }
     cursor++;
     let digit_start = cursor;
     var nsec_val: i64 = 0;
     var scale:    i64 = 100000000;
-    while cursor < text.len && (text[cursor] >= '0' && text[cursor] <= '9') {
+    let tail = text[digit_start..];
+    for ch in tail {
+        guard ch >= '0' && ch <= '9' else { break; }
         if scale > 0 {
-            nsec_val += (text[cursor] - '0') * scale;
+            nsec_val += (ch - '0') * scale;
             scale /= 10;
         }
         cursor++;
@@ -321,18 +312,11 @@ fn parse_timezone_offset(tz_text: const u8[:]) -> i32, bool {
 //   returns: 1
 fn parse_month_name(token: const u8[:]) -> i64 {
     guard token.len == 3 else { return 0; }
-    if eq_ascii_fold(token, "jan") { return 1; }
-    if eq_ascii_fold(token, "feb") { return 2; }
-    if eq_ascii_fold(token, "mar") { return 3; }
-    if eq_ascii_fold(token, "apr") { return 4; }
-    if eq_ascii_fold(token, "may") { return 5; }
-    if eq_ascii_fold(token, "jun") { return 6; }
-    if eq_ascii_fold(token, "jul") { return 7; }
-    if eq_ascii_fold(token, "aug") { return 8; }
-    if eq_ascii_fold(token, "sep") { return 9; }
-    if eq_ascii_fold(token, "oct") { return 10; }
-    if eq_ascii_fold(token, "nov") { return 11; }
-    if eq_ascii_fold(token, "dec") { return 12; }
+    var idx: i64 = 1;
+    const for <N, V> in variants<Month> {
+        if starts_with_fold(N, token) { return idx; }
+        idx += 1;
+    }
     return 0;
 }
 
@@ -366,10 +350,11 @@ fn make_validated_civil_time(
 //   rest = "06 Nov 1994 08:49:37 GMT", expected_wday = 0
 //   returns: Time { ... }, ok = true
 fn parse_imf_fixdate(rest: const u8[:], expected_wday: i64) -> Time, bool {
-    let is_imf = rest.len == 24 && rest[2] == ' ' && rest[6] == ' ' &&
-                 rest[11] == ' ' && rest[14] == ':' && rest[17] == ':' &&
-                 eq_ascii_fold(rest[20..24], " GMT");
-    guard is_imf else { return Time { .. }, false; }
+    guard rest.len == 24 else { return Time { .. }, false; }
+    guard rest[2] == ' ' && rest[6] == ' ' && rest[11] == ' ' && rest[14] == ':' &&
+        rest[17] == ':' && eq_ascii_fold(rest[20..24], " GMT") else {
+        return Time { .. }, false;
+    }
     let day_val, ok_day = parse_digits(rest[..2]);
     let month_val = parse_month_name(rest[3..6]);
     let year_val, ok_year = parse_digits(rest[7..11]);
@@ -399,33 +384,21 @@ inline fn resolve_rfc850_two_digit_year(parsed_year: i64, ref_year: i64) -> i64 
 //   rest = "06-Nov-94 08:49:37 GMT", expected_wday = 0
 //   returns: Time { ... }, ok = true
 fn parse_rfc850_date(rest: const u8[:], expected_wday: i64) -> Time, bool {
-    let first_dash = index_of_byte(rest, '-');
-    guard first_dash == 2 else { return Time { .. }, false; }
-
-    let day_val, ok_day = parse_digits(rest[..first_dash]);
-    guard ok_day else { return Time { .. }, false; }
-
-    let after_day = rest[add_sat_i64(first_dash, 1)..];
-    let second_dash = index_of_byte(after_day, '-');
-    guard second_dash == 3 else { return Time { .. }, false; }
-
-    let month_val = parse_month_name(after_day[..second_dash]);
-    guard month_val > 0 else { return Time { .. }, false; }
-
-    let after_month = after_day[add_sat_i64(second_dash, 1)..];
-    let is_rfc850 = after_month.len == 15 && after_month[2] == ' ' && after_month[5] == ':' &&
-        after_month[8] == ':' && eq_ascii_fold(after_month[11..15], " GMT");
-    guard is_rfc850 else { return Time { .. }, false; }
-
-    let parsed_year, ok_year = parse_digits(after_month[..2]);
-    guard ok_year else { return Time { .. }, false; }
+    guard rest.len == 22 else { return Time { .. }, false; }
+    guard rest[2] == '-' && rest[6] == '-' && rest[9] == ' ' && rest[12] == ':' &&
+        rest[15] == ':' && eq_ascii_fold(rest[18..22], " GMT") else {
+        return Time { .. }, false;
+    }
+    let day_val, ok_day = parse_digits(rest[..2]);
+    let month_val = parse_month_name(rest[3..6]);
+    let parsed_year, ok_year = parse_digits(rest[7..9]);
+    let hour_val, ok_hour = parse_digits(rest[10..12]);
+    let min_val, ok_min = parse_digits(rest[13..15]);
+    let sec_val, ok_sec = parse_digits(rest[16..18]);
+    guard ok_day && month_val > 0 && ok_year && ok_hour && ok_min && ok_sec else {
+        return Time { .. }, false;
+    }
     let year_val = resolve_rfc850_two_digit_year(parsed_year, now().utc().year());
-
-    let hour_val, ok_hour = parse_digits(after_month[3..5]);
-    let min_val, ok_min = parse_digits(after_month[6..8]);
-    let sec_val, ok_sec = parse_digits(after_month[9..11]);
-    guard ok_hour && ok_min && ok_sec else { return Time { .. }, false; }
-
     return make_validated_civil_time(year_val, month_val, day_val, hour_val, min_val, sec_val, expected_wday);
 }
 
@@ -433,9 +406,11 @@ fn parse_rfc850_date(rest: const u8[:], expected_wday: i64) -> Time, bool {
 //   text = "Sun Nov  6 08:49:37 1994"
 //   returns: Time { ... }, ok = true
 fn parse_asctime_date(text: const u8[:]) -> Time, bool {
-    let is_asctime = text.len == 24 && text[3] == ' ' && text[7] == ' ' &&
-        text[10] == ' ' && text[13] == ':' && text[16] == ':' && text[19] == ' ';
-    guard is_asctime else { return Time { .. }, false; }
+    guard text.len == 24 else { return Time { .. }, false; }
+    guard text[3] == ' ' && text[7] == ' ' && text[10] == ' ' &&
+        text[13] == ':' && text[16] == ':' && text[19] == ' ' else {
+        return Time { .. }, false;
+    }
     let expected_wday = parse_weekday_short(text[..3]);
     guard expected_wday >= 0 else { return Time { .. }, false; }
     let month_val = parse_month_name(text[4..7]);

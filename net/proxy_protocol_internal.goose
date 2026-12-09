@@ -76,9 +76,11 @@ fn format_ipv4<B>(ip: const u8[4]&, out: B&) {
 fn format_ipv6<B>(ip: const u8[16]&, out: B&) {
     for i in 8 {
         if i > 0 { out.push(':'); }
-        let off = core::shl_sat_u64(i as u64, 1) as i64;
+        let off = i * 2;
+        let next = off + 1;
+        guard off >= 0 && off < ip.len && next >= 0 && next < ip.len else { break; }
         let hi = ip[off];
-        let lo = ip[core::add_sat_i64(off, 1)];
+        let lo = ip[next];
         let val = ((hi as u16) << 8) | lo;
         (val as u32).format_u32_hex(out);
     }
@@ -126,11 +128,13 @@ fn parse_colon_groups(part: const u8[:], groups: u16[..8]&) -> bool {
     var tok_start: i64 = 0;
     for i in part.len {
         guard part[i] == ':' else { continue; }
+        guard tok_start >= 0 && tok_start <= i else { return false; }
         let seg = part[tok_start..i];
         let val, ok_v = parse_hex_u16(seg);
         guard ok_v && groups.try_push(val) else { return false; }
-        tok_start = core::add_sat_i64(i, 1);
+        tok_start = i + 1;
     }
+    guard tok_start >= 0 && tok_start <= part.len else { return false; }
     let seg = part[tok_start..];
     let val, ok_v = parse_hex_u16(seg);
     guard ok_v && groups.try_push(val) else { return false; }
@@ -139,9 +143,13 @@ fn parse_colon_groups(part: const u8[:], groups: u16[..8]&) -> bool {
 }
 
 inline fn write_ipv6_group_be(out_ip: u8[16]&, byte_idx: i64&, v: u16) {
-    out_ip[byte_idx] = ((v >> 8) & 0xFF) as u8;
-    out_ip[core::add_sat_i64(byte_idx, 1)] = (v & 0xFF) as u8;
-    byte_idx = core::add_sat_i64(byte_idx, 2);
+    let idx = byte_idx;
+    guard idx >= 0 && idx <= 14 else { return; }
+    let next = idx + 1;
+    guard idx < out_ip.len && next >= 0 && next < out_ip.len else { return; }
+    out_ip[idx] = ((v >> 8) & 0xFF) as u8;
+    out_ip[next] = (v & 0xFF) as u8;
+    byte_idx = idx + 2;
 }
 
 // Parses standard IPv6 hex notation (RFC 4291 §2.2 / RFC 5952) into u8[16].
@@ -153,10 +161,10 @@ fn parse_ipv6_hex(str: const u8[:]) -> u8[16], bool {
     var out_ip: u8[16] = [0; 16];
     guard str.len >= 2 && str.len <= 39 else { return out_ip, false; }
 
-    let dcolon_idx = find(str, "::");
-    if dcolon_idx >= 0 {
-        let after_dcolon = core::add_sat_i64(dcolon_idx, 2);
-        guard find(str[after_dcolon..], "::") < 0 else { return out_ip, false; }
+    let dcolon_idx = core::find(str, "::");
+    if dcolon_idx >= 0 && dcolon_idx <= str.len - 2 {
+        let after_dcolon = dcolon_idx + 2;
+        guard core::find(str[after_dcolon..], "::") < 0 else { return out_ip, false; }
 
         var head_groups: u16[..8] = [];
         var tail_groups: u16[..8] = [];
@@ -199,7 +207,7 @@ struct ProxyTokenSpan {
 fn proxy_span_slice(raw: const u8[:], span: ProxyTokenSpan) -> const u8[:] {
     let start: i64 = span.offset;
     let end:   i64 = core::add_sat_i64(start, span.length);
-    guard start <= raw.len && end <= raw.len else { return raw[..0]; }
+    guard start >= 0 && start <= end && end <= raw.len else { return raw[..0]; }
     return raw[start..end];
 }
 
@@ -209,22 +217,20 @@ fn proxy_span_slice(raw: const u8[:], span: ProxyTokenSpan) -> const u8[:] {
 //   line = "TCP4 1.2.3.4 5.6.7.8 123 456"
 //   returns: ok = true, tokens has 5 spans
 fn tokenize_proxy_v1_spans(line: const u8[:], tokens: ProxyTokenSpan[..8]&) -> bool {
-    guard line.len > 0 && line[0] != ' ' && line[core::sub_sat_i64(line.len, 1)] != ' ' else { return false; }
+    guard line.len > 0 && line[0] != ' ' && line[line.len - 1] != ' ' else { return false; }
     var tok_start: i64 = 0;
 
     for i in line.len {
         if line[i] == ' ' {
-            let span_len = core::sub_sat_i64(i, tok_start);
-            guard i > tok_start &&
-                  tokens.try_push(ProxyTokenSpan { offset: tok_start as u16, length: span_len as u16 }) else {
+            guard tok_start >= 0 && i > tok_start &&
+                  tokens.try_push(ProxyTokenSpan { offset: tok_start as u16, length: (i - tok_start) as u16 }) else {
                 return false;
             }
-            tok_start = core::add_sat_i64(i, 1);
+            tok_start = i + 1;
         }
     }
-    let tail_len = core::sub_sat_i64(line.len, tok_start);
-    guard tok_start < line.len &&
-          tokens.try_push(ProxyTokenSpan { offset: tok_start as u16, length: tail_len as u16 }) else {
+    guard tok_start >= 0 && tok_start < line.len &&
+          tokens.try_push(ProxyTokenSpan { offset: tok_start as u16, length: (line.len - tok_start) as u16 }) else {
         return false;
     }
     return true;
@@ -233,11 +239,7 @@ fn tokenize_proxy_v1_spans(line: const u8[:], tokens: ProxyTokenSpan[..8]&) -> b
 // ---- PROXY v2 Binary Helpers -----------------------------------------------
 
 fn validate_proxy_v2_preamble(wire: const u8[:]) -> bool {
-    guard wire.len >= 16 else { return false; }
-    for i in 12 {
-        guard wire[i] == PROXY_V2_PREAMBLE[i] else { return false; }
-    }
-    return true;
+    return wire.len >= 16 && wire[..12] == PROXY_V2_PREAMBLE[..];
 }
 
 // Parses the 4-bit command nibble of a PROXY v2 header (HAProxy §2.2).
@@ -289,6 +291,7 @@ fn parse_proxy_v2_family_transport(fam_trans: u8) -> net::ProxyAddressFamily, ne
 //   wire = [0; 232], hdr = ProxyHeader { .. }
 //   populates: hdr.src_unix, hdr.dst_unix
 fn parse_unix_addresses(wire: const u8[:], hdr: net::ProxyHeader&) {
+    guard wire.len >= 232 else { return; }
     let src_slice = wire[16..124];
     let dst_slice = wire[124..232];
     hdr.src_unix.clear();
@@ -320,11 +323,11 @@ fn parse_proxy_v2_addresses(
     let is_local = hdr.command == net::ProxyCommand.Local;
 
     if fam == net::ProxyAddressFamily.Inet4 {
-        guard payload_len >= 12 else { return 0, false; }
+        guard payload_len >= 12 && wire.len >= 28 else { return 0, false; }
         if !is_local {
             for i in 4 {
-                hdr.src_ipv4[i] = wire[core::add_sat_i64(16, i)];
-                hdr.dst_ipv4[i] = wire[core::add_sat_i64(20, i)];
+                hdr.src_ipv4[i] = wire[16 + i];
+                hdr.dst_ipv4[i] = wire[20 + i];
             }
             hdr.src_port = core::read_be_u16(wire, 24);
             hdr.dst_port = core::read_be_u16(wire, 26);
@@ -333,11 +336,11 @@ fn parse_proxy_v2_addresses(
         }
         return 12, true;
     } else if fam == net::ProxyAddressFamily.Inet6 {
-        guard payload_len >= 36 else { return 0, false; }
+        guard payload_len >= 36 && wire.len >= 52 else { return 0, false; }
         if !is_local {
             for i in 16 {
-                hdr.src_ipv6[i] = wire[core::add_sat_i64(16, i)];
-                hdr.dst_ipv6[i] = wire[core::add_sat_i64(32, i)];
+                hdr.src_ipv6[i] = wire[16 + i];
+                hdr.dst_ipv6[i] = wire[32 + i];
             }
             hdr.src_port = core::read_be_u16(wire, 48);
             hdr.dst_port = core::read_be_u16(wire, 50);
@@ -346,7 +349,7 @@ fn parse_proxy_v2_addresses(
         }
         return 36, true;
     } else if fam == net::ProxyAddressFamily.Unix {
-        guard payload_len >= 216 else { return 0, false; }
+        guard payload_len >= 216 && wire.len >= 232 else { return 0, false; }
         if !is_local {
             parse_unix_addresses(wire, hdr);
         }
@@ -376,6 +379,7 @@ fn apply_proxy_v2_tlv(
     hdr:       net::ProxyHeader&,
     seen_ssl:  bool&,
 ) -> bool {
+    guard val_start >= 0 && val_start <= val_end && val_end <= wire.len else { return false; }
     let val = wire[val_start..val_end];
     if tlv_type == PP2_TYPE_ALPN {
         return hdr.alpn.try_set(val);
@@ -416,18 +420,24 @@ fn parse_proxy_v2_tlvs(
 ) -> bool {
     guard tlv_offset >= 0 && tlv_limit >= tlv_offset && tlv_limit <= wire.len else { return false; }
     var seen_ssl = false;
-    while tlv_offset <= tlv_limit - 3 {
-        let tlv_type = wire[tlv_offset];
-        let tlv_len = core::read_be_u16(wire, tlv_offset + 1) as i64;
-        let val_start = tlv_offset + 3;
-        guard tlv_len <= tlv_limit - val_start else { return false; }
+    var off = tlv_offset;
+    while off >= 0 && off <= tlv_limit - 3 {
+        guard off >= 0 && off < wire.len && off <= tlv_limit - 3 else { break; }
+        let tlv_type = wire[off];
+        let tlv_len = core::read_be_u16(wire, off + 1) as i64;
+        let val_start = off + 3;
+        guard tlv_len >= 0 && val_start >= 0 && val_start <= tlv_limit && tlv_len <= tlv_limit - val_start else {
+            return false;
+        }
         let val_end = val_start + tlv_len;
         guard apply_proxy_v2_tlv(wire, tlv_limit, tlv_type, val_start, val_end, hdr, seen_ssl) else {
             return false;
         }
-        tlv_offset = val_end;
+        off = val_end;
     }
-    return tlv_offset == tlv_limit;
+    guard off == tlv_limit else { return false; }
+    tlv_offset = off;
+    return true;
 }
 
 fn format_unix_addresses<B>(hdr: const net::ProxyHeader&, out: B&) {
@@ -490,30 +500,10 @@ fn format_proxy_v2_ssl_tlv<B>(ssl: const net::ProxySslInfo&, out: B&) {
 }
 
 fn format_proxy_v2_tlvs<B>(hdr: const net::ProxyHeader&, out: B&) {
-    if hdr.alpn.len > 0 {
-        out.push(PP2_TYPE_ALPN);
-        out.append_u16_be(hdr.alpn.len as u16);
-        out.append(hdr.alpn[..]);
-    }
-
-    if hdr.authority.len > 0 {
-        out.push(PP2_TYPE_AUTHORITY);
-        out.append_u16_be(hdr.authority.len as u16);
-        out.append(hdr.authority[..]);
-    }
-
-    if hdr.unique_id.len > 0 {
-        out.push(PP2_TYPE_UNIQUE_ID);
-        out.append_u16_be(hdr.unique_id.len as u16);
-        out.append(hdr.unique_id[..]);
-    }
-
-    if hdr.netns.len > 0 {
-        out.push(PP2_TYPE_NETNS);
-        out.append_u16_be(hdr.netns.len as u16);
-        out.append(hdr.netns[..]);
-    }
-
+    append_proxy_v2_sub_tlv(out, PP2_TYPE_ALPN, hdr.alpn[..]);
+    append_proxy_v2_sub_tlv(out, PP2_TYPE_AUTHORITY, hdr.authority[..]);
+    append_proxy_v2_sub_tlv(out, PP2_TYPE_UNIQUE_ID, hdr.unique_id[..]);
+    append_proxy_v2_sub_tlv(out, PP2_TYPE_NETNS, hdr.netns[..]);
     if hdr.ssl.has_ssl {
         format_proxy_v2_ssl_tlv(hdr.ssl, out);
     }
@@ -521,13 +511,17 @@ fn format_proxy_v2_tlvs<B>(hdr: const net::ProxyHeader&, out: B&) {
 
 // Computes the PROXYv2 CRC32c checksum over `frame[..tlv_limit]` with the 4-byte field at `zero_offset` zeroed.
 fn compute_proxy_v2_crc32c(frame: const u8[:], tlv_limit: i64, zero_offset: i64) -> u32 {
-    guard zero_offset >= 0 && core::add_sat_i64(zero_offset, 4) <= tlv_limit && tlv_limit <= frame.len else {
+    guard zero_offset >= 0 && zero_offset <= tlv_limit - 4 && tlv_limit <= frame.len else {
+        return 0;
+    }
+    let after_zero = zero_offset + 4;
+    guard zero_offset <= frame.len && after_zero >= 0 && after_zero <= tlv_limit && tlv_limit <= frame.len else {
         return 0;
     }
     let zeros: const u8[4] = [0, 0, 0, 0];
     var crc: u32 = 0xFFFFFFFF;
     crc = crc32c_update_bytes(crc, frame[..zero_offset]);
     crc = crc32c_update_bytes(crc, zeros[..]);
-    crc = crc32c_update_bytes(crc, frame[core::add_sat_i64(zero_offset, 4)..tlv_limit]);
+    crc = crc32c_update_bytes(crc, frame[after_zero..tlv_limit]);
     return crc ^ 0xFFFFFFFF;
 }

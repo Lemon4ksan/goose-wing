@@ -88,6 +88,7 @@ fn take_idle_stream_priority(s: http2::Connection&, stream_id: u32) -> http::Pri
 
 // Handles remote END_STREAM transition for an active stream.
 inline fn apply_stream_end_remote(s: http2::Connection&, s_idx: i32) {
+    guard s_idx >= 0 && s_idx < s.streams.len else { return; }
     let st .= s.streams[s_idx];
     if st.state == http2::StreamState.HalfClosedLocal {
         st.state = http2::StreamState.Closed;
@@ -189,6 +190,7 @@ fn handle_h2_rst_stream_header(s: http2::Connection&, hdr: const http2::FrameHea
     }
 
     if found {
+        guard s_idx >= 0 && s_idx < s.streams.len else { return rfc::H2_ERR_PROTOCOL_ERROR; }
         let st .= s.streams[s_idx];
         st.state = http2::StreamState.Closed;
         st.closed_by_rst = true;
@@ -210,6 +212,7 @@ inline fn calc_headers_hpack_len(hdr: const http2::FrameHeader&) -> u32 {
 }
 
 fn handle_existing_stream_headers(s: http2::Connection&, s_idx: i32, flags: u8) -> u32 {
+    guard s_idx >= 0 && s_idx < s.streams.len else { return rfc::H2_ERR_PROTOCOL_ERROR; }
     let st .= s.streams[s_idx];
     if st.state == http2::StreamState.HalfClosedRemote ||
        st.state == http2::StreamState.Closed {
@@ -320,13 +323,16 @@ fn handle_h2_push_promise_frame_header(
     guard hdr.stream_id != 0 && (hdr.stream_id & 1) == 1 else { return rfc::H2_ERR_PROTOCOL_ERROR; }
     let c_idx, is_closed = http2::find_closed_stream_idx(s, hdr.stream_id);
     if is_closed {
+        guard c_idx >= 0 && c_idx < s.streams.len else { return rfc::H2_ERR_PROTOCOL_ERROR; }
         guard s.streams[c_idx].closed_by_rst else { return rfc::H2_ERR_PROTOCOL_ERROR; }
     }
     let s_idx, found = http2::find_stream_idx(s, hdr.stream_id);
     if found {
-        let st = s.streams[s_idx].state;
+        guard s_idx >= 0 && s_idx < s.streams.len else { return rfc::H2_ERR_PROTOCOL_ERROR; }
+        let stream .= s.streams[s_idx];
+        let st = stream.state;
         let ok_state = st == http2::StreamState.Open || st == http2::StreamState.HalfClosedLocal
-            || (st == http2::StreamState.Closed && s.streams[s_idx].closed_by_rst);
+            || (st == http2::StreamState.Closed && stream.closed_by_rst);
         guard ok_state else {
             return rfc::H2_ERR_PROTOCOL_ERROR;
         }
@@ -373,12 +379,14 @@ fn unlink_stream_from_urgency_bucket(s: http2::Connection&, s_idx: i32, u: u8) {
     guard is_head || is_tail || prev >= 0 || next >= 0 else { return; }
 
     if prev >= 0 {
+        guard prev >= 0 && prev < s.stream_nodes.len else { return; }
         s.stream_nodes[prev].next = next;
     } else if is_head {
         s.urgency_heads[u_idx] = next;
     }
 
     if next >= 0 {
+        guard next >= 0 && next < s.stream_nodes.len else { return; }
         s.stream_nodes[next].prev = prev;
     } else if is_tail {
         s.urgency_tails[u_idx] = prev;
@@ -397,12 +405,14 @@ fn unlink_stream_from_urgency_bucket(s: http2::Connection&, s_idx: i32, u: u8) {
 fn link_stream_to_urgency_bucket(s: http2::Connection&, s_idx: i32, u: u8) {
     guard s_idx >= 0 && s_idx < 128 && u <= 7 else { return; }
     unlink_stream_from_urgency_bucket(s, s_idx, u);
+    guard s_idx >= 0 && s_idx < s.streams.len && s_idx < s.stream_nodes.len else { return; }
     let u_idx = u as i64;
     let node .= s.stream_nodes[s_idx];
     node.stream_id = s.streams[s_idx].stream_id;
     node.next = -1;
     let tail = s.urgency_tails[u_idx];
     if tail >= 0 {
+        guard tail >= 0 && tail < s.stream_nodes.len else { return; }
         node.prev = tail;
         s.stream_nodes[tail].next = s_idx;
         s.urgency_tails[u_idx] = s_idx;
@@ -483,11 +493,12 @@ inline fn ctz_urgency_mask(mask: u8) -> u8 {
     return 7;
 }
 
-inline fn commit_stream_send_quota(
+fn commit_stream_send_quota(
     s:             http2::Connection&,
     chosen_idx:    i32,
     max_frame_len: u32,
 ) -> u32, u32, bool {
+    guard chosen_idx >= 0 && chosen_idx < s.streams.len else { return 0, 0, false; }
     let chosen .= s.streams[chosen_idx];
     let target_stream_id = chosen.stream_id;
     let quota = http2::compute_stream_send_quota(s, target_stream_id);
@@ -540,17 +551,20 @@ fn has_lower_urgency_ready(s: const http2::Connection&) -> bool {
 
 fn find_non_incremental_candidate(s: const http2::Connection&, u: u8) -> i32, bool {
     let u_idx = u as i64;
+    guard u_idx >= 0 && u_idx < s.urgency_heads.len else { return 0, false; }
     var node_idx = s.urgency_heads[u_idx];
     while node_idx >= 0 {
-        let cur .= s.streams[node_idx];
+        let cur_idx = node_idx;
+        guard cur_idx >= 0 && cur_idx < s.streams.len && cur_idx < s.stream_nodes.len else { break; }
+        let cur .= s.streams[cur_idx];
         let st = cur.state;
         let can_send = (st == http2::StreamState.Open || st == http2::StreamState.HalfClosedRemote);
         if cur.active && can_send && cur.pending_send_bytes > 0
             && cur.send_window > 0 && cur.priority.urgency == u
             && !cur.priority.incremental {
-            return node_idx, true;
+            return cur_idx, true;
         }
-        node_idx = s.stream_nodes[node_idx].next;
+        node_idx = s.stream_nodes[cur_idx].next;
     }
     var idx: i32 = 0;
     let stream_count = s.streams.len as i32;
@@ -641,7 +655,12 @@ inline fn apply_urgency_anti_starvation(s: http2::Connection&, mask: u8) -> u8 {
     return mask;
 }
 
-inline fn scan_urgency_mask_for_write(
+// Scans active urgency levels in `initial_mask` from lowest to highest and commits the first ready stream.
+//
+// Example:
+//   initial_mask = 0x05 (urgencies 0 and 2), max_frame_len = 16384
+//   returns: stream_id = 3, send_len = 1024, ok = true
+fn scan_urgency_mask_for_write(
     s:             http2::Connection&,
     initial_mask:  u8,
     max_frame_len: u32,
@@ -653,7 +672,7 @@ inline fn scan_urgency_mask_for_write(
         if ok {
             return target_stream_id, send_len, true;
         }
-        mask &= core::sub_sat_u64(mask, 1) as u8;
+        mask &= mask - 1;
     }
     return 0, 0, false;
 }

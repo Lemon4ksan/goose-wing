@@ -125,7 +125,7 @@ inline fn xxh64_avalanche(hash: u64) -> u64 {
 // Computes standard 64-bit XXH64 hash with optional seed (default 0).
 fn xxh64(buf: const u8[:], seed: u64 = 0) -> u64 {
     let len = buf.len;
-    var h64:    u64 = 0;
+    var h64 = seed + XXH64_PRIME5;
     var offset: i64 = 0;
 
     if len >= 32 {
@@ -134,7 +134,8 @@ fn xxh64(buf: const u8[:], seed: u64 = 0) -> u64 {
         var v3 = seed;
         var v4 = seed - XXH64_PRIME1;
 
-        while offset + 32 <= len {
+        let limit32 = len - 32;
+        while offset >= 0 && offset <= limit32 {
             let s = buf[offset..offset + 32];
             v1 = xxh64_round(v1, read_le_u64(s, 0));
             v2 = xxh64_round(v2, read_le_u64(s, 8));
@@ -148,25 +149,24 @@ fn xxh64(buf: const u8[:], seed: u64 = 0) -> u64 {
         h64 = xxh64_merge_round(h64, v2);
         h64 = xxh64_merge_round(h64, v3);
         h64 = xxh64_merge_round(h64, v4);
-    } else {
-        h64 = seed + XXH64_PRIME5;
     }
 
     h64 += len as u64;
 
-    while offset + 8 <= len {
+    while offset >= 0 && offset <= len - 8 {
         let k1 = xxh64_round(0, read_le_u64(buf, offset));
         offset += 8;
         h64 = h64 ^ k1;
         h64 = xxh64_rotl(h64, 27) * XXH64_PRIME1 + XXH64_PRIME4;
     }
 
-    if offset + 4 <= len {
+    if offset >= 0 && offset <= len - 4 {
         h64 = h64 ^ (read_le_u32(buf, offset) * XXH64_PRIME1);
         offset += 4;
         h64 = xxh64_rotl(h64, 23) * XXH64_PRIME2 + XXH64_PRIME3;
     }
 
+    guard offset >= 0 && offset <= len else { return xxh64_avalanche(h64); }
     for b in buf[offset..len] {
         h64 = h64 ^ (b * XXH64_PRIME5);
         h64 = xxh64_rotl(h64, 11) * XXH64_PRIME1;

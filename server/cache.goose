@@ -50,17 +50,7 @@ struct HttpRouteCache {
 }
 
 fn new_http_route_cache(lower_expiry_ms: u64 = 1000, upper_expiry_ms: u64 = 5000) -> HttpRouteCache {
-    return HttpRouteCache {
-        lower_expiry_ms: lower_expiry_ms,
-        upper_expiry_ms: upper_expiry_ms,
-        created_ms:      0,
-        handler_id:      -1,
-        is_valid:        false,
-        is_updating:     false,
-        lru_head:        -1,
-        lru_tail:        -1,
-        ..
-    };
+    return HttpRouteCache { lower_expiry_ms: lower_expiry_ms, upper_expiry_ms: upper_expiry_ms, .. };
 }
 
 // Looks up cached wire response at time now_ms and promotes hit entry in O(1) LRU order.
@@ -84,17 +74,14 @@ fn cache_lookup(
     guard c.entries.len == 0 && c.is_valid && c.wire.len > 0 else {
         return CacheLookup.Miss;
     }
-    if c.handler_id >= 0 {
-        guard handler_id == c.handler_id && c.url_key[..] == url_key else {
-            return CacheLookup.Miss;
-        }
+    let match_ok = if c.handler_id >= 0 {
+        handler_id == c.handler_id && c.url_key[..] == url_key
     } else if c.url_key.len > 0 || url_key.len > 0 {
-        guard c.url_key[..] == url_key else {
-            return CacheLookup.Miss;
-        }
+        c.url_key[..] == url_key
     } else {
-        guard handler_id < 0 else { return CacheLookup.Miss; }
-    }
+        handler_id < 0
+    };
+    guard match_ok else { return CacheLookup.Miss; }
     return server_internal::classify_cache_age(c, c.created_ms, now_ms);
 }
 
@@ -115,13 +102,7 @@ fn cache_store(
         && etag.len <= c.etag.cap else {
         return false;
     }
-    let _ = c.wire.try_set(wire_data);
-    let _ = c.content_type.try_set(content_type);
-    let _ = c.url_key.try_set(url_key);
-    let _ = c.etag.try_set(etag);
-    c.handler_id = handler_id;
-    c.created_ms = now_ms;
-    c.is_valid = true;
+    server_internal::populate_cache_entry(c, now_ms, wire_data, handler_id, content_type, url_key, etag);
 
     for i in c.entries.len {
         let cur .= c.entries[i];
@@ -140,7 +121,9 @@ fn cache_store(
     } else {
         let victim_idx: i32 = if c.lru_head >= 0 && c.lru_head < c.entries.len { c.lru_head } else { 0 };
         server_internal::detach_cache_lru(c, victim_idx);
-        c.entries[victim_idx as i64] = entry;
+        let v_i64: i64 = victim_idx;
+        guard v_i64 >= 0 && v_i64 < c.entries.len else { return false; }
+        c.entries[v_i64] = entry;
         server_internal::attach_cache_lru_tail(c, victim_idx);
     }
     return true;

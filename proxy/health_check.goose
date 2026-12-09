@@ -201,7 +201,7 @@ fn on_probe_success(
         return HealthState.Down;
     }
     let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
-    guard slot_idx != proxy_internal::HEALTH_SLOT_NONE && slot_idx < checker.slots.len else {
+    guard slot_idx >= 0 && slot_idx < checker.slots.len else {
         return HealthState.Down;
     }
 
@@ -223,7 +223,7 @@ fn on_probe_failure(
         return HealthState.Down;
     }
     let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
-    guard slot_idx != proxy_internal::HEALTH_SLOT_NONE && slot_idx < checker.slots.len else {
+    guard slot_idx >= 0 && slot_idx < checker.slots.len else {
         return HealthState.Down;
     }
 
@@ -245,7 +245,7 @@ fn check_probe_timeouts(
 
     for &slot in checker.slots {
         guard slot.in_use && slot.active_in_flight else { continue; }
-        let elapsed = core::sub_sat_u64(now_ms, slot.probe_start_ms);
+        let elapsed: u64 = if now_ms >= slot.probe_start_ms { now_ms - slot.probe_start_ms } else { 0 };
         guard elapsed >= checker.config.timeout_ms else { continue; }
         let t_idx = slot.target_idx;
         guard t_idx >= 0 && t_idx < cluster.targets.len else {
@@ -265,21 +265,19 @@ fn check_probe_timeouts(
 fn unregister_target_for_probing(checker: ClusterHealthChecker&, target_idx: i32) -> bool {
     guard target_idx >= 0 else { return false; }
     let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
-    let found = slot_idx != proxy_internal::HEALTH_SLOT_NONE && slot_idx < checker.slots.len;
+    let n = checker.slots.len;
+    let found = slot_idx != proxy_internal::HEALTH_SLOT_NONE && slot_idx >= 0 && slot_idx < n;
     guard found else { return false; }
 
-    var i = slot_idx as i64;
-    let last = core::sub_sat_i64(checker.slots.len, 1);
-    while i < last {
-        let next_i = core::add_sat_i64(i, 1);
-        checker.slots[i] = checker.slots[next_i];
-        i = next_i;
+    let last = n - 1;
+    for i in (slot_idx as i64)..last {
+        checker.slots[i] = checker.slots[i + 1];
     }
     checker.slots.resize(last);
 
     for &slot in checker.slots {
         if slot.in_use && slot.target_idx > target_idx {
-            slot.target_idx = core::sub_sat_i64(slot.target_idx, 1) as i32;
+            slot.target_idx -= 1;
         }
     }
     return true;
@@ -295,7 +293,7 @@ fn execute_active_health_probe(
 ) -> HealthState {
     guard target_idx >= 0 && target_idx < cluster.targets.len else { return HealthState.Down; }
     let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
-    guard slot_idx != proxy_internal::HEALTH_SLOT_NONE && slot_idx < checker.slots.len else {
+    guard slot_idx >= 0 && slot_idx < checker.slots.len else {
         return HealthState.Down;
     }
 
@@ -338,10 +336,10 @@ fn step_due_health_probes(
         guard t_idx >= 0 && t_idx < cluster.targets.len else { continue; }
         let last_ms = checker.slots[i].health.last_probe_time_ms;
         let total = checker.slots[i].health.total_probes;
-        let elapsed = core::sub_sat_u64(now_ms, last_ms);
+        let elapsed: u64 = if now_ms >= last_ms { now_ms - last_ms } else { 0 };
         guard total == 0 || elapsed >= checker.config.interval_ms else { continue; }
         let _ = execute_active_health_probe(checker, cluster, t_idx, now_ms, ca_store);
-        executed = (core::add_sat_u64(executed as u64, 1)) as i32;
+        executed += 1;
     }
     return executed;
 }

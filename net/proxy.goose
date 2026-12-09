@@ -69,8 +69,9 @@ fn proxy_chain_equals(a: const ProxyChain&, b: const ProxyChain&) -> bool {
     if a.is_direct != b.is_direct { return false; }
     if a.is_direct && b.is_direct { return true; }
     if a.servers.len != b.servers.len { return false; }
-    for &s_a, i in a.servers {
-        if !s_a.proxy_server_equals(b.servers[i]) { return false; }
+    let n = min(a.servers.len, b.servers.len);
+    for i in n {
+        if !a.servers[i].proxy_server_equals(b.servers[i]) { return false; }
     }
     return true;
 }

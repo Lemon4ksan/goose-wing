@@ -125,6 +125,14 @@ struct QuicConnection {
     mp:                            QuicMultipathState    = QuicMultipathState { .. },
 }
 
+inline fn set_bounded_cid(dst: u8[..20]&, src: const u8[:]) {
+    if src.len <= dst.cap {
+        let _ = dst.try_set(src);
+    } else {
+        let _ = dst.try_set(src[..20]);
+    }
+}
+
 fn new_server_connection(scid: const u8[:]) -> QuicConnection {
     var conn = QuicConnection {
         role:              QuicRole.Server,
@@ -136,7 +144,7 @@ fn new_server_connection(scid: const u8[:]) -> QuicConnection {
         ..
     };
     conn.pacer = conn.bbr.pacer;
-    conn.scid.append(scid[..min(scid.len, conn.scid.cap)]);
+    set_bounded_cid(conn.scid, scid);
     return conn;
 }
 
@@ -151,10 +159,9 @@ fn new_client_connection(server_dcid: const u8[:], client_scid: const u8[:]) -> 
         ..
     };
     conn.pacer = conn.bbr.pacer;
-    let dcid_slice = server_dcid[..min(server_dcid.len, conn.dcid.cap)];
-    conn.dcid.append(dcid_slice);
-    conn.original_dcid.append(dcid_slice);
-    conn.scid.append(client_scid[..min(client_scid.len, conn.scid.cap)]);
+    set_bounded_cid(conn.dcid, server_dcid);
+    let _ = conn.original_dcid.try_set(conn.dcid[..]);
+    set_bounded_cid(conn.scid, client_scid);
     return conn;
 }
 
@@ -352,12 +359,17 @@ fn process_payload(
         close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
         return ProcessResult { handled: false, needs_ack: false };
     }
-    var idx: i64 = 0;
+    var rem = payload;
     var any_ack_el = false;
-    while idx < payload.len {
-        let rc = step_payload_frame(conn, payload, idx, htype, now_us, pkt_dcid, any_ack_el);
+    while rem.len > 0 {
+        var step: i64 = 0;
+        let rc = step_payload_frame(conn, rem, step, htype, now_us, pkt_dcid, any_ack_el);
         if rc < 0 { return ProcessResult { handled: false, needs_ack: false }; }
         if rc == 0 { return ProcessResult { handled: true, needs_ack: false }; }
+        guard step > 0 && step <= rem.len else {
+            return ProcessResult { handled: false, needs_ack: false };
+        }
+        rem = rem[step..];
     }
     return ProcessResult { handled: true, needs_ack: any_ack_el };
 }
@@ -415,24 +427,15 @@ fn install_tls_secret(
 // Zeroizes all AEAD, header protection, and traffic secrets in `space` and clears sent tracking
 // (RFC 9001 Section 4.9).
 fn clear_space_keys(space: PnSpaceState&) {
-    core::secure_zeroize_slice(space.hp_key[..]);
-    core::secure_zeroize_slice(space.aead_key[..]);
-    core::secure_zeroize_slice(space.aead_iv[..]);
-    core::secure_zeroize_slice(space.traffic_secret[..]);
-    core::secure_zeroize_slice(space.prev_aead_key[..]);
-    core::secure_zeroize_slice(space.prev_aead_iv[..]);
-    core::secure_zeroize_slice(space.next_traffic_secret[..]);
-    core::secure_zeroize_slice(space.next_aead_key[..]);
-    core::secure_zeroize_slice(space.next_aead_iv[..]);
-    space.hp_key.clear();
-    space.aead_key.clear();
-    space.aead_iv.clear();
-    space.traffic_secret.clear();
-    space.prev_aead_key.clear();
-    space.prev_aead_iv.clear();
-    space.next_traffic_secret.clear();
-    space.next_aead_key.clear();
-    space.next_aead_iv.clear();
+    quic_internal::zeroize_clear_buf(space.hp_key);
+    quic_internal::zeroize_clear_buf(space.aead_key);
+    quic_internal::zeroize_clear_buf(space.aead_iv);
+    quic_internal::zeroize_clear_buf(space.traffic_secret);
+    quic_internal::zeroize_clear_buf(space.prev_aead_key);
+    quic_internal::zeroize_clear_buf(space.prev_aead_iv);
+    quic_internal::zeroize_clear_buf(space.next_traffic_secret);
+    quic_internal::zeroize_clear_buf(space.next_aead_key);
+    quic_internal::zeroize_clear_buf(space.next_aead_iv);
     space.keys_installed = false;
     space.has_app_secret = false;
     space.has_prev_keys = false;
@@ -529,7 +532,7 @@ fn verify_retry_integrity_tag(
     version:   u32 = rfc::QUIC_VERSION_1,
 ) -> bool {
     guard retry_pkt.len >= 24 else { return false; }
-    let tag_off = core::sub_sat_i64(retry_pkt.len, 16);
+    let tag_off = retry_pkt.len - 16;
     let expected_tag, ok = compute_retry_integrity_tag(odcid, retry_pkt[..tag_off], version);
     guard ok else { return false; }
     return core::ct_eq_bytes(expected_tag[..], retry_pkt[tag_off..]);
@@ -549,8 +552,9 @@ inline fn build_sealed_packet_bytes(
     plaintext: const u8[:],
     full_pkt:  u8[..17000]&,
 ) -> bool {
+    guard space.aead_iv.len == 12 else { return false; }
     var iv12: u8[12] = [0; 12];
-    for i in 12 { iv12[i] = space.aead_iv[i]; }
+    iv12[..].copy_from(space.aead_iv[..]);
     let nonce, ok_nonce = compute_multipath_nonce(iv12, path_id, pn);
     guard ok_nonce else { return false; }
 
@@ -647,7 +651,7 @@ fn process_coalesced_packet(
     out_plain: u8[..16384]&,
     out_htype: QuicHeaderType&,
 ) -> i64, ProcessResult {
-    var rx_path_id: u64 = 0;
+    var rx_path_id = 0 as u64;
     return quic_internal::process_single_coalesced_packet_with_plain(
         conn, pkt_slice, dgram_len, now_us, out_ack, out_plain, out_htype, false, rx_path_id,
     );
@@ -663,21 +667,20 @@ fn process_datagram(
     guard dgram.len > 0 else { return ProcessResult { handled: false, needs_ack: false }; }
     conn.bytes_received = core::add_sat_u64(conn.bytes_received, dgram.len as u64);
 
-    var offset: i64 = 0;
+    var rem = dgram;
     var any_handled = false;
     var final_needs_ack = false;
 
-    while offset < dgram.len {
-        let rem = dgram[offset..];
+    while rem.len > 0 {
         let consumed, res = quic_internal::process_single_coalesced_packet(conn, rem, dgram.len, now_us, ack);
-        guard res.handled && consumed > 0 else {
+        guard res.handled && consumed > 0 && consumed <= rem.len else {
             return ProcessResult { handled: any_handled, needs_ack: final_needs_ack };
         }
         any_handled = true;
         if res.needs_ack {
             final_needs_ack = true;
         }
-        offset += consumed;
+        rem = rem[consumed..];
     }
 
     return ProcessResult { handled: any_handled, needs_ack: final_needs_ack };

@@ -86,11 +86,13 @@ fn parse_proxy_v1(wire: const u8[:]) -> ProxyHeader, i64, bool {
     guard wire.len >= 8 && wire[..6] == net_internal::PROXY_V1_PREFIX[..] else { return hdr, 0, false; }
 
     // Locate CRLF terminator within maximum allowed length (107 bytes including \r\n)
-    let body_window = wire[6..min(wire.len, net_internal::PROXY_V1_MAX_LEN)];
+    let body_end = min(wire.len, net_internal::PROXY_V1_MAX_LEN);
+    guard body_end >= 6 else { return hdr, 0, false; }
+    let body_window = wire[6..body_end];
     let rel_crlf = core::find(body_window, "\r\n");
-    guard rel_crlf >= 0 else { return hdr, 0, false; }
+    guard rel_crlf >= 0 && rel_crlf <= body_window.len else { return hdr, 0, false; }
     let line = body_window[..rel_crlf];
-    let consumed = core::add_sat_i64(rel_crlf, 8);
+    let consumed = rel_crlf + 8;
     guard core::swar_find_ctl(line) == line.len && !line.contains_byte(0x7F) else {
         return hdr, 0, false;
     }
@@ -221,13 +223,18 @@ fn parse_proxy_v2_ssl_tlv(val: const u8[:], ssl: ProxySslInfo&) -> bool {
         ..
     };
 
+    let val_len = val.len;
     var sub_offset: i64 = 5;
-    while sub_offset <= val.len - 3 {
+    while sub_offset >= 0 && sub_offset <= val_len - 3 {
+        guard sub_offset >= 0 && sub_offset <= val.len - 3 else { break; }
         let sub_type = val[sub_offset];
         let sub_len = core::read_be_u16(val, sub_offset + 1) as i64;
         let sub_start = sub_offset + 3;
-        guard sub_len <= val.len - sub_start else { return false; }
+        guard sub_len >= 0 && sub_start >= 0 && sub_start <= val.len && sub_len <= val.len - sub_start else {
+            return false;
+        }
         let sub_end = sub_start + sub_len;
+        guard sub_start <= sub_end && sub_end <= val.len else { return false; }
 
         let sub_val = val[sub_start..sub_end];
         if sub_type == net_internal::PP2_SUBTYPE_SSL_VERSION {
@@ -255,7 +262,7 @@ fn parse_proxy_v2_ssl_tlv(val: const u8[:], ssl: ProxySslInfo&) -> bool {
 //   returns: hdr.version = V2, consumed = 28, ok = true
 fn parse_proxy_v2(wire: const u8[:]) -> ProxyHeader, i64, bool {
     var hdr = ProxyHeader { version: ProxyProtocolVersion.V2, .. };
-    guard net_internal::validate_proxy_v2_preamble(wire) else { return hdr, 0, false; }
+    guard wire.len >= 16 && net_internal::validate_proxy_v2_preamble(wire) else { return hdr, 0, false; }
     let cmd, ok_cmd = net_internal::parse_proxy_v2_command(wire[12]);
     guard ok_cmd else { return hdr, 0, false; }
     hdr.command = cmd;
@@ -350,10 +357,8 @@ fn append_proxy_v2_crc32c<B>(out: B&) -> bool {
     out.push(0);
     out.push(0);
     let crc = net_internal::compute_proxy_v2_crc32c(out[..], out.len, crc_offset);
-    out[crc_offset] = ((crc >> 24) & 0xFF) as u8;
-    out[core::add_sat_i64(crc_offset, 1)] = ((crc >> 16) & 0xFF) as u8;
-    out[core::add_sat_i64(crc_offset, 2)] = ((crc >> 8) & 0xFF) as u8;
-    out[core::add_sat_i64(crc_offset, 3)] = (crc & 0xFF) as u8;
+    out.resize(crc_offset);
+    out.append_u32_be(crc);
     return true;
 }
 
@@ -361,15 +366,8 @@ fn append_proxy_v2_crc32c<B>(out: B&) -> bool {
 
 // Detects whether an incoming wire buffer starts with a PROXY protocol header
 fn detect_proxy_protocol(wire: const u8[:]) -> ProxyProtocolVersion {
-    if wire.len >= 12 {
-        var is_v2 = true;
-        for i in 12 {
-            if wire[i] != net_internal::PROXY_V2_PREAMBLE[i] {
-                is_v2 = false;
-                break;
-            }
-        }
-        if is_v2 { return ProxyProtocolVersion.V2; }
+    if wire.len >= 12 && wire[..12] == net_internal::PROXY_V2_PREAMBLE[..] {
+        return ProxyProtocolVersion.V2;
     }
 
     if wire.len >= 6 && wire[..6] == net_internal::PROXY_V1_PREFIX[..] {

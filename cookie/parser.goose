@@ -162,11 +162,9 @@ fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
         }
         parsed_url.is_secure = parsed.is_secure_scheme();
         let h_str = parsed.hostname();
-        let clean_h = if h_str.len > 2 && h_str[0] == '[' && h_str[core::sub_sat_i64(h_str.len, 1)] == ']' {
-            h_str[1..^1]
-        } else {
-            h_str
-        };
+        let after_open, has_open = h_str.strip_prefix("[");
+        let stripped_h, has_close = after_open.strip_suffix("]");
+        let clean_h = if has_open && has_close { stripped_h } else { h_str };
         guard clean_h.len > 0 && parsed_url.host.try_set(clean_h) else {
             return CanonicalCookieURL { .. };
         }
@@ -185,18 +183,19 @@ fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
     }
 
     var rest_url = raw_url;
-    if rest_url.starts_with_fold("https://") {
+    let after_https, is_https = raw_url.strip_prefix_fold("https://");
+    if is_https {
         let _ = parsed_url.scheme.try_set("https");
         parsed_url.is_secure = true;
         parsed_url.port = 443;
-        rest_url = rest_url[8..];
-    } else if rest_url.starts_with_fold("http://") {
+        rest_url = after_https;
+    } else {
+        let after_http, is_http = raw_url.strip_prefix_fold("http://");
+        guard is_http else { return CanonicalCookieURL { .. }; }
         let _ = parsed_url.scheme.try_set("http");
         parsed_url.is_secure = false;
         parsed_url.port = 80;
-        rest_url = rest_url[7..];
-    } else {
-        return CanonicalCookieURL { .. };
+        rest_url = after_http;
     }
 
     let host_part, path_part = cookie_internal::split_url_host_and_path(rest_url);
@@ -218,15 +217,16 @@ fn parse_canonical_cookie_url(raw_url: const u8[:]) -> CanonicalCookieURL {
 
 fn wing_cookie_internal::split_url_host_and_path(rest_url: const u8[:]) -> const u8[:], const u8[:] {
     let slash_idx = core::find_byteset(rest_url, "/\\?#");
-    let host_part = if slash_idx >= 0 { rest_url[..slash_idx] } else { rest_url };
-    let is_path_sep = slash_idx >= 0 && (rest_url[slash_idx] == '/' || rest_url[slash_idx] == '\\');
-    let path_part = if is_path_sep {
-        let rel_q = core::find_byteset(rest_url[slash_idx..], "?#");
-        if rel_q >= 0 { rest_url[slash_idx..core::add_sat_i64(slash_idx, rel_q)] } else { rest_url[slash_idx..] }
-    } else {
-        "/"
-    };
-    return host_part, path_part;
+    guard slash_idx >= 0 && slash_idx < rest_url.len else { return rest_url, "/"; }
+    let host_part = rest_url[..slash_idx];
+    let sep = rest_url[slash_idx];
+    guard sep == '/' || sep == '\\' else { return host_part, "/"; }
+    let tail = rest_url[slash_idx..];
+    let rel_q = core::find_byteset(tail, "?#");
+    if rel_q >= 0 && rel_q <= tail.len {
+        return host_part, tail[..rel_q];
+    }
+    return host_part, tail;
 }
 
 // Extracts host slice and port from host:port string.
@@ -237,17 +237,15 @@ fn wing_cookie_internal::split_url_host_and_path(rest_url: const u8[:]) -> const
 fn wing_cookie_internal::extract_url_host_and_port_slice(host_part: const u8[:], port_out: i32&) -> const u8[:] {
     guard host_part.len > 0 else { return ""; }
     if host_part[0] == '[' {
-        let close_bracket = host_part.index_of_byte(']');
-        guard close_bracket > 1 else { return ""; }
-        let ipv6_slice = host_part[1..close_bracket];
-        guard core::is_ip_address_literal(ipv6_slice) else { return ""; }
-        let colon_pos = core::add_sat_i64(close_bracket, 1);
-        if colon_pos == host_part.len {
+        let ipv6_slice, after_bracket, has_close = host_part[1..].split_once_byte(']');
+        guard has_close && ipv6_slice.len > 0 && core::is_ip_address_literal(ipv6_slice) else {
+            return "";
+        }
+        if after_bracket.len == 0 {
             return ipv6_slice;
         }
-        guard host_part[colon_pos] == ':' else { return ""; }
-        let port_start = core::add_sat_i64(close_bracket, 2);
-        let port_val, port_ok = host_part[port_start..].parse_i64_dec();
+        guard after_bracket[0] == ':' else { return ""; }
+        let port_val, port_ok = after_bracket[1..].parse_i64_dec();
         guard port_ok && port_val > 0 && port_val <= 65535 else { return ""; }
         port_out = port_val as i32;
         return ipv6_slice;
@@ -256,24 +254,35 @@ fn wing_cookie_internal::extract_url_host_and_port_slice(host_part: const u8[:],
         return host_part;
     }
     let host_slice, port_slice, has_colon = host_part.split_once_byte(':');
-    var port_parsed: i32 = port_out;
-    if has_colon {
-        guard host_slice.len > 0 else { return ""; }
-        let port_val, port_ok = port_slice.parse_i64_dec();
-        guard port_ok && port_val > 0 && port_val <= 65535 else { return ""; }
-        port_parsed = port_val as i32;
-    }
     let candidate = if has_colon { host_slice } else { host_part };
-    guard !cookie_internal::is_domain_syntax_invalid(candidate) && !candidate.contains_byte('@') else {
+    guard cookie_internal::is_valid_domain_attr(candidate) && !candidate.contains_byte('@') else {
         return "";
     }
     if has_colon {
-        port_out = port_parsed;
+        let port_val, port_ok = port_slice.parse_i64_dec();
+        guard port_ok && port_val > 0 && port_val <= 65535 else { return ""; }
+        port_out = port_val as i32;
     }
     return candidate;
 }
 
 // ---- internal implementation helpers ---------------------------------------
+
+inline fn wing_cookie_internal::apply_date_token(
+    token:      const u8[:],
+    parts:      cookie_internal::DateParts&,
+    found_mask: u8&,
+) {
+    if (found_mask & 1) == 0 && cookie_internal::try_parse_time(token, parts.hour, parts.minute, parts.second) {
+        found_mask |= 1;
+    } else if (found_mask & 2) == 0 && cookie_internal::try_parse_dom(token, parts.day) {
+        found_mask |= 2;
+    } else if (found_mask & 4) == 0 && cookie_internal::try_parse_month(token, parts.month) {
+        found_mask |= 4;
+    } else if (found_mask & 8) == 0 && cookie_internal::try_parse_year(token, parts.year) {
+        found_mask |= 8;
+    }
+}
 
 // Scans cookie date tokens into day, month, year, and time components.
 //
@@ -282,35 +291,22 @@ fn wing_cookie_internal::extract_url_host_and_port_slice(host_part: const u8[:],
 //   returns: DateParts{hour=10, minute=18, second=14, day=9, month=6, year=2021}, true
 fn wing_cookie_internal::scan_date_tokens(raw: const u8[:]) -> cookie_internal::DateParts, bool {
     var parts = cookie_internal::DateParts { .. };
-    var found_time = false;
-    var found_dom = false;
-    var found_month = false;
-    var found_year = false;
-
-    var scan_pos: i64 = 0;
-    while scan_pos < raw.len {
-        while scan_pos < raw.len && cookie_internal::is_date_delimiter(raw[scan_pos]) {
-            scan_pos = core::add_sat_i64(scan_pos, 1);
-        }
-        if scan_pos >= raw.len { break; }
-        let token_start = scan_pos;
-        while scan_pos < raw.len && !cookie_internal::is_date_delimiter(raw[scan_pos]) {
-            scan_pos = core::add_sat_i64(scan_pos, 1);
-        }
-        let token = raw[token_start..scan_pos];
-
-        if !found_time && cookie_internal::try_parse_time(token, parts.hour, parts.minute, parts.second) {
-            found_time = true;
-        } else if !found_dom && cookie_internal::try_parse_dom(token, parts.day) {
-            found_dom = true;
-        } else if !found_month && cookie_internal::try_parse_month(token, parts.month) {
-            found_month = true;
-        } else if !found_year && cookie_internal::try_parse_year(token, parts.year) {
-            found_year = true;
+    var found_mask: u8  = 0;
+    var tok_start:  i64 = -1;
+    for b, idx in raw {
+        if cookie_internal::is_date_delimiter(b) {
+            if tok_start >= 0 && tok_start < idx {
+                cookie_internal::apply_date_token(raw[tok_start..idx], parts, found_mask);
+            }
+            tok_start = -1;
+        } else if tok_start < 0 {
+            tok_start = idx;
         }
     }
-
-    return parts, found_time && found_dom && found_month && found_year;
+    if tok_start >= 0 && tok_start < raw.len {
+        cookie_internal::apply_date_token(raw[tok_start..], parts, found_mask);
+    }
+    return parts, found_mask == 15;
 }
 
 fn wing_cookie_internal::is_valid_calendar_date(parts: const cookie_internal::DateParts&) -> bool {
@@ -331,31 +327,33 @@ fn wing_cookie_internal::is_date_delimiter(char_byte: u8) -> bool {
            (char_byte >= 0x7B && char_byte <= 0x7E);
 }
 
+// Parses 1 or 2 leading ASCII digits (rejecting 3+ digits per RFC 6265 Section 5.1.1).
+//
+// Example:
+//   s = "09GMT" -> returns: 9, ok = true
+fn wing_cookie_internal::parse_1_2_digits(s: const u8[:]) -> i64, bool {
+    guard s.len >= 1 && core::is_ascii_digit(s[0]) else { return 0, false; }
+    if s.len >= 3 && core::is_ascii_digit(s[2]) { return 0, false; }
+    let digits = if s.len >= 2 && core::is_ascii_digit(s[1]) { s[..2] } else { s[..1] };
+    return digits.parse_i64_dec();
+}
+
 // Parses an RFC 6265 `time` token (`HH:MM:SS`) into hour, minute, and second.
 //
 // Example:
 //   token = "08:49:37" -> returns: true, hour = 8, minute = 49, second = 37
 fn wing_cookie_internal::try_parse_time(token: const u8[:], hour: i64&, minute: i64&, second: i64&) -> bool {
-    guard token.len >= 5 else { return false; }
-    let colon_pos1 = token.index_of_byte(':');
-    guard colon_pos1 == 1 || colon_pos1 == 2 else { return false; }
-    let after_h = if colon_pos1 == 1 { token[2..] } else { token[3..] };
-    let min_len = after_h.index_of_byte(':');
-    guard min_len == 1 || min_len == 2 else { return false; }
-    let sec_part = if min_len == 1 { after_h[2..] } else { after_h[3..] };
-    guard sec_part.len >= 1 else { return false; }
-
-    let s1 = sec_part.len >= 2 && core::is_ascii_digit(sec_part[1]);
-    let s2 = sec_part.len >= 3 && core::is_ascii_digit(sec_part[2]);
-    guard !s2 else { return false; }
-    let sec_slice = if s1 { sec_part[..2] } else { sec_part[..1] };
-    guard core::is_ascii_digit(token[0])
-        && core::is_ascii_digit(after_h[0])
-        && core::is_ascii_digit(sec_slice[0]) else { return false; }
-
-    let hour_val, hour_ok = token[..colon_pos1].parse_i64_dec();
-    let minute_val, minute_ok = after_h[..min_len].parse_i64_dec();
-    let second_val, second_ok = sec_slice.parse_i64_dec();
+    let h_str, rest1, ok1 = token.split_once_byte(':');
+    guard ok1 && h_str.len >= 1 && h_str.len <= 2 && core::is_ascii_digit(h_str[0]) else {
+        return false;
+    }
+    let m_str, sec_part, ok2 = rest1.split_once_byte(':');
+    guard ok2 && m_str.len >= 1 && m_str.len <= 2 && core::is_ascii_digit(m_str[0]) else {
+        return false;
+    }
+    let hour_val, hour_ok = h_str.parse_i64_dec();
+    let minute_val, minute_ok = m_str.parse_i64_dec();
+    let second_val, second_ok = cookie_internal::parse_1_2_digits(sec_part);
     guard hour_ok && minute_ok && second_ok else { return false; }
 
     hour = hour_val;
@@ -369,12 +367,7 @@ fn wing_cookie_internal::try_parse_time(token: const u8[:], hour: i64&, minute: 
 // Example:
 //   token = "06" -> returns: true, day = 6
 fn wing_cookie_internal::try_parse_dom(token: const u8[:], day: i64&) -> bool {
-    guard token.len >= 1 && core::is_ascii_digit(token[0]) else { return false; }
-    let d1 = token.len >= 2 && core::is_ascii_digit(token[1]);
-    let d2 = token.len >= 3 && core::is_ascii_digit(token[2]);
-    guard !d2 else { return false; }
-    let digits = if d1 { token[..2] } else { token[..1] };
-    let day_val, day_ok = digits.parse_i64_dec();
+    let day_val, day_ok = cookie_internal::parse_1_2_digits(token);
     guard day_ok else { return false; }
     day = day_val;
     return true;
@@ -391,20 +384,27 @@ fn wing_cookie_internal::try_parse_month(token: const u8[:], month: i64&) -> boo
     return true;
 }
 
+// Counts 2-4 leading ASCII digits in a year token; returns -1 if out of range.
+//
+// Example:
+//   token = "2021GMT" -> returns: 4
+fn wing_cookie_internal::scan_year_digit_len(token: const u8[:]) -> i64 {
+    var digit_len: i64 = 0;
+    for b in token {
+        guard core::is_ascii_digit(b) else { break; }
+        digit_len += 1;
+        guard digit_len <= 4 else { return -1; }
+    }
+    return if digit_len >= 2 { digit_len } else { -1 };
+}
+
 // Parses a 2-4 digit year token and normalizes 2-digit years per RFC 6265 Section 5.1.1.
 //
 // Example:
 //   token = "94" -> returns: true, year = 1994
 fn wing_cookie_internal::try_parse_year(token: const u8[:], year: i64&) -> bool {
-    var digit_len: i64 = 0;
-    while digit_len < token.len && digit_len < 5 {
-        if core::is_ascii_digit(token[digit_len]) {
-            digit_len = core::add_sat_i64(digit_len, 1);
-        } else {
-            break;
-        }
-    }
-    guard digit_len >= 2 && digit_len <= 4 else { return false; }
+    let digit_len = cookie_internal::scan_year_digit_len(token);
+    guard digit_len >= 2 && digit_len <= token.len else { return false; }
     let year_val, year_ok = token[..digit_len].parse_i64_dec();
     guard year_ok else { return false; }
     let norm_yr = cookie_internal::normalize_year(year_val);
@@ -490,13 +490,7 @@ fn wing_cookie_internal::parse_payload_pair(
     let raw_val = if has_eq { rhs.trim_lws() } else { name_val_part.trim_lws() };
 
     guard raw_name.len > 0 || raw_val.len > 0 else { return "", false; }
-    if core::add_sat_i64(raw_name.len, raw_val.len) > cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN {
-        return "", false;
-    }
-
-    guard cookie_internal::is_valid_cookie_name(raw_name) else { return "", false; }
-    guard cookie_internal::is_valid_cookie_val(raw_val) else { return "", false; }
-    guard raw_name.len > 0 || !raw_val.contains_byte('=') else { return "", false; }
+    guard cookie_internal::is_valid_cookie_pair(raw_name, raw_val) else { return "", false; }
 
     var committed = false;
     defer if !committed {
@@ -577,41 +571,29 @@ fn wing_cookie_internal::apply_parsed_domain_attribute(
     let clean_domain = if attr_val[0] == '.' { attr_val[1..] } else { attr_val };
     // RFC 6265 Section 5.2.3: If domain still begins with '.', ignore the domain attribute
     guard clean_domain.len > 0 && clean_domain[0] != '.' else { return; }
-    if !core::is_pure_ascii(clean_domain) {
-        var ace_buf: u8[..256] = [];
-        guard core::punycode_encode_domain(clean_domain, ace_buf)
-            && cookie_ref.domain.try_set(ace_buf[..]) else {
-            cookie_ref.domain.clear();
-            cookie_ref.host_only = false;
-            return;
-        }
-        cookie_ref.host_only = false;
-        return;
-    }
-    guard cookie_ref.domain.try_set(clean_domain) else {
+    cookie_ref.host_only = false;
+    var ace_buf: u8[..256] = [];
+    let set_ok = if core::is_pure_ascii(clean_domain) {
+        cookie_ref.domain.try_set(clean_domain)
+    } else {
+        core::punycode_encode_domain(clean_domain, ace_buf) && cookie_ref.domain.try_set(ace_buf[..])
+    };
+    guard set_ok else {
         cookie_ref.domain.clear();
-        cookie_ref.host_only = false;
         return;
     }
     to_lower(cookie_ref.domain[..]);
-    cookie_ref.host_only = false;
 }
 
 fn apply_parsed_path_attribute(cookie_ref: CanonicalCookie&, attr_val: const u8[:], default_path: const u8[:] = "") {
-    if attr_val.len == 0 || attr_val[0] != '/' {
-        cookie_ref.has_path_attr = false;
-        guard default_path.len > 0 else { return; }
-        if !cookie_ref.path.try_set(default_path) {
-            let _ = cookie_ref.path.try_set("/");
-        }
-        return;
-    }
-    guard cookie_ref.path.try_set(attr_val) else {
+    let is_abs = attr_val.len > 0 && attr_val[0] == '/';
+    cookie_ref.has_path_attr = is_abs;
+    let chosen = if is_abs { attr_val } else { default_path };
+    guard chosen.len > 0 else { return; }
+    if !cookie_ref.path.try_set(chosen) {
         cookie_ref.has_path_attr = false;
         let _ = cookie_ref.path.try_set("/");
-        return;
     }
-    cookie_ref.has_path_attr = true;
 }
 
 fn wing_cookie_internal::apply_parsed_max_age_attribute(
@@ -674,29 +656,13 @@ inline fn wing_cookie_internal::try_fallback_exact_host_only(
     return false;
 }
 
-inline fn wing_cookie_internal::is_domain_syntax_invalid(domain: const u8[:]) -> bool {
-    if domain.len == 0 || domain[core::sub_sat_i64(domain.len, 1)] == '.' || core::contains(domain, "..") {
-        return true;
-    }
-    let is_ip = core::is_ip_address_literal(domain);
-    if !is_ip && (domain.contains_byte('[') || domain.contains_byte(']') || domain.contains_byte(':')) {
-        return true;
-    }
-    for b in domain {
-        if b <= 0x20 || b >= 0x7F || b == '/' || b == '\\' || b == ';' || b == '?' || b == '#' {
-            return true;
-        }
-    }
-    return false;
-}
-
 fn wing_cookie_internal::validate_parsed_domain(
     cookie_ref:     cookie::CanonicalCookie&,
     default_domain: const u8[:],
 ) -> bool {
     guard !cookie_ref.host_only else { return true; }
 
-    if cookie_internal::is_domain_syntax_invalid(cookie_ref.domain[..]) {
+    if !cookie_internal::is_valid_domain_attr(cookie_ref.domain[..]) {
         return false;
     }
 
@@ -796,16 +762,14 @@ fn parse_kv_span(raw: const u8[:], pair_start: i64, pair_end: i64) -> Span {
 // Example:
 //   raw_header = "sid=xyz; theme=dark", cursor = 0
 //   returns: span{0, 3, 4, 3}, ok = true, cursor = 9 (points after ';')
-fn next_span(
-    raw_header: const u8[:],
-    cursor:     i64&,
-) -> Span, bool {
+fn next_span(raw_header: const u8[:], cursor: i64&) -> Span, bool {
     var empty_span = Span { .. };
-    guard cursor >= 0 && cursor < raw_header.len && raw_header.len <= 65535 else {
+    let cur = cursor;
+    guard cur >= 0 && cur < raw_header.len && raw_header.len <= 65535 else {
         return empty_span, false;
     }
 
-    let rem = raw_header[cursor..].trim_start_bytes(" \t;");
+    let rem = raw_header[cur..].trim_start_bytes(" \t;");
     guard rem.len > 0 else { return empty_span, false; }
 
     let pair_start = core::sub_sat_i64(raw_header.len, rem.len);
@@ -814,9 +778,10 @@ fn next_span(
 
     let pair_trimmed = pair_raw.trim_lws_end();
     guard pair_trimmed.len > 0 else { return empty_span, false; }
-    let pair_end = core::add_sat_i64(pair_start, pair_trimmed.len);
 
-    let span, ok = cookie_internal::parse_kv_span_checked(raw_header, pair_start, pair_end);
+    let span, ok = cookie_internal::parse_kv_span_checked(
+        raw_header, pair_start, core::add_sat_i64(pair_start, pair_trimmed.len),
+    );
     guard ok else { return empty_span, false; }
     cursor = next_cur;
     return span, true;
@@ -825,16 +790,16 @@ fn next_span(
 // Extracts cookie value slice from raw wire header using span coordinates.
 inline fn span_value(raw: const u8[:], span: Span) -> const u8[:] {
     let start: i64 = span.val_pos;
-    let end:   i64 = core::add_sat_i64(start, span.val_len);
-    guard end <= raw.len && start <= end else { return ""; }
+    let end = core::add_sat_i64(start, span.val_len);
+    guard start >= 0 && start <= end && end <= raw.len else { return ""; }
     return raw[start..end];
 }
 
 // Extracts cookie name slice from raw wire header using span coordinates.
 inline fn span_name(raw: const u8[:], span: Span) -> const u8[:] {
     let start: i64 = span.name_pos;
-    let end:   i64 = core::add_sat_i64(start, span.name_len);
-    guard end <= raw.len && start <= end else { return ""; }
+    let end = core::add_sat_i64(start, span.name_len);
+    guard start >= 0 && start <= end && end <= raw.len else { return ""; }
     return raw[start..end];
 }
 
@@ -845,25 +810,19 @@ inline fn span_name(raw: const u8[:], span: Span) -> const u8[:] {
 //   raw_header = "theme=dark; sid=abc123", name = "sid"
 //   returns: "abc123", true
 fn find_cookie_value(raw_header: const u8[:], name: const u8[:]) -> const u8[:], bool {
-    guard raw_header.len <= 65535 && !cookie_internal::has_prohibited_ctl(raw_header) && name.len > 0
-        && cookie_internal::is_valid_cookie_name(name) else {
+    guard raw_header.len <= 65535 && !cookie_internal::has_prohibited_ctl(raw_header)
+        && name.len > 0 && cookie_internal::is_valid_cookie_name(name) else {
         return "", false;
     }
-    var cursor: i64 = 0;
-    while cursor < raw_header.len {
-        let span, ok = next_span(raw_header, cursor);
-        if !ok {
-            // Skip malformed cookie pair to the next ';' delimiter instead of blinding later cookies.
-            let rem = raw_header[cursor..].trim_start_bytes(" \t;");
-            guard rem.len > 0 else { break; }
-            let _, rest, has_semi = rem.split_once_byte(';');
-            guard has_semi else { break; }
-            cursor = core::sub_sat_i64(raw_header.len, rest.len);
-            continue;
-        }
-        let cname = span_name(raw_header, span);
-        if cname == name {
-            return span_value(raw_header, span), true;
+    var tok = core::make_byte_tokenizer(raw_header, ';');
+    loop {
+        let pair, ok = core::token_next(tok);
+        guard ok else { break; }
+        let clean = pair.trim_lws();
+        if clean.len == 0 { continue; }
+        let span, valid = cookie_internal::parse_kv_span_checked(clean, 0, clean.len);
+        if valid && span_name(clean, span) == name {
+            return span_value(clean, span), true;
         }
     }
     return "", false;

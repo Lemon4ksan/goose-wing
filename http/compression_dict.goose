@@ -225,14 +225,14 @@ fn encode_dcb_frame(out: u8[>..]&, dict_hash: const u8[32]&, compressed_payload:
 //   wire = [0xFF, 'D', 'C', 'Z', ...32 hash bytes..., ...payload...]
 //   returns: payload slice, out_hash populated, ok = true
 fn decode_dcz_header(wire: const u8[:], out_hash: u8[32]&) -> const u8[:], bool {
-    if http_internal::is_dcz_rfc9842_magic(wire) {
+    if wire.len >= 40 && http_internal::is_dcz_rfc9842_magic(wire) {
         let hash_slice = wire[8..40];
         for b, idx in hash_slice {
             out_hash[idx] = b;
         }
         return wire[40..], true;
     }
-    guard http_internal::is_dcz_legacy_magic(wire) else { return wire[..0], false; }
+    guard wire.len >= 36 && http_internal::is_dcz_legacy_magic(wire) else { return wire[..0], false; }
 
     let hash_slice = wire[4..36];
     for b, idx in hash_slice {
@@ -306,6 +306,12 @@ fn dictionary_cache_insert(
     guard format_available_dictionary_header(b64_hash, hash) else { return false; }
 
     let match_idx = http_internal::find_matching_dict_entry_index(cache, origin, id_str, match_pattern);
+    if ttl_sec == 0 {
+        if match_idx >= 0 && match_idx < cache.entries.len {
+            cache.entries[match_idx].valid = false;
+        }
+        return false;
+    }
     if match_idx >= 0 && match_idx < cache.entries.len {
         http_internal::populate_dict_entry(
             cache.entries[match_idx], origin, match_pattern, id_str, body, hash, b64_hash[..], ttl_sec, now_sec,
@@ -362,9 +368,11 @@ fn dictionary_lookup_for_request(
 ) -> u8[..64], bool {
     var out_hash: u8[..64] = [];
     let best_idx = find_best_matching_dict_idx(cache, origin, url_path, now_sec);
-    if best_idx >= 0 && best_idx < cache.entries.len {
-        let ok = out_hash.try_set(cache.entries[best_idx].sha256_base64[..]);
-        return out_hash, ok;
+    for &entry, i in cache.entries {
+        if i == best_idx {
+            let ok = out_hash.try_set(entry.sha256_base64[..]);
+            return out_hash, ok;
+        }
     }
     return out_hash, false;
 }
@@ -376,7 +384,7 @@ fn dictionary_lookup_by_hash(
     out_entry: DictionaryEntry&,
 ) -> bool {
     for &entry in cache.entries {
-        if entry.valid && core::ct_eq_bytes(entry.sha256_hash[..], hash[..]) {
+        if entry.valid && entry.ttl_sec > 0 && core::ct_eq_bytes(entry.sha256_hash[..], hash[..]) {
             out_entry = entry;
             return true;
         }
@@ -487,27 +495,24 @@ fn set_use_as_dictionary_response(
 
 // RFC 9842 Section 6: Checks whether a comma-separated `Accept-Encoding` header list contains `target_token`.
 fn accept_encoding_has_token(ae: const u8[:], target_token: const u8[:]) -> bool {
-    var cursor: i64 = 0;
-    while cursor < ae.len {
-        var comma_idx = cursor;
-        while comma_idx < ae.len && ae[comma_idx] != ',' {
-            comma_idx = core::add_sat_i64(comma_idx, 1);
-        }
-        let item = ae[cursor..comma_idx].trim_lws();
-        var semi_idx: i64 = 0;
-        while semi_idx < item.len && item[semi_idx] != ';' {
-            semi_idx = core::add_sat_i64(semi_idx, 1);
-        }
-        let coding = item[..semi_idx].trim_lws();
-        if coding.len > 0 && coding.eq_ascii_fold(target_token) && !is_zero_qvalue(item[semi_idx..]) {
+    var tok = core::make_byte_tokenizer(ae, ',');
+    loop {
+        let raw_item, has = core::token_next(tok);
+        guard has else { break; }
+        let item = raw_item.trim_lws();
+        let head, _, has_semi = item.split_once_byte(';');
+        let coding = head.trim_lws();
+        guard head.len <= item.len else { continue; }
+        if coding.len > 0 && coding.eq_ascii_fold(target_token) && (!has_semi || !is_zero_qvalue(item[head.len..])) {
             return true;
         }
-        cursor = core::add_sat_i64(comma_idx, 1);
     }
     return false;
 }
 
 inline fn apply_negotiated_dict_headers(res: Response&, encoding: const u8[:]) -> bool {
+    let _ = remove_header(res, "Content-Length");
+    res.presence_mask = res.presence_mask & (~RES_PRESENCE_CONTENT_LENGTH);
     guard set_or_replace(res.headers, "Content-Encoding", encoding) else { return false; }
     guard res.append_vary("Accept-Encoding") else { return false; }
     guard res.append_vary("Available-Dictionary") else { return false; }
@@ -537,8 +542,10 @@ fn apply_negotiated_dictionary_response(
     guard enc_ok else { return false; }
 
     let saved_headers = copy(res.headers);
+    let saved_presence = res.presence_mask;
     guard apply_negotiated_dict_headers(res, enc) else {
         res.headers = copy(saved_headers);
+        res.presence_mask = saved_presence;
         return false;
     }
     res.body.clear();

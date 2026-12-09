@@ -21,7 +21,7 @@ const CERT_NOW_SEC: i64 = 1735689600;
 
 fn pump_pure_tls_wire(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&, wire: u8[:]) -> i64 {
     var total: i64 = 0;
-    while true {
+    loop {
         let n, st_d = tls::tls_endpoint_drain_wire(src, wire);
         assert(st_d == tls::TlsBackendStatus.Ok);
         guard n > 0 else { break; }
@@ -291,10 +291,9 @@ fn bench_quic_packet_header_protect(suite: lit::BenchSuite&) {
 fn bench_quic_ack_frame_roundtrip(suite: lit::BenchSuite&) {
     lit::bench(suite, "QUIC_Ack_Frame_Roundtrip") { b =>
         var ranges: quic::AckInterval[..64] = [];
-        var top:    u64                     = 1000;
-        for _ in 8 {
+        for i in 8 {
+            let top = (1000 - i * 20) as u64;
             assert(ranges.try_push(quic::AckInterval { smallest: top, largest: top + 15 }));
-            top = core::sub_sat_u64(top, 20);
         }
         var wire:     u8[..128] = [];
         var checksum: u64       = 0;

@@ -229,10 +229,11 @@ fn encode_data_frame<B>(stream_id: u32, payload: const u8[:], end_stream: bool, 
 //   raw = [0x00, 0x00, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00], cursor = 0
 //   returns: hdr.frame_type = 0x08, payload.len = 4, ok = true, cursor = 13
 fn read_wire_h2_frame(raw: const u8[:], cursor: i64&) -> WireFrameHeader, const u8[:], bool {
-    guard cursor >= 0 && cursor <= raw.len else {
+    let cur = cursor;
+    guard cur >= 0 && cur <= raw.len else {
         return WireFrameHeader { .. }, "", false;
     }
-    let unread = raw[cursor..];
+    let unread = raw[cur..];
     guard unread.len >= 9 else {
         return WireFrameHeader { .. }, "", false;
     }
@@ -246,7 +247,7 @@ fn read_wire_h2_frame(raw: const u8[:], cursor: i64&) -> WireFrameHeader, const 
         return WireFrameHeader { .. }, "", false;
     }
     let payload = body[..flen];
-    cursor = core::add_sat_i64(cursor, core::add_sat_i64(flen, 9));
+    cursor = core::add_sat_i64(cur, core::add_sat_i64(flen, 9));
     return hdr, payload, true;
 }
 
@@ -298,13 +299,17 @@ fn emit_h2_headers_chunks<B>(
     max_frame_size: u32,
 ) -> bool {
     let max_chunk = max_frame_size as i64;
+    guard max_chunk > 0 else { return false; }
     var offset: i64 = 0;
     var first = true;
-    while first || offset < hpack_bytes.len {
-        let rem = core::sub_sat_i64(hpack_bytes.len, offset);
+    loop {
+        let cur_off = offset;
+        guard cur_off >= 0 && cur_off <= hpack_bytes.len else { return false; }
+        let rem = hpack_bytes.len - cur_off;
         let chunk_len = min(rem, max_chunk);
-        let rem_after = core::sub_sat_i64(rem, chunk_len);
-        let next_off = core::add_sat_i64(offset, chunk_len);
+        let rem_after = rem - chunk_len;
+        let next_off = cur_off + chunk_len;
+        guard cur_off <= next_off && next_off <= hpack_bytes.len else { return false; }
         let f_type = if first { rfc::H2_FRAME_HEADERS } else { rfc::H2_FRAME_CONTINUATION };
         let hdr = WireFrameHeader {
             length:     chunk_len as u32,
@@ -312,11 +317,14 @@ fn emit_h2_headers_chunks<B>(
             flags:      calc_h2_headers_chunk_flags(f_type, end_stream, rem_after),
             stream_id:  stream_id,
         };
-        guard encode_frame_header(hdr, out) && out.try_append(hpack_bytes[offset..next_off]) else {
+        guard encode_frame_header(hdr, out) && out.try_append(hpack_bytes[cur_off..next_off]) else {
             return false;
         }
         offset = next_off;
         first = false;
+        if offset >= hpack_bytes.len {
+            break;
+        }
     }
     return true;
 }

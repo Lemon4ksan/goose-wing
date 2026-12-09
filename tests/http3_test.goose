@@ -3118,6 +3118,143 @@ fn test_h3_empty_frame_flooding(t: lit::T&) {
     };
 }
 
+// ----------------------------------------------------------------------------
+// 34. Code-Scanning Security Regressions (#255-#259)
+// ----------------------------------------------------------------------------
+fn test_h3_security_regressions_255_to_259(t: lit::T&) {
+    t.run("#255: Global H3EdgeHdrAccum cap blocks unbounded allocations") { sub =>
+        let saved_len = http3::g_h3_edge_hdr_accums.len;
+        let saved_free = copy(http3::g_h3_edge_free_hdr_accums);
+        http3::g_h3_edge_free_hdr_accums.clear();
+        while http3::g_h3_edge_hdr_accums.len < http3::H3_EDGE_MAX_GLOBAL_HDR_ACCUMS {
+            http3::g_h3_edge_hdr_accums.push(http3::H3EdgeHdrAccum { in_use: true, .. });
+        }
+        var sess = http3::h3_edge_open();
+        let split_hdr: u8[4] = [0x01, 0x20, 0x00, 0x00];
+        sub.assert_false(http3::h3_edge_feed_bidi_stream(sess, 0, split_hdr[..], false), "hdr accum cap rejects");
+        var ev = http3::H3EdgeEvent { .. };
+        sub.assert_true(http3::h3_edge_poll_event(sess, ev), "protocol error queued");
+        sub.assert_eq(ev.kind, http3::H3EdgeEventKind.ProtocolError, "ProtocolError kind");
+        sub.assert_eq(ev.error_code, rfc::H3_ERR_EXCESSIVE_LOAD, "H3_ERR_EXCESSIVE_LOAD on cap");
+        http3::h3_edge_close(sess);
+        http3::g_h3_edge_hdr_accums.resize(saved_len);
+        http3::g_h3_edge_free_hdr_accums.clear();
+        for v in saved_free { http3::g_h3_edge_free_hdr_accums.push(v); }
+    };
+
+    t.run("#256 & #259: Early response HalfClosedLocal + unopened PRIORITY_UPDATE") { sub =>
+        let settings = rfc::H3Settings { .. };
+        var srv = http3::new_server_connection(settings);
+        var ctrl: u8[..64] = [];
+        rfc::encode_varint(rfc::H3_STREAM_CONTROL, ctrl);
+        http3::encode_settings_frame(ctrl, settings);
+        sub.assert_eq(srv.handle_stream_data(2, false, ctrl[..], false), rfc::H3_ERR_NO_ERROR, "ctrl settings");
+
+        let p_hi = http::PriorityParam { urgency: 1, incremental: true };
+        for ph in 40 {
+            var pu: u8[..32] = [];
+            http3::encode_priority_update_request(pu, ((ph + 1) * 4) as u64, p_hi);
+            sub.assert_eq(srv.handle_stream_data(2, false, pu[..], false), rfc::H3_ERR_NO_ERROR, "phantom PU ok");
+        }
+        sub.assert_eq(srv.streams.len, 0, "unopened PRIORITY_UPDATE does not allocate StreamEntry");
+        var pu0: u8[..32] = [];
+        http3::encode_priority_update_request(pu0, 0, p_hi);
+        sub.assert_eq(srv.handle_stream_data(2, false, pu0[..], false), rfc::H3_ERR_NO_ERROR, "pre-open PU 0");
+        sub.assert_eq(srv.streams.len, 0, "still 0 active streams before stream 0 data");
+
+        var req0: u8[..128] = [0x00, 0x00];
+        http3::encode_qpack_field(req0, ":method", "POST");
+        http3::encode_qpack_field(req0, ":scheme", "https");
+        http3::encode_qpack_field(req0, ":authority", "example.com");
+        http3::encode_qpack_field(req0, ":path", "/early");
+        var frm0: u8[..160] = [];
+        http3::encode_headers_frame(frm0, req0[..]);
+        sub.assert_eq(srv.handle_stream_data(0, true, frm0[..], false), rfc::H3_ERR_NO_ERROR, "open stream 0 no fin");
+        let idx0, f0 = http3::find_stream_idx(srv, 0);
+        sub.assert_true(f0 && idx0 >= 0 && srv.streams[idx0].priority.urgency == 1, "pending prio applied");
+
+        var empty_h = http::HeaderMap { .. };
+        var resp_wire: u8[..512] = [];
+        sub.assert_true(srv.send_response_headers_body_and_trailers(0, 200, empty_h, "ok", empty_h, resp_wire), "early resp");
+        sub.assert_eq(srv.streams[idx0].state, http3::StreamState.HalfClosedLocal, "early resp keeps HalfClosedLocal");
+        for k in 35 {
+            let sid = ((k + 1) * 4) as u64;
+            sub.assert_eq(srv.handle_stream_data(sid, true, frm0[..], true), rfc::H3_ERR_NO_ERROR, "churn closed stream");
+            sub.assert_true(srv.send_response_headers_body_and_trailers(sid, 200, empty_h, "", empty_h, resp_wire), "close churn");
+        }
+        let idx0_after, f0_after = http3::find_stream_idx(srv, 0);
+        sub.assert_true(f0_after && srv.streams[idx0_after].stream_id == 0, "stream 0 not overwritten by closed churn");
+        sub.assert_eq(srv.handle_stream_data(0, true, "", true), rfc::H3_ERR_NO_ERROR, "late client FIN closes stream 0");
+        sub.assert_eq(srv.streams[idx0_after].state, http3::StreamState.Closed, "stream 0 now Closed");
+    };
+
+    t.run("#257: Blocked QPACK stream survives activate_qpack_dynamic_table before encoder stream opens") { sub =>
+        let settings = rfc::H3Settings {
+            qpack_max_table_capacity: 4096,
+            max_field_section_size:   65536,
+            qpack_blocked_streams:    4,
+            enable_connect_protocol:  0,
+        };
+        var srv = http3::new_server_connection(settings);
+        sub.assert_true(http3::qpack_set_capacity(srv.qpack_table, 4096), "set pre-act cap");
+        var blk_sec: u8[..128] = [0x02, 0x00];
+        http3::encode_qpack_field(blk_sec, ":method", "POST");
+        http3::encode_qpack_field(blk_sec, ":scheme", "https");
+        http3::encode_qpack_field(blk_sec, ":authority", "example.com");
+        http3::encode_qpack_field(blk_sec, ":path", "/early-block");
+        blk_sec.push(0x80);
+        var blk_frm: u8[..160] = [];
+        http3::encode_headers_frame(blk_frm, blk_sec[..]);
+        sub.assert_eq(srv.handle_stream_data(0, true, blk_frm[..], false), rfc::H3_ERR_NO_ERROR, "blocked stream accepted");
+        sub.assert_true(http3::qpack_is_stream_blocked(srv.qpack_table, 0), "stream 0 blocked before enc stream");
+        sub.assert_true(http3::activate_qpack_dynamic_table(srv, 4096), "activate dyn table");
+
+        var peer_enc = http3::new_qpack_table(4096, 4);
+        var enc_wire: u8[..64] = [];
+        rfc::encode_varint(rfc::H3_STREAM_QPACK_ENCODER, enc_wire);
+        let _, ok_ins = http3::encode_qpack_dynamic_insert(peer_enc, "content-length", "3", enc_wire, false);
+        sub.assert_true(ok_ins, "peer enc insert");
+        sub.assert_eq(srv.handle_stream_data(6, false, enc_wire[..], false), rfc::H3_ERR_NO_ERROR, "deliver enc stream");
+        sub.assert_false(http3::qpack_is_stream_blocked(srv.qpack_dec_table, 0), "stream 0 unblocked");
+        let sq, fsq = http3::find_stream_idx(srv, 0);
+        sub.assert_true(fsq && sq >= 0 && srv.streams[sq].headers_received && srv.streams[sq].content_length == 3, "decoded");
+    };
+
+    t.run("#258: Reject pseudo-headers, bad names/vals, invalid status, and trailer CL") { sub =>
+        let settings = rfc::H3Settings { .. };
+        var srv = http3::new_server_connection(settings);
+        var req: u8[..128] = [0x00, 0x00];
+        http3::encode_qpack_field(req, ":method", "GET");
+        http3::encode_qpack_field(req, ":scheme", "https");
+        http3::encode_qpack_field(req, ":authority", "example.com");
+        http3::encode_qpack_field(req, ":path", "/");
+        var frm: u8[..160] = [];
+        http3::encode_headers_frame(frm, req[..]);
+        sub.assert_eq(srv.handle_stream_data(0, true, frm[..], true), rfc::H3_ERR_NO_ERROR, "open req");
+
+        var empty_h = http::HeaderMap { .. };
+        var out: u8[..512] = [];
+        sub.assert_false(srv.send_response_headers_body_and_trailers(0, 99, empty_h, "", empty_h, out), "status 99");
+        sub.assert_false(srv.send_response_headers_body_and_trailers(0, 101, empty_h, "", empty_h, out), "status 101");
+        sub.assert_false(srv.send_response_headers_body_and_trailers(0, 600, empty_h, "", empty_h, out), "status 600");
+
+        var bad_pseudo = http::HeaderMap { .. };
+        bad_pseudo.raw_buf.try_append(":methodGET");
+        bad_pseudo.entries.try_push(http::HeaderEntry { name_begin: 0, name_end: 7, values_begin: 7, values_end: 10, .. });
+        sub.assert_false(srv.send_response_headers_body_and_trailers(0, 200, bad_pseudo, "", empty_h, out), "pseudo");
+
+        var bad_val = http::HeaderMap { .. };
+        bad_val.raw_buf.try_append("x-badval\r\n");
+        bad_val.entries.try_push(http::HeaderEntry { name_begin: 0, name_end: 5, values_begin: 5, values_end: 10, .. });
+        sub.assert_false(srv.send_response_headers_body_and_trailers(0, 200, bad_val, "", empty_h, out), "crlf val");
+
+        var bad_trl = http::HeaderMap { .. };
+        http::append_header(bad_trl, "Content-Length", "5");
+        sub.assert_false(srv.send_response_headers_body_and_trailers(0, 200, empty_h, "hello", bad_trl, out), "trailer CL");
+        sub.assert_eq(out.len, 0, "transactional rollback on rejected response");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("HTTP/3 Framing, QPACK, and WebTransport Verification Suite", lit::Verbosity.Verbose);
 
@@ -3154,6 +3291,7 @@ fn main() {
     lit::run_case(runner, "31. HTTP/3 Prohibited Trailer Framing Headers & QPACK NUL/CR/LF Injection", test_h3_prohibited_trailers_and_qpack_nul_rejection);
     lit::run_case(runner, "32. HTTP/3 Server Request Trailers Invariants", test_h3_server_request_trailers_invariants);
     lit::run_case(runner, "33. HTTP/3 Empty DATA Frame Flooding Defense", test_h3_empty_frame_flooding);
+    lit::run_case(runner, "34. Code-Scanning Security Regressions (#255-#259)", test_h3_security_regressions_255_to_259);
 
     let ok = lit::finish(runner);
     assert(ok);

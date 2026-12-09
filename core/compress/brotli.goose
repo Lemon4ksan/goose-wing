@@ -16,6 +16,7 @@ namespace wing_core;
 import std;
 import core.math.bits;
 import core.math.arithmetic;
+import core.ufcs;
 import core.compress.deflate;
 import core.compress.brotli_dict;
 
@@ -182,12 +183,6 @@ struct BrotliBitReader {
     underflow: bool        = false,
 }
 
-fn new_brotli_bit_reader(src: const u8[:]) -> BrotliBitReader {
-    var r = BrotliBitReader { src: src, .. };
-    brotli_fill_bits(r);
-    return r;
-}
-
 inline fn brotli_fill_bits(r: BrotliBitReader&) {
     var pos = r.pos;
     let n = r.src.len;
@@ -197,7 +192,7 @@ inline fn brotli_fill_bits(r: BrotliBitReader&) {
         pos += 4;
         r.bit_count += 32;
     }
-    while r.bit_count <= 56 && pos < n {
+    while r.bit_count <= 56 && pos >= 0 && pos < n {
         r.bit_buf |= (r.src[pos] as u64) << r.bit_count;
         pos += 1;
         r.bit_count += 8;
@@ -259,7 +254,7 @@ inline fn brotli_write_bits<B>(w: BrotliBitWriter&, n: u32, val: u64, out: B&) {
 
 fn brotli_write_byte_align<B>(w: BrotliBitWriter&, out: B&) {
     while w.bit_count > 0 {
-        if !comp_try_push(out, (w.bit_buf & 0xFF) as u8) {
+        if !out.try_push((w.bit_buf & 0xFF) as u8) {
             w.overflow = true;
         }
         w.bit_buf >>= 8;
@@ -725,12 +720,14 @@ fn apply_repeat_code(
     repeat += count;
     let delta = repeat - old_repeat;
     let si = sym_idx;
-    guard si >= 0 && delta >= 0 && si + delta <= alphabet_size && alphabet_size <= 704 else {
+    let seg_end = si + delta;
+    guard si >= 0 && delta >= 0 && si <= seg_end
+        && seg_end <= main_lengths.len && seg_end <= alphabet_size && alphabet_size <= 704 else {
         return false;
     }
     let rep_byte = repeat_code_len as u8;
-    let seg = main_lengths[si..si + delta];
-    for i in delta {
+    let seg = main_lengths[si..seg_end];
+    for i in seg.len {
         seg[i] = rep_byte;
     }
     sym_idx = si + delta;
@@ -825,6 +822,7 @@ fn read_complex_prefix_code(
     table:         BrotliHuffmanTable&,
 ) -> bool {
     var main_lengths: u8[704] = [0; 704];
+    guard alphabet_size >= 0 && alphabet_size <= 704 else { return false; }
     guard read_complex_prefix_lengths(r, hskip, alphabet_size, main_lengths) else { return false; }
     return construct_brotli_huffman_table(main_lengths[..alphabet_size], alphabet_size, table) == 0;
 }
@@ -879,14 +877,16 @@ fn read_brotli_tree_desc(
     if hskip == 1 {
         let idx = tables.len;
         tables.push(BrotliHuffmanTable { .. });
-        guard build_simple_prefix_code(r, alphabet_size, tables[idx]) else { return false; }
+        let tbl .= tables[idx];
+        guard build_simple_prefix_code(r, alphabet_size, tbl) else { return false; }
         desc = BrotliTreeDesc {
-            single_symbol: tables[idx].single_symbol,
-            max_len:       tables[idx].max_len as u8,
+            single_symbol: tbl.single_symbol,
+            max_len:       tbl.max_len as u8,
             table_idx:     idx as i32,
         };
         return true;
     }
+    guard alphabet_size >= 0 && alphabet_size <= 704 else { return false; }
     guard read_complex_prefix_lengths(r, hskip, alphabet_size, scratch_lens) else { return false; }
     return build_brotli_tree_from_lengths(scratch_lens[..alphabet_size], alphabet_size, desc, tables);
 }
@@ -1028,7 +1028,9 @@ fn encode_brotli_cmd_code(ins_code: u32, copy_code: u32, dist_zero: bool) -> u32
     let cell: u32 = if dist_zero && ins_hi == 0 && copy_hi < 2 {
         copy_hi
     } else {
-        BROTLI_CMD_CELLS[(min(ins_hi, 2) * 3 + min(copy_hi, 2)) & 15]
+        let cell_idx = (min(ins_hi, 2) * 3 + min(copy_hi, 2)) as i64;
+        guard cell_idx >= 0 && cell_idx < 9 else { return 0; }
+        BROTLI_CMD_CELLS[cell_idx]
     };
     return (cell << 6) | ((ins_code & 7) << 3) | (copy_code & 7);
 }
@@ -1073,10 +1075,7 @@ fn emit_brotli_flat_prefix_code<B>(w: BrotliBitWriter&, alphabet_size: i32, out:
 }
 
 inline fn write_canonical_sym<B>(w: BrotliBitWriter&, sym: u32, alphabet_size: i32, out: B&) {
-    if alphabet_size == 256 {
-        let rev = bit_reverse_8(sym, 8);
-        brotli_write_bits(w, 8, rev as u64, out);
-    } else if alphabet_size == 64 {
+    if alphabet_size == 64 {
         let rev = bit_reverse_8(sym, 6);
         brotli_write_bits(w, 6, rev as u64, out);
     } else if sym < 320 {
@@ -1113,7 +1112,7 @@ fn measure_lz77_match(chunk: const u8[:], cand: i64, pos: i64) -> i64 {
         }
         mlen += 8;
     }
-    while mlen < limit {
+    while mlen >= 0 && mlen < limit {
         if cs[mlen] != ps[mlen] { break; }
         mlen += 1;
     }
@@ -1261,7 +1260,7 @@ fn emit_brotli_compressed_chunk<B>(
             brotli_write_bits(w, 8, BROTLI_REV8[lit_seg[k] as i64] as u64, out);
             k += 1;
         }
-        if (s_idx + ins_end) >= chunk.len {
+        if s_end >= chunk.len {
             break;
         }
         if !dist_zero {
@@ -1274,7 +1273,7 @@ fn emit_brotli_compressed_chunk<B>(
     }
 }
 
-// Emits an authentic RFC 7932 uncompressed stream.
+// Emits an authentic RFC 7932 stream header bit (`WBITS = 16`).
 fn emit_brotli_stream_header<B>(w: BrotliBitWriter&, out: B&) {
     brotli_write_bits(w, 1, 0, out);
 }
@@ -1282,7 +1281,7 @@ fn emit_brotli_stream_header<B>(w: BrotliBitWriter&, out: B&) {
 fn emit_brotli_uncompressed_chunk<B>(w: BrotliBitWriter&, chunk: const u8[:], out: B&) {
     brotli_write_bits(w, 20, (((chunk.len - 1) as u64) << 3) | (1 << 19), out);
     brotli_write_byte_align(w, out);
-    if !comp_try_append(out, chunk) {
+    if !out.try_append(chunk) {
         w.overflow = true;
     }
 }
@@ -1292,24 +1291,9 @@ fn emit_brotli_final_empty_metablock<B>(w: BrotliBitWriter&, out: B&) {
     brotli_write_byte_align(w, out);
 }
 
-fn encode_brotli_level1_chunk<B>(
-    w:         BrotliBitWriter&,
-    chunk:     const u8[:],
-    cmds:      BrotliLz77Cmd[..4096]&,
-    dist_ring: u32[4]&,
-    out:       B&,
-) {
-    let matched = scan_brotli_lz77_commands(chunk, cmds);
-    if cmds.len > 0 && matched > (cmds.len * 3 + 64) {
-        emit_brotli_compressed_chunk(w, chunk, cmds[..], dist_ring, out);
-    } else {
-        emit_brotli_uncompressed_chunk(w, chunk, out);
-    }
-}
-
 fn brotli_compress_stream<B>(src: const u8[:], level: i32, out: B&) -> bool {
     if src.len == 0 {
-        return comp_try_push(out, 6 as u8);
+        return out.try_push(6 as u8);
     }
 
     var w = BrotliBitWriter { .. };
@@ -1322,12 +1306,18 @@ fn brotli_compress_stream<B>(src: const u8[:], level: i32, out: B&) -> bool {
     var offset: i64 = 0;
     while offset < total {
         let chunk_sz = min(total - offset, max_chunk);
-        guard chunk_sz > 0 && offset + chunk_sz <= total else { break; }
-        let chunk = src[offset..offset + chunk_sz];
-        if level <= 0 {
-            emit_brotli_uncompressed_chunk(w, chunk, out);
+        let end = offset + chunk_sz;
+        guard chunk_sz > 0 && offset >= 0 && offset <= end && end <= total else { break; }
+        let chunk = src[offset..end];
+        var use_comp = false;
+        if level > 0 {
+            let matched = scan_brotli_lz77_commands(chunk, cmds);
+            use_comp = cmds.len > 0 && matched > (cmds.len * 3 + 64);
+        }
+        if use_comp {
+            emit_brotli_compressed_chunk(w, chunk, cmds[..], dist_ring, out);
         } else {
-            encode_brotli_level1_chunk(w, chunk, cmds, dist_ring, out);
+            emit_brotli_uncompressed_chunk(w, chunk, out);
         }
         guard !w.overflow else { return false; }
         offset += chunk_sz;
@@ -1523,14 +1513,6 @@ fn read_brotli_block_category(
     return CompressError.None;
 }
 
-fn read_brotli_block_types(r: BrotliBitReader&, bs: BrotliBlockState&) -> CompressError {
-    for i in 3 {
-        let err = read_brotli_block_category(r, bs, i);
-        guard err == CompressError.None else { return err; }
-    }
-    return CompressError.None;
-}
-
 fn read_literal_context_modes(r: BrotliBitReader&, bs: BrotliBlockState&) {
     let count = bs.num_block_types[0];
     for i in count {
@@ -1583,11 +1565,15 @@ fn decode_context_map_entries(
             i += 1;
         } else if c <= rlemax {
             let reps = (((1 as u32) << c) + brotli_read_bits(r, c)) as i64;
-            guard !r.underflow && reps <= map_size - i else { return false; }
-            for _ in reps {
-                out_map[i] = 0;
-                i += 1;
+            let rep_end = i + reps;
+            guard !r.underflow && i >= 0 && reps >= 0 && i <= rep_end && rep_end <= map_size else {
+                return false;
             }
+            let seg = out_map[i..rep_end];
+            for k in seg.len {
+                seg[k] = 0;
+            }
+            i = rep_end;
         } else {
             out_map[i] = (c - rlemax) as u8;
             i += 1;
@@ -1806,14 +1792,14 @@ fn decode_brotli_uncompressed_block<B>(
     r.bit_count = 0;
 
     let need = mlen as i64;
-    guard pos >= 0 && pos <= r.src.len && need >= 0 && need <= r.src.len - pos else {
+    let src_end = pos + need;
+    guard pos >= 0 && pos <= r.src.len && need >= 0 && pos <= src_end && src_end <= r.src.len else {
         r.pos = r.src.len;
         r.underflow = true;
         return CompressError.InputBufferTruncated;
     }
-    let src_end = pos + need;
     let slice = r.src[pos..src_end];
-    guard comp_try_append(out, slice) else { return CompressError.OutputBufferOverflow; }
+    guard out.try_append(slice) else { return CompressError.OutputBufferOverflow; }
     r.pos = src_end;
     update_brotli_prev_bytes(slice, need, prev_p1, prev_p2);
     brotli_fill_bits(r);
@@ -1851,11 +1837,14 @@ inline fn brotli_read_backward_byte<B>(
     guard out_start_pos >= 0 && out_start_pos <= n && dist_offset > 0 else { return 0; }
     let produced = n - out_start_pos;
     if dist_offset <= produced {
-        return out[n - dist_offset];
+        let idx = n - dist_offset;
+        guard idx >= 0 && idx < n else { return 0; }
+        return out[idx];
     }
     let dict_back = dist_offset - produced;
-    guard dict_back <= dict.len else { return 0; }
-    return dict[dict.len - dict_back];
+    let d_idx = dict.len - dict_back;
+    guard dict_back > 0 && d_idx >= 0 && d_idx < dict.len else { return 0; }
+    return dict[d_idx];
 }
 
 fn apply_brotli_dict_copy<B>(
@@ -1900,14 +1889,14 @@ fn apply_brotli_in_frame_copy<B>(
 ) -> CompressError {
     let out_len = out.len;
     let c_len = copy_len as i64;
-    guard dist_offset > 0 && dist_offset <= out_len && c_len >= 0 else {
+    let src_idx = out_len - dist_offset;
+    guard dist_offset > 0 && dist_offset <= out_len && c_len >= 0 && src_idx >= 0 && src_idx < out_len else {
         return CompressError.DistanceOutOfBounds;
     }
-    let src_idx = out_len - dist_offset;
     if dist_offset >= c_len {
         let src_end = src_idx + c_len;
-        guard src_end <= out_len else { return CompressError.DistanceOutOfBounds; }
-        guard comp_try_append(out, out[src_idx..src_end]) else {
+        guard src_idx <= src_end && src_end <= out_len else { return CompressError.DistanceOutOfBounds; }
+        guard out.try_append(out[src_idx..src_end]) else {
             return CompressError.OutputBufferOverflow;
         }
     } else if dist_offset == 1 {
@@ -1916,10 +1905,14 @@ fn apply_brotli_in_frame_copy<B>(
         }
     } else {
         var curr: i64 = 0;
-        while curr < c_len {
+        while curr >= 0 && curr < c_len {
+            let cur_len = out.len;
             let step = min(curr + dist_offset, c_len - curr);
-            guard src_idx + step <= out.len else { return CompressError.OutputBufferOverflow; }
-            guard comp_try_append(out, out[src_idx..src_idx + step]) else {
+            let src_end = src_idx + step;
+            guard step >= 0 && src_idx <= src_end && src_end <= cur_len else {
+                return CompressError.OutputBufferOverflow;
+            }
+            guard out.try_append(out[src_idx..src_end]) else {
                 return CompressError.OutputBufferOverflow;
             }
             curr += step;
@@ -1966,7 +1959,7 @@ fn apply_brotli_copy<B>(
     } else {
         for k in copy_len {
             let b = brotli_read_backward_byte(out, out_start_pos, dict, dist_offset);
-            guard comp_try_push(out, b) else { return CompressError.OutputBufferOverflow; }
+            guard out.try_push(b) else { return CompressError.OutputBufferOverflow; }
             prev_p2 = prev_p1;
             prev_p1 = b;
         }
@@ -2026,7 +2019,7 @@ fn insert_brotli_literals_ctx<B>(
         );
         guard err_l == CompressError.None else { return err_l; }
         let lit_byte = lit as u8;
-        guard comp_try_push(out, lit_byte) else { return CompressError.OutputBufferOverflow; }
+        guard out.try_push(lit_byte) else { return CompressError.OutputBufferOverflow; }
         prev_p2 = prev_p1;
         prev_p1 = lit_byte;
     }
@@ -2058,7 +2051,7 @@ fn insert_brotli_flat8_literals<B>(r: BrotliBitReader&, ins_len: u32, out: B&) -
     while i < n {
         let b_code = brotli_read_bits(r, 8);
         guard !r.underflow else { return CompressError.InputBufferTruncated; }
-        guard comp_try_push(out, BROTLI_REV8[(b_code & 0xFF) as i64]) else {
+        guard out.try_push(BROTLI_REV8[(b_code & 0xFF) as i64]) else {
             return CompressError.OutputBufferOverflow;
         }
         i += 1;
@@ -2106,7 +2099,7 @@ fn insert_brotli_fast_literals<B>(
             r.bit_count -= l1;
 
             let pair: u8[2] = [(e0 & 0xFF) as u8, (e1 & 0xFF) as u8];
-            guard comp_try_append(out, pair[..]) else { return CompressError.OutputBufferOverflow; }
+            guard out.try_append(pair[..]) else { return CompressError.OutputBufferOverflow; }
             i += 2;
         }
     }
@@ -2116,7 +2109,7 @@ fn insert_brotli_fast_literals<B>(
             if r.underflow { return CompressError.InputBufferTruncated; }
             return CompressError.CorruptedBitstream;
         }
-        guard comp_try_push(out, lit as u8) else { return CompressError.OutputBufferOverflow; }
+        guard out.try_push(lit as u8) else { return CompressError.OutputBufferOverflow; }
         i += 1;
     }
     return CompressError.None;
@@ -2302,8 +2295,10 @@ fn read_brotli_meta_block_header(
     out_npostfix: u32&,
     out_ndirect:  u32&,
 ) -> CompressError {
-    let bt_err = read_brotli_block_types(r, bs);
-    guard bt_err == CompressError.None else { return bt_err; }
+    for i in 3 {
+        let bt_err = read_brotli_block_category(r, bs, i);
+        guard bt_err == CompressError.None else { return bt_err; }
+    }
     guard !r.underflow else { return CompressError.InputBufferTruncated; }
 
     let dist_params = brotli_read_bits(r, 6);
@@ -2419,12 +2414,6 @@ fn decode_brotli_meta_block<B>(
     );
 }
 
-fn brotli_dict_tail_bytes(dict: const u8[:]) -> u8, u8 {
-    let p1 = if dict.len > 0 { dict[dict.len - 1] } else { 0 };
-    let p2 = if dict.len > 1 { dict[dict.len - 2] } else { 0 };
-    return p1, p2;
-}
-
 // Internal Brotli decompressor (RFC 7932) with optional shared dictionary and max output limit protection.
 fn brotli_decompress_with_limit_impl(
     src:              const u8[:],
@@ -2440,7 +2429,8 @@ fn brotli_decompress_with_limit_impl(
     var committed = false;
     defer if !committed { out.resize(out_start_pos); };
 
-    var r = new_brotli_bit_reader(src);
+    var r = BrotliBitReader { src: src, .. };
+    brotli_fill_bits(r);
 
     var wbits: u32 = 16;
     let header_err = decode_brotli_window_bits(r, wbits);
@@ -2448,7 +2438,8 @@ fn brotli_decompress_with_limit_impl(
 
     let max_window_distance = ((1 as u32) << wbits) - 16;
     var dist_ring: u32[4] = [4, 11, 15, 16];
-    var prev_p1, prev_p2 = brotli_dict_tail_bytes(dict);
+    var prev_p1:   u8     = if dict.len > 0 { dict[dict.len - 1] } else { 0 };
+    var prev_p2:   u8     = if dict.len > 1 { dict[dict.len - 2] } else { 0 };
 
     var is_last = false;
     while !is_last {

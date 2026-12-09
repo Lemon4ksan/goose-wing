@@ -209,6 +209,18 @@ fn run_h2_tls_client(port: u16, iters: i64, path: const u8[:]) {
     );
 }
 
+// Parses an optional TCP port argument at `idx` in `argv`.
+//
+// Example:
+//   argv = ["h2_tls_benchmark", "--server", "8443"], idx = 2
+//   returns: 8443, true
+fn try_parse_port_at<S>(argv: const S[:], idx: i64) -> u16, bool {
+    guard idx >= 0 && idx < argv.len else { return 0, false; }
+    let parsed, ok = argv[idx].parse_u32_dec();
+    guard ok && parsed > 0 && parsed <= 65535 else { return 0, false; }
+    return parsed as u16, true;
+}
+
 fn main() {
     let argv = args();
     var is_server = false;
@@ -219,28 +231,24 @@ fn main() {
     var path:      const u8[:] = "/plaintext";
     var accel_str: const u8[:] = "auto";
 
-    var i: u64 = 1;
-    let argc = argv.len as u64;
+    var i: i64 = 1;
+    let argc = argv.len;
     while i < argc {
         let arg = argv[i];
-        let next_i = core::add_sat_u64(i, 1);
+        let next_i = i + 1;
         if arg == "--server" {
             is_server = true;
-            if next_i < argc {
-                let parsed, ok = argv[next_i].parse_u32_dec();
-                if ok && parsed > 0 && parsed <= 65535 {
-                    port = parsed as u16;
-                    i = next_i;
-                }
+            let parsed, ok = try_parse_port_at(argv[..], next_i);
+            if ok {
+                port = parsed;
+                i = next_i;
             }
         } else if arg == "--client" {
             is_client = true;
-            if next_i < argc {
-                let parsed, ok = argv[next_i].parse_u32_dec();
-                if ok && parsed > 0 && parsed <= 65535 {
-                    port = parsed as u16;
-                    i = next_i;
-                }
+            let parsed, ok = try_parse_port_at(argv[..], next_i);
+            if ok {
+                port = parsed;
+                i = next_i;
             }
         } else if arg == "--iters" && next_i < argc {
             let parsed, ok = argv[next_i].parse_i64_dec();
@@ -261,7 +269,7 @@ fn main() {
             accel_str = argv[next_i];
             i = next_i;
         }
-        i = core::add_sat_u64(i, 1);
+        i += 1;
     }
 
     if is_server {

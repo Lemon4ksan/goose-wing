@@ -43,6 +43,7 @@ inline fn is_same_origin_session_hop(
     }
     let initial_origin = core::origin_from_url(ctx.url_chain[0]);
     for i in 1..ctx.url_chain.len {
+        guard i >= 0 && i < ctx.url_chain.len else { break; }
         guard core::is_same_origin(initial_origin, core::origin_from_url(ctx.url_chain[i])) else {
             return false;
         }
@@ -153,7 +154,13 @@ fn apply_client_request_signature(
 inline fn has_auth_scheme_prefix(hdr: const u8[:], scheme_tok: const u8[:]) -> bool {
     let s = hdr.trim_lws();
     guard s.starts_with_fold(scheme_tok) else { return false; }
-    return s.len == scheme_tok.len || s[scheme_tok.len] == ' ' || s[scheme_tok.len] == '\t';
+    if s.len == scheme_tok.len {
+        return true;
+    }
+    let tok_len = scheme_tok.len;
+    guard tok_len >= 0 && tok_len < s.len else { return false; }
+    let delim = s[tok_len];
+    return delim == ' ' || delim == '\t';
 }
 
 inline fn generate_digest_cnonce_hex(out: u8[..32]&) -> bool {
@@ -617,6 +624,7 @@ fn process_dictionary_response<B>(
         let params, ok_p = http::parse_use_as_dictionary_header(use_as_dict_hdr);
         if ok_p {
             let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
+            guard prev_len >= 0 && prev_len <= out.len else { return false; }
             http::dictionary_cache_insert(
                 session.dict_cache,
                 origin,
@@ -729,7 +737,11 @@ fn verify_dict_encoding_precheck(
     var tokens: u8[..16][..4] = [];
     guard http::parse_content_encoding_chain(enc, tokens) else { return false; }
     guard tokens.len > 0 else { return true; }
-    let outer_enc = tokens[core::sub_sat_i64(tokens.len, 1)][..];
+    var outer_buf: u8[..16] = [];
+    for &tok in tokens {
+        guard outer_buf.try_set(tok[..]) else { return false; }
+    }
+    let outer_enc = outer_buf[..];
     let is_dcz = outer_enc.eq_ascii_fold(rfc::ENCODING_DCZ);
     let is_dcb = outer_enc.eq_ascii_fold(rfc::ENCODING_DCB);
     guard is_dcz || is_dcb else { return true; }

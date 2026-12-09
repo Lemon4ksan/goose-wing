@@ -187,38 +187,10 @@ fn lookup_session_ticket_full<B>(
     alpn_hash:        u64 = 0,
     policy_hash:      u64 = 0,
 ) -> bool {
-    var committed = false;
-    defer if !committed {
-        out_ticket.clear();
-        core::secure_zeroize_slice(out_psk[..]);
-        out_psk.clear();
-        out_age_add = 0;
-        out_cipher_suite = 0;
-    };
-    guard server_name.len > 0 else { return false; }
-    let cur_ms = if now_ms > 0 { now_ms } else { core::unix_milli(core::now()) };
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_TICKET_CACHE);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_TICKET_CACHE);
-    for &entry in tls_internal::g_tls13_client_tickets {
-        guard entry.in_use &&
-            entry.server_name[..] == server_name &&
-            entry.port == port &&
-            entry.tenant_hash == tenant_hash &&
-            entry.alpn_hash == alpn_hash &&
-            entry.policy_hash == policy_hash else {
-            continue;
-        }
-        guard tls_internal::is_cached_ticket_fresh(entry, cur_ms) &&
-            out_ticket.try_set(entry.ticket[..]) &&
-            out_psk.try_set(entry.psk[..]) else {
-            continue;
-        }
-        out_age_add = entry.age_add;
-        out_cipher_suite = entry.cipher_suite;
-        committed = true;
-        return true;
-    }
-    return false;
+    return tls_internal::lookup_client_ticket_scoped(
+        server_name, out_ticket, out_psk, out_age_add, out_cipher_suite,
+        false, now_ms, port, tenant_hash, alpn_hash, policy_hash,
+    );
 }
 
 // Looks up a cached TLS 1.3 session ticket by server hostname (32-byte PSK view).
@@ -242,11 +214,12 @@ fn lookup_session_ticket<B>(
     for &entry in tls_internal::g_tls13_client_tickets {
         if entry.in_use && entry.server_name[..] == server_name {
             guard tls_internal::is_cached_ticket_fresh(entry, cur_ms) &&
-                entry.psk.len >= 32 &&
                 out_ticket.try_set(entry.ticket[..]) else {
                 continue;
             }
-            core::ct_copy_bytes(out_psk[..], entry.psk[0..32]);
+            let psk_s = entry.psk[..];
+            guard psk_s.len >= 32 else { continue; }
+            core::ct_copy_bytes(out_psk[..], psk_s[0..32]);
             out_age_add = entry.age_add;
             committed = true;
             return true;

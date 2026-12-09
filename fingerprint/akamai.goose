@@ -49,8 +49,8 @@ fn compute_akamai_hash<B>(fp: const AkamaiFingerprint&, out: B&) {
     format_akamai(fp, raw);
     let digest = core::md5(raw[..]);
     out.clear();
-    for b in digest {
-        b.format_u8_hex(out, false);
+    for &b in digest {
+        core::format_u8_hex(b, out, false);
     }
 }
 

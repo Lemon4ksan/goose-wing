@@ -46,11 +46,11 @@ fn validate_mock_route_dns(
     if route.resolved_ips.len == 0 {
         return client::RedirectError.None;
     }
-    var ips_slice: const u8[:][4] = ["", "", "", ""];
-    for idx in route.resolved_ips.len {
-        ips_slice[idx] = route.resolved_ips[idx][..];
+    var ips_slice: const u8[:][..4] = [];
+    for &rip in route.resolved_ips {
+        guard ips_slice.try_push(rip[..]) else { break; }
     }
-    return validate_resolved_ips_against_ssrf(ips_slice[..route.resolved_ips.len], guard_config);
+    return validate_resolved_ips_against_ssrf(ips_slice[..], guard_config);
 }
 
 fn build_mock_response(
@@ -133,7 +133,7 @@ fn try_match_mock_route(
             break;
         }
     }
-    guard matched_idx >= 0 else { return false; }
+    guard matched_idx >= 0 && matched_idx < session.mock_routes.len else { return false; }
 
     let route .= session.mock_routes[matched_idx];
     let dns_err = validate_mock_route_dns(route, session.ssrf_guard);
@@ -198,51 +198,49 @@ fn hash_tls_policy_for_pool(session: const client::Session&) -> u64 {
         Auto => 5,
         SystemOnly => 6,
     };
-    var h: u64 = if session.insecure_skip_verify { 1 } else { 0 };
-    h = core::hash_combine_u64(h, if session.tls_use_system_roots { 1 } else { 0 });
-    h = core::hash_combine_u64(h, if session.tls_enable_pq_hybrid { 1 } else { 0 });
-    h = core::hash_combine_u64(h, if session.tls_require_ocsp_stapling { 1 } else { 0 });
-    h = core::hash_combine_u64(h, session.tls_expired_leaf_grace_sec as! u64);
-    h = core::hash_combine_u64(h, min_v);
-    h = core::hash_combine_u64(h, bk);
-    h = core::hash_combine_u64(h, core::wyhash64(session.tls_client_cert_file[..], 0));
-    h = core::hash_combine_u64(h, core::wyhash64(session.tls_client_key_file[..], 0));
-    h = core::hash_combine_u64(h, core::wyhash64(session.tls_ca_file[..], 0));
-    h = core::hash_combine_u64(h, core::wyhash64(session.tls_crl_file[..], 0));
-    h = core::hash_combine_u64(h, core::wyhash64(session.tls_alpn[..], 0));
-    h = core::hash_combine_u64(h, session.trust_store.anchors.len as u64);
-    return h;
+    let h0: u64 = if session.insecure_skip_verify { 1 } else { 0 };
+    let h1 = core::hash_combine_u64(h0, if session.tls_use_system_roots { 1 } else { 0 });
+    let h2 = core::hash_combine_u64(h1, if session.tls_enable_pq_hybrid { 1 } else { 0 });
+    let h3 = core::hash_combine_u64(h2, if session.tls_require_ocsp_stapling { 1 } else { 0 });
+    let h4 = core::hash_combine_u64(h3, session.tls_expired_leaf_grace_sec as! u64);
+    let h5 = core::hash_combine_u64(h4, min_v);
+    let h6 = core::hash_combine_u64(h5, bk);
+    let h7 = core::hash_combine_u64(h6, core::wyhash64(session.tls_client_cert_file[..], 0));
+    let h8 = core::hash_combine_u64(h7, core::wyhash64(session.tls_client_key_file[..], 0));
+    let h9 = core::hash_combine_u64(h8, core::wyhash64(session.tls_ca_file[..], 0));
+    let h10 = core::hash_combine_u64(h9, core::wyhash64(session.tls_crl_file[..], 0));
+    let h11 = core::hash_combine_u64(h10, core::wyhash64(session.tls_alpn[..], 0));
+    return core::hash_combine_u64(h11, session.trust_store.anchors.len as u64);
 }
 
 fn hash_socket_auth_binding(session: const client::Session&, headers: const http::HeaderMap&) -> u64 {
-    var h: u64 = 0;
-    if session.creds.has_credentials {
-        h = core::hash_combine_u64(h, core::wyhash64(session.creds.username[..], 1));
-        h = core::hash_combine_u64(h, core::wyhash64(session.creds.password[..], 2));
-    }
+    let h0: u64 = if session.creds.has_credentials {
+        core::hash_combine_u64(
+            core::hash_combine_u64(0, core::wyhash64(session.creds.username[..], 1)),
+            core::wyhash64(session.creds.password[..], 2),
+        )
+    } else {
+        0
+    };
     let auth_hdr = http::get_header(headers, "authorization");
-    if auth_hdr.len > 0 {
-        h = core::hash_combine_u64(h, core::wyhash64(auth_hdr, 3));
-    }
+    let h1 = if auth_hdr.len > 0 { core::hash_combine_u64(h0, core::wyhash64(auth_hdr, 3)) } else { h0 };
     let pauth_hdr = http::get_header(headers, "proxy-authorization");
-    if pauth_hdr.len > 0 {
-        h = core::hash_combine_u64(h, core::wyhash64(pauth_hdr, 4));
-    }
-    return h;
+    return if pauth_hdr.len > 0 { core::hash_combine_u64(h1, core::wyhash64(pauth_hdr, 4)) } else { h1 };
 }
 
 fn hash_tenant_id(ctx: const RequestExecutionContext&) -> u64 {
-    var h: u64 = 0;
-    if ctx.has_initiator && ctx.initiator.host.len > 0 {
-        h = core::hash_combine_u64(h, core::wyhash64(ctx.initiator.host[..], ctx.initiator.port as u64));
-    }
+    let h0: u64 = if ctx.has_initiator && ctx.initiator.host.len > 0 {
+        core::hash_combine_u64(0, core::wyhash64(ctx.initiator.host[..], ctx.initiator.port as u64))
+    } else {
+        0
+    };
     if ctx.top_frame_origin.host.len > 0 {
-        h = core::hash_combine_u64(
-            h,
+        return core::hash_combine_u64(
+            h0,
             core::wyhash64(ctx.top_frame_origin.host[..], ctx.top_frame_origin.port as u64),
         );
     }
-    return h;
+    return h0;
 }
 
 fn build_live_hop_pool_key(
@@ -362,6 +360,18 @@ fn validate_live_hop_target(
     return port_num, http::Error { .. };
 }
 
+fn acquire_primary_pooled_connection(
+    session:        client::Session&,
+    pool_key:       const net::PoolKey&,
+    dns_candidates: const net::DnsCandidate[:],
+    now_ns:         i64,
+) -> i32, bool {
+    for &cand in dns_candidates {
+        return session.pool.acquire_pooled_connection(pool_key, cand.ip[..], now_ns);
+    }
+    return session.pool.acquire_pooled_connection(pool_key, "", now_ns);
+}
+
 fn execute_live_network_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
@@ -404,7 +414,6 @@ fn execute_live_network_hop(
     }
 
     let pool_key = build_live_hop_pool_key(session, ctx, host_str, port_num, is_https, proxy_chain);
-    let first_ip = if dns_candidates.len > 0 { dns_candidates[0].ip[..] } else { "" };
     let dial_spec = PooledDialSpec {
         proxy_url:          eff_proxy_url[..],
         host_str:           host_str,
@@ -417,7 +426,11 @@ fn execute_live_network_hop(
         now_ms:             now_ms,
         now_ns:             now_ns,
     };
-    var conn_id, has_pooled = session.pool.acquire_pooled_connection(pool_key, first_ip, now_ns);
+    var conn_id: i32 = -1;
+    var has_pooled = false;
+    conn_id, has_pooled = acquire_primary_pooled_connection(
+        session, pool_key, dns_candidates[..], now_ns,
+    );
     if !has_pooled {
         let new_id, conn_err = establish_pooled_connection(
             session, pool_key, proxy_chain, dns_candidates[..], dial_spec,

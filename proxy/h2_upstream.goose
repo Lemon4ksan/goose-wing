@@ -178,9 +178,9 @@ struct H2UpSlot {
     ev_tail:                     i32                 = H2_UP_INVALID_IDX,
 }
 
-var g_h2_up_slots:      H2UpSlot[>..]       = [];
-var g_h2_up_free_slot:  i64                 = -1;
-var g_h2_up_next_gen:   u64                 = 1;
+var g_h2_up_slots:     H2UpSlot[>..] = [];
+var g_h2_up_free_slot: i64           = -1;
+var g_h2_up_next_gen = 1 as u64;
 var g_h2_up_events:     H2UpEventNode[>..]  = [];
 var g_h2_up_free_ev:    i32                 = H2_UP_INVALID_IDX;
 var g_h2_up_headers:    H2UpHeaderNode[>..] = [];
@@ -196,18 +196,24 @@ fn resolve_up_slot_idx(sess: const H2UpstreamSession&) -> i64 {
 
 fn alloc_up_event(kind: H2UpstreamEventKind, sid: u32) -> i32 {
     let idx = core::intrusive_acquire(g_h2_up_events, g_h2_up_free_ev);
+    guard idx >= 0 && idx < g_h2_up_events.len else {
+        return H2_UP_INVALID_IDX;
+    }
     g_h2_up_events[idx] = H2UpEventNode { kind: kind, stream_id: sid, .. };
     return idx;
 }
 
 fn alloc_up_hdr() -> i32 {
     let idx = core::intrusive_acquire(g_h2_up_headers, g_h2_up_free_hdr);
+    guard idx >= 0 && idx < g_h2_up_headers.len else {
+        return H2_UP_INVALID_IDX;
+    }
     g_h2_up_headers[idx] = H2UpHeaderNode { .. };
     return idx;
 }
 
 fn recycle_up_hdr(hdr_idx: i32) {
-    guard hdr_idx >= 0 && hdr_idx < (g_h2_up_headers.len as i32) else { return; }
+    guard hdr_idx >= 0 && hdr_idx < g_h2_up_headers.len else { return; }
     let node .= g_h2_up_headers[hdr_idx];
     core::secure_zeroize_slice(node.hdr.raw_buf[..]);
     node.hdr = http::HeaderMap { .. };
@@ -225,17 +231,18 @@ fn alloc_up_chunk(data: const u8[:]) -> i32 {
 }
 
 fn recycle_up_chunk(chunk_idx: i32) {
-    guard chunk_idx >= 0 && chunk_idx < (g_h2_up_chunks.len as i32) else { return; }
+    guard chunk_idx >= 0 && chunk_idx < g_h2_up_chunks.len else { return; }
     let ch .= g_h2_up_chunks[chunk_idx];
-    if ch.len > 0 && ch.len <= H2_UP_MAX_CHUNK_DATA {
-        core::secure_zeroize_slice(ch.data[..ch.len]);
+    let ch_len = ch.len;
+    if ch_len > 0 && ch_len <= ch.data.len {
+        core::secure_zeroize_slice(ch.data[..ch_len]);
     }
     ch.len = 0;
     core::intrusive_release(g_h2_up_chunks, g_h2_up_free_chunk, chunk_idx);
 }
 
 fn recycle_up_event_node(ev_idx: i32) {
-    guard ev_idx >= 0 && ev_idx < (g_h2_up_events.len as i32) else { return; }
+    guard ev_idx >= 0 && ev_idx < g_h2_up_events.len else { return; }
     let node .= g_h2_up_events[ev_idx];
     if node.hdr_idx != H2_UP_INVALID_IDX {
         recycle_up_hdr(node.hdr_idx);
@@ -310,16 +317,20 @@ fn emit_up_goaway_wire(slot: H2UpSlot&, error_code: u32) -> bool {
 }
 
 fn fail_up_conn(slot: H2UpSlot&, error_code: u32) -> bool {
-    if !slot.protocol_failed {
-        slot.protocol_failed = true;
-        if !slot.local_goaway_sent {
-            slot.local_goaway_sent = true;
-            let _ = emit_up_goaway_wire(slot, error_code);
-        }
-        let ev_idx = alloc_up_event(H2UpstreamEventKind.ProtocolError, 0);
-        g_h2_up_events[ev_idx].error_code = error_code;
-        push_up_event(slot, ev_idx);
+    guard !slot.protocol_failed else {
+        return false;
     }
+    slot.protocol_failed = true;
+    if !slot.local_goaway_sent {
+        slot.local_goaway_sent = true;
+        let _ = emit_up_goaway_wire(slot, error_code);
+    }
+    let ev_idx = alloc_up_event(H2UpstreamEventKind.ProtocolError, 0);
+    guard ev_idx >= 0 && ev_idx < g_h2_up_events.len else {
+        return false;
+    }
+    g_h2_up_events[ev_idx].error_code = error_code;
+    push_up_event(slot, ev_idx);
     return false;
 }
 
@@ -372,6 +383,9 @@ fn reset_up_slot(slot: H2UpSlot&, raw_cfg: const H2UpstreamConfig&, gen: u64) {
 // Opens a pooled upstream HTTP/2 client session and queues client connection preface + SETTINGS.
 fn h2_upstream_open(cfg: H2UpstreamConfig) -> H2UpstreamSession {
     let slot_idx = core::intrusive_acquire(g_h2_up_slots, g_h2_up_free_slot);
+    guard slot_idx >= 0 && slot_idx < g_h2_up_slots.len else {
+        return H2UpstreamSession { .. };
+    }
     let gen = core::next_generation(g_h2_up_next_gen);
     let slot .= g_h2_up_slots[slot_idx];
     reset_up_slot(slot, cfg, gen);
@@ -383,7 +397,7 @@ fn h2_upstream_open(cfg: H2UpstreamConfig) -> H2UpstreamSession {
 fn h2_upstream_close(sess: H2UpstreamSession&) {
     let slot_idx = resolve_up_slot_idx(sess);
     sess = H2UpstreamSession { .. };
-    guard slot_idx >= 0 else { return; }
+    guard slot_idx >= 0 && slot_idx < g_h2_up_slots.len else { return; }
     let slot .= g_h2_up_slots[slot_idx];
     var cur = core::fifo_pop(g_h2_up_events, slot.ev_head, slot.ev_tail);
     while cur >= 0 {
@@ -534,7 +548,7 @@ fn open_up_client_stream(slot: H2UpSlot&, sid: u32, end_stream: bool) -> i32, bo
     }
     http2::open_stream(slot.conn, sid, false);
     let s_idx, found = http2::find_stream_idx(slot.conn, sid);
-    guard found && s_idx >= 0 else {
+    guard found && s_idx >= 0 && s_idx < slot.conn.streams.len && s_idx < 128 else {
         return -1, false;
     }
     let st .= slot.conn.streams[s_idx];
@@ -893,7 +907,7 @@ fn open_up_stream_with_hdrs(
         return 0, false;
     }
     let s_idx, ok_open = open_up_client_stream(slot, sid, end_stream);
-    guard ok_open else {
+    guard ok_open && s_idx >= 0 && s_idx < 128 else {
         return 0, false;
     }
     slot.next_client_sid = core::add_sat_u32(slot.next_client_sid, 2);
@@ -916,7 +930,7 @@ fn h2_upstream_open_stream(
     header_filter: H2UpstreamHeaderFilter = H2UpstreamHeaderFilter.ApplyProxyFilters,
 ) -> u32, bool {
     let slot_idx = resolve_up_slot_idx(sess);
-    guard slot_idx >= 0 else {
+    guard slot_idx >= 0 && slot_idx < g_h2_up_slots.len else {
         return 0, false;
     }
     let slot .= g_h2_up_slots[slot_idx];
@@ -1234,6 +1248,9 @@ fn mark_new_header_sensitive(out: http::HeaderMap&, prev_len: i64, prev_cookie_l
     }
     if out.entries.len > prev_len {
         let last_idx = core::sub_sat_i64(out.entries.len, 1);
+        guard last_idx >= 0 && last_idx < out.entries.len else {
+            return;
+        }
         out.entries[last_idx].flags |= http::HEADER_FLAG_SENSITIVE;
         return;
     }
@@ -1261,10 +1278,14 @@ fn decode_hpack_to_map_sensitive(
 ) -> u32 {
     http2::clear_pseudo_headers(pseudo);
     pseudo.is_trailer = is_trailer;
-    var rem = src;
+    var off: i64 = 0;
+    let total_len = src.len;
     var updates_allowed = true;
     var update_count: u32 = 0;
-    while rem.len > 0 {
+    while off < total_len {
+        let cur_off = off;
+        guard cur_off >= 0 && cur_off < src.len else { break; }
+        let rem = src[cur_off..];
         let is_never_idx = (rem[0] & H2_UP_HPACK_NEVER_INDEX_MASK) == H2_UP_HPACK_NEVER_INDEX_TAG;
         let prev_entries = out.entries.len;
         let prev_cookie_len = http::get_header(out, "cookie").len;
@@ -1282,10 +1303,14 @@ fn decode_hpack_to_map_sensitive(
         if err != rfc::H2_ERR_NO_ERROR {
             return err;
         }
-        guard consumed > 0 else {
+        guard consumed > 0 && consumed <= 0x7FFFFFFFFFFFFFFF else {
             return rfc::H2_ERR_COMPRESSION_ERROR;
         }
-        rem = rem[consumed..];
+        let step = consumed as i64;
+        guard step > 0 && step <= rem.len else {
+            return rfc::H2_ERR_COMPRESSION_ERROR;
+        }
+        off = cur_off + step;
         if is_never_idx {
             mark_new_header_sensitive(out, prev_entries, prev_cookie_len);
         }
@@ -1316,8 +1341,14 @@ fn apply_up_resp_content_length(
     hdr_idx:    i32,
     end_stream: bool,
 ) -> bool {
+    guard s_idx >= 0 && s_idx < 128 && s_idx < slot.conn.streams.len else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
     if slot.stream_is_head[s_idx] != 0 || status == 304 {
         return true;
+    }
+    guard hdr_idx >= 0 && hdr_idx < g_h2_up_headers.len else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
     }
     let cl_hdr = http::get_header(g_h2_up_headers[hdr_idx].hdr, "content-length");
     if cl_hdr.len == 0 {
@@ -1343,6 +1374,12 @@ fn emit_up_resp_trailers_event(
     defer if !transferred {
         recycle_up_hdr(hdr_idx);
     };
+    guard hdr_idx >= 0 && hdr_idx < g_h2_up_headers.len else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
+    guard s_idx >= 0 && s_idx < slot.conn.streams.len else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
     guard end_stream && validate_up_resp_trailers(pseudo, g_h2_up_headers[hdr_idx].hdr) else {
         return fail_up_conn(slot, rfc::H2_ERR_PROTOCOL_ERROR);
     }
@@ -1351,8 +1388,12 @@ fn emit_up_resp_trailers_event(
         return fail_up_conn(slot, rfc::H2_ERR_PROTOCOL_ERROR);
     }
     let ev_idx = alloc_up_event(H2UpstreamEventKind.ResponseTrailers, sid);
-    g_h2_up_events[ev_idx].hdr_idx = hdr_idx;
-    g_h2_up_events[ev_idx].end_stream = true;
+    guard ev_idx >= 0 && ev_idx < g_h2_up_events.len else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
+    let ev .= g_h2_up_events[ev_idx];
+    ev.hdr_idx = hdr_idx;
+    ev.end_stream = true;
     transferred = true;
     push_up_event(slot, ev_idx);
     h2_internal::apply_stream_end_remote(slot.conn, s_idx);
@@ -1375,6 +1416,12 @@ fn emit_up_resp_headers_event(
     defer if !transferred {
         recycle_up_hdr(hdr_idx);
     };
+    guard s_idx >= 0 && s_idx < 128 && s_idx < slot.conn.streams.len else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
+    guard hdr_idx >= 0 && hdr_idx < g_h2_up_headers.len else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
     let st .= slot.conn.streams[s_idx];
     if st.headers_received {
         transferred = true;
@@ -1398,9 +1445,13 @@ fn emit_up_resp_headers_event(
         }
     }
     let ev_idx = alloc_up_event(H2UpstreamEventKind.ResponseHead, sid);
-    g_h2_up_events[ev_idx].status_code = pseudo.status;
-    g_h2_up_events[ev_idx].hdr_idx = hdr_idx;
-    g_h2_up_events[ev_idx].end_stream = end_stream;
+    guard ev_idx >= 0 && ev_idx < g_h2_up_events.len else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
+    let ev .= g_h2_up_events[ev_idx];
+    ev.status_code = pseudo.status;
+    ev.hdr_idx = hdr_idx;
+    ev.end_stream = end_stream;
     transferred = true;
     push_up_event(slot, ev_idx);
     if !is_interim && end_stream {
@@ -1420,13 +1471,24 @@ fn emit_up_resp_headers_event(
 //   returns: true with queued ResponseHead(status=200, end_stream=true)
 fn decode_up_hpack_block(slot: H2UpSlot&, sid: u32, end_stream: bool) -> bool {
     let hdr_idx = alloc_up_hdr();
+    guard hdr_idx >= 0 && hdr_idx < g_h2_up_headers.len else {
+        slot.header_accum.clear();
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
     var hdr_owned = true;
     defer if hdr_owned {
         recycle_up_hdr(hdr_idx);
     };
     let s_idx_pre, found_pre = http2::find_stream_idx(slot.conn, sid);
-    let is_trailer = found_pre && s_idx_pre >= 0 && slot.conn.streams[s_idx_pre].headers_received;
+    var is_trailer = false;
+    if found_pre && s_idx_pre >= 0 && s_idx_pre < slot.conn.streams.len {
+        is_trailer = slot.conn.streams[s_idx_pre].headers_received;
+    }
     var pseudo = http2::PseudoHeaders { .. };
+    guard hdr_idx >= 0 && hdr_idx < g_h2_up_headers.len else {
+        slot.header_accum.clear();
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
     let dec_err = decode_hpack_to_map_sensitive(
         slot.hpack_dec,
         slot.header_accum[..],
@@ -1440,7 +1502,7 @@ fn decode_up_hpack_block(slot: H2UpSlot&, sid: u32, end_stream: bool) -> bool {
         return fail_up_conn(slot, dec_err);
     }
     let s_idx, found = http2::find_stream_idx(slot.conn, sid);
-    if !found || s_idx < 0 {
+    guard found && s_idx >= 0 && s_idx < slot.conn.streams.len else {
         if is_in_local_rst_ring(slot, sid) {
             return true;
         }
@@ -1525,19 +1587,27 @@ fn replenish_up_recv_windows(
         slot.conn.conn_recv_window = core::add_sat_i64(slot.conn.conn_recv_window, conn_inc);
         slot.conn.unclaimed_recv_window = core::sub_sat_i64(slot.conn.unclaimed_recv_window, conn_inc);
     }
-    if s_idx >= 0 && !end_stream && slot.stream_unclaimed_id[s_idx] == sid {
-        let thresh = max(1, min(H2_UP_MIN_REPLENISH, (slot.cfg.initial_window_size as i64) >> 1));
-        slot.stream_unclaimed_rx[s_idx] = core::add_sat_i64(slot.stream_unclaimed_rx[s_idx], flow_len);
-        if slot.stream_unclaimed_rx[s_idx] >= thresh {
-            let st_inc = min(slot.stream_unclaimed_rx[s_idx], rfc::H2_MAX_WINDOW_SIZE);
-            guard emit_up_win_update(slot, sid, st_inc as u32) else {
-                return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
-            }
-            let cur_w = slot.conn.streams[s_idx].recv_window;
-            slot.conn.streams[s_idx].recv_window = core::add_sat_i64(cur_w, st_inc);
-            slot.stream_unclaimed_rx[s_idx] = core::sub_sat_i64(slot.stream_unclaimed_rx[s_idx], st_inc);
-        }
+    guard !end_stream && s_idx >= 0 && s_idx < 128 else {
+        return true;
     }
+    guard slot.stream_unclaimed_id[s_idx] == sid else {
+        return true;
+    }
+    let thresh = max(1, min(H2_UP_MIN_REPLENISH, (slot.cfg.initial_window_size as i64) >> 1));
+    slot.stream_unclaimed_rx[s_idx] = core::add_sat_i64(slot.stream_unclaimed_rx[s_idx], flow_len);
+    guard slot.stream_unclaimed_rx[s_idx] >= thresh else {
+        return true;
+    }
+    let st_inc = min(slot.stream_unclaimed_rx[s_idx], rfc::H2_MAX_WINDOW_SIZE);
+    guard emit_up_win_update(slot, sid, st_inc as u32) else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
+    guard s_idx >= 0 && s_idx < slot.conn.streams.len else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
+    let st .= slot.conn.streams[s_idx];
+    st.recv_window = core::add_sat_i64(st.recv_window, st_inc);
+    slot.stream_unclaimed_rx[s_idx] = core::sub_sat_i64(slot.stream_unclaimed_rx[s_idx], st_inc);
     return true;
 }
 
@@ -1567,12 +1637,20 @@ fn emit_up_data_events(
             return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
         }
         let ev_idx = alloc_up_event(H2UpstreamEventKind.ResponseData, sid);
-        g_h2_up_events[ev_idx].chunk_idx = c_idx;
-        g_h2_up_events[ev_idx].end_stream = end_stream;
+        guard ev_idx >= 0 && ev_idx < g_h2_up_events.len else {
+            recycle_up_chunk(c_idx);
+            return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+        }
+        let ev .= g_h2_up_events[ev_idx];
+        ev.chunk_idx = c_idx;
+        ev.end_stream = end_stream;
         push_up_event(slot, ev_idx);
     }
     if end_stream {
         let ev_end = alloc_up_event(H2UpstreamEventKind.ResponseEnd, sid);
+        guard ev_end >= 0 && ev_end < g_h2_up_events.len else {
+            return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+        }
         g_h2_up_events[ev_end].end_stream = true;
         push_up_event(slot, ev_end);
     }
@@ -1585,6 +1663,9 @@ fn validate_up_data_stream_state(
     data_len:   i64,
     end_stream: bool,
 ) -> bool {
+    guard s_idx >= 0 && s_idx < 128 && s_idx < slot.conn.streams.len else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
     let st .= slot.conn.streams[s_idx];
     guard st.state == http2::StreamState.Open || st.state == http2::StreamState.HalfClosedLocal else {
         return fail_up_conn(slot, rfc::H2_ERR_STREAM_CLOSED);
@@ -1706,9 +1787,11 @@ fn handle_up_ping(slot: H2UpSlot&, hdr: const http2::FrameHeader&, payload: cons
     }
     if (hdr.flags & rfc::H2_FLAG_ACK) != 0 {
         let ev_idx = alloc_up_event(H2UpstreamEventKind.PingAck, 0);
-        for i in 8 {
-            g_h2_up_events[ev_idx].opaque_data[i] = payload[i];
+        guard ev_idx >= 0 && ev_idx < g_h2_up_events.len else {
+            return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
         }
+        let ev .= g_h2_up_events[ev_idx];
+        ev.opaque_data[..].copy_from(payload);
         push_up_event(slot, ev_idx);
         return true;
     }
@@ -1739,8 +1822,12 @@ fn handle_up_goaway(slot: H2UpSlot&, hdr: const http2::FrameHeader&, payload: co
     }
     close_up_streams_above(slot, last_sid);
     let ev_idx = alloc_up_event(H2UpstreamEventKind.GoAway, 0);
-    g_h2_up_events[ev_idx].last_stream_id = last_sid;
-    g_h2_up_events[ev_idx].error_code = err_code;
+    guard ev_idx >= 0 && ev_idx < g_h2_up_events.len else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
+    let ev .= g_h2_up_events[ev_idx];
+    ev.last_stream_id = last_sid;
+    ev.error_code = err_code;
     push_up_event(slot, ev_idx);
     return true;
 }
@@ -1755,6 +1842,9 @@ fn rst_up_stream_with_event(slot: H2UpSlot&, s_idx: i32, sid: u32, err_code: u32
     record_local_rst_sid(slot, sid);
     close_and_reset_up_stream(slot, s_idx, sid);
     let ev_idx = alloc_up_event(H2UpstreamEventKind.StreamReset, sid);
+    guard ev_idx >= 0 && ev_idx < g_h2_up_events.len else {
+        return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+    }
     g_h2_up_events[ev_idx].error_code = err_code;
     push_up_event(slot, ev_idx);
     return true;
@@ -1808,6 +1898,9 @@ fn handle_up_rst_stream(slot: H2UpSlot&, hdr: const http2::FrameHeader&, payload
     if found && s_idx >= 0 {
         close_and_reset_up_stream(slot, s_idx, sid);
         let ev_idx = alloc_up_event(H2UpstreamEventKind.StreamReset, sid);
+        guard ev_idx >= 0 && ev_idx < g_h2_up_events.len else {
+            return fail_up_conn(slot, rfc::H2_ERR_INTERNAL_ERROR);
+        }
         g_h2_up_events[ev_idx].error_code = err_code;
         push_up_event(slot, ev_idx);
         return true;
@@ -1868,19 +1961,28 @@ fn dispatch_up_frame(slot: H2UpSlot&, hdr: const http2::FrameHeader&, payload: c
 fn drain_up_wire_in_frames(slot: H2UpSlot&) -> bool {
     var off: i64 = 0;
     var ok_all = true;
-    let wire_len = slot.wire_in.len;
-    while off <= wire_len - rfc::H2_FRAME_HEADER_LEN {
-        let hdr_end = off + rfc::H2_FRAME_HEADER_LEN;
-        let fh, herr = http2::parse_frame_header(slot.wire_in[off..hdr_end], slot.conn.local_max_frame_size);
+    loop {
+        let cur = off;
+        let hdr_end = cur + rfc::H2_FRAME_HEADER_LEN;
+        guard cur >= 0 && hdr_end >= cur && hdr_end <= slot.wire_in.len else {
+            break;
+        }
+        let fh, herr = http2::parse_frame_header(
+            slot.wire_in[cur..hdr_end],
+            slot.conn.local_max_frame_size,
+        );
         if herr != rfc::H2_ERR_NO_ERROR {
             ok_all = fail_up_conn(slot, herr);
             break;
         }
         let flen = fh.length as i64;
-        if flen < 0 || flen > wire_len - hdr_end {
+        guard flen >= 0 else {
             break;
         }
         let frame_end = hdr_end + flen;
+        guard hdr_end >= 0 && frame_end >= hdr_end && frame_end <= slot.wire_in.len else {
+            break;
+        }
         let payload = slot.wire_in[hdr_end..frame_end];
         off = frame_end;
         if !dispatch_up_frame(slot, fh, payload) {

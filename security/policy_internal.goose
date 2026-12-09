@@ -30,7 +30,7 @@ inline fn validate_cors_subdomain(sub: const u8[:]) -> bool {
             prev_dot = true;
         } else if b == '-' {
             if prev_dot || i == 0 || i == last_idx { return false; }
-            let next_idx = core::add_sat_i64(i, 1);
+            let next_idx = i + 1;
             if next_idx < sub.len && sub[next_idx] == '.' { return false; }
             prev_dot = false;
         } else if core::is_ascii_alphanumeric(b) {
@@ -48,13 +48,13 @@ inline fn validate_cors_subdomain(sub: const u8[:]) -> bool {
 //   cand_rest = "api.example.com", pat_rest = "*.example.com"
 //   returns: true
 inline fn match_cors_wildcard_host(cand_rest: const u8[:], pat_rest: const u8[:]) -> bool {
-    guard pat_rest.starts_with_fold("*.") else { return false; }
+    guard pat_rest.len >= 2 && pat_rest.starts_with_fold("*.") else { return false; }
     let domain_suffix = pat_rest[2..];
     guard domain_suffix.contains_byte('.') else { return false; }
     guard cand_rest.len > domain_suffix.len && cand_rest.ends_with_fold(domain_suffix) else { return false; }
     let prefix_len = core::sub_sat_i64(cand_rest.len, domain_suffix.len);
     let dot_idx = core::sub_sat_i64(prefix_len, 1);
-    guard dot_idx > 0 && cand_rest[dot_idx] == '.' else { return false; }
+    guard dot_idx > 0 && dot_idx < cand_rest.len && cand_rest[dot_idx] == '.' else { return false; }
 
     let sub = cand_rest[..dot_idx];
     return validate_cors_subdomain(sub);
@@ -265,30 +265,32 @@ fn is_private_ipv4_4octets(octet0: i32, octet1: i32, octet2: i32, octet3: i32) -
 //   returns: val = 127, ok = true
 fn parse_ipv4_part(part: const u8[:]) -> u64, bool {
     guard part.len > 0 else { return 0, false; }
-    var base: u64 = 10;
-    var start_idx = 0;
-    if part.starts_with_fold("0x") {
-        base = 16;
-        start_idx = 2;
-        guard part.len > 2 else { return 0, false; }
-    } else if part.len >= 2 && part[0] == '0' {
-        base = 8;
-        start_idx = 1;
-    }
+    let is_hex = part.starts_with_fold("0x");
+    let is_oct = !is_hex && part.len >= 2 && part[0] == '0';
+    guard !is_hex || part.len > 2 else { return 0, false; }
+    let base: u64 = if is_hex { 16 } else if is_oct { 8 } else { 10 };
+    let digits = if is_hex && part.len > 2 {
+        part[2..]
+    } else if is_oct && part.len >= 2 {
+        part[1..]
+    } else {
+        part
+    };
 
-    var val: u64 = 0;
-    for i in start_idx..part.len {
-        let hex = core::hex_digit_to_val(part[i]);
+    var val = 0 as u64;
+    for b in digits {
+        let hex = core::hex_digit_to_val(b);
         guard hex >= 0 else { return 0, false; }
         let digit = hex as u64;
-        val = core::add_sat_u64(core::mul_sat_u64(val, base), digit);
-        guard digit < base && val <= 0xFFFFFFFF else { return 0, false; }
+        guard digit < base else { return 0, false; }
+        val = val * base + digit;
+        guard val <= 0xFFFFFFFF else { return 0, false; }
     }
     return val, true;
 }
 
 inline fn pack_flexible_ipv4_octets(nums: const u64[4]&, n: i64, octets: u8[4]&) -> bool {
-    var ip_u32: u64 = 0;
+    var ip_u32 = 0 as u64;
     if n == 1 {
         guard nums[0] <= 0xFFFFFFFF else { return false; }
         ip_u32 = nums[0];
@@ -327,11 +329,11 @@ fn parse_flexible_ipv4(clean_ip: const u8[:], octets: u8[4]&) -> bool {
     loop {
         let part, has_tok = core::token_next(tok);
         guard has_tok else { break; }
-        guard part.len > 0 && count < 4 else { return false; }
+        guard part.len > 0 && count >= 0 && count < 4 else { return false; }
         let val, ok = parse_ipv4_part(part);
         guard ok else { return false; }
         nums[count] = val;
-        count = core::add_sat_i64(count, 1);
+        count++;
     }
     return pack_flexible_ipv4_octets(nums, count, octets);
 }
@@ -382,7 +384,7 @@ fn is_private_ipv4_mapped_hex(suffix: const u8[:]) -> bool {
 }
 
 fn is_private_6to4_prefix(eff_ip: const u8[:]) -> bool {
-    guard core::starts_with(eff_ip, "2002:") else { return false; }
+    guard eff_ip.len >= 5 && core::starts_with(eff_ip, "2002:") else { return false; }
     let rem = eff_ip[5..];
     let seg1, rem2, has_col = rem.split_once_byte(':');
     let p1 = if has_col { seg1 } else { rem };
@@ -431,10 +433,10 @@ inline fn is_ipv6_local_or_multicast_prefix(eff_ip: const u8[:]) -> bool {
         return true;
     }
     // RFC 6890: 2001::/23 spans 2001:0000::..2001:01ff:: (compressed 2001:10:..2001:1ff:)
-    if core::starts_with(eff_ip, "2001:") {
+    if eff_ip.len >= 5 && core::starts_with(eff_ip, "2001:") {
         let rest = eff_ip[5..];
         let seg_end = rest.index_of_byte(':');
-        if seg_end > 0 && seg_end <= 3 {
+        if seg_end > 0 && seg_end <= 3 && seg_end <= rest.len {
             let seg_val, ok_seg = rest[..seg_end].parse_u64_hex();
             if ok_seg && seg_val <= 0x1FF {
                 return true;
@@ -446,12 +448,27 @@ inline fn is_ipv6_local_or_multicast_prefix(eff_ip: const u8[:]) -> bool {
         eff_ip[7] == ':' && core::is_ascii_hexdigit(eff_ip[6]);
 }
 
+// Strips `::ffff:` or `0:0:0:0:0:ffff:` IPv4-mapped IPv6 prefix.
+//
+// Example:
+//   eff_ip = "::ffff:127.0.0.1"
+//   returns: "127.0.0.1", true
+fn strip_ipv4_mapped_prefix(eff_ip: const u8[:]) -> const u8[:], bool {
+    if eff_ip.len >= 7 && core::starts_with(eff_ip, "::ffff:") {
+        return eff_ip[7..], true;
+    }
+    if eff_ip.len >= 15 && core::starts_with(eff_ip, "0:0:0:0:0:ffff:") {
+        return eff_ip[15..], true;
+    }
+    return eff_ip[..0], false;
+}
+
 fn is_private_or_reserved_ipv6(eff_ip: const u8[:]) -> bool {
     if is_ipv6_local_or_multicast_prefix(eff_ip) {
         return true;
     }
-    if core::starts_with(eff_ip, "::ffff:") || core::starts_with(eff_ip, "0:0:0:0:0:ffff:") {
-        let raw_suffix = if core::starts_with(eff_ip, "::ffff:") { eff_ip[7..] } else { eff_ip[15..] };
+    let raw_suffix, is_mapped = strip_ipv4_mapped_prefix(eff_ip);
+    if is_mapped {
         // RFC 6890: IPv4-translated SIIT prefix (::ffff:0:0:0/96) is non-globally reachable.
         if core::starts_with(raw_suffix, "0:") {
             return true;
@@ -461,18 +478,18 @@ fn is_private_or_reserved_ipv6(eff_ip: const u8[:]) -> bool {
     if eff_ip.contains_byte('.') {
         let last_colon = eff_ip.last_index_of_byte(':');
         let next_col = core::add_sat_i64(last_colon, 1);
-        if last_colon >= 0 && next_col < eff_ip.len && is_private_ipv4(eff_ip[next_col..]) {
+        if last_colon >= 0 && next_col >= 0 && next_col < eff_ip.len && is_private_ipv4(eff_ip[next_col..]) {
             return true;
         }
     }
-    if core::starts_with(eff_ip, "::") && !core::starts_with(eff_ip, "::ffff:") {
+    if eff_ip.len >= 2 && core::starts_with(eff_ip, "::") && !core::starts_with(eff_ip, "::ffff:") {
         let suffix = eff_ip[2..];
         return is_private_ipv4(suffix) || is_private_ipv4_mapped_hex(suffix);
     }
     if core::starts_with(eff_ip, "64:ff9b:1:") || eff_ip == "64:ff9b:1::" {
         return true;
     }
-    if core::starts_with(eff_ip, "64:ff9b::") {
+    if eff_ip.len >= 9 && core::starts_with(eff_ip, "64:ff9b::") {
         let suffix = eff_ip[9..];
         if suffix.len == 0 { return true; }
         return is_private_ipv4(suffix) || is_private_ipv4_mapped_hex(suffix);
@@ -533,8 +550,8 @@ inline fn has_hex_prefix(host: const u8[:]) -> bool {
     loop {
         let seg, ok = core::token_next(tok);
         guard ok else { break; }
-        seg_count = core::add_sat_i64(seg_count, 1);
-        guard seg_count <= 4 && is_ipv4_numeric_or_hex_segment(seg) else { return false; }
+        guard seg_count < 4 && is_ipv4_numeric_or_hex_segment(seg) else { return false; }
+        seg_count++;
         if seg.len >= 2 && seg[0] == '0' && (seg[1] == 'x' || seg[1] == 'X') {
             saw_hex = true;
         }
@@ -580,9 +597,13 @@ fn is_cloud_metadata_ipv4_suffix(suffix: const u8[:]) -> bool {
 }
 
 inline fn is_cloud_metadata_mapped_or_nat64_ipv6(eff_ip: const u8[:]) -> MetadataIpMatch {
-    if core::starts_with(eff_ip, "::ffff:") || core::starts_with(eff_ip, "0:0:0:0:0:ffff:") {
-        let raw_sfx = if core::starts_with(eff_ip, "::ffff:") { eff_ip[7..] } else { eff_ip[15..] };
-        let suffix = if core::starts_with(raw_sfx, "0:") { raw_sfx[2..] } else { raw_sfx };
+    let raw_sfx, is_mapped = strip_ipv4_mapped_prefix(eff_ip);
+    if is_mapped {
+        let suffix = if raw_sfx.len >= 2 && core::starts_with(raw_sfx, "0:") {
+            raw_sfx[2..]
+        } else {
+            raw_sfx
+        };
         return if is_cloud_metadata_ipv4_suffix(suffix) {
             MetadataIpMatch.Blocked
         } else {
@@ -592,7 +613,7 @@ inline fn is_cloud_metadata_mapped_or_nat64_ipv6(eff_ip: const u8[:]) -> Metadat
     if core::starts_with(eff_ip, "64:ff9b:1:") || eff_ip == "64:ff9b:1::" {
         return MetadataIpMatch.Blocked;
     }
-    if core::starts_with(eff_ip, "64:ff9b::") {
+    if eff_ip.len >= 9 && core::starts_with(eff_ip, "64:ff9b::") {
         let suffix = eff_ip[9..];
         let blocked = if suffix.len == 0 { true } else { is_cloud_metadata_ipv4_suffix(suffix) };
         return if blocked { MetadataIpMatch.Blocked } else { MetadataIpMatch.Allowed };
@@ -614,7 +635,7 @@ fn is_cloud_metadata_or_reserved_ipv6(eff_ip: const u8[:]) -> bool {
     if map_match != MetadataIpMatch.NotMatched {
         return map_match == MetadataIpMatch.Blocked;
     }
-    if core::starts_with(eff_ip, "::") && !core::starts_with(eff_ip, "::ffff:") {
+    if eff_ip.len >= 2 && core::starts_with(eff_ip, "::") && !core::starts_with(eff_ip, "::ffff:") {
         let suffix = eff_ip[2..];
         if suffix.len > 0 && is_cloud_metadata_ipv4_suffix(suffix) {
             return true;
@@ -623,11 +644,12 @@ fn is_cloud_metadata_or_reserved_ipv6(eff_ip: const u8[:]) -> bool {
     if eff_ip.contains_byte('.') {
         let last_colon = eff_ip.last_index_of_byte(':');
         let next_col = core::add_sat_i64(last_colon, 1);
-        if last_colon >= 0 && next_col < eff_ip.len && is_cloud_metadata_ipv4_suffix(eff_ip[next_col..]) {
+        if last_colon >= 0 && next_col >= 0 && next_col < eff_ip.len &&
+            is_cloud_metadata_ipv4_suffix(eff_ip[next_col..]) {
             return true;
         }
     }
-    if core::starts_with(eff_ip, "2002:") {
+    if eff_ip.len >= 5 && core::starts_with(eff_ip, "2002:") {
         let rem = eff_ip[5..];
         let p1, _, has_col = rem.split_once_byte(':');
         if !has_col || p1.len == 0 { return true; }

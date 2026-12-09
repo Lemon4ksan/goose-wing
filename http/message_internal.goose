@@ -57,7 +57,7 @@ fn find_raw_cookie_value(
 ) -> const u8[:], bool {
     guard cookie_hdr.len > 0 && target_name.len > 0 else { return "", false; }
     var tok = core::make_byte_tokenizer(cookie_hdr, ';');
-    while true {
+    loop {
         let seg, ok = core::token_next(tok);
         if !ok { break; }
         let k, v, has_eq = seg.trim_lws().split_once_byte('=');
@@ -530,9 +530,8 @@ fn dict_entry_matches_response_origin(
     eff_url: const u8[:],
     now_sec: i64,
 ) -> bool {
-    guard entry.valid else { return false; }
-    let check_ttl = entry.ttl_sec > 0 && entry.inserted_at_sec > 0;
-    if check_ttl {
+    guard entry.valid && entry.ttl_sec > 0 else { return false; }
+    if entry.inserted_at_sec > 0 {
         guard now_sec >= entry.inserted_at_sec &&
             core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
             return false;
@@ -582,9 +581,11 @@ fn decode_single_dict_encoding(
         guard ok_hdr else { return false, false; }
         let idx = http::find_matching_dict_entry(dict_cache, dict_hash[..], res.effective_url[..], now_sec);
         guard idx >= 0 && idx < dict_cache.entries.len else { return false, false; }
+        let entry .= dict_cache.entries[idx];
+        let dict_bytes = entry.content[..];
         var decompressed: u8[>..] = [];
         let ok_z, z_err = core::zstd_decompress_with_dict(
-            p_slice, dict_cache.entries[idx].content[..], decompressed, eff_limit,
+            p_slice, dict_bytes, decompressed, eff_limit,
         );
         guard ok_z else { return false, z_err == core::CompressError.OutputBufferOverflow; }
         res.body.clear();
@@ -597,9 +598,11 @@ fn decode_single_dict_encoding(
         guard ok_hdr else { return false, false; }
         let idx = http::find_matching_dict_entry(dict_cache, dict_hash[..], res.effective_url[..], now_sec);
         guard idx >= 0 && idx < dict_cache.entries.len else { return false, false; }
+        let entry .= dict_cache.entries[idx];
+        let dict_bytes = entry.content[..];
         var decompressed: u8[>..] = [];
         let ok_b, b_err = core::brotli_decompress_with_dict(
-            p_slice, dict_cache.entries[idx].content[..], decompressed, eff_limit,
+            p_slice, dict_bytes, decompressed, eff_limit,
         );
         guard ok_b else { return false, b_err == core::CompressError.OutputBufferOverflow; }
         res.body.clear();
@@ -611,7 +614,7 @@ fn decode_single_dict_encoding(
 
 inline fn vary_list_contains_token(existing: const u8[:], needle: const u8[:]) -> bool {
     var tok = core::make_byte_tokenizer(existing, ',');
-    while true {
+    loop {
         let item, ok = core::token_next(tok);
         if !ok { return false; }
         if item.trim_lws().eq_ascii_fold(needle) {

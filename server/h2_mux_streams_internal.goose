@@ -46,7 +46,7 @@ fn collect_cancelled_streams(
     while rem.len >= 9 {
         let sc_hdr, sc_err = http2::parse_frame_header(rem[..9], sess.conn.local_max_frame_size);
         guard sc_err == rfc::H2_ERR_NO_ERROR else { break; }
-        let sc_tot = core::add_sat_i64(9, sc_hdr.length);
+        let sc_tot = 9 + (sc_hdr.length as i64);
         guard sc_tot <= rem.len else { break; }
         if sc_hdr.frame_type == rfc::H2_FRAME_RST_STREAM && sc_hdr.stream_id != 0 && sc_hdr.length == 4 {
             guard cancelled_streams.try_push(sc_hdr.stream_id) else { break; }
@@ -89,16 +89,12 @@ inline fn process_ingress_priority<B>(
 ) -> bool {
     guard frame_payload.len == 5 else {
         // RFC 9113 §6.3: PRIORITY with length other than 5 is stream error FRAME_SIZE_ERROR
-        let ok_rst = emit_rate_limited_rst_stream(sess, hdr.stream_id, rfc::H2_ERR_FRAME_SIZE_ERROR, out_wire);
-        terminate_server_stream(sess, pipeline, hdr.stream_id);
-        return ok_rst;
+        return rst_and_terminate_stream(sess, pipeline, hdr.stream_id, rfc::H2_ERR_FRAME_SIZE_ERROR, out_wire);
     }
     let dep_raw = core::read_be_u32(frame_payload, 0) & 0x7FFFFFFF;
     if !sess.conn.no_rfc7540_priorities && dep_raw == hdr.stream_id {
         // RFC 9113 §5.3.1: Stream cannot depend on itself -> stream error PROTOCOL_ERROR
-        let ok_rst = emit_rate_limited_rst_stream(sess, hdr.stream_id, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
-        terminate_server_stream(sess, pipeline, hdr.stream_id);
-        return ok_rst;
+        return rst_and_terminate_stream(sess, pipeline, hdr.stream_id, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
     }
     return true;
 }
@@ -112,7 +108,7 @@ inline fn process_ingress_ping<B>(
     guard frame_payload.len == 8 else { return true; }
     if (hdr.flags & rfc::H2_FLAG_ACK) == 0 {
         var opaque: u8[8] = [0; 8];
-        for i in 8 { opaque[i] = frame_payload[i]; }
+        opaque[..].copy_from(frame_payload);
         return emit_ping_ack(opaque, out_wire);
     }
     let rx_opaque = core::read_be_u64(frame_payload, 0);
@@ -151,13 +147,12 @@ inline fn process_ingress_rst_stream(
     pipeline:  server::ServerPipelineConfig&,
     stream_id: u32,
 ) {
-    for i in sess.streams.len {
-        guard sess.streams[i].active && sess.streams[i].stream_id == stream_id else { continue; }
-        sess.streams[i].active = false;
-        if sess.streams[i].spill_slab_idx >= 0 {
-            release_spill_slab(pipeline.slab_pool, sess.streams[i].spill_slab_idx);
+    for &st in sess.streams {
+        guard st.active && st.stream_id == stream_id else { continue; }
+        if st.spill_slab_idx >= 0 {
+            release_spill_slab(pipeline.slab_pool, st.spill_slab_idx);
         }
-        reset_server_stream(sess.streams[i]);
+        st = H2ServerStream { .. };
     }
 }
 
@@ -169,32 +164,26 @@ fn dispatch_ingress_frame<B>(
     cancelled_streams: const u32[:],
     out_wire:          B&,
 ) -> bool {
-    if hdr.frame_type == rfc::H2_FRAME_SETTINGS { return process_ingress_settings(sess, hdr, frame_payload, out_wire); }
-    if hdr.frame_type == rfc::H2_FRAME_GOAWAY { return process_ingress_goaway(sess, hdr, frame_payload, out_wire); }
-    if hdr.frame_type == rfc::H2_FRAME_PING { return process_ingress_ping(sess, hdr, frame_payload, out_wire); }
-    if hdr.frame_type == rfc::H2_FRAME_PRIORITY {
-        return process_ingress_priority(sess, pipeline, hdr, frame_payload, out_wire);
-    }
-    if hdr.frame_type == rfc::H2_FRAME_PRIORITY_UPDATE {
-        return process_ingress_priority_update(sess, frame_payload, out_wire);
-    }
-    if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
-        return process_ingress_window_update(sess, pipeline, hdr, frame_payload, out_wire);
-    }
-    if hdr.frame_type == rfc::H2_FRAME_RST_STREAM {
-        process_ingress_rst_stream(sess, pipeline, hdr.stream_id);
-        return true;
-    }
-    if hdr.frame_type == rfc::H2_FRAME_HEADERS {
-        return process_ingress_headers(sess, pipeline, hdr, frame_payload, cancelled_streams, out_wire);
-    }
-    if hdr.frame_type == rfc::H2_FRAME_CONTINUATION {
-        return process_ingress_continuation(sess, pipeline, hdr, frame_payload, cancelled_streams, out_wire);
-    }
-    if hdr.frame_type == rfc::H2_FRAME_DATA {
-        return process_ingress_data(sess, pipeline, hdr, frame_payload, out_wire);
-    }
-    return true;
+    return match hdr.frame_type {
+        rfc::H2_FRAME_SETTINGS => process_ingress_settings(sess, hdr, frame_payload, out_wire),
+        rfc::H2_FRAME_GOAWAY => process_ingress_goaway(sess, hdr, frame_payload, out_wire),
+        rfc::H2_FRAME_PING => process_ingress_ping(sess, hdr, frame_payload, out_wire),
+        rfc::H2_FRAME_PRIORITY => process_ingress_priority(sess, pipeline, hdr, frame_payload, out_wire),
+        rfc::H2_FRAME_PRIORITY_UPDATE => process_ingress_priority_update(sess, frame_payload, out_wire),
+        rfc::H2_FRAME_WINDOW_UPDATE => process_ingress_window_update(sess, pipeline, hdr, frame_payload, out_wire),
+        rfc::H2_FRAME_RST_STREAM => {
+            process_ingress_rst_stream(sess, pipeline, hdr.stream_id);
+            true
+        },
+        rfc::H2_FRAME_HEADERS => {
+            process_ingress_headers(sess, pipeline, hdr, frame_payload, cancelled_streams, out_wire)
+        },
+        rfc::H2_FRAME_CONTINUATION => {
+            process_ingress_continuation(sess, pipeline, hdr, frame_payload, cancelled_streams, out_wire)
+        },
+        rfc::H2_FRAME_DATA => process_ingress_data(sess, pipeline, hdr, frame_payload, out_wire),
+        _ => true,
+    };
 }
 
 inline fn copy_stream_headers_and_trailers(st: const H2ServerStream&, req: http::Request&) {
@@ -212,21 +201,51 @@ inline fn copy_stream_headers_and_trailers(st: const H2ServerStream&, req: http:
     http::append_all_headers(st.trailers, req.trailers);
 }
 
+fn close_conn_stream(conn: http2::Connection&, target_stream_id: u32) {
+    let c_idx, c_found = http2::find_stream_idx(conn, target_stream_id);
+    guard c_found && c_idx >= 0 && c_idx < conn.streams.len else { return; }
+    conn.streams[c_idx].state = http2::StreamState.Closed;
+    http2::release_active_stream_slot(conn, c_idx, target_stream_id);
+    http2::sync_stream_urgency_node(conn, c_idx);
+}
+
 inline fn complete_server_stream_response(
     sess:             H2ServerSession&,
-    stream_idx:       i64,
+    st:               H2ServerStream&,
     target_stream_id: u32,
 ) {
-    sess.streams[stream_idx].response_sent = true;
-    sess.streams[stream_idx].phase = H2StreamPhase.Closed;
-    sess.streams[stream_idx].active = false;
+    st.response_sent = true;
+    st.phase = H2StreamPhase.Closed;
+    st.active = false;
+    close_conn_stream(sess.conn, target_stream_id);
+}
 
-    let c_idx, c_found = http2::find_stream_idx(sess.conn, target_stream_id);
-    if c_found {
-        sess.conn.streams[c_idx].state = http2::StreamState.Closed;
-        http2::release_active_stream_slot(sess.conn, c_idx, target_stream_id);
-        http2::sync_stream_urgency_node(sess.conn, c_idx);
+fn flush_pending_slab_stream<B>(
+    sess:             H2ServerSession&,
+    pipeline:         server::ServerPipelineConfig&,
+    st:               H2ServerStream&,
+    target_stream_id: u32,
+    has_trailers:     bool,
+    out_wire:         B&,
+) -> bool {
+    let now_ns = core::monotonic_now().as_nanos();
+    if st.slab_lease_deadline_ns > 0 && now_ns > st.slab_lease_deadline_ns {
+        let _ = rst_and_terminate_stream(sess, pipeline, target_stream_id, rfc::H2_ERR_CANCEL, out_wire);
+        return false;
     }
+    let s_slot = st.spill_slab_idx as i64;
+    guard s_slot >= 0 && s_slot < pipeline.slab_pool.slabs.len else { return false; }
+    let slab .= pipeline.slab_pool.slabs[s_slot];
+    let sent = emit_response_data(
+        sess, target_stream_id, slab.data[..], sess.conn.peer_max_frame_size, out_wire, !has_trailers,
+    );
+    if sent < slab.data.len {
+        slab.data.compact_wire_buffer(sent);
+        return false;
+    }
+    release_spill_slab(pipeline.slab_pool, st.spill_slab_idx);
+    st.spill_slab_idx = -1;
+    return true;
 }
 
 fn flush_pending_server_stream<B>(
@@ -235,162 +254,113 @@ fn flush_pending_server_stream<B>(
     stream_idx: i64,
     out_wire:   B&,
 ) {
-    let target_stream_id = sess.streams[stream_idx].stream_id;
-    let quota = http2::compute_stream_send_quota(sess.conn, target_stream_id);
-    guard quota > 0 else { return; }
+    guard stream_idx >= 0 && stream_idx < sess.streams.len else { return; }
+    let st .= sess.streams[stream_idx];
+    let target_stream_id = st.stream_id;
+    guard http2::compute_stream_send_quota(sess.conn, target_stream_id) > 0 else { return; }
 
-    let has_trailers = sess.streams[stream_idx].pending_has_trailers;
-    if sess.streams[stream_idx].spill_slab_idx >= 0 {
-        let now_ns = core::monotonic_now().as_nanos();
-        let deadline = sess.streams[stream_idx].slab_lease_deadline_ns;
-        if deadline > 0 && now_ns > deadline {
-            let _ = emit_rate_limited_rst_stream(sess, target_stream_id, rfc::H2_ERR_CANCEL, out_wire);
-            terminate_server_stream(sess, pipeline, target_stream_id);
+    let has_trailers = st.pending_has_trailers;
+    if st.spill_slab_idx >= 0 {
+        guard flush_pending_slab_stream(sess, pipeline, st, target_stream_id, has_trailers, out_wire) else {
             return;
         }
-        let s_slot = sess.streams[stream_idx].spill_slab_idx as i64;
-        guard s_slot >= 0 && s_slot < pipeline.slab_pool.slabs.len else { return; }
-        let sent = emit_response_data(
-            sess,
-            target_stream_id,
-            pipeline.slab_pool.slabs[s_slot].data[..],
-            sess.conn.peer_max_frame_size,
-            out_wire,
-            !has_trailers,
-        );
-        if sent < pipeline.slab_pool.slabs[s_slot].data.len {
-            var rem_slab: u8[..65536] = [];
-            let _ = rem_slab.try_set(pipeline.slab_pool.slabs[s_slot].data[sent..]);
-            let _ = pipeline.slab_pool.slabs[s_slot].data.try_set(rem_slab[..]);
-            return;
-        }
-        release_spill_slab(pipeline.slab_pool, sess.streams[stream_idx].spill_slab_idx);
-        sess.streams[stream_idx].spill_slab_idx = -1;
     } else {
         let sent = emit_response_data(
-            sess,
-            target_stream_id,
-            sess.streams[stream_idx].body[..],
-            sess.conn.peer_max_frame_size,
-            out_wire,
-            !has_trailers,
+            sess, target_stream_id, st.body[..], sess.conn.peer_max_frame_size, out_wire, !has_trailers,
         );
-        if sent < sess.streams[stream_idx].body.len {
-            var rem_body: u8[..8192] = [];
-            let _ = rem_body.try_set(sess.streams[stream_idx].body[sent..]);
-            let _ = sess.streams[stream_idx].body.try_set(rem_body[..]);
+        if sent < st.body.len {
+            st.body.compact_wire_buffer(sent);
             return;
         }
-        sess.streams[stream_idx].body.clear();
+        st.body.clear();
     }
     if has_trailers {
-        guard try_emit_response_trailers(sess, target_stream_id, sess.streams[stream_idx].trailers, out_wire) else {
+        guard try_emit_response_trailers(sess, target_stream_id, st.trailers, out_wire) else {
             return;
         }
     }
-    complete_server_stream_response(sess, stream_idx, target_stream_id);
+    complete_server_stream_response(sess, st, target_stream_id);
 }
 
 inline fn stash_pending_response_body(
-    sess:       H2ServerSession&,
-    pipeline:   server::ServerPipelineConfig&,
-    stream_idx: i64,
-    rem_slice:  const u8[:],
+    sess:      H2ServerSession&,
+    pipeline:  server::ServerPipelineConfig&,
+    st:        H2ServerStream&,
+    rem_slice: const u8[:],
 ) -> bool {
-    if sess.streams[stream_idx].body.try_set(rem_slice) {
+    if st.body.try_set(rem_slice) {
         return true;
     }
     guard count_active_conn_spill_slabs(sess) < MAX_H2_CONN_SPILL_SLABS else { return false; }
-    let slab_idx = acquire_spill_slab(pipeline.slab_pool);
-    guard slab_idx >= 0 else { return false; }
-    if pipeline.slab_pool.slabs[slab_idx].data.try_set(rem_slice) {
-        let deadline_ns = core::add_sat_u64(core::monotonic_now().as_nanos(), 3000000000);
-        sess.streams[stream_idx].spill_slab_idx = slab_idx;
-        sess.streams[stream_idx].slab_lease_deadline_ns = deadline_ns;
-        return true;
+    return lease_spill_slab_with_data(pipeline.slab_pool, st, rem_slice);
+}
+
+inline fn stash_pending_trailers(st: H2ServerStream&, trailers: const http::HeaderMap&, has_trailers: bool) {
+    st.trailers.clear();
+    if has_trailers {
+        http::append_all_headers(trailers, st.trailers);
     }
-    release_spill_slab(pipeline.slab_pool, slab_idx);
-    return false;
+    st.pending_has_trailers = has_trailers;
 }
 
 inline fn buffer_unsent_response_tail<B>(
     sess:             H2ServerSession&,
     pipeline:         server::ServerPipelineConfig&,
-    stream_idx:       i64,
+    st:               H2ServerStream&,
     target_stream_id: u32,
-    rem_slice:        const u8[:],
+    sent:             i64,
     res:              const http::Response&,
     has_trailers:     bool,
     out_wire:         B&,
 ) {
-    if !stash_pending_response_body(sess, pipeline, stream_idx, rem_slice) {
-        let _ = emit_rate_limited_rst_stream(sess, target_stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
-        terminate_server_stream(sess, pipeline, target_stream_id);
+    let safe_sent = min(max(sent, 0), res.body.len);
+    let tail = res.body[safe_sent..];
+    if !stash_pending_response_body(sess, pipeline, st, tail) {
+        let _ = rst_and_terminate_stream(sess, pipeline, target_stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
         return;
     }
-    sess.streams[stream_idx].trailers.clear();
-    if has_trailers {
-        http::append_all_headers(res.trailers, sess.streams[stream_idx].trailers);
-    }
-    sess.streams[stream_idx].pending_has_trailers = has_trailers;
+    stash_pending_trailers(st, res.trailers, has_trailers);
 }
 
 fn emit_h2_stream_response<B>(
     sess:             H2ServerSession&,
     pipeline:         server::ServerPipelineConfig&,
-    stream_idx:       i64,
+    st:               H2ServerStream&,
     target_stream_id: u32,
     res:              const http::Response&,
     out_wire:         B&,
 ) -> bool {
     let has_body = res.body.len > 0 && !rfc::is_empty_body_status(res.status_code);
     let has_trailers = res.trailers.entries.len > 0;
-    let end_headers = !has_body && !has_trailers;
-    guard try_emit_response_headers(sess, target_stream_id, res, end_headers, out_wire) else {
-        let ok_rst = emit_rate_limited_rst_stream(sess, target_stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
-        terminate_server_stream(sess, pipeline, target_stream_id);
+    guard try_emit_response_headers(sess, target_stream_id, res, !has_body && !has_trailers, out_wire) else {
+        let ok_rst = rst_and_terminate_stream(sess, pipeline, target_stream_id, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
         if !ok_rst {
             let _ = emit_goaway(sess, rfc::H2_ERR_INTERNAL_ERROR, out_wire);
         }
         return ok_rst;
     }
-    sess.streams[stream_idx].headers_sent = true;
+    st.headers_sent = true;
     if has_body {
-        let end_data = !has_trailers;
         let sent = emit_response_data(
-            sess, target_stream_id, res.body[..], sess.conn.peer_max_frame_size, out_wire, end_data,
+            sess, target_stream_id, res.body[..], sess.conn.peer_max_frame_size, out_wire, !has_trailers,
         );
         if sent < res.body.len {
             buffer_unsent_response_tail(
-                sess, pipeline, stream_idx, target_stream_id, res.body[sent..], res, has_trailers, out_wire,
+                sess, pipeline, st, target_stream_id, sent, res, has_trailers, out_wire,
             );
             return true;
         }
     }
-    if has_trailers {
-        if !try_emit_response_trailers(sess, target_stream_id, res.trailers, out_wire) {
-            sess.streams[stream_idx].trailers.clear();
-            http::append_all_headers(res.trailers, sess.streams[stream_idx].trailers);
-            sess.streams[stream_idx].pending_has_trailers = true;
-            return true;
-        }
+    if has_trailers && !try_emit_response_trailers(sess, target_stream_id, res.trailers, out_wire) {
+        stash_pending_trailers(st, res.trailers, true);
+        return true;
     }
-    complete_server_stream_response(sess, stream_idx, target_stream_id);
+    complete_server_stream_response(sess, st, target_stream_id);
     return true;
 }
 
-fn find_active_h2_stream_by_id(sess: const H2ServerSession&, target_stream_id: u32) -> i64 {
-    for i in sess.streams.len {
-        if sess.streams[i].active && sess.streams[i].stream_id == target_stream_id {
-            return i;
-        }
-    }
-    return -1;
-}
-
 fn next_ready_h2_stream(sess: const H2ServerSession&) -> i64 {
-    for i in sess.streams.len {
-        let st .= sess.streams[i];
+    for &st, i in sess.streams {
         if st.active && !st.response_sent && !st.headers_sent &&
            !st.pending_async && st.headers_received && st.body_received {
             return i;
@@ -404,28 +374,34 @@ fn flush_h2_stream_tails<B>(
     pipeline: server::ServerPipelineConfig&,
     out_wire: B&,
 ) {
-    for i in sess.streams.len {
-        if sess.streams[i].active && !sess.streams[i].response_sent && sess.streams[i].headers_sent {
+    for &st, i in sess.streams {
+        if st.active && !st.response_sent && st.headers_sent {
             flush_pending_server_stream(sess, pipeline, i, out_wire);
         }
     }
 }
 
+// Strips an optional port suffix from an already-trimmed authority or host slice.
+//
+// Example:
+//   trimmed = "[::1]:8080" -> "[::1]"
+//   trimmed = "example.com:8080" -> "example.com"
+inline fn extract_authority_host(trimmed: const u8[:]) -> const u8[:] {
+    if trimmed[0] == '[' {
+        let head, _, ok_b = trimmed.split_once_byte(']');
+        if ok_b && head.len > 0 && head.len < trimmed.len {
+            return trimmed[..head.len + 1];
+        }
+        return trimmed;
+    }
+    let head, _, ok_c = trimmed.rsplit_once_byte(':');
+    return if ok_c && head.len > 0 { head } else { trimmed };
+}
+
 inline fn strip_authority_port_and_dot(raw: const u8[:]) -> const u8[:] {
     let trimmed = raw.trim_lws();
     guard trimmed.len > 0 else { return ""; }
-    var host_only = trimmed;
-    if trimmed[0] == '[' {
-        let close_b = trimmed.index_of_byte(']');
-        if close_b > 0 {
-            host_only = trimmed[..core::add_sat_i64(close_b, 1)];
-        }
-    } else {
-        let col = trimmed.last_index_of_byte(':');
-        if col > 0 {
-            host_only = trimmed[..col];
-        }
-    }
+    let host_only = extract_authority_host(trimmed);
     return if host_only.len > 1 && host_only[host_only.len - 1] == '.' {
         host_only[..^1]
     } else {
@@ -446,6 +422,25 @@ inline fn h2_stream_conflicts_with_sni(
     return !auth_host.eq_ascii_fold(sni_host);
 }
 
+inline fn load_h2_stream_body(
+    pipeline: server::ServerPipelineConfig&,
+    st:       H2ServerStream&,
+    out_req:  http::Request&,
+) -> bool {
+    if st.spill_slab_idx >= 0 {
+        let s_slot = st.spill_slab_idx as i64;
+        guard s_slot >= 0 && s_slot < pipeline.slab_pool.slabs.len else { return false; }
+        let slab .= pipeline.slab_pool.slabs[s_slot];
+        out_req.body.append(slab.data[..]);
+        release_spill_slab(pipeline.slab_pool, st.spill_slab_idx);
+        st.spill_slab_idx = -1;
+    } else {
+        out_req.body.append(st.body[..]);
+        st.body.clear();
+    }
+    return true;
+}
+
 fn execute_h2_stream_async<Stage, B>(
     sess:       H2ServerSession&,
     stream_idx: i64,
@@ -459,28 +454,21 @@ fn execute_h2_stream_async<Stage, B>(
     out_wire:   B&,
     stage:      Stage&,
 ) -> server::PipelineOutcome {
-    let target_stream_id = sess.streams[stream_idx].stream_id;
-    out_req = http::new_request(sess.streams[stream_idx].method[..], sess.streams[stream_idx].path[..]);
-    copy_stream_headers_and_trailers(sess.streams[stream_idx], out_req);
-    if sess.streams[stream_idx].spill_slab_idx >= 0 {
-        let s_slot = sess.streams[stream_idx].spill_slab_idx as i64;
-        guard s_slot >= 0 && s_slot < pipeline.slab_pool.slabs.len else {
-            return server::PipelineOutcome.RateLimited;
-        }
-        out_req.body.append(pipeline.slab_pool.slabs[s_slot].data[..]);
-        release_spill_slab(pipeline.slab_pool, sess.streams[stream_idx].spill_slab_idx);
-        sess.streams[stream_idx].spill_slab_idx = -1;
-    } else {
-        out_req.body.append(sess.streams[stream_idx].body[..]);
-        sess.streams[stream_idx].body.clear();
+    guard stream_idx >= 0 && stream_idx < sess.streams.len else {
+        return server::PipelineOutcome.RateLimited;
+    }
+    let st .= sess.streams[stream_idx];
+    let target_stream_id = st.stream_id;
+    out_req = http::new_request(st.method[..], st.path[..]);
+    copy_stream_headers_and_trailers(st, out_req);
+    guard load_h2_stream_body(pipeline, st, out_req) else {
+        return server::PipelineOutcome.RateLimited;
     }
 
     var res = http::Response { .. };
-    if sess.tls_sni.len > 0 && h2_stream_conflicts_with_sni(
-        sess.tls_sni[..], sess.streams[stream_idx].authority[..], out_req.headers,
-    ) {
+    if sess.tls_sni.len > 0 && h2_stream_conflicts_with_sni(sess.tls_sni[..], st.authority[..], out_req.headers) {
         res.status_code = rfc::STATUS_MISDIRECTED_REQUEST;
-        emit_h2_stream_response(sess, pipeline, stream_idx, target_stream_id, res, out_wire);
+        emit_h2_stream_response(sess, pipeline, st, target_stream_id, res, out_wire);
         return server::PipelineOutcome.Handled;
     }
     var future = server_internal::new_inline_handler_future(0);
@@ -490,13 +478,13 @@ fn execute_h2_stream_async<Stage, B>(
         pipeline, timer, client_ip, out_req, now_ns, res, future, out_sctx, stage,
     );
     if outcome == server::PipelineOutcome.Pending {
-        sess.streams[stream_idx].pending_async = true;
+        st.pending_async = true;
         return server::PipelineOutcome.Pending;
     }
     if res.status_code <= 0 {
         res.status_code = rfc::STATUS_INTERNAL_SERVER_ERROR;
     }
-    emit_h2_stream_response(sess, pipeline, stream_idx, target_stream_id, res, out_wire);
+    emit_h2_stream_response(sess, pipeline, st, target_stream_id, res, out_wire);
     return outcome;
 }
 
@@ -511,8 +499,11 @@ fn complete_pending_h2_stream_response<Stage, B>(
     stage:            Stage&,
 ) -> bool {
     let stream_idx = find_active_h2_stream_by_id(sess, target_stream_id);
-    guard stream_idx >= 0 && sess.streams[stream_idx].pending_async else { return false; }
-    sess.streams[stream_idx].pending_async = false;
+    guard stream_idx >= 0 && stream_idx < sess.streams.len && sess.streams[stream_idx].pending_async else {
+        return false;
+    }
+    let st .= sess.streams[stream_idx];
+    st.pending_async = false;
 
     var res = http::Response { .. };
     let now_ns = core::mul_sat_u64(now_ms, 1000000);
@@ -520,7 +511,7 @@ fn complete_pending_h2_stream_response<Stage, B>(
     if res.status_code <= 0 {
         res.status_code = rfc::STATUS_INTERNAL_SERVER_ERROR;
     }
-    emit_h2_stream_response(sess, pipeline, stream_idx, target_stream_id, res, out_wire);
+    emit_h2_stream_response(sess, pipeline, st, target_stream_id, res, out_wire);
     return true;
 }
 
@@ -561,13 +552,14 @@ fn dispatch_ready_server_streams<Stage, B>(
     stage:     Stage&,
 ) -> bool {
     for i in sess.streams.len {
-        guard sess.streams[i].active && !sess.streams[i].response_sent else { continue; }
-        if sess.streams[i].headers_sent {
+        guard i < sess.streams.len else { break; }
+        let st .= sess.streams[i];
+        guard st.active && !st.response_sent else { continue; }
+        if st.headers_sent {
             flush_pending_server_stream(sess, pipeline, i, out_wire);
             continue;
         }
-        guard !sess.streams[i].pending_async else { continue; }
-        guard sess.streams[i].headers_received && sess.streams[i].body_received else { continue; }
+        guard !st.pending_async && st.headers_received && st.body_received else { continue; }
         let had_goaway = sess.conn.goaway_sent;
         execute_ready_server_stream(sess, i, pipeline, timer, client_ip, now_ms, out_wire, stage);
         if !had_goaway && sess.conn.goaway_sent {
@@ -672,8 +664,26 @@ inline fn is_h2_stream_level_header_error(
     if err == rfc::H2_ERR_STREAM_CLOSED || err == rfc::H2_ERR_REFUSED_STREAM { return true; }
     if hdr.frame_type == rfc::H2_FRAME_PRIORITY && err == rfc::H2_ERR_FRAME_SIZE_ERROR { return true; }
     guard hdr.frame_type == rfc::H2_FRAME_HEADERS && err == rfc::H2_ERR_PROTOCOL_ERROR else { return false; }
-    let _, has_open_st = find_server_stream_idx(sess, hdr.stream_id);
+    let has_open_st = find_active_h2_stream_by_id(sess, hdr.stream_id) >= 0;
     return has_open_st && !(hdr.length == 0 && (hdr.flags & rfc::H2_FLAG_END_HEADERS) == 0);
+}
+
+inline fn check_closed_headers_stream<B>(
+    sess:      H2ServerSession&,
+    stream_id: u32,
+    out_wire:  B&,
+) -> bool {
+    let c_idx, c_closed = http2::find_closed_stream_idx(sess.conn, stream_id);
+    if !c_closed || c_idx < 0 || c_idx >= sess.conn.streams.len {
+        // RFC 9113 Section 5.1.1: Stream Identifiers - New stream <= highest opened ID is PROTOCOL_ERROR.
+        emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
+        return false;
+    }
+    if !sess.conn.streams[c_idx].closed_by_rst {
+        emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_STREAM_CLOSED, out_wire);
+        return false;
+    }
+    return true;
 }
 
 // Handles frame header ingress errors, emitting stream resets and advancing offset.
@@ -689,16 +699,7 @@ fn handle_ingress_header_error<B>(
     out_wire:        B&,
 ) -> bool {
     if hdr.frame_type == rfc::H2_FRAME_HEADERS && err == rfc::H2_ERR_STREAM_CLOSED {
-        let c_idx, c_closed = http2::find_closed_stream_idx(sess.conn, hdr.stream_id);
-        if !c_closed {
-            // RFC 9113 Section 5.1.1: Stream Identifiers - New stream <= highest opened ID is PROTOCOL_ERROR.
-            emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
-            return false;
-        }
-        if !sess.conn.streams[c_idx].closed_by_rst {
-            emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_STREAM_CLOSED, out_wire);
-            return false;
-        }
+        guard check_closed_headers_stream(sess, hdr.stream_id, out_wire) else { return false; }
     }
     guard is_h2_stream_level_header_error(sess, hdr, err) else {
         emit_goaway(sess.conn.last_peer_stream_id, err, out_wire);
@@ -719,16 +720,14 @@ fn handle_ingress_header_error<B>(
         && !(sess.conn.goaway_received || sess.conn.goaway_sent) {
         sess.conn.last_peer_stream_id = hdr.stream_id;
     }
-    let ok_rst = emit_rate_limited_rst_stream(sess, hdr.stream_id, err, out_wire);
-    terminate_server_stream(sess, pipeline, hdr.stream_id);
-    guard ok_rst else { return false; }
+    guard rst_and_terminate_stream(sess, pipeline, hdr.stream_id, err, out_wire) else { return false; }
     offset = core::add_sat_i64(offset, total_frame_len);
     return true;
 }
 
 // RFC 7838 Section 4: The ALTSVC HTTP/2 Frame - server MUST ignore client ALTSVC frames
 // RFC 8336 Section 2.2: Processing ORIGIN Frames - server ignores client ORIGIN frames
-inline fn skip_server_ignored_extension_frame<B>(
+fn skip_server_ignored_extension_frame<B>(
     sess:     H2ServerSession&,
     hdr:      const http2::FrameHeader&,
     out_wire: B&,
@@ -817,27 +816,30 @@ fn ingest_h2_server_frames<B>(
     var ok_conn = false;
     defer if !ok_conn { cleanup_h2_server_session(sess, pipeline); };
     guard check_ingress_preface(sess, wire, offset, out_wire) else { return 0, false; }
+    let start_off = offset;
+    guard start_off >= 0 && start_off <= wire.len else { return 0, false; }
 
     var cancelled_streams: u32[..128] = [];
-    collect_cancelled_streams(sess, wire, offset, cancelled_streams);
+    collect_cancelled_streams(sess, wire, start_off, cancelled_streams);
 
-    while core::add_sat_i64(offset, 9) <= wire.len {
-        let hdr_end = core::add_sat_i64(offset, 9);
-        let hdr, err_hdr = http2::parse_frame_header(wire[offset..hdr_end], sess.conn.local_max_frame_size);
+    var rem = wire[start_off..];
+    while rem.len >= 9 {
+        let hdr, err_hdr = http2::parse_frame_header(rem[..9], sess.conn.local_max_frame_size);
         guard err_hdr == rfc::H2_ERR_NO_ERROR else {
             emit_goaway(sess.conn.last_peer_stream_id, err_hdr, out_wire);
             return offset, false;
         }
-        let total_frame_len = core::add_sat_i64(9, hdr.length as i64);
-        let next_offset = core::add_sat_i64(offset, total_frame_len);
-        guard next_offset <= wire.len else { break; }
-        let frame_payload = wire[hdr_end..next_offset];
+        let total_frame_len = 9 + (hdr.length as i64);
+        guard total_frame_len <= rem.len else { break; }
+        let next_offset = offset + total_frame_len;
+        let frame_payload = rem[9..total_frame_len];
         guard step_h2_server_ingress_frame(
             sess, pipeline, hdr, frame_payload, total_frame_len, next_offset, now_ms,
             cancelled_streams[..], offset, out_wire,
         ) else {
             return next_offset, false;
         }
+        rem = rem[total_frame_len..];
     }
 
     flush_server_control_frames(sess);

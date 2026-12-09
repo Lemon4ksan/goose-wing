@@ -74,7 +74,9 @@ fn has_duplicate_component_before(
     comp:       const u8[:],
 ) -> bool {
     for j in limit {
-        if components[j][..] == comp {
+        guard j >= 0 && j < components.len else { break; }
+        let existing .= components[j];
+        if existing[..] == comp {
             return true;
         }
     }
@@ -83,8 +85,8 @@ fn has_duplicate_component_before(
 
 // RFC 9421 Section 2.5: Creating the Signature Base - Component identifiers MUST be unique and lowercase.
 fn has_valid_unique_components(components: const u8[..32][..16]&) -> bool {
-    for i in components.len {
-        let comp = components[i][..];
+    for &item, i in components {
+        let comp = item[..];
         guard is_valid_component_name(comp) && !has_duplicate_component_before(components, i, comp) else {
             return false;
         }
@@ -156,14 +158,16 @@ fn extract_url_component<B>(url_str: const u8[:], comp: const u8[:], out: B&) ->
 //   s = "a\r\n   b", start = 1
 //   returns: next = 6 (points to 'b'), ok = true
 fn consume_obs_fold_wsp(s: const u8[:], start: i64) -> i64, bool {
-    let lf_idx = core::add_sat_i64(start, 1);
-    let ws_start = core::add_sat_i64(start, 2);
-    guard ws_start < s.len && s[lf_idx] == '\n' && core::is_lws(s[ws_start]) else {
+    let limit = s.len;
+    guard start >= 0 && start + 2 < limit else { return start, false; }
+    let lf_idx = start + 1;
+    let ws_start = start + 2;
+    guard s[lf_idx] == '\n' && core::is_lws(s[ws_start]) else {
         return start, false;
     }
-    var next = core::add_sat_i64(ws_start, 1);
-    while next < s.len && core::is_lws(s[next]) {
-        next = core::add_sat_i64(next, 1);
+    var next = ws_start + 1;
+    while next < limit && core::is_lws(s[next]) {
+        next += 1;
     }
     return next, true;
 }
@@ -171,11 +175,13 @@ fn consume_obs_fold_wsp(s: const u8[:], start: i64) -> i64, bool {
 fn normalize_header_value<B>(val: const u8[:], out: B&) -> bool {
     // RFC 9421 Section 2.1: Strip only OWS (SP/HTAB); trailing bare CR/LF MUST fail closed.
     let trimmed = val.trim_lws();
-    if trimmed.len == 0 {
+    let limit = trimmed.len;
+    if limit == 0 {
         return true;
     }
     var i: i64 = 0;
-    while i < trimmed.len {
+    while i < limit {
+        guard i >= 0 && i < trimmed.len else { break; }
         let ch = trimmed[i];
         if ch == '\r' {
             let next_i, ok_fold = consume_obs_fold_wsp(trimmed, i);
@@ -190,7 +196,7 @@ fn normalize_header_value<B>(val: const u8[:], out: B&) -> bool {
             out.clear();
             return false;
         }
-        i = core::add_sat_i64(i, 1);
+        i += 1;
     }
     return true;
 }
@@ -332,9 +338,9 @@ fn format_signature_params<B>(params: const http::SignatureParams&, out: B&) -> 
     var committed = false;
     defer if !committed { out.resize(saved_len); };
     guard out.try_push('(' as u8) else { return false; }
-    for idx in params.components.len {
+    for &comp_buf, idx in params.components {
         if idx > 0 && !out.try_push(' ' as u8) { return false; }
-        let base_comp, has_req = strip_req_component_suffix(params.components[idx][..]);
+        let base_comp, has_req = strip_req_component_suffix(comp_buf[..]);
         guard out.try_push('"' as u8) && out.try_append(base_comp) && out.try_push('"' as u8) else {
             return false;
         }
@@ -355,8 +361,8 @@ fn build_signature_base_from_params_line<B>(
     guard has_valid_unique_components(components) else { return false; }
     var committed = false;
     defer if !committed { out.clear(); };
-    for idx in components.len {
-        let comp = components[idx][..];
+    for &comp_buf in components {
+        let comp = comp_buf[..];
         let _, has_req = strip_req_component_suffix(comp);
         guard !has_req else { return false; }
         var val: u8[..4096] = [];
@@ -385,8 +391,8 @@ fn build_response_signature_base_from_params_line<B>(
     guard has_valid_unique_components(components) else { return false; }
     var committed = false;
     defer if !committed { out.clear(); };
-    for idx in components.len {
-        let comp = components[idx][..];
+    for &comp_buf in components {
+        let comp = comp_buf[..];
         var val: u8[..4096] = [];
         guard extract_response_component_value(res, req, comp, val) else { return false; }
         let base_comp, has_req = strip_req_component_suffix(comp);
@@ -607,9 +613,8 @@ fn serialize_wire_sig_params<B>(entry: const http::SfDictEntry&, out: B&) -> boo
     var committed = false;
     defer if !committed { out.clear(); };
     guard out.try_push('(' as u8) else { return false; }
-    for idx in entry.inner_items.len {
+    for &it, idx in entry.inner_items {
         if idx > 0 && !out.try_push(' ' as u8) { return false; }
-        let it = &entry.inner_items[idx];
         guard http::append_wire_sf_bare(it.kind, it.int_val, it.dec_val, it.str_val, it.bool_val, out) &&
               append_wire_item_params(it.params[..], out) else {
             return false;
@@ -675,8 +680,9 @@ fn verify_sig_entry_match(
     wire_ts: SigWireTimestamps&,
 ) -> bool {
     guard entry.inner_items.len == params.components.len else { return false; }
-    for i in params.components.len {
-        guard http::matches_signature_component(entry.inner_items[i], params.components[i][..]) else {
+    for &comp_buf, i in params.components {
+        guard i >= 0 && i < entry.inner_items.len else { return false; }
+        guard http::matches_signature_component(entry.inner_items[i], comp_buf[..]) else {
             return false;
         }
     }

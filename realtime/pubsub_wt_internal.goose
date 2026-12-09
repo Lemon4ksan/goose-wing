@@ -34,8 +34,8 @@ fn parse_sse_retry(field_val: const u8[:]) -> u32, bool {
     var num: u32 = 0;
     for b in field_val {
         guard core::is_ascii_digit(b) else { return 0, false; }
-        let digit = core::sub_sat_u64(b, '0') as u32;
-        num = core::add_sat_u32(core::mul_sat_u32(num, 10), digit);
+        let digit = (b - '0') as u32;
+        num = if num > (0xFFFFFFFF - digit) / 10 { 0xFFFFFFFF } else { num * 10 + digit };
     }
     return num, true;
 }
@@ -47,6 +47,7 @@ fn sse_process_field(
 ) {
     if field_name == "event" {
         let copy_len = min(field_val.len, p.cur_event.cap);
+        guard copy_len >= 0 && copy_len <= field_val.len else { return; }
         let _ = p.cur_event.try_set(field_val[..copy_len]);
     } else if field_name == "data" {
         if p.has_data && p.cur_data.len < SSE_MAX_DATA_LEN {
@@ -55,13 +56,14 @@ fn sse_process_field(
         p.has_data = true;
         let rem = core::sub_sat_i64(SSE_MAX_DATA_LEN, p.cur_data.len);
         let copy_len = min(field_val.len, rem);
-        if copy_len > 0 {
+        if copy_len > 0 && copy_len <= field_val.len {
             let _ = p.cur_data.try_append(field_val[..copy_len]);
         }
     } else if field_name == "id" {
         // Must not contain NUL byte (W3C EventSource §9.2.6)
         if !field_val.contains_byte(0) {
             let copy_len = min(field_val.len, p.pending_id.cap);
+            guard copy_len >= 0 && copy_len <= field_val.len else { return; }
             let _ = p.pending_id.try_set(field_val[..copy_len]);
             p.has_pending_id = true;
         }
@@ -147,24 +149,28 @@ fn sse_clean_token_len(s: const u8[:]) -> i64 {
 }
 
 fn sse_format_data_lines<B>(out: B&, data: const u8[:]) -> bool {
+    let n = data.len;
     var start: i64 = 0;
     var i:     i64 = 0;
-    while i < data.len {
+    while i < n {
+        guard i >= 0 && i < data.len else { break; }
         if data[i] == '\r' || data[i] == '\n' {
+            guard start >= 0 && start <= i && i <= data.len else { return false; }
+            let seg = data[start..i];
             guard out.try_append("data: ") &&
-                out.try_append(data[start..i]) &&
+                out.try_append(seg) &&
                 out.try_push('\n') else {
                 return false;
             }
-            let next_i = core::add_sat_i64(i, 1);
-            if data[i] == '\r' && next_i < data.len && data[next_i] == '\n' {
-                i = core::add_sat_i64(i, 2);
+            let next_i = i + 1;
+            if data[i] == '\r' && next_i < n && data[next_i] == '\n' {
+                i = next_i + 1;
             } else {
                 i = next_i;
             }
             start = i;
         } else {
-            i = core::add_sat_i64(i, 1);
+            i += 1;
         }
     }
     return out.try_append("data: ") && out.try_append(data[start..]) && out.try_push('\n');
@@ -189,28 +195,31 @@ enum BatchSeenResult {
 //   raw = "sensors/temp", start = 0
 //   returns: 7
 fn scan_topic_segment_end(raw: const u8[:], start: i64) -> i64 {
-    var next = start;
-    while next < raw.len && raw[next] != '/' {
-        next = core::add_sat_i64(next, 1);
+    let n = raw.len;
+    var next = max(start, 0);
+    while next < n && raw[next] != '/' {
+        next += 1;
     }
     return next;
 }
 
 inline fn is_valid_wildcard_char(pattern: const u8[:], i: i64, b: u8) -> bool {
-    guard b != 0 else { return false; }
+    guard b != 0 && i >= 0 && i < pattern.len else { return false; }
     if b == '#' {
         guard i == core::sub_sat_i64(pattern.len, 1) else { return false; }
         if i > 0 {
-            guard pattern[core::sub_sat_i64(i, 1)] == '/' else { return false; }
+            let prev_i = core::sub_sat_i64(i, 1);
+            guard prev_i >= 0 && prev_i < pattern.len && pattern[prev_i] == '/' else { return false; }
         }
         return true;
     }
     if b == '+' {
         if i > 0 {
-            guard pattern[core::sub_sat_i64(i, 1)] == '/' else { return false; }
+            let prev_i = core::sub_sat_i64(i, 1);
+            guard prev_i >= 0 && prev_i < pattern.len && pattern[prev_i] == '/' else { return false; }
         }
         let next_i = core::add_sat_i64(i, 1);
-        if next_i < pattern.len {
+        if next_i >= 0 && next_i < pattern.len {
             guard pattern[next_i] == '/' else { return false; }
         }
     }
@@ -219,6 +228,7 @@ inline fn is_valid_wildcard_char(pattern: const u8[:], i: i64, b: u8) -> bool {
 
 inline fn compute_topic_first_seg_hash(s: const u8[:]) -> u32 {
     let seg_end = scan_topic_segment_end(s, 0);
+    guard seg_end >= 0 && seg_end <= s.len else { return 0; }
     let seg = s[..seg_end];
     if seg == "+" || seg == "#" {
         return 0;
@@ -276,7 +286,7 @@ fn get_or_create_topic_bucket(tree: realtime::TopicTree&, pattern: const u8[:]) 
             b_entry.subscriber_count = 0;
             b_entry.has_wildcard = pattern.contains_byte('+') || pattern.contains_byte('#');
             b_entry.in_use = true;
-            tree.active_buckets = core::add_sat_i64(tree.active_buckets, 1) as i32;
+            tree.active_buckets = min(tree.active_buckets, (TOPIC_TREE_MAX_BUCKETS as i32) - 1) + 1;
             return i as i32, true;
         }
     }
@@ -285,9 +295,11 @@ fn get_or_create_topic_bucket(tree: realtime::TopicTree&, pattern: const u8[:]) 
 }
 
 fn is_subscribed_in_bucket(tree: const realtime::TopicTree&, b: i64, sock_fd: i64) -> bool {
+    guard b >= 0 && b < tree.buckets.len else { return false; }
     var cur = tree.buckets[b].head_sub;
     while cur >= 0 {
-        let cur_i64 = cur as i64;
+        let cur_i64: i64 = cur;
+        guard cur_i64 >= 0 && cur_i64 < tree.nodes.len else { break; }
         let node .= tree.nodes[cur_i64];
         if node.in_use && node.sock_fd == sock_fd {
             return true;
@@ -303,11 +315,13 @@ fn unlink_drainable_node(tree: realtime::TopicTree&, node_idx: i32) {
     let prev = tree.nodes[n_i64].prev_drainable;
     let next = tree.nodes[n_i64].next_drainable;
 
-    if prev >= 0 {
-        tree.nodes[prev as i64].next_drainable = next;
+    let prev_i64: i64 = prev;
+    let next_i64: i64 = next;
+    if prev_i64 >= 0 && prev_i64 < tree.nodes.len {
+        tree.nodes[prev_i64].next_drainable = next;
     }
-    if next >= 0 {
-        tree.nodes[next as i64].prev_drainable = prev;
+    if next_i64 >= 0 && next_i64 < tree.nodes.len {
+        tree.nodes[next_i64].prev_drainable = prev;
     }
     if tree.drainable_head == node_idx {
         tree.drainable_head = next;
@@ -317,10 +331,12 @@ fn unlink_drainable_node(tree: realtime::TopicTree&, node_idx: i32) {
 }
 
 fn link_drainable_head(tree: realtime::TopicTree&, cur: i32, c_i64: i64) {
+    guard c_i64 >= 0 && c_i64 < tree.nodes.len else { return; }
     tree.nodes[c_i64].next_drainable = tree.drainable_head;
     tree.nodes[c_i64].prev_drainable = -1;
-    if tree.drainable_head >= 0 {
-        tree.nodes[tree.drainable_head as i64].prev_drainable = cur;
+    let head_i64: i64 = tree.drainable_head;
+    if head_i64 >= 0 && head_i64 < tree.nodes.len {
+        tree.nodes[head_i64].prev_drainable = cur;
     }
     tree.drainable_head = cur;
 }
@@ -331,16 +347,19 @@ fn migrate_drainable_queue_if_subscribed(
     cur_i64: i64,
     fd:      i64,
 ) {
-    let count = tree.nodes[cur_i64].num_message_indices;
+    guard cur_i64 >= 0 && cur_i64 < tree.nodes.len else { return; }
+    let raw_cnt: i64 = tree.nodes[cur_i64].num_message_indices;
+    let count_i64 = min(raw_cnt, 32);
     unlink_drainable_node(tree, cur);
     tree.nodes[cur_i64].num_message_indices = 0;
     for i in tree.nodes.len {
         if i != cur_i64 && tree.nodes[i].in_use && tree.nodes[i].sock_fd == fd &&
             tree.nodes[i].num_message_indices == 0 {
-            for m in count as i64 {
+            for m in count_i64 {
+                guard m >= 0 && m < 32 && cur_i64 < tree.nodes.len else { break; }
                 tree.nodes[i].message_indices[m] = tree.nodes[cur_i64].message_indices[m];
             }
-            tree.nodes[i].num_message_indices = count;
+            tree.nodes[i].num_message_indices = count_i64 as u8;
             link_drainable_head(tree, i as i32, i);
             return;
         }
@@ -353,19 +372,25 @@ fn release_subscription_node(
     prev: i32,
     cur:  i32,
 ) -> i32, i32 {
-    let cur_i64 = cur as i64;
+    let cur_i64: i64 = cur;
+    guard cur_i64 >= 0 && cur_i64 < tree.nodes.len && b >= 0 && b < tree.buckets.len else {
+        return -1, 0;
+    }
     let fd = tree.nodes[cur_i64].sock_fd;
     let next = tree.nodes[cur_i64].next_sub;
     if prev < 0 {
         tree.buckets[b].head_sub = next;
     } else {
-        tree.nodes[prev as i64].next_sub = next;
+        let prev_i64: i64 = prev;
+        guard prev_i64 >= 0 && prev_i64 < tree.nodes.len else { return next, 0; }
+        tree.nodes[prev_i64].next_sub = next;
     }
 
     if tree.nodes[cur_i64].num_message_indices > 0 {
         migrate_drainable_queue_if_subscribed(tree, cur, cur_i64, fd);
     }
 
+    guard cur_i64 < tree.nodes.len && b < tree.buckets.len else { return next, 0; }
     tree.nodes[cur_i64].in_use = false;
     tree.nodes[cur_i64].sock_fd = -1;
     tree.nodes[cur_i64].next_sub = -1;
@@ -377,6 +402,7 @@ fn release_subscription_node(
 }
 
 fn reclaim_empty_bucket(tree: realtime::TopicTree&, b: i64) {
+    guard b >= 0 && b < tree.buckets.len else { return; }
     if tree.buckets[b].subscriber_count <= 0 {
         tree.buckets[b].in_use = false;
         tree.buckets[b].head_sub = -1;
@@ -394,20 +420,35 @@ inline fn record_publish_stats(tree: realtime::TopicTree&, delivered: i64) {
     tree.total_messages_delivered = core::add_sat_u64(tree.total_messages_delivered, delivered as u64);
 }
 
+fn send_palette_message(
+    tree:    const realtime::TopicTree&,
+    fd:      i64,
+    msg_idx: i64,
+) -> bool {
+    guard msg_idx >= 0 && msg_idx < tree.palette_len else { return false; }
+    for &p, pi in tree.palette {
+        guard pi < tree.palette_len else { break; }
+        if pi == msg_idx {
+            return net::tcp_send(fd, p.wire[..]) > 0;
+        }
+    }
+    return false;
+}
+
 fn flush_node_palette_messages(
     tree:  const realtime::TopicTree&,
     n_i64: i64,
     fd:    i64,
     count: i64,
 ) -> i64 {
+    guard n_i64 >= 0 && n_i64 < tree.nodes.len else { return 0; }
+    let eff_count = min(count, 32);
+    let node .= tree.nodes[n_i64];
     var sent_total: i64 = 0;
-    for i in count {
-        let msg_idx = tree.nodes[n_i64].message_indices[i] as i64;
-        if msg_idx >= 0 && msg_idx < tree.palette_len {
-            let sent = net::tcp_send(fd, tree.palette[msg_idx].wire[..]);
-            if sent > 0 {
-                sent_total = core::add_sat_i64(sent_total, 1);
-            }
+    for raw_idx, i in node.message_indices {
+        guard i < eff_count else { break; }
+        if send_palette_message(tree, fd, raw_idx) {
+            sent_total += 1;
         }
     }
     return sent_total;
@@ -421,6 +462,7 @@ fn check_and_mark_batch_seen(
     guard fd > 0 else { return BatchSeenResult.CapacityExceeded; }
     let h = hash_fd_bucket(fd);
     let word_idx = (h >> 6) as i64;
+    guard word_idx >= 0 && word_idx < seen_mask.len else { return BatchSeenResult.CapacityExceeded; }
     let bit = core::shl_sat_u64(1, (h & 63) as u32);
 
     if (seen_mask[word_idx] & bit) == 0 {
@@ -445,7 +487,8 @@ fn find_drainable_node_for_fd(
 ) -> i32 {
     var d_cur = tree.drainable_head;
     while d_cur >= 0 {
-        let d_i64 = d_cur as i64;
+        let d_i64: i64 = d_cur;
+        guard d_i64 >= 0 && d_i64 < tree.nodes.len else { break; }
         let node .= tree.nodes[d_i64];
         if node.in_use && node.sock_fd == fd {
             return d_cur;
@@ -463,7 +506,8 @@ fn queue_subscriber_batch(
     seen_fds:  i64[..512]&,
     seen_mask: u64[4]&,
 ) -> bool {
-    let raw_i64 = cur as i64;
+    let raw_i64: i64 = cur;
+    guard raw_i64 >= 0 && raw_i64 < tree.nodes.len else { return false; }
     guard tree.nodes[raw_i64].in_use && tree.nodes[raw_i64].sock_fd != sender_fd else { return false; }
     let fd = tree.nodes[raw_i64].sock_fd;
 
@@ -471,12 +515,12 @@ fn queue_subscriber_batch(
     guard seen_res != BatchSeenResult.CapacityExceeded else { return false; }
     var already_queued = seen_res == BatchSeenResult.AlreadySeen;
 
-    let target_node = find_drainable_node_for_fd(tree, fd, cur);
-    let c_i64 = target_node as i64;
-    let num = tree.nodes[c_i64].num_message_indices as i64;
+    let c_i64: i64 = find_drainable_node_for_fd(tree, fd, cur);
+    guard c_i64 >= 0 && c_i64 < tree.nodes.len else { return false; }
+    let num: i64 = tree.nodes[c_i64].num_message_indices;
     if num > 0 {
         let last_idx = core::sub_sat_i64(num, 1);
-        if tree.nodes[c_i64].message_indices[last_idx] == (msg_idx as u16) {
+        if last_idx >= 0 && last_idx < 32 && tree.nodes[c_i64].message_indices[last_idx] == (msg_idx as u16) {
             already_queued = true;
         }
     }
@@ -484,15 +528,17 @@ fn queue_subscriber_batch(
     guard !already_queued else { return false; }
 
     if tree.nodes[c_i64].num_message_indices >= 32 {
-        tree.drain_subscriber(target_node);
+        tree.drain_subscriber(c_i64 as i32);
     }
 
-    let cur_num = tree.nodes[c_i64].num_message_indices as i64;
+    guard c_i64 < tree.nodes.len else { return false; }
+    let cur_num: i64 = tree.nodes[c_i64].num_message_indices;
+    guard cur_num >= 0 && cur_num < 32 else { return false; }
     tree.nodes[c_i64].message_indices[cur_num] = msg_idx as u16;
     tree.nodes[c_i64].num_message_indices = core::add_sat_i64(cur_num, 1) as u8;
 
     if tree.nodes[c_i64].num_message_indices == 1 {
-        link_drainable_head(tree, target_node, c_i64);
+        link_drainable_head(tree, c_i64 as i32, c_i64);
     }
     return true;
 }
@@ -533,11 +579,13 @@ inline fn enqueue_retained_to_subscriber(
         tree.drain();
     }
 
-    let msg_idx = tree.palette_len as i64;
-    tree.palette[msg_idx].wire.clear();
+    let msg_idx: i64 = tree.palette_len;
+    guard msg_idx >= 0 && msg_idx < tree.palette.len else { return; }
+    let pal .= tree.palette[msg_idx];
+    pal.wire.clear();
     let opcode = if is_binary { rfc::WS_OPCODE_BINARY } else { rfc::WS_OPCODE_TEXT };
     let no_mask: u8[4] = [0, 0, 0, 0];
-    realtime::encode_ws_frame(tree.palette[msg_idx].wire, opcode, payload, false, no_mask, true);
+    realtime::encode_ws_frame(pal.wire, opcode, payload, false, no_mask, true);
     tree.palette_len = (core::add_sat_i64(msg_idx, 1)) as i32;
 
     var seen_fds:  i64[..512] = [];
@@ -551,6 +599,7 @@ fn add_distinct_subscriber(out_fds: i64[..512]&, seen_mask: u64[4]&, fd: i64) ->
     guard fd > 0 else { return out_fds.len as i32, false; }
     let h = hash_fd_bucket(fd);
     let word_idx = (h >> 6) as i64;
+    guard word_idx >= 0 && word_idx < seen_mask.len else { return out_fds.len as i32, false; }
     let bit = core::shl_sat_u64(1, (h & 63) as u32);
 
     if (seen_mask[word_idx] & bit) == 0 {
@@ -752,8 +801,9 @@ fn route_new_stream(
         return false;
     }
 
-    guard hdr.header_len >= 0 && hdr.header_len <= wire.len else { return false; }
-    let payload = wire[hdr.header_len..];
+    let h_len = hdr.header_len;
+    guard h_len >= 0 && h_len <= wire.len else { return false; }
+    let payload = wire[h_len..];
 
     if !fin {
         guard record_new_stream_route(demuxer, stream_id, hdr.session_id, hdr.kind, payload.len as u64) else {
@@ -785,17 +835,19 @@ fn route_new_stream(
 //   wire = [0x25], idx = 0
 //   returns: 37, ok = true, idx = 1
 fn read_varint(wire: const u8[:], idx: i64&) -> u64, bool {
-    guard idx >= 0 && idx < wire.len else { return 0, false; }
-    let first = wire[idx];
+    let start_idx = idx;
+    guard start_idx >= 0 && start_idx < wire.len else { return 0, false; }
+    let first = wire[start_idx];
     let prefix = first >> 6;
     let needed = core::shl_sat_u64(1, prefix) as i64;
-    let end_idx = core::add_sat_i64(idx, needed);
-    guard end_idx <= wire.len else { return 0, false; }
+    guard needed >= 1 && needed <= wire.len - start_idx else { return 0, false; }
+    let end_idx = start_idx + needed;
+    guard start_idx <= end_idx && end_idx <= wire.len else { return 0, false; }
+    let bytes = wire[start_idx..end_idx];
 
     var v = (first & 0x3F) as u64;
-    for i in 1..needed {
-        let byte_idx = core::add_sat_i64(idx, i);
-        v = core::shl_sat_u64(v, 8) | wire[byte_idx];
+    for i in 1..bytes.len {
+        v = (v << 8) | bytes[i];
     }
     idx = end_idx;
     return v, true;

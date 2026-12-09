@@ -97,6 +97,7 @@ fn rio_hs_try_retire_cq(cq_id: u64, is_tx: bool) {
     let space = RIO_HS_DEFER_CAP - cur_len;
     guard space > 0 else { return; }
     let cap = min(space, 64);
+    guard cap > 0 && cap <= 64 else { return; }
     var batch: RioResult[64] = [RioResult { .. }; 64];
     let n = native_rio_dequeue_slice(cq_id, batch[..cap]);
     if n == RIO_CORRUPT_CQ_RC {
@@ -106,6 +107,7 @@ fn rio_hs_try_retire_cq(cq_id: u64, is_tx: bool) {
     }
     guard n > 0 else { return; }
     let count = min(n as i64, cap);
+    guard count <= 64 else { return; }
     for i in count {
         if rio_hs_check_retire_item(cq_id, batch[i]) {
             continue;
@@ -159,10 +161,15 @@ fn rio_hs_end(out_leftover: u8[:]) -> i32 {
     var rem: i64 = 0;
     if g_rio_hs.active && !g_rio_hs.slab_quarantined && g_rio_hs.rx_stash_pos < g_rio_hs.rx_stash_len {
         let avail = g_rio_hs.rx_stash_len - g_rio_hs.rx_stash_pos;
-        if out_leftover.len > 0 {
+        let stash_pos = g_rio_hs.rx_stash_pos;
+        if out_leftover.len > 0 && stash_pos >= 0 {
             rem = min(avail, out_leftover.len);
-            for i in rem {
-                out_leftover[i] = g_rio_hs.rx_stash[g_rio_hs.rx_stash_pos + i];
+            let src_end = stash_pos + rem;
+            if rem > 0 && rem <= out_leftover.len &&
+               stash_pos <= src_end && src_end <= g_rio_hs.rx_stash.len {
+                out_leftover[..rem].copy_from(g_rio_hs.rx_stash[stash_pos..src_end]);
+            } else {
+                rem = 0;
             }
         }
     }
@@ -181,11 +188,15 @@ fn rio_hs_end(out_leftover: u8[:]) -> i32 {
 }
 
 inline fn rio_hs_copy_from_stash(dst: u8[:]) -> i32 {
-    let avail = g_rio_hs.rx_stash_len - g_rio_hs.rx_stash_pos;
+    let stash_pos = g_rio_hs.rx_stash_pos;
+    let avail = g_rio_hs.rx_stash_len - stash_pos;
     let take = min(dst.len, avail);
-    for i in take {
-        dst[i] = g_rio_hs.rx_stash[g_rio_hs.rx_stash_pos + i];
+    let src_end = stash_pos + take;
+    guard take > 0 && take <= dst.len &&
+          stash_pos >= 0 && stash_pos <= src_end && src_end <= g_rio_hs.rx_stash.len else {
+        return 0;
     }
+    dst[..take].copy_from(g_rio_hs.rx_stash[stash_pos..src_end]);
     g_rio_hs.rx_stash_pos += take;
     return take as i32;
 }
@@ -212,8 +223,8 @@ inline fn rio_hs_stash_rx_result(mres: const RioResult&, dst: u8[:]) -> i32 {
         return 0;
     }
     let got = min(mres.bytes_transferred as i64, RIO_HS_BUF_SIZE);
-    for i in got {
-        g_rio_hs.rx_stash[i] = g_rio_hs.hs_slab[i];
+    if got > 0 && got <= 4096 {
+        g_rio_hs.rx_stash[..got].copy_from(g_rio_hs.hs_slab[..got]);
     }
     g_rio_hs.rx_stash_pos = 0;
     g_rio_hs.rx_stash_len = got;
@@ -230,10 +241,11 @@ inline fn rio_hs_ensure_rx_posted() -> bool {
     return true;
 }
 
-inline fn rio_hs_poll_rx_once(batch: RioResult[64]&, dst: u8[:]) -> i32, bool {
+fn rio_hs_poll_rx_once(batch: RioResult[64]&, dst: u8[:]) -> i32, bool {
     let space = RIO_HS_DEFER_CAP - g_rio_hs.def_rx.len;
     guard space > 0 else { return -1, true; }
     let cap = min(space, 64);
+    guard cap > 0 && cap <= batch.len else { return -1, true; }
     let n = native_rio_dequeue_slice(g_rio_hs.rx_cq, batch[..cap]);
     if n == RIO_CORRUPT_CQ_RC {
         g_rio_hs.corrupt = true;
@@ -264,7 +276,7 @@ fn rio_hs_recv(sock_fd: i64, dst: u8[:], timeout_ms: u32) -> i32 {
     let deadline_ns = (clock_ns() as u64) + eff_ms * 1000000;
     var batch: RioResult[64] = [RioResult { .. }; 64];
 
-    while true {
+    loop {
         let rc, done = rio_hs_poll_rx_once(batch, dst);
         if done { return rc; }
         if rc > 0 { continue; }
@@ -278,7 +290,9 @@ fn rio_hs_recv(sock_fd: i64, dst: u8[:], timeout_ms: u32) -> i32 {
 
 inline fn rio_hs_scan_tx_batch(batch: const RioResult[64]&, count: i64) -> i32 {
     var state: i32 = 0;
-    for i in count {
+    let limit = min(max(count, 0), batch.len);
+    for i in limit {
+        guard i >= 0 && i < batch.len else { break; }
         if state == 0 && batch[i].socket_context == g_rio_hs.sock_ctx && batch[i].request_context == 2 {
             g_rio_hs.tx_inflight = false;
             state = if batch[i].status != 0 { -1 } else { 1 };
@@ -293,10 +307,11 @@ inline fn rio_hs_scan_tx_batch(batch: const RioResult[64]&, count: i64) -> i32 {
 
 inline fn rio_hs_wait_tx_completion(batch: RioResult[64]&) -> bool {
     let deadline_ns = (clock_ns() as u64) + 5000000000;
-    while true {
+    loop {
         let space = RIO_HS_DEFER_CAP - g_rio_hs.def_tx.len;
         guard space > 0 else { return false; }
         let cap = min(space, 64);
+        guard cap <= 64 else { return false; }
         let n = native_rio_dequeue_slice(g_rio_hs.tx_cq, batch[..cap]);
         if n == RIO_CORRUPT_CQ_RC {
             g_rio_hs.corrupt = true;
@@ -321,14 +336,20 @@ fn rio_hs_send(sock_fd: i64, data: const u8[:]) -> i32 {
     guard g_rio_hs.active && !g_rio_hs.slab_quarantined && !g_rio_hs.corrupt &&
           !g_rio_hs.tx_inflight && sock_fd == g_rio_hs.fd && data.len > 0 else { return -1; }
     guard g_rio_hs.hs_buf_id != 0 else { return -1; }
+    let data_len = data.len;
     var off:   i64           = 0;
     var batch: RioResult[64] = [RioResult { .. }; 64];
 
-    while off < data.len {
-        let chunk = min(data.len - off, RIO_HS_BUF_SIZE);
-        for i in chunk {
-            g_rio_hs.hs_slab[4096 + i] = data[off + i];
+    while off < data_len {
+        let chunk = min(data_len - off, RIO_HS_BUF_SIZE);
+        let slab_end = 4096 + chunk;
+        let data_end = off + chunk;
+        guard off >= 0 && chunk > 0 && chunk <= 4096 &&
+              off <= data_end && data_end <= data.len &&
+              slab_end >= 4096 && slab_end <= g_rio_hs.hs_slab.len else {
+            return -1;
         }
+        g_rio_hs.hs_slab[4096..slab_end].copy_from(data[off..data_end]);
         let rc = native_rio_post_send(g_rio_hs.rq, g_rio_hs.hs_buf_id, 4096, chunk as u32, 2);
         guard rc == 0 else { return -1; }
         g_rio_hs.tx_inflight = true;
@@ -347,6 +368,7 @@ inline fn drain_deferred_queue(
     var write_idx: i64 = 0;
     let total = def_q.len;
     for i in total {
+        guard i >= 0 && i < def_q.len else { break; }
         let item = def_q[i];
         if item.cq_id == cq_id && out_results.len < 64 {
             if !rio_hs_check_retire_item(cq_id, item.res) {
@@ -355,7 +377,9 @@ inline fn drain_deferred_queue(
             continue;
         }
         if write_idx != i {
-            def_q[write_idx] = item;
+            let w_idx = write_idx;
+            guard w_idx >= 0 && w_idx < def_q.len else { break; }
+            def_q[w_idx] = item;
         }
         write_idx += 1;
     }
@@ -370,7 +394,7 @@ fn rio_drain_completions(cq_id: u64, out_results: RioResult[..64]&) -> i32 {
     drain_deferred_queue(cq_id, g_rio_hs.def_rx, out_results);
     drain_deferred_queue(cq_id, g_rio_hs.def_tx, out_results);
     let rem = 64 - out_results.len;
-    guard rem > 0 else { return out_results.len as i32; }
+    guard rem > 0 && rem <= 64 else { return out_results.len as i32; }
     var raw: RioResult[64] = [RioResult { .. }; 64];
     let n = native_rio_dequeue_slice(cq_id, raw[..rem]);
     guard n >= 0 else {
@@ -382,6 +406,7 @@ fn rio_drain_completions(cq_id: u64, out_results: RioResult[..64]&) -> i32 {
     }
     guard n > 0 else { return out_results.len as i32; }
     let count = min(n as i64, rem);
+    guard count <= 64 else { return out_results.len as i32; }
     for i in count {
         if rio_hs_check_retire_item(cq_id, raw[i]) {
             continue;

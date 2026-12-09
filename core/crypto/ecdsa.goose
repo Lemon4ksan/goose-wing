@@ -69,21 +69,55 @@ fn u256_cmp(a: U256, b: const u32[8]&) -> i32 {
     return 0;
 }
 
+fn limbs_sub(a: const u32[:], b: const u32[:], dst: u32[:]) -> i64 {
+    guard a.len == b.len && a.len == dst.len else { return 0; }
+    var borrow: i64 = 0;
+    for i in a.len {
+        let d = (a[i] as i64) - b[i] - borrow;
+        dst[i] = (d & 0xFFFFFFFF) as u32;
+        borrow = ((d as! u64) >> 63) as! i64;
+    }
+    return borrow;
+}
+
+fn limbs_add_inplace(dst: u32[:], m: const u32[:]) {
+    guard dst.len == m.len else { return; }
+    var carry: i64 = 0;
+    for i in dst.len {
+        let s = (dst[i] as i64) + m[i] + carry;
+        dst[i] = (s & 0xFFFFFFFF) as u32;
+        carry = s >> 32;
+    }
+}
+
+fn limbs_reduce_order_bytes(priv_key: const u8[:], order: const u32[:], out: u8[:]) -> bool {
+    guard order.len > 0 && order.len <= 12 && priv_key.len == order.len * 4 && out.len == priv_key.len else {
+        return false;
+    }
+    var limbs_buf: u32[12] = [0; 12];
+    var diff_buf:  u32[12] = [0; 12];
+    let limbs = limbs_buf[..order.len];
+    let diff = diff_buf[..order.len];
+    defer secure_zeroize_u32_slice(limbs);
+    defer secure_zeroize_u32_slice(diff);
+    bignum::limbs_from_be(limbs, priv_key);
+    let borrow = limbs_sub(limbs, order, diff);
+    let use_diff_mask: u32 = 0 - (ct_barrier_u8((1 - borrow) as u8) as u32);
+    var acc: u32 = 0;
+    for i in order.len {
+        limbs[i] = (limbs[i] & (~use_diff_mask)) | (diff[i] & use_diff_mask);
+        acc |= limbs[i];
+    }
+    let nz_bit = (((acc | (0 - acc)) >> 31) & 1) as u8;
+    guard ct_declassify_u8(nz_bit) != 0 else { return false; }
+    bignum::be_from_limbs(out, limbs);
+    return true;
+}
+
 fn u256_sub_mod(a: U256, b: U256, m: const u32[8]&) -> U256 {
     var out = U256 { .. };
-    var borrow: u64 = 0;
-    for i in 8 {
-        let d = (a.v[i] as u64) - b.v[i] - borrow;
-        out.v[i] = (d & 0xFFFFFFFF) as u32;
-        borrow = d >> 63;
-    }
-    if borrow != 0 {
-        var carry: u64 = 0;
-        for i in 8 {
-            let s = (out.v[i] as u64) + m[i] + carry;
-            out.v[i] = (s & 0xFFFFFFFF) as u32;
-            carry = s >> 32;
-        }
+    if limbs_sub(a.v[..], b.v[..], out.v[..]) != 0 {
+        limbs_add_inplace(out.v[..], m[..]);
     }
     return out;
 }
@@ -101,28 +135,9 @@ fn u256_mul_mod(a: U256, b: U256, m: const u32[8]&) -> U256 {
 }
 
 fn u256_reduce_order_bytes(priv_key: const u8[32]&) -> u8[32], bool {
-    var limbs: u32[8] = [0; 8];
-    var diff:  u32[8] = [0; 8];
-    defer secure_zeroize_u32_slice(limbs[..]);
-    defer secure_zeroize_u32_slice(diff[..]);
-    bignum::limbs_from_be(limbs[..], priv_key[..]);
-    var borrow: u64 = 0;
-    for i in 8 {
-        let d = (limbs[i] as u64) - P256_ORDER[i] - borrow;
-        diff[i] = (d & 0xFFFFFFFF) as u32;
-        borrow = d >> 63;
-    }
-    let use_diff_mask: u32 = 0 - (ct_barrier_u8((1 - borrow) as u8) as u32);
-    var acc: u32 = 0;
-    for i in 8 {
-        limbs[i] = (limbs[i] & (~use_diff_mask)) | (diff[i] & use_diff_mask);
-        acc |= limbs[i];
-    }
     var out: u8[32] = [0; 32];
-    let nz_bit = (((acc | (0 - acc)) >> 31) & 1) as u8;
-    guard ct_declassify_u8(nz_bit) != 0 else { return out, false; }
-    bignum::be_from_limbs(out[..], limbs[..]);
-    return out, true;
+    let ok = limbs_reduce_order_bytes(priv_key[..], P256_ORDER[..], out[..]);
+    return out, ok;
 }
 
 // Validates that a 32-byte big-endian private key lies strictly in `[1, P256_ORDER - 1]` (FIPS 186-5).
@@ -146,7 +161,7 @@ fn p256_point_to_ec(pt: P256Point) -> bignum::EcPoint, bool {
 
 fn ec_to_p256_point(ep: bignum::EcPoint) -> P256Point {
     let x, y, ok = bignum::ec_affine(C_P256, ep);
-    guard ok else { return P256Point { infinity: true, .. }; }
+    guard ok && x.len >= 8 && y.len >= 8 else { return P256Point { infinity: true, .. }; }
     var pt = P256Point { infinity: false, .. };
     for i in 8 {
         pt.x.v[i] = x[i];
@@ -353,19 +368,8 @@ fn u384_cmp(a: U384, b: const u32[12]&) -> i32 {
 
 fn u384_sub_mod(a: U384, b: U384, m: const u32[12]&) -> U384 {
     var out = U384 { .. };
-    var borrow: u64 = 0;
-    for i in 12 {
-        let d = (a.v[i] as u64) - b.v[i] - borrow;
-        out.v[i] = (d & 0xFFFFFFFF) as u32;
-        borrow = d >> 63;
-    }
-    if borrow != 0 {
-        var carry: u64 = 0;
-        for i in 12 {
-            let s = (out.v[i] as u64) + m[i] + carry;
-            out.v[i] = (s & 0xFFFFFFFF) as u32;
-            carry = s >> 32;
-        }
+    if limbs_sub(a.v[..], b.v[..], out.v[..]) != 0 {
+        limbs_add_inplace(out.v[..], m[..]);
     }
     return out;
 }
@@ -383,28 +387,9 @@ fn u384_mul_mod(a: U384, b: U384, m: const u32[12]&) -> U384 {
 }
 
 fn u384_reduce_order_bytes(priv_key: const u8[48]&) -> u8[48], bool {
-    var limbs: u32[12] = [0; 12];
-    var diff:  u32[12] = [0; 12];
-    defer secure_zeroize_u32_slice(limbs[..]);
-    defer secure_zeroize_u32_slice(diff[..]);
-    bignum::limbs_from_be(limbs[..], priv_key[..]);
-    var borrow: u64 = 0;
-    for i in 12 {
-        let d = (limbs[i] as u64) - P384_ORDER[i] - borrow;
-        diff[i] = (d & 0xFFFFFFFF) as u32;
-        borrow = d >> 63;
-    }
-    let use_diff_mask: u32 = 0 - (ct_barrier_u8((1 - borrow) as u8) as u32);
-    var acc: u32 = 0;
-    for i in 12 {
-        limbs[i] = (limbs[i] & (~use_diff_mask)) | (diff[i] & use_diff_mask);
-        acc |= limbs[i];
-    }
     var out: u8[48] = [0; 48];
-    let nz_bit = (((acc | (0 - acc)) >> 31) & 1) as u8;
-    guard ct_declassify_u8(nz_bit) != 0 else { return out, false; }
-    bignum::be_from_limbs(out[..], limbs[..]);
-    return out, true;
+    let ok = limbs_reduce_order_bytes(priv_key[..], P384_ORDER[..], out[..]);
+    return out, ok;
 }
 
 fn p384_point_to_ec(pt: P384Point) -> bignum::EcPoint, bool {
@@ -420,7 +405,7 @@ fn p384_point_to_ec(pt: P384Point) -> bignum::EcPoint, bool {
 
 fn ec_to_p384_point(ep: bignum::EcPoint) -> P384Point {
     let x, y, ok = bignum::ec_affine(C_P384, ep);
-    guard ok else { return P384Point { infinity: true, .. }; }
+    guard ok && x.len >= 12 && y.len >= 12 else { return P384Point { infinity: true, .. }; }
     var pt = P384Point { infinity: false, .. };
     for i in 12 {
         pt.x.v[i] = x[i];

@@ -28,11 +28,10 @@ checkfree inline fn quic_valid_offset_len(offset: u64, len: u64) -> bool {
 //   flags = QuicStreamFlags { fin: false, with_len: true, with_offset: true }
 //   returns: 0x0E (QUIC_FRAME_STREAM_BASE | LEN | OFF)
 checkfree inline fn build_stream_frame_type(flags: quic::QuicStreamFlags) -> u64 {
-    var t: u64 = rfc::QUIC_FRAME_STREAM_BASE;
-    if flags.with_offset { t = t | rfc::QUIC_STREAM_FLAG_OFF; }
-    if flags.with_len { t = t | rfc::QUIC_STREAM_FLAG_LEN; }
-    if flags.fin { t = t | rfc::QUIC_STREAM_FLAG_FIN; }
-    return t;
+    return rfc::QUIC_FRAME_STREAM_BASE
+        | (if flags.with_offset { rfc::QUIC_STREAM_FLAG_OFF } else { 0 })
+        | (if flags.with_len { rfc::QUIC_STREAM_FLAG_LEN } else { 0 })
+        | (if flags.fin { rfc::QUIC_STREAM_FLAG_FIN } else { 0 });
 }
 
 // Encodes a STREAM frame with explicit OFF/LEN flags (RFC 9000 Section 19.8).
@@ -312,14 +311,14 @@ checkfree fn decode_stream_frame(src: const u8[:], idx: i64&, ftype: u64) -> qui
     let stream_id, ok_sid = rfc::decode_varint_cursor(src, idx);
     guard ok_sid else { return quic::QuicStreamFrame { .. }, false; }
 
-    var offset: u64 = 0;
+    var offset = 0 as u64;
     if has_off {
         let off_val, ok_off = rfc::decode_varint_cursor(src, idx);
         guard ok_off else { return quic::QuicStreamFrame { .. }, false; }
         offset = off_val;
     }
 
-    var data_len: u64 = 0;
+    var data_len = 0 as u64;
     if has_len {
         let len_val, ok_len = rfc::decode_varint_cursor(src, idx);
         guard ok_len else { return quic::QuicStreamFrame { .. }, false; }

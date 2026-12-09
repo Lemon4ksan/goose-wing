@@ -252,7 +252,7 @@ fn upsert_cache_entry(
 
     // Evict LRU tail in O(1) without shifting any elements
     let victim_idx = cache.lru_tail;
-    guard victim_idx >= 0 else { return -1; }
+    guard victim_idx >= 0 && victim_idx < cache.entries.len else { return -1; }
     lru_detach(cache, victim_idx);
     cache.entries[victim_idx as i64] = entry;
     lru_push_front(cache, victim_idx);
@@ -436,6 +436,7 @@ fn try_update_existing_scalable_entry(
     req_headers: const http::HeaderMap&,
 ) -> bool {
     for i in cache.entries.len {
+        guard i >= 0 && i < cache.entries.len else { break; }
         let existing .= cache.entries[i];
         guard existing.is_valid else { continue; }
         let exact_match = existing.url_hash == entry.url_hash && existing.url[..] == entry.url[..];
@@ -464,6 +465,7 @@ fn upsert_scalable_cache_entry(
         return true;
     }
     for i in cache.entries.len {
+        guard i >= 0 && i < cache.entries.len else { break; }
         let slot .= cache.entries[i];
         if !slot.is_valid {
             slot = copy(entry);

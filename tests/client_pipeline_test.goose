@@ -23,6 +23,7 @@ namespace security = wing_security;
 namespace server = wing_server;
 namespace tls = wing_tls;
 namespace tls_internal = wing_tls_internal;
+namespace wire = wing_wire;
 
 // --- Component: client ---
 // Tests for ClientSession, redirect policies, and cookie handling.
@@ -2464,6 +2465,113 @@ fn test_security_alerts_31_33_regressions(t: lit::T&) {
     test_alerts_33_redirect_and_siblings_spill(t);
 }
 
+fn test_security_alerts_340_341_cache_cors_corp(t: lit::T&) {
+    t.run("Alert #340: preflight cache hit enforces CORP and CORS on non-redirect responses") { sub =>
+        var sess = client::new_client(client::Config { enable_cache: true, .. });
+        client::mock_route(sess, "GET", "https://api.example.com/private", 200, "secret-corp-data");
+        client::add_mock_header(sess, "Cache-Control", "max-age=3600");
+        client::add_mock_header(sess, "Cross-Origin-Resource-Policy", "same-origin");
+
+        // Warm cache from same origin
+        let req_warm = http::new_get("https://api.example.com/private");
+        let warm_resp, warm_err = client::execute_request(sess, req_warm);
+        sub.assert_true(http::ok(warm_err), "same-origin warm fetch succeeds");
+        sub.assert_eq(warm_resp.body[..], "secret-corp-data", "warm body matches");
+        sub.assert_eq(sess.cache.total_stores, 1, "response stored in cache");
+
+        // Cross-origin request hits cache via execute_pipeline_with_stage and must be blocked by CORP
+        var req_xorig = http::new_get("https://api.example.com/private");
+        let xorig_url = core::new_url("https://evil.example.net/page");
+        req_xorig.initiator = core::origin_from_url(xorig_url);
+        req_xorig.has_initiator = true;
+        var noop = wire::NoOpStage {};
+        let hit_resp, hit_err = client::execute_pipeline_with_stage(sess, req_xorig, noop);
+        sub.assert_eq(sess.cache.total_hits, 1, "preflight cache hit occurred");
+        sub.assert_false(http::ok(hit_err), "Alert #340: preflight cache hit rejects cross-origin CORP same-origin");
+        sub.assert_eq(hit_err.code, rfc::STATUS_FORBIDDEN, "CORP block returns 403");
+        sub.assert_eq(hit_resp.body.len, 0, "blocked cached response body must not leak");
+
+        // CORS check on preflight cache hit (missing Access-Control-Allow-Origin)
+        client::mock_route(sess, "GET", "https://api.example.com/cors-data", 200, "secret-cors-data");
+        client::add_mock_header(sess, "Cache-Control", "max-age=3600");
+        let req_warm2 = http::new_get("https://api.example.com/cors-data");
+        let _, warm_err2 = client::execute_request(sess, req_warm2);
+        sub.assert_true(http::ok(warm_err2), "warm cors-data succeeds");
+
+        var req_cors = http::new_get("https://api.example.com/cors-data");
+        let app_u = core::new_url("https://app.other.test/ui");
+        req_cors.initiator = core::origin_from_url(app_u);
+        req_cors.has_initiator = true;
+        req_cors.cors_mode = true;
+        let cors_resp, cors_err = client::execute_request(sess, req_cors);
+        sub.assert_eq(sess.cache.total_hits, 2, "preflight cache hit occurred for cors-data");
+        sub.assert_false(http::ok(cors_err), "Alert #340: preflight cache hit enforces CORS ACAO");
+        sub.assert_eq(cors_resp.body.len, 0, "CORS-blocked cached body must not leak");
+
+        // Positive control: cross-origin cached response with ACAO + CORP cross-origin succeeds
+        client::mock_route(sess, "GET", "https://api.example.com/public-cors", 200, "public-ok");
+        client::add_mock_header(sess, "Cache-Control", "max-age=3600");
+        client::add_mock_header(sess, "Access-Control-Allow-Origin", "*");
+        client::add_mock_header(sess, "Cross-Origin-Resource-Policy", "cross-origin");
+        let req_warm3 = http::new_get("https://api.example.com/public-cors");
+        let _, warm_err3 = client::execute_request(sess, req_warm3);
+        sub.assert_true(http::ok(warm_err3), "warm public-cors succeeds");
+
+        var req_pub = http::new_get("https://api.example.com/public-cors");
+        let app_pub_u = core::new_url("https://app.other.test/ui");
+        req_pub.initiator = core::origin_from_url(app_pub_u);
+        req_pub.has_initiator = true;
+        req_pub.cors_mode = true;
+        let pub_resp, pub_err = client::execute_request(sess, req_pub);
+        sub.assert_eq(sess.cache.total_hits, 3, "preflight cache hit occurred for public-cors");
+        sub.assert_true(http::ok(pub_err), "allowed cross-origin cached response succeeds");
+        sub.assert_eq(pub_resp.body[..], "public-ok", "allowed cached body returned");
+    };
+
+    t.run("Alert #341: redirect-hop cache hit enforces CORP and CORS on non-redirect responses") { sub =>
+        var sess = client::new_client(client::Config { enable_cache: true, .. });
+        client::mock_route(sess, "GET", "https://cdn.other.test/final", 200, "hop-secret-corp");
+        client::add_mock_header(sess, "Cache-Control", "max-age=3600");
+        client::add_mock_header(sess, "Cross-Origin-Resource-Policy", "same-origin");
+
+        // Warm target in cache from its own origin
+        let req_cdn_warm = http::new_get("https://cdn.other.test/final");
+        let _, warm_err = client::execute_request(sess, req_cdn_warm);
+        sub.assert_true(http::ok(warm_err), "same-origin target warm succeeds");
+
+        // Redirect from app.example.com to cached cdn.other.test/final
+        client::mock_route(sess, "GET", "https://app.example.com/go", 302, "");
+        client::add_mock_header(sess, "Location", "https://cdn.other.test/final");
+
+        let hits_before = sess.cache.total_hits;
+        let req_go = http::new_get("https://app.example.com/go");
+        let resp_hop, err_hop = client::execute_request(sess, req_go);
+        sub.assert_eq(sess.cache.total_hits, hits_before + 1, "redirect hop hit cache");
+        sub.assert_false(http::ok(err_hop), "Alert #341: redirect-hop cache hit rejects CORP same-origin");
+        sub.assert_eq(err_hop.code, rfc::STATUS_FORBIDDEN, "redirect-hop CORP block returns 403");
+        sub.assert_eq(resp_hop.body.len, 0, "redirect-hop CORP-blocked body must not leak");
+
+        // CORS enforcement on redirect-hop cache hit (missing ACAO)
+        client::mock_route(sess, "GET", "https://cdn.other.test/cors-final", 200, "hop-secret-cors");
+        client::add_mock_header(sess, "Cache-Control", "max-age=3600");
+        let req_cors_warm = http::new_get("https://cdn.other.test/cors-final");
+        let _, warm_err2 = client::execute_request(sess, req_cors_warm);
+        sub.assert_true(http::ok(warm_err2), "same-origin cors-final warm succeeds");
+
+        client::mock_route(sess, "GET", "https://app.example.com/go-cors", 302, "");
+        client::add_mock_header(sess, "Location", "https://cdn.other.test/cors-final");
+        client::add_mock_header(sess, "Access-Control-Allow-Origin", "*");
+
+        var req_go_cors = http::new_get("https://app.example.com/go-cors");
+        req_go_cors.cors_mode = true;
+        let hits_before2 = sess.cache.total_hits;
+        let resp_hop2, err_hop2 = client::execute_request(sess, req_go_cors);
+        sub.assert_eq(sess.cache.total_hits, hits_before2 + 1, "redirect hop hit cache for cors-final");
+        sub.assert_false(http::ok(err_hop2), "Alert #341: redirect-hop cache hit rejects missing CORS ACAO");
+        sub.assert_eq(resp_hop2.body.len, 0, "redirect-hop CORS-blocked body must not leak");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("HTTP Client, Interceptors, and Pipeline Verification Suite", lit::Verbosity.Verbose);
 
@@ -2502,6 +2610,7 @@ fn main() {
     lit::run_case(runner, "33. Security Alerts #11-#16 Regressions", test_security_alerts_11_16_regressions);
     lit::run_case(runner, "34. Client OverflowArena (>8 KB Headers) & do_with_arena", test_client_overflow_arena_headers);
     lit::run_case(runner, "35. Security Alerts #31-#33 & OverflowArena Stage Regressions", test_security_alerts_31_33_regressions);
+    lit::run_case(runner, "36. Security Alerts #340-#341 Cache Hit CORS/CORP Enforcement", test_security_alerts_340_341_cache_cors_corp);
 
     let ok = lit::finish(runner);
     assert(ok);

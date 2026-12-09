@@ -193,12 +193,9 @@ fn set_target_weight(cluster: UpstreamCluster&, target_idx: i32, weight: u16) ->
 fn remove_upstream_target(cluster: UpstreamCluster&, target_idx: i32) -> bool {
     let n = cluster.targets.len;
     guard target_idx >= 0 && target_idx < n else { return false; }
-    var i = target_idx as i64;
-    let last = core::sub_sat_i64(n, 1);
-    while i < last {
-        let next_i = core::add_sat_i64(i, 1);
-        cluster.targets[i] = cluster.targets[next_i];
-        i = next_i;
+    let last = n - 1;
+    for i in (target_idx as i64)..last {
+        cluster.targets[i] = cluster.targets[i + 1];
     }
     cluster.targets.resize(last);
     for &t in cluster.targets {
@@ -339,7 +336,7 @@ fn build_ketama_ring(pool: const UpstreamCluster&, ring: KetamaRing&) {
     guard n > 0 else { return; }
     var total_weight: i64 = 0;
     for &t in pool.targets {
-        total_weight = core::add_sat_i64(total_weight, max(t.weight as i64, 1));
+        total_weight += max(t.weight as i64, 1);
     }
     let ring_cap = ring.points.cap;
     for &target, idx in pool.targets {
@@ -372,22 +369,24 @@ fn select_consistent_backend(
     key:    const u8[:],
     now_ms: i64,
 ) -> i64, bool {
-    guard !pool.circuit_open && pool.targets.len > 0 && ring.points.len > 0 else {
+    let pts = ring.points[..];
+    guard !pool.circuit_open && pool.targets.len > 0 && pts.len > 0 else {
         return proxy_internal::NO_UPSTREAM_TARGET, false;
     }
     let key_hash = core::crc32(key);
-    let ring_len = ring.points.len as u64;
-    var ring_idx = proxy_internal::find_ketama_start_idx(ring, key_hash) as u64;
-    for _ in (ring_len as i64) {
-        let b_idx = ring.points[ring_idx as i64].backend_idx as i64;
+    let start_idx = proxy_internal::find_ketama_start_idx(ring, key_hash);
+    guard start_idx >= 0 && start_idx < pts.len else {
+        return proxy_internal::NO_UPSTREAM_TARGET, false;
+    }
+    for step in pts.len {
+        let idx = (start_idx + step) % pts.len;
+        let b_idx = pts[idx].backend_idx as i64;
         if b_idx >= 0 && b_idx < pool.targets.len {
             if proxy_internal::is_backend_routable(pool.targets[b_idx], now_ms) {
                 proxy_internal::record_target_dispatch(pool.targets[b_idx]);
                 return b_idx, true;
             }
         }
-        let next_idx = core::add_sat_u64(ring_idx, 1);
-        ring_idx = if next_idx >= ring_len { 0 } else { next_idx };
     }
     return proxy_internal::NO_UPSTREAM_TARGET, false;
 }

@@ -121,11 +121,14 @@ fn feed_chunk_trailer(
     data:   const u8[:],
     offset: i64&,
 ) -> ChunkFsmStatus {
-    while offset < data.len {
+    let total = data.len;
+    while offset >= 0 && offset < total {
+        let pos = offset;
+        guard pos >= 0 && pos < data.len else { break; }
         dec.trailer_bytes++;
         guard dec.trailer_bytes <= 4096 else { return fail_chunk_trailer(dec); }
-        let c = data[offset];
-        offset++;
+        let c = data[pos];
+        offset = pos + 1;
         let sub_st = chunk_fsm_size(dec.state);
         if sub_st == 0 {
             if c == '\r' {
@@ -216,14 +219,8 @@ checkfree fn feed_chunk_hex_char(dec: ChunkFsmDecoder&, c: u8) -> bool {
         return false;
     }
 
-    var num: u64 = 0;
-    if c >= '0' && c <= '9' {
-        num = c - '0';
-    } else if c >= 'a' && c <= 'f' {
-        num = c - 'a' + 10;
-    } else if c >= 'A' && c <= 'F' {
-        num = c - 'A' + 10;
-    } else {
+    let digit: i64 = core::hex_digit_to_val(c);
+    guard digit >= 0 else {
         dec.state = CHUNK_STATE_IS_ERROR;
         return false;
     }
@@ -234,7 +231,7 @@ checkfree fn feed_chunk_hex_char(dec: ChunkFsmDecoder&, c: u8) -> bool {
     }
 
     let bits = dec.state & (CHUNK_STATE_IS_CHUNKED | CHUNK_STATE_SEEN_HEX | CHUNK_STATE_SEEN_BWS);
-    dec.state = (dec.state & CHUNK_STATE_SIZE_MASK) * 16 + num;
+    dec.state = (dec.state & CHUNK_STATE_SIZE_MASK) * 16 + (digit as u64);
     dec.state |= bits | CHUNK_STATE_SEEN_HEX;
     return true;
 }
@@ -369,11 +366,12 @@ checkfree fn feed_chunk_header(
     offset: i64&,
 ) -> ChunkFsmStatus {
     var pos = offset;
+    let total = data.len;
     guard pos >= 0 else {
         dec.state = CHUNK_STATE_IS_ERROR;
         return ChunkFsmStatus.Error;
     }
-    while pos < data.len {
+    while pos < total {
         let c = data[pos];
         if (dec.state & CHUNK_STATE_EXTENSION_MODE) == 0 {
             guard feed_chunk_hex_char(dec, c) else {
@@ -550,7 +548,8 @@ fn chunk_fsm_feed(
     }
 
     var offset: i64 = 0;
-    while offset < data.len {
+    let total = data.len;
+    while offset < total {
         // 1. Trailer mode
         if (dec.state & CHUNK_STATE_TRAILER_MODE) != 0 {
             let st = feed_chunk_trailer(dec, data, offset);

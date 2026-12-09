@@ -77,7 +77,8 @@ fn match_if_none_match(raw_if_none_match: const u8[:], cached_etag: const Entity
     if s == "*" { return true; }
 
     var cursor: i64 = 0;
-    while cursor < s.len {
+    let limit = s.len;
+    while cursor < limit {
         let tag = http_internal::read_next_etag_token(s, cursor);
         guard tag.len > 0 else { break; }
         if tag == "*" || weak_eq(parse_etag(tag), cached_etag) {
@@ -94,7 +95,8 @@ fn match_if_match(raw_if_match: const u8[:], cached_etag: const EntityTag&) -> b
     if s == "*" { return true; }
 
     var cursor: i64 = 0;
-    while cursor < s.len {
+    let limit = s.len;
+    while cursor < limit {
         let tag = http_internal::read_next_etag_token(s, cursor);
         guard tag.len > 0 else { break; }
         if tag == "*" || strong_eq(parse_etag(tag), cached_etag) {
@@ -145,12 +147,13 @@ struct VarySnapshot {
 fn record_vary_snapshot(cached_vary_raw: const u8[:], req_headers: const HeaderMap&) -> VarySnapshot {
     var snap = VarySnapshot { .. };
     var s = cached_vary_raw.trim_lws();
-    guard s.len > 0 else { return snap; }
+    let limit = s.len;
+    guard limit > 0 else { return snap; }
 
     var cursor: i64 = 0;
-    while cursor < s.len {
+    while cursor < limit {
         var end_idx = cursor;
-        while end_idx < s.len && s[end_idx] != ',' { end_idx++; }
+        while end_idx < limit && s[end_idx] != ',' { end_idx++; }
         let field_name = s[cursor..end_idx].trim_lws();
         cursor = end_idx + 1;
         guard field_name.len > 0 else { continue; }
@@ -226,8 +229,9 @@ fn sanitize_for_storage(
     strip_hop_by_hop_headers(src, intermediate);
 
     for &entry in intermediate.entries {
-        let name = intermediate.raw_buf[entry.name_begin..entry.name_end];
-        let val = intermediate.raw_buf[entry.values_begin..entry.values_end];
+        let name = entry_name(intermediate, entry);
+        let val = entry_value(intermediate, entry);
+        guard name.len > 0 else { continue; }
 
         let invalid = http_internal::has_embedded_nulls(name) ||
             http_internal::has_embedded_nulls(val) || !is_valid_header_value(val);

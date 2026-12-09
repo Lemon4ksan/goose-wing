@@ -281,17 +281,13 @@ inline fn is_valid_p256_scalar(scalar: const u8[:]) -> bool {
     return non_zero != 0 && is_less == 1;
 }
 
-// Computes the midpoint `lo + ((hi - lo) >> 1)` for CRL serial binary search.
-inline fn crl_bsearch_midpoint(lo: i64, hi: i64) -> i64 {
-    return core::add_sat_i64(lo, core::sub_sat_i64(hi, lo) >> 1);
-}
-
 // Locates `serial` or its sorted insertion index in `serials` using O(log N) binary search.
 fn crl_find_serial_slot(serials: const u64[:], serial: u64) -> i64, bool {
     var lo: i64 = 0;
     var hi: i64 = serials.len;
     while lo < hi {
-        let mid = crl_bsearch_midpoint(lo, hi);
+        let mid = lo + ((hi - lo) >> 1);
+        guard mid >= 0 && mid < serials.len else { break; }
         let mid_val = serials[mid];
         if mid_val == serial {
             return mid, true;

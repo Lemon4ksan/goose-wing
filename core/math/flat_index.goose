@@ -35,27 +35,8 @@ inline fn flat_index_hash_u64(key: u64) -> u64 {
 
 // Looks up `key` in a power-of-two `buckets` slice in O(1) expected time.
 fn flat_index_get(buckets: const FlatIndexBucket[:], key: u64) -> FlatIndexResult {
-    let cap = buckets.len as u64;
-    guard is_pow2_u64(cap) else { return FlatIndexResult { .. }; }
-    let mask = sub_sat_u64(cap, 1);
-    var pos = flat_index_hash_u64(key) & mask;
-
-    for _ in buckets.len {
-        let b .= buckets[pos as i64];
-        if !b.occupied {
-            return FlatIndexResult { .. };
-        }
-        if b.key == key {
-            return FlatIndexResult {
-                bucket_idx: pos as i32,
-                slot_idx:   b.slot_idx,
-                gen:        b.gen,
-                found:      true,
-            };
-        }
-        pos = add_sat_u64(pos, 1) & mask;
-    }
-    return FlatIndexResult { .. };
+    let res = flat_index_get_or_put(buckets, key);
+    return if res.found { res } else { FlatIndexResult { .. } };
 }
 
 // Single-pass GetOrPut probe: returns `found = true` with `slot_idx` if `key` exists,
@@ -63,14 +44,16 @@ fn flat_index_get(buckets: const FlatIndexBucket[:], key: u64) -> FlatIndexResul
 fn flat_index_get_or_put(buckets: const FlatIndexBucket[:], key: u64) -> FlatIndexResult {
     let cap = buckets.len as u64;
     guard is_pow2_u64(cap) else { return FlatIndexResult { .. }; }
-    let mask = sub_sat_u64(cap, 1);
+    let mask = cap - 1;
     var pos = flat_index_hash_u64(key) & mask;
 
     for _ in buckets.len {
-        let b .= buckets[pos as i64];
+        let idx = pos as i64;
+        guard idx >= 0 && idx < buckets.len else { break; }
+        let b .= buckets[idx];
         if !b.occupied {
             return FlatIndexResult {
-                bucket_idx: pos as i32,
+                bucket_idx: idx as i32,
                 slot_idx:   -1,
                 gen:        b.gen,
                 found:      false,
@@ -78,13 +61,13 @@ fn flat_index_get_or_put(buckets: const FlatIndexBucket[:], key: u64) -> FlatInd
         }
         if b.key == key {
             return FlatIndexResult {
-                bucket_idx: pos as i32,
+                bucket_idx: idx as i32,
                 slot_idx:   b.slot_idx,
                 gen:        b.gen,
                 found:      true,
             };
         }
-        pos = add_sat_u64(pos, 1) & mask;
+        pos = (pos + 1) & mask;
     }
     return FlatIndexResult { .. };
 }
@@ -115,43 +98,29 @@ fn flat_index_commit_put(
 fn flat_index_remove(buckets: FlatIndexBucket[:], key: u64) -> FlatIndexResult {
     let cap = buckets.len as u64;
     guard is_pow2_u64(cap) else { return FlatIndexResult { .. }; }
-    let mask = sub_sat_u64(cap, 1);
-    var hole = flat_index_hash_u64(key) & mask;
-    var found_res = FlatIndexResult { .. };
-
-    for _ in buckets.len {
-        let b .= buckets[hole as i64];
-        if !b.occupied {
-            return FlatIndexResult { .. };
-        }
-        if b.key == key {
-            found_res = FlatIndexResult {
-                bucket_idx: hole as i32,
-                slot_idx:   b.slot_idx,
-                gen:        b.gen,
-                found:      true,
-            };
-            b.occupied = false;
-            b.key = 0;
-            break;
-        }
-        hole = add_sat_u64(hole, 1) & mask;
-    }
+    let found_res = flat_index_get(buckets, key);
     guard found_res.found else { return found_res; }
+    let init_h = found_res.bucket_idx as i64;
+    guard init_h >= 0 && init_h < buckets.len else { return FlatIndexResult { .. }; }
+    buckets[init_h].occupied = false;
+    buckets[init_h].key = 0;
 
-    var j = add_sat_u64(hole, 1) & mask;
+    let mask = cap - 1;
+    var hole = init_h as u64;
+    var j = (hole + 1) & mask;
     for _ in buckets.len {
-        guard buckets[j as i64].occupied else { break; }
-        let home = flat_index_hash_u64(buckets[j as i64].key) & mask;
-        let dist_j = sub_sat_u64(add_sat_u64(j, cap), home) & mask;
-        let dist_hole = sub_sat_u64(add_sat_u64(hole, cap), home) & mask;
-        if dist_hole < dist_j {
-            buckets[hole as i64] = buckets[j as i64];
-            buckets[j as i64].occupied = false;
-            buckets[j as i64].key = 0;
+        let j_idx = j as i64;
+        let h_idx = hole as i64;
+        guard j_idx >= 0 && j_idx < buckets.len && h_idx >= 0 && h_idx < buckets.len else { break; }
+        guard buckets[j_idx].occupied else { break; }
+        let home = flat_index_hash_u64(buckets[j_idx].key) & mask;
+        if ((hole - home) & mask) < ((j - home) & mask) {
+            buckets[h_idx] = buckets[j_idx];
+            buckets[j_idx].occupied = false;
+            buckets[j_idx].key = 0;
             hole = j;
         }
-        j = add_sat_u64(j, 1) & mask;
+        j = (j + 1) & mask;
     }
     return found_res;
 }
@@ -177,20 +146,6 @@ const SWAR_MASK_HI: u64 = 0x8080808080808080;
 // Extracts a 7-bit control tag (0x00..0x7F) from the top bits of a 64-bit hash.
 inline fn swar_tag_byte(hash: u64) -> u8 {
     return (hash >> 57) as u8;
-}
-
-// Loads an 8-byte SWAR control group starting at `base` in little-endian lane order.
-inline fn swar_load_group_u64(ctrl: const u8[:], base: i64) -> u64 {
-    guard base >= 0 && add_sat_i64(base, 8) <= ctrl.len else { return 0; }
-    let b0: u64 = ctrl[base];
-    return b0
-        | ((ctrl[base + 1] as u64) << 8)
-        | ((ctrl[base + 2] as u64) << 16)
-        | ((ctrl[base + 3] as u64) << 24)
-        | ((ctrl[base + 4] as u64) << 32)
-        | ((ctrl[base + 5] as u64) << 40)
-        | ((ctrl[base + 6] as u64) << 48)
-        | ((ctrl[base + 7] as u64) << 56);
 }
 
 // Returns a bitmask with bit `8 * k + 7` set for each lane in `word` equal to `needle`.
@@ -220,11 +175,12 @@ inline fn swar_probe_group_hit(
     base:  i64,
     key:   u64,
 ) -> FlatIndexResult {
+    let limit = min(keys.len, min(slots.len, gens.len));
     var m = swar_match_byte(word, tag);
     while m != 0 {
         let lane = ctz(m) >> 3;
-        let idx = add_sat_i64(base, lane);
-        if idx < keys.len && keys[idx] == key {
+        let idx = base + lane;
+        if idx >= 0 && idx < limit && keys[idx] == key {
             return FlatIndexResult {
                 bucket_idx: idx as i32,
                 slot_idx:   slots[idx],
@@ -265,12 +221,12 @@ fn swar_index_get(
     let h = flat_index_hash_u64(key);
     let tag = swar_tag_byte(h);
     let groups = (ctrl.len as u64) >> 3;
-    let g_mask = sub_sat_u64(groups, 1);
+    let g_mask = groups - 1;
     var g = (h >> 3) & g_mask;
 
     for _ in groups {
         let base = (g << 3) as i64;
-        let w = swar_load_group_u64(ctrl, base);
+        let w = read_le_u64(ctrl, base);
         let hit = swar_probe_group_hit(keys, slots, gens, w, tag, base, key);
         if hit.found {
             return hit;
@@ -278,7 +234,7 @@ fn swar_index_get(
         if swar_match_empty(w) != 0 {
             return FlatIndexResult { .. };
         }
-        g = add_sat_u64(g, 1) & g_mask;
+        g = (g + 1) & g_mask;
     }
     return FlatIndexResult { .. };
 }
@@ -298,13 +254,13 @@ fn swar_index_get_or_put(
     let h = flat_index_hash_u64(key);
     let tag = swar_tag_byte(h);
     let groups = (ctrl.len as u64) >> 3;
-    let g_mask = sub_sat_u64(groups, 1);
+    let g_mask = groups - 1;
     var g = (h >> 3) & g_mask;
     var first_free: i32 = -1;
 
     for _ in groups {
         let base = (g << 3) as i64;
-        let w = swar_load_group_u64(ctrl, base);
+        let w = read_le_u64(ctrl, base);
         let hit = swar_probe_group_hit(keys, slots, gens, w, tag, base, key);
         if hit.found {
             return hit;
@@ -312,19 +268,20 @@ fn swar_index_get_or_put(
         if first_free < 0 {
             let fm = swar_match_free(w);
             if fm != 0 {
-                first_free = add_sat_i64(base, ctz(fm) >> 3) as i32;
+                first_free = (base + (ctz(fm) >> 3)) as i32;
             }
         }
         if swar_match_empty(w) != 0 {
             break;
         }
-        g = add_sat_u64(g, 1) & g_mask;
+        g = (g + 1) & g_mask;
     }
-    guard first_free >= 0 else { return FlatIndexResult { .. }; }
+    let ff = first_free as i64;
+    guard ff >= 0 && ff < gens.len else { return FlatIndexResult { .. }; }
     return FlatIndexResult {
         bucket_idx: first_free,
         slot_idx:   -1,
-        gen:        gens[first_free as i64],
+        gen:        gens[ff],
         found:      false,
     };
 }
@@ -371,15 +328,18 @@ fn swar_index_remove(
     let h = flat_index_hash_u64(key);
     let tag = swar_tag_byte(h);
     let groups = (ctrl.len as u64) >> 3;
-    let g_mask = sub_sat_u64(groups, 1);
+    let g_mask = groups - 1;
     var g = (h >> 3) & g_mask;
 
     for _ in groups {
         let base = (g << 3) as i64;
-        let w = swar_load_group_u64(ctrl, base);
+        let w = read_le_u64(ctrl, base);
         let hit = swar_probe_group_hit(keys, slots, gens, w, tag, base, key);
         if hit.found {
             let idx = hit.bucket_idx as i64;
+            guard idx >= 0 && idx < ctrl.len && idx < keys.len else {
+                return FlatIndexResult { .. };
+            }
             ctrl[idx] = if swar_match_empty(w) != 0 { SWAR_CTRL_EMPTY } else { SWAR_CTRL_DELETED };
             keys[idx] = 0;
             return hit;
@@ -387,7 +347,7 @@ fn swar_index_remove(
         if swar_match_empty(w) != 0 {
             return FlatIndexResult { .. };
         }
-        g = add_sat_u64(g, 1) & g_mask;
+        g = (g + 1) & g_mask;
     }
     return FlatIndexResult { .. };
 }

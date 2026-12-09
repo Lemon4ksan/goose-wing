@@ -124,15 +124,44 @@ fn parse_p0f(raw: const u8[:]) -> P0fSignature, bool {
 
     var colons: i64[..8] = [];
     guard fingerprint_internal::parse_p0f_colons(raw, colons) else { return dummy, false; }
+    guard colons.len == 7 else { return dummy, false; }
+    let c0 = colons[0];
+    let c1 = colons[1];
+    let c2 = colons[2];
+    let c3 = colons[3];
+    let c4 = colons[4];
+    let c5 = colons[5];
+    let c6 = colons[6];
+    guard c0 >= 0 && c0 < raw.len && c1 >= 0 && c1 < raw.len && c2 >= 0 && c2 < raw.len else {
+        return dummy, false;
+    }
+    guard c3 >= 0 && c3 < raw.len && c4 >= 0 && c4 < raw.len && c5 >= 0 && c5 < raw.len else {
+        return dummy, false;
+    }
+    guard c6 >= 0 && c6 < raw.len else { return dummy, false; }
+    let s1 = c0 + 1;
+    let s2 = c1 + 1;
+    let s3 = c2 + 1;
+    let s4 = c3 + 1;
+    let s5 = c4 + 1;
+    let s6 = c5 + 1;
+    let s7 = c6 + 1;
+    guard s1 >= 0 && s1 <= c1 && s2 >= 0 && s2 <= c2 && s3 >= 0 && s3 <= c3 else {
+        return dummy, false;
+    }
+    guard s4 >= 0 && s4 <= c4 && s5 >= 0 && s5 <= c5 && s6 >= 0 && s6 <= c6 else {
+        return dummy, false;
+    }
+    guard s7 >= 0 && s7 <= raw.len else { return dummy, false; }
 
-    let f0 = raw[..colons[0]];
-    let f1 = raw[core::add_sat_i64(colons[0], 1)..colons[1]];
-    let f2 = raw[core::add_sat_i64(colons[1], 1)..colons[2]];
-    let f3 = raw[core::add_sat_i64(colons[2], 1)..colons[3]];
-    let f4 = raw[core::add_sat_i64(colons[3], 1)..colons[4]];
-    let f5 = raw[core::add_sat_i64(colons[4], 1)..colons[5]];
-    let f6 = raw[core::add_sat_i64(colons[5], 1)..colons[6]];
-    let f7 = raw[core::add_sat_i64(colons[6], 1)..];
+    let f0 = raw[..c0];
+    let f1 = raw[s1..c1];
+    let f2 = raw[s2..c2];
+    let f3 = raw[s3..c3];
+    let f4 = raw[s4..c4];
+    let f5 = raw[s5..c5];
+    let f6 = raw[s6..c6];
+    let f7 = raw[s7..];
 
     var sig = P0fSignature {
         ip_version:    0,
@@ -198,6 +227,7 @@ fn has_quirk(sig: const P0fSignature&, quirk_name: const u8[:]) -> bool {
     let idx, ok = fingerprint_internal::quirk_index(quirk_name);
     guard ok else { return false; }
     let flags = fingerprint_internal::quirks_flags(sig.quirks);
+    guard idx >= 0 && idx < flags.len else { return false; }
     return flags[idx];
 }
 

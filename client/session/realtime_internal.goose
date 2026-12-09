@@ -25,15 +25,19 @@ namespace rfc = wing_rfc;
 
 fn normalize_realtime_url<B>(url: const u8[:], out: B&) {
     out.clear();
-    if url.starts_with_fold("ws://") {
+    let ws_rest, is_ws = url.strip_prefix_fold("ws://");
+    if is_ws {
         let _ = out.try_append("http://");
-        let _ = out.try_append(url[5..]);
-    } else if url.starts_with_fold("wss://") {
-        let _ = out.try_append("https://");
-        let _ = out.try_append(url[6..]);
-    } else {
-        let _ = out.try_append(url);
+        let _ = out.try_append(ws_rest);
+        return;
     }
+    let wss_rest, is_wss = url.strip_prefix_fold("wss://");
+    if is_wss {
+        let _ = out.try_append("https://");
+        let _ = out.try_append(wss_rest);
+        return;
+    }
+    let _ = out.try_append(url);
 }
 
 fn prepare_ws_upgrade_request<B>(
