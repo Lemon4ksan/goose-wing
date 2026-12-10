@@ -119,13 +119,13 @@ fn send_new_session_ticket(
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false; }
     let slot .= g_tls_cipher_slots[idx];
-    guard slot.in_use else { return false; }
+    guard slot.in_use && slot.is_server else { return false; }
 
     var age_bytes: u8[4] = [0; 4];
     guard core::csprng_fill(age_bytes[..]) else { return false; }
     let ticket_age_add = core::read_be_u32(age_bytes[..], 0);
 
-    var nst_body: u8[..512] = [];
+    var nst_body: u8[..2048] = [];
     guard tls_internal::encode_new_session_ticket(
         nst_body,
         ticket_lifetime,
@@ -134,15 +134,27 @@ fn send_new_session_ticket(
         ticket,
         max_early_data_size,
     ) else { return false; }
-    var hs_msg: u8[..516] = [];
-    hs_msg.push(rfc::TLS_HS_NEW_SESSION_TICKET);
-    hs_msg.append_u24_be(nst_body.len as u32);
-    hs_msg.append(nst_body[..]);
+    var hs_msg: u8[..2056] = [];
+    let nst_len = nst_body.len as u32;
+    let hdr: u8[4] = [
+        rfc::TLS_HS_NEW_SESSION_TICKET,
+        ((nst_len >> 16) & 0xFF) as u8,
+        ((nst_len >> 8) & 0xFF) as u8,
+        (nst_len & 0xFF) as u8,
+    ];
+    guard hs_msg.try_append(hdr[..]) && hs_msg.try_append(nst_body[..]) else {
+        return false;
+    }
     guard tls_internal::send_encrypted_record(fd, slot_idx, rfc::TLS_CONTENT_HANDSHAKE, hs_msg[..]) else {
         return false;
     }
 
-    guard ticket_lifetime > 0 && ticket.len > 0 && ticket.len <= 1536 else { return true; }
+    guard ticket_lifetime > 0 &&
+        ticket.len > 0 &&
+        ticket.len <= 1536 &&
+        slot.server_name.len > 0 else {
+        return true;
+    }
     let h_len = slot.hash_len as i64;
     guard (h_len == 32 || h_len == 48) && h_len <= 48 else { return true; }
     var ks_res = tls_internal::KeySchedule {
@@ -157,9 +169,8 @@ fn send_new_session_ticket(
     defer core::secure_zeroize_48(psk_full);
     let psk_dst = psk_full[..h_len];
     if tls_internal::ks_derive_resumption_psk(ks_res, ticket_nonce, psk_dst) {
-        let sni = if slot.server_name.len > 0 { slot.server_name[..] } else { "server" };
         tls_internal::store_server_session_ticket(
-            sni,
+            slot.server_name[..],
             ticket,
             psk_dst,
             ticket_age_add,
@@ -178,14 +189,15 @@ recursive fn send_key_update(fd: i64, slot_idx: u16, request_update: u8) -> bool
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false; }
     let slot .= g_tls_cipher_slots[idx];
-    guard slot.in_use else { return false; }
+    guard slot.in_use && !slot.ktls_tx_active else { return false; }
 
     var ku_body: u8[..4] = [];
     guard tls_internal::encode_key_update(ku_body, request_update) else { return false; }
     var hs_msg: u8[..8] = [];
-    hs_msg.push(rfc::TLS_HS_KEY_UPDATE);
-    hs_msg.push(0x00); hs_msg.push(0x00); hs_msg.push(0x01);
-    hs_msg.append(ku_body[..]);
+    let hdr: u8[4] = [rfc::TLS_HS_KEY_UPDATE, 0x00, 0x00, 0x01];
+    guard hs_msg.try_append(hdr[..]) && hs_msg.try_append(ku_body[..]) else {
+        return false;
+    }
 
     let h_id = slot.hash_id;
     let h_len = slot.hash_len;

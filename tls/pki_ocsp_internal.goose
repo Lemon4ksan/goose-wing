@@ -66,7 +66,11 @@ fn x509_parse_ocsp_cert_id(
 
     var serial = core::cursor_from(cert_id_seq.buf[..0]);
     if !tls::get_asn1_element(cert_id_seq, rfc::ASN1_TAG_INTEGER, serial) { return false; }
-    guard tls::validate_asn1_integer(serial.buf, true) && cert_id_seq.cursor_len() == 0 else { return false; }
+    let is_zero_serial = serial.buf.len == 1 && serial.buf[0] == 0x00;
+    guard (is_zero_serial || tls::validate_asn1_integer(serial.buf, true)) &&
+        cert_id_seq.cursor_len() == 0 else {
+        return false;
+    }
     out.serial_number = tls::span_from_end(cert_id_end, cert_id_seq.cursor_len(), serial.buf.len);
     return true;
 }

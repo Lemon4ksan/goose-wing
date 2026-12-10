@@ -269,17 +269,21 @@ recursive fn send_encrypted_record(
     return send_encrypted_record_raw(fd, slot_idx, inner_type, payload);
 }
 
-fn tls_apply_rx_key_update(slot_idx: u16, needs_resp: bool) -> bool {
-    let idx = slot_idx as i64;
-    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len && tls::g_tls_cipher_slots[idx].in_use else {
-        return false;
-    }
-    let slot .= tls::g_tls_cipher_slots[idx];
-    guard ratchet_slot_rx_traffic_keys(slot) else { return false; }
+fn process_received_key_update(
+    slot:     tls::CipherSlot&,
+    msg_body: const u8[:],
+    is_tail:  bool,
+) -> tls::Alert {
+    guard !slot.ktls_rx_active && is_tail else { return tls::Alert.UnexpectedMessage; }
+    let needs_resp, ok_ku = track_received_key_update(
+        slot.key_update_tracker, tls::HsState.Connected, msg_body,
+    );
+    guard ok_ku else { return tls::Alert.UnexpectedMessage; }
+    guard ratchet_slot_rx_traffic_keys(slot) else { return tls::Alert.InternalError; }
     if needs_resp {
         slot.key_update_tracker.pending_response = true;
     }
-    return true;
+    return tls::Alert.CloseNotify;
 }
 
 fn process_received_nst(idx: i64, msg_body: const u8[:]) -> bool {
@@ -320,14 +324,8 @@ fn dispatch_post_handshake_record(slot_idx: u16, hs_bytes: const u8[:]) -> tls::
                 return classify_nst_failure_alert(msg_body);
             }
         } else if msg_type == rfc::TLS_HS_KEY_UPDATE {
-            guard !slot.ktls_rx_active && rem.len == msg_len_i64 else {
-                return tls::Alert.UnexpectedMessage;
-            }
-            let needs_resp, ok_ku = track_received_key_update(
-                slot.key_update_tracker, tls::HsState.Connected, msg_body,
-            );
-            guard ok_ku else { return tls::Alert.UnexpectedMessage; }
-            guard tls_apply_rx_key_update(slot_idx, needs_resp) else { return tls::Alert.InternalError; }
+            let ku_alert = process_received_key_update(slot, msg_body, rem.len == msg_len_i64);
+            guard ku_alert == tls::Alert.CloseNotify else { return ku_alert; }
         } else {
             return tls::Alert.UnexpectedMessage;
         }
@@ -423,12 +421,12 @@ fn tls_handle_rx_alert_record(
     slot:        tls::CipherSlot&,
     alert_bytes: const u8[:],
 ) -> i32 {
-    let alert_level, alert_code, _, ok_a = tls::parse_alert_message(alert_bytes);
-    if ok_a && alert_code == tls::Alert.CloseNotify {
+    let alert_level, alert_code, is_fatal, ok_a = tls::parse_alert_message(alert_bytes);
+    if ok_a && !is_fatal && alert_code == tls::Alert.CloseNotify {
         slot.peer_closed = true;
         return 0;
     }
-    if ok_a && alert_level == 1 && alert_code == tls::Alert.UserCanceled && slot.warning_alerts < 4 {
+    if ok_a && !is_fatal && alert_level == 1 && alert_code == tls::Alert.UserCanceled && slot.warning_alerts < 4 {
         slot.warning_alerts += 1;
         return 1;
     }
@@ -445,17 +443,14 @@ fn tls_handle_rx_alert_record(
 
 // Copies decrypted application data into `dst` and stages overflow into the slot buffer.
 fn tls_deliver_rx_app_data(slot: tls::CipherSlot&, plain: const u8[:], dst: u8[:]) -> i32 {
+    let to_user = min(plain.len, dst.len);
+    guard to_user >= 0 && to_user <= dst.len && to_user <= plain.len else { return -1; }
+    if plain.len > dst.len {
+        guard tls_stage_rx_buf(slot, plain[to_user..]) else { return -1; }
+    }
     slot.empty_app_records = 0;
     slot.warning_alerts = 0;
-    let to_user = min(plain.len, dst.len);
     core::ct_copy_bytes(dst[..to_user], plain[..to_user]);
-    if plain.len > dst.len {
-        let aux_i = ensure_cipher_slot_aux(slot);
-        if aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len {
-            let _ = g_tls_cipher_aux_pool[aux_i].rx_plain_buf.try_set(plain[dst.len..]);
-            g_tls_cipher_aux_pool[aux_i].rx_plain_pos = 0;
-        }
-    }
     on_key_update_app_data(slot.key_update_tracker);
     return to_user as i32;
 }

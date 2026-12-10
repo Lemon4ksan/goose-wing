@@ -40,8 +40,15 @@ namespace core = wing_core;
 namespace rfc = wing_rfc;
 namespace tls_internal = wing_tls_internal;
 
+struct CipherSlotHandle {
+    slot_idx:   u16 = 0xFFFF,
+    generation: u64 = 0,
+}
+
 // Returns the ALPN protocol negotiated on a cipher slot (empty if none).
 inline fn session_alpn(slot_idx: u16) -> const u8[:] {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return ""; }
     let slot .= g_tls_cipher_slots[idx];
@@ -51,9 +58,36 @@ inline fn session_alpn(slot_idx: u16) -> const u8[:] {
 
 // Returns true if the TLS 1.3 session was established via PSK resumption.
 inline fn session_is_resumed(slot_idx: u16) -> bool {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return false; }
     return g_tls_cipher_slots[idx].resumed;
+}
+
+// Returns the active generation tag for `slot_idx`, or 0 if unallocated/inactive.
+fn cipher_slot_generation(slot_idx: u16) -> u64 {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    let idx = slot_idx as i64;
+    guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return 0; }
+    return tls_internal::cipher_slot_ensure_gen_locked(idx);
+}
+
+fn alloc_cipher_slot_locked() -> u16, u64 {
+    for &slot, i in g_tls_cipher_slots {
+        if !slot.in_use {
+            tls_internal::wipe_and_reset_tls_cipher_slot(slot);
+            slot.in_use = true;
+            let gen = tls_internal::cipher_slot_bump_gen_locked(i);
+            return (i & 0xFFFF) as u16, gen;
+        }
+    }
+    guard g_tls_cipher_slots.len < MAX_CIPHER_SLOTS else { return 0xFFFF, 0; }
+    let new_idx = g_tls_cipher_slots.len;
+    g_tls_cipher_slots.push(CipherSlot { in_use: true, .. });
+    let gen = tls_internal::cipher_slot_bump_gen_locked(new_idx);
+    return (new_idx & 0xFFFF) as u16, gen;
 }
 
 // Allocates a cipher slot lazily: reuses an inactive slot first, otherwise grows `g_tls_cipher_slots`
@@ -61,17 +95,16 @@ inline fn session_is_resumed(slot_idx: u16) -> bool {
 fn alloc_cipher_slot() -> u16 {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    for &slot, i in g_tls_cipher_slots {
-        if !slot.in_use {
-            tls_internal::wipe_and_reset_tls_cipher_slot(slot);
-            slot.in_use = true;
-            return (i & 0xFFFF) as u16;
-        }
-    }
-    guard g_tls_cipher_slots.len < MAX_CIPHER_SLOTS else { return 0xFFFF; }
-    let new_idx = g_tls_cipher_slots.len;
-    g_tls_cipher_slots.push(CipherSlot { in_use: true, .. });
-    return (new_idx & 0xFFFF) as u16;
+    let slot_idx, _ = alloc_cipher_slot_locked();
+    return slot_idx;
+}
+
+// Allocates a generation-tagged cipher slot handle to detect stale reuse across free/alloc cycles.
+fn alloc_cipher_slot_handle() -> CipherSlotHandle {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    let slot_idx, gen = alloc_cipher_slot_locked();
+    return CipherSlotHandle { slot_idx: slot_idx, generation: gen };
 }
 
 // Releases a cipher slot and securely wipes all cryptographic key material.
@@ -81,6 +114,22 @@ fn free_cipher_slot(slot_idx: u16) {
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return; }
     tls_internal::wipe_and_reset_tls_cipher_slot(g_tls_cipher_slots[idx]);
+    let _ = tls_internal::cipher_slot_bump_gen_locked(idx);
+}
+
+// Releases a cipher slot only if its generation matches `handle.generation`.
+fn free_cipher_slot_handle(handle: CipherSlotHandle) -> bool {
+    guard handle.generation != 0 else { return false; }
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    let idx = handle.slot_idx as i64;
+    guard tls_internal::slot_matches_gen_locked(idx, handle.generation) &&
+        idx >= 0 && idx < g_tls_cipher_slots.len else {
+        return false;
+    }
+    tls_internal::wipe_and_reset_tls_cipher_slot(g_tls_cipher_slots[idx]);
+    let _ = tls_internal::cipher_slot_bump_gen_locked(idx);
+    return true;
 }
 
 inline fn inspect_unsealed_handshake_control(hs_bytes: const u8[:]) -> SliceUnsealStatus {
@@ -114,6 +163,8 @@ fn cipher_slot_unseal_records<B>(
     cipher_in: const u8[:],
     out_plain: B&,
 ) -> i64, SliceUnsealStatus {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else {
         return 0, SliceUnsealStatus.Error;
@@ -121,7 +172,30 @@ fn cipher_slot_unseal_records<B>(
     let slot .= g_tls_cipher_slots[idx];
     if slot.peer_closed { return 0, SliceUnsealStatus.Closed; }
 
-    return tls_internal::tls_unseal_records_direct(slot, cipher_in, out_plain);
+    return tls_internal::tls_unseal_records_direct(slot, cipher_in, out_plain, tls_internal::SlotLockMode.Locked);
+}
+
+// Decrypts TLS 1.3 records from `cipher_in` into `out_plain` after verifying the handle generation tag.
+//
+// Example:
+//   handle = CipherSlotHandle { slot_idx: 0, generation: 1 }, cipher_in = <sealed record>
+//   returns: consumed = 40, status = SliceUnsealStatus.Ok
+fn cipher_slot_unseal_records_handle<B>(
+    handle:    CipherSlotHandle,
+    cipher_in: const u8[:],
+    out_plain: B&,
+) -> i64, SliceUnsealStatus {
+    guard handle.generation != 0 else { return 0, SliceUnsealStatus.Error; }
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    let idx = handle.slot_idx as i64;
+    guard tls_internal::slot_matches_gen_locked(idx, handle.generation) &&
+        idx >= 0 && idx < g_tls_cipher_slots.len else {
+        return 0, SliceUnsealStatus.Error;
+    }
+    let slot .= g_tls_cipher_slots[idx];
+    if slot.peer_closed { return 0, SliceUnsealStatus.Closed; }
+    return tls_internal::tls_unseal_records_direct(slot, cipher_in, out_plain, tls_internal::SlotLockMode.Locked);
 }
 
 fn cipher_slot_seal_app_data<B>(
@@ -129,6 +203,8 @@ fn cipher_slot_seal_app_data<B>(
     plain_in:   const u8[:],
     out_cipher: B&,
 ) -> bool {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false; }
     let slot .= g_tls_cipher_slots[idx];
@@ -138,8 +214,30 @@ fn cipher_slot_seal_app_data<B>(
     return tls_internal::tls_seal_app_data_direct(slot, plain_in, out_cipher);
 }
 
+// Seals `plain_in` into `out_cipher` only if `handle` matches the active slot generation tag.
+fn cipher_slot_seal_app_data_handle<B>(
+    handle:     CipherSlotHandle,
+    plain_in:   const u8[:],
+    out_cipher: B&,
+) -> bool {
+    guard handle.generation != 0 else { return false; }
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    let idx = handle.slot_idx as i64;
+    guard tls_internal::slot_matches_gen_locked(idx, handle.generation) &&
+        idx >= 0 && idx < g_tls_cipher_slots.len else {
+        return false;
+    }
+    let slot .= g_tls_cipher_slots[idx];
+    guard !slot.peer_closed else { return false; }
+    if plain_in.len == 0 { return true; }
+    return tls_internal::tls_seal_app_data_direct(slot, plain_in, out_cipher);
+}
+
 // Seals an RFC 8446 Section 6.1 encrypted CloseNotify alert record into `out_cipher`.
 fn cipher_slot_seal_close_notify<B>(slot_idx: u16, out_cipher: B&) -> bool {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false; }
     let slot .= g_tls_cipher_slots[idx];
@@ -176,40 +274,45 @@ fn cipher_slot_seal_close_notify<B>(slot_idx: u16, out_cipher: B&) -> bool {
 
 // Extracts DNS SubjectAltName entries from a DER X.509 certificate into the slot's lazy aux SAN list.
 fn populate_slot_san_hosts_from_der(slot_idx: u16, cert_der: const u8[:]) -> bool {
-    let idx = slot_idx as i64;
-    guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false; }
-    let slot .= g_tls_cipher_slots[idx];
-    guard slot.in_use else { return false; }
     var leaf_cert = ParsedCert { .. };
     guard parse_x509_certificate(cert_der, leaf_cert) && leaf_cert.has_san else { return false; }
     var names_seq = core::cursor_from(cert_der[..0]);
     guard tls_internal::x509_open_san_sequence(span_slice(cert_der, leaf_cert.san_raw), names_seq) else {
         return false;
     }
-    let aux_i = tls_internal::ensure_cipher_slot_aux(slot);
-    guard aux_i >= 0 && aux_i < tls_internal::g_tls_cipher_aux_pool.len else { return false; }
-    let aux .= tls_internal::g_tls_cipher_aux_pool[aux_i];
-    aux.san_hosts.clear();
+    var san_tmp: u8[..128][..8] = [];
     var seen_any = false;
     while names_seq.cursor_len() > 0 {
         let san, ok = tls_internal::x509_next_san_entry(names_seq);
-        guard ok else {
-            aux.san_hosts.clear();
-            return false;
-        }
+        guard ok else { return false; }
         seen_any = true;
         guard san.san_type == SanType.Dns else { continue; }
         var h_buf: u8[..128] = [];
         if h_buf.try_set(san.val) {
-            let _ = aux.san_hosts.try_push(h_buf);
+            let _ = san_tmp.try_push(h_buf);
         }
     }
-    return seen_any;
+    guard seen_any else { return false; }
+
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    let idx = slot_idx as i64;
+    guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return false; }
+    let aux_i = tls_internal::ensure_cipher_slot_aux_locked(g_tls_cipher_slots[idx]);
+    guard aux_i >= 0 && aux_i < tls_internal::g_tls_cipher_aux_pool.len else { return false; }
+    let aux .= tls_internal::g_tls_cipher_aux_pool[aux_i];
+    aux.san_hosts.clear();
+    for &h in san_tmp {
+        let _ = aux.san_hosts.try_push(copy(h));
+    }
+    return true;
 }
 
 // Copies verified DNS SubjectAltName entries from `slot_idx` into `out_sans` for HTTP/2 connection coalescing.
 fn copy_slot_san_hosts<B>(slot_idx: u16, out_sans: B&) {
     out_sans.clear();
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return; }
     let aux_i = g_tls_cipher_slots[idx].aux_idx as i64;
@@ -229,20 +332,26 @@ fn session_export_keying_material(
 ) -> bool {
     var committed = false;
     defer if !committed { out.clear(); };
-    let idx = slot_idx as i64;
     let out_len = length as i64;
-    guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return false; }
     guard out_len > 0 && out_len <= out.cap && out_len <= 256 else { return false; }
-    let hlen = g_tls_cipher_slots[idx].hash_len as i64;
-    guard hlen == 32 || hlen == 48 else { return false; }
-    var ks = tls_internal::KeySchedule {
-        hash_id:         g_tls_cipher_slots[idx].hash_id,
-        hash_len:        g_tls_cipher_slots[idx].hash_len,
-        stage:           tls_internal::KS_STAGE_MASTER,
-        exporter_secret: g_tls_cipher_slots[idx].exporter_secret,
-        ..
-    };
+
+    var ks = tls_internal::KeySchedule { stage: tls_internal::KS_STAGE_MASTER, .. };
     defer tls_internal::ks_zeroize(ks);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    let idx = slot_idx as i64;
+    var ok_slot = idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use;
+    if ok_slot {
+        let hlen = g_tls_cipher_slots[idx].hash_len as i64;
+        ok_slot = hlen == 32 || hlen == 48;
+        if ok_slot {
+            ks.hash_id = g_tls_cipher_slots[idx].hash_id;
+            ks.hash_len = g_tls_cipher_slots[idx].hash_len;
+            ks.exporter_secret = g_tls_cipher_slots[idx].exporter_secret;
+        }
+    }
+    tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    guard ok_slot else { return false; }
+
     var tmp: u8[256] = [0; 256];
     defer core::secure_zeroize_slice(tmp[..]);
     guard tls_internal::ks_export_keying_material(ks, label, context, length, tmp[..out_len]) else {
