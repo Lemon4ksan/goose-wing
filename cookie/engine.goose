@@ -898,8 +898,32 @@ fn wing_cookie_internal::matches_effective_domain(c: const cookie::CanonicalCook
     return candidate_etld[..].eq_ascii_fold(etld);
 }
 
+fn wing_cookie_internal::canonical_cookie_collides(
+    existing:         const cookie::CanonicalCookie&,
+    new_cookie:       const cookie::CanonicalCookie&,
+    clean_new_domain: const u8[:],
+) -> bool {
+    if existing.name[..] != new_cookie.name[..] { return false; }
+    if existing.host_only != new_cookie.host_only { return false; }
+    if existing.path[..] != new_cookie.path[..] { return false; }
+    if existing.partition_key[..] != new_cookie.partition_key[..] { return false; }
+    let secure_upgrades_non_secure = new_cookie.source_scheme == cookie::SourceScheme.Secure
+        && existing.source_scheme == cookie::SourceScheme.NonSecure;
+    // OBC port isolation applies only to host-only cookies (cookie/policy.goose is_sendable_for_obc).
+    let port_match = !new_cookie.host_only
+        || secure_upgrades_non_secure
+        || existing.source_port == -1 || new_cookie.source_port == -1
+        || existing.source_port == new_cookie.source_port;
+    let scheme_match = secure_upgrades_non_secure
+        || existing.source_scheme == cookie::SourceScheme.Unset
+        || new_cookie.source_scheme == cookie::SourceScheme.Unset
+        || existing.source_scheme == new_cookie.source_scheme;
+    if !port_match || !scheme_match { return false; }
+    return existing.domain[..].trim_byte('.').eq_ascii_fold(clean_new_domain);
+}
+
 // Finds an existing cookie slot matching `new_cookie`'s tuple key
-// `(name, domain, path, host_only, partition_key, scheme, port)`.
+// `(name, domain, path, host_only, partition_key, scheme[, port])`.
 //
 // Example:
 //   jar contains "sid=1" on example.com "/", new_cookie is "sid=2" on example.com "/"
@@ -910,21 +934,7 @@ fn wing_cookie_internal::find_canonical_cookie_collision_index(
 ) -> i64, bool {
     let clean_new_domain = new_cookie.domain[..].trim_byte('.');
     for &existing, cookie_idx in jar.cookies {
-        if existing.name[..] != new_cookie.name[..] { continue; }
-        if existing.host_only != new_cookie.host_only { continue; }
-        if existing.path[..] != new_cookie.path[..] { continue; }
-        if existing.partition_key[..] != new_cookie.partition_key[..] { continue; }
-        let secure_upgrades_non_secure = new_cookie.source_scheme == cookie::SourceScheme.Secure
-            && existing.source_scheme == cookie::SourceScheme.NonSecure;
-        let port_match = secure_upgrades_non_secure
-            || existing.source_port == -1 || new_cookie.source_port == -1
-            || existing.source_port == new_cookie.source_port;
-        let scheme_match = secure_upgrades_non_secure
-            || existing.source_scheme == cookie::SourceScheme.Unset
-            || new_cookie.source_scheme == cookie::SourceScheme.Unset
-            || existing.source_scheme == new_cookie.source_scheme;
-        if !port_match || !scheme_match { continue; }
-        if existing.domain[..].trim_byte('.').eq_ascii_fold(clean_new_domain) {
+        if cookie_internal::canonical_cookie_collides(existing, new_cookie, clean_new_domain) {
             return cookie_idx, true;
         }
     }
@@ -1179,6 +1189,49 @@ fn wing_cookie_internal::evict_global_lru_fallback_cookies(jar: cookie::Canonica
     );
 }
 
+fn wing_cookie_internal::has_colliding_secure_overwrite(
+    jar:              const cookie::CanonicalCookieJar&,
+    new_cookie:       const cookie::CanonicalCookie&,
+    clean_new_domain: const u8[:],
+    start_idx:        i64,
+    url_is_secure:    bool,
+) -> bool {
+    guard !url_is_secure && start_idx >= 0 && start_idx < jar.cookies.len else { return false; }
+    for idx in start_idx..jar.cookies.len {
+        guard idx >= 0 && idx < jar.cookies.len else { break; }
+        let existing .= jar.cookies[idx];
+        if cookie_internal::canonical_cookie_collides(existing, new_cookie, clean_new_domain)
+            && cookie_internal::would_insecure_overwrite_secure(existing, new_cookie, url_is_secure) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn wing_cookie_internal::remove_colliding_cookies_from(
+    jar:              cookie::CanonicalCookieJar&,
+    new_cookie:       const cookie::CanonicalCookie&,
+    clean_new_domain: const u8[:],
+    start_idx:        i64,
+) -> i64 {
+    guard start_idx >= 0 && start_idx < jar.cookies.len else { return 0; }
+    let before_count = jar.cookies.len;
+    var write_idx = start_idx;
+    for read_idx in start_idx..jar.cookies.len {
+        guard read_idx >= 0 && read_idx < jar.cookies.len else { break; }
+        let existing .= jar.cookies[read_idx];
+        if cookie_internal::canonical_cookie_collides(existing, new_cookie, clean_new_domain) {
+            continue;
+        }
+        if write_idx >= 0 && write_idx < read_idx && read_idx < jar.cookies.len {
+            jar.cookies[write_idx] = jar.cookies[read_idx];
+        }
+        write_idx += 1;
+    }
+    jar.cookies.resize(write_idx);
+    return core::sub_sat_i64(before_count, jar.cookies.len);
+}
+
 fn wing_cookie_internal::overwrite_collision_slot(
     jar:           cookie::CanonicalCookieJar&,
     collision_idx: i64,
@@ -1186,23 +1239,29 @@ fn wing_cookie_internal::overwrite_collision_slot(
     now_us:        i64,
 ) -> bool {
     guard collision_idx >= 0 && collision_idx < jar.cookies.len else { return false; }
+    let clean_new_domain = new_cookie.domain[..].trim_byte('.');
     if new_cookie.is_expired(now_us) {
-        cookie_internal::remove_ordered_at(jar.cookies, collision_idx);
-        jar.evicted_expired_count = core::add_sat_i64(jar.evicted_expired_count, 1);
-        jar.overwritten_count = core::add_sat_i64(jar.overwritten_count, 1);
-        jar.expired_overwrite_count = core::add_sat_i64(jar.expired_overwrite_count, 1);
+        let removed = cookie_internal::remove_colliding_cookies_from(
+            jar, new_cookie, clean_new_domain, collision_idx,
+        );
+        jar.evicted_expired_count = core::add_sat_i64(jar.evicted_expired_count, removed);
+        jar.overwritten_count = core::add_sat_i64(jar.overwritten_count, removed);
+        jar.expired_overwrite_count = core::add_sat_i64(jar.expired_overwrite_count, removed);
         return true;
     }
 
-    let existing .= jar.cookies[collision_idx];
-    let orig_creation_utc = existing.creation_utc;
-    let orig_creation_seq = existing.creation_seq;
-    existing = new_cookie;
-    existing.creation_utc = orig_creation_utc;
-    existing.creation_seq = orig_creation_seq;
-    existing.last_update_utc = now_us;
-    existing.last_access_utc = now_us;
-    jar.overwritten_count = core::add_sat_i64(jar.overwritten_count, 1);
+    let orig_creation_utc = jar.cookies[collision_idx].creation_utc;
+    let orig_creation_seq = jar.cookies[collision_idx].creation_seq;
+    jar.cookies[collision_idx] = new_cookie;
+    jar.cookies[collision_idx].creation_utc = orig_creation_utc;
+    jar.cookies[collision_idx].creation_seq = orig_creation_seq;
+    jar.cookies[collision_idx].last_update_utc = now_us;
+    jar.cookies[collision_idx].last_access_utc = now_us;
+    let extra_removed = cookie_internal::remove_colliding_cookies_from(
+        jar, new_cookie, clean_new_domain, core::add_sat_i64(collision_idx, 1),
+    );
+    let total_overwritten = core::add_sat_i64(1, extra_removed);
+    jar.overwritten_count = core::add_sat_i64(jar.overwritten_count, total_overwritten);
     return true;
 }
 
@@ -1214,8 +1273,9 @@ fn wing_cookie_internal::handle_cookie_collision(
     now_us:        i64,
 ) -> bool {
     guard collision_idx >= 0 && collision_idx < jar.cookies.len else { return false; }
-    if cookie_internal::would_insecure_overwrite_secure(
-        jar.cookies[collision_idx], new_cookie, url_is_secure,
+    let clean_new_domain = new_cookie.domain[..].trim_byte('.');
+    if cookie_internal::has_colliding_secure_overwrite(
+        jar, new_cookie, clean_new_domain, collision_idx, url_is_secure,
     ) {
         jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
         return false;

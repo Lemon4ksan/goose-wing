@@ -142,10 +142,15 @@ fn is_known_exception_rule<B>(domain: const u8[:], out: B&) -> PslMatch {
 }
 
 fn is_known_wildcard_rule<B>(domain: const u8[:], out: B&) -> PslMatch {
-    let wildcards: const u8[:][5] = [
+    let wildcards: const u8[:][10] = [
         "ck",
         "kawasaki.jp",
+        "kitakyushu.jp",
         "kobe.jp",
+        "nagoya.jp",
+        "sapporo.jp",
+        "sendai.jp",
+        "yokohama.jp",
         "bd",
         "compute.amazonaws.com",
     ];
