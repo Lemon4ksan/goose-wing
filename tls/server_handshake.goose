@@ -69,10 +69,11 @@ fn run_blocking_server_handshake(
     ch_msg: const u8[:],
     config: const ServerHandshakeConfig&,
 ) -> u16, bool {
-    let slot_idx = alloc_cipher_slot();
-    guard slot_idx != 0xFFFF else { return 0xFFFF, false; }
+    let handle = alloc_cipher_slot_handle();
+    let slot_idx = handle.slot_idx;
+    guard slot_idx != 0xFFFF && handle.generation != 0 else { return 0xFFFF, false; }
     var committed = false;
-    defer if !committed { free_cipher_slot(slot_idx); };
+    defer if !committed { let _ = free_cipher_slot_handle(handle); };
     guard fd > 0 && config.cert_der.len > 0 else { return 0xFFFF, false; }
 
     var ep, ok_open = tls_internal::pure_open_blocking_server_endpoint(config, ch_msg, slot_idx);
@@ -86,7 +87,9 @@ fn run_blocking_server_handshake(
         return 0xFFFF, false;
     }
     let installed = tls_internal::pure_detach_cipher_slot(ep);
-    guard installed == slot_idx else { return 0xFFFF, false; }
+    guard installed == slot_idx && cipher_slot_generation(slot_idx) == handle.generation else {
+        return 0xFFFF, false;
+    }
     committed = true;
     return slot_idx, true;
 }
@@ -126,6 +129,6 @@ fn server_handshake_finish_slot(ep: TlsEndpoint&, out_trailing_ct: u8[:]) -> u16
     }
     let slot_idx = tls_internal::pure_detach_cipher_slot(ep);
     tls_endpoint_close(ep);
-    guard slot_idx != 0xFFFF else { return 0xFFFF, 0, false; }
+    guard slot_idx != 0xFFFF && cipher_slot_generation(slot_idx) != 0 else { return 0xFFFF, 0, false; }
     return slot_idx, trailing_len, true;
 }

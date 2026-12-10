@@ -140,11 +140,17 @@ fn release_cipher_slot_aux_locked(slot: tls::CipherSlot&) {
     slot.aux_idx = -1;
 }
 
-fn cipher_slot_rx_plain_pending(slot: const tls::CipherSlot&) -> bool {
+fn cipher_slot_rx_plain_pending_locked(slot: const tls::CipherSlot&) -> bool {
     let aux_i = slot.aux_idx as i64;
     guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return false; }
     let aux .= g_tls_cipher_aux_pool[aux_i];
     return aux.rx_plain_pos < aux.rx_plain_buf.len;
+}
+
+fn cipher_slot_rx_plain_pending(slot: const tls::CipherSlot&) -> bool {
+    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
+    return cipher_slot_rx_plain_pending_locked(slot);
 }
 
 // Wipes all cryptographic keys, IVs, traffic secrets, ticket cache material, and buffered
@@ -220,10 +226,7 @@ fn tls_drain_rx_buf(idx: i64, dst: u8[:]) -> i32 {
     return tls_drain_rx_buf_locked(idx, dst);
 }
 
-// Stages excess decrypted plaintext in `slot`'s auxiliary overflow buffer under lock.
-fn tls_stage_rx_buf(slot: tls::CipherSlot&, overflow: const u8[:]) -> bool {
-    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
-    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
+fn tls_stage_rx_buf_locked(slot: tls::CipherSlot&, overflow: const u8[:]) -> bool {
     let aux_i = ensure_cipher_slot_aux_locked(slot);
     guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return false; }
     let aux .= g_tls_cipher_aux_pool[aux_i];
@@ -232,6 +235,13 @@ fn tls_stage_rx_buf(slot: tls::CipherSlot&, overflow: const u8[:]) -> bool {
     }
     aux.rx_plain_pos = 0;
     return true;
+}
+
+// Stages excess decrypted plaintext in `slot`'s auxiliary overflow buffer under lock.
+fn tls_stage_rx_buf(slot: tls::CipherSlot&, overflow: const u8[:]) -> bool {
+    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
+    return tls_stage_rx_buf_locked(slot, overflow);
 }
 
 fn verify_ocsp_with_anchor(

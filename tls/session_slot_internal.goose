@@ -201,6 +201,38 @@ fn store_slot_nst_global(slot: const tls::CipherSlot&, nst: const tls::NewSessio
     }
 }
 
+inline fn cache_slot_nst_aux_locked(
+    slot: tls::CipherSlot&,
+    nst:  const tls::NewSessionTicketMsg&,
+) -> bool {
+    let aux_i = ensure_cipher_slot_aux_locked(slot);
+    guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return false; }
+    return tls::cache_session_ticket(g_tls_cipher_aux_pool[aux_i].ticket_cache, nst);
+}
+
+fn apply_unsealed_nst_control(
+    slot:      tls::CipherSlot&,
+    msg_body:  const u8[:],
+    lock_mode: SlotLockMode,
+) -> tls::SliceUnsealStatus {
+    guard !slot.is_server else { return tls::SliceUnsealStatus.Error; }
+    var nst = tls::NewSessionTicketMsg { .. };
+    guard tls::parse_new_session_ticket(msg_body, nst) else {
+        return tls::SliceUnsealStatus.Error;
+    }
+    var cached = false;
+    if lock_mode == SlotLockMode.Locked {
+        cached = cache_slot_nst_aux_locked(slot, nst);
+    } else {
+        native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
+        cached = cache_slot_nst_aux_locked(slot, nst);
+        native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
+    }
+    guard cached else { return tls::SliceUnsealStatus.Error; }
+    store_slot_nst_global(slot, nst);
+    return tls::SliceUnsealStatus.ControlHandled;
+}
+
 inline fn apply_unsealed_slot_handshake_control(
     slot:      tls::CipherSlot&,
     hs_bytes:  const u8[:],
@@ -226,18 +258,8 @@ inline fn apply_unsealed_slot_handshake_control(
                 slot.key_update_tracker.pending_response = true;
             }
         } else if msg_type == rfc::TLS_HS_NEW_SESSION_TICKET {
-            guard !slot.is_server else { return tls::SliceUnsealStatus.Error; }
-            var nst = tls::NewSessionTicketMsg { .. };
-            let aux_i = ensure_cipher_slot_aux_mode(slot, lock_mode);
-            guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else {
-                return tls::SliceUnsealStatus.Error;
-            }
-            let aux .= g_tls_cipher_aux_pool[aux_i];
-            guard tls::parse_new_session_ticket(msg_body, nst) &&
-                tls::cache_session_ticket(aux.ticket_cache, nst) else {
-                return tls::SliceUnsealStatus.Error;
-            }
-            store_slot_nst_global(slot, nst);
+            let nst_st = apply_unsealed_nst_control(slot, msg_body, lock_mode);
+            guard nst_st == tls::SliceUnsealStatus.ControlHandled else { return nst_st; }
         } else {
             return tls::SliceUnsealStatus.Error;
         }
@@ -294,6 +316,8 @@ fn unseal_single_slot_record<B>(
     scratch:   u8[:],
     out_plain: B&,
 ) -> tls::SliceUnsealStatus {
+    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     guard !tls::aead_exceeds_hard_limit(slot.cipher_suite, slot.rx_seq) else {
         return tls::SliceUnsealStatus.Error;
     }
@@ -317,7 +341,9 @@ fn unseal_single_slot_record<B>(
         guard out_plain.try_append(scratch[..dec_len]) else { return tls::SliceUnsealStatus.Error; }
         return handle_unsealed_app_record_len(slot, dec_len);
     }
-    return dispatch_unsealed_control_record(slot, inner_type, scratch[..dec_len]);
+    return dispatch_unsealed_control_record(
+        slot, inner_type, scratch[..dec_len], SlotLockMode.Locked,
+    );
 }
 
 inline fn unseal_single_record_direct<B>(

@@ -45,15 +45,16 @@ struct CipherSlotHandle {
     generation: u64 = 0,
 }
 
-// Returns the ALPN protocol negotiated on a cipher slot (empty if none).
-inline fn session_alpn(slot_idx: u16) -> const u8[:] {
+// Returns a value copy of the ALPN protocol negotiated on a cipher slot (empty if none).
+fn session_alpn(slot_idx: u16) -> u8[..255] {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    var empty: u8[..255] = [];
     let idx = slot_idx as i64;
-    guard idx >= 0 && idx < g_tls_cipher_slots.len else { return ""; }
+    guard idx >= 0 && idx < g_tls_cipher_slots.len else { return empty; }
     let slot .= g_tls_cipher_slots[idx];
-    guard slot.in_use else { return ""; }
-    return slot.negotiated_alpn[..];
+    guard slot.in_use else { return empty; }
+    return slot.negotiated_alpn;
 }
 
 // Returns true if the TLS 1.3 session was established via PSK resumption.
