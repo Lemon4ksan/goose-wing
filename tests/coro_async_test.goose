@@ -13,8 +13,10 @@ import wing_async from "../async";
 
 namespace async_io = wing_async;
 namespace core = wing_core;
+namespace http = wing_http;
 namespace net = wing_net;
 namespace net_internal = wing_net_internal;
+namespace server = wing_server;
 
 struct FragmentProbeDriver {
     cli_link: core::IoLink = core::IoLink { .. },
@@ -424,6 +426,291 @@ fn test_writable_hard_failure_cleanup() {
     assert_zero_async_leaks();
 }
 
+fn test_closed_link_slot_reuse_safety() {
+    var host = make_standard_host();
+    defer net::close_host(host);
+    var rt = async_io::CoroRuntime { .. };
+    defer async_io::shutdown_coro_runtime(rt, host);
+
+    let cli1, srv1, ok1 = net::open_virtual_pair(
+        host, core::IO_OWNER_USER_START, async_io::OWNER_CORO_ASYNC, 11, 12,
+    );
+    assert(ok1);
+    let srv1_slot = core::io_link_slot(srv1);
+    let srv1_idx = async_io::spawn_h1_server_task(rt, host, srv1);
+    assert(srv1_idx >= 0);
+
+    async_io::apply_task_wait(rt, host, srv1_idx, async_io::Wait.YieldNow);
+    assert(rt.tasks[srv1_idx].wait_kind == async_io::TaskWaitKind.YieldNow);
+    assert(net::link_abort(host, cli1));
+
+    var noop = core::NoOpIoDriver {};
+    var unused = net_internal::UnusedHostArg {};
+    let _ = net::link_poll_dispatch_ctx(host, rt, noop, unused, 0, 1000000);
+    assert(rt.tasks[srv1_idx].in_use && !rt.tasks[srv1_idx].done);
+    assert(!core::io_link_is_valid(rt.tasks[srv1_idx].link));
+
+    let cli2, srv2, ok2 = net::open_virtual_pair(
+        host, core::IO_OWNER_USER_START, async_io::OWNER_CORO_ASYNC, 13, 14,
+    );
+    assert(ok2);
+    let target_link = if core::io_link_slot(srv2) == srv1_slot { srv2 } else { cli2 };
+    let peer_link = if core::io_link_slot(srv2) == srv1_slot { cli2 } else { srv2 };
+    assert(core::io_link_slot(target_link) == srv1_slot);
+    let srv2_idx = async_io::spawn_h1_server_task(rt, host, target_link);
+    assert(srv2_idx >= 0 && srv2_idx != srv1_idx);
+    assert(rt.link_to_task[srv1_slot] == srv2_idx);
+
+    async_io::drain_ready_queue(rt, host);
+    let s1_done, _ = async_io::task_status(rt, srv1_idx);
+    assert(s1_done);
+    assert(rt.link_to_task[srv1_slot] == srv2_idx);
+
+    var probe = FragmentProbeDriver { cli_link: peer_link, .. };
+    let req: const u8[:] = "GET /reused HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let sent, err = core::host_send(host, peer_link, req);
+    assert(err == core::IoError.None && sent == req.len);
+    for _ in 16 {
+        let _ = async_io::step_coro_runtime_with_app(rt, host, probe, 0, 2000000);
+        let s2_done, _ = async_io::task_status(rt, srv2_idx);
+        if s2_done && core::contains(probe.rx_buf[..], "GET /reused") {
+            break;
+        }
+    }
+    let s2_done, s2_res = async_io::task_status(rt, srv2_idx);
+    assert(s2_done && s2_res == 1);
+    assert(core::contains(probe.rx_buf[..], "GET /reused"));
+    let _ = core::host_close(host, peer_link);
+    async_io::shutdown_coro_runtime(rt, host);
+    assert_zero_async_leaks();
+}
+
+fn test_flush_survives_peer_eof_half_close() {
+    var host = make_standard_host();
+    defer net::close_host(host);
+    var rt = async_io::CoroRuntime { .. };
+    defer async_io::shutdown_coro_runtime(rt, host);
+
+    let cli_link, srv_link, ok_pair = net::open_virtual_pair(
+        host, core::IO_OWNER_USER_START, async_io::OWNER_CORO_ASYNC, 15, 16,
+    );
+    assert(ok_pair);
+    let srv_idx = async_io::spawn_h1_server_task(rt, host, srv_link);
+    var probe = FragmentProbeDriver { cli_link: cli_link, .. };
+
+    var filler: u8[4096] = ['F'; 4096];
+    let f_sent, f_err = core::host_send(host, srv_link, filler[..]);
+    assert(f_err == core::IoError.None && f_sent == 4096);
+
+    let req: const u8[:] = "GET /halfclose HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let s_req, e_req = core::host_send(host, cli_link, req);
+    assert(e_req == core::IoError.None && s_req == req.len);
+
+    let _ = async_io::step_coro_runtime_with_app(rt, host, probe, 0, 1000000);
+    assert(probe.rx_buf.len == 4096);
+    probe.rx_buf.clear();
+    assert(rt.tasks[srv_idx].in_use && !rt.tasks[srv_idx].done);
+    assert(rt.tasks[srv_idx].wait_kind == async_io::TaskWaitKind.Flush);
+
+    async_io::handle_coro_end_event(rt, host, srv_idx, false);
+    assert(rt.tasks[srv_idx].in_use && !rt.tasks[srv_idx].done);
+    assert(rt.tasks[srv_idx].wait_kind == async_io::TaskWaitKind.Flush);
+
+    for _ in 16 {
+        let _ = async_io::step_coro_runtime_with_app(rt, host, probe, 0, 2000000);
+        let done_s, _ = async_io::task_status(rt, srv_idx);
+        if done_s && core::contains(probe.rx_buf[..], "GET /halfclose") {
+            break;
+        }
+    }
+    let done_s, res_s = async_io::task_status(rt, srv_idx);
+    assert(done_s && res_s == 1);
+    assert(core::contains(probe.rx_buf[..], "HTTP/1.1 200 OK"));
+    assert(core::contains(probe.rx_buf[..], "GET /halfclose"));
+    let _ = core::host_close(host, cli_link);
+    async_io::shutdown_coro_runtime(rt, host);
+    assert_zero_async_leaks();
+}
+
+fn test_loopback_tcp_half_close_response() {
+    var host = make_standard_host();
+    defer net::close_host(host);
+    var rt = async_io::CoroRuntime { .. };
+    defer async_io::shutdown_coro_runtime(rt, host);
+
+    let listener, l_err = core::host_listen(
+        host, core::ConnectAddr.Tcp { host: "127.0.0.1", port: 0 }, async_io::OWNER_CORO_ASYNC, 30, 16,
+    );
+    assert(l_err == core::IoError.None && core::io_link_is_valid(listener));
+    let port = net::link_local_port(host, listener);
+    async_io::runtime_attach_listener(rt, listener);
+
+    let cli_link, _ = core::host_connect(
+        host, core::ConnectAddr.Tcp { host: "127.0.0.1", port: port }, core::IO_OWNER_USER_START, 31,
+    );
+    assert(core::io_link_is_valid(cli_link));
+    var probe = FragmentProbeDriver { cli_link: cli_link, .. };
+    let req: const u8[:] = "GET /tcp-half HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    var sent_req = false;
+    var now_ns: u64 = 1000000;
+    for _ in 128 {
+        now_ns = core::add_sat_u64(now_ns, 5000000);
+        let _ = async_io::step_coro_runtime_with_app(rt, host, probe, 10, now_ns);
+        if !sent_req {
+            let s, e = core::host_send(host, cli_link, req);
+            if e == core::IoError.None && s == req.len {
+                assert(core::host_shutdown_write(host, cli_link));
+                sent_req = true;
+            }
+        }
+        if probe.got_eof && core::contains(probe.rx_buf[..], "GET /tcp-half") {
+            break;
+        }
+    }
+    assert(sent_req && core::contains(probe.rx_buf[..], "HTTP/1.1 200 OK"));
+    assert(core::contains(probe.rx_buf[..], "GET /tcp-half"));
+    let _ = core::host_close(host, cli_link);
+    let _ = core::host_close(host, listener);
+    async_io::shutdown_coro_runtime(rt, host);
+    assert_zero_async_leaks();
+}
+
+fn test_request_wants_close_variants() {
+    var req_list = http::Request { .. };
+    assert(server::parse_http1_wire_request(
+        "GET /a HTTP/1.1\r\nHost: localhost\r\nConnection: TE, close\r\n\r\n",
+        req_list,
+    ));
+    assert(async_io::request_wants_close(req_list));
+
+    var req_rep = http::Request { .. };
+    assert(server::parse_http1_wire_request(
+        "GET /b HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n",
+        req_rep,
+    ));
+    assert(async_io::request_wants_close(req_rep));
+
+    var req_conn = http::Request { .. };
+    assert(server::parse_http1_wire_request(
+        "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nConnection: keep-alive\r\n\r\n",
+        req_conn,
+    ));
+    assert(async_io::request_wants_close(req_conn));
+
+    var req_h10_def = http::Request { .. };
+    assert(server::parse_http1_wire_request("GET /c HTTP/1.0\r\nHost: localhost\r\n\r\n", req_h10_def));
+    assert(async_io::request_wants_close(req_h10_def));
+
+    var req_h10_ka = http::Request { .. };
+    assert(server::parse_http1_wire_request(
+        "GET /d HTTP/1.0\r\nHost: localhost\r\nConnection: x-opt, keep-alive\r\n\r\n",
+        req_h10_ka,
+    ));
+    assert(!async_io::request_wants_close(req_h10_ka));
+
+    var req_h11_ka = http::Request { .. };
+    assert(server::parse_http1_wire_request(
+        "GET /e HTTP/1.1\r\nHost: localhost\r\nConnection: TE, keep-alive\r\n\r\n",
+        req_h11_ka,
+    ));
+    assert(!async_io::request_wants_close(req_h11_ka));
+}
+
+fn test_client_response_1xx_and_chunked() {
+    var host = make_standard_host();
+    defer net::close_host(host);
+    var rt = async_io::CoroRuntime { .. };
+    defer async_io::shutdown_coro_runtime(rt, host);
+
+    let cli_link, srv_link, ok_pair = net::open_virtual_pair(
+        host, async_io::OWNER_CORO_ASYNC, core::IO_OWNER_USER_START, 17, 18,
+    );
+    assert(ok_pair);
+    let cli_idx = async_io::spawn_h1_client_task(rt, host, cli_link, true, 1);
+    var srv_drv = FragmentProbeDriver { cli_link: srv_link, .. };
+    let _ = async_io::step_coro_runtime_with_app(rt, host, srv_drv, 0, 1000000);
+    assert(core::contains(srv_drv.rx_buf[..], "GET /ping"));
+
+    let h100: const u8[:] = "HTTP/1.1 100 Continue\r\n\r\n";
+    let s1, e1 = core::host_send(host, srv_link, h100);
+    assert(e1 == core::IoError.None && s1 == h100.len);
+    let _ = async_io::step_coro_runtime_with_app(rt, host, srv_drv, 0, 2000000);
+    let done_mid, _ = async_io::task_status(rt, cli_idx);
+    assert(!done_mid);
+
+    var rest_buf: u8[..256] = [];
+    assert(rest_buf.try_append("HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\n") &&
+        rest_buf.try_append("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel"));
+    let s2, e2 = core::host_send(host, srv_link, rest_buf[..]);
+    assert(e2 == core::IoError.None && s2 == rest_buf.len);
+    let _ = async_io::step_coro_runtime_with_app(rt, host, srv_drv, 0, 3000000);
+    let done_part, _ = async_io::task_status(rt, cli_idx);
+    assert(!done_part);
+
+    let tail: const u8[:] = "lo\r\n0\r\n\r\n";
+    let s3, e3 = core::host_send(host, srv_link, tail);
+    assert(e3 == core::IoError.None && s3 == tail.len);
+    let _ = async_io::step_coro_runtime_with_app(rt, host, srv_drv, 0, 4000000);
+    let done_ok, res_ok = async_io::task_status(rt, cli_idx);
+    assert(done_ok && res_ok == 1);
+    let _ = core::host_close(host, srv_link);
+    async_io::shutdown_coro_runtime(rt, host);
+    assert_zero_async_leaks();
+}
+
+fn test_client_response_close_delimited_and_malformed() {
+    var host = make_standard_host();
+    defer net::close_host(host);
+    var rt = async_io::CoroRuntime { .. };
+    defer async_io::shutdown_coro_runtime(rt, host);
+
+    let cli1, srv1, ok1 = net::open_virtual_pair(
+        host, async_io::OWNER_CORO_ASYNC, core::IO_OWNER_USER_START, 19, 20,
+    );
+    assert(ok1);
+    let c1_idx = async_io::spawn_h1_client_task(rt, host, cli1, true, 1);
+    var drv1 = FragmentProbeDriver { cli_link: srv1, .. };
+    let _ = async_io::step_coro_runtime_with_app(rt, host, drv1, 0, 1000000);
+
+    let p1: const u8[:] = "HTTP/1.1 200 OK\r\n\r\npart1";
+    let sp1, ep1 = core::host_send(host, srv1, p1);
+    assert(ep1 == core::IoError.None && sp1 == p1.len);
+    let _ = async_io::step_coro_runtime_with_app(rt, host, drv1, 0, 2000000);
+    let d1, _ = async_io::task_status(rt, c1_idx);
+    assert(!d1);
+
+    let p2: const u8[:] = "part2";
+    let sp2, ep2 = core::host_send(host, srv1, p2);
+    assert(ep2 == core::IoError.None && sp2 == p2.len);
+    let _ = async_io::step_coro_runtime_with_app(rt, host, drv1, 0, 3000000);
+    let d2, _ = async_io::task_status(rt, c1_idx);
+    assert(!d2);
+
+    assert(core::host_shutdown_write(host, srv1));
+    let _ = async_io::step_coro_runtime_with_app(rt, host, drv1, 0, 4000000);
+    let d3, r3 = async_io::task_status(rt, c1_idx);
+    assert(d3 && r3 == 1);
+    let _ = core::host_close(host, srv1);
+
+    let cli2, srv2, ok2 = net::open_virtual_pair(
+        host, async_io::OWNER_CORO_ASYNC, core::IO_OWNER_USER_START, 21, 22,
+    );
+    assert(ok2);
+    let c2_idx = async_io::spawn_h1_client_task(rt, host, cli2, true, 1);
+    var drv2 = FragmentProbeDriver { cli_link: srv2, .. };
+    let _ = async_io::step_coro_runtime_with_app(rt, host, drv2, 0, 5000000);
+
+    let bad: const u8[:] = "GARBAGE_WIRE_DATA\r\n\r\n";
+    let sb, eb = core::host_send(host, srv2, bad);
+    assert(eb == core::IoError.None && sb == bad.len);
+    let _ = async_io::step_coro_runtime_with_app(rt, host, drv2, 0, 6000000);
+    let bad_done, bad_res = async_io::task_status(rt, c2_idx);
+    assert(bad_done && bad_res == 0);
+    let _ = core::host_close(host, srv2);
+    async_io::shutdown_coro_runtime(rt, host);
+    assert_zero_async_leaks();
+}
+
 fn main() {
     test_virtual_keepalive_exchange();
     test_fragmented_ingress_and_shutdown();
@@ -433,6 +720,12 @@ fn main() {
     test_ready_queue_overflow_safety();
     test_task_slot_reuse_and_gen_guard();
     test_writable_hard_failure_cleanup();
+    test_closed_link_slot_reuse_safety();
+    test_flush_survives_peer_eof_half_close();
+    test_loopback_tcp_half_close_response();
+    test_request_wants_close_variants();
+    test_client_response_1xx_and_chunked();
+    test_client_response_close_delimited_and_malformed();
     // CHECK: coro_async_test: PASS
     print("coro_async_test: PASS\n");
 }

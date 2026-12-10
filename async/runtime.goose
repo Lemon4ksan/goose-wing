@@ -79,6 +79,18 @@ fn async_frame_pools_leased() -> i64 {
     return core::add_sat_i64(srv, core::add_sat_i64(cli, tmr));
 }
 
+fn unbind_task_link(rt: CoroRuntime&, task_idx: i32) {
+    let ti = task_idx as i64;
+    guard ti >= 0 && ti < rt.tasks.len else { return; }
+    let t .= rt.tasks[ti];
+    if core::io_link_is_valid(t.link) {
+        let lslot = core::io_link_slot(t.link);
+        if lslot >= 0 && lslot < rt.link_to_task.len && rt.link_to_task[lslot] == task_idx {
+            rt.link_to_task[lslot] = -1;
+        }
+    }
+}
+
 // Releases all linear handles owned by `task_idx`, returning linear and task slots to their pools.
 fn release_task_handles(rt: CoroRuntime&, host: net::Host&, task_idx: i32) {
     let ti = task_idx as i64;
@@ -107,10 +119,7 @@ fn release_task_handles(rt: CoroRuntime&, host: net::Host&, task_idx: i32) {
         t.timer_id = 0;
     }
     if core::io_link_is_valid(t.link) {
-        let lslot = core::io_link_slot(t.link);
-        if lslot >= 0 && lslot < rt.link_to_task.len {
-            rt.link_to_task[lslot] = -1;
-        }
+        unbind_task_link(rt, task_idx);
         let _ = core::host_close(host, t.link);
         t.link = core::IoLink { .. };
     }
@@ -132,6 +141,7 @@ fn enqueue_ready_task(rt: CoroRuntime&, task_idx: i32) {
 }
 
 fn bind_link_to_task(rt: CoroRuntime&, link: core::IoLink, task_idx: i32) {
+    guard core::io_link_is_valid(link) else { return; }
     let lslot = core::io_link_slot(link);
     guard lslot >= 0 else { return; }
     for _ in rt.link_to_task.len..(lslot + 1) {
@@ -142,6 +152,7 @@ fn bind_link_to_task(rt: CoroRuntime&, link: core::IoLink, task_idx: i32) {
 }
 
 fn find_task_by_link(rt: const CoroRuntime&, link: core::IoLink) -> i32 {
+    guard core::io_link_is_valid(link) else { return -1; }
     let lslot = core::io_link_slot(link);
     guard lslot >= 0 && lslot < rt.link_to_task.len else { return -1; }
     let ti = rt.link_to_task[lslot];
@@ -159,7 +170,7 @@ fn try_flush_task_tx(rt: CoroRuntime&, host: net::Host&, task_idx: i32) -> bool 
     let t .= rt.tasks[ti];
     guard t.in_use && t.wait_kind == TaskWaitKind.Flush else { return false; }
     let c_opt .= t.conn;
-    guard c_opt else { return true; }
+    guard c_opt && !c_opt.closed else { return true; }
 
     let tx_b = take(c_opt.tx);
     guard tx_b else {
@@ -582,14 +593,23 @@ fn handle_coro_end_event(rt: CoroRuntime&, host: net::Host&, task_idx: i32, is_c
         if c_opt {
             if is_closed {
                 c_opt.closed = true;
+                c_opt.link = core::IoLink { .. };
             } else {
                 c_opt.eof = true;
             }
         }
     }
+    if is_closed {
+        // Host releases `lslot` before emitting `Closed`; clear `t.link` now so a later exit
+        // never unbinds or closes a slot already reassigned to a new connection.
+        unbind_task_link(rt, task_idx);
+        rt.tasks[ti].link = core::IoLink { .. };
+    }
     let wk = rt.tasks[ti].wait_kind;
-    if wk == TaskWaitKind.Connect || wk == TaskWaitKind.Recv || wk == TaskWaitKind.Flush {
+    if wk == TaskWaitKind.Connect || wk == TaskWaitKind.Recv {
         resume_coro_task(rt, host, task_idx, if is_closed { Event.Closed } else { Event.Eof });
+    } else if wk == TaskWaitKind.Flush && is_closed {
+        resume_coro_task(rt, host, task_idx, Event.Closed);
     }
 }
 
