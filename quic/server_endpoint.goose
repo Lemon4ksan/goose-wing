@@ -45,6 +45,7 @@ const QUIC_SRV_SLAB_MASK:             u64 = 4095;
 const QUIC_SRV_MAX_DGRAM_OUT:         u64 = 1280;
 const QUIC_SRV_INIT_MAX_STREAMS_BIDI: u64 = 100;
 const QUIC_SRV_INIT_MAX_STREAMS_UNI:  u64 = 100;
+const QUIC_SRV_MAX_GLOBAL_EVENTS:     i64 = 4096;
 
 // ---- Public Event & Handle Types -------------------------------------------
 
@@ -115,6 +116,7 @@ struct QuicSrvConnSlot {
     need_sni_creds:              bool                 = false,
     sni_event_emitted:           bool                 = false,
     hs_complete_emitted:         bool                 = false,
+    handshake_confirmed:         bool                 = false,
     close_initiated:             bool                 = false,
     close_event_emitted:         bool                 = false,
     handshake_done_queued:       bool                 = false,
@@ -192,6 +194,9 @@ fn find_conn_idx_by_id(ep_idx: i64, ep_gen: u64, conn_id: u64) -> i64 {
 }
 
 fn alloc_srv_event_node() -> i64 {
+    guard g_quic_srv_free_ev >= 0 || g_quic_srv_events.len < QUIC_SRV_MAX_GLOBAL_EVENTS else {
+        return -1;
+    }
     let idx = core::intrusive_acquire(g_quic_srv_events, g_quic_srv_free_ev);
     guard idx >= 0 && idx < g_quic_srv_events.len else { return -1; }
     g_quic_srv_events[idx] = QuicSrvEventNode { active: true, .. };
@@ -489,7 +494,7 @@ fn try_reclaim_single_stream(cslot: QuicSrvConnSlot&, c_idx: i64, stream_id: u64
     guard found && st_idx >= 0 && st_idx < cslot.conn.stream_table.streams.len else { return; }
     let s_slot, ok = quic_internal::ep_can_reclaim_stream_slot(
         QuicRole.Server, cslot.sent_chunks, g_quic_srv_streams, c_idx, cslot.conn_id,
-        cslot.conn.stream_table.streams[st_idx],
+        cslot.conn.stream_table.streams[st_idx], cslot.conn.stream_table,
     );
     guard ok else { return; }
     reclaim_stream_at_table_idx(cslot, st_idx, s_slot);
@@ -502,7 +507,7 @@ fn reclaim_closed_conn_streams(cslot: QuicSrvConnSlot&, c_idx: i64) {
         guard i < cslot.conn.stream_table.streams.len else { break; }
         let s_slot, ok = quic_internal::ep_can_reclaim_stream_slot(
             QuicRole.Server, cslot.sent_chunks, g_quic_srv_streams, c_idx, cslot.conn_id,
-            cslot.conn.stream_table.streams[i],
+            cslot.conn.stream_table.streams[i], cslot.conn.stream_table,
         );
         if ok {
             reclaim_stream_at_table_idx(cslot, i, s_slot);
@@ -653,11 +658,12 @@ fn close_conn_with_error(
 ) {
     if !cslot.close_initiated {
         cslot.close_initiated = true;
-        let was_draining = cslot.conn.state == QuicConnState.Draining;
-        if cslot.conn.state != QuicConnState.Closing && !was_draining {
+        let suppress_tx = cslot.conn.state == QuicConnState.Draining ||
+            cslot.conn.state == QuicConnState.Closed;
+        if !suppress_tx && cslot.conn.state != QuicConnState.Closing {
             close(cslot.conn, err_code);
         }
-        if was_draining {
+        if suppress_tx {
             cslot.pending_close_tx = false;
         } else {
             cslot.pending_close_tx = true;
@@ -745,6 +751,7 @@ fn drain_tls_secrets_and_crypto(cslot: QuicSrvConnSlot&) -> bool {
 
 fn on_tls_handshake_established(eslot: QuicSrvEndpointSlot&, cslot: QuicSrvConnSlot&) {
     cslot.conn.state = QuicConnState.Established;
+    cslot.handshake_confirmed = true;
     cslot.handshake_done_queued = true;
     if cslot.peer_active_cid_limit >= 2 && cslot.alt_cid.len == 0 {
         var new_cid: u8[..20] = [];
@@ -867,7 +874,9 @@ fn handle_post_packet_transition(
     if htype == QuicHeaderType.Handshake {
         discard_initial_space_on_handshake(cslot);
     }
-    if cslot.conn.state == QuicConnState.Draining || cslot.conn.state == QuicConnState.Closing {
+    if cslot.conn.state == QuicConnState.Draining ||
+        cslot.conn.state == QuicConnState.Closing ||
+        cslot.conn.state == QuicConnState.Closed {
         let reason = if cslot.conn.state == QuicConnState.Closing { "protocol error" } else { "" };
         close_conn_with_error(eslot, cslot, cslot.conn.close_code, reason, false, now_ns);
         return false;
@@ -900,8 +909,9 @@ fn step_coalesced_srv_packet(
     var htype = QuicHeaderType.Initial;
     let consumed, res = process_coalesced_packet(cslot.conn, tail, pkt.len, now_us, ack, plain, htype);
     if !res.handled || consumed <= 0 {
-        if cslot.conn.state == QuicConnState.Closing {
-            close_conn_with_error(eslot, cslot, cslot.conn.close_code, "protocol error", false, now_ns);
+        if cslot.conn.state == QuicConnState.Closing || cslot.conn.state == QuicConnState.Closed {
+            let reason = if cslot.conn.state == QuicConnState.Closing { "protocol error" } else { "" };
+            close_conn_with_error(eslot, cslot, cslot.conn.close_code, reason, false, now_ns);
         }
         return false;
     }
@@ -996,7 +1006,8 @@ fn process_conn_datagram_packets(
 // ---- Outbound Packet Assembly & Transmit Scheduler -------------------------
 
 fn select_close_space_and_pn(cslot: const QuicSrvConnSlot&) -> PnSpaceId, QuicHeaderType, u64, bool {
-    if cslot.conn.tx_app_space.keys_installed {
+    let app_confirmed = cslot.handshake_confirmed || !cslot.conn.tx_handshake_space.keys_installed;
+    if cslot.conn.tx_app_space.keys_installed && app_confirmed {
         return PnSpaceId.ApplicationData, QuicHeaderType.OneRtt, cslot.next_tx_pn_app, true;
     }
     if cslot.conn.tx_handshake_space.keys_installed {
@@ -1020,6 +1031,18 @@ fn advance_space_tx_pn(cslot: QuicSrvConnSlot&, space_id: PnSpaceId) {
     }
 }
 
+inline fn encode_srv_close_payload(
+    cslot:    const QuicSrvConnSlot&,
+    space_id: PnSpaceId,
+    plain:    u8[..1500]&,
+) -> bool {
+    let is_app = cslot.close_is_app && space_id == PnSpaceId.ApplicationData;
+    let downgrade_app = cslot.close_is_app && !is_app;
+    let err = if downgrade_app { rfc::QUIC_ERR_APPLICATION_ERROR } else { cslot.close_error };
+    let reason = if downgrade_app { "" } else { cslot.close_reason[..] };
+    return encode_connection_close_frame(err, 0, reason, plain, is_app);
+}
+
 fn try_emit_close_packet(
     cslot:   QuicSrvConnSlot&,
     now_ns:  u64,
@@ -1032,9 +1055,7 @@ fn try_emit_close_packet(
         return false;
     }
     var plain: u8[..1500] = [];
-    let is_app = cslot.close_is_app && space_id == PnSpaceId.ApplicationData;
-    let err = if cslot.close_is_app && !is_app { rfc::QUIC_ERR_APPLICATION_ERROR } else { cslot.close_error };
-    guard encode_connection_close_frame(err, 0, cslot.close_reason[..], plain, is_app) else {
+    guard encode_srv_close_payload(cslot, space_id, plain) else {
         cslot.pending_close_tx = false;
         return false;
     }
@@ -1557,7 +1578,9 @@ inline fn process_closing_conn_timeout(cslot: QuicSrvConnSlot&, c_idx: i64, now_
 fn process_conn_timeout(eslot: QuicSrvEndpointSlot&, c_idx: i64, now_ns: u64) {
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return; }
     let cslot .= g_quic_srv_conns[c_idx];
-    if cslot.conn.state == QuicConnState.Closing || cslot.conn.state == QuicConnState.Draining {
+    if cslot.conn.state == QuicConnState.Closing ||
+        cslot.conn.state == QuicConnState.Draining ||
+        cslot.conn.state == QuicConnState.Closed {
         process_closing_conn_timeout(cslot, c_idx, now_ns);
         return;
     }
@@ -1930,7 +1953,9 @@ fn quic_server_poll_transmit(
 }
 
 inline fn calc_single_conn_deadline_ns(cslot: const QuicSrvConnSlot&) -> u64 {
-    if cslot.conn.state == QuicConnState.Closing || cslot.conn.state == QuicConnState.Draining {
+    if cslot.conn.state == QuicConnState.Closing ||
+        cslot.conn.state == QuicConnState.Draining ||
+        cslot.conn.state == QuicConnState.Closed {
         if cslot.drain_deadline_ns > 0 {
             return cslot.drain_deadline_ns;
         }

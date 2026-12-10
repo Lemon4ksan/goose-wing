@@ -564,6 +564,9 @@ fn handle_stream_data(
     data:      const u8[:],
     fin:       bool,
 ) -> u64 {
+    guard stream_id <= rfc::QUIC_VARINT_MAX else {
+        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
+    }
     if !is_bidi {
         return h3_internal::handle_uni_stream_data(conn, stream_id, data, fin);
     }
@@ -574,7 +577,8 @@ fn handle_stream_data(
     let is_client_bidi = (stream_id & 0x03) == 0;
     let wt_enabled = conn.local_settings.enable_webtransport > 0 &&
         conn.peer_settings.enable_webtransport > 0;
-    let is_server_wt_bidi = wt_enabled && ((stream_id & 0x03) == 1);
+    let is_server_wt_bidi = conn.role == ConnRole.Client &&
+        wt_enabled && ((stream_id & 0x03) == 1);
     guard is_client_bidi || is_server_wt_bidi else {
         return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
     }

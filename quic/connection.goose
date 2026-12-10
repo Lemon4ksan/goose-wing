@@ -665,23 +665,31 @@ fn process_datagram(
     now_us: u64,
     ack:    AckFrame&,
 ) -> ProcessResult {
-    guard dgram.len > 0 else { return ProcessResult { handled: false, needs_ack: false }; }
-    conn.bytes_received = core::add_sat_u64(conn.bytes_received, dgram.len as u64);
+    guard dgram.len > 0 && !quic_internal::quic_conn_is_closing_or_closed(conn.state) else {
+        return ProcessResult { handled: false, needs_ack: false };
+    }
 
     var rem = dgram;
     var any_handled = false;
     var final_needs_ack = false;
 
-    while rem.len > 0 {
-        let consumed, res = quic_internal::process_single_coalesced_packet(conn, rem, dgram.len, now_us, ack);
+    while rem.len > 0 && !quic_internal::quic_conn_is_closing_or_closed(conn.state) {
+        let consumed, res = quic_internal::process_single_coalesced_packet(
+            conn, rem, dgram.len, now_us, ack,
+        );
         guard res.handled && consumed > 0 && consumed <= rem.len else {
-            return ProcessResult { handled: any_handled, needs_ack: final_needs_ack };
+            break;
         }
         any_handled = true;
         if res.needs_ack {
             final_needs_ack = true;
         }
         rem = rem[consumed..];
+    }
+
+    if any_handled && rem.len <= dgram.len {
+        let handled_bytes = (dgram.len - rem.len) as u64;
+        conn.bytes_received = core::add_sat_u64(conn.bytes_received, handled_bytes);
     }
 
     return ProcessResult { handled: any_handled, needs_ack: final_needs_ack };

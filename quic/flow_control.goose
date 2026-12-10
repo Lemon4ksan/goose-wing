@@ -197,9 +197,11 @@ fn record_recv_reset(
 
     s.bytes_recv = final_size;
     fc.bytes_recv_total = projected_conn_recv;
-    let unread_retired = core::sub_sat_u64(final_size, s.recv_consumed);
-    s.recv_consumed = final_size;
-    fc.bytes_read_total = quic_internal::calc_safe_accumulate_bytes(fc.bytes_read_total, unread_retired);
+    if s.recv_state == QuicRecvState.Receive || s.recv_state == QuicRecvState.SizeKnown {
+        let unread_retired = core::sub_sat_u64(final_size, s.recv_consumed);
+        s.recv_consumed = final_size;
+        fc.bytes_read_total = quic_internal::calc_safe_accumulate_bytes(fc.bytes_read_total, unread_retired);
+    }
     s.has_recv_final_size = true;
     s.recv_final_size = final_size;
     return rfc::QUIC_ERR_NO_ERROR, true;
