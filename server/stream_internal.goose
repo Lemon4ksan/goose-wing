@@ -97,6 +97,50 @@ fn stream_emit_wire_parts(
 
 // ---- Protocol-Specific Header Emitters (stream_begin) ----------------------
 
+inline fn stream_begin_http1_fixed(
+    stream:  server::ResponseStream&,
+    res:     const http::Response&,
+    hdr_buf: u8[..8192]&,
+) -> server::StreamWriteStatus {
+    var cl_buf: u8[..128] = [];
+    guard res.headers.get_combined(rfc::HEADER_CONTENT_LENGTH, cl_buf, 128) else {
+        return server::StreamWriteStatus.Error;
+    }
+    let cl_val, ok_cl = cl_buf[..].trim_lws().parse_i64_dec();
+    guard ok_cl && cl_val >= 0 else { return server::StreamWriteStatus.Error; }
+    stream.h1_chunked = false;
+    stream.h1_content_length = cl_val;
+    guard try_serialize_http1_headers(res, stream.server_name[..], hdr_buf, 0, cl_val) else {
+        return server::StreamWriteStatus.Error;
+    }
+    return server::StreamWriteStatus.Ok;
+}
+
+inline fn stream_begin_http1_chunked(
+    stream:  server::ResponseStream&,
+    res:     http::Response&,
+    has_te:  bool,
+    hdr_buf: u8[..8192]&,
+) -> server::StreamWriteStatus {
+    // RFC 9112 Section 6.1: Transfer-Encoding - forbidden in HTTP/1.0 responses.
+    guard res.protocol[..] != "HTTP/1.0" else { return server::StreamWriteStatus.Error; }
+    if has_te {
+        var te_buf: u8[..256] = [];
+        guard res.headers.get_combined(rfc::HEADER_TRANSFER_ENCODING, te_buf, 256)
+            && te_buf[..].trim_lws().eq_ascii_fold("chunked") else {
+            return server::StreamWriteStatus.Error;
+        }
+    }
+    http::set_header(res, rfc::HEADER_TRANSFER_ENCODING, "chunked");
+    let _ = http::remove_header(res, rfc::HEADER_CONTENT_LENGTH);
+    stream.h1_chunked = true;
+    stream.h1_content_length = -1;
+    guard try_serialize_http1_headers(res, stream.server_name[..], hdr_buf, 0, 0) else {
+        return server::StreamWriteStatus.Error;
+    }
+    return server::StreamWriteStatus.Ok;
+}
+
 fn stream_begin_http1(stream: server::ResponseStream&, res: http::Response&) -> server::StreamWriteStatus {
     if res.status_code == 0 { res.status_code = rfc::STATUS_OK; }
     let is_empty = rfc::is_empty_body_status(res.status_code);
@@ -107,33 +151,23 @@ fn stream_begin_http1(stream: server::ResponseStream&, res: http::Response&) -> 
         guard try_serialize_http1_headers(res, stream.server_name[..], hdr_buf, 0, 0) else {
             return server::StreamWriteStatus.Error;
         }
-    } else {
-        let te = http::header(res, rfc::HEADER_TRANSFER_ENCODING);
-        let cl_raw = http::header(res, rfc::HEADER_CONTENT_LENGTH);
-        if !te.eq_ascii_fold("chunked") && cl_raw.len > 0 {
-            let cl_val, ok_cl = cl_raw.trim_lws().parse_i64_dec();
-            guard ok_cl && cl_val >= 0 else { return server::StreamWriteStatus.Error; }
-            stream.h1_chunked = false;
-            stream.h1_content_length = cl_val;
-            guard try_serialize_http1_headers(res, stream.server_name[..], hdr_buf, 0, cl_val) else {
-                return server::StreamWriteStatus.Error;
-            }
-        } else {
-            // RFC 9112 Section 6.1: Transfer-Encoding - forbidden in HTTP/1.0 responses.
-            guard res.protocol[..] != "HTTP/1.0" else { return server::StreamWriteStatus.Error; }
-            http::set_header(res, rfc::HEADER_TRANSFER_ENCODING, "chunked");
-            let _ = http::remove_header(res, rfc::HEADER_CONTENT_LENGTH);
-            stream.h1_chunked = true;
-            stream.h1_content_length = -1;
-            guard try_serialize_http1_headers(res, stream.server_name[..], hdr_buf, 0, 0) else {
-                return server::StreamWriteStatus.Error;
-            }
-        }
+        let st_empty = stream_emit_wire_parts(stream, hdr_buf[..], "");
+        guard st_empty == server::StreamWriteStatus.Ok else { return st_empty; }
+        stream.headers_sent = true;
+        stream.ended = true;
+        return server::StreamWriteStatus.Ok;
     }
+    let has_te = http::has_header(res, rfc::HEADER_TRANSFER_ENCODING);
+    let has_cl = http::has_header(res, rfc::HEADER_CONTENT_LENGTH);
+    let prep_st = if !has_te && has_cl {
+        stream_begin_http1_fixed(stream, res, hdr_buf)
+    } else {
+        stream_begin_http1_chunked(stream, res, has_te, hdr_buf)
+    };
+    guard prep_st == server::StreamWriteStatus.Ok else { return prep_st; }
     let st = stream_emit_wire_parts(stream, hdr_buf[..], "");
     guard st == server::StreamWriteStatus.Ok else { return st; }
     stream.headers_sent = true;
-    if is_empty { stream.ended = true; }
     return server::StreamWriteStatus.Ok;
 }
 
@@ -387,6 +421,11 @@ fn stream_end_http1(stream: server::ResponseStream&) -> server::StreamWriteStatu
     }
     if stream.h1_chunked {
         return stream_emit_wire_parts(stream, "0\r\n\r\n", "");
+    }
+    if stream.h1_content_length >= 0 {
+        guard (stream.body_bytes_sent as i64) == stream.h1_content_length else {
+            return server::StreamWriteStatus.Error;
+        }
     }
     return server::StreamWriteStatus.Ok;
 }

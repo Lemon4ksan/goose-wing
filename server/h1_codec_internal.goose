@@ -306,6 +306,7 @@ struct H1HeaderParseCache {
     raw_buf:          u8[..1024]                  = [],
     entries:          http::HeaderEntry[..32]     = [],
     inline_slots:     u8[64]                      = [0xFF; 64],
+    bloom:            http::HeaderBloomFilter     = http::HeaderBloomFilter { .. },
     contains_comma:   bool[..32]                  = [],
     presence_mask:    u32                         = 0,
     presence_tracker: http::HeaderPresenceTracker = http::HeaderPresenceTracker { .. },
@@ -438,6 +439,7 @@ fn try_restore_cached_headers_stream<Req>(
         return false;
     }
     if is_headers_cache_already_loaded(out_req) {
+        out_req.headers.bloom = server::g_h1_parse_cache.bloom;
         presence_tracker = server::g_h1_parse_cache.presence_tracker;
         return true;
     }
@@ -445,6 +447,7 @@ fn try_restore_cached_headers_stream<Req>(
     out_req.headers.raw_buf.append(server::g_h1_parse_cache.raw_buf[..]);
     out_req.headers.entries.append(server::g_h1_parse_cache.entries[..]);
     out_req.headers.inline_slots = server::g_h1_parse_cache.inline_slots;
+    out_req.headers.bloom = server::g_h1_parse_cache.bloom;
     out_req.headers.header_contains_comma.append(server::g_h1_parse_cache.contains_comma[..]);
     out_req.presence_mask = server::g_h1_parse_cache.presence_mask;
     presence_tracker = server::g_h1_parse_cache.presence_tracker;
@@ -463,6 +466,7 @@ fn save_cached_headers_stream<Req>(
     let _ = server::g_h1_parse_cache.raw_buf.try_set(out_req.headers.raw_buf[..]);
     let _ = server::g_h1_parse_cache.entries.try_set(out_req.headers.entries[..]);
     server::g_h1_parse_cache.inline_slots = out_req.headers.inline_slots;
+    server::g_h1_parse_cache.bloom = out_req.headers.bloom;
     let _ = server::g_h1_parse_cache.contains_comma.try_set(out_req.headers.header_contains_comma[..]);
     server::g_h1_parse_cache.presence_mask = out_req.presence_mask;
     server::g_h1_parse_cache.presence_tracker = presence_tracker;

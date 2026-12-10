@@ -513,14 +513,15 @@ fn process_pipelined_stream_turn<Stage, B>(
 
     let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, req, wire_out);
     if sni_mismatch {
-        guard sni_ok else {
-            if total_handled > 0 { return StreamTurnResult.Stop, 0; }
-            conn_wants_close = true;
-            return StreamTurnResult.ParseFail, 0;
-        }
         conn_wants_close = true;
-        total_handled = core::add_sat_i64(total_handled, 1);
         total_consumed = core::add_sat_i64(total_consumed, consumed);
+        guard sni_ok else {
+            if total_handled == 0 {
+                serialize_overflow_error_if_empty(server, wire_out);
+            }
+            return StreamTurnResult.ParseFail, consumed;
+        }
+        total_handled = core::add_sat_i64(total_handled, 1);
         return StreamTurnResult.Stop, consumed;
     }
 
@@ -535,11 +536,12 @@ fn process_pipelined_stream_turn<Stage, B>(
         server, client_ip, req, res, now_ns, wire_out, stage, tls_sni,
     );
     guard ok_ser else {
-        if total_handled > 0 {
-            return StreamTurnResult.Stop, 0;
-        }
+        total_consumed = core::add_sat_i64(total_consumed, consumed);
         conn_wants_close = true;
-        return StreamTurnResult.ParseFail, 0;
+        if total_handled == 0 {
+            serialize_overflow_error_if_empty(server, wire_out);
+        }
+        return StreamTurnResult.ParseFail, consumed;
     }
     total_handled = core::add_sat_i64(total_handled, 1);
     total_consumed = core::add_sat_i64(total_consumed, consumed);
@@ -629,6 +631,19 @@ fn try_prepare_single_pipeline_turn<B>(
     return true;
 }
 
+inline fn abort_single_turn_overflow<B>(
+    server:           const server::HttpServer&,
+    wire_out:         B&,
+    total_handled:    i64,
+    conn_wants_close: bool&,
+) -> bool {
+    conn_wants_close = true;
+    if total_handled == 0 {
+        serialize_overflow_error_if_empty(server, wire_out);
+    }
+    return false;
+}
+
 fn finish_single_pipeline_turn<Stage, B>(
     server:           server::HttpServer&,
     local_ip:         const u8[:],
@@ -646,11 +661,10 @@ fn finish_single_pipeline_turn<Stage, B>(
     defer release_turn_scratch(server);
     let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, g_turn_req, wire_out);
     if sni_mismatch {
-        conn_wants_close = true;
         guard sni_ok else {
-            total_consumed = saved_consumed;
-            return total_handled > 0;
+            return abort_single_turn_overflow(server, wire_out, total_handled, conn_wants_close);
         }
+        conn_wants_close = true;
         total_handled = core::add_sat_i64(total_handled, 1);
         return true;
     }
@@ -682,9 +696,7 @@ fn finish_single_pipeline_turn<Stage, B>(
         resolve_server_header_policy(server),
     );
     guard ok_ser else {
-        total_consumed = saved_consumed;
-        conn_wants_close = true;
-        return total_handled > 0;
+        return abort_single_turn_overflow(server, wire_out, total_handled, conn_wants_close);
     }
     total_handled = core::add_sat_i64(total_handled, 1);
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);

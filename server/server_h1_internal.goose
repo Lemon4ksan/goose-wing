@@ -683,6 +683,29 @@ inline fn classify_h1_pipe_parse_failure<B>(
     return PipeStepResult.Error;
 }
 
+// Grow-only `u8[>..]` never overflows `try_serialize_http1_response`;
+// omitting `.clear()` preserves Goose §5.1 slice aliasing.
+inline fn wire_buf_clear_empty(out: u8[>..]&) {
+    let _ = out;
+}
+
+inline fn wire_buf_clear_empty<B>(out: B&) {
+    out.clear();
+}
+
+// Emits a compact HTTP/1.1 500 response on an empty `wire_out` buffer after serialization overflow.
+fn serialize_overflow_error_if_empty<B>(server: const server::HttpServer&, wire_out: B&) {
+    wire_buf_clear_empty(wire_out);
+    var err_res = http::Response { status_code: rfc::STATUS_INTERNAL_SERVER_ERROR, .. };
+    http::respond_problem(
+        err_res, rfc::STATUS_INTERNAL_SERVER_ERROR, "Internal Server Error", "Response exceeds output buffer capacity",
+    );
+    http::set_header(err_res, "Connection", "close");
+    let _ = try_serialize_http1_response(
+        err_res, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
+    );
+}
+
 fn process_pipelined_pipe_step<Stage, B>(
     server:        server::HttpServer&,
     client_ip:     const u8[:],
@@ -707,12 +730,15 @@ fn process_pipelined_pipe_step<Stage, B>(
 
     let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, req, wire_out);
     if sni_mismatch {
-        guard sni_ok else {
-            return if total_handled > 0 { PipeStepResult.Stop } else { PipeStepResult.Error };
-        }
-        total_handled = core::add_sat_i64(total_handled, 1);
         pipe.advance_to(consumed, consumed);
         pipe.advance_to(pipe.readable_len(), pipe.readable_len());
+        guard sni_ok else {
+            if total_handled == 0 {
+                serialize_overflow_error_if_empty(server, wire_out);
+            }
+            return PipeStepResult.Error;
+        }
+        total_handled = core::add_sat_i64(total_handled, 1);
         return PipeStepResult.Stop;
     }
 
@@ -727,7 +753,12 @@ fn process_pipelined_pipe_step<Stage, B>(
         server, client_ip, req, res, now_ns, wire_out, stage, tls_sni,
     );
     guard ok_ser else {
-        return if total_handled > 0 { PipeStepResult.Stop } else { PipeStepResult.Error };
+        pipe.advance_to(consumed, consumed);
+        pipe.advance_to(pipe.readable_len(), pipe.readable_len());
+        if total_handled == 0 {
+            serialize_overflow_error_if_empty(server, wire_out);
+        }
+        return PipeStepResult.Error;
     }
     total_handled = core::add_sat_i64(total_handled, 1);
     pipe.advance_to(consumed, consumed);

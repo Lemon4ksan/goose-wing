@@ -362,7 +362,7 @@ fn flush_async_http_tx<H>(
             return;
         }
     }
-    if conn.tx_len == 0 && conn.close_after_tx {
+    if conn.tx_len == 0 && conn.close_after_tx && !conn.pending_h1_sync && conn.parked_count == 0 {
         close_async_http_conn(host, server, reactor, conn_idx);
     }
 }
@@ -505,7 +505,7 @@ fn mark_async_conn_close_after_tx<H>(
     let conn .= reactor.conns[conn_idx];
     guard conn.in_use else { return; }
     conn.close_after_tx = true;
-    if conn.tx_len == 0 && !conn.pending_h1_sync {
+    if conn.tx_len == 0 && !conn.pending_h1_sync && conn.parked_count == 0 {
         close_async_http_conn(host, server, reactor, conn_idx);
     }
 }
