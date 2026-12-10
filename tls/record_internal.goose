@@ -23,7 +23,10 @@ fn record_seal_aes_gcm_prepared_into(
     out_ciphertext: u8[:],
 ) -> i64, tls::Alert, bool {
     let plen = plaintext.len;
-    guard aes_ctx.valid && plen >= 0 && plen <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
+    guard aes_ctx.valid &&
+        (aes_ctx.key_len == 16 || aes_ctx.key_len == 32) &&
+        plen >= 0 &&
+        plen <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
         return 0, tls::Alert.RecordOverflow, false;
     }
     let inner_len = plen + 1;
@@ -35,6 +38,10 @@ fn record_seal_aes_gcm_prepared_into(
         return 0, tls::Alert.RecordOverflow, false;
     }
     guard inner_type >= rfc::TLS_CONTENT_ALERT && inner_type <= rfc::TLS_CONTENT_APPLICATION_DATA else {
+        return 0, tls::Alert.UnexpectedMessage, false;
+    }
+    // RFC 8446 Section 5.4: Record Padding - Implementations MUST NOT send zero-length non-application records.
+    guard plen > 0 || inner_type == rfc::TLS_CONTENT_APPLICATION_DATA else {
         return 0, tls::Alert.UnexpectedMessage, false;
     }
     let nonce, ok_nonce = tls::compute_record_nonce(iv, seq_num);
@@ -77,8 +84,10 @@ fn record_decrypt_aes_gcm_prepared_into(
     record_payload: const u8[:],
     out_plaintext:  u8[:],
 ) -> i64, u8, tls::Alert, bool {
-    guard aes_ctx.valid && record_header.len == 5 &&
-          record_payload.len >= TLS_MIN_AEAD_PAYLOAD_LEN else {
+    guard aes_ctx.valid &&
+        (aes_ctx.key_len == 16 || aes_ctx.key_len == 32) &&
+        record_header.len == 5 &&
+        record_payload.len >= TLS_MIN_AEAD_PAYLOAD_LEN else {
         return 0, 0, tls::Alert.DecodeError, false;
     }
     guard record_payload.len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN else {
@@ -131,10 +140,59 @@ fn record_seal_prepared_into(
     plaintext:      const u8[:],
     out_ciphertext: u8[:],
 ) -> i64, tls::Alert, bool {
+    guard inner_type >= rfc::TLS_CONTENT_ALERT && inner_type <= rfc::TLS_CONTENT_APPLICATION_DATA else {
+        return 0, tls::Alert.UnexpectedMessage, false;
+    }
+    guard plaintext.len > 0 || inner_type == rfc::TLS_CONTENT_APPLICATION_DATA else {
+        return 0, tls::Alert.UnexpectedMessage, false;
+    }
     if aes_ctx.valid && is_aes_gcm_cipher_suite(cipher_suite) {
+        guard aes_ctx.key_len == rfc::tls13_cipher_suite_key_len(cipher_suite) else {
+            return 0, tls::Alert.InternalError, false;
+        }
         return record_seal_aes_gcm_prepared_into(aes_ctx, iv, seq_num, inner_type, plaintext, out_ciphertext);
     }
     return tls::record_seal_into(cipher_suite, key, iv, seq_num, inner_type, plaintext, out_ciphertext);
+}
+
+fn record_open_prepared_aead_inplace(
+    cipher_suite: u16,
+    key:          const u8[:],
+    aes_ctx:      const core::AesGcmKey&,
+    nonce:        const u8[12]&,
+    aad:          const u8[:],
+    tag:          const u8[16]&,
+    ct_buf:       u8[:],
+) -> i64, tls::Alert, bool {
+    if aes_ctx.valid && is_aes_gcm_cipher_suite(cipher_suite) {
+        guard aes_ctx.key_len == rfc::tls13_cipher_suite_key_len(cipher_suite) else {
+            return 0, tls::Alert.InternalError, false;
+        }
+        let dec_len, ok_open = core::aes_gcm_open_prepared_inplace(aes_ctx, nonce, ct_buf, aad, tag);
+        return dec_len, tls::Alert.BadRecordMac, ok_open;
+    }
+    if cipher_suite == rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256 && key.len == 32 {
+        var k32: u8[32] = [0; 32];
+        defer core::secure_zeroize_32(k32);
+        core::ct_copy_bytes(k32[..], key);
+        let dec_len, ok_open = core::chacha20_poly1305_open_inplace(k32, nonce, ct_buf, aad, tag);
+        return dec_len, tls::Alert.BadRecordMac, ok_open;
+    }
+    if cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256 && key.len == 16 {
+        var k16: u8[16] = [0; 16];
+        defer core::secure_zeroize_16(k16);
+        core::ct_copy_bytes(k16[..], key);
+        let dec_len, ok_open = core::aes128_gcm_open_inplace(k16, nonce, ct_buf, aad, tag);
+        return dec_len, tls::Alert.BadRecordMac, ok_open;
+    }
+    if cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384 && key.len == 32 {
+        var k32: u8[32] = [0; 32];
+        defer core::secure_zeroize_32(k32);
+        core::ct_copy_bytes(k32[..], key);
+        let dec_len, ok_open = core::aes256_gcm_open_inplace(k32, nonce, ct_buf, aad, tag);
+        return dec_len, tls::Alert.BadRecordMac, ok_open;
+    }
+    return 0, tls::Alert.InternalError, false;
 }
 
 // Decrypts a TLS 1.3 record in-place inside `record_payload` using pre-expanded `aes_ctx` (RFC 8446 §5.2).
@@ -166,37 +224,16 @@ fn record_decrypt_prepared_inplace(
     guard tag_slice.len == 16 else { return 0, 0, tls::Alert.DecodeError, false; }
     core::ct_copy_bytes(tag[..], tag_slice);
 
-    var dec_len: i64 = 0;
-    var ok_open = false;
-    if aes_ctx.valid && is_aes_gcm_cipher_suite(cipher_suite) {
-        dec_len, ok_open = core::aes_gcm_open_prepared_inplace(
-            aes_ctx, nonce, record_payload[..ct_len], record_header, tag,
-        );
-    } else if cipher_suite == rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256 && key.len == 32 {
-        var k32: u8[32] = [0; 32];
-        defer core::secure_zeroize_32(k32);
-        core::ct_copy_bytes(k32[..], key);
-        dec_len, ok_open = core::chacha20_poly1305_open_inplace(
-            k32, nonce, record_payload[..ct_len], record_header, tag,
-        );
-    } else if cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256 && key.len == 16 {
-        var k16: u8[16] = [0; 16];
-        defer core::secure_zeroize_16(k16);
-        core::ct_copy_bytes(k16[..], key);
-        dec_len, ok_open = core::aes128_gcm_open_inplace(
-            k16, nonce, record_payload[..ct_len], record_header, tag,
-        );
-    } else if cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384 && key.len == 32 {
-        var k32: u8[32] = [0; 32];
-        defer core::secure_zeroize_32(k32);
-        core::ct_copy_bytes(k32[..], key);
-        dec_len, ok_open = core::aes256_gcm_open_inplace(
-            k32, nonce, record_payload[..ct_len], record_header, tag,
-        );
-    } else {
-        return 0, 0, tls::Alert.InternalError, false;
+    let dec_len, open_alert, ok_open = record_open_prepared_aead_inplace(
+        cipher_suite, key, aes_ctx, nonce, record_header, tag, record_payload[..ct_len],
+    );
+    if !ok_open {
+        if open_alert == tls::Alert.BadRecordMac {
+            core::secure_zeroize_slice(record_payload[..ct_len]);
+        }
+        return 0, 0, open_alert, false;
     }
-    guard ok_open && dec_len == ct_len else {
+    guard dec_len == ct_len else {
         core::secure_zeroize_slice(record_payload[..ct_len]);
         return 0, 0, tls::Alert.BadRecordMac, false;
     }
@@ -220,6 +257,9 @@ fn record_decrypt_prepared_into(
     out_plaintext:  u8[:],
 ) -> i64, u8, tls::Alert, bool {
     if aes_ctx.valid && is_aes_gcm_cipher_suite(cipher_suite) {
+        guard aes_ctx.key_len == rfc::tls13_cipher_suite_key_len(cipher_suite) else {
+            return 0, 0, tls::Alert.InternalError, false;
+        }
         return record_decrypt_aes_gcm_prepared_into(
             aes_ctx,
             iv,

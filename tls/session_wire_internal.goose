@@ -722,8 +722,10 @@ fn generate_client_handshake_keys(
         guard random_bytes_32_checked(pq_d) && random_bytes_32_checked(pq_z) else {
             return false;
         }
-        var ek, dk = mlkem768_keygen(pq_d, pq_z);
+        var ek, dk, ok_pq = mlkem768_keygen_checked(pq_d, pq_z);
         defer core::secure_zeroize_slice(dk[..]);
+        defer core::secure_zeroize_slice(ek[..]);
+        guard ok_pq else { return false; }
         out_pq_priv = dk;
         out_pq_pub = ek;
     }

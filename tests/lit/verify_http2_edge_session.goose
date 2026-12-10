@@ -280,8 +280,9 @@ fn test_tls_alpn_hardening() {
     assert(auto_al.len == 7 && auto_al[0] == rfc::TLS_CONTENT_ALERT);
     assert(auto_al[5] == 2 && auto_al[6] == rfc::TLS_ALERT_NO_APPLICATION_PROTOCOL);
 
-    // 8. Client omitting ALPN (!has_alpn) completes without ALPN even under require_alpn_match: true
-    let st_no_alpn, s_no, c_no, _ = run_alpn_loopback_case(
+    // 8. Client omitting ALPN (!has_alpn) fails with NO_APPLICATION_PROTOCOL when require_alpn_match: true,
+    //    and succeeds without ALPN when require_alpn_match: false.
+    let st_no_alpn_req, _, _, no_alpn_al = run_alpn_loopback_case(
         cert_pem[..],
         key_pem[..],
         trust,
@@ -290,7 +291,20 @@ fn test_tls_alpn_hardening() {
         tls::TlsBackendKind.Auto,
         tls::TlsBackendKind.Auto,
     );
-    assert(st_no_alpn == tls::TlsBackendStatus.Ok && s_no.len == 0 && c_no.len == 0);
+    assert(st_no_alpn_req == tls::TlsBackendStatus.HandshakeError);
+    assert(no_alpn_al.len == 7 && no_alpn_al[0] == rfc::TLS_CONTENT_ALERT);
+    assert(no_alpn_al[5] == 2 && no_alpn_al[6] == rfc::TLS_ALERT_NO_APPLICATION_PROTOCOL);
+
+    let st_no_alpn_opt, s_no, c_no, _ = run_alpn_loopback_case(
+        cert_pem[..],
+        key_pem[..],
+        trust,
+        "",
+        false,
+        tls::TlsBackendKind.Auto,
+        tls::TlsBackendKind.Auto,
+    );
+    assert(st_no_alpn_opt == tls::TlsBackendStatus.Ok && s_no.len == 0 && c_no.len == 0);
 
     print("TLS_ALPN_HARDENING: OK");
     // CHECK: TLS_ALPN_HARDENING: OK

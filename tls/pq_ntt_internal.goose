@@ -10,6 +10,8 @@ import crypto.bignum.sha3;
 import crypto.bignum.mlkem;
 import core;
 
+namespace core = wing_core;
+
 const FIPS203_Q: i32 = 3329;
 
 struct Poly256 {
@@ -42,7 +44,9 @@ fn shake256_squeeze(data: const u8[:], out: u8[:]) {
 
 // FIPS 203 Section 4.1: J(z || c) = SHAKE256(z || c, 32).
 fn ml_kem_j(z: const u8[:], ct: const u8[:]) -> u8[32] {
+    defer core::secure_scrub_stack();
     var st = bignum::shake_init(256);
+    defer core::secure_zeroize_u64_slice(st.a[..]);
     bignum::sha3_update(st, z);
     bignum::sha3_update(st, ct);
     var out: u8[32] = [0; 32];

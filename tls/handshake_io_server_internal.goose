@@ -134,8 +134,9 @@ fn eval_ch_quic_and_alpn(
             alpn_ext, server_alpn_csv, alpn_policy, out.negotiated_alpn,
         );
         guard ok_alpn else { return alpn_alert, false; }
-    } else if quic_mode == tls::QuicExtensionMode.Quic && server_alpn_csv.len > 0 {
-        // RFC 9001 Section 8.1: Protocol Negotiation - Server rejects ClientHello without ALPN.
+    } else if (quic_mode == tls::QuicExtensionMode.Quic && server_alpn_csv.len > 0) ||
+        alpn_policy == ServerAlpnPolicy.RequireMatch {
+        // RFC 9001 Section 8.1 & RFC 7301 Section 3.2: Server rejects ClientHello omitting ALPN when required.
         return tls::Alert.NoApplicationProtocol, false;
     }
 
@@ -152,6 +153,63 @@ fn eval_ch_quic_and_alpn(
     guard out.quic_tp.try_set(tp_ext) else { return tls::Alert.DecodeError, false; }
     out.has_quic_tp = true;
     return tls::Alert.CloseNotify, true;
+}
+
+// Validates RFC 8446 Section 4.2.11 pre_shared_key positioning, psk_key_exchange_modes, and OfferedPsks syntax.
+fn validate_ch_psk_syntax_and_position(
+    entries: const tls::ExtensionEntry[..64]&,
+    psk_ext: const u8[:],
+) -> bool {
+    guard entries.len > 0 && entries[entries.len - 1].ext_type == rfc::TLS_EXT_PRE_SHARED_KEY else {
+        return false;
+    }
+    let modes_ext, has_modes = tls::find_extension(entries, rfc::TLS_EXT_PSK_KEY_EXCHANGE_MODES);
+    guard has_modes else { return false; }
+    var mc = core::cursor_from(modes_ext);
+    let modes, ok_m = mc.read_u8_prefixed();
+    guard ok_m && mc.buf.len == 0 && modes.len >= 1 else { return false; }
+    for m in modes {
+        guard m == 0 || m == 1 else { return false; }
+    }
+    let ids_bytes, binders_bytes, ok_lists = parse_psk_extension_lists(psk_ext);
+    guard ok_lists else { return false; }
+    var ic = core::cursor_from(ids_bytes);
+    var bc = core::cursor_from(binders_bytes);
+    while ic.buf.len > 0 && bc.buf.len > 0 {
+        let _, _, ok_entry = read_psk_identity_and_binder(ic, bc);
+        guard ok_entry else { return false; }
+    }
+    return ic.buf.len == 0 && bc.buf.len == 0;
+}
+
+fn eval_ch_psk_policy(
+    entries:             const tls::ExtensionEntry[..64]&,
+    payload:             const u8[:],
+    sel_cs:              u16,
+    psk_policy:          ServerPskPolicy,
+    require_client_cert: bool,
+    ca_policy_hash:      u64,
+    has_hrr_prefix:      bool,
+    hrr_prefix_tr:       const tls::Transcript&,
+    out:                 ServerClientHelloChoice&,
+) -> bool {
+    let psk_ext, has_psk = tls::find_extension(entries, rfc::TLS_EXT_PRE_SHARED_KEY);
+    guard has_psk else { return true; }
+    if psk_policy == ServerPskPolicy.DisableResumption {
+        return validate_ch_psk_syntax_and_position(entries, psk_ext);
+    }
+    let lmode = if psk_policy == ServerPskPolicy.AllowStatelessOnly {
+        ServerPskLookupMode.StatelessOnly
+    } else {
+        ServerPskLookupMode.StatefulAndStateless
+    };
+    let psk_matched, psk_ok = eval_client_hello_psk_entry(
+        entries, payload, psk_ext, sel_cs, out.psk_secret, out.selected_psk_id,
+        require_client_cert, out.client_sni[..], has_hrr_prefix, hrr_prefix_tr, ca_policy_hash, lmode,
+    );
+    guard psk_ok else { return false; }
+    out.psk_resumed = psk_matched;
+    return true;
 }
 
 // Parses a TLS 1.3 ClientHello for server negotiation supporting X25519, secp256r1, and HRR
@@ -204,19 +262,12 @@ fn parse_server_client_hello(
         fail_alert = qa_alert;
         return false;
     }
-    let psk_ext, has_psk = tls::find_extension(entries, rfc::TLS_EXT_PRE_SHARED_KEY);
-    if has_psk && psk_policy != ServerPskPolicy.DisableResumption {
-        let lmode = if psk_policy == ServerPskPolicy.AllowStatelessOnly {
-            ServerPskLookupMode.StatelessOnly
-        } else {
-            ServerPskLookupMode.StatefulAndStateless
-        };
-        let psk_matched, psk_ok = eval_client_hello_psk_entry(
-            entries, payload, psk_ext, sel_cs, out.psk_secret, out.selected_psk_id,
-            require_client_cert, out.client_sni[..], has_hrr_prefix, hrr_prefix_tr, ca_policy_hash, lmode,
-        );
-        guard psk_ok else { return false; }
-        out.psk_resumed = psk_matched;
+    guard eval_ch_psk_policy(
+        entries, payload, sel_cs, psk_policy, require_client_cert,
+        ca_policy_hash, has_hrr_prefix, hrr_prefix_tr, out,
+    ) else {
+        fail_alert = tls::Alert.IllegalParameter;
+        return false;
     }
     if !out.psk_resumed && required_sig_scheme != 0 {
         guard validate_ch_sig_algorithms(sig_ext, required_sig_scheme) else {
@@ -326,8 +377,17 @@ fn parse_client_hello_for_server_sni(
         payload, server_alpn_csv, 0, out_session_id, out_client_pub,
         out_alpn, out_sni, sel_cs, out_psk_resumed, full_psk, sel_id,
     ) else { return false; }
-    if out_psk_resumed && full_psk.len >= 32 {
-        core::ct_copy_bytes(out_psk_secret[..], full_psk[0..32]);
+    if out_psk_resumed {
+        guard full_psk.len == 32 && rfc::tls13_cipher_suite_hash_len(sel_cs) == 32 else {
+            out_session_id.clear();
+            core::secure_zeroize_32(out_client_pub);
+            out_alpn.clear();
+            out_sni.clear();
+            out_psk_resumed = false;
+            core::secure_zeroize_32(out_psk_secret);
+            return false;
+        }
+        core::ct_copy_bytes(out_psk_secret[..], full_psk[..]);
     }
     return true;
 }

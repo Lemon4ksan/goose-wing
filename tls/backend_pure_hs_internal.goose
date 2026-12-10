@@ -362,6 +362,11 @@ fn pure_client_step_ee(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHs
         let alert = classify_ee_failure_alert(ext.hs_msg_body[..]);
         return pure_fail_with_alert(slot, alert, tls::TlsBackendStatus.HandshakeError);
     }
+    if slot.require_alpn_match && slot.selected_alpn.len == 0 {
+        return pure_fail_with_alert(
+            slot, tls::Alert.NoApplicationProtocol, tls::TlsBackendStatus.HandshakeError,
+        );
+    }
     if ext.ech_state.active {
         var entries: tls::ExtensionEntry[..64] = [];
         guard tls::parse_extensions_block(ext.hs_msg_body[..], entries) else {
@@ -543,6 +548,11 @@ fn pure_client_finish_hs(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTls
     // RFC 9849 Section 6.1.6: Abort with ech_required if ECH was offered and rejected by server.
     if ext.ech_state.active && ext.ech_state.fsm.mode != tls::EchHandshakeMode.Accepted {
         return pure_fail_with_alert(slot, tls::Alert.EchRequired, tls::TlsBackendStatus.HandshakeError);
+    }
+    if slot.require_alpn_match && slot.selected_alpn.len == 0 {
+        return pure_fail_with_alert(
+            slot, tls::Alert.NoApplicationProtocol, tls::TlsBackendStatus.HandshakeError,
+        );
     }
 
     var h_through_srv: u8[..48] = [];
@@ -1125,6 +1135,7 @@ fn pure_step_handshake_loop(slot: PureTlsSlot&) -> tls::TlsBackendStatus {
         if st != tls::TlsBackendStatus.Ok {
             if !is_pure_hs_wait_status(st) {
                 slot.stage = PureHsStage.Failed;
+                wipe_pure_hs_secrets(slot);
                 release_pure_hs_scratch(slot);
                 release_pure_server_signing_creds(slot);
             }

@@ -36,20 +36,19 @@ fn endpoint_server_handshake_fd(
     return tls_internal::endpoint_run_handshake_fd(fd, cfg, true, timeout_ms);
 }
 
-// Encrypts `data` via the backend `TlsEndpoint` at `slot_id` and flushes ciphertext to `fd`.
-// Returns total plaintext bytes sent (> 0), 0 for empty slice, or -1 on error.
-recursive fn endpoint_transport_send(fd: i64, slot_id: i64, data: const u8[:]) -> i32 {
-    let n = data.len;
-    guard n > 0 else { return 0; }
-    guard fd > 0 && slot_id >= 0 && slot_id < tls_internal::g_backend_transport_slots.len else { return -1; }
-    let slot .= tls_internal::g_backend_transport_slots[slot_id];
-    guard slot.in_use && !slot.ep.closed && tls_endpoint_is_established(slot.ep) else { return -1; }
+const MAX_BACKEND_TRANSPORT_IO_BYTES: i64 = 0x7FFFFFFF;
 
+recursive fn endpoint_transport_send_loop(
+    fd:   i64,
+    ep:   TlsEndpoint&,
+    data: const u8[:],
+) -> i32 {
+    let n = data.len;
     var off:           i64 = 0;
     var zero_progress: i32 = 0;
     while off >= 0 && off < n {
-        let nw, st = tls_endpoint_write_app(slot.ep, data[off..n]);
-        guard tls_internal::endpoint_drain_to_fd(slot.ep, fd) else { return -1; }
+        let nw, st = tls_endpoint_write_app(ep, data[off..n]);
+        guard tls_internal::endpoint_drain_to_fd(ep, fd) else { return -1; }
         if nw > 0 {
             guard nw <= n - off else { return -1; }
             off += nw;
@@ -59,7 +58,19 @@ recursive fn endpoint_transport_send(fd: i64, slot_id: i64, data: const u8[:]) -
         guard st == TlsBackendStatus.WantWrite && zero_progress < 8 else { return -1; }
         zero_progress += 1;
     }
-    return (off & 0x7FFFFFFF) as i32;
+    guard off >= 0 && off <= MAX_BACKEND_TRANSPORT_IO_BYTES else { return -1; }
+    return off as i32;
+}
+
+// Encrypts `data` via the backend `TlsEndpoint` at `slot_id` and flushes ciphertext to `fd`.
+// Returns total plaintext bytes sent (> 0), 0 for empty slice, or -1 on error.
+recursive fn endpoint_transport_send(fd: i64, slot_id: i64, data: const u8[:]) -> i32 {
+    let n = min(data.len, MAX_BACKEND_TRANSPORT_IO_BYTES);
+    guard n > 0 && n <= data.len else { return 0; }
+    guard fd > 0 && slot_id >= 0 && slot_id < tls_internal::g_backend_transport_slots.len else { return -1; }
+    let slot .= tls_internal::g_backend_transport_slots[slot_id];
+    guard slot.in_use && !slot.ep.closed && tls_endpoint_is_established(slot.ep) else { return -1; }
+    return endpoint_transport_send_loop(fd, slot.ep, data[..n]);
 }
 
 // Decrypts plaintext from the backend `TlsEndpoint` at `slot_id` into `dst`, pulling
@@ -71,15 +82,23 @@ recursive fn endpoint_transport_recv_slice(
     dst:        u8[:],
     timeout_ms: u32 = 5000,
 ) -> i32 {
-    guard fd > 0 && dst.len > 0 && slot_id >= 0 && slot_id < tls_internal::g_backend_transport_slots.len else {
+    let dst_len = min(dst.len, MAX_BACKEND_TRANSPORT_IO_BYTES);
+    guard fd > 0 &&
+        dst_len > 0 &&
+        dst_len <= dst.len &&
+        slot_id >= 0 &&
+        slot_id < tls_internal::g_backend_transport_slots.len else {
         return -1;
     }
     let slot .= tls_internal::g_backend_transport_slots[slot_id];
     guard slot.in_use && !slot.ep.closed && tls_endpoint_is_established(slot.ep) else { return -1; }
 
     for _ in 32768 {
-        let nr, st = tls_internal::endpoint_try_read_buffered(slot, fd, dst);
-        if nr > 0 { return (nr & 0x7FFFFFFF) as i32; }
+        let nr, st = tls_internal::endpoint_try_read_buffered(slot, fd, dst[..dst_len]);
+        if nr > 0 {
+            guard nr <= dst_len else { return -1; }
+            return nr as i32;
+        }
         if st == TlsBackendStatus.Closed { return 0; }
         guard st == TlsBackendStatus.WantRead else { return -1; }
 

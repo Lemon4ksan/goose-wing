@@ -1593,7 +1593,7 @@ fn process_cli_initial(slot: QuicTlsClientSlot&, data: const u8[:]) -> QuicTlsSt
 //   returns: Alert.CloseNotify, true
 fn parse_cli_ee_for_slot(slot: QuicTlsClientSlot&, body: const u8[:]) -> Alert, bool {
     let sni_state = if slot.client_cfg.sni_mode == TlsSniMode.SendIfValid &&
-        slot.client_cfg.server_name.len > 0 {
+        tls_internal::validate_sni_host_bytes(slot.client_cfg.server_name[..]) {
         SniOfferState.Offered
     } else {
         SniOfferState.Omitted
@@ -2020,6 +2020,20 @@ fn quic_tls_client_start(cli: QuicTlsClient&) -> QuicTlsStatus {
     return QuicTlsStatus.Ok;
 }
 
+// Validates a single NewSessionTicket extension per RFC 8446 Section 4.2 and RFC 9001 Section 4.6.1.
+inline fn validate_quic_nst_extension(etype: u16, edata: const u8[:], lifetime: u32) -> bool {
+    guard !rfc::is_forbidden_nst_extension(etype) else { return false; }
+    if etype == rfc::TLS_EXT_EARLY_DATA {
+        // RFC 9001 Section 4.6.1: early_data requires max_early_data_size == 0xFFFFFFFF and lifetime > 0.
+        return edata.len == 4 && core::read_be_u32(edata, 0) == 0xFFFFFFFF && lifetime > 0;
+    }
+    if etype == rfc::TLS_EXT_TLS_FLAGS {
+        var ed_c = core::cursor_from(edata);
+        return tls_internal::validate_ticket_tls_flags(ed_c) == Alert.CloseNotify;
+    }
+    return true;
+}
+
 fn validate_quic_post_hs_nst(body: const u8[:]) -> bool {
     var c = core::cursor_from(body);
     var lifetime: u32 = 0;
@@ -2035,13 +2049,8 @@ fn validate_quic_post_hs_nst(body: const u8[:]) -> bool {
         let etype, ok_et = ext_c.read_u16();
         let edata, ok_ed = ext_c.read_u16_prefixed();
         guard ok_et && ok_ed else { return false; }
-        for prev in seen {
-            if prev == etype { return false; }
-        }
-        guard seen.try_push(etype) else { return false; }
-        if etype == rfc::TLS_EXT_EARLY_DATA && edata.len != 4 {
-            return false;
-        }
+        guard !seen.contains(etype) && seen.try_push(etype) else { return false; }
+        guard validate_quic_nst_extension(etype, edata, lifetime) else { return false; }
     }
     return true;
 }

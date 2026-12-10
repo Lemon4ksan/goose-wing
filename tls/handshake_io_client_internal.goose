@@ -484,6 +484,35 @@ inline fn is_group_offered_in_client_hello(selected_group: u16, offered_group: u
     return selected_group != 0 && selected_group == offered_group;
 }
 
+fn regenerate_client_hrr_pq_keyshare(
+    client_priv: u8[32]&,
+    client_pub:  u8[32]&,
+    pq_priv:     u8[2400]&,
+    pq_pub:      u8[1184]&,
+) -> bool, u16, bool {
+    var pq_d: u8[32] = [0; 32];
+    var pq_z: u8[32] = [0; 32];
+    defer core::secure_zeroize_32(pq_d);
+    defer core::secure_zeroize_32(pq_z);
+    guard random_bytes_32_checked(client_priv) &&
+        random_bytes_32_checked(pq_d) &&
+        random_bytes_32_checked(pq_z) else {
+        return false, 0, false;
+    }
+    client_pub = core::x25519_base_scalarmult(client_priv);
+    var ek, dk, ok_pq = tls_internal::mlkem768_keygen_checked(pq_d, pq_z);
+    defer core::secure_zeroize_slice(dk[..]);
+    defer core::secure_zeroize_slice(ek[..]);
+    guard ok_pq else {
+        core::secure_zeroize_32(client_priv);
+        core::secure_zeroize_32(client_pub);
+        return false, 0, false;
+    }
+    pq_priv = dk;
+    pq_pub = ek;
+    return true, rfc::GROUP_X25519, true;
+}
+
 fn regenerate_client_hrr_keyshare(
     selected_group: u16,
     enable_pq_cfg:  bool,
@@ -522,17 +551,5 @@ fn regenerate_client_hrr_keyshare(
     guard enable_pq_cfg && selected_group == rfc::GROUP_X25519_MLKEM768 else {
         return false, 0, false;
     }
-    var pq_d: u8[32] = [0; 32];
-    var pq_z: u8[32] = [0; 32];
-    defer core::secure_zeroize_32(pq_d);
-    defer core::secure_zeroize_32(pq_z);
-    guard random_bytes_32_checked(client_priv) &&
-        random_bytes_32_checked(pq_d) &&
-        random_bytes_32_checked(pq_z) else { return false, 0, false; }
-    client_pub = core::x25519_base_scalarmult(client_priv);
-    var ek, dk = tls_internal::mlkem768_keygen(pq_d, pq_z);
-    defer core::secure_zeroize_slice(dk[..]);
-    pq_priv = dk;
-    pq_pub = ek;
-    return true, rfc::GROUP_X25519, true;
+    return regenerate_client_hrr_pq_keyshare(client_priv, client_pub, pq_priv, pq_pub);
 }
