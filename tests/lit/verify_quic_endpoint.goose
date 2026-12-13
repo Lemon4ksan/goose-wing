@@ -612,6 +612,34 @@ fn test_stream_reset_and_stop_sending() {
     let sid_ok, ok_ok = quic::quic_endpoint_open_bidi_stream(ep_c, st_c.cli_cid);
     assert(ok_ok);
     verify_stream_transfer(ep_c, st_c, "127.0.0.1", 9101, st_c.cli_cid, ep_s, st_s, "127.0.0.1", 9102, st_s.srv_cid, sid_ok, "after-ctrl", now_ns);
+
+    // Buffered unread RX before STOP_SENDING must not fabricate zero bytes on subsequent read or frames.
+    let sid_un, ok_un = quic::quic_endpoint_open_bidi_stream(ep_c, st_c.cli_cid);
+    assert(ok_un);
+    let wr_un, ok_wun = quic::quic_endpoint_stream_write(ep_c, st_c.cli_cid, sid_un, "unread-buf", false);
+    assert(ok_wun && wr_un == 10);
+    // Pump packets into server WITHOUT draining server events so RX stays buffered in slabs.
+    var pkt:      u8[..1500] = [];
+    var dst_ip:   u8[..64]   = [];
+    var dst_port: u16        = 0;
+    while quic::quic_endpoint_poll_transmit(ep_c, now_ns, pkt, dst_ip, dst_port) {
+        assert(quic::quic_endpoint_feed_datagram(ep_s, pkt[..], "127.0.0.1", 9101, now_ns));
+    }
+    assert(quic::quic_endpoint_stream_stop_sending(ep_s, st_s.srv_cid, sid_un, 9));
+    var junk: u8[>..] = [];
+    var junk_fin = false;
+    assert(quic::quic_endpoint_stream_read(ep_s, st_s.srv_cid, sid_un, junk, junk_fin) == -1);
+    assert(junk.len == 0 && !junk_fin);
+    // In-flight STREAM+FIN arriving after STOP_SENDING must be dropped without fabricating 0x00 bytes.
+    let wr_un2, ok_wun2 = quic::quic_endpoint_stream_write(ep_c, st_c.cli_cid, sid_un, "late-tail", true);
+    assert(ok_wun2 && wr_un2 == 9);
+    while quic::quic_endpoint_poll_transmit(ep_c, now_ns, pkt, dst_ip, dst_port) {
+        assert(quic::quic_endpoint_feed_datagram(ep_s, pkt[..], "127.0.0.1", 9101, now_ns));
+    }
+    assert(quic::quic_endpoint_stream_read(ep_s, st_s.srv_cid, sid_un, junk, junk_fin) == -1);
+    assert(junk.len == 0);
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 9101, ep_s, st_s, "127.0.0.1", 9102, now_ns);
+    assert(!st_c.cli_closed && !st_s.srv_closed);
 }
 
 fn main() {

@@ -221,7 +221,12 @@ fn on_recv_stream_frame(
     s.bytes_recv = core::ct_max_u64(s.bytes_recv, end_offset);
 
     if s.has_recv_final_size && s.contiguous_recv_bytes == s.recv_final_size {
-        s.recv_state = QuicRecvState.DataRecvd;
+        if s.stop_sending_sent {
+            s.recv_state = QuicRecvState.DataRead;
+            s.recv_consumed = s.recv_final_size;
+        } else {
+            s.recv_state = QuicRecvState.DataRecvd;
+        }
     }
 
     return rfc::QUIC_ERR_NO_ERROR, true;
