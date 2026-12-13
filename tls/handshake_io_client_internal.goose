@@ -264,6 +264,8 @@ fn tls_setup_client_cipher_slot(
     neg_alpn:     const u8[:],
     psk_resumed:  bool,
 ) {
+    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < tls::g_tls_cipher_slots.len else { return; }
     let slot .= tls::g_tls_cipher_slots[idx];

@@ -347,6 +347,8 @@ fn tls_setup_server_cipher_slot(
     c_ap_key:     const u8[:],
     c_ap_iv:      const u8[12]&,
 ) {
+    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < tls::g_tls_cipher_slots.len else { return; }
     let slot .= tls::g_tls_cipher_slots[idx];
