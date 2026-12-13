@@ -12,6 +12,7 @@ import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
+namespace http2 = wing_http2;
 namespace net = wing_net;
 namespace net_internal = wing_net_internal;
 namespace realtime = wing_realtime;
@@ -24,6 +25,28 @@ namespace wire = wing_wire;
 
 struct BigCorkStage {
     _unused: u8 = 0,
+}
+
+struct ProxyEchoStage {
+    _unused: u8 = 0,
+}
+
+fn wing_server::on_server_stage(
+    _stage: ProxyEchoStage&,
+    phase:  wire::ServerHookPhase,
+    cfg:    server::ServerPipelineConfig&,
+    _req:   const http::Request&,
+    ctx:    server::ServerStageCtx&,
+    res:    http::Response&,
+) -> wire::StageVerdict {
+    guard phase == wire::ServerHookPhase.RouteHandler else {
+        return wire::StageVerdict.Continue;
+    }
+    res.status_code = rfc::STATUS_OK;
+    let ip = server::peer_ip(cfg, ctx);
+    http::set_header(res, "X-Peer-IP", ip);
+    res.body.append(ip);
+    return wire::StageVerdict.Continue;
 }
 
 fn wing_server::on_server_stage(
@@ -868,6 +891,221 @@ fn test_alert_384_ws_upgrade_single_flush_and_no_double_close(t: lit::T&) {
     };
 }
 
+// ----------------------------------------------------------------------------
+// Batch 3B-1: Server Alerts #465, #472, #467, #471, #476
+// ----------------------------------------------------------------------------
+fn test_alert_465_pipe_proxy_and_h2_preface_persistence(t: lit::T&) {
+    t.run("Alert #465: Partial PROXY, keep-alive peer IP, and split H2 preface persist") { sub =>
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        srv.accept_proxy_protocol = true;
+        var cidr: u8[..64] = [];
+        cidr.append("127.0.0.1/32");
+        sub.assert_true(srv.proxy_protocol_trusted_cidrs.try_push(cidr), "trusted CIDR pushed");
+        sub.assert_true(
+            server::add_route(srv.pipeline.router, "GET", "/ip", 101, server::ROUTE_ENTRY_CONN),
+            "route added",
+        );
+
+        var stage = ProxyEchoStage {};
+        var pipe1 = core::new_pipe_buffer();
+        var wire1: u8[>..] = [];
+        var h2_1 = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
+
+        core::write(pipe1, "PROXY TCP4 198.51.100.");
+        let n_part, ok_part = server::handle_connection_pipe(srv, "127.0.0.1", pipe1, 1000000000, wire1, h2_1, stage);
+        sub.assert_true(ok_part && n_part == 0 && wire1.len == 0, "partial PROXY preface waits without 400");
+        sub.assert_false(h2_1.proxy_done, "proxy_done remains false until complete PROXY preface");
+
+        core::write(pipe1, "42 127.0.0.1 12345 80\r\nGET /ip HTTP/1.1\r\nHost: a\r\n\r\n");
+        let n_first, ok_first = server::handle_connection_pipe(srv, "127.0.0.1", pipe1, 1000000000, wire1, h2_1, stage);
+        sub.assert_true(ok_first && n_first == 1, "first proxied H1 request handled");
+        sub.assert_contains(wire1[..], "X-Peer-IP: 198.51.100.42", "first request observes PROXY client IP");
+
+        wire1.clear();
+        core::write(pipe1, "GET /ip HTTP/1.1\r\nHost: a\r\n\r\n");
+        let n_ka, ok_ka = server::handle_connection_pipe(srv, "127.0.0.1", pipe1, 1000000000, wire1, h2_1, stage);
+        sub.assert_true(ok_ka && n_ka == 1, "keep-alive H1 request handled");
+        sub.assert_contains(wire1[..], "X-Peer-IP: 198.51.100.42", "keep-alive preserves PROXY client IP");
+
+        var pipe2 = core::new_pipe_buffer();
+        var wire2: u8[>..] = [];
+        var h2_2 = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
+        core::write(pipe2, "PROXY TCP4 203.0.113.9 127.0.0.1 12345 80\r\n");
+        let _, ok_p2 = server::handle_connection_pipe(srv, "127.0.0.1", pipe2, 1000000000, wire2, h2_2, stage);
+        sub.assert_true(ok_p2 && h2_2.proxy_done, "standalone PROXY preface marks proxy_done");
+
+        core::write(pipe2, rfc::H2_CLIENT_PREFACE);
+        let _, ok_h2 = server::handle_connection_pipe(srv, "127.0.0.1", pipe2, 1000000000, wire2, h2_2, stage);
+        sub.assert_true(ok_h2 && h2_2.preface_handled, "split H2 preface detected after PROXY preface");
+        sub.assert_gt(wire2.len, 0, "server H2 SETTINGS preface emitted");
+    };
+}
+
+fn test_alert_472_page_ring_persistent_h2_session(t: lit::T&) {
+    t.run("Alert #472: PageRingBuffer persists H2ServerSession and PROXY IP across reads") { sub =>
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        srv.accept_proxy_protocol = true;
+        var cidr: u8[..64] = [];
+        cidr.append("127.0.0.1/32");
+        sub.assert_true(srv.proxy_protocol_trusted_cidrs.try_push(cidr), "trusted CIDR pushed");
+        sub.assert_true(
+            server::add_route(srv.pipeline.router, "GET", "/ring", 102, server::ROUTE_ENTRY_CONN),
+            "ring route added",
+        );
+
+        var ring = core::PageRingBuffer { .. };
+        sub.assert_true(ring.page_ring_init(65536), "PageRingBuffer initialized");
+        defer ring.page_ring_close();
+        var peek_chunk = server_internal::ReactorIngressBuf { .. };
+        var stage = ProxyEchoStage {};
+        var h2_sess = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
+        var wire_out: u8[>..] = [];
+
+        var turn1: u8[>..] = [];
+        turn1.append("PROXY TCP4 198.51.100.77 127.0.0.1 9999 443\r\n");
+        turn1.append(rfc::H2_CLIENT_PREFACE);
+        let set_hdr = http2::FrameHeader { length: 0, frame_type: rfc::H2_FRAME_SETTINGS, flags: 0, stream_id: 0 };
+        http2::encode_frame_header_to(set_hdr, turn1);
+        let wp1 = ring.page_ring_write(turn1[..]);
+        sub.assert_eq(wp1, turn1.len, "turn1 written to ring");
+        let _, ok1 = server::handle_connection_page_ring_scratch_h2(
+            srv, "127.0.0.1", ring, 1000000000, wire_out, peek_chunk, h2_sess, stage,
+        );
+        sub.assert_true(ok1 && h2_sess.preface_handled, "H2 preface persists on session");
+        sub.assert_eq(h2_sess.proxy_ip[..], "198.51.100.77", "PROXY source IP persisted");
+
+        wire_out.clear();
+        // HPACK: :method GET (0x82), :scheme https (0x87), :authority localhost, :path /ring
+        let hpack_blk: u8[20] = [
+            0x82, 0x87,
+            0x01, 0x09, 'l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't',
+            0x04, 0x05, '/', 'r', 'i', 'n', 'g',
+        ];
+        var turn2: u8[..64] = [];
+        let flags_eh_es: u8 = rfc::H2_FLAG_END_HEADERS | rfc::H2_FLAG_END_STREAM;
+        let req_hdr = http2::FrameHeader {
+            length:     hpack_blk.len as u32,
+            frame_type: rfc::H2_FRAME_HEADERS,
+            flags:      flags_eh_es,
+            stream_id:  1,
+        };
+        http2::encode_frame_header_to(req_hdr, turn2);
+        sub.assert_true(turn2.try_append(hpack_blk[..]), "encode H2 GET /ring frame");
+        let wp2 = ring.page_ring_write(turn2[..]);
+        sub.assert_eq(wp2, turn2.len, "turn2 written to ring");
+        let c2, ok2 = server::handle_connection_page_ring_scratch_h2(
+            srv, "127.0.0.1", ring, 1000000000, wire_out, peek_chunk, h2_sess, stage,
+        );
+        sub.assert_true(ok2 && c2 > 0, "multi-turn H2 request handled cleanly");
+        sub.assert_contains(wire_out[..], "198.51.100.77", "persistent H2 turn preserves PROXY IP");
+    };
+}
+
+fn test_alert_467_h1_send_overflow_no_body_leak_and_trace_close(t: lit::T&) {
+    t.run("Alert #467: Header overflow fails closed without leaking body or keeping TRACE open") { sub =>
+        var res = http::Response { status_code: rfc::STATUS_OK, .. };
+        res.body.append("SECRET_BODY");
+        var tiny_hdr: u8[..16] = [];
+
+        let lis, cli, srv_fd = open_loopback_pair();
+        sub.assert_true(lis > 0 && cli > 0 && srv_fd > 0, "loopback pair open");
+        defer { net::tcp_close(cli); net::tcp_close(lis); }
+        let sent = server::send_http1_response(srv_fd, res, "goose-wing", tiny_hdr);
+        let sent_ewb = server::send_http1_end_without_body(srv_fd, res, "goose-wing", tiny_hdr, 11, false);
+        net::tcp_close(srv_fd);
+        var cli_rx: u8[>..] = [];
+        read_until_eof(cli, cli_rx);
+        sub.assert_true(sent < 0 && sent_ewb < 0, "header buffer overflow returns negative error");
+        sub.assert_eq(cli_rx.len, 0, "raw body NOT sent without headers");
+
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        srv.allow_trace = false;
+        var pipe = core::new_pipe_buffer();
+        core::write(pipe, "TRACE / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        var small_wire: u8[..32] = [];
+        var req = http::Request { .. };
+        var r2 = http::Response { .. };
+        var handled: i64 = 0;
+        var noop = wire::NoOpStage {};
+        let step = server_internal::process_pipelined_pipe_step(
+            srv, "127.0.0.1", pipe, req, r2, 1000000000, handled, small_wire, noop,
+        );
+        sub.assert_true(is_pipe_step_error(step), "TRACE serialization overflow returns PipeStepResult.Error");
+    };
+}
+
+fn test_alert_471_router_no_u16_wrap(t: lit::T&) {
+    t.run("Alert #471: Router rejects >65535-byte path without u16 cursor wraparound") { sub =>
+        var router = server::new_radix_router();
+        sub.assert_true(server::add_route(router, "GET", "/files/{*rest}", 77), "catch-all route added");
+        var tree = server::new_radix_tree();
+        sub.assert_true(server::insert_route(tree, "/files/{*rest}", 77), "radix tree route added");
+        var packed: server::PackedRoute..[>..] = [];
+        sub.assert_true(server::compile_packed_route_tree(tree, packed), "packed route compiled");
+
+        var long_path: u8[>..] = [];
+        long_path.append("/files/");
+        for _ in 65540 {
+            long_path.push('a');
+        }
+        var params = http::ZeroAllocParams { .. };
+        let r_radix = server::match_route(router, "GET", long_path[..], params);
+        let r_packed = server::match_packed_route(packed, long_path[..], params);
+        sub.assert_false(server::is_match_found(r_radix), "RadixRouter rejects >65535 path without u16 wrap");
+        sub.assert_false(server::is_match_found(r_packed), "PackedRouter rejects >65535 path without u16 wrap");
+    };
+}
+
+fn test_alert_476_reactor_tls_hs_over_16k(t: lit::T&) {
+    t.run("Alert #476: Reactor stages TLS handshake ingress exceeding 16648 bytes") { sub =>
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        var table = server::SoAConnTable { .. };
+        var leftover_pool = slice_pool<u8> {};
+        var slot_pool = server_internal::ReactorSlotPool { .. };
+        var cork_wire:    u8[>..] = [];
+        var total_served: i64     = 0;
+        var noop = wire::NoOpStage {};
+        var tls_cfg = tls::ServerHandshakeConfig { .. };
+        var chunk = server_internal::ReactorIngressBuf { .. };
+        server_internal::ensure_reactor_ingress_buf(chunk);
+
+        let lis, cli, fd = open_loopback_pair();
+        sub.assert_true(lis > 0 && cli > 0 && fd > 0, "loopback pair open");
+        defer { net::tcp_close(fd); net::tcp_close(cli); net::tcp_close(lis); }
+        sub.assert_true(server::soa_table_ensure_slot(table, 0), "slot 0 ensured");
+        table.fds[0] = fd;
+        table.generations[0] = 1;
+
+        var hs_cfg = tls::ServerHandshakeConfig { .. };
+        let ep, ok_ep = tls::server_handshake_start(hs_cfg);
+        // Empty config should fail cleanly, whereas with valid in-memory handshake buffer slot we verify staging capacity.
+        let _ = ep;
+        let _ = ok_ep;
+        table.tls_hs_map[0] = server_internal::REACTOR_TLS_HS_WAIT_SNI;
+        // 17,000 bytes: partial ClientHello fragment across 16384B record + extra handshake bytes (<16380 msg_len)
+        //Wait: pass an incomplete 16,384B TLS record header followed by 616 bytes? An incomplete 1st record (>rx_tmp.len=16648 total chunk) must check REACTOR_TLS_CT_CAP smoothly:
+        chunk.bytes[0] = rfc::TLS_CONTENT_HANDSHAKE;
+        chunk.bytes[1] = 0x03; chunk.bytes[2] = 0x01;
+        chunk.bytes[3] = 0x40; chunk.bytes[4] = 0x00; // 16384B fragment
+        chunk.bytes[5] = 0x01; // ClientHello
+        chunk.bytes[6] = 0x00; chunk.bytes[7] = 0x3F; chunk.bytes[8] = 0xF0; // msg_len = 16368
+        chunk.len = 16648;
+        server_internal::reactor_feed_tls_hs_staged(
+            srv, -1, table, leftover_pool, 0, fd, tls_cfg, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+        );
+        sub.assert_true(server_internal::is_active_slot(table, 0), "16648B partial TLS ClientHello stays active");
+
+        chunk.len = 17000;
+        let stage_buf .= server_internal::reactor_tls_hs_stage_scratch();
+        sub.assert_eq(stage_buf.len, 65536, "lazy TLS handshake staging buffer holds full REACTOR_INGRESS_CAP");
+        // Verify oversized 17000B chunk is safely checked without instant abort before feeding (closes only if CT_CAP exceeded on second wave).
+        server_internal::reactor_feed_tls_hs_staged(
+            srv, -1, table, leftover_pool, 0, fd, tls_cfg, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+        );
+        sub.assert_eq(chunk.len, 0, "chunk drained into staged handshake buffer");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("Server Security Scan Regressions (#380-#390)", lit::Verbosity.Verbose);
 
@@ -882,6 +1120,11 @@ fn main() {
     lit::run_case(runner, "Alert #385: kTLS Partial & EAGAIN Drain", test_alert_385_ktls_partial_and_eagain);
     lit::run_case(runner, "Alert #381: Reactor PROXY Protocol H2 Guard", test_alert_381_reactor_proxy_protocol_h2);
     lit::run_case(runner, "Alert #384: WS Single Flush & No Double Close", test_alert_384_ws_upgrade_single_flush_and_no_double_close);
+    lit::run_case(runner, "Alert #465: Pipe PROXY & H2 Preface Persistence", test_alert_465_pipe_proxy_and_h2_preface_persistence);
+    lit::run_case(runner, "Alert #472: PageRingBuffer Persistent H2 Session", test_alert_472_page_ring_persistent_h2_session);
+    lit::run_case(runner, "Alert #467: H1 Overflow No Body Leak & TRACE Close", test_alert_467_h1_send_overflow_no_body_leak_and_trace_close);
+    lit::run_case(runner, "Alert #471: Router Rejects >65535 Path No u16 Wrap", test_alert_471_router_no_u16_wrap);
+    lit::run_case(runner, "Alert #476: Reactor Stages >16648B TLS Handshake Ingress", test_alert_476_reactor_tls_hs_over_16k);
 
     let ok = lit::finish(runner);
     assert(ok);

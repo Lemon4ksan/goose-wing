@@ -109,15 +109,17 @@ inline fn try_reject_disallowed_trace<B>(
     server:   server::HttpServer&,
     method:   const u8[:],
     wire_out: B&,
-) -> bool {
-    guard !server.allow_trace && method == "TRACE" else { return false; }
+) -> bool, bool {
+    guard !server.allow_trace && method == "TRACE" else { return false, true; }
     var err_resp = http::Response { status_code: rfc::STATUS_METHOD_NOT_ALLOWED, .. };
     http::set_header(err_resp, "Connection", "close");
-    server::serialize_http1_response(
+    let ok_ser = try_serialize_http1_response(
         err_resp, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
     );
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-    return true;
+    if ok_ser {
+        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    }
+    return true, ok_ser;
 }
 
 inline fn emit_h1_parse_status_error<B>(
@@ -295,6 +297,21 @@ fn try_prepare_single_h1_wire_turn(
 
 // Runs `WsUpgradeAuth` on `<Stage>` prior to emitting `101 Switching Protocols`.
 // Serializes the stage's rejection response (`401`/`403`/etc.) and returns `false` if denied.
+inline fn serialize_ws_auth_denied<B>(
+    server:   server::HttpServer&,
+    res:      http::Response&,
+    wire_out: B&,
+) -> bool {
+    res.set_header("Connection", "close");
+    let ok_ser = try_serialize_http1_response(
+        res, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
+    );
+    if ok_ser {
+        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    }
+    return ok_ser;
+}
+
 fn authorize_ws_upgrade_stage<Stage, B>(
     server:   server::HttpServer&,
     req:      const http::Request&,
@@ -303,7 +320,7 @@ fn authorize_ws_upgrade_stage<Stage, B>(
     res:      http::Response&,
     wire_out: B&,
     stage:    Stage&,
-) -> bool {
+) -> bool, bool {
     // CSWSH protection: validate Origin against configured CORS/Origin allowlist before 101.
     let enforce_origin = server.pipeline.cors_policy.allowed_origins.len > 0 ||
         server.pipeline.cors_policy.reject_non_matching_origin;
@@ -312,15 +329,10 @@ fn authorize_ws_upgrade_stage<Stage, B>(
         if !security::is_origin_allowed(server.pipeline.cors_policy, origin_hdr) {
             reset_server_response_fast(res);
             res.status_code = rfc::STATUS_FORBIDDEN;
-            res.set_header("Connection", "close");
-            server::serialize_http1_response(
-                res, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
-            );
-            server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-            return false;
+            return false, serialize_ws_auth_denied(server, res, wire_out);
         }
     }
-    if is_noop_server_stage(stage) { return true; }
+    if is_noop_server_stage(stage) { return true, true; }
     reset_server_response_fast(res);
     var sctx = server::ServerStageCtx { handler_id: ws_idx, now_ns: now_ns, .. };
     let verdict = server::on_server_stage(
@@ -338,13 +350,9 @@ fn authorize_ws_upgrade_stage<Stage, B>(
         },
     };
     if !allowed {
-        res.set_header("Connection", "close");
-        server::serialize_http1_response(
-            res, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
-        );
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+        return false, serialize_ws_auth_denied(server, res, wire_out);
     }
-    return allowed;
+    return true, true;
 }
 
 // Rejects malformed WebSocket upgrade requests on registered WS routes with 426 or 400 (RFC 6455 §4.2.1/§4.4).
@@ -352,28 +360,31 @@ fn try_reject_invalid_ws_upgrade<B>(
     server:   server::HttpServer&,
     req:      const http::Request&,
     wire_out: B&,
-) -> bool {
+) -> bool, bool {
     guard server.ws_route_count > 0 && server::find_ws_route(server, req.url[..]) >= 0 else {
-        return false;
+        return false, true;
     }
     let fail_code = realtime::classify_ws_upgrade_failure(req);
-    guard fail_code != 0 else { return false; }
+    guard fail_code != 0 else { return false, true; }
     var rej = http::Response { status_code: fail_code, .. };
     if fail_code == rfc::STATUS_UPGRADE_REQUIRED {
         rej.set_header("Sec-WebSocket-Version", rfc::WS_RFC6455_VERSION);
     }
     rej.set_header("Connection", "close");
-    server::serialize_http1_response(
+    let ok_ser = try_serialize_http1_response(
         rej, server.server_name[..], wire_out, 0, resolve_server_header_policy(server),
     );
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-    return true;
+    if ok_ser {
+        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    }
+    return true, ok_ser;
 }
 
 enum WsUpgradeAttempt {
     None,
     Upgraded,
     Rejected,
+    Overflow,
 }
 
 fn try_dispatch_h1_ws_upgrade<Stage, B>(
@@ -390,15 +401,16 @@ fn try_dispatch_h1_ws_upgrade<Stage, B>(
     guard realtime::is_websocket_upgrade_request(req) else { return WsUpgradeAttempt.None; }
     let ws_idx = server::find_ws_route(server, req.url[..]);
     guard ws_idx >= 0 && ws_idx < server.ws_routes.len else { return WsUpgradeAttempt.None; }
-    if !authorize_ws_upgrade_stage(server, req, ws_idx, now_ns, res, wire_out, stage) {
-        return WsUpgradeAttempt.Rejected;
+    let allowed, ok_auth = authorize_ws_upgrade_stage(server, req, ws_idx, now_ns, res, wire_out, stage);
+    if !allowed {
+        return if ok_auth { WsUpgradeAttempt.Rejected } else { WsUpgradeAttempt.Overflow };
     }
     let routes = server.ws_routes[..];
     guard ws_idx < routes.len else { return WsUpgradeAttempt.None; }
     return if server::complete_ws_upgrade(server, req, routes[ws_idx], wire_out) {
         WsUpgradeAttempt.Upgraded
     } else {
-        WsUpgradeAttempt.None
+        WsUpgradeAttempt.Overflow
     };
 }
 
@@ -411,14 +423,16 @@ fn dispatch_h1_wire_turn_body<Stage, B>(
     wire_out:     B&,
     stage:        Stage&,
 ) -> server::PipelineOutcome, bool {
-    if try_reject_disallowed_trace(server, req.method[..], wire_out) {
+    let is_tr, _ = try_reject_disallowed_trace(server, req.method[..], wire_out);
+    if is_tr {
         return server::PipelineOutcome.MethodNotAllowed, false;
     }
     let ws_res = try_dispatch_h1_ws_upgrade(server, req, now_ns, res, wire_out, stage);
     if ws_res != WsUpgradeAttempt.None {
         return server::PipelineOutcome.Handled, ws_res == WsUpgradeAttempt.Upgraded;
     }
-    if try_reject_invalid_ws_upgrade(server, req, wire_out) {
+    let rej_ws, _ = try_reject_invalid_ws_upgrade(server, req, wire_out);
+    if rej_ws {
         return server::PipelineOutcome.Handled, false;
     }
     if server.trust_proxy_headers {
@@ -434,15 +448,17 @@ fn dispatch_h1_wire_turn_body<Stage, B>(
     };
     check_and_apply_connection_close(req, res);
     apply_shutdown_connection_close(server, res);
-    server::serialize_http1_response(
+    let ok_ser = try_serialize_http1_response(
         res,
         server.server_name[..],
         wire_out,
         nanos_to_http_date_sec(now_ns),
         resolve_server_header_policy(server),
     );
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-    return outcome, true;
+    if ok_ser {
+        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    }
+    return outcome, ok_ser;
 }
 
 fn finish_single_h1_wire_turn<Stage, B>(
@@ -617,8 +633,8 @@ fn try_handle_pipelined_websocket_with_stage<Stage, B>(
     res:      http::Response&,
     wire_out: B&,
     stage:    Stage&,
-) -> bool {
-    return try_dispatch_h1_ws_upgrade(server, req, now_ns, res, wire_out, stage) != WsUpgradeAttempt.None;
+) -> WsUpgradeAttempt {
+    return try_dispatch_h1_ws_upgrade(server, req, now_ns, res, wire_out, stage);
 }
 
 inline fn reset_server_response_fast(res: http::Response&) {
@@ -643,8 +659,9 @@ fn dispatch_pipelined_request<Stage, B>(
     if sni_mismatch {
         return true, sni_ok;
     }
-    if try_reject_disallowed_trace(server, req.method[..], wire_out) {
-        return true, true;
+    let is_tr, ok_tr = try_reject_disallowed_trace(server, req.method[..], wire_out);
+    if is_tr {
+        return true, ok_tr;
     }
     reset_server_response_fast(res);
     var future = server_internal::new_inline_handler_future(0);
@@ -706,6 +723,26 @@ fn serialize_overflow_error_if_empty<B>(server: const server::HttpServer&, wire_
     );
 }
 
+inline fn finish_pipe_ws_attempt<B>(
+    server:        const server::HttpServer&,
+    pipe:          core::PipeBuffer&,
+    consumed:      i64,
+    ws_att:        WsUpgradeAttempt,
+    total_handled: i64&,
+    wire_out:      B&,
+) -> PipeStepResult {
+    pipe.advance_to(consumed, consumed);
+    pipe.advance_to(pipe.readable_len(), pipe.readable_len());
+    if ws_att == WsUpgradeAttempt.Overflow {
+        if total_handled == 0 {
+            serialize_overflow_error_if_empty(server, wire_out);
+        }
+        return PipeStepResult.Error;
+    }
+    total_handled = core::add_sat_i64(total_handled, 1);
+    return PipeStepResult.Stop;
+}
+
 fn process_pipelined_pipe_step<Stage, B>(
     server:        server::HttpServer&,
     client_ip:     const u8[:],
@@ -742,11 +779,9 @@ fn process_pipelined_pipe_step<Stage, B>(
         return PipeStepResult.Stop;
     }
 
-    if try_handle_pipelined_websocket_with_stage(server, req, now_ns, res, wire_out, stage) {
-        total_handled = core::add_sat_i64(total_handled, 1);
-        pipe.advance_to(consumed, consumed);
-        pipe.advance_to(pipe.readable_len(), pipe.readable_len());
-        return PipeStepResult.Stop;
+    let ws_att = try_handle_pipelined_websocket_with_stage(server, req, now_ns, res, wire_out, stage);
+    if ws_att != WsUpgradeAttempt.None {
+        return finish_pipe_ws_attempt(server, pipe, consumed, ws_att, total_handled, wire_out);
     }
 
     let wants_close, ok_ser = dispatch_pipelined_request(

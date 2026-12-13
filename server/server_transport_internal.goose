@@ -454,7 +454,8 @@ fn serve_http1_upgraded_ws<Stage, InBuf, FragBuf, OutBuf>(
     guard r_idx >= 0 && r_idx < server.ws_routes.len else { return false; }
     var ws_res = http::Response { .. };
     out_wire.clear();
-    if !authorize_ws_upgrade_stage(server, req, r_idx, 0, ws_res, out_wire, stage) {
+    let ws_allowed, _ = authorize_ws_upgrade_stage(server, req, r_idx, 0, ws_res, out_wire, stage);
+    if !ws_allowed {
         flush_http1_cork_buf(conn_fd, out_wire);
         in_buf.compact_wire_buffer(consumed);
         return true;
@@ -607,7 +608,8 @@ fn process_ready_http1_connection_buf<Stage, InBuf, FragBuf, OutBuf>(
         flush_http1_cork_buf(conn_fd, out_wire);
         return false;
     }
-    if try_reject_disallowed_trace(server, req.method[..], out_wire) {
+    let is_tr, _ = try_reject_disallowed_trace(server, req.method[..], out_wire);
+    if is_tr {
         flush_http1_cork_buf(conn_fd, out_wire);
         return false;
     }
@@ -617,7 +619,8 @@ fn process_ready_http1_connection_buf<Stage, InBuf, FragBuf, OutBuf>(
             return false;
         }
     }
-    if try_reject_invalid_ws_upgrade(server, req, out_wire) {
+    let rej_ws, _ = try_reject_invalid_ws_upgrade(server, req, out_wire);
+    if rej_ws {
         flush_http1_cork_buf(conn_fd, out_wire);
         return false;
     }
@@ -740,37 +743,55 @@ fn finish_wire_tcp_step(conn: i64, wire_out: u8[>..]&, ok: bool) -> bool {
 fn step_page_ring_conn<Stage>(
     server:     server::HttpServer&,
     conn:       i64,
-    peer_ip:    u8[..64]&,
-    proxy_done: bool&,
+    peer_ip:    const u8[:],
     ring:       core::PageRingBuffer&,
     wire_out:   u8[>..]&,
     peek_chunk: ReactorIngressBuf&,
+    h2_idx:     i64,
     stage:      Stage&,
 ) -> bool {
     let recv_ms = resolve_server_recv_timeout_ms(server, ring.count > 0);
     let recvd = ring.page_ring_recv(conn, 65536, recv_ms);
     guard recvd > 0 else { return false; }
+    guard h2_idx >= 0 && h2_idx < server::g_default_reactor.h2_sessions.len else { return false; }
     let now_ns = core::monotonic_now().as_nanos();
     wire_out.clear();
-    var ok_handle = true;
-    if !proxy_done {
-        let _, ok_first = server::handle_connection_page_ring_scratch(
-            server, peer_ip[..], ring, now_ns, wire_out, peek_chunk, stage,
-        );
-        ok_handle = ok_first;
-        proxy_done = true;
-    } else if ring.count > 0 {
-        ensure_reactor_ingress_buf(peek_chunk);
-        peek_chunk.len = 0;
-        let peek_n = ring.page_ring_peek(peek_chunk.bytes[..]);
-        if peek_n > 0 && peek_n <= peek_chunk.bytes.len {
-            let _, ok_next = server::dispatch_page_ring_stripped(
-                server, peer_ip[..], ring, peek_chunk.bytes[..peek_n], now_ns, wire_out, stage,
-            );
-            ok_handle = ok_next;
+    let _, ok_handle = server::handle_connection_page_ring_scratch_h2(
+        server, peer_ip, ring, now_ns, wire_out, peek_chunk,
+        server::g_default_reactor.h2_sessions[h2_idx], stage,
+    );
+    return finish_wire_tcp_step(conn, wire_out, ok_handle);
+}
+
+fn drive_page_ring_conn<Stage>(
+    server:     server::HttpServer&,
+    conn:       i64,
+    ring:       core::PageRingBuffer&,
+    wire_out:   u8[>..]&,
+    peek_chunk: ReactorIngressBuf&,
+    peer_ip:    u8[..64]&,
+    stage:      Stage&,
+) {
+    configure_accepted_tcp_conn(conn, server);
+    defer net::tcp_close(conn);
+
+    ring.page_ring_clear();
+    wire_out.clear();
+    net::tcp_get_peer_ip(conn, peer_ip);
+    let h2_idx = server::alloc_temp_h2_session(
+        server.pipeline,
+        server.server_name[..],
+        core::monotonic_now().as_nanos(),
+        server.max_h2_concurrent_streams,
+    );
+    guard h2_idx >= 0 && h2_idx < server::REACTOR_MAX_H2_SESSIONS else { return; }
+    defer server::free_reactor_h2_session(h2_idx as i16, server.pipeline);
+
+    while !server::should_stop(server) {
+        if !step_page_ring_conn(server, conn, peer_ip[..], ring, wire_out, peek_chunk, h2_idx, stage) {
+            break;
         }
     }
-    return finish_wire_tcp_step(conn, wire_out, ok_handle);
 }
 
 // Executes a live TCP accept and dispatch loop using hardware page-mirrored ring buffer (PageRingBuffer) and `<Stage>`.
@@ -792,20 +813,8 @@ fn serve_page_ring_loop<Stage>(
         if conn <= 0 {
             continue;
         }
-        configure_accepted_tcp_conn(conn, server);
-        defer net::tcp_close(conn);
-
-        ring.page_ring_clear();
-        wire_out.clear();
-        net::tcp_get_peer_ip(conn, peer_ip);
-        var proxy_done = !server.accept_proxy_protocol;
-
-        while !server::should_stop(server) {
-            if !step_page_ring_conn(server, conn, peer_ip, proxy_done, ring, wire_out, peek_chunk, stage) {
-                break;
-            }
-        }
-        total_served += 1;
+        drive_page_ring_conn(server, conn, ring, wire_out, peek_chunk, peer_ip, stage);
+        total_served = core::add_sat_i64(total_served, 1);
     }
     server.is_running = false;
 
@@ -993,38 +1002,31 @@ fn handle_page_ring_h2_preface<Stage, B>(
     peek_slice: const u8[:],
     now_ns:     u64,
     wire_out:   B&,
+    h2_sess:    H2ServerSession&,
     out_done:   bool&,
     out_ok:     bool&,
     stage:      Stage&,
 ) -> i64 {
-    if server::is_partial_h2_client_preface(peek_slice) {
-        out_done = true;
-        out_ok = true;
-        return 0;
-    }
-    guard server::is_h2_client_preface(peek_slice) else {
-        out_done = false;
-        out_ok = true;
-        return 0;
-    }
-    let h2_idx = server::alloc_temp_h2_session(
-        server.pipeline, server.server_name[..], now_ns, server.max_h2_concurrent_streams,
-    );
-    let sessions = server::g_default_reactor.h2_sessions[..];
-    guard h2_idx >= 0 && h2_idx < sessions.len else {
-        out_done = true;
-        out_ok = false;
-        ring.page_ring_clear();
-        return 0;
-    }
-    let h2_sess .= sessions[h2_idx];
-    defer server::free_reactor_h2_session(h2_idx as i16, server.pipeline);
-    let pref_len, pref_ok = prepare_h2_server_preface(h2_sess, server, peek_slice, wire_out);
-    guard pref_ok && pref_len >= 0 && pref_len <= peek_slice.len else {
-        out_done = true;
-        out_ok = false;
-        ring.page_ring_clear();
-        return 0;
+    var pref_len: i64 = 0;
+    if !h2_sess.preface_handled {
+        if server::is_partial_h2_client_preface(peek_slice) {
+            out_done = true;
+            out_ok = true;
+            return 0;
+        }
+        guard server::is_h2_client_preface(peek_slice) else {
+            out_done = false;
+            out_ok = true;
+            return 0;
+        }
+        let plen, pref_ok = prepare_h2_server_preface(h2_sess, server, peek_slice, wire_out);
+        guard pref_ok && plen >= 0 && plen <= peek_slice.len else {
+            out_done = true;
+            out_ok = false;
+            ring.page_ring_clear();
+            return 0;
+        }
+        pref_len = plen;
     }
     let consumed_body, ok_h2 = server_internal::handle_h2_server_ingress(
         h2_sess,
@@ -1040,7 +1042,9 @@ fn handle_page_ring_h2_preface<Stage, B>(
     out_done = true;
     out_ok = ok_h2;
     if ok_h2 {
-        ring.page_ring_discard(consumed_h2);
+        if consumed_h2 > 0 {
+            ring.page_ring_discard(consumed_h2);
+        }
         server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
         return 1;
     }
