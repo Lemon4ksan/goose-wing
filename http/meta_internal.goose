@@ -95,6 +95,7 @@ fn is_valid_node_port(port: const u8[:]) -> bool {
 
 fn is_valid_ipv4_octet(oct: const u8[:]) -> bool {
     guard oct.len >= 1 && oct.len <= 3 else { return false; }
+    guard oct.len == 1 || oct[0] != '0' else { return false; }
     for b in oct {
         guard core::is_ascii_digit(b) else { return false; }
     }
@@ -116,7 +117,8 @@ fn is_valid_ipv6_nodename(inner: const u8[:]) -> bool {
     for b in inner {
         guard core::is_ascii_hexdigit(b) || b == ':' || b == '.' else { return false; }
     }
-    return true;
+    let _, ok = core::parse_ipv6_octets(inner);
+    return ok;
 }
 
 // Validates an RFC 7239 Section 6 node (`nodename [ ":" node-port ]`).

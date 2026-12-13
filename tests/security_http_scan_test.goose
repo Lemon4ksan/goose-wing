@@ -23,8 +23,23 @@ import json;
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
 namespace core = wing_core;
+namespace dto = wing_dto;
 namespace http = wing_http;
 namespace http_internal = wing_http_internal;
+
+struct ScanInnerSecret {
+    token: core::Secret<u8[..32]> = core::Secret<u8[..32]> { .. },
+}
+
+fn wing_http::zeroize_if_secret(v: ScanInnerSecret&) {
+    http::zeroize_struct_secrets(v);
+}
+
+struct ScanNestedSecretDto {
+    inner: ScanInnerSecret                       = ScanInnerSecret { .. },
+    req_k: dto::NonEmpty<core::Secret<u8[..32]>> = dto::NonEmpty<core::Secret<u8[..32]>> { .. },
+    keys:  core::Secret<u8[..32]>[>..]           = [],
+}
 
 struct ScanJsonDto {
     name:      u8[..32] = [],
@@ -856,6 +871,134 @@ fn test_alert_446_multipart_range_content_type_crlf(t: lit::T&) {
     };
 }
 
+fn test_alert_447_nested_secret_zeroize_and_rollback(t: lit::T&) {
+    t.run("Alert #447: nested structs/arrays zeroized recursively") { sub =>
+        var obj = ScanNestedSecretDto { .. };
+        let _ = obj.inner.token.val.try_set("nested-sec");
+        obj.keys.push(core::Secret<u8[..32]> { val: "arr-sec-0" });
+        obj.keys.push(core::Secret<u8[..32]> { val: "arr-sec-1" });
+        let _ = obj.req_k.val.val.try_set("nonempty-sec");
+
+        http::zeroize_struct_secrets(obj);
+        sub.assert_eq(obj.inner.token.val.len, 0, "nested struct secret zeroized");
+        sub.assert_eq(obj.keys[0].val.len, 0, "growable array secret 0 zeroized");
+        sub.assert_eq(obj.keys[1].val.len, 0, "growable array secret 1 zeroized");
+        sub.assert_eq(obj.req_k.val.val.len, 0, "dto::NonEmpty secret zeroized");
+
+        var bounded_arr: core::Secret<u8[..32]>[..2] = [
+            core::Secret<u8[..32]> { val: "b-sec-0" },
+            core::Secret<u8[..32]> { val: "b-sec-1" },
+        ];
+        http::zeroize_array_secrets(bounded_arr);
+        sub.assert_eq(bounded_arr[0].val.len, 0, "zeroize_array_secrets clears element 0");
+        sub.assert_eq(bounded_arr[1].val.len, 0, "zeroize_array_secrets clears element 1");
+    };
+}
+
+fn test_alert_448_signature_attach_overflow_fails_closed(t: lit::T&) {
+    t.run("Alert #448: attach_request/response_signature_headers fail closed on overflow") { sub =>
+        var params = http::SignatureParams { .. };
+        let _ = params.key_id.try_set("k1");
+        let _ = params.components.try_push("@method");
+
+        var req = http::new_request("GET", "/sig");
+        var filler: u8[..128] = [];
+        for _ in 120 {
+            filler.push('a');
+        }
+        for i in 62 {
+            var hname: u8[..24] = [];
+            hname.append("x-fill-");
+            i.format_i64_dec(hname);
+            sub.assert_true(req.headers.append_header(hname[..], filler[..]), "fill req headers");
+        }
+        sub.assert_false(
+            http_internal::attach_request_signature_headers(req, params, "AAAA"),
+            "request signature attachment fails closed near HeaderMap ceiling",
+        );
+        sub.assert_false(
+            http::has_header(req, "Signature-Input"),
+            "Signature-Input rolled back on request overflow",
+        );
+
+        var res = http::Response { status_code: 200, .. };
+        for i in 62 {
+            var hname: u8[..24] = [];
+            hname.append("x-rfill-");
+            i.format_i64_dec(hname);
+            sub.assert_true(res.headers.append_header(hname[..], filler[..]), "fill res headers");
+        }
+        sub.assert_false(
+            http_internal::attach_response_signature_headers(res, params, "AAAA"),
+            "response signature attachment fails closed near HeaderMap ceiling",
+        );
+        sub.assert_false(
+            http::has_header(res, "Signature-Input"),
+            "Signature-Input rolled back on response overflow",
+        );
+    };
+}
+
+fn test_alert_449_nvs_percent_decoded_params(t: lit::T&) {
+    t.run("Alert #449: No-Vary-Search percent-decodes except and params keys") { sub =>
+        let nvs = http::parse_no_vary_search("params, except=(\"user%5Fid\")");
+        sub.assert_true(nvs.is_valid, "NVS parses with percent-encoded except item");
+        sub.assert_false(
+            http::are_urls_nvs_equivalent("/p?user_id=1", "/p?user_id=2", nvs),
+            "decoded key user_id matches except=user%5Fid and prevents cache collision",
+        );
+        sub.assert_true(
+            http::are_urls_nvs_equivalent("/p?user_id=1&utm=a", "/p?user_id=1&utm=b", nvs),
+            "other params remain ignored",
+        );
+    };
+}
+
+fn test_alert_450_sfv_roundtrip_and_unescape(t: lit::T&) {
+    t.run("Alert #450: SFV serialize does not double-escape and sf_dict_get_string unescapes") { sub =>
+        var dict: http::SfDictEntry[..16] = [];
+        sub.assert_true(http::parse_sf_dict("k=\"a\\\"b\\\\c\"", dict), "parse escaped SFV dict string");
+        var ser: u8[..64] = [];
+        sub.assert_true(http::sf_serialize_item(dict[0].item, ser), "serialize parsed SFV string");
+        sub.assert_bytes_eq(ser[..], "\"a\\\"b\\\\c\"", "serialized wire string is not double-escaped");
+
+        sub.assert_bytes_eq(
+            http::sf_dict_get_token("k=\"a\\\"b\\\\c\"", "k"),
+            "",
+            "sf_dict_get_token refuses raw backslash escapes",
+        );
+        sub.assert_bytes_eq(
+            http::sf_dict_get_token("mode=\"fast\"", "mode"),
+            "fast",
+            "sf_dict_get_token keeps plain strings",
+        );
+        var unescaped: u8[..64] = [];
+        sub.assert_true(
+            http::sf_dict_get_string("k=\"a\\\"b\\\\c\"", "k", unescaped),
+            "sf_dict_get_string unescapes escaped string",
+        );
+        sub.assert_bytes_eq(unescaped[..], "a\"b\\c", "unescaped SFV value matches");
+    };
+}
+
+fn test_alert_451_forwarded_ipv4_leading_zero_and_ipv6(t: lit::T&) {
+    t.run("Alert #451: Forwarded rejects leading-zero IPv4 octets and malformed IPv6") { sub =>
+        var els: http::ForwardedElement[..8] = [];
+        sub.assert_lt(http::parse_forwarded_header("for=0177.0.0.1", els), 0, "leading-zero IPv4 octet rejected");
+        sub.assert_lt(http::parse_forwarded_header("for=\"[:::]\"", els), 0, "triple-colon IPv6 rejected");
+        sub.assert_lt(
+            http::parse_forwarded_header("for=\"[1:2:3:4:5:6:7:8:9]\"", els),
+            0,
+            "9-group IPv6 rejected",
+        );
+        sub.assert_gt(
+            http::parse_forwarded_header("for=192.0.2.1;by=\"[2001:db8::1]\"", els),
+            0,
+            "valid IPv4 and bracketed IPv6 accepted",
+        );
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("HTTP Security Scan Alerts (#345-#355, #437+)", lit::Verbosity.Verbose);
     lit::run_case(runner, "Alert #345: Header removal integrity", test_alert_345_header_removal_integrity);
@@ -879,6 +1022,11 @@ fn main() {
     lit::run_case(runner, "Alert #442: BHTTP decode authority & 204/304 body", test_alert_442_bhttp_decode_empty_auth_and_204_body);
     lit::run_case(runner, "Alert #445: Dict lookup origin/TTL & match-dest", test_alert_445_dict_lookup_origin_ttl_and_match_dest);
     lit::run_case(runner, "Alert #446: Multipart range Content-Type CRLF", test_alert_446_multipart_range_content_type_crlf);
+    lit::run_case(runner, "Alert #447: Nested secret zeroize & rollback", test_alert_447_nested_secret_zeroize_and_rollback);
+    lit::run_case(runner, "Alert #448: Signature header overflow fail-closed", test_alert_448_signature_attach_overflow_fails_closed);
+    lit::run_case(runner, "Alert #449: NVS percent-decoded params & except", test_alert_449_nvs_percent_decoded_params);
+    lit::run_case(runner, "Alert #450: SFV double-escape & dict get_string", test_alert_450_sfv_roundtrip_and_unescape);
+    lit::run_case(runner, "Alert #451: Forwarded leading-zero IPv4 & IPv6", test_alert_451_forwarded_ipv4_leading_zero_and_ipv6);
     let ok = lit::finish(runner);
     assert(ok);
 }

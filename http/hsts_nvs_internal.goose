@@ -454,8 +454,10 @@ inline fn append_nvs_string_item(
         all_strings = false;
         return;
     }
-    var name: u8[..64] = [];
-    if !name.try_set(bare.text[..]) || !out_strings.try_push(name) {
+    var decoded: u8[..128] = [];
+    var name:    u8[..64]  = [];
+    if !decode_nvs_query_key(bare.text[..], decoded) || !name.try_set(decoded[..]) ||
+        !out_strings.try_push(name) {
         all_strings = false;
     }
 }

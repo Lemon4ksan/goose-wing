@@ -419,8 +419,9 @@ fn bearer_token(req: const Request&) -> const u8[:] {
 //   req.body = "{\"id\":42}"
 //   returns: err.code = 0, out.id = 42
 fn decode_json_body<T>(req: const Request&, out: T&) -> Error {
-    let saved = copy(out);
+    var saved = copy(out);
     var committed = false;
+    defer zeroize_struct_secrets(saved);
     defer if !committed { out = copy(saved); };
     guard req.body.len > 0 else {
         return make_error(rfc::STATUS_BAD_REQUEST, "json_decode", "empty request body");

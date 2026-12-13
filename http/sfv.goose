@@ -37,12 +37,13 @@ struct SfItemParam {
 }
 
 struct SfItem {
-    kind:     SfType           = SfType.Token,
-    int_val:  i64              = 0,
-    dec_val:  f64              = 0.0,
-    str_val:  const u8[:]      = "",
-    bool_val: bool             = false,
-    params:   SfItemParam[..4] = [],
+    kind:        SfType           = SfType.Token,
+    int_val:     i64              = 0,
+    dec_val:     f64              = 0.0,
+    str_val:     const u8[:]      = "",
+    bool_val:    bool             = false,
+    params:      SfItemParam[..4] = [],
+    raw_escaped: bool             = false,
 }
 
 struct SfParameter {
@@ -500,19 +501,44 @@ fn sf_dict_get_bool(dict_str: const u8[:], key: const u8[:], default_val: bool =
     return default_val;
 }
 
-// Extracts token or string value for key from an RFC 8941 dictionary.
+// Extracts token or unescaped string value for key from an RFC 8941 dictionary.
+// Rejects strings containing backslash escapes (use `sf_dict_get_string` to unescape).
 fn sf_dict_get_token(dict_str: const u8[:], key: const u8[:]) -> const u8[:] {
     var entries: SfDictEntry[..16] = [];
     if !parse_sf_dict(dict_str, entries) {
         return "";
     }
     for &entry in entries {
-        let is_str = entry.item.kind == SfType.Token || entry.item.kind == SfType.String;
-        if entry.key == key && !entry.is_inner_list && is_str {
+        guard entry.key == key && !entry.is_inner_list else { continue; }
+        if entry.item.kind == SfType.Token {
+            return entry.item.str_val;
+        }
+        if entry.item.kind == SfType.String && !entry.item.str_val.contains_byte('\\') {
             return entry.item.str_val;
         }
     }
     return "";
+}
+
+// Extracts and unescapes a token or string value for `key` from an RFC 8941 dictionary into `out`.
+//
+// Example:
+//   dict_str = "k=\"a\\\"b\"", key = "k", out = []
+//   returns: true, out = "a\"b"
+fn sf_dict_get_string<B>(dict_str: const u8[:], key: const u8[:], out: B&) -> bool {
+    out.clear();
+    var entries: SfDictEntry[..16] = [];
+    guard parse_sf_dict(dict_str, entries) else { return false; }
+    for &entry in entries {
+        guard entry.key == key && !entry.is_inner_list else { continue; }
+        if entry.item.kind == SfType.Token {
+            return out.try_set(entry.item.str_val);
+        }
+        if entry.item.kind == SfType.String {
+            return sf_unescape_string(entry.item.str_val, out);
+        }
+    }
+    return false;
 }
 
 // Checks if key exists in dictionary.
@@ -616,6 +642,22 @@ inline fn serialize_sf_string_step<B>(s: const u8[:], i: i64&, out: B&) -> bool 
     return true;
 }
 
+inline fn emit_raw_sf_string_step<B>(src: const u8[:], i: i64&, out: B&) -> bool {
+    let cur = i;
+    guard cur >= 0 && cur < src.len else { return false; }
+    let ch = src[cur];
+    if ch == '\\' {
+        let nxt = cur + 1;
+        guard nxt < src.len && (src[nxt] == '\\' || src[nxt] == '"') else { return false; }
+        guard out.try_push('\\' as u8) && out.try_push(src[nxt]) else { return false; }
+        i = cur + 2;
+        return true;
+    }
+    guard ch != '"' && core::is_ascii_printable(ch) && out.try_push(ch) else { return false; }
+    i = cur + 1;
+    return true;
+}
+
 inline fn sf_serialize_item<B>(kind: SfType.String, item: const SfItem&, out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;
@@ -624,7 +666,12 @@ inline fn sf_serialize_item<B>(kind: SfType.String, item: const SfItem&, out: B&
     var i: i64 = 0;
     let limit = item.str_val.len;
     while i < limit {
-        guard serialize_sf_string_step(item.str_val, i, out) else { return false; }
+        let ok_step = if item.raw_escaped {
+            emit_raw_sf_string_step(item.str_val, i, out)
+        } else {
+            serialize_sf_string_step(item.str_val, i, out)
+        };
+        guard ok_step else { return false; }
     }
     guard out.try_push('"' as u8) else { return false; }
     committed = true;
