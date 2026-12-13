@@ -267,7 +267,12 @@ fn ohttp_open_request_checked(
     let enc_hash = core::sha256(enc_slice);
     guard !http_internal::ohttp_replay_cache_has(cache, enc_hash, now_sec) else { return false; }
     guard ohttp_open_request(skR, enc_request, out, out_len, session) else { return false; }
-    http_internal::ohttp_replay_cache_insert(cache, enc_hash, now_sec);
+    guard http_internal::ohttp_replay_cache_insert(cache, enc_hash, now_sec) else {
+        zeroize_ohttp_session(session);
+        out.clear();
+        out_len = 0;
+        return false;
+    }
     return true;
 }
 

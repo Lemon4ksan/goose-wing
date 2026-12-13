@@ -764,11 +764,17 @@ fn serve_range_set<OpenFn: fn(i64, i64, u8[>..]&)>(
     } else {
         // Multipart 206 Partial Content: multipart/byteranges; boundary=...
         let boundary = "goose-byterange-boundary-42";
-        http_internal::serve_multipart_ranges(
+        let ok_mp = http_internal::serve_multipart_ranges(
             rs.ranges, resource_len, content_type, boundary, out_body,
         ) { off, len, out =>
             OpenFn(off, len, out);
         };
+        guard ok_mp else {
+            out_status = 400;
+            out_headers.reset_for_keep_alive();
+            out_body.clear();
+            return;
+        }
         if (out_body.len as i64) >= resource_len {
             serve_full_200_response(resource_len, content_type, out_status, out_headers, out_body) { off, len, out =>
                 OpenFn(off, len, out);

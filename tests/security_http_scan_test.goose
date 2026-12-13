@@ -689,6 +689,173 @@ fn test_alert_444_304_revalidation_auth_and_head_body(t: lit::T&) {
     };
 }
 
+fn test_alert_440_ohttp_replay_cache_full_no_evict(t: lit::T&) {
+    t.run("Alert #440: full OHTTP replay cache refuses eviction within TTL") { sub =>
+        var cache = http::OhttpReplayCache { ttl_sec: 300, .. };
+        var first_hash: u8[32] = [0; 32];
+        for i in http::OHTTP_REPLAY_CACHE_CAP {
+            var h: u8[32] = [0; 32];
+            h[0] = (i & 0xFF) as u8;
+            h[1] = 0xAA;
+            if i == 0 {
+                first_hash = h;
+            }
+            sub.assert_true(
+                http_internal::ohttp_replay_cache_insert(cache, h, 1000),
+                "insert initial replay slot",
+            );
+        }
+        var overflow_hash: u8[32] = [0xEE; 32];
+        sub.assert_false(
+            http_internal::ohttp_replay_cache_insert(cache, overflow_hash, 1010),
+            "full active cache refuses insert inside TTL",
+        );
+        sub.assert_true(
+            http_internal::ohttp_replay_cache_has(cache, first_hash, 1010),
+            "active slot 0 digest preserved against eviction",
+        );
+        sub.assert_true(
+            http_internal::ohttp_replay_cache_insert(cache, overflow_hash, 1400),
+            "expired slot reused after TTL expires",
+        );
+    };
+}
+
+fn test_alert_441_bhttp_control_and_connect_validation(t: lit::T&) {
+    t.run("Alert #441: BHTTP CONNECT rejects scheme and requires non-empty authority") { sub =>
+        var conn_req = http::BhttpRequest { .. };
+        let _ = conn_req.method.try_set("CONNECT");
+        let _ = conn_req.target.try_set("http://evil.example/tunnel");
+        var out: u8[..8192] = [];
+        sub.assert_eq(http::bhttp_encode_request(conn_req, out), -1, "CONNECT target with :// rejected");
+
+        var no_auth = http::BhttpRequest { .. };
+        let _ = no_auth.method.try_set("GET");
+        let _ = no_auth.scheme.try_set("https");
+        let _ = no_auth.target.try_set("/secret");
+        sub.assert_eq(http::bhttp_encode_request(no_auth, out), -1, "non-CONNECT without authority/Host rejected");
+
+        sub.assert_false(http_internal::is_valid_bhttp_uri_part("/ok#frag"), "fragment # rejected in :path");
+        sub.assert_false(http_internal::is_valid_bhttp_uri_part("/ok\\back"), "backslash rejected in :path");
+        sub.assert_false(http_internal::is_valid_bhttp_uri_part("relpath"), "non-slash path rejected");
+        sub.assert_true(http_internal::is_valid_bhttp_uri_part("/ok?a=1"), "valid origin-form path accepted");
+        sub.assert_false(
+            http_internal::validate_bhttp_decoded_control("GET", "https", "", "/ok"),
+            "decoded GET with empty authority rejected",
+        );
+    };
+}
+
+fn test_alert_442_bhttp_decode_empty_auth_and_204_body(t: lit::T&) {
+    t.run("Alert #442: bhttp_decode_request rejects empty authority and 204/304 reject bodies") { sub =>
+        var wire_req: u8[..256] = [];
+        wire_req.push(0x00);
+        // GET, https, empty authority, /a
+        wire_req.push(3);
+        wire_req.append("GET");
+        wire_req.push(5);
+        wire_req.append("https");
+        wire_req.push(0);
+        wire_req.push(2);
+        wire_req.append("/a");
+        // Host: evil.com field section
+        wire_req.push(14);
+        wire_req.push(4);
+        wire_req.append("host");
+        wire_req.push(8);
+        wire_req.append("evil.com");
+        wire_req.push(0);
+
+        var dec_req = http::BhttpRequest { .. };
+        sub.assert_false(
+            http::bhttp_decode_request(wire_req[..], dec_req),
+            "bhttp_decode_request rejects empty :authority with Host header",
+        );
+
+        var res204 = http::BhttpResponse { status: 204, .. };
+        res204.body.append("smuggled");
+        res204.body_len = 8;
+        var wire204: u8[..8192] = [];
+        sub.assert_true(http::bhttp_encode_response(res204, wire204) > 0, "encode test 204");
+        var out204 = http::BhttpResponse { .. };
+        sub.assert_false(
+            http::bhttp_decode_response(wire204[..], out204),
+            "bhttp_decode_response rejects non-empty 204 body",
+        );
+
+        var res304 = http::BhttpResponse { status: 304, .. };
+        res304.body.append("smuggled");
+        res304.body_len = 8;
+        var wire304: u8[..8192] = [];
+        sub.assert_true(http::bhttp_encode_response(res304, wire304) > 0, "encode test 304");
+        var out304 = http::BhttpResponse { .. };
+        sub.assert_false(
+            http::bhttp_decode_response(wire304[..], out304),
+            "bhttp_decode_response rejects non-empty 304 body",
+        );
+    };
+}
+
+fn test_alert_445_dict_lookup_origin_ttl_and_match_dest(t: lit::T&) {
+    t.run("Alert #445: dict lookup scopes by origin and TTL, insert rejects empty origin") { sub =>
+        var dcache = http::DictionaryCache { .. };
+        sub.assert_false(
+            http::dictionary_cache_insert(dcache, "", "/a/*", "id1", "shared-seed", 3600, 1000),
+            "empty origin rejected by dictionary_cache_insert",
+        );
+        sub.assert_true(
+            http::dictionary_cache_insert(dcache, "https://evil.com", "/a/*", "e", "shared-seed", 3600, 1000),
+            "insert evil origin first",
+        );
+        sub.assert_true(
+            http::dictionary_cache_insert(dcache, "https://victim.com", "/a/*", "v", "shared-seed", 60, 1000),
+            "insert victim origin second with same bytes",
+        );
+        let hash = core::sha256("shared-seed");
+        var found = http::DictionaryEntry { .. };
+        sub.assert_false(
+            http::dictionary_lookup_by_hash(dcache, hash, found, "", 1010),
+            "empty origin fails closed in dictionary_lookup_by_hash",
+        );
+        sub.assert_true(
+            http::dictionary_lookup_by_hash(dcache, hash, found, "https://victim.com", 1010),
+            "victim lookup skips earlier evil entry and matches victim",
+        );
+        sub.assert_bytes_eq(found.origin[..], "https://victim.com", "matched entry belongs to victim");
+        sub.assert_false(
+            http::dictionary_lookup_by_hash(dcache, hash, found, "https://victim.com", 2000),
+            "expired dictionary rejected against now_sec",
+        );
+
+        let params, ok_p = http::parse_use_as_dictionary_header(
+            "match=\"/app/*\", match-dest=(\"document\" \"script\")",
+        );
+        sub.assert_true(ok_p, "parse match-dest Use-As-Dictionary");
+        var dcache2 = http::DictionaryCache { .. };
+        sub.assert_true(
+            http::dictionary_cache_insert_params(dcache2, "https://app.example", params, "dict-seed", 1000),
+            "insert with params preserves match-dest",
+        );
+        sub.assert_eq(dcache2.entries[0].match_dest.len, 2, "match-dest entries preserved");
+    };
+}
+
+fn test_alert_446_multipart_range_content_type_crlf(t: lit::T&) {
+    t.run("Alert #446: multipart range writer rejects CRLF in content_type") { sub =>
+        let rs, err_rs = http::parse_range_header("bytes=0-1, 4-5", 16);
+        sub.assert_eq(err_rs, http::RangeError.None, "parse two-range Range header");
+        var out_status: i32 = 0;
+        var out_headers = http::HeaderMap { .. };
+        var out_body: u8[>..] = [];
+        http::serve_range_set(rs, 16, "text/plain\r\nX-Injected: yes", out_status, out_headers, out_body) {
+            _off, _len, out =>
+            out.append("xx");
+        };
+        sub.assert_eq(out_status, 400, "CRLF content_type returns 400");
+        sub.assert_eq(out_body.len, 0, "out_body cleared on invalid content_type");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("HTTP Security Scan Alerts (#345-#355, #437+)", lit::Verbosity.Verbose);
     lit::run_case(runner, "Alert #345: Header removal integrity", test_alert_345_header_removal_integrity);
@@ -707,6 +874,11 @@ fn main() {
     lit::run_case(runner, "Alert #439: Backslash authority cache confusion", test_alert_439_backslash_authority_cache_confusion);
     lit::run_case(runner, "Alert #443: Shared cache Host key scoping", test_alert_443_shared_cache_host_scoping);
     lit::run_case(runner, "Alert #444: 304 shared auth & HEAD body", test_alert_444_304_revalidation_auth_and_head_body);
+    lit::run_case(runner, "Alert #440: OHTTP replay cache full no evict", test_alert_440_ohttp_replay_cache_full_no_evict);
+    lit::run_case(runner, "Alert #441: BHTTP CONNECT & control validation", test_alert_441_bhttp_control_and_connect_validation);
+    lit::run_case(runner, "Alert #442: BHTTP decode authority & 204/304 body", test_alert_442_bhttp_decode_empty_auth_and_204_body);
+    lit::run_case(runner, "Alert #445: Dict lookup origin/TTL & match-dest", test_alert_445_dict_lookup_origin_ttl_and_match_dest);
+    lit::run_case(runner, "Alert #446: Multipart range Content-Type CRLF", test_alert_446_multipart_range_content_type_crlf);
     let ok = lit::finish(runner);
     assert(ok);
 }

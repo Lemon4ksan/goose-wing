@@ -625,13 +625,11 @@ fn process_dictionary_response<B>(
         if ok_p {
             let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
             guard prev_len >= 0 && prev_len <= out.len else { return false; }
-            http::dictionary_cache_insert(
+            http::dictionary_cache_insert_params(
                 session.dict_cache,
                 origin,
-                params.match_pattern[..],
-                params.id[..],
+                params,
                 out[prev_len..],
-                params.ttl_sec,
                 now_sec,
             );
         }
@@ -666,19 +664,13 @@ fn ingest_compression_dict_header(
         guard ok_dec else { return; }
     }
     guard resp.body.len <= eff_max else { return; }
-    let pat = if d_params.match_pattern.len > 0 {
-        d_params.match_pattern[..]
-    } else {
-        curr_path
-    };
-    http::dictionary_cache_insert(
+    http::dictionary_cache_insert_params(
         dict_cache,
         origin_buf,
-        pat,
-        d_params.id[..],
+        d_params,
         resp.body[..],
-        d_params.ttl_sec,
         now_sec,
+        curr_path,
     );
 }
 
