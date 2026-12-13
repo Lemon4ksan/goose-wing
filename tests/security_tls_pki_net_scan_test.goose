@@ -206,6 +206,13 @@ fn test_alert_397_send_key_update_ktls(t: lit::T&) {
 
         // Non-kTLS slot still rotates keys and round-trips encrypted traffic cleanly.
         tls::g_tls_cipher_slots[c_idx].ktls_tx_active = false;
+        tls::g_tls_cipher_slots[c_idx].peer_closed = true;
+        sub.assert_false(
+            tls::send_key_update(fd_c, slot_c, rfc::KEY_UPDATE_NOT_REQUESTED),
+            "send_key_update must reject slot with peer_closed=true",
+        );
+        tls::g_tls_cipher_slots[c_idx].peer_closed = false;
+
         sub.assert_true(
             tls::send_key_update(fd_c, slot_c, rfc::KEY_UPDATE_NOT_REQUESTED),
             "software TLS send_key_update must succeed",
@@ -240,7 +247,7 @@ fn test_alert_408_fatal_close_notify(t: lit::T&) {
         let warn_uc:  u8[2] = [0x01, 0x5A];
 
         sub.assert_eq(
-            tls_internal::tls_handle_rx_alert_record(fd_s, slot_s, tls::g_tls_cipher_slots[s_idx], fatal_cn[..]),
+            tls_internal::tls_handle_rx_alert_record(fd_s, slot_s, fatal_cn[..]),
             -1,
             "fatal close_notify must return -1 error",
         );
@@ -248,14 +255,14 @@ fn test_alert_408_fatal_close_notify(t: lit::T&) {
         tls::g_tls_cipher_slots[s_idx].peer_closed = false;
 
         sub.assert_eq(
-            tls_internal::tls_handle_rx_alert_record(fd_s, slot_s, tls::g_tls_cipher_slots[s_idx], fatal_uc[..]),
+            tls_internal::tls_handle_rx_alert_record(fd_s, slot_s, fatal_uc[..]),
             -1,
             "fatal user_canceled must return -1",
         );
         tls::g_tls_cipher_slots[s_idx].peer_closed = false;
 
         sub.assert_eq(
-            tls_internal::tls_handle_rx_alert_record(fd_s, slot_s, tls::g_tls_cipher_slots[s_idx], warn_de[..]),
+            tls_internal::tls_handle_rx_alert_record(fd_s, slot_s, warn_de[..]),
             -1,
             "warning decode_error treated as fatal (-1) in TLS 1.3",
         );
@@ -264,13 +271,13 @@ fn test_alert_408_fatal_close_notify(t: lit::T&) {
         // Warning user_canceled continues reading (1) up to 4 times, 5th fails (-1).
         for _ in 4 {
             sub.assert_eq(
-                tls_internal::tls_handle_rx_alert_record(fd_s, slot_s, tls::g_tls_cipher_slots[s_idx], warn_uc[..]),
+                tls_internal::tls_handle_rx_alert_record(fd_s, slot_s, warn_uc[..]),
                 1,
                 "warning user_canceled continues reading",
             );
         }
         sub.assert_eq(
-            tls_internal::tls_handle_rx_alert_record(fd_s, slot_s, tls::g_tls_cipher_slots[s_idx], warn_uc[..]),
+            tls_internal::tls_handle_rx_alert_record(fd_s, slot_s, warn_uc[..]),
             -1,
             "excess warning user_canceled fails closed",
         );
@@ -327,7 +334,7 @@ fn test_alert_402_rx_overflow_error_propagation(t: lit::T&) {
         }
         var one_dst: u8[1] = [0; 1];
         let rc_ok = tls_internal::tls_deliver_rx_app_data(
-            tls::g_tls_cipher_slots[s_idx], max_plain[..], one_dst[..],
+            slot_s, max_plain[..], one_dst[..],
         );
         sub.assert_eq(rc_ok, 1, "deliver 1B and stage 16639B overflow in rx_plain_buf");
         sub.assert_eq(one_dst[0], max_plain[0], "first delivered byte matches");
@@ -335,7 +342,7 @@ fn test_alert_402_rx_overflow_error_propagation(t: lit::T&) {
         // Unread staged data prevents overwriting rx_plain_buf on second overflowing delivery.
         var small_dst: u8[64] = [0; 64];
         let rc_busy = tls_internal::tls_deliver_rx_app_data(
-            tls::g_tls_cipher_slots[s_idx], "NEW_OVERFLOW_DATA_REJECTED_WHEN_PENDING", small_dst[..2],
+            slot_s, "NEW_OVERFLOW_DATA_REJECTED_WHEN_PENDING", small_dst[..2],
         );
         sub.assert_eq(rc_busy, -1, "refuse to clobber unread rx_plain_buf");
         sub.assert_true(all_zero_bytes(small_dst[..]), "dst untouched on staging error");
@@ -351,7 +358,7 @@ fn test_alert_402_rx_overflow_error_propagation(t: lit::T&) {
         // 4b. Oversized plaintext exceeding 16640B rx_plain_buf cap MUST fail closed (-1).
         var over_plain: u8[17000] = [0x5A; 17000];
         let rc_over = tls_internal::tls_deliver_rx_app_data(
-            tls::g_tls_cipher_slots[s_idx], over_plain[..], small_dst[..],
+            slot_s, over_plain[..], small_dst[..],
         );
         sub.assert_eq(rc_over, -1, "rx_plain_buf overflow must return -1 instead of to_user");
         sub.assert_true(all_zero_bytes(small_dst[..]), "dst must stay clean on rx_plain_buf overflow");
@@ -399,7 +406,7 @@ fn test_alert_402_rx_overflow_error_propagation(t: lit::T&) {
         };
 
         let rc_ex = tls_internal::tls_deliver_rx_app_data(
-            tls::g_tls_cipher_slots[ex_idx], max_plain[..128], small_dst[..],
+            slot_ex, max_plain[..128], small_dst[..],
         );
         sub.assert_eq(rc_ex, -1, "aux pool exhaustion must return -1 instead of dropping overflow");
         sub.assert_true(all_zero_bytes(small_dst[..]), "dst untouched on aux pool exhaustion");

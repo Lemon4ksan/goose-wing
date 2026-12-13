@@ -540,7 +540,8 @@ fn establish_https_transport(
     if session.enable_ktls_offload {
         let _, _ = tls::try_enable_ktls(slot_idx, sock);
     }
-    let neg_proto = if tls::session_alpn(slot_idx) == "h2" {
+    let neg_alpn = tls::session_alpn(slot_idx);
+    let neg_proto = if neg_alpn[..] == "h2" {
         net::NegotiatedProtocol.Http2
     } else {
         net::NegotiatedProtocol.Http11

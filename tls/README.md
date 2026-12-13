@@ -258,7 +258,7 @@ fn server_handshake_with_ch(fd: i64, ch_msg: const u8[:], config: const ServerHa
 recursive fn transport_send(fd: i64, slot_idx: u16, data: const u8[:]) -> i32
 recursive fn transport_recv_slice(fd: i64, slot_idx: u16, dst: u8[:], timeout_ms: u32 = 5000) -> i32
 recursive fn transport_close(fd: i64, slot_idx: u16)
-inline fn session_alpn(slot_idx: u16) -> const u8[:]
+fn session_alpn(slot_idx: u16) -> u8[..255]
 inline fn session_is_resumed(slot_idx: u16) -> bool
 fn session_export_keying_material(slot_idx: u16, label: const u8[:], context: const u8[:], length: u16, out: u8[..256]&) -> bool
 recursive fn send_key_update(fd: i64, slot_idx: u16, request_update: u8) -> bool
