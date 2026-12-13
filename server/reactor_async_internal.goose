@@ -672,7 +672,7 @@ fn step_async_h1_request<H, App>(
     if outcome == server::PipelineOutcome.Pending {
         guard stash_parked_request(parked, reactor.req_scratch) else {
             release_parked_http_slot(reactor, p_slot);
-            emit_async_h1_error(host, server, reactor, conn_idx, rfc::STATUS_CONTENT_TOO_LARGE);
+            send_async_h1_error(host, server, reactor, conn_idx, rfc::STATUS_CONTENT_TOO_LARGE);
             return false;
         }
         conn.pending_h1_sync = true;
