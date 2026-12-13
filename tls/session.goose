@@ -340,14 +340,14 @@ fn session_export_keying_material(
     defer tls_internal::ks_zeroize(ks);
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
-    var ok_slot = idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use;
-    if ok_slot {
+    var ok_slot = false;
+    if idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use {
         let hlen = g_tls_cipher_slots[idx].hash_len as i64;
-        ok_slot = hlen == 32 || hlen == 48;
-        if ok_slot {
+        if hlen == 32 || hlen == 48 {
             ks.hash_id = g_tls_cipher_slots[idx].hash_id;
             ks.hash_len = g_tls_cipher_slots[idx].hash_len;
             ks.exporter_secret = g_tls_cipher_slots[idx].exporter_secret;
+            ok_slot = true;
         }
     }
     tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);

@@ -340,6 +340,13 @@ fn parse_problem_descriptive_fields(
     return false;
 }
 
+inline fn append_clamped<B>(dst: B&, src: const u8[:]) {
+    for i in src.len {
+        guard i < src.len && dst.len < dst.cap else { break; }
+        dst.push(src[i]);
+    }
+}
+
 // Appends a sanitized field-level validation failure to `vp.errors`.
 // Sets `vp.overflowed = true` and returns `false` if the bounded 16-entry error array is full.
 fn record_field_error(
@@ -351,10 +358,8 @@ fn record_field_error(
 ) -> bool {
     var item = http::FieldValidationError { on: on, .. };
     http::sanitize_untrusted_for_error(property, item.property);
-    let code_len = min(code.len, item.code.cap);
-    item.code.append(code[..code_len]);
-    let sum_len = min(summary.len, item.summary.cap);
-    item.summary.append(summary[..sum_len]);
+    append_clamped(item.code, code);
+    append_clamped(item.summary, summary);
     guard vp.errors.try_push(item) else {
         vp.overflowed = true;
         return false;

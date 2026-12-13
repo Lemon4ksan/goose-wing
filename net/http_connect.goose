@@ -72,6 +72,7 @@ fn sanitize_tunnel_headers_for_origin(headers: http::HeaderMap&) {
     var new_raw:       u8[..8192] = [];
     defer core::secure_zeroize_slice(new_raw[..]);
     for read_i in orig_headers.entries.len {
+        guard read_i < orig_headers.entries.len else { break; }
         let h_name = http::entry_name(orig_headers, orig_headers.entries[read_i]);
         if !is_tunnel_hop_by_hop_header(orig_headers, h_name) {
             http::compact_kept_entry_into(headers, read_i, write_entry_i, new_raw);
