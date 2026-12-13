@@ -506,6 +506,8 @@ fn handle_connection_wire<B>(
 inline fn reset_server_request_fast(req: http::Request&) {
     req.method.clear();
     req.url.clear();
+    req.presence_mask = 0;
+    req.headers.reset_for_keep_alive();
     req.trailers.clear();
     req.query_params.clear();
     req.body.clear();

@@ -1106,6 +1106,112 @@ fn test_alert_476_reactor_tls_hs_over_16k(t: lit::T&) {
     };
 }
 
+// ----------------------------------------------------------------------------
+// Batch 3B-2: Server Alerts #466, #469, #473, #474, #475
+// ----------------------------------------------------------------------------
+fn test_alert_466_reset_request_fast_clears_headers_and_mask(t: lit::T&) {
+    t.run("Alert #466: reset_server_request_fast wipes headers and presence_mask") { sub =>
+        var req = http::new_request("GET", "/secret");
+        http::set_header(req, "Authorization", "Bearer top-secret");
+        http::set_header(req, "X-Custom", "sensitive");
+        req.presence_mask = http::HDR_PRESENCE_HOST;
+
+        server::reset_server_request_fast(req);
+        sub.assert_eq(req.headers.entries.len, 0, "headers cleared on reset");
+        sub.assert_false(http::has_header(req.headers, "authorization"), "Authorization cleared");
+        sub.assert_false(http::has_header(req.headers, "x-custom"), "X-Custom cleared");
+        sub.assert_eq(req.presence_mask, 0 as u32, "presence_mask reset to 0");
+    };
+}
+
+fn test_alert_469_h2_header_copy_rejects_overflow(t: lit::T&) {
+    t.run("Alert #469: copy_stream_headers_and_trailers returns false on HeaderMap overflow") { sub =>
+        var st = server_internal::H2ServerStream { stream_id: 1, active: true, .. };
+        sub.assert_true(st.authority.try_set("api.example.com"), "set stream authority");
+        for i in 64 {
+            var n: u8[..24] = [];
+            n.append("x-hdr-");
+            i.format_i64_dec(n);
+            sub.assert_true(http::append_header(st.headers, n[..], "v"), "fill 64 headers");
+        }
+        var out_req = http::new_request("GET", "/");
+        sub.assert_false(
+            server_internal::copy_stream_headers_and_trailers(st, out_req),
+            "synthesized host + 64 entries fails closed instead of dropping headers",
+        );
+    };
+}
+
+fn test_alert_473_h2_rst_overflow_propagates_failure(t: lit::T&) {
+    t.run("Alert #473: buffer_unsent_response_tail propagates RST_STREAM wire overflow") { sub =>
+        var sess = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
+        var pipeline = server::ServerPipelineConfig { .. };
+        sess.streams.push(server_internal::H2ServerStream {
+            stream_id: 1,
+            active:    true,
+            ..
+        });
+        for i in 1..5 {
+            sess.streams.push(server_internal::H2ServerStream {
+                stream_id:      ((i as u32) * 2) + 1,
+                active:         true,
+                spill_slab_idx: 0,
+                ..
+            });
+        }
+
+        var res = http::Response { status_code: rfc::STATUS_OK, .. };
+        for _ in 9000 {
+            res.body.push('z');
+        }
+        var tiny_wire: u8[..8] = [];
+        sub.assert_false(
+            server_internal::buffer_unsent_response_tail(
+                sess, pipeline, sess.streams[0], 1, 0, res, false, tiny_wire,
+            ),
+            "buffer_unsent_response_tail returns false when RST_STREAM overflows out_wire",
+        );
+    };
+}
+
+fn test_alert_474_refused_headers_without_end_advances_last_stream_id(t: lit::T&) {
+    t.run("Alert #474: Refused HEADERS without END_HEADERS advances last_peer_stream_id") { sub =>
+        var sess = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
+        var pipeline = server::ServerPipelineConfig { .. };
+        sess.conn.last_peer_stream_id = 1;
+        let hdr = http2::FrameHeader {
+            length:     4,
+            frame_type: rfc::H2_FRAME_HEADERS,
+            flags:      0,
+            stream_id:  5,
+        };
+        let payload: u8[4] = [0x82, 0x87, 0x84, 0x41];
+        var off:      i64     = 0;
+        var out_wire: u8[>..] = [];
+        let ok = server_internal::handle_ingress_header_error(
+            sess, pipeline, hdr, payload[..], rfc::H2_ERR_REFUSED_STREAM, 13, 1000, off, out_wire,
+        );
+        sub.assert_true(ok, "refused HEADERS fragment accumulated cleanly");
+        sub.assert_eq(sess.header_accum_stream_id, 5 as u32, "accumulates refused stream 5");
+        sub.assert_eq(sess.conn.last_peer_stream_id, 5 as u32, "last_peer_stream_id advanced to 5");
+    };
+}
+
+fn test_alert_475_stash_parked_request_rejects_over_4k_body(t: lit::T&) {
+    t.run("Alert #475: stash_parked_request fails closed when body exceeds 4096 bytes") { sub =>
+        var src = http::new_request("POST", "/upload");
+        for _ in 5000 {
+            src.body.push('x');
+        }
+        var parked = server_internal::ParkedHttpRequest { .. };
+        sub.assert_false(
+            server_internal::stash_parked_request(parked, src),
+            "body > 4096 bytes rejected instead of silently truncated",
+        );
+        sub.assert_eq(parked.req_body.len, 0, "parked req_body left empty on failure");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("Server Security Scan Regressions (#380-#390)", lit::Verbosity.Verbose);
 
@@ -1125,6 +1231,11 @@ fn main() {
     lit::run_case(runner, "Alert #467: H1 Overflow No Body Leak & TRACE Close", test_alert_467_h1_send_overflow_no_body_leak_and_trace_close);
     lit::run_case(runner, "Alert #471: Router Rejects >65535 Path No u16 Wrap", test_alert_471_router_no_u16_wrap);
     lit::run_case(runner, "Alert #476: Reactor Stages >16648B TLS Handshake Ingress", test_alert_476_reactor_tls_hs_over_16k);
+    lit::run_case(runner, "Alert #466: reset_server_request_fast Clears Headers & Mask", test_alert_466_reset_request_fast_clears_headers_and_mask);
+    lit::run_case(runner, "Alert #469: H2 Stream Header Copy Rejects Overflow", test_alert_469_h2_header_copy_rejects_overflow);
+    lit::run_case(runner, "Alert #473: H2 RST_STREAM Wire Overflow Propagates Failure", test_alert_473_h2_rst_overflow_propagates_failure);
+    lit::run_case(runner, "Alert #474: Refused HEADERS Without END_HEADERS Updates ID", test_alert_474_refused_headers_without_end_advances_last_stream_id);
+    lit::run_case(runner, "Alert #475: stash_parked_request Rejects >4KiB Body", test_alert_475_stash_parked_request_rejects_over_4k_body);
 
     let ok = lit::finish(runner);
     assert(ok);
