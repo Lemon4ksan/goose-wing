@@ -54,6 +54,7 @@ enum QuicSentChunkKind {
     MaxStreamsBidi,
     MaxStreamsUni,
     ResetStream,
+    StopSending,
     PathAbandon,
     PathStatus,
     PathNewConnectionId,

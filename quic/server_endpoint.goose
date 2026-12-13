@@ -1334,6 +1334,11 @@ fn try_retx_single_app_chunk(
                 cslot.sent_chunks, g_quic_srv_streams, c_idx, cslot.conn_id, ch_idx, pn, plain, max_plain, ack_el,
             );
         },
+        StopSending => {
+            return quic_internal::ep_try_retx_stop_sending_chunk(
+                cslot.sent_chunks, g_quic_srv_streams, c_idx, cslot.conn_id, ch_idx, pn, plain, max_plain, ack_el,
+            );
+        },
         StreamData => {
             return quic_internal::ep_try_retx_stream_data_chunk(
                 cslot.conn, cslot.sent_chunks, g_quic_srv_streams, g_quic_srv_slabs,
@@ -1398,6 +1403,9 @@ fn try_emit_app_packet(
     var plain: u8[..1500] = [];
     encode_app_control_frames(cslot, pn, plain, max_plain, out_ack_el);
     quic_internal::ep_encode_app_stream_resets(
+        cslot.sent_chunks, g_quic_srv_streams, c_idx, cslot.conn_id, pn, plain, max_plain, out_ack_el,
+    );
+    quic_internal::ep_encode_app_stream_stop_sendings(
         cslot.sent_chunks, g_quic_srv_streams, c_idx, cslot.conn_id, pn, plain, max_plain, out_ack_el,
     );
     quic_internal::ep_encode_app_stream_window_updates(

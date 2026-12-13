@@ -2706,6 +2706,12 @@ fn try_retx_ep_single_app_chunk(
                 ch_idx, pn, plain, max_plain, ack_el, tx_path_id,
             );
         },
+        StopSending => {
+            return quic_internal::ep_try_retx_stop_sending_chunk(
+                cslot.sent_chunks, g_quic_ep_streams, c_idx, cslot.conn_id,
+                ch_idx, pn, plain, max_plain, ack_el, tx_path_id,
+            );
+        },
         StreamData => {
             return quic_internal::ep_try_retx_stream_data_chunk(
                 cslot.conn, cslot.sent_chunks, g_quic_ep_streams, g_quic_ep_slabs,
@@ -2929,6 +2935,9 @@ fn try_emit_ep_app_packet(
     quic_internal::ep_encode_app_stream_resets(
         cslot.sent_chunks, g_quic_ep_streams, c_idx, cslot.conn_id, pn, plain, max_plain, out_ack_el,
     );
+    quic_internal::ep_encode_app_stream_stop_sendings(
+        cslot.sent_chunks, g_quic_ep_streams, c_idx, cslot.conn_id, pn, plain, max_plain, out_ack_el,
+    );
     quic_internal::ep_encode_app_stream_window_updates(
         cslot.sent_chunks, g_quic_ep_streams, c_idx, cslot.conn_id, pn, plain, max_plain, out_ack_el,
     );
@@ -2967,6 +2976,10 @@ fn populate_ep_mp_validated_frames(
     if mp_is_path_abandoned(cslot.conn.mp, 0) {
         encode_ep_app_window_frames(cslot, pn, plain, max_plain, out_ack_el, slot.path_id);
         quic_internal::ep_encode_app_stream_resets(
+            cslot.sent_chunks, g_quic_ep_streams, c_idx, cslot.conn_id,
+            pn, plain, max_plain, out_ack_el, slot.path_id,
+        );
+        quic_internal::ep_encode_app_stream_stop_sendings(
             cslot.sent_chunks, g_quic_ep_streams, c_idx, cslot.conn_id,
             pn, plain, max_plain, out_ack_el, slot.path_id,
         );
@@ -3833,6 +3846,44 @@ fn quic_endpoint_stream_write(
     return quic_internal::ep_write_stream_bytes(
         cslot.conn, cslot.conn.role, g_quic_ep_streams, g_quic_ep_slabs, g_quic_ep_free_slab,
         c_idx, conn_id, stream_id, data, fin,
+    );
+}
+
+// Sends a per-stream `RESET_STREAM` frame (`error_code`) on `stream_id` per RFC 9000 Section 19.4.
+fn quic_endpoint_stream_reset(
+    ep:         QuicEndpoint&,
+    conn_id:    u64,
+    stream_id:  u64,
+    error_code: u64,
+) -> bool {
+    let c_idx = find_live_ep_conn(ep, conn_id);
+    guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return false; }
+    let cslot .= g_quic_ep_conns[c_idx];
+    guard cslot.conn.state == QuicConnState.Established && cslot.conn.tx_app_space.keys_installed else {
+        return false;
+    }
+    return quic_internal::ep_reset_stream_tx(
+        cslot.conn, cslot.conn.role, cslot.sent_chunks, g_quic_ep_streams,
+        g_quic_ep_slabs, g_quic_ep_free_slab, c_idx, conn_id, stream_id, error_code,
+    );
+}
+
+// Sends a per-stream `STOP_SENDING` frame (`error_code`) on `stream_id` per RFC 9000 Section 19.5.
+fn quic_endpoint_stream_stop_sending(
+    ep:         QuicEndpoint&,
+    conn_id:    u64,
+    stream_id:  u64,
+    error_code: u64,
+) -> bool {
+    let c_idx = find_live_ep_conn(ep, conn_id);
+    guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return false; }
+    let cslot .= g_quic_ep_conns[c_idx];
+    guard cslot.conn.state == QuicConnState.Established && cslot.conn.tx_app_space.keys_installed else {
+        return false;
+    }
+    return quic_internal::ep_stop_sending_stream_rx(
+        cslot.conn, cslot.conn.role, g_quic_ep_streams,
+        g_quic_ep_slabs, g_quic_ep_free_slab, c_idx, conn_id, stream_id, error_code,
     );
 }
 
