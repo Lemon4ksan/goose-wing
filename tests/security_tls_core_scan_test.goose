@@ -1143,6 +1143,99 @@ fn test_alert_423_backend_transport_no_31bit_wrap(t: lit::T&) {
     tls::endpoint_transport_close(fd_cli, cli_slot);
 }
 
+fn scan480_ch_extensions_slice(ch_msg: const u8[:]) -> const u8[:], bool {
+    guard ch_msg.len >= 39 else { return "", false; }
+    let sid_len = ch_msg[38] as i64;
+    let cs_off = 39 + sid_len;
+    guard sid_len <= 32 && cs_off + 2 <= ch_msg.len else { return "", false; }
+    let cs_len = ((ch_msg[cs_off] as i64) << 8) | (ch_msg[cs_off + 1] as i64);
+    let comp_off = cs_off + 2 + cs_len;
+    guard comp_off + 1 <= ch_msg.len else { return "", false; }
+    let comp_len = ch_msg[comp_off] as i64;
+    let exts_off = comp_off + 1 + comp_len;
+    guard exts_off + 2 <= ch_msg.len else { return "", false; }
+    let exts_len = ((ch_msg[exts_off] as i64) << 8) | (ch_msg[exts_off + 1] as i64);
+    let start = exts_off + 2;
+    guard exts_len >= 0 && start + exts_len <= ch_msg.len else { return "", false; }
+    return ch_msg[exts_off..start + exts_len], true;
+}
+
+fn scan480_has_ext(exts: const tls::ExtensionEntry[..64]&, ext_type: u16) -> bool {
+    for i in exts.len {
+        if exts[i].ext_type == ext_type { return true; }
+    }
+    return false;
+}
+
+fn test_alert_480_ech_reconstructed_inner_and_no_outer_pha(t: lit::T&) {
+    t.run("Alert #480: ClientHelloOuter omits post_handshake_auth & inner_tr hashes reconstructed CHInner") { sub =>
+        let bob_sk: u8[32] = [0x42; 32];
+        let bob_pk = core::x25519_base_scalarmult(bob_sk);
+
+        var contents: u8[..256] = [];
+        contents.push(7);
+        contents.push(0x00); contents.push(0x20);
+        contents.push(0x00); contents.push(32);
+        contents.append(bob_pk[..]);
+        contents.push(0x00); contents.push(4);
+        contents.push(0x00); contents.push(0x01);
+        contents.push(0x00); contents.push(0x01);
+        contents.push(64);
+        let pub_name = "public.example";
+        contents.push(pub_name.len as u8);
+        contents.append(pub_name);
+        contents.push(0x00); contents.push(0x00);
+
+        var raw_cfg: u8[..300] = [];
+        raw_cfg.push(0xFE); raw_cfg.push(0x0D);
+        raw_cfg.push(((contents.len >> 8) & 0xFF) as u8);
+        raw_cfg.push((contents.len & 0xFF) as u8);
+        raw_cfg.append(contents[..]);
+
+        var raw_list: u8[..320] = [];
+        raw_list.push(((raw_cfg.len >> 8) & 0xFF) as u8);
+        raw_list.push((raw_cfg.len & 0xFF) as u8);
+        raw_list.append(raw_cfg[..]);
+
+        var cfg = tls::ClientHandshakeConfig { .. };
+        sub.assert_true(cfg.server_name.try_set("secret.example"), "set inner SNI");
+        sub.assert_true(cfg.alpn.try_set("http/1.1"), "set ALPN");
+        sub.assert_true(cfg.ech_config_list.try_set(raw_list[..]), "set ECHConfigList");
+        let dummy_cert: u8[5] = [0x30, 0x03, 0x02, 0x01, 0x00];
+        sub.assert_true(cfg.client_cert_der.try_set(dummy_cert[..]), "set client_cert_der");
+
+        let client_random: u8[32] = [0xA5; 32];
+        let client_pub:    u8[32] = [0x5A; 32];
+        var ech_state = tls_internal::EchClientState { .. };
+        var ch_outer_msg: u8[..4096] = [];
+        let ok_ech = tls_internal::build_ech_sealed_client_hello(
+            cfg, client_random, client_pub, false, "", "", "", false, ech_state, ch_outer_msg,
+        );
+        sub.assert_true(ok_ech, "build_ech_sealed_client_hello succeeds");
+        if !ok_ech { return; }
+
+        let outer_exts_raw, ok_oe = scan480_ch_extensions_slice(ch_outer_msg[..]);
+        sub.assert_true(ok_oe, "slice ClientHelloOuter extensions");
+        var outer_exts: tls::ExtensionEntry[..64] = [];
+        sub.assert_true(tls::parse_extensions_block(outer_exts_raw, outer_exts), "parse ClientHelloOuter extensions");
+        sub.assert_false(scan480_has_ext(outer_exts, rfc::TLS_EXT_POST_HANDSHAKE_AUTH), "ClientHelloOuter omits post_handshake_auth");
+        sub.assert_true(scan480_has_ext(outer_exts, rfc::EXT_ENCRYPTED_CLIENT_HELLO), "ClientHelloOuter carries ECH extension");
+
+        sub.assert_true(ech_state.ch_inner_msg.len >= 71, "reconstructed ch_inner_msg populated");
+        sub.assert_eq(ech_state.ch_inner_msg[38], 32 as u8, "reconstructed inner CH carries 32B outer legacy_session_id");
+        sub.assert_eq(core::ct_eq_bytes(ech_state.ch_inner_msg[39..71], client_random[..]), true, "inner CH session_id == client_random");
+
+        let inner_exts_raw, ok_ie = scan480_ch_extensions_slice(ech_state.ch_inner_msg[..]);
+        sub.assert_true(ok_ie, "slice reconstructed CHInner extensions");
+        var inner_exts: tls::ExtensionEntry[..64] = [];
+        sub.assert_true(tls::parse_extensions_block(inner_exts_raw, inner_exts), "parse reconstructed CHInner extensions");
+        sub.assert_true(scan480_has_ext(inner_exts, rfc::TLS_EXT_SERVER_NAME), "reconstructed CHInner keeps SNI");
+        sub.assert_true(scan480_has_ext(inner_exts, rfc::TLS_EXT_SUPPORTED_GROUPS), "reconstructed CHInner expands outer_exts");
+        sub.assert_true(scan480_has_ext(inner_exts, rfc::TLS_EXT_KEY_SHARE), "reconstructed CHInner expands key_share");
+        sub.assert_true(scan480_has_ext(inner_exts, rfc::EXT_ENCRYPTED_CLIENT_HELLO), "reconstructed CHInner keeps inner ECH");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner(
         "TLS Core Security Scan Alerts Batch 1, 2A & 2B",
@@ -1167,6 +1260,7 @@ fn main() {
     lit::run_case(runner, "#421 Prepared AES-GCM seal rejects zero-length handshake and alert control records", test_alert_421_empty_control_record_rejected);
     lit::run_case(runner, "#422 TlsIoStream send/recv_slice cap at 0x7FFFFFFF without 31-bit truncation", test_alert_422_io_stream_no_31bit_wrap);
     lit::run_case(runner, "#423 backend_net_transport send/recv_slice cap at 0x7FFFFFFF without wraparound", test_alert_423_backend_transport_no_31bit_wrap);
+    lit::run_case(runner, "#480 ECH ClientHelloOuter omits PHA and inner_tr hashes reconstructed CHInner", test_alert_480_ech_reconstructed_inner_and_no_outer_pha);
 
     let ok = lit::finish(runner);
     assert(ok);

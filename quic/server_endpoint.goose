@@ -605,6 +605,58 @@ fn handle_retire_conn_id_frame(
     return true;
 }
 
+enum SrvPlainFrameAction {
+    Continue,
+    StopPacket,
+    AbortFunc,
+}
+
+fn dispatch_srv_plain_frame(
+    eslot:    QuicSrvEndpointSlot&,
+    cslot:    QuicSrvConnSlot&,
+    c_idx:    i64,
+    htype:    QuicHeaderType,
+    frame:    const QuicFrame&,
+    now_ns:   u64,
+    pkt_dcid: const u8[:],
+    had_ack:  bool&,
+) -> SrvPlainFrameAction {
+    if frame.frame_type == QuicFrameType.ConnectionClose ||
+        frame.frame_type == QuicFrameType.ConnectionCloseApp {
+        return SrvPlainFrameAction.StopPacket;
+    }
+    if frame.frame_type == QuicFrameType.Ack || frame.frame_type == QuicFrameType.AckEcn {
+        handle_inbound_ack_retirement(eslot, cslot, c_idx, htype, frame, now_ns);
+        had_ack = true;
+        return SrvPlainFrameAction.Continue;
+    }
+    if frame.frame_type == QuicFrameType.Stream {
+        ingest_stream_frame_bytes(
+            eslot, cslot, c_idx, frame.stream_id, frame.offset, frame.payload, frame.fin, now_ns,
+        );
+        return SrvPlainFrameAction.Continue;
+    }
+    if frame.frame_type == QuicFrameType.ResetStream {
+        handle_reset_stream_frame(eslot, cslot, c_idx, frame.stream_id, frame.error_code);
+        return SrvPlainFrameAction.Continue;
+    }
+    if frame.frame_type == QuicFrameType.StopSending {
+        handle_stop_sending_frame(eslot, cslot, c_idx, frame.stream_id);
+        return SrvPlainFrameAction.Continue;
+    }
+    if frame.frame_type == QuicFrameType.RetireConnectionId {
+        if !handle_retire_conn_id_frame(eslot, cslot, pkt_dcid, frame.stream_id, now_ns) {
+            return SrvPlainFrameAction.AbortFunc;
+        }
+        return SrvPlainFrameAction.Continue;
+    }
+    if frame.frame_type == QuicFrameType.PathChallenge && frame.payload.len == 8 {
+        for k in 8 { cslot.pending_path_resp[k] = frame.payload[k]; }
+        cslot.has_path_resp = true;
+    }
+    return SrvPlainFrameAction.Continue;
+}
+
 fn handle_decrypted_plain_frames(
     eslot:    QuicSrvEndpointSlot&,
     cslot:    QuicSrvConnSlot&,
@@ -620,23 +672,11 @@ fn handle_decrypted_plain_frames(
     while idx < plain_len {
         let frame, ok = decode_frame_cursor(plain, idx);
         guard ok else { return; }
-        if frame.frame_type == QuicFrameType.Ack || frame.frame_type == QuicFrameType.AckEcn {
-            handle_inbound_ack_retirement(eslot, cslot, c_idx, htype, frame, now_ns);
-            had_ack = true;
-        } else if frame.frame_type == QuicFrameType.Stream {
-            ingest_stream_frame_bytes(
-                eslot, cslot, c_idx, frame.stream_id, frame.offset, frame.payload, frame.fin, now_ns,
-            );
-        } else if frame.frame_type == QuicFrameType.ResetStream {
-            handle_reset_stream_frame(eslot, cslot, c_idx, frame.stream_id, frame.error_code);
-        } else if frame.frame_type == QuicFrameType.StopSending {
-            handle_stop_sending_frame(eslot, cslot, c_idx, frame.stream_id);
-        } else if frame.frame_type == QuicFrameType.RetireConnectionId {
-            guard handle_retire_conn_id_frame(eslot, cslot, pkt_dcid, frame.stream_id, now_ns) else { return; }
-        } else if frame.frame_type == QuicFrameType.PathChallenge && frame.payload.len == 8 {
-            for k in 8 { cslot.pending_path_resp[k] = frame.payload[k]; }
-            cslot.has_path_resp = true;
-        }
+        let act = dispatch_srv_plain_frame(
+            eslot, cslot, c_idx, htype, frame, now_ns, pkt_dcid, had_ack,
+        );
+        if act == SrvPlainFrameAction.AbortFunc { return; }
+        if act == SrvPlainFrameAction.StopPacket { break; }
     }
     quic_internal::ep_mark_lost_chunks_in_space(
         cslot.conn, cslot.sent_chunks, quic_internal::header_type_to_space_id(htype),

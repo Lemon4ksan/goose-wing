@@ -1572,6 +1572,10 @@ fn handle_ep_decrypted_plain_frames(
     while idx < plain_len {
         let frame, ok = decode_frame_cursor(plain, idx);
         guard ok else { return; }
+        if frame.frame_type == QuicFrameType.ConnectionClose ||
+            frame.frame_type == QuicFrameType.ConnectionCloseApp {
+            break;
+        }
         guard dispatch_ep_plain_frame(
             eslot, cslot, c_idx, htype, frame, now_ns, pkt_dcid, had_ack, rx_path_id,
         ) else {

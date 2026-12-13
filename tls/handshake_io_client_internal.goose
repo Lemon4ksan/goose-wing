@@ -374,6 +374,85 @@ fn init_ech_sender_state(
     return true;
 }
 
+fn copy_matching_outer_ext(
+    out_ext:       u8[..4096]&,
+    outer_entries: const tls::ExtensionEntry[..64]&,
+    want_type:     u16,
+) -> bool {
+    for &e in outer_entries {
+        if e.ext_type != want_type { continue; }
+        guard e.data.len <= 65535 && out_ext.len <= out_ext.cap - 4 else { return false; }
+        out_ext.append_u16_be(want_type);
+        out_ext.append_u16_be(e.data.len as u16);
+        return out_ext.try_append(e.data);
+    }
+    return false;
+}
+
+fn append_copied_outer_extensions(
+    out_ext:    u8[..4096]&,
+    outer_exts: const u16[:],
+    outer_raw:  const u8[:],
+) -> bool {
+    var outer_entries: tls::ExtensionEntry[..64] = [];
+    var outer_c = core::cursor_from(outer_raw);
+    let _, ok_v = outer_c.read_u16();
+    let _, ok_r = outer_c.read_bytes(32);
+    let _, ok_s = outer_c.read_u8_prefixed();
+    let _, ok_cs = outer_c.read_u16_prefixed();
+    let _, ok_cm = outer_c.read_u8_prefixed();
+    let ext_block = outer_c.buf;
+    guard ok_v && ok_r && ok_s && ok_cs && ok_cm &&
+        tls::parse_extensions_block(ext_block, outer_entries) else {
+        return false;
+    }
+    for want_type in outer_exts {
+        guard copy_matching_outer_ext(out_ext, outer_entries, want_type) else {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Reconstructs the RFC 9849 Section 5.1 ClientHelloInner payload matching `EncodedClientHelloInner`
+// plus `legacy_session_id` and `ech_outer_extensions` expanded from `ch_outer_pay`.
+fn build_reconstructed_ch_inner_payload(
+    inner_random:  const u8[32]&,
+    client_random: const u8[32]&,
+    inner_sni:     const u8[:],
+    inner_alpn:    const u8[:],
+    outer_exts:    const u16[:],
+    ch_outer_pay:  const u8[:],
+    out_pay:       u8[..4096]&,
+) -> bool {
+    var ext_buf: u8[..4096] = [];
+    defer core::secure_zeroize_slice(ext_buf[..]);
+    guard append_ech_inner_sni_and_alpn(ext_buf, inner_sni, inner_alpn) else { return false; }
+    guard ext_buf.len + 12 <= ext_buf.cap else { return false; }
+    ext_buf.append_u16_be(rfc::TLS_EXT_SUPPORTED_VERSIONS);
+    ext_buf.append_u16_be(3);
+    ext_buf.push(2);
+    ext_buf.append_u16_be(rfc::TLS_VERSION_1_3);
+    ext_buf.append_u16_be(rfc::EXT_ENCRYPTED_CLIENT_HELLO);
+    ext_buf.append_u16_be(1);
+    build_ech_inner_extension(ext_buf);
+    guard append_copied_outer_extensions(ext_buf, outer_exts, ch_outer_pay) else { return false; }
+
+    out_pay.clear();
+    out_pay.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
+    out_pay.append(inner_random[..]);
+    out_pay.push(32);
+    out_pay.append(client_random[..]);
+    out_pay.append_u16_be(6);
+    out_pay.append_u16_be(rfc::TLS_CIPHER_AES_128_GCM_SHA256);
+    out_pay.append_u16_be(rfc::TLS_CIPHER_AES_256_GCM_SHA384);
+    out_pay.append_u16_be(rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256);
+    out_pay.push(1);
+    out_pay.push(0);
+    out_pay.append_u16_be(ext_buf.len as u16);
+    return out_pay.try_append(ext_buf[..]);
+}
+
 // Builds RFC 9849 ClientHelloOuter sealed with ClientHelloOuterAAD (zeroed payload bytes)
 // and records ClientHelloInner into `ech_state.inner_tr`. Fails closed on any ECH error.
 fn build_ech_sealed_client_hello(
@@ -405,21 +484,6 @@ fn build_ech_sealed_client_hello(
         outer_exts[..], ech_state.cfg.maximum_name_length,
     ) else { return false; }
 
-    // RFC 9113 Section 9.2.3: Post-Handshake Authentication - Suppress post_handshake_auth when "h2" is offered.
-    let offer_pha = config.client_cert_der.len > 0 && !alpn_csv_contains_proto(config.alpn[..], "h2");
-    let request_sct = config.ct_policy != tls::CtPolicy.Disabled;
-    var ch_inner_pay: u8[..4096] = [];
-    let inner_ech_ext: u8[1] = [rfc::ECH_CLIENT_INNER];
-    build_client_hello_payload(
-        ech_state.inner_random, client_pub, inner_sni, config.alpn[..],
-        ch_inner_pay, "", 0, enable_pq, pq_pub, inner_ech_ext[..],
-        hrr_cookie, offer_pha, 32, nist_pub, request_sct,
-    );
-    guard frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch_inner_pay[..], ech_state.ch_inner_msg) else {
-        return false;
-    }
-    transcript_update(ech_state.inner_tr, ech_state.ch_inner_msg[..]);
-
     let ct_len = core::add_sat_i64(inner_padded.len, 16);
     var zero_ct: u8[..544] = [];
     guard ct_len <= zero_ct.cap else { return false; }
@@ -429,13 +493,22 @@ fn build_ech_sealed_client_hello(
         ech_state.cfg.config_id, ech_state.cs, ech_enc, zero_ct[..], placeholder_ext, !is_hrr_ch2,
     ) else { return false; }
 
-    // RFC 9849 Section 5.2: Outer SNI MUST be public_name and outer ALPN omitted to protect inner secrets.
+    // RFC 9849 Section 5.2: Outer SNI MUST be public_name and outer ALPN/PHA omitted to protect inner intent.
     var ch_outer_pay: u8[..4096] = [];
     build_client_hello_payload(
         client_random, client_pub, ech_state.cfg.public_name[..], "",
         ch_outer_pay, "", 0, enable_pq, pq_pub, placeholder_ext[..],
-        hrr_cookie, offer_pha, 32, nist_pub,
+        hrr_cookie, false, 32, nist_pub,
     );
+    var ch_inner_pay: u8[..4096] = [];
+    guard build_reconstructed_ch_inner_payload(
+        ech_state.inner_random, client_random, inner_sni, config.alpn[..],
+        outer_exts[..], ch_outer_pay[..], ch_inner_pay,
+    ) && frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch_inner_pay[..], ech_state.ch_inner_msg) else {
+        return false;
+    }
+    transcript_update(ech_state.inner_tr, ech_state.ch_inner_msg[..]);
+
     let pay_off, ok_off = find_ch_outer_ech_payload_offset(ch_outer_pay[..], ct_len);
     guard ok_off && pay_off >= 0 && ct_len >= 0 && ct_len <= ch_outer_pay.len - pay_off else { return false; }
 

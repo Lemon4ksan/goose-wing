@@ -11,6 +11,7 @@ import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
 namespace core = wing_core;
+namespace http = wing_http;
 namespace http3 = wing_http3;
 namespace quic = wing_quic;
 namespace quic_internal = wing_quic_internal;
@@ -1228,6 +1229,144 @@ fn pump_cli_srv_handshake_round(
     return moved;
 }
 
+// #452: QPACK encoder partial trailing byte must still replay blocked streams satisfied by prior instructions.
+fn test_alert_452_qpack_partial_trailing_replays_blocked(t: lit::T&) {
+    t.run("Partial trailing QPACK encoder byte replays previously unblocked streams") { sub =>
+        var sess = http3::h3_edge_open();
+        defer http3::h3_edge_close(sess);
+
+        // Client control uni stream 2 (type 0x00 + empty SETTINGS frame) & QPACK encoder stream 6 (type 0x02).
+        let ctrl_init: u8[3] = [rfc::H3_STREAM_CONTROL as u8, rfc::H3_FRAME_SETTINGS as u8, 0x00];
+        let qenc_init: u8[1] = [rfc::H3_STREAM_QPACK_ENCODER as u8];
+        sub.assert_true(http3::h3_edge_feed_uni_stream(sess, 2, ctrl_init[..], false), "feed ctrl stream");
+        sub.assert_true(http3::h3_edge_feed_uni_stream(sess, 6, qenc_init[..], false), "feed qpack enc preamble");
+
+        // Build a request with a dynamic header entry via Connection QPACK encoder.
+        let h3_settings = rfc::H3Settings { .. };
+        var cli_conn = http3::new_client_connection(h3_settings);
+        sub.assert_true(http3::activate_qpack_dynamic_table(cli_conn, 256), "activate dynamic table");
+        let st_id, ok_st = http3::open_request_stream(cli_conn);
+        sub.assert_true(ok_st && st_id == 0, "open client bidi stream 0");
+
+        var req_frame: u8[..4096] = [];
+        let empty_hdrs = http::HeaderMap { .. };
+        sub.assert_true(
+            http3::send_request_headers(
+                cli_conn, st_id, "GET", "https", "example.com", "/dyn-replay", empty_hdrs, true, req_frame,
+            ),
+            "encode request HEADERS referencing dynamic entry",
+        );
+        sub.assert_true(cli_conn.encoder_stream_buf.len > 0, "encoder stream carries capacity + insert");
+
+        // Feed HEADERS before encoder stream arrives -> stream 0 must block with no RequestHead event yet.
+        sub.assert_true(http3::h3_edge_feed_bidi_stream(sess, 0, req_frame[..], true), "feed blocked HEADERS");
+        var ev = http3::H3EdgeEvent { .. };
+        sub.assert_false(http3::h3_edge_poll_event(sess, ev), "blocked stream emits no RequestHead yet");
+
+        // Append 1 trailing partial byte of a next instruction (0x40 = Insert With Literal Name prefix).
+        var enc_with_partial: u8[..4224] = [];
+        sub.assert_true(enc_with_partial.try_set(cli_conn.encoder_stream_buf[..]), "copy encoder stream");
+        sub.assert_true(enc_with_partial.try_push(0x40 as u8), "append trailing incomplete opcode");
+
+        sub.assert_true(
+            http3::h3_edge_feed_uni_stream(sess, 6, enc_with_partial[..], false),
+            "feed complete QPACK instructions + partial trailing byte",
+        );
+        sub.assert_true(http3::h3_edge_poll_event(sess, ev), "unblocked stream emitted RequestHead");
+        sub.assert_eq(ev.kind, http3::H3EdgeEventKind.RequestHead, "event is RequestHead");
+        sub.assert_eq(ev.stream_id, 0 as u64, "unblocked stream_id == 0");
+        sub.assert_true(ev.end_stream, "end_stream preserved on replay");
+    };
+}
+
+// #462: CONNECTION_CLOSE must abort remaining frames in the same 1-RTT packet on QuicEndpoint.
+fn test_alert_462_ep_close_stops_trailing_frames(t: lit::T&) {
+    t.run("QuicEndpoint stops parsing packet frames after CONNECTION_CLOSE") { sub =>
+        var cli_ep = quic::QuicEndpoint { .. };
+        var srv_ep = quic::QuicEndpoint { .. };
+        defer quic::quic_endpoint_close(cli_ep);
+        defer quic::quic_endpoint_close(srv_ep);
+        var cli_cid: u64 = 0;
+        var srv_cid: u64 = 0;
+        var now_ns:  u64 = 1000000000;
+        setup_scan_ep_pair(cli_ep, srv_ep, cli_cid, srv_cid, now_ns, false, 0, 30000, 1200);
+
+        let cli_idx = find_ep_slot_by_cid(cli_cid);
+        sub.assert_true(cli_idx >= 0, "valid client conn slot");
+        var dummy_hs = false;
+        var dummy_srv_hs = false;
+        var dummy_cid:  u64 = 0;
+        var closed_cnt: u32 = 0;
+        drain_scan_ep_events(cli_ep, dummy_hs, dummy_srv_hs, dummy_cid, closed_cnt);
+
+        var plain: u8[..256] = [];
+        sub.assert_true(quic::encode_connection_close_frame(0, 0, "bye", plain, false), "encode CLOSE");
+        sub.assert_true(quic::encode_datagram_frame("EVIL_AFTER_CLOSE", plain, true), "encode trailing DGRAM");
+
+        quic::handle_ep_decrypted_plain_frames(
+            quic::g_quic_ep_endpoints[cli_ep.slot_idx],
+            quic::g_quic_ep_conns[cli_idx],
+            cli_idx,
+            quic::QuicHeaderType.OneRtt,
+            plain[..],
+            now_ns,
+            "",
+        );
+
+        var saw_dgram = false;
+        var ev = quic::QuicEndpointEvent { .. };
+        while quic::quic_endpoint_poll_event(cli_ep, ev) {
+            if ev.kind == quic::QuicEndpointEventKind.DatagramReceived {
+                saw_dgram = true;
+            }
+        }
+        sub.assert_false(saw_dgram, "trailing DATAGRAM suppressed after CONNECTION_CLOSE");
+    };
+}
+
+// #463: CONNECTION_CLOSE must abort remaining frames in the same 1-RTT packet on QuicServerEndpoint.
+fn test_alert_463_srv_close_stops_trailing_frames(t: lit::T&) {
+    t.run("QuicServerEndpoint stops parsing packet frames after CONNECTION_CLOSE") { sub =>
+        var cli_ep = quic::QuicEndpoint { .. };
+        var srv_ep = quic::QuicServerEndpoint { .. };
+        defer quic::quic_endpoint_close(cli_ep);
+        defer quic::quic_server_close(srv_ep);
+        var cli_cid: u64 = 0;
+        var srv_cid: u64 = 0;
+        var now_ns:  u64 = 1000000000;
+        setup_scan_srv_pair(cli_ep, srv_ep, cli_cid, srv_cid, now_ns, 30000);
+
+        let srv_idx = find_srv_slot_by_cid(srv_cid);
+        sub.assert_true(srv_idx >= 0, "valid server conn slot");
+        var drain_ev = quic::QuicServerEvent { .. };
+        while quic::quic_server_poll_event(srv_ep, drain_ev) {}
+
+        var plain: u8[..256] = [];
+        sub.assert_true(quic::encode_connection_close_frame(0, 0, "bye", plain, false), "encode CLOSE");
+        let sflags = quic::QuicStreamFlags { with_len: true, fin: true, .. };
+        sub.assert_true(quic::encode_stream_frame(0, 0, "EVIL_STREAM", plain, sflags), "encode trailing STREAM");
+
+        quic::handle_decrypted_plain_frames(
+            quic::g_quic_srv_endpoints[srv_ep.slot_idx],
+            quic::g_quic_srv_conns[srv_idx],
+            srv_idx,
+            quic::QuicHeaderType.OneRtt,
+            plain[..],
+            now_ns,
+            "",
+        );
+
+        var saw_stream = false;
+        var ev = quic::QuicServerEvent { .. };
+        while quic::quic_server_poll_event(srv_ep, ev) {
+            if ev.kind == quic::QuicServerEventKind.StreamReadable {
+                saw_stream = true;
+            }
+        }
+        sub.assert_false(saw_stream, "trailing STREAM suppressed after CONNECTION_CLOSE");
+    };
+}
+
 fn setup_scan_srv_pair(
     cli_ep:          quic::QuicEndpoint&,
     srv_ep:          quic::QuicServerEndpoint&,
@@ -1528,5 +1667,8 @@ fn main() {
     lit::run_case(runner, "Alert #374: Server event queue global node cap", test_alert_374_srv_event_queue_cap);
     lit::run_case(runner, "Alert #376: Server Closed slot cleanup w/ idle_timeout_ms == 0", test_alert_376_srv_closed_slot_cleanup_zero_idle);
     lit::run_case(runner, "Alert #377: Server close pre-confirm downgrade & empty reason", test_alert_377_srv_close_pre_confirm_downgrade);
+    lit::run_case(runner, "Alert #452: Partial trailing QPACK encoder byte replays blocked streams", test_alert_452_qpack_partial_trailing_replays_blocked);
+    lit::run_case(runner, "Alert #462: QuicEndpoint stops trailing frames after CONNECTION_CLOSE", test_alert_462_ep_close_stops_trailing_frames);
+    lit::run_case(runner, "Alert #463: QuicServerEndpoint stops trailing frames after CONNECTION_CLOSE", test_alert_463_srv_close_stops_trailing_frames);
     assert(lit::finish(runner));
 }

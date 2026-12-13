@@ -633,7 +633,7 @@ fn to_internal_h2_pseudo(src: const WireH2PseudoHeaders&) -> http2::PseudoHeader
     return dst;
 }
 
-fn from_internal_h2_pseudo(src: const http2::PseudoHeaders&) -> WireH2PseudoHeaders {
+fn from_internal_h2_pseudo(src: const http2::PseudoHeaders&) -> WireH2PseudoHeaders, bool {
     var dst = WireH2PseudoHeaders {
         status:             src.status,
         has_method:         src.has_method,
@@ -649,12 +649,14 @@ fn from_internal_h2_pseudo(src: const http2::PseudoHeaders&) -> WireH2PseudoHead
         wireframe_size:     src.wireframe_size,
         ..
     };
-    dst.method.try_set(src.method[..]);
-    dst.scheme.try_set(src.scheme[..]);
-    dst.authority.try_set(src.authority[..]);
-    dst.path.try_set(src.path[..]);
-    dst.protocol.try_set(src.protocol[..]);
-    return dst;
+    guard dst.method.try_set(src.method[..]) &&
+        dst.scheme.try_set(src.scheme[..]) &&
+        dst.authority.try_set(src.authority[..]) &&
+        dst.path.try_set(src.path[..]) &&
+        dst.protocol.try_set(src.protocol[..]) else {
+        return WireH2PseudoHeaders { is_trailer: src.is_trailer, .. }, false;
+    }
+    return dst, true;
 }
 
 // Encodes HTTP/2 pseudo-headers and regular headers into an HPACK block using
@@ -726,7 +728,13 @@ fn hpack_decode_block(
         return err;
     }
 
-    out_pseudo = from_internal_h2_pseudo(int_pseudo);
+    let conv_pseudo, ok_conv = from_internal_h2_pseudo(int_pseudo);
+    guard ok_conv else {
+        out_pseudo = WireH2PseudoHeaders { is_trailer: was_trailer, .. };
+        out_headers.clear();
+        return rfc::H2_ERR_PROTOCOL_ERROR;
+    }
+    out_pseudo = conv_pseudo;
     state.blocks_decoded = core::add_sat_u64(state.blocks_decoded, 1);
     state.bytes_decoded = core::add_sat_u64(state.bytes_decoded, src.len as u64);
     return rfc::H2_ERR_NO_ERROR;

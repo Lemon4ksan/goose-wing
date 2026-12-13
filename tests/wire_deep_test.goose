@@ -154,6 +154,33 @@ fn test_wire_hpack_and_h2(t: lit::T&) {
         sub.assert_true(wire::encode_hpack_from_map(dt, conn_p, empty_hdrs, hbuf, true), "classic CONNECT valid");
         hbuf.clear();
         sub.assert_true(wire::encode_hpack_from_map(dt, ext_p, empty_hdrs, hbuf, true), "extended CONNECT valid");
+
+        // Alert #484: >2048-byte :path MUST fail instead of silently truncating WireH2PseudoHeaders.path.
+        var long_path: u8[..2100] = [];
+        long_path.push('/');
+        for _ in 2048 {
+            long_path.push('a');
+        }
+        var over_blk: u8[..4096] = [];
+        sub.assert_true(wire::hpack_encode_indexed(over_blk, 2), "encode :method GET");
+        sub.assert_true(wire::hpack_encode_indexed(over_blk, 7), "encode :scheme https");
+        sub.assert_true(
+            wire::hpack_encode_literal_without_indexing(over_blk, ":authority", "api.wing.test"),
+            "encode :authority",
+        );
+        sub.assert_true(
+            wire::hpack_encode_literal_without_indexing(over_blk, ":path", long_path[..]),
+            "encode 2049B :path",
+        );
+        var ovf_dec, ok_ovf_dec = wire::init_hpack_state(4096, 8192);
+        sub.assert_true(ok_ovf_dec, "init HPACK decoder for #484");
+        var ovf_p = wire::WireH2PseudoHeaders { .. };
+        var ovf_h = http::HeaderMap { .. };
+        let ovf_err = wire::hpack_decode_block(ovf_dec, over_blk[..], ovf_p, ovf_h);
+        sub.assert_true(
+            ovf_err == rfc::H2_ERR_PROTOCOL_ERROR && !ovf_p.has_method && !ovf_p.has_path && ovf_h.entries.len == 0,
+            "Alert #484: oversized :path rejected cleanly",
+        );
     };
 }
 
