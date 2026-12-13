@@ -383,6 +383,7 @@ inline fn has_url_scheme_prefix(s: const u8[:]) -> bool {
 }
 
 inline fn canonicalize_relative_cache_url(raw_url: const u8[:], out: u8[..2048]&) -> bool {
+    guard !(raw_url.len >= 2 && raw_url[1] == '\\') else { return false; }
     let base_u, err_b = core::parse_url("http://cache.invalid");
     guard err_b == core::UrlParseError.None && base_u.valid else { return false; }
     let rel_u, err_r = core::parse_url_with_base(raw_url, base_u);
@@ -395,11 +396,48 @@ inline fn canonicalize_relative_cache_url(raw_url: const u8[:], out: u8[..2048]&
         guard rel_u.scheme_end > 0 && strip_off >= 0 && strip_off <= clean.len else { return false; }
         return out.try_set(clean[strip_off..]);
     }
+    guard core::hostname(rel_u) == "cache.invalid" else { return false; }
     if !out.try_append(path_part) || !out.try_append(core::search(rel_u)) {
         out.clear();
         return false;
     }
     return true;
+}
+
+// Canonicalizes a cache key for a request, scoping origin-form URLs by
+// normalized Host when operating as a shared cache (RFC 9111 Section 4.1).
+//
+// Example:
+//   options.shared = true, req.url = "/config", Host: "Api.Example"
+//   out becomes "http://api.example/config", returns: true
+fn canonicalize_cache_key_for_request(
+    options: const http::CacheOptions&,
+    req:     const http::Request&,
+    out:     u8[..2048]&,
+) -> bool {
+    guard canonicalize_cache_url(req.url[..], out) else { return false; }
+    guard options.shared else { return true; }
+    let key = out[..];
+    let is_origin_form = key.len > 0 && key[0] == '/' && !(key.len >= 2 && key[1] == '/');
+    guard is_origin_form else { return true; }
+    let host_raw = req.headers.get_header("host").trim_lws();
+    guard host_raw.len > 0 else { return true; }
+    var scoped: u8[..2048] = [];
+    guard scoped.try_append("http://") else {
+        out.clear();
+        return false;
+    }
+    for b in host_raw {
+        guard scoped.try_push(core::to_lower_ascii_byte(b)) else {
+            out.clear();
+            return false;
+        }
+    }
+    guard scoped.try_append(key) else {
+        out.clear();
+        return false;
+    }
+    return out.try_set(scoped[..]);
 }
 
 fn canonicalize_cache_url(raw_url: const u8[:], out: u8[..2048]&) -> bool {
@@ -434,7 +472,7 @@ fn parse_cache_url_for_origin(raw_url: const u8[:]) -> core::Url, bool, bool {
         let parsed, err = core::parse_url(raw_url);
         return parsed, false, err == core::UrlParseError.None && parsed.valid;
     }
-    guard !(raw_url.len >= 2 && raw_url[0] == '/' && raw_url[1] == '/') else {
+    guard !(raw_url.len >= 2 && raw_url[0] == '/' && (raw_url[1] == '/' || raw_url[1] == '\\')) else {
         return core::Url { .. }, false, false;
     }
     let base_u, err_b = core::parse_url("http://cache.invalid");
@@ -442,7 +480,11 @@ fn parse_cache_url_for_origin(raw_url: const u8[:]) -> core::Url, bool, bool {
         return core::Url { .. }, false, false;
     }
     let rel_u, err_r = core::parse_url_with_base(raw_url, base_u);
-    return rel_u, true, err_r == core::UrlParseError.None && rel_u.valid;
+    let ok_rel = err_r == core::UrlParseError.None && rel_u.valid && core::hostname(rel_u) == "cache.invalid";
+    if !ok_rel {
+        return core::Url { .. }, false, false;
+    }
+    return rel_u, true, true;
 }
 
 fn resolve_same_origin_invalidation_key(

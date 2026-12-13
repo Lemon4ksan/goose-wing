@@ -297,7 +297,7 @@ fn lookup(
     }
 
     var canon_buf: u8[..2048] = [];
-    guard http_internal::canonicalize_cache_url(req.url[..], canon_buf) else {
+    guard http_internal::canonicalize_cache_key_for_request(cache.options, req, canon_buf) else {
         cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
         dec.kind = LookupResultKind.Miss;
         return dec;
@@ -402,9 +402,13 @@ fn freshen_cached_entry_304(
         CacheControlParseOptions { is_request: false, ignore_cargo_cult: cache.options.ignore_cargo_cult },
     );
     let merged_hdrs = copy(entry.headers);
+    var check_resp = Response { .. };
+    check_resp.status_code = entry.status_code;
+    check_resp.headers = copy(merged_hdrs);
     let vary_ok = http_internal::refresh_entry_vary_and_nvs(entry, merged_hdrs, req_headers);
     sanitize_for_storage(merged_hdrs, entry.headers, cache.options.shared, entry.cc);
-    let evicted_by_cc = entry.cc.is_no_store() ||
+    let shared_ok = http_internal::is_shared_cache_permitted(cache.options, req_headers, check_resp, entry.cc);
+    let evicted_by_cc = entry.cc.is_no_store() || !shared_ok ||
         (cache.options.shared && entry.cc.is_private() && !cache.options.cache_private &&
          (entry.cc.private_fields.len == 0 || entry.cc.private_overflow));
     if !vary_ok || evicted_by_cc {
@@ -422,6 +426,9 @@ fn freshen_cached_entry_304(
         dec.entry_idx = -1;
         dec.response = copy(resp);
         return dec;
+    }
+    if method.eq_ascii_fold("HEAD") {
+        dec.response.body.clear();
     }
     var cs_304 = CacheStatusEntry {
         hit:        true,
@@ -447,7 +454,7 @@ fn on_response(
 ) -> ResponseDecision {
     var dec = ResponseDecision { response: copy(resp), .. };
     var canon_buf: u8[..2048] = [];
-    let has_canon = http_internal::canonicalize_cache_url(req.url[..], canon_buf);
+    let has_canon = http_internal::canonicalize_cache_key_for_request(cache.options, req, canon_buf);
     let writer_url = if has_canon { canon_buf[..] } else { req.url[..] };
     var writer_stored = false;
     defer http_internal::finalize_inflight_cache_writer(
@@ -532,7 +539,7 @@ fn invalidate_matching_url(cache: Cache&, target_url: const u8[:]) -> i64 {
 // Invalidates the request URI and any same-origin Location and Content-Location URIs (RFC 9111 §4.4).
 fn check_invalidation(cache: Cache&, req: const Request&, resp: const Response&) -> i64 {
     var canon_buf: u8[..2048] = [];
-    let target_url = if http_internal::canonicalize_cache_url(req.url[..], canon_buf) {
+    let target_url = if http_internal::canonicalize_cache_key_for_request(cache.options, req, canon_buf) {
         canon_buf[..]
     } else {
         req.url[..]
@@ -606,7 +613,7 @@ fn lookup(
     }
 
     var canon_buf: u8[..2048] = [];
-    guard http_internal::canonicalize_cache_url(req.url[..], canon_buf) else {
+    guard http_internal::canonicalize_cache_key_for_request(cache.options, req, canon_buf) else {
         dec.kind = LookupResultKind.Miss;
         return dec;
     }
@@ -659,7 +666,7 @@ fn store_response(
     guard req.method.len <= 16 else { return false; }
 
     var canon_buf: u8[..2048] = [];
-    guard http_internal::canonicalize_cache_url(req.url[..], canon_buf) else { return false; }
+    guard http_internal::canonicalize_cache_key_for_request(cache.options, req, canon_buf) else { return false; }
     let canon_url = canon_buf[..];
 
     let req_cc = parse_cache_control_headers(

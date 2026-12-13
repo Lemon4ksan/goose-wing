@@ -1176,9 +1176,10 @@ fn make_header_entry(
 ) -> HeaderEntry, WellKnownHeader, u32 {
     let wk_id = classify_well_known_header(name);
     let flags = http_internal::well_known_header_flags(wk_id, name);
+    let sens_flag: u8 = if is_heuristic_sensitive_header(name) { HEADER_FLAG_SENSITIVE } else { 0 };
     let hname = http_internal::well_known_header_hash(wk_id, name);
     let comma_flag = if trimmed.contains_byte(',') { HEADER_FLAG_CONTAINS_COMMA } else { 0 };
-    let entry_flags = flags | comma_flag | extra_flags;
+    let entry_flags = flags | sens_flag | comma_flag | extra_flags;
     let entry = HeaderEntry {
         name_begin:    n_begin,
         name_end:      n_end,
@@ -1507,7 +1508,18 @@ fn finish_compaction(
     core::secure_zeroize_slice(new_raw[..]);
     new_raw.clear();
     http_internal::rebuild_inline_slots_and_chains(map, spill_raw);
-    map.bloom.clear();
+    var has_unresolved_arena = false;
+    if spill_raw.len == 0 {
+        for &e in map.entries {
+            if e.reserved == HEADER_SRC_ARENA {
+                has_unresolved_arena = true;
+                break;
+            }
+        }
+    }
+    if !has_unresolved_arena {
+        map.bloom.clear();
+    }
     for &e in map.entries {
         let ename = resolve_entry_name_buf(map.raw_buf[..], spill_raw, e);
         if ename.len > 0 {
@@ -1553,17 +1565,43 @@ fn compact_arena_spill_raw(map: HeaderMap&, arena: OverflowArena&, kept_map_coun
     core::secure_zeroize_slice(tmp_raw[..]);
 }
 
+fn entry_matches_for_remove(
+    map:     const HeaderMap&,
+    e:       const HeaderEntry&,
+    name:    const u8[:],
+    wk_slot: u8,
+    hname:   u32,
+) -> bool {
+    if e.reserved == HEADER_SRC_ARENA {
+        if wk_slot != 0xFF {
+            return e.well_known_id == wk_slot;
+        }
+        return e.name_hash == hname;
+    }
+    return entry_name(map, e).eq_ascii_fold(name);
+}
+
+fn has_matching_header_for_remove(
+    map:     const HeaderMap&,
+    name:    const u8[:],
+    wk_slot: u8,
+    hname:   u32,
+) -> bool {
+    for &e in map.entries {
+        if entry_matches_for_remove(map, e, name, wk_slot, hname) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn remove_header(map: HeaderMap&, name: const u8[:]) -> bool {
     let total_entries = map.entries.len;
     guard total_entries > 0 && name.len > 0 else { return false; }
-    var has_match = false;
-    for &e in map.entries {
-        if entry_name(map, e).eq_ascii_fold(name) {
-            has_match = true;
-            break;
-        }
-    }
-    guard has_match else { return false; }
+    let wk_id = classify_well_known_header(name);
+    let wk_slot: u8 = if wk_id != WellKnownHeader.Unknown { well_known_to_slot(wk_id) as u8 } else { 0xFF };
+    let hname = hash_header_name(name);
+    guard has_matching_header_for_remove(map, name, wk_slot, hname) else { return false; }
 
     var write_entry_i: i64        = 0;
     var new_raw:       u8[..8192] = [];
@@ -1571,7 +1609,7 @@ fn remove_header(map: HeaderMap&, name: const u8[:]) -> bool {
 
     for read_i in total_entries {
         guard read_i >= 0 && read_i < map.entries.len else { break; }
-        if entry_name(map, map.entries[read_i]).eq_ascii_fold(name) {
+        if entry_matches_for_remove(map, map.entries[read_i], name, wk_slot, hname) {
             continue;
         }
         compact_kept_entry_into(map, read_i, write_entry_i, new_raw);
@@ -1737,12 +1775,87 @@ fn append_all_headers(src: const HeaderMap&, dst: HeaderMap&) {
     }
 }
 
+inline fn is_heuristic_sensitive_hash(h: u32) -> bool {
+    return h == hash_header_name("authorization") ||
+        h == hash_header_name("proxy-authorization") ||
+        h == hash_header_name("cookie") ||
+        h == hash_header_name("dpop") ||
+        h == hash_header_name("signature") ||
+        h == hash_header_name("signature-input") ||
+        h == hash_header_name("x-api-key") ||
+        h == hash_header_name("x-auth-token") ||
+        h == hash_header_name("x-access-token") ||
+        h == hash_header_name("x-signature-256") ||
+        h == hash_header_name("x-csrf-token") ||
+        h == hash_header_name("x-xsrf-token") ||
+        h == hash_header_name("www-authenticate") ||
+        h == hash_header_name("proxy-authenticate") ||
+        h == hash_header_name("x-amz-security-token");
+}
+
+fn is_sensitive_entry_no_arena(map: const HeaderMap&, e: const HeaderEntry&) -> bool {
+    if (e.flags & HEADER_FLAG_SENSITIVE) != 0 {
+        return true;
+    }
+    if e.reserved == HEADER_SRC_ARENA {
+        return is_heuristic_sensitive_hash(e.name_hash);
+    }
+    return is_heuristic_sensitive_header(entry_name(map, e));
+}
+
+fn is_sensitive_entry_spill(
+    map:   const HeaderMap&,
+    arena: const OverflowArena&,
+    e:     const HeaderEntry&,
+) -> bool {
+    return (e.flags & HEADER_FLAG_SENSITIVE) != 0 ||
+        is_heuristic_sensitive_header(entry_name_spill(map, arena, e));
+}
+
+fn has_sensitive_spill_entry(map: const HeaderMap&, arena: const OverflowArena&) -> bool {
+    for &e in map.entries {
+        if is_sensitive_entry_spill(map, arena, e) {
+            return true;
+        }
+    }
+    for &se in arena.spill_entries {
+        if is_sensitive_entry_spill(map, arena, se) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn filter_spill_entries_sensitive(map: HeaderMap&, arena: OverflowArena&) {
+    var spill_write: i64 = 0;
+    for si in arena.spill_entries.len {
+        guard si >= 0 && si < arena.spill_entries.len else { break; }
+        let se = arena.spill_entries[si];
+        if is_sensitive_entry_spill(map, arena, se) {
+            continue;
+        }
+        guard spill_write < arena.spill_entries.len else { break; }
+        arena.spill_entries[spill_write] = se;
+        spill_write += 1;
+    }
+    arena.spill_entries.resize(spill_write);
+}
+
+fn readd_spill_entries_to_bloom(map: HeaderMap&, arena: const OverflowArena&) {
+    for &se in arena.spill_entries {
+        let sname = entry_name_spill(map, arena, se);
+        if sname.len > 0 {
+            map.bloom.add_header(sname);
+        }
+    }
+}
+
 fn remove_sensitive_headers(map: HeaderMap&) {
     let total_entries = map.entries.len;
     guard total_entries > 0 else { return; }
     var has_match = false;
     for &e in map.entries {
-        if (e.flags & HEADER_FLAG_SENSITIVE) != 0 || is_heuristic_sensitive_header(entry_name(map, e)) {
+        if is_sensitive_entry_no_arena(map, e) {
             has_match = true;
             break;
         }
@@ -1755,16 +1868,32 @@ fn remove_sensitive_headers(map: HeaderMap&) {
 
     for read_i in total_entries {
         guard read_i >= 0 && read_i < map.entries.len else { break; }
-        let e .= map.entries[read_i];
-        let is_sens = (e.flags & HEADER_FLAG_SENSITIVE) != 0 ||
-            is_heuristic_sensitive_header(entry_name(map, e));
-        if is_sens {
+        if is_sensitive_entry_no_arena(map, map.entries[read_i]) {
             continue;
         }
         compact_kept_entry_into(map, read_i, write_entry_i, new_raw);
     }
 
     finish_compaction(map, write_entry_i, new_raw);
+}
+
+fn remove_sensitive_headers_spill(map: HeaderMap&, arena: OverflowArena&) {
+    guard has_sensitive_spill_entry(map, arena) else { return; }
+
+    var write_entry_i: i64        = 0;
+    var new_raw:       u8[..8192] = [];
+    defer core::secure_zeroize_slice(new_raw[..]);
+    for read_i in map.entries.len {
+        guard read_i >= 0 && read_i < map.entries.len else { break; }
+        if is_sensitive_entry_spill(map, arena, map.entries[read_i]) {
+            continue;
+        }
+        compact_kept_entry_into(map, read_i, write_entry_i, new_raw);
+    }
+    filter_spill_entries_sensitive(map, arena);
+    compact_arena_spill_raw(map, arena, write_entry_i);
+    finish_compaction(map, write_entry_i, new_raw, arena.spill_raw[..]);
+    readd_spill_entries_to_bloom(map, arena);
 }
 
 fn append_combined_from_entries<B>(

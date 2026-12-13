@@ -524,8 +524,173 @@ fn test_alert_355_dict_ttl_zero(t: lit::T&) {
     };
 }
 
+fn test_alert_437_arena_sensitive_header_removal(t: lit::T&) {
+    t.run("Alert #437: arena sensitive headers stripped and kept Bloom preserved") { sub =>
+        var raw: u8[>..] = [];
+        raw.append("X-Keep: keep-val\r\n");
+        for _ in 110 {
+            raw.append("X-Pad: 01234567890123456789012345678901234567890123456789012345678901234567890123456789\r\n");
+        }
+        raw.append("DPoP: dpop-proof\r\nX-Api-Key: secret-key\r\nSignature: sig=:abc:\r\n\r\n");
+
+        var map1 = http::HeaderMap { .. };
+        var arena1 = http::OverflowArena { .. };
+        sub.assert_eq(
+            http::parse_headers_with_overflow(raw[..], map1, arena1),
+            http::HeaderParseError.None,
+            "parse overflow headers for spill strip",
+        );
+        http::remove_sensitive_headers_spill(map1, arena1);
+        sub.assert_false(http::has_header_spill(map1, arena1, "DPoP"), "spill DPoP stripped");
+        sub.assert_false(http::has_header_spill(map1, arena1, "X-Api-Key"), "spill X-Api-Key stripped");
+        sub.assert_false(http::has_header_spill(map1, arena1, "Signature"), "spill Signature stripped");
+        sub.assert_bytes_eq(http::get_header_spill(map1, arena1, "X-Keep"), "keep-val", "kept X-Keep intact");
+
+        var map2 = http::HeaderMap { .. };
+        var arena2 = http::OverflowArena { .. };
+        sub.assert_eq(
+            http::parse_headers_with_overflow(raw[..], map2, arena2),
+            http::HeaderParseError.None,
+            "parse overflow headers for non-spill strip",
+        );
+        sub.assert_true(http::remove_header_by_name(map2, "Signature"), "remove_header_by_name strips arena header");
+        http::remove_sensitive_headers(map2);
+        sub.assert_false(http::has_header_spill(map2, arena2, "DPoP"), "arena DPoP stripped without arena arg");
+        sub.assert_false(http::has_header_spill(map2, arena2, "X-Api-Key"), "arena X-Api-Key stripped");
+        sub.assert_true(http::has_header_spill(map2, arena2, "X-Keep"), "kept arena X-Keep remains in Bloom");
+        sub.assert_bytes_eq(http::get_header_spill(map2, arena2, "X-Keep"), "keep-val", "kept arena X-Keep readable");
+    };
+}
+
+fn test_alert_438_bare_lf_empty_terminator_and_trailing(t: lit::T&) {
+    t.run("Alert #438: bare LF empty line cannot terminate HTTP headers early") { sub =>
+        let smuggle = "Host: example.com\r\n\nTransfer-Encoding: chunked\r\n\r\n";
+        var map = http::HeaderMap { .. };
+        let err = http::parse_headers(smuggle, map);
+        sub.assert_true(err != http::HeaderParseError.None, "parse_headers rejects bare LF terminator");
+        sub.assert_false(map.valid, "map remains invalid on bare LF terminator");
+
+        var ov_map = http::HeaderMap { .. };
+        var ov_arena = http::OverflowArena { .. };
+        sub.assert_true(
+            http::parse_headers_with_overflow(smuggle, ov_map, ov_arena) != http::HeaderParseError.None,
+            "parse_headers_with_overflow (stack path) rejects bare LF terminator",
+        );
+
+        var big: u8[>..] = [];
+        for _ in 110 {
+            big.append("X-Pad: 01234567890123456789012345678901234567890123456789012345678901234567890123456789\r\n");
+        }
+        big.append("\nTransfer-Encoding: chunked\r\n\r\n");
+        var big_map = http::HeaderMap { .. };
+        var big_arena = http::OverflowArena { .. };
+        sub.assert_true(
+            http::parse_headers_with_overflow(big[..], big_map, big_arena) != http::HeaderParseError.None,
+            "parse_headers_with_overflow (arena path) rejects bare LF terminator",
+        );
+    };
+}
+
+fn test_alert_439_backslash_authority_cache_confusion(t: lit::T&) {
+    t.run("Alert #439: /\\host relative cache URL rejected across canonicalizer and origin parser") { sub =>
+        var out: u8[..2048] = [];
+        sub.assert_false(
+            http_internal::canonicalize_cache_url("/\\evil.com/secret", out),
+            "canonicalize_cache_url rejects backslash authority confusion",
+        );
+        let _, _, ok_orig = http_internal::parse_cache_url_for_origin("/\\evil.com/secret");
+        sub.assert_false(ok_orig, "parse_cache_url_for_origin rejects backslash authority confusion");
+
+        sub.assert_true(
+            http_internal::canonicalize_cache_url("/secret", out),
+            "normal relative path canonicalizes cleanly",
+        );
+        sub.assert_bytes_eq(out[..], "/secret", "canonicalized path is /secret");
+        let parsed, is_rel, ok_rel = http_internal::parse_cache_url_for_origin("/secret");
+        sub.assert_true(ok_rel && is_rel, "normal relative origin parses");
+        sub.assert_bytes_eq(core::hostname(parsed), "cache.invalid", "relative origin stays synthetic cache.invalid");
+    };
+}
+
+fn test_alert_443_shared_cache_host_scoping(t: lit::T&) {
+    t.run("Alert #443: shared cache scopes origin-form URLs by normalized Host header") { sub =>
+        var cache = http::Cache { options: http::CacheOptions { shared: true, .. }, .. };
+        var req_a = http::new_request("GET", "/config");
+        http::set_header(req_a, "Host", "Api.TenantA.Example");
+        var resp_a = http::Response { status_code: 200, .. };
+        resp_a.set_header("Cache-Control", "public, max-age=300");
+        resp_a.body.append("tenant-a-cfg");
+        let ts = http::new_cache_timestamps(1000, 1000, 1000);
+        let stored = cache.on_response(req_a, resp_a, ts);
+        sub.assert_true(stored.kind == http::ResponseDecisionKind.StoreAndReturn, "tenant A stored");
+
+        var req_b = http::new_request("GET", "/config");
+        http::set_header(req_b, "Host", "api.tenantb.example");
+        let miss_b = cache.lookup(req_b, 1010);
+        sub.assert_true(miss_b.kind == http::LookupResultKind.Miss, "tenant B misses without Vary: Host");
+
+        var req_a2 = http::new_request("GET", "/config");
+        http::set_header(req_a2, "Host", "api.tenanta.example");
+        let hit_a = cache.lookup(req_a2, 1010);
+        sub.assert_true(hit_a.kind == http::LookupResultKind.Hit, "same tenant lowercased Host hits");
+        sub.assert_bytes_eq(hit_a.cached_response.body[..], "tenant-a-cfg", "tenant A payload intact");
+    };
+}
+
+fn test_alert_444_304_revalidation_auth_and_head_body(t: lit::T&) {
+    t.run("Alert #444: 304 re-checks shared Authorization policy and clears HEAD body") { sub =>
+        var cache = http::Cache { options: http::CacheOptions { shared: true, .. }, .. };
+        var req_auth = http::new_request("GET", "https://api.example/me");
+        http::set_header(req_auth, "Authorization", "Bearer tok");
+        var resp_init = http::Response { status_code: 200, .. };
+        resp_init.set_header("Cache-Control", "public, max-age=1");
+        resp_init.set_header("ETag", "\"v1\"");
+        resp_init.body.append("secret-profile");
+        let ts0 = http::new_cache_timestamps(1000, 1000, 1000);
+        let st_dec = cache.on_response(req_auth, resp_init, ts0);
+        sub.assert_true(st_dec.kind == http::ResponseDecisionKind.StoreAndReturn, "initial auth response stored");
+
+        let stale = cache.lookup(req_auth, 1005);
+        sub.assert_true(
+            stale.kind == http::LookupResultKind.Revalidate && stale.entry_idx >= 0,
+            "entry needs revalidation after max-age=1",
+        );
+
+        var resp_304 = http::Response { status_code: 304, .. };
+        resp_304.set_header("Cache-Control", "max-age=3600");
+        let ts1 = http::new_cache_timestamps(1005, 1005, 1005);
+        let _ = cache.on_response(req_auth, resp_304, ts1, stale.entry_idx);
+        sub.assert_false(
+            cache.entries[stale.entry_idx].is_valid,
+            "shared Authorization entry evicted when 304 drops public/must-revalidate/s-maxage",
+        );
+        let after = cache.lookup(req_auth, 1010);
+        sub.assert_true(after.kind == http::LookupResultKind.Miss, "subsequent lookup misses");
+
+        var cache2 = http::Cache { options: http::CacheOptions { shared: false, .. }, .. };
+        var req_get = http::new_request("GET", "https://api.example/item");
+        var resp_get = http::Response { status_code: 200, .. };
+        resp_get.set_header("Cache-Control", "max-age=1");
+        resp_get.set_header("ETag", "\"h1\"");
+        resp_get.body.append("hello-body");
+        let _ = cache2.on_response(req_get, resp_get, ts0);
+
+        var req_head = http::new_request("HEAD", "https://api.example/item");
+        let head_stale = cache2.lookup(req_head, 1005);
+        sub.assert_true(
+            head_stale.kind == http::LookupResultKind.Revalidate && head_stale.entry_idx >= 0,
+            "HEAD finds GET entry for revalidation",
+        );
+        var head_304 = http::Response { status_code: 304, .. };
+        head_304.set_header("Cache-Control", "max-age=60");
+        let head_dec = cache2.on_response(req_head, head_304, ts1, head_stale.entry_idx);
+        sub.assert_true(head_dec.kind == http::ResponseDecisionKind.FreshenAndReturn, "HEAD 304 freshens entry");
+        sub.assert_eq(head_dec.response.body.len, 0, "HEAD 304 response has empty body");
+    };
+}
+
 fn main() {
-    var runner = lit::new_runner("HTTP Security Scan Alerts (#345-#355) Regression Suite", lit::Verbosity.Verbose);
+    var runner = lit::new_runner("HTTP Security Scan Alerts (#345-#355, #437+)", lit::Verbosity.Verbose);
     lit::run_case(runner, "Alert #345: Header removal integrity", test_alert_345_header_removal_integrity);
     lit::run_case(runner, "Alert #346: Cache-Control spill/arena parsing", test_alert_346_cache_control_spill);
     lit::run_case(runner, "Alert #347: append_vary multi-line & length", test_alert_347_append_vary);
@@ -537,6 +702,11 @@ fn main() {
     lit::run_case(runner, "Alert #353: NoVarySearch error propagation", test_alert_353_novarysearch_normalize);
     lit::run_case(runner, "Alert #354: JSON raw control byte rejection", test_alert_354_json_ctl_validation);
     lit::run_case(runner, "Alert #355: Dictionary ttl=0 expiration", test_alert_355_dict_ttl_zero);
+    lit::run_case(runner, "Alert #437: Arena sensitive header removal", test_alert_437_arena_sensitive_header_removal);
+    lit::run_case(runner, "Alert #438: Bare LF empty line termination", test_alert_438_bare_lf_empty_terminator_and_trailing);
+    lit::run_case(runner, "Alert #439: Backslash authority cache confusion", test_alert_439_backslash_authority_cache_confusion);
+    lit::run_case(runner, "Alert #443: Shared cache Host key scoping", test_alert_443_shared_cache_host_scoping);
+    lit::run_case(runner, "Alert #444: 304 shared auth & HEAD body", test_alert_444_304_revalidation_auth_and_head_body);
     let ok = lit::finish(runner);
     assert(ok);
 }

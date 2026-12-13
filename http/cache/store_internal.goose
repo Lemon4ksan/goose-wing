@@ -274,7 +274,11 @@ fn try_serve_stale_on_gateway_error(
     }
     let entry = cache.entries[revalidate_entry_idx];
     var canon_buf: u8[..2048] = [];
-    let canon_url = if canonicalize_cache_url(req.url[..], canon_buf) { canon_buf[..] } else { req.url[..] };
+    let canon_url = if canonicalize_cache_key_for_request(cache.options, req, canon_buf) {
+        canon_buf[..]
+    } else {
+        req.url[..]
+    };
     guard matches_revalidated_entry(entry, req.headers, canon_url, req.method[..]) else {
         return false;
     }
@@ -547,7 +551,11 @@ fn invalidate_scalable_group(
 
 fn invalidate_scalable_on_unsafe(cache: http::ScalableCache&, req: const http::Request&, resp: const http::Response&) {
     var canon_buf: u8[..2048] = [];
-    let target_url = if canonicalize_cache_url(req.url[..], canon_buf) { canon_buf[..] } else { req.url[..] };
+    let target_url = if canonicalize_cache_key_for_request(cache.options, req, canon_buf) {
+        canon_buf[..]
+    } else {
+        req.url[..]
+    };
     invalidate_scalable_matching_url(cache, target_url);
     let base_url, base_is_rel, ok_b = parse_cache_url_for_origin(target_url);
     guard ok_b else { return; }
@@ -585,7 +593,11 @@ inline fn freshen_scalable_304_entry(
     }
     let entry .= cache.entries[entry_idx];
     var canon_buf: u8[..2048] = [];
-    let canon_url = if canonicalize_cache_url(req.url[..], canon_buf) { canon_buf[..] } else { req.url[..] };
+    let canon_url = if canonicalize_cache_key_for_request(cache.options, req, canon_buf) {
+        canon_buf[..]
+    } else {
+        req.url[..]
+    };
     guard matches_revalidated_entry(entry, req.headers, canon_url, req.method[..]) else {
         return false;
     }
@@ -597,9 +609,13 @@ inline fn freshen_scalable_304_entry(
         http::CacheControlParseOptions { is_request: false, ignore_cargo_cult: cache.options.ignore_cargo_cult },
     );
     let merged_hdrs = copy(entry.headers);
+    var check_resp = http::Response { .. };
+    check_resp.status_code = entry.status_code;
+    check_resp.headers = copy(merged_hdrs);
     let vary_ok = refresh_entry_vary_and_nvs(entry, merged_hdrs, req.headers);
     http::sanitize_for_storage(merged_hdrs, entry.headers, cache.options.shared, entry.cc);
-    let evicted_by_cc = entry.cc.is_no_store() ||
+    let shared_ok = is_shared_cache_permitted(cache.options, req.headers, check_resp, entry.cc);
+    let evicted_by_cc = entry.cc.is_no_store() || !shared_ok ||
         (cache.options.shared && entry.cc.is_private() && !cache.options.cache_private &&
          (entry.cc.private_fields.len == 0 || entry.cc.private_overflow));
     if !vary_ok || evicted_by_cc {
@@ -617,6 +633,9 @@ inline fn freshen_scalable_304_entry(
         dec.kind = http::ResponseDecisionKind.PassThrough;
         dec.entry_idx = -1;
         return false;
+    }
+    if req.method[..].eq_ascii_fold("HEAD") {
+        dec.response.body.clear();
     }
     dec.kind = http::ResponseDecisionKind.FreshenAndReturn;
     dec.entry_idx = entry_idx;
