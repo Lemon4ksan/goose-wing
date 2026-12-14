@@ -514,6 +514,14 @@ fn reclaim_closed_conn_streams(cslot: QuicSrvConnSlot&, c_idx: i64) {
 
 // ---- Inbound Stream Buffering & Event Dispatch -----------------------------
 
+fn maybe_queue_srv_max_data(cslot: QuicSrvConnSlot&) {
+    let new_md, need_md = check_conn_window_update(cslot.conn.flow_ctrl);
+    if need_md {
+        cslot.need_max_data_tx = true;
+        cslot.max_data_tx_val = new_md;
+    }
+}
+
 fn ingest_stream_frame_bytes(
     eslot:     QuicSrvEndpointSlot&,
     cslot:     QuicSrvConnSlot&,
@@ -537,6 +545,7 @@ fn ingest_stream_frame_bytes(
     if emit_readable {
         enqueue_srv_event(eslot, QuicServerEventKind.StreamReadable, cslot.conn_id, stream_id, "", 0);
     }
+    maybe_queue_srv_max_data(cslot);
 }
 
 fn handle_reset_stream_frame(

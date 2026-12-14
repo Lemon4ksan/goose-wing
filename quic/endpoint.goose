@@ -1180,6 +1180,14 @@ fn handle_ep_retire_cid(
     return true;
 }
 
+fn maybe_queue_ep_max_data(cslot: QuicEpConnSlot&) {
+    let new_md, need_md = check_conn_window_update(cslot.conn.flow_ctrl);
+    if need_md {
+        cslot.need_max_data_tx = true;
+        cslot.max_data_tx_val = new_md;
+    }
+}
+
 fn handle_ep_stream_frame(
     eslot:  QuicEpEndpointSlot&,
     cslot:  QuicEpConnSlot&,
@@ -1203,6 +1211,7 @@ fn handle_ep_stream_frame(
             cslot.conn.role == QuicRole.Client, 0, false, tls::Alert.InternalError,
         );
     }
+    maybe_queue_ep_max_data(cslot);
     return true;
 }
 
@@ -3881,10 +3890,16 @@ fn quic_endpoint_stream_stop_sending(
     guard cslot.conn.state == QuicConnState.Established && cslot.conn.tx_app_space.keys_installed else {
         return false;
     }
-    return quic_internal::ep_stop_sending_stream_rx(
+    let ok, need_md, new_md = quic_internal::ep_stop_sending_stream_rx(
         cslot.conn, cslot.conn.role, g_quic_ep_streams,
         g_quic_ep_slabs, g_quic_ep_free_slab, c_idx, conn_id, stream_id, error_code,
     );
+    if need_md {
+        cslot.need_max_data_tx = true;
+        cslot.max_data_tx_val = new_md;
+    }
+    try_reclaim_ep_single_stream(cslot, c_idx, stream_id);
+    return ok;
 }
 
 // Initiates an RFC 9000 Section 10.2 connection close on `conn_id`.

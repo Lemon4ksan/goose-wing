@@ -624,6 +624,31 @@ fn ep_retire_acked_stop_sending_chunk(
     }
 }
 
+fn ep_apply_acked_stream_chunk(
+    conn:       quic::QuicConnection&,
+    chunks:     const quic::QuicSentChunk[..256]&,
+    arena:      QuicEpStreamArena&,
+    pool_slabs: QuicEpSlab[>..]&,
+    free_slab:  i64&,
+    c_idx:      i64,
+    conn_id:    u64,
+    copy_ch:    const quic::QuicSentChunk&,
+) {
+    if copy_ch.kind == quic::QuicSentChunkKind.StreamData {
+        if copy_ch.fin {
+            let s_slot = ep_stream_find_or_alloc(arena, c_idx, conn_id, copy_ch.stream_id, false);
+            if s_slot >= 0 && s_slot < arena.slots.len { arena.slots[s_slot].tx.tx_fin_acked = true; }
+        }
+        ep_compact_stream_tx_buffer(
+            conn, chunks, arena, pool_slabs, free_slab, c_idx, conn_id, copy_ch.stream_id,
+        );
+    } else if copy_ch.kind == quic::QuicSentChunkKind.ResetStream {
+        ep_retire_acked_reset_chunk(conn, arena, c_idx, conn_id, copy_ch.stream_id);
+    } else if copy_ch.kind == quic::QuicSentChunkKind.StopSending {
+        ep_retire_acked_stop_sending_chunk(arena, c_idx, conn_id, copy_ch.stream_id);
+    }
+}
+
 fn ep_retire_acked_chunks_in_space(
     conn:       quic::QuicConnection&,
     chunks:     quic::QuicSentChunk[..256]&,
@@ -645,19 +670,7 @@ fn ep_retire_acked_chunks_in_space(
         let copy_ch = ch;
         ch.active = false;
         ep_retire_matching_sibling_chunks(chunks, copy_ch);
-        if copy_ch.kind == quic::QuicSentChunkKind.StreamData {
-            if copy_ch.fin {
-                let s_slot = ep_stream_find_or_alloc(arena, c_idx, conn_id, copy_ch.stream_id, false);
-                if s_slot >= 0 && s_slot < arena.slots.len { arena.slots[s_slot].tx.tx_fin_acked = true; }
-            }
-            ep_compact_stream_tx_buffer(
-                conn, chunks, arena, pool_slabs, free_slab, c_idx, conn_id, copy_ch.stream_id,
-            );
-        } else if copy_ch.kind == quic::QuicSentChunkKind.ResetStream {
-            ep_retire_acked_reset_chunk(conn, arena, c_idx, conn_id, copy_ch.stream_id);
-        } else if copy_ch.kind == quic::QuicSentChunkKind.StopSending {
-            ep_retire_acked_stop_sending_chunk(arena, c_idx, conn_id, copy_ch.stream_id);
-        }
+        ep_apply_acked_stream_chunk(conn, chunks, arena, pool_slabs, free_slab, c_idx, conn_id, copy_ch);
     }
 }
 
@@ -737,6 +750,32 @@ fn ep_replenish_peer_stream_credit(
     }
 }
 
+fn ep_find_active_stream_slot(
+    arena:     const QuicEpStreamArena&,
+    c_idx:     i64,
+    conn_id:   u64,
+    stream_id: u64,
+) -> i64 {
+    for i in arena.slots.len {
+        let rx .= arena.slots[i].rx;
+        if rx.active && rx.conn_idx == c_idx && rx.conn_id == conn_id && rx.stream_id == stream_id {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn ep_slot_ready_to_reclaim(slot: const QuicEpStreamSlot&) -> bool {
+    let rx .= slot.rx;
+    let tx .= slot.tx;
+    guard rx.rx_buf_len == 0 && !rx.rx_readable_queued && !rx.rx_stop_queued else { return false; }
+    if rx.rx_stop_sent && !rx.rx_stop_acked && !rx.rx_reset_received && !rx.rx_fin_received {
+        return false;
+    }
+    guard tx.tx_buf_len == 0 && !tx.tx_reset_queued else { return false; }
+    return !tx.tx_reset_sent || tx.tx_reset_acked;
+}
+
 fn ep_can_reclaim_stream_slot(
     role:    quic::QuicRole,
     chunks:  const quic::QuicSentChunk[..256]&,
@@ -747,25 +786,9 @@ fn ep_can_reclaim_stream_slot(
 ) -> i64, bool {
     guard quic::is_terminal(qstream, role) else { return -1, false; }
     guard !ep_has_active_stream_tx_or_reset(chunks, qstream.stream_id) else { return -1, false; }
-    var s_slot: i64 = -1;
-    for i in arena.slots.len {
-        let rx .= arena.slots[i].rx;
-        if rx.active && rx.conn_idx == c_idx && rx.conn_id == conn_id && rx.stream_id == qstream.stream_id {
-            s_slot = i;
-            break;
-        }
-    }
+    let s_slot = ep_find_active_stream_slot(arena, c_idx, conn_id, qstream.stream_id);
     guard s_slot >= 0 && s_slot < arena.slots.len else { return -1, true; }
-    let rx .= arena.slots[s_slot].rx;
-    let tx .= arena.slots[s_slot].tx;
-    guard rx.rx_buf_len == 0 && !rx.rx_readable_queued && !rx.rx_stop_queued else { return -1, false; }
-    if rx.rx_stop_sent && !rx.rx_stop_acked && !rx.rx_reset_received && !rx.rx_fin_received {
-        return -1, false;
-    }
-    guard tx.tx_buf_len == 0 && !tx.tx_reset_queued else { return -1, false; }
-    if tx.tx_reset_sent && !tx.tx_reset_acked {
-        return -1, false;
-    }
+    guard ep_slot_ready_to_reclaim(arena.slots[s_slot]) else { return -1, false; }
     return s_slot, true;
 }
 
@@ -833,6 +856,22 @@ fn ep_ensure_role_writable_stream(
     return new_idx, true;
 }
 
+fn ep_is_rx_slot_aborted(rx: const QuicEpStreamRx&) -> bool {
+    return rx.rx_reset_received || rx.rx_stop_queued || rx.rx_stop_sent || rx.rx_stop_acked;
+}
+
+fn ep_is_rx_stream_aborted(qstream: const quic::QuicStream&, rx: const QuicEpStreamRx&) -> bool {
+    return qstream.stop_sending_sent || ep_is_rx_slot_aborted(rx);
+}
+
+fn ep_poll_rx_readable_signal(rx: QuicEpStreamRx&) -> bool {
+    let has_data = rx.rx_contiguous_end > rx.rx_base_offset;
+    let has_fin = rx.rx_fin_received && !rx.rx_fin_delivered && rx.rx_contiguous_end == rx.rx_final_size;
+    guard (has_data || has_fin) && !rx.rx_readable_queued else { return false; }
+    rx.rx_readable_queued = true;
+    return true;
+}
+
 fn ep_ingest_stream_bytes(
     conn:       const quic::QuicConnection&,
     arena:      QuicEpStreamArena&,
@@ -849,14 +888,14 @@ fn ep_ingest_stream_bytes(
     guard found_st && st_idx >= 0 && st_idx < conn.stream_table.streams.len else { return true, false; }
     let qstream .= conn.stream_table.streams[st_idx];
     let rs = qstream.recv_state;
-    guard !qstream.stop_sending_sent
-        && rs != quic::QuicRecvState.ResetRecvd && rs != quic::QuicRecvState.ResetRead else {
+    guard rs != quic::QuicRecvState.ResetRecvd && rs != quic::QuicRecvState.ResetRead else {
         return true, false;
     }
     let s_slot = ep_stream_find_or_alloc(arena, c_idx, conn_id, stream_id, true);
     guard s_slot >= 0 && s_slot < arena.slots.len else { return true, false; }
     let rx .= arena.slots[s_slot].rx;
-    guard !rx.rx_reset_received && !rx.rx_stop_queued && !rx.rx_stop_sent && !rx.rx_stop_acked else {
+    if ep_is_rx_stream_aborted(qstream, rx) {
+        if fin { rx.rx_fin_received = true; }
         return true, false;
     }
     let end_off = core::add_sat_u64(offset, data.len as u64);
@@ -874,13 +913,7 @@ fn ep_ingest_stream_bytes(
         rx.rx_fin_received = true;
         rx.rx_final_size = end_off;
     }
-    let has_data = rx.rx_contiguous_end > rx.rx_base_offset;
-    let has_fin = rx.rx_fin_received && !rx.rx_fin_delivered && rx.rx_contiguous_end == rx.rx_final_size;
-    if (has_data || has_fin) && !rx.rx_readable_queued {
-        rx.rx_readable_queued = true;
-        return true, true;
-    }
-    return true, false;
+    return true, ep_poll_rx_readable_signal(rx);
 }
 
 fn ep_apply_reset_stream_frame(
@@ -992,7 +1025,7 @@ fn ep_read_stream_bytes(
     let s_slot = ep_stream_find_or_alloc(arena, c_idx, conn_id, stream_id, false);
     guard s_slot >= 0 && s_slot < arena.slots.len else { return -1, false, 0; }
     let rx .= arena.slots[s_slot].rx;
-    guard !rx.rx_reset_received && !rx.rx_stop_queued && !rx.rx_stop_sent && !rx.rx_stop_acked else {
+    guard !ep_is_rx_slot_aborted(rx) else {
         return -1, false, 0;
     }
 
@@ -1108,38 +1141,41 @@ fn ep_stop_sending_stream_rx(
     conn_id:    u64,
     stream_id:  u64,
     error_code: u64,
-) -> bool {
+) -> bool, bool, u64 {
     guard error_code <= rfc::QUIC_VARINT_MAX && quic_stream_can_recv(stream_id, role) else {
-        return false;
+        return false, false, 0;
     }
     let st_idx, found = quic::find_stream(conn.stream_table, stream_id);
-    guard found && st_idx >= 0 && st_idx < conn.stream_table.streams.len else { return false; }
+    guard found && st_idx >= 0 && st_idx < conn.stream_table.streams.len else { return false, false, 0; }
     let qstream .= conn.stream_table.streams[st_idx];
     if qstream.recv_state == quic::QuicRecvState.DataRead
         || qstream.recv_state == quic::QuicRecvState.ResetRecvd
         || qstream.recv_state == quic::QuicRecvState.ResetRead {
-        return true;
+        return true, false, 0;
     }
     let s_slot = ep_stream_find_or_alloc(arena, c_idx, conn_id, stream_id, true);
-    guard s_slot >= 0 && s_slot < arena.slots.len else { return false; }
+    guard s_slot >= 0 && s_slot < arena.slots.len else { return false, false, 0; }
     let rx .= arena.slots[s_slot].rx;
     ep_slab_free_all(pool_slabs, free_slab, rx.rx_slabs, rx.rx_head_off, rx.rx_buf_len);
     rx.rx_intervals.clear();
     rx.rx_contiguous_end = rx.rx_base_offset;
     rx.rx_readable_queued = false;
     rx.need_max_sd_tx = false;
+    let unread = core::sub_sat_u64(qstream.bytes_recv, qstream.recv_consumed);
+    if unread > 0 { quic::on_app_read(conn.flow_ctrl, qstream, unread); }
+    let new_md, need_md = quic::check_conn_window_update(conn.flow_ctrl);
     if qstream.recv_state == quic::QuicRecvState.DataRecvd {
         qstream.recv_state = quic::QuicRecvState.DataRead;
-        qstream.recv_consumed = qstream.recv_final_size;
         rx.rx_fin_delivered = true;
-        return true;
+        rx.rx_stop_acked = true;
+        return true, need_md, new_md;
     }
     qstream.stop_sending_sent = true;
     if !rx.rx_stop_queued && !rx.rx_stop_sent && !rx.rx_stop_acked {
         rx.rx_stop_queued = true;
         rx.rx_stop_error = error_code;
     }
-    return true;
+    return true, need_md, new_md;
 }
 
 // ---- Packet Sealing, Crypto/App TX Framing, PTO & Loss Math ----------------
