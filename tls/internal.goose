@@ -17,6 +17,15 @@ const ASN1_UNUSED_BITS_MASK_LUT: const u8[8] = [0x00, 0x01, 0x03, 0x07, 0x0F, 0x
 // Maximum age (10 days) accepted for OCSP responses and CRLs that omit nextUpdate (RFC 6960 §4.2.2.1).
 const MAX_REVOCATION_AGE_SECS: i64 = 864000;
 
+// RFC 4055 Section 5: sha512WithRSAEncryption (1.2.840.113549.1.1.13)
+const OID_SIG_SHA512_RSA: const u8[9] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0D];
+
+// RFC 5758 Section 3.2: ecdsa-with-SHA512 (1.2.840.10045.4.3.4)
+const OID_SIG_ECDSA_SHA512: const u8[8] = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x04];
+
+// RFC 6962 Section 3.3: OCSP response SCT list extension OID (1.3.6.1.4.1.11129.2.4.5)
+const OID_CT_OCSP_SCTS: const u8[10] = [0x2B, 0x06, 0x01, 0x04, 0x01, 0xD6, 0x79, 0x02, 0x04, 0x05];
+
 // Parses a 2-digit decimal integer from a slice at the given offset.
 //
 // Example:
@@ -300,3 +309,27 @@ fn crl_find_serial_slot(serials: const u64[:], serial: u64) -> i64, bool {
     }
     return lo, false;
 }
+
+const TLS_LOCK_CIPHER_SLOTS: i32 = 0;
+
+const TLS_LOCK_ENTROPY_POOL: i32 = 1;
+
+const TLS_LOCK_TICKET_CACHE: i32 = 2;
+
+const SIG_SCHEME_RSA_PSS_RSAE_SHA512: u16 = 0x0806; // RFC 8446 Section 4.2.3
+
+const SIG_SCHEME_ECDSA_SECP521R1_SHA512: u16 = 0x0603; // RFC 8446 Section 4.2.3
+
+enum ChShareSelection {
+    Standard,
+    PqOnly,
+}
+
+enum EeEarlyDataPolicy {
+    Reject,
+    Allow,
+}
+
+extern fn native_tls_state_lock(lock_id: i32) = "wing_tls_state_lock";
+
+extern fn native_tls_state_unlock(lock_id: i32) = "wing_tls_state_unlock";

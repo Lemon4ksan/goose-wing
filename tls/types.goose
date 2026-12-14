@@ -6,11 +6,13 @@ namespace wing_tls;
 
 import std;
 import core;
+import .internal;
 import .asn1;
 import .record;
 
 namespace core = wing_core;
 namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // ---- SCT & Certificate Transparency Types (RFC 6962) ----------------------
 
@@ -123,7 +125,7 @@ struct TrustAnchor {
 }
 
 struct TrustAnchorStore {
-    anchors: TrustAnchor[..32] = [],
+    anchors: TrustAnchor[..256] = [],
 }
 
 enum SanType {
@@ -176,6 +178,8 @@ struct ParsedOcspResponse {
     pss_hash_id:        u8                 = 0,
     signature:          Span16             = Span16 { offset: 0, length: 0 },
     responder_cert_der: Span16             = Span16 { offset: 0, length: 0 },
+    ocsp_sct_list_raw:  Span16             = Span16 { offset: 0, length: 0 },
+    has_ocsp_sct_list:  bool               = false,
     this_update:        i64                = 0,
     next_update:        i64                = 0,
     has_next_update:    bool               = false,
@@ -184,16 +188,19 @@ struct ParsedOcspResponse {
 // Parsed X.509 Certificate Revocation List (RFC 5280 Section 5.1) with sorted
 // inline serial storage for O(log N) binary-search revocation lookup.
 struct ParsedCrl {
-    issuer:          const u8[:] = "",
-    serials:         u64[..1024] = [],
-    serial_count:    i32         = 0,
-    this_update:     i64         = 0,
-    next_update:     i64         = 0,
-    has_next_update: bool        = false,
-    tbs_raw:         Span16      = Span16 { offset: 0, length: 0 },
-    sig_alg_oid:     Span16      = Span16 { offset: 0, length: 0 },
-    pss_hash_id:     u8          = 0,
-    signature:       Span16      = Span16 { offset: 0, length: 0 },
+    issuer:              const u8[:] = "",
+    serials:             u64[..1024] = [],
+    serial_count:        i32         = 0,
+    this_update:         i64         = 0,
+    next_update:         i64         = 0,
+    has_next_update:     bool        = false,
+    has_idp:             bool        = false,
+    idp_only_user_certs: bool        = false,
+    idp_only_ca_certs:   bool        = false,
+    tbs_raw:             Span16      = Span16 { offset: 0, length: 0 },
+    sig_alg_oid:         Span16      = Span16 { offset: 0, length: 0 },
+    pss_hash_id:         u8          = 0,
+    signature:           Span16      = Span16 { offset: 0, length: 0 },
 }
 
 enum PrivateKeyKind {
@@ -216,6 +223,7 @@ struct CachedSessionTicket {
     psk:                  u8[..48]   = [],
     age_add:              u32        = 0,
     lifetime:             u32        = 0,
+    max_early_data_size:  u32        = 0,
     cipher_suite:         u16        = 0,
     issued_at_ms:         i64        = 0,
     port:                 u16        = 0,
@@ -223,6 +231,7 @@ struct CachedSessionTicket {
     alpn_hash:            u64        = 0,
     policy_hash:          u64        = 0,
     ca_policy_hash:       u64        = 0,
+    lru_seq:              u64        = 0,
 }
 
 struct TicketStek {
@@ -473,7 +482,13 @@ struct ClientHandshakeConfig {
     client_cert_der:               u8[..4096]           = [],
     client_chain_der:              u8[..4096][..3]      = [],
     client_priv_seed:              u8[32]               = [0; 32],
+    client_key_kind:               PrivateKeyKind       = PrivateKeyKind.Unknown,
+    client_rsa_key_slot:           i32                  = -1,
+    client_rsa_key_gen:            u32                  = 0,
     enable_pq_hybrid:              bool                 = false,
+    ech_grease:                    bool                 = false,
+    enable_early_data:             bool                 = false,
+    enable_cert_compression:       bool                 = false,
     ech_config_list:               u8[..512]            = [],
     crl_der:                       u8[..4096]           = [],
     enable_session_tickets:        bool                 = true,
@@ -490,6 +505,7 @@ struct ClientHandshakeConfig {
     client_cert_type:              CertificateType      = CertificateType.X509,
     verify_mode:                   QuicClientVerifyMode = QuicClientVerifyMode.VerifyTrustAndSan,
     expected_peer_spki:            u8[..512]            = [],
+    crl_der_large:                 u8[..65536]          = [],
 }
 
 const MAX_RSA_SERVER_KEYS: i64 = 256;
@@ -567,7 +583,7 @@ fn fill_rsa_server_key(
     return true;
 }
 
-fn alloc_rsa_key_slot(n_be: const u8[:], e_be: const u8[:], d_be: const u8[:]) -> i32, u32 {
+fn alloc_rsa_key_slot_locked(n_be: const u8[:], e_be: const u8[:], d_be: const u8[:]) -> i32, u32 {
     guard n_be.len >= 256 && n_be.len <= 512 &&
         e_be.len >= 1 && e_be.len <= n_be.len &&
         d_be.len >= 1 && d_be.len <= 512 else {
@@ -592,7 +608,13 @@ fn alloc_rsa_key_slot(n_be: const u8[:], e_be: const u8[:], d_be: const u8[:]) -
     return new_idx as i32, gen;
 }
 
-fn release_rsa_key_slot(slot_idx: i32, generation: u32) {
+fn alloc_rsa_key_slot(n_be: const u8[:], e_be: const u8[:], d_be: const u8[:]) -> i32, u32 {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    return alloc_rsa_key_slot_locked(n_be, e_be, d_be);
+}
+
+fn release_rsa_key_slot_locked(slot_idx: i32, generation: u32) {
     let idx = slot_idx as i64;
     guard generation != 0 && idx >= 0 && idx < g_tls_rsa_keys.len else { return; }
     let slot .= g_tls_rsa_keys[idx];
@@ -601,14 +623,26 @@ fn release_rsa_key_slot(slot_idx: i32, generation: u32) {
     slot.generation = next_rsa_key_generation();
 }
 
-fn release_server_credentials(cfg: ServerHandshakeConfig&) {
+fn release_rsa_key_slot(slot_idx: i32, generation: u32) {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    release_rsa_key_slot_locked(slot_idx, generation);
+}
+
+fn release_server_credentials_locked(cfg: ServerHandshakeConfig&) {
     core::secure_zeroize_32(cfg.priv_seed);
-    release_rsa_key_slot(cfg.rsa_key_slot, cfg.rsa_key_gen);
+    release_rsa_key_slot_locked(cfg.rsa_key_slot, cfg.rsa_key_gen);
     cfg.rsa_key_slot = -1;
     cfg.rsa_key_gen = 0;
     cfg.key_kind = PrivateKeyKind.Unknown;
     cfg.cert_der.clear();
     cfg.extra_certs_der.clear();
+}
+
+fn release_server_credentials(cfg: ServerHandshakeConfig&) {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    release_server_credentials_locked(cfg);
 }
 
 // ---- Pluggable TLS Backend Contract Types ---------------------------------
@@ -669,6 +703,16 @@ struct TlsBackendConfig {
     stapled_sct_list:              u8[..1024]       = [],
     crl_der:                       u8[..4096]       = [],
     keylog_file:                   u8[..256]        = [],
+    ech_config_list:               u8[..512]        = [],
+    ech_grease:                    bool             = false,
+    ech_server_config_der:         u8[..2048]       = [],
+    ech_server_priv_key:           u8[32]           = [0; 32],
+    ech_retry_configs:             u8[..512]        = [],
+    cert_compression_algo:         u16              = 0,
+    enable_cert_compression:       bool             = false,
+    enable_early_data:             bool             = false,
+    max_early_data_size:           u32              = 0,
+    crl_der_large:                 u8[..65536]      = [],
 }
 
 struct TlsEndpoint {
@@ -725,6 +769,7 @@ enum QuicTlsLevel {
     Initial,
     Handshake,
     Application,
+    EarlyData,
 }
 
 enum QuicTlsStatus {

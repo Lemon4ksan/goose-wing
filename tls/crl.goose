@@ -132,10 +132,14 @@ fn parse_x509_crl(raw_crl: const u8[:], out: ParsedCrl&) -> bool {
         }
     }
 
-    guard tls_internal::x509_crl_read_optional_exts(tbs_cert_list, is_v2) &&
+    var idp_scope = tls_internal::CrlIdpScope { .. };
+    guard tls_internal::x509_crl_read_optional_exts(tbs_cert_list, is_v2, idp_scope) &&
         tls_internal::x509_crl_read_outer_sig(crl_seq, crl_seq_end, inner_sig_alg_raw, out) else {
         return false;
     }
+    out.has_idp = idp_scope.has_idp;
+    out.idp_only_user_certs = idp_scope.only_user;
+    out.idp_only_ca_certs = idp_scope.only_ca;
     committed = true;
     return true;
 }

@@ -31,8 +31,10 @@ fn matches_trust_anchor(store: const TrustAnchorStore&, cert: const ParsedCert&,
 
     for i in store.anchors.len {
         let a .= store.anchors[i];
+        let dn_ok = core::ct_eq_tag32(a.subject_dn_sha256, s_hash) ||
+            tls_internal::x509_dn_equal_canonical(a.subject_raw[..], s_slice);
         if a.is_valid &&
-            core::ct_eq_tag32(a.subject_dn_sha256, s_hash) &&
+            dn_ok &&
             core::ct_eq_tag32(a.spki_sha256, spki_hash) &&
             (!a.has_cert_der_hash || core::ct_eq_tag32(a.cert_der_sha256, cert_hash)) {
             return true;

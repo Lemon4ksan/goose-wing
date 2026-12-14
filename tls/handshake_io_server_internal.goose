@@ -98,25 +98,31 @@ enum ServerPskPolicy {
 }
 
 struct ServerClientHelloChoice {
-    session_id:      u8[..32]   = [],
-    client_random:   u8[32]     = [0; 32],
-    client_sni:      u8[..255]  = [],
-    negotiated_alpn: u8[..255]  = [],
-    cipher_suite:    u16        = 0,
-    selected_group:  u16        = 0,
-    needs_hrr:       bool       = false,
-    client_share:    u8[..1280] = [],
-    psk_resumed:     bool       = false,
-    psk_secret:      u8[..48]   = [],
-    selected_psk_id: u16        = 0,
-    cert_comp_algo:  u16        = 0,
-    has_quic_tp:     bool       = false,
-    quic_tp:         u8[..2048] = [],
-    failure_alert:   tls::Alert = tls::Alert.CloseNotify,
+    session_id:           u8[..32]   = [],
+    client_random:        u8[32]     = [0; 32],
+    client_sni:           u8[..255]  = [],
+    negotiated_alpn:      u8[..255]  = [],
+    cipher_suite:         u16        = 0,
+    selected_group:       u16        = 0,
+    needs_hrr:            bool       = false,
+    client_share:         u8[..1280] = [],
+    psk_resumed:          bool       = false,
+    psk_secret:           u8[..48]   = [],
+    psk_suite:            u16        = 0,
+    psk_max_early:        u32        = 0,
+    matched_ticket:       u8[..1536] = [],
+    selected_psk_id:      u16        = 0,
+    has_early_data:       bool       = false,
+    cert_comp_algo:       u16        = 0,
+    preferred_rsa_scheme: u16        = 0,
+    has_quic_tp:          bool       = false,
+    quic_tp:              u8[..2048] = [],
+    failure_alert:        tls::Alert = tls::Alert.CloseNotify,
 }
 
 fn zeroize_server_ch_choice(c: ServerClientHelloChoice&) {
     core::secure_zeroize_slice(c.psk_secret[..]);
+    core::secure_zeroize_slice(c.matched_ticket[..]);
     core::secure_zeroize_32(c.client_random);
     c = ServerClientHelloChoice { .. };
 }
@@ -203,12 +209,18 @@ fn eval_ch_psk_policy(
     } else {
         ServerPskLookupMode.StatefulAndStateless
     };
+    var psk_meta = ServerPskMatchMeta { .. };
     let psk_matched, psk_ok = eval_client_hello_psk_entry(
-        entries, payload, psk_ext, sel_cs, out.psk_secret, out.selected_psk_id,
+        entries, payload, psk_ext, sel_cs, out.psk_secret, out.selected_psk_id, psk_meta,
         require_client_cert, out.client_sni[..], has_hrr_prefix, hrr_prefix_tr, ca_policy_hash, lmode,
     );
     guard psk_ok else { return false; }
     out.psk_resumed = psk_matched;
+    if psk_matched {
+        out.psk_suite = psk_meta.cipher_suite;
+        out.psk_max_early = psk_meta.max_early_data;
+        let _ = out.matched_ticket.try_set(psk_meta.ticket_id[..]);
+    }
     return true;
 }
 
@@ -274,8 +286,16 @@ fn parse_server_client_hello(
             fail_alert = tls::Alert.HandshakeFailure;
             return false;
         }
+        if required_sig_scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 {
+            out.preferred_rsa_scheme = select_rsa_pss_scheme_from_ext(sig_ext);
+        }
     }
     out.cert_comp_algo = select_server_cert_comp_algo_from_entries(entries, config_comp_algo);
+    let ed_ext, has_ed = tls::find_extension(entries, rfc::TLS_EXT_EARLY_DATA);
+    if has_ed {
+        guard ed_ext.len == 0 else { return false; }
+        out.has_early_data = true;
+    }
     let _ = extract_ch_client_random(payload, out.client_random);
     out.cipher_suite = sel_cs;
     committed = true;
@@ -441,6 +461,39 @@ fn derive_server_p256_ecdhe(
     return true;
 }
 
+fn derive_server_p384_ecdhe(
+    client_share:     const u8[:],
+    out_server_share: u8[..1280]&,
+    out_ecdhe_secret: u8[..64]&,
+) -> bool {
+    var server_priv: u8[48] = [0; 48];
+    defer core::secure_zeroize_48(server_priv);
+    var r1: u8[32] = [0; 32];
+    var r2: u8[32] = [0; 32];
+    defer core::secure_zeroize_32(r1);
+    defer core::secure_zeroize_32(r2);
+    var srv_pub: u8[97] = [0; 97];
+    var key_ok = false;
+    for _ in 16 {
+        guard random_bytes_32_checked(r1) && random_bytes_32_checked(r2) else { return false; }
+        core::ct_copy_bytes(server_priv[0..32], r1[..]);
+        core::ct_copy_bytes(server_priv[32..48], r2[0..16]);
+        let p_pub, ok_p = core::p384_ecdh_public_key(server_priv);
+        if ok_p && p_pub[0] == 0x04 {
+            srv_pub = p_pub;
+            key_ok = true;
+            break;
+        }
+    }
+    guard key_ok else { return false; }
+    var ecdhe, ok_ss = core::p384_ecdh_shared_secret(server_priv, client_share);
+    defer core::secure_zeroize_48(ecdhe);
+    guard ok_ss && out_server_share.try_set(srv_pub[..]) && out_ecdhe_secret.try_set(ecdhe[..]) else {
+        return false;
+    }
+    return true;
+}
+
 // Encapsulates ML-KEM-768 and derives 64B X25519MLKEM768 shared secret (PQ || Classical).
 fn derive_server_x25519_mlkem768(
     client_share:     const u8[:],
@@ -538,6 +591,14 @@ fn generate_server_handshake_keys_for_group(
         return true;
     }
 
+    if selected_group == rfc::GROUP_SECP384R1 {
+        guard derive_server_p384_ecdhe(client_share, out_server_share, out_ecdhe_secret) else {
+            return false;
+        }
+        committed = true;
+        return true;
+    }
+
     if selected_group == rfc::GROUP_X25519_MLKEM768 {
         guard derive_server_x25519_mlkem768(client_share, out_server_share, out_ecdhe_secret) else {
             return false;
@@ -547,4 +608,159 @@ fn generate_server_handshake_keys_for_group(
     }
 
     return false;
+}
+
+inline fn append_raw_tls_extension<B>(out: B&, ext_type: u16, ext_data: const u8[:]) -> bool {
+    guard ext_data.len <= 65535 && out.cap - out.len >= 4 + ext_data.len else { return false; }
+    out.append_u16_be(ext_type);
+    out.append_u16_be(ext_data.len as u16);
+    return out.try_append(ext_data);
+}
+
+// Expands RFC 9849 §5.1 `ech_outer_extensions` references inside `inner_exts` using `outer_entries`.
+//
+// Example:
+//   inner_exts = [0xFD, 0x00, ...0x000A], outer_entries contains 0x000A
+//   returns: out_exts with 0x000A spliced inline, ok = true
+fn expand_ech_inner_extensions<B>(
+    inner_exts:    const u8[:],
+    outer_entries: const tls::ExtensionEntry[..64]&,
+    out_exts:      B&,
+) -> bool {
+    out_exts.clear();
+    var ec = core::cursor_from(inner_exts);
+    while ec.buf.len > 0 {
+        let et, ok_t = ec.read_u16();
+        let edata, ok_d = ec.read_u16_prefixed();
+        guard ok_t && ok_d else { return false; }
+        if et != rfc::TLS_EXT_ECH_OUTER_EXTENSIONS {
+            guard append_raw_tls_extension(out_exts, et, edata) else { return false; }
+            continue;
+        }
+        var lc = core::cursor_from(edata);
+        let types_raw, ok_tr = lc.read_u8_prefixed();
+        guard ok_tr && lc.buf.len == 0 && types_raw.len >= 2 && (types_raw.len & 1) == 0 else { return false; }
+        var tc = core::cursor_from(types_raw);
+        while tc.buf.len >= 2 {
+            let ot, _ = tc.read_u16();
+            guard ot != rfc::EXT_ENCRYPTED_CLIENT_HELLO && ot != rfc::TLS_EXT_ECH_OUTER_EXTENSIONS else {
+                return false;
+            }
+            let odata, found = tls::find_extension(outer_entries, ot);
+            guard found && append_raw_tls_extension(out_exts, ot, odata) else { return false; }
+        }
+    }
+    return true;
+}
+
+// Reconstructs a full TLS 1.3 ClientHelloInner message from decrypted `EncodedClientHelloInner` bytes.
+//
+// Example:
+//   inner_padded = [0x03, 0x03, ...32B inner_rand..., 0x00, ...0x00 padding...]
+//   returns: out_inner_ch = [0x01, len24, reconstructed body], ok = true
+fn reconstruct_ch_inner_from_padded(
+    inner_padded:  const u8[:],
+    outer_sid:     const u8[:],
+    outer_entries: const tls::ExtensionEntry[..64]&,
+    out_inner_ch:  u8[..4096]&,
+) -> bool {
+    var ic = core::cursor_from(inner_padded);
+    let ver, ok_v = ic.read_u16();
+    let rand_s, ok_r = ic.read_bytes(32);
+    let sid_s, ok_sid = ic.read_u8_prefixed();
+    let cs_s, ok_cs = ic.read_u16_prefixed();
+    let cm_s, ok_cm = ic.read_u8_prefixed();
+    let exts_s, ok_ex = ic.read_u16_prefixed();
+    guard ok_v && ver == rfc::TLS_LEGACY_VERSION_1_2 && ok_r && ok_sid && sid_s.len == 0 else { return false; }
+    guard ok_cs && ok_cm && ok_ex else { return false; }
+    for b in ic.buf {
+        guard b == 0 else { return false; }
+    }
+    var exp_exts: u8[..4096] = [];
+    guard expand_ech_inner_extensions(exts_s, outer_entries, exp_exts) else { return false; }
+    var body: u8[..4096] = [];
+    body.append_u16_be(ver);
+    guard body.try_append(rand_s) && outer_sid.len <= 32 else { return false; }
+    guard body.try_push(outer_sid.len as u8) && body.try_append(outer_sid) else { return false; }
+    body.append_u16_be(cs_s.len as u16);
+    guard body.try_append(cs_s) && body.try_push(cm_s.len as u8) && body.try_append(cm_s) else { return false; }
+    body.append_u16_be(exp_exts.len as u16);
+    guard body.try_append(exp_exts[..]) else { return false; }
+    return frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, body[..], out_inner_ch);
+}
+
+inline fn ech_srv_cfg_allows_cipher(srv_cfg: const tls::EchConfig&, kdf_id: u16, aead_id: u16) -> bool {
+    for &cs in srv_cfg.cipher_suites {
+        if cs.kdf_id == kdf_id && cs.aead_id == aead_id && is_supported_ech_cipher(cs) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Attempts server-side RFC 9849 HPKE decryption of ClientHelloOuter into ClientHelloInner.
+// Sets `out_offered_ech = true` whenever the client sent an `ECH_CLIENT_OUTER` extension.
+//
+// Example:
+//   outer_ch_msg = [0x01, ...ECH outer extension...], ech_srv_cfg_der, ech_srv_sk
+//   returns: decrypted = true, out_offered_ech = true, out_inner_ch populated
+fn try_decrypt_ech_client_hello_outer(
+    outer_ch_msg:    const u8[:],
+    ech_srv_cfg_der: const u8[:],
+    ech_srv_sk:      const u8[32]&,
+    out_inner_ch:    u8[..4096]&,
+    out_offered_ech: bool&,
+) -> bool {
+    out_inner_ch.clear();
+    out_offered_ech = false;
+    var outer_sid:     u8[..32]                  = [];
+    var outer_entries: tls::ExtensionEntry[..64] = [];
+    let _, ok_pre = decode_ch_server_preamble(outer_ch_msg, outer_sid, outer_entries);
+    guard ok_pre else { return false; }
+    let ech_ext, has_ech = tls::find_extension(outer_entries, rfc::EXT_ENCRYPTED_CLIENT_HELLO);
+    guard has_ech && ech_ext.len > 0 && ech_ext[0] == rfc::ECH_CLIENT_OUTER else { return false; }
+    out_offered_ech = true;
+    guard ech_srv_cfg_der.len > 0 else { return false; }
+
+    var srv_cfg = tls::EchConfig { .. };
+    guard tls::parse_ech_config(ech_srv_cfg_der, srv_cfg) &&
+        srv_cfg.version == rfc::ECH_VERSION_RFC9849 &&
+        srv_cfg.kem_id == rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256 else {
+        return false;
+    }
+    var ec = core::cursor_from(ech_ext);
+    let _, _ = ec.read_u8();
+    let kdf_id, ok_k = ec.read_u16();
+    let aead_id, ok_a = ec.read_u16();
+    let cfg_id, ok_c = ec.read_u8();
+    let enc_bytes, ok_e = ec.read_u16_prefixed();
+    let payload, ok_p = ec.read_u16_prefixed();
+    guard ok_k && ok_a && ok_c && ok_e && ok_p && ec.buf.len == 0 else { return false; }
+    guard cfg_id == srv_cfg.config_id && enc_bytes.len == 32 && payload.len >= 16 else { return false; }
+    guard ech_srv_cfg_allows_cipher(srv_cfg, kdf_id, aead_id) else { return false; }
+
+    var outer_aad: u8[..4096] = [];
+    guard outer_ch_msg.len > 4 && outer_aad.try_set(outer_ch_msg[4..]) else { return false; }
+    let pay_off, ok_off = find_ch_outer_ech_payload_offset(outer_aad[..], payload.len);
+    guard ok_off && pay_off >= 0 && payload.len <= outer_aad.len - pay_off else { return false; }
+    core::secure_zeroize_slice(outer_aad[pay_off..(pay_off + payload.len)]);
+
+    var enc32: u8[32] = [0; 32];
+    core::ct_copy_bytes(enc32[..], enc_bytes);
+    var info: u8[..2064] = [];
+    info.append("tls ech");
+    info.push(0x00);
+    guard info.try_append(srv_cfg.raw_bytes[..]) else { return false; }
+
+    var hpke_ctx = core::HpkeContext { .. };
+    defer core::secure_zeroize_32(hpke_ctx.key);
+    defer core::secure_zeroize_slice(hpke_ctx.base_nonce[..]);
+    guard core::hpke_setup_base_r(
+        enc32, ech_srv_sk, info[..], rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256, kdf_id, aead_id, hpke_ctx,
+    ) else { return false; }
+
+    var inner_padded: u8[..544] = [];
+    defer core::secure_zeroize_slice(inner_padded[..]);
+    guard core::hpke_open(hpke_ctx, outer_aad[..], payload, inner_padded) else { return false; }
+    return reconstruct_ch_inner_from_padded(inner_padded[..], outer_sid[..], outer_entries, out_inner_ch);
 }

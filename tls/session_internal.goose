@@ -37,16 +37,6 @@ namespace core = wing_core;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 
-const TLS_LOCK_CIPHER_SLOTS: i32 = 0;
-
-const TLS_LOCK_ENTROPY_POOL: i32 = 1;
-
-const TLS_LOCK_TICKET_CACHE: i32 = 2;
-
-extern fn native_tls_state_lock(lock_id: i32) = "wing_tls_state_lock";
-
-extern fn native_tls_state_unlock(lock_id: i32) = "wing_tls_state_unlock";
-
 struct TlsSimRngState {
     last_epoch:            u64  = 0,
     csprng_fault_for_test: bool = false,
@@ -83,26 +73,63 @@ fn native_tls_csprng_bytes(out: u8[:]) -> i32 {
 // Lazy auxiliary storage for `CipherSlot` fields unused by standard PureGoose server connections
 // (SAN hosts, blocking-socket rx overflow buffer, and client-side NewSessionTicket cache).
 struct CipherSlotAux {
-    in_use:       bool                    = false,
-    san_hosts:    u8[..128][..8]          = [],
-    rx_plain_buf: u8[..16640]             = [],
-    rx_plain_pos: i64                     = 0,
-    ticket_cache: tls::SessionTicketCache = tls::SessionTicketCache { .. },
+    in_use:           bool                    = false,
+    san_hosts:        u8[..128][..8]          = [],
+    rx_plain_buf:     u8[..16640]             = [],
+    rx_plain_pos:     i64                     = 0,
+    post_hs_buf:      u8[..16384]             = [],
+    pha_offered:      bool                    = false,
+    pha_cert_der:     u8[..4096]              = [],
+    pha_chain_der:    u8[..4096][..3]         = [],
+    pha_priv_seed:    u8[32]                  = [0; 32],
+    pha_key_kind:     tls::PrivateKeyKind     = tls::PrivateKeyKind.Unknown,
+    pha_rsa_key_slot: i32                     = -1,
+    pha_rsa_key_gen:  u32                     = 0,
+    pha_out_records:  u8[..16384]             = [],
+    ticket_cache:     tls::SessionTicketCache = tls::SessionTicketCache { .. },
 }
 
 var g_tls_cipher_aux_pool: CipherSlotAux[>..] = [];
 
+fn reset_cipher_slot_aux_locked(aux: CipherSlotAux&) {
+    if aux.rx_plain_buf.len > 0 {
+        core::secure_zeroize_slice(aux.rx_plain_buf[..]);
+        aux.rx_plain_buf.clear();
+    }
+    if aux.post_hs_buf.len > 0 {
+        core::secure_zeroize_slice(aux.post_hs_buf[..]);
+        aux.post_hs_buf.clear();
+    }
+    if aux.pha_out_records.len > 0 {
+        core::secure_zeroize_slice(aux.pha_out_records[..]);
+        aux.pha_out_records.clear();
+    }
+    core::secure_zeroize_32(aux.pha_priv_seed);
+    if aux.pha_rsa_key_slot >= 0 {
+        tls::release_rsa_key_slot_locked(aux.pha_rsa_key_slot, aux.pha_rsa_key_gen);
+    }
+    aux.pha_rsa_key_slot = -1;
+    aux.pha_rsa_key_gen = 0;
+    aux.pha_key_kind = tls::PrivateKeyKind.Unknown;
+    aux.pha_offered = false;
+    aux.pha_cert_der.clear();
+    aux.pha_chain_der.clear();
+    aux.rx_plain_pos = 0;
+    aux.san_hosts.clear();
+    for &t in aux.ticket_cache.tickets {
+        core::secure_zeroize_slice(t.ticket_nonce[..]);
+        core::secure_zeroize_slice(t.ticket[..]);
+    }
+    aux.ticket_cache = tls::SessionTicketCache { .. };
+}
 fn ensure_cipher_slot_aux_locked(slot: tls::CipherSlot&) -> i64 {
     if slot.aux_idx >= 0 && slot.aux_idx < g_tls_cipher_aux_pool.len {
         return slot.aux_idx;
     }
     for &aux, i in g_tls_cipher_aux_pool {
         if !aux.in_use {
+            reset_cipher_slot_aux_locked(aux);
             aux.in_use = true;
-            aux.san_hosts.clear();
-            aux.rx_plain_buf.clear();
-            aux.rx_plain_pos = 0;
-            aux.ticket_cache = tls::SessionTicketCache { .. };
             slot.aux_idx = i as i32;
             return i;
         }
@@ -124,20 +151,76 @@ fn release_cipher_slot_aux_locked(slot: tls::CipherSlot&) {
     let idx = slot.aux_idx as i64;
     if idx >= 0 && idx < g_tls_cipher_aux_pool.len {
         let aux .= g_tls_cipher_aux_pool[idx];
-        if aux.rx_plain_buf.len > 0 {
-            core::secure_zeroize_slice(aux.rx_plain_buf[..]);
-            aux.rx_plain_buf.clear();
-        }
-        aux.rx_plain_pos = 0;
-        aux.san_hosts.clear();
-        for &t in aux.ticket_cache.tickets {
-            core::secure_zeroize_slice(t.ticket_nonce[..]);
-            core::secure_zeroize_slice(t.ticket[..]);
-        }
-        aux.ticket_cache = tls::SessionTicketCache { .. };
+        reset_cipher_slot_aux_locked(aux);
         aux.in_use = false;
     }
     slot.aux_idx = -1;
+}
+
+inline fn append_pha_framed_msg(msg_type: u8, pay: const u8[:], out: u8[..16384]&) -> bool {
+    guard pay.len >= 0 && pay.len <= rfc::MAX_HANDSHAKE_MSG_LEN &&
+        core::sub_sat_i64(out.cap, out.len) >= 4 + pay.len else {
+        return false;
+    }
+    out.push(msg_type);
+    out.append_u24_be((pay.len & 0xFFFFFF) as u32);
+    return out.try_append(pay);
+}
+
+// Builds RFC 8446 Section 4.6.2 post-handshake authentication flight (Certificate, CertificateVerify, Finished).
+fn build_pha_cert_flight_hs_bytes(
+    aux:      const CipherSlotAux&,
+    slot:     const tls::CipherSlot&,
+    cr_raw:   const u8[:],
+    cert_req: const tls::CertificateRequestMsg&,
+    out_msgs: u8[..16384]&,
+) -> bool {
+    out_msgs.clear();
+    let hlen = slot.hash_len as i64;
+    guard !slot.is_server && aux.pha_offered && (hlen == 32 || hlen == 48) && hlen <= 48 else {
+        return false;
+    }
+    var tr = tls::Transcript { .. };
+    transcript_update_for_hash(tr, slot.hash_id, cr_raw);
+
+    var cert_pay: u8[..12288] = [];
+    guard encode_client_certificate_chain(
+        cert_pay, cert_req.context[..], aux.pha_cert_der[..], aux.pha_chain_der[..],
+    ) && append_pha_framed_msg(rfc::TLS_HS_CERTIFICATE, cert_pay[..], out_msgs) else {
+        return false;
+    }
+    transcript_update_for_hash(tr, slot.hash_id, out_msgs[..]);
+
+    if aux.pha_cert_der.len > 0 {
+        var h_to_cert: u8[..48] = [];
+        transcript_current_hash(tr, slot.hash_id, h_to_cert);
+        var cv_in: u8[160] = [0; 160];
+        let cv_len, ok_cvi = tls::build_certificate_verify_message(false, h_to_cert[..], cv_in[..]);
+        var sig_buf: u8[..512] = [];
+        defer core::secure_zeroize_slice(sig_buf[..]);
+        guard ok_cvi && cv_len >= 0 && cv_len <= cv_in.len else { return false; }
+        let sig_scheme, ok_sig = sign_certificate_verify(
+            aux.pha_cert_der[..], aux.pha_priv_seed, cv_in[..cv_len], sig_buf,
+            aux.pha_rsa_key_slot, aux.pha_rsa_key_gen,
+        );
+        guard ok_sig && cert_req.sig_algorithms.contains(sig_scheme) else { return false; }
+        var cv_pay: u8[..1024] = [];
+        let cv_start = out_msgs.len;
+        guard tls::encode_client_certificate_verify(cv_pay, sig_scheme, sig_buf[..]) &&
+            append_pha_framed_msg(rfc::TLS_HS_CERTIFICATE_VERIFY, cv_pay[..], out_msgs) else {
+            return false;
+        }
+        transcript_update_for_hash(tr, slot.hash_id, out_msgs[cv_start..]);
+    }
+
+    var h_to_cv: u8[..48] = [];
+    transcript_current_hash(tr, slot.hash_id, h_to_cv);
+    var fin_vd: u8[48] = [0; 48];
+    defer core::secure_zeroize_48(fin_vd);
+    guard ks_compute_finished_verify_data(
+        slot.hash_id, slot.hash_len, slot.tx_traffic_secret[..hlen], h_to_cv[..], fin_vd[..hlen],
+    ) else { return false; }
+    return append_pha_framed_msg(rfc::TLS_HS_FINISHED, fin_vd[..hlen], out_msgs);
 }
 
 fn cipher_slot_rx_plain_pending_locked(slot: const tls::CipherSlot&) -> bool {
@@ -244,6 +327,30 @@ fn tls_stage_rx_buf(slot: tls::CipherSlot&, overflow: const u8[:]) -> bool {
     return tls_stage_rx_buf_locked(slot, overflow);
 }
 
+fn ocsp_responder_id_matches_anchor(
+    resp:     const tls::ParsedOcspResponse&,
+    raw_ocsp: const u8[:],
+    anchor:   const tls::TrustAnchor&,
+) -> bool {
+    let rid = tls::span_slice(raw_ocsp, resp.responder_id);
+    guard rid.len > 0 else { return false; }
+    if resp.responder_id_tag == 0xA1 {
+        guard anchor.subject_raw.len > 0 else { return false; }
+        var c = core::cursor_from(rid);
+        var name_seq = core::cursor_from(rid[..0]);
+        if tls::get_asn1_element(c, rfc::ASN1_TAG_SEQUENCE, name_seq) && c.cursor_len() == 0 {
+            return x509_dn_equal_canonical(name_seq.buf, anchor.subject_raw[..]);
+        }
+        return x509_dn_equal_canonical(rid, anchor.subject_raw[..]);
+    }
+    if resp.responder_id_tag == 0xA2 {
+        guard rid.len == 20 && anchor.spki_pubkey.len > 0 else { return false; }
+        let kh = core::sha1(anchor.spki_pubkey[..]);
+        return core::ct_eq_bytes(rid, kh[..]);
+    }
+    return false;
+}
+
 fn verify_ocsp_with_anchor(
     ocsp_parsed: const tls::ParsedOcspResponse&,
     leaf_ocsp:   const u8[:],
@@ -255,7 +362,10 @@ fn verify_ocsp_with_anchor(
     ) else {
         return false;
     }
-    var sig_alert = x509_verify_ocsp_signature_with_pubkey(ocsp_parsed, leaf_ocsp, anchor.spki_pubkey[..]);
+    var sig_alert = tls::Alert.BadCertificateStatusResponse;
+    if ocsp_responder_id_matches_anchor(ocsp_parsed, leaf_ocsp, anchor) {
+        sig_alert = x509_verify_ocsp_signature_with_pubkey(ocsp_parsed, leaf_ocsp, anchor.spki_pubkey[..]);
+    }
     if sig_alert != tls::Alert.CloseNotify && ocsp_parsed.responder_cert_der.length > 0 {
         sig_alert = verify_delegated_ocsp_responder_with_material(
             ocsp_parsed, leaf_ocsp, anchor.subject_raw[..], anchor.spki_pubkey[..], eff_clock,
@@ -277,7 +387,7 @@ fn verify_ocsp_against_trust_store(
     var has_subject_match = false;
     for i in trust_store.anchors.len {
         let a .= trust_store.anchors[i];
-        if a.is_valid && a.has_pub_material && a.subject_raw[..] == leaf_issuer_dn {
+        if a.is_valid && a.has_pub_material && x509_dn_equal_canonical(a.subject_raw[..], leaf_issuer_dn) {
             has_subject_match = true;
             break;
         }
@@ -299,7 +409,7 @@ fn verify_ocsp_against_trust_store(
     let leaf_sig_bytes = tls::span_slice(leaf_raw, leaf_cert.signature_value);
 
     for &a in trust_store.anchors {
-        if !a.is_valid || !a.has_pub_material || a.subject_raw[..] != leaf_issuer_dn {
+        if !a.is_valid || !a.has_pub_material || !x509_dn_equal_canonical(a.subject_raw[..], leaf_issuer_dn) {
             continue;
         }
         if x509_validate_anchor_validity(a, eff_clock) != tls::Alert.CloseNotify {
@@ -323,8 +433,44 @@ fn verify_ocsp_against_trust_store(
     return true, false;
 }
 
-fn verify_stapled_ocsp_for_chain(
-    leaf_ocsp:             const u8[:],
+fn verify_single_cert_ocsp_in_chain(
+    raw_ocsp:     const u8[:],
+    cert_idx:     i64,
+    chain_parsed: const tls::ParsedCert[..8]&,
+    chain_slices: const (const u8[:])[..8]&,
+    eff_clock:    i64,
+    trust_store:  const tls::TrustAnchorStore&,
+) -> bool {
+    let certs = chain_parsed[..];
+    let slices = chain_slices[..];
+    guard cert_idx >= 0 && cert_idx < certs.len && cert_idx < slices.len else { return false; }
+    let target_cert .= certs[cert_idx];
+    let target_raw = slices[cert_idx];
+    let target_iss = tls::span_slice(target_raw, target_cert.issuer_raw);
+    for j in certs.len {
+        if j == cert_idx { continue; }
+        let cand_subj = tls::span_slice(slices[j], certs[j].subject_raw);
+        let issuer_ok = x509_dn_equal_canonical(cand_subj, target_iss);
+        if issuer_ok &&
+            tls::validate_ocsp_stapling(raw_ocsp, target_cert, target_raw, eff_clock, slices[j]) ==
+            tls::Alert.CloseNotify {
+            return true;
+        }
+    }
+    let anchor_matched, anchor_ok = verify_ocsp_against_trust_store(
+        raw_ocsp, target_cert, target_raw, eff_clock, trust_store,
+    );
+    if anchor_matched {
+        return anchor_ok;
+    }
+    let target_subj = tls::span_slice(target_raw, target_cert.subject_raw);
+    guard target_subj.len > 0 && x509_dn_equal_canonical(target_subj, target_iss) else { return false; }
+    let self_alert = tls::validate_ocsp_stapling(raw_ocsp, target_cert, target_raw, eff_clock, target_raw);
+    return self_alert == tls::Alert.CloseNotify;
+}
+
+fn verify_stapled_ocsp_for_chain_multi(
+    entry_ocsps:           const (const u8[:])[..8]&,
     chain_parsed:          const tls::ParsedCert[..8]&,
     chain_slices:          const (const u8[:])[..8]&,
     eff_clock:             i64,
@@ -334,28 +480,37 @@ fn verify_stapled_ocsp_for_chain(
     let certs = chain_parsed[..];
     let slices = chain_slices[..];
     guard certs.len > 0 && slices.len == certs.len else { return false; }
-    let leaf_cert .= certs[0];
-    let leaf_raw = slices[0];
-    guard leaf_ocsp.len > 0 else {
-        return !require_ocsp_stapling && !leaf_cert.has_must_staple;
+    let leaf_ocsp = if entry_ocsps.len > 0 { entry_ocsps[0] } else { "" };
+    if leaf_ocsp.len == 0 {
+        guard !require_ocsp_stapling && !certs[0].has_must_staple else { return false; }
     }
-    if certs.len >= 2 {
-        return tls::validate_ocsp_stapling(
-            leaf_ocsp, leaf_cert, leaf_raw, eff_clock, slices[1],
-        ) == tls::Alert.CloseNotify;
+    for i in entry_ocsps.len {
+        if i >= certs.len { break; }
+        if entry_ocsps[i].len == 0 { continue; }
+        guard verify_single_cert_ocsp_in_chain(
+            entry_ocsps[i], i, chain_parsed, chain_slices, eff_clock, trust_store,
+        ) else {
+            return false;
+        }
     }
-    let anchor_matched, anchor_ok = verify_ocsp_against_trust_store(
-        leaf_ocsp, leaf_cert, leaf_raw, eff_clock, trust_store,
+    return true;
+}
+
+fn verify_stapled_ocsp_for_chain(
+    leaf_ocsp:             const u8[:],
+    chain_parsed:          const tls::ParsedCert[..8]&,
+    chain_slices:          const (const u8[:])[..8]&,
+    eff_clock:             i64,
+    trust_store:           const tls::TrustAnchorStore&,
+    require_ocsp_stapling: bool = false,
+) -> bool {
+    var entry_ocsps: (const u8[:])[..8] = [];
+    if leaf_ocsp.len > 0 {
+        let _ = entry_ocsps.try_push(leaf_ocsp);
+    }
+    return verify_stapled_ocsp_for_chain_multi(
+        entry_ocsps, chain_parsed, chain_slices, eff_clock, trust_store, require_ocsp_stapling,
     );
-    if anchor_matched {
-        return anchor_ok;
-    }
-    let leaf_subj = tls::span_slice(leaf_raw, leaf_cert.subject_raw);
-    let leaf_iss = tls::span_slice(leaf_raw, leaf_cert.issuer_raw);
-    guard leaf_subj.len > 0 && leaf_subj == leaf_iss else { return false; }
-    return tls::validate_ocsp_stapling(
-        leaf_ocsp, leaf_cert, leaf_raw, eff_clock, leaf_raw,
-    ) == tls::Alert.CloseNotify;
 }
 
 // RFC 5280 Section 6.3.3: CRL Processing - Streams CRL verification with exact canonical DER serials
@@ -375,31 +530,38 @@ fn verify_crl_for_cert_streaming(
     let self_cert .= certs[cert_idx];
     let self_slice = slices[cert_idx];
     let target_serial = tls::span_slice(self_slice, self_cert.serial_number);
-    let next_idx = cert_idx + 1;
-    if next_idx < certs.len && next_idx < slices.len {
-        let iss .= certs[next_idx];
-        var iss_pk = tls::span_slice(slices[next_idx], iss.spki_pubkey);
-        if iss_pk.len >= 2 && iss_pk[0] == 0 { iss_pk = iss_pk[1..]; }
-        return check_crl_der_revocation_with_material(
-            crl_der, target_serial, tls::span_slice(slices[next_idx], iss.subject_raw),
-            iss_pk, iss.has_key_usage, iss.key_usage, now_sec,
-        ) == tls::Alert.CloseNotify;
+    let target_is_ca: i32 = if self_cert.is_ca { 1 } else { 0 };
+    for j in certs.len {
+        if j == cert_idx { continue; }
+        let cand_subj = tls::span_slice(slices[j], certs[j].subject_raw);
+        if x509_dn_equal_canonical(cand_subj, crl_issuer) {
+            var iss_pk = tls::span_slice(slices[j], certs[j].spki_pubkey);
+            if iss_pk.len >= 2 && iss_pk[0] == 0 { iss_pk = iss_pk[1..]; }
+            if check_crl_der_revocation_with_material(
+                crl_der, target_serial, cand_subj,
+                iss_pk, certs[j].has_key_usage, certs[j].key_usage, now_sec, target_is_ca,
+            ) == tls::Alert.CloseNotify {
+                return true;
+            }
+        }
     }
     for &a in trust_store.anchors {
-        if a.is_valid && a.has_pub_material && a.subject_raw[..] == crl_issuer {
-            return check_crl_der_revocation_with_material(
+        if a.is_valid && a.has_pub_material && x509_dn_equal_canonical(a.subject_raw[..], crl_issuer) {
+            if check_crl_der_revocation_with_material(
                 crl_der, target_serial, a.subject_raw[..],
-                a.spki_pubkey[..], a.has_key_usage, a.key_usage, now_sec,
-            ) == tls::Alert.CloseNotify;
+                a.spki_pubkey[..], a.has_key_usage, a.key_usage, now_sec, target_is_ca,
+            ) == tls::Alert.CloseNotify {
+                return true;
+            }
         }
     }
     let self_subj = tls::span_slice(self_slice, self_cert.subject_raw);
-    guard self_subj.len > 0 && self_subj == crl_issuer else { return false; }
+    guard self_subj.len > 0 && x509_dn_equal_canonical(self_subj, crl_issuer) else { return false; }
     var self_pk = tls::span_slice(self_slice, self_cert.spki_pubkey);
     if self_pk.len >= 2 && self_pk[0] == 0 { self_pk = self_pk[1..]; }
     return check_crl_der_revocation_with_material(
         crl_der, target_serial, self_subj,
-        self_pk, self_cert.has_key_usage, self_cert.key_usage, now_sec,
+        self_pk, self_cert.has_key_usage, self_cert.key_usage, now_sec, target_is_ca,
     ) == tls::Alert.CloseNotify;
 }
 
@@ -421,7 +583,7 @@ fn verify_crl_for_chain_with_store(
     var matched_any = false;
     for i in certs.len {
         let cert_issuer = tls::span_slice(slices[i], certs[i].issuer_raw);
-        if cert_issuer == crl_issuer {
+        if x509_dn_equal_canonical(cert_issuer, crl_issuer) {
             matched_any = true;
             guard verify_crl_for_cert_streaming(
                 crl_der, crl_issuer, i, chain_parsed, chain_slices, now_sec, trust_store,
@@ -567,7 +729,7 @@ fn resolve_leaf_issuer_key_hash(
     let leaf_tbs = tls::span_slice(leaf_raw, leaf.tbs_cert);
     let leaf_sig_bytes = tls::span_slice(leaf_raw, leaf.signature_value);
     for &a in trust_store.anchors {
-        if !a.is_valid || !a.has_pub_material || a.subject_raw[..] != leaf_issuer_dn {
+        if !a.is_valid || !a.has_pub_material || !x509_dn_equal_canonical(a.subject_raw[..], leaf_issuer_dn) {
             continue;
         }
         let sig_alert = x509_verify_signature_by_oid(
@@ -581,15 +743,37 @@ fn resolve_leaf_issuer_key_hash(
     }
     let leaf_spki = tls::span_slice(leaf_raw, leaf.spki_raw);
     let leaf_subj = tls::span_slice(leaf_raw, leaf.subject_raw);
-    guard leaf_spki.len > 0 && leaf_subj.len > 0 && leaf_subj == leaf_issuer_dn else { return false; }
+    guard leaf_spki.len > 0 && leaf_subj.len > 0 && x509_dn_equal_canonical(leaf_subj, leaf_issuer_dn) else {
+        return false;
+    }
     out_hash = core::sha256(leaf_spki);
     return true;
+}
+
+// Extracts the OCSP-embedded SCT list extension bytes for `leaf_cert` from `leaf_ocsp`.
+//
+// Example:
+//   leaf_ocsp = [0x30, ...], leaf_cert = ParsedCert { serial_number: ... }
+//   returns: encoded SignedCertificateTimestampList slice, or "" if absent
+fn extract_leaf_ocsp_scts(
+    leaf_ocsp: const u8[:],
+    leaf_cert: const tls::ParsedCert&,
+    leaf_raw:  const u8[:],
+) -> const u8[:] {
+    guard leaf_ocsp.len > 0 else { return ""; }
+    let leaf_serial = tls::span_slice(leaf_raw, leaf_cert.serial_number);
+    var ocsp_parsed = tls::ParsedOcspResponse { .. };
+    guard leaf_serial.len > 0 && parse_ocsp_response_for_serial(leaf_ocsp, leaf_serial, ocsp_parsed) else {
+        return "";
+    }
+    guard ocsp_parsed.has_ocsp_sct_list && ocsp_parsed.ocsp_sct_list_raw.length > 0 else { return ""; }
+    return tls::span_slice(leaf_ocsp, ocsp_parsed.ocsp_sct_list_raw);
 }
 
 fn verify_chain_with_store(
     chain_parsed: const tls::ParsedCert[..8]&,
     chain_slices: const (const u8[:])[..8]&,
-    leaf_ocsp:    const u8[:],
+    entry_ocsps:  const (const u8[:])[..8]&,
     leaf_sct:     const u8[:],
     config:       const tls::ClientHandshakeConfig&,
     eff_clock:    i64,
@@ -604,13 +788,14 @@ fn verify_chain_with_store(
         config.expired_leaf_grace_sec,
     );
     guard alert == tls::Alert.CloseNotify else { return false; }
-    guard verify_stapled_ocsp_for_chain(
-        leaf_ocsp, chain_parsed, chain_slices, eff_clock, store, config.require_ocsp_stapling,
+    guard verify_stapled_ocsp_for_chain_multi(
+        entry_ocsps, chain_parsed, chain_slices, eff_clock, store, config.require_ocsp_stapling,
     ) else {
         return false;
     }
+    let crl_bytes = if config.crl_der_large.len > 0 { config.crl_der_large[..] } else { config.crl_der[..] };
     guard verify_crl_for_chain_with_store(
-        config.crl_der[..], chain_parsed, chain_slices, eff_clock, store,
+        crl_bytes, chain_parsed, chain_slices, eff_clock, store,
     ) else {
         return false;
     }
@@ -623,8 +808,10 @@ fn verify_chain_with_store(
         var iss_key_hash: u8[32] = [0; 32];
         let has_iss = resolve_leaf_issuer_key_hash(chain_parsed, chain_slices, store, iss_key_hash);
         let iss_slice = if has_iss { iss_key_hash[..] } else { "" };
+        let leaf_ocsp = if entry_ocsps.len > 0 { entry_ocsps[0] } else { "" };
+        let ocsp_sct = extract_leaf_ocsp_scts(leaf_ocsp, leaf_cert, leaf_raw);
         let ct_res = tls::verify_cert_ct_policy(
-            leaf_cert, leaf_raw, leaf_sct, iss_slice, config, eff_clock,
+            leaf_cert, leaf_raw, leaf_sct, iss_slice, config, eff_clock, ocsp_sct,
         );
         guard ct_res.meets_policy else { return false; }
     }
@@ -634,14 +821,14 @@ fn verify_chain_with_store(
 fn verify_chain_ocsp_and_crl(
     chain_parsed: const tls::ParsedCert[..8]&,
     chain_slices: const (const u8[:])[..8]&,
-    leaf_ocsp:    const u8[:],
+    entry_ocsps:  const (const u8[:])[..8]&,
     leaf_sct:     const u8[:],
     config:       const tls::ClientHandshakeConfig&,
     eff_clock:    i64,
 ) -> bool {
     if config.trust_store.anchors.len > 0 || !config.use_system_roots {
         return verify_chain_with_store(
-            chain_parsed, chain_slices, leaf_ocsp, leaf_sct, config, eff_clock, config.trust_store,
+            chain_parsed, chain_slices, entry_ocsps, leaf_sct, config, eff_clock, config.trust_store,
         );
     }
 
@@ -650,15 +837,16 @@ fn verify_chain_ocsp_and_crl(
     guard certs.len > 0 && slices.len == certs.len else { return false; }
 
     var sys_store = tls::TrustAnchorStore { .. };
-    let top_idx = certs.len - 1;
-    let top_issuer = tls::span_slice(slices[top_idx], certs[top_idx].issuer_raw);
-    let _ = tls::load_system_roots_for_issuer(sys_store, top_issuer);
-    let top_subj = tls::span_slice(slices[top_idx], certs[top_idx].subject_raw);
-    if top_subj != top_issuer {
-        let _ = tls::load_system_roots_for_issuer(sys_store, top_subj);
+    for i in certs.len {
+        let cert_issuer = tls::span_slice(slices[i], certs[i].issuer_raw);
+        let _ = tls::load_system_roots_for_issuer(sys_store, cert_issuer);
+        let cert_subj = tls::span_slice(slices[i], certs[i].subject_raw);
+        if !x509_dn_equal_canonical(cert_subj, cert_issuer) {
+            let _ = tls::load_system_roots_for_issuer(sys_store, cert_subj);
+        }
     }
     return verify_chain_with_store(
-        chain_parsed, chain_slices, leaf_ocsp, leaf_sct, config, eff_clock, sys_store,
+        chain_parsed, chain_slices, entry_ocsps, leaf_sct, config, eff_clock, sys_store,
     );
 }
 
@@ -669,7 +857,8 @@ inline fn verify_cv_sig_with_min_rsa(
     cv_msg:     const u8[:],
 ) -> bool {
     if sig_scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 ||
-        sig_scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 {
+        sig_scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 ||
+        sig_scheme == SIG_SCHEME_RSA_PSS_RSAE_SHA512 {
         guard is_valid_rsa_pubkey_min_bits(leaf_pub) else { return false; }
     }
     return verify_certificate_verify_sig(sig_scheme, sig_bytes, leaf_pub, cv_msg);

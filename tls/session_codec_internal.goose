@@ -137,6 +137,7 @@ fn is_valid_ee_solicited_entry(
     allow_ech_retry:  bool,
     quic_mode:        tls::QuicExtensionMode,
     cert_offer:       tls::QuicCertTypeOffer,
+    allow_early_data: bool = false,
 ) -> bool {
     if e.ext_type == rfc::TLS_EXT_SERVER_NAME {
         return sni_state == tls::SniOfferState.Offered && e.data.len == 0;
@@ -152,6 +153,9 @@ fn is_valid_ee_solicited_entry(
     }
     if e.ext_type == rfc::EXT_ENCRYPTED_CLIENT_HELLO {
         return allow_ech_retry && e.data.len >= 2;
+    }
+    if e.ext_type == rfc::TLS_EXT_EARLY_DATA {
+        return allow_early_data && e.data.len == 0;
     }
     if e.ext_type == rfc::TLS_EXT_QUIC_TRANSPORT_PARAMETERS {
         // RFC 9001 Section 8.2: QUIC Transport Parameters Extension - Permit 0x0039 only on QUIC handshakes.
@@ -173,10 +177,11 @@ fn validate_ee_solicited_extensions(
     allow_ech_retry:  bool,
     quic_mode:        tls::QuicExtensionMode = tls::QuicExtensionMode.Tcp,
     cert_offer:       tls::QuicCertTypeOffer = tls::QuicCertTypeOffer { .. },
+    allow_early_data: bool                   = false,
 ) -> bool {
     for &e in entries {
         guard is_valid_ee_solicited_entry(
-            e, offered_alpn_csv, sni_state, allow_ech_retry, quic_mode, cert_offer,
+            e, offered_alpn_csv, sni_state, allow_ech_retry, quic_mode, cert_offer, allow_early_data,
         ) else {
             return false;
         }
@@ -187,6 +192,9 @@ fn validate_ee_solicited_extensions(
 inline fn sig_scheme_from_spki_oid(spki_oid: const u8[:]) -> u16 {
     if spki_oid == rfc::OID_SECP256R1[..] {
         return rfc::SIG_SCHEME_ECDSA_SECP256R1_SHA256;
+    }
+    if spki_oid == rfc::OID_SECP384R1[..] {
+        return rfc::SIG_SCHEME_ECDSA_SECP384R1_SHA384;
     }
     if spki_oid == rfc::OID_RSA_ENCRYPTION[..] {
         return rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256;
@@ -242,7 +250,6 @@ fn validate_live_client_sh(sh: const tls::ParsedServerHello&, client_random: con
 // RFC 9001 Section 8.4: Prohibit TLS Middlebox Compatibility Mode - Verify 0-byte legacy_session_id_echo.
 fn validate_quic_client_sh(sh: const tls::ParsedServerHello&) -> bool {
     guard sh.session_id_echo.len == 0 &&
-        !sh.psk_resumed &&
         !sh.has_ech_ext &&
         is_client_offered_tls13_suite(sh.cipher_suite) else {
         return false;
@@ -270,13 +277,21 @@ enum ServerPskLookupMode {
     StatelessOnly,
 }
 
+struct ServerPskMatchMeta {
+    cipher_suite:   u16        = 0,
+    max_early_data: u32        = 0,
+    ticket_id:      u8[..1536] = [],
+}
+
 fn try_match_single_psk_binder(
     ticket_id:           const u8[:],
+    obfuscated_age:      u32,
     binder_slice:        const u8[:],
     ch_msg:              const u8[:],
     binders_len:         u16,
     selected_cs:         u16,
     out_psk:             u8[..48]&,
+    out_meta:            ServerPskMatchMeta&,
     require_client_cert: bool                  = false,
     client_sni:          const u8[:]           = "",
     has_hrr_prefix:      bool                  = false,
@@ -285,16 +300,23 @@ fn try_match_single_psk_binder(
     lookup_mode:         ServerPskLookupMode   = ServerPskLookupMode.StatefulAndStateless,
 ) -> bool, bool {
     out_psk.clear();
+    out_meta = ServerPskMatchMeta { .. };
     var full_psk: u8[..48] = [];
     defer core::secure_zeroize_slice(full_psk[..]);
-    var cs: u16 = 0;
+    var cs:        u16 = 0;
+    var age_add:   u32 = 0;
+    var issued_ms: i64 = 0;
+    var max_early: u32 = 0;
+    let cur_ms = core::unix_milli(core::now());
     let found_ticket = if lookup_mode == ServerPskLookupMode.StatelessOnly {
-        open_pure_server_stateless_ticket(
-            ticket_id, require_client_cert, core::unix_milli(core::now()), client_sni, ca_policy_hash, full_psk, cs,
+        open_pure_server_stateless_ticket_full(
+            ticket_id, require_client_cert, cur_ms, client_sni, ca_policy_hash,
+            full_psk, cs, age_add, issued_ms, max_early,
         )
     } else {
-        lookup_server_ticket_by_identity(
-            ticket_id, require_client_cert, full_psk, cs, 0, client_sni, ca_policy_hash,
+        lookup_server_ticket_with_meta(
+            ticket_id, require_client_cert, full_psk, cs, age_add, issued_ms, max_early, cur_ms,
+            client_sni, ca_policy_hash,
         )
     };
     if !found_ticket || (full_psk.len != 32 && full_psk.len != 48) {
@@ -327,7 +349,14 @@ fn try_match_single_psk_binder(
         );
     }
     guard ok_binder else { return false, false; }
+    let expected_age_ms = max(0, core::sub_sat_i64(cur_ms, issued_ms));
+    guard validate_ticket_age(obfuscated_age, age_add, expected_age_ms, 10000) else {
+        return false, true;
+    }
     guard out_psk.try_set(full_psk[..]) else { return false, false; }
+    out_meta.cipher_suite = suite;
+    out_meta.max_early_data = max_early;
+    let _ = out_meta.ticket_id.try_set(ticket_id);
     return true, true;
 }
 
@@ -335,17 +364,17 @@ fn try_match_single_psk_binder(
 //
 // Example:
 //   ic = [0x00, 0x04, 'T', 'K', 'T', '1', 0, 0, 0, 0], bc = [0x20, ...32 bytes...]
-//   returns: ticket_id = "TKT1", binder_slice = [32 bytes], ok = true
+//   returns: ticket_id = "TKT1", obfuscated_age = 0, binder_slice = [32 bytes], ok = true
 fn read_psk_identity_and_binder(
     ic: core::ByteCursor&,
     bc: core::ByteCursor&,
-) -> const u8[:], const u8[:], bool {
+) -> const u8[:], u32, const u8[:], bool {
     let ticket_id, ok_t = ic.read_u16_prefixed();
-    let _, ok_age = ic.read_u32();
+    let obf_age, ok_age = ic.read_u32();
     let binder_slice, ok_bs = bc.read_u8_prefixed();
-    guard ok_t && ticket_id.len > 0 && ok_age && ok_bs else { return "", "", false; }
-    guard binder_slice.len == 32 || binder_slice.len == 48 else { return "", "", false; }
-    return ticket_id, binder_slice, true;
+    guard ok_t && ticket_id.len > 0 && ok_age && ok_bs else { return "", 0, "", false; }
+    guard binder_slice.len == 32 || binder_slice.len == 48 else { return "", 0, "", false; }
+    return ticket_id, obf_age, binder_slice, true;
 }
 
 // Splits a TLS 1.3 pre_shared_key ClientHello extension into identities and binders slices.
@@ -367,6 +396,7 @@ fn eval_client_hello_psk_binders(
     selected_cs:         u16,
     out_psk:             u8[..48]&,
     out_selected_id:     u16&,
+    out_meta:            ServerPskMatchMeta&,
     require_client_cert: bool                  = false,
     client_sni:          const u8[:]           = "",
     has_hrr_prefix:      bool                  = false,
@@ -377,6 +407,7 @@ fn eval_client_hello_psk_binders(
     core::secure_zeroize_slice(out_psk[..]);
     out_psk.clear();
     out_selected_id = 0;
+    out_meta = ServerPskMatchMeta { .. };
 
     let ids_bytes, binders_bytes, ok_lists = parse_psk_extension_lists(psk_ext);
     guard ok_lists else { return false, false; }
@@ -385,23 +416,26 @@ fn eval_client_hello_psk_binders(
     var bc = core::cursor_from(binders_bytes);
     var matched_psk: u8[..48] = [];
     defer core::secure_zeroize_slice(matched_psk[..]);
+    var matched_meta = ServerPskMatchMeta { .. };
     var matched = false;
     var cur_idx:   u16 = 0;
     var chosen_id: u16 = 0;
 
     while ic.buf.len > 0 && bc.buf.len > 0 {
-        let ticket_id, binder_slice, ok_entry = read_psk_identity_and_binder(ic, bc);
+        let ticket_id, obf_age, binder_slice, ok_entry = read_psk_identity_and_binder(ic, bc);
         guard ok_entry && cur_idx < 0xFFFF else { return false, false; }
         if !matched {
+            var tmp_meta = ServerPskMatchMeta { .. };
             let entry_matched, entry_ok = try_match_single_psk_binder(
-                ticket_id, binder_slice, ch_msg, binders_bytes.len as u16, selected_cs,
-                matched_psk, require_client_cert, client_sni, has_hrr_prefix, hrr_prefix_tr,
+                ticket_id, obf_age, binder_slice, ch_msg, binders_bytes.len as u16, selected_cs,
+                matched_psk, tmp_meta, require_client_cert, client_sni, has_hrr_prefix, hrr_prefix_tr,
                 ca_policy_hash, lookup_mode,
             );
             guard entry_ok else { return false, false; }
             if entry_matched {
                 matched = true;
                 chosen_id = cur_idx;
+                matched_meta = tmp_meta;
             }
         }
         cur_idx += 1;
@@ -412,6 +446,7 @@ fn eval_client_hello_psk_binders(
     }
     guard out_psk.try_set(matched_psk[..]) else { return false, false; }
     out_selected_id = chosen_id;
+    out_meta = matched_meta;
     return true, true;
 }
 
@@ -434,6 +469,7 @@ fn eval_client_hello_psk_entry(
     selected_cs:         u16,
     out_psk:             u8[..48]&,
     out_selected_id:     u16&,
+    out_meta:            ServerPskMatchMeta&,
     require_client_cert: bool                  = false,
     client_sni:          const u8[:]           = "",
     has_hrr_prefix:      bool                  = false,
@@ -446,7 +482,7 @@ fn eval_client_hello_psk_entry(
     let modes_ext, has_modes = tls::find_extension(entries, rfc::TLS_EXT_PSK_KEY_EXCHANGE_MODES);
     guard has_modes && has_valid_psk_dhe_ke_mode(modes_ext) else { return false, false; }
     return eval_client_hello_psk_binders(
-        payload, psk_ext, selected_cs, out_psk, out_selected_id,
+        payload, psk_ext, selected_cs, out_psk, out_selected_id, out_meta,
         require_client_cert, client_sni, has_hrr_prefix, hrr_prefix_tr, ca_policy_hash, lookup_mode,
     );
 }
@@ -473,6 +509,9 @@ fn select_hrr_group_from_ext(
     if group_bytes_contains(grp_bytes, rfc::GROUP_SECP256R1) {
         return rfc::GROUP_SECP256R1, true;
     }
+    if group_bytes_contains(grp_bytes, rfc::GROUP_SECP384R1) {
+        return rfc::GROUP_SECP384R1, true;
+    }
     return 0, false;
 }
 
@@ -491,6 +530,10 @@ fn is_valid_client_share_entry(
         let _, ok_pt = core::decode_p256_public_key(kex);
         return ok_pt;
     }
+    if grp == rfc::GROUP_SECP384R1 {
+        let _, ok_pt = core::decode_p384_public_key(kex);
+        return ok_pt;
+    }
     if grp == rfc::GROUP_X25519_MLKEM768 && pq_policy == ServerPqPolicy.PreferX25519Mlkem768 {
         return kex.len == rfc::HYBRID_CLIENT_SHARE_LEN &&
             verify_ek768_poly_modulus(kex[..rfc::MLKEM768_PUBLIC_LEN]);
@@ -498,7 +541,7 @@ fn is_valid_client_share_entry(
     return true;
 }
 
-// Extracts client key_share (preferring X25519MLKEM768 if allowed, then X25519, then secp256r1)
+// Extracts client key_share (preferring X25519MLKEM768 if allowed, then X25519, secp256r1, secp384r1)
 // or picks an HRR group from `supported_groups` when `allow_hrr` is true (RFC 8446 Section 4.1.4).
 //
 // Example:
@@ -515,9 +558,11 @@ fn extract_server_group_and_share(
     var pq_kex = shares[..0];
     var x_kex = shares[..0];
     var p_kex = shares[..0];
+    var p384_kex = shares[..0];
     var has_pq = false;
     var has_x = false;
     var has_p256 = false;
+    var has_p384 = false;
     var sc = core::cursor_from(shares);
     while sc.buf.len > 0 {
         let grp, ok_g = sc.read_u16();
@@ -534,6 +579,9 @@ fn extract_server_group_and_share(
         } else if grp == rfc::GROUP_SECP256R1 {
             p_kex = kex;
             has_p256 = true;
+        } else if grp == rfc::GROUP_SECP384R1 {
+            p384_kex = kex;
+            has_p384 = true;
         }
     }
     if has_pq {
@@ -544,6 +592,9 @@ fn extract_server_group_and_share(
     }
     if has_p256 {
         return rfc::GROUP_SECP256R1, false, out_share.try_set(p_kex);
+    }
+    if has_p384 {
+        return rfc::GROUP_SECP384R1, false, out_share.try_set(p384_kex);
     }
     guard allow_hrr else { return 0, false, false; }
     let hrr_grp, ok_hrr = select_hrr_group_from_ext(grp_ext, pq_policy);
@@ -616,6 +667,22 @@ fn has_forbidden_extension(entries: const tls::ExtensionEntry[..64]&) -> bool {
     return false;
 }
 
+inline fn validate_ch_sig_scheme_item(scheme: u16, required_scheme: u16) -> bool {
+    if required_scheme != 0 {
+        let rsa_match = required_scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 &&
+            (scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 ||
+                scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 ||
+                scheme == SIG_SCHEME_RSA_PSS_RSAE_SHA512);
+        return scheme == required_scheme || rsa_match;
+    }
+    return scheme == rfc::SIG_SCHEME_ED25519 ||
+        scheme == rfc::SIG_SCHEME_ECDSA_SECP256R1_SHA256 ||
+        scheme == rfc::SIG_SCHEME_ECDSA_SECP384R1_SHA384 ||
+        scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 ||
+        scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 ||
+        scheme == SIG_SCHEME_RSA_PSS_RSAE_SHA512;
+}
+
 // RFC 8446 Section 4.2.3: Signature Algorithms - Validates SignatureSchemeList syntax and required server scheme.
 fn validate_ch_sig_algorithms(sig_ext: const u8[:], required_scheme: u16) -> bool {
     var c = core::cursor_from(sig_ext);
@@ -626,15 +693,42 @@ fn validate_ch_sig_algorithms(sig_ext: const u8[:], required_scheme: u16) -> boo
     while lc.buf.len >= 2 {
         let scheme, ok_s = lc.read_u16();
         guard ok_s else { return false; }
-        if required_scheme != 0 {
-            if scheme == required_scheme { has_supported = true; }
-        } else if scheme == rfc::SIG_SCHEME_ED25519 ||
-            scheme == rfc::SIG_SCHEME_ECDSA_SECP256R1_SHA256 ||
-            scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 {
+        if validate_ch_sig_scheme_item(scheme, required_scheme) {
             has_supported = true;
         }
     }
     return has_supported;
+}
+
+// Picks the first client-offered RSA-PSS-RSAE signature scheme from `signature_algorithms` extension bytes.
+//
+// Example:
+//   sig_ext = [0x00, 0x04, 0x08, 0x05, 0x08, 0x04] -> returns 0x0805 (RSA-PSS-RSAE-SHA384)
+fn select_rsa_pss_scheme_from_ext(sig_ext: const u8[:]) -> u16 {
+    var c = core::cursor_from(sig_ext);
+    let list_bytes, ok = c.read_u16_prefixed();
+    guard ok && c.buf.len == 0 && (list_bytes.len & 1) == 0 else { return 0; }
+    var lc = core::cursor_from(list_bytes);
+    while lc.buf.len >= 2 {
+        let scheme, _ = lc.read_u16();
+        if scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 ||
+            scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 ||
+            scheme == SIG_SCHEME_RSA_PSS_RSAE_SHA512 {
+            return scheme;
+        }
+    }
+    return 0;
+}
+
+fn select_rsa_pss_scheme_from_list(algs: const u16[:]) -> u16 {
+    for scheme in algs {
+        if scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 ||
+            scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 ||
+            scheme == SIG_SCHEME_RSA_PSS_RSAE_SHA512 {
+            return scheme;
+        }
+    }
+    return 0;
 }
 
 inline fn group_bytes_contains(grp_bytes: const u8[:], target: u16) -> bool {

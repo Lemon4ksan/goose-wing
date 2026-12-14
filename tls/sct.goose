@@ -511,8 +511,64 @@ inline fn ct_quorum_satisfied(res: const CtVerifyResult&, config: const ClientHa
     return res.valid_sct_count >= min_scts && res.distinct_ops >= min_ops;
 }
 
-// Evaluates RFC 6962 Certificate Transparency policy against TLS extension `0x0012` SCTs
-// and embedded X.509 precertificate SCTs, enforcing deduplicated quorum and operator diversity.
+fn verify_single_ocsp_sct(
+    sct:             const ParsedSct&,
+    ocsp_sct_list:   const u8[:],
+    leaf_cert:       const ParsedCert&,
+    leaf_der:        const u8[:],
+    log_spki:        const u8[:],
+    issuer_key_hash: const u8[:],
+    now_ms:          u64,
+) -> bool {
+    if verify_sct_signature(sct, ocsp_sct_list, leaf_der, log_spki, false, "", now_ms) {
+        return true;
+    }
+    guard issuer_key_hash.len == 32 else { return false; }
+    var precert_tbs: u8[..8192] = [];
+    if leaf_cert.has_sct_list && build_precert_tbs_without_sct(leaf_der, precert_tbs) {
+        return verify_sct_signature(
+            sct, ocsp_sct_list, precert_tbs[..], log_spki, true, issuer_key_hash, now_ms,
+        );
+    }
+    let raw_tbs = span_slice(leaf_der, leaf_cert.tbs_cert);
+    guard raw_tbs.len > 0 else { return false; }
+    return verify_sct_signature(
+        sct, ocsp_sct_list, raw_tbs, log_spki, true, issuer_key_hash, now_ms,
+    );
+}
+
+fn evaluate_ocsp_sct_list_source(
+    ocsp_sct_list:   const u8[:],
+    leaf_cert:       const ParsedCert&,
+    leaf_der:        const u8[:],
+    issuer_key_hash: const u8[:],
+    config:          const ClientHandshakeConfig&,
+    now_ms:          u64,
+    seen_log_ids:    u8[32][..8]&,
+    seen_ops:        u16[..8]&,
+    res:             CtVerifyResult&,
+) -> bool {
+    var scts: ParsedSct[..8] = [];
+    guard parse_sct_list(ocsp_sct_list, scts) else { return false; }
+    var log_spki: u8[..320] = [];
+    for &sct in scts {
+        res.total_scts_seen = min(255, res.total_scts_seen as i64 + 1) as u8;
+        if ct_seen_log_ids_contains(seen_log_ids, sct.log_id) { continue; }
+        let op_id, found = lookup_ct_log_spki(
+            config.ct_log_store, config.ct_use_default_logs, sct.log_id, log_spki,
+        );
+        if !found { continue; }
+        if verify_single_ocsp_sct(
+            sct, ocsp_sct_list, leaf_cert, leaf_der, log_spki[..], issuer_key_hash, now_ms,
+        ) {
+            record_verified_sct(sct.log_id, op_id, seen_log_ids, seen_ops, res);
+        }
+    }
+    return true;
+}
+
+// Evaluates RFC 6962 Certificate Transparency policy against TLS extension `0x0012` SCTs,
+// OCSP extension `1.3.6.1.4.1.11129.2.4.5` SCTs, and embedded precertificate SCTs, enforcing quorum.
 fn verify_cert_ct_policy(
     leaf_cert:       const ParsedCert&,
     leaf_der:        const u8[:],
@@ -520,6 +576,7 @@ fn verify_cert_ct_policy(
     issuer_key_hash: const u8[:],
     config:          const ClientHandshakeConfig&,
     now_sec:         i64,
+    ocsp_sct_list:   const u8[:] = "",
 ) -> CtVerifyResult {
     var res = CtVerifyResult { .. };
     if config.ct_policy == CtPolicy.Disabled {
@@ -533,6 +590,13 @@ fn verify_cert_ct_policy(
     if tls_sct_list.len > 0 {
         guard evaluate_sct_list_source(
             tls_sct_list, leaf_der, false, "", config, now_ms, seen_log_ids, seen_ops, res,
+        ) else {
+            return res;
+        }
+    }
+    if ocsp_sct_list.len > 0 {
+        guard evaluate_ocsp_sct_list_source(
+            ocsp_sct_list, leaf_cert, leaf_der, issuer_key_hash, config, now_ms, seen_log_ids, seen_ops, res,
         ) else {
             return res;
         }

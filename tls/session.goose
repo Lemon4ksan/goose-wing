@@ -75,6 +75,7 @@ fn cipher_slot_generation(slot_idx: u16) -> u64 {
     return tls_internal::cipher_slot_ensure_gen_locked(idx);
 }
 
+// Allocates a cipher slot while caller already holds `TLS_LOCK_CIPHER_SLOTS`.
 fn alloc_cipher_slot_locked() -> u16, u64 {
     for &slot, i in g_tls_cipher_slots {
         if !slot.in_use {
@@ -108,14 +109,19 @@ fn alloc_cipher_slot_handle() -> CipherSlotHandle {
     return CipherSlotHandle { slot_idx: slot_idx, generation: gen };
 }
 
-// Releases a cipher slot and securely wipes all cryptographic key material.
-fn free_cipher_slot(slot_idx: u16) {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+// Releases a cipher slot while caller already holds `TLS_LOCK_CIPHER_SLOTS`.
+fn free_cipher_slot_locked(slot_idx: u16) {
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return; }
     tls_internal::wipe_and_reset_tls_cipher_slot(g_tls_cipher_slots[idx]);
     let _ = tls_internal::cipher_slot_bump_gen_locked(idx);
+}
+
+// Releases a cipher slot and securely wipes all cryptographic key material.
+fn free_cipher_slot(slot_idx: u16) {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    free_cipher_slot_locked(slot_idx);
 }
 
 // Releases a cipher slot only if its generation matches `handle.generation`.
@@ -273,8 +279,10 @@ fn cipher_slot_seal_close_notify<B>(slot_idx: u16, out_cipher: B&) -> bool {
     return true;
 }
 
-// Extracts DNS SubjectAltName entries from a DER X.509 certificate into the slot's lazy aux SAN list.
-fn populate_slot_san_hosts_from_der(slot_idx: u16, cert_der: const u8[:]) -> bool {
+// Populates DNS SubjectAltName entries from `cert_der` while caller holds `TLS_LOCK_CIPHER_SLOTS`.
+fn populate_slot_san_hosts_from_der_locked(slot_idx: u16, cert_der: const u8[:]) -> bool {
+    let idx = slot_idx as i64;
+    guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return false; }
     var leaf_cert = ParsedCert { .. };
     guard parse_x509_certificate(cert_der, leaf_cert) && leaf_cert.has_san else { return false; }
     var names_seq = core::cursor_from(cert_der[..0]);
@@ -295,10 +303,6 @@ fn populate_slot_san_hosts_from_der(slot_idx: u16, cert_der: const u8[:]) -> boo
     }
     guard seen_any else { return false; }
 
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    let idx = slot_idx as i64;
-    guard idx >= 0 && idx < g_tls_cipher_slots.len && g_tls_cipher_slots[idx].in_use else { return false; }
     let aux_i = tls_internal::ensure_cipher_slot_aux_locked(g_tls_cipher_slots[idx]);
     guard aux_i >= 0 && aux_i < tls_internal::g_tls_cipher_aux_pool.len else { return false; }
     let aux .= tls_internal::g_tls_cipher_aux_pool[aux_i];
@@ -307,6 +311,13 @@ fn populate_slot_san_hosts_from_der(slot_idx: u16, cert_der: const u8[:]) -> boo
         let _ = aux.san_hosts.try_push(copy(h));
     }
     return true;
+}
+
+// Extracts DNS SubjectAltName entries from a DER X.509 certificate into the slot's lazy aux SAN list.
+fn populate_slot_san_hosts_from_der(slot_idx: u16, cert_der: const u8[:]) -> bool {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    return populate_slot_san_hosts_from_der_locked(slot_idx, cert_der);
 }
 
 // Copies verified DNS SubjectAltName entries from `slot_idx` into `out_sans` for HTTP/2 connection coalescing.

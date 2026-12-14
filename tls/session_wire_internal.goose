@@ -78,37 +78,63 @@ fn read_cert_entry_extensions(ext_bytes: const u8[:], is_leaf: bool) -> const u8
     return "", "", true;
 }
 
-fn parse_certificate_chain_and_ocsp<CertList>(
+// Parses a TLS 1.3 Certificate payload into DER cert slices, per-entry OCSP responses, and leaf SCT list.
+//
+// Example:
+//   payload = [0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x04, 'C', 'E', 'R', 'T', 0x00, 0x00]
+//   returns: out_leaf_sct = "", ok = true, out_certs.len = 1, out_ocsps.len = 1
+fn parse_certificate_chain_and_ocsp_multi<CertList>(
     payload:   const u8[:],
     out_certs: CertList&,
-) -> const u8[:], const u8[:], bool {
+    out_ocsps: (const u8[:])[..8]&,
+) -> const u8[:], bool {
     var committed = false;
-    defer if !committed { out_certs.clear(); };
-    var out_leaf_ocsp = payload[..0];
+    defer if !committed {
+        out_certs.clear();
+        out_ocsps.clear();
+    };
     var out_leaf_sct = payload[..0];
     var c = core::cursor_from(payload);
     let ctx, ok_ctx = c.read_u8_prefixed();
-    guard ok_ctx && ctx.len == 0 else { return "", "", false; }
+    guard ok_ctx && ctx.len == 0 else { return "", false; }
     let list_bytes, ok_list = c.read_u24_prefixed();
-    guard ok_list && c.buf.len == 0 else { return "", "", false; }
+    guard ok_list && c.buf.len == 0 else { return "", false; }
     out_certs.clear();
+    out_ocsps.clear();
 
     var lc = core::cursor_from(list_bytes);
     while lc.buf.len > 0 {
         let cert_bytes, ok_cert = lc.read_u24_prefixed();
         let ext_bytes, ok_ext = lc.read_u16_prefixed();
-        guard ok_cert && cert_bytes.len > 0 && ok_ext else { return "", "", false; }
+        guard ok_cert && cert_bytes.len > 0 && ok_ext else { return "", false; }
         let is_leaf = out_certs.len == 0;
-        let ocsp_der, sct_list, ok_ce = read_cert_entry_extensions(ext_bytes, is_leaf);
-        guard ok_ce && out_certs.try_push(cert_bytes) else { return "", "", false; }
+        let ocsp_der, sct_list, ok_ce = read_cert_entry_extensions(ext_bytes, true);
+        guard ok_ce && out_certs.try_push(cert_bytes) else { return "", false; }
+        if out_ocsps.len < 8 {
+            let _ = out_ocsps.try_push(ocsp_der);
+        }
         if is_leaf {
-            out_leaf_ocsp = ocsp_der;
             out_leaf_sct = sct_list;
         }
     }
-    guard out_certs.len > 0 else { return "", "", false; }
+    guard out_certs.len > 0 else { return "", false; }
     committed = true;
-    return out_leaf_ocsp, out_leaf_sct, true;
+    return out_leaf_sct, true;
+}
+
+// Parses a TLS 1.3 Certificate payload into DER cert slices and leaf OCSP/SCT extensions.
+//
+// Example:
+//   payload = [0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x04, 'C', 'E', 'R', 'T', 0x00, 0x00]
+//   returns: out_leaf_ocsp = "", out_leaf_sct = "", ok = true, out_certs.len = 1
+fn parse_certificate_chain_and_ocsp<CertList>(
+    payload:   const u8[:],
+    out_certs: CertList&,
+) -> const u8[:], const u8[:], bool {
+    var ocsps: (const u8[:])[..8] = [];
+    let leaf_sct, ok = parse_certificate_chain_and_ocsp_multi(payload, out_certs, ocsps);
+    guard ok && ocsps.len > 0 else { return "", "", false; }
+    return ocsps[0], leaf_sct, true;
 }
 
 // Extracts the DER-encoded leaf X.509 certificate from a verified TLS 1.3 Certificate payload.
@@ -159,13 +185,14 @@ fn encode_ch_core_extensions(ext_buf: u8[..4096]&, enable_pq: bool) {
     encode_supported_groups_extension(ext_buf, groups[group_start..]);
 
     ext_buf.append_u16_be(rfc::TLS_EXT_SIGNATURE_ALGORITHMS);
+    ext_buf.append_u16_be(14);
     ext_buf.append_u16_be(12);
-    ext_buf.append_u16_be(10);
     ext_buf.append_u16_be(rfc::SIG_SCHEME_ED25519);
     ext_buf.append_u16_be(rfc::SIG_SCHEME_ECDSA_SECP256R1_SHA256);
     ext_buf.append_u16_be(rfc::SIG_SCHEME_ECDSA_SECP384R1_SHA384);
     ext_buf.append_u16_be(rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256);
     ext_buf.append_u16_be(rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384);
+    ext_buf.append_u16_be(SIG_SCHEME_RSA_PSS_RSAE_SHA512);
 
     let comp_algos: u16[3] = [
         rfc::CERT_COMPRESSION_BROTLI,
@@ -188,6 +215,7 @@ fn encode_ch_key_share_entries(
     enable_pq:  bool,
     pq_pub:     const u8[:],
     p256_pub:   const u8[:],
+    share_sel:  ChShareSelection = ChShareSelection.Standard,
 ) {
     var shares: u8[..1280] = [];
     if p256_pub.len == 65 {
@@ -199,7 +227,8 @@ fn encode_ch_key_share_entries(
         shares.append_u16_be(97);
         shares.append(p256_pub);
     } else {
-        if enable_pq && pq_pub.len == rfc::MLKEM768_PUBLIC_LEN {
+        let emit_pq = enable_pq && pq_pub.len == rfc::MLKEM768_PUBLIC_LEN;
+        if emit_pq {
             var pq_share = PostQuantumKeyShare {
                 group:         rfc::GROUP_X25519_MLKEM768,
                 x25519_public: client_pub,
@@ -208,36 +237,45 @@ fn encode_ch_key_share_entries(
             core::ct_copy_bytes(pq_share.mlkem768_public[..], pq_pub);
             format_hybrid_key_share(pq_share, shares);
         }
-        shares.append_u16_be(rfc::GROUP_X25519);
-        shares.append_u16_be(32);
-        shares.append(client_pub[..]);
+        if !(share_sel == ChShareSelection.PqOnly && emit_pq) {
+            shares.append_u16_be(rfc::GROUP_X25519);
+            shares.append_u16_be(32);
+            shares.append(client_pub[..]);
+        }
     }
     encode_key_share_client_extension(ext_buf, shares[..]);
 }
 
 // Serializes a TLS 1.3 ClientHello payload with standard extensions (RFC 8446 §4.1.2).
 fn build_client_hello_payload<B>(
-    random:         const u8[32]&,
-    client_pub:     const u8[32]&,
-    server_name:    const u8[:],
-    alpn:           const u8[:],
-    out:            B&,
-    psk_ticket:     const u8[:] = "",
-    psk_age_add:    u32         = 0,
-    enable_pq:      bool        = false,
-    pq_pub:         const u8[:] = "",
-    ech_ext_raw:    const u8[:] = "",
-    hrr_cookie:     const u8[:] = "",
-    offer_pha:      bool        = false,
-    psk_binder_len: u8          = 32,
-    p256_pub:       const u8[:] = "",
-    request_sct:    bool        = false,
+    random:           const u8[32]&,
+    client_pub:       const u8[32]&,
+    server_name:      const u8[:],
+    alpn:             const u8[:],
+    out:              B&,
+    psk_ticket:       const u8[:]      = "",
+    psk_age_add:      u32              = 0,
+    enable_pq:        bool             = false,
+    pq_pub:           const u8[:]      = "",
+    ech_ext_raw:      const u8[:]      = "",
+    hrr_cookie:       const u8[:]      = "",
+    offer_pha:        bool             = false,
+    psk_binder_len:   u8               = 32,
+    p256_pub:         const u8[:]      = "",
+    request_sct:      bool             = false,
+    share_sel:        ChShareSelection = ChShareSelection.Standard,
+    legacy_sid:       const u8[:]      = "",
+    offer_early_data: bool             = false,
 ) {
     out.clear();
     out.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
     out.append(random[..]);
     out.push(32);
-    out.append(random[..]);
+    if legacy_sid.len == 32 {
+        out.append(legacy_sid);
+    } else {
+        out.append(random[..]);
+    }
 
     out.append_u16_be(6);
     out.append_u16_be(rfc::TLS_CIPHER_AES_128_GCM_SHA256);
@@ -255,7 +293,7 @@ fn build_client_hello_payload<B>(
     }
     if offer_pha { encode_post_handshake_auth_extension(ext_buf); }
     if hrr_cookie.len > 0 { let _ = serialize_cookie_extension(ext_buf, hrr_cookie); }
-    encode_ch_key_share_entries(ext_buf, client_pub, enable_pq, pq_pub, p256_pub);
+    encode_ch_key_share_entries(ext_buf, client_pub, enable_pq, pq_pub, p256_pub, share_sel);
 
     if validate_sni_host_bytes(server_name) {
         ext_buf.append_u16_be(rfc::TLS_EXT_SERVER_NAME);
@@ -271,6 +309,11 @@ fn build_client_hello_payload<B>(
         ext_buf.append_u16_be(rfc::EXT_ENCRYPTED_CLIENT_HELLO);
         ext_buf.append_u16_be(ech_ext_raw.len as u16);
         ext_buf.append(ech_ext_raw);
+    }
+    if offer_early_data {
+        // RFC 8446 Section 4.2.10: Early Data Indication in ClientHello has empty extension_data.
+        ext_buf.append_u16_be(rfc::TLS_EXT_EARLY_DATA);
+        ext_buf.append_u16_be(0);
     }
     encode_psk_client_extensions(ext_buf, psk_ticket, psk_age_add, psk_binder_len);
     out.append_u16_be(ext_buf.len as u16);
@@ -322,12 +365,16 @@ fn parse_encrypted_extensions_alpn<B>(
     offered_alpn_csv: const u8[:]        = "*",
     sni_state:        tls::SniOfferState = tls::SniOfferState.Offered,
     allow_ech_retry:  bool               = false,
+    early_policy:     EeEarlyDataPolicy  = EeEarlyDataPolicy.Reject,
 ) -> bool {
     var committed = false;
     defer if !committed { out_alpn.clear(); };
     var entries: tls::ExtensionEntry[..64] = [];
     guard tls::parse_extensions_block(ee_body, entries) else { return false; }
-    guard validate_ee_solicited_extensions(entries, offered_alpn_csv, sni_state, allow_ech_retry) else {
+    guard validate_ee_solicited_extensions(
+        entries, offered_alpn_csv, sni_state, allow_ech_retry,
+        tls::QuicExtensionMode.Tcp, tls::QuicCertTypeOffer { .. }, early_policy == EeEarlyDataPolicy.Allow,
+    ) else {
         return false;
     }
     out_alpn.clear();
@@ -361,19 +408,70 @@ fn verify_crl_for_chain(
     return verify_crl_for_chain_with_store(crl_der, chain_parsed, chain_slices, now_unix, empty_store);
 }
 
-// Signs a TLS 1.3 CertificateVerify message using Ed25519 (`0x0807`), ECDSA P-256 (`0x0403` DER),
-// or RSA-PSS-SHA256 (`0x0804`) according to the certificate SPKI OID (RFC 8446 Section 4.4.3).
-fn sign_certificate_verify<B>(
-    cert_der:     const u8[:],
-    priv_seed:    const u8[32]&,
+fn sign_rsa_pss_with_slot<B>(
+    scheme:       u16,
+    rsa_key_slot: i32,
+    rsa_key_gen:  u32,
     cv_msg:       const u8[:],
     out_sig:      B&,
-    rsa_key_slot: i32 = -1,
-    rsa_key_gen:  u32 = 0,
+) -> u16, bool {
+    let slot_i = rsa_key_slot as i64;
+    guard rsa_key_gen != 0 && slot_i >= 0 && slot_i < tls::g_tls_rsa_keys.len else {
+        return 0, false;
+    }
+    let rkey .= tls::g_tls_rsa_keys[slot_i];
+    guard rkey.in_use && rkey.generation == rsa_key_gen else { return 0, false; }
+    let bits: i64 = if scheme == SIG_SCHEME_RSA_PSS_RSAE_SHA512 {
+        512
+    } else if scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 {
+        384
+    } else {
+        256
+    };
+    let slen = bits / 8;
+    var salt: u8[..64] = [];
+    salt.resize(slen, 0);
+    defer core::secure_zeroize_slice(salt[..]);
+    var rand32_a: u8[32] = [0; 32];
+    var rand32_b: u8[32] = [0; 32];
+    defer core::secure_zeroize_32(rand32_a);
+    defer core::secure_zeroize_32(rand32_b);
+    guard random_bytes_32_checked(rand32_a) else { return 0, false; }
+    core::ct_copy_bytes(salt[..32], rand32_a[..]);
+    if slen > 32 {
+        guard random_bytes_32_checked(rand32_b) else { return 0, false; }
+        core::ct_copy_bytes(salt[32..slen], rand32_b[..(slen - 32)]);
+    }
+    var rsa_sig: u8[..512] = [];
+    defer core::secure_zeroize_slice(rsa_sig[..]);
+    guard core::rsa_pss_sign_core(
+        rkey.n[..], rkey.d[..], rkey.e[..], salt[..], cv_msg, bits, rsa_sig,
+    ) && out_sig.try_set(rsa_sig[..]) else {
+        return 0, false;
+    }
+    return scheme, true;
+}
+
+// Signs a TLS 1.3 CertificateVerify message using Ed25519 (`0x0807`), ECDSA P-256 (`0x0403` DER),
+// or RSA-PSS (`0x0804`/`0x0805`/`0x0806`) according to the certificate SPKI OID (RFC 8446 Section 4.4.3).
+fn sign_certificate_verify<B>(
+    cert_der:             const u8[:],
+    priv_seed:            const u8[32]&,
+    cv_msg:               const u8[:],
+    out_sig:              B&,
+    rsa_key_slot:         i32 = -1,
+    rsa_key_gen:          u32 = 0,
+    preferred_rsa_scheme: u16 = 0,
 ) -> u16, bool {
     out_sig.clear();
     var ed_pub: u8[32] = [0; 32];
-    let scheme, has_ed_pub = detect_cert_sig_scheme_and_ed25519_pub(cert_der, ed_pub);
+    let detected_scheme, has_ed_pub = detect_cert_sig_scheme_and_ed25519_pub(cert_der, ed_pub);
+    var scheme = detected_scheme;
+    if scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 &&
+        (preferred_rsa_scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 ||
+            preferred_rsa_scheme == SIG_SCHEME_RSA_PSS_RSAE_SHA512) {
+            scheme = preferred_rsa_scheme;
+        }
     if scheme == rfc::SIG_SCHEME_ECDSA_SECP256R1_SHA256 {
         let raw_sig = core::ecdsa_p256_sign(priv_seed, cv_msg);
         var der_sig: u8[..72] = [];
@@ -382,24 +480,10 @@ fn sign_certificate_verify<B>(
         }
         return scheme, true;
     }
-    if scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 {
-        let slot_i = rsa_key_slot as i64;
-        guard rsa_key_gen != 0 && slot_i >= 0 && slot_i < tls::g_tls_rsa_keys.len else {
-            return 0, false;
-        }
-        let rkey .= tls::g_tls_rsa_keys[slot_i];
-        guard rkey.in_use && rkey.generation == rsa_key_gen else { return 0, false; }
-        var salt: u8[32] = [0; 32];
-        defer core::secure_zeroize_32(salt);
-        guard random_bytes_32_checked(salt) else { return 0, false; }
-        var rsa_sig: u8[..512] = [];
-        defer core::secure_zeroize_slice(rsa_sig[..]);
-        guard core::rsa_pss_sha256_sign_blinded(
-            rkey.n[..], rkey.d[..], rkey.e[..], salt[..], cv_msg, rsa_sig,
-        ) && out_sig.try_set(rsa_sig[..]) else {
-            return 0, false;
-        }
-        return scheme, true;
+    if scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA256 ||
+        scheme == rfc::SIG_SCHEME_RSA_PSS_RSAE_SHA384 ||
+        scheme == SIG_SCHEME_RSA_PSS_RSAE_SHA512 {
+        return sign_rsa_pss_with_slot(scheme, rsa_key_slot, rsa_key_gen, cv_msg, out_sig);
     }
     if scheme == rfc::SIG_SCHEME_ED25519 {
         let ed_sig = if has_ed_pub {
@@ -644,6 +728,24 @@ fn encode_server_cert_chain_msg<B>(
     return frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE, cert_payload[..], out_msg);
 }
 
+inline fn compress_cert_payload_on_fly(
+    algo:           u16,
+    cert_payload:   const u8[:],
+    out_compressed: u8[..16384]&,
+) -> bool {
+    out_compressed.clear();
+    if algo == rfc::CERT_COMPRESSION_ZSTD {
+        return core::zstd_compress(cert_payload, out_compressed);
+    }
+    if algo == rfc::CERT_COMPRESSION_BROTLI {
+        return core::brotli_compress(cert_payload, out_compressed);
+    }
+    if algo == rfc::CERT_COMPRESSION_ZLIB {
+        return core::zlib_compress(cert_payload, out_compressed);
+    }
+    return false;
+}
+
 fn encode_server_cert_with_optional_compression<B>(
     cert_der:                  const u8[:],
     extra_certs_der:           const u8[..4096][:],
@@ -656,20 +758,39 @@ fn encode_server_cert_with_optional_compression<B>(
     out_msg.clear();
     guard cert_der.len > 0 else { return false; }
 
-    let can_compress = negotiated_cert_comp_algo != 0 &&
+    let can_precomp = negotiated_cert_comp_algo != 0 &&
         negotiated_cert_comp_algo == compressed_cert_algo &&
         compressed_cert_data.len > 0;
-    if can_compress {
+    let can_onthefly = negotiated_cert_comp_algo != 0 &&
+        rfc::is_valid_compression_algorithm(negotiated_cert_comp_algo) &&
+        compressed_cert_data.len == 0 &&
+        (compressed_cert_algo == 0 || compressed_cert_algo == negotiated_cert_comp_algo);
+
+    if can_precomp || can_onthefly {
         var cert_payload: u8[..20480] = [];
         guard encode_client_certificate_chain(
             cert_payload, "", cert_der, extra_certs_der, stapled_sct_list,
         ) else {
             return false;
         }
-        var comp_payload: u8[..4096] = [];
-        guard build_compressed_cert_payload(
-            compressed_cert_algo, cert_payload.len, compressed_cert_data, comp_payload,
-        ) else {
+        var active_comp: u8[..16384] = [];
+        if can_onthefly {
+            if !compress_cert_payload_on_fly(negotiated_cert_comp_algo, cert_payload[..], active_comp) ||
+                active_comp.len == 0 ||
+                active_comp.len >= cert_payload.len {
+                return frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE, cert_payload[..], out_msg);
+            }
+        } else {
+            guard active_comp.try_set(compressed_cert_data) else { return false; }
+        }
+        var comp_payload: u8[..16384] = [];
+        let uncomp_u32 = (cert_payload.len & 0xFFFFFF) as u32;
+        var comp_msg = CompressedCertificate {
+            algorithm:                      negotiated_cert_comp_algo,
+            uncompressed_length:            uncomp_u32,
+            compressed_certificate_message: active_comp[..],
+        };
+        guard encode_compressed_certificate(comp_msg, comp_payload) else {
             return false;
         }
         return frame_handshake_msg_4k(rfc::TLS_HS_COMPRESSED_CERTIFICATE, comp_payload[..], out_msg);

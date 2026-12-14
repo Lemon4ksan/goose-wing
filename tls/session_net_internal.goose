@@ -403,12 +403,30 @@ fn process_received_nst(idx: i64, msg_body: const u8[:]) -> bool {
     return process_received_nst_locked(idx, msg_body);
 }
 
+inline fn dispatch_single_post_hs_msg_locked(
+    idx:      i64,
+    slot:     tls::CipherSlot&,
+    msg_type: u8,
+    rem:      const u8[:],
+    full_len: i64,
+) -> tls::Alert {
+    let msg_body = rem[4..full_len];
+    if msg_type == rfc::TLS_HS_NEW_SESSION_TICKET {
+        if process_received_nst_locked(idx, msg_body) { return tls::Alert.CloseNotify; }
+        return classify_nst_failure_alert(msg_body);
+    }
+    if msg_type == rfc::TLS_HS_KEY_UPDATE {
+        return process_received_key_update(slot, msg_body, rem.len == full_len);
+    }
+    return tls::Alert.UnexpectedMessage;
+}
+
 fn dispatch_post_handshake_record(
     slot_idx:     u16,
     hs_bytes:     const u8[:],
     expected_gen: u64 = 0,
 ) -> tls::Alert {
-    guard hs_bytes.len >= 4 else { return tls::Alert.DecodeError; }
+    guard hs_bytes.len > 0 else { return tls::Alert.DecodeError; }
     native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
@@ -417,26 +435,37 @@ fn dispatch_post_handshake_record(
         return tls::Alert.InternalError;
     }
     let slot .= tls::g_tls_cipher_slots[idx];
-    var rem = hs_bytes;
-    while rem.len > 0 {
-        guard rem.len >= 4 else { return tls::Alert.DecodeError; }
+    let aux_i = ensure_cipher_slot_aux_locked(slot);
+    guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return tls::Alert.InternalError; }
+    let aux .= g_tls_cipher_aux_pool[aux_i];
+    guard aux.post_hs_buf.len > 0 || hs_bytes.len >= 4 else { return tls::Alert.DecodeError; }
+    guard aux.post_hs_buf.try_append(hs_bytes) else {
+        core::secure_zeroize_slice(aux.post_hs_buf[..]);
+        aux.post_hs_buf.clear();
+        return tls::Alert.DecodeError;
+    }
+    var pos: i64 = 0;
+    while pos < aux.post_hs_buf.len {
+        let rem = aux.post_hs_buf[pos..];
+        if rem.len < 4 { break; }
         let msg_type, msg_len, ok_m = tls::parse_handshake_header(rem);
-        guard ok_m else { return tls::Alert.DecodeError; }
-        rem = rem[4..];
-        let msg_len_i64 = msg_len as i64;
-        guard msg_len_i64 <= rem.len else { return tls::Alert.DecodeError; }
-        let msg_body = rem[..msg_len_i64];
-        if msg_type == rfc::TLS_HS_NEW_SESSION_TICKET {
-            guard process_received_nst_locked(idx, msg_body) else {
-                return classify_nst_failure_alert(msg_body);
-            }
-        } else if msg_type == rfc::TLS_HS_KEY_UPDATE {
-            let ku_alert = process_received_key_update(slot, msg_body, rem.len == msg_len_i64);
-            guard ku_alert == tls::Alert.CloseNotify else { return ku_alert; }
-        } else {
-            return tls::Alert.UnexpectedMessage;
+        let full_len = 4 + msg_len as i64;
+        guard ok_m && full_len <= aux.post_hs_buf.cap else {
+            core::secure_zeroize_slice(aux.post_hs_buf[..]);
+            aux.post_hs_buf.clear();
+            return tls::Alert.DecodeError;
         }
-        rem = rem[msg_len_i64..];
+        if rem.len < full_len { break; }
+        let msg_alert = dispatch_single_post_hs_msg_locked(idx, slot, msg_type, rem, full_len);
+        guard msg_alert == tls::Alert.CloseNotify else {
+            core::secure_zeroize_slice(aux.post_hs_buf[..]);
+            aux.post_hs_buf.clear();
+            return msg_alert;
+        }
+        pos += full_len;
+    }
+    if pos > 0 {
+        aux.post_hs_buf.compact_wire_buffer(pos);
     }
     return tls::Alert.CloseNotify;
 }

@@ -116,6 +116,24 @@ fn x509_parse_ocsp_cert_status(single_resp: core::ByteCursor&, out_status: tls::
     return false;
 }
 
+fn x509_read_one_ocsp_ext(
+    ext_seq:        core::ByteCursor&,
+    out_oid:        core::ByteCursor&,
+    out_ext_val:    core::ByteCursor&,
+    out_single_end: i64&,
+    ext_seq_end:    i64,
+) -> bool {
+    var single_ext = core::cursor_from(ext_seq.buf[..0]);
+    guard tls::get_asn1_element(ext_seq, rfc::ASN1_TAG_SEQUENCE, single_ext) else { return false; }
+    out_single_end = core::sub_sat_i64(ext_seq_end, ext_seq.cursor_len());
+    guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OID, out_oid) else { return false; }
+    var crit_ok = true;
+    let is_crit = x509_check_ext_critical(single_ext, crit_ok);
+    guard crit_ok && !is_crit else { return false; }
+    return tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OCTET_STRING, out_ext_val) &&
+        single_ext.cursor_len() == 0;
+}
+
 fn x509_check_ocsp_ext_list(parent: core::ByteCursor&, ctx_tag: u8) -> bool {
     guard parent.buf.len > 0 && parent.buf[0] == ctx_tag else {
         return parent.buf.len == 0;
@@ -127,24 +145,58 @@ fn x509_check_ocsp_ext_list(parent: core::ByteCursor&, ctx_tag: u8) -> bool {
         ext_ctx.cursor_len() == 0 && ext_seq.cursor_len() > 0 else {
         return false;
     }
+    var oid = core::cursor_from(ext_seq.buf[..0]);
+    var ext_val = core::cursor_from(ext_seq.buf[..0]);
+    var single_end: i64 = 0;
     while ext_seq.cursor_len() > 0 {
-        var single_ext = core::cursor_from(ext_seq.buf[..0]);
-        guard tls::get_asn1_element(ext_seq, rfc::ASN1_TAG_SEQUENCE, single_ext) else { return false; }
-        var oid = core::cursor_from(single_ext.buf[..0]);
-        guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OID, oid) else { return false; }
-        var crit_ok = true;
-        let is_crit = x509_check_ext_critical(single_ext, crit_ok);
-        guard crit_ok && !is_crit else { return false; }
-        var ext_val = core::cursor_from(single_ext.buf[..0]);
-        guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OCTET_STRING, ext_val) &&
-            single_ext.cursor_len() == 0 else {
+        guard x509_read_one_ocsp_ext(ext_seq, oid, ext_val, single_end, 0) else { return false; }
+    }
+    return true;
+}
+
+fn x509_parse_ocsp_single_exts(
+    single_resp:     core::ByteCursor&,
+    single_resp_end: i64,
+    out:             tls::ParsedOcspResponse&,
+) -> bool {
+    guard single_resp.buf.len > 0 && single_resp.buf[0] == 0xA1 else {
+        return single_resp.buf.len == 0;
+    }
+    var ext_ctx = core::cursor_from(single_resp.buf[..0]);
+    var ext_seq = core::cursor_from(single_resp.buf[..0]);
+    guard tls::get_asn1_element(single_resp, 0xA1, ext_ctx) && single_resp.cursor_len() == 0 else {
+        return false;
+    }
+    guard tls::get_asn1_element(ext_ctx, rfc::ASN1_TAG_SEQUENCE, ext_seq) &&
+        ext_ctx.cursor_len() == 0 && ext_seq.cursor_len() > 0 else {
+        return false;
+    }
+    var oid = core::cursor_from(ext_seq.buf[..0]);
+    var ext_val = core::cursor_from(ext_seq.buf[..0]);
+    var single_end: i64 = 0;
+    while ext_seq.cursor_len() > 0 {
+        guard x509_read_one_ocsp_ext(ext_seq, oid, ext_val, single_end, single_resp_end) else {
             return false;
+        }
+        if oid.buf == OID_CT_OCSP_SCTS[..] {
+            guard !out.has_ocsp_sct_list else { return false; }
+            var sct_oct = core::cursor_from(ext_val.buf[..0]);
+            guard tls::get_asn1_element(ext_val, rfc::ASN1_TAG_OCTET_STRING, sct_oct) &&
+                ext_val.cursor_len() == 0 && sct_oct.buf.len > 0 else {
+                return false;
+            }
+            out.ocsp_sct_list_raw = tls::span_from_end(single_end, 0, sct_oct.buf.len);
+            out.has_ocsp_sct_list = true;
         }
     }
     return true;
 }
 
-fn x509_parse_ocsp_next_update(single_resp: core::ByteCursor&, out: tls::ParsedOcspResponse&) -> bool {
+fn x509_parse_ocsp_next_update(
+    single_resp:     core::ByteCursor&,
+    single_resp_end: i64,
+    out:             tls::ParsedOcspResponse&,
+) -> bool {
     if single_resp.buf.len > 0 && single_resp.buf[0] == 0xA0 {
         var next_up_ctx = core::cursor_from(single_resp.buf[..0]);
         guard tls::get_asn1_element(single_resp, 0xA0, next_up_ctx) else { return false; }
@@ -156,7 +208,7 @@ fn x509_parse_ocsp_next_update(single_resp: core::ByteCursor&, out: tls::ParsedO
         out.next_update = next_time;
         out.has_next_update = true;
     }
-    return x509_check_ocsp_ext_list(single_resp, 0xA1);
+    return x509_parse_ocsp_single_exts(single_resp, single_resp_end, out);
 }
 
 fn x509_parse_ocsp_single_response(
@@ -178,7 +230,7 @@ fn x509_parse_ocsp_single_response(
     guard ok_this else { return false; }
     out.this_update = this_time;
 
-    return x509_parse_ocsp_next_update(single_resp, out);
+    return x509_parse_ocsp_next_update(single_resp, single_resp_end, out);
 }
 
 inline fn ocsp_record_seen_serial(seen: (const u8[:])[..32]&, serial: const u8[:]) -> bool {
@@ -566,9 +618,9 @@ fn ocsp_responder_id_matches_cert(
         var c = core::cursor_from(rid);
         var name_seq = core::cursor_from(rid[..0]);
         if tls::get_asn1_element(c, rfc::ASN1_TAG_SEQUENCE, name_seq) && c.cursor_len() == 0 {
-            return name_seq.buf == resp_subj;
+            return x509_dn_equal_canonical(name_seq.buf, resp_subj);
         }
-        return rid == resp_subj;
+        return x509_dn_equal_canonical(rid, resp_subj);
     }
     if resp.responder_id_tag == 0xA2 {
         guard rid.len == 20 else { return false; }
@@ -617,7 +669,7 @@ fn verify_delegated_ocsp_responder_with_material(
         return tls::Alert.BadCertificateStatusResponse;
     }
     let resp_issuer_dn = tls::span_slice(responder_der, responder_cert.issuer_raw);
-    guard resp_issuer_dn.len > 0 && resp_issuer_dn == ca_subject_dn else {
+    guard resp_issuer_dn.len > 0 && x509_dn_equal_canonical(resp_issuer_dn, ca_subject_dn) else {
         return tls::Alert.BadCertificateStatusResponse;
     }
     let sig_oid = tls::span_slice(responder_der, responder_cert.sig_alg_oid);

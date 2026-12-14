@@ -344,7 +344,9 @@ fn try_add_matching_pem_cert(
     parsed:     ParsedCert&,
 ) -> bool {
     guard label == "CERTIFICATE" && parse_x509_certificate(der, parsed) else { return false; }
-    guard span_slice(der, parsed.subject_raw) == issuer_raw else { return false; }
+    guard tls_internal::x509_dn_equal_canonical(span_slice(der, parsed.subject_raw), issuer_raw) else {
+        return false;
+    }
     return add_trust_anchor_cert_der(store, der);
 }
 

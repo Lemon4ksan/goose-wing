@@ -12,6 +12,7 @@ import .asn1;
 import .record;
 import .types;
 import .pki_sig_internal;
+import .pki_nc_san_internal;
 import .pki_x509_ext_internal;
 
 namespace core = wing_core;
@@ -41,19 +42,26 @@ inline fn crl_record_unique_ext_oid(seen: (const u8[:])[..64]&, oid: const u8[:]
     return seen.try_push(oid);
 }
 
-fn crl_next_non_critical_ext(
+fn crl_next_ext(
     seq:        core::ByteCursor&,
     single_ext: core::ByteCursor&,
     out_oid:    core::ByteCursor&,
     out_oct:    core::ByteCursor&,
+    out_crit:   bool&,
 ) -> bool {
+    out_crit = false;
     guard tls::get_asn1_element(seq, rfc::ASN1_TAG_SEQUENCE, single_ext) else { return false; }
     guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OID, out_oid) && out_oid.buf.len > 0 else {
         return false;
     }
-    // RFC 5280 Section 5.3: CRL Entry Extensions - Unrecognized critical extensions MUST be rejected.
     if single_ext.buf.len > 0 && single_ext.buf[0] == rfc::ASN1_TAG_BOOLEAN {
-        return false;
+        var bool_el = core::cursor_from(single_ext.buf[..0]);
+        guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_BOOLEAN, bool_el) &&
+            bool_el.buf.len == 1 &&
+            (bool_el.buf[0] == 0x00 || bool_el.buf[0] == 0xFF) else {
+            return false;
+        }
+        out_crit = bool_el.buf[0] == 0xFF;
     }
     return tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OCTET_STRING, out_oct) &&
         single_ext.buf.len == 0;
@@ -67,8 +75,9 @@ fn validate_no_critical_x509_extensions(ext_seq_raw: const u8[:]) -> bool {
     var oid = core::cursor_from(ext_seq_raw[..0]);
     var oct = core::cursor_from(ext_seq_raw[..0]);
     var seen_oids: (const u8[:])[..64] = [];
+    var is_crit = false;
     while seq.buf.len > 0 {
-        guard crl_next_non_critical_ext(seq, single_ext, oid, oct) else { return false; }
+        guard crl_next_ext(seq, single_ext, oid, oct, is_crit) && !is_crit else { return false; }
         guard crl_record_unique_ext_oid(seen_oids, oid.buf) else { return false; }
     }
     return true;
@@ -162,9 +171,76 @@ fn validate_crl_number_value(ext_oct_raw: const u8[:]) -> bool {
     return validate_crl_serial_length(num_elem.buf);
 }
 
-// RFC 5280 Section 5.2 & 5.2.3: Validates v2 CRL extensions, rejects delta/IDP or duplicate extensions,
-// and enforces mandatory non-critical cRLNumber.
-fn validate_v2_crl_extensions(ext_seq_raw: const u8[:]) -> bool {
+struct CrlIdpScope {
+    has_idp:   bool = false,
+    only_user: bool = false,
+    only_ca:   bool = false,
+}
+
+inline fn crl_read_idp_opt_bool(c: core::ByteCursor&, tag: u8, out_val: bool&) -> bool {
+    out_val = false;
+    guard c.buf.len > 0 && c.buf[0] == tag else { return true; }
+    var el = core::cursor_from(c.buf[..0]);
+    guard tls::get_asn1_element(c, tag, el) &&
+        el.buf.len == 1 &&
+        (el.buf[0] == 0x00 || el.buf[0] == 0xFF) else {
+        return false;
+    }
+    out_val = el.buf[0] == 0xFF;
+    return true;
+}
+
+// Parses RFC 5280 Section 5.2.5 IssuingDistributionPoint DER structure and scope flags.
+//
+// Example:
+//   ext_oct_raw = [0x30, 0x03, 0x81, 0x01, 0xFF]
+//   returns: ok = true, out_scope.only_user = true, out_scope.only_ca = false
+fn parse_crl_issuing_dp(ext_oct_raw: const u8[:], out_scope: CrlIdpScope&) -> bool {
+    out_scope = CrlIdpScope { .. };
+    var c = core::cursor_from(ext_oct_raw);
+    var idp_seq = core::cursor_from(ext_oct_raw[..0]);
+    guard tls::get_asn1_element(c, rfc::ASN1_TAG_SEQUENCE, idp_seq) && c.cursor_len() == 0 else {
+        return false;
+    }
+    if idp_seq.buf.len > 0 && idp_seq.buf[0] == 0xA0 {
+        var dp_ctx = core::cursor_from(idp_seq.buf[..0]);
+        var dp_tag: u8 = 0;
+        var dp_inner = core::cursor_from(idp_seq.buf[..0]);
+        guard tls::get_asn1_element(idp_seq, 0xA0, dp_ctx) &&
+            tls::get_any_asn1_element(dp_ctx, dp_tag, dp_inner) &&
+            (dp_tag == 0xA0 || dp_tag == 0xA1) &&
+            dp_ctx.cursor_len() == 0 else {
+            return false;
+        }
+    }
+    var indirect = false;
+    var only_attr = false;
+    guard crl_read_idp_opt_bool(idp_seq, 0x81, out_scope.only_user) &&
+        crl_read_idp_opt_bool(idp_seq, 0x82, out_scope.only_ca) else {
+        return false;
+    }
+    if idp_seq.buf.len > 0 && idp_seq.buf[0] == 0x83 {
+        var reasons_el = core::cursor_from(idp_seq.buf[..0]);
+        guard tls::get_asn1_element(idp_seq, 0x83, reasons_el) &&
+            reasons_el.buf.len >= 2 &&
+            reasons_el.buf[0] <= 7 else {
+            return false;
+        }
+    }
+    guard crl_read_idp_opt_bool(idp_seq, 0x84, indirect) &&
+        crl_read_idp_opt_bool(idp_seq, 0x85, only_attr) &&
+        idp_seq.cursor_len() == 0 else {
+        return false;
+    }
+    guard !indirect && !only_attr && !(out_scope.only_user && out_scope.only_ca) else { return false; }
+    out_scope.has_idp = true;
+    return true;
+}
+
+// RFC 5280 Section 5.2, 5.2.3 & 5.2.5: Validates v2 CRL extensions, rejects delta/duplicates,
+// and enforces mandatory cRLNumber and optional IssuingDistributionPoint.
+fn validate_v2_crl_extensions(ext_seq_raw: const u8[:], out_scope: CrlIdpScope&) -> bool {
+    out_scope = CrlIdpScope { .. };
     guard ext_seq_raw.len > 0 else { return false; }
     var seq = core::cursor_from(ext_seq_raw);
     var single_ext = core::cursor_from(ext_seq_raw[..0]);
@@ -172,22 +248,31 @@ fn validate_v2_crl_extensions(ext_seq_raw: const u8[:]) -> bool {
     var ext_oct = core::cursor_from(ext_seq_raw[..0]);
     var seen_oids: (const u8[:])[..64] = [];
     var has_crl_number = false;
+    var is_crit = false;
     while seq.buf.len > 0 {
-        guard crl_next_non_critical_ext(seq, single_ext, oid, ext_oct) else { return false; }
-        guard oid.buf != OID_DELTA_CRL_INDICATOR[..] &&
-            oid.buf != OID_ISSUING_DISTRIBUTION_POINT[..] else {
-            return false;
-        }
+        guard crl_next_ext(seq, single_ext, oid, ext_oct, is_crit) else { return false; }
+        guard oid.buf != OID_DELTA_CRL_INDICATOR[..] else { return false; }
+        let is_idp = oid.buf == OID_ISSUING_DISTRIBUTION_POINT[..];
+        guard !is_crit || is_idp else { return false; }
         guard crl_record_unique_ext_oid(seen_oids, oid.buf) else { return false; }
         if oid.buf == rfc::OID_CRL_NUMBER[..] {
             guard validate_crl_number_value(ext_oct.buf) else { return false; }
             has_crl_number = true;
+        } else if is_idp {
+            guard !out_scope.has_idp && parse_crl_issuing_dp(ext_oct.buf, out_scope) else {
+                return false;
+            }
         }
     }
     return has_crl_number;
 }
 
-inline fn x509_crl_read_optional_exts(tbs_cert_list: core::ByteCursor&, is_v2: bool) -> bool {
+inline fn x509_crl_read_optional_exts(
+    tbs_cert_list: core::ByteCursor&,
+    is_v2:         bool,
+    out_scope:     CrlIdpScope&,
+) -> bool {
+    out_scope = CrlIdpScope { .. };
     if !is_v2 {
         return tbs_cert_list.cursor_len() == 0;
     }
@@ -197,7 +282,7 @@ inline fn x509_crl_read_optional_exts(tbs_cert_list: core::ByteCursor&, is_v2: b
     guard tls::get_asn1_element(tbs_cert_list, 0xA0, ext_ctx) &&
         tls::get_asn1_element(ext_ctx, rfc::ASN1_TAG_SEQUENCE, ext_seq) &&
         ext_ctx.cursor_len() == 0 &&
-        validate_v2_crl_extensions(ext_seq.buf) else {
+        validate_v2_crl_extensions(ext_seq.buf, out_scope) else {
         return false;
     }
     return tbs_cert_list.cursor_len() == 0;
@@ -415,7 +500,7 @@ fn crl_parse_tbs_header(
     }
     var issuer_seq = core::cursor_from(empty);
     guard tls::get_asn1_element(tbs, rfc::ASN1_TAG_SEQUENCE, issuer_seq) else { return empty, tls::Alert.DecodeError; }
-    guard issuer_seq.buf.len > 0 && iss_subj.len > 0 && issuer_seq.buf == iss_subj else {
+    guard issuer_seq.buf.len > 0 && iss_subj.len > 0 && x509_dn_equal_canonical(issuer_seq.buf, iss_subj) else {
         return empty, tls::Alert.UnknownCa;
     }
 
@@ -455,6 +540,7 @@ fn crl_check_der_revocation_core(
     issuer_has_ku:  bool,
     issuer_ku:      u16,
     now_unix:       i64,
+    target_is_ca:   i32 = -1,
 ) -> tls::Alert {
     guard !issuer_has_ku || (issuer_ku & rfc::KEY_USAGE_CRL_SIGN) != 0 else {
         return tls::Alert.UnsupportedCertificate;
@@ -482,9 +568,14 @@ fn crl_check_der_revocation_core(
     guard hdr_alert == tls::Alert.CloseNotify else { return hdr_alert; }
 
     var revoked = false;
+    var idp_scope = CrlIdpScope { .. };
     guard crl_scan_optional_revoked(tbs, is_v2, target_serial, target_bytes, revoked) &&
-        x509_crl_read_optional_exts(tbs, is_v2) else {
+        x509_crl_read_optional_exts(tbs, is_v2, idp_scope) else {
         return tls::Alert.DecodeError;
+    }
+    if idp_scope.has_idp {
+        if target_is_ca == 0 && idp_scope.only_ca { return tls::Alert.UnsupportedCertificate; }
+        if target_is_ca == 1 && idp_scope.only_user { return tls::Alert.UnsupportedCertificate; }
     }
     let sig_alert = crl_verify_outer_signature_with_pubkey(
         crl_seq, tbs_tlv, inner_sig_alg_raw, pss_hash_id, issuer_pubkey,
@@ -504,12 +595,13 @@ fn check_crl_der_revocation_with_material(
     issuer_has_ku:  bool,
     issuer_ku:      u16,
     now_unix:       i64,
+    target_is_ca:   i32 = -1,
 ) -> tls::Alert {
     guard target_serial.len > 0 && issuer_subject.len > 0 && issuer_pubkey.len > 0 else {
         return tls::Alert.DecodeError;
     }
     return crl_check_der_revocation_core(
-        raw_crl, 0, target_serial, issuer_subject, issuer_pubkey, issuer_has_ku, issuer_ku, now_unix,
+        raw_crl, 0, target_serial, issuer_subject, issuer_pubkey, issuer_has_ku, issuer_ku, now_unix, target_is_ca,
     );
 }
 
