@@ -3648,7 +3648,7 @@ fn try_emit_ep_single_mp_path_pkt(
     populate_ep_mp_validated_frames(cslot, c_idx, p_idx, pn, plain, max_plain, out_ack_el, has_path_probe);
     if has_path_probe {
         let cur_wire = core::add_sat_u64(hdr_overhead, plain.len as u64);
-        let target = min(rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN, budget);
+        let target = min(rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN, eff_budget);
         if target > cur_wire {
             let _ = encode_padding_frame(plain, core::sub_sat_u64(target, cur_wire));
         }

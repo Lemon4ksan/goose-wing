@@ -118,12 +118,12 @@ fn x509_parse_ocsp_cert_status(single_resp: core::ByteCursor&, out_status: tls::
 
 fn x509_read_one_ocsp_ext(
     ext_seq:        core::ByteCursor&,
+    single_ext:     core::ByteCursor&,
     out_oid:        core::ByteCursor&,
     out_ext_val:    core::ByteCursor&,
     out_single_end: i64&,
     ext_seq_end:    i64,
 ) -> bool {
-    var single_ext = core::cursor_from(ext_seq.buf[..0]);
     guard tls::get_asn1_element(ext_seq, rfc::ASN1_TAG_SEQUENCE, single_ext) else { return false; }
     out_single_end = core::sub_sat_i64(ext_seq_end, ext_seq.cursor_len());
     guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OID, out_oid) else { return false; }
@@ -145,11 +145,12 @@ fn x509_check_ocsp_ext_list(parent: core::ByteCursor&, ctx_tag: u8) -> bool {
         ext_ctx.cursor_len() == 0 && ext_seq.cursor_len() > 0 else {
         return false;
     }
+    var single_ext = core::cursor_from(ext_seq.buf[..0]);
     var oid = core::cursor_from(ext_seq.buf[..0]);
     var ext_val = core::cursor_from(ext_seq.buf[..0]);
     var single_end: i64 = 0;
     while ext_seq.cursor_len() > 0 {
-        guard x509_read_one_ocsp_ext(ext_seq, oid, ext_val, single_end, 0) else { return false; }
+        guard x509_read_one_ocsp_ext(ext_seq, single_ext, oid, ext_val, single_end, 0) else { return false; }
     }
     return true;
 }
@@ -171,11 +172,12 @@ fn x509_parse_ocsp_single_exts(
         ext_ctx.cursor_len() == 0 && ext_seq.cursor_len() > 0 else {
         return false;
     }
+    var single_ext = core::cursor_from(ext_seq.buf[..0]);
     var oid = core::cursor_from(ext_seq.buf[..0]);
     var ext_val = core::cursor_from(ext_seq.buf[..0]);
     var single_end: i64 = 0;
     while ext_seq.cursor_len() > 0 {
-        guard x509_read_one_ocsp_ext(ext_seq, oid, ext_val, single_end, single_resp_end) else {
+        guard x509_read_one_ocsp_ext(ext_seq, single_ext, oid, ext_val, single_end, single_resp_end) else {
             return false;
         }
         if oid.buf == OID_CT_OCSP_SCTS[..] {

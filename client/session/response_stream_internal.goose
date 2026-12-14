@@ -837,7 +837,7 @@ fn open_h2_response_stream(
     guard send_all_deadline(conn.transport, hdr_wire[..], wr_dl) else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/2 request headers");
     }
-    conn.h2_preface_sent = true;
+    mark_client_h2_preface_sent(conn, hpack_idx, shaping.h2);
     let next_sid = core::add_sat_u64(stream_id, 2);
     if next_sid > rfc::H2_MAX_STREAM_ID {
         conn.next_h2_stream_id = 0x80000001;
@@ -1747,7 +1747,7 @@ fn send_h2_mmap_upload(
         0
     };
     guard send_all_deadline(conn.transport, hdr_wire[..], wr_dl) else { return false; }
-    conn.h2_preface_sent = true;
+    mark_client_h2_preface_sent(conn, hpack_idx, shaping.h2);
 
     http::reset_response(out_resp);
     let _ = out_resp.protocol.try_set("HTTP/2");

@@ -418,7 +418,7 @@ fn open_h2_extended_connect_stream(
     guard send_all_deadline(conn.transport, hdr_wire[..], wr_dl) else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "connect", "failed to send HTTP/2 Extended CONNECT");
     }
-    conn.h2_preface_sent = true;
+    mark_client_h2_preface_sent(conn, hpack_idx, shaping.h2);
     let next_sid = core::add_sat_u64(sid, 2);
     if next_sid > rfc::H2_MAX_STREAM_ID {
         conn.next_h2_stream_id = 0x80000001;

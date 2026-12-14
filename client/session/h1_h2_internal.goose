@@ -520,6 +520,26 @@ fn encode_h2_headers_block<B>(
     return true;
 }
 
+inline fn mark_client_h2_preface_sent(
+    conn:      net::PooledConnection&,
+    hpack_idx: i32,
+    h2_cfg:    const fingerprint::H2WireConfig&,
+) {
+    guard !conn.h2_preface_sent else { return; }
+    let hpack_dec .= http2::hpack_dec_slot(hpack_idx);
+    for &s in h2_cfg.settings {
+        if s.id != rfc::H2_SETTING_HEADER_TABLE_SIZE { continue; }
+        let allowed = min(s.val as u64, http2::HPACK_MAX_ARENA_BYTES);
+        hpack_dec.max_allowed_size = allowed;
+        if allowed < hpack_dec.current_max_size {
+            let _ = http2::update_dynamic_table_max_size(hpack_dec, allowed);
+            hpack_dec.pending_min_table_size = min(hpack_dec.pending_min_table_size, allowed);
+            hpack_dec.pending_size_update_req = true;
+        }
+    }
+    conn.h2_preface_sent = true;
+}
+
 fn send_h2_trailers_block<B>(
     enc_dt:         http2::DynamicTable&,
     stream_id:      u32,
@@ -1447,7 +1467,7 @@ fn dispatch_pooled_h2_hop(
         0
     };
     guard send_all_deadline(conn.transport, hdr_wire[..], wr_dl) else { return false; }
-    conn.h2_preface_sent = true;
+    mark_client_h2_preface_sent(conn, hpack_idx, shaping.h2);
 
     let max_body_bytes: u64 = if session.max_response_body_bytes > 0 {
         session.max_response_body_bytes as u64

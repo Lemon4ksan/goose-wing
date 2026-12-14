@@ -626,7 +626,7 @@ fn process_async_ws_conn<H, App>(
         guard rx_len >= 2 && !reactor.ws_sessions[ws_idx].is_closed else { break; }
         var rx_copy: u8[..65536] = [];
         let copy_n = min(rx_len, rx_copy.cap);
-        let rx_slice = pooled_buf_slice(reactor.buf_items[..], reactor.conns[conn_idx].rx_off, copy_n);
+        let rx_slice = pooled_buf_slice(reactor.buf_items[..], reactor.conns[conn_idx].rx_off, copy_n as i32);
         guard rx_copy.try_append(rx_slice) else { break; }
         var reply: u8[..16384] = [];
         let ws .= reactor.ws_sessions[ws_idx];
@@ -953,7 +953,7 @@ fn handle_http_data_event<H, App>(
         conn_idx: i64,
     ) -> bool {
         let conn .= reactor.conns[conn_idx];
-        let rx = reactor.rx_pool[conn.rx_slab..conn.rx_slab + conn.rx_len];
+        let rx = pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len);
         guard rx.len > 0 else { return true; }
         let hdr_end = core::fast_find_crlfcrlf(rx);
         if hdr_end < 0 {
