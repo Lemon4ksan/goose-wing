@@ -402,26 +402,27 @@ fn mp_try_extend_abandoned_range(mp: QuicMultipathState&, path_id: u64) -> i64, 
     return n, false;
 }
 
-fn mp_mark_path_abandoned(mp: QuicMultipathState&, path_id: u64) {
+fn mp_mark_path_abandoned(mp: QuicMultipathState&, path_id: u64) -> bool {
     if path_id < 64 {
         mp.abandoned_mask_low |= (1 as u64) << path_id;
-        return;
+        return true;
     }
-    guard !mp.has_abandoned_floor || path_id > mp.abandoned_floor else { return; }
+    guard !mp.has_abandoned_floor || path_id > mp.abandoned_floor else { return true; }
     let next_floor = if mp.has_abandoned_floor { mp.abandoned_floor + 1 } else { 64 };
     if path_id == next_floor {
         mp.abandoned_floor = path_id;
         mp.has_abandoned_floor = true;
         mp_sweep_contiguous_abandoned_floor(mp);
-        return;
+        return true;
     }
     let ins_idx, handled = mp_try_extend_abandoned_range(mp, path_id);
-    guard !handled else { return; }
+    if handled { return true; }
     guard ins_idx >= 0 && ins_idx <= mp.abandoned_ranges.len &&
         mp.abandoned_ranges.len < mp.abandoned_ranges.cap else {
-        return;
+        return false;
     }
     mp.abandoned_ranges.insert_at(ins_idx, QuicMpPathRange { start: path_id, end: path_id });
+    return true;
 }
 
 fn mp_find_path_slot(mp: const QuicMultipathState&, path_id: u64) -> i64 {

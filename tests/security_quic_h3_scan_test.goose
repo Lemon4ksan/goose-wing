@@ -991,12 +991,12 @@ fn test_alert_371_mp_sparse_abandon_no_false_floor(t: lit::T&) {
         conn.mp.effective_max_path_id = 300;
 
         var wire: u8[..256] = [];
-        for k in 40 {
+        for k in 32 {
             wire.clear();
             let pid = 100 + (k as u64) * 2;
             sub.assert_true(quic::encode_path_abandon_frame(pid, 0, wire), "encode sparse PATH_ABANDON");
             let res = quic::process_payload(conn, wire[..], quic::QuicHeaderType.OneRtt, 1000);
-            sub.assert_true(res.handled, "sparse PATH_ABANDON accepted");
+            sub.assert_true(res.handled, "sparse PATH_ABANDON accepted within 32-interval cap");
         }
         sub.assert_false(conn.mp.has_abandoned_floor, "abandoned_floor not falsely promoted");
         for pid_i in 64..100 {
@@ -1005,24 +1005,48 @@ fn test_alert_371_mp_sparse_abandon_no_false_floor(t: lit::T&) {
         for k in 32 {
             sub.assert_true(
                 quic::mp_is_path_abandoned(conn.mp, 100 + (k as u64) * 2),
-                "first 32 sparse abandoned IDs retained",
+                "all 32 sparse abandoned IDs retained",
             );
         }
         sub.assert_true(quic::mp_ensure_path_slot(conn.mp, 64) >= 0, "path 64 slot still allocatable");
         sub.assert_true(quic::mp_ensure_path_slot(conn.mp, 99) >= 0, "path 99 slot still allocatable");
 
         for b in 1..64 {
-            quic::mp_mark_path_abandoned(conn.mp, b as u64);
+            sub.assert_true(quic::mp_mark_path_abandoned(conn.mp, b as u64), "low mask bit marked abandoned");
         }
         sub.assert_eq(quic::mp_find_next_open_path_id(conn.mp), 64 as u64, "next open path ID is 64, not > 100");
 
         for pid_i in 64..100 {
-            quic::mp_mark_path_abandoned(conn.mp, pid_i as u64);
+            sub.assert_true(quic::mp_mark_path_abandoned(conn.mp, pid_i as u64), "contiguous range merged");
         }
         sub.assert_true(conn.mp.has_abandoned_floor, "contiguous sweep sets abandoned_floor");
         sub.assert_eq(conn.mp.abandoned_floor, 100 as u64, "contiguous sweep merges 100 into floor");
         sub.assert_false(quic::mp_is_path_abandoned(conn.mp, 101), "gap 101 stays open");
         sub.assert_true(quic::mp_is_path_abandoned(conn.mp, 102), "102 stays abandoned");
+    };
+
+    t.run("33rd sparse non-contiguous PATH_ABANDON fails closed without silent drop") { sub =>
+        var conn = quic::new_server_connection([0x77; 8]);
+        conn.state = quic::QuicConnState.Established;
+        conn.mp.negotiated = true;
+        conn.mp.local_max_path_id = 300;
+        conn.mp.remote_max_path_id = 300;
+        conn.mp.effective_max_path_id = 300;
+
+        var wire: u8[..256] = [];
+        for k in 32 {
+            wire.clear();
+            let pid = 100 + (k as u64) * 2;
+            sub.assert_true(quic::encode_path_abandon_frame(pid, 0, wire), "encode sparse PATH_ABANDON");
+            let res = quic::process_payload(conn, wire[..], quic::QuicHeaderType.OneRtt, 1000);
+            sub.assert_true(res.handled, "first 32 sparse intervals accepted");
+        }
+        sub.assert_false(quic::mp_mark_path_abandoned(conn.mp, 166), "overflow mp_mark_path_abandoned returns false");
+        wire.clear();
+        sub.assert_true(quic::encode_path_abandon_frame(164, 0, wire), "encode 33rd sparse PATH_ABANDON");
+        let ovf_res = quic::process_payload(conn, wire[..], quic::QuicHeaderType.OneRtt, 1000);
+        sub.assert_false(ovf_res.handled, "33rd sparse PATH_ABANDON rejected");
+        sub.assert_eq(conn.state, quic::QuicConnState.Closed, "connection closed fail-closed on range overflow");
     };
 
     t.run("quic_endpoint_open_path requests path 64 CIDs without falsely setting paths_blocked_tx_pending") { sub =>
@@ -1039,16 +1063,23 @@ fn test_alert_371_mp_sparse_abandon_no_false_floor(t: lit::T&) {
         sub.assert_true(cli_idx >= 0, "client slot active");
         let cslot .= quic::g_quic_ep_conns[cli_idx];
         for b in 1..64 {
-            quic::mp_mark_path_abandoned(cslot.conn.mp, b as u64);
+            sub.assert_true(quic::mp_mark_path_abandoned(cslot.conn.mp, b as u64), "low path marked abandoned");
         }
         for i in cslot.conn.mp.paths.len {
             if cslot.conn.mp.paths[i].path_id > 0 && cslot.conn.mp.paths[i].path_id < 64 {
                 cslot.conn.mp.paths[i].local_abandoned = true;
             }
         }
-        for k in 35 {
-            quic::mp_mark_path_abandoned(cslot.conn.mp, 100 + (k as u64) * 2);
+        for k in 32 {
+            sub.assert_true(
+                quic::mp_mark_path_abandoned(cslot.conn.mp, 100 + (k as u64) * 2),
+                "sparse abandoned interval recorded",
+            );
         }
+        sub.assert_false(
+            quic::mp_mark_path_abandoned(cslot.conn.mp, 166),
+            "33rd sparse interval fails closed instead of silent drop",
+        );
         let _, ok_open = quic::quic_endpoint_open_path(cli_ep, cli_cid, "127.0.0.10", 6001);
         sub.assert_false(ok_open, "open_path returns false while waiting for path 64 CIDs");
         sub.assert_false(cslot.conn.mp.paths_blocked_tx_pending, "PATHS_BLOCKED not falsely armed");

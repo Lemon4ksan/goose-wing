@@ -454,14 +454,14 @@ fn test_mp_abandoned_extra_and_event_caps() {
     let active_idx = quic::mp_ensure_path_slot(conn.mp, 64);
     assert(active_idx >= 0);
     for k in 35 {
-        quic::mp_mark_path_abandoned(conn.mp, 65 + (k as u64));
+        assert(quic::mp_mark_path_abandoned(conn.mp, 65 + (k as u64)));
     }
     assert(!quic::mp_is_path_abandoned(conn.mp, 64));
     assert(quic::mp_is_path_abandoned(conn.mp, 99));
     assert(!quic::mp_is_path_abandoned(conn.mp, 100));
 
     // Once path 64 is abandoned and its slot is reclaimed, floor preserves abandonment forever.
-    quic::mp_mark_path_abandoned(conn.mp, 64);
+    assert(quic::mp_mark_path_abandoned(conn.mp, 64));
     conn.mp.paths[active_idx].local_abandoned = true;
     assert(quic::mp_is_path_abandoned(conn.mp, 64));
     conn.mp.paths[active_idx].active = false;

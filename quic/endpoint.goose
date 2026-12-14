@@ -4288,7 +4288,7 @@ fn quic_endpoint_abandon_path(
     let p_idx = mp_find_path_slot(cslot.conn.mp, path_id);
     guard p_idx >= 0 && p_idx < cslot.conn.mp.paths.len else { return false; }
     if mp_is_path_abandoned(cslot.conn.mp, path_id) { return true; }
-    mp_mark_path_abandoned(cslot.conn.mp, path_id);
+    guard mp_mark_path_abandoned(cslot.conn.mp, path_id) else { return false; }
     guard p_idx >= 0 && p_idx < cslot.conn.mp.paths.len else { return false; }
     mp_begin_slot_drain(cslot.conn.mp.paths[p_idx], error_code);
     quic_internal::ep_requeue_drained_path_chunks(cslot.sent_chunks, path_id);

@@ -963,7 +963,10 @@ fn handle_mp_retire_conn_id_frame(
 fn handle_mp_path_abandon_frame(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
     let was_abandoned = quic::mp_is_path_abandoned(conn.mp, frame.path_id);
     let p_idx = quic::mp_find_path_slot(conn.mp, frame.path_id);
-    quic::mp_mark_path_abandoned(conn.mp, frame.path_id);
+    guard quic::mp_mark_path_abandoned(conn.mp, frame.path_id) else {
+        quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
     if p_idx >= 0 && p_idx < conn.mp.paths.len {
         let slot .= conn.mp.paths[p_idx];
         if !was_abandoned && !slot.remote_abandoned {
