@@ -61,16 +61,83 @@ inline fn has_valid_punycode_hyphens(cps: const u32[:], check_ext: bool) -> bool
     return true;
 }
 
+struct Uts46FoldRange {
+    lo:    u32,
+    hi:    u32,
+    step:  u32,
+    delta: i32,
+}
+
+const UTS46_FOLD_RANGES: Uts46FoldRange[14] = [
+    Uts46FoldRange { lo: 'A', hi: 'Z', step: 1, delta: 32 },
+    Uts46FoldRange { lo: 0x00C0, hi: 0x00D6, step: 1, delta: 32 },
+    Uts46FoldRange { lo: 0x00D8, hi: 0x00DE, step: 1, delta: 32 },
+    Uts46FoldRange { lo: 0x0100, hi: 0x012E, step: 2, delta: 1 },
+    Uts46FoldRange { lo: 0x0132, hi: 0x0136, step: 2, delta: 1 },
+    Uts46FoldRange { lo: 0x0139, hi: 0x0147, step: 2, delta: 1 },
+    Uts46FoldRange { lo: 0x014A, hi: 0x0176, step: 2, delta: 1 },
+    Uts46FoldRange { lo: 0x0179, hi: 0x017D, step: 2, delta: 1 },
+    Uts46FoldRange { lo: 0x0391, hi: 0x03A1, step: 1, delta: 32 },
+    Uts46FoldRange { lo: 0x03A3, hi: 0x03AB, step: 1, delta: 32 },
+    Uts46FoldRange { lo: 0x0400, hi: 0x040F, step: 1, delta: 80 },
+    Uts46FoldRange { lo: 0x0410, hi: 0x042F, step: 1, delta: 32 },
+    Uts46FoldRange { lo: 0x0460, hi: 0x04FE, step: 2, delta: 1 },
+    Uts46FoldRange { lo: 0x0531, hi: 0x0556, step: 1, delta: 48 },
+];
+
+// Applies UTS #46 case-folding and fullwidth ASCII normalization to a Unicode scalar.
+//
+// Example:
+//   cp = 0x00DC ('Ü') -> returns 0x00FC ('ü')
+fn uts46_fold_codepoint(cp: u32) -> u32 {
+    if cp == 0x1E9E { return 0x00DF; }
+    if cp == 0x0178 { return 0x00FF; }
+    if cp == 0xFF0D { return '-'; }
+    if cp >= 0xFF21 && cp <= 0xFF5A {
+        let base = if cp <= 0xFF3A { 0xFF21 as u32 } else { 0xFF41 as u32 };
+        return cp - base + 'a';
+    }
+    if cp >= 0xFF10 && cp <= 0xFF19 { return cp - 0xFF10 + '0'; }
+    for &r in UTS46_FOLD_RANGES {
+        if cp >= r.lo && cp <= r.hi && (r.step == 1 || ((cp - r.lo) & 1) == 0) {
+            return ((cp as i64) + r.delta) as u32;
+        }
+    }
+    return cp;
+}
+
+inline fn uts46_is_label_separator(cp: u32) -> bool {
+    return cp == '.' || cp == 0x3002 || cp == 0xFF0E || cp == 0xFF61;
+}
+
+inline fn append_utf8_scalar<B>(cp: u32, out: B&) -> bool {
+    if cp < 0x80 {
+        return out.try_push(cp as u8);
+    }
+    if cp < 0x800 {
+        return out.try_push((0xC0 | (cp >> 6)) as u8) &&
+            out.try_push((0x80 | (cp & 0x3F)) as u8);
+    }
+    if cp < 0x10000 {
+        return out.try_push((0xE0 | (cp >> 12)) as u8) &&
+            out.try_push((0x80 | ((cp >> 6) & 0x3F)) as u8) &&
+            out.try_push((0x80 | (cp & 0x3F)) as u8);
+    }
+    return out.try_push((0xF0 | (cp >> 18)) as u8) &&
+        out.try_push((0x80 | ((cp >> 12) & 0x3F)) as u8) &&
+        out.try_push((0x80 | ((cp >> 6) & 0x3F)) as u8) &&
+        out.try_push((0x80 | (cp & 0x3F)) as u8);
+}
+
 fn punycode_extract_codepoints(utf8_label: const u8[:], cps: u32[..63]&, has_non_ascii: bool&) -> bool {
     var rem = utf8_label;
     while rem.len > 0 {
         let cp, sz, ok = decode_utf8(rem);
         guard ok && sz > 0 && sz <= rem.len else { return false; }
-        var norm_cp = cp as u32;
+        var norm_cp = uts46_fold_codepoint(cp as u32);
         if norm_cp < 0x80 {
             let b = norm_cp as u8;
             guard is_ascii_alphanumeric(b) || b == '-' else { return false; }
-            norm_cp = to_lower_ascii_byte(b);
         } else {
             guard is_valid_decoded_non_ascii_scalar(norm_cp) else { return false; }
             has_non_ascii = true;
@@ -212,6 +279,33 @@ fn punycode_encode_domain(utf8_domain: const u8[:], out_ace: u8[..256]&) -> bool
     return true;
 }
 
+// Normalizes UTS #46 label separators (U+3002, U+FF0E, U+FF61 -> '.') and case-folds scalars,
+// then converts to Punycode/ACE (`xn--...`) via `punycode_encode_domain`.
+//
+// Example:
+//   utf8_domain = "Bücher\xE3\x80\x82example", out_ace = []
+//   returns: true, out_ace = "xn--bcher-kva.example"
+fn uts46_to_ascii_domain(utf8_domain: const u8[:], out_ace: u8[..256]&) -> bool {
+    var committed = false;
+    defer if !committed { out_ace.clear(); };
+    out_ace.clear();
+    guard utf8_domain.len > 0 && validate_utf8(utf8_domain) else { return false; }
+
+    var norm_utf8: u8[..512] = [];
+    var rem = utf8_domain;
+    while rem.len > 0 {
+        let cp, sz, ok = decode_utf8(rem);
+        guard ok && sz > 0 && sz <= rem.len else { return false; }
+        let raw_cp = cp as u32;
+        let mapped_cp = if uts46_is_label_separator(raw_cp) { '.' as u32 } else { uts46_fold_codepoint(raw_cp) };
+        guard append_utf8_scalar(mapped_cp, norm_utf8) else { return false; }
+        rem = rem[sz..];
+    }
+    let ok_enc = punycode_encode_domain(norm_utf8[..], out_ace);
+    committed = ok_enc;
+    return ok_enc;
+}
+
 fn punycode_base36_digit(b: u8) -> i32 {
     if b >= 'a' && b <= 'z' { return (b - 'a'); }
     if b >= 'A' && b <= 'Z' { return (b - 'A'); }
@@ -307,6 +401,36 @@ fn push_punycode_basic_cps(prefix: const u8[:], u_cps: u32[..63]&) -> bool {
     return true;
 }
 
+// Decodes the next Punycode delta and inserts the resulting non-ASCII code point into `u_cps`.
+//
+// Example:
+//   ace_body = "bcher-kva", pos = 6, i = 0, n = 128, bias = 72, out_len = 5
+//   returns: true (advances `pos` and updates `i`, `n`, `bias`, `out_len`)
+inline fn punycode_decode_next_cp(
+    ace_body: const u8[:],
+    pos:      i64&,
+    i:        u32&,
+    n:        u32&,
+    bias:     u32&,
+    out_len:  u32&,
+    u_cps:    u32[..63]&,
+) -> bool {
+    let oldi = i;
+    guard punycode_decode_delta(ace_body, pos, i, bias) else { return false; }
+    let next_len = out_len + 1;
+    guard next_len <= 63 else { return false; }
+    bias = punycode_adapt(i - oldi, next_len, oldi == 0);
+    let q_n = i / next_len;
+    guard n <= 0x10FFFF && q_n <= 0x10FFFF - n else { return false; }
+    n += q_n;
+    guard is_valid_decoded_non_ascii_scalar(n) else { return false; }
+    let ins_idx = i % next_len;
+    guard insert_punycode_cp(u_cps, ins_idx, n) else { return false; }
+    i = ins_idx + 1;
+    out_len = next_len;
+    return true;
+}
+
 // Validates that `ace_body` (after `xn--`) is a canonical RFC 3492 Bootstring encoding
 // whose decoded U-label contains at least one valid non-ASCII scalar, no uppercase ASCII,
 // no controls or disallowed format chars, valid hyphen placement, and matches roundtrip encoding.
@@ -334,18 +458,9 @@ fn is_valid_punycode_ace_body(ace_body: const u8[:]) -> bool {
     var bias = PUNYCODE_INITIAL_BIAS;
 
     while pos < body_len {
-        let oldi = i;
-        guard punycode_decode_delta(ace_body, pos, i, bias) else { return false; }
-        let next_len = out_len + 1;
-        guard next_len <= 63 else { return false; }
-        bias = punycode_adapt(i - oldi, next_len, oldi == 0);
-        let q_n = i / next_len;
-        guard n <= 0x10FFFF && q_n <= 0x10FFFF - n else { return false; }
-        n += q_n;
-        guard is_valid_decoded_non_ascii_scalar(n) else { return false; }
-        guard insert_punycode_cp(u_cps, i % next_len, n) else { return false; }
-        i = (i % next_len) + 1;
-        out_len = next_len;
+        guard punycode_decode_next_cp(ace_body, pos, i, n, bias, out_len, u_cps) else {
+            return false;
+        }
     }
     guard out_len > basic_len && has_valid_punycode_hyphens(u_cps[..], true) else { return false; }
     var re_ace: u8[..63] = [];

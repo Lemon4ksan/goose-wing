@@ -5,6 +5,8 @@
 namespace wing_auth_internal;
 
 import std;
+import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto.bignum.ec;
 import json;
 import core;
 import rfc.http;
@@ -47,8 +49,13 @@ fn jwt_alg_to_string(alg: auth::JwtAlg) -> const u8[:] {
         HS512 => "HS512",
         EdDSA => "EdDSA",
         ES256 => "ES256",
+        ES384 => "ES384",
         RS256 => "RS256",
+        RS384 => "RS384",
+        RS512 => "RS512",
         PS256 => "PS256",
+        PS384 => "PS384",
+        PS512 => "PS512",
         Unknown => "unknown",
     };
 }
@@ -74,7 +81,7 @@ inline fn append_be32_prefixed_slice<B>(buf: B&, s: const u8[:]) -> bool {
 
 inline fn build_concat_kdf_input<B>(
     buf:      B&,
-    z:        const u8[32]&,
+    z:        const u8[:],
     alg_id:   const u8[:],
     apu:      const u8[:],
     apv:      const u8[:],
@@ -84,34 +91,65 @@ inline fn build_concat_kdf_input<B>(
     var bits_be:  u8[4] = [0; 4];
     core::write_be_u32_at(bits_be[..], 0, key_bits);
     return buf.try_append(round_be[..]) &&
-        buf.try_append(z[..]) &&
+        buf.try_append(z) &&
         append_be32_prefixed_slice(buf, alg_id) &&
         append_be32_prefixed_slice(buf, apu) &&
         append_be32_prefixed_slice(buf, apv) &&
         buf.try_append(bits_be[..]);
 }
 
-inline fn read_jwe_expected_str_field(
-    reader:   json::Reader&,
-    expected: const u8[:],
-    has_flag: bool&,
-    had_err:  bool&,
-) {
-    var val_buf: u8[..32] = [];
-    if json::peek(reader) == '"' && core::read_json_string_into(reader, val_buf) && val_buf[..] == expected {
-        has_flag = true;
-    } else {
-        json::skip(reader);
+inline fn read_jwe_str_field<B>(reader: json::Reader&, dst: B&, had_err: bool&) {
+    if json::peek(reader) != '"' || !core::read_json_string_into(reader, dst) || dst.len == 0 {
+        if json::peek(reader) != '"' { json::skip(reader); }
+        dst.clear();
         had_err = true;
     }
+}
+
+inline fn read_jwe_epk_field(
+    epk_key:  const u8[:],
+    reader:   json::Reader&,
+    hdr:      auth::JweHeader&,
+    seen_epk: SeenHeaderKey[..8]&,
+    had_err:  bool&,
+) {
+    if epk_key.contains('\\') || is_header_key_present(epk_key, seen_epk[..]) {
+        had_err = true;
+        json::skip(reader);
+        return;
+    }
+    var item = SeenHeaderKey { .. };
+    if !item.name.try_set(epk_key) || !seen_epk.try_push(item) {
+        had_err = true;
+        json::skip(reader);
+        return;
+    }
+    if epk_key == "kty" { read_jwe_str_field(reader, hdr.epk_kty, had_err); return; }
+    if epk_key == "crv" { read_jwe_str_field(reader, hdr.epk_crv, had_err); return; }
+    if epk_key == "x" { read_jwe_str_field(reader, hdr.epk_x, had_err); return; }
+    if epk_key == "y" { read_jwe_str_field(reader, hdr.epk_y, had_err); return; }
+    if epk_key == "d" || epk_key == "k" { had_err = true; }
+    json::skip(reader);
+}
+
+inline fn read_jwe_epk_member(reader: json::Reader&, hdr: auth::JweHeader&, had_err: bool&) {
+    guard !hdr.has_epk && json::peek(reader) == '{' else {
+        json::skip(reader);
+        had_err = true;
+        return;
+    }
+    hdr.has_epk = true;
+    var seen_epk: SeenHeaderKey[..8] = [];
+    json::each_member(reader) { epk_key =>
+        read_jwe_epk_field(epk_key, reader, hdr, seen_epk, had_err);
+    };
 }
 
 inline fn read_jwe_protected_member(
     key:       const u8[:],
     reader:    json::Reader&,
     seen_keys: SeenHeaderKey[..16]&,
-    has_alg:   bool&,
-    has_enc:   bool&,
+    hdr:       auth::JweHeader&,
     had_err:   bool&,
 ) {
     if key.contains('\\') || is_header_key_present(key, seen_keys[..]) {
@@ -125,14 +163,12 @@ inline fn read_jwe_protected_member(
         json::skip(reader);
         return;
     }
-    if key == "alg" {
-        read_jwe_expected_str_field(reader, "dir", has_alg, had_err);
-        return;
-    }
-    if key == "enc" {
-        read_jwe_expected_str_field(reader, "A256GCM", has_enc, had_err);
-        return;
-    }
+    if key == "alg" { read_jwe_str_field(reader, hdr.alg, had_err); return; }
+    if key == "enc" { read_jwe_str_field(reader, hdr.enc, had_err); return; }
+    if key == "kid" { read_jwe_str_field(reader, hdr.kid, had_err); return; }
+    if key == "apu" { read_jwe_str_field(reader, hdr.apu, had_err); return; }
+    if key == "apv" { read_jwe_str_field(reader, hdr.apv, had_err); return; }
+    if key == "epk" { read_jwe_epk_member(reader, hdr, had_err); return; }
     if key == "crit" || key == "zip" {
         had_err = true;
         json::skip(reader);
@@ -141,8 +177,13 @@ inline fn read_jwe_protected_member(
     json::skip(reader);
 }
 
-// Validates RFC 7516 §4 / §5.2 JWE Protected Header for direct A256GCM encryption.
-fn validate_jwe_dir_a256gcm_header(protected_b64: const u8[:]) -> bool {
+// Parses an RFC 7516 §4 Base64URL-encoded JWE Protected Header into `out`.
+//
+// Example:
+//   protected_b64 = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0"
+//   returns: true, out.alg = "dir", out.enc = "A256GCM"
+fn parse_jwe_protected_header(protected_b64: const u8[:], out: auth::JweHeader&) -> bool {
+    out = auth::JweHeader { .. };
     guard protected_b64.len > 0 && protected_b64.len <= auth::MAX_JWT_HEADER_PART_LEN else { return false; }
     guard protected_b64.index_of_byte('=') == -1 else { return false; }
     var hdr_json: u8[..2048] = [];
@@ -152,13 +193,14 @@ fn validate_jwe_dir_a256gcm_header(protected_b64: const u8[:]) -> bool {
     var reader = json::reader(hdr_json[..]);
     guard json::peek(reader) == '{' else { return false; }
     var seen_keys: SeenHeaderKey[..16] = [];
-    var has_alg = false;
-    var has_enc = false;
+    var hdr = auth::JweHeader { .. };
     var had_err = false;
     json::each_member(reader) { key =>
-        read_jwe_protected_member(key, reader, seen_keys, has_alg, has_enc, had_err);
+        read_jwe_protected_member(key, reader, seen_keys, hdr, had_err);
     };
-    return json::finish(reader) && !had_err && has_alg && has_enc;
+    guard json::finish(reader) && !had_err && hdr.alg.len > 0 && hdr.enc.len > 0 else { return false; }
+    out = hdr;
+    return true;
 }
 
 struct JweParts {
@@ -299,6 +341,15 @@ inline fn append_digest_kd_parts<B>(
 
 // ---- Shared EC / RSA / Key Validators -----------------------------------
 
+let C_P521: bignum::Curve = bignum::p521();
+
+inline fn is_valid_p384_private_key(priv_key: const u8[48]&) -> bool {
+    defer core::secure_scrub_stack();
+    var sc, ok = bignum::ec_scalar(core::C_P384, priv_key[..]);
+    defer core::secure_zeroize_u32_slice(sc[..]);
+    return ok;
+}
+
 inline fn is_valid_jwk_ec_p256_coords(x: const u8[:], y: const u8[:]) -> bool {
     guard x.len == 32 && y.len == 32 else { return false; }
     var pub_pt: u8[..65] = [];
@@ -306,6 +357,26 @@ inline fn is_valid_jwk_ec_p256_coords(x: const u8[:], y: const u8[:]) -> bool {
     pub_pt.append(x);
     pub_pt.append(y);
     let _, ok_pt = core::decode_p256_public_key(pub_pt[..]);
+    return ok_pt;
+}
+
+inline fn is_valid_jwk_ec_p384_coords(x: const u8[:], y: const u8[:]) -> bool {
+    guard x.len == 48 && y.len == 48 else { return false; }
+    var pub_pt: u8[..97] = [];
+    pub_pt.push(0x04);
+    pub_pt.append(x);
+    pub_pt.append(y);
+    let _, ok_pt = core::decode_p384_public_key(pub_pt[..]);
+    return ok_pt;
+}
+
+inline fn is_valid_jwk_ec_p521_coords(x: const u8[:], y: const u8[:]) -> bool {
+    guard x.len == 66 && y.len == 66 else { return false; }
+    var pub_pt: u8[..133] = [];
+    pub_pt.push(0x04);
+    pub_pt.append(x);
+    pub_pt.append(y);
+    let _, ok_pt = bignum::ec_decode(C_P521, pub_pt[..]);
     return ok_pt;
 }
 

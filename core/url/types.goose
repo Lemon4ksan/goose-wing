@@ -170,6 +170,10 @@ fn new_origin_tuple(scheme: const u8[:], host: const u8[:], port: i32) -> Origin
         return orig;
     }
 
+    if !is_pure_ascii(host) {
+        guard uts46_to_ascii_domain(host, orig.host) else { return new_opaque_origin(); }
+        return orig;
+    }
     guard orig.host.try_set(host) else { return new_opaque_origin(); }
     to_lower(orig.host[..]);
     return orig;
@@ -317,6 +321,9 @@ fn normalize_target_uri_host(raw_host: const u8[:], host_out: u8[..256]&) -> boo
     host_out.clear();
     if raw_host.len >= 2 && raw_host[0] == '[' && raw_host[^1..][0] == ']' {
         return format_bracketed_ipv6_no_zone(raw_host, host_out);
+    }
+    if !is_pure_ascii(raw_host) {
+        return uts46_to_ascii_domain(raw_host, host_out);
     }
     guard raw_host.len <= host_out.cap else { return false; }
     to_lower_ascii(raw_host, host_out);

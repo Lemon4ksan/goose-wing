@@ -241,15 +241,21 @@ fn evaluate_cors<Req, Res>(policy: const CorsPolicy&, req: const Req&, res: Res&
     let origin, origin_unique = security_internal::find_unique_cors_header(req.headers, rfc::HEADER_ORIGIN);
     guard origin_unique && !origin.contains_byte(',') else {
         if !is_wild { apply_cors_vary_header(res); }
+        if policy.reject_non_matching_origin { res.status_code = rfc::STATUS_FORBIDDEN; }
         return CorsResult.RejectedOrigin;
     }
     guard origin.len > 0 else {
         if !is_wild { apply_cors_vary_header(res); }
+        if policy.reject_non_matching_origin && req.headers.has_header(rfc::HEADER_ORIGIN) {
+            res.status_code = rfc::STATUS_FORBIDDEN;
+            return CorsResult.RejectedOrigin;
+        }
         return CorsResult.NoCors;
     }
     guard validate_cors_policy(policy) else { return CorsResult.InvalidConfig; }
     guard is_origin_allowed(policy, origin) else {
         if !is_wild { apply_cors_vary_header(res); }
+        if policy.reject_non_matching_origin { res.status_code = rfc::STATUS_FORBIDDEN; }
         return CorsResult.RejectedOrigin;
     }
 

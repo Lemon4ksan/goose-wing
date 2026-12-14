@@ -16,7 +16,7 @@ namespace core = wing_core;
 namespace dns_internal = wing_dns_internal;
 namespace rfc = wing_rfc;
 
-const DOT_STREAM_MAX_FRAME_BYTES: i64 = 4096;
+const DOT_STREAM_MAX_FRAME_BYTES: i64 = rfc::DOT_MAX_MESSAGE_OCTETS;
 
 // Configurable DNS-over-TLS (DoT, RFC 7858) resolver endpoint.
 struct DotResolver {
@@ -72,6 +72,20 @@ fn build_dot_query<B>(domain: const u8[:], qtype: u16, tx_id: u16, out: B&) -> b
     return encode_dot_frame(raw_q[..], out);
 }
 
+// Builds a complete RFC 7858 length-prefixed DNS query with an EDNS0 OPT record.
+// Leaves `out` unchanged on failure.
+fn build_dot_query_edns<B>(
+    domain: const u8[:],
+    qtype:  u16,
+    tx_id:  u16,
+    opt:    Edns0Options,
+    out:    B&,
+) -> bool {
+    var raw_q: u8[..512] = [];
+    guard build_query_edns(domain, qtype, tx_id, opt, raw_q) else { return false; }
+    return encode_dot_frame(raw_q[..], out);
+}
+
 fn dot_write_all<Io>(io: Io&, data: const u8[:]) -> bool {
     var rem = data;
     while rem.len > 0 {
@@ -82,20 +96,31 @@ fn dot_write_all<Io>(io: Io&, data: const u8[:]) -> bool {
     return true;
 }
 
-fn dot_read_exact<Io>(io: Io&, dst: u8[:], timeout_ms: u32) -> bool {
+fn dot_read_exact_until<Io>(
+    io:         Io&,
+    dst:        u8[:],
+    timeout_ms: u32,
+    deadline:   const core::Deadline&,
+) -> bool {
     let total = dst.len;
-    var off:    i64 = 0;
-    var stalls: i32 = 0;
+    var off: i64 = 0;
     while off >= 0 && off < total {
-        let n = core::stream_recv(io, dst[off..total], timeout_ms);
+        let rem_dur = core::remaining(deadline);
+        let rem_ms: u32 = if timeout_ms == 0 {
+            0
+        } else {
+            min(max(1, (rem_dur.nanos + 999999) / 1000000), 4294967295) as u32
+        };
+        let n = core::stream_recv(io, dst[off..total], rem_ms);
         if n > 0 {
             guard n <= total - off else { return false; }
             off += n;
-            stalls = 0;
             continue;
         }
-        guard n == -2 && stalls < 4 else { return false; }
-        stalls += 1;
+        guard n == -2 && timeout_ms > 0 && !core::is_expired(deadline) else { return false; }
+        let rem_ns = core::remaining(deadline).nanos;
+        guard rem_ns > 0 else { return false; }
+        core::sleep(core::Duration { nanos: min(rem_ns, 1000000) });
     }
     return true;
 }
@@ -116,15 +141,19 @@ fn dot_exchange_stream<Io>(
     guard build_dot_query(domain, qtype, tx_id, req_frame) else { return false; }
     guard dot_write_all(io, req_frame[..]) else { return false; }
 
+    let deadline = core::deadline_after(core::Duration { nanos: (timeout_ms as i64) * 1000000 });
     var len_hdr: u8[2] = [0; 2];
-    guard dot_read_exact(io, len_hdr[..], timeout_ms) else { return false; }
+    guard dot_read_exact_until(io, len_hdr[..], timeout_ms, deadline) else { return false; }
     let resp_len = core::read_be_u16(len_hdr[..], 0) as i64;
     guard resp_len >= rfc::DNS_HEADER_LEN && resp_len <= DOT_STREAM_MAX_FRAME_BYTES else {
         return false;
     }
 
-    var resp_buf: u8[4096] = [0; 4096];
-    guard dot_read_exact(io, resp_buf[..resp_len], timeout_ms) else { return false; }
+    var resp_buf: u8[..65535] = [];
+    resp_buf.resize(resp_len, 0);
+    guard dot_read_exact_until(io, resp_buf[..resp_len], timeout_ms, deadline) else {
+        return false;
+    }
     let parsed, ok_p = parse_response(resp_buf[..resp_len]);
     guard ok_p && parsed.tx_id == tx_id else { return false; }
     out_resp = parsed;

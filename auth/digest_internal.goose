@@ -273,3 +273,155 @@ inline fn resolve_active_qop(raw_qop: const u8[:]) -> const u8[:] {
     }
     return "";
 }
+
+// Advances `idx` past the required "Digest " scheme prefix (RFC 7616 §3.4).
+//
+// Example:
+//   raw = "Digest username=\"alice\"", idx = 0
+//   returns: true, idx = 7 (pointing to 'u')
+inline fn skip_required_digest_scheme(raw: const u8[:], idx: i64&) -> bool {
+    let start = idx;
+    guard start >= 0 && start <= raw.len else { return false; }
+    let rem = raw[start..];
+    guard rem.len >= 7 && rem[..6].eq_ascii_fold("digest") else { return false; }
+    guard core::is_lws(rem[6]) else { return false; }
+    idx = core::add_sat_i64(start, 7);
+    return true;
+}
+
+inline fn expected_digest_hex_len(algo: const u8[:]) -> i64 {
+    return if is_md5_digest_algo(algo) { 32 } else { 64 };
+}
+
+inline fn canonical_digest_qop(qop: const u8[:]) -> const u8[:] {
+    if qop.eq_ascii_fold(rfc::DIGEST_QOP_AUTH) { return rfc::DIGEST_QOP_AUTH; }
+    if qop.eq_ascii_fold(rfc::DIGEST_QOP_AUTH_INT) { return rfc::DIGEST_QOP_AUTH_INT; }
+    return "";
+}
+
+// Advances `idx` past comma/LWS separators before the next auth-param (RFC 9110 §11.2).
+//
+// Example:
+//   raw = ", realm=\"api\"", idx = 0, need_comma = true
+//   returns: has_more = true, idx = 2, ok = true
+fn advance_digest_param_sep(raw: const u8[:], idx: i64&, need_comma: bool) -> bool, bool {
+    guard idx >= 0 && idx <= raw.len else { return false, false; }
+    var saw_comma = false;
+    for b in raw[idx..] {
+        if !core::is_lws(b) && b != ',' { break; }
+        if b == ',' { saw_comma = true; }
+        idx++;
+    }
+    if idx >= raw.len { return false, true; }
+    if need_comma { guard saw_comma else { return false, false; } }
+    return true, true;
+}
+
+fn apply_digest_auth_core_param(
+    auth_hdr:  auth::DigestAuthorization&,
+    key:       const u8[:],
+    val:       const u8[:],
+    seen_mask: u32&,
+) -> DigestParamStatus {
+    if key.eq_ascii_fold("username") {
+        let ok = val.len > 0 && set_unique_digest_buf(auth_hdr.username, val, seen_mask, 1);
+        return digest_param_status_from_bool(ok);
+    }
+    if key.eq_ascii_fold("realm") {
+        return digest_param_status_from_bool(val.len > 0 && set_unique_digest_buf(auth_hdr.realm, val, seen_mask, 2));
+    }
+    if key.eq_ascii_fold("nonce") {
+        return digest_param_status_from_bool(val.len > 0 && set_unique_digest_buf(auth_hdr.nonce, val, seen_mask, 4));
+    }
+    if key.eq_ascii_fold("uri") {
+        return digest_param_status_from_bool(val.len > 0 && set_unique_digest_buf(auth_hdr.uri, val, seen_mask, 8));
+    }
+    if key.eq_ascii_fold("response") {
+        let ok = val.len > 0 && set_unique_digest_buf(auth_hdr.response, val, seen_mask, 16);
+        return digest_param_status_from_bool(ok);
+    }
+    return DigestParamStatus.Unhandled;
+}
+
+fn apply_digest_auth_param(
+    auth_hdr:  auth::DigestAuthorization&,
+    key:       const u8[:],
+    val:       const u8[:],
+    seen_mask: u32&,
+    ext_keys:  u8[..64][..16]&,
+) -> bool {
+    let core_st = apply_digest_auth_core_param(auth_hdr, key, val, seen_mask);
+    if core_st != DigestParamStatus.Unhandled { return core_st == DigestParamStatus.Applied; }
+    if key.eq_ascii_fold("algorithm") {
+        return val.len > 0 && set_unique_digest_buf(auth_hdr.algorithm, val, seen_mask, 32);
+    }
+    if key.eq_ascii_fold("qop") {
+        return canonical_digest_qop(val).len > 0 && set_unique_digest_buf(auth_hdr.qop, val, seen_mask, 64);
+    }
+    if key.eq_ascii_fold("nc") {
+        return val.len == 8 && is_ascii_hex_str(val) && set_unique_digest_buf(auth_hdr.nc, val, seen_mask, 128);
+    }
+    if key.eq_ascii_fold("cnonce") {
+        return val.len > 0 && set_unique_digest_buf(auth_hdr.cnonce, val, seen_mask, 256);
+    }
+    if key.eq_ascii_fold("opaque") {
+        return set_unique_digest_buf(auth_hdr.opaque, val, seen_mask, 512);
+    }
+    if key.eq_ascii_fold("userhash") {
+        let is_true = val.eq_ascii_fold("true");
+        guard (is_true || val.eq_ascii_fold("false")) && try_mark_digest_param(seen_mask, 1024) else { return false; }
+        auth_hdr.userhash = is_true;
+        return true;
+    }
+    var ext_mask: u32 = 0;
+    return record_digest_ext_key(key, ext_mask, ext_keys);
+}
+
+fn apply_digest_auth_info_param(
+    info:      auth::DigestAuthInfo&,
+    key:       const u8[:],
+    val:       const u8[:],
+    seen_mask: u32&,
+    ext_keys:  u8[..64][..16]&,
+) -> bool {
+    if key.eq_ascii_fold("nextnonce") {
+        return val.len > 0 && set_unique_digest_buf(info.nextnonce, val, seen_mask, 1);
+    }
+    if key.eq_ascii_fold("qop") {
+        return canonical_digest_qop(val).len > 0 && set_unique_digest_buf(info.qop, val, seen_mask, 2);
+    }
+    if key.eq_ascii_fold("rspauth") {
+        let hex_ok = is_ascii_hex_str(val) && (val.len == 32 || val.len == 64);
+        return hex_ok && set_unique_digest_buf(info.rspauth, val, seen_mask, 4);
+    }
+    if key.eq_ascii_fold("cnonce") {
+        return val.len > 0 && set_unique_digest_buf(info.cnonce, val, seen_mask, 8);
+    }
+    if key.eq_ascii_fold("nc") {
+        return val.len == 8 && is_ascii_hex_str(val) && set_unique_digest_buf(info.nc, val, seen_mask, 16);
+    }
+    var ext_mask: u32 = 0;
+    return record_digest_ext_key(key, ext_mask, ext_keys);
+}
+
+fn serialize_digest_challenge_opt_kv<B>(out: B&, chal: const auth::DigestChallenge&) -> bool {
+    if chal.domain.len > 0 {
+        guard out.try_append(", domain=\"") && append_escaped_digest_param(out, chal.domain[..])
+            && out.try_push('"' as u8) else { return false; }
+    }
+    if chal.opaque.len > 0 {
+        guard out.try_append(", opaque=\"") && append_escaped_digest_param(out, chal.opaque[..])
+            && out.try_push('"' as u8) else { return false; }
+    }
+    if chal.stale {
+        guard out.try_append(", stale=true") else { return false; }
+    }
+    if chal.qop.len > 0 {
+        guard out.try_append(", qop=\"") && append_escaped_digest_param(out, chal.qop[..])
+            && out.try_push('"' as u8) else { return false; }
+    }
+    if chal.userhash {
+        guard out.try_append(", userhash=true") else { return false; }
+    }
+    return true;
+}

@@ -17,8 +17,11 @@ namespace core = wing_core;
 fn compute_canonical_jwk<B>(key: const JwksKey&, out: B&) -> bool {
     let is_okp = key.kty == JwkKeyType.OKP && key.crv[..] == "Ed25519" &&
         auth_internal::has_nonzero_byte_32(key.public_key);
-    let is_ec = key.kty == JwkKeyType.EC && key.crv[..] == "P-256" &&
+    let is_ec_p256 = key.kty == JwkKeyType.EC && key.crv[..] == "P-256" &&
         auth_internal::is_valid_jwk_ec_p256_coords(key.ec_x[..], key.ec_y[..]);
+    let is_ec_p384 = key.kty == JwkKeyType.EC && key.crv[..] == "P-384" &&
+        auth_internal::is_valid_jwk_ec_p384_coords(key.ec_x[..], key.ec_y[..]);
+    let is_ec = is_ec_p256 || is_ec_p384;
     let is_oct = key.kty == JwkKeyType.Oct && key.symmetric_key.len >= 16;
     let is_rsa = key.kty == JwkKeyType.RSA &&
         auth_internal::is_canonical_jwk_rsa_params(key.rsa_n[..], key.rsa_e[..]);
@@ -37,13 +40,14 @@ fn compute_canonical_jwk<B>(key: const JwksKey&, out: B&) -> bool {
         return true;
     }
     if is_ec {
-        var x_b64: u8[..64] = [];
-        var y_b64: u8[..64] = [];
+        var x_b64: u8[..96] = [];
+        var y_b64: u8[..96] = [];
         core::base64url_encode(key.ec_x[..], x_b64);
         core::base64url_encode(key.ec_y[..], y_b64);
-        guard out.try_append("{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"") else { return false; }
-        guard out.try_append(x_b64[..]) && out.try_append("\",\"y\":\"") else { return false; }
-        guard out.try_append(y_b64[..]) && out.try_append("\"}") else { return false; }
+        guard out.try_append("{\"crv\":\"") && out.try_append(key.crv[..]) else { return false; }
+        guard out.try_append("\",\"kty\":\"EC\",\"x\":\"") && out.try_append(x_b64[..]) else { return false; }
+        guard out.try_append("\",\"y\":\"") && out.try_append(y_b64[..]) else { return false; }
+        guard out.try_append("\"}") else { return false; }
         committed = true;
         return true;
     }
@@ -113,11 +117,22 @@ fn validate_jwks_key_compatibility(key: const JwksKey&, header_alg: JwtAlg) -> J
     if key.kty == JwkKeyType.OKP && header_alg != JwtAlg.EdDSA {
         return JwtError.AlgorithmMismatch;
     }
-    if key.kty == JwkKeyType.EC && header_alg != JwtAlg.ES256 {
+    if key.kty == JwkKeyType.EC {
+        if key.crv[..] == "P-256" && header_alg == JwtAlg.ES256 {
+            return JwtError.None;
+        }
+        if key.crv[..] == "P-384" && header_alg == JwtAlg.ES384 {
+            return JwtError.None;
+        }
         return JwtError.AlgorithmMismatch;
     }
-    if key.kty == JwkKeyType.RSA && header_alg != JwtAlg.RS256 && header_alg != JwtAlg.PS256 {
-        return JwtError.AlgorithmMismatch;
+    if key.kty == JwkKeyType.RSA {
+        let is_rsa = header_alg == JwtAlg.RS256 || header_alg == JwtAlg.RS384 ||
+            header_alg == JwtAlg.RS512 || header_alg == JwtAlg.PS256 ||
+            header_alg == JwtAlg.PS384 || header_alg == JwtAlg.PS512;
+        if !is_rsa {
+            return JwtError.AlgorithmMismatch;
+        }
     }
     if key.kty == JwkKeyType.Oct && header_alg != JwtAlg.HS256 &&
         header_alg != JwtAlg.HS384 && header_alg != JwtAlg.HS512 {

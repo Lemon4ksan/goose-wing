@@ -19,10 +19,17 @@ struct BearerAuthLayer {
 
 // Attaches `Authorization: Bearer <token>` when no `Authorization` header is already present.
 fn on_request<Req, Res>(layer: BearerAuthLayer&, req: Req&, _res: Res&) -> core::LayerVerdict {
-    guard layer.token.len > 0 && req.header("Authorization").len == 0 else {
+    guard layer.token.len > 0 else {
+        return core::LayerVerdict.Continue;
+    }
+    guard core::swar_find_ctl(layer.token[..]) == layer.token.len && !layer.token[..].contains_byte(0x7F) else {
+        return core::LayerVerdict.Abort { err_code: rfc::STATUS_BAD_REQUEST };
+    }
+    guard req.header("Authorization").len == 0 else {
         return core::LayerVerdict.Continue;
     }
     var val: u8[..4104] = [];
+    defer core::secure_zeroize_slice(val[..]);
     guard val.try_append("Bearer ") && val.try_append(layer.token[..]) else {
         return core::LayerVerdict.Abort { err_code: rfc::STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE };
     }

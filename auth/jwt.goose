@@ -127,8 +127,9 @@ fn parse_jwt_claims_json(json_bytes: const u8[:], out_claims: JwtClaims&) -> boo
         out_claims = JwtClaims { .. };
         return false;
     }
-    if json_bytes.len <= 2048 {
-        claims.raw_payload.append(json_bytes);
+    guard claims.raw_payload.try_set(json_bytes) else {
+        out_claims = JwtClaims { .. };
+        return false;
     }
     out_claims = claims;
     return true;
@@ -238,6 +239,52 @@ fn sign_jwt_es256<B>(
     return auth_internal::finish_sign_jwt_es256(header, claims, priv_key, token_buf, out);
 }
 
+// Signs a JWT using ECDSA P-384 + SHA-384 (RFC 7518 §3.4) and writes compact JWS to `out`.
+fn sign_jwt_es384<B>(
+    header:   const JwtHeader&,
+    claims:   const JwtClaims&,
+    priv_key: const u8[48]&,
+    out:      B&,
+) -> bool {
+    guard header.alg == JwtAlg.ES384 && auth_internal::is_valid_p384_private_key(priv_key) else { return false; }
+
+    if auth_internal::jwt_fits_stack_4096(header, claims) {
+        var token_buf: u8[..4096] = [];
+        defer core::secure_zeroize_slice(token_buf[..]);
+        return auth_internal::finish_sign_jwt_es384(header, claims, priv_key, token_buf, out);
+    }
+    var token_buf: u8[>..] = [];
+    defer core::secure_zeroize_slice(token_buf[..]);
+    return auth_internal::finish_sign_jwt_es384(header, claims, priv_key, token_buf, out);
+}
+
+// Signs a JWT using RSASSA-PKCS1-v1_5 SHA-256/384/512 (RFC 7518 §3.3) and writes compact JWS to `out`.
+fn sign_jwt_rsa<B>(
+    header: const JwtHeader&,
+    claims: const JwtClaims&,
+    n_be:   const u8[:],
+    d_be:   const u8[:],
+    out:    B&,
+) -> bool {
+    let bits: i64 = match header.alg {
+        RS256 => 256,
+        RS384 => 384,
+        RS512 => 512,
+        _ => 0,
+    };
+    guard bits > 0 && n_be.len >= 256 && n_be.len <= 512 && (n_be[0] & 0x80) != 0 else {
+        return false;
+    }
+    if auth_internal::jwt_fits_stack_4096(header, claims) {
+        var token_buf: u8[..4096] = [];
+        defer core::secure_zeroize_slice(token_buf[..]);
+        return auth_internal::finish_sign_jwt_rsa_pkcs1(header, claims, n_be, d_be, bits, token_buf, out);
+    }
+    var token_buf: u8[>..] = [];
+    defer core::secure_zeroize_slice(token_buf[..]);
+    return auth_internal::finish_sign_jwt_rsa_pkcs1(header, claims, n_be, d_be, bits, token_buf, out);
+}
+
 // Signs a JWT using RSASSA-PKCS1-v1_5 SHA-256 (RFC 7518 §3.3) and writes compact JWS to `out`.
 fn sign_jwt_rs256<B>(
     header: const JwtHeader&,
@@ -246,18 +293,60 @@ fn sign_jwt_rs256<B>(
     d_be:   const u8[:],
     out:    B&,
 ) -> bool {
-    guard header.alg == JwtAlg.RS256 && n_be.len >= 256 && n_be.len <= 512 && (n_be[0] & 0x80) != 0 else {
+    guard header.alg == JwtAlg.RS256 else { return false; }
+    return sign_jwt_rsa(header, claims, n_be, d_be, out);
+}
+
+// Signs a JWT using RSASSA-PKCS1-v1_5 SHA-384 (RFC 7518 §3.3) and writes compact JWS to `out`.
+fn sign_jwt_rs384<B>(
+    header: const JwtHeader&,
+    claims: const JwtClaims&,
+    n_be:   const u8[:],
+    d_be:   const u8[:],
+    out:    B&,
+) -> bool {
+    guard header.alg == JwtAlg.RS384 else { return false; }
+    return sign_jwt_rsa(header, claims, n_be, d_be, out);
+}
+
+// Signs a JWT using RSASSA-PKCS1-v1_5 SHA-512 (RFC 7518 §3.3) and writes compact JWS to `out`.
+fn sign_jwt_rs512<B>(
+    header: const JwtHeader&,
+    claims: const JwtClaims&,
+    n_be:   const u8[:],
+    d_be:   const u8[:],
+    out:    B&,
+) -> bool {
+    guard header.alg == JwtAlg.RS512 else { return false; }
+    return sign_jwt_rsa(header, claims, n_be, d_be, out);
+}
+
+// Signs a JWT using RSASSA-PSS SHA-256/384/512 (RFC 7518 §3.5) and writes compact JWS to `out`.
+fn sign_jwt_pss<B>(
+    header: const JwtHeader&,
+    claims: const JwtClaims&,
+    n_be:   const u8[:],
+    d_be:   const u8[:],
+    salt:   const u8[:],
+    out:    B&,
+) -> bool {
+    let bits: i64 = match header.alg {
+        PS256 => 256,
+        PS384 => 384,
+        PS512 => 512,
+        _ => 0,
+    };
+    guard bits > 0 && n_be.len >= 256 && n_be.len <= 512 && (n_be[0] & 0x80) != 0 else {
         return false;
     }
-
     if auth_internal::jwt_fits_stack_4096(header, claims) {
         var token_buf: u8[..4096] = [];
         defer core::secure_zeroize_slice(token_buf[..]);
-        return auth_internal::finish_sign_jwt_rs256(header, claims, n_be, d_be, token_buf, out);
+        return auth_internal::finish_sign_jwt_rsa_pss(header, claims, n_be, d_be, salt, bits, token_buf, out);
     }
     var token_buf: u8[>..] = [];
     defer core::secure_zeroize_slice(token_buf[..]);
-    return auth_internal::finish_sign_jwt_rs256(header, claims, n_be, d_be, token_buf, out);
+    return auth_internal::finish_sign_jwt_rsa_pss(header, claims, n_be, d_be, salt, bits, token_buf, out);
 }
 
 // Signs a JWT using RSASSA-PSS SHA-256 (RFC 7518 §3.5) and writes compact JWS to `out`.
@@ -269,18 +358,34 @@ fn sign_jwt_ps256<B>(
     salt:   const u8[:],
     out:    B&,
 ) -> bool {
-    guard header.alg == JwtAlg.PS256 && n_be.len >= 256 && n_be.len <= 512 && (n_be[0] & 0x80) != 0 else {
-        return false;
-    }
+    guard header.alg == JwtAlg.PS256 else { return false; }
+    return sign_jwt_pss(header, claims, n_be, d_be, salt, out);
+}
 
-    if auth_internal::jwt_fits_stack_4096(header, claims) {
-        var token_buf: u8[..4096] = [];
-        defer core::secure_zeroize_slice(token_buf[..]);
-        return auth_internal::finish_sign_jwt_ps256(header, claims, n_be, d_be, salt, token_buf, out);
-    }
-    var token_buf: u8[>..] = [];
-    defer core::secure_zeroize_slice(token_buf[..]);
-    return auth_internal::finish_sign_jwt_ps256(header, claims, n_be, d_be, salt, token_buf, out);
+// Signs a JWT using RSASSA-PSS SHA-384 (RFC 7518 §3.5) and writes compact JWS to `out`.
+fn sign_jwt_ps384<B>(
+    header: const JwtHeader&,
+    claims: const JwtClaims&,
+    n_be:   const u8[:],
+    d_be:   const u8[:],
+    salt:   const u8[:],
+    out:    B&,
+) -> bool {
+    guard header.alg == JwtAlg.PS384 else { return false; }
+    return sign_jwt_pss(header, claims, n_be, d_be, salt, out);
+}
+
+// Signs a JWT using RSASSA-PSS SHA-512 (RFC 7518 §3.5) and writes compact JWS to `out`.
+fn sign_jwt_ps512<B>(
+    header: const JwtHeader&,
+    claims: const JwtClaims&,
+    n_be:   const u8[:],
+    d_be:   const u8[:],
+    salt:   const u8[:],
+    out:    B&,
+) -> bool {
+    guard header.alg == JwtAlg.PS512 else { return false; }
+    return sign_jwt_pss(header, claims, n_be, d_be, salt, out);
 }
 
 // Decodes a Base64URL-encoded JWT header segment into `out_header`.
@@ -293,7 +398,7 @@ fn decode_jwt_header(hdr_b64: const u8[:], out_header: JwtHeader&) -> JwtError {
         out_header = JwtHeader { .. };
         return JwtError.InvalidBase64;
     }
-    var json_buf: u8[..2048] = [];
+    var json_buf: u8[..8192] = [];
     guard core::base64url_decode(hdr_b64, json_buf) else {
         out_header = JwtHeader { .. };
         return JwtError.InvalidBase64;
@@ -314,7 +419,7 @@ fn decode_jwt_claims(clm_b64: const u8[:], out_claims: JwtClaims&) -> JwtError {
         out_claims = JwtClaims { .. };
         return JwtError.InvalidBase64;
     }
-    var json_buf: u8[..2048] = [];
+    var json_buf: u8[..8192] = [];
     defer core::secure_zeroize_slice(json_buf[..]);
     guard core::base64url_decode(clm_b64, json_buf) else {
         out_claims = JwtClaims { .. };
@@ -504,9 +609,10 @@ fn verify_jwt_eddsa(
     return err;
 }
 
-// Verifies an ECDSA P-256 SHA-256 compact JWT (RFC 7518 §3.4) and populates `out_header` and `out_claims`.
-fn verify_jwt_es256(
+// Verifies an ECDSA P-256 (ES256) or P-384 (ES384) compact JWT (RFC 7518 §3.4).
+fn verify_jwt_ecdsa(
     token:        const u8[:],
+    expected_alg: JwtAlg,
     public_key:   const u8[:],
     options:      const JwtValidationOptions&,
     now_unix_sec: i64,
@@ -518,6 +624,10 @@ fn verify_jwt_es256(
         out_header = JwtHeader { .. };
         out_claims = JwtClaims { .. };
     };
+    guard expected_alg == JwtAlg.ES256 || expected_alg == JwtAlg.ES384 else {
+        err = JwtError.UnsupportedAlgorithm;
+        return err;
+    }
     let dot1, dot2, ok_parts = split_jwt_parts(token);
     guard ok_parts && dot1 > 0 && dot1 < dot2 && dot2 < token.len else { return JwtError.MalformedToken; }
     let clm_start = dot1 + 1;
@@ -534,21 +644,28 @@ fn verify_jwt_es256(
     guard err == JwtError.None else { return err; }
     err = auth_internal::verify_jwt_header_rules(out_header, options);
     guard err == JwtError.None else { return err; }
-    guard out_header.alg == JwtAlg.ES256 else {
+    guard out_header.alg == expected_alg else {
         err = JwtError.AlgorithmMismatch;
         return err;
     }
 
-    guard sig_b64.len == 86 && sig_b64.index_of_byte('=') == -1 else {
+    let want_b64_len: i64 = if expected_alg == JwtAlg.ES256 { 86 } else { 128 };
+    let want_raw_len: i64 = if expected_alg == JwtAlg.ES256 { 64 } else { 96 };
+    guard sig_b64.len == want_b64_len && sig_b64.index_of_byte('=') == -1 else {
         err = JwtError.SignatureInvalid;
         return err;
     }
-    var sig_bytes: u8[..96] = [];
-    guard core::base64url_decode(sig_b64, sig_bytes) && sig_bytes.len == 64 else {
+    var sig_bytes: u8[..128] = [];
+    guard core::base64url_decode(sig_b64, sig_bytes) && sig_bytes.len == want_raw_len else {
         err = JwtError.SignatureInvalid;
         return err;
     }
-    guard core::ecdsa_p256_verify_p1363(public_key, signed_part, sig_bytes[..]) else {
+    let sig_ok = if expected_alg == JwtAlg.ES256 {
+        core::ecdsa_p256_verify_p1363(public_key, signed_part, sig_bytes[..])
+    } else {
+        core::ecdsa_p384_verify_p1363(public_key, signed_part, sig_bytes[..])
+    };
+    guard sig_ok else {
         err = JwtError.SignatureInvalid;
         return err;
     }
@@ -559,7 +676,31 @@ fn verify_jwt_es256(
     return err;
 }
 
-// Verifies an RSA (RS256/PS256) compact JWT (RFC 7518 §§3.3, 3.5) and populates `out_header` and `out_claims`.
+// Verifies an ECDSA P-256 SHA-256 compact JWT (RFC 7518 §3.4) and populates `out_header` and `out_claims`.
+fn verify_jwt_es256(
+    token:        const u8[:],
+    public_key:   const u8[:],
+    options:      const JwtValidationOptions&,
+    now_unix_sec: i64,
+    out_header:   JwtHeader&,
+    out_claims:   JwtClaims&,
+) -> JwtError {
+    return verify_jwt_ecdsa(token, JwtAlg.ES256, public_key, options, now_unix_sec, out_header, out_claims);
+}
+
+// Verifies an ECDSA P-384 SHA-384 compact JWT (RFC 7518 §3.4) and populates `out_header` and `out_claims`.
+fn verify_jwt_es384(
+    token:        const u8[:],
+    public_key:   const u8[:],
+    options:      const JwtValidationOptions&,
+    now_unix_sec: i64,
+    out_header:   JwtHeader&,
+    out_claims:   JwtClaims&,
+) -> JwtError {
+    return verify_jwt_ecdsa(token, JwtAlg.ES384, public_key, options, now_unix_sec, out_header, out_claims);
+}
+
+// Verifies an RSA (RS256/RS384/RS512/PS256/PS384/PS512) compact JWT (RFC 7518 §§3.3, 3.5).
 fn verify_jwt_rsa(
     token:        const u8[:],
     n_be:         const u8[:],
@@ -590,7 +731,10 @@ fn verify_jwt_rsa(
     guard err == JwtError.None else { return err; }
     err = auth_internal::verify_jwt_header_rules(out_header, options);
     guard err == JwtError.None else { return err; }
-    guard out_header.alg == JwtAlg.RS256 || out_header.alg == JwtAlg.PS256 else {
+    let is_rsa_alg = out_header.alg == JwtAlg.RS256 || out_header.alg == JwtAlg.RS384 ||
+        out_header.alg == JwtAlg.RS512 || out_header.alg == JwtAlg.PS256 ||
+        out_header.alg == JwtAlg.PS384 || out_header.alg == JwtAlg.PS512;
+    guard is_rsa_alg else {
         err = JwtError.AlgorithmMismatch;
         return err;
     }

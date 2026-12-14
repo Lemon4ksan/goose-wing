@@ -257,9 +257,9 @@ fn verify_dpop_uri(claims_json: const u8[:], expected_uri: const u8[:]) -> bool 
     var claims = DPoPClaims { .. };
     guard parse_dpop_claims(claims_json, claims) && claims.htu.len > 0 else { return false; }
     guard core::find_byteset(claims.htu[..], "?#") == -1 else { return false; }
-    var norm_expected: u8[..256] = [];
+    var norm_expected: u8[..2048] = [];
     guard normalize_dpop_target_uri(expected_uri, norm_expected) else { return false; }
-    var norm_htu: u8[..256] = [];
+    var norm_htu: u8[..2048] = [];
     guard normalize_dpop_target_uri(claims.htu[..], norm_htu) else { return false; }
     return norm_htu[..] == norm_expected[..];
 }
@@ -300,8 +300,8 @@ fn verify_dpop_claims(
     guard claims.htm[..] == expected_method else { return false; }
     guard claims.htu.len > 0 && core::find_byteset(claims.htu[..], "?#") == -1 else { return false; }
 
-    var norm_expected: u8[..256] = [];
-    var norm_htu:      u8[..256] = [];
+    var norm_expected: u8[..2048] = [];
+    var norm_htu:      u8[..2048] = [];
     guard normalize_dpop_target_uri(expected_uri, norm_expected) else { return false; }
     guard normalize_dpop_target_uri(claims.htu[..], norm_htu) else { return false; }
     guard norm_htu[..] == norm_expected[..] else { return false; }
@@ -369,9 +369,16 @@ fn verify_dpop_key_binding(
         return auth_internal::verify_dpop_eddsa_key_binding(key, jwk_info);
     }
     if alg == "ES256" {
-        return auth_internal::verify_dpop_es256_key_binding(key, jwk_info);
+        return auth_internal::verify_dpop_ec_key_binding(key, "P-256", jwk_info);
     }
-    if alg == "RS256" || alg == "PS256" {
+    if alg == "ES384" {
+        return auth_internal::verify_dpop_ec_key_binding(key, "P-384", jwk_info);
+    }
+    if alg == "ES512" {
+        return auth_internal::verify_dpop_ec_key_binding(key, "P-521", jwk_info);
+    }
+    let _, _, is_rsa = auth_internal::dpop_rsa_alg_bits(alg);
+    if is_rsa {
         guard jwk_info.kty[..] == "RSA" else { return false; }
         let cert_n, cert_e, ok_der = core::parse_rsa_public_key_der(key);
         guard ok_der else { return false; }

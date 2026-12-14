@@ -747,6 +747,23 @@ fn resolve_bracketed_ipv6_host(view: UrlView&, host_port_slice: const u8[:]) -> 
     return parse_optional_port(port_str, view.port);
 }
 
+inline fn normalize_url_domain_host<B>(host_str: const u8[:], host_out: B&, write_out: bool) -> UrlParseError {
+    guard !has_forbidden_host_code_point(host_str) else { return UrlParseError.ForbiddenHostCodePoint; }
+    if !is_pure_ascii(host_str) {
+        let trimmed_host, had_dot = strip_suffix(host_str, ".");
+        var ace_buf: u8[..256] = [];
+        guard uts46_to_ascii_domain(trimmed_host, ace_buf) else { return UrlParseError.InvalidHost; }
+        if had_dot {
+            guard ace_buf.try_push('.') else { return UrlParseError.InvalidHost; }
+        }
+        if write_out && !host_out.try_set(ace_buf[..]) { return UrlParseError.InvalidHost; }
+        return UrlParseError.None;
+    }
+    guard validate_host_punycode_labels(host_str) else { return UrlParseError.InvalidHost; }
+    if write_out && !host_out.try_set(host_str) { return UrlParseError.InvalidHost; }
+    return UrlParseError.None;
+}
+
 fn resolve_regular_host_port(view: UrlView&, host_port_slice: const u8[:]) -> UrlParseError {
     let host_colon = index_of_byte(host_port_slice, ':');
     if host_colon >= 0 && host_colon < host_port_slice.len {
@@ -762,12 +779,9 @@ fn resolve_regular_host_port(view: UrlView&, host_port_slice: const u8[:]) -> Ur
     if view.is_special && !eq_ascii_fold(view.scheme, "file") && view.host.len == 0 {
         return UrlParseError.MissingHost;
     }
-    guard !has_forbidden_host_code_point(view.host) else {
-        return UrlParseError.ForbiddenHostCodePoint;
-    }
-    guard validate_host_punycode_labels(view.host) else {
-        return UrlParseError.InvalidHost;
-    }
+    var dummy_host: u8[..1] = [];
+    let host_err = normalize_url_domain_host(view.host, dummy_host, false);
+    guard host_err == UrlParseError.None else { return host_err; }
     if view.is_special && !eq_ascii_fold(view.scheme, "file") {
         var canon_host: u8[..256] = [];
         guard canon_host.try_set(view.host) else {
@@ -975,9 +989,11 @@ fn extract_host_and_port_canonical<B>(
         host_port
     };
     guard host_str.len > 0 else { return UrlParseError.MissingHost; }
-    guard !has_forbidden_host_code_point(host_str) else { return UrlParseError.ForbiddenHostCodePoint; }
-    guard validate_host_punycode_labels(host_str) else { return UrlParseError.InvalidHost; }
-    guard host_out.try_set(host_str) else { return UrlParseError.InvalidHost; }
+    let host_err = normalize_url_domain_host(host_str, host_out, true);
+    guard host_err == UrlParseError.None else {
+        host_out.clear();
+        return host_err;
+    }
 
     if colon_idx >= 0 && colon_idx < host_port.len {
         let port_err = parse_optional_port(host_port[colon_idx + 1..], port_out);

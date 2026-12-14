@@ -337,6 +337,7 @@ fn open_binary<B>(
     let payload = raw_wire[13..tag_off];
 
     var tag: u8[32] = [0; 32];
+    defer core::secure_zeroize_32(tag);
     core::ct_copy_bytes(tag[..], raw_wire[tag_off..tag_end]);
 
     var expected_mac = security_internal::compute_signed_jar_mac(
@@ -377,6 +378,8 @@ fn open<B>(
 ) -> bool {
     var raw_wire_stack: u8[..4200] = [];
     var raw_wire_dyn:   u8[>..]    = [];
+    defer core::secure_zeroize_slice(raw_wire_stack[..]);
+    defer core::secure_zeroize_slice(raw_wire_dyn[..]);
     let raw_wire, ok_b64 = security_internal::decode_jar_base64url(
         encoded_val,
         raw_wire_stack,

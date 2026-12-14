@@ -27,6 +27,12 @@ fn zeroize(s: Secret<u8[>..]>&) {
     s.val.clear();
 }
 
+// Wipes active slice bytes of a grow-shrink Secret buffer and clears slice length.
+fn zeroize(s: Secret<u8[>..<]>&) {
+    secure_zeroize_slice(s.val[..]);
+    s.val.clear();
+}
+
 // Compares `Secret<B>` against `b` in constant time without early exit on byte mismatches.
 fn ct_eq<B>(a: const Secret<B>&, b: const u8[:]) -> bool {
     return ct_eq_bytes(a.val[..], b);

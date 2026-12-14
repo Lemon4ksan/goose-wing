@@ -54,15 +54,24 @@ struct CanonicalCookieJar {
 }
 
 // Appends a new cookie directly to the jar for fluent chaining.
-// Rejects prohibited control characters and tabs without adding to `jar.cookies`.
+// Rejects prohibited control characters, invalid names/values, or capacity overflow without adding to `jar.cookies`.
 fn add(jar: CanonicalCookieJar&, name: const u8[:], val: const u8[:]) -> CanonicalCookie& {
     let bad_name = name.len == 0 || !cookie_internal::is_valid_cookie_name(name);
     let bad_val = !cookie_internal::is_valid_cookie_val(val);
     let too_long = core::add_sat_i64(name.len, val.len) > cookie_internal::K_MAX_COOKIE_NAME_VAL_LEN;
     var new_cookie = CanonicalCookie { .. };
     if bad_name || bad_val || too_long || !new_cookie.name.try_set(name) || !new_cookie.value.try_set(val) {
+        jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
         jar.rejected_scratch = CanonicalCookie { .. };
         return jar.rejected_scratch;
+    }
+    if jar.max_cookies_global > 0 && jar.cookies.len >= jar.max_cookies_global {
+        let _ = jar.garbage_collect_global(0);
+        if jar.cookies.len >= jar.max_cookies_global {
+            jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
+            jar.rejected_scratch = CanonicalCookie { .. };
+            return jar.rejected_scratch;
+        }
     }
     new_cookie.creation_seq = jar.seq_counter;
     jar.seq_counter = core::add_sat_i64(jar.seq_counter, 1);
@@ -245,14 +254,24 @@ fn wing_cookie_internal::insert_fresh_cookie(
 }
 
 // Inserts new_cookie into jar, enforcing prefix rules, origin security,
-// overwrite precedence, and memory quotas (RFC 6265bis Section 5.6).
+// SameSite context checks (RFC 6265bis Section 5.5), overwrite precedence, and memory quotas.
 fn set_canonical_cookie(
     jar:        CanonicalCookieJar&,
     new_cookie: const CanonicalCookie&,
     opts:       SourceOptions,
     now_us:     i64,
+    samesite_ctx: SameSiteCookieContext = SameSiteCookieContext {
+        context_type: SameSiteContextType.SameSiteStrict,
+        ..
+    },
 ) -> bool {
     guard validate_security(new_cookie, opts) else {
+        jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
+        return false;
+    }
+    let inc_opts = InclusionOptions { is_main_frame: true, is_secure_channel: opts.url_is_secure };
+    let _, ctx_ok = can_set_for_context(new_cookie, samesite_ctx, inc_opts);
+    guard ctx_ok else {
         jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
         return false;
     }
@@ -321,16 +340,13 @@ fn wing_cookie_internal::assign_partition_key(
     return true;
 }
 
-// Ingests a raw Set-Cookie header directly for a given request URL.
-//
-// Enforces prefix requirements (__Host-/__Secure-), rejects control characters,
-// caps name+value at 4,096 bytes, preserves creation_utc on overwrite, and
-// treats loopback endpoints as trustworthy secure contexts.
+// Ingests a raw Set-Cookie header with an explicit SameSite navigation context (RFC 6265bis Section 5.5).
 fn set_cookie_header(
     jar:            CanonicalCookieJar&,
     req_url:        const u8[:],
     set_cookie_raw: const u8[:],
     now_us:         i64,
+    samesite_ctx:   SameSiteCookieContext,
     is_http_api:    bool        = true,
     partition_key:  const u8[:] = "",
 ) -> bool {
@@ -359,6 +375,29 @@ fn set_cookie_header(
         parsed_cookie,
         SourceOptions { is_http_api: is_http_api, url_is_secure: effective_secure },
         now_us,
+        samesite_ctx,
+    );
+}
+
+// Ingests a raw Set-Cookie header directly for a given request URL.
+//
+// Enforces prefix requirements (__Host-/__Secure-), rejects control characters,
+// caps name+value at 4,096 bytes, preserves creation_utc on overwrite, and
+// treats loopback endpoints as trustworthy secure contexts.
+fn set_cookie_header(
+    jar:            CanonicalCookieJar&,
+    req_url:        const u8[:],
+    set_cookie_raw: const u8[:],
+    now_us:         i64,
+    is_http_api:    bool        = true,
+    partition_key:  const u8[:] = "",
+) -> bool {
+    let default_ctx = SameSiteCookieContext {
+        context_type: SameSiteContextType.SameSiteStrict,
+        ..
+    };
+    return jar.set_cookie_header(
+        req_url, set_cookie_raw, now_us, default_ctx, is_http_api, partition_key,
     );
 }
 
@@ -676,8 +715,9 @@ fn garbage_collect_global(jar: CanonicalCookieJar&, now_us: i64) -> i64 {
 
 fn wing_cookie_internal::retain_without_creation_seqs(jar: cookie::CanonicalCookieJar&, seqs: const i64[:]) -> i64 {
     guard seqs.len > 0 else { return 0; }
+    let before_count = jar.cookies.len;
     jar.cookies.retain() { !seqs.contains(it.creation_seq) };
-    return seqs.len;
+    return core::sub_sat_i64(before_count, jar.cookies.len);
 }
 
 fn wing_cookie_internal::collect_chips_eviction_seqs(
