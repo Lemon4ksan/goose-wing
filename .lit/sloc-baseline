@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 456 188476 133686 1511417 15546 -1 7
+TOTAL 456 188480 133690 1511459 15546 -1 7
 DIR . 8 502 507 2668 48 0
 DIR auth 24 6086 4914 49616 644 0
 DIR cli 6 2390 1881 19189 119 0
@@ -15,7 +15,7 @@ DIR http2 9 5123 3510 38723 375 0
 DIR http3 10 7128 4894 53804 465 0
 DIR net 42 18367 13292 148730 1279 0
 DIR proxy 7 5381 3431 39201 260 0
-DIR quic 21 16225 10471 124457 1015 0
+DIR quic 21 16229 10475 124499 1015 0
 DIR realtime 10 4911 3580 38960 546 0
 DIR rfc 11 2866 1710 28931 345 0
 DIR security 14 4694 3435 37403 410 0
@@ -225,10 +225,10 @@ FILE proxy/stream_relay.goose 347 238 2494 40 69 -1 0
 FILE quic/AckFrame.goose 555 336 3950 71 61 -1 0
 FILE quic/bbr.goose 253 157 1919 23 62 -1 0
 FILE quic/conn_crypto_internal.goose 1012 695 8338 50 69 -1 0
-FILE quic/conn_internal.goose 1093 753 9173 20 69 -1 0
+FILE quic/conn_internal.goose 1096 755 9201 20 69 -1 0
 FILE quic/connection.goose 608 303 4324 36 50 -1 0
 FILE quic/dplpmtud.goose 116 90 815 29 78 -1 0
-FILE quic/endpoint.goose 4098 2486 31979 59 61 -1 0
+FILE quic/endpoint.goose 4098 2487 31985 59 61 -1 0
 FILE quic/endpoint_core_internal.goose 1961 1160 15111 20 59 -1 0
 FILE quic/flow_control.goose 212 125 1289 40 59 -1 0
 FILE quic/frames.goose 551 333 4007 89 60 -1 0
@@ -236,7 +236,7 @@ FILE quic/frames_demux_internal.goose 398 282 3111 74 71 -1 0
 FILE quic/frames_internal.goose 394 362 3324 122 92 -1 0
 FILE quic/internal.goose 408 310 2838 40 76 -1 0
 FILE quic/migration.goose 226 145 1626 39 64 -1 0
-FILE quic/multipath.goose 665 424 4680 16 64 -1 0
+FILE quic/multipath.goose 666 425 4688 16 64 -1 0
 FILE quic/nat_discovery.goose 93 43 460 9 46 -1 0
 FILE quic/packet.goose 294 227 2446 39 77 -1 0
 FILE quic/packet_internal.goose 545 476 4666 79 87 -1 0
