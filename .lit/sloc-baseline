@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 456 188370 133606 1510564 15546 -1 7
+TOTAL 456 188476 133686 1511417 15546 -1 7
 DIR . 8 502 507 2668 48 0
 DIR auth 24 6086 4914 49616 644 0
 DIR cli 6 2390 1881 19189 119 0
@@ -10,7 +10,7 @@ DIR dns 6 1065 898 8415 184 0
 DIR fingerprint 8 1952 1392 14669 218 0
 DIR grpc 11 4041 2909 30637 378 0
 DIR h1 5 1601 1262 13103 224 0
-DIR http 56 20288 15894 163868 2465 1
+DIR http 56 20313 15922 164121 2465 1
 DIR http2 9 5123 3510 38723 375 0
 DIR http3 10 7128 4894 53804 465 0
 DIR net 42 18367 13292 148730 1279 0
@@ -19,7 +19,7 @@ DIR quic 21 16225 10471 124457 1015 0
 DIR realtime 10 4911 3580 38960 546 0
 DIR rfc 11 2866 1710 28931 345 0
 DIR security 14 4694 3435 37403 410 0
-DIR server 37 20527 13134 158000 1062 6
+DIR server 37 20608 13186 158600 1062 6
 DIR tls 50 22884 17249 188902 1885 0
 DIR wire 11 3755 2517 28187 386 0
 FILE core.goose 13 13 61 3 100 -1 0
@@ -309,7 +309,7 @@ FILE server/router_l0_internal.goose 388 247 2943 20 64 -1 0
 FILE server/server.goose 1399 821 10395 76 59 -1 0
 FILE server/server_fast_l0_internal.goose 653 403 4291 41 62 -1 0
 FILE server/server_h1_internal.goose 784 489 5570 34 62 -1 1
-FILE server/server_transport_internal.goose 1009 654 7231 30 65 -1 1
+FILE server/server_transport_internal.goose 1090 706 7831 30 65 -1 1
 FILE server/sni.goose 466 317 3604 27 68 -1 0
 FILE server/soa_timer.goose 111 76 1070 16 68 -1 0
 FILE server/stream.goose 230 141 1688 20 61 -1 0
@@ -459,7 +459,7 @@ FILE http/cache/cache_control.goose 240 170 1754 55 71 -1 0
 FILE http/cache/cache_groups.goose 106 110 876 36 104 -1 0
 FILE http/cache/engine.goose 617 354 4434 49 57 -1 0
 FILE http/cache/freshness.goose 179 107 1267 35 60 -1 0
-FILE http/cache/internal.goose 763 654 6378 60 86 -1 0
+FILE http/cache/internal.goose 788 682 6631 60 87 -1 0
 FILE http/cache/store_internal.goose 587 391 4550 16 67 -1 0
 FILE http/cache/validators.goose 175 146 1322 38 83 -1 0
 FILE http/headers/chunked.goose 236 198 1617 57 84 -1 0
