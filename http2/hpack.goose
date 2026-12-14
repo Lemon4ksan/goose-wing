@@ -21,7 +21,7 @@ namespace rfc = wing_rfc;
 
 // ---- hpack public constants ----------------------------------------------
 
-const HPACK_MAX_ARENA_BYTES: u64 = 4096;
+const HPACK_MAX_ARENA_BYTES: u64 = 65536;
 
 // ---- zero-allocation dynamic table (rfc 7541 section 4) ------------------
 
@@ -43,27 +43,28 @@ struct HpackHashTable {
 }
 
 struct DynamicTable {
-    entries:                 HpackHeaderField[128] = [HpackHeaderField { .. }; 128],
-    arena:                   u8[4096]              = [0; 4096],
-    hash_table:              HpackHashTable        = HpackHashTable { .. },
-    head:                    u64                   = 0, // Oldest entry index in ring
-    count:                   u64                   = 0, // Current number of active entries
-    arena_write_pos:         u32                   = 0, // Sequential write cursor in arena
-    arena_head:              u32                   = 0, // Linearized boundary write start offset
-    arena_tail:              u32                   = 0, // Linearized boundary oldest live byte offset
-    next_generation:         u8                    = 1, // Monotonic non-zero generation counter
-    used_bytes:              u64                   = 0, // Total protocol size (sum of meta_size)
-    max_allowed_size:        u64                   = 4096, // From SETTINGS_HEADER_TABLE_SIZE
-    current_max_size:        u64                   = 4096, // Set by HPACK size updates
-    pending_size_update_req: bool                  = false,
-    pending_min_table_size:  u64                   = 4096,
+    entries:                 HpackHeaderField[2048] = [HpackHeaderField { .. }; 2048],
+    arena:                   u8[65536]              = [0; 65536],
+    hash_table:              HpackHashTable         = HpackHashTable { .. },
+    head:                    u64                    = 0, // Oldest entry index in ring
+    count:                   u64                    = 0, // Current number of active entries
+    arena_write_pos:         u32                    = 0, // Sequential write cursor in arena
+    arena_head:              u32                    = 0, // Linearized boundary write start offset
+    arena_tail:              u32                    = 0, // Linearized boundary oldest live byte offset
+    next_generation:         u8                     = 1, // Monotonic non-zero generation counter
+    used_bytes:              u64                    = 0, // Total protocol size (sum of meta_size)
+    max_allowed_size:        u64                    = 4096, // From SETTINGS_HEADER_TABLE_SIZE
+    current_max_size:        u64                    = 4096, // Set by HPACK size updates
+    pending_size_update_req: bool                   = false,
+    pending_min_table_size:  u64                    = 4096,
 }
 
 checkfree fn new_dynamic_table(max_allowed: u64 = 4096) -> DynamicTable {
+    let clamped = min(max_allowed, HPACK_MAX_ARENA_BYTES);
     return DynamicTable {
-        max_allowed_size:       max_allowed,
-        current_max_size:       max_allowed,
-        pending_min_table_size: max_allowed,
+        max_allowed_size:       clamped,
+        current_max_size:       clamped,
+        pending_min_table_size: clamped,
         ..
     };
 }
@@ -89,19 +90,20 @@ checkfree fn insert_header(dt: DynamicTable&, name: const u8[:], val: const u8[:
     evict_until(dt, dt.current_max_size - entry_weight);
 
     let total_raw = ((name.len as u64) + (val.len as u64)) as u32;
-    guard total_raw <= (HPACK_MAX_ARENA_BYTES as u32) else {
+    let arena_limit = min(HPACK_MAX_ARENA_BYTES as u32, max(4096, dt.max_allowed_size as u32));
+    guard total_raw <= arena_limit else {
         evict_until(dt, 0);
         return;
     }
 
-    if dt.arena_write_pos + total_raw > (HPACK_MAX_ARENA_BYTES as u32) {
+    if dt.arena_write_pos + total_raw > arena_limit {
         h2_internal::compact_hpack_arena(dt);
     }
-    while dt.count > 0 && dt.arena_write_pos + total_raw > (HPACK_MAX_ARENA_BYTES as u32) {
+    while dt.count > 0 && dt.arena_write_pos + total_raw > arena_limit {
         h2_internal::evict_oldest_entry(dt);
         h2_internal::compact_hpack_arena(dt);
     }
-    guard dt.arena_write_pos + total_raw <= (HPACK_MAX_ARENA_BYTES as u32) else {
+    guard dt.arena_write_pos + total_raw <= arena_limit else {
         evict_until(dt, 0);
         return;
     }
@@ -111,7 +113,7 @@ checkfree fn insert_header(dt: DynamicTable&, name: const u8[:], val: const u8[:
 
     let head_i = (dt.head & h2_internal::HPACK_RING_MASK) as i64;
     let insert_i = ((dt.head + dt.count) & h2_internal::HPACK_RING_MASK) as i64;
-    guard head_i >= 0 && head_i < 128 && insert_i >= 0 && insert_i < 128 else { return; }
+    guard head_i >= 0 && head_i < dt.entries.len && insert_i >= 0 && insert_i < dt.entries.len else { return; }
     let name_off, val_off = h2_internal::pack_header_into_arena(dt, name, val);
     let gen = h2_internal::next_hpack_generation(dt);
     let slot = h2_internal::compute_hpack_hash_slot(name, val);
@@ -150,8 +152,8 @@ checkfree fn get_indexed_header_slices(dt: const DynamicTable&, idx: u64) -> con
     let n_end = n_off + entry.name_len;
     let v_off = entry.val_off as i64;
     let v_end = v_off + entry.val_len;
-    guard n_off >= 0 && n_off <= n_end && n_end <= 4096 else { return "", "", false; }
-    guard v_off >= 0 && v_off <= v_end && v_end <= 4096 else { return "", "", false; }
+    guard n_off >= 0 && n_off <= n_end && n_end <= dt.arena.len else { return "", "", false; }
+    guard v_off >= 0 && v_off <= v_end && v_end <= dt.arena.len else { return "", "", false; }
 
     return dt.arena[n_off..n_end], dt.arena[v_off..v_end], true;
 }
@@ -563,12 +565,12 @@ fn validate_header_ordering_and_rules(
 // Example:
 //   src = [0x00, 0x04, 'n', 'a', 'm', 'e', 0x03, 'v', 'a', 'l'], offset = 0, prefix_bits = 4
 //   returns: val_next_off = 10, error_code = ERR_NO_ERROR
-fn decode_literal_field_slices<B>(
+fn decode_literal_field_slices<N, B>(
     dt:          const DynamicTable&,
     src:         const u8[:],
     offset:      u64,
     prefix_bits: u8,
-    name_buf:    u8[..256]&,
+    name_buf:    N&,
     val_buf:     B&,
 ) -> u64, const u8[:], FieldOrigin, u32 {
     let name_mark = name_buf.len;
@@ -621,7 +623,7 @@ fn decode_hpack_field_step_to_map(
     max_header_list_size: u32,
     validate_http2_rules: bool,
 ) -> u64, u32 {
-    var name_buf: u8[..256]  = [];
+    var name_buf: u8[..4096] = [];
     var val_buf:  u8[..8192] = [];
     return h2_internal::decode_hpack_field_step_with_scratch(
         dt,
@@ -675,14 +677,14 @@ fn validate_mandatory_pseudo_headers(pseudo: const PseudoHeaders&) -> u32 {
 // Example:
 //   src = [0x82, 0x86, 0x84], spill_mode = AllowSpill
 //   returns: H2_ERR_NO_ERROR
-fn decode_hpack_to_map_loop<B, C>(
+fn decode_hpack_to_map_loop<N, B, C>(
     dt:                   DynamicTable&,
     src:                  const u8[:],
     out_pseudo:           PseudoHeaders&,
     out_headers:          http::HeaderMap&,
     out_arena:            http::OverflowArena&,
     spill_mode:           h2_internal::HpackSpillMode,
-    name_buf:             u8[..256]&,
+    name_buf:             N&,
     val_buf:              B&,
     cookie_buf:           C&,
     max_header_list_size: u32,
@@ -731,14 +733,14 @@ fn decode_hpack_to_map_loop<B, C>(
 // Example:
 //   src = [0x82, 0x86, 0x84], out_pseudo = PseudoHeaders { .. }, out_headers = http::HeaderMap { .. }
 //   returns: error_code = ERR_NO_ERROR, out_pseudo.method = "GET"
-fn decode_hpack_to_map_impl<B, C>(
+fn decode_hpack_to_map_impl<N, B, C>(
     dt:                   DynamicTable&,
     src:                  const u8[:],
     out_pseudo:           PseudoHeaders&,
     out_headers:          http::HeaderMap&,
     out_arena:            http::OverflowArena&,
     spill_mode:           h2_internal::HpackSpillMode,
-    name_buf:             u8[..256]&,
+    name_buf:             N&,
     val_buf:              B&,
     cookie_buf:           C&,
     max_header_list_size: u32,
@@ -782,12 +784,12 @@ fn decode_hpack_to_map_impl<B, C>(
 // Example:
 //   src = [0x82, 0x86, 0x84], out_pseudo = PseudoHeaders { .. }, out_headers = http::HeaderMap { .. }
 //   returns: error_code = ERR_NO_ERROR, out_pseudo.method = "GET"
-fn decode_hpack_to_map_with_scratch<B>(
+fn decode_hpack_to_map_with_scratch<N, B>(
     dt:                   DynamicTable&,
     src:                  const u8[:],
     out_pseudo:           PseudoHeaders&,
     out_headers:          http::HeaderMap&,
-    name_buf:             u8[..256]&,
+    name_buf:             N&,
     val_buf:              B&,
     max_header_list_size: u32  = 8192,
     validate_http2_rules: bool = true,
@@ -822,7 +824,7 @@ fn decode_hpack_to_map(
     max_header_list_size: u32  = 8192,
     validate_http2_rules: bool = true,
 ) -> u32 {
-    var name_buf: u8[..256]  = [];
+    var name_buf: u8[..4096] = [];
     var val_buf:  u8[..8192] = [];
     return decode_hpack_to_map_with_scratch(
         dt,
@@ -850,9 +852,9 @@ fn decode_hpack_to_map_spill(
     max_header_list_size: u32  = 65535,
     validate_http2_rules: bool = true,
 ) -> u32 {
-    var name_buf: u8[..256] = [];
-    var val_buf:  u8[>..]   = [];
-    var ck_buf:   u8[>..]   = [];
+    var name_buf: u8[>..] = [];
+    var val_buf:  u8[>..] = [];
+    var ck_buf:   u8[>..] = [];
     return decode_hpack_to_map_impl(
         dt,
         src,
@@ -964,30 +966,61 @@ fn select_hpack_indexing(name: const u8[:], val: const u8[:], max_table_size: i6
 // ---- pooled HPACK dynamic table slots (owned by wing_http2) ----------------
 
 struct PooledHpackState {
-    enc: DynamicTable = new_dynamic_table(4096),
-    dec: DynamicTable = new_dynamic_table(4096),
+    enc:        DynamicTable = new_dynamic_table(4096),
+    dec:        DynamicTable = new_dynamic_table(4096),
+    in_use:     bool         = false,
+    generation: u64          = 0,
 }
 
-const MAX_POOLED_HPACK_SLOTS: i64 = 64;
+const MAX_POOLED_HPACK_SLOTS: i64 = 4096;
 
-var g_hpack_slots: PooledHpackState[>..] = [];
+var g_hpack_slots:      PooledHpackState[>..] = [];
+var g_hpack_slots_busy: bool                  = false;
+var g_hpack_next_gen:   u64                   = 0;
 
-recursive fn ensure_and_get_hpack_slot(slot_idx: i32) -> PooledHpackState& {
-    let idx: i64 = if slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS { slot_idx } else { 0 };
-    for _ in MAX_POOLED_HPACK_SLOTS {
-        guard g_hpack_slots.len <= idx else { break; }
+fn ensure_and_get_hpack_slot(slot_idx: i32) -> PooledHpackState& {
+    assert(slot_idx >= 0 && slot_idx < MAX_POOLED_HPACK_SLOTS);
+    assert(!g_hpack_slots_busy);
+    g_hpack_slots_busy = true;
+    defer g_hpack_slots_busy = false;
+    let idx = slot_idx as i64;
+    while g_hpack_slots.len <= idx {
         g_hpack_slots.push(PooledHpackState { .. });
     }
-    if g_hpack_slots.len == 0 {
-        g_hpack_slots.push(PooledHpackState { .. });
+    guard idx >= 0 && idx < g_hpack_slots.len else {
+        abort("hpack slot allocation failed");
     }
-    guard g_hpack_slots.len > 0 else {
-        return ensure_and_get_hpack_slot(0);
+    return g_hpack_slots[idx];
+}
+
+// Allocates a pooled HPACK dynamic table slot with non-aliasing index bounds.
+fn alloc_hpack_slot() -> i32, bool {
+    guard !g_hpack_slots_busy else { return -1, false; }
+    g_hpack_slots_busy = true;
+    defer g_hpack_slots_busy = false;
+    let gen = core::next_generation(g_hpack_next_gen);
+    for i in g_hpack_slots.len {
+        let slot .= g_hpack_slots[i];
+        if !slot.in_use {
+            slot = PooledHpackState { in_use: true, generation: gen, .. };
+            return i as i32, true;
+        }
     }
-    if idx >= 0 && idx < g_hpack_slots.len {
-        return g_hpack_slots[idx];
-    }
-    return g_hpack_slots[0];
+    guard g_hpack_slots.len < MAX_POOLED_HPACK_SLOTS else { return -1, false; }
+    let idx = g_hpack_slots.len;
+    g_hpack_slots.push(PooledHpackState { in_use: true, generation: gen, .. });
+    return idx as i32, true;
+}
+
+// Releases a pooled HPACK slot allocated via `alloc_hpack_slot` (idempotent).
+fn free_hpack_slot(slot_idx: i32) {
+    guard slot_idx >= 0 && slot_idx < g_hpack_slots.len else { return; }
+    guard !g_hpack_slots_busy else { return; }
+    g_hpack_slots_busy = true;
+    defer g_hpack_slots_busy = false;
+    let idx = slot_idx as i64;
+    guard idx >= 0 && idx < g_hpack_slots.len else { return; }
+    g_hpack_slots[idx] = PooledHpackState { .. };
 }
 
 fn reset_hpack_slot(slot_idx: i32) {
@@ -995,6 +1028,10 @@ fn reset_hpack_slot(slot_idx: i32) {
     let slot .= ensure_and_get_hpack_slot(slot_idx);
     slot.enc = new_dynamic_table(4096);
     slot.dec = new_dynamic_table(4096);
+    slot.in_use = true;
+    if slot.generation == 0 {
+        slot.generation = core::next_generation(g_hpack_next_gen);
+    }
 }
 
 fn hpack_enc_slot(slot_idx: i32) -> DynamicTable& {

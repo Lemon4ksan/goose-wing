@@ -431,11 +431,13 @@ fn copy_inner_item_params(src: const http::SfParameter[..8]&, dst: http::SfItemP
             dec_val:  ip.item.dec_val,
             bool_val: ip.item.bool_val,
         };
-        guard p.key.try_set(ip.key) &&
-              p.str_val.try_set(ip.item.str_val) &&
-              dst.try_push(p) else {
-            return false;
+        guard p.key.try_set(ip.key) else { return false; }
+        if ip.item.kind == http::SfType.String {
+            guard http::sf_unescape_string(ip.item.str_val, p.str_val) else { return false; }
+        } else {
+            guard p.str_val.try_set(ip.item.str_val) else { return false; }
         }
+        guard dst.try_push(p) else { return false; }
     }
     return true;
 }

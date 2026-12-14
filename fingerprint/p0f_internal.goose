@@ -149,7 +149,7 @@ fn parse_p0f_window_size(ws_str: const u8[:]) -> fingerprint::P0fWindowType, i32
         min_val = 1;
     }
 
-    let val, ok = num_str.parse_i64_dec();
+    let val, ok = num_str.parse_u32_dec();
     guard ok && val >= min_val && val <= 65535 else {
         return fingerprint::P0fWindowType.Normal, 0, false;
     }
@@ -174,8 +174,8 @@ fn parse_p0f_window(f4: const u8[:], sig: fingerprint::P0fSignature&) -> bool {
     if scale_str == "*" || scale_str == "-1" {
         sig.window_scale = -1;
     } else {
-        let sc_val, sc_ok = scale_str.parse_i64_dec();
-        guard sc_ok && sc_val >= -1 && sc_val <= 14 else { return false; }
+        let sc_val, sc_ok = scale_str.parse_u32_dec();
+        guard sc_ok && sc_val <= 14 else { return false; }
         sig.window_scale = sc_val as i16;
     }
 
@@ -186,29 +186,38 @@ fn parse_p0f_window(f4: const u8[:], sig: fingerprint::P0fSignature&) -> bool {
     return true;
 }
 
-fn push_parsed_option(sig: fingerprint::P0fSignature&, token: const u8[:]) -> bool {
-    guard token.len > 0 else { return false; }
-    var opt = fingerprint::P0fTcpOption.Unknown;
+// Parses a single p0f v3 TCP option token (including `eol+N` and `?N`).
+//
+// Example:
+//   token = "eol+1"
+//   returns: P0fTcpOption.Eol, ok = true
+fn parse_p0f_option_token(token: const u8[:]) -> fingerprint::P0fTcpOption, bool {
+    guard token.len > 0 else { return fingerprint::P0fTcpOption.Unknown, false; }
+    if token == "eol" { return fingerprint::P0fTcpOption.Eol, true; }
+    if token == "nop" { return fingerprint::P0fTcpOption.Nop, true; }
+    if token == "mss" { return fingerprint::P0fTcpOption.Mss, true; }
+    if token == "ws" { return fingerprint::P0fTcpOption.Ws, true; }
+    if token == "sok" { return fingerprint::P0fTcpOption.Sok, true; }
+    if token == "sack" { return fingerprint::P0fTcpOption.Sack, true; }
+    if token == "ts" { return fingerprint::P0fTcpOption.Ts, true; }
+    if token == "dat" { return fingerprint::P0fTcpOption.Unknown, true; }
+
     let eol_pad, is_eol_pad = token.strip_prefix("eol+");
-    if token == "eol" {
-        opt = fingerprint::P0fTcpOption.Eol;
-    } else if is_eol_pad {
-        let pad_val, pad_ok = eol_pad.parse_i64_dec();
-        guard pad_ok && pad_val >= 0 && pad_val <= 255 else { return false; }
-        opt = fingerprint::P0fTcpOption.Eol;
-    } else if token == "nop" {
-        opt = fingerprint::P0fTcpOption.Nop;
-    } else if token == "mss" {
-        opt = fingerprint::P0fTcpOption.Mss;
-    } else if token == "ws" {
-        opt = fingerprint::P0fTcpOption.Ws;
-    } else if token == "sok" {
-        opt = fingerprint::P0fTcpOption.Sok;
-    } else if token == "sack" {
-        opt = fingerprint::P0fTcpOption.Sack;
-    } else if token == "ts" {
-        opt = fingerprint::P0fTcpOption.Ts;
+    if is_eol_pad {
+        let pad_val, pad_ok = eol_pad.parse_u32_dec();
+        return fingerprint::P0fTcpOption.Eol, pad_ok && pad_val <= 255;
     }
+    let unk_id, is_unk = token.strip_prefix("?");
+    if is_unk {
+        let opt_val, opt_ok = unk_id.parse_u32_dec();
+        return fingerprint::P0fTcpOption.Unknown, opt_ok && opt_val <= 255;
+    }
+    return fingerprint::P0fTcpOption.Unknown, false;
+}
+
+fn push_parsed_option(sig: fingerprint::P0fSignature&, token: const u8[:]) -> bool {
+    let opt, ok = parse_p0f_option_token(token);
+    guard ok else { return false; }
     return sig.options.try_push(opt);
 }
 
@@ -337,6 +346,7 @@ fn match_p0f_scaled_window(
         return true;
     }
     guard actual.window_type == fingerprint::P0fWindowType.Normal
+        && actual.mss != -1
         && actual.mss > 0
         && actual.window_size >= 0 else {
         return false;

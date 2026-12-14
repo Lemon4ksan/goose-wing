@@ -4,7 +4,8 @@
 // RFC 9421 HTTP Message Signatures (obsoleting all previous draft-cavage specifications).
 // Provides end-to-end cryptographic signing and verification of HTTP message components
 // using RFC 8941 Structured Fields formatting for Signature-Input and Signature headers.
-// Supports HMAC-SHA256 and Ed25519, request and response signing, and component parameters.
+// Supports HMAC-SHA256, Ed25519, ECDSA-P256, ECDSA-P384, RSA-PSS, RSA-v1.5,
+// request and response signing, @query-param, and component parameters (;sf, ;bs, ;key, ;tr, ;req).
 namespace wing_http;
 
 import std;
@@ -21,6 +22,8 @@ namespace rfc = wing_rfc;
 
 // ---- RFC 9421 Constants --------------------------------------------------
 
+const SIG_ALG_ECDSA_P384_SHA384: const u8[:] = "ecdsa-p384-sha384"; // RFC 9421 Section 3.3.5
+
 struct SignatureParams {
     label:              u8[..32]       = "sig1",
     key_id:             u8[..64]       = [],
@@ -28,7 +31,7 @@ struct SignatureParams {
     created:            i64            = 0,
     expires:            i64            = 0,
     nonce:              u8[..64]       = [],
-    components:         u8[..32][..16] = [],
+    components:         u8[..96][..16] = [],
     max_age_sec:        i64            = 0,
     require_timestamps: bool           = false,
 }
@@ -100,6 +103,18 @@ fn compute_raw_signature(
             return false;
         }
         return out_sig.try_set(ec_sig[..]);
+    } else if alg == SIG_ALG_ECDSA_P384_SHA384 {
+        guard klen == 48 else { return false; }
+        var priv_arr: u8[48] = [0; 48];
+        defer core::secure_zeroize_48(priv_arr);
+        for i in 48 { priv_arr[i] = secret_key[i]; }
+        var ec_sig = core::ecdsa_p384_sign(priv_arr, sig_base);
+        defer core::secure_zeroize_slice(ec_sig[..]);
+        guard http_internal::has_nonzero_bytes(ec_sig[..48]) &&
+              http_internal::has_nonzero_bytes(ec_sig[48..]) else {
+            return false;
+        }
+        return out_sig.try_set(ec_sig[..]);
     } else if alg == rfc::SIG_ALG_HMAC_SHA256 {
         // RFC 9421 Section 3.3.3: HMAC Using SHA-256 requires a key of at least 256 bits (32 bytes).
         guard klen >= rfc::HMAC_SHA256_MAC_LEN else { return false; }
@@ -151,6 +166,8 @@ fn verify_crypto_signature(
     } else if alg == rfc::SIG_ALG_ECDSA_P256_SHA256 {
         guard received_sig.len == 64 else { return false; }
         return core::ecdsa_p256_verify_p1363(key_bytes, sig_base, received_sig);
+    } else if alg == SIG_ALG_ECDSA_P384_SHA384 {
+        return core::ecdsa_p384_verify(key_bytes, sig_base, received_sig);
     } else if alg == rfc::SIG_ALG_RSA_V1_5_SHA256 {
         if key_bytes.len > 0 && key_bytes[0] == 0x30 {
             return core::rsa_pkcs1_sha256_verify_der(key_bytes, sig_base, received_sig);
@@ -231,17 +248,9 @@ fn sign_request(
 
 fn matches_signature_component(item: const SfItem&, exp_comp: const u8[:]) -> bool {
     guard item.kind == SfType.String else { return false; }
-    let base_comp, exp_has_req = http_internal::strip_req_component_suffix(exp_comp);
-    guard item.str_val == base_comp else { return false; }
-    var saw_req_flag = false;
-    for &p in item.params {
-        // RFC 9421 Section 2.1: Reject unsupported/unrecognized component parameters (AUTH-08).
-        guard p.key[..] == "req" && exp_has_req && p.kind == SfType.Boolean && p.bool_val else {
-            return false;
-        }
-        saw_req_flag = true;
-    }
-    return !exp_has_req || saw_req_flag;
+    let spec = http_internal::parse_sig_component_spec(exp_comp);
+    guard spec.valid && item.str_val == spec.base else { return false; }
+    return http_internal::match_wire_component_params(item.params[..], spec);
 }
 
 fn append_wire_sf_bare<B>(
@@ -256,6 +265,7 @@ fn append_wire_sf_bare<B>(
         return out.try_push('"' as u8) && out.try_append(str_val) && out.try_push('"' as u8);
     }
     if kind == SfType.Integer {
+        guard int_val >= SF_MIN_INTEGER && int_val <= SF_MAX_INTEGER else { return false; }
         var ibuf: u8[..24] = [];
         int_val.format_i64_dec(ibuf);
         return out.try_append(ibuf[..]);
@@ -270,8 +280,9 @@ fn append_wire_sf_bare<B>(
         return out.try_push(':' as u8) && out.try_append(str_val) && out.try_push(':' as u8);
     }
     if kind == SfType.Decimal {
+        guard dec_val >= SF_MIN_DEC_FLOAT && dec_val <= SF_MAX_DEC_FLOAT else { return false; }
         var dbuf: u8[..32] = [];
-        serialize_sfv_decimal(http_internal::sf_f64_to_milliths(dec_val), dbuf);
+        guard serialize_sfv_decimal(http_internal::sf_f64_to_milliths(dec_val), dbuf) else { return false; }
         return out.try_append(dbuf[..]);
     }
     if kind == SfType.Date {

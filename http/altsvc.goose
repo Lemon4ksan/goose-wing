@@ -130,10 +130,11 @@ fn update(
     http_internal::insert_new_altsvc_entry(cache, origin, endpoints[..], now_sec);
 }
 
-// Queries Alt-Svc cache for HTTP/3 ("h3") endpoint promotion
-fn lookup_h3(
+// Queries Alt-Svc cache for a specific ALPN protocol identifier (e.g. "h3", "h2").
+fn lookup_proto(
     cache:   const AltSvcCache&,
     origin:  const u8[:],
+    proto:   const u8[:],
     now_sec: i64,
     out_ep:  AltSvcEndpoint&,
 ) -> bool {
@@ -147,7 +148,7 @@ fn lookup_h3(
     }
 
     for &ep in entry.endpoints {
-        if ep.proto[..] == "h3" {
+        if ep.proto[..] == proto {
             let elapsed = now_sec - entry.inserted_at_sec;
             if elapsed >= 0 && elapsed < ep.max_age_sec {
                 out_ep = ep;
@@ -156,6 +157,16 @@ fn lookup_h3(
         }
     }
     return false;
+}
+
+// Queries Alt-Svc cache for HTTP/3 ("h3") endpoint promotion
+fn lookup_h3(
+    cache:   const AltSvcCache&,
+    origin:  const u8[:],
+    now_sec: i64,
+    out_ep:  AltSvcEndpoint&,
+) -> bool {
+    return lookup_proto(cache, origin, "h3", now_sec, out_ep);
 }
 
 // Records an alternative service connection failure with exponential backoff (Chromium/Mach model)
@@ -199,15 +210,16 @@ fn failed_attempts(cache: const AltSvcCache&, origin: const u8[:]) -> u8 {
 
 // ---- Server-Side Serializer ---------------------------------------------
 
-// Formats standard Alt-Svc header string: e.g. `h3=":443"; ma=86400; persist=1`
+// Formats standard Alt-Svc header string: e.g. `h3="alt.example:443"; ma=86400; persist=1`
 fn format_altsvc_header<B>(
     out:         B&,
     proto:       const u8[:],
     port:        u16,
-    max_age_sec: u32  = 86400,
-    persist:     bool = true,
+    max_age_sec: u32         = 86400,
+    persist:     bool        = true,
+    host:        const u8[:] = "",
 ) -> bool {
-    guard proto.len > 0 else { return false; }
+    guard proto.len > 0 && http_internal::is_valid_altsvc_host(host) else { return false; }
     for b in proto {
         guard core::is_tchar(b) else { return false; }
     }
@@ -220,8 +232,11 @@ fn format_altsvc_header<B>(
     var ma_buf: u8[..16] = [];
     max_age_sec.format_u64_dec(ma_buf);
 
-    guard out.try_append(proto) &&
-          out.try_append("=\":") &&
+    guard out.try_append(proto) && out.try_append("=\"") else { return false; }
+    if host.len > 0 {
+        guard out.try_append(host) else { return false; }
+    }
+    guard out.try_push(':') &&
           out.try_append(port_buf[..]) &&
           out.try_append("\"; ma=") &&
           out.try_append(ma_buf[..]) else {

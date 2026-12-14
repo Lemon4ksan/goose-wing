@@ -188,13 +188,17 @@ fn parse_akamai_pseudo_headers(pseudo_part: const u8[:], out_pseudos: u8[..8]&) 
     return true;
 }
 
-inline fn has_setting_value(settings: const fingerprint::AkamaiSetting[:], id: u16, val: u32) -> bool {
-    for &s in settings {
-        if s.id == id && s.val == val {
-            return true;
+fn validate_akamai_settings_payload(payload: const u8[:]) -> bool {
+    var cur = core::cursor_from(payload);
+    while cur.cursor_len() >= 6 {
+        let s_id, ok_id = cur.read_u16();
+        let s_val, ok_val = cur.read_u32();
+        let setting = fingerprint::AkamaiSetting { id: s_id, val: s_val };
+        guard ok_id && ok_val && is_valid_akamai_wire_setting(setting) else {
+            return false;
         }
     }
-    return false;
+    return cur.cursor_len() == 0;
 }
 
 inline fn has_all_four_pseudo_headers(pseudos: const u8[:]) -> bool {
@@ -223,7 +227,11 @@ fn process_akamai_settings_frame(
     while cur.cursor_len() >= 6 {
         let s_id, ok_id = cur.read_u16();
         let s_val, ok_val = cur.read_u32();
-        guard ok_id && ok_val && fp.settings.try_push(fingerprint::AkamaiSetting { id: s_id, val: s_val }) else {
+        let setting = fingerprint::AkamaiSetting { id: s_id, val: s_val };
+        guard ok_id && ok_val && is_valid_akamai_wire_setting(setting) else {
+            return false;
+        }
+        guard fp.settings.try_push(setting) else {
             return false;
         }
     }
@@ -267,15 +275,22 @@ fn process_akamai_wire_frame(
     found_settings: bool&,
 ) -> bool {
     if hdr.frame_type == rfc::H2_FRAME_SETTINGS && hdr.stream_id == 0 && (hdr.flags & rfc::H2_FLAG_ACK) == 0 {
+        if found_settings {
+            return validate_akamai_settings_payload(payload);
+        }
         found_settings = true;
         return process_akamai_settings_frame(hdr, payload, fp);
     }
-    if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && hdr.stream_id == 0 && hdr.length == 4 {
+    if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && hdr.length == 4 {
         var wu_cur = core::cursor_from(payload);
         let raw_inc, ok_inc = wu_cur.read_u32();
         let inc = raw_inc & rfc::H2_MAX_STREAM_ID;
         guard ok_inc && inc > 0 else { return false; }
-        fp.window_update = inc;
+        if hdr.stream_id == 0 {
+            let next_wu = core::add_sat_u64(fp.window_update, inc);
+            guard next_wu <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
+            fp.window_update = next_wu as u32;
+        }
         return true;
     }
     if hdr.frame_type == rfc::H2_FRAME_PRIORITY && hdr.length == 5 {
@@ -300,11 +315,11 @@ fn step_akamai_wire_frame(
     if err != rfc::H2_ERR_NO_ERROR || http2::validate_frame_header_rules(hdr) != rfc::H2_ERR_NO_ERROR {
         return AkamaiWireStep.Invalid;
     }
+    let frame_total_len = core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, hdr.length);
+    guard cur.cursor_len() >= frame_total_len else { return AkamaiWireStep.Invalid; }
     if hdr.frame_type == rfc::H2_FRAME_HEADERS || hdr.frame_type == rfc::H2_FRAME_DATA {
         return AkamaiWireStep.StopAtRequest;
     }
-    let frame_total_len = core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, hdr.length);
-    guard cur.cursor_len() >= frame_total_len else { return AkamaiWireStep.Invalid; }
 
     let _, _ = cur.read_bytes(rfc::H2_FRAME_HEADER_LEN);
     let payload, ok_pay = cur.read_bytes(hdr.length);

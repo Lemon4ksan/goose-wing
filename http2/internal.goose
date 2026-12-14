@@ -18,14 +18,16 @@ namespace rfc = wing_rfc;
 
 // ---- Connection State & Scheduler Helpers (RFC 9113 / RFC 9218) ----------
 
-const DEFAULT_RESET_BURST:         u64 = 1000;           // nghttp2 v1.57.0 reference (CVE-2023-44487)
-const DEFAULT_RESET_RATE:          u64 = 33;             // Tokens per second
-const MAX_HEADER_BLOCK_SIZE_LIMIT: u32 = 65536;          // Hard 64 KB ceiling for any CONTINUATION / HEADERS block
-const MAX_CONCURRENCY_VIOLATIONS:  u32 = 5;              // Rapid Reset non-cancelling variant defense
-const MAX_HIGH_URGENCY_STREAK:     u32 = 16;             // Max consecutive frames before lower-urgency credit yield
-const H2_TINY_DATA_THRESHOLD:      u32 = 16;             // Unpadded bytes below which non-FIN DATA counts as tiny
-const DEFAULT_TINY_DATA_BURST:     u64 = 2048;           // Burst budget for legitimate streaming / gRPC tiny DATA
-const DEFAULT_TINY_DATA_RATE:      u64 = 512;            // Sustained tiny DATA frames per second before calm close
+const DEFAULT_RESET_BURST:           u64 = 1000;         // nghttp2 v1.57.0 reference (CVE-2023-44487)
+const DEFAULT_RESET_RATE:            u64 = 33;           // Tokens per second
+const MAX_HEADER_BLOCK_SIZE_LIMIT:   u32 = 65536;        // Hard 64 KB ceiling for any CONTINUATION / HEADERS block
+const MAX_CONCURRENCY_VIOLATIONS:    u32 = 5;            // Rapid Reset non-cancelling variant defense
+const MAX_HIGH_URGENCY_STREAK:       u32 = 16;           // Max consecutive frames before lower-urgency credit yield
+const H2_TINY_DATA_THRESHOLD:        u32 = 16;           // Unpadded bytes below which non-FIN DATA counts as tiny
+const DEFAULT_TINY_DATA_BURST:       u64 = 2048;           // Burst budget for legitimate streaming / gRPC tiny DATA
+const DEFAULT_TINY_DATA_RATE:        u64 = 512;            // Sustained tiny DATA frames per second before calm close
+const DEFAULT_PRIORITY_UPDATE_BURST: u64 = 128; // Burst budget for RFC 9218 PRIORITY_UPDATE frames
+const DEFAULT_PRIORITY_UPDATE_RATE:  u64 = 32;  // Sustained PRIORITY_UPDATE frames per second
 
 // Checks if the connection has capacity to store an additional active stream descriptor.
 fn has_free_stream_slot(s: const http2::Connection&) -> bool {
@@ -42,7 +44,13 @@ fn has_free_stream_slot(s: const http2::Connection&) -> bool {
 
 inline fn is_closed_peer_stream_id(s: const http2::Connection&, stream_id: u32) -> bool {
     let _, closed_slot = http2::find_closed_stream_idx(s, stream_id);
-    return closed_slot || ((stream_id & 1) == 1 && stream_id <= s.last_peer_stream_id);
+    if closed_slot {
+        return true;
+    }
+    if s.last_peer_stream_id > 0 && (stream_id & 1) == (s.last_peer_stream_id & 1) {
+        return stream_id <= s.last_peer_stream_id;
+    }
+    return false;
 }
 
 inline fn is_closed_stream_id(s: const http2::Connection&, stream_id: u32) -> bool {
@@ -211,33 +219,83 @@ inline fn calc_headers_hpack_len(hdr: const http2::FrameHeader&) -> u32 {
     return len;
 }
 
+fn handle_reserved_remote_headers(s: http2::Connection&, s_idx: i32, flags: u8) -> u32 {
+    guard s_idx >= 0 && s_idx < s.streams.len else { return rfc::H2_ERR_PROTOCOL_ERROR; }
+    let st .= s.streams[s_idx];
+    st.headers_received = true;
+    if (flags & rfc::H2_FLAG_END_STREAM) != 0 {
+        st.state = http2::StreamState.Closed;
+        http2::release_active_stream_slot(s, s_idx, st.stream_id);
+    } else {
+        st.state = http2::StreamState.HalfClosedLocal;
+    }
+    http2::sync_stream_urgency_node(s, s_idx);
+    return rfc::H2_ERR_NO_ERROR;
+}
+
+fn handle_existing_headers_followup(s: http2::Connection&, s_idx: i32, flags: u8) -> u32 {
+    guard s_idx >= 0 && s_idx < s.streams.len else { return rfc::H2_ERR_PROTOCOL_ERROR; }
+    let st .= s.streams[s_idx];
+    guard !st.trailers_received else { return rfc::H2_ERR_PROTOCOL_ERROR; }
+    // RFC 9113 Section 8.1: Clients accept repeated 1xx and final HEADERS without END_STREAM.
+    if (flags & rfc::H2_FLAG_END_STREAM) == 0 {
+        let is_1xx = !s.is_server && !st.final_headers_received &&
+            st.status_code >= 100 && st.status_code < 200;
+        return if is_1xx { rfc::H2_ERR_NO_ERROR } else { rfc::H2_ERR_PROTOCOL_ERROR };
+    }
+    let dec_len = st.declared_content_length;
+    if dec_len >= 0 && dec_len != st.received_data_bytes {
+        return rfc::H2_ERR_PROTOCOL_ERROR;
+    }
+    st.trailers_received = true;
+    apply_stream_end_remote(s, s_idx);
+    return rfc::H2_ERR_NO_ERROR;
+}
+
 fn handle_existing_stream_headers(s: http2::Connection&, s_idx: i32, flags: u8) -> u32 {
     guard s_idx >= 0 && s_idx < s.streams.len else { return rfc::H2_ERR_PROTOCOL_ERROR; }
     let st .= s.streams[s_idx];
-    if st.state == http2::StreamState.HalfClosedRemote ||
-       st.state == http2::StreamState.Closed {
+    if st.state == http2::StreamState.Idle {
+        return rfc::H2_ERR_PROTOCOL_ERROR;
+    }
+    if st.state == http2::StreamState.HalfClosedRemote || st.state == http2::StreamState.Closed {
         return rfc::H2_ERR_STREAM_CLOSED;
     }
-    if st.headers_received {
-        if st.trailers_received {
-            return rfc::H2_ERR_PROTOCOL_ERROR;
-        }
-        // RFC 9113 Section 8.1: A HEADERS frame for trailers MUST carry END_STREAM
-        if (flags & rfc::H2_FLAG_END_STREAM) == 0 {
-            return rfc::H2_ERR_PROTOCOL_ERROR;
-        }
-        let dec_len = st.declared_content_length;
-        if dec_len >= 0 && dec_len != st.received_data_bytes {
-            return rfc::H2_ERR_PROTOCOL_ERROR;
-        }
-        st.trailers_received = true;
-        apply_stream_end_remote(s, s_idx);
-    } else {
+    if st.state == http2::StreamState.ReservedRemote {
+        return handle_reserved_remote_headers(s, s_idx, flags);
+    }
+    if !st.headers_received {
         st.headers_received = true;
         if (flags & rfc::H2_FLAG_END_STREAM) != 0 {
             apply_stream_end_remote(s, s_idx);
         }
+        return rfc::H2_ERR_NO_ERROR;
     }
+    return handle_existing_headers_followup(s, s_idx, flags);
+}
+
+fn open_incoming_peer_headers_stream(s: http2::Connection&, hdr: const http2::FrameHeader&) -> u32 {
+    if hdr.stream_id <= s.last_peer_stream_id {
+        return rfc::H2_ERR_STREAM_CLOSED;
+    }
+    // RFC 9113 Section 6.8 & Go #82365:
+    // After receiving or sending final GOAWAY, any new stream with ID > goaway_last_stream_id must be refused
+    if (s.goaway_received || s.goaway_sent) && hdr.stream_id > s.goaway_last_stream_id {
+        return rfc::H2_ERR_REFUSED_STREAM;
+    }
+    if s.active_stream_count >= s.max_concurrent_streams {
+        s.concurrency_violations++;
+        if s.concurrency_violations > MAX_CONCURRENCY_VIOLATIONS {
+            return rfc::H2_ERR_ENHANCE_YOUR_CALM;
+        }
+        return rfc::H2_ERR_REFUSED_STREAM;
+    }
+    guard has_free_stream_slot(s) else { return rfc::H2_ERR_REFUSED_STREAM; }
+    guard http2::try_open_stream(s, hdr.stream_id, (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0) else {
+        return rfc::H2_ERR_REFUSED_STREAM;
+    }
+    s.last_peer_stream_id = hdr.stream_id;
+    s.concurrency_violations = 0;
     return rfc::H2_ERR_NO_ERROR;
 }
 
@@ -257,41 +315,17 @@ fn handle_h2_headers_frame_header(s: http2::Connection&, hdr: const http2::Frame
         return rfc::H2_ERR_ENHANCE_YOUR_CALM;
     }
 
-    if (hdr.stream_id & 1) == 0 {
+    let s_idx, found = http2::find_stream_idx(s, hdr.stream_id);
+    guard (hdr.stream_id & 1) == 1 || (!s.is_server && found) else {
         return rfc::H2_ERR_PROTOCOL_ERROR;
     }
 
-    let s_idx, found = http2::find_stream_idx(s, hdr.stream_id);
-    if !found {
-        if hdr.stream_id <= s.last_peer_stream_id {
-            return rfc::H2_ERR_STREAM_CLOSED;
-        }
-
-        // RFC 9113 Section 6.8 & Go #82365:
-        // After receiving or sending final GOAWAY, any new stream with ID > goaway_last_stream_id must be refused
-        if (s.goaway_received || s.goaway_sent) && hdr.stream_id > s.goaway_last_stream_id {
-            return rfc::H2_ERR_REFUSED_STREAM;
-        }
-
-        if s.active_stream_count >= s.max_concurrent_streams {
-            s.concurrency_violations++;
-            if s.concurrency_violations > MAX_CONCURRENCY_VIOLATIONS {
-                return rfc::H2_ERR_ENHANCE_YOUR_CALM;
-            }
-            return rfc::H2_ERR_REFUSED_STREAM;
-        }
-
-        guard has_free_stream_slot(s) else {
-            return rfc::H2_ERR_REFUSED_STREAM;
-        }
-
-        s.last_peer_stream_id = hdr.stream_id;
-        s.concurrency_violations = 0;
-        http2::open_stream(s, hdr.stream_id, (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0);
+    let stream_err = if !found {
+        open_incoming_peer_headers_stream(s, hdr)
     } else {
-        let err = handle_existing_stream_headers(s, s_idx, hdr.flags);
-        guard err == rfc::H2_ERR_NO_ERROR else { return err; }
-    }
+        handle_existing_stream_headers(s, s_idx, hdr.flags)
+    };
+    guard stream_err == rfc::H2_ERR_NO_ERROR else { return stream_err; }
 
     if (hdr.flags & rfc::H2_FLAG_END_HEADERS) == 0 {
         s.continuation_stream_id = hdr.stream_id;

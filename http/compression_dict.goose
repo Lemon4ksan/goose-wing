@@ -29,7 +29,7 @@ namespace rfc = wing_rfc;
 // RFC 9842 Section 5 (DCZ): 8-byte magic [0x5E, 0x2A, 0x4D, 0x18, 0x20, 0x00, 0x00, 0x00] + 32-byte SHA-256 (40 bytes).
 
 struct DictionaryParams {
-    match_pattern: u8[..128]      = [],
+    match_pattern: u8[..256]      = [],
     match_dest:    u8[..64][..16] = [],
     id:            u8[..64]       = [],
     ttl_sec:       u32            = 86400,
@@ -39,18 +39,18 @@ struct DictionaryParams {
 
 struct DictionaryEntry {
     origin:        u8[..128]      = [],
-    match_pattern: u8[..128]      = [],
+    match_pattern: u8[..256]      = [],
     match_dest:    u8[..64][..16] = [],
     id:            u8[..64]       = [],
     sha256_hash: u8[32] = [
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ],
-    sha256_base64:   u8[..64]   = [], // RFC 8941 Structured Field Byte Sequence: `:<base64>:`
-    content:         u8[..2048] = [],
-    inserted_at_sec: i64        = 0,
-    ttl_sec:         u32        = 86400,
-    valid:           bool       = false,
+    sha256_base64:   u8[..64]    = [], // RFC 8941 Structured Field Byte Sequence: `:<base64>:`
+    content:         u8[..65536] = [],
+    inserted_at_sec: i64         = 0,
+    ttl_sec:         u32         = 86400,
+    valid:           bool        = false,
 }
 
 struct DictionaryCache {
@@ -59,16 +59,64 @@ struct DictionaryCache {
 
 // ---- URL Pattern Matching (draft Section 2.1) ---------------------------
 
-// Matches path against pattern (e.g. `/assets/*` or `/api/*`) per RFC 9842 Section 2.1.1
-fn url_path_matches_pattern(path: const u8[:], pattern: const u8[:]) -> bool {
-    guard pattern.len > 0 else { return false; }
-    guard pattern[0] == '/' else { return false; }
-
-    if pattern[pattern.len - 1] == '*' {
-        let prefix = pattern[..^1];
-        return starts_with(path, prefix);
+fn match_urlpattern_segments(path: const u8[:], pattern: const u8[:]) -> bool {
+    var pi: i64 = 0;
+    var xi: i64 = 0;
+    while pi < pattern.len {
+        let ch = pattern[pi];
+        if ch == '*' {
+            if pi + 1 == pattern.len {
+                return true;
+            }
+            var next_slash = pi + 1;
+            while next_slash < pattern.len && pattern[next_slash] != '/' {
+                next_slash += 1;
+            }
+            let seg_tail = pattern[pi + 1..next_slash];
+            var x_slash = xi;
+            while x_slash < path.len && path[x_slash] != '/' {
+                x_slash += 1;
+            }
+            if seg_tail.len > 0 {
+                let path_seg = path[xi..x_slash];
+                guard path_seg.len >= seg_tail.len && ends_with(path_seg, seg_tail) else { return false; }
+            }
+            xi = x_slash;
+            pi = next_slash;
+            continue;
+        }
+        if ch == ':' && (pi == 0 || pattern[pi - 1] == '/') {
+            var p_end = pi + 1;
+            while p_end < pattern.len && pattern[p_end] != '/' {
+                p_end += 1;
+            }
+            guard p_end > pi + 1 else { return false; }
+            var x_end = xi;
+            while x_end < path.len && path[x_end] != '/' {
+                x_end += 1;
+            }
+            guard x_end > xi else { return false; }
+            pi = p_end;
+            xi = x_end;
+            continue;
+        }
+        if ch == '\\' && pi + 1 < pattern.len {
+            pi += 1;
+        }
+        guard xi < path.len && path[xi] == pattern[pi] else { return false; }
+        pi += 1;
+        xi += 1;
     }
-    return path == pattern;
+    return xi == path.len;
+}
+
+// Matches path against URLPattern (wildcards `*`, `:param` segments, exact paths) per RFC 9842 Section 2.1.1.
+//
+// Example:
+//   path = "/users/42/profile", pattern = "/users/:id/profile" -> true
+fn url_path_matches_pattern(path: const u8[:], pattern: const u8[:]) -> bool {
+    guard pattern.len > 0 && pattern[0] == '/' && path.len > 0 && path[0] == '/' else { return false; }
+    return match_urlpattern_segments(path, pattern);
 }
 
 // ---- Header Parsers & Serializers ---------------------------------------
@@ -334,7 +382,7 @@ fn upsert_dict_cache_slot(
     return true;
 }
 
-// Inserts a new dictionary into the cache
+// Inserts a new dictionary into the cache (up to 64 KiB body, optional `match-dest` constraints).
 fn dictionary_cache_insert(
     cache:         DictionaryCache&,
     origin:        const u8[:],
@@ -343,9 +391,10 @@ fn dictionary_cache_insert(
     body:          const u8[:],
     ttl_sec:       u32,
     now_sec:       i64,
+    match_dest:    const u8[..64][..16] = [],
 ) -> bool {
-    guard origin.len > 0 && origin.len <= 128 && match_pattern.len > 0 && match_pattern.len <= 128 &&
-          id_str.len <= 64 && body.len > 0 && body.len <= 2048 else {
+    guard origin.len > 0 && origin.len <= 128 && match_pattern.len > 0 && match_pattern.len <= 256 &&
+          id_str.len <= 64 && body.len > 0 && body.len <= 65536 else {
         return false;
     }
 
@@ -353,9 +402,8 @@ fn dictionary_cache_insert(
     var b64_hash: u8[..64] = [];
     guard format_available_dictionary_header(b64_hash, hash) else { return false; }
 
-    var empty_dest: u8[..64][..16] = [];
     return upsert_dict_cache_slot(
-        cache, origin, match_pattern, empty_dest, id_str, body, hash, b64_hash[..], ttl_sec, now_sec,
+        cache, origin, match_pattern, match_dest, id_str, body, hash, b64_hash[..], ttl_sec, now_sec,
     );
 }
 
@@ -368,19 +416,10 @@ fn dictionary_cache_insert_params(
     now_sec:          i64,
     fallback_pattern: const u8[:] = "",
 ) -> bool {
+    guard params.valid else { return false; }
     let eff_pattern = if params.match_pattern.len > 0 { params.match_pattern[..] } else { fallback_pattern };
-    guard origin.len > 0 && origin.len <= 128 && eff_pattern.len > 0 && eff_pattern.len <= 128 &&
-          params.id.len <= 64 && body.len > 0 && body.len <= 2048 else {
-        return false;
-    }
-
-    let hash = core::sha256(body);
-    var b64_hash: u8[..64] = [];
-    guard format_available_dictionary_header(b64_hash, hash) else { return false; }
-
-    return upsert_dict_cache_slot(
-        cache, origin, eff_pattern, params.match_dest, params.id[..], body, hash, b64_hash[..], params.ttl_sec,
-        now_sec,
+    return dictionary_cache_insert(
+        cache, origin, eff_pattern, params.id[..], body, params.ttl_sec, now_sec, params.match_dest,
     );
 }
 
@@ -389,12 +428,13 @@ fn find_best_matching_dict_idx(
     origin_buf: const u8[:],
     curr_path:  const u8[:],
     now_sec:    i64,
+    dest:       const u8[:] = "",
 ) -> i64 {
     var best_idx:  i64 = -1;
     var best_len:  i64 = -1;
     var best_time: i64 = -1;
     for &entry, idx in dict_cache.entries {
-        if http_internal::dict_entry_matches_request(entry, origin_buf, curr_path, now_sec) {
+        if http_internal::dict_entry_matches_request(entry, origin_buf, curr_path, now_sec, dest) {
             let pat_len = entry.match_pattern.len;
             if pat_len > best_len || (pat_len == best_len && entry.inserted_at_sec >= best_time) {
                 best_idx = idx;
@@ -406,15 +446,16 @@ fn find_best_matching_dict_idx(
     return best_idx;
 }
 
-// Queries dictionary cache for a matching entry for outgoing request.
+// Queries dictionary cache for a matching entry for outgoing request (enforcing `match-dest` when set).
 fn dictionary_lookup_for_request(
     cache:    const DictionaryCache&,
     origin:   const u8[:],
     url_path: const u8[:],
     now_sec:  i64,
+    dest:     const u8[:] = "",
 ) -> u8[..64], bool {
     var out_hash: u8[..64] = [];
-    let best_idx = find_best_matching_dict_idx(cache, origin, url_path, now_sec);
+    let best_idx = find_best_matching_dict_idx(cache, origin, url_path, now_sec, dest);
     for &entry, i in cache.entries {
         if i == best_idx {
             let ok = out_hash.try_set(entry.sha256_base64[..]);
@@ -463,9 +504,9 @@ fn decompress_dcz_payload<B>(
         if !ok_z { out_buf.clear(); }
         return ok_z;
     }
-    var decompressed: u8[..16384] = [];
+    var decompressed: u8[>..] = [];
     let ok_z, _ = core::zstd_decompress_with_dict(
-        compressed_payload, dictionary_content, decompressed, min(eff_limit, 16384),
+        compressed_payload, dictionary_content, decompressed, eff_limit,
     );
     guard ok_z else { return false; }
     return out_buf.try_append(decompressed[..]);
@@ -488,7 +529,7 @@ fn encode_dcz_response<B>(
     raw_content:        const u8[:],
     dictionary_content: const u8[:] = "",
 ) -> bool {
-    var compressed_zstd: u8[..16384] = [];
+    var compressed_zstd: u8[>..] = [];
     guard compress_dcz_payload(raw_content, dictionary_content, compressed_zstd, 3) else { return false; }
     return encode_dcz_frame(out, dict_hash, compressed_zstd[..]);
 }
@@ -506,9 +547,9 @@ fn decompress_dcb_payload<B>(
         if !ok_b { out_buf.clear(); }
         return ok_b;
     }
-    var decompressed: u8[..16384] = [];
+    var decompressed: u8[>..] = [];
     let ok_b, _ = core::brotli_decompress_with_dict(
-        compressed_payload, dictionary_content, decompressed, min(eff_limit, 16384),
+        compressed_payload, dictionary_content, decompressed, eff_limit,
     );
     guard ok_b else { return false; }
     return out_buf.try_append(decompressed[..]);
@@ -521,7 +562,7 @@ fn encode_dcb_response<B>(
     raw_content:        const u8[:],
     dictionary_content: const u8[:] = "",
 ) -> bool {
-    var compressed_brotli: u8[..16384] = [];
+    var compressed_brotli: u8[>..] = [];
     let level: i32 = if dictionary_content.len > 0 { 1 } else { 0 };
     guard http_internal::compress_dcb_payload(
         raw_content, dictionary_content, compressed_brotli, level,
@@ -541,7 +582,7 @@ fn set_use_as_dictionary_response(
     id_str:        const u8[:] = "",
     ttl_sec:       u32         = 86400,
 ) {
-    guard match_pattern.len > 0 && match_pattern.len <= 128 && id_str.len <= 64 else { return; }
+    guard match_pattern.len > 0 && match_pattern.len <= 256 && id_str.len <= 64 else { return; }
     guard http_internal::is_valid_sf_string_value(match_pattern) &&
         http_internal::is_valid_sf_string_value(id_str) else {
         return;
@@ -588,10 +629,10 @@ fn apply_negotiated_dictionary_response(
     dictionary_content: const u8[:] = "",
 ) -> bool {
     let enc, ok = http_internal::negotiate_compression_dictionary(req, dict_hash, expected_id);
-    guard ok && raw_content.len <= 16300 else { return false; }
+    guard ok else { return false; }
     guard enc == rfc::ENCODING_DCZ || enc == rfc::ENCODING_DCB else { return false; }
 
-    var encoded_body: u8[..16420] = [];
+    var encoded_body: u8[>..] = [];
     let enc_ok = if enc == rfc::ENCODING_DCZ {
         encode_dcz_response(encoded_body, dict_hash, raw_content, dictionary_content)
     } else {

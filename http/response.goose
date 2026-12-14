@@ -183,6 +183,13 @@ fn set_header(res: Response&, name: const u8[:], value: const u8[:]) {
     }
 }
 
+// Validates and sets a header on `res`, returning `false` on invalid header bytes or capacity overflow.
+fn try_set_header(res: Response&, name: const u8[:], value: const u8[:]) -> bool {
+    guard try_set_header(res.headers, name, value, false) else { return false; }
+    update_response_presence(res, name);
+    return true;
+}
+
 fn remove_header(res: Response&, name: const u8[:]) -> bool {
     let removed = remove_header(res.headers, name);
     if removed {

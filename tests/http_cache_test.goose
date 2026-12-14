@@ -1994,12 +1994,12 @@ fn test_w3c_tracestate(t: lit::T&) {
 fn test_f008_cache_engine_oversized_response(t: lit::T&) {
     t.run("on_response does not cache body exceeding CachedEntry body capacity") { sub =>
         var cache = http::Cache { .. };
-        cache.options.max_entry_size = 8192; // Configured higher than CachedEntry.body.cap (4096)
+        cache.options.max_entry_size = 70000; // Configured higher than CachedEntry.body.cap (65536)
 
         var req = http::new_request("GET", "https://example.com/large-image");
         var res = http::Response { status_code: 200, .. };
         http::set_header(res, "Cache-Control", "public, max-age=3600");
-        for i in 5000 {
+        for i in 66000 {
             res.body.push('x');
         }
 
@@ -2007,7 +2007,7 @@ fn test_f008_cache_engine_oversized_response(t: lit::T&) {
         let dec = http::on_response(cache, req, res, ts, -1);
         sub.assert_true(
             dec.kind == http::ResponseDecisionKind.PassThrough,
-            "Response with body > 4096B MUST pass through without aborting on CachedEntry.body append",
+            "Response with body > 65536B MUST pass through without aborting on CachedEntry.body append",
         );
     };
 }

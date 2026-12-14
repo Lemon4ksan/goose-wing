@@ -28,6 +28,9 @@ namespace rfc = wing_rfc;
 
 // ---- cache options ---------------------------------------------------------
 
+// Default per-entry body storage cap (64 KiB) and static cache entry count.
+const DEFAULT_CACHE_MAX_BODY_BYTES: i64 = 65536;
+
 // Configuration options governing cache storage limits, heuristics, and sharing mode.
 struct CacheOptions {
     shared:                bool     = false,
@@ -36,7 +39,7 @@ struct CacheOptions {
     heuristic_fraction:    i64      = 10,
     immutable_min_ttl_sec: i64      = 31536000,
     ignore_cargo_cult:     bool     = true,
-    max_entry_size:        i64      = 4096,
+    max_entry_size:        i64      = DEFAULT_CACHE_MAX_BODY_BYTES,
     target_name:           u8[..48] = [],
 }
 
@@ -56,7 +59,7 @@ struct CachedEntry {
     timestamps:        CacheTimestamps = CacheTimestamps { .. },
     vary:              VarySnapshot    = VarySnapshot { .. },
     nvs:               NoVarySearch    = NoVarySearch { .. },
-    body:              u8[..4096]      = [],
+    body:              u8[..65536]     = [],
     head_only:         bool            = false,
     security_zeroed:   bool            = false,
     is_valid:          bool            = false,
@@ -235,16 +238,16 @@ fn release_with_status(writers: CacheWriters&, hash: u64, status: CacheLockStatu
 
 // HTTP cache coordinator with intrusive O(1) LRU list.
 struct Cache {
-    options:             CacheOptions     = CacheOptions { .. },
-    entries:             CachedEntry[..4] = [],
-    writers:             CacheWriters     = CacheWriters { .. },
-    lru_head:            i32              = -1,
-    lru_tail:            i32              = -1,
-    total_hits:          i64              = 0,
-    total_misses:        i64              = 0,
-    total_revalidations: i64              = 0,
-    total_stores:        i64              = 0,
-    total_invalidations: i64              = 0,
+    options:             CacheOptions      = CacheOptions { .. },
+    entries:             CachedEntry[..16] = [],
+    writers:             CacheWriters      = CacheWriters { .. },
+    lru_head:            i32               = -1,
+    lru_tail:            i32               = -1,
+    total_hits:          i64               = 0,
+    total_misses:        i64               = 0,
+    total_revalidations: i64               = 0,
+    total_stores:        i64               = 0,
+    total_invalidations: i64               = 0,
 }
 
 // Checks whether target_url (which may be relative) shares origin with base_url (RFC 9111 §4.4).
@@ -315,6 +318,7 @@ fn lookup(
         return dec;
     }
 
+    let now_ms = http_internal::resolve_cache_now_ms(cur_now_sec, cur_mono_ns);
     let req_hash = http_internal::hash_fnv1a(canon_url);
     let matched_idx = http_internal::find_matching_entry(cache.entries[..], canon_url, req_hash, req.headers, is_get);
 
@@ -325,8 +329,7 @@ fn lookup(
             dec.status_code = rfc::STATUS_GATEWAY_TIMEOUT;
             return dec;
         }
-        let _, _ = cache.writers.start_writer_or_join(canon_url);
-        let _ = cache.writers.acquire(req_hash);
+        let _ = http_internal::acquire_lookup_writer(cache.writers, canon_url, req_hash, now_ms, false);
         dec.kind = LookupResultKind.Miss;
         return dec;
     }
@@ -351,15 +354,14 @@ fn lookup(
     );
     if eval_dec.kind == LookupResultKind.Hit {
         if eval_dec.revalidate_in_background {
-            let _, is_leader = cache.writers.start_writer_or_join(canon_url);
-            let got_lock = is_leader && cache.writers.acquire(req_hash);
-            eval_dec.revalidate_in_background = got_lock;
+            eval_dec.revalidate_in_background = http_internal::acquire_lookup_writer(
+                cache.writers, canon_url, req_hash, now_ms, true,
+            );
         }
         cache.total_hits = core::add_sat_i64(cache.total_hits, 1);
     } else if eval_dec.kind == LookupResultKind.Revalidate {
         cache.total_revalidations = core::add_sat_i64(cache.total_revalidations, 1);
-        let _, _ = cache.writers.start_writer_or_join(canon_url);
-        let _ = cache.writers.acquire(req_hash);
+        let _ = http_internal::acquire_lookup_writer(cache.writers, canon_url, req_hash, now_ms, false);
     } else {
         cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
     }
@@ -387,56 +389,22 @@ fn freshen_cached_entry_304(
 
     var entry = &cache.entries[revalidate_entry_idx];
     let hint_url = if expected_url.len > 0 { expected_url } else { resp.effective_url[..] };
-    guard http_internal::matches_revalidated_entry(entry, req_headers, hint_url, method) else {
-        dec.kind = ResponseDecisionKind.PassThrough;
-        dec.response = copy(resp);
-        return dec;
-    }
-    let resp_304_headers = http_internal::response_headers_to_map(resp);
-    entry.headers.merge_cached_headers_304(resp_304_headers);
-
-    http_internal::apply_304_timestamps(entry.timestamps, ts);
-    entry.cc = parse_targeted_cache_control_headers(
-        entry.headers,
-        http_internal::resolve_target_cache_name(cache.options),
-        CacheControlParseOptions { is_request: false, ignore_cargo_cult: cache.options.ignore_cargo_cult },
-    );
-    let merged_hdrs = copy(entry.headers);
-    var check_resp = Response { .. };
-    check_resp.status_code = entry.status_code;
-    check_resp.headers = copy(merged_hdrs);
-    let vary_ok = http_internal::refresh_entry_vary_and_nvs(entry, merged_hdrs, req_headers);
-    sanitize_for_storage(merged_hdrs, entry.headers, cache.options.shared, entry.cc);
-    let shared_ok = http_internal::is_shared_cache_permitted(cache.options, req_headers, check_resp, entry.cc);
-    let evicted_by_cc = entry.cc.is_no_store() || !shared_ok ||
-        (cache.options.shared && entry.cc.is_private() && !cache.options.cache_private &&
-         (entry.cc.private_fields.len == 0 || entry.cc.private_overflow));
-    if !vary_ok || evicted_by_cc {
-        entry.is_valid = false;
-        entry.security_zeroed = true;
-        http_internal::lru_detach(cache, revalidate_entry_idx as i32);
-    }
-
-    http_internal::populate_entry_validators(entry);
-    if entry.is_valid {
-        http_internal::lru_touch(cache, revalidate_entry_idx);
-    }
-    guard http_internal::entry_to_response(entry, ts.response_sec, dec.response) else {
+    var should_detach = false;
+    var out_resp = Response { .. };
+    guard http_internal::freshen_304_entry_common(
+        entry, cache.options, resp, ts, req_headers, hint_url, method, should_detach, out_resp,
+    ) else {
         dec.kind = ResponseDecisionKind.PassThrough;
         dec.entry_idx = -1;
         dec.response = copy(resp);
         return dec;
     }
-    if method.eq_ascii_fold("HEAD") {
-        dec.response.body.clear();
+    if should_detach {
+        http_internal::lru_detach(cache, revalidate_entry_idx as i32);
+    } else if entry.is_valid {
+        http_internal::lru_touch(cache, revalidate_entry_idx);
     }
-    var cs_304 = CacheStatusEntry {
-        hit:        true,
-        fwd_status: 304,
-        ..
-    };
-    let _ = cs_304.fwd.try_set("uri-miss");
-    http_internal::attach_cache_status_header(cache.options, cs_304, dec.response);
+    dec.response = copy(out_resp);
     dec.kind = ResponseDecisionKind.FreshenAndReturn;
     dec.entry_idx = revalidate_entry_idx;
     return dec;
@@ -481,7 +449,9 @@ fn on_response(
         return dec;
     }
 
-    if http_internal::try_serve_stale_on_gateway_error(cache, req, resp, ts, revalidate_entry_idx, dec) {
+    if http_internal::try_serve_stale_on_gateway_error(
+        cache.entries[..], cache.options, req, resp, ts, revalidate_entry_idx, dec,
+    ) {
         writer_stored = true;
         return dec;
     }
@@ -578,42 +548,65 @@ fn check_invalidation(cache: Cache&, req: const Request&, resp: const Response&)
 
 // Dynamically sized HTTP cache engine on Goose's data stack for CDN and edge deployments.
 root struct ScalableCache {
-    options:      CacheOptions     = CacheOptions { .. },
-    entries:      CachedEntry[>..] = [],
-    max_entries:  i64              = 64,
-    max_body_cap: i64              = 4096,
-    lru_head:     i32              = -1,
-    lru_tail:     i32              = -1,
+    options:             CacheOptions     = CacheOptions { .. },
+    writers:             CacheWriters     = CacheWriters { .. },
+    max_entries:         i64              = 64,
+    max_body_cap:        i64              = DEFAULT_CACHE_MAX_BODY_BYTES,
+    lru_head:            i32              = -1,
+    lru_tail:            i32              = -1,
+    total_hits:          i64              = 0,
+    total_misses:        i64              = 0,
+    total_revalidations: i64              = 0,
+    total_stores:        i64              = 0,
+    total_invalidations: i64              = 0,
+    entries:             CachedEntry[>..] = [],
 }
 
 // Initializes a `ScalableHttpCache` with dynamic entry capacity and body cap.
-fn init_scalable_cache(cache: ScalableCache&, max_entries: i64, max_body_cap: i64 = 4096) {
+fn init_scalable_cache(
+    cache:        ScalableCache&,
+    max_entries:  i64,
+    max_body_cap: i64 = DEFAULT_CACHE_MAX_BODY_BYTES,
+) {
     let eff_max = if max_entries > 0 { max_entries } else { 64 };
-    let eff_body = if max_body_cap > 0 { min(max_body_cap, 4096) } else { 4096 };
+    let eff_body = if max_body_cap > 0 {
+        min(max_body_cap, DEFAULT_CACHE_MAX_BODY_BYTES)
+    } else {
+        DEFAULT_CACHE_MAX_BODY_BYTES
+    };
     cache.max_entries = eff_max;
     cache.max_body_cap = eff_body;
     cache.options.max_entry_size = eff_body;
     cache.entries.clear();
+    cache.writers = CacheWriters { .. };
     cache.lru_head = -1;
     cache.lru_tail = -1;
+    cache.total_hits = 0;
+    cache.total_misses = 0;
+    cache.total_revalidations = 0;
+    cache.total_stores = 0;
+    cache.total_invalidations = 0;
 }
 
 // Performs RFC 9111 cache lookup on `ScalableHttpCache` (compatible with `stage_client_cache_lookup<Cache>`).
 fn lookup(
-    cache:   ScalableCache&,
-    req:     const Request&,
-    now_sec: i64,
+    cache:       ScalableCache&,
+    req:         const Request&,
+    now_sec:     i64,
+    cur_mono_ns: u64 = 0,
 ) -> LookupDecision {
     var dec = LookupDecision { .. };
     let is_get = req.method[..].eq_ascii_fold("GET");
     let is_head = req.method[..].eq_ascii_fold("HEAD");
     guard (is_get || is_head) && !http_internal::is_fat_get_or_head_request(req) else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
         dec.kind = LookupResultKind.Miss;
         return dec;
     }
 
     var canon_buf: u8[..2048] = [];
     guard http_internal::canonicalize_cache_key_for_request(cache.options, req, canon_buf) else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
         dec.kind = LookupResultKind.Miss;
         return dec;
     }
@@ -624,32 +617,55 @@ fn lookup(
         CacheControlParseOptions { is_request: true, ignore_cargo_cult: cache.options.ignore_cargo_cult },
     );
     if req_cc.is_no_store() {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
         dec.kind = LookupResultKind.Miss;
         return dec;
     }
 
+    let now_ms = http_internal::resolve_cache_now_ms(now_sec, cur_mono_ns);
     let req_hash = http_internal::hash_fnv1a(canon_url);
     let matched_idx = http_internal::find_matching_entry(cache.entries[..], canon_url, req_hash, req.headers, is_get);
     if matched_idx < 0 {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
         if req_cc.is_only_if_cached() {
             dec.kind = LookupResultKind.Fail504;
             dec.status_code = rfc::STATUS_GATEWAY_TIMEOUT;
+            return dec;
         }
+        let _ = http_internal::acquire_lookup_writer(cache.writers, canon_url, req_hash, now_ms, false);
+        dec.kind = LookupResultKind.Miss;
         return dec;
     }
 
     http_internal::touch_scalable_lru(cache, matched_idx as i32);
-    guard matched_idx >= 0 && matched_idx < cache.entries.len else { return dec; }
+    guard matched_idx >= 0 && matched_idx < cache.entries.len else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+        return dec;
+    }
     let matched_entry .= cache.entries[matched_idx];
-    return http_internal::evaluate_matched_cache_entry(
+    var eval_dec = http_internal::evaluate_matched_cache_entry(
         matched_entry,
         cache.options,
         req,
         req_cc,
         matched_idx,
         now_sec,
-        0,
+        cur_mono_ns,
     );
+    if eval_dec.kind == LookupResultKind.Hit {
+        if eval_dec.revalidate_in_background {
+            eval_dec.revalidate_in_background = http_internal::acquire_lookup_writer(
+                cache.writers, canon_url, req_hash, now_ms, true,
+            );
+        }
+        cache.total_hits = core::add_sat_i64(cache.total_hits, 1);
+    } else if eval_dec.kind == LookupResultKind.Revalidate {
+        cache.total_revalidations = core::add_sat_i64(cache.total_revalidations, 1);
+        let _ = http_internal::acquire_lookup_writer(cache.writers, canon_url, req_hash, now_ms, false);
+    } else {
+        cache.total_misses = core::add_sat_i64(cache.total_misses, 1);
+    }
+    return eval_dec;
 }
 
 // Stores a cacheable HTTP response in `ScalableHttpCache` with O(1) LRU eviction at `max_entries`.
@@ -659,55 +675,16 @@ fn store_response(
     resp:    const Response&,
     now_sec: i64,
 ) -> bool {
-    let is_get = req.method[..].eq_ascii_fold("GET");
-    let is_head = req.method[..].eq_ascii_fold("HEAD");
-    guard (is_get || is_head) && !http_internal::is_fat_get_or_head_request(req) else { return false; }
-    guard resp.body.len <= cache.max_body_cap else { return false; }
-    guard req.method.len <= 16 else { return false; }
-
     var canon_buf: u8[..2048] = [];
     guard http_internal::canonicalize_cache_key_for_request(cache.options, req, canon_buf) else { return false; }
-    let canon_url = canon_buf[..];
-
-    let req_cc = parse_cache_control_headers(
-        req.headers,
-        CacheControlParseOptions { is_request: true, ignore_cargo_cult: cache.options.ignore_cargo_cult },
-    );
-    let resp_headers = http_internal::response_headers_to_map(resp);
-    let resp_cc = parse_targeted_cache_control_headers(
-        resp_headers,
-        http_internal::resolve_target_cache_name(cache.options),
-        CacheControlParseOptions { is_request: false, ignore_cargo_cult: cache.options.ignore_cargo_cult },
-    );
-    guard http_internal::is_response_cacheable(cache.options, req_cc, req.headers, resp, resp_cc) else {
-        return false;
-    }
-
     let ts = CacheTimestamps {
         request_sec:  now_sec,
         response_sec: now_sec,
         now_sec:      now_sec,
         ..
     };
-    var entry = CachedEntry {
-        url_hash:        http_internal::hash_fnv1a(canon_url),
-        status_code:     resp.status_code,
-        cc:              resp_cc,
-        timestamps:      ts,
-        head_only:       is_head,
-        security_zeroed: false,
-        is_valid:        true,
-        ..
-    };
-    guard http_internal::refresh_entry_vary_and_nvs(entry, resp_headers, req.headers) else { return false; }
-    resp_headers.sanitize_for_storage(entry.headers, cache.options.shared, resp_cc);
-    http_internal::populate_entry_validators(entry);
-    guard entry.url.try_set(canon_url) &&
-          entry.method.try_set(req.method[..]) &&
-          entry.body.try_set(resp.body[..]) else {
-        return false;
-    }
-    return http_internal::upsert_scalable_cache_entry(cache, entry, req.headers);
+    var dec = ResponseDecision { response: copy(resp), .. };
+    return http_internal::store_scalable_response_with_ts(cache, req, canon_buf[..], resp, ts, dec);
 }
 
 // Coordinates post-network response caching on `ScalableHttpCache` (compatible with `stage_client_cache_store<Cache>`).
@@ -722,18 +699,37 @@ fn on_response(
     if cache.max_entries <= 0 || cache.max_body_cap <= 0 {
         init_scalable_cache(cache, cache.max_entries, cache.max_body_cap);
     }
+    var canon_buf: u8[..2048] = [];
+    let has_canon = http_internal::canonicalize_cache_url(req.url[..], canon_buf);
+    let writer_url = if has_canon { canon_buf[..] } else { req.url[..] };
+    var writer_stored = false;
+    defer http_internal::finalize_inflight_cache_writer(
+        cache.writers,
+        req.method[..],
+        writer_url,
+        writer_stored,
+        resp.status_code,
+    );
+
     if http_internal::is_unsafe_cache_method(req.method[..]) && resp.status_code >= 200 && resp.status_code < 400 {
-        http_internal::invalidate_scalable_on_unsafe(cache, req, resp);
+        cache.total_invalidations += http_internal::invalidate_scalable_on_unsafe(cache, req, resp);
         dec.kind = ResponseDecisionKind.PassThrough;
         return dec;
     }
     if resp.status_code == 304 {
-        let _ = http_internal::freshen_scalable_304_entry(cache, req, resp, ts, revalidate_entry_idx, dec);
+        writer_stored = http_internal::freshen_scalable_304_entry(cache, req, resp, ts, revalidate_entry_idx, dec);
         return dec;
     }
-    if cache.store_response(req, resp, ts.response_sec) {
-        dec.kind = ResponseDecisionKind.StoreAndReturn;
-        dec.entry_idx = cache.lru_head;
+    if http_internal::try_serve_stale_on_gateway_error(
+        cache.entries[..], cache.options, req, resp, ts, revalidate_entry_idx, dec,
+    ) {
+        writer_stored = true;
+        return dec;
     }
+    guard has_canon else {
+        dec.kind = ResponseDecisionKind.PassThrough;
+        return dec;
+    }
+    writer_stored = http_internal::store_scalable_response_with_ts(cache, req, canon_buf[..], resp, ts, dec);
     return dec;
 }

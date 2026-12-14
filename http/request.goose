@@ -102,7 +102,8 @@ fn new_post<F: fn(Request&)>(url: const u8[:]) -> Request {
 fn set_request_body(req: Request&, raw: const u8[:]) {
     clear_request_body_buffers(req);
     req.body.append(raw);
-    req.rewindable = req.rewind_buf.try_set(raw);
+    let _ = req.rewind_buf.try_set(raw);
+    req.rewindable = true;
     req.body_consumed = false;
 }
 
@@ -166,6 +167,23 @@ fn set_header(req: Request&, name: const u8[:], value: const u8[:]) {
     guard clean_name.len > 0 else { return; }
     set_header(req.headers, clean_name[..], value, false);
     http_internal::sync_request_header_presence(req, clean_name[..]);
+}
+
+// Validates and sets a header on `req`, returning `false` on invalid header bytes or capacity overflow.
+fn try_set_header(req: Request&, name: const u8[:], value: const u8[:]) -> bool {
+    guard try_set_header(req.headers, name, value, false) else { return false; }
+    http_internal::sync_request_header_presence(req, name);
+    return true;
+}
+
+// Rewinds a rewindable request body from `req.body` (or `req.rewind_buf` fallback) for retry/redirect replay.
+fn rewind_body(req: Request&) -> bool {
+    guard req.rewindable && !req.is_secret_body else { return false; }
+    if req.body.len == 0 && req.rewind_buf.len > 0 {
+        req.body.append(req.rewind_buf[..]);
+    }
+    req.body_consumed = false;
+    return true;
 }
 
 fn remove_header(req: Request&, name: const u8[:]) -> bool {
@@ -233,7 +251,8 @@ fn json<T>(req: Request&, payload: const T&) {
     set_header(req, "Content-Type", "application/json");
     clear_request_body_buffers(req);
     encode_json_struct(payload, req.body);
-    req.rewindable = req.rewind_buf.try_set(req.body[..]);
+    let _ = req.rewind_buf.try_set(req.body[..]);
+    req.rewindable = true;
     req.body_consumed = false;
 }
 
@@ -289,7 +308,10 @@ fn json_secret<T>(req: Request&, dto: const T&) -> bool {
 fn set_stream_body(req: Request&, stream_bytes: const u8[:], rewindable: bool = false) {
     clear_request_body_buffers(req);
     req.body.append(stream_bytes);
-    req.rewindable = rewindable && req.rewind_buf.try_set(stream_bytes);
+    if rewindable {
+        let _ = req.rewind_buf.try_set(stream_bytes);
+    }
+    req.rewindable = rewindable;
     req.body_consumed = false;
 }
 

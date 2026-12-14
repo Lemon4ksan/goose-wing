@@ -56,7 +56,7 @@ fn main() {
 ```goose
 struct TcpListener { fd: i64, port: u16 }
 struct TcpStream { fd: i64 }
-struct MemoryStream { rx: core::RingBuffer, tx: core::RingBuffer, closed: bool }
+struct MemoryStream { rx: core::PipeBuffer, tx: core::PipeBuffer, closed: bool }
 
 fn tcp_listen(host: const u8[:], port: u16 = 0, backlog: i32 = 128) -> TcpListener, bool
 fn accept(lis: const TcpListener&, timeout_ms: u32 = 1000) -> TcpStream, bool
@@ -150,9 +150,9 @@ fn serve_tcp_listener<Stage, Handler>(lis: const TcpListener&, router: const Rou
 
 Custom middleware stages implement `fn h1::on_ingress(...) -> h1::StageVerdict`
 and `fn h1::on_egress(...)` and compose at compile time with `h1::chain_stages`.
-Unwired stages are absent from memory and generated C. `serve_stream` uses a
-single 4 KB `core::RingBuffer` and a 4 KB output buffer (~12 KB total stack
-frame per connection) and runs on the default 2 MB Windows stack.
+Unwired stages are absent from memory and generated C. `serve_stream` uses
+growable `u8[>..]` request and response buffers bounded by `MAX_H1_HEAD_BYTES`
+and `MAX_H1_BODY_BYTES`.
 
 ### `h1/client.goose`: minimal zero-copy HTTP/1.1 client
 

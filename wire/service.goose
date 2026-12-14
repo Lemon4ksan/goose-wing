@@ -46,11 +46,15 @@ fn exchange<Outer, Inner, Req, Res>(
 
 // Token-bucket retry policy parameters bounding per-request attempts and aggregate retry amplification.
 struct RetryConfig {
-    max_attempts:  i32 = 3,
-    budget_tokens: i32 = 100,
-    budget_max:    i32 = 100,
-    token_cost:    i32 = 10,
-    reward_tokens: i32 = 1,
+    max_attempts:    i32 = 3,
+    budget_tokens:   i32 = 100,
+    budget_max:      i32 = 100,
+    token_cost:      i32 = 10,
+    reward_tokens:   i32 = 1,
+    base_backoff_ms: u64 = 0,
+    max_backoff_ms:  u64 = 5000,
+    jitter_seed:     u64 = 0,
+    last_backoff_ms: u64 = 0,
 }
 
 // Monomorphized retry middleware wrapping any `<Inner>` service over `<Req, Res>`.
@@ -103,12 +107,39 @@ inline fn consume_retry_budget<Inner>(svc: RetryService<Inner>&) -> bool {
     return true;
 }
 
+// Resets retry budget, retry counters, and last recorded backoff delay back to defaults.
+fn reset_retry_service<Inner>(svc: RetryService<Inner>&) {
+    svc.config.budget_tokens = svc.config.budget_max;
+    svc.config.last_backoff_ms = 0;
+    svc.retries_executed = 0;
+    svc.budget_exhausted_count = 0;
+}
+
+inline fn calc_retry_backoff_ms(cfg: const RetryConfig&, attempt: i64) -> u64 {
+    guard cfg.base_backoff_ms > 0 else { return 0; }
+    let shift = min(max(attempt, 0), 20) as u32;
+    let raw = core::mul_sat_u64(cfg.base_backoff_ms, core::shl_sat_u64(1, shift));
+    let ceil = max(cfg.base_backoff_ms, cfg.max_backoff_ms);
+    let capped = min(raw, ceil);
+    let span = max(1, capped >> 2);
+    let entropy = if cfg.jitter_seed != 0 {
+        core::add_sat_u64(cfg.jitter_seed, (attempt + 1) as u64)
+    } else {
+        core::as_nanos(core::monotonic_now())
+    };
+    let jitter = entropy % span;
+    return min(core::add_sat_u64(capped, jitter), ceil);
+}
+
 // Executes `svc.inner.exchange(req, res)` in a bounded loop up to `svc.config.max_attempts`.
 // Retries on `RetryAuth` or `Abort` when `req.is_retryable_request()` and the token budget allows.
 fn exchange<Inner, Req, Res>(svc: RetryService<Inner>&, req: const Req&, res: Res&) -> StageVerdict {
     let max_tries = max(svc.config.max_attempts, 1) as i64;
     var last_verdict: StageVerdict = StageVerdict.Abort { err_code: SERVICE_ERR_EXCHANGE_ABORTED };
     for attempt in max_tries {
+        if attempt > 0 {
+            res = Res { .. };
+        }
         last_verdict = svc.inner.exchange(req, res);
         if last_verdict == StageVerdict.Continue {
             replenish_retry_budget(svc.config);
@@ -119,6 +150,11 @@ fn exchange<Inner, Req, Res>(svc: RetryService<Inner>&, req: const Req&, res: Re
             return last_verdict;
         }
         guard consume_retry_budget(svc) else { return last_verdict; }
+        let delay_ms = calc_retry_backoff_ms(svc.config, attempt);
+        svc.config.last_backoff_ms = delay_ms;
+        if delay_ms > 0 {
+            core::sleep(core::millis(delay_ms as i64));
+        }
     }
     return last_verdict;
 }
@@ -180,6 +216,7 @@ struct CircuitBreakerService<Inner> {
     open_until_ms:        u64          = 0,
     cooldown_ms:          u64          = 5000,
     now_ms:               u64          = 0,
+    manual_clock:         bool         = false,
 }
 
 // Constructs a `CircuitBreakerService<Inner>` with `failure_threshold` and `cooldown_ms`.
@@ -197,9 +234,17 @@ fn new_circuit_breaker_service<Inner>(
     };
 }
 
+inline fn current_breaker_ms<Inner>(svc: const CircuitBreakerService<Inner>&) -> u64 {
+    if svc.manual_clock {
+        return svc.now_ms;
+    }
+    return core::as_nanos(core::monotonic_now()) / 1000000;
+}
+
 // Returns true when the circuit breaker is actively open inside its cooldown window.
 inline fn is_breaker_open<Inner>(svc: const CircuitBreakerService<Inner>&) -> bool {
-    return svc.state == BreakerState.Open && svc.now_ms < svc.open_until_ms;
+    let cur_ms = current_breaker_ms(svc);
+    return svc.state == BreakerState.Open && cur_ms < svc.open_until_ms;
 }
 
 // Resets the circuit breaker state machine and failure counters back to `Closed`.
@@ -209,8 +254,9 @@ fn reset_breaker<Inner>(svc: CircuitBreakerService<Inner>&) {
     svc.open_until_ms = 0;
 }
 
-// Advances the circuit breaker monotonic clock to `now_ms` and transitions `Open` to `HalfOpen` after cooldown.
+// Advances the circuit breaker manual clock to `now_ms` and transitions `Open` to `HalfOpen` after cooldown.
 fn advance_breaker_clock<Inner>(svc: CircuitBreakerService<Inner>&, now_ms: u64) {
+    svc.manual_clock = true;
     svc.now_ms = now_ms;
     if svc.state == BreakerState.Open && svc.now_ms >= svc.open_until_ms {
         svc.state = BreakerState.HalfOpen;
@@ -219,13 +265,15 @@ fn advance_breaker_clock<Inner>(svc: CircuitBreakerService<Inner>&, now_ms: u64)
 
 // Updates circuit breaker state and failure counters following an inner service `verdict`.
 inline fn record_breaker_outcome<Inner>(svc: CircuitBreakerService<Inner>&, verdict: StageVerdict) {
+    let cur_ms = current_breaker_ms(svc);
+    svc.now_ms = cur_ms;
     match verdict {
         Abort _ => {
             let fails = core::add_sat_u32(svc.consecutive_failures, 1);
             svc.consecutive_failures = fails;
             if fails >= svc.failure_threshold || svc.state == BreakerState.HalfOpen {
                 svc.state = BreakerState.Open;
-                svc.open_until_ms = core::add_sat_u64(svc.now_ms, svc.cooldown_ms);
+                svc.open_until_ms = core::add_sat_u64(cur_ms, svc.cooldown_ms);
             }
         },
         Continue => {
@@ -238,6 +286,7 @@ inline fn record_breaker_outcome<Inner>(svc: CircuitBreakerService<Inner>&, verd
 
 // Short-circuits with 503 when `Open` before `open_until_ms`, probes in `HalfOpen`, and trips on `Abort`.
 fn exchange<Inner, Req, Res>(svc: CircuitBreakerService<Inner>&, req: const Req&, res: Res&) -> StageVerdict {
+    svc.now_ms = current_breaker_ms(svc);
     if svc.is_breaker_open() {
         return StageVerdict.ShortCircuit { status_code: rfc::STATUS_SERVICE_UNAVAILABLE as u16 };
     }

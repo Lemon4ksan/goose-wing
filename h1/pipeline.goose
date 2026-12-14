@@ -8,6 +8,7 @@ namespace wing_h1;
 import std;
 import core.bytes.case;
 import core.io.ring;
+import core.math.arithmetic;
 import .transport;
 import .wire;
 import .router;
@@ -145,6 +146,35 @@ inline fn write_parse_error_response<OutBuf>(status: ParseStatus, wire_out: OutB
     let _ = serialize_response(err_res, false, wire_out);
 }
 
+inline fn dispatch_one_wire_request<Stage, Handler, OutBuf>(
+    router:       const Router&,
+    req:          const RequestView&,
+    stage:        Stage&,
+    handler:      Handler&,
+    wire_out:     OutBuf&,
+    decoded_body: u8[>..]&,
+) -> bool, bool {
+    var eff_req = req;
+    if (req.flags & H1_FLAG_HAS_TE) != 0 {
+        decoded_body.clear();
+        let _, dec_st = decode_chunked_body(req.body, decoded_body);
+        if dec_st != ParseStatus.Complete {
+            write_parse_error_response(dec_st, wire_out);
+            return false, true;
+        }
+        eff_req.body = decoded_body[..];
+    }
+    var res = ResponseView { .. };
+    guard dispatch_request(router, eff_req, stage, handler, res) else {
+        return false, true;
+    }
+    let is_head = eff_req.method == "HEAD";
+    guard serialize_response(res, is_head, wire_out) else {
+        return false, true;
+    }
+    return true, res.close_conn;
+}
+
 // Processes one or more pipelined HTTP/1.1 requests directly from borrowed `wire_in`.
 // Returns `(requests_handled, bytes_consumed, ok, wants_close)`.
 fn serve_wire_pipelined<Stage, Handler, OutBuf>(
@@ -155,14 +185,14 @@ fn serve_wire_pipelined<Stage, Handler, OutBuf>(
     wire_out: OutBuf&,
 ) -> i64, i64, bool, bool {
     wire_out.clear();
-    var handled:      i64  = 0;
-    var consumed:     i64  = 0;
-    var should_close: bool = false;
-    var res = ResponseView { .. };
+    var handled:      i64     = 0;
+    var consumed:     i64     = 0;
+    var should_close: bool    = false;
+    var decoded_body: u8[>..] = [];
 
     for _ in wire_in.len {
         guard consumed >= 0 && consumed < wire_in.len else { break; }
-        let rem = wire_in.len - consumed;
+        let rem = core::sub_sat_i64(wire_in.len, consumed);
         let req, step_len, st = parse_request_view(wire_in[consumed..]);
         if st == ParseStatus.Incomplete {
             break;
@@ -171,16 +201,15 @@ fn serve_wire_pipelined<Stage, Handler, OutBuf>(
             write_parse_error_response(st, wire_out);
             return handled, consumed, false, true;
         }
-        consumed += step_len;
-        guard dispatch_request(router, req, stage, handler, res) else {
+        let ok_disp, wants_end = dispatch_one_wire_request(
+            router, req, stage, handler, wire_out, decoded_body,
+        );
+        guard ok_disp else {
             return handled, consumed, false, true;
         }
-        let is_head = req.method == "HEAD";
-        guard serialize_response(res, is_head, wire_out) else {
-            return handled, consumed, false, true;
-        }
-        handled += 1;
-        if res.close_conn {
+        consumed = core::add_sat_i64(consumed, step_len);
+        handled = core::add_sat_i64(handled, 1);
+        if wants_end {
             should_close = true;
             break;
         }
@@ -211,8 +240,23 @@ fn serve_ring_pipelined<Stage, Handler, OutBuf>(
     return handled, ok, should_close;
 }
 
+inline fn compact_wire_buf(buf: u8[>..]&, consumed: i64) {
+    guard consumed > 0 else { return; }
+    if consumed >= buf.len {
+        buf.clear();
+        return;
+    }
+    let rem = buf.len - consumed;
+    for i in rem {
+        let src = consumed + i;
+        guard i < src && src < buf.len else { break; }
+        buf[i] = buf[src];
+    }
+    buf.resize(rem);
+}
+
 // Runs a full keep-alive and pipelined HTTP/1.1 connection over `<Io>` (`TcpStream` or `MemoryStream`).
-// Uses ~12 KB total stack space (4 KB `RingBuffer` + 4 KB output buffer + ~4 KB views).
+// Supports request heads/bodies up to `MAX_H1_HEAD_BYTES + MAX_H1_BODY_BYTES` and dynamic responses.
 fn serve_stream<Io, Stage, Handler>(
     io:         Io&,
     router:     const Router&,
@@ -220,20 +264,28 @@ fn serve_stream<Io, Stage, Handler>(
     handler:    Handler&,
     timeout_ms: u32 = 2000,
 ) -> i64 {
-    var rx_ring = core::RingBuffer { .. };
-    var wire_out:      u8[..4096] = [];
-    var total_handled: i64        = 0;
+    var rx_buf:        u8[>..]  = [];
+    var wire_out:      u8[>..]  = [];
+    var chunk:         u8[4096] = [0; 4096];
+    var total_handled: i64      = 0;
+    let max_rx = core::add_sat_i64(MAX_H1_HEAD_BYTES, MAX_H1_BODY_BYTES);
 
     loop {
-        let recvd = recv_into_ring(io, rx_ring, timeout_ms);
+        let recvd = io.recv_slice(chunk[..], timeout_ms);
         if recvd <= 0 {
             break;
         }
-        let handled, ok, should_close = serve_ring_pipelined(
-            router, rx_ring, stage, handler, wire_out,
+        let recvd_i = recvd as i64;
+        guard recvd_i <= chunk.len && core::add_sat_i64(rx_buf.len, recvd_i) <= max_rx else {
+            break;
+        }
+        rx_buf.append(chunk[..recvd_i]);
+        let handled, consumed, ok, should_close = serve_wire_pipelined(
+            router, rx_buf[..], stage, handler, wire_out,
         );
-        if handled > 0 && handled <= 0x7FFFFFFFFFFFFFFF - total_handled {
-            total_handled += handled;
+        compact_wire_buf(rx_buf, consumed);
+        if handled > 0 {
+            total_handled = core::add_sat_i64(total_handled, handled);
         }
         if wire_out.len > 0 {
             guard send_all(io, wire_out[..]) else { break; }

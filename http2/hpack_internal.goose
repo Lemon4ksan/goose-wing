@@ -52,7 +52,7 @@ checkfree fn evict_oldest_entry(dt: http2::DynamicTable&) {
     guard dt.count > 0 else { return; }
     let head_u = dt.head & HPACK_RING_MASK;
     let head_i = head_u as i64;
-    guard head_i >= 0 && head_i < 128 else { return; }
+    guard head_i >= 0 && head_i < dt.entries.len else { return; }
     let oldest .= dt.entries[head_i];
     let oldest_size = oldest.meta_size;
     invalidate_hpack_hash_entry(dt, head_u, oldest);
@@ -66,19 +66,20 @@ checkfree fn evict_oldest_entry(dt: http2::DynamicTable&) {
         dt.arena_write_pos = 0;
     } else {
         let next_i = next_u as i64;
-        if next_i >= 0 && next_i < 128 {
+        if next_i >= 0 && next_i < dt.entries.len {
             dt.arena_tail = dt.entries[next_i].name_off;
         }
     }
 }
 
 checkfree inline fn hpack_arena_shift_left(dt: http2::DynamicTable&, dst_off: i64, src_off: i64, nbytes: i64) {
+    let arena_len = dt.arena.len;
     guard dst_off < src_off && dst_off >= 0 && nbytes > 0 else { return; }
-    guard dst_off + nbytes <= 4096 && src_off + nbytes <= 4096 else { return; }
+    guard dst_off + nbytes <= arena_len && src_off + nbytes <= arena_len else { return; }
     for j in nbytes {
         let di = dst_off + j;
         let si = src_off + j;
-        guard di >= 0 && di < 4096 && si >= 0 && si < 4096 else { return; }
+        guard di >= 0 && di < arena_len && si >= 0 && si < arena_len else { return; }
         dt.arena[di] = dt.arena[si];
     }
 }
@@ -86,14 +87,15 @@ checkfree inline fn hpack_arena_shift_left(dt: http2::DynamicTable&, dst_off: i6
 // RFC 7541 Section 2.3.2: Dynamic Table - Compacts surviving ring entries left without evicting live data.
 checkfree fn compact_hpack_arena(dt: http2::DynamicTable&) {
     var new_pos: i64 = 0;
+    let arena_len = dt.arena.len;
     for k in dt.count {
         let idx = ((dt.head + k) & HPACK_RING_MASK) as i64;
-        guard idx >= 0 && idx < 128 else { break; }
+        guard idx >= 0 && idx < dt.entries.len else { break; }
         let old_n = dt.entries[idx].name_off as i64;
         let n_len = dt.entries[idx].name_len as i64;
         let old_v = dt.entries[idx].val_off as i64;
         let v_len = dt.entries[idx].val_len as i64;
-        guard new_pos >= 0 && new_pos + n_len + v_len <= 4096 else { break; }
+        guard new_pos >= 0 && new_pos + n_len + v_len <= arena_len else { break; }
         hpack_arena_shift_left(dt, new_pos, old_n, n_len);
         dt.entries[idx].name_off = new_pos as u32;
         new_pos += n_len;
@@ -111,7 +113,7 @@ checkfree fn pack_header_into_arena(dt: http2::DynamicTable&, name: const u8[:],
     let name_off = dt.arena_write_pos as i64;
     let val_off = core::add_sat_i64(name_off, n_len);
     let end_off = core::add_sat_i64(val_off, v_len);
-    guard name_off >= 0 && val_off >= name_off && end_off >= val_off && end_off <= 4096 else {
+    guard name_off >= 0 && val_off >= name_off && end_off >= val_off && end_off <= dt.arena.len else {
         return 0, 0;
     }
     let dst_name = dt.arena[name_off..val_off];
@@ -163,8 +165,8 @@ fn hpack_hash_lookup(dt: const http2::DynamicTable&, name: const u8[:], val: con
     let v_off: i64 = entry.val_off;
     let n_end = core::add_sat_i64(n_off, entry.name_len);
     let v_end = core::add_sat_i64(v_off, entry.val_len);
-    guard n_off >= 0 && n_off <= n_end && n_end <= 4096 &&
-          v_off >= 0 && v_off <= v_end && v_end <= 4096 else {
+    guard n_off >= 0 && n_off <= n_end && n_end <= dt.arena.len &&
+          v_off >= 0 && v_off <= v_end && v_end <= dt.arena.len else {
         return 0, false;
     }
     let entry_name = dt.arena[n_off..n_end];
@@ -186,7 +188,7 @@ checkfree fn lookup_dynamic_index(dt: const http2::DynamicTable&, external_idx: 
 
     let tail = core::sub_sat_u64(core::add_sat_u64(dt.head, dt.count), 1);
     let pos = (core::sub_sat_u64(tail, offset) & HPACK_RING_MASK) as i64;
-    guard pos >= 0 && pos < 128 else { return http2::HpackHeaderField { .. }, false; }
+    guard pos >= 0 && pos < dt.entries.len else { return http2::HpackHeaderField { .. }, false; }
     return dt.entries[pos], true;
 }
 
@@ -205,7 +207,7 @@ checkfree fn get_indexed_header_name_slice(dt: const http2::DynamicTable&, idx: 
 
     let n_off = entry.name_off as i64;
     let n_end = core::add_sat_i64(n_off, entry.name_len);
-    guard n_off >= 0 && n_off <= n_end && n_end <= 4096 else { return "", false; }
+    guard n_off >= 0 && n_off <= n_end && n_end <= dt.arena.len else { return "", false; }
     return dt.arena[n_off..n_end], true;
 }
 
@@ -558,7 +560,7 @@ fn decode_hpack_table_size_update(
 // Example:
 //   src = [0x10, 0x01, 'k', 0x01, 'v'], offset = 0
 //   returns: next_offset = 5, error_code = ERR_NO_ERROR (HEADER_FLAG_SENSITIVE set)
-fn decode_hpack_literal_unindexed<B, C>(
+fn decode_hpack_literal_unindexed<N, B, C>(
     dt:                   const http2::DynamicTable&,
     src:                  const u8[:],
     offset:               u64,
@@ -569,7 +571,7 @@ fn decode_hpack_literal_unindexed<B, C>(
     spill_mode:           HpackSpillMode,
     max_header_list_size: u32,
     validate_http2_rules: bool,
-    name_buf:             u8[..256]&,
+    name_buf:             N&,
     val_buf:              B&,
     cookie_buf:           C&,
 ) -> u64, u32 {
@@ -615,7 +617,7 @@ fn decode_hpack_literal_unindexed<B, C>(
 // Example:
 //   src = [0x82], offset = 0, name_buf = [], val_buf = []
 //   returns: next_offset = 1, error_code = ERR_NO_ERROR, out_pseudo.method = "GET"
-fn decode_hpack_field_step_impl<B, C>(
+fn decode_hpack_field_step_impl<N, B, C>(
     dt:                   http2::DynamicTable&,
     src:                  const u8[:],
     offset:               u64,
@@ -627,7 +629,7 @@ fn decode_hpack_field_step_impl<B, C>(
     spill_mode:           HpackSpillMode,
     max_header_list_size: u32,
     validate_http2_rules: bool,
-    name_buf:             u8[..256]&,
+    name_buf:             N&,
     val_buf:              B&,
     cookie_buf:           C&,
 ) -> u64, u32 {
@@ -727,7 +729,7 @@ fn decode_hpack_field_step_impl<B, C>(
 // Example:
 //   src = [0x82], offset = 0, name_buf = [], val_buf = []
 //   returns: next_offset = 1, error_code = ERR_NO_ERROR, out_pseudo.method = "GET"
-fn decode_hpack_field_step_with_scratch<B>(
+fn decode_hpack_field_step_with_scratch<N, B>(
     dt:                   http2::DynamicTable&,
     src:                  const u8[:],
     offset:               u64,
@@ -737,7 +739,7 @@ fn decode_hpack_field_step_with_scratch<B>(
     out_headers:          http::HeaderMap&,
     max_header_list_size: u32,
     validate_http2_rules: bool,
-    name_buf:             u8[..256]&,
+    name_buf:             N&,
     val_buf:              B&,
 ) -> u64, u32 {
     var unused_arena = http::OverflowArena { .. };

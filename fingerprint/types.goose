@@ -124,9 +124,31 @@ struct P0fSocketOpts {
 
 // Client identity profile mode.
 enum Profile {
-    Wing,   // Authentic Wing Zero-Heap Systems Engine identity (Default)
-    Custom, // User-controlled custom profile
-    None,   // Minimal raw client without default headers
+    Wing,    // Authentic Wing Zero-Heap Systems Engine identity (Default)
+    Chrome,  // Google Chrome 131 browser profile
+    Firefox, // Mozilla Firefox 133 browser profile
+    Safari,  // Apple Safari 18 browser profile
+    Custom,  // User-controlled custom profile
+    None,    // Minimal raw client without default headers
+}
+
+// Named TLS 1.3 and TLS 1.2 AEAD cipher suites (RFC 8446 Appendix B.4, RFC 5289, RFC 7905).
+enum CipherSuite {
+    Grease,
+    TlsAes128GcmSha256,
+    TlsAes256GcmSha384,
+    TlsChacha20Poly1305Sha256,
+    TlsAes128CcmSha256,
+    TlsEcdheEcdsaWithAes128GcmSha256,
+    TlsEcdheEcdsaWithAes256GcmSha384,
+    TlsEcdheRsaWithAes128GcmSha256,
+    TlsEcdheRsaWithAes256GcmSha384,
+    TlsEcdheRsaWithChacha20Poly1305Sha256,
+    TlsEcdheEcdsaWithChacha20Poly1305Sha256,
+    TlsDheRsaWithAes128GcmSha256,
+    TlsDheRsaWithAes256GcmSha384,
+    TlsDheRsaWithChacha20Poly1305Sha256,
+    Unknown,
 }
 
 // HTTP/2 protocol settings for the persona.
@@ -146,6 +168,60 @@ struct TlsFingerprintSpec {
     supported_versions: u16[..8]  = [],
     sig_algorithms:     u16[..16] = [],
     alpn:               u8[..16]  = [],
+    supported_groups:   u16[..16] = [],
+    ec_point_formats:   u8[..4]   = [],
+    grease_enabled:     bool      = false,
+}
+
+// Wire-shaping TLS ClientHello configuration exported from a ClientProfile.
+struct TlsWireConfig {
+    ciphers:              u16[..32]         = [],
+    cipher_suites:        CipherSuite[..32] = [],
+    extensions:           u16[..32]         = [],
+    supported_versions:   u16[..8]          = [],
+    supported_groups:     u16[..16]         = [],
+    ec_point_formats:     u8[..4]           = [],
+    sig_algorithms:       u16[..16]         = [],
+    alpn:                 u8[..16]          = [],
+    grease_enabled:       bool              = false,
+    grease_cipher:        u16               = 0,
+    grease_extension:     u16               = 0,
+    grease_extension_end: u16               = 0,
+    grease_version:       u16               = 0,
+    grease_group:         u16               = 0,
+}
+
+// Wire-shaping HTTP/2 connection and request ordering configuration exported from a ClientProfile.
+struct H2WireConfig {
+    settings:              AkamaiSetting[..16]      = [],
+    h2_settings:           H2Settings               = H2Settings { .. },
+    window_update:         u32                      = 0,
+    priority_frames:       AkamaiPriorityFrame[..8] = [],
+    pseudo_header_order:   u8[..8]                  = [],
+    no_rfc7540_priorities: bool                     = false,
+}
+
+// Wire-shaping TCP SYN and socket configuration exported from a p0f signature.
+struct TcpWireConfig {
+    ip_version:          u8                 = 0,
+    ttl:                 u8                 = 64,
+    dont_fragment:       bool               = true,
+    mss:                 i32                = 1460,
+    window_size:         i32                = 65535,
+    window_scale:        i16                = 10,
+    receive_buffer_size: i32                = 262144,
+    ecn:                 bool               = false,
+    options:             P0fTcpOption[..16] = [],
+    quirks:              P0fQuirks          = P0fQuirks { .. },
+    tcp_nodelay:         bool               = true,
+    tcp_keepalive:       bool               = true,
+}
+
+// Combined TLS, HTTP/2, and TCP wire-shaping configuration exported from a ClientProfile.
+struct WireShapingConfig {
+    tls: TlsWireConfig = TlsWireConfig { .. },
+    h2:  H2WireConfig  = H2WireConfig { .. },
+    tcp: TcpWireConfig = TcpWireConfig { .. },
 }
 
 // Client profile specification governing outbound request appearance and wire fingerprint.

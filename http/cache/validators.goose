@@ -246,9 +246,16 @@ fn sanitize_for_storage(
     }
 }
 
+// Updates cached headers with new values from a 304 response (RFC 9111 §3.2), rolling back on overflow.
+// Strictly protects Content-Type, Content-Encoding, Content-Range, cookies, and security state headers.
+fn try_merge_cached_headers_304(cached: HeaderMap&, resp_304: const HeaderMap&) -> bool {
+    guard cached.valid && resp_304.valid else { return false; }
+    return cached.try_merge_with_headers_304(resp_304);
+}
+
 // Updates cached headers with new values from a 304 response (RFC 9111 §3.2).
 // Strictly protects Content-Type, Content-Encoding, Content-Range, cookies, and security state headers.
 fn merge_cached_headers_304(cached: HeaderMap&, resp_304: const HeaderMap&) {
     guard cached.valid && resp_304.valid else { return; }
-    cached.merge_with_headers_304(resp_304);
+    let _ = cached.try_merge_with_headers_304(resp_304);
 }

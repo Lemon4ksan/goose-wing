@@ -479,6 +479,32 @@ fn read_status_target_name(raw: const u8[:], idx: i64&) -> const u8[:], bool {
     return raw[start..pos], pos > start;
 }
 
+// Reads and unescapes a Cache-Status / Proxy-Status target name into `out`.
+// Advances `idx` past the token/quoted-string; leaves `idx` unchanged on failure.
+//
+// Example:
+//   raw = "\"edge\\\"1\"; hit", idx = 0
+//   returns: true, out = "edge\"1", idx = 9
+fn read_status_target_name_into<B>(raw: const u8[:], idx: i64&, out: B&) -> bool {
+    let saved_idx = idx;
+    var committed = false;
+    defer if !committed {
+        idx = saved_idx;
+        out.clear();
+    };
+    guard saved_idx >= 0 && saved_idx < raw.len else { return false; }
+    if raw[saved_idx] == '"' {
+        let q_raw, q_ok = read_quoted_status_val(raw, idx);
+        guard q_ok && http::sf_unescape_string(q_raw, out) && out.len > 0 else { return false; }
+        committed = true;
+        return true;
+    }
+    let name, name_ok = read_status_target_name(raw, idx);
+    guard name_ok && out.try_set(name) else { return false; }
+    committed = true;
+    return true;
+}
+
 // Reads parameter name token up to '=' or delimiter.
 // Advances `idx` past the token; leaves `idx` unchanged on invalid bytes.
 //
@@ -573,41 +599,39 @@ fn read_token_status_val(raw: const u8[:], idx: i64&) -> const u8[:], bool {
     return raw[v_start..pos], pos > v_start;
 }
 
-// Reads parameter key-value pair.
+// Reads parameter key-value pair and whether the value was quoted.
 // Advances `idx` past consumed parameter.
 //
 // Example:
-//   raw = "; ttl=120", idx = 0
-//   returns: p_name="ttl", p_val="120", ok=true
-fn read_status_param(raw: const u8[:], idx: i64&) -> const u8[:], const u8[:], bool {
+//   raw = "; detail=\"hit\\\"ok\"", idx = 0
+//   returns: p_name="detail", p_val="hit\\\"ok", is_quoted=true, ok=true
+fn read_status_param(raw: const u8[:], idx: i64&) -> const u8[:], const u8[:], bool, bool {
     skip_status_param_delims(raw, idx);
     let name_pos = idx;
-    guard name_pos >= 0 && name_pos < raw.len else { return raw[..0], raw[..0], false; }
-    guard raw[name_pos] != ',' else { return raw[..0], raw[..0], false; }
+    guard name_pos >= 0 && name_pos < raw.len else { return raw[..0], raw[..0], false, false; }
+    guard raw[name_pos] != ',' else { return raw[..0], raw[..0], false, false; }
 
     let param_name, name_ok = read_status_param_name(raw, idx);
-    guard name_ok else { return raw[..0], raw[..0], false; }
+    guard name_ok else { return raw[..0], raw[..0], false, false; }
     skip_lws_at(raw, idx);
 
     var param_val = raw[..0];
     let eq_pos = idx;
-    guard eq_pos >= 0 else { return raw[..0], raw[..0], false; }
-    guard eq_pos < raw.len else { return param_name, param_val, true; }
-    guard raw[eq_pos] == '=' else { return param_name, param_val, true; }
+    guard eq_pos >= 0 else { return raw[..0], raw[..0], false, false; }
+    guard eq_pos < raw.len else { return param_name, param_val, false, true; }
+    guard raw[eq_pos] == '=' else { return param_name, param_val, false, true; }
     idx = eq_pos + 1; // skip '='
     skip_lws_at(raw, idx);
     let val_pos = idx;
-    guard val_pos >= 0 && val_pos < raw.len else { return raw[..0], raw[..0], false; }
+    guard val_pos >= 0 && val_pos < raw.len else { return raw[..0], raw[..0], false, false; }
     if raw[val_pos] == '"' {
         let q_val, q_ok = read_quoted_status_val(raw, idx);
-        guard q_ok else { return raw[..0], raw[..0], false; }
-        param_val = q_val;
-    } else {
-        let tok_val, tok_ok = read_token_status_val(raw, idx);
-        guard tok_ok else { return raw[..0], raw[..0], false; }
-        param_val = tok_val;
+        guard q_ok else { return raw[..0], raw[..0], false, false; }
+        return param_name, q_val, true, true;
     }
-    return param_name, param_val, true;
+    let tok_val, tok_ok = read_token_status_val(raw, idx);
+    guard tok_ok else { return raw[..0], raw[..0], false, false; }
+    return param_name, tok_val, false, true;
 }
 
 fn apply_cache_status_flags(entry: http::CacheStatusEntry&, name: const u8[:], val: const u8[:]) -> bool, bool {
@@ -631,24 +655,43 @@ fn apply_cache_status_flags(entry: http::CacheStatusEntry&, name: const u8[:], v
     return false, true;
 }
 
-fn apply_cache_status_param(entry: http::CacheStatusEntry&, name: const u8[:], val: const u8[:]) -> bool {
+inline fn assign_status_str_field<B>(
+    raw_val:   const u8[:],
+    is_quoted: bool,
+    out:       B&,
+) -> bool {
+    if is_quoted {
+        return http::sf_unescape_string(raw_val, out);
+    }
+    return out.try_set(raw_val);
+}
+
+fn apply_cache_status_param(
+    entry:     http::CacheStatusEntry&,
+    name:      const u8[:],
+    val:       const u8[:],
+    is_quoted: bool,
+) -> bool {
     let matched_flag, flag_ok = apply_cache_status_flags(entry, name, val);
     if matched_flag { return flag_ok; }
 
     if name.eq_ascii_fold("ttl") {
+        guard !is_quoted else { return false; }
         let ttl_v, ok = val.parse_i64_dec();
         guard ok else { return false; }
         entry.ttl = ttl_v;
+        entry.has_ttl = true;
     } else if name.eq_ascii_fold("fwd") {
-        guard entry.fwd.try_set(val) else { return false; }
+        guard assign_status_str_field(val, is_quoted, entry.fwd) else { return false; }
     } else if name.eq_ascii_fold("fwd-status") {
+        guard !is_quoted else { return false; }
         let fwd_v, ok = val.parse_i64_dec();
         guard ok && fwd_v >= 100 && fwd_v <= 599 else { return false; }
         entry.fwd_status = fwd_v as! i32;
     } else if name.eq_ascii_fold("key") {
-        guard entry.key.try_set(val) else { return false; }
+        guard assign_status_str_field(val, is_quoted, entry.key) else { return false; }
     } else if name.eq_ascii_fold("detail") {
-        guard entry.detail.try_set(val) else { return false; }
+        guard assign_status_str_field(val, is_quoted, entry.detail) else { return false; }
     }
     return true;
 }
@@ -701,7 +744,7 @@ fn format_cache_status_flags<B>(entry: const http::CacheStatusEntry&, out: B&) -
     if entry.collapsed {
         guard out.try_append("; collapsed") else { return false; }
     }
-    if entry.ttl != 0 {
+    if entry.ttl != 0 || entry.has_ttl {
         var num_buf: u8[..32] = [];
         entry.ttl.format_i64_dec(num_buf);
         guard out.try_append("; ttl=") && out.try_append(num_buf[..]) else { return false; }
@@ -740,14 +783,20 @@ fn format_cache_status_meta<B>(entry: const http::CacheStatusEntry&, out: B&) ->
     return true;
 }
 
-fn apply_proxy_status_param(entry: http::ProxyStatusEntry&, name: const u8[:], val: const u8[:]) -> bool {
+fn apply_proxy_status_param(
+    entry:     http::ProxyStatusEntry&,
+    name:      const u8[:],
+    val:       const u8[:],
+    is_quoted: bool,
+) -> bool {
     if name.eq_ascii_fold("error") {
-        guard entry.error_type.try_set(val) else { return false; }
+        guard assign_status_str_field(val, is_quoted, entry.error_type) else { return false; }
     } else if name.eq_ascii_fold("next-hop") {
-        guard entry.next_hop.try_set(val) else { return false; }
+        guard assign_status_str_field(val, is_quoted, entry.next_hop) else { return false; }
     } else if name.eq_ascii_fold("details") {
-        guard entry.details.try_set(val) else { return false; }
+        guard assign_status_str_field(val, is_quoted, entry.details) else { return false; }
     } else if name.eq_ascii_fold("received-status") {
+        guard !is_quoted else { return false; }
         let rec_v, ok = val.parse_i64_dec();
         guard ok && rec_v >= 100 && rec_v <= 599 else { return false; }
         entry.received_status = rec_v as! i32;

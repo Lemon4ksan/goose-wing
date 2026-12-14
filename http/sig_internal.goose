@@ -10,6 +10,7 @@ import http.headers;
 import http.request;
 import http.response;
 import http.sfv;
+import http.sfv_sig_internal;
 import http.signatures;
 
 namespace core = wing_core;
@@ -39,21 +40,179 @@ inline fn is_valid_derived_sig_component(name: const u8[:]) -> bool {
         name == "@status";
 }
 
-// RFC 9421 Section 2.1: HTTP Fields - Component names MUST be lowercase tchar or valid derived identifiers.
-fn is_valid_component_name(comp: const u8[:]) -> bool {
-    let base, _ = strip_req_component_suffix(comp);
-    guard base.len > 0 && base != "@signature-params" else {
-        return false;
-    }
+// Parsed RFC 9421 Section 2.1 component identifier and parameter flags.
+struct SigComponentSpec {
+    base:       const u8[:] = "",
+    params_raw: const u8[:] = "",
+    has_req:    bool        = false,
+    has_sf:     bool        = false,
+    has_bs:     bool        = false,
+    has_tr:     bool        = false,
+    has_key:    bool        = false,
+    key_val:    u8[..64]    = [],
+    has_name:   bool        = false,
+    name_val:   u8[..64]    = [],
+    valid:      bool        = false,
+}
+
+inline fn is_valid_component_base(base: const u8[:]) -> bool {
+    guard base.len > 0 && base != "@signature-params" else { return false; }
     if base[0] == '@' {
         return is_valid_derived_sig_component(base);
     }
     for b in base {
-        guard core::is_tchar(b) && !(b >= 'A' && b <= 'Z') else {
+        guard core::is_tchar(b) && !(b >= 'A' && b <= 'Z') else { return false; }
+    }
+    return true;
+}
+
+fn apply_sig_comp_param(spec: SigComponentSpec&, p: const http::SfParameter&) -> bool {
+    if p.key == "req" {
+        guard p.item.kind == http::SfType.Boolean && p.item.bool_val && !spec.has_req else { return false; }
+        spec.has_req = true;
+        return true;
+    }
+    if p.key == "sf" {
+        guard p.item.kind == http::SfType.Boolean && p.item.bool_val && !spec.has_sf else { return false; }
+        spec.has_sf = true;
+        return true;
+    }
+    if p.key == "bs" {
+        guard p.item.kind == http::SfType.Boolean && p.item.bool_val && !spec.has_bs else { return false; }
+        spec.has_bs = true;
+        return true;
+    }
+    if p.key == "tr" {
+        guard p.item.kind == http::SfType.Boolean && p.item.bool_val && !spec.has_tr else { return false; }
+        spec.has_tr = true;
+        return true;
+    }
+    if p.key == "key" {
+        guard p.item.kind == http::SfType.String && !spec.has_key &&
+              http::sf_unescape_string(p.item.str_val, spec.key_val) else {
+            return false;
+        }
+        spec.has_key = true;
+        return true;
+    }
+    if p.key == "name" {
+        guard p.item.kind == http::SfType.String && !spec.has_name &&
+              http::sf_unescape_string(p.item.str_val, spec.name_val) else {
+            return false;
+        }
+        spec.has_name = true;
+        return true;
+    }
+    return false;
+}
+
+// Parses an RFC 9421 component spec (e.g. `@query-param;name="id";req`, `date;sf`, `x-t;tr`).
+//
+// Example:
+//   comp = "@query-param;name=\"id\""
+//   returns: valid = true, base = "@query-param", has_name = true, name_val = "id"
+fn parse_sig_component_spec(comp: const u8[:]) -> SigComponentSpec {
+    var spec = SigComponentSpec { .. };
+    let semi_idx = comp.index_of_byte(';');
+    if semi_idx >= 0 {
+        spec.base = comp[..semi_idx];
+        spec.params_raw = comp[semi_idx..];
+    } else {
+        spec.base = comp;
+    }
+    guard is_valid_component_base(spec.base) else { return spec; }
+    if spec.params_raw.len > 0 {
+        var parsed: http::SfParameter[..8] = [];
+        var next_p: i64                    = 0;
+        guard sf_parse_parameters(spec.params_raw, 0, parsed, next_p) &&
+              next_p == spec.params_raw.len else {
+            return spec;
+        }
+        for &p in parsed {
+            guard apply_sig_comp_param(spec, p) else { return spec; }
+        }
+    }
+    if spec.base == "@query-param" {
+        guard spec.has_name && !spec.has_sf && !spec.has_bs && !spec.has_tr && !spec.has_key else {
+            return spec;
+        }
+    } else {
+        guard !spec.has_name else { return spec; }
+    }
+    if spec.base[0] == '@' {
+        guard !spec.has_sf && !spec.has_bs && !spec.has_tr && !spec.has_key else { return spec; }
+    }
+    let transform_count = count_component_transforms(spec);
+    guard transform_count <= 1 else { return spec; }
+    spec.valid = true;
+    return spec;
+}
+
+inline fn count_component_transforms(spec: const SigComponentSpec&) -> i64 {
+    return (if spec.has_sf { 1 } else { 0 }) +
+           (if spec.has_bs { 1 } else { 0 }) +
+           (if spec.has_key { 1 } else { 0 });
+}
+
+inline fn expected_comp_param_mask(spec: const SigComponentSpec&) -> u32 {
+    return (if spec.has_req { 1 } else { 0 }) |
+           (if spec.has_sf { 2 } else { 0 }) |
+           (if spec.has_bs { 4 } else { 0 }) |
+           (if spec.has_tr { 8 } else { 0 }) |
+           (if spec.has_key { 16 } else { 0 }) |
+           (if spec.has_name { 32 } else { 0 });
+}
+
+fn match_wire_component_params(
+    wire_params: const http::SfItemParam[:],
+    spec:        const SigComponentSpec&,
+) -> bool {
+    var seen_mask: u32 = 0;
+    for &p in wire_params {
+        if p.key[..] == "req" {
+            guard spec.has_req && p.kind == http::SfType.Boolean && p.bool_val && (seen_mask & 1) == 0 else {
+                return false;
+            }
+            seen_mask |= 1;
+        } else if p.key[..] == "sf" {
+            guard spec.has_sf && p.kind == http::SfType.Boolean && p.bool_val && (seen_mask & 2) == 0 else {
+                return false;
+            }
+            seen_mask |= 2;
+        } else if p.key[..] == "bs" {
+            guard spec.has_bs && p.kind == http::SfType.Boolean && p.bool_val && (seen_mask & 4) == 0 else {
+                return false;
+            }
+            seen_mask |= 4;
+        } else if p.key[..] == "tr" {
+            guard spec.has_tr && p.kind == http::SfType.Boolean && p.bool_val && (seen_mask & 8) == 0 else {
+                return false;
+            }
+            seen_mask |= 8;
+        } else if p.key[..] == "key" {
+            guard spec.has_key && p.kind == http::SfType.String && p.str_val[..] == spec.key_val[..] &&
+                  (seen_mask & 16) == 0 else {
+                return false;
+            }
+            seen_mask |= 16;
+        } else if p.key[..] == "name" {
+            guard spec.has_name && p.kind == http::SfType.String && p.str_val[..] == spec.name_val[..] &&
+                  (seen_mask & 32) == 0 else {
+                return false;
+            }
+            seen_mask |= 32;
+        } else {
             return false;
         }
     }
-    return true;
+    let exp_mask = expected_comp_param_mask(spec);
+    return seen_mask == exp_mask;
+}
+
+// RFC 9421 Section 2.1: HTTP Fields - Component names MUST be lowercase tchar or valid derived identifiers.
+fn is_valid_component_name(comp: const u8[:]) -> bool {
+    let spec = parse_sig_component_spec(comp);
+    return spec.valid;
 }
 
 inline fn has_nonzero_bytes(buf: const u8[:]) -> bool {
@@ -69,7 +228,7 @@ inline fn is_valid_rsa_modulus_2048(n_be: const u8[:]) -> bool {
 }
 
 fn has_duplicate_component_before(
-    components: const u8[..32][..16]&,
+    components: const u8[..96][..16]&,
     limit:      i64,
     comp:       const u8[:],
 ) -> bool {
@@ -84,7 +243,7 @@ fn has_duplicate_component_before(
 }
 
 // RFC 9421 Section 2.5: Creating the Signature Base - Component identifiers MUST be unique and lowercase.
-fn has_valid_unique_components(components: const u8[..32][..16]&) -> bool {
+fn has_valid_unique_components(components: const u8[..96][..16]&) -> bool {
     for &item, i in components {
         let comp = item[..];
         guard is_valid_component_name(comp) && !has_duplicate_component_before(components, i, comp) else {
@@ -105,49 +264,155 @@ fn format_url_authority<B>(view: const core::UrlView&, out: B&) -> bool {
     return true;
 }
 
-fn format_url_request_target<B>(view: const core::UrlView&, out: B&) -> bool {
-    let p = if view.pathname.len > 0 { view.pathname } else { "/" };
-    return out.try_append(p) && (view.search.len == 0 || out.try_append(view.search));
-}
-
 fn format_url_scheme<B>(view: const core::UrlView&, out: B&) -> bool {
     guard out.try_set(view.scheme) else { return false; }
     to_lower(out[..]);
     return true;
 }
 
-// Extracts special URL components (@authority, @path, @query, @scheme) per RFC 9421 §2.2.6.
+// Percent-encode-after-encoding per RFC 9421 Section 2.2.8 for @query-param values.
+fn append_rfc9421_qparam_encoded<B>(raw_val: const u8[:], out: B&) -> bool {
+    const HEX_UP: const u8[16] = [
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
+    ];
+    for b in raw_val {
+        let safe = core::is_ascii_alphanumeric(b) || b == '-' || b == '.' || b == '_' || b == '*';
+        if safe {
+            guard out.try_push(b) else { return false; }
+        } else {
+            guard out.try_push('%' as u8) &&
+                  out.try_push(HEX_UP[(b >> 4) & 0x0F]) &&
+                  out.try_push(HEX_UP[b & 0x0F]) else {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Extracts and canonicalizes a single @query-param value per RFC 9421 Section 2.2.8.
+// Rejects missing or duplicate query parameter names.
 //
 // Example:
-//   url_str = "https://example.com/foo?bar=1", comp = "@authority"
-//   returns: true, out populated with "example.com"
-fn extract_url_component<B>(url_str: const u8[:], comp: const u8[:], out: B&) -> bool {
+//   raw_query = "?a=1&b=hello%20world", target_name = "b"
+//   returns: true, out = "hello%20world"
+fn extract_query_param_component<B>(raw_query: const u8[:], target_name: const u8[:], out: B&) -> bool {
     out.clear();
-    var committed = false;
-    defer if !committed { out.clear(); };
-    guard is_valid_component_name(comp) else { return false; }
-    let view, err = core::parse_url_view(url_str);
-    let _ = err;
-    guard view.valid else { return false; }
-    if comp == "@authority" {
-        committed = format_url_authority(view, out);
-        return committed;
+    let q_body, _ = raw_query.strip_prefix("?");
+    guard q_body.len > 0 else { return false; }
+    var tok = core::make_byte_tokenizer(q_body, '&');
+    var found = false;
+    var decoded_val: u8[..2048] = [];
+    loop {
+        let pair, has_next = core::token_next(tok);
+        guard has_next else { break; }
+        if pair.len == 0 { continue; }
+        let k_raw, v_raw, has_eq = pair.split_once_byte('=');
+        let name_src = if has_eq { k_raw } else { pair };
+        var k_dec: u8[..256] = [];
+        guard core::percent_decode_query(name_src, k_dec) else { return false; }
+        if k_dec[..] == target_name {
+            guard !found else { return false; }
+            found = true;
+            if has_eq && v_raw.len > 0 {
+                guard core::percent_decode_query(v_raw, decoded_val) else { return false; }
+            }
+        }
     }
-    if comp == "@path" {
-        committed = out.try_set(if view.pathname.len > 0 { view.pathname } else { "/" });
-        return committed;
+    guard found else { return false; }
+    return append_rfc9421_qparam_encoded(decoded_val[..], out);
+}
+
+// Resolves origin-form or absolute-form URL parts using `req.url` and `Host`/`:authority`/`:scheme` headers.
+//
+// Example:
+//   req.url = "/orders?id=42", Host = "api.example.com"
+//   returns: true, out_scheme="http", out_auth="api.example.com", out_path="/orders", out_query="?id=42"
+fn extract_req_url_parts(
+    req:        const http::Request&,
+    out_scheme: u8[..16]&,
+    out_auth:   u8[..256]&,
+    out_path:   u8[..2048]&,
+    out_query:  u8[..2048]&,
+) -> bool {
+    out_scheme.clear();
+    out_auth.clear();
+    out_path.clear();
+    out_query.clear();
+    let raw_url = req.url[..];
+    guard core::swar_find_ctl(raw_url) == raw_url.len else { return false; }
+    let view, _ = core::parse_url_view(raw_url);
+    if view.valid && view.host.len > 0 {
+        guard format_url_scheme(view, out_scheme) &&
+              format_url_authority(view, out_auth) &&
+              out_path.try_set(if view.pathname.len > 0 { view.pathname } else { "/" }) &&
+              out_query.try_set(if view.search.len > 0 { view.search } else { "?" }) else {
+            return false;
+        }
+        return true;
     }
-    if comp == "@query" {
-        committed = out.try_set(if view.search.len > 0 { view.search } else { "?" });
-        return committed;
+    guard raw_url.len > 0 && raw_url[0] == '/' else { return false; }
+    let sch_hdr = req.headers.get_header(":scheme");
+    let xfp_hdr = req.headers.get_header("x-forwarded-proto");
+    let sch_src = if sch_hdr.len > 0 { sch_hdr } else if xfp_hdr.len > 0 { xfp_hdr } else { "http" };
+    guard out_scheme.try_set(sch_src) else { return false; }
+    to_lower(out_scheme[..]);
+    let host_hdr = req.headers.get_header("host");
+    let auth_hdr = if host_hdr.len > 0 { host_hdr } else { req.headers.get_header(":authority") };
+    if auth_hdr.len > 0 {
+        guard out_auth.try_set(auth_hdr.trim_lws()) else { return false; }
+        to_lower(out_auth[..]);
     }
-    if comp == "@request-target" {
-        committed = format_url_request_target(view, out);
-        return committed;
+    let before_frag, _, _ = raw_url.partition_byte('#');
+    let p_part, _, q_part = before_frag.partition_byte('?');
+    guard out_path.try_set(if p_part.len > 0 { p_part } else { "/" }) else { return false; }
+    guard out_query.try_push('?' as u8) && (q_part.len == 0 || out_query.try_append(q_part)) else {
+        return false;
     }
-    if comp == "@scheme" {
-        committed = format_url_scheme(view, out);
-        return committed;
+    return true;
+}
+
+// Extracts derived URL components (@authority, @path, @query, @query-param, @scheme, @request-target, @target-uri).
+//
+// Example:
+//   req.url = "/foo?bar=1", Host = "example.com", spec.base = "@authority"
+//   returns: true, out = "example.com"
+fn extract_req_derived_component<B>(
+    req:  const http::Request&,
+    spec: const SigComponentSpec&,
+    out:  B&,
+) -> bool {
+    out.clear();
+    var scheme: u8[..16]   = [];
+    var auth:   u8[..256]  = [];
+    var path:   u8[..2048] = [];
+    var query:  u8[..2048] = [];
+    guard extract_req_url_parts(req, scheme, auth, path, query) else { return false; }
+    if spec.base == "@authority" {
+        guard auth.len > 0 else { return false; }
+        return out.try_set(auth[..]);
+    }
+    if spec.base == "@scheme" {
+        return out.try_set(scheme[..]);
+    }
+    if spec.base == "@path" {
+        return out.try_set(path[..]);
+    }
+    if spec.base == "@query" {
+        return out.try_set(query[..]);
+    }
+    if spec.base == "@query-param" {
+        return extract_query_param_component(query[..], spec.name_val[..], out);
+    }
+    if spec.base == "@request-target" {
+        let has_q = req.url[..].contains_byte('?');
+        return out.try_append(path[..]) && (!has_q || out.try_append(query[..]));
+    }
+    if spec.base == "@target-uri" {
+        guard auth.len > 0 else { return false; }
+        let has_q = req.url[..].contains_byte('?');
+        return out.try_append(scheme[..]) && out.try_append("://") && out.try_append(auth[..]) &&
+               out.try_append(path[..]) && (!has_q || out.try_append(query[..]));
     }
     return false;
 }
@@ -234,18 +499,107 @@ fn extract_combined_header_value<B>(headers: const http::HeaderMap&, name: const
     return found;
 }
 
+// Encodes repeated header values as an RFC 9421 §2.1.3 byte-sequence list (`:base64:, :base64:`).
+//
+// Example:
+//   headers has "example-dict: a=1", name = "example-dict"
+//   returns: true, out = ":YTox:"
+fn extract_bs_header_value<B>(headers: const http::HeaderMap&, name: const u8[:], out: B&) -> bool {
+    out.clear();
+    var found = false;
+    for &e in headers.entries {
+        guard http::entry_name(headers, e).eq_ascii_fold(name) else { continue; }
+        var norm_buf: u8[..2048] = [];
+        guard normalize_header_value(http::entry_value(headers, e), norm_buf) else {
+            out.clear();
+            return false;
+        }
+        var b64: u8[..3072] = [];
+        core::base64_encode(norm_buf[..], b64);
+        if found && !out.try_append(", ") {
+            out.clear();
+            return false;
+        }
+        guard out.try_push(':' as u8) && out.try_append(b64[..]) && out.try_push(':' as u8) else {
+            out.clear();
+            return false;
+        }
+        found = true;
+    }
+    return found;
+}
+
+fn serialize_sf_field_canonical<B>(raw_val: const u8[:], out: B&) -> bool {
+    out.clear();
+    var dict = http::SfvDict { .. };
+    if raw_val.contains_byte('=') && http::parse_sfv_dict(raw_val, dict) && dict.entries.len > 0 {
+        return http::sfv_serialize_dict(dict, out);
+    }
+    var item = http::SfvItem { .. };
+    if http::parse_sfv_item(raw_val, item) {
+        return http::sfv_serialize_item(item, out);
+    }
+    var list = http::SfvList { .. };
+    if http::parse_sfv_list(raw_val, list) && list.members.len > 0 {
+        return http::sfv_serialize_list(list, out);
+    }
+    return false;
+}
+
+// Extracts and canonically serializes a single SFV dictionary member by key (RFC 9421 §2.1.2).
+//
+// Example:
+//   raw_val = "a=(1 2), b=3", target_key = "a"
+//   returns: true, out = "(1 2)"
+fn extract_sf_dict_member_value<B>(raw_val: const u8[:], target_key: const u8[:], out: B&) -> bool {
+    out.clear();
+    var dict = http::SfvDict { .. };
+    guard http::parse_sfv_dict(raw_val, dict) else { return false; }
+    for &e in dict.entries {
+        if e.key[..] == target_key {
+            return http::sfv_serialize_member(e.member, false, out);
+        }
+    }
+    return false;
+}
+
+// Extracts an HTTP header or trailer value honoring RFC 9421 `;sf`, `;bs`, `;key`, and `;tr` flags.
+//
+// Example:
+//   headers has "x-dict: k=1", spec = parse_sig_component_spec("\"x-dict\";key=\"k\"")
+//   returns: true, out = "1"
+fn extract_field_with_spec<B>(
+    headers:  const http::HeaderMap&,
+    trailers: const http::HeaderMap&,
+    spec:     const SigComponentSpec&,
+    out:      B&,
+) -> bool {
+    out.clear();
+    let src_map = if spec.has_tr { trailers } else { headers };
+    if spec.has_bs {
+        return extract_bs_header_value(src_map, spec.base, out);
+    }
+    var combined: u8[..4096] = [];
+    guard extract_combined_header_value(src_map, spec.base, combined) else { return false; }
+    if spec.has_sf {
+        return serialize_sf_field_canonical(combined[..], out);
+    }
+    if spec.has_key {
+        return extract_sf_dict_member_value(combined[..], spec.key_val[..], out);
+    }
+    return out.try_set(combined[..]);
+}
+
 // Extracts component value per RFC 9421 Section 2.
 //
 // Example:
 //   req has method "GET", comp = "@method"
 //   returns: true, out populated with "GET"
 fn extract_component_value<B>(req: const http::Request&, comp: const u8[:], out: B&) -> bool {
-    let _, has_req = strip_req_component_suffix(comp);
-    guard !has_req && is_valid_component_name(comp) else {
-        out.clear();
-        return false;
-    }
-    if comp == "@method" {
+    out.clear();
+    let spec = parse_sig_component_spec(comp);
+    guard spec.valid && !spec.has_req else { return false; }
+    if spec.base == "@method" {
         guard req.method.len > 0 &&
               http::is_valid_token_swar(req.method[..]) &&
               out.try_set(req.method[..]) else {
@@ -254,26 +608,10 @@ fn extract_component_value<B>(req: const http::Request&, comp: const u8[:], out:
         }
         return true;
     }
-    if comp == "@target-uri" {
-        let view, _ = core::parse_url_view(req.url[..]);
-        guard view.valid &&
-              core::swar_find_ctl(req.url[..]) == req.url.len &&
-              out.try_set(req.url[..]) else {
-            out.clear();
-            return false;
-        }
-        return true;
+    if spec.base.len > 0 && spec.base[0] == '@' {
+        return extract_req_derived_component(req, spec, out);
     }
-    if comp.len > 0 && comp[0] == '@' {
-        return extract_url_component(req.url[..], comp, out);
-    }
-    out.clear();
-    return extract_combined_header_value(req.headers, comp, out);
-}
-
-fn strip_req_component_suffix(comp: const u8[:]) -> const u8[:], bool {
-    guard comp.len > 4 && comp[^4..] == ";req" else { return comp, false; }
-    return comp[..^4], true;
+    return extract_field_with_spec(req.headers, req.trailers, spec, out);
 }
 
 // Extracts component value from Response (RFC 9421 §2.2), supporting @status and ";req" parameters.
@@ -288,17 +626,24 @@ fn extract_response_component_value<B>(
     out:  B&,
 ) -> bool {
     out.clear();
-    guard is_valid_component_name(comp) else { return false; }
-    if comp == "@status" {
+    let spec = parse_sig_component_spec(comp);
+    guard spec.valid else { return false; }
+    if spec.base == "@status" && !spec.has_req {
         var st_buf: u8[..16] = [];
         res.status_code.format_i64_dec(st_buf);
         return out.try_set(st_buf[..]);
     }
-    let req_comp, is_req = strip_req_component_suffix(comp);
-    if is_req {
-        return extract_component_value(req, req_comp, out);
+    if spec.has_req {
+        if spec.base == "@method" {
+            guard req.method.len > 0 && http::is_valid_token_swar(req.method[..]) else { return false; }
+            return out.try_set(req.method[..]);
+        }
+        if spec.base.len > 0 && spec.base[0] == '@' {
+            return extract_req_derived_component(req, spec, out);
+        }
+        return extract_field_with_spec(req.headers, req.trailers, spec, out);
     }
-    return extract_combined_header_value(res.headers, comp, out);
+    return extract_field_with_spec(res.headers, res.trailers, spec, out);
 }
 
 fn append_escaped_string_param<B>(s: const u8[:], out: B&) -> bool {
@@ -340,11 +685,14 @@ fn format_signature_params<B>(params: const http::SignatureParams&, out: B&) -> 
     guard out.try_push('(' as u8) else { return false; }
     for &comp_buf, idx in params.components {
         if idx > 0 && !out.try_push(' ' as u8) { return false; }
-        let base_comp, has_req = strip_req_component_suffix(comp_buf[..]);
-        guard out.try_push('"' as u8) && out.try_append(base_comp) && out.try_push('"' as u8) else {
+        let spec = parse_sig_component_spec(comp_buf[..]);
+        guard spec.valid &&
+              out.try_push('"' as u8) &&
+              out.try_append(spec.base) &&
+              out.try_push('"' as u8) &&
+              out.try_append(spec.params_raw) else {
             return false;
         }
-        if has_req && !out.try_append(";req") { return false; }
     }
     guard out.try_push(')' as u8) && append_signature_meta_params(params, out) else { return false; }
     committed = true;
@@ -353,7 +701,7 @@ fn format_signature_params<B>(params: const http::SignatureParams&, out: B&) -> 
 
 fn build_signature_base_from_params_line<B>(
     req:             const http::Request&,
-    components:      const u8[..32][..16]&,
+    components:      const u8[..96][..16]&,
     sig_params_line: const u8[:],
     out:             B&,
 ) -> bool {
@@ -363,13 +711,15 @@ fn build_signature_base_from_params_line<B>(
     defer if !committed { out.clear(); };
     for &comp_buf in components {
         let comp = comp_buf[..];
-        let _, has_req = strip_req_component_suffix(comp);
-        guard !has_req else { return false; }
+        let spec = parse_sig_component_spec(comp);
+        guard spec.valid && !spec.has_req else { return false; }
         var val: u8[..4096] = [];
         guard extract_component_value(req, comp, val) else { return false; }
         guard out.try_push('"' as u8) &&
-              out.try_append(comp) &&
-              out.try_append("\": ") &&
+              out.try_append(spec.base) &&
+              out.try_push('"' as u8) &&
+              out.try_append(spec.params_raw) &&
+              out.try_append(": ") &&
               out.try_append(val[..]) &&
               out.try_push('\n' as u8) else {
             return false;
@@ -383,7 +733,7 @@ fn build_signature_base_from_params_line<B>(
 fn build_response_signature_base_from_params_line<B>(
     res:             const http::Response&,
     req:             const http::Request&,
-    components:      const u8[..32][..16]&,
+    components:      const u8[..96][..16]&,
     sig_params_line: const u8[:],
     out:             B&,
 ) -> bool {
@@ -393,14 +743,17 @@ fn build_response_signature_base_from_params_line<B>(
     defer if !committed { out.clear(); };
     for &comp_buf in components {
         let comp = comp_buf[..];
+        let spec = parse_sig_component_spec(comp);
+        guard spec.valid else { return false; }
         var val: u8[..4096] = [];
         guard extract_response_component_value(res, req, comp, val) else { return false; }
-        let base_comp, has_req = strip_req_component_suffix(comp);
-        guard out.try_push('"' as u8) && out.try_append(base_comp) && out.try_push('"' as u8) else {
-            return false;
-        }
-        if has_req && !out.try_append(";req") { return false; }
-        guard out.try_append(": ") && out.try_append(val[..]) && out.try_push('\n' as u8) else {
+        guard out.try_push('"' as u8) &&
+              out.try_append(spec.base) &&
+              out.try_push('"' as u8) &&
+              out.try_append(spec.params_raw) &&
+              out.try_append(": ") &&
+              out.try_append(val[..]) &&
+              out.try_push('\n' as u8) else {
             return false;
         }
     }
@@ -540,6 +893,27 @@ fn format_signature_input_header_value<B>(params: const http::SignatureParams&, 
     return true;
 }
 
+fn merge_sig_dict_header(
+    headers:    http::HeaderMap&,
+    hdr_name:   const u8[:],
+    new_member: const u8[:],
+) -> bool {
+    var existing: u8[..4096] = [];
+    if headers.get_header(hdr_name).len == 0 {
+        return http::try_set_header(headers, hdr_name, new_member, false);
+    }
+    guard headers.get_combined(hdr_name, existing, 4096) && existing.len > 0 else {
+        return http::try_set_header(headers, hdr_name, new_member, false);
+    }
+    var combined: u8[..4096] = [];
+    guard combined.try_append(existing[..]) &&
+          combined.try_append(", ") &&
+          combined.try_append(new_member) else {
+        return false;
+    }
+    return http::try_set_header(headers, hdr_name, combined[..], false);
+}
+
 fn attach_request_signature_headers(
     req:     http::Request&,
     params:  const http::SignatureParams&,
@@ -554,8 +928,8 @@ fn attach_request_signature_headers(
     let saved_headers = copy(req.headers);
     var committed = false;
     defer if !committed { req.headers = copy(saved_headers); };
-    guard http::set_or_replace(req.headers, rfc::HEADER_SIGNATURE_INPUT, input_hdr[..]) &&
-          http::set_or_replace(req.headers, rfc::HEADER_SIGNATURE, sig_hdr[..]) else {
+    guard merge_sig_dict_header(req.headers, rfc::HEADER_SIGNATURE_INPUT, input_hdr[..]) &&
+          merge_sig_dict_header(req.headers, rfc::HEADER_SIGNATURE, sig_hdr[..]) else {
         return false;
     }
     committed = true;
@@ -576,8 +950,8 @@ fn attach_response_signature_headers(
     let saved_headers = copy(res.headers);
     var committed = false;
     defer if !committed { res.headers = copy(saved_headers); };
-    guard http::set_or_replace(res.headers, rfc::HEADER_SIGNATURE_INPUT, input_hdr[..]) &&
-          http::set_or_replace(res.headers, rfc::HEADER_SIGNATURE, sig_hdr[..]) else {
+    guard merge_sig_dict_header(res.headers, rfc::HEADER_SIGNATURE_INPUT, input_hdr[..]) &&
+          merge_sig_dict_header(res.headers, rfc::HEADER_SIGNATURE, sig_hdr[..]) else {
         return false;
     }
     committed = true;

@@ -15,6 +15,7 @@ namespace core = wing_core;
 
 const MAX_H1_ROUTES:       i64 = 64;
 const MAX_H1_ROUTE_PARAMS: i64 = 8;
+const MAX_H1_METHOD_LEN:   i64 = 16;
 
 const ROUTE_PRIO_WILDCARD: u8 = 1;
 const ROUTE_PRIO_PARAM:    u8 = 2;
@@ -58,7 +59,7 @@ inline fn push_route_param(params: RouteParams&, name: const u8[:], val_start: i
 }
 
 struct RouteEntry {
-    method:     u8[..8]   = [],
+    method:     u8[..16]  = [],
     pattern:    u8[..128] = [],
     handler_id: i32       = -1,
     stage_mask: u64       = 0,
@@ -181,7 +182,7 @@ fn add_route(
     handler_id: i32,
     stage_mask: u64 = 0,
 ) -> bool {
-    guard is_valid_token(method) && method.len <= 8 && pattern.len > 0 && pattern[0] == '/' else {
+    guard is_valid_token(method) && method.len <= MAX_H1_METHOD_LEN && pattern.len > 0 && pattern[0] == '/' else {
         return false;
     }
     guard router.routes.len < MAX_H1_ROUTES else { return false; }

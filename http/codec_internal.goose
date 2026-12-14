@@ -40,14 +40,19 @@ fn bhttp_varint_size(v: u64) -> u64 {
     return 8;
 }
 
+inline fn bhttp_append_varint<B>(v: u64, out: B&) -> bool {
+    var vbuf: u8[..8] = [];
+    guard rfc::encode_varint(v, vbuf) else { return false; }
+    return out.try_append(vbuf[..]);
+}
+
 // Appends one length-prefixed byte string (varint length + bytes) with an
 // explicit capacity guard; returns false when the output would overflow.
-fn bhttp_put_len_bytes(out: u8[..8192]&, val: const u8[:]) -> bool {
-    let need = bhttp_varint_size(val.len as u64) + (val.len as u64);
-    guard out.len + (need as i64) <= out.cap else { return false; }
-    guard rfc::encode_varint(val.len as u64, out) else { return false; }
-    out.append(val);
-    return true;
+fn bhttp_put_len_bytes<B>(out: B&, val: const u8[:]) -> bool {
+    let need = (bhttp_varint_size(val.len as u64) as i64) + val.len;
+    guard core::crypto_buf_has_room(out, need) else { return false; }
+    guard bhttp_append_varint(val.len as u64, out) else { return false; }
+    return out.try_append(val);
 }
 
 fn bhttp_stack_entry_slices(
@@ -95,21 +100,17 @@ inline fn is_disallowed_bhttp_connection_header(name: const u8[:], val: const u8
     return false;
 }
 
-// Writes header section (length prefix + field lines), content, and empty
-// trailers after control data; returns false on capacity overflow, spill maps, or invalid field.
-fn bhttp_encode_tail(map: const http::HeaderMap&, body: const u8[:], out: u8[..8192]&) -> bool {
+// Encodes a known-length header or trailer field section (RFC 9292 Section 3.6).
+fn bhttp_encode_known_field_section<B>(
+    map:         const http::HeaderMap&,
+    is_trailers: bool,
+    out:         B&,
+) -> bool {
     let section_len, ok_sec = bhttp_field_section_size(map);
     guard ok_sec else { return false; }
-    let section_need = bhttp_varint_size(section_len) + section_len;
-    let content_need = bhttp_varint_size(body.len as u64) + (body.len as u64);
-    // Pre-validate total capacity (section + content + 1-byte empty trailers)
-    // so no partial write can occur on overflow.
-    guard section_need <= 8192 && content_need <= 8192 else { return false; }
-    guard out.len + (section_need as i64) + (content_need as i64) + 1 <= out.cap else { return false; }
-    let saved_len = out.len;
-    var committed = false;
-    defer if !committed { out.resize(saved_len); };
-    guard rfc::encode_varint(section_len, out) else { return false; }
+    let section_need = (bhttp_varint_size(section_len) as i64) + (section_len as i64);
+    guard core::crypto_buf_has_room(out, section_need) else { return false; }
+    guard bhttp_append_varint(section_len, out) else { return false; }
     for &entry in map.entries {
         let name, val, ok_e = bhttp_stack_entry_slices(map, entry);
         guard ok_e else { return false; }
@@ -122,12 +123,73 @@ fn bhttp_encode_tail(map: const http::HeaderMap&, body: const u8[:], out: u8[..8
               !is_disallowed_bhttp_connection_header(name, val) else {
             return false;
         }
-        guard bhttp_put_len_bytes(out, name) else { return false; }
-        guard bhttp_put_len_bytes(out, val) else { return false; }
+        if is_trailers {
+            guard name[0] != ':' && !rfc::is_disallowed_trailer_field(name) else { return false; }
+        }
+        guard bhttp_put_len_bytes(out, name) && bhttp_put_len_bytes(out, val) else { return false; }
     }
+    return true;
+}
 
-    guard bhttp_put_len_bytes(out, body) else { return false; } // content
-    guard bhttp_put_len_bytes(out, "") else { return false; }   // empty trailers
+// Encodes an indeterminate-length header or trailer field section terminated by 0x00 (RFC 9292 Section 3.6).
+fn bhttp_encode_indet_field_section<B>(
+    map:         const http::HeaderMap&,
+    is_trailers: bool,
+    out:         B&,
+) -> bool {
+    for &entry in map.entries {
+        let name, val, ok_e = bhttp_stack_entry_slices(map, entry);
+        guard ok_e else { return false; }
+        if name.len == 0 {
+            continue;
+        }
+        guard !rfc::bhttp_is_reserved_pseudo(name) &&
+              http::is_valid_header_name_h2(name) &&
+              http::is_valid_header_value(val) &&
+              !is_disallowed_bhttp_connection_header(name, val) else {
+            return false;
+        }
+        if is_trailers {
+            guard name[0] != ':' && !rfc::is_disallowed_trailer_field(name) else { return false; }
+        }
+        guard bhttp_put_len_bytes(out, name) && bhttp_put_len_bytes(out, val) else { return false; }
+    }
+    return out.try_push(0);
+}
+
+// Writes known-length header section, content, and trailers after control data.
+fn bhttp_encode_tail<B>(
+    headers:  const http::HeaderMap&,
+    body:     const u8[:],
+    trailers: const http::HeaderMap&,
+    out:      B&,
+) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard bhttp_encode_known_field_section(headers, false, out) else { return false; }
+    guard bhttp_put_len_bytes(out, body) else { return false; }
+    guard bhttp_encode_known_field_section(trailers, true, out) else { return false; }
+    committed = true;
+    return true;
+}
+
+// Writes indeterminate-length header section, content chunk(s), and trailers (RFC 9292 Section 3.2).
+fn bhttp_encode_indet_tail<B>(
+    headers:  const http::HeaderMap&,
+    body:     const u8[:],
+    trailers: const http::HeaderMap&,
+    out:      B&,
+) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard bhttp_encode_indet_field_section(headers, false, out) else { return false; }
+    if body.len > 0 {
+        guard bhttp_put_len_bytes(out, body) else { return false; }
+    }
+    guard out.try_push(0) else { return false; }
+    guard bhttp_encode_indet_field_section(trailers, true, out) else { return false; }
     committed = true;
     return true;
 }
@@ -200,6 +262,164 @@ inline fn validate_bhttp_content_length(headers: const http::HeaderMap&, body_le
     return true;
 }
 
+// Decodes one binary HTTP trailer line into `trailers` and advances `idx` (RFC 9292 Section 3.6).
+//
+// Example:
+//   sec = [0x04, 'e', 't', 'a', 'g', 0x02, '3', '3'], idx = 0
+//   returns: true, idx = 8, trailers gains ("etag", "33")
+fn bhttp_decode_trailer_into(
+    sec:      const u8[:],
+    idx:      i64&,
+    trailers: http::HeaderMap&,
+) -> bool {
+    var scan = idx;
+    let name_len, ok1 = rfc::decode_varint_cursor(sec, scan);
+    let name_start = scan;
+    guard ok1 && name_start >= 0 && name_start <= sec.len else { return false; }
+    guard name_len >= 1 && name_len <= ((sec.len - name_start) as u64) else { return false; }
+    let name_end = name_start + (name_len as i64);
+    guard name_start >= 0 && name_start <= name_end && name_end <= sec.len else { return false; }
+    let name = sec[name_start..name_end];
+    scan = name_end;
+
+    let val_len, ok2 = rfc::decode_varint_cursor(sec, scan);
+    let val_start = scan;
+    guard ok2 && val_start >= 0 && val_start <= sec.len else { return false; }
+    guard val_len <= ((sec.len - val_start) as u64) else { return false; }
+    let val_end = val_start + (val_len as i64);
+    guard val_start >= 0 && val_start <= val_end && val_end <= sec.len else { return false; }
+    let val = sec[val_start..val_end];
+
+    guard name[0] != ':' && !rfc::is_disallowed_trailer_field(name) else { return false; }
+    guard http::is_valid_header_name_h2(name) && http::is_valid_header_value(val) else { return false; }
+    guard trailers.append_header(name, val) else { return false; }
+    idx = val_end;
+    return true;
+}
+
+// Decodes a known-length 1xx informational field section and advances `idx` (RFC 9292 Section 3.5.1).
+//
+// Example:
+//   raw = [0x00], idx = 0
+//   returns: true, idx = 1
+fn bhttp_decode_known_info_section(
+    raw:     const u8[:],
+    idx:     i64&,
+    headers: http::HeaderMap&,
+) -> bool {
+    var scan = idx;
+    guard scan >= 0 && scan < raw.len else { return false; }
+    let sec_len, ok_sec = rfc::decode_varint_cursor(raw, scan);
+    let sec_start = scan;
+    guard ok_sec && sec_start >= 0 && sec_start <= raw.len else { return false; }
+    guard sec_len <= ((raw.len - sec_start) as u64) else { return false; }
+    let sec_end = sec_start + (sec_len as i64);
+    guard sec_start >= 0 && sec_start <= sec_end && sec_end <= raw.len else { return false; }
+    let sec = raw[sec_start..sec_end];
+    var jdx: i64 = 0;
+    var seen_regular = false;
+    while jdx < sec.len {
+        guard bhttp_decode_field_line(sec, jdx, headers, seen_regular) else { return false; }
+    }
+    idx = sec_end;
+    return true;
+}
+
+// Decodes one indeterminate-length field line (already read non-zero `name_len`) into `headers`.
+fn bhttp_decode_indet_field_pair(
+    raw:          const u8[:],
+    scan:         i64&,
+    name_len:     u64,
+    is_trailers:  bool,
+    headers:      http::HeaderMap&,
+    seen_regular: bool&,
+) -> bool {
+    let name_start = scan;
+    guard name_start >= 0 && name_start <= raw.len && name_len <= ((raw.len - name_start) as u64) else {
+        return false;
+    }
+    let name_end = name_start + (name_len as i64);
+    guard name_start >= 0 && name_start <= name_end && name_end <= raw.len else { return false; }
+    let name = raw[name_start..name_end];
+    var cur = name_end;
+
+    let val_len, ok_v = rfc::decode_varint_cursor(raw, cur);
+    let val_start = cur;
+    guard ok_v && val_start >= 0 && val_start <= raw.len && val_len <= ((raw.len - val_start) as u64) else {
+        return false;
+    }
+    let val_end = val_start + (val_len as i64);
+    guard val_start >= 0 && val_start <= val_end && val_end <= raw.len else { return false; }
+    let val = raw[val_start..val_end];
+
+    guard http::is_valid_header_name_h2(name) && http::is_valid_header_value(val) else { return false; }
+    if is_trailers {
+        guard name[0] != ':' && !rfc::is_disallowed_trailer_field(name) else { return false; }
+    } else if name[0] == ':' {
+        guard !seen_regular && !rfc::bhttp_is_reserved_pseudo(name) else { return false; }
+    } else {
+        seen_regular = true;
+        guard is_valid_bhttp_regular_field(headers, name, val) else { return false; }
+    }
+    guard headers.append_header(name, val) else { return false; }
+    scan = val_end;
+    return true;
+}
+
+// Decodes an indeterminate-length header field section terminated by 0x00 or truncation (RFC 9292 Section 3.6/3.8).
+//
+// Example:
+//   raw = [0x00], idx = 0
+//   returns: true, idx = 1
+fn bhttp_decode_indet_field_section(
+    raw:     const u8[:],
+    idx:     i64&,
+    headers: http::HeaderMap&,
+) -> bool {
+    var scan = idx;
+    var seen_regular = false;
+    while scan < raw.len {
+        let name_len, ok_n = rfc::decode_varint_cursor(raw, scan);
+        guard ok_n else { return false; }
+        if name_len == 0 {
+            idx = scan;
+            return true;
+        }
+        guard bhttp_decode_indet_field_pair(raw, scan, name_len, false, headers, seen_regular) else {
+            return false;
+        }
+    }
+    idx = scan;
+    return true;
+}
+
+// Decodes an indeterminate-length trailer field section terminated by 0x00 or truncation.
+//
+// Example:
+//   raw = [0x00], idx = 0
+//   returns: true, idx = 1
+fn bhttp_decode_indet_trailer_section(
+    raw:      const u8[:],
+    idx:      i64&,
+    trailers: http::HeaderMap&,
+) -> bool {
+    var scan = idx;
+    var seen_regular = true;
+    while scan < raw.len {
+        let name_len, ok_n = rfc::decode_varint_cursor(raw, scan);
+        guard ok_n else { return false; }
+        if name_len == 0 {
+            idx = scan;
+            return true;
+        }
+        guard bhttp_decode_indet_field_pair(raw, scan, name_len, true, trailers, seen_regular) else {
+            return false;
+        }
+    }
+    idx = scan;
+    return true;
+}
+
 // Shared tail of every known-length decode: field section, content, trailers,
 // and zero-padding validation after control data (RFC 9292 Sections 3.1, 3.8).
 // Truncated missing lengths are treated as zero (Section 3.8).
@@ -211,25 +431,14 @@ fn bhttp_decode_tail(
     raw:      const u8[:],
     idx:      i64&,
     headers:  http::HeaderMap&,
-    body:     u8[..4096]&,
+    body:     u8[..65536]&,
     body_len: i32&,
+    trailers: http::HeaderMap&,
 ) -> bool {
     var scan = idx;
     guard scan >= 0 else { return false; }
     if scan < raw.len {
-        let sec_len, ok = rfc::decode_varint_cursor(raw, scan);
-        let s = scan;
-        guard ok && s >= 0 && s <= raw.len && sec_len <= ((raw.len - s) as u64) else { return false; }
-        let sec_end = s + (sec_len as i64);
-        guard s >= 0 && s <= sec_end && sec_end <= raw.len else { return false; }
-        let sec = raw[s..sec_end];
-        let sec_limit = sec.len;
-        var jdx: i64 = 0;
-        var seen_regular = false;
-        while jdx < sec_limit {
-            guard bhttp_decode_field_line(sec, jdx, headers, seen_regular) else { return false; }
-        }
-        scan = sec_end;
+        guard bhttp_decode_known_info_section(raw, scan, headers) else { return false; }
     }
 
     if scan < raw.len {
@@ -251,22 +460,59 @@ fn bhttp_decode_tail(
         guard ok && s >= 0 && s <= raw.len && tlen <= ((raw.len - s) as u64) else { return false; }
         let tend = s + (tlen as i64);
         guard s >= 0 && s <= tend && tend <= raw.len else { return false; }
-        let trailers = raw[s..tend];
-        let tr_limit = trailers.len;
+        let tr_sec = raw[s..tend];
         var jdx: i64 = 0;
-        while jdx < tr_limit {
-            // Trailer field lines are validated but discarded (Section 3.1).
-            guard http::bhttp_decode_trailer_line(trailers, jdx) else { return false; }
+        while jdx < tr_sec.len {
+            guard bhttp_decode_trailer_into(tr_sec, jdx, trailers) else { return false; }
         }
         scan = tend;
     }
 
     // Remaining bytes are padding and must be zero-valued (Section 3.8).
-    let raw_limit = raw.len;
-    while scan >= 0 && scan < raw_limit {
-        let pos = scan;
-        guard pos >= 0 && pos < raw.len && raw[pos] == 0 else { return false; }
-        scan = pos + 1;
+    while scan >= 0 && scan < raw.len {
+        guard raw[scan] == 0 else { return false; }
+        scan += 1;
+    }
+    idx = scan;
+    return true;
+}
+
+// Shared tail of every indeterminate-length decode (RFC 9292 Sections 3.2, 3.8).
+//
+// Example:
+//   raw = [0x00, 0x00, 0x00], idx = 0
+//   returns: ok = true, idx = 3
+fn bhttp_decode_indet_tail(
+    raw:      const u8[:],
+    idx:      i64&,
+    headers:  http::HeaderMap&,
+    body:     u8[..65536]&,
+    body_len: i32&,
+    trailers: http::HeaderMap&,
+) -> bool {
+    var scan = idx;
+    guard scan >= 0 else { return false; }
+    guard bhttp_decode_indet_field_section(raw, scan, headers) else { return false; }
+
+    while scan < raw.len {
+        let clen, ok_c = rfc::decode_varint_cursor(raw, scan);
+        guard ok_c else { return false; }
+        if clen == 0 {
+            break;
+        }
+        guard scan >= 0 && scan <= raw.len && clen <= ((raw.len - scan) as u64) else { return false; }
+        let cend = scan + (clen as i64);
+        guard scan >= 0 && scan <= cend && cend <= raw.len else { return false; }
+        guard body.try_append(raw[scan..cend]) else { return false; }
+        scan = cend;
+    }
+    body_len = body.len as i32;
+    guard validate_bhttp_content_length(headers, body_len) else { return false; }
+    guard bhttp_decode_indet_trailer_section(raw, scan, trailers) else { return false; }
+
+    while scan >= 0 && scan < raw.len {
+        guard raw[scan] == 0 else { return false; }
+        scan += 1;
     }
     idx = scan;
     return true;
@@ -366,6 +612,16 @@ inline fn reset_bhttp_request(out: http::BhttpRequest&) {
     out.authority.clear();
     out.target.clear();
     out.headers.reset_for_keep_alive();
+    out.trailers.reset_for_keep_alive();
+    out.body.clear();
+    out.body_len = 0;
+}
+
+inline fn reset_bhttp_response(out: http::BhttpResponse&) {
+    out.status = 200;
+    out.informational.clear();
+    out.headers.reset_for_keep_alive();
+    out.trailers.reset_for_keep_alive();
     out.body.clear();
     out.body_len = 0;
 }
@@ -565,7 +821,10 @@ fn populate_dict_entry(
           entry.id.try_set(id_str) &&
           entry.sha256_base64.try_set(b64_hash) &&
           entry.content.try_set(body) else { return false; }
-    entry.match_dest = copy(match_dest);
+    entry.match_dest.clear();
+    for &d in match_dest {
+        guard entry.match_dest.try_push(d) else { return false; }
+    }
     entry.valid = ttl_sec > 0;
     entry.sha256_hash = hash;
     entry.inserted_at_sec = now_sec;
@@ -578,11 +837,22 @@ fn dict_entry_matches_request(
     origin:   const u8[:],
     url_path: const u8[:],
     now_sec:  i64,
+    dest:     const u8[:] = "",
 ) -> bool {
     guard entry.valid && entry.ttl_sec > 0 && entry.origin[..] == origin else { return false; }
     guard now_sec >= entry.inserted_at_sec &&
         core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
         return false;
+    }
+    if entry.match_dest.len > 0 {
+        var dest_ok = false;
+        for &d in entry.match_dest {
+            if d[..] == dest {
+                dest_ok = true;
+                break;
+            }
+        }
+        guard dest_ok else { return false; }
     }
     return http::url_path_matches_pattern(url_path, entry.match_pattern[..]);
 }
@@ -595,16 +865,16 @@ fn dict_entry_matches_request(
 fn scan_dcb_dict_commands(
     dict:        const u8[:],
     raw_content: const u8[:],
-    cmds:        core::BrotliLz77Cmd[..512]&,
+    cmds:        core::BrotliLz77Cmd[..2048]&,
 ) -> i64 {
     cmds.clear();
-    guard raw_content.len <= 16384 else { return 0; }
-    let d_len = min(dict.len, 16384);
+    let d_len = min(dict.len, 65536);
     let d_start = dict.len - d_len;
     guard d_start >= 0 && d_start <= dict.len else { return 0; }
     let d_slice = dict[d_start..];
-    var combined: u8[..32768] = [];
-    guard combined.try_append(d_slice) && combined.try_append(raw_content) else { return 0; }
+    var combined: u8[>..] = [];
+    combined.append(d_slice);
+    combined.append(raw_content);
 
     var htable: i32[4096] = [-1; 4096];
     var d_pos:  i64       = 0;
@@ -659,10 +929,10 @@ fn compress_dcb_payload<B>(
     out_buf:            B&,
     level:              i32 = 1,
 ) -> bool {
-    if dictionary_content.len < 4 || raw_content.len < 4 || raw_content.len > 16384 || level <= 0 {
+    if dictionary_content.len < 4 || raw_content.len < 4 || level <= 0 {
         return core::brotli_compress(raw_content, out_buf, level);
     }
-    var cmds: core::BrotliLz77Cmd[..512] = [];
+    var cmds: core::BrotliLz77Cmd[..2048] = [];
     let matched = scan_dcb_dict_commands(dictionary_content, raw_content, cmds);
     if cmds.len == 0 || matched < 4 {
         return core::brotli_compress(raw_content, out_buf, 0);
@@ -828,8 +1098,8 @@ inline fn apply_streaming_digest_entry(v: http::StreamingDigestVerifier&, entry:
 
 // ---- http/ohttp.goose internal helpers ----
 
-// Suite restriction for this engine: DHKEM(X25519, HKDF-SHA256) paired with
-// AES-128-GCM or ChaCha20-Poly1305 (RFC 9458 Section 4.3 selection rules).
+// Suite support: DHKEM(X25519, HKDF-SHA256) paired with
+// AES-128-GCM, AES-256-GCM, or ChaCha20-Poly1305 (RFC 9458 Section 4.3).
 fn ohttp_suite_supported(kem_id: u16, kdf_id: u16, aead_id: u16) -> bool {
     if kem_id != rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256 {
         return false;
@@ -837,7 +1107,9 @@ fn ohttp_suite_supported(kem_id: u16, kdf_id: u16, aead_id: u16) -> bool {
     if kdf_id != rfc::HPKE_KDF_HKDF_SHA256 {
         return false;
     }
-    return aead_id == rfc::HPKE_AEAD_AES_128_GCM || aead_id == rfc::HPKE_AEAD_CHACHA20_POLY1305;
+    return aead_id == rfc::HPKE_AEAD_AES_128_GCM ||
+           aead_id == rfc::HPKE_AEAD_AES_256_GCM ||
+           aead_id == rfc::HPKE_AEAD_CHACHA20_POLY1305;
 }
 
 // Builds the 7-byte message header hdr = key_id || kem_id || kdf_id || aead_id
@@ -949,23 +1221,38 @@ inline fn is_ohttp_replay_stale(ts: i64, now_sec: i64, ttl_sec: i64) -> bool {
     return now_sec >= ts && core::sub_sat_i64(now_sec, ts) > ttl_sec;
 }
 
-fn ohttp_replay_cache_has(
-    cache:    const http::OhttpReplayCache&,
+fn ohttp_replay_cache_touch(
+    cache:    http::OhttpReplayCache&,
     enc_hash: const u8[32]&,
     now_sec:  i64,
 ) -> bool {
     for i in http::OHTTP_REPLAY_CACHE_CAP {
-        if !cache.occupied[i] {
-            continue;
-        }
-        if is_ohttp_replay_stale(cache.timestamps[i], now_sec, cache.ttl_sec) {
+        if !cache.occupied[i] || is_ohttp_replay_stale(cache.timestamps[i], now_sec, cache.ttl_sec) {
             continue;
         }
         if core::ct_eq_tag32(cache.enc_hashes[i], enc_hash) {
+            cache.access_clock += 1;
+            cache.last_used[i] = cache.access_clock;
             return true;
         }
     }
     return false;
+}
+
+fn ohttp_replay_cache_select_victim(cache: const http::OhttpReplayCache&, now_sec: i64) -> i64 {
+    var exp_idx: i64 = -1;
+    var min_seq: u64 = 0;
+    for i in http::OHTTP_REPLAY_CACHE_CAP {
+        if !cache.occupied[i] {
+            return i;
+        }
+        if is_ohttp_replay_stale(cache.timestamps[i], now_sec, cache.ttl_sec) &&
+           (exp_idx < 0 || cache.last_used[i] < min_seq) {
+            min_seq = cache.last_used[i];
+            exp_idx = i;
+        }
+    }
+    return exp_idx;
 }
 
 fn ohttp_replay_cache_insert(
@@ -973,17 +1260,12 @@ fn ohttp_replay_cache_insert(
     enc_hash: const u8[32]&,
     now_sec:  i64,
 ) -> bool {
-    let base = if cache.head >= 0 { cache.head % http::OHTTP_REPLAY_CACHE_CAP } else { 0 };
-    for step in http::OHTTP_REPLAY_CACHE_CAP {
-        let idx = (base + step) % http::OHTTP_REPLAY_CACHE_CAP;
-        let expired = is_ohttp_replay_stale(cache.timestamps[idx], now_sec, cache.ttl_sec);
-        if !cache.occupied[idx] || expired {
-            cache.enc_hashes[idx] = enc_hash;
-            cache.timestamps[idx] = now_sec;
-            cache.occupied[idx] = true;
-            cache.head = (idx + 1) % http::OHTTP_REPLAY_CACHE_CAP;
-            return true;
-        }
-    }
-    return false;
+    let idx = ohttp_replay_cache_select_victim(cache, now_sec);
+    guard idx >= 0 && idx < http::OHTTP_REPLAY_CACHE_CAP else { return false; }
+    cache.access_clock += 1;
+    cache.enc_hashes[idx] = enc_hash;
+    cache.timestamps[idx] = now_sec;
+    cache.last_used[idx] = cache.access_clock;
+    cache.occupied[idx] = true;
+    return true;
 }
