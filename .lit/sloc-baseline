@@ -1,16 +1,16 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 456 188485 133694 1511514 15546 -1 7
+TOTAL 456 188520 133698 1511605 15546 -1 7
 DIR . 8 502 507 2668 48 0
 DIR auth 24 6086 4914 49616 644 0
 DIR cli 6 2390 1881 19189 119 0
-DIR client 30 13607 8665 105000 588 0
+DIR client 30 13603 8664 104987 588 0
 DIR cookie 8 3900 2668 31053 399 0
 DIR core 72 21077 15393 187048 2251 0
 DIR dns 6 1065 898 8415 184 0
 DIR fingerprint 8 1952 1392 14669 218 0
 DIR grpc 11 4041 2909 30637 378 0
 DIR h1 5 1601 1262 13103 224 0
-DIR http 56 20313 15922 164121 2465 1
+DIR http 56 20330 15928 164151 2465 1
 DIR http2 9 5123 3510 38723 375 0
 DIR http3 10 7128 4894 53804 465 0
 DIR net 42 18367 13292 148730 1279 0
@@ -19,8 +19,8 @@ DIR quic 21 16229 10475 124499 1015 0
 DIR realtime 10 4911 3580 38960 546 0
 DIR rfc 11 2866 1710 28931 345 0
 DIR security 14 4694 3435 37403 410 0
-DIR server 37 20613 13190 158655 1062 6
-DIR tls 50 22884 17249 188902 1885 0
+DIR server 37 20614 13191 158676 1062 6
+DIR tls 50 22905 17247 188955 1885 0
 DIR wire 11 3755 2517 28187 386 0
 FILE core.goose 13 13 61 3 100 -1 0
 FILE rfc.goose 15 15 69 4 100 -1 0
@@ -71,7 +71,7 @@ FILE client/redirect.goose 290 133 1603 34 46 -1 0
 FILE client/replay_guard.goose 25 16 136 9 64 -1 0
 FILE client/response_stream.goose 158 124 1212 9 78 -1 0
 FILE client/stream.goose 439 280 3303 51 64 -1 0
-FILE client/stream_facade_internal.goose 675 477 5349 28 71 -1 0
+FILE client/stream_facade_internal.goose 671 476 5336 28 71 -1 0
 FILE client/telemetry.goose 81 58 634 11 72 -1 0
 FILE cookie/canonical.goose 389 267 3036 47 69 -1 0
 FILE cookie/constants.goose 84 44 471 27 52 -1 0
@@ -123,7 +123,7 @@ FILE h1/transport.goose 136 120 1354 22 88 -1 0
 FILE h1/wire.goose 676 592 5792 120 88 -1 0
 FILE http/altsvc.goose 167 126 1263 33 75 -1 0
 FILE http/bhttp.goose 192 198 1909 62 103 -1 0
-FILE http/bind.goose 643 467 5511 30 73 -1 0
+FILE http/bind.goose 655 471 5531 30 72 -1 0
 FILE http/client_cert.goose 66 62 461 28 94 -1 0
 FILE http/codec_internal.goose 836 668 7175 73 80 -1 0
 FILE http/compression_dict.goose 496 334 4017 63 67 -1 1
@@ -150,7 +150,7 @@ FILE http/ohttp.goose 365 324 3137 75 89 -1 0
 FILE http/priority.goose 49 35 355 17 71 -1 0
 FILE http/problem.goose 209 149 1654 31 71 -1 0
 FILE http/range_resume.goose 65 62 533 16 95 -1 0
-FILE http/request.goose 342 271 3083 43 79 -1 0
+FILE http/request.goose 345 272 3088 43 79 -1 0
 FILE http/response.goose 462 333 3558 70 72 -1 0
 FILE http/resumable_upload.goose 140 108 1135 33 77 -1 0
 FILE http/secret.goose 93 75 889 30 81 -1 0
@@ -301,7 +301,7 @@ FILE server/reactor.goose 464 282 3553 30 61 -1 0
 FILE server/reactor_accel_internal.goose 1055 606 7713 4 57 -1 0
 FILE server/reactor_async_internal.goose 981 606 8433 3 62 -1 0
 FILE server/reactor_conn_internal.goose 806 543 6252 11 67 -1 0
-FILE server/reactor_io_internal.goose 1426 830 10732 20 58 -1 1
+FILE server/reactor_io_internal.goose 1427 831 10753 20 58 -1 1
 FILE server/reply.goose 217 140 2013 23 65 -1 0
 FILE server/router.goose 504 301 3751 62 60 -1 0
 FILE server/router_internal.goose 721 569 6291 39 79 -1 1
@@ -354,8 +354,8 @@ FILE tls/server_handshake.goose 102 88 750 20 86 -1 0
 FILE tls/session.goose 412 376 3339 32 91 -1 0
 FILE tls/session_codec_internal.goose 775 600 6248 65 77 -1 0
 FILE tls/session_internal.goose 605 433 4826 20 72 -1 0
-FILE tls/session_net.goose 432 333 3336 9 77 -1 0
-FILE tls/session_net_internal.goose 673 476 4762 28 71 -1 0
+FILE tls/session_net.goose 440 333 3356 9 76 -1 0
+FILE tls/session_net_internal.goose 686 474 4795 28 69 -1 0
 FILE tls/session_slot_internal.goose 534 375 3979 4 70 -1 0
 FILE tls/session_wire_internal.goose 623 457 4684 60 73 -1 0
 FILE tls/stream.goose 219 205 1946 24 94 -1 0
@@ -459,7 +459,7 @@ FILE http/cache/cache_control.goose 240 170 1754 55 71 -1 0
 FILE http/cache/cache_groups.goose 106 110 876 36 104 -1 0
 FILE http/cache/engine.goose 617 354 4434 49 57 -1 0
 FILE http/cache/freshness.goose 179 107 1267 35 60 -1 0
-FILE http/cache/internal.goose 788 682 6631 60 87 -1 0
+FILE http/cache/internal.goose 790 683 6636 60 86 -1 0
 FILE http/cache/store_internal.goose 587 391 4550 16 67 -1 0
 FILE http/cache/validators.goose 175 146 1322 38 83 -1 0
 FILE http/headers/chunked.goose 236 198 1617 57 84 -1 0
