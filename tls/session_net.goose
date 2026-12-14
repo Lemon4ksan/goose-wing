@@ -464,7 +464,7 @@ fn check_close_notify_mode_locked(idx: i64) -> CloseNotifyMode {
 // Sends a CloseNotify alert, wipes secrets, and closes socket (RFC 8446 §6.1).
 recursive fn transport_close(fd: i64, slot_idx: u16) {
     if fd > 0 {
-        let mode = check_close_notify_mode_locked(slot_idx as i64);
+        let mode = check_close_notify_mode_locked(slot_idx);
         let alert_data: u8[2] = [1, 0];
         if mode == CloseNotifyMode.SendKtls {
             let _ = net_internal::smartnic_send_record(fd, alert_data[..], rfc::TLS_CONTENT_ALERT);

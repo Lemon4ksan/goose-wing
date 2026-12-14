@@ -722,7 +722,7 @@ fn rebuild_inline_slots_and_chains(
                 map.inline_slots[slot] = idx_u8;
                 continue;
             }
-            append_header_chain_tail(map, first as i64, idx_u8);
+            append_header_chain_tail(map, first, idx_u8);
             continue;
         }
         link_custom_header_chain_entry(map, i, spill_raw);

@@ -157,8 +157,8 @@ fn acquire_pure_stek_for_seal(
     }
     let now_sec = now_ms / 1000;
     let elapsed_sec = max(0, core::sub_sat_i64(now_sec, max(0, out_stek.created_sec)));
-    let rem_sec_i64 = core::sub_sat_i64(out_stek.lifetime_sec as i64, elapsed_sec);
-    guard rem_sec_i64 > 0 && rem_sec_i64 <= (rfc::MAX_TICKET_LIFETIME_SECS as i64) else {
+    let rem_sec_i64 = core::sub_sat_i64(out_stek.lifetime_sec, elapsed_sec);
+    guard rem_sec_i64 > 0 && rem_sec_i64 <= (rfc::MAX_TICKET_LIFETIME_SECS) else {
         return false;
     }
     out_eff_lifetime = (rem_sec_i64 & 0xFFFFFFFF) as u32;

@@ -632,7 +632,7 @@ fn tls_handle_rx_alert_record(
     alert_bytes:  const u8[:],
     expected_gen: u64 = 0,
 ) -> i32 {
-    let send_alert, action = apply_rx_alert_locked(slot_idx as i64, expected_gen, alert_bytes);
+    let send_alert, action = apply_rx_alert_locked(slot_idx, expected_gen, alert_bytes);
     if action == RxAlertAction.CloseClean { return 0; }
     if action == RxAlertAction.Continue { return 1; }
     if action == RxAlertAction.FatalSend {
