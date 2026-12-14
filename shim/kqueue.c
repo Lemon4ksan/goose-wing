@@ -35,13 +35,11 @@ typedef struct {
 #include <sys/types.h>
 #include <sys/event.h>
 #include <sys/time.h>
+#include <stdlib.h>
+#include <limits.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
-
-#ifndef EV_RECEIPT
-#define EV_RECEIPT 0x0040
-#endif
 
 int32_t wing_kqueue_probe(void) {
     int kq = kqueue();
@@ -70,13 +68,11 @@ int32_t wing_kqueue_kevent_slice(int64_t kq_fd, wing_kevents_ro changes, wing_ke
         return -EBADF;
     }
 
-    // 1. Apply all queued changes in 64-entry EV_RECEIPT batches so:
-    //    - batches > 64 entries (e.g. ReactorAccelRuntime kq_changes[..256]) are never truncated,
-    //    - benign ENOENT/EBADF/EPIPE on EV_DELETE never abort subsequent EV_ADDs in the batch,
-    //    - receipt entries never consume caller's ready-event output slots.
+    // 1. Apply all queued changes in 64-entry batches.
     if (changes.data != NULL && changes.len > 0) {
         struct kevent chg_buf[64];
         struct kevent rcpt_buf[64];
+        struct timespec zero_ts = {0, 0};
         int64_t off = 0;
         while (off < changes.len) {
             int chunk = (changes.len - off > 64) ? 64 : (int)(changes.len - off);
@@ -87,10 +83,19 @@ int32_t wing_kqueue_kevent_slice(int64_t kq_fd, wing_kevents_ro changes, wing_ke
 #else
                 void *udata_val = (void *)(uintptr_t)src->udata;
 #endif
-                EV_SET(&chg_buf[i], (uintptr_t)src->ident, src->filter, (uint16_t)(src->flags | EV_RECEIPT),
-                       src->fflags, (intptr_t)src->data, udata_val);
+#ifdef EV_RECEIPT
+                uint16_t kflags = (uint16_t)(src->flags | EV_RECEIPT);
+#else
+                uint16_t kflags = src->flags;
+#endif
+                EV_SET(&chg_buf[i], (uintptr_t)src->ident, src->filter, kflags, src->fflags, (intptr_t)src->data,
+                       udata_val);
             }
+#ifdef EV_RECEIPT
             int rc = kevent((int)kq_fd, chg_buf, chunk, rcpt_buf, chunk, NULL);
+#else
+            int rc = kevent((int)kq_fd, chg_buf, chunk, rcpt_buf, chunk, &zero_ts);
+#endif
             if (rc < 0) {
                 if (errno == EINTR) {
                     continue;
@@ -100,7 +105,8 @@ int32_t wing_kqueue_kevent_slice(int64_t kq_fd, wing_kevents_ro changes, wing_ke
             for (int i = 0; i < rc; i++) {
                 if ((rcpt_buf[i].flags & EV_ERROR) != 0 && rcpt_buf[i].data != 0) {
                     int err = (int)rcpt_buf[i].data;
-                    if (err != ENOENT && err != EBADF && err != EPIPE) {
+                    int is_delete = (i < chunk && (changes.data[off + i].flags & EV_DELETE) != 0);
+                    if (!(is_delete && (err == ENOENT || err == EBADF || err == EPIPE))) {
                         return -err;
                     }
                 }
@@ -113,8 +119,18 @@ int32_t wing_kqueue_kevent_slice(int64_t kq_fd, wing_kevents_ro changes, wing_ke
         return 0;
     }
 
-    struct kevent ev_buf[256];
-    int max_ev = (events.len > 256) ? 256 : (int)events.len;
+    int max_ev = (events.len > (int64_t)INT_MAX) ? INT_MAX : (int)events.len;
+    struct kevent stack_ev_buf[256];
+    struct kevent *ev_buf = stack_ev_buf;
+    struct kevent *heap_ev_buf = NULL;
+    if (max_ev > 256) {
+        heap_ev_buf = (struct kevent *)malloc((size_t)max_ev * sizeof(struct kevent));
+        if (heap_ev_buf != NULL) {
+            ev_buf = heap_ev_buf;
+        } else {
+            max_ev = 256;
+        }
+    }
 
     struct timespec ts;
     struct timespec *pts = NULL;
@@ -126,6 +142,7 @@ int32_t wing_kqueue_kevent_slice(int64_t kq_fd, wing_kevents_ro changes, wing_ke
 
     int ret = kevent((int)kq_fd, NULL, 0, ev_buf, max_ev, pts);
     if (ret < 0) {
+        free(heap_ev_buf);
         if (errno == EINTR) {
             return 0;
         }
@@ -139,6 +156,7 @@ int32_t wing_kqueue_kevent_slice(int64_t kq_fd, wing_kevents_ro changes, wing_ke
         events.data[i].data = (int64_t)ev_buf[i].data;
         events.data[i].udata = (uint64_t)(uintptr_t)ev_buf[i].udata;
     }
+    free(heap_ev_buf);
     return ret;
 }
 

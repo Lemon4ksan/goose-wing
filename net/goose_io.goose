@@ -469,8 +469,8 @@ fn wing_core::on_link_event(batch: goose_io::PollBatch&, _host: net::Host&, ev: 
 }
 
 const DEFAULT_HOST_LOOP_DRIVER_CFG: net_internal::TransportDriverConfig = net_internal::TransportDriverConfig {
-    active_kind: net_internal::TransportDriverKind.Standard,
-    is_probed:   true,
+    active_kind: net_internal::TransportDriverKind.Auto,
+    is_probed:   false,
     ..
 };
 
@@ -489,6 +489,7 @@ root struct HostLoop {
     grace_deadline_ms:     i64                = 0,
     pass_seq:              u64                = 0,
     active_slot_count:     i64                = 0,
+    last_os_error:         i32                = 0,
     next_listener_id:      u32                = 1,
     run_state:             LoopRunState       = LoopRunState.Idle,
     has_user_tick:         bool               = false,
@@ -825,25 +826,25 @@ fn compact_slot_tx_in_place(io: HostLoop&, idx: i64) {
     io.slots[idx].tx.len = unread;
 }
 
-fn enqueue_slot_tx(io: HostLoop&, idx: i64, data: const u8[:]) {
-    guard idx >= 0 && idx < io.slots.len && data.len > 0 else { return; }
+fn enqueue_slot_tx(io: HostLoop&, idx: i64, data: const u8[:]) -> bool {
+    guard idx >= 0 && idx < io.slots.len && data.len > 0 else { return data.len == 0; }
     if io.slots[idx].tx.active && core::add_sat_i64(io.slots[idx].tx.len, data.len) > io.slots[idx].tx.cap {
         compact_slot_tx_in_place(io, idx);
     }
-    guard idx < io.slots.len else { return; }
+    guard idx < io.slots.len else { return false; }
     var tx = io.slots[idx].tx;
     let needed = core::add_sat_i64(tx.len, data.len);
     if !tx.active || needed > tx.cap {
         let target_cap = min(max(next_pow2(needed), HOST_LOOP_MIN_POOL_ALLOC), HOST_LOOP_MAX_SEND);
         tx = ensure_span_cap(io, tx, target_cap);
     }
-    guard tx.active && core::add_sat_i64(tx.len, data.len) <= tx.cap else { return; }
+    guard tx.active && core::add_sat_i64(tx.len, data.len) <= tx.cap else { return false; }
     let next_len, ok_w = write_pool_bytes(io.out_bytes, tx.off, tx.len, data);
-    if ok_w {
-        tx.len = next_len;
-    }
-    guard idx < io.slots.len else { return; }
+    guard ok_w else { return false; }
+    tx.len = next_len;
+    guard idx < io.slots.len else { return false; }
     io.slots[idx].tx = tx;
+    return true;
 }
 
 fn teardown_slot_to_closing(io: HostLoop&, idx: i64, why: CloseReason, pass_target: u64) {
@@ -913,40 +914,39 @@ fn flush_slot_tx(io: HostLoop&, idx: i64) -> bool {
     return idx >= 0 && idx < io.slots.len && !io.slots[idx].tx.active;
 }
 
-fn send_immediate_or_queue(io: HostLoop&, idx: i64, chunk: const u8[:]) -> bool {
-    guard idx >= 0 && idx < io.slots.len && chunk.len > 0 else { return true; }
+fn send_immediate_or_queue(io: HostLoop&, idx: i64, chunk: const u8[:]) -> SendStatus {
+    guard idx >= 0 && idx < io.slots.len && chunk.len > 0 else { return SendStatus.Sent; }
     if slot_queued_bytes(io.slots[idx]) > 0 {
-        enqueue_slot_tx(io, idx, chunk);
-        return true;
+        return if enqueue_slot_tx(io, idx, chunk) { SendStatus.Sent } else { SendStatus.Full };
     }
     let sent, err = net::link_send(io.host, io.slots[idx].host_link, chunk);
     if err == core::IoError.Closed || err == core::IoError.InvalidArgument {
+        io.last_os_error = io.host.last_errno;
         mark_broken_pipe_close(io, idx);
-        return false;
+        return SendStatus.Closed;
     }
     let written = max(0, sent as i64);
     if written < chunk.len {
-        enqueue_slot_tx(io, idx, chunk[written..]);
+        return if enqueue_slot_tx(io, idx, chunk[written..]) { SendStatus.Sent } else { SendStatus.Full };
     }
-    return true;
+    return SendStatus.Sent;
 }
 
-fn stash_paused_rx(io: HostLoop&, idx: i64, data: const u8[:]) {
-    guard idx >= 0 && idx < io.slots.len && data.len > 0 else { return; }
+fn stash_paused_rx(io: HostLoop&, idx: i64, data: const u8[:]) -> bool {
+    guard idx >= 0 && idx < io.slots.len && data.len > 0 else { return true; }
     let cur_len = io.slots[idx].rx.len;
     let room = core::sub_sat_i64(HOST_LOOP_MAX_PAUSED_RX, cur_len);
-    let take = min(data.len, room);
-    guard take > 0 else { return; }
-    let needed = core::add_sat_i64(cur_len, take);
+    guard data.len <= room else { return false; }
+    let needed = core::add_sat_i64(cur_len, data.len);
     let target_cap = min(max(next_pow2(needed), HOST_LOOP_MIN_POOL_ALLOC), HOST_LOOP_MAX_PAUSED_RX);
     var rx = ensure_span_cap(io, io.slots[idx].rx, target_cap);
-    guard rx.active && core::add_sat_i64(rx.len, take) <= rx.cap else { return; }
-    let next_len, ok_w = write_pool_bytes(io.out_bytes, rx.off, rx.len, data[..take]);
-    if ok_w {
-        rx.len = next_len;
-    }
-    guard idx < io.slots.len else { return; }
+    guard rx.active && core::add_sat_i64(rx.len, data.len) <= rx.cap else { return false; }
+    let next_len, ok_w = write_pool_bytes(io.out_bytes, rx.off, rx.len, data);
+    guard ok_w else { return false; }
+    rx.len = next_len;
+    guard idx < io.slots.len else { return false; }
     io.slots[idx].rx = rx;
+    return true;
 }
 
 // ---- Core & Optional Operations on `HostLoop` ------------------------------
@@ -1069,6 +1069,16 @@ fn arm_deferred_slot_open(io: HostLoop&, idx: i64, h_link: core::IoLink, pass_ta
     return Link { slot: idx as u32, gen: slot.gen };
 }
 
+inline fn connect_failure_from_errno(os_err: i32, is_ipv6: bool) -> ConnectFailure {
+    if os_err == 111 { return ConnectFailure.Refused; }
+    if os_err == 110 { return ConnectFailure.TimedOut; }
+    if os_err == 101 { return ConnectFailure.Unreachable; }
+    if os_err == 13 { return ConnectFailure.Denied; }
+    if os_err == 12 { return ConnectFailure.NoResources; }
+    if os_err == 22 { return ConnectFailure.BadAddress; }
+    return if is_ipv6 { ConnectFailure.Other } else { ConnectFailure.Refused };
+}
+
 fn dial(io: HostLoop&, address: const u8[:], tag: u16, connect_ms: i64) -> Link {
     let _ = now_ms(io);
     let ep, ok = parse_numeric_endpoint(address, EndpointPortRule.NonZeroOnly);
@@ -1091,8 +1101,9 @@ fn dial(io: HostLoop&, address: const u8[:], tag: u16, connect_ms: i64) -> Link 
         return queue_deferred_connect_fail(io, idx, ConnectFailure.BadAddress);
     }
     if st == core::ConnectStatus.Failed || !core::io_link_is_valid(h_link) {
-        let fail_kind = if ep.is_ipv6 { ConnectFailure.Other } else { ConnectFailure.Refused };
-        return queue_deferred_connect_fail(io, idx, fail_kind);
+        let os_err = net_internal::native_tcp_last_error();
+        io.last_os_error = os_err;
+        return queue_deferred_connect_fail(io, idx, connect_failure_from_errno(os_err, ep.is_ipv6));
     }
     bind_host_link(io, idx, h_link);
     if st == core::ConnectStatus.Connected {
@@ -1171,20 +1182,24 @@ fn finish_queued_tx(io: HostLoop&, idx: i64) {
 fn send(io: HostLoop&, link: Link, bytes: const u8[:]) -> SendStatus {
     let idx, status, proceed = precheck_send(io, link, bytes.len);
     guard proceed else { return status; }
-    if send_immediate_or_queue(io, idx, bytes) {
+    let tx_st = send_immediate_or_queue(io, idx, bytes);
+    if tx_st == SendStatus.Sent {
         finish_queued_tx(io, idx);
     }
-    return SendStatus.Sent;
+    return tx_st;
 }
 
 fn send2(io: HostLoop&, link: Link, head: const u8[:], tail: const u8[:]) -> SendStatus {
     let total = core::add_sat_i64(head.len, tail.len);
     let idx, status, proceed = precheck_send(io, link, total);
     guard proceed else { return status; }
-    if send_immediate_or_queue(io, idx, head) && send_immediate_or_queue(io, idx, tail) {
+    let st_head = send_immediate_or_queue(io, idx, head);
+    guard st_head == SendStatus.Sent else { return st_head; }
+    let st_tail = send_immediate_or_queue(io, idx, tail);
+    if st_tail == SendStatus.Sent {
         finish_queued_tx(io, idx);
     }
-    return SendStatus.Sent;
+    return st_tail;
 }
 
 fn pause_reading(io: HostLoop&, link: Link, paused: bool) {
@@ -1603,6 +1618,29 @@ fn next_deferred_slot_event(io: HostLoop&, batch: PollBatch&, cur: PassCursor&) 
     return Event.PassEnd, false;
 }
 
+fn format_host_peer_addr(host: const net::Host&, link: core::IoLink) -> Address {
+    var ip_buf: u8[..64] = [];
+    let port, ok = net::link_peer_ip_port(host, link, ip_buf);
+    guard ok && ip_buf.len > 0 else { return Address { .. }; }
+    var addr = Address { .. };
+    let ip = ip_buf[..];
+    if ip.contains_byte(':') {
+        guard addr.text.try_push('[') && addr.text.try_append(ip) && addr.text.try_push(']') else {
+            return Address { .. };
+        }
+    } else {
+        guard addr.text.try_append(ip) else { return Address { .. }; }
+    }
+    if port != 0 {
+        var port_buf: u8[..8] = [];
+        port.format_u32_dec(port_buf);
+        guard addr.text.try_push(':') && addr.text.try_append(port_buf[..]) else {
+            return Address { .. };
+        }
+    }
+    return addr;
+}
+
 fn step_raw_accepted(io: HostLoop&, raw: const RawHostEvent&, cur: PassCursor&) -> Event, bool {
     if io.run_state == LoopRunState.Draining {
         let _ = net::link_close(io.host, raw.link);
@@ -1616,8 +1654,12 @@ fn step_raw_accepted(io: HostLoop&, raw: const RawHostEvent&, cur: PassCursor&) 
     let tag = io.listeners[l_idx].tag;
     let lst = Listener { id: io.listeners[l_idx].id };
     let idx = alloc_adapter_slot(io, tag, AdapterSlotState.Open);
-    guard idx >= 0 && idx < io.slots.len else { return Event.PassEnd, false; }
+    guard idx >= 0 && idx < io.slots.len else {
+        let _ = net::link_close(io.host, raw.link);
+        return Event.PassEnd, false;
+    }
     io.slots[idx].listener = lst;
+    io.slots[idx].peer_addr = format_host_peer_addr(io.host, raw.link);
     bind_host_link(io, idx, raw.link);
     cur.link_delivered += 1;
     return Event.Opened { link: slot_link_handle(io, idx), tag: tag, user: 0, listener: lst }, true;
@@ -1651,13 +1693,19 @@ fn step_raw_writable(io: HostLoop&, idx: i64, cur: PassCursor&) -> Event, bool {
 
 fn record_raw_host_close(io: HostLoop&, idx: i64) {
     guard idx >= 0 && idx < io.slots.len else { return; }
+    let os_err = io.host.last_errno;
+    if os_err != 0 {
+        io.last_os_error = os_err;
+    }
     let s .= io.slots[idx];
     let why: CloseReason = if s.state == AdapterSlotState.Connecting {
-        CloseReason.ConnectFailed { kind: ConnectFailure.Refused }
+        CloseReason.ConnectFailed { kind: connect_failure_from_errno(os_err, s.peer_addr.text.contains_byte(':')) }
     } else if s.state == AdapterSlotState.Closing {
         s.close_why
     } else if s.peer_eof_seen {
         CloseReason.PeerClosed
+    } else if os_err != 0 && os_err != 104 && os_err != 32 {
+        CloseReason.LoopSpecific { code: os_err }
     } else {
         CloseReason.PeerReset
     };
@@ -1680,7 +1728,13 @@ fn step_raw_data(
     guard start >= 0 && end >= start && end <= batch.bytes.len else { return Event.PassEnd, false; }
     let slice = batch.bytes[start..end];
     if io.slots[idx].user_rx_paused {
-        stash_paused_rx(io, idx, slice);
+        if !stash_paused_rx(io, idx, slice) {
+            let h_link = io.slots[idx].host_link;
+            if core::io_link_is_valid(h_link) {
+                let _ = net::link_close(io.host, h_link);
+            }
+            teardown_slot_to_closing(io, idx, CloseReason.Error, io.pass_seq);
+        }
         return Event.PassEnd, false;
     }
     cur.link_delivered += 1;

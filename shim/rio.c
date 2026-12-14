@@ -149,6 +149,9 @@ typedef BOOL(PASCAL *WING_LPFN_ACCEPTEX)(SOCKET sListenSocket, SOCKET sAcceptSoc
 #define WING_RIO_MAX_CQS 256
 #define WING_RIO_MAX_REG_BUFS 1024
 #define WING_RIO_MAX_LISTENERS 64
+#define WING_RIO_ACCEPT_SLOTS 256
+#define WING_RIO_MAX_INFLIGHT 4096
+#define WING_RIO_MAX_RQS 1024
 #define WING_RIO_ACCEPT_ADDR_LEN ((DWORD)(sizeof(struct sockaddr_storage) + 16))
 
 typedef struct {
@@ -167,16 +170,135 @@ typedef struct {
     int closing;
 } wing_rio_reg_buf_entry;
 
+typedef struct {
+    uint64_t rq_id;
+    uint64_t recv_cq;
+    uint64_t send_cq;
+    int in_use;
+} wing_rio_rq_entry;
+
+typedef struct {
+    uint64_t wrapper_ctx;
+    uint64_t user_req_ctx;
+    uint64_t buf_id;
+    uint64_t rq_id;
+    uint64_t recv_cq;
+    uint64_t send_cq;
+    int in_use;
+    int is_send;
+} wing_rio_inflight_req;
+
 static WING_RIO_EXTENSION_FUNCTION_TABLE g_rio;
 static WING_LPFN_ACCEPTEX g_acceptex = NULL;
 static wing_rio_cq_slot g_rio_cqs[WING_RIO_MAX_CQS];
 static wing_rio_reg_buf_entry g_rio_reg_bufs[WING_RIO_MAX_REG_BUFS];
+static wing_rio_rq_entry g_rio_rqs[WING_RIO_MAX_RQS];
+static wing_rio_inflight_req g_rio_inflight[WING_RIO_MAX_INFLIGHT];
+static uint32_t g_rio_inflight_gen = 1;
+static uint32_t g_rio_inflight_cursor = 0;
 static SRWLOCK g_rio_cqs_lock = SRWLOCK_INIT;
 static SRWLOCK g_rio_reg_lock = SRWLOCK_INIT;
+static SRWLOCK g_rio_inflight_lock = SRWLOCK_INIT;
 static SRWLOCK g_rio_listeners_lock = SRWLOCK_INIT;
 static SRWLOCK g_rio_accept_lock = SRWLOCK_INIT;
 static INIT_ONCE g_rio_once = INIT_ONCE_STATIC_INIT;
+static INIT_ONCE g_rio_hs_lock_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION g_rio_hs_cs;
 static int g_rio_available = 0;
+
+static BOOL CALLBACK init_rio_hs_cs_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    InitializeCriticalSection(&g_rio_hs_cs);
+    return TRUE;
+}
+
+void wing_rio_hs_lock(void) {
+    InitOnceExecuteOnce(&g_rio_hs_lock_once, init_rio_hs_cs_cb, NULL, NULL);
+    EnterCriticalSection(&g_rio_hs_cs);
+}
+
+void wing_rio_hs_unlock(void) {
+    InitOnceExecuteOnce(&g_rio_hs_lock_once, init_rio_hs_cs_cb, NULL, NULL);
+    LeaveCriticalSection(&g_rio_hs_cs);
+}
+
+static void record_rio_rq(uint64_t rq_id, uint64_t recv_cq, uint64_t send_cq) {
+    if (rq_id == 0) return;
+    AcquireSRWLockExclusive(&g_rio_inflight_lock);
+    int free_idx = -1;
+    for (int i = 0; i < WING_RIO_MAX_RQS; i++) {
+        if (g_rio_rqs[i].in_use && g_rio_rqs[i].rq_id == rq_id) {
+            g_rio_rqs[i].recv_cq = recv_cq;
+            g_rio_rqs[i].send_cq = send_cq;
+            ReleaseSRWLockExclusive(&g_rio_inflight_lock);
+            return;
+        }
+        if (free_idx < 0 && !g_rio_rqs[i].in_use) {
+            free_idx = i;
+        }
+    }
+    if (free_idx >= 0) {
+        g_rio_rqs[free_idx].rq_id = rq_id;
+        g_rio_rqs[free_idx].recv_cq = recv_cq;
+        g_rio_rqs[free_idx].send_cq = send_cq;
+        g_rio_rqs[free_idx].in_use = 1;
+    }
+    ReleaseSRWLockExclusive(&g_rio_inflight_lock);
+}
+
+static uint64_t alloc_rio_inflight(uint64_t rq_id, uint64_t buf_id, uint64_t user_req_ctx, int is_send) {
+    AcquireSRWLockExclusive(&g_rio_inflight_lock);
+    uint64_t recv_cq = 0;
+    uint64_t send_cq = 0;
+    for (int i = 0; i < WING_RIO_MAX_RQS; i++) {
+        if (g_rio_rqs[i].in_use && g_rio_rqs[i].rq_id == rq_id) {
+            recv_cq = g_rio_rqs[i].recv_cq;
+            send_cq = g_rio_rqs[i].send_cq;
+            break;
+        }
+    }
+    uint64_t wctx = 0;
+    for (uint32_t step = 0; step < WING_RIO_MAX_INFLIGHT; step++) {
+        uint32_t idx = (g_rio_inflight_cursor + step) % WING_RIO_MAX_INFLIGHT;
+        if (!g_rio_inflight[idx].in_use) {
+            g_rio_inflight_gen = (g_rio_inflight_gen + 1U) & 0xFFFFFU;
+            if (g_rio_inflight_gen == 0U) g_rio_inflight_gen = 1U;
+            wctx = ((uint64_t)g_rio_inflight_gen << 12) | (uint64_t)(idx + 1U);
+            g_rio_inflight[idx].wrapper_ctx = wctx;
+            g_rio_inflight[idx].user_req_ctx = user_req_ctx;
+            g_rio_inflight[idx].buf_id = buf_id;
+            g_rio_inflight[idx].rq_id = rq_id;
+            g_rio_inflight[idx].recv_cq = recv_cq;
+            g_rio_inflight[idx].send_cq = send_cq;
+            g_rio_inflight[idx].is_send = is_send;
+            g_rio_inflight[idx].in_use = 1;
+            g_rio_inflight_cursor = (idx + 1U) % WING_RIO_MAX_INFLIGHT;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_rio_inflight_lock);
+    return wctx;
+}
+
+static int retire_rio_inflight(uint64_t wrapper_ctx, ULONGLONG *out_user_ctx, uint64_t *out_buf_id) {
+    uint32_t idx1 = (uint32_t)(wrapper_ctx & 0xFFFU);
+    if (idx1 == 0 || idx1 > WING_RIO_MAX_INFLIGHT) {
+        return 0;
+    }
+    uint32_t idx = idx1 - 1U;
+    int matched = 0;
+    AcquireSRWLockExclusive(&g_rio_inflight_lock);
+    if (g_rio_inflight[idx].in_use && g_rio_inflight[idx].wrapper_ctx == wrapper_ctx) {
+        *out_user_ctx = (ULONGLONG)g_rio_inflight[idx].user_req_ctx;
+        *out_buf_id = g_rio_inflight[idx].buf_id;
+        memset(&g_rio_inflight[idx], 0, sizeof(g_rio_inflight[idx]));
+        matched = 1;
+    }
+    ReleaseSRWLockExclusive(&g_rio_inflight_lock);
+    return matched;
+}
 
 static int record_rio_reg_buf(uint64_t buf_id, uint32_t len) {
     AcquireSRWLockExclusive(&g_rio_reg_lock);
@@ -286,6 +408,20 @@ static void release_rio_cq_slot(wing_rio_cq_slot *slot) {
     ReleaseSRWLockExclusive(&g_rio_cqs_lock);
     if (close_cq != NULL && g_rio.RIOCloseCompletionQueue) {
         g_rio.RIOCloseCompletionQueue(close_cq);
+        uint64_t closed_id = (uint64_t)(uintptr_t)close_cq;
+        for (int i = 0; i < WING_RIO_MAX_INFLIGHT; i++) {
+            uint64_t rel_buf = 0;
+            AcquireSRWLockExclusive(&g_rio_inflight_lock);
+            if (g_rio_inflight[i].in_use && ((!g_rio_inflight[i].is_send && g_rio_inflight[i].recv_cq == closed_id) ||
+                                             (g_rio_inflight[i].is_send && g_rio_inflight[i].send_cq == closed_id))) {
+                rel_buf = g_rio_inflight[i].buf_id;
+                memset(&g_rio_inflight[i], 0, sizeof(g_rio_inflight[i]));
+            }
+            ReleaseSRWLockExclusive(&g_rio_inflight_lock);
+            if (rel_buf != 0) {
+                release_rio_reg_buf(rel_buf);
+            }
+        }
     }
     if (close_ev != NULL) CloseHandle(close_ev);
 }
@@ -487,7 +623,22 @@ void wing_rio_close_cq(uint64_t cq_id) {
         }
     }
     ReleaseSRWLockExclusive(&g_rio_cqs_lock);
-    if (close_cq != NULL) g_rio.RIOCloseCompletionQueue(close_cq);
+    if (close_cq != NULL) {
+        g_rio.RIOCloseCompletionQueue(close_cq);
+        for (int i = 0; i < WING_RIO_MAX_INFLIGHT; i++) {
+            uint64_t rel_buf = 0;
+            AcquireSRWLockExclusive(&g_rio_inflight_lock);
+            if (g_rio_inflight[i].in_use && ((!g_rio_inflight[i].is_send && g_rio_inflight[i].recv_cq == cq_id) ||
+                                             (g_rio_inflight[i].is_send && g_rio_inflight[i].send_cq == cq_id))) {
+                rel_buf = g_rio_inflight[i].buf_id;
+                memset(&g_rio_inflight[i], 0, sizeof(g_rio_inflight[i]));
+            }
+            ReleaseSRWLockExclusive(&g_rio_inflight_lock);
+            if (rel_buf != 0) {
+                release_rio_reg_buf(rel_buf);
+            }
+        }
+    }
     if (close_ev != NULL) CloseHandle(close_ev);
 }
 
@@ -577,6 +728,15 @@ int32_t wing_rio_dequeue_slice(uint64_t cq_id, wing_rio_results_rw dst) {
             if (n == 0) {
                 break;
             }
+            for (ULONG k = 0; k < n; k++) {
+                uint64_t buf_to_release = 0;
+                if (retire_rio_inflight((uint64_t)aligned_batch[k].RequestCorrelation,
+                                        &aligned_batch[k].RequestCorrelation, &buf_to_release)) {
+                    if (buf_to_release != 0) {
+                        release_rio_reg_buf(buf_to_release);
+                    }
+                }
+            }
             memcpy(dst.data + total, aligned_batch, (size_t)n * sizeof(WING_RIO_RESULT));
             total += (int64_t)n;
             if (n < cap) {
@@ -606,7 +766,9 @@ uint64_t wing_rio_create_rq_ctx(int64_t sock_fd, uint32_t max_recv, uint32_t max
     if ((uintptr_t)rq == (uintptr_t)RIO_INVALID_RQ) {
         return 0;
     }
-    return (uint64_t)(uintptr_t)rq;
+    uint64_t rq_id = (uint64_t)(uintptr_t)rq;
+    record_rio_rq(rq_id, recv_cq, send_cq);
+    return rq_id;
 }
 
 int32_t wing_rio_post_recv(uint64_t rq_id, uint64_t buf_id, uint32_t offset, uint32_t length, uint64_t req_ctx) {
@@ -621,14 +783,28 @@ int32_t wing_rio_post_recv(uint64_t rq_id, uint64_t buf_id, uint32_t offset, uin
         release_rio_reg_buf(buf_id);
         return -EINVAL;
     }
+    uint64_t wctx = alloc_rio_inflight(rq_id, buf_id, req_ctx, 0);
+    if (wctx == 0) {
+        release_rio_reg_buf(buf_id);
+        return -16; /* -EBUSY */
+    }
     WING_RIO_BUF buf;
     buf.BufferId = (WING_RIO_BUFFERID)(uintptr_t)buf_id;
     buf.Offset = offset;
     buf.Length = length;
-    BOOL ok = g_rio.RIOReceive((WING_RIO_RQ)(uintptr_t)rq_id, &buf, 1, 0, (PVOID)(uintptr_t)req_ctx);
-    int32_t rc = ok ? 0 : (int32_t)WSAGetLastError();
-    release_rio_reg_buf(buf_id);
-    return rc;
+    BOOL ok = g_rio.RIOReceive((WING_RIO_RQ)(uintptr_t)rq_id, &buf, 1, 0, (PVOID)(uintptr_t)wctx);
+    if (!ok) {
+        int32_t rc = (int32_t)WSAGetLastError();
+        ULONGLONG dummy_ctx = 0;
+        uint64_t dummy_buf = 0;
+        if (retire_rio_inflight(wctx, &dummy_ctx, &dummy_buf) && dummy_buf != 0) {
+            release_rio_reg_buf(dummy_buf);
+        } else {
+            release_rio_reg_buf(buf_id);
+        }
+        return rc;
+    }
+    return 0;
 }
 
 int32_t wing_rio_post_send(uint64_t rq_id, uint64_t buf_id, uint32_t offset, uint32_t length, uint64_t req_ctx) {
@@ -643,14 +819,28 @@ int32_t wing_rio_post_send(uint64_t rq_id, uint64_t buf_id, uint32_t offset, uin
         release_rio_reg_buf(buf_id);
         return -EINVAL;
     }
+    uint64_t wctx = alloc_rio_inflight(rq_id, buf_id, req_ctx, 1);
+    if (wctx == 0) {
+        release_rio_reg_buf(buf_id);
+        return -16; /* -EBUSY */
+    }
     WING_RIO_BUF buf;
     buf.BufferId = (WING_RIO_BUFFERID)(uintptr_t)buf_id;
     buf.Offset = offset;
     buf.Length = length;
-    BOOL ok = g_rio.RIOSend((WING_RIO_RQ)(uintptr_t)rq_id, &buf, 1, 0, (PVOID)(uintptr_t)req_ctx);
-    int32_t rc = ok ? 0 : (int32_t)WSAGetLastError();
-    release_rio_reg_buf(buf_id);
-    return rc;
+    BOOL ok = g_rio.RIOSend((WING_RIO_RQ)(uintptr_t)rq_id, &buf, 1, 0, (PVOID)(uintptr_t)wctx);
+    if (!ok) {
+        int32_t rc = (int32_t)WSAGetLastError();
+        ULONGLONG dummy_ctx = 0;
+        uint64_t dummy_buf = 0;
+        if (retire_rio_inflight(wctx, &dummy_ctx, &dummy_buf) && dummy_buf != 0) {
+            release_rio_reg_buf(dummy_buf);
+        } else {
+            release_rio_reg_buf(buf_id);
+        }
+        return rc;
+    }
+    return 0;
 }
 
 typedef struct {
@@ -822,7 +1012,7 @@ typedef struct {
     int cancel_req;
 } wing_rio_accept_slot;
 
-static wing_rio_accept_slot g_rio_accept_slots[WING_RIO_MAX_LISTENERS];
+static wing_rio_accept_slot g_rio_accept_slots[WING_RIO_ACCEPT_SLOTS];
 
 int32_t wing_rio_is_listener(int64_t sock_fd) {
     if (sock_fd <= 0) {
@@ -898,7 +1088,7 @@ int32_t wing_rio_cancel_accept(int64_t listen_fd) {
         remove_rio_listener(lsock);
     }
 
-    for (int i = 0; i < WING_RIO_MAX_LISTENERS; i++) {
+    for (int i = 0; i < WING_RIO_ACCEPT_SLOTS; i++) {
         wing_rio_accept_slot *slot = &g_rio_accept_slots[i];
         int waited_poller = 0;
         for (;;) {
@@ -929,6 +1119,13 @@ int32_t wing_rio_cancel_accept(int64_t listen_fd) {
     return cancelled;
 }
 
+static void reset_rio_accept_slot_preserve_ev_locked(wing_rio_accept_slot *slot) {
+    HANDLE persist_ev = slot->ev;
+    memset(slot, 0, sizeof(*slot));
+    slot->asock = INVALID_SOCKET;
+    slot->ev = persist_ev;
+}
+
 int64_t wing_rio_poll_accept(int64_t listen_fd, int32_t timeout_ms) {
     if (init_rio_table() != 0 || listen_fd <= 0 || !g_acceptex) {
         return -1;
@@ -939,27 +1136,31 @@ int64_t wing_rio_poll_accept(int64_t listen_fd, int32_t timeout_ms) {
     for (int attempt = 0; attempt < 2; attempt++) {
         wing_rio_accept_slot *slot = NULL;
         int already_pending = 0;
-        int contended = 0;
+        int cancelling = 0;
 
         AcquireSRWLockExclusive(&g_rio_accept_lock);
-        for (int i = 0; i < WING_RIO_MAX_LISTENERS; i++) {
+        for (int i = 0; i < WING_RIO_ACCEPT_SLOTS; i++) {
             if (g_rio_accept_slots[i].in_use && g_rio_accept_slots[i].lsock == lsock) {
-                slot = &g_rio_accept_slots[i];
-                if (slot->busy || slot->cancel_req) {
-                    contended = slot->cancel_req ? -1 : 1;
+                if (g_rio_accept_slots[i].cancel_req) {
+                    cancelling = 1;
                     slot = NULL;
-                } else {
+                    break;
+                }
+                if (!g_rio_accept_slots[i].busy) {
+                    slot = &g_rio_accept_slots[i];
                     slot->busy = 1;
                     already_pending = slot->pending;
+                    break;
                 }
-                break;
             }
         }
-        if (!slot && contended == 0) {
-            for (int i = 0; i < WING_RIO_MAX_LISTENERS; i++) {
+        if (!slot && !cancelling) {
+            for (int i = 0; i < WING_RIO_ACCEPT_SLOTS; i++) {
                 if (!g_rio_accept_slots[i].in_use) {
                     slot = &g_rio_accept_slots[i];
+                    HANDLE persist_ev = slot->ev;
                     memset(slot, 0, sizeof(*slot));
+                    slot->ev = persist_ev;
                     slot->in_use = 1;
                     slot->busy = 1;
                     slot->lsock = lsock;
@@ -970,8 +1171,7 @@ int64_t wing_rio_poll_accept(int64_t listen_fd, int32_t timeout_ms) {
         }
         ReleaseSRWLockExclusive(&g_rio_accept_lock);
 
-        if (contended < 0) return -1;
-        if (contended > 0) return 0;
+        if (cancelling) return -1;
         if (!slot) return -1;
 
         if (!already_pending) {
@@ -985,11 +1185,16 @@ int64_t wing_rio_poll_accept(int64_t listen_fd, int32_t timeout_ms) {
                 return -1;
             }
             SetHandleInformation((HANDLE)asock, HANDLE_FLAG_INHERIT, 0);
-            HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+            HANDLE ev = slot->ev;
             if (ev == NULL) {
-                closesocket(asock);
-                retire_rio_accept_slot_owned(slot, 0);
-                return -1;
+                ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+                if (ev == NULL) {
+                    closesocket(asock);
+                    retire_rio_accept_slot_owned(slot, 0);
+                    return -1;
+                }
+            } else {
+                ResetEvent(ev);
             }
 
             AcquireSRWLockExclusive(&g_rio_accept_lock);
@@ -997,11 +1202,12 @@ int64_t wing_rio_poll_accept(int64_t listen_fd, int32_t timeout_ms) {
             if (!cancelled_early) {
                 slot->asock = asock;
                 slot->ev = ev;
+                memset(&slot->ov, 0, sizeof(slot->ov));
                 slot->ov.hEvent = ev;
             }
             ReleaseSRWLockExclusive(&g_rio_accept_lock);
             if (cancelled_early) {
-                CloseHandle(ev);
+                slot->ev = ev;
                 closesocket(asock);
                 retire_rio_accept_slot_owned(slot, 0);
                 return -1;
@@ -1013,9 +1219,8 @@ int64_t wing_rio_poll_accept(int64_t listen_fd, int32_t timeout_ms) {
             if (ok) {
                 AcquireSRWLockExclusive(&g_rio_accept_lock);
                 int was_cancelled = slot->cancel_req;
-                memset(slot, 0, sizeof(*slot));
+                reset_rio_accept_slot_preserve_ev_locked(slot);
                 ReleaseSRWLockExclusive(&g_rio_accept_lock);
-                CloseHandle(ev);
                 if (was_cancelled) {
                     closesocket(asock);
                     return -1;
@@ -1104,12 +1309,10 @@ int64_t wing_rio_poll_accept(int64_t listen_fd, int32_t timeout_ms) {
 
         AcquireSRWLockExclusive(&g_rio_accept_lock);
         SOCKET accepted = slot->asock;
-        HANDLE done_ev = slot->ev;
         int was_cancelled = slot->cancel_req;
-        memset(slot, 0, sizeof(*slot));
+        reset_rio_accept_slot_preserve_ev_locked(slot);
         ReleaseSRWLockExclusive(&g_rio_accept_lock);
 
-        if (done_ev != NULL) CloseHandle(done_ev);
         if (was_cancelled) {
             if (accepted != INVALID_SOCKET && accepted != 0) closesocket(accepted);
             return -1;
@@ -1126,6 +1329,35 @@ int64_t wing_rio_poll_accept(int64_t listen_fd, int32_t timeout_ms) {
 #endif
 #ifndef EINVAL
 #define EINVAL 22
+#endif
+
+#ifndef WING_NO_PTHREAD_FALLBACK
+#if !defined(__wasm__)
+#include <pthread.h>
+static pthread_mutex_t g_rio_hs_mutex;
+static pthread_once_t g_rio_hs_mutex_once = PTHREAD_ONCE_INIT;
+
+static void init_rio_hs_mutex_cb(void) {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&g_rio_hs_mutex, &attr);
+    pthread_mutexattr_destroy(&attr);
+}
+
+void wing_rio_hs_lock(void) {
+    pthread_once(&g_rio_hs_mutex_once, init_rio_hs_mutex_cb);
+    pthread_mutex_lock(&g_rio_hs_mutex);
+}
+
+void wing_rio_hs_unlock(void) {
+    pthread_once(&g_rio_hs_mutex_once, init_rio_hs_mutex_cb);
+    pthread_mutex_unlock(&g_rio_hs_mutex);
+}
+#else
+void wing_rio_hs_lock(void) {}
+void wing_rio_hs_unlock(void) {}
+#endif
 #endif
 
 // Non-Windows platform stubs

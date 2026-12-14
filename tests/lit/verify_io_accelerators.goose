@@ -380,7 +380,13 @@ fn test_h3_batched_udp_and_l2_kernel_bypass(srv: server::HttpServer&) {
 
     // 4. Pump through DPDK loopback serve_h3_l2 and verify decoded L2 UDP response in TX->RX ring
     var dpdk_dev = net_internal::new_dpdk_device(0);
-    let dpdk_cfg = net_internal::DpdkPortConfig { port_id: 0, rx_queues: 1, tx_queues: 1, .. };
+    let dpdk_cfg = net_internal::DpdkPortConfig {
+        port_id:        0,
+        rx_queues:      1,
+        tx_queues:      1,
+        allow_loopback: true,
+        ..
+    };
     assert(net_internal::dpdk_init_port(dpdk_dev, dpdk_cfg) == 0);
     assert(net_internal::dpdk_start_port(dpdk_dev) == 0);
     assert(net_internal::dpdk_tx_packet_push(0, 0, l2_pkt[..]));

@@ -637,25 +637,30 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
 }
 
 // Flushes cork aggregation buffer to connection via bounded non-blocking send loop.
-inline fn reactor_drain_cork_wire(conn: i64, wire: const u8[:]) -> bool {
-    var sent_total: i64 = 0;
-    var retries:    i32 = 0;
+// Drains `wire` non-blockingly into `conn` without sleeping or busy-spinning.
+// Sets `sent_out` to total bytes written before hitting EAGAIN or error.
+// Returns 0 on complete write, -2 on EAGAIN, or -1 on fatal socket error.
+inline fn reactor_drain_cork_wire_nb(conn: i64, wire: const u8[:], sent_out: i64&) -> i32 {
+    sent_out = 0;
     let wire_len = wire.len;
-    while sent_total < wire_len {
-        guard sent_total >= 0 && sent_total < wire.len else { break; }
-        let sent = tcp_send(conn, wire[sent_total..]);
+    while sent_out < wire_len {
+        guard sent_out >= 0 && sent_out < wire.len else { break; }
+        let sent = tcp_send(conn, wire[sent_out..]);
         if sent > 0 {
-            sent_total += sent;
-            retries = 0;
+            sent_out += sent;
             continue;
         }
-        guard sent == -2 && retries < 2000 else { return false; }
-        retries += 1;
-        if retries > 512 {
-            sleep_ms(1);
+        if sent == -2 {
+            return -2;
         }
+        return -1;
     }
-    return true;
+    return 0;
+}
+
+inline fn reactor_drain_cork_wire(conn: i64, wire: const u8[:]) -> bool {
+    var sent_out: i64 = 0;
+    return reactor_drain_cork_wire_nb(conn, wire, sent_out) == 0;
 }
 
 inline fn queue_rio_tx_close(accel: ReactorAccelRuntime&, s: i64) -> bool {

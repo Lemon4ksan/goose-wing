@@ -55,9 +55,52 @@ typedef struct {
     uint64_t *buffer;
 } wing_spsc_ring_t;
 
+typedef struct {
+    // Metadata cache line (written only during create/destroy under g_spsc_lock)
+    WING_ALIGN_CACHE uint64_t handle;
+    wing_spsc_ring_t *ring;
+    volatile uint32_t state; /* 0 = free, 1 = active, 2 = closing */
+    uint8_t pad_meta[WING_CACHE_LINE - sizeof(uint64_t) - sizeof(wing_spsc_ring_t *) - sizeof(uint32_t)];
+
+    // Producer cache line (written only by producer in push)
+    WING_ALIGN_CACHE volatile uint32_t prod_busy;
+    uint8_t pad_prod[WING_CACHE_LINE - sizeof(uint32_t)];
+
+    // Consumer cache line (written only by consumer in pop)
+    WING_ALIGN_CACHE volatile uint32_t cons_busy;
+    uint8_t pad_cons[WING_CACHE_LINE - sizeof(uint32_t)];
+} wing_spsc_slot_t;
+
 #define WING_SPSC_MAX_SLOTS 4096u
-static wing_hslot_t g_spsc_slots[WING_SPSC_MAX_SLOTS];
-static wing_htable_t g_spsc_table = {WING_HT_LOCK_INIT, WING_SPSC_MAX_SLOTS, 1u, 0u, g_spsc_slots};
+static wing_spsc_slot_t g_spsc_slots[WING_SPSC_MAX_SLOTS];
+static wing_ht_lock_t g_spsc_lock = WING_HT_LOCK_INIT;
+static uint32_t g_spsc_next_gen = 1u;
+static uint32_t g_spsc_cursor = 0u;
+
+static inline uint32_t spsc_load32_acquire(const volatile uint32_t *p) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    MemoryBarrier();
+    return (uint32_t)ReadAcquire((const volatile LONG *)p);
+#else
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#endif
+}
+
+static inline void spsc_store32_release(volatile uint32_t *p, uint32_t v) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    WriteRelease((volatile LONG *)p, (LONG)v);
+#else
+    __atomic_store_n(p, v, __ATOMIC_RELEASE);
+#endif
+}
+
+static inline void spsc_store32_seq_cst(volatile uint32_t *p, uint32_t v) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    (void)InterlockedExchange((volatile LONG *)p, (LONG)v);
+#else
+    __atomic_store_n(p, v, __ATOMIC_SEQ_CST);
+#endif
+}
 
 static void spsc_free_ring(wing_spsc_ring_t *ring) {
     if (!ring) return;
@@ -163,7 +206,27 @@ int32_t wing_spsc_create(uint32_t min_capacity, uint64_t *out_handle, uint32_t *
     ring->head = 0;
     ring->cached_tail = 0;
 
-    uint64_t h = wing_ht_insert(&g_spsc_table, ring);
+    uint64_t h = 0;
+    wing_ht_lock(&g_spsc_lock);
+    for (uint32_t step = 0; step < WING_SPSC_MAX_SLOTS; step++) {
+        uint32_t idx = (g_spsc_cursor + step) % WING_SPSC_MAX_SLOTS;
+        wing_spsc_slot_t *s = &g_spsc_slots[idx];
+        if (spsc_load32_acquire(&s->state) == 0 && spsc_load32_acquire(&s->prod_busy) == 0 &&
+            spsc_load32_acquire(&s->cons_busy) == 0) {
+            uint32_t gen = g_spsc_next_gen++;
+            if (g_spsc_next_gen == 0 || g_spsc_next_gen > 0xFFFFU) {
+                g_spsc_next_gen = 1u;
+            }
+            if (gen == 0) gen = 1u;
+            h = ((uint64_t)gen << 16) | (uint64_t)(idx + 1u);
+            s->handle = h;
+            s->ring = ring;
+            spsc_store32_release(&s->state, 1u);
+            g_spsc_cursor = (idx + 1u) % WING_SPSC_MAX_SLOTS;
+            break;
+        }
+    }
+    wing_ht_unlock(&g_spsc_lock);
     if (h == 0) {
         spsc_free_ring(ring);
         return -4;
@@ -174,20 +237,41 @@ int32_t wing_spsc_create(uint32_t min_capacity, uint64_t *out_handle, uint32_t *
     return 0;
 }
 
+static wing_spsc_slot_t *spsc_slot_from_handle(uint64_t handle) {
+    if (handle == 0) return NULL;
+    uint32_t idx1 = (uint32_t)(handle & 0xFFFFu);
+    if (idx1 == 0 || idx1 > WING_SPSC_MAX_SLOTS) return NULL;
+    return &g_spsc_slots[idx1 - 1u];
+}
+
 void wing_spsc_destroy(uint64_t handle) {
-    wing_hslot_t *slot = NULL;
-    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)wing_ht_take_for_close(&g_spsc_table, handle, &slot);
-    if (!ring) return;
-    spsc_free_ring(ring);
-    wing_ht_finish_close(slot);
+    wing_spsc_slot_t *slot = spsc_slot_from_handle(handle);
+    if (!slot) return;
+    wing_spsc_ring_t *ring = NULL;
+    wing_ht_lock(&g_spsc_lock);
+    if (slot->handle == handle && spsc_load32_acquire(&slot->state) == 1u) {
+        spsc_store32_seq_cst(&slot->state, 2u);
+        while (spsc_load32_acquire(&slot->prod_busy) != 0 || spsc_load32_acquire(&slot->cons_busy) != 0) {
+            wing_ht_cpu_yield();
+        }
+        ring = slot->ring;
+        slot->ring = NULL;
+        slot->handle = 0;
+        spsc_store32_release(&slot->state, 0u);
+    }
+    wing_ht_unlock(&g_spsc_lock);
+    if (ring) {
+        spsc_free_ring(ring);
+    }
 }
 
 int32_t wing_spsc_push(uint64_t handle, uint64_t value) {
-    if (handle == 0) return -1;
-    wing_hslot_t *slot = NULL;
-    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)wing_ht_acquire(&g_spsc_table, handle, &slot);
-    if (!ring || !ring->buffer) {
-        wing_ht_release(slot);
+    wing_spsc_slot_t *slot = spsc_slot_from_handle(handle);
+    if (!slot) return -1;
+    spsc_store32_seq_cst(&slot->prod_busy, 1u);
+    wing_spsc_ring_t *ring = slot->ring;
+    if (spsc_load32_acquire(&slot->state) != 1u || slot->handle != handle || !ring || !ring->buffer) {
+        spsc_store32_release(&slot->prod_busy, 0u);
         return -2;
     }
 
@@ -195,23 +279,25 @@ int32_t wing_spsc_push(uint64_t handle, uint64_t value) {
     if (tail - ring->cached_head >= ring->capacity) {
         ring->cached_head = spsc_load_acquire(&ring->head);
         if (tail - ring->cached_head >= ring->capacity) {
-            wing_ht_release(slot);
+            spsc_store32_release(&slot->prod_busy, 0u);
             return -3; // Queue is full
         }
     }
 
     ring->buffer[tail & ring->mask] = value;
     spsc_store_release(&ring->tail, tail + 1);
-    wing_ht_release(slot);
+    spsc_store32_release(&slot->prod_busy, 0u);
     return 0; // Success
 }
 
 int32_t wing_spsc_pop(uint64_t handle, uint64_t *out_value) {
-    if (handle == 0 || !out_value) return -1;
-    wing_hslot_t *slot = NULL;
-    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)wing_ht_acquire(&g_spsc_table, handle, &slot);
-    if (!ring || !ring->buffer) {
-        wing_ht_release(slot);
+    if (!out_value) return -1;
+    wing_spsc_slot_t *slot = spsc_slot_from_handle(handle);
+    if (!slot) return -1;
+    spsc_store32_seq_cst(&slot->cons_busy, 1u);
+    wing_spsc_ring_t *ring = slot->ring;
+    if (spsc_load32_acquire(&slot->state) != 1u || slot->handle != handle || !ring || !ring->buffer) {
+        spsc_store32_release(&slot->cons_busy, 0u);
         return -2;
     }
 
@@ -219,14 +305,14 @@ int32_t wing_spsc_pop(uint64_t handle, uint64_t *out_value) {
     if (head == ring->cached_tail) {
         ring->cached_tail = spsc_load_acquire(&ring->tail);
         if (head == ring->cached_tail) {
-            wing_ht_release(slot);
+            spsc_store32_release(&slot->cons_busy, 0u);
             return -3; // Queue is empty
         }
     }
 
     *out_value = ring->buffer[head & ring->mask];
     spsc_store_release(&ring->head, head + 1);
-    wing_ht_release(slot);
+    spsc_store32_release(&slot->cons_busy, 0u);
     return 0; // Success
 }
 
@@ -240,28 +326,26 @@ static uint32_t spsc_count_locked(const wing_spsc_ring_t *ring) {
 }
 
 uint32_t wing_spsc_count(uint64_t handle) {
-    if (handle == 0) return 0;
-    wing_hslot_t *slot = NULL;
-    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)wing_ht_acquire(&g_spsc_table, handle, &slot);
-    if (!ring) {
-        wing_ht_release(slot);
-        return 0;
+    wing_spsc_slot_t *slot = spsc_slot_from_handle(handle);
+    if (!slot) return 0;
+    wing_ht_lock(&g_spsc_lock);
+    uint32_t count = 0;
+    if (spsc_load32_acquire(&slot->state) == 1u && slot->handle == handle && slot->ring) {
+        count = spsc_count_locked(slot->ring);
     }
-    uint32_t count = spsc_count_locked(ring);
-    wing_ht_release(slot);
+    wing_ht_unlock(&g_spsc_lock);
     return count;
 }
 
 uint32_t wing_spsc_available(uint64_t handle) {
-    if (handle == 0) return 0;
-    wing_hslot_t *slot = NULL;
-    wing_spsc_ring_t *ring = (wing_spsc_ring_t *)wing_ht_acquire(&g_spsc_table, handle, &slot);
-    if (!ring) {
-        wing_ht_release(slot);
-        return 0;
+    wing_spsc_slot_t *slot = spsc_slot_from_handle(handle);
+    if (!slot) return 0;
+    wing_ht_lock(&g_spsc_lock);
+    uint32_t avail = 0;
+    if (spsc_load32_acquire(&slot->state) == 1u && slot->handle == handle && slot->ring) {
+        uint32_t count = spsc_count_locked(slot->ring);
+        avail = (count < slot->ring->capacity) ? (slot->ring->capacity - count) : 0;
     }
-    uint32_t count = spsc_count_locked(ring);
-    uint32_t avail = (count < ring->capacity) ? (ring->capacity - count) : 0;
-    wing_ht_release(slot);
+    wing_ht_unlock(&g_spsc_lock);
     return avail;
 }

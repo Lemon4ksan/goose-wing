@@ -231,6 +231,51 @@ inline fn socks5_auth_userpass_step(
     return parse_socks5_rfc1929_reply(reply_raw[..]);
 }
 
+inline fn socks5_resolve_host_ip(
+    target_host: const u8[:],
+    ip4:         u8[4]&,
+    has_ip4:     bool&,
+    ip6:         u8[16]&,
+    has_ip6:     bool&,
+) -> bool {
+    var resolved: u8[..64][..16] = [];
+    guard resolve_host_ips(target_host, resolved, IpFamily.Auto) else { return false; }
+    for &cand in resolved {
+        let c4, ok4 = core::parse_ipv4_octets(cand[..]);
+        if ok4 {
+            ip4 = c4;
+            has_ip4 = true;
+            return true;
+        }
+        let c6, ok6 = core::parse_ipv6_octets(cand[..]);
+        if ok6 {
+            ip6 = c6;
+            has_ip6 = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+inline fn socks5_build_resolved_connect_req(
+    scheme:      ProxyScheme,
+    target_host: const u8[:],
+    target_port: u16,
+    req_buf:     u8[..300]&,
+) -> Socks5Error {
+    var ip4, has_ip4 = core::parse_ipv4_octets(target_host);
+    var ip6, has_ip6 = core::parse_ipv6_octets(target_host);
+    if scheme == ProxyScheme.Socks5 && !has_ip4 && !has_ip6 {
+        guard socks5_resolve_host_ip(target_host, ip4, has_ip4, ip6, has_ip6) else {
+            return Socks5Error.HostUnreachable;
+        }
+    }
+    if scheme == ProxyScheme.Socks5 && has_ip6 {
+        return build_socks5_connect_request_v6(scheme, target_host, ip6, true, target_port, req_buf);
+    }
+    return build_socks5_connect_request(scheme, target_host, ip4, has_ip4, target_port, req_buf);
+}
+
 fn socks5_client_handshake(
     sock_fd:     i64,
     scheme:      ProxyScheme,
@@ -262,13 +307,7 @@ fn socks5_client_handshake(
     }
 
     var req_buf: u8[..300] = [];
-    let ip4, has_ip4 = core::parse_ipv4_octets(target_host);
-    let ip6, has_ip6 = core::parse_ipv6_octets(target_host);
-    let req_err = if scheme == ProxyScheme.Socks5 && has_ip6 {
-        build_socks5_connect_request_v6(scheme, target_host, ip6, true, target_port, req_buf)
-    } else {
-        build_socks5_connect_request(scheme, target_host, ip4, has_ip4, target_port, req_buf)
-    };
+    let req_err = socks5_build_resolved_connect_req(scheme, target_host, target_port, req_buf);
     guard req_err == Socks5Error.None else { return req_err; }
     guard tcp_send(sock_fd, req_buf[..]) == (req_buf.len as i32) else { return Socks5Error.ServerFailure; }
 

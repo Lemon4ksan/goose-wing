@@ -25,6 +25,12 @@ extern fn native_uring_register_buffers(
     iovecs:  const UringIovec[:],
 ) -> i32 = "wing_uring_register_buffers";
 extern fn native_uring_unregister_buffers(ring_fd: i64) -> i32 = "wing_uring_unregister_buffers";
+extern fn native_uring_register_files(
+    ring_fd: i64,
+    fds:     const i32&,
+    count:   u32,
+) -> i32 = "wing_uring_register_files";
+extern fn native_uring_unregister_files(ring_fd: i64) -> i32 = "wing_uring_unregister_files";
 extern fn native_uring_has_fast_poll(ring_fd: i64) -> i32 = "wing_uring_has_fast_poll";
 extern fn native_uring_stage_sqes(ring_fd: i64, sqes: const UringSqe[:]) -> i32 = "wing_uring_stage_sqes";
 extern fn native_uring_submit_sqes(ring_fd: i64, sqes: const UringSqe[:]) -> i32 = "wing_uring_submit_sqes";
@@ -73,6 +79,8 @@ const URING_OP_SEND_ZC:      u8 = 47; // Zero-copy send (Linux IORING_OP_SEND_ZC
 // io_uring register opcodes & kernel feature flags (uSockets io_uring engine)
 const URING_REGISTER_BUFFERS:   u32 = 0;
 const URING_UNREGISTER_BUFFERS: u32 = 1;
+const URING_REGISTER_FILES:     u32 = 2;
+const URING_UNREGISTER_FILES:   u32 = 3;
 const URING_ACCEPT_MULTISHOT:   u16 = 1 << 0;
 const URING_RECV_MULTISHOT:     u16 = 1 << 1; // IORING_RECV_MULTISHOT
 const URING_FEAT_FAST_POLL:     u32 = 1 << 5;
@@ -141,17 +149,18 @@ fn uring_prep_recv(
     len:       u32,
     tag:       u64,
     multishot: bool,
+    bgid:      u16 = 0,
 ) {
     sqe.opcode = URING_OP_RECV;
     sqe.flags = if multishot { URING_SQE_BUFFER_SELECT } else { 0 };
     sqe.ioprio = if multishot { URING_RECV_MULTISHOT } else { 0 };
     sqe.fd = fd;
     sqe.off = 0;
-    sqe.addr = addr;
-    sqe.len = len;
+    sqe.addr = if multishot { 0 } else { addr };
+    sqe.len = if multishot { 0 } else { len };
     sqe.op_flags = URING_MSG_NOSIGNAL;
     sqe.user_data = tag;
-    sqe.buf_index = 0;
+    sqe.buf_index = if multishot { bgid } else { 0 };
 }
 
 // Prepares an SQE for accepting connections
@@ -314,6 +323,18 @@ fn uring_unregister_buffers(ring_fd: i64) -> i32 {
     return native_uring_unregister_buffers(ring_fd);
 }
 
+// Registers direct descriptor file array with io_uring (`IORING_REGISTER_FILES`).
+fn uring_register_files(ring_fd: i64, fds: const i32[:]) -> i32 {
+    guard ring_fd >= 0 && fds.len > 0 && fds.len <= 32768 else { return -22; }
+    return native_uring_register_files(ring_fd, fds[0], fds.len as u32);
+}
+
+// Unregisters fixed direct descriptors previously registered with `uring_register_files`.
+fn uring_unregister_files(ring_fd: i64) -> i32 {
+    guard ring_fd >= 0 else { return -22; }
+    return native_uring_unregister_files(ring_fd);
+}
+
 // Checks if Linux kernel supports IORING_FEAT_FAST_POLL to eliminate userland wakeups
 fn uring_has_fast_poll(ring_fd: i64) -> bool {
     return native_uring_has_fast_poll(ring_fd) != 0;
@@ -388,6 +409,7 @@ struct RingQueueState {
     completions_total: u64            = 0,
     active_pending:    u32            = 0,
     ring_fd:           i64            = -1,
+    allow_virtual:     bool           = false,
     staged_sqes:       UringSqe[..32] = [],
 }
 
@@ -408,13 +430,14 @@ fn uring_prep_recv_multishot(ring: RingQueueState&, fd: i32, bgid: u16, user_dat
     return ring.staged_sqes.try_push(sqe);
 }
 
-fn new_ring_queue_state(size: u32, ring_fd: i64 = -1) -> RingQueueState {
+fn new_ring_queue_state(size: u32, ring_fd: i64 = -1, allow_virtual: bool = false) -> RingQueueState {
     return RingQueueState {
         ring_size:         if size > 0 { size } else { DEFAULT_RING_SIZE },
         submissions_total: 0,
         completions_total: 0,
         active_pending:    0,
         ring_fd:           ring_fd,
+        allow_virtual:     allow_virtual,
     };
 }
 
@@ -473,7 +496,8 @@ inline fn uring_submit_virtual_batch(
 // Submits a batch of SQEs and reaps CQE completions
 fn uring_submit_batch(state: RingQueueState&, sqes: const UringSqe[:], cqes: UringCqe[..32]&) -> i32 {
     cqes.clear();
-    guard state.ring_fd >= 0 else {
+    if state.ring_fd < 0 {
+        guard state.allow_virtual else { return -38; }
         return uring_submit_virtual_batch(state, sqes, cqes);
     }
     let room = max(0, core::sub_sat_i64(state.ring_size, state.active_pending));

@@ -21,6 +21,9 @@
 #ifndef ENOMEM
 #define ENOMEM 12
 #endif
+#ifndef ENOENT
+#define ENOENT 2
+#endif
 #ifndef ENOSYS
 #define ENOSYS 38
 #endif
@@ -94,7 +97,29 @@ static int validate_umem_fill_offset(const uint8_t *base, uint64_t umem_len, uin
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/mman.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <linux/if_link.h>
 #include <errno.h>
+
+#ifndef IFLA_EXT_MASK
+#define IFLA_EXT_MASK 29
+#endif
+#ifndef RTEXT_FILTER_XDP
+#define RTEXT_FILTER_XDP (1U << 3)
+#endif
+#ifndef IFLA_XDP
+#define IFLA_XDP 43
+#endif
+#ifndef IFLA_XDP_ATTACHED
+#define IFLA_XDP_ATTACHED 2
+#endif
+#ifndef IFLA_XDP_PROG_ID
+#define IFLA_XDP_PROG_ID 4
+#endif
+#ifndef XDP_ATTACHED_NONE
+#define XDP_ATTACHED_NONE 0
+#endif
 
 #ifndef AF_XDP
 #define AF_XDP 44
@@ -195,7 +220,7 @@ typedef struct {
 typedef struct {
     int64_t xsk_fd;
     int32_t in_use;
-    int32_t closing;
+    int32_t state; /* 0 = free, 1 = active, 2 = closing */
     uint32_t refcount;
     int32_t mapped;
     int32_t need_wakeup;
@@ -218,7 +243,7 @@ static pthread_mutex_t g_xsk_lock = PTHREAD_MUTEX_INITIALIZER;
 static wing_xsk_ctx *find_xsk_ctx_locked(int64_t xsk_fd) {
     if (xsk_fd < 0 || xsk_fd >= WING_XSK_LOOPBACK_FD_BASE) return NULL;
     for (int i = 0; i < WING_XSK_MAX_SOCKETS; i++) {
-        if (g_xsk_sockets[i].in_use && !g_xsk_sockets[i].closing && g_xsk_sockets[i].xsk_fd == xsk_fd) {
+        if (g_xsk_sockets[i].in_use && g_xsk_sockets[i].state != 2 && g_xsk_sockets[i].xsk_fd == xsk_fd) {
             return &g_xsk_sockets[i];
         }
     }
@@ -231,10 +256,11 @@ static wing_xsk_ctx *ensure_xsk_ctx_locked(int64_t xsk_fd, int *out_is_new) {
     wing_xsk_ctx *existing = find_xsk_ctx_locked(xsk_fd);
     if (existing) return existing;
     for (int i = 0; i < WING_XSK_MAX_SOCKETS; i++) {
-        if (!g_xsk_sockets[i].in_use && g_xsk_sockets[i].refcount == 0) {
+        if (!g_xsk_sockets[i].in_use && __atomic_load_n(&g_xsk_sockets[i].refcount, __ATOMIC_ACQUIRE) == 0) {
             memset(&g_xsk_sockets[i], 0, sizeof(g_xsk_sockets[i]));
-            g_xsk_sockets[i].xsk_fd = xsk_fd;
+            __atomic_store_n(&g_xsk_sockets[i].xsk_fd, xsk_fd, __ATOMIC_RELAXED);
             g_xsk_sockets[i].in_use = 1;
+            __atomic_store_n(&g_xsk_sockets[i].state, 1, __ATOMIC_RELEASE);
             if (out_is_new) *out_is_new = 1;
             return &g_xsk_sockets[i];
         }
@@ -243,29 +269,35 @@ static wing_xsk_ctx *ensure_xsk_ctx_locked(int64_t xsk_fd, int *out_is_new) {
 }
 
 static void release_new_xsk_ctx_locked(wing_xsk_ctx *ctx, int is_new) {
-    if (ctx && is_new && ctx->refcount == 0) {
+    if (ctx && is_new && __atomic_load_n(&ctx->refcount, __ATOMIC_ACQUIRE) == 0) {
+        __atomic_store_n(&ctx->state, 0, __ATOMIC_SEQ_CST);
         memset(ctx, 0, sizeof(*ctx));
         ctx->xsk_fd = -1;
     }
 }
 
 static wing_xsk_ctx *acquire_xsk_ctx(int64_t xsk_fd, int require_mapped) {
-    pthread_mutex_lock(&g_xsk_lock);
-    wing_xsk_ctx *ctx = find_xsk_ctx_locked(xsk_fd);
-    if (ctx && (!require_mapped || ctx->mapped) && ctx->refcount < UINT32_MAX) {
-        ctx->refcount++;
-    } else {
-        ctx = NULL;
+    if (xsk_fd < 0 || xsk_fd >= WING_XSK_LOOPBACK_FD_BASE) return NULL;
+    for (int i = 0; i < WING_XSK_MAX_SOCKETS; i++) {
+        wing_xsk_ctx *ctx = &g_xsk_sockets[i];
+        if (__atomic_load_n(&ctx->state, __ATOMIC_ACQUIRE) != 1 ||
+            __atomic_load_n(&ctx->xsk_fd, __ATOMIC_RELAXED) != xsk_fd) {
+            continue;
+        }
+        uint32_t prev = __atomic_fetch_add(&ctx->refcount, 1U, __ATOMIC_ACQ_REL);
+        if (prev < UINT32_MAX - 1U && __atomic_load_n(&ctx->state, __ATOMIC_ACQUIRE) == 1 &&
+            __atomic_load_n(&ctx->xsk_fd, __ATOMIC_RELAXED) == xsk_fd &&
+            (!require_mapped || __atomic_load_n(&ctx->mapped, __ATOMIC_ACQUIRE) != 0)) {
+            return ctx;
+        }
+        __atomic_sub_fetch(&ctx->refcount, 1U, __ATOMIC_RELEASE);
     }
-    pthread_mutex_unlock(&g_xsk_lock);
-    return ctx;
+    return NULL;
 }
 
 static void release_xsk_ctx(wing_xsk_ctx *ctx) {
     if (!ctx) return;
-    pthread_mutex_lock(&g_xsk_lock);
-    if (ctx->refcount > 0) ctx->refcount--;
-    pthread_mutex_unlock(&g_xsk_lock);
+    __atomic_sub_fetch(&ctx->refcount, 1U, __ATOMIC_RELEASE);
 }
 
 static void unmap_xsk_ring(wing_xsk_ring_view *r) {
@@ -360,9 +392,114 @@ int32_t wing_af_xdp_mmap_rings(int64_t xsk_fd, uint32_t entries) {
         pthread_mutex_unlock(&g_xsk_lock);
         return -ENOMEM;
     }
-    ctx->mapped = 1;
+    __atomic_store_n(&ctx->mapped, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_xsk_lock);
     return 0;
+}
+
+int32_t wing_af_xdp_fill_push_batch(int64_t xsk_fd, const uint64_t *addrs, uint32_t count) {
+    if (!addrs || count == 0) return 0;
+    wing_xsk_ctx *ctx = acquire_xsk_ctx(xsk_fd, 1);
+    if (!ctx) return -EBADF;
+    uint32_t prod = *ctx->fill.producer;
+    uint32_t cons = __atomic_load_n(ctx->fill.consumer, __ATOMIC_ACQUIRE);
+    uint32_t free_slots = (ctx->fill.mask + 1U) - (prod - cons);
+    uint32_t to_push = count < free_slots ? count : free_slots;
+    uint32_t pushed = 0;
+    uint64_t *ring = (uint64_t *)ctx->fill.descs;
+    for (uint32_t i = 0; i < to_push; i++) {
+        if (!validate_umem_fill_offset(ctx->umem_base, ctx->umem_len, ctx->chunk_size, addrs[i])) {
+            if (pushed == 0) {
+                release_xsk_ctx(ctx);
+                return -EINVAL;
+            }
+            break;
+        }
+        ring[(prod + pushed) & ctx->fill.mask] = addrs[i];
+        pushed++;
+    }
+    if (pushed > 0) {
+        __atomic_store_n(ctx->fill.producer, prod + pushed, __ATOMIC_RELEASE);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&ctx->need_wakeup, __ATOMIC_ACQUIRE) && ctx->fill.flags &&
+            (__atomic_load_n(ctx->fill.flags, __ATOMIC_RELAXED) & XDP_RING_NEED_WAKEUP) != 0) {
+            (void)recvfrom((int)xsk_fd, NULL, 0, MSG_DONTWAIT, NULL, NULL);
+        }
+    }
+    release_xsk_ctx(ctx);
+    return (int32_t)pushed;
+}
+
+int32_t wing_af_xdp_tx_submit_batch(int64_t xsk_fd, const struct wing_xdp_desc *descs, uint32_t count) {
+    if (!descs || count == 0) return 0;
+    wing_xsk_ctx *ctx = acquire_xsk_ctx(xsk_fd, 1);
+    if (!ctx) return -EBADF;
+    uint32_t prod = *ctx->tx.producer;
+    uint32_t cons = __atomic_load_n(ctx->tx.consumer, __ATOMIC_ACQUIRE);
+    uint32_t free_slots = (ctx->tx.mask + 1U) - (prod - cons);
+    uint32_t to_push = count < free_slots ? count : free_slots;
+    uint32_t pushed = 0;
+    struct wing_xdp_desc *ring = (struct wing_xdp_desc *)ctx->tx.descs;
+    for (uint32_t i = 0; i < to_push; i++) {
+        if (!validate_umem_span(ctx->umem_base, ctx->umem_len, ctx->chunk_size, descs[i].addr,
+                                (uint64_t)descs[i].len)) {
+            if (pushed == 0) {
+                release_xsk_ctx(ctx);
+                return -EINVAL;
+            }
+            break;
+        }
+        ring[(prod + pushed) & ctx->tx.mask] = descs[i];
+        pushed++;
+    }
+    if (pushed > 0) {
+        __atomic_store_n(ctx->tx.producer, prod + pushed, __ATOMIC_RELEASE);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (!__atomic_load_n(&ctx->need_wakeup, __ATOMIC_ACQUIRE) || !ctx->tx.flags ||
+            (__atomic_load_n(ctx->tx.flags, __ATOMIC_RELAXED) & XDP_RING_NEED_WAKEUP) != 0) {
+            (void)sendto((int)xsk_fd, NULL, 0, MSG_DONTWAIT, NULL, 0);
+        }
+    }
+    release_xsk_ctx(ctx);
+    return (int32_t)pushed;
+}
+
+int32_t wing_af_xdp_rx_poll_batch(int64_t xsk_fd, struct wing_xdp_desc *descs_out, uint32_t max_count) {
+    if (!descs_out || max_count == 0) return 0;
+    wing_xsk_ctx *ctx = acquire_xsk_ctx(xsk_fd, 1);
+    if (!ctx) return 0;
+    uint32_t cons = *ctx->rx.consumer;
+    uint32_t prod = __atomic_load_n(ctx->rx.producer, __ATOMIC_ACQUIRE);
+    uint32_t avail = prod - cons;
+    uint32_t n = avail < max_count ? avail : max_count;
+    struct wing_xdp_desc *ring = (struct wing_xdp_desc *)ctx->rx.descs;
+    for (uint32_t i = 0; i < n; i++) {
+        descs_out[i] = ring[(cons + i) & ctx->rx.mask];
+    }
+    if (n > 0) {
+        __atomic_store_n(ctx->rx.consumer, cons + n, __ATOMIC_RELEASE);
+    }
+    release_xsk_ctx(ctx);
+    return (int32_t)n;
+}
+
+int32_t wing_af_xdp_complete_pop_batch(int64_t xsk_fd, uint64_t *addrs_out, uint32_t max_count) {
+    if (!addrs_out || max_count == 0) return 0;
+    wing_xsk_ctx *ctx = acquire_xsk_ctx(xsk_fd, 1);
+    if (!ctx) return 0;
+    uint32_t cons = *ctx->comp.consumer;
+    uint32_t prod = __atomic_load_n(ctx->comp.producer, __ATOMIC_ACQUIRE);
+    uint32_t avail = prod - cons;
+    uint32_t n = avail < max_count ? avail : max_count;
+    uint64_t *ring = (uint64_t *)ctx->comp.descs;
+    for (uint32_t i = 0; i < n; i++) {
+        addrs_out[i] = ring[(cons + i) & ctx->comp.mask];
+    }
+    if (n > 0) {
+        __atomic_store_n(ctx->comp.consumer, cons + n, __ATOMIC_RELEASE);
+    }
+    release_xsk_ctx(ctx);
+    return (int32_t)n;
 }
 
 int32_t wing_af_xdp_fill_push(int64_t xsk_fd, uint64_t umem_offset) {
@@ -558,9 +695,61 @@ int32_t wing_af_xdp_set_ring_size(int64_t xsk_fd, int32_t ring_opt, uint32_t ent
     return 0;
 }
 
+static int wing_af_xdp_has_attached_program(uint32_t ifindex) {
+    if (ifindex == 0) return 0;
+    int nl = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (nl < 0) return 0;
+    struct {
+        struct nlmsghdr nlh;
+        struct ifinfomsg ifm;
+        struct rtattr rta;
+        uint32_t ext_mask;
+    } req;
+    memset(&req, 0, sizeof(req));
+    req.nlh.nlmsg_len = sizeof(req);
+    req.nlh.nlmsg_type = RTM_GETLINK;
+    req.nlh.nlmsg_flags = NLM_F_REQUEST;
+    req.nlh.nlmsg_seq = 1;
+    req.ifm.ifi_family = AF_UNSPEC;
+    req.ifm.ifi_index = (int)ifindex;
+    req.rta.rta_type = IFLA_EXT_MASK;
+    req.rta.rta_len = (uint16_t)RTA_LENGTH(sizeof(uint32_t));
+    req.ext_mask = RTEXT_FILTER_XDP;
+    if (send(nl, &req, sizeof(req), 0) < 0) {
+        close(nl);
+        return 0;
+    }
+    uint8_t buf[4096];
+    ssize_t n = recv(nl, buf, sizeof(buf), 0);
+    close(nl);
+    if (n <= 0) return 0;
+    int attached = 0;
+    for (struct nlmsghdr *nh = (struct nlmsghdr *)buf; NLMSG_OK(nh, (size_t)n); nh = NLMSG_NEXT(nh, n)) {
+        if (nh->nlmsg_type == NLMSG_ERROR || nh->nlmsg_type == NLMSG_DONE) break;
+        if (nh->nlmsg_type != RTM_NEWLINK) continue;
+        struct ifinfomsg *ifm = (struct ifinfomsg *)NLMSG_DATA(nh);
+        int attr_len = (int)IFLA_PAYLOAD(nh);
+        for (struct rtattr *rta = IFLA_RTA(ifm); RTA_OK(rta, attr_len); rta = RTA_NEXT(rta, attr_len)) {
+            if (rta->rta_type != IFLA_XDP) continue;
+            int xlen = (int)RTA_PAYLOAD(rta);
+            for (struct rtattr *xr = (struct rtattr *)RTA_DATA(rta); RTA_OK(xr, xlen); xr = RTA_NEXT(xr, xlen)) {
+                if (xr->rta_type == IFLA_XDP_ATTACHED && RTA_PAYLOAD(xr) >= sizeof(uint8_t)) {
+                    if (*(const uint8_t *)RTA_DATA(xr) != XDP_ATTACHED_NONE) attached = 1;
+                } else if (xr->rta_type == IFLA_XDP_PROG_ID && RTA_PAYLOAD(xr) >= sizeof(uint32_t)) {
+                    if (*(const uint32_t *)RTA_DATA(xr) > 0U) attached = 1;
+                }
+            }
+        }
+    }
+    return attached;
+}
+
 int32_t wing_af_xdp_bind(int64_t xsk_fd, uint32_t ifindex, uint32_t queue_id, uint32_t flags) {
     if (xsk_fd < 0) {
         return -EBADF;
+    }
+    if (!wing_af_xdp_has_attached_program(ifindex)) {
+        return -ENOENT;
     }
     pthread_mutex_lock(&g_xsk_lock);
     wing_xsk_ctx *ctx = find_xsk_ctx_locked(xsk_fd);
@@ -627,7 +816,7 @@ void wing_af_xdp_close(int64_t xsk_fd) {
         if (xsk_fd < WING_XSK_LOOPBACK_FD_BASE) {
             for (int i = 0; i < WING_XSK_MAX_SOCKETS; i++) {
                 if (g_xsk_sockets[i].in_use && g_xsk_sockets[i].xsk_fd == xsk_fd) {
-                    if (g_xsk_sockets[i].closing) {
+                    if (g_xsk_sockets[i].state == 2) {
                         already_closing = 1;
                     } else {
                         ctx = &g_xsk_sockets[i];
@@ -637,8 +826,8 @@ void wing_af_xdp_close(int64_t xsk_fd) {
             }
         }
         if (ctx) {
-            ctx->closing = 1;
-            while (ctx->refcount > 0) {
+            __atomic_store_n(&ctx->state, 2, __ATOMIC_SEQ_CST);
+            while (__atomic_load_n(&ctx->refcount, __ATOMIC_ACQUIRE) > 0) {
                 pthread_mutex_unlock(&g_xsk_lock);
                 sched_yield();
                 pthread_mutex_lock(&g_xsk_lock);
@@ -686,6 +875,34 @@ int32_t wing_af_xdp_mmap_rings(int64_t xsk_fd, uint32_t entries) {
     (void)xsk_fd;
     (void)entries;
     return -ENOSYS;
+}
+
+int32_t wing_af_xdp_fill_push_batch(int64_t xsk_fd, const uint64_t *addrs, uint32_t count) {
+    (void)xsk_fd;
+    (void)addrs;
+    (void)count;
+    return -ENOSYS;
+}
+
+int32_t wing_af_xdp_tx_submit_batch(int64_t xsk_fd, const struct wing_xdp_desc *descs, uint32_t count) {
+    (void)xsk_fd;
+    (void)descs;
+    (void)count;
+    return -ENOSYS;
+}
+
+int32_t wing_af_xdp_rx_poll_batch(int64_t xsk_fd, struct wing_xdp_desc *descs_out, uint32_t max_count) {
+    (void)xsk_fd;
+    (void)descs_out;
+    (void)max_count;
+    return 0;
+}
+
+int32_t wing_af_xdp_complete_pop_batch(int64_t xsk_fd, uint64_t *addrs_out, uint32_t max_count) {
+    (void)xsk_fd;
+    (void)addrs_out;
+    (void)max_count;
+    return 0;
 }
 
 int32_t wing_af_xdp_fill_push(int64_t xsk_fd, uint64_t umem_offset) {

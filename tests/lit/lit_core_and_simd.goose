@@ -849,6 +849,7 @@ fn run_09_verify_uring_leak() {
         active_pending:    0,
         submissions_total: 0,
         completions_total: 0,
+        allow_virtual:     true,
     };
 
     var sqes: net_internal::UringSqe[33] = [net_internal::UringSqe { .. }; 33];

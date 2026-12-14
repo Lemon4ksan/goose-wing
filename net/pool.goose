@@ -10,6 +10,7 @@ import core;
 import .isolation;
 import .want_queue;
 import .proxy;
+import .tcp;
 import .transport;
 import .udp;
 import .internal;
@@ -208,6 +209,8 @@ struct PooledConnection {
 // Lazily claims or returns the protocol compression slot index for `conn`.
 // Returns `(slot_idx, is_newly_allocated)` so the L7 protocol layer resets tables on fresh slots.
 fn acquire_hpack_slot_id(conn: PooledConnection&) -> i32, bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     let cur: i64 = conn.hpack_slot;
     if cur >= 0 && cur < MAX_POOLED_HPACK_SLOTS && g_hpack_slot_used[cur] {
         return conn.hpack_slot, false;
@@ -224,6 +227,8 @@ fn acquire_hpack_slot_id(conn: PooledConnection&) -> i32, bool {
 
 // Releases any protocol compression slot index bound to `conn` (idempotent).
 fn release_hpack_slot(conn: PooledConnection&) {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     let idx: i64 = conn.hpack_slot;
     if idx >= 0 && idx < MAX_POOLED_HPACK_SLOTS {
         g_hpack_slot_used[idx] = false;
@@ -238,10 +243,32 @@ const DEFAULT_KEEP_ALIVE_NS:        i64 = 30000000000; // 30 seconds
 
 const DEFAULT_MAX_SOCKETS_PER_GROUP:       i32 = 6;
 const DEFAULT_MAX_SOCKETS_PER_PROXY_CHAIN: i32 = 32;
-const DEFAULT_SOCKET_SOFT_CAP_PER_POOL:    i32 = 256;
+const DEFAULT_SOCKET_SOFT_CAP_PER_POOL:    i32 = 64;
+
+inline fn pooled_conn_socket_fd(t: const Transport&) -> i64 {
+    return match t {
+        Tcp tcp => tcp.fd,
+        Unix u => u.fd,
+        Tls tl => tl.fd,
+        TlsBackend tb => tb.fd,
+        _ => -1,
+    };
+}
+
+inline fn probe_idle_conn_liveness(conn: PooledConnection&) -> bool {
+    let fd = pooled_conn_socket_fd(conn.transport);
+    guard fd > 0 else { return true; }
+    var peek_buf: u8[1] = [0];
+    let rc = tcp_recv_peek(fd, peek_buf[..]);
+    if rc == 0 || rc == -1 || (rc > 0 && conn.protocol == NegotiatedProtocol.Http11) {
+        net_internal::close_pooled_conn_fields(conn);
+        return false;
+    }
+    return true;
+}
 
 // OkHttp RealConnection.isHealthy parity: validates whether an idle or active socket
-// is still alive, performing non-blocking peek when idle duration exceeds threshold.
+// is still alive, performing non-blocking MSG_PEEK probe when idle exceeds threshold.
 fn is_connection_healthy(
     conn:                 PooledConnection&,
     now_ns:               i64,
@@ -276,6 +303,10 @@ fn is_connection_healthy(
     if max_idle_ns > 0 && idle_duration_ns > max_idle_ns {
         net_internal::close_pooled_conn_fields(conn);
         return false;
+    }
+
+    if do_extensive_checks || idle_duration_ns >= healthy_threshold_ns {
+        return probe_idle_conn_liveness(conn);
     }
 
     return true;
@@ -495,6 +526,8 @@ fn find_or_create_group(pool: StreamPool&, key: const PoolKey&) -> i32 {
 
 // Marks a pooled connection as closed, freeing it for slot reclamation.
 fn close_pooled_connection(pool: StreamPool&, conn_id: i32) -> bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     for &c in pool.conns {
         if c.conn_id == conn_id && !c.closed {
             net_internal::group_record_closed(pool, c.key, c.active_allocations > 0);
@@ -522,6 +555,8 @@ fn can_allocate_group_socket(
 
 // Closes and evicts all connections from the stream pool, resetting buffers.
 fn drain_stream_pool(pool: StreamPool&) {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     for i in pool.conns.len {
         guard i >= 0 && i < pool.conns.len else { break; }
         let c .= pool.conns[i];
@@ -542,6 +577,8 @@ fn acquire_pooled_connection(
     now_ns:              i64,
     do_extensive_checks: bool = false,
 ) -> i32, bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     guard !pool.disable_keepalive && !net_internal::is_pool_key_overflowed(key) else { return -1, false; }
     // 1. Direct pool match for exact key
     for i in pool.conns.len {
@@ -587,31 +624,18 @@ inline fn alloc_next_conn_id(pool: StreamPool&) -> i32 {
     return -1;
 }
 
-fn register_connection(
-    pool:           StreamPool&,
-    key:            const PoolKey&,
-    proto:          NegotiatedProtocol,
-    resolved_ip:    const u8[:],
-    max_streams:    i32,
-    now_ns:         i64,
-    respect_limits: RespectLimits = RespectLimits.Enabled,
+inline fn install_new_pooled_conn(
+    pool:        StreamPool&,
+    key:         const PoolKey&,
+    slot_idx:    i32,
+    grp_idx:     i32,
+    proto:       NegotiatedProtocol,
+    resolved_ip: const u8[:],
+    max_streams: i32,
+    now_ns:      i64,
 ) -> i32 {
-    guard resolved_ip.len <= 64 && !net_internal::is_pool_key_overflowed(key) else { return -1; }
-    guard can_allocate_group_socket(pool, key, respect_limits) else { return -1; }
-    guard net_internal::ensure_group_table_capacity(pool, key, now_ns) else { return -1; }
-    if respect_limits == RespectLimits.Enabled && pool.conns.len >= pool.socket_soft_cap {
-        let _ = net_internal::evict_oldest_idle_connection(pool, now_ns);
-    }
-
-    let slot_idx = net_internal::acquire_connection_slot(pool, now_ns);
-    guard slot_idx != -2 else { return -1; }
-
-    let grp_idx = pool.find_or_create_group(key);
-    guard grp_idx >= 0 && grp_idx < pool.groups.len else { return -1; }
-
     let cid = alloc_next_conn_id(pool);
     guard cid > 0 else { return -1; }
-
     var conn = PooledConnection {
         conn_id:                cid,
         key:                    copy(key),
@@ -625,18 +649,43 @@ fn register_connection(
         ..
     };
     guard conn.resolved_ip.try_append(resolved_ip) else { return -1; }
-
     if slot_idx >= 0 && slot_idx < pool.conns.len {
         release_hpack_slot(pool.conns[slot_idx]);
         pool.conns[slot_idx] = conn;
     } else {
-        pool.conns.push(conn);
+        guard pool.conns.try_push(conn) else { return -1; }
     }
-
     let g_idx: i64 = grp_idx;
     guard g_idx >= 0 && g_idx < pool.groups.len else { return -1; }
     pool.groups[g_idx].active_conns = core::add_sat_i64(pool.groups[g_idx].active_conns, 1) as i32;
     return cid;
+}
+
+fn register_connection(
+    pool:           StreamPool&,
+    key:            const PoolKey&,
+    proto:          NegotiatedProtocol,
+    resolved_ip:    const u8[:],
+    max_streams:    i32,
+    now_ns:         i64,
+    respect_limits: RespectLimits = RespectLimits.Enabled,
+) -> i32 {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
+    guard resolved_ip.len <= 64 && !net_internal::is_pool_key_overflowed(key) else { return -1; }
+    guard can_allocate_group_socket(pool, key, respect_limits) else { return -1; }
+    guard net_internal::ensure_group_table_capacity(pool, key, now_ns) else { return -1; }
+    if respect_limits == RespectLimits.Enabled && pool.conns.len >= pool.socket_soft_cap {
+        let _ = net_internal::evict_oldest_idle_connection(pool, now_ns);
+    }
+
+    let slot_idx = net_internal::acquire_connection_slot(pool, now_ns);
+    guard slot_idx != -2 else { return -1; }
+
+    let grp_idx = pool.find_or_create_group(key);
+    guard grp_idx >= 0 && grp_idx < pool.groups.len else { return -1; }
+
+    return install_new_pooled_conn(pool, key, slot_idx, grp_idx, proto, resolved_ip, max_streams, now_ns);
 }
 
 // Finds the index of an active pooled connection by ID.
@@ -662,6 +711,8 @@ fn register_transport(
     now_ns:         i64,
     respect_limits: RespectLimits = RespectLimits.Enabled,
 ) -> i32 {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     let cid = register_connection(pool, key, proto, resolved_ip, max_streams, now_ns, respect_limits);
     let idx = if cid > 0 { pool.find_connection_index(cid) } else { -1 };
     if idx >= 0 && idx < pool.conns.len {
@@ -715,6 +766,8 @@ fn release_connection_or_handoff(
     now_ns:     i64,
     out_waiter: WantConn&,
 ) -> bool, bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     for &c in pool.conns {
         if c.conn_id == conn_id && !c.closed {
             guard c.active_allocations > 0 else { return false, false; }
@@ -735,6 +788,8 @@ fn release_connection_or_handoff(
 // Releases an active allocation back to the pool, transitioning to idle when count reaches 0.
 // Does not pop queued `WantConn` waiters; use `release_connection_or_handoff` to hand off to waiters.
 fn release_connection(pool: StreamPool&, conn_id: i32, now_ns: i64) -> bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
     for &c in pool.conns {
         if c.conn_id == conn_id && !c.closed {
             guard c.active_allocations > 0 else { return false; }

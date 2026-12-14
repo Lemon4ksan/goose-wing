@@ -26,6 +26,10 @@ extern fn native_tcp_connect_unix_begin(path: const u8[:], out_state: i32&) -> i
 extern fn native_adopt_socket(raw_fd: i64) -> i64 = "wing_adopt_socket";
 extern fn native_tcp_getsockname_port(sock_fd: i64) -> u16 = "wing_tcp_getsockname_port";
 extern fn native_tcp_get_peer_ip(sock_fd: i64, out_ip: u8[:]) -> i32 = "wing_tcp_get_peer_ip";
+extern fn native_tcp_get_peer_port(sock_fd: i64) -> u16 = "wing_tcp_get_peer_port";
+extern fn native_tcp_last_error() -> i32 = "wing_tcp_last_error";
+extern fn native_net_pool_lock() = "wing_net_pool_lock";
+extern fn native_net_pool_unlock() = "wing_net_pool_unlock";
 extern fn native_tcp_accept(listener_fd: i64, timeout_ms: u32) -> i64 = "wing_tcp_accept";
 extern fn native_tcp_connect_ex(
     host:            const u8[:],
@@ -87,6 +91,12 @@ extern fn native_set_cpu_affinity(cpu_id: i64) -> i32 = "wing_set_cpu_affinity";
 extern fn native_tcp_set_incoming_cpu(sock_fd: i64, cpu_id: i64) -> i32 = "wing_tcp_set_incoming_cpu";
 extern fn native_tcp_set_fastopen(sock_fd: i64, qlen: i32) -> i32 = "wing_tcp_set_fastopen";
 extern fn native_tcp_send_fastopen(sock_fd: i64, data: const u8[:]) -> i32 = "wing_tcp_send_fastopen";
+extern fn native_tcp_send_fastopen_to(
+    sock_fd: i64,
+    host:    const u8[:],
+    port:    u16,
+    data:    const u8[:],
+) -> i32 = "wing_tcp_send_fastopen_to";
 extern fn native_tcp_set_tos(sock_fd: i64, tos: i32) -> i32 = "wing_tcp_set_tos";
 extern fn native_tcp_set_tclass(sock_fd: i64, tclass: i32) -> i32 = "wing_tcp_set_tclass";
 extern fn native_install_shutdown_signals() -> i32 = "wing_install_shutdown_signals";
@@ -190,6 +200,20 @@ extern fn native_udp_recvmmsg(
     max_count:  i32,
     timeout_ms: u32,
 ) -> i32 = "wing_udp_recvmmsg";
+extern fn native_udp_set_ecn(sock_fd: i64, enable: i32) -> i32 = "wing_udp_set_ecn";
+extern fn native_udp_set_pktinfo(sock_fd: i64, enable: i32) -> i32 = "wing_udp_set_pktinfo";
+extern fn native_udp_set_gso(sock_fd: i64, segment_size: i32) -> i32 = "wing_udp_set_gso";
+extern fn native_udp_set_gro(sock_fd: i64, enable: i32) -> i32 = "wing_udp_set_gro";
+extern fn native_udp_recvfrom_meta(
+    sock_fd:          i64,
+    out_buf:          u8[:],
+    out_peer_ip:      u8[:],
+    out_peer_ip_len:  i32&,
+    out_peer_port:    u16&,
+    out_ecn:          i32&,
+    out_local_ip:     u8[:],
+    out_local_ip_len: i32&,
+) -> i32 = "wing_udp_recvfrom_meta";
 
 var g_tcp_initialized: bool = false;
 

@@ -47,8 +47,19 @@ static uint32_t g_dpdk_mbuf_cursor = 0;
 static uint32_t g_dpdk_next_gen = 0;
 static volatile int g_dpdk_handle_lock = 0;
 
+static inline void dpdk_cpu_pause(void) {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ volatile("yield" ::: "memory");
+#else
+    sched_yield();
+#endif
+}
+
 static void dpdk_lock_handles(void) {
     while (__atomic_test_and_set(&g_dpdk_handle_lock, __ATOMIC_ACQUIRE)) {
+        dpdk_cpu_pause();
     }
 }
 
@@ -101,8 +112,17 @@ static int32_t dpdk_eal_init_locked(void) {
     if (__atomic_load_n(&g_dpdk_eal_ready, __ATOMIC_ACQUIRE)) {
         return 0;
     }
-    char *argv[] = {"goose-wing", "--no-huge", "--no-pci", NULL};
-    int rc = rte_eal_init(3, argv);
+    char *argv[4] = {"goose-wing", NULL, NULL, NULL};
+    int argc = 1;
+    const char *no_huge = getenv("WING_DPDK_NO_HUGE");
+    const char *no_pci = getenv("WING_DPDK_NO_PCI");
+    if (no_huge != NULL && no_huge[0] == '1' && no_huge[1] == '\0') {
+        argv[argc++] = "--no-huge";
+    }
+    if (no_pci != NULL && no_pci[0] == '1' && no_pci[1] == '\0') {
+        argv[argc++] = "--no-pci";
+    }
+    int rc = rte_eal_init(argc, argv);
     if (rc < 0) {
         return -1;
     }
@@ -111,11 +131,10 @@ static int32_t dpdk_eal_init_locked(void) {
 }
 
 int32_t wing_dpdk_probe(void) {
-#if defined(__linux__)
-    return 0;
-#else
-    return -38;
-#endif
+    if (wing_dpdk_eal_init() != 0) {
+        return -38;
+    }
+    return rte_eth_dev_count_avail() > 0 ? 0 : -19;
 }
 
 int32_t wing_dpdk_eal_init(void) {
@@ -342,13 +361,7 @@ int32_t wing_dpdk_rx_burst_read_one(uint16_t port_id, uint16_t queue_id, wing_dp
 
 #else
 
-int32_t wing_dpdk_probe(void) {
-#if defined(__linux__)
-    return 0;
-#else
-    return -38;
-#endif
-}
+int32_t wing_dpdk_probe(void) { return -38; }
 
 int32_t wing_dpdk_eal_init(void) { return -38; }
 

@@ -634,12 +634,35 @@ fn recv_slice(t: Transport.TlsBackend, dst: u8[:], timeout_ms: u32 = 5000) -> i3
     return tls::endpoint_transport_recv_slice(t.fd, t.endpoint_slot, dst, timeout_ms);
 }
 
+inline fn udp_filter_rem_ms(deadline_ns: u64, timeout_ms: u32) -> u32, bool {
+    if timeout_ms == 0 { return 0, true; }
+    let now_ns = max(clock_ns(), 0) as u64;
+    guard now_ns < deadline_ns else { return 0, false; }
+    return max((core::sub_sat_u64(deadline_ns, now_ns) + 999999) / 1000000, 1) as u32, true;
+}
+
 fn recv_slice(t: Transport.Udp, dst: u8[:], timeout_ms: u32 = 5000) -> i32 {
     guard dst.len > 0 else { return 0; }
     guard t.fd > 0 else { return -1; }
-    var peer_ip4:  u32 = 0;
-    var peer_port: u16 = 0;
-    return udp_recvfrom(t.fd, dst, timeout_ms, peer_ip4, peer_port);
+    if t.peer_ip4 == 0 && t.peer_port == 0 {
+        var any_ip4:  u32 = 0;
+        var any_port: u16 = 0;
+        return udp_recvfrom(t.fd, dst, timeout_ms, any_ip4, any_port);
+    }
+    let deadline_ns = core::add_sat_u64(max(clock_ns(), 0) as u64, core::mul_sat_u64(timeout_ms, 1000000));
+    for _ in 64 {
+        let rem_ms, has_time = udp_filter_rem_ms(deadline_ns, timeout_ms);
+        guard has_time else { return -2; }
+        var peer_ip4:  u32 = 0;
+        var peer_port: u16 = 0;
+        let rc = udp_recvfrom(t.fd, dst, rem_ms, peer_ip4, peer_port);
+        if rc <= 0 { return rc; }
+        if (t.peer_ip4 == 0 || peer_ip4 == t.peer_ip4) && (t.peer_port == 0 || peer_port == t.peer_port) {
+            return rc;
+        }
+        if timeout_ms == 0 { return -2; }
+    }
+    return -2;
 }
 
 fn recv_slice(t: Transport.Mock, dst: u8[:], timeout_ms: u32 = 5000) -> i32 {

@@ -262,8 +262,14 @@ int32_t wing_page_ring_create(uint32_t min_capacity, uint64_t *out_handle, uint3
     fd = (int)syscall(__NR_memfd_create, "goose_vring", 0);
 #endif
     if (fd < 0) {
+        static uint64_t g_shm_seq = 0;
+#if defined(_MSC_VER) && !defined(__clang__)
+        uint64_t seq = (uint64_t)InterlockedIncrement64((volatile LONG64 *)&g_shm_seq);
+#else
+        uint64_t seq = __atomic_add_fetch(&g_shm_seq, 1ULL, __ATOMIC_RELAXED);
+#endif
         char shm_name[64];
-        snprintf(shm_name, sizeof(shm_name), "/goose_vring_%d_%ld", getpid(), (long)rand());
+        snprintf(shm_name, sizeof(shm_name), "/goose_vring_%d_%llu", (int)getpid(), (unsigned long long)seq);
         fd = shm_open(shm_name, O_RDWR | O_CREAT | O_EXCL, 0600);
         if (fd >= 0) {
             shm_unlink(shm_name);
@@ -385,8 +391,10 @@ static int32_t page_ring_recv_locked(wing_page_ring_t *ring, uint64_t tail_offse
     wing_bytes_rw buf = {dst, (int64_t)to_recv};
     int32_t res = wing_tcp_recv(sock_fd, buf, timeout_ms);
     if (res > 0) {
-        if (off + (size_t)res > ring->capacity) {
-            size_t wrapped = (off + (size_t)res) - ring->capacity;
+        if ((size_t)off + (size_t)res > ring->capacity) {
+            size_t first = ring->capacity - (size_t)off;
+            size_t wrapped = (size_t)res - first;
+            memcpy(ring->base + ring->capacity + off, ring->base + off, first);
             memcpy(ring->base, ring->base + ring->capacity, wrapped);
         } else {
             memcpy(ring->base + ring->capacity + off, ring->base + off, (size_t)res);

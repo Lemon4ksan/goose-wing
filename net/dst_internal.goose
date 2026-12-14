@@ -50,6 +50,7 @@ struct DstEvent {
     src_port:    u16               = 0,
     link_id:     u16               = 0,
     owner:       u16               = 0,
+    ecn:         u8                = 0,
     kind:        net::DstEventKind = net::DstEventKind.None,
     dir:         net::DstDir       = net::DstDir.AToB,
 }
@@ -59,6 +60,7 @@ struct DstUdpInboxItem {
     dir:      net::DstDir = net::DstDir.AToB,
     src_ip4:  u32         = 0,
     src_port: u16         = 0,
+    ecn:      u8          = 0,
     payload:  u8[..1500]  = [],
 }
 
@@ -521,24 +523,81 @@ fn dst_dispatch_tcp_data(world: net::DstWorld&, ev: const DstEvent&) -> i32 {
     return ev.payload_len;
 }
 
+inline fn dst_check_transient_io_fault(
+    world:     net::DstWorld&,
+    cfg:       const net::DstFaultConfig&,
+    io_op_seq: u32&,
+) -> bool {
+    io_op_seq = if io_op_seq == 0xFFFFFFFF { 1 } else { io_op_seq + 1 };
+    if cfg.eintr_every_n > 0 && (io_op_seq % cfg.eintr_every_n) == 0 {
+        world.stats.eintr_injected = core::add_sat_u64(world.stats.eintr_injected, 1);
+        return true;
+    }
+    if cfg.uring_eagain && (io_op_seq & 1) == 1 {
+        world.stats.uring_eagains_injected = core::add_sat_u64(world.stats.uring_eagains_injected, 1);
+        return true;
+    }
+    return false;
+}
+
+inline fn dst_apply_ecn_fault(
+    world:  net::DstWorld&,
+    cfg:    const net::DstFaultConfig&,
+    ecn_in: u8,
+) -> u8 {
+    let base = ecn_in & 0x03;
+    if cfg.ecn_bleach {
+        if base != 0 {
+            world.stats.ecn_packets_modified = core::add_sat_u64(world.stats.ecn_packets_modified, 1);
+        }
+        return 0;
+    }
+    if cfg.ecn_ce_all {
+        if base != 3 {
+            world.stats.ecn_packets_modified = core::add_sat_u64(world.stats.ecn_packets_modified, 1);
+        }
+        return 3;
+    }
+    return base;
+}
+
+inline fn dst_apply_fin_to_bridge(
+    link:       net::DstTcpLink&,
+    ev_gen:     u32,
+    dir:        net::DstDir,
+    is_unclean: bool,
+) {
+    let is_b_to_a = dir == net::DstDir.BToA;
+    let pidx = link.bridge_pipe_slot as i64;
+    guard pidx >= 0 && pidx < net::g_virtual_pipes.len && dst_bridge_pipe_valid(pidx, ev_gen) else { return; }
+    let _ = dst_flush_bridge_rx(link, pidx, is_b_to_a);
+    if is_unclean {
+        let _ = net::virtual_pipe_inject_rst(pidx as u16, is_b_to_a);
+    } else if is_b_to_a {
+        net::g_virtual_pipes[pidx].closed_b = true;
+    } else {
+        net::g_virtual_pipes[pidx].closed_a = true;
+    }
+}
+
 fn dst_dispatch_tcp_fin(world: net::DstWorld&, ev: const DstEvent&) {
     let idx = ev.link_id as i64;
     guard idx >= 0 && idx < world.tcp_links.len && world.tcp_links[idx].in_use else { return; }
     let is_b_to_a = ev.dir == net::DstDir.BToA;
-    if is_b_to_a {
+    let is_unclean = world.tcp_links[idx].faults.tls_unclean_eof;
+    if is_unclean {
+        if is_b_to_a {
+            world.tcp_links[idx].unclean_eof_recv_b_to_a = true;
+        } else {
+            world.tcp_links[idx].unclean_eof_recv_a_to_b = true;
+        }
+        world.stats.unclean_eofs_injected = core::add_sat_u64(world.stats.unclean_eofs_injected, 1);
+    } else if is_b_to_a {
         world.tcp_links[idx].fin_recv_b_to_a = true;
     } else {
         world.tcp_links[idx].fin_recv_a_to_b = true;
     }
-    let pidx = world.tcp_links[idx].bridge_pipe_slot as i64;
-    if pidx >= 0 && pidx < net::g_virtual_pipes.len && dst_bridge_pipe_valid(pidx, ev.pipe_gen) {
-        let _ = dst_flush_bridge_rx(world.tcp_links[idx], pidx, is_b_to_a);
-        if is_b_to_a && pidx >= 0 && pidx < net::g_virtual_pipes.len {
-            net::g_virtual_pipes[pidx].closed_b = true;
-        } else if !is_b_to_a && pidx >= 0 && pidx < net::g_virtual_pipes.len {
-            net::g_virtual_pipes[pidx].closed_a = true;
-        }
-    }
+    dst_apply_fin_to_bridge(world.tcp_links[idx], ev.pipe_gen, ev.dir, is_unclean);
     world.stats.tcp_fins_delivered = core::add_sat_u64(world.stats.tcp_fins_delivered, 1);
     dst_mix_event(world, DST_DIGEST_FIN_TCP, ev.link_id, ev.dir, ev.deliver_ns, "");
 }
@@ -584,6 +643,7 @@ fn dst_schedule_udp_copy(
     deliver_ns:  u64,
     data:        const u8[:],
     corrupt_ppm: u32,
+    ecn:         u8 = 0,
 ) -> bool {
     let off, plen, ok_pay = dst_append_payload(world, data);
     guard ok_pay else { return false; }
@@ -604,6 +664,7 @@ fn dst_schedule_udp_copy(
         src_ip4:     src_ip4,
         src_port:    src_port,
         link_id:     link_id,
+        ecn:         ecn,
         kind:        net::DstEventKind.UdpDatagram,
         dir:         dir,
         ..
@@ -634,6 +695,7 @@ fn dst_dispatch_udp_dgram(world: net::DstWorld&, ev: const DstEvent&) -> i32 {
         dir:      ev.dir,
         src_ip4:  ev.src_ip4,
         src_port: ev.src_port,
+        ecn:      ev.ecn,
         ..
     };
     let start_off = ev.payload_off;

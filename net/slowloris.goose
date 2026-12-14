@@ -31,13 +31,34 @@ struct SlowlorisDefenseConfig {
 }
 
 struct HeaderReader {
-    config:                  SlowlorisDefenseConfig = SlowlorisDefenseConfig { .. },
-    header_read_start_ns:    i64                    = 0,
-    cumulative_header_bytes: i64                    = 0,
-    header_lines_count:      i32                    = 0,
-    tail_bytes:              u8[..3]                = [],
-    headers_complete:        bool                   = false,
-    poison_connection:       bool                   = false,
+    config:                   SlowlorisDefenseConfig = SlowlorisDefenseConfig { .. },
+    header_read_start_ns:     i64                    = 0,
+    expect_continue_sent_ns:  i64                    = 0,
+    cumulative_header_bytes:  i64                    = 0,
+    header_lines_count:       i32                    = 0,
+    tail_bytes:               u8[..3]                = [],
+    awaiting_expect_continue: bool                   = false,
+    headers_complete:         bool                   = false,
+    poison_connection:        bool                   = false,
+}
+
+// Arms `Expect: 100-continue` interim-response deadline tracking on `reader`.
+fn mark_expect_continue_sent(reader: HeaderReader&, sent_mono_ns: i64) {
+    reader.awaiting_expect_continue = true;
+    reader.expect_continue_sent_ns = sent_mono_ns;
+}
+
+// Enforces `config.expect_continue_timeout_ns` while awaiting a 100-continue response.
+fn check_expect_continue_deadline(reader: HeaderReader&, now_mono_ns: i64) -> SlowlorisViolation {
+    guard reader.awaiting_expect_continue && reader.config.expect_continue_timeout_ns > 0 else {
+        return SlowlorisViolation.None;
+    }
+    let wait_ns = core::ct_max_i64(0, core::sub_sat_i64(now_mono_ns, reader.expect_continue_sent_ns));
+    if wait_ns >= reader.config.expect_continue_timeout_ns {
+        reader.poison_connection = true;
+        return SlowlorisViolation.ExpectContinueTimeoutExpired;
+    }
+    return SlowlorisViolation.None;
 }
 
 fn new_header_reader(cfg: SlowlorisDefenseConfig, start_mono_ns: i64) -> HeaderReader {
@@ -62,6 +83,14 @@ fn feed_header_bytes(
     let v_deadline = net_internal::check_slowloris_deadlines(reader, elapsed_ns);
     if v_deadline != SlowlorisViolation.None {
         return v_deadline;
+    }
+
+    let v_expect = check_expect_continue_deadline(reader, now_mono_ns);
+    if v_expect != SlowlorisViolation.None {
+        return v_expect;
+    }
+    if reader.awaiting_expect_continue && chunk.len > 0 {
+        reader.awaiting_expect_continue = false;
     }
 
     reader.cumulative_header_bytes = core::add_sat_i64(reader.cumulative_header_bytes, chunk.len);

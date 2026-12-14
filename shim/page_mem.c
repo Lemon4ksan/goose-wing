@@ -44,6 +44,7 @@ int32_t wing_tcp_send(int64_t sock_fd, wing_bytes_ro data);
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winsock2.h>
+#include <mswsock.h>
 
 #elif defined(__APPLE__)
 #include <mach/mach.h>
@@ -52,6 +53,8 @@ int32_t wing_tcp_send(int64_t sock_fd, wing_bytes_ro data);
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -60,11 +63,12 @@ int32_t wing_tcp_send(int64_t sock_fd, wing_bytes_ro data);
 // Linux / POSIX
 #include <sys/mman.h>
 #include <sys/resource.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
 #if defined(__linux__)
 #include <sys/prctl.h>
+#include <sys/sendfile.h>
 #endif
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -167,8 +171,12 @@ int32_t wing_mmap_file_open(wing_bytes_ro path, uint64_t *out_handle, uint64_t *
     fclose(f);
     mf->is_malloc = 1;
 #elif defined(_WIN32)
-    HANDLE hFile =
-        CreateFileA(path_buf, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    wchar_t wpath[1024];
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path_buf, -1, wpath, 1024) <= 0) {
+        free(mf);
+        return -1;
+    }
+    HANDLE hFile = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hFile == INVALID_HANDLE_VALUE) {
         free(mf);
         return -3;
@@ -197,7 +205,7 @@ int32_t wing_mmap_file_open(wing_bytes_ro path, uint64_t *out_handle, uint64_t *
         return 0;
     }
 
-    HANDLE hMap = CreateFileMappingA(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
+    HANDLE hMap = CreateFileMappingW(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
     if (!hMap) {
         CloseHandle(hFile);
         free(mf);
@@ -263,7 +271,15 @@ static int64_t mmap_file_read_locked(const wing_mmap_file_t *mf, uint64_t offset
 
 #if defined(__wasm__) || defined(_WIN32)
     if (to_read > 0 && mf->base) {
+#if defined(_WIN32) && defined(_MSC_VER)
+        __try {
+            memcpy(dst.data, mf->base + offset, (size_t)to_read);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return -1;
+        }
+#else
         memcpy(dst.data, mf->base + offset, (size_t)to_read);
+#endif
     }
     return (int64_t)to_read;
 #else
@@ -316,10 +332,83 @@ static int32_t mmap_file_send_locked(const wing_mmap_file_t *mf, uint64_t offset
     wing_bytes_ro slice = {mf->base + offset, (int64_t)to_send};
     return wing_tcp_send(sock_fd, slice);
 #elif defined(_WIN32)
-    if (!mf->base) return 0;
-    int sent = send((SOCKET)sock_fd, (const char *)(mf->base + offset), (int)to_send, 0);
+    if (!mf->file_handle || mf->file_handle == INVALID_HANDLE_VALUE) return -1;
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof(ov));
+    ov.Offset = (DWORD)(offset & 0xFFFFFFFFULL);
+    ov.OffsetHigh = (DWORD)(offset >> 32);
+    ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (ov.hEvent != NULL) {
+        BOOL ok = TransmitFile((SOCKET)sock_fd, mf->file_handle, to_send, 0, &ov, NULL, 0);
+        if (ok) {
+            CloseHandle(ov.hEvent);
+            return (int32_t)to_send;
+        }
+        int err = WSAGetLastError();
+        if (err == WSA_IO_PENDING || err == ERROR_IO_PENDING) {
+            DWORD sent_bytes = 0;
+            DWORD flags = 0;
+            if (WSAGetOverlappedResult((SOCKET)sock_fd, &ov, &sent_bytes, TRUE, &flags)) {
+                CloseHandle(ov.hEvent);
+                return (int32_t)sent_bytes;
+            }
+            err = WSAGetLastError();
+        }
+        CloseHandle(ov.hEvent);
+        if (err == WSAEWOULDBLOCK) {
+            return -2;
+        }
+        if (err != WSAENOTSOCK && err != WSAEOPNOTSUPP && err != WSAEINVAL) {
+            return -1;
+        }
+    }
+    if (!mf->base) return -1;
+    int sent = -1;
+#if defined(_MSC_VER)
+    __try {
+        sent = send((SOCKET)sock_fd, (const char *)(mf->base + offset), (int)to_send, 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+#else
+    sent = send((SOCKET)sock_fd, (const char *)(mf->base + offset), (int)to_send, 0);
+#endif
     if (sent >= 0) return sent;
     return (WSAGetLastError() == WSAEWOULDBLOCK) ? -2 : -1;
+#elif defined(__linux__)
+    uint32_t total_sent = 0;
+    while (total_sent < to_send) {
+        off_t file_off = (off_t)(offset + total_sent);
+        ssize_t n = sendfile((int)sock_fd, mf->file_fd, &file_off, (size_t)(to_send - total_sent));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return total_sent > 0 ? (int32_t)total_sent : -2;
+            }
+            return total_sent > 0 ? (int32_t)total_sent : -1;
+        }
+        if (n == 0) break;
+        total_sent += (uint32_t)n;
+    }
+    return (int32_t)total_sent;
+#elif defined(__APPLE__)
+    uint32_t total_sent = 0;
+    while (total_sent < to_send) {
+        off_t sbytes = (off_t)(to_send - total_sent);
+        int rc = sendfile(mf->file_fd, (int)sock_fd, (off_t)(offset + total_sent), &sbytes, NULL, 0);
+        if (sbytes > 0) {
+            total_sent += (uint32_t)sbytes;
+        }
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return total_sent > 0 ? (int32_t)total_sent : -2;
+            }
+            return total_sent > 0 ? (int32_t)total_sent : -1;
+        }
+        if (sbytes == 0) break;
+    }
+    return (int32_t)total_sent;
 #else
 #ifdef MSG_NOSIGNAL
     int send_flags = MSG_NOSIGNAL;

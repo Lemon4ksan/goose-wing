@@ -75,6 +75,7 @@ uint64_t wing_uring_slice_addr(wing_uring_bytes_ro buf) { return (uint64_t)(uint
 
 #if defined(__linux__)
 #include <pthread.h>
+#include <sched.h>
 #include <unistd.h>
 #include <signal.h>
 #include <sys/syscall.h>
@@ -140,6 +141,9 @@ uint64_t wing_uring_slice_addr(wing_uring_bytes_ro buf) { return (uint64_t)(uint
 #define IORING_ENTER_EXT_ARG (1U << 3)
 #endif
 
+#ifndef IORING_OP_NOP
+#define IORING_OP_NOP 0
+#endif
 #ifndef IORING_OP_TIMEOUT
 #define IORING_OP_TIMEOUT 11
 #endif
@@ -148,6 +152,12 @@ uint64_t wing_uring_slice_addr(wing_uring_bytes_ro buf) { return (uint64_t)(uint
 #endif
 #ifndef IORING_UNREGISTER_BUFFERS
 #define IORING_UNREGISTER_BUFFERS 1
+#endif
+#ifndef IORING_REGISTER_FILES
+#define IORING_REGISTER_FILES 2
+#endif
+#ifndef IORING_UNREGISTER_FILES
+#define IORING_UNREGISTER_FILES 3
 #endif
 #ifndef IORING_REGISTER_PBUF_RING
 #define IORING_REGISTER_PBUF_RING 22
@@ -794,6 +804,18 @@ int32_t wing_uring_unregister_buffers(int64_t ring_fd) {
     return wing_uring_register(ring_fd, IORING_UNREGISTER_BUFFERS, NULL, 0);
 }
 
+int32_t wing_uring_register_files(int64_t ring_fd, const int32_t *fds, uint32_t count) {
+    if (ring_fd < 0 || fds == NULL || count == 0 || count > 32768U) {
+        return -EINVAL;
+    }
+    return wing_uring_register(ring_fd, IORING_REGISTER_FILES, fds, count);
+}
+
+int32_t wing_uring_unregister_files(int64_t ring_fd) {
+    if (ring_fd < 0) return -EINVAL;
+    return wing_uring_register(ring_fd, IORING_UNREGISTER_FILES, NULL, 0);
+}
+
 int32_t wing_uring_has_fast_poll(int64_t ring_fd) {
     wing_uring_mmap_ctx *ctx = acquire_uring_ctx(ring_fd);
     if (ctx) {
@@ -1027,12 +1049,41 @@ void wing_uring_close(int64_t ring_fd) {
         return;
     }
 
-    // Drain all active callers referencing closing_ctx (including concurrent pbuf alloc/free)
-    // BEFORE claiming remaining PBUF_RING slots, touching SQ/CQ rings, or closing ring_fd.
+    // Drain all active callers referencing closing_ctx (including concurrent pbuf alloc/free).
+    // If a waiter is parked in wait_cqes, cancel and inject a NOP CQE before awaiting refcount==0.
     if (closing_ctx != NULL) {
         (void)__atomic_add_fetch(&g_uring_close_gen, 1, __ATOMIC_ACQ_REL);
-        while (__atomic_load_n(&closing_ctx->refcount, __ATOMIC_ACQUIRE) != 0) {
-            wing_cpu_pause();
+        for (uint32_t wait_try = 0; __atomic_load_n(&closing_ctx->refcount, __ATOMIC_ACQUIRE) != 0; wait_try++) {
+            if (wait_try == 64U && closing_ctx->sqes_ptr != NULL && closing_ctx->sqes_ptr != MAP_FAILED) {
+                uint32_t tail = *closing_ctx->sq_tail;
+                uint32_t head = load_sq_head(closing_ctx);
+                uint32_t ring_entries = *closing_ctx->sq_ring_entries;
+                if ((tail - head) >= ring_entries) {
+                    (void)flush_sq_ring(closing_ctx);
+                    head = load_sq_head(closing_ctx);
+                }
+                if ((tail - head) < ring_entries) {
+                    uint32_t idx = tail & (*closing_ctx->sq_ring_mask);
+                    struct io_uring_sqe *sqe = &closing_ctx->sqes_ptr[idx];
+                    __builtin_memset(sqe, 0, sizeof(*sqe));
+                    sqe->opcode = IORING_OP_ASYNC_CANCEL;
+                    sqe->rw_flags = IORING_ASYNC_CANCEL_ANY | IORING_ASYNC_CANCEL_ALL;
+                    closing_ctx->sq_array[idx] = idx;
+                    tail++;
+                    if ((tail - head) < ring_entries) {
+                        uint32_t nop_idx = tail & (*closing_ctx->sq_ring_mask);
+                        struct io_uring_sqe *nop_sqe = &closing_ctx->sqes_ptr[nop_idx];
+                        __builtin_memset(nop_sqe, 0, sizeof(*nop_sqe));
+                        nop_sqe->opcode = IORING_OP_NOP;
+                        nop_sqe->user_data = WING_URING_INTERNAL_SENTINEL;
+                        closing_ctx->sq_array[nop_idx] = nop_idx;
+                        tail++;
+                    }
+                    __atomic_store_n(closing_ctx->sq_tail, tail, __ATOMIC_RELEASE);
+                    (void)flush_sq_ring(closing_ctx);
+                }
+            }
+            sched_yield();
         }
     }
 
@@ -1092,7 +1143,7 @@ void wing_uring_close(int64_t ring_fd) {
         for (int i = 0; i < WING_URING_MAX_PBUF_RINGS; i++) {
             if ((claimed_pbuf_mask & (1ULL << i)) == 0) continue;
             while (__atomic_load_n(&g_pbuf_rings[i].refcount, __ATOMIC_ACQUIRE) != 0) {
-                wing_cpu_pause();
+                sched_yield();
             }
             if (g_pbuf_rings[i].slab_ptr) munmap(g_pbuf_rings[i].slab_ptr, g_pbuf_rings[i].slab_map_sz);
             if (g_pbuf_rings[i].ring_ptr) munmap(g_pbuf_rings[i].ring_ptr, g_pbuf_rings[i].ring_map_sz);
@@ -1150,6 +1201,16 @@ int32_t wing_uring_register_buffers(int64_t ring_fd, wing_iovecs_ro iovecs) {
     return -ENOSYS;
 }
 int32_t wing_uring_unregister_buffers(int64_t ring_fd) {
+    (void)ring_fd;
+    return -ENOSYS;
+}
+int32_t wing_uring_register_files(int64_t ring_fd, const int32_t *fds, uint32_t count) {
+    (void)ring_fd;
+    (void)fds;
+    (void)count;
+    return -ENOSYS;
+}
+int32_t wing_uring_unregister_files(int64_t ring_fd) {
     (void)ring_fd;
     return -ENOSYS;
 }

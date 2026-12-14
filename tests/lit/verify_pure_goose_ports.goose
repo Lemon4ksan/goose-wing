@@ -246,10 +246,10 @@ fn test_wave3_pure_goose_aead() {
 }
 
 fn test_wave4_driver_loopback_ports() {
-    let mp = net_internal::dpdk_create_mempool(64, 2048);
+    let mp = net_internal::dpdk_create_mempool(64, 2048, true);
     assert(mp.is_created && mp.pool_handle != 0);
     var dev = net_internal::new_dpdk_device(0);
-    let port_cfg = net_internal::DpdkPortConfig { port_id: 0, .. };
+    let port_cfg = net_internal::DpdkPortConfig { port_id: 0, allow_loopback: true, .. };
     assert(net_internal::dpdk_init_port(dev, port_cfg) == 0);
     assert(net_internal::dpdk_start_port(dev) == 0);
 
