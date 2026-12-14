@@ -1349,6 +1349,46 @@ fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
     };
 }
 
+fn test_alert_500_tls_reactor_ignores_decrypted_proxy_protocol(t: lit::T&) {
+    t.run("Alert #500: TLS reactor slot never parses decrypted payload as PROXY protocol") { sub =>
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        srv.accept_proxy_protocol = true;
+        var cidr: u8[..64] = [];
+        cidr.append("10.0.0.0/8");
+        sub.assert_true(srv.proxy_protocol_trusted_cidrs.try_push(cidr), "trusted CIDR pushed");
+
+        var table = server::SoAConnTable { .. };
+        var leftover_pool = slice_pool<u8> {};
+        var slot_pool = server_internal::ReactorSlotPool { .. };
+        var cork_wire:    u8[>..] = [];
+        var total_served: i64     = 0;
+        var noop = wire::NoOpStage {};
+        var chunk = server_internal::ReactorIngressBuf { .. };
+        server_internal::ensure_reactor_ingress_buf(chunk);
+
+        let lis, cli, fd = open_loopback_pair();
+        sub.assert_true(lis > 0 && cli > 0 && fd > 0, "loopback pair open");
+        defer { net::tcp_close(fd); net::tcp_close(cli); net::tcp_close(lis); }
+        sub.assert_true(server::soa_table_ensure_slot(table, 0), "slot 0 ensured");
+        table.fds[0] = fd;
+        table.generations[0] = 1;
+        table.has_tls[0] = true;
+        table.soa_table_set_peer_ip(0, "10.0.0.5");
+
+        let spoof = "PROXY TCP4 203.0.113.9 10.0.0.1 12345 443\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n";
+        chunk.bytes[..spoof.len].copy_from(spoof);
+        chunk.len = spoof.len;
+        server_internal::reactor_process_slot_plaintext(
+            srv, -1, table, leftover_pool, 0, fd, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+        );
+        sub.assert_eq(table.peer_ips[0][..], "10.0.0.5", "TLS decrypted payload cannot spoof peer_ips");
+        sub.assert_false(
+            server_internal::is_slot_proxy_verified(table, 0, fd),
+            "TLS slot does not mark proxy_verified from app bytes",
+        );
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("Server Security Scan Regressions (#380-#390)", lit::Verbosity.Verbose);
 
@@ -1382,6 +1422,11 @@ fn main() {
         runner,
         "PR #35 Security: Staged TLS HS deferred close & leftover sync",
         test_staged_tls_hs_deferred_close_and_leftover_sync,
+    );
+    lit::run_case(
+        runner,
+        "Alert #500: TLS reactor ignores decrypted PROXY protocol spoof",
+        test_alert_500_tls_reactor_ignores_decrypted_proxy_protocol,
     );
 
     let ok = lit::finish(runner);

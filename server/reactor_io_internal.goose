@@ -652,7 +652,8 @@ fn reactor_process_slot_plaintext<Stage>(
         return;
     }
     let now_ms = (now_ns / 1000000) as i64;
-    if server.accept_proxy_protocol {
+    let is_tls_slot = slot < table.has_tls.len && table.has_tls[slot];
+    if server.accept_proxy_protocol && !is_tls_slot {
         guard reactor_ensure_slot_proxy_verified(
             server, epfd, table, leftover_pool, slot, conn, slot_pool, now_ms, chunk, cork_wire, total_served,
         ) else {

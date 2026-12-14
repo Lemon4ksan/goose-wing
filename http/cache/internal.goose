@@ -452,10 +452,12 @@ fn canonicalize_cache_key_for_request(
         return true;
     }
     let key = out[..];
-    let is_origin_form = key.len > 0 && key[0] == '/' && !(key.len >= 2 && key[1] == '/');
-    if !is_origin_form {
+    if has_url_scheme_prefix(key) {
         committed = true;
         return true;
+    }
+    guard key.len > 0 && key[0] == '/' && !(key.len >= 2 && key[1] == '/') else {
+        return false;
     }
     var cursor: i64 = 0;
     let first_host, has_host = http::next_header_value(req.headers, "", "host", cursor);

@@ -746,11 +746,7 @@ fn decode_dict_compressed_body<B>(
     };
     guard ok_hdr else { return false; }
     var dict_entry = http::DictionaryEntry { .. };
-    let lookup_now_sec = if session.virtual_clock_us != 0 {
-        div_euclid(client::effective_clock_us(session), 1000000)
-    } else {
-        -1
-    };
+    let lookup_now_sec = div_euclid(client::effective_clock_us(session), 1000000);
     guard http::dictionary_lookup_by_hash(session.dict_cache, dict_hash, dict_entry, origin, lookup_now_sec) else {
         return false;
     }

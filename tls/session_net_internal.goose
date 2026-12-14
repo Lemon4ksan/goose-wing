@@ -177,16 +177,19 @@ enum AlertSendAction {
 }
 
 fn prepare_encrypted_fatal_alert_locked(
-    slot_idx: u16,
-    alert:    tls::Alert,
-    rec_buf:  u8[:],
+    slot_idx:     u16,
+    alert:        tls::Alert,
+    rec_buf:      u8[:],
+    expected_gen: u64 = 0,
 ) -> i64, AlertSendAction {
     native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
-    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len else { return 0, AlertSendAction.None; }
+    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len &&
+        slot_matches_gen_locked(idx, expected_gen) else {
+        return 0, AlertSendAction.None;
+    }
     let slot .= tls::g_tls_cipher_slots[idx];
-    guard slot.in_use else { return 0, AlertSendAction.None; }
     if slot.ktls_tx_active {
         slot.peer_closed = true;
         return 0, AlertSendAction.SendKtls;
@@ -217,10 +220,15 @@ fn prepare_encrypted_fatal_alert_locked(
 }
 
 // Seals and sends an RFC 8446 Section 6.2 encrypted fatal alert on an active TLS 1.3 cipher slot.
-fn send_encrypted_fatal_alert(fd: i64, slot_idx: u16, alert: tls::Alert) {
+fn send_encrypted_fatal_alert(
+    fd:           i64,
+    slot_idx:     u16,
+    alert:        tls::Alert,
+    expected_gen: u64 = 0,
+) {
     guard fd > 0 else { return; }
     var rec_buf: u8[64] = [0; 64];
-    let sealed_len, action = prepare_encrypted_fatal_alert_locked(slot_idx, alert, rec_buf[..]);
+    let sealed_len, action = prepare_encrypted_fatal_alert_locked(slot_idx, alert, rec_buf[..], expected_gen);
     if action == AlertSendAction.SendKtls {
         let alert_data: u8[2] = [2, tls::alert_to_u8(alert)];
         let _ = net_internal::smartnic_send_record(fd, alert_data[..], rfc::TLS_CONTENT_ALERT);
@@ -348,7 +356,7 @@ recursive fn send_encrypted_record(
         return send_encrypted_record_raw(fd, slot_idx, inner_type, payload, prep.gen);
     }
     if prep.needs_ku {
-        guard tls::send_key_update(fd, slot_idx, rfc::KEY_UPDATE_NOT_REQUESTED) else {
+        guard tls::send_key_update(fd, slot_idx, rfc::KEY_UPDATE_NOT_REQUESTED, prep.gen) else {
             return false;
         }
     }
@@ -395,12 +403,17 @@ fn process_received_nst(idx: i64, msg_body: const u8[:]) -> bool {
     return process_received_nst_locked(idx, msg_body);
 }
 
-fn dispatch_post_handshake_record(slot_idx: u16, hs_bytes: const u8[:]) -> tls::Alert {
+fn dispatch_post_handshake_record(
+    slot_idx:     u16,
+    hs_bytes:     const u8[:],
+    expected_gen: u64 = 0,
+) -> tls::Alert {
     guard hs_bytes.len >= 4 else { return tls::Alert.DecodeError; }
     native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
-    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len && tls::g_tls_cipher_slots[idx].in_use else {
+    guard idx >= 0 && idx < tls::g_tls_cipher_slots.len &&
+        slot_matches_gen_locked(idx, expected_gen) else {
         return tls::Alert.InternalError;
     }
     let slot .= tls::g_tls_cipher_slots[idx];
@@ -545,7 +558,7 @@ fn fetch_and_unseal_rx_record(
 
     let ct, _, payload_len_u16, alert, ok_p = tls::parse_record_header(hdr_buf[..]);
     guard ok_p else {
-        send_encrypted_fatal_alert(fd, slot_idx, alert);
+        send_encrypted_fatal_alert(fd, slot_idx, alert, expected_gen);
         return -1;
     }
     var ct_payload: u8[16640] = [0; 16640];
@@ -554,13 +567,13 @@ fn fetch_and_unseal_rx_record(
         payload_len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN &&
         payload_len <= ct_payload.len &&
         payload_len <= plain_dec.len else {
-        send_encrypted_fatal_alert(fd, slot_idx, tls::Alert.RecordOverflow);
+        send_encrypted_fatal_alert(fd, slot_idx, tls::Alert.RecordOverflow, expected_gen);
         return -1;
     }
 
     guard tls_read_exact(fd, ct_payload[..payload_len], timeout_ms) else { return -1; }
     guard ct == rfc::TLS_CONTENT_APPLICATION_DATA else {
-        send_encrypted_fatal_alert(fd, slot_idx, tls::Alert.UnexpectedMessage);
+        send_encrypted_fatal_alert(fd, slot_idx, tls::Alert.UnexpectedMessage, expected_gen);
         return -1;
     }
 
@@ -576,7 +589,7 @@ fn fetch_and_unseal_rx_record(
     );
     guard dec_len >= 0 else {
         if alert_dec != tls::Alert.InternalError {
-            send_encrypted_fatal_alert(fd, slot_idx, alert_dec);
+            send_encrypted_fatal_alert(fd, slot_idx, alert_dec, expected_gen);
         }
         return -1;
     }
@@ -636,7 +649,7 @@ fn tls_handle_rx_alert_record(
     if action == RxAlertAction.CloseClean { return 0; }
     if action == RxAlertAction.Continue { return 1; }
     if action == RxAlertAction.FatalSend {
-        send_encrypted_fatal_alert(fd, slot_idx, send_alert);
+        send_encrypted_fatal_alert(fd, slot_idx, send_alert, expected_gen);
     }
     return -1;
 }
@@ -705,11 +718,11 @@ fn handle_rx_control_step(
         let alert_rc = tls_handle_rx_alert_record(fd, slot_idx, plain, expected_gen);
         return alert_rc, alert_rc == 1;
     } else if inner_type == rfc::TLS_CONTENT_HANDSHAKE {
-        alert = dispatch_post_handshake_record(slot_idx, plain);
+        alert = dispatch_post_handshake_record(slot_idx, plain, expected_gen);
         if alert == tls::Alert.CloseNotify { return 0, true; }
     }
     mark_slot_peer_closed_locked(idx, expected_gen);
-    send_encrypted_fatal_alert(fd, slot_idx, alert);
+    send_encrypted_fatal_alert(fd, slot_idx, alert, expected_gen);
     return -1, false;
 }
 
@@ -741,6 +754,6 @@ fn tls_recv_app_record(fd: i64, slot_idx: u16, idx: i64, dst: u8[:], timeout_ms:
         if !cont { return ctrl_rc; }
     }
     mark_slot_peer_closed_locked(idx, expected_gen);
-    send_encrypted_fatal_alert(fd, slot_idx, tls::Alert.UnexpectedMessage);
+    send_encrypted_fatal_alert(fd, slot_idx, tls::Alert.UnexpectedMessage, expected_gen);
     return -1;
 }

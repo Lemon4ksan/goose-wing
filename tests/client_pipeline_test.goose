@@ -1773,6 +1773,7 @@ fn test_goose2rfc_client_audit_regressions(t: lit::T&) {
 
     t.run("CLIENT1_C08: process_dictionary_response enforces same-origin dictionary isolation (RFC 9842 Section 6)") { sub =>
         var cli = client::new_client();
+        cli.virtual_clock_us = 2000 * 1000000;
         let dict_bytes = "shared-dictionary-seed-content-1234567890";
         http::dictionary_cache_insert(
             cli.dict_cache,
@@ -2572,6 +2573,45 @@ fn test_security_alerts_340_341_cache_cors_corp(t: lit::T&) {
     };
 }
 
+fn test_dcz_expired_dict_rejected_with_live_clock(t: lit::T&) {
+    t.run("PR #35 Security: Expired compression dictionary rejected when virtual_clock_us == 0") { sub =>
+        var cli = client::new_client();
+        sub.assert_eq(cli.virtual_clock_us, 0, "live client session defaults to virtual_clock_us == 0");
+        let dict_bytes = "expired-dictionary-seed-content-1234567890";
+        sub.assert_true(
+            http::dictionary_cache_insert(
+                cli.dict_cache,
+                "https://origin-exp.example.com",
+                "/api/*",
+                "dict-exp",
+                dict_bytes,
+                1,
+                1,
+            ),
+            "inserted expired dictionary at epoch t=1 ttl=1",
+        );
+        let dict_hash = cli.dict_cache.entries[0].sha256_hash;
+        var dcz_wire: u8[..256] = [];
+        sub.assert_true(
+            http::encode_dcz_response(dcz_wire, dict_hash, "expired-secret", dict_bytes),
+            "built dcz payload",
+        );
+        var decoded: u8[..256] = "prefix:";
+        sub.assert_false(
+            client_internal::process_dictionary_response(
+                cli,
+                "https://origin-exp.example.com",
+                "",
+                "dcz",
+                dcz_wire[..],
+                decoded,
+            ),
+            "expired dictionary must be rejected even when virtual_clock_us == 0",
+        );
+        sub.assert_bytes_eq(decoded[..], "prefix:", "decoded buffer untouched on expired dict");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("HTTP Client, Interceptors, and Pipeline Verification Suite", lit::Verbosity.Verbose);
 
@@ -2611,6 +2651,7 @@ fn main() {
     lit::run_case(runner, "34. Client OverflowArena (>8 KB Headers) & do_with_arena", test_client_overflow_arena_headers);
     lit::run_case(runner, "35. Security Alerts #31-#33 & OverflowArena Stage Regressions", test_security_alerts_31_33_regressions);
     lit::run_case(runner, "36. Security Alerts #340-#341 Cache Hit CORS/CORP Enforcement", test_security_alerts_340_341_cache_cors_corp);
+    lit::run_case(runner, "37. Live Clock Compression Dictionary TTL Enforcement", test_dcz_expired_dict_rejected_with_live_clock);
 
     let ok = lit::finish(runner);
     assert(ok);

@@ -318,13 +318,16 @@ struct KeyUpdateSnapshot {
     tx_traffic_secret: u8[48] = [0; 48],
 }
 
-fn snapshot_key_update_locked(idx: i64) -> KeyUpdateSnapshot {
+fn snapshot_key_update_locked(idx: i64, expected_gen: u64 = 0) -> KeyUpdateSnapshot {
     var snap = KeyUpdateSnapshot { .. };
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    guard idx >= 0 && idx < g_tls_cipher_slots.len else { return snap; }
+    guard idx >= 0 && idx < g_tls_cipher_slots.len &&
+        tls_internal::slot_matches_gen_locked(idx, expected_gen) else {
+        return snap;
+    }
     let slot .= g_tls_cipher_slots[idx];
-    guard slot.in_use && !slot.ktls_tx_active && !slot.peer_closed else { return snap; }
+    guard !slot.ktls_tx_active && !slot.peer_closed else { return snap; }
     snap.gen = tls_internal::cipher_slot_ensure_gen_locked(idx);
     snap.hash_id = slot.hash_id;
     snap.hash_len = slot.hash_len;
@@ -364,9 +367,14 @@ fn install_updated_tx_keys_locked(
 }
 
 // Sends a post-handshake KeyUpdate message and rotates transmitter traffic keys (RFC 8446 §4.6.3).
-recursive fn send_key_update(fd: i64, slot_idx: u16, request_update: u8) -> bool {
+recursive fn send_key_update(
+    fd:             i64,
+    slot_idx:       u16,
+    request_update: u8,
+    expected_gen:   u64 = 0,
+) -> bool {
     let idx = slot_idx as i64;
-    var snap = snapshot_key_update_locked(idx);
+    var snap = snapshot_key_update_locked(idx, expected_gen);
     defer core::secure_zeroize_48(snap.tx_traffic_secret);
     guard snap.ok else { return false; }
 

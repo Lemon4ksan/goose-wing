@@ -143,7 +143,10 @@ fn bind_query<T>(
     var saved = copy(out);
     var committed = false;
     defer zeroize_struct_secrets(saved);
-    defer if !committed { out = copy(saved); };
+    defer if !committed {
+        zeroize_struct_secrets(out);
+        out = copy(saved);
+    };
     let no_frag, _, _ = raw_url_or_query.partition_byte('#');
     let head, q_tail, has_q = no_frag.split_once_byte('?');
     let raw_q = if has_q { q_tail } else { head };
@@ -171,7 +174,10 @@ fn bind_headers<T>(
     var saved = copy(out);
     var committed = false;
     defer zeroize_struct_secrets(saved);
-    defer if !committed { out = copy(saved); };
+    defer if !committed {
+        zeroize_struct_secrets(out);
+        out = copy(saved);
+    };
     var all_ok = true;
     const for <Name, Acc> in fields<T> {
         if !(vp.abort_early && !all_ok) {
@@ -201,7 +207,10 @@ fn bind_params<T>(
     var saved = copy(out);
     var committed = false;
     defer zeroize_struct_secrets(saved);
-    defer if !committed { out = copy(saved); };
+    defer if !committed {
+        zeroize_struct_secrets(out);
+        out = copy(saved);
+    };
     var all_ok = true;
     let limit = min(params.len, params.spans.len);
     const for <Name, Acc> in fields<T> {
@@ -239,7 +248,10 @@ fn bind_cookies<T>(
     var saved = copy(out);
     var committed = false;
     defer zeroize_struct_secrets(saved);
-    defer if !committed { out = copy(saved); };
+    defer if !committed {
+        zeroize_struct_secrets(out);
+        out = copy(saved);
+    };
     var all_ok = true;
     const for <Name, Acc> in fields<T> {
         if !(vp.abort_early && !all_ok) {

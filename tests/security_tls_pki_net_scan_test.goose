@@ -460,6 +460,74 @@ fn test_cipher_slot_handle_generation_guard(t: lit::T&) {
     };
 }
 
+fn test_stale_gen_blocks_control_alert_and_key_update(t: lit::T&) {
+    t.run("PR #35 Security: stale generation rejected in control, fatal alert, and key update") { sub =>
+        let vslot, fd_c, fd_s, slot_c, slot_s = setup_tls_pipe_pair();
+        defer net::free_virtual_pipe_slot(vslot);
+        defer tls::free_cipher_slot(slot_s);
+
+        let stale_gen = tls::cipher_slot_generation(slot_c);
+        sub.assert_true(stale_gen != 0, "captured active slot generation");
+        let orig_c_idx = slot_c as i64;
+        tls::free_cipher_slot(slot_c);
+
+        // Allocate slots until slot_c's index is reused with a fresh generation.
+        var temp_slots:  u16[>..] = [];
+        var reused_slot: u16      = 0xFFFF;
+        for _ in 64 {
+            let s = tls::alloc_cipher_slot();
+            if s == slot_c {
+                reused_slot = s;
+                break;
+            }
+            temp_slots.push(s);
+        }
+        for s in temp_slots {
+            tls::free_cipher_slot(s);
+        }
+        sub.assert_eq(reused_slot, slot_c, "reallocated same slot index");
+        defer tls::free_cipher_slot(reused_slot);
+
+        let new_gen = tls::cipher_slot_generation(reused_slot);
+        sub.assert_true(new_gen != 0 && new_gen != stale_gen, "reallocated slot has distinct generation");
+        let key16: u8[16] = [0x55; 16];
+        let iv12:  u8[12] = [0xAA; 12];
+        tls_internal::init_cipher_slot_for_test(
+            reused_slot, rfc::TLS_CIPHER_AES_128_GCM_SHA256, key16[..], iv12, key16[..], iv12,
+        );
+        let new_rx_key = tls::g_tls_cipher_slots[orig_c_idx].rx_key;
+        let new_tx_key = tls::g_tls_cipher_slots[orig_c_idx].tx_key;
+
+        let ku_hs: u8[5] = [rfc::TLS_HS_KEY_UPDATE, 0x00, 0x00, 0x01, rfc::KEY_UPDATE_REQUESTED];
+        let dis_alert = tls_internal::dispatch_post_handshake_record(reused_slot, ku_hs[..], stale_gen);
+        sub.assert_eq(dis_alert, tls::Alert.InternalError, "stale gen rejected in dispatch_post_handshake_record");
+        sub.assert_true(
+            core::ct_eq_bytes(tls::g_tls_cipher_slots[orig_c_idx].rx_key[..], new_rx_key[..]),
+            "stale post-handshake dispatch must not ratchet new session rx_key",
+        );
+
+        var rec_buf: u8[64] = [0; 64];
+        let slen, act = tls_internal::prepare_encrypted_fatal_alert_locked(
+            reused_slot, tls::Alert.UnexpectedMessage, rec_buf[..], stale_gen,
+        );
+        sub.assert_eq(slen, 0, "stale gen fatal alert seals 0 bytes");
+        sub.assert_eq(act, tls_internal::AlertSendAction.None, "stale gen fatal alert action is None");
+        sub.assert_false(tls::g_tls_cipher_slots[orig_c_idx].peer_closed, "new session not closed by stale alert");
+        sub.assert_eq(tls::g_tls_cipher_slots[orig_c_idx].tx_seq, 0, "new session tx_seq untouched by stale alert");
+
+        sub.assert_false(
+            tls::send_key_update(fd_c, reused_slot, rfc::KEY_UPDATE_NOT_REQUESTED, stale_gen),
+            "stale gen rejected in send_key_update",
+        );
+        var wire_probe: u8[32] = [0; 32];
+        sub.assert_eq(net::fd_recv(fd_s, wire_probe[..]), -2, "stale key update emits 0 wire bytes");
+        sub.assert_true(
+            core::ct_eq_bytes(tls::g_tls_cipher_slots[orig_c_idx].tx_key[..], new_tx_key[..]),
+            "stale send_key_update must not rotate new session tx_key",
+        );
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("TLS PKI SessionNet Security Alerts Suite", lit::Verbosity.Verbose);
 
@@ -468,6 +536,11 @@ fn main() {
     lit::run_case(runner, "Alert #408: fatal close_notify [0x02, 0x00] error handling", test_alert_408_fatal_close_notify);
     lit::run_case(runner, "Alert #402: rx_plain_buf capacity & error propagation", test_alert_402_rx_overflow_error_propagation);
     lit::run_case(runner, "CipherSlotHandle: generation guard against stale reuse", test_cipher_slot_handle_generation_guard);
+    lit::run_case(
+        runner,
+        "PR #35 Security: stale generation blocked in control, alert, and KeyUpdate",
+        test_stale_gen_blocks_control_alert_and_key_update,
+    );
 
     let ok = lit::finish(runner);
     assert(ok);

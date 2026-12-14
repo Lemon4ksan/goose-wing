@@ -422,7 +422,10 @@ fn decode_json_body<T>(req: const Request&, out: T&) -> Error {
     var saved = copy(out);
     var committed = false;
     defer zeroize_struct_secrets(saved);
-    defer if !committed { out = copy(saved); };
+    defer if !committed {
+        zeroize_struct_secrets(out);
+        out = copy(saved);
+    };
     guard req.body.len > 0 else {
         return make_error(rfc::STATUS_BAD_REQUEST, "json_decode", "empty request body");
     }

@@ -46,6 +46,20 @@ struct ScanJsonDto {
     type_work: u8[..32] = [],
 }
 
+struct ScanBindSecretDto {
+    token: core::Secret<u8[..32]> = core::Secret<u8[..32]> { .. },
+    port:  u16                    = 0,
+}
+
+struct ScanQuerySecretDto {
+    token: core::Opt<core::Secret<u8[..32]>> = core::Opt<core::Secret<u8[..32]>> { .. },
+    port:  u16                               = 0,
+}
+
+fn wing_http::json_decode(dst: ScanBindSecretDto&, r: json::Reader&) {
+    http::decode_json_struct(dst, r);
+}
+
 fn wing_http::json_decode(dst: ScanJsonDto&, r: json::Reader&) {
     http::decode_json_struct(dst, r);
 }
@@ -1054,6 +1068,83 @@ fn test_alert_489_shared_cache_host_canonicalization(t: lit::T&) {
         );
         sub.assert_bytes_eq(key_p80[..], "http://api.example/config", "default port 80 stripped");
         sub.assert_bytes_eq(key_p80[..], key_plain[..], "Host:80 and Host share canonical cache key");
+
+        var req_scheme_rel = http::new_request("GET", "//shared/profile");
+        http::set_header(req_scheme_rel, "Host", "api.example");
+        sub.assert_false(
+            http_internal::canonicalize_cache_key_for_request(shared_opts, req_scheme_rel, key_out),
+            "Alert #499: shared cache rejects scheme-relative // target even with Host",
+        );
+        sub.assert_eq(key_out.len, 0, "key_out cleared on // target");
+
+        var req_noslash = http::new_request("GET", "relative/profile");
+        http::set_header(req_noslash, "Host", "api.example");
+        sub.assert_false(
+            http_internal::canonicalize_cache_key_for_request(shared_opts, req_noslash, key_out),
+            "Alert #499: shared cache rejects non-slash relative target",
+        );
+        sub.assert_eq(key_out.len, 0, "key_out cleared on non-slash relative target");
+
+        var req_abs = http::new_request("GET", "http://api.example/profile");
+        sub.assert_true(
+            http_internal::canonicalize_cache_key_for_request(shared_opts, req_abs, key_out),
+            "validated absolute-form URL accepted in shared cache",
+        );
+        sub.assert_bytes_eq(key_out[..], "http://api.example/profile", "absolute-form canonicalized");
+    };
+}
+
+fn test_secret_rollback_on_bind_failure(t: lit::T&) {
+    t.run("HTTP binders and decode_json_body zeroize Secret fields on error rollback") { sub =>
+        var dto_q = ScanQuerySecretDto { port: 443, .. };
+        var vp_q = http::ValidationProblem { .. };
+        sub.assert_false(
+            http::bind_query("token=sec-q-val&port=badport", dto_q, vp_q),
+            "bind_query fails on invalid port after Secret field",
+        );
+        sub.assert_false(dto_q.token.present, "bind_query restores token.present=false");
+        sub.assert_eq(dto_q.token.value.val.len, 0, "bind_query rolls back Secret field");
+        sub.assert_eq(dto_q.port, 443 as u16, "bind_query restores prior port");
+
+        var hdrs = http::HeaderMap { .. };
+        http::set_header(hdrs, "Token", "sec-h-val");
+        http::set_header(hdrs, "Port", "notnum");
+        var dto_h = ScanBindSecretDto { port: 80, .. };
+        var vp_h = http::ValidationProblem { .. };
+        sub.assert_false(http::bind_headers(hdrs, dto_h, vp_h), "bind_headers fails on invalid port");
+        sub.assert_eq(dto_h.token.val.len, 0, "bind_headers rolls back Secret field");
+        sub.assert_eq(dto_h.port, 80 as u16, "bind_headers restores prior port");
+
+        let p_path = "/sec-p-val/badport";
+        var p_params = http::ZeroAllocParams { len: 2, .. };
+        let _ = p_params.spans[0].name.try_set("token");
+        p_params.spans[0].val_start = 1;
+        p_params.spans[0].val_end = 10;
+        let _ = p_params.spans[1].name.try_set("port");
+        p_params.spans[1].val_start = 11;
+        p_params.spans[1].val_end = 18;
+        var dto_p = ScanBindSecretDto { port: 8080, .. };
+        var vp_p = http::ValidationProblem { .. };
+        sub.assert_false(http::bind_params(p_params, p_path, dto_p, vp_p), "bind_params fails on invalid port");
+        sub.assert_eq(dto_p.token.val.len, 0, "bind_params rolls back Secret field");
+        sub.assert_eq(dto_p.port, 8080 as u16, "bind_params restores prior port");
+
+        var dto_c = ScanBindSecretDto { port: 8443, .. };
+        var vp_c = http::ValidationProblem { .. };
+        sub.assert_false(
+            http::bind_cookies("token=sec-c-val; port=bad", dto_c, vp_c),
+            "bind_cookies fails on invalid port",
+        );
+        sub.assert_eq(dto_c.token.val.len, 0, "bind_cookies rolls back Secret field");
+        sub.assert_eq(dto_c.port, 8443 as u16, "bind_cookies restores prior port");
+
+        var req_j = http::new_request("POST", "/json");
+        req_j.body.append("{\"token\":\"sec-j-val\",\"port\":");
+        var dto_j = ScanBindSecretDto { port: 9000, .. };
+        let err_j = http::decode_json_body(req_j, dto_j);
+        sub.assert_false(http::ok(err_j), "decode_json_body fails on truncated JSON");
+        sub.assert_eq(dto_j.token.val.len, 0, "decode_json_body rolls back Secret field");
+        sub.assert_eq(dto_j.port, 9000 as u16, "decode_json_body restores prior port");
     };
 }
 
@@ -1087,8 +1178,13 @@ fn main() {
     lit::run_case(runner, "Alert #451: Forwarded leading-zero IPv4 & IPv6", test_alert_451_forwarded_ipv4_leading_zero_and_ipv6);
     lit::run_case(
         runner,
-        "Alert #489: Shared cache Host validation & canonicalization",
+        "Alert #489/#499: Shared cache Host validation & // rejection",
         test_alert_489_shared_cache_host_canonicalization,
+    );
+    lit::run_case(
+        runner,
+        "PR #35 Security: HTTP binder & decode_json_body Secret rollback",
+        test_secret_rollback_on_bind_failure,
     );
     let ok = lit::finish(runner);
     assert(ok);
