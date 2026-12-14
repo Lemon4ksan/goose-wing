@@ -25,6 +25,7 @@ fn test_bhttp_request_roundtrip(t: lit::T&) {
         var req = http::BhttpRequest { .. };
         req.method.clear();
         req.method.append("GET");
+        let _ = req.authority.try_set("example.com");
         req.target.clear();
         req.target.append("/index.html");
         let ok_h = req.headers.append_header("accept", "*/*");
@@ -267,6 +268,7 @@ fn test_ohttp_request_roundtrip(t: lit::T&) {
         cfg.public_key_len = 32;
 
         var inner = http::BhttpRequest { .. };
+        let _ = inner.authority.try_set("example.com");
         inner.target.clear();
         inner.target.append("/ohttp");
         var inner_buf: u8[..8192] = [];
@@ -326,6 +328,7 @@ fn test_ohttp_response_roundtrip(t: lit::T&) {
         cfg.public_key_len = 32;
 
         var inner = http::BhttpRequest { .. };
+        let _ = inner.authority.try_set("example.com");
         inner.target.append("/");
         var inner_buf: u8[..8192] = [];
         let inner_len = http::bhttp_encode_request(inner, inner_buf);
@@ -769,6 +772,7 @@ fn test_f032_f037_ohttp_nvs_mime_problem_sfv_signatures(t: lit::T&) {
 
         var b_req = http::BhttpRequest { .. };
         let _ = b_req.method.try_set("POST");
+        let _ = b_req.authority.try_set("example.com");
         let _ = b_req.target.try_set("/oblivious-query");
         let _ = b_req.body.try_set("secret-payload");
         b_req.body_len = b_req.body.len as i32;

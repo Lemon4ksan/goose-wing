@@ -635,6 +635,8 @@ def _run_sclient_edge_cell(
         "-connect",
         f"127.0.0.1:{port}",
         "-tls1_3",
+        "-alpn",
+        "h2",
         "-servername",
         sni,
         "-verify_hostname",

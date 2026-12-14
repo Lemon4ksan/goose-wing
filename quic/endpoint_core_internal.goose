@@ -750,7 +750,7 @@ fn ep_replenish_peer_stream_credit(
     }
 }
 
-fn ep_find_active_stream_slot(
+inline fn ep_find_active_stream_slot(
     arena:     const QuicEpStreamArena&,
     c_idx:     i64,
     conn_id:   u64,
@@ -783,8 +783,12 @@ fn ep_can_reclaim_stream_slot(
     c_idx:   i64,
     conn_id: u64,
     qstream: const quic::QuicStream&,
+    tbl:     const quic::QuicStreamTable&,
 ) -> i64, bool {
     guard quic::is_terminal(qstream, role) else { return -1, false; }
+    guard can_record_evicted_closed_stream(tbl, qstream.stream_id) else {
+        return -1, false;
+    }
     guard !ep_has_active_stream_tx_or_reset(chunks, qstream.stream_id) else { return -1, false; }
     let s_slot = ep_find_active_stream_slot(arena, c_idx, conn_id, qstream.stream_id);
     guard s_slot >= 0 && s_slot < arena.slots.len else { return -1, true; }
@@ -1243,6 +1247,8 @@ fn ep_seal_and_track_packet(
         if p_idx >= 0 && p_idx < conn.mp.paths.len {
             quic::mp_record_path_tx_packet(conn.mp.paths[p_idx], hdr.packet_number, pkt_sz, ack_eliciting, now_us);
         }
+        conn.bytes_sent = core::add_sat_u64(conn.bytes_sent, pkt_sz);
+        conn.packets_tx = core::add_sat_u64(conn.packets_tx, 1);
         return true;
     }
     if conn.mp.negotiated && space_id == quic::PnSpaceId.ApplicationData {
@@ -1573,14 +1579,24 @@ fn ep_emit_and_commit_stream_frame(
         return false;
     }
     let qstream .= conn.stream_table.streams[st_idx];
+    let prev_bytes_sent = qstream.bytes_sent;
+    let prev_total_sent = conn.flow_ctrl.bytes_sent_total;
+    let prev_blocked = conn.flow_ctrl.is_data_blocked;
+    if send_len > 0 {
+        guard quic::record_send(conn.flow_ctrl, qstream, tx.tx_next_offset, send_len) else {
+            plain.resize(mark);
+            ep_untrack_stream_data_chunk(chunks, pn, rx.stream_id, tx.tx_next_offset);
+            return false;
+        }
+    }
     let _, ok_send = quic::on_send_data(qstream, tx.tx_next_offset, send_len, send_fin);
     guard ok_send else {
+        qstream.bytes_sent = prev_bytes_sent;
+        conn.flow_ctrl.bytes_sent_total = prev_total_sent;
+        conn.flow_ctrl.is_data_blocked = prev_blocked;
         plain.resize(mark);
         ep_untrack_stream_data_chunk(chunks, pn, rx.stream_id, tx.tx_next_offset);
         return false;
-    }
-    if send_len > 0 {
-        let _ = quic::record_send(conn.flow_ctrl, qstream, tx.tx_next_offset, send_len);
     }
     tx.tx_next_offset = core::add_sat_u64(tx.tx_next_offset, send_len);
     if send_fin { tx.tx_fin_sent = true; }

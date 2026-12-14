@@ -239,6 +239,15 @@ inline fn is_supported_ech_cipher(cs: const tls::EchCipherSuite&) -> bool {
     return cs.aead_id == rfc::HPKE_AEAD_AES_128_GCM || cs.aead_id == rfc::HPKE_AEAD_CHACHA20_POLY1305;
 }
 
+inline fn ech_config_allows_cipher(config: const tls::EchConfig&, cs: const tls::EchCipherSuite&) -> bool {
+    for &cand in config.cipher_suites {
+        if cand.kdf_id == cs.kdf_id && cand.aead_id == cs.aead_id {
+            return true;
+        }
+    }
+    return false;
+}
+
 inline fn calc_ech_padding_len(max_name_len: u8, real_sni_len: i64) -> i64 {
     if real_sni_len == 0 {
         return core::add_sat_i64(max_name_len, 9);
@@ -259,6 +268,7 @@ fn append_ech_inner_sni_and_alpn<B>(ext_buf: B&, inner_sni: const u8[:], inner_a
     }
     if inner_alpn.len > 0 {
         var wire_list: u8[..256] = [];
+        defer core::secure_zeroize_slice(wire_list[..]);
         var tok = core::make_byte_tokenizer(inner_alpn, ',');
         loop {
             let raw_proto, has_tok = core::token_next(tok);
@@ -438,9 +448,11 @@ fn build_encoded_client_hello_inner<B>(
     max_name_len:    u8,
 ) -> bool {
     var ext_buf: u8[..768] = [];
+    defer core::secure_zeroize_slice(ext_buf[..]);
     guard append_ech_inner_sni_and_alpn(ext_buf, inner_sni, inner_alpn) else { return false; }
 
     // supported_versions (0x002B): strictly TLS 1.3 (0x0304) in ClientHelloInner (RFC 9849 §5.1)
+    guard ext_buf.len + 12 <= ext_buf.cap else { return false; }
     ext_buf.append_u16_be(rfc::TLS_EXT_SUPPORTED_VERSIONS);
     ext_buf.append_u16_be(3);
     ext_buf.push(2);
@@ -456,6 +468,7 @@ fn build_encoded_client_hello_inner<B>(
     }
 
     var raw_inner: u8[..1024] = [];
+    defer core::secure_zeroize_slice(raw_inner[..]);
     raw_inner.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
     raw_inner.append(inner_random[..]);
     raw_inner.push(0); // legacy_session_id MUST be empty in EncodedClientHelloInner (RFC 9849 §5.1)
@@ -466,7 +479,7 @@ fn build_encoded_client_hello_inner<B>(
     raw_inner.push(1);
     raw_inner.push(0);
     raw_inner.append_u16_be(ext_buf.len as u16);
-    raw_inner.append(ext_buf[..]);
+    guard raw_inner.try_append(ext_buf[..]) else { return false; }
 
     return pad_ech_inner(raw_inner[..], max_name_len, inner_sni.len, out);
 }

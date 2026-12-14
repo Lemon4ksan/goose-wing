@@ -277,6 +277,7 @@ fn decode_lenient_tagged(_t: ByteBufTag, dst: u8[>..]&, r: json::Reader&) {
     dst.clear();
     let c = peek_json_byte(r);
     if c == '"' {
+        guard validate_next_json_string_token(r) else { return; }
         let _ = core::read_json_string_growable(r, dst);
         return;
     }
@@ -296,6 +297,7 @@ fn decode_lenient_tagged<B>(_t: ByteBufTag, dst: B&, r: json::Reader&) {
     dst.clear();
     let c = peek_json_byte(r);
     if c == '"' {
+        guard validate_next_json_string_token(r) else { return; }
         var scratch: u8[>..] = [];
         if core::read_json_string_growable(r, scratch) {
             let _ = dst.try_set(truncate_utf8_safe(scratch[..], dst.cap));
@@ -321,7 +323,7 @@ fn decode_lenient_tagged<B>(_t: ByteBufTag, dst: B&, r: json::Reader&) {
 fn decode_lenient_tagged<E>(_t: ElemArrTag<E>, dst: E[>..]&, r: json::Reader&) {
     dst.clear();
     guard peek_json_byte(r) == '[' else {
-        json::skip(r);
+        skip_json_value_strict(r);
         return;
     }
     json::each_element(r) {
@@ -340,7 +342,7 @@ fn decode_lenient_tagged<E>(_t: ElemArrTag<E>, dst: E[>..]&, r: json::Reader&) {
 fn decode_bounded_array_lenient<B, E>(dst: B&, r: json::Reader&) {
     dst.clear();
     guard peek_json_byte(r) == '[' else {
-        json::skip(r);
+        skip_json_value_strict(r);
         return;
     }
     json::each_element(r) {
@@ -351,7 +353,7 @@ fn decode_bounded_array_lenient<B, E>(dst: B&, r: json::Reader&) {
                 dst.push(el);
             }
         } else {
-            json::skip(r);
+            skip_json_value_strict(r);
         }
     };
 }

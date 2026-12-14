@@ -361,11 +361,11 @@ fn derive_hybrid_shared_secret_checked(
 }
 
 fn verify_ek768_poly_modulus(ek: const u8[:]) -> bool {
-    return bignum::mlkem_ek_ok(3, ek);
+    return bignum::mlkem_ek_ok(3, ek) && core::ct_is_zero_bit(ek) == 0;
 }
 
 fn verify_ek1024_poly_modulus(ek: const u8[:]) -> bool {
-    return bignum::mlkem_ek_ok(4, ek);
+    return bignum::mlkem_ek_ok(4, ek) && core::ct_is_zero_bit(ek) == 0;
 }
 
 // Performs wire-level ML-KEM-768 decapsulation (FIPS 203 Section 7.3) via SorinS/goose-crypto.
@@ -382,19 +382,10 @@ fn mlkem768_decapsulate(
 }
 
 // FIPS 203 Section 7.1 Algorithm 16: ML-KEM-768 Key Generation via SorinS/goose-crypto.
+// Fails closed if keygen or Pairwise Consistency Test (PCT) fails.
 fn mlkem768_keygen(d_seed: const u8[32]&, z_seed: const u8[32]&) -> u8[1184], u8[2400] {
-    defer core::secure_scrub_stack();
-    var seed64: u8[64] = [0; 64];
-    defer core::secure_zeroize_64(seed64);
-    core::ct_copy_bytes(seed64[0..32], d_seed[..]);
-    core::ct_copy_bytes(seed64[32..64], z_seed[..]);
-    var ek: u8[1184] = [0; 1184];
-    var dk: u8[2400] = [0; 2400];
-    let ok_k = bignum::mlkem_keys_from_seed_into(3, seed64[..], ek[..], dk[..]);
-    if !ok_k || !mlkem768_verify_pct(ek, dk) {
-        core::secure_zeroize_slice(ek[..]);
-        core::secure_zeroize_slice(dk[..]);
-    }
+    var ek, dk, ok = mlkem768_keygen_checked(d_seed, z_seed);
+    assert(ok);
     return ek, dk;
 }
 
@@ -422,8 +413,15 @@ fn mlkem768_verify_pct(ek: const u8[1184]&, dk: const u8[2400]&) -> bool {
 
 // Generates an ML-KEM-768 keypair and verifies Pairwise Consistency Test (PCT) before returning.
 fn mlkem768_keygen_checked(d_seed: const u8[32]&, z_seed: const u8[32]&) -> u8[1184], u8[2400], bool {
-    var ek, dk = mlkem768_keygen(d_seed, z_seed);
-    if !mlkem768_verify_pct(ek, dk) {
+    defer core::secure_scrub_stack();
+    var seed64: u8[64] = [0; 64];
+    defer core::secure_zeroize_64(seed64);
+    core::ct_copy_bytes(seed64[0..32], d_seed[..]);
+    core::ct_copy_bytes(seed64[32..64], z_seed[..]);
+    var ek: u8[1184] = [0; 1184];
+    var dk: u8[2400] = [0; 2400];
+    let ok_k = bignum::mlkem_keys_from_seed_into(3, seed64[..], ek[..], dk[..]);
+    if !ok_k || !mlkem768_verify_pct(ek, dk) {
         core::secure_zeroize_slice(ek[..]);
         core::secure_zeroize_slice(dk[..]);
         return ek, dk, false;

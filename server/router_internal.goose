@@ -517,8 +517,9 @@ fn match_param_child(
         seg_end
     };
 
-    guard val_end > 0 else { return false; }
-    guard http::add_param(params, pnode.param_name[..], 0, 0, cursor, cursor + (val_end as u16)) else {
+    let end_u16, ok_end = checked_route_u16_add(cursor, val_end);
+    guard val_end > 0 && ok_end else { return false; }
+    guard http::add_param(params, pnode.param_name[..], 0, 0, cursor, end_u16) else {
         return false;
     }
     val_len = val_end;
@@ -542,11 +543,20 @@ fn match_catch_all_child(
     let catch_val = if has_slash { rem[1..] } else { rem };
     guard catch_val.len > 0 else { return server::RouteMatchResult.NotFound; }
 
-    let start_off = if has_slash { cursor + 1 } else { cursor };
-    guard http::add_param(params, ca_node.param_name[..], 0, 0, start_off, start_off + (catch_val.len as u16)) else {
+    let start_off, ok_st = checked_route_u16_add(cursor, if has_slash { 1 } else { 0 });
+    let end_off, ok_end = checked_route_u16_add(start_off, catch_val.len);
+    guard ok_st && ok_end else { return server::RouteMatchResult.NotFound; }
+    guard http::add_param(params, ca_node.param_name[..], 0, 0, start_off, end_off) else {
         return server::RouteMatchResult.NotFound;
     }
     return make_found_route(ca_node);
+}
+
+inline fn checked_route_u16_add(base: u16, delta: i64) -> u16, bool {
+    guard delta >= 0 && delta <= 65535 else { return 0, false; }
+    let sum = core::add_sat_u64(base, delta as u64);
+    guard sum <= 65535 else { return 0, false; }
+    return sum as u16, true;
 }
 
 inline fn is_valid_route_pct_triplet(h1: u8, h2: u8) -> bool {
@@ -672,11 +682,13 @@ inline fn try_backtrack_param_branch(
     guard p_idx >= 0 else { return false; }
     var val_len: i64 = 0;
     guard match_param_child(tree, p_idx, rem, bt.cursor, params, val_len) else { return false; }
+    let next_cur, ok_cur = checked_route_u16_add(bt.cursor, val_len);
+    guard ok_cur else { return false; }
     if bnode.catch_all_child < 0 {
         st.bt_stack.resize(top_i);
     }
     st.cur_idx = p_idx;
-    st.cursor = bt.cursor + (val_len as u16);
+    st.cursor = next_cur;
     return true;
 }
 
@@ -740,9 +752,11 @@ inline fn try_advance_static_or_param_node(
         let nnode .= tree.nodes[nc];
         let next_pfx = nnode.prefix[..];
         if rem.len >= next_pfx.len && rem[..next_pfx.len] == next_pfx {
+            let next_cur, ok_cur = checked_route_u16_add(st.cursor, next_pfx.len);
+            guard ok_cur else { return false; }
             push_wildcard_backtrack_if_any(node, st, params.len, false);
             st.cur_idx = next_child;
-            st.cursor += next_pfx.len as u16;
+            st.cursor = next_cur;
             st.skip_pfx = true;
             return true;
         }
@@ -752,8 +766,10 @@ inline fn try_advance_static_or_param_node(
     if p_idx >= 0 {
         var val_len: i64 = 0;
         if match_param_child(tree, p_idx, rem, st.cursor, params, val_len) {
+            let next_cur, ok_cur = checked_route_u16_add(st.cursor, val_len);
+            guard ok_cur else { return false; }
             st.cur_idx = p_idx;
-            st.cursor += val_len as u16;
+            st.cursor = next_cur;
             st.skip_pfx = true;
             return true;
         }
@@ -789,7 +805,9 @@ inline fn step_route_node(
             guard rem_before.len >= prefix.len && rem_before[..prefix.len] == prefix else {
                 return RouteStep.Backtrack;
             }
-            st.cursor += prefix.len as u16;
+            let next_cur, ok_cur = checked_route_u16_add(st.cursor, prefix.len);
+            guard ok_cur else { return RouteStep.Backtrack; }
+            st.cursor = next_cur;
         }
     }
     let adv_pos: i64 = st.cursor;

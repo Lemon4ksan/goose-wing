@@ -59,6 +59,7 @@ fn sf_parse_string(src: const u8[:], pos: i64, out_item: http::SfItem&, out_next
         } else if ch == '"' {
             out_item.kind = http::SfType.String;
             out_item.str_val = src[pos + 1..p];
+            out_item.raw_escaped = true;
             out_next = p + 1;
             return true;
         } else {

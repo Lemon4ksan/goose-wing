@@ -339,6 +339,11 @@ inline fn reactor_tls_rx_scratch() -> u8[16648]& {
     return server::g_reactor_tls_rx_bufs.push([0; 16648]);
 }
 
+inline fn reactor_tls_hs_stage_scratch() -> u8[65536]& {
+    if server::g_reactor_tls_hs_bufs.len > 0 { return server::g_reactor_tls_hs_bufs[0]; }
+    return server::g_reactor_tls_hs_bufs.push([0; 65536]);
+}
+
 fn alloc_reactor_conn_slot(pool: ReactorSlotPool&, table: server::SoAConnTable&) -> i64 {
     if pool.free_slots.len > 0 {
         let reused = pool.free_slots.pop();

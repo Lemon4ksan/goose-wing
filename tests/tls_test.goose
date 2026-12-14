@@ -3730,6 +3730,9 @@ fn test_handshake_r3_invariants(t: lit::T&) {
                 ticket_age_add:  i as u32,
                 ..
             };
+            t_item.ticket_nonce.push(i as u8);
+            t_item.ticket.push(0xA0);
+            t_item.ticket.push(i as u8);
             sub.assert_true(
                 tls::cache_session_ticket(cache, t_item),
                 "cache_session_ticket succeeds",

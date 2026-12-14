@@ -292,6 +292,46 @@ fn read_h1_response_head_abortable(
     return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "response headers too large");
 }
 
+// Validates every Transfer-Encoding header on an outbound request (`chunked` final coding, max 1 entry).
+// Returns `(has_te, valid)`.
+fn validate_h1_request_te(headers: const http::HeaderMap&) -> bool, bool {
+    var te_count: i64 = 0;
+    var valid = false;
+    for &entry in headers.entries {
+        guard http::entry_name(headers, entry).eq_ascii_fold("transfer-encoding") else { continue; }
+        te_count += 1;
+        guard te_count == 1 else { return true, false; }
+        valid = http::validate_transfer_encoding_value(http::entry_value(headers, entry));
+    }
+    if te_count == 0 {
+        return false, true;
+    }
+    return true, valid;
+}
+
+fn prepare_h1_stream_wire(
+    req:            const http::Request&,
+    url_val:        const core::Url&,
+    head_wire:      u8[..4096]&,
+    chunk_wire:     u8[>..]&,
+    use_chunk_wire: bool&,
+) -> http::Error {
+    let has_te, te_ok = validate_h1_request_te(req.headers);
+    guard !has_te || (te_ok && (!req.body_prechunked || req.body.len > 0)) else {
+        return http::make_error(rfc::STATUS_BAD_REQUEST, "stream", "invalid HTTP/1.1 Transfer-Encoding request");
+    }
+    guard wing::serialize_h1_request(req, url_val, head_wire) else {
+        return http::make_error(rfc::STATUS_BAD_REQUEST, "stream", "failed to serialize HTTP/1.1 request");
+    }
+    use_chunk_wire = has_te && !req.body_prechunked;
+    if use_chunk_wire {
+        guard client::encode_chunked_payload(req.body[..], req.trailers, 4096, chunk_wire) else {
+            return http::make_error(rfc::STATUS_BAD_REQUEST, "stream", "failed to encode HTTP/1.1 chunked body");
+        }
+    }
+    return http::Error { .. };
+}
+
 fn open_h1_response_stream(
     conn:       net::PooledConnection&,
     req:        const http::Request&,
@@ -300,17 +340,20 @@ fn open_h1_response_stream(
     signal:     const client::AbortSignal&,
     out_stream: client::ResponseStream&,
 ) -> http::Error {
-    var head_wire: u8[..4096] = [];
-    guard wing::serialize_h1_request(req, url_val, head_wire) else {
-        return http::make_error(rfc::STATUS_BAD_REQUEST, "stream", "failed to serialize HTTP/1.1 request");
-    }
+    var head_wire:  u8[..4096] = [];
+    var chunk_wire: u8[>..]    = [];
+    defer if req.is_secret_body { core::secure_zeroize_slice(chunk_wire[..]); };
+    var use_chunk_wire = false;
+    let prep_err = prepare_h1_stream_wire(req, url_val, head_wire, chunk_wire, use_chunk_wire);
+    guard http::ok(prep_err) else { return prep_err; }
     guard !signal.aborted else { return make_abort_error(signal); }
     guard wing::send_all(conn.transport, head_wire[..]) else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/1.1 request head");
     }
-    if req.body.len > 0 {
+    let body_wire = if use_chunk_wire { chunk_wire[..] } else { req.body[..] };
+    if body_wire.len > 0 {
         guard !signal.aborted else { return make_abort_error(signal); }
-        guard wing::send_all(conn.transport, req.body[..]) else {
+        guard wing::send_all(conn.transport, body_wire) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/1.1 request body");
         }
     }

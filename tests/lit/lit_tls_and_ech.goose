@@ -1420,11 +1420,11 @@ fn test_bug4_sha384_nst_resumption_psk() {
     var out_psk:    u8[32]    = [0; 32];
     var out_age:    u32       = 0;
     let found = tls::lookup_session_ticket("sha384.example.com", out_ticket, out_psk, out_age);
-    assert(found);
-    assert(out_ticket[..] == "sha384-ticket-01");
+    assert(!found);
     var out_psk_full: u8[..48] = [];
     var out_cs:       u16      = 0;
     assert(tls::lookup_session_ticket_full("sha384.example.com", out_ticket, out_psk_full, out_age, out_cs));
+    assert(out_ticket[..] == "sha384-ticket-01");
     assert(out_psk_full.len == 48 && out_cs == rfc::TLS_CIPHER_AES_256_GCM_SHA384);
     tls::free_cipher_slot(slot_idx);
     print("BUG4_SHA384_NST_PSK_CACHED: OK");

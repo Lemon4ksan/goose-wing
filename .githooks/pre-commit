@@ -103,6 +103,14 @@ for file in $STAGED_FILES; do
     esac
 done
 
+if command -v "$PYTHON_BIN" >/dev/null 2>&1 && [ -f "scripts/check_zero_bce.py" ]; then
+    echo "[pre-commit] Enforcing hard 0-BCE gate on non-test shipping code..."
+    if ! "$PYTHON_BIN" scripts/check_zero_bce.py --staged; then
+        echo "[pre-commit] ZERO-BCE REJECTED: non-test shipping code contains kept bounds checks."
+        exit 1
+    fi
+fi
+
 LIT_BIN="goose-lit"
 if ! command -v "$LIT_BIN" >/dev/null 2>&1; then
     if [ -f "../goose-lit/bin/goose-lit.exe" ]; then

@@ -484,6 +484,27 @@ inline fn classify_h1_stream_parse_failure<B>(
     return StreamTurnResult.ParseFail;
 }
 
+inline fn finish_stream_ws_attempt<B>(
+    server:           const server::HttpServer&,
+    ws_att:           WsUpgradeAttempt,
+    consumed:         i64,
+    total_handled:    i64&,
+    total_consumed:   i64&,
+    conn_wants_close: bool&,
+    wire_out:         B&,
+) -> StreamTurnResult {
+    conn_wants_close = true;
+    total_consumed = core::add_sat_i64(total_consumed, consumed);
+    if ws_att == WsUpgradeAttempt.Overflow {
+        if total_handled == 0 {
+            serialize_overflow_error_if_empty(server, wire_out);
+        }
+        return StreamTurnResult.ParseFail;
+    }
+    total_handled = core::add_sat_i64(total_handled, 1);
+    return StreamTurnResult.Stop;
+}
+
 fn process_pipelined_stream_turn<Stage, B>(
     server:           server::HttpServer&,
     client_ip:        const u8[:],
@@ -513,33 +534,35 @@ fn process_pipelined_stream_turn<Stage, B>(
 
     let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, req, wire_out);
     if sni_mismatch {
-        guard sni_ok else {
-            if total_handled > 0 { return StreamTurnResult.Stop, 0; }
-            conn_wants_close = true;
-            return StreamTurnResult.ParseFail, 0;
-        }
         conn_wants_close = true;
-        total_handled = core::add_sat_i64(total_handled, 1);
         total_consumed = core::add_sat_i64(total_consumed, consumed);
+        guard sni_ok else {
+            if total_handled == 0 {
+                serialize_overflow_error_if_empty(server, wire_out);
+            }
+            return StreamTurnResult.ParseFail, consumed;
+        }
+        total_handled = core::add_sat_i64(total_handled, 1);
         return StreamTurnResult.Stop, consumed;
     }
 
-    if try_handle_pipelined_websocket_with_stage(server, req, now_ns, res, wire_out, stage) {
-        conn_wants_close = true;
-        total_handled = core::add_sat_i64(total_handled, 1);
-        total_consumed = core::add_sat_i64(total_consumed, consumed);
-        return StreamTurnResult.Stop, consumed;
+    let ws_att = try_handle_pipelined_websocket_with_stage(server, req, now_ns, res, wire_out, stage);
+    if ws_att != WsUpgradeAttempt.None {
+        return finish_stream_ws_attempt(
+            server, ws_att, consumed, total_handled, total_consumed, conn_wants_close, wire_out,
+        ), consumed;
     }
 
     let wants_close, ok_ser = dispatch_pipelined_request(
         server, client_ip, req, res, now_ns, wire_out, stage, tls_sni,
     );
     guard ok_ser else {
-        if total_handled > 0 {
-            return StreamTurnResult.Stop, 0;
-        }
+        total_consumed = core::add_sat_i64(total_consumed, consumed);
         conn_wants_close = true;
-        return StreamTurnResult.ParseFail, 0;
+        if total_handled == 0 {
+            serialize_overflow_error_if_empty(server, wire_out);
+        }
+        return StreamTurnResult.ParseFail, consumed;
     }
     total_handled = core::add_sat_i64(total_handled, 1);
     total_consumed = core::add_sat_i64(total_consumed, consumed);
@@ -629,6 +652,19 @@ fn try_prepare_single_pipeline_turn<B>(
     return true;
 }
 
+inline fn abort_single_turn_overflow<B>(
+    server:           const server::HttpServer&,
+    wire_out:         B&,
+    total_handled:    i64,
+    conn_wants_close: bool&,
+) -> bool {
+    conn_wants_close = true;
+    if total_handled == 0 {
+        serialize_overflow_error_if_empty(server, wire_out);
+    }
+    return false;
+}
+
 fn finish_single_pipeline_turn<Stage, B>(
     server:           server::HttpServer&,
     local_ip:         const u8[:],
@@ -646,20 +682,29 @@ fn finish_single_pipeline_turn<Stage, B>(
     defer release_turn_scratch(server);
     let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, g_turn_req, wire_out);
     if sni_mismatch {
-        conn_wants_close = true;
         guard sni_ok else {
-            total_consumed = saved_consumed;
-            return total_handled > 0;
+            return abort_single_turn_overflow(server, wire_out, total_handled, conn_wants_close);
         }
-        total_handled = core::add_sat_i64(total_handled, 1);
-        return true;
-    }
-    if try_reject_disallowed_trace(server, g_turn_req.method[..], wire_out) {
         conn_wants_close = true;
         total_handled = core::add_sat_i64(total_handled, 1);
         return true;
     }
-    if try_handle_pipelined_websocket_with_stage(server, g_turn_req, now_ns, g_turn_res, wire_out, stage) {
+    let is_tr, ok_tr = try_reject_disallowed_trace(server, g_turn_req.method[..], wire_out);
+    if is_tr {
+        guard ok_tr else {
+            return abort_single_turn_overflow(server, wire_out, total_handled, conn_wants_close);
+        }
+        conn_wants_close = true;
+        total_handled = core::add_sat_i64(total_handled, 1);
+        return true;
+    }
+    let ws_att = try_handle_pipelined_websocket_with_stage(
+        server, g_turn_req, now_ns, g_turn_res, wire_out, stage,
+    );
+    if ws_att != WsUpgradeAttempt.None {
+        if ws_att == WsUpgradeAttempt.Overflow {
+            return abort_single_turn_overflow(server, wire_out, total_handled, conn_wants_close);
+        }
         conn_wants_close = true;
         total_handled = core::add_sat_i64(total_handled, 1);
         return true;
@@ -682,9 +727,7 @@ fn finish_single_pipeline_turn<Stage, B>(
         resolve_server_header_policy(server),
     );
     guard ok_ser else {
-        total_consumed = saved_consumed;
-        conn_wants_close = true;
-        return total_handled > 0;
+        return abort_single_turn_overflow(server, wire_out, total_handled, conn_wants_close);
     }
     total_handled = core::add_sat_i64(total_handled, 1);
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);

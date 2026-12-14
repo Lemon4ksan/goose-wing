@@ -12,6 +12,7 @@ import core;
 import .headers;
 import http.codec_internal;
 
+namespace core = wing_core;
 namespace http_internal = wing_http_internal;
 namespace rfc = wing_rfc;
 
@@ -132,8 +133,8 @@ fn bhttp_encode_request(req: const BhttpRequest&, out: u8[..8192]&) -> i32 {
 // empty (Section 3.8). Leaves `out` reset on failure.
 //
 // Example:
-//   raw = [0x00, 0x03, 'G', 'E', 'T', 0x05, 'h', 't', 't', 'p', 's', 0x00, 0x01, '/', 0x00], out = BhttpRequest { .. }
-//   returns: ok = true, out.method = "GET", out.scheme = "https", out.target = "/"
+//   raw = [0x00, 0x03, 'G','E','T', 0x05, 'h','t','t','p','s', 0x0B, ...("example.com"), 0x01, '/', 0x00]
+//   returns: ok = true, out.method = "GET", out.scheme = "https", out.authority = "example.com"
 fn bhttp_decode_request(raw: const u8[:], out: BhttpRequest&) -> bool {
     http_internal::reset_bhttp_request(out);
 
@@ -162,9 +163,9 @@ fn bhttp_decode_request(raw: const u8[:], out: BhttpRequest&) -> bool {
         return false;
     }
     // RFC 9292 Section 3.4 & RFC 9113 Section 8.3.1: Control-data authority and Host header MUST match.
-    if out.authority.len > 0 && out.headers.has_header("host") {
+    if out.headers.has_header("host") {
         let host_hdr = out.headers.get_header("host");
-        if !out.authority[..].eq_ascii_fold(host_hdr) {
+        if out.authority.len == 0 || !out.authority[..].eq_ascii_fold(host_hdr) {
             http_internal::reset_bhttp_request(out);
             return false;
         }
@@ -197,6 +198,56 @@ fn bhttp_encode_response(res: const BhttpResponse&, out: u8[..8192]&) -> i32 {
     return out.len as i32;
 }
 
+// Decodes a single 1xx informational header section into `out.headers` and advances `idx`.
+//
+// Example:
+//   raw = [0x00, 0x01, 0x40, 0xC8], idx = 1
+//   returns: true
+fn decode_bhttp_single_info_section(raw: const u8[:], idx: i64&, out: BhttpResponse&) -> bool {
+    guard idx >= 0 && idx < raw.len else { return false; }
+    let sec_len, ok_sec = rfc::decode_varint_cursor(raw, idx);
+    let sec_start = idx;
+    let rem = core::sub_sat_i64(raw.len, sec_start);
+    guard ok_sec && sec_start >= 0 && sec_start <= raw.len && rem >= 0 && sec_len <= (rem as u64) else {
+        return false;
+    }
+    let sec_end = core::add_sat_i64(sec_start, sec_len as i64);
+    guard sec_start <= sec_end && sec_end <= raw.len else { return false; }
+    let sec = raw[sec_start..sec_end];
+    let sec_limit = sec.len;
+    var jdx: i64 = 0;
+    var seen_regular = false;
+    while jdx < sec_limit {
+        guard http_internal::bhttp_decode_field_line(sec, jdx, out.headers, seen_regular) else {
+            out.headers.reset_for_keep_alive();
+            return false;
+        }
+    }
+    out.headers.reset_for_keep_alive();
+    idx = sec_end;
+    return true;
+}
+
+// Consumes any leading 1xx informational status sections and returns the final status code.
+//
+// Example:
+//   raw = [0x01, 0x40, 0xC8], idx = 1
+//   returns: status = 200, ok = true
+fn decode_bhttp_info_sections(raw: const u8[:], idx: i64&, out: BhttpResponse&) -> i64, bool {
+    var status:     i64 = 0;
+    var info_count: i32 = 0;
+    loop {
+        let st, ok1 = rfc::decode_varint_cursor(raw, idx);
+        guard ok1 && st >= 100 && st <= 599 && st != 101 else { return 0, false; }
+        status = st as i64;
+        guard status < 200 else { break; }
+        info_count += 1;
+        guard info_count <= 8 else { return 0, false; }
+        guard decode_bhttp_single_info_section(raw, idx, out) else { return 0, false; }
+    }
+    return status, true;
+}
+
 // Decodes a known-length binary HTTP response; rejects framing indicators other
 // than 1 and non-final status codes (RFC 9292 Sections 3.3, 3.5, 4).
 //
@@ -213,38 +264,18 @@ fn bhttp_decode_response(raw: const u8[:], out: BhttpResponse&) -> bool {
     let frame, ok0 = rfc::decode_varint_cursor(raw, idx);
     guard ok0 && frame == rfc::BHTTP_FRAME_KNOWN_LEN_RESPONSE else { return false; }
 
-    var status:     i64 = 0;
-    var info_count: i32 = 0;
-    loop {
-        let st, ok1 = rfc::decode_varint_cursor(raw, idx);
-        guard ok1 && st >= 100 && st <= 599 && st != 101 else { return false; }
-        status = st as i64;
-        guard status < 200 else { break; }
-        info_count += 1;
-        guard info_count <= 8 else { return false; }
-        guard idx >= 0 && idx < raw.len else { return false; }
-        let sec_len, ok_sec = rfc::decode_varint_cursor(raw, idx);
-        let sec_start = idx;
-        guard ok_sec && sec_start >= 0 && sec_start <= raw.len else { return false; }
-        guard sec_len <= ((raw.len - sec_start) as u64) else { return false; }
-        let sec_end = sec_start + (sec_len as i64);
-        guard sec_start >= 0 && sec_start <= sec_end && sec_end <= raw.len else { return false; }
-        let sec = raw[sec_start..sec_end];
-        let sec_limit = sec.len;
-        var jdx: i64 = 0;
-        var seen_regular = false;
-        while jdx < sec_limit {
-            guard http_internal::bhttp_decode_field_line(sec, jdx, out.headers, seen_regular) else {
-                out.headers.reset_for_keep_alive();
-                return false;
-            }
-        }
-        out.headers.reset_for_keep_alive();
-        idx = sec_end;
-    }
+    let status, ok_info = decode_bhttp_info_sections(raw, idx, out);
+    guard ok_info else { return false; }
     out.status = status as i32;
 
     if !http_internal::bhttp_decode_tail(raw, idx, out.headers, out.body, out.body_len) {
+        out.status = 200;
+        out.headers.reset_for_keep_alive();
+        out.body.clear();
+        out.body_len = 0;
+        return false;
+    }
+    if (out.status == 204 || out.status == 304) && (out.body.len > 0 || out.body_len > 0) {
         out.status = 200;
         out.headers.reset_for_keep_alive();
         out.body.clear();

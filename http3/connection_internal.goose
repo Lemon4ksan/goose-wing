@@ -533,6 +533,10 @@ fn process_peer_qpack_dec_bytes(conn: http3::Connection&, incoming: const u8[:])
         return rfc::H3_ERR_QPACK_DECODER_STREAM_ERROR;
     }
     let buf = if work_buf.len > 0 { work_buf[..] } else { incoming };
+    var enc_tbl .= conn.qpack_static_only_tbl;
+    if conn.local_qpack_enc_activated {
+        enc_tbl .= conn.qpack_table;
+    }
     var offset = 0;
     for _ in buf.len {
         if offset >= buf.len { break; }
@@ -545,7 +549,6 @@ fn process_peer_qpack_dec_bytes(conn: http3::Connection&, incoming: const u8[:])
             }
             return rfc::H3_ERR_NO_ERROR;
         }
-        var enc_tbl .= conn.qpack_table;
         let next_off, q_err = http3::qpack_process_decoder_instruction(enc_tbl, buf, offset as u64);
         if q_err != http3::QpackError.None {
             return fail_h3_conn(conn, rfc::H3_ERR_QPACK_DECODER_STREAM_ERROR);

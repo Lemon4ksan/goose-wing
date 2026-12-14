@@ -56,6 +56,8 @@ var g_reactor_tls_seal_bufs: u8[..65536][>..] = [];
 
 var g_reactor_tls_rx_bufs: u8[16648][>..] = [];
 
+var g_reactor_tls_hs_bufs: u8[65536][>..] = [];
+
 var g_reactor_conn_pool: server_internal::ReactorConnectionPool = server_internal::ReactorConnectionPool { .. };
 
 var g_reactor_accel: net::ReactorAccelRuntime = net::ReactorAccelRuntime { .. };

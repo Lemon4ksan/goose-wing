@@ -12,12 +12,25 @@ import .json_codec;
 namespace core = wing_core;
 namespace http = wing_http;
 
-// Fallback no-op used by `zeroize_struct_secrets` on non-secret DTO fields.
-fn zeroize_if_secret<T>(_v: T&) {
+// Fallback no-op used by `zeroize_struct_secrets` on non-secret scalars, byte buffers, and enums.
+fn zeroize_if_secret<T>(_v: T&) {}
+
+// Recursively sweeps every element of array/slice `arr` via `zeroize_field_val`.
+recursive fn zeroize_array_secrets<B>(arr: B&) {
+    for &x in arr {
+        zeroize_field_val(x);
+    }
 }
 
-// Dispatches field zeroization via receiver-namespace UFCS (`core::Secret`, `core::Opt`, `dto::*`).
-fn zeroize_field_val<T>(v: T&) {
+// Concrete overloads beat `<T>(_v: T&)` without colliding with generic element dispatch.
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..32]>[>..]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..64]>[>..]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..128]>[>..]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..256]>[>..]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..4096]>[>..]&) { zeroize_array_secrets(xs); }
+
+// Dispatches field zeroization via receiver-namespace UFCS (`core::Secret`, `core::Opt`, `dto::*`, nested structs).
+recursive fn zeroize_field_val<T>(v: T&) {
     v.zeroize_if_secret();
 }
 
@@ -31,8 +44,8 @@ fn wing_core::zeroize_if_secret<T>(v: core::Opt<T>&) {
     http::zeroize_field_val(v.value);
 }
 
-// Sweeps every field of struct `obj` via `const for`, wiping all `Secret<B>` members.
-fn zeroize_struct_secrets<T>(obj: T&) {
+// Sweeps every field of struct `obj` via `const for`, wiping all `Secret<B>` members recursively.
+recursive fn zeroize_struct_secrets<T>(obj: T&) {
     const for <Name, Acc> in fields<T> {
         zeroize_field_val(obj.Acc);
     }

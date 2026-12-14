@@ -193,13 +193,18 @@ fn lookup_session_ticket_full<B>(
     );
 }
 
-// Looks up a cached TLS 1.3 session ticket by server hostname (32-byte PSK view).
+// Looks up a cached TLS 1.3 session ticket by scoped target (32-byte PSK view).
+// Rejects 48-byte SHA-384 PSKs instead of truncating; use `lookup_session_ticket_full` for SHA-384.
 fn lookup_session_ticket<B>(
     server_name: const u8[:],
     out_ticket:  B&,
     out_psk:     u8[32]&,
     out_age_add: u32&,
     now_ms:      i64 = 0,
+    port:        u16 = 0,
+    tenant_hash: u64 = 0,
+    alpn_hash:   u64 = 0,
+    policy_hash: u64 = 0,
 ) -> bool {
     var committed = false;
     defer if !committed {
@@ -207,28 +212,33 @@ fn lookup_session_ticket<B>(
         core::secure_zeroize_32(out_psk);
         out_age_add = 0;
     };
-    guard server_name.len > 0 else { return false; }
-    let cur_ms = if now_ms > 0 { now_ms } else { core::unix_milli(core::now()) };
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_TICKET_CACHE);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_TICKET_CACHE);
-    for &entry in tls_internal::g_tls13_client_tickets {
-        if entry.in_use && entry.server_name[..] == server_name {
-            guard tls_internal::is_cached_ticket_fresh(entry, cur_ms) &&
-                out_ticket.try_set(entry.ticket[..]) else {
-                continue;
-            }
-            let psk_s = entry.psk[..];
-            guard psk_s.len >= 32 else { continue; }
-            core::ct_copy_bytes(out_psk[..], psk_s[0..32]);
-            out_age_add = entry.age_add;
-            committed = true;
-            return true;
-        }
+    var full_psk: u8[..48] = [];
+    defer core::secure_zeroize_slice(full_psk[..]);
+    var out_cs: u16 = 0;
+    guard tls_internal::lookup_client_ticket_scoped(
+        server_name,
+        out_ticket,
+        full_psk,
+        out_age_add,
+        out_cs,
+        false,
+        now_ms,
+        port,
+        tenant_hash,
+        alpn_hash,
+        policy_hash,
+    ) else {
+        return false;
     }
-    return false;
+    guard full_psk.len == 32 && rfc::tls13_cipher_suite_hash_len(out_cs) == 32 else {
+        return false;
+    }
+    core::ct_copy_bytes(out_psk[..], full_psk[..32]);
+    committed = true;
+    return true;
 }
 
-// Clears all cached TLS 1.3 client and server session tickets and wipes their PSKs.
+// Clears all cached TLS 1.3 client/server session tickets and wipes the stateless PureGoose STEK ring.
 fn clear_session_tickets() {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_TICKET_CACHE);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_TICKET_CACHE);
@@ -240,4 +250,5 @@ fn clear_session_tickets() {
         core::secure_zeroize_slice(entry.psk[..]);
         entry = CachedSessionTicket { .. };
     }
+    tls_internal::wipe_pure_server_stek_ring_locked();
 }

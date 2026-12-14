@@ -504,10 +504,9 @@ fn read_ticket_bytes(c: core::ByteCursor&, out: tls::NewSessionTicketMsg&) -> bo
 
 fn has_conflicting_ticket(cache: const tls::SessionTicketCache&, ticket: const tls::NewSessionTicketMsg&) -> bool {
     for &existing in cache.tickets {
-        if ticket.ticket_nonce.len > 0 && existing.ticket_nonce.len == ticket.ticket_nonce.len {
-            if core::ct_eq_bytes(existing.ticket_nonce[..], ticket.ticket_nonce[..]) {
-                return true;
-            }
+        if existing.ticket_nonce.len == ticket.ticket_nonce.len &&
+            core::ct_eq_bytes(existing.ticket_nonce[..], ticket.ticket_nonce[..]) {
+            return true;
         }
         if ticket.ticket.len > 0 && existing.ticket.len == ticket.ticket.len {
             if core::ct_eq_bytes(existing.ticket[..], ticket.ticket[..]) {

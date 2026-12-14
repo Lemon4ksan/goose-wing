@@ -62,6 +62,10 @@ sloc-save-profile benchtime="10":
 lint-invariants target="":
     python scripts/lint_invariants.py {{ if target == "" { "--staged" } else { "--target-file " + target } }} --strict-examples
 
+# Enforce hard 0-BCE (bounds-check elimination) gate on non-test shipping code
+bce-check *args="--staged":
+    python scripts/check_zero_bce.py {{ args }}
+
 # Format all Goose source files
 fmt:
     goose format .

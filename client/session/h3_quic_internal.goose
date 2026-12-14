@@ -83,33 +83,34 @@ struct H3QuicBidiRx {
 }
 
 struct H3QuicHopState {
-    fd:               i64                  = -1,
-    ep:               i64                  = -1,
-    dst_ip:           u8[..128]            = [],
-    dst_port:         u16                  = 0,
-    expected_addr:    core::IpAddr         = core::IpAddr { .. },
-    conn:             quic::QuicConnection = quic::QuicConnection { .. },
-    tls_cli:          tls::QuicTlsClient   = tls::QuicTlsClient { .. },
-    h3_conn:          http3::Connection    = http3::Connection { .. },
-    req_sid:          u64                  = 0,
-    next_init_pn:     u64                  = 0,
-    next_hs_pn:       u64                  = 0,
-    next_app_pn:      u64                  = 0,
-    init_crypto_off:  u64                  = 0,
-    hs_crypto_off:    u64                  = 0,
-    hs_ack_needed:    bool                 = false,
-    app_ack_needed:   bool                 = false,
-    tls_established:  bool                 = false,
-    peer_closed:      bool                 = false,
-    protocol_error:   bool                 = false,
-    max_body_cap:     i64                  = H3_QUIC_DEFAULT_MAX_BODY,
-    rx_data_window:   u64                  = H3_QUIC_INITIAL_WINDOW,
-    rx_stream_window: u64                  = H3_QUIC_INITIAL_WINDOW,
-    rx_data_consumed: u64                  = 0,
-    last_init_pkt:    u8[..1500]           = [],
-    last_hs_pkt:      u8[..1500]           = [],
-    uni_rx:           H3QuicUniRx[..6]     = [],
-    bidi_rx:          H3QuicBidiRx         = H3QuicBidiRx { .. },
+    fd:                 i64                  = -1,
+    ep:                 i64                  = -1,
+    dst_ip:             u8[..128]            = [],
+    dst_port:           u16                  = 0,
+    expected_addr:      core::IpAddr         = core::IpAddr { .. },
+    conn:               quic::QuicConnection = quic::QuicConnection { .. },
+    tls_cli:            tls::QuicTlsClient   = tls::QuicTlsClient { .. },
+    h3_conn:            http3::Connection    = http3::Connection { .. },
+    req_sid:            u64                  = 0,
+    next_init_pn:       u64                  = 0,
+    next_hs_pn:         u64                  = 0,
+    next_app_pn:        u64                  = 0,
+    init_crypto_off:    u64                  = 0,
+    hs_crypto_off:      u64                  = 0,
+    hs_ack_needed:      bool                 = false,
+    app_ack_needed:     bool                 = false,
+    tls_established:    bool                 = false,
+    client_dcid_locked: bool                 = false,
+    peer_closed:        bool                 = false,
+    protocol_error:     bool                 = false,
+    max_body_cap:       i64                  = H3_QUIC_DEFAULT_MAX_BODY,
+    rx_data_window:     u64                  = H3_QUIC_INITIAL_WINDOW,
+    rx_stream_window:   u64                  = H3_QUIC_INITIAL_WINDOW,
+    rx_data_consumed:   u64                  = 0,
+    last_init_pkt:      u8[..1500]           = [],
+    last_hs_pkt:        u8[..1500]           = [],
+    uni_rx:             H3QuicUniRx[..6]     = [],
+    bidi_rx:            H3QuicBidiRx         = H3QuicBidiRx { .. },
 }
 
 fn remove_interval_at<I>(intervals: I&, pos: i64) {
@@ -421,6 +422,28 @@ fn h3_quic_send_initial(st: H3QuicHopState&, crypto_bytes: const u8[:], now_us: 
     return net::udp_sendto_dual(st.fd, pkt[..], st.dst_ip[..], st.dst_port) == (pkt.len as i32);
 }
 
+fn h3_quic_discard_initial_keys(st: H3QuicHopState&) {
+    // RFC 9001 Section 4.9.1: Discarding Initial Keys - Zeroize Initial packet protection keys.
+    quic::clear_space_keys(st.conn.initial_space);
+    quic::clear_space_keys(st.conn.tx_initial_space);
+    core::secure_zeroize_slice(st.conn.initial_crypto.buf[..]);
+    core::secure_zeroize_slice(st.conn.initial_crypto.ooo_ring[..]);
+    st.conn.initial_crypto = tls::QuicCryptoStream { .. };
+    core::secure_zeroize_slice(st.last_init_pkt[..]);
+    st.last_init_pkt.clear();
+}
+
+fn h3_quic_discard_handshake_keys(st: H3QuicHopState&) {
+    // RFC 9001 Section 4.9.2: Discarding Handshake Keys - Zeroize Handshake packet protection keys.
+    quic::clear_space_keys(st.conn.handshake_space);
+    quic::clear_space_keys(st.conn.tx_handshake_space);
+    core::secure_zeroize_slice(st.conn.handshake_crypto.buf[..]);
+    core::secure_zeroize_slice(st.conn.handshake_crypto.ooo_ring[..]);
+    st.conn.handshake_crypto = tls::QuicCryptoStream { .. };
+    core::secure_zeroize_slice(st.last_hs_pkt[..]);
+    st.last_hs_pkt.clear();
+}
+
 fn h3_quic_send_handshake(st: H3QuicHopState&, crypto_bytes: const u8[:], now_us: u64) -> bool {
     var plain: u8[..1200] = [];
     if st.hs_ack_needed && st.conn.handshake_space.recv_ranges.len > 0 {
@@ -448,6 +471,8 @@ fn h3_quic_send_handshake(st: H3QuicHopState&, crypto_bytes: const u8[:], now_us
     quic::record_sent(st.conn, quic::PnSpaceId.Handshake, st.next_hs_pn, pkt.len as u64, true, now_us);
     st.next_hs_pn += 1;
     let _ = st.last_hs_pkt.try_set(pkt[..]);
+    // RFC 9001 Section 4.9.1: Discarding Initial Keys - Client MUST discard Initial keys on first Handshake TX.
+    h3_quic_discard_initial_keys(st);
     return net::udp_sendto_dual(st.fd, pkt[..], st.dst_ip[..], st.dst_port) == (pkt.len as i32);
 }
 
@@ -572,6 +597,38 @@ fn h3_quic_process_1rtt_plain(
     }
 }
 
+fn h3_quic_process_initial_crypto(
+    st:         H3QuicHopState&,
+    hrr_crypto: u8[>..]&,
+    now_us:     u64,
+) -> bool {
+    let cli_st = tls::quic_tls_client_provide_crypto(
+        st.tls_cli, tls::QuicTlsLevel.Initial, st.conn.initial_crypto.buf[..],
+    );
+    core::secure_zeroize_slice(st.conn.initial_crypto.buf[..]);
+    st.conn.initial_crypto.buf.clear();
+    guard cli_st != tls::QuicTlsStatus.AlertError && h3_quic_install_secrets(st) else { return false; }
+    if st.conn.handshake_space.keys_installed || st.conn.tx_handshake_space.keys_installed {
+        h3_quic_discard_initial_keys(st);
+    }
+    hrr_crypto.clear();
+    if tls::quic_tls_client_drain_crypto(st.tls_cli, tls::QuicTlsLevel.Initial, hrr_crypto) > 0 {
+        return h3_quic_send_initial(st, hrr_crypto[..], now_us);
+    }
+    return true;
+}
+
+fn h3_quic_process_handshake_crypto(st: H3QuicHopState&) -> bool {
+    let cli_st = tls::quic_tls_client_provide_crypto(
+        st.tls_cli, tls::QuicTlsLevel.Handshake, st.conn.handshake_crypto.buf[..],
+    );
+    core::secure_zeroize_slice(st.conn.handshake_crypto.buf[..]);
+    st.conn.handshake_crypto.buf.clear();
+    guard cli_st != tls::QuicTlsStatus.AlertError && h3_quic_install_secrets(st) else { return false; }
+    if cli_st == tls::QuicTlsStatus.Established { st.tls_established = true; }
+    return true;
+}
+
 fn h3_quic_process_crypto_level(
     st:         H3QuicHopState&,
     htype:      quic::QuicHeaderType,
@@ -579,34 +636,31 @@ fn h3_quic_process_crypto_level(
     now_us:     u64,
 ) -> bool {
     if htype == quic::QuicHeaderType.Initial && st.conn.initial_crypto.buf.len > 0 {
-        let cli_st = tls::quic_tls_client_provide_crypto(
-            st.tls_cli, tls::QuicTlsLevel.Initial, st.conn.initial_crypto.buf[..],
-        );
-        st.conn.initial_crypto.buf.clear();
-        guard cli_st != tls::QuicTlsStatus.AlertError && h3_quic_install_secrets(st) else { return false; }
-        hrr_crypto.clear();
-        if tls::quic_tls_client_drain_crypto(st.tls_cli, tls::QuicTlsLevel.Initial, hrr_crypto) > 0 {
-            return h3_quic_send_initial(st, hrr_crypto[..], now_us);
-        }
-        return true;
+        return h3_quic_process_initial_crypto(st, hrr_crypto, now_us);
     }
     if htype == quic::QuicHeaderType.Handshake && st.conn.handshake_crypto.buf.len > 0 {
-        let cli_st = tls::quic_tls_client_provide_crypto(
-            st.tls_cli, tls::QuicTlsLevel.Handshake, st.conn.handshake_crypto.buf[..],
-        );
-        st.conn.handshake_crypto.buf.clear();
-        guard cli_st != tls::QuicTlsStatus.AlertError && h3_quic_install_secrets(st) else { return false; }
-        if cli_st == tls::QuicTlsStatus.Established { st.tls_established = true; }
-        return true;
+        return h3_quic_process_handshake_crypto(st);
     }
     if htype == quic::QuicHeaderType.OneRtt && st.conn.app_crypto.buf.len > 0 {
         let cli_st = tls::quic_tls_client_provide_crypto(
             st.tls_cli, tls::QuicTlsLevel.Application, st.conn.app_crypto.buf[..],
         );
+        core::secure_zeroize_slice(st.conn.app_crypto.buf[..]);
         st.conn.app_crypto.buf.clear();
         return cli_st != tls::QuicTlsStatus.AlertError;
     }
     return true;
+}
+
+inline fn h3_quic_lock_initial_dcid(st: H3QuicHopState&, pkt_raw: const u8[:]) {
+    guard pkt_raw.len > 0 && !st.client_dcid_locked else { return; }
+    let hdr, ok_h = quic_internal::parse_quic_long_header(
+        pkt_raw, pkt_raw[0], quic_internal::QuicHeaderOptions { is_masked: true, .. },
+    );
+    if ok_h {
+        if hdr.scid.len > 0 { let _ = st.conn.dcid.try_set(hdr.scid[..]); }
+        st.client_dcid_locked = true;
+    }
 }
 
 fn h3_quic_dispatch_packet_space(
@@ -619,11 +673,7 @@ fn h3_quic_dispatch_packet_space(
     plain:    const u8[:],
 ) {
     if htype == quic::QuicHeaderType.Initial {
-        guard pkt_raw.len > 0 else { return; }
-        let hdr, ok_h = quic_internal::parse_quic_long_header(
-            pkt_raw, pkt_raw[0], quic_internal::QuicHeaderOptions { is_masked: true, .. },
-        );
-        if ok_h && hdr.scid.len > 0 { let _ = st.conn.dcid.try_set(hdr.scid[..]); }
+        h3_quic_lock_initial_dcid(st, pkt_raw);
         return;
     }
     if htype == quic::QuicHeaderType.Handshake {
@@ -631,9 +681,70 @@ fn h3_quic_dispatch_packet_space(
         return;
     }
     if htype == quic::QuicHeaderType.OneRtt {
+        if st.tls_established {
+            h3_quic_discard_initial_keys(st);
+        }
         if res.needs_ack { st.app_ack_needed = true; }
         h3_quic_process_1rtt_plain(st, resp_buf, out_body, plain);
     }
+}
+
+fn h3_quic_discarded_coalesced_len(
+    st:        const H3QuicHopState&,
+    pkt_slice: const u8[:],
+) -> i64, bool {
+    guard pkt_slice.len >= 5 && (pkt_slice[0] & 0x80) != 0 else { return 0, false; }
+    let hdr, ok_h = quic_internal::parse_quic_long_header(
+        pkt_slice, pkt_slice[0], quic_internal::QuicHeaderOptions { is_masked: true, .. },
+    );
+    guard ok_h else { return 0, false; }
+    let space_discarded = (hdr.header_type == quic::QuicHeaderType.Initial && !st.conn.initial_space.keys_installed)
+        || (hdr.header_type == quic::QuicHeaderType.Handshake && !st.conn.handshake_space.keys_installed);
+    guard space_discarded && hdr.payload_length <= (pkt_slice.len as u64) else { return 0, false; }
+    let total_len = core::add_sat_i64(hdr.pn_offset, hdr.payload_length as i64);
+    guard total_len > 0 && total_len < pkt_slice.len else { return 0, false; }
+    return total_len, true;
+}
+
+fn h3_quic_step_coalesced_packet(
+    st:         H3QuicHopState&,
+    resp_buf:   u8[>..]&,
+    out_body:   u8[>..]&,
+    hrr_crypto: u8[>..]&,
+    dgram:      const u8[:],
+    off:        i64&,
+    now_us:     u64,
+) -> bool {
+    let cur_off = off;
+    guard cur_off >= 0 && cur_off < dgram.len else { return false; }
+    let pkt_rem = dgram[cur_off..];
+    var ack = quic::AckFrame { .. };
+    var plain: u8[..16384] = [];
+    var htype = quic::QuicHeaderType.Initial;
+    let consumed, res = quic::process_coalesced_packet(
+        st.conn, pkt_rem, dgram.len, now_us, ack, plain, htype,
+    );
+    if !res.handled || consumed <= 0 {
+        if st.conn.state == quic::QuicConnState.Draining || st.conn.state == quic::QuicConnState.Closing {
+            st.peer_closed = true;
+            return false;
+        }
+        let skip_len, ok_skip = h3_quic_discarded_coalesced_len(st, pkt_rem);
+        guard ok_skip else { return false; }
+        off = core::add_sat_i64(cur_off, skip_len);
+        return true;
+    }
+    h3_quic_dispatch_packet_space(st, resp_buf, out_body, pkt_rem, htype, res, plain[..]);
+    if st.conn.state == quic::QuicConnState.Draining || st.conn.state == quic::QuicConnState.Closing {
+        st.peer_closed = true;
+    }
+    guard h3_quic_process_crypto_level(st, htype, hrr_crypto, now_us) else {
+        st.protocol_error = true;
+        return false;
+    }
+    guard consumed <= pkt_rem.len else { return false; }
+    off = core::add_sat_i64(cur_off, consumed);
+    return true;
 }
 
 fn h3_quic_feed_datagram(
@@ -647,20 +758,9 @@ fn h3_quic_feed_datagram(
     var off: i64 = 0;
     loop {
         guard off >= 0 && off < dgram.len && !st.protocol_error else { break; }
-        var ack = quic::AckFrame { .. };
-        var plain: u8[..16384] = [];
-        var htype = quic::QuicHeaderType.Initial;
-        let consumed, res = quic::process_coalesced_packet(
-            st.conn, dgram[off..], dgram.len, now_us, ack, plain, htype,
-        );
-        if !res.handled || consumed <= 0 { break; }
-        h3_quic_dispatch_packet_space(st, resp_buf, out_body, dgram[off..], htype, res, plain[..]);
-        guard h3_quic_process_crypto_level(st, htype, hrr_crypto, now_us) else {
-            st.protocol_error = true;
-            return false;
+        guard h3_quic_step_coalesced_packet(st, resp_buf, out_body, hrr_crypto, dgram, off, now_us) else {
+            break;
         }
-        guard consumed <= dgram.len - off else { break; }
-        off += consumed;
     }
     return !st.protocol_error;
 }
@@ -741,7 +841,10 @@ fn h3_quic_run_handshake(
 
     crypto_buf.clear();
     let _ = tls::quic_tls_client_drain_crypto(st.tls_cli, tls::QuicTlsLevel.Handshake, crypto_buf);
-    return h3_quic_send_handshake(st, crypto_buf[..], (clock_ns() / 1000) as u64);
+    let ok_fin = h3_quic_send_handshake(st, crypto_buf[..], (clock_ns() / 1000) as u64);
+    h3_quic_discard_initial_keys(st);
+    h3_quic_discard_handshake_keys(st);
+    return ok_fin;
 }
 
 fn h3_quic_send_preambles_and_req(
@@ -928,6 +1031,7 @@ fn execute_encrypted_h3_quic_hop(
     defer {
         http3::close_connection(st.h3_conn);
         h3_quic_send_close(st, (clock_ns() / 1000) as u64);
+        quic::zeroize_connection_secrets(st.conn);
         tls::quic_tls_client_close(st.tls_cli);
         if st.ep >= 0 { net::epoll_close(st.ep); }
         if st.fd > 0 { net::tcp_close(st.fd); }

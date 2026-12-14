@@ -24,43 +24,96 @@ const PURE_STEK_WIRE_LEN: i64 = 108; // 4B "WSTK" + 4B key_name + 12B iv + 72B c
 
 extern fn native_pure_stek_get_or_init(seed36: const u8[:], out36: u8[:]) -> i32 = "wing_pure_stek_get_or_init";
 
-var g_pure_server_stek_ring:  tls::TicketKeyRing = tls::TicketKeyRing { .. };
-var g_pure_server_stek_ready: bool               = false;
+const PURE_STEK_LIFETIME_SEC: u32 = 7200;
 
-fn install_pure_stek_from_bytes(key36: const u8[:]) {
-    guard key36.len >= 36 else { return; }
-    let stek .= g_pure_server_stek_ring.keys[0];
+var g_pure_server_stek_ring:    tls::TicketKeyRing = tls::TicketKeyRing { .. };
+var g_pure_server_stek_ready:   bool               = false;
+var g_pure_server_stek_cleared: bool               = false;
+
+inline fn wipe_pure_stek_slot_locked(slot: tls::TicketStek&) {
+    core::secure_zeroize_32(slot.aead_key);
+    core::secure_zeroize_slice(slot.key_name[..]);
+    slot = tls::TicketStek { .. };
+}
+
+fn wipe_pure_server_stek_ring_locked() {
+    for i in 2 {
+        wipe_pure_stek_slot_locked(g_pure_server_stek_ring.keys[i]);
+    }
+    g_pure_server_stek_ring.current_idx = 0;
+    g_pure_server_stek_ready = false;
+    g_pure_server_stek_cleared = true;
+}
+
+inline fn is_pure_stek_fresh_for_sealing(stek: const tls::TicketStek&, now_sec: i64) -> bool {
+    guard stek.active &&
+        stek.lifetime_sec > 0 &&
+        stek.lifetime_sec <= rfc::MAX_TICKET_LIFETIME_SECS &&
+        stek.created_sec >= 0 &&
+        now_sec >= stek.created_sec else {
+        return false;
+    }
+    return core::sub_sat_i64(now_sec, stek.created_sec) < stek.lifetime_sec;
+}
+
+fn install_pure_stek_slot_locked(slot_idx: i64, key36: const u8[:], now_sec: i64) {
+    guard slot_idx >= 0 && slot_idx < g_pure_server_stek_ring.keys.len && key36.len >= 36 else {
+        return;
+    }
+    let stek .= g_pure_server_stek_ring.keys[slot_idx];
+    wipe_pure_stek_slot_locked(stek);
     for i in 4 { stek.key_name[i] = key36[i]; }
     for i in 32 { stek.aead_key[i] = key36[4 + i]; }
-    stek.created_sec = core::now().wall_sec;
-    stek.lifetime_sec = 7200;
+    stek.created_sec = max(0, now_sec);
+    stek.lifetime_sec = PURE_STEK_LIFETIME_SEC;
     stek.active = true;
-    g_pure_server_stek_ring.current_idx = 0;
+    g_pure_server_stek_ring.current_idx = (slot_idx & 1) as u8;
     g_pure_server_stek_ready = true;
 }
 
 fn ensure_pure_server_stek_locked() -> bool {
-    if g_pure_server_stek_ready { return true; }
+    let now_sec = max(0, core::now().wall_sec);
+    if g_pure_server_stek_ready {
+        let cur_idx = (g_pure_server_stek_ring.current_idx & 1) as i64;
+        if is_pure_stek_fresh_for_sealing(g_pure_server_stek_ring.keys[cur_idx], now_sec) {
+            return true;
+        }
+        let next_idx = cur_idx ^ 1;
+        wipe_pure_stek_slot_locked(g_pure_server_stek_ring.keys[cur_idx]);
+        var rot_key: u8[36] = [0; 36];
+        defer core::secure_zeroize_slice(rot_key[..]);
+        guard core::csprng_fill(rot_key[..]) else {
+            g_pure_server_stek_ready = false;
+            return false;
+        }
+        install_pure_stek_slot_locked(next_idx, rot_key[..], now_sec);
+        return true;
+    }
     var shared: u8[36] = [0; 36];
     defer core::secure_zeroize_slice(shared[..]);
-    if native_pure_stek_get_or_init("", shared[..]) != 0 {
-        install_pure_stek_from_bytes(shared[..]);
+    if !g_pure_server_stek_cleared && native_pure_stek_get_or_init("", shared[..]) != 0 {
+        install_pure_stek_slot_locked(0, shared[..], now_sec);
         return true;
     }
     var seed: u8[36] = [0; 36];
     defer core::secure_zeroize_slice(seed[..]);
     guard core::csprng_fill(seed[..]) else { return false; }
+    if g_pure_server_stek_cleared {
+        install_pure_stek_slot_locked(0, seed[..], now_sec);
+        return true;
+    }
     guard native_pure_stek_get_or_init(seed[..], shared[..]) != 0 else { return false; }
-    install_pure_stek_from_bytes(shared[..]);
+    install_pure_stek_slot_locked(0, shared[..], now_sec);
     return true;
 }
 
 fn sync_pure_server_stek_if_ready_locked() -> bool {
     if g_pure_server_stek_ready { return true; }
+    guard !g_pure_server_stek_cleared else { return false; }
     var shared: u8[36] = [0; 36];
     defer core::secure_zeroize_slice(shared[..]);
     guard native_pure_stek_get_or_init("", shared[..]) != 0 else { return false; }
-    install_pure_stek_from_bytes(shared[..]);
+    install_pure_stek_slot_locked(0, shared[..], max(0, core::now().wall_sec));
     return true;
 }
 
@@ -85,6 +138,58 @@ fn build_pure_stek_aad(
     return true;
 }
 
+fn acquire_pure_stek_for_seal(
+    now_ms:           i64,
+    out_stek:         tls::TicketStek&,
+    out_eff_lifetime: u32&,
+) -> bool {
+    native_tls_state_lock(TLS_LOCK_TICKET_CACHE);
+    let ok_ring = ensure_pure_server_stek_locked();
+    if ok_ring {
+        out_stek = g_pure_server_stek_ring.keys[(g_pure_server_stek_ring.current_idx & 1) as i64];
+    }
+    native_tls_state_unlock(TLS_LOCK_TICKET_CACHE);
+    guard ok_ring &&
+        out_stek.active &&
+        out_stek.lifetime_sec > 0 &&
+        out_stek.lifetime_sec <= rfc::MAX_TICKET_LIFETIME_SECS else {
+        return false;
+    }
+    let now_sec = now_ms / 1000;
+    let elapsed_sec = max(0, core::sub_sat_i64(now_sec, max(0, out_stek.created_sec)));
+    let rem_sec_i64 = core::sub_sat_i64(out_stek.lifetime_sec, elapsed_sec);
+    guard rem_sec_i64 > 0 && rem_sec_i64 <= (rfc::MAX_TICKET_LIFETIME_SECS) else {
+        return false;
+    }
+    out_eff_lifetime = (rem_sec_i64 & 0xFFFFFFFF) as u32;
+    return true;
+}
+
+fn acquire_pure_stek_for_open(
+    key_name: const u8[:],
+    cur_ms:   i64,
+    out_stek: tls::TicketStek&,
+) -> bool {
+    native_tls_state_lock(TLS_LOCK_TICKET_CACHE);
+    let ready = sync_pure_server_stek_if_ready_locked();
+    var found = false;
+    if ready {
+        out_stek, found = select_matching_stek(g_pure_server_stek_ring, key_name);
+    }
+    native_tls_state_unlock(TLS_LOCK_TICKET_CACHE);
+    guard ready &&
+        found &&
+        out_stek.active &&
+        out_stek.lifetime_sec > 0 &&
+        out_stek.lifetime_sec <= rfc::MAX_TICKET_LIFETIME_SECS &&
+        out_stek.created_sec >= 0 else {
+        return false;
+    }
+    let cur_sec = cur_ms / 1000;
+    return cur_sec >= out_stek.created_sec &&
+        core::sub_sat_i64(cur_sec, out_stek.created_sec) <= out_stek.lifetime_sec;
+}
+
 // Seals a stateless PureGoose server resumption ticket bound to SNI, cipher suite, mTLS state, and CA policy.
 fn seal_pure_server_stateless_ticket<B>(
     psk:                  const u8[:],
@@ -105,24 +210,21 @@ fn seal_pure_server_stateless_ticket<B>(
     var iv: u8[12] = [0; 12];
     guard core::csprng_fill(iv[..]) else { return false; }
 
+    let now_ms = max(1, core::unix_milli(core::now()));
     var stek = tls::TicketStek { .. };
     defer core::secure_zeroize_32(stek.aead_key);
-    native_tls_state_lock(TLS_LOCK_TICKET_CACHE);
-    let ok_ring = ensure_pure_server_stek_locked();
-    if ok_ring {
-        stek = g_pure_server_stek_ring.keys[(g_pure_server_stek_ring.current_idx & 1) as i64];
-    }
-    native_tls_state_unlock(TLS_LOCK_TICKET_CACHE);
-    guard ok_ring && stek.active else { return false; }
+    var eff_lifetime: u32 = 0;
+    guard acquire_pure_stek_for_seal(now_ms, stek, eff_lifetime) else { return false; }
 
     var pt: u8[..72] = [];
     defer core::secure_zeroize_slice(pt[..]);
-    pt.push((psk.len & 0xFF) as u8);
-    for i in 48 { pt.push(if i < psk.len { psk[i] } else { 0 }); }
+    guard psk.len <= 48 else { return false; }
+    pt.resize(49, 0);
+    pt[0] = (psk.len & 0xFF) as u8;
+    core::ct_copy_bytes(pt[1..1 + psk.len], psk);
     pt.append_u16_be(cipher_suite);
-    let now_ms = max(1, core::unix_milli(core::now())) as u64;
-    pt.append_u64_be(now_ms);
-    pt.append_u32_be(stek.lifetime_sec);
+    pt.append_u64_be((now_ms & 0x7FFFFFFFFFFFFFFF) as u64);
+    pt.append_u32_be(eff_lifetime);
     pt.append_u64_be(ca_policy_hash);
     pt.push(if client_authenticated { 1 } else { 0 });
 
@@ -140,7 +242,7 @@ fn seal_pure_server_stateless_ticket<B>(
         out_ticket.try_append(tag[..]) else {
         return false;
     }
-    out_lifetime = stek.lifetime_sec;
+    out_lifetime = eff_lifetime;
     committed = true;
     return true;
 }
@@ -160,14 +262,7 @@ fn open_pure_server_stateless_ticket(
     }
     var stek = tls::TicketStek { .. };
     defer core::secure_zeroize_32(stek.aead_key);
-    native_tls_state_lock(TLS_LOCK_TICKET_CACHE);
-    let ready = sync_pure_server_stek_if_ready_locked();
-    var found = false;
-    if ready {
-        stek, found = select_matching_stek(g_pure_server_stek_ring, ticket_id[4..8]);
-    }
-    native_tls_state_unlock(TLS_LOCK_TICKET_CACHE);
-    guard ready && found else { return false; }
+    guard acquire_pure_stek_for_open(ticket_id[4..8], cur_ms, stek) else { return false; }
 
     var iv:  u8[12] = [0; 12];
     var tag: u8[16] = [0; 16];
@@ -271,6 +366,48 @@ fn compute_trust_store_policy_hash(store: const tls::TrustAnchorStore&) -> u64 {
     return core::read_le_u64(dig[..], 0);
 }
 
+fn sha256_update_client_auth_ext(ctx: core::Sha256Ctx&, cfg: const tls::ClientHandshakeConfig&) {
+    var ext_hdr: u8[16] = [0; 16];
+    ext_hdr[0] = match cfg.server_cert_type {
+        X509 => 0,
+        RawPublicKey => 1,
+    };
+    ext_hdr[1] = match cfg.client_cert_type {
+        X509 => 0,
+        RawPublicKey => 1,
+    };
+    ext_hdr[2] = match cfg.verify_mode {
+        VerifyTrustAndSan => 0,
+        InsecureSkipVerify => 1,
+        VerifyRawPublicKeyMatch => 2,
+        VerifyRawPublicKeyAny => 3,
+    };
+    ext_hdr[3] = match cfg.sni_mode {
+        SendIfValid => 0,
+        Omit => 1,
+    };
+    core::write_le_u32_at(ext_hdr[..], 4, cfg.client_chain_der.len as u32);
+    core::write_le_u32_at(ext_hdr[..], 8, cfg.expected_peer_spki.len as u32);
+    core::write_le_u32_at(ext_hdr[..], 12, cfg.ech_config_list.len as u32);
+    core::sha256_update(ctx, ext_hdr[..]);
+
+    if cfg.crl_der.len > 0 { core::sha256_update(ctx, cfg.crl_der[..]); }
+    if cfg.client_cert_der.len > 0 { core::sha256_update(ctx, cfg.client_cert_der[..]); }
+    for &chain_cert in cfg.client_chain_der {
+        var clen_buf: u8[4] = [0; 4];
+        core::write_le_u32_at(clen_buf[..], 0, chain_cert.len as u32);
+        core::sha256_update(ctx, clen_buf[..]);
+        if chain_cert.len > 0 { core::sha256_update(ctx, chain_cert[..]); }
+    }
+    if cfg.expected_peer_spki.len > 0 { core::sha256_update(ctx, cfg.expected_peer_spki[..]); }
+    if cfg.ech_config_list.len > 0 { core::sha256_update(ctx, cfg.ech_config_list[..]); }
+    for &log in cfg.ct_log_store.logs {
+        var meta: u8[3] = [if log.valid { 1 } else { 0 }, (log.operator_id >> 8) as u8, (log.operator_id & 0xFF) as u8];
+        core::sha256_update(ctx, meta[..]);
+        core::sha256_update(ctx, log.log_id[..]);
+    }
+}
+
 fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
     var ctx = core::Sha256Ctx { .. };
     var hdr: u8[32] = [0; 32];
@@ -292,13 +429,8 @@ fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
     hdr[27] = if cfg.ct_use_default_logs { 1 } else { 0 };
     core::write_le_u32_at(hdr[..], 28, cfg.ct_log_store.logs.len as u32);
     core::sha256_update(ctx, hdr[..]);
-    if cfg.crl_der.len > 0 { core::sha256_update(ctx, cfg.crl_der[..]); }
-    if cfg.client_cert_der.len > 0 { core::sha256_update(ctx, cfg.client_cert_der[..]); }
-    for &log in cfg.ct_log_store.logs {
-        var meta: u8[3] = [if log.valid { 1 } else { 0 }, (log.operator_id >> 8) as u8, (log.operator_id & 0xFF) as u8];
-        core::sha256_update(ctx, meta[..]);
-        core::sha256_update(ctx, log.log_id[..]);
-    }
+
+    sha256_update_client_auth_ext(ctx, cfg);
     sha256_update_trust_store(ctx, cfg.trust_store);
     let dig = core::sha256_final(ctx);
     return core::read_le_u64(dig[..], 0);

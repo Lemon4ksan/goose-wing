@@ -85,19 +85,17 @@ fn native_tls_csprng_bytes(out: u8[:]) -> i32 {
 struct CipherSlotAux {
     in_use:       bool                    = false,
     san_hosts:    u8[..128][..8]          = [],
-    rx_plain_buf: u8[..16384]             = [],
+    rx_plain_buf: u8[..16640]             = [],
     rx_plain_pos: i64                     = 0,
     ticket_cache: tls::SessionTicketCache = tls::SessionTicketCache { .. },
 }
 
 var g_tls_cipher_aux_pool: CipherSlotAux[>..] = [];
 
-fn ensure_cipher_slot_aux(slot: tls::CipherSlot&) -> i64 {
+fn ensure_cipher_slot_aux_locked(slot: tls::CipherSlot&) -> i64 {
     if slot.aux_idx >= 0 && slot.aux_idx < g_tls_cipher_aux_pool.len {
         return slot.aux_idx;
     }
-    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
-    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     for &aux, i in g_tls_cipher_aux_pool {
         if !aux.in_use {
             aux.in_use = true;
@@ -114,6 +112,12 @@ fn ensure_cipher_slot_aux(slot: tls::CipherSlot&) -> i64 {
     g_tls_cipher_aux_pool.push(CipherSlotAux { in_use: true, .. });
     slot.aux_idx = idx as i32;
     return idx;
+}
+
+fn ensure_cipher_slot_aux(slot: tls::CipherSlot&) -> i64 {
+    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
+    return ensure_cipher_slot_aux_locked(slot);
 }
 
 fn release_cipher_slot_aux_locked(slot: tls::CipherSlot&) {
@@ -136,11 +140,17 @@ fn release_cipher_slot_aux_locked(slot: tls::CipherSlot&) {
     slot.aux_idx = -1;
 }
 
-fn cipher_slot_rx_plain_pending(slot: const tls::CipherSlot&) -> bool {
+fn cipher_slot_rx_plain_pending_locked(slot: const tls::CipherSlot&) -> bool {
     let aux_i = slot.aux_idx as i64;
     guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return false; }
     let aux .= g_tls_cipher_aux_pool[aux_i];
     return aux.rx_plain_pos < aux.rx_plain_buf.len;
+}
+
+fn cipher_slot_rx_plain_pending(slot: const tls::CipherSlot&) -> bool {
+    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
+    return cipher_slot_rx_plain_pending_locked(slot);
 }
 
 // Wipes all cryptographic keys, IVs, traffic secrets, ticket cache material, and buffered
@@ -190,7 +200,7 @@ fn select_tls_outbound_chunk_len(rem: i64, bytes_sent: u64) -> i64, u64 {
     return chunk_len, next_bytes;
 }
 
-fn tls_drain_rx_buf(idx: i64, dst: u8[:]) -> i32 {
+fn tls_drain_rx_buf_locked(idx: i64, dst: u8[:]) -> i32 {
     guard idx >= 0 && idx < tls::g_tls_cipher_slots.len && tls::g_tls_cipher_slots[idx].in_use else { return 0; }
     let aux_i = tls::g_tls_cipher_slots[idx].aux_idx as i64;
     guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return 0; }
@@ -199,6 +209,7 @@ fn tls_drain_rx_buf(idx: i64, dst: u8[:]) -> i32 {
     guard start >= 0 && start < aux.rx_plain_buf.len else { return 0; }
     let avail = aux.rx_plain_buf[start..];
     let to_copy = min(avail.len, dst.len);
+    guard to_copy >= 0 && to_copy <= dst.len && to_copy <= avail.len else { return 0; }
     core::ct_copy_bytes(dst[..to_copy], avail[..to_copy]);
     aux.rx_plain_pos = start + to_copy;
     if aux.rx_plain_pos >= aux.rx_plain_buf.len {
@@ -207,6 +218,30 @@ fn tls_drain_rx_buf(idx: i64, dst: u8[:]) -> i32 {
         aux.rx_plain_pos = 0;
     }
     return (to_copy & 0x7FFFFFFF) as i32;
+}
+
+fn tls_drain_rx_buf(idx: i64, dst: u8[:]) -> i32 {
+    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
+    return tls_drain_rx_buf_locked(idx, dst);
+}
+
+fn tls_stage_rx_buf_locked(slot: tls::CipherSlot&, overflow: const u8[:]) -> bool {
+    let aux_i = ensure_cipher_slot_aux_locked(slot);
+    guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return false; }
+    let aux .= g_tls_cipher_aux_pool[aux_i];
+    guard aux.rx_plain_pos >= aux.rx_plain_buf.len && aux.rx_plain_buf.try_set(overflow) else {
+        return false;
+    }
+    aux.rx_plain_pos = 0;
+    return true;
+}
+
+// Stages excess decrypted plaintext in `slot`'s auxiliary overflow buffer under lock.
+fn tls_stage_rx_buf(slot: tls::CipherSlot&, overflow: const u8[:]) -> bool {
+    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
+    return tls_stage_rx_buf_locked(slot, overflow);
 }
 
 fn verify_ocsp_with_anchor(

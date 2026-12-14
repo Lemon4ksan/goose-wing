@@ -283,10 +283,10 @@ inline fn copy_parked_req_meta<Dst, Src>(dst: Dst&, src: const Src&) {
     dst.is_http10 = src.is_http10;
 }
 
-fn stash_parked_request(dst: ParkedHttpRequest&, src: const http::Request&) {
+fn stash_parked_request(dst: ParkedHttpRequest&, src: const http::Request&) -> bool {
+    guard src.body.len <= dst.req_body.cap else { return false; }
     copy_parked_req_meta(dst, src);
-    let body_take = min(src.body.len, max(dst.req_body.cap, 0));
-    let _ = dst.req_body.try_set(src.body[..body_take]);
+    return dst.req_body.try_set(src.body[..]);
 }
 
 fn restore_parked_request(src: const ParkedHttpRequest&, dst: http::Request&) {
@@ -362,7 +362,7 @@ fn flush_async_http_tx<H>(
             return;
         }
     }
-    if conn.tx_len == 0 && conn.close_after_tx {
+    if conn.tx_len == 0 && conn.close_after_tx && !conn.pending_h1_sync && conn.parked_count == 0 {
         close_async_http_conn(host, server, reactor, conn_idx);
     }
 }
@@ -380,6 +380,29 @@ inline fn flush_async_tx_wire<H>(
 ) -> bool {
     guard reactor.tx_wire_buf.len > 0 else { return true; }
     return send_async_http_bytes(host, server, reactor, conn_idx, reactor.tx_wire_buf[..]);
+}
+
+fn abort_async_h2_park_overflow<H>(
+    host:     H&,
+    server:   server::HttpServer&,
+    reactor:  server::AsyncServerReactor&,
+    conn_idx: i64,
+    h2_idx:   i64,
+    st_idx:   i64,
+    p_slot:   i64,
+) -> bool {
+    release_parked_http_slot(reactor, p_slot);
+    var err_res = http::Response { status_code: rfc::STATUS_CONTENT_TOO_LARGE, .. };
+    let h2_sess .= reactor.h2_sessions[h2_idx];
+    if st_idx >= 0 && st_idx < h2_sess.streams.len {
+        let st .= h2_sess.streams[st_idx];
+        st.pending_async = false;
+        let _ = server_internal::emit_h2_stream_response(
+            h2_sess, server.pipeline, st, st.stream_id, err_res, reactor.tx_wire_buf,
+        );
+        let _ = flush_async_tx_wire(host, server, reactor, conn_idx);
+    }
+    return conn_idx < reactor.conns.len && reactor.conns[conn_idx].in_use;
 }
 
 fn dispatch_async_h2_ready_stream<H, App>(
@@ -404,7 +427,9 @@ fn dispatch_async_h2_ready_stream<H, App>(
         reactor.h2_sessions[h2_idx], st_idx, server.pipeline, server.timer, peer_ip, now_ms, tok,
         reactor.req_scratch, parked.sctx, reactor.tx_wire_buf, app);
     if outcome == server::PipelineOutcome.Pending {
-        stash_parked_request(parked, reactor.req_scratch);
+        guard stash_parked_request(parked, reactor.req_scratch) else {
+            return abort_async_h2_park_overflow(host, server, reactor, conn_idx, h2_idx, st_idx, p_slot);
+        }
         emit_app_pump(host, app);
         return true;
     }
@@ -505,7 +530,7 @@ fn mark_async_conn_close_after_tx<H>(
     let conn .= reactor.conns[conn_idx];
     guard conn.in_use else { return; }
     conn.close_after_tx = true;
-    if conn.tx_len == 0 && !conn.pending_h1_sync {
+    if conn.tx_len == 0 && !conn.pending_h1_sync && conn.parked_count == 0 {
         close_async_http_conn(host, server, reactor, conn_idx);
     }
 }
@@ -645,7 +670,11 @@ fn step_async_h1_request<H, App>(
         server.pipeline, server.timer, peer_ip, reactor.req_scratch, reactor.cur_now_ns,
         reactor.res_scratch, future, parked.sctx, app);
     if outcome == server::PipelineOutcome.Pending {
-        stash_parked_request(parked, reactor.req_scratch);
+        guard stash_parked_request(parked, reactor.req_scratch) else {
+            release_parked_http_slot(reactor, p_slot);
+            send_async_h1_error(host, server, reactor, conn_idx, rfc::STATUS_CONTENT_TOO_LARGE);
+            return false;
+        }
         conn.pending_h1_sync = true;
         let _ = core::host_set_rx_paused(host, conn.link, true);
         emit_app_pump(host, app);

@@ -354,14 +354,61 @@ inline fn is_peer_initiated_stream(stream_id: u64, role: quic::QuicRole) -> bool
     return init_bit == 1;
 }
 
+// Checks if a stream slot has reached terminal send/receive states (mirrors quic::is_terminal).
+inline fn is_stream_slot_terminal(s: const quic::QuicStream&, role: quic::QuicRole) -> bool {
+    let can_tx = quic_stream_can_send(s.stream_id, role);
+    let can_rx = quic_stream_can_recv(s.stream_id, role);
+    let tx_done = s.send_state == quic::QuicSendState.DataRecvd ||
+        s.send_state == quic::QuicSendState.ResetRecvd;
+    if can_tx && !tx_done {
+        return false;
+    }
+    let rx_done = s.recv_state == quic::QuicRecvState.DataRead ||
+        s.recv_state == quic::QuicRecvState.ResetRead;
+    if can_rx && !rx_done {
+        return false;
+    }
+    return true;
+}
+
+// Checks whether a closed stream ID can be tracked without dropping existing evicted IDs.
+inline fn can_record_evicted_closed_stream(
+    tbl:       const quic::QuicStreamTable&,
+    stream_id: u64,
+) -> bool {
+    let stype = (stream_id & 3) as i64;
+    let ord = stream_id >> 2;
+    if ord <= tbl.retired_contiguous_ord[stype] {
+        return true;
+    }
+    for id in tbl.evicted_closed_ids {
+        if id == stream_id {
+            return true;
+        }
+    }
+    return tbl.evicted_closed_ids.len < tbl.evicted_closed_ids.cap;
+}
+
 // Validates stream ordinal against configured peer stream limits (RFC 9000 Section 4.6).
 inline fn validate_peer_stream_limit(tbl: const quic::QuicStreamTable&, stream_id: u64) -> bool {
     guard is_peer_initiated_stream(stream_id, tbl.role) else { return true; }
     let stream_idx = stream_id >> 2;
-    if (stream_id & 2) != 0 {
-        return stream_idx < tbl.max_streams_uni;
+    let within_limit = if (stream_id & 2) != 0 {
+        stream_idx < tbl.max_streams_uni
+    } else {
+        stream_idx < tbl.max_streams_bidi
+    };
+    guard within_limit else { return false; }
+    if tbl.streams.len < tbl.streams.cap {
+        return true;
     }
-    return stream_idx < tbl.max_streams_bidi;
+    for &slot in tbl.streams {
+        if is_stream_slot_terminal(slot, tbl.role)
+            && can_record_evicted_closed_stream(tbl, slot.stream_id) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Creates a new stream initialized with peer transport parameter send limits from `tbl`.
@@ -428,8 +475,8 @@ inline fn record_evicted_closed_stream(tbl: quic::QuicStreamTable&, stream_id: u
             return;
         }
     }
-    if tbl.evicted_closed_ids.len >= tbl.evicted_closed_ids.cap && tbl.evicted_closed_ids.len > 0 {
-        quic_shift_remove_at(tbl.evicted_closed_ids, 0);
+    guard tbl.evicted_closed_ids.len < tbl.evicted_closed_ids.cap else {
+        return;
     }
     tbl.evicted_closed_ids.push(stream_id);
 }

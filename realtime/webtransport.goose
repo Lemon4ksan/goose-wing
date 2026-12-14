@@ -89,7 +89,20 @@ fn validate_webtransport_origin(
     req:    const http::Request&,
     policy: const security::CorsPolicy&,
 ) -> bool {
-    let origin = req.headers.find_header("Origin").trim_lws();
+    var origin:       const u8[:] = req.headers.raw_buf[..0];
+    var origin_count: i64         = 0;
+    for &e in req.headers.entries {
+        guard req.headers.entry_name(e).eq_ascii_fold(rfc::HEADER_ORIGIN) else { continue; }
+        origin_count += 1;
+        guard origin_count == 1 else { return false; }
+        origin = req.headers.entry_value(e).trim_lws();
+    }
+    guard origin_count == 1
+        && !origin.contains_byte(',')
+        && !origin.contains_byte(' ')
+        && !origin.contains_byte('\t') else {
+        return false;
+    }
     return security::is_origin_allowed(policy, origin);
 }
 

@@ -1138,6 +1138,11 @@ fn wipe_sensitive_interceptor_headers(hdrs: InterceptorHeader[..4]&) {
     }
 }
 
+struct KeptDefaultHeader {
+    name: u8[..64]  = [],
+    val:  u8[..256] = [],
+}
+
 fn wipe_sensitive_default_headers(hdrs: http::HeaderMap&) {
     var has_sens = false;
     for &e in hdrs.entries {
@@ -1147,24 +1152,20 @@ fn wipe_sensitive_default_headers(hdrs: http::HeaderMap&) {
         }
     }
     guard has_sens else { return; }
-    var kept_names: u8[..64][..16]  = [];
-    var kept_vals:  u8[..256][..16] = [];
+    var kept: KeptDefaultHeader[..16] = [];
     for &e in hdrs.entries {
         let name = http::entry_name(hdrs, e);
-        let sens = http::is_sensitive(e) || http::is_heuristic_sensitive_header(name);
-        if !sens && kept_names.len < 16 {
-            var n_buf: u8[..64]  = [];
-            var v_buf: u8[..256] = [];
-            if n_buf.try_set(name) && v_buf.try_set(http::entry_value(hdrs, e)) {
-                let _ = kept_names.try_push(n_buf);
-                let _ = kept_vals.try_push(v_buf);
+        if !http::is_sensitive(e) && !http::is_heuristic_sensitive_header(name) && kept.len < 16 {
+            var pair = KeptDefaultHeader { .. };
+            if pair.name.try_set(name) && pair.val.try_set(http::entry_value(hdrs, e)) {
+                let _ = kept.try_push(pair);
             }
         }
     }
     core::secure_zeroize_slice(hdrs.raw_buf[..]);
     hdrs.clear();
-    for i in kept_names.len {
-        http::set_header(hdrs, kept_names[i][..], kept_vals[i][..]);
+    for &kh in kept {
+        http::set_header(hdrs, kh.name[..], kh.val[..]);
     }
 }
 

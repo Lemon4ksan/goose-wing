@@ -117,27 +117,30 @@ struct QuicMpPathSlot {
     phase_highest_pn:        u64                  = 0,
 }
 
+struct QuicMpPathRange {
+    start: u64 = 0,
+    end:   u64 = 0,
+}
+
 struct QuicMultipathState {
-    local_enabled:             bool                = false,
-    peer_enabled:              bool                = false,
-    negotiated:                bool                = false,
-    local_max_path_id:         u64                 = 0,
-    remote_initial_max_path:   u64                 = 0,
-    remote_max_path_id:        u64                 = 0,
-    effective_max_path_id:     u64                 = 0,
-    max_path_id_tx_pending:    bool                = false,
-    paths_blocked_tx_pending:  bool                = false,
-    paths_blocked_val:         u64                 = 0,
-    cids_provisioned:          bool                = false,
-    tx_path_rr:                i64                 = 0,
-    no_path_grace_deadline_ns: u64                 = 0,
-    abandoned_mask_low:        u64                 = 0,
-    abandoned_extra:           u64[..32]           = [],
-    abandoned_floor:           u64                 = 0,
-    has_abandoned_floor:       bool                = false,
-    max_abandoned_path_id:     u64                 = 0,
-    has_abandoned:             bool                = false,
-    paths:                     QuicMpPathSlot[..6] = [],
+    local_enabled:             bool                  = false,
+    peer_enabled:              bool                  = false,
+    negotiated:                bool                  = false,
+    local_max_path_id:         u64                   = 0,
+    remote_initial_max_path:   u64                   = 0,
+    remote_max_path_id:        u64                   = 0,
+    effective_max_path_id:     u64                   = 0,
+    max_path_id_tx_pending:    bool                  = false,
+    paths_blocked_tx_pending:  bool                  = false,
+    paths_blocked_val:         u64                   = 0,
+    cids_provisioned:          bool                  = false,
+    tx_path_rr:                i64                   = 0,
+    no_path_grace_deadline_ns: u64                   = 0,
+    abandoned_mask_low:        u64                   = 0,
+    abandoned_ranges:          QuicMpPathRange[..32] = [],
+    abandoned_floor:           u64                   = 0,
+    has_abandoned_floor:       bool                  = false,
+    paths:                     QuicMpPathSlot[..6]   = [],
 }
 
 // ---- Nonce & Wire Frame Codecs (draft-ietf-quic-multipath-21 §2.4, §4) -----
@@ -340,51 +343,86 @@ fn mp_is_path_abandoned(mp: const QuicMultipathState&, path_id: u64) -> bool {
     if mp.has_abandoned_floor && path_id <= mp.abandoned_floor {
         return true;
     }
-    for i in mp.abandoned_extra.len {
-        if mp.abandoned_extra[i] == path_id {
+    for &r in mp.abandoned_ranges {
+        if path_id >= r.start && path_id <= r.end {
             return true;
         }
     }
     return false;
 }
 
-fn mp_mark_path_abandoned(mp: QuicMultipathState&, path_id: u64) {
-    if !mp.has_abandoned || path_id > mp.max_abandoned_path_id {
-        mp.max_abandoned_path_id = path_id;
-        mp.has_abandoned = true;
+inline fn mp_sweep_contiguous_abandoned_floor(mp: QuicMultipathState&) {
+    let n = mp.abandoned_ranges.len;
+    for _ in n {
+        guard mp.abandoned_ranges.len > 0 && mp.abandoned_floor < 0xFFFFFFFFFFFFFFFF else { return; }
+        let next_floor = mp.abandoned_floor + 1;
+        guard mp.abandoned_ranges[0].start <= next_floor else { return; }
+        if mp.abandoned_ranges[0].end > mp.abandoned_floor {
+            mp.abandoned_floor = mp.abandoned_ranges[0].end;
+        }
+        quic_internal::quic_shift_remove_at(mp.abandoned_ranges, 0);
     }
+}
+
+inline fn mp_merge_next_abandoned_range(mp: QuicMultipathState&, idx: i64, path_id: u64) {
+    guard idx >= 0 && idx < mp.abandoned_ranges.len - 1 && path_id < 0xFFFFFFFFFFFFFFFF else {
+        return;
+    }
+    let next_i = idx + 1;
+    guard mp.abandoned_ranges[next_i].start == path_id + 1 else {
+        return;
+    }
+    let next_end = mp.abandoned_ranges[next_i].end;
+    mp.abandoned_ranges[idx].end = next_end;
+    quic_internal::quic_shift_remove_at(mp.abandoned_ranges, next_i);
+}
+
+fn mp_try_extend_abandoned_range(mp: QuicMultipathState&, path_id: u64) -> i64, bool {
+    let n = mp.abandoned_ranges.len;
+    for i in n {
+        guard i >= 0 && i < mp.abandoned_ranges.len else { return n, false; }
+        let r_start = mp.abandoned_ranges[i].start;
+        let r_end = mp.abandoned_ranges[i].end;
+        if path_id >= r_start && path_id <= r_end {
+            return i, true;
+        }
+        if r_end < 0xFFFFFFFFFFFFFFFF && path_id == r_end + 1 {
+            mp.abandoned_ranges[i].end = path_id;
+            mp_merge_next_abandoned_range(mp, i, path_id);
+            return i, true;
+        }
+        if r_start > 0 && path_id < 0xFFFFFFFFFFFFFFFF && path_id + 1 == r_start {
+            mp.abandoned_ranges[i].start = path_id;
+            return i, true;
+        }
+        if path_id < r_start {
+            return i, false;
+        }
+    }
+    return n, false;
+}
+
+fn mp_mark_path_abandoned(mp: QuicMultipathState&, path_id: u64) -> bool {
     if path_id < 64 {
         mp.abandoned_mask_low |= (1 as u64) << path_id;
-        return;
+        return true;
     }
-    guard !mp.has_abandoned_floor || path_id > mp.abandoned_floor else { return; }
-    var ins_idx = mp.abandoned_extra.len;
-    for i in mp.abandoned_extra.len {
-        let v = mp.abandoned_extra[i];
-        if v == path_id { return; }
-        if v > path_id {
-            ins_idx = i;
-            break;
-        }
+    guard !mp.has_abandoned_floor || path_id > mp.abandoned_floor else { return true; }
+    let next_floor = if mp.has_abandoned_floor { mp.abandoned_floor + 1 } else { 64 };
+    if path_id == next_floor {
+        mp.abandoned_floor = path_id;
+        mp.has_abandoned_floor = true;
+        mp_sweep_contiguous_abandoned_floor(mp);
+        return true;
     }
-    if mp.abandoned_extra.len >= mp.abandoned_extra.cap && mp.abandoned_extra.len > 0 {
-        if ins_idx == 0 {
-            mp.abandoned_floor = path_id;
-            mp.has_abandoned_floor = true;
-            return;
-        }
-        let evicted = mp.abandoned_extra[0];
-        if !mp.has_abandoned_floor || evicted > mp.abandoned_floor {
-            mp.abandoned_floor = evicted;
-            mp.has_abandoned_floor = true;
-        }
-        quic_internal::quic_shift_remove_at(mp.abandoned_extra, 0);
-        ins_idx -= 1;
+    let ins_idx, handled = mp_try_extend_abandoned_range(mp, path_id);
+    if handled { return true; }
+    guard ins_idx >= 0 && ins_idx <= mp.abandoned_ranges.len &&
+        mp.abandoned_ranges.len < mp.abandoned_ranges.cap else {
+        return false;
     }
-    guard ins_idx >= 0 && ins_idx <= mp.abandoned_extra.len && mp.abandoned_extra.len < mp.abandoned_extra.cap else {
-        return;
-    }
-    mp.abandoned_extra.insert_at(ins_idx, path_id);
+    mp.abandoned_ranges.insert_at(ins_idx, QuicMpPathRange { start: path_id, end: path_id });
+    return true;
 }
 
 fn mp_find_path_slot(mp: const QuicMultipathState&, path_id: u64) -> i64 {
@@ -440,12 +478,54 @@ fn mp_next_open_path_id(mp: const QuicMultipathState&, skip_path_id: u64) -> u64
     return 0, false;
 }
 
-fn mp_find_next_open_path_id(mp: const QuicMultipathState&) -> u64 {
-    var candidate = if mp.has_abandoned { core::add_sat_u64(mp.max_abandoned_path_id, 1) } else { 1 };
+inline fn mp_is_path_id_busy_in_slots(mp: const QuicMultipathState&, path_id: u64) -> bool {
     for &p in mp.paths {
-        if p.active && p.path_id >= candidate && p.lifecycle != QuicMpPathLifecycle.CidReady {
+        if p.active && p.path_id == path_id && p.lifecycle != QuicMpPathLifecycle.CidReady {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline fn mp_skip_abandoned_ranges(mp: const QuicMultipathState&, start_id: u64) -> u64 {
+    var candidate = start_id;
+    for &r in mp.abandoned_ranges {
+        if candidate >= r.start && candidate <= r.end {
+            candidate = if r.end < 0xFFFFFFFFFFFFFFFF { r.end + 1 } else { 0xFFFFFFFFFFFFFFFF };
+        }
+    }
+    return candidate;
+}
+
+inline fn mp_advance_past_busy_slot(mp: const QuicMultipathState&, start_id: u64) -> u64 {
+    var candidate = start_id;
+    for &p in mp.paths {
+        if p.active && p.path_id == candidate && p.lifecycle != QuicMpPathLifecycle.CidReady {
             candidate = if p.path_id < 0xFFFFFFFFFFFFFFFF { p.path_id + 1 } else { 0xFFFFFFFFFFFFFFFF };
         }
+    }
+    return candidate;
+}
+
+fn mp_find_next_open_path_id(mp: const QuicMultipathState&) -> u64 {
+    for cid_i in 1..64 {
+        let cid = cid_i as u64;
+        let bit = (mp.abandoned_mask_low & ((1 as u64) << cid)) != 0;
+        if !bit && !mp_is_path_id_busy_in_slots(mp, cid) {
+            return cid;
+        }
+    }
+    var candidate = 64 as u64;
+    if mp.has_abandoned_floor && candidate <= mp.abandoned_floor {
+        guard mp.abandoned_floor < 0xFFFFFFFFFFFFFFFF else { return 0xFFFFFFFFFFFFFFFF; }
+        candidate = mp.abandoned_floor + 1;
+    }
+    let max_hops = mp.paths.len + 1;
+    for _ in max_hops {
+        let prev = candidate;
+        candidate = mp_skip_abandoned_ranges(mp, candidate);
+        candidate = mp_advance_past_busy_slot(mp, candidate);
+        if candidate == prev { break; }
     }
     return candidate;
 }

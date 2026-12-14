@@ -81,12 +81,26 @@ fn seal_ech_inner<B>(
     out_enc:      u8[32]&,
     out_ct:       B&,
 ) -> bool {
+    var committed = false;
+    defer if !committed {
+        out_ct.clear();
+        core::secure_zeroize_32(out_enc);
+    };
+    guard config.version == rfc::ECH_VERSION_RFC9849 &&
+        config.kem_id == rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256 &&
+        config.raw_bytes.len >= 4 &&
+        tls_internal::is_supported_ech_cipher(cs) else {
+        return false;
+    }
+    if config.cipher_suites.len > 0 {
+        guard tls_internal::ech_config_allows_cipher(config, cs) else { return false; }
+    }
     var info: u8[..2064] = [];
     info.append("tls ech");
     info.push(0x00);
     guard info.try_append(config.raw_bytes[..]) else { return false; }
 
-    return core::hpke_seal_base(
+    guard core::hpke_seal_base(
         config.public_key,
         info[..],
         outer_aad,
@@ -95,7 +109,9 @@ fn seal_ech_inner<B>(
         cs.aead_id,
         out_enc,
         out_ct,
-    );
+    ) else { return false; }
+    committed = true;
+    return true;
 }
 
 // RFC 9849 Section 6.1.6: Handshaking with ClientHelloOuter - Validates EncryptedExtensions retry_configs syntax including GREASE-only lists.

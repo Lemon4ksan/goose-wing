@@ -470,8 +470,13 @@ fn stage_server_cors(
         res.status_code = rfc::STATUS_INTERNAL_SERVER_ERROR;
         return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_INTERNAL_SERVER_ERROR as u16 };
     }
+    if cors_res == security::CorsResult.RejectedPreflightMethod ||
+        cors_res == security::CorsResult.RejectedPreflightHeaders {
+        res.status_code = rfc::STATUS_FORBIDDEN;
+        return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_FORBIDDEN as u16 };
+    }
     if cors_res == security::CorsResult.RejectedOrigin {
-        let has_acrm = http::header(req, rfc::HEADER_ACCESS_CONTROL_REQUEST_METHOD).len > 0;
+        let has_acrm = http::has_header(req, rfc::HEADER_ACCESS_CONTROL_REQUEST_METHOD);
         let is_preflight = req.method[..] == rfc::METHOD_OPTIONS && has_acrm;
         if is_preflight || cors_policy.reject_non_matching_origin {
             res.status_code = rfc::STATUS_FORBIDDEN;

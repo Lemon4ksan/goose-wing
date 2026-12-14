@@ -163,6 +163,8 @@ fn check_crl_der_revocation(
     issuer_raw:    const u8[:],
     now_unix:      i64,
 ) -> Alert {
+    guard issuer_cert.subject_raw.length > 0 else { return Alert.UnknownCa; }
+    guard issuer_cert.is_ca else { return Alert.BadCertificate; }
     var parent_pubkey = span_slice(issuer_raw, issuer_cert.spki_pubkey);
     if parent_pubkey.len >= 2 && parent_pubkey[0] == 0 {
         parent_pubkey = parent_pubkey[1..];

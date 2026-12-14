@@ -398,7 +398,6 @@ fn parse_overflow_headers_loop(
                 cursor += 2;
                 break;
             }
-            if b0 == '\n' { cursor += 1; break; }
             return http::HeaderParseError.InvalidHeaderValue;
         }
         let line_end = http::find_line_end_idx(active_buf, pos);
@@ -427,6 +426,7 @@ fn parse_overflow_headers_loop(
         }
     }
 
+    guard cursor == buf_len else { return http::HeaderParseError.InvalidHeaderValue; }
     finished = true;
     map.valid = true;
     return http::HeaderParseError.None;
@@ -657,6 +657,53 @@ checkfree inline fn needs_header_byte_sanitization(s: const u8[:]) -> bool {
     return false;
 }
 
+fn append_header_chain_tail(map: http::HeaderMap&, start_idx: i64, idx_u8: u8) {
+    let entry_count = map.entries.len;
+    var cur = start_idx;
+    while cur >= 0 && cur < entry_count && map.entries[cur].next_idx != 0xFF {
+        cur = map.entries[cur].next_idx;
+    }
+    if cur >= 0 && cur < entry_count {
+        map.entries[cur].next_idx = idx_u8;
+    }
+}
+
+fn prev_matches_custom_entry(
+    map:              const http::HeaderMap&,
+    prev_i:           i64,
+    hname:            u32,
+    name_i:           const u8[:],
+    unresolved_arena: bool,
+    spill_raw:        const u8[:],
+) -> bool {
+    guard prev_i >= 0 && prev_i < map.entries.len else { return false; }
+    guard map.entries[prev_i].name_hash == hname else { return false; }
+    if unresolved_arena {
+        return map.entries[prev_i].reserved == http::HEADER_SRC_ARENA;
+    }
+    let name_p = http::resolve_entry_name_buf(map.raw_buf[..], spill_raw, map.entries[prev_i]);
+    return name_p.len > 0 && name_p.eq_ascii_fold(name_i);
+}
+
+fn link_custom_header_chain_entry(
+    map:       http::HeaderMap&,
+    i:         i64,
+    spill_raw: const u8[:],
+) {
+    guard i >= 0 && i < map.entries.len else { return; }
+    let idx_u8 = i as u8;
+    let hname = map.entries[i].name_hash;
+    let name_i = http::resolve_entry_name_buf(map.raw_buf[..], spill_raw, map.entries[i]);
+    let unresolved_arena = name_i.len == 0 && map.entries[i].reserved == http::HEADER_SRC_ARENA;
+    guard name_i.len > 0 || unresolved_arena else { return; }
+    for prev_i in i {
+        if prev_matches_custom_entry(map, prev_i, hname, name_i, unresolved_arena, spill_raw) {
+            append_header_chain_tail(map, prev_i, idx_u8);
+            break;
+        }
+    }
+}
+
 fn rebuild_inline_slots_and_chains(
     map:       http::HeaderMap&,
     spill_raw: const u8[:] = "",
@@ -665,8 +712,7 @@ fn rebuild_inline_slots_and_chains(
     for i in map.entries.len {
         map.entries[i].next_idx = 0xFF;
     }
-    let entry_count = map.entries.len;
-    for i in entry_count {
+    for i in map.entries.len {
         let idx_u8 = i as u8;
         let wk = map.entries[i].well_known_id;
         if wk != 0xFF && (wk as i64) < 64 {
@@ -676,32 +722,10 @@ fn rebuild_inline_slots_and_chains(
                 map.inline_slots[slot] = idx_u8;
                 continue;
             }
-            var cur = first as i64;
-            while cur >= 0 && cur < entry_count && map.entries[cur].next_idx != 0xFF {
-                cur = map.entries[cur].next_idx;
-            }
-            if cur >= 0 && cur < entry_count {
-                map.entries[cur].next_idx = idx_u8;
-            }
+            append_header_chain_tail(map, first, idx_u8);
             continue;
         }
-        let hname = map.entries[i].name_hash;
-        let name_i = http::resolve_entry_name_buf(map.raw_buf[..], spill_raw, map.entries[i]);
-        guard name_i.len > 0 else { continue; }
-        for prev_i in i {
-            guard map.entries[prev_i].name_hash == hname else { continue; }
-            let name_p = http::resolve_entry_name_buf(map.raw_buf[..], spill_raw, map.entries[prev_i]);
-            let match_name = name_p.len > 0 && name_p.eq_ascii_fold(name_i);
-            guard match_name else { continue; }
-            var cur = prev_i;
-            while cur >= 0 && cur < entry_count && map.entries[cur].next_idx != 0xFF {
-                cur = map.entries[cur].next_idx;
-            }
-            if cur >= 0 && cur < entry_count {
-                map.entries[cur].next_idx = idx_u8;
-            }
-            break;
-        }
+        link_custom_header_chain_entry(map, i, spill_raw);
     }
 }
 
@@ -798,8 +822,7 @@ inline fn consume_empty_header_terminator(buf: const u8[:], cursor: i64&) -> i32
         return -1;
     }
     if b == '\n' {
-        cursor = cur + 1;
-        return 1;
+        return -1;
     }
     return 0;
 }
@@ -844,6 +867,7 @@ fn parse_headers_body_validated(
         }
     }
 
+    guard cursor == buf_len else { return http::HeaderParseError.InvalidHeaderValue; }
     map.valid = true;
     return http::HeaderParseError.None;
 }

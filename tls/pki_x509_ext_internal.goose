@@ -110,10 +110,13 @@ fn read_tbs_spki(
     tbs_end:  i64,
     out:      tls::ParsedCert&,
 ) -> bool {
+    let spki_raw_start = tbs_seq.buf;
     var spki = core::cursor_from(raw_cert[..0]);
     if !tls::get_asn1_element(tbs_seq, rfc::ASN1_TAG_SEQUENCE, spki) { return false; }
     let spki_end = core::sub_sat_i64(tbs_end, tbs_seq.cursor_len());
-    out.spki_raw = tls::span_from_end(tbs_end, tbs_seq.cursor_len(), spki.buf.len);
+    let spki_tlv_len = core::sub_sat_i64(spki_raw_start.len, tbs_seq.cursor_len());
+    guard spki_tlv_len > 0 else { return false; }
+    out.spki_raw = tls::span_from_end(tbs_end, tbs_seq.cursor_len(), spki_tlv_len);
 
     var spki_alg = core::cursor_from(raw_cert[..0]);
     if !tls::get_asn1_element(spki, rfc::ASN1_TAG_SEQUENCE, spki_alg) { return false; }

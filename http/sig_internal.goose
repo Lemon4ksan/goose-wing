@@ -551,8 +551,14 @@ fn attach_request_signature_headers(
           format_signature_header_value(params.label[..], b64_sig, sig_hdr) else {
         return false;
     }
-    http::set_header(req, rfc::HEADER_SIGNATURE_INPUT, input_hdr[..]);
-    http::set_header(req, rfc::HEADER_SIGNATURE, sig_hdr[..]);
+    let saved_headers = copy(req.headers);
+    var committed = false;
+    defer if !committed { req.headers = copy(saved_headers); };
+    guard http::set_or_replace(req.headers, rfc::HEADER_SIGNATURE_INPUT, input_hdr[..]) &&
+          http::set_or_replace(req.headers, rfc::HEADER_SIGNATURE, sig_hdr[..]) else {
+        return false;
+    }
+    committed = true;
     return true;
 }
 
@@ -567,8 +573,14 @@ fn attach_response_signature_headers(
           format_signature_header_value(params.label[..], b64_sig, sig_hdr) else {
         return false;
     }
-    res.set_header(rfc::HEADER_SIGNATURE_INPUT, input_hdr[..]);
-    res.set_header(rfc::HEADER_SIGNATURE, sig_hdr[..]);
+    let saved_headers = copy(res.headers);
+    var committed = false;
+    defer if !committed { res.headers = copy(saved_headers); };
+    guard http::set_or_replace(res.headers, rfc::HEADER_SIGNATURE_INPUT, input_hdr[..]) &&
+          http::set_or_replace(res.headers, rfc::HEADER_SIGNATURE, sig_hdr[..]) else {
+        return false;
+    }
+    committed = true;
     return true;
 }
 

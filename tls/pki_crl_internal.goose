@@ -18,14 +18,27 @@ namespace core = wing_core;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 
+// RFC 5280 Section 5.2.4: Delta CRL Indicator (2.5.29.27)
+const OID_DELTA_CRL_INDICATOR: const u8[3] = [0x55, 0x1D, 0x1B];
+// RFC 5280 Section 5.2.5: Issuing Distribution Point (2.5.29.28)
+const OID_ISSUING_DISTRIBUTION_POINT: const u8[3] = [0x55, 0x1D, 0x1C];
+
 inline fn validate_crl_serial_length(serial_bytes: const u8[:]) -> bool {
-    guard tls::validate_asn1_integer(serial_bytes, true) else { return false; }
+    let is_zero = serial_bytes.len == 1 && serial_bytes[0] == 0x00;
+    guard is_zero || tls::validate_asn1_integer(serial_bytes, true) else { return false; }
     var start: i64 = 0;
     if serial_bytes.len > 1 && serial_bytes[0] == 0x00 {
         start = 1;
     }
     let sig_len = core::sub_sat_i64(serial_bytes.len, start);
     return sig_len > 0 && sig_len <= 20;
+}
+
+inline fn crl_record_unique_ext_oid(seen: (const u8[:])[..64]&, oid: const u8[:]) -> bool {
+    for prev in seen {
+        if prev == oid { return false; }
+    }
+    return seen.try_push(oid);
 }
 
 fn crl_next_non_critical_ext(
@@ -46,15 +59,17 @@ fn crl_next_non_critical_ext(
         single_ext.buf.len == 0;
 }
 
-// RFC 5280 Section 5.2: CRL Extensions - Rejects empty extension lists and unrecognized critical extensions.
+// RFC 5280 Section 5.3: CRL Entry Extensions - Rejects empty lists, critical extensions, and duplicates.
 fn validate_no_critical_x509_extensions(ext_seq_raw: const u8[:]) -> bool {
     guard ext_seq_raw.len > 0 else { return false; }
     var seq = core::cursor_from(ext_seq_raw);
     var single_ext = core::cursor_from(ext_seq_raw[..0]);
     var oid = core::cursor_from(ext_seq_raw[..0]);
     var oct = core::cursor_from(ext_seq_raw[..0]);
+    var seen_oids: (const u8[:])[..64] = [];
     while seq.buf.len > 0 {
         guard crl_next_non_critical_ext(seq, single_ext, oid, oct) else { return false; }
+        guard crl_record_unique_ext_oid(seen_oids, oid.buf) else { return false; }
     }
     return true;
 }
@@ -144,22 +159,28 @@ fn validate_crl_number_value(ext_oct_raw: const u8[:]) -> bool {
     guard tls::get_asn1_element(c, rfc::ASN1_TAG_INTEGER, num_elem) && c.cursor_len() == 0 else {
         return false;
     }
-    let is_zero = num_elem.buf.len == 1 && num_elem.buf[0] == 0x00;
-    return is_zero || validate_crl_serial_length(num_elem.buf);
+    return validate_crl_serial_length(num_elem.buf);
 }
 
-// RFC 5280 Section 5.2 & 5.2.3: Validates v2 CRL extensions and enforces mandatory non-critical cRLNumber.
+// RFC 5280 Section 5.2 & 5.2.3: Validates v2 CRL extensions, rejects delta/IDP or duplicate extensions,
+// and enforces mandatory non-critical cRLNumber.
 fn validate_v2_crl_extensions(ext_seq_raw: const u8[:]) -> bool {
     guard ext_seq_raw.len > 0 else { return false; }
     var seq = core::cursor_from(ext_seq_raw);
     var single_ext = core::cursor_from(ext_seq_raw[..0]);
     var oid = core::cursor_from(ext_seq_raw[..0]);
     var ext_oct = core::cursor_from(ext_seq_raw[..0]);
+    var seen_oids: (const u8[:])[..64] = [];
     var has_crl_number = false;
     while seq.buf.len > 0 {
         guard crl_next_non_critical_ext(seq, single_ext, oid, ext_oct) else { return false; }
+        guard oid.buf != OID_DELTA_CRL_INDICATOR[..] &&
+            oid.buf != OID_ISSUING_DISTRIBUTION_POINT[..] else {
+            return false;
+        }
+        guard crl_record_unique_ext_oid(seen_oids, oid.buf) else { return false; }
         if oid.buf == rfc::OID_CRL_NUMBER[..] {
-            guard !has_crl_number && validate_crl_number_value(ext_oct.buf) else { return false; }
+            guard validate_crl_number_value(ext_oct.buf) else { return false; }
             has_crl_number = true;
         }
     }
@@ -394,7 +415,7 @@ fn crl_parse_tbs_header(
     }
     var issuer_seq = core::cursor_from(empty);
     guard tls::get_asn1_element(tbs, rfc::ASN1_TAG_SEQUENCE, issuer_seq) else { return empty, tls::Alert.DecodeError; }
-    guard issuer_seq.buf.len > 0 && (iss_subj.len == 0 || issuer_seq.buf == iss_subj) else {
+    guard issuer_seq.buf.len > 0 && iss_subj.len > 0 && issuer_seq.buf == iss_subj else {
         return empty, tls::Alert.UnknownCa;
     }
 

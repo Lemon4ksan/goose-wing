@@ -2500,7 +2500,10 @@ fn feed_h3_qpack_stream_bytes<B>(
     for _ in max_iters {
         if rem_off >= data.len && rx_buf.len == 0 { break; }
         let stop, ok = step_qpack_stream_chunk(slot_idx, rx_buf, data, rem_off, kind);
-        if stop { return ok; }
+        if stop {
+            guard ok else { return false; }
+            break;
+        }
     }
     if kind == H3QpackStreamKind.Encoder {
         return replay_ready_qpack_streams(slot_idx);

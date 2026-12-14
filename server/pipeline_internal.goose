@@ -200,7 +200,7 @@ fn evaluate_server_integrity_and_crypto(
     res:    http::Response&,
 ) -> bool {
     if cfg.verify_request_digest
-        && http::header(req, rfc::HEADER_CONTENT_DIGEST).len > 0
+        && http::has_header(req, rfc::HEADER_CONTENT_DIGEST)
         && !http::verify_request_content_digest(req) {
         set_pipeline_error_status(
             cfg, res, rfc::STATUS_BAD_REQUEST, "Bad Request", "Content-Digest verification failed",
@@ -208,7 +208,7 @@ fn evaluate_server_integrity_and_crypto(
         return false;
     }
     if cfg.verify_request_digest
-        && http::header(req, rfc::HEADER_REPR_DIGEST).len > 0
+        && http::has_header(req, rfc::HEADER_REPR_DIGEST)
         && !http::verify_request_repr_digest(req) {
         set_pipeline_error_status(
             cfg, res, rfc::STATUS_BAD_REQUEST, "Bad Request", "Repr-Digest verification failed",
@@ -558,7 +558,12 @@ fn verify_pipeline_body_stream<UserStage>(
     user_stage: UserStage&,
 ) -> bool {
     let stream_bits = wire::STAGE_SRV_IN_CONTENT_DIGEST | wire::STAGE_SRV_IN_DECOMPRESS;
-    guard req.body.len > 0 && (sctx.ingress_mask & stream_bits) != 0 else {
+    guard (sctx.ingress_mask & stream_bits) != 0 else {
+        return true;
+    }
+    let has_body_hdr = http::has_header(req, rfc::HEADER_CONTENT_DIGEST)
+        || http::has_header(req, rfc::HEADER_CONTENT_ENCODING);
+    guard req.body.len > 0 || has_body_hdr else {
         return true;
     }
     var body_stream, ok_bs = server::begin_server_body_stream(req, sctx.ingress_mask);

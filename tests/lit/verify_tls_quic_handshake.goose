@@ -961,7 +961,7 @@ fn build_large_nst_msg(out_msg: u8[..4096]&) {
     body.append_u16_be(8);
     body.append_u16_be(rfc::TLS_EXT_EARLY_DATA);
     body.append_u16_be(4);
-    body.append_u32_be(16384);
+    body.append_u32_be(0xFFFFFFFF);
 
     out_msg.push(rfc::TLS_HS_NEW_SESSION_TICKET);
     core::append_u24_be(out_msg, body.len as u32);

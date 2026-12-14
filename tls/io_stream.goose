@@ -75,11 +75,13 @@ fn tls_io_handshake<Io>(s: TlsIoStream<Io>&, timeout_ms: u32 = 5000) -> TlsBacke
     return TlsBackendStatus.HandshakeError;
 }
 
+const MAX_TLS_IO_STREAM_BYTES: i64 = 0x7FFFFFFF;
+
 // Encrypts `data` through `s.ep` and flushes ciphertext to `s.io`.
 // Conforms to `core::stream_send<TlsIoStream<Io>>`.
 fn send<Io>(s: TlsIoStream<Io>&, data: const u8[:]) -> i32 {
-    let n = data.len;
-    guard n > 0 else { return 0; }
+    let n = min(data.len, MAX_TLS_IO_STREAM_BYTES);
+    guard n > 0 && n <= data.len else { return 0; }
     guard !s.ep.closed && s.ep.established else { return -1; }
     var off:    i64 = 0;
     var stalls: i32 = 0;
@@ -95,16 +97,21 @@ fn send<Io>(s: TlsIoStream<Io>&, data: const u8[:]) -> i32 {
         guard st == TlsBackendStatus.WantWrite && stalls < 8 else { return -1; }
         stalls += 1;
     }
-    return (off & 0x7FFFFFFF) as i32;
+    guard off >= 0 && off <= MAX_TLS_IO_STREAM_BYTES else { return -1; }
+    return off as i32;
 }
 
 // Decrypts application plaintext into `dst`, pulling ciphertext from `s.io` as needed.
 // Conforms to `core::stream_recv<TlsIoStream<Io>>`.
 fn recv_slice<Io>(s: TlsIoStream<Io>&, dst: u8[:], timeout_ms: u32 = 5000) -> i32 {
-    guard dst.len > 0 && !s.ep.closed && s.ep.established else { return -1; }
+    let dst_len = min(dst.len, MAX_TLS_IO_STREAM_BYTES);
+    guard dst_len > 0 && dst_len <= dst.len && !s.ep.closed && s.ep.established else { return -1; }
     for _ in 64 {
-        let nr, st = tls_endpoint_read_app(s.ep, dst);
-        if nr > 0 { return (nr & 0x7FFFFFFF) as i32; }
+        let nr, st = tls_endpoint_read_app(s.ep, dst[..dst_len]);
+        if nr > 0 {
+            guard nr <= dst_len else { return -1; }
+            return nr as i32;
+        }
         if st == TlsBackendStatus.Closed { return 0; }
         guard st == TlsBackendStatus.WantRead else { return -1; }
         let pull = tls_io_pull_wire(s, timeout_ms);

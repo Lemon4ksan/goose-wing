@@ -536,7 +536,12 @@ fn serve_multipart_ranges<OpenFn: fn(i64, i64, u8[>..]&)>(
     content_type: const u8[:],
     boundary:     const u8[:],
     out_body:     u8[>..]&,
-) {
+) -> bool {
+    guard http::is_valid_header_value(content_type) &&
+          http::is_valid_header_value(boundary) else {
+        out_body.clear();
+        return false;
+    }
     var cr_val: u8[..96] = [];
     for &r in ranges {
         out_body.append("--");
@@ -561,4 +566,5 @@ fn serve_multipart_ranges<OpenFn: fn(i64, i64, u8[>..]&)>(
     out_body.append("--");
     out_body.append(boundary);
     out_body.append("--\r\n");
+    return true;
 }

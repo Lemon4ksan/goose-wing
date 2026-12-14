@@ -267,6 +267,7 @@ fn collect_cache_control_entries(
 ) {
     for &entry in entries {
         if entry.well_known_id == cc_slot_u8 {
+            guard entry.reserved == HEADER_SRC_STACK || spill_raw.len > 0 else { continue; }
             has_cc_header = true;
             let val = resolve_entry_value_buf(stack_raw, spill_raw, entry);
             parse_cache_control_str(val, cc, ignore_cargo_cult);

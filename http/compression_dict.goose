@@ -38,9 +38,10 @@ struct DictionaryParams {
 }
 
 struct DictionaryEntry {
-    origin:        u8[..128] = [],
-    match_pattern: u8[..128] = [],
-    id:            u8[..64]  = [],
+    origin:        u8[..128]      = [],
+    match_pattern: u8[..128]      = [],
+    match_dest:    u8[..64][..16] = [],
+    id:            u8[..64]       = [],
     sha256_hash: u8[32] = [
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -285,6 +286,54 @@ fn verify_dcz_dcb_magic(wire: const u8[:], is_dcz: bool, expected_hash: const u8
 
 // ---- Dictionary Cache Operations -----------------------------------------
 
+// Inserts or updates a dictionary cache slot using an already-hashed SHA-256 digest.
+fn upsert_dict_cache_slot(
+    cache:         DictionaryCache&,
+    origin:        const u8[:],
+    match_pattern: const u8[:],
+    match_dest:    const u8[..64][..16]&,
+    id_str:        const u8[:],
+    body:          const u8[:],
+    hash:          const u8[32]&,
+    b64_hash:      const u8[:],
+    ttl_sec:       u32,
+    now_sec:       i64,
+) -> bool {
+    let match_idx = http_internal::find_matching_dict_entry_index(cache, origin, id_str, match_pattern);
+    if ttl_sec == 0 {
+        if match_idx >= 0 && match_idx < cache.entries.len {
+            cache.entries[match_idx].valid = false;
+        }
+        return false;
+    }
+    if match_idx >= 0 && match_idx < cache.entries.len {
+        return http_internal::populate_dict_entry(
+            cache.entries[match_idx], origin, match_pattern, match_dest, id_str, body, hash, b64_hash, ttl_sec,
+            now_sec,
+        );
+    }
+
+    if cache.entries.len < 8 {
+        var entry = DictionaryEntry { .. };
+        guard http_internal::populate_dict_entry(
+            entry, origin, match_pattern, match_dest, id_str, body, hash, b64_hash, ttl_sec, now_sec,
+        ) else {
+            return false;
+        }
+        cache.entries.push(entry);
+        return true;
+    }
+
+    let oldest_idx = http_internal::find_oldest_dict_entry_index(cache);
+    if oldest_idx >= 0 && oldest_idx < cache.entries.len {
+        return http_internal::populate_dict_entry(
+            cache.entries[oldest_idx], origin, match_pattern, match_dest, id_str, body, hash, b64_hash, ttl_sec,
+            now_sec,
+        );
+    }
+    return true;
+}
+
 // Inserts a new dictionary into the cache
 fn dictionary_cache_insert(
     cache:         DictionaryCache&,
@@ -295,46 +344,44 @@ fn dictionary_cache_insert(
     ttl_sec:       u32,
     now_sec:       i64,
 ) -> bool {
-    guard origin.len <= 128 && match_pattern.len > 0 && match_pattern.len <= 128 &&
-          id_str.len <= 64 && body.len <= 2048 else {
+    guard origin.len > 0 && origin.len <= 128 && match_pattern.len > 0 && match_pattern.len <= 128 &&
+          id_str.len <= 64 && body.len > 0 && body.len <= 2048 else {
         return false;
     }
-    guard body.len > 0 else { return false; }
 
     let hash = core::sha256(body);
     var b64_hash: u8[..64] = [];
     guard format_available_dictionary_header(b64_hash, hash) else { return false; }
 
-    let match_idx = http_internal::find_matching_dict_entry_index(cache, origin, id_str, match_pattern);
-    if ttl_sec == 0 {
-        if match_idx >= 0 && match_idx < cache.entries.len {
-            cache.entries[match_idx].valid = false;
-        }
+    var empty_dest: u8[..64][..16] = [];
+    return upsert_dict_cache_slot(
+        cache, origin, match_pattern, empty_dest, id_str, body, hash, b64_hash[..], ttl_sec, now_sec,
+    );
+}
+
+// Inserts a dictionary entry from parsed `Use-As-Dictionary` params, preserving `match-dest`.
+fn dictionary_cache_insert_params(
+    cache:            DictionaryCache&,
+    origin:           const u8[:],
+    params:           const DictionaryParams&,
+    body:             const u8[:],
+    now_sec:          i64,
+    fallback_pattern: const u8[:] = "",
+) -> bool {
+    let eff_pattern = if params.match_pattern.len > 0 { params.match_pattern[..] } else { fallback_pattern };
+    guard origin.len > 0 && origin.len <= 128 && eff_pattern.len > 0 && eff_pattern.len <= 128 &&
+          params.id.len <= 64 && body.len > 0 && body.len <= 2048 else {
         return false;
     }
-    if match_idx >= 0 && match_idx < cache.entries.len {
-        http_internal::populate_dict_entry(
-            cache.entries[match_idx], origin, match_pattern, id_str, body, hash, b64_hash[..], ttl_sec, now_sec,
-        );
-        return true;
-    }
 
-    if cache.entries.len < 8 {
-        var entry = DictionaryEntry { .. };
-        http_internal::populate_dict_entry(
-            entry, origin, match_pattern, id_str, body, hash, b64_hash[..], ttl_sec, now_sec,
-        );
-        cache.entries.push(entry);
-        return true;
-    }
+    let hash = core::sha256(body);
+    var b64_hash: u8[..64] = [];
+    guard format_available_dictionary_header(b64_hash, hash) else { return false; }
 
-    let oldest_idx = http_internal::find_oldest_dict_entry_index(cache);
-    if oldest_idx >= 0 && oldest_idx < cache.entries.len {
-        http_internal::populate_dict_entry(
-            cache.entries[oldest_idx], origin, match_pattern, id_str, body, hash, b64_hash[..], ttl_sec, now_sec,
-        );
-    }
-    return true;
+    return upsert_dict_cache_slot(
+        cache, origin, eff_pattern, params.match_dest, params.id[..], body, hash, b64_hash[..], params.ttl_sec,
+        now_sec,
+    );
 }
 
 fn find_best_matching_dict_idx(
@@ -377,14 +424,25 @@ fn dictionary_lookup_for_request(
     return out_hash, false;
 }
 
-// Queries dictionary cache by its 32-byte SHA-256 hash
+// Queries dictionary cache by its 32-byte SHA-256 hash scoped to `origin` and `now_sec`.
 fn dictionary_lookup_by_hash(
     cache:     const DictionaryCache&,
     hash:      const u8[32]&,
     out_entry: DictionaryEntry&,
+    origin:    const u8[:] = "",
+    now_sec:   i64         = -1,
 ) -> bool {
+    guard origin.len > 0 else { return false; }
     for &entry in cache.entries {
-        if entry.valid && entry.ttl_sec > 0 && core::ct_eq_bytes(entry.sha256_hash[..], hash[..]) {
+        guard entry.valid && entry.ttl_sec > 0 && entry.origin.len > 0 else { continue; }
+        guard entry.origin[..].eq_ascii_fold(origin) else { continue; }
+        if now_sec >= 0 {
+            guard now_sec >= entry.inserted_at_sec &&
+                core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
+                continue;
+            }
+        }
+        if core::ct_eq_bytes(entry.sha256_hash[..], hash[..]) {
             out_entry = entry;
             return true;
         }

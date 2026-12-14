@@ -555,29 +555,36 @@ struct ServerBodyStreamState {
 // Initializes streaming body verification (`Content-Digest`) and decompression (`Content-Encoding`) state.
 fn begin_server_body_stream(req: const http::Request&, ingress_mask: u64) -> ServerBodyStreamState, bool {
     var state = ServerBodyStreamState { .. };
-    if (ingress_mask & wire::STAGE_SRV_IN_CONTENT_DIGEST) != 0 {
-        let cd_hdr = http::header(req, rfc::HEADER_CONTENT_DIGEST);
-        if cd_hdr.len > 0 {
-            let dig, ok_dig = server_internal::extract_sha256_content_digest(cd_hdr);
-            guard ok_dig else {
-                state.has_error = true;
-                return state, false;
-            }
-            state.expected_sha256 = dig;
-            state.verify_digest = true;
+    if (ingress_mask & wire::STAGE_SRV_IN_CONTENT_DIGEST) != 0
+        && http::has_header(req, rfc::HEADER_CONTENT_DIGEST) {
+        var cd_buf: u8[..4096] = [];
+        guard req.headers.get_combined(rfc::HEADER_CONTENT_DIGEST, cd_buf, 4096) else {
+            state.has_error = true;
+            return state, false;
         }
+        let cd_trimmed = cd_buf[..].trim_lws();
+        let dig, ok_dig = server_internal::extract_sha256_content_digest(cd_trimmed);
+        guard cd_trimmed.len > 0 && ok_dig else {
+            state.has_error = true;
+            return state, false;
+        }
+        state.expected_sha256 = dig;
+        state.verify_digest = true;
     }
-    if (ingress_mask & wire::STAGE_SRV_IN_DECOMPRESS) != 0 {
-        let ce_hdr = http::header(req, rfc::HEADER_CONTENT_ENCODING).trim_lws();
-        if ce_hdr.len > 0 {
-            if ce_hdr.eq_ascii_fold("gzip") || ce_hdr.eq_ascii_fold("x-gzip") {
-                state.decompress_gzip = true;
-            } else if ce_hdr.eq_ascii_fold("zstd") {
-                state.decompress_zstd = true;
-            } else if !ce_hdr.eq_ascii_fold("identity") {
-                state.has_error = true;
-                return state, false;
-            }
+    if (ingress_mask & wire::STAGE_SRV_IN_DECOMPRESS) != 0
+        && http::has_header(req, rfc::HEADER_CONTENT_ENCODING) {
+        var ce_buf: u8[..512] = [];
+        guard req.headers.get_combined(rfc::HEADER_CONTENT_ENCODING, ce_buf, 512) else {
+            state.has_error = true;
+            return state, false;
+        }
+        let ce_hdr = ce_buf[..].trim_lws();
+        state.decompress_gzip = ce_hdr.eq_ascii_fold("gzip") || ce_hdr.eq_ascii_fold("x-gzip");
+        state.decompress_zstd = ce_hdr.eq_ascii_fold("zstd");
+        guard ce_hdr.len > 0
+            && (state.decompress_gzip || state.decompress_zstd || ce_hdr.eq_ascii_fold("identity")) else {
+            state.has_error = true;
+            return state, false;
         }
     }
     return state, true;

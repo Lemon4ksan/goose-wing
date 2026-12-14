@@ -397,6 +397,16 @@ fn is_evicted_closed_stream(tbl: const QuicStreamTable&, stream_id: u64) -> bool
     return false;
 }
 
+inline fn find_evictable_terminal_stream_idx(tbl: const QuicStreamTable&) -> i64 {
+    for &slot, i in tbl.streams {
+        if is_terminal(slot, tbl.role)
+            && quic_internal::can_record_evicted_closed_stream(tbl, slot.stream_id) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 // Looks up existing stream or inserts new stream.
 // Enforces MAX_STREAMS limits for peer-initiated streams (RFC 9000 Section 4.6).
 // Returns `(stream_index, ok)`.
@@ -423,14 +433,11 @@ fn get_or_open_stream(
         let new_idx = quic_internal::quic_table_insert_stream(tbl, stream_id, default_recv_flow);
         return new_idx, true;
     }
-    for &slot, i in tbl.streams {
-        if is_terminal(slot, tbl.role) {
-            quic_internal::record_evicted_closed_stream(tbl, slot.stream_id);
-            slot = quic_internal::quic_table_new_stream_for_table(tbl, stream_id, default_recv_flow);
-            return i as i32, true;
-        }
-    }
-    return 0, false;
+    let ev_idx = find_evictable_terminal_stream_idx(tbl);
+    guard ev_idx >= 0 && ev_idx < tbl.streams.len else { return 0, false; }
+    quic_internal::record_evicted_closed_stream(tbl, tbl.streams[ev_idx].stream_id);
+    tbl.streams[ev_idx] = quic_internal::quic_table_new_stream_for_table(tbl, stream_id, default_recv_flow);
+    return ev_idx as i32, true;
 }
 
 // Opens next local stream ID, advancing stream counter.
@@ -453,13 +460,10 @@ fn open_local_stream(
         let new_idx = quic_internal::quic_table_insert_stream(tbl, stream_id, default_recv_flow);
         return stream_id, new_idx, true;
     }
-    for &slot, i in tbl.streams {
-        if is_terminal(slot, tbl.role) {
-            quic_internal::record_evicted_closed_stream(tbl, slot.stream_id);
-            let stream_id = quic_internal::advance_stream_counter(tbl, is_bidi);
-            slot = quic_internal::quic_table_new_stream_for_table(tbl, stream_id, default_recv_flow);
-            return stream_id, i as i32, true;
-        }
-    }
-    return 0, 0, false;
+    let ev_idx = find_evictable_terminal_stream_idx(tbl);
+    guard ev_idx >= 0 && ev_idx < tbl.streams.len else { return 0, 0, false; }
+    quic_internal::record_evicted_closed_stream(tbl, tbl.streams[ev_idx].stream_id);
+    let stream_id = quic_internal::advance_stream_counter(tbl, is_bidi);
+    tbl.streams[ev_idx] = quic_internal::quic_table_new_stream_for_table(tbl, stream_id, default_recv_flow);
+    return stream_id, ev_idx as i32, true;
 }

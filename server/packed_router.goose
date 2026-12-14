@@ -272,8 +272,17 @@ fn packed_find_param_suffix_split(
     return seg_end;
 }
 
-inline fn add_u16_len(base: u16, delta: i64) -> u16 {
-    return core::add_sat_u64(base, delta as u64) as u16;
+inline fn add_u16_len(base: u16, delta: i64) -> u16, bool {
+    guard delta >= 0 && delta <= 65535 else { return 0, false; }
+    let sum = core::add_sat_u64(base, delta as u64);
+    guard sum <= 65535 else { return 0, false; }
+    return sum as u16, true;
+}
+
+inline fn calc_packed_catchall_span(cursor: u16, skip_slash: bool, catch_len: i64) -> u16, u16, bool {
+    let start_off, ok_st = add_u16_len(cursor, if skip_slash { 1 } else { 0 });
+    let end_off, ok_end = add_u16_len(start_off, catch_len);
+    return start_off, end_off, ok_st && ok_end;
 }
 
 inline fn match_packed_catchall(
@@ -288,8 +297,8 @@ inline fn match_packed_catchall(
             let skip_slash = rem[0] == '/';
             let catch_val = if skip_slash { rem[1..] } else { rem };
             guard catch_val.len > 0 else { return RouteMatchResult.NotFound; }
-            let start_off = if skip_slash { add_u16_len(cursor, 1) } else { cursor };
-            let end_off = add_u16_len(start_off, catch_val.len);
+            let start_off, end_off, ok_span = calc_packed_catchall_span(cursor, skip_slash, catch_val.len);
+            guard ok_span else { return RouteMatchResult.NotFound; }
             guard http::add_param(params, c.param_name, 0, 0, start_off, end_off) else {
                 return RouteMatchResult.NotFound;
             }
@@ -316,7 +325,8 @@ recursive fn match_packed_static_child(
     guard rem.len >= s_pfx.len && rem[..s_pfx.len] == s_pfx else {
         return RouteMatchResult.NotFound;
     }
-    let next_c = add_u16_len(cursor, s_pfx.len);
+    let next_c, ok_c = add_u16_len(cursor, s_pfx.len);
+    guard ok_c else { return RouteMatchResult.NotFound; }
     return match_packed_node(sc, eff_path, next_c, true, params);
 }
 
@@ -367,7 +377,8 @@ recursive fn match_packed_param_node(
                 seg_end
             };
             guard val_end > 0 else { return RouteMatchResult.NotFound; }
-            let next_c = add_u16_len(cursor, val_end);
+            let next_c, ok_c = add_u16_len(cursor, val_end);
+            guard ok_c else { return RouteMatchResult.NotFound; }
             guard http::add_param(params, p.param_name, 0, 0, cursor, next_c) else {
                 return RouteMatchResult.NotFound;
             }
@@ -392,7 +403,9 @@ inline fn advance_packed_node_prefix(
     guard rem_before.len >= pfx.len && rem_before[..pfx.len] == pfx else {
         return false;
     }
-    cursor = add_u16_len(cursor, pfx.len);
+    let next_c, ok_c = add_u16_len(cursor, pfx.len);
+    guard ok_c else { return false; }
+    cursor = next_c;
     return true;
 }
 
@@ -473,7 +486,7 @@ fn match_packed_route(
 ) -> RouteMatchResult {
     var canon_scratch: u8[..2048] = [];
     let eff_path, ok_path = server_internal::resolve_effective_route_path_borrow(path, canon_scratch);
-    guard ok_path && eff_path.len > 0 else { return RouteMatchResult.NotFound; }
+    guard ok_path && eff_path.len > 0 && eff_path.len <= 65535 else { return RouteMatchResult.NotFound; }
     let root = find_packed_route_root(arena);
     guard root else { return RouteMatchResult.NotFound; }
     params.clear();

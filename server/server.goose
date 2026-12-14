@@ -506,6 +506,8 @@ fn handle_connection_wire<B>(
 inline fn reset_server_request_fast(req: http::Request&) {
     req.method.clear();
     req.url.clear();
+    req.presence_mask = 0;
+    req.headers.reset_for_keep_alive();
     req.trailers.clear();
     req.query_params.clear();
     req.body.clear();
@@ -710,6 +712,40 @@ inline fn drain_pipelined_pipe_http1<Stage, B>(
     return true;
 }
 
+enum ProxyPrefaceStatus {
+    Ready,
+    NeedMore,
+    Error,
+}
+
+fn resolve_pipe_proxy_preface<B>(
+    server:     const HttpServer&,
+    pipe:       core::PipeBuffer&,
+    h2_sess:    server_internal::H2ServerSession&,
+    eff_ip:     u8[..64]&,
+    unread_len: i64&,
+    wire_out:   B&,
+) -> ProxyPrefaceStatus {
+    guard server.accept_proxy_protocol else { return ProxyPrefaceStatus.Ready; }
+    if h2_sess.proxy_done {
+        if h2_sess.proxy_ip.len > 0 {
+            set_bounded_slice(eff_ip, h2_sess.proxy_ip[..]);
+        }
+        return ProxyPrefaceStatus.Ready;
+    }
+    if server_internal::is_partial_proxy_preface(pipe.readable_slice(), 536) {
+        return ProxyPrefaceStatus.NeedMore;
+    }
+    var pp_end: i64 = 0;
+    guard consume_pipe_proxy_preface(server, pipe, unread_len, eff_ip, pp_end, wire_out) else {
+        return ProxyPrefaceStatus.Error;
+    }
+    h2_sess.proxy_done = true;
+    h2_sess.proxy_prefix_end = pipe.consumed;
+    let _ = h2_sess.proxy_ip.try_set(eff_ip[..]);
+    return if unread_len > 0 { ProxyPrefaceStatus.Ready } else { ProxyPrefaceStatus.NeedMore };
+}
+
 // Incremental Sans-IO pipeline handler using PipeBuffer and `<Stage>`.
 fn handle_connection_pipe<Stage, B>(
     server:    HttpServer&,
@@ -729,14 +765,11 @@ fn handle_connection_pipe<Stage, B>(
 
     var eff_ip: u8[..64] = [];
     set_bounded_slice(eff_ip, client_ip);
-    var proxy_prefix_end: i64 = 0;
-
-    if server.accept_proxy_protocol && pipe.consumed == 0 {
-        guard consume_pipe_proxy_preface(server, pipe, unread_len, eff_ip, proxy_prefix_end, wire_out) else {
-            return 0, false;
-        }
-        guard unread_len > 0 else { return 0, true; }
+    let p_status = resolve_pipe_proxy_preface(server, pipe, h2_sess, eff_ip, unread_len, wire_out);
+    guard p_status == ProxyPrefaceStatus.Ready else {
+        return 0, p_status == ProxyPrefaceStatus.NeedMore;
     }
+    let proxy_prefix_end = if server.accept_proxy_protocol { h2_sess.proxy_prefix_end } else { 0 };
 
     var total_handled: i64 = 0;
 
@@ -1355,13 +1388,14 @@ fn dispatch_page_ring_stripped<Stage, B>(
     eff_slice: const u8[:],
     now_ns:    u64,
     wire_out:  B&,
+    h2_sess:   server_internal::H2ServerSession&,
     stage:     Stage&,
 ) -> i64, bool {
-    if is_partial_h2_client_preface(eff_slice) || is_h2_client_preface(eff_slice) {
+    if h2_sess.preface_handled || is_partial_h2_client_preface(eff_slice) || is_h2_client_preface(eff_slice) {
         var h2_done = false;
         var h2_ok = true;
         let h2_cnt = server_internal::handle_page_ring_h2_preface(
-            server, eff_ip, ring, eff_slice, now_ns, wire_out, h2_done, h2_ok, stage,
+            server, eff_ip, ring, eff_slice, now_ns, wire_out, h2_sess, h2_done, h2_ok, stage,
         );
         return h2_cnt, h2_ok;
     }
@@ -1382,13 +1416,52 @@ fn dispatch_page_ring_stripped<Stage, B>(
     return total_handled, true;
 }
 
-fn handle_connection_page_ring_scratch<Stage, B>(
+fn resolve_page_ring_proxy_preface<B>(
+    server:    const HttpServer&,
+    ring:      core::PageRingBuffer&,
+    h2_sess:   server_internal::H2ServerSession&,
+    eff_ip:    u8[..64]&,
+    eff_slice: const u8[:],
+    wire_out:  B&,
+) -> const u8[:], ProxyPrefaceStatus {
+    guard server.accept_proxy_protocol else { return eff_slice, ProxyPrefaceStatus.Ready; }
+    if h2_sess.proxy_done {
+        if h2_sess.proxy_ip.len > 0 {
+            set_bounded_slice(eff_ip, h2_sess.proxy_ip[..]);
+        }
+        return eff_slice, ProxyPrefaceStatus.Ready;
+    }
+    guard is_trusted_proxy_protocol_peer(server, eff_ip[..]) else {
+        serialize_bad_request_error(server.server_name[..], wire_out);
+        ring.page_ring_clear();
+        return eff_slice, ProxyPrefaceStatus.Error;
+    }
+    if server_internal::is_partial_proxy_preface(eff_slice, 536) {
+        return eff_slice, ProxyPrefaceStatus.NeedMore;
+    }
+    let stripped, ok_pp = server_internal::strip_required_proxy_preface(server, eff_slice, eff_ip, wire_out);
+    guard ok_pp else {
+        ring.page_ring_clear();
+        return eff_slice, ProxyPrefaceStatus.Error;
+    }
+    let pp_len = core::sub_sat_i64(eff_slice.len, stripped.len);
+    if pp_len > 0 {
+        ring.page_ring_discard(pp_len);
+    }
+    h2_sess.proxy_done = true;
+    let _ = h2_sess.proxy_ip.try_set(eff_ip[..]);
+    let st = if stripped.len > 0 { ProxyPrefaceStatus.Ready } else { ProxyPrefaceStatus.NeedMore };
+    return stripped, st;
+}
+
+fn handle_connection_page_ring_scratch_h2<Stage, B>(
     server:     HttpServer&,
     client_ip:  const u8[:],
     ring:       core::PageRingBuffer&,
     now_ns:     u64,
     wire_out:   B&,
     peek_chunk: server_internal::ReactorIngressBuf&,
+    h2_sess:    server_internal::H2ServerSession&,
     stage:      Stage&,
 ) -> i64, bool {
     if server.trust_proxy_headers {
@@ -1400,33 +1473,33 @@ fn handle_connection_page_ring_scratch<Stage, B>(
     peek_chunk.len = 0;
     let peek_n = ring.page_ring_peek(peek_chunk.bytes[..]);
     guard peek_n > 0 && peek_n <= peek_chunk.bytes.len else { return 0, true; }
-    var eff_slice: const u8[:] = peek_chunk.bytes[..peek_n];
-    var eff_ip:    u8[..64]    = [];
+    var eff_ip: u8[..64] = [];
     set_bounded_slice(eff_ip, client_ip);
 
-    if server.accept_proxy_protocol {
-        guard is_trusted_proxy_protocol_peer(server, eff_ip[..]) else {
-            serialize_bad_request_error(server.server_name[..], wire_out);
-            ring.page_ring_clear();
-            return 0, false;
-        }
-        let stripped, ok_pp = server_internal::strip_required_proxy_preface(
-            server, eff_slice, eff_ip, wire_out,
-        );
-        guard ok_pp else {
-            ring.page_ring_clear();
-            return 0, false;
-        }
-        let pp_len = core::sub_sat_i64(eff_slice.len, stripped.len);
-        if pp_len > 0 {
-            ring.page_ring_discard(pp_len);
-        }
-        eff_slice = stripped;
-        guard eff_slice.len > 0 else { return 0, true; }
+    let eff_slice, p_status = resolve_page_ring_proxy_preface(
+        server, ring, h2_sess, eff_ip, peek_chunk.bytes[..peek_n], wire_out,
+    );
+    guard p_status == ProxyPrefaceStatus.Ready else {
+        return 0, p_status == ProxyPrefaceStatus.NeedMore;
     }
 
     return dispatch_page_ring_stripped(
-        server, eff_ip[..], ring, eff_slice, now_ns, wire_out, stage,
+        server, eff_ip[..], ring, eff_slice, now_ns, wire_out, h2_sess, stage,
+    );
+}
+
+fn handle_connection_page_ring_scratch<Stage, B>(
+    server:     HttpServer&,
+    client_ip:  const u8[:],
+    ring:       core::PageRingBuffer&,
+    now_ns:     u64,
+    wire_out:   B&,
+    peek_chunk: server_internal::ReactorIngressBuf&,
+    stage:      Stage&,
+) -> i64, bool {
+    var tmp_h2 = server_internal::new_h2_server_session(server.server_name[..], div_euclid(now_ns, 1000000));
+    return handle_connection_page_ring_scratch_h2(
+        server, client_ip, ring, now_ns, wire_out, peek_chunk, tmp_h2, stage,
     );
 }
 

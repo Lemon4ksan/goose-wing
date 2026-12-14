@@ -406,12 +406,18 @@ fn send_http1_response<Res, B>(fd: i64, res: const Res&, server_name: const u8[:
     let is_empty_status = rfc::is_empty_body_status(res.status_code);
     if !is_empty_status && (server_internal::response_has_te_header(res) || res.trailers.entries.len > 0) {
         if res.trailers.entries.len > 0 || http::header(res, "transfer-encoding").eq_ascii_fold("chunked") {
-            server_internal::serialize_http1_chunked_response(res, server_name, 4096, wire_headers);
+            guard server_internal::try_serialize_http1_chunked_response(res, server_name, 4096, wire_headers) else {
+                wire_headers.clear();
+                return -1;
+            }
             return net::tcp_send(fd, wire_headers[..]);
         }
     }
 
-    serialize_http1_headers(res, server_name, wire_headers);
+    guard server_internal::try_serialize_http1_headers(res, server_name, wire_headers) else {
+        wire_headers.clear();
+        return -1;
+    }
     if res.body.len == 0 || is_empty_status {
         return net::tcp_send(fd, wire_headers[..]);
     }
@@ -435,7 +441,10 @@ fn send_http1_response_iov<Res, B>(
         iov_total += chunk.len;
     }
     let ov_len = if res.body.len == 0 && iov_total > 0 { iov_total } else { -1 };
-    serialize_http1_headers(res, server_name, wire_headers, 0, ov_len);
+    guard server_internal::try_serialize_http1_headers(res, server_name, wire_headers, 0, ov_len) else {
+        wire_headers.clear();
+        return -1;
+    }
     guard fd > 0 else { return 0; }
     var arr = core::new_iovec_array();
     arr.iovec_push(wire_headers[..]);
@@ -463,13 +472,13 @@ fn send_http1_response_iov<Res, B>(
 // Ends the response without emitting a body payload (RFC 9110 §9.3.2 / §15.4.5 & uWebSockets endWithoutBody pattern).
 // Serializes headers with an optional reported Content-Length (e.g. for HEAD requests or 304 Not Modified).
 // If `close_connection` is true, sets Connection: close.
-fn end_without_body<Res, B>(
+fn try_end_without_body<Res, B>(
     res:                     Res&,
     server_name:             const u8[:],
     out_wire:                B&,
     reported_content_length: i64  = -1,
     close_connection:        bool = false,
-) {
+) -> bool {
     if reported_content_length >= 0 {
         var len_buf: u8[..32] = [];
         reported_content_length.format_i64_dec(len_buf);
@@ -478,7 +487,17 @@ fn end_without_body<Res, B>(
     if close_connection {
         http::set_header(res, "Connection", "close");
     }
-    serialize_http1_headers(res, server_name, out_wire);
+    return server_internal::try_serialize_http1_headers(res, server_name, out_wire);
+}
+
+fn end_without_body<Res, B>(
+    res:                     Res&,
+    server_name:             const u8[:],
+    out_wire:                B&,
+    reported_content_length: i64  = -1,
+    close_connection:        bool = false,
+) {
+    let _ = try_end_without_body(res, server_name, out_wire, reported_content_length, close_connection);
 }
 
 // Sends an HTTP/1.1 response without body directly over a socket descriptor
@@ -492,7 +511,10 @@ fn send_http1_end_without_body<Res, B>(
     close_connection:        bool = false,
 ) -> i32 {
     wire_headers.clear();
-    end_without_body(res, server_name, wire_headers, reported_content_length, close_connection);
+    guard try_end_without_body(res, server_name, wire_headers, reported_content_length, close_connection) else {
+        wire_headers.clear();
+        return -1;
+    }
     guard fd > 0 else { return 0; }
     return net::tcp_send(fd, wire_headers[..]);
 }

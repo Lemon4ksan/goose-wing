@@ -78,6 +78,9 @@ struct H2ServerSession {
     header_accum_end_stream:   bool                 = false,
     header_accum_is_trailer:   bool                 = false,
     tls_sni:                   u8[..255]            = [],
+    proxy_done:                bool                 = false,
+    proxy_prefix_end:          i64                  = 0,
+    proxy_ip:                  u8[..64]             = [],
 }
 
 fn flush_server_control_frames(sess: H2ServerSession&) {

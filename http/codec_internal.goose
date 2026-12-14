@@ -273,8 +273,9 @@ fn bhttp_decode_tail(
 }
 
 inline fn is_valid_bhttp_uri_part(s: const u8[:]) -> bool {
+    guard s.len > 0 && s[0] == '/' else { return false; }
     for b in s {
-        guard b > 0x20 && b < 0x7F else { return false; }
+        guard b > 0x20 && b < 0x7F && b != '#' && b != '\\' else { return false; }
     }
     return true;
 }
@@ -318,7 +319,22 @@ fn resolve_bhttp_full_url_control(
     guard path_out.try_set(p) && (view.search.len == 0 || path_out.try_append(view.search)) else {
         return false;
     }
-    return is_valid_bhttp_authority(auth_out[..]) && is_valid_bhttp_uri_part(path_out[..]);
+    return auth_out.len > 0 && is_valid_bhttp_authority(auth_out[..]) && is_valid_bhttp_uri_part(path_out[..]);
+}
+
+fn resolve_bhttp_connect_control(
+    req:      const http::BhttpRequest&,
+    auth_out: u8[..256]&,
+) -> bool {
+    guard !core::contains(req.target[..], "://") else { return false; }
+    let auth_src = if req.authority.len > 0 {
+        req.authority[..]
+    } else if req.target.len > 0 {
+        req.target[..]
+    } else {
+        req.headers.get_header("host")
+    };
+    return auth_src.len > 0 && is_valid_bhttp_authority(auth_src) && auth_out.try_set(auth_src);
 }
 
 fn resolve_bhttp_request_control(
@@ -327,25 +343,20 @@ fn resolve_bhttp_request_control(
     auth_out:   u8[..256]&,
     path_out:   u8[..2048]&,
 ) -> bool {
+    if req.method[..] == "CONNECT" {
+        return resolve_bhttp_connect_control(req, auth_out);
+    }
     let target_scheme, _, has_scheme_sep = req.target[..].split_once("://");
     if has_scheme_sep && is_valid_bhttp_scheme(target_scheme) {
         return resolve_bhttp_full_url_control(req.target[..], scheme_out, auth_out, path_out);
-    }
-    if req.method[..] == "CONNECT" {
-        let auth_src = if req.authority.len > 0 {
-            req.authority[..]
-        } else if req.target.len > 0 {
-            req.target[..]
-        } else {
-            req.headers.get_header("host")
-        };
-        return auth_src.len > 0 && is_valid_bhttp_authority(auth_src) && auth_out.try_set(auth_src);
     }
     guard is_valid_bhttp_scheme(req.scheme[..]) && scheme_out.try_set(req.scheme[..]) else {
         return false;
     }
     let auth_src = if req.authority.len > 0 { req.authority[..] } else { req.headers.get_header("host") };
-    guard is_valid_bhttp_authority(auth_src) && auth_out.try_set(auth_src) else { return false; }
+    guard auth_src.len > 0 && is_valid_bhttp_authority(auth_src) && auth_out.try_set(auth_src) else {
+        return false;
+    }
     return req.target.len > 0 && is_valid_bhttp_uri_part(req.target[..]) && path_out.try_set(req.target[..]);
 }
 
@@ -370,7 +381,7 @@ inline fn validate_bhttp_decoded_control(
                authority.len > 0 && authority.len <= 256 && is_valid_bhttp_authority(authority);
     }
     return is_valid_bhttp_scheme(scheme) &&
-           authority.len <= 256 && is_valid_bhttp_authority(authority) &&
+           authority.len > 0 && authority.len <= 256 && is_valid_bhttp_authority(authority) &&
            path.len > 0 && path.len <= 2048 && is_valid_bhttp_uri_part(path);
 }
 
@@ -541,6 +552,7 @@ fn populate_dict_entry(
     entry:         http::DictionaryEntry&,
     origin:        const u8[:],
     match_pattern: const u8[:],
+    match_dest:    const u8[..64][..16]&,
     id_str:        const u8[:],
     body:          const u8[:],
     hash:          const u8[32]&,
@@ -548,11 +560,12 @@ fn populate_dict_entry(
     ttl_sec:       u32,
     now_sec:       i64,
 ) -> bool {
-    guard entry.origin.try_set(origin) &&
+    guard origin.len > 0 && entry.origin.try_set(origin) &&
           entry.match_pattern.try_set(match_pattern) &&
           entry.id.try_set(id_str) &&
           entry.sha256_base64.try_set(b64_hash) &&
           entry.content.try_set(body) else { return false; }
+    entry.match_dest = copy(match_dest);
     entry.valid = ttl_sec > 0;
     entry.sha256_hash = hash;
     entry.inserted_at_sec = now_sec;
@@ -959,10 +972,18 @@ fn ohttp_replay_cache_insert(
     cache:    http::OhttpReplayCache&,
     enc_hash: const u8[32]&,
     now_sec:  i64,
-) {
-    let idx = cache.head % http::OHTTP_REPLAY_CACHE_CAP;
-    cache.enc_hashes[idx] = enc_hash;
-    cache.timestamps[idx] = now_sec;
-    cache.occupied[idx] = true;
-    cache.head = (idx + 1) % http::OHTTP_REPLAY_CACHE_CAP;
+) -> bool {
+    let base = if cache.head >= 0 { cache.head % http::OHTTP_REPLAY_CACHE_CAP } else { 0 };
+    for step in http::OHTTP_REPLAY_CACHE_CAP {
+        let idx = (base + step) % http::OHTTP_REPLAY_CACHE_CAP;
+        let expired = is_ohttp_replay_stale(cache.timestamps[idx], now_sec, cache.ttl_sec);
+        if !cache.occupied[idx] || expired {
+            cache.enc_hashes[idx] = enc_hash;
+            cache.timestamps[idx] = now_sec;
+            cache.occupied[idx] = true;
+            cache.head = (idx + 1) % http::OHTTP_REPLAY_CACHE_CAP;
+            return true;
+        }
+    }
+    return false;
 }

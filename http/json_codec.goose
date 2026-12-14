@@ -168,7 +168,7 @@ inline fn scan_and_validate_json_string(raw: const u8[:], pos: i64&) -> bool {
     guard cur >= 0 && cur < raw.len else { return false; }
     let start = cur + 1;
     let end, escaped = json::scan_string(raw, start);
-    guard start >= 0 && end >= start && end <= raw.len else { return false; }
+    guard start >= 0 && end >= start && end < raw.len && raw[end] == '"' else { return false; }
     if escaped {
         guard core::validate_json_string_body(raw, start, end) else {
             return false;
@@ -265,7 +265,7 @@ fn skip_json_value_strict(r: json::Reader&) {
         json::skip_value(r);
         let end_pos = r.pos;
         guard r.error.len == 0 else { return; }
-        guard start_pos >= 0 && end_pos >= start_pos && end_pos <= r.text.len &&
+        guard start_pos >= 0 && end_pos > start_pos && end_pos <= r.text.len &&
               prevalidate_json_document(r.text[start_pos..end_pos]) else {
             json::fail(r, "invalid skipped container");
             return;
@@ -306,8 +306,21 @@ fn json_obj_next_or_end(r: json::Reader&) -> bool, bool {
     return false, false;
 }
 
+inline fn validate_next_json_string_token(r: json::Reader&) -> bool {
+    var pos = skip_json_ws(r.text, r.pos);
+    r.pos = pos;
+    guard pos >= 0 && pos < r.text.len && r.text[pos] == '"' &&
+          scan_and_validate_json_string(r.text, pos) else {
+        json::fail(r, "invalid json string");
+        return false;
+    }
+    return true;
+}
+
 fn json_obj_read_key(r: json::Reader&, key_out: u8[>..]&) -> bool {
-    guard core::read_json_string_growable(r, key_out) else { return false; }
+    guard validate_next_json_string_token(r) && core::read_json_string_growable(r, key_out) else {
+        return false;
+    }
     if peek_json_byte(r) != ':' {
         json::fail(r, "expected ':'");
         return false;
@@ -627,6 +640,7 @@ fn wing_core::json_decode<T>(dst: core::Opt<T>&, r: json::Reader&) {
 // Example:
 //   r positioned at `"wing"` -> dst = "wing"
 fn decode_tagged(_t: ByteBufTag, dst: u8[>..]&, r: json::Reader&) {
+    guard validate_next_json_string_token(r) else { return; }
     let _ = core::read_json_string_growable(r, dst);
 }
 
@@ -635,6 +649,7 @@ fn decode_tagged(_t: ByteBufTag, dst: u8[>..]&, r: json::Reader&) {
 // Example:
 //   r positioned at `"ok"`, dst = u8[..8] -> dst = "ok"
 fn decode_tagged<B>(_t: ByteBufTag, dst: B&, r: json::Reader&) {
+    guard validate_next_json_string_token(r) else { return; }
     if !core::read_json_string_into(r, dst) && r.error.len == 0 {
         json::fail(r, "string exceeds capacity");
     }

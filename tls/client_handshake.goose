@@ -19,10 +19,11 @@ namespace tls_internal = wing_tls_internal;
 
 // Executes full TLS 1.3 client handshake over raw TCP socket, returning slot index (RFC 8446 §4).
 fn client_handshake(fd: i64, config: const ClientHandshakeConfig&) -> u16, bool {
-    let slot_idx = alloc_cipher_slot();
-    guard slot_idx != 0xFFFF else { return 0xFFFF, false; }
+    let handle = alloc_cipher_slot_handle();
+    let slot_idx = handle.slot_idx;
+    guard slot_idx != 0xFFFF && handle.generation != 0 else { return 0xFFFF, false; }
     var committed = false;
-    defer if !committed { free_cipher_slot(slot_idx); };
+    defer if !committed { let _ = free_cipher_slot_handle(handle); };
     guard fd > 0 else { return 0xFFFF, false; }
 
     var ep, ok_open = tls_internal::pure_open_blocking_client_endpoint(config, slot_idx);
@@ -36,7 +37,9 @@ fn client_handshake(fd: i64, config: const ClientHandshakeConfig&) -> u16, bool 
         return 0xFFFF, false;
     }
     let installed = tls_internal::pure_detach_cipher_slot(ep);
-    guard installed == slot_idx else { return 0xFFFF, false; }
+    guard installed == slot_idx && cipher_slot_generation(slot_idx) == handle.generation else {
+        return 0xFFFF, false;
+    }
     committed = true;
     return slot_idx, true;
 }
