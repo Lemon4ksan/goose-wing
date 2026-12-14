@@ -77,7 +77,7 @@ enum AcmePollTarget {
 // ---- Nonce & Problem Document Helpers (RFC 8555 §6.5 / §6.7) ---------------
 
 inline fn is_allowed_acme_session_url(sess: const Session&, url: const u8[:]) -> bool {
-    guard auth::is_valid_acme_http_url(url) else { return false; }
+    guard auth::is_valid_acme_http_url(url, !sess.https_only) else { return false; }
     let parsed, err = core::parse_url(url);
     guard err == core::UrlParseError.None && parsed.valid else { return false; }
     if sess.https_only && parsed.scheme() != "https" { return false; }
@@ -142,7 +142,7 @@ fn acme_fetch_directory(
     let resp, err = do(sess, req);
     guard http::ok(err) && resp.status_code == rfc::STATUS_OK else { return false; }
     guard resp.body.len > 0 && resp.body.len <= ACME_MAX_RESPONSE_BYTES else { return false; }
-    guard auth::acme_parse_directory(resp.body[..], out_dir) else { return false; }
+    guard auth::acme_parse_directory(resp.body[..], out_dir, !sess.https_only) else { return false; }
 
     committed = true;
     return true;
@@ -234,7 +234,7 @@ fn acme_post_jws(
         }
         jws_buf.clear();
         guard auth::acme_sign_jws_es256(
-            priv_key, url, acme.nonce[..], kid_slice, payload_json, jws_buf,
+            priv_key, url, acme.nonce[..], kid_slice, payload_json, jws_buf, !sess.https_only,
         ) else {
             return false;
         }
@@ -346,10 +346,14 @@ fn build_acme_new_order_json(domains: const u8[..255][:], out: u8[>..]&) -> bool
 // Example:
 //   raw_json = "{\"status\":\"ready\",\"authorizations\":[\"https://ex/az/1\"],\"finalize\":\"https://ex/fin\"}"
 //   returns: true, order.status = AcmeOrderStatus.Ready, order.order_url preserved
-fn parse_acme_order_preserving_url(raw_json: const u8[:], order: auth::AcmeOrder&) -> bool {
+fn parse_acme_order_preserving_url(
+    raw_json:   const u8[:],
+    order:      auth::AcmeOrder&,
+    allow_http: bool = false,
+) -> bool {
     let saved_url = order.order_url;
     var parsed = auth::AcmeOrder { .. };
-    guard auth::acme_parse_order(raw_json, parsed) else { return false; }
+    guard auth::acme_parse_order(raw_json, parsed, allow_http) else { return false; }
     parsed.order_url = saved_url;
     order = parsed;
     return true;
@@ -376,7 +380,7 @@ fn create_acme_order(
     guard resp.status_code == rfc::STATUS_CREATED else { return false; }
 
     var ord = auth::AcmeOrder { .. };
-    guard auth::acme_parse_order(resp.body[..], ord) else { return false; }
+    guard auth::acme_parse_order(resp.body[..], ord, !sess.https_only) else { return false; }
     guard ord.authz_urls.len > 0 else { return false; }
     let loc = http::header(resp, rfc::HEADER_LOCATION).trim_lws();
     if ord.order_url.len == 0 {
@@ -409,7 +413,7 @@ fn process_single_http01_authz<Hook>(
     guard resp.status_code == rfc::STATUS_OK else { return false; }
 
     var ch = auth::AcmeHttp01Challenge { .. };
-    guard auth::acme_parse_authz_http01(resp.body[..], thumbprint, ch) else { return false; }
+    guard auth::acme_parse_authz_http01(resp.body[..], thumbprint, ch, !sess.https_only) else { return false; }
     if ch.authz_status == auth::AcmeAuthzStatus.Valid {
         return true;
     }
@@ -473,7 +477,7 @@ fn poll_acme_order_until(
             return false;
         }
         guard resp.status_code == rfc::STATUS_OK else { return false; }
-        guard parse_acme_order_preserving_url(resp.body[..], order) else { return false; }
+        guard parse_acme_order_preserving_url(resp.body[..], order, !sess.https_only) else { return false; }
         if order_reached_poll_target(order.status, target) { return true; }
         guard is_pollable_order_status(order.status) else { return false; }
         sleep_acme_poll_interval(cfg.poll_interval_ms, idx, attempts);
@@ -503,7 +507,7 @@ fn finalize_acme_order(
         return false;
     }
     guard resp.status_code == rfc::STATUS_OK else { return false; }
-    guard parse_acme_order_preserving_url(resp.body[..], order) else { return false; }
+    guard parse_acme_order_preserving_url(resp.body[..], order, !sess.https_only) else { return false; }
     return order.status != auth::AcmeOrderStatus.Invalid &&
         order.status != auth::AcmeOrderStatus.Unknown;
 }
@@ -518,7 +522,7 @@ fn download_acme_cert_pem(
     out_fullchain_pem.clear();
     var committed = false;
     defer if !committed { out_fullchain_pem.clear(); };
-    guard auth::is_valid_acme_http_url(cert_url) else { return false; }
+    guard auth::is_valid_acme_http_url(cert_url, !sess.https_only) else { return false; }
     var resp = http::Response { .. };
     guard acme_post_jws(
         sess, acme, account_priv, cert_url, "",

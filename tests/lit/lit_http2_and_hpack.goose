@@ -1963,12 +1963,12 @@ fn test_trailer_errors_and_disallowed_fields() {
 }
 
 fn test_hpack_dyn_size_min_update_and_ring_cap() {
-    // Part A: Ring buffer cap at 128 entries even when max_allowed > 4096
-    var big_dt = http2::new_dynamic_table(8192);
-    for i in 135 {
-        http2::insert_header(big_dt, "k", "v", false);
+    // Part A: Ring buffer cap at 2048 entries when max_allowed == 65536
+    var big_dt = http2::new_dynamic_table(65536);
+    for i in 2055 {
+        http2::insert_header(big_dt, "", "", false);
     }
-    assert(big_dt.count == 128);
+    assert(big_dt.count == 2048);
     http2::evict_until(big_dt, 0);
     assert(big_dt.count == 0 && big_dt.used_bytes == 0);
 

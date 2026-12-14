@@ -76,11 +76,11 @@ fn make_rpk_tls_cfg(
     peer_spki:  const u8[44]&,
 ) -> tls::ClientHandshakeConfig {
     var cfg = tls::ClientHandshakeConfig {
+        client_priv_seed: local_seed,
         sni_mode:         tls::TlsSniMode.Omit,
         server_cert_type: tls::CertificateType.RawPublicKey,
         client_cert_type: tls::CertificateType.RawPublicKey,
         verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyMatch,
-        client_priv_seed: local_seed,
         ..
     };
     assert(cfg.client_cert_der.try_set(local_spki[..]));

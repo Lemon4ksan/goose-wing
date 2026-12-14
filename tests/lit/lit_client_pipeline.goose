@@ -348,14 +348,19 @@ fn test_body_rewind_overflow() {
     var large_body: u8[>..] = [];
     for i in 5000 { large_body.push('y'); }
     http::text(req_large, large_body[..]);
-    assert(!req_large.rewindable);
+    assert(req_large.rewindable);
     assert(req_large.rewind_buf.len == 0);
     assert(req_large.body.len == 5000);
+    assert(http::rewind_body(req_large));
+
+    var req_stream = http::new_post("http://example.invalid");
+    http::set_stream_body(req_stream, large_body[..], false);
+    assert(!req_stream.rewindable);
 
     var session = client::new_session();
     var ctx = client_internal::RequestExecutionContext { .. };
-    ctx.body.append(req_large.body[..]);
-    ctx.rewindable = req_large.rewindable;
+    ctx.body.append(req_stream.body[..]);
+    ctx.rewindable = req_stream.rewindable;
     ctx.body_consumed = true;
 
     var red_info = client::RedirectInfo { .. };

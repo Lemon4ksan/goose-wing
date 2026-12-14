@@ -50,7 +50,8 @@ fn test_jwt_core_and_verify(t: lit::T&) {
         sub.assert_true(auth::parse_jwt_alg("ES256") == auth::JwtAlg.ES256, "alg ES256");
         sub.assert_true(auth::parse_jwt_alg("RS256") == auth::JwtAlg.RS256, "alg RS256");
         sub.assert_true(auth::parse_jwt_alg("PS256") == auth::JwtAlg.PS256, "alg PS256");
-        sub.assert_true(auth::parse_jwt_alg("RS512") == auth::JwtAlg.Unknown, "alg unknown");
+        sub.assert_true(auth::parse_jwt_alg("RS512") == auth::JwtAlg.RS512, "alg RS512");
+        sub.assert_true(auth::parse_jwt_alg("XYZ256") == auth::JwtAlg.Unknown, "alg unknown");
 
         var hdr = auth::new_jwt_header(auth::JwtAlg.HS256, "k1");
         let _ = hdr.cty.try_set("JWT");

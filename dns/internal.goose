@@ -684,6 +684,7 @@ checkfree fn parse_txt_rdata(resp: dns::Response&, rdata: const u8[:]) -> bool {
     var txt_off: i64 = 0;
     var overflow = false;
     while txt_off < rdata.len {
+        guard txt_off >= 0 else { return false; }
         let slen = rdata[txt_off] as i64;
         let start = txt_off + 1;
         let end = start + slen;

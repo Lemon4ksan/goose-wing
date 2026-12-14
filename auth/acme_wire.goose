@@ -255,6 +255,9 @@ fn sign_acme_jws_es256_core(
     out_jws:      u8[>..]&,
     allow_http:   bool = false,
 ) -> bool {
+    out_jws.clear();
+    var committed = false;
+    defer if !committed { out_jws.clear(); };
     guard is_valid_acme_http_url(url, allow_http) else { return false; }
     if nonce_mode == AcmeNonceMode.Required {
         guard is_valid_acme_replay_nonce(nonce) else { return false; }
@@ -289,8 +292,6 @@ fn sign_acme_jws_es256_core(
     // RFC 7515 Section 7.2.2: Flattened JWS JSON Serialization Syntax.
     guard prot_b64_len >= 0 && prot_b64_len <= signing_input.len else { return false; }
     guard pay_b64_start >= 0 && pay_b64_start <= signing_input.len else { return false; }
-    var committed = false;
-    defer if !committed { out_jws.resize(0); };
     out_jws.clear();
     out_jws.append("{\"protected\":\"");
     out_jws.append(signing_input[..prot_b64_len]);

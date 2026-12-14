@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// RUN: goose build -O0 --cc gcc -o %t.exe %s && %t.exe | %FileCheck %s
+// RUN: goose build -O2 -o %t.exe %s && %t.exe | %FileCheck %s
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.8";
