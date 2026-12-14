@@ -1212,6 +1212,69 @@ fn test_alert_475_stash_parked_request_rejects_over_4k_body(t: lit::T&) {
     };
 }
 
+fn test_alert_490_ws_owned_fd_idle_and_lifetime_timeouts(t: lit::T&) {
+    t.run("Alert #490: owned-fd WS session enforces max_lifetime, idle_timeout, and close timeout") { sub =>
+        var close_reply: u8[..256] = [];
+        let now_ns = core::monotonic_now().as_nanos();
+
+        // 1. Expired max_lifetime_s triggers timeout close without calling tcp_close on invalid fd (-1).
+        var ws_life = realtime::WebSocketSession {
+            is_client:          false,
+            max_lifetime_s:     5,
+            elapsed_lifetime_s: 5,
+            idle_timeout_s:     60,
+            ..
+        };
+        var timers_life = realtime::WsSessionTimerState {
+            start_ns:         now_ns,
+            last_activity_ns: now_ns,
+            last_ping_ns:     now_ns,
+        };
+        sub.assert_false(
+            server_internal::step_ws_owned_fd_timers(-1, ws_life, timers_life, close_reply),
+            "expired max_lifetime_s returns false",
+        );
+        sub.assert_true(ws_life.is_closed, "max_lifetime_s sets ws.is_closed");
+
+        // 2. Expired idle_timeout_s triggers timeout close.
+        var ws_idle = realtime::WebSocketSession {
+            is_client:      false,
+            idle_timeout_s: 1,
+            ..
+        };
+        var timers_idle = realtime::WsSessionTimerState {
+            start_ns:         now_ns,
+            last_activity_ns: 0,
+            last_ping_ns:     0,
+        };
+        sub.assert_false(
+            server_internal::step_ws_owned_fd_timers(-1, ws_idle, timers_idle, close_reply),
+            "expired idle_timeout_s returns false",
+        );
+        sub.assert_true(ws_idle.is_closed, "idle_timeout_s sets ws.is_closed");
+
+        // 3. Expired close handshake terminates session even with idle_timeout_s = 0.
+        var ws_close = realtime::WebSocketSession {
+            is_client:        false,
+            idle_timeout_s:   0,
+            close_sent:       true,
+            close_sent_ms:    1,
+            close_timeout_ms: 10,
+            ..
+        };
+        var timers_close = realtime::WsSessionTimerState {
+            start_ns:         now_ns,
+            last_activity_ns: now_ns,
+            last_ping_ns:     now_ns,
+        };
+        sub.assert_false(
+            server_internal::step_ws_owned_fd_timers(-1, ws_close, timers_close, close_reply),
+            "expired close handshake returns false",
+        );
+        sub.assert_true(ws_close.is_closed, "expired close handshake sets ws.is_closed");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("Server Security Scan Regressions (#380-#390)", lit::Verbosity.Verbose);
 
@@ -1236,6 +1299,11 @@ fn main() {
     lit::run_case(runner, "Alert #473: H2 RST_STREAM Wire Overflow Propagates Failure", test_alert_473_h2_rst_overflow_propagates_failure);
     lit::run_case(runner, "Alert #474: Refused HEADERS Without END_HEADERS Updates ID", test_alert_474_refused_headers_without_end_advances_last_stream_id);
     lit::run_case(runner, "Alert #475: stash_parked_request Rejects >4KiB Body", test_alert_475_stash_parked_request_rejects_over_4k_body);
+    lit::run_case(
+        runner,
+        "Alert #490: Owned-fd WS idle and lifetime timeouts",
+        test_alert_490_ws_owned_fd_idle_and_lifetime_timeouts,
+    );
 
     let ok = lit::finish(runner);
     assert(ok);

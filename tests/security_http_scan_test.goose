@@ -999,6 +999,64 @@ fn test_alert_451_forwarded_ipv4_leading_zero_and_ipv6(t: lit::T&) {
     };
 }
 
+fn test_alert_489_shared_cache_host_canonicalization(t: lit::T&) {
+    t.run("Alert #489: shared cache rejects missing/dup/malformed Host and canonicalizes port 80") { sub =>
+        let shared_opts = http::CacheOptions { shared: true, .. };
+        var key_out: u8[..2048] = [];
+
+        var req_no_host = http::new_request("GET", "/config");
+        sub.assert_false(
+            http_internal::canonicalize_cache_key_for_request(shared_opts, req_no_host, key_out),
+            "missing Host in shared cache origin-form fails closed",
+        );
+        sub.assert_eq(key_out.len, 0, "key_out cleared on missing Host");
+
+        var req_dup_host = http::new_request("GET", "/config");
+        sub.assert_true(req_dup_host.headers.append_header("Host", "api.example"), "set first Host");
+        sub.assert_true(req_dup_host.headers.append_header("Host", "evil.example"), "append dup Host");
+        sub.assert_false(
+            http_internal::canonicalize_cache_key_for_request(shared_opts, req_dup_host, key_out),
+            "duplicate Host in shared cache rejected",
+        );
+
+        let bad_hosts: (const u8[:])[6] = [
+            "attacker@victim.example",
+            "api.example/admin",
+            "api.example?q=1",
+            "api.example#frag",
+            "api.example\\evil",
+            "   ",
+        ];
+        for bh in bad_hosts {
+            var req_bad = http::new_request("GET", "/config");
+            http::set_header(req_bad, "Host", bh);
+            sub.assert_false(
+                http_internal::canonicalize_cache_key_for_request(shared_opts, req_bad, key_out),
+                "malformed Host rejected in shared cache",
+            );
+            sub.assert_eq(key_out.len, 0, "key_out cleared on malformed Host");
+        }
+
+        var req_port80 = http::new_request("GET", "/config");
+        http::set_header(req_port80, "Host", "Api.Example:80");
+        var key_p80: u8[..2048] = [];
+        sub.assert_true(
+            http_internal::canonicalize_cache_key_for_request(shared_opts, req_port80, key_p80),
+            "valid Host:80 canonicalizes cleanly",
+        );
+
+        var req_plain = http::new_request("GET", "/config");
+        http::set_header(req_plain, "Host", "api.example");
+        var key_plain: u8[..2048] = [];
+        sub.assert_true(
+            http_internal::canonicalize_cache_key_for_request(shared_opts, req_plain, key_plain),
+            "plain Host canonicalizes cleanly",
+        );
+        sub.assert_bytes_eq(key_p80[..], "http://api.example/config", "default port 80 stripped");
+        sub.assert_bytes_eq(key_p80[..], key_plain[..], "Host:80 and Host share canonical cache key");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("HTTP Security Scan Alerts (#345-#355, #437+)", lit::Verbosity.Verbose);
     lit::run_case(runner, "Alert #345: Header removal integrity", test_alert_345_header_removal_integrity);
@@ -1027,6 +1085,11 @@ fn main() {
     lit::run_case(runner, "Alert #449: NVS percent-decoded params & except", test_alert_449_nvs_percent_decoded_params);
     lit::run_case(runner, "Alert #450: SFV double-escape & dict get_string", test_alert_450_sfv_roundtrip_and_unescape);
     lit::run_case(runner, "Alert #451: Forwarded leading-zero IPv4 & IPv6", test_alert_451_forwarded_ipv4_leading_zero_and_ipv6);
+    lit::run_case(
+        runner,
+        "Alert #489: Shared cache Host validation & canonicalization",
+        test_alert_489_shared_cache_host_canonicalization,
+    );
     let ok = lit::finish(runner);
     assert(ok);
 }

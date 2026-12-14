@@ -404,6 +404,35 @@ inline fn canonicalize_relative_cache_url(raw_url: const u8[:], out: u8[..2048]&
     return true;
 }
 
+inline fn is_valid_cache_host_header(host: const u8[:]) -> bool {
+    guard host.len > 0 else { return false; }
+    for b in host {
+        if b <= 0x20 || b >= 0x7F || b == '/' || b == '\\' || b == '?' || b == '#' || b == '@' {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn scope_origin_cache_url_by_host(
+    host_raw:   const u8[:],
+    origin_key: const u8[:],
+    out:        u8[..2048]&,
+) -> bool {
+    guard is_valid_cache_host_header(host_raw) else { return false; }
+    var candidate: u8[..2048] = [];
+    guard candidate.try_append("http://") else { return false; }
+    guard candidate.try_append(host_raw) else { return false; }
+    guard candidate.try_append(origin_key) else { return false; }
+    let parsed, err = core::parse_url(candidate[..]);
+    guard err == core::UrlParseError.None && parsed.valid else { return false; }
+    guard core::username(parsed).len == 0 && core::password(parsed).len == 0 else {
+        return false;
+    }
+    guard !core::pathname(parsed).contains_byte(';') else { return false; }
+    return out.try_set(href_without_fragment(parsed));
+}
+
 // Canonicalizes a cache key for a request, scoping origin-form URLs by
 // normalized Host when operating as a shared cache (RFC 9111 Section 4.1).
 //
@@ -415,29 +444,27 @@ fn canonicalize_cache_key_for_request(
     req:     const http::Request&,
     out:     u8[..2048]&,
 ) -> bool {
+    var committed = false;
+    defer if !committed { out.clear(); };
     guard canonicalize_cache_url(req.url[..], out) else { return false; }
-    guard options.shared else { return true; }
+    if !options.shared {
+        committed = true;
+        return true;
+    }
     let key = out[..];
     let is_origin_form = key.len > 0 && key[0] == '/' && !(key.len >= 2 && key[1] == '/');
-    guard is_origin_form else { return true; }
-    let host_raw = req.headers.get_header("host").trim_lws();
-    guard host_raw.len > 0 else { return true; }
-    var scoped: u8[..2048] = [];
-    guard scoped.try_append("http://") else {
-        out.clear();
-        return false;
+    if !is_origin_form {
+        committed = true;
+        return true;
     }
-    for b in host_raw {
-        guard scoped.try_push(core::to_lower_ascii_byte(b)) else {
-            out.clear();
-            return false;
-        }
-    }
-    guard scoped.try_append(key) else {
-        out.clear();
-        return false;
-    }
-    return out.try_set(scoped[..]);
+    var cursor: i64 = 0;
+    let first_host, has_host = http::next_header_value(req.headers, "", "host", cursor);
+    guard has_host else { return false; }
+    let _, has_dup_host = http::next_header_value(req.headers, "", "host", cursor);
+    guard !has_dup_host else { return false; }
+    guard scope_origin_cache_url_by_host(first_host.trim_lws(), key, out) else { return false; }
+    committed = true;
+    return true;
 }
 
 fn canonicalize_cache_url(raw_url: const u8[:], out: u8[..2048]&) -> bool {
