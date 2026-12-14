@@ -434,12 +434,12 @@ fn test_task6_http_core_bhttp_sig_ohttp_dict(t: lit::T&) {
         sub.assert_eq(opened.body_len, 10000, "OHTTP roundtrip 10KB body");
 
         var rc = http::OhttpReplayCache { ttl_sec: 10000, .. };
-        var ok_lru = true;
+        var ok_cap = true;
         var last_enc: u8[..256] = [];
         var last_len: i32       = 0;
         var open_out: u8[..256] = [];
         var open_len: i32       = 0;
-        for idx in 270 {
+        for idx in 256 {
             var eph: u8[32] = [0x11; 32];
             eph[0] = (idx & 0xFF) as u8;
             eph[1] = ((idx >> 8) & 0xFF) as u8;
@@ -448,15 +448,29 @@ fn test_task6_http_core_bhttp_sig_ohttp_dict(t: lit::T&) {
             last_enc.clear();
             if !http::ohttp_seal_request(cfg, eph, "hi", last_enc, last_len, s_cli) ||
                !http::ohttp_open_request_checked(rc, skR[..], last_enc[..last_len], 100 + idx, open_out, open_len, s_srv) {
-                ok_lru = false;
+                ok_cap = false;
                 break;
             }
         }
-        sub.assert_true(ok_lru, "Replay cache evicts LRU past 64 and 256 without lockup");
+        sub.assert_true(ok_cap, "Replay cache accepts 256 active entries past legacy 64 cap");
+        var eph_extra: u8[32]    = [0x55; 32];
+        var enc_extra: u8[..256] = [];
+        var len_extra: i32       = 0;
+        var s_cli_x = http::OhttpSession { .. };
+        var s_srv_x = http::OhttpSession { .. };
+        sub.assert_true(http::ohttp_seal_request(cfg, eph_extra, "hi", enc_extra, len_extra, s_cli_x), "seal extra OHTTP");
+        sub.assert_false(
+            http::ohttp_open_request_checked(rc, skR[..], enc_extra[..len_extra], 500, open_out, open_len, s_srv_x),
+            "Full active replay cache fails closed within TTL (Alert #440)",
+        );
+        sub.assert_true(
+            http::ohttp_open_request_checked(rc, skR[..], enc_extra[..len_extra], 10200, open_out, open_len, s_srv_x),
+            "Expired slot reused via LRU once oldest entries pass TTL",
+        );
         var s_dup = http::OhttpSession { .. };
         sub.assert_false(
-            http::ohttp_open_request_checked(rc, skR[..], last_enc[..last_len], 500, open_out, open_len, s_dup),
-            "Replay of recent OHTTP request still blocked",
+            http::ohttp_open_request_checked(rc, skR[..], last_enc[..last_len], 10201, open_out, open_len, s_dup),
+            "Replay of recent non-expired OHTTP request still blocked",
         );
     };
 

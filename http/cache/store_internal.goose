@@ -389,7 +389,7 @@ fn try_serve_stale_on_gateway_error(
     }
     let entry = entries[revalidate_entry_idx];
     var canon_buf: u8[..2048] = [];
-    let canon_url = if canonicalize_cache_key_for_request(cache.options, req, canon_buf) {
+    let canon_url = if canonicalize_cache_key_for_request(options, req, canon_buf) {
         canon_buf[..]
     } else {
         req.url[..]

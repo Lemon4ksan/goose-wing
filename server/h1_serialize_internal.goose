@@ -203,15 +203,6 @@ fn try_serialize_http1_chunked_response<Res, B>(
     return true;
 }
 
-fn serialize_http1_chunked_response<Res, B>(
-    res:         const Res&,
-    server_name: const u8[:],
-    chunk_size:  i64,
-    out_wire:    B&,
-) {
-    let _ = try_serialize_http1_chunked_response(res, server_name, chunk_size, out_wire);
-}
-
 const HTTP1_200_SERVER_GOOSE: const u8[:] = "HTTP/1.1 200 OK\r\nServer: goose-wing\r\n";
 
 const HTTP1_200_SERVER_GOOSE_V1: const u8[:] = "HTTP/1.1 200 OK\r\nServer: goose-wing/1.0\r\n";

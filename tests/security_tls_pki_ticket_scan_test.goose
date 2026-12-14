@@ -183,7 +183,7 @@ fn test_alert_404_stek_rotation_and_lifetime(t: lit::T&) {
         var life1: u32       = 0;
         sub.assert_true(
             tls_internal::seal_pure_server_stateless_ticket(
-                psk32[..], rfc::TLS_CIPHER_AES_128_GCM_SHA256, "stek.example", false, 0x1234, tkt1, life1,
+                psk32[..], rfc::TLS_CIPHER_AES_128_GCM_SHA256, "stek.example", false, 0x1234, 0, tkt1, life1,
             ),
             "initial seal populates STEK slot 0",
         );
@@ -210,11 +210,14 @@ fn test_alert_404_stek_rotation_and_lifetime(t: lit::T&) {
             "STEK rejects clock skew before created_sec",
         );
 
-        var out_cs: u16 = 0;
+        var out_cs:     u16 = 0;
+        var out_age:    u32 = 0;
+        var out_issued: i64 = 0;
+        var out_early:  u32 = 0;
         let now_ms = max(1, core::unix_milli(core::now()));
         sub.assert_true(
-            tls_internal::open_pure_server_stateless_ticket(
-                tkt1[..], false, now_ms, "stek.example", 0x1234, out_psk, out_cs,
+            tls_internal::open_pure_server_stateless_ticket_full(
+                tkt1[..], false, now_ms, "stek.example", 0x1234, out_psk, out_cs, out_age, out_issued, out_early,
             ),
             "open succeeds within STEK lifetime",
         );
@@ -223,14 +226,16 @@ fn test_alert_404_stek_rotation_and_lifetime(t: lit::T&) {
         // Enforce stek.created_sec / stek.lifetime_sec even when ticket embedded lifetime (7200s) is longer.
         tls_internal::g_pure_server_stek_ring.keys[0].lifetime_sec = 60;
         sub.assert_false(
-            tls_internal::open_pure_server_stateless_ticket(
-                tkt1[..], false, (created0 + 61) * 1000, "stek.example", 0x1234, out_psk, out_cs,
+            tls_internal::open_pure_server_stateless_ticket_full(
+                tkt1[..], false, (created0 + 61) * 1000, "stek.example", 0x1234, out_psk, out_cs, out_age,
+                out_issued, out_early,
             ),
             "open rejects ticket when STEK lifetime_sec elapsed",
         );
         sub.assert_false(
-            tls_internal::open_pure_server_stateless_ticket(
-                tkt1[..], false, max(0, created0 - 1) * 1000, "stek.example", 0x1234, out_psk, out_cs,
+            tls_internal::open_pure_server_stateless_ticket_full(
+                tkt1[..], false, max(0, created0 - 1) * 1000, "stek.example", 0x1234, out_psk, out_cs, out_age,
+                out_issued, out_early,
             ),
             "open rejects timestamp prior to stek.created_sec",
         );
@@ -243,7 +248,7 @@ fn test_alert_404_stek_rotation_and_lifetime(t: lit::T&) {
         var life2: u32       = 0;
         sub.assert_true(
             tls_internal::seal_pure_server_stateless_ticket(
-                psk32[..], rfc::TLS_CIPHER_AES_128_GCM_SHA256, "stek.example", false, 0x1234, tkt2, life2,
+                psk32[..], rfc::TLS_CIPHER_AES_128_GCM_SHA256, "stek.example", false, 0x1234, 0, tkt2, life2,
             ),
             "seal after 7200s rotates STEK keys[0] -> keys[1]",
         );
@@ -255,15 +260,15 @@ fn test_alert_404_stek_rotation_and_lifetime(t: lit::T&) {
             "expired keys[0] key material wiped",
         );
         sub.assert_false(
-            tls_internal::open_pure_server_stateless_ticket(
-                tkt1[..], false, now_ms, "stek.example", 0x1234, out_psk, out_cs,
+            tls_internal::open_pure_server_stateless_ticket_full(
+                tkt1[..], false, now_ms, "stek.example", 0x1234, out_psk, out_cs, out_age, out_issued, out_early,
             ),
             "old ticket sealed under wiped keys[0] rejected",
         );
         let now_ms2 = max(1, core::unix_milli(core::now()));
         sub.assert_true(
-            tls_internal::open_pure_server_stateless_ticket(
-                tkt2[..], false, now_ms2, "stek.example", 0x1234, out_psk, out_cs,
+            tls_internal::open_pure_server_stateless_ticket_full(
+                tkt2[..], false, now_ms2, "stek.example", 0x1234, out_psk, out_cs, out_age, out_issued, out_early,
             ),
             "new ticket sealed under keys[1] opens cleanly",
         );
@@ -272,8 +277,8 @@ fn test_alert_404_stek_rotation_and_lifetime(t: lit::T&) {
         tls::clear_session_tickets();
         verify_stek_ring_cleared(sub);
         sub.assert_false(
-            tls_internal::open_pure_server_stateless_ticket(
-                tkt2[..], false, now_ms2, "stek.example", 0x1234, out_psk, out_cs,
+            tls_internal::open_pure_server_stateless_ticket_full(
+                tkt2[..], false, now_ms2, "stek.example", 0x1234, out_psk, out_cs, out_age, out_issued, out_early,
             ),
             "clear_session_tickets invalidates previously sealed stateless ticket",
         );

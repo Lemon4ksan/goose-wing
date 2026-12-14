@@ -421,15 +421,16 @@ fn test_alert_410_crl_extensions_and_duplicates(t: lit::T&) {
         );
     }
 
+    var idp_scope = tls_internal::CrlIdpScope { .. };
     var ext_delta: u8[..64] = [];
     append_ext(ext_delta, rfc::OID_CRL_NUMBER[..], false, "\x02\x01\x01");
     append_ext(ext_delta, OID_DELTA_CRL[..], false, "\x02\x01\x01");
-    assert(!tls_internal::validate_v2_crl_extensions(ext_delta[..]));
+    assert(!tls_internal::validate_v2_crl_extensions(ext_delta[..], idp_scope));
 
     var ext_idp: u8[..64] = [];
     append_ext(ext_idp, rfc::OID_CRL_NUMBER[..], false, "\x02\x01\x01");
     append_ext(ext_idp, OID_IDP[..], false, "\x30\x00");
-    assert(!tls_internal::validate_v2_crl_extensions(ext_idp[..]));
+    assert(!tls_internal::validate_v2_crl_extensions(ext_idp[..], idp_scope));
 
     var ext_dup_entry: u8[..64] = [];
     append_ext(ext_dup_entry, OID_REASON_CODE[..], false, "\x0A\x01\x01");

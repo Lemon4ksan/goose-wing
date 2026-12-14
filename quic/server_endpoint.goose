@@ -872,7 +872,7 @@ fn dispatch_srv_plain_frame(
         return SrvPlainFrameAction.Continue;
     }
     if frame.frame_type == QuicFrameType.PathChallenge && frame.payload.len == 8 {
-        for k in 8 { cslot.pending_path_resp[k] = frame.payload[k]; }
+        cslot.pending_path_resp.copy_from(frame.payload);
         cslot.has_path_resp = true;
         let _ = cslot.path_resp_ip.try_set(peer_ip);
         cslot.path_resp_port = peer_port;
@@ -908,10 +908,10 @@ fn handle_decrypted_plain_frames(
     htype:           QuicHeaderType,
     plain:           const u8[:],
     now_ns:          u64,
-    pkt_dcid:        const u8[:] = "",
-    peer_ip:         const u8[:] = "",
-    peer_port:       u16         = 0,
-    has_non_probing: bool&       = false,
+    pkt_dcid:        const u8[:],
+    peer_ip:         const u8[:],
+    peer_port:       u16,
+    has_non_probing: bool&,
 ) {
     var idx: i64 = 0;
     var had_ack = false;
@@ -1946,6 +1946,16 @@ fn try_emit_app_packet(
         quic_internal::ep_encode_app_stream_stop_sendings(
             cslot.sent_chunks, g_quic_srv_streams, c_idx, cslot.conn_id, pn, plain, max_plain, out_ack_el,
         );
+        quic_internal::ep_encode_app_stream_window_updates(
+            cslot.sent_chunks, g_quic_srv_streams, c_idx, cslot.conn_id, pn, plain, max_plain, out_ack_el,
+        );
+        let sent_retx = encode_app_retransmit_chunks(cslot, c_idx, pn, plain, max_plain, out_ack_el);
+        let in_flight = quic_internal::ep_calc_total_in_flight_bytes(cslot.conn);
+        if !sent_retx && in_flight < cslot.conn.bbr.cwnd_bytes
+            && cslot.conn.app_space.sent_packets.len < 120
+            && quic_internal::ep_has_sent_chunk_room(cslot.sent_chunks, 4) {
+            cslot.stream_tx_rr = quic_internal::ep_encode_app_unsent_stream_data(
+                cslot.conn, cslot.sent_chunks, g_quic_srv_streams, g_quic_srv_slabs,
                 c_idx, cslot.conn_id, pn, plain, max_plain, out_ack_el, 0, cslot.stream_tx_rr,
             );
         }

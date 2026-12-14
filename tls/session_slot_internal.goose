@@ -62,13 +62,6 @@ inline fn slot_matches_gen_locked(idx: i64, expected_gen: u64) -> bool {
     return idx < g_tls_cipher_slot_gens.len && g_tls_cipher_slot_gens[idx] == expected_gen;
 }
 
-inline fn ensure_cipher_slot_aux_mode(slot: tls::CipherSlot&, lock_mode: SlotLockMode) -> i64 {
-    return match lock_mode {
-        Locked => ensure_cipher_slot_aux_locked(slot),
-        Unlocked => ensure_cipher_slot_aux(slot),
-    };
-}
-
 inline fn prepare_cipher_aes_key(cipher_suite: u16, key: const u8[:], ctx: core::AesGcmKey&) {
     if cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256 || cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384 {
         let _ = core::aes_gcm_prepare_key(key, ctx);

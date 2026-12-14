@@ -541,7 +541,7 @@ fn test_alert_413_sha384_48byte_psk(t: lit::T&) {
     var lifetime: u32       = 0;
     t.require_true(
         tls_internal::seal_pure_server_stateless_ticket(
-            psk48[..], rfc::TLS_CIPHER_AES_256_GCM_SHA384, "edge.example.test", false, 0, ticket, lifetime,
+            psk48[..], rfc::TLS_CIPHER_AES_256_GCM_SHA384, "edge.example.test", false, 0, 0, ticket, lifetime,
         ),
         "seal SHA-384 stateless ticket",
     );

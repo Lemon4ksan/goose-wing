@@ -253,7 +253,7 @@ fn validate_v2_crl_extensions(ext_seq_raw: const u8[:], out_scope: CrlIdpScope&)
         guard crl_next_ext(seq, single_ext, oid, ext_oct, is_crit) else { return false; }
         guard oid.buf != OID_DELTA_CRL_INDICATOR[..] else { return false; }
         let is_idp = oid.buf == OID_ISSUING_DISTRIBUTION_POINT[..];
-        guard !is_crit || is_idp else { return false; }
+        guard is_crit == is_idp else { return false; }
         guard crl_record_unique_ext_oid(seen_oids, oid.buf) else { return false; }
         if oid.buf == rfc::OID_CRL_NUMBER[..] {
             guard validate_crl_number_value(ext_oct.buf) else { return false; }

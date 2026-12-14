@@ -230,12 +230,6 @@ fn cipher_slot_rx_plain_pending_locked(slot: const tls::CipherSlot&) -> bool {
     return aux.rx_plain_pos < aux.rx_plain_buf.len;
 }
 
-fn cipher_slot_rx_plain_pending(slot: const tls::CipherSlot&) -> bool {
-    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
-    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
-    return cipher_slot_rx_plain_pending_locked(slot);
-}
-
 // Wipes all cryptographic keys, IVs, traffic secrets, ticket cache material, and buffered
 // plaintext in `slot` and resets metadata fields to inactive defaults (Invariant 11).
 fn wipe_and_reset_tls_cipher_slot(slot: tls::CipherSlot&) {
@@ -318,13 +312,6 @@ fn tls_stage_rx_buf_locked(slot: tls::CipherSlot&, overflow: const u8[:]) -> boo
     }
     aux.rx_plain_pos = 0;
     return true;
-}
-
-// Stages excess decrypted plaintext in `slot`'s auxiliary overflow buffer under lock.
-fn tls_stage_rx_buf(slot: tls::CipherSlot&, overflow: const u8[:]) -> bool {
-    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
-    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
-    return tls_stage_rx_buf_locked(slot, overflow);
 }
 
 fn ocsp_responder_id_matches_anchor(

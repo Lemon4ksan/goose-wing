@@ -1167,7 +1167,7 @@ fn serve_range_set<OpenFn: fn(i64, i64, u8[>..]&)>(
         return;
     }
 
-    guard http::is_valid_header_value(content_type) else {
+    guard is_valid_header_value(content_type) else {
         out_status = 400;
         out_headers.reset_for_keep_alive();
         out_body.clear();

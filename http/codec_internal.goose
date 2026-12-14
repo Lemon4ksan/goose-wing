@@ -1221,22 +1221,40 @@ inline fn is_ohttp_replay_stale(ts: i64, now_sec: i64, ttl_sec: i64) -> bool {
     return now_sec >= ts && core::sub_sat_i64(now_sec, ts) > ttl_sec;
 }
 
-fn ohttp_replay_cache_touch(
-    cache:    http::OhttpReplayCache&,
+fn ohttp_replay_cache_find_idx(
+    cache:    const http::OhttpReplayCache&,
     enc_hash: const u8[32]&,
     now_sec:  i64,
-) -> bool {
+) -> i64 {
     for i in http::OHTTP_REPLAY_CACHE_CAP {
         if !cache.occupied[i] || is_ohttp_replay_stale(cache.timestamps[i], now_sec, cache.ttl_sec) {
             continue;
         }
         if core::ct_eq_tag32(cache.enc_hashes[i], enc_hash) {
-            cache.access_clock += 1;
-            cache.last_used[i] = cache.access_clock;
-            return true;
+            return i;
         }
     }
-    return false;
+    return -1;
+}
+
+fn ohttp_replay_cache_has(
+    cache:    const http::OhttpReplayCache&,
+    enc_hash: const u8[32]&,
+    now_sec:  i64,
+) -> bool {
+    return ohttp_replay_cache_find_idx(cache, enc_hash, now_sec) >= 0;
+}
+
+fn ohttp_replay_cache_touch(
+    cache:    http::OhttpReplayCache&,
+    enc_hash: const u8[32]&,
+    now_sec:  i64,
+) -> bool {
+    let idx = ohttp_replay_cache_find_idx(cache, enc_hash, now_sec);
+    guard idx >= 0 && idx < http::OHTTP_REPLAY_CACHE_CAP else { return false; }
+    cache.access_clock += 1;
+    cache.last_used[idx] = cache.access_clock;
+    return true;
 }
 
 fn ohttp_replay_cache_select_victim(cache: const http::OhttpReplayCache&, now_sec: i64) -> i64 {

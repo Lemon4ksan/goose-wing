@@ -3411,6 +3411,11 @@ fn try_emit_ep_app_packet(
         || cslot.handshake_done_queued
         || cslot.has_path_resp;
     guard ok_pace || has_exempt else { return false; }
+    if ok_pace && cslot.has_path_challenge && cslot.probe_uses_probing_addr {
+        if try_emit_ep_probe_packet(cslot, budget, now_us, out_pkt, out_ack_el) {
+            return true;
+        }
+    }
 
     let pn = cslot.next_tx_pn_app;
     let pn_len = quic_internal::ep_calc_pn_len(cslot.conn, PnSpaceId.ApplicationData, pn);

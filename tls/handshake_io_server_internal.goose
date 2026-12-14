@@ -182,7 +182,7 @@ fn validate_ch_psk_syntax_and_position(
     var ic = core::cursor_from(ids_bytes);
     var bc = core::cursor_from(binders_bytes);
     while ic.buf.len > 0 && bc.buf.len > 0 {
-        let _, _, ok_entry = read_psk_identity_and_binder(ic, bc);
+        let _, _, _, ok_entry = read_psk_identity_and_binder(ic, bc);
         guard ok_entry else { return false; }
     }
     return ic.buf.len == 0 && bc.buf.len == 0;

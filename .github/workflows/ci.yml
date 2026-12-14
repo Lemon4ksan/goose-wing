@@ -483,14 +483,7 @@ jobs:
       - name: Enforce zero-BCE, G-CRAP ratchet, and SLOC ratchet gates
         run: |
           set -euo pipefail
-          for entry in core.goose wing.goose; do
-            bce_hits=$(goose --bce-lines "$entry" | grep "bce:keep" || true)
-            if [ -n "$bce_hits" ]; then
-              echo "$bce_hits"
-              echo "Error: zero-BCE violation (bce:keep) in $entry" >&2
-              exit 1
-            fi
-          done
+          python scripts/check_zero_bce.py --all
           mkdir -p .lit/cache/cov
           goose-lit cov auth --tests tests/auth_test.goose -j 2 --lcov .lit/cache/cov/auth.info
           goose-lit cov http --tests tests/http1_test.goose --tests tests/http_cache_test.goose --tests tests/http_multipart_test.goose --tests tests/http_ohttp_test.goose -j 2 --lcov .lit/cache/cov/http.info
