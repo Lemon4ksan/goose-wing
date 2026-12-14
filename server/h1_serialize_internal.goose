@@ -177,6 +177,8 @@ fn try_serialize_http1_chunked_response<Res, B>(
     out_wire:      B&,
     header_policy: server::ServerHeaderPolicy = server::ServerHeaderPolicy.Standard,
 ) -> bool {
+    var local_date = server::CachedHttpDate { .. };
+    update_server_cached_date(local_date, 0, server_name);
     let saved_len = out_wire.len;
     var committed = false;
     defer if !committed { wire_buf_rollback(out_wire, saved_len); };
@@ -185,7 +187,7 @@ fn try_serialize_http1_chunked_response<Res, B>(
         guard try_serialize_server_header(server_name, out_wire) else { return false; }
     }
     if !policy_omits_date_header(header_policy) && !res.has_header("date") {
-        guard wire_buf_try_append(out_wire, server::get_cached_http_date_header(0)) else { return false; }
+        guard wire_buf_try_append(out_wire, local_date.header_str[..]) else { return false; }
     }
     guard wire_buf_try_append(out_wire, "Transfer-Encoding: chunked\r\n")
         && try_serialize_trailer_names_header(res.trailers, out_wire)
@@ -340,6 +342,7 @@ inline fn try_serialize_http1_fast_single_ct<Res, B>(
     server_name:  const u8[:],
     eff_body_len: i64,
     mask:         u16,
+    date_cache:   const server::CachedHttpDate&,
     out_wire:     B&,
 ) -> FastCtSerializeResult {
     guard res.status_code == 200 && (server_name == "goose-wing" || server_name == "goose-wing/1.0") else {
@@ -355,9 +358,9 @@ inline fn try_serialize_http1_fast_single_ct<Res, B>(
     guard h0_name.eq_ascii_fold("content-type") else { return FastCtSerializeResult.NotHandled; }
     let saved_len = out_wire.len;
     let pref = if server_name == "goose-wing" {
-        g_compat_date.fast_prefix[..]
+        date_cache.fast_prefix[..]
     } else {
-        g_compat_date.fast_prefix_v1[..]
+        date_cache.fast_prefix_v1[..]
     };
     guard wire_buf_try_append(out_wire, pref)
         && try_serialize_content_length_header(eff_body_len, out_wire) else {
@@ -393,7 +396,7 @@ inline fn policy_omits_date_header(policy: server::ServerHeaderPolicy) -> bool {
 inline fn try_serialize_http1_status_and_meta<B>(
     status_code:   i32,
     server_name:   const u8[:],
-    date_hdr:      const u8[:],
+    date_cache:    const server::CachedHttpDate&,
     mask:          u16,
     header_policy: server::ServerHeaderPolicy,
     out_wire:      B&,
@@ -404,10 +407,10 @@ inline fn try_serialize_http1_status_and_meta<B>(
     if header_policy == server::ServerHeaderPolicy.Standard && status_code == 200
         && (mask & (http::RES_PRESENCE_SERVER | http::RES_PRESENCE_DATE)) == 0 {
         if server_name == "goose-wing" {
-            return wire_buf_try_append(out_wire, g_compat_date.fast_prefix[..]);
+            return wire_buf_try_append(out_wire, date_cache.fast_prefix[..]);
         }
         if server_name == "goose-wing/1.0" {
-            return wire_buf_try_append(out_wire, g_compat_date.fast_prefix_v1[..]);
+            return wire_buf_try_append(out_wire, date_cache.fast_prefix_v1[..]);
         }
     }
     guard try_serialize_status_line(status_code, out_wire) else { return false; }
@@ -417,7 +420,7 @@ inline fn try_serialize_http1_status_and_meta<B>(
         guard try_serialize_server_header(server_name, out_wire) else { return false; }
     }
     if !omit_date && (mask & http::RES_PRESENCE_DATE) == 0 {
-        guard wire_buf_try_append(out_wire, date_hdr) else { return false; }
+        guard wire_buf_try_append(out_wire, date_cache.header_str[..]) else { return false; }
     }
     committed = true;
     return true;
@@ -447,7 +450,9 @@ inline fn try_serialize_chunked_header_fields<B>(
 }
 
 fn format_local_http_date(out: u8[..64]&, now_sec: i64) {
-    let _ = out.try_set(server::get_cached_http_date_header(now_sec));
+    var local_date = server::CachedHttpDate { .. };
+    update_server_cached_date(local_date, now_sec);
+    let _ = out.try_set(local_date.header_str[..]);
 }
 
 inline fn response_has_te_header<Res>(res: const Res&) -> bool {
@@ -467,7 +472,8 @@ fn try_serialize_http1_headers<Res, B>(
     header_policy:     server::ServerHeaderPolicy = server::ServerHeaderPolicy.Standard,
 ) -> bool {
     let saved_len = out_wire.len;
-    let date_hdr = server::get_cached_http_date_header(now_sec);
+    var local_date = server::CachedHttpDate { .. };
+    update_server_cached_date(local_date, now_sec, server_name);
     let eff_body_len = if override_body_len >= 0 { override_body_len } else { res.body.len };
 
     var mask = res.presence_mask;
@@ -475,7 +481,9 @@ fn try_serialize_http1_headers<Res, B>(
         mask = detect_response_presence_mask(res.headers);
     }
     if header_policy == server::ServerHeaderPolicy.Standard {
-        let fast_res = try_serialize_http1_fast_single_ct(res, server_name, eff_body_len, mask, out_wire);
+        let fast_res = try_serialize_http1_fast_single_ct(
+            res, server_name, eff_body_len, mask, local_date, out_wire,
+        );
         if fast_res != FastCtSerializeResult.NotHandled {
             return fast_res == FastCtSerializeResult.Ok;
         }
@@ -484,7 +492,7 @@ fn try_serialize_http1_headers<Res, B>(
     var committed = false;
     defer if !committed { wire_buf_rollback(out_wire, saved_len); };
     guard try_serialize_http1_status_and_meta(
-        res.status_code, server_name, date_hdr, mask, header_policy, out_wire,
+        res.status_code, server_name, local_date, mask, header_policy, out_wire,
     ) else { return false; }
 
     let is_empty_status = rfc::is_empty_body_status(res.status_code);

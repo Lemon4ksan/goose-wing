@@ -406,7 +406,7 @@ fn open_h2_extended_connect_stream(
     var hdr_wire: u8[..65536] = [];
     guard encode_h2_headers_block(
         "CONNECT", p_url, p_url.is_secure_scheme(), req.headers, hpack_enc,
-        sid, false, !conn.h2_preface_sent, hdr_wire, g_h2_mux.peer_max_frame[hpack_idx], shaping.h2,
+        sid, false, !conn.h2_preface_sent, hdr_wire, g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
     ) else {
         return http::make_error(rfc::STATUS_BAD_REQUEST, "connect", "failed to encode HTTP/2 Extended CONNECT");
     }

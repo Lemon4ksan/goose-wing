@@ -135,7 +135,11 @@ inline fn emit_h1_parse_status_error<B>(
     };
 }
 
-inline fn is_http1_ingress_ready_or_over_limit(server: server::HttpServer&, in_buf: const u8[:]) -> bool {
+inline fn is_http1_ingress_ready_or_over_limit(
+    server:          const server::HttpServer&,
+    in_buf:          const u8[:],
+    hdr_scan_cursor: i64&,
+) -> bool {
     let pre = inspect_h1_wire_header_limit(in_buf, server.max_header_bytes);
     if pre == server::H1WireParseStatus.HeadersTooLarge || pre == server::H1WireParseStatus.BadRequest {
         return true;
@@ -152,7 +156,7 @@ inline fn is_http1_ingress_ready_or_over_limit(server: server::HttpServer&, in_b
             return true;
         }
     }
-    return server::has_ready_http1_request(in_buf, server.pipeline.hdr_scan_cursor);
+    return server::has_ready_http1_request(in_buf, hdr_scan_cursor);
 }
 
 fn strip_required_proxy_preface<B>(
@@ -213,18 +217,12 @@ fn check_and_apply_connection_close(req: const http::Request&, res: http::Respon
 }
 
 inline fn apply_shutdown_connection_close(server: server::HttpServer&, res: http::Response&) {
-    guard server.honor_shutdown_flag && net::shutdown_requested() else { return; }
+    let stop_now = !server.is_running || (server.honor_shutdown_flag && net::shutdown_requested());
+    guard stop_now else { return; }
     server.is_running = false;
     if res.status_code != rfc::STATUS_SWITCHING_PROTOCOLS {
         http::set_header(res, "Connection", "close");
     }
-}
-
-inline fn reset_server_response_fixed(res: http::Response&) {
-    res.status_code = rfc::STATUS_OK;
-    res.presence_mask = 0;
-    res.headers.clear();
-    res.trailers.clear();
 }
 
 inline fn reset_server_request_fixed(req: http::Request&) {
@@ -235,35 +233,18 @@ inline fn reset_server_request_fixed(req: http::Request&) {
     req.is_http10 = false;
 }
 
-var g_turn_req: http::Request = http::Request { .. };
-
-var g_turn_res: http::Response = http::Response { .. };
-
-inline fn is_turn_scratch_ready(server: const server::HttpServer&) -> bool {
-    return !server.turn_in_use && g_turn_req.body.len == 0 && g_turn_res.body.len == 0;
-}
-
-inline fn acquire_turn_scratch(server: server::HttpServer&) {
-    server.turn_in_use = true;
-    reset_server_response_fixed(g_turn_res);
-}
-
-inline fn release_turn_scratch(server: server::HttpServer&) {
-    g_turn_req.body.clear();
-    g_turn_res.body.clear();
-    server.turn_in_use = false;
-}
-
 fn try_prepare_fixed_turn_req(
     server:        const server::HttpServer&,
     raw_stream:    const u8[:],
+    req:           http::Request&,
     require_exact: bool,
 ) -> bool {
-    reset_server_request_fixed(g_turn_req);
+    reset_server_request_fixed(req);
+    req.body.clear();
     var presence_tracker = http::HeaderPresenceTracker { .. };
     var body_start_idx: i64 = 0;
     let hdr_cap = if server.max_header_bytes > 0 { server.max_header_bytes } else { 16384 };
-    guard parse_http1_request_headers_fixed(raw_stream, g_turn_req, presence_tracker, body_start_idx, hdr_cap) else {
+    guard parse_http1_request_headers_fixed(raw_stream, req, presence_tracker, body_start_idx, hdr_cap) else {
         return false;
     }
     guard body_start_idx >= 0 && body_start_idx <= hdr_cap && body_start_idx <= raw_stream.len else { return false; }
@@ -281,7 +262,7 @@ fn try_prepare_fixed_turn_req(
     }
     if cl_len > 0 {
         let _pbf = server_prof::lit_prof_enter("http1.body_framing");
-        g_turn_req.body.append(raw_stream[b_start..total_consumed]);
+        req.body.append(raw_stream[b_start..total_consumed]);
         server_prof::lit_prof_leave(_pbf);
     }
     return true;
@@ -290,9 +271,9 @@ fn try_prepare_fixed_turn_req(
 fn try_prepare_single_h1_wire_turn(
     server:     const server::HttpServer&,
     raw_stream: const u8[:],
+    req:        http::Request&,
 ) -> bool {
-    guard is_turn_scratch_ready(server) else { return false; }
-    return try_prepare_fixed_turn_req(server, raw_stream, false);
+    return try_prepare_fixed_turn_req(server, raw_stream, req, false);
 }
 
 // Runs `WsUpgradeAuth` on `<Stage>` prior to emitting `101 Switching Protocols`.
@@ -407,21 +388,53 @@ fn try_dispatch_h1_ws_upgrade<Stage, B>(
     }
     let routes = server.ws_routes[..];
     guard ws_idx < routes.len else { return WsUpgradeAttempt.None; }
-    return if server::complete_ws_upgrade(server, req, routes[ws_idx], wire_out) {
-        WsUpgradeAttempt.Upgraded
-    } else {
-        WsUpgradeAttempt.Overflow
-    };
+    let _, ok_upg = server::complete_ws_upgrade(server, req, routes[ws_idx], wire_out);
+    return if ok_upg { WsUpgradeAttempt.Upgraded } else { WsUpgradeAttempt.Overflow };
+}
+
+inline fn try_emit_100_continue_prefix<B>(
+    sctx:             const server::ServerStageCtx&,
+    res:              const http::Response&,
+    already_sent_100: bool,
+    wire_out:         B&,
+) -> bool {
+    guard !already_sent_100 && sctx.emit_100_continue &&
+        res.status_code < rfc::STATUS_BAD_REQUEST &&
+        res.status_code != rfc::STATUS_SWITCHING_PROTOCOLS else {
+        return true;
+    }
+    return wire_out.try_append("HTTP/1.1 100 Continue\r\n\r\n");
+}
+
+// Inspects complete HTTP/1.x headers in `raw` before body arrival for `Expect: 100-continue` (RFC 9110 §10.1.1).
+// Returns 1 if `100 Continue` is required, -1 if an invalid `Expect` token requires `417`, or 0 otherwise.
+fn inspect_h1_expect_100_prebody(
+    raw:              const u8[:],
+    hdr_end:          i64,
+    max_header_bytes: i64,
+) -> i32 {
+    let head_end = core::add_sat_i64(hdr_end, 4);
+    guard hdr_end >= 0 && head_end <= raw.len else { return 0; }
+    var probe = http::Request { .. };
+    var tracker = http::HeaderPresenceTracker { .. };
+    var body_start: i64 = 0;
+    let eff_hdr = if max_header_bytes > 0 { max_header_bytes } else { 16384 };
+    guard parse_http1_request_headers(raw[..head_end], probe, tracker, body_start, eff_hdr) else {
+        return 0;
+    }
+    guard server::validate_pipeline_expect_header(probe) else { return -1; }
+    return if server::has_expect_100_continue(probe) { 1 } else { 0 };
 }
 
 fn dispatch_h1_wire_turn_body<Stage, B>(
-    server:       server::HttpServer&,
-    effective_ip: const u8[:],
-    req:          const http::Request&,
-    res:          http::Response&,
-    now_ns:       u64,
-    wire_out:     B&,
-    stage:        Stage&,
+    server:           server::HttpServer&,
+    effective_ip:     const u8[:],
+    req:              const http::Request&,
+    res:              http::Response&,
+    now_ns:           u64,
+    wire_out:         B&,
+    stage:            Stage&,
+    already_sent_100: bool = false,
 ) -> server::PipelineOutcome, bool {
     let is_tr, _ = try_reject_disallowed_trace(server, req.method[..], wire_out);
     if is_tr {
@@ -439,16 +452,21 @@ fn dispatch_h1_wire_turn_body<Stage, B>(
         server.pipeline.trust_proxy_headers = true;
     }
     var future = server_internal::new_inline_handler_future(0);
+    var sctx = server::ServerStageCtx { now_ns: now_ns, .. };
     let outcome = if is_noop_server_stage(stage) {
-        server::execute_pipeline(server.pipeline, server.timer, effective_ip, req, now_ns, res, future)
+        var noop = wire::NoOpStage {};
+        server::execute_server_pipeline_async(
+            server.pipeline, server.timer, effective_ip, req, now_ns, res, future, sctx, noop,
+        )
     } else {
-        server::execute_server_pipeline_with_stage(
-            server.pipeline, server.timer, effective_ip, req, now_ns, res, future, stage,
+        server::execute_server_pipeline_async(
+            server.pipeline, server.timer, effective_ip, req, now_ns, res, future, sctx, stage,
         )
     };
     check_and_apply_connection_close(req, res);
     apply_shutdown_connection_close(server, res);
-    let ok_ser = try_serialize_http1_response(
+    let ok_100 = try_emit_100_continue_prefix(sctx, res, already_sent_100, wire_out);
+    let ok_ser = ok_100 && try_serialize_http1_response(
         res,
         server.server_name[..],
         wire_out,
@@ -465,12 +483,13 @@ fn finish_single_h1_wire_turn<Stage, B>(
     server:       server::HttpServer&,
     effective_ip: const u8[:],
     now_ns:       u64,
+    req:          const http::Request&,
+    res:          http::Response&,
     wire_out:     B&,
     stage:        Stage&,
 ) -> server::PipelineOutcome {
-    acquire_turn_scratch(server);
-    defer release_turn_scratch(server);
-    let outcome, _ = dispatch_h1_wire_turn_body(server, effective_ip, g_turn_req, g_turn_res, now_ns, wire_out, stage);
+    reset_server_response_fast(res);
+    let outcome, _ = dispatch_h1_wire_turn_body(server, effective_ip, req, res, now_ns, wire_out, stage);
     return outcome;
 }
 
@@ -646,14 +665,15 @@ inline fn reset_server_response_fast(res: http::Response&) {
 }
 
 fn dispatch_pipelined_request<Stage, B>(
-    server:    server::HttpServer&,
-    client_ip: const u8[:],
-    req:       http::Request&,
-    res:       http::Response&,
-    now_ns:    u64,
-    wire_out:  B&,
-    stage:     Stage&,
-    tls_sni:   const u8[:] = "",
+    server:           server::HttpServer&,
+    client_ip:        const u8[:],
+    req:              http::Request&,
+    res:              http::Response&,
+    now_ns:           u64,
+    wire_out:         B&,
+    stage:            Stage&,
+    tls_sni:          const u8[:] = "",
+    already_sent_100: bool        = false,
 ) -> bool, bool {
     let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, req, wire_out);
     if sni_mismatch {
@@ -665,14 +685,19 @@ fn dispatch_pipelined_request<Stage, B>(
     }
     reset_server_response_fast(res);
     var future = server_internal::new_inline_handler_future(0);
-    let _ = server::execute_server_pipeline_with_stage(
-        server.pipeline, server.timer, client_ip, req, now_ns, res, future, stage,
+    var sctx = server::ServerStageCtx { now_ns: now_ns, .. };
+    let _ = server::execute_server_pipeline_async(
+        server.pipeline, server.timer, client_ip, req, now_ns, res, future, sctx, stage,
     );
     if server.allow_shutdown_route && req.url[..] == "/shutdown" && res.status_code == rfc::STATUS_OK {
         server.is_running = false;
     }
 
     let wants_close = check_and_apply_connection_close(req, res);
+    apply_shutdown_connection_close(server, res);
+    guard try_emit_100_continue_prefix(sctx, res, already_sent_100, wire_out) else {
+        return true, false;
+    }
     let ok_ser = try_serialize_http1_response(
         res,
         server.server_name[..],
@@ -680,9 +705,11 @@ fn dispatch_pipelined_request<Stage, B>(
         nanos_to_http_date_sec(now_ns),
         resolve_server_header_policy(server),
     );
-    guard ok_ser else { return true, false; }
+    guard ok_ser else {
+        return true, false;
+    }
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-    return wants_close, true;
+    return wants_close || !server.is_running, true;
 }
 
 inline fn classify_h1_pipe_parse_failure<B>(

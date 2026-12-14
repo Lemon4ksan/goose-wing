@@ -256,6 +256,38 @@ fn build_status_details(code: i32, msg: const u8[:], dst: u8[:]) -> i32, bool {
     return pos as i32, true;
 }
 
+// Encodes `Status` as Base64 `google.rpc.Status` (`code`, `message`, and `details` Any items)
+// for the `grpc-status-details-bin` header/trailer. Rolls back `out_b64` on capacity overflow.
+fn encode_status_details_bin<B>(st: const Status&, out_b64: B&) -> bool {
+    let saved_len = out_b64.len;
+    var committed = false;
+    defer if !committed { out_b64.resize(saved_len); };
+
+    var raw_pb: u8[..4096] = [];
+    let code_u64 = status_to_code(st.code) as u64;
+    guard grpc_internal::write_pb_varint_field_buf(1, code_u64, raw_pb) else { return false; }
+    if st.message.len > 0 {
+        guard grpc_internal::write_pb_bytes_field_buf(2, st.message[..], raw_pb) else { return false; }
+    }
+    var any_pb: u8[..512] = [];
+    for &d in st.details {
+        any_pb.clear();
+        if d.type_url.len > 0 {
+            guard grpc_internal::write_pb_bytes_field_buf(1, d.type_url[..], any_pb) else { return false; }
+        }
+        if d.value.len > 0 {
+            guard grpc_internal::write_pb_bytes_field_buf(2, d.value[..], any_pb) else { return false; }
+        }
+        guard grpc_internal::write_pb_bytes_field_buf(3, any_pb[..], raw_pb) else { return false; }
+    }
+
+    var b64_tmp: u8[..6000] = [];
+    core::base64_encode(raw_pb[..], b64_tmp);
+    guard out_b64.try_append(b64_tmp[..]) else { return false; }
+    committed = true;
+    return true;
+}
+
 // Decodes Base64-encoded `grpc-status-details-bin` (`google.rpc.Status`) trailer.
 // Enforces the `grpc-go` security invariant: if `google.rpc.Status.code` disagrees with
 // `expected_code` (`grpc-status` trailer), `out_status` is overridden to `StatusCode.Internal`.
@@ -272,7 +304,7 @@ fn decode_status_details<B>(
 ) -> bool {
     let trimmed = b64_val.trim_lws();
     guard trimmed.len > 0 else { return false; }
-    var raw_pb: u8[..1024] = [];
+    var raw_pb: u8[..4096] = [];
     guard grpc_internal::decode_base64_into(trimmed, raw_pb) else { return false; }
 
     var proto_code:  u32              = 0;

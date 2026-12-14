@@ -56,11 +56,18 @@ struct SniRegistryMeta {
     active:     bool = false,
 }
 
+struct SniArenaFreeSpan {
+    off: i64 = 0,
+    cap: i64 = 0,
+}
+
 // Separate top-level resizable arrays avoid placing a `root struct` global on the worker thread-copy forbid list.
 var g_sni_regs:            SniRegistryMeta[>..]       = [];
 var g_sni_slots:           SniCertSlot[>..]           = [];
 var g_sni_cert_arena:      u8[>..]                    = [];
 var g_sni_key_arena:       u8[>..]                    = [];
+var g_sni_cert_free:       SniArenaFreeSpan[>..<]     = [];
+var g_sni_key_free:        SniArenaFreeSpan[>..<]     = [];
 var g_sni_mtls_stores:     tls::TrustAnchorStore[>..] = [];
 var g_sni_mtls_store_used: bool[>..]                  = [];
 var g_sni_next_gen = 0 as u64;
@@ -126,14 +133,110 @@ fn sni_store_mtls_policy(
     slot.mtls_store_idx = new_idx as i32;
 }
 
+inline fn sni_free_list_swap_remove(free_list: SniArenaFreeSpan[>..<]&, idx: i64) {
+    guard idx >= 0 && idx < free_list.len else { return; }
+    let last = free_list.len - 1;
+    if idx != last {
+        free_list[idx] = free_list[last];
+    }
+    let _ = free_list.pop();
+}
+
+fn sni_trim_arena_tail(arena: u8[>..]&, free_list: SniArenaFreeSpan[>..<]&) {
+    var trimmed = true;
+    while trimmed && arena.len > 0 {
+        trimmed = false;
+        var i: i64 = 0;
+        while i < free_list.len {
+            let sp = free_list[i];
+            if sp.off >= 0 && sp.cap > 0 && core::add_sat_i64(sp.off, sp.cap) == arena.len {
+                arena.resize(sp.off);
+                sni_free_list_swap_remove(free_list, i);
+                trimmed = true;
+                break;
+            }
+            i += 1;
+        }
+    }
+}
+
+fn sni_arena_free_span(
+    arena:     u8[>..]&,
+    free_list: SniArenaFreeSpan[>..<]&,
+    off:       i64&,
+    cap:       i64&,
+) {
+    let f_off = off;
+    let f_cap = cap;
+    off = 0;
+    cap = 0;
+    guard f_cap > 0 && f_off >= 0 && core::add_sat_i64(f_off, f_cap) <= arena.len else { return; }
+    var merged_off = f_off;
+    var merged_cap = f_cap;
+    var i: i64 = 0;
+    while i < free_list.len {
+        let sp = free_list[i];
+        if sp.off >= 0 && sp.cap > 0 && core::add_sat_i64(sp.off, sp.cap) == merged_off {
+            merged_off = sp.off;
+            merged_cap = core::add_sat_i64(merged_cap, sp.cap);
+            sni_free_list_swap_remove(free_list, i);
+            continue;
+        }
+        if core::add_sat_i64(merged_off, merged_cap) == sp.off {
+            merged_cap = core::add_sat_i64(merged_cap, sp.cap);
+            sni_free_list_swap_remove(free_list, i);
+            continue;
+        }
+        i += 1;
+    }
+    free_list.push(SniArenaFreeSpan { off: merged_off, cap: merged_cap });
+    sni_trim_arena_tail(arena, free_list);
+}
+
+fn sni_arena_alloc_span(
+    arena:     u8[>..]&,
+    free_list: SniArenaFreeSpan[>..<]&,
+    bytes:     const u8[:],
+) -> i64, i64 {
+    let need = bytes.len;
+    guard need > 0 else { return 0, 0; }
+    var best_idx: i64 = -1;
+    var best_cap: i64 = 0;
+    for i in free_list.len {
+        let sp = free_list[i];
+        if sp.cap >= need && (best_idx < 0 || sp.cap < best_cap) {
+            best_idx = i;
+            best_cap = sp.cap;
+        }
+    }
+    if best_idx >= 0 && best_idx < free_list.len {
+        let chosen = free_list[best_idx];
+        sni_free_list_swap_remove(free_list, best_idx);
+        let end_off = core::add_sat_i64(chosen.off, need);
+        if end_off <= arena.len {
+            core::ct_copy_bytes(arena[chosen.off..end_off], bytes);
+            let rem = chosen.cap - need;
+            if rem > 0 {
+                free_list.push(SniArenaFreeSpan { off: end_off, cap: rem });
+            }
+            return chosen.off, need;
+        }
+    }
+    let off = arena.len;
+    arena.append(bytes);
+    return off, need;
+}
+
 inline fn sni_clear_slot(slot: SniCertSlot&) {
     sni_zeroize_slot_key(slot);
     sni_free_mtls_store(slot);
-    slot = SniCertSlot {
-        cert_off: slot.cert_off, cert_cap: slot.cert_cap,
-        key_off:  slot.key_off, key_cap: slot.key_cap,
-        ..
-    };
+    var c_off = slot.cert_off;
+    var c_cap = slot.cert_cap;
+    var k_off = slot.key_off;
+    var k_cap = slot.key_cap;
+    sni_arena_free_span(g_sni_cert_arena, g_sni_cert_free, c_off, c_cap);
+    sni_arena_free_span(g_sni_key_arena, g_sni_key_free, k_off, k_cap);
+    slot = SniCertSlot { .. };
 }
 
 fn sni_clear_meta_slots(meta: const SniRegistryMeta&) {
@@ -199,29 +302,29 @@ fn sni_store_slot_pems(
     key_pem:  const u8[:],
 ) {
     sni_zeroize_slot_key(slot);
-    let cert_arena = g_sni_cert_arena[..];
     let c_off = slot.cert_off;
     let c_end = core::add_sat_i64(c_off, cert_pem.len);
-    if cert_pem.len <= slot.cert_cap && c_off >= 0 && c_off <= c_end && c_end <= cert_arena.len {
-        core::ct_copy_bytes(cert_arena[c_off..c_end], cert_pem);
+    if cert_pem.len <= slot.cert_cap && c_off >= 0 && c_off <= c_end && c_end <= g_sni_cert_arena.len {
+        core::ct_copy_bytes(g_sni_cert_arena[c_off..c_end], cert_pem);
         slot.cert_len = cert_pem.len;
     } else {
-        slot.cert_off = g_sni_cert_arena.len;
-        g_sni_cert_arena.append(cert_pem);
+        sni_arena_free_span(g_sni_cert_arena, g_sni_cert_free, slot.cert_off, slot.cert_cap);
+        let new_c_off, new_c_cap = sni_arena_alloc_span(g_sni_cert_arena, g_sni_cert_free, cert_pem);
+        slot.cert_off = new_c_off;
         slot.cert_len = cert_pem.len;
-        slot.cert_cap = cert_pem.len;
+        slot.cert_cap = new_c_cap;
     }
-    let key_arena = g_sni_key_arena[..];
     let k_off = slot.key_off;
     let k_end = core::add_sat_i64(k_off, key_pem.len);
-    if key_pem.len <= slot.key_cap && k_off >= 0 && k_off <= k_end && k_end <= key_arena.len {
-        core::ct_copy_bytes(key_arena[k_off..k_end], key_pem);
+    if key_pem.len <= slot.key_cap && k_off >= 0 && k_off <= k_end && k_end <= g_sni_key_arena.len {
+        core::ct_copy_bytes(g_sni_key_arena[k_off..k_end], key_pem);
         slot.key_len = key_pem.len;
     } else {
-        slot.key_off = g_sni_key_arena.len;
-        g_sni_key_arena.append(key_pem);
+        sni_arena_free_span(g_sni_key_arena, g_sni_key_free, slot.key_off, slot.key_cap);
+        let new_k_off, new_k_cap = sni_arena_alloc_span(g_sni_key_arena, g_sni_key_free, key_pem);
+        slot.key_off = new_k_off;
         slot.key_len = key_pem.len;
-        slot.key_cap = key_pem.len;
+        slot.key_cap = new_k_cap;
     }
 }
 

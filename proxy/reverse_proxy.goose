@@ -29,11 +29,14 @@ import .load_balancer;
 import .health_check;
 import .internal;
 import .headers_internal;
+import .stream_relay;
+import .h2_upstream;
 
 namespace core = wing_core;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace proxy_internal = wing_proxy_internal;
+namespace rfc = wing_rfc;
 namespace security = wing_security;
 namespace tls = wing_tls;
 namespace wire = wing_wire;
@@ -45,25 +48,46 @@ enum UpgradePolicy {
     AllowWebSocket,
 }
 
+struct UpstreamTlsConfig {
+    backend:              tls::TlsBackendKind = tls::TlsBackendKind.Auto,
+    alpn:                 u8[..64]            = [],
+    use_system_roots:     bool                = true,
+    insecure_skip_verify: bool                = false,
+    ca_pem_file:          u8[..256]           = [],
+    client_cert_pem_file: u8[..256]           = [],
+    client_key_pem_file:  u8[..256]           = [],
+    client_cert_der:      u8[..4096]          = [],
+    client_priv_seed:     u8[32]              = [0; 32],
+    client_key_kind:      tls::PrivateKeyKind = tls::PrivateKeyKind.Unknown,
+}
+
 struct Config {
-    strip_hop_by_hop:            bool          = true,
-    append_forwarded:            bool          = true,
-    emit_rfc7239_forwarded:      bool          = false,
-    preserve_host:               bool          = false,
-    trust_incoming_xff:          bool          = false,
-    trusted_proxy_cidrs:         u8[..64][..8] = [],
-    forward_cache_groups:        bool          = false,
-    max_active_conns_per_target: i32           = 1024,
-    enable_rate_limiting:        bool          = false,
-    rate_limit_rps:              u64           = 100,
-    rate_limit_burst:            u64           = 20,
-    forward_client_cert:         bool          = false,
-    client_cert_der_len:         i32           = 0,
-    client_cert_der:             u8[..4096]    = [],
-    via_pseudonym:               u8[..32]      = "wing",
-    http_version:                u8[..8]       = "HTTP/1.1",
-    upgrade_policy:              UpgradePolicy = UpgradePolicy.Strip,
-    max_buffered_body_bytes:     i64           = 1048576,
+    strip_hop_by_hop:            bool              = true,
+    append_forwarded:            bool              = true,
+    emit_rfc7239_forwarded:      bool              = false,
+    preserve_host:               bool              = false,
+    trust_incoming_xff:          bool              = false,
+    trusted_proxy_cidrs:         u8[..64][..8]     = [],
+    forward_cache_groups:        bool              = false,
+    max_active_conns_per_target: i32               = 1024,
+    enable_rate_limiting:        bool              = false,
+    rate_limit_rps:              u64               = 100,
+    rate_limit_burst:            u64               = 20,
+    forward_client_cert:         bool              = false,
+    client_cert_der_len:         i32               = 0,
+    client_cert_der:             u8[..4096]        = [],
+    via_pseudonym:               u8[..32]          = "wing",
+    http_version:                u8[..8]           = "HTTP/1.1",
+    upgrade_policy:              UpgradePolicy     = UpgradePolicy.Strip,
+    max_buffered_body_bytes:     i64               = 1048576,
+    backend_url_prefix:          u8[..256]         = [],
+    public_url_prefix:           u8[..256]         = [],
+    max_retries:                 i32               = 2,
+    retry_on_5xx:                bool              = true,
+    retry_non_idempotent:        bool              = false,
+    max_accel_redirects:         i32               = 4,
+    enable_h2_upstream:          bool              = false,
+    upstream_tls:                UpstreamTlsConfig = UpstreamTlsConfig { .. },
 }
 
 inline fn is_canonical_forwarded_metadata_header(name: const u8[:]) -> bool {
@@ -323,6 +347,7 @@ fn serialize_upstream_request_spill<B>(
 struct ReverseProxy {
     cluster:            UpstreamCluster              = UpstreamCluster { .. },
     warm_upstreams:     net::UpstreamPool            = net::UpstreamPool { .. },
+    h2_pool:            H2UpstreamPool               = H2UpstreamPool { .. },
     config:             Config                       = Config { .. },
     ca_store:           const tls::TrustAnchorStore? = null,
     rate_limiter:       security::GatewayRateLimiter = security::GatewayRateLimiter { .. },
@@ -384,6 +409,81 @@ fn set_proxy_rate_limit(rp: ReverseProxy&, rps: u64, burst: u64) {
     rp.config.rate_limit_rps = rps;
     rp.config.rate_limit_burst = burst;
     rp.rate_limiter.config = security::new_gcra_config(rps, burst);
+}
+
+// Configures upstream `Location` and `Content-Location` prefix rewriting rules.
+fn set_proxy_url_rewrite(
+    rp:             ReverseProxy&,
+    backend_prefix: const u8[:],
+    public_prefix:  const u8[:],
+) -> bool {
+    let saved_backend = rp.config.backend_url_prefix;
+    let saved_public = rp.config.public_url_prefix;
+    var committed = false;
+    defer if !committed {
+        rp.config.backend_url_prefix = saved_backend;
+        rp.config.public_url_prefix = saved_public;
+    };
+    guard rp.config.backend_url_prefix.try_set(backend_prefix) else { return false; }
+    guard rp.config.public_url_prefix.try_set(public_prefix) else { return false; }
+    committed = true;
+    return true;
+}
+
+// Configures in-memory DER client credentials for upstream mTLS authentication.
+fn set_proxy_upstream_mtls_der(
+    rp:        ReverseProxy&,
+    cert_der:  const u8[:],
+    priv_seed: const u8[32]&,
+    key_kind:  tls::PrivateKeyKind,
+) -> bool {
+    guard cert_der.len > 0 && key_kind != tls::PrivateKeyKind.Unknown else { return false; }
+    guard rp.config.upstream_tls.client_cert_der.try_set(cert_der) else { return false; }
+    rp.config.upstream_tls.client_priv_seed = priv_seed;
+    rp.config.upstream_tls.client_key_kind = key_kind;
+    return true;
+}
+
+// Configures PEM file paths for upstream mTLS authentication and optional custom CA bundle.
+fn set_proxy_upstream_mtls_pem(
+    rp:            ReverseProxy&,
+    cert_pem_file: const u8[:],
+    key_pem_file:  const u8[:],
+    ca_pem_file:   const u8[:] = "",
+) -> bool {
+    guard cert_pem_file.len > 0 && key_pem_file.len > 0 else { return false; }
+    let saved = rp.config.upstream_tls;
+    var committed = false;
+    defer if !committed { rp.config.upstream_tls = saved; };
+    guard rp.config.upstream_tls.client_cert_pem_file.try_set(cert_pem_file) &&
+        rp.config.upstream_tls.client_key_pem_file.try_set(key_pem_file) else {
+        return false;
+    }
+    if ca_pem_file.len > 0 {
+        guard rp.config.upstream_tls.ca_pem_file.try_set(ca_pem_file) else { return false; }
+    }
+    committed = true;
+    return true;
+}
+
+// Synchronizes `rp.cluster` targets into `rp.health_checker` and runs one non-blocking probe tick.
+fn step_proxy_health_probes(rp: ReverseProxy&, now_ms: u64 = 0) -> i32, i32 {
+    let eff_now_ms = if now_ms > 0 { now_ms } else { proxy_internal::current_monotonic_ms() as u64 };
+    let _ = sync_cluster_targets_with_health_checker(rp.health_checker, rp.cluster);
+    return step_async_health_probes(rp.health_checker, rp.cluster, eff_now_ms, rp.ca_store);
+}
+
+// Drains H2/TCP upstream pools and zeroizes sensitive upstream mTLS key material.
+fn close_reverse_proxy(rp: ReverseProxy&, pool: net::StreamPool&) {
+    h2_pool_drain(rp.h2_pool);
+    net::drain_stream_pool(pool);
+    core::secure_zeroize_32(rp.config.upstream_tls.client_priv_seed);
+    rp.config.upstream_tls.client_cert_der.clear();
+    core::secure_zeroize_slice(rp.config.client_cert_der[..]);
+    rp.config.client_cert_der.clear();
+    for &slot in rp.health_checker.slots {
+        proxy_internal::cleanup_async_probe_slot(slot);
+    }
 }
 
 enum WirePrepareMode {
@@ -825,12 +925,13 @@ fn exchange_prepared_wire_on_conn_with_hints(
 // ---- Upstream `X-Accel-*` Control Headers, `Location` Rewriting & `103` Capture ----
 
 struct UpstreamAccelControl {
-    disable_buffering:     bool       = false,
-    incremental_preferred: bool       = false,
-    has_accel_expires:     bool       = false,
-    accel_expires_sec:     i64        = 0,
-    limit_rate_bps:        u64        = 0,
-    accel_redirect:        u8[..1024] = [],
+    disable_buffering:         bool       = false,
+    incremental_preferred:     bool       = false,
+    has_accel_expires:         bool       = false,
+    accel_expires_sec:         i64        = 0,
+    accel_expires_is_absolute: bool       = false,
+    limit_rate_bps:            u64        = 0,
+    accel_redirect:            u8[..1024] = [],
 }
 
 struct UpstreamResponse {
@@ -859,12 +960,15 @@ fn parse_x_accel_control_header(name: const u8[:], val: const u8[:], accel: Upst
         if trimmed.eq_ascii_fold("off") {
             accel.has_accel_expires = true;
             accel.accel_expires_sec = 0;
+            accel.accel_expires_is_absolute = false;
         } else {
-            let s_slice = if trimmed.len > 1 && trimmed[0] == '@' { trimmed[1..] } else { trimmed };
+            let is_abs = trimmed.len > 1 && trimmed[0] == '@';
+            let s_slice = if is_abs { trimmed[1..] } else { trimmed };
             let secs, ok = s_slice.parse_u64_dec();
             if ok && secs <= 0x7FFFFFFFFFFFFFFF {
                 accel.has_accel_expires = true;
                 accel.accel_expires_sec = secs as i64;
+                accel.accel_expires_is_absolute = is_abs;
             }
         }
         return true;
@@ -986,92 +1090,211 @@ fn capture_upstream_early_hints(in_resp: const http::Response&, out_upstream: Up
 }
 
 fn run_prepared_exchange_on_conn(
-    rp:         ReverseProxy&,
-    target:     const UpstreamTarget&,
-    conn:       net::PooledConnection&,
-    method:     const u8[:],
-    wire_req:   const u8[:],
-    out_resp:   http::Response&,
-    timeout_ms: u32,
+    rp:           ReverseProxy&,
+    target:       const UpstreamTarget&,
+    conn:         net::PooledConnection&,
+    method:       const u8[:],
+    wire_req:     const u8[:],
+    out_upstream: UpstreamResponse&,
+    timeout_ms:   u32,
 ) -> bool, bool, u32 {
     conn.rx_buf.clear();
     let start_inst = core::monotonic_now();
-    let reuse, ok_ex = exchange_prepared_wire_on_conn(
-        conn, method, wire_req, out_resp, timeout_ms,
+    let reuse, ok_ex = exchange_prepared_wire_on_conn_with_hints(
+        conn, method, wire_req, out_upstream, timeout_ms,
     );
-    var headers_valid = ok_ex && !out_resp.had_te_cl_conflict;
+    if !ok_ex && out_upstream.resp.headers.entries.len == 0 && out_upstream.resp.body.len == 0 {
+        out_upstream.resp.status_code = 0;
+    }
+    var headers_valid = ok_ex && !out_upstream.resp.had_te_cl_conflict;
     if headers_valid {
         var filtered_hdrs = http::HeaderMap { .. };
         var loc_buf: u8[..512] = [];
-        var accel = UpstreamAccelControl { .. };
         headers_valid = process_and_filter_upstream_response_headers(
-            out_resp.headers, "", "", filtered_hdrs, loc_buf, accel, rp.config.forward_cache_groups,
+            out_upstream.resp.headers,
+            rp.config.backend_url_prefix[..],
+            rp.config.public_url_prefix[..],
+            filtered_hdrs,
+            loc_buf,
+            out_upstream.accel,
+            rp.config.forward_cache_groups,
         );
         if headers_valid {
-            out_resp.headers = filtered_hdrs;
+            out_upstream.resp.headers = filtered_hdrs;
+            if out_upstream.has_early_hints {
+                out_upstream.resp.early_hints = out_upstream.early_hints;
+            }
             var ps_entry = http::ProxyStatusEntry {
-                received_status: out_resp.status_code,
+                received_status: out_upstream.resp.status_code,
                 ..
             };
             let _ = ps_entry.proxy_name.try_set(rp.config.via_pseudonym[..]);
             let _ = ps_entry.next_hop.try_set(target.host[..]);
             var ps_buf: u8[..256] = [];
             http::format_proxy_status(ps_entry, ps_buf);
-            out_resp.set_header("Proxy-Status", ps_buf[..]);
+            out_upstream.resp.set_header("Proxy-Status", ps_buf[..]);
         }
     }
-    let is_tunnel_or_upgrade = (out_resp.status_code == 101) ||
-        (method.eq_ascii_fold("CONNECT") && out_resp.status_code >= 200 && out_resp.status_code < 300);
+    let sc = out_upstream.resp.status_code;
+    let is_tunnel_or_upgrade = (sc == 101) ||
+        (method.eq_ascii_fold("CONNECT") && sc >= 200 && sc < 300);
     let can_reuse = headers_valid && !is_tunnel_or_upgrade && reuse == WireReuse.KeepAlive && conn.rx_buf.len == 0;
     let rtt_us = if headers_valid { proxy_internal::calc_probe_rtt_us(start_inst) } else { 0 };
     return headers_valid, can_reuse, rtt_us;
 }
 
-fn execute_non_pooled_exchange(
-    rp:            ReverseProxy&,
-    target:        const UpstreamTarget&,
-    target_idx:    i32,
-    fallback_conn: net::PooledConnection&,
-    warm_fd:       i64,
-    method:        const u8[:],
-    wire_req:      const u8[:],
-    out_resp:      http::Response&,
-    timeout_ms:    u32,
-) -> bool {
-    var headers_valid = false;
-    var can_reuse = false;
-    var rtt_us: u32 = 0;
-    if warm_fd > 0 {
-        headers_valid, can_reuse, rtt_us = run_prepared_exchange_on_conn(
-            rp, target, fallback_conn, method, wire_req, out_resp, timeout_ms,
+inline fn is_idempotent_http_method(method: const u8[:]) -> bool {
+    return method.eq_ascii_fold("GET") ||
+        method.eq_ascii_fold("HEAD") ||
+        method.eq_ascii_fold("PUT") ||
+        method.eq_ascii_fold("DELETE") ||
+        method.eq_ascii_fold("OPTIONS") ||
+        method.eq_ascii_fold("TRACE");
+}
+
+inline fn resolve_h2_authority(
+    rp:         const ReverseProxy&,
+    target:     const UpstreamTarget&,
+    in_headers: const http::HeaderMap&,
+    auth_buf:   u8[..160]&,
+) -> const u8[:], bool {
+    guard proxy_internal::format_upstream_authority(
+        target.host[..], target.port, rp.config.preserve_host, auth_buf,
+    ) else { return "", false; }
+    let orig_host = http::get_header(in_headers, "Host");
+    let authority = if rp.config.preserve_host && orig_host.len > 0 { orig_host } else { auth_buf[..] };
+    return authority, true;
+}
+
+fn run_h2_exchange_on_conn(
+    rp:           ReverseProxy&,
+    target:       const UpstreamTarget&,
+    target_idx:   i32,
+    conn_id:      i32,
+    conn:         net::PooledConnection&,
+    method:       const u8[:],
+    uri:          const u8[:],
+    in_headers:   const http::HeaderMap&,
+    client_ip:    const u8[:],
+    proto:        const u8[:],
+    body:         const u8[:],
+    out_upstream: UpstreamResponse&,
+    timeout_ms:   u32,
+) -> bool, bool, u32 {
+    let start_inst = core::monotonic_now();
+    var auth_buf: u8[..160] = [];
+    let authority, ok_auth = resolve_h2_authority(rp, target, in_headers, auth_buf);
+    guard ok_auth else { return false, false, 0; }
+    let scheme = if target.use_tls { "https" } else if proto.len > 0 { proto } else { "http" };
+    let h2_cfg = H2UpstreamConfig {
+        transport:         if target.use_tls { H2UpstreamTransport.H2Tls } else { H2UpstreamTransport.H2c },
+        send_proxy_config: rp.config,
+        ..
+    };
+
+    var reuse = WireReuse.Close;
+    var ok_ex = false;
+    if conn_id > 0 {
+        var sess, ok_sess = h2_pool_bind_or_acquire(
+            rp.h2_pool, conn_id, conn.created_at_ns, target_idx, h2_cfg,
         );
-        fallback_conn.transport = net::Transport.Disconnected;
+        guard ok_sess else { return false, false, 0; }
+        reuse, ok_ex = h2_upstream_execute_exchange(
+            rp.h2_pool, conn_id, sess, conn.transport, method, scheme, authority, uri,
+            in_headers, client_ip, body, rp.config, target.host[..], out_upstream, timeout_ms,
+        );
+        h2_pool_release_stream(rp.h2_pool, conn_id, !ok_ex || reuse == WireReuse.Close);
+    } else {
+        var sess = h2_upstream_open(h2_cfg);
+        guard sess.slot_idx >= 0 else { return false, false, 0; }
+        defer h2_upstream_close(sess);
+        reuse, ok_ex = h2_upstream_execute_exchange(
+            rp.h2_pool, 0, sess, conn.transport, method, scheme, authority, uri,
+            in_headers, client_ip, body, rp.config, target.host[..], out_upstream, timeout_ms,
+        );
+    }
+    let rtt_us = if ok_ex { proxy_internal::calc_probe_rtt_us(start_inst) } else { 0 };
+    return ok_ex, ok_ex && reuse == WireReuse.KeepAlive, rtt_us;
+}
+
+inline fn release_unpooled_conn(rp: ReverseProxy&, fallback: net::PooledConnection&, warm_fd: i64, can_reuse: bool) {
+    if warm_fd > 0 {
+        fallback.transport = net::Transport.Disconnected;
         let ev: u32 = if can_reuse { 0 } else { net::EPOLLRDHUP };
         let _ = net::release_upstream_conn(rp.warm_upstreams, warm_fd, ev);
     } else {
-        defer fallback_conn.transport.close();
-        headers_valid, can_reuse, rtt_us = run_prepared_exchange_on_conn(
-            rp, target, fallback_conn, method, wire_req, out_resp, timeout_ms,
-        );
+        fallback.transport.close();
     }
-    let recorded_status = if headers_valid { out_resp.status_code } else { 0 };
-    complete_upstream_exchange(rp, target_idx, recorded_status, headers_valid, rtt_us);
-    return headers_valid;
 }
 
-fn execute_pooled_exchange(
-    rp:         ReverseProxy&,
-    pool:       net::StreamPool&,
-    target:     const UpstreamTarget&,
-    target_idx: i32,
-    conn_id:    i32,
-    warm_fd:    i64,
-    method:     const u8[:],
-    wire_req:   const u8[:],
-    out_resp:   http::Response&,
-    timeout_ms: u32,
-    now_i64:    i64,
-) -> bool {
+fn execute_unpooled_attempt_on_conn(
+    rp:           ReverseProxy&,
+    target:       const UpstreamTarget&,
+    target_idx:   i32,
+    warm_fd:      i64,
+    fallback:     net::PooledConnection&,
+    method:       const u8[:],
+    uri:          const u8[:],
+    in_headers:   const http::HeaderMap&,
+    client_ip:    const u8[:],
+    proto:        const u8[:],
+    body:         const u8[:],
+    wire_req:     u8[>..]&,
+    out_upstream: UpstreamResponse&,
+    timeout_ms:   u32,
+) -> bool, bool {
+    var valid = false;
+    var can_reuse = false;
+    var rtt_us: u32 = 0;
+    if fallback.protocol == net::NegotiatedProtocol.Http2 {
+        valid, can_reuse, rtt_us = run_h2_exchange_on_conn(
+            rp, target, target_idx, 0, fallback, method, uri, in_headers, client_ip, proto,
+            body, out_upstream, timeout_ms,
+        );
+        release_unpooled_conn(rp, fallback, warm_fd, can_reuse);
+        let rec_st = if valid { out_upstream.resp.status_code } else { 0 };
+        complete_upstream_exchange(rp, target_idx, rec_st, valid, rtt_us);
+        return valid, true;
+    }
+
+    wire_req.clear();
+    let prep_st = build_and_serialize_proxy_wire(
+        rp, target, method, uri, in_headers, in_headers.entries[..0], "",
+        client_ip, proto, body, wire_req, WirePrepareMode.FullRequest, HeaderSpillPolicy.StackOnly,
+    );
+    if prep_st != ProxyPrepareStatus.Ok {
+        release_unpooled_conn(rp, fallback, warm_fd, true);
+        release_upstream_connection(rp.cluster, target_idx);
+        return false, false;
+    }
+    valid, can_reuse, rtt_us = run_prepared_exchange_on_conn(
+        rp, target, fallback, method, wire_req[..], out_upstream, timeout_ms,
+    );
+    release_unpooled_conn(rp, fallback, warm_fd, can_reuse);
+    let rec_st = if valid { out_upstream.resp.status_code } else { 0 };
+    complete_upstream_exchange(rp, target_idx, rec_st, valid, rtt_us);
+    return valid, true;
+}
+
+fn execute_pooled_attempt_on_conn(
+    rp:                ReverseProxy&,
+    pool:              net::StreamPool&,
+    target:            const UpstreamTarget&,
+    target_idx:        i32,
+    conn_id:           i32,
+    warm_fd:           i64,
+    method:            const u8[:],
+    uri:               const u8[:],
+    in_headers:        const http::HeaderMap&,
+    client_ip:         const u8[:],
+    proto:             const u8[:],
+    body:              const u8[:],
+    wire_req:          u8[>..]&,
+    out_upstream:      UpstreamResponse&,
+    timeout_ms:        u32,
+    now_i64:           i64,
+    allow_stale_retry: bool,
+) -> bool, bool {
     let c_idx = pool.find_connection_index(conn_id);
     guard c_idx >= 0 && c_idx < pool.conns.len else {
         if warm_fd > 0 {
@@ -1079,20 +1302,230 @@ fn execute_pooled_exchange(
         } else {
             pool.close_pooled_connection(conn_id);
         }
-        complete_upstream_exchange(rp, target_idx, 0, false);
+        if !allow_stale_retry { complete_upstream_exchange(rp, target_idx, 0, false); }
+        return false, true;
+    }
+
+    var valid = false;
+    var can_reuse = false;
+    var rtt_us: u32 = 0;
+    if pool.conns[c_idx].protocol == net::NegotiatedProtocol.Http2 {
+        valid, can_reuse, rtt_us = run_h2_exchange_on_conn(
+            rp, target, target_idx, conn_id, pool.conns[c_idx], method, uri, in_headers,
+            client_ip, proto, body, out_upstream, timeout_ms,
+        );
+    } else {
+        wire_req.clear();
+        let prep_st = build_and_serialize_proxy_wire(
+            rp, target, method, uri, in_headers, in_headers.entries[..0], "",
+            client_ip, proto, body, wire_req, WirePrepareMode.FullRequest, HeaderSpillPolicy.StackOnly,
+        );
+        if prep_st != ProxyPrepareStatus.Ok {
+            proxy_internal::finalize_proxy_upstream_conn(rp, pool, conn_id, c_idx, warm_fd, true, now_i64);
+            release_upstream_connection(rp.cluster, target_idx);
+            return false, false;
+        }
+        valid, can_reuse, rtt_us = run_prepared_exchange_on_conn(
+            rp, target, pool.conns[c_idx], method, wire_req[..], out_upstream, timeout_ms,
+        );
+    }
+    proxy_internal::finalize_proxy_upstream_conn(rp, pool, conn_id, c_idx, warm_fd, can_reuse, now_i64);
+    if allow_stale_retry && !valid && out_upstream.resp.status_code == 0 {
+        return false, true;
+    }
+    let rec_st = if valid { out_upstream.resp.status_code } else { 0 };
+    complete_upstream_exchange(rp, target_idx, rec_st, valid, rtt_us);
+    return valid, true;
+}
+
+inline fn run_acquired_attempt(
+    rp:           ReverseProxy&,
+    pool:         net::StreamPool&,
+    target:       const UpstreamTarget&,
+    target_idx:   i32,
+    acq:          proxy_internal::AcquiredUpstreamConn,
+    fallback:     net::PooledConnection&,
+    method:       const u8[:],
+    uri:          const u8[:],
+    in_headers:   const http::HeaderMap&,
+    client_ip:    const u8[:],
+    proto:        const u8[:],
+    body:         const u8[:],
+    wire_req:     u8[>..]&,
+    out_upstream: UpstreamResponse&,
+    timeout_ms:   u32,
+    now_i64:      i64,
+) -> bool, bool {
+    if acq.conn_id == 0 {
+        return execute_unpooled_attempt_on_conn(
+            rp, target, target_idx, acq.warm_fd, fallback, method, uri, in_headers,
+            client_ip, proto, body, wire_req, out_upstream, timeout_ms,
+        );
+    }
+    return execute_pooled_attempt_on_conn(
+        rp, pool, target, target_idx, acq.conn_id, acq.warm_fd, method, uri, in_headers,
+        client_ip, proto, body, wire_req, out_upstream, timeout_ms, now_i64, acq.reused,
+    );
+}
+
+inline fn try_single_upstream_target(
+    rp:           ReverseProxy&,
+    pool:         net::StreamPool&,
+    target_idx:   i32,
+    method:       const u8[:],
+    uri:          const u8[:],
+    in_headers:   const http::HeaderMap&,
+    client_ip:    const u8[:],
+    proto:        const u8[:],
+    body:         const u8[:],
+    wire_req:     u8[>..]&,
+    out_upstream: UpstreamResponse&,
+    timeout_ms:   u32,
+    now_i64:      i64,
+    fallback:     net::PooledConnection&,
+) -> bool, bool {
+    let target .= rp.cluster.targets[target_idx];
+    if proxy_internal::is_target_concurrency_saturated(target, rp.config.max_active_conns_per_target) {
+        release_upstream_connection(rp.cluster, target_idx);
+        rp.total_overloaded = core::add_sat_u64(rp.total_overloaded, 1);
+        return false, true;
+    }
+    for dial_pass in 2 {
+        let acq = proxy_internal::acquire_or_dial_upstream_conn(
+            pool, rp.warm_upstreams, target, timeout_ms, now_i64, rp.ca_store, fallback, rp.config, dial_pass > 0,
+        );
+        if !acq.ok {
+            complete_upstream_exchange(rp, target_idx, 0, false);
+            return false, true;
+        }
+        rp.total_forwarded = core::add_sat_u64(rp.total_forwarded, 1);
+        let valid, prep_ok = run_acquired_attempt(
+            rp, pool, target, target_idx, acq, fallback, method, uri, in_headers,
+            client_ip, proto, body, wire_req, out_upstream, timeout_ms, now_i64,
+        );
+        guard prep_ok else { return false, false; }
+        if valid || out_upstream.resp.status_code > 0 || !acq.reused {
+            return valid, true;
+        }
+    }
+    return false, true;
+}
+
+fn execute_hop_with_failover(
+    rp:           ReverseProxy&,
+    pool:         net::StreamPool&,
+    method:       const u8[:],
+    uri:          const u8[:],
+    in_headers:   const http::HeaderMap&,
+    client_ip:    const u8[:],
+    proto:        const u8[:],
+    hash_key:     const u8[:],
+    body:         const u8[:],
+    wire_req:     u8[>..]&,
+    out_upstream: UpstreamResponse&,
+    timeout_ms:   u32,
+    now_i64:      i64,
+) -> bool {
+    var tried_mask: u32 = 0;
+    let max_attempts = core::add_sat_i64(1, max(rp.config.max_retries as i64, 0));
+    var has_response = false;
+    var fallback_conn = net::PooledConnection { .. };
+
+    for attempt in max_attempts {
+        let target_idx, ok_sel = select_untried_upstream_with_key(rp.cluster, hash_key, tried_mask);
+        guard ok_sel && target_idx >= 0 && target_idx < rp.cluster.targets.len else { break; }
+        tried_mask |= (1 as u32) << (target_idx as u32);
+        let valid, prep_ok = try_single_upstream_target(
+            rp, pool, target_idx, method, uri, in_headers, client_ip, proto, body,
+            wire_req, out_upstream, timeout_ms, now_i64, fallback_conn,
+        );
+        guard prep_ok else { return false; }
+        if valid && out_upstream.resp.status_code < 500 {
+            return true;
+        }
+        if valid { has_response = true; }
+        let can_retry = is_idempotent_http_method(method) || rp.config.retry_non_idempotent;
+        let retry_5xx = !valid || (rp.config.retry_on_5xx && out_upstream.resp.status_code >= 500);
+        guard can_retry && retry_5xx && core::add_sat_i64(attempt, 1) < max_attempts else {
+            return has_response;
+        }
+    }
+    return has_response;
+}
+
+inline fn advance_accel_redirect_hop(
+    accel_redirect: const u8[:],
+    hop:            i64,
+    max_redir:      i32,
+    redirect_buf:   u8[..1024]&,
+    cur_method:     u8[..16]&,
+    cur_uri:        u8[..1024]&,
+) -> bool, bool {
+    if accel_redirect.len == 0 || max_redir == 0 {
+        return false, true;
+    }
+    guard hop < max_redir && redirect_buf.try_set(accel_redirect) else {
+        return false, false;
+    }
+    guard cur_method.try_set("GET") && cur_uri.try_set(redirect_buf[..]) else {
+        return false, false;
+    }
+    return true, true;
+}
+
+// Executes a full reverse proxy exchange over `StreamPool`, returning `UpstreamResponse`
+// (including `103 Early Hints`, `X-Accel-*` controls, rewritten `Location`, H2 multiplexing, and failover).
+fn execute_proxy_exchange_with_key_full(
+    rp:           ReverseProxy&,
+    pool:         net::StreamPool&,
+    method:       const u8[:],
+    uri:          const u8[:],
+    in_headers:   const http::HeaderMap&,
+    client_ip:    const u8[:],
+    proto:        const u8[:],
+    hash_key:     const u8[:],
+    body:         const u8[:],
+    out_upstream: UpstreamResponse&,
+    timeout_ms:   u32 = 5000,
+    now_ns:       u64 = 0,
+) -> bool {
+    out_upstream = UpstreamResponse { .. };
+    guard rp.config.max_buffered_body_bytes <= 0 || body.len <= rp.config.max_buffered_body_bytes else {
+        rp.total_dropped = core::add_sat_u64(rp.total_dropped, 1);
         return false;
     }
-    let headers_valid, can_reuse, rtt_us = run_prepared_exchange_on_conn(
-        rp, target, pool.conns[c_idx], method, wire_req, out_resp, timeout_ms,
-    );
-    proxy_internal::finalize_proxy_upstream_conn(rp, pool, conn_id, c_idx, warm_fd, can_reuse, now_i64);
-    let recorded_status = if headers_valid { out_resp.status_code } else { 0 };
-    complete_upstream_exchange(rp, target_idx, recorded_status, headers_valid, rtt_us);
-    return headers_valid;
+    let effective_now = if now_ns > 0 { now_ns } else { core::as_nanos(core::monotonic_now()) };
+    guard check_proxy_ingress_rate_limit(rp, client_ip, effective_now) else {
+        return false;
+    }
+
+    let now_i64 = effective_now as i64;
+    let max_redir = max(rp.config.max_accel_redirects, 0);
+    var cur_method:   u8[..16]   = [];
+    var cur_uri:      u8[..1024] = [];
+    var redirect_buf: u8[..1024] = [];
+    var wire_req:     u8[>..]    = [];
+    guard cur_method.try_set(method) && cur_uri.try_set(uri) else { return false; }
+
+    let total_hops = core::add_sat_i64(max_redir, 1);
+    for hop in total_hops {
+        let cur_body = if hop == 0 { body } else { "" };
+        guard execute_hop_with_failover(
+            rp, pool, cur_method[..], cur_uri[..], in_headers, client_ip, proto,
+            hash_key, cur_body, wire_req, out_upstream, timeout_ms, now_i64,
+        ) else {
+            return false;
+        }
+        let redirected, ok_hop = advance_accel_redirect_hop(
+            out_upstream.accel.accel_redirect[..], hop, max_redir, redirect_buf, cur_method, cur_uri,
+        );
+        if !redirected { return ok_hop; }
+    }
+    return false;
 }
 
 // Executes a full reverse proxy exchange over `StreamPool` using `hash_key` for consistent-hash
-// target selection, supporting >16 KiB request bodies, upstream TLS, and non-pooled overflow fallback.
+// target selection, supporting >16 KiB request bodies, upstream TLS/mTLS/H2, failover, and 103 Early Hints.
 fn execute_proxy_exchange_with_key(
     rp:         ReverseProxy&,
     pool:       net::StreamPool&,
@@ -1107,41 +1540,17 @@ fn execute_proxy_exchange_with_key(
     timeout_ms: u32 = 5000,
     now_ns:     u64 = 0,
 ) -> bool {
-    guard rp.config.max_buffered_body_bytes <= 0 || body.len <= rp.config.max_buffered_body_bytes else {
-        rp.total_dropped = core::add_sat_u64(rp.total_dropped, 1);
-        return false;
-    }
-    let effective_now = if now_ns > 0 { now_ns } else { core::as_nanos(core::monotonic_now()) };
-    var wire_req: u8[>..] = [];
-    let target_idx, ok_prep = prepare_proxy_request_with_key_at(
-        rp, method, uri, in_headers, client_ip, proto, hash_key, body, wire_req, effective_now,
+    var up_resp = UpstreamResponse { .. };
+    let ok = execute_proxy_exchange_with_key_full(
+        rp, pool, method, uri, in_headers, client_ip, proto, hash_key, body, up_resp, timeout_ms, now_ns,
     );
-    guard ok_prep && target_idx >= 0 && target_idx < rp.cluster.targets.len else { return false; }
-
-    let target .= rp.cluster.targets[target_idx];
-    let now_i64 = effective_now as i64;
-    var fallback_conn = net::PooledConnection { .. };
-    let conn_id, warm_fd, ok_conn = proxy_internal::acquire_or_dial_upstream_conn(
-        pool, rp.warm_upstreams, target, timeout_ms, now_i64, rp.ca_store, fallback_conn,
-    );
-    guard ok_conn else {
-        complete_upstream_exchange(rp, target_idx, 0, false);
-        return false;
-    }
-
-    if conn_id == 0 {
-        return execute_non_pooled_exchange(
-            rp, target, target_idx, fallback_conn, warm_fd, method, wire_req[..], out_resp, timeout_ms,
-        );
-    }
-    return execute_pooled_exchange(
-        rp, pool, target, target_idx, conn_id, warm_fd, method, wire_req[..], out_resp, timeout_ms, now_i64,
-    );
+    out_resp = copy(up_resp.resp);
+    return ok;
 }
 
 // Executes a full reverse proxy exchange over `StreamPool`: selects an upstream target,
-// rewrites and serializes the HTTP/1.1 request (`prepare_proxy_request_at`), acquires or dials
-// a pooled backend connection, reads the upstream response, and records health via `complete_upstream_exchange`.
+// rewrites and serializes the request, acquires or dials a pooled backend connection,
+// reads the upstream response, and records health via `complete_upstream_exchange`.
 fn execute_proxy_exchange(
     rp:         ReverseProxy&,
     pool:       net::StreamPool&,
@@ -1157,5 +1566,385 @@ fn execute_proxy_exchange(
 ) -> bool {
     return execute_proxy_exchange_with_key(
         rp, pool, method, uri, in_headers, client_ip, proto, "", body, out_resp, timeout_ms, now_ns,
+    );
+}
+
+// ---- Live Streaming / WebSocket / SSE Bidirectional Proxy Execution --------
+
+fn append_h1_resp_status_line(status_code: i32, out: u8[>..]&) -> bool {
+    let pre = rfc::status_line_h1(status_code);
+    if pre.len > 0 {
+        return out.try_append(pre);
+    }
+    guard out.try_append("HTTP/1.1 ") else { return false; }
+    status_code.format_i64_dec(out);
+    guard out.try_append(" ") else { return false; }
+    guard out.try_append(rfc::status_phrase(status_code)) else { return false; }
+    return out.try_append("\r\n");
+}
+
+fn serialize_stream_response_head(
+    rp:       const ReverseProxy&,
+    target:   const UpstreamTarget&,
+    head_res: const UpstreamHeadResult&,
+    out_head: u8[>..]&,
+) -> bool {
+    out_head.clear();
+    guard append_h1_resp_status_line(head_res.status_code, out_head) else { return false; }
+    for &entry in head_res.headers.entries {
+        let name = http::entry_name(head_res.headers, entry);
+        let val = http::entry_value(head_res.headers, entry);
+        guard out_head.try_append(name) && out_head.try_append(": ") &&
+            out_head.try_append(val) && out_head.try_append("\r\n") else {
+            return false;
+        }
+    }
+    if head_res.is_chunked && !http::has_header(head_res.headers, "transfer-encoding") {
+        guard out_head.try_append("Transfer-Encoding: chunked\r\n") else { return false; }
+    }
+    var ps_entry = http::ProxyStatusEntry { received_status: head_res.status_code, .. };
+    let _ = ps_entry.proxy_name.try_set(rp.config.via_pseudonym[..]);
+    let _ = ps_entry.next_hop.try_set(target.host[..]);
+    var ps_buf: u8[..256] = [];
+    http::format_proxy_status(ps_entry, ps_buf);
+    if ps_buf.len > 0 {
+        guard out_head.try_append("Proxy-Status: ") &&
+            out_head.try_append(ps_buf[..]) &&
+            out_head.try_append("\r\n") else {
+            return false;
+        }
+    }
+    return out_head.try_append("\r\n");
+}
+
+fn send_all_stream_transport(trans: net::Transport&, data: const u8[:], timeout_ms: u32) -> bool {
+    let start_inst = core::monotonic_now();
+    var off: i64 = 0;
+    let lim_ms = max(timeout_ms as i64, 1);
+    while off < data.len {
+        let n = trans.send(data[off..]);
+        if n > 0 {
+            off = core::add_sat_i64(off, min(n as i64, data.len - off));
+            continue;
+        }
+        guard n == -2 else { return false; }
+        let elapsed = core::as_millis(core::duration_since(core::monotonic_now(), start_inst));
+        guard elapsed < lim_ms else { return false; }
+        sleep_ms(1);
+    }
+    return true;
+}
+
+fn read_stream_upstream_head(
+    rp:         const ReverseProxy&,
+    method:     const u8[:],
+    upstream_t: net::Transport&,
+    head_rx:    u8[>..]&,
+    head_res:   UpstreamHeadResult&,
+    timeout_ms: u32,
+) -> bool {
+    head_rx.clear();
+    let start_inst = core::monotonic_now();
+    let lim_ms = max(timeout_ms as i64, 1);
+    var chunk: u8[4096] = [0; 4096];
+
+    loop {
+        let st = parse_upstream_response_head_with_rewrite(
+            head_rx[..],
+            method,
+            rp.config.backend_url_prefix[..],
+            rp.config.public_url_prefix[..],
+            rp.config.forward_cache_groups,
+            head_res,
+        );
+        if st == 1 { return true; }
+        if st < 0 { return false; }
+        let elapsed = core::as_millis(core::duration_since(core::monotonic_now(), start_inst));
+        guard elapsed < lim_ms else { return false; }
+        let rem = min(lim_ms - elapsed, 0xFFFFFFFF) as u32;
+        let n = upstream_t.recv_slice(chunk[..], min(rem, 50));
+        if n == -2 { continue; }
+        guard n > 0 && n <= chunk.len else { return false; }
+        guard head_rx.len + n <= MAX_UPSTREAM_HEAD_BYTES else { return false; }
+        head_rx.append(chunk[..n]);
+    }
+    return false;
+}
+
+inline fn resolve_stream_req_body_mode(in_headers: const http::HeaderMap&, is_101: bool) -> StreamBodyMode, i64 {
+    if is_101 {
+        return StreamBodyMode.RawTunnel, 0;
+    }
+    if http::has_header(in_headers, "transfer-encoding") {
+        return StreamBodyMode.Chunked, 0;
+    }
+    let cl_raw = http::get_header(in_headers, "content-length").trim_lws();
+    if cl_raw.len > 0 {
+        let cl_val, ok_cl = cl_raw.parse_i64_dec();
+        if ok_cl && cl_val >= 0 {
+            return StreamBodyMode.FixedLength, cl_val;
+        }
+    }
+    return StreamBodyMode.FixedLength, 0;
+}
+
+inline fn resolve_stream_resp_body_mode(head_res: const UpstreamHeadResult&) -> StreamBodyMode, i64 {
+    if head_res.is_upgrade_101 {
+        return StreamBodyMode.RawTunnel, 0;
+    }
+    if head_res.is_chunked {
+        return StreamBodyMode.Chunked, 0;
+    }
+    if head_res.content_length >= 0 {
+        return StreamBodyMode.FixedLength, head_res.content_length;
+    }
+    return StreamBodyMode.UntilEof, 0;
+}
+
+inline fn send_initial_stream_request(
+    rp:              const ReverseProxy&,
+    upstream_t:      net::Transport&,
+    method:          const u8[:],
+    in_headers:      const http::HeaderMap&,
+    req_head_wire:   const u8[:],
+    client_leftover: const u8[:],
+    timeout_ms:      u32,
+) -> bool {
+    guard send_all_stream_transport(upstream_t, req_head_wire, timeout_ms) else { return false; }
+    guard client_leftover.len > 0 else { return true; }
+    let is_ws_req = proxy_internal::is_valid_websocket_upgrade_headers_slices(
+        in_headers, in_headers.entries[..0], "", rp.config, method,
+    );
+    if !is_ws_req {
+        return send_all_stream_transport(upstream_t, client_leftover, timeout_ms);
+    }
+    return true;
+}
+
+inline fn forward_stream_resp_preamble(
+    rp:             const ReverseProxy&,
+    target:         const UpstreamTarget&,
+    client_t:       net::Transport&,
+    in_headers:     const http::HeaderMap&,
+    head_res:       const UpstreamHeadResult&,
+    resp_head_wire: u8[>..]&,
+    timeout_ms:     u32,
+) -> bool {
+    if head_res.has_early_hints {
+        var eh_wire: u8[..2048] = [];
+        let no_eh = http::get_header(in_headers, "no-early-hints");
+        if http::format_early_hints_http1(head_res.early_hints, no_eh, eh_wire) {
+            guard send_all_stream_transport(client_t, eh_wire[..], timeout_ms) else { return false; }
+        }
+    }
+    guard serialize_stream_response_head(rp, target, head_res, resp_head_wire) else { return false; }
+    return send_all_stream_transport(client_t, resp_head_wire[..], timeout_ms);
+}
+
+inline fn seed_stream_relay_state(
+    in_headers:      const http::HeaderMap&,
+    head_res:        const UpstreamHeadResult&,
+    client_leftover: const u8[:],
+    head_rx:         const u8[:],
+    out_state:       StreamRelayState&,
+) -> bool {
+    let req_mode, req_len = resolve_stream_req_body_mode(in_headers, head_res.is_upgrade_101);
+    let resp_mode, resp_len = resolve_stream_resp_body_mode(head_res);
+    out_state = relay_init(req_mode, req_len, resp_mode, resp_len);
+    if head_res.is_upgrade_101 && client_leftover.len > 0 {
+        let _, ok_cl = relay_feed_client(out_state, client_leftover);
+        guard ok_cl else { return false; }
+    }
+    if head_res.body_offset >= 0 && head_res.body_offset < head_rx.len {
+        let tail = head_rx[head_res.body_offset..];
+        let acc_u, ok_u = relay_feed_upstream(out_state, tail);
+        guard ok_u && acc_u == tail.len else { return false; }
+    }
+    return true;
+}
+
+fn drive_stream_relay_on_conn(
+    rp:              const ReverseProxy&,
+    target:          const UpstreamTarget&,
+    upstream_t:      net::Transport&,
+    client_t:        net::Transport&,
+    method:          const u8[:],
+    in_headers:      const http::HeaderMap&,
+    req_head_wire:   const u8[:],
+    client_leftover: const u8[:],
+    head_rx:         u8[>..]&,
+    resp_head_wire:  u8[>..]&,
+    head_res:        UpstreamHeadResult&,
+    timeout_ms:      u32,
+) -> bool, bool {
+    guard send_initial_stream_request(
+        rp, upstream_t, method, in_headers, req_head_wire, client_leftover, timeout_ms,
+    ) else { return false, false; }
+    guard read_stream_upstream_head(rp, method, upstream_t, head_rx, head_res, timeout_ms) else {
+        return false, false;
+    }
+    if head_res.is_upgrade_101 && rp.config.upgrade_policy != UpgradePolicy.AllowWebSocket {
+        return false, false;
+    }
+    if head_res.accel.accel_redirect.len > 0 && rp.config.max_accel_redirects > 0 {
+        return true, false;
+    }
+    guard forward_stream_resp_preamble(
+        rp, target, client_t, in_headers, head_res, resp_head_wire, timeout_ms,
+    ) else { return false, false; }
+
+    var st = StreamRelayState { .. };
+    guard seed_stream_relay_state(in_headers, head_res, client_leftover, head_rx[..], st) else {
+        return false, false;
+    }
+    let t_kind = if head_res.is_upgrade_101 {
+        TransportKind.WebSocket
+    } else if target.use_tls {
+        TransportKind.Tls
+    } else {
+        TransportKind.PlainTcp
+    };
+    let relay_cfg = StreamRelayConfig {
+        transport_kind:    t_kind,
+        is_encrypted:      target.use_tls,
+        disable_buffering: head_res.is_sse || head_res.accel.disable_buffering,
+        limit_rate_bps:    head_res.accel.limit_rate_bps,
+        idle_timeout_ms:   timeout_ms,
+    };
+    let ok_relay = relay_run_bidirectional(st, client_t, upstream_t, relay_cfg);
+    let can_reuse = ok_relay && head_res.keep_alive && !head_res.is_upgrade_101 && st.req_done && st.resp_done;
+    return ok_relay, can_reuse;
+}
+
+inline fn execute_stream_hop_once(
+    rp:              ReverseProxy&,
+    pool:            net::StreamPool&,
+    client_t:        net::Transport&,
+    method:          const u8[:],
+    uri:             const u8[:],
+    in_headers:      const http::HeaderMap&,
+    client_ip:       const u8[:],
+    proto:           const u8[:],
+    hash_key:        const u8[:],
+    client_leftover: const u8[:],
+    req_head_wire:   u8[>..]&,
+    head_rx:         u8[>..]&,
+    resp_head_wire:  u8[>..]&,
+    head_res:        UpstreamHeadResult&,
+    timeout_ms:      u32,
+    effective_now:   u64,
+) -> bool {
+    req_head_wire.clear();
+    let target_idx, ok_prep = prepare_proxy_head_with_key_at(
+        rp, method, uri, in_headers, client_ip, proto, hash_key, req_head_wire, effective_now,
+    );
+    guard ok_prep && target_idx >= 0 && target_idx < rp.cluster.targets.len else { return false; }
+
+    let target .= rp.cluster.targets[target_idx];
+    var fallback_conn = net::PooledConnection { .. };
+    let now_i64 = effective_now as i64;
+    let acq = proxy_internal::acquire_or_dial_upstream_conn(
+        pool, rp.warm_upstreams, target, timeout_ms, now_i64, rp.ca_store, fallback_conn, rp.config,
+    );
+    guard acq.ok else {
+        complete_upstream_exchange(rp, target_idx, 0, false);
+        return false;
+    }
+
+    let start_inst = core::monotonic_now();
+    var ok_stream = false;
+    var can_reuse = false;
+    if acq.conn_id == 0 {
+        ok_stream, can_reuse = drive_stream_relay_on_conn(
+            rp, target, fallback_conn.transport, client_t, method, in_headers,
+            req_head_wire[..], client_leftover, head_rx, resp_head_wire, head_res, timeout_ms,
+        );
+        release_unpooled_conn(rp, fallback_conn, acq.warm_fd, can_reuse);
+    } else {
+        let c_idx = pool.find_connection_index(acq.conn_id);
+        guard c_idx >= 0 && c_idx < pool.conns.len else {
+            pool.close_pooled_connection(acq.conn_id);
+            complete_upstream_exchange(rp, target_idx, 0, false);
+            return false;
+        }
+        ok_stream, can_reuse = drive_stream_relay_on_conn(
+            rp, target, pool.conns[c_idx].transport, client_t, method, in_headers,
+            req_head_wire[..], client_leftover, head_rx, resp_head_wire, head_res, timeout_ms,
+        );
+        proxy_internal::finalize_proxy_upstream_conn(rp, pool, acq.conn_id, c_idx, acq.warm_fd, can_reuse, now_i64);
+    }
+
+    let rtt_us = if ok_stream { proxy_internal::calc_probe_rtt_us(start_inst) } else { 0 };
+    let rec_st = if head_res.status_code > 0 { head_res.status_code } else { 0 };
+    complete_upstream_exchange(rp, target_idx, rec_st, ok_stream, rtt_us);
+    return ok_stream;
+}
+
+// Executes a live streaming, SSE (`text/event-stream`), or WebSocket (`101 Switching Protocols`)
+// reverse-proxy exchange over `StreamRelayState` (`StreamRing` + `ChunkFsmDecoder`), honoring
+// `UpgradePolicy.AllowWebSocket`, `103 Early Hints`, `Location` rewrites, and `X-Accel-*` controls.
+fn execute_proxy_stream_with_key(
+    rp:              ReverseProxy&,
+    pool:            net::StreamPool&,
+    client_t:        net::Transport&,
+    method:          const u8[:],
+    uri:             const u8[:],
+    in_headers:      const http::HeaderMap&,
+    client_ip:       const u8[:],
+    proto:           const u8[:],
+    hash_key:        const u8[:],
+    client_leftover: const u8[:] = "",
+    timeout_ms:      u32         = 5000,
+    now_ns:          u64         = 0,
+) -> UpstreamHeadResult, bool {
+    var head_res = UpstreamHeadResult { .. };
+    let effective_now = if now_ns > 0 { now_ns } else { core::as_nanos(core::monotonic_now()) };
+    guard check_proxy_ingress_rate_limit(rp, client_ip, effective_now) else {
+        return head_res, false;
+    }
+
+    let max_redir = max(rp.config.max_accel_redirects, 0);
+    var cur_method:     u8[..16]   = [];
+    var cur_uri:        u8[..1024] = [];
+    var redirect_buf:   u8[..1024] = [];
+    var req_head_wire:  u8[>..]    = [];
+    var head_rx:        u8[>..]    = [];
+    var resp_head_wire: u8[>..]    = [];
+    guard cur_method.try_set(method) && cur_uri.try_set(uri) else { return head_res, false; }
+
+    let total_hops = core::add_sat_i64(max_redir, 1);
+    for hop in total_hops {
+        let cur_leftover = if hop == 0 { client_leftover } else { "" };
+        guard execute_stream_hop_once(
+            rp, pool, client_t, cur_method[..], cur_uri[..], in_headers, client_ip, proto,
+            hash_key, cur_leftover, req_head_wire, head_rx, resp_head_wire, head_res,
+            timeout_ms, effective_now,
+        ) else {
+            return head_res, false;
+        }
+        let redirected, ok_hop = advance_accel_redirect_hop(
+            head_res.accel.accel_redirect[..], hop, max_redir, redirect_buf, cur_method, cur_uri,
+        );
+        if !redirected { return head_res, ok_hop; }
+    }
+    return head_res, false;
+}
+
+// Convenience wrapper for `execute_proxy_stream_with_key` without an explicit consistent-hash key.
+fn execute_proxy_stream(
+    rp:              ReverseProxy&,
+    pool:            net::StreamPool&,
+    client_t:        net::Transport&,
+    method:          const u8[:],
+    uri:             const u8[:],
+    in_headers:      const http::HeaderMap&,
+    client_ip:       const u8[:],
+    proto:           const u8[:],
+    client_leftover: const u8[:] = "",
+    timeout_ms:      u32         = 5000,
+    now_ns:          u64         = 0,
+) -> UpstreamHeadResult, bool {
+    return execute_proxy_stream_with_key(
+        rp, pool, client_t, method, uri, in_headers, client_ip, proto, "", client_leftover, timeout_ms, now_ns,
     );
 }

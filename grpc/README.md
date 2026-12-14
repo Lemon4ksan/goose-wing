@@ -67,6 +67,7 @@ const PB_WIRE_LEN:      u32 = 2
 const PB_WIRE_I32:      u32 = 5
 const PB_MAX_FIELD_NUM: u32 = 0x1FFFFFFF
 
+fn try_encode_lpm<B>(payload: const u8[:], out: B&, compressed: bool = false, encoding: const u8[:] = "gzip") -> bool
 fn encode_lpm<B>(payload: const u8[:], out: B&, compressed: bool = false)
 fn decode_lpm_slice(wire: const u8[:], offset: u32) -> const u8[:], bool, u32, bool
 fn decode_lpm<B>(wire: const u8[:], offset: u32, out: B&, out_compressed: bool&) -> u32, bool
@@ -74,9 +75,11 @@ fn new_stream_parser(max_msg_size: u32 = rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE) -> 
 fn reset(p: StreamParser&)
 fn feed(p: StreamParser&, chunk: const u8[:]) -> bool
 fn next_message<B>(p: StreamParser&, out: B&, out_compressed: bool&) -> bool
+fn encode_web_trailers_full<B>(status: StatusCode, message: const u8[:], details: const ErrorDetail[:], extra_trailers: const Metadata[:], out: B&) -> bool
 fn encode_web_trailers_with_meta<B>(status: StatusCode, message: const u8[:], extra_trailers: const Metadata[:], out: B&)
 fn encode_web_trailers<B>(status: StatusCode, message: const u8[:], out: B&)
 fn decode_web_frame<B>(wire: const u8[:], offset: u32, out: B&, out_is_trailers: bool&, out_compressed: bool&) -> u32, bool
+fn parse_web_trailers_full<B>(trailer_bytes: const u8[:], out_status: StatusCode&, out_message: B&, out_trailers: wing::HeaderMap&, out_details: ErrorDetail[..4]&) -> bool
 fn parse_web_trailers<B>(trailer_bytes: const u8[:], out_status: StatusCode&, out_message: B&) -> bool
 fn encode_web_text<B>(binary_lpm: const u8[:], out: B&)
 fn decode_web_text<B>(b64_stream: const u8[:], out: B&) -> bool
@@ -106,7 +109,11 @@ struct ConnectUnaryGetParams {
     has_version: bool,
 }
 
+fn is_connect_content_type(ct: const u8[:]) -> bool
 fn parse_connect_get_query(query: const u8[:], out_params: ConnectUnaryGetParams&, out_payload: u8[>..]&) -> StatusCode
+fn encode_connect_stream_frame<B>(payload: const u8[:], out: B&, compressed: bool = false, encoding: const u8[:] = "gzip") -> bool
+fn decode_connect_stream_frame(wire: const u8[:], offset: u32) -> const u8[:], u8, u32, bool
+fn encode_connect_end_stream_with_status<B>(st: const Status&, trailers: const wing::HeaderMap&, out: B&) -> bool
 fn encode_connect_end_stream<B>(code: StatusCode, message: const u8[:], trailers: const wing::HeaderMap&, out: B&) -> bool
 fn parse_connect_end_stream<B>(json_bytes: const u8[:], out_status: StatusCode&, out_message: B&, out_trailers: wing::HeaderMap&) -> bool
 ```
@@ -126,6 +133,7 @@ fn encode_timeout<B>(timeout_ms: u64, out: B&)
 fn parse_timeout(val: const u8[:]) -> u64, bool
 fn extract_status<B>(headers: const wing::HeaderMap&, trailers: const wing::HeaderMap&, out_status: StatusCode&, out_message: B&) -> bool
 fn build_status_details(code: i32, msg: const u8[:], dst: u8[:]) -> i32, bool
+fn encode_status_details_bin<B>(st: const Status&, out_b64: B&) -> bool
 fn decode_status_details<B>(b64_val: const u8[:], expected_code: StatusCode, out_status: StatusCode&, out_msg: B&, out_details: ErrorDetail[..4]&) -> bool
 ```
 
@@ -146,6 +154,7 @@ struct Response {
     details:          ErrorDetail[..4],
     is_compressed:    bool,
     is_trailers_only: bool,
+    trailers:         wing::HeaderMap,
     payload:          u8[>..],
 }
 struct ClientStreamOptions { .. }
@@ -163,14 +172,23 @@ fn new_client_stream(stream_id: u32, opts: ClientStreamOptions = ClientStreamOpt
 fn write_stream_message<B>(stream: ClientStream&, payload: const u8[:], out: B&)
 fn feed_stream_chunk(stream: ClientStream&, chunk: const u8[:]) -> bool
 fn read_stream_message<B>(stream: ClientStream&, out: B&, out_compressed: bool&) -> bool
+fn open_client_stream(session: wing::Session&, base_url: const u8[:], cfg: const CallConfig&, out_stream: ClientStream&) -> bool
+fn send_stream_message(session: wing::Session&, stream: ClientStream&, payload: const u8[:], end_stream: bool = false) -> bool
+fn close_send_stream(session: wing::Session&, stream: ClientStream&) -> bool
+fn recv_stream_message<B>(session: wing::Session&, stream: ClientStream&, out: B&, out_compressed: bool&) -> bool
+fn cancel_stream(session: wing::Session&, stream: ClientStream&, error_code: u32 = rfc::H2_ERR_CANCEL) -> bool
+fn close_client_stream(session: wing::Session&, stream: ClientStream&)
 ```
 
-`CallConfig` specifies the target service, method, timeout, compression,
-gRPC-Web mode (`is_web`, `is_web_text`), and custom metadata headers.
-`unary_call` executes a unary exchange over `wing::Session`, while
-`ClientStream` frames outbound streaming messages
-(`stream.write_stream_message`) and reassembles inbound `DATA` chunks
-(`stream.feed_stream_chunk`, `stream.read_stream_message`).
+`CallConfig` specifies the target service, method, timeout, compression
+(`gzip`, `deflate`, or `zstd`), gRPC-Web mode (`is_web`, `is_web_text`), and
+custom metadata headers. `unary_call` executes a unary exchange over
+`wing::Session`. `ClientStream` supports both offline LPM chunk assembly
+(`write_stream_message`, `feed_stream_chunk`, `read_stream_message`) and live
+HTTP/2 streaming sessions (`open_client_stream`, `send_stream_message`,
+`close_send_stream`, `recv_stream_message`, `cancel_stream`,
+`close_client_stream`) with flow-control `WINDOW_UPDATE`, deadlines, and
+cancellation.
 
 ### 6. gRPC server dispatcher & built-in health service (`grpc/server.goose`, `grpc/health.goose`)
 
@@ -179,13 +197,17 @@ enum MethodType { Unary, ClientStreaming, ServerStreaming, BidiStreaming }
 enum Idempotency { Default, Idempotent, NoSideEffects }
 enum ServingStatus { Unknown, Serving, NotServing, ServiceUnknown }
 struct HealthServiceEntry { service: u8[..128], status: ServingStatus }
+struct ReflectionDescriptor { filename: u8[..128], data: u8[..4096] }
 struct ServerContext { .. }
 struct MethodEntry { .. }
 struct ServerDispatcher {
-    methods:          MethodEntry[..64],
-    health_entries:   HealthServiceEntry[..32],
-    max_message_size: u32,
-    enable_web:       bool,
+    methods:           MethodEntry[..64],
+    health_entries:    HealthServiceEntry[..32],
+    descriptors:       ReflectionDescriptor[..16],
+    max_message_size:  u32,
+    enable_web:        bool,
+    enable_reflection: bool,
+    response_encoding: u8[..16],
 }
 struct MessageSpan { offset: u32, len: u32, compressed: bool }
 struct ClientStreamReader { .. }
@@ -201,6 +223,8 @@ fn add_response_metadata(ctx: ServerContext&, key: const u8[:], value: const u8[
 fn add_response_trailer(ctx: ServerContext&, key: const u8[:], value: const u8[:]) -> bool
 fn is_deadline_exceeded(ctx: const ServerContext&, now_mono_ns: u64) -> bool
 fn new_server_dispatcher(max_msg_size: u32 = rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE) -> ServerDispatcher
+fn set_response_compression(d: ServerDispatcher&, encoding: const u8[:]) -> bool
+fn register_reflection_descriptor(d: ServerDispatcher&, filename: const u8[:], raw_fd_proto: const u8[:]) -> bool
 fn set_service_health(d: ServerDispatcher&, service: const u8[:], status: ServingStatus) -> bool
 fn lookup_service_health(d: const ServerDispatcher&, service: const u8[:]) -> ServingStatus, bool
 fn register_unary(d: ServerDispatcher&, service: const u8[:], method: const u8[:], handler_id: u16, idempotency: Idempotency = Idempotency.Default) -> bool
@@ -214,23 +238,42 @@ fn get_client_stream_message(reader: const ClientStreamReader&, idx: i64) -> con
 fn write_stream_message(writer: ServerStreamWriter&, payload: const u8[:], compressed: bool = false)
 fn validate_recv_compression(is_compressed: bool, enc: const u8[:], is_server: bool) -> StatusCode
 fn handle_builtin_health_check(d: const ServerDispatcher&, req: const wing::Request&, ctx: const ServerContext&, res: wing::Response&) -> bool
+fn handle_builtin_health_list(d: const ServerDispatcher&, req: const wing::Request&, ctx: const ServerContext&, res: wing::Response&) -> bool
+fn handle_builtin_health_watch(d: const ServerDispatcher&, req_bytes: const u8[:], writer: ServerStreamWriter&) -> Status
+fn handle_builtin_reflection_message(d: const ServerDispatcher&, req_bytes: const u8[:], writer: ServerStreamWriter&) -> Status
 fn dispatch_unary<HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status>(d: const ServerDispatcher&, req: const wing::Request&, now_mono_ns: u64, res: wing::Response&, req_start_mono_ns: u64 = 0) -> bool
 fn on_unary<B>(_stage: wire::NoOpStage&, _handler_id: u16, _ctx: ServerContext&, _req_bytes: const u8[:], _res_bytes: B&) -> Status
+fn on_server_stream(_stage: wire::NoOpStage&, _handler_id: u16, _ctx: ServerContext&, _req_bytes: const u8[:], _writer: ServerStreamWriter&) -> Status
+fn on_client_stream<B>(_stage: wire::NoOpStage&, _handler_id: u16, _ctx: ServerContext&, _reader: const ClientStreamReader&, _res_bytes: B&) -> Status
+fn on_bidi_message(_stage: wire::NoOpStage&, _handler_id: u16, _ctx: ServerContext&, _req_msg: const u8[:], _writer: ServerStreamWriter&) -> Status
+fn on_bidi_end(_stage: wire::NoOpStage&, _handler_id: u16, _ctx: ServerContext&, _writer: ServerStreamWriter&) -> Status
 fn dispatch_unary_stage<Stage>(d: const ServerDispatcher&, stage: Stage&, req: const wing::Request&, now_mono_ns: u64, res: wing::Response&, req_start_mono_ns: u64 = 0) -> bool
 fn dispatch_server_streaming<HandlerFn: fn(u16, ServerContext&, const u8[:], ServerStreamWriter&) -> Status>(d: const ServerDispatcher&, req: const wing::Request&, now_mono_ns: u64, res: wing::Response&, req_start_mono_ns: u64 = 0) -> bool
+fn dispatch_server_streaming_stage<Stage>(d: const ServerDispatcher&, stage: Stage&, req: const wing::Request&, now_mono_ns: u64, res: wing::Response&, req_start_mono_ns: u64 = 0) -> bool
 fn dispatch_client_streaming<HandlerFn: fn(u16, ServerContext&, const ClientStreamReader&, u8[>..]&) -> Status>(d: const ServerDispatcher&, req: const wing::Request&, now_mono_ns: u64, res: wing::Response&, req_start_mono_ns: u64 = 0) -> bool
+fn dispatch_client_streaming_stage<Stage>(d: const ServerDispatcher&, stage: Stage&, req: const wing::Request&, now_mono_ns: u64, res: wing::Response&, req_start_mono_ns: u64 = 0) -> bool
 fn feed_lpm_reader(reader: LpmReader&, raw: const u8[:]) -> bool
 fn read_next_lpm(reader: LpmReader&) -> const u8[:], bool
 fn write_lpm_frame(writer: LpmWriter&, payload: const u8[:], compressed: bool = false) -> bool
-fn dispatch_bidi_streaming(conn: H2Stream&, reader: LpmReader&, writer: LpmWriter&) -> bool
-fn emit_h2_response_frames<B>(hpack_enc: http2::DynamicTable&, stream_id: u32, res: const wing::Response&, out: B&) -> bool
+fn dispatch_bidi_streaming<HandlerFn: fn(u16, ServerContext&, const u8[:], LpmWriter&) -> Status>(conn: H2Stream&, ctx: ServerContext&, handler_id: u16, reader: LpmReader&, writer: LpmWriter&, encoding: const u8[:] = "") -> Status
+fn dispatch_bidi_streaming_stage<Stage>(conn: H2Stream&, stage: Stage&, ctx: ServerContext&, handler_id: u16, reader: LpmReader&, writer: LpmWriter&, encoding: const u8[:] = "") -> Status
+fn emit_h2_response_frames<B>(hpack_enc: http2::DynamicTable&, stream_id: u32, res: const wing::Response&, out: B&, max_frame_size: u32 = 16384) -> bool
 fn handle_h2_control_frame(conn: i64, hdr: const wire::WireFrameHeader&, payload: const u8[:]) -> bool
 fn handle_h2_wire_frame<HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status, B>(conn: i64, server: wing::HttpServer&, d: const ServerDispatcher&, client_ip: const u8[:], hpack_dec: http2::DynamicTable&, hpack_enc: http2::DynamicTable&, pending: wing::Request&, pending_stream_id: u32&, hdr: const wire::WireFrameHeader&, payload: const u8[:], out_wire: B&) -> bool
+fn serve_h2_transport<HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status>(server: wing::HttpServer&, d: const ServerDispatcher&, trans: net::Transport&, peer_ip: const u8[:], force_h2: bool = false)
+fn serve_h2_transport_stage<Stage>(server: wing::HttpServer&, d: const ServerDispatcher&, stage: Stage&, trans: net::Transport&, peer_ip: const u8[:], force_h2: bool = false)
 fn serve_listener<HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status>(listener_fd: i64, server: wing::HttpServer&, d: const ServerDispatcher&)
+fn serve_listener_stage<Stage>(listener_fd: i64, server: wing::HttpServer&, d: const ServerDispatcher&, stage: Stage&)
+fn serve_tls_listener<HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> Status>(listener_fd: i64, server: wing::HttpServer&, d: const ServerDispatcher&)
+fn serve_tls_listener_stage<Stage>(listener_fd: i64, server: wing::HttpServer&, d: const ServerDispatcher&, stage: Stage&)
 ```
 
-`ServerDispatcher` routes up to 64 registered methods (`MethodEntry[..64]`) and
-32 `grpc.health.v1.Health` service entries (`HealthServiceEntry[..32]`),
-handling unary, server-streaming, client-streaming, bidirectional LPM streaming,
-Connect-RPC GET/POST, and gRPC-Web requests while tracking per-call monotonic
-deadlines in `ServerContext`.
+`ServerDispatcher` routes up to 64 registered methods (`MethodEntry[..64]`),
+32 `grpc.health.v1.Health` service entries (`HealthServiceEntry[..32]`), and
+16 protobuf descriptors (`ReflectionDescriptor[..16]`). It handles unary,
+server-streaming, client-streaming, and bidirectional streaming RPCs alongside
+built-in `Health/Check|List|Watch` and `ServerReflection/ServerReflectionInfo`
+(`v1`/`v1alpha`) over multiplexed HTTP/2 (h2c and TLS), Connect-RPC GET/POST
+(unary and streaming), and gRPC-Web, with flow-control accounting,
+`CONTINUATION` frames, response compression (`gzip`, `deflate`, `zstd`), and
+per-call monotonic deadlines in `ServerContext`.

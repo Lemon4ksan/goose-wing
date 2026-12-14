@@ -11,10 +11,16 @@ import rfc.h2;
 import rfc.grpc;
 import wire.types;
 import wire.h2;
+import wire.hpack;
+import wire.h1_exchange;
+import http2.connection;
+import http2.framing;
 import http2.hpack;
 import http.headers;
 import http.request;
 import http.response;
+import net.tcp;
+import net.transport;
 import server.server;
 import server.pipeline;
 import .constants;
@@ -120,6 +126,10 @@ fn reply_method_not_found(
     build_trailers_only_response(grpc::StatusCode.Unimplemented, err_msg[..], ctx, res);
 }
 
+inline fn is_supported_rpc_content_type(ct_hdr: const u8[:]) -> bool {
+    return ct_hdr.len > 0 && (grpc::is_content_type(ct_hdr) || grpc::is_connect_content_type(ct_hdr));
+}
+
 fn prepare_method_dispatch(
     d:                 const grpc::ServerDispatcher&,
     req:               const http::Request&,
@@ -135,7 +145,7 @@ fn prepare_method_dispatch(
         return 0, false;
     }
     let ct_hdr = req.header("content-type").trim_lws();
-    if ct_hdr.len == 0 || !grpc::is_content_type(ct_hdr) {
+    if !is_supported_rpc_content_type(ct_hdr) {
         build_trailers_only_response(grpc::StatusCode.InvalidArgument, "Invalid Content-Type header", ctx, res);
         return 0, false;
     }
@@ -186,6 +196,7 @@ fn append_decompressed_stream_span(
     res:       http::Response&,
     new_wire:  u8[>..]&,
     new_spans: grpc::MessageSpan[..32]&,
+    enc:       const u8[:] = "gzip",
 ) -> bool {
     let wire_start = new_wire.len as u64;
     guard wire_start <= 0xFFFFFFFF else {
@@ -206,14 +217,8 @@ fn append_decompressed_stream_span(
         return true;
     }
     let eff_limit = calc_grpc_gzip_limit(raw_msg.len, max_size);
-    let ok_gz, gz_err = core::gzip_decompress_with_limit(raw_msg, new_wire, eff_limit);
-    guard ok_gz else {
-        let is_overflow = gz_err == core::CompressError.OutputBufferOverflow;
-        let code = if is_overflow {
-            grpc::StatusCode.ResourceExhausted
-        } else {
-            grpc::StatusCode.Internal
-        };
+    let ok_dec, code = decompress_grpc_payload(raw_msg, enc, eff_limit, new_wire);
+    guard ok_dec else {
         build_trailers_only_response(code, "Failed to decompress client stream message", ctx, res);
         return false;
     }
@@ -254,7 +259,7 @@ fn validate_and_decompress_client_stream(
         }
     }
     guard any_compressed else { return true; }
-    guard enc.eq_ascii_fold("gzip") else {
+    guard is_compressed_grpc_encoding(enc) else {
         build_trailers_only_response(
             grpc::StatusCode.Internal, "Compressed frame without compression encoding", ctx, res,
         );
@@ -270,7 +275,7 @@ fn validate_and_decompress_client_stream(
         }
         let span = reader.spans[i];
         let raw_msg = grpc::get_client_stream_message(reader, i);
-        guard append_decompressed_stream_span(raw_msg, span, eff_max, ctx, res, new_wire, new_spans) else {
+        guard append_decompressed_stream_span(raw_msg, span, eff_max, ctx, res, new_wire, new_spans, enc) else {
             return false;
         }
     }
@@ -364,53 +369,1355 @@ fn slice_h2_data_payload(payload: const u8[:], flags: u8) -> const u8[:], bool {
     return payload[1..data_end], true;
 }
 
-fn drain_h2_frames<
-    HandlerFn: fn(u16, grpc::ServerContext&, const u8[:], u8[>..]&) -> grpc::Status,
->(
-    conn_fd:           i64,
-    server:            server::HttpServer&,
-    d:                 const grpc::ServerDispatcher&,
-    peer_ip:           const u8[:],
-    hpack_dec:         http2::DynamicTable&,
-    hpack_enc:         http2::DynamicTable&,
-    pending:           http::Request&,
-    pending_stream_id: u32&,
-    in_buf:            u8[..65536]&,
-    out_wire:          u8[>..]&,
+// ---- Multiplexed HTTP/2 Stream Engine (Zero Global State) ---------------
+
+const GRPC_H2_MAX_STREAMS: i64 = 16;
+
+struct GrpcH2StreamSlot {
+    active:                  bool                = false,
+    stream_id:               u32                 = 0,
+    method:                  u8[..16]            = "POST",
+    url:                     u8[..512]           = [],
+    headers:                 http::HeaderMap     = http::HeaderMap { .. },
+    req_trailers:            http::HeaderMap     = http::HeaderMap { .. },
+    out_trailers:            http::HeaderMap     = http::HeaderMap { .. },
+    rx_body:                 u8[..32768]         = [],
+    tx_body:                 u8[..32768]         = [],
+    ctx:                     grpc::ServerContext = grpc::ServerContext { .. },
+    method_type:             grpc::MethodType    = grpc::MethodType.Unary,
+    handler_id:              u16                 = 0,
+    is_builtin_health_check: bool                = false,
+    is_builtin_health_list:  bool                = false,
+    is_builtin_health_watch: bool                = false,
+    is_builtin_reflection:   bool                = false,
+    headers_sent:            bool                = false,
+    end_stream_recv:         bool                = false,
+    request_dispatched:      bool                = false,
+    has_pending_trailers:    bool                = false,
+    end_stream_sent:         bool                = false,
+    lpm_cursor:              i64                 = 0,
+    out_cursor:              i64                 = 0,
+    pending_wu:              u32                 = 0,
+}
+
+enum MuxHeaderKind {
+    InitialOpen,
+    InitialEndStream,
+    Trailers,
+}
+
+root struct GrpcH2MuxState {
+    conn:                http2::Connection     = http2::Connection { .. },
+    hpack_dec:           http2::DynamicTable   = http2::DynamicTable { .. },
+    hpack_enc:           http2::DynamicTable   = http2::DynamicTable { .. },
+    peer_max_frame_size: u32                   = rfc::H2_DEFAULT_MAX_FRAME_SIZE,
+    await_cont:          bool                  = false,
+    cont_stream_id:      u32                   = 0,
+    cont_kind:           MuxHeaderKind         = MuxHeaderKind.InitialOpen,
+    pending_conn_wu:     u32                   = 0,
+    goaway_sent:         bool                  = false,
+    peer_ip:             u8[..64]              = [],
+    large_rx_stream_id:  u32                   = 0,
+    large_tx_stream_id:  u32                   = 0,
+    in_buf:              u8[>..]               = [],
+    cont_buf:            u8[>..]               = [],
+    large_rx_buf:        u8[>..]               = [],
+    large_tx_buf:        u8[>..]               = [],
+    slots:               GrpcH2StreamSlot[>..] = [],
+}
+
+inline fn init_grpc_h2_mux(mux: GrpcH2MuxState&, peer_ip: const u8[:], now_ms: u64) {
+    var conn = http2::new_h2_connection(now_ms, 16384, false);
+    conn.is_server = true;
+    conn.enable_push = false;
+    conn.max_concurrent_streams = GRPC_H2_MAX_STREAMS as u32;
+    conn.local_initial_window_size = rfc::H2_DEFAULT_WINDOW_SIZE;
+    mux.conn = conn;
+    mux.hpack_dec = http2::new_dynamic_table(4096);
+    mux.hpack_enc = http2::new_dynamic_table(4096);
+    let _ = mux.peer_ip.try_set(peer_ip);
+}
+
+inline fn find_mux_slot(mux: const GrpcH2MuxState&, stream_id: u32) -> i32 {
+    for &s, i in mux.slots {
+        if s.active && s.stream_id == stream_id {
+            return i as i32;
+        }
+    }
+    return -1;
+}
+
+inline fn alloc_mux_slot(mux: GrpcH2MuxState&, stream_id: u32) -> i32 {
+    for &s, i in mux.slots {
+        if !s.active {
+            s = GrpcH2StreamSlot { active: true, stream_id: stream_id, .. };
+            return i as i32;
+        }
+    }
+    guard mux.slots.len < GRPC_H2_MAX_STREAMS else { return -1; }
+    mux.slots.push(GrpcH2StreamSlot { active: true, stream_id: stream_id, .. });
+    return (mux.slots.len - 1) as i32;
+}
+
+inline fn release_mux_slot(mux: GrpcH2MuxState&, slot_idx: i32) {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return; }
+    let sid = mux.slots[slot_idx].stream_id;
+    if sid > 0 && mux.large_rx_stream_id == sid {
+        mux.large_rx_stream_id = 0;
+        mux.large_rx_buf.clear();
+    }
+    if sid > 0 && mux.large_tx_stream_id == sid {
+        mux.large_tx_stream_id = 0;
+        mux.large_tx_buf.clear();
+    }
+    mux.slots[slot_idx] = GrpcH2StreamSlot { .. };
+    if sid > 0 {
+        http2::reset_stream(mux.conn, sid);
+    }
+}
+
+inline fn mux_slot_rx_bytes(mux: const GrpcH2MuxState&, slot_idx: i32) -> const u8[:] {
+    let slot .= mux.slots[slot_idx];
+    if mux.large_rx_stream_id == slot.stream_id && slot.stream_id > 0 {
+        return mux.large_rx_buf[..];
+    }
+    return slot.rx_body[..];
+}
+
+inline fn mux_slot_tx_bytes(mux: const GrpcH2MuxState&, slot_idx: i32) -> const u8[:] {
+    let slot .= mux.slots[slot_idx];
+    if mux.large_tx_stream_id == slot.stream_id && slot.stream_id > 0 {
+        return mux.large_tx_buf[..];
+    }
+    return slot.tx_body[..];
+}
+
+inline fn append_mux_stream_rx(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
+    guard data.len > 0 else { return true; }
+    let slot .= mux.slots[slot_idx];
+    if mux.large_rx_stream_id == slot.stream_id && slot.stream_id > 0 {
+        mux.large_rx_buf.append(data);
+        return true;
+    }
+    if core::add_sat_i64(slot.rx_body.len, data.len) <= slot.rx_body.cap {
+        return slot.rx_body.try_append(data);
+    }
+    guard mux.large_rx_stream_id == 0 else { return false; }
+    mux.large_rx_stream_id = slot.stream_id;
+    mux.large_rx_buf.clear();
+    mux.large_rx_buf.append(slot.rx_body[..]);
+    mux.large_rx_buf.append(data);
+    slot.rx_body.clear();
+    return true;
+}
+
+inline fn append_mux_stream_tx(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
+    guard data.len > 0 else { return true; }
+    let slot .= mux.slots[slot_idx];
+    if mux.large_tx_stream_id == slot.stream_id && slot.stream_id > 0 {
+        mux.large_tx_buf.append(data);
+        return true;
+    }
+    if core::add_sat_i64(slot.tx_body.len, data.len) <= slot.tx_body.cap {
+        return slot.tx_body.try_append(data);
+    }
+    guard mux.large_tx_stream_id == 0 else { return false; }
+    mux.large_tx_stream_id = slot.stream_id;
+    mux.large_tx_buf.clear();
+    mux.large_tx_buf.append(slot.tx_body[..]);
+    mux.large_tx_buf.append(data);
+    slot.tx_body.clear();
+    return true;
+}
+
+inline fn build_http_req_from_slot(mux: const GrpcH2MuxState&, slot_idx: i32, out_req: http::Request&) {
+    let slot .= mux.slots[slot_idx];
+    http::reset_request(out_req);
+    let _ = out_req.method.try_set(slot.method[..]);
+    let _ = out_req.url.try_set(slot.url[..]);
+    http::copy_headers(slot.headers, out_req.headers);
+    http::copy_headers(slot.req_trailers, out_req.trailers);
+    let rx = mux_slot_rx_bytes(mux, slot_idx);
+    if rx.len > 0 {
+        out_req.body.append(rx);
+    }
+}
+
+inline fn send_h2_goaway(mux: GrpcH2MuxState&, trans: net::Transport&, err_code: u32) -> bool {
+    if !mux.goaway_sent {
+        mux.goaway_sent = true;
+        var out: u8[..32] = [];
+        let hdr = wire::WireFrameHeader {
+            length: 8, frame_type: rfc::H2_FRAME_GOAWAY, flags: 0, stream_id: 0,
+        };
+        if wire::encode_frame_header(hdr, out) {
+            out.append_u32_be(mux.conn.last_peer_stream_id & 0x7FFFFFFF);
+            out.append_u32_be(err_code);
+            let _ = send_transport_all(trans, out[..]);
+        }
+    }
+    return false;
+}
+
+inline fn send_h2_rst_stream(
+    mux:       GrpcH2MuxState&,
+    trans:     net::Transport&,
+    stream_id: u32,
+    err_code:  u32,
+) {
+    var rst: u8[..16] = [];
+    if wire::encode_rst_stream_frame(stream_id, err_code, rst) {
+        let _ = send_transport_all(trans, rst[..]);
+    }
+    let idx = find_mux_slot(mux, stream_id);
+    if idx >= 0 {
+        release_mux_slot(mux, idx);
+    } else {
+        http2::reset_stream(mux.conn, stream_id);
+    }
+}
+
+inline fn flush_mux_window_updates(mux: GrpcH2MuxState&, trans: net::Transport&) -> bool {
+    var out: u8[..512] = [];
+    if mux.pending_conn_wu > 0 {
+        guard wire::encode_window_update_frame(0, mux.pending_conn_wu, out) else { return false; }
+        mux.conn.conn_recv_window = core::add_sat_i64(mux.conn.conn_recv_window, mux.pending_conn_wu);
+        mux.pending_conn_wu = 0;
+    }
+    for &slot in mux.slots {
+        guard slot.active && slot.pending_wu > 0 else { continue; }
+        let inc = slot.pending_wu;
+        slot.pending_wu = 0;
+        guard !slot.end_stream_recv else { continue; }
+        guard wire::encode_window_update_frame(slot.stream_id, inc, out) else { return false; }
+        let s_idx, found = http2::find_stream_idx(mux.conn, slot.stream_id);
+        if found && s_idx >= 0 && s_idx < mux.conn.streams.len {
+            mux.conn.streams[s_idx].recv_window = core::add_sat_i64(mux.conn.streams[s_idx].recv_window, inc);
+        }
+    }
+    guard out.len > 0 else { return true; }
+    return send_transport_all(trans, out[..]);
+}
+
+inline fn apply_mux_client_settings(
+    mux:     GrpcH2MuxState&,
+    trans:   net::Transport&,
+    payload: const u8[:],
+) -> u32 {
+    guard (payload.len % 6) == 0 else { return rfc::H2_ERR_FRAME_SIZE_ERROR; }
+    var off: i64 = 0;
+    loop {
+        guard off >= 0 && off + 6 <= payload.len else { break; }
+        let s = wire::WireSetting {
+            id:  core::read_be_u16(payload, off),
+            val: core::read_be_u32(payload, off + 2),
+        };
+        guard wire::is_valid_wire_setting(s) else {
+            return if s.id == rfc::H2_SETTING_INITIAL_WINDOW_SIZE {
+                rfc::H2_ERR_FLOW_CONTROL_ERROR
+            } else {
+                rfc::H2_ERR_PROTOCOL_ERROR
+            };
+        }
+        if s.id == rfc::H2_SETTING_HEADER_TABLE_SIZE {
+            let cap = min(s.val as u64, http2::HPACK_MAX_ARENA_BYTES);
+            mux.hpack_enc.max_allowed_size = cap;
+            mux.hpack_enc.current_max_size = cap;
+            http2::evict_until(mux.hpack_enc, cap);
+        } else if s.id == rfc::H2_SETTING_INITIAL_WINDOW_SIZE {
+            let d_err = http2::apply_peer_initial_window_size_delta(mux.conn, s.val);
+            guard d_err == rfc::H2_ERR_NO_ERROR else { return d_err; }
+        } else if s.id == rfc::H2_SETTING_MAX_FRAME_SIZE {
+            mux.peer_max_frame_size = s.val;
+        }
+        off += 6;
+    }
+    var ack: u8[..16] = [];
+    let ack_hdr = wire::WireFrameHeader {
+        length: 0, frame_type: rfc::H2_FRAME_SETTINGS, flags: rfc::H2_FLAG_ACK, stream_id: 0,
+    };
+    guard wire::encode_frame_header(ack_hdr, ack) && send_transport_all(trans, ack[..]) else {
+        return rfc::H2_ERR_INTERNAL_ERROR;
+    }
+    return rfc::H2_ERR_NO_ERROR;
+}
+
+inline fn build_mux_status_trailers(
+    st:      const grpc::Status&,
+    ctx:     const grpc::ServerContext&,
+    out_hdr: http::HeaderMap&,
+) {
+    out_hdr.clear();
+    var st_val: u8[..32] = [];
+    let code = grpc::status_to_code(st.code);
+    code.format_u32_dec(st_val);
+    let _ = out_hdr.append_header(rfc::HEADER_GRPC_STATUS, st_val[..]);
+    if st.message.len > 0 {
+        var msg_val: u8[..1024] = [];
+        grpc::encode_message(st.message[..], msg_val);
+        let _ = out_hdr.append_header(rfc::HEADER_GRPC_MESSAGE, msg_val[..]);
+    }
+    append_status_details_header(out_hdr, st);
+    append_metadata_headers(out_hdr, ctx.response_trailers[..]);
+}
+
+inline fn emit_mux_stream_initial_headers(
+    mux:      GrpcH2MuxState&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+    enc_name: const u8[:],
+) -> bool {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
+    let slot .= mux.slots[slot_idx];
+    guard !slot.headers_sent else { return true; }
+    var hdrs = http::HeaderMap { .. };
+    let ct_val = if slot.ctx.is_connect_stream {
+        if slot.ctx.is_connect_json { "application/connect+json" } else { "application/connect+proto" }
+    } else if slot.ctx.is_web {
+        if slot.ctx.res_is_web_text { rfc::GRPC_WEB_TEXT_CONTENT_TYPE } else { rfc::GRPC_WEB_CONTENT_TYPE_PROTO }
+    } else {
+        rfc::GRPC_CONTENT_TYPE_PROTO
+    };
+    let _ = hdrs.append_header("content-type", ct_val);
+    if !slot.ctx.is_connect_stream && !slot.ctx.is_web {
+        let _ = hdrs.append_header(rfc::HEADER_GRPC_ACCEPT_ENCODING, GRPC_ACCEPT_ENCODING_ALL);
+    }
+    if enc_name.len > 0 {
+        let h_name = if slot.ctx.is_connect_stream { "connect-content-encoding" } else { rfc::HEADER_GRPC_ENCODING };
+        let _ = hdrs.append_header(h_name, enc_name);
+    }
+    append_metadata_headers(hdrs, slot.ctx.response_metadata[..]);
+    let pseudo = http2::PseudoHeaders { status: 200, has_status: true, .. };
+    var wire_out: u8[..16384] = [];
+    guard wire::encode_h2_headers_frame_from_map(
+        mux.hpack_enc, slot.stream_id, pseudo, hdrs, false, wire_out, mux.peer_max_frame_size,
+    ) else {
+        return false;
+    }
+    guard send_transport_all(trans, wire_out[..]) else { return false; }
+    slot.headers_sent = true;
+    return true;
+}
+
+inline fn queue_mux_unary_response(
+    mux:      GrpcH2MuxState&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+    res:      const http::Response&,
+) -> bool {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
+    let slot .= mux.slots[slot_idx];
+
+    let end_hdr = res.body.len == 0 && res.trailers.entries.len == 0;
+    let code_val = if res.status_code > 0 { res.status_code } else { 200 };
+    let pseudo = http2::PseudoHeaders { status: code_val, has_status: true, .. };
+    var wire_out: u8[>..] = [];
+    guard wire::encode_h2_headers_frame_from_map(
+        mux.hpack_enc, slot.stream_id, pseudo, res.headers, end_hdr, wire_out, mux.peer_max_frame_size,
+    ) else {
+        return false;
+    }
+    guard send_transport_all(trans, wire_out[..]) else { return false; }
+    slot.headers_sent = true;
+    slot.request_dispatched = true;
+
+    if end_hdr {
+        slot.end_stream_sent = true;
+        http2::close_local_stream(mux.conn, slot.stream_id);
+        if slot.end_stream_recv {
+            release_mux_slot(mux, slot_idx);
+        }
+        return true;
+    }
+
+    slot.tx_body.clear();
+    if mux.large_tx_stream_id == slot.stream_id {
+        mux.large_tx_stream_id = 0;
+        mux.large_tx_buf.clear();
+    }
+    guard append_mux_stream_tx(mux, slot_idx, res.body[..]) else { return false; }
+    slot.out_cursor = 0;
+    slot.out_trailers.clear();
+    http::copy_headers(res.trailers, slot.out_trailers);
+    slot.has_pending_trailers = res.trailers.entries.len > 0;
+    return true;
+}
+
+inline fn queue_mux_stream_end(
+    mux:      GrpcH2MuxState&,
+    d:        const grpc::ServerDispatcher&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+    st:       const grpc::Status&,
+) -> bool {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
+    let slot .= mux.slots[slot_idx];
+    slot.request_dispatched = true;
+
+    if !slot.headers_sent {
+        if st.code != grpc::StatusCode.Ok && mux_slot_tx_bytes(mux, slot_idx).len == 0 {
+            var res = http::Response { .. };
+            build_trailers_only_response_status(st, slot.ctx, res);
+            return queue_mux_unary_response(mux, trans, slot_idx, res);
+        }
+        let enc_name = resolve_response_encoding(d.response_encoding[..], slot.ctx);
+        guard emit_mux_stream_initial_headers(mux, trans, slot_idx, enc_name) else { return false; }
+    }
+
+    if slot.ctx.is_connect_stream {
+        var tr_map = http::HeaderMap { .. };
+        append_metadata_headers(tr_map, slot.ctx.response_trailers[..]);
+        var end_buf: u8[>..] = [];
+        let _ = grpc::encode_connect_end_stream_with_status(st, tr_map, end_buf);
+        let _ = append_mux_stream_tx(mux, slot_idx, end_buf[..]);
+        slot.has_pending_trailers = false;
+        return true;
+    }
+
+    build_mux_status_trailers(st, slot.ctx, slot.out_trailers);
+    slot.has_pending_trailers = true;
+    return true;
+}
+
+inline fn drain_mux_outbound_data_chunks(
+    mux:      GrpcH2MuxState&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+) -> bool, bool {
+    let slot .= mux.slots[slot_idx];
+    let body = mux_slot_tx_bytes(mux, slot_idx);
+    var wire_chunk: u8[..16400] = [];
+    while slot.out_cursor < body.len {
+        let quota = http2::compute_stream_send_quota(mux.conn, slot.stream_id);
+        if quota <= 0 {
+            return true, false;
+        }
+        let max_f = min(mux.peer_max_frame_size as i64, rfc::H2_DEFAULT_MAX_FRAME_SIZE);
+        let chunk = min(body.len - slot.out_cursor, min(quota, max_f));
+        guard chunk > 0 && slot.out_cursor + chunk <= body.len else { return true, false; }
+        let is_last = slot.request_dispatched && (slot.out_cursor + chunk >= body.len);
+        let end_data = is_last && !slot.has_pending_trailers;
+        wire_chunk.clear();
+        guard wire::encode_data_frame(
+            slot.stream_id, body[slot.out_cursor..slot.out_cursor + chunk], end_data, wire_chunk,
+        ) else {
+            return false, false;
+        }
+        guard send_transport_all(trans, wire_chunk[..]) else { return false, false; }
+        mux.conn.conn_send_window = core::sub_sat_i64(mux.conn.conn_send_window, chunk);
+        let s_idx, found = http2::find_stream_idx(mux.conn, slot.stream_id);
+        if found && s_idx >= 0 && s_idx < mux.conn.streams.len {
+            mux.conn.streams[s_idx].send_window = core::sub_sat_i64(mux.conn.streams[s_idx].send_window, chunk);
+        }
+        slot.out_cursor += chunk;
+        if end_data {
+            return true, true;
+        }
+    }
+    return true, false;
+}
+
+inline fn flush_one_mux_outbound_stream(
+    mux:      GrpcH2MuxState&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+) -> bool {
+    let slot .= mux.slots[slot_idx];
+    guard slot.active && slot.headers_sent && !slot.end_stream_sent else { return true; }
+    let ok_chunks, sent_end_data = drain_mux_outbound_data_chunks(mux, trans, slot_idx);
+    guard ok_chunks else { return false; }
+    if sent_end_data {
+        slot.end_stream_sent = true;
+        http2::close_local_stream(mux.conn, slot.stream_id);
+        if slot.end_stream_recv { release_mux_slot(mux, slot_idx); }
+        return true;
+    }
+
+    let body_len = mux_slot_tx_bytes(mux, slot_idx).len;
+    guard slot.out_cursor >= body_len else { return true; }
+    if slot.has_pending_trailers {
+        let tr_pseudo = http2::PseudoHeaders { is_trailer: true, .. };
+        var tr_wire: u8[..16384] = [];
+        guard wire::encode_h2_headers_frame_from_map(
+            mux.hpack_enc, slot.stream_id, tr_pseudo, slot.out_trailers, true, tr_wire, mux.peer_max_frame_size,
+        ) else {
+            return false;
+        }
+        guard send_transport_all(trans, tr_wire[..]) else { return false; }
+        slot.has_pending_trailers = false;
+        slot.end_stream_sent = true;
+        http2::close_local_stream(mux.conn, slot.stream_id);
+        if slot.end_stream_recv { release_mux_slot(mux, slot_idx); }
+        return true;
+    }
+    if slot.request_dispatched && !slot.end_stream_sent {
+        var wire_end: u8[..16] = [];
+        guard wire::encode_data_frame(slot.stream_id, "", true, wire_end)
+            && send_transport_all(trans, wire_end[..]) else {
+            return false;
+        }
+        slot.end_stream_sent = true;
+        http2::close_local_stream(mux.conn, slot.stream_id);
+        if slot.end_stream_recv { release_mux_slot(mux, slot_idx); }
+    }
+    return true;
+}
+
+inline fn flush_mux_outbound_streams(mux: GrpcH2MuxState&, trans: net::Transport&) -> bool {
+    let cnt = mux.slots.len;
+    for i in cnt {
+        guard flush_one_mux_outbound_stream(mux, trans, i as i32) else { return false; }
+    }
+    return true;
+}
+
+inline fn fail_mux_stream_status(
+    mux:      GrpcH2MuxState&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+    code:     grpc::StatusCode,
+    msg:      const u8[:],
+) -> bool {
+    let st = grpc::error(code, msg);
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
+    if !mux.slots[slot_idx].headers_sent {
+        var res = http::Response { .. };
+        build_trailers_only_response_status(st, mux.slots[slot_idx].ctx, res);
+        return queue_mux_unary_response(mux, trans, slot_idx, res);
+    }
+    let empty_disp = grpc::ServerDispatcher { .. };
+    return queue_mux_stream_end(mux, empty_disp, trans, slot_idx, st);
+}
+
+inline fn setup_mux_stream_route(
+    mux:      GrpcH2MuxState&,
+    d:        const grpc::ServerDispatcher&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+    now_ns:   u64,
+) -> bool {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
+    let slot .= mux.slots[slot_idx];
+    var req = http::new_request(slot.method[..], slot.url[..]);
+    http::copy_headers(slot.headers, req.headers);
+
+    init_context_transport(req, slot.ctx);
+    let _ = slot.ctx.peer_ip.try_set(mux.peer_ip[..]);
+    let ctx_st = extract_server_context_status(req, slot.ctx, now_ns, now_ns);
+    if ctx_st != grpc::StatusCode.Ok {
+        let msg = if ctx_st == grpc::StatusCode.Unimplemented {
+            "Malformed gRPC URI path"
+        } else {
+            "Malformed headers"
+        };
+        return fail_mux_stream_status(mux, trans, slot_idx, ctx_st, msg);
+    }
+    if slot.ctx.is_web && !d.enable_web {
+        return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.PermissionDenied, "gRPC-Web disabled");
+    }
+
+    var path_buf: u8[..260] = [];
+    path_buf.push('/');
+    path_buf.append(slot.ctx.service[..]);
+    path_buf.push('/');
+    path_buf.append(slot.ctx.method[..]);
+
+    if path_buf[..] == "/grpc.health.v1.Health/Check" {
+        slot.is_builtin_health_check = true;
+        return true;
+    }
+    if path_buf[..] == "/grpc.health.v1.Health/List" {
+        slot.is_builtin_health_list = true;
+        return true;
+    }
+    if path_buf[..] == "/grpc.health.v1.Health/Watch" {
+        slot.is_builtin_health_watch = true;
+        slot.method_type = grpc::MethodType.ServerStreaming;
+        return true;
+    }
+    if path_buf[..] == "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo"
+        || path_buf[..] == "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo" {
+        guard d.enable_reflection else {
+            return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Unimplemented, "Reflection disabled");
+        }
+        slot.is_builtin_reflection = true;
+        slot.method_type = grpc::MethodType.BidiStreaming;
+        let enc_name = resolve_response_encoding(d.response_encoding[..], slot.ctx);
+        return emit_mux_stream_initial_headers(mux, trans, slot_idx, enc_name);
+    }
+
+    let m_idx, ok_m = d.find_method(path_buf[..]);
+    guard ok_m && m_idx >= 0 && m_idx < d.methods.len else {
+        return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Unimplemented, "Method not found");
+    }
+    let entry .= d.methods[m_idx];
+    slot.method_type = entry.method_type;
+    slot.handler_id = entry.handler_id;
+    if entry.method_type == grpc::MethodType.BidiStreaming {
+        let enc_name = resolve_response_encoding(d.response_encoding[..], slot.ctx);
+        return emit_mux_stream_initial_headers(mux, trans, slot_idx, enc_name);
+    }
+    return true;
+}
+
+inline fn finish_mux_header_block(
+    mux:       GrpcH2MuxState&,
+    d:         const grpc::ServerDispatcher&,
+    trans:     net::Transport&,
+    stream_id: u32,
+    kind:      MuxHeaderKind,
+    frag:      const u8[:],
+    now_ns:    u64,
+) -> bool {
+    let slot_idx = find_mux_slot(mux, stream_id);
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else {
+        return send_h2_goaway(mux, trans, rfc::H2_ERR_PROTOCOL_ERROR);
+    }
+    let slot .= mux.slots[slot_idx];
+
+    var pseudo = http2::PseudoHeaders { .. };
+    if kind == MuxHeaderKind.Trailers {
+        let d_err = wire::decode_hpack_to_map(
+            mux.hpack_dec, frag, pseudo, slot.req_trailers, mux.conn.max_header_list_size, true,
+        );
+        guard d_err == rfc::H2_ERR_NO_ERROR && !pseudo.has_method && !pseudo.has_path else {
+            return send_h2_goaway(mux, trans, rfc::H2_ERR_PROTOCOL_ERROR);
+        }
+        slot.end_stream_recv = true;
+        return true;
+    }
+
+    let d_err = wire::decode_hpack_to_map(
+        mux.hpack_dec, frag, pseudo, slot.headers, mux.conn.max_header_list_size, true,
+    );
+    guard d_err == rfc::H2_ERR_NO_ERROR
+        && pseudo.has_method && pseudo.has_scheme && pseudo.has_path
+        && (pseudo.scheme[..].eq_ascii_fold("http") || pseudo.scheme[..].eq_ascii_fold("https"))
+        && !pseudo.has_status && !pseudo.has_protocol else {
+        return send_h2_goaway(mux, trans, rfc::H2_ERR_PROTOCOL_ERROR);
+    }
+    let _ = slot.method.try_set(pseudo.method[..]);
+    let _ = slot.url.try_set(pseudo.path[..]);
+    if pseudo.authority.len > 0 && slot.headers.get_header("host").len == 0 {
+        let _ = slot.headers.append_header("host", pseudo.authority[..]);
+    }
+    if kind == MuxHeaderKind.InitialEndStream {
+        slot.end_stream_recv = true;
+    }
+    return setup_mux_stream_route(mux, d, trans, slot_idx, now_ns);
+}
+
+inline fn handle_mux_headers_frame(
+    mux:     GrpcH2MuxState&,
+    d:       const grpc::ServerDispatcher&,
+    trans:   net::Transport&,
+    hdr:     const http2::FrameHeader&,
+    payload: const u8[:],
+    now_ns:  u64,
+) -> bool {
+    let end_stream = (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0;
+    let end_hdrs = (hdr.flags & rfc::H2_FLAG_END_HEADERS) != 0;
+    let frag, f_err = http2::extract_headers_frame_payload(hdr, payload);
+    guard f_err == rfc::H2_ERR_NO_ERROR else {
+        return send_h2_goaway(mux, trans, f_err);
+    }
+
+    let existing = find_mux_slot(mux, hdr.stream_id);
+    let is_trailer = existing >= 0;
+    if is_trailer && !end_stream {
+        return send_h2_goaway(mux, trans, rfc::H2_ERR_PROTOCOL_ERROR);
+    }
+    if !is_trailer {
+        guard (hdr.stream_id & 1) == 1 && !mux.goaway_sent else {
+            return send_h2_goaway(mux, trans, rfc::H2_ERR_PROTOCOL_ERROR);
+        }
+        let slot_idx = alloc_mux_slot(mux, hdr.stream_id);
+        if slot_idx < 0 {
+            send_h2_rst_stream(mux, trans, hdr.stream_id, rfc::H2_ERR_REFUSED_STREAM);
+            return true;
+        }
+    }
+
+    let kind = if is_trailer {
+        MuxHeaderKind.Trailers
+    } else if end_stream {
+        MuxHeaderKind.InitialEndStream
+    } else {
+        MuxHeaderKind.InitialOpen
+    };
+    if !end_hdrs {
+        mux.cont_buf.clear();
+        guard mux.cont_buf.try_append(frag) else {
+            return send_h2_goaway(mux, trans, rfc::H2_ERR_COMPRESSION_ERROR);
+        }
+        mux.await_cont = true;
+        mux.cont_stream_id = hdr.stream_id;
+        mux.cont_kind = kind;
+        return true;
+    }
+    return finish_mux_header_block(mux, d, trans, hdr.stream_id, kind, frag, now_ns);
+}
+
+inline fn handle_mux_data_frame(
+    mux:     GrpcH2MuxState&,
+    d:       const grpc::ServerDispatcher&,
+    trans:   net::Transport&,
+    hdr:     const http2::FrameHeader&,
+    payload: const u8[:],
+) -> bool {
+    let data_slice, d_err = http2::extract_padded_frame_payload(hdr, payload);
+    guard d_err == rfc::H2_ERR_NO_ERROR else {
+        return send_h2_goaway(mux, trans, d_err);
+    }
+    let fc_err = http2::on_data_frame_received(mux.conn, hdr, data_slice.len as u32);
+    guard fc_err == rfc::H2_ERR_NO_ERROR else {
+        if fc_err == rfc::H2_ERR_STREAM_CLOSED {
+            send_h2_rst_stream(mux, trans, hdr.stream_id, rfc::H2_ERR_STREAM_CLOSED);
+            return true;
+        }
+        return send_h2_goaway(mux, trans, fc_err);
+    }
+    let slot_idx = find_mux_slot(mux, hdr.stream_id);
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else {
+        send_h2_rst_stream(mux, trans, hdr.stream_id, rfc::H2_ERR_STREAM_CLOSED);
+        return true;
+    }
+    let slot .= mux.slots[slot_idx];
+
+    let eff_max = if d.max_message_size > 0 { d.max_message_size } else { rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE };
+    let max_body = max(
+        core::add_sat_u64(eff_max, rfc::GRPC_LPM_HEADER_LEN),
+        core::add_sat_u64(rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE, rfc::GRPC_LPM_HEADER_LEN),
+    );
+    let cur_rx_len = mux_slot_rx_bytes(mux, slot_idx).len;
+    if slot.method_type != grpc::MethodType.BidiStreaming &&
+        slot.method_type != grpc::MethodType.ClientStreaming &&
+        core::add_sat_u64(cur_rx_len as u64, data_slice.len as u64) > max_body {
+        return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.ResourceExhausted, "Message too large");
+    }
+    guard append_mux_stream_rx(mux, slot_idx, data_slice) else {
+        return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.ResourceExhausted, "Buffer exceeded");
+    }
+    mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
+    if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
+        slot.end_stream_recv = true;
+    } else {
+        slot.pending_wu = core::add_sat_u32(slot.pending_wu, hdr.length);
+    }
+    return flush_mux_window_updates(mux, trans);
+}
+
+inline fn handle_mux_control_frame(
+    mux:     GrpcH2MuxState&,
+    trans:   net::Transport&,
+    hdr:     const http2::FrameHeader&,
+    payload: const u8[:],
+) -> bool {
+    if hdr.frame_type == rfc::H2_FRAME_SETTINGS {
+        if (hdr.flags & rfc::H2_FLAG_ACK) != 0 { return hdr.length == 0; }
+        let s_err = apply_mux_client_settings(mux, trans, payload);
+        guard s_err == rfc::H2_ERR_NO_ERROR else { return send_h2_goaway(mux, trans, s_err); }
+        return true;
+    }
+    if hdr.frame_type == rfc::H2_FRAME_PING {
+        if (hdr.flags & rfc::H2_FLAG_ACK) == 0 && payload.len == 8 {
+            var pdata: u8[8] = [0; 8];
+            for i in 8 { pdata[i] = payload[i]; }
+            var pong: u8[..24] = [];
+            let _ = wire::encode_ping_frame(pdata, true, pong);
+            return send_transport_all(trans, pong[..]);
+        }
+        return true;
+    }
+    if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
+        guard payload.len == 4 else { return send_h2_goaway(mux, trans, rfc::H2_ERR_FRAME_SIZE_ERROR); }
+        let inc = core::read_be_u32(payload, 0) & 0x7FFFFFFF;
+        let wu_err = http2::apply_window_update(mux.conn, hdr.stream_id, inc);
+        if wu_err != rfc::H2_ERR_NO_ERROR {
+            if hdr.stream_id != 0 && !http2::is_conn_error_on_window_update(mux.conn, hdr.stream_id) {
+                send_h2_rst_stream(mux, trans, hdr.stream_id, wu_err);
+                return true;
+            }
+            return send_h2_goaway(mux, trans, wu_err);
+        }
+        return true;
+    }
+    if hdr.frame_type == rfc::H2_FRAME_RST_STREAM {
+        let idx = find_mux_slot(mux, hdr.stream_id);
+        if idx >= 0 { release_mux_slot(mux, idx); }
+        return true;
+    }
+    if hdr.frame_type == rfc::H2_FRAME_GOAWAY {
+        guard payload.len >= 8 else { return send_h2_goaway(mux, trans, rfc::H2_ERR_FRAME_SIZE_ERROR); }
+        let _ = http2::apply_goaway(mux.conn, core::read_be_u32(payload, 0), core::read_be_u32(payload, 4));
+        return true;
+    }
+    return true;
+}
+
+inline fn process_one_mux_frame(
+    mux:     GrpcH2MuxState&,
+    d:       const grpc::ServerDispatcher&,
+    trans:   net::Transport&,
+    hdr:     const http2::FrameHeader&,
+    payload: const u8[:],
+    now_ns:  u64,
+) -> bool {
+    let now_ms = now_ns / 1000000;
+    let ing_err = http2::on_ingress_frame_header(mux.conn, hdr, now_ms);
+    guard ing_err == rfc::H2_ERR_NO_ERROR else {
+        return send_h2_goaway(mux, trans, ing_err);
+    }
+
+    if mux.await_cont {
+        guard hdr.frame_type == rfc::H2_FRAME_CONTINUATION && hdr.stream_id == mux.cont_stream_id else {
+            return send_h2_goaway(mux, trans, rfc::H2_ERR_PROTOCOL_ERROR);
+        }
+        guard core::add_sat_i64(mux.cont_buf.len, payload.len) <= 65536
+            && mux.cont_buf.try_append(payload) else {
+            return send_h2_goaway(mux, trans, rfc::H2_ERR_COMPRESSION_ERROR);
+        }
+        if (hdr.flags & rfc::H2_FLAG_END_HEADERS) == 0 {
+            return true;
+        }
+        mux.await_cont = false;
+        return finish_mux_header_block(mux, d, trans, mux.cont_stream_id, mux.cont_kind, mux.cont_buf[..], now_ns);
+    }
+
+    if hdr.frame_type == rfc::H2_FRAME_HEADERS {
+        return handle_mux_headers_frame(mux, d, trans, hdr, payload, now_ns);
+    }
+    if hdr.frame_type == rfc::H2_FRAME_DATA {
+        return handle_mux_data_frame(mux, d, trans, hdr, payload);
+    }
+    return handle_mux_control_frame(mux, trans, hdr, payload);
+}
+
+inline fn drain_h2_mux_frames(
+    mux:    GrpcH2MuxState&,
+    d:      const grpc::ServerDispatcher&,
+    trans:  net::Transport&,
+    now_ns: u64,
 ) -> bool {
     var cursor: i64 = 0;
-    let buf_len = in_buf.len;
-    var is_running = true;
-    while is_running {
-        if cursor >= 0 && cursor <= buf_len && buf_len - cursor >= rfc::H2_FRAME_HEADER_LEN {
-            let raw_len = core::read_be_u24(in_buf[..], cursor);
-            if raw_len > rfc::H2_DEFAULT_MAX_FRAME_SIZE {
-                return false;
-            }
+    let total = mux.in_buf.len;
+    defer if cursor > 0 { mux.in_buf.compact_wire_buffer(cursor); };
+    loop {
+        guard cursor >= 0 && total - cursor >= 9 else { break; }
+        let hdr, h_err = http2::parse_frame_header(mux.in_buf[cursor..total], mux.conn.local_max_frame_size);
+        guard h_err == rfc::H2_ERR_NO_ERROR else {
+            return send_h2_goaway(mux, trans, h_err);
         }
-        let hdr, payload, ok_frame = wire::read_wire_h2_frame(in_buf[..], cursor);
-        if !ok_frame {
-            break;
+        let frame_total = 9 + (hdr.length as i64);
+        guard total - cursor >= frame_total else { break; }
+        let pay_start = cursor + 9;
+        let pay_end = cursor + frame_total;
+        guard pay_start >= 0 && pay_start <= pay_end && pay_end <= total else { return false; }
+        let payload = mux.in_buf[pay_start..pay_end];
+        cursor = pay_end;
+        guard process_one_mux_frame(mux, d, trans, hdr, payload, now_ns) else {
+            return false;
         }
-        is_running = grpc::handle_h2_wire_frame(
-            conn_fd,
-            server,
-            d,
-            peer_ip,
-            hpack_dec,
-            hpack_enc,
-            pending,
-            pending_stream_id,
-            hdr,
-            payload,
-            out_wire,
-            HandlerFn,
+    }
+    return true;
+}
+
+inline fn make_mux_stream_writer(
+    d:   const grpc::ServerDispatcher&,
+    ctx: const grpc::ServerContext&,
+) -> grpc::ServerStreamWriter {
+    let enc_name = resolve_response_encoding(d.response_encoding[..], ctx);
+    var writer = grpc::ServerStreamWriter {
+        is_connect:      ctx.is_connect_stream,
+        is_connect_json: ctx.is_connect_json,
+        ..
+    };
+    if enc_name.len > 0 {
+        let _ = writer.encoding.try_set(enc_name);
+    }
+    return writer;
+}
+
+inline fn next_mux_lpm_message(
+    mux:      GrpcH2MuxState&,
+    d:        const grpc::ServerDispatcher&,
+    slot_idx: i32,
+    out_msg:  u8[>..]&,
+) -> bool, grpc::StatusCode {
+    out_msg.clear();
+    let slot .= mux.slots[slot_idx];
+    let body = mux_slot_rx_bytes(mux, slot_idx);
+    guard body.len - slot.lpm_cursor >= 5 else { return false, grpc::StatusCode.Ok; }
+    let flag = body[slot.lpm_cursor];
+    let msg_len = core::read_be_u32(body, slot.lpm_cursor + 1) as i64;
+    let max_sz = if d.max_message_size > 0 { d.max_message_size } else { rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE };
+    guard msg_len <= max_sz else { return true, grpc::StatusCode.ResourceExhausted; }
+    guard body.len - slot.lpm_cursor >= 5 + msg_len else { return false, grpc::StatusCode.Ok; }
+
+    let is_comp = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
+    let enc_hdr = if slot.ctx.is_connect_stream {
+        slot.headers.get_header("connect-content-encoding").trim_lws()
+    } else {
+        slot.headers.get_header(rfc::HEADER_GRPC_ENCODING).trim_lws()
+    };
+    let c_st = grpc::validate_recv_compression(is_comp, enc_hdr, true);
+    guard c_st == grpc::StatusCode.Ok else { return true, c_st; }
+
+    let msg_start = slot.lpm_cursor + 5;
+    let msg_end = msg_start + msg_len;
+    slot.lpm_cursor = msg_end;
+    if is_comp {
+        let ok_d, d_st = decompress_grpc_payload(body[msg_start..msg_end], enc_hdr, max_sz, out_msg);
+        guard ok_d else { return true, d_st; }
+        return true, grpc::StatusCode.Ok;
+    }
+    out_msg.append(body[msg_start..msg_end]);
+    return true, grpc::StatusCode.Ok;
+}
+
+inline fn step_mux_stream_bidi_fn(
+    mux:      GrpcH2MuxState&,
+    d:        const grpc::ServerDispatcher&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+) -> bool {
+    let slot .= mux.slots[slot_idx];
+    if !slot.is_builtin_reflection {
+        return fail_mux_stream_status(
+            mux, trans, slot_idx, grpc::StatusCode.Unimplemented, "Use Stage API for BidiStreaming",
         );
     }
-    if cursor > 0 {
-        in_buf.compact_wire_buffer(cursor);
+    var msg: u8[>..] = [];
+    var writer = make_mux_stream_writer(d, slot.ctx);
+    for _ in 64 {
+        let has_msg, dec_st = next_mux_lpm_message(mux, d, slot_idx, msg);
+        if dec_st != grpc::StatusCode.Ok {
+            let _ = append_mux_stream_tx(mux, slot_idx, writer.body[..]);
+            let err_st = grpc::error(dec_st, "Invalid reflection frame");
+            return queue_mux_stream_end(mux, d, trans, slot_idx, err_st);
+        }
+        if !has_msg { break; }
+        let st = grpc::handle_builtin_reflection_message(d, msg[..], writer);
+        if st.code != grpc::StatusCode.Ok {
+            let _ = append_mux_stream_tx(mux, slot_idx, writer.body[..]);
+            return queue_mux_stream_end(mux, d, trans, slot_idx, st);
+        }
     }
-    return is_running;
+    guard append_mux_stream_tx(mux, slot_idx, writer.body[..]) else { return false; }
+    if slot.end_stream_recv && !slot.request_dispatched {
+        let ok_st = grpc::ok();
+        return queue_mux_stream_end(mux, d, trans, slot_idx, ok_st);
+    }
+    return true;
+}
+
+inline fn step_mux_stream_bidi_stage<Stage>(
+    mux:      GrpcH2MuxState&,
+    d:        const grpc::ServerDispatcher&,
+    stage:    Stage&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+) -> bool {
+    let slot .= mux.slots[slot_idx];
+    var msg: u8[>..] = [];
+    var writer = make_mux_stream_writer(d, slot.ctx);
+    for _ in 64 {
+        let has_msg, dec_st = next_mux_lpm_message(mux, d, slot_idx, msg);
+        if dec_st != grpc::StatusCode.Ok {
+            let _ = append_mux_stream_tx(mux, slot_idx, writer.body[..]);
+            let err_st = grpc::error(dec_st, "Invalid bidi frame");
+            return queue_mux_stream_end(mux, d, trans, slot_idx, err_st);
+        }
+        if !has_msg { break; }
+        let st = if slot.is_builtin_reflection {
+            grpc::handle_builtin_reflection_message(d, msg[..], writer)
+        } else {
+            grpc::on_bidi_message(stage, slot.handler_id, slot.ctx, msg[..], writer)
+        };
+        if st.code != grpc::StatusCode.Ok {
+            let _ = append_mux_stream_tx(mux, slot_idx, writer.body[..]);
+            return queue_mux_stream_end(mux, d, trans, slot_idx, st);
+        }
+    }
+    if slot.end_stream_recv && !slot.request_dispatched {
+        let end_st = if slot.is_builtin_reflection {
+            grpc::ok()
+        } else {
+            grpc::on_bidi_end(stage, slot.handler_id, slot.ctx, writer)
+        };
+        guard append_mux_stream_tx(mux, slot_idx, writer.body[..]) else { return false; }
+        return queue_mux_stream_end(mux, d, trans, slot_idx, end_st);
+    }
+    return append_mux_stream_tx(mux, slot_idx, writer.body[..]);
+}
+
+inline fn complete_mux_builtin_unary(
+    mux:      GrpcH2MuxState&,
+    d:        const grpc::ServerDispatcher&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+) -> bool {
+    var req = http::new_request("POST", "");
+    build_http_req_from_slot(mux, slot_idx, req);
+    let slot .= mux.slots[slot_idx];
+    var res = http::Response { .. };
+    if slot.is_builtin_health_check {
+        let _ = grpc::handle_builtin_health_check(d, req, slot.ctx, res);
+    } else if slot.is_builtin_health_list {
+        let _ = grpc::handle_builtin_health_list(d, req, slot.ctx, res);
+    }
+    return queue_mux_unary_response(mux, trans, slot_idx, res);
+}
+
+inline fn complete_mux_health_watch(
+    mux:      GrpcH2MuxState&,
+    d:        const grpc::ServerDispatcher&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+) -> bool {
+    var req = http::new_request("POST", "");
+    build_http_req_from_slot(mux, slot_idx, req);
+    let slot .= mux.slots[slot_idx];
+    var req_pb: u8[>..] = [];
+    var err_res = http::Response { .. };
+    guard decode_and_validate_single_lpm(d, req, slot.ctx, err_res, req_pb) else {
+        return queue_mux_unary_response(mux, trans, slot_idx, err_res);
+    }
+    var writer = make_mux_stream_writer(d, slot.ctx);
+    let st = grpc::handle_builtin_health_watch(d, req_pb[..], writer);
+    guard append_mux_stream_tx(mux, slot_idx, writer.body[..]) else { return false; }
+    return queue_mux_stream_end(mux, d, trans, slot_idx, st);
+}
+
+inline fn step_ready_mux_streams_fn<
+    HandlerFn: fn(u16, grpc::ServerContext&, const u8[:], u8[>..]&) -> grpc::Status,
+>(
+    mux:    GrpcH2MuxState&,
+    server: server::HttpServer&,
+    d:      const grpc::ServerDispatcher&,
+    trans:  net::Transport&,
+    now_ns: u64,
+) -> bool {
+    let cnt = mux.slots.len;
+    var req = http::new_request("POST", "");
+    for i in cnt {
+        let idx = i as i32;
+        let slot .= mux.slots[idx];
+        guard slot.active && !slot.request_dispatched else { continue; }
+        if slot.ctx.is_deadline_exceeded(now_ns) {
+            guard fail_mux_stream_status(mux, trans, idx, grpc::StatusCode.DeadlineExceeded, "Deadline exceeded") else {
+                return false;
+            }
+            continue;
+        }
+        if slot.method_type == grpc::MethodType.BidiStreaming || slot.is_builtin_reflection {
+            guard step_mux_stream_bidi_fn(mux, d, trans, idx) else { return false; }
+            continue;
+        }
+        guard slot.end_stream_recv else { continue; }
+        if slot.is_builtin_health_check || slot.is_builtin_health_list {
+            guard complete_mux_builtin_unary(mux, d, trans, idx) else { return false; }
+            continue;
+        }
+        if slot.is_builtin_health_watch {
+            guard complete_mux_health_watch(mux, d, trans, idx) else { return false; }
+            continue;
+        }
+        build_http_req_from_slot(mux, idx, req);
+        var res = http::Response { .. };
+        execute_server_unary(server, d, mux.peer_ip[..], req, res, HandlerFn);
+        guard queue_mux_unary_response(mux, trans, idx, res) else { return false; }
+    }
+    return true;
+}
+
+inline fn complete_mux_stage_stream<Stage>(
+    mux:      GrpcH2MuxState&,
+    d:        const grpc::ServerDispatcher&,
+    stage:    Stage&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+    now_ns:   u64,
+) -> bool {
+    var req = http::new_request("POST", "");
+    build_http_req_from_slot(mux, slot_idx, req);
+    let slot .= mux.slots[slot_idx];
+    var res = http::Response { .. };
+    if slot.method_type == grpc::MethodType.Unary {
+        let _ = grpc::dispatch_unary_stage(d, stage, req, now_ns, res, now_ns);
+        return queue_mux_unary_response(mux, trans, slot_idx, res);
+    }
+    if slot.method_type == grpc::MethodType.ServerStreaming {
+        var req_pb: u8[>..] = [];
+        guard decode_and_validate_single_lpm(d, req, slot.ctx, res, req_pb) else {
+            return queue_mux_unary_response(mux, trans, slot_idx, res);
+        }
+        var writer = make_mux_stream_writer(d, slot.ctx);
+        let st_ss = grpc::on_server_stream(stage, slot.handler_id, slot.ctx, req_pb[..], writer);
+        guard append_mux_stream_tx(mux, slot_idx, writer.body[..]) else { return false; }
+        return queue_mux_stream_end(mux, d, trans, slot_idx, st_ss);
+    }
+    var reader = grpc::ClientStreamReader { .. };
+    if !grpc::parse_client_stream(req.body[..], slot.ctx.is_web_text, reader)
+        || !validate_and_decompress_client_stream(reader, d.max_message_size, slot.ctx, res) {
+        if res.headers.entries.len == 0 && res.body.len == 0 {
+            build_trailers_only_response(grpc::StatusCode.InvalidArgument, "Invalid client stream", slot.ctx, res);
+        }
+        return queue_mux_unary_response(mux, trans, slot_idx, res);
+    }
+    var out_pb: u8[>..] = [];
+    let st_cs = grpc::on_client_stream(stage, slot.handler_id, slot.ctx, reader, out_pb);
+    finalize_unary_response_status(d, st_cs, out_pb[..], slot.ctx, res);
+    return queue_mux_unary_response(mux, trans, slot_idx, res);
+}
+
+inline fn step_ready_mux_streams_stage<Stage>(
+    mux:    GrpcH2MuxState&,
+    d:      const grpc::ServerDispatcher&,
+    stage:  Stage&,
+    trans:  net::Transport&,
+    now_ns: u64,
+) -> bool {
+    let cnt = mux.slots.len;
+    for i in cnt {
+        let idx = i as i32;
+        let slot .= mux.slots[idx];
+        guard slot.active && !slot.request_dispatched else { continue; }
+        if slot.ctx.is_deadline_exceeded(now_ns) {
+            guard fail_mux_stream_status(mux, trans, idx, grpc::StatusCode.DeadlineExceeded, "Deadline exceeded") else {
+                return false;
+            }
+            continue;
+        }
+        if slot.method_type == grpc::MethodType.BidiStreaming || slot.is_builtin_reflection {
+            guard step_mux_stream_bidi_stage(mux, d, stage, trans, idx) else { return false; }
+            continue;
+        }
+        guard slot.end_stream_recv else { continue; }
+        if slot.is_builtin_health_check || slot.is_builtin_health_list {
+            guard complete_mux_builtin_unary(mux, d, trans, idx) else { return false; }
+            continue;
+        }
+        if slot.is_builtin_health_watch {
+            guard complete_mux_health_watch(mux, d, trans, idx) else { return false; }
+            continue;
+        }
+        guard complete_mux_stage_stream(mux, d, stage, trans, idx, now_ns) else { return false; }
+    }
+    return true;
+}
+
+inline fn send_server_h2_initial_settings(trans: net::Transport&) -> bool {
+    let srv_settings: wire::WireSetting[2] = [
+        wire::WireSetting { id: rfc::H2_SETTING_MAX_CONCURRENT_STREAMS, val: GRPC_H2_MAX_STREAMS as u32 },
+        wire::WireSetting { id: rfc::H2_SETTING_INITIAL_WINDOW_SIZE, val: rfc::H2_DEFAULT_WINDOW_SIZE },
+    ];
+    var wire_set: u8[..32] = [];
+    guard wire::encode_settings_frame(srv_settings[..], wire_set) else { return false; }
+    return send_transport_all(trans, wire_set[..]);
+}
+
+fn serve_h2_mux_transport_fn<
+    HandlerFn: fn(u16, grpc::ServerContext&, const u8[:], u8[>..]&) -> grpc::Status,
+>(
+    server:      server::HttpServer&,
+    d:           const grpc::ServerDispatcher&,
+    trans:       net::Transport&,
+    peer_ip:     const u8[:],
+    initial_buf: const u8[:],
+) {
+    guard send_server_h2_initial_settings(trans) else { return; }
+    let start_ns = core::as_nanos(core::monotonic_now());
+    var mux = GrpcH2MuxState { .. };
+    init_grpc_h2_mux(mux, peer_ip, start_ns / 1000000);
+    if initial_buf.len > 24 {
+        mux.in_buf.append(initial_buf[24..]);
+    }
+
+    var scratch:    u8[4096] = [0; 4096];
+    var idle_ticks: i64      = 0;
+    while server.is_running {
+        let now_ns = core::as_nanos(core::monotonic_now());
+        guard drain_h2_mux_frames(mux, d, trans, now_ns)
+            && step_ready_mux_streams_fn(mux, server, d, trans, now_ns, HandlerFn)
+            && flush_mux_outbound_streams(mux, trans) else {
+            break;
+        }
+        let recvd = trans.recv_slice(scratch[..], 50);
+        if recvd == -2 {
+            idle_ticks += 1;
+            if idle_ticks >= 200 { break; }
+            continue;
+        }
+        guard recvd > 0 && recvd <= scratch.len else { break; }
+        idle_ticks = 0;
+        mux.in_buf.append(scratch[..recvd]);
+    }
+}
+
+fn serve_h2_mux_transport_stage<Stage>(
+    server:      server::HttpServer&,
+    d:           const grpc::ServerDispatcher&,
+    stage:       Stage&,
+    trans:       net::Transport&,
+    peer_ip:     const u8[:],
+    initial_buf: const u8[:],
+) {
+    guard send_server_h2_initial_settings(trans) else { return; }
+    let start_ns = core::as_nanos(core::monotonic_now());
+    var mux = GrpcH2MuxState { .. };
+    init_grpc_h2_mux(mux, peer_ip, start_ns / 1000000);
+    if initial_buf.len > 24 {
+        mux.in_buf.append(initial_buf[24..]);
+    }
+
+    var scratch:    u8[4096] = [0; 4096];
+    var idle_ticks: i64      = 0;
+    while server.is_running {
+        let now_ns = core::as_nanos(core::monotonic_now());
+        guard drain_h2_mux_frames(mux, d, trans, now_ns)
+            && step_ready_mux_streams_stage(mux, d, stage, trans, now_ns)
+            && flush_mux_outbound_streams(mux, trans) else {
+            break;
+        }
+        let recvd = trans.recv_slice(scratch[..], 50);
+        if recvd == -2 {
+            idle_ticks += 1;
+            if idle_ticks >= 200 { break; }
+            continue;
+        }
+        guard recvd > 0 && recvd <= scratch.len else { break; }
+        idle_ticks = 0;
+        mux.in_buf.append(scratch[..recvd]);
+    }
+}
+
+fn serve_web_http1_transport<
+    HandlerFn: fn(u16, grpc::ServerContext&, const u8[:], u8[>..]&) -> grpc::Status,
+>(
+    server:  server::HttpServer&,
+    d:       const grpc::ServerDispatcher&,
+    trans:   net::Transport&,
+    peer_ip: const u8[:],
+    req_raw: const u8[:],
+) {
+    var out_wire: u8[>..] = [];
+    var req = http::new_request("GET", "");
+    let ok_parse, _ = server::parse_http1_wire_request(req_raw, req);
+    guard ok_parse else {
+        server::serialize_bad_request_error(server.server_name[..], out_wire);
+        let _ = send_transport_all(trans, out_wire[..]);
+        return;
+    }
+
+    var res = http::Response { .. };
+    execute_server_unary(server, d, peer_ip, req, res, HandlerFn);
+    if server_internal::try_serialize_http1_response(res, server.server_name[..], out_wire) {
+        let _ = send_transport_all(trans, out_wire[..]);
+    }
+}
+
+fn serve_web_http1_transport_stage<Stage>(
+    server:  server::HttpServer&,
+    d:       const grpc::ServerDispatcher&,
+    stage:   Stage&,
+    trans:   net::Transport&,
+    peer_ip: const u8[:],
+    req_raw: const u8[:],
+) {
+    var out_wire: u8[>..] = [];
+    var req = http::new_request("GET", "");
+    let ok_parse, _ = server::parse_http1_wire_request(req_raw, req);
+    guard ok_parse else {
+        server::serialize_bad_request_error(server.server_name[..], out_wire);
+        let _ = send_transport_all(trans, out_wire[..]);
+        return;
+    }
+
+    let now_ns = core::as_nanos(core::monotonic_now());
+    var res = http::Response { .. };
+    if is_request(req) {
+        let _ = grpc::dispatch_unary_stage(d, stage, req, now_ns, res, now_ns);
+    } else {
+        var future = server_internal::new_inline_handler_future(0);
+        let _ = server::execute_pipeline(server.pipeline, server.timer, peer_ip, req, now_ns, res, future);
+    }
+    if server_internal::try_serialize_http1_response(res, server.server_name[..], out_wire) {
+        let _ = send_transport_all(trans, out_wire[..]);
+    }
+}
+
+fn serve_transport_fn<
+    HandlerFn: fn(u16, grpc::ServerContext&, const u8[:], u8[>..]&) -> grpc::Status,
+>(
+    server:   server::HttpServer&,
+    d:        const grpc::ServerDispatcher&,
+    trans:    net::Transport&,
+    peer_ip:  const u8[:],
+    force_h2: bool = false,
+) {
+    var in_buf:  u8[..65536] = [];
+    var scratch: u8[4096]    = [0; 4096];
+    var ticks:   i64         = 0;
+
+    while ticks < 20 {
+        let recvd = trans.recv_slice(scratch[..], 100);
+        if recvd == -2 {
+            ticks += 1;
+            continue;
+        }
+        guard recvd > 0 && recvd <= scratch.len && in_buf.try_append(scratch[..recvd]) else { break; }
+        ticks = 0;
+
+        if server::is_partial_h2_client_preface(in_buf[..]) {
+            continue;
+        }
+        if force_h2 || server::is_h2_client_preface(in_buf[..]) {
+            guard server::is_h2_client_preface(in_buf[..]) else { break; }
+            serve_h2_mux_transport_fn(server, d, trans, peer_ip, in_buf[..], HandlerFn);
+            return;
+        }
+        var hdr_scan_cursor: i64 = 0;
+        guard server::has_ready_http1_request(in_buf[..], hdr_scan_cursor) else { continue; }
+        serve_web_http1_transport(server, d, trans, peer_ip, in_buf[..], HandlerFn);
+        return;
+    }
+}
+
+fn serve_transport_stage<Stage>(
+    server:   server::HttpServer&,
+    d:        const grpc::ServerDispatcher&,
+    stage:    Stage&,
+    trans:    net::Transport&,
+    peer_ip:  const u8[:],
+    force_h2: bool = false,
+) {
+    var in_buf:  u8[..65536] = [];
+    var scratch: u8[4096]    = [0; 4096];
+    var ticks:   i64         = 0;
+
+    while ticks < 20 {
+        let recvd = trans.recv_slice(scratch[..], 100);
+        if recvd == -2 {
+            ticks += 1;
+            continue;
+        }
+        guard recvd > 0 && recvd <= scratch.len && in_buf.try_append(scratch[..recvd]) else { break; }
+        ticks = 0;
+
+        if server::is_partial_h2_client_preface(in_buf[..]) {
+            continue;
+        }
+        if force_h2 || server::is_h2_client_preface(in_buf[..]) {
+            guard server::is_h2_client_preface(in_buf[..]) else { break; }
+            serve_h2_mux_transport_stage(server, d, stage, trans, peer_ip, in_buf[..]);
+            return;
+        }
+        var hdr_scan_cursor: i64 = 0;
+        guard server::has_ready_http1_request(in_buf[..], hdr_scan_cursor) else { continue; }
+        serve_web_http1_transport_stage(server, d, stage, trans, peer_ip, in_buf[..]);
+        return;
+    }
 }
 
 fn serve_h2_connection<
@@ -421,62 +1728,10 @@ fn serve_h2_connection<
     conn_fd:     i64,
     initial_buf: const u8[:],
 ) {
-    let empty_settings: wire::WireSetting[0] = [];
-    var srv_set_wire: u8[..16] = [];
-    let _ = wire::encode_settings_frame(empty_settings[..], srv_set_wire);
-    let _ = net::tcp_send(conn_fd, srv_set_wire[..]);
-
     var peer_ip: u8[..64] = [];
     net::tcp_get_peer_ip(conn_fd, peer_ip);
-
-    var hpack_dec = http2::new_dynamic_table(4096);
-    var hpack_enc = http2::new_dynamic_table(4096);
-    var pending = http::new_request("POST", "");
-    var pending_stream_id: u32 = 0;
-
-    var in_buf:   u8[..65536] = [];
-    var out_wire: u8[>..]     = [];
-    var chunk:    u8[..4096]  = [];
-
-    if initial_buf.len > 24 {
-        guard in_buf.try_append(initial_buf[24..]) else { return; }
-    }
-
-    var is_running = true;
-    var idle_ticks: i64 = 0;
-    while is_running {
-        is_running = drain_h2_frames(
-            conn_fd,
-            server,
-            d,
-            peer_ip[..],
-            hpack_dec,
-            hpack_enc,
-            pending,
-            pending_stream_id,
-            in_buf,
-            out_wire,
-            HandlerFn,
-        );
-        if !is_running {
-            break;
-        }
-
-        chunk.clear();
-        let recvd = net::tcp_recv(conn_fd, chunk, 4096, 50);
-        if recvd == -2 {
-            idle_ticks += 1;
-            if idle_ticks >= 200 {
-                break;
-            }
-            continue;
-        }
-        idle_ticks = 0;
-        let rem_cap = in_buf.cap - in_buf.len;
-        guard (recvd as i64) <= rem_cap && server::try_append_recv_chunk(recvd, chunk, in_buf) else {
-            break;
-        }
-    }
+    var trans: net::Transport = net::Transport.Tcp { fd: conn_fd };
+    serve_h2_mux_transport_fn(server, d, trans, peer_ip[..], initial_buf, HandlerFn);
 }
 
 fn serve_web_http1<
@@ -487,22 +1742,10 @@ fn serve_web_http1<
     conn_fd: i64,
     req_raw: const u8[:],
 ) {
-    var out_wire: u8[>..] = [];
-    var req = http::new_request("GET", "");
-    let ok_parse, _ = server::parse_http1_wire_request(req_raw, req);
-    guard ok_parse else {
-        server::serialize_bad_request_error(server.server_name[..], out_wire);
-        let _ = net::tcp_send(conn_fd, out_wire[..]);
-        return;
-    }
-
     var peer_ip: u8[..64] = [];
     net::tcp_get_peer_ip(conn_fd, peer_ip);
-
-    var res = http::Response { .. };
-    execute_server_unary(server, d, peer_ip[..], req, res, HandlerFn);
-
-    let _ = server::send_http1_response(conn_fd, res, server.server_name[..], out_wire);
+    var trans: net::Transport = net::Transport.Tcp { fd: conn_fd };
+    serve_web_http1_transport(server, d, trans, peer_ip[..], req_raw, HandlerFn);
 }
 
 fn try_dispatch_connection_turn<
@@ -546,25 +1789,8 @@ fn serve_connection<
     d:       const grpc::ServerDispatcher&,
     conn_fd: i64,
 ) {
-    var in_buf:     u8[..65536] = [];
-    var chunk:      u8[..4096]  = [];
-    var wait_ticks: i64         = 0;
-
-    while wait_ticks < 20 {
-        chunk.clear();
-        let recvd = net::tcp_recv(conn_fd, chunk, 4096, 100);
-        if recvd == -2 {
-            wait_ticks += 1;
-            continue;
-        }
-        let rem_cap = in_buf.cap - in_buf.len;
-        guard (recvd as i64) <= rem_cap && server::try_append_recv_chunk(recvd, chunk, in_buf) else {
-            break;
-        }
-        wait_ticks = 0;
-
-        if try_dispatch_connection_turn(server, d, conn_fd, in_buf[..], HandlerFn) {
-            return;
-        }
-    }
+    var peer_ip: u8[..64] = [];
+    net::tcp_get_peer_ip(conn_fd, peer_ip);
+    var trans: net::Transport = net::Transport.Tcp { fd: conn_fd };
+    serve_transport_fn(server, d, trans, peer_ip[..], false, HandlerFn);
 }

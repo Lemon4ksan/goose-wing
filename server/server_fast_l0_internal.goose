@@ -519,6 +519,7 @@ fn process_pipelined_stream_turn<Stage, B>(
     conn_wants_close: bool&,
     stage:            Stage&,
     tls_sni:          const u8[:] = "",
+    already_sent_100: bool        = false,
 ) -> StreamTurnResult, i64 {
     guard wire_buf_pipeline_can_continue(wire_out, total_handled) && wire_buf_avail(wire_out) >= 256 else {
         return StreamTurnResult.Stop, 0;
@@ -554,7 +555,7 @@ fn process_pipelined_stream_turn<Stage, B>(
     }
 
     let wants_close, ok_ser = dispatch_pipelined_request(
-        server, client_ip, req, res, now_ns, wire_out, stage, tls_sni,
+        server, client_ip, req, res, now_ns, wire_out, stage, tls_sni, already_sent_100,
     );
     guard ok_ser else {
         total_consumed = core::add_sat_i64(total_consumed, consumed);
@@ -590,6 +591,7 @@ fn drain_pipelined_stream_turns<Stage, B>(
     conn_wants_close: bool&,
     stage:            Stage&,
     tls_sni:          const u8[:] = "",
+    already_sent_100: bool        = false,
 ) -> bool {
     var rem = stream_in;
     for _ in stream_in.len {
@@ -605,6 +607,7 @@ fn drain_pipelined_stream_turns<Stage, B>(
         let turn_res, step_consumed = process_pipelined_stream_turn(
             server, client_ip, rem, now_ns, req, res,
             wire_out, wire_in_len, total_handled, total_consumed, conn_wants_close, stage, tls_sni,
+            already_sent_100 && total_handled == 0,
         );
         match turn_res {
             Continue => {
@@ -630,11 +633,12 @@ fn drain_pipelined_stream_turns<Stage, B>(
 fn try_prepare_single_pipeline_turn<B>(
     server:         const server::HttpServer&,
     stream_in:      const u8[:],
+    req:            http::Request&,
     wire_out:       const B&,
     total_consumed: i64&,
     out_has_req:    bool&,
 ) -> bool {
-    guard is_turn_scratch_ready(server) && wire_buf_avail(wire_out) >= 256 else {
+    guard wire_buf_avail(wire_out) >= 256 else {
         return false;
     }
 
@@ -646,7 +650,7 @@ fn try_prepare_single_pipeline_turn<B>(
         return true;
     }
 
-    guard try_prepare_fixed_turn_req(server, stream, true) else { return false; }
+    guard try_prepare_fixed_turn_req(server, stream, req, true) else { return false; }
     total_consumed = core::add_sat_i64(probe_consumed, stream.len);
     out_has_req = true;
     return true;
@@ -671,6 +675,8 @@ fn finish_single_pipeline_turn<Stage, B>(
     wire_in_len:      i64,
     saved_consumed:   i64,
     now_ns:           u64,
+    req:              http::Request&,
+    res:              http::Response&,
     wire_out:         B&,
     total_handled:    i64&,
     total_consumed:   i64&,
@@ -678,9 +684,8 @@ fn finish_single_pipeline_turn<Stage, B>(
     stage:            Stage&,
     tls_sni:          const u8[:] = "",
 ) -> bool {
-    acquire_turn_scratch(server);
-    defer release_turn_scratch(server);
-    let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, g_turn_req, wire_out);
+    reset_server_response_fast(res);
+    let sni_mismatch, sni_ok = try_reject_sni_host_mismatch(server, tls_sni, req, wire_out);
     if sni_mismatch {
         guard sni_ok else {
             return abort_single_turn_overflow(server, wire_out, total_handled, conn_wants_close);
@@ -689,7 +694,7 @@ fn finish_single_pipeline_turn<Stage, B>(
         total_handled = core::add_sat_i64(total_handled, 1);
         return true;
     }
-    let is_tr, ok_tr = try_reject_disallowed_trace(server, g_turn_req.method[..], wire_out);
+    let is_tr, ok_tr = try_reject_disallowed_trace(server, req.method[..], wire_out);
     if is_tr {
         guard ok_tr else {
             return abort_single_turn_overflow(server, wire_out, total_handled, conn_wants_close);
@@ -699,7 +704,7 @@ fn finish_single_pipeline_turn<Stage, B>(
         return true;
     }
     let ws_att = try_handle_pipelined_websocket_with_stage(
-        server, g_turn_req, now_ns, g_turn_res, wire_out, stage,
+        server, req, now_ns, res, wire_out, stage,
     );
     if ws_att != WsUpgradeAttempt.None {
         if ws_att == WsUpgradeAttempt.Overflow {
@@ -711,16 +716,23 @@ fn finish_single_pipeline_turn<Stage, B>(
     }
 
     var future = server_internal::new_inline_handler_future(0);
-    let _ = server::execute_server_pipeline_with_stage(
-        server.pipeline, server.timer, local_ip, g_turn_req, now_ns, g_turn_res, future, stage,
+    var sctx = server::ServerStageCtx { now_ns: now_ns, .. };
+    let _ = server::execute_server_pipeline_async(
+        server.pipeline, server.timer, local_ip, req, now_ns, res, future, sctx, stage,
     );
-    if server.allow_shutdown_route && g_turn_req.url[..] == "/shutdown" && g_turn_res.status_code == rfc::STATUS_OK {
+    if server.allow_shutdown_route && req.url[..] == "/shutdown" && res.status_code == rfc::STATUS_OK {
         server.is_running = false;
     }
 
-    let wants_close = check_and_apply_connection_close(g_turn_req, g_turn_res);
+    let wants_close = check_and_apply_connection_close(req, res);
+    apply_shutdown_connection_close(server, res);
+    guard try_emit_100_continue_prefix(sctx, res, false, wire_out) else {
+        total_consumed = saved_consumed;
+        conn_wants_close = true;
+        return total_handled > 0;
+    }
     let ok_ser = try_serialize_http1_response(
-        g_turn_res,
+        res,
         server.server_name[..],
         wire_out,
         nanos_to_http_date_sec(now_ns),
@@ -732,9 +744,9 @@ fn finish_single_pipeline_turn<Stage, B>(
     total_handled = core::add_sat_i64(total_handled, 1);
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
 
-    if wants_close || g_turn_req.method[..] == "CONNECT" {
+    if wants_close || !server.is_running || req.method[..] == "CONNECT" {
         conn_wants_close = true;
-        if g_turn_req.method[..] == "CONNECT" { total_consumed = wire_in_len; }
+        if req.method[..] == "CONNECT" { total_consumed = wire_in_len; }
     }
     return true;
 }

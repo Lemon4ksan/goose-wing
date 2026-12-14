@@ -187,6 +187,7 @@ enum RouteMatchResult {
     },
     NotFound,
     MethodNotAllowed { allow_header: u8[..64] },
+    OptionsStar { allow_header: u8[..64] },
 }
 
 fn is_match_found(res: const RouteMatchResult&) -> bool {
@@ -232,6 +233,89 @@ fn match_path<B>(
     return match_path_resolved(tree, eff_path, params);
 }
 
+inline fn collect_raw_non_dot_segments(
+    clean_raw: const u8[:],
+    seg_offs:  u16[..64]&,
+    seg_lens:  u16[..64]&,
+) -> bool {
+    var cur: i64 = 0;
+    while cur < clean_raw.len {
+        while cur < clean_raw.len && clean_raw[cur] == '/' { cur += 1; }
+        guard cur < clean_raw.len else { break; }
+        let seg_start = cur;
+        while cur < clean_raw.len && clean_raw[cur] != '/' { cur += 1; }
+        let seg = clean_raw[seg_start..cur];
+        if seg == "." || seg.eq_ascii_fold("%2e") { continue; }
+        if server_internal::is_dot_dot_segment(seg) {
+            if seg_offs.len > 0 {
+                let _ = seg_offs.pop();
+                let _ = seg_lens.pop();
+            }
+            continue;
+        }
+        guard seg_offs.try_push(seg_start as u16) && seg_lens.try_push(seg.len as u16) else { return false; }
+    }
+    return seg_offs.len > 0;
+}
+
+inline fn collect_canon_seg_bounds(
+    canon_path: const u8[:],
+    c_starts:   u16[..64]&,
+    c_ends:     u16[..64]&,
+) -> bool {
+    var c_pos: i64 = 0;
+    while c_pos < canon_path.len {
+        while c_pos < canon_path.len && canon_path[c_pos] == '/' { c_pos += 1; }
+        guard c_pos < canon_path.len else { break; }
+        let cs = c_pos;
+        while c_pos < canon_path.len && canon_path[c_pos] != '/' { c_pos += 1; }
+        guard c_starts.try_push(cs as u16) && c_ends.try_push(c_pos as u16) else { return false; }
+    }
+    return true;
+}
+
+fn remap_canon_param_spans(
+    canon_path: const u8[:],
+    raw_path:   const u8[:],
+    params:     http::ZeroAllocParams&,
+) {
+    guard params.len > 0 && canon_path.len > 0 && canon_path != raw_path else { return; }
+    let clean_raw = server_internal::strip_query_and_fragment(raw_path);
+    if canon_path.len <= clean_raw.len && clean_raw[..canon_path.len] == canon_path {
+        return;
+    }
+    var seg_raw_offs: u16[..64] = [];
+    var seg_raw_lens: u16[..64] = [];
+    var c_starts:     u16[..64] = [];
+    var c_ends:       u16[..64] = [];
+    guard collect_raw_non_dot_segments(clean_raw, seg_raw_offs, seg_raw_lens) &&
+        collect_canon_seg_bounds(canon_path, c_starts, c_ends) &&
+        c_starts.len == seg_raw_offs.len else {
+        params.clear();
+        return;
+    }
+    for idx in min(params.len, params.spans.len) {
+        let sp .= params.spans[idx];
+        let s = sp.val_start as i64;
+        let e = sp.val_end as i64;
+        var mapped_s: i64 = -1;
+        var mapped_e: i64 = -1;
+        for si in c_starts.len {
+            let cs = c_starts[si] as i64;
+            let ce = c_ends[si] as i64;
+            let rs = seg_raw_offs[si] as i64;
+            if mapped_s < 0 && s >= cs && s <= ce { mapped_s = rs + (s - cs); }
+            if e >= cs && e <= ce { mapped_e = rs + (e - cs); }
+        }
+        guard mapped_s >= 0 && mapped_e >= mapped_s && mapped_e <= raw_path.len else {
+            params.clear();
+            return;
+        }
+        sp.val_start = mapped_s as u16;
+        sp.val_end = mapped_e as u16;
+    }
+}
+
 // Matches path against the RadixTree without copying already-canonical paths.
 //
 // Example:
@@ -246,7 +330,7 @@ fn match_path(
     guard ok_path else { return RouteMatchResult.NotFound; }
     let res = match_path_resolved(tree, eff_path, params);
     if canon_path.len > 0 && canon_path[..] != path {
-        params.clear();
+        remap_canon_param_spans(canon_path[..], path, params);
     }
     return res;
 }
@@ -399,6 +483,13 @@ fn match_route<B>(
     guard router.trees.len > 0 else { return RouteMatchResult.NotFound; }
     let clean_path = server_internal::strip_query_and_fragment(path);
     let target_tree_idx = server_internal::find_router_method_tree_index(router, method);
+    if method == "OPTIONS" && clean_path == "*" {
+        var allow_buf: u8[..64] = [];
+        if !server_internal::build_allow_header(router, target_tree_idx, method, "*", allow_buf) {
+            let _ = allow_buf.try_set("OPTIONS");
+        }
+        return RouteMatchResult.OptionsStar { allow_header: allow_buf };
+    }
 
     if target_tree_idx >= 0 && clean_path != "*" {
         let res = if target_tree_idx == 8 {
@@ -431,7 +522,7 @@ fn match_route(
     var canon_path: u8[..2048] = [];
     let res = match_route(router, method, path, params, canon_path);
     if canon_path.len > 0 && canon_path[..] != path {
-        params.clear();
+        remap_canon_param_spans(canon_path[..], path, params);
     }
     return res;
 }

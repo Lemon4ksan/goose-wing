@@ -49,45 +49,48 @@ struct ServerCompressAndEtagMemo {
 }
 
 struct ServerPipelineConfig {
-    limiter:                   security::ShardedGcraLimiter      = security::ShardedGcraLimiter { .. },
-    tier_limiters:             security::ShardedGcraLimiter[..4] = [],
-    csrf_guard:                security::CrossOriginGuard        = security::CrossOriginGuard { .. },
-    cors_policy:               security::CorsPolicy              = security::CorsPolicy { .. },
-    router:                    RadixRouter                       = RadixRouter { .. },
-    private_jar:               security::PrivateJar              = security::PrivateJar { .. },
-    edge_filter:               EdgeFilter                        = EdgeFilter { .. },
-    route_cache:               HttpRouteCache                    = HttpRouteCache { .. },
-    jwks:                      auth::Jwks                        = auth::Jwks { .. },
-    jwt_options:               auth::JwtValidationOptions        = auth::JwtValidationOptions { .. },
-    security_txt:              http::SecurityTxt                 = http::SecurityTxt { .. },
-    dpop_replay_cache:         auth::DPoPReplayCache             = auth::DPoPReplayCache { .. },
-    dpop_public_key:           u8[..64]                          = [],
-    sig_key_id:                u8[..64]                          = [],
-    sig_public_key:            u8[..64]                          = [],
-    verify_request_digest:     bool                              = false,
-    emit_problem_details:      bool                              = false,
-    wire_pipeline:             wire::WirePipeline                = wire::default_server_pipeline(),
-    header_pool:               server_internal::HeaderMapPool    = server_internal::HeaderMapPool { .. },
-    ext_pool:                  server_internal::ExtensionsPool   = server_internal::ExtensionsPool { .. },
-    slab_pool:                 server_internal::SpillSlabPool    = server_internal::SpillSlabPool { .. },
-    memo:                      ServerCompressAndEtagMemo         = ServerCompressAndEtagMemo { .. },
-    target_host:               u8[..256]                         = [],
-    deadline_ns:               u64                               = 30000000000, // 30s
-    gzip_level:                i32                               = 1,
-    enable_rate_limiter:       bool                              = true,
-    enable_csrf_guard:         bool                              = true,
-    enable_cors:               bool                              = true,
-    enable_slowloris_timer:    bool                              = true,
-    tls_enabled:               bool                              = true,
-    trust_proxy_headers:       bool                              = false,
-    trusted_proxy_cidrs:       u8[..64][..8]                     = [],
-    server_pso_capabilities:   u64                               = 0xFFFFFFFFFFFFFFFF,
-    hdr_scan_cursor:           i64                               = 0,
-    last_valid_host:           u8[..128]                         = [],
-    has_valid_host:            bool                              = false,
-    max_header_bytes:          i64                               = 16384,
-    max_body_bytes:            i64                               = 10485760,
-    max_h2_concurrent_streams: u32                               = 100,
+    limiter:                       security::ShardedGcraLimiter      = security::ShardedGcraLimiter { .. },
+    tier_limiters:                 security::ShardedGcraLimiter[..4] = [],
+    csrf_guard:                    security::CrossOriginGuard        = security::CrossOriginGuard { .. },
+    cors_policy:                   security::CorsPolicy              = security::CorsPolicy { .. },
+    router:                        RadixRouter                       = RadixRouter { .. },
+    private_jar:                   security::PrivateJar              = security::PrivateJar { .. },
+    edge_filter:                   EdgeFilter                        = EdgeFilter { .. },
+    route_cache:                   HttpRouteCache                    = HttpRouteCache { .. },
+    jwks:                          auth::Jwks                        = auth::Jwks { .. },
+    jwt_options:                   auth::JwtValidationOptions        = auth::JwtValidationOptions { .. },
+    security_txt:                  http::SecurityTxt                 = http::SecurityTxt { .. },
+    dpop_replay_cache:             auth::DPoPReplayCache             = auth::DPoPReplayCache { .. },
+    dpop_public_key:               u8[..64]                          = [],
+    sig_key_id:                    u8[..64]                          = [],
+    sig_public_key:                u8[..64]                          = [],
+    verify_request_digest:         bool                              = false,
+    emit_problem_details:          bool                              = false,
+    wire_pipeline:                 wire::WirePipeline                = wire::default_server_pipeline(),
+    header_pool:                   server_internal::HeaderMapPool    = server_internal::HeaderMapPool { .. },
+    ext_pool:                      server_internal::ExtensionsPool   = server_internal::ExtensionsPool { .. },
+    slab_pool:                     server_internal::SpillSlabPool    = server_internal::SpillSlabPool { .. },
+    memo:                          ServerCompressAndEtagMemo         = ServerCompressAndEtagMemo { .. },
+    target_host:                   u8[..256]                         = [],
+    deadline_ns:                   u64                               = 30000000000, // 30s
+    gzip_level:                    i32                               = 1,
+    enable_rate_limiter:           bool                              = true,
+    enable_csrf_guard:             bool                              = true,
+    enable_cors:                   bool                              = true,
+    enable_slowloris_timer:        bool                              = true,
+    tls_enabled:                   bool                              = true,
+    trust_proxy_headers:           bool                              = false,
+    trusted_proxy_cidrs:           u8[..64][..8]                     = [],
+    server_pso_capabilities:       u64                               = 0xFFFFFFFFFFFFFFFF,
+    hdr_scan_cursor:               i64                               = 0,
+    last_valid_host:               u8[..128]                         = [],
+    has_valid_host:                bool                              = false,
+    max_header_bytes:              i64                               = 16384,
+    max_body_bytes:                i64                               = 10485760,
+    max_h2_concurrent_streams:     u32                               = 100,
+    reactor_leftover_leased_bytes: i64                               = 0,
+    reactor_leftover_leased_slots: i64                               = 0,
+    reactor_leftover_pool_hwm:     i64                               = 0,
 }
 
 // Initializes an existing `ServerPipelineConfig` in place without allocating a stack temporary.
@@ -154,19 +157,20 @@ enum PipelineOutcome {
 
 // Per-request server stage execution context passed to custom `<UserStage>` hooks.
 struct ServerStageCtx {
-    ext_slot_idx:    i32             = -1,
-    handler_id:      i32             = -1,
-    entries_mask:    u32             = 0,
-    pso_mask:        u64             = 0,
-    ingress_mask:    u64             = wire::STAGE_SRV_IN_DEFAULT_MASK,
-    egress_mask:     u64             = wire::STAGE_SRV_OUT_DEFAULT_MASK,
-    now_ns:          u64             = 0,
-    outcome:         PipelineOutcome = PipelineOutcome.Handled,
-    hdr_scan_cursor: i64             = 0,
-    last_valid_host: u8[..128]       = [],
-    has_valid_host:  bool            = false,
-    wake_token:      core::WakeToken = core::WakeToken { .. },
-    is_pending:      bool            = false,
+    ext_slot_idx:      i32             = -1,
+    handler_id:        i32             = -1,
+    entries_mask:      u32             = 0,
+    pso_mask:          u64             = 0,
+    ingress_mask:      u64             = wire::STAGE_SRV_IN_DEFAULT_MASK,
+    egress_mask:       u64             = wire::STAGE_SRV_OUT_DEFAULT_MASK,
+    now_ns:            u64             = 0,
+    outcome:           PipelineOutcome = PipelineOutcome.Handled,
+    hdr_scan_cursor:   i64             = 0,
+    last_valid_host:   u8[..128]       = [],
+    has_valid_host:    bool            = false,
+    wake_token:        core::WakeToken = core::WakeToken { .. },
+    is_pending:        bool            = false,
+    emit_100_continue: bool            = false,
 }
 
 // Marks an in-flight route handler as parked until the caller's `sctx.wake_token` fires.
@@ -361,6 +365,22 @@ inline fn on_server_stage<Inner>(
     return v;
 }
 
+fn has_expect_100_continue(req: const http::Request&) -> bool {
+    guard !req.is_http10 else { return false; }
+    if req.presence_mask != 0 && (req.presence_mask & http::HDR_PRESENCE_EXPECT) == 0 {
+        return false;
+    }
+    var seen_100 = false;
+    for &e in req.headers.entries {
+        if http::entry_name(req.headers, e).eq_ascii_fold(rfc::HEADER_EXPECT) {
+            let exp_val = http::entry_value(req.headers, e).trim_lws();
+            guard exp_val.eq_ascii_fold(rfc::EXPECT_100_CONTINUE) else { return false; }
+            seen_100 = true;
+        }
+    }
+    return seen_100;
+}
+
 // Validates Expect header compliance per RFC 9110 Section 10.1.1.
 // Returns true if valid or absent; false if unsupported expectation requested.
 fn validate_pipeline_expect_header(req: const http::Request&) -> bool {
@@ -369,7 +389,7 @@ fn validate_pipeline_expect_header(req: const http::Request&) -> bool {
     }
     for &e in req.headers.entries {
         if http::entry_name(req.headers, e).eq_ascii_fold(rfc::HEADER_EXPECT) {
-            let exp_val = http::entry_value(req.headers, e);
+            let exp_val = http::entry_value(req.headers, e).trim_lws();
             if !exp_val.eq_ascii_fold(rfc::EXPECT_100_CONTINUE) {
                 return false;
             }

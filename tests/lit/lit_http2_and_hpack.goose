@@ -1051,6 +1051,7 @@ fn test_dynamic_promotion_and_reassembly() {
 fn test_maximum_capacity_overflow() {
     var sess = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
     var pipeline = server::new_server_pipeline_config("127.0.0.1", security::new_gcra_quota(1000, wing::secs(1), 100));
+    pipeline.max_body_bytes = 65536;
     var timer = server_internal::new_connection_timer(30000000000, 1000000000);
     server::add_route(pipeline.router, "POST", "/overflow", 3);
 

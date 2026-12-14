@@ -30,6 +30,8 @@ import .h1_codec;
 import .h1_codec_internal;
 import .internal;
 import .cork;
+import quic.server_endpoint;
+import http3.server_session;
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -83,7 +85,8 @@ fn reactor_listen_accelerated(server: const HttpServer&, backlog: i32 = 0) -> i6
     return fd;
 }
 
-fn alloc_reactor_h2_session(
+fn alloc_worker_h2_session(
+    state:       server_internal::ReactorState&,
     pipeline:    ServerPipelineConfig&,
     server_name: const u8[:],
     now_ms:      u64,
@@ -95,9 +98,9 @@ fn alloc_reactor_h2_session(
         } else if pipeline.max_h2_concurrent_streams > 0 {
             pipeline.max_h2_concurrent_streams
         } else {
-            16
+            100
         },
-        16,
+        128,
     );
     let eff_hdr_list = if pipeline.max_header_bytes > 0 {
         min(pipeline.max_header_bytes, 0x7FFFFFFF) as u32
@@ -105,14 +108,14 @@ fn alloc_reactor_h2_session(
         16384
     };
     for i in REACTOR_MAX_H2_SESSIONS {
-        guard !g_default_reactor.h2_in_use[i] else { continue; }
-        for _ in g_default_reactor.h2_sessions.len..(i + 1) {
-            g_default_reactor.h2_sessions.push(server_internal::H2ServerSession { .. });
+        guard !state.h2_in_use[i] else { continue; }
+        for _ in state.h2_sessions.len..(i + 1) {
+            state.h2_sessions.push(server_internal::H2ServerSession { .. });
         }
-        guard i < g_default_reactor.h2_sessions.len else { return -1; }
-        let sess .= g_default_reactor.h2_sessions[i];
+        guard i < state.h2_sessions.len else { return -1; }
+        let sess .= state.h2_sessions[i];
         server_internal::cleanup_h2_server_session(sess, pipeline);
-        g_default_reactor.h2_in_use[i] = true;
+        state.h2_in_use[i] = true;
         server_internal::reset_h2_server_session_inplace(sess, server_name, now_ms);
         sess.conn.max_concurrent_streams = eff_streams;
         sess.conn.max_header_list_size = eff_hdr_list;
@@ -121,14 +124,70 @@ fn alloc_reactor_h2_session(
     return -1;
 }
 
-fn free_reactor_h2_session(h2_idx: i16, pipeline: ServerPipelineConfig&) {
+fn free_worker_h2_session(
+    state:    server_internal::ReactorState&,
+    h2_idx:   i16,
+    pipeline: ServerPipelineConfig&,
+) {
     let idx = h2_idx as i64;
-    guard idx >= 0 && idx < g_default_reactor.h2_sessions.len &&
-        idx < REACTOR_MAX_H2_SESSIONS && g_default_reactor.h2_in_use[idx] else {
+    guard idx >= 0 && idx < state.h2_sessions.len &&
+        idx < REACTOR_MAX_H2_SESSIONS && state.h2_in_use[idx] else {
         return;
     }
-    server_internal::cleanup_h2_server_session(g_default_reactor.h2_sessions[idx], pipeline);
-    g_default_reactor.h2_in_use[idx] = false;
+    server_internal::cleanup_h2_server_session(state.h2_sessions[idx], pipeline);
+    state.h2_in_use[idx] = false;
+}
+
+fn ensure_worker_h2_session(
+    state:       server_internal::ReactorState&,
+    table:       SoAConnTable&,
+    slot:        i64,
+    pipeline:    ServerPipelineConfig&,
+    server_name: const u8[:],
+    now_ms:      u64,
+    max_streams: u32 = 0,
+) -> i64 {
+    guard slot >= 0 && slot < table.fds.len
+        && slot < table.h2_slot_map.len && slot < table.is_h2.len else { return -1; }
+    var h2_idx = table.h2_slot_map[slot];
+    if !table.is_h2[slot] || h2_idx < 0 || h2_idx >= REACTOR_MAX_H2_SESSIONS {
+        h2_idx = alloc_worker_h2_session(state, pipeline, server_name, now_ms, max_streams);
+        guard h2_idx >= 0 && slot < table.h2_slot_map.len && slot < table.is_h2.len else {
+            return -1;
+        }
+        table.h2_slot_map[slot] = h2_idx;
+        table.is_h2[slot] = true;
+    }
+    return h2_idx;
+}
+
+fn release_worker_h2_session(
+    state:    server_internal::ReactorState&,
+    table:    SoAConnTable&,
+    slot:     i64,
+    pipeline: ServerPipelineConfig&,
+) {
+    guard slot >= 0 && slot < table.fds.len
+        && slot < table.h2_slot_map.len && slot < table.is_h2.len else { return; }
+    let h2_idx = table.h2_slot_map[slot];
+    if h2_idx >= 0 {
+        table.h2_slot_map[slot] = -1;
+        table.is_h2[slot] = false;
+        free_worker_h2_session(state, h2_idx, pipeline);
+    }
+}
+
+fn alloc_reactor_h2_session(
+    pipeline:    ServerPipelineConfig&,
+    server_name: const u8[:],
+    now_ms:      u64,
+    max_streams: u32 = 0,
+) -> i16 {
+    return alloc_worker_h2_session(g_default_reactor, pipeline, server_name, now_ms, max_streams);
+}
+
+fn free_reactor_h2_session(h2_idx: i16, pipeline: ServerPipelineConfig&) {
+    free_worker_h2_session(g_default_reactor, h2_idx, pipeline);
 }
 
 // Encapsulated UFCS method on SoAConnTable: acquires or returns the persistent H2ServerSession index for `slot`.
@@ -139,30 +198,12 @@ fn ensure_h2_session(
     server_name: const u8[:],
     now_ms:      u64,
 ) -> i64 {
-    guard slot >= 0 && slot < table.fds.len
-        && slot < table.h2_slot_map.len && slot < table.is_h2.len else { return -1; }
-    var h2_idx = table.h2_slot_map[slot];
-    if !table.is_h2[slot] || h2_idx < 0 || h2_idx >= REACTOR_MAX_H2_SESSIONS {
-        h2_idx = alloc_reactor_h2_session(pipeline, server_name, now_ms);
-        guard h2_idx >= 0 && slot < table.h2_slot_map.len && slot < table.is_h2.len else {
-            return -1;
-        }
-        table.h2_slot_map[slot] = h2_idx;
-        table.is_h2[slot] = true;
-    }
-    return h2_idx;
+    return ensure_worker_h2_session(g_default_reactor, table, slot, pipeline, server_name, now_ms);
 }
 
 // Encapsulated UFCS method on SoAConnTable: detaches and cleans up any H2ServerSession bound to `slot`.
 fn release_h2_session(table: SoAConnTable&, slot: i64, pipeline: ServerPipelineConfig&) {
-    guard slot >= 0 && slot < table.fds.len
-        && slot < table.h2_slot_map.len && slot < table.is_h2.len else { return; }
-    let h2_idx = table.h2_slot_map[slot];
-    if h2_idx >= 0 {
-        table.h2_slot_map[slot] = -1;
-        table.is_h2[slot] = false;
-        free_reactor_h2_session(h2_idx, pipeline);
-    }
+    release_worker_h2_session(g_default_reactor, table, slot, pipeline);
 }
 
 // Encapsulated UFCS method on SoAConnTable: construct a polymorphic net::Transport for `slot`.
@@ -184,9 +225,13 @@ fn slot_transport(table: const SoAConnTable&, slot: i64) -> net::Transport {
     return net::Transport.Tcp { fd: fd };
 }
 
-inline fn resolve_accel_wait_ms(n_ready: i32, wait_ms: i32) -> i32 {
+inline fn resolve_accel_wait_ms(
+    accel:   const net::ReactorAccelRuntime&,
+    n_ready: i32,
+    wait_ms: i32,
+) -> i32 {
     guard n_ready <= 0 else { return 0; }
-    if g_reactor_accel.epfd_registered_count > 0 && !g_reactor_accel.uring_epoll_armed {
+    if accel.epfd_registered_count > 0 && !accel.uring_epoll_armed {
         return min(wait_ms, 1);
     }
     return wait_ms;
@@ -205,6 +250,7 @@ struct ReactorTurnState {
 }
 
 inline fn step_reactor_turn<Stage>(
+    wk:            server_internal::ReactorWorkerContext&,
     server:        HttpServer&,
     epfd:          i64,
     listener_fd:   i64,
@@ -218,29 +264,29 @@ inline fn step_reactor_turn<Stage>(
     stage:         Stage&,
 ) {
     let wait_ms: i32 = if is_tls { 10 } else { 200 };
-    let n_ready = net::reactor_wait_readiness_events(g_reactor_accel, ready_udata[..], wait_ms);
+    let n_ready = net::reactor_wait_readiness_events(wk.accel, ready_udata[..], wait_ms);
     st.turn_counter = (st.turn_counter + 1) & 511;
     let poll_hint: i32 = if n_ready > 0 || st.prev_had_work { 1 } else { 0 };
     server_internal::reactor_poll_sweep(
-        epfd, table, leftover_pool, slot_pool, server.pipeline, st.timer_wheel, poll_hint, st.turn_counter,
-        st.last_sweep_sec, st.total_served, st.cached_now_ns, st.cached_now_sec, server.pipeline.enable_slowloris_timer,
+        wk, server, epfd, table, leftover_pool, slot_pool, server.pipeline, st.timer_wheel, poll_hint,
+        st.turn_counter, st.last_sweep_sec, st.total_served, st.cached_now_ns, st.cached_now_sec,
+        server.pipeline.enable_slowloris_timer,
     );
     if n_ready > 0 {
         let n_cap = min(n_ready as i64, ready_udata.len);
         server_internal::reactor_dispatch_events(
-            server, epfd, listener_fd, table, leftover_pool, slot_pool, st.timer_wheel, tls_config, is_tls,
-            ready_udata[..n_cap], st.cached_now_ns, g_reactor_chunk, server_internal::g_reactor_wire_cork,
-            st.total_served, stage,
+            wk, server, epfd, listener_fd, table, leftover_pool, slot_pool, st.timer_wheel, tls_config, is_tls,
+            ready_udata[..n_cap], st.cached_now_ns, wk.chunk, wk.wire_cork, st.total_served, stage,
         );
     }
-    let accel_wait_ms = resolve_accel_wait_ms(n_ready, wait_ms);
+    let accel_wait_ms = resolve_accel_wait_ms(wk.accel, n_ready, wait_ms);
     let n_rio = server_internal::reactor_step_rio_completions(
-        server, st.draining, tls_config, is_tls, table, leftover_pool, slot_pool, st.timer_wheel, accel_wait_ms,
-        st.cached_now_ns, g_reactor_chunk, server_internal::g_reactor_wire_cork, st.total_served, stage,
+        wk, server, st.draining, tls_config, is_tls, table, leftover_pool, slot_pool, st.timer_wheel, accel_wait_ms,
+        st.cached_now_ns, wk.chunk, wk.wire_cork, st.total_served, stage,
     );
     let n_uring = server_internal::reactor_step_uring_completions(
-        server, listener_fd, st.draining, tls_config, is_tls, accel_wait_ms, table, leftover_pool, slot_pool,
-        st.timer_wheel, st.cached_now_ns, g_reactor_chunk, server_internal::g_reactor_wire_cork, st.total_served, stage,
+        wk, server, listener_fd, st.draining, tls_config, is_tls, accel_wait_ms, table, leftover_pool, slot_pool,
+        st.timer_wheel, st.cached_now_ns, wk.chunk, wk.wire_cork, st.total_served, stage,
     );
     st.prev_had_work = n_ready > 0 || n_rio > 0 || n_uring > 0;
 }
@@ -253,8 +299,9 @@ fn serve_reactor_loop<Stage>(
     stage:           Stage&,
     max_connections: i64,
 ) -> i64 {
-    guard listener_fd > 0 && server_internal::reactor_prepare_loop(server, listener_fd) else { return 0; }
-    defer net::reactor_close_accel(g_reactor_accel);
+    var wk = server_internal::ReactorWorkerContext { .. };
+    guard listener_fd > 0 && server_internal::reactor_prepare_loop(wk, server, listener_fd) else { return 0; }
+    defer net::reactor_close_accel(wk.accel);
 
     let slot_cap = server_internal::resolve_reactor_slot_cap(server);
     var table = SoAConnTable { max_slots: slot_cap, .. };
@@ -267,18 +314,19 @@ fn serve_reactor_loop<Stage>(
     };
 
     while max_connections == 0 || st.total_served < max_connections {
-        let epfd = g_reactor_accel.epfd;
+        let epfd = wk.accel.epfd;
         if server_internal::reactor_step_drain_gate(
-            server, epfd, listener_fd, table, server_internal::g_reactor_wire_cork, st.draining, st.drain_deadline_ns,
+            wk, server, epfd, listener_fd, table, wk.wire_cork, st.draining, st.drain_deadline_ns,
         ) { break; }
         step_reactor_turn(
-            server, epfd, listener_fd, is_tls, table, leftover_pool, slot_pool, tls_config, ready_udata, st, stage,
+            wk, server, epfd, listener_fd, is_tls, table, leftover_pool, slot_pool, tls_config, ready_udata, st, stage,
         );
     }
-    let _ = net::reactor_flush_uring_sqes(g_reactor_accel);
+    let _ = net::reactor_flush_uring_sqes(wk.accel);
     server_internal::reactor_cleanup_all(
-        g_reactor_accel.epfd, table, leftover_pool, slot_pool, server.pipeline,
+        wk, wk.accel.epfd, table, leftover_pool, slot_pool, server.pipeline,
     );
+    server_internal::reactor_sync_leftover_telemetry(wk, server);
     return st.total_served;
 }
 
@@ -387,65 +435,110 @@ fn handle_h3_server_datagram<B>(
     );
 }
 
-// Executes an Unencrypted H3 over UDP (Datagram Direct) server loop (RFC 9114 framing + QPACK)
-// using batched `recvmmsg` / `sendmmsg` transitions up to 32 datagrams per syscall.
-fn serve_h3(server: HttpServer&, udp_fd: i64, max_datagrams: i64 = 1) -> i64 {
+inline fn h3_load_server_pem_pair(
+    server:   const HttpServer&,
+    cert_pem: const u8[:],
+    key_pem:  const u8[:],
+    cert_buf: u8[..16384]&,
+    key_buf:  u8[..16384]&,
+) {
+    if cert_pem.len > 0 && key_pem.len > 0 {
+        let _ = cert_buf.try_set(cert_pem[..min(cert_pem.len, cert_buf.cap)]);
+        let _ = key_buf.try_set(key_pem[..min(key_pem.len, key_buf.cap)]);
+    } else if server.tls_cert_pem_file.len > 0 && server.tls_key_pem_file.len > 0 {
+        let _ = server_internal::h3_read_pem_file_into(server.tls_cert_pem_file[..], cert_buf);
+        let _ = server_internal::h3_read_pem_file_into(server.tls_key_pem_file[..], key_buf);
+    }
+}
+
+inline fn h3_wait_udp_step(epfd: i64, has_poll: bool, poll_fds: i64[:], poll_udata: u64[:]) {
+    if has_poll {
+        let _ = net_internal::epoll_wait_direct(epfd, poll_fds, poll_udata, 10);
+    } else {
+        sleep_ms(2);
+    }
+}
+
+// Serves encrypted HTTP/3 over UDP (RFC 9000 + RFC 9001 + RFC 9114) using TLS 1.3 QUIC
+// (`quic::QuicServerEndpoint` + `http3::H3EdgeSession`) and explicit PEM credentials.
+fn serve_h3_with_certs(
+    server:       HttpServer&,
+    udp_fd:       i64,
+    cert_pem:     const u8[:],
+    key_pem:      const u8[:],
+    max_requests: i64 = 1,
+) -> i64 {
     guard udp_fd > 0 else { return 0; }
-    let h3_settings = rfc::H3Settings { .. };
-    var h3_conn = http3::new_server_connection(h3_settings);
-    h3_conn.qpack_table.capacity_bytes = 0;
-    var rx_queue = net::UdpBatchQueue { .. };
-    var tx_queue = net::UdpBatchQueue { .. };
-    var tx_wire:    u8[..1472] = [];
-    var served:     i64        = 0;
-    var idle_spins: u32        = 0;
+    var cert_buf: u8[..16384] = [];
+    var key_buf:  u8[..16384] = [];
+    h3_load_server_pem_pair(server, cert_pem, key_pem, cert_buf, key_buf);
+
+    let idle_ms = if server.idle_timeout_ms > 0 { server.idle_timeout_ms } else { 30000 };
+    var qep = quic::quic_server_open("\x02h3", 64, idle_ms);
+    defer quic::quic_server_close(qep);
+    var state = server_internal::H3EdgeServerState { .. };
+    defer server_internal::h3_cleanup_edge_state(state);
 
     let epfd = net::epoll_create();
     let has_poll = epfd >= 0 && net::epoll_add(epfd, udp_fd, net::EPOLL_READ, 1);
     defer if epfd >= 0 { net::epoll_close(epfd); };
-    var poll_fds:   i64[4] = [0; 4];
-    var poll_udata: u64[4] = [0; 4];
+    var poll_fds:   i64[4]   = [0; 4];
+    var poll_udata: u64[4]   = [0; 4];
+    var rx_buf:     u8[2048] = [0; 2048];
+    var rip:        u8[64]   = [0; 64];
+    var ripl:       i32      = 0;
+    var rp:         u16      = 0;
+    var served:     i64      = 0;
+    var idle_spins: u32      = 0;
+    init_run_state(server);
 
-    while !should_stop(server) && (max_datagrams == 0 || served < max_datagrams) {
-        let recvd, ok_rx = net::batch_recv_messages(rx_queue, udp_fd as i32);
-        if !ok_rx || recvd <= 0 {
-            guard max_datagrams == 0 || idle_spins < 25 else { break; }
-            idle_spins += 1;
-            if has_poll {
-                let _ = net_internal::epoll_wait_direct(epfd, poll_fds[..], poll_udata[..], 20);
-            } else {
-                sleep_ms(5);
-            }
+    while !should_stop(server) && (max_requests == 0 || served < max_requests) {
+        let now_ns = core::monotonic_now().as_nanos();
+        var got_any = false;
+        for _ in 32 {
+            let nr = net::udp_recvfrom_dual(udp_fd, rx_buf[..], rip[..], ripl, rp);
+            if nr <= 0 { break; }
+            got_any = true;
+            let p_ip = if ripl > 0 && ripl <= rip.len { rip[..ripl] } else { "0.0.0.0" };
+            let _ = quic::quic_server_feed_datagram(qep, rx_buf[..nr], p_ip, rp, now_ns);
+            server_internal::h3_step_quic_events(
+                server, qep, state, cert_buf[..], key_buf[..], p_ip, now_ns, served,
+            );
+            if max_requests > 0 && served >= max_requests { break; }
+        }
+        server_internal::h3_flush_quic_udp_tx(qep, udp_fd, now_ns);
+        if max_requests > 0 && served >= max_requests { break; }
+        if got_any {
+            idle_spins = 0;
             continue;
         }
-        idle_spins = 0;
-        let now_ns = core::monotonic_now().as_nanos();
-        let batch_n = if max_datagrams > 0 {
-            min(rx_queue.msgs.len, max(0, max_datagrams - served))
-        } else {
-            rx_queue.msgs.len
-        };
-        guard batch_n >= 0 && batch_n <= rx_queue.msgs.len else { continue; }
-        for &msg in rx_queue.msgs[..batch_n] {
-            server_internal::dispatch_h3_udp_datagram(
-                server, udp_fd, h3_conn, served, msg.peer_ip4, msg.peer_port,
-                msg.payload[..], now_ns, tx_wire, tx_queue,
-            );
-            served += 1;
-        }
-        if tx_queue.msgs.len > 0 {
-            let _, _ = net::batch_send_messages(tx_queue, udp_fd as i32);
-        }
+        quic::quic_server_on_timeout(qep, now_ns);
+        server_internal::h3_step_quic_events(
+            server, qep, state, cert_buf[..], key_buf[..], "", now_ns, served,
+        );
+        server_internal::h3_flush_quic_udp_tx(qep, udp_fd, now_ns);
+        guard max_requests == 0 || idle_spins < 50 else { break; }
+        idle_spins += 1;
+        h3_wait_udp_step(epfd, has_poll, poll_fds[..], poll_udata[..]);
     }
     return served;
 }
 
+// Serves encrypted HTTP/3 over UDP (RFC 9000 + RFC 9001 + RFC 9114) using server TLS/SNI credentials.
+fn serve_h3(server: HttpServer&, udp_fd: i64, max_datagrams: i64 = 1) -> i64 {
+    return serve_h3_with_certs(server, udp_fd, "", "", max_datagrams);
+}
+
 // Public HTTP/3 and QUIC server endpoint state (RFC 9000, RFC 9114, RFC 9204).
-// Encapsulates HTTP/3 connection state, QPACK tables, and QUIC handshake framing.
+// Encapsulates TLS 1.3 encrypted `QuicServerEndpoint`, `H3EdgeSession` state, and credentials.
 struct H3ServerEndpoint {
-    conn:               http3::Connection = http3::Connection { .. },
-    allow_plaintext_h3: bool              = false,
-    tls_sni:            u8[..255]         = [],
+    conn:               http3::Connection                 = http3::Connection { .. },
+    quic_ep:            quic::QuicServerEndpoint          = quic::QuicServerEndpoint { .. },
+    allow_plaintext_h3: bool                              = false,
+    tls_sni:            u8[..255]                         = [],
+    cert_pem:           u8[..8192]                        = [],
+    key_pem:            u8[..4096]                        = [],
+    edge_state:         server_internal::H3EdgeSmallState = server_internal::H3EdgeSmallState { .. },
 }
 
 fn new_h3_server_endpoint(
@@ -458,10 +551,25 @@ fn new_h3_server_endpoint(
     return ep;
 }
 
-// Processes an incoming QUIC / HTTP/3 UDP datagram through `H3ServerEndpoint` and `server.pipeline`.
-// Supports both Unencrypted H3 over UDP (Datagram Direct, `(datagram[0] & 0xC0) == 0`) and
-// QUIC v1 Version Negotiation / Initial packet demultiplexing (RFC 9000 Section 17.2).
-// Populates `out_wire` with the serialized QUIC or HTTP/3 response datagram when `true` is returned.
+fn set_h3_endpoint_credentials_pem(
+    ep:       H3ServerEndpoint&,
+    cert_pem: const u8[:],
+    key_pem:  const u8[:],
+) -> bool {
+    return ep.cert_pem.try_set(cert_pem) && ep.key_pem.try_set(key_pem);
+}
+
+fn close_h3_server_endpoint(ep: H3ServerEndpoint&) {
+    server_internal::h3_cleanup_small_state(ep.edge_state);
+    if ep.quic_ep.slot_idx >= 0 {
+        quic::quic_server_close(ep.quic_ep);
+        ep.quic_ep = quic::QuicServerEndpoint { .. };
+    }
+}
+
+// Processes an incoming encrypted QUIC / HTTP/3 UDP datagram through `QuicServerEndpoint` and `H3EdgeSession`
+// (RFC 9000 Section 17.2, RFC 9001, RFC 9114). Emits QUIC Version Negotiation for unknown versions (>= 1200 bytes)
+// or the next encrypted QUIC reply packet into `out_wire`.
 fn handle_h3_quic_datagram<B>(
     server:    HttpServer&,
     ep:        H3ServerEndpoint&,
@@ -473,33 +581,37 @@ fn handle_h3_quic_datagram<B>(
     guard datagram.len > 0 else { return false; }
     out_wire.clear();
 
-    if ep.allow_plaintext_h3 && (datagram[0] & 0xC0) == 0 {
-        if server_internal::handle_h3_endpoint_frame(server, ep, client_ip, datagram, now_ns, out_wire) {
-            return out_wire.len > 0;
-        }
-    }
-
     let quic_hdr, ok_qhdr = quic::parse_header(datagram);
     guard ok_qhdr else { return false; }
-
     if quic_hdr.version != rfc::QUIC_VERSION_1 && quic_hdr.version != rfc::QUIC_VERSION_NEGOTIATION {
         // RFC 9000 Section 6.1: Version Negotiation - Only respond to packets >= 1200 bytes.
-        guard ep.allow_plaintext_h3 || datagram.len >= (rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN as i64) else {
+        guard datagram.len >= (rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN as i64) else {
             return false;
         }
         server_internal::encode_quic_version_negotiation(quic_hdr, out_wire);
         return out_wire.len > 0;
     }
 
-    if quic_hdr.header_type == quic::QuicHeaderType.Initial && ep.allow_plaintext_h3 {
-        // RFC 9000 Section 14.1: Initial Datagram Size - server MUST discard client Initial < 1200 bytes
-        guard datagram.len >= (rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN as i64) else {
-            return false;
-        }
-        server_internal::encode_quic_server_initial(ep, quic_hdr, out_wire);
-        return out_wire.len > 0;
+    if ep.quic_ep.slot_idx < 0 {
+        ep.quic_ep = quic::quic_server_open("\x02h3", 64, 30000);
+        guard ep.quic_ep.slot_idx >= 0 else { return false; }
+    }
+    if ep.cert_pem.len == 0 && server.tls_cert_pem_file.len > 0 && server.tls_key_pem_file.len > 0 {
+        let _ = server_internal::h3_read_pem_file_into(server.tls_cert_pem_file[..], ep.cert_pem);
+        let _ = server_internal::h3_read_pem_file_into(server.tls_key_pem_file[..], ep.key_pem);
     }
 
+    let _ = quic::quic_server_feed_datagram(ep.quic_ep, datagram, client_ip, 443, now_ns);
+    server_internal::h3_step_small_quic_events(
+        server, ep.quic_ep, ep.edge_state, ep.cert_pem[..], ep.key_pem[..], client_ip, now_ns,
+    );
+    var out_pkt: u8[..1500] = [];
+    var out_ip:  u8[..64]   = [];
+    var out_p:   u16        = 0;
+    if quic::quic_server_poll_transmit(ep.quic_ep, now_ns, out_pkt, out_ip, out_p) {
+        let _ = out_wire.try_append(out_pkt[..]);
+        return out_wire.len > 0;
+    }
     return false;
 }
 
@@ -519,8 +631,8 @@ struct H3L2Config {
     dpdk_queue_id: u16                         = 0,
 }
 
-// Serves Direct-H3 and QUIC Initial/Version-Negotiation packets over L2 `AF_XDP`, `DPDK`,
-// or `UdpFallback` (`serve_h3` batched `recvmmsg` / `sendmmsg`).
+// Serves encrypted HTTP/3 and QUIC packets over L2 `AF_XDP`, `DPDK`,
+// or `UdpFallback` (`serve_h3_with_certs`).
 fn serve_h3_l2(
     server:      HttpServer&,
     ep:          H3ServerEndpoint&,
@@ -530,7 +642,7 @@ fn serve_h3_l2(
 ) -> i64 {
     match cfg.backend {
         UdpFallback => {
-            return serve_h3(server, cfg.udp_fd, max_packets);
+            return serve_h3_with_certs(server, cfg.udp_fd, ep.cert_pem[..], ep.key_pem[..], max_packets);
         },
         AfXdp => {
             return server_internal::serve_h3_af_xdp(server, ep, cfg, xsk, max_packets);

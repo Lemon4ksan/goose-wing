@@ -16,6 +16,8 @@ import .h2_mux_streams_internal;
 import .soa_timer;
 import realtime.topic_tree;
 import http.compression_dict;
+import http.multipart;
+import http.cache.validators;
 import .h1_codec;
 import .cork;
 import .stream_consumer;
@@ -405,11 +407,11 @@ fn complete_ws_upgrade<Req, B>(
     req:      const Req&,
     entry:    const WebSocketRoute&,
     wire_out: B&,
-) -> bool {
+) -> realtime::WebSocketSession, bool {
     let subproto = entry.behavior.subprotocol[..];
     var ws_res = http::Response { .. };
     var sess, ok_upg = realtime::ws_upgrade_request(req, ws_res, subproto);
-    guard ok_upg else { return false; }
+    guard ok_upg else { return realtime::WebSocketSession { .. }, false; }
 
     server_internal::apply_ws_behavior_limits(sess, entry.behavior);
     server_internal::negotiate_ws_route_compression(req, ws_res, sess, entry.behavior.compression);
@@ -417,7 +419,7 @@ fn complete_ws_upgrade<Req, B>(
         ws_res, server.server_name[..], wire_out, 0, server_internal::resolve_server_header_policy(server),
     );
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-    return true;
+    return sess, true;
 }
 
 // Returns true if `peer_ip` matches at least one configured `proxy_protocol_trusted_cidrs`
@@ -436,7 +438,6 @@ fn handle_connection_wire<Stage, B>(
     wire_out:  B&,
     stage:     Stage&,
 ) -> PipelineOutcome, bool {
-    g_h1_parse_cache.enabled = server.enable_header_memoization;
     wire_out.clear();
 
     var effective_ip: u8[..64] = [];
@@ -476,16 +477,16 @@ fn handle_connection_wire<Stage, B>(
         return PipelineOutcome.Handled, false;
     }
 
-    let is_fast = server_internal::try_prepare_single_h1_wire_turn(server, raw_stream);
+    var req = http::new_request("GET", "");
+    var res = http::Response { .. };
+    let is_fast = server_internal::try_prepare_single_h1_wire_turn(server, raw_stream, req);
     if !is_fast {
-        var req = http::new_request("GET", "");
-        var res = http::Response { .. };
         return server_internal::execute_single_h1_wire_turn(
             server, effective_ip[..], raw_stream, now_ns, req, res, wire_out, stage,
         );
     }
     let fast_outcome = server_internal::finish_single_h1_wire_turn(
-        server, effective_ip[..], now_ns, wire_out, stage,
+        server, effective_ip[..], now_ns, req, res, wire_out, stage,
     );
     return fast_outcome, true;
 }
@@ -526,13 +527,14 @@ inline fn reset_server_request(sreq: ServerRequest&) {
 }
 
 fn handle_wire_pipelined_stream_inner<Stage, B>(
-    server:    HttpServer&,
-    client_ip: const u8[:],
-    raw_in:    const u8[:],
-    now_ns:    u64,
-    wire_out:  B&,
-    stage:     Stage&,
-    tls_sni:   const u8[:] = "",
+    server:           HttpServer&,
+    client_ip:        const u8[:],
+    raw_in:           const u8[:],
+    now_ns:           u64,
+    wire_out:         B&,
+    stage:            Stage&,
+    tls_sni:          const u8[:] = "",
+    already_sent_100: bool        = false,
 ) -> i64, i64, bool, bool {
     let wire_in_len = raw_in.len;
     var total_handled:    i64  = 0;
@@ -551,24 +553,24 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
     let rem_off = min(max(total_consumed, 0), raw_in.len);
     let saved_consumed = total_consumed;
     var has_fast_req = false;
-    let is_fast = server_internal::try_prepare_single_pipeline_turn(
-        server, raw_in[rem_off..], wire_out, total_consumed, has_fast_req,
+    var req = http::new_request("GET", "");
+    var res = http::Response { .. };
+    let is_fast = !already_sent_100 && server_internal::try_prepare_single_pipeline_turn(
+        server, raw_in[rem_off..], req, wire_out, total_consumed, has_fast_req,
     );
     var local_ip: u8[..64] = [];
     set_bounded_slice(local_ip, client_ip);
     if !is_fast {
-        var req = http::new_request("GET", "");
-        var res = http::Response { .. };
         let ok = server_internal::drain_pipelined_stream_turns(
             server, local_ip[..], raw_in[rem_off..], wire_in_len, now_ns,
             req, res, wire_out,
-            total_handled, total_consumed, conn_wants_close, stage, tls_sni,
+            total_handled, total_consumed, conn_wants_close, stage, tls_sni, already_sent_100,
         );
         return total_handled, total_consumed, ok, conn_wants_close;
     }
     if has_fast_req {
         let ok_fast = server_internal::finish_single_pipeline_turn(
-            server, local_ip[..], wire_in_len, saved_consumed, now_ns, wire_out,
+            server, local_ip[..], wire_in_len, saved_consumed, now_ns, req, res, wire_out,
             total_handled, total_consumed, conn_wants_close, stage, tls_sni,
         );
         return total_handled, total_consumed, ok_fast, conn_wants_close;
@@ -579,15 +581,15 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
 // Processes an incoming connection stream that may contain multiple pipelined HTTP requests with `<Stage>`.
 // Returns (total_requests_processed, total_bytes_consumed, ok, wants_close).
 fn handle_connection_wire_pipelined_stream<Stage, B>(
-    server:    HttpServer&,
-    client_ip: const u8[:],
-    wire_in:   const u8[:],
-    now_ns:    u64,
-    wire_out:  B&,
-    stage:     Stage&,
-    tls_sni:   const u8[:] = "",
+    server:           HttpServer&,
+    client_ip:        const u8[:],
+    wire_in:          const u8[:],
+    now_ns:           u64,
+    wire_out:         B&,
+    stage:            Stage&,
+    tls_sni:          const u8[:] = "",
+    already_sent_100: bool        = false,
 ) -> i64, i64, bool, bool {
-    g_h1_parse_cache.enabled = server.enable_header_memoization;
     if server.trust_proxy_headers { server.pipeline.trust_proxy_headers = true; }
     wire_out.clear();
 
@@ -612,7 +614,7 @@ fn handle_connection_wire_pipelined_stream<Stage, B>(
     }
 
     let handled, consumed, ok, wants_close = handle_wire_pipelined_stream_inner(
-        server, eff_ip[..], raw_in, now_ns, wire_out, stage, tls_sni,
+        server, eff_ip[..], raw_in, now_ns, wire_out, stage, tls_sni, already_sent_100,
     );
     return handled, core::add_sat_i64(proxy_prefix_len, consumed), ok, wants_close;
 }
@@ -756,7 +758,6 @@ fn handle_connection_pipe<Stage, B>(
     h2_sess:   server_internal::H2ServerSession&,
     stage:     Stage&,
 ) -> i64, bool {
-    g_h1_parse_cache.enabled = server.enable_header_memoization;
     if server.trust_proxy_headers {
         server.pipeline.trust_proxy_headers = true;
     }
@@ -834,13 +835,11 @@ fn handle_connection_pipe_with_stage<Stage, B>(
     wire_out:  B&,
     stage:     Stage&,
 ) -> i64, bool {
-    let h2_idx = alloc_temp_h2_session(
-        server.pipeline, server.server_name[..], now_ns, server.max_h2_concurrent_streams,
-    );
-    let sessions = g_default_reactor.h2_sessions[..];
-    guard h2_idx >= 0 && h2_idx < sessions.len else { return 0, false; }
-    let h2_sess .= sessions[h2_idx];
-    defer free_reactor_h2_session(h2_idx as i16, server.pipeline);
+    let now_ms = div_euclid(now_ns, 1000000);
+    var h2_sess = server_internal::new_h2_server_session(server.server_name[..], now_ms);
+    defer server_internal::cleanup_h2_server_session(h2_sess, server.pipeline);
+    let max_streams = if server.max_h2_concurrent_streams > 0 { server.max_h2_concurrent_streams } else { 100 };
+    h2_sess.conn.max_concurrent_streams = min(max_streams, h2_sess.streams.cap as u32);
     return handle_connection_pipe(
         server, client_ip, pipe, now_ns, wire_out, h2_sess, stage,
     );
@@ -969,12 +968,12 @@ fn serve_http_connection_on_listener_buf<Stage, InBuf, FragBuf, OutBuf>(
     recv_timeout_ms: u32 = 500,
 ) -> bool {
     guard conn_fd > 0 else { return server.is_running; }
-    g_h1_parse_cache.enabled = server.enable_header_memoization;
     in_buf.clear();
     out_wire.clear();
-    var peer_ip:    u8[..64] = [];
-    var idle_ticks: i64      = 0;
-    server.pipeline.hdr_scan_cursor = 0;
+    var peer_ip:         u8[..64] = [];
+    var idle_ticks:      i64      = 0;
+    var hdr_scan_cursor: i64      = 0;
+    var sent_100:        bool     = false;
     var proxy_verified, ok_peer = server_internal::init_listener_peer_and_proxy(
         conn_fd, server, peer_ip, out_wire,
     );
@@ -983,19 +982,53 @@ fn serve_http_connection_on_listener_buf<Stage, InBuf, FragBuf, OutBuf>(
 
     loop {
         guard server_internal::drive_listener_proxy_preface(
-            conn_fd, server, in_buf, peer_ip, out_wire, recv_timeout_ms, proxy_verified,
+            conn_fd, server, in_buf, peer_ip, out_wire, recv_timeout_ms, proxy_verified, hdr_scan_cursor,
         ) else {
             break;
         }
-        if server_internal::is_http1_ingress_ready_or_over_limit(server, in_buf[..]) {
+        if server_internal::is_http1_ingress_ready_or_over_limit(server, in_buf[..], hdr_scan_cursor) {
             idle_ticks = 0;
             if server_internal::process_ready_http1_connection_buf(
-                conn_fd, server, peer_ip[..], stage, in_buf, ws_frag_buf, out_wire,
+                conn_fd, server, peer_ip[..], stage, in_buf, ws_frag_buf, out_wire, sent_100,
             ) {
-                server.pipeline.hdr_scan_cursor = 0;
+                hdr_scan_cursor = 0;
+                sent_100 = false;
                 continue;
             }
             server_internal::flush_http1_cork_buf(conn_fd, out_wire);
+            break;
+        }
+        inline fn try_server_prebody_100_continue<OutBuf>(
+            conn_fd:         i64,
+            server:          const HttpServer&,
+            raw:             const u8[:],
+            hdr_scan_cursor: i64,
+            out_wire:        OutBuf&,
+            sent_100:        bool&,
+        ) -> bool {
+            guard !sent_100 && hdr_scan_cursor == 0 else { return true; }
+            let hdr_end_100 = core::fast_find_crlfcrlf(raw);
+            guard hdr_end_100 >= 0 else { return true; }
+            let exp_st = server_internal::inspect_h1_expect_100_prebody(raw, hdr_end_100, server.max_header_bytes);
+            if exp_st == 1 {
+                let _ = net::tcp_send(conn_fd, "HTTP/1.1 100 Continue\r\n\r\n");
+                sent_100 = true;
+                return true;
+            }
+            if exp_st < 0 {
+                var res_417 = http::Response { status_code: rfc::STATUS_EXPECTATION_FAILED, .. };
+                http::set_header(res_417, "Connection", "close");
+                out_wire.clear();
+                serialize_http1_response(res_417, server.server_name[..], out_wire);
+                server_internal::flush_http1_cork_buf(conn_fd, out_wire);
+                return false;
+            }
+            return true;
+        }
+
+        if !try_server_prebody_100_continue(
+            conn_fd, server, in_buf[..], hdr_scan_cursor, out_wire, sent_100,
+        ) {
             break;
         }
         server_internal::flush_http1_cork_buf(conn_fd, out_wire);
@@ -1338,19 +1371,14 @@ inline fn serve_single_tls_conn(
     if peer_ip.len == 0 {
         net::tcp_get_peer_ip(conn, peer_ip);
     }
-    let h2_idx = alloc_temp_h2_session(
-        server.pipeline,
-        server.server_name[..],
-        core::monotonic_now().as_nanos(),
-        server.max_h2_concurrent_streams,
-    );
-    let sessions = g_default_reactor.h2_sessions[..];
-    guard h2_idx >= 0 && h2_idx < sessions.len else { return; }
-    let h2_sess .= sessions[h2_idx];
-    defer free_reactor_h2_session(h2_idx as i16, server.pipeline);
+    let now_ms = div_euclid(core::monotonic_now().as_nanos(), 1000000);
+    var h2_sess = server_internal::new_h2_server_session(server.server_name[..], now_ms);
+    defer server_internal::cleanup_h2_server_session(h2_sess, server.pipeline);
+    let max_streams = if server.max_h2_concurrent_streams > 0 { server.max_h2_concurrent_streams } else { 100 };
+    h2_sess.conn.max_concurrent_streams = min(max_streams, h2_sess.streams.cap as u32);
     let _ = h2_sess.tls_sni.try_set(negotiated_sni[..]);
     while !should_stop(server) {
-        if !server_internal::step_tls_loop_conn(server, conn, slot_idx, peer_ip[..], pipe, cork, h2_idx) {
+        if !server_internal::step_tls_loop_conn_sess(server, conn, slot_idx, peer_ip[..], pipe, cork, h2_sess) {
             break;
         }
     }
@@ -1379,6 +1407,15 @@ fn serve_tls(
     }
     server.is_running = false;
     return total_served;
+}
+
+inline fn wire_has_ws_101(buf: const core::CorkBuffer&) -> bool {
+    let s = buf.cork_as_slice();
+    return core::contains(s, "HTTP/1.1 101 ") && core::contains_fold(s, "upgrade: websocket");
+}
+
+inline fn wire_has_ws_101<B>(buf: const B&) -> bool {
+    return core::contains(buf[..], "HTTP/1.1 101 ") && core::contains_fold(buf[..], "upgrade: websocket");
 }
 
 fn dispatch_page_ring_stripped<Stage, B>(
@@ -1410,7 +1447,8 @@ fn dispatch_page_ring_stripped<Stage, B>(
     if total_consumed > 0 {
         ring.page_ring_discard(total_consumed);
     }
-    if wants_close {
+    let is_ws_101 = wire_has_ws_101(wire_out);
+    if wants_close && !is_ws_101 {
         ring.page_ring_clear();
     }
     return total_handled, true;
@@ -1547,14 +1585,260 @@ inline fn build_mmap_ok_headers(content_type: const u8[:], size: u64, hdr_buf: u
     hdr_buf.append("\r\nConnection: keep-alive\r\n\r\n");
 }
 
-// Serves a static file using memory-mapped pages directly to the wire response buffer.
-fn serve_static_mmap_file<B>(
-    path:         const u8[:],
+inline fn is_safe_relative_static_path(path: const u8[:]) -> bool {
+    guard path.len > 0 && path[0] != '/' && !path.contains_byte(0) &&
+        !path.contains_byte('\\') && !path.contains_byte(':') else {
+        return false;
+    }
+    var rem = path;
+    while rem.len > 0 {
+        let seg, tail, has_slash = rem.split_once_byte('/');
+        if seg == ".." || seg.eq_ascii_fold("%2e%2e") || seg.starts_with_fold("%2e.") || seg.ends_with_fold(".%2e") {
+            return false;
+        }
+        rem = if has_slash { tail } else { "" };
+    }
+    return true;
+}
+
+// Decodes a relative static URL path inside a jailed root, rejecting NUL bytes, backslashes, and `..` traversal.
+//
+// Example:
+//   req_path = "/assets/app.js?v=1", out_rel = []
+//   returns: ok = true, out_rel = "assets/app.js"
+fn decode_static_rel_path<B>(req_path: const u8[:], out_rel: B&) -> bool {
+    out_rel.clear();
+    let no_q, _, _ = req_path.partition_byte('?');
+    let clean_raw, _, _ = no_q.partition_byte('#');
+    guard clean_raw.len > 0 && !clean_raw.contains_byte(0) &&
+        !clean_raw.contains_byte('\\') && !clean_raw.contains_byte(':') else {
+        return false;
+    }
+    var dec: u8[..1024] = [];
+    var i:   i64        = 0;
+    while i < clean_raw.len {
+        let b = clean_raw[i];
+        if b == '%' {
+            guard i + 2 < clean_raw.len else { return false; }
+            let hi = core::hex_digit_to_val(clean_raw[i + 1]);
+            let lo = core::hex_digit_to_val(clean_raw[i + 2]);
+            guard hi >= 0 && lo >= 0 else { return false; }
+            let db = ((hi << 4) | lo) as u8;
+            guard db != 0 && db != '\\' && db != ':' else { return false; }
+            guard dec.try_push(db) else { return false; }
+            i += 3;
+            continue;
+        }
+        guard dec.try_push(b) else { return false; }
+        i += 1;
+    }
+    var rem = dec[..].trim_start_byte('/');
+    while rem.len > 0 {
+        let seg, tail, has_slash = rem.split_once_byte('/');
+        rem = if has_slash { tail.trim_start_byte('/') } else { "" };
+        if seg.len == 0 || seg == "." { continue; }
+        guard seg != ".." else {
+            out_rel.clear();
+            return false;
+        }
+        if out_rel.len > 0 && !out_rel.try_push('/') {
+            out_rel.clear();
+            return false;
+        }
+        guard out_rel.try_append(seg) else {
+            out_rel.clear();
+            return false;
+        }
+    }
+    return out_rel.len > 0;
+}
+
+fn resolve_jailed_static_path<B>(
+    root_dir:    const u8[:],
+    req_path:    const u8[:],
+    out_fs_path: B&,
+) -> bool {
+    out_fs_path.clear();
+    let clean_root = root_dir.trim_end_bytes("/\\");
+    guard clean_root.len > 0 && !clean_root.contains_byte(0) else { return false; }
+    var rel: u8[..1024] = [];
+    guard decode_static_rel_path(req_path, rel) else { return false; }
+    guard out_fs_path.try_append(clean_root) &&
+        out_fs_path.try_push('/') &&
+        out_fs_path.try_append(rel[..]) else {
+        out_fs_path.clear();
+        return false;
+    }
+    guard out_fs_path.len > clean_root.len &&
+        out_fs_path[..clean_root.len] == clean_root &&
+        out_fs_path[clean_root.len] == '/' else {
+        out_fs_path.clear();
+        return false;
+    }
+    return true;
+}
+
+fn compute_static_file_etag(mf: core::MmapFile&, out_etag: u8[..64]&) -> bool {
+    out_etag.clear();
+    var h: u64 = 14695981039346656037;
+    h = (h ^ mf.size) * 1099511628211;
+    var buf: u8[4096] = [0; 4096];
+    let sample_limit = min(mf.size as i64, 65536);
+    var off: i64 = 0;
+    while off < sample_limit {
+        let ask = min(sample_limit - off, buf.len);
+        guard ask > 0 && ask <= buf.len else { break; }
+        let n, ok_r = mf.mmap_file_read(off as u64, buf[..ask]);
+        guard ok_r && n > 0 && n <= buf.len else { return false; }
+        for b in buf[..n] {
+            h = (h ^ b) * 1099511628211;
+        }
+        off += n;
+    }
+    guard out_etag.try_push('"') else { return false; }
+    mf.size.format_u64_hex(out_etag, false);
+    guard out_etag.try_push('-') else { return false; }
+    h.format_u64_hex(out_etag, false);
+    return out_etag.try_push('"');
+}
+
+enum StaticRangeEmitKind {
+    FullGet,
+    PartialGet,
+    FullHead,
+}
+
+fn emit_static_wire_range<B>(
+    mf:           core::MmapFile&,
+    content_type: const u8[:],
+    etag:         const u8[:],
+    start_off:    i64,
+    end_inc:      i64,
+    mode:         StaticRangeEmitKind,
+    wire_out:     B&,
+) -> bool {
+    let is_partial = mode == StaticRangeEmitKind.PartialGet;
+    let is_head = mode == StaticRangeEmitKind.FullHead;
+    let body_len = if mf.size == 0 { 0 } else { (end_inc - start_off) + 1 };
+    guard body_len >= 0 && (mf.size == 0 || (start_off >= 0 && end_inc < (mf.size as i64))) else {
+        return false;
+    }
+    var hdr_buf: u8[..768] = [];
+    let status_line = if is_partial { "HTTP/1.1 206 Partial Content\r\n" } else { "HTTP/1.1 200 OK\r\n" };
+    guard hdr_buf.try_append(status_line) &&
+        hdr_buf.try_append("Content-Type: ") && hdr_buf.try_append(content_type) &&
+        hdr_buf.try_append("\r\nAccept-Ranges: bytes\r\nETag: ") && hdr_buf.try_append(etag) &&
+        hdr_buf.try_append("\r\n") else {
+        return false;
+    }
+    if is_partial {
+        guard hdr_buf.try_append("Content-Range: bytes ") else { return false; }
+        (start_off as u64).format_u64_dec(hdr_buf);
+        guard hdr_buf.try_push('-') else { return false; }
+        (end_inc as u64).format_u64_dec(hdr_buf);
+        guard hdr_buf.try_push('/') else { return false; }
+        mf.size.format_u64_dec(hdr_buf);
+        guard hdr_buf.try_append("\r\n") else { return false; }
+    }
+    guard hdr_buf.try_append("Content-Length: ") else { return false; }
+    (body_len as u64).format_u64_dec(hdr_buf);
+    guard hdr_buf.try_append("\r\nConnection: keep-alive\r\n\r\n") else { return false; }
+
+    let prev_len = wire_out.len;
+    var committed = false;
+    defer if !committed { wire_out.resize(prev_len); };
+    guard wire_out.try_append(hdr_buf[..]) else { return false; }
+    if is_head || body_len == 0 {
+        committed = true;
+        return true;
+    }
+    var chunk_buf: u8[4096] = [0; 4096];
+    var cur = start_off;
+    let limit = start_off + body_len;
+    while cur < limit {
+        let ask = min(limit - cur, chunk_buf.len);
+        guard ask > 0 && ask <= chunk_buf.len else { break; }
+        let n, r_ok = mf.mmap_file_read(cur as u64, chunk_buf[..ask]);
+        guard r_ok && n > 0 && n <= chunk_buf.len else { return false; }
+        guard wire_out.try_append(chunk_buf[..n]) else { return false; }
+        cur += n;
+    }
+    committed = cur == limit;
+    return committed;
+}
+
+// Serves a static file strictly jailed inside `root_dir` with ETag/304 and Range/206/416 support (RFC 9110 §14).
+fn serve_static_jailed<B>(
+    root_dir:     const u8[:],
+    req:          const http::Request&,
     content_type: const u8[:],
     wire_out:     B&,
 ) -> bool {
     guard content_type.len <= 384 else { return false; }
-    var mf, ok = core::mmap_file_open(path);
+    var fs_path: u8[..1280] = [];
+    guard resolve_jailed_static_path(root_dir, req.url[..], fs_path) else {
+        var r403 = http::Response { status_code: rfc::STATUS_FORBIDDEN, .. };
+        serialize_http1_response(r403, "goose-wing", wire_out);
+        return false;
+    }
+    var mf, ok = core::mmap_file_open(fs_path[..]);
+    guard ok else {
+        var r404 = http::Response { status_code: rfc::STATUS_NOT_FOUND, .. };
+        serialize_http1_response(r404, "goose-wing", wire_out);
+        return false;
+    }
+    defer mf.mmap_file_close();
+    guard mf.size <= 0x7FFFFFFFFFFFFFFE else { return false; }
+
+    var etag: u8[..64] = [];
+    guard compute_static_file_etag(mf, etag) else { return false; }
+    let is_head = req.method[..] == rfc::METHOD_HEAD;
+    let inm = http::header(req, "if-none-match");
+    if inm.len > 0 && (req.method[..] == rfc::METHOD_GET || is_head) {
+        let parsed_tag = http::parse_etag(etag[..]);
+        if http::match_if_none_match(inm, parsed_tag) {
+            var r304 = http::Response { status_code: rfc::STATUS_NOT_MODIFIED, .. };
+            http::set_header(r304, "ETag", etag[..]);
+            http::set_header(r304, "Accept-Ranges", "bytes");
+            serialize_http1_response(r304, "goose-wing", wire_out);
+            return true;
+        }
+    }
+
+    let range_hdr = http::header(req, "range");
+    if range_hdr.len > 0 && req.method[..] == rfc::METHOD_GET {
+        let if_range = http::header(req, "if-range");
+        let range_allowed = if_range.len == 0 || http::evaluate_if_range(if_range, etag[..], 0);
+        if range_allowed {
+            let rset, rerr = http::parse_range_header(range_hdr, mf.size as i64, true, 8);
+            if rerr != http::RangeError.None || !rset.is_satisfiable || rset.ranges.len == 0 {
+                var cr: u8[..64] = [];
+                let _ = cr.try_append("bytes */");
+                mf.size.format_u64_dec(cr);
+                var r416 = http::Response { status_code: rfc::STATUS_RANGE_NOT_SATISFIABLE, .. };
+                http::set_header(r416, "Content-Range", cr[..]);
+                serialize_http1_response(r416, "goose-wing", wire_out);
+                return true;
+            }
+            let r0 = rset.ranges[0];
+            return emit_static_wire_range(
+                mf, content_type, etag[..], r0.start, r0.end_pos, StaticRangeEmitKind.PartialGet, wire_out,
+            );
+        }
+    }
+
+    let end_inc = if mf.size == 0 { 0 } else { (mf.size as i64) - 1 };
+    let mode = if is_head { StaticRangeEmitKind.FullHead } else { StaticRangeEmitKind.FullGet };
+    return emit_static_wire_range(mf, content_type, etag[..], 0, end_inc, mode, wire_out);
+}
+
+fn write_static_mmap_wire_from_path<B>(
+    fs_path:      const u8[:],
+    content_type: const u8[:],
+    wire_out:     B&,
+) -> bool {
+    guard content_type.len <= 384 else { return false; }
+    var mf, ok = core::mmap_file_open(fs_path);
     guard ok else { return false; }
     defer mf.mmap_file_close();
     guard mf.size <= 0x7FFFFFFFFFFFFFFE else { return false; }
@@ -1584,14 +1868,13 @@ fn serve_static_mmap_file<B>(
     return committed;
 }
 
-// Sends a static file directly from kernel memory-mapped pages to a socket with zero user-space copying.
-fn send_static_mmap_file(
+fn send_static_mmap_fd_from_path(
     sock_fd:      i64,
-    path:         const u8[:],
+    fs_path:      const u8[:],
     content_type: const u8[:],
 ) -> bool {
     guard sock_fd > 0 && content_type.len <= 384 else { return false; }
-    var mf, ok = core::mmap_file_open(path);
+    var mf, ok = core::mmap_file_open(fs_path);
     guard ok else { return false; }
     defer mf.mmap_file_close();
     guard mf.size <= 0x7FFFFFFF else { return false; }
@@ -1605,4 +1888,48 @@ fn send_static_mmap_file(
     guard mf.size > 0 else { return true; }
     let sent_body, body_ok = mf.mmap_file_send(0, mf.size as u32, sock_fd);
     return body_ok && (sent_body as u64) == mf.size;
+}
+
+// Serves a relative static file jailed inside `root_dir` into `wire_out`.
+fn serve_static_mmap_file_jailed<B>(
+    root_dir:     const u8[:],
+    rel_path:     const u8[:],
+    content_type: const u8[:],
+    wire_out:     B&,
+) -> bool {
+    var fs_path: u8[..1280] = [];
+    guard resolve_jailed_static_path(root_dir, rel_path, fs_path) else { return false; }
+    return write_static_mmap_wire_from_path(fs_path[..], content_type, wire_out);
+}
+
+// Serves a static file using memory-mapped pages directly to the wire response buffer.
+fn serve_static_mmap_file<B>(
+    path:         const u8[:],
+    content_type: const u8[:],
+    wire_out:     B&,
+) -> bool {
+    guard is_safe_relative_static_path(path) else { return false; }
+    return write_static_mmap_wire_from_path(path, content_type, wire_out);
+}
+
+// Sends a static file strictly jailed inside `root_dir` from kernel memory-mapped pages to `sock_fd`.
+fn send_static_mmap_file_jailed(
+    sock_fd:      i64,
+    root_dir:     const u8[:],
+    rel_path:     const u8[:],
+    content_type: const u8[:],
+) -> bool {
+    var fs_path: u8[..1280] = [];
+    guard resolve_jailed_static_path(root_dir, rel_path, fs_path) else { return false; }
+    return send_static_mmap_fd_from_path(sock_fd, fs_path[..], content_type);
+}
+
+// Sends a static file directly from kernel memory-mapped pages to a socket with zero user-space copying.
+fn send_static_mmap_file(
+    sock_fd:      i64,
+    path:         const u8[:],
+    content_type: const u8[:],
+) -> bool {
+    guard is_safe_relative_static_path(path) else { return false; }
+    return send_static_mmap_fd_from_path(sock_fd, path, content_type);
 }

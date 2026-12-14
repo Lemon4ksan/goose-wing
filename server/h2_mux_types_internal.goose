@@ -48,6 +48,8 @@ struct H2ServerStream {
     declared_content_length: i64             = -1,
     unclaimed_local_window:  i64             = 0,
     spill_slab_idx:          i32             = -1,
+    spill_tail_idx:          i32             = -1,
+    body_bytes_len:          i64             = 0,
     slab_lease_deadline_ns:  u64             = 0,
     method:                  u8[..16]        = [],
     path:                    u8[..2048]      = [],
@@ -61,26 +63,27 @@ struct H2ServerStream {
 // ---- Server Connection Session -------------------------------------------
 
 struct H2ServerSession {
-    conn:                      http2::Connection    = http2::Connection { .. },
-    hpack_enc:                 http2::DynamicTable  = http2::DynamicTable { .. },
-    streams:                   H2ServerStream[..16] = [],
-    preface_handled:           bool                 = false,
-    server_settings_sent:      bool                 = false,
-    client_settings_acked:     bool                 = false,
-    pending_settings_ack:      bool                 = false,
-    pending_dyn_size_update:   bool                 = false,
-    pending_min_dyn_size:      u64                  = 4096,
-    min_pending_max_size:      i64                  = 4096,
-    server_name:               u8[..64]             = "goose-wing/1.0",
-    header_accumulator:        u8[..16384]          = [],
-    header_accum_stream_id:    u32                  = 0,
-    header_accum_rejected_err: u32                  = 0,
-    header_accum_end_stream:   bool                 = false,
-    header_accum_is_trailer:   bool                 = false,
-    tls_sni:                   u8[..255]            = [],
-    proxy_done:                bool                 = false,
-    proxy_prefix_end:          i64                  = 0,
-    proxy_ip:                  u8[..64]             = [],
+    conn:                      http2::Connection     = http2::Connection { .. },
+    hpack_enc:                 http2::DynamicTable   = http2::DynamicTable { .. },
+    streams:                   H2ServerStream[..128] = [],
+    preface_handled:           bool                  = false,
+    awaiting_h2c_preface:      bool                  = false,
+    server_settings_sent:      bool                  = false,
+    client_settings_acked:     bool                  = false,
+    pending_settings_ack:      bool                  = false,
+    pending_dyn_size_update:   bool                  = false,
+    pending_min_dyn_size:      u64                   = 4096,
+    min_pending_max_size:      i64                   = 4096,
+    server_name:               u8[..64]              = "goose-wing/1.0",
+    header_accumulator:        u8[..16384]           = [],
+    header_accum_stream_id:    u32                   = 0,
+    header_accum_rejected_err: u32                   = 0,
+    header_accum_end_stream:   bool                  = false,
+    header_accum_is_trailer:   bool                  = false,
+    tls_sni:                   u8[..255]             = [],
+    proxy_done:                bool                  = false,
+    proxy_prefix_end:          i64                   = 0,
+    proxy_ip:                  u8[..64]              = [],
 }
 
 fn flush_server_control_frames(sess: H2ServerSession&) {
@@ -96,11 +99,12 @@ const H2_SERVER_INITIAL_STREAM_WINDOW: u32 = 16384;
 fn new_h2_server_session(
     server_name_str: const u8[:] = "goose-wing/1.0",
     now_ms:          u64         = 0,
+    max_streams:     u32         = 100,
 ) -> H2ServerSession {
     var conn = http2::new_h2_connection(now_ms);
     conn.is_server = true;
     conn.enable_push = false;
-    conn.max_concurrent_streams = 16;
+    conn.max_concurrent_streams = min(max(max_streams, 1), 128);
     conn.local_initial_window_size = H2_SERVER_INITIAL_STREAM_WINDOW;
     conn.max_header_list_size = 16384;
     var sess = H2ServerSession {
@@ -118,8 +122,9 @@ fn reset_h2_server_session_inplace(
     sess:            H2ServerSession&,
     server_name_str: const u8[:] = "goose-wing/1.0",
     now_ms:          u64         = 0,
+    max_streams:     u32         = 100,
 ) {
-    sess = new_h2_server_session(server_name_str, now_ms);
+    sess = new_h2_server_session(server_name_str, now_ms, max_streams);
 }
 
 // Finds an active server stream slot by `target_stream_id`, returning its index or `-1`.
@@ -190,10 +195,10 @@ inline fn begin_ctrl_frame<B>(
 }
 
 // Emits the server's initial SETTINGS frame (RFC 9113 Section 6.5)
-fn emit_server_settings<B>(out: B&) -> bool {
+fn emit_server_settings<B>(out: B&, max_concurrent_streams: u32 = 100) -> bool {
     guard begin_ctrl_frame(out, 24, rfc::H2_FRAME_SETTINGS, 0, 0) else { return false; }
     out.append_u16_be(rfc::H2_SETTING_MAX_CONCURRENT_STREAMS);
-    out.append_u32_be(16);
+    out.append_u32_be(min(max(max_concurrent_streams, 1), 128));
     out.append_u16_be(rfc::H2_SETTING_INITIAL_WINDOW_SIZE);
     out.append_u32_be(H2_SERVER_INITIAL_STREAM_WINDOW);
     out.append_u16_be(rfc::H2_SETTING_MAX_FRAME_SIZE);
@@ -278,9 +283,9 @@ inline fn emit_pending_dyn_size_updates<B>(sess: H2ServerSession&, hpack_block: 
     return true;
 }
 
-inline fn encode_h2_res_field(
+inline fn encode_h2_res_field<H>(
     sess:        H2ServerSession&,
-    hpack_block: u8[..16384]&,
+    hpack_block: H&,
     name:        const u8[:],
     val:         const u8[:],
     max_tbl:     i64,
@@ -289,10 +294,10 @@ inline fn encode_h2_res_field(
     return http2::encode_hpack_field(sess.hpack_enc, hpack_block, name, val, mode, true);
 }
 
-fn encode_h2_response_headers_block(
+fn encode_h2_response_headers_block<H>(
     sess:        H2ServerSession&,
     res:         const http::Response&,
-    hpack_block: u8[..16384]&,
+    hpack_block: H&,
 ) -> bool {
     guard emit_pending_dyn_size_updates(sess, hpack_block) else { return false; }
     let max_tbl = sess.hpack_enc.current_max_size as i64;
@@ -331,25 +336,54 @@ fn encode_h2_response_headers_block(
     return true;
 }
 
+inline fn calc_h2_headers_wire_len(block_len: i64, max_frame_sz: u32) -> i64 {
+    let chunk_cap = max(max_frame_sz as i64, 16384);
+    let n_frames = if block_len <= 0 { 1 } else { (block_len + chunk_cap - 1) / chunk_cap };
+    return core::add_sat_i64(core::mul_sat_i64(n_frames, rfc::H2_FRAME_HEADER_LEN), block_len);
+}
+
 inline fn emit_headers_frame_payload<B>(
-    stream_id:   u32,
-    hpack_block: const u8[:],
-    end_stream:  bool,
-    out:         B&,
+    stream_id:    u32,
+    hpack_block:  const u8[:],
+    max_frame_sz: u32,
+    end_stream:   bool,
+    out:          B&,
 ) {
-    var flags: u8 = rfc::H2_FLAG_END_HEADERS;
-    if end_stream { flags |= rfc::H2_FLAG_END_STREAM; }
+    let chunk_cap = max(max_frame_sz as i64, 16384);
+    let first_len = min(hpack_block.len, chunk_cap);
+    var first_flags: u8 = if end_stream { rfc::H2_FLAG_END_STREAM } else { 0 };
+    if hpack_block.len <= chunk_cap {
+        first_flags |= rfc::H2_FLAG_END_HEADERS;
+    }
     let frame_hdr = http2::FrameHeader {
-        length:     hpack_block.len as u32,
+        length:     first_len as u32,
         frame_type: rfc::H2_FRAME_HEADERS,
-        flags:      flags,
+        flags:      first_flags,
         stream_id:  stream_id,
     };
     http2::encode_frame_header_to(frame_hdr, out);
-    out.append(hpack_block);
+    if first_len > 0 {
+        out.append(hpack_block[..first_len]);
+    }
+    var off = first_len;
+    while off < hpack_block.len {
+        let take = min(hpack_block.len - off, chunk_cap);
+        let next_off = off + take;
+        let cont_flags: u8 = if next_off >= hpack_block.len { rfc::H2_FLAG_END_HEADERS } else { 0 };
+        let chdr = http2::FrameHeader {
+            length:     take as u32,
+            frame_type: rfc::H2_FRAME_CONTINUATION,
+            flags:      cont_flags,
+            stream_id:  stream_id,
+        };
+        http2::encode_frame_header_to(chdr, out);
+        out.append(hpack_block[off..next_off]);
+        off = next_off;
+    }
 }
 
-// Encodes HTTP/2 Response HEADERS using HPACK, returning false without emitting when `out` lacks capacity.
+// Encodes HTTP/2 Response HEADERS (and CONTINUATION frames if > peer_max_frame_size) using HPACK,
+// returning false without emitting when `out` lacks capacity.
 fn try_emit_response_headers<B>(
     sess:       H2ServerSession&,
     stream_id:  u32,
@@ -357,10 +391,11 @@ fn try_emit_response_headers<B>(
     end_stream: bool,
     out:        B&,
 ) -> bool {
-    var hpack_block: u8[..16384] = [];
-    if wire_out_has_space(out, 16393) && res.headers.raw_buf.len <= 8192 && res.headers.entries.len <= 64 {
+    var hpack_block: u8[..32768] = [];
+    let max_fsz = sess.conn.peer_max_frame_size;
+    if wire_out_has_space(out, 32790) && res.headers.raw_buf.len <= 8192 && res.headers.entries.len <= 64 {
         guard encode_h2_response_headers_block(sess, res, hpack_block) else { return false; }
-        emit_headers_frame_payload(stream_id, hpack_block[..], end_stream, out);
+        emit_headers_frame_payload(stream_id, hpack_block[..], max_fsz, end_stream, out);
         return true;
     }
     let saved_hpack = sess.hpack_enc;
@@ -368,15 +403,15 @@ fn try_emit_response_headers<B>(
     let saved_min_dyn = sess.pending_min_dyn_size;
     let saved_min_max = sess.min_pending_max_size;
     let ok_enc = encode_h2_response_headers_block(sess, res, hpack_block);
-    let frame_total = core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, hpack_block.len);
-    guard ok_enc && wire_out_has_space(out, frame_total) else {
+    let wire_need = calc_h2_headers_wire_len(hpack_block.len, max_fsz);
+    guard ok_enc && wire_out_has_space(out, wire_need) else {
         sess.hpack_enc = saved_hpack;
         sess.pending_dyn_size_update = saved_dyn_flag;
         sess.pending_min_dyn_size = saved_min_dyn;
         sess.min_pending_max_size = saved_min_max;
         return false;
     }
-    emit_headers_frame_payload(stream_id, hpack_block[..], end_stream, out);
+    emit_headers_frame_payload(stream_id, hpack_block[..], max_fsz, end_stream, out);
     return true;
 }
 
@@ -462,10 +497,10 @@ fn emit_response_data<B>(
     return sent;
 }
 
-fn encode_h2_response_trailers_block(
+fn encode_h2_response_trailers_block<H>(
     sess:        H2ServerSession&,
     trailers:    const http::HeaderMap&,
-    hpack_block: u8[..4096]&,
+    hpack_block: H&,
 ) -> bool {
     for &e in trailers.entries {
         let name_slice = http::entry_name(trailers, e);
@@ -492,7 +527,12 @@ fn encode_h2_response_trailers_block(
     return true;
 }
 
-inline fn emit_trailers_frame_payload<B>(stream_id: u32, hpack_block: const u8[:], out: B&) {
+inline fn emit_trailers_frame_payload<B>(
+    stream_id:    u32,
+    hpack_block:  const u8[:],
+    max_frame_sz: u32,
+    out:          B&,
+) {
     if hpack_block.len == 0 {
         let empty_data = http2::FrameHeader {
             length:     0,
@@ -503,10 +543,11 @@ inline fn emit_trailers_frame_payload<B>(stream_id: u32, hpack_block: const u8[:
         http2::encode_frame_header_to(empty_data, out);
         return;
     }
-    emit_headers_frame_payload(stream_id, hpack_block, true, out);
+    emit_headers_frame_payload(stream_id, hpack_block, max_frame_sz, true, out);
 }
 
-// Encodes HTTP/2 Response Trailing HEADERS using HPACK, returning false without mutation when `out` lacks capacity.
+// Encodes HTTP/2 Response Trailing HEADERS (and CONTINUATION frames if > peer_max_frame_size) using HPACK,
+// returning false without mutation when `out` lacks capacity.
 fn try_emit_response_trailers<B>(
     sess:      H2ServerSession&,
     stream_id: u32,
@@ -514,10 +555,11 @@ fn try_emit_response_trailers<B>(
     out:       B&,
 ) -> bool {
     guard trailers.entries.len > 0 else { return true; }
-    var hpack_block: u8[..4096] = [];
-    if wire_out_has_space(out, 4105) && trailers.raw_buf.len <= 2048 && trailers.entries.len <= 32 {
+    var hpack_block: u8[..16384] = [];
+    let max_fsz = sess.conn.peer_max_frame_size;
+    if wire_out_has_space(out, 16402) && trailers.raw_buf.len <= 2048 && trailers.entries.len <= 32 {
         guard encode_h2_response_trailers_block(sess, trailers, hpack_block) else { return false; }
-        emit_trailers_frame_payload(stream_id, hpack_block[..], out);
+        emit_trailers_frame_payload(stream_id, hpack_block[..], max_fsz, out);
         return true;
     }
     let saved_hpack = sess.hpack_enc;
@@ -525,15 +567,15 @@ fn try_emit_response_trailers<B>(
     let saved_min_dyn = sess.pending_min_dyn_size;
     let saved_min_max = sess.min_pending_max_size;
     let ok_enc = encode_h2_response_trailers_block(sess, trailers, hpack_block);
-    let frame_total = core::add_sat_i64(rfc::H2_FRAME_HEADER_LEN, hpack_block.len);
-    guard ok_enc && wire_out_has_space(out, frame_total) else {
+    let wire_need = calc_h2_headers_wire_len(hpack_block.len, max_fsz);
+    guard ok_enc && wire_out_has_space(out, wire_need) else {
         sess.hpack_enc = saved_hpack;
         sess.pending_dyn_size_update = saved_dyn_flag;
         sess.pending_min_dyn_size = saved_min_dyn;
         sess.min_pending_max_size = saved_min_max;
         return false;
     }
-    emit_trailers_frame_payload(stream_id, hpack_block[..], out);
+    emit_trailers_frame_payload(stream_id, hpack_block[..], max_fsz, out);
     return true;
 }
 
@@ -581,13 +623,33 @@ fn lease_spill_slab_with_data(
     st:           H2ServerStream&,
     initial_data: const u8[:],
 ) -> bool {
-    let slab_idx = acquire_spill_slab(pool);
-    guard slab_idx >= 0 && slab_idx < pool.slabs.len else { return false; }
-    guard pool.slabs[slab_idx].data.try_set(initial_data) else {
-        release_spill_slab(pool, slab_idx);
-        return false;
+    var head_idx: i32 = -1;
+    var tail_idx: i32 = -1;
+    var off:      i64 = 0;
+    loop {
+        let slab_idx = acquire_spill_slab(pool);
+        guard slab_idx >= 0 && slab_idx < pool.slabs.len else {
+            release_spill_slab_chain(pool, head_idx);
+            return false;
+        }
+        let end_off = min(off + 65536, initial_data.len);
+        guard pool.slabs[slab_idx].data.try_set(initial_data[off..end_off]) else {
+            release_spill_slab(pool, slab_idx);
+            release_spill_slab_chain(pool, head_idx);
+            return false;
+        }
+        if head_idx < 0 {
+            head_idx = slab_idx;
+        } else if tail_idx >= 0 && tail_idx < pool.slabs.len {
+            pool.slabs[tail_idx].next_slab_idx = slab_idx;
+        }
+        tail_idx = slab_idx;
+        off = end_off;
+        if off >= initial_data.len { break; }
     }
-    st.spill_slab_idx = slab_idx;
+    st.spill_slab_idx = head_idx;
+    st.spill_tail_idx = tail_idx;
+    st.body_bytes_len = initial_data.len;
     st.slab_lease_deadline_ns = core::add_sat_u64(core::monotonic_now().as_nanos(), 3000000000);
     return true;
 }
@@ -609,7 +671,7 @@ fn terminate_server_stream(
     if s_idx >= 0 && s_idx < sess.streams.len {
         let st .= sess.streams[s_idx];
         if st.spill_slab_idx >= 0 {
-            release_spill_slab(pipeline.slab_pool, st.spill_slab_idx);
+            release_spill_slab_chain(pipeline.slab_pool, st.spill_slab_idx);
         }
         st = H2ServerStream { .. };
     }
@@ -618,7 +680,7 @@ fn terminate_server_stream(
 fn cleanup_h2_server_session(sess: H2ServerSession&, pipeline: server::ServerPipelineConfig&) {
     for &st in sess.streams {
         if st.active && st.spill_slab_idx >= 0 {
-            release_spill_slab(pipeline.slab_pool, st.spill_slab_idx);
+            release_spill_slab_chain(pipeline.slab_pool, st.spill_slab_idx);
         }
         st = H2ServerStream { .. };
     }

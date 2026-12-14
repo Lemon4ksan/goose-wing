@@ -753,7 +753,7 @@ fn send_h2_stream_body_abortable(
             );
             guard http::ok(w_err) else { return w_err; }
         }
-        let max_f = g_h2_mux.peer_max_frame[hpack_idx] as i64;
+        let max_f = g_h2_mux_peer_max_frame[hpack_idx] as i64;
         let max_cap = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 65520);
         let avail_win = min(conn.h2_peer_conn_send_window, stream_win);
         let chunk_len = min(body.len - sent_off, min(avail_win, max_cap));
@@ -817,12 +817,12 @@ fn open_h2_response_stream(
     let ok_hdrs = if ctx.body_prechunked {
         encode_h2_headers_block(
             ctx.current_method[..], url_val, is_https, hop_hdrs, hpack_enc, stream_id,
-            end_at_headers, !conn.h2_preface_sent, hdr_wire, g_h2_mux.peer_max_frame[hpack_idx], shaping.h2,
+            end_at_headers, !conn.h2_preface_sent, hdr_wire, g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
         )
     } else {
         encode_h2_headers_block(
             ctx.current_method[..], url_val, is_https, ctx.headers, hpack_enc, stream_id,
-            end_at_headers, !conn.h2_preface_sent, hdr_wire, g_h2_mux.peer_max_frame[hpack_idx], shaping.h2,
+            end_at_headers, !conn.h2_preface_sent, hdr_wire, g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
         )
     };
     guard ok_hdrs else {
@@ -867,7 +867,7 @@ fn open_h2_response_stream(
     if has_trailers {
         var tr_wire: u8[..65536] = [];
         guard send_h2_trailers_block(
-            hpack_enc, stream_id, req_trailers, g_h2_mux.peer_max_frame[hpack_idx], tr_wire,
+            hpack_enc, stream_id, req_trailers, g_h2_mux_peer_max_frame[hpack_idx], tr_wire,
         ) && send_all_deadline(conn.transport, tr_wire[..], wr_dl) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/2 trailers");
         }
@@ -1682,7 +1682,7 @@ fn send_h2_mmap_upload_chunks(
             );
             guard http::ok(w_err) else { return false; }
         }
-        let max_f = g_h2_mux.peer_max_frame[hpack_idx] as i64;
+        let max_f = g_h2_mux_peer_max_frame[hpack_idx] as i64;
         let max_cap = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 32768);
         let avail_win = min(conn.h2_peer_conn_send_window, stream_win);
         let rem = mf.size - off;
@@ -1736,7 +1736,7 @@ fn send_h2_mmap_upload(
     guard encode_h2_headers_block(
         ctx.current_method[..], url_val, url_val.is_secure_scheme(), ctx.headers, hpack_enc,
         stream_id, mf.size == 0, !conn.h2_preface_sent, hdr_wire,
-        g_h2_mux.peer_max_frame[hpack_idx], shaping.h2,
+        g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
     ) else {
         return false;
     }

@@ -8,44 +8,64 @@ namespace wing_grpc;
 import std;
 import core;
 import rfc.grpc;
+import http.headers;
 import .constants;
 import .status;
 import .internal;
 
 namespace core = wing_core;
 namespace grpc_internal = wing_grpc_internal;
+namespace http = wing_http;
 namespace rfc = wing_rfc;
 
 // ---- Length-Prefixed Message (LPM) Framing ------------------------------
 
 // Encodes a payload into a 5-byte Length-Prefixed Message (LPM):
 // [1-byte Flag] [4-byte Big-Endian Length] [Payload]
-// When `compressed` is true, `payload` is Gzip-compressed before framing.
-fn encode_lpm<B>(payload: const u8[:], out: B&, compressed: bool = false) {
-    guard (payload.len as u64) <= 0xFFFFFFFF else { return; }
+// When `compressed` is true, `payload` is compressed using `encoding` (`gzip`, `deflate`, or `zstd`).
+// Rolls back `out` and returns `false` on overflow, unsupported encoding, or compression error.
+fn try_encode_lpm<B>(
+    payload:    const u8[:],
+    out:        B&,
+    compressed: bool        = false,
+    encoding:   const u8[:] = "gzip",
+) -> bool {
+    guard (payload.len as u64) <= 0xFFFFFFFF else { return false; }
     let orig_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(orig_len, 0); };
+
     if compressed {
-        let max_gz = min(core::add_sat_i64(core::add_sat_i64(payload.len, payload.len), 128), 0xFFFFFFFF);
-        var gz_buf: u8[..] = [..max_gz];
-        guard core::gzip_compress(payload, gz_buf, 6) && (gz_buf.len as u64) <= 0xFFFFFFFF else {
-            return;
+        let enc = encoding.trim_lws();
+        guard !enc.eq_ascii_fold("identity") else { return false; }
+        var comp_buf: u8[>..] = [];
+        guard grpc_internal::compress_grpc_payload(payload, enc, comp_buf)
+            && (comp_buf.len as u64) <= 0xFFFFFFFF else {
+            return false;
         }
         var hdr_c: u8[..8] = [];
         hdr_c.push(rfc::GRPC_FLAG_COMPRESSED);
-        hdr_c.append_u32_be(gz_buf.len as u32);
-        guard out.try_append(hdr_c[..]) && out.try_append(gz_buf[..]) else {
-            out.resize(orig_len, 0);
-            return;
+        hdr_c.append_u32_be(comp_buf.len as u32);
+        guard out.try_append(hdr_c[..]) && out.try_append(comp_buf[..]) else {
+            return false;
         }
-        return;
+        committed = true;
+        return true;
     }
+
     var hdr_u: u8[..8] = [];
     hdr_u.push(0x00);
     hdr_u.append_u32_be(payload.len as u32);
     guard out.try_append(hdr_u[..]) && out.try_append(payload) else {
-        out.resize(orig_len, 0);
-        return;
+        return false;
     }
+    committed = true;
+    return true;
+}
+
+// Encodes a payload into a 5-byte Length-Prefixed Message (LPM) with Gzip when `compressed` is true.
+fn encode_lpm<B>(payload: const u8[:], out: B&, compressed: bool = false) {
+    let _ = try_encode_lpm(payload, out, compressed, "gzip");
 }
 
 // Decodes a single LPM frame starting at offset in wire bytes without buffer copying.
@@ -172,15 +192,16 @@ fn next_message<B>(p: StreamParser&, out: B&, out_compressed: bool&) -> bool {
 
 // ---- gRPC-Web Framing (Trailers-in-Body) ---------------------------------
 
-// Encodes gRPC-Web trailers frame into body payload with flag 0x80.
-// Trailer format: "grpc-status: <status>\r\ngrpc-message: <message>\r\n[custom-trailers]\r\n"
-fn encode_web_trailers_with_meta<B>(
+// Encodes gRPC-Web trailers frame into body payload with flag 0x80, including optional
+// `grpc-status-details-bin` (`details`) and custom trailers. Rolls back `out` on overflow.
+fn encode_web_trailers_full<B>(
     status:         StatusCode,
     message:        const u8[:],
+    details:        const ErrorDetail[:],
     extra_trailers: const Metadata[:],
     out:            B&,
-) {
-    var trailer_body: u8[..8192] = [];
+) -> bool {
+    var trailer_body: u8[..16384] = [];
     trailer_body.append("grpc-status: ");
     let code = status_to_code(status);
     code.format_u32_dec(trailer_body);
@@ -199,6 +220,22 @@ fn encode_web_trailers_with_meta<B>(
         }
     }
 
+    if details.len > 0 {
+        var st_tmp = error(status, message);
+        for &d in details {
+            let _ = st_tmp.details.try_push(d);
+        }
+        var details_b64: u8[..6000] = [];
+        if encode_status_details_bin(st_tmp, details_b64) && details_b64.len > 0 {
+            let mark_d = trailer_body.len;
+            if !trailer_body.try_append("grpc-status-details-bin: ")
+                || !trailer_body.try_append(details_b64[..])
+                || !trailer_body.try_append("\r\n") {
+                trailer_body.resize(mark_d, 0);
+            }
+        }
+    }
+
     for &m in extra_trailers {
         guard grpc_internal::is_valid_custom_metadata(m.key[..], m.value[..]) else { continue; }
         let mark = trailer_body.len;
@@ -209,18 +246,32 @@ fn encode_web_trailers_with_meta<B>(
     }
 
     let orig_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(orig_len, 0); };
     var tr_hdr: u8[..8] = [];
     tr_hdr.push(rfc::GRPC_WEB_FLAG_TRAILERS);
     tr_hdr.append_u32_be(trailer_body.len as u32);
     guard out.try_append(tr_hdr[..]) && out.try_append(trailer_body[..]) else {
-        out.resize(orig_len, 0);
-        return;
+        return false;
     }
+    committed = true;
+    return true;
+}
+
+fn encode_web_trailers_with_meta<B>(
+    status:         StatusCode,
+    message:        const u8[:],
+    extra_trailers: const Metadata[:],
+    out:            B&,
+) {
+    let empty_details: ErrorDetail[0] = [];
+    let _ = encode_web_trailers_full(status, message, empty_details[..], extra_trailers, out);
 }
 
 fn encode_web_trailers<B>(status: StatusCode, message: const u8[:], out: B&) {
-    let empty_trailers: Metadata[0] = [];
-    encode_web_trailers_with_meta(status, message, empty_trailers[..], out);
+    let empty_details:  ErrorDetail[0] = [];
+    let empty_trailers: Metadata[0]    = [];
+    let _ = encode_web_trailers_full(status, message, empty_details[..], empty_trailers[..], out);
 }
 
 // Decodes a gRPC-Web frame (distinguishing data messages from trailer frames).
@@ -253,6 +304,59 @@ fn decode_web_frame<B>(
     return core::add_sat_u64(5, len_val) as u32, true;
 }
 
+// Parses gRPC-Web body trailers block (HTTP/1-style headers) into status, message,
+// custom trailers, and `grpc-status-details-bin` error details.
+//
+// Example:
+//   trailer_bytes = "grpc-status: 0\r\ngrpc-message: OK\r\n"
+//   returns: true, out_status = StatusCode.Ok, out_message = "OK"
+fn parse_web_trailers_full<B>(
+    trailer_bytes: const u8[:],
+    out_status:    StatusCode&,
+    out_message:   B&,
+    out_trailers:  http::HeaderMap&,
+    out_details:   ErrorDetail[..4]&,
+) -> bool {
+    var tmp_status = StatusCode.Ok;
+    var rem = trailer_bytes;
+    var saw_status_key:     bool       = false;
+    var found_valid_status: bool       = false;
+    var tmp_msg:            u8[..256]  = [];
+    var tmp_details_b64:    u8[..6000] = [];
+    var tmp_trailers = http::HeaderMap { .. };
+    var tmp_details: ErrorDetail[..4] = [];
+
+    while rem.len > 0 {
+        let line_raw, rest, ok_nl = rem.split_once_byte('\n');
+        guard ok_nl else { return false; }
+        let line, ok_cr = line_raw.strip_suffix("\r");
+        guard ok_cr else { return false; }
+        if line.len > 0 {
+            guard grpc_internal::parse_web_trailer_line(
+                line, saw_status_key, found_valid_status, tmp_status, tmp_msg, tmp_details_b64, tmp_trailers,
+            ) else {
+                return false;
+            }
+        }
+        rem = rest;
+    }
+
+    guard found_valid_status else { return false; }
+    if tmp_details_b64.len > 0 {
+        guard decode_status_details(tmp_details_b64[..], tmp_status, tmp_status, tmp_msg, tmp_details) else {
+            return false;
+        }
+    }
+    guard out_message.try_set(tmp_msg[..]) else { return false; }
+    out_status = tmp_status;
+    out_trailers = tmp_trailers;
+    out_details.clear();
+    for &d in tmp_details {
+        let _ = out_details.try_push(d);
+    }
+    return true;
+}
+
 // Parses gRPC-Web body trailers block (HTTP/1-style headers) to extract status and message.
 //
 // Example:
@@ -263,31 +367,9 @@ fn parse_web_trailers<B>(
     out_status:    StatusCode&,
     out_message:   B&,
 ) -> bool {
-    var tmp_status = StatusCode.Ok;
-    var rem = trailer_bytes;
-    var saw_status_key:     bool      = false;
-    var found_valid_status: bool      = false;
-    var tmp_msg:            u8[..256] = [];
-
-    while rem.len > 0 {
-        let line_raw, rest, ok_nl = rem.split_once_byte('\n');
-        guard ok_nl else { return false; }
-        let line, ok_cr = line_raw.strip_suffix("\r");
-        guard ok_cr else { return false; }
-        if line.len > 0 {
-            guard grpc_internal::parse_web_trailer_line(
-                line, saw_status_key, found_valid_status, tmp_status, tmp_msg,
-            ) else {
-                return false;
-            }
-        }
-        rem = rest;
-    }
-
-    guard found_valid_status else { return false; }
-    guard out_message.try_set(tmp_msg[..]) else { return false; }
-    out_status = tmp_status;
-    return true;
+    var tmp_tr = http::HeaderMap { .. };
+    var tmp_det: ErrorDetail[..4] = [];
+    return parse_web_trailers_full(trailer_bytes, out_status, out_message, tmp_tr, tmp_det);
 }
 
 // ---- gRPC-Web Text Base64 Codec -----------------------------------------
@@ -370,16 +452,14 @@ fn pb_read_varint(wire: const u8[:], idx: i64&) -> u64, bool {
 
 // Appends a Base-128 Varint representation of `val` into `out`.
 fn pb_write_varint<B>(val: u64, out: B&) -> bool {
-    let req_len = grpc_internal::protowire_varint_len(val) as i64;
-    let needed = core::add_sat_i64(out.len, req_len);
-    guard needed <= out.cap else { return false; }
+    var tmp: u8[..16] = [];
     var v = val;
     while v >= 0x80 {
-        out.push(((v & 0x7F) as u8) | 0x80);
+        tmp.push(((v & 0x7F) as u8) | 0x80);
         v = v >> 7;
     }
-    out.push((v & 0x7F) as u8);
-    return true;
+    tmp.push((v & 0x7F) as u8);
+    return out.try_append(tmp[..]);
 }
 
 // Advances `idx` past a single Protobuf field value of type `wire_type`.
@@ -501,16 +581,9 @@ fn pb_read_bytes_field(wire: const u8[:], field_num: u32) -> const u8[:], bool {
 // Encodes a length-delimited Protobuf string/bytes field (`wire_type = 2`) into `out`.
 fn pb_write_bytes_field<B>(field_num: u32, payload: const u8[:], out: B&) -> bool {
     guard field_num >= 1 && field_num <= PB_MAX_FIELD_NUM else { return false; }
+    var hdr_tmp: u8[..32] = [];
     let tag = core::shl_sat_u64(field_num, 3) | (PB_WIRE_LEN as u64);
-    let len_u64 = payload.len as u64;
-    let hdr_len = core::add_sat_u64(
-        grpc_internal::protowire_varint_len(tag),
-        grpc_internal::protowire_varint_len(len_u64),
-    ) as i64;
-    let needed = core::add_sat_i64(core::add_sat_i64(out.len, hdr_len), payload.len);
-    guard needed <= out.cap else { return false; }
-    let _ = pb_write_varint(tag, out);
-    let _ = pb_write_varint(len_u64, out);
-    out.append(payload);
-    return true;
+    let _ = pb_write_varint(tag, hdr_tmp);
+    let _ = pb_write_varint(payload.len as u64, hdr_tmp);
+    return grpc_internal::append_pb_header_and_payload(hdr_tmp[..], payload, out);
 }

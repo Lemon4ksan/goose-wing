@@ -1207,6 +1207,7 @@ fn test_live_reverse_proxy_failover() {
     let live_port = net::tcp_getsockname_port(live_lfd);
 
     g_e2e_proxy = proxy::new_reverse_proxy(proxy::LbPolicy.RoundRobin);
+    g_e2e_proxy.config.max_retries = 0;
     g_e2e_proxy.cluster.max_fails = 1;
     assert(g_e2e_proxy.cluster.add_upstream_target("127.0.0.1", dead_port, 1));
     assert(g_e2e_proxy.cluster.add_upstream_target("127.0.0.1", live_port, 1));

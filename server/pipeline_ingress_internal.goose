@@ -304,14 +304,41 @@ fn stage_server_slowloris(
 }
 
 // Stage 1 (Server Ingress): RFC 9110 §10.1.1 `Expect: 100-continue` validation.
-fn stage_server_expect_100(req: const http::Request&, res: http::Response&) -> wire::StageVerdict {
+// Marks `sctx.emit_100_continue` when a valid `Expect: 100-continue` is received on HTTP/1.1.
+fn stage_server_expect_100(
+    req:  const http::Request&,
+    res:  http::Response&,
+    sctx: server::ServerStageCtx&,
+) -> wire::StageVerdict {
     let _prof = server_prof::lit_prof_enter("stage.expect_100");
     defer server_prof::lit_prof_leave(_prof);
     guard server::validate_pipeline_expect_header(req) else {
         res.status_code = rfc::STATUS_EXPECTATION_FAILED;
         return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_EXPECTATION_FAILED as u16 };
     }
+    if server::has_expect_100_continue(req) {
+        sctx.emit_100_continue = true;
+    }
     return wire::StageVerdict.Continue;
+}
+
+// Validates `Expect` and appends `HTTP/1.1 100 Continue\r\n\r\n` into `out_wire` when satisfied (RFC 9110 §10.1.1).
+fn stage_server_expect_100_wire<B>(
+    req:      const http::Request&,
+    res:      http::Response&,
+    out_wire: B&,
+) -> wire::StageVerdict {
+    var dummy = server::ServerStageCtx { .. };
+    let v = stage_server_expect_100(req, res, dummy);
+    if dummy.emit_100_continue {
+        let _ = out_wire.try_append("HTTP/1.1 100 Continue\r\n\r\n");
+    }
+    return v;
+}
+
+fn stage_server_expect_100(req: const http::Request&, res: http::Response&) -> wire::StageVerdict {
+    var dummy = server::ServerStageCtx { .. };
+    return stage_server_expect_100(req, res, dummy);
 }
 
 // Stage 2 (Server Ingress): Zero-allocation L7 `server::EdgeFilter` rule inspection.
@@ -325,7 +352,7 @@ fn stage_server_edge_filter(
     let _prof = server_prof::lit_prof_enter("stage.edge_filter");
     defer server_prof::lit_prof_leave(_prof);
     let eff_path = if canon_url.len > 0 { canon_url } else { req.url[..] };
-    let verdict = server::evaluate_edge_filter(filter, req.method[..], eff_path, req.headers);
+    let verdict = server::evaluate_edge_filter(filter, req.method[..], eff_path, req.headers, req.body.len);
     return match verdict {
         Pass => wire::StageVerdict.Continue,
         BlockForbidden => {
@@ -423,6 +450,11 @@ fn stage_server_route_match<Router>(
             res.status_code = rfc::STATUS_METHOD_NOT_ALLOWED;
             http::set_header(res, rfc::HEADER_ALLOW, mna.allow_header[..]);
             wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_METHOD_NOT_ALLOWED as u16 }
+        },
+        OptionsStar opt => {
+            res.status_code = rfc::STATUS_OK;
+            http::set_header(res, rfc::HEADER_ALLOW, opt.allow_header[..]);
+            wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_OK as u16 }
         },
         Found _ => {
             let _ = ext.matched_route.try_set(truncate_bytes(ext.canon_url[..], 64));

@@ -1198,17 +1198,17 @@ fn test_alert_474_refused_headers_without_end_advances_last_stream_id(t: lit::T&
 }
 
 fn test_alert_475_stash_parked_request_rejects_over_4k_body(t: lit::T&) {
-    t.run("Alert #475: stash_parked_request fails closed when body exceeds 4096 bytes") { sub =>
+    t.run("Alert #475: stash_parked_request fails closed when body exceeds max async body cap") { sub =>
+        var reactor = server::AsyncServerReactor { .. };
         var src = http::new_request("POST", "/upload");
-        for _ in 5000 {
-            src.body.push('x');
-        }
+        src.body.resize(server_internal::ASYNC_REACTOR_MAX_RX_CAP + 1, 'x');
         var parked = server_internal::ParkedHttpRequest { .. };
         sub.assert_false(
-            server_internal::stash_parked_request(parked, src),
-            "body > 4096 bytes rejected instead of silently truncated",
+            server_internal::stash_parked_request(reactor, parked, src),
+            "oversized body rejected instead of silently truncated",
         );
-        sub.assert_eq(parked.req_body.len, 0, "parked req_body left empty on failure");
+        sub.assert_eq(parked.req_body_len, 0, "parked req_body_len left empty on failure");
+        sub.assert_eq(parked.req_body_cap, 0, "parked req_body_cap left zero on failure");
     };
 }
 

@@ -1096,7 +1096,7 @@ fn test_server_audit_regressions(t: lit::T&) {
         var sess = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
         sub.assert_true(sess.conn.is_server, "H2ServerSession must initialize conn.is_server = true");
         sub.assert_false(sess.conn.enable_push, "H2ServerSession must initialize conn.enable_push = false");
-        sub.assert_eq(sess.conn.max_concurrent_streams, 16, "H2ServerSession max_concurrent_streams is 16");
+        sub.assert_eq(sess.conn.max_concurrent_streams, 100, "H2ServerSession max_concurrent_streams defaults to 100");
 
         // F012 & F013: copy_stream_headers_and_trailers must populate req.presence_mask so http::header() works on HTTP/2 requests!
         // Test with HTTP/2 QUERY request which requires Content-Type in pipeline.goose
@@ -1243,10 +1243,10 @@ fn test_server_audit_regressions(t: lit::T&) {
         // F029: OPTIONS * on router with a single route in a method tree
         let m_star = server::match_route(router, "OPTIONS", "*", params);
         let ok_star = match m_star {
-            MethodNotAllowed mna => core::contains(mna.allow_header[..], "POST"),
+            OptionsStar opt => core::contains(opt.allow_header[..], "POST"),
             _ => false,
         };
-        sub.assert_true(ok_star, "OPTIONS * includes POST when POST tree has a single root route");
+        sub.assert_true(ok_star, "OPTIONS * returns OptionsStar including POST when POST tree has a single root route");
     };
 
     t.run("5. Server Host/CONNECT, serializer, pipe 400 dedup & mmap") { sub =>
@@ -1553,7 +1553,7 @@ fn test_srv_reg1_s2(t: lit::T&) {
         var sess = server_internal::new_h2_server_session("goose-wing/1.0", 1000);
         sub.assert_true(sess.conn.is_server, "H2ServerSession must initialize conn.is_server = true");
         sub.assert_false(sess.conn.enable_push, "H2ServerSession must initialize conn.enable_push = false");
-        sub.assert_eq(sess.conn.max_concurrent_streams, 16, "H2ServerSession max_concurrent_streams is 16");
+        sub.assert_eq(sess.conn.max_concurrent_streams, 100, "H2ServerSession max_concurrent_streams defaults to 100");
 
         // F012 & F013: copy_stream_headers_and_trailers must populate req.presence_mask so http::header() works on HTTP/2 requests!
         var pipeline = server::new_server_pipeline_config("example.com", security::new_gcra_quota(1000, wing::secs(1), 100));
@@ -1713,10 +1713,10 @@ fn test_srv_reg1_s4(t: lit::T&) {
         // F029: OPTIONS * on router with a single route in a method tree
         let m_star = server::match_route(router, "OPTIONS", "*", params);
         let ok_star = match m_star {
-            MethodNotAllowed mna => core::contains(mna.allow_header[..], "POST"),
+            OptionsStar opt => core::contains(opt.allow_header[..], "POST"),
             _ => false,
         };
-        sub.assert_true(ok_star, "OPTIONS * includes POST when POST tree has a single root route");
+        sub.assert_true(ok_star, "OPTIONS * returns OptionsStar including POST when POST tree has a single root route");
     };
 }
 
@@ -2407,11 +2407,11 @@ fn test_srv_reg3_r3_h2_and_router(t: lit::T&) {
         server::add_route(rtr, "GET", "/ping", 2);
         var params_opt = http::ZeroAllocParams { .. };
         let m_star = server::match_route(rtr, "OPTIONS", "*", params_opt);
-        let m_star_is_405 = match m_star {
-            MethodNotAllowed _ => true,
+        let m_star_is_opt = match m_star {
+            OptionsStar _ => true,
             _ => false,
         };
-        sub.assert_true(m_star_is_405, "OPTIONS * returns server-wide Allow via MethodNotAllowed, not matching /{*any}");
+        sub.assert_true(m_star_is_opt, "OPTIONS * returns server-wide Allow via OptionsStar, not matching /{*any}");
 
         // F009c: Suffix param /archive/{name}.tar.gz with dots inside parameter value ("app.v1.tar.gz")
         server::add_route(rtr, "GET", "/archive/{name}.tar.gz", 3);

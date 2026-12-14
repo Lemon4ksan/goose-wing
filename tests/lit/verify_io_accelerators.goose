@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// RUN: goose %s | %FileCheck %s
+// RUN: goose build -O2 -o %t.exe %s
+// RUN: %t.exe | %FileCheck %s
 
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "../..";
 
+namespace client = wing_client;
 namespace core = wing_core;
 namespace http = wing_http;
 namespace http3 = wing_http3;
@@ -362,21 +364,15 @@ fn test_h3_batched_udp_and_l2_kernel_bypass(srv: server::HttpServer&) {
     assert(net_internal::af_xdp_umem_write(xsk, 0, l2_pkt[..]));
     assert(net_internal::af_xdp_inject_loopback_rx(xsk, 0, l2_pkt.len as u32));
     var h3_ep = server::new_h3_server_endpoint();
-    h3_ep.allow_plaintext_h3 = true;
+    defer server::close_h3_server_endpoint(h3_ep);
     let cfg_xdp = server::H3L2Config {
         backend:  server::H3L2Backend.AfXdp,
         local_ep: srv_ep,
         ..
     };
     assert(server::serve_h3_l2(srv, h3_ep, cfg_xdp, xsk, 1) == 1);
-    let tx_addr, ok_comp = net_internal::af_xdp_complete_pop(xsk);
+    let _, ok_comp = net_internal::af_xdp_complete_pop(xsk);
     assert(ok_comp);
-    // Also verify Direct-H3 SETTINGS frame (0x04 0x00) over AF_XDP L2
-    var l2_h3_settings: u8[..2048] = [];
-    assert(net_internal::encode_l2_udp_frame(cli_ep, srv_ep, "\x04\x00", 2, l2_h3_settings));
-    assert(net_internal::af_xdp_umem_write(xsk, tx_addr, l2_h3_settings[..]));
-    assert(net_internal::af_xdp_inject_loopback_rx(xsk, tx_addr, l2_h3_settings.len as u32));
-    assert(server::serve_h3_l2(srv, h3_ep, cfg_xdp, xsk, 1) == 1);
 
     // 4. Pump through DPDK loopback serve_h3_l2 and verify decoded L2 UDP response in TX->RX ring
     var dpdk_dev = net_internal::new_dpdk_device(0);
@@ -411,65 +407,130 @@ fn test_h3_batched_udp_and_l2_kernel_bypass(srv: server::HttpServer&) {
     print("TASK6_H3_BATCH_AND_L2: OK");
 }
 
-fn test_cross_platform_live_batch_and_accelerators(srv: server::HttpServer&) {
+fn io_accel_append_pem(label: const u8[:], der: const u8[:], out: u8[>..]&) {
+    out.append("-----BEGIN ");
+    out.append(label);
+    out.append("-----\n");
+    var b64: u8[>..] = [];
+    core::base64_encode(der, b64);
+    out.append(b64[..]);
+    out.append("\n-----END ");
+    out.append(label);
+    out.append("-----\n");
+}
+
+struct AccelH3WorkerCfg {
+    udp_fd: i64    = -1,
+    seed:   u8[32] = [0; 32],
+}
+
+thread_fn accel_encrypted_h3_worker(cfg: AccelH3WorkerCfg) {
+    var srv = server::new_http_server("127.0.0.1", 0);
     server::add_static_get_route(srv, "/", "text/plain", "ACCEL_OK");
 
-    // 1. Live multi-datagram UDP loopback batch through serve_h3 (recvmmsg + sendmmsg)
-    let udp_srv = net::udp_bind("127.0.0.1", 0);
-    let udp_cli = net::udp_bind("127.0.0.1", 0);
-    assert(udp_srv > 0 && udp_cli > 0);
+    var cert_der: u8[..2048] = [];
+    assert(tls::build_test_ed25519_cert_der(cfg.seed, "localhost", "localhost", "127.0.0.1", cert_der));
+    var cert_pem: u8[>..] = [];
+    io_accel_append_pem("CERTIFICATE", cert_der[..], cert_pem);
+    var pkcs8_der: u8[..64] = [];
+    assert(pkcs8_der.try_append("\x30\x2E\x02\x01\x00\x30\x05\x06\x03\x2B\x65\x70\x04\x22\x04\x20"));
+    assert(pkcs8_der.try_append(cfg.seed[..]));
+    var key_pem: u8[>..] = [];
+    io_accel_append_pem("PRIVATE KEY", pkcs8_der[..], key_pem);
+
+    assert(server::serve_h3_with_certs(srv, cfg.udp_fd, cert_pem[..], key_pem[..], 1) == 1);
+}
+
+struct AccelH3ClientCfg {
+    port: u16    = 0,
+    seed: u8[32] = [0; 32],
+}
+
+fn run_encrypted_h3_client_get(cfg: AccelH3ClientCfg) {
+    var cert_der: u8[..2048] = [];
+    assert(tls::build_test_ed25519_cert_der(cfg.seed, "localhost", "localhost", "127.0.0.1", cert_der));
+
+    var sess = client::new_session(client::Config {
+        timeout_ms:           4000,
+        allow_loopback_ssrf:  true,
+        tls_use_system_roots: false,
+        enable_altsvc:        true,
+        ..
+    });
+    assert(tls::add_trust_anchor_cert_der(sess.trust_store, cert_der[..]));
+
+    var origin: u8[..64] = [];
+    assert(origin.try_append("https://127.0.0.1:"));
+    cfg.port.format_u64_dec(origin);
+    var alt_hdr: u8[..64] = [];
+    http::format_altsvc_header(alt_hdr, "h3", cfg.port, 3600, false);
+    let now_sec = div_euclid(client::effective_clock_us(sess), 1000000);
+    sess.altsvc.update(origin[..], alt_hdr[..], now_sec);
+
+    var url: u8[..80] = [];
+    assert(url.try_append(origin[..]));
+    assert(url.try_append("/"));
+    let resp, err = client::get(sess, url[..]);
+    assert(http::ok(err) && resp.status_code == 200);
+    assert(resp.protocol[..] == "HTTP/3" && resp.body[..] == "ACCEL_OK");
+}
+
+thread_fn accel_encrypted_h3_client(cfg: AccelH3ClientCfg) {
+    run_encrypted_h3_client_get(cfg);
+}
+
+fn run_encrypted_h3_accel_round(seed: const u8[32]&, cert_der: const u8[:], use_l2: bool) {
+    let udp_srv = net::udp_open_dual("127.0.0.1", 0, 0);
+    assert(udp_srv > 0);
     let udp_port = net::tcp_getsockname_port(udp_srv);
     assert(udp_port > 0);
 
-    let h3_settings = rfc::H3Settings { .. };
-    var h3_cli = http3::new_client_connection(h3_settings);
-    let sid, ok_sid = http3::open_request_stream(h3_cli);
-    assert(ok_sid && sid == 0);
-    var extra = http::HeaderMap { .. };
-    var req_wire: u8[..1024] = [];
-    assert(http3::send_request_headers(h3_cli, sid, "GET", "https", "127.0.0.1", "/", extra, true, req_wire));
+    if use_l2 {
+        let tid = thread_spawn(accel_encrypted_h3_client, AccelH3ClientCfg {
+            port: udp_port, seed: seed,
+        });
+        var srv = server::new_http_server("127.0.0.1", 0);
+        server::add_static_get_route(srv, "/", "text/plain", "ACCEL_OK");
+        var cert_pem: u8[>..] = [];
+        io_accel_append_pem("CERTIFICATE", cert_der, cert_pem);
+        var pkcs8_der: u8[..64] = [];
+        assert(pkcs8_der.try_append("\x30\x2E\x02\x01\x00\x30\x05\x06\x03\x2B\x65\x70\x04\x22\x04\x20"));
+        assert(pkcs8_der.try_append(seed[..]));
+        var key_pem: u8[>..] = [];
+        io_accel_append_pem("PRIVATE KEY", pkcs8_der[..], key_pem);
 
-    for _ in 4 {
-        assert(net_internal::native_udp_sendto(udp_cli, req_wire[..], "127.0.0.1", udp_port) > 0);
+        var h3_ep = server::new_h3_server_endpoint();
+        defer server::close_h3_server_endpoint(h3_ep);
+        assert(server::set_h3_endpoint_credentials_pem(h3_ep, cert_pem[..], key_pem[..]));
+        var dummy_xsk = net_internal::new_af_xdp_socket();
+        let cfg_fb = server::H3L2Config {
+            backend: server::H3L2Backend.UdpFallback,
+            udp_fd:  udp_srv,
+            ..
+        };
+        assert(server::serve_h3_l2(srv, h3_ep, cfg_fb, dummy_xsk, 1) == 1);
+        thread_wait(tid);
+    } else {
+        let tid = thread_spawn(accel_encrypted_h3_worker, AccelH3WorkerCfg {
+            udp_fd: udp_srv, seed: seed,
+        });
+        run_encrypted_h3_client_get(AccelH3ClientCfg { port: udp_port, seed: seed });
+        thread_wait(tid);
     }
-    assert(server::serve_h3(srv, udp_srv, 4) == 4);
-
-    var rx_batch = net::UdpBatchQueue { .. };
-    var total_rx: i32 = 0;
-    for _ in 8 {
-        let got, ok_b = net::batch_recv_messages(rx_batch, udp_cli as i32);
-        assert(ok_b);
-        if got > 0 {
-            for i in rx_batch.msgs.len {
-                var dec_cli = http3::new_client_connection(h3_settings);
-                let d_sid, _ = http3::open_request_stream(dec_cli);
-                let rx_err = http3::handle_stream_data(dec_cli, d_sid, true, rx_batch.msgs[i].payload[..], true);
-                assert(rx_err == rfc::H3_ERR_NO_ERROR);
-                let sc, ok_sc = http3::get_status_code(dec_cli, d_sid);
-                assert(ok_sc && sc == 200);
-            }
-            total_rx += got;
-        }
-        if total_rx >= 4 { break; }
-    }
-    assert(total_rx == 4);
-
-    // 2. Verify UdpFallback path of serve_h3_l2 over live UDP socket
-    var dummy_xsk = net_internal::new_af_xdp_socket();
-    var h3_ep = server::new_h3_server_endpoint();
-    h3_ep.allow_plaintext_h3 = true;
-    let cfg_fb = server::H3L2Config {
-        backend: server::H3L2Backend.UdpFallback,
-        udp_fd:  udp_srv,
-        ..
-    };
-    assert(net_internal::native_udp_sendto(udp_cli, req_wire[..], "127.0.0.1", udp_port) > 0);
-    assert(server::serve_h3_l2(srv, h3_ep, cfg_fb, dummy_xsk, 1) == 1);
-    let got_fb, ok_fb = net::batch_recv_messages(rx_batch, udp_cli as i32);
-    assert(ok_fb && got_fb == 1);
-
-    net::tcp_close(udp_cli);
     net::tcp_close(udp_srv);
+}
+
+fn test_cross_platform_live_batch_and_accelerators(srv: server::HttpServer&) {
+    var seed: u8[32] = [0; 32];
+    for i in 32 { seed[i] = (0x55 + i) as u8; }
+    var cert_der: u8[..2048] = [];
+    assert(tls::build_test_ed25519_cert_der(seed, "localhost", "localhost", "127.0.0.1", cert_der));
+
+    // 1. Live encrypted HTTP/3 roundtrip over serve_h3_with_certs
+    run_encrypted_h3_accel_round(seed, cert_der[..], false);
+
+    // 2. Verify UdpFallback path of serve_h3_l2 over live encrypted QUIC/H3 UDP socket
+    run_encrypted_h3_accel_round(seed, cert_der[..], true);
 
     // 3. Live Linux io_uring pbuf_ring + completion reactor roundtrip when running on Linux
     if net_internal::detect_target_platform() == net_internal::TargetPlatform.Linux {

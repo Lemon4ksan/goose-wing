@@ -11,8 +11,11 @@ import core;
 import rfc.grpc;
 import http.headers;
 import .constants;
+import .framing;
+import .internal;
 import .connect_internal;
 
+namespace core = wing_core;
 namespace grpc_internal = wing_grpc_internal;
 namespace http = wing_http;
 namespace rfc = wing_rfc;
@@ -55,11 +58,58 @@ fn parse_connect_get_query(
     return pay_st;
 }
 
-// Encodes a Connect Protocol streaming `EndStream` envelope frame (`flag = 0x02`) containing
-// JSON error and trailer metadata (`{"error":{"code":"...","message":"..."},"metadata":{...}}`).
-fn encode_connect_end_stream<B>(
+// Returns true if Content-Type is a Connect Protocol unary or streaming media type.
+fn is_connect_content_type(ct: const u8[:]) -> bool {
+    return grpc_internal::is_connect_unary_media_type(ct)
+        || grpc_internal::is_connect_streaming_media_type(ct);
+}
+
+// Encodes a Connect streaming message frame (`0x00` uncompressed, `0x01` compressed with `encoding`).
+fn encode_connect_stream_frame<B>(
+    payload:    const u8[:],
+    out:        B&,
+    compressed: bool        = false,
+    encoding:   const u8[:] = "gzip",
+) -> bool {
+    return try_encode_lpm(payload, out, compressed, encoding);
+}
+
+// Decodes a Connect streaming envelope frame (`0x00` data, `0x01` compressed data, `0x02` EndStream).
+//
+// Example:
+//   wire = [0x02, 0x00, 0x00, 0x00, 0x02, '{', '}'], offset = 0
+//   returns: total_len = 7, ok = true, out_end_stream = true, out_compressed = false
+fn decode_connect_stream_frame<B>(
+    wire:           const u8[:],
+    offset:         u32,
+    out:            B&,
+    out_end_stream: bool&,
+    out_compressed: bool&,
+) -> u32, bool {
+    let off = offset as i64;
+    guard off <= wire.len else { return 0, false; }
+    let rem = wire[off..];
+    guard rem.len >= 5 else { return 0, false; }
+
+    let flag = rem[0];
+    guard (flag & ~(rfc::GRPC_FLAG_COMPRESSED | rfc::CONNECT_FLAG_END_STREAM)) == 0 else {
+        return 0, false;
+    }
+
+    let len_val = core::read_be_u32(rem, 1);
+    let body = rem[5..];
+    guard len_val <= 0xFFFFFFFA && body.len >= (len_val as i64) else { return 0, false; }
+    guard out.try_set(body[..(len_val as i64)]) else { return 0, false; }
+    out_end_stream = (flag & rfc::CONNECT_FLAG_END_STREAM) != 0;
+    out_compressed = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
+    return core::add_sat_u64(5, len_val) as u32, true;
+}
+
+// Shared Connect EndStream (`flag = 0x02`) JSON envelope encoder.
+fn encode_connect_end_stream_impl<B>(
     code:     StatusCode,
     message:  const u8[:],
+    details:  const ErrorDetail[:],
     trailers: const http::HeaderMap&,
     out:      B&,
 ) -> bool {
@@ -70,7 +120,11 @@ fn encode_connect_end_stream<B>(
     guard json_buf.try_push('{') else { return false; }
     let has_err = code != StatusCode.Ok;
     if has_err {
-        guard grpc_internal::append_connect_end_stream_error(code, message, json_buf) else { return false; }
+        guard grpc_internal::append_connect_end_stream_error(
+            code, message, json_buf, details,
+        ) else {
+            return false;
+        }
     }
     if trailers.entries.len > 0 {
         if has_err {
@@ -85,6 +139,28 @@ fn encode_connect_end_stream<B>(
     guard out.try_append(hdr[..]) && out.try_append(json_buf[..]) else { return false; }
     committed = true;
     return true;
+}
+
+// Encodes a Connect Protocol streaming `EndStream` envelope frame (`flag = 0x02`) containing
+// JSON error, optional `details`, and trailer metadata.
+fn encode_connect_end_stream_with_status<B>(
+    st:       const Status&,
+    trailers: const http::HeaderMap&,
+    out:      B&,
+) -> bool {
+    return encode_connect_end_stream_impl(st.code, st.message[..], st.details[..], trailers, out);
+}
+
+// Encodes a Connect Protocol streaming `EndStream` envelope frame (`flag = 0x02`) containing
+// JSON error and trailer metadata (`{"error":{"code":"...","message":"..."},"metadata":{...}}`).
+fn encode_connect_end_stream<B>(
+    code:     StatusCode,
+    message:  const u8[:],
+    trailers: const http::HeaderMap&,
+    out:      B&,
+) -> bool {
+    let empty_details: ErrorDetail[0] = [];
+    return encode_connect_end_stream_impl(code, message, empty_details[..], trailers, out);
 }
 
 // Parses a Connect Protocol streaming `EndStream` JSON payload (`flag = 0x02`) into status,

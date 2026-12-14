@@ -27,7 +27,7 @@ namespace http2 = wing_http2;
 namespace rfc = wing_rfc;
 namespace server = wing_server;
 
-const MAX_H2_CONN_SPILL_SLABS: i64 = 4;
+const MAX_H2_CONN_SPILL_SLABS: i64 = 16;
 
 inline fn count_active_conn_spill_slabs(sess: const H2ServerSession&) -> i64 {
     var count: i64 = 0;
@@ -509,35 +509,61 @@ fn process_ingress_continuation<B>(
 // RFC 9113 Section 6.9: WINDOW_UPDATE - Window credit increment when promoting 16 KiB stream to 64 KiB spill slab
 const H2_SLAB_WINDOW_INCREMENT: u32 = 49152;
 
-// RFC 9113 Section 6.1: DATA - Reassembles ingress stream payload with dynamic slab promotion.
-// If payload exceeds inline 8 KiB capacity, leases a 64 KiB slab from the worker pool.
+// RFC 9113 Section 6.1: DATA - Reassembles ingress stream payload with chained 64 KiB slab promotion.
 //
 // Example:
 //   sess.streams[s_idx].spill_slab_idx = -1, payload.len = 16384, stream_id = 1
 //   returns: true, true (promoted to slab)
-// Returns (stream_ok, conn_ok): conn_ok=false means rate limit triggered GOAWAY.
+fn append_to_spill_slab_chain(
+    pool:    SpillSlabPool&,
+    st:      H2ServerStream&,
+    payload: const u8[:],
+) -> bool {
+    var rem = payload;
+    while rem.len > 0 {
+        let tail_slot = st.spill_tail_idx as i64;
+        guard tail_slot >= 0 && tail_slot < pool.slabs.len else { return false; }
+        let slab .= pool.slabs[tail_slot];
+        let avail = core::sub_sat_i64(slab.data.cap, slab.data.len);
+        if avail > 0 {
+            let take = min(avail, rem.len);
+            guard slab.data.try_append(rem[..take]) else { return false; }
+            rem = rem[take..];
+            continue;
+        }
+        let next_idx = acquire_spill_slab(pool);
+        guard next_idx >= 0 && next_idx < pool.slabs.len else { return false; }
+        slab.next_slab_idx = next_idx;
+        st.spill_tail_idx = next_idx;
+    }
+    return true;
+}
+
 fn process_stream_data_ingress<B>(
-    sess:      H2ServerSession&,
-    pool:      SpillSlabPool&,
-    s_idx:     i32,
-    payload:   const u8[:],
-    stream_id: u32,
-    out_wire:  B&,
+    sess:           H2ServerSession&,
+    pool:           SpillSlabPool&,
+    s_idx:          i32,
+    payload:        const u8[:],
+    stream_id:      u32,
+    out_wire:       B&,
+    max_body_bytes: i64 = 1048576,
 ) -> bool, bool {
     let st_idx = s_idx as i64;
     guard st_idx >= 0 && st_idx < sess.streams.len else { return false, true; }
     let st .= sess.streams[st_idx];
 
-    let total_inline = core::add_sat_i64(st.body.len, payload.len);
-    if st.spill_slab_idx < 0 && total_inline <= st.body.cap {
+    let total_bytes = core::add_sat_i64(st.body_bytes_len, payload.len);
+    let body_cap = if max_body_bytes > 0 { min(max_body_bytes, 1048576) } else { 1048576 };
+    guard total_bytes <= body_cap else {
+        return false, emit_rate_limited_rst_stream(sess, stream_id, rfc::H2_ERR_CANCEL, out_wire);
+    }
+    if st.spill_slab_idx < 0 && total_bytes <= st.body.cap {
         st.body.append(payload);
+        st.body_bytes_len = total_bytes;
         return true, true;
     }
 
     if st.spill_slab_idx < 0 {
-        guard total_inline <= 65536 else {
-            return false, emit_rate_limited_rst_stream(sess, stream_id, rfc::H2_ERR_CANCEL, out_wire);
-        }
         guard count_active_conn_spill_slabs(sess) < MAX_H2_CONN_SPILL_SLABS else {
             return false, emit_rate_limited_rst_stream(sess, stream_id, rfc::H2_ERR_REFUSED_STREAM, out_wire);
         }
@@ -551,11 +577,10 @@ fn process_stream_data_ingress<B>(
         return false, emit_rate_limited_rst_stream(sess, stream_id, rfc::H2_ERR_CANCEL, out_wire);
     }
 
-    let slab_slot = st.spill_slab_idx as i64;
-    guard slab_slot >= 0 && slab_slot < pool.slabs.len else { return false, true; }
-    guard pool.slabs[slab_slot].data.try_append(payload) else {
+    guard append_to_spill_slab_chain(pool, st, payload) else {
         return false, emit_rate_limited_rst_stream(sess, stream_id, rfc::H2_ERR_CANCEL, out_wire);
     }
+    st.body_bytes_len = total_bytes;
     return true, true;
 }
 
@@ -656,11 +681,7 @@ inline fn finalize_h2_data_end_stream<B>(
     stream_id: u32,
     out_wire:  B&,
 ) -> bool {
-    let s_slot = st.spill_slab_idx as i64;
-    var actual_len = st.body.len;
-    if s_slot >= 0 && s_slot < pipeline.slab_pool.slabs.len {
-        actual_len = pipeline.slab_pool.slabs[s_slot].data.len;
-    }
+    let actual_len = if st.spill_slab_idx >= 0 { st.body_bytes_len } else { st.body.len };
     if st.declared_content_length >= 0 && st.declared_content_length != actual_len {
         return rst_and_terminate_stream(sess, pipeline, stream_id, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
     }
@@ -758,7 +779,7 @@ fn process_ingress_data<B>(
     let had_slab = st.spill_slab_idx >= 0;
     if d_len > 0 {
         let data_ok, data_conn_ok = process_stream_data_ingress(
-            sess, pipeline.slab_pool, s_idx, data_slice, hdr.stream_id, out_wire,
+            sess, pipeline.slab_pool, s_idx, data_slice, hdr.stream_id, out_wire, pipeline.max_body_bytes,
         );
         if !data_ok {
             terminate_server_stream(sess, pipeline, hdr.stream_id);

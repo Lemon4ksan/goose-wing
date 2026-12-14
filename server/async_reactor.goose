@@ -10,6 +10,7 @@ import std;
 import core;
 import net.driver;
 import net.io_host;
+import realtime.websocket;
 import .router;
 import .pool;
 import .pipeline;
@@ -32,6 +33,7 @@ namespace core = wing_core;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace net_internal = wing_net_internal;
+namespace realtime = wing_realtime;
 namespace server = wing_server;
 namespace server_internal = wing_server_internal;
 namespace wire = wing_wire;
@@ -53,6 +55,8 @@ root struct AsyncServerReactor {
     free_conns:            i32[>..<]                               = [],
     h2_sessions:           server_internal::H2ServerSession[>..]   = [],
     h2_in_use:             bool[>..]                               = [],
+    ws_sessions:           realtime::WebSocketSession[>..]         = [],
+    ws_in_use:             bool[>..]                               = [],
     parked:                server_internal::ParkedHttpRequest[>..] = [],
     free_parked:           i32[>..<]                               = [],
     tx_scratch:            u8[..65536]                             = [],

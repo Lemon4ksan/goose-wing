@@ -38,71 +38,67 @@ namespace wire = wing_wire;
 
 const MAX_H2_MUX_QUEUE_BYTES: i64 = 16777216;
 
-root struct H2MuxBank {
-    peer_max_frame: u32[64]  = [rfc::H2_DEFAULT_MAX_FRAME_SIZE; 64],
-    win_slot:       i16[>..] = [],
-    win_sid:        u32[>..] = [],
-    win_delta:      i64[>..] = [],
-    frame_slot:     i16[>..] = [],
-    frame_sid:      u32[>..] = [],
-    frame_off:      i64[>..] = [],
-    frame_len:      i64[>..] = [],
-    frame_bytes:    u8[>..]  = [],
-}
-
-var g_h2_mux: H2MuxBank = H2MuxBank { .. };
+var g_h2_mux_peer_max_frame: u32[64]  = [rfc::H2_DEFAULT_MAX_FRAME_SIZE; 64];
+var g_h2_mux_win_slot:       i16[>..] = [];
+var g_h2_mux_win_sid:        u32[>..] = [];
+var g_h2_mux_win_delta:      i64[>..] = [];
+var g_h2_mux_frame_slot:     i16[>..] = [];
+var g_h2_mux_frame_sid:      u32[>..] = [];
+var g_h2_mux_frame_off:      i64[>..] = [];
+var g_h2_mux_frame_len:      i64[>..] = [];
+var g_h2_mux_frame_bytes:    u8[>..]  = [];
 
 fn mux_reset_slot(hpack_idx: i32) {
     guard hpack_idx >= 0 && hpack_idx < 64 else { return; }
-    g_h2_mux.peer_max_frame[hpack_idx] = rfc::H2_DEFAULT_MAX_FRAME_SIZE;
+    g_h2_mux_peer_max_frame[hpack_idx] = rfc::H2_DEFAULT_MAX_FRAME_SIZE;
     let slot16 = hpack_idx as i16;
-    for i in g_h2_mux.win_slot.len {
-        if g_h2_mux.win_slot[i] == slot16 {
-            g_h2_mux.win_slot[i] = -1;
-            g_h2_mux.win_sid[i] = 0;
-            g_h2_mux.win_delta[i] = 0;
+    for i in g_h2_mux_win_slot.len {
+        if g_h2_mux_win_slot[i] == slot16 {
+            g_h2_mux_win_slot[i] = -1;
+            g_h2_mux_win_sid[i] = 0;
+            g_h2_mux_win_delta[i] = 0;
         }
     }
     var any_frame_left = false;
-    for i in g_h2_mux.frame_slot.len {
-        if g_h2_mux.frame_slot[i] == slot16 {
-            g_h2_mux.frame_slot[i] = -1;
-            g_h2_mux.frame_sid[i] = 0;
-            g_h2_mux.frame_len[i] = 0;
-        } else if g_h2_mux.frame_slot[i] >= 0 {
+    for i in g_h2_mux_frame_slot.len {
+        if g_h2_mux_frame_slot[i] == slot16 {
+            g_h2_mux_frame_slot[i] = -1;
+            g_h2_mux_frame_sid[i] = 0;
+            g_h2_mux_frame_len[i] = 0;
+        } else if g_h2_mux_frame_slot[i] >= 0 {
             any_frame_left = true;
         }
     }
     if !any_frame_left {
-        g_h2_mux.frame_slot.clear();
-        g_h2_mux.frame_sid.clear();
-        g_h2_mux.frame_off.clear();
-        g_h2_mux.frame_len.clear();
-        g_h2_mux.frame_bytes.clear();
+        g_h2_mux_frame_slot.clear();
+        g_h2_mux_frame_sid.clear();
+        g_h2_mux_frame_off.clear();
+        g_h2_mux_frame_len.clear();
+        g_h2_mux_frame_bytes.clear();
     }
 }
 
 fn mux_add_stream_window(hpack_idx: i32, stream_id: u32, delta: i64) {
     guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 && delta > 0 else { return; }
     let slot16 = hpack_idx as i16;
-    for i in g_h2_mux.win_slot.len {
-        if g_h2_mux.win_slot[i] == slot16 && g_h2_mux.win_sid[i] == stream_id {
-            g_h2_mux.win_delta[i] = core::add_sat_i64(g_h2_mux.win_delta[i], delta);
+    for i in g_h2_mux_win_slot.len {
+        if g_h2_mux_win_slot[i] == slot16 && g_h2_mux_win_sid[i] == stream_id {
+            g_h2_mux_win_delta[i] = core::add_sat_i64(g_h2_mux_win_delta[i], delta);
             return;
         }
     }
-    g_h2_mux.win_slot.push(slot16);
-    g_h2_mux.win_sid.push(stream_id);
-    g_h2_mux.win_delta.push(delta);
+    g_h2_mux_win_slot.push(slot16);
+    g_h2_mux_win_sid.push(stream_id);
+    g_h2_mux_win_delta.push(delta);
 }
 
 fn mux_take_stream_window(hpack_idx: i32, stream_id: u32) -> i64 {
     guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 else { return 0; }
     let slot16 = hpack_idx as i16;
-    for i in g_h2_mux.win_slot.len {
-        if g_h2_mux.win_slot[i] == slot16 && g_h2_mux.win_sid[i] == stream_id {
-            let d = g_h2_mux.win_delta[i];
-            g_h2_mux.win_delta[i] = 0;
+    for i in g_h2_mux_win_slot.len {
+        if g_h2_mux_win_slot[i] == slot16 && g_h2_mux_win_sid[i] == stream_id {
+            let d = g_h2_mux_win_delta[i];
+            g_h2_mux_win_delta[i] = 0;
             return d;
         }
     }
@@ -115,9 +111,9 @@ fn mux_queue_other_stream_frame(
     payload:   const u8[:],
 ) -> bool {
     guard hpack_idx >= 0 && hpack_idx < 64 && hdr.stream_id > 0 else { return false; }
-    let total_need = core::add_sat_i64(g_h2_mux.frame_bytes.len, 9 + payload.len);
+    let total_need = core::add_sat_i64(g_h2_mux_frame_bytes.len, 9 + payload.len);
     guard total_need <= MAX_H2_MUX_QUEUE_BYTES else { return false; }
-    let off = g_h2_mux.frame_bytes.len;
+    let off = g_h2_mux_frame_bytes.len;
     let wf = wire::WireFrameHeader {
         length:     hdr.length,
         frame_type: hdr.frame_type,
@@ -126,12 +122,12 @@ fn mux_queue_other_stream_frame(
     };
     var fh: u8[..9] = [];
     guard wire::encode_frame_header(wf, fh) else { return false; }
-    g_h2_mux.frame_bytes.append(fh[..]);
-    g_h2_mux.frame_bytes.append(payload);
-    g_h2_mux.frame_slot.push(hpack_idx as i16);
-    g_h2_mux.frame_sid.push(hdr.stream_id);
-    g_h2_mux.frame_off.push(off);
-    g_h2_mux.frame_len.push(9 + payload.len);
+    g_h2_mux_frame_bytes.append(fh[..]);
+    g_h2_mux_frame_bytes.append(payload);
+    g_h2_mux_frame_slot.push(hpack_idx as i16);
+    g_h2_mux_frame_sid.push(hdr.stream_id);
+    g_h2_mux_frame_off.push(off);
+    g_h2_mux_frame_len.push(9 + payload.len);
     return true;
 }
 
@@ -139,28 +135,28 @@ fn mux_pop_frames_for_stream<B>(hpack_idx: i32, stream_id: u32, dst: B&) -> bool
     guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 else { return true; }
     let slot16 = hpack_idx as i16;
     var any_left = false;
-    for i in g_h2_mux.frame_slot.len {
-        guard g_h2_mux.frame_slot[i] >= 0 else { continue; }
-        if g_h2_mux.frame_slot[i] == slot16 && g_h2_mux.frame_sid[i] == stream_id {
-            let start = g_h2_mux.frame_off[i];
-            let flen = g_h2_mux.frame_len[i];
+    for i in g_h2_mux_frame_slot.len {
+        guard g_h2_mux_frame_slot[i] >= 0 else { continue; }
+        if g_h2_mux_frame_slot[i] == slot16 && g_h2_mux_frame_sid[i] == stream_id {
+            let start = g_h2_mux_frame_off[i];
+            let flen = g_h2_mux_frame_len[i];
             let end = start + flen;
-            if start >= 0 && flen > 0 && end <= g_h2_mux.frame_bytes.len {
-                guard dst.try_append(g_h2_mux.frame_bytes[start..end]) else { return false; }
+            if start >= 0 && flen > 0 && end <= g_h2_mux_frame_bytes.len {
+                guard dst.try_append(g_h2_mux_frame_bytes[start..end]) else { return false; }
             }
-            g_h2_mux.frame_slot[i] = -1;
-            g_h2_mux.frame_sid[i] = 0;
-            g_h2_mux.frame_len[i] = 0;
+            g_h2_mux_frame_slot[i] = -1;
+            g_h2_mux_frame_sid[i] = 0;
+            g_h2_mux_frame_len[i] = 0;
         } else {
             any_left = true;
         }
     }
     if !any_left {
-        g_h2_mux.frame_slot.clear();
-        g_h2_mux.frame_sid.clear();
-        g_h2_mux.frame_off.clear();
-        g_h2_mux.frame_len.clear();
-        g_h2_mux.frame_bytes.clear();
+        g_h2_mux_frame_slot.clear();
+        g_h2_mux_frame_sid.clear();
+        g_h2_mux_frame_off.clear();
+        g_h2_mux_frame_len.clear();
+        g_h2_mux_frame_bytes.clear();
     }
     return true;
 }
@@ -622,7 +618,7 @@ inline fn apply_h2_server_setting(
             return false;
         }
         if conn.hpack_slot >= 0 && conn.hpack_slot < 64 {
-            g_h2_mux.peer_max_frame[conn.hpack_slot] = val;
+            g_h2_mux_peer_max_frame[conn.hpack_slot] = val;
         }
         return true;
     }
@@ -1361,7 +1357,7 @@ fn send_h2_chunked_request_body(
                 return false;
             }
         }
-        let max_f = g_h2_mux.peer_max_frame[hpack_idx] as i64;
+        let max_f = g_h2_mux_peer_max_frame[hpack_idx] as i64;
         let avail_win = min(conn.h2_peer_conn_send_window, stream_win);
         let max_frame_capped = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 65520);
         let chunk_len = min(body.len - sent_off, min(avail_win, max_frame_capped));
@@ -1434,12 +1430,12 @@ fn dispatch_pooled_h2_hop(
     let ok_hdrs = if ctx.body_prechunked {
         encode_h2_headers_block(
             curr_method, current_url, is_https, hop_hdrs, hpack_enc, stream_id,
-            end_at_headers, send_preface, hdr_wire, g_h2_mux.peer_max_frame[hpack_idx], shaping.h2,
+            end_at_headers, send_preface, hdr_wire, g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
         )
     } else {
         encode_h2_headers_block(
             curr_method, current_url, is_https, ctx.headers, hpack_enc, stream_id,
-            end_at_headers, send_preface, hdr_wire, g_h2_mux.peer_max_frame[hpack_idx], shaping.h2,
+            end_at_headers, send_preface, hdr_wire, g_h2_mux_peer_max_frame[hpack_idx], shaping.h2,
         )
     };
     guard ok_hdrs else { return false; }
@@ -1479,7 +1475,7 @@ fn dispatch_pooled_h2_hop(
     if has_trailers {
         var tr_wire: u8[..65536] = [];
         guard send_h2_trailers_block(
-            hpack_enc, stream_id, req_trailers, g_h2_mux.peer_max_frame[hpack_idx], tr_wire,
+            hpack_enc, stream_id, req_trailers, g_h2_mux_peer_max_frame[hpack_idx], tr_wire,
         ) && send_all_deadline(conn.transport, tr_wire[..], wr_dl) else {
             return false;
         }

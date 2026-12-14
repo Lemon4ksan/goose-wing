@@ -9,11 +9,15 @@ namespace wing_proxy;
 
 import std;
 import core;
+import net.tcp;
+import net.transport;
 import tls.types;
+import tls.backend;
 import .load_balancer;
 import .internal;
 
 namespace core = wing_core;
+namespace net = wing_net;
 namespace proxy_internal = wing_proxy_internal;
 namespace tls = wing_tls;
 
@@ -141,13 +145,31 @@ fn evaluate_probe_response(wire: const u8[:], expected_status: u16) -> bool {
     return status == expected_status;
 }
 
+enum AsyncProbeStage {
+    Idle,
+    Connecting,
+    TlsHandshaking,
+    SendingRequest,
+    ReadingResponse,
+}
+
 // Active background prober managing up to 16 upstream cluster targets.
 struct TargetProbeSlot {
-    target_idx:       i32            = proxy_internal::HEALTH_SLOT_NONE,
-    health:           UpstreamHealth = UpstreamHealth { .. },
-    active_in_flight: bool           = false,
-    probe_start_ms:   u64            = 0,
-    in_use:           bool           = false,
+    target_idx:       i32                    = proxy_internal::HEALTH_SLOT_NONE,
+    health:           UpstreamHealth         = UpstreamHealth { .. },
+    active_in_flight: bool                   = false,
+    probe_start_ms:   u64                    = 0,
+    in_use:           bool                   = false,
+    stage:            AsyncProbeStage        = AsyncProbeStage.Idle,
+    probe_fd:         i64                    = -1,
+    tls_ep:           tls::TlsEndpoint       = tls::TlsEndpoint { closed: true, .. },
+    use_tls_ep:       bool                   = false,
+    tx_buf:           u8[..512]              = [],
+    tx_sent:          i64                    = 0,
+    tls_tx_buf:       u8[..2048]             = [],
+    tls_tx_sent:      i64                    = 0,
+    rx_buf:           u8[..512]              = [],
+    probe_start_inst: core::MonotonicInstant = core::MonotonicInstant {},
 }
 
 struct ClusterHealthChecker {
@@ -207,6 +229,7 @@ fn on_probe_success(
 
     let slot .= checker.slots[slot_idx];
     sync_slot_from_cluster(slot, cluster.targets[target_idx].health_state);
+    proxy_internal::cleanup_async_probe_slot(slot);
     proxy_internal::clear_in_flight(slot);
     let new_state = record_probe_success(slot.health, rtt_us, checker.config);
     proxy_internal::sync_cluster_target_health(cluster, target_idx, slot.health, new_state);
@@ -229,6 +252,7 @@ fn on_probe_failure(
 
     let slot .= checker.slots[slot_idx];
     sync_slot_from_cluster(slot, cluster.targets[target_idx].health_state);
+    proxy_internal::cleanup_async_probe_slot(slot);
     proxy_internal::clear_in_flight(slot);
     let new_state = record_probe_failure(slot.health, checker.config);
     proxy_internal::sync_cluster_target_health(cluster, target_idx, slot.health, new_state);
@@ -249,10 +273,12 @@ fn check_probe_timeouts(
         guard elapsed >= checker.config.timeout_ms else { continue; }
         let t_idx = slot.target_idx;
         guard t_idx >= 0 && t_idx < cluster.targets.len else {
+            proxy_internal::cleanup_async_probe_slot(slot);
             proxy_internal::clear_in_flight(slot);
             continue;
         }
         sync_slot_from_cluster(slot, cluster.targets[t_idx].health_state);
+        proxy_internal::cleanup_async_probe_slot(slot);
         proxy_internal::clear_in_flight(slot);
         let new_state = record_probe_failure(slot.health, checker.config);
         proxy_internal::sync_cluster_target_health(cluster, t_idx, slot.health, new_state);
@@ -269,6 +295,7 @@ fn unregister_target_for_probing(checker: ClusterHealthChecker&, target_idx: i32
     let found = slot_idx != proxy_internal::HEALTH_SLOT_NONE && slot_idx >= 0 && slot_idx < n;
     guard found else { return false; }
 
+    proxy_internal::cleanup_async_probe_slot(checker.slots[slot_idx]);
     let last = n - 1;
     for i in (slot_idx as i64)..last {
         checker.slots[i] = checker.slots[i + 1];
@@ -342,4 +369,180 @@ fn step_due_health_probes(
         executed += 1;
     }
     return executed;
+}
+
+// Synchronizes `checker` probe slots with all targets currently registered in `cluster`.
+fn sync_cluster_targets_with_health_checker(
+    checker: ClusterHealthChecker&,
+    cluster: const UpstreamCluster&,
+) -> i32 {
+    var registered: i32 = 0;
+    let n_targets = cluster.targets.len as i32;
+    for i in n_targets {
+        if register_target_for_probing(checker, i) {
+            registered += 1;
+        }
+    }
+    var idx: i64 = 0;
+    while idx < checker.slots.len {
+        let t_idx = checker.slots[idx].target_idx;
+        if checker.slots[idx].in_use && (t_idx < 0 || t_idx >= n_targets) {
+            let _ = unregister_target_for_probing(checker, t_idx);
+            continue;
+        }
+        idx += 1;
+    }
+    return registered;
+}
+
+inline fn init_async_probe_slot(
+    slot:       TargetProbeSlot&,
+    target:     const UpstreamTarget&,
+    fd:         i64,
+    conn_state: i32,
+    now_ms:     u64,
+    ca_store:   const tls::TrustAnchorStore?,
+) -> bool {
+    slot.health.last_probe_time_ms = now_ms;
+    slot.active_in_flight = true;
+    slot.probe_start_ms = now_ms;
+    slot.probe_start_inst = core::monotonic_now();
+    slot.probe_fd = fd;
+    slot.tx_sent = 0;
+    slot.tls_tx_buf.clear();
+    slot.tls_tx_sent = 0;
+    slot.rx_buf.clear();
+    slot.use_tls_ep = target.use_tls;
+    if conn_state != 0 {
+        slot.stage = AsyncProbeStage.Connecting;
+        return true;
+    }
+    slot.stage = if target.use_tls { AsyncProbeStage.TlsHandshaking } else { AsyncProbeStage.SendingRequest };
+    if target.use_tls {
+        return proxy_internal::open_async_probe_tls(slot, target, ca_store);
+    }
+    return true;
+}
+
+// Initiates a non-blocking HTTP/HTTPS health probe against `cluster.targets[target_idx]`.
+fn start_async_health_probe(
+    checker:    ClusterHealthChecker&,
+    cluster:    UpstreamCluster&,
+    target_idx: i32,
+    now_ms:     u64,
+    ca_store:   const tls::TrustAnchorStore? = null,
+) -> bool {
+    guard target_idx >= 0 && target_idx < cluster.targets.len else { return false; }
+    let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
+    guard slot_idx >= 0 && slot_idx < checker.slots.len else { return false; }
+    let slot .= checker.slots[slot_idx];
+    guard !slot.active_in_flight else { return false; }
+
+    let target .= cluster.targets[target_idx];
+    var host_buf: u8[..160] = [];
+    let ok_fmt = proxy_internal::format_upstream_authority(target.host[..], target.port, false, host_buf) &&
+        format_health_probe_request(host_buf[..], checker.config.path[..], slot.tx_buf);
+    guard ok_fmt else {
+        let _ = on_probe_failure(checker, cluster, target_idx);
+        return false;
+    }
+
+    var conn_state: i32 = -1;
+    let fd = net::tcp_connect_begin(target.host[..], target.port, conn_state);
+    guard fd > 0 && conn_state >= 0 else {
+        if fd > 0 { net::fd_close(fd); }
+        let _ = on_probe_failure(checker, cluster, target_idx);
+        return false;
+    }
+
+    checker.total_checks_dispatched = core::add_sat_u64(checker.total_checks_dispatched, 1);
+    guard init_async_probe_slot(slot, target, fd, conn_state, now_ms, ca_store) else {
+        let _ = on_probe_failure(checker, cluster, target_idx);
+        return false;
+    }
+    return true;
+}
+
+// Advances an in-flight non-blocking probe by one non-blocking poll step.
+// Returns `true` when the probe completed (passed, failed, or timed out), `false` if still pending.
+fn poll_async_health_probe(
+    checker:  ClusterHealthChecker&,
+    cluster:  UpstreamCluster&,
+    slot_idx: i32,
+    now_ms:   u64,
+    ca_store: const tls::TrustAnchorStore? = null,
+) -> bool {
+    guard slot_idx >= 0 && slot_idx < checker.slots.len else { return false; }
+    let slot .= checker.slots[slot_idx];
+    guard slot.in_use && slot.active_in_flight else { return false; }
+    let t_idx = slot.target_idx;
+    guard t_idx >= 0 && t_idx < cluster.targets.len else {
+        proxy_internal::cleanup_async_probe_slot(slot);
+        proxy_internal::clear_in_flight(slot);
+        return true;
+    }
+
+    let elapsed: u64 = if now_ms >= slot.probe_start_ms { now_ms - slot.probe_start_ms } else { 0 };
+    if elapsed >= checker.config.timeout_ms {
+        let _ = on_probe_failure(checker, cluster, t_idx);
+        return true;
+    }
+
+    let res = proxy_internal::step_async_probe_state(
+        slot, cluster.targets[t_idx], checker.config.expected_status, ca_store,
+    );
+    if res == 1 {
+        let rtt_us = proxy_internal::calc_probe_rtt_us(slot.probe_start_inst);
+        let _ = on_probe_success(checker, cluster, t_idx, rtt_us);
+        return true;
+    }
+    if res < 0 {
+        let _ = on_probe_failure(checker, cluster, t_idx);
+        return true;
+    }
+    return false;
+}
+
+inline fn step_probe_slot_once(
+    checker:         ClusterHealthChecker&,
+    cluster:         UpstreamCluster&,
+    slot_idx:        i32,
+    now_ms:          u64,
+    ca_store:        const tls::TrustAnchorStore?,
+    active_count:    i32&,
+    completed_count: i32&,
+) {
+    let slot .= checker.slots[slot_idx];
+    guard slot.in_use else { return; }
+    let t_idx = slot.target_idx;
+    guard t_idx >= 0 && t_idx < cluster.targets.len else { return; }
+    if !slot.active_in_flight {
+        let last_ms = slot.health.last_probe_time_ms;
+        let elapsed: u64 = if now_ms >= last_ms { now_ms - last_ms } else { 0 };
+        guard slot.health.total_probes == 0 || elapsed >= checker.config.interval_ms else { return; }
+        guard start_async_health_probe(checker, cluster, t_idx, now_ms, ca_store) else {
+            completed_count += 1;
+            return;
+        }
+    }
+    active_count += 1;
+    if poll_async_health_probe(checker, cluster, slot_idx, now_ms, ca_store) {
+        completed_count += 1;
+    }
+}
+
+// Advances all in-flight non-blocking probes and launches newly due probes without blocking.
+// Returns `(active_or_started, completed)`.
+fn step_async_health_probes(
+    checker:  ClusterHealthChecker&,
+    cluster:  UpstreamCluster&,
+    now_ms:   u64,
+    ca_store: const tls::TrustAnchorStore? = null,
+) -> i32, i32 {
+    var active_count:    i32 = 0;
+    var completed_count: i32 = 0;
+    for i in checker.slots.len {
+        step_probe_slot_once(checker, cluster, i as i32, now_ms, ca_store, active_count, completed_count);
+    }
+    return active_count, completed_count;
 }
