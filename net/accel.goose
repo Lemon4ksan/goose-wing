@@ -85,6 +85,8 @@ struct ReactorAccelRuntime {
     slot_close_after_tx:   bool[2048]                    = [false; 2048],
     slot_quarantined:      bool[2048]                    = [false; 2048],
     slot_tx_buf_id:        i16[2048]                     = [-1; 2048],
+    slot_uring_tx_rem_len: i64[2048]                     = [0; 2048],
+    slot_uring_tx_gen:     u16[2048]                     = [0; 2048],
     tx_small_free:         i16[256]                      = [0; 256],
     tx_small_free_len:     i32                           = 0,
     tx_large_free:         i16[64]                       = [0; 64],
@@ -204,6 +206,8 @@ fn alloc_uring_tx_buf(accel: ReactorAccelRuntime&, need_len: i64) -> i16, i64 {
 
 fn release_uring_tx_buf(accel: ReactorAccelRuntime&, slot: i64) {
     guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS else { return; }
+    accel.slot_uring_tx_rem_len[slot] = 0;
+    accel.slot_uring_tx_gen[slot] = 0;
     let bid = accel.slot_tx_buf_id[slot];
     guard bid >= 0 else { return; }
     accel.slot_tx_buf_id[slot] = -1;
@@ -737,6 +741,7 @@ inline fn try_coalesce_staged_uring_tx(accel: ReactorAccelRuntime&, slot: i64, w
     }
     copy_bytes_to_slab(accel.slab[dst_off..dst_end], wire);
     accel.uring_sqe_batch[match_idx].len = new_len as u32;
+    accel.slot_uring_tx_rem_len[slot] = new_len;
     return true;
 }
 
@@ -762,12 +767,25 @@ inline fn try_submit_uring_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64,
         if reactor_queue_uring_sqe(accel, sqe) {
             accel.slot_tx_buf_id[slot] = tx_bid;
             accel.slot_tx_inflight[slot] = true;
+            accel.slot_uring_tx_rem_len[slot] = wire.len;
+            accel.slot_uring_tx_gen[slot] = accel.slot_gen[slot];
             return true;
         }
     }
     accel.slot_tx_buf_id[slot] = tx_bid;
     release_uring_tx_buf(accel, slot);
     return false;
+}
+
+// Attempts non-blocking async submission via RIO or io_uring without synchronous send fallback.
+// Returns true only when `wire` was accepted asynchronously into the driver ring.
+fn reactor_submit_accel_async_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64, wire: const u8[:]) -> bool {
+    guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS && !accel.slot_quarantined[slot] else { return false; }
+    if accel.mode == ReactorAccelMode.Rio && accel.slot_rio_rq[slot] != 0 {
+        return net_internal::reactor_submit_rio_tx(accel, slot, wire);
+    }
+    let can_uring = accel.mode == ReactorAccelMode.IoUring && accel.uring_fd >= 0;
+    return can_uring && try_submit_uring_tx(accel, slot, conn, wire);
 }
 
 fn reactor_submit_accel_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64, wire: const u8[:]) -> bool {

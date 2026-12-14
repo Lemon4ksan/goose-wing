@@ -312,12 +312,15 @@ struct WebSocketSession {
     mask_rng_state:     u32      = 0x9E3779B9,
 
     // Multi-frame fragmented message assembly (RFC 6455 §5.4 & RFC 7692 §5.1)
-    tx_fragmented:    bool        = false,
-    frag_opcode:      u8          = 0,
-    frag_compressed:  bool        = false,
-    frag_utf8_offset: i64         = 0,
-    utf8_dfa_state:   u8          = 0,
-    frag_buffer:      u8[..65536] = [],
+    tx_fragmented:       bool        = false,
+    frag_opcode:         u8          = 0,
+    frag_compressed:     bool        = false,
+    frag_utf8_offset:    i64         = 0,
+    utf8_dfa_state:      u8          = 0,
+    inframe_utf8_active: bool        = false,
+    inframe_utf8_offset: i64         = 0,
+    inframe_utf8_state:  u8          = 0,
+    frag_buffer:         u8[..65536] = [],
 
     // RFC 7692 PerMessageDeflate configuration (uWebSockets pattern)
     compress_mode:              u16  = WS_COMPRESS_DISABLED,
@@ -926,7 +929,7 @@ inline fn close_ws_session_timeout<OutBuf>(
     close_reply.clear();
     close(ws, rfc::WS_STATUS_NORMAL, reason, close_reply);
     ws.is_closed = true;
-    realtime_internal::flush_ws_transport(tr, close_reply[..]);
+    let _ = realtime_internal::flush_ws_transport(tr, close_reply[..]);
     realtime_internal::ws_drain_and_close_transport(tr);
 }
 
@@ -962,7 +965,11 @@ fn step_ws_session_timers<OutBuf>(
         idle_elapsed >= ping_interval_ns && core::sub_sat_u64(now_ns, timers.last_ping_ns) >= ping_interval_ns {
         close_reply.clear();
         send_ping(ws, "", close_reply);
-        realtime_internal::flush_ws_transport(tr, close_reply[..]);
+        if !realtime_internal::flush_ws_transport(tr, close_reply[..]) {
+            ws.is_closed = true;
+            realtime_internal::ws_drain_and_close_transport(tr);
+            return false;
+        }
         timers.last_ping_ns = now_ns;
     }
     return true;
@@ -983,7 +990,7 @@ fn append_ws_session_rx_chunk<InBuf, OutBuf>(
         close_reply.clear();
         close(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "frame exceeds wire buffer capacity", close_reply);
         ws.is_closed = true;
-        realtime_internal::flush_ws_transport(tr, close_reply[..]);
+        let _ = realtime_internal::flush_ws_transport(tr, close_reply[..]);
         realtime_internal::ws_drain_and_close_transport(tr);
         return false;
     }

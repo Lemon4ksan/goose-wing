@@ -557,6 +557,34 @@ fn queue_subscriber_tail(
     return true;
 }
 
+fn disconnect_desynced_subscriber(
+    tree:    realtime::TopicTree&,
+    sock_fd: i64,
+    eff_tr:  net::Transport,
+) {
+    var tr_c = eff_tr;
+    tr_c.close();
+    tree.dropped_messages_count = core::add_sat_u64(tree.dropped_messages_count, 1);
+    for b in tree.buckets.len {
+        guard b >= 0 && b < tree.buckets.len else { break; }
+        guard tree.buckets[b].in_use else { continue; }
+        var prev: i32 = -1;
+        var cur:  i32 = tree.buckets[b].head_sub;
+        while cur >= 0 {
+            let cur_i = cur as i64;
+            guard cur_i >= 0 && cur_i < tree.nodes.len else { break; }
+            if tree.nodes[cur_i].in_use && tree.nodes[cur_i].sock_fd == sock_fd {
+                var _drop_cnt: i32 = 0;
+                cur, _drop_cnt = release_subscription_node(tree, b, prev, cur);
+                continue;
+            }
+            prev = cur;
+            cur = tree.nodes[cur_i].next_sub;
+        }
+        reclaim_empty_bucket(tree, b);
+    }
+}
+
 fn deliver_subscriber_wire(
     tree:    realtime::TopicTree&,
     sock_fd: i64,
@@ -584,8 +612,11 @@ fn deliver_subscriber_wire(
             off += min(n as i64, wire.len - off);
             continue;
         }
-        if n == -2 {
-            return queue_subscriber_tail(tree, sock_fd, wire[off..], cur_buf, max_bp);
+        if n == -2 && queue_subscriber_tail(tree, sock_fd, wire[off..], cur_buf, max_bp) {
+            return true;
+        }
+        if off > 0 || n != -2 {
+            disconnect_desynced_subscriber(tree, sock_fd, eff_tr);
         }
         return false;
     }

@@ -253,6 +253,7 @@ fn client_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: 
     if cfg.enable_pq_hybrid ||
         cfg.require_ocsp_stapling ||
         cfg.ct_policy != tls::CtPolicy.Disabled ||
+        cfg.cert_der.len > 0 ||
         cfg.crl_der.len > 0 ||
         cfg.crl_der_large.len > 0 ||
         cfg.ech_config_list.len > 0 ||

@@ -1585,6 +1585,7 @@ fn pure_init_client_credentials(
             return tls::TlsBackendStatus.HandshakeError;
         }
         ext.client_cfg.client_priv_seed = cfg.priv_seed;
+        ext.client_cfg.client_key_kind = cfg.key_kind;
     }
     ext.client_cfg.trust_store = ca_store;
     return tls::TlsBackendStatus.Ok;

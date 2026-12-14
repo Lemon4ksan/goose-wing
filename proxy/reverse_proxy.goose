@@ -1207,7 +1207,7 @@ fn run_h2_exchange_on_conn(
             rp.h2_pool, conn_id, sess, conn.transport, method, scheme, authority, uri,
             in_headers, client_ip, body, rp.config, target.host[..], out_upstream, timeout_ms,
         );
-        h2_pool_release_stream(rp.h2_pool, conn_id, !ok_ex || reuse == WireReuse.Close);
+        h2_pool_release_stream(rp.h2_pool, conn_id, reuse == WireReuse.Close);
     } else {
         var sess = h2_upstream_open(h2_cfg);
         guard sess.slot_idx >= 0 else { return false, false, 0; }
@@ -1218,7 +1218,7 @@ fn run_h2_exchange_on_conn(
         );
     }
     let rtt_us = if ok_ex { proxy_internal::calc_probe_rtt_us(start_inst) } else { 0 };
-    return ok_ex, ok_ex && reuse == WireReuse.KeepAlive, rtt_us;
+    return ok_ex, reuse == WireReuse.KeepAlive, rtt_us;
 }
 
 inline fn release_unpooled_conn(rp: ReverseProxy&, fallback: net::PooledConnection&, warm_fd: i64, can_reuse: bool) {
@@ -1459,6 +1459,17 @@ fn execute_hop_with_failover(
     return has_response;
 }
 
+inline fn copy_headers_without_framing(src: const http::HeaderMap&, dst: http::HeaderMap&) {
+    dst = http::HeaderMap { .. };
+    for &e in src.entries {
+        let name = http::entry_name(src, e);
+        if name.eq_ascii_fold("content-length") || name.eq_ascii_fold("transfer-encoding") {
+            continue;
+        }
+        let _ = http::append_header(dst, name, http::entry_value(src, e));
+    }
+}
+
 inline fn advance_accel_redirect_hop(
     accel_redirect: const u8[:],
     hop:            i64,
@@ -1511,21 +1522,30 @@ fn execute_proxy_exchange_with_key_full(
     var cur_uri:      u8[..1024] = [];
     var redirect_buf: u8[..1024] = [];
     var wire_req:     u8[>..]    = [];
+    var cur_headers = http::HeaderMap { .. };
     guard cur_method.try_set(method) && cur_uri.try_set(uri) else { return false; }
 
     let total_hops = core::add_sat_i64(max_redir, 1);
     for hop in total_hops {
-        let cur_body = if hop == 0 { body } else { "" };
-        guard execute_hop_with_failover(
-            rp, pool, cur_method[..], cur_uri[..], in_headers, client_ip, proto,
-            hash_key, cur_body, wire_req, out_upstream, timeout_ms, now_i64,
-        ) else {
+        let ok_hop_exec = if hop == 0 {
+            execute_hop_with_failover(
+                rp, pool, cur_method[..], cur_uri[..], in_headers, client_ip, proto,
+                hash_key, body, wire_req, out_upstream, timeout_ms, now_i64,
+            )
+        } else {
+            execute_hop_with_failover(
+                rp, pool, cur_method[..], cur_uri[..], cur_headers, client_ip, proto,
+                hash_key, "", wire_req, out_upstream, timeout_ms, now_i64,
+            )
+        };
+        guard ok_hop_exec else {
             return false;
         }
         let redirected, ok_hop = advance_accel_redirect_hop(
             out_upstream.accel.accel_redirect[..], hop, max_redir, redirect_buf, cur_method, cur_uri,
         );
         if !redirected { return ok_hop; }
+        copy_headers_without_framing(in_headers, cur_headers);
     }
     return false;
 }
@@ -1708,21 +1728,21 @@ inline fn resolve_stream_resp_body_mode(head_res: const UpstreamHeadResult&) -> 
 }
 
 inline fn send_initial_stream_request(
-    rp:              const ReverseProxy&,
     upstream_t:      net::Transport&,
-    method:          const u8[:],
-    in_headers:      const http::HeaderMap&,
+    is_ws_req:       bool,
     req_head_wire:   const u8[:],
     client_leftover: const u8[:],
+    st:              StreamRelayState&,
     timeout_ms:      u32,
 ) -> bool {
     guard send_all_stream_transport(upstream_t, req_head_wire, timeout_ms) else { return false; }
-    guard client_leftover.len > 0 else { return true; }
-    let is_ws_req = proxy_internal::is_valid_websocket_upgrade_headers_slices(
-        in_headers, in_headers.entries[..0], "", rp.config, method,
-    );
-    if !is_ws_req {
-        return send_all_stream_transport(upstream_t, client_leftover, timeout_ms);
+    guard client_leftover.len > 0 && !is_ws_req else { return true; }
+    let acc_c, ok_c = relay_feed_client(st, client_leftover);
+    guard ok_c && acc_c == client_leftover.len else { return false; }
+    let pending = relay_drain_to_upstream(st);
+    if pending.len > 0 {
+        guard send_all_stream_transport(upstream_t, pending, timeout_ms) else { return false; }
+        let _ = relay_advance_upstream(st, pending.len);
     }
     return true;
 }
@@ -1748,24 +1768,34 @@ inline fn forward_stream_resp_preamble(
 }
 
 inline fn seed_stream_relay_state(
-    in_headers:      const http::HeaderMap&,
+    is_ws_req:       bool,
     head_res:        const UpstreamHeadResult&,
     client_leftover: const u8[:],
     head_rx:         const u8[:],
     out_state:       StreamRelayState&,
 ) -> bool {
-    let req_mode, req_len = resolve_stream_req_body_mode(in_headers, head_res.is_upgrade_101);
-    let resp_mode, resp_len = resolve_stream_resp_body_mode(head_res);
-    out_state = relay_init(req_mode, req_len, resp_mode, resp_len);
-    if head_res.is_upgrade_101 && client_leftover.len > 0 {
-        let _, ok_cl = relay_feed_client(out_state, client_leftover);
-        guard ok_cl else { return false; }
+    if head_res.is_upgrade_101 {
+        guard is_ws_req else { return false; }
+        out_state.req_mode = StreamBodyMode.RawTunnel;
+        out_state.req_remaining = 0;
+        out_state.req_done = false;
+        if client_leftover.len > 0 {
+            let _, ok_cl = relay_feed_client(out_state, client_leftover);
+            guard ok_cl else { return false; }
+        }
     }
+    let resp_mode, resp_len = resolve_stream_resp_body_mode(head_res);
+    out_state.resp_mode = resp_mode;
+    out_state.resp_remaining = if resp_mode == StreamBodyMode.FixedLength { max(resp_len, 0) } else { 0 };
+    out_state.resp_done = (resp_mode == StreamBodyMode.FixedLength && out_state.resp_remaining == 0);
     let body_off = head_res.body_offset;
     if body_off >= 0 && body_off < head_rx.len {
         let tail = head_rx[body_off..];
         let acc_u, ok_u = relay_feed_upstream(out_state, tail);
-        guard ok_u && acc_u == tail.len else { return false; }
+        guard ok_u else { return false; }
+        if acc_u < tail.len {
+            out_state.poisoned = true;
+        }
     }
     return true;
 }
@@ -1784,13 +1814,18 @@ fn drive_stream_relay_on_conn(
     head_res:        UpstreamHeadResult&,
     timeout_ms:      u32,
 ) -> bool, bool {
+    let is_ws_req = proxy_internal::is_valid_websocket_upgrade_headers_slices(
+        in_headers, in_headers.entries[..0], "", rp.config, method,
+    );
+    let req_mode, req_len = resolve_stream_req_body_mode(in_headers, false);
+    var st = relay_init(req_mode, req_len, StreamBodyMode.UntilEof, 0);
     guard send_initial_stream_request(
-        rp, upstream_t, method, in_headers, req_head_wire, client_leftover, timeout_ms,
+        upstream_t, is_ws_req, req_head_wire, client_leftover, st, timeout_ms,
     ) else { return false, false; }
     guard read_stream_upstream_head(rp, method, upstream_t, head_rx, head_res, timeout_ms) else {
         return false, false;
     }
-    if head_res.is_upgrade_101 && rp.config.upgrade_policy != UpgradePolicy.AllowWebSocket {
+    if head_res.is_upgrade_101 && (!is_ws_req || rp.config.upgrade_policy != UpgradePolicy.AllowWebSocket) {
         return false, false;
     }
     if head_res.accel.accel_redirect.len > 0 && rp.config.max_accel_redirects > 0 {
@@ -1800,8 +1835,7 @@ fn drive_stream_relay_on_conn(
         rp, target, client_t, in_headers, head_res, resp_head_wire, timeout_ms,
     ) else { return false, false; }
 
-    var st = StreamRelayState { .. };
-    guard seed_stream_relay_state(in_headers, head_res, client_leftover, head_rx[..], st) else {
+    guard seed_stream_relay_state(is_ws_req, head_res, client_leftover, head_rx[..], st) else {
         return false, false;
     }
     let t_kind = if head_res.is_upgrade_101 {
@@ -1819,7 +1853,8 @@ fn drive_stream_relay_on_conn(
         idle_timeout_ms:   timeout_ms,
     };
     let ok_relay = relay_run_bidirectional(st, client_t, upstream_t, relay_cfg);
-    let can_reuse = ok_relay && head_res.keep_alive && !head_res.is_upgrade_101 && st.req_done && st.resp_done;
+    let can_reuse = ok_relay && !st.poisoned && head_res.keep_alive
+        && !head_res.is_upgrade_101 && st.req_done && st.resp_done;
     return ok_relay, can_reuse;
 }
 
@@ -1917,22 +1952,32 @@ fn execute_proxy_stream_with_key(
     var req_head_wire:  u8[>..]    = [];
     var head_rx:        u8[>..]    = [];
     var resp_head_wire: u8[>..]    = [];
+    var cur_headers = http::HeaderMap { .. };
     guard cur_method.try_set(method) && cur_uri.try_set(uri) else { return head_res, false; }
 
     let total_hops = core::add_sat_i64(max_redir, 1);
     for hop in total_hops {
-        let cur_leftover = if hop == 0 { client_leftover } else { "" };
-        guard execute_stream_hop_once(
-            rp, pool, client_t, cur_method[..], cur_uri[..], in_headers, client_ip, proto,
-            hash_key, cur_leftover, req_head_wire, head_rx, resp_head_wire, head_res,
-            timeout_ms, effective_now,
-        ) else {
+        let ok_hop_exec = if hop == 0 {
+            execute_stream_hop_once(
+                rp, pool, client_t, cur_method[..], cur_uri[..], in_headers, client_ip, proto,
+                hash_key, client_leftover, req_head_wire, head_rx, resp_head_wire, head_res,
+                timeout_ms, effective_now,
+            )
+        } else {
+            execute_stream_hop_once(
+                rp, pool, client_t, cur_method[..], cur_uri[..], cur_headers, client_ip, proto,
+                hash_key, "", req_head_wire, head_rx, resp_head_wire, head_res,
+                timeout_ms, effective_now,
+            )
+        };
+        guard ok_hop_exec else {
             return head_res, false;
         }
         let redirected, ok_hop = advance_accel_redirect_hop(
             head_res.accel.accel_redirect[..], hop, max_redir, redirect_buf, cur_method, cur_uri,
         );
         if !redirected { return head_res, ok_hop; }
+        copy_headers_without_framing(in_headers, cur_headers);
     }
     return head_res, false;
 }

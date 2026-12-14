@@ -378,17 +378,11 @@ fn check_and_record_dpop_jti_for_jkt(
         expires_at_sec: core::add_sat_i64(base_sec, core::add_sat_i64(ttl_sec, max_skew_sec)),
         last_used_seq:  tick,
     };
-    if cache.entries.len < cache.entries.cap && same_count < DPOP_MAX_ENTRIES_PER_JKT {
-        return cache.entries.try_push(entry);
+    // RFC 9449 Section 11.1: Fail closed on saturation rather than evicting unexpired JTI entries.
+    guard same_count < DPOP_MAX_ENTRIES_PER_JKT && cache.entries.len < cache.entries.cap else {
+        return false;
     }
-    let evict_idx = if same_count >= DPOP_MAX_ENTRIES_PER_JKT && same_lru_idx >= 0 {
-        same_lru_idx
-    } else {
-        global_lru_idx
-    };
-    guard evict_idx >= 0 && evict_idx < cache.entries.len else { return false; }
-    cache.entries[evict_idx] = entry;
-    return true;
+    return cache.entries.try_push(entry);
 }
 
 // RFC 9449 Section 4.3: Checks for JTI replay in `cache`, purges expired entries, and fails closed if full.

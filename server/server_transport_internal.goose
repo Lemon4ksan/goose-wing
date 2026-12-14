@@ -298,10 +298,9 @@ fn run_h2_session_loop<Stage, InBuf>(
 ) -> bool {
     var out_wire:   u8[>..]    = [];
     var chunk:      u8[..4096] = [];
-    var turn_ms:    i64        = 1000;
     var idle_ticks: i64        = 0;
     loop {
-        let now_ns = (turn_ms as u64) * 1000000;
+        let now_ns = core::monotonic_now().as_nanos();
         guard step_h2_server_session_buf_sess(conn_fd, server, h2_sess, peer_ip, h2_in, now_ns, out_wire, stage) else {
             chunk.clear();
             let _ = net::tcp_recv(conn_fd, chunk, 4096, 10);
@@ -316,9 +315,6 @@ fn run_h2_session_loop<Stage, InBuf>(
         }
         guard server::try_append_recv_chunk(recvd, chunk, h2_in) else { break; }
         idle_ticks = 0;
-        if turn_ms < 0x0000FFFFFFFFFFFF {
-            turn_ms += 10;
-        }
     }
     return true;
 }
@@ -331,7 +327,8 @@ fn serve_h2_connection_buf<InBuf>(
     recv_timeout_ms: u32 = 500,
 ) -> bool {
     guard conn_fd > 0 else { return false; }
-    var h2_sess = server_internal::new_h2_server_session(server.server_name[..], 1000);
+    let init_ms = div_euclid(core::monotonic_now().as_nanos(), 1000000);
+    var h2_sess = server_internal::new_h2_server_session(server.server_name[..], init_ms);
     defer server_internal::cleanup_h2_server_session(h2_sess, server.pipeline);
     let max_streams = if server.max_h2_concurrent_streams > 0 { server.max_h2_concurrent_streams } else { 100 };
     h2_sess.conn.max_concurrent_streams = min(max_streams, h2_sess.streams.cap as u32);
@@ -393,8 +390,10 @@ fn drain_ws_frames_owned_fd<Stage, FragBuf, OutBuf>(
         }
         cursor += consumed;
         let tr = realtime_internal::transport_from_fd(conn_fd);
-        realtime_internal::flush_ws_transport(tr, reply[..]);
-        if realtime_internal::is_ws_data_message(view) {
+        if !realtime_internal::flush_ws_transport(tr, reply[..]) {
+            ws.is_closed = true;
+        }
+        if !ws.is_closed && realtime_internal::is_ws_data_message(view) {
             realtime_internal::dispatch_ws_data_turn(tr, ws, stage, view, pmd, out_wire, reply);
             out_wire.clear();
         }
@@ -671,15 +670,29 @@ fn dispatch_http1_connection_turn<Stage, OutBuf>(
     return wants_ka;
 }
 
-// Serves an auxiliary concurrent connection accepted while a primary connection is idle pre-preface (h2spec).
-fn serve_idle_aux_connection(listener_fd: i64, server: server::HttpServer&, recv_timeout_ms: u32) -> bool {
+// Serves an auxiliary concurrent connection accepted while a primary connection is idle between requests.
+// Handles HTTP/2, invalid H2 prefaces (GOAWAY), HTTP/1.1 requests, and WebSocket upgrades cleanly.
+fn serve_idle_aux_connection<Stage>(
+    listener_fd:     i64,
+    server:          server::HttpServer&,
+    stage:           Stage&,
+    recv_timeout_ms: u32,
+) -> bool {
     guard listener_fd > 0 else { return false; }
     let aux_conn = net::tcp_accept(listener_fd, 0);
     guard aux_conn > 0 else { return false; }
     defer net::tcp_close(aux_conn);
-    var aux_in:    u8[..65536] = [];
-    var aux_chunk: u8[..4096]  = [];
-    var ticks:     i64         = 0;
+    configure_accepted_tcp_conn(aux_conn, server);
+    var aux_peer_ip: u8[..64]    = [];
+    var aux_in:      u8[..65536] = [];
+    var aux_frag:    u8[..65536] = [];
+    var aux_out:     u8[>..]     = [];
+    var aux_chunk:   u8[..4096]  = [];
+    var proxy_verified, ok_peer = init_listener_peer_and_proxy(aux_conn, server, aux_peer_ip, aux_out);
+    guard ok_peer else { return true; }
+    var scan_cursor: i64  = 0;
+    var sent_100:    bool = false;
+    var ticks:       i64  = 0;
     while ticks < 10 {
         aux_chunk.clear();
         let recvd = net::tcp_recv(aux_conn, aux_chunk, 4096, 15);
@@ -689,14 +702,32 @@ fn serve_idle_aux_connection(listener_fd: i64, server: server::HttpServer&, recv
         }
         guard server::try_append_recv_chunk(recvd, aux_chunk, aux_in) else { break; }
         ticks = 0;
+        guard drive_listener_proxy_preface(
+            aux_conn, server, aux_in, aux_peer_ip, aux_out, recv_timeout_ms, proxy_verified, scan_cursor,
+        ) else {
+            break;
+        }
         if server::is_partial_h2_client_preface(aux_in[..]) {
             continue;
         }
         if server::is_h2_client_preface(aux_in[..]) {
             let _ = serve_h2_connection_buf(server, aux_conn, aux_in, recv_timeout_ms);
+            break;
         }
-        break;
+        if is_invalid_connection_preface(aux_in[..]) {
+            send_h2_preface_protocol_error(aux_conn);
+            break;
+        }
+        if is_http1_ingress_ready_or_over_limit(server, aux_in[..], scan_cursor) {
+            let keep = process_ready_http1_connection_buf(
+                aux_conn, server, aux_peer_ip[..], stage, aux_in, aux_frag, aux_out, sent_100,
+            );
+            scan_cursor = 0;
+            sent_100 = false;
+            guard keep else { break; }
+        }
     }
+    flush_http1_cork_buf(aux_conn, aux_out);
     return true;
 }
 
@@ -764,6 +795,23 @@ inline fn is_invalid_connection_preface(in_buf: const u8[:]) -> bool {
     return core::starts_with(in_buf, "PRI ") || core::starts_with(in_buf, "INVALID CONNECTION");
 }
 
+// RFC 9113 Section 3.4: HTTP/2 Connection Preface - Emits GOAWAY(PROTOCOL_ERROR) before closing.
+const H2_GOAWAY_PROTOCOL_ERROR_FRAME: u8[17] = [
+    0x00, 0x00, 0x08, 0x07, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x01,
+];
+
+inline fn send_h2_preface_protocol_error(conn_fd: i64) {
+    var off: i64 = 0;
+    while off < H2_GOAWAY_PROTOCOL_ERROR_FRAME.len {
+        let n = net::tcp_send(conn_fd, H2_GOAWAY_PROTOCOL_ERROR_FRAME[off..]);
+        guard n > 0 && n <= H2_GOAWAY_PROTOCOL_ERROR_FRAME.len - off else { break; }
+        off += n;
+    }
+}
+
 // Handles a newly received HTTP/2 preface or invalid connection preface in `in_buf`.
 // Returns true if the connection was handled/terminated as HTTP/2 or invalid preface.
 fn try_dispatch_h2_or_invalid_preface_buf<InBuf>(
@@ -777,18 +825,23 @@ fn try_dispatch_h2_or_invalid_preface_buf<InBuf>(
         let _ = serve_h2_connection_buf(server, conn_fd, in_buf, recv_timeout_ms);
         return true;
     }
-    return is_invalid_connection_preface(in_buf[..]);
+    if is_invalid_connection_preface(in_buf[..]) {
+        send_h2_preface_protocol_error(conn_fd);
+        return true;
+    }
+    return false;
 }
 
 // Handles an idle poll timeout (`recvd == -2`) on `conn_fd`, polling `listener_fd` for auxiliary connections.
-inline fn step_idle_connection_poll(
+inline fn step_idle_connection_poll<Stage>(
     listener_fd:     i64,
     server:          server::HttpServer&,
+    stage:           Stage&,
     in_buf_len:      i64,
     recv_timeout_ms: u32,
     idle_ticks:      i64&,
 ) {
-    if in_buf_len == 0 && serve_idle_aux_connection(listener_fd, server, recv_timeout_ms) {
+    if in_buf_len == 0 && serve_idle_aux_connection(listener_fd, server, stage, recv_timeout_ms) {
         idle_ticks = 0;
         return;
     }
@@ -797,10 +850,11 @@ inline fn step_idle_connection_poll(
 
 // Polls `conn_fd` once and appends received bytes to `in_buf`, handling idle timeouts and HTTP/2 prefaces.
 // Returns true if the caller should continue polling `conn_fd`, or false if the connection is complete/closed.
-fn poll_http_connection_ingress_buf<InBuf>(
+fn poll_http_connection_ingress_buf<Stage, InBuf>(
     listener_fd:     i64,
     conn_fd:         i64,
     server:          server::HttpServer&,
+    stage:           Stage&,
     in_buf:          InBuf&,
     poll_ms:         u32,
     recv_timeout_ms: u32,
@@ -809,7 +863,7 @@ fn poll_http_connection_ingress_buf<InBuf>(
     var chunk: u8[..4096] = [];
     let recvd = net::tcp_recv(conn_fd, chunk, 4096, poll_ms);
     if recvd == -2 {
-        step_idle_connection_poll(listener_fd, server, in_buf.len, recv_timeout_ms, idle_ticks);
+        step_idle_connection_poll(listener_fd, server, stage, in_buf.len, recv_timeout_ms, idle_ticks);
         return idle_ticks < 25;
     }
     guard server::try_append_recv_chunk(recvd, chunk, in_buf) else { return false; }
@@ -857,8 +911,45 @@ fn configure_accepted_tcp_conn(conn: i64, server: const server::HttpServer&) {
     }
 }
 
+inline fn upgrade_header_has_websocket(h_val: const u8[:]) -> bool {
+    var tok = core::make_byte_tokenizer(h_val, ',');
+    loop {
+        let item, has = core::token_next(tok);
+        guard has else { break; }
+        if item.trim_lws().eq_ascii_fold("websocket") {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Checks whether an HTTP/1.1 response header block is a `101 Switching Protocols` WebSocket upgrade,
+// inspecting only the status line and headers before `\r\n\r\n` (never the response body).
+fn is_ws_101_response_head(wire: const u8[:]) -> bool, const u8[:] {
+    let hdr_end = core::fast_find_crlfcrlf(wire);
+    guard hdr_end > 13 && hdr_end <= wire.len else { return false, ""; }
+    let head = wire[..hdr_end];
+    guard core::starts_with(head, "HTTP/1.1 101 ") else { return false, ""; }
+    let first_nl = core::find_crlf(head);
+    guard first_nl >= 0 else { return false, ""; }
+    var pos = first_nl + 2;
+    while pos >= 0 && pos < head.len {
+        let rem = head[pos..];
+        let line_end = core::find_crlf(rem);
+        let line = if line_end >= 0 && line_end <= rem.len { rem[..line_end] } else { rem };
+        let h_name, h_val, has_col = line.split_once_byte(':');
+        if has_col && h_name.trim_lws().eq_ascii_fold("upgrade") && upgrade_header_has_websocket(h_val) {
+            return true, head;
+        }
+        guard line_end >= 0 && line_end <= rem.len - 2 else { break; }
+        pos += line_end + 2;
+    }
+    return false, "";
+}
+
 inline fn is_ws_101_wire(wire: const u8[:]) -> bool {
-    return core::contains(wire, "HTTP/1.1 101 ") && core::contains_fold(wire, "upgrade: websocket");
+    let ok, _ = is_ws_101_response_head(wire);
+    return ok;
 }
 
 fn serve_pipe_ws_session<Stage>(

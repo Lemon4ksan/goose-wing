@@ -63,27 +63,28 @@ struct H2ServerStream {
 // ---- Server Connection Session -------------------------------------------
 
 struct H2ServerSession {
-    conn:                      http2::Connection     = http2::Connection { .. },
-    hpack_enc:                 http2::DynamicTable   = http2::DynamicTable { .. },
-    streams:                   H2ServerStream[..128] = [],
-    preface_handled:           bool                  = false,
-    awaiting_h2c_preface:      bool                  = false,
-    server_settings_sent:      bool                  = false,
-    client_settings_acked:     bool                  = false,
-    pending_settings_ack:      bool                  = false,
-    pending_dyn_size_update:   bool                  = false,
-    pending_min_dyn_size:      u64                   = 4096,
-    min_pending_max_size:      i64                   = 4096,
-    server_name:               u8[..64]              = "goose-wing/1.0",
-    header_accumulator:        u8[..16384]           = [],
-    header_accum_stream_id:    u32                   = 0,
-    header_accum_rejected_err: u32                   = 0,
-    header_accum_end_stream:   bool                  = false,
-    header_accum_is_trailer:   bool                  = false,
-    tls_sni:                   u8[..255]             = [],
-    proxy_done:                bool                  = false,
-    proxy_prefix_end:          i64                   = 0,
-    proxy_ip:                  u8[..64]              = [],
+    conn:                         http2::Connection     = http2::Connection { .. },
+    hpack_enc:                    http2::DynamicTable   = http2::DynamicTable { .. },
+    streams:                      H2ServerStream[..128] = [],
+    preface_handled:              bool                  = false,
+    awaiting_h2c_preface:         bool                  = false,
+    server_settings_sent:         bool                  = false,
+    client_settings_acked:        bool                  = false,
+    pending_settings_ack:         bool                  = false,
+    pending_dyn_size_update:      bool                  = false,
+    pending_min_dyn_size:         u64                   = 4096,
+    min_pending_max_size:         i64                   = 4096,
+    server_name:                  u8[..64]              = "goose-wing/1.0",
+    header_accumulator:           u8[..16384]           = [],
+    header_accum_stream_id:       u32                   = 0,
+    header_accum_rejected_err:    u32                   = 0,
+    header_accum_end_stream:      bool                  = false,
+    header_accum_is_trailer:      bool                  = false,
+    tls_sni:                      u8[..255]             = [],
+    proxy_done:                   bool                  = false,
+    proxy_prefix_end:             i64                   = 0,
+    proxy_ip:                     u8[..64]              = [],
+    defer_ingress_window_updates: bool                  = false,
 }
 
 fn flush_server_control_frames(sess: H2ServerSession&) {
@@ -624,6 +625,16 @@ fn lease_spill_slab_with_data(
     st:           H2ServerStream&,
     initial_data: const u8[:],
 ) -> bool {
+    if initial_data.len == 0 {
+        let slab_idx = acquire_spill_slab(pool);
+        guard slab_idx >= 0 && slab_idx < pool.slabs.len else { return false; }
+        pool.slabs[slab_idx].data.clear();
+        st.spill_slab_idx = slab_idx;
+        st.spill_tail_idx = slab_idx;
+        st.body_bytes_len = 0;
+        st.slab_lease_deadline_ns = core::add_sat_u64(core::monotonic_now().as_nanos(), 3000000000);
+        return true;
+    }
     var head_idx: i32 = -1;
     var tail_idx: i32 = -1;
     var off:      i64 = 0;

@@ -544,6 +544,7 @@ struct ResponseStream {
     h2_pending_conn_wu: u32                  = 0,
     h2_pending_strm_wu: u32                  = 0,
     h3_slot_idx:        i64                  = -1,
+    h3_slot_gen:        u64                  = 0,
     h3_stream_id:       u64                  = 0,
     h3_body_off:        i64                  = 0,
     h3_is_head:         bool                 = false,

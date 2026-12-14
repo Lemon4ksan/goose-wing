@@ -347,6 +347,7 @@ struct StreamRelayState {
     u2c:            StreamRing                     = StreamRing { .. },
     req_done:       bool                           = false,
     resp_done:      bool                           = false,
+    poisoned:       bool                           = false,
 }
 
 fn relay_init(
@@ -571,7 +572,14 @@ fn relay_pull_client_into_ring(
     let avail = prepare_ring_space(st.c2u, 1);
     guard avail > 0 else { return true; }
     var rx_tmp: u8[16384] = [0; 16384];
-    let want = min(avail, rx_tmp.len);
+    var want = min(avail, rx_tmp.len);
+    if st.req_mode == StreamBodyMode.FixedLength {
+        if st.req_remaining <= 0 {
+            st.req_done = true;
+            return true;
+        }
+        want = min(want, st.req_remaining);
+    }
     let n = client_t.recv_slice(rx_tmp[..want], 0);
     if n == -2 { return true; }
     if n == 0 {
@@ -583,8 +591,11 @@ fn relay_pull_client_into_ring(
         return st.req_done;
     }
     guard n > 0 && n <= want else { return false; }
-    let _, ok_f = relay_feed_client(st, rx_tmp[..n]);
-    guard ok_f else { return false; }
+    let acc, ok_f = relay_feed_client(st, rx_tmp[..n]);
+    guard ok_f && acc == n else {
+        st.poisoned = true;
+        return false;
+    }
     progress = true;
     return true;
 }
@@ -599,7 +610,14 @@ fn relay_pull_upstream_into_ring(
     let avail = prepare_ring_space(st.u2c, 1);
     guard avail > 0 else { return true; }
     var rx_tmp: u8[16384] = [0; 16384];
-    let want = min(avail, rx_tmp.len);
+    var want = min(avail, rx_tmp.len);
+    if st.resp_mode == StreamBodyMode.FixedLength {
+        if st.resp_remaining <= 0 {
+            st.resp_done = true;
+            return true;
+        }
+        want = min(want, st.resp_remaining);
+    }
     let n = upstream_t.recv_slice(rx_tmp[..want], 0);
     if n == -2 { return true; }
     if n == 0 {
@@ -611,8 +629,11 @@ fn relay_pull_upstream_into_ring(
         return st.resp_done;
     }
     guard n > 0 && n <= want else { return false; }
-    let _, ok_f = relay_feed_upstream(st, rx_tmp[..n]);
+    let acc, ok_f = relay_feed_upstream(st, rx_tmp[..n]);
     guard ok_f else { return false; }
+    if acc < n {
+        st.poisoned = true;
+    }
     progress = true;
     return true;
 }

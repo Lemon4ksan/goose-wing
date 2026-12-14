@@ -201,7 +201,9 @@ fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
         if ws.permessage_deflate {
             compress_outbound_ws_wire_pmd(ws, pmd, out_wire);
         }
-        flush_ws_transport(tr, out_wire[..]);
+        if !flush_ws_transport(tr, out_wire[..]) {
+            ws.is_closed = true;
+        }
         return;
     }
     let raw_max = if ws.max_payload_length > 0 {
@@ -214,17 +216,20 @@ fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
     let inf_err = inflate_ws_pmd_frame(ws, view.payload, pmd, max_pay);
     if inf_err == core::CompressError.OutputBufferOverflow {
         ws.close(rfc::WS_STATUS_MESSAGE_TOO_BIG, "compressed message exceeds max payload", reply);
-        flush_ws_transport(tr, reply[..]);
+        let _ = flush_ws_transport(tr, reply[..]);
+        ws.is_closed = true;
         return;
     }
     if inf_err != core::CompressError.None {
         ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "invalid permessage-deflate stream", reply);
-        flush_ws_transport(tr, reply[..]);
+        let _ = flush_ws_transport(tr, reply[..]);
+        ws.is_closed = true;
         return;
     }
     if view.opcode == rfc::WS_OPCODE_TEXT && !pmd.rx_plain_buf[..].validate_utf8() {
         ws.close(rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in compressed text frame", reply);
-        flush_ws_transport(tr, reply[..]);
+        let _ = flush_ws_transport(tr, reply[..]);
+        ws.is_closed = true;
         return;
     }
     let inflated_view = realtime::WsMessageView {
@@ -238,7 +243,9 @@ fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
     if ws.permessage_deflate {
         compress_outbound_ws_wire_pmd(ws, pmd, out_wire);
     }
-    flush_ws_transport(tr, out_wire[..]);
+    if !flush_ws_transport(tr, out_wire[..]) {
+        ws.is_closed = true;
+    }
 }
 
 fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
@@ -268,8 +275,10 @@ fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
             break;
         }
         cursor += consumed;
-        flush_ws_transport(tr, reply[..]);
-        if is_ws_data_message(view) {
+        if !flush_ws_transport(tr, reply[..]) {
+            ws.is_closed = true;
+        }
+        if !ws.is_closed && is_ws_data_message(view) {
             dispatch_ws_data_turn(tr, ws, stage, view, pmd, out_wire, reply);
         }
         if ws.is_closed {

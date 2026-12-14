@@ -232,7 +232,6 @@ fn process_ingress_settings<B>(
             sess.conn.peer_no_rfc7540_set = true;
         }
     }
-    sess.conn.peer_no_rfc7540_set = true;
     return emit_settings_ack(out_wire);
 }
 
@@ -623,7 +622,7 @@ inline fn replenish_ingress_data_windows<B>(
         1
     };
     sess.conn.unclaimed_recv_window = core::add_sat_i64(sess.conn.unclaimed_recv_window, f_len);
-    if sess.conn.unclaimed_recv_window >= threshold {
+    if !sess.defer_ingress_window_updates && sess.conn.unclaimed_recv_window >= threshold {
         let conn_inc = sess.conn.unclaimed_recv_window;
         if emit_window_update(0, conn_inc as u32, out_wire) {
             sess.conn.conn_recv_window = core::add_sat_i64(sess.conn.conn_recv_window, conn_inc);
@@ -635,7 +634,7 @@ inline fn replenish_ingress_data_windows<B>(
     guard st_idx >= 0 && st_idx < sess.streams.len else { return; }
     let st .= sess.streams[st_idx];
     st.unclaimed_local_window = core::add_sat_i64(st.unclaimed_local_window, f_len);
-    guard st.unclaimed_local_window >= threshold else { return; }
+    guard !sess.defer_ingress_window_updates && st.unclaimed_local_window >= threshold else { return; }
     let st_inc = st.unclaimed_local_window;
     guard emit_window_update(stream_id, st_inc as u32, out_wire) else { return; }
     st.unclaimed_local_window = 0;
@@ -645,6 +644,37 @@ inline fn replenish_ingress_data_windows<B>(
     if c_slot >= 0 && c_slot < sess.conn.streams.len {
         let cs .= sess.conn.streams[c_slot];
         cs.recv_window = core::add_sat_i64(cs.recv_window, st_inc);
+    }
+}
+
+// Emits deferred connection- and stream-level ingress WINDOW_UPDATE frames after stream dispatch
+// so HEADERS/DATA frames precede flow-control replenishment (RFC 9113 & h2spec 4.2 #1).
+fn flush_pending_ingress_windows<B>(sess: H2ServerSession&, out_wire: B&) {
+    let threshold: i64 = if sess.conn.coalesce_window_updates && sess.conn.local_initial_window_size > 0 {
+        ((sess.conn.local_initial_window_size as u64) >> 1) as i64
+    } else {
+        1
+    };
+    if sess.conn.unclaimed_recv_window >= threshold {
+        let conn_inc = sess.conn.unclaimed_recv_window;
+        if emit_window_update(0, conn_inc as u32, out_wire) {
+            sess.conn.conn_recv_window = core::add_sat_i64(sess.conn.conn_recv_window, conn_inc);
+            sess.conn.unclaimed_recv_window = 0;
+        }
+    }
+    for &st, st_idx in sess.streams {
+        guard st_idx < sess.streams.len else { break; }
+        guard st.active && !st.body_received && st.unclaimed_local_window >= threshold else { continue; }
+        let st_inc = st.unclaimed_local_window;
+        guard emit_window_update(st.stream_id, st_inc as u32, out_wire) else { continue; }
+        st.unclaimed_local_window = 0;
+        let c_idx, c_found = http2::find_stream_idx(sess.conn, st.stream_id);
+        guard c_found else { continue; }
+        let c_slot = c_idx as i64;
+        if c_slot >= 0 && c_slot < sess.conn.streams.len {
+            let cs .= sess.conn.streams[c_slot];
+            cs.recv_window = core::add_sat_i64(cs.recv_window, st_inc);
+        }
     }
 }
 

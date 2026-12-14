@@ -368,8 +368,13 @@ fn establish_backend_tls_connection(
         return -1, [], http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "invalid TLS client configuration");
     }
     let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
+    let mimic_pure = session.profile != fingerprint::Profile.Wing &&
+        session.profile != fingerprint::Profile.None;
+    let apply_pure_shaping = session.tls_backend == tls::TlsBackendKind.PureGoose ||
+        (session.tls_backend == tls::TlsBackendKind.Auto && mimic_pure);
     let profile_pq = shaping.tls.supported_groups.contains(rfc::GROUP_X25519_MLKEM768);
-    let profile_cert_comp = shaping.tls.extensions.contains(rfc::TLS_EXT_COMPRESS_CERTIFICATE);
+    let profile_cert_comp = apply_pure_shaping &&
+        shaping.tls.extensions.contains(rfc::TLS_EXT_COMPRESS_CERTIFICATE);
     var bcfg = tls::TlsBackendConfig {
         kind:                    session.tls_backend,
         min_version:             session.tls_min_version,
@@ -380,7 +385,7 @@ fn establish_backend_tls_connection(
         enable_pq_hybrid:        session.tls_enable_pq_hybrid || profile_pq,
         enable_session_tickets:  session.tls_enable_session_tickets,
         require_ocsp_stapling:   session.tls_require_ocsp_stapling,
-        ech_grease:              shaping.tls.grease_enabled,
+        ech_grease:              apply_pure_shaping && shaping.tls.grease_enabled,
         enable_cert_compression: profile_cert_comp,
         enable_early_data:       session.enable_early_data,
         ..
@@ -523,10 +528,12 @@ fn establish_https_transport(
     let host_is_hsts = session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
     let effective_insecure_skip = session.insecure_skip_verify && !host_is_hsts;
     let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
+    let mimic_pure = session.profile != fingerprint::Profile.Wing &&
+        session.profile != fingerprint::Profile.None;
     let pure_only_opts = ech_list.len > 0 || session.virtual_clock_us > 0 ||
         session.tls_expired_leaf_grace_sec > 0 || session.enable_ktls_offload ||
-        session.enable_early_data || shaping.tls.grease_enabled ||
-        shaping.tls.extensions.contains(rfc::TLS_EXT_COMPRESS_CERTIFICATE);
+        session.enable_early_data || (mimic_pure && (shaping.tls.grease_enabled ||
+            shaping.tls.extensions.contains(rfc::TLS_EXT_COMPRESS_CERTIFICATE)));
     let force_pure, route_err = resolve_tls_backend_route(session.tls_backend, pure_only_opts);
     guard http::ok(route_err) else {
         return net::Transport.Disconnected, net::NegotiatedProtocol.Http11, route_err;

@@ -16,6 +16,13 @@ extern fn native_mmap_file_open(
     out_size:   u64&,
 ) -> i32 = "wing_mmap_file_open";
 
+extern fn native_mmap_file_open_jailed(
+    root_dir:   const u8[:],
+    rel_path:   const u8[:],
+    out_handle: u64&,
+    out_size:   u64&,
+) -> i32 = "wing_mmap_file_open_jailed";
+
 extern fn native_mmap_file_read(
     handle: u64,
     offset: u64,
@@ -55,6 +62,23 @@ fn mmap_file_open(path: const u8[:]) -> MmapFile, bool {
         return MmapFile {}, false;
     }
     return mf, true;
+}
+
+// Opens a regular file strictly jailed under `root_dir`, rejecting symlinks (`O_NOFOLLOW`) and canonical escapes.
+// Returns `(mf, 0)` on success, `(MmapFile {}, -2)` on symlink/jail escape, or negative error code otherwise.
+fn mmap_file_open_jailed(root_dir: const u8[:], rel_path: const u8[:]) -> MmapFile, i32 {
+    guard root_dir.len > 0 && root_dir.len < 1024 && !contains_byte(root_dir, 0) else {
+        return MmapFile {}, -1;
+    }
+    guard rel_path.len > 0 && rel_path.len < 1024 && !contains_byte(rel_path, 0) else {
+        return MmapFile {}, -1;
+    }
+    var mf = MmapFile {};
+    let rc = native_mmap_file_open_jailed(root_dir, rel_path, mf.handle, mf.size);
+    guard rc == 0 && mf.handle != 0 else {
+        return MmapFile {}, rc;
+    }
+    return mf, 0;
 }
 
 // Unmaps and closes the memory-mapped file handle.

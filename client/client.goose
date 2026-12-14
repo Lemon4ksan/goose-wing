@@ -493,7 +493,7 @@ fn set_proxy(session: Session&, proxy_url: const u8[:]) -> bool {
         core::secure_zeroize_slice(session.proxy_url[..]);
         session.proxy_url.clear();
         session.has_invalid_proxy_config = false;
-        net::drain_stream_pool(session.pool);
+        close(session);
         return true;
     }
     guard proxy_url.len <= session.proxy_url.cap else { return false; }
@@ -505,7 +505,7 @@ fn set_proxy(session: Session&, proxy_url: const u8[:]) -> bool {
     core::secure_zeroize_slice(session.proxy_url[..]);
     guard session.proxy_url.try_set(proxy_url) else { return false; }
     session.has_invalid_proxy_config = false;
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
@@ -792,7 +792,7 @@ fn configure_session_tls_ca_pem(
 fn set_tls_backend(session: Session&, kind: tls::TlsBackendKind) {
     if session.tls_backend != kind {
         session.tls_backend = kind;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -800,7 +800,7 @@ fn set_tls_backend(session: Session&, kind: tls::TlsBackendKind) {
 fn set_tls_min_version(session: Session&, ver: tls::TlsMinVersion) {
     if session.tls_min_version != ver {
         session.tls_min_version = ver;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -811,7 +811,7 @@ fn set_tls_ca_file(session: Session&, path: const u8[:]) -> bool {
     if path.len > 0 {
         session.insecure_skip_verify = false;
     }
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
@@ -821,7 +821,7 @@ fn set_tls_expired_leaf_grace_sec(session: Session&, grace_sec: i64) {
     let clamped = min(max(grace_sec, 0), tls::MAX_EXPIRED_LEAF_GRACE_SEC);
     if session.tls_expired_leaf_grace_sec != clamped {
         session.tls_expired_leaf_grace_sec = clamped;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -829,7 +829,7 @@ fn set_tls_expired_leaf_grace_sec(session: Session&, grace_sec: i64) {
 fn set_tls_use_system_roots(session: Session&, enabled: bool) {
     if session.tls_use_system_roots != enabled {
         session.tls_use_system_roots = enabled;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -845,7 +845,7 @@ fn set_tls_client_cert(session: Session&, cert_file: const u8[:], key_file: cons
     }
     let _ = session.tls_client_cert_file.try_set(cert_file);
     let _ = session.tls_client_key_file.try_set(key_file);
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
@@ -858,7 +858,7 @@ fn set_tls_alpn(session: Session&, alpn_csv: const u8[:]) -> bool {
         guard client_internal::encode_alpn_csv_to_wire(alpn_csv, check_wire) else { return false; }
     }
     let _ = session.tls_alpn.try_set(alpn_csv);
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
@@ -866,7 +866,7 @@ fn set_tls_alpn(session: Session&, alpn_csv: const u8[:]) -> bool {
 fn set_tls_enable_pq_hybrid(session: Session&, enabled: bool) {
     if session.tls_enable_pq_hybrid != enabled {
         session.tls_enable_pq_hybrid = enabled;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -874,7 +874,7 @@ fn set_tls_enable_pq_hybrid(session: Session&, enabled: bool) {
 fn set_tls_enable_session_tickets(session: Session&, enabled: bool) {
     if session.tls_enable_session_tickets != enabled {
         session.tls_enable_session_tickets = enabled;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -882,21 +882,21 @@ fn set_tls_enable_session_tickets(session: Session&, enabled: bool) {
 fn set_tls_require_ocsp_stapling(session: Session&, required: bool) {
     if session.tls_require_ocsp_stapling != required {
         session.tls_require_ocsp_stapling = required;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
 // Configures an X.509 CRL file path (DER or PEM) for certificate revocation checks.
 fn set_tls_crl_file(session: Session&, path: const u8[:]) -> bool {
     guard session.tls_crl_file.try_set(path) else { return false; }
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
 // Configures an NSS SSLKEYLOGFILE path for TLS 1.3 traffic secret logging.
 fn set_tls_keylog_file(session: Session&, path: const u8[:]) -> bool {
     guard session.tls_keylog_file.try_set(path) else { return false; }
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 
@@ -904,7 +904,7 @@ fn set_tls_keylog_file(session: Session&, path: const u8[:]) -> bool {
 fn set_ip_family(session: Session&, family: net::IpFamily) {
     if session.ip_family != family {
         session.ip_family = family;
-        net::drain_stream_pool(session.pool);
+        close(session);
     }
 }
 
@@ -939,14 +939,14 @@ fn add_resolve_override(
     for &ov in session.resolve_overrides {
         if ov.port == port && ov.host[..] == low_host[..] {
             guard ov.ip.try_set(ip_trim) else { return false; }
-            net::drain_stream_pool(session.pool);
+            close(session);
             return true;
         }
     }
     var entry = ResolveOverride { port: port, .. };
     guard entry.host.try_set(low_host[..]) && entry.ip.try_set(ip_trim) else { return false; }
     guard session.resolve_overrides.try_push(entry) else { return false; }
-    net::drain_stream_pool(session.pool);
+    close(session);
     return true;
 }
 

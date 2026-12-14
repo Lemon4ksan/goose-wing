@@ -71,6 +71,7 @@ struct LiveWsSlot {
     conn_id:      i32                        = -1,
     h2_stream_id: u32                        = 0,
     h3_slot_idx:  i64                        = -1,
+    h3_slot_gen:  u64                        = 0,
     h3_stream_id: u64                        = 0,
     timeout_ms:   u32                        = 5000,
     rx_buf:       u8[..65536]                = [],
@@ -89,6 +90,7 @@ struct LiveMasqueSlot {
     conn_id:      i32         = -1,
     h2_stream_id: u32         = 0,
     h3_slot_idx:  i64         = -1,
+    h3_slot_gen:  u64         = 0,
     h3_stream_id: u64         = 0,
     timeout_ms:   u32         = 5000,
     rx_buf:       u8[..65536] = [],
@@ -98,6 +100,7 @@ struct LiveWtSlot {
     active:       bool                          = false,
     handle_id:    u64                           = 0,
     h3_slot_idx:  i64                           = -1,
+    h3_slot_gen:  u64                           = 0,
     h3_stream_id: u64                           = 0,
     max_sessions: u64                           = 1,
     demuxer:      realtime::WebTransportDemuxer = realtime::WebTransportDemuxer { .. },
@@ -453,21 +456,36 @@ fn open_h3_extended_connect_stream(
     headers:   const http::HeaderMap&,
     protocol:  const u8[:],
     slot_idx:  i64&,
+    slot_gen:  u64&,
     stream_id: u64&,
     out_resp:  http::Response&,
 ) -> http::Error {
     slot_idx = -1;
+    slot_gen = 0;
     stream_id = 0;
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
+    var tmp_req = http::new_request("CONNECT", url_val.href[..]);
+    http::copy_headers(headers, tmp_req.headers);
+    var p_url = copy(url_val);
+    var proxy_url: u8[..256] = [];
+    var proxy_chain = net::ProxyChain { .. };
+    let prep = prepare_stream_url_and_proxy(session, tmp_req, now_sec, p_url, proxy_url, proxy_chain);
+    guard http::ok(prep) else { return prep; }
+    guard p_url.is_secure_scheme() && proxy_chain.is_direct && proxy_url.len == 0 else {
+        return http::make_error(
+            rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 Extended CONNECT unavailable under proxy or non-HTTPS policy",
+        );
+    }
+
     var origin_buf: u8[..280] = [];
-    guard format_url_origin(url_val, origin_buf) else {
+    guard format_url_origin(p_url, origin_buf) else {
         return http::make_error(rfc::STATUS_BAD_REQUEST, "http3", "invalid origin for Extended CONNECT");
     }
-    let eff_port = url_val.effective_port();
+    let eff_port = p_url.effective_port();
     let port_num = if eff_port > 0 && eff_port <= 65535 { eff_port as u16 } else { 443 as u16 };
     let hs_tmo = calc_phase_timeout_ms(session.tls_handshake_timeout_ms, session.timeout_ms, 0);
     let target_h3 = http::AltSvcEndpoint { port: port_num, .. };
-    let h3_idx, st = h3_begin_pooled_or_race(session, url_val, origin_buf[..], target_h3, now_sec, hs_tmo, 0);
+    let h3_idx, st = h3_begin_pooled_or_race(session, p_url, origin_buf[..], target_h3, now_sec, hs_tmo, 0);
     guard h3_idx >= 0 && h3_idx < g_h3_ep_pool.len else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 dial failed");
     }
@@ -479,24 +497,25 @@ fn open_h3_extended_connect_stream(
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 handshake failed");
         }
     }
-    guard h3_idx >= 0 && h3_idx < g_h3_ep_pool.len else {
+    guard h3_idx >= 0 && h3_idx < g_h3_ep_pool.len && g_h3_ep_pool[h3_idx].active else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 dial failed");
     }
     let slot .= g_h3_ep_pool[h3_idx];
+    let expected_gen = slot.generation;
     let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
     let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
     guard ok_qs && ok_hs && q_sid == h_sid else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to open HTTP/3 Extended CONNECT stream");
     }
     var path_buf: u8[..2048] = [];
-    guard format_h2_request_target_path(url_val, path_buf) else {
+    guard format_h2_request_target_path(p_url, path_buf) else {
         return http::make_error(rfc::STATUS_BAD_REQUEST, "http3", "invalid request target");
     }
     var auth_buf: u8[..300] = [];
-    core::format_outgoing_host(url_val, auth_buf);
+    core::format_outgoing_host(p_url, auth_buf);
     var hdr_wire: u8[>..] = [];
     guard http3::send_extended_connect_request(
-        slot.h3_conn, q_sid, url_val.scheme(), auth_buf[..], path_buf[..],
+        slot.h3_conn, q_sid, p_url.scheme(), auth_buf[..], path_buf[..],
         protocol, headers, false, hdr_wire,
     ) else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "peer did not advertise Extended CONNECT");
@@ -506,6 +525,9 @@ fn open_h3_extended_connect_stream(
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to send HTTP/3 Extended CONNECT");
     }
     loop {
+        guard is_live_h3_ep_slot(h3_idx, expected_gen) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 endpoint closed");
+        }
         let sc, has_sc = http3::get_status_code(slot.h3_conn, q_sid);
         if has_sc && sc >= 200 {
             http::reset_response(out_resp);
@@ -513,6 +535,7 @@ fn open_h3_extended_connect_stream(
             let _ = out_resp.protocol.try_set("HTTP/3");
             let _ = http3::copy_stream_headers(slot.h3_conn, q_sid, out_resp.headers);
             slot_idx = h3_idx;
+            slot_gen = expected_gen;
             stream_id = q_sid;
             return http::Error { .. };
         }
@@ -641,10 +664,11 @@ fn ws_perform_handshake(
         let read_tmo = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, 0);
         if session.http3_only {
             var h3_slot: i64 = -1;
+            var h3_gen:  u64 = 0;
             var h3_sid:  u64 = 0;
             var resp3 = http::Response { .. };
             let h3_err = open_h3_extended_connect_stream(
-                session, parsed, req.headers, "websocket", h3_slot, h3_sid, resp3,
+                session, parsed, req.headers, "websocket", h3_slot, h3_gen, h3_sid, resp3,
             );
             guard http::ok(h3_err) else { return realtime::new_websocket_session(true), resp3, h3_err; }
             var ws3 = realtime::new_websocket_session(true);
@@ -660,7 +684,7 @@ fn ws_perform_handshake(
             }
             g_live_ws_slots[ls_idx] = LiveWsSlot {
                 active:      true, handle_id: hid, mode: LIVE_MODE_H3, ws: ws3,
-                h3_slot_idx: h3_slot, h3_stream_id: h3_sid, timeout_ms: read_tmo, ..
+                h3_slot_idx: h3_slot, h3_slot_gen: h3_gen, h3_stream_id: h3_sid, timeout_ms: read_tmo, ..
             };
             return ws3, resp3, http::Error { .. };
         }
@@ -731,11 +755,10 @@ fn send_raw_on_live_ws(session: client::Session&, slot: LiveWsSlot&, data: const
         }
         return true;
     }
-    let h3i = slot.h3_slot_idx;
-    guard h3i >= 0 && h3i < g_h3_ep_pool.len && g_h3_ep_pool[h3i].active else {
+    guard is_live_h3_ep_slot(slot.h3_slot_idx, slot.h3_slot_gen) else {
         return false;
     }
-    let h3_slot .= g_h3_ep_pool[h3i];
+    let h3_slot .= g_h3_ep_pool[slot.h3_slot_idx];
     var wire_out: u8[>..] = [];
     let dl = wing::calc_body_deadline_ns(slot.timeout_ms);
     return http3::send_request_data(h3_slot.h3_conn, slot.h3_stream_id, data, false, wire_out) &&
@@ -780,7 +803,7 @@ fn recv_more_on_live_ws(session: client::Session&, slot: LiveWsSlot&) -> bool {
         return true;
     }
     let h3i = slot.h3_slot_idx;
-    guard h3i >= 0 && h3i < g_h3_ep_pool.len && g_h3_ep_pool[h3i].active else {
+    guard is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
         return false;
     }
     let h3_slot .= g_h3_ep_pool[h3i];
@@ -880,7 +903,7 @@ fn ws_live_close_op(
         session.pool.close_pooled_connection(slot.conn_id);
     } else if slot.mode == LIVE_MODE_H3 {
         let h3i = slot.h3_slot_idx;
-        if h3i >= 0 && h3i < g_h3_ep_pool.len {
+        if is_live_h3_ep_slot(h3i, slot.h3_slot_gen) {
             let _ = http3::cancel_request_stream(g_h3_ep_pool[h3i].h3_conn, slot.h3_stream_id);
         }
     }
@@ -1075,9 +1098,12 @@ fn execute_masque_connect_live(
     let tmo = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, 0);
     if session.http3_only || (session.enable_protocol_racing && parsed.is_secure_scheme()) {
         var h3_slot: i64 = -1;
+        var h3_gen:  u64 = 0;
         var h3_sid:  u64 = 0;
         var resp3 = http::Response { .. };
-        let e3 = open_h3_extended_connect_stream(session, parsed, req.headers, proto_name, h3_slot, h3_sid, resp3);
+        let e3 = open_h3_extended_connect_stream(
+            session, parsed, req.headers, proto_name, h3_slot, h3_gen, h3_sid, resp3,
+        );
         let ok_caps = net::is_capsule_protocol_negotiated(http::header(resp3, "capsule-protocol"));
         if http::ok(e3) && http::is_success(resp3) && ok_caps {
             let hid = next_live_rt_handle();
@@ -1090,7 +1116,7 @@ fn execute_masque_connect_live(
             }
             g_live_masque_slots[m_idx] = LiveMasqueSlot {
                 active:      true, handle_id: hid, mode: LIVE_MODE_H3,
-                h3_slot_idx: h3_slot, h3_stream_id: h3_sid, timeout_ms: tmo, ..
+                h3_slot_idx: h3_slot, h3_slot_gen: h3_gen, h3_stream_id: h3_sid, timeout_ms: tmo, ..
             };
             return tunnel, resp3, http::Error { .. };
         }
@@ -1209,7 +1235,7 @@ fn masque_live_send_capsule(
         return wing::send_all(conn.transport, frame[..]);
     }
     let h3i = slot.h3_slot_idx;
-    guard h3i >= 0 && h3i < g_h3_ep_pool.len && g_h3_ep_pool[h3i].active else {
+    guard is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
         return false;
     }
     let h3_slot .= g_h3_ep_pool[h3i];
@@ -1252,7 +1278,7 @@ fn masque_live_recv_capsule(
         return false;
     }
     let h3i = slot.h3_slot_idx;
-    guard h3i >= 0 && h3i < g_h3_ep_pool.len && g_h3_ep_pool[h3i].active else {
+    guard is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
         return false;
     }
     let h3_slot .= g_h3_ep_pool[h3i];
@@ -1269,7 +1295,7 @@ fn masque_live_close(session: client::Session&, tunnel: net::MasqueTunnelSession
         session.pool.close_pooled_connection(slot.conn_id);
     } else if slot.mode == LIVE_MODE_H3 {
         let h3i = slot.h3_slot_idx;
-        if h3i >= 0 && h3i < g_h3_ep_pool.len {
+        if is_live_h3_ep_slot(h3i, slot.h3_slot_gen) {
             let _ = http3::cancel_request_stream(g_h3_ep_pool[h3i].h3_conn, slot.h3_stream_id);
         }
     }
@@ -1300,16 +1326,17 @@ fn wt_live_connect(
     var req = http::new_request("CONNECT", url);
     realtime::format_webtransport_connect_request(req, url, origin);
     var h3_slot: i64 = -1;
+    var h3_gen:  u64 = 0;
     var h3_sid:  u64 = 0;
     let c_err = open_h3_extended_connect_stream(
-        session, parsed, req.headers, rfc::WEBTRANSPORT_PROTOCOL, h3_slot, h3_sid, resp,
+        session, parsed, req.headers, rfc::WEBTRANSPORT_PROTOCOL, h3_slot, h3_gen, h3_sid, resp,
     );
     guard http::ok(c_err) else { return wt, resp, c_err; }
     wt.session_id = h3_sid;
     guard realtime::handle_webtransport_response(wt, resp) else {
         return wt, resp, http::make_error(resp.status_code, "webtransport", "WebTransport session rejected");
     }
-    guard h3_slot >= 0 && h3_slot < g_h3_ep_pool.len else {
+    guard is_live_h3_ep_slot(h3_slot, h3_gen) else {
         return wt, resp, http::make_error(rfc::STATUS_BAD_GATEWAY, "webtransport", "invalid HTTP/3 slot");
     }
     let slot .= g_h3_ep_pool[h3_slot];
@@ -1324,7 +1351,8 @@ fn wt_live_connect(
         );
     }
     g_live_wt_slots[w_idx] = LiveWtSlot {
-        active: true, handle_id: hid, h3_slot_idx: h3_slot, h3_stream_id: h3_sid, max_sessions: max_sess, ..
+        active:       true, handle_id: hid, h3_slot_idx: h3_slot, h3_slot_gen: h3_gen,
+        h3_stream_id: h3_sid, max_sessions: max_sess, ..
     };
     return wt, resp, http::Error { .. };
 }
@@ -1334,7 +1362,7 @@ fn wt_live_pump_capsules(wt: realtime::WebTransportSession&) -> bool {
     guard idx >= 0 && idx < g_live_wt_slots.len else { return false; }
     let slot .= g_live_wt_slots[idx];
     let h3i = slot.h3_slot_idx;
-    guard h3i >= 0 && h3i < g_h3_ep_pool.len && g_h3_ep_pool[h3i].active else {
+    guard is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
         return false;
     }
     let h3_slot .= g_h3_ep_pool[h3i];
@@ -1353,7 +1381,7 @@ fn wt_live_close(wt: realtime::WebTransportSession&) {
     guard idx >= 0 && idx < g_live_wt_slots.len else { return; }
     let slot .= g_live_wt_slots[idx];
     let h3i = slot.h3_slot_idx;
-    if h3i >= 0 && h3i < g_h3_ep_pool.len {
+    if is_live_h3_ep_slot(h3i, slot.h3_slot_gen) {
         let _ = http3::cancel_request_stream(g_h3_ep_pool[h3i].h3_conn, slot.h3_stream_id);
     }
     guard idx >= 0 && idx < g_live_wt_slots.len else { return; }

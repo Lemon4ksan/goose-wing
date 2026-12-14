@@ -394,9 +394,14 @@ fn reactor_flush_slot_tx(
             return true;
         }
         let pend_a = pooled_buf_slice(wk.tx_items[..], table.tx_offs[slot], table.tx_lens[slot]);
-        let chunk_n = min(pend_a.len, 65536);
+        let max_chunk = if wk.accel.mode == net::ReactorAccelMode.IoUring {
+            net::REACTOR_URING_TX_BUF_SIZE
+        } else {
+            65536
+        };
+        let chunk_n = min(pend_a.len, max_chunk);
         let ok_sub = chunk_n >= 0 && chunk_n <= pend_a.len &&
-            net::reactor_submit_accel_tx(wk.accel, slot, conn, pend_a[..chunk_n]);
+            net::reactor_submit_accel_async_tx(wk.accel, slot, conn, pend_a[..chunk_n]);
         if ok_sub && slot < table.tx_offs.len && slot < table.tx_caps.len && slot < table.tx_lens.len {
             pooled_buf_consume(
                 wk.tx_items, wk.tx_free,
@@ -451,8 +456,13 @@ inline fn reactor_send_slot_raw_wire(
         return reactor_queue_slot_tx_bytes(accel, tx_items, tx_free, table, slot, conn, wire);
     }
     if slot < net::REACTOR_ACCEL_SLOTS && accel.slot_accel[slot] {
-        if !accel.slot_tx_inflight[slot] && !accel.slot_tx_notif_pending[slot] && wire.len <= 65536 {
-            if net::reactor_submit_accel_tx(accel, slot, conn, wire) {
+        let max_async = if accel.mode == net::ReactorAccelMode.IoUring {
+            net::REACTOR_URING_TX_BUF_SIZE
+        } else {
+            65536
+        };
+        if !accel.slot_tx_inflight[slot] && !accel.slot_tx_notif_pending[slot] && wire.len <= max_async {
+            if net::reactor_submit_accel_async_tx(accel, slot, conn, wire) {
                 return true;
             }
         }
@@ -1023,12 +1033,12 @@ fn reactor_promote_ws_slot<Stage>(
         reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
+    if slot >= 0 && slot < table.ws_slot_map.len { table.ws_slot_map[slot] = ws_slot as i16; }
     if cork_wire.len > 0 && !reactor_send_slot_wire(wk, server, table, slot, conn, cork_wire[..]) {
         reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
     if slot >= 0 && slot < table.is_ws.len { table.is_ws[slot] = true; }
-    if slot >= 0 && slot < table.ws_slot_map.len { table.ws_slot_map[slot] = ws_slot as i16; }
     if slot < table.sent_100_continue.len { table.sent_100_continue[slot] = false; }
     clear_slot_phase_deadline(table, slot);
     shift_chunk_prefix(chunk, consumed);
@@ -1184,9 +1194,9 @@ inline fn reactor_dispatch_plaintext_h1<Stage>(
         );
     }
     if handled > 0 && slot < table.sent_100_continue.len { table.sent_100_continue[slot] = false; }
-    if ok && wants_close && handled > 0 && core::contains(cork_wire[..], "HTTP/1.1 101 ") &&
-        core::contains_fold(cork_wire[..], "upgrade: websocket") {
-        let pmd = core::contains_fold(cork_wire[..], "permessage-deflate");
+    let is_ws_101, ws_head = server_internal::is_ws_101_response_head(cork_wire[..]);
+    if ok && wants_close && handled > 0 && is_ws_101 {
+        let pmd = core::contains_fold(ws_head, "permessage-deflate");
         let ws_sess = realtime::WebSocketSession { is_client: false, permessage_deflate: pmd, .. };
         reactor_promote_ws_slot(
             wk, server, epfd, table, leftover_pool, slot, conn, slot_pool, now_ns, chunk, consumed, ws_sess,
@@ -1276,6 +1286,13 @@ fn reactor_process_slot_plaintext<Stage>(
             reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         }
         reactor_sync_leftover_telemetry(wk, server);
+        return;
+    }
+    if server_internal::is_invalid_connection_preface(raw) {
+        let _ = reactor_send_slot_wire(
+            wk, server, table, slot, conn, server_internal::H2_GOAWAY_PROTOCOL_ERROR_FRAME[..],
+        );
+        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
     let hdr_end = core::fast_find_crlfcrlf(raw);

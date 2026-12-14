@@ -604,20 +604,20 @@ fn reactor_dispatch_uring_accept_cqe(
 }
 
 // Shifts unsent io_uring TX slab bytes to `base_off` and re-queues `URING_OP_SEND` for a partial CQE.
-fn requeue_uring_short_tx(
-    accel: net::ReactorAccelRuntime&,
-    table: server::SoAConnTable&,
-    slot:  i64,
-    sent:  i64,
+fn requeue_uring_short_tx_span(
+    accel:   net::ReactorAccelRuntime&,
+    table:   server::SoAConnTable&,
+    slot:    i64,
+    sent:    i64,
+    rem_len: i64&,
 ) -> bool {
-    guard slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS
-        && slot < g_uring_tx_rem_len.len && slot < table.fds.len else {
+    guard slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS && slot < table.fds.len else {
         return false;
     }
     let bid = accel.slot_tx_buf_id[slot];
     guard bid >= 0 else { return false; }
     let base_off, buf_cap = net::uring_tx_buf_span(bid);
-    let total_rem = g_uring_tx_rem_len[slot];
+    let total_rem = rem_len;
     let left_len = core::sub_sat_i64(total_rem, sent);
     guard buf_cap > 0 && sent > 0 && total_rem <= buf_cap && left_len > 0 else { return false; }
     let src_off = core::add_sat_i64(base_off, sent);
@@ -646,8 +646,18 @@ fn requeue_uring_short_tx(
     guard queued else { return false; }
     accel.slot_tx_buf_id[slot] = bid;
     accel.slot_tx_inflight[slot] = true;
-    g_uring_tx_rem_len[slot] = left_len;
+    rem_len = left_len;
     return true;
+}
+
+fn requeue_uring_short_tx(
+    accel: net::ReactorAccelRuntime&,
+    table: server::SoAConnTable&,
+    slot:  i64,
+    sent:  i64,
+) -> bool {
+    guard slot >= 0 && slot < g_uring_tx_rem_len.len else { return false; }
+    return requeue_uring_short_tx_span(accel, table, slot, sent, g_uring_tx_rem_len[slot]);
 }
 
 inline fn reactor_close_legacy_accel_slot(
@@ -770,6 +780,34 @@ fn reactor_dispatch_uring_send_cqe(
     );
 }
 
+fn try_handle_wk_uring_short_tx_cqe(
+    wk:            ReactorWorkerContext&,
+    server:        server::HttpServer&,
+    cqe:           const net_internal::UringCqe&,
+    table:         server::SoAConnTable&,
+    leftover_pool: slice_pool<u8>&,
+    slot_pool:     ReactorSlotPool&,
+    slot:          i64,
+    total_served:  i64&,
+) -> bool {
+    guard is_active_slot(table, slot) && cqe.res > 0 && !wk.accel.slot_tx_notif_pending[slot] else {
+        return false;
+    }
+    let sent = cqe.res as i64;
+    guard wk.accel.slot_uring_tx_gen[slot] != 0
+        && wk.accel.slot_uring_tx_gen[slot] == wk.accel.slot_gen[slot]
+        && sent < wk.accel.slot_uring_tx_rem_len[slot] else {
+        return false;
+    }
+    if requeue_uring_short_tx_span(wk.accel, table, slot, sent, wk.accel.slot_uring_tx_rem_len[slot]) {
+        return true;
+    }
+    wk.accel.slot_tx_inflight[slot] = false;
+    net::release_uring_tx_buf(wk.accel, slot);
+    reactor_close_and_inc(wk, server, wk.accel.epfd, table, leftover_pool, slot, slot_pool, total_served);
+    return true;
+}
+
 fn reactor_dispatch_uring_send_cqe(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
@@ -784,11 +822,17 @@ fn reactor_dispatch_uring_send_cqe(
     );
     guard ok_tok && slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return; }
     let is_notif = (cqe.flags & net_internal::URING_CQE_F_NOTIF) != 0;
+    let has_more = (cqe.flags & net_internal::URING_CQE_F_MORE) != 0;
+    if !is_notif && !has_more && !is_quarantined && try_handle_wk_uring_short_tx_cqe(
+        wk, server, cqe, table, leftover_pool, slot_pool, slot, total_served,
+    ) {
+        return;
+    }
     if is_notif {
         wk.accel.slot_tx_notif_pending[slot] = false;
     } else {
         wk.accel.slot_tx_inflight[slot] = false;
-        if (cqe.flags & net_internal::URING_CQE_F_MORE) != 0 {
+        if has_more {
             wk.accel.slot_tx_notif_pending[slot] = true;
         }
     }

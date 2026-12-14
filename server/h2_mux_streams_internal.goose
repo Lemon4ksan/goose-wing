@@ -977,6 +977,10 @@ fn ingest_h2_server_frames<B>(
     var ok_conn = false;
     defer if !ok_conn { cleanup_h2_server_session(sess, pipeline); };
     guard check_ingress_preface(sess, wire, offset, out_wire) else { return 0, false; }
+    if sess.awaiting_h2c_preface {
+        ok_conn = true;
+        return offset, true;
+    }
     let start_off = offset;
     guard start_off >= 0 && start_off <= wire.len else { return 0, false; }
 
@@ -1020,9 +1024,12 @@ fn handle_h2_server_ingress<Stage, B>(
     out_wire:  B&,
     stage:     Stage&,
 ) -> i64, bool {
+    sess.defer_ingress_window_updates = true;
     let offset, ok_conn = ingest_h2_server_frames(sess, pipeline, wire, now_ms, out_wire);
+    sess.defer_ingress_window_updates = false;
     guard ok_conn else { return offset, false; }
     let ok_disp = dispatch_ready_server_streams(sess, pipeline, timer, client_ip, now_ms, out_wire, stage);
+    flush_pending_ingress_windows(sess, out_wire);
     return offset, ok_disp;
 }
 

@@ -79,6 +79,7 @@ struct CipherSlotAux {
     rx_plain_pos:     i64                     = 0,
     post_hs_buf:      u8[..16384]             = [],
     pha_offered:      bool                    = false,
+    pha_transcript:   tls::Transcript         = tls::Transcript { .. },
     pha_cert_der:     u8[..4096]              = [],
     pha_chain_der:    u8[..4096][..3]         = [],
     pha_priv_seed:    u8[32]                  = [0; 32],
@@ -112,6 +113,7 @@ fn reset_cipher_slot_aux_locked(aux: CipherSlotAux&) {
     aux.pha_rsa_key_gen = 0;
     aux.pha_key_kind = tls::PrivateKeyKind.Unknown;
     aux.pha_offered = false;
+    aux.pha_transcript = tls::Transcript { .. };
     aux.pha_cert_der.clear();
     aux.pha_chain_der.clear();
     aux.rx_plain_pos = 0;
@@ -180,7 +182,7 @@ fn build_pha_cert_flight_hs_bytes(
     guard !slot.is_server && aux.pha_offered && (hlen == 32 || hlen == 48) && hlen <= 48 else {
         return false;
     }
-    var tr = tls::Transcript { .. };
+    var tr = aux.pha_transcript;
     transcript_update_for_hash(tr, slot.hash_id, cr_raw);
 
     var cert_pay: u8[..12288] = [];

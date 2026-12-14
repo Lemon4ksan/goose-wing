@@ -1137,12 +1137,27 @@ fn test_server_audit_regressions(t: lit::T&) {
         sub.assert_eq(consumed, (req_wire.len - 9) as i64, "Consumed complete frames, left 9-byte incomplete RST_STREAM");
         sub.assert_gt(wire_out.len, 0, "Stream 1 was NOT falsely cancelled by incomplete tail RST_STREAM");
 
-        // Decode response HEADERS frame from wire_out (starts at offset 13 after one 13-byte conn WINDOW_UPDATE frame)
+        // Scan wire_out for response HEADERS frame (type 0x01; HEADERS now precedes deferred WINDOW_UPDATE)
+        var f_off: i64 = 0;
+        var h_off: i64 = -1;
+        var h_len: i64 = 0;
+        while f_off + 9 <= wire_out.len {
+            let flen = ((wire_out[f_off] as i64) << 16)
+                | ((wire_out[f_off + 1] as i64) << 8)
+                | (wire_out[f_off + 2] as i64);
+            let ftype = wire_out[f_off + 3];
+            if ftype == 0x01 {
+                h_off = f_off + 9;
+                h_len = flen;
+                break;
+            }
+            f_off += 9 + flen;
+        }
+        sub.assert_true(h_off >= 9 && h_off + h_len <= wire_out.len, "Response HEADERS frame present");
         var resp_dt = http2::new_dynamic_table(4096);
         var resp_pseudo = http2::PseudoHeaders { .. };
         var resp_list = http::HeaderMap { .. };
-        let h_len = ((wire_out[13] as i64) << 16) | ((wire_out[14] as i64) << 8) | (wire_out[15] as i64);
-        let dec_err = http2::decode_hpack_to_map(resp_dt, wire_out[22..(22 + h_len)], resp_pseudo, resp_list);
+        let dec_err = http2::decode_hpack_to_map(resp_dt, wire_out[h_off..(h_off + h_len)], resp_pseudo, resp_list);
         sub.assert_eq(dec_err, rfc::H2_ERR_NO_ERROR, "Response HPACK decoded");
         sub.assert_true(resp_pseudo.has_status, "First response field is :status");
         sub.assert_eq(resp_pseudo.status, 200, "HTTP/2 QUERY with Content-Type returned 200 OK (presence_mask populated)");
@@ -1592,12 +1607,27 @@ fn test_srv_reg1_s2(t: lit::T&) {
         sub.assert_eq(consumed, (req_wire.len - 9) as i64, "Consumed complete frames, left 9-byte incomplete RST_STREAM");
         sub.assert_gt(wire_out.len, 0, "Stream 1 was NOT falsely cancelled by incomplete tail RST_STREAM");
 
-        if wire_out.len >= 22 {
+        var f_off: i64 = 0;
+        var h_off: i64 = -1;
+        var h_len: i64 = 0;
+        while f_off + 9 <= wire_out.len {
+            let flen = ((wire_out[f_off] as i64) << 16)
+                | ((wire_out[f_off + 1] as i64) << 8)
+                | (wire_out[f_off + 2] as i64);
+            let ftype = wire_out[f_off + 3];
+            if ftype == 0x01 {
+                h_off = f_off + 9;
+                h_len = flen;
+                break;
+            }
+            f_off += 9 + flen;
+        }
+        sub.assert_true(h_off >= 9 && h_off + h_len <= wire_out.len, "Response HEADERS frame present");
+        if h_off >= 9 && h_off + h_len <= wire_out.len {
             var resp_dt = http2::new_dynamic_table(4096);
             var resp_pseudo = http2::PseudoHeaders { .. };
             var resp_list = http::HeaderMap { .. };
-            let h_len = ((wire_out[13] as i64) << 16) | ((wire_out[14] as i64) << 8) | (wire_out[15] as i64);
-            let dec_err = http2::decode_hpack_to_map(resp_dt, wire_out[22..(22 + h_len)], resp_pseudo, resp_list);
+            let dec_err = http2::decode_hpack_to_map(resp_dt, wire_out[h_off..(h_off + h_len)], resp_pseudo, resp_list);
             sub.assert_eq(dec_err, rfc::H2_ERR_NO_ERROR, "Response HPACK decoded");
             sub.assert_true(resp_pseudo.has_status, "First response field is :status");
             sub.assert_eq(resp_pseudo.status, 200, "HTTP/2 QUERY with Content-Type returned 200 OK (presence_mask populated)");

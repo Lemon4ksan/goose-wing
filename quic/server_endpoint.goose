@@ -151,6 +151,8 @@ struct QuicSrvConnSlot {
     pending_path_resp:             u8[8]                = [0; 8],
     path_resp_ip:                  u8[..64]             = [],
     path_resp_port:                u16                  = 0,
+    path_resp_bytes_rx:            u64                  = 0,
+    path_resp_bytes_tx:            u64                  = 0,
     has_path_challenge:            bool                 = false,
     probe_uses_probing_addr:       bool                 = false,
     tx_override_probing:           bool                 = false,
@@ -875,6 +877,10 @@ fn dispatch_srv_plain_frame(
         return SrvPlainFrameAction.Continue;
     }
     if frame.frame_type == QuicFrameType.PathChallenge && frame.payload.len == 8 {
+        if cslot.path_resp_port != peer_port || !core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip) {
+            cslot.path_resp_bytes_rx = 0;
+            cslot.path_resp_bytes_tx = 0;
+        }
         cslot.pending_path_resp.copy_from(frame.payload);
         cslot.has_path_resp = true;
         let _ = cslot.path_resp_ip.try_set(peer_ip);
@@ -1320,13 +1326,17 @@ fn process_conn_datagram_packets(
 ) -> bool {
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return false; }
     let cslot .= g_quic_srv_conns[c_idx];
+    if !cslot.conn.validated_address && cslot.conn.state != QuicConnState.Established {
+        guard peer_addr_matches_conn(cslot, peer_ip, peer_port) else { return false; }
+    }
     if cslot.conn.state == QuicConnState.Closing {
+        guard peer_addr_matches_conn(cslot, peer_ip, peer_port) else { return false; }
+        guard quic_internal::verify_closing_datagram_authentic(cslot.conn, pkt) else {
+            return false;
+        }
         cslot.conn.bytes_received = core::add_sat_u64(cslot.conn.bytes_received, pkt.len as u64);
         maybe_schedule_srv_closing_close_tx(cslot, now_ns);
         return true;
-    }
-    if !cslot.conn.validated_address && cslot.conn.state != QuicConnState.Established {
-        guard peer_addr_matches_conn(cslot, peer_ip, peer_port) else { return false; }
     }
 
     var offset: i64 = 0;
@@ -1351,6 +1361,10 @@ fn process_conn_datagram_packets(
     }
     if any_handled {
         let same_peer = peer_addr_matches_conn(cslot, peer_ip, peer_port);
+        if cslot.has_path_resp && cslot.path_resp_port == peer_port
+            && core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip) {
+            cslot.path_resp_bytes_rx = core::add_sat_u64(cslot.path_resp_bytes_rx, pkt.len as u64);
+        }
         cslot.last_activity_ns = now_ns;
         cslot.ack_eliciting_sent_since_rx = false;
         if saw_1rtt && !same_peer {
@@ -1875,6 +1889,51 @@ inline fn try_pad_srv_probe_packet(
     return did_pmtu;
 }
 
+fn try_emit_srv_unvalidated_path_resp_packet(
+    cslot:      QuicSrvConnSlot&,
+    budget:     u64,
+    now_us:     u64,
+    out_pkt:    u8[..1500]&,
+    out_ack_el: bool&,
+) -> bool {
+    let pn = cslot.next_tx_pn_app;
+    let pn_len = quic_internal::ep_calc_pn_len(cslot.conn, PnSpaceId.ApplicationData, pn);
+    let hdr_overhead = core::add_sat_u64(17 + (pn_len as u64), cslot.conn.dcid.len as u64);
+    let aa_lim = quic_internal::calc_amplification_limit(cslot.path_resp_bytes_rx);
+    let aa_rem = core::sub_sat_u64(aa_lim, cslot.path_resp_bytes_tx);
+    let eff_budget = min(budget, aa_rem);
+    guard eff_budget >= core::add_sat_u64(hdr_overhead, 10) else {
+        cslot.has_path_resp = false;
+        return false;
+    }
+
+    var plain: u8[..1500] = [];
+    guard encode_path_response_frame(cslot.pending_path_resp, plain) else {
+        return false;
+    }
+    // RFC 9000 Section 8.2.2: Path Validation - MUST NOT expand PATH_RESPONSE datagram beyond anti-amplification limit.
+    if eff_budget >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN {
+        let cur_wire = core::add_sat_u64(hdr_overhead, plain.len as u64);
+        if rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN > cur_wire {
+            let _ = encode_padding_frame(plain, core::sub_sat_u64(rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN, cur_wire));
+        }
+    }
+    var hdr = QuicHeader { header_type: QuicHeaderType.OneRtt, packet_number: pn, .. };
+    guard hdr.dcid.try_set(cslot.conn.dcid[..]) else { return false; }
+    let pkt_start = out_pkt.len;
+    guard quic_internal::ep_seal_and_track_packet(
+        cslot.conn, PnSpaceId.ApplicationData, hdr, plain, true, now_us, out_pkt,
+    ) else {
+        return false;
+    }
+    let tx_bytes = core::sub_sat_i64(out_pkt.len, pkt_start) as u64;
+    cslot.path_resp_bytes_tx = core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
+    cslot.has_path_resp = false;
+    out_ack_el = true;
+    advance_space_tx_pn(cslot, PnSpaceId.ApplicationData);
+    return true;
+}
+
 fn try_emit_app_packet(
     cslot:      QuicSrvConnSlot&,
     c_idx:      i64,
@@ -1886,6 +1945,17 @@ fn try_emit_app_packet(
     out_ack_el = false;
     guard cslot.conn.tx_app_space.keys_installed && cslot.conn.state == QuicConnState.Established else {
         return false;
+    }
+    let path_resp_unvalidated = cslot.has_path_resp
+        && cslot.path_resp_ip.len > 0
+        && !(
+            cslot.conn.validated_address
+            && peer_addr_matches_conn(cslot, cslot.path_resp_ip[..], cslot.path_resp_port)
+        );
+    if path_resp_unvalidated {
+        if try_emit_srv_unvalidated_path_resp_packet(cslot, budget, now_us, out_pkt, out_ack_el) {
+            return true;
+        }
     }
     if cslot.conn.pacer.last_pacing_time_us == 0 && now_us > 0 {
         cslot.conn.pacer.last_pacing_time_us = now_us;

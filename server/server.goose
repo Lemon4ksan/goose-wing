@@ -1033,7 +1033,7 @@ fn serve_http_connection_on_listener_buf<Stage, InBuf, FragBuf, OutBuf>(
         }
         server_internal::flush_http1_cork_buf(conn_fd, out_wire);
         if !server_internal::poll_http_connection_ingress_buf(
-            listener_fd, conn_fd, server, in_buf, poll_ms, recv_timeout_ms, idle_ticks,
+            listener_fd, conn_fd, server, stage, in_buf, poll_ms, recv_timeout_ms, idle_ticks,
         ) {
             break;
         }
@@ -1377,6 +1377,10 @@ inline fn serve_single_tls_conn(
     let max_streams = if server.max_h2_concurrent_streams > 0 { server.max_h2_concurrent_streams } else { 100 };
     h2_sess.conn.max_concurrent_streams = min(max_streams, h2_sess.streams.cap as u32);
     let _ = h2_sess.tls_sni.try_set(negotiated_sni[..]);
+    if server.accept_proxy_protocol {
+        h2_sess.proxy_done = true;
+        let _ = h2_sess.proxy_ip.try_set(peer_ip[..]);
+    }
     while !should_stop(server) {
         if !server_internal::step_tls_loop_conn_sess(server, conn, slot_idx, peer_ip[..], pipe, cork, h2_sess) {
             break;
@@ -1410,12 +1414,13 @@ fn serve_tls(
 }
 
 inline fn wire_has_ws_101(buf: const core::CorkBuffer&) -> bool {
-    let s = buf.cork_as_slice();
-    return core::contains(s, "HTTP/1.1 101 ") && core::contains_fold(s, "upgrade: websocket");
+    let ok, _ = server_internal::is_ws_101_response_head(buf.cork_as_slice());
+    return ok;
 }
 
 inline fn wire_has_ws_101<B>(buf: const B&) -> bool {
-    return core::contains(buf[..], "HTTP/1.1 101 ") && core::contains_fold(buf[..], "upgrade: websocket");
+    let ok, _ = server_internal::is_ws_101_response_head(buf[..]);
+    return ok;
 }
 
 fn dispatch_page_ring_stripped<Stage, B>(
@@ -1653,29 +1658,19 @@ fn decode_static_rel_path<B>(req_path: const u8[:], out_rel: B&) -> bool {
     return out_rel.len > 0;
 }
 
-fn resolve_jailed_static_path<B>(
-    root_dir:    const u8[:],
-    req_path:    const u8[:],
-    out_fs_path: B&,
-) -> bool {
-    out_fs_path.clear();
+fn open_jailed_static_mmap(
+    root_dir: const u8[:],
+    req_path: const u8[:],
+) -> core::MmapFile, i32 {
     let clean_root = root_dir.trim_end_bytes("/\\");
-    guard clean_root.len > 0 && !clean_root.contains_byte(0) else { return false; }
+    guard clean_root.len > 0 && clean_root.len < 1024 && !clean_root.contains_byte(0) else {
+        return core::MmapFile {}, -2;
+    }
     var rel: u8[..1024] = [];
-    guard decode_static_rel_path(req_path, rel) else { return false; }
-    guard out_fs_path.try_append(clean_root) &&
-        out_fs_path.try_push('/') &&
-        out_fs_path.try_append(rel[..]) else {
-        out_fs_path.clear();
-        return false;
+    guard decode_static_rel_path(req_path, rel) else {
+        return core::MmapFile {}, -2;
     }
-    guard out_fs_path.len > clean_root.len &&
-        out_fs_path[..clean_root.len] == clean_root &&
-        out_fs_path[clean_root.len] == '/' else {
-        out_fs_path.clear();
-        return false;
-    }
-    return true;
+    return core::mmap_file_open_jailed(clean_root, rel[..]);
 }
 
 fn compute_static_file_etag(mf: core::MmapFile&, out_etag: u8[..64]&) -> bool {
@@ -1775,16 +1770,11 @@ fn serve_static_jailed<B>(
     wire_out:     B&,
 ) -> bool {
     guard content_type.len <= 384 else { return false; }
-    var fs_path: u8[..1280] = [];
-    guard resolve_jailed_static_path(root_dir, req.url[..], fs_path) else {
-        var r403 = http::Response { status_code: rfc::STATUS_FORBIDDEN, .. };
-        serialize_http1_response(r403, "goose-wing", wire_out);
-        return false;
-    }
-    var mf, ok = core::mmap_file_open(fs_path[..]);
-    guard ok else {
-        var r404 = http::Response { status_code: rfc::STATUS_NOT_FOUND, .. };
-        serialize_http1_response(r404, "goose-wing", wire_out);
+    var mf, rc = open_jailed_static_mmap(root_dir, req.url[..]);
+    guard rc == 0 else {
+        let err_status = if rc == -2 { rfc::STATUS_FORBIDDEN } else { rfc::STATUS_NOT_FOUND };
+        var err_res = http::Response { status_code: err_status, .. };
+        serialize_http1_response(err_res, "goose-wing", wire_out);
         return false;
     }
     defer mf.mmap_file_close();
@@ -1832,15 +1822,11 @@ fn serve_static_jailed<B>(
     return emit_static_wire_range(mf, content_type, etag[..], 0, end_inc, mode, wire_out);
 }
 
-fn write_static_mmap_wire_from_path<B>(
-    fs_path:      const u8[:],
+fn write_static_mmap_wire_opened<B>(
+    mf:           core::MmapFile&,
     content_type: const u8[:],
     wire_out:     B&,
 ) -> bool {
-    guard content_type.len <= 384 else { return false; }
-    var mf, ok = core::mmap_file_open(fs_path);
-    guard ok else { return false; }
-    defer mf.mmap_file_close();
     guard mf.size <= 0x7FFFFFFFFFFFFFFE else { return false; }
 
     var hdr_buf: u8[..512] = [];
@@ -1868,16 +1854,24 @@ fn write_static_mmap_wire_from_path<B>(
     return committed;
 }
 
-fn send_static_mmap_fd_from_path(
-    sock_fd:      i64,
+fn write_static_mmap_wire_from_path<B>(
     fs_path:      const u8[:],
     content_type: const u8[:],
+    wire_out:     B&,
 ) -> bool {
-    guard sock_fd > 0 && content_type.len <= 384 else { return false; }
+    guard content_type.len <= 384 else { return false; }
     var mf, ok = core::mmap_file_open(fs_path);
     guard ok else { return false; }
     defer mf.mmap_file_close();
-    guard mf.size <= 0x7FFFFFFF else { return false; }
+    return write_static_mmap_wire_opened(mf, content_type, wire_out);
+}
+
+fn send_static_mmap_fd_opened(
+    sock_fd:      i64,
+    mf:           core::MmapFile&,
+    content_type: const u8[:],
+) -> bool {
+    guard sock_fd > 0 && mf.size <= 0x7FFFFFFF else { return false; }
 
     var hdr_buf: u8[..512] = [];
     build_mmap_ok_headers(content_type, mf.size, hdr_buf);
@@ -1890,6 +1884,18 @@ fn send_static_mmap_fd_from_path(
     return body_ok && (sent_body as u64) == mf.size;
 }
 
+fn send_static_mmap_fd_from_path(
+    sock_fd:      i64,
+    fs_path:      const u8[:],
+    content_type: const u8[:],
+) -> bool {
+    guard sock_fd > 0 && content_type.len <= 384 else { return false; }
+    var mf, ok = core::mmap_file_open(fs_path);
+    guard ok else { return false; }
+    defer mf.mmap_file_close();
+    return send_static_mmap_fd_opened(sock_fd, mf, content_type);
+}
+
 // Serves a relative static file jailed inside `root_dir` into `wire_out`.
 fn serve_static_mmap_file_jailed<B>(
     root_dir:     const u8[:],
@@ -1897,9 +1903,11 @@ fn serve_static_mmap_file_jailed<B>(
     content_type: const u8[:],
     wire_out:     B&,
 ) -> bool {
-    var fs_path: u8[..1280] = [];
-    guard resolve_jailed_static_path(root_dir, rel_path, fs_path) else { return false; }
-    return write_static_mmap_wire_from_path(fs_path[..], content_type, wire_out);
+    guard content_type.len <= 384 else { return false; }
+    var mf, rc = open_jailed_static_mmap(root_dir, rel_path);
+    guard rc == 0 else { return false; }
+    defer mf.mmap_file_close();
+    return write_static_mmap_wire_opened(mf, content_type, wire_out);
 }
 
 // Serves a static file using memory-mapped pages directly to the wire response buffer.
@@ -1919,9 +1927,11 @@ fn send_static_mmap_file_jailed(
     rel_path:     const u8[:],
     content_type: const u8[:],
 ) -> bool {
-    var fs_path: u8[..1280] = [];
-    guard resolve_jailed_static_path(root_dir, rel_path, fs_path) else { return false; }
-    return send_static_mmap_fd_from_path(sock_fd, fs_path[..], content_type);
+    guard sock_fd > 0 && content_type.len <= 384 else { return false; }
+    var mf, rc = open_jailed_static_mmap(root_dir, rel_path);
+    guard rc == 0 else { return false; }
+    defer mf.mmap_file_close();
+    return send_static_mmap_fd_opened(sock_fd, mf, content_type);
 }
 
 // Sends a static file directly from kernel memory-mapped pages to a socket with zero user-space copying.

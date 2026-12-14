@@ -23,6 +23,7 @@ fn main() {
     let port = net::tcp_getsockname_port(listener);
 
     g_h2spec_server.port = port;
+    g_h2spec_server.pipeline.enable_rate_limiter = false;
     let _ = g_h2spec_server.server_name.try_set("goose-h2spec/1.0");
     server::add_static_get_route(g_h2spec_server, "/", "text/plain", "OK_H2SPEC_DATA", 100);
     server::add_static_get_route(g_h2spec_server, "/ping", "text/plain", "PONG_H2SPEC_DATA", 101);

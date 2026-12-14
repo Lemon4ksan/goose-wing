@@ -715,7 +715,7 @@ fn ensure_forwarded_body_framing_spill(
 ) -> bool {
     let has_cl = http::has_header_spill(forward_headers, forward_arena, "content-length");
     let has_te = http::has_header_spill(forward_headers, forward_arena, "transfer-encoding");
-    guard !(has_cl && has_te) else { return false; }
+    guard !has_te else { return false; }
     if has_cl {
         let parsed_cl, ok_cl = http::validate_content_length_value(
             http::get_header_spill(forward_headers, forward_arena, "content-length"),

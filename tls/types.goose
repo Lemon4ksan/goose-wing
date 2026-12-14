@@ -690,6 +690,7 @@ struct TlsBackendConfig {
     key_pem_file:                  u8[..256]        = [],
     cert_der:                      u8[..4096]       = [],
     priv_seed:                     u8[32]           = [0; 32],
+    key_kind:                      PrivateKeyKind   = PrivateKeyKind.Unknown,
     trust_store:                   TrustAnchorStore = TrustAnchorStore { .. },
     require_client_cert:           bool             = false,
     enable_pq_hybrid:              bool             = false,

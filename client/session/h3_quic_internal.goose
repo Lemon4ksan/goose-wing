@@ -103,6 +103,7 @@ struct H3PooledEndpointSlot {
     active:         bool               = false,
     established:    bool               = false,
     preambles_sent: bool               = false,
+    generation:     u64                = 0,
     session_tag:    u64                = 0,
     policy_hash:    u64                = 0,
     origin_key:     u8[..280]          = [],
@@ -122,6 +123,12 @@ struct H3PooledEndpointSlot {
 
 var g_h3_ep_pool:          H3PooledEndpointSlot[16] = [H3PooledEndpointSlot { .. }; 16];
 var g_h3_next_session_tag: u64                      = 1;
+var g_h3_next_slot_gen:    u64                      = 1;
+
+inline fn is_live_h3_ep_slot(slot_idx: i64, expected_gen: u64) -> bool {
+    return slot_idx >= 0 && slot_idx < H3_QUIC_POOL_CAP && expected_gen > 0
+        && g_h3_ep_pool[slot_idx].active && g_h3_ep_pool[slot_idx].generation == expected_gen;
+}
 
 fn remove_interval_at<I>(intervals: I&, pos: i64) {
     guard pos >= 0 && pos < intervals.len else { return; }
@@ -704,9 +711,15 @@ fn h3_hash_session_tls_policy(session: const client::Session&) -> u64 {
     h = core::hash_combine_u64(h, if session.tls_use_system_roots { 1 } else { 0 });
     h = core::hash_combine_u64(h, if session.tls_enable_pq_hybrid { 1 } else { 0 });
     h = core::hash_combine_u64(h, if session.enable_early_data { 1 } else { 0 });
+    h = core::hash_combine_u64(h, if session.tls_require_ocsp_stapling { 1 } else { 0 });
+    let min_ver_tag: u64 = if session.tls_min_version == tls::TlsMinVersion.Tls13 { 2 } else { 1 };
+    h = core::hash_combine_u64(h, min_ver_tag);
+    h = core::hash_combine_u64(h, session.tls_expired_leaf_grace_sec as! u64);
     h = core::hash_combine_u64(h, session.trust_store.anchors.len as u64);
     h = core::hash_combine_u64(h, core::wyhash64(session.tls_ca_file[..], 0));
     h = core::hash_combine_u64(h, core::wyhash64(session.tls_crl_file[..], 0));
+    h = core::hash_combine_u64(h, core::wyhash64(session.tls_client_cert_file[..], 0));
+    h = core::hash_combine_u64(h, core::wyhash64(session.tls_client_key_file[..], 0));
     return h;
 }
 
@@ -1044,8 +1057,13 @@ fn h3_ep_open_and_dial_slot(
     } else {
         rfc::H3Settings { .. }
     };
+    g_h3_next_slot_gen = core::add_sat_u64(g_h3_next_slot_gen, 1);
+    if g_h3_next_slot_gen == 0 {
+        g_h3_next_slot_gen = 1;
+    }
     g_h3_ep_pool[slot_idx] = H3PooledEndpointSlot {
         active:        true,
+        generation:    g_h3_next_slot_gen,
         session_tag:   s_tag,
         policy_hash:   p_hash,
         peer_port:     target_port,

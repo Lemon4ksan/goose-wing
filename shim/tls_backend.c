@@ -350,6 +350,8 @@ typedef struct {
     void (*SSL_SESSION_free)(void *);
     int (*SSL_SESSION_up_ref)(void *);
     void *(*SSL_SESSION_dup)(const void *);
+    int (*i2d_SSL_SESSION)(void *, unsigned char **);
+    void *(*d2i_SSL_SESSION)(void **, const unsigned char **, long);
     void (*SSL_set_connect_state)(void *);
     void (*SSL_set_accept_state)(void *);
     void (*SSL_set_bio)(void *, void *, void *);
@@ -642,6 +644,8 @@ static void ossl_probe_impl(void) {
     (void)load_fn_sym(&g_ossl.SSL_SESSION_free, dyn_sym(slib, "SSL_SESSION_free"));
     (void)load_fn_sym(&g_ossl.SSL_SESSION_up_ref, dyn_sym(slib, "SSL_SESSION_up_ref"));
     (void)load_fn_sym(&g_ossl.SSL_SESSION_dup, dyn_sym(slib, "SSL_SESSION_dup"));
+    (void)load_fn_sym(&g_ossl.i2d_SSL_SESSION, dyn_sym(slib, "i2d_SSL_SESSION"));
+    (void)load_fn_sym(&g_ossl.d2i_SSL_SESSION, dyn_sym(slib, "d2i_SSL_SESSION"));
     ok &= load_fn_sym(&g_ossl.SSL_set_connect_state, dyn_sym(slib, "SSL_set_connect_state"));
     ok &= load_fn_sym(&g_ossl.SSL_set_accept_state, dyn_sym(slib, "SSL_set_accept_state"));
     ok &= load_fn_sym(&g_ossl.SSL_set_bio, dyn_sym(slib, "SSL_set_bio"));
@@ -1465,7 +1469,7 @@ static int ossl_ticket_key_evp_cb(void *ssl, unsigned char *key_name, unsigned c
     } else if (ossl_ct_eq_16(key_name, cur80)) {
         memcpy(hmac_key, cur80 + 16, 32);
         memcpy(aes_key, cur80 + 48, 32);
-        ret = 1;
+        ret = 2;
     } else if (has_prev && ossl_ct_eq_16(key_name, prev80)) {
         memcpy(hmac_key, prev80 + 16, 32);
         memcpy(aes_key, prev80 + 48, 32);
@@ -2517,7 +2521,7 @@ static int st_open_ep(wing_tls_ep_t *ep) {
     }
     if (ep->alpn_wire_len > 0 && g_st.SSLSetALPNProtocols != NULL && g_st.CFArrayCreate != NULL &&
         g_st.CFStringCreateWithCString != NULL) {
-        const void *cf_strs[16];
+        const void *cf_strs[16] = {NULL};
         long n_strs = 0;
         size_t pos = 0;
         while (pos < ep->alpn_wire_len && n_strs < 16) {
@@ -2540,8 +2544,7 @@ static int st_open_ep(wing_tls_ep_t *ep) {
         const void *arr = (n_strs > 0) ? g_st.CFArrayCreate(NULL, cf_strs, n_strs, NULL) : NULL;
         st_osstatus_t alpn_st = (arr != NULL) ? g_st.SSLSetALPNProtocols(ep->st_ctx, arr) : -1;
         if (arr != NULL) g_st.CFRelease(arr);
-        for (long i = 0; i < (n_strs > 0 ? n_strs : 16); i++) {
-            if (n_strs < 0 && cf_strs[i] == NULL) break;
+        for (long i = 0; i < 16; i++) {
             if (cf_strs[i] != NULL) g_st.CFRelease(cf_strs[i]);
         }
         if (alpn_st != ST_ERR_SUCCESS) {
@@ -3318,11 +3321,104 @@ static int ossl_load_win_root_store(void *ssl_ctx) {
 }
 #endif
 
+#if defined(__APPLE__)
+static int der_read_tlv(const uint8_t *buf, size_t len, size_t *pos, uint8_t expected_tag, size_t *out_tlv_start,
+                        size_t *out_val_start, size_t *out_val_end) {
+    size_t p = *pos;
+    if (p + 2 > len) return 0;
+    uint8_t tag = buf[p];
+    if (expected_tag != 0 && tag != expected_tag) return 0;
+    size_t tlv_start = p;
+    p++;
+    uint8_t l0 = buf[p++];
+    size_t vlen = 0;
+    if ((l0 & 0x80u) == 0) {
+        vlen = l0;
+    } else {
+        size_t n = l0 & 0x7Fu;
+        if (n == 0 || n > 4 || p + n > len) return 0;
+        for (size_t i = 0; i < n; i++)
+            vlen = (vlen << 8) | buf[p++];
+    }
+    if (vlen > len - p) return 0;
+    *out_tlv_start = tlv_start;
+    *out_val_start = p;
+    *out_val_end = p + vlen;
+    *pos = p + vlen;
+    return 1;
+}
+
+static int der_extract_cert_subject_tlv(const uint8_t *der, size_t der_len, const uint8_t **out_subj,
+                                        size_t *out_subj_len) {
+    size_t pos = 0, ts = 0, vs = 0, ve = 0;
+    if (!der_read_tlv(der, der_len, &pos, 0x30u, &ts, &vs, &ve)) return 0;
+    pos = vs;
+    if (!der_read_tlv(der, ve, &pos, 0x30u, &ts, &vs, &ve)) return 0;
+    pos = vs;
+    if (pos < ve && der[pos] == 0xA0u) {
+        size_t ver_ts = 0, ver_vs = 0, ver_ve = 0;
+        if (!der_read_tlv(der, ve, &pos, 0xA0u, &ver_ts, &ver_vs, &ver_ve)) return 0;
+    }
+    for (int step = 0; step < 4; step++) {
+        size_t dummy_ts = 0, dummy_vs = 0, dummy_end = 0;
+        if (!der_read_tlv(der, ve, &pos, 0, &dummy_ts, &dummy_vs, &dummy_end)) return 0;
+    }
+    size_t s_ts = 0, s_vs = 0, s_ve = 0;
+    if (!der_read_tlv(der, ve, &pos, 0x30u, &s_ts, &s_vs, &s_ve)) return 0;
+    *out_subj = der + s_ts;
+    *out_subj_len = s_ve - s_ts;
+    return 1;
+}
+
+typedef int32_t (*sec_copy_anchors_fn)(const void **);
+typedef const void *(*sec_cert_copy_data_fn)(const void *);
+typedef long (*cf_array_get_count_fn)(const void *);
+typedef const void *(*cf_array_get_val_fn)(const void *, long);
+typedef const uint8_t *(*cf_data_get_ptr_fn)(const void *);
+typedef long (*cf_data_get_len_fn)(const void *);
+typedef void (*cf_release_fn)(const void *);
+
+typedef struct {
+    int probed;
+    int available;
+    sec_copy_anchors_fn SecTrustCopyAnchorCertificates;
+    sec_cert_copy_data_fn SecCertificateCopyData;
+    cf_array_get_count_fn CFArrayGetCount;
+    cf_array_get_val_fn CFArrayGetValueAtIndex;
+    cf_data_get_ptr_fn CFDataGetBytePtr;
+    cf_data_get_len_fn CFDataGetLength;
+    cf_release_fn CFRelease;
+} wing_mac_roots_api_t;
+
+static wing_mac_roots_api_t g_mac_roots;
+static pthread_once_t g_mac_roots_once = PTHREAD_ONCE_INIT;
+
+static void mac_roots_probe_impl(void) {
+    g_mac_roots.probed = 1;
+    static const char *const sec_names[] = {"/System/Library/Frameworks/Security.framework/Security",
+                                            "/System/Library/Frameworks/Security.framework/Versions/A/Security", NULL};
+    static const char *const cf_names[] = {"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", NULL};
+    void *slib = dyn_open_any(sec_names);
+    if (slib == NULL) return;
+    void *cflib = dyn_open_any(cf_names);
+    if (cflib == NULL) cflib = slib;
+    int ok = 1;
+    ok &= load_fn_sym(&g_mac_roots.SecTrustCopyAnchorCertificates, dyn_sym(slib, "SecTrustCopyAnchorCertificates"));
+    ok &= load_fn_sym(&g_mac_roots.SecCertificateCopyData, dyn_sym(slib, "SecCertificateCopyData"));
+    ok &= load_fn_sym(&g_mac_roots.CFArrayGetCount, dyn_sym(cflib, "CFArrayGetCount"));
+    ok &= load_fn_sym(&g_mac_roots.CFArrayGetValueAtIndex, dyn_sym(cflib, "CFArrayGetValueAtIndex"));
+    ok &= load_fn_sym(&g_mac_roots.CFDataGetBytePtr, dyn_sym(cflib, "CFDataGetBytePtr"));
+    ok &= load_fn_sym(&g_mac_roots.CFDataGetLength, dyn_sym(cflib, "CFDataGetLength"));
+    ok &= load_fn_sym(&g_mac_roots.CFRelease, dyn_sym(cflib, "CFRelease"));
+    g_mac_roots.available = ok;
+}
+#endif
+
 /* Looks up trusted root CA certificates in the OS root store whose DER Subject
  * Name TLV equals `subject_der_tlv`, excluding certificates in Windows
  * `"Disallowed"` or restricted away from TLS ServerAuth EKU. Packs matches as
  * `[u32_be len][der]` into `out_buf` and stores bytes written in `*out_written`.
- * Returns matched count (>= 0) on native OS stores, or -1 on Unix/macOS where
+ * Returns matched count (>= 0) on native OS stores, or -1 on Unix where
  * Goose scans standard system PEM bundle paths instead. */
 int32_t wing_tls_system_roots_by_subject(wing_tls_ro subject_der_tlv, wing_tls_rw out_buf, int32_t *out_written) {
     if (out_written != NULL) *out_written = 0;
@@ -3372,142 +3468,44 @@ int32_t wing_tls_system_roots_by_subject(wing_tls_ro subject_der_tlv, wing_tls_r
     if (out_written != NULL) *out_written = (int32_t)pos;
     return count;
 #elif defined(__APPLE__)
-    static int der_read_tlv(const uint8_t *buf, size_t len, size_t *pos, uint8_t expected_tag, size_t *out_tlv_start,
-                            size_t *out_val_start, size_t *out_val_end) {
-        size_t p = *pos;
-        if (p + 2 > len) return 0;
-        uint8_t tag = buf[p];
-        if (expected_tag != 0 && tag != expected_tag) return 0;
-        size_t tlv_start = p;
-        p++;
-        uint8_t l0 = buf[p++];
-        size_t vlen = 0;
-        if ((l0 & 0x80u) == 0) {
-            vlen = l0;
-        } else {
-            size_t n = l0 & 0x7Fu;
-            if (n == 0 || n > 4 || p + n > len) return 0;
-            for (size_t i = 0; i < n; i++)
-                vlen = (vlen << 8) | buf[p++];
-        }
-        if (vlen > len - p) return 0;
-        *out_tlv_start = tlv_start;
-        *out_val_start = p;
-        *out_val_end = p + vlen;
-        *pos = p + vlen;
-        return 1;
-    }
+    pthread_once(&g_mac_roots_once, mac_roots_probe_impl);
+    if (!g_mac_roots.available) return -1;
+    const void *anchors = NULL;
+    if (g_mac_roots.SecTrustCopyAnchorCertificates(&anchors) != 0 || anchors == NULL) return -1;
 
-    static int der_extract_cert_subject_tlv(const uint8_t *der, size_t der_len, const uint8_t **out_subj,
-                                            size_t *out_subj_len) {
-        size_t pos = 0, ts = 0, vs = 0, ve = 0;
-        if (!der_read_tlv(der, der_len, &pos, 0x30u, &ts, &vs, &ve)) return 0;
-        pos = vs;
-        if (!der_read_tlv(der, ve, &pos, 0x30u, &ts, &vs, &ve)) return 0;
-        pos = vs;
-        if (pos < ve && der[pos] == 0xA0u) {
-            if (!der_read_tlv(der, ve, &pos, 0xA0u, &ts, &vs, &ve)) return 0;
-        }
-        for (int step = 0; step < 4; step++) {
-            size_t dummy_ts = 0, dummy_vs = 0, dummy_end = 0;
-            if (!der_read_tlv(der, ve, &pos, 0, &dummy_ts, &dummy_vs, &dummy_end)) return 0;
-        }
-        size_t s_ts = 0, s_vs = 0, s_ve = 0;
-        if (!der_read_tlv(der, ve, &pos, 0x30u, &s_ts, &s_vs, &s_ve)) return 0;
-        *out_subj = der + s_ts;
-        *out_subj_len = s_ve - s_ts;
-        return 1;
-    }
-
-    typedef int32_t (*sec_copy_anchors_fn)(const void **);
-    typedef const void *(*sec_cert_copy_data_fn)(const void *);
-    typedef long (*cf_array_get_count_fn)(const void *);
-    typedef const void *(*cf_array_get_val_fn)(const void *, long);
-    typedef const uint8_t *(*cf_data_get_ptr_fn)(const void *);
-    typedef long (*cf_data_get_len_fn)(const void *);
-    typedef void (*cf_release_fn)(const void *);
-
-    typedef struct {
-        int probed;
-        int available;
-        sec_copy_anchors_fn SecTrustCopyAnchorCertificates;
-        sec_cert_copy_data_fn SecCertificateCopyData;
-        cf_array_get_count_fn CFArrayGetCount;
-        cf_array_get_val_fn CFArrayGetValueAtIndex;
-        cf_data_get_ptr_fn CFDataGetBytePtr;
-        cf_data_get_len_fn CFDataGetLength;
-        cf_release_fn CFRelease;
-    } wing_mac_roots_api_t;
-
-    static wing_mac_roots_api_t g_mac_roots;
-    static pthread_once_t g_mac_roots_once = PTHREAD_ONCE_INIT;
-
-    static void mac_roots_probe_impl(void) {
-        g_mac_roots.probed = 1;
-        static const char *const sec_names[] = {"/System/Library/Frameworks/Security.framework/Security",
-                                                "/System/Library/Frameworks/Security.framework/Versions/A/Security",
-                                                NULL};
-        static const char *const cf_names[] = {"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
-                                               NULL};
-        void *slib = dyn_open_any(sec_names);
-        if (slib == NULL) return;
-        void *cflib = dyn_open_any(cf_names);
-        if (cflib == NULL) cflib = slib;
-        int ok = 1;
-        ok &= load_fn_sym(&g_mac_roots.SecTrustCopyAnchorCertificates, dyn_sym(slib, "SecTrustCopyAnchorCertificates"));
-        ok &= load_fn_sym(&g_mac_roots.SecCertificateCopyData, dyn_sym(slib, "SecCertificateCopyData"));
-        ok &= load_fn_sym(&g_mac_roots.CFArrayGetCount, dyn_sym(cflib, "CFArrayGetCount"));
-        ok &= load_fn_sym(&g_mac_roots.CFArrayGetValueAtIndex, dyn_sym(cflib, "CFArrayGetValueAtIndex"));
-        ok &= load_fn_sym(&g_mac_roots.CFDataGetBytePtr, dyn_sym(cflib, "CFDataGetBytePtr"));
-        ok &= load_fn_sym(&g_mac_roots.CFDataGetLength, dyn_sym(cflib, "CFDataGetLength"));
-        ok &= load_fn_sym(&g_mac_roots.CFRelease, dyn_sym(cflib, "CFRelease"));
-        g_mac_roots.available = ok;
-    }
-
-    int32_t wing_tls_system_roots_by_subject(wing_tls_ro subject_der_tlv, wing_tls_rw out_buf, int32_t *out_written) {
-        if (out_written != NULL) *out_written = 0;
-        if (subject_der_tlv.data == NULL || subject_der_tlv.len <= 0 || out_buf.data == NULL || out_buf.len < 8) {
-            return 0;
-        }
-        pthread_once(&g_mac_roots_once, mac_roots_probe_impl);
-        if (!g_mac_roots.available) return -1;
-        const void *anchors = NULL;
-        if (g_mac_roots.SecTrustCopyAnchorCertificates(&anchors) != 0 || anchors == NULL) return -1;
-
-        int32_t count = 0;
-        size_t pos = 0;
-        size_t cap = (size_t)out_buf.len;
-        size_t target_len = (size_t)subject_der_tlv.len;
-        long n = g_mac_roots.CFArrayGetCount(anchors);
-        for (long i = 0; i < n && count < 8; i++) {
-            const void *cert = g_mac_roots.CFArrayGetValueAtIndex(anchors, i);
-            if (cert == NULL) continue;
-            const void *cf_der = g_mac_roots.SecCertificateCopyData(cert);
-            if (cf_der == NULL) continue;
-            const uint8_t *der = g_mac_roots.CFDataGetBytePtr(cf_der);
-            long der_l = g_mac_roots.CFDataGetLength(cf_der);
-            const uint8_t *subj_tlv = NULL;
-            size_t subj_len = 0;
-            if (der != NULL && der_l > 0 && (size_t)der_l <= 16384 &&
-                der_extract_cert_subject_tlv(der, (size_t)der_l, &subj_tlv, &subj_len) && subj_len == target_len &&
-                memcmp(subj_tlv, subject_der_tlv.data, target_len) == 0) {
-                size_t der_sz = (size_t)der_l;
-                if (pos + 4 + der_sz <= cap) {
-                    out_buf.data[pos + 0] = (uint8_t)((der_sz >> 24) & 0xFF);
-                    out_buf.data[pos + 1] = (uint8_t)((der_sz >> 16) & 0xFF);
-                    out_buf.data[pos + 2] = (uint8_t)((der_sz >> 8) & 0xFF);
-                    out_buf.data[pos + 3] = (uint8_t)(der_sz & 0xFF);
-                    memcpy(out_buf.data + pos + 4, der, der_sz);
-                    pos += 4 + der_sz;
-                    count++;
-                }
+    int32_t count = 0;
+    size_t pos = 0;
+    size_t cap = (size_t)out_buf.len;
+    size_t target_len = (size_t)subject_der_tlv.len;
+    long n = g_mac_roots.CFArrayGetCount(anchors);
+    for (long i = 0; i < n && count < 8; i++) {
+        const void *cert = g_mac_roots.CFArrayGetValueAtIndex(anchors, i);
+        if (cert == NULL) continue;
+        const void *cf_der = g_mac_roots.SecCertificateCopyData(cert);
+        if (cf_der == NULL) continue;
+        const uint8_t *der = g_mac_roots.CFDataGetBytePtr(cf_der);
+        long der_l = g_mac_roots.CFDataGetLength(cf_der);
+        const uint8_t *subj_tlv = NULL;
+        size_t subj_len = 0;
+        if (der != NULL && der_l > 0 && (size_t)der_l <= 16384 &&
+            der_extract_cert_subject_tlv(der, (size_t)der_l, &subj_tlv, &subj_len) && subj_len == target_len &&
+            memcmp(subj_tlv, subject_der_tlv.data, target_len) == 0) {
+            size_t der_sz = (size_t)der_l;
+            if (pos + 4 + der_sz <= cap) {
+                out_buf.data[pos + 0] = (uint8_t)((der_sz >> 24) & 0xFF);
+                out_buf.data[pos + 1] = (uint8_t)((der_sz >> 16) & 0xFF);
+                out_buf.data[pos + 2] = (uint8_t)((der_sz >> 8) & 0xFF);
+                out_buf.data[pos + 3] = (uint8_t)(der_sz & 0xFF);
+                memcpy(out_buf.data + pos + 4, der, der_sz);
+                pos += 4 + der_sz;
+                count++;
             }
-            g_mac_roots.CFRelease(cf_der);
         }
-        g_mac_roots.CFRelease(anchors);
-        if (out_written != NULL) *out_written = (int32_t)pos;
-        return count;
+        g_mac_roots.CFRelease(cf_der);
     }
+    g_mac_roots.CFRelease(anchors);
+    if (out_written != NULL) *out_written = (int32_t)pos;
+    return count;
 #else
     (void)subject_der_tlv;
     (void)out_buf;
@@ -4387,6 +4385,32 @@ static int ossl_cli_new_sess_cb(void *ssl, void *sess) {
         stored = g_ossl.SSL_SESSION_dup(sess);
         if (stored == NULL) return 0;
         took_orig = 0;
+    } else if (g_ossl.i2d_SSL_SESSION != NULL && g_ossl.d2i_SSL_SESSION != NULL) {
+        int der_len = g_ossl.i2d_SSL_SESSION(sess, NULL);
+        if (der_len > 0 && der_len <= 65536) {
+            uint8_t stack_buf[4096];
+            uint8_t *heap_buf = NULL;
+            uint8_t *buf = stack_buf;
+            if ((size_t)der_len > sizeof(stack_buf)) {
+                heap_buf = (uint8_t *)malloc((size_t)der_len);
+                buf = heap_buf;
+            }
+            if (buf != NULL) {
+                unsigned char *wr = buf;
+                int wrote = g_ossl.i2d_SSL_SESSION(sess, &wr);
+                if (wrote == der_len) {
+                    const unsigned char *rd = buf;
+                    void *cloned = g_ossl.d2i_SSL_SESSION(NULL, &rd, (long)wrote);
+                    if (cloned != NULL) {
+                        stored = cloned;
+                        took_orig = 0;
+                    }
+                }
+                wing_tls_zeroize(buf, (size_t)der_len);
+                free(heap_buf);
+            }
+        }
+        if (took_orig) return 0;
     }
 
     void *evicted = NULL;

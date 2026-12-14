@@ -641,17 +641,18 @@ inline fn he_run_race_loop(
     var next_idx:       i64 = 0;
     var active_cnt:     i64 = 0;
     var next_launch_ns: u64 = max(clock_ns(), 0) as u64;
+    let max_attempts = min(ordered.len, fds.len);
 
     loop {
         let now_ns = max(clock_ns(), 0) as u64;
         guard now_ns < deadline_ns else { break; }
-        if next_idx < ordered.len && (active_cnt == 0 || now_ns >= next_launch_ns) {
+        if next_idx < max_attempts && (active_cnt == 0 || now_ns >= next_launch_ns) {
             let imm_fd = he_launch_next_attempt(poller, ordered, port, fds, next_idx, active_cnt, out_connected_ip);
             if imm_fd > 0 { return imm_fd; }
             next_launch_ns = core::add_sat_u64(max(clock_ns(), 0) as u64, cad_ns);
         }
-        guard active_cnt > 0 || next_idx < ordered.len else { break; }
-        let wait_ms = he_compute_wait_ms(active_cnt, next_idx, ordered.len, next_launch_ns, deadline_ns);
+        guard active_cnt > 0 || next_idx < max_attempts else { break; }
+        let wait_ms = he_compute_wait_ms(active_cnt, next_idx, max_attempts, next_launch_ns, deadline_ns);
         let cur_ns = max(clock_ns(), 0) as u64;
         let win_fd = he_poll_round(poller, ordered, fds, active_cnt, wait_ms, cur_ns, out_connected_ip);
         if win_fd > 0 { return win_fd; }

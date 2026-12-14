@@ -1199,6 +1199,7 @@ fn pure_transfer_client_pha_to_aux_locked(
     guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return; }
     let aux .= g_tls_cipher_aux_pool[aux_i];
     aux.pha_offered = true;
+    aux.pha_transcript = slot.transcript;
     let _ = aux.pha_cert_der.try_set(ext.client_cfg.client_cert_der[..]);
     aux.pha_chain_der = copy(ext.client_cfg.client_chain_der);
     aux.pha_priv_seed = ext.client_cfg.client_priv_seed;
@@ -1962,6 +1963,8 @@ fn pure_endpoint_last_alert(ep: const tls::TlsEndpoint&) -> tls::Alert {
 }
 
 fn pure_endpoint_key_update(ep: tls::TlsEndpoint&, request_peer_update: bool) -> tls::TlsBackendStatus {
+    native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
     native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     let idx = ep.pure_slot as i64;

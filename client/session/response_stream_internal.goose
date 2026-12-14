@@ -359,6 +359,12 @@ fn send_h1_stream_request(
     let prep_err = prepare_h1_stream_wire(req, url_val, head_wire, chunk_wire, use_chunk_wire);
     guard http::ok(prep_err) else { return prep_err; }
     if is_http1_0 {
+        let has_te, _ = validate_h1_request_te(req.headers);
+        guard !has_te && !req.body_prechunked && !use_chunk_wire else {
+            return http::make_error(
+                rfc::STATUS_BAD_REQUEST, "stream", "Transfer-Encoding: chunked is prohibited on HTTP/1.0",
+            );
+        }
         let v_pos = core::find(head_wire[..], " HTTP/1.1\r\n");
         let v_off = v_pos + 8;
         if v_pos >= 0 && v_off >= 0 && v_off < head_wire.len {
@@ -1110,9 +1116,10 @@ fn read_h2_body_chunk(
 
 fn close_h3_response_stream(stream: client::ResponseStream&) {
     let s_idx = stream.h3_slot_idx;
-    guard s_idx >= 0 && s_idx < g_h3_ep_pool.len else { return; }
+    guard s_idx >= 0 && s_idx < g_h3_ep_pool.len && is_live_h3_ep_slot(s_idx, stream.h3_slot_gen) else {
+        return;
+    }
     let slot .= g_h3_ep_pool[s_idx];
-    guard slot.active else { return; }
     if !stream.completed || stream.aborted {
         let _ = http3::cancel_request_stream(slot.h3_conn, stream.h3_stream_id);
         var dec_bytes: u8[>..] = [];
@@ -1173,7 +1180,7 @@ fn read_h3_body_chunk(
     signal: const client::AbortSignal&,
 ) -> i64, client::ResponseStreamReadStatus {
     let s_idx = stream.h3_slot_idx;
-    guard s_idx >= 0 && s_idx < g_h3_ep_pool.len && g_h3_ep_pool[s_idx].active else {
+    guard s_idx >= 0 && s_idx < g_h3_ep_pool.len && is_live_h3_ep_slot(s_idx, stream.h3_slot_gen) else {
         return 0, client::ResponseStreamReadStatus.Error;
     }
     let slot .= g_h3_ep_pool[s_idx];
@@ -1216,6 +1223,7 @@ fn populate_opened_h3_stream(
     out_stream.proto = client::ResponseStreamProto.Http3;
     out_stream.framing = client::ResponseBodyFraming.Http3Stream;
     out_stream.h3_slot_idx = slot_idx;
+    out_stream.h3_slot_gen = slot.generation;
     out_stream.h3_stream_id = q_sid;
     out_stream.h3_is_head = is_head;
     out_stream.keep_alive = true;
@@ -1643,6 +1651,11 @@ fn send_h1_mmap_upload(
     let conn .= session.pool.conns[c_idx];
     record_session_transport_meta(session, conn);
 
+    guard !http::has_header(ctx.headers, "Transfer-Encoding") else { return false; }
+    if http::has_header(ctx.headers, "Content-Length") {
+        let parsed_cl, ok_cl = http::validate_content_length_value(http::get_header(ctx.headers, "Content-Length"));
+        guard ok_cl && parsed_cl >= 0 && (parsed_cl as u64) == mf.size else { return false; }
+    }
     var req_target: u8[..2048] = [];
     guard format_h2_request_target_path(url_val, req_target) else { return false; }
     var host_buf: u8[..300] = [];
@@ -1926,7 +1939,19 @@ fn execute_file_upload_internal(
             http::make_error(rfc::STATUS_BAD_REQUEST, "pipeline", "upload aborted by client stage")
         };
     }
-    if !http::has_header(ctx.headers, "Content-Length") {
+    if http::has_header(ctx.headers, "Transfer-Encoding") {
+        return http::Response { .. }, http::make_error(
+            rfc::STATUS_BAD_REQUEST, "upload", "Transfer-Encoding is not supported for mmap file upload",
+        );
+    }
+    if http::has_header(ctx.headers, "Content-Length") {
+        let parsed_cl, ok_cl = http::validate_content_length_value(http::get_header(ctx.headers, "Content-Length"));
+        guard ok_cl && parsed_cl >= 0 && (parsed_cl as u64) == mf.size else {
+            return http::Response { .. }, http::make_error(
+                rfc::STATUS_BAD_REQUEST, "upload", "Content-Length does not match uploaded file size",
+            );
+        }
+    } else {
         var cl_buf: u8[..32] = [];
         mf.size.format_u64_dec(cl_buf);
         http::set_header(ctx.headers, "Content-Length", cl_buf[..]);

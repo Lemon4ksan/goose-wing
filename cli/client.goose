@@ -258,7 +258,7 @@ fn load_and_save_cookie_jars(sess: client::Client&, cfg: const CliConfig&, save_
         if cfg.cookie_jar_out[..] == "-" {
             write_stdout(out_jar);
         } else {
-            let _ = write_file(cfg.cookie_jar_out[..], out_jar);
+            let _ = core::write_file_nofollow(cfg.cookie_jar_out[..], out_jar[..], false);
         }
         return;
     }

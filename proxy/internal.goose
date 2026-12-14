@@ -730,7 +730,7 @@ inline fn finalize_proxy_upstream_conn(
         let _ = net::release_upstream_conn(rp.warm_upstreams, warm_fd, ev);
         return;
     }
-    if can_reuse {
+    if can_reuse || proxy::h2_pool_has_active_streams(rp.h2_pool, conn_id) {
         pool.release_connection(conn_id, now_ns);
     } else {
         proxy::h2_pool_close_conn(rp.h2_pool, conn_id);
@@ -909,6 +909,7 @@ fn setup_backend_upstream_tls_transport(
             return net::Transport.Tcp { fd: fd }, empty_alpn, false;
         }
         bcfg.priv_seed = up_tls.client_priv_seed;
+        bcfg.key_kind = up_tls.client_key_kind;
     }
     let ep_slot, neg_alpn, st = tls::endpoint_client_handshake_fd(fd, bcfg, timeout_ms);
     guard st == tls::TlsBackendStatus.Ok && ep_slot >= 0 else {

@@ -169,6 +169,8 @@ struct H2UpSlot {
     stream_ids:                  u32[128]            = [0; 128],
     stream_is_head:              u8[128]             = [0; 128],
     stream_interim_cnt:          u8[128]             = [0; 128],
+    stream_expected_cl:          i64[128]            = [-1; 128],
+    stream_tx_bytes:             i64[128]            = [0; 128],
     stream_unclaimed_id:         u32[128]            = [0; 128],
     stream_unclaimed_rx:         i64[128]            = [0; 128],
     local_rst_ring:              u32[128]            = [0; 128],
@@ -623,6 +625,8 @@ fn clear_up_stream_meta(slot: H2UpSlot&, s_idx: i64) {
         slot.stream_ids[s_idx] = 0;
         slot.stream_is_head[s_idx] = 0;
         slot.stream_interim_cnt[s_idx] = 0;
+        slot.stream_expected_cl[s_idx] = -1;
+        slot.stream_tx_bytes[s_idx] = 0;
         slot.stream_unclaimed_id[s_idx] = 0;
         slot.stream_unclaimed_rx[s_idx] = 0;
     }
@@ -962,6 +966,14 @@ fn open_up_stream_with_hdrs(
     header_filter: H2UpstreamHeaderFilter,
 ) -> u32, bool {
     let max_list: i64 = min(slot.peer_max_header_list_size, slot.cfg.max_header_list_size);
+    var expected_cl: i64 = -1;
+    if http::has_header(raw_hdrs, "content-length") {
+        let parsed_cl, ok_cl = http::validate_content_length_value(http::get_header(raw_hdrs, "content-length"));
+        guard ok_cl && (!end_stream || parsed_cl == 0) else {
+            return 0, false;
+        }
+        expected_cl = parsed_cl;
+    }
     guard calc_up_request_list_size(
         method, scheme, authority, path, src_hdrs, raw_hdrs, header_filter, slot.cfg.send_proxy_config,
     ) <= max_list else {
@@ -1006,6 +1018,8 @@ fn open_up_stream_with_hdrs(
     slot.next_client_sid = core::add_sat_u32(slot.next_client_sid, 2);
     slot.stream_is_head[s_idx] = if method == "HEAD" { 1 } else { 0 };
     slot.stream_interim_cnt[s_idx] = 0;
+    slot.stream_expected_cl[s_idx] = expected_cl;
+    slot.stream_tx_bytes[s_idx] = 0;
     committed = true;
     return sid, true;
 }
@@ -1109,6 +1123,11 @@ fn send_up_empty_data(slot: H2UpSlot&, s_idx: i32, stream_id: u32, end_stream: b
     if !end_stream {
         return 0, true;
     }
+    if s_idx >= 0 && s_idx < 128 && slot.stream_expected_cl[s_idx] >= 0 {
+        guard slot.stream_tx_bytes[s_idx] == slot.stream_expected_cl[s_idx] else {
+            return 0, false;
+        }
+    }
     let avail_wire = core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len);
     guard avail_wire >= rfc::H2_FRAME_HEADER_LEN else {
         return 0, false;
@@ -1176,6 +1195,13 @@ fn h2_upstream_send_data(
     if data.len == 0 {
         return send_up_empty_data(slot, s_idx, stream_id, end_stream);
     }
+    if s_idx >= 0 && s_idx < 128 && slot.stream_expected_cl[s_idx] >= 0 {
+        let exp_cl = slot.stream_expected_cl[s_idx];
+        let next_total = core::add_sat_i64(slot.stream_tx_bytes[s_idx], data.len);
+        guard next_total <= exp_cl && (!end_stream || next_total == exp_cl) else {
+            return 0, false;
+        }
+    }
     let avail_wire = core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len);
     if avail_wire <= rfc::H2_FRAME_HEADER_LEN {
         return 0, true;
@@ -1187,6 +1213,9 @@ fn h2_upstream_send_data(
         return 0, true;
     }
     let sent = flush_up_data_chunks(slot, s_idx, stream_id, data, end_stream, to_send);
+    if sent > 0 && s_idx >= 0 && s_idx < 128 {
+        slot.stream_tx_bytes[s_idx] = core::add_sat_i64(slot.stream_tx_bytes[s_idx], sent);
+    }
     return sent, true;
 }
 
@@ -1248,6 +1277,11 @@ fn h2_upstream_send_trailers(
     let s_idx, ok_st = can_send_on_up_stream(slot, stream_id);
     guard ok_st else {
         return false;
+    }
+    if s_idx >= 0 && s_idx < 128 && slot.stream_expected_cl[s_idx] >= 0 {
+        guard slot.stream_tx_bytes[s_idx] == slot.stream_expected_cl[s_idx] else {
+            return false;
+        }
     }
     let max_list: i64 = min(slot.peer_max_header_list_size, slot.cfg.max_header_list_size);
     let saved_enc = slot.hpack_enc;
@@ -2243,6 +2277,14 @@ fn h2_pool_bind_or_acquire(
     return H2UpstreamSession { .. }, false;
 }
 
+fn h2_pool_has_active_streams(h2p: const H2UpstreamPool&, conn_id: i32) -> bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
+    let idx = find_h2_pool_entry(h2p, conn_id);
+    guard idx >= 0 && idx < h2p.entries.len else { return false; }
+    return h2p.entries[idx].in_use && h2p.entries[idx].active_streams > 0;
+}
+
 fn h2_pool_release_stream(h2p: H2UpstreamPool&, conn_id: i32, draining_or_failed: bool) {
     net_internal::native_net_pool_lock();
     defer net_internal::native_net_pool_unlock();
@@ -2252,9 +2294,16 @@ fn h2_pool_release_stream(h2p: H2UpstreamPool&, conn_id: i32, draining_or_failed
     if ent.active_streams > 0 {
         ent.active_streams -= 1;
     }
-    if draining_or_failed && ent.active_streams == 0 {
-        h2_upstream_close(ent.sess);
-        ent = H2UpstreamPoolEntry { .. };
+    if draining_or_failed {
+        if ent.active_streams == 0 {
+            h2_upstream_close(ent.sess);
+            ent = H2UpstreamPoolEntry { .. };
+        } else {
+            let s_idx = resolve_up_slot_idx(ent.sess);
+            if s_idx >= 0 && s_idx < g_h2_up_slots.len {
+                g_h2_up_slots[s_idx].local_goaway_sent = true;
+            }
+        }
     }
 }
 
@@ -2538,6 +2587,12 @@ fn h2_upstream_execute_exchange(
     out_upstream.has_early_hints = false;
     out_upstream.accel = UpstreamAccelControl { .. };
 
+    if http::has_header(in_headers, "content-length") {
+        let parsed_cl, ok_cl = http::validate_content_length_value(http::get_header(in_headers, "content-length"));
+        guard ok_cl && parsed_cl == body.len else {
+            return WireReuse.Close, false;
+        }
+    }
     let end_mode = if body.len == 0 { H2UpstreamStreamEnd.EndStream } else { H2UpstreamStreamEnd.OpenBody };
     let sid, ok_open = h2_upstream_open_stream(
         sess, method, scheme, authority, path, in_headers, client_ip,
