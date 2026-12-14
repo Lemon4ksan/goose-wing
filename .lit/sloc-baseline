@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 456 188480 133690 1511459 15546 -1 7
+TOTAL 456 188485 133694 1511514 15546 -1 7
 DIR . 8 502 507 2668 48 0
 DIR auth 24 6086 4914 49616 644 0
 DIR cli 6 2390 1881 19189 119 0
@@ -19,7 +19,7 @@ DIR quic 21 16229 10475 124499 1015 0
 DIR realtime 10 4911 3580 38960 546 0
 DIR rfc 11 2866 1710 28931 345 0
 DIR security 14 4694 3435 37403 410 0
-DIR server 37 20608 13186 158600 1062 6
+DIR server 37 20613 13190 158655 1062 6
 DIR tls 50 22884 17249 188902 1885 0
 DIR wire 11 3755 2517 28187 386 0
 FILE core.goose 13 13 61 3 100 -1 0
@@ -301,7 +301,7 @@ FILE server/reactor.goose 464 282 3553 30 61 -1 0
 FILE server/reactor_accel_internal.goose 1055 606 7713 4 57 -1 0
 FILE server/reactor_async_internal.goose 981 606 8433 3 62 -1 0
 FILE server/reactor_conn_internal.goose 806 543 6252 11 67 -1 0
-FILE server/reactor_io_internal.goose 1421 826 10677 20 58 -1 1
+FILE server/reactor_io_internal.goose 1426 830 10732 20 58 -1 1
 FILE server/reply.goose 217 140 2013 23 65 -1 0
 FILE server/router.goose 504 301 3751 62 60 -1 0
 FILE server/router_internal.goose 721 569 6291 39 79 -1 1
