@@ -406,7 +406,10 @@ fn decode_address_request_entries(payload: const u8[:], out: IpAddressRequest[..
 //   returns: req.request_id = 1, req.ip_version = 4, req.requested_ip = [10, 0, 0, 1], req.prefix_len = 32, ok = true
 fn decode_address_request_capsule(payload: const u8[:]) -> IpAddressRequest, bool {
     var entries: IpAddressRequest[..8] = [];
-    guard decode_address_request_entries(payload, entries) && entries.len > 0 else {
+    guard decode_address_request_entries(payload, entries) else {
+        return IpAddressRequest { .. }, false;
+    }
+    guard 0 < entries.len else {
         return IpAddressRequest { .. }, false;
     }
     return entries[0], true;
@@ -482,7 +485,10 @@ fn decode_address_assign_capsule(payload: const u8[:]) -> IpAddressAssign, bool 
         return IpAddressAssign { prefix_len: 0, .. }, true;
     }
     var entries: IpAddressAssign[..8] = [];
-    guard decode_address_assign_entries(payload, entries) && entries.len > 0 else {
+    guard decode_address_assign_entries(payload, entries) else {
+        return IpAddressAssign { .. }, false;
+    }
+    guard 0 < entries.len else {
         return IpAddressAssign { .. }, false;
     }
     return entries[0], true;
@@ -556,7 +562,10 @@ fn decode_route_advertisement_capsule(payload: const u8[:]) -> RouteAdvertisemen
         return RouteAdvertisement { .. }, true;
     }
     var entries: RouteAdvertisement[..16] = [];
-    guard decode_route_advertisement_entries(payload, entries) && entries.len > 0 else {
+    guard decode_route_advertisement_entries(payload, entries) else {
+        return RouteAdvertisement { .. }, false;
+    }
+    guard 0 < entries.len else {
         return RouteAdvertisement { .. }, false;
     }
     return entries[0], true;
@@ -690,16 +699,17 @@ fn expand_masque_uri_template<B>(
             guard out_path.try_append(rem) else { return false; }
             break;
         }
+        guard idx <= rem.len else { return false; }
         if idx > 0 {
             guard out_path.try_append(rem[..idx]) else { return false; }
         }
         let after = rem[idx..];
-        if after.starts_with("{target_host}") {
+        if after.len >= 13 && after.starts_with("{target_host}") {
             guard target_host.len > 0 && append_validated_connect_udp_host(out_path, target_host) else {
                 return false;
             }
             rem = after[13..];
-        } else if after.starts_with("{target_port}") {
+        } else if after.len >= 13 && after.starts_with("{target_port}") {
             guard target_port > 0 && out_path.try_append(port_buf[..]) else { return false; }
             rem = after[13..];
         } else {

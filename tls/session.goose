@@ -311,6 +311,7 @@ fn populate_slot_san_hosts_from_der_locked(slot_idx: u16, cert_der: const u8[:])
     }
     guard seen_any else { return false; }
 
+    guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false; }
     let aux_i = tls_internal::ensure_cipher_slot_aux_locked(g_tls_cipher_slots[idx]);
     guard aux_i >= 0 && aux_i < tls_internal::g_tls_cipher_aux_pool.len else { return false; }
     let aux .= tls_internal::g_tls_cipher_aux_pool[aux_i];

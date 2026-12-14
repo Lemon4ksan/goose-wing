@@ -308,13 +308,14 @@ fn x509_find_matching_trust_anchor(
     let subj_slice = tls::span_slice(raw_cert, cert.subject_raw);
     let s_hash = core::sha256(subj_slice);
     let spki_hash = core::sha256(tls::span_slice(raw_cert, cert.spki_raw));
-    for i in store.anchors.len {
-        let a .= store.anchors[i];
+    var idx: i64 = 0;
+    for &a in store.anchors {
         let dn_ok = core::ct_eq_tag32(a.subject_dn_sha256, s_hash) ||
             x509_dn_equal_canonical(a.subject_raw[..], subj_slice);
         if a.is_valid && dn_ok && core::ct_eq_tag32(a.spki_sha256, spki_hash) {
-            return i;
+            return idx;
         }
+        idx += 1;
     }
     return -1;
 }
@@ -603,6 +604,7 @@ recursive fn x509_dfs_reordered_path(
     expired_leaf_grace_sec: i64,
 ) -> bool {
     let skip_direct_shortcut = chain_certs.len > 1 &&
+        raw_certs.len > 0 &&
         path_idxs.len == 1 &&
         tls::matches_trust_anchor(trust_store, chain_certs[0], raw_certs[0]);
     if path_idxs.len >= 1 && !skip_direct_shortcut && x509_try_subpath(
@@ -610,13 +612,16 @@ recursive fn x509_dfs_reordered_path(
     ) {
         return true;
     }
-    guard path_idxs.len < chain_certs.len && path_idxs.len < MAX_CHAIN_DEPTH else { return false; }
+    guard path_idxs.len >= 1 && path_idxs.len < chain_certs.len && path_idxs.len < MAX_CHAIN_DEPTH else {
+        return false;
+    }
     let tail_idx = path_idxs[path_idxs.len - 1];
     guard tail_idx >= 0 && tail_idx < chain_certs.len && tail_idx < raw_certs.len else { return false; }
     let tail_issuer = tls::span_slice(raw_certs[tail_idx], chain_certs[tail_idx].issuer_raw);
     for cand in chain_certs.len {
         let bit: u64 = 1 << (cand as u64);
         if (used_mask & bit) != 0 { continue; }
+        guard cand < raw_certs.len && cand < chain_certs.len else { break; }
         let cand_subj = tls::span_slice(raw_certs[cand], chain_certs[cand].subject_raw);
         if !x509_dn_equal_canonical(tail_issuer, cand_subj) { continue; }
         guard path_idxs.try_push(cand) else { return false; }

@@ -641,13 +641,14 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
 // Sets `sent_out` to total bytes written before hitting EAGAIN or error.
 // Returns 0 on complete write, -2 on EAGAIN, or -1 on fatal socket error.
 inline fn reactor_drain_cork_wire_nb(conn: i64, wire: const u8[:], sent_out: i64&) -> i32 {
-    sent_out = 0;
+    var pos: i64 = 0;
+    defer sent_out = pos;
     let wire_len = wire.len;
-    while sent_out < wire_len {
-        guard sent_out >= 0 && sent_out < wire.len else { break; }
-        let sent = tcp_send(conn, wire[sent_out..]);
+    while pos < wire_len {
+        guard pos >= 0 && pos < wire.len else { break; }
+        let sent = tcp_send(conn, wire[pos..]);
         if sent > 0 {
-            sent_out += sent;
+            pos += sent;
             continue;
         }
         if sent == -2 {

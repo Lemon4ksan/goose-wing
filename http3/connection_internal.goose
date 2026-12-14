@@ -183,6 +183,9 @@ fn handle_push_stream_open(
     };
     if reuse_slot >= 0 && reuse_slot < conn.streams.len {
         release_stream_large_bufs(conn.streams[reuse_slot]);
+        guard reuse_slot < conn.streams.len else {
+            return 0, fail_h3_conn(conn, rfc::H3_ERR_INTERNAL);
+        }
         conn.streams[reuse_slot] = ent;
     } else {
         guard conn.streams.try_push(ent) else {
@@ -212,6 +215,9 @@ fn process_peer_push_stream(
         guard f_err == rfc::H3_ERR_NO_ERROR else { return f_err; }
     }
     if fin {
+        guard s_idx >= 0 && s_idx < conn.streams.len else {
+            return fail_h3_conn(conn, rfc::H3_ERR_INTERNAL);
+        }
         let st .= conn.streams[s_idx];
         st.fin_received = true;
         st.state = http3::StreamState.Closed;

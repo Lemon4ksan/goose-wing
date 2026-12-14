@@ -796,8 +796,11 @@ fn apply_assigned_ip(tunnel: net::MasqueTunnelSession&, payload: const u8[:]) ->
             return false;
         }
     }
-    guard tunnel.assigned_ip.try_set(entries[0].assigned_ip[..]) else { return false; }
-    tunnel.assigned_prefix_len = entries[0].prefix_len;
+    guard entries.len > 0 else { return false; }
+    let first .= entries[0];
+    let first_ip = first.assigned_ip[..];
+    guard tunnel.assigned_ip.try_set(first_ip) else { return false; }
+    tunnel.assigned_prefix_len = first.prefix_len;
     for &a in entries {
         if a.ip_version == 4 {
             guard tunnel.assigned_ipv4.try_set(a.assigned_ip[..]) else { return false; }

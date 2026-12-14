@@ -1088,7 +1088,8 @@ fn pure_decrypt_one_hs_record_buf<P>(slot: PureTlsSlot&, hs_plain: P&) -> tls::T
     if inner_t == rfc::TLS_CONTENT_ALERT {
         let _ = tls::increment_record_seq_num(slot.hs_rx_seq);
         let dec_end_a = 5 + dec_len;
-        guard dec_len > 0 && dec_end_a <= io.wire_in.len else {
+        guard dec_len > 0 && io.wire_in.len >= 5 && dec_len <= io.wire_in.len - 5 &&
+            dec_end_a >= 5 && dec_end_a <= io.wire_in.len else {
             return pure_fail_with_alert(slot, tls::Alert.DecodeError, tls::TlsBackendStatus.HandshakeError);
         }
         let alert_level, alert_code, _, ok_a = tls::parse_alert_message(io.wire_in[5..dec_end_a]);
@@ -1478,8 +1479,9 @@ fn pure_endpoint_write_app(ep: tls::TlsEndpoint&, plaintext: const u8[:]) -> i64
 }
 
 fn pure_flush_pha_out_records(slot: PureTlsSlot&, cs: tls::CipherSlot&) -> bool {
-    guard cs.aux_idx >= 0 && cs.aux_idx < g_tls_cipher_aux_pool.len else { return true; }
-    let aux .= g_tls_cipher_aux_pool[cs.aux_idx as i64];
+    let aux_i = cs.aux_idx as i64;
+    guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return true; }
+    let aux .= g_tls_cipher_aux_pool[aux_i];
     guard aux.pha_out_records.len > 0 else { return true; }
     let io_i = ensure_pure_io_bufs(slot);
     guard io_i >= 0 && io_i < g_pure_tls_io_pool.len &&

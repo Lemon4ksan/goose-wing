@@ -770,6 +770,7 @@ fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, co
         let u_err, u_ok = submit_accel_uring_tx(host, slot, tx_off, tx_end);
         guard u_ok else { return 0, u_err; }
     }
+    guard slot >= 0 && slot < host.links.len else { return 0, core::IoError.InvalidArgument; }
     host.links[slot].tx_inflight = true;
     host.links[slot].tx_sent_off = 0;
     host.links[slot].tx_pending_len = chunk_len as u16;

@@ -742,8 +742,13 @@ fn try_decrypt_ech_client_hello_outer(
     var outer_aad: u8[..4096] = [];
     guard outer_ch_msg.len > 4 && outer_aad.try_set(outer_ch_msg[4..]) else { return false; }
     let pay_off, ok_off = find_ch_outer_ech_payload_offset(outer_aad[..], payload.len);
-    guard ok_off && pay_off >= 0 && payload.len <= outer_aad.len - pay_off else { return false; }
-    core::secure_zeroize_slice(outer_aad[pay_off..(pay_off + payload.len)]);
+    guard ok_off && pay_off >= 0 && pay_off <= outer_aad.len &&
+        payload.len <= outer_aad.len - pay_off else {
+        return false;
+    }
+    let pay_end = pay_off + payload.len;
+    guard pay_end >= pay_off && pay_end <= outer_aad.len else { return false; }
+    core::secure_zeroize_slice(outer_aad[pay_off..pay_end]);
 
     var enc32: u8[32] = [0; 32];
     core::ct_copy_bytes(enc32[..], enc_bytes);

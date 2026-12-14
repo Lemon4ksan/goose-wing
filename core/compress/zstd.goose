@@ -3598,7 +3598,7 @@ fn encode_huf_4streams_payload(
     let c1 = (n + 3) / 4;
     let c2 = c1 * 2;
     let c3 = c1 * 3;
-    guard c1 > 0 && c3 < n else { return false; }
+    guard c1 > 0 && c1 <= c2 && c2 <= c3 && c3 < n else { return false; }
 
     let jt_pos = payload.len;
     let jt_zeros: u8[6] = [0; 6];
@@ -4340,6 +4340,7 @@ fn zstd_compress_nonempty_blocks<B>(
     let total = src.len;
     let window_size = min(total, ZSTD_MAX_WINDOW_SIZE);
     let d_off = max(0, dict_content.len - ZSTD_MAX_WINDOW_SIZE);
+    guard d_off >= 0 && d_off <= dict_content.len else { return false; }
     let d_tail = dict_content[d_off..];
     if d_tail.len == 0 && total <= ZSTD_BLOCKSIZE_MAX {
         return compress_block(src, rep, true, level, out_buf);

@@ -367,9 +367,11 @@ fn verify_dpop_signature_with_jwk(
         guard jwk_info.kty[..] == "OKP" && jwk_info.crv[..] == "Ed25519" else { return false; }
         guard jwk_info.x[..].index_of_byte('=') == -1 else { return false; }
         var decoded_x: u8[..64] = [];
-        guard core::base64url_decode(jwk_info.x[..], decoded_x) && decoded_x.len == 32 else { return false; }
+        guard core::base64url_decode(jwk_info.x[..], decoded_x) else { return false; }
+        let dx = decoded_x[..];
+        guard dx.len == 32 else { return false; }
         var pub_arr: u8[32] = [0; 32];
-        for i in 32 { pub_arr[i] = decoded_x[i]; }
+        for i in 32 { pub_arr[i] = dx[i]; }
         return verify_dpop_signature(signing_input, sig_b64, pub_arr);
     }
     if alg == "ES256" || alg == "ES384" || alg == "ES512" {
@@ -561,20 +563,25 @@ inline fn verify_dpop_ec_key_binding(
     jwk_info: const auth::DPoPJwkInfo&,
 ) -> bool {
     let clen = dpop_ec_curve_coord_len(want_crv);
-    guard clen > 0 && jwk_info.kty[..] == "EC" && jwk_info.crv[..] == want_crv else { return false; }
+    guard clen > 0 && clen <= 96 && jwk_info.kty[..] == "EC" && jwk_info.crv[..] == want_crv else { return false; }
     guard jwk_info.x[..].index_of_byte('=') == -1 && jwk_info.y[..].index_of_byte('=') == -1 else { return false; }
     var decoded_x: u8[..96] = [];
     var decoded_y: u8[..96] = [];
     guard core::base64url_decode(jwk_info.x[..], decoded_x) && decoded_x.len == clen else { return false; }
     guard core::base64url_decode(jwk_info.y[..], decoded_y) && decoded_y.len == clen else { return false; }
-    if key.len == 1 + clen * 2 {
+    let two_clen = clen * 2;
+    if key.len == 1 + two_clen {
+        let end1 = 1 + clen;
+        let end2 = 1 + two_clen;
+        guard end1 >= 1 && end1 <= end2 && end2 <= key.len else { return false; }
         return key[0] == 0x04 &&
-            core::ct_eq_bytes(key[1..1 + clen], decoded_x[..]) &&
-            core::ct_eq_bytes(key[1 + clen..1 + clen * 2], decoded_y[..]);
+            core::ct_eq_bytes(key[1..end1], decoded_x[..]) &&
+            core::ct_eq_bytes(key[end1..end2], decoded_y[..]);
     }
-    if key.len == clen * 2 {
+    if key.len == two_clen {
+        guard clen <= two_clen && two_clen <= key.len else { return false; }
         return core::ct_eq_bytes(key[..clen], decoded_x[..]) &&
-            core::ct_eq_bytes(key[clen..clen * 2], decoded_y[..]);
+            core::ct_eq_bytes(key[clen..two_clen], decoded_y[..]);
     }
     return false;
 }

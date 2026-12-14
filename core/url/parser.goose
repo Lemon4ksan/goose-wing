@@ -868,7 +868,7 @@ inline fn consume_url_view_authority(
     guard auth_skip >= 0 else { return UrlParseError.None; }
 
     let auth_start = pos + auth_skip;
-    guard auth_start <= raw_input.len else { return UrlParseError.MissingHost; }
+    guard auth_start >= 0 && auth_start <= raw_input.len else { return UrlParseError.MissingHost; }
     let auth_slice = raw_input[auth_start..];
     let rel_delim = if view.is_special {
         find_any(auth_slice, URL_AUTH_SPECIAL_DELIM_SET)

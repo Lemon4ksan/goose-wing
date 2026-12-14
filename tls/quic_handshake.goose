@@ -1116,7 +1116,7 @@ fn verify_srv_client_finished(slot: QuicTlsServerSlot&, msg_slice: const u8[:]) 
 
 fn emit_srv_nst_message(slot: QuicTlsServerSlot&) {
     let hlen = slot.ks.hash_len as i64;
-    guard hlen == 32 || hlen == 48 else { return; }
+    guard (hlen == 32 || hlen == 48) && hlen >= 0 && hlen <= 48 else { return; }
     var nonce:     u8[8] = [0; 8];
     var age_bytes: u8[4] = [0; 4];
     guard core::csprng_fill(nonce[..]) && core::csprng_fill(age_bytes[..]) else { return; }
@@ -2654,10 +2654,12 @@ fn validate_quic_post_hs_nst(body: const u8[:]) -> bool {
 
 fn quic_store_client_nst_ticket(slot: QuicTlsClientSlot&, total_len: i64) {
     guard slot.client_cfg.enable_session_tickets && slot.client_cfg.server_name.len > 0 else { return; }
+    let rx_app = slot.rx_app_buf[..];
+    guard total_len >= 4 && total_len <= rx_app.len else { return; }
     var nst = NewSessionTicketMsg { .. };
-    guard parse_new_session_ticket(slot.rx_app_buf[4..total_len], nst) else { return; }
+    guard parse_new_session_ticket(rx_app[4..total_len], nst) else { return; }
     let hlen = slot.ks.hash_len as i64;
-    guard hlen == 32 || hlen == 48 else { return; }
+    guard (hlen == 32 || hlen == 48) && hlen >= 0 && hlen <= 48 else { return; }
     var psk: u8[48] = [0; 48];
     defer core::secure_zeroize_48(psk);
     guard tls_internal::ks_derive_resumption_psk(slot.ks, nst.ticket_nonce[..], psk[..hlen]) else { return; }

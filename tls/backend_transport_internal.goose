@@ -135,9 +135,13 @@ fn take_backend_staged_rx(slot_id: i64, out_buf: u8[:]) -> i64 {
         slot.rx_pos = 0;
         return 0;
     }
-    let avail = core::sub_sat_i64(total, pos);
+    let avail = total - pos;
     let take = min(avail, out_buf.len);
-    core::ct_copy_bytes(out_buf[..take], slot.rx_pending[pos..pos + take]);
+    let end_pos = pos + take;
+    guard take >= 0 && take <= out_buf.len && end_pos >= pos && end_pos <= slot.rx_pending.len else {
+        return 0;
+    }
+    core::ct_copy_bytes(out_buf[..take], slot.rx_pending[pos..end_pos]);
     return take;
 }
 
@@ -170,7 +174,7 @@ fn save_backend_staged_rx(slot_id: i64, leftover: const u8[:]) {
 fn endpoint_feed_staged_rx(slot_id: i64, ep: tls::TlsEndpoint&) -> i64, tls::TlsBackendStatus {
     var tmp: u8[16640] = [0; 16640];
     let staged_n = take_backend_staged_rx(slot_id, tmp[..]);
-    guard staged_n > 0 else { return 0, tls::TlsBackendStatus.Ok; }
+    guard staged_n > 0 && staged_n <= tmp.len else { return 0, tls::TlsBackendStatus.Ok; }
     let fed, fst = tls::tls_endpoint_feed_wire(ep, tmp[..staged_n]);
     advance_backend_staged_rx(slot_id, fed);
     return fed, fst;

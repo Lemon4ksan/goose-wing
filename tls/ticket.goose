@@ -170,6 +170,7 @@ fn store_session_ticket(
         }
     }
     let evict_idx = tls_internal::select_lru_ticket_slot(tls_internal::g_tls13_client_tickets);
+    guard evict_idx >= 0 && evict_idx < tls_internal::g_tls13_client_tickets.len else { return; }
     tls_internal::populate_cached_ticket_slot(
         tls_internal::g_tls13_client_tickets[evict_idx], server_name, ticket, psk, age_add, lifetime,
         cipher_suite, stamp_ms, false, port, tenant_hash, alpn_hash, policy_hash, 0, max_early_data_size,

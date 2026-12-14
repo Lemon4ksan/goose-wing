@@ -1808,10 +1808,11 @@ inline fn resolve_ep_pkt_dcid(
 ) {
     out_dcid.clear();
     if rx_path_id > 0 {
-        let p_idx = mp_find_path_slot(cslot.conn.mp, rx_path_id);
-        if p_idx >= 0 && p_idx < cslot.conn.mp.paths.len {
-            let _ = out_dcid.try_set(cslot.conn.mp.paths[p_idx].local_cid[..]);
-            return;
+        for &p in cslot.conn.mp.paths {
+            if p.active && p.path_id == rx_path_id {
+                let _ = out_dcid.try_set(p.local_cid[..]);
+                return;
+            }
         }
     }
     if ok_rx_hdr {
@@ -2112,14 +2113,15 @@ fn open_ep_retry_token(
     let tag_off = hdr.token.len - 16;
     guard tag_off >= 12 && tag_off <= hdr.token.len && tag_off + 16 <= hdr.token.len else { return false; }
     for i in 16 { tag[i] = hdr.token[tag_off + i]; }
+    let enc_plain = hdr.token[12..tag_off];
     var plain: u8[..32] = [];
-    guard plain.try_set(hdr.token[12..tag_off]) else { return false; }
+    guard plain.try_set(enc_plain) else { return false; }
 
     var aad: u8[..96] = [];
     guard build_ep_retry_aad(peer_ip, peer_port, hdr.dcid[..], aad) else { return false; }
     var _, ok_open = core::aes128_gcm_open_inplace(eslot.retry_secret, nonce, plain[..], aad[..], tag);
     if !ok_open {
-        guard plain.try_set(hdr.token[12..tag_off]) else { return false; }
+        guard plain.try_set(enc_plain) else { return false; }
         let _, ok_open2 = core::aes128_gcm_open_inplace(eslot.retry_secret, nonce, plain[..], peer_ip, tag);
         ok_open = ok_open2;
     }
@@ -2147,7 +2149,7 @@ fn open_ep_retry_token(
         out_is_nt = true;
         return out_odcid.try_set(hdr.dcid[..]);
     }
-    guard odcid_len > 0 else { return false; }
+    guard odcid_len > 0 && plain.len >= 10 else { return false; }
     return out_odcid.try_set(plain[10..]);
 }
 
@@ -2632,6 +2634,7 @@ fn encode_ep_pending_nat_tx(
             && quic_internal::ep_has_sent_chunk_room(cslot.sent_chunks, 1) else {
             return;
         }
+        guard i < cslot.pending_nat_tx.len else { return; }
         let n .= cslot.pending_nat_tx[i];
         guard n.active && !n.in_flight else { continue; }
         let mark = plain.len;
@@ -3103,6 +3106,7 @@ fn try_retx_ep_single_app_chunk(
                 plain.resize(mark);
                 return false;
             }
+            guard n_idx >= 0 && n_idx < cslot.pending_nat_tx.len else { return false; }
             cslot.pending_nat_tx[n_idx].pn = pn;
             ack_el = true;
             return true;
@@ -4677,7 +4681,9 @@ fn push_ep_pending_nat_item(cslot: QuicEpConnSlot&, item: const QuicEpPendingNat
     entry.in_flight = false;
     entry.retransmit = false;
     entry.pn = 0;
-    for i in cslot.pending_nat_tx.len {
+    let nat_len = cslot.pending_nat_tx.len;
+    for i in nat_len {
+        guard i < cslot.pending_nat_tx.len else { break; }
         if !cslot.pending_nat_tx[i].active {
             cslot.pending_nat_tx[i] = entry;
             return true;

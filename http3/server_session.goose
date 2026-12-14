@@ -2525,6 +2525,7 @@ fn feed_h3_qpack_stream_bytes<B>(
     }
     if kind == H3QpackStreamKind.Encoder {
         guard replay_ready_qpack_streams(slot_idx) else { return false; }
+        guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
         let slot .= g_h3_edge_slots[slot_idx];
         if slot.qpack_dec_table.insert_count > slot.qpack_dec_acked_count {
             let inc = slot.qpack_dec_table.insert_count - slot.qpack_dec_acked_count;

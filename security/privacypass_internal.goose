@@ -438,12 +438,17 @@ const OID_SHA384:         const u8[9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x0
 inline fn parse_der_oid_tlv(der: const u8[:], idx: i64&) -> const u8[:], bool {
     let saved = idx;
     let tag, len, ok = core::parse_der_tlv_header(der, idx);
-    let end = core::add_sat_i64(idx, len);
-    guard ok && tag == ASN1_TAG_OID && len > 0 && end <= der.len else {
+    let cur = idx;
+    guard ok && tag == ASN1_TAG_OID && len > 0 && cur >= 0 && cur <= der.len && len <= der.len - cur else {
         idx = saved;
         return der[..0], false;
     }
-    let val = der[idx..end];
+    let end = cur + len;
+    guard end > cur && end <= der.len else {
+        idx = saved;
+        return der[..0], false;
+    }
+    let val = der[cur..end];
     idx = end;
     return val, true;
 }
@@ -469,8 +474,9 @@ inline fn verify_mgf1_sha384_params(der: const u8[:]) -> bool {
     let seq_tag, seq_len, ok_seq = core::parse_der_tlv_header(der, idx);
     guard ok_seq && seq_tag == ASN1_TAG_SEQUENCE && idx + seq_len == der.len else { return false; }
     let oid, ok_oid = parse_der_oid_tlv(der, idx);
-    guard ok_oid && oid == OID_MGF1[..] && idx < der.len else { return false; }
-    return verify_alg_id_sha384(der[idx..]);
+    let cur = idx;
+    guard ok_oid && oid == OID_MGF1[..] && cur >= 0 && cur < der.len else { return false; }
+    return verify_alg_id_sha384(der[cur..]);
 }
 
 inline fn verify_pss_sha384_params(params: const u8[:]) -> bool {
@@ -481,9 +487,11 @@ inline fn verify_pss_sha384_params(params: const u8[:]) -> bool {
     for _ in 4 {
         guard idx < params.len else { break; }
         let tag, len, ok = core::parse_der_tlv_header(params, idx);
-        let end = core::add_sat_i64(idx, len);
-        guard ok && end <= params.len else { return false; }
-        let body = params[idx..end];
+        let cur = idx;
+        guard ok && len >= 0 && cur >= 0 && cur <= params.len && len <= params.len - cur else { return false; }
+        let end = cur + len;
+        guard end >= cur && end <= params.len else { return false; }
+        let body = params[cur..end];
         idx = end;
         if tag == 0xA0 && (seen_mask & 1) == 0 {
             guard verify_alg_id_sha384(body) else { return false; }
@@ -494,14 +502,16 @@ inline fn verify_pss_sha384_params(params: const u8[:]) -> bool {
         } else if tag == 0xA2 && (seen_mask & 4) == 0 {
             var s_idx: i64 = 0;
             let itag, ilen, ok_i = core::parse_der_tlv_header(body, s_idx);
-            guard ok_i && itag == ASN1_TAG_INTEGER && ilen == 1 && s_idx + 1 == body.len &&
-                body[s_idx] == (BLIND_RSA_SALT_LEN as u8) else { return false; }
+            let si = s_idx;
+            guard ok_i && itag == ASN1_TAG_INTEGER && ilen == 1 && si >= 0 && si < body.len &&
+                si + 1 == body.len && body[si] == (BLIND_RSA_SALT_LEN as u8) else { return false; }
             seen_mask |= 4;
         } else if tag == 0xA3 && (seen_mask & 8) == 0 {
             var t_idx: i64 = 0;
             let ttag, tlen, ok_t = core::parse_der_tlv_header(body, t_idx);
-            guard ok_t && ttag == ASN1_TAG_INTEGER && tlen == 1 && t_idx + 1 == body.len &&
-                body[t_idx] == 1 else { return false; }
+            let ti = t_idx;
+            guard ok_t && ttag == ASN1_TAG_INTEGER && tlen == 1 && ti >= 0 && ti < body.len &&
+                ti + 1 == body.len && body[ti] == 1 else { return false; }
             seen_mask |= 8;
         } else {
             return false;
@@ -529,7 +539,9 @@ fn parse_blind_rsa_spki_der(spki_der: const u8[:]) -> const u8[:], const u8[:], 
     let oid, ok_oid = parse_der_oid_tlv(spki_der, idx);
     guard ok_oid else { return spki_der[..0], spki_der[..0], false; }
     if oid == OID_RSASSA_PSS[..] {
-        guard idx < alg_end && verify_pss_sha384_params(spki_der[idx..alg_end]) else {
+        let cur = idx;
+        guard cur >= 0 && cur < alg_end && alg_end <= spki_der.len &&
+            verify_pss_sha384_params(spki_der[cur..alg_end]) else {
             return spki_der[..0], spki_der[..0], false;
         }
     } else if oid == OID_RSA_ENCRYPTION[..] {
@@ -541,11 +553,12 @@ fn parse_blind_rsa_spki_der(spki_der: const u8[:]) -> const u8[:], const u8[:], 
     }
     idx = alg_end;
     let bs_tag, bs_len, ok_bs = core::parse_der_tlv_header(spki_der, idx);
-    guard ok_bs && bs_tag == ASN1_TAG_BIT_STRING && bs_len >= 2 &&
-        idx + bs_len == spki_der.len && spki_der[idx] == 0x00 else {
+    let bs_cur = idx;
+    guard ok_bs && bs_tag == ASN1_TAG_BIT_STRING && bs_len >= 2 && bs_cur >= 0 &&
+        bs_cur < spki_der.len && bs_cur + bs_len == spki_der.len && spki_der[bs_cur] == 0x00 else {
         return spki_der[..0], spki_der[..0], false;
     }
-    let n_be, e_be, ok_rsa = core::parse_rsa_public_key_der(spki_der[idx + 1..]);
+    let n_be, e_be, ok_rsa = core::parse_rsa_public_key_der(spki_der[bs_cur + 1..]);
     guard ok_rsa && n_be.len >= BLIND_RSA_MIN_MOD_BYTES && n_be.len <= BLIND_RSA_MAX_MOD_BYTES else {
         return spki_der[..0], spki_der[..0], false;
     }
@@ -603,8 +616,14 @@ fn blind_rsa_emsa_pss_encode_digest(
     out_em.resize(k, 0);
     let off = k - emlen;
     for i in off { out_em[i] = 0; }
-    core::ct_copy_bytes(out_em[off..off + dblen], db[..]);
-    core::ct_copy_bytes(out_em[off + dblen..off + dblen + BLIND_RSA_HASH_LEN], h[..]);
+    let mid = off + dblen;
+    let end = mid + BLIND_RSA_HASH_LEN;
+    guard out_em.len == k && off >= 0 && off <= mid && mid <= end && end <= out_em.len else {
+        out_em.clear();
+        return false;
+    }
+    core::ct_copy_bytes(out_em[off..mid], db[..]);
+    core::ct_copy_bytes(out_em[mid..end], h[..]);
     out_em[k - 1] = 0xBC;
     return true;
 }
@@ -672,7 +691,7 @@ fn blind_rsa_compute_inverse(r_be: const u8[:], n_be: const u8[:], out_inv: u8[.
     let top_mask = (0xFF >> lead_zeros) as u8;
     var s_be: u8[..512] = [];
     defer core::secure_zeroize_slice(s_be[..]);
-    guard sample_mask_below_n(n_be, top_mask, s_be) else {
+    guard sample_mask_below_n(n_be, top_mask, s_be) && s_be.len >= k else {
         out_inv.clear();
         return false;
     }
@@ -696,9 +715,11 @@ fn blind_rsa_compute_inverse(r_be: const u8[:], n_be: const u8[:], out_inv: u8[.
     defer core::secure_zeroize_u32_slice(out_l[..]);
     defer core::secure_zeroize_u32_slice(scr[..]);
 
+    let s_slice = s_be[..];
+    guard k >= 0 && k <= s_slice.len else { out_inv.clear(); return false; }
     bignum::limbs_from_be(n_l[..nl], n_be);
     bignum::limbs_from_be(r_l[..nl], r_be);
-    bignum::limbs_from_be(s_l[..nl], s_be[..k]);
+    bignum::limbs_from_be(s_l[..nl], s_slice[..k]);
     let n0i = bignum::mont_m0i(n_l[0]);
     bignum::mont_r2(r2[..nl], n_l[..nl]);
     bignum::mont_mul(a_l[..nl], r_l[..nl], s_l[..nl], n_l[..nl], n0i, scr[..nl + 2]);
@@ -772,7 +793,9 @@ fn blind_rsa_sample_and_blind(
     defer core::secure_zeroize_slice(r_be[..]);
     for _ in BLIND_RSA_INV_MAX_ATTEMPTS {
         guard sample_mask_below_n(n_be, top_mask, r_be) else { return false; }
-        if blind_rsa_blind_with_em(n_be, e_be, em, r_be[..k], blind_msg, out_inv) {
+        let r_slice = r_be[..];
+        guard k >= 0 && k <= r_slice.len else { return false; }
+        if blind_rsa_blind_with_em(n_be, e_be, em, r_slice[..k], blind_msg, out_inv) {
             return true;
         }
     }

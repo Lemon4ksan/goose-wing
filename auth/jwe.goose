@@ -105,6 +105,7 @@ inline fn jwe_kw_unwrap_step(
     i:  i64,
     t:  u64,
 ) {
+    guard i >= 0 && i < 4 else { return; }
     var a_xor: u8[8] = a;
     defer core::secure_zeroize_slice(a_xor[..]);
     jwe_kw_xor_t(a_xor, t);
@@ -159,6 +160,7 @@ fn aes256_kw_unwrap(kek: const u8[32]&, wrapped: const u8[:], out_cek: u8[..32]&
 
     let cek_len = wrapped.len - 8;
     let n = cek_len / 8;
+    guard wrapped.len >= 24 && cek_len >= 16 && cek_len <= 32 && 8 + cek_len <= wrapped.len else { return false; }
     var a: u8[8]  = [0; 8];
     var r: u8[32] = [0; 32];
     defer core::secure_zeroize_slice(a[..]);
@@ -180,7 +182,7 @@ fn aes256_kw_unwrap(kek: const u8[32]&, wrapped: const u8[:], out_cek: u8[..32]&
         out_cek.clear();
         return false;
     }
-    guard out_cek.try_set(r[..cek_len]) else {
+    guard cek_len >= 0 && cek_len <= 32 && out_cek.try_set(r[..cek_len]) else {
         out_cek.clear();
         return false;
     }
@@ -323,8 +325,11 @@ inline fn jwe_decode_compact_segments(
     guard core::base64url_decode(iv_b64, iv_buf) && iv_buf.len == 12 else { return false; }
     guard core::base64url_decode(tag_b64, tag_buf) && tag_buf.len == 16 else { return false; }
     guard core::base64url_decode(ct_b64, ct_buf) else { return false; }
-    for i in 12 { iv12[i] = iv_buf[i]; }
-    for i in 16 { tag16[i] = tag_buf[i]; }
+    let iv_s = iv_buf[..];
+    let tag_s = tag_buf[..];
+    guard iv_s.len == 12 && tag_s.len == 16 else { return false; }
+    for i in 12 { iv12[i] = iv_s[i]; }
+    for i in 16 { tag16[i] = tag_s[i]; }
     return true;
 }
 
@@ -357,8 +362,12 @@ inline fn jwe_open_dir_core<B>(
     defer if !committed { out.resize(0); };
 
     let parts, ok_parts = auth_internal::split_jwe_compact_parts(compact_token);
-    guard ok_parts && parts.d2 == parts.d1 + 1 else { return false; }
-    let protected_b64 = compact_token[..parts.d1];
+    let d1 = parts.d1;
+    let d2 = parts.d2;
+    guard ok_parts && d1 >= 0 && d1 <= compact_token.len && d2 == d1 + 1 else {
+        return false;
+    }
+    let protected_b64 = compact_token[..d1];
     var hdr = JweHeader { .. };
     guard auth_internal::parse_jwe_protected_header(protected_b64, hdr) &&
         hdr.alg[..] == "dir" && hdr.enc[..] == expected_enc && !hdr.has_epk else {
@@ -524,9 +533,15 @@ fn jwe_open_a256kw<B>(
     defer if !committed { out.resize(0); };
 
     let parts, ok_parts = auth_internal::split_jwe_compact_parts(compact_token);
-    guard ok_parts && parts.d2 > parts.d1 + 1 else { return false; }
-    let protected_b64 = compact_token[..parts.d1];
-    let ek_b64 = compact_token[parts.d1 + 1..parts.d2];
+    let d1 = parts.d1;
+    let d2 = parts.d2;
+    let ek_start = d1 + 1;
+    guard ok_parts && d1 >= 0 && d1 <= compact_token.len && ek_start > d1 &&
+        ek_start < d2 && d2 <= compact_token.len else {
+        return false;
+    }
+    let protected_b64 = compact_token[..d1];
+    let ek_b64 = compact_token[ek_start..d2];
     guard ek_b64.index_of_byte('=') == -1 else { return false; }
 
     var hdr = JweHeader { .. };
@@ -665,11 +680,14 @@ inline fn jwe_ecdh_agree_open_p256(
     var dy: u8[..64] = [];
     guard core::base64url_decode(hdr.epk_x[..], dx) && dx.len == 32 &&
         core::base64url_decode(hdr.epk_y[..], dy) && dy.len == 32 else { return false; }
+    let dx_s = dx[..];
+    let dy_s = dy[..];
+    guard dx_s.len == 32 && dy_s.len == 32 else { return false; }
     var peer_pub: u8[65] = [0; 65];
     peer_pub[0] = 0x04;
     for i in 32 {
-        peer_pub[1 + i] = dx[i];
-        peer_pub[33 + i] = dy[i];
+        peer_pub[1 + i] = dx_s[i];
+        peer_pub[33 + i] = dy_s[i];
     }
     var priv32: u8[32] = [0; 32];
     defer core::secure_zeroize_32(priv32);
@@ -723,12 +741,14 @@ inline fn jwe_ecdh_agree_open(
     }
     var dx: u8[..64] = [];
     guard core::base64url_decode(hdr.epk_x[..], dx) && dx.len == 32 else { return false; }
+    let dx_s = dx[..];
+    guard dx_s.len == 32 else { return false; }
     var priv32: u8[32] = [0; 32];
     var peer32: u8[32] = [0; 32];
     defer core::secure_zeroize_32(priv32);
     for i in 32 {
         priv32[i] = recipient_priv[i];
-        peer32[i] = dx[i];
+        peer32[i] = dx_s[i];
     }
     var ss, ok_ss = core::x25519_shared_secret(priv32, peer32);
     defer core::secure_zeroize_32(ss);
@@ -815,8 +835,12 @@ fn jwe_open_ecdh_es<B>(
     defer if !committed { out.resize(0); };
 
     let parts, ok_parts = auth_internal::split_jwe_compact_parts(compact_token);
-    guard ok_parts && parts.d2 == parts.d1 + 1 else { return false; }
-    let protected_b64 = compact_token[..parts.d1];
+    let d1 = parts.d1;
+    let d2 = parts.d2;
+    guard ok_parts && d1 >= 0 && d1 <= compact_token.len && d2 == d1 + 1 else {
+        return false;
+    }
+    let protected_b64 = compact_token[..d1];
 
     var hdr = JweHeader { .. };
     guard auth_internal::parse_jwe_protected_header(protected_b64, hdr) && hdr.alg[..] == "ECDH-ES" else {

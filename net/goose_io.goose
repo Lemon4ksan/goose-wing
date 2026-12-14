@@ -1729,6 +1729,7 @@ fn step_raw_data(
     let slice = batch.bytes[start..end];
     if io.slots[idx].user_rx_paused {
         if !stash_paused_rx(io, idx, slice) {
+            guard idx >= 0 && idx < io.slots.len else { return Event.PassEnd, false; }
             let h_link = io.slots[idx].host_link;
             if core::io_link_is_valid(h_link) {
                 let _ = net::link_close(io.host, h_link);

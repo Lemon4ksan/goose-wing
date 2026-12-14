@@ -1764,6 +1764,7 @@ fn ep_encode_app_unsent_stream_data(
     var idx = if rr_cursor >= 0 && rr_cursor < total { rr_cursor } else { 0 };
     for _ in total {
         let next_idx = if idx + 1 >= total { 0 } else { idx + 1 };
+        guard idx >= 0 && idx < arena.slots.len else { return 0; }
         let rx .= arena.slots[idx].rx;
         let sent = rx.active
             && rx.conn_idx == c_idx
@@ -1908,7 +1909,7 @@ fn ep_split_retx_stream_chunk(
     rem_ch.active = true;
     rem_ch.retransmit = true;
     let rem_idx = ep_insert_chunk_slot(chunks, rem_ch);
-    guard rem_idx >= 0 else { return -1, false; }
+    guard rem_idx >= 0 && ch_idx >= 0 && ch_idx < chunks.len else { return -1, false; }
     chunks[ch_idx].length = send_len;
     chunks[ch_idx].fin = false;
     return rem_idx, true;
@@ -1975,7 +1976,7 @@ fn ep_try_retx_stream_data_chunk(
     }
     guard ep_commit_retx_chunk(chunks, ch_idx, pn, 0, new_path_id) else {
         plain.resize(mark);
-        if is_split && rem_idx >= 0 && rem_idx < chunks.len {
+        if is_split && rem_idx >= 0 && rem_idx < chunks.len && ch_idx >= 0 && ch_idx < chunks.len {
             chunks[rem_idx].active = false;
             chunks[ch_idx] = copy_ch;
         }

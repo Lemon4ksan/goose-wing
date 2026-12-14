@@ -62,8 +62,11 @@ fn release_stream_large_bufs(st: http3::StreamEntry&) {
 
 fn get_stream_body_slice(st: const http3::StreamEntry&) -> const u8[:] {
     let idx = st.body_buf_idx;
-    if idx >= 0 && idx < g_h3_conn_bodies.len && g_h3_conn_bodies[idx].in_use {
-        return g_h3_conn_bodies[idx].data[..];
+    if idx >= 0 && idx < g_h3_conn_bodies.len {
+        let entry .= g_h3_conn_bodies[idx];
+        if entry.in_use {
+            return entry.data[..];
+        }
     }
     let rlen = st.received_body.len;
     if rlen >= 0 && rlen <= st.received_body.cap {
@@ -696,8 +699,9 @@ fn is_h3_data_allowed(stream: const http3::StreamEntry&) -> bool {
 
 fn append_stream_body(stream: http3::StreamEntry&, payload: const u8[:]) -> u64 {
     guard payload.len > 0 else { return rfc::H3_ERR_NO_ERROR; }
-    if stream.body_buf_idx >= 0 && stream.body_buf_idx < g_h3_conn_bodies.len {
-        let buf .= g_h3_conn_bodies[stream.body_buf_idx].data;
+    let b_slot = stream.body_buf_idx;
+    if b_slot >= 0 && b_slot < g_h3_conn_bodies.len {
+        let buf .= g_h3_conn_bodies[b_slot].data;
         guard buf.try_append(payload) else {
             return rfc::H3_ERR_EXCESSIVE_LOAD;
         }
@@ -808,9 +812,11 @@ fn read_h3_varint_hdr_step(
     let cur = pos;
     guard cur >= 0 && cur <= data.len else { return H3VarintHdrReadState.Error; }
     let n = hdr_buf.len;
+    guard n >= 0 && n <= 16 else { return H3VarintHdrReadState.Error; }
     let take = min(16 - n, data.len - cur);
-    guard take > 0 else { return H3VarintHdrReadState.NeedMore; }
-    guard hdr_buf.try_append(data[cur..cur + take]) else { return H3VarintHdrReadState.Error; }
+    let end = cur + take;
+    guard take > 0 && end > cur && end <= data.len else { return H3VarintHdrReadState.NeedMore; }
+    guard hdr_buf.try_append(data[cur..end]) else { return H3VarintHdrReadState.Error; }
     let hdr, ok = http3::parse_frame_header(hdr_buf[..], 0);
     if !ok {
         pos = cur + take;
@@ -901,8 +907,9 @@ inline fn step_bidi_payload_chunk(
             return fail_h3_stream_or_conn(conn, s_idx, b_err);
         }
     } else if st.rx_stage == http3::H3BidiRxStage.ReadHeadersPayload {
-        if st.hdr_buf_idx >= 0 && st.hdr_buf_idx < g_h3_conn_hdrs.len {
-            guard g_h3_conn_hdrs[st.hdr_buf_idx].data.try_append(buf[cur..next_pos]) else {
+        let h_slot = st.hdr_buf_idx;
+        if h_slot >= 0 && h_slot < g_h3_conn_hdrs.len {
+            guard g_h3_conn_hdrs[h_slot].data.try_append(buf[cur..next_pos]) else {
                 return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
             }
         } else {
@@ -922,10 +929,11 @@ inline fn step_bidi_payload_chunk(
 
     let h_idx = st.hdr_buf_idx;
     if h_idx >= 0 && h_idx < g_h3_conn_hdrs.len {
+        let h_entry .= g_h3_conn_hdrs[h_idx];
         let hdr = http3::FrameHeader {
-            frame_type: ftype, payload_len: g_h3_conn_hdrs[h_idx].data.len as u64, header_len: 0,
+            frame_type: ftype, payload_len: h_entry.data.len as u64, header_len: 0,
         };
-        let d_err = dispatch_bidi_stream_frame(conn, s_idx, hdr, g_h3_conn_hdrs[h_idx].data[..]);
+        let d_err = dispatch_bidi_stream_frame(conn, s_idx, hdr, h_entry.data[..]);
         free_large_buf(g_h3_conn_hdrs, g_h3_conn_free_hdrs, st.hdr_buf_idx);
         return d_err;
     }
@@ -980,6 +988,9 @@ fn step_bidi_frame_or_blocked(
     if p_err != rfc::H3_ERR_NO_ERROR {
         return p_err, true;
     }
+    guard s_idx >= 0 && s_idx < conn.streams.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
+    }
     if fin && offset == buf.len && conn.streams[s_idx].rx_stage != http3::H3BidiRxStage.ReadHeader {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
     }
@@ -996,6 +1007,9 @@ fn handle_bidi_stream_frames(conn: http3::Connection&, s_idx: i32, data: const u
         if offset >= data.len { break; }
         let step_err, done = step_bidi_frame_or_blocked(conn, s_idx, data, offset, fin);
         if done { return step_err; }
+    }
+    guard s_idx >= 0 && s_idx < conn.streams.len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
     }
     if fin && conn.streams[s_idx].rx_stage != http3::H3BidiRxStage.ReadHeader {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);

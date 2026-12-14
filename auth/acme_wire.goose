@@ -292,11 +292,13 @@ fn sign_acme_jws_es256_core(
     // RFC 7515 Section 7.2.2: Flattened JWS JSON Serialization Syntax.
     guard prot_b64_len >= 0 && prot_b64_len <= signing_input.len else { return false; }
     guard pay_b64_start >= 0 && pay_b64_start <= signing_input.len else { return false; }
+    let prot_b64 = signing_input[..prot_b64_len];
+    let pay_b64 = signing_input[pay_b64_start..];
     out_jws.clear();
     out_jws.append("{\"protected\":\"");
-    out_jws.append(signing_input[..prot_b64_len]);
+    out_jws.append(prot_b64);
     out_jws.append("\",\"payload\":\"");
-    out_jws.append(signing_input[pay_b64_start..]);
+    out_jws.append(pay_b64);
     out_jws.append("\",\"signature\":\"");
     out_jws.append(sig_b64[..]);
     out_jws.append("\"}");
@@ -783,7 +785,7 @@ fn acme_parse_authz_http01(
 //   returns: true, out = "_acme-challenge.example.com"
 fn build_acme_dns01_record_name<B>(domain: const u8[:], out: B&) -> bool {
     var base = domain.trim_end_byte('.');
-    if base.starts_with("*.") {
+    if base.starts_with("*.") && base.len >= 2 {
         base = base[2..];
     }
     guard base.len > 0 && base.len <= 253 else { return false; }

@@ -110,6 +110,7 @@ fn install_pure_stek_from_bytes(key36: const u8[:], now_sec: i64 = 0) {
 fn retire_expired_prev_stek_locked(now_sec: i64) {
     guard g_pure_server_stek_ready else { return; }
     let prev_idx = ((g_pure_server_stek_ring.current_idx & 1) as i64) ^ 1;
+    guard prev_idx >= 0 && prev_idx < g_pure_server_stek_ring.keys.len else { return; }
     let prev .= g_pure_server_stek_ring.keys[prev_idx];
     guard prev.active && prev.created_sec > 0 else { return; }
     let grace = core::mul_sat_u64(max(1, prev.lifetime_sec as i64) as u64, 2) as i64;
@@ -139,11 +140,13 @@ fn rotate_pure_server_stek() -> bool {
 
 fn install_pure_process_ticket_keys(keys: const u8[:]) -> bool {
     guard keys.len == 48 || keys.len == 80 else { return false; }
+    let key_off: i64 = if keys.len == 80 { 48 } else { 16 };
+    let key_end = key_off + 32;
+    guard keys.len >= 4 && key_off >= 0 && key_end >= key_off && key_end <= keys.len else { return false; }
     var key36: u8[36] = [0; 36];
     defer core::secure_zeroize_slice(key36[..]);
-    for i in 4 { key36[i] = keys[i]; }
-    let key_off: i64 = if keys.len == 80 { 48 } else { 16 };
-    for i in 32 { key36[4 + i] = keys[key_off + i]; }
+    core::ct_copy_bytes(key36[..4], keys[..4]);
+    core::ct_copy_bytes(key36[4..36], keys[key_off..key_end]);
     native_tls_state_lock(TLS_LOCK_TICKET_CACHE);
     defer native_tls_state_unlock(TLS_LOCK_TICKET_CACHE);
     guard native_pure_stek_rotate(key36[..]) != 0 else { return false; }
@@ -604,6 +607,7 @@ fn store_server_session_ticket(
         }
     }
     let evict_idx = select_lru_ticket_slot(g_tls13_server_tickets);
+    guard evict_idx >= 0 && evict_idx < g_tls13_server_tickets.len else { return; }
     populate_cached_ticket_slot(
         g_tls13_server_tickets[evict_idx], server_name, ticket, psk, age_add,
         lifetime, cipher_suite, stamp_ms, client_authenticated, 0, 0, 0, 0, ca_policy_hash, max_early_data_size,

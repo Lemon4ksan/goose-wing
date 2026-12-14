@@ -1077,7 +1077,7 @@ fn pure_server_emit_sh_and_flight(
         let confirm, ok_ec = compute_ech_confirm_from_transcript(
             slot.client_random, slot.transcript, sh_msg[..], false, sh_hid,
         );
-        guard ok_ec else { return tls::TlsBackendStatus.HandshakeError; }
+        guard ok_ec && sh_msg.len >= rfc::ECH_SH_MIN_HEADER_LEN else { return tls::TlsBackendStatus.HandshakeError; }
         core::ct_copy_bytes(sh_msg[rfc::ECH_SH_CONFIRM_START..rfc::ECH_SH_MIN_HEADER_LEN], confirm[..]);
     }
     let io_i = ensure_pure_io_bufs(slot);
@@ -1249,6 +1249,7 @@ fn pure_server_step_client_cert(slot: PureTlsSlot&, ext: PureTlsHsExt&) -> tls::
 }
 
 fn pure_decrypt_eoed_one_record(slot: PureTlsSlot&, ext: PureTlsHsExt&, io: PureTlsIoBufs&) -> tls::TlsBackendStatus {
+    guard io.wire_in.len >= 5 else { return tls::TlsBackendStatus.WantRead; }
     let ct, ver, plen_u16, hdr_alert, ok_hdr = tls::parse_record_header(io.wire_in[..5]);
     guard ok_hdr else { return pure_fail_with_alert(slot, hdr_alert, tls::TlsBackendStatus.HandshakeError); }
     let plen = plen_u16 as i64;
@@ -1284,7 +1285,8 @@ fn pure_decrypt_eoed_one_record(slot: PureTlsSlot&, ext: PureTlsHsExt&, io: Pure
     let dec_end = 5 + dec_len;
     if inner_t == rfc::TLS_CONTENT_APPLICATION_DATA {
         let max_allowed = min(ext.early_rx_buf.cap, slot.max_early_data_size);
-        guard dec_len >= 0 && dec_end <= io.wire_in.len &&
+        guard dec_len >= 0 && io.wire_in.len >= 5 && dec_len <= io.wire_in.len - 5 &&
+            dec_end >= 5 && dec_end <= io.wire_in.len &&
             ext.early_rx_buf.len + dec_len <= max_allowed &&
             ext.early_rx_buf.try_append(io.wire_in[5..dec_end]) else {
             return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
@@ -1293,8 +1295,10 @@ fn pure_decrypt_eoed_one_record(slot: PureTlsSlot&, ext: PureTlsHsExt&, io: Pure
         return tls::TlsBackendStatus.Ok;
     }
     if inner_t == rfc::TLS_CONTENT_HANDSHAKE {
-        guard dec_len == 4 && dec_end <= io.wire_in.len &&
-            io.wire_in[5] == rfc::TLS_HS_END_OF_EARLY_DATA &&
+        guard dec_len == 4 && io.wire_in.len >= 9 else {
+            return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
+        }
+        guard io.wire_in[5] == rfc::TLS_HS_END_OF_EARLY_DATA &&
             io.wire_in[6] == 0 && io.wire_in[7] == 0 && io.wire_in[8] == 0 else {
             return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
         }

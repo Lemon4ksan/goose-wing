@@ -382,19 +382,23 @@ inline fn verify_jwk_x5c_chain_entries(mat: const JwkRawMaterial&, now_unix: i64
     guard !tls_internal::x509_detect_chain_cycles(chain_certs, raw_certs) else { return false; }
 
     let n = chain_certs.len;
+    guard n > 0 && raw_certs.len == n else { return false; }
     for i in n {
         let non_si = tls_internal::x509_count_non_self_issued_below(chain_certs, raw_certs, i);
-        guard validate_x5c_node_constraints(chain_certs[i], raw_certs[i], i, n, non_si, now_unix) else {
+        guard i < chain_certs.len && i < raw_certs.len &&
+            validate_x5c_node_constraints(chain_certs[i], raw_certs[i], i, n, non_si, now_unix) else {
             return false;
         }
     }
     for i in n - 1 {
+        guard i + 1 < chain_certs.len && i + 1 < raw_certs.len else { return false; }
         let link = tls_internal::x509_validate_chain_linkage(
             chain_certs[i], raw_certs[i], chain_certs[i + 1], raw_certs[i + 1],
         );
         guard link == tls::Alert.CloseNotify else { return false; }
     }
     let top_idx = n - 1;
+    guard top_idx >= 0 && top_idx < chain_certs.len && top_idx < raw_certs.len else { return false; }
     if tls_internal::x509_is_self_issued(chain_certs[top_idx], raw_certs[top_idx]) {
         let self_sig = tls_internal::x509_verify_cert_sig_with_pss(
             chain_certs[top_idx], raw_certs[top_idx], chain_certs[top_idx], raw_certs[top_idx],

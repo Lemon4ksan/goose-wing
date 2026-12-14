@@ -305,9 +305,10 @@ inline fn canonical_digest_qop(qop: const u8[:]) -> const u8[:] {
 //   raw = ", realm=\"api\"", idx = 0, need_comma = true
 //   returns: has_more = true, idx = 2, ok = true
 fn advance_digest_param_sep(raw: const u8[:], idx: i64&, need_comma: bool) -> bool, bool {
-    guard idx >= 0 && idx <= raw.len else { return false, false; }
+    let start = idx;
+    guard start >= 0 && start <= raw.len else { return false, false; }
     var saw_comma = false;
-    for b in raw[idx..] {
+    for b in raw[start..] {
         if !core::is_lws(b) && b != ',' { break; }
         if b == ',' { saw_comma = true; }
         idx++;

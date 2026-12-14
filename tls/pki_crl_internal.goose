@@ -56,12 +56,11 @@ fn crl_next_ext(
     }
     if single_ext.buf.len > 0 && single_ext.buf[0] == rfc::ASN1_TAG_BOOLEAN {
         var bool_el = core::cursor_from(single_ext.buf[..0]);
-        guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_BOOLEAN, bool_el) &&
-            bool_el.buf.len == 1 &&
-            (bool_el.buf[0] == 0x00 || bool_el.buf[0] == 0xFF) else {
-            return false;
-        }
-        out_crit = bool_el.buf[0] == 0xFF;
+        guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_BOOLEAN, bool_el) else { return false; }
+        guard bool_el.buf.len == 1 else { return false; }
+        let crit_byte = bool_el.buf[0];
+        guard crit_byte == 0x00 || crit_byte == 0xFF else { return false; }
+        out_crit = crit_byte == 0xFF;
     }
     return tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OCTET_STRING, out_oct) &&
         single_ext.buf.len == 0;
@@ -181,12 +180,11 @@ inline fn crl_read_idp_opt_bool(c: core::ByteCursor&, tag: u8, out_val: bool&) -
     out_val = false;
     guard c.buf.len > 0 && c.buf[0] == tag else { return true; }
     var el = core::cursor_from(c.buf[..0]);
-    guard tls::get_asn1_element(c, tag, el) &&
-        el.buf.len == 1 &&
-        (el.buf[0] == 0x00 || el.buf[0] == 0xFF) else {
-        return false;
-    }
-    out_val = el.buf[0] == 0xFF;
+    guard tls::get_asn1_element(c, tag, el) else { return false; }
+    guard el.buf.len == 1 else { return false; }
+    let flag_byte = el.buf[0];
+    guard flag_byte == 0x00 || flag_byte == 0xFF else { return false; }
+    out_val = flag_byte == 0xFF;
     return true;
 }
 
@@ -221,11 +219,8 @@ fn parse_crl_issuing_dp(ext_oct_raw: const u8[:], out_scope: CrlIdpScope&) -> bo
     }
     if idp_seq.buf.len > 0 && idp_seq.buf[0] == 0x83 {
         var reasons_el = core::cursor_from(idp_seq.buf[..0]);
-        guard tls::get_asn1_element(idp_seq, 0x83, reasons_el) &&
-            reasons_el.buf.len >= 2 &&
-            reasons_el.buf[0] <= 7 else {
-            return false;
-        }
+        guard tls::get_asn1_element(idp_seq, 0x83, reasons_el) else { return false; }
+        guard reasons_el.buf.len >= 2 && reasons_el.buf[0] <= 7 else { return false; }
     }
     guard crl_read_idp_opt_bool(idp_seq, 0x84, indirect) &&
         crl_read_idp_opt_bool(idp_seq, 0x85, only_attr) &&

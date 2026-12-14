@@ -210,6 +210,7 @@ fn build_pha_cert_flight_hs_bytes(
             append_pha_framed_msg(rfc::TLS_HS_CERTIFICATE_VERIFY, cv_pay[..], out_msgs) else {
             return false;
         }
+        guard cv_start >= 0 && cv_start <= out_msgs.len else { return false; }
         transcript_update_for_hash(tr, slot.hash_id, out_msgs[cv_start..]);
     }
 
@@ -372,8 +373,7 @@ fn verify_ocsp_against_trust_store(
     let leaf_serial = tls::span_slice(leaf_raw, leaf_cert.serial_number);
     guard leaf_issuer_dn.len > 0 && leaf_serial.len > 0 else { return false, false; }
     var has_subject_match = false;
-    for i in trust_store.anchors.len {
-        let a .= trust_store.anchors[i];
+    for &a in trust_store.anchors {
         if a.is_valid && a.has_pub_material && x509_dn_equal_canonical(a.subject_raw[..], leaf_issuer_dn) {
             has_subject_match = true;
             break;
@@ -436,6 +436,7 @@ fn verify_single_cert_ocsp_in_chain(
     let target_iss = tls::span_slice(target_raw, target_cert.issuer_raw);
     for j in certs.len {
         if j == cert_idx { continue; }
+        guard j >= 0 && j < certs.len && j < slices.len else { break; }
         let cand_subj = tls::span_slice(slices[j], certs[j].subject_raw);
         let issuer_ok = x509_dn_equal_canonical(cand_subj, target_iss);
         if issuer_ok &&
@@ -467,15 +468,16 @@ fn verify_stapled_ocsp_for_chain_multi(
     let certs = chain_parsed[..];
     let slices = chain_slices[..];
     guard certs.len > 0 && slices.len == certs.len else { return false; }
-    let leaf_ocsp = if entry_ocsps.len > 0 { entry_ocsps[0] } else { "" };
+    let ocsps = entry_ocsps[..];
+    let leaf_ocsp = if ocsps.len > 0 { ocsps[0] } else { "" };
     if leaf_ocsp.len == 0 {
         guard !require_ocsp_stapling && !certs[0].has_must_staple else { return false; }
     }
-    for i in entry_ocsps.len {
+    for i in ocsps.len {
         if i >= certs.len { break; }
-        if entry_ocsps[i].len == 0 { continue; }
+        if ocsps[i].len == 0 { continue; }
         guard verify_single_cert_ocsp_in_chain(
-            entry_ocsps[i], i, chain_parsed, chain_slices, eff_clock, trust_store,
+            ocsps[i], i, chain_parsed, chain_slices, eff_clock, trust_store,
         ) else {
             return false;
         }
@@ -520,8 +522,10 @@ fn verify_crl_for_cert_streaming(
     let target_is_ca: i32 = if self_cert.is_ca { 1 } else { 0 };
     for j in certs.len {
         if j == cert_idx { continue; }
+        guard j >= 0 && j < certs.len && j < slices.len else { break; }
         let cand_subj = tls::span_slice(slices[j], certs[j].subject_raw);
         if x509_dn_equal_canonical(cand_subj, crl_issuer) {
+            guard j >= 0 && j < certs.len && j < slices.len else { break; }
             var iss_pk = tls::span_slice(slices[j], certs[j].spki_pubkey);
             if iss_pk.len >= 2 && iss_pk[0] == 0 { iss_pk = iss_pk[1..]; }
             if check_crl_der_revocation_with_material(

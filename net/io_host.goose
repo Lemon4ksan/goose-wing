@@ -159,6 +159,10 @@ fn link_listen(
     if !is_rio {
         let _ = tcp_set_nonblocking(fd, true);
     }
+    guard slot >= 0 && slot < host.links.len else {
+        tcp_close(fd);
+        return core::IoLink { .. }, core::IoError.Closed;
+    }
     host.links[slot].fd = fd;
     host.links[slot].state = net_internal::LinkSlotState.Listening;
     host.links[slot].is_rio = is_rio;
@@ -218,6 +222,10 @@ fn link_connect(
     };
     guard fd > 0 && conn_state >= 0 else {
         net_internal::release_host_slot(host, slot);
+        return core::IoLink { .. }, core::ConnectStatus.Failed;
+    }
+    guard slot >= 0 && slot < host.links.len else {
+        tcp_close(fd);
         return core::IoLink { .. }, core::ConnectStatus.Failed;
     }
     host.links[slot].fd = fd;
@@ -324,7 +332,7 @@ fn link_shutdown_write(host: Host&, link: core::IoLink) -> bool {
     host.links[slot].write_shut = true;
     if host.links[slot].kind == net_internal::LinkKind.Virtual {
         let pidx = host.links[slot].virtual_pair;
-        guard pidx >= 0 && pidx < MAX_VIRTUAL_PIPES else { return false; }
+        guard pidx >= 0 && pidx < MAX_VIRTUAL_PIPES && pidx < g_virtual_pipes.len else { return false; }
         if host.links[slot].is_b_end {
             g_virtual_pipes[pidx].closed_b = true;
         } else {

@@ -435,21 +435,24 @@ fn open_srv_retry_token(
     out_is_nt: bool&,
 ) -> bool {
     out_is_nt = false;
-    guard hdr.token.len >= 38 && hdr.token.len <= 64 else { return false; }
+    let tok = hdr.token;
+    guard tok.len >= 38 && tok.len <= 64 else { return false; }
     var nonce: u8[12] = [0; 12];
     var tag:   u8[16] = [0; 16];
-    for i in 12 { nonce[i] = hdr.token[i]; }
-    let tag_off = hdr.token.len - 16;
-    guard tag_off >= 12 && tag_off <= hdr.token.len && tag_off + 16 <= hdr.token.len else { return false; }
-    for i in 16 { tag[i] = hdr.token[tag_off + i]; }
+    for i in 12 { nonce[i] = tok[i]; }
+    let tag_off = tok.len - 16;
+    guard tag_off >= 12 && tag_off <= tok.len && tag_off + 16 <= tok.len else { return false; }
+    let tag_slice = tok[tag_off..tag_off + 16];
+    for i in 16 { tag[i] = tag_slice[i]; }
+    let enc_plain = tok[12..tag_off];
     var plain_r: u8[..32] = [];
-    guard plain_r.try_set(hdr.token[12..tag_off]) else { return false; }
+    guard plain_r.try_set(enc_plain) else { return false; }
 
     var aad: u8[..96] = [];
     guard build_srv_retry_aad(peer_ip, peer_port, hdr.dcid[..], aad) else { return false; }
     var _, ok_open = core::aes128_gcm_open_inplace(eslot.retry_secret, nonce, plain_r[..], aad[..], tag);
     if !ok_open {
-        guard plain_r.try_set(hdr.token[12..tag_off]) else { return false; }
+        guard plain_r.try_set(enc_plain) else { return false; }
         let _, ok_open2 = core::aes128_gcm_open_inplace(eslot.retry_secret, nonce, plain_r[..], peer_ip, tag);
         ok_open = ok_open2;
     }
@@ -465,7 +468,7 @@ fn open_srv_retry_token(
     let odcid_len = plain_r[9] as i64;
     guard odcid_len <= rfc::QUIC_MAX_CID_LEN && plain_r.len == 10 + odcid_len else { return false; }
     guard quic_internal::ep_replay_cache_check_and_insert(
-        eslot.retry_seen_hashes, eslot.retry_seen_cursor, hdr.token[..],
+        eslot.retry_seen_hashes, eslot.retry_seen_cursor, tok,
     ) else {
         return false;
     }
@@ -473,7 +476,7 @@ fn open_srv_retry_token(
         out_is_nt = true;
         return out_odcid.try_set(hdr.dcid[..]);
     }
-    guard odcid_len > 0 else { return false; }
+    guard odcid_len > 0 && plain_r.len >= 10 else { return false; }
     return out_odcid.try_set(plain_r[10..]);
 }
 

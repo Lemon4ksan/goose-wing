@@ -180,7 +180,9 @@ fn decode_ipv4_udp_body_at(
     l3_off:  i64,
     out_pkt: L2ParsedUdpFrame&,
 ) -> bool {
-    guard l3_off >= ETH_HDR_LEN && frame.len >= core::add_sat_i64(l3_off, IPV4_MIN_HDR_LEN) else { return false; }
+    guard l3_off >= ETH_HDR_LEN && frame.len >= IPV4_MIN_HDR_LEN && l3_off <= frame.len - IPV4_MIN_HDR_LEN else {
+        return false;
+    }
     var cur = core::cursor_from(frame[l3_off..]);
     let ver_ihl, ok_vi = core::read_u8(cur);
     let _, ok_tos = core::read_u8(cur);
@@ -225,7 +227,9 @@ fn decode_ipv6_udp_body_at(
     l3_off:  i64,
     out_pkt: L2ParsedUdpFrame&,
 ) -> bool {
-    guard l3_off >= ETH_HDR_LEN && frame.len >= core::add_sat_i64(l3_off, IPV6_HDR_LEN) else { return false; }
+    guard l3_off >= ETH_HDR_LEN && frame.len >= IPV6_HDR_LEN && l3_off <= frame.len - IPV6_HDR_LEN else {
+        return false;
+    }
     var cur = core::cursor_from(frame[l3_off..]);
     let vtf, ok_vtf = core::read_u32(cur);
     let plen, ok_pl = core::read_u16(cur);
@@ -279,7 +283,7 @@ fn decode_eth_header(
         l3_off = ETH_HDR_LEN;
         return true;
     }
-    guard frame.len >= core::add_sat_i64(ETH_HDR_LEN, VLAN_TAG_LEN) else { return false; }
+    guard frame.len >= ETH_HDR_LEN + VLAN_TAG_LEN else { return false; }
     var vcur = core::cursor_from(frame[ETH_HDR_LEN..ETH_HDR_LEN + VLAN_TAG_LEN]);
     let tci, ok_tci = core::read_u16(vcur);
     let et1, ok_et1 = core::read_u16(vcur);
@@ -536,7 +540,8 @@ fn decode_l2_arp_frame(frame: const u8[:]) -> L2ArpPacket, bool {
     guard decode_eth_header(frame, dmac, smac, has_vlan, vid, vpcp, vdei, etype, l3_off) else {
         return L2ArpPacket { .. }, false;
     }
-    guard etype == ETH_TYPE_ARP && frame.len >= core::add_sat_i64(l3_off, ARP_PACKET_LEN) else {
+    guard etype == ETH_TYPE_ARP && l3_off >= 0 && frame.len >= ARP_PACKET_LEN &&
+          l3_off <= frame.len - ARP_PACKET_LEN else {
         return L2ArpPacket { .. }, false;
     }
     var cur = core::cursor_from(frame[l3_off..l3_off + ARP_PACKET_LEN]);
@@ -549,7 +554,9 @@ fn decode_l2_arp_frame(frame: const u8[:]) -> L2ArpPacket, bool {
     let spa, ok_spa = core::read_bytes(cur, 4);
     let tha, ok_tha = core::read_bytes(cur, 6);
     let tpa, ok_tpa = core::read_bytes(cur, 4);
-    guard ok_ht && ok_pt && ok_hl && ok_pl && ok_op && ok_sha && ok_spa && ok_tha && ok_tpa else {
+    guard ok_ht && ok_pt && ok_hl && ok_pl && ok_op &&
+          ok_sha && ok_spa && ok_tha && ok_tpa &&
+          sha.len >= 6 && spa.len >= 4 && tha.len >= 6 && tpa.len >= 4 else {
         return L2ArpPacket { .. }, false;
     }
     guard htype == ARP_HTYPE_ETHERNET && ptype == ETH_TYPE_IPV4 &&
@@ -640,7 +647,8 @@ inline fn decode_icmp_tail(
     is_ipv6: bool,
     pkt:     L2IcmpPacket&,
 ) -> bool {
-    guard l4_off >= ETH_HDR_LEN && core::add_sat_i64(l4_off, ICMP_HDR_LEN) <= ip_end && ip_end <= frame.len else {
+    guard l4_off >= ETH_HDR_LEN && ip_end <= frame.len && ip_end >= ICMP_HDR_LEN &&
+          l4_off <= ip_end - ICMP_HDR_LEN && l4_off <= frame.len - ICMP_HDR_LEN else {
         return false;
     }
     var acc: u64 = 0;
@@ -677,7 +685,9 @@ fn decode_l2_icmp_frame(frame: const u8[:]) -> L2IcmpPacket, bool {
         return L2IcmpPacket { .. }, false;
     }
     if etype == ETH_TYPE_IPV4 {
-        guard frame.len >= core::add_sat_i64(l3_off, IPV4_MIN_HDR_LEN) else { return L2IcmpPacket { .. }, false; }
+        guard l3_off >= 0 && frame.len >= IPV4_MIN_HDR_LEN && l3_off <= frame.len - IPV4_MIN_HDR_LEN else {
+            return L2IcmpPacket { .. }, false;
+        }
         let ihl = ((frame[l3_off] & 0x0F) as i64) * 4;
         let tot = ((frame[l3_off + 2] as i64) << 8) | frame[l3_off + 3];
         let l4_off = core::add_sat_i64(l3_off, ihl);
@@ -685,7 +695,7 @@ fn decode_l2_icmp_frame(frame: const u8[:]) -> L2IcmpPacket, bool {
         guard (frame[l3_off] >> 4) == 4 && ihl >= IPV4_MIN_HDR_LEN && frame[l3_off + 9] == IP_PROTO_ICMP else {
             return L2IcmpPacket { .. }, false;
         }
-        guard l4_off <= ip_end && ip_end <= frame.len &&
+        guard l3_off <= l4_off && l4_off <= ip_end && ip_end <= frame.len &&
               fold_internet_checksum(sum_be16_slice(0, frame[l3_off..l4_off])) == 0 else {
             return L2IcmpPacket { .. }, false;
         }
@@ -695,7 +705,9 @@ fn decode_l2_icmp_frame(frame: const u8[:]) -> L2IcmpPacket, bool {
         return pkt, true;
     }
     if etype == ETH_TYPE_IPV6 {
-        guard frame.len >= core::add_sat_i64(l3_off, IPV6_HDR_LEN) else { return L2IcmpPacket { .. }, false; }
+        guard l3_off >= 0 && frame.len >= IPV6_HDR_LEN && l3_off <= frame.len - IPV6_HDR_LEN else {
+            return L2IcmpPacket { .. }, false;
+        }
         let plen = ((frame[l3_off + 4] as i64) << 8) | frame[l3_off + 5];
         guard (frame[l3_off] >> 4) == 6 && frame[l3_off + 6] == IP_PROTO_ICMPV6 else {
             return L2IcmpPacket { .. }, false;

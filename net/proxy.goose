@@ -107,7 +107,7 @@ inline fn split_no_proxy_host_port(entry: const u8[:]) -> const u8[:], u16, bool
     }
     let first_colon = entry.index_of_byte(':');
     let last_colon = entry.last_index_of_byte(':');
-    if first_colon > 0 && first_colon == last_colon {
+    if first_colon > 0 && first_colon == last_colon && first_colon < entry.len {
         let h = entry[..first_colon];
         let p_str = entry[(first_colon + 1)..];
         let port_val, ok_p = p_str.parse_u32_dec();

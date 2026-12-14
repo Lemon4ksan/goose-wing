@@ -1197,14 +1197,15 @@ fn rle_encode_brotli_lengths(lens: const u8[:], out: BrotliClToken[..704]&) {
     while last_nz >= 0 && lens[last_nz] == 0 {
         last_nz -= 1;
     }
-    let end = last_nz + 1;
+    let end = min(last_nz + 1, lens.len);
     var i: i64 = 0;
-    while i < end {
+    while i >= 0 && i < end {
         let cur = lens[i];
-        var run: i64 = 1;
-        while i + run < end && lens[i + run] == cur {
-            run += 1;
+        var j = i + 1;
+        while j >= 0 && j < end && lens[j] == cur {
+            j += 1;
         }
+        let run = j - i;
         if cur == 0 {
             append_cl_zero_run(run, out);
         } else {
@@ -1212,6 +1213,31 @@ fn rle_encode_brotli_lengths(lens: const u8[:], out: BrotliClToken[..704]&) {
         }
         i += run;
     }
+}
+
+inline fn set_simple_sym(lens: u8[:], codes: u16[:], sym: i32, l: u8, c: u16) {
+    let s = sym as i64;
+    guard s >= 0 && s < lens.len && s < codes.len else { return; }
+    lens[s] = l;
+    codes[s] = c;
+}
+
+inline fn sort_brotli_simple_3(counts: const i32[:], syms: i32[4]&) -> bool {
+    let s0 = syms[0] as i64;
+    let s1 = syms[1] as i64;
+    let s2 = syms[2] as i64;
+    guard s0 >= 0 && s0 < counts.len && s1 >= 0 && s1 < counts.len && s2 >= 0 && s2 < counts.len else {
+        return false;
+    }
+    if counts[s1] > counts[s0] && counts[s1] >= counts[s2] {
+        syms[0] = s1 as i32;
+        syms[1] = s0 as i32;
+    } else if counts[s2] > counts[s0] && counts[s2] > counts[s1] {
+        syms[0] = s2 as i32;
+        syms[2] = s1 as i32;
+        syms[1] = s0 as i32;
+    }
+    return true;
 }
 
 fn emit_brotli_simple_prefix<B>(
@@ -1224,7 +1250,8 @@ fn emit_brotli_simple_prefix<B>(
 ) {
     var syms: i32[4] = [0; 4];
     var nsym: i64    = 0;
-    for i in counts.len {
+    let n = min(counts.len, min(lens.len, codes.len));
+    for i in n {
         lens[i] = 0;
         codes[i] = 0;
         if counts[i] > 0 && nsym < 4 {
@@ -1232,20 +1259,14 @@ fn emit_brotli_simple_prefix<B>(
             nsym += 1;
         }
     }
+    guard nsym >= 0 && nsym <= 4 else { return; }
     if nsym == 0 {
         brotli_write_bits(w, 4, 1, out); // hskip=1, nsym-1=0
         brotli_write_bits(w, alphabet_bits, 0, out);
         return;
     }
-    if nsym == 3 && counts[syms[1]] > counts[syms[0]] && counts[syms[1]] >= counts[syms[2]] {
-        let tmp = syms[0];
-        syms[0] = syms[1];
-        syms[1] = tmp;
-    } else if nsym == 3 && counts[syms[2]] > counts[syms[0]] && counts[syms[2]] > counts[syms[1]] {
-        let tmp = syms[0];
-        syms[0] = syms[2];
-        syms[2] = syms[1];
-        syms[1] = tmp;
+    if nsym == 3 {
+        guard sort_brotli_simple_3(counts, syms) else { return; }
     }
     brotli_write_bits(w, 2, 1, out);
     brotli_write_bits(w, 2, (nsym - 1) as u64, out);
@@ -1254,23 +1275,22 @@ fn emit_brotli_simple_prefix<B>(
     }
     if nsym == 1 { return; }
     if nsym == 2 {
-        lens[syms[0]] = 1; codes[syms[0]] = 0;
-        lens[syms[1]] = 1; codes[syms[1]] = 1;
+        set_simple_sym(lens, codes, syms[0], 1, 0);
+        set_simple_sym(lens, codes, syms[1], 1, 1);
         return;
     }
     if nsym == 3 {
         let lo = min(syms[1], syms[2]);
         let hi = max(syms[1], syms[2]);
-        lens[syms[0]] = 1; codes[syms[0]] = 0;
-        lens[lo] = 2; codes[lo] = 1;
-        lens[hi] = 2; codes[hi] = 3;
+        set_simple_sym(lens, codes, syms[0], 1, 0);
+        set_simple_sym(lens, codes, lo, 2, 1);
+        set_simple_sym(lens, codes, hi, 2, 3);
         return;
     }
     brotli_write_bits(w, 1, 0, out); // tree_select = 0: [2, 2, 2, 2]
     let c4: u16[4] = [0, 2, 1, 3];
     for i in 4 {
-        lens[syms[i]] = 2;
-        codes[syms[i]] = c4[i];
+        set_simple_sym(lens, codes, syms[i], 2, c4[i]);
     }
 }
 
@@ -1284,7 +1304,10 @@ fn emit_brotli_complex_prefix<B>(
 
     var cl_counts: i32[18] = [0; 18];
     for &tk in tokens {
-        cl_counts[tk.sym as i64] += 1;
+        let s = tk.sym as i64;
+        if s >= 0 && s < 18 {
+            cl_counts[s] += 1;
+        }
     }
     var cl_lens:  u8[18]  = [0; 18];
     var cl_codes: u16[18] = [0; 18];
@@ -1294,6 +1317,7 @@ fn emit_brotli_complex_prefix<B>(
     var space: i32 = 32;
     for idx in 18 {
         let ord = BROTLI_CODE_LENGTH_ORDER[idx] as i64;
+        guard ord >= 0 && ord < 18 else { return; }
         let v = cl_lens[ord] as i64;
         guard v >= 0 && v < 6 else { return; }
         brotli_write_bits(w, CL_VLC_LEN[v] as u32, CL_VLC_BITS[v] as u64, out);
@@ -1304,7 +1328,7 @@ fn emit_brotli_complex_prefix<B>(
     }
     for &tk in tokens {
         let s = tk.sym as i64;
-        if num_cl > 1 {
+        if num_cl > 1 && s >= 0 && s < 18 {
             brotli_write_bits(w, cl_lens[s] as u32, cl_codes[s] as u64, out);
         }
         if tk.eb > 0 {
@@ -1376,6 +1400,7 @@ struct BrotliDictIndex {
 var G_BROTLI_DICT_IDX: BrotliDictIndex = BrotliDictIndex {};
 
 inline fn lower4_le(buf: const u8[:], pos: i64) -> u32 {
+    guard pos >= 0 && pos <= buf.len - 4 else { return 0; }
     let b0 = to_lower_ascii_byte(buf[pos]) as u32;
     let b1 = to_lower_ascii_byte(buf[pos + 1]) as u32;
     let b2 = to_lower_ascii_byte(buf[pos + 2]) as u32;
@@ -1426,7 +1451,9 @@ fn match_dict_suffix_list(
     var best_tid: u32 = 0;
     var best_len: i64 = 0;
     for tid in tids {
-        let tr = BROTLI_TRANSFORMS[tid as i64];
+        let tidx = tid as i64;
+        guard tidx >= 0 && tidx < BROTLI_TRANSFORMS.len else { continue; }
+        let tr = BROTLI_TRANSFORMS[tidx];
         let sfx = tr.suffix;
         let total = base_len + sfx.len;
         if after + sfx.len <= limit && total > best_len && starts_with(src[after..limit], sfx) {
@@ -1447,7 +1474,7 @@ fn eval_dict_candidate_at(
     let wl = word.len;
     let wpos = pos + lead;
     let wend = wpos + wl;
-    guard wpos >= 0 && wend <= limit else { return 0, 0; }
+    guard wl >= 1 && wpos >= 0 && wpos <= wend && wend <= limit && limit <= src.len else { return 0, 0; }
     let seg = src[wpos..wend];
     if lead == 1 {
         guard equal_short(seg, word) else { return 0, 0; }
@@ -1456,6 +1483,7 @@ fn eval_dict_candidate_at(
     if equal_short(seg, word) {
         return match_dict_suffix_list(src, wend, limit, wl, SUFFIX_DICT_TRANSFORMS[..]);
     }
+    guard word.len >= 1 && seg.len >= 1 else { return 0, 0; }
     let b0 = word[0];
     if b0 >= 'a' && b0 <= 'z' && seg[0] == (b0 ^ 32) && equal_short(seg[1..], word[1..]) {
         return match_dict_suffix_list(src, wend, limit, wl, TITLE_DICT_TRANSFORMS[..]);
@@ -1485,7 +1513,7 @@ fn probe_dict_bucket(
         guard wl >= 4 && wl <= 24 else { continue; }
         let off = BROTLI_DICT_DOFFSET[wl] + idx * wl;
         let end_off = off + wl;
-        guard off >= 0 && end_off <= BROTLI_DICTIONARY.len else { continue; }
+        guard off >= 0 && off <= end_off && end_off <= BROTLI_DICTIONARY.len else { continue; }
         let tid, olen = eval_dict_candidate_at(src, pos, limit, BROTLI_DICTIONARY[off..end_off], lead);
         if olen > best_out {
             best_cl = wl as u32;
@@ -1502,7 +1530,7 @@ fn find_brotli_dict_match(src: const u8[:], pos: i64, limit: i64) -> u32, u32, u
     var best_idx: u32 = 0;
     var best_out: i64 = 0;
     probe_dict_bucket(src, pos, limit, 0, best_cl, best_tid, best_idx, best_out);
-    if pos < limit && src[pos] == ' ' {
+    if pos >= 0 && pos < limit && pos < src.len && src[pos] == ' ' {
         probe_dict_bucket(src, pos, limit, 1, best_cl, best_tid, best_idx, best_out);
     }
     return best_cl, best_tid, best_idx, best_out;
@@ -1533,7 +1561,7 @@ fn measure_lz77_match(chunk: const u8[:], cand: i64, pos: i64, limit_end: i64 = 
         }
         mlen += 8;
     }
-    while mlen >= 0 && mlen < limit {
+    while mlen >= 0 && mlen < cs.len && mlen < ps.len {
         if cs[mlen] != ps[mlen] { break; }
         mlen += 1;
     }
@@ -1585,9 +1613,10 @@ fn eval_brotli_step_match(
         return mlen;
     }
     let d_cl, d_tid, d_idx, d_out = find_brotli_dict_match(src, pos, limit);
-    if d_out > mlen && d_out >= 5 {
+    let d_cl_i = d_cl as i64;
+    if d_out > mlen && d_out >= 5 && d_cl_i >= 0 && d_cl_i < BROTLI_DICT_NDBITS.len {
         let max_back = min(pos, 65520) as u32;
-        let nbits = BROTLI_DICT_NDBITS[d_cl as i64] as u32;
+        let nbits = BROTLI_DICT_NDBITS[d_cl_i] as u32;
         let word_id = (d_tid << nbits) | d_idx;
         copy_len = d_cl;
         distance = max_back + 1 + word_id;
@@ -1598,9 +1627,9 @@ fn eval_brotli_step_match(
         distance = (pos - cand) as u32;
         return mlen;
     }
-    if d_out >= 4 {
+    if d_out >= 4 && d_cl_i >= 0 && d_cl_i < BROTLI_DICT_NDBITS.len {
         let max_back = min(pos, 65520) as u32;
-        let nbits = BROTLI_DICT_NDBITS[d_cl as i64] as u32;
+        let nbits = BROTLI_DICT_NDBITS[d_cl_i] as u32;
         copy_len = d_cl;
         distance = max_back + 1 + ((d_tid << nbits) | d_idx);
         return d_out;
@@ -1682,15 +1711,20 @@ fn tally_brotli_chunk_freqs(
         let max_back = min(produced, 65520) as u32;
         let is_dict = cmd.distance > max_back;
         let dist_zero = !is_dict && (cmd.distance == ring[0]) && (ins_code < 8) && (copy_code < 16);
-        let cmd_sym = encode_brotli_cmd_code(ins_code, copy_code, dist_zero);
-        cmd_counts[cmd_sym as i64] += 1;
+        let cmd_sym = encode_brotli_cmd_code(ins_code, copy_code, dist_zero) as i64;
+        if cmd_sym >= 0 && cmd_sym < 704 {
+            cmd_counts[cmd_sym] += 1;
+        }
         for b in chunk[s_idx..s_end] {
             lit_counts[b as i64] += 1;
         }
         if s_end >= chunk.len { break; }
         if !dist_zero {
             let dcode, _, _ = encode_brotli_dist_maybe_dict(cmd.distance, is_dict, ring);
-            dist_counts[dcode as i64] += 1;
+            let dc = dcode as i64;
+            if dc >= 0 && dc < 64 {
+                dist_counts[dc] += 1;
+            }
         }
     }
 }
@@ -1733,6 +1767,7 @@ fn emit_brotli_huffman_cmd_step<B>(
     let is_dict = cmd.distance > (min(produced, 65520) as u32);
     let dist_zero = !is_dict && (cmd.distance == dist_ring[0]) && (ins_code < 8) && (copy_code < 16);
     let cmd_sym = encode_brotli_cmd_code(ins_code, copy_code, dist_zero) as i64;
+    guard cmd_sym >= 0 && cmd_sym < 704 else { return false; }
 
     if cmd_lens[cmd_sym] > 0 {
         brotli_write_bits(w, cmd_lens[cmd_sym] as u32, cmd_codes[cmd_sym] as u64, out);
@@ -1904,11 +1939,13 @@ fn brotli_compress_stream<B>(src: const u8[:], level: i32, out: B&) -> bool {
 
     if level <= 0 {
         var offset: i64 = 0;
-        while offset < total {
+        while offset >= 0 && offset < total {
             let chunk_sz = min(total - offset, 65536);
-            emit_brotli_uncompressed_chunk(w, src[offset..offset + chunk_sz], out);
+            let next_off = offset + chunk_sz;
+            guard next_off > offset && next_off <= total else { return false; }
+            emit_brotli_uncompressed_chunk(w, src[offset..next_off], out);
             guard !w.overflow else { return false; }
-            offset += chunk_sz;
+            offset = next_off;
         }
         emit_brotli_final_empty_metablock(w, out);
         return !w.overflow;
@@ -1917,7 +1954,7 @@ fn brotli_compress_stream<B>(src: const u8[:], level: i32, out: B&) -> bool {
     init_brotli_dict_index();
     var htable: i32[16384] = [-1; 16384];
     var offset: i64        = 0;
-    while offset < total {
+    while offset >= 0 && offset < total {
         let target_end = min(total, offset + 65500);
         var actual_end: i64 = 0;
         let _ = scan_brotli_lz77_windowed(src, offset, target_end, htable, cmds, actual_end);

@@ -551,13 +551,17 @@ fn he_launch_next_attempt(
     active_cnt: i64&,
     win_ip:     u8[..64]&,
 ) -> i64 {
-    while next_idx >= 0 && next_idx < ordered.len && next_idx < 16 {
+    let cands = ordered[..];
+    while next_idx >= 0 && next_idx < cands.len && next_idx < 16 {
         let slot = next_idx;
         next_idx += 1;
+        guard slot >= 0 && slot < cands.len && slot < 16 else { break; }
+        let cand .= cands[slot];
+        let ip_slice = cand.ip[..];
         var st: i32 = -1;
-        let fd = tcp_connect_begin(ordered[slot].ip[..], port, st);
+        let fd = tcp_connect_begin(ip_slice, port, st);
         if st == 0 && fd > 0 {
-            let _ = win_ip.try_set(ordered[slot].ip[..]);
+            let _ = win_ip.try_set(ip_slice);
             return fd;
         }
         if st == 1 && fd > 0 && poller_register_fd(poller, fd, core::POLL_WRITE, slot as u64) {
@@ -584,9 +588,12 @@ fn he_poll_round(
     var ready_ev: core::PollReadyEvent[..64] = [];
     let n = poll_events(poller, wait_ms, now_ns, ready_ev);
     guard n > 0 else { return 0; }
+    let cands = ordered[..];
     for &ev in ready_ev {
         let slot = ev.tag as i64;
-        guard slot >= 0 && slot < ordered.len && slot < 16 && fds[slot] > 0 else { continue; }
+        guard slot >= 0 && slot < cands.len && slot < 16 && fds[slot] > 0 else { continue; }
+        let cand .= cands[slot];
+        let ip_slice = cand.ip[..];
         let fd = fds[slot];
         let err_only = (ev.events & (core::POLL_ERROR | core::POLL_HANGUP)) != 0 &&
             (ev.events & core::POLL_WRITE) == 0;
@@ -594,7 +601,7 @@ fn he_poll_round(
             let _ = poller_deregister_fd(poller, fd);
             fds[slot] = -1;
             active_cnt = core::sub_sat_i64(active_cnt, 1);
-            let _ = win_ip.try_set(ordered[slot].ip[..]);
+            let _ = win_ip.try_set(ip_slice);
             return fd;
         }
         let _ = poller_deregister_fd(poller, fd);

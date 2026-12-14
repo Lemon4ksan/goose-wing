@@ -60,7 +60,8 @@ inline fn base64_encode_tail<B>(
             '=',
             '=',
         ];
-        return out.try_append(chunk[..(if padded { 4 } else { 2 })]);
+        if padded { return out.try_append(chunk[..]); }
+        return out.try_append(chunk[..2]);
     }
     if tail.len == 2 {
         let n = ((tail[0] as u32) << 16) | ((tail[1] as u32) << 8);
@@ -70,7 +71,8 @@ inline fn base64_encode_tail<B>(
             base64_encode_common_sextet(n >> 6, ch62, ch63),
             '=',
         ];
-        return out.try_append(chunk[..(if padded { 4 } else { 3 })]);
+        if padded { return out.try_append(chunk[..]); }
+        return out.try_append(chunk[..3]);
     }
     return true;
 }

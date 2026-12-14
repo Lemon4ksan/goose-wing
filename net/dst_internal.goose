@@ -571,6 +571,7 @@ inline fn dst_apply_fin_to_bridge(
     let pidx = link.bridge_pipe_slot as i64;
     guard pidx >= 0 && pidx < net::g_virtual_pipes.len && dst_bridge_pipe_valid(pidx, ev_gen) else { return; }
     let _ = dst_flush_bridge_rx(link, pidx, is_b_to_a);
+    guard pidx >= 0 && pidx < net::g_virtual_pipes.len else { return; }
     if is_unclean {
         let _ = net::virtual_pipe_inject_rst(pidx as u16, is_b_to_a);
     } else if is_b_to_a {

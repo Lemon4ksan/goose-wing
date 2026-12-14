@@ -182,6 +182,7 @@ fn open_request_stream(conn: Connection&) -> u64, bool {
 
     if slot_idx >= 0 && slot_idx < conn.streams.len {
         h3_internal::release_stream_large_bufs(conn.streams[slot_idx]);
+        guard slot_idx < conn.streams.len else { return 0, false; }
         conn.streams[slot_idx] = ent;
     } else {
         guard conn.streams.try_push(ent) else { return 0, false; }
