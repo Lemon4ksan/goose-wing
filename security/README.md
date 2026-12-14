@@ -2,7 +2,8 @@
 
 `security` (`namespace security;`) provides W3C CORS and Cross-Origin Isolation,
 Fetch Metadata CSRF protection, AEAD and HMAC cookie jars, Privacy Pass tokens,
-RFC 9180 HPKE, SSRF filtering, and GCRA rate limiting.
+SSRF filtering, and GCRA rate limiting (RFC 9180 HPKE lives in
+`core/crypto/hpke.goose`).
 
 ```goose
 import wing;
@@ -355,7 +356,7 @@ backward clock-drift clamp so NTP adjustments cannot lock out clients.
 formats `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and
 `Retry-After` headers.
 
-### 7. Gateway GCRA, HPKE, & SSRF Policy (`security/gcra.goose`, `security/hpke.goose`, `security/ssrf.goose`)
+### 7. Gateway GCRA & SSRF Policy (`security/gcra.goose`, `security/ssrf.goose`)
 
 ```goose
 struct GcraConfig {
@@ -391,21 +392,6 @@ struct GatewayRateLimiter {
     total_rejected: u64                      = 0,
 }
 
-enum HpkeRole { Uninitialized, Sender, Recipient }
-
-struct HpkeContext {
-    key:             u8[32]   = [0; 32],
-    base_nonce:      u8[12]   = [0; 12],
-    seq:             u64      = 0,
-    exporter_secret: u8[32]   = [0; 32],
-    aead_id:         u16      = 0,
-    kem_id:          u16      = 0,
-    kdf_id:          u16      = 0,
-    key_len:         u16      = 0,
-    nonce_len:       u16      = 0,
-    role:            HpkeRole = HpkeRole.Uninitialized,
-}
-
 struct SsrfGuardPolicy {
     enabled:            bool      = true,
     https_only:         bool      = false,
@@ -426,16 +412,6 @@ fn penalize_gateway_client(limiter: GatewayRateLimiter&, client_id: const u8[:],
 fn evict_idle_gateway_clients(limiter: GatewayRateLimiter&, max_idle_ns: u64, now_ns: u64) -> i32
 fn reset_gateway_rate_limiter(limiter: GatewayRateLimiter&)
 fn allow_service_key(limiter: GatewayRateLimiter&, key: const u8[:], now_ns: u64) -> bool
-fn zeroize_hpke_context(ctx: HpkeContext&)
-fn hpke_labeled_expand(suite_id: const u8[:], prk: const u8[:], label: const u8[:], info: const u8[:], length: u16, out: u8[:]) -> bool
-fn hpke_setup_base_s(pkR: const u8[32]&, info: const u8[:], kem_id: u16, kdf_id: u16, aead_id: u16, ephemeral_sk: const u8[32]&, out_enc: u8[32]&, out_ctx: HpkeContext&) -> bool
-fn hpke_setup_base_r(enc: const u8[32]&, skR: const u8[32]&, info: const u8[:], kem_id: u16, kdf_id: u16, aead_id: u16, out_ctx: HpkeContext&) -> bool
-fn hpke_seal<B>(ctx: HpkeContext&, aad: const u8[:], pt: const u8[:], out: B&) -> bool
-fn hpke_open<B>(ctx: HpkeContext&, aad: const u8[:], ct_with_tag: const u8[:], out: B&) -> bool
-fn hpke_export(ctx: const HpkeContext&, exporter_context: const u8[:], out: u8[:]) -> bool
-fn hpke_seal_base<B>(pkR: const u8[32]&, info: const u8[:], aad: const u8[:], pt: const u8[:], ephemeral_sk: const u8[32]&, aead_id: u16, out_enc: u8[32]&, out: B&) -> bool
-fn hpke_seal_base_random<B>(pkR: const u8[32]&, info: const u8[:], aad: const u8[:], pt: const u8[:], aead_id: u16, out_enc: u8[32]&, out: B&) -> bool
-fn hpke_open_base<B>(enc: const u8[32]&, skR: const u8[32]&, info: const u8[:], aad: const u8[:], ct_with_tag: const u8[:], aead_id: u16, out: B&) -> bool
 fn new_ssrf_guard_policy() -> SsrfGuardPolicy
 fn is_localhost_name(host: const u8[:]) -> bool
 fn is_private_or_reserved_ip(ip_str: const u8[:]) -> bool
@@ -448,8 +424,7 @@ inline fn is_valid_resolved_ip_literal(ip_str: const u8[:]) -> bool
 ```
 
 `security/gcra.goose` tracks per-client gateway arrival cells across 64 bounded
-LRU entries (`GatewayClientEntry[..64]`). `security/hpke.goose` implements RFC
-9180 HPKE Base mode (`DHKEM(X25519, HKDF-SHA256)`) shared by Oblivious HTTP
-(`http/ohttp.goose`) and TLS 1.3 ECH (`tls/ech.goose`). `security/ssrf.goose`
-classifies loopback, RFC 1918, carrier-grade NAT, link-local, multicast, IPv6
-ULA, and CIDR targets for client sessions and JWKS fetchers.
+LRU entries (`GatewayClientEntry[..64]`). `security/ssrf.goose` classifies
+loopback, RFC 1918, carrier-grade NAT, link-local, multicast, IPv6 ULA, and CIDR
+targets for client sessions and JWKS fetchers (RFC 9180 HPKE lives in
+`core/crypto/hpke.goose`).

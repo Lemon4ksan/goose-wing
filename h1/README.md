@@ -20,7 +20,7 @@ namespace h1 = wing_h1;
 
 struct AppHandler {}
 
-fn handle_route(
+fn example_handle_route(
     _h:  AppHandler&,
     req: const h1::RequestView&,
     ctx: const h1::StageCtx&,
@@ -34,19 +34,17 @@ fn handle_route(
     let _ = h1::set_body_buf(res, 200, "text/plain", if ok { uid } else { "" });
 }
 
-fn main() {
-    var router = h1::Router { .. };
-    let _ = h1::add_route(router, "GET", "/health", 1);
-    let _ = h1::add_route(router, "GET", "/users/:id", 2);
+var router = h1::Router { .. };
+let _ = h1::add_route(router, "GET", "/health", 1);
+let _ = h1::add_route(router, "GET", "/users/:id", 2);
 
-    var lis, ok = h1::tcp_listen("127.0.0.1", 8080, 128);
-    guard ok else { return; }
-    defer h1::close(lis);
+var lis, ok = h1::tcp_listen("127.0.0.1", 8080, 128);
+guard ok else { return; }
+defer h1::close(lis);
 
-    var stage = h1::NoOpStage {};
-    var handler = AppHandler {};
-    let _ = h1::serve_tcp_listener(lis, router, stage, handler, 1024, 5000);
-}
+var stage = h1::NoOpStage {};
+var handler = AppHandler {};
+let _ = h1::serve_tcp_listener(lis, router, stage, handler, 1024, 5000);
 ```
 
 ## Submodules
