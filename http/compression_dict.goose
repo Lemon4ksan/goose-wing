@@ -62,24 +62,29 @@ struct DictionaryCache {
 fn match_urlpattern_segments(path: const u8[:], pattern: const u8[:]) -> bool {
     var pi: i64 = 0;
     var xi: i64 = 0;
-    while pi < pattern.len {
+    while pi >= 0 && pi < pattern.len {
         let ch = pattern[pi];
         if ch == '*' {
             if pi + 1 == pattern.len {
                 return true;
             }
             var next_slash = pi + 1;
-            while next_slash < pattern.len && pattern[next_slash] != '/' {
+            while next_slash >= 0 && next_slash < pattern.len && pattern[next_slash] != '/' {
                 next_slash += 1;
             }
+            guard pi + 1 <= next_slash && next_slash <= pattern.len else { return false; }
             let seg_tail = pattern[pi + 1..next_slash];
             var x_slash = xi;
-            while x_slash < path.len && path[x_slash] != '/' {
+            while x_slash >= 0 && x_slash < path.len && path[x_slash] != '/' {
                 x_slash += 1;
             }
             if seg_tail.len > 0 {
+                guard xi >= 0 && xi <= x_slash && x_slash <= path.len else { return false; }
                 let path_seg = path[xi..x_slash];
-                guard path_seg.len >= seg_tail.len && ends_with(path_seg, seg_tail) else { return false; }
+                guard path_seg.len >= seg_tail.len else { return false; }
+                let tail_off = path_seg.len - seg_tail.len;
+                let tail_ok = tail_off >= 0 && tail_off <= path_seg.len && path_seg[tail_off..] == seg_tail;
+                guard tail_ok else { return false; }
             }
             xi = x_slash;
             pi = next_slash;
@@ -87,12 +92,12 @@ fn match_urlpattern_segments(path: const u8[:], pattern: const u8[:]) -> bool {
         }
         if ch == ':' && (pi == 0 || pattern[pi - 1] == '/') {
             var p_end = pi + 1;
-            while p_end < pattern.len && pattern[p_end] != '/' {
+            while p_end >= 0 && p_end < pattern.len && pattern[p_end] != '/' {
                 p_end += 1;
             }
             guard p_end > pi + 1 else { return false; }
             var x_end = xi;
-            while x_end < path.len && path[x_end] != '/' {
+            while x_end >= 0 && x_end < path.len && path[x_end] != '/' {
                 x_end += 1;
             }
             guard x_end > xi else { return false; }
@@ -103,7 +108,9 @@ fn match_urlpattern_segments(path: const u8[:], pattern: const u8[:]) -> bool {
         if ch == '\\' && pi + 1 < pattern.len {
             pi += 1;
         }
-        guard xi < path.len && path[xi] == pattern[pi] else { return false; }
+        guard pi >= 0 && pi < pattern.len && xi >= 0 && xi < path.len && path[xi] == pattern[pi] else {
+            return false;
+        }
         pi += 1;
         xi += 1;
     }

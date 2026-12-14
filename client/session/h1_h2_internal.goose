@@ -38,42 +38,48 @@ namespace wire = wing_wire;
 
 const MAX_H2_MUX_QUEUE_BYTES: i64 = 16777216;
 
-var g_h2_mux_peer_max_frame: u32[64]  = [rfc::H2_DEFAULT_MAX_FRAME_SIZE; 64];
-var g_h2_mux_win_slot:       i16[>..] = [];
-var g_h2_mux_win_sid:        u32[>..] = [];
-var g_h2_mux_win_delta:      i64[>..] = [];
-var g_h2_mux_frame_slot:     i16[>..] = [];
-var g_h2_mux_frame_sid:      u32[>..] = [];
-var g_h2_mux_frame_off:      i64[>..] = [];
-var g_h2_mux_frame_len:      i64[>..] = [];
-var g_h2_mux_frame_bytes:    u8[>..]  = [];
+struct H2MuxWinEntry {
+    slot:  i16 = -1,
+    sid:   u32 = 0,
+    delta: i64 = 0,
+}
+
+struct H2MuxFrameEntry {
+    slot: i16 = -1,
+    sid:  u32 = 0,
+    off:  i64 = 0,
+    len:  i64 = 0,
+}
+
+var g_h2_mux_peer_max_frame: u32[64]              = [rfc::H2_DEFAULT_MAX_FRAME_SIZE; 64];
+var g_h2_mux_wins:           H2MuxWinEntry[>..]   = [];
+var g_h2_mux_frames:         H2MuxFrameEntry[>..] = [];
+var g_h2_mux_frame_bytes:    u8[>..]              = [];
 
 fn mux_reset_slot(hpack_idx: i32) {
     guard hpack_idx >= 0 && hpack_idx < 64 else { return; }
     g_h2_mux_peer_max_frame[hpack_idx] = rfc::H2_DEFAULT_MAX_FRAME_SIZE;
     let slot16 = hpack_idx as i16;
-    for i in g_h2_mux_win_slot.len {
-        if g_h2_mux_win_slot[i] == slot16 {
-            g_h2_mux_win_slot[i] = -1;
-            g_h2_mux_win_sid[i] = 0;
-            g_h2_mux_win_delta[i] = 0;
+    for &w in g_h2_mux_wins {
+        if w.slot == slot16 {
+            w.slot = -1;
+            w.sid = 0;
+            w.delta = 0;
         }
     }
     var any_frame_left = false;
-    for i in g_h2_mux_frame_slot.len {
-        if g_h2_mux_frame_slot[i] == slot16 {
-            g_h2_mux_frame_slot[i] = -1;
-            g_h2_mux_frame_sid[i] = 0;
-            g_h2_mux_frame_len[i] = 0;
-        } else if g_h2_mux_frame_slot[i] >= 0 {
+    for &f in g_h2_mux_frames {
+        if f.slot == slot16 {
+            f.slot = -1;
+            f.sid = 0;
+            f.len = 0;
+        } else if f.slot >= 0 {
             any_frame_left = true;
         }
     }
     if !any_frame_left {
-        g_h2_mux_frame_slot.clear();
-        g_h2_mux_frame_sid.clear();
-        g_h2_mux_frame_off.clear();
-        g_h2_mux_frame_len.clear();
+        g_h2_mux_wins.clear();
+        g_h2_mux_frames.clear();
         g_h2_mux_frame_bytes.clear();
     }
 }
@@ -81,24 +87,22 @@ fn mux_reset_slot(hpack_idx: i32) {
 fn mux_add_stream_window(hpack_idx: i32, stream_id: u32, delta: i64) {
     guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 && delta > 0 else { return; }
     let slot16 = hpack_idx as i16;
-    for i in g_h2_mux_win_slot.len {
-        if g_h2_mux_win_slot[i] == slot16 && g_h2_mux_win_sid[i] == stream_id {
-            g_h2_mux_win_delta[i] = core::add_sat_i64(g_h2_mux_win_delta[i], delta);
+    for &w in g_h2_mux_wins {
+        if w.slot == slot16 && w.sid == stream_id {
+            w.delta = core::add_sat_i64(w.delta, delta);
             return;
         }
     }
-    g_h2_mux_win_slot.push(slot16);
-    g_h2_mux_win_sid.push(stream_id);
-    g_h2_mux_win_delta.push(delta);
+    g_h2_mux_wins.push(H2MuxWinEntry { slot: slot16, sid: stream_id, delta: delta });
 }
 
 fn mux_take_stream_window(hpack_idx: i32, stream_id: u32) -> i64 {
     guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 else { return 0; }
     let slot16 = hpack_idx as i16;
-    for i in g_h2_mux_win_slot.len {
-        if g_h2_mux_win_slot[i] == slot16 && g_h2_mux_win_sid[i] == stream_id {
-            let d = g_h2_mux_win_delta[i];
-            g_h2_mux_win_delta[i] = 0;
+    for &w in g_h2_mux_wins {
+        if w.slot == slot16 && w.sid == stream_id {
+            let d = w.delta;
+            w.delta = 0;
             return d;
         }
     }
@@ -124,10 +128,12 @@ fn mux_queue_other_stream_frame(
     guard wire::encode_frame_header(wf, fh) else { return false; }
     g_h2_mux_frame_bytes.append(fh[..]);
     g_h2_mux_frame_bytes.append(payload);
-    g_h2_mux_frame_slot.push(hpack_idx as i16);
-    g_h2_mux_frame_sid.push(hdr.stream_id);
-    g_h2_mux_frame_off.push(off);
-    g_h2_mux_frame_len.push(9 + payload.len);
+    g_h2_mux_frames.push(H2MuxFrameEntry {
+        slot: hpack_idx as i16,
+        sid:  hdr.stream_id,
+        off:  off,
+        len:  9 + payload.len,
+    });
     return true;
 }
 
@@ -135,27 +141,25 @@ fn mux_pop_frames_for_stream<B>(hpack_idx: i32, stream_id: u32, dst: B&) -> bool
     guard hpack_idx >= 0 && hpack_idx < 64 && stream_id > 0 else { return true; }
     let slot16 = hpack_idx as i16;
     var any_left = false;
-    for i in g_h2_mux_frame_slot.len {
-        guard g_h2_mux_frame_slot[i] >= 0 else { continue; }
-        if g_h2_mux_frame_slot[i] == slot16 && g_h2_mux_frame_sid[i] == stream_id {
-            let start = g_h2_mux_frame_off[i];
-            let flen = g_h2_mux_frame_len[i];
-            let end = start + flen;
-            if start >= 0 && flen > 0 && end <= g_h2_mux_frame_bytes.len {
+    for &f in g_h2_mux_frames {
+        guard f.slot >= 0 else { continue; }
+        if f.slot == slot16 && f.sid == stream_id {
+            let start = f.off;
+            let flen = f.len;
+            if start >= 0 && flen > 0 && start <= g_h2_mux_frame_bytes.len && flen <= g_h2_mux_frame_bytes.len - start {
+                let end = start + flen;
+                guard end >= start && end <= g_h2_mux_frame_bytes.len else { return false; }
                 guard dst.try_append(g_h2_mux_frame_bytes[start..end]) else { return false; }
             }
-            g_h2_mux_frame_slot[i] = -1;
-            g_h2_mux_frame_sid[i] = 0;
-            g_h2_mux_frame_len[i] = 0;
+            f.slot = -1;
+            f.sid = 0;
+            f.len = 0;
         } else {
             any_left = true;
         }
     }
     if !any_left {
-        g_h2_mux_frame_slot.clear();
-        g_h2_mux_frame_sid.clear();
-        g_h2_mux_frame_off.clear();
-        g_h2_mux_frame_len.clear();
+        g_h2_mux_frames.clear();
         g_h2_mux_frame_bytes.clear();
     }
     return true;
@@ -234,12 +238,13 @@ fn execute_http10_exchange_spill(
     guard wing::parse_response_headers_spill(hdr_buf[..hdr_end_idx], resp, arena) else { return false, false; }
     let leftover_start = hdr_end_idx + 4;
     guard leftover_start >= 0 && leftover_start <= hdr_buf.len else { return false, false; }
+    let leftover = hdr_buf[leftover_start..hdr_buf.len];
 
     var hop_req = http::Request { method: [], .. };
     let _ = hop_req.method.try_set(curr_method);
     http::copy_headers(headers, hop_req.headers);
     let ok_b, _ = wing::pump_response_body_spill(
-        conn, hop_req, resp, hdr_buf[leftover_start..], eff_timeout, max_body_bytes, arena,
+        conn, hop_req, resp, leftover, eff_timeout, max_body_bytes, arena,
     );
     return ok_b, false;
 }
@@ -263,7 +268,9 @@ fn dispatch_pooled_h1_hop(
 
     var released = false;
     defer if !released { session.pool.close_pooled_connection(conn_id); };
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
     record_session_transport_meta(session, session.pool.conns[c_idx]);
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
 
     let eff_timeout = calc_effective_timeout_ms(session.timeout_ms, ctx.timeout_ms);
     let max_body_bytes: u64 = if session.max_response_body_bytes > 0 {
@@ -275,6 +282,7 @@ fn dispatch_pooled_h1_hop(
     var ok_ex = false;
     var keep_alive = false;
     if session.http1_0 {
+        guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
         ok_ex, keep_alive = execute_http10_exchange_spill(
             session.pool.conns[c_idx], curr_method, ctx.headers, ctx.body[..],
             current_url, resp, out_arena, eff_timeout, session.write_timeout_ms, max_body_bytes,
@@ -285,6 +293,7 @@ fn dispatch_pooled_h1_hop(
         http::copy_headers(ctx.headers, hop_req.headers);
         hop_req.body_prechunked = ctx.body_prechunked;
         hop_req.body.append(ctx.body[..]);
+        guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
         ok_ex, keep_alive = wing::execute_h1_exchange_spill(
             session.pool.conns[c_idx], hop_req, current_url, resp, out_arena, eff_timeout, max_body_bytes,
         );
@@ -637,8 +646,9 @@ inline fn apply_h2_server_setting(
         guard val >= rfc::H2_DEFAULT_MAX_FRAME_SIZE && val <= rfc::H2_MAX_FRAME_SIZE_LIMIT else {
             return false;
         }
-        if conn.hpack_slot >= 0 && conn.hpack_slot < 64 {
-            g_h2_mux_peer_max_frame[conn.hpack_slot] = val;
+        let hslot = conn.hpack_slot as i64;
+        if hslot >= 0 && hslot < 64 {
+            g_h2_mux_peer_max_frame[hslot] = val;
         }
         return true;
     }
@@ -1265,16 +1275,22 @@ fn recv_h2_response_loop_with_state(
         guard conn.rx_buf.try_set(rx_accum[..]) else { return false; }
     } else {
         var r_off: i64 = 0;
-        while r_off + 9 <= rx_accum.len {
+        while r_off >= 0 && r_off <= rx_accum.len && rx_accum.len - r_off >= 9 {
             let f_hdr, fh_err = http2::parse_frame_header(rx_accum[r_off..], 16384);
             guard fh_err == rfc::H2_ERR_NO_ERROR else { break; }
-            let ftot = 9 + (f_hdr.length as i64);
-            guard r_off + ftot <= rx_accum.len && f_hdr.stream_id > 0 else { break; }
-            guard mux_queue_other_stream_frame(hpack_idx, f_hdr, rx_accum[(r_off + 9)..(r_off + ftot)]) else {
+            let pay_off = r_off + 9;
+            let pay_len = f_hdr.length as i64;
+            let pay_end = pay_off + pay_len;
+            guard pay_end >= pay_off && pay_end <= rx_accum.len && f_hdr.stream_id > 0 else {
+                break;
+            }
+            let frame_pay = rx_accum[pay_off..pay_end];
+            guard mux_queue_other_stream_frame(hpack_idx, f_hdr, frame_pay) else {
                 return false;
             }
-            r_off += ftot;
+            r_off = pay_end;
         }
+        guard r_off >= 0 && r_off <= rx_accum.len else { return false; }
         guard conn.rx_buf.try_set(rx_accum[r_off..]) else { return false; }
     }
     if state.saw_goaway || state.retire_conn {
@@ -1366,9 +1382,10 @@ fn send_h2_chunked_request_body(
     } else {
         body_dl
     };
+    guard hpack_idx >= 0 && hpack_idx < 64 else { return false; }
     var data_frame: u8[..65536] = [];
     var sent_off:   i64         = 0;
-    while sent_off < body.len {
+    while sent_off >= 0 && sent_off < body.len {
         if conn.h2_peer_conn_send_window <= 0 || stream_win <= 0 {
             guard pump_h2_flow_control_wait(
                 conn, hpack_idx, rx_accum, stream_id, is_head, eff_timeout,
@@ -1381,10 +1398,13 @@ fn send_h2_chunked_request_body(
         let avail_win = min(conn.h2_peer_conn_send_window, stream_win);
         let max_frame_capped = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 65520);
         let chunk_len = min(body.len - sent_off, min(avail_win, max_frame_capped));
-        guard chunk_len > 0 && sent_off + chunk_len <= body.len else { return false; }
-        let end_s = end_stream_at_eof && (sent_off + chunk_len) >= body.len;
+        guard chunk_len > 0 && chunk_len <= body.len - sent_off else { return false; }
+        let sent_end = sent_off + chunk_len;
+        guard sent_end >= sent_off && sent_end <= body.len else { return false; }
+        let end_s = end_stream_at_eof && sent_end >= body.len;
         data_frame.clear();
-        guard wire::encode_data_frame(stream_id, body[sent_off..(sent_off + chunk_len)], end_s, data_frame) else {
+        let data_chunk = body[sent_off..sent_end];
+        guard wire::encode_data_frame(stream_id, data_chunk, end_s, data_frame) else {
             return false;
         }
         guard send_all_deadline(conn.transport, data_frame[..], wr_dl) else { return false; }

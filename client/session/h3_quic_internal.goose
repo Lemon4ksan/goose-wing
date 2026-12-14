@@ -820,8 +820,10 @@ fn h3_ep_alloc_slot() -> i64 {
         }
     }
     var oldest_idx: i64 = 0;
-    for i in 1..H3_QUIC_POOL_CAP {
-        if g_h3_ep_pool[i].last_used_ns < g_h3_ep_pool[oldest_idx].last_used_ns {
+    var oldest_ns = g_h3_ep_pool[0].last_used_ns;
+    for i in H3_QUIC_POOL_CAP {
+        if g_h3_ep_pool[i].last_used_ns < oldest_ns {
+            oldest_ns = g_h3_ep_pool[i].last_used_ns;
             oldest_idx = i;
         }
     }
@@ -843,7 +845,7 @@ fn h3_ep_recv_dgrams(slot: H3PooledEndpointSlot&, wait_ms: i32, now_ns: u64) -> 
     var accepted:  i32      = 0;
     for _ in 32 {
         let got = net::udp_recvfrom_dual(slot.fd, rx_buf[..], peer_ip[..], peer_len, peer_port);
-        if got <= 0 { break; }
+        if got <= 0 || got > rx_buf.len { break; }
         guard peer_port == slot.peer_port && peer_len > 0 && peer_len <= 128 else { continue; }
         let actual, ok_a = net::canonicalize_udp_peer_ip(peer_ip[..peer_len]);
         guard ok_a && core::ip_addr_equals(actual, slot.expected_addr) else { continue; }
@@ -1097,7 +1099,7 @@ fn h3_ep_stream_write_all(
     var off: i64 = 0;
     loop {
         let is_last = fin;
-        let rem_slice = if off < payload.len { payload[off..] } else { "" };
+        let rem_slice = if off >= 0 && off < payload.len { payload[off..] } else { "" };
         let written, ok_w = quic::quic_endpoint_stream_write(
             slot.qep, slot.conn_id, stream_id, rem_slice, is_last,
         );
@@ -1123,12 +1125,15 @@ fn h3_ep_send_body_and_trailers(
 ) -> bool {
     var off:       i64     = 0;
     var data_wire: u8[>..] = [];
-    while off < eff_body.len {
+    while off >= 0 && off < eff_body.len {
         let take = min(eff_body.len - off, 16384);
-        let send_fin = (off + take) >= eff_body.len && !has_trailers;
+        let end_off = off + take;
+        guard take > 0 && end_off >= off && end_off <= eff_body.len else { return false; }
+        let send_fin = end_off >= eff_body.len && !has_trailers;
         data_wire.clear();
+        let body_chunk = eff_body[off..end_off];
         guard http3::send_request_data(
-            slot.h3_conn, sid, eff_body[off..(off + take)], send_fin, data_wire,
+            slot.h3_conn, sid, body_chunk, send_fin, data_wire,
         ) && h3_ep_stream_write_all(slot, sid, data_wire[..], send_fin, deadline_ns) else {
             return false;
         }

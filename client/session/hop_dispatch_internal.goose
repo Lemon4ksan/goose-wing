@@ -384,8 +384,13 @@ fn poll_tcp_race_events(
     var fds:  i64[..4] = [];
     var tags: u64[..4] = [];
     let n = net::epoll_wait(race_ep, fds, tags, 50);
-    for i in min(n as i64, tags.len) {
-        guard tags[i] == 2 && active_tcp else { continue; }
+    guard n > 0 else { return -1; }
+    let limit = min(n as i64, tags.len);
+    var t_idx: i64 = 0;
+    for &t in tags {
+        if t_idx >= limit { break; }
+        t_idx += 1;
+        guard t == 2 && active_tcp else { continue; }
         if net::tcp_connect_status(tcp_fd) == 0 {
             let _ = net::tcp_set_nonblocking(tcp_fd, false);
             apply_session_tcp_opts(session, tcp_fd, cand_ip.contains_byte(':'));
@@ -427,6 +432,10 @@ fn race_h3_and_tcp_until_winner(
         return false, -1, win_ip;
     }
     defer net::epoll_close(race_ep);
+    guard h3_slot >= 0 && h3_slot < H3_QUIC_POOL_CAP else {
+        if tcp_fd > 0 { net::fd_close(tcp_fd); }
+        return false, -1, win_ip;
+    }
     let _ = net::epoll_add(race_ep, g_h3_ep_pool[h3_slot].fd, net::EPOLL_READ, 1);
     if tcp_st == 1 && tcp_fd > 0 {
         let _ = net::epoll_add(race_ep, tcp_fd, net::EPOLL_WRITE, 2);

@@ -178,8 +178,9 @@ fn execute_file_upload(
         let limit = min(mf.size, 16777216);
         while off < limit {
             let want = min(limit - off, 32768) as i64;
+            guard want > 0 && want <= buf.len else { break; }
             let got, ok_r = core::mmap_file_read(mf, off, buf[..want]);
-            guard ok_r && got > 0 else { break; }
+            guard ok_r && got > 0 && got <= want else { break; }
             mreq.body.append(buf[..got]);
             off += got as! u64;
         }
@@ -262,7 +263,7 @@ fn download_stream<F: fn(const StreamProgress&)>(
         } else {
             0.0
         };
-        if st == ResponseStreamReadStatus.Data && n > 0 {
+        if st == ResponseStreamReadStatus.Data && n > 0 && n <= scratch.len {
             out_body.append(scratch[..n]);
             let p = StreamProgress {
                 bytes_processed: stream.bytes_read,

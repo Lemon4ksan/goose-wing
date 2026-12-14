@@ -700,10 +700,11 @@ fn decode_webtransport_capsule(
     guard clen <= MAX_WEBTRANSPORT_CAPSULE_LEN else { return WebTransportCapsuleStatus.Invalid; }
 
     let clen_i = clen as i64;
-    guard cur >= 0 && cur <= wire.len && clen_i <= wire.len - cur else {
+    let body_end = cur + clen_i;
+    guard cur >= 0 && clen_i >= 0 && body_end >= cur && body_end <= wire.len else {
         return WebTransportCapsuleStatus.NeedMoreBytes;
     }
-    let body = wire[cur..cur + clen_i];
+    let body = wire[cur..body_end];
     out.capsule_type = ctype;
     out.payload = body;
     let st = decode_known_webtransport_capsule(ctype, body, out);
@@ -711,7 +712,7 @@ fn decode_webtransport_capsule(
         out = WebTransportCapsule { .. };
         return st;
     }
-    idx = cur + clen_i;
+    idx = body_end;
     return WebTransportCapsuleStatus.Ok;
 }
 

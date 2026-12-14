@@ -578,8 +578,9 @@ inline fn jw_comma(w: JsonWriter&) {
 }
 
 inline fn jw_push_depth(w: JsonWriter&) {
-    if w.depth >= 0 && w.depth < JSON_WRITER_MAX_DEPTH {
-        w.need_comma[w.depth] = false;
+    let d = w.depth;
+    if d >= 0 && d < w.need_comma.len {
+        w.need_comma[d] = false;
     }
     w.depth = core::add_sat_i64(w.depth, 1);
 }

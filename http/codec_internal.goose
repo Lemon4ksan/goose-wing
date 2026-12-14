@@ -124,7 +124,7 @@ fn bhttp_encode_known_field_section<B>(
             return false;
         }
         if is_trailers {
-            guard name[0] != ':' && !rfc::is_disallowed_trailer_field(name) else { return false; }
+            guard name.len > 0 && name[0] != ':' && !rfc::is_disallowed_trailer_field(name) else { return false; }
         }
         guard bhttp_put_len_bytes(out, name) && bhttp_put_len_bytes(out, val) else { return false; }
     }
@@ -150,7 +150,7 @@ fn bhttp_encode_indet_field_section<B>(
             return false;
         }
         if is_trailers {
-            guard name[0] != ':' && !rfc::is_disallowed_trailer_field(name) else { return false; }
+            guard name.len > 0 && name[0] != ':' && !rfc::is_disallowed_trailer_field(name) else { return false; }
         }
         guard bhttp_put_len_bytes(out, name) && bhttp_put_len_bytes(out, val) else { return false; }
     }
@@ -239,7 +239,9 @@ fn bhttp_decode_field_line(
     guard val_start >= 0 && val_start <= val_end && val_end <= sec.len else { return false; }
     let val = sec[val_start..val_end];
 
-    guard http::is_valid_header_name_h2(name) && http::is_valid_header_value(val) else { return false; }
+    guard name.len > 0 && http::is_valid_header_name_h2(name) && http::is_valid_header_value(val) else {
+        return false;
+    }
     guard name.len >= 1 else { return false; }
     if name[0] == ':' {
         // Pseudo-fields must precede regular fields; reserved names are invalid (Section 3.6).
@@ -290,8 +292,10 @@ fn bhttp_decode_trailer_into(
     guard val_start >= 0 && val_start <= val_end && val_end <= sec.len else { return false; }
     let val = sec[val_start..val_end];
 
-    guard name[0] != ':' && !rfc::is_disallowed_trailer_field(name) else { return false; }
-    guard http::is_valid_header_name_h2(name) && http::is_valid_header_value(val) else { return false; }
+    guard name.len > 0 && name[0] != ':' && !rfc::is_disallowed_trailer_field(name) else { return false; }
+    guard name.len > 0 && http::is_valid_header_name_h2(name) && http::is_valid_header_value(val) else {
+        return false;
+    }
     guard trailers.append_header(name, val) else { return false; }
     idx = val_end;
     return true;
@@ -352,9 +356,11 @@ fn bhttp_decode_indet_field_pair(
     guard val_start >= 0 && val_start <= val_end && val_end <= raw.len else { return false; }
     let val = raw[val_start..val_end];
 
-    guard http::is_valid_header_name_h2(name) && http::is_valid_header_value(val) else { return false; }
+    guard name.len > 0 && http::is_valid_header_name_h2(name) && http::is_valid_header_value(val) else {
+        return false;
+    }
     if is_trailers {
-        guard name[0] != ':' && !rfc::is_disallowed_trailer_field(name) else { return false; }
+        guard name.len > 0 && name[0] != ':' && !rfc::is_disallowed_trailer_field(name) else { return false; }
     } else if name[0] == ':' {
         guard !seen_regular && !rfc::bhttp_is_reserved_pseudo(name) else { return false; }
     } else {

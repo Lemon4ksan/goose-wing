@@ -2316,7 +2316,7 @@ inline fn emit_single_tx_chunk(slot: H2EdgeSlot&, s_idx: i32, stream_id: u32, al
     let ch .= g_h2_edge_tx_chunks[head];
     let off = slot.stream_tx_off[s_idx];
     let next_off = off + allowed;
-    guard off >= 0 && next_off <= ch.buf.len else { return 0; }
+    guard off >= 0 && allowed >= 0 && next_off >= off && next_off <= ch.buf.len else { return 0; }
     let is_last = next_off == ch.buf.len && ch.next_idx < 0;
     let flags: u8 = if is_last && slot.stream_tx_end[s_idx] { rfc::H2_FLAG_END_STREAM } else { 0 };
     guard append_edge_frame(slot.wire_out, rfc::H2_FRAME_DATA, flags, stream_id, ch.buf[off..next_off]) else {
@@ -2340,10 +2340,11 @@ fn emit_spanned_tx_chunks(slot: H2EdgeSlot&, s_idx: i32, stream_id: u32, allowed
         let cur .= g_h2_edge_tx_chunks[c_idx];
         let cur_off = slot.stream_tx_off[s_idx];
         let take = min(left, core::sub_sat_i64(cur.buf.len, cur_off));
-        guard cur_off >= 0 && cur_off + take <= cur.buf.len else { break; }
-        g_h2_edge_tx_scratch.append(cur.buf[cur_off..(cur_off + take)]);
+        let end_off = cur_off + take;
+        guard cur_off >= 0 && take > 0 && end_off >= cur_off && end_off <= cur.buf.len else { break; }
+        g_h2_edge_tx_scratch.append(cur.buf[cur_off..end_off]);
         left -= take;
-        finalize_tx_chunk_advance(slot, s_idx, cur_off + take, cur.buf.len);
+        finalize_tx_chunk_advance(slot, s_idx, end_off, cur.buf.len);
     }
     let queue_empty = slot.stream_tx_head[s_idx] < 0;
     let flags: u8 = if queue_empty && slot.stream_tx_end[s_idx] { rfc::H2_FLAG_END_STREAM } else { 0 };
@@ -2444,12 +2445,14 @@ fn queue_stream_tx_chunks(
         return 0, true;
     }
     var off: i64 = 0;
-    while off < data.len {
+    while off >= 0 && off < data.len {
         let take = min(data.len - off, H2_EDGE_EV_DATA_CAP);
-        let c_idx = alloc_edge_tx_chunk(data[off..(off + take)]);
+        let end_off = off + take;
+        guard take > 0 && end_off >= off && end_off <= data.len else { break; }
+        let c_idx = alloc_edge_tx_chunk(data[off..end_off]);
         guard c_idx >= 0 else { break; }
         core::fifo_push(g_h2_edge_tx_chunks, slot.stream_tx_head[s_idx], slot.stream_tx_tail[s_idx], c_idx);
-        off += take;
+        off = end_off;
     }
     guard off > 0 else { return 0, true; }
     if end_stream && off == data.len {

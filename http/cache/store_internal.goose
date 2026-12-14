@@ -643,6 +643,7 @@ fn invalidate_scalable_matching_url(cache: http::ScalableCache&, target_url: con
     var count: i64 = 0;
     let target_hash = hash_fnv1a(target_url);
     for i in cache.entries.len {
+        guard i >= 0 && i < cache.entries.len else { break; }
         let entry .= cache.entries[i];
         if entry.is_valid {
             let exact = entry.url_hash == target_hash && entry.url[..] == target_url;

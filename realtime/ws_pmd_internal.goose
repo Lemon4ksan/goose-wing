@@ -166,15 +166,16 @@ fn compress_outbound_ws_wire_pmd<OutBuf>(
     guard total > 0 else { return; }
     pmd.tx_rebuilt_buf.clear();
     var off: i64 = 0;
-    while off < total {
+    while off >= 0 && off < total && total <= out_wire.len {
         let hdr, ok_h = realtime::parse_ws_frame_header(out_wire[off..]);
         guard ok_h && hdr.payload_len <= 0x7FFFFFFF else { break; }
         let frame_len = (hdr.header_len as i64) + (hdr.payload_len as i64);
-        guard frame_len > 0 && frame_len <= total - off else { break; }
-        append_pmd_or_raw_frame(ws, out_wire[off..off + frame_len], hdr, pmd);
-        off += frame_len;
+        let frame_end = off + frame_len;
+        guard frame_len > 0 && frame_end >= off && frame_end <= total && frame_end <= out_wire.len else { break; }
+        append_pmd_or_raw_frame(ws, out_wire[off..frame_end], hdr, pmd);
+        off = frame_end;
     }
-    if off < total {
+    if off >= 0 && off < total && total <= out_wire.len {
         pmd.tx_rebuilt_buf.append(out_wire[off..]);
     }
     guard pmd.tx_rebuilt_buf.len > 0 && pmd.tx_rebuilt_buf.len <= ws_buf_cap(out_wire) else {

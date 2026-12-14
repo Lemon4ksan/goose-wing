@@ -146,7 +146,8 @@ fn is_valid_authority_target(target: const u8[:]) -> bool {
     guard target.len >= 3 && core::is_valid_http_host_header(target) else { return false; }
     if target[0] == '[' {
         let close_idx = core::index_of_byte(target, ']');
-        return close_idx > 1 && close_idx + 2 < target.len && target[close_idx + 1] == ':';
+        let colon_idx = close_idx + 1;
+        return close_idx > 1 && colon_idx >= 0 && colon_idx + 1 < target.len && target[colon_idx] == ':';
     }
     let col = core::index_of_byte(target, ':');
     return col > 0 && col + 1 < target.len;
@@ -746,6 +747,7 @@ fn parse_next_chunk_span(src: const u8[:], cursor: i64&) -> i64, i64, ParseStatu
     guard line_st == ParseStatus.Complete else { return 0, 0, line_st; }
     let chunk_sz, sz_st = parse_chunk_size_and_ext(line);
     guard sz_st == ParseStatus.Complete else { return 0, 0, sz_st; }
+    guard hdr_end >= 0 && hdr_end <= rem.len else { return 0, 0, ParseStatus.BadRequest; }
     let after_hdr = rem[hdr_end..];
     let data_start = core::add_sat_i64(pos, hdr_end);
     if chunk_sz == 0 {
@@ -833,7 +835,8 @@ fn extract_target_path_query(
             return;
         }
         path_out = "/";
-        query_out = if qm >= 0 && qm + 1 <= rest.len { rest[qm + 1..] } else { "" };
+        let q_off = qm + 1;
+        query_out = if qm >= 0 && q_off >= 0 && q_off <= rest.len { rest[q_off..] } else { "" };
         return;
     }
     let p, q, _ = core::split_once_byte(target, '?');

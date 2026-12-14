@@ -505,23 +505,25 @@ fn flush_subscriber_backpressure_slot(
     guard slot_idx >= 0 && slot_idx < tree.backpressure_slots.len else {
         return 0, true;
     }
+    let bp .= tree.backpressure_slots[slot_idx];
     var off: i64 = 0;
-    let total = tree.backpressure_slots[slot_idx].pending.len;
-    while off < total {
-        let n = tr.send(tree.backpressure_slots[slot_idx].pending[off..]);
+    let total = bp.pending.len;
+    while off >= 0 && off < total && total <= bp.pending.len {
+        let n = tr.send(bp.pending[off..]);
         if n > 0 {
             off += min(n as i64, total - off);
         } else {
             break;
         }
     }
-    if off > 0 {
-        tree.backpressure_slots[slot_idx].pending.compact_wire_buffer(off);
+    if off > 0 && off <= bp.pending.len {
+        bp.pending.compact_wire_buffer(off);
         let _, _, cur_buf, _, found = find_subscriber_endpoint_info(tree, sock_fd);
         if found {
             sync_subscriber_buffered(tree, sock_fd, core::sub_sat_u64(cur_buf, off as u64));
         }
     }
+    guard slot_idx >= 0 && slot_idx < tree.backpressure_slots.len else { return off, false; }
     let drained_all = tree.backpressure_slots[slot_idx].pending.len == 0;
     if drained_all {
         tree.backpressure_slots[slot_idx].in_use = false;
@@ -576,7 +578,7 @@ fn deliver_subscriber_wire(
         return false;
     }
     var off: i64 = 0;
-    while off < wire.len {
+    while off >= 0 && off < wire.len {
         let n = eff_tr.send(wire[off..]);
         if n > 0 {
             off += min(n as i64, wire.len - off);
@@ -599,16 +601,15 @@ fn send_palette_message(
     guard msg_idx >= 0 && msg_idx < tree.palette_len && msg_idx < tree.palette.len else {
         return false;
     }
-    let has_c = tree.palette[msg_idx].has_compressed;
+    let pe .= tree.palette[msg_idx];
+    let has_c = pe.has_compressed;
     if use_comp && has_c {
-        let c_len = tree.palette[msg_idx].compressed_wire.len;
         var buf: u8[..4096] = [];
-        guard buf.try_set(tree.palette[msg_idx].compressed_wire[..c_len]) else { return false; }
+        guard buf.try_set(pe.compressed_wire[..]) else { return false; }
         return deliver_subscriber_wire(tree, fd, buf[..]);
     }
-    let w_len = tree.palette[msg_idx].wire.len;
     var buf: u8[..4096] = [];
-    guard buf.try_set(tree.palette[msg_idx].wire[..w_len]) else { return false; }
+    guard buf.try_set(pe.wire[..]) else { return false; }
     return deliver_subscriber_wire(tree, fd, buf[..]);
 }
 

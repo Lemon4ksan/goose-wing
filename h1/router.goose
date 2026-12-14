@@ -48,12 +48,13 @@ fn param_by_name(params: const RouteParams&, name: const u8[:], path: const u8[:
 }
 
 inline fn push_route_param(params: RouteParams&, name: const u8[:], val_start: i64, val_end: i64) -> bool {
-    guard params.len >= 0 && params.len < MAX_H1_ROUTE_PARAMS else { return false; }
-    guard val_start >= 0 && val_end >= val_start && val_end <= 65535 else { return false; }
     let idx = params.len;
-    guard buf_set(params.spans[idx].name, name) else { return false; }
-    params.spans[idx].val_start = val_start as u16;
-    params.spans[idx].val_end = val_end as u16;
+    guard idx >= 0 && idx < MAX_H1_ROUTE_PARAMS && idx < params.spans.len else { return false; }
+    guard val_start >= 0 && val_end >= val_start && val_end <= 65535 else { return false; }
+    let sp .= params.spans[idx];
+    guard buf_set(sp.name, name) else { return false; }
+    sp.val_start = val_start as u16;
+    sp.val_end = val_end as u16;
     params.len = core::add_sat_i64(idx, 1);
     return true;
 }
@@ -143,18 +144,20 @@ inline fn pop_last_path_segment<B>(out: B&) {
 // Classifies a route pattern segment: returns `(param_name, is_param, is_wildcard)`.
 fn inspect_pattern_segment(seg: const u8[:]) -> const u8[:], bool, bool {
     guard seg.len >= 2 else { return "", false, false; }
-    let last = core::sub_sat_i64(seg.len, 1);
     if seg[0] == ':' {
         return seg[1..], true, false;
     }
     if seg[0] == '*' {
         return seg[1..], false, true;
     }
-    if seg[0] == '{' && seg[last] == '}' && seg.len >= 3 {
-        if seg[1] == '*' && seg.len >= 4 {
-            return seg[2..last], false, true;
+    if seg.len >= 3 {
+        let last = seg.len - 1;
+        if seg[0] == '{' && seg[last] == '}' {
+            if seg.len >= 4 && seg[1] == '*' {
+                return seg[2..last], false, true;
+            }
+            return seg[1..last], true, false;
         }
-        return seg[1..last], true, false;
     }
     return "", false, false;
 }
@@ -205,13 +208,14 @@ fn add_route(
 //   s = "/users/42", pos = 0
 //   returns: 1, 6 (segment "users"), pos = 6
 fn next_path_segment_bounds(s: const u8[:], pos: i64&) -> i64, i64 {
-    guard pos >= 0 && pos <= s.len else { return s.len, s.len; }
-    if pos < s.len && s[pos] == '/' {
-        pos += 1;
+    var cur = pos;
+    guard cur >= 0 && cur <= s.len else { return s.len, s.len; }
+    if cur < s.len && s[cur] == '/' {
+        cur += 1;
     }
-    let start = pos;
-    for i in start..s.len {
-        if s[i] == '/' {
+    let start = cur;
+    for i in s.len {
+        if i >= start && s[i] == '/' {
             pos = i;
             return start, i;
         }
@@ -221,7 +225,7 @@ fn next_path_segment_bounds(s: const u8[:], pos: i64&) -> i64, i64 {
 }
 
 inline fn match_wildcard_tail(path: const u8[:], r_cur: i64, pname: const u8[:], params: RouteParams&) -> bool {
-    let tail_start = if r_cur < path.len && path[r_cur] == '/' {
+    let tail_start = if r_cur >= 0 && r_cur < path.len && path[r_cur] == '/' {
         core::add_sat_i64(r_cur, 1)
     } else {
         r_cur
@@ -291,22 +295,28 @@ fn match_route<B>(
     params.len = 0;
     guard canonicalize_path(raw_path, out_canon) else { return RouteMatch.NotFound; }
     let canon = out_canon[..];
-    var best_idx:  i64      = -1;
-    var best_prio: u8       = 0;
-    var best_head: bool     = false;
-    var allow:     u8[..64] = [];
+    var best_idx:        i64      = -1;
+    var best_idx:        i64      = -1;
+    var best_handler_id: i32      = -1;
+    var best_stage_mask: u64      = 0;
+    var best_prio:       u8       = 0;
+    var best_head:       bool     = false;
+    var allow:           u8[..64] = [];
     var tmp = RouteParams { .. };
 
     for i in router.routes.len {
-        if !match_pattern_segments(router.routes[i].pattern[..], canon, tmp) { continue; }
-        let r_meth = router.routes[i].method[..];
+        let rt .= router.routes[i];
+        if !match_pattern_segments(rt.pattern[..], canon, tmp) { continue; }
+        let r_meth = rt.method[..];
         append_allow_method(allow, r_meth);
         let exact_m = r_meth == method;
         let head_fb = !exact_m && method == "HEAD" && r_meth == "GET";
         if !exact_m && !head_fb { continue; }
-        let prio = router.routes[i].priority;
+        let prio = rt.priority;
         if is_better_route_candidate(best_idx, best_prio, best_head, prio, exact_m) {
             best_idx = i;
+            best_handler_id = rt.handler_id;
+            best_stage_mask = rt.stage_mask;
             best_prio = prio;
             best_head = head_fb;
             params = tmp;
@@ -315,8 +325,8 @@ fn match_route<B>(
 
     if best_idx >= 0 {
         return RouteMatch.Found {
-            handler_id: router.routes[best_idx].handler_id,
-            stage_mask: router.routes[best_idx].stage_mask,
+            handler_id: best_handler_id,
+            stage_mask: best_stage_mask,
         };
     }
     if allow.len > 0 {

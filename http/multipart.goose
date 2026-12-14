@@ -428,19 +428,26 @@ fn stream_part_chunk<B>(sw: MultipartStreamWriter&, chunk: const u8[:], out: B&)
         var bridge: u8[..160] = [];
         let _ = bridge.try_append(sw.overlap_tail[..]);
         let take = min(chunk.len, tail_keep);
-        let _ = bridge.try_append(chunk[..take]);
+        if take > 0 && take <= chunk.len {
+            let _ = bridge.try_append(chunk[..take]);
+        }
         guard !core::contains(bridge[..], sw.boundary[..]) else { return false; }
     }
     guard out.try_append(chunk) else { return false; }
     let keep = min(chunk.len, tail_keep);
     if chunk.len >= tail_keep {
-        let _ = sw.overlap_tail.try_set(chunk[chunk.len - keep..]);
+        let tail_off = chunk.len - keep;
+        if tail_off >= 0 && tail_off <= chunk.len {
+            let _ = sw.overlap_tail.try_set(chunk[tail_off..]);
+        }
     } else {
         var combined: u8[..160] = [];
         let _ = combined.try_append(sw.overlap_tail[..]);
         let _ = combined.try_append(chunk);
         let start = if combined.len > tail_keep { combined.len - tail_keep } else { 0 };
-        let _ = sw.overlap_tail.try_set(combined[start..]);
+        if start >= 0 && start <= combined.len {
+            let _ = sw.overlap_tail.try_set(combined[start..]);
+        }
     }
     return true;
 }
@@ -556,7 +563,12 @@ inline fn stream_consume_buf(p: MultipartStreamParser&, n: i64) {
     }
     let rem = p.buf.len - n;
     for i in rem {
-        p.buf[i] = p.buf[i + n];
+        let src_i = i + n;
+        guard src_i >= 0 && src_i < p.buf.len else {
+            p.buf.clear();
+            return;
+        }
+        p.buf[i] = p.buf[src_i];
     }
     p.buf.resize(rem);
 }
@@ -608,6 +620,9 @@ fn step_stream_headers(p: MultipartStreamParser&, out_part: MultipartPart&) -> M
         return MultipartStreamEvent.NeedMore;
     }
     var part_headers = HeaderMap { .. };
+    guard skip >= 0 && skip <= hdr_end && hdr_end <= p.buf.len else {
+        return stream_fail(p, MultipartError.InvalidPartHeaders);
+    }
     let raw_hdrs = p.buf[skip..hdr_end];
     if raw_hdrs.len > 0 {
         guard is_ok(parse_headers(raw_hdrs, part_headers)) else {
@@ -639,16 +654,16 @@ fn step_stream_body(p: MultipartStreamParser&, out_data: u8[>..]&) -> MultipartS
     let delim_pos = http_internal::find_next_boundary_delim(
         p.buf[..], 0, p.part_delim[..], p.shift_table,
     );
-    if delim_pos >= 0 {
+    if delim_pos >= 0 && delim_pos <= p.buf.len {
         var data_end = delim_pos;
-        if data_end > 0 && p.buf[data_end - 1] == '\r' {
+        if data_end > 0 && data_end <= p.buf.len && p.buf[data_end - 1] == '\r' {
             data_end -= 1;
         }
         p.cur_part_bytes = core::add_sat_i64(p.cur_part_bytes, data_end);
         if !p.cur_is_file && p.cur_part_bytes > p.options.max_non_file_field_bytes {
             return stream_fail(p, MultipartError.ExceededMaxMemory);
         }
-        if data_end > 0 {
+        if data_end > 0 && data_end <= p.buf.len {
             out_data.append(p.buf[..data_end]);
         }
         stream_consume_buf(p, delim_pos + p.part_delim.len);
@@ -663,6 +678,7 @@ fn step_stream_body(p: MultipartStreamParser&, out_data: u8[>..]&) -> MultipartS
     let guard_win = p.part_delim.len + 2;
     if p.buf.len > guard_win {
         let flush_len = p.buf.len - guard_win;
+        guard flush_len > 0 && flush_len <= p.buf.len else { return MultipartStreamEvent.NeedMore; }
         p.cur_part_bytes = core::add_sat_i64(p.cur_part_bytes, flush_len);
         if !p.cur_is_file && p.cur_part_bytes > p.options.max_non_file_field_bytes {
             return stream_fail(p, MultipartError.ExceededMaxMemory);

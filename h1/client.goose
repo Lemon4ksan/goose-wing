@@ -349,18 +349,26 @@ fn decode_chunked_in_place<RxBuf>(rx_buf: RxBuf&, body_start: i64, body_end: i64
     var cursor = body_start;
     var write_pos = body_start;
     while cursor < body_end {
+        guard body_end >= 0 && body_end <= rx_buf.len else { return 0, ParseStatus.BadRequest; }
         let d_start, d_end, st = parse_next_chunk_span(rx_buf[..body_end], cursor);
         guard st == ParseStatus.Complete else { return 0, st; }
         if d_start == d_end {
+            guard write_pos >= 0 && write_pos <= rx_buf.len else { return 0, ParseStatus.BadRequest; }
             rx_buf.resize(write_pos);
             return write_pos, ParseStatus.Complete;
         }
         let chunk_len = d_end - d_start;
-        guard d_start >= write_pos && d_end <= body_end && write_pos + chunk_len <= rx_buf.len else {
+        guard chunk_len >= 0 && write_pos >= 0 && d_start >= write_pos && d_end <= body_end &&
+            chunk_len <= rx_buf.len - write_pos && d_start <= rx_buf.len - chunk_len else {
             return 0, ParseStatus.BadRequest;
         }
         for i in chunk_len {
-            rx_buf[write_pos + i] = rx_buf[d_start + i];
+            let dst_i = write_pos + i;
+            let src_i = d_start + i;
+            guard dst_i >= 0 && dst_i < rx_buf.len && src_i >= 0 && src_i < rx_buf.len else {
+                return 0, ParseStatus.BadRequest;
+            }
+            rx_buf[dst_i] = rx_buf[src_i];
         }
         write_pos += chunk_len;
     }
@@ -406,6 +414,9 @@ fn consume_response_from_buf<RxBuf>(
             }
             var res, head_st = parse_response_head_block(rx_buf[..], core::sub_sat_i64(body_start, 4));
             guard head_st == ParseStatus.Complete else { return empty, head_st; }
+            guard body_start >= 0 && body_start <= dec_end && dec_end <= rx_buf.len else {
+                return empty, ParseStatus.BadRequest;
+            }
             res.body = rx_buf[body_start..dec_end];
             return res, ParseStatus.Complete;
         }

@@ -1213,9 +1213,12 @@ fn poll_he_candidate_round(
     var ready_tags: u64[..16] = [];
     let n = net::epoll_wait(epfd, ready_fds, ready_tags, wait_ms);
     guard n > 0 else { return 0; }
-    let limit = min(n as i64, 16);
-    for i in limit {
-        let slot = ready_tags[i] as i64;
+    let limit = min(n as i64, ready_tags.len);
+    var r_idx: i64 = 0;
+    for &t in ready_tags {
+        if r_idx >= limit { break; }
+        r_idx += 1;
+        let slot = t as i64;
         guard slot >= 0 && slot < candidates.len && slot < 16 && fds[slot] > 0 else { continue; }
         let fd = fds[slot];
         let _ = net::epoll_del(epfd, fd);
@@ -1223,8 +1226,13 @@ fn poll_he_candidate_round(
         active_cnt = core::sub_sat_i64(active_cnt, 1);
         if net::tcp_connect_status(fd) == 0 {
             let _ = net::tcp_set_nonblocking(fd, false);
-            apply_session_tcp_opts(session, fd, candidates[slot].ip[..].contains_byte(':'));
-            let _ = out_ip.try_set(candidates[slot].ip[..]);
+            guard slot >= 0 && slot < candidates.len else {
+                net::fd_close(fd);
+                return 0;
+            }
+            let cand .= candidates[slot];
+            apply_session_tcp_opts(session, fd, cand.ip[..].contains_byte(':'));
+            let _ = out_ip.try_set(cand.ip[..]);
             return fd;
         }
         net::fd_close(fd);
@@ -1253,13 +1261,15 @@ fn run_he_race_epoll_loop(
     loop {
         let cur_ns = max(core::sim_now_ns(), 0);
         guard cur_ns < deadline_ns else { return false; }
-        if next_idx < max_cands && (active_cnt == 0 || cur_ns >= next_launch_ns) {
+        if next_idx >= 0 && next_idx < max_cands && next_idx < candidates.len &&
+            (active_cnt == 0 || cur_ns >= next_launch_ns) {
+            let cand .= candidates[next_idx];
             let imm_fd = launch_he_candidate_attempt(
-                session, epfd, candidates[next_idx], next_idx, fds, active_cnt, eff_timeout,
+                session, epfd, cand, next_idx, fds, active_cnt, eff_timeout,
             );
             if imm_fd > 0 {
                 out_res.sock = imm_fd;
-                let _ = out_res.ip.try_set(candidates[next_idx].ip[..]);
+                let _ = out_res.ip.try_set(cand.ip[..]);
                 return true;
             }
             next_idx += 1;
@@ -1288,11 +1298,13 @@ fn race_ssrf_candidates_happy_eyeballs(
 ) -> bool {
     guard candidates.len > 0 else { return false; }
     if candidates.len == 1 {
-        let sock = dial_session_tcp_ip(session, candidates[0].ip[..], candidates[0].port, eff_timeout);
-        guard sock > 0 else { return false; }
-        out_res.sock = sock;
-        let _ = out_res.ip.try_set(candidates[0].ip[..]);
-        return true;
+        for &cand in candidates {
+            let sock = dial_session_tcp_ip(session, cand.ip[..], cand.port, eff_timeout);
+            guard sock > 0 else { return false; }
+            out_res.sock = sock;
+            let _ = out_res.ip.try_set(cand.ip[..]);
+            return true;
+        }
     }
     let epfd = net::epoll_create();
     guard epfd >= 0 else { return false; }

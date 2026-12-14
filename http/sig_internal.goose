@@ -114,7 +114,7 @@ fn apply_sig_comp_param(spec: SigComponentSpec&, p: const http::SfParameter&) ->
 fn parse_sig_component_spec(comp: const u8[:]) -> SigComponentSpec {
     var spec = SigComponentSpec { .. };
     let semi_idx = comp.index_of_byte(';');
-    if semi_idx >= 0 {
+    if semi_idx >= 0 && semi_idx <= comp.len {
         spec.base = comp[..semi_idx];
         spec.params_raw = comp[semi_idx..];
     } else {
@@ -139,7 +139,7 @@ fn parse_sig_component_spec(comp: const u8[:]) -> SigComponentSpec {
     } else {
         guard !spec.has_name else { return spec; }
     }
-    if spec.base[0] == '@' {
+    if spec.base.len > 0 && spec.base[0] == '@' {
         guard !spec.has_sf && !spec.has_bs && !spec.has_tr && !spec.has_key else { return spec; }
     }
     let transform_count = count_component_transforms(spec);

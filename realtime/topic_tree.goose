@@ -309,6 +309,7 @@ fn flush_subscriber(tree: TopicTree&, sock_fd: i64) -> i64 {
 fn flush_backpressure(tree: TopicTree&) -> i64 {
     var total: i64 = 0;
     for i in tree.backpressure_slots.len {
+        guard i >= 0 && i < tree.backpressure_slots.len else { break; }
         if tree.backpressure_slots[i].in_use && tree.backpressure_slots[i].sock_fd > 0 {
             total = core::add_sat_i64(total, flush_subscriber(tree, tree.backpressure_slots[i].sock_fd));
         }
@@ -387,6 +388,7 @@ fn unsubscribe_all(tree: TopicTree&, sock_fd: i64) -> i32 {
     var unsubs: i32 = 0;
 
     for b in tree.buckets.len {
+        guard b >= 0 && b < tree.buckets.len else { break; }
         guard tree.buckets[b].in_use else { continue; }
 
         var prev: i32 = -1;
@@ -420,6 +422,7 @@ fn unsubscribe_all_with_hook<HookFn: fn(const u8[:], i32, i32, i64)>(
     var unsubs: i32 = 0;
 
     for b in tree.buckets.len {
+        guard b >= 0 && b < tree.buckets.len else { break; }
         guard tree.buckets[b].in_use else { continue; }
 
         var prev: i32 = -1;
