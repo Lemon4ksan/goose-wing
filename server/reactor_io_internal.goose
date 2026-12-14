@@ -728,6 +728,10 @@ inline fn calc_tls_hs_chunk_end(hs_state: i16, prev_ct: i64, start_off: i64, tot
     return end_off, take > 0 && end_off <= total_n;
 }
 
+inline fn is_slot_closing_after_tx(slot: i64) -> bool {
+    return slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS && server::g_reactor_accel.slot_close_after_tx[slot];
+}
+
 fn reactor_step_tls_hs_chunk<Stage>(
     server:        server::HttpServer&,
     epfd:          i64,
@@ -747,7 +751,7 @@ fn reactor_step_tls_hs_chunk<Stage>(
     stage:         Stage&,
 ) -> bool {
     guard slot >= 0 && slot < table.fds.len && table.fds[slot] == conn &&
-        slot < table.tls_hs_map.len else {
+        !is_slot_closing_after_tx(slot) && slot < table.tls_hs_map.len else {
         return false;
     }
     let start_off = off;
@@ -756,6 +760,8 @@ fn reactor_step_tls_hs_chunk<Stage>(
     let hs_state = table.tls_hs_map[slot];
     if hs_state == -1 {
         if slot < table.has_tls.len && table.has_tls[slot] {
+            chunk.len = 0;
+            reactor_load_leftover(table, leftover_pool, slot, chunk);
             reactor_unseal_completed_tls_rx(
                 server, epfd, table, leftover_pool, slot, conn, hs_stage[start_off..total_n],
                 slot_pool, now_ns, chunk, cork_wire, total_served, stage,

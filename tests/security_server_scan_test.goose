@@ -1275,6 +1275,80 @@ fn test_alert_490_ws_owned_fd_idle_and_lifetime_timeouts(t: lit::T&) {
     };
 }
 
+fn test_staged_tls_hs_deferred_close_and_leftover_sync(t: lit::T&) {
+    t.run("Staged TLS HS guards deferred close and reloads leftover without duplicating stale chunk") { sub =>
+        var srv = server::new_http_server("127.0.0.1", 8080);
+        var table = server::SoAConnTable { .. };
+        var leftover_pool = slice_pool<u8> {};
+        var slot_pool = server_internal::ReactorSlotPool { .. };
+        var cork_wire:    u8[>..] = [];
+        var total_served: i64     = 0;
+        var noop = wire::NoOpStage {};
+        var tls_cfg = tls::ServerHandshakeConfig { .. };
+        var chunk = server_internal::ReactorIngressBuf { .. };
+        server_internal::ensure_reactor_ingress_buf(chunk);
+
+        let lis, cli, fd = open_loopback_pair();
+        sub.assert_true(lis > 0 && cli > 0 && fd > 0, "loopback pair open");
+        defer { net::tcp_close(fd); net::tcp_close(cli); net::tcp_close(lis); }
+        sub.assert_true(server::soa_table_ensure_slot(table, 0), "slot 0 ensured");
+        table.fds[0] = fd;
+        table.generations[0] = 1;
+        table.has_tls[0] = true;
+
+        let tslot = tls::alloc_cipher_slot();
+        sub.assert_true(tslot != 0xFFFF, "cipher slot allocated");
+        defer tls::free_cipher_slot(tslot);
+        table.tls_slots[0] = tslot;
+        table.tls_hs_map[0] = -1;
+
+        let hs_stage .= server_internal::reactor_tls_hs_stage_scratch();
+        let rec_hdr: u8[8] = [0x17, 0x03, 0x03, 0x00, 0x20, 0x01, 0x02, 0x03];
+        for b, i in rec_hdr {
+            hs_stage[i] = b;
+        }
+        let stale = "GET /dup HTTP/1.1\r\n\r\n";
+        for b, i in stale {
+            chunk.bytes[i] = b;
+        }
+        chunk.len = stale.len;
+        sub.assert_true(
+            server_internal::reactor_save_leftover(table, leftover_pool, 0, "GET /tail"),
+            "saved leftover into slice_pool",
+        );
+
+        server::g_reactor_accel.slot_close_after_tx[0] = true;
+        defer { server::g_reactor_accel.slot_close_after_tx[0] = false; }
+        var off: i64 = 0;
+        sub.assert_false(
+            server_internal::reactor_step_tls_hs_chunk(
+                srv, -1, table, leftover_pool, 0, fd, hs_stage, 8, off,
+                tls_cfg, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+            ),
+            "deferred close stops staged TLS HS chunk immediately",
+        );
+        sub.assert_eq(off, 0, "deferred close leaves hs_stage offset untouched");
+        sub.assert_eq(chunk.len, stale.len, "deferred close does not mutate chunk");
+
+        server::g_reactor_accel.slot_close_after_tx[0] = false;
+        let cont = server_internal::reactor_step_tls_hs_chunk(
+            srv, -1, table, leftover_pool, 0, fd, hs_stage, 8, off,
+            tls_cfg, slot_pool, 1000000000, chunk, cork_wire, total_served, noop,
+        );
+        let _ = cont;
+        sub.assert_eq(chunk.len, 9, "leftover reloaded without stale chunk duplicate");
+        sub.assert_eq(chunk.bytes[..9], "GET /tail", "chunk holds exact reloaded leftover");
+        sub.assert_eq(table.leftover_lens[0], 9, "incomplete TLS rx re-saves leftover length 9");
+        let saved_off = table.leftover_offs[0];
+        sub.assert_true(saved_off >= 0 && saved_off + 9 <= leftover_pool.items.len, "leftover offset in bounds");
+        sub.assert_eq(
+            leftover_pool.items[saved_off..saved_off + 9],
+            "GET /tail",
+            "re-saved leftover matches exact tail",
+        );
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("Server Security Scan Regressions (#380-#390)", lit::Verbosity.Verbose);
 
@@ -1303,6 +1377,11 @@ fn main() {
         runner,
         "Alert #490: Owned-fd WS idle and lifetime timeouts",
         test_alert_490_ws_owned_fd_idle_and_lifetime_timeouts,
+    );
+    lit::run_case(
+        runner,
+        "PR #35 Security: Staged TLS HS deferred close & leftover sync",
+        test_staged_tls_hs_deferred_close_and_leftover_sync,
     );
 
     let ok = lit::finish(runner);
