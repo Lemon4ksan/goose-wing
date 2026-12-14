@@ -414,7 +414,7 @@ fn inspect_h1_expect_100_prebody(
     max_header_bytes: i64,
 ) -> i32 {
     let head_end = core::add_sat_i64(hdr_end, 4);
-    guard hdr_end >= 0 && head_end <= raw.len else { return 0; }
+    guard hdr_end >= 0 && head_end >= 0 && head_end <= raw.len else { return 0; }
     var probe = http::Request { .. };
     var tracker = http::HeaderPresenceTracker { .. };
     var body_start: i64 = 0;

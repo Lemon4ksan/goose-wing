@@ -290,7 +290,7 @@ fn remap_canon_param_spans(
     var c_ends:       u16[..64] = [];
     guard collect_raw_non_dot_segments(clean_raw, seg_raw_offs, seg_raw_lens) &&
         collect_canon_seg_bounds(canon_path, c_starts, c_ends) &&
-        c_starts.len == seg_raw_offs.len else {
+        c_starts.len == seg_raw_offs.len && c_ends.len == c_starts.len else {
         params.clear();
         return;
     }
@@ -300,7 +300,9 @@ fn remap_canon_param_spans(
         let e = sp.val_end as i64;
         var mapped_s: i64 = -1;
         var mapped_e: i64 = -1;
-        for si in c_starts.len {
+        let n_segs = min(c_starts.len, min(c_ends.len, seg_raw_offs.len));
+        for si in n_segs {
+            guard si < c_starts.len && si < c_ends.len && si < seg_raw_offs.len else { break; }
             let cs = c_starts[si] as i64;
             let ce = c_ends[si] as i64;
             let rs = seg_raw_offs[si] as i64;

@@ -872,7 +872,8 @@ fn serve_pipe_ws_session<Stage>(
     var ws_frag:  u8[..65536] = [];
     var out_wire: u8[>..]     = [];
     let rem = pipe.readable_slice();
-    if rem.len > 0 && ws_in.try_append(rem[..min(rem.len, ws_in.cap)]) {
+    let take = min(rem.len, ws_in.cap);
+    if take > 0 && take <= rem.len && ws_in.try_append(rem[..take]) {
         pipe.advance_to(ws_in.len, ws_in.len);
     }
     realtime::serve_ws_session_buf(conn, ws, stage, ws_in, ws_frag, out_wire);

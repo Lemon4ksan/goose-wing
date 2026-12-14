@@ -366,9 +366,10 @@ inline fn emit_headers_frame_payload<B>(
         out.append(hpack_block[..first_len]);
     }
     var off = first_len;
-    while off < hpack_block.len {
+    while off >= 0 && off < hpack_block.len {
         let take = min(hpack_block.len - off, chunk_cap);
         let next_off = off + take;
+        guard take >= 0 && next_off >= off && next_off <= hpack_block.len else { break; }
         let cont_flags: u8 = if next_off >= hpack_block.len { rfc::H2_FLAG_END_HEADERS } else { 0 };
         let chdr = http2::FrameHeader {
             length:     take as u32,
@@ -632,7 +633,13 @@ fn lease_spill_slab_with_data(
             release_spill_slab_chain(pool, head_idx);
             return false;
         }
-        let end_off = min(off + 65536, initial_data.len);
+        guard off >= 0 && off < initial_data.len else { break; }
+        let end_off = off + min(initial_data.len - off, 65536);
+        guard end_off >= off && end_off <= initial_data.len else {
+            release_spill_slab(pool, slab_idx);
+            release_spill_slab_chain(pool, head_idx);
+            return false;
+        }
         guard pool.slabs[slab_idx].data.try_set(initial_data[off..end_off]) else {
             release_spill_slab(pool, slab_idx);
             release_spill_slab_chain(pool, head_idx);

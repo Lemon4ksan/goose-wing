@@ -147,7 +147,10 @@ fn is_valid_authority_target(target: const u8[:]) -> bool {
     if target[0] == '[' {
         let close_idx = core::index_of_byte(target, ']');
         let colon_idx = close_idx + 1;
-        return close_idx > 1 && colon_idx >= 0 && colon_idx + 1 < target.len && target[colon_idx] == ':';
+        guard close_idx > 1 && colon_idx >= 0 && colon_idx < target.len && colon_idx + 1 < target.len else {
+            return false;
+        }
+        return target[colon_idx] == ':';
     }
     let col = core::index_of_byte(target, ':');
     return col > 0 && col + 1 < target.len;

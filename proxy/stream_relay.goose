@@ -45,7 +45,7 @@ struct UpstreamHeadResult {
 
 inline fn is_sse_content_type(raw_ct: const u8[:]) -> bool {
     let ct = raw_ct.trim_lws();
-    guard ct.starts_with_fold("text/event-stream") else { return false; }
+    guard ct.len >= 17 && ct.starts_with_fold("text/event-stream") else { return false; }
     return ct.len == 17 || ct[17] == ';' || ct[17] == ' ' || ct[17] == '\t';
 }
 
@@ -281,6 +281,7 @@ fn parse_upstream_response_head_with_rewrite(
     // RFC 9110 Section 15.2: Informational 1xx - cap consecutive 1xx interim responses to 5.
     for interim_step in 6 {
         guard interim_step < 5 else { return -1; }
+        guard cursor >= 0 && cursor <= raw.len else { return -1; }
         let step = decode_single_head_block(
             raw[cursor..], cursor, early_hints, has_early_hints, tmp_hdrs, sc,
         );
@@ -550,7 +551,7 @@ fn relay_drain_u2c_to_transport(
     while relay_drain_to_client(st).len > 0 {
         let slice = relay_drain_to_client(st);
         let cap_len = calc_rate_limited_send_cap(st.u2c.total_sent, limit_rate_bps, start_inst, slice.len);
-        if cap_len <= 0 { break; }
+        guard cap_len > 0 && cap_len <= slice.len else { break; }
         let sent = client_t.send(slice[..cap_len]);
         if sent == -2 { break; }
         guard sent > 0 && sent <= cap_len else { return false; }

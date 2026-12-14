@@ -515,7 +515,7 @@ inline fn find_reflection_descriptor_idx(d: const ServerDispatcher&, target: con
         if desc.filename[..] == target {
             return i;
         }
-        if core::ends_with(desc.filename[..], ".proto") {
+        if core::ends_with(desc.filename[..], ".proto") && desc.filename.len >= 6 {
             let stem = desc.filename[..desc.filename.len - 6];
             if stem == target { return i; }
             if target.len > stem.len + 1 && core::starts_with(target, stem) && target[stem.len] == '.' {
@@ -551,7 +551,7 @@ inline fn resolve_reflection_service_match(
         if svc == target || (target.len > svc.len + 1 && core::starts_with(target, svc) && target[svc.len] == '.') {
             return out_svc.try_set(svc);
         }
-        if core::ends_with(target, ".proto") && svc == target[..target.len - 6] {
+        if core::ends_with(target, ".proto") && target.len >= 6 && svc == target[..target.len - 6] {
             return out_svc.try_set(svc);
         }
     }
@@ -604,9 +604,10 @@ inline fn handle_reflection_file_descriptor(
 ) -> Status {
     var res_pb: u8[>..] = [];
     let desc_idx = find_reflection_descriptor_idx(d, r_req.target[..]);
-    if desc_idx >= 0 && desc_idx < d.descriptors.len {
+    for &desc, i in d.descriptors {
+        guard i == desc_idx else { continue; }
         guard encode_reflection_file_descriptor(
-            r_req.host[..], req_bytes, d.descriptors[desc_idx].data[..], res_pb,
+            r_req.host[..], req_bytes, desc.data[..], res_pb,
         ) else {
             return error(StatusCode.ResourceExhausted, "Reflection response exceeds capacity");
         }
@@ -1156,14 +1157,15 @@ fn feed_lpm_reader(reader: LpmReader&, raw: const u8[:]) -> bool {
 //   reader has 1 frame "ping" at span 0, reader.read_cursor = 0
 //   returns: ("ping", true), reader.read_cursor = 1
 fn read_next_lpm(reader: LpmReader&) -> const u8[:], bool {
-    guard reader.read_cursor >= 0 && reader.read_cursor < reader.spans.len else {
+    let cur = reader.read_cursor;
+    guard cur >= 0 && cur < reader.spans.len else {
         return "", false;
     }
-    let span = reader.spans[reader.read_cursor];
+    let span = reader.spans[cur];
     let start = span.offset as i64;
     let end = (core::add_sat_u64(span.offset, span.len)) as i64;
-    guard end <= reader.wire_buf.len else { return "", false; }
-    reader.read_cursor = (core::add_sat_u64(reader.read_cursor as u64, 1)) as i64;
+    guard start >= 0 && end >= start && end <= reader.wire_buf.len else { return "", false; }
+    reader.read_cursor = (core::add_sat_u64(cur as u64, 1)) as i64;
     return reader.wire_buf[start..end], true;
 }
 

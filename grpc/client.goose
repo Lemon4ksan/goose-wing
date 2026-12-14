@@ -909,6 +909,7 @@ fn open_client_stream(
     var keep_open = false;
     defer if !keep_open { session.pool.close_pooled_connection(conn_id); };
 
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
     let conn .= session.pool.conns[c_idx];
     guard conn.protocol == net::NegotiatedProtocol.Http2 else { return false; }
     let sid = conn.next_h2_stream_id;
@@ -978,6 +979,7 @@ fn cancel_stream(
     guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
     var rst_buf: u8[..16] = [];
     guard wire::encode_rst_stream_frame(stream.stream_id, error_code, rst_buf) else { return false; }
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
     return grpc_internal::send_transport_all(session.pool.conns[c_idx].transport, rst_buf[..]);
 }
 
@@ -1030,10 +1032,12 @@ fn send_stream_message(
         guard wait_for_client_send_window(conn, enc_dt, dec_dt, stream) else { return false; }
         let avail = min(stream.stream_send_window, conn.h2_peer_conn_send_window);
         let chunk = min(lpm_buf.len - off, min(max_f, avail));
-        guard chunk > 0 && off + chunk <= lpm_buf.len else { return false; }
-        let is_last = end_stream && (off + chunk >= lpm_buf.len);
+        guard chunk > 0 && chunk <= lpm_buf.len - off else { return false; }
+        let end_off = off + chunk;
+        guard end_off >= off && end_off <= lpm_buf.len else { return false; }
+        let is_last = end_stream && (end_off >= lpm_buf.len);
         wire_chunk.clear();
-        guard wire::encode_data_frame(stream.stream_id, lpm_buf[off..off + chunk], is_last, wire_chunk) else {
+        guard wire::encode_data_frame(stream.stream_id, lpm_buf[off..end_off], is_last, wire_chunk) else {
             return false;
         }
         guard grpc_internal::send_transport_all(conn.transport, wire_chunk[..]) else { return false; }
@@ -1055,6 +1059,7 @@ fn close_send_stream(session: client::Session&, stream: ClientStream&) -> bool {
     guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
     var end_buf: u8[..16] = [];
     guard wire::encode_data_frame(stream.stream_id, "", true, end_buf) else { return false; }
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
     guard grpc_internal::send_transport_all(session.pool.conns[c_idx].transport, end_buf[..]) else { return false; }
     stream.send_closed = true;
     return true;

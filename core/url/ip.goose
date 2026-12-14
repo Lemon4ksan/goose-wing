@@ -419,10 +419,11 @@ fn parse_ipv6_octets(raw_ipv6: const u8[:]) -> u8[16], bool {
     guard parse_ipv6_pieces(raw_ipv6, pieces) else { return out, false; }
     for g in 8 {
         let base = g * 2;
-        guard base >= 0 && base + 1 < 16 else { return out, false; }
+        let next = base + 1;
+        guard base >= 0 && base < out.len && next >= 0 && next < out.len else { return out, false; }
         let p = pieces[g];
         out[base] = ((p >> 8) & 0xFF) as u8;
-        out[base + 1] = (p & 0xFF) as u8;
+        out[next] = (p & 0xFF) as u8;
     }
     return out, true;
 }

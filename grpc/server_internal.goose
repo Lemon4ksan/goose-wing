@@ -437,6 +437,7 @@ inline fn is_valid_rpc_content_type_header(v: const u8[:]) -> bool {
 inline fn apply_accept_encoding_header(v: const u8[:], ctx: grpc::ServerContext&) {
     let trimmed = v.trim_lws();
     let take = min(trimmed.len, ctx.accept_encoding.cap);
+    guard take >= 0 && take <= trimmed.len else { return; }
     let _ = ctx.accept_encoding.try_set(trimmed[..take]);
 }
 

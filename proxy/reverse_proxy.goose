@@ -962,8 +962,12 @@ fn parse_x_accel_control_header(name: const u8[:], val: const u8[:], accel: Upst
             accel.accel_expires_sec = 0;
             accel.accel_expires_is_absolute = false;
         } else {
-            let is_abs = trimmed.len > 1 && trimmed[0] == '@';
-            let s_slice = if is_abs { trimmed[1..] } else { trimmed };
+            var is_abs = false;
+            var s_slice = trimmed;
+            if trimmed.len > 1 && trimmed[0] == '@' {
+                is_abs = true;
+                s_slice = trimmed[1..];
+            }
             let secs, ok = s_slice.parse_u64_dec();
             if ok && secs <= 0x7FFFFFFFFFFFFFFF {
                 accel.has_accel_expires = true;
@@ -1325,6 +1329,7 @@ fn execute_pooled_attempt_on_conn(
             release_upstream_connection(rp.cluster, target_idx);
             return false, false;
         }
+        guard c_idx >= 0 && c_idx < pool.conns.len else { return false, false; }
         valid, can_reuse, rtt_us = run_prepared_exchange_on_conn(
             rp, target, pool.conns[c_idx], method, wire_req[..], out_upstream, timeout_ms,
         );
@@ -1384,6 +1389,7 @@ inline fn try_single_upstream_target(
     now_i64:      i64,
     fallback:     net::PooledConnection&,
 ) -> bool, bool {
+    guard target_idx >= 0 && target_idx < rp.cluster.targets.len else { return false, false; }
     let target .= rp.cluster.targets[target_idx];
     if proxy_internal::is_target_concurrency_saturated(target, rp.config.max_active_conns_per_target) {
         release_upstream_connection(rp.cluster, target_idx);
@@ -1621,7 +1627,7 @@ fn send_all_stream_transport(trans: net::Transport&, data: const u8[:], timeout_
     let start_inst = core::monotonic_now();
     var off: i64 = 0;
     let lim_ms = max(timeout_ms as i64, 1);
-    while off < data.len {
+    while off >= 0 && off < data.len {
         let n = trans.send(data[off..]);
         if n > 0 {
             off = core::add_sat_i64(off, min(n as i64, data.len - off));
@@ -1755,8 +1761,9 @@ inline fn seed_stream_relay_state(
         let _, ok_cl = relay_feed_client(out_state, client_leftover);
         guard ok_cl else { return false; }
     }
-    if head_res.body_offset >= 0 && head_res.body_offset < head_rx.len {
-        let tail = head_rx[head_res.body_offset..];
+    let body_off = head_res.body_offset;
+    if body_off >= 0 && body_off < head_rx.len {
+        let tail = head_rx[body_off..];
         let acc_u, ok_u = relay_feed_upstream(out_state, tail);
         guard ok_u && acc_u == tail.len else { return false; }
     }

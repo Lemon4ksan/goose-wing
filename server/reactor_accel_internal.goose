@@ -476,6 +476,11 @@ inline fn reactor_dispatch_uring_plain_recv_cqe<Stage>(
             return;
         }
         let cap = min(REACTOR_INGRESS_CAP, chunk.bytes.len);
+        guard start >= 0 && start <= cap && cap <= chunk.bytes.len else {
+            net_internal::uring_recycle_pbuf(wk.accel.uring_pbuf, bid);
+            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+            return;
+        }
         let copied: i64 = net_internal::uring_read_pbuf(
             wk.accel.uring_pbuf, bid, cqe_res, chunk.bytes[start..cap],
         );
@@ -1037,6 +1042,7 @@ inline fn h3_find_or_alloc_conn(state: H3EdgeServerState&, conn_id: u64) -> i64 
         if state.conns[i].active && state.conns[i].conn_id == conn_id { return i; }
     }
     for i in state.conns.len {
+        guard i < state.conns.len else { break; }
         if !state.conns[i].active {
             state.conns[i] = H3EncryptedConn {
                 active: true, conn_id: conn_id, h3_sess: http3::h3_edge_open(), ..
@@ -1074,14 +1080,18 @@ inline fn h3_find_or_alloc_stream(state: H3EdgeServerState&, conn_id: u64, strea
 
 inline fn h3_close_conn_state(state: H3EdgeServerState&, conn_id: u64) {
     for i in state.streams.len {
+        guard i < state.streams.len else { break; }
         if state.streams[i].active && state.streams[i].conn_id == conn_id {
             h3_release_stream_slot(state, i);
         }
     }
     for i in state.conns.len {
+        guard i < state.conns.len else { break; }
         if state.conns[i].active && state.conns[i].conn_id == conn_id {
             http3::h3_edge_close(state.conns[i].h3_sess);
-            state.conns[i] = H3EncryptedConn { .. };
+            if i < state.conns.len {
+                state.conns[i] = H3EncryptedConn { .. };
+            }
             break;
         }
     }
@@ -1089,12 +1099,16 @@ inline fn h3_close_conn_state(state: H3EdgeServerState&, conn_id: u64) {
 
 inline fn h3_cleanup_edge_state(state: H3EdgeServerState&) {
     for i in state.streams.len {
+        guard i < state.streams.len else { break; }
         if state.streams[i].active { h3_release_stream_slot(state, i); }
     }
     for i in state.conns.len {
+        guard i < state.conns.len else { break; }
         if state.conns[i].active {
             http3::h3_edge_close(state.conns[i].h3_sess);
-            state.conns[i] = H3EncryptedConn { .. };
+            if i < state.conns.len {
+                state.conns[i] = H3EncryptedConn { .. };
+            }
         }
     }
 }
@@ -1227,9 +1241,10 @@ fn h3_poll_conn_edge_events(
     guard conn_idx >= 0 && conn_idx < state.conns.len else { return; }
     var hev = http3::H3EdgeEvent { .. };
     for _ in 64 {
+        guard conn_idx >= 0 && conn_idx < state.conns.len else { break; }
+        let conn_id = state.conns[conn_idx].conn_id;
         let h3_sess .= state.conns[conn_idx].h3_sess;
         guard http3::h3_edge_poll_event(h3_sess, hev) else { break; }
-        let conn_id = state.conns[conn_idx].conn_id;
         let s_idx = h3_find_or_alloc_stream(state, conn_id, hev.stream_id);
         guard s_idx >= 0 && s_idx < state.streams.len else { continue; }
         if hev.kind == http3::H3EdgeEventKind.RequestHead {
@@ -1248,16 +1263,19 @@ fn h3_poll_conn_edge_events(
                 continue;
             }
         }
+        guard s_idx >= 0 && s_idx < state.streams.len else { continue; }
         let done_req = state.streams[s_idx].has_req &&
             (hev.kind == http3::H3EdgeEventKind.RequestEnd ||
              ((hev.kind == http3::H3EdgeEventKind.RequestHead ||
                hev.kind == http3::H3EdgeEventKind.RequestData) && hev.end_stream));
         if done_req {
+            guard conn_idx >= 0 && conn_idx < state.conns.len else { break; }
+            let conn_ent .= state.conns[conn_idx];
             let st .= state.streams[s_idx];
             let body_slice = pooled_buf_slice(state.body_buf[..], st.body_off, st.body_len);
             if h3_dispatch_edge_pipeline(
-                server, qep, conn_id, st.stream_id, state.conns[conn_idx].h3_sess,
-                state.conns[conn_idx].tls_sni[..], state.conns[conn_idx].peer_ip[..],
+                server, qep, conn_id, st.stream_id, conn_ent.h3_sess,
+                conn_ent.tls_sni[..], conn_ent.peer_ip[..],
                 st.req_method[..], st.req_path[..], st.req_authority[..], st.req_headers,
                 body_slice, now_ns, state.resp_wire, state.qpack_tx,
             ) {
@@ -1342,6 +1360,7 @@ fn h3_dispatch_quic_event(
             let _ = state.conns[c_idx].tls_sni.try_set(qev.sni[..]);
             let _ = http3::h3_edge_set_tls_sni(state.conns[c_idx].h3_sess, qev.sni[..]);
         }
+        guard c_idx < state.conns.len else { return; }
         if !state.conns[c_idx].pre_sent {
             state.conns[c_idx].pre_sent = true;
             h3_send_uni_preambles(
@@ -1355,7 +1374,7 @@ fn h3_dispatch_quic_event(
     state.stream_rx.clear();
     var fin = false;
     let nr = quic::quic_server_stream_read(qep, qev.conn_id, qev.stream_id, state.stream_rx, fin);
-    guard nr >= 0 else { return; }
+    guard nr >= 0 && c_idx < state.conns.len else { return; }
     if (qev.stream_id & 0x03) == 2 {
         let _ = http3::h3_edge_feed_uni_stream(
             state.conns[c_idx].h3_sess, qev.stream_id, state.stream_rx[..], fin,
@@ -1427,6 +1446,7 @@ fn h3_small_find_or_alloc_conn(state: H3EdgeSmallState&, conn_id: u64) -> i64 {
         if state.conns[i].active && state.conns[i].conn_id == conn_id { return i; }
     }
     for i in state.conns.len {
+        guard i < state.conns.len else { break; }
         if !state.conns[i].active {
             state.conns[i] = H3EncryptedConn {
                 active: true, conn_id: conn_id, h3_sess: http3::h3_edge_open(), ..

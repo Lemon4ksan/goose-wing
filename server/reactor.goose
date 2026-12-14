@@ -443,8 +443,14 @@ inline fn h3_load_server_pem_pair(
     key_buf:  u8[..16384]&,
 ) {
     if cert_pem.len > 0 && key_pem.len > 0 {
-        let _ = cert_buf.try_set(cert_pem[..min(cert_pem.len, cert_buf.cap)]);
-        let _ = key_buf.try_set(key_pem[..min(key_pem.len, key_buf.cap)]);
+        let cert_take = min(cert_pem.len, cert_buf.cap);
+        if cert_take > 0 && cert_take <= cert_pem.len {
+            let _ = cert_buf.try_set(cert_pem[..cert_take]);
+        }
+        let key_take = min(key_pem.len, key_buf.cap);
+        if key_take > 0 && key_take <= key_pem.len {
+            let _ = key_buf.try_set(key_pem[..key_take]);
+        }
     } else if server.tls_cert_pem_file.len > 0 && server.tls_key_pem_file.len > 0 {
         let _ = server_internal::h3_read_pem_file_into(server.tls_cert_pem_file[..], cert_buf);
         let _ = server_internal::h3_read_pem_file_into(server.tls_key_pem_file[..], key_buf);
@@ -497,7 +503,7 @@ fn serve_h3_with_certs(
         var got_any = false;
         for _ in 32 {
             let nr = net::udp_recvfrom_dual(udp_fd, rx_buf[..], rip[..], ripl, rp);
-            if nr <= 0 { break; }
+            if nr <= 0 || nr > rx_buf.len { break; }
             got_any = true;
             let p_ip = if ripl > 0 && ripl <= rip.len { rip[..ripl] } else { "0.0.0.0" };
             let _ = quic::quic_server_feed_datagram(qep, rx_buf[..nr], p_ip, rp, now_ns);

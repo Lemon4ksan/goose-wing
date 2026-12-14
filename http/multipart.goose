@@ -564,11 +564,12 @@ inline fn stream_consume_buf(p: MultipartStreamParser&, n: i64) {
     let rem = p.buf.len - n;
     for i in rem {
         let src_i = i + n;
-        guard src_i >= 0 && src_i < p.buf.len else {
+        guard i >= 0 && i < p.buf.len && src_i >= 0 && src_i < p.buf.len else {
             p.buf.clear();
             return;
         }
-        p.buf[i] = p.buf[src_i];
+        let byte_val = p.buf[src_i];
+        p.buf[i] = byte_val;
     }
     p.buf.resize(rem);
 }

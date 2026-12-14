@@ -436,14 +436,17 @@ fn fill_up_event_from_node(
         opaque_data:    node.opaque_data,
         ..
     };
-    if node.hdr_idx >= 0 && node.hdr_idx < g_h2_up_headers.len {
-        out_ev.headers = g_h2_up_headers[node.hdr_idx].hdr;
+    let hdr_idx = node.hdr_idx;
+    if hdr_idx >= 0 && hdr_idx < g_h2_up_headers.len {
+        out_ev.headers = g_h2_up_headers[hdr_idx].hdr;
     }
-    if node.chunk_idx >= 0 && node.chunk_idx < g_h2_up_chunks.len {
-        let ch .= g_h2_up_chunks[node.chunk_idx];
-        if ch.len > 0 && ch.len <= H2_UP_MAX_CHUNK_DATA {
-            ev_data_buf[..ch.len].copy_from(ch.data[..ch.len]);
-            out_ev.data = ev_data_buf[..ch.len];
+    let chunk_idx = node.chunk_idx;
+    if chunk_idx >= 0 && chunk_idx < g_h2_up_chunks.len {
+        let ch .= g_h2_up_chunks[chunk_idx];
+        let clen = ch.len;
+        if clen > 0 && clen <= H2_UP_MAX_CHUNK_DATA && clen <= ch.data.len && clen <= ev_data_buf.len {
+            ev_data_buf[..clen].copy_from(ch.data[..clen]);
+            out_ev.data = ev_data_buf[..clen];
         }
     }
 }
@@ -474,7 +477,11 @@ inline fn pop_up_event_for_stream(
     while cur >= 0 && cur < g_h2_up_events.len {
         let nxt = g_h2_up_events[cur].next_idx;
         if g_h2_up_events[cur].stream_id == stream_id {
-            if prev < 0 { slot.ev_head = nxt; } else { g_h2_up_events[prev].next_idx = nxt; }
+            if prev < 0 {
+                slot.ev_head = nxt;
+            } else if prev < g_h2_up_events.len {
+                g_h2_up_events[prev].next_idx = nxt;
+            }
             if cur == slot.ev_tail { slot.ev_tail = prev; }
             g_h2_up_events[cur].next_idx = H2_UP_INVALID_IDX;
             fill_up_event_from_node(g_h2_up_events[cur], out_ev, data_buf);
@@ -524,7 +531,7 @@ fn h2_upstream_drain_wire(sess: H2UpstreamSession&, out: u8[>..]&) -> i64 {
     net_internal::native_net_pool_lock();
     defer net_internal::native_net_pool_unlock();
     let slot_idx = resolve_up_slot_idx(sess);
-    guard slot_idx >= 0 else {
+    guard slot_idx >= 0 && slot_idx < g_h2_up_slots.len else {
         return 0;
     }
     let slot .= g_h2_up_slots[slot_idx];
@@ -541,7 +548,7 @@ fn h2_upstream_can_open_stream(sess: const H2UpstreamSession&) -> bool {
     net_internal::native_net_pool_lock();
     defer net_internal::native_net_pool_unlock();
     let slot_idx = resolve_up_slot_idx(sess);
-    guard slot_idx >= 0 else {
+    guard slot_idx >= 0 && slot_idx < g_h2_up_slots.len else {
         return false;
     }
     let slot .= g_h2_up_slots[slot_idx];
@@ -572,7 +579,7 @@ fn h2_upstream_is_draining(sess: const H2UpstreamSession&) -> bool {
     net_internal::native_net_pool_lock();
     defer net_internal::native_net_pool_unlock();
     let slot_idx = resolve_up_slot_idx(sess);
-    guard slot_idx >= 0 else {
+    guard slot_idx >= 0 && slot_idx < g_h2_up_slots.len else {
         return true;
     }
     let slot .= g_h2_up_slots[slot_idx];
@@ -1070,6 +1077,7 @@ fn h2_upstream_open_stream(
 // ---- Outbound DATA, Trailers, Control Frames -------------------------------
 
 fn finish_up_local_end(slot: H2UpSlot&, s_idx: i32, sid: u32) {
+    guard s_idx >= 0 && s_idx < slot.conn.streams.len else { return; }
     let st .= slot.conn.streams[s_idx];
     if st.state == http2::StreamState.HalfClosedRemote {
         clear_up_stream_meta(slot, s_idx);
@@ -1087,7 +1095,7 @@ fn can_send_on_up_stream(slot: const H2UpSlot&, stream_id: u32) -> i32, bool {
         return -1, false;
     }
     let s_idx, found = http2::find_stream_idx(slot.conn, stream_id);
-    guard found && s_idx >= 0 else {
+    guard found && s_idx >= 0 && s_idx < slot.conn.streams.len else {
         return -1, false;
     }
     let state = slot.conn.streams[s_idx].state;
@@ -1124,9 +1132,10 @@ fn flush_up_data_chunks(
     let limit = min(to_send, data.len);
     let max_frame = slot.peer_max_frame_size as i64;
     guard max_frame > 0 else { return 0; }
-    while sent < limit {
+    while sent >= 0 && sent < limit {
         let chunk_len = min(limit - sent, max_frame);
         let next_sent = sent + chunk_len;
+        guard chunk_len > 0 && next_sent >= sent && next_sent <= data.len else { break; }
         let is_final = end_stream && (next_sent == data.len);
         let flags: u8 = if is_final { rfc::H2_FLAG_END_STREAM } else { 0 };
         guard emit_up_frame(slot, rfc::H2_FRAME_DATA, flags, stream_id, data[sent..next_sent]) else {
@@ -1136,7 +1145,9 @@ fn flush_up_data_chunks(
     }
     if sent > 0 {
         slot.conn.conn_send_window = core::sub_sat_i64(slot.conn.conn_send_window, sent);
-        slot.conn.streams[s_idx].send_window = core::sub_sat_i64(slot.conn.streams[s_idx].send_window, sent);
+        if s_idx >= 0 && s_idx < slot.conn.streams.len {
+            slot.conn.streams[s_idx].send_window = core::sub_sat_i64(slot.conn.streams[s_idx].send_window, sent);
+        }
         if end_stream && sent == data.len {
             finish_up_local_end(slot, s_idx, stream_id);
         }
@@ -1154,7 +1165,7 @@ fn h2_upstream_send_data(
     net_internal::native_net_pool_lock();
     defer net_internal::native_net_pool_unlock();
     let slot_idx = resolve_up_slot_idx(sess);
-    guard slot_idx >= 0 else {
+    guard slot_idx >= 0 && slot_idx < g_h2_up_slots.len else {
         return 0, false;
     }
     let slot .= g_h2_up_slots[slot_idx];
@@ -1274,7 +1285,7 @@ fn h2_upstream_reset_stream(
     net_internal::native_net_pool_lock();
     defer net_internal::native_net_pool_unlock();
     let slot_idx = resolve_up_slot_idx(sess);
-    guard slot_idx >= 0 else {
+    guard slot_idx >= 0 && slot_idx < g_h2_up_slots.len else {
         return false;
     }
     let slot .= g_h2_up_slots[slot_idx];
@@ -1282,7 +1293,10 @@ fn h2_upstream_reset_stream(
         return false;
     }
     let s_idx, found = http2::find_stream_idx(slot.conn, stream_id);
-    guard found && s_idx >= 0 && slot.conn.streams[s_idx].state != http2::StreamState.Closed else {
+    guard found && s_idx >= 0 && s_idx < slot.conn.streams.len else {
+        return false;
+    }
+    guard slot.conn.streams[s_idx].state != http2::StreamState.Closed else {
         return false;
     }
     guard core::sub_sat_i64(slot.wire_out.cap, slot.wire_out.len) >= H2_UP_RST_WIRE_LEN else {
@@ -2250,7 +2264,9 @@ fn h2_pool_close_conn(h2p: H2UpstreamPool&, conn_id: i32) {
     let idx = find_h2_pool_entry(h2p, conn_id);
     guard idx >= 0 && idx < h2p.entries.len else { return; }
     h2_upstream_close(h2p.entries[idx].sess);
-    h2p.entries[idx] = H2UpstreamPoolEntry { .. };
+    if idx < h2p.entries.len {
+        h2p.entries[idx] = H2UpstreamPoolEntry { .. };
+    }
 }
 
 fn h2_pool_drain(h2p: H2UpstreamPool&) {
@@ -2286,7 +2302,7 @@ fn h2_pool_end_io(h2p: H2UpstreamPool&, conn_id: i32) {
 
 fn h2_send_all_transport(trans: net::Transport&, data: const u8[:], deadline_ms: i64) -> bool {
     var off: i64 = 0;
-    while off < data.len {
+    while off >= 0 && off < data.len {
         let now_ms = proxy_internal::current_monotonic_ms();
         guard deadline_ms <= 0 || now_ms < deadline_ms else { return false; }
         let n = trans.send(data[off..]);
@@ -2387,7 +2403,7 @@ fn h2_send_request_body_loop(
     deadline_ms:  i64,
 ) -> bool {
     var body_sent: i64 = 0;
-    while body_sent < body.len {
+    while body_sent >= 0 && body_sent < body.len {
         let now_ms = proxy_internal::current_monotonic_ms();
         guard deadline_ms <= 0 || now_ms < deadline_ms else { return false; }
         let sent, ok_d = h2_upstream_send_data(sess, sid, body[body_sent..], true);

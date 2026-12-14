@@ -354,7 +354,9 @@ inline fn reactor_release_slot_tls_ep(wk: ReactorWorkerContext&, table: server::
     guard ep_i >= 0 && ep_i < wk.tls_active_eps.len && ep_i < wk.tls_ep_in_use.len else { return; }
     if wk.tls_ep_in_use[ep_i] {
         tls::tls_endpoint_close(wk.tls_active_eps[ep_i]);
-        wk.tls_ep_in_use[ep_i] = false;
+        if ep_i < wk.tls_ep_in_use.len {
+            wk.tls_ep_in_use[ep_i] = false;
+        }
     }
 }
 
@@ -964,9 +966,11 @@ inline fn reset_reactor_worker(wk: ReactorWorkerContext&, enable_memo: bool) {
         }
     }
     for i in wk.tls_active_eps.len {
-        if i < wk.tls_ep_in_use.len && wk.tls_ep_in_use[i] {
+        if i < wk.tls_active_eps.len && i < wk.tls_ep_in_use.len && wk.tls_ep_in_use[i] {
             tls::tls_endpoint_close(wk.tls_active_eps[i]);
-            wk.tls_ep_in_use[i] = false;
+            if i < wk.tls_ep_in_use.len {
+                wk.tls_ep_in_use[i] = false;
+            }
         }
     }
     wk.state.ktls_probe_state = 0;

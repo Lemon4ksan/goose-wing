@@ -296,7 +296,6 @@ fn match_route<B>(
     guard canonicalize_path(raw_path, out_canon) else { return RouteMatch.NotFound; }
     let canon = out_canon[..];
     var best_idx:        i64      = -1;
-    var best_idx:        i64      = -1;
     var best_handler_id: i32      = -1;
     var best_stage_mask: u64      = 0;
     var best_prio:       u8       = 0;
@@ -304,14 +303,20 @@ fn match_route<B>(
     var allow:           u8[..64] = [];
     var tmp = RouteParams { .. };
 
-    for i in router.routes.len {
-        let rt .= router.routes[i];
-        if !match_pattern_segments(rt.pattern[..], canon, tmp) { continue; }
+    var i: i64 = 0;
+    for &rt in router.routes {
+        if !match_pattern_segments(rt.pattern[..], canon, tmp) {
+            i += 1;
+            continue;
+        }
         let r_meth = rt.method[..];
         append_allow_method(allow, r_meth);
         let exact_m = r_meth == method;
         let head_fb = !exact_m && method == "HEAD" && r_meth == "GET";
-        if !exact_m && !head_fb { continue; }
+        if !exact_m && !head_fb {
+            i += 1;
+            continue;
+        }
         let prio = rt.priority;
         if is_better_route_candidate(best_idx, best_prio, best_head, prio, exact_m) {
             best_idx = i;
@@ -321,6 +326,7 @@ fn match_route<B>(
             best_head = head_fb;
             params = tmp;
         }
+        i += 1;
     }
 
     if best_idx >= 0 {

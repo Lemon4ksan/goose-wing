@@ -212,14 +212,15 @@ fn sni_arena_alloc_span(
     if best_idx >= 0 && best_idx < free_list.len {
         let chosen = free_list[best_idx];
         sni_free_list_swap_remove(free_list, best_idx);
-        let end_off = core::add_sat_i64(chosen.off, need);
-        if end_off <= arena.len {
-            core::ct_copy_bytes(arena[chosen.off..end_off], bytes);
+        let start_off = chosen.off;
+        let end_off = core::add_sat_i64(start_off, need);
+        if start_off >= 0 && end_off >= start_off && end_off <= arena.len {
+            core::ct_copy_bytes(arena[start_off..end_off], bytes);
             let rem = chosen.cap - need;
             if rem > 0 {
                 free_list.push(SniArenaFreeSpan { off: end_off, cap: rem });
             }
-            return chosen.off, need;
+            return start_off, need;
         }
     }
     let off = arena.len;

@@ -477,6 +477,7 @@ inline fn release_mux_slot(mux: GrpcH2MuxState&, slot_idx: i32) {
 }
 
 inline fn mux_slot_rx_bytes(mux: const GrpcH2MuxState&, slot_idx: i32) -> const u8[:] {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return ""; }
     let slot .= mux.slots[slot_idx];
     if mux.large_rx_stream_id == slot.stream_id && slot.stream_id > 0 {
         return mux.large_rx_buf[..];
@@ -485,6 +486,7 @@ inline fn mux_slot_rx_bytes(mux: const GrpcH2MuxState&, slot_idx: i32) -> const 
 }
 
 inline fn mux_slot_tx_bytes(mux: const GrpcH2MuxState&, slot_idx: i32) -> const u8[:] {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return ""; }
     let slot .= mux.slots[slot_idx];
     if mux.large_tx_stream_id == slot.stream_id && slot.stream_id > 0 {
         return mux.large_tx_buf[..];
@@ -494,6 +496,7 @@ inline fn mux_slot_tx_bytes(mux: const GrpcH2MuxState&, slot_idx: i32) -> const 
 
 inline fn append_mux_stream_rx(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
     guard data.len > 0 else { return true; }
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
     if mux.large_rx_stream_id == slot.stream_id && slot.stream_id > 0 {
         mux.large_rx_buf.append(data);
@@ -513,6 +516,7 @@ inline fn append_mux_stream_rx(mux: GrpcH2MuxState&, slot_idx: i32, data: const 
 
 inline fn append_mux_stream_tx(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
     guard data.len > 0 else { return true; }
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
     if mux.large_tx_stream_id == slot.stream_id && slot.stream_id > 0 {
         mux.large_tx_buf.append(data);
@@ -531,6 +535,7 @@ inline fn append_mux_stream_tx(mux: GrpcH2MuxState&, slot_idx: i32, data: const 
 }
 
 inline fn build_http_req_from_slot(mux: const GrpcH2MuxState&, slot_idx: i32, out_req: http::Request&) {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return; }
     let slot .= mux.slots[slot_idx];
     http::reset_request(out_req);
     let _ = out_req.method.try_set(slot.method[..]);
@@ -784,22 +789,26 @@ inline fn drain_mux_outbound_data_chunks(
     trans:    net::Transport&,
     slot_idx: i32,
 ) -> bool, bool {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false, false; }
     let slot .= mux.slots[slot_idx];
     let body = mux_slot_tx_bytes(mux, slot_idx);
     var wire_chunk: u8[..16400] = [];
-    while slot.out_cursor < body.len {
+    while slot.out_cursor >= 0 && slot.out_cursor < body.len {
         let quota = http2::compute_stream_send_quota(mux.conn, slot.stream_id);
         if quota <= 0 {
             return true, false;
         }
+        let cur = slot.out_cursor;
         let max_f = min(mux.peer_max_frame_size as i64, rfc::H2_DEFAULT_MAX_FRAME_SIZE);
-        let chunk = min(body.len - slot.out_cursor, min(quota, max_f));
-        guard chunk > 0 && slot.out_cursor + chunk <= body.len else { return true, false; }
-        let is_last = slot.request_dispatched && (slot.out_cursor + chunk >= body.len);
+        let chunk = min(body.len - cur, min(quota, max_f));
+        guard cur >= 0 && chunk > 0 && cur <= body.len && chunk <= body.len - cur else { return true, false; }
+        let end_off = cur + chunk;
+        guard end_off >= cur && end_off <= body.len else { return true, false; }
+        let is_last = slot.request_dispatched && (end_off >= body.len);
         let end_data = is_last && !slot.has_pending_trailers;
         wire_chunk.clear();
         guard wire::encode_data_frame(
-            slot.stream_id, body[slot.out_cursor..slot.out_cursor + chunk], end_data, wire_chunk,
+            slot.stream_id, body[cur..end_off], end_data, wire_chunk,
         ) else {
             return false, false;
         }
@@ -822,6 +831,7 @@ inline fn flush_one_mux_outbound_stream(
     trans:    net::Transport&,
     slot_idx: i32,
 ) -> bool {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
     guard slot.active && slot.headers_sent && !slot.end_stream_sent else { return true; }
     let ok_chunks, sent_end_data = drain_mux_outbound_data_chunks(mux, trans, slot_idx);
@@ -880,9 +890,10 @@ inline fn fail_mux_stream_status(
 ) -> bool {
     let st = grpc::error(code, msg);
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
-    if !mux.slots[slot_idx].headers_sent {
+    let slot .= mux.slots[slot_idx];
+    if !slot.headers_sent {
         var res = http::Response { .. };
-        build_trailers_only_response_status(st, mux.slots[slot_idx].ctx, res);
+        build_trailers_only_response_status(st, slot.ctx, res);
         return queue_mux_unary_response(mux, trans, slot_idx, res);
     }
     let empty_disp = grpc::ServerDispatcher { .. };
@@ -1203,16 +1214,18 @@ inline fn drain_h2_mux_frames(
     let total = mux.in_buf.len;
     defer if cursor > 0 { mux.in_buf.compact_wire_buffer(cursor); };
     loop {
-        guard cursor >= 0 && total - cursor >= 9 else { break; }
-        let hdr, h_err = http2::parse_frame_header(mux.in_buf[cursor..total], mux.conn.local_max_frame_size);
+        let cur_len = mux.in_buf.len;
+        let eff_total = min(total, cur_len);
+        guard cursor >= 0 && cursor <= eff_total && eff_total - cursor >= 9 else { break; }
+        let hdr, h_err = http2::parse_frame_header(mux.in_buf[cursor..eff_total], mux.conn.local_max_frame_size);
         guard h_err == rfc::H2_ERR_NO_ERROR else {
             return send_h2_goaway(mux, trans, h_err);
         }
         let frame_total = 9 + (hdr.length as i64);
-        guard total - cursor >= frame_total else { break; }
+        guard eff_total - cursor >= frame_total else { break; }
         let pay_start = cursor + 9;
         let pay_end = cursor + frame_total;
-        guard pay_start >= 0 && pay_start <= pay_end && pay_end <= total else { return false; }
+        guard pay_start >= 0 && pay_start <= pay_end && pay_end <= eff_total else { return false; }
         let payload = mux.in_buf[pay_start..pay_end];
         cursor = pay_end;
         guard process_one_mux_frame(mux, d, trans, hdr, payload, now_ns) else {
@@ -1245,14 +1258,16 @@ inline fn next_mux_lpm_message(
     out_msg:  u8[>..]&,
 ) -> bool, grpc::StatusCode {
     out_msg.clear();
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false, grpc::StatusCode.Internal; }
     let slot .= mux.slots[slot_idx];
     let body = mux_slot_rx_bytes(mux, slot_idx);
-    guard body.len - slot.lpm_cursor >= 5 else { return false, grpc::StatusCode.Ok; }
-    let flag = body[slot.lpm_cursor];
-    let msg_len = core::read_be_u32(body, slot.lpm_cursor + 1) as i64;
+    let cur = slot.lpm_cursor;
+    guard cur >= 0 && cur < body.len && body.len - cur >= 5 else { return false, grpc::StatusCode.Ok; }
+    let flag = body[cur];
+    let msg_len = core::read_be_u32(body, cur + 1) as i64;
     let max_sz = if d.max_message_size > 0 { d.max_message_size } else { rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE };
-    guard msg_len <= max_sz else { return true, grpc::StatusCode.ResourceExhausted; }
-    guard body.len - slot.lpm_cursor >= 5 + msg_len else { return false, grpc::StatusCode.Ok; }
+    guard msg_len >= 0 && msg_len <= max_sz else { return true, grpc::StatusCode.ResourceExhausted; }
+    guard body.len - cur >= 5 + msg_len else { return false, grpc::StatusCode.Ok; }
 
     let is_comp = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
     let enc_hdr = if slot.ctx.is_connect_stream {
@@ -1263,8 +1278,11 @@ inline fn next_mux_lpm_message(
     let c_st = grpc::validate_recv_compression(is_comp, enc_hdr, true);
     guard c_st == grpc::StatusCode.Ok else { return true, c_st; }
 
-    let msg_start = slot.lpm_cursor + 5;
+    let msg_start = cur + 5;
     let msg_end = msg_start + msg_len;
+    guard msg_start >= 0 && msg_end >= msg_start && msg_end <= body.len else {
+        return false, grpc::StatusCode.Internal;
+    }
     slot.lpm_cursor = msg_end;
     if is_comp {
         let ok_d, d_st = decompress_grpc_payload(body[msg_start..msg_end], enc_hdr, max_sz, out_msg);
@@ -1281,6 +1299,7 @@ inline fn step_mux_stream_bidi_fn(
     trans:    net::Transport&,
     slot_idx: i32,
 ) -> bool {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
     if !slot.is_builtin_reflection {
         return fail_mux_stream_status(
@@ -1318,6 +1337,7 @@ inline fn step_mux_stream_bidi_stage<Stage>(
     trans:    net::Transport&,
     slot_idx: i32,
 ) -> bool {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
     var msg: u8[>..] = [];
     var writer = make_mux_stream_writer(d, slot.ctx);
@@ -1359,6 +1379,7 @@ inline fn complete_mux_builtin_unary(
 ) -> bool {
     var req = http::new_request("POST", "");
     build_http_req_from_slot(mux, slot_idx, req);
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
     var res = http::Response { .. };
     if slot.is_builtin_health_check {
@@ -1377,6 +1398,7 @@ inline fn complete_mux_health_watch(
 ) -> bool {
     var req = http::new_request("POST", "");
     build_http_req_from_slot(mux, slot_idx, req);
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
     var req_pb: u8[>..] = [];
     var err_res = http::Response { .. };
@@ -1401,8 +1423,9 @@ inline fn step_ready_mux_streams_fn<
     let cnt = mux.slots.len;
     var req = http::new_request("POST", "");
     for i in cnt {
+        guard i < mux.slots.len else { break; }
         let idx = i as i32;
-        let slot .= mux.slots[idx];
+        let slot .= mux.slots[i];
         guard slot.active && !slot.request_dispatched else { continue; }
         if slot.ctx.is_deadline_exceeded(now_ns) {
             guard fail_mux_stream_status(mux, trans, idx, grpc::StatusCode.DeadlineExceeded, "Deadline exceeded") else {
@@ -1441,6 +1464,7 @@ inline fn complete_mux_stage_stream<Stage>(
 ) -> bool {
     var req = http::new_request("POST", "");
     build_http_req_from_slot(mux, slot_idx, req);
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
     var res = http::Response { .. };
     if slot.method_type == grpc::MethodType.Unary {
@@ -1480,8 +1504,9 @@ inline fn step_ready_mux_streams_stage<Stage>(
 ) -> bool {
     let cnt = mux.slots.len;
     for i in cnt {
+        guard i < mux.slots.len else { break; }
         let idx = i as i32;
-        let slot .= mux.slots[idx];
+        let slot .= mux.slots[i];
         guard slot.active && !slot.request_dispatched else { continue; }
         if slot.ctx.is_deadline_exceeded(now_ns) {
             guard fail_mux_stream_status(mux, trans, idx, grpc::StatusCode.DeadlineExceeded, "Deadline exceeded") else {

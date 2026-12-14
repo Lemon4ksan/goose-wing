@@ -291,13 +291,16 @@ fn check_probe_timeouts(
 fn unregister_target_for_probing(checker: ClusterHealthChecker&, target_idx: i32) -> bool {
     guard target_idx >= 0 else { return false; }
     let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
-    let n = checker.slots.len;
-    let found = slot_idx != proxy_internal::HEALTH_SLOT_NONE && slot_idx >= 0 && slot_idx < n;
-    guard found else { return false; }
+    guard slot_idx != proxy_internal::HEALTH_SLOT_NONE && slot_idx >= 0 && slot_idx < checker.slots.len else {
+        return false;
+    }
 
     proxy_internal::cleanup_async_probe_slot(checker.slots[slot_idx]);
+    let n = checker.slots.len;
+    guard n > 0 && slot_idx < n else { return false; }
     let last = n - 1;
     for i in (slot_idx as i64)..last {
+        guard i >= 0 && i + 1 < checker.slots.len else { break; }
         checker.slots[i] = checker.slots[i + 1];
     }
     checker.slots.resize(last);
@@ -512,6 +515,7 @@ inline fn step_probe_slot_once(
     active_count:    i32&,
     completed_count: i32&,
 ) {
+    guard slot_idx >= 0 && slot_idx < checker.slots.len else { return; }
     let slot .= checker.slots[slot_idx];
     guard slot.in_use else { return; }
     let t_idx = slot.target_idx;

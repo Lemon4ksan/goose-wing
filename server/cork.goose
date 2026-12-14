@@ -168,7 +168,8 @@ fn cork_begin_http1_chunked(
     }
     let term_idx = core::fast_find_crlfcrlf(hdr_wire[..]);
     guard term_idx >= 0 else { return -1; }
-    let hdr_end = clamp(core::add_sat_i64(term_idx, 4), 0, hdr_wire.len);
+    let hdr_end = min(core::add_sat_i64(term_idx, 4), hdr_wire.len);
+    guard hdr_end >= 0 && hdr_end <= hdr_wire.len else { return -1; }
     return server_cork_write(sc, hdr_wire[..hdr_end]);
 }
 

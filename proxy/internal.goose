@@ -1077,8 +1077,10 @@ fn flush_async_probe_tls_tx(slot: proxy::TargetProbeSlot&) -> i32 {
             guard n <= tmp.len && slot.tls_tx_buf.try_set(tmp[..n]) else { return -1; }
         }
     }
-    while slot.tls_tx_sent < slot.tls_tx_buf.len {
-        let rem = slot.tls_tx_buf[slot.tls_tx_sent..];
+    while slot.tls_tx_sent >= 0 && slot.tls_tx_sent < slot.tls_tx_buf.len {
+        let tx_off = slot.tls_tx_sent;
+        guard tx_off >= 0 && tx_off < slot.tls_tx_buf.len else { break; }
+        let rem = slot.tls_tx_buf[tx_off..];
         let sent = net::fd_send(slot.probe_fd, rem);
         if sent == -2 { return 0; }
         guard sent > 0 && sent <= rem.len else { return -1; }
@@ -1122,8 +1124,10 @@ fn step_async_probe_tls_hs(slot: proxy::TargetProbeSlot&) -> i32 {
 }
 
 inline fn step_async_probe_send_plain(slot: proxy::TargetProbeSlot&) -> i32 {
-    while slot.tx_sent < slot.tx_buf.len {
-        let rem = slot.tx_buf[slot.tx_sent..];
+    while slot.tx_sent >= 0 && slot.tx_sent < slot.tx_buf.len {
+        let tx_off = slot.tx_sent;
+        guard tx_off >= 0 && tx_off < slot.tx_buf.len else { break; }
+        let rem = slot.tx_buf[tx_off..];
         let sent = net::fd_send(slot.probe_fd, rem);
         if sent == -2 { return 0; }
         guard sent > 0 && sent <= rem.len else { return -1; }
@@ -1133,8 +1137,10 @@ inline fn step_async_probe_send_plain(slot: proxy::TargetProbeSlot&) -> i32 {
 }
 
 inline fn step_async_probe_send_tls(slot: proxy::TargetProbeSlot&) -> i32 {
-    while slot.tx_sent < slot.tx_buf.len {
-        let nw, st = tls::tls_endpoint_write_app(slot.tls_ep, slot.tx_buf[slot.tx_sent..]);
+    while slot.tx_sent >= 0 && slot.tx_sent < slot.tx_buf.len {
+        let tx_off = slot.tx_sent;
+        guard tx_off >= 0 && tx_off < slot.tx_buf.len else { break; }
+        let nw, st = tls::tls_endpoint_write_app(slot.tls_ep, slot.tx_buf[tx_off..]);
         let fl = flush_async_probe_tls_tx(slot);
         guard fl >= 0 else { return -1; }
         if nw > 0 {
@@ -1158,15 +1164,16 @@ fn step_async_probe_send(slot: proxy::TargetProbeSlot&) -> i32 {
 fn step_async_probe_recv_plain(slot: proxy::TargetProbeSlot&, expected_status: u16) -> i32 {
     var chunk: u8[512] = [0; 512];
     let rem = core::sub_sat_i64(slot.rx_buf.cap, slot.rx_buf.len);
-    guard rem > 0 else {
+    let take = min(rem, chunk.len);
+    guard take > 0 && take <= chunk.len else {
         return if proxy::evaluate_probe_response(slot.rx_buf[..], expected_status) { 1 } else { -1 };
     }
-    let n = net::fd_recv(slot.probe_fd, chunk[..rem], 0);
+    let n = net::fd_recv(slot.probe_fd, chunk[..take], 0);
     if n == -2 { return 0; }
     if n == 0 {
         return if proxy::evaluate_probe_response(slot.rx_buf[..], expected_status) { 1 } else { -1 };
     }
-    guard n > 0 && n <= rem && slot.rx_buf.try_append(chunk[..n]) else { return -1; }
+    guard n > 0 && n <= take && slot.rx_buf.try_append(chunk[..n]) else { return -1; }
     if core::find_crlf(slot.rx_buf[..]) >= 0 {
         return if proxy::evaluate_probe_response(slot.rx_buf[..], expected_status) { 1 } else { -1 };
     }
@@ -1193,8 +1200,10 @@ inline fn read_async_probe_tls_app(
     expected_status: u16,
 ) -> i32 {
     var chunk: u8[512] = [0; 512];
-    let nr, rst = tls::tls_endpoint_read_app(slot.tls_ep, chunk[..rem]);
-    if nr > 0 && nr <= rem {
+    let take = min(rem, chunk.len);
+    guard take > 0 && take <= chunk.len else { return -1; }
+    let nr, rst = tls::tls_endpoint_read_app(slot.tls_ep, chunk[..take]);
+    if nr > 0 && nr <= take {
         guard slot.rx_buf.try_append(chunk[..nr]) else { return -1; }
         return 0;
     }
