@@ -32,30 +32,41 @@ const H3_STATUS_SWITCHING_PROTOCOLS: i32 = 101;
 
 // ---- Connection Constructors & Push Control --------------------------------
 
-fn new_client_connection(settings: const rfc::H3Settings&) -> Connection {
+fn new_client_connection(
+    settings:             const rfc::H3Settings&,
+    strict_stream_errors: bool = false,
+) -> Connection {
     let max_blk = min(settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
     return Connection {
-        role:            ConnRole.Client,
-        local_settings:  settings,
-        qpack_dec_table: new_qpack_table(settings.qpack_max_table_capacity, max_blk, 0),
-        qpack_table:     new_qpack_table(settings.qpack_max_table_capacity, max_blk, 0),
+        role:                 ConnRole.Client,
+        strict_stream_errors: strict_stream_errors,
+        local_settings:       settings,
+        qpack_dec_table:      new_qpack_table(settings.qpack_max_table_capacity, max_blk, 0),
+        qpack_table:          new_qpack_table(settings.qpack_max_table_capacity, max_blk, 0),
         ..
     };
 }
 
-fn new_server_connection(settings: const rfc::H3Settings&) -> Connection {
+fn new_server_connection(
+    settings:             const rfc::H3Settings&,
+    strict_stream_errors: bool = false,
+) -> Connection {
     let max_blk = min(settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
     return Connection {
-        role:            ConnRole.Server,
-        local_settings:  settings,
-        qpack_dec_table: new_qpack_table(settings.qpack_max_table_capacity, max_blk, 0),
-        qpack_table:     new_qpack_table(settings.qpack_max_table_capacity, max_blk, 0),
+        role:                 ConnRole.Server,
+        strict_stream_errors: strict_stream_errors,
+        local_settings:       settings,
+        qpack_dec_table:      new_qpack_table(settings.qpack_max_table_capacity, max_blk, 0),
+        qpack_table:          new_qpack_table(settings.qpack_max_table_capacity, max_blk, 0),
         ..
     };
 }
 
-// Releases all pooled QPACK blocked-stream buffers owned by `conn` and marks it closed.
+// Releases all pooled QPACK blocked-stream and large-body buffers owned by `conn` and marks it closed.
 fn close_connection(conn: Connection&) {
+    for &s in conn.streams {
+        h3_internal::release_stream_large_bufs(s);
+    }
     qpack_release_all_blocked(conn.qpack_table);
     qpack_release_all_blocked(conn.qpack_dec_table);
     conn.state = ConnState.Closed;
@@ -170,6 +181,7 @@ fn open_request_stream(conn: Connection&) -> u64, bool {
     };
 
     if slot_idx >= 0 && slot_idx < conn.streams.len {
+        h3_internal::release_stream_large_bufs(conn.streams[slot_idx]);
         conn.streams[slot_idx] = ent;
     } else {
         guard conn.streams.try_push(ent) else { return 0, false; }
@@ -177,38 +189,6 @@ fn open_request_stream(conn: Connection&) -> u64, bool {
 
     conn.next_bidi_stream_id += 4;
     return sid, true;
-}
-
-fn prepend_qpack_section_prefix<B>(
-    tbl:          QpackTable&,
-    stream_id:    u64,
-    base:         u64,
-    max_dyn_abs:  u64,
-    used_any_dyn: bool,
-    out:          B&,
-) -> bool {
-    let saved_len = out.len;
-    let saved_tbl = tbl;
-    var committed = false;
-    defer if !committed {
-        out.resize(saved_len);
-        tbl = saved_tbl;
-    };
-    if used_any_dyn {
-        // RFC 9204 Section 4.5.1.1: Required Insert Count - Required Insert Count equals one more than the largest absolute index referenced.
-        let ric = max_dyn_abs + 1;
-        guard qpack_track_unacked_stream(tbl, stream_id, ric) else { return false; }
-        let enc_ric = encode_ric(ric, tbl.max_capacity_bytes);
-        guard rfc::hpack_encode_int(out, enc_ric, 8, 0x00) else { return false; }
-        let sign_bit, delta_base = encode_base(base, ric);
-        let sign_mask: u8 = if sign_bit != 0 { 0x80 } else { 0x00 };
-        guard rfc::hpack_encode_int(out, delta_base, 7, sign_mask) else { return false; }
-        committed = true;
-        return true;
-    }
-    guard out.try_push(0x00 as u8) && out.try_push(0x00 as u8) else { return false; }
-    committed = true;
-    return true;
 }
 
 fn finish_qpack_headers_frame<B>(
@@ -220,7 +200,7 @@ fn finish_qpack_headers_frame<B>(
     body_fields:  const u8[:],
     out:          B&,
 ) -> bool {
-    var qpack_payload: u8[..4096] = [];
+    var qpack_payload: u8[..16384] = [];
     return prepend_qpack_section_prefix(
         tbl, stream_id, base, max_dyn_abs, used_any_dyn, qpack_payload,
     ) && qpack_payload.try_append(body_fields) &&
@@ -267,7 +247,7 @@ fn send_request_headers<B>(
     let base = enc_tbl.insert_count;
     var max_dyn_abs = 0 as u64;
     var used_any_dyn = false;
-    var body_fields: u8[..4096] = [];
+    var body_fields: u8[..16384] = [];
 
     guard encode_qpack_field_dynamic(
         enc_tbl, stream_id, base, ":method", method,
@@ -317,7 +297,126 @@ fn activate_qpack_dynamic_table(conn: Connection&, new_cap: u64) -> bool {
     if new_cap > conn.qpack_table.max_capacity_bytes {
         conn.qpack_table.max_capacity_bytes = new_cap;
     }
+    if conn.peer_settings_received {
+        conn.qpack_table.max_blocked = min(conn.peer_settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
+    }
     return encode_qpack_set_capacity(conn.qpack_table, new_cap, conn.encoder_stream_buf);
+}
+
+// Encodes an Extended CONNECT request HEADERS frame with `:protocol` (RFC 9220 Section 3).
+fn send_extended_connect_request<B>(
+    conn:          Connection&,
+    stream_id:     u64,
+    scheme:        const u8[:],
+    authority:     const u8[:],
+    path:          const u8[:],
+    protocol:      const u8[:],
+    extra_headers: const http::HeaderMap&,
+    end_stream:    bool,
+    out:           B&,
+) -> bool {
+    guard conn.role == ConnRole.Client && conn.state != ConnState.Closed && protocol.len > 0 else {
+        return false;
+    }
+    if conn.peer_settings_received {
+        guard conn.peer_settings.enable_connect_protocol > 0 else { return false; }
+    }
+    guard !(conn.goaway_received && stream_id >= conn.goaway_max_stream_id) else { return false; }
+    let s_idx, found = find_stream_idx(conn, stream_id);
+    guard found && s_idx >= 0 && s_idx < conn.streams.len else { return false; }
+    guard !conn.streams[s_idx].headers_sent && !conn.streams[s_idx].fin_sent else { return false; }
+
+    var enc_tbl .= conn.qpack_static_only_tbl;
+    if conn.local_qpack_enc_activated {
+        enc_tbl .= conn.qpack_table;
+    }
+    let saved_out_len = out.len;
+    let saved_enc_len = conn.encoder_stream_buf.len;
+    let saved_tbl = enc_tbl;
+    var committed = false;
+    defer if !committed {
+        out.resize(saved_out_len);
+        conn.encoder_stream_buf.resize(saved_enc_len);
+        enc_tbl = saved_tbl;
+    };
+
+    let base = enc_tbl.insert_count;
+    var max_dyn_abs = 0 as u64;
+    var used_any_dyn = false;
+    var body_fields: u8[..16384] = [];
+
+    guard encode_qpack_field_dynamic(
+        enc_tbl, stream_id, base, ":method", "CONNECT",
+        body_fields, conn.encoder_stream_buf, max_dyn_abs, used_any_dyn, true,
+    ) && encode_qpack_field_dynamic(
+        enc_tbl, stream_id, base, ":protocol", protocol,
+        body_fields, conn.encoder_stream_buf, max_dyn_abs, used_any_dyn, true,
+    ) && encode_qpack_field_dynamic(
+        enc_tbl, stream_id, base, ":scheme", scheme,
+        body_fields, conn.encoder_stream_buf, max_dyn_abs, used_any_dyn, true,
+    ) && encode_qpack_field_dynamic(
+        enc_tbl, stream_id, base, ":authority", authority,
+        body_fields, conn.encoder_stream_buf, max_dyn_abs, used_any_dyn, true,
+    ) && encode_qpack_field_dynamic(
+        enc_tbl, stream_id, base, ":path", path,
+        body_fields, conn.encoder_stream_buf, max_dyn_abs, used_any_dyn, true,
+    ) && h3_internal::encode_h3_extra_headers(
+        enc_tbl, stream_id, base, extra_headers,
+        body_fields, conn.encoder_stream_buf, max_dyn_abs, used_any_dyn,
+    ) else {
+        return false;
+    }
+    guard finish_qpack_headers_frame(
+        enc_tbl, stream_id, base, max_dyn_abs, used_any_dyn, body_fields[..], out,
+    ) else {
+        return false;
+    }
+    guard s_idx >= 0 && s_idx < conn.streams.len else { return false; }
+    let st .= conn.streams[s_idx];
+    let _ = st.req_method.try_set("CONNECT");
+    let _ = st.req_protocol.try_set(protocol);
+    st.is_webtransport = protocol.eq_ascii_fold(rfc::WEBTRANSPORT_PROTOCOL);
+    st.headers_sent = true;
+    if end_stream {
+        mark_stream_fin_sent(st);
+    }
+    committed = true;
+    return true;
+}
+
+// Encodes trailing HEADERS on an open client request stream and marks local FIN (RFC 9114 §4.1).
+fn send_request_trailers<B>(
+    conn:      Connection&,
+    stream_id: u64,
+    trailers:  const http::HeaderMap&,
+    out:       B&,
+) -> bool {
+    guard conn.role == ConnRole.Client && conn.state != ConnState.Closed else { return false; }
+    let s_idx, found = find_stream_idx(conn, stream_id);
+    guard found && s_idx >= 0 && s_idx < conn.streams.len else { return false; }
+    guard conn.streams[s_idx].headers_sent && !conn.streams[s_idx].fin_sent else { return false; }
+
+    var enc_tbl .= conn.qpack_static_only_tbl;
+    if conn.local_qpack_enc_activated {
+        enc_tbl .= conn.qpack_table;
+    }
+    let saved_out_len = out.len;
+    let saved_enc_len = conn.encoder_stream_buf.len;
+    let saved_tbl = enc_tbl;
+    var committed = false;
+    defer if !committed {
+        out.resize(saved_out_len);
+        conn.encoder_stream_buf.resize(saved_enc_len);
+        enc_tbl = saved_tbl;
+    };
+
+    guard encode_h3_response_trailers(conn, enc_tbl, stream_id, trailers, out) else {
+        return false;
+    }
+    guard s_idx >= 0 && s_idx < conn.streams.len else { return false; }
+    mark_stream_fin_sent(conn.streams[s_idx]);
+    committed = true;
+    return true;
 }
 
 // Encodes a DATA frame on an open request stream.
@@ -352,12 +451,13 @@ fn handle_peer_control_frame(conn: Connection&, hdr: const FrameHeader&, payload
         if hdr.frame_type != rfc::H3_FRAME_SETTINGS {
             return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_MISSING_SETTINGS);
         }
-        let parsed_settings, set_err = parse_settings_frame(payload);
+        let parsed_settings, set_err = parse_settings_frame(payload, h3_internal::H3_MAX_SETTINGS_PAYLOAD_SIZE);
         guard set_err == rfc::H3_ERR_NO_ERROR else {
             return h3_internal::fail_h3_conn(conn, set_err);
         }
         conn.peer_settings = parsed_settings;
         conn.peer_settings_received = true;
+        conn.qpack_table.max_blocked = min(parsed_settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
         conn.state = ConnState.Active;
         return rfc::H3_ERR_NO_ERROR;
     }
@@ -495,14 +595,14 @@ fn finalize_h3_header_validation(
     let st .= conn.streams[s_idx];
     if conn.role == ConnRole.Client && st.status_code >= 100 &&
        st.status_code < 200 && st.content_length >= 0 {
-        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+        return h3_internal::fail_h3_stream_or_conn(conn, s_idx, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
     if counts.pseudo_authority > 0 && counts.host > 0 && !auth_val.eq_ascii_fold(host_val) {
-        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+        return h3_internal::fail_h3_stream_or_conn(conn, s_idx, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
     if conn.role == ConnRole.Server && !counts.is_connect &&
        counts.pseudo_authority == 0 && counts.host == 0 {
-        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+        return h3_internal::fail_h3_stream_or_conn(conn, s_idx, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
     let ok_pseudos = h3_internal::validate_h3_pseudo_headers(
         conn.role, counts.pseudo_status, counts.pseudo_method,
@@ -512,7 +612,7 @@ fn finalize_h3_header_validation(
     let bad_asterisk = conn.role == ConnRole.Server && st.req_path[..] == "*" &&
         st.req_method[..] != "OPTIONS";
     guard ok_pseudos && !bad_asterisk else {
-        return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_GENERAL_PROTOCOL);
+        return h3_internal::fail_h3_stream_or_conn(conn, s_idx, rfc::H3_ERR_GENERAL_PROTOCOL);
     }
     if conn.role == ConnRole.Server || st.status_code >= 200 {
         st.headers_received = true;
@@ -614,10 +714,7 @@ fn get_status_code(conn: const Connection&, stream_id: u64) -> i32, bool {
 fn get_response_body(conn: const Connection&, stream_id: u64) -> const u8[:], bool {
     let s_idx, found = find_stream_idx(conn, stream_id);
     if found && s_idx >= 0 && s_idx < conn.streams.len {
-        let st .= conn.streams[s_idx];
-        let rlen = st.received_body.len;
-        guard rlen >= 0 && rlen <= st.received_body.cap else { return "", false; }
-        return st.received_body[0..rlen], true;
+        return h3_internal::get_stream_body_slice(conn.streams[s_idx]), true;
     }
     return "", false;
 }
@@ -625,13 +722,7 @@ fn get_response_body(conn: const Connection&, stream_id: u64) -> const u8[:], bo
 fn drain_response_body(conn: Connection&, stream_id: u64, out: u8[>..]&) -> i64 {
     let s_idx, found = find_stream_idx(conn, stream_id);
     guard found && s_idx >= 0 && s_idx < conn.streams.len else { return 0; }
-    let st .= conn.streams[s_idx];
-    let n = st.received_body.len;
-    if n > 0 && n <= st.received_body.cap {
-        out.append(st.received_body[0..n]);
-        st.received_body.clear();
-    }
-    return n;
+    return h3_internal::drain_stream_body_slice(conn.streams[s_idx], out);
 }
 
 fn copy_h3_header_map(src: const http::HeaderMap&, out_map: http::HeaderMap&) -> bool {
@@ -686,7 +777,7 @@ fn encode_h3_response_trailers<B>(
     let tr_base = enc_tbl.insert_count;
     var tr_max_dyn = 0 as u64;
     var tr_used_dyn = false;
-    var tr_fields: u8[..4096] = [];
+    var tr_fields: u8[..16384] = [];
     guard h3_internal::encode_h3_extra_headers(
         enc_tbl, stream_id, tr_base, trailers,
         tr_fields, conn.encoder_stream_buf, tr_max_dyn, tr_used_dyn,
@@ -739,7 +830,7 @@ fn send_response_headers_body_and_trailers<B>(
     let base = enc_tbl.insert_count;
     var max_dyn_abs = 0 as u64;
     var used_any_dyn = false;
-    var body_fields: u8[..4096] = [];
+    var body_fields: u8[..16384] = [];
 
     guard encode_qpack_field_dynamic(
         enc_tbl, stream_id, base, ":status", sc_str[..],
@@ -812,4 +903,72 @@ fn select_next_tx_stream(conn: Connection&) -> u64, bool {
     conn.sched_cycle = next_cycle;
     conn.streams[best_idx].last_scheduled_cycle = next_cycle;
     return conn.streams[best_idx].stream_id, true;
+}
+
+// Cancels `stream_id`, releases QPACK/body state, and emits QPACK Stream Cancellation onto `decoder_stream_buf`.
+fn cancel_request_stream(conn: Connection&, stream_id: u64) -> bool {
+    let s_idx, found = find_stream_idx(conn, stream_id);
+    guard found && s_idx >= 0 && s_idx < conn.streams.len else { return false; }
+    let st .= conn.streams[s_idx];
+    st.state = StreamState.Closed;
+    st.reset_pending = true;
+    h3_internal::release_stream_large_bufs(st);
+    let _ = qpack_unblock_stream(conn.qpack_table, stream_id);
+    let _ = qpack_unblock_stream(conn.qpack_dec_table, stream_id);
+    return encode_qpack_stream_cancel(conn.decoder_stream_buf, stream_id);
+}
+
+// Drains queued outbound QPACK Decoder Stream instructions into `out`, returning bytes drained.
+fn drain_qpack_decoder_stream(conn: Connection&, out: u8[>..]&) -> i64 {
+    let n = conn.decoder_stream_buf.len;
+    if n > 0 {
+        out.append(conn.decoder_stream_buf[..]);
+        conn.decoder_stream_buf.clear();
+    }
+    return n;
+}
+
+// Drains queued outbound QPACK Encoder Stream instructions into `out`, returning bytes drained.
+fn drain_qpack_encoder_stream(conn: Connection&, out: u8[>..]&) -> i64 {
+    let n = conn.encoder_stream_buf.len;
+    if n > 0 {
+        out.append(conn.encoder_stream_buf[..]);
+        conn.encoder_stream_buf.clear();
+    }
+    return n;
+}
+
+// Returns the unidirectional push stream ID assigned to `push_id`, or `false` if not opened yet.
+fn get_push_stream_id(conn: const Connection&, push_id: u64) -> u64, bool {
+    for &s in conn.streams {
+        if s.kind == StreamKind.Push && s.has_push_id && s.push_id == push_id {
+            return s.stream_id, true;
+        }
+    }
+    return 0, false;
+}
+
+// Emits a WebTransport bidirectional stream framing header when WebTransport is negotiated.
+fn open_webtransport_bidi_stream<B>(conn: Connection&, session_id: u64, out_hdr: B&) -> u64, bool {
+    guard conn.local_settings.enable_webtransport > 0 && conn.peer_settings.enable_webtransport > 0 else {
+        return 0, false;
+    }
+    let sid, ok_sid = open_request_stream(conn);
+    guard ok_sid else { return 0, false; }
+    guard encode_wt_bidi_stream_header(out_hdr, session_id) else { return 0, false; }
+    let s_idx, found = find_stream_idx(conn, sid);
+    if found && s_idx >= 0 && s_idx < conn.streams.len {
+        conn.streams[s_idx].kind = StreamKind.WebTransport;
+        conn.streams[s_idx].is_webtransport = true;
+        conn.streams[s_idx].wt_session_id = session_id;
+    }
+    return sid, true;
+}
+
+// Emits a WebTransport unidirectional stream framing header when WebTransport is negotiated.
+fn open_webtransport_uni_stream<B>(conn: const Connection&, session_id: u64, out_hdr: B&) -> bool {
+    guard conn.local_settings.enable_webtransport > 0 && conn.peer_settings.enable_webtransport > 0 else {
+        return false;
+    }
+    return encode_wt_uni_stream_header(out_hdr, session_id);
 }

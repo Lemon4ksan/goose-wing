@@ -56,19 +56,35 @@ fn record_space_sent_packet(space: quic::PnSpaceState&, meta: const quic::SentPa
     }
 }
 
-fn record_space_recv_packet(space: quic::PnSpaceState&, pn: u64) {
+fn record_space_recv_packet(space: quic::PnSpaceState&, pn: u64, now_us: u64 = 0) {
     space.has_recv_packets = true;
     if pn > space.largest_recv_pn || space.recv_ranges.len == 0 {
         space.largest_recv_pn = pn;
+        if now_us > 0 {
+            space.largest_recv_time_us = now_us;
+        }
     }
     quic::record_tracked_received_pn(
         space.recv_ranges, space.has_min_tracked_pn, space.min_tracked_pn, pn,
     );
 }
 
-fn generate_space_ack(space: quic::PnSpaceState&) -> quic::AckFrame, bool {
+fn calc_encoded_ack_delay(largest_recv_time_us: u64, now_us: u64, ack_delay_exp: u64) -> u64 {
+    guard now_us > 0 && largest_recv_time_us > 0 && now_us >= largest_recv_time_us else {
+        return 0;
+    }
+    let exp = if ack_delay_exp <= 20 { ack_delay_exp } else { 3 };
+    return (now_us - largest_recv_time_us) >> exp;
+}
+
+fn generate_space_ack(
+    space:         quic::PnSpaceState&,
+    now_us:        u64 = 0,
+    ack_delay_exp: u64 = 3,
+) -> quic::AckFrame, bool {
     guard space.recv_ranges.len > 0 else { return quic::AckFrame { .. }, false; }
-    return quic::build_ack_frame(space.recv_ranges, 0);
+    let delay = calc_encoded_ack_delay(space.largest_recv_time_us, now_us, ack_delay_exp);
+    return quic::build_ack_frame(space.recv_ranges, delay);
 }
 
 inline fn advance_ack_range_cursor(
@@ -168,12 +184,17 @@ fn calc_lost_bytes(lost_pkts: const quic::SentPacketMeta[..128]&) -> u64 {
     return lost_bytes;
 }
 
-inline fn update_bbr_sample_bw(bbr: quic::BbrState&, acked_bytes: u64, eff_rtt: u64) {
-    if acked_bytes >= rfc::PMTU_BASE && eff_rtt > 0 {
-        let sample_bw = (acked_bytes * 8000000) / eff_rtt;
-        if sample_bw > bbr.bw_hi_bps {
-            bbr.bw_hi_bps = sample_bw;
-        }
+inline fn update_bbr_sample_bw(
+    bbr:         quic::BbrState&,
+    acked_bytes: u64,
+    eff_rtt:     u64,
+    round_done:  bool = false,
+) {
+    if acked_bytes > 0 && eff_rtt > 0 {
+        let sample_bw = core::mul_sat_u64(acked_bytes, 8000000) / eff_rtt;
+        quic::record_bw_sample(bbr, sample_bw, round_done);
+    } else if round_done {
+        quic::record_bw_sample(bbr, 0, true);
     }
 }
 
@@ -185,7 +206,23 @@ inline fn update_bbr_on_ack(
     ecn_ce_count:    u64,
     new_acked_pkts:  u64,
     round_done:      bool,
+    now_us:          u64 = 0,
+    eff_rtt_us:      u64 = 0,
 ) {
+    if conn.cc_algo == quic::QuicCcAlgorithm.Cubic {
+        if lost_bytes > 0 || ecn_ce_count > 0 {
+            quic::on_loss(conn.cubic, now_us);
+        } else if acked_bytes > 0 {
+            let _ = quic::on_ack(
+                conn.cubic, now_us, max(eff_rtt_us, 1000), in_flight_bytes, rfc::PMTU_BASE, acked_bytes,
+            );
+        }
+        let cwnd = core::mul_sat_u64(conn.cubic.cwnd_segments, rfc::PMTU_BASE);
+        conn.bbr.cwnd_bytes = max(cwnd, core::mul_sat_u64(2, rfc::PMTU_BASE));
+        let pacing_bps = core::mul_sat_u64(conn.bbr.cwnd_bytes, 8000000) / max(eff_rtt_us, 1000);
+        pacer_set_rate(conn.pacer, pacing_bps);
+        return;
+    }
     if lost_bytes > 0 || ecn_ce_count > 0 {
         quic::on_congestion_signal(
             conn.bbr,
@@ -197,7 +234,9 @@ inline fn update_bbr_on_ack(
         );
         quic::update_pacing_and_cwnd(conn.bbr, 0);
     } else if acked_bytes > 0 {
-        if round_done {
+        if conn.bbr.strict_draft {
+            quic::step_bbr_on_ack(conn.bbr, round_done, acked_bytes, in_flight_bytes);
+        } else if round_done {
             quic::advance_cycle(conn.bbr, true, acked_bytes);
         } else {
             quic::update_pacing_and_cwnd(conn.bbr, acked_bytes);
@@ -225,14 +264,20 @@ fn process_space_ack(
         mark_acked_packets_in_space(space, acked_ranges, now_us);
 
     if new_acked_pkts > 0 && latest_rtt_us > 0 {
-        let ack_delay_us = core::mul_sat_u64(ack_frame.ack_delay, 8);
+        let exp = (if conn.peer_ack_delay_exponent <= 20 { conn.peer_ack_delay_exponent } else { 3 }) as u32;
+        let ack_delay_us = core::shl_sat_u64(ack_frame.ack_delay, exp);
         let confirmed = is_app
             && (conn.state == quic::QuicConnState.Established || conn.state == quic::QuicConnState.Handshake);
         quic::update_rtt(conn.rtt, latest_rtt_us, ack_delay_us, confirmed, now_us);
     }
 
+    let round_done = space.largest_acked_pn >= space.largest_sent_pn;
     let eff_rtt = if latest_rtt_us > 0 { latest_rtt_us } else { conn.rtt.smoothed_rtt_us };
-    update_bbr_sample_bw(conn.bbr, acked_bytes, eff_rtt);
+    let app_lim = in_flight_bytes == 0 && acked_bytes < rfc::PMTU_BASE;
+    conn.bbr.app_limited = app_lim;
+    if acked_bytes >= rfc::PMTU_BASE && eff_rtt > 0 {
+        update_bbr_sample_bw(conn.bbr, acked_bytes, eff_rtt, round_done);
+    }
 
     var lost_pkts: quic::SentPacketMeta[..128] = [];
     let _ = quic::detect_lost_packets(space, conn.rtt, now_us, lost_pkts);
@@ -242,7 +287,6 @@ fn process_space_ack(
     let eff_ecn_ce = if ecn_ok { new_ecn_ce } else { 0 };
 
     quic::check_probe_rtt(conn.bbr, now_us, eff_rtt);
-    let round_done = space.largest_acked_pn >= space.largest_sent_pn;
     update_bbr_on_ack(
         conn,
         in_flight_bytes,
@@ -251,6 +295,8 @@ fn process_space_ack(
         eff_ecn_ce,
         new_acked_pkts,
         round_done,
+        now_us,
+        eff_rtt,
     );
     return true;
 }
@@ -269,9 +315,10 @@ inline fn dispatch_one_rtt_packet(
     conn:       quic::QuicConnection&,
     hdr:        const quic::QuicHeader&,
     out_ack:    quic::AckFrame&,
-    rx_path_id: u64,
+    rx_path_id: u64 = 0,
+    now_us:     u64 = 0,
 ) -> quic::ProcessResult {
-    if conn.state == quic::QuicConnState.Handshake || conn.state == quic::QuicConnState.Initial {
+    if conn.state == quic::QuicConnState.Initial || conn.state == quic::QuicConnState.Handshake {
         conn.state = quic::QuicConnState.Established;
         conn.validated_address = true;
     }
@@ -281,13 +328,17 @@ inline fn dispatch_one_rtt_packet(
             return quic::ProcessResult { handled: false, needs_ack: false };
         }
         let slot .= conn.mp.paths[p_idx];
+        if hdr.packet_number > slot.rx_largest_pn || slot.rx_recv_ranges.len == 0 {
+            if now_us > 0 { slot.largest_recv_time_us = now_us; }
+        }
         quic::mp_record_path_rx_pn(slot, hdr.packet_number);
-        let ack, needs_ack = quic::build_ack_frame(slot.rx_recv_ranges, 0);
+        let delay = calc_encoded_ack_delay(slot.largest_recv_time_us, now_us, conn.local_ack_delay_exponent);
+        let ack, needs_ack = quic::build_ack_frame(slot.rx_recv_ranges, delay);
         if needs_ack { out_ack = ack; }
         return quic::ProcessResult { handled: true, needs_ack: needs_ack };
     }
-    record_space_recv_packet(conn.app_space, hdr.packet_number);
-    let ack, needs_ack = generate_space_ack(conn.app_space);
+    record_space_recv_packet(conn.app_space, hdr.packet_number, now_us);
+    let ack, needs_ack = generate_space_ack(conn.app_space, now_us, conn.local_ack_delay_exponent);
     if needs_ack { out_ack = ack; }
     return quic::ProcessResult { handled: true, needs_ack: needs_ack };
 }
@@ -297,14 +348,15 @@ fn dispatch_packet_type(
     hdr:        const quic::QuicHeader&,
     out_ack:    quic::AckFrame&,
     rx_path_id: u64 = 0,
+    now_us:     u64 = 0,
 ) -> quic::ProcessResult {
     guard !quic_conn_is_closing_or_closed(conn.state) else {
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
 
     if hdr.header_type == quic::QuicHeaderType.Initial {
-        record_space_recv_packet(conn.initial_space, hdr.packet_number);
-        let ack, needs_ack = generate_space_ack(conn.initial_space);
+        record_space_recv_packet(conn.initial_space, hdr.packet_number, now_us);
+        let ack, needs_ack = generate_space_ack(conn.initial_space, 0, conn.local_ack_delay_exponent);
         if needs_ack { out_ack = ack; }
         return quic::ProcessResult { handled: true, needs_ack: needs_ack };
     }
@@ -316,20 +368,20 @@ fn dispatch_packet_type(
         if conn.role == quic::QuicRole.Server {
             conn.validated_address = true;
         }
-        record_space_recv_packet(conn.handshake_space, hdr.packet_number);
-        let ack, needs_ack = generate_space_ack(conn.handshake_space);
+        record_space_recv_packet(conn.handshake_space, hdr.packet_number, now_us);
+        let ack, needs_ack = generate_space_ack(conn.handshake_space, 0, conn.local_ack_delay_exponent);
         if needs_ack { out_ack = ack; }
         return quic::ProcessResult { handled: true, needs_ack: needs_ack };
     }
 
     if hdr.header_type == quic::QuicHeaderType.ZeroRtt {
         // RFC 9000 Section 12.3: Packet Numbers - 0-RTT packets share the Application Data PN space for duplicate suppression.
-        record_space_recv_packet(conn.app_space, hdr.packet_number);
+        record_space_recv_packet(conn.app_space, hdr.packet_number, now_us);
         return quic::ProcessResult { handled: true, needs_ack: false };
     }
 
     if hdr.header_type == quic::QuicHeaderType.OneRtt {
-        return dispatch_one_rtt_packet(conn, hdr, out_ack, rx_path_id);
+        return dispatch_one_rtt_packet(conn, hdr, out_ack, rx_path_id, now_us);
     }
 
     if hdr.header_type == quic::QuicHeaderType.VersionNegotiation {
@@ -807,12 +859,39 @@ inline fn handle_handshake_done_frame(conn: quic::QuicConnection&) -> quic::Proc
     return quic::ProcessResult { handled: true, needs_ack: true };
 }
 
-inline fn handle_new_token_frame(conn: quic::QuicConnection&) -> quic::ProcessResult {
+inline fn handle_new_token_frame(
+    conn:  quic::QuicConnection&,
+    frame: const quic::QuicFrame&,
+) -> quic::ProcessResult {
     // RFC 9000 §19.7: "Clients MUST NOT send NEW_TOKEN frames. A server MUST treat receipt
     // of a NEW_TOKEN frame as a connection error of type PROTOCOL_VIOLATION."
     if conn.role == quic::QuicRole.Server {
         quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
         return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    if frame.payload.len > 0 {
+        guard conn.received_new_token.try_set(frame.payload) else {
+            conn.received_new_token.clear();
+            return quic::ProcessResult { handled: true, needs_ack: true };
+        }
+    }
+    return quic::ProcessResult { handled: true, needs_ack: true };
+}
+
+inline fn handle_ack_frequency_frame(
+    conn:  quic::QuicConnection&,
+    frame: const quic::QuicFrame&,
+) -> quic::ProcessResult {
+    guard frame.length >= 1 else {
+        quic::close(conn, rfc::QUIC_ERR_FRAME_ENCODING);
+        return quic::ProcessResult { handled: false, needs_ack: false };
+    }
+    if !conn.has_ack_freq || frame.stream_id > conn.ack_freq_seq {
+        conn.ack_freq_seq = frame.stream_id;
+        conn.has_ack_freq = true;
+        conn.peer_ack_eliciting_thresh = frame.length;
+        conn.peer_requested_max_ack_delay = max(frame.max_data, rfc::QUIC_TIMER_GRANULARITY_US);
+        conn.peer_reordering_threshold = frame.offset;
     }
     return quic::ProcessResult { handled: true, needs_ack: true };
 }
@@ -833,7 +912,7 @@ fn dispatch_session_frame(
         ConnectionClose => { return handle_conn_close_frame(conn, frame); },
         ConnectionCloseApp => { return handle_conn_close_frame(conn, frame); },
         HandshakeDone => { return handle_handshake_done_frame(conn); },
-        NewToken => { return handle_new_token_frame(conn); },
+        NewToken => { return handle_new_token_frame(conn, frame); },
         PathChallenge => { return quic::ProcessResult { handled: true, needs_ack: true }; },
         PathResponse => {
             if quic::on_path_response(conn.migration, frame.payload) {
@@ -855,11 +934,17 @@ fn dispatch_session_frame(
         MaxPathId => { return dispatch_multipath_frame(conn, frame, pkt_dcid); },
         PathsBlocked => { return dispatch_multipath_frame(conn, frame, pkt_dcid); },
         PathCidsBlocked => { return dispatch_multipath_frame(conn, frame, pkt_dcid); },
-        DataBlocked => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        DataBlocked => {
+            conn.data_blocked_received = true;
+            return quic::ProcessResult { handled: true, needs_ack: true };
+        },
         StreamsBlockedBidi => { return quic::ProcessResult { handled: true, needs_ack: true }; },
         StreamsBlockedUni => { return quic::ProcessResult { handled: true, needs_ack: true }; },
-        ImmediateAck => { return quic::ProcessResult { handled: true, needs_ack: true }; },
-        AckFrequency => { return quic::ProcessResult { handled: true, needs_ack: true }; },
+        ImmediateAck => {
+            conn.immediate_ack_requested = true;
+            return quic::ProcessResult { handled: true, needs_ack: true };
+        },
+        AckFrequency => { return handle_ack_frequency_frame(conn, frame); },
         ObservedAddress => { return quic::ProcessResult { handled: true, needs_ack: true }; },
         AddAddress => { return quic::ProcessResult { handled: true, needs_ack: true }; },
         ReachOut => { return quic::ProcessResult { handled: true, needs_ack: true }; },
@@ -1182,7 +1267,7 @@ fn dispatch_inbound_path_ack_frame(
     if slot.local_abandoned {
         return true;
     }
-    guard slot.tx_has_sent && quic::mp_apply_path_ack(slot, ack_f, now_us) else {
+    guard slot.tx_has_sent && quic::mp_apply_path_ack(slot, ack_f, now_us, conn.peer_ack_delay_exponent) else {
         quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
         return false;
     }

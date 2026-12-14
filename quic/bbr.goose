@@ -63,6 +63,11 @@ fn can_send(pacer: Pacer&, now_us: u64, packet_bytes: u64) -> u64, bool {
 
 // ---- bbrv2 / bbrv3 state machine (draft-ietf-ccwg-bbr-06) ----------------
 
+enum QuicCcAlgorithm {
+    Bbr,
+    Cubic,
+}
+
 enum BbrMode {
     Startup,
     Drain,
@@ -90,6 +95,13 @@ struct BbrState {
     cycle_index:             u8      = 0,
     ecn_alpha_scaled:        u64     = 0, // EWMA scaled by 1024
     app_limited:             bool    = false,
+    round_count:             u64     = 0,
+    bw_window_samples:       u64[10] = [0; 10], // 10-round windowed max-BW filter
+    bw_window_idx:           u8      = 0,
+    full_bw_bps:             u64     = 0,
+    full_bw_count:           u32     = 0,
+    full_bw_reached:         bool    = false,
+    strict_draft:            bool    = false,
 }
 
 // Computes Bandwidth-Delay Product (BDP) in bytes.
@@ -190,6 +202,80 @@ fn on_congestion_signal(
             bbr.mode = BbrMode.ProbeBwDown;
         }
     }
+}
+
+// Records a delivery-rate sample into the 10-round windowed max-BW filter.
+fn record_bw_sample(bbr: BbrState&, bw_bps: u64, advance_round: bool = false) {
+    if advance_round {
+        bbr.round_count = core::add_sat_u64(bbr.round_count, 1);
+        bbr.bw_window_idx = (bbr.bw_window_idx + 1) % 10;
+        let idx = bbr.bw_window_idx as i64;
+        if idx >= 0 && idx < bbr.bw_window_samples.len {
+            bbr.bw_window_samples[idx] = 0;
+        }
+    }
+    let cur_idx = bbr.bw_window_idx as i64;
+    if cur_idx >= 0 && cur_idx < bbr.bw_window_samples.len && bw_bps > bbr.bw_window_samples[cur_idx] {
+        bbr.bw_window_samples[cur_idx] = bw_bps;
+    }
+    var max_bw: u64 = 0;
+    for s in bbr.bw_window_samples {
+        if s > max_bw {
+            max_bw = s;
+        }
+    }
+    if max_bw > 0 {
+        bbr.bw_hi_bps = max_bw;
+    }
+}
+
+// Checks whether Startup bandwidth plateaued (< 25% growth) for 3 full RTT rounds.
+fn check_startup_full_bandwidth(bbr: BbrState&, round_done: bool) {
+    guard round_done && bbr.mode == BbrMode.Startup && !bbr.full_bw_reached && bbr.bw_hi_bps > 0 else {
+        return;
+    }
+    let target_bw = core::mul_sat_u64(bbr.full_bw_bps, 5) / 4;
+    if bbr.bw_hi_bps >= target_bw && bbr.bw_hi_bps > 0 {
+        bbr.full_bw_bps = bbr.bw_hi_bps;
+        bbr.full_bw_count = 0;
+        return;
+    }
+    bbr.full_bw_count = core::add_sat_u32(bbr.full_bw_count, 1);
+    if bbr.full_bw_count >= 3 {
+        bbr.full_bw_reached = true;
+        bbr.mode = BbrMode.Drain;
+    }
+}
+
+// Advances BBR state transitions on ACK with Startup plateau, Drain BDP exit, and ProbeBwUp ceiling growth.
+fn step_bbr_on_ack(
+    bbr:             BbrState&,
+    round_done:      bool,
+    acked_bytes:     u64,
+    bytes_in_flight: u64,
+) {
+    let eff_bw = if bbr.bw_hi_bps > 0 { bbr.bw_hi_bps } else { 10000000 };
+    let bdp = bbr_bdp(eff_bw, bbr.min_rtt_us);
+    if bbr.mode == BbrMode.ProbeBwUp && acked_bytes > 0 && bbr.inflight_hi_bytes < 0xFFFFFFFFFFFFFFFF {
+        bbr.inflight_hi_bytes = core::add_sat_u64(bbr.inflight_hi_bytes, acked_bytes);
+    }
+    if bbr.mode == BbrMode.Startup {
+        check_startup_full_bandwidth(bbr, round_done);
+        update_pacing_and_cwnd(bbr, acked_bytes);
+        return;
+    }
+    if bbr.mode == BbrMode.Drain {
+        if bytes_in_flight <= bdp {
+            bbr.mode = BbrMode.ProbeBwCruise;
+        }
+        update_pacing_and_cwnd(bbr, acked_bytes);
+        return;
+    }
+    if round_done {
+        advance_cycle(bbr, true, acked_bytes);
+        return;
+    }
+    update_pacing_and_cwnd(bbr, acked_bytes);
 }
 
 // Advances BBR cycle phase transitions.

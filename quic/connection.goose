@@ -55,6 +55,8 @@ enum QuicSentChunkKind {
     MaxStreamsUni,
     ResetStream,
     StopSending,
+    NewToken,
+    NatFrame,
     PathAbandon,
     PathStatus,
     PathNewConnectionId,
@@ -97,9 +99,23 @@ struct QuicConnection {
     app_crypto:                    tls::QuicCryptoStream = tls::QuicCryptoStream { .. },
     rtt:                           RttState              = RttState { .. },
     pacer:                         Pacer                 = Pacer { .. },
+    cc_algo:                       QuicCcAlgorithm       = QuicCcAlgorithm.Bbr,
     bbr:                           BbrState              = BbrState { .. },
+    cubic:                         CubicState            = CubicState { .. },
     stream_table:                  QuicStreamTable       = QuicStreamTable { .. },
     flow_ctrl:                     QuicFlowControl       = QuicFlowControl { .. },
+    peer_ack_delay_exponent:       u64                   = 3,
+    local_ack_delay_exponent:      u64                   = 3,
+    ack_freq_seq:                  u64                   = 0,
+    has_ack_freq:                  bool                  = false,
+    peer_ack_eliciting_thresh:     u64                   = 1,
+    peer_requested_max_ack_delay:  u64                   = 25000,
+    peer_reordering_threshold:     u64                   = 1,
+    immediate_ack_requested:       bool                  = false,
+    data_blocked_received:         bool                  = false,
+    received_new_token:            u8[..128]             = [],
+    zero_rtt_rejected:             bool                  = false,
+    zero_rtt_accepted:             bool                  = false,
     bytes_received:                u64                   = 0,
     bytes_sent:                    u64                   = 0,
     validated_address:             bool                  = false,
@@ -239,6 +255,10 @@ fn record_sent(
         },
         ApplicationData => {
             quic_internal::record_space_sent_packet(conn.app_space, meta);
+            if !conn.tx_app_space.has_phase_lowest_pn {
+                conn.tx_app_space.phase_lowest_pn = pn;
+                conn.tx_app_space.has_phase_lowest_pn = true;
+            }
             conn.tx_app_space.aead_encrypted_packets = core::add_sat_u64(
                 conn.tx_app_space.aead_encrypted_packets,
                 1,
@@ -443,6 +463,12 @@ fn clear_space_keys(space: PnSpaceState&) {
     space.has_next_keys = false;
     space.min_tracked_pn = 0;
     space.has_min_tracked_pn = false;
+    space.largest_recv_time_us = 0;
+    space.phase_highest_pn = 0;
+    space.phase_lowest_pn = 0;
+    space.has_phase_lowest_pn = false;
+    space.prev_keys_discard_us = 0;
+    space.key_update_count = 0;
     space.loss_time_us = 0;
     space.sent_packets.clear();
     space.skipped_pns.clear();
@@ -539,10 +565,48 @@ fn verify_retry_integrity_tag(
     return core::ct_eq_bytes(expected_tag[..], retry_pkt[tag_off..]);
 }
 
+// Sets the active congestion control algorithm on `conn` and synchronizes initial cwnd.
+fn set_congestion_control(conn: QuicConnection&, algo: QuicCcAlgorithm) {
+    conn.cc_algo = algo;
+    if algo == QuicCcAlgorithm.Cubic {
+        conn.bbr.cwnd_bytes = core::mul_sat_u64(conn.cubic.cwnd_segments, rfc::PMTU_BASE);
+    } else {
+        update_pacing_and_cwnd(conn.bbr, 0);
+    }
+}
+
+// Discards previous-phase 1-RTT AEAD keys after the RFC 9001 Section 6.5 3*PTO window expires.
+fn discard_expired_prev_keys(conn: QuicConnection&, now_us: u64) {
+    guard conn.app_space.has_prev_keys && conn.app_space.prev_keys_discard_us > 0 else { return; }
+    guard now_us >= conn.app_space.prev_keys_discard_us else { return; }
+    quic_internal::zeroize_clear_buf(conn.app_space.prev_aead_key);
+    quic_internal::zeroize_clear_buf(conn.app_space.prev_aead_iv);
+    conn.app_space.has_prev_keys = false;
+    conn.app_space.prev_keys_discard_us = 0;
+}
+
 // Advances a 1-RTT packet number space to the next RFC 9001 Section 6 Key Update phase.
 fn initiate_key_update(space: PnSpaceState&, version: u32 = rfc::QUIC_VERSION_1) -> bool {
     guard space.keys_installed && space.has_app_secret else { return false; }
     return quic_internal::quic_ratchet_space_keys(space, version);
+}
+
+// Initiates a connection-level 1-RTT Key Update enforcing RFC 9001 Section 6.2 preconditions.
+fn initiate_connection_key_update(conn: QuicConnection&) -> bool {
+    guard conn.state == QuicConnState.Established
+        && conn.tx_app_space.keys_installed
+        && conn.tx_app_space.has_app_secret else {
+        return false;
+    }
+    guard conn.tx_app_space.key_phase == conn.app_space.key_phase else { return false; }
+    if conn.tx_app_space.key_update_count > 0 {
+        guard conn.tx_app_space.has_phase_lowest_pn
+            && conn.app_space.has_acked_packets
+            && conn.app_space.largest_acked_pn >= conn.tx_app_space.phase_lowest_pn else {
+            return false;
+        }
+    }
+    return initiate_key_update(conn.tx_app_space, conn.version);
 }
 
 inline fn build_sealed_packet_bytes(
@@ -677,12 +741,17 @@ fn process_datagram(
         let consumed, res = quic_internal::process_single_coalesced_packet(
             conn, rem, dgram.len, now_us, ack,
         );
-        guard res.handled && consumed > 0 && consumed <= rem.len else {
-            break;
+        guard consumed > 0 && consumed <= rem.len else {
+            return ProcessResult { handled: any_handled, needs_ack: final_needs_ack };
         }
-        any_handled = true;
-        if res.needs_ack {
-            final_needs_ack = true;
+        if res.handled {
+            any_handled = true;
+            if res.needs_ack {
+                final_needs_ack = true;
+            }
+        }
+        if quic_internal::quic_conn_is_closing_or_closed(conn.state) {
+            return ProcessResult { handled: any_handled, needs_ack: final_needs_ack };
         }
         rem = rem[consumed..];
     }

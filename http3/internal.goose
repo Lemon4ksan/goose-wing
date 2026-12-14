@@ -19,7 +19,7 @@ namespace rfc = wing_rfc;
 
 // ---- Framing Internal Constants & Helpers ----------------------------------
 
-const H3_MAX_SETTINGS_PAYLOAD_SIZE: i64 = 256; // RFC 9114 §7.2.4
+const H3_MAX_SETTINGS_PAYLOAD_SIZE: i64 = 16384; // RFC 9114 §7.2.4
 
 inline fn append_h3_frame_parts(out: u8[>..]&, hdr: const u8[:], payload: const u8[:]) -> bool {
     out.append(hdr);

@@ -185,11 +185,11 @@ fn qpack_ack_section(tbl: QpackTable&, stream_id: u64, ric: u64 = 0) -> QpackErr
         h3_internal::release_section_refs(tbl, refs[..]);
         let n = tbl.unacked_sections.len;
         if found_idx < n {
-            let last = n - 1;
-            if found_idx < last {
-                tbl.unacked_sections[found_idx] = tbl.unacked_sections[last];
+            for k in (found_idx + 1)..n {
+                guard k >= 1 && k < tbl.unacked_sections.len else { break; }
+                tbl.unacked_sections[k - 1] = tbl.unacked_sections[k];
             }
-            tbl.unacked_sections.resize(last);
+            tbl.unacked_sections.resize(n - 1);
         }
     } else {
         guard effective_ric > 0 else {
@@ -421,7 +421,7 @@ fn qpack_process_decoder_instruction(tbl: QpackTable&, src: const u8[:], offset:
 
 // Decodes a complete QPACK Encoded Field Section (RFC 9204 Section 4.5).
 // Enforces Header Accordion defenses (CVE-2026-12523 / CVE-2026-40898),
-// post-decode RIC validation (ric == max_abs_used + 1), and flow-control limits.
+// post-decode RIC validation, and flow-control limits.
 //
 // Example:
 //   src = [0x00, 0x00, 0xD1], out_fields = []
@@ -430,7 +430,8 @@ fn decode_qpack_section<F>(
     tbl:               const QpackTable&,
     src:               const u8[:],
     out_fields:        F&,
-    max_field_section: u64 = 16384,
+    max_field_section: u64  = 16384,
+    strict_ric:        bool = false,
 ) -> QpackError {
     let ric, base, fields_off, prefix_err = decode_qpack_map_prefix(tbl, src);
     guard prefix_err == QpackError.None else { return prefix_err; }
@@ -453,7 +454,8 @@ fn decode_qpack_section<F>(
     }
 
     let min_ric = if used_any_dyn { core::add_sat_u64(max_dyn_abs_used, 1) } else { 0 };
-    guard ric >= min_ric && ric <= tbl.insert_count else {
+    let ric_ok = if strict_ric { ric == min_ric } else { ric >= min_ric };
+    guard ric_ok && ric <= tbl.insert_count else {
         out_fields.clear();
         return QpackError.DecompressionFailed;
     }
@@ -538,6 +540,7 @@ fn decode_qpack_to_map_impl<B>(
     spill_mode:        h3_internal::QpackSpillMode,
     val_buf:           B&,
     max_field_section: u64,
+    strict_ric:        bool = false,
 ) -> QpackError {
     let ric, base, fields_off, prefix_err = decode_qpack_map_prefix(tbl, src);
     guard prefix_err == QpackError.None else { return prefix_err; }
@@ -580,7 +583,8 @@ fn decode_qpack_to_map_impl<B>(
     }
 
     let min_ric = if used_any_dyn { core::add_sat_u64(max_dyn_abs_used, 1) } else { 0 };
-    guard ric >= min_ric && ric <= tbl.insert_count else { return QpackError.DecompressionFailed; }
+    let ric_ok = if strict_ric { ric == min_ric } else { ric >= min_ric };
+    guard ric_ok && ric <= tbl.insert_count else { return QpackError.DecompressionFailed; }
     committed = true;
     return QpackError.None;
 }
@@ -595,7 +599,8 @@ fn decode_qpack_to_map(
     src:               const u8[:],
     out_pseudo:        PseudoHeaders&,
     out_headers:       http::HeaderMap&,
-    max_field_section: u64 = 16384,
+    max_field_section: u64  = 16384,
+    strict_ric:        bool = false,
 ) -> QpackError {
     var unused_arena = http::OverflowArena { .. };
     var val_buf: u8[..8192] = [];
@@ -608,6 +613,7 @@ fn decode_qpack_to_map(
         h3_internal::QpackSpillMode.StackOnly,
         val_buf,
         max_field_section,
+        strict_ric,
     );
 }
 
@@ -847,6 +853,57 @@ fn encode_qpack_set_capacity<B>(tbl: QpackTable&, new_cap: u64, out: B&) -> bool
     return true;
 }
 
+// Emits a Section Acknowledgment decoder-stream instruction (1xxxxxxx, 7-bit prefix, RFC 9204 §4.4.1).
+fn encode_qpack_section_ack<B>(out: B&, stream_id: u64) -> bool {
+    return rfc::hpack_encode_int(out, stream_id, 7, 0x80);
+}
+
+// Emits a Stream Cancellation decoder-stream instruction (01xxxxxx, 6-bit prefix, RFC 9204 §4.4.2).
+fn encode_qpack_stream_cancel<B>(out: B&, stream_id: u64) -> bool {
+    return rfc::hpack_encode_int(out, stream_id, 6, 0x40);
+}
+
+// Emits an Insert Count Increment decoder-stream instruction (00xxxxxx, 6-bit prefix, RFC 9204 §4.4.3).
+fn encode_qpack_insert_count_inc<B>(out: B&, inc: u64) -> bool {
+    guard inc > 0 else { return false; }
+    return rfc::hpack_encode_int(out, inc, 6, 0x00);
+}
+
+inline fn has_unacked_stream_before(
+    secs:       const h3_internal::UnackedSection[:],
+    idx:        i64,
+    sid:        u64,
+    known_rcvd: u64,
+) -> bool {
+    for j in idx {
+        if secs[j].stream_id == sid && (secs[j].ric == 0 || secs[j].ric > known_rcvd) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn qpack_can_encoder_block_stream(tbl: const QpackTable&, stream_id: u64, abs_idx: u64) -> bool {
+    if abs_idx < tbl.known_rcvd_count {
+        return true;
+    }
+    guard tbl.max_blocked > 0 else { return false; }
+    var distinct: u32 = 0;
+    for i in tbl.unacked_sections.len {
+        let sec .= tbl.unacked_sections[i];
+        if sec.ric > 0 && sec.ric <= tbl.known_rcvd_count {
+            continue;
+        }
+        if sec.stream_id == stream_id {
+            return true;
+        }
+        if !has_unacked_stream_before(tbl.unacked_sections[..], i, sec.stream_id, tbl.known_rcvd_count) {
+            distinct = core::add_sat_u32(distinct, 1);
+        }
+    }
+    return distinct < tbl.max_blocked;
+}
+
 // Emits an Encoder Stream insertion instruction (Insert with Static Name Reference 11xxxxxx
 // or Insert with Literal Name 01Hxxxxx) and inserts the entry into `tbl` (RFC 9204 §4.3.2, §4.3.3).
 fn encode_qpack_dynamic_insert<B>(
@@ -891,6 +948,40 @@ fn encode_qpack_dynamic_insert<B>(
     guard ins_ok else { return 0, false; }
     committed = true;
     return tbl.insert_count - 1, true;
+}
+
+inline fn try_encode_qpack_dyn_line<B1, B2>(
+    tbl:              QpackTable&,
+    stream_id:        u64,
+    base:             u64,
+    name:             const u8[:],
+    val:              const u8[:],
+    out_section:      B1&,
+    out_enc_stream:   B2&,
+    max_dyn_abs_used: u64&,
+    used_any_dyn:     bool&,
+    use_huffman:      bool,
+) -> bool {
+    guard tbl.capacity_bytes > 0 else { return false; }
+    let dyn_abs, exact_d, _ = find_qpack_dynamic_field(tbl, name, val);
+    if exact_d && qpack_can_encoder_block_stream(tbl, stream_id, dyn_abs)
+        && qpack_track_stream_ref(tbl, stream_id, dyn_abs) {
+        h3_internal::record_dynamic_abs_used(dyn_abs, max_dyn_abs_used, used_any_dyn);
+        return h3_internal::encode_qpack_dyn_index_line(out_section, dyn_abs, base);
+    }
+    guard qpack_can_encoder_block_stream(tbl, stream_id, tbl.insert_count) else { return false; }
+    let saved_enc_len = out_enc_stream.len;
+    let saved_tbl = tbl;
+    let new_abs, ins_ok = encode_qpack_dynamic_insert(tbl, name, val, out_enc_stream, use_huffman);
+    guard ins_ok else { return false; }
+    if qpack_track_stream_ref(tbl, stream_id, new_abs)
+        && h3_internal::encode_qpack_dyn_index_line(out_section, new_abs, base) {
+        h3_internal::record_dynamic_abs_used(new_abs, max_dyn_abs_used, used_any_dyn);
+        return true;
+    }
+    out_enc_stream.resize(saved_enc_len);
+    tbl = saved_tbl;
+    return false;
 }
 
 // RFC 9204 Section 3.2: Dynamic Table - Encodes a field line using Static Table, Dynamic Table lookup/insertion,
@@ -940,29 +1031,48 @@ fn encode_qpack_field_dynamic<B1, B2>(
         return true;
     }
 
-    if tbl.capacity_bytes > 0 {
-        let dyn_abs, exact_d, _ = find_qpack_dynamic_field(tbl, name, val);
-        if exact_d && qpack_track_stream_ref(tbl, stream_id, dyn_abs) {
-            h3_internal::record_dynamic_abs_used(dyn_abs, max_dyn_abs_used, used_any_dyn);
-            guard h3_internal::encode_qpack_dyn_index_line(out_section, dyn_abs, base) else { return false; }
-            committed = true;
-            return true;
-        }
-
-        let new_abs, ins_ok = encode_qpack_dynamic_insert(tbl, name, val, out_enc_stream, use_huffman);
-        if ins_ok {
-            if qpack_track_stream_ref(tbl, stream_id, new_abs) {
-                h3_internal::record_dynamic_abs_used(new_abs, max_dyn_abs_used, used_any_dyn);
-                guard h3_internal::encode_qpack_dyn_index_line(out_section, new_abs, base) else { return false; }
-                committed = true;
-                return true;
-            }
-            out_enc_stream.resize(saved_enc_len);
-            tbl = saved_tbl;
-        }
+    if try_encode_qpack_dyn_line(
+        tbl, stream_id, base, name, val, out_section, out_enc_stream,
+        max_dyn_abs_used, used_any_dyn, use_huffman,
+    ) {
+        committed = true;
+        return true;
     }
 
     guard encode_qpack_field(out_section, name, val, use_huffman) else { return false; }
+    committed = true;
+    return true;
+}
+
+// Encodes the QPACK Encoded Field Section prefix (`RIC` || `S|DeltaBase`) and tracks unacked sections.
+fn prepend_qpack_section_prefix<B>(
+    tbl:          QpackTable&,
+    stream_id:    u64,
+    base:         u64,
+    max_dyn_abs:  u64,
+    used_any_dyn: bool,
+    out:          B&,
+) -> bool {
+    let saved_len = out.len;
+    let saved_tbl = tbl;
+    var committed = false;
+    defer if !committed {
+        out.resize(saved_len);
+        tbl = saved_tbl;
+    };
+    if used_any_dyn {
+        // RFC 9204 Section 4.5.1.1: Required Insert Count = largest abs index referenced + 1.
+        let ric = max_dyn_abs + 1;
+        guard qpack_track_unacked_stream(tbl, stream_id, ric) else { return false; }
+        let enc_ric = encode_ric(ric, tbl.max_capacity_bytes);
+        guard rfc::hpack_encode_int(out, enc_ric, 8, 0x00) else { return false; }
+        let sign_bit, delta_base = encode_base(base, ric);
+        let sign_mask: u8 = if sign_bit != 0 { 0x80 } else { 0x00 };
+        guard rfc::hpack_encode_int(out, delta_base, 7, sign_mask) else { return false; }
+        committed = true;
+        return true;
+    }
+    guard out.try_push(0x00 as u8) && out.try_push(0x00 as u8) else { return false; }
     committed = true;
     return true;
 }

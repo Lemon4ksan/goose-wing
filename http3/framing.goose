@@ -114,16 +114,19 @@ fn encode_settings_frame<B>(out: B&, settings: const rfc::H3Settings&) -> bool {
 // Parses and validates a SETTINGS frame payload.
 // Returns (H3Settings, error_code):
 // - H3_ERR_NO_ERROR (0x0100) on success
-// - H3_ERR_EXCESSIVE_LOAD (0x0107) on oversized payload (> H3_MAX_SETTINGS_PAYLOAD_SIZE)
+// - H3_ERR_EXCESSIVE_LOAD (0x0107) on oversized payload (> `max_payload_size`)
 // - H3_ERR_SETTINGS_ERROR (0x0109) on duplicate settings or forbidden HTTP/2 settings (0x02..0x05)
 // - H3_ERR_FRAME_ERROR (0x0106) on truncated payload.
 //
 // Example:
 //   payload = [0x06, 0x40, 0x00]
 //   returns: H3Settings { max_field_section_size: 0, .. }, H3_ERR_NO_ERROR (0x0100)
-fn parse_settings_frame(payload: const u8[:]) -> rfc::H3Settings, u64 {
+fn parse_settings_frame(
+    payload:          const u8[:],
+    max_payload_size: i64 = 256,
+) -> rfc::H3Settings, u64 {
     var settings = rfc::H3Settings { .. };
-    guard payload.len <= h3_internal::H3_MAX_SETTINGS_PAYLOAD_SIZE else {
+    guard payload.len <= max_payload_size else {
         return settings, rfc::H3_ERR_EXCESSIVE_LOAD;
     }
 
@@ -321,4 +324,77 @@ fn parse_origin_frame(payload: const u8[:], out_origins: u8[..128][..16]&) -> bo
     }
     committed = true;
     return true;
+}
+
+// Encodes an HTTP/3 Datagram payload with Quarter Stream ID (RFC 9297 Section 2.1).
+fn encode_h3_datagram<B>(out: B&, stream_id: u64, payload: const u8[:]) -> bool {
+    guard (stream_id & 0x03) == 0 && stream_id <= rfc::QUIC_VARINT_MAX else { return false; }
+    let qid = stream_id >> 2;
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard rfc::encode_varint(qid, out) && out.try_append(payload) else { return false; }
+    committed = true;
+    return true;
+}
+
+// Decodes an HTTP/3 Datagram payload into `(stream_id, payload, ok)` (RFC 9297 Section 2.1).
+//
+// Example:
+//   wire = "\x01hi"
+//   returns: stream_id = 4, payload = "hi", ok = true
+fn decode_h3_datagram(wire: const u8[:]) -> u64, const u8[:], bool {
+    guard wire.len > 0 else { return 0, wire[..0], false; }
+    let qid, off, ok = rfc::decode_varint(wire, 0);
+    guard ok && qid <= (rfc::QUIC_VARINT_MAX >> 2) else { return 0, wire[..0], false; }
+    let start_i = off as i64;
+    guard start_i >= 0 && start_i <= wire.len else { return 0, wire[..0], false; }
+    return qid << 2, wire[start_i..], true;
+}
+
+// Encodes a WebTransport unidirectional stream preamble (`0x54` || `session_id`).
+fn encode_wt_uni_stream_header<B>(out: B&, session_id: u64) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard rfc::encode_varint(rfc::STREAM_TYPE_WEBTRANSPORT, out) &&
+          rfc::encode_varint(session_id, out) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// Encodes a WebTransport bidirectional stream signal header (`0x41` || `session_id`).
+fn encode_wt_bidi_stream_header<B>(out: B&, session_id: u64) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    guard rfc::encode_varint(rfc::WEBTRANSPORT_BIDI_SIGNAL, out) &&
+          rfc::encode_varint(session_id, out) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// Decodes a WebTransport bidirectional stream header (`0x41` || `session_id`), advancing `idx`.
+// Restores `idx` on failure.
+//
+// Example:
+//   data = "\x40\x41\x04body", idx = 0
+//   returns: session_id = 4, ok = true, idx = 3
+fn decode_wt_bidi_stream_header(data: const u8[:], idx: i64&) -> u64, bool {
+    let saved_idx = idx;
+    var committed = false;
+    defer if !committed { idx = saved_idx; };
+    guard saved_idx >= 0 && saved_idx < data.len else { return 0, false; }
+    let sig, off1, ok1 = rfc::decode_varint(data, saved_idx as u64);
+    guard ok1 && sig == rfc::WEBTRANSPORT_BIDI_SIGNAL else { return 0, false; }
+    let sid, off2, ok2 = rfc::decode_varint(data, off1);
+    let end_i = off2 as i64;
+    guard ok2 && end_i >= 0 && end_i <= data.len else { return 0, false; }
+    idx = end_i;
+    committed = true;
+    return sid, true;
 }

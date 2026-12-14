@@ -639,12 +639,6 @@ fn decode_connect_udp_target_host(host_part: const u8[:], out_host: u8[..256]&) 
     return true;
 }
 
-fn assemble_datagram_body(body: u8[..2048]&, context_id: u64, udp_packet: const u8[:]) -> bool {
-    guard context_id != 0 || udp_packet.len <= net::MAX_CONNECT_UDP_PAYLOAD_LEN else { return false; }
-    guard rfc::encode_varint(context_id, body) else { return false; }
-    return body.try_append(udp_packet);
-}
-
 fn host_mask_for_rem_bits(rem: i64) -> u8 {
     return match rem {
         0 => 0xFF,
@@ -692,12 +686,10 @@ fn decode_address_request_entry(payload: const u8[:], cur: i64&, out_req: net::I
     let ip_slice = payload[ip_start..ip_end];
     let p_len = payload[ip_end];
     guard p_len <= max_prefix && has_zero_host_bits(ip_slice, p_len) else { return false; }
-    if out_req.requested_ip.len == 0 {
-        guard out_req.requested_ip.try_append(ip_slice) else { return false; }
-        out_req.request_id = req_id;
-        out_req.ip_version = ip_ver;
-        out_req.prefix_len = p_len;
-    }
+    guard out_req.requested_ip.try_set(ip_slice) else { return false; }
+    out_req.request_id = req_id;
+    out_req.ip_version = ip_ver;
+    out_req.prefix_len = p_len;
     cur = entry_end;
     return true;
 }
@@ -724,12 +716,10 @@ fn decode_address_assign_entry(payload: const u8[:], cur: i64&, out_assign: net:
     let ip_slice = payload[ip_start..ip_end];
     let p_len = payload[ip_end];
     guard p_len <= max_prefix && has_zero_host_bits(ip_slice, p_len) else { return false; }
-    if out_assign.assigned_ip.len == 0 {
-        guard out_assign.assigned_ip.try_append(ip_slice) else { return false; }
-        out_assign.request_id = req_id;
-        out_assign.ip_version = ip_ver;
-        out_assign.prefix_len = p_len;
-    }
+    guard out_assign.assigned_ip.try_set(ip_slice) else { return false; }
+    out_assign.request_id = req_id;
+    out_assign.ip_version = ip_ver;
+    out_assign.prefix_len = p_len;
     cur = entry_end;
     return true;
 }
@@ -768,15 +758,13 @@ fn decode_route_entry(payload: const u8[:], cur: i64&, out_route: net::RouteAdve
     let start_slice = payload[start_beg..start_end];
     let end_slice = payload[start_end..end_end];
     guard is_valid_ip_range(start_slice, end_slice) else { return false; }
-    if out_route.start_ip.len == 0 {
-        guard out_route.start_ip.try_append(start_slice) && out_route.end_ip.try_append(end_slice) else {
-            out_route.start_ip.clear();
-            out_route.end_ip.clear();
-            return false;
-        }
-        out_route.ip_version = ip_ver;
-        out_route.ip_protocol = payload[end_end];
+    guard out_route.start_ip.try_set(start_slice) && out_route.end_ip.try_set(end_slice) else {
+        out_route.start_ip.clear();
+        out_route.end_ip.clear();
+        return false;
     }
+    out_route.ip_version = ip_ver;
+    out_route.ip_protocol = payload[end_end];
     cur = entry_end;
     return true;
 }
@@ -792,17 +780,43 @@ inline fn is_all_zero_ip_bytes(ip: const u8[:]) -> bool {
 
 // RFC 9484 Section 4.7.1: ADDRESS_ASSIGN Capsule - empty payload removes all assigned addresses
 fn apply_assigned_ip(tunnel: net::MasqueTunnelSession&, payload: const u8[:]) -> bool {
-    let assign, ok_a = net::decode_address_assign_capsule(payload);
-    guard ok_a else { return false; }
     if payload.len == 0 {
         tunnel.assigned_ip.clear();
         tunnel.assigned_prefix_len = 0;
+        tunnel.assigned_ipv4.clear();
+        tunnel.assigned_ipv4_prefix = 0;
+        tunnel.assigned_ipv6.clear();
+        tunnel.assigned_ipv6_prefix = 0;
         return true;
     }
-    guard assign.assigned_ip.len > 0 && !is_all_zero_ip_bytes(assign.assigned_ip[..]) else {
-        return false;
+    var entries: net::IpAddressAssign[..8] = [];
+    guard net::decode_address_assign_entries(payload, entries) && entries.len > 0 else { return false; }
+    for &a in entries {
+        guard a.assigned_ip.len > 0 && !is_all_zero_ip_bytes(a.assigned_ip[..]) else {
+            return false;
+        }
     }
-    guard tunnel.assigned_ip.try_set(assign.assigned_ip[..]) else { return false; }
-    tunnel.assigned_prefix_len = assign.prefix_len;
+    guard tunnel.assigned_ip.try_set(entries[0].assigned_ip[..]) else { return false; }
+    tunnel.assigned_prefix_len = entries[0].prefix_len;
+    for &a in entries {
+        if a.ip_version == 4 {
+            guard tunnel.assigned_ipv4.try_set(a.assigned_ip[..]) else { return false; }
+            tunnel.assigned_ipv4_prefix = a.prefix_len;
+        } else if a.ip_version == 6 {
+            guard tunnel.assigned_ipv6.try_set(a.assigned_ip[..]) else { return false; }
+            tunnel.assigned_ipv6_prefix = a.prefix_len;
+        }
+    }
     return true;
+}
+
+// RFC 9484 Section 4.7.3: ROUTE_ADVERTISEMENT Capsule - empty payload withdraws all advertised routes.
+fn apply_route_advertisements(tunnel: net::MasqueTunnelSession&, payload: const u8[:]) -> bool {
+    if payload.len == 0 {
+        tunnel.routes.clear();
+        return true;
+    }
+    var decoded: net::RouteAdvertisement[..16] = [];
+    guard net::decode_route_advertisement_entries(payload, decoded) else { return false; }
+    return tunnel.routes.try_set(decoded[..]);
 }

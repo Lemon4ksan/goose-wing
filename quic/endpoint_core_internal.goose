@@ -582,7 +582,10 @@ inline fn ep_is_matching_sibling_chunk(sib: const quic::QuicSentChunk&, ref_ch: 
         || ref_ch.kind == quic::QuicSentChunkKind.PathAbandon {
         return sib.stream_id == ref_ch.stream_id && sib.val <= ref_ch.val;
     }
-    return sib.stream_id == ref_ch.stream_id && sib.offset == ref_ch.offset && sib.length == ref_ch.length;
+    return sib.stream_id == ref_ch.stream_id
+        && sib.offset >= ref_ch.offset
+        && core::add_sat_u64(sib.offset, sib.length) <= core::add_sat_u64(ref_ch.offset, ref_ch.length)
+        && (!sib.fin || ref_ch.fin);
 }
 
 fn ep_retire_matching_sibling_chunks(chunks: quic::QuicSentChunk[..256]&, ref_ch: const quic::QuicSentChunk&) {
@@ -876,6 +879,41 @@ fn ep_poll_rx_readable_signal(rx: QuicEpStreamRx&) -> bool {
     return true;
 }
 
+fn ep_slab_write_uncovered_gaps(
+    rx:         QuicEpStreamRx&,
+    pool_slabs: QuicEpSlab[>..]&,
+    free_slab:  i64&,
+    eff_start:  u64,
+    end_off:    u64,
+    raw_offset: u64,
+    data:       const u8[:],
+) -> bool {
+    var cursor = eff_start;
+    for &iv in rx.rx_intervals {
+        if iv.end <= cursor { continue; }
+        if iv.start >= end_off { break; }
+        if iv.start > cursor {
+            let seg_end = min(iv.start, end_off);
+            let src_off = core::sub_sat_u64(cursor, raw_offset) as i64;
+            let src_end = core::sub_sat_u64(seg_end, raw_offset) as i64;
+            let dst_off = core::sub_sat_u64(cursor, rx.rx_base_offset);
+            guard src_off >= 0 && src_end >= src_off && src_end <= data.len && ep_slab_write_at(
+                pool_slabs, free_slab, rx.rx_slabs, rx.rx_head_off, rx.rx_buf_len, dst_off, data[src_off..src_end],
+            ) else { return false; }
+        }
+        cursor = max(cursor, iv.end);
+        if cursor >= end_off { break; }
+    }
+    if cursor < end_off {
+        let src_off = core::sub_sat_u64(cursor, raw_offset) as i64;
+        let dst_off = core::sub_sat_u64(cursor, rx.rx_base_offset);
+        guard src_off >= 0 && src_off <= data.len && ep_slab_write_at(
+            pool_slabs, free_slab, rx.rx_slabs, rx.rx_head_off, rx.rx_buf_len, dst_off, data[src_off..],
+        ) else { return false; }
+    }
+    return true;
+}
+
 fn ep_ingest_stream_bytes(
     conn:       const quic::QuicConnection&,
     arena:      QuicEpStreamArena&,
@@ -905,11 +943,8 @@ fn ep_ingest_stream_bytes(
     let end_off = core::add_sat_u64(offset, data.len as u64);
     if data.len > 0 && end_off > rx.rx_base_offset {
         let eff_start = max(offset, rx.rx_base_offset);
-        let skip = core::sub_sat_u64(eff_start, offset) as i64;
-        let dst_off = core::sub_sat_u64(eff_start, rx.rx_base_offset);
-        guard skip >= 0 && skip <= data.len && ep_slab_write_at(
-            pool_slabs, free_slab, rx.rx_slabs, rx.rx_head_off, rx.rx_buf_len, dst_off, data[skip..],
-        ) && ep_stream_merge_rx_interval(rx, eff_start, end_off) else {
+        guard ep_slab_write_uncovered_gaps(rx, pool_slabs, free_slab, eff_start, end_off, offset, data)
+            && ep_stream_merge_rx_interval(rx, eff_start, end_off) else {
             return false, false;
         }
     }
@@ -1004,7 +1039,7 @@ fn ep_advance_rx_after_consume(
     guard found_st && st_idx >= 0 && st_idx < conn.stream_table.streams.len else { return false, 0; }
     let qstream .= conn.stream_table.streams[st_idx];
     quic::on_app_read(conn.flow_ctrl, qstream, avail);
-    let _ = quic::on_app_read(qstream, avail);
+    let _ = quic::on_app_read(qstream, 0);
     let new_md, need_md = quic::check_conn_window_update(conn.flow_ctrl);
     let new_msd, need_msd = quic::check_stream_window_update(qstream, QUIC_EP_DEFAULT_WINDOW);
     if need_msd {
@@ -1213,6 +1248,41 @@ inline fn ep_calc_remaining_aa_budget(conn: const quic::QuicConnection&, max_bud
     return min(rem, max_budget);
 }
 
+inline fn ep_calc_pn_len(
+    conn:     const quic::QuicConnection&,
+    space_id: quic::PnSpaceId,
+    pn:       u64,
+    path_id:  u64 = 0,
+) -> u8 {
+    var has_acked = false;
+    var largest_acked = 0 as u64;
+    if space_id == quic::PnSpaceId.Initial {
+        has_acked = conn.initial_space.has_acked_packets;
+        largest_acked = conn.initial_space.largest_acked_pn;
+    } else if space_id == quic::PnSpaceId.Handshake {
+        has_acked = conn.handshake_space.has_acked_packets;
+        largest_acked = conn.handshake_space.largest_acked_pn;
+    } else if path_id > 0 {
+        let p_idx = quic::mp_find_path_slot(conn.mp, path_id);
+        if p_idx >= 0 && p_idx < conn.mp.paths.len {
+            has_acked = conn.mp.paths[p_idx].tx_has_acked;
+            largest_acked = conn.mp.paths[p_idx].tx_largest_acked_pn;
+        }
+    } else {
+        has_acked = conn.app_space.has_acked_packets;
+        largest_acked = conn.app_space.largest_acked_pn;
+    }
+    let num_unacked = if has_acked && pn >= largest_acked {
+        core::add_sat_u64(core::sub_sat_u64(pn, largest_acked), 1)
+    } else {
+        core::add_sat_u64(pn, 1)
+    };
+    if num_unacked < 128 { return 1; }
+    if num_unacked < 32768 { return 2; }
+    if num_unacked < 8388608 { return 3; }
+    return 4;
+}
+
 fn ep_seal_and_track_packet(
     conn:          quic::QuicConnection&,
     space_id:      quic::PnSpaceId,
@@ -1223,7 +1293,7 @@ fn ep_seal_and_track_packet(
     out_pkt:       u8[..1500]&,
     path_id:       u64 = 0,
 ) -> bool {
-    let pn_len: u8 = 2;
+    let pn_len = ep_calc_pn_len(conn, space_id, hdr.packet_number, path_id);
     // RFC 9001 Section 5.4.2: Pad payload + PN to >= 4 bytes for 16-byte HP sample.
     while plain.len + pn_len < 4 {
         guard plain.try_push(0) else { return false; }
@@ -1404,12 +1474,37 @@ fn ep_run_loss_detection(
     now_us:   u64,
 ) {
     var lost_pkts: quic::SentPacketMeta[..128] = [];
+    var in_flight = 0 as u64;
     if space_id == quic::PnSpaceId.Initial {
         let _ = quic::detect_lost_packets(conn.initial_space, conn.rtt, now_us, lost_pkts);
+        in_flight = ep_space_in_flight_bytes(conn.initial_space);
     } else if space_id == quic::PnSpaceId.Handshake {
         let _ = quic::detect_lost_packets(conn.handshake_space, conn.rtt, now_us, lost_pkts);
+        in_flight = ep_space_in_flight_bytes(conn.handshake_space);
     } else {
         let _ = quic::detect_lost_packets(conn.app_space, conn.rtt, now_us, lost_pkts);
+        in_flight = ep_space_in_flight_bytes(conn.app_space);
+    }
+    var lost_bytes = 0 as u64;
+    let now_ms = now_us / 1000;
+    for &p in lost_pkts {
+        if p.in_flight {
+            lost_bytes = core::add_sat_u64(lost_bytes, p.size_bytes);
+        }
+        if space_id == quic::PnSpaceId.ApplicationData && conn.dplpmtud.probed_size > rfc::PMTU_BASE
+            && p.size_bytes == conn.dplpmtud.probed_size {
+            let _ = quic::on_probe_lost(conn.dplpmtud, p.size_bytes as u32, now_ms);
+        }
+    }
+    if lost_bytes > 0 {
+        if conn.cc_algo == quic::QuicCcAlgorithm.Cubic {
+            quic::on_loss(conn.cubic, now_us);
+            conn.bbr.cwnd_bytes = max(core::mul_sat_u64(conn.cubic.cwnd_segments, rfc::PMTU_BASE), 2400);
+        } else {
+            quic::on_congestion_signal(conn.bbr, in_flight, lost_bytes, lost_bytes, 0, 0);
+            quic::update_pacing_and_cwnd(conn.bbr, 0);
+        }
+        pacer_set_rate(conn.pacer, conn.bbr.pacer.pacing_rate_bps);
     }
     ep_mark_lost_chunks_in_space(conn, chunks, space_id);
 }
@@ -1417,14 +1512,22 @@ fn ep_run_loss_detection(
 // ---- Crypto, Stream & Flow-Control TX Frame Builders -----------------------
 
 fn ep_encode_space_ack(
-    space:     const quic::PnSpaceState&,
-    needs_ack: bool&,
-    max_plain: u64,
-    plain:     u8[..1500]&,
+    space:         const quic::PnSpaceState&,
+    needs_ack:     bool&,
+    max_plain:     u64,
+    plain:         u8[..1500]&,
+    now_us:        u64 = 0,
+    ack_delay_exp: u64 = 3,
 ) {
     guard needs_ack && space.recv_ranges.len > 0 else { return; }
     let mark = plain.len;
-    let ack, ok_a = quic::build_ack_frame(space.recv_ranges, 0);
+    let delay = if now_us > 0 && space.largest_recv_time_us > 0 && now_us >= space.largest_recv_time_us {
+        let exp = if ack_delay_exp <= 20 { ack_delay_exp } else { 3 };
+        (now_us - space.largest_recv_time_us) >> exp
+    } else {
+        0 as u64
+    };
+    let ack, ok_a = quic::build_ack_frame(space.recv_ranges, delay);
     if ok_a && quic::encode_ack_frame(ack, plain) && (plain.len as u64) <= max_plain {
         needs_ack = false;
     } else {
@@ -1653,18 +1756,27 @@ fn ep_encode_app_unsent_stream_data(
     max_plain:  u64,
     ack_el:     bool&,
     path_id:    u64 = 0,
-) {
+    rr_cursor:  i64 = 0,
+) -> i64 {
+    let total = arena.slots.len;
+    guard total > 0 else { return 0; }
     let conn_cred = quic::remaining_conn_credit(conn.flow_ctrl);
-    for i in arena.slots.len {
-        guard i < arena.slots.len else { break; }
-        let rx .= arena.slots[i].rx;
-        guard rx.active && rx.conn_idx == c_idx && rx.conn_id == conn_id else { continue; }
-        if ep_try_emit_stream_tx_slot(
-            conn, chunks, arena, pool_slabs, i, pn, conn_cred, plain, max_plain, ack_el, path_id,
-        ) {
-            return;
+    var idx = if rr_cursor >= 0 && rr_cursor < total { rr_cursor } else { 0 };
+    for _ in total {
+        let next_idx = if idx + 1 >= total { 0 } else { idx + 1 };
+        let rx .= arena.slots[idx].rx;
+        let sent = rx.active
+            && rx.conn_idx == c_idx
+            && rx.conn_id == conn_id
+            && ep_try_emit_stream_tx_slot(
+                conn, chunks, arena, pool_slabs, idx, pn, conn_cred, plain, max_plain, ack_el, path_id,
+            );
+        if sent && core::add_sat_u64(plain.len as u64, 32) >= max_plain {
+            return next_idx;
         }
+        idx = next_idx;
     }
+    return idx;
 }
 
 fn ep_encode_app_stream_resets(
@@ -1767,6 +1879,41 @@ fn ep_encode_app_stream_window_updates(
     }
 }
 
+fn ep_insert_chunk_slot(
+    chunks: quic::QuicSentChunk[..256]&,
+    chunk:  const quic::QuicSentChunk&,
+) -> i64 {
+    for i in chunks.len {
+        if !chunks[i].active {
+            chunks[i] = chunk;
+            return i;
+        }
+    }
+    let idx = chunks.len;
+    guard chunks.try_push(chunk) else { return -1; }
+    return idx;
+}
+
+fn ep_split_retx_stream_chunk(
+    chunks:   quic::QuicSentChunk[..256]&,
+    ch_idx:   i64,
+    copy_ch:  const quic::QuicSentChunk&,
+    send_len: u64,
+) -> i64, bool {
+    let rem_len = core::sub_sat_u64(copy_ch.length, send_len);
+    let rem_off = core::add_sat_u64(copy_ch.offset, send_len);
+    var rem_ch = copy_ch;
+    rem_ch.offset = rem_off;
+    rem_ch.length = rem_len;
+    rem_ch.active = true;
+    rem_ch.retransmit = true;
+    let rem_idx = ep_insert_chunk_slot(chunks, rem_ch);
+    guard rem_idx >= 0 else { return -1, false; }
+    chunks[ch_idx].length = send_len;
+    chunks[ch_idx].fin = false;
+    return rem_idx, true;
+}
+
 fn ep_try_retx_stream_data_chunk(
     conn:        const quic::QuicConnection&,
     chunks:      quic::QuicSentChunk[..256]&,
@@ -1788,10 +1935,7 @@ fn ep_try_retx_stream_data_chunk(
     let s_slot = ep_stream_find_or_alloc(arena, c_idx, conn_id, copy_ch.stream_id, false);
     guard s_slot >= 0 && s_slot < arena.slots.len else { ch.active = false; return false; }
     let tx .= arena.slots[s_slot].tx;
-    guard !ep_stream_is_tx_stopped(tx) else {
-        ch.active = false;
-        return false;
-    }
+    guard !ep_stream_is_tx_stopped(tx) else { ch.active = false; return false; }
     let st_idx, found_st = quic::find_stream(conn.stream_table, copy_ch.stream_id);
     guard found_st && st_idx >= 0 && st_idx < conn.stream_table.streams.len else { ch.active = false; return false; }
     let ss = conn.stream_table.streams[st_idx].send_state;
@@ -1802,20 +1946,39 @@ fn ep_try_retx_stream_data_chunk(
     guard copy_ch.offset >= tx.tx_unacked_base else { return false; }
     let rel = core::sub_sat_u64(copy_ch.offset, tx.tx_unacked_base);
     let clen = copy_ch.length;
-    let need_plain = core::add_sat_u64(plain.len as u64, core::add_sat_u64(20, clen));
-    guard core::add_sat_u64(rel, clen) <= tx.tx_buf_len && need_plain <= max_plain else { return false; }
+    guard core::add_sat_u64(rel, clen) <= tx.tx_buf_len else { return false; }
+    let hdr_used = core::add_sat_u64(plain.len as u64, 20);
+    guard hdr_used <= max_plain else { return false; }
+    let avail_room = core::sub_sat_u64(max_plain, hdr_used);
+    guard clen == 0 || avail_room > 0 else { return false; }
+
+    let is_split = clen > avail_room;
+    let send_len = if is_split { avail_room } else { clen };
+    let send_fin = if is_split { false } else { copy_ch.fin };
+    let extra_slots: u64 = if is_split && copy_ch.in_flight { 2 } else if is_split { 1 } else { 0 };
+    guard extra_slots == 0 || ep_has_sent_chunk_room(chunks, extra_slots) else { return false; }
 
     var slice_buf: u8[..1500] = [];
-    guard ep_slab_copy_slice(pool_slabs, tx.tx_slabs, tx.tx_head_off, tx.tx_buf_len, rel, clen, slice_buf) else {
+    guard ep_slab_copy_slice(pool_slabs, tx.tx_slabs, tx.tx_head_off, tx.tx_buf_len, rel, send_len, slice_buf) else {
         return false;
     }
     let mark = plain.len;
-    let flags = quic::QuicStreamFlags { fin: copy_ch.fin, with_len: true, .. };
+    let flags = quic::QuicStreamFlags { fin: send_fin, with_len: true, .. };
     guard quic::encode_stream_frame(copy_ch.stream_id, copy_ch.offset, slice_buf[..], plain, flags) else {
         return false;
     }
+    var rem_idx: i64 = -1;
+    if is_split {
+        let r_i, ok_sp = ep_split_retx_stream_chunk(chunks, ch_idx, copy_ch, send_len);
+        guard ok_sp else { plain.resize(mark); return false; }
+        rem_idx = r_i;
+    }
     guard ep_commit_retx_chunk(chunks, ch_idx, pn, 0, new_path_id) else {
         plain.resize(mark);
+        if is_split && rem_idx >= 0 && rem_idx < chunks.len {
+            chunks[rem_idx].active = false;
+            chunks[ch_idx] = copy_ch;
+        }
         return false;
     }
     ack_el = true;
@@ -2019,6 +2182,67 @@ fn ep_populate_crypto_space_frames(
     }
 }
 
+// Checks and records a Retry token digest in a fixed 64-entry ring replay cache.
+// Returns `false` if the token was already seen (replay attack), advancing `ring_pos` on overwrite.
+//
+// Example:
+//   hashes = [], ring_pos = 0, token_bytes = "tok1"
+//   returns: true (second call with "tok1" returns false)
+fn ep_replay_cache_check_and_insert(
+    hashes:      u64[..64]&,
+    ring_pos:    u32&,
+    token_bytes: const u8[:],
+) -> bool {
+    guard token_bytes.len > 0 else { return false; }
+    let digest = core::sha256(token_bytes);
+    let tag = core::read_le_u64(digest[..], 0);
+    for h in hashes {
+        if h == tag {
+            return false;
+        }
+    }
+    if hashes.len < hashes.cap {
+        guard hashes.try_push(tag) else { return false; }
+    } else {
+        let idx = (ring_pos % (hashes.cap as u32)) as i64;
+        guard idx >= 0 && idx < hashes.len else { return false; }
+        hashes[idx] = tag;
+        ring_pos = core::add_sat_u32(ring_pos, 1);
+    }
+    return true;
+}
+
+// Rolls back stream TX offsets and reset state for newly emitted chunks at `pn` on seal failure.
+fn ep_rollback_app_tx_pn_chunks(
+    chunks:  const quic::QuicSentChunk[..256]&,
+    arena:   QuicEpStreamArena&,
+    c_idx:   i64,
+    conn_id: u64,
+    pn:      u64,
+    path_id: u64 = 0,
+) {
+    for &ch in chunks {
+        guard ch.active && ch.space == quic::PnSpaceId.ApplicationData
+            && ch.pn == pn && ch.path_id == path_id else {
+            continue;
+        }
+        let s_slot = ep_stream_find_or_alloc(arena, c_idx, conn_id, ch.stream_id, false);
+        guard s_slot >= 0 && s_slot < arena.slots.len else { continue; }
+        let tx .= arena.slots[s_slot].tx;
+        if ch.kind == quic::QuicSentChunkKind.StreamData {
+            if ch.offset < tx.tx_next_offset {
+                tx.tx_next_offset = ch.offset;
+            }
+            if ch.fin {
+                tx.tx_fin_sent = false;
+            }
+        } else if ch.kind == quic::QuicSentChunkKind.ResetStream {
+            tx.tx_reset_queued = true;
+            tx.tx_reset_sent = false;
+        }
+    }
+}
+
 fn ep_apply_common_peer_tp(
     conn:                  quic::QuicConnection&,
     tp:                    const quic::QuicTransportParams&,
@@ -2036,6 +2260,7 @@ fn ep_apply_common_peer_tp(
     tbl.peer_init_sd_bidi_self_init = min(tp.initial_max_stream_data_bidi_remote, rfc::QUIC_VARINT_MAX);
     tbl.peer_init_sd_uni = min(tp.initial_max_stream_data_uni, rfc::QUIC_VARINT_MAX);
     conn.rtt.max_ack_delay_us = core::mul_sat_u64(tp.max_ack_delay, 1000);
+    conn.peer_ack_delay_exponent = min(tp.ack_delay_exponent, 20);
     peer_max_udp_payload = max(min(tp.max_udp_payload_size, 1500), rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN);
     peer_active_cid_limit = max(tp.active_connection_id_limit, 2);
     if tp.max_idle_timeout > 0 && (idle_timeout_ms == 0 || tp.max_idle_timeout < idle_timeout_ms) {
