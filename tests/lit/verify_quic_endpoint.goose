@@ -40,6 +40,9 @@ struct EpTestStats {
     rx_stream:     u64        = 0,
     rx_fin:        bool       = false,
     rx_buf:        u8[..64]   = [],
+    reset_count:   u32        = 0,
+    reset_stream:  u64        = 0,
+    reset_err:     u64        = 0,
 }
 
 fn make_ed25519_spki(seed: const u8[32]&, out_spki: u8[44]&) {
@@ -111,6 +114,10 @@ fn drain_ep_events(
                 stats.rx_fin = fin;
                 let _ = stats.rx_buf.try_set(tmp[..]);
             }
+        } else if ev.kind == quic::QuicEndpointEventKind.StreamReset {
+            stats.reset_count += 1;
+            stats.reset_stream = ev.stream_id;
+            stats.reset_err = ev.error_code;
         } else if ev.kind == quic::QuicEndpointEventKind.ConnectionClosed {
             stats.closed += 1;
             if ev.is_client {
@@ -542,6 +549,171 @@ fn test_stateless_reset_and_dcid_bounds() {
     assert(!quic::quic_endpoint_poll_transmit(ep_c, now_ns, out_pkt, out_ip, out_p));
 }
 
+fn test_stream_reset_and_stop_sending() {
+    let seed_c: u8[32] = [0xB1; 32];
+    let seed_s: u8[32] = [0xB2; 32];
+    var spki_c: u8[44] = [0; 44];
+    var spki_s: u8[44] = [0; 44];
+    make_ed25519_spki(seed_c, spki_c);
+    make_ed25519_spki(seed_s, spki_s);
+
+    let cfg_c = make_rpk_ep_config(seed_c, spki_c);
+    let cfg_s = make_rpk_ep_config(seed_s, spki_s);
+    var ep_c, ok_c = quic::quic_endpoint_open(cfg_c);
+    var ep_s, ok_s = quic::quic_endpoint_open(cfg_s);
+    assert(ok_c && ok_s);
+    defer quic::quic_endpoint_close(ep_c);
+    defer quic::quic_endpoint_close(ep_s);
+
+    var now_ns: u64 = 8000000000;
+    let tls_cs = make_rpk_tls_cfg(seed_c, spki_c, spki_s);
+    let cid_c, ok_d = quic::quic_endpoint_dial(ep_c, "127.0.0.1", 9102, ALPN_IROH_P2P, tls_cs, now_ns);
+    assert(ok_d && cid_c > 0);
+
+    var st_c = EpTestStats { .. };
+    var st_s = EpTestStats { .. };
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 9101, ep_s, st_s, "127.0.0.1", 9102, now_ns);
+    assert(st_c.cli_hs && st_s.srv_hs);
+
+    // Validation bounds: unknown conn_id, > QUIC_VARINT_MAX error, wrong uni direction.
+    assert(!quic::quic_endpoint_stream_reset(ep_c, 99999, 0, 1));
+    assert(!quic::quic_endpoint_stream_stop_sending(ep_c, 99999, 0, 1));
+    let cli_u, ok_cu = quic::quic_endpoint_open_uni_stream(ep_c, st_c.cli_cid);
+    assert(ok_cu);
+    assert(!quic::quic_endpoint_stream_reset(ep_c, st_c.cli_cid, cli_u, 0x4000000000000000));
+    assert(!quic::quic_endpoint_stream_stop_sending(ep_c, st_c.cli_cid, cli_u, 1));
+
+    let sid_r, ok_r = quic::quic_endpoint_open_bidi_stream(ep_c, st_c.cli_cid);
+    assert(ok_r);
+    let wr_r, ok_wr = quic::quic_endpoint_stream_write(ep_c, st_c.cli_cid, sid_r, "req-bad", false);
+    assert(ok_wr && wr_r == 7);
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 9101, ep_s, st_s, "127.0.0.1", 9102, now_ns);
+    assert(st_s.rx_stream == sid_r && core::ct_eq_bytes(st_s.rx_buf[..], "req-bad"));
+
+    // Server sends RESET_STREAM(4) -> client emits StreamReset(err=4) without closing connection.
+    assert(quic::quic_endpoint_stream_reset(ep_s, st_s.srv_cid, sid_r, 4));
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 9101, ep_s, st_s, "127.0.0.1", 9102, now_ns);
+    assert(st_c.reset_count == 1 && st_c.reset_stream == sid_r && st_c.reset_err == 4);
+    assert(!st_c.cli_closed && !st_s.srv_closed);
+
+    // Server sends STOP_SENDING(7) on active bidi stream -> client receives StreamReset(err=7) and sends RESET_STREAM(7).
+    let sid_s, ok_ss = quic::quic_endpoint_open_bidi_stream(ep_c, st_c.cli_cid);
+    assert(ok_ss);
+    let wr_s, ok_wrs = quic::quic_endpoint_stream_write(ep_c, st_c.cli_cid, sid_s, "stop-me", false);
+    assert(ok_wrs && wr_s == 7);
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 9101, ep_s, st_s, "127.0.0.1", 9102, now_ns);
+    assert(quic::quic_endpoint_stream_stop_sending(ep_s, st_s.srv_cid, sid_s, 7));
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 9101, ep_s, st_s, "127.0.0.1", 9102, now_ns);
+    assert(st_c.reset_count == 2 && st_c.reset_stream == sid_s && st_c.reset_err == 7);
+    assert(st_s.reset_count == 1 && st_s.reset_stream == sid_s && st_s.reset_err == 7);
+    assert(!st_c.cli_closed && !st_s.srv_closed);
+
+    // Connection remains healthy for subsequent streams.
+    let sid_ok, ok_ok = quic::quic_endpoint_open_bidi_stream(ep_c, st_c.cli_cid);
+    assert(ok_ok);
+    verify_stream_transfer(ep_c, st_c, "127.0.0.1", 9101, st_c.cli_cid, ep_s, st_s, "127.0.0.1", 9102, st_s.srv_cid, sid_ok, "after-ctrl", now_ns);
+
+    // Buffered unread RX before STOP_SENDING must not fabricate zero bytes on subsequent read or frames.
+    let sid_un, ok_un = quic::quic_endpoint_open_bidi_stream(ep_c, st_c.cli_cid);
+    assert(ok_un);
+    let wr_un, ok_wun = quic::quic_endpoint_stream_write(ep_c, st_c.cli_cid, sid_un, "unread-buf", false);
+    assert(ok_wun && wr_un == 10);
+    // Pump packets into server WITHOUT draining server events so RX stays buffered in slabs.
+    var pkt:      u8[..1500] = [];
+    var dst_ip:   u8[..64]   = [];
+    var dst_port: u16        = 0;
+    while quic::quic_endpoint_poll_transmit(ep_c, now_ns, pkt, dst_ip, dst_port) {
+        assert(quic::quic_endpoint_feed_datagram(ep_s, pkt[..], "127.0.0.1", 9101, now_ns));
+    }
+    assert(quic::quic_endpoint_stream_stop_sending(ep_s, st_s.srv_cid, sid_un, 9));
+    var junk: u8[>..] = [];
+    var junk_fin = false;
+    assert(quic::quic_endpoint_stream_read(ep_s, st_s.srv_cid, sid_un, junk, junk_fin) == -1);
+    assert(junk.len == 0 && !junk_fin);
+    // In-flight STREAM+FIN arriving after STOP_SENDING must be dropped without fabricating 0x00 bytes.
+    let wr_un2, ok_wun2 = quic::quic_endpoint_stream_write(ep_c, st_c.cli_cid, sid_un, "late-tail", true);
+    assert(ok_wun2 && wr_un2 == 9);
+    while quic::quic_endpoint_poll_transmit(ep_c, now_ns, pkt, dst_ip, dst_port) {
+        assert(quic::quic_endpoint_feed_datagram(ep_s, pkt[..], "127.0.0.1", 9101, now_ns));
+    }
+    assert(quic::quic_endpoint_stream_read(ep_s, st_s.srv_cid, sid_un, junk, junk_fin) == -1);
+    assert(junk.len == 0);
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 9101, ep_s, st_s, "127.0.0.1", 9102, now_ns);
+    assert(!st_c.cli_closed && !st_s.srv_closed);
+}
+
+fn test_stop_sending_flow_control_and_reclaim() {
+    let seed_c: u8[32] = [0xC1; 32];
+    let seed_s: u8[32] = [0xC2; 32];
+    var spki_c: u8[44] = [0; 44];
+    var spki_s: u8[44] = [0; 44];
+    make_ed25519_spki(seed_c, spki_c);
+    make_ed25519_spki(seed_s, spki_s);
+
+    let cfg_c = make_rpk_ep_config(seed_c, spki_c);
+    let cfg_s = make_rpk_ep_config(seed_s, spki_s);
+    var ep_c, ok_c = quic::quic_endpoint_open(cfg_c);
+    var ep_s, ok_s = quic::quic_endpoint_open(cfg_s);
+    assert(ok_c && ok_s);
+    defer quic::quic_endpoint_close(ep_c);
+    defer quic::quic_endpoint_close(ep_s);
+
+    var now_ns: u64 = 9000000000;
+    let tls_cs = make_rpk_tls_cfg(seed_c, spki_c, spki_s);
+    let cid_c, ok_d = quic::quic_endpoint_dial(ep_c, "127.0.0.1", 9202, ALPN_IROH_P2P, tls_cs, now_ns);
+    assert(ok_d && cid_c > 0);
+
+    var st_c = EpTestStats { .. };
+    var st_s = EpTestStats { .. };
+    pump_sansio_pair(ep_c, st_c, "127.0.0.1", 9201, ep_s, st_s, "127.0.0.1", 9202, now_ns);
+    assert(st_c.cli_hs && st_s.srv_hs);
+
+    // Transfer > 65536 bytes across 140 (> 128 stream table) uni streams stopped via STOP_SENDING:
+    // exercises both DataRecvd credit release (#486) and post-STOP_SENDING FIN credit release (#487).
+    var chunk600: u8[600]    = [0x5A; 600];
+    var pkt:      u8[..1500] = [];
+    var dst_ip:   u8[..64]   = [];
+    var dst_port: u16        = 0;
+    var ev = quic::QuicEndpointEvent { .. };
+    for i in 140 {
+        now_ns += 100000000;
+        let u, ok_u = quic::quic_endpoint_open_uni_stream(ep_c, st_c.cli_cid);
+        assert(ok_u);
+        let send_fin_first = (i % 2) == 0;
+        let wn, ok_wn = quic::quic_endpoint_stream_write(ep_c, st_c.cli_cid, u, chunk600[..], send_fin_first);
+        assert(ok_wn && wn == 600);
+        var sent_u: i64 = 0;
+        while quic::quic_endpoint_poll_transmit(ep_c, now_ns, pkt, dst_ip, dst_port) {
+            assert(quic::quic_endpoint_feed_datagram(ep_s, pkt[..], "127.0.0.1", 9201, now_ns));
+            sent_u += 1;
+        }
+        assert(sent_u > 0);
+        while quic::quic_endpoint_poll_event(ep_s, ev) {}
+        assert(quic::quic_endpoint_stream_stop_sending(ep_s, st_s.srv_cid, u, 8));
+        if !send_fin_first {
+            let wn2, ok_wn2 = quic::quic_endpoint_stream_write(ep_c, st_c.cli_cid, u, chunk600[..], true);
+            assert(ok_wn2 && wn2 == 600);
+            now_ns += 100000000;
+            var sent_u2: i64 = 0;
+            while quic::quic_endpoint_poll_transmit(ep_c, now_ns, pkt, dst_ip, dst_port) {
+                assert(quic::quic_endpoint_feed_datagram(ep_s, pkt[..], "127.0.0.1", 9201, now_ns));
+                sent_u2 += 1;
+            }
+            assert(sent_u2 > 0);
+        }
+        now_ns += 100000000;
+        pump_sansio_pair(ep_c, st_c, "127.0.0.1", 9201, ep_s, st_s, "127.0.0.1", 9202, now_ns);
+        now_ns += 100000000;
+        pump_sansio_pair(ep_c, st_c, "127.0.0.1", 9201, ep_s, st_s, "127.0.0.1", 9202, now_ns);
+    }
+    let sid_fin, ok_f = quic::quic_endpoint_open_bidi_stream(ep_c, st_c.cli_cid);
+    assert(ok_f);
+    verify_stream_transfer(
+        ep_c, st_c, "127.0.0.1", 9201, st_c.cli_cid,
+        ep_s, st_s, "127.0.0.1", 9202, st_s.srv_cid, sid_fin, "fc-alive", now_ns,
+    );
+}
+
 fn main() {
     test_concurrent_mutual_dial_and_parity();
     test_deferred_rpk_timeout_and_close();
@@ -550,5 +722,7 @@ fn main() {
     test_alpn_mismatch_alert();
     test_deferred_rpk_alert_and_handshake_close();
     test_stateless_reset_and_dcid_bounds();
+    test_stream_reset_and_stop_sending();
+    test_stop_sending_flow_control_and_reclaim();
     print("CHECK_QUIC_ENDPOINT_OK\n");
 }

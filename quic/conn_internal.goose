@@ -406,6 +406,12 @@ fn resolve_inbound_stream_idx(conn: quic::QuicConnection&, stream_id: u64, requi
     return idx;
 }
 
+fn retire_stopped_stream_recv(conn: quic::QuicConnection&, s: quic::QuicStream&) {
+    guard s.stop_sending_sent else { return; }
+    let unread = core::sub_sat_u64(s.bytes_recv, s.recv_consumed);
+    if unread > 0 { quic::on_app_read(conn.flow_ctrl, s, unread); }
+}
+
 fn dispatch_stream_inbound(conn: quic::QuicConnection&, frame: const quic::QuicFrame&) -> quic::ProcessResult {
     let idx = resolve_inbound_stream_idx(conn, frame.stream_id, true);
     if idx == -1 { return quic::ProcessResult { handled: true, needs_ack: true }; }
@@ -432,6 +438,7 @@ fn dispatch_stream_inbound(conn: quic::QuicConnection&, frame: const quic::QuicF
         quic::close(conn, st_err);
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
+    retire_stopped_stream_recv(conn, s);
     return quic::ProcessResult { handled: true, needs_ack: true };
 }
 

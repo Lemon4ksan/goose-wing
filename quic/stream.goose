@@ -172,6 +172,37 @@ fn on_send_ack(s: QuicStream&, all_data_acked: bool) -> bool {
 
 // Processes incoming STREAM frame fragments and enforces final size invariants.
 // Returns `(err_code, ok)`.
+fn check_recv_stream_frame(
+    s:          const QuicStream&,
+    offset:     u64,
+    len:        u64,
+    end_offset: u64,
+    fin:        bool,
+) -> u64, i32 {
+    // RFC 9000 §4.5: Data exceeding established final size MUST trigger FINAL_SIZE_ERROR
+    if s.has_recv_final_size {
+        guard end_offset <= s.recv_final_size else { return rfc::QUIC_ERR_FINAL_SIZE, -1; }
+        guard !fin || end_offset == s.recv_final_size else { return rfc::QUIC_ERR_FINAL_SIZE, -1; }
+    }
+    // Duplicate frames within final size on closed streams are ignored
+    if s.recv_state == QuicRecvState.ResetRecvd || s.recv_state == QuicRecvState.ResetRead
+        || s.recv_state == QuicRecvState.DataRecvd || s.recv_state == QuicRecvState.DataRead {
+        return rfc::QUIC_ERR_NO_ERROR, 0;
+    }
+    guard quic_internal::is_within_limit(offset, len, s.recv_max_data) else {
+        return rfc::QUIC_ERR_FLOW_CONTROL, -1;
+    }
+    if fin && !s.has_recv_final_size {
+        let valid_fs = quic_internal::validate_recv_final_size(
+            false, 0, end_offset, s.bytes_recv, s.recv_consumed,
+        );
+        guard valid_fs else { return rfc::QUIC_ERR_FINAL_SIZE, -1; }
+    }
+    return rfc::QUIC_ERR_NO_ERROR, 1;
+}
+
+// Processes an incoming STREAM frame on the receiving side (RFC 9000 Section 3.2).
+// Returns `(err_code, ok)`.
 fn on_recv_stream_frame(
     s:      QuicStream&,
     offset: u64,
@@ -180,31 +211,9 @@ fn on_recv_stream_frame(
 ) -> u64, bool {
     guard quic_internal::quic_valid_offset_len(offset, len) else { return rfc::QUIC_ERR_FLOW_CONTROL, false; }
     let end_offset = offset + len;
-
-    // RFC 9000 §4.5: Data exceeding established final size MUST trigger FINAL_SIZE_ERROR
-    if s.has_recv_final_size {
-        guard end_offset <= s.recv_final_size else { return rfc::QUIC_ERR_FINAL_SIZE, false; }
-        if fin {
-            guard end_offset == s.recv_final_size else { return rfc::QUIC_ERR_FINAL_SIZE, false; }
-        }
-    }
-
-    // Duplicate frames within final size on closed streams are ignored
-    if s.recv_state == QuicRecvState.ResetRecvd || s.recv_state == QuicRecvState.ResetRead {
-        return rfc::QUIC_ERR_NO_ERROR, true;
-    }
-    if s.recv_state == QuicRecvState.DataRecvd || s.recv_state == QuicRecvState.DataRead {
-        return rfc::QUIC_ERR_NO_ERROR, true;
-    }
-
-    guard quic_internal::is_within_limit(offset, len, s.recv_max_data) else {
-        return rfc::QUIC_ERR_FLOW_CONTROL, false;
-    }
-
-    if fin && !s.has_recv_final_size {
-        let valid_fs = quic_internal::validate_recv_final_size(false, 0, end_offset, s.bytes_recv, s.recv_consumed);
-        guard valid_fs else { return rfc::QUIC_ERR_FINAL_SIZE, false; }
-    }
+    let pre_err, act = check_recv_stream_frame(s, offset, len, end_offset, fin);
+    if act < 0 { return pre_err, false; }
+    if act == 0 { return rfc::QUIC_ERR_NO_ERROR, true; }
 
     if len > 0 {
         guard quic_internal::record_stream_recv_range(s, offset, end_offset) else {
@@ -221,7 +230,7 @@ fn on_recv_stream_frame(
     s.bytes_recv = core::ct_max_u64(s.bytes_recv, end_offset);
 
     if s.has_recv_final_size && s.contiguous_recv_bytes == s.recv_final_size {
-        s.recv_state = QuicRecvState.DataRecvd;
+        s.recv_state = if s.stop_sending_sent { QuicRecvState.DataRead } else { QuicRecvState.DataRecvd };
     }
 
     return rfc::QUIC_ERR_NO_ERROR, true;
