@@ -11,6 +11,7 @@ import http.response;
 import http.hsts;
 import security.ssrf;
 import net.tcp;
+import net.happy_eyeballs;
 import net.socks5;
 import net.http_connect;
 import net.transport;
@@ -123,7 +124,7 @@ fn format_live_basic_auth(user: const u8[:], pass: const u8[:], out: u8[..512]&)
 }
 
 fn resolve_live_ech_for_tls(
-    sess:    const Session&,
+    sess:    Session&,
     sni:     const u8[:],
     now_sec: i64,
 ) -> u8[..512], bool {
@@ -153,7 +154,7 @@ fn resolve_live_ech_for_tls(
 fn upgrade_live_tls_fd(
     fd:         i64,
     sni:        const u8[:],
-    sess:       const Session&,
+    sess:       Session&,
     timeout_ms: u32,
     ech_list:   const u8[:] = "",
 ) -> net::Transport, bool {
@@ -283,32 +284,35 @@ fn dial_live_via_proxy(
 }
 
 fn dial_live_direct_fd(
-    sess:        const Session&,
+    sess:        Session&,
     target_host: const u8[:],
     target_port: u16,
     timeout_ms:  u32,
 ) -> i64 {
-    guard sess.ssrf_guard.enabled else {
-        return net::tcp_connect(target_host, target_port, timeout_ms);
-    }
-    var resolved_ips: u8[..64][..16] = [];
-    guard net::resolve_host_ips(target_host, resolved_ips, sess.ip_family) && resolved_ips.len > 0 else {
-        return -1;
-    }
-    for &ip in resolved_ips {
-        guard security::is_valid_resolved_ip_literal(ip[..]) &&
-            !client_internal::is_ssrf_blocked_ip(sess.ssrf_guard, ip[..]) else {
-            return -1;
+    let now_us = effective_clock_us(sess);
+    let now_sec = div_euclid(now_us, 1000000);
+    let now_ms = div_euclid(now_us, 1000);
+    var candidates: net::DnsCandidate[..32] = [];
+    let dns_err = client_internal::resolve_live_host_candidates_no_ech(
+        sess, target_host, target_port, now_sec, candidates,
+    );
+    if http::ok(dns_err) && candidates.len > 0 {
+        var d_res = client_internal::DialResult { .. };
+        if client_internal::race_ssrf_candidates_happy_eyeballs(sess, candidates[..], timeout_ms, now_ms, d_res) {
+            return d_res.sock;
         }
     }
-    for &ip in resolved_ips {
-        return net::tcp_connect(ip[..], target_port, timeout_ms);
-    }
-    return -1;
+    guard !sess.ssrf_guard.enabled && !sess.enable_dot else { return -1; }
+    var win_ip: u8[..64] = [];
+    let he_fd = net::tcp_connect_happy_eyeballs(target_host, target_port, win_ip, timeout_ms);
+    guard he_fd > 0 else { return -1; }
+    let _ = net::tcp_set_nonblocking(he_fd, false);
+    client_internal::apply_session_tcp_opts(sess, he_fd, win_ip[..].contains_byte(':'));
+    return he_fd;
 }
 
 fn dial_live_hop_fd(
-    sess:        const Session&,
+    sess:        Session&,
     target_host: const u8[:],
     target_port: u16,
     use_tls:     bool,
@@ -325,7 +329,7 @@ fn dial_live_hop_fd(
 }
 
 fn dial_live_transport(
-    sess:         const Session&,
+    sess:         Session&,
     target_host:  const u8[:],
     target_port:  u16,
     use_tls:      bool,
@@ -495,7 +499,7 @@ fn finalize_client_ws_conn(
 // HTTP Upgrade request yet. Callers can inspect the connected `Transport.Tls.cipher_slot` (e.g.
 // for RFC 5705 keying material export) before completing the handshake via `complete_ws_upgrade_on_transport`.
 fn dial_ws_transport(
-    sess:         const Session&,
+    sess:         Session&,
     url:          const u8[:],
     out_url:      core::Url&,
     out_target:   u8[..1024]&,
@@ -574,7 +578,7 @@ fn complete_ws_upgrade_on_transport(
 //   var conn = client::WsConn { .. };
 //   let ok = client::dial_ws(sess, "wss://example.com/ws", conn, "Bearer tok", "binary");
 fn dial_ws(
-    sess:         const Session&,
+    sess:         Session&,
     url:          const u8[:],
     out_conn:     realtime::WsConn&,
     auth_header:  const u8[:] = "",
@@ -766,7 +770,7 @@ fn validate_sse_response_head(head: const u8[:]) -> bool, bool {
 //   var conn = client::SseConn { .. };
 //   let ok = client::dial_sse(sess, "http://127.0.0.1:8090/v1/events", conn, "tok", "42");
 fn dial_sse(
-    sess:          const Session&,
+    sess:          Session&,
     url:           const u8[:],
     out_conn:      SseConn&,
     bearer_token:  const u8[:] = "",

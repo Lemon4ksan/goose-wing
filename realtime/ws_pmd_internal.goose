@@ -14,6 +14,7 @@ import http.headers;
 import http.request;
 import http.response;
 import net.tcp;
+import net.transport;
 import .internal;
 import .websocket;
 import .ws_deflate;
@@ -21,16 +22,19 @@ import .ws_handshake;
 
 namespace core = wing_core;
 namespace http = wing_http;
+namespace net = wing_net;
 namespace realtime = wing_realtime;
 namespace rfc = wing_rfc;
 namespace security = wing_security;
 
 root struct WsPmdSessionState {
-    rx_history:   u8[..32768] = [],
-    tx_history:   u8[..32768] = [],
-    rx_comp_buf:  u8[>..]     = [],
-    rx_plain_buf: u8[>..]     = [],
-    tx_comp_buf:  u8[>..]     = [],
+    rx_history:     u8[..32768] = [],
+    tx_history:     u8[..32768] = [],
+    rx_comp_buf:    u8[>..]     = [],
+    rx_plain_buf:   u8[>..]     = [],
+    tx_comp_buf:    u8[>..]     = [],
+    tx_plain_buf:   u8[>..]     = [],
+    tx_rebuilt_buf: u8[>..]     = [],
 }
 
 inline fn pmd_window_bits_to_bytes(bits: u8) -> i64 {
@@ -92,16 +96,13 @@ fn inflate_ws_pmd_frame(
     return core::CompressError.None;
 }
 
-fn send_ws_pmd_echo<OutBuf>(
-    ws:       realtime::WebSocketSession&,
-    opcode:   u8,
-    plain:    const u8[:],
-    pmd:      WsPmdSessionState&,
-    out_wire: OutBuf&,
+fn try_compress_outbound_ws_frame(
+    ws:    realtime::WebSocketSession&,
+    hdr:   const realtime::WsFrameHeader&,
+    plain: const u8[:],
+    pmd:   WsPmdSessionState&,
+    out:   u8[>..]&,
 ) -> bool {
-    guard ws.permessage_deflate && !ws.is_closed && !ws.close_sent && !ws.close_received else {
-        return false;
-    }
     let tx_bits = if ws.is_client { ws.client_max_window_bits } else { ws.server_max_window_bits };
     let tx_win = pmd_window_bits_to_bytes(tx_bits);
     let reset_tx = realtime::ws_should_reset_compressor(ws);
@@ -111,11 +112,12 @@ fn send_ws_pmd_echo<OutBuf>(
         return false;
     }
     let eff_len = strip_pmd_sync_flush_tail(pmd.tx_comp_buf[..]);
-    guard eff_len > 0 && eff_len <= pmd.tx_comp_buf.len else { return false; }
-
+    guard eff_len > 0 && eff_len <= pmd.tx_comp_buf.len && eff_len < plain.len else {
+        return false;
+    }
     let mask, ok_mask = ws_next_mask_key(ws);
     guard ok_mask else { return false; }
-    realtime::encode_ws_frame_compressed(out_wire, opcode, pmd.tx_comp_buf[..eff_len], ws.is_client, mask, true);
+    realtime::encode_ws_frame_compressed(out, hdr.opcode, pmd.tx_comp_buf[..eff_len], ws.is_client, mask, true);
     if reset_tx {
         pmd.tx_history.clear();
     } else {
@@ -124,8 +126,66 @@ fn send_ws_pmd_echo<OutBuf>(
     return true;
 }
 
+fn append_pmd_or_raw_frame(
+    ws:        realtime::WebSocketSession&,
+    raw_frame: const u8[:],
+    hdr:       const realtime::WsFrameHeader&,
+    pmd:       WsPmdSessionState&,
+) {
+    let is_plain_single = !hdr.rsv1 && hdr.fin &&
+        (hdr.opcode == rfc::WS_OPCODE_TEXT || hdr.opcode == rfc::WS_OPCODE_BINARY) &&
+        hdr.payload_len > 0;
+    if !is_plain_single {
+        pmd.tx_rebuilt_buf.append(raw_frame);
+        return;
+    }
+    let p_start = hdr.header_len as i64;
+    guard p_start >= 0 && p_start <= raw_frame.len else {
+        pmd.tx_rebuilt_buf.append(raw_frame);
+        return;
+    }
+    pmd.tx_plain_buf.clear();
+    pmd.tx_plain_buf.append(raw_frame[p_start..]);
+    if hdr.masked {
+        realtime::mask_websocket_payload(pmd.tx_plain_buf[..], hdr.mask_key);
+    }
+    if !try_compress_outbound_ws_frame(ws, hdr, pmd.tx_plain_buf[..], pmd, pmd.tx_rebuilt_buf) {
+        pmd.tx_rebuilt_buf.append(raw_frame);
+    }
+}
+
+fn compress_outbound_ws_wire_pmd<OutBuf>(
+    ws:       realtime::WebSocketSession&,
+    pmd:      WsPmdSessionState&,
+    out_wire: OutBuf&,
+) {
+    guard ws.permessage_deflate && !ws.is_closed && !ws.close_sent && !ws.close_received else {
+        return;
+    }
+    let total = out_wire.len;
+    guard total > 0 else { return; }
+    pmd.tx_rebuilt_buf.clear();
+    var off: i64 = 0;
+    while off < total {
+        let hdr, ok_h = realtime::parse_ws_frame_header(out_wire[off..]);
+        guard ok_h && hdr.payload_len <= 0x7FFFFFFF else { break; }
+        let frame_len = (hdr.header_len as i64) + (hdr.payload_len as i64);
+        guard frame_len > 0 && frame_len <= total - off else { break; }
+        append_pmd_or_raw_frame(ws, out_wire[off..off + frame_len], hdr, pmd);
+        off += frame_len;
+    }
+    if off < total {
+        pmd.tx_rebuilt_buf.append(out_wire[off..]);
+    }
+    guard pmd.tx_rebuilt_buf.len > 0 && pmd.tx_rebuilt_buf.len <= ws_buf_cap(out_wire) else {
+        return;
+    }
+    out_wire.clear();
+    let _ = out_wire.try_append(pmd.tx_rebuilt_buf[..]);
+}
+
 fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
-    conn_fd:  i64,
+    tr:       net::Transport,
     ws:       realtime::WebSocketSession&,
     stage:    Stage&,
     view:     const realtime::WsMessageView&,
@@ -136,10 +196,11 @@ fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
     reply.clear();
     out_wire.clear();
     if !view.is_compressed {
-        if !ws.permessage_deflate || !send_ws_pmd_echo(ws, view.opcode, view.payload, pmd, out_wire) {
-            on_ws_message(stage, ws, view, out_wire);
+        on_ws_message(stage, ws, view, out_wire);
+        if ws.permessage_deflate {
+            compress_outbound_ws_wire_pmd(ws, pmd, out_wire);
         }
-        flush_ws_wire(conn_fd, out_wire[..]);
+        flush_ws_transport(tr, out_wire[..]);
         return;
     }
     let raw_max = if ws.max_payload_length > 0 {
@@ -152,17 +213,17 @@ fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
     let inf_err = inflate_ws_pmd_frame(ws, view.payload, pmd, max_pay);
     if inf_err == core::CompressError.OutputBufferOverflow {
         ws.close(rfc::WS_STATUS_MESSAGE_TOO_BIG, "compressed message exceeds max payload", reply);
-        flush_ws_wire(conn_fd, reply[..]);
+        flush_ws_transport(tr, reply[..]);
         return;
     }
     if inf_err != core::CompressError.None {
         ws.close(rfc::WS_STATUS_PROTOCOL_ERROR, "invalid permessage-deflate stream", reply);
-        flush_ws_wire(conn_fd, reply[..]);
+        flush_ws_transport(tr, reply[..]);
         return;
     }
     if view.opcode == rfc::WS_OPCODE_TEXT && !pmd.rx_plain_buf[..].validate_utf8() {
         ws.close(rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in compressed text frame", reply);
-        flush_ws_wire(conn_fd, reply[..]);
+        flush_ws_transport(tr, reply[..]);
         return;
     }
     let inflated_view = realtime::WsMessageView {
@@ -172,14 +233,15 @@ fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
         is_compressed: false,
         ..
     };
-    if !send_ws_pmd_echo(ws, inflated_view.opcode, inflated_view.payload, pmd, out_wire) {
-        on_ws_message(stage, ws, inflated_view, out_wire);
+    on_ws_message(stage, ws, inflated_view, out_wire);
+    if ws.permessage_deflate {
+        compress_outbound_ws_wire_pmd(ws, pmd, out_wire);
     }
-    flush_ws_wire(conn_fd, out_wire[..]);
+    flush_ws_transport(tr, out_wire[..]);
 }
 
 fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
-    conn_fd:  i64,
+    tr:       net::Transport&,
     ws:       realtime::WebSocketSession&,
     stage:    Stage&,
     in_slice: u8[:],
@@ -205,12 +267,12 @@ fn drain_ws_session_frames_pmd<Stage, FragBuf, OutBuf>(
             break;
         }
         cursor += consumed;
-        flush_ws_wire(conn_fd, reply[..]);
+        flush_ws_transport(tr, reply[..]);
         if is_ws_data_message(view) {
-            dispatch_ws_data_turn(conn_fd, ws, stage, view, pmd, out_wire, reply);
+            dispatch_ws_data_turn(tr, ws, stage, view, pmd, out_wire, reply);
         }
         if ws.is_closed {
-            ws_drain_and_close(conn_fd);
+            ws_drain_and_close_transport(tr);
             break;
         }
     }
@@ -728,7 +790,8 @@ fn drain_ws_session_frames<Stage, FragBuf, OutBuf>(
     out_wire: OutBuf&,
 ) -> i64 {
     var pmd = WsPmdSessionState { .. };
+    var tr = transport_from_fd(conn_fd);
     return drain_ws_session_frames_pmd(
-        conn_fd, ws, stage, in_slice, frag_buf, pmd, out_wire,
+        tr, ws, stage, in_slice, frag_buf, pmd, out_wire,
     );
 }

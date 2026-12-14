@@ -11,14 +11,18 @@ import http.request;
 import http.response;
 import http.headers;
 import client.stream;
+import client.response_stream;
 import realtime.websocket;
 import realtime.sse;
+import realtime.webtransport;
 import net.masque;
 import client.client;
 import client.session.exec;
+import .response_stream_internal;
 import .realtime_internal;
 
 namespace client_internal = wing_client_internal;
+namespace core = wing_core;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace realtime = wing_realtime;
@@ -151,8 +155,69 @@ fn post_chunked<F: fn(ChunkWriter&)>(session: Session&, url: const u8[:]) -> htt
     http::set_header(req, "Transfer-Encoding", "chunked");
     req.body_prechunked = true;
     req.body.append(writer.buffer[..]);
-    req.rewindable = req.rewind_buf.try_set(writer.buffer[..]);
+    req.rewindable = true;
     return do(session, req);
+}
+
+fn execute_file_upload(
+    session:   Session&,
+    req:       const http::Request&,
+    file_path: const u8[:],
+) -> http::Response, http::Error {
+    if session.mock_routes.len > 0 {
+        let mf, ok_mf = core::mmap_file_open(file_path);
+        guard ok_mf else {
+            return http::Response { .. }, http::make_error(
+                rfc::STATUS_BAD_REQUEST, "file", "failed to open upload file",
+            );
+        }
+        defer core::mmap_file_close(mf);
+        var mreq = copy(req);
+        var buf: u8[32768] = [0; 32768];
+        var off: u64       = 0;
+        let limit = min(mf.size, 16777216);
+        while off < limit {
+            let want = min(limit - off, 32768) as i64;
+            let got, ok_r = core::mmap_file_read(mf, off, buf[..want]);
+            guard ok_r && got > 0 else { break; }
+            mreq.body.append(buf[..got]);
+            off += got as! u64;
+        }
+        return do(session, mreq);
+    }
+    return client_internal::execute_file_upload_internal(session, req, file_path);
+}
+
+fn download_stream_mock<F: fn(const StreamProgress&)>(
+    session:    Session&,
+    url:        const u8[:],
+    chunk_size: i64,
+    out_body:   u8[>..]&,
+    out_resp:   http::Response&,
+) -> http::Error {
+    var err = http::Error { .. };
+    out_resp, err = get(session, url);
+    guard http::ok(err) else { return err; }
+    out_body.clear();
+    var reader = new_stream_reader(out_resp);
+    var chunk_buf: u8[>..] = [];
+    loop {
+        let st, is_eof = read_chunk(reader, chunk_size, chunk_buf);
+        if st == StreamReadStatus.Error {
+            out_body.clear();
+            return http::make_error(
+                rfc::STATUS_BAD_GATEWAY, "stream", "chunked stream decode failure", http::ErrorKind.Stream,
+            );
+        }
+        if st == StreamReadStatus.Data {
+            out_body.append(chunk_buf[..]);
+            let p = stream_progress(reader);
+            F(&p);
+        }
+        if is_eof || st == StreamReadStatus.Eof { break; }
+    }
+    copy_trailers_to_response(reader, out_resp);
+    return http::Error { .. };
 }
 
 fn download_stream<F: fn(const StreamProgress&)>(
@@ -161,32 +226,57 @@ fn download_stream<F: fn(const StreamProgress&)>(
     chunk_size: i64,
     out_body:   u8[>..]&,
 ) -> http::Response, http::Error {
-    var resp, err = get(session, url);
-    guard http::ok(err) else { return resp, err; }
+    var resp = http::Response { .. };
+    if session.mock_routes.len > 0 {
+        let m_err = download_stream_mock(session, url, chunk_size, out_body, resp) { p => F(&p); };
+        return resp, m_err;
+    }
+
+    var req = http::new_get(url);
+    var sig = AbortSignal { .. };
+    var stream = ResponseStream { .. };
+    let open_err = open_response_stream(session, req, sig, stream);
+    resp.status_code = stream.status_code;
+    resp.protocol = copy(stream.protocol);
+    resp.effective_url = copy(stream.effective_url);
+    resp.headers = copy(stream.headers);
+    guard http::ok(open_err) else { return resp, open_err; }
+    defer close_response_stream(session, stream);
 
     out_body.clear();
-    var reader = new_stream_reader(resp);
-    var chunk_buf: u8[>..] = [];
-
+    let eff_chunk = min(max(chunk_size, 1), 65536);
+    var scratch: u8[..65536] = [];
+    scratch.resize(eff_chunk, 0);
     loop {
-        let st, is_eof = read_chunk(reader, chunk_size, chunk_buf);
-        if st == StreamReadStatus.Error {
+        let n, st = read_response_stream_chunk(session, stream, scratch[..], sig);
+        if st == ResponseStreamReadStatus.Error || st == ResponseStreamReadStatus.Aborted {
             out_body.clear();
-            let s_err = http::make_error(
-                rfc::STATUS_BAD_GATEWAY, "stream", "chunked stream decode failure", http::ErrorKind.Stream,
+            return resp, http::make_error(
+                rfc::STATUS_BAD_GATEWAY, "stream", "live response stream read failure", http::ErrorKind.Stream,
             );
-            return resp, s_err;
         }
-        if st == StreamReadStatus.Data {
-            out_body.append(chunk_buf[..]);
-            let p = stream_progress(reader);
+        let done = stream.completed ||
+            (stream.content_length >= 0 && (stream.bytes_read as i64) >= stream.content_length);
+        let pct = if stream.content_length > 0 {
+            min(100.0, ((stream.bytes_read as f64) * 100.0) / (stream.content_length as f64))
+        } else {
+            0.0
+        };
+        if st == ResponseStreamReadStatus.Data && n > 0 {
+            out_body.append(scratch[..n]);
+            let p = StreamProgress {
+                bytes_processed: stream.bytes_read,
+                total_bytes:     stream.content_length,
+                percent:         pct,
+                is_finished:     done,
+            };
             F(&p);
         }
-        if is_eof || st == StreamReadStatus.Eof {
+        if st == ResponseStreamReadStatus.Eof {
             break;
         }
     }
-    copy_trailers_to_response(reader, resp);
+    http::copy_headers(stream.trailers, resp.trailers);
     return resp, http::Error { .. };
 }
 
@@ -301,4 +391,80 @@ fn connect_ip(
 ) -> net::MasqueTunnelSession, http::Response, http::Error {
     var tunnel = net::new_connect_ip_tunnel(proxy_url, stream_id, use_datagrams);
     return client_internal::execute_masque_connect(session, tunnel, proxy_url, "proxy rejected CONNECT-IP");
+}
+
+fn ws_send_text(session: Session&, ws_sess: realtime::WebSocketSession&, text: const u8[:]) -> bool {
+    return client_internal::ws_live_send_op(session, ws_sess, 1, text);
+}
+
+fn ws_send_binary(session: Session&, ws_sess: realtime::WebSocketSession&, data: const u8[:]) -> bool {
+    return client_internal::ws_live_send_op(session, ws_sess, 2, data);
+}
+
+fn ws_recv(
+    session:     Session&,
+    ws_sess:     realtime::WebSocketSession&,
+    out_opcode:  u8&,
+    out_payload: u8[>..]&,
+) -> bool {
+    return client_internal::ws_live_recv_op(session, ws_sess, out_opcode, out_payload);
+}
+
+fn ws_close_session(
+    session: Session&,
+    ws_sess: realtime::WebSocketSession&,
+    code:    u16         = 1000,
+    reason:  const u8[:] = "",
+) {
+    client_internal::ws_live_close_op(session, ws_sess, code, reason);
+}
+
+fn sse_read_events<E>(session: Session&, sub: realtime::SseSubscription&, out_events: E&) -> bool {
+    return client_internal::sse_live_read_events(session, sub, out_events);
+}
+
+fn sse_close_subscription(session: Session&, sub: realtime::SseSubscription&) {
+    guard sub.handle_id > 0 || sub.connected else { return; }
+    client_internal::sse_live_close(session, sub);
+}
+
+fn masque_send_capsule(session: Session&, tunnel: const net::MasqueTunnelSession&, data: const u8[:]) -> bool {
+    guard data.len > 0 && tunnel.stream_id > 0 else { return false; }
+    return client_internal::masque_live_send_capsule(session, tunnel, data);
+}
+
+fn masque_recv_capsule(session: Session&, tunnel: const net::MasqueTunnelSession&, out_buf: u8[>..]&) -> bool {
+    guard tunnel.stream_id > 0 else {
+        out_buf.clear();
+        return false;
+    }
+    return client_internal::masque_live_recv_capsule(session, tunnel, out_buf);
+}
+
+fn masque_close_tunnel(session: Session&, tunnel: net::MasqueTunnelSession&) {
+    guard tunnel.stream_id > 0 || tunnel.state != net::MasqueTunnelState.Closed else { return; }
+    client_internal::masque_live_close(session, tunnel);
+}
+
+fn connect_webtransport(
+    session: Session&,
+    url:     const u8[:],
+    origin:  const u8[:] = "",
+) -> realtime::WebTransportSession, http::Response, http::Error {
+    guard url.len > 0 else {
+        return realtime::WebTransportSession { .. }, http::Response { .. }, http::make_error(
+            rfc::STATUS_BAD_REQUEST, "webtransport", "empty WebTransport URL",
+        );
+    }
+    return client_internal::wt_live_connect(session, url, origin);
+}
+
+fn webtransport_pump_capsules(wt: realtime::WebTransportSession&) -> bool {
+    guard wt.is_active && wt.handle_id > 0 else { return false; }
+    return client_internal::wt_live_pump_capsules(wt);
+}
+
+fn webtransport_close(wt: realtime::WebTransportSession&) {
+    guard wt.is_active || wt.handle_id > 0 else { return; }
+    client_internal::wt_live_close(wt);
 }

@@ -2097,7 +2097,7 @@ fn pure_endpoint_read_early_data(ep: tls::TlsEndpoint&, dst: u8[:]) -> i64, tls:
             }
         }
     }
-    let cs_take = pure_read_cipher_aux_early_data(slot.cipher_slot as i64, dst);
+    let cs_take = pure_read_cipher_aux_early_data(slot.cipher_slot, dst);
     if cs_take > 0 { return cs_take, tls::TlsBackendStatus.Ok; }
     let fail_st = if slot.stage == PureHsStage.Failed {
         tls::TlsBackendStatus.Error

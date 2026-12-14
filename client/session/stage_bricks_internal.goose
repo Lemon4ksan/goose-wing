@@ -16,6 +16,7 @@ import cookie.engine;
 import http.request;
 import http.response;
 import http.headers;
+import http.headers.chunked;
 import http.cache.validators;
 import http.cache.engine;
 import http.altsvc;
@@ -149,8 +150,12 @@ fn stage_cache_store<Cache>(
     cache:          Cache&,
     enable_cache:   bool,
     arena:          const http::OverflowArena&,
+    cache_taint:    client::RedirectHopCacheTaint = client::RedirectHopCacheTaint { .. },
 ) -> wire::StageVerdict {
     guard enable_cache && arena.spill_raw.len == 0 else {
+        return wire::StageVerdict.Continue;
+    }
+    guard !cache_taint.saw_no_store && !(cache.options.shared && cache_taint.saw_private) else {
         return wire::StageVerdict.Continue;
     }
     cache_ts.response_sec = cache_ts.now_sec;
@@ -612,4 +617,31 @@ fn run_client_decompress_and_limit_stage(
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_CONTENT_TOO_LARGE };
     }
     return dec_v;
+}
+
+// Strips hop-by-hop `Transfer-Encoding` and decodes H1 chunked payloads + trailers for H2/H3 hops.
+fn prepare_unframed_h2_h3_request(
+    headers:         const http::HeaderMap&,
+    body:            const u8[:],
+    body_prechunked: bool,
+    out_hdrs:        http::HeaderMap&,
+    out_body:        u8[>..]&,
+    out_trailers:    http::HeaderMap&,
+) -> bool {
+    out_body.clear();
+    out_trailers.clear();
+    http::copy_headers(headers, out_hdrs);
+    // RFC 9113 Section 8.2.2 / RFC 9114 Section 4.2: Transfer-Encoding MUST NOT appear in H2/H3.
+    http::remove_header_by_name(out_hdrs, "transfer-encoding");
+    guard body_prechunked && body.len > 0 else {
+        out_body.append(body);
+        return true;
+    }
+    let d_err, consumed = http::decode_chunked_body_with_trailers(body, out_body, out_trailers);
+    guard d_err == http::ChunkedDecodeError.None && consumed == body.len else {
+        out_body.clear();
+        out_trailers.clear();
+        return false;
+    }
+    return true;
 }

@@ -9,6 +9,8 @@ import core;
 import rfc.ws;
 import rfc.h3_quic;
 import net.tcp;
+import net.transport;
+import .internal;
 import .sse;
 import .topic_tree;
 import .websocket;
@@ -21,8 +23,8 @@ namespace rfc = wing_rfc;
 
 // ---- SSE Internal Helpers (W3C EventSource) ------------------------------
 
-const SSE_MAX_DATA_LEN: i64 = 4096;
-const SSE_MAX_LINE_LEN: i64 = 4112;
+const SSE_MAX_DATA_LEN: i64 = 65536;
+const SSE_MAX_LINE_LEN: i64 = 66560;
 
 // Parses an SSE retry milliseconds field value.
 //
@@ -78,6 +80,7 @@ fn sse_process_field(
 fn sse_dispatch_event<E>(p: realtime::SseParser&, out_events: E&) {
     if p.has_pending_id {
         let _ = p.last_event_id.try_set(p.pending_id[..]);
+        p.pending_id.clear();
         p.has_pending_id = false;
     }
     guard p.has_data else {
@@ -90,12 +93,12 @@ fn sse_dispatch_event<E>(p: realtime::SseParser&, out_events: E&) {
         ..
     };
     if p.cur_event.len > 0 {
-        ev.event.append(p.cur_event[..]);
+        let _ = ev.event.try_set(p.cur_event[..]);
     } else {
-        ev.event.append("message");
+        let _ = ev.event.try_set("message");
     }
-    ev.data.append(p.cur_data[..]);
-    ev.id.append(p.last_event_id[..]);
+    let _ = ev.data.try_set(p.cur_data[..]);
+    let _ = ev.id.try_set(p.last_event_id[..]);
 
     p.cur_event.clear();
     p.cur_data.clear();
@@ -393,7 +396,11 @@ fn release_subscription_node(
     guard cur_i64 < tree.nodes.len && b < tree.buckets.len else { return next, 0; }
     tree.nodes[cur_i64].in_use = false;
     tree.nodes[cur_i64].sock_fd = -1;
+    tree.nodes[cur_i64].transport = net::Transport.Disconnected;
+    tree.nodes[cur_i64].permessage_deflate = false;
+    tree.nodes[cur_i64].buffered_amount = 0;
     tree.nodes[cur_i64].next_sub = -1;
+    release_subscriber_backpressure_if_last(tree, fd);
 
     let old_cnt = tree.buckets[b].subscriber_count;
     tree.buckets[b].subscriber_count = core::sub_sat_i64(old_cnt, 1) as i32;
@@ -420,34 +427,209 @@ inline fn record_publish_stats(tree: realtime::TopicTree&, delivered: i64) {
     tree.total_messages_delivered = core::add_sat_u64(tree.total_messages_delivered, delivered as u64);
 }
 
-fn send_palette_message(
+const TOPIC_DEFAULT_MAX_BACKPRESSURE: u64 = 1048576;
+
+inline fn transport_subscriber_id(tr: net::Transport) -> i64 {
+    return match tr {
+        Disconnected => 0,
+        Tcp t => t.fd,
+        Unix u => u.fd,
+        Tls tls => tls.fd,
+        TlsBackend tb => tb.fd,
+        Udp u => u.fd,
+        Virtual v => net::virtual_pipe_to_fd(v.pipe_slot, v.is_b_end),
+        Mock m => 0x08000000 | (m.route_idx as i64),
+    };
+}
+
+fn find_subscriber_endpoint_info(
     tree:    const realtime::TopicTree&,
-    fd:      i64,
-    msg_idx: i64,
-) -> bool {
-    guard msg_idx >= 0 && msg_idx < tree.palette_len else { return false; }
-    for &p, pi in tree.palette {
-        guard pi < tree.palette_len else { break; }
-        if pi == msg_idx {
-            return net::tcp_send(fd, p.wire[..]) > 0;
+    sock_fd: i64,
+) -> net::Transport, bool, u64, u64, bool {
+    for &node in tree.nodes {
+        if node.in_use && node.sock_fd == sock_fd {
+            return node.transport, node.permessage_deflate, node.buffered_amount, node.max_backpressure, true;
         }
     }
-    return false;
+    return net::Transport.Disconnected, false, 0, TOPIC_DEFAULT_MAX_BACKPRESSURE, false;
+}
+
+fn sync_subscriber_buffered(tree: realtime::TopicTree&, sock_fd: i64, buffered: u64) {
+    for &node in tree.nodes {
+        if node.in_use && node.sock_fd == sock_fd {
+            node.buffered_amount = buffered;
+        }
+    }
+}
+
+fn release_subscriber_backpressure_if_last(tree: realtime::TopicTree&, sock_fd: i64) {
+    for &node in tree.nodes {
+        if node.in_use && node.sock_fd == sock_fd {
+            return;
+        }
+    }
+    for &slot in tree.backpressure_slots {
+        if slot.in_use && slot.sock_fd == sock_fd {
+            slot.in_use = false;
+            slot.sock_fd = -1;
+            slot.pending.clear();
+        }
+    }
+}
+
+fn find_backpressure_slot(tree: realtime::TopicTree&, sock_fd: i64, create: bool) -> i64 {
+    var free_idx: i64 = -1;
+    for &slot, i in tree.backpressure_slots {
+        if slot.in_use && slot.sock_fd == sock_fd {
+            return i;
+        }
+        if !slot.in_use && free_idx < 0 {
+            free_idx = i;
+        }
+    }
+    guard create && free_idx >= 0 && free_idx < tree.backpressure_slots.len else {
+        return -1;
+    }
+    tree.backpressure_slots[free_idx].in_use = true;
+    tree.backpressure_slots[free_idx].sock_fd = sock_fd;
+    tree.backpressure_slots[free_idx].pending.clear();
+    return free_idx;
+}
+
+fn flush_subscriber_backpressure_slot(
+    tree:    realtime::TopicTree&,
+    sock_fd: i64,
+    tr:      net::Transport,
+) -> i64, bool {
+    let slot_idx = find_backpressure_slot(tree, sock_fd, false);
+    guard slot_idx >= 0 && slot_idx < tree.backpressure_slots.len else {
+        return 0, true;
+    }
+    var off: i64 = 0;
+    let total = tree.backpressure_slots[slot_idx].pending.len;
+    while off < total {
+        let n = tr.send(tree.backpressure_slots[slot_idx].pending[off..]);
+        if n > 0 {
+            off += min(n as i64, total - off);
+        } else {
+            break;
+        }
+    }
+    if off > 0 {
+        tree.backpressure_slots[slot_idx].pending.compact_wire_buffer(off);
+        let _, _, cur_buf, _, found = find_subscriber_endpoint_info(tree, sock_fd);
+        if found {
+            sync_subscriber_buffered(tree, sock_fd, core::sub_sat_u64(cur_buf, off as u64));
+        }
+    }
+    let drained_all = tree.backpressure_slots[slot_idx].pending.len == 0;
+    if drained_all {
+        tree.backpressure_slots[slot_idx].in_use = false;
+        tree.backpressure_slots[slot_idx].sock_fd = -1;
+    }
+    return off, drained_all;
+}
+
+fn queue_subscriber_tail(
+    tree:    realtime::TopicTree&,
+    sock_fd: i64,
+    tail:    const u8[:],
+    cur_buf: u64,
+    max_bp:  u64,
+) -> bool {
+    let tail_u = tail.len as u64;
+    if max_bp > 0 && (tail_u > max_bp || cur_buf > max_bp - tail_u) {
+        tree.dropped_messages_count = core::add_sat_u64(tree.dropped_messages_count, 1);
+        return false;
+    }
+    let slot_idx = find_backpressure_slot(tree, sock_fd, true);
+    guard slot_idx >= 0 && slot_idx < tree.backpressure_slots.len else {
+        tree.dropped_messages_count = core::add_sat_u64(tree.dropped_messages_count, 1);
+        return false;
+    }
+    guard tree.backpressure_slots[slot_idx].pending.try_append(tail) else {
+        tree.dropped_messages_count = core::add_sat_u64(tree.dropped_messages_count, 1);
+        return false;
+    }
+    sync_subscriber_buffered(tree, sock_fd, core::add_sat_u64(cur_buf, tail_u));
+    return true;
+}
+
+fn deliver_subscriber_wire(
+    tree:    realtime::TopicTree&,
+    sock_fd: i64,
+    wire:    const u8[:],
+) -> bool {
+    guard wire.len > 0 else { return false; }
+    let tr, _, cur_buf_0, max_bp, found = find_subscriber_endpoint_info(tree, sock_fd);
+    let eff_tr = if found && net::is_connected(tr) { tr } else { transport_from_fd(sock_fd) };
+    guard net::is_connected(eff_tr) else { return false; }
+
+    let _, flushed = flush_subscriber_backpressure_slot(tree, sock_fd, eff_tr);
+    let _, _, cur_buf, _, _ = find_subscriber_endpoint_info(tree, sock_fd);
+    if !flushed {
+        return queue_subscriber_tail(tree, sock_fd, wire, cur_buf, max_bp);
+    }
+    let wire_u = wire.len as u64;
+    if max_bp > 0 && (wire_u > max_bp || cur_buf > max_bp - wire_u) {
+        tree.dropped_messages_count = core::add_sat_u64(tree.dropped_messages_count, 1);
+        return false;
+    }
+    var off: i64 = 0;
+    while off < wire.len {
+        let n = eff_tr.send(wire[off..]);
+        if n > 0 {
+            off += min(n as i64, wire.len - off);
+            continue;
+        }
+        if n == -2 {
+            return queue_subscriber_tail(tree, sock_fd, wire[off..], cur_buf, max_bp);
+        }
+        return false;
+    }
+    return true;
+}
+
+fn send_palette_message(
+    tree:     realtime::TopicTree&,
+    fd:       i64,
+    use_comp: bool,
+    msg_idx:  i64,
+) -> bool {
+    guard msg_idx >= 0 && msg_idx < tree.palette_len && msg_idx < tree.palette.len else {
+        return false;
+    }
+    let has_c = tree.palette[msg_idx].has_compressed;
+    if use_comp && has_c {
+        let c_len = tree.palette[msg_idx].compressed_wire.len;
+        var buf: u8[..4096] = [];
+        guard buf.try_set(tree.palette[msg_idx].compressed_wire[..c_len]) else { return false; }
+        return deliver_subscriber_wire(tree, fd, buf[..]);
+    }
+    let w_len = tree.palette[msg_idx].wire.len;
+    var buf: u8[..4096] = [];
+    guard buf.try_set(tree.palette[msg_idx].wire[..w_len]) else { return false; }
+    return deliver_subscriber_wire(tree, fd, buf[..]);
 }
 
 fn flush_node_palette_messages(
-    tree:  const realtime::TopicTree&,
+    tree:  realtime::TopicTree&,
     n_i64: i64,
     fd:    i64,
     count: i64,
 ) -> i64 {
     guard n_i64 >= 0 && n_i64 < tree.nodes.len else { return 0; }
     let eff_count = min(count, 32);
-    let node .= tree.nodes[n_i64];
+    let use_comp = tree.nodes[n_i64].permessage_deflate;
+    var idxs: u16[32] = [0; 32];
+    for m in eff_count {
+        guard m >= 0 && m < 32 else { break; }
+        idxs[m] = tree.nodes[n_i64].message_indices[m];
+    }
     var sent_total: i64 = 0;
-    for raw_idx, i in node.message_indices {
-        guard i < eff_count else { break; }
-        if send_palette_message(tree, fd, raw_idx) {
+    for i in eff_count {
+        guard i >= 0 && i < 32 else { break; }
+        if send_palette_message(tree, fd, use_comp, idxs[i]) {
             sent_total += 1;
         }
     }
@@ -583,6 +765,8 @@ inline fn enqueue_retained_to_subscriber(
     guard msg_idx >= 0 && msg_idx < tree.palette.len else { return; }
     let pal .= tree.palette[msg_idx];
     pal.wire.clear();
+    pal.compressed_wire.clear();
+    pal.has_compressed = false;
     let opcode = if is_binary { rfc::WS_OPCODE_BINARY } else { rfc::WS_OPCODE_TEXT };
     let no_mask: u8[4] = [0, 0, 0, 0];
     realtime::encode_ws_frame(pal.wire, opcode, payload, false, no_mask, true);

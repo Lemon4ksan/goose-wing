@@ -11,13 +11,18 @@ import rfc.h2;
 import http.request;
 import http.response;
 import http.headers;
+import http.altsvc;
 import http.hsts;
+import cookie.engine;
 import security.ssrf;
 import net.pool;
 import net.proxy;
 import net.transport;
 import http2.framing;
 import http2.hpack;
+import quic.endpoint;
+import http3.connection;
+import tls.types;
 import wire.types;
 import wire.pipeline;
 import wire.h1_exchange;
@@ -31,15 +36,22 @@ import .dns_dial_internal;
 import .hop_context_internal;
 import .stage_bricks_internal;
 import .h1_h2_internal;
+import .h3_quic_internal;
 import .hop_dispatch_internal;
+import .pipeline_internal;
 
 namespace client = wing_client;
+namespace cookie = wing_cookie;
 namespace core = wing_core;
+namespace fingerprint = wing_fingerprint;
 namespace http = wing_http;
 namespace http2 = wing_http2;
+namespace http3 = wing_http3;
 namespace net = wing_net;
+namespace quic = wing_quic;
 namespace rfc = wing_rfc;
 namespace security = wing_security;
+namespace tls = wing_tls;
 namespace wire = wing_wire;
 
 const STREAM_ABORT_POLL_SLICE_MS: u32 = 50;
@@ -61,7 +73,7 @@ fn stream_recv_abortable(
 ) -> i32, bool {
     guard !signal.aborted else { return 0, true; }
     let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
-    for _ in 4096 {
+    loop {
         guard !signal.aborted else { return 0, true; }
         let rem_ms, ok_t = wing::next_body_step_timeout_ms(deadline_ns, timeout_ms);
         guard ok_t else { return -2, false; }
@@ -72,7 +84,6 @@ fn stream_recv_abortable(
         }
         return n, false;
     }
-    return -2, false;
 }
 
 fn send_h2_rst_cancel(conn: net::PooledConnection&, stream_id: u32) {
@@ -264,7 +275,7 @@ fn read_h1_response_head_abortable(
     }
     let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
     var scratch: u8[4096] = [0; 4096];
-    for _ in 512 {
+    loop {
         let sep = core::fast_find_crlfcrlf(out_stream.rx_buf[..]);
         if sep >= 0 && sep <= out_stream.rx_buf.len {
             let body_off = sep + 4;
@@ -289,7 +300,6 @@ fn read_h1_response_head_abortable(
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "connection closed reading response head");
         }
     }
-    return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "response headers too large");
 }
 
 // Validates every Transfer-Encoding header on an outbound request (`chunked` final coding, max 1 entry).
@@ -332,6 +342,48 @@ fn prepare_h1_stream_wire(
     return http::Error { .. };
 }
 
+fn send_h1_stream_request(
+    conn:             net::PooledConnection&,
+    req:              const http::Request&,
+    url_val:          const core::Url&,
+    timeout_ms:       u32,
+    write_timeout_ms: i64,
+    is_http1_0:       bool,
+    signal:           const client::AbortSignal&,
+    out_stream:       client::ResponseStream&,
+) -> http::Error {
+    var head_wire:  u8[..4096] = [];
+    var chunk_wire: u8[>..]    = [];
+    defer core::secure_zeroize_slice(chunk_wire[..]);
+    var use_chunk_wire = false;
+    let prep_err = prepare_h1_stream_wire(req, url_val, head_wire, chunk_wire, use_chunk_wire);
+    guard http::ok(prep_err) else { return prep_err; }
+    if is_http1_0 {
+        let v_pos = core::find(head_wire[..], " HTTP/1.1\r\n");
+        if v_pos >= 0 && v_pos + 9 < head_wire.len {
+            head_wire[v_pos + 8] = '0';
+        }
+    }
+    guard !signal.aborted else { return make_abort_error(signal); }
+    let wr_dl = if write_timeout_ms > 0 {
+        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(write_timeout_ms, 1000000))
+    } else {
+        0
+    };
+    guard send_all_deadline(conn.transport, head_wire[..], wr_dl) else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/1.1 request head");
+    }
+    let body_wire = if use_chunk_wire { chunk_wire[..] } else { req.body[..] };
+    if body_wire.len > 0 {
+        guard !signal.aborted else { return make_abort_error(signal); }
+        guard send_all_deadline(conn.transport, body_wire, wr_dl) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/1.1 request body");
+        }
+    }
+    out_stream.proto = client::ResponseStreamProto.Http1;
+    return read_h1_response_head_abortable(conn, req.method[..], timeout_ms, signal, out_stream);
+}
+
 fn open_h1_response_stream(
     conn:       net::PooledConnection&,
     req:        const http::Request&,
@@ -340,25 +392,27 @@ fn open_h1_response_stream(
     signal:     const client::AbortSignal&,
     out_stream: client::ResponseStream&,
 ) -> http::Error {
-    var head_wire:  u8[..4096] = [];
-    var chunk_wire: u8[>..]    = [];
-    defer if req.is_secret_body { core::secure_zeroize_slice(chunk_wire[..]); };
-    var use_chunk_wire = false;
-    let prep_err = prepare_h1_stream_wire(req, url_val, head_wire, chunk_wire, use_chunk_wire);
-    guard http::ok(prep_err) else { return prep_err; }
-    guard !signal.aborted else { return make_abort_error(signal); }
-    guard wing::send_all(conn.transport, head_wire[..]) else {
-        return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/1.1 request head");
-    }
-    let body_wire = if use_chunk_wire { chunk_wire[..] } else { req.body[..] };
-    if body_wire.len > 0 {
-        guard !signal.aborted else { return make_abort_error(signal); }
-        guard wing::send_all(conn.transport, body_wire) else {
-            return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/1.1 request body");
-        }
-    }
-    out_stream.proto = client::ResponseStreamProto.Http1;
-    return read_h1_response_head_abortable(conn, req.method[..], timeout_ms, signal, out_stream);
+    return send_h1_stream_request(conn, req, url_val, timeout_ms, 0, false, signal, out_stream);
+}
+
+fn open_h1_response_stream(
+    session:    client::Session&,
+    conn:       net::PooledConnection&,
+    ctx:        const RequestExecutionContext&,
+    url_val:    const core::Url&,
+    timeout_ms: u32,
+    signal:     const client::AbortSignal&,
+    out_stream: client::ResponseStream&,
+) -> http::Error {
+    var hop_req = http::Request { .. };
+    let _ = hop_req.method.try_set(ctx.current_method[..]);
+    hop_req.url = copy(url_val.href);
+    http::copy_headers(ctx.headers, hop_req.headers);
+    if ctx.body.len > 0 { hop_req.body.append(ctx.body[..]); }
+    hop_req.body_prechunked = ctx.body_prechunked;
+    return send_h1_stream_request(
+        conn, hop_req, url_val, timeout_ms, session.write_timeout_ms, session.http1_0, signal, out_stream,
+    );
 }
 
 fn flush_h2_stream_window_updates(
@@ -514,7 +568,7 @@ fn read_h2_frame_abortable(
     out_pay.clear();
     let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
     var scratch: u8[4096] = [0; 4096];
-    for _ in 1024 {
+    loop {
         let ready, ok_buf = try_pop_buffered_h2_frame(stream.rx_buf, out_hdr, out_pay);
         guard ok_buf else { return false, false; }
         if ready { return true, false; }
@@ -525,7 +579,6 @@ fn read_h2_frame_abortable(
         guard !aborted else { return false, true; }
         guard n > 0 && n <= scratch.len && stream.rx_buf.try_append(scratch[..n]) else { return false, false; }
     }
-    return false, false;
 }
 
 fn read_h2_header_block_abortable(
@@ -545,11 +598,12 @@ fn read_h2_header_block_abortable(
     }
     var cont_hdr = http2::FrameHeader { .. };
     var cont_pay: u8[..16384] = [];
-    for _ in 64 {
+    loop {
         let ok_f, aborted = read_h2_frame_abortable(conn, stream, timeout_ms, signal, cont_hdr, cont_pay);
         guard !aborted else { return false, true; }
         guard ok_f && cont_hdr.frame_type == rfc::H2_FRAME_CONTINUATION &&
             cont_hdr.stream_id == first_hdr.stream_id &&
+            (cont_pay.len > 0 || (cont_hdr.flags & rfc::H2_FLAG_END_HEADERS) != 0) &&
             out_frag.try_append(cont_pay[..]) else {
             return false, false;
         }
@@ -557,7 +611,6 @@ fn read_h2_header_block_abortable(
             return true, false;
         }
     }
-    return false, false;
 }
 
 fn process_h2_initial_headers_frame(
@@ -597,11 +650,14 @@ fn wait_h2_response_headers_abortable(
     signal:     const client::AbortSignal&,
     out_stream: client::ResponseStream&,
 ) -> http::Error {
+    guard mux_pop_frames_for_stream(hpack_idx, out_stream.h2_stream_id, out_stream.rx_buf) else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 mux queue overflow");
+    }
     let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
     let hpack_dec .= http2::hpack_dec_slot(hpack_idx);
     var hdr = http2::FrameHeader { .. };
     var pay: u8[..16384] = [];
-    for _ in 256 {
+    loop {
         let ok_f, aborted = read_h2_frame_abortable(conn, out_stream, timeout_ms, signal, hdr, pay);
         guard !aborted else { return make_abort_error(signal); }
         guard ok_f else {
@@ -613,19 +669,114 @@ fn wait_h2_response_headers_abortable(
             }
             continue;
         }
-        if hdr.stream_id != out_stream.h2_stream_id { continue; }
+        if hdr.stream_id != out_stream.h2_stream_id {
+            guard mux_queue_other_stream_frame(hpack_idx, hdr, pay[..]) else {
+                return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 mux queue overflow");
+            }
+            continue;
+        }
         let is_interim, hdr_err = process_h2_initial_headers_frame(
             conn, hdr, pay[..], hpack_dec, timeout_ms, signal, out_stream,
         );
         guard http::ok(hdr_err) else { return hdr_err; }
         if !is_interim { return http::Error { .. }; }
     }
-    return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "too many HTTP/2 frames before headers");
+}
+
+fn pump_h2_stream_send_window_abortable(
+    conn:       net::PooledConnection&,
+    hpack_idx:  i32,
+    timeout_ms: u32,
+    signal:     const client::AbortSignal&,
+    out_stream: client::ResponseStream&,
+    stream_win: i64&,
+) -> http::Error {
+    let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
+    var hdr = http2::FrameHeader { .. };
+    var pay: u8[..16384] = [];
+    let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
+    while conn.h2_peer_conn_send_window <= 0 || stream_win <= 0 {
+        guard !signal.aborted else { return make_abort_error(signal); }
+        let rem_ms, ok_t = wing::next_body_step_timeout_ms(deadline_ns, timeout_ms);
+        guard ok_t else {
+            return http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "stream", "HTTP/2 send window timeout");
+        }
+        let ok_f, aborted = read_h2_frame_abortable(conn, out_stream, rem_ms, signal, hdr, pay);
+        guard !aborted else { return make_abort_error(signal); }
+        guard ok_f else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 peer stalled send window");
+        }
+        if hdr.stream_id == 0 {
+            guard handle_h2_stream_control_frame(hdr, pay[..], conn, hpack_enc, out_stream) else {
+                return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 control frame error");
+            }
+            continue;
+        }
+        if hdr.stream_id == out_stream.h2_stream_id && hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && pay.len == 4 {
+            let inc = (core::read_be_u32(pay[..], 0) & 0x7FFFFFFF) as i64;
+            guard inc > 0 && core::add_sat_i64(stream_win, inc) <= 2147483647 else {
+                return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 invalid stream WINDOW_UPDATE");
+            }
+            stream_win = core::add_sat_i64(stream_win, inc);
+        } else if hdr.stream_id == out_stream.h2_stream_id && hdr.frame_type == rfc::H2_FRAME_RST_STREAM {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 stream reset during upload");
+        } else {
+            guard mux_queue_other_stream_frame(hpack_idx, hdr, pay[..]) else {
+                return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 mux queue overflow");
+            }
+        }
+    }
+    return http::Error { .. };
+}
+
+fn send_h2_stream_body_abortable(
+    conn:              net::PooledConnection&,
+    hpack_idx:         i32,
+    stream_id:         u32,
+    body:              const u8[:],
+    timeout_ms:        u32,
+    wr_dl:             i64,
+    signal:            const client::AbortSignal&,
+    out_stream:        client::ResponseStream&,
+    end_stream_at_eof: bool,
+) -> http::Error {
+    var stream_win: i64 = core::add_sat_i64(
+        conn.h2_peer_initial_window_size, mux_take_stream_window(hpack_idx, stream_id),
+    );
+    var data_frame: u8[..65536] = [];
+    var sent_off:   i64         = 0;
+    while sent_off < body.len {
+        guard !signal.aborted else { return make_abort_error(signal); }
+        if conn.h2_peer_conn_send_window <= 0 || stream_win <= 0 {
+            let w_err = pump_h2_stream_send_window_abortable(
+                conn, hpack_idx, timeout_ms, signal, out_stream, stream_win,
+            );
+            guard http::ok(w_err) else { return w_err; }
+        }
+        let max_f = g_h2_mux.peer_max_frame[hpack_idx] as i64;
+        let max_cap = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 65520);
+        let avail_win = min(conn.h2_peer_conn_send_window, stream_win);
+        let chunk_len = min(body.len - sent_off, min(avail_win, max_cap));
+        guard chunk_len > 0 && sent_off + chunk_len <= body.len else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 flow control underflow");
+        }
+        let send_fin = end_stream_at_eof && (sent_off + chunk_len) >= body.len;
+        data_frame.clear();
+        guard wire::encode_data_frame(stream_id, body[sent_off..(sent_off + chunk_len)], send_fin, data_frame) &&
+            send_all_deadline(conn.transport, data_frame[..], wr_dl) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/2 request data");
+        }
+        conn.h2_peer_conn_send_window = core::sub_sat_i64(conn.h2_peer_conn_send_window, chunk_len);
+        stream_win = core::sub_sat_i64(stream_win, chunk_len);
+        sent_off += chunk_len;
+    }
+    return http::Error { .. };
 }
 
 fn open_h2_response_stream(
+    session:    client::Session&,
     conn:       net::PooledConnection&,
-    req:        const http::Request&,
+    ctx:        const RequestExecutionContext&,
     url_val:    const core::Url&,
     is_https:   bool,
     timeout_ms: u32,
@@ -641,26 +792,51 @@ fn open_h2_response_stream(
     guard hpack_idx >= 0 else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HPACK slot exhausted");
     }
-    if is_new { http2::reset_hpack_slot(hpack_idx); }
+    if is_new {
+        http2::reset_hpack_slot(hpack_idx);
+        mux_reset_slot(hpack_idx);
+    }
     let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
+    let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
 
-    var ctx = RequestExecutionContext { .. };
-    let _ = ctx.current_method.try_set(req.method[..]);
-    http::copy_headers(req.headers, ctx.headers);
-    ctx.body.append(req.body[..]);
+    var hop_hdrs = http::HeaderMap { .. };
+    var unframed_body: u8[>..] = [];
+    var req_trailers = http::HeaderMap { .. };
+    if ctx.body_prechunked {
+        guard prepare_unframed_h2_h3_request(
+            ctx.headers, ctx.body[..], true, hop_hdrs, unframed_body, req_trailers,
+        ) else {
+            return http::make_error(rfc::STATUS_BAD_REQUEST, "stream", "malformed prechunked HTTP/2 body");
+        }
+    }
+    let eff_body = if ctx.body_prechunked { unframed_body[..] } else { ctx.body[..] };
+    let has_trailers = ctx.body_prechunked && req_trailers.entries.len > 0;
+    let end_at_headers = eff_body.len == 0 && !has_trailers;
 
-    let max_send_win = min(conn.h2_peer_initial_window_size as i64, conn.h2_peer_conn_send_window);
-    var wire_out: u8[..65536] = [];
-    guard encode_h2_request(
-        req.method[..], url_val, is_https, ctx, hpack_enc, stream_id, !conn.h2_preface_sent, wire_out, max_send_win,
-    ) else {
-        return http::make_error(rfc::STATUS_BAD_REQUEST, "stream", "failed to encode HTTP/2 request");
+    var hdr_wire: u8[..65536] = [];
+    let ok_hdrs = if ctx.body_prechunked {
+        encode_h2_headers_block(
+            ctx.current_method[..], url_val, is_https, hop_hdrs, hpack_enc, stream_id,
+            end_at_headers, !conn.h2_preface_sent, hdr_wire, g_h2_mux.peer_max_frame[hpack_idx], shaping.h2,
+        )
+    } else {
+        encode_h2_headers_block(
+            ctx.current_method[..], url_val, is_https, ctx.headers, hpack_enc, stream_id,
+            end_at_headers, !conn.h2_preface_sent, hdr_wire, g_h2_mux.peer_max_frame[hpack_idx], shaping.h2,
+        )
+    };
+    guard ok_hdrs else {
+        return http::make_error(rfc::STATUS_BAD_REQUEST, "stream", "failed to encode HTTP/2 request headers");
     }
     guard !signal.aborted else { return make_abort_error(signal); }
-    guard wing::send_all(conn.transport, wire_out[..]) else {
-        return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/2 request");
+    let wr_dl = if session.write_timeout_ms > 0 {
+        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(session.write_timeout_ms, 1000000))
+    } else {
+        0
+    };
+    guard send_all_deadline(conn.transport, hdr_wire[..], wr_dl) else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/2 request headers");
     }
-    conn.h2_peer_conn_send_window = core::sub_sat_i64(conn.h2_peer_conn_send_window, req.body.len);
     conn.h2_preface_sent = true;
     let next_sid = core::add_sat_u64(stream_id, 2);
     if next_sid > rfc::H2_MAX_STREAM_ID {
@@ -678,9 +854,24 @@ fn open_h2_response_stream(
     out_stream.proto = client::ResponseStreamProto.Http2;
     out_stream.framing = client::ResponseBodyFraming.Http2Stream;
     out_stream.h2_stream_id = stream_id;
-    out_stream.h2_is_head = req.method[..].eq_ascii_fold(rfc::METHOD_HEAD);
+    out_stream.h2_is_head = ctx.current_method[..].eq_ascii_fold(rfc::METHOD_HEAD);
     out_stream.keep_alive = true;
     let _ = out_stream.protocol.try_set("HTTP/2");
+
+    if eff_body.len > 0 {
+        let b_err = send_h2_stream_body_abortable(
+            conn, hpack_idx, stream_id, eff_body, timeout_ms, wr_dl, signal, out_stream, !has_trailers,
+        );
+        guard http::ok(b_err) else { return b_err; }
+    }
+    if has_trailers {
+        var tr_wire: u8[..65536] = [];
+        guard send_h2_trailers_block(
+            hpack_enc, stream_id, req_trailers, g_h2_mux.peer_max_frame[hpack_idx], tr_wire,
+        ) && send_all_deadline(conn.transport, tr_wire[..], wr_dl) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/2 trailers");
+        }
+    }
     return wait_h2_response_headers_abortable(conn, hpack_idx, timeout_ms, signal, out_stream);
 }
 
@@ -754,7 +945,7 @@ fn read_h1_chunked_chunk(
 ) -> i64, client::ResponseStreamReadStatus {
     var scratch: u8[4096] = [0; 4096];
     let max_emit = min(dst.len, stream.decoded_buf.cap);
-    for _ in 512 {
+    loop {
         if stream.rx_buf.len > 0 {
             let n, st, done = pump_buffered_h1_chunked(stream, dst, max_emit);
             if done { return n, st; }
@@ -765,7 +956,6 @@ fn read_h1_chunked_chunk(
             return 0, client::ResponseStreamReadStatus.Error;
         }
     }
-    return 0, client::ResponseStreamReadStatus.Error;
 }
 
 fn read_h1_eof_chunk(
@@ -884,11 +1074,14 @@ fn read_h2_body_chunk(
 ) -> i64, client::ResponseStreamReadStatus {
     let hpack_idx, _ = net::acquire_hpack_slot_id(conn);
     guard hpack_idx >= 0 else { return 0, client::ResponseStreamReadStatus.Error; }
+    guard mux_pop_frames_for_stream(hpack_idx, stream.h2_stream_id, stream.rx_buf) else {
+        return 0, client::ResponseStreamReadStatus.Error;
+    }
     let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
     let hpack_dec .= http2::hpack_dec_slot(hpack_idx);
     var hdr = http2::FrameHeader { .. };
     var pay: u8[..16384] = [];
-    for _ in 512 {
+    loop {
         let ok_f, aborted = read_h2_frame_abortable(conn, stream, stream.read_timeout_ms, signal, hdr, pay);
         guard !aborted else { return 0, client::ResponseStreamReadStatus.Aborted; }
         guard ok_f else { return 0, client::ResponseStreamReadStatus.Error; }
@@ -898,11 +1091,395 @@ fn read_h2_body_chunk(
             }
             continue;
         }
-        if hdr.stream_id != stream.h2_stream_id { continue; }
+        if hdr.stream_id != stream.h2_stream_id {
+            guard mux_queue_other_stream_frame(hpack_idx, hdr, pay[..]) else {
+                return 0, client::ResponseStreamReadStatus.Error;
+            }
+            continue;
+        }
         let n, st, done = handle_h2_body_stream_frame(conn, hdr, pay[..], hpack_dec, stream, dst, signal);
         if done { return n, st; }
     }
-    return 0, client::ResponseStreamReadStatus.Error;
+}
+
+fn close_h3_response_stream(stream: client::ResponseStream&) {
+    guard stream.h3_slot_idx >= 0 && stream.h3_slot_idx < 16 else { return; }
+    let slot .= g_h3_ep_pool[stream.h3_slot_idx];
+    guard slot.active else { return; }
+    if !stream.completed || stream.aborted {
+        let _ = http3::cancel_request_stream(slot.h3_conn, stream.h3_stream_id);
+        var dec_bytes: u8[>..] = [];
+        let _ = http3::drain_qpack_decoder_stream(slot.h3_conn, dec_bytes);
+        if dec_bytes.len > 0 && slot.qdec_sid != 18446744073709551615 {
+            let _ = quic::quic_endpoint_stream_write(slot.qep, slot.conn_id, slot.qdec_sid, dec_bytes[..], false);
+        }
+        h3_ep_flush_tx(slot, core::sim_now_ns() as u64);
+    }
+}
+
+fn close_redirect_hop_stream(session: client::Session&, stream: client::ResponseStream&) {
+    guard stream.active else { return; }
+    let conn_id = stream.conn_id;
+    stream.active = false;
+    stream.conn_id = -1;
+    if stream.proto == client::ResponseStreamProto.Http3 {
+        close_h3_response_stream(stream);
+        return;
+    }
+    guard conn_id >= 0 else { return; }
+    let c_idx = session.pool.find_connection_index(conn_id);
+    if c_idx >= 0 && c_idx < session.pool.conns.len && stream.proto == client::ResponseStreamProto.Http2 {
+        send_h2_rst_cancel(session.pool.conns[c_idx], stream.h2_stream_id);
+    }
+    session.pool.close_pooled_connection(conn_id);
+}
+
+fn copy_h3_unread_slice(
+    slot:   H3PooledEndpointSlot&,
+    stream: client::ResponseStream&,
+    dst:    u8[:],
+) -> i64, bool {
+    let body_slice, ok_b = http3::get_response_body(slot.h3_conn, stream.h3_stream_id);
+    guard ok_b && stream.h3_body_off >= 0 && stream.h3_body_off < body_slice.len else {
+        return 0, true;
+    }
+    let avail = body_slice.len - stream.h3_body_off;
+    let take = min(avail, dst.len);
+    let end_off = stream.h3_body_off + take;
+    guard take > 0 && end_off <= body_slice.len else { return 0, true; }
+    guard stream_record_body_bytes(stream, take) else { return 0, false; }
+    core::copy_bytes_fast(dst, 0, body_slice[stream.h3_body_off..end_off]);
+    stream.h3_body_off = end_off;
+    if stream.h3_body_off >= body_slice.len && body_slice.len >= 32768 {
+        var drained: u8[>..] = [];
+        let _ = http3::drain_response_body(slot.h3_conn, stream.h3_stream_id, drained);
+        stream.h3_body_off = 0;
+    }
+    return take, true;
+}
+
+fn read_h3_body_chunk(
+    stream: client::ResponseStream&,
+    dst:    u8[:],
+    signal: const client::AbortSignal&,
+) -> i64, client::ResponseStreamReadStatus {
+    guard stream.h3_slot_idx >= 0 && stream.h3_slot_idx < 16 && g_h3_ep_pool[stream.h3_slot_idx].active else {
+        return 0, client::ResponseStreamReadStatus.Error;
+    }
+    let slot .= g_h3_ep_pool[stream.h3_slot_idx];
+    let deadline_ns = wing::calc_body_deadline_ns(stream.read_timeout_ms);
+    let max_cap: i64 = if stream.max_body_bytes > 0 && stream.max_body_bytes <= 0x7FFFFFFFFFFFFFFF {
+        stream.max_body_bytes as! i64
+    } else {
+        0x7FFFFFFFFFFFFFFF
+    };
+    loop {
+        guard !signal.aborted else { return 0, client::ResponseStreamReadStatus.Aborted; }
+        let n, ok_rec = copy_h3_unread_slice(slot, stream, dst);
+        guard ok_rec else { return 0, client::ResponseStreamReadStatus.Error; }
+        if n > 0 { return n, client::ResponseStreamReadStatus.Data; }
+        let done, ok_lim = h3_ep_is_stream_complete(slot.h3_conn, stream.h3_stream_id, stream.h3_is_head, max_cap);
+        guard ok_lim else { return 0, client::ResponseStreamReadStatus.Error; }
+        if done {
+            let _ = http3::copy_stream_trailers(slot.h3_conn, stream.h3_stream_id, stream.trailers);
+            stream.completed = true;
+            return 0, client::ResponseStreamReadStatus.Eof;
+        }
+        guard core::sim_now_ns() < deadline_ns else { return 0, client::ResponseStreamReadStatus.Error; }
+        let slice_ns = (STREAM_ABORT_POLL_SLICE_MS as i64) * 1000000;
+        let step_dl = min(deadline_ns, core::add_sat_i64(core::sim_now_ns(), slice_ns));
+        guard h3_ep_step_io(slot, step_dl, stream.h3_stream_id, true) else {
+            return 0, client::ResponseStreamReadStatus.Error;
+        }
+    }
+}
+
+fn populate_opened_h3_stream(
+    session:    client::Session&,
+    slot_idx:   i64,
+    slot:       H3PooledEndpointSlot&,
+    q_sid:      u64,
+    is_head:    bool,
+    sc:         i32,
+    out_stream: client::ResponseStream&,
+) -> http::Error {
+    out_stream.proto = client::ResponseStreamProto.Http3;
+    out_stream.framing = client::ResponseBodyFraming.Http3Stream;
+    out_stream.h3_slot_idx = slot_idx;
+    out_stream.h3_stream_id = q_sid;
+    out_stream.h3_is_head = is_head;
+    out_stream.keep_alive = true;
+    out_stream.status_code = sc;
+    let _ = out_stream.protocol.try_set("HTTP/3");
+    let _ = http3::copy_stream_headers(slot.h3_conn, q_sid, out_stream.headers);
+    let max_cap: i64 = if out_stream.max_body_bytes > 0 && out_stream.max_body_bytes <= 0x7FFFFFFFFFFFFFFF {
+        out_stream.max_body_bytes as! i64
+    } else {
+        0x7FFFFFFFFFFFFFFF
+    };
+    let done, ok_lim = h3_ep_is_stream_complete(slot.h3_conn, q_sid, is_head, max_cap);
+    guard ok_lim else {
+        return http::make_error(rfc::STATUS_CONTENT_TOO_LARGE, "http3", "response body exceeds limit");
+    }
+    if done {
+        let body_slice, ok_b = http3::get_response_body(slot.h3_conn, q_sid);
+        if !ok_b || body_slice.len == 0 {
+            let _ = http3::copy_stream_trailers(slot.h3_conn, q_sid, out_stream.trailers);
+            out_stream.completed = true;
+        }
+    }
+    let _ = session.last_remote_ip.try_set(slot.peer_ip[..]);
+    session.last_tls_used = true;
+    let _ = session.last_tls_alpn.try_set("h3");
+    return http::Error { .. };
+}
+
+fn open_h3_response_stream(
+    session:    client::Session&,
+    ctx:        const RequestExecutionContext&,
+    url_val:    const core::Url&,
+    slot_idx:   i64,
+    timeout_ms: u32,
+    signal:     const client::AbortSignal&,
+    out_stream: client::ResponseStream&,
+) -> http::Error {
+    guard slot_idx >= 0 && slot_idx < 16 && g_h3_ep_pool[slot_idx].active else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 endpoint inactive");
+    }
+    let slot .= g_h3_ep_pool[slot_idx];
+    let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
+    let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
+    guard ok_qs && ok_hs && q_sid == h_sid else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to open HTTP/3 request stream");
+    }
+    let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
+    guard !signal.aborted else { return make_abort_error(signal); }
+    guard h3_ep_send_request_stream(slot, q_sid, ctx, url_val, deadline_ns) else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to send HTTP/3 request");
+    }
+    let is_head = ctx.current_method[..].eq_ascii_fold(rfc::METHOD_HEAD);
+    loop {
+        guard !signal.aborted else { return make_abort_error(signal); }
+        let sc, has_sc = http3::get_status_code(slot.h3_conn, q_sid);
+        if has_sc && (sc >= 200 || sc == rfc::STATUS_SWITCHING_PROTOCOLS) {
+            return populate_opened_h3_stream(session, slot_idx, slot, q_sid, is_head, sc, out_stream);
+        }
+        guard core::sim_now_ns() < deadline_ns else {
+            return http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "http3", "HTTP/3 response header timeout");
+        }
+        let slice_ns = (STREAM_ABORT_POLL_SLICE_MS as i64) * 1000000;
+        let step_dl = min(deadline_ns, core::add_sat_i64(core::sim_now_ns(), slice_ns));
+        guard h3_ep_step_io(slot, step_dl, q_sid, true) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 stream receive failed");
+        }
+    }
+}
+
+fn try_acquire_stream_h3_slot(
+    session:     client::Session&,
+    url_val:     const core::Url&,
+    proxy_chain: const net::ProxyChain&,
+    now_sec:     i64,
+    signal:      const client::AbortSignal&,
+) -> i64, bool, http::Error {
+    var origin_buf: u8[..280] = [];
+    guard format_url_origin(url_val, origin_buf) else { return -1, false, http::Error { .. }; }
+    var h3_ep = http::AltSvcEndpoint { .. };
+    let has_h3 = session.altsvc.lookup_h3(origin_buf[..], now_sec, h3_ep);
+    let is_https = url_val.is_secure_scheme();
+    let eff_port = url_val.effective_port();
+    let port_num = if eff_port > 0 && eff_port <= 65535 { eff_port as u16 } else { 443 as u16 };
+    let target_h3 = if has_h3 { h3_ep } else { http::AltSvcEndpoint { port: port_num, .. } };
+    let hs_tmo_ms = calc_phase_timeout_ms(session.tls_handshake_timeout_ms, session.timeout_ms, 0);
+
+    if session.http3_only {
+        guard proxy_chain.is_direct && is_https && session.tls_backend != tls::TlsBackendKind.SystemOnly else {
+            return -1, true, http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 unavailable under proxy/TLS");
+        }
+        let slot_idx, st = h3_begin_pooled_or_race(session, url_val, origin_buf[..], target_h3, now_sec, hs_tmo_ms, 0);
+        guard slot_idx >= 0 else {
+            return -1, true, http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 handshake failed");
+        }
+        if st == 0 {
+            let dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(hs_tmo_ms, 1000000));
+            let est, _ = h3_ep_drive_handshake_until(slot_idx, dl);
+            if !est {
+                h3_ep_close_slot(slot_idx);
+                return -1, true, http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 handshake failed");
+            }
+        }
+        return slot_idx, true, http::Error { .. };
+    }
+
+    guard !signal.aborted else { return -1, true, make_abort_error(signal); }
+    guard proxy_chain.is_direct && is_https && session.enable_protocol_racing &&
+        session.tls_backend != tls::TlsBackendKind.SystemOnly &&
+        (has_h3 || has_pooled_h3_endpoint(session, origin_buf[..])) else {
+        return -1, false, http::Error { .. };
+    }
+    let delay_ms = max(session.quic_race_delay_ms, 0);
+    let race_dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(delay_ms, 1000000));
+    let slot_idx, st = h3_begin_pooled_or_race(
+        session, url_val, origin_buf[..], target_h3, now_sec, hs_tmo_ms, race_dl,
+    );
+    if st == 1 && slot_idx >= 0 {
+        return slot_idx, true, http::Error { .. };
+    }
+    if slot_idx >= 0 { h3_ep_close_slot(slot_idx); }
+    session.altsvc.record_failure(origin_buf[..], now_sec);
+    return -1, false, http::Error { .. };
+}
+
+fn open_single_stream_hop(
+    session:     client::Session&,
+    ctx:         const RequestExecutionContext&,
+    url_val:     const core::Url&,
+    proxy_url:   const u8[:],
+    proxy_chain: const net::ProxyChain&,
+    now_us:      i64,
+    signal:      const client::AbortSignal&,
+    out_stream:  client::ResponseStream&,
+) -> http::Error {
+    let now_ns = core::mul_sat_i64(now_us, 1000);
+    let now_sec = div_euclid(now_us, 1000000);
+    let now_ms = div_euclid(now_us, 1000);
+    let read_tmo = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, ctx.timeout_ms);
+    out_stream.read_timeout_ms = read_tmo;
+    out_stream.max_body_bytes = if session.unlimited_response_stream {
+        0
+    } else if session.max_response_body_bytes > 0 {
+        session.max_response_body_bytes as u64
+    } else {
+        wing::DEFAULT_MAX_RESPONSE_BODY_BYTES
+    };
+    let _ = out_stream.effective_url.try_set(url_val.href[..]);
+
+    let h3_slot, used_h3, h3_err = try_acquire_stream_h3_slot(session, url_val, proxy_chain, now_sec, signal);
+    if used_h3 {
+        guard http::ok(h3_err) else { return h3_err; }
+        let o_err = open_h3_response_stream(session, ctx, url_val, h3_slot, read_tmo, signal, out_stream);
+        guard http::ok(o_err) else { return o_err; }
+        out_stream.active = true;
+        return http::Error { .. };
+    }
+
+    var dummy_req = http::Request { .. };
+    let _ = dummy_req.method.try_set(ctx.current_method[..]);
+    dummy_req.url = copy(url_val.href);
+    http::copy_headers(ctx.headers, dummy_req.headers);
+    let conn_id, dial_err = acquire_stream_pooled_conn(
+        session, dummy_req, url_val, proxy_url, proxy_chain, now_sec, now_ms, now_ns, signal,
+    );
+    guard http::ok(dial_err) else { return dial_err; }
+    var committed = false;
+    defer if !committed {
+        session.pool.close_pooled_connection(conn_id);
+        out_stream = client::ResponseStream { .. };
+    };
+    guard !signal.aborted else { return make_abort_error(signal); }
+    let c_idx = session.pool.find_connection_index(conn_id);
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "connection lost after dial");
+    }
+    let conn .= session.pool.conns[c_idx];
+    let head_err = if conn.protocol == net::NegotiatedProtocol.Http2 {
+        open_h2_response_stream(session, conn, ctx, url_val, url_val.is_secure_scheme(), read_tmo, signal, out_stream)
+    } else {
+        open_h1_response_stream(session, conn, ctx, url_val, read_tmo, signal, out_stream)
+    };
+    guard http::ok(head_err) else { return head_err; }
+    out_stream.conn_id = conn_id;
+    out_stream.active = true;
+    committed = true;
+    return http::Error { .. };
+}
+
+fn step_stream_pipeline_hop(
+    session:    client::Session&,
+    ctx:        RequestExecutionContext&,
+    url_val:    core::Url&,
+    proxy_url:  u8[..256]&,
+    signal:     const client::AbortSignal&,
+    noop:       wire::NoOpStage&,
+    out_stream: client::ResponseStream&,
+) -> bool, http::Error {
+    let hop_us = client::effective_clock_us(session);
+    let hop_sec = div_euclid(hop_us, 1000000);
+    let safe_method = rfc::is_safe_http_method(ctx.current_method[..]);
+    var samesite_eval = cookie::SameSiteCookieContext { .. };
+    var pre_resp = http::Response { .. };
+    var pre_err = http::Error { .. };
+    let pre_v = run_pre_hop_stages(
+        session, ctx, url_val, samesite_eval, safe_method, hop_sec, pre_resp, pre_err, noop,
+    );
+    let aborted_pre = match pre_v { Abort _ => true, _ => false };
+    if aborted_pre {
+        return false, if !http::ok(pre_err) {
+            pre_err
+        } else {
+            http::make_error(rfc::STATUS_BAD_REQUEST, "pipeline", "request aborted by client stage")
+        };
+    }
+    let resolved_chain, ok_p = resolve_effective_hop_proxy(
+        session, url_val.hostname(), url_val.is_secure_scheme(), proxy_url,
+    );
+    guard ok_p else {
+        return false, http::make_error(rfc::STATUS_BAD_REQUEST, "proxy", "invalid proxy configuration");
+    }
+    let hop_err = open_single_stream_hop(
+        session, ctx, url_val, proxy_url[..], resolved_chain, hop_us, signal, out_stream,
+    );
+    guard http::ok(hop_err) else { return false, hop_err; }
+
+    var empty_arena = http::OverflowArena { .. };
+    ingest_hop_response_cookies(session, ctx, url_val, samesite_eval, out_stream.headers, empty_arena);
+    let loc_hdr = http::get_header(out_stream.headers, "Location");
+    let can_redir = rfc::is_redirect_status(out_stream.status_code) &&
+        loc_hdr.len > 0 && ctx.redirect_mode == client::RedirectMode.Follow;
+    guard can_redir else { return true, http::Error { .. }; }
+
+    var tmp_resp = http::Response {
+        status_code: out_stream.status_code, headers: copy(out_stream.headers), ..
+    };
+    let follow, redir_err = process_redirect_hop(session, ctx, tmp_resp, empty_arena, url_val, loc_hdr);
+    close_redirect_hop_stream(session, out_stream);
+    out_stream = client::ResponseStream { .. };
+    guard follow else { return false, redir_err; }
+    guard ctx.url_chain.len > 0 else {
+        return false, http::make_error(rfc::STATUS_BAD_REQUEST, "redirect", "redirect chain empty");
+    }
+    url_val = copy(ctx.url_chain[ctx.url_chain.len - 1]);
+    return false, http::Error { .. };
+}
+
+fn open_stream_with_pipeline(
+    session:    client::Session&,
+    req:        const http::Request&,
+    signal:     const client::AbortSignal&,
+    out_stream: client::ResponseStream&,
+) -> http::Error {
+    out_stream = client::ResponseStream { .. };
+    guard !signal.aborted else { return make_abort_error(signal); }
+    let now_us = client::effective_clock_us(session);
+    var url_val = core::Url { .. };
+    var proxy_url: u8[..256] = [];
+    var proxy_chain = net::ProxyChain { .. };
+    let prep0 = prepare_stream_url_and_proxy(
+        session, req, div_euclid(now_us, 1000000), url_val, proxy_url, proxy_chain,
+    );
+    guard http::ok(prep0) else { return prep0; }
+
+    var ctx = init_execution_context(session, req, url_val);
+    var noop = wire::NoOpStage { .. };
+    for _ in 32 {
+        guard !signal.aborted else { return make_abort_error(signal); }
+        let done, err = step_stream_pipeline_hop(
+            session, ctx, url_val, proxy_url, signal, noop, out_stream,
+        );
+        if !http::ok(err) { return err; }
+        if done { return http::Error { .. }; }
+    }
+    return http::make_error(rfc::STATUS_BAD_REQUEST, "redirect", "maximum redirect hops exceeded");
 }
 
 fn prepare_stream_url_and_proxy(
@@ -991,4 +1568,395 @@ fn acquire_stream_pooled_conn(
     let conn_id, has_pooled = session.pool.acquire_pooled_connection(pool_key, first_ip, now_ns);
     if has_pooled { return conn_id, http::Error { .. }; }
     return establish_pooled_connection(session, pool_key, proxy_chain, dns_candidates[..], dial_spec);
+}
+
+fn read_h1_mmap_response(
+    session:  client::Session&,
+    conn:     net::PooledConnection&,
+    conn_id:  i32,
+    ctx:      const RequestExecutionContext&,
+    url_val:  const core::Url&,
+    out_resp: http::Response&,
+    released: bool&,
+) -> bool {
+    let eff_tmo = calc_effective_timeout_ms(session.timeout_ms, ctx.timeout_ms);
+    let max_b: u64 = if session.max_response_body_bytes > 0 {
+        session.max_response_body_bytes as u64
+    } else {
+        wing::DEFAULT_MAX_RESPONSE_BODY_BYTES
+    };
+    var hdr_buf: u8[>..] = [];
+    if conn.rx_buf.len > 0 {
+        hdr_buf.append(conn.rx_buf[..]);
+        conn.rx_buf.clear();
+    }
+    let hdr_end, ok_hdr = wing::read_response_headers_into(conn, hdr_buf, eff_tmo);
+    guard ok_hdr && hdr_end >= 0 && hdr_end <= hdr_buf.len else { return false; }
+    http::reset_response(out_resp);
+    guard wing::parse_response_headers(hdr_buf[..hdr_end], out_resp) else { return false; }
+    let left_start = hdr_end + 4;
+    guard left_start >= 0 && left_start <= hdr_buf.len else { return false; }
+    var hop_req = http::Request { .. };
+    let _ = hop_req.method.try_set(ctx.current_method[..]);
+    http::copy_headers(ctx.headers, hop_req.headers);
+    let ok_b, keep_alive = wing::pump_response_body(
+        conn, hop_req, out_resp, hdr_buf[left_start..], eff_tmo, max_b,
+    );
+    guard ok_b else { return false; }
+    out_resp.effective_url = copy(url_val.href);
+    http::copy_headers(ctx.headers, out_resp.sent_headers);
+    if keep_alive && !session.http1_0 && conn.rx_buf.len == 0 && !conn.source_exhausted {
+        session.pool.release_connection(conn_id, core::mul_sat_i64(client::effective_clock_us(session), 1000));
+        released = true;
+    }
+    return true;
+}
+
+fn send_h1_mmap_upload(
+    session:  client::Session&,
+    conn_id:  i32,
+    ctx:      const RequestExecutionContext&,
+    url_val:  const core::Url&,
+    mf:       const core::MmapFile&,
+    out_resp: http::Response&,
+) -> bool {
+    let c_idx = session.pool.find_connection_index(conn_id);
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
+    var released = false;
+    defer if !released { session.pool.close_pooled_connection(conn_id); };
+    let conn .= session.pool.conns[c_idx];
+    record_session_transport_meta(session, conn);
+
+    var req_target: u8[..2048] = [];
+    guard format_h2_request_target_path(url_val, req_target) else { return false; }
+    var host_buf: u8[..300] = [];
+    core::format_outgoing_host(url_val, host_buf);
+    var head_wire: u8[..65536] = [];
+    let ver: const u8[:] = if session.http1_0 { "HTTP/1.0" } else { "HTTP/1.1" };
+    guard wire::encode_h1_request(
+        ctx.current_method[..], req_target[..], host_buf[..], ctx.headers, "",
+        wire::H1HeaderFilterMode.PreserveAll, head_wire, ver,
+    ) else {
+        return false;
+    }
+    let wr_dl = if session.write_timeout_ms > 0 {
+        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(session.write_timeout_ms, 1000000))
+    } else {
+        0
+    };
+    guard send_all_deadline(conn.transport, head_wire[..], wr_dl) else { return false; }
+
+    var chunk_buf: u8[32768] = [0; 32768];
+    var off:       u64       = 0;
+    while off < mf.size {
+        let want = min(mf.size - off, 32768) as i64;
+        let got, ok_r = core::mmap_file_read(mf, off, chunk_buf[..want]);
+        guard ok_r && got > 0 && got <= want else { return false; }
+        guard send_all_deadline(conn.transport, chunk_buf[..got], wr_dl) else { return false; }
+        off += got as! u64;
+    }
+    return read_h1_mmap_response(session, conn, conn_id, ctx, url_val, out_resp, released);
+}
+
+fn send_h2_mmap_upload_chunks(
+    session:    client::Session&,
+    conn:       net::PooledConnection&,
+    hpack_idx:  i32,
+    stream_id:  u32,
+    eff_tmo:    u32,
+    wr_dl:      i64,
+    mf:         const core::MmapFile&,
+    out_stream: client::ResponseStream&,
+) -> bool {
+    var stream_win: i64 = core::add_sat_i64(
+        conn.h2_peer_initial_window_size, mux_take_stream_window(hpack_idx, stream_id),
+    );
+    var sig = client::AbortSignal { .. };
+    var chunk_buf:  u8[32768]   = [0; 32768];
+    var data_frame: u8[..65536] = [];
+    var off:        u64         = 0;
+    while off < mf.size {
+        if conn.h2_peer_conn_send_window <= 0 || stream_win <= 0 {
+            let w_err = pump_h2_stream_send_window_abortable(
+                conn, hpack_idx, eff_tmo, sig, out_stream, stream_win,
+            );
+            guard http::ok(w_err) else { return false; }
+        }
+        let max_f = g_h2_mux.peer_max_frame[hpack_idx] as i64;
+        let max_cap = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 32768);
+        let avail_win = min(conn.h2_peer_conn_send_window, stream_win);
+        let rem = mf.size - off;
+        let want = min(rem, min(avail_win, max_cap) as! u64) as i64;
+        guard want > 0 && want <= 32768 else { return false; }
+        let got, ok_r = core::mmap_file_read(mf, off, chunk_buf[..want]);
+        guard ok_r && got > 0 && got <= want else { return false; }
+        let is_fin = (off + (got as! u64)) >= mf.size;
+        data_frame.clear();
+        guard wire::encode_data_frame(stream_id, chunk_buf[..got], is_fin, data_frame) &&
+            send_all_deadline(conn.transport, data_frame[..], wr_dl) else {
+            return false;
+        }
+        conn.h2_peer_conn_send_window = core::sub_sat_i64(conn.h2_peer_conn_send_window, got);
+        stream_win = core::sub_sat_i64(stream_win, got);
+        off += got as! u64;
+    }
+    return true;
+}
+
+fn send_h2_mmap_upload(
+    session:  client::Session&,
+    conn_id:  i32,
+    ctx:      const RequestExecutionContext&,
+    url_val:  const core::Url&,
+    mf:       const core::MmapFile&,
+    out_resp: http::Response&,
+) -> bool {
+    let c_idx = session.pool.find_connection_index(conn_id);
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
+    var released = false;
+    defer if !released { session.pool.close_pooled_connection(conn_id); };
+    let conn .= session.pool.conns[c_idx];
+    record_session_transport_meta(session, conn);
+
+    let stream_id = conn.next_h2_stream_id;
+    guard stream_id > 0 && stream_id <= rfc::H2_MAX_STREAM_ID && (stream_id & 1) == 1 else {
+        conn.no_new_exchanges = true;
+        return false;
+    }
+    let hpack_idx, is_new = net::acquire_hpack_slot_id(conn);
+    guard hpack_idx >= 0 && hpack_idx < 64 else { return false; }
+    if is_new {
+        http2::reset_hpack_slot(hpack_idx);
+        mux_reset_slot(hpack_idx);
+    }
+    let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
+    let hpack_dec .= http2::hpack_dec_slot(hpack_idx);
+    let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
+    var hdr_wire: u8[..65536] = [];
+    guard encode_h2_headers_block(
+        ctx.current_method[..], url_val, url_val.is_secure_scheme(), ctx.headers, hpack_enc,
+        stream_id, mf.size == 0, !conn.h2_preface_sent, hdr_wire,
+        g_h2_mux.peer_max_frame[hpack_idx], shaping.h2,
+    ) else {
+        return false;
+    }
+    let eff_tmo = calc_phase_timeout_ms(session.read_timeout_ms, session.timeout_ms, ctx.timeout_ms);
+    let wr_dl = if session.write_timeout_ms > 0 {
+        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(session.write_timeout_ms, 1000000))
+    } else {
+        0
+    };
+    guard send_all_deadline(conn.transport, hdr_wire[..], wr_dl) else { return false; }
+    conn.h2_preface_sent = true;
+
+    http::reset_response(out_resp);
+    let _ = out_resp.protocol.try_set("HTTP/2");
+    let max_b: u64 = if session.max_response_body_bytes > 0 {
+        session.max_response_body_bytes as u64
+    } else {
+        wing::DEFAULT_MAX_RESPONSE_BODY_BYTES
+    };
+    var state = H2RecvState {
+        hpack_idx:      hpack_idx,
+        max_body_bytes: wing::resolve_max_body_bytes(max_b),
+        ..
+    };
+    var tmp_stream = client::ResponseStream { h2_stream_id: stream_id, read_timeout_ms: eff_tmo, .. };
+    guard send_h2_mmap_upload_chunks(session, conn, hpack_idx, stream_id, eff_tmo, wr_dl, mf, tmp_stream) else {
+        return false;
+    }
+    let next_sid = core::add_sat_u64(stream_id, 2);
+    if next_sid > rfc::H2_MAX_STREAM_ID {
+        conn.next_h2_stream_id = 0x80000001;
+        conn.no_new_exchanges = true;
+    } else {
+        conn.next_h2_stream_id = next_sid as u32;
+    }
+    var out_arena = http::OverflowArena { .. };
+    var rx_accum: u8[>..] = [];
+    if tmp_stream.rx_buf.len > 0 { rx_accum.append(tmp_stream.rx_buf[..]); }
+    let is_head = ctx.current_method[..] == "HEAD";
+    guard recv_h2_response_loop_with_state(
+        conn, stream_id, is_head, eff_tmo, out_resp, out_arena, state, rx_accum,
+    ) else {
+        return false;
+    }
+    out_resp.effective_url = copy(url_val.href);
+    http::copy_headers(ctx.headers, out_resp.sent_headers);
+    if !conn.no_new_exchanges {
+        session.pool.release_connection(conn_id, core::mul_sat_i64(client::effective_clock_us(session), 1000));
+        released = true;
+    }
+    return true;
+}
+
+fn wait_h3_mmap_response(
+    session:     client::Session&,
+    slot:        H3PooledEndpointSlot&,
+    q_sid:       u64,
+    ctx:         const RequestExecutionContext&,
+    url_val:     const core::Url&,
+    deadline_ns: i64,
+    out_resp:    http::Response&,
+) -> bool {
+    let max_body = if session.max_response_body_bytes > 0 { session.max_response_body_bytes } else { 16777216 };
+    let is_head = ctx.current_method[..] == "HEAD";
+    var out_body: u8[>..] = [];
+    loop {
+        let done, ok_lim = h3_ep_is_stream_complete(slot.h3_conn, q_sid, is_head, max_body);
+        guard ok_lim else { return false; }
+        if done { break; }
+        guard core::sim_now_ns() < deadline_ns && h3_ep_step_io(slot, deadline_ns, q_sid, true) else {
+            return false;
+        }
+    }
+    let sc, ok_sc = http3::get_status_code(slot.h3_conn, q_sid);
+    guard ok_sc else { return false; }
+    let _ = http3::drain_response_body(slot.h3_conn, q_sid, out_body);
+    guard out_body.len <= max_body else { return false; }
+    let _ = session.last_remote_ip.try_set(slot.peer_ip[..]);
+    session.last_tls_used = true;
+    let _ = session.last_tls_alpn.try_set("h3");
+    populate_h3_response_from_stream(slot.h3_conn, q_sid, sc, url_val, ctx.headers, out_resp);
+    out_resp.body.clear();
+    out_resp.body.append(out_body[..]);
+    return true;
+}
+
+fn send_h3_mmap_upload(
+    session:  client::Session&,
+    slot_idx: i64,
+    ctx:      const RequestExecutionContext&,
+    url_val:  const core::Url&,
+    mf:       const core::MmapFile&,
+    out_resp: http::Response&,
+) -> bool {
+    guard slot_idx >= 0 && slot_idx < 16 && g_h3_ep_pool[slot_idx].active else { return false; }
+    let slot .= g_h3_ep_pool[slot_idx];
+    let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
+    let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
+    guard ok_qs && ok_hs && q_sid == h_sid else { return false; }
+
+    var path_buf: u8[..2048] = [];
+    guard format_h2_request_target_path(url_val, path_buf) else { return false; }
+    var auth_buf: u8[..300] = [];
+    core::format_outgoing_host(url_val, auth_buf);
+    var hop_hdrs = http::HeaderMap { .. };
+    http::copy_headers(ctx.headers, hop_hdrs);
+    http::remove_header_by_name(hop_hdrs, "transfer-encoding");
+    let eff_tmo = calc_effective_timeout_ms(session.timeout_ms, ctx.timeout_ms);
+    let deadline_ns = wing::calc_body_deadline_ns(eff_tmo);
+    var hdr_wire: u8[>..] = [];
+    guard http3::send_request_headers(
+        slot.h3_conn, q_sid, ctx.current_method[..], url_val.scheme(), auth_buf[..],
+        path_buf[..], hop_hdrs, mf.size == 0, hdr_wire,
+    ) && h3_ep_stream_write_all(slot, q_sid, hdr_wire[..], mf.size == 0, deadline_ns) else {
+        return false;
+    }
+    var chunk_buf: u8[16384] = [0; 16384];
+    var data_wire: u8[>..]   = [];
+    var off:       u64       = 0;
+    while off < mf.size {
+        let want = min(mf.size - off, 16384) as i64;
+        let got, ok_r = core::mmap_file_read(mf, off, chunk_buf[..want]);
+        guard ok_r && got > 0 && got <= want else { return false; }
+        let is_last = (off + (got as! u64)) >= mf.size;
+        data_wire.clear();
+        guard http3::send_request_data(slot.h3_conn, q_sid, chunk_buf[..got], is_last, data_wire) &&
+            h3_ep_stream_write_all(slot, q_sid, data_wire[..], is_last, deadline_ns) else {
+            return false;
+        }
+        off += got as! u64;
+    }
+    return wait_h3_mmap_response(session, slot, q_sid, ctx, url_val, deadline_ns, out_resp);
+}
+
+fn execute_file_upload_internal(
+    session:   client::Session&,
+    req:       const http::Request&,
+    file_path: const u8[:],
+) -> http::Response, http::Error {
+    let mf, ok_mf = core::mmap_file_open(file_path);
+    guard ok_mf else {
+        return http::Response { .. }, http::make_error(rfc::STATUS_BAD_REQUEST, "file", "failed to open upload file");
+    }
+    defer core::mmap_file_close(mf);
+
+    let now_us = client::effective_clock_us(session);
+    var url_val = core::Url { .. };
+    var proxy_url: u8[..256] = [];
+    var proxy_chain = net::ProxyChain { .. };
+    let prep_err = prepare_stream_url_and_proxy(
+        session, req, div_euclid(now_us, 1000000), url_val, proxy_url, proxy_chain,
+    );
+    guard http::ok(prep_err) else { return http::Response { .. }, prep_err; }
+
+    var ctx = init_execution_context(session, req, url_val);
+    var samesite_eval = cookie::SameSiteCookieContext { .. };
+    var pre_resp = http::Response { .. };
+    var pre_err = http::Error { .. };
+    var noop = wire::NoOpStage { .. };
+    let pre_v = run_pre_hop_stages(
+        session, ctx, url_val, samesite_eval, false, div_euclid(now_us, 1000000), pre_resp, pre_err, noop,
+    );
+    let aborted_pre = match pre_v { Abort _ => true, _ => false };
+    if aborted_pre {
+        return pre_resp, if !http::ok(pre_err) {
+            pre_err
+        } else {
+            http::make_error(rfc::STATUS_BAD_REQUEST, "pipeline", "upload aborted by client stage")
+        };
+    }
+    if !http::has_header(ctx.headers, "Content-Length") {
+        var cl_buf: u8[..32] = [];
+        mf.size.format_u64_dec(cl_buf);
+        http::set_header(ctx.headers, "Content-Length", cl_buf[..]);
+    }
+    let resolved_chain, ok_p = resolve_effective_hop_proxy(
+        session, url_val.hostname(), url_val.is_secure_scheme(), proxy_url,
+    );
+    guard ok_p else {
+        return http::Response { .. }, http::make_error(rfc::STATUS_BAD_REQUEST, "proxy", "invalid proxy configuration");
+    }
+    proxy_chain = resolved_chain;
+
+    var resp = http::Response { .. };
+    var empty_sig = client::AbortSignal { .. };
+    let h3_slot, used_h3, h3_err = try_acquire_stream_h3_slot(
+        session, url_val, proxy_chain, div_euclid(now_us, 1000000), empty_sig,
+    );
+    if used_h3 {
+        guard http::ok(h3_err) else { return resp, h3_err; }
+        guard send_h3_mmap_upload(session, h3_slot, ctx, url_val, mf, resp) else {
+            return resp, http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 file upload failed");
+        }
+        var empty_arena = http::OverflowArena { .. };
+        ingest_hop_response_cookies(session, ctx, url_val, samesite_eval, resp.headers, empty_arena);
+        return resp, http::Error { .. };
+    }
+
+    var dummy_req = http::Request { .. };
+    let _ = dummy_req.method.try_set(ctx.current_method[..]);
+    dummy_req.url = copy(url_val.href);
+    http::copy_headers(ctx.headers, dummy_req.headers);
+    let conn_id, dial_err = acquire_stream_pooled_conn(
+        session, dummy_req, url_val, proxy_url[..], proxy_chain,
+        div_euclid(now_us, 1000000), div_euclid(now_us, 1000), core::mul_sat_i64(now_us, 1000), empty_sig,
+    );
+    guard http::ok(dial_err) else { return resp, dial_err; }
+    let c_idx = session.pool.find_connection_index(conn_id);
+    guard c_idx >= 0 && c_idx < session.pool.conns.len else {
+        return resp, http::make_error(rfc::STATUS_BAD_GATEWAY, "upload", "connection lost after dial");
+    }
+    let ok_up = if session.pool.conns[c_idx].protocol == net::NegotiatedProtocol.Http2 {
+        send_h2_mmap_upload(session, conn_id, ctx, url_val, mf, resp)
+    } else {
+        send_h1_mmap_upload(session, conn_id, ctx, url_val, mf, resp)
+    };
+    guard ok_up else {
+        return resp, http::make_error(rfc::STATUS_BAD_GATEWAY, "upload", "streaming file upload failed");
+    }
+    var empty_arena = http::OverflowArena { .. };
+    ingest_hop_response_cookies(session, ctx, url_val, samesite_eval, resp.headers, empty_arena);
+    return resp, http::Error { .. };
 }

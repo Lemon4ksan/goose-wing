@@ -10,24 +10,31 @@ import args;
 import rules;
 import term;
 
+namespace core = wing_core;
 namespace http = wing_http;
 namespace net = wing_net;
+namespace security = wing_security;
 namespace server = wing_server;
+namespace tls = wing_tls;
 namespace wire = wing_wire;
 
 fn wing_server::on_server_stage(
     stage: ProgrammableServerStage&,
     phase: wire::ServerHookPhase,
-    _cfg:  server::ServerPipelineConfig&,
+    cfg:   server::ServerPipelineConfig&,
     req:   const http::Request&,
-    _ctx:  server::ServerStageCtx&,
+    ctx:   server::ServerStageCtx&,
     res:   http::Response&,
 ) -> wire::StageVerdict {
+    let p_ip = server::peer_ip(cfg, ctx);
     var note: u8[..64] = [];
-    let verdict = eval_programmable_server_stage(stage, phase, req, res, note);
+    let verdict = eval_programmable_server_stage(stage, phase, req, res, note, p_ip);
     if note.len > 0 && !stage.quiet {
         let log_code = if note[..] == "shutdown" { 200 } else { res.status_code };
         log_server_exchange(req.method[..], req.url[..], log_code, note[..], stage.no_color);
+    }
+    if stage.shutdown_requested || (stage.max_reqs > 0 && stage.served_reqs >= stage.max_reqs) {
+        net::request_shutdown();
     }
     return verdict;
 }
@@ -56,18 +63,70 @@ fn load_serve_rules(cfg: const CliConfig&, stage: ProgrammableServerStage&) -> i
     return 0;
 }
 
+fn load_serve_tls_config(cfg: const CliConfig&, tls_cfg: tls::ServerHandshakeConfig&) -> bool {
+    var cert_pem: u8[>..] = [];
+    guard read_file(cfg.cert_file[..], cert_pem) else {
+        write_stderr(str("wing serve: cannot read --cert file: ", cfg.cert_file[..], "\n"));
+        return false;
+    }
+    var key_pem: u8[>..] = [];
+    defer core::secure_zeroize_slice(key_pem[..]);
+    guard read_file(cfg.key_file[..], key_pem) else {
+        write_stderr(str("wing serve: cannot read --key file: ", cfg.key_file[..], "\n"));
+        return false;
+    }
+    guard tls::load_server_credentials_pem(cert_pem[..], key_pem[..], tls_cfg) else {
+        write_stderr("wing serve: failed to parse --cert / --key PEM credentials\n");
+        return false;
+    }
+    return true;
+}
+
+fn log_serve_startup(
+    cfg:         const CliConfig&,
+    stage:       const ProgrammableServerStage&,
+    actual_port: u16,
+    use_tls:     bool,
+) {
+    var banner: u8[>..] = [];
+    banner.append("READY_PORT:");
+    actual_port.format_u64_dec(banner);
+    banner.push('\n');
+    write_stdout(banner);
+
+    var info: u8[>..] = [];
+    info.append(if use_tls { "[serve] listening on https://" } else { "[serve] listening on http://" });
+    info.append(cfg.bind_host[..]);
+    info.push(':');
+    actual_port.format_u64_dec(info);
+    info.append(" (httpbin + ");
+    stage.rules.len.format_i64_dec(info);
+    info.append(" custom rules)\n");
+    write_stderr(info);
+}
+
 fn execute_serve_cmd(cfg: const CliConfig&) -> i64 {
+    let has_cert = cfg.cert_file.len > 0;
+    let has_key = cfg.key_file.len > 0;
+    guard has_cert == has_key else {
+        write_stderr("wing serve: --cert and --key must be specified together\n");
+        return 2;
+    }
+    var tls_cfg = tls::ServerHandshakeConfig { .. };
+    defer tls::release_server_credentials(tls_cfg);
+    if has_cert && !load_serve_tls_config(cfg, tls_cfg) {
+        return 1;
+    }
+
     var stage = ProgrammableServerStage {
-        max_reqs: cfg.max_reqs,
-        quiet:    cfg.silent,
-        no_color: cfg.no_color,
+        max_reqs:              cfg.max_reqs,
+        quiet:                 cfg.silent,
+        no_color:              cfg.no_color,
+        allow_remote_shutdown: cfg.allow_remote_shutdown,
         ..
     };
-
     let load_rc = load_serve_rules(cfg, stage);
-    if load_rc != 0 {
-        return load_rc;
-    }
+    if load_rc != 0 { return load_rc; }
 
     let listener = net::tcp_listen(cfg.bind_host[..], cfg.port, 128);
     if listener <= 0 {
@@ -77,47 +136,19 @@ fn execute_serve_cmd(cfg: const CliConfig&) -> i64 {
     defer net::tcp_close(listener);
 
     let actual_port = net::tcp_getsockname_port(listener);
-    var server = server::new_http_server(cfg.bind_host[..], actual_port);
+    let quota = security::new_gcra_quota(1000000, wing::secs(1), 1000000);
+    var server = server::new_http_server_with_quota(cfg.bind_host[..], actual_port, quota);
     let _ = server.server_name.try_set("goose-wing-cli/1.0");
     server.pipeline.enable_csrf_guard = false;
-    server.pipeline.enable_rate_limiter = false;
-    server.allow_shutdown_route = true;
-    server.add_static_get_route("/shutdown", "text/plain", "BYE\n", 99);
-
-    var banner: u8[>..] = [];
-    banner.append("READY_PORT:");
-    actual_port.format_u64_dec(banner);
-    banner.push('\n');
-    write_stdout(banner);
-
-    var info: u8[>..] = [];
-    info.append("[serve] listening on http://");
-    info.append(cfg.bind_host[..]);
-    info.push(':');
-    actual_port.format_u64_dec(info);
-    info.append(" (httpbin + ");
-    stage.rules.len.format_i64_dec(info);
-    info.append(" custom rules)\n");
-    write_stderr(info);
-
-    var in_buf:      u8[..65536] = [];
-    var ws_frag_buf: u8[..65536] = [];
-    var out_wire:    u8[..65536] = [];
+    server.shutdown_grace_ns = 200000000;
     server.handle_os_signals = true;
     server::init_run_state(server);
-    while !server::should_stop(server) {
-        if stage.max_reqs > 0 && stage.served_reqs >= stage.max_reqs {
-            break;
-        }
-        let conn = net::tcp_accept(listener, 200);
-        if conn <= 0 {
-            continue;
-        }
-        let _ = server::serve_http_connection_on_listener_buf(
-            listener, conn, server, stage, in_buf, ws_frag_buf, out_wire, 500,
-        );
-        net::tcp_close(conn);
-    }
 
+    log_serve_startup(cfg, stage, actual_port, has_cert);
+    if has_cert {
+        let _ = server::serve_reactor_tls_with_stage(server, listener, tls_cfg, stage);
+    } else {
+        let _ = server::serve_reactor_with_stage(server, listener, stage);
+    }
     return 0;
 }

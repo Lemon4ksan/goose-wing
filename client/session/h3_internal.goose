@@ -46,14 +46,39 @@ fn encode_h3_request<B>(
 
     var auth_buf: u8[..300] = [];
     core::format_outgoing_host(current_url, auth_buf);
-    let has_body = ctx.body.len > 0;
-    guard http3::send_request_headers(
-        h3_conn, sid, ctx.current_method[..], current_url.scheme(), auth_buf[..],
-        path_buf[..], ctx.headers, !has_body, out,
-    ) else { return false; }
+    var hop_hdrs = http::HeaderMap { .. };
+    var unframed_body: u8[>..] = [];
+    var req_trailers = http::HeaderMap { .. };
+    if ctx.body_prechunked {
+        guard prepare_unframed_h2_h3_request(
+            ctx.headers, ctx.body[..], true, hop_hdrs, unframed_body, req_trailers,
+        ) else {
+            return false;
+        }
+    }
+    let eff_body = if ctx.body_prechunked { unframed_body[..] } else { ctx.body[..] };
+    let has_trailers = ctx.body_prechunked && req_trailers.entries.len > 0;
+    let has_body = eff_body.len > 0;
+    let ok_hdrs = if ctx.body_prechunked {
+        http3::send_request_headers(
+            h3_conn, sid, ctx.current_method[..], current_url.scheme(), auth_buf[..],
+            path_buf[..], hop_hdrs, !has_body && !has_trailers, out,
+        )
+    } else {
+        http3::send_request_headers(
+            h3_conn, sid, ctx.current_method[..], current_url.scheme(), auth_buf[..],
+            path_buf[..], ctx.headers, !has_body && !has_trailers, out,
+        )
+    };
+    guard ok_hdrs else { return false; }
 
     if has_body {
-        guard http3::send_request_data(h3_conn, sid, ctx.body[..], true, out) else {
+        guard http3::send_request_data(h3_conn, sid, eff_body, !has_trailers, out) else {
+            return false;
+        }
+    }
+    if has_trailers {
+        guard http3::send_request_trailers(h3_conn, sid, req_trailers, out) else {
             return false;
         }
     }

@@ -12,28 +12,14 @@ import term;
 
 namespace client = wing_client;
 namespace core = wing_core;
-namespace dns = wing_dns;
 namespace fingerprint = wing_fingerprint;
 namespace http = wing_http;
+namespace realtime = wing_realtime;
 namespace rfc = wing_rfc;
-namespace tls = wing_tls;
 
 fn apply_resolve_overrides(sess: client::Client&, cfg: const CliConfig&) {
-    let now_sec = core::micros(max(0, client::effective_clock_us(sess))).as_secs();
     for &r in cfg.resolves {
-        let ip4, ok_ip = parse_ipv4_be_u32(r.ip[..]);
-        if ok_ip {
-            var entry = dns::CacheEntry {
-                qtype:           rfc::DNS_QTYPE_A,
-                inserted_at_sec: now_sec,
-                ttl_sec:         3600,
-                valid:           true,
-                ..
-            };
-            let _ = entry.domain.try_set(r.host[..]);
-            let _ = entry.ipv4_hints.try_push(ip4);
-            sess.dns_cache.insert(entry);
-        }
+        let _ = sess.add_resolve_override(r.host[..], r.port, r.ip[..]);
     }
 }
 
@@ -44,11 +30,12 @@ fn apply_cli_no_proxy_rules(sess: client::Client&, cfg: const CliConfig&) -> boo
         let item, has_item = core::token_next(tok);
         guard has_item else { break; }
         let clean = item.trim_ascii_space();
-        if clean.len > 0 {
-            guard sess.add_no_proxy(clean) else {
-                if !cfg.silent { write_stderr("wing: invalid or too many --noproxy rules\n"); }
-                return false;
+        guard clean.len > 0 else { continue; }
+        guard sess.add_no_proxy(clean) else {
+            if !cfg.silent || cfg.show_error {
+                write_stderr("wing: invalid or too many --noproxy rules\n");
             }
+            return false;
         }
     }
     return true;
@@ -56,23 +43,19 @@ fn apply_cli_no_proxy_rules(sess: client::Client&, cfg: const CliConfig&) -> boo
 
 fn load_cli_cacert(sess: client::Client&, cfg: const CliConfig&) -> bool {
     guard cfg.cacert_file.len > 0 else { return true; }
-    var ca_pem: u8[>..] = [];
-    guard read_file(cfg.cacert_file[..], ca_pem) else {
-        var err_out: u8[>..] = [];
-        err_out.append("wing: cannot read cacert file: ");
-        sanitize_terminal_text(cfg.cacert_file[..], err_out);
-        err_out.push('\n');
-        write_stderr(err_out);
+    let count, ok_ca = sess.load_trust_anchors_pem_file(cfg.cacert_file[..]);
+    if !ok_ca || count <= 0 || !sess.set_tls_ca_file(cfg.cacert_file[..]) {
+        if !cfg.silent || cfg.show_error {
+            var err_out: u8[>..] = [];
+            err_out.append("wing: invalid or unreadable cacert PEM file: ");
+            sanitize_terminal_text(cfg.cacert_file[..], err_out);
+            err_out.push('\n');
+            write_stderr(err_out);
+        }
         return false;
     }
-    let _, ok_ca = tls::add_trust_anchors_pem(sess.trust_store, ca_pem[..]);
-    guard ok_ca else {
-        var err_out: u8[>..] = [];
-        err_out.append("wing: invalid CA PEM bundle: ");
-        sanitize_terminal_text(cfg.cacert_file[..], err_out);
-        err_out.push('\n');
-        write_stderr(err_out);
-        return false;
+    if cfg.insecure_tls {
+        sess.insecure_skip_verify = true;
     }
     return true;
 }
@@ -117,7 +100,7 @@ fn build_multipart_form_body(cfg: const CliConfig&, req: http::Request&) -> bool
     var mw, ok_mw = http::new_multipart_writer();
     guard ok_mw else { return false; }
     for &f in cfg.form_fields {
-        guard append_multipart_field_part(f, cfg.silent, mw) else { return false; }
+        guard append_multipart_field_part(f, cfg.silent && !cfg.show_error, mw) else { return false; }
     }
     guard http::finish(mw) else { return false; }
     let ct_hdr = http::multipart_content_type(mw);
@@ -130,9 +113,10 @@ fn build_multipart_form_body(cfg: const CliConfig&, req: http::Request&) -> bool
 fn apply_range_and_referer_headers(cfg: const CliConfig&, req: http::Request&, out_resume_off: i64&) {
     out_resume_off = cfg.resume_from;
     if cfg.auto_resume && cfg.output_file.len > 0 && file_exists(cfg.output_file[..]) {
-        var existing: u8[>..] = [];
-        if read_file(cfg.output_file[..], existing) {
-            out_resume_off = existing.len;
+        let mf, ok_mf = core::mmap_file_open(cfg.output_file[..]);
+        if ok_mf {
+            defer core::mmap_file_close(mf);
+            out_resume_off = min(mf.size, 0x7FFFFFFFFFFFFFFF) as i64;
         }
     }
 
@@ -157,27 +141,10 @@ fn apply_range_and_referer_headers(cfg: const CliConfig&, req: http::Request&, o
     }
 }
 
-fn apply_basic_auth_header(cfg: const CliConfig&, req: http::Request&) {
-    var raw_cred: u8[..160] = [];
-    let _ = raw_cred.try_set(cfg.basic_user[..]);
-    let _ = raw_cred.try_push(':');
-    let _ = raw_cred.try_append(cfg.basic_pass[..]);
-    var b64_cred: u8[..256] = [];
-    core::base64_encode(raw_cred[..], b64_cred);
-    core::secure_zeroize_slice(raw_cred[..]);
-    var auth_hdr: u8[..320] = "Basic ";
-    let _ = auth_hdr.try_append(b64_cred[..]);
-    core::secure_zeroize_slice(b64_cred[..]);
-    req.sensitive_header("Authorization", auth_hdr[..]);
-    core::secure_zeroize_slice(auth_hdr[..]);
-}
-
 fn build_cli_request(cfg: const CliConfig&, req: http::Request&, out_resume_off: i64&) -> bool {
     req = http::new_request(cfg.method[..], cfg.url[..]);
     if cfg.bearer_token.len > 0 {
         req.bearer(cfg.bearer_token[..]);
-    } else if cfg.basic_user.len > 0 {
-        apply_basic_auth_header(cfg, req);
     }
     if cfg.form_fields.len > 0 {
         guard build_multipart_form_body(cfg, req) else { return false; }
@@ -198,7 +165,7 @@ fn build_cli_request(cfg: const CliConfig&, req: http::Request&, out_resume_off:
 }
 
 fn report_cli_error(cfg: const CliConfig&, err: const http::Error&) {
-    if !cfg.silent {
+    if !cfg.silent || cfg.show_error {
         var err_out: u8[>..] = [];
         err_out.append("wing: (");
         sanitize_terminal_text(err.stage[..], err_out);
@@ -210,14 +177,15 @@ fn report_cli_error(cfg: const CliConfig&, err: const http::Error&) {
 }
 
 fn write_cli_output_file(cfg: const CliConfig&, res: const http::Response&, resume_off: i64) -> bool {
-    guard cfg.output_file.len > 0 && !(cfg.fail_on_error && res.status_code >= 400) else {
+    let skip_fail_body = cfg.fail_on_error && !cfg.fail_with_body && res.status_code >= 400;
+    guard cfg.output_file.len > 0 && !skip_fail_body else {
         return true;
     }
     if resume_off > 0 && res.status_code == 206 {
         if core::write_file_nofollow(cfg.output_file[..], res.body[..], true) {
             return true;
         }
-        if !cfg.silent {
+        if !cfg.silent || cfg.show_error {
             var err_out: u8[>..] = [];
             err_out.append("wing: failed to append to output file: ");
             sanitize_terminal_text(cfg.output_file[..], err_out);
@@ -232,7 +200,7 @@ fn write_cli_output_file(cfg: const CliConfig&, res: const http::Response&, resu
     if core::write_file_nofollow(cfg.output_file[..], res.body[..], false) {
         return true;
     }
-    if !cfg.silent {
+    if !cfg.silent || cfg.show_error {
         var err_out: u8[>..] = [];
         err_out.append("wing: failed to write output file: ");
         sanitize_terminal_text(cfg.output_file[..], err_out);
@@ -309,25 +277,8 @@ fn load_and_save_cookie_jars(sess: client::Client&, cfg: const CliConfig&, save_
     }
 }
 
-fn execute_client_cmd(cfg: const CliConfig&) -> i64 {
-    var sess = client::new_client(client::Config {
-        profile:              if cfg.raw_profile { fingerprint::Profile.None } else { fingerprint::Profile.Wing },
-        proxy_url:            cfg.proxy_url[..],
-        use_env_proxy:        true,
-        timeout_ms:           cfg.timeout_ms,
-        follow_redirects:     cfg.follow_redirects,
-        cookie_jar:           true,
-        insecure_skip_verify: cfg.insecure_tls,
-        ..
-    });
-    defer sess.close();
-    defer sess.zeroize_auth();
+fn configure_cli_session(cfg: const CliConfig&, sess: client::Client&) -> i64 {
     guard apply_cli_no_proxy_rules(sess, cfg) else { return 2; }
-    let real_now_us = core::now().unix_micro();
-    if real_now_us > 0 {
-        sess.virtual_clock_us = real_now_us;
-    }
-
     if cfg.ssrf_guard {
         sess.ssrf_guard.enabled = true;
         sess.set_allow_loopback_ssrf(cfg.allow_loopback);
@@ -338,58 +289,311 @@ fn execute_client_cmd(cfg: const CliConfig&) -> i64 {
     sess.max_redirects = cfg.max_redirects;
     if cfg.insecure_tls { sess.enable_hsts = false; }
     guard load_cli_cacert(sess, cfg) else { return 77; }
-    sess.http2_prior_knowledge = cfg.http2_prior;
-    if cfg.http1_1_only {
+
+    if cfg.cert_file.len > 0 || cfg.key_file.len > 0 {
+        guard cfg.cert_file.len > 0 && cfg.key_file.len > 0 &&
+            sess.set_tls_client_cert(cfg.cert_file[..], cfg.key_file[..]) else {
+            if !cfg.silent || cfg.show_error {
+                write_stderr("wing: invalid --cert / --key client certificate configuration\n");
+            }
+            return 77;
+        }
+    }
+    if cfg.http1_1_only || cfg.http1_0 {
         let _ = sess.set_tls_alpn("http/1.1");
+    } else if cfg.http2 && !cfg.http2_prior {
+        let _ = sess.set_tls_alpn("h2,http/1.1");
     }
-    if !cfg.compressed {
-        let _ = sess.default_headers.remove_header("Accept-Encoding");
-        sess.profile_spec.accept_encoding.clear();
+    if !cfg.compressed { sess.set_auto_decompress(false); }
+    if cfg.enable_doh {
+        let ep = if cfg.doh_url.len > 0 { cfg.doh_url[..] } else { "https://cloudflare-dns.com/dns-query" };
+        client::enable_doh(sess, ep);
     }
+    if cfg.enable_dot { client::enable_dot(sess, cfg.dot_host[..], cfg.dot_host[..]); }
+    if cfg.enable_ech { client::enable_ech(sess, true); }
 
     apply_resolve_overrides(sess, cfg);
     load_and_save_cookie_jars(sess, cfg, false);
+    if cfg.max_retries > 0 { let _ = sess.add_app_retry(cfg.max_retries, true); }
+    if cfg.basic_user.len > 0 { sess.set_credentials(cfg.basic_user[..], cfg.basic_pass[..]); }
+    return 0;
+}
 
-    if cfg.max_retries > 0 {
-        let _ = sess.add_app_retry(cfg.max_retries, true);
+fn find_cli_header_value(cfg: const CliConfig&, name: const u8[:]) -> const u8[:] {
+    for &h in cfg.headers {
+        if h.name[..].eq_ascii_fold(name) {
+            return h.value[..];
+        }
     }
-    if cfg.basic_user.len > 0 {
-        sess.set_credentials(cfg.basic_user[..], cfg.basic_pass[..]);
+    return "";
+}
+
+fn execute_ws_client_cmd(cfg: const CliConfig&, sess: client::Client&) -> i64 {
+    var auth_hdr: u8[..4112] = [];
+    defer core::secure_zeroize_slice(auth_hdr[..]);
+    if cfg.bearer_token.len > 0 {
+        let _ = auth_hdr.try_set("Bearer ");
+        let _ = auth_hdr.try_append(cfg.bearer_token[..]);
+    } else {
+        let hdr_auth = find_cli_header_value(cfg, "Authorization");
+        let _ = auth_hdr.try_set(hdr_auth);
+    }
+    let subproto = find_cli_header_value(cfg, "Sec-WebSocket-Protocol");
+
+    var ws_conn = realtime::WsConn { .. };
+    guard client::dial_ws(sess, cfg.url[..], ws_conn, auth_hdr[..], subproto) else {
+        if !cfg.silent || cfg.show_error {
+            write_stderr("wing: WebSocket connection/handshake failed\n");
+        }
+        return 1;
+    }
+    defer realtime::ws_close(ws_conn);
+
+    if cfg.has_body && cfg.body.len > 0 {
+        let ok_tx = if cfg.body[..].validate_utf8() {
+            realtime::ws_send_text(ws_conn, cfg.body[..])
+        } else {
+            realtime::ws_send_binary(ws_conn, cfg.body[..])
+        };
+        guard ok_tx else {
+            if !cfg.silent || cfg.show_error { write_stderr("wing: WebSocket send failed\n"); }
+            return 1;
+        }
+    }
+
+    let wait_ms: u32 = if cfg.timeout_ms > 0 { min(cfg.timeout_ms as! u64, 60000) as u32 } else { 2000 };
+    var out_op:  u8      = 0;
+    var payload: u8[>..] = [];
+    var out_buf: u8[>..] = [];
+    var wrote_file = false;
+    loop {
+        let rc = realtime::ws_recv_frame(ws_conn, out_op, payload, wait_ms);
+        guard rc == 1 else { return if rc == -1 { 1 } else { 0 }; }
+        if cfg.output_file.len > 0 {
+            guard core::write_file_nofollow(cfg.output_file[..], payload[..], wrote_file) else {
+                return 1;
+            }
+            wrote_file = true;
+        } else {
+            out_buf.clear();
+            append_cli_text(payload[..], cfg.raw_output, out_buf);
+            if out_buf.len > 0 && out_buf[out_buf.len - 1] != '\n' { out_buf.push('\n'); }
+            write_stdout(out_buf);
+        }
+    }
+    return 0;
+}
+
+fn is_same_url_origin(a: const core::Url&, b: const core::Url&) -> bool {
+    return a.scheme() == b.scheme() &&
+        a.hostname().eq_ascii_fold(b.hostname()) &&
+        a.effective_port() == b.effective_port();
+}
+
+fn stream_open_final_response(
+    cfg:           const CliConfig&,
+    sess:          client::Client&,
+    req:           const http::Request&,
+    stream:        client::ResponseStream&,
+    out_redirects: i32&,
+) -> http::Error {
+    out_redirects = 0;
+    var cur_req = copy(req);
+    let sig = client::AbortSignal { .. };
+    loop {
+        let err = client::open_response_stream(sess, cur_req, sig, stream);
+        guard err.ok() else { return err; }
+        let is_redir = cfg.follow_redirects && rfc::is_redirect_status(stream.status_code);
+        let loc = http::get_header(stream.headers, "Location").trim_lws();
+        guard is_redir && loc.len > 0 && out_redirects < cfg.max_redirects else {
+            return http::Error { .. };
+        }
+        let base_u, _ = core::parse_url(cur_req.url[..]);
+        let next_u, u_err = core::parse_url_with_base(loc, base_u);
+        guard u_err == core::UrlParseError.None && next_u.valid else { return http::Error { .. }; }
+        let code = stream.status_code;
+        client::close_response_stream(sess, stream);
+        if !is_same_url_origin(base_u, next_u) {
+            let _ = cur_req.headers.remove_header("Authorization");
+            let _ = cur_req.headers.remove_header("Cookie");
+        }
+        if code == 301 || code == 302 || code == 303 {
+            let _ = cur_req.method.try_set("GET");
+            cur_req.body.clear();
+        }
+        let _ = cur_req.url.try_set(next_u.href[..]);
+        out_redirects += 1;
+    }
+    return http::Error { .. };
+}
+
+fn stream_download_chunks_to_file(
+    cfg:         const CliConfig&,
+    sess:        client::Client&,
+    stream:      client::ResponseStream&,
+    append_init: bool,
+    out_bytes:   i64&,
+) -> bool, bool {
+    defer client::close_response_stream(sess, stream);
+    out_bytes = 0;
+    let sig = client::AbortSignal { .. };
+    var chunk: u8[65536] = [0; 65536];
+    var append_flag = append_init;
+    loop {
+        let n, st = client::read_response_stream_chunk(sess, stream, chunk[..], sig);
+        if st == client::ResponseStreamReadStatus.Data && n > 0 && n <= chunk.len {
+            guard core::write_file_nofollow(cfg.output_file[..], chunk[..n], append_flag) else {
+                client::close_response_stream(sess, stream);
+                return true, false;
+            }
+            append_flag = true;
+            out_bytes = core::add_sat_i64(out_bytes, n);
+            continue;
+        }
+        if st == client::ResponseStreamReadStatus.Eof {
+            if out_bytes == 0 && !append_init {
+                guard core::write_file_nofollow(cfg.output_file[..], "", false) else { return true, false; }
+            }
+            return true, true;
+        }
+        return false, false;
+    }
+    return true, true;
+}
+
+fn try_streaming_output_download(
+    cfg:          const CliConfig&,
+    sess:         client::Client&,
+    req:          const http::Request&,
+    resume_off:   i64,
+    out_res:      http::Response&,
+    out_dl_bytes: i64&,
+    out_err:      http::Error&,
+) -> bool, bool {
+    out_dl_bytes = -1;
+    out_err = http::Error { .. };
+    let can_stream = cfg.output_file.len > 0 && !cfg.head_only && !cfg.http3 &&
+        cfg.basic_user.len == 0 && cfg.max_retries == 0 && cfg.upload_file.len == 0;
+    guard can_stream else { return false, true; }
+
+    var stream = client::ResponseStream { .. };
+    var redirects: i32 = 0;
+    out_err = stream_open_final_response(cfg, sess, req, stream, redirects);
+    guard out_err.ok() else { return true, false; }
+
+    let has_ce = http::get_header(stream.headers, "Content-Encoding").len > 0;
+    if cfg.compressed && has_ce {
+        client::close_response_stream(sess, stream);
+        return false, true;
+    }
+
+    out_res = http::Response {
+        status_code:    stream.status_code,
+        redirect_count: redirects,
+        ..
+    };
+    let _ = out_res.protocol.try_set(stream.protocol[..]);
+    let _ = out_res.effective_url.try_set(stream.effective_url[..]);
+    http::copy_headers(stream.headers, out_res.headers);
+
+    let skip_fail_body = cfg.fail_on_error && !cfg.fail_with_body && stream.status_code >= 400;
+    if skip_fail_body || (resume_off > 0 && stream.status_code != 200 && stream.status_code != 206) {
+        client::close_response_stream(sess, stream);
+        out_dl_bytes = 0;
+        return true, skip_fail_body || stream.status_code == 416 || stream.status_code >= 400;
+    }
+
+    let ok_net, ok_file = stream_download_chunks_to_file(
+        cfg, sess, stream, resume_off > 0 && stream.status_code == 206, out_dl_bytes,
+    );
+    if !ok_net {
+        out_err = http::make_error(502, "stream", "stream download interrupted");
+    } else if !ok_file && (!cfg.silent || cfg.show_error) {
+        var err_out: u8[>..] = [];
+        err_out.append("wing: failed to write output file: ");
+        sanitize_terminal_text(cfg.output_file[..], err_out);
+        err_out.push('\n');
+        write_stderr(err_out);
+    }
+    return true, ok_net && ok_file;
+}
+
+fn measure_upload_file_bytes(path: const u8[:]) -> i64 {
+    let mf, ok_mf = core::mmap_file_open(path);
+    guard ok_mf else { return -1; }
+    defer core::mmap_file_close(mf);
+    return min(mf.size, 0x7FFFFFFFFFFFFFFF) as i64;
+}
+
+fn execute_client_cmd(cfg: const CliConfig&) -> i64 {
+    var sess = client::new_client(client::Config {
+        profile:                   if cfg.raw_profile { fingerprint::Profile.None } else { fingerprint::Profile.Wing },
+        proxy_url:                 cfg.proxy_url[..],
+        use_env_proxy:             true,
+        timeout_ms:                cfg.timeout_ms,
+        connect_timeout_ms:        cfg.connect_timeout_ms,
+        follow_redirects:          cfg.follow_redirects,
+        cookie_jar:                true,
+        insecure_skip_verify:      cfg.insecure_tls,
+        http1_0:                   cfg.http1_0,
+        http3_only:                cfg.http3,
+        disable_accept_encoding:   !cfg.compressed,
+        auto_decompress:           cfg.compressed,
+        http2_prior_knowledge:     cfg.http2_prior,
+        ip_family:                 cfg.ip_family,
+        unlimited_response_stream: cfg.output_file.len > 0,
+        ..
+    });
+    defer sess.close();
+    defer sess.zeroize_auth();
+
+    let cfg_rc = configure_cli_session(cfg, sess);
+    if cfg_rc != 0 { return cfg_rc; }
+    if cfg.url[..].starts_with_fold("ws://") || cfg.url[..].starts_with_fold("wss://") {
+        return execute_ws_client_cmd(cfg, sess);
     }
 
     var req = http::Request { .. };
     var resume_off: i64 = 0;
     guard build_cli_request(cfg, req, resume_off) else { return 2; }
-
-    if cfg.verbose && !cfg.silent {
-        print_client_verbose_request(cfg, sess, req);
+    if cfg.verbose && (!cfg.silent || cfg.show_error) {
+        print_client_verbose_request(cfg, req);
     }
 
+    let is_file_upload = cfg.upload_file.len > 0 && cfg.upload_file[..] != "-";
+    let ul_bytes = if is_file_upload { measure_upload_file_bytes(cfg.upload_file[..]) } else { -1 };
+    var dl_bytes: i64 = -1;
+    var res = http::Response { .. };
+    var err = http::Error { .. };
+
     let t0_ns = core::monotonic_now().as_nanos();
-    let res, err = sess.do(req);
+    let streamed, ok_stream = try_streaming_output_download(cfg, sess, req, resume_off, res, dl_bytes, err);
+    if streamed {
+        if !err.ok() { report_cli_error(cfg, err); return 1; }
+        if !ok_stream { return 1; }
+    } else if is_file_upload {
+        res, err = client::execute_file_upload(sess, req, cfg.upload_file[..]);
+        if !err.ok() { report_cli_error(cfg, err); return 1; }
+    } else {
+        res, err = sess.do(req);
+        if !err.ok() { report_cli_error(cfg, err); return 1; }
+    }
     let t1_ns = core::monotonic_now().as_nanos();
     let delta_ns = (core::sub_sat_u64(t1_ns, t0_ns) & 0x7FFFFFFFFFFFFFFF) as i64;
     let elapsed_ms = max(0, core::nanos(delta_ns).as_millis()) as u64;
 
-    if !err.ok() {
-        report_cli_error(cfg, err);
-        return 1;
-    }
-
     load_and_save_cookie_jars(sess, cfg, true);
-    if !write_dump_headers_file(cfg, res) && !cfg.silent {
+    if !write_dump_headers_file(cfg, res) && (!cfg.silent || cfg.show_error) {
         var err_out: u8[>..] = [];
         err_out.append("wing: failed to write dump header file: ");
         sanitize_terminal_text(cfg.dump_header_file[..], err_out);
         err_out.push('\n');
         write_stderr(err_out);
     }
-    guard write_cli_output_file(cfg, res, resume_off) else { return 1; }
-
-    print_client_response(cfg, req, res, elapsed_ms);
-
-    if cfg.fail_on_error && res.status_code >= 400 {
-        return 22;
+    if !streamed {
+        guard write_cli_output_file(cfg, res, resume_off) else { return 1; }
     }
-    return 0;
+    let skip_fail_body = cfg.fail_on_error && !cfg.fail_with_body && res.status_code >= 400;
+    print_client_response(cfg, sess, req, res, elapsed_ms, skip_fail_body, dl_bytes, ul_bytes);
+    return if cfg.fail_on_error && res.status_code >= 400 { 22 } else { 0 };
 }

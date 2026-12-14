@@ -58,10 +58,10 @@ fn test_b2_remote_filename_trailing_slash() {
     print("TEST_B2_REMOTE_FILENAME: OK");
 }
 
-// B3: append_json_escaped_bytes must preserve UTF-8 bytes (>= 0x80) and not silently strip them.
+// B3: core::escape_json_string must preserve UTF-8 bytes (>= 0x80) and not silently strip them.
 fn test_b3_json_utf8_preservation() {
     var out: u8[>..] = [];
-    append_json_escaped_bytes("Hello, Привет!", out);
+    core::escape_json_string("Hello, Привет!", out);
     assert(out[..] == "Hello, Привет!");
     print("TEST_B3_JSON_UTF8: OK");
 }
@@ -1145,7 +1145,6 @@ fn test_f020_f023_auth_retry_state_and_clear() {
         body_consumed: true,
         ..
     };
-    ctx.rewind_buf.append("post-data");
     ctx.body.append("post-data");
 
     let u = core::new_url("https://example.com/api");
@@ -1589,10 +1588,9 @@ fn test_multihop_redirect_body_clear() {
     var session = client::new_session();
     var ctx = client_internal::RequestExecutionContext { .. };
     ctx.body.append("initial_body");
-    ctx.rewind_buf.append("initial_body");
     ctx.rewindable = true;
 
-    // Hop 1: 303 See Other (must clear body and rewind buffer)
+    // Hop 1: 303 See Other (must clear body and rewind state)
     var red_303 = client::RedirectInfo { .. };
     red_303.new_method.append("GET");
     red_303.clear_body = true;
@@ -1600,7 +1598,6 @@ fn test_multihop_redirect_body_clear() {
     let err_303 = client_internal::apply_redirect_transition(session, ctx, red_303);
     assert(http::ok(err_303));
     assert(ctx.body.len == 0);
-    assert(ctx.rewind_buf.len == 0);
     assert(!ctx.rewindable);
     print("CHECK_MULTIHOP_BODY_CLEAR: OK");
 }
@@ -1609,7 +1606,6 @@ fn test_multihop_no_resurrect() {
     var session = client::new_session();
     var ctx = client_internal::RequestExecutionContext { .. };
     ctx.body.append("initial_payload");
-    ctx.rewind_buf.append("initial_payload");
     ctx.rewindable = true;
 
     // Hop 1: 303 See Other

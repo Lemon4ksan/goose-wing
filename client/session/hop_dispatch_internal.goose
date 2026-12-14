@@ -16,6 +16,7 @@ import net.pool;
 import net.isolation;
 import net.proxy;
 import net.happy_eyeballs;
+import net.tcp;
 import net.transport;
 import wire.pipeline;
 import client.redirect;
@@ -372,6 +373,141 @@ fn acquire_primary_pooled_connection(
     return session.pool.acquire_pooled_connection(pool_key, "", now_ns);
 }
 
+fn poll_tcp_race_events(
+    session:    client::Session&,
+    race_ep:    i64,
+    tcp_fd:     i64,
+    cand_ip:    const u8[:],
+    active_tcp: bool&,
+    win_ip:     u8[..64]&,
+) -> i64 {
+    var fds:  i64[..4] = [];
+    var tags: u64[..4] = [];
+    let n = net::epoll_wait(race_ep, fds, tags, 50);
+    for i in min(n as i64, tags.len) {
+        guard tags[i] == 2 && active_tcp else { continue; }
+        if net::tcp_connect_status(tcp_fd) == 0 {
+            let _ = net::tcp_set_nonblocking(tcp_fd, false);
+            apply_session_tcp_opts(session, tcp_fd, cand_ip.contains_byte(':'));
+            let _ = win_ip.try_set(cand_ip);
+            return tcp_fd;
+        }
+        net::fd_close(tcp_fd);
+        active_tcp = false;
+    }
+    return -1;
+}
+
+fn race_h3_and_tcp_until_winner(
+    session:        client::Session&,
+    h3_slot:        i64,
+    dns_candidates: const net::DnsCandidate[:],
+    eff_tmo_ms:     u32,
+) -> bool, i64, u8[..64] {
+    var win_ip: u8[..64] = [];
+    guard dns_candidates.len > 0 else {
+        let dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(eff_tmo_ms, 1000000));
+        let est, _ = h3_ep_drive_handshake_until(h3_slot, dl);
+        return est, -1, win_ip;
+    }
+    let cand = dns_candidates[0];
+    let opts = build_session_tcp_opts(session, cand.ip[..], cand.port, eff_tmo_ms);
+    var tcp_st:  i32 = -1;
+    var tcp_err: i32 = 0;
+    let tcp_fd = net::tcp_connect_with_options(opts, tcp_st, tcp_err);
+    if tcp_st == 0 && tcp_fd > 0 {
+        let _ = net::tcp_set_nonblocking(tcp_fd, false);
+        apply_session_tcp_opts(session, tcp_fd, cand.ip[..].contains_byte(':'));
+        let _ = win_ip.try_set(cand.ip[..]);
+        return false, tcp_fd, win_ip;
+    }
+    let race_ep = net::epoll_create();
+    guard race_ep >= 0 else {
+        if tcp_fd > 0 { net::fd_close(tcp_fd); }
+        return false, -1, win_ip;
+    }
+    defer net::epoll_close(race_ep);
+    let _ = net::epoll_add(race_ep, g_h3_ep_pool[h3_slot].fd, net::EPOLL_READ, 1);
+    if tcp_st == 1 && tcp_fd > 0 {
+        let _ = net::epoll_add(race_ep, tcp_fd, net::EPOLL_WRITE, 2);
+    }
+    let deadline_ns = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(eff_tmo_ms, 1000000));
+    var active_tcp = tcp_st == 1 && tcp_fd > 0;
+    loop {
+        guard core::sim_now_ns() < deadline_ns else { break; }
+        let step_dl = min(deadline_ns, core::add_sat_i64(core::sim_now_ns(), 50000000));
+        let h3_est, h3_fail = h3_ep_drive_handshake_until(h3_slot, step_dl);
+        if h3_est {
+            if active_tcp && tcp_fd > 0 { net::fd_close(tcp_fd); }
+            return true, -1, win_ip;
+        }
+        guard !h3_fail || active_tcp else { break; }
+        guard active_tcp else { continue; }
+        let won_fd = poll_tcp_race_events(session, race_ep, tcp_fd, cand.ip[..], active_tcp, win_ip);
+        if won_fd > 0 { return false, won_fd, win_ip; }
+    }
+    if active_tcp && tcp_fd > 0 { net::fd_close(tcp_fd); }
+    return false, -1, win_ip;
+}
+
+fn try_staggered_h3_race_hop(
+    session:        client::Session&,
+    ctx:            RequestExecutionContext&,
+    current_url:    const core::Url&,
+    origin_buf:     const u8[:],
+    h3_ep:          const http::AltSvcEndpoint&,
+    dns_candidates: const net::DnsCandidate[:],
+    dial_spec:      const PooledDialSpec&,
+    now_sec:        i64,
+    resp:           http::Response&,
+    out_tcp_fd:     i64&,
+    out_tcp_ip:     u8[..64]&,
+) -> bool {
+    out_tcp_fd = -1;
+    out_tcp_ip.clear();
+    if has_pooled_h3_endpoint(session, origin_buf) {
+        return try_race_live_h3_hop(session, ctx, current_url, origin_buf, h3_ep, now_sec, resp);
+    }
+    let delay_ms = max(session.quic_race_delay_ms, 0);
+    let race_dl = if delay_ms > 0 {
+        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(delay_ms, 1000000))
+    } else {
+        core::sim_now_ns()
+    };
+    let h3_slot, st = h3_begin_pooled_or_race(
+        session, current_url, origin_buf, h3_ep, now_sec, dial_spec.tls_timeout_ms, race_dl,
+    );
+    if st < 0 {
+        session.altsvc.record_failure(origin_buf, now_sec);
+        return false;
+    }
+    var h3_ready = st == 1;
+    if st == 0 {
+        let h3_won, win_fd, win_ip = race_h3_and_tcp_until_winner(
+            session, h3_slot, dns_candidates, dial_spec.connect_timeout_ms,
+        );
+        if win_fd > 0 {
+            h3_ep_close_slot(h3_slot);
+            session.altsvc.record_failure(origin_buf, now_sec);
+            out_tcp_fd = win_fd;
+            out_tcp_ip = win_ip;
+            return false;
+        }
+        h3_ready = h3_won;
+    }
+    if h3_ready {
+        let eff_tmo = calc_effective_timeout_ms(session.timeout_ms, ctx.timeout_ms);
+        let req_dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(eff_tmo, 1000000));
+        if h3_ep_exchange_on_slot(session, h3_slot, ctx, current_url, req_dl, resp) {
+            session.altsvc.record_success(origin_buf);
+            return true;
+        }
+    }
+    h3_ep_close_slot(h3_slot);
+    session.altsvc.record_failure(origin_buf, now_sec);
+    return false;
+}
+
 fn execute_live_network_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
@@ -408,8 +544,20 @@ fn execute_live_network_hop(
         net::sanitize_tunnel_headers_for_origin(ctx.headers);
     }
     let allow_h3_race = !(is_https && (session.enable_ech || ech_list.len > 0));
-    if has_h3 && allow_h3_race && proxy_chain.is_direct && session.enable_protocol_racing &&
-        try_race_live_h3_hop(session, ctx, current_url, origin_buf, h3_ep, now_sec, resp) {
+    if session.http3_only {
+        guard proxy_chain.is_direct && is_https && allow_h3_race else {
+            return http::make_error(
+                rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 unavailable under current proxy or ECH settings",
+            );
+        }
+        let target_h3 = if has_h3 {
+            h3_ep
+        } else {
+            http::AltSvcEndpoint { port: port_num, .. }
+        };
+        guard try_race_live_h3_hop(session, ctx, current_url, origin_buf, target_h3, now_sec, resp) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 request failed");
+        }
         return http::Error { .. };
     }
 
@@ -431,7 +579,23 @@ fn execute_live_network_hop(
     conn_id, has_pooled = acquire_primary_pooled_connection(
         session, pool_key, dns_candidates[..], now_ns,
     );
-    if !has_pooled {
+    var raced_tcp_fd: i64      = -1;
+    var raced_tcp_ip: u8[..64] = [];
+    if !has_pooled && has_h3 && allow_h3_race && proxy_chain.is_direct && session.enable_protocol_racing {
+        if try_staggered_h3_race_hop(
+            session, ctx, current_url, origin_buf, h3_ep, dns_candidates[..],
+            dial_spec, now_sec, resp, raced_tcp_fd, raced_tcp_ip,
+        ) {
+            return http::Error { .. };
+        }
+    }
+    if !has_pooled && raced_tcp_fd > 0 {
+        let r_id, r_err = register_dialed_socket_to_pool(
+            session, pool_key, proxy_chain, raced_tcp_fd, raced_tcp_ip[..], dial_spec,
+        );
+        guard http::ok(r_err) else { return r_err; }
+        conn_id = r_id;
+    } else if !has_pooled {
         let new_id, conn_err = establish_pooled_connection(
             session, pool_key, proxy_chain, dns_candidates[..], dial_spec,
         );

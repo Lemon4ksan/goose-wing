@@ -56,6 +56,7 @@ import .stream_facade_internal;
 import .session.tls_hop_internal;
 import .session.dns_dial_internal;
 import .session.hop_context_internal;
+import .session.h3_quic_internal;
 
 namespace auth = wing_auth;
 namespace client_internal = wing_client_internal;
@@ -80,7 +81,11 @@ struct Config {
     connect_timeout_ms:         i64                  = 0,
     tls_handshake_timeout_ms:   i64                  = 0,
     read_timeout_ms:            i64                  = 0,
+    write_timeout_ms:           i64                  = 0,
     pool_idle_timeout_ms:       i64                  = 0,
+    http1_0:                    bool                 = false,
+    http3_only:                 bool                 = false,
+    disable_accept_encoding:    bool                 = false,
     follow_redirects:           bool                 = true,
     redirect_mode:              RedirectMode         = RedirectMode.Follow,
     max_redirects:              i64                  = 10,
@@ -150,7 +155,7 @@ struct Credentials {
 
 struct DpopState {
     private_key:  u8[32]     = [0; 32],
-    access_token: u8[..2048] = [],
+    access_token: u8[..4096] = [],
     has_key:      bool       = false,
     last_nonce:   u8[..128]  = [],
 }
@@ -218,60 +223,73 @@ struct Client {
     pool:     net::StreamPool         = net::StreamPool { .. },
     af_cache: net::AddressFamilyCache = net::AddressFamilyCache { .. },
 
-    enable_cookie_jar:          bool                     = true,
-    http2_prior_knowledge:      bool                     = false,
-    strict_content_decoding:    bool                     = false,
-    verify_content_digest:      bool                     = false,
-    enable_early_data:          bool                     = false,
-    enable_har_telemetry:       bool                     = false,
-    last_har_json:              u8[..2048]               = [],
-    retry_budget:               net::AdaptiveRetryBudget = net::new_adaptive_retry_budget(),
-    circuit_breaker:            net::HostCircuitBreaker  = net::new_host_circuit_breaker(),
-    backoff_config:             net::BackoffConfig       = net::new_backoff_config(),
-    dpop:                       DpopState                = DpopState { .. },
-    sig_key_id:                 u8[..64]                 = [],
-    sig_private_key:            u8[..64]                 = [],
-    sig_public_key:             u8[..64]                 = [],
-    trust_store:                tls::TrustAnchorStore    = tls::TrustAnchorStore { .. },
-    insecure_skip_verify:       bool                     = false,
-    tls_expired_leaf_grace_sec: i64                      = 0,
-    tls_backend:                tls::TlsBackendKind      = tls::TlsBackendKind.Auto,
-    tls_min_version:            tls::TlsMinVersion       = tls::TlsMinVersion.Tls13,
-    tls_ca_file:                u8[..256]                = [],
-    tls_use_system_roots:       bool                     = true,
-    tls_client_cert_file:       u8[..256]                = [],
-    tls_client_key_file:        u8[..256]                = [],
-    tls_enable_pq_hybrid:       bool                     = false,
-    tls_alpn:                   u8[..64]                 = [],
-    tls_enable_session_tickets: bool                     = true,
-    tls_require_ocsp_stapling:  bool                     = false,
-    tls_crl_file:               u8[..256]                = [],
-    tls_keylog_file:            u8[..256]                = [],
-    enable_ktls_offload:        bool                     = false,
-    connect_timeout_ms:         i64                      = 0,
-    tls_handshake_timeout_ms:   i64                      = 0,
-    read_timeout_ms:            i64                      = 0,
-    pool_idle_timeout_ms:       i64                      = 0,
-    ip_family:                  net::IpFamily            = net::IpFamily.Auto,
-    local_bind_addr:            u8[..64]                 = [],
-    tcp_nodelay:                bool                     = true,
-    tcp_keepalive_idle_sec:     i32                      = 30,
-    tcp_keepalive_intvl_sec:    i32                      = 5,
-    tcp_keepalive_cnt:          i32                      = 3,
-    disable_keepalive:          bool                     = false,
-    max_conns_per_host:         i32                      = 0,
-    use_env_proxy:              bool                     = false,
-    no_proxy_rules:             u8[..128][..16]          = [],
-    resolve_overrides:          ResolveOverride[..16]    = [],
-    allow_loopback_ssrf:        bool                     = false,
-    max_retries:                i32                      = 0,
-    auto_decompress:            bool                     = true,
-    max_response_body_bytes:    i64                      = 0,
-    unlimited_response_stream:  bool                     = false,
-    allow_legacy_md5_digest:    bool                     = false,
-    has_invalid_tls_config:     bool                     = false,
-    has_invalid_sig_config:     bool                     = false,
-    has_invalid_proxy_config:   bool                     = false,
+    enable_cookie_jar:            bool                      = true,
+    http2_prior_knowledge:        bool                      = false,
+    strict_content_decoding:      bool                      = false,
+    verify_content_digest:        bool                      = false,
+    enable_early_data:            bool                      = false,
+    enable_har_telemetry:         bool                      = false,
+    last_har_json:                u8[..2048]                = [],
+    retry_budget:                 net::AdaptiveRetryBudget  = net::new_adaptive_retry_budget(),
+    circuit_breaker:              net::HostCircuitBreaker   = net::new_host_circuit_breaker(),
+    backoff_config:               net::BackoffConfig        = net::new_backoff_config(),
+    dpop:                         DpopState                 = DpopState { .. },
+    sig_key_id:                   u8[..64]                  = [],
+    sig_private_key:              u8[..64]                  = [],
+    sig_public_key:               u8[..64]                  = [],
+    trust_store:                  tls::TrustAnchorStore     = tls::TrustAnchorStore { .. },
+    insecure_skip_verify:         bool                      = false,
+    tls_expired_leaf_grace_sec:   i64                       = 0,
+    tls_backend:                  tls::TlsBackendKind       = tls::TlsBackendKind.Auto,
+    tls_min_version:              tls::TlsMinVersion        = tls::TlsMinVersion.Tls13,
+    tls_ca_file:                  u8[..256]                 = [],
+    tls_use_system_roots:         bool                      = true,
+    tls_client_cert_file:         u8[..256]                 = [],
+    tls_client_key_file:          u8[..256]                 = [],
+    tls_enable_pq_hybrid:         bool                      = false,
+    tls_alpn:                     u8[..64]                  = [],
+    tls_enable_session_tickets:   bool                      = true,
+    tls_require_ocsp_stapling:    bool                      = false,
+    tls_crl_file:                 u8[..256]                 = [],
+    tls_keylog_file:              u8[..256]                 = [],
+    enable_ktls_offload:          bool                      = false,
+    connect_timeout_ms:           i64                       = 0,
+    tls_handshake_timeout_ms:     i64                       = 0,
+    read_timeout_ms:              i64                       = 0,
+    write_timeout_ms:             i64                       = 0,
+    pool_idle_timeout_ms:         i64                       = 0,
+    http1_0:                      bool                      = false,
+    http3_only:                   bool                      = false,
+    disable_accept_encoding:      bool                      = false,
+    custom_redirect_strip_policy: CustomRedirectStripPolicy = CustomRedirectStripPolicy { .. },
+    last_redirect_cache_taint:    RedirectHopCacheTaint     = RedirectHopCacheTaint { .. },
+    last_timings:                 RequestTimings            = RequestTimings { .. },
+    last_redirect_us:             i64                       = 0,
+    last_total_us:                i64                       = 0,
+    last_remote_ip:               u8[..64]                  = [],
+    last_tls_used:                bool                      = false,
+    last_tls_alpn:                u8[..32]                  = [],
+    h3_session_tag:               u64                       = 0,
+    ip_family:                    net::IpFamily             = net::IpFamily.Auto,
+    local_bind_addr:              u8[..64]                  = [],
+    tcp_nodelay:                  bool                      = true,
+    tcp_keepalive_idle_sec:       i32                       = 30,
+    tcp_keepalive_intvl_sec:      i32                       = 5,
+    tcp_keepalive_cnt:            i32                       = 3,
+    disable_keepalive:            bool                      = false,
+    max_conns_per_host:           i32                       = 0,
+    use_env_proxy:                bool                      = false,
+    no_proxy_rules:               u8[..128][..16]           = [],
+    resolve_overrides:            ResolveOverride[..16]     = [],
+    allow_loopback_ssrf:          bool                      = false,
+    max_retries:                  i32                       = 0,
+    auto_decompress:              bool                      = true,
+    max_response_body_bytes:      i64                       = 0,
+    unlimited_response_stream:    bool                      = false,
+    allow_legacy_md5_digest:      bool                      = false,
+    has_invalid_tls_config:       bool                      = false,
+    has_invalid_sig_config:       bool                      = false,
+    has_invalid_proxy_config:     bool                      = false,
 
     // Resizable field must be final
     jar: cookie::CanonicalCookieJar = cookie::CanonicalCookieJar { .. },
@@ -316,8 +334,11 @@ fn new_client(cfg: Config) -> Client {
     let bad_proxy_cfg = cfg.proxy_url.len > 0 && !proxy_buf.try_set(cfg.proxy_url);
     let bad_ca_cfg = cfg.tls_ca_file.len > 0 && !ca_file_buf.try_set(cfg.tls_ca_file);
 
-    let prof_spec = client_internal::resolve_profile_spec(cfg.profile);
-    let def_hdrs = client_internal::build_profile_headers(prof_spec);
+    let prof_spec = fingerprint::new_client_profile(cfg.profile);
+    var def_hdrs = client_internal::build_profile_headers(prof_spec);
+    if cfg.disable_accept_encoding {
+        http::remove_header_by_name(def_hdrs, "Accept-Encoding");
+    }
 
     var c = Client {
         base_url:                 base_buf,
@@ -430,15 +451,8 @@ fn set_profile(session: Session&, profile: fingerprint::Profile) {
         session.default_headers.clear();
         return;
     }
-    if profile == fingerprint::Profile.Custom {
-        let p = fingerprint::custom_profile();
-        client_internal::apply_profile(session, p);
-        return;
-    }
-    if profile == fingerprint::Profile.Wing {
-        let p = fingerprint::wing_default_profile();
-        client_internal::apply_profile(session, p);
-    }
+    let p = fingerprint::new_client_profile(profile);
+    client_internal::apply_profile(session, p);
 }
 
 fn set_profile(session: Session&, profile: const fingerprint::ClientProfile&) {
@@ -499,9 +513,10 @@ fn set_timeout_ms(session: Session&, ms: i64) {
     session.timeout_ms = ms;
 }
 
-// Closes all idle and active connections in the session's pool.
+// Closes all idle and active connections in the session's TCP/H2 and QUIC/H3 pools.
 fn close(session: Session&) {
     net::drain_stream_pool(session.pool);
+    client_internal::close_session_h3_endpoints(session);
 }
 
 fn set_redirect_mode(session: Session&, mode: RedirectMode) {
@@ -1099,7 +1114,7 @@ fn resolve_ech_config(
     }
     // Only accept Fresh cached ECH entries; never fall back to Stale ECH configs.
     var fresh_ech: u8[..512] = [];
-    let cached, cache_status = session.dns_cache.lookup(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
+    let cached, cache_status = session.dns_cache.lookup_mut(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
     if cached && cache_status == dns::CacheStatus.Fresh {
         for &rec in cached.https_records {
             if rec.has_ech && rec.ech_config_list.len > 0 {

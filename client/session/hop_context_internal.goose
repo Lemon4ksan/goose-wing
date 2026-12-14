@@ -20,6 +20,7 @@ import http.headers;
 import http.hsts;
 import wire.pipeline;
 import client.redirect;
+import client.telemetry;
 import client.client;
 import client.internal;
 import client.stream_facade_internal;
@@ -34,33 +35,36 @@ namespace rfc = wing_rfc;
 namespace wire = wing_wire;
 
 struct RequestExecutionContext {
-    url_chain:           core::Url[..16]          = [],
-    current_method:      u8[..16]                 = [],
-    headers:             http::HeaderMap          = http::HeaderMap { .. },
-    rewind_buf:          u8[..4096]               = [],
-    rewindable:          bool                     = true,
-    body_consumed:       bool                     = false,
-    body_prechunked:     bool                     = false,
-    initiator:           core::Origin             = core::Origin { .. },
-    has_initiator:       bool                     = false,
-    top_frame_origin:    core::Origin             = core::Origin { .. },
-    site_for_cookies:    http::SiteForCookies     = http::SiteForCookies { .. },
-    first_party_policy:  rfc::FirstPartyURLPolicy = rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT,
-    is_main_frame:       bool                     = true,
-    is_reload:           bool                     = false,
-    redirect_mode:       client::RedirectMode     = client::RedirectMode.Follow,
-    redirect_count:      i64                      = 0,
-    max_redirects:       i64                      = 10,
-    tainted_origin:      bool                     = false,
-    had_cross_site_hop:  bool                     = false,
-    cors_mode:           bool                     = false,
-    auth_retried:        bool                     = false,
-    early_data_disabled: bool                     = false,
-
-    current_referrer:        u8[..2048]             = [],
-    current_referrer_policy: client::ReferrerPolicy = client::ReferrerPolicy.StrictOriginWhenCrossOrigin,
-    timeout_ms:              i64                    = 0,
-    body:                    u8[>..]                = [],
+    url_chain:          core::Url[..16]          = [],
+    current_method:     u8[..16]                 = [],
+    headers:            http::HeaderMap          = http::HeaderMap { .. },
+    rewindable:         bool                     = true,
+    body_consumed:      bool                     = false,
+    body_prechunked:    bool                     = false,
+    initiator:          core::Origin             = core::Origin { .. },
+    has_initiator:      bool                     = false,
+    top_frame_origin:   core::Origin             = core::Origin { .. },
+    site_for_cookies:   http::SiteForCookies     = http::SiteForCookies { .. },
+    first_party_policy: rfc::FirstPartyURLPolicy =
+        rfc::FirstPartyURLPolicy.UPDATE_FIRST_PARTY_URL_ON_REDIRECT,
+    is_main_frame:           bool                          = true,
+    is_reload:               bool                          = false,
+    redirect_mode:           client::RedirectMode          = client::RedirectMode.Follow,
+    redirect_count:          i64                           = 0,
+    max_redirects:           i64                           = 10,
+    tainted_origin:          bool                          = false,
+    had_cross_site_hop:      bool                          = false,
+    cors_mode:               bool                          = false,
+    auth_retried:            bool                          = false,
+    early_data_disabled:     bool                          = false,
+    cache_taint:             client::RedirectHopCacheTaint = client::RedirectHopCacheTaint { .. },
+    timings:                 client::RequestTimings        = client::RequestTimings { .. },
+    redirect_us:             i64                           = 0,
+    deadline_ns:             i64                           = 0,
+    current_referrer:        u8[..2048]                    = [],
+    current_referrer_policy: client::ReferrerPolicy        = client::ReferrerPolicy.StrictOriginWhenCrossOrigin,
+    timeout_ms:              i64                           = 0,
+    body:                    u8[>..]                       = [],
 }
 
 // Extracts origin string from parsed Url, including scheme prefix for secure schemes.
@@ -212,10 +216,11 @@ fn finalize_success_response(ctx: const RequestExecutionContext&, resp: http::Re
 }
 
 fn merge_session_and_request_headers(
-    headers:         http::HeaderMap&,
-    default_headers: const http::HeaderMap&,
-    req_headers:     const http::HeaderMap&,
-    profile:         fingerprint::Profile,
+    headers:                 http::HeaderMap&,
+    default_headers:         const http::HeaderMap&,
+    req_headers:             const http::HeaderMap&,
+    profile:                 fingerprint::Profile,
+    disable_accept_encoding: bool = false,
 ) {
     http::copy_headers(default_headers, headers);
     for &e in req_headers.entries {
@@ -223,7 +228,11 @@ fn merge_session_and_request_headers(
         http::remove_header_by_name(headers, name);
     }
     http::append_all_headers(req_headers, headers);
-    if profile != fingerprint::Profile.None && http::find_header(headers, "accept-encoding").len == 0 {
+    if disable_accept_encoding {
+        if http::find_header(req_headers, "accept-encoding").len == 0 {
+            http::remove_header_by_name(headers, "Accept-Encoding");
+        }
+    } else if profile != fingerprint::Profile.None && http::find_header(headers, "accept-encoding").len == 0 {
         http::set_header(headers, "Accept-Encoding", "zstd, br, gzip");
     }
 }
@@ -266,9 +275,16 @@ fn init_execution_context(
     req:            const http::Request&,
     parsed_initial: const core::Url&,
 ) -> RequestExecutionContext {
+    let eff_timeout_ms = if req.timeout > 0 { req.timeout } else { session.timeout_ms };
+    let now_ns = core::mul_sat_i64(client::effective_clock_us(session), 1000);
+    let eff_deadline_ns = if eff_timeout_ms > 0 {
+        core::add_sat_i64(now_ns, core::mul_sat_i64(eff_timeout_ms, 1000000))
+    } else {
+        0
+    };
     var ctx = RequestExecutionContext {
         current_method:          copy(req.method),
-        rewindable:              req.rewindable,
+        rewindable:              req.rewindable || req.rewind_buf.len > 0,
         body_consumed:           false,
         body_prechunked:         req.body_prechunked,
         early_data_disabled:     req.disallow_early_data,
@@ -282,6 +298,7 @@ fn init_execution_context(
         first_party_policy:      req.first_party_policy,
         current_referrer_policy: session.default_referrer_policy,
         timeout_ms:              req.timeout,
+        deadline_ns:             eff_deadline_ns,
         ..
     };
 
@@ -290,13 +307,10 @@ fn init_execution_context(
         let _ = ctx.current_referrer.try_set(req_ref);
     }
 
-    ctx.body.append(req.body[..]);
-    if req.rewind_buf.len > 0 {
-        let _ = ctx.rewind_buf.try_set(req.rewind_buf[..]);
-    } else if req.rewindable && req.body.len <= 4096 {
-        let _ = ctx.rewind_buf.try_set(req.body[..]);
-    } else if ctx.body.len > 0 {
-        ctx.rewindable = false;
+    if req.body.len > 0 {
+        ctx.body.append(req.body[..]);
+    } else if req.rewind_buf.len > 0 {
+        ctx.body.append(req.rewind_buf[..]);
     }
 
     if req.has_initiator {
@@ -318,7 +332,7 @@ fn init_execution_context(
     }
 
     merge_session_and_request_headers(
-        ctx.headers, session.default_headers, req.headers, session.profile,
+        ctx.headers, session.default_headers, req.headers, session.profile, session.disable_accept_encoding,
     );
     sanitize_initial_request_referrer(session, ctx, parsed_initial);
     let _ = ctx.url_chain.try_push(parsed_initial);
@@ -599,13 +613,11 @@ fn apply_redirect_transition(
     ctx.current_referrer_policy = redirect_info.new_referrer_policy;
 
     if redirect_info.clear_body {
+        core::secure_zeroize_slice(ctx.body[..]);
         ctx.body.clear();
-        ctx.rewind_buf.clear();
         ctx.rewindable = false;
         ctx.body_consumed = false;
     } else {
-        ctx.body.clear();
-        ctx.body.append(ctx.rewind_buf[..]);
         ctx.body_consumed = false;
     }
 
@@ -619,6 +631,11 @@ fn apply_redirect_transition(
             enable_referer:              session.enable_referer,
             trusted_location_forwarding: is_trusted,
         },
+    );
+    client::apply_custom_redirect_strip(
+        ctx.headers,
+        redirect_info.is_cross_origin,
+        session.custom_redirect_strip_policy,
     );
     return http::Error { .. };
 }
@@ -671,6 +688,29 @@ fn try_upgrade_hsts_redirect_target(
     return ok_up, ok_up;
 }
 
+fn record_redirect_hop_cache_spill(
+    taint: client::RedirectHopCacheTaint&,
+    resp:  const http::Response&,
+    arena: const http::OverflowArena&,
+) {
+    client::record_redirect_hop_cache_headers(taint, resp.headers);
+    guard arena.spill_raw.len > 0 else { return; }
+    let cc_spill = http::header_spill(resp, arena, "Cache-Control");
+    guard cc_spill.len > 0 else { return; }
+    var cc_tok = core::make_byte_tokenizer(cc_spill, ',');
+    while true {
+        let raw_dir, has_dir = core::token_next(cc_tok);
+        guard has_dir else { break; }
+        let d_name, _, _ = raw_dir.trim_lws().split_once_byte('=');
+        let tok_trim = d_name.trim_lws();
+        if tok_trim.eq_ascii_fold("no-store") {
+            taint.saw_no_store = true;
+        } else if tok_trim.eq_ascii_fold("private") {
+            taint.saw_private = true;
+        }
+    }
+}
+
 fn process_redirect_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
@@ -679,6 +719,7 @@ fn process_redirect_hop(
     current_url: const core::Url&,
     loc_hdr:     const u8[:],
 ) -> bool, http::Error {
+    record_redirect_hop_cache_spill(ctx.cache_taint, resp, arena);
     if ctx.redirect_mode == client::RedirectMode.Manual {
         return false, http::Error { .. };
     }

@@ -22,6 +22,8 @@ import tls.crl;
 import tls.handshake;
 import tls.session;
 import tls.backend;
+import fingerprint.types;
+import fingerprint.profile;
 import wire.pipeline;
 import client.redirect;
 import client.interceptor;
@@ -30,6 +32,7 @@ import client.client;
 namespace client = wing_client;
 namespace core = wing_core;
 namespace dns = wing_dns;
+namespace fingerprint = wing_fingerprint;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace rfc = wing_rfc;
@@ -86,7 +89,11 @@ fn apply_client_config_knobs(c: client::Client&, cfg: const client::Config&) {
     c.connect_timeout_ms = max(cfg.connect_timeout_ms, 0);
     c.tls_handshake_timeout_ms = max(cfg.tls_handshake_timeout_ms, 0);
     c.read_timeout_ms = max(cfg.read_timeout_ms, 0);
+    c.write_timeout_ms = max(cfg.write_timeout_ms, 0);
     c.pool_idle_timeout_ms = max(cfg.pool_idle_timeout_ms, 0);
+    c.http1_0 = cfg.http1_0;
+    c.http3_only = cfg.http3_only;
+    c.disable_accept_encoding = cfg.disable_accept_encoding;
     c.allow_legacy_md5_digest = cfg.allow_legacy_md5_digest;
     if cfg.tls_client_cert_file.len > 0 && !c.tls_client_cert_file.try_set(cfg.tls_client_cert_file) {
         c.has_invalid_tls_config = true;
@@ -217,12 +224,12 @@ fn load_client_mtls_pem_files(
     return true;
 }
 
-fn load_crl_der_file(path: const u8[:], out_crl_der: u8[..4096]&) -> bool {
+fn load_crl_der_file(path: const u8[:], out_crl_der: u8[..65536]&) -> bool {
     guard path.len > 0 && path.len <= 4096 else { return false; }
     var raw: u8[>..] = [];
     defer core::secure_zeroize_slice(raw[..]);
-    guard read_file(path, raw) && raw.len > 0 && raw.len <= 16384 else { return false; }
-    var der_buf: u8[..4096] = [];
+    guard read_file(path, raw) && raw.len > 0 && raw.len <= 131072 else { return false; }
+    var der_buf: u8[..65536] = [];
     if core::find(raw[..], "-----BEGIN ") >= 0 {
         var idx:   i64      = 0;
         var label: u8[..64] = [];
@@ -261,14 +268,14 @@ fn stage_client_url_hsts(
     return wire::StageVerdict.Continue;
 }
 
-// Looks up a fresh cached ECHConfigList for `domain` in `dns_cache`.
+// Looks up a fresh cached ECHConfigList for `domain` in `dns_cache`, updating LRU order.
 fn lookup_cached_ech_config(
-    dns_cache: const dns::Cache&,
+    dns_cache: dns::Cache&,
     domain:    const u8[:],
     now_sec:   i64,
 ) -> u8[..512], bool {
     var ech: u8[..512] = [];
-    let cached, cache_status = dns_cache.lookup(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
+    let cached, cache_status = dns_cache.lookup_mut(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
     if cached && cache_status == dns::CacheStatus.Fresh {
         for &rec in cached.https_records {
             if rec.has_ech && rec.ech_config_list.len > 0 {
@@ -282,11 +289,11 @@ fn lookup_cached_ech_config(
 
 // Checks whether `dns_cache` holds a fresh HTTPS SVCB record advertising ECH for `domain`.
 fn has_fresh_cached_https_ech_flag(
-    dns_cache: const dns::Cache&,
+    dns_cache: dns::Cache&,
     domain:    const u8[:],
     now_sec:   i64,
 ) -> bool {
-    let cached, cache_status = dns_cache.lookup(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
+    let cached, cache_status = dns_cache.lookup_mut(domain, rfc::DNS_QTYPE_HTTPS, now_sec);
     guard cached && cache_status == dns::CacheStatus.Fresh else { return false; }
     for &rec in cached.https_records {
         if rec.has_ech { return true; }
@@ -360,16 +367,22 @@ fn establish_backend_tls_connection(
     guard !session.has_invalid_tls_config else {
         return -1, [], http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "invalid TLS client configuration");
     }
+    let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
+    let profile_pq = shaping.tls.supported_groups.contains(rfc::GROUP_X25519_MLKEM768);
+    let profile_cert_comp = shaping.tls.extensions.contains(rfc::TLS_EXT_COMPRESS_CERTIFICATE);
     var bcfg = tls::TlsBackendConfig {
-        kind:                   session.tls_backend,
-        min_version:            session.tls_min_version,
-        is_server:              false,
-        insecure_skip_verify:   effective_insecure_skip,
-        use_system_roots:       session.tls_use_system_roots,
-        trust_store:            session.trust_store,
-        enable_pq_hybrid:       session.tls_enable_pq_hybrid,
-        enable_session_tickets: session.tls_enable_session_tickets,
-        require_ocsp_stapling:  session.tls_require_ocsp_stapling,
+        kind:                    session.tls_backend,
+        min_version:             session.tls_min_version,
+        is_server:               false,
+        insecure_skip_verify:    effective_insecure_skip,
+        use_system_roots:        session.tls_use_system_roots,
+        trust_store:             session.trust_store,
+        enable_pq_hybrid:        session.tls_enable_pq_hybrid || profile_pq,
+        enable_session_tickets:  session.tls_enable_session_tickets,
+        require_ocsp_stapling:   session.tls_require_ocsp_stapling,
+        ech_grease:              shaping.tls.grease_enabled,
+        enable_cert_compression: profile_cert_comp,
+        enable_early_data:       session.enable_early_data,
         ..
     };
     guard bcfg.server_name.try_set(host_str) else {
@@ -379,6 +392,8 @@ fn establish_backend_tls_connection(
         alpn_override
     } else if session.tls_alpn.len > 0 {
         session.tls_alpn[..]
+    } else if session.http1_0 {
+        "http/1.1"
     } else {
         "h2,http/1.1"
     };
@@ -398,7 +413,7 @@ fn establish_backend_tls_connection(
         }
     }
     if session.tls_crl_file.len > 0 {
-        guard load_crl_der_file(session.tls_crl_file[..], bcfg.crl_der) else {
+        guard load_crl_der_file(session.tls_crl_file[..], bcfg.crl_der_large) else {
             return -1, [], http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS CRL file load failed");
         }
     }
@@ -436,6 +451,8 @@ fn prepare_pure_tls_client_config(
         alpn_override
     } else if session.tls_alpn.len > 0 {
         session.tls_alpn[..]
+    } else if session.http1_0 {
+        "http/1.1"
     } else {
         "h2,http/1.1"
     };
@@ -449,13 +466,18 @@ fn prepare_pure_tls_client_config(
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS CA bundle load failed");
         }
     }
+    let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
     tls_cfg.insecure_skip_verify = effective_insecure_skip;
     tls_cfg.expired_leaf_grace_sec = session.tls_expired_leaf_grace_sec;
     tls_cfg.use_system_roots = session.tls_use_system_roots;
     tls_cfg.virtual_clock_sec = if session.virtual_clock_us > 0 { now_sec } else { 0 };
-    tls_cfg.enable_pq_hybrid = session.tls_enable_pq_hybrid;
+    tls_cfg.enable_pq_hybrid = session.tls_enable_pq_hybrid ||
+        shaping.tls.supported_groups.contains(rfc::GROUP_X25519_MLKEM768);
     tls_cfg.enable_session_tickets = session.tls_enable_session_tickets;
     tls_cfg.require_ocsp_stapling = session.tls_require_ocsp_stapling;
+    tls_cfg.ech_grease = ech_list.len == 0 && shaping.tls.grease_enabled;
+    tls_cfg.enable_cert_compression = shaping.tls.extensions.contains(rfc::TLS_EXT_COMPRESS_CERTIFICATE);
+    tls_cfg.enable_early_data = session.enable_early_data;
     tls_cfg.handshake_timeout_ms = tls_timeout_ms;
     if session.tls_keylog_file.len > 0 {
         guard tls_cfg.keylog_file.try_set(session.tls_keylog_file[..]) else {
@@ -475,7 +497,7 @@ fn prepare_pure_tls_client_config(
         }
     }
     if session.tls_crl_file.len > 0 {
-        guard load_crl_der_file(session.tls_crl_file[..], tls_cfg.crl_der) else {
+        guard load_crl_der_file(session.tls_crl_file[..], tls_cfg.crl_der_large) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS CRL file load failed");
         }
     }
@@ -500,8 +522,11 @@ fn establish_https_transport(
     }
     let host_is_hsts = session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
     let effective_insecure_skip = session.insecure_skip_verify && !host_is_hsts;
+    let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
     let pure_only_opts = ech_list.len > 0 || session.virtual_clock_us > 0 ||
-        session.tls_expired_leaf_grace_sec > 0 || session.enable_ktls_offload;
+        session.tls_expired_leaf_grace_sec > 0 || session.enable_ktls_offload ||
+        session.enable_early_data || shaping.tls.grease_enabled ||
+        shaping.tls.extensions.contains(rfc::TLS_EXT_COMPRESS_CERTIFICATE);
     let force_pure, route_err = resolve_tls_backend_route(session.tls_backend, pure_only_opts);
     guard http::ok(route_err) else {
         return net::Transport.Disconnected, net::NegotiatedProtocol.Http11, route_err;

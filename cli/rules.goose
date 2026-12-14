@@ -9,6 +9,7 @@ import wing from "..";
 namespace cookie = wing_cookie;
 namespace core = wing_core;
 namespace http = wing_http;
+namespace realtime = wing_realtime;
 namespace rfc = wing_rfc;
 namespace wire = wing_wire;
 
@@ -26,12 +27,14 @@ struct RouteRule {
 }
 
 struct ProgrammableServerStage {
-    rules:         RouteRule[..32] = [],
-    flaky_counter: u64             = 0,
-    served_reqs:   u64             = 0,
-    max_reqs:      u64             = 0,
-    quiet:         bool            = false,
-    no_color:      bool            = false,
+    rules:                 RouteRule[..32] = [],
+    flaky_counter:         u64             = 0,
+    served_reqs:           u64             = 0,
+    max_reqs:              u64             = 0,
+    quiet:                 bool            = false,
+    no_color:              bool            = false,
+    allow_remote_shutdown: bool            = false,
+    shutdown_requested:    bool            = false,
 }
 
 // Scans the next whitespace-delimited token from `s`, advancing `pos` past it.
@@ -235,33 +238,33 @@ fn extract_query_string(url: const u8[:]) -> const u8[:] {
     return query;
 }
 
-fn append_json_escaped_bytes(src: const u8[:], out: u8[>..]&) {
-    for b in src {
-        if b == '"' {
-            out.append("\\\"");
-        } else if b == '\\' {
-            out.append("\\\\");
-        } else if b == '\n' {
-            out.append("\\n");
-        } else if b == '\r' {
-            out.append("\\r");
-        } else if b == '\t' {
-            out.append("\\t");
-        } else if b >= 0x20 && b != 0x7F {
-            out.push(b);
-        }
+// Returns true if `peer_ip` parses as an IPv4/IPv6 loopback address (`127.0.0.0/8` or `::1`).
+fn is_loopback_peer_ip(peer_ip: const u8[:]) -> bool {
+    guard peer_ip.len > 0 else { return false; }
+    let raw_addr, ok = core::parse_ip_addr(peer_ip);
+    guard ok else { return false; }
+    let addr = core::normalize_ip_for_match(raw_addr);
+    if addr.family == core::IpFamily.V4 {
+        return addr.bytes[0] == 127;
     }
+    if addr.family == core::IpFamily.V6 {
+        for i in 15 {
+            if addr.bytes[i] != 0 { return false; }
+        }
+        return addr.bytes[15] == 1;
+    }
+    return false;
 }
 
 // Formats a request reflection payload in httpbin JSON format.
 fn build_httpbin_reflection_json(req: const http::Request&, peer_ip: const u8[:], out: u8[>..]&) {
     out.clear();
     out.append("{\n  \"method\": \"");
-    append_json_escaped_bytes(req.method[..], out);
+    core::escape_json_string(req.method[..], out);
     out.append("\",\n  \"url\": \"");
-    append_json_escaped_bytes(req.url[..], out);
+    core::escape_json_string(req.url[..], out);
     out.append("\",\n  \"origin\": \"");
-    append_json_escaped_bytes(if peer_ip.len > 0 { peer_ip } else { "127.0.0.1" }, out);
+    core::escape_json_string(if peer_ip.len > 0 { peer_ip } else { "127.0.0.1" }, out);
     out.append("\",\n  \"headers\": {\n");
 
     let n_hdrs = req.headers.entries.len;
@@ -271,9 +274,9 @@ fn build_httpbin_reflection_json(req: const http::Request&, peer_ip: const u8[:]
         let h_name = req.headers.entry_name(e);
         let h_val = req.headers.entry_value(e);
         out.append("    \"");
-        append_json_escaped_bytes(h_name, out);
+        core::escape_json_string(h_name, out);
         out.append("\": \"");
-        append_json_escaped_bytes(h_val, out);
+        core::escape_json_string(h_val, out);
         out.push('"');
         if i < last_idx {
             out.push(',');
@@ -281,7 +284,7 @@ fn build_httpbin_reflection_json(req: const http::Request&, peer_ip: const u8[:]
         out.push('\n');
     }
     out.append("  },\n  \"data\": \"");
-    append_json_escaped_bytes(req.body[..], out);
+    core::escape_json_string(req.body[..], out);
     out.append("\"\n}\n");
 }
 
@@ -293,9 +296,9 @@ fn build_httpbin_headers_json(req: const http::Request&, out: u8[>..]&) {
     for i in n_hdrs {
         let e = req.headers.entries[i];
         out.append("    \"");
-        append_json_escaped_bytes(req.headers.entry_name(e), out);
+        core::escape_json_string(req.headers.entry_name(e), out);
         out.append("\": \"");
-        append_json_escaped_bytes(req.headers.entry_value(e), out);
+        core::escape_json_string(req.headers.entry_value(e), out);
         out.push('"');
         if i < last_idx { out.push(','); }
         out.push('\n');
@@ -428,7 +431,7 @@ fn handle_httpbin_auth_routes(
             res.set_header("Content-Type", "application/json");
             res.body.clear();
             res.body.append("{\"authenticated\": true, \"token\": \"");
-            append_json_escaped_bytes(tok, res.body);
+            core::escape_json_string(tok, res.body);
             res.body.append("\"}\n");
             return true;
         }
@@ -461,7 +464,7 @@ fn handle_httpbin_auth_routes(
             res.set_header("Content-Type", "application/json");
             res.body.clear();
             res.body.append("{\"authenticated\": true, \"user\": \"");
-            append_json_escaped_bytes(exp_user, res.body);
+            core::escape_json_string(exp_user, res.body);
             res.body.append("\"}\n");
             return true;
         }
@@ -471,6 +474,100 @@ fn handle_httpbin_auth_routes(
         return true;
     }
     return false;
+}
+
+fn append_httpbin_cookie_pair(
+    res:      http::Response&,
+    raw_name: const u8[:],
+    raw_val:  const u8[:],
+) -> bool {
+    var name_buf: u8[..128] = [];
+    var val_buf:  u8[..256] = [];
+    guard core::percent_decode_query(raw_name, name_buf) && name_buf.len > 0 else { return false; }
+    guard core::percent_decode_query(raw_val, val_buf) else { return false; }
+    var ck_hdr: u8[..512] = [];
+    guard ck_hdr.try_set(name_buf[..]) && ck_hdr.try_push('=') &&
+        ck_hdr.try_append(val_buf[..]) && ck_hdr.try_append("; Path=/") else {
+        return false;
+    }
+    return http::append_header(res.headers, "Set-Cookie", ck_hdr[..]);
+}
+
+fn handle_httpbin_cookies_set(
+    path:  const u8[:],
+    query: const u8[:],
+    res:   http::Response&,
+) -> bool {
+    if path == "/cookies/set" && query.len > 0 {
+        var added: u64 = 0;
+        var tok = core::make_byte_tokenizer(query, '&');
+        while true {
+            let pair, has_more = core::token_next(tok);
+            guard has_more else { break; }
+            let k, v, has_eq = pair.split_once_byte('=');
+            if has_eq && k.len > 0 && append_httpbin_cookie_pair(res, k, v) {
+                added += 1;
+            }
+        }
+        guard added > 0 else { return false; }
+        res.status_code = 302;
+        res.set_header("Location", "/cookies");
+        return true;
+    }
+    if core::starts_with(path, "/cookies/set/") && path.len > 13 {
+        let ck_name, ck_val, has_sl = path[13..].split_once_byte('/');
+        guard has_sl && ck_name.len > 0 && append_httpbin_cookie_pair(res, ck_name, ck_val) else {
+            return false;
+        }
+        res.status_code = 302;
+        res.set_header("Location", "/cookies");
+        return true;
+    }
+    return false;
+}
+
+fn handle_httpbin_sse(query: const u8[:], req: const http::Request&, res: http::Response&) -> bool {
+    realtime::init_response(res);
+    res.body.clear();
+
+    var start_id: u64 = 1;
+    let last_hdr = req.header("Last-Event-ID").trim_lws();
+    if last_hdr.len > 0 {
+        let parsed_id, ok_id = last_hdr.parse_u64_dec();
+        if ok_id { start_id = core::add_sat_u64(parsed_id, 1); }
+    }
+
+    var count:     u64      = 3;
+    var count_buf: u8[..32] = [];
+    if query.get_query_param_fast("count", count_buf) == core::QueryParamMatch.Value {
+        let parsed_cnt, ok_cnt = count_buf[..].parse_u64_dec();
+        if ok_cnt && parsed_cnt >= 1 && parsed_cnt <= 32 {
+            count = parsed_cnt;
+        }
+    }
+
+    var id_buf:   u8[..32]  = [];
+    var data_buf: u8[..256] = [];
+    for idx in count {
+        let ev_id = core::add_sat_u64(start_id, idx);
+        id_buf.clear();
+        ev_id.format_u64_dec(id_buf);
+        let ev_name = if idx == 0 {
+            "ping"
+        } else if idx + 1 == count {
+            "done"
+        } else {
+            "tick"
+        };
+        data_buf.clear();
+        let _ = data_buf.try_set("{\"id\":");
+        ev_id.format_u64_dec(data_buf);
+        let _ = data_buf.try_append(",\"event\":\"");
+        let _ = data_buf.try_append(ev_name);
+        let _ = data_buf.try_append("\"}");
+        let _ = realtime::sse_format_event(res.body, ev_name, data_buf[..], id_buf[..]);
+    }
+    return true;
 }
 
 fn handle_httpbin_dynamic_routes(
@@ -489,14 +586,7 @@ fn handle_httpbin_dynamic_routes(
     if handle_httpbin_auth_routes(path, req, res) {
         return true;
     }
-
-    if path == "/cookies/set" && query.len > 0 {
-        res.status_code = 302;
-        var ck_hdr: u8[..256] = [];
-        let _ = ck_hdr.try_set(query);
-        let _ = ck_hdr.try_append("; Path=/");
-        res.set_header("Set-Cookie", ck_hdr[..]);
-        res.set_header("Location", "/cookies");
+    if handle_httpbin_cookies_set(path, query, res) {
         return true;
     }
 
@@ -556,7 +646,7 @@ fn handle_builtin_httpbin(
         res.set_header("Content-Type", "application/json");
         res.body.clear();
         res.body.append("{\"origin\": \"");
-        append_json_escaped_bytes(if peer_ip.len > 0 { peer_ip } else { "127.0.0.1" }, res.body);
+        core::escape_json_string(if peer_ip.len > 0 { peer_ip } else { "127.0.0.1" }, res.body);
         res.body.append("\"}\n");
         return true;
     }
@@ -566,7 +656,7 @@ fn handle_builtin_httpbin(
         res.set_header("Content-Type", "application/json");
         res.body.clear();
         res.body.append("{\"user-agent\": \"");
-        append_json_escaped_bytes(req.header("User-Agent"), res.body);
+        core::escape_json_string(req.header("User-Agent"), res.body);
         res.body.append("\"}\n");
         return true;
     }
@@ -576,20 +666,13 @@ fn handle_builtin_httpbin(
         res.set_header("Content-Type", "application/json");
         res.body.clear();
         res.body.append("{\"cookies\": \"");
-        append_json_escaped_bytes(req.header("Cookie"), res.body);
+        core::escape_json_string(req.header("Cookie"), res.body);
         res.body.append("\"}\n");
         return true;
     }
 
     if path == "/sse" {
-        res.status_code = 200;
-        res.set_header("Content-Type", "text/event-stream");
-        res.set_header("Cache-Control", "no-cache");
-        res.set_header("Connection", "close");
-        res.body.clear();
-        res.body.append("id: 1\nevent: ping\ndata: {\"msg\":\"hello from wing sse\"}\n\n");
-        res.body.append("id: 2\nevent: done\ndata: {\"msg\":\"stream complete\"}\n\n");
-        return true;
+        return handle_httpbin_sse(query, req, res);
     }
 
     return handle_httpbin_dynamic_routes(stage, path, query, req, res);
@@ -647,12 +730,40 @@ fn finalize_programmable_response(
     }
 }
 
+fn handle_shutdown_request(
+    stage:    ProgrammableServerStage&,
+    req:      const http::Request&,
+    peer_ip:  const u8[:],
+    res:      http::Response&,
+    out_note: u8[..64]&,
+) -> wire::StageVerdict {
+    if !stage.allow_remote_shutdown && !is_loopback_peer_ip(peer_ip) {
+        let _ = out_note.try_set("shutdown denied");
+        res.status_code = 403;
+        res.set_header("Content-Type", "application/json");
+        res.body.clear();
+        res.body.append("{\"error\": \"/shutdown restricted to loopback peers\"}\n");
+        finalize_programmable_response(stage, req, res);
+        return wire::StageVerdict.ShortCircuit { status_code: 403 };
+    }
+    stage.shutdown_requested = true;
+    let _ = out_note.try_set("shutdown");
+    res.status_code = 200;
+    res.set_header("Content-Type", "text/plain");
+    res.set_header("Connection", "close");
+    res.body.clear();
+    res.body.append("BYE\n");
+    finalize_programmable_response(stage, req, res);
+    return wire::StageVerdict.ShortCircuit { status_code: 200 };
+}
+
 fn eval_programmable_server_stage(
     stage:    ProgrammableServerStage&,
     phase:    wire::ServerHookPhase,
     req:      const http::Request&,
     res:      http::Response&,
     out_note: u8[..64]&,
+    peer_ip:  const u8[:] = "",
 ) -> wire::StageVerdict {
     out_note.clear();
     guard phase == wire::ServerHookPhase.PreRoute else {
@@ -660,8 +771,7 @@ fn eval_programmable_server_stage(
     }
     let req_path = strip_query_path(req.url[..]);
     if req_path == "/shutdown" {
-        let _ = out_note.try_set("shutdown");
-        return wire::StageVerdict.Continue;
+        return handle_shutdown_request(stage, req, peer_ip, res, out_note);
     }
 
     stage.served_reqs = core::add_sat_u64(stage.served_reqs, 1);
@@ -679,7 +789,7 @@ fn eval_programmable_server_stage(
         }
     }
 
-    if handle_builtin_httpbin(stage, req, "127.0.0.1", res) {
+    if handle_builtin_httpbin(stage, req, peer_ip, res) {
         let _ = out_note.try_set("httpbin");
         finalize_programmable_response(stage, req, res);
         return wire::StageVerdict.ShortCircuit { status_code: res.status_code as u16 };
@@ -690,7 +800,7 @@ fn eval_programmable_server_stage(
     res.set_header("Content-Type", "application/json");
     res.body.clear();
     res.body.append("{\"error\": \"route not found\", \"path\": \"");
-    append_json_escaped_bytes(req_path, res.body);
+    core::escape_json_string(req_path, res.body);
     res.body.append("\"}\n");
     finalize_programmable_response(stage, req, res);
     return wire::StageVerdict.ShortCircuit { status_code: 404 };

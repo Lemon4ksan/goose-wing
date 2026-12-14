@@ -32,12 +32,33 @@ fn zeroize_secret_request_bufs(req: http::Request&, is_secret: bool) {
 }
 
 fn advance_retry_clock(session: Client&, sleep_ms: i64) {
+    guard sleep_ms > 0 else { return; }
     if session.virtual_clock_us > 0 {
         let delta_us = core::mul_sat_i64(sleep_ms, 1000);
         session.virtual_clock_us = core::add_sat_i64(session.virtual_clock_us, delta_us);
-    } else if core::sim_clock_is_active() {
-        let _ = core::sim_clock_advance(core::mul_sat_i64(sleep_ms, 1000000));
+        return;
     }
+    core::sleep(core::Duration { nanos: core::mul_sat_i64(sleep_ms, 1000000) });
+}
+
+fn compute_effective_retry_delay_ms(
+    session:       const Client&,
+    resp:          const http::Response&,
+    attempts:      i32,
+    prev_sleep_ms: i64,
+    rng_state:     u64&,
+    now_ns:        i64,
+) -> i64 {
+    let backoff_ms = net::compute_backoff_jitter_ms(session.backoff_config, attempts, prev_sleep_ms, rng_state);
+    guard resp.status_code == rfc::STATUS_TOO_MANY_REQUESTS ||
+        resp.status_code == rfc::STATUS_SERVICE_UNAVAILABLE else {
+        return backoff_ms;
+    }
+    let ra_val = resp.header("Retry-After");
+    guard ra_val.len > 0 else { return backoff_ms; }
+    let wait_ms, ok_ra = net::parse_retry_after_ms(ra_val, div_euclid(now_ns, 1000000));
+    guard ok_ra && wait_ms > 0 else { return backoff_ms; }
+    return max(backoff_ms, wait_ms);
 }
 
 fn run_request_attempt(
@@ -45,7 +66,6 @@ fn run_request_attempt(
     eff_url:     const u8[:],
     target_host: const u8[:],
     attempts:    i32,
-    now_ns:      i64,
     final_req:   http::Request&,
     out_arena:   http::OverflowArena&,
 ) -> http::Response, http::Error {
@@ -59,8 +79,75 @@ fn run_request_attempt(
         session.base_url[..],
     );
     let resp, err = client_internal::execute_request_inner_with_arena(session, final_req, out_arena);
-    client_internal::evaluate_response_retry_after(session, target_host, resp, now_ns);
+    let post_ns = core::mul_sat_i64(effective_clock_us(session), 1000);
+    client_internal::evaluate_response_retry_after(session, target_host, resp, post_ns);
     return resp, err;
+}
+
+fn apply_attempt_deadline_budget(
+    deadline_ns: i64,
+    now_ns:      i64,
+    final_req:   http::Request&,
+    final_err:   http::Error&,
+) -> bool {
+    guard deadline_ns > 0 else { return true; }
+    let rem_ms = div_euclid(core::sub_sat_i64(deadline_ns, now_ns), 1000000);
+    guard rem_ms > 0 else {
+        if http::ok(final_err) {
+            final_err = http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "timeout", "request deadline exceeded");
+        }
+        return false;
+    }
+    final_req.timeout = rem_ms;
+    return true;
+}
+
+fn run_retry_attempt_loop(
+    session:      Client&,
+    req:          const http::Request&,
+    eff_url:      const u8[:],
+    target_host:  const u8[:],
+    deadline_ns:  i64,
+    max_attempts: i64,
+    retry_pol:    const RetryPolicy&,
+    has_retry:    bool,
+    rng:          core::WyRand&,
+    out_arena:    http::OverflowArena&,
+    final_req:    http::Request&,
+    final_resp:   http::Response&,
+    final_err:    http::Error&,
+) {
+    var prev_sleep_ms: i64 = 0;
+    for attempt_idx in max_attempts {
+        var now_ns = core::mul_sat_i64(effective_clock_us(session), 1000);
+        if attempt_idx > 0 {
+            zeroize_secret_request_bufs(final_req, req.is_secret_body);
+            var reset_req = copy(req);
+            final_req = copy(reset_req);
+        }
+        guard apply_attempt_deadline_budget(deadline_ns, now_ns, final_req, final_err) else { break; }
+        let attempts = attempt_idx as i32;
+        let resp, err = run_request_attempt(session, eff_url, target_host, attempts, final_req, out_arena);
+        final_resp = copy(resp);
+        final_err = err;
+        now_ns = core::mul_sat_i64(effective_clock_us(session), 1000);
+        guard target_host.len == 0 || !net::is_host_circuit_broken(session.circuit_breaker, target_host, now_ns) else {
+            break;
+        }
+        let retry = client_internal::should_retry_request(
+            final_resp.status_code, final_err, final_req.method[..], final_req,
+            attempts, has_retry, retry_pol.max_retries, retry_pol.retry_on_5xx,
+        );
+        guard retry && net::allow_retry_budget(session.retry_budget, now_ns) else { break; }
+        let sleep_ms = compute_effective_retry_delay_ms(
+            session, final_resp, attempts, prev_sleep_ms, rng.state, now_ns,
+        );
+        if deadline_ns > 0 && core::add_sat_i64(now_ns, core::mul_sat_i64(sleep_ms, 1000000)) >= deadline_ns {
+            break;
+        }
+        prev_sleep_ms = sleep_ms;
+        advance_retry_clock(session, sleep_ms);
+    }
 }
 
 // Executes an HTTP request through application interceptors, retry budgets, circuit breakers,
@@ -73,6 +160,12 @@ fn execute_request_with_arena(
 ) -> http::Response, http::Error {
     let start_us = effective_clock_us(session);
     let now_ns = core::mul_sat_i64(start_us, 1000);
+    let eff_timeout_ms = if req.timeout > 0 { req.timeout } else { session.timeout_ms };
+    let deadline_ns: i64 = if eff_timeout_ms > 0 {
+        core::add_sat_i64(now_ns, core::mul_sat_i64(eff_timeout_ms, 1000000))
+    } else {
+        0
+    };
 
     var eff_url_buf: u8[..2048] = [];
     client_internal::build_effective_url(
@@ -91,38 +184,20 @@ fn execute_request_with_arena(
     let retry_pol, has_retry = find_retry_policy(session.pipeline);
     let max_retries_clamped = clamp(if has_retry { retry_pol.max_retries as i64 } else { 0 }, 0, 1000000);
     let max_attempts = max(max_retries_clamped, 3) + 1;
-    var prev_sleep_ms: i64 = 0;
     var rng = core::WyRand { state: (start_us as u64) ^ 0x9E3779B97F4A7C15 };
     var final_req = copy(req);
     defer zeroize_secret_request_bufs(final_req, req.is_secret_body);
     var final_resp = http::Response { .. };
     var final_err = http::Error { .. };
-    for attempt_idx in max_attempts {
-        let attempts = attempt_idx as i32;
-        if attempt_idx > 0 {
-            zeroize_secret_request_bufs(final_req, req.is_secret_body);
-            final_req = copy(req);
-        }
-        let resp, err = run_request_attempt(
-            session, eff_url_buf[..], target_host, attempts, now_ns, final_req, out_arena,
-        );
-        final_resp = copy(resp);
-        final_err = err;
-        let retry = client_internal::should_retry_request(
-            final_resp.status_code, final_err, final_req.method[..], final_req,
-            attempts, has_retry, retry_pol.max_retries, retry_pol.retry_on_5xx,
-        );
-        if retry && net::allow_retry_budget(session.retry_budget, now_ns) {
-            let sleep_ms = net::compute_backoff_jitter_ms(session.backoff_config, attempts, prev_sleep_ms, rng.state);
-            advance_retry_clock(session, sleep_ms);
-            continue;
-        }
-        break;
-    }
+    run_retry_attempt_loop(
+        session, req, eff_url_buf[..], target_host, deadline_ns, max_attempts,
+        retry_pol, has_retry, rng, out_arena, final_req, final_resp, final_err,
+    );
 
     let total_dur_us = core::sub_sat_i64(effective_clock_us(session), start_us);
+    session.last_total_us = total_dur_us;
     client_internal::apply_app_interceptors_response(session.pipeline, final_req, final_resp, final_err, total_dur_us);
-    client_internal::record_client_har_telemetry(session, final_req, final_resp, total_dur_us);
+    client_internal::record_client_har_telemetry(session, final_req, final_resp, total_dur_us, start_us);
     return final_resp, final_err;
 }
 

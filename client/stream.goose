@@ -498,6 +498,7 @@ fn reset_abort(signal: AbortSignal&) {
 enum ResponseStreamProto {
     Http1,
     Http2,
+    Http3,
 }
 
 enum ResponseBodyFraming {
@@ -506,6 +507,7 @@ enum ResponseBodyFraming {
     Chunked,
     CloseDelimited,
     Http2Stream,
+    Http3Stream,
 }
 
 enum ResponseStreamReadStatus {
@@ -541,6 +543,10 @@ struct ResponseStream {
     h2_retire_conn:     bool                 = false,
     h2_pending_conn_wu: u32                  = 0,
     h2_pending_strm_wu: u32                  = 0,
+    h3_slot_idx:        i64                  = -1,
+    h3_stream_id:       u64                  = 0,
+    h3_body_off:        i64                  = 0,
+    h3_is_head:         bool                 = false,
     chunk_decoder:      ChunkedStreamDecoder = ChunkedStreamDecoder { .. },
     rx_buf:             u8[..65536]          = [],
     decoded_buf:        u8[..16384]          = [],

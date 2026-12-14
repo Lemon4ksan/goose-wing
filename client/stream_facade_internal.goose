@@ -356,16 +356,6 @@ fn apply_contract_query<Query>(req: http::Request&, query_dto: const Query&) -> 
 
 // ---- Client Facade Internal Helpers (Profile, DoH, ECH, Dictionary) --------
 
-fn resolve_profile_spec(kind: fingerprint::Profile) -> fingerprint::ClientProfile {
-    if kind == fingerprint::Profile.None {
-        return fingerprint::none_profile();
-    }
-    if kind == fingerprint::Profile.Custom {
-        return fingerprint::custom_profile();
-    }
-    return fingerprint::wing_default_profile();
-}
-
 fn build_profile_headers(profile: const fingerprint::ClientProfile&) -> http::HeaderMap {
     var hdrs = http::HeaderMap { .. };
     if profile.user_agent.len > 0 {
@@ -397,6 +387,9 @@ fn apply_profile(c: client::Client&, profile: const fingerprint::ClientProfile&)
     c.profile = profile.kind;
     c.profile_spec = profile;
     c.default_headers = build_profile_headers(profile);
+    if c.disable_accept_encoding {
+        http::remove_header_by_name(c.default_headers, "Accept-Encoding");
+    }
 }
 
 fn is_trusted_location_host(session: const client::Session&, host_name: const u8[:]) -> bool {

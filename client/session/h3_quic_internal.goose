@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Encrypted live HTTP/3 over QUIC v1 + TLS 1.3 client hop engine (RFC 9000, RFC 9001, RFC 9114).
+// Pooled HTTP/3 over QUIC v1/v2 + TLS 1.3 client engine backed by `quic::QuicEndpoint`.
 namespace wing_client_internal;
 
 import std;
@@ -12,16 +12,15 @@ import rfc.tls;
 import http.response;
 import http.headers;
 import http.altsvc;
-import net.internal;
 import net.tcp;
+import net.udp;
 import tls.types;
 import tls.quic_handshake;
-import quic.packet;
-import quic.packet_internal;
-import quic.AckFrame;
-import quic.frames;
+import quic.bbr;
 import quic.stream;
 import quic.connection;
+import quic.packet_internal;
+import quic.endpoint;
 import http3.framing;
 import http3.connection;
 import client.client;
@@ -35,29 +34,16 @@ namespace core = wing_core;
 namespace http = wing_http;
 namespace http3 = wing_http3;
 namespace net = wing_net;
-namespace net_internal = wing_net_internal;
 namespace quic = wing_quic;
 namespace quic_internal = wing_quic_internal;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 
-// RFC 9000 Section 14.1: Initial Datagram Size - Client Initial datagrams MUST be at least 1200 bytes.
-const H3_QUIC_MIN_INITIAL_DGRAM: i64 = 1200;
-
-// Maximum STREAM frame payload bytes per 1-RTT packet to stay below the 1200-byte minimum PMTU.
-const H3_QUIC_MAX_STREAM_CHUNK: i64 = 1150;
-
-// Default per-response body cap (16 MiB) when `Session.max_response_body_bytes` is unset.
 const H3_QUIC_DEFAULT_MAX_BODY: i64 = 16777216;
-
-// Initial connection and stream flow-control receive window advertised in Transport Parameters.
-const H3_QUIC_INITIAL_WINDOW: u64 = 1048576;
-
-// Handshake PTO retransmission slice in milliseconds.
-const H3_QUIC_PTO_SLICE_MS: i32 = 150;
-
-// Maximum DATA slice fed per call to `http3::handle_stream_data` to stay within the 4 KiB staging buffer.
-const H3_QUIC_DATA_SLICE_CAP: i64 = 2048;
+const H3_QUIC_INITIAL_WINDOW:   u64 = 1048576;
+const H3_QUIC_PTO_SLICE_MS:     i32 = 150;
+const H3_QUIC_DATA_SLICE_CAP:   i64 = 2048;
+const H3_QUIC_POOL_CAP:         i64 = 16;
 
 struct H3QuicUniRx {
     stream_id:     u64                  = 0,
@@ -112,6 +98,30 @@ struct H3QuicHopState {
     uni_rx:             H3QuicUniRx[..6]     = [],
     bidi_rx:            H3QuicBidiRx         = H3QuicBidiRx { .. },
 }
+
+struct H3PooledEndpointSlot {
+    active:         bool               = false,
+    established:    bool               = false,
+    preambles_sent: bool               = false,
+    session_tag:    u64                = 0,
+    policy_hash:    u64                = 0,
+    origin_key:     u8[..280]          = [],
+    peer_ip:        u8[..128]          = [],
+    peer_port:      u16                = 0,
+    expected_addr:  core::IpAddr       = core::IpAddr { .. },
+    fd:             i64                = -1,
+    ep_poll:        i64                = -1,
+    qep:            quic::QuicEndpoint = quic::QuicEndpoint { .. },
+    conn_id:        u64                = 0,
+    h3_conn:        http3::Connection  = http3::Connection { .. },
+    ctrl_sid:       u64                = 0,
+    qenc_sid:       u64                = 0,
+    qdec_sid:       u64                = 0,
+    last_used_ns:   i64                = 0,
+}
+
+var g_h3_ep_pool:          H3PooledEndpointSlot[16] = [H3PooledEndpointSlot { .. }; 16];
+var g_h3_next_session_tag: u64                      = 1;
 
 fn remove_interval_at<I>(intervals: I&, pos: i64) {
     guard pos >= 0 && pos < intervals.len else { return; }
@@ -403,7 +413,7 @@ fn h3_quic_send_initial(st: H3QuicHopState&, crypto_bytes: const u8[:], now_us: 
         st.init_crypto_off = core::add_sat_u64(st.init_crypto_off, crypto_bytes.len as u64);
     }
     let hdr_overhead = 7 + st.conn.dcid.len + st.conn.scid.len + 1 + 2 + 2 + 16;
-    let min_plain = H3_QUIC_MIN_INITIAL_DGRAM - hdr_overhead;
+    let min_plain = 1200 - hdr_overhead;
     if plain.len < min_plain {
         guard quic::encode_padding_frame(plain, (min_plain - plain.len) as u64) else { return false; }
     }
@@ -442,121 +452,6 @@ fn h3_quic_discard_handshake_keys(st: H3QuicHopState&) {
     st.conn.handshake_crypto = tls::QuicCryptoStream { .. };
     core::secure_zeroize_slice(st.last_hs_pkt[..]);
     st.last_hs_pkt.clear();
-}
-
-fn h3_quic_send_handshake(st: H3QuicHopState&, crypto_bytes: const u8[:], now_us: u64) -> bool {
-    var plain: u8[..1200] = [];
-    if st.hs_ack_needed && st.conn.handshake_space.recv_ranges.len > 0 {
-        let ack, ok_a = quic::build_ack_frame(st.conn.handshake_space.recv_ranges, 0);
-        if ok_a { let _ = quic::encode_ack_frame(ack, plain); }
-        st.hs_ack_needed = false;
-    }
-    if crypto_bytes.len > 0 {
-        guard quic::encode_crypto_frame(st.hs_crypto_off, crypto_bytes, plain) else { return false; }
-        st.hs_crypto_off = core::add_sat_u64(st.hs_crypto_off, crypto_bytes.len as u64);
-    }
-    guard plain.len > 0 else { return true; }
-    if plain.len < 4 {
-        guard quic::encode_padding_frame(plain, (4 - plain.len) as u64) else { return false; }
-    }
-    var hhdr = quic::QuicHeader {
-        header_type:   quic::QuicHeaderType.Handshake,
-        version:       rfc::QUIC_VERSION_1,
-        packet_number: st.next_hs_pn,
-        ..
-    };
-    guard hhdr.dcid.try_set(st.conn.dcid[..]) && hhdr.scid.try_set(st.conn.scid[..]) else { return false; }
-    var pkt: u8[..1500] = [];
-    guard quic::seal_packet_tracked(st.conn.tx_handshake_space, hhdr, 2, plain[..], pkt) else { return false; }
-    quic::record_sent(st.conn, quic::PnSpaceId.Handshake, st.next_hs_pn, pkt.len as u64, true, now_us);
-    st.next_hs_pn += 1;
-    let _ = st.last_hs_pkt.try_set(pkt[..]);
-    // RFC 9001 Section 4.9.1: Discarding Initial Keys - Client MUST discard Initial keys on first Handshake TX.
-    h3_quic_discard_initial_keys(st);
-    return net::udp_sendto_dual(st.fd, pkt[..], st.dst_ip[..], st.dst_port) == (pkt.len as i32);
-}
-
-fn h3_quic_send_1rtt(
-    st:            H3QuicHopState&,
-    plain:         const u8[:],
-    ack_eliciting: bool,
-    now_us:        u64,
-) -> bool {
-    var pbuf: u8[..1400] = [];
-    guard pbuf.try_append(plain) else { return false; }
-    if pbuf.len < 4 {
-        guard quic::encode_padding_frame(pbuf, (4 - pbuf.len) as u64) else { return false; }
-    }
-    var hdr = quic::QuicHeader {
-        header_type:   quic::QuicHeaderType.OneRtt,
-        packet_number: st.next_app_pn,
-        ..
-    };
-    guard hdr.dcid.try_set(st.conn.dcid[..]) else { return false; }
-    var pkt: u8[..1500] = [];
-    guard quic::seal_packet_tracked(st.conn.tx_app_space, hdr, 2, pbuf[..], pkt) else { return false; }
-    quic::record_sent(st.conn, quic::PnSpaceId.ApplicationData, st.next_app_pn, pkt.len as u64, ack_eliciting, now_us);
-    st.next_app_pn += 1;
-    return net::udp_sendto_dual(st.fd, pkt[..], st.dst_ip[..], st.dst_port) == (pkt.len as i32);
-}
-
-fn h3_quic_send_stream_bytes(
-    st:        H3QuicHopState&,
-    stream_id: u64,
-    data:      const u8[:],
-    fin:       bool,
-    now_us:    u64,
-) -> bool {
-    if data.len == 0 {
-        var plain: u8[..64] = [];
-        let flags = quic::QuicStreamFlags { fin: fin, with_len: true, with_offset: false };
-        guard quic::encode_stream_frame(stream_id, 0, "", plain, flags) else { return false; }
-        return h3_quic_send_1rtt(st, plain[..], true, now_us);
-    }
-    var rest = data;
-    while rest.len > 0 {
-        let take = min(rest.len, H3_QUIC_MAX_STREAM_CHUNK);
-        guard take > 0 && take <= rest.len else { return false; }
-        let wire_off = data.len - rest.len;
-        let is_last = take >= rest.len;
-        var plain: u8[..1300] = [];
-        let flags = quic::QuicStreamFlags { fin: is_last && fin, with_len: true, with_offset: wire_off > 0 };
-        guard quic::encode_stream_frame(stream_id, wire_off as u64, rest[..take], plain, flags) else {
-            return false;
-        }
-        guard h3_quic_send_1rtt(st, plain[..], true, now_us) else { return false; }
-        rest = rest[take..];
-    }
-    return true;
-}
-
-fn h3_quic_flush_1rtt_acks(st: H3QuicHopState&, now_us: u64) {
-    var plain: u8[..512] = [];
-    var ack_el = false;
-    if st.app_ack_needed && st.conn.app_space.recv_ranges.len > 0 {
-        let ack, ok_a = quic::build_ack_frame(st.conn.app_space.recv_ranges, 0);
-        if ok_a { let _ = quic::encode_ack_frame(ack, plain); }
-        st.app_ack_needed = false;
-    }
-    let half_win = st.rx_data_window / 2;
-    if st.rx_data_consumed >= half_win {
-        st.rx_data_window = core::add_sat_u64(st.rx_data_window, H3_QUIC_INITIAL_WINDOW);
-        st.rx_stream_window = core::add_sat_u64(st.rx_stream_window, H3_QUIC_INITIAL_WINDOW);
-        let _ = quic::encode_max_data_frame(st.rx_data_window, plain);
-        let _ = quic::encode_max_stream_data_frame(st.req_sid, st.rx_stream_window, plain);
-        ack_el = true;
-    }
-    if plain.len > 0 {
-        let _ = h3_quic_send_1rtt(st, plain[..], ack_el, now_us);
-    }
-}
-
-fn h3_quic_send_close(st: H3QuicHopState&, now_us: u64) {
-    guard st.tls_established && st.fd > 0 else { return; }
-    var plain: u8[..64] = [];
-    if quic::encode_connection_close_frame(0, 0, "", plain, true) {
-        let _ = h3_quic_send_1rtt(st, plain[..], false, now_us);
-    }
 }
 
 fn h3_quic_dispatch_1rtt_frame(
@@ -765,175 +660,9 @@ fn h3_quic_feed_datagram(
     return !st.protocol_error;
 }
 
-inline fn h3_quic_matches_peer(
-    st:        const H3QuicHopState&,
-    peer_ip:   const u8[:],
-    peer_port: u16,
-) -> bool {
-    guard peer_port == st.dst_port && peer_ip.len > 0 else { return false; }
-    let actual, ok_a = net::canonicalize_udp_peer_ip(peer_ip);
-    return ok_a && core::ip_addr_equals(actual, st.expected_addr);
-}
-
-fn h3_quic_recv_dgram(st: H3QuicHopState&, rx_buf: u8[:], wait_ms: i32) -> i32 {
-    var efds:      i64[4]  = [0; 4];
-    var eud:       u64[4]  = [0; 4];
-    var eev:       u32[4]  = [0; 4];
-    var peer_ip:   u8[128] = [0; 128];
-    var peer_len:  i32     = 0;
-    var peer_port: u16     = 0;
-
-    let ready = net_internal::epoll_wait_events_direct(st.ep, efds[..], eud[..], eev[..], max(wait_ms, 1));
-    if ready <= 0 { return if ready == 0 { -2 } else { -1 }; }
-
-    for _ in 16 {
-        let got = net::udp_recvfrom_dual(st.fd, rx_buf, peer_ip[..], peer_len, peer_port);
-        if got == -2 { return -2; }
-        if got <= 0 { return -1; }
-        if peer_len > 0 && peer_len <= 128 && h3_quic_matches_peer(st, peer_ip[..peer_len], peer_port) {
-            return got;
-        }
-    }
-    return -2;
-}
-
-fn h3_quic_retransmit_pto(st: const H3QuicHopState&) {
-    if st.last_hs_pkt.len > 0 {
-        let _ = net::udp_sendto_dual(st.fd, st.last_hs_pkt[..], st.dst_ip[..], st.dst_port);
-    } else if st.last_init_pkt.len > 0 {
-        let _ = net::udp_sendto_dual(st.fd, st.last_init_pkt[..], st.dst_ip[..], st.dst_port);
-    }
-}
-
-inline fn h3_quic_slice_wait_ms(deadline_ns: i64, now_ns: i64) -> i32 {
-    let rem_ms = core::sub_sat_i64(deadline_ns, now_ns) / 1000000;
-    return min(max(rem_ms, 1), H3_QUIC_PTO_SLICE_MS) as i32;
-}
-
-fn h3_quic_run_handshake(
-    st:          H3QuicHopState&,
-    resp_buf:    u8[>..]&,
-    out_body:    u8[>..]&,
-    crypto_buf:  u8[>..]&,
-    deadline_ns: i64,
-) -> bool {
-    var rx_buf: u8[2048] = [0; 2048];
-    while !st.tls_established && !st.protocol_error && !st.peer_closed {
-        let now_ns = clock_ns();
-        guard now_ns < deadline_ns else { return false; }
-        let got = h3_quic_recv_dgram(st, rx_buf[..], h3_quic_slice_wait_ms(deadline_ns, now_ns));
-        let now_us = (clock_ns() / 1000) as u64;
-        if got == -2 {
-            h3_quic_retransmit_pto(st);
-            continue;
-        }
-        guard got > 0 && got <= rx_buf.len else { return false; }
-        guard h3_quic_feed_datagram(st, resp_buf, out_body, crypto_buf, rx_buf[..got], now_us) else {
-            return false;
-        }
-        if st.hs_ack_needed && !st.tls_established {
-            let _ = h3_quic_send_handshake(st, "", now_us);
-        }
-    }
-    guard st.tls_established && !st.protocol_error && !st.peer_closed else { return false; }
-    let neg_alpn = tls::quic_tls_client_negotiated_alpn(st.tls_cli);
-    guard neg_alpn[..] == "h3" else { return false; }
-
-    crypto_buf.clear();
-    let _ = tls::quic_tls_client_drain_crypto(st.tls_cli, tls::QuicTlsLevel.Handshake, crypto_buf);
-    let ok_fin = h3_quic_send_handshake(st, crypto_buf[..], (clock_ns() / 1000) as u64);
-    h3_quic_discard_initial_keys(st);
-    h3_quic_discard_handshake_keys(st);
-    return ok_fin;
-}
-
-fn h3_quic_send_preambles_and_req(
-    st:          H3QuicHopState&,
-    ctx:         const RequestExecutionContext&,
-    current_url: const core::Url&,
-    crypto_buf:  u8[>..]&,
-    now_us:      u64,
-) -> bool {
-    let u2, _, ok2 = quic::open_local_stream(st.conn.stream_table, false, 16384);
-    let u6, _, ok6 = quic::open_local_stream(st.conn.stream_table, false, 16384);
-    let u10, _, ok10 = quic::open_local_stream(st.conn.stream_table, false, 16384);
-    guard ok2 && ok6 && ok10 else { return false; }
-
-    var ctrl_pre: u8[..128] = [];
-    var qenc_pre: u8[..16]  = [];
-    var qdec_pre: u8[..16]  = [];
-    guard http3::encode_client_preambles(st.h3_conn, ctrl_pre, qenc_pre, qdec_pre) else { return false; }
-    guard h3_quic_send_stream_bytes(st, u2, ctrl_pre[..], false, now_us)
-        && h3_quic_send_stream_bytes(st, u6, qenc_pre[..], false, now_us)
-        && h3_quic_send_stream_bytes(st, u10, qdec_pre[..], false, now_us) else {
-        return false;
-    }
-
-    let b0, _, ok_b0 = quic::open_local_stream(st.conn.stream_table, true, H3_QUIC_INITIAL_WINDOW);
-    let sid, ok_s = http3::open_request_stream(st.h3_conn);
-    guard ok_b0 && ok_s && b0 == sid else { return false; }
-    st.req_sid = sid;
-    st.bidi_rx.stream_id = sid;
-
-    crypto_buf.clear();
-    guard encode_h3_request(st.h3_conn, sid, ctx, current_url, crypto_buf) else { return false; }
-    return h3_quic_send_stream_bytes(st, sid, crypto_buf[..], true, now_us);
-}
-
-fn h3_quic_send_request_and_recv(
-    st:          H3QuicHopState&,
-    ctx:         const RequestExecutionContext&,
-    current_url: const core::Url&,
-    resp_buf:    u8[>..]&,
-    out_body:    u8[>..]&,
-    crypto_buf:  u8[>..]&,
-    deadline_ns: i64,
-) -> bool {
-    guard h3_quic_send_preambles_and_req(st, ctx, current_url, crypto_buf, (clock_ns() / 1000) as u64) else {
-        return false;
-    }
-
-    var rx_buf: u8[2048] = [0; 2048];
-    while !st.bidi_rx.delivered_fin && !st.protocol_error && !st.peer_closed {
-        let now_ns = clock_ns();
-        guard now_ns < deadline_ns else { return false; }
-        let got = h3_quic_recv_dgram(st, rx_buf[..], h3_quic_slice_wait_ms(deadline_ns, now_ns));
-        let cur_us = (clock_ns() / 1000) as u64;
-        if got == -2 {
-            h3_quic_flush_1rtt_acks(st, cur_us);
-            continue;
-        }
-        guard got > 0 && got <= rx_buf.len else { return false; }
-        guard h3_quic_feed_datagram(st, resp_buf, out_body, crypto_buf, rx_buf[..got], cur_us) else {
-            return false;
-        }
-        h3_quic_flush_1rtt_acks(st, cur_us);
-    }
-    return st.bidi_rx.delivered_fin && !st.protocol_error;
-}
-
-fn h3_quic_open_udp_socket(st: H3QuicHopState&, chosen_ip: const u8[:], target_port: u16) -> bool {
-    let clen = chosen_ip.len;
-    let send_ip = if clen >= 2 && chosen_ip[0] == '[' && chosen_ip[clen - 1] == ']' {
-        chosen_ip[1..clen - 1]
-    } else {
-        chosen_ip
-    };
-    let exp_addr, ok_exp = net::canonicalize_udp_peer_ip(send_ip);
-    guard ok_exp && st.dst_ip.try_set(send_ip) else { return false; }
-    st.dst_port = target_port;
-    st.expected_addr = exp_addr;
-
-    let flags: i32 = if core::contains_byte(send_ip, ':') { 2 } else { 0 };
-    st.fd = net::udp_open_dual("", 0, flags);
-    guard st.fd > 0 else { return false; }
-    st.ep = net::epoll_create();
-    return st.ep >= 0 && net::epoll_add(st.ep, st.fd, net::EPOLL_READ, 1);
-}
-
 // QUIC TLS 1.3 emits plaintext SNI in Initial ClientHello; block encrypted H3 whenever ECH applies.
 fn is_h3_quic_blocked_by_ech(
-    session:  const client::Session&,
+    session:  client::Session&,
     host_str: const u8[:],
     now_sec:  i64,
 ) -> bool {
@@ -944,13 +673,14 @@ fn is_h3_quic_blocked_by_ech(
 
 fn h3_quic_start_tls_handshake(
     st:          H3QuicHopState&,
-    session:     const client::Session&,
+    session:     client::Session&,
     current_url: const core::Url&,
     tp_wire:     const u8[:],
     tls_tmo_ms:  u32,
     now_sec:     i64,
     crypto_buf:  u8[>..]&,
 ) -> bool {
+    let _ = st;
     let host_str = current_url.hostname();
     guard !is_h3_quic_blocked_by_ech(session, host_str, now_sec) else { return false; }
     let host_is_hsts = session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
@@ -960,55 +690,629 @@ fn h3_quic_start_tls_handshake(
     let prep_err = prepare_pure_tls_client_config(
         session, host_str, "", eff_insecure, tls_tmo_ms, now_sec, tls_cfg, "h3",
     );
-    guard http::ok(prep_err) else { return false; }
+    guard http::ok(prep_err) && tp_wire.len > 0 else { return false; }
 
-    st.tls_cli = tls::quic_tls_client_open_with_config(tls_cfg, "\x02h3", tp_wire);
-    guard tls::quic_tls_client_start(st.tls_cli) == tls::QuicTlsStatus.Ok else { return false; }
+    var cli = tls::quic_tls_client_open_with_config(tls_cfg, "\x02h3", tp_wire);
+    defer tls::quic_tls_client_close(cli);
+    guard tls::quic_tls_client_start(cli) == tls::QuicTlsStatus.Ok else { return false; }
     crypto_buf.clear();
-    guard tls::quic_tls_client_drain_crypto(st.tls_cli, tls::QuicTlsLevel.Initial, crypto_buf) > 0 else {
-        return false;
-    }
-    return h3_quic_send_initial(st, crypto_buf[..], (clock_ns() / 1000) as u64);
+    return tls::quic_tls_client_drain_crypto(cli, tls::QuicTlsLevel.Initial, crypto_buf) > 0;
 }
 
-fn h3_quic_init_transport(
-    st:          H3QuicHopState&,
-    session:     const client::Session&,
+fn h3_hash_session_tls_policy(session: const client::Session&) -> u64 {
+    var h: u64 = if session.insecure_skip_verify { 1 } else { 0 };
+    h = core::hash_combine_u64(h, if session.tls_use_system_roots { 1 } else { 0 });
+    h = core::hash_combine_u64(h, if session.tls_enable_pq_hybrid { 1 } else { 0 });
+    h = core::hash_combine_u64(h, if session.enable_early_data { 1 } else { 0 });
+    h = core::hash_combine_u64(h, session.trust_store.anchors.len as u64);
+    h = core::hash_combine_u64(h, core::wyhash64(session.tls_ca_file[..], 0));
+    h = core::hash_combine_u64(h, core::wyhash64(session.tls_crl_file[..], 0));
+    return h;
+}
+
+fn ensure_h3_session_tag(session: client::Session&) -> u64 {
+    if session.h3_session_tag == 0 {
+        g_h3_next_session_tag += 1;
+        session.h3_session_tag = g_h3_next_session_tag;
+    }
+    return session.h3_session_tag;
+}
+
+fn h3_ep_flush_tx(slot: H3PooledEndpointSlot&, now_ns: u64) {
+    guard slot.fd > 0 && slot.qep.slot_idx >= 0 else { return; }
+    var out_pkt: u8[..1500] = [];
+    var out_ip:  u8[..64]   = [];
+    var out_p:   u16        = 0;
+    for _ in 64 {
+        guard quic::quic_endpoint_poll_transmit(slot.qep, now_ns, out_pkt, out_ip, out_p) else {
+            break;
+        }
+        let dst_ip = if out_ip.len > 0 { out_ip[..] } else { slot.peer_ip[..] };
+        let dst_p = if out_p > 0 { out_p } else { slot.peer_port };
+        let _ = net::udp_sendto_dual(slot.fd, out_pkt[..], dst_ip, dst_p);
+    }
+}
+
+fn h3_ep_close_slot(slot_idx: i64) {
+    guard slot_idx >= 0 && slot_idx < H3_QUIC_POOL_CAP else { return; }
+    let slot .= g_h3_ep_pool[slot_idx];
+    if slot.qep.slot_idx >= 0 {
+        if slot.conn_id > 0 {
+            quic::quic_endpoint_close_conn(slot.qep, slot.conn_id, rfc::H3_ERR_NO_ERROR, "");
+            h3_ep_flush_tx(slot, max(core::sim_now_ns(), 0) as u64);
+        }
+        quic::quic_endpoint_close(slot.qep);
+    }
+    http3::close_connection(slot.h3_conn);
+    if slot.ep_poll >= 0 {
+        net::epoll_close(slot.ep_poll);
+    }
+    if slot.fd > 0 {
+        net::tcp_close(slot.fd);
+    }
+    g_h3_ep_pool[slot_idx] = H3PooledEndpointSlot { .. };
+}
+
+fn close_session_h3_endpoints(session: client::Session&) {
+    guard session.h3_session_tag > 0 else { return; }
+    for i in H3_QUIC_POOL_CAP {
+        if g_h3_ep_pool[i].active && g_h3_ep_pool[i].session_tag == session.h3_session_tag {
+            h3_ep_close_slot(i);
+        }
+    }
+}
+
+fn has_pooled_h3_endpoint(session: const client::Session&, origin_buf: const u8[:]) -> bool {
+    guard session.h3_session_tag > 0 else { return false; }
+    let p_hash = h3_hash_session_tls_policy(session);
+    for i in H3_QUIC_POOL_CAP {
+        let s .= g_h3_ep_pool[i];
+        if s.active && s.established && s.session_tag == session.h3_session_tag &&
+            s.origin_key[..] == origin_buf && s.policy_hash == p_hash &&
+            s.h3_conn.state == http3::ConnState.Active && !s.h3_conn.goaway_received {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn h3_initiate_key_update_for_origin(
+    session:    const client::Session&,
+    origin_buf: const u8[:],
+) -> bool {
+    guard session.h3_session_tag > 0 else { return false; }
+    for i in H3_QUIC_POOL_CAP {
+        let s .= g_h3_ep_pool[i];
+        if s.active && s.established && s.session_tag == session.h3_session_tag &&
+            s.origin_key[..] == origin_buf && s.conn_id > 0 {
+            let ok = quic::quic_endpoint_initiate_key_update(s.qep, s.conn_id);
+            if ok {
+                h3_ep_flush_tx(s, max(core::sim_now_ns(), 0) as u64);
+            }
+            return ok;
+        }
+    }
+    return false;
+}
+
+fn h3_ep_find_pooled_slot(
+    session_tag: u64,
+    origin_key:  const u8[:],
+    policy_hash: u64,
+    target_port: u16,
+) -> i64 {
+    for i in H3_QUIC_POOL_CAP {
+        let s .= g_h3_ep_pool[i];
+        if s.active && s.established && s.session_tag == session_tag &&
+            s.origin_key[..] == origin_key && s.policy_hash == policy_hash &&
+            s.peer_port == target_port && s.qep.slot_idx >= 0 &&
+            s.h3_conn.state == http3::ConnState.Active && !s.h3_conn.goaway_received {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn h3_ep_alloc_slot() -> i64 {
+    for i in H3_QUIC_POOL_CAP {
+        if !g_h3_ep_pool[i].active {
+            return i;
+        }
+    }
+    var oldest_idx: i64 = 0;
+    for i in 1..H3_QUIC_POOL_CAP {
+        if g_h3_ep_pool[i].last_used_ns < g_h3_ep_pool[oldest_idx].last_used_ns {
+            oldest_idx = i;
+        }
+    }
+    h3_ep_close_slot(oldest_idx);
+    return oldest_idx;
+}
+
+fn h3_ep_recv_dgrams(slot: H3PooledEndpointSlot&, wait_ms: i32, now_ns: u64) -> i32 {
+    var efds: i64[..4] = [];
+    var eud:  u64[..4] = [];
+    let ready = net::epoll_wait(slot.ep_poll, efds, eud, max(wait_ms, 1));
+    if ready < 0 { return -1; }
+    if ready == 0 { return 0; }
+
+    var rx_buf:    u8[2048] = [0; 2048];
+    var peer_ip:   u8[128]  = [0; 128];
+    var peer_len:  i32      = 0;
+    var peer_port: u16      = 0;
+    var accepted:  i32      = 0;
+    for _ in 32 {
+        let got = net::udp_recvfrom_dual(slot.fd, rx_buf[..], peer_ip[..], peer_len, peer_port);
+        if got <= 0 { break; }
+        guard peer_port == slot.peer_port && peer_len > 0 && peer_len <= 128 else { continue; }
+        let actual, ok_a = net::canonicalize_udp_peer_ip(peer_ip[..peer_len]);
+        guard ok_a && core::ip_addr_equals(actual, slot.expected_addr) else { continue; }
+        let _ = quic::quic_endpoint_feed_datagram(
+            slot.qep, rx_buf[..got], slot.peer_ip[..], slot.peer_port, now_ns,
+        );
+        accepted += 1;
+    }
+    return accepted;
+}
+
+fn h3_ep_pump_readable_stream(
+    slot:      H3PooledEndpointSlot&,
+    stream_id: u64,
+    chunk:     u8[>..]&,
+) -> bool {
+    let is_bidi = (stream_id & 0x02) == 0;
+    for _ in 32 {
+        chunk.clear();
+        var out_fin = false;
+        let nr = quic::quic_endpoint_stream_read(slot.qep, slot.conn_id, stream_id, chunk, out_fin);
+        guard nr >= 0 else { return true; }
+        if nr > 0 || out_fin {
+            let h_err = http3::handle_stream_data(slot.h3_conn, stream_id, is_bidi, chunk[..], out_fin);
+            guard h_err == rfc::H3_ERR_NO_ERROR else { return false; }
+        }
+        if !out_fin && nr == 0 { return true; }
+    }
+    return true;
+}
+
+fn h3_ep_drain_events(
+    slot:        H3PooledEndpointSlot&,
+    req_sid:     u64,
+    has_req_sid: bool,
+) -> bool {
+    var ev = quic::QuicEndpointEvent { .. };
+    var chunk: u8[>..] = [];
+    for _ in 128 {
+        guard quic::quic_endpoint_poll_event(slot.qep, ev) else { break; }
+        if ev.kind == quic::QuicEndpointEventKind.HandshakeComplete {
+            slot.established = true;
+        } else if ev.kind == quic::QuicEndpointEventKind.ConnectionClosed {
+            return false;
+        } else if ev.kind == quic::QuicEndpointEventKind.StreamReset {
+            if has_req_sid && ev.stream_id == req_sid { return false; }
+        } else if ev.kind == quic::QuicEndpointEventKind.StreamReadable {
+            guard h3_ep_pump_readable_stream(slot, ev.stream_id, chunk) else { return false; }
+        }
+    }
+    if slot.preambles_sent && slot.qdec_sid > 0 {
+        var qdec_buf: u8[>..] = [];
+        if http3::drain_qpack_decoder_stream(slot.h3_conn, qdec_buf) > 0 {
+            let _, _ = quic::quic_endpoint_stream_write(
+                slot.qep, slot.conn_id, slot.qdec_sid, qdec_buf[..], false,
+            );
+        }
+    }
+    return true;
+}
+
+fn h3_ep_calc_wait_ms(slot: const H3PooledEndpointSlot&, now_ns: u64, deadline_ns: i64) -> i32 {
+    let rem_ms = div_euclid(core::sub_sat_i64(deadline_ns, now_ns as! i64), 1000000);
+    var cap_ms = min(max(rem_ms, 1), H3_QUIC_PTO_SLICE_MS);
+    let q_tmo = quic::quic_endpoint_next_timeout_ns(slot.qep);
+    if q_tmo > 0 {
+        let q_rem_ms = div_euclid(core::sub_sat_u64(q_tmo, now_ns), 1000000);
+        cap_ms = min(cap_ms, max(q_rem_ms as i64, 1));
+    }
+    return max(cap_ms, 1) as i32;
+}
+
+fn h3_ep_step_io(
+    slot:        H3PooledEndpointSlot&,
+    deadline_ns: i64,
+    req_sid:     u64,
+    has_req_sid: bool,
+) -> bool {
+    let cur_ns = max(core::sim_now_ns(), 0) as u64;
+    let q_tmo = quic::quic_endpoint_next_timeout_ns(slot.qep);
+    if q_tmo > 0 && cur_ns >= q_tmo {
+        quic::quic_endpoint_on_timeout(slot.qep, cur_ns);
+    }
+    h3_ep_flush_tx(slot, cur_ns);
+    guard h3_ep_drain_events(slot, req_sid, has_req_sid) else { return false; }
+
+    let wait_ms = h3_ep_calc_wait_ms(slot, cur_ns, deadline_ns);
+    let rx_rc = h3_ep_recv_dgrams(slot, wait_ms, max(core::sim_now_ns(), 0) as u64);
+    guard rx_rc >= 0 else { return false; }
+
+    let after_ns = max(core::sim_now_ns(), 0) as u64;
+    let after_tmo = quic::quic_endpoint_next_timeout_ns(slot.qep);
+    if after_tmo > 0 && after_ns >= after_tmo {
+        quic::quic_endpoint_on_timeout(slot.qep, after_ns);
+    }
+    h3_ep_flush_tx(slot, after_ns);
+    return h3_ep_drain_events(slot, req_sid, has_req_sid);
+}
+
+fn h3_ep_send_preambles(slot: H3PooledEndpointSlot&) -> bool {
+    guard !slot.preambles_sent else { return true; }
+    let c_sid, ok_c = quic::quic_endpoint_open_uni_stream(slot.qep, slot.conn_id);
+    let e_sid, ok_e = quic::quic_endpoint_open_uni_stream(slot.qep, slot.conn_id);
+    let d_sid, ok_d = quic::quic_endpoint_open_uni_stream(slot.qep, slot.conn_id);
+    guard ok_c && ok_e && ok_d else { return false; }
+
+    var ctrl_b: u8[..128] = [];
+    var qenc_b: u8[..16]  = [];
+    var qdec_b: u8[..16]  = [];
+    guard http3::encode_client_preambles(slot.h3_conn, ctrl_b, qenc_b, qdec_b) else { return false; }
+
+    let _, w1 = quic::quic_endpoint_stream_write(slot.qep, slot.conn_id, c_sid, ctrl_b[..], false);
+    let _, w2 = quic::quic_endpoint_stream_write(slot.qep, slot.conn_id, e_sid, qenc_b[..], false);
+    let _, w3 = quic::quic_endpoint_stream_write(slot.qep, slot.conn_id, d_sid, qdec_b[..], false);
+    guard w1 && w2 && w3 else { return false; }
+
+    slot.ctrl_sid = c_sid;
+    slot.qenc_sid = e_sid;
+    slot.qdec_sid = d_sid;
+    slot.h3_conn.state = http3::ConnState.Active;
+    slot.preambles_sent = true;
+    h3_ep_flush_tx(slot, max(core::sim_now_ns(), 0) as u64);
+    return true;
+}
+
+fn h3_ep_open_and_dial_slot(
+    session:     client::Session&,
     current_url: const core::Url&,
+    origin_buf:  const u8[:],
     chosen_ip:   const u8[:],
     target_port: u16,
-    tls_tmo_ms:  u32,
+    hs_tmo_ms:   u32,
     now_sec:     i64,
-    crypto_buf:  u8[>..]&,
-) -> bool {
-    guard !is_h3_quic_blocked_by_ech(session, current_url.hostname(), now_sec) else { return false; }
-    guard h3_quic_open_udp_socket(st, chosen_ip, target_port) else { return false; }
-    var cids: u8[16] = [0; 16];
-    guard core::csprng_fill(cids[..]) else { return false; }
-    let odcid = cids[0..8];
-    let scid = cids[8..16];
-    st.conn = quic::new_client_connection(odcid, scid);
-    guard quic::install_initial_keys(st.conn, odcid) else { return false; }
+) -> i64 {
+    let host_str = current_url.hostname();
+    guard !is_h3_quic_blocked_by_ech(session, host_str, now_sec) else { return -1; }
+    let exp_addr, ok_exp = net::canonicalize_udp_peer_ip(chosen_ip);
+    guard ok_exp else { return -1; }
 
-    var tp = quic::QuicTransportParams {
-        max_idle_timeout:                    30000,
-        max_udp_payload_size:                1500,
-        initial_max_data:                    H3_QUIC_INITIAL_WINDOW,
-        initial_max_stream_data_bidi_local:  H3_QUIC_INITIAL_WINDOW,
-        initial_max_stream_data_bidi_remote: H3_QUIC_INITIAL_WINDOW,
-        initial_max_stream_data_uni:         16384,
-        initial_max_streams_bidi:            16,
-        initial_max_streams_uni:             16,
-        active_connection_id_limit:          4,
+    let host_is_hsts = session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
+    let eff_insecure = session.insecure_skip_verify && !host_is_hsts;
+    var tls_cfg = tls::ClientHandshakeConfig { .. };
+    defer core::secure_zeroize_32(tls_cfg.client_priv_seed);
+    let prep_err = prepare_pure_tls_client_config(
+        session, host_str, "", eff_insecure, hs_tmo_ms, now_sec, tls_cfg, "h3",
+    );
+    guard http::ok(prep_err) else { return -1; }
+
+    let ep_cfg = quic::QuicEndpointConfig {
+        accept_incoming:   false,
+        enable_retry:      true,
+        preferred_version: rfc::QUIC_VERSION_1,
+        max_conns:         8,
+        idle_timeout_ms:   30000,
+        alpn_wire:         "\x02h3",
         ..
     };
-    guard tp.initial_source_connection_id.try_set(scid) else { return false; }
-    var tp_wire: u8[..256] = [];
-    guard quic::encode_transport_params(tp, false, tp_wire) else { return false; }
-    return h3_quic_start_tls_handshake(st, session, current_url, tp_wire[..], tls_tmo_ms, now_sec, crypto_buf);
+    var qep, ok_q = quic::quic_endpoint_open(ep_cfg);
+    guard ok_q else { return -1; }
+
+    let flags: i32 = if chosen_ip.contains_byte(':') { 2 } else { 0 };
+    let fd = net::udp_open_dual("", 0, flags);
+    guard fd > 0 else {
+        quic::quic_endpoint_close(qep);
+        return -1;
+    }
+    let ep_poll = net::epoll_create();
+    guard ep_poll >= 0 && net::epoll_add(ep_poll, fd, net::EPOLL_READ, 1) else {
+        if ep_poll >= 0 { net::epoll_close(ep_poll); }
+        net::tcp_close(fd);
+        quic::quic_endpoint_close(qep);
+        return -1;
+    }
+
+    let now_ns = max(core::sim_now_ns(), 0) as u64;
+    let conn_id, ok_d = quic::quic_endpoint_dial(qep, chosen_ip, target_port, "\x02h3", tls_cfg, now_ns);
+    guard ok_d && conn_id > 0 else {
+        net::epoll_close(ep_poll);
+        net::tcp_close(fd);
+        quic::quic_endpoint_close(qep);
+        return -1;
+    }
+    let _ = quic::quic_endpoint_set_cc(qep, conn_id, quic::QuicCcAlgorithm.Bbr);
+
+    let s_tag = ensure_h3_session_tag(session);
+    let p_hash = h3_hash_session_tls_policy(session);
+    let slot_idx = h3_ep_alloc_slot();
+    guard slot_idx >= 0 && slot_idx < H3_QUIC_POOL_CAP else {
+        net::epoll_close(ep_poll);
+        net::tcp_close(fd);
+        quic::quic_endpoint_close(qep);
+        return -1;
+    }
+    let h3_settings = if session.profile_spec.h3.max_field_section_size > 0 {
+        session.profile_spec.h3
+    } else {
+        rfc::H3Settings { .. }
+    };
+    g_h3_ep_pool[slot_idx] = H3PooledEndpointSlot {
+        active:        true,
+        session_tag:   s_tag,
+        policy_hash:   p_hash,
+        peer_port:     target_port,
+        expected_addr: exp_addr,
+        fd:            fd,
+        ep_poll:       ep_poll,
+        qep:           qep,
+        conn_id:       conn_id,
+        h3_conn:       http3::new_client_connection(h3_settings),
+        last_used_ns:  core::sim_now_ns(),
+        ..
+    };
+    guard g_h3_ep_pool[slot_idx].origin_key.try_set(origin_buf) &&
+        g_h3_ep_pool[slot_idx].peer_ip.try_set(chosen_ip) else {
+        h3_ep_close_slot(slot_idx);
+        return -1;
+    }
+    h3_ep_flush_tx(g_h3_ep_pool[slot_idx], now_ns);
+    return slot_idx;
 }
 
-// Executes a live encrypted HTTP/3 over QUIC v1 + TLS 1.3 (RFC 9000/9001/9114) hop over UDP.
+// Drives an in-progress pooled QUIC endpoint handshake up to `deadline_ns`.
+// Returns `(established, failed)`.
+fn h3_ep_drive_handshake_until(slot_idx: i64, deadline_ns: i64) -> bool, bool {
+    guard slot_idx >= 0 && slot_idx < H3_QUIC_POOL_CAP && g_h3_ep_pool[slot_idx].active else {
+        return false, true;
+    }
+    let slot .= g_h3_ep_pool[slot_idx];
+    if slot.established {
+        return h3_ep_send_preambles(slot), !slot.preambles_sent;
+    }
+    while core::sim_now_ns() < deadline_ns {
+        guard h3_ep_step_io(slot, deadline_ns, 0, false) else {
+            return false, true;
+        }
+        if slot.established {
+            let ok_pre = h3_ep_send_preambles(slot);
+            return ok_pre, !ok_pre;
+        }
+    }
+    return false, false;
+}
+
+fn h3_ep_stream_write_all(
+    slot:        H3PooledEndpointSlot&,
+    stream_id:   u64,
+    payload:     const u8[:],
+    fin:         bool,
+    deadline_ns: i64,
+) -> bool {
+    var off: i64 = 0;
+    loop {
+        let is_last = fin;
+        let rem_slice = if off < payload.len { payload[off..] } else { "" };
+        let written, ok_w = quic::quic_endpoint_stream_write(
+            slot.qep, slot.conn_id, stream_id, rem_slice, is_last,
+        );
+        guard ok_w else { return false; }
+        off = core::add_sat_i64(off, max(written, 0));
+        if off >= payload.len {
+            h3_ep_flush_tx(slot, max(core::sim_now_ns(), 0) as u64);
+            return true;
+        }
+        guard core::sim_now_ns() < deadline_ns else { return false; }
+        guard h3_ep_step_io(slot, deadline_ns, stream_id, true) else { return false; }
+    }
+    return false;
+}
+
+fn h3_ep_send_body_and_trailers(
+    slot:         H3PooledEndpointSlot&,
+    sid:          u64,
+    eff_body:     const u8[:],
+    has_trailers: bool,
+    req_trailers: const http::HeaderMap&,
+    deadline_ns:  i64,
+) -> bool {
+    var off:       i64     = 0;
+    var data_wire: u8[>..] = [];
+    while off < eff_body.len {
+        let take = min(eff_body.len - off, 16384);
+        let send_fin = (off + take) >= eff_body.len && !has_trailers;
+        data_wire.clear();
+        guard http3::send_request_data(
+            slot.h3_conn, sid, eff_body[off..(off + take)], send_fin, data_wire,
+        ) && h3_ep_stream_write_all(slot, sid, data_wire[..], send_fin, deadline_ns) else {
+            return false;
+        }
+        off += take;
+    }
+    if has_trailers {
+        data_wire.clear();
+        guard http3::send_request_trailers(slot.h3_conn, sid, req_trailers, data_wire) &&
+            h3_ep_stream_write_all(slot, sid, data_wire[..], true, deadline_ns) else {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn h3_ep_send_request_stream(
+    slot:        H3PooledEndpointSlot&,
+    sid:         u64,
+    ctx:         const RequestExecutionContext&,
+    current_url: const core::Url&,
+    deadline_ns: i64,
+) -> bool {
+    var path_buf: u8[..2048] = [];
+    guard format_h2_request_target_path(current_url, path_buf) else { return false; }
+    var auth_buf: u8[..300] = [];
+    core::format_outgoing_host(current_url, auth_buf);
+
+    var hop_hdrs = http::HeaderMap { .. };
+    var unframed_body: u8[>..] = [];
+    var req_trailers = http::HeaderMap { .. };
+    if ctx.body_prechunked {
+        guard prepare_unframed_h2_h3_request(
+            ctx.headers, ctx.body[..], true, hop_hdrs, unframed_body, req_trailers,
+        ) else {
+            return false;
+        }
+    }
+    let eff_body = if ctx.body_prechunked { unframed_body[..] } else { ctx.body[..] };
+    let has_trailers = ctx.body_prechunked && req_trailers.entries.len > 0;
+    let end_after_headers = eff_body.len == 0 && !has_trailers;
+
+    var hdr_wire: u8[>..] = [];
+    let ok_hdrs = if ctx.body_prechunked {
+        http3::send_request_headers(
+            slot.h3_conn, sid, ctx.current_method[..], current_url.scheme(), auth_buf[..],
+            path_buf[..], hop_hdrs, end_after_headers, hdr_wire,
+        )
+    } else {
+        http3::send_request_headers(
+            slot.h3_conn, sid, ctx.current_method[..], current_url.scheme(), auth_buf[..],
+            path_buf[..], ctx.headers, end_after_headers, hdr_wire,
+        )
+    };
+    guard ok_hdrs && h3_ep_stream_write_all(slot, sid, hdr_wire[..], end_after_headers, deadline_ns) else {
+        return false;
+    }
+    return h3_ep_send_body_and_trailers(slot, sid, eff_body, has_trailers, req_trailers, deadline_ns);
+}
+
+fn h3_ep_is_stream_complete(
+    conn:         const http3::Connection&,
+    sid:          u64,
+    is_head:      bool,
+    max_body_cap: i64,
+) -> bool, bool {
+    let s_idx, found = http3::find_stream_idx(conn, sid);
+    guard found && s_idx >= 0 && s_idx < conn.streams.len else { return false, true; }
+    let ent .= conn.streams[s_idx];
+    if (ent.body_received_len as i64) > max_body_cap {
+        return false, false;
+    }
+    let done_body = ent.fin_received || is_head ||
+        (ent.headers_received && rfc::is_empty_body_status(ent.status_code));
+    return ent.headers_received && done_body, true;
+}
+
+fn h3_ep_exchange_on_slot(
+    session:     client::Session&,
+    slot_idx:    i64,
+    ctx:         RequestExecutionContext&,
+    current_url: const core::Url&,
+    deadline_ns: i64,
+    resp:        http::Response&,
+) -> bool {
+    guard slot_idx >= 0 && slot_idx < H3_QUIC_POOL_CAP && g_h3_ep_pool[slot_idx].active else {
+        return false;
+    }
+    let slot .= g_h3_ep_pool[slot_idx];
+    let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
+    let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
+    guard ok_qs && ok_hs && q_sid == h_sid else { return false; }
+
+    let send_t0 = core::sim_now_ns();
+    guard h3_ep_send_request_stream(slot, q_sid, ctx, current_url, deadline_ns) else { return false; }
+    let send_done = core::sim_now_ns();
+    ctx.timings.send_us = core::add_sat_i64(
+        ctx.timings.send_us, div_euclid(core::sub_sat_i64(send_done, send_t0), 1000),
+    );
+
+    let max_body = if session.max_response_body_bytes > 0 {
+        session.max_response_body_bytes
+    } else {
+        H3_QUIC_DEFAULT_MAX_BODY
+    };
+    let is_head = ctx.current_method[..] == "HEAD";
+    var out_body: u8[>..] = [];
+    loop {
+        let done, ok_lim = h3_ep_is_stream_complete(slot.h3_conn, q_sid, is_head, max_body);
+        guard ok_lim else { return false; }
+        if done { break; }
+        guard core::sim_now_ns() < deadline_ns else { return false; }
+        guard h3_ep_step_io(slot, deadline_ns, q_sid, true) else { return false; }
+    }
+
+    let sc, ok_sc = http3::get_status_code(slot.h3_conn, q_sid);
+    guard ok_sc else { return false; }
+    let _ = http3::drain_response_body(slot.h3_conn, q_sid, out_body);
+    guard out_body.len <= max_body else { return false; }
+
+    ctx.timings.wait_us = core::add_sat_i64(
+        ctx.timings.wait_us,
+        div_euclid(core::sub_sat_i64(core::sim_now_ns(), send_done), 1000),
+    );
+    let _ = session.last_remote_ip.try_set(slot.peer_ip[..]);
+    session.last_tls_used = true;
+    let _ = session.last_tls_alpn.try_set("h3");
+    slot.last_used_ns = core::sim_now_ns();
+    populate_h3_response_from_stream(slot.h3_conn, q_sid, sc, current_url, ctx.headers, resp);
+    resp.body.clear();
+    resp.body.append(out_body[..]);
+    return true;
+}
+
+// Begins an H3 QUIC endpoint dial or returns an already-pooled slot.
+// Status: `1` = established, `0` = still handshaking at `race_deadline_ns`, `-1` = failed.
+fn h3_begin_pooled_or_race(
+    session:          client::Session&,
+    current_url:      const core::Url&,
+    origin_buf:       const u8[:],
+    h3_ep:            const http::AltSvcEndpoint&,
+    now_sec:          i64,
+    hs_tmo_ms:        u32,
+    race_deadline_ns: i64,
+) -> i64, i32 {
+    guard !current_url.is_secure_scheme() || session.tls_backend != tls::TlsBackendKind.SystemOnly else {
+        return -1, -1;
+    }
+    let s_tag = ensure_h3_session_tag(session);
+    let p_hash = h3_hash_session_tls_policy(session);
+    let def_port = if h3_ep.port > 0 { h3_ep.port } else { current_url.effective_port() as u16 };
+    let pooled_idx = h3_ep_find_pooled_slot(s_tag, origin_buf, p_hash, def_port);
+    if pooled_idx >= 0 {
+        return pooled_idx, 1;
+    }
+
+    var chosen_ip: u8[..128] = [];
+    let target_port, ok_ip = resolve_h3_target_ip(session, current_url, h3_ep, now_sec, chosen_ip);
+    guard ok_ip else { return -1, -1; }
+
+    let pooled_resolved = h3_ep_find_pooled_slot(s_tag, origin_buf, p_hash, target_port);
+    if pooled_resolved >= 0 {
+        return pooled_resolved, 1;
+    }
+
+    let slot_idx = h3_ep_open_and_dial_slot(
+        session, current_url, origin_buf, chosen_ip[..], target_port, hs_tmo_ms, now_sec,
+    );
+    guard slot_idx >= 0 else { return -1, -1; }
+
+    let now_ns = core::sim_now_ns();
+    let hs_dl = core::add_sat_i64(now_ns, core::mul_sat_i64(hs_tmo_ms, 1000000));
+    let step_dl = if race_deadline_ns > 0 { min(hs_dl, race_deadline_ns) } else { hs_dl };
+    let est, failed = h3_ep_drive_handshake_until(slot_idx, step_dl);
+    if est {
+        return slot_idx, 1;
+    }
+    if failed || race_deadline_ns <= 0 || core::sim_now_ns() >= hs_dl {
+        h3_ep_close_slot(slot_idx);
+        return -1, -1;
+    }
+    return slot_idx, 0;
+}
+
+// Executes a live encrypted HTTP/3 over QUIC v1 + TLS 1.3 (RFC 9000/9001/9114) hop over pooled QuicEndpoint.
 fn execute_encrypted_h3_quic_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
@@ -1017,56 +1321,41 @@ fn execute_encrypted_h3_quic_hop(
     target_port: u16,
     now_sec:     i64,
     resp:        http::Response&,
+    origin_buf:  const u8[:] = "",
 ) -> bool {
-    let h3_settings = rfc::H3Settings { .. };
-    var st = H3QuicHopState {
-        h3_conn: http3::new_client_connection(h3_settings),
-        max_body_cap: if session.max_response_body_bytes > 0 {
-            session.max_response_body_bytes
-        } else {
-            H3_QUIC_DEFAULT_MAX_BODY
-        },
-        ..
-    };
-    defer {
-        http3::close_connection(st.h3_conn);
-        h3_quic_send_close(st, (clock_ns() / 1000) as u64);
-        quic::zeroize_connection_secrets(st.conn);
-        tls::quic_tls_client_close(st.tls_cli);
-        if st.ep >= 0 { net::epoll_close(st.ep); }
-        if st.fd > 0 { net::tcp_close(st.fd); }
-    };
-
+    var eff_origin: u8[..280] = [];
+    if origin_buf.len > 0 {
+        guard eff_origin.try_set(origin_buf) else { return false; }
+    } else {
+        guard format_url_origin(current_url, eff_origin) else { return false; }
+    }
     let eff_tmo = calc_effective_timeout_ms(session.timeout_ms, ctx.timeout_ms);
     let hs_tmo = calc_phase_timeout_ms(session.tls_handshake_timeout_ms, session.timeout_ms, ctx.timeout_ms);
-    let now_ns = clock_ns();
-    let deadline_ns = core::add_sat_i64(now_ns, core::mul_sat_i64(eff_tmo, 1000000));
-    let hs_deadline_ns = min(deadline_ns, core::add_sat_i64(now_ns, core::mul_sat_i64(hs_tmo, 1000000)));
+    let s_tag = ensure_h3_session_tag(session);
+    let p_hash = h3_hash_session_tls_policy(session);
 
-    var resp_buf:   u8[>..] = [];
-    var out_body:   u8[>..] = [];
-    var crypto_buf: u8[>..] = [];
-
-    guard h3_quic_init_transport(st, session, current_url, chosen_ip, target_port, hs_tmo, now_sec, crypto_buf) else {
-        return false;
+    var slot_idx = h3_ep_find_pooled_slot(s_tag, eff_origin[..], p_hash, target_port);
+    if slot_idx < 0 {
+        slot_idx = h3_ep_open_and_dial_slot(
+            session, current_url, eff_origin[..], chosen_ip, target_port, hs_tmo, now_sec,
+        );
+        guard slot_idx >= 0 else { return false; }
+        let hs_dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(hs_tmo, 1000000));
+        let est, _ = h3_ep_drive_handshake_until(slot_idx, hs_dl);
+        if !est {
+            h3_ep_close_slot(slot_idx);
+            return false;
+        }
     }
-    guard h3_quic_run_handshake(st, resp_buf, out_body, crypto_buf, hs_deadline_ns) else { return false; }
-    guard h3_quic_send_request_and_recv(st, ctx, current_url, resp_buf, out_body, crypto_buf, deadline_ns) else {
-        return false;
+    let req_dl = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(eff_tmo, 1000000));
+    let ok_ex = h3_ep_exchange_on_slot(session, slot_idx, ctx, current_url, req_dl, resp);
+    if !ok_ex {
+        h3_ep_close_slot(slot_idx);
     }
-
-    let sc, ok_sc = http3::get_status_code(st.h3_conn, st.req_sid);
-    guard ok_sc else { return false; }
-    let _ = http3::drain_response_body(st.h3_conn, st.req_sid, out_body);
-    guard out_body.len <= st.max_body_cap else { return false; }
-
-    populate_h3_response_from_stream(st.h3_conn, st.req_sid, sc, current_url, ctx.headers, resp);
-    resp.body.clear();
-    resp.body.append(out_body[..]);
-    return true;
+    return ok_ex;
 }
 
-// Dispatches a live HTTP/3 UDP hop: encrypted QUIC v1 + TLS 1.3 for `https://`,
+// Dispatches a live HTTP/3 UDP hop: encrypted pooled QuicEndpoint for `https://`,
 // or cleartext HTTP/3 datagram framing for `http://` dev/test endpoints.
 fn execute_live_h3_hop(
     session:     client::Session&,
@@ -1088,7 +1377,9 @@ fn execute_live_h3_hop(
     guard ok_ip else { return false; }
 
     if current_url.is_secure_scheme() {
-        return execute_encrypted_h3_quic_hop(session, ctx, current_url, chosen_ip[..], target_port, now_sec, resp);
+        return execute_encrypted_h3_quic_hop(
+            session, ctx, current_url, chosen_ip[..], target_port, now_sec, resp, origin_buf,
+        );
     }
     return execute_cleartext_h3_datagram_hop(session, ctx, current_url, chosen_ip[..], target_port, resp);
 }

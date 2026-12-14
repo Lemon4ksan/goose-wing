@@ -8,6 +8,7 @@ import std;
 import core;
 import rfc.ws;
 import net.tcp;
+import net.transport;
 import .websocket;
 
 namespace core = wing_core;
@@ -461,28 +462,50 @@ fn on_ws_message<Stage, B>(
     }
 }
 
-// Drains trailing socket bytes after sending a Close frame so the peer receives
+inline fn transport_from_fd(conn_fd: i64) -> net::Transport {
+    if conn_fd > 0 {
+        return net::Transport.Tcp { fd: conn_fd };
+    }
+    return net::Transport.Disconnected;
+}
+
+// Drains trailing transport bytes after sending a Close frame so the peer receives
 // the Close frame instead of an immediate TCP RST (RFC 6455 §7.1.1).
-fn ws_drain_and_close(conn_fd: i64) {
-    let _ = net::tcp_shutdown(conn_fd, net::SHUT_WR);
-    var drain_buf: u8[..4096] = [];
+fn ws_drain_and_close_transport(tr: net::Transport&) {
+    match tr {
+        Tcp t => {
+            if t.fd > 0 && !net::is_virtual_pipe_fd(t.fd) && !net::is_tunnel_fd(t.fd) {
+                let _ = net::tcp_shutdown(t.fd, net::SHUT_WR);
+            }
+        },
+        Unix u => {
+            if u.fd > 0 {
+                let _ = net::tcp_shutdown(u.fd, net::SHUT_WR);
+            }
+        },
+        _ => {},
+    };
+    var drain_buf: u8[4096] = [0; 4096];
     for _ in 10 {
-        drain_buf.clear();
-        let dn = net::tcp_recv(conn_fd, drain_buf, 4096, 20);
+        let dn = tr.recv_slice(drain_buf[..], 20);
         if dn <= 0 {
             break;
         }
     }
-    net::tcp_close(conn_fd);
+    tr.close();
 }
 
 inline fn is_ws_data_message(view: const realtime::WsMessageView&) -> bool {
     return view.is_valid && (view.opcode == rfc::WS_OPCODE_TEXT || view.opcode == rfc::WS_OPCODE_BINARY);
 }
 
-inline fn flush_ws_wire(conn_fd: i64, wire: const u8[:]) {
-    if wire.len > 0 {
-        let _ = net::tcp_send(conn_fd, wire);
+fn flush_ws_transport(tr: net::Transport, wire: const u8[:]) {
+    guard net::is_connected(tr) && wire.len > 0 else { return; }
+    var off: i64 = 0;
+    while off < wire.len {
+        let n = tr.send(wire[off..]);
+        guard n > 0 && n <= wire.len - off else { break; }
+        off += n;
     }
 }
 

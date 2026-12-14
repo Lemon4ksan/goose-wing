@@ -14,6 +14,7 @@ import core;
 import rfc.ws;
 import wire.pipeline;
 import net.tcp;
+import net.transport;
 import .internal;
 import .ws_pmd_internal;
 import .ws_deflate;
@@ -592,6 +593,95 @@ fn build_handshake_request<B>(
     out.append("\r\n\r\n");
 }
 
+fn try_deflate_ws_stateless(
+    ws:       const WebSocketSession&,
+    payload:  const u8[:],
+    out_comp: u8[>..]&,
+) -> bool {
+    out_comp.clear();
+    let tx_bits = if ws.is_client { ws.client_max_window_bits } else { ws.server_max_window_bits };
+    let tx_win = realtime_internal::pmd_window_bits_to_bytes(tx_bits);
+    guard core::deflate_sync_flush_with_dict(payload, out_comp, 6, "", tx_win) else {
+        return false;
+    }
+    let eff_len = realtime_internal::strip_pmd_sync_flush_tail(out_comp[..]);
+    guard eff_len > 0 && eff_len <= out_comp.len && eff_len < payload.len else {
+        return false;
+    }
+    out_comp.resize(eff_len);
+    return true;
+}
+
+fn send_ws_frame_with_status<B>(
+    ws:       WebSocketSession&,
+    opcode:   u8,
+    payload:  const u8[:],
+    out:      B&,
+    compress: bool,
+) -> WsSendStatus {
+    guard !ws.is_closed && !ws.close_sent && !ws.close_received else { return WsSendStatus.Closed; }
+    guard !ws.tx_fragmented else { return WsSendStatus.Dropped; }
+    let mask, ok_mask = realtime_internal::ws_next_mask_key(ws);
+    guard ok_mask else { return WsSendStatus.Dropped; }
+
+    if compress && ws.permessage_deflate && payload.len > 0 {
+        var comp_buf: u8[>..] = [];
+        if try_deflate_ws_stateless(ws, payload, comp_buf) {
+            let c_len = realtime_internal::calc_ws_frame_len(comp_buf.len as u64, ws.is_client);
+            let c_status = notify_buffered(ws, c_len, out);
+            if c_status == WsSendStatus.Dropped || c_status == WsSendStatus.Closed {
+                return c_status;
+            }
+            encode_ws_frame_compressed(out, opcode, comp_buf[..], ws.is_client, mask, true);
+            return c_status;
+        }
+    }
+
+    let frame_len = realtime_internal::calc_ws_frame_len(payload.len as u64, ws.is_client);
+    let status = notify_buffered(ws, frame_len, out);
+    if status == WsSendStatus.Dropped || status == WsSendStatus.Closed {
+        return status;
+    }
+    encode_ws_frame(out, opcode, payload, ws.is_client, mask, true);
+    return status;
+}
+
+fn send_ws_compressed_with_status<B>(
+    ws:          WebSocketSession&,
+    opcode:      u8,
+    payload:     const u8[:],
+    shared_comp: SharedWsCompressor&,
+    out:         B&,
+    compress:    bool,
+) -> WsSendStatus {
+    guard !ws.is_closed && !ws.close_sent && !ws.close_received else { return WsSendStatus.Closed; }
+    guard !ws.tx_fragmented else { return WsSendStatus.Dropped; }
+    let mask, ok_mask = realtime_internal::ws_next_mask_key(ws);
+    guard ok_mask else { return WsSendStatus.Dropped; }
+
+    if compress && ws.permessage_deflate && payload.len > 0 {
+        let reset_win = ws_should_reset_compressor(ws);
+        let comp_wire, ok_comp = ws_deflate_message_slice(shared_comp, payload, reset_win);
+        if ok_comp && comp_wire.len < payload.len {
+            let frame_len = realtime_internal::calc_ws_frame_len(comp_wire.len as u64, ws.is_client);
+            let status = notify_buffered(ws, frame_len, out);
+            if status == WsSendStatus.Dropped || status == WsSendStatus.Closed {
+                return status;
+            }
+            encode_ws_frame_compressed(out, opcode, comp_wire, ws.is_client, mask, true);
+            return status;
+        }
+    }
+
+    let frame_len = realtime_internal::calc_ws_frame_len(payload.len as u64, ws.is_client);
+    let status = notify_buffered(ws, frame_len, out);
+    if status == WsSendStatus.Dropped || status == WsSendStatus.Closed {
+        return status;
+    }
+    encode_ws_frame(out, opcode, payload, ws.is_client, mask, true);
+    return status;
+}
+
 // High-level method: sends UTF-8 text message.
 fn send_text<B>(ws: WebSocketSession&, text: const u8[:], out: B&) {
     // RFC 6455 §5.5.1 & uWS #1932: Once closed or close sent/received, drop outgoing message writes
@@ -608,17 +698,7 @@ fn send_text_with_status<B>(
     out:      B&,
     compress: bool = false,
 ) -> WsSendStatus {
-    guard !ws.is_closed && !ws.close_sent && !ws.close_received else { return WsSendStatus.Closed; }
-    guard !ws.tx_fragmented else { return WsSendStatus.Dropped; }
-    let mask, ok_mask = realtime_internal::ws_next_mask_key(ws);
-    guard ok_mask else { return WsSendStatus.Dropped; }
-    let frame_len = realtime_internal::calc_ws_frame_len(text.len as u64, ws.is_client);
-    let status = notify_buffered(ws, frame_len, out);
-    if status == WsSendStatus.Dropped || status == WsSendStatus.Closed {
-        return status;
-    }
-    encode_ws_frame(out, rfc::WS_OPCODE_TEXT, text, ws.is_client, mask, true);
-    return status;
+    return send_ws_frame_with_status(ws, rfc::WS_OPCODE_TEXT, text, out, compress);
 }
 
 // Sends UTF-8 text message with shared compressor and backpressure tracking.
@@ -629,32 +709,7 @@ fn send_text_compressed_with_status<B>(
     out:         B&,
     compress:    bool = true,
 ) -> WsSendStatus {
-    guard !ws.is_closed && !ws.close_sent && !ws.close_received else { return WsSendStatus.Closed; }
-    guard !ws.tx_fragmented else { return WsSendStatus.Dropped; }
-    let mask, ok_mask = realtime_internal::ws_next_mask_key(ws);
-    guard ok_mask else { return WsSendStatus.Dropped; }
-
-    if compress && ws.permessage_deflate && text.len > 0 {
-        let reset_win = ws_should_reset_compressor(ws);
-        let comp_wire, ok_comp = ws_deflate_message_slice(shared_comp, text, reset_win);
-        if ok_comp && comp_wire.len < text.len {
-            let frame_len = realtime_internal::calc_ws_frame_len(comp_wire.len as u64, ws.is_client);
-            let status = notify_buffered(ws, frame_len, out);
-            if status == WsSendStatus.Dropped || status == WsSendStatus.Closed {
-                return status;
-            }
-            encode_ws_frame_compressed(out, rfc::WS_OPCODE_TEXT, comp_wire, ws.is_client, mask, true);
-            return status;
-        }
-    }
-
-    let frame_len = realtime_internal::calc_ws_frame_len(text.len as u64, ws.is_client);
-    let status = notify_buffered(ws, frame_len, out);
-    if status == WsSendStatus.Dropped || status == WsSendStatus.Closed {
-        return status;
-    }
-    encode_ws_frame(out, rfc::WS_OPCODE_TEXT, text, ws.is_client, mask, true);
-    return status;
+    return send_ws_compressed_with_status(ws, rfc::WS_OPCODE_TEXT, text, shared_comp, out, compress);
 }
 
 // High-level method: sends binary message.
@@ -673,17 +728,7 @@ fn send_binary_with_status<B>(
     out:      B&,
     compress: bool = false,
 ) -> WsSendStatus {
-    guard !ws.is_closed && !ws.close_sent && !ws.close_received else { return WsSendStatus.Closed; }
-    guard !ws.tx_fragmented else { return WsSendStatus.Dropped; }
-    let mask, ok_mask = realtime_internal::ws_next_mask_key(ws);
-    guard ok_mask else { return WsSendStatus.Dropped; }
-    let frame_len = realtime_internal::calc_ws_frame_len(data.len as u64, ws.is_client);
-    let status = notify_buffered(ws, frame_len, out);
-    if status == WsSendStatus.Dropped || status == WsSendStatus.Closed {
-        return status;
-    }
-    encode_ws_frame(out, rfc::WS_OPCODE_BINARY, data, ws.is_client, mask, true);
-    return status;
+    return send_ws_frame_with_status(ws, rfc::WS_OPCODE_BINARY, data, out, compress);
 }
 
 // Sends binary message with shared compressor and backpressure tracking.
@@ -694,32 +739,7 @@ fn send_binary_compressed_with_status<B>(
     out:         B&,
     compress:    bool = true,
 ) -> WsSendStatus {
-    guard !ws.is_closed && !ws.close_sent && !ws.close_received else { return WsSendStatus.Closed; }
-    guard !ws.tx_fragmented else { return WsSendStatus.Dropped; }
-    let mask, ok_mask = realtime_internal::ws_next_mask_key(ws);
-    guard ok_mask else { return WsSendStatus.Dropped; }
-
-    if compress && ws.permessage_deflate && data.len > 0 {
-        let reset_win = ws_should_reset_compressor(ws);
-        let comp_wire, ok_comp = ws_deflate_message_slice(shared_comp, data, reset_win);
-        if ok_comp && comp_wire.len < data.len {
-            let frame_len = realtime_internal::calc_ws_frame_len(comp_wire.len as u64, ws.is_client);
-            let status = notify_buffered(ws, frame_len, out);
-            if status == WsSendStatus.Dropped || status == WsSendStatus.Closed {
-                return status;
-            }
-            encode_ws_frame_compressed(out, rfc::WS_OPCODE_BINARY, comp_wire, ws.is_client, mask, true);
-            return status;
-        }
-    }
-
-    let frame_len = realtime_internal::calc_ws_frame_len(data.len as u64, ws.is_client);
-    let status = notify_buffered(ws, frame_len, out);
-    if status == WsSendStatus.Dropped || status == WsSendStatus.Closed {
-        return status;
-    }
-    encode_ws_frame(out, rfc::WS_OPCODE_BINARY, data, ws.is_client, mask, true);
-    return status;
+    return send_ws_compressed_with_status(ws, rfc::WS_OPCODE_BINARY, data, shared_comp, out, compress);
 }
 
 // High-level method: sends Ping heartbeat.
@@ -898,7 +918,7 @@ struct WsSessionTimerState {
 }
 
 inline fn close_ws_session_timeout<OutBuf>(
-    conn_fd:     i64,
+    tr:          net::Transport&,
     ws:          WebSocketSession&,
     reason:      const u8[:],
     close_reply: OutBuf&,
@@ -906,14 +926,12 @@ inline fn close_ws_session_timeout<OutBuf>(
     close_reply.clear();
     close(ws, rfc::WS_STATUS_NORMAL, reason, close_reply);
     ws.is_closed = true;
-    if close_reply.len > 0 {
-        let _ = net::tcp_send(conn_fd, close_reply[..]);
-    }
-    realtime_internal::ws_drain_and_close(conn_fd);
+    realtime_internal::flush_ws_transport(tr, close_reply[..]);
+    realtime_internal::ws_drain_and_close_transport(tr);
 }
 
 fn step_ws_session_timers<OutBuf>(
-    conn_fd:     i64,
+    tr:          net::Transport&,
     ws:          WebSocketSession&,
     timers:      WsSessionTimerState&,
     close_reply: OutBuf&,
@@ -923,20 +941,20 @@ fn step_ws_session_timers<OutBuf>(
     let life_elapsed = core::add_sat_u64(prior_life_ns, core::sub_sat_u64(now_ns, timers.start_ns));
     let max_life_ns = core::mul_sat_u64(ws.max_lifetime_s as u64, 1000000000);
     if max_life_ns > 0 && life_elapsed >= max_life_ns {
-        close_ws_session_timeout(conn_fd, ws, "Max lifetime reached", close_reply);
+        close_ws_session_timeout(tr, ws, "Max lifetime reached", close_reply);
         return false;
     }
     let now_ms = now_ns / 1000000;
     if ws.close_sent_ms > 0 && is_close_handshake_expired(ws, now_ms) {
         ws.is_closed = true;
-        realtime_internal::ws_drain_and_close(conn_fd);
+        realtime_internal::ws_drain_and_close_transport(tr);
         return false;
     }
     let idle_ns = core::mul_sat_u64(ws.idle_timeout_s as u64, 1000000000);
     guard idle_ns > 0 else { return true; }
     let idle_elapsed = core::sub_sat_u64(now_ns, timers.last_activity_ns);
     if idle_elapsed >= idle_ns {
-        close_ws_session_timeout(conn_fd, ws, "Idle timeout", close_reply);
+        close_ws_session_timeout(tr, ws, "Idle timeout", close_reply);
         return false;
     }
     let ping_interval_ns = max(idle_ns / 2, 100000000);
@@ -944,16 +962,14 @@ fn step_ws_session_timers<OutBuf>(
         idle_elapsed >= ping_interval_ns && core::sub_sat_u64(now_ns, timers.last_ping_ns) >= ping_interval_ns {
         close_reply.clear();
         send_ping(ws, "", close_reply);
-        if close_reply.len > 0 {
-            let _ = net::tcp_send(conn_fd, close_reply[..]);
-        }
+        realtime_internal::flush_ws_transport(tr, close_reply[..]);
         timers.last_ping_ns = now_ns;
     }
     return true;
 }
 
 fn append_ws_session_rx_chunk<InBuf, OutBuf>(
-    conn_fd:     i64,
+    tr:          net::Transport&,
     ws:          WebSocketSession&,
     in_buf:      InBuf&,
     chunk:       const u8[:],
@@ -967,18 +983,74 @@ fn append_ws_session_rx_chunk<InBuf, OutBuf>(
         close_reply.clear();
         close(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "frame exceeds wire buffer capacity", close_reply);
         ws.is_closed = true;
-        if close_reply.len > 0 {
-            let _ = net::tcp_send(conn_fd, close_reply[..]);
-        }
-        realtime_internal::ws_drain_and_close(conn_fd);
+        realtime_internal::flush_ws_transport(tr, close_reply[..]);
+        realtime_internal::ws_drain_and_close_transport(tr);
         return false;
     }
     guard recvd > 0 && recvd <= chunk.len else {
-        net::tcp_close(conn_fd);
+        tr.close();
         return false;
     }
     in_buf.append(chunk[..recvd]);
     return true;
+}
+
+// Drives an upgraded RFC 6455 WebSocket session over `net::Transport` (TCP or TLS).
+fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
+    tr:       net::Transport,
+    ws:       WebSocketSession&,
+    stage:    Stage&,
+    in_buf:   InBuf&,
+    frag_buf: FragBuf&,
+    out_wire: OutBuf&,
+) {
+    var eff_tr = tr;
+    var chunk_buf:   u8[16384] = [0; 16384];
+    var close_reply: u8[..256] = [];
+    var pmd = realtime_internal::WsPmdSessionState { .. };
+    let t0 = core::monotonic_now().as_nanos();
+    var timers = WsSessionTimerState { start_ns: t0, last_activity_ns: t0, last_ping_ns: t0 };
+    loop {
+        let consumed = realtime_internal::drain_ws_session_frames_pmd(
+            eff_tr, ws, stage, in_buf[..], frag_buf, pmd, out_wire,
+        );
+        if ws.is_closed {
+            return;
+        }
+        in_buf.compact_wire_buffer(consumed);
+        if consumed > 0 {
+            let act_ns = core::monotonic_now().as_nanos();
+            timers.last_activity_ns = act_ns;
+            timers.last_ping_ns = act_ns;
+        }
+        guard step_ws_session_timers(eff_tr, ws, timers, close_reply) else { return; }
+        let recvd = eff_tr.recv_slice(chunk_buf[..], 100);
+        if recvd == -2 {
+            continue;
+        }
+        if recvd <= 0 || recvd > chunk_buf.len {
+            eff_tr.close();
+            return;
+        }
+        let rx_ns = core::monotonic_now().as_nanos();
+        timers.last_activity_ns = rx_ns;
+        timers.last_ping_ns = rx_ns;
+        guard append_ws_session_rx_chunk(eff_tr, ws, in_buf, chunk_buf[..], recvd as i64, close_reply) else {
+            return;
+        }
+    }
+}
+
+// Drives an upgraded RFC 6455 WebSocket session over `net::Transport` with default echo stage.
+fn serve_ws_session_buf<InBuf, FragBuf, OutBuf>(
+    tr:       net::Transport,
+    ws:       WebSocketSession&,
+    in_buf:   InBuf&,
+    frag_buf: FragBuf&,
+    out_wire: OutBuf&,
+) {
+    var stage = wire::NoOpStage {};
+    serve_ws_session_buf(tr, ws, stage, in_buf, frag_buf, out_wire);
 }
 
 // Drives an upgraded RFC 6455 WebSocket session using caller-supplied wire and fragment buffers.
@@ -990,41 +1062,8 @@ fn serve_ws_session_buf<Stage, InBuf, FragBuf, OutBuf>(
     frag_buf: FragBuf&,
     out_wire: OutBuf&,
 ) {
-    var chunk_buf:   u8[..65536] = [];
-    var close_reply: u8[..256]   = [];
-    var pmd = realtime_internal::WsPmdSessionState { .. };
-    let t0 = core::monotonic_now().as_nanos();
-    var timers = WsSessionTimerState { start_ns: t0, last_activity_ns: t0, last_ping_ns: t0 };
-    loop {
-        let consumed = realtime_internal::drain_ws_session_frames_pmd(
-            conn_fd, ws, stage, in_buf[..], frag_buf, pmd, out_wire,
-        );
-        if ws.is_closed {
-            return;
-        }
-        in_buf.compact_wire_buffer(consumed);
-        if consumed > 0 {
-            let act_ns = core::monotonic_now().as_nanos();
-            timers.last_activity_ns = act_ns;
-            timers.last_ping_ns = act_ns;
-        }
-        guard step_ws_session_timers(conn_fd, ws, timers, close_reply) else { return; }
-        chunk_buf.clear();
-        let recvd = net::tcp_recv(conn_fd, chunk_buf, 16384, 100);
-        if recvd == -2 {
-            continue;
-        }
-        if recvd <= 0 {
-            net::tcp_close(conn_fd);
-            return;
-        }
-        let rx_ns = core::monotonic_now().as_nanos();
-        timers.last_activity_ns = rx_ns;
-        timers.last_ping_ns = rx_ns;
-        guard append_ws_session_rx_chunk(conn_fd, ws, in_buf, chunk_buf[..], recvd as i64, close_reply) else {
-            return;
-        }
-    }
+    let tr = realtime_internal::transport_from_fd(conn_fd);
+    serve_ws_session_buf(tr, ws, stage, in_buf, frag_buf, out_wire);
 }
 
 // Drives an upgraded RFC 6455 WebSocket session with default echo behavior on wire::NoOpStage.
@@ -1036,5 +1075,6 @@ fn serve_ws_session_buf<InBuf, FragBuf, OutBuf>(
     out_wire: OutBuf&,
 ) {
     var stage = wire::NoOpStage {};
-    serve_ws_session_buf(conn_fd, ws, stage, in_buf, frag_buf, out_wire);
+    let tr = realtime_internal::transport_from_fd(conn_fd);
+    serve_ws_session_buf(tr, ws, stage, in_buf, frag_buf, out_wire);
 }
