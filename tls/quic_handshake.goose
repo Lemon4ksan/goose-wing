@@ -184,7 +184,7 @@ fn next_quic_generation(counter: i64&) -> u64 {
 
 fn release_quic_srv_signing_creds(slot: QuicTlsServerSlot&) {
     if slot.rsa_key_slot >= 0 {
-        release_rsa_key_slot_locked(slot.rsa_key_slot, slot.rsa_key_gen);
+        release_rsa_key_slot(slot.rsa_key_slot, slot.rsa_key_gen);
         slot.rsa_key_slot = -1;
         slot.rsa_key_gen = 0;
     }
@@ -223,7 +223,7 @@ fn zeroize_cli_slot(slot: QuicTlsClientSlot&) {
     core::secure_zeroize_slice(slot.psk_secret[..]);
     core::secure_zeroize_slice(slot.client_cfg.client_priv_seed[..]);
     if slot.client_cfg.client_rsa_key_slot >= 0 {
-        release_rsa_key_slot_locked(slot.client_cfg.client_rsa_key_slot, slot.client_cfg.client_rsa_key_gen);
+        release_rsa_key_slot(slot.client_cfg.client_rsa_key_slot, slot.client_cfg.client_rsa_key_gen);
     }
     core::secure_zeroize_slice(slot.rx_initial_buf[..]);
     core::secure_zeroize_slice(slot.rx_hs_buf[..]);
@@ -1241,9 +1241,9 @@ fn quic_tls_server_open(
         }
     }
 
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer release_server_credentials_locked(srv_cfg);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer release_server_credentials(srv_cfg);
 
     let idx = alloc_quic_tls_srv_slot_idx();
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return QuicTlsServer { .. }; }
@@ -1272,8 +1272,8 @@ fn quic_tls_server_open(
 
 // Closes a `QuicTlsServer`, releasing RSA key slots and wiping all key material.
 fn quic_tls_server_close(srv: QuicTlsServer&) {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     srv = QuicTlsServer { .. };
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return; }
@@ -1311,8 +1311,8 @@ fn quic_tls_server_provide_crypto(
     level: QuicTlsLevel,
     data:  const u8[:],
 ) -> QuicTlsStatus {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return QuicTlsStatus.AlertError; }
     let slot .= g_quic_tls_srv_slots[idx];
@@ -1331,8 +1331,8 @@ fn quic_tls_server_provide_crypto(
 
 // Returns the SNI hostname extracted from ClientHello1 when paused or active.
 fn quic_tls_server_client_sni(srv: const QuicTlsServer&) -> u8[..255] {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return []; }
     return g_quic_tls_srv_slots[idx].client_sni;
@@ -1341,8 +1341,8 @@ fn quic_tls_server_client_sni(srv: const QuicTlsServer&) -> u8[..255] {
 // Returns the raw peer transport parameters received in TLS extension 0x0039.
 // Returns the verified peer Raw Public Key SubjectPublicKeyInfo (DER) captured on client auth.
 fn quic_tls_server_peer_spki(srv: const QuicTlsServer&) -> const u8[:] {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return ""; }
     let slot .= g_quic_tls_srv_slots[idx];
@@ -1351,8 +1351,8 @@ fn quic_tls_server_peer_spki(srv: const QuicTlsServer&) -> const u8[:] {
 
 // Returns the client-advertised peer QUIC transport parameter bytes (`0x0039`).
 fn quic_tls_server_peer_tp(srv: const QuicTlsServer&) -> const u8[:] {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return ""; }
     let slot .= g_quic_tls_srv_slots[idx];
@@ -1361,8 +1361,8 @@ fn quic_tls_server_peer_tp(srv: const QuicTlsServer&) -> const u8[:] {
 
 // Returns the server-selected ALPN protocol name, if negotiated.
 fn quic_tls_server_negotiated_alpn(srv: const QuicTlsServer&) -> u8[..255] {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return []; }
     return g_quic_tls_srv_slots[idx].negotiated_alpn;
@@ -1370,8 +1370,8 @@ fn quic_tls_server_negotiated_alpn(srv: const QuicTlsServer&) -> u8[..255] {
 
 // Returns the key exchange group negotiated by the QUIC TLS 1.3 server, or 0 if unset.
 fn quic_tls_server_selected_group(srv: const QuicTlsServer&) -> u16 {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return 0; }
     return g_quic_tls_srv_slots[idx].selected_group;
@@ -1401,9 +1401,9 @@ fn quic_tls_server_set_credentials_pem(
     let ok_pem = cert_pem.len > 0 && key_pem.len > 0 &&
         load_server_credentials_pem(cert_pem, key_pem, srv_cfg);
 
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer release_server_credentials_locked(srv_cfg);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer release_server_credentials(srv_cfg);
 
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return QuicTlsStatus.AlertError; }
@@ -1426,8 +1426,8 @@ fn quic_tls_server_set_credentials_rpk(
     priv_seed:   const u8[32]&,
     client_auth: QuicClientAuthMode = QuicClientAuthMode.None,
 ) -> bool {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return false; }
     let slot .= g_quic_tls_srv_slots[idx];
@@ -1499,9 +1499,9 @@ fn quic_tls_server_set_credentials_rpk_pem(
     }
     core::secure_zeroize_slice(key_der[..]);
 
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer release_server_credentials_locked(tmp_cfg);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer release_server_credentials(tmp_cfg);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return false; }
     let slot .= g_quic_tls_srv_slots[idx];
@@ -1531,8 +1531,8 @@ fn quic_tls_server_set_session_ticket_config(
     enable_tickets:      bool,
     max_early_data_size: u32 = 0,
 ) -> bool {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return false; }
     let slot .= g_quic_tls_srv_slots[idx];
@@ -1556,8 +1556,8 @@ fn quic_tls_server_drain_crypto(
     level: QuicTlsLevel,
     out:   u8[>..]&,
 ) -> i64 {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return 0; }
     let slot .= g_quic_tls_srv_slots[idx];
@@ -1570,8 +1570,8 @@ fn quic_tls_server_drain_crypto(
 // Pops the next derived encryption-level traffic secrets from the server queue.
 fn quic_tls_server_take_secrets(srv: QuicTlsServer&, out_sec: QuicTlsSecrets&) -> bool {
     out_sec = QuicTlsSecrets { .. };
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return false; }
     return pop_quic_secret(g_quic_tls_srv_slots[idx].sec_queue, out_sec);
@@ -1579,8 +1579,8 @@ fn quic_tls_server_take_secrets(srv: QuicTlsServer&, out_sec: QuicTlsSecrets&) -
 
 // Returns the fatal TLS alert code mapped by RFC 9001 Section 4.8 for CRYPTO failures.
 fn quic_tls_server_last_alert(srv: const QuicTlsServer&) -> Alert {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return Alert.CloseNotify; }
     return g_quic_tls_srv_slots[idx].last_alert;
@@ -2486,8 +2486,8 @@ fn quic_tls_client_open_with_config(
         return QuicTlsClient { .. };
     }
 
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx, gen = alloc_quic_cli_slot(preferred_group, key_share_mode);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return QuicTlsClient { .. }; }
     let slot .= g_quic_tls_cli_slots[idx];
@@ -2521,8 +2521,8 @@ fn quic_tls_client_open(
         return QuicTlsClient { .. };
     }
 
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx, gen = alloc_quic_cli_slot(preferred_group, key_share_mode);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return QuicTlsClient { .. }; }
     let slot .= g_quic_tls_cli_slots[idx];
@@ -2551,8 +2551,8 @@ fn quic_tls_client_open(
 
 // Closes a `QuicTlsClient` handle and wipes all ephemeral, traffic, and transcript secrets.
 fn quic_tls_client_close(cli: QuicTlsClient&) {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
     cli = QuicTlsClient { .. };
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return; }
@@ -2561,8 +2561,8 @@ fn quic_tls_client_close(cli: QuicTlsClient&) {
 
 // Emits the initial QUIC ClientHello on `QuicTlsLevel.Initial`.
 fn quic_tls_client_start(cli: QuicTlsClient&) -> QuicTlsStatus {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return QuicTlsStatus.AlertError; }
     let slot .= g_quic_tls_cli_slots[idx];
@@ -2717,8 +2717,8 @@ fn quic_tls_client_provide_crypto(
     level: QuicTlsLevel,
     data:  const u8[:],
 ) -> QuicTlsStatus {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return QuicTlsStatus.AlertError; }
     let slot .= g_quic_tls_cli_slots[idx];
@@ -2750,8 +2750,8 @@ fn quic_tls_client_drain_crypto(
     level: QuicTlsLevel,
     out:   u8[>..]&,
 ) -> i64 {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return 0; }
     let slot .= g_quic_tls_cli_slots[idx];
@@ -2763,8 +2763,8 @@ fn quic_tls_client_drain_crypto(
 // Pops the next derived encryption-level traffic secrets from the client queue.
 fn quic_tls_client_take_secrets(cli: QuicTlsClient&, out_sec: QuicTlsSecrets&) -> bool {
     out_sec = QuicTlsSecrets { .. };
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return false; }
     return pop_quic_secret(g_quic_tls_cli_slots[idx].sec_queue, out_sec);
@@ -2773,8 +2773,8 @@ fn quic_tls_client_take_secrets(cli: QuicTlsClient&, out_sec: QuicTlsSecrets&) -
 // Returns the server transport parameters received in EncryptedExtensions extension 0x0039.
 // Returns the verified server Raw Public Key SubjectPublicKeyInfo (DER) captured on RPK handshake.
 fn quic_tls_client_peer_spki(cli: const QuicTlsClient&) -> const u8[:] {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return ""; }
     let slot .= g_quic_tls_cli_slots[idx];
@@ -2783,8 +2783,8 @@ fn quic_tls_client_peer_spki(cli: const QuicTlsClient&) -> const u8[:] {
 
 // Returns the server-advertised peer QUIC transport parameters (`0x0039`).
 fn quic_tls_client_peer_tp(cli: const QuicTlsClient&) -> const u8[:] {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return ""; }
     let slot .= g_quic_tls_cli_slots[idx];
@@ -2793,8 +2793,8 @@ fn quic_tls_client_peer_tp(cli: const QuicTlsClient&) -> const u8[:] {
 
 // Returns the server-negotiated ALPN protocol string from EncryptedExtensions.
 fn quic_tls_client_negotiated_alpn(cli: const QuicTlsClient&) -> u8[..255] {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return []; }
     return g_quic_tls_cli_slots[idx].negotiated_alpn;
@@ -2802,8 +2802,8 @@ fn quic_tls_client_negotiated_alpn(cli: const QuicTlsClient&) -> u8[..255] {
 
 // Returns the fatal TLS alert code recorded on client handshake failure.
 fn quic_tls_client_last_alert(cli: const QuicTlsClient&) -> Alert {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return Alert.CloseNotify; }
     return g_quic_tls_cli_slots[idx].last_alert;
@@ -2811,8 +2811,8 @@ fn quic_tls_client_last_alert(cli: const QuicTlsClient&) -> Alert {
 
 // Reports whether the QUIC client resumed a session via TLS 1.3 PSK.
 fn quic_tls_client_session_reused(cli: const QuicTlsClient&) -> bool {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return false; }
     return g_quic_tls_cli_slots[idx].psk_resumed;
@@ -2820,8 +2820,8 @@ fn quic_tls_client_session_reused(cli: const QuicTlsClient&) -> bool {
 
 // Reports whether 0-RTT early data was accepted by the QUIC server.
 fn quic_tls_client_early_data_accepted(cli: const QuicTlsClient&) -> bool {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
     guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return false; }
     return g_quic_tls_cli_slots[idx].early_data_accepted;

@@ -1592,9 +1592,9 @@ fn open_pure_endpoint_locked(
     pem_cfg:   tls::ServerHandshakeConfig&,
     ca_store:  const tls::TrustAnchorStore&,
 ) -> tls::TlsEndpoint, tls::TlsBackendStatus {
-    native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
-    defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
-    defer tls::release_server_credentials_locked(pem_cfg);
+    native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls::release_server_credentials(pem_cfg);
     let idx, gen = alloc_pure_tls_slot();
     let idx_i = idx as i64;
     guard idx_i >= 0 && idx_i < g_pure_tls_slots.len else {

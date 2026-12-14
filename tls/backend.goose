@@ -58,8 +58,8 @@ fn tls_endpoint_open(cfg: const TlsBackendConfig&) -> TlsEndpoint, TlsBackendSta
 fn tls_endpoint_close(ep: TlsEndpoint&) {
     guard !ep.closed else { return; }
     if ep.active_kind == TlsBackendKind.PureGoose {
-        tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-        defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+        tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+        defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
         let idx = ep.pure_slot as i64;
         if idx >= 0 && idx < tls_internal::g_pure_tls_slots.len {
             let slot .= tls_internal::g_pure_tls_slots[idx];
@@ -112,8 +112,8 @@ fn tls_endpoint_step_handshake(ep: TlsEndpoint&) -> TlsBackendStatus {
         }
         return st;
     }
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
     guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return TlsBackendStatus.Closed; }
     let slot .= tls_internal::g_pure_tls_slots[idx];
@@ -164,8 +164,8 @@ fn tls_endpoint_client_sni(ep: const TlsEndpoint&) -> u8[..255] {
         }
         return out;
     }
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
     guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return out; }
     let slot .= tls_internal::g_pure_tls_slots[idx];
@@ -209,8 +209,8 @@ fn tls_endpoint_selected_alpn(ep: const TlsEndpoint&) -> u8[..255] {
         }
         return out;
     }
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
     guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return out; }
     let slot .= tls_internal::g_pure_tls_slots[idx];
@@ -226,8 +226,8 @@ fn tls_endpoint_selected_group(ep: const TlsEndpoint&) -> u16 {
         let gid = tls_internal::native_tls_backend_selected_group(ep.native_id);
         return if gid > 0 { gid as u16 } else { 0 };
     }
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
     guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return 0; }
     let slot .= tls_internal::g_pure_tls_slots[idx];
@@ -283,8 +283,8 @@ fn tls_endpoint_is_established(ep: const TlsEndpoint&) -> bool {
     if ep.active_kind != TlsBackendKind.PureGoose {
         return tls_internal::native_tls_backend_is_established(ep.native_id) != 0;
     }
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
     guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return false; }
     let slot .= tls_internal::g_pure_tls_slots[idx];

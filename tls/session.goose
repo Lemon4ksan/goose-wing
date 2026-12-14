@@ -205,13 +205,11 @@ fn cipher_slot_unseal_records_handle<B>(
     return tls_internal::tls_unseal_records_direct(slot, cipher_in, out_plain, tls_internal::SlotLockMode.Locked);
 }
 
-fn cipher_slot_seal_app_data<B>(
+fn cipher_slot_seal_app_data_locked<B>(
     slot_idx:   u16,
     plain_in:   const u8[:],
     out_cipher: B&,
 ) -> bool {
-    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
-    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
     let idx = slot_idx as i64;
     guard idx >= 0 && idx < g_tls_cipher_slots.len else { return false; }
     let slot .= g_tls_cipher_slots[idx];
@@ -219,6 +217,16 @@ fn cipher_slot_seal_app_data<B>(
     if plain_in.len == 0 { return true; }
 
     return tls_internal::tls_seal_app_data_direct(slot, plain_in, out_cipher);
+}
+
+fn cipher_slot_seal_app_data<B>(
+    slot_idx:   u16,
+    plain_in:   const u8[:],
+    out_cipher: B&,
+) -> bool {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    return cipher_slot_seal_app_data_locked(slot_idx, plain_in, out_cipher);
 }
 
 // Seals `plain_in` into `out_cipher` only if `handle` matches the active slot generation tag.
