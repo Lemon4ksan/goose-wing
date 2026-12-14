@@ -6,7 +6,7 @@
 """dudect statistical constant-time timing runner for goose-wing.
 
 Builds `dudect_target.goose` (via `goose --standalone --header`) and links it
-natively with `dudect_harness.c` (plus `shim/crypto_fusion.c` scalar fallback)
+natively with `dudect_harness.c` (plus `shim/simd.c` cryptographic routines)
 to run Welch's t-test (`|t| < 4.5`) across 10 cryptographic primitives.
 """
 

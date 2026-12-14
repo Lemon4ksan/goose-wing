@@ -9,9 +9,10 @@ In `--docker` mode, executes `ctgrind_harness` under Valgrind memcheck
 (`valgrind --error-exitcode=42 --track-origins=yes`) with secret inputs marked
 UNDEFINED via `<valgrind/memcheck.h>`.
 In `--local` mode, builds and executes `ctgrind_harness` natively, runs a static
-audit across `core/crypto/*.goose`, `tls/post_quantum.goose`, and
-`shim/crypto_fusion.c`, and inspects `objdump` disassembly to verify zero AES
-SBOX tables and zero `idiv`/`div` instructions in ML-KEM-768.
+audit across `core/crypto/*.goose`, `tls/pq_mlkem_internal.goose`,
+`tls/pq_ntt_internal.goose`, and `shim/simd.c`, and inspects `objdump`
+disassembly to verify zero AES SBOX tables and zero `idiv`/`div` instructions in
+ML-KEM-768.
 """
 
 from __future__ import annotations
@@ -142,12 +143,17 @@ def _strip_comments(text: str) -> str:
 def run_static_audit() -> tuple[bool, list[str]]:
     findings: list[str] = []
     sbox_re = re.compile(r"\b(?:AES_)?(?:INV_)?(?:SBOX|TBOX|TE[0-4]|TD[0-4])\b", re.IGNORECASE)
-    aes_targets = [ROOT_DIR / "core" / "crypto" / "aes.goose"]
+    aes_targets = [ROOT_DIR / "core" / "crypto" / "aes.goose", ROOT_DIR / "shim" / "simd.c"]
     for p in aes_targets:
+        if not p.exists():
+            findings.append(f"Missing AES/SIMD audit target: {p.relative_to(ROOT_DIR)}")
+            continue
         code = _strip_comments(p.read_text(encoding="utf-8"))
         if sbox_re.search(code):
             findings.append(f"SBOX/TBOX identifier found in {p.relative_to(ROOT_DIR)}")
-        if re.search(r"u8\[256\]|uint8_t\s+\w+\[256\]|uint32_t\s+\w+\[256\]", code):
+        if p.name != "simd.c" and re.search(
+            r"u8\[256\]|uint8_t\s+\w+\[256\]|uint32_t\s+\w+\[256\]", code
+        ):
             findings.append(f"256-entry lookup table found in {p.relative_to(ROOT_DIR)}")
 
     pq_paths = [

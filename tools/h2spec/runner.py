@@ -64,7 +64,6 @@ def ensure_server_binary(force_rebuild: bool = False, edge_session: bool = False
     env = os.environ.copy()
     opt_flag = "-O2"
     if sys.platform == "win32":
-        opt_flag = "-O0"
         if "GOOSE_CC" not in env:
             stack_cc = ROOT_DIR / "tools" / "gcc_stack.bat"
             if stack_cc.is_file():
@@ -102,14 +101,15 @@ def find_h2spec() -> Path:
 class GooseH2Server:
     """Coordinates lifecycle of the native Goose HTTP/2 server."""
 
-    def __init__(self, binary_path: Path):
+    def __init__(self, binary_path: Path, server_args: list[str] | None = None):
         self.binary_path = binary_path
+        self.server_args = server_args or []
         self.proc: subprocess.Popen | None = None
         self.port: int = 0
 
     def start(self, timeout: float = 5.0) -> int:
         self.proc = subprocess.Popen(
-            [str(self.binary_path)],
+            [str(self.binary_path), *self.server_args],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -388,12 +388,14 @@ def run_h2spec(
     force_rebuild: bool = False,
     check_backpressure: bool = True,
     edge_session: bool = False,
+    reactor: bool = False,
 ) -> int:
     """Executes h2spec against the server and prints formatted results."""
     server_exe = ensure_server_binary(force_rebuild=force_rebuild, edge_session=edge_session)
     h2spec_bin = find_h2spec()
+    server_args = ["--reactor"] if reactor and not edge_session else []
 
-    server = GooseH2Server(server_exe)
+    server = GooseH2Server(server_exe, server_args=server_args)
     print(f"[*] Starting native Goose HTTP/2 server ({server_exe.name})...")
     port = server.start()
     print(f"[+] Server listening on 127.0.0.1:{port}")
@@ -436,7 +438,7 @@ def run_h2spec(
         print("[+] Server stopped cleanly.")
 
     if check_backpressure:
-        bp_server = GooseH2Server(server_exe)
+        bp_server = GooseH2Server(server_exe, server_args=server_args)
         bp_port = bp_server.start()
         try:
             bp_passed, bp_failed = run_window_update_backpressure_checks(bp_port)
@@ -476,6 +478,11 @@ def main():
         action="store_true",
         help="Run h2spec against http2::H2EdgeSession server (tools/h2spec/edge_server.goose)",
     )
+    parser.add_argument(
+        "--reactor",
+        action="store_true",
+        help="Run h2spec against server::serve_reactor (tools/h2spec/server.goose --reactor)",
+    )
 
     args = parser.parse_args()
     rc = run_h2spec(
@@ -486,6 +493,7 @@ def main():
         force_rebuild=args.rebuild,
         check_backpressure=not args.no_backpressure,
         edge_session=args.edge_session,
+        reactor=args.reactor,
     )
     sys.exit(rc)
 

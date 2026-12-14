@@ -15,16 +15,26 @@ from pathlib import Path
 
 PACKAGES = [
     "auth",
+    "cli",
+    "client",
     "cookie",
+    "core",
     "dns",
+    "fingerprint",
+    "grpc",
+    "h1",
     "http",
     "http2",
     "http3",
     "net",
     "proxy",
     "quic",
+    "realtime",
+    "rfc",
+    "security",
     "server",
     "tls",
+    "wire",
 ]
 
 
@@ -48,11 +58,11 @@ def audit_package_readme(pkg_name: str, root_dir: Path) -> list[str]:
         for match in fn_pattern.finditer(text):
             goose_fns.add(match.group(1))
 
-    # Also collect wing/core symbols if referenced
-    wing_file = root_dir / "wing.goose"
-    if wing_file.exists():
-        for match in fn_pattern.finditer(wing_file.read_text(encoding="utf-8", errors="ignore")):
-            goose_fns.add(match.group(1))
+    # Also collect root entrypoint symbols (wing.goose, core.goose, rfc.goose, wing_*.goose)
+    for root_file in [root_dir / "wing.goose", root_dir / "core.goose", root_dir / "rfc.goose", *sorted(root_dir.glob("wing_*.goose"))]:
+        if root_file.exists():
+            for match in fn_pattern.finditer(root_file.read_text(encoding="utf-8", errors="ignore")):
+                goose_fns.add(match.group(1))
 
     mismatches = []
     # Verify that functions declared in README exist in the package or wing
@@ -84,9 +94,10 @@ def main() -> int:
     if total_errors > 0:
         print(f"\nTotal signature mismatches found: {total_errors}")
         print(
-            "Note: Update package README.md files during remediation waves to match updated API signatures."
+            "FAIL: Update stale package README.md files or package exports to match.",
+            file=sys.stderr,
         )
-        return 0  # Advisory check until remediation waves finalize signatures
+        return 1
     else:
         print("\nAll package README signatures match codebase!")
         return 0

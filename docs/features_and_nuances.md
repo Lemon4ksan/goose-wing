@@ -82,6 +82,10 @@ and `net/poller.goose`.
 4. Standard POSIX / WinSock driver:
    - Fallback driver on non-blocking BSD sockets, with no external dependencies
      and the same feature set as the other drivers.
+5. DPDK and SmartNIC probes (`net/driver/dpdk.goose`,
+   `net/driver/smartnic.goose`):
+   - `wing_dpdk_probe` and Windows `wing_smartnic_probe` fail closed with
+     `-ENOSYS` unless explicit hardware and environment opt-in is configured.
 
 ### 2.2 Poller and EventLoop
 
@@ -340,7 +344,9 @@ Implemented in `quic/`, `http3/`, and `realtime/webtransport.goose`.
     `H3_ERR_GENERAL_PROTOCOL`.
 - Unidirectional stream coordination (RFC 9114 §6.2):
   - Control Stream (type `0x00`) with mandatory initial `SETTINGS` frame.
-  - QPACK Encoder (`0x02`) and Decoder (`0x03`) unidirectional streams.
+  - QPACK Encoder (`0x02`) and Decoder (`0x03`) unidirectional streams,
+    including RFC 9204 Section Acknowledgement (`0x80 | stream_id`) emission
+    from `H3EdgeSession` after dynamic table decoding.
   - Duplicate control, encoder, or decoder streams are rejected with
     `H3_STREAM_CREATION_ERROR` (0x0103).
   - If the peer closes a critical stream, the connection is closed with
@@ -449,7 +455,9 @@ written in Goose, in `core/crypto/` and `tls/`.
   Traffic secrets.
 - X.509 ASN.1 DER parser: Zero-heap certificate parser validating validity
   dates, Subject Alternative Names (SAN: DNS & IP), and RSA/ECDSA/Ed25519 public
-  keys.
+  keys against a `TrustAnchorStore` supporting 256 trust roots.
+- JWKS `x5c` certificate signature validation: `auth::parse_jwks_json` verifies
+  cryptographic signatures on `x5c` chains rather than accepting forged bytes.
 - Encrypted Client Hello (ECH / RFC 9180 HPKE): Encrypts the inner ClientHello
   with HPKE DHKEM(X25519, HKDF-SHA256), so on-path observers cannot read SNI or
   ALPN.
@@ -590,7 +598,9 @@ Implemented in `cookie/`, following Chromium's `net::CookieMonster`.
 ### 11.1 Cookie limits and prefixes
 
 - Capacity caps: 4096-byte payload (`name + value`), 1024-byte per-attribute
-  limit, CTL character rejection.
+  limit, CTL character rejection, and full Mozilla Public Suffix List (PSL)
+  DAFSA boundaries (`co.uk`, `github.io`, empty eTLD+1 for bare public
+  suffixes).
 - Prefixes:
   - `__Host-`: Must have `Secure`, must not have a `Domain` attribute, and must
     have `Path=/`.
@@ -637,6 +647,13 @@ Isolated within `namespace server_internal;`:
   promise/future heap allocations.
 - `ConnectionTimer`: Slowloris sweeper tracking connection activity and dropping
   stalled clients.
+- Connection pool and resilience primitives (`net/pool.goose`,
+  `wire/service.goose`):
+  - Pooled connection liveness checks probe socket readiness via
+    `tcp_recv_peek` (`MSG_PEEK`) to distinguish open idle sockets from closed
+    peers without consuming payload bytes.
+  - `CircuitBreakerService` defaults to live `core::monotonic_now()` timestamps
+    for failure threshold windows and open-state cooldown expiration.
 
 ### 12.3 Vectorized zero-copy server transmission (`server/server.goose`)
 
@@ -652,6 +669,8 @@ Isolated within `namespace server_internal;`:
 | :--- | :--- | :--- |
 | `HeaderMap` Dynamic Entries | 64 slots | Rejects subsequent headers fail-closed (`false`). |
 | `HeaderMap` Inline Static Slots | 64 slots | $O(1)$ lookup for canonical well-known headers (`Host`, `User-Agent`, etc.). |
+| `g_hpack_slots` Pool | Dynamic non-aliasing slots | Allocates isolated HPACK encoder/decoder slots past index 64 without slot aliasing. |
+| `TrustAnchorStore` Roots | 256 roots | Rejects the 257th root insertion fail-closed without silent truncation. |
 | `HeaderItem.name` | 128 bytes | Truncated or rejected during lexical parsing. |
 | `HeaderItem.value` | 2048 bytes | Values $> 2\text{ KB}$ rejected with 431 Request Header Fields Too Large. |
 | `UrlView` & URL Buffers | 2048 bytes | URLs $> 2048$ bytes return `UrlParseError.UrlTooLong`. |

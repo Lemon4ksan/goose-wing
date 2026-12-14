@@ -3,7 +3,8 @@
 
 // BoringSSL BoGo protocol test shim for goose-wing (`PureGoose` and `SystemOpenSsl`).
 // Connects over TCP, writes the 8-byte little-endian `shim-id` header, completes TLS 1.3
-// (or opt-in TLS 1.2 on OpenSSL), and runs the BoGo XOR-0xFF application echo loop.
+// (including server mTLS, resumption, ECH, OCSP, SCT, early data, or opt-in TLS 1.2 on
+// OpenSSL), preserves distinct TLS alerts, and runs the BoGo XOR-0xFF application echo loop.
 import std;
 import crypto from "SorinS/goose-crypto@v0.9.8";
 import os;
@@ -27,25 +28,47 @@ fn bogo_err(msg: const u8[:]) {
 }
 
 struct BogoConfig {
-    port:           u16                 = 0,
-    shim_id:        u64                 = 0,
-    is_server:      bool                = false,
-    verify_peer:    bool                = false,
-    fallback_scsv:  bool                = false,
-    ipv6:           bool                = false,
-    key_update:     bool                = false,
-    writes_first:   bool                = false,
-    min_version:    u16                 = 0,
-    max_version:    u16                 = 0,
-    expect_version: u16                 = 0,
-    backend:        tls::TlsBackendKind = tls::TlsBackendKind.PureGoose,
-    host_name:      u8[..256]           = [],
-    cert_file:      u8[..256]           = [],
-    key_file:       u8[..256]           = [],
-    trust_cert:     u8[..256]           = [],
-    alpn_wire:      u8[..64]            = [],
-    alpn_csv:       u8[..64]            = [],
-    expect_alpn:    u8[..64]            = [],
+    port:                     u16                 = 0,
+    shim_id:                  u64                 = 0,
+    is_server:                bool                = false,
+    verify_peer:              bool                = false,
+    require_any_client_cert:  bool                = false,
+    fallback_scsv:            bool                = false,
+    ipv6:                     bool                = false,
+    key_update:               bool                = false,
+    writes_first:             bool                = false,
+    expect_no_session:        bool                = false,
+    expect_session_miss:      bool                = false,
+    enable_early_data:        bool                = false,
+    expect_accept_early_data: bool                = false,
+    expect_reject_early_data: bool                = false,
+    ech_grease:               bool                = false,
+    ech_is_retry_config:      bool                = false,
+    expect_ech_accept:        bool                = false,
+    expect_ech_retry_configs: bool                = false,
+    enable_ocsp_stapling:     bool                = false,
+    expect_ocsp_response:     bool                = false,
+    enable_sct:               bool                = false,
+    expect_sct:               bool                = false,
+    has_ech_server_key:       bool                = false,
+    resume_count:             u32                 = 0,
+    min_version:              u16                 = 0,
+    max_version:              u16                 = 0,
+    expect_version:           u16                 = 0,
+    backend:                  tls::TlsBackendKind = tls::TlsBackendKind.PureGoose,
+    host_name:                u8[..256]           = [],
+    cert_file:                u8[..256]           = [],
+    key_file:                 u8[..256]           = [],
+    trust_cert:               u8[..256]           = [],
+    alpn_wire:                u8[..64]            = [],
+    alpn_csv:                 u8[..64]            = [],
+    expect_alpn:              u8[..64]            = [],
+    ticket_key:               u8[..80]            = [],
+    ech_config_list:          u8[..512]           = [],
+    ech_server_config:        u8[..2048]          = [],
+    ech_server_key:           u8[32]              = [0; 32],
+    ocsp_response:            u8[..2048]          = [],
+    stapled_sct_list:         u8[..1024]          = [],
 }
 
 // Parses a decimal or 0x-prefixed hexadecimal TLS protocol version into u16.
@@ -154,34 +177,96 @@ fn parse_alpn_protos_arg(
     return true;
 }
 
+// Decodes a base64-encoded BoGo CLI blob argument into `out`, clearing `out` on failure.
+//
+// Example:
+//   val = "AQI="
+//   returns: true, out = [0x01, 0x02]
+fn decode_bogo_b64_bytes<B>(val: const u8[:], out: B&) -> bool {
+    out.clear();
+    guard val.len > 0 && core::base64_decode(val, out) else {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
 // Parses a single boolean BoGo shim flag into `cfg`.
+// Parses core TLS mode and peer-auth boolean BoGo flags into `cfg`.
+//
+// Example:
+//   flag = "-is-server"
+//   returns: true, cfg.is_server = true
+fn parse_bogo_core_bool_flag(flag: const u8[:], cfg: BogoConfig&) -> bool {
+    var matched = true;
+    if flag == "-is-server" {
+        cfg.is_server = true;
+    } else if flag == "-verify-peer" {
+        cfg.verify_peer = true;
+    } else if flag == "-require-any-client-certificate" {
+        cfg.require_any_client_cert = true;
+    } else if flag == "-fallback-scsv" {
+        cfg.fallback_scsv = true;
+    } else if flag == "-ipv6" {
+        cfg.ipv6 = true;
+    } else if flag == "-key-update" {
+        cfg.key_update = true;
+    } else if flag == "-shim-writes-first" {
+        cfg.writes_first = true;
+    } else if flag == "-no-ssl3" || flag == "-no-tls1" || flag == "-no-tls11" || flag == "-no-tls12" {
+        matched = true;
+    } else {
+        matched = false;
+    }
+    return matched;
+}
+
+// Parses session, ECH, OCSP, and SCT boolean BoGo flags into `cfg`.
+//
+// Example:
+//   flag = "-enable-ech-grease"
+//   returns: true, cfg.ech_grease = true
+fn parse_bogo_ext_bool_flag(flag: const u8[:], cfg: BogoConfig&) -> bool {
+    var matched = true;
+    if flag == "-expect-no-session" {
+        cfg.expect_no_session = true;
+    } else if flag == "-expect-session-miss" {
+        cfg.expect_session_miss = true;
+    } else if flag == "-enable-early-data" {
+        cfg.enable_early_data = true;
+    } else if flag == "-expect-accept-early-data" {
+        cfg.expect_accept_early_data = true;
+    } else if flag == "-expect-reject-early-data" {
+        cfg.expect_reject_early_data = true;
+    } else if flag == "-enable-ech-grease" {
+        cfg.ech_grease = true;
+    } else if flag == "-ech-is-retry-config" {
+        cfg.ech_is_retry_config = true;
+    } else if flag == "-expect-ech-accept" {
+        cfg.expect_ech_accept = true;
+    } else if flag == "-expect-ech-retry-configs" {
+        cfg.expect_ech_retry_configs = true;
+    } else if flag == "-enable-ocsp-stapling" {
+        cfg.enable_ocsp_stapling = true;
+    } else if flag == "-expect-ocsp-response" {
+        cfg.expect_ocsp_response = true;
+    } else if flag == "-enable-signed-cert-timestamps" {
+        cfg.enable_sct = true;
+    } else if flag == "-expect-signed-cert-timestamps" {
+        cfg.expect_sct = true;
+    } else {
+        matched = false;
+    }
+    return matched;
+}
+
+// Parses a boolean BoGo shim flag into `cfg`.
 //
 // Example:
 //   flag = "-is-server"
 //   returns: true, cfg.is_server = true
 fn parse_bogo_bool_flag(flag: const u8[:], cfg: BogoConfig&) -> bool {
-    let names: (const u8[:])[11] = [
-        "-is-server", "-verify-peer", "-fallback-scsv", "-ipv6",
-        "-key-update", "-shim-writes-first", "-no-ssl3", "-no-tls1",
-        "-no-tls11", "-no-tls12", "-expect-no-session",
-    ];
-    var flags: bool[6] = [
-        cfg.is_server, cfg.verify_peer, cfg.fallback_scsv,
-        cfg.ipv6, cfg.key_update, cfg.writes_first,
-    ];
-    for i in 11 {
-        if flag == names[i] {
-            if i < 6 { flags[i] = true; }
-            cfg.is_server = flags[0];
-            cfg.verify_peer = flags[1];
-            cfg.fallback_scsv = flags[2];
-            cfg.ipv6 = flags[3];
-            cfg.key_update = flags[4];
-            cfg.writes_first = flags[5];
-            return true;
-        }
-    }
-    return false;
+    return parse_bogo_core_bool_flag(flag, cfg) || parse_bogo_ext_bool_flag(flag, cfg);
 }
 
 // Parses a string/path BoGo shim flag and its argument into `cfg`.
@@ -212,6 +297,54 @@ fn parse_bogo_path_flag(flag: const u8[:], val: const u8[:], cfg: BogoConfig&) -
     return if ok { 0 } else { -1 };
 }
 
+fn set_bogo_ech_server_key(val: const u8[:], cfg: BogoConfig&) -> bool {
+    var tmp: u8[..64] = [];
+    defer core::secure_zeroize_slice(tmp[..]);
+    guard decode_bogo_b64_bytes(val, tmp) && tmp.len == 32 else { return false; }
+    for i in 32 { cfg.ech_server_key[i] = tmp[i]; }
+    cfg.has_ech_server_key = true;
+    return true;
+}
+
+// Parses a base64-encoded BoGo blob flag (`-ticket-key`, `-ech-*`, `-ocsp-response`, `-signed-cert-timestamps`).
+// Returns 0 on match, 1 if unrecognized, or -1 on invalid value.
+//
+// Example:
+//   flag = "-ech-config-list", val = "<base64>"
+//   returns: 0
+fn parse_bogo_blob_flag(flag: const u8[:], val: const u8[:], cfg: BogoConfig&) -> i32 {
+    var matched = true;
+    var ok = false;
+    if flag == "-ticket-key" {
+        ok = decode_bogo_b64_bytes(val, cfg.ticket_key);
+    } else if flag == "-ech-config-list" {
+        ok = decode_bogo_b64_bytes(val, cfg.ech_config_list);
+    } else if flag == "-ech-server-config" {
+        ok = decode_bogo_b64_bytes(val, cfg.ech_server_config);
+    } else if flag == "-ech-server-key" {
+        ok = set_bogo_ech_server_key(val, cfg);
+    } else if flag == "-ocsp-response" {
+        ok = decode_bogo_b64_bytes(val, cfg.ocsp_response);
+    } else if flag == "-signed-cert-timestamps" {
+        ok = decode_bogo_b64_bytes(val, cfg.stapled_sct_list);
+    } else {
+        matched = false;
+    }
+    guard matched else { return 1; }
+    return if ok { 0 } else { -1 };
+}
+
+// Parses a decimal integer from `val` constrained to `[min_v, max_v]`.
+//
+// Example:
+//   val = "4433", min_v = 1, max_v = 65535
+//   returns: 4433, true
+fn parse_bogo_u64_bound(val: const u8[:], min_v: u64, max_v: u64) -> u64, bool {
+    let n, ok = val.parse_u64_dec();
+    guard ok && n >= min_v && n <= max_v else { return 0, false; }
+    return n, true;
+}
+
 // Parses a numeric or enum BoGo shim flag and its argument into `cfg`.
 // Returns 0 on match, 1 if unrecognized, or -1 on invalid value.
 //
@@ -219,43 +352,54 @@ fn parse_bogo_path_flag(flag: const u8[:], val: const u8[:], cfg: BogoConfig&) -
 //   flag = "-port", val = "4433"
 //   returns: 0, cfg.port = 4433
 fn parse_bogo_num_flag(flag: const u8[:], val: const u8[:], cfg: BogoConfig&) -> i32 {
+    var matched = true;
+    var ok = false;
     if flag == "-port" {
-        let p, ok = val.parse_u64_dec();
-        guard ok && p > 0 && p <= 65535 else { return -1; }
+        let p, p_ok = parse_bogo_u64_bound(val, 1, 65535);
         cfg.port = p as u16;
-        return 0;
-    }
-    if flag == "-shim-id" {
-        let id, ok = val.parse_u64_dec();
-        guard ok else { return -1; }
+        ok = p_ok;
+    } else if flag == "-shim-id" {
+        let id, id_ok = val.parse_u64_dec();
         cfg.shim_id = id;
-        return 0;
-    }
-    if flag == "-min-version" {
-        let v, ok = parse_tls_version_arg(val);
-        guard ok else { return -1; }
+        ok = id_ok;
+    } else if flag == "-resume-count" {
+        let rc, rc_ok = parse_bogo_u64_bound(val, 0, 16);
+        cfg.resume_count = rc as u32;
+        ok = rc_ok;
+    } else if flag == "-min-version" {
+        let v, v_ok = parse_tls_version_arg(val);
         cfg.min_version = v;
-        return 0;
-    }
-    if flag == "-max-version" {
-        let v, ok = parse_tls_version_arg(val);
-        guard ok else { return -1; }
+        ok = v_ok;
+    } else if flag == "-max-version" {
+        let v, v_ok = parse_tls_version_arg(val);
         cfg.max_version = v;
-        return 0;
-    }
-    if flag == "-expect-version" {
-        let v, ok = parse_tls_version_arg(val);
-        guard ok else { return -1; }
+        ok = v_ok;
+    } else if flag == "-expect-version" {
+        let v, v_ok = parse_tls_version_arg(val);
         cfg.expect_version = v;
-        return 0;
-    }
-    if flag == "-backend" {
-        let bk, ok = parse_backend_arg(val);
-        guard ok else { return -1; }
+        ok = v_ok;
+    } else if flag == "-backend" {
+        let bk, bk_ok = parse_backend_arg(val);
         cfg.backend = bk;
-        return 0;
+        ok = bk_ok;
+    } else {
+        matched = false;
     }
-    return 1;
+    guard matched else { return 1; }
+    return if ok { 0 } else { -1 };
+}
+
+// Dispatches a flag-with-value pair across numeric, path, and blob parsers.
+//
+// Example:
+//   flag = "-port", val = "4433"
+//   returns: 0
+fn parse_bogo_val_flag(flag: const u8[:], val: const u8[:], cfg: BogoConfig&) -> i32 {
+    let num_rc = parse_bogo_num_flag(flag, val, cfg);
+    if num_rc != 1 { return num_rc; }
+    let path_rc = parse_bogo_path_flag(flag, val, cfg);
+    if path_rc != 1 { return path_rc; }
+    return parse_bogo_blob_flag(flag, val, cfg);
 }
 
 // Parses full CLI argument list into `cfg`, returning exit status (0, 1, or 89).
@@ -273,19 +417,11 @@ fn parse_bogo_cli_args(a: u8[:][>..]&, cfg: BogoConfig&) -> i32 {
         }
         let next_i = core::add_sat_i64(i, 1);
         guard next_i < a.len else { return BOGO_EXIT_UNIMPLEMENTED; }
-        let val = a[next_i];
-        let num_rc = parse_bogo_num_flag(flag, val, cfg);
-        if num_rc == 0 {
-            i = core::add_sat_i64(i, 2);
-            continue;
+        let val_rc = parse_bogo_val_flag(flag, a[next_i], cfg);
+        guard val_rc == 0 else {
+            return if val_rc == 1 { BOGO_EXIT_UNIMPLEMENTED } else { BOGO_EXIT_FAIL };
         }
-        guard num_rc == 1 else { return BOGO_EXIT_FAIL; }
-        let path_rc = parse_bogo_path_flag(flag, val, cfg);
-        if path_rc == 0 {
-            i = core::add_sat_i64(i, 2);
-            continue;
-        }
-        return if path_rc == 1 { BOGO_EXIT_UNIMPLEMENTED } else { BOGO_EXIT_FAIL };
+        i = core::add_sat_i64(i, 2);
     }
     return BOGO_EXIT_OK;
 }
@@ -305,8 +441,8 @@ fn check_bogo_policy_support(cfg: const BogoConfig&) -> i32 {
             print("BOGO_UNIMPLEMENTED: PureGoose requires TLS 1.3\n");
             return BOGO_EXIT_UNIMPLEMENTED;
         }
-        if cfg.is_server && cfg.verify_peer {
-            print("BOGO_UNIMPLEMENTED: PureGoose server mTLS unsupported\n");
+        if cfg.is_server && cfg.ocsp_response.len > 0 {
+            print("BOGO_UNIMPLEMENTED: PureGoose server OCSP stapling unsupported\n");
             return BOGO_EXIT_UNIMPLEMENTED;
         }
         return BOGO_EXIT_OK;
@@ -332,167 +468,55 @@ fn xor_bogo_payload(buf: u8[:]) {
     }
 }
 
-fn load_pure_client_mtls_creds(
-    cert_path: const u8[:],
-    key_path:  const u8[:],
-    cli_cfg:   tls::ClientHandshakeConfig&,
-) -> bool {
-    guard cert_path.len > 0 && key_path.len > 0 else { return false; }
-    var cert_pem: u8[>..] = [];
-    var key_pem:  u8[>..] = [];
-    defer core::secure_zeroize_slice(cert_pem[..]);
-    defer core::secure_zeroize_slice(key_pem[..]);
-    guard read_file(cert_path, cert_pem) && read_file(key_path, key_pem) else { return false; }
-
-    var idx:   i64        = 0;
-    var label: u8[..64]   = [];
-    var der:   u8[..4096] = [];
-    guard tls::pem_next_block(cert_pem[..], idx, label, der) && label[..] == "CERTIFICATE" else {
-        return false;
-    }
-    guard cli_cfg.client_cert_der.try_set(der[..]) else { return false; }
-    let _, ok_key = tls::parse_private_key_pem(key_pem[..], cli_cfg.client_priv_seed);
-    guard ok_key else {
-        cli_cfg.client_cert_der.clear();
-        return false;
-    }
-    return true;
+fn alert_to_bogo_token(alert: tls::Alert) -> const u8[:] {
+    return match alert {
+        UnexpectedMessage => "BOGO_ERR: ALERT_UNEXPECTED_MESSAGE\n",
+        BadRecordMac => "BOGO_ERR: ALERT_BAD_RECORD_MAC\n",
+        RecordOverflow => "BOGO_ERR: ALERT_RECORD_OVERFLOW\n",
+        HandshakeFailure => "BOGO_ERR: ALERT_HANDSHAKE_FAILURE\n",
+        BadCertificate => "BOGO_ERR: ALERT_BAD_CERTIFICATE\n",
+        UnsupportedCertificate => "BOGO_ERR: ALERT_UNSUPPORTED_CERTIFICATE\n",
+        CertificateRevoked => "BOGO_ERR: ALERT_CERTIFICATE_REVOKED\n",
+        CertificateExpired => "BOGO_ERR: ALERT_CERTIFICATE_EXPIRED\n",
+        CertificateUnknown => "BOGO_ERR: ALERT_CERTIFICATE_UNKNOWN\n",
+        IllegalParameter => "BOGO_ERR: ALERT_ILLEGAL_PARAMETER\n",
+        UnknownCa => "BOGO_ERR: ALERT_UNKNOWN_CA\n",
+        AccessDenied => "BOGO_ERR: ALERT_ACCESS_DENIED\n",
+        DecodeError => "BOGO_ERR: ALERT_DECODE_ERROR\n",
+        DecryptError => "BOGO_ERR: ALERT_DECRYPT_ERROR\n",
+        ProtocolVersion => "BOGO_ERR: ALERT_PROTOCOL_VERSION\n",
+        InsufficientSecurity => "BOGO_ERR: ALERT_INSUFFICIENT_SECURITY\n",
+        InternalError => "BOGO_ERR: ALERT_INTERNAL_ERROR\n",
+        InappropriateFallback => "BOGO_ERR: ALERT_INAPPROPRIATE_FALLBACK\n",
+        UserCanceled => "BOGO_ERR: ALERT_USER_CANCELED\n",
+        MissingExtension => "BOGO_ERR: ALERT_MISSING_EXTENSION\n",
+        UnsupportedExtension => "BOGO_ERR: ALERT_UNSUPPORTED_EXTENSION\n",
+        UnrecognizedName => "BOGO_ERR: ALERT_UNRECOGNIZED_NAME\n",
+        BadCertificateStatusResponse => "BOGO_ERR: ALERT_BAD_CERTIFICATE_STATUS_RESPONSE\n",
+        UnknownPskIdentity => "BOGO_ERR: ALERT_UNKNOWN_PSK_IDENTITY\n",
+        CertificateRequired => "BOGO_ERR: ALERT_CERTIFICATE_REQUIRED\n",
+        NoApplicationProtocol => "BOGO_ERR: ALERT_NO_APPLICATION_PROTOCOL\n",
+        EchRequired => "BOGO_ERR: ALERT_ECH_REQUIRED\n",
+        _ => "BOGO_ERR: HANDSHAKE_FAILED\n",
+    };
 }
 
-fn load_pure_server_creds(cfg: const BogoConfig&, srv_cfg: tls::ServerHandshakeConfig&) -> bool {
-    if cfg.cert_file.len > 0 && cfg.key_file.len > 0 {
-        var cert_pem: u8[>..] = [];
-        var key_pem:  u8[>..] = [];
-        defer core::secure_zeroize_slice(cert_pem[..]);
-        defer core::secure_zeroize_slice(key_pem[..]);
-        guard read_file(cfg.cert_file[..], cert_pem) && read_file(cfg.key_file[..], key_pem) else {
-            return false;
-        }
-        return tls::load_server_credentials_pem(cert_pem[..], key_pem[..], srv_cfg);
+fn emit_ep_failure(ep: const tls::TlsEndpoint&, st: tls::TlsBackendStatus, fallback: const u8[:]) {
+    let alert = tls::tls_endpoint_last_alert(ep);
+    if alert != tls::Alert.CloseNotify {
+        bogo_err(alert_to_bogo_token(alert));
+        return;
     }
-    let seed: u8[32] = [0x42; 32];
-    var cert_der: u8[..2048] = [];
-    guard tls::build_test_ed25519_cert_der(
-        seed, "localhost", "localhost", "127.0.0.1", cert_der,
-    ) else { return false; }
-    srv_cfg.priv_seed = seed;
-    return srv_cfg.cert_der.try_set(cert_der[..]);
-}
-
-fn run_pure_bogo_write_first(fd: i64, slot_idx: u16) -> i32 {
-    let msg = "hello";
-    guard tls::transport_send(fd, slot_idx, msg) == (msg.len as i32) else {
-        bogo_err("BOGO_ERR: WRITE_FAILED\n");
-        return BOGO_EXIT_FAIL;
+    if st == tls::TlsBackendStatus.VerifyError {
+        bogo_err("BOGO_ERR: VERIFY_FAILED\n");
+        return;
     }
-    var buf: u8[64] = [0; 64];
-    let nr = tls::transport_recv_slice(fd, slot_idx, buf[..], BOGO_IO_TIMEOUT_MS);
-    guard nr == (msg.len as i32) else {
-        bogo_err("BOGO_ERR: RECORD_ERROR\n");
-        return BOGO_EXIT_FAIL;
-    }
-    xor_bogo_payload(buf[..nr]);
-    guard buf[..nr] == msg else {
-        bogo_err("BOGO_ERR: ECHO_MISMATCH\n");
-        return BOGO_EXIT_FAIL;
-    }
-    return BOGO_EXIT_OK;
-}
-
-fn run_pure_bogo_echo(fd: i64, slot_idx: u16) -> i32 {
-    var buf: u8[16384] = [0; 16384];
-    for _ in 1024 {
-        let nr = tls::transport_recv_slice(fd, slot_idx, buf[..], BOGO_IO_TIMEOUT_MS);
-        if nr == 0 { return BOGO_EXIT_OK; }
-        guard nr > 0 && nr <= buf.len else {
-            bogo_err("BOGO_ERR: RECORD_ERROR\n");
-            return BOGO_EXIT_FAIL;
-        }
-        xor_bogo_payload(buf[..nr]);
-        let ns = tls::transport_send(fd, slot_idx, buf[..nr]);
-        guard ns == nr else {
-            bogo_err("BOGO_ERR: WRITE_FAILED\n");
-            return BOGO_EXIT_FAIL;
-        }
-    }
-    return BOGO_EXIT_OK;
+    bogo_err(fallback);
 }
 
 fn check_expected_alpn(selected: const u8[:], expected: const u8[:]) -> bool {
     guard expected.len > 0 else { return true; }
     return selected == expected;
-}
-
-fn run_pure_bogo_client(fd: i64, cfg: const BogoConfig&) -> i32 {
-    var cli_cfg = tls::ClientHandshakeConfig {
-        insecure_skip_verify: !cfg.verify_peer,
-        use_system_roots:     cfg.trust_cert.len == 0,
-        ..
-    };
-    defer core::secure_zeroize_32(cli_cfg.client_priv_seed);
-    guard cli_cfg.server_name.try_set(cfg.host_name[..]) && cli_cfg.alpn.try_set(cfg.alpn_csv[..]) else {
-        net::tcp_close(fd);
-        return BOGO_EXIT_FAIL;
-    }
-    if cfg.trust_cert.len > 0 {
-        let added, ok_ca = tls::load_trust_anchors_pem_file(cli_cfg.trust_store, cfg.trust_cert[..]);
-        guard ok_ca && added > 0 else {
-            net::tcp_close(fd);
-            return BOGO_EXIT_FAIL;
-        }
-    }
-    if cfg.cert_file.len > 0 || cfg.key_file.len > 0 {
-        guard load_pure_client_mtls_creds(cfg.cert_file[..], cfg.key_file[..], cli_cfg) else {
-            net::tcp_close(fd);
-            bogo_err("BOGO_UNIMPLEMENTED: unsupported client mTLS key type\n");
-            return BOGO_EXIT_UNIMPLEMENTED;
-        }
-    }
-    let slot_idx, ok_hs = tls::client_handshake(fd, cli_cfg);
-    guard ok_hs else {
-        net::tcp_close(fd);
-        bogo_err("BOGO_ERR: HANDSHAKE_FAILED\n");
-        return BOGO_EXIT_FAIL;
-    }
-    defer tls::transport_close(fd, slot_idx);
-    guard check_expected_alpn(tls::session_alpn(slot_idx), cfg.expect_alpn[..]) else {
-        bogo_err("BOGO_ERR: ALPN_MISMATCH\n");
-        return BOGO_EXIT_FAIL;
-    }
-    if cfg.key_update {
-        guard tls::send_key_update(fd, slot_idx, rfc::KEY_UPDATE_REQUESTED) else {
-            bogo_err("BOGO_ERR: KEY_UPDATE_FAILED\n");
-            return BOGO_EXIT_FAIL;
-        }
-    }
-    return if cfg.writes_first { run_pure_bogo_write_first(fd, slot_idx) } else { run_pure_bogo_echo(fd, slot_idx) };
-}
-
-fn run_pure_bogo_server(fd: i64, cfg: const BogoConfig&) -> i32 {
-    var srv_cfg = tls::ServerHandshakeConfig { .. };
-    defer core::secure_zeroize_32(srv_cfg.priv_seed);
-    guard load_pure_server_creds(cfg, srv_cfg) && srv_cfg.alpn.try_set(cfg.alpn_csv[..]) else {
-        net::tcp_close(fd);
-        return BOGO_EXIT_FAIL;
-    }
-    let slot_idx, ok_hs = tls::server_handshake(fd, srv_cfg);
-    guard ok_hs else {
-        net::tcp_close(fd);
-        bogo_err("BOGO_ERR: HANDSHAKE_FAILED\n");
-        return BOGO_EXIT_FAIL;
-    }
-    defer tls::transport_close(fd, slot_idx);
-    guard check_expected_alpn(tls::session_alpn(slot_idx), cfg.expect_alpn[..]) else {
-        bogo_err("BOGO_ERR: ALPN_MISMATCH\n");
-        return BOGO_EXIT_FAIL;
-    }
-    if cfg.key_update {
-        guard tls::send_key_update(fd, slot_idx, rfc::KEY_UPDATE_REQUESTED) else {
-            bogo_err("BOGO_ERR: KEY_UPDATE_FAILED\n");
-            return BOGO_EXIT_FAIL;
-        }
-    }
-    return if cfg.writes_first { run_pure_bogo_write_first(fd, slot_idx) } else { run_pure_bogo_echo(fd, slot_idx) };
 }
 
 fn flush_ep_wire(fd: i64, ep: tls::TlsEndpoint&) -> bool {
@@ -544,6 +568,41 @@ fn drive_ep_handshake(fd: i64, ep: tls::TlsEndpoint&) -> tls::TlsBackendStatus {
     return tls::TlsBackendStatus.HandshakeError;
 }
 
+fn run_ep_bogo_write_first(fd: i64, ep: tls::TlsEndpoint&) -> i32 {
+    let msg = "hello";
+    let nw, sw = tls::tls_endpoint_write_app(ep, msg);
+    guard sw == tls::TlsBackendStatus.Ok && nw == msg.len && flush_ep_wire(fd, ep) else {
+        emit_ep_failure(ep, sw, "BOGO_ERR: WRITE_FAILED\n");
+        return BOGO_EXIT_FAIL;
+    }
+    var rx:  u8[16384] = [0; 16384];
+    var app: u8[64]    = [0; 64];
+    for _ in 32 {
+        let nr, st = tls::tls_endpoint_read_app(ep, app[..]);
+        if nr > 0 && nr <= app.len {
+            xor_bogo_payload(app[..nr]);
+            guard app[..nr] == msg else {
+                bogo_err("BOGO_ERR: ECHO_MISMATCH\n");
+                return BOGO_EXIT_FAIL;
+            }
+            let _ = tls::tls_endpoint_shutdown(ep);
+            let _ = flush_ep_wire(fd, ep);
+            return BOGO_EXIT_OK;
+        }
+        guard st == tls::TlsBackendStatus.WantRead || st == tls::TlsBackendStatus.Ok else {
+            emit_ep_failure(ep, st, "BOGO_ERR: RECORD_ERROR\n");
+            return BOGO_EXIT_FAIL;
+        }
+        let rst = feed_ep_wire_once(fd, ep, rx[..]);
+        guard rst == tls::TlsBackendStatus.Ok else {
+            emit_ep_failure(ep, rst, "BOGO_ERR: RECORD_ERROR\n");
+            return BOGO_EXIT_FAIL;
+        }
+    }
+    bogo_err("BOGO_ERR: RECORD_ERROR\n");
+    return BOGO_EXIT_FAIL;
+}
+
 fn run_ep_bogo_echo(fd: i64, ep: tls::TlsEndpoint&) -> i32 {
     var rx:  u8[16384] = [0; 16384];
     var app: u8[16384] = [0; 16384];
@@ -553,7 +612,7 @@ fn run_ep_bogo_echo(fd: i64, ep: tls::TlsEndpoint&) -> i32 {
             xor_bogo_payload(app[..nr]);
             let nw, sw = tls::tls_endpoint_write_app(ep, app[..nr]);
             guard sw == tls::TlsBackendStatus.Ok && nw == nr && flush_ep_wire(fd, ep) else {
-                bogo_err("BOGO_ERR: WRITE_FAILED\n");
+                emit_ep_failure(ep, sw, "BOGO_ERR: WRITE_FAILED\n");
                 return BOGO_EXIT_FAIL;
             }
             continue;
@@ -564,18 +623,90 @@ fn run_ep_bogo_echo(fd: i64, ep: tls::TlsEndpoint&) -> i32 {
             return BOGO_EXIT_OK;
         }
         guard st == tls::TlsBackendStatus.WantRead || st == tls::TlsBackendStatus.Ok else {
-            bogo_err("BOGO_ERR: RECORD_ERROR\n");
+            emit_ep_failure(ep, st, "BOGO_ERR: RECORD_ERROR\n");
             return BOGO_EXIT_FAIL;
         }
         let _ = flush_ep_wire(fd, ep);
         let rst = feed_ep_wire_once(fd, ep, rx[..]);
         if rst == tls::TlsBackendStatus.Closed { return BOGO_EXIT_OK; }
         guard rst == tls::TlsBackendStatus.Ok else {
-            bogo_err("BOGO_ERR: RECORD_ERROR\n");
+            emit_ep_failure(ep, rst, "BOGO_ERR: RECORD_ERROR\n");
             return BOGO_EXIT_FAIL;
         }
     }
     return BOGO_EXIT_OK;
+}
+
+fn zeroize_bogo_backend_config(bcfg: tls::TlsBackendConfig&) {
+    core::secure_zeroize_32(bcfg.priv_seed);
+    core::secure_zeroize_32(bcfg.ech_server_priv_key);
+}
+
+fn populate_pure_server_bogo_cfg(cfg: const BogoConfig&, out: tls::TlsBackendConfig&) -> bool {
+    out = tls::TlsBackendConfig {
+        kind:                   tls::TlsBackendKind.PureGoose,
+        min_version:            tls::TlsMinVersion.Tls13,
+        is_server:              true,
+        use_system_roots:       cfg.trust_cert.len == 0,
+        require_client_cert:    cfg.verify_peer || cfg.require_any_client_cert,
+        enable_session_tickets: true,
+        ech_server_priv_key:    cfg.ech_server_key,
+        enable_early_data:      cfg.enable_early_data,
+        max_early_data_size:    if cfg.enable_early_data { 16384 } else { 0 },
+        ..
+    };
+    guard out.alpn_wire.try_set(cfg.alpn_wire[..]) &&
+        out.ca_file.try_set(cfg.trust_cert[..]) &&
+        out.stapled_sct_list.try_set(cfg.stapled_sct_list[..]) &&
+        out.ech_server_config_der.try_set(cfg.ech_server_config[..]) else {
+        return false;
+    }
+    if cfg.ech_is_retry_config && cfg.ech_server_config.len > 0 {
+        out.ech_retry_configs.append_u16_be(cfg.ech_server_config.len as u16);
+        guard out.ech_retry_configs.try_append(cfg.ech_server_config[..]) else { return false; }
+    }
+    if cfg.cert_file.len > 0 && cfg.key_file.len > 0 {
+        return out.cert_pem_file.try_set(cfg.cert_file[..]) &&
+            out.key_pem_file.try_set(cfg.key_file[..]);
+    }
+    let seed: u8[32] = [0x42; 32];
+    var cert_der: u8[..2048] = [];
+    guard tls::build_test_ed25519_cert_der(
+        seed, "localhost", "localhost", "127.0.0.1", cert_der,
+    ) && out.cert_der.try_set(cert_der[..]) else {
+        return false;
+    }
+    out.priv_seed = seed;
+    return true;
+}
+
+fn populate_pure_client_bogo_cfg(cfg: const BogoConfig&, out: tls::TlsBackendConfig&) -> bool {
+    let want_ct = if cfg.expect_sct { tls::CtPolicy.LogValid } else { tls::CtPolicy.Disabled };
+    out = tls::TlsBackendConfig {
+        kind:                          tls::TlsBackendKind.PureGoose,
+        min_version:                   tls::TlsMinVersion.Tls13,
+        is_server:                     false,
+        port:                          cfg.port,
+        insecure_skip_verify:          !cfg.verify_peer,
+        use_system_roots:              cfg.trust_cert.len == 0,
+        enable_session_tickets:        true,
+        require_ocsp_stapling:         cfg.enable_ocsp_stapling || cfg.expect_ocsp_response,
+        ct_policy:                     want_ct,
+        ct_min_valid_scts:             1,
+        ct_require_operator_diversity: false,
+        ech_grease:                    cfg.ech_grease,
+        enable_early_data:             cfg.enable_early_data,
+        ..
+    };
+    guard out.server_name.try_set(cfg.host_name[..]) &&
+        out.alpn_wire.try_set(cfg.alpn_wire[..]) &&
+        out.ca_file.try_set(cfg.trust_cert[..]) &&
+        out.cert_pem_file.try_set(cfg.cert_file[..]) &&
+        out.key_pem_file.try_set(cfg.key_file[..]) &&
+        out.ech_config_list.try_set(cfg.ech_config_list[..]) else {
+        return false;
+    }
+    return true;
 }
 
 fn build_openssl_bogo_config(cfg: const BogoConfig&, out: tls::TlsBackendConfig&) -> bool {
@@ -599,36 +730,123 @@ fn build_openssl_bogo_config(cfg: const BogoConfig&, out: tls::TlsBackendConfig&
     return true;
 }
 
-fn run_openssl_bogo_session(fd: i64, cfg: const BogoConfig&) -> i32 {
+fn check_bogo_session_expectations(
+    ep:       const tls::TlsEndpoint&,
+    cfg:      const BogoConfig&,
+    conn_idx: u32,
+) -> bool {
+    let reused = tls::tls_endpoint_session_reused(ep);
+    let disallow = cfg.expect_no_session || cfg.expect_session_miss;
+    if disallow && reused {
+        bogo_err("BOGO_ERR: UNEXPECTED_SESSION_RESUMPTION\n");
+        return false;
+    }
+    if conn_idx > 0 && !disallow && !reused {
+        bogo_err("BOGO_ERR: SESSION_NOT_RESUMED\n");
+        return false;
+    }
+    return true;
+}
+
+fn check_bogo_ech_and_early_data(ep: const tls::TlsEndpoint&, cfg: const BogoConfig&) -> bool {
+    if cfg.expect_ech_accept && !tls::tls_endpoint_ech_accepted(ep) {
+        bogo_err("BOGO_ERR: ECH_NOT_ACCEPTED\n");
+        return false;
+    }
+    if cfg.expect_ech_retry_configs {
+        let rc, ok_rc = tls::tls_endpoint_ech_retry_configs(ep);
+        guard ok_rc && rc.len > 0 else {
+            bogo_err("BOGO_ERR: ECH_RETRY_CONFIGS_MISSING\n");
+            return false;
+        }
+    }
+    if cfg.expect_accept_early_data && !tls::tls_endpoint_early_data_accepted(ep) {
+        bogo_err("BOGO_ERR: EARLY_DATA_NOT_ACCEPTED\n");
+        return false;
+    }
+    if cfg.expect_reject_early_data && tls::tls_endpoint_early_data_accepted(ep) {
+        bogo_err("BOGO_ERR: EARLY_DATA_UNEXPECTEDLY_ACCEPTED\n");
+        return false;
+    }
+    return true;
+}
+
+fn check_post_handshake_bogo_expectations(
+    ep:       const tls::TlsEndpoint&,
+    cfg:      const BogoConfig&,
+    conn_idx: u32,
+) -> bool {
+    let sel_alpn = tls::tls_endpoint_selected_alpn(ep);
+    guard check_expected_alpn(sel_alpn[..], cfg.expect_alpn[..]) else {
+        bogo_err("BOGO_ERR: ALPN_MISMATCH\n");
+        return false;
+    }
+    if cfg.backend != tls::TlsBackendKind.PureGoose { return true; }
+    return check_bogo_session_expectations(ep, cfg, conn_idx)
+        && check_bogo_ech_and_early_data(ep, cfg);
+}
+
+fn build_bogo_backend_cfg(cfg: const BogoConfig&, bcfg: tls::TlsBackendConfig&) -> bool {
+    if cfg.backend == tls::TlsBackendKind.SystemOpenSsl {
+        return build_openssl_bogo_config(cfg, bcfg);
+    }
+    if cfg.is_server {
+        return populate_pure_server_bogo_cfg(cfg, bcfg);
+    }
+    return populate_pure_client_bogo_cfg(cfg, bcfg);
+}
+
+fn report_bogo_hs_failure(
+    cfg:   const BogoConfig&,
+    ep:    const tls::TlsEndpoint&,
+    hs_st: tls::TlsBackendStatus,
+) {
+    if cfg.expect_ech_retry_configs && tls::tls_endpoint_last_alert(ep) == tls::Alert.EchRequired {
+        let rc, ok_rc = tls::tls_endpoint_ech_retry_configs(ep);
+        if !ok_rc || rc.len == 0 {
+            bogo_err("BOGO_ERR: ECH_RETRY_CONFIGS_MISSING\n");
+            return;
+        }
+    }
+    emit_ep_failure(ep, hs_st, "BOGO_ERR: HANDSHAKE_FAILED\n");
+}
+
+fn run_bogo_endpoint_session(fd: i64, cfg: const BogoConfig&, conn_idx: u32) -> i32 {
     defer net::tcp_close(fd);
     var bcfg = tls::TlsBackendConfig { .. };
-    guard build_openssl_bogo_config(cfg, bcfg) else { return BOGO_EXIT_FAIL; }
+    defer zeroize_bogo_backend_config(bcfg);
+    guard build_bogo_backend_cfg(cfg, bcfg) else {
+        bogo_err("BOGO_ERR: OPEN_FAILED\n");
+        return BOGO_EXIT_FAIL;
+    }
+
     var ep, open_st = tls::tls_endpoint_open(bcfg);
     guard open_st == tls::TlsBackendStatus.Ok else {
         if open_st == tls::TlsBackendStatus.Unavailable {
             print("BOGO_UNIMPLEMENTED: SystemOpenSsl unavailable\n");
             return BOGO_EXIT_UNIMPLEMENTED;
         }
-        bogo_err("BOGO_ERR: OPEN_FAILED\n");
+        emit_ep_failure(ep, open_st, "BOGO_ERR: OPEN_FAILED\n");
         return BOGO_EXIT_FAIL;
     }
     defer tls::tls_endpoint_close(ep);
 
     let hs_st = drive_ep_handshake(fd, ep);
     guard hs_st == tls::TlsBackendStatus.Ok else {
-        if hs_st == tls::TlsBackendStatus.VerifyError {
-            bogo_err("BOGO_ERR: VERIFY_FAILED\n");
-        } else {
-            bogo_err("BOGO_ERR: HANDSHAKE_FAILED\n");
+        report_bogo_hs_failure(cfg, ep, hs_st);
+        return BOGO_EXIT_FAIL;
+    }
+    guard check_post_handshake_bogo_expectations(ep, cfg, conn_idx) else {
+        return BOGO_EXIT_FAIL;
+    }
+    if cfg.key_update {
+        let ku_st = tls::tls_endpoint_key_update(ep, true);
+        guard ku_st == tls::TlsBackendStatus.Ok && flush_ep_wire(fd, ep) else {
+            emit_ep_failure(ep, ku_st, "BOGO_ERR: KEY_UPDATE_FAILED\n");
+            return BOGO_EXIT_FAIL;
         }
-        return BOGO_EXIT_FAIL;
     }
-    let sel_alpn = tls::tls_endpoint_selected_alpn(ep);
-    guard check_expected_alpn(sel_alpn[..], cfg.expect_alpn[..]) else {
-        bogo_err("BOGO_ERR: ALPN_MISMATCH\n");
-        return BOGO_EXIT_FAIL;
-    }
-    return run_ep_bogo_echo(fd, ep);
+    return if cfg.writes_first { run_ep_bogo_write_first(fd, ep) } else { run_ep_bogo_echo(fd, ep) };
 }
 
 fn main() {
@@ -640,6 +858,9 @@ fn main() {
         }
     }
     var cfg = BogoConfig { .. };
+    defer core::secure_zeroize_slice(cfg.ticket_key[..]);
+    defer core::secure_zeroize_32(cfg.ech_server_key);
+
     let cli_rc = parse_bogo_cli_args(a, cfg);
     if cli_rc != BOGO_EXIT_OK {
         exit(cli_rc);
@@ -652,27 +873,29 @@ fn main() {
         bogo_err("BOGO_ERR: MISSING_PORT\n");
         exit(BOGO_EXIT_FAIL);
     }
+    if cfg.ticket_key.len > 0 {
+        guard tls::tls_set_process_ticket_keys(cfg.ticket_key[..]) else {
+            bogo_err("BOGO_ERR: INVALID_TICKET_KEY\n");
+            exit(BOGO_EXIT_FAIL);
+        }
+    }
 
     let host = if cfg.ipv6 { "::1" } else { "127.0.0.1" };
-    let fd = net::tcp_connect(host, cfg.port, BOGO_IO_TIMEOUT_MS);
-    guard fd > 0 else {
-        bogo_err("BOGO_ERR: CONNECT_FAILED\n");
-        exit(BOGO_EXIT_FAIL);
-    }
-    guard write_bogo_shim_header(fd, cfg.shim_id) else {
-        net::tcp_close(fd);
-        bogo_err("BOGO_ERR: HEADER_WRITE_FAILED\n");
-        exit(BOGO_EXIT_FAIL);
-    }
-
-    let rc = if cfg.backend == tls::TlsBackendKind.SystemOpenSsl {
-        run_openssl_bogo_session(fd, cfg)
-    } else if cfg.is_server {
-        run_pure_bogo_server(fd, cfg)
-    } else {
-        run_pure_bogo_client(fd, cfg)
-    };
-    if rc != BOGO_EXIT_OK {
-        exit(rc);
+    let total_conns = core::add_sat_u32(cfg.resume_count, 1);
+    for conn_idx in total_conns {
+        let fd = net::tcp_connect(host, cfg.port, BOGO_IO_TIMEOUT_MS);
+        guard fd > 0 else {
+            bogo_err("BOGO_ERR: CONNECT_FAILED\n");
+            exit(BOGO_EXIT_FAIL);
+        }
+        guard write_bogo_shim_header(fd, cfg.shim_id) else {
+            net::tcp_close(fd);
+            bogo_err("BOGO_ERR: HEADER_WRITE_FAILED\n");
+            exit(BOGO_EXIT_FAIL);
+        }
+        let rc = run_bogo_endpoint_session(fd, cfg, conn_idx);
+        if rc != BOGO_EXIT_OK {
+            exit(rc);
+        }
     }
 }

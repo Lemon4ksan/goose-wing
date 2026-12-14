@@ -669,11 +669,11 @@ def generate_markdown_report(
     wave_table = "\n".join(wave_rows)
 
     lit_status = "PASSED" if lit_success else "FAILED"
-    rss_status = "ZERO LEAK" if abs(delta_rss) <= 0.1 else "GROWTH"
-    base_p50_status = "PASS" if base_lat["p50"] <= 1.0 else "MEASURED"
-    base_p99_status = "PASS" if base_lat["p99"] <= 2.5 else "MEASURED"
-    recov_p50_status = "PASS" if recov_lat["p50"] <= 1.0 else "MEASURED"
-    recov_p99_status = "PASS" if recov_lat["p99"] <= 3.0 else "BOUNDED"
+    rss_status = "ZERO LEAK" if abs(delta_rss) <= 0.1 else "FAIL"
+    base_p50_status = "PASS" if base_lat["p50"] <= 1.0 else "FAIL"
+    base_p99_status = "PASS" if base_lat["p99"] <= 2.5 else "FAIL"
+    recov_p50_status = "PASS" if recov_lat["p50"] <= 1.0 else "FAIL"
+    recov_p99_status = "PASS" if recov_lat["p99"] <= 3.0 else "FAIL"
 
     content = f"""# Soak test report under network faults and chaos injection
 
@@ -852,7 +852,9 @@ def main() -> int:
         return 1
 
     # Emit structured telemetry summary to stdout
+    base_stats = tracker.get_stats("baseline")
     recov_stats = tracker.get_stats("recovery")
+    delta_rss = abs(float(stats.get("delta_rss_mb", 0.0)))
 
     print(
         f"OK LIVE_SOCKET_SOAK_WAVES: {args.waves} "
@@ -870,6 +872,20 @@ def main() -> int:
         report_path = root / args.report
         generate_markdown_report(report_path, lit_success, stats, tracker)
         print(f"[+] Soak test report written to: {report_path}")
+
+    sla_failures = []
+    if not lit_success:
+        sla_failures.append("LIT soak verification failed")
+    if delta_rss > 0.1:
+        sla_failures.append(f"RSS delta {delta_rss:.3f} MB > 0.10 MB")
+    if base_stats["p99"] > 2.5:
+        sla_failures.append(f"baseline p99 {base_stats['p99']} ms > 2.50 ms")
+    if recov_stats["p99"] > 3.0:
+        sla_failures.append(f"recovery p99 {recov_stats['p99']} ms > 3.00 ms")
+
+    if sla_failures:
+        sys.stderr.write("SOAK SLA FAILED: " + "; ".join(sla_failures) + "\n")
+        return 1
 
     return 0
 

@@ -13,6 +13,8 @@ namespace server = wing_server;
 var g_h2spec_server = server::new_http_server("127.0.0.1", 0);
 
 fn main() {
+    let cli_args = args();
+    let use_reactor = cli_args.len >= 2 && cli_args[1] == "--reactor";
     let listener = net::tcp_listen("127.0.0.1", 0, 128);
     if listener <= 0 {
         print("ERROR_FAILED_TO_LISTEN\n");
@@ -30,6 +32,10 @@ fn main() {
     server::add_static_get_route(g_h2spec_server, "/shutdown", "text/plain", "BYE\n", 999);
 
     print("READY_PORT:", port, "\n");
-    server::serve_http_listener(listener, g_h2spec_server, 25);
+    if use_reactor {
+        let _ = server::serve_reactor(g_h2spec_server, listener, 0);
+    } else {
+        server::serve_http_listener(listener, g_h2spec_server, 25);
+    }
     net::tcp_close(listener);
 }

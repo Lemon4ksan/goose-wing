@@ -105,7 +105,6 @@ def ensure_shim_binary(force_rebuild: bool = False) -> Path:
     env = os.environ.copy()
     opt_flag = "-O2"
     if sys.platform == "win32":
-        opt_flag = "-O0"
         if "GOOSE_CC" not in env:
             stack_cc = ROOT_DIR / "tools" / "gcc_stack.bat"
             if stack_cc.is_file():
@@ -341,6 +340,8 @@ def run_bogo_vs_openssl_peer(
     detail = str(state["detail"])
     if res.stdout.strip():
         detail = f"{detail} | shim={res.stdout.strip()}"
+    if res.stderr.strip():
+        detail = f"{detail} | err={res.stderr.strip()}"
     return res.returncode, bool(state["ok"]), state["got_id"], detail  # type: ignore[return-value]
 
 
@@ -352,21 +353,23 @@ def run_bogo_self_peer(
     cli_args: list[str],
     srv_args: list[str],
     corrupt_c2s_app_record: int = 0,
+    conns: int = 1,
 ) -> tuple[int, int, bool, str]:
     """Bridges two `bogo_shim` instances via BoGo shim-id relay sockets."""
     cli_lsock, cli_port = _open_listener()
     srv_lsock, srv_port = _open_listener()
-    ids_ok = {"cli": False, "srv": False, "detail": ""}
+    ids_ok = {"cli": True, "srv": True, "detail": ""}
 
     def accept_with_id(ls: socket.socket, exp_id: int, key: str) -> socket.socket | None:
         try:
             c, _ = ls.accept()
             c.settimeout(5.0)
             hdr = _recv_exact(c, 8)
-            if len(hdr) == 8 and struct.unpack("<Q", hdr)[0] == exp_id:
-                ids_ok[key] = True
+            if len(hdr) != 8 or struct.unpack("<Q", hdr)[0] != exp_id:
+                ids_ok[key] = False
             return c
         except Exception as exc:
+            ids_ok[key] = False
             ids_ok["detail"] = f"{key}:{exc}"
             return None
 
@@ -400,28 +403,37 @@ def run_bogo_self_peer(
         [str(exe), "-port", str(srv_port), "-shim-id", str(srv_id), "-is-server", *srv_args],
         cwd=str(ROOT_DIR), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
-    c_sock = accept_with_id(cli_lsock, cli_id, "cli")
-    s_sock = accept_with_id(srv_lsock, srv_id, "srv")
+    opened_socks: list[socket.socket] = []
     try:
-        if c_sock and s_sock:
-            t1 = threading.Thread(
-                target=pump, args=(c_sock, s_sock, corrupt_c2s_app_record), daemon=True
-            )
-            t2 = threading.Thread(target=pump, args=(s_sock, c_sock, 0), daemon=True)
-            t1.start()
-            t2.start()
-            t1.join(timeout=8.0)
-            t2.join(timeout=8.0)
-        cli_out, _ = cli_proc.communicate(timeout=8.0)
-        srv_out, _ = srv_proc.communicate(timeout=8.0)
+        for _ in range(conns):
+            c_sock = accept_with_id(cli_lsock, cli_id, "cli")
+            s_sock = accept_with_id(srv_lsock, srv_id, "srv")
+            if c_sock:
+                opened_socks.append(c_sock)
+            if s_sock:
+                opened_socks.append(s_sock)
+            if c_sock and s_sock:
+                t1 = threading.Thread(
+                    target=pump, args=(c_sock, s_sock, corrupt_c2s_app_record), daemon=True
+                )
+                t2 = threading.Thread(target=pump, args=(s_sock, c_sock, 0), daemon=True)
+                t1.start()
+                t2.start()
+                t1.join(timeout=8.0)
+                t2.join(timeout=8.0)
+            if c_sock:
+                c_sock.close()
+            if s_sock:
+                s_sock.close()
+        cli_out, cli_err = cli_proc.communicate(timeout=8.0)
+        srv_out, srv_err = srv_proc.communicate(timeout=8.0)
     finally:
-        for sock_obj in (c_sock, s_sock, cli_lsock, srv_lsock):
-            if sock_obj:
-                try:
-                    sock_obj.close()
-                except Exception:
-                    pass
-    detail = f"cli={cli_out.strip()} srv={srv_out.strip()} {ids_ok['detail']}".strip()
+        for sock_obj in [*opened_socks, cli_lsock, srv_lsock]:
+            try:
+                sock_obj.close()
+            except Exception:
+                pass
+    detail = f"cli={cli_out.strip()}|{cli_err.strip()} srv={srv_out.strip()}|{srv_err.strip()} {ids_ok['detail']}".strip()
     return cli_proc.returncode, srv_proc.returncode, bool(ids_ok["cli"] and ids_ok["srv"]), detail
 
 
@@ -465,7 +477,7 @@ def run_bogo_raw_peer(
     finally:
         th.join(timeout=4.0)
         lsock.close()
-    detail = f"shim={res.stdout.strip()} peer={got['err']}".strip()
+    detail = f"shim={res.stdout.strip()}|{res.stderr.strip()} peer={got['err']}".strip()
     return res.returncode, got["id"], detail  # type: ignore[return-value]
 
 
@@ -772,7 +784,11 @@ def _run_state_machine_bogo_tests(
         time.sleep(0.05)
 
     rc, gid, det = run_bogo_raw_peer(exe, env, 3001, ["-host-name", "localhost"], _send_dg1)
-    check(rc != 0 and gid == 3001, "BoGo/19 PureGoose client rejects DOWNGRD\\x01 downgrade sentinel", det)
+    check(
+        rc != 0 and gid == 3001 and "ALERT_ILLEGAL_PARAMETER" in det,
+        "BoGo/19 PureGoose client rejects DOWNGRD\\x01 downgrade sentinel with ALERT_ILLEGAL_PARAMETER",
+        det,
+    )
 
     # 20. Downgrade sentinel DOWNGRD\x00 (TLS 1.1) in ServerHello.random rejected
     def _send_dg0(conn: socket.socket) -> None:
@@ -781,7 +797,11 @@ def _run_state_machine_bogo_tests(
         time.sleep(0.05)
 
     rc, gid, det = run_bogo_raw_peer(exe, env, 3002, ["-host-name", "localhost"], _send_dg0)
-    check(rc != 0 and gid == 3002, "BoGo/20 PureGoose client rejects DOWNGRD\\x00 downgrade sentinel", det)
+    check(
+        rc != 0 and gid == 3002 and "ALERT_ILLEGAL_PARAMETER" in det,
+        "BoGo/20 PureGoose client rejects DOWNGRD\\x00 downgrade sentinel with ALERT_ILLEGAL_PARAMETER",
+        det,
+    )
 
     # 21. Fatal TLS Alert (handshake_failure = 40) handled cleanly by client
     def _send_alert(conn: socket.socket) -> None:
@@ -790,7 +810,11 @@ def _run_state_machine_bogo_tests(
         time.sleep(0.05)
 
     rc, gid, det = run_bogo_raw_peer(exe, env, 3003, ["-host-name", "localhost"], _send_alert)
-    check(rc != 0 and gid == 3003, "BoGo/21 PureGoose client aborts cleanly on fatal handshake_failure alert", det)
+    check(
+        rc != 0 and gid == 3003 and "ALERT_HANDSHAKE_FAILURE" in det,
+        "BoGo/21 PureGoose client preserves ALERT_HANDSHAKE_FAILURE alert token",
+        det,
+    )
 
     # 22. Unexpected pre-handshake CCS rejected by PureGoose server
     def _send_bad_ccs(conn: socket.socket) -> None:
@@ -802,7 +826,11 @@ def _run_state_machine_bogo_tests(
         ["-is-server", "-cert-file", str(pki.srv_cert), "-key-file", str(pki.srv_key)],
         _send_bad_ccs,
     )
-    check(rc != 0 and gid == 3004, "BoGo/22 PureGoose server rejects malformed CCS payload byte (0x02)", det)
+    check(
+        rc != 0 and gid == 3004 and "ALERT_UNEXPECTED_MESSAGE" in det,
+        "BoGo/22 PureGoose server rejects malformed CCS (0x02) with ALERT_UNEXPECTED_MESSAGE",
+        det,
+    )
 
     # 23. Unencrypted Finished sent after ServerHello rejected by PureGoose server
     def _send_plain_fin(conn: socket.socket) -> None:
@@ -817,7 +845,11 @@ def _run_state_machine_bogo_tests(
         ["-is-server", "-cert-file", str(pki.srv_cert), "-key-file", str(pki.srv_key)],
         _send_plain_fin,
     )
-    check(rc != 0 and gid == 3005, "BoGo/23 PureGoose server rejects unencrypted Finished after ServerHello", det)
+    check(
+        rc != 0 and gid == 3005 and "ALERT_UNEXPECTED_MESSAGE" in det,
+        "BoGo/23 PureGoose server rejects unencrypted Finished with ALERT_UNEXPECTED_MESSAGE",
+        det,
+    )
 
     # 24. Corrupted AEAD record MAC in transit triggers fail-closed rejection
     c_rc, s_rc, ids, det = run_bogo_self_peer(
@@ -827,8 +859,207 @@ def _run_state_machine_bogo_tests(
         corrupt_c2s_app_record=1,
     )
     check(
-        s_rc != 0 and c_rc != 0 and ids,
+        s_rc != 0 and c_rc != 0 and ids and ("ALERT_BAD_RECORD_MAC" in det or "RECORD_ERROR" in det),
         "BoGo/24 Corrupted AEAD record MAC triggers fail-closed teardown",
+        det,
+    )
+
+    # 25. PureGoose server mTLS accepts client with trusted certificate
+    c_rc, s_rc, ids, det = run_bogo_self_peer(
+        exe, env, 3008, 3009,
+        [
+            "-host-name", "localhost",
+            "-trust-cert", str(pki.ca_cert),
+            "-cert-file", str(pki.cli_cert),
+            "-key-file", str(pki.cli_key),
+            "-verify-peer",
+            "-shim-writes-first",
+        ],
+        [
+            "-cert-file", str(pki.srv_cert),
+            "-key-file", str(pki.srv_key),
+            "-trust-cert", str(pki.ca_cert),
+            "-require-any-client-certificate",
+        ],
+    )
+    check(
+        c_rc == 0 and s_rc == 0 and ids,
+        "BoGo/25 PureGoose server mTLS accepts valid client certificate",
+        det,
+    )
+
+    # 26. PureGoose server mTLS rejects client omitting certificate with ALERT_CERTIFICATE_REQUIRED
+    c_rc, s_rc, ids, det = run_bogo_self_peer(
+        exe, env, 3010, 3011,
+        ["-host-name", "localhost", "-trust-cert", str(pki.ca_cert), "-verify-peer"],
+        [
+            "-cert-file", str(pki.srv_cert),
+            "-key-file", str(pki.srv_key),
+            "-trust-cert", str(pki.ca_cert),
+            "-require-any-client-certificate",
+        ],
+    )
+    check(
+        s_rc != 0 and ids and "ALERT_CERTIFICATE_REQUIRED" in det,
+        "BoGo/26 PureGoose server mTLS rejects missing client cert with ALERT_CERTIFICATE_REQUIRED",
+        det,
+    )
+
+    # 27. PureGoose session ticket resumption (-resume-count 1)
+    import base64
+    tkey_b64 = base64.b64encode(b"\x5A" * 48).decode("ascii")
+    c_rc, s_rc, ids, det = run_bogo_self_peer(
+        exe, env, 3012, 3013,
+        [
+            "-host-name", "localhost",
+            "-trust-cert", str(pki.ca_cert),
+            "-verify-peer",
+            "-resume-count", "1",
+            "-shim-writes-first",
+        ],
+        [
+            "-cert-file", str(pki.srv_cert),
+            "-key-file", str(pki.srv_key),
+            "-resume-count", "1",
+            "-ticket-key", tkey_b64,
+        ],
+        conns=2,
+    )
+    check(
+        c_rc == 0 and s_rc == 0 and ids,
+        "BoGo/27 PureGoose session ticket resumption completes second connection cleanly",
+        det,
+    )
+
+    # 28. PureGoose ECH acceptance and retry-configs emission
+    def _x25519_pub(sk_bytes: bytes) -> bytes:
+        p = (1 << 255) - 19
+        a24 = 121665
+        k_arr = bytearray(sk_bytes)
+        k_arr[0] &= 248
+        k_arr[31] = (k_arr[31] & 127) | 64
+        k = int.from_bytes(k_arr, "little")
+        x1 = 9
+        x2, z2, x3, z3 = 1, 0, x1, 1
+        swap = 0
+        for t in range(254, -1, -1):
+            kt = (k >> t) & 1
+            swap ^= kt
+            if swap:
+                x2, x3 = x3, x2
+                z2, z3 = z3, z2
+            swap = kt
+            A = (x2 + z2) % p
+            AA = (A * A) % p
+            B = (x2 - z2) % p
+            BB = (B * B) % p
+            E = (AA - BB) % p
+            C = (x3 + z3) % p
+            D = (x3 - z3) % p
+            DA = (D * A) % p
+            CB = (C * B) % p
+            x3 = pow((DA + CB) % p, 2, p)
+            z3 = (x1 * pow((DA - CB) % p, 2, p)) % p
+            x2 = (AA * BB) % p
+            z2 = (E * ((AA + a24 * E) % p)) % p
+        if swap:
+            x2, z2 = x3, z3
+        res = (x2 * pow(z2, p - 2, p)) % p
+        return res.to_bytes(32, "little")
+
+    def _make_ech_single(sk_bytes: bytes, cfg_id: int, pub_name: bytes) -> bytes:
+        pk = _x25519_pub(sk_bytes)
+        contents = (
+            bytes([cfg_id])
+            + struct.pack(">HH", 0x0020, 32)
+            + pk
+            + struct.pack(">HHH", 4, 0x0001, 0x0001)
+            + bytes([64, len(pub_name)])
+            + pub_name
+            + struct.pack(">H", 0)
+        )
+        return struct.pack(">HH", 0xFE0D, len(contents)) + contents
+
+    ech_sk = b"\x77" * 32
+    ech_single = _make_ech_single(ech_sk, 7, b"localhost")
+    ech_list = struct.pack(">H", len(ech_single)) + ech_single
+    ech_bad_single = _make_ech_single(ech_sk, 99, b"localhost")
+    ech_sk_b64 = base64.b64encode(ech_sk).decode("ascii")
+    ech_bad_b64 = base64.b64encode(ech_bad_single).decode("ascii")
+    ech_list_b64 = base64.b64encode(ech_list).decode("ascii")
+
+    c_rc, s_rc, ids, det = run_bogo_self_peer(
+        exe, env, 3014, 3015,
+        [
+            "-host-name", "localhost",
+            "-trust-cert", str(pki.ca_cert),
+            "-verify-peer",
+            "-enable-ech-grease",
+            "-shim-writes-first",
+        ],
+        [
+            "-cert-file", str(pki.srv_cert),
+            "-key-file", str(pki.srv_key),
+        ],
+    )
+    check(
+        c_rc == 0 and s_rc == 0 and ids,
+        "BoGo/28 PureGoose client ECH GREASE extension negotiates TLS 1.3 cleanly",
+        det,
+    )
+
+    c_rc, s_rc, ids, det = run_bogo_self_peer(
+        exe, env, 3016, 3017,
+        [
+            "-host-name", "localhost",
+            "-trust-cert", str(pki.ca_cert),
+            "-verify-peer",
+            "-ech-config-list", ech_list_b64,
+            "-expect-ech-retry-configs",
+            "-shim-writes-first",
+        ],
+        [
+            "-cert-file", str(pki.srv_cert),
+            "-key-file", str(pki.srv_key),
+            "-ech-server-config", ech_bad_b64,
+            "-ech-server-key", ech_sk_b64,
+            "-ech-is-retry-config",
+        ],
+    )
+    check(
+        c_rc != 0 and ids and "ALERT_ECH_REQUIRED" in det and "ECH_RETRY_CONFIGS_MISSING" not in det,
+        "BoGo/29 PureGoose ECH mismatch emits retry_configs and ALERT_ECH_REQUIRED",
+        det,
+    )
+
+    # 30. PureGoose client -enable-ocsp-stapling rejects server without OCSP response
+    c_rc, s_rc, ids, det = run_bogo_self_peer(
+        exe, env, 3018, 3019,
+        [
+            "-host-name", "localhost",
+            "-trust-cert", str(pki.ca_cert),
+            "-verify-peer",
+            "-enable-ocsp-stapling",
+            "-expect-ocsp-response",
+        ],
+        ["-cert-file", str(pki.srv_cert), "-key-file", str(pki.srv_key)],
+    )
+    check(
+        c_rc != 0 and ids,
+        "BoGo/30 PureGoose OCSP stapling check fails closed when response missing",
+        det,
+    )
+
+    # 31. PureGoose distinct TLS alert preservation (ALERT_DECODE_ERROR on truncated ServerHello)
+    def _send_trunc_sh(conn: socket.socket) -> None:
+        _ = conn.recv(4096)
+        conn.sendall(b"\x16\x03\x03\x00\x06\x02\x00\x00\x02\x03\x03")
+        time.sleep(0.05)
+
+    rc, gid, det = run_bogo_raw_peer(exe, env, 3020, ["-host-name", "localhost"], _send_trunc_sh)
+    check(
+        rc != 0 and gid == 3020 and "ALERT_DECODE_ERROR" in det,
+        "BoGo/31 PureGoose truncated ServerHello emits distinct ALERT_DECODE_ERROR token",
         det,
     )
 

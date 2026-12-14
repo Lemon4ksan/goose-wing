@@ -44,6 +44,8 @@ modules:
 | Bracketed Hostname Validation | Hostname parsing confusion (CVE-2025-47912, CVE-2026-25679) | Enforces that `[` and `]` may only appear as enclosing brackets for valid RFC 5952 IPv6 addresses starting at character 0 of the host component. Non-IPv6 addresses in brackets (such as `http://[127.0.0.1]/` or `http://[example.com]/`) fail with `UrlParseError.InvalidIpv6`. Mid-host brackets (such as `http://foo[::1]/`) fail with `UrlParseError.ForbiddenHostCodePoint`. |
 | Relative Path Authority Protection | URL authority promotion (RFC 3986 §4.2, Go #81292) | Relative paths starting with encoded slashes or double slashes do not promote path elements to authority components when resolved against base URLs. |
 | Port Range Bounds | Out-of-range port injection (RFC 3986) | Validates that numeric ports fall within $[0, 65535]$. Values $> 65535$ or non-numeric port characters return `UrlParseError.InvalidPort`. Port 0 is rejected as an invalid endpoint for HTTP client requests. |
+| SSRF IPv6, Metadata, and Port Filtering | RFC 4193 ULA and cloud metadata SSRF | `security/ssrf.goose` enforces the `fc00::/7` ULA prefix mask (`00fc::1` allowed, `fc00::1` blocked), blocks cloud metadata endpoints (`100.100.100.200`, `metadata.goog`, `metadata.azure.internal`), and blocks internal service ports (`is_dangerous_service_port`). |
+| Full Mozilla Public Suffix Boundaries | Mozilla PSL DAFSA (`rfc`, `core`, `cookie`) | Full Mozilla Public Suffix List coverage recognizes multi-label public suffixes (`co.uk`, `github.io`) and returns an empty eTLD+1 for bare public suffixes across `core` and `cookie`. |
 | CSRF Resource Isolation | W3C Fetch Metadata Policy | Evaluates Sec-Fetch-Site, Sec-Fetch-Mode, and Sec-Fetch-Dest across the 9-row decision matrix ($\pi_{FM}$). Cross-site state-changing requests are rejected before body parsing. |
 
 ## 4. HTTP/1.1 parsing and request smuggling (`http/headers.goose`)
@@ -240,6 +242,9 @@ modules:
 | TLS 1.3 mTLS State Machine & Signature Defense | RFC 8446 §4.4.2 | Strict client certificate FSM: `ServerWaitCert` -> `ServerWaitCV` -> `ServerWaitFinished`. Rejects unexpected or omitted `CertificateVerify`. Verifies Ed25519 signature over transcript hash. Blocks legacy MD5/SHA-1 signatures in certificate chains. |
 | OAuth 2.1 PKCE Method Strictness | OAuth 2.1 §7.6.1, RFC 9700 | Rejects `plain` code challenge method in strict mode (`validate_code_challenge_strict`). Mandates `S256` hashing to prevent authorization code interception on public clients. |
 | RFC 9421 Signature Replay & Spoofing Defense | RFC 9421 §2.1 | Canonical component dictionary binds `@method`, `@authority`, `@path`, `@query`, and `@status` into the signature preimage. Cryptographic signature and parameters verification prevents request tampering and header injection. |
+| JWKS `x5c` Certificate Signature Verification | RFC 7517 §4.7 | `auth::parse_jwks_json` verifies certificate signatures inside `x5c` chains rather than trusting ASN.1 structure alone, rejecting forged `x5c` signatures fail-closed. |
+| Root Trust Store Capacity and Non-Aliasing Slots | `tls/x509.goose`, `http2/hpack.goose` | `TrustAnchorStore` holds 256 trust roots without silent truncation past 100 entries, and `g_hpack_slots` allocates distinct non-aliasing HPACK slots past index 64. |
+| Fail-Closed Offload Probes & Live Liveness | `net/driver/`, `net/pool.goose`, `wire/service.goose` | `wing_dpdk_probe` and Windows `wing_smartnic_probe` return `-ENOSYS` without hardware/environment opt-in; pooled connection liveness checks probe sockets via `tcp_recv_peek` (`MSG_PEEK`); `CircuitBreakerService` defaults to live `core::monotonic_now()`. |
 
 ## 18. Test coverage
 
@@ -266,7 +271,8 @@ in `tests/` and `tests/lit/`:
 - Security and perimeter suites: `tests/security_cve_test.goose`,
   `tests/security_historical_bugs_test.goose`,
   `tests/security_perimeter_test.goose`, `tests/adversarial_wire_test.goose`,
-  `tests/cookie_test.goose`, `tests/lit/verify_historical_cves.goose`,
+  `tests/regress_anti_cut_corners_test.goose`, `tests/cookie_test.goose`,
+  `tests/lit/verify_historical_cves.goose`,
   `tests/lit/verify_security_bug_hunter.goose`.
 - Core transport and pool suites: `tests/net_infra_test.goose`,
   `tests/net_proxy_test.goose`, `tests/net_tcp_test.goose`,
