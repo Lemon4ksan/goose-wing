@@ -627,6 +627,102 @@ fn test_round3_wire_and_h3_alerts(t: lit::T&) {
     };
 }
 
+fn test_round4_server_alerts(t: lit::T&) {
+    t.run("#650 EdgeFilter Pass failure blocks and non-Pass max_payload allows compliant payloads") { sub =>
+        var ef_pass = server::EdgeFilter { enabled: true, .. };
+        var r_pass = server::EdgeFilterRule {
+            verdict:           server::EdgeFilterVerdict.Pass,
+            max_payload_bytes: 10,
+            ..
+        };
+        let _ = r_pass.path_prefix.try_set("/api");
+        let _ = r_pass.method.try_set("POST");
+        let _ = r_pass.required_header.try_set("X-Auth");
+        sub.assert_true(server::add_edge_filter_rule(ef_pass, r_pass), "add Pass rule");
+
+        var hdr_ok = http::HeaderMap { .. };
+        let _ = http::append_header(hdr_ok, "X-Auth", "ok");
+        var hdr_missing = http::HeaderMap { .. };
+        sub.assert_eq(
+            server::evaluate_edge_filter(ef_pass, "POST", "/api/x", hdr_ok, 4),
+            server::EdgeFilterVerdict.Pass,
+            "#650 compliant request matches Pass rule",
+        );
+        sub.assert_eq(
+            server::evaluate_edge_filter(ef_pass, "POST", "/api/x", hdr_missing, 4),
+            server::EdgeFilterVerdict.BlockForbidden,
+            "#650 missing Pass required_header blocks without trailing block rule",
+        );
+        sub.assert_eq(
+            server::evaluate_edge_filter(ef_pass, "POST", "/api/x", hdr_ok, 64),
+            server::EdgeFilterVerdict.BlockForbidden,
+            "#650 oversize Pass request blocks without trailing block rule",
+        );
+
+        var ef_blk = server::EdgeFilter { enabled: true, .. };
+        var r_blk = server::EdgeFilterRule {
+            verdict:           server::EdgeFilterVerdict.BlockForbidden,
+            max_payload_bytes: 100,
+            ..
+        };
+        let _ = r_blk.path_prefix.try_set("/upload");
+        sub.assert_true(server::add_edge_filter_rule(ef_blk, r_blk), "add BlockForbidden size rule");
+        sub.assert_eq(
+            server::evaluate_edge_filter(ef_blk, "POST", "/upload/file", hdr_missing, 50),
+            server::EdgeFilterVerdict.Pass,
+            "#650 BlockForbidden max_payload_bytes allows compliant payload with empty required_header",
+        );
+        sub.assert_eq(
+            server::evaluate_edge_filter(ef_blk, "POST", "/upload/file", hdr_missing, 150),
+            server::EdgeFilterVerdict.BlockForbidden,
+            "#650 BlockForbidden max_payload_bytes blocks oversize payload",
+        );
+    };
+
+    t.run("#651 reactor_try_upgrade_h1_slot rejects TLS SNI vs Host mismatch before WS upgrade") { sub =>
+        var srv = server::HttpServer { .. };
+        server::init_http_server_inplace(srv, "127.0.0.1", 8443);
+        let ws_beh = realtime::WsBehavior { handler_id: 1, .. };
+        sub.assert_true(
+            server::add_ws_route(srv, "/ws", ws_beh),
+            "register ws route",
+        );
+
+        var wk = server_internal::ReactorWorkerContext { .. };
+        var table = server::SoAConnTable { max_slots: 4, .. };
+        let slot = server::soa_table_alloc(table, 1, 0);
+        assert(slot >= 0);
+        table.has_tls[slot] = true;
+        sub.assert_true(table.tls_snis[slot].try_set("a.example"), "set slot TLS SNI");
+
+        var leftover_pool: slice_pool<u8> = slice_pool<u8> {};
+        var slot_pool = server_internal::ReactorSlotPool { .. };
+        var total_served: i64 = 0;
+        var noop = wire::NoOpStage {};
+        var cork_wire: u8[>..] = [];
+
+        var chunk = server_internal::ReactorIngressBuf { .. };
+        assert(chunk.bytes.try_append("GET /ws HTTP/1.1\r\nHost: b.example\r\nUpgrade: websocket\r\n"));
+        assert(chunk.bytes.try_append("Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"));
+        assert(chunk.bytes.try_append("Sec-WebSocket-Version: 13\r\n\r\n"));
+        chunk.len = chunk.bytes.len;
+        let hdr_end = core::fast_find_crlfcrlf(chunk.bytes[..]);
+        let handled = server_internal::reactor_try_upgrade_h1_slot(
+            wk, srv, -1, table, leftover_pool, slot, -1, slot_pool, 1000, hdr_end, chunk, cork_wire,
+            total_served, noop,
+        );
+        sub.assert_true(handled, "#651 mismatched SNI/Host WS upgrade intercepted");
+        sub.assert_true(
+            core::contains(cork_wire[..], "421 Misdirected Request"),
+            "#651 mismatched SNI/Host emits 421 instead of 101 Switching Protocols",
+        );
+        sub.assert_false(
+            core::contains(cork_wire[..], "101 Switching Protocols"),
+            "#651 mismatched SNI/Host must not upgrade to WebSocket",
+        );
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("PR #36 Security & CI Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Auth & TLS alerts (#513, #514, #516)", test_auth_and_tls_alerts);
@@ -636,6 +732,7 @@ fn main() {
     lit::run_case(runner, "5. Round-3 Client alerts (#623-#627)", test_round3_client_alerts);
     lit::run_case(runner, "6. Round-3 TLS & QUIC alerts (#628-#633)", test_round3_tls_quic_alerts);
     lit::run_case(runner, "7. Round-3 H3 & gRPC alerts (#638, #639, #644)", test_round3_wire_and_h3_alerts);
+    lit::run_case(runner, "8. Round-4 Server alerts (#650, #651)", test_round4_server_alerts);
     let ok = lit::finish(runner);
     assert(ok);
 }

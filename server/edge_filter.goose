@@ -60,21 +60,17 @@ fn make_edge_filter_rule(
     return r;
 }
 
-fn edge_rule_matches(
-    rule:        const EdgeFilterRule&,
-    path:        const u8[:],
-    headers:     const http::HeaderMap&,
-    method:      const u8[:] = "",
-    payload_len: i64         = 0,
-) -> bool {
-    guard rule.enabled && rule.path_prefix.len > 0 else { return false; }
+fn edge_rule_scope_matches(
+    rule:   const EdgeFilterRule&,
+    path:   const u8[:],
+    method: const u8[:],
+) -> bool, bool {
+    guard rule.enabled && rule.path_prefix.len > 0 else { return false, true; }
     if rule.method.len > 0 && method.len > 0 && !rule.method[..].eq_ascii_fold(method) {
-        return false;
+        return false, true;
     }
     var canon_path: u8[..2048] = [];
-    guard canonicalize_route_path(path, canon_path) else {
-        return rule.verdict != EdgeFilterVerdict.Pass;
-    }
+    guard canonicalize_route_path(path, canon_path) else { return false, false; }
     let raw_pfx = rule.path_prefix[..];
     let pfx = if raw_pfx.len > 1 && raw_pfx[raw_pfx.len - 1] == '/' {
         raw_pfx[..^1]
@@ -83,16 +79,40 @@ fn edge_rule_matches(
     };
     let path_slice = canon_path[..];
     let pfx_len = pfx.len;
-    guard path_slice.len >= pfx_len && core::starts_with(path_slice, pfx)
-        && (pfx == "/" || path_slice.len == pfx_len || path_slice[pfx_len] == '/') else {
-        return false;
+    let matched = path_slice.len >= pfx_len && core::starts_with(path_slice, pfx) &&
+        (pfx == "/" || path_slice.len == pfx_len || path_slice[pfx_len] == '/');
+    return matched, true;
+}
+
+fn eval_edge_rule_constraints(
+    rule:        const EdgeFilterRule&,
+    headers:     const http::HeaderMap&,
+    payload_len: i64,
+) -> bool {
+    let over_size = rule.max_payload_bytes > 0 && payload_len > rule.max_payload_bytes;
+    let has_req_hdr = rule.required_header.len > 0;
+    let missing_hdr = has_req_hdr &&
+        !server_internal::has_non_empty_header_value(headers, rule.required_header[..]);
+    if rule.verdict == EdgeFilterVerdict.Pass {
+        return !over_size && !missing_hdr;
     }
-    if rule.max_payload_bytes > 0 && payload_len > rule.max_payload_bytes {
-        return rule.verdict != EdgeFilterVerdict.Pass;
+    if rule.max_payload_bytes <= 0 && !has_req_hdr {
+        return true;
     }
-    guard rule.required_header.len > 0 else { return true; }
-    let has_hdr = server_internal::has_non_empty_header_value(headers, rule.required_header[..]);
-    return if rule.verdict == EdgeFilterVerdict.Pass { has_hdr } else { !has_hdr };
+    return over_size || missing_hdr;
+}
+
+fn edge_rule_matches(
+    rule:        const EdgeFilterRule&,
+    path:        const u8[:],
+    headers:     const http::HeaderMap&,
+    method:      const u8[:] = "",
+    payload_len: i64         = 0,
+) -> bool {
+    let scope_ok, path_ok = edge_rule_scope_matches(rule, path, method);
+    guard path_ok else { return rule.verdict != EdgeFilterVerdict.Pass; }
+    guard scope_ok else { return false; }
+    return eval_edge_rule_constraints(rule, headers, payload_len);
 }
 
 // Evaluates request method, path, headers, and payload size against active edge filter rules.
@@ -112,8 +132,22 @@ fn evaluate_edge_filter(
     }
     var verdict = EdgeFilterVerdict.Pass;
     for &rule in filter.rules {
-        if edge_rule_matches(rule, path, headers, method, payload_len) {
+        let scope_ok, path_ok = edge_rule_scope_matches(rule, path, method);
+        if !path_ok {
+            verdict = if rule.verdict == EdgeFilterVerdict.Pass {
+                EdgeFilterVerdict.BlockForbidden
+            } else {
+                rule.verdict
+            };
+            break;
+        }
+        if !scope_ok { continue; }
+        if eval_edge_rule_constraints(rule, headers, payload_len) {
             verdict = rule.verdict;
+            break;
+        }
+        if rule.verdict == EdgeFilterVerdict.Pass {
+            verdict = EdgeFilterVerdict.BlockForbidden;
             break;
         }
     }

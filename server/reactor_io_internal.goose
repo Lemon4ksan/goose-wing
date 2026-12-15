@@ -1144,6 +1144,17 @@ fn reactor_try_upgrade_h1_slot<Stage>(
     );
     guard parse_st == server::H1WireParseStatus.Ok && consumed > 0 else { return false; }
 
+    let slot_sni = reactor_slot_sni_view(table, slot);
+    cork_wire.clear();
+    let sni_mismatch, sni_ok = server_internal::try_reject_sni_host_mismatch(server, slot_sni, req, cork_wire);
+    if sni_mismatch {
+        if sni_ok && cork_wire.len > 0 {
+            let _ = reactor_send_slot_wire(wk, server, table, slot, conn, cork_wire[..]);
+        }
+        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        return true;
+    }
+
     let peer_ip = reactor_select_slot_peer_ip(server, table, slot, conn);
     if reactor_try_upgrade_h2c_slot(
         wk, server, epfd, table, leftover_pool, slot, conn, slot_pool,
