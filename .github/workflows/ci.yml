@@ -507,6 +507,8 @@ jobs:
 
       - name: Enforce zero kept bounds checks across all targets
         run: |
+          goose fetch wing.goose
+          goose fetch tests/security_pr36_regress_test.goose
           python scripts/check_zero_bce.py --all
 
   unit-tests:

@@ -113,6 +113,7 @@ fn run_mode_keepalive_pool(port: u16) -> bool {
 // Mode 4: Automatic retry policy recovering from 503 Service Unavailable under SlicerToxic
 fn run_mode_retry_recovery(port: u16) -> bool {
     var s = make_chaos_client(port);
+    s.timeout_ms = 10000;
     client::add_retry(s.pipeline, 3, true);
     let r, err = client::get(s, "/flaky");
     guard http::ok(err) && r.status_code == 200 && r.body[..] == "RETRY_RECOVERED_OK" else {
