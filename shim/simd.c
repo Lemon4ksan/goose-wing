@@ -745,23 +745,27 @@ static uint32_t wing_adler32_avx2(uint32_t initial, const uint8_t *p, int64_t le
 #endif
 
 #if defined(__ARM_FEATURE_CRC32) || (defined(_MSC_VER) && defined(_M_ARM64))
+static inline uint64_t wing_le64_load_arm64(const uint8_t *p) {
+    return (uint64_t)p[0] | ((uint64_t)p[1] << 8) | ((uint64_t)p[2] << 16) | ((uint64_t)p[3] << 24) |
+           ((uint64_t)p[4] << 32) | ((uint64_t)p[5] << 40) | ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
+}
+
 static uint32_t wing_crc32_arm64(uint32_t initial, const uint8_t *p, int64_t len) {
     uint32_t crc = initial ^ 0xFFFFFFFFU;
     while (len >= 8) {
-        uint64_t v = 0;
-        memcpy(&v, p, 8);
-        crc = __crc32cd(crc, v);
+        uint64_t v = wing_le64_load_arm64(p);
+        crc = __crc32d(crc, v);
         p += 8;
         len -= 8;
     }
     if (len >= 4) {
         uint32_t v32 = wing_le32_load(p);
-        crc = __crc32cw(crc, v32);
+        crc = __crc32w(crc, v32);
         p += 4;
         len -= 4;
     }
     while (len > 0) {
-        crc = __crc32cb(crc, *p++);
+        crc = __crc32b(crc, *p++);
         len--;
     }
     return crc ^ 0xFFFFFFFFU;

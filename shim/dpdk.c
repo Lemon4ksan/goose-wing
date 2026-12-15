@@ -130,6 +130,8 @@ static int32_t dpdk_eal_init_locked(void) {
     return 0;
 }
 
+int32_t wing_dpdk_eal_init(void);
+
 int32_t wing_dpdk_probe(void) {
     if (wing_dpdk_eal_init() != 0) {
         return -38;

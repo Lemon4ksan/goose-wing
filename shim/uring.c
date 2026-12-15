@@ -223,7 +223,9 @@ typedef struct {
     uint32_t *cq_head;
     uint32_t *cq_tail;
     uint32_t *cq_ring_mask;
+    uint32_t *cq_ring_entries;
     struct io_uring_cqe *cqes;
+    uint32_t wait_need;
     wing_kernel_timespec legacy_timeout_ts;
     uint8_t was_busy;
 } wing_uring_mmap_ctx;
@@ -473,6 +475,7 @@ int64_t wing_uring_create(uint32_t entries, uint32_t flags) {
     ctx->cq_head = (uint32_t *)(cq_base + params.cq_off.head);
     ctx->cq_tail = (uint32_t *)(cq_base + params.cq_off.tail);
     ctx->cq_ring_mask = (uint32_t *)(cq_base + params.cq_off.ring_mask);
+    ctx->cq_ring_entries = (uint32_t *)(cq_base + params.cq_off.ring_entries);
     ctx->cqes = (struct io_uring_cqe *)(cq_base + params.cq_off.cqes);
 
     for (uint32_t i = 0; i < params.sq_entries; i++) {
@@ -754,6 +757,15 @@ int32_t wing_uring_wait_cqes(int64_t ring_fd, wing_cqes_rw cqes, uint32_t min_co
     }
     pthread_mutex_unlock(&ctx->sq_lock);
 
+    if (__atomic_load_n(&ctx->active, __ATOMIC_ACQUIRE) != 2) {
+        release_uring_ctx(ctx);
+        return got;
+    }
+    uint32_t cq_cap = ctx->cq_ring_entries ? *ctx->cq_ring_entries : need;
+    if (cq_cap > 0 && need > cq_cap) {
+        need = cq_cap;
+    }
+    __atomic_add_fetch(&ctx->wait_need, need, __ATOMIC_ACQ_REL);
     int32_t rc;
     if (timeout_ns >= 0 && (ctx->features & IORING_FEAT_EXT_ARG)) {
         wing_kernel_timespec ts;
@@ -767,6 +779,7 @@ int32_t wing_uring_wait_cqes(int64_t ring_fd, wing_cqes_rw cqes, uint32_t min_co
     } else {
         rc = wing_uring_enter_ext(ring_fd, 0, need, IORING_ENTER_GETEVENTS, NULL, (size_t)(_NSIG / 8));
     }
+    __atomic_sub_fetch(&ctx->wait_need, need, __ATOMIC_ACQ_REL);
 
     if (rc < 0 && rc != -ETIME && rc != -EINTR && rc != -EAGAIN) {
         release_uring_ctx(ctx);
@@ -1063,11 +1076,13 @@ void wing_uring_close(int64_t ring_fd) {
     }
 
     // Drain all active callers referencing closing_ctx (including concurrent pbuf alloc/free).
-    // If a waiter is parked in wait_cqes, cancel and inject a NOP CQE before awaiting refcount==0.
+    // If waiters are parked in wait_cqes, cancel and inject enough internal NOP CQEs to wake any min_complete.
     if (closing_ctx != NULL) {
         (void)__atomic_add_fetch(&g_uring_close_gen, 1, __ATOMIC_ACQ_REL);
+        int cancel_sent = 0;
         for (uint32_t wait_try = 0; __atomic_load_n(&closing_ctx->refcount, __ATOMIC_ACQUIRE) != 0; wait_try++) {
-            if (wait_try == 64U && closing_ctx->sqes_ptr != NULL && closing_ctx->sqes_ptr != MAP_FAILED) {
+            if (wait_try >= 64U && (wait_try % 64U) == 0U && closing_ctx->sqes_ptr != NULL &&
+                closing_ctx->sqes_ptr != MAP_FAILED) {
                 pthread_mutex_lock(&closing_ctx->sq_lock);
                 uint32_t tail = *closing_ctx->sq_tail;
                 uint32_t head = load_sq_head(closing_ctx);
@@ -1076,26 +1091,38 @@ void wing_uring_close(int64_t ring_fd) {
                     (void)flush_sq_ring(closing_ctx);
                     head = load_sq_head(closing_ctx);
                 }
-                if ((tail - head) < ring_entries) {
+                if (!cancel_sent && (tail - head) < ring_entries) {
                     uint32_t idx = tail & (*closing_ctx->sq_ring_mask);
                     struct io_uring_sqe *sqe = &closing_ctx->sqes_ptr[idx];
                     __builtin_memset(sqe, 0, sizeof(*sqe));
                     sqe->opcode = IORING_OP_ASYNC_CANCEL;
                     sqe->rw_flags = IORING_ASYNC_CANCEL_ANY | IORING_ASYNC_CANCEL_ALL;
+                    sqe->user_data = WING_URING_INTERNAL_SENTINEL;
                     closing_ctx->sq_array[idx] = idx;
                     tail++;
-                    if ((tail - head) < ring_entries) {
-                        uint32_t nop_idx = tail & (*closing_ctx->sq_ring_mask);
-                        struct io_uring_sqe *nop_sqe = &closing_ctx->sqes_ptr[nop_idx];
-                        __builtin_memset(nop_sqe, 0, sizeof(*nop_sqe));
-                        nop_sqe->opcode = IORING_OP_NOP;
-                        nop_sqe->user_data = WING_URING_INTERNAL_SENTINEL;
-                        closing_ctx->sq_array[nop_idx] = nop_idx;
-                        tail++;
-                    }
-                    __atomic_store_n(closing_ctx->sq_tail, tail, __ATOMIC_RELEASE);
-                    (void)flush_sq_ring(closing_ctx);
+                    cancel_sent = 1;
                 }
+                uint32_t target_nops = __atomic_load_n(&closing_ctx->wait_need, __ATOMIC_ACQUIRE);
+                if (target_nops == 0U) target_nops = 1U;
+                uint32_t sent_nops = 0;
+                while (sent_nops < target_nops) {
+                    if ((tail - head) >= ring_entries) {
+                        __atomic_store_n(closing_ctx->sq_tail, tail, __ATOMIC_RELEASE);
+                        if (flush_sq_ring(closing_ctx) < 0) break;
+                        head = load_sq_head(closing_ctx);
+                        if ((tail - head) >= ring_entries) break;
+                    }
+                    uint32_t nop_idx = tail & (*closing_ctx->sq_ring_mask);
+                    struct io_uring_sqe *nop_sqe = &closing_ctx->sqes_ptr[nop_idx];
+                    __builtin_memset(nop_sqe, 0, sizeof(*nop_sqe));
+                    nop_sqe->opcode = IORING_OP_NOP;
+                    nop_sqe->user_data = WING_URING_INTERNAL_SENTINEL;
+                    closing_ctx->sq_array[nop_idx] = nop_idx;
+                    tail++;
+                    sent_nops++;
+                }
+                __atomic_store_n(closing_ctx->sq_tail, tail, __ATOMIC_RELEASE);
+                (void)flush_sq_ring(closing_ctx);
                 pthread_mutex_unlock(&closing_ctx->sq_lock);
             }
             sched_yield();
@@ -1128,6 +1155,7 @@ void wing_uring_close(int64_t ring_fd) {
             __builtin_memset(sqe, 0, sizeof(*sqe));
             sqe->opcode = IORING_OP_ASYNC_CANCEL;
             sqe->rw_flags = IORING_ASYNC_CANCEL_ANY | IORING_ASYNC_CANCEL_ALL;
+            sqe->user_data = WING_URING_INTERNAL_SENTINEL;
             closing_ctx->sq_array[idx] = idx;
             __atomic_store_n(closing_ctx->sq_tail, tail + 1, __ATOMIC_RELEASE);
             (void)flush_sq_ring(closing_ctx);

@@ -73,21 +73,22 @@ fn native_tls_csprng_bytes(out: u8[:]) -> i32 {
 // Lazy auxiliary storage for `CipherSlot` fields unused by standard PureGoose server connections
 // (SAN hosts, blocking-socket rx overflow buffer, and client-side NewSessionTicket cache).
 struct CipherSlotAux {
-    in_use:           bool                    = false,
-    san_hosts:        u8[..128][..8]          = [],
-    rx_plain_buf:     u8[..16640]             = [],
-    rx_plain_pos:     i64                     = 0,
-    post_hs_buf:      u8[..16384]             = [],
-    pha_offered:      bool                    = false,
-    pha_transcript:   tls::Transcript         = tls::Transcript { .. },
-    pha_cert_der:     u8[..4096]              = [],
-    pha_chain_der:    u8[..4096][..3]         = [],
-    pha_priv_seed:    u8[32]                  = [0; 32],
-    pha_key_kind:     tls::PrivateKeyKind     = tls::PrivateKeyKind.Unknown,
-    pha_rsa_key_slot: i32                     = -1,
-    pha_rsa_key_gen:  u32                     = 0,
-    pha_out_records:  u8[..16384]             = [],
-    ticket_cache:     tls::SessionTicketCache = tls::SessionTicketCache { .. },
+    in_use:                bool                    = false,
+    san_hosts:             u8[..128][..8]          = [],
+    rx_plain_buf:          u8[..16640]             = [],
+    rx_plain_pos:          i64                     = 0,
+    post_hs_buf:           u8[..16384]             = [],
+    pha_offered:           bool                    = false,
+    pha_transcript:        tls::Transcript         = tls::Transcript { .. },
+    pha_cert_der:          u8[..4096]              = [],
+    pha_chain_der:         u8[..4096][..3]         = [],
+    pha_priv_seed:         u8[32]                  = [0; 32],
+    pha_key_kind:          tls::PrivateKeyKind     = tls::PrivateKeyKind.Unknown,
+    pha_rsa_key_slot:      i32                     = -1,
+    pha_rsa_key_gen:       u32                     = 0,
+    owns_pha_rsa_key_slot: bool                    = false,
+    pha_out_records:       u8[..16384]             = [],
+    ticket_cache:          tls::SessionTicketCache = tls::SessionTicketCache { .. },
 }
 
 var g_tls_cipher_aux_pool: CipherSlotAux[>..] = [];
@@ -106,11 +107,12 @@ fn reset_cipher_slot_aux_locked(aux: CipherSlotAux&) {
         aux.pha_out_records.clear();
     }
     core::secure_zeroize_32(aux.pha_priv_seed);
-    if aux.pha_rsa_key_slot >= 0 {
+    if aux.owns_pha_rsa_key_slot && aux.pha_rsa_key_slot >= 0 {
         tls::release_rsa_key_slot_locked(aux.pha_rsa_key_slot, aux.pha_rsa_key_gen);
     }
     aux.pha_rsa_key_slot = -1;
     aux.pha_rsa_key_gen = 0;
+    aux.owns_pha_rsa_key_slot = false;
     aux.pha_key_kind = tls::PrivateKeyKind.Unknown;
     aux.pha_offered = false;
     aux.pha_transcript = tls::Transcript { .. };
@@ -201,9 +203,10 @@ fn build_pha_cert_flight_hs_bytes(
         var sig_buf: u8[..512] = [];
         defer core::secure_zeroize_slice(sig_buf[..]);
         guard ok_cvi && cv_len >= 0 && cv_len <= cv_in.len else { return false; }
+        let pref_rsa = select_rsa_pss_scheme_from_list(cert_req.sig_algorithms[..]);
         let sig_scheme, ok_sig = sign_certificate_verify(
             aux.pha_cert_der[..], aux.pha_priv_seed, cv_in[..cv_len], sig_buf,
-            aux.pha_rsa_key_slot, aux.pha_rsa_key_gen,
+            aux.pha_rsa_key_slot, aux.pha_rsa_key_gen, pref_rsa,
         );
         guard ok_sig && cert_req.sig_algorithms.contains(sig_scheme) else { return false; }
         var cv_pay: u8[..1024] = [];

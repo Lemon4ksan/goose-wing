@@ -110,6 +110,7 @@ struct ServerClientHelloChoice {
     psk_secret:           u8[..48]   = [],
     psk_suite:            u16        = 0,
     psk_max_early:        u32        = 0,
+    psk_alpn_hash:        u64        = 0,
     matched_ticket:       u8[..1536] = [],
     selected_psk_id:      u16        = 0,
     has_early_data:       bool       = false,
@@ -219,6 +220,7 @@ fn eval_ch_psk_policy(
     if psk_matched {
         out.psk_suite = psk_meta.cipher_suite;
         out.psk_max_early = psk_meta.max_early_data;
+        out.psk_alpn_hash = psk_meta.alpn_hash;
         let _ = out.matched_ticket.try_set(psk_meta.ticket_id[..]);
     }
     return true;
@@ -718,7 +720,7 @@ fn open_ech_inner_with_ctx(
     guard pay_end >= pay_off && pay_end <= outer_aad.len else { return false; }
     core::secure_zeroize_slice(outer_aad[pay_off..pay_end]);
 
-    var inner_padded: u8[..544] = [];
+    var inner_padded: u8[..4096] = [];
     defer core::secure_zeroize_slice(inner_padded[..]);
     guard core::hpke_open(hpke_ctx, outer_aad[..], payload, inner_padded) else { return false; }
     return reconstruct_ch_inner_from_padded(inner_padded[..], outer_sid, outer_entries, out_inner_ch);

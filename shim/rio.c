@@ -174,6 +174,7 @@ typedef struct {
     uint64_t rq_id;
     uint64_t recv_cq;
     uint64_t send_cq;
+    int64_t sock_fd;
     int in_use;
 } wing_rio_rq_entry;
 
@@ -184,6 +185,7 @@ typedef struct {
     uint64_t rq_id;
     uint64_t recv_cq;
     uint64_t send_cq;
+    int64_t sock_fd;
     int in_use;
     int is_send;
 } wing_rio_inflight_req;
@@ -224,26 +226,74 @@ void wing_rio_hs_unlock(void) {
     LeaveCriticalSection(&g_rio_hs_cs);
 }
 
-static void record_rio_rq(uint64_t rq_id, uint64_t recv_cq, uint64_t send_cq) {
-    if (rq_id == 0) return;
+static int cq_id_is_tracked_locked(uint64_t cq_id) {
+    if (cq_id == 0) return 0;
+    WING_RIO_CQ cq = (WING_RIO_CQ)(uintptr_t)cq_id;
+    for (int i = 0; i < WING_RIO_MAX_CQS; i++) {
+        if (g_rio_cqs[i].cq == cq && !g_rio_cqs[i].closing) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int rq_has_inflight_locked(uint64_t rq_id) {
+    for (int i = 0; i < WING_RIO_MAX_INFLIGHT; i++) {
+        if (g_rio_inflight[i].in_use && g_rio_inflight[i].rq_id == rq_id) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int reserve_rio_rq_slot(int64_t sock_fd, uint64_t recv_cq, uint64_t send_cq) {
+    AcquireSRWLockExclusive(&g_rio_cqs_lock);
     AcquireSRWLockExclusive(&g_rio_inflight_lock);
     int free_idx = -1;
     for (int i = 0; i < WING_RIO_MAX_RQS; i++) {
-        if (g_rio_rqs[i].in_use && g_rio_rqs[i].rq_id == rq_id) {
-            g_rio_rqs[i].recv_cq = recv_cq;
-            g_rio_rqs[i].send_cq = send_cq;
-            ReleaseSRWLockExclusive(&g_rio_inflight_lock);
-            return;
+        if (!g_rio_rqs[i].in_use) {
+            if (free_idx < 0) free_idx = i;
+            continue;
         }
-        if (free_idx < 0 && !g_rio_rqs[i].in_use) {
-            free_idx = i;
+        int stale =
+            (!cq_id_is_tracked_locked(g_rio_rqs[i].recv_cq) && !cq_id_is_tracked_locked(g_rio_rqs[i].send_cq)) ||
+            (g_rio_rqs[i].sock_fd == sock_fd);
+        if (stale && !rq_has_inflight_locked(g_rio_rqs[i].rq_id)) {
+            memset(&g_rio_rqs[i], 0, sizeof(g_rio_rqs[i]));
+            if (free_idx < 0) free_idx = i;
         }
     }
     if (free_idx >= 0) {
-        g_rio_rqs[free_idx].rq_id = rq_id;
+        g_rio_rqs[free_idx].rq_id = 0;
         g_rio_rqs[free_idx].recv_cq = recv_cq;
         g_rio_rqs[free_idx].send_cq = send_cq;
+        g_rio_rqs[free_idx].sock_fd = sock_fd;
         g_rio_rqs[free_idx].in_use = 1;
+    }
+    ReleaseSRWLockExclusive(&g_rio_inflight_lock);
+    ReleaseSRWLockExclusive(&g_rio_cqs_lock);
+    return free_idx;
+}
+
+static void commit_rio_rq_slot(int slot_idx, uint64_t rq_id) {
+    if (slot_idx < 0 || slot_idx >= WING_RIO_MAX_RQS) return;
+    AcquireSRWLockExclusive(&g_rio_inflight_lock);
+    if (rq_id != 0) {
+        g_rio_rqs[slot_idx].rq_id = rq_id;
+    } else {
+        memset(&g_rio_rqs[slot_idx], 0, sizeof(g_rio_rqs[slot_idx]));
+    }
+    ReleaseSRWLockExclusive(&g_rio_inflight_lock);
+}
+
+static void retire_rio_rqs_for_cq(uint64_t cq_id) {
+    if (cq_id == 0) return;
+    AcquireSRWLockExclusive(&g_rio_inflight_lock);
+    for (int i = 0; i < WING_RIO_MAX_RQS; i++) {
+        if (g_rio_rqs[i].in_use && (g_rio_rqs[i].recv_cq == cq_id || g_rio_rqs[i].send_cq == cq_id) &&
+            !rq_has_inflight_locked(g_rio_rqs[i].rq_id)) {
+            memset(&g_rio_rqs[i], 0, sizeof(g_rio_rqs[i]));
+        }
     }
     ReleaseSRWLockExclusive(&g_rio_inflight_lock);
 }
@@ -252,10 +302,12 @@ static uint64_t alloc_rio_inflight(uint64_t rq_id, uint64_t buf_id, uint64_t use
     AcquireSRWLockExclusive(&g_rio_inflight_lock);
     uint64_t recv_cq = 0;
     uint64_t send_cq = 0;
+    int64_t sock_fd = 0;
     for (int i = 0; i < WING_RIO_MAX_RQS; i++) {
         if (g_rio_rqs[i].in_use && g_rio_rqs[i].rq_id == rq_id) {
             recv_cq = g_rio_rqs[i].recv_cq;
             send_cq = g_rio_rqs[i].send_cq;
+            sock_fd = g_rio_rqs[i].sock_fd;
             break;
         }
     }
@@ -272,6 +324,7 @@ static uint64_t alloc_rio_inflight(uint64_t rq_id, uint64_t buf_id, uint64_t use
             g_rio_inflight[idx].rq_id = rq_id;
             g_rio_inflight[idx].recv_cq = recv_cq;
             g_rio_inflight[idx].send_cq = send_cq;
+            g_rio_inflight[idx].sock_fd = sock_fd;
             g_rio_inflight[idx].is_send = is_send;
             g_rio_inflight[idx].in_use = 1;
             g_rio_inflight_cursor = (idx + 1U) % WING_RIO_MAX_INFLIGHT;
@@ -390,6 +443,81 @@ static wing_rio_cq_slot *acquire_rio_cq_slot(WING_RIO_CQ cq) {
     return slot;
 }
 
+static int retire_rio_inflight(uint64_t wrapper_ctx, ULONGLONG *out_user_ctx, uint64_t *out_buf_id);
+
+static void drain_and_cancel_rio_cq(WING_RIO_CQ cq) {
+    if (cq == NULL || !g_rio.RIODequeueCompletion) return;
+    uint64_t cq_id = (uint64_t)(uintptr_t)cq;
+    WING_RIO_RESULT batch[256];
+    for (int pass = 0; pass < 64; pass++) {
+        ULONG n = g_rio.RIODequeueCompletion(cq, batch, 256);
+        if (n == WING_RIO_CORRUPT_CQ || n == 0) break;
+        for (ULONG k = 0; k < n; k++) {
+            uint64_t buf_to_release = 0;
+            if (retire_rio_inflight((uint64_t)batch[k].RequestCorrelation, &batch[k].RequestCorrelation,
+                                    &buf_to_release)) {
+                if (buf_to_release != 0) release_rio_reg_buf(buf_to_release);
+            }
+        }
+        if (n < 256) break;
+    }
+
+    int64_t cancel_socks[64];
+    int n_socks = 0;
+    AcquireSRWLockExclusive(&g_rio_inflight_lock);
+    for (int i = 0; i < WING_RIO_MAX_INFLIGHT && n_socks < 64; i++) {
+        if (g_rio_inflight[i].in_use && ((!g_rio_inflight[i].is_send && g_rio_inflight[i].recv_cq == cq_id) ||
+                                         (g_rio_inflight[i].is_send && g_rio_inflight[i].send_cq == cq_id))) {
+            int64_t s = g_rio_inflight[i].sock_fd;
+            if (s > 0) {
+                int dup = 0;
+                for (int j = 0; j < n_socks; j++) {
+                    if (cancel_socks[j] == s) {
+                        dup = 1;
+                        break;
+                    }
+                }
+                if (!dup) cancel_socks[n_socks++] = s;
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_rio_inflight_lock);
+
+    for (int i = 0; i < n_socks; i++) {
+        (void)CancelIoEx((HANDLE)(uintptr_t)cancel_socks[i], NULL);
+    }
+
+    for (int wait_pass = 0; wait_pass < 16; wait_pass++) {
+        int any_drained = 0;
+        for (;;) {
+            ULONG n = g_rio.RIODequeueCompletion(cq, batch, 256);
+            if (n == WING_RIO_CORRUPT_CQ || n == 0) break;
+            any_drained = 1;
+            for (ULONG k = 0; k < n; k++) {
+                uint64_t buf_to_release = 0;
+                if (retire_rio_inflight((uint64_t)batch[k].RequestCorrelation, &batch[k].RequestCorrelation,
+                                        &buf_to_release)) {
+                    if (buf_to_release != 0) release_rio_reg_buf(buf_to_release);
+                }
+            }
+            if (n < 256) break;
+        }
+        int remaining = 0;
+        AcquireSRWLockExclusive(&g_rio_inflight_lock);
+        for (int i = 0; i < WING_RIO_MAX_INFLIGHT; i++) {
+            if (g_rio_inflight[i].in_use && ((!g_rio_inflight[i].is_send && g_rio_inflight[i].recv_cq == cq_id) ||
+                                             (g_rio_inflight[i].is_send && g_rio_inflight[i].send_cq == cq_id))) {
+                remaining = 1;
+                break;
+            }
+        }
+        ReleaseSRWLockExclusive(&g_rio_inflight_lock);
+        if (!remaining) break;
+        if (!any_drained) SwitchToThread();
+    }
+    retire_rio_rqs_for_cq(cq_id);
+}
+
 static void release_rio_cq_slot(wing_rio_cq_slot *slot) {
     if (!slot) return;
     WING_RIO_CQ close_cq = NULL;
@@ -407,21 +535,8 @@ static void release_rio_cq_slot(wing_rio_cq_slot *slot) {
     }
     ReleaseSRWLockExclusive(&g_rio_cqs_lock);
     if (close_cq != NULL && g_rio.RIOCloseCompletionQueue) {
+        drain_and_cancel_rio_cq(close_cq);
         g_rio.RIOCloseCompletionQueue(close_cq);
-        uint64_t closed_id = (uint64_t)(uintptr_t)close_cq;
-        for (int i = 0; i < WING_RIO_MAX_INFLIGHT; i++) {
-            uint64_t rel_buf = 0;
-            AcquireSRWLockExclusive(&g_rio_inflight_lock);
-            if (g_rio_inflight[i].in_use && ((!g_rio_inflight[i].is_send && g_rio_inflight[i].recv_cq == closed_id) ||
-                                             (g_rio_inflight[i].is_send && g_rio_inflight[i].send_cq == closed_id))) {
-                rel_buf = g_rio_inflight[i].buf_id;
-                memset(&g_rio_inflight[i], 0, sizeof(g_rio_inflight[i]));
-            }
-            ReleaseSRWLockExclusive(&g_rio_inflight_lock);
-            if (rel_buf != 0) {
-                release_rio_reg_buf(rel_buf);
-            }
-        }
     }
     if (close_ev != NULL) CloseHandle(close_ev);
 }
@@ -624,20 +739,8 @@ void wing_rio_close_cq(uint64_t cq_id) {
     }
     ReleaseSRWLockExclusive(&g_rio_cqs_lock);
     if (close_cq != NULL) {
+        drain_and_cancel_rio_cq(close_cq);
         g_rio.RIOCloseCompletionQueue(close_cq);
-        for (int i = 0; i < WING_RIO_MAX_INFLIGHT; i++) {
-            uint64_t rel_buf = 0;
-            AcquireSRWLockExclusive(&g_rio_inflight_lock);
-            if (g_rio_inflight[i].in_use && ((!g_rio_inflight[i].is_send && g_rio_inflight[i].recv_cq == cq_id) ||
-                                             (g_rio_inflight[i].is_send && g_rio_inflight[i].send_cq == cq_id))) {
-                rel_buf = g_rio_inflight[i].buf_id;
-                memset(&g_rio_inflight[i], 0, sizeof(g_rio_inflight[i]));
-            }
-            ReleaseSRWLockExclusive(&g_rio_inflight_lock);
-            if (rel_buf != 0) {
-                release_rio_reg_buf(rel_buf);
-            }
-        }
     }
     if (close_ev != NULL) CloseHandle(close_ev);
 }
@@ -760,14 +863,19 @@ uint64_t wing_rio_create_rq_ctx(int64_t sock_fd, uint32_t max_recv, uint32_t max
     if (sock_fd <= 0 || recv_cq == 0 || send_cq == 0 || !g_rio.RIOCreateRequestQueue) {
         return 0;
     }
+    int rq_slot = reserve_rio_rq_slot(sock_fd, recv_cq, send_cq);
+    if (rq_slot < 0) {
+        return 0;
+    }
     WING_RIO_RQ rq =
         g_rio.RIOCreateRequestQueue((SOCKET)sock_fd, max_recv, 1, max_send, 1, (WING_RIO_CQ)(uintptr_t)recv_cq,
                                     (WING_RIO_CQ)(uintptr_t)send_cq, (PVOID)(uintptr_t)sock_ctx);
     if ((uintptr_t)rq == (uintptr_t)RIO_INVALID_RQ) {
+        commit_rio_rq_slot(rq_slot, 0);
         return 0;
     }
     uint64_t rq_id = (uint64_t)(uintptr_t)rq;
-    record_rio_rq(rq_id, recv_cq, send_cq);
+    commit_rio_rq_slot(rq_slot, rq_id);
     return rq_id;
 }
 

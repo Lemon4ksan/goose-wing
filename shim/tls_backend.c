@@ -317,6 +317,12 @@ typedef struct {
     void (*SSL_CTX_free)(void *);
     int (*SSL_CTX_up_ref)(void *);
     long (*SSL_CTX_ctrl)(void *, int, long, void *);
+    int (*SSL_CTX_set_min_proto_version)(void *, uint16_t);
+    int (*SSL_CTX_set1_groups_list)(void *, const char *);
+    uint32_t (*SSL_CTX_set_mode)(void *, uint32_t);
+    int (*SSL_CTX_set_session_cache_mode)(void *, int);
+    int (*SSL_CTX_add_extra_chain_cert)(void *, void *);
+    int (*SSL_CTX_set_tlsext_ticket_keys)(void *, const void *, size_t);
     uint64_t (*SSL_CTX_set_options)(void *, uint64_t);
     uint64_t (*SSL_CTX_clear_options)(void *, uint64_t);
     int (*SSL_CTX_set_cipher_list)(void *, const char *);
@@ -361,6 +367,7 @@ typedef struct {
     int (*SSL_shutdown)(void *);
     int (*SSL_get_error)(const void *, int);
     long (*SSL_ctrl)(void *, int, long, void *);
+    int (*SSL_set_tlsext_host_name)(void *, const char *);
     int (*SSL_set1_host)(void *, const char *);
     void *(*SSL_get0_param)(void *);
     int (*X509_VERIFY_PARAM_set1_ip_asc)(void *, const char *);
@@ -609,7 +616,20 @@ static void ossl_probe_impl(void) {
     ok &= load_fn_sym(&g_ossl.SSL_CTX_new, dyn_sym(slib, "SSL_CTX_new"));
     ok &= load_fn_sym(&g_ossl.SSL_CTX_free, dyn_sym(slib, "SSL_CTX_free"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_up_ref, dyn_sym(slib, "SSL_CTX_up_ref"));
-    ok &= load_fn_sym(&g_ossl.SSL_CTX_ctrl, dyn_sym(slib, "SSL_CTX_ctrl"));
+    (void)load_fn_sym(&g_ossl.SSL_CTX_set_min_proto_version, dyn_sym(slib, "SSL_CTX_set_min_proto_version"));
+    (void)load_fn_sym(&g_ossl.SSL_CTX_set1_groups_list, dyn_sym(slib, "SSL_CTX_set1_groups_list"));
+    (void)load_fn_sym(&g_ossl.SSL_CTX_set_mode, dyn_sym(slib, "SSL_CTX_set_mode"));
+    (void)load_fn_sym(&g_ossl.SSL_CTX_set_session_cache_mode, dyn_sym(slib, "SSL_CTX_set_session_cache_mode"));
+    (void)load_fn_sym(&g_ossl.SSL_CTX_add_extra_chain_cert, dyn_sym(slib, "SSL_CTX_add_extra_chain_cert"));
+    (void)load_fn_sym(&g_ossl.SSL_CTX_set_tlsext_ticket_keys, dyn_sym(slib, "SSL_CTX_set_tlsext_ticket_keys"));
+    if (g_ossl.is_boringssl) {
+        (void)load_fn_sym(&g_ossl.SSL_CTX_ctrl, dyn_sym(slib, "SSL_CTX_ctrl"));
+        if (g_ossl.SSL_CTX_ctrl == NULL) {
+            ok &= (g_ossl.SSL_CTX_set_min_proto_version != NULL && g_ossl.SSL_CTX_set1_groups_list != NULL);
+        }
+    } else {
+        ok &= load_fn_sym(&g_ossl.SSL_CTX_ctrl, dyn_sym(slib, "SSL_CTX_ctrl"));
+    }
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_options, dyn_sym(slib, "SSL_CTX_set_options"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_clear_options, dyn_sym(slib, "SSL_CTX_clear_options"));
     ok &= load_fn_sym(&g_ossl.SSL_CTX_set_cipher_list, dyn_sym(slib, "SSL_CTX_set_cipher_list"));
@@ -654,7 +674,15 @@ static void ossl_probe_impl(void) {
     ok &= load_fn_sym(&g_ossl.SSL_write, dyn_sym(slib, "SSL_write"));
     (void)load_fn_sym(&g_ossl.SSL_shutdown, dyn_sym(slib, "SSL_shutdown"));
     ok &= load_fn_sym(&g_ossl.SSL_get_error, dyn_sym(slib, "SSL_get_error"));
-    ok &= load_fn_sym(&g_ossl.SSL_ctrl, dyn_sym(slib, "SSL_ctrl"));
+    (void)load_fn_sym(&g_ossl.SSL_set_tlsext_host_name, dyn_sym(slib, "SSL_set_tlsext_host_name"));
+    if (g_ossl.is_boringssl) {
+        (void)load_fn_sym(&g_ossl.SSL_ctrl, dyn_sym(slib, "SSL_ctrl"));
+        if (g_ossl.SSL_ctrl == NULL) {
+            ok &= (g_ossl.SSL_set_tlsext_host_name != NULL);
+        }
+    } else {
+        ok &= load_fn_sym(&g_ossl.SSL_ctrl, dyn_sym(slib, "SSL_ctrl"));
+    }
     ok &= load_fn_sym(&g_ossl.SSL_set1_host, dyn_sym(slib, "SSL_set1_host"));
     ok &= load_fn_sym(&g_ossl.SSL_get0_param, dyn_sym(slib, "SSL_get0_param"));
     ok &= load_fn_sym(&g_ossl.X509_VERIFY_PARAM_set1_ip_asc, dyn_sym(clib, "X509_VERIFY_PARAM_set1_ip_asc"));
@@ -1508,7 +1536,7 @@ static int ossl_ticket_key_evp_cb(void *ssl, unsigned char *key_name, unsigned c
 }
 
 static void ossl_apply_process_ticket_keys(void *ssl_ctx) {
-    if (ssl_ctx == NULL || g_ossl.SSL_CTX_ctrl == NULL) return;
+    if (ssl_ctx == NULL) return;
     static const unsigned char sid_ctx[] = "wing-tls-srv-v1";
     if (g_ossl.SSL_CTX_set_session_id_context != NULL) {
         (void)g_ossl.SSL_CTX_set_session_id_context(ssl_ctx, sid_ctx, (unsigned int)(sizeof(sid_ctx) - 1));
@@ -1527,7 +1555,12 @@ static void ossl_apply_process_ticket_keys(void *ssl_ctx) {
         (void)g_ossl.SSL_CTX_set_tlsext_ticket_key_evp_cb(ssl_ctx, ossl_ticket_key_evp_cb);
         return;
     }
-    long klen = g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_SET_TLSEXT_TICKET_KEYS, 0, NULL);
+    long klen = 0;
+    if (g_ossl.SSL_CTX_set_tlsext_ticket_keys != NULL && g_ossl.is_boringssl) {
+        klen = 48;
+    } else if (g_ossl.SSL_CTX_ctrl != NULL) {
+        klen = g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_SET_TLSEXT_TICKET_KEYS, 0, NULL);
+    }
     if (klen != 48 && klen != 80) return;
     uint8_t tmp[80];
     ticket_key_lock();
@@ -1546,7 +1579,11 @@ static void ossl_apply_process_ticket_keys(void *ssl_ctx) {
         }
         return;
     }
-    (void)g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_SET_TLSEXT_TICKET_KEYS, klen, tmp);
+    if (g_ossl.SSL_CTX_set_tlsext_ticket_keys != NULL && (g_ossl.is_boringssl || g_ossl.SSL_CTX_ctrl == NULL)) {
+        (void)g_ossl.SSL_CTX_set_tlsext_ticket_keys(ssl_ctx, tmp, (size_t)klen);
+    } else if (g_ossl.SSL_CTX_ctrl != NULL) {
+        (void)g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_SET_TLSEXT_TICKET_KEYS, klen, tmp);
+    }
     wing_tls_zeroize(tmp, sizeof(tmp));
 }
 
@@ -1820,7 +1857,11 @@ static int ossl_configure_client_host(wing_tls_ep_t *ep) {
         }
         return WING_TLS_ST_OK;
     }
-    (void)g_ossl.SSL_ctrl(ep->ossl_ssl, OSSL_CTRL_SET_SNI, 0, ep->sni);
+    if (g_ossl.SSL_set_tlsext_host_name != NULL && (g_ossl.is_boringssl || g_ossl.SSL_ctrl == NULL)) {
+        (void)g_ossl.SSL_set_tlsext_host_name(ep->ossl_ssl, ep->sni);
+    } else if (g_ossl.SSL_ctrl != NULL) {
+        (void)g_ossl.SSL_ctrl(ep->ossl_ssl, OSSL_CTRL_SET_SNI, 0, ep->sni);
+    }
     if (!ep->insecure_skip_verify && g_ossl.SSL_set1_host(ep->ossl_ssl, ep->sni) != 1) {
         return WING_TLS_ST_VERIFY_ERR;
     }
@@ -1842,17 +1883,46 @@ static int alpn_wire_contains_h2(const uint8_t *wire, size_t len) {
     return 0;
 }
 
+static int ossl_ctx_set_min_proto(void *ssl_ctx, long min_proto) {
+    if (g_ossl.SSL_CTX_set_min_proto_version != NULL && (g_ossl.is_boringssl || g_ossl.SSL_CTX_ctrl == NULL)) {
+        return g_ossl.SSL_CTX_set_min_proto_version(ssl_ctx, (uint16_t)min_proto) == 1;
+    }
+    if (g_ossl.SSL_CTX_ctrl != NULL) {
+        return g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_SET_MIN_PROTO_VERSION, min_proto, NULL) == 1;
+    }
+    return 0;
+}
+
+static int ossl_ctx_set_groups(void *ssl_ctx, const char *groups) {
+    if (g_ossl.SSL_CTX_set1_groups_list != NULL && (g_ossl.is_boringssl || g_ossl.SSL_CTX_ctrl == NULL)) {
+        return g_ossl.SSL_CTX_set1_groups_list(ssl_ctx, groups) == 1;
+    }
+    if (g_ossl.SSL_CTX_ctrl != NULL) {
+        return g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_SET_GROUPS_LIST, 0, (void *)groups) == 1;
+    }
+    return 0;
+}
+
+static void ossl_ctx_set_cache_mode(void *ssl_ctx, long mode) {
+    if (g_ossl.SSL_CTX_set_session_cache_mode != NULL && (g_ossl.is_boringssl || g_ossl.SSL_CTX_ctrl == NULL)) {
+        (void)g_ossl.SSL_CTX_set_session_cache_mode(ssl_ctx, (int)mode);
+    } else if (g_ossl.SSL_CTX_ctrl != NULL) {
+        (void)g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_SET_SESS_CACHE_MODE, mode, NULL);
+    }
+}
+
 static int ossl_configure_ctx_common(void *ssl_ctx, int is_server, int min_version, int no_session_tickets,
                                      int enable_pq_hybrid, const uint8_t *alpn_wire, size_t alpn_wire_len) {
     long min_proto = (min_version == WING_TLS_MIN_TLS12) ? OSSL_TLS1_2_VERSION : OSSL_TLS1_3_VERSION;
-    if (g_ossl.SSL_CTX_ctrl != NULL &&
-        g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_SET_MIN_PROTO_VERSION, min_proto, NULL) != 1) {
+    if (!ossl_ctx_set_min_proto(ssl_ctx, min_proto)) {
         return 0;
     }
     if (g_ossl.SSL_CTX_clear_options != NULL) {
         (void)g_ossl.SSL_CTX_clear_options(ssl_ctx, OSSL_SSL_OP_IGNORE_UNEXPECTED_EOF);
     }
-    if (g_ossl.SSL_CTX_ctrl != NULL) {
+    if (g_ossl.SSL_CTX_set_mode != NULL && (g_ossl.is_boringssl || g_ossl.SSL_CTX_ctrl == NULL)) {
+        (void)g_ossl.SSL_CTX_set_mode(ssl_ctx, (uint32_t)OSSL_MODE_RELEASE_BUFFERS);
+    } else if (g_ossl.SSL_CTX_ctrl != NULL) {
         (void)g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_MODE, OSSL_MODE_RELEASE_BUFFERS, NULL);
     }
     if (min_version == WING_TLS_MIN_TLS12 || alpn_wire_contains_h2(alpn_wire, alpn_wire_len)) {
@@ -1862,18 +1932,14 @@ static int ossl_configure_ctx_common(void *ssl_ctx, int is_server, int min_versi
             return 0;
         }
     }
-    if (g_ossl.SSL_CTX_ctrl != NULL) {
-        int groups_ok = 0;
-        if (enable_pq_hybrid && (g_ossl.is_boringssl || g_ossl.version_num >= 0x30500000UL)) {
-            groups_ok = g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_SET_GROUPS_LIST, 0,
-                                            (void *)"X25519MLKEM768:X25519:P-256:P-384") == 1;
-            if (!groups_ok && g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
-        }
-        if (!groups_ok) {
-            if (g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_SET_GROUPS_LIST, 0, (void *)"X25519:P-256:P-384") != 1 &&
-                g_ossl.ERR_clear_error != NULL) {
-                g_ossl.ERR_clear_error();
-            }
+    int groups_ok = 0;
+    if (enable_pq_hybrid && (g_ossl.is_boringssl || g_ossl.version_num >= 0x30500000UL)) {
+        groups_ok = ossl_ctx_set_groups(ssl_ctx, "X25519MLKEM768:X25519:P-256:P-384");
+        if (!groups_ok && g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
+    }
+    if (!groups_ok) {
+        if (!ossl_ctx_set_groups(ssl_ctx, "X25519:P-256:P-384") && g_ossl.ERR_clear_error != NULL) {
+            g_ossl.ERR_clear_error();
         }
     }
     if (no_session_tickets) {
@@ -1883,14 +1949,11 @@ static int ossl_configure_ctx_common(void *ssl_ctx, int is_server, int min_versi
         if (g_ossl.SSL_CTX_set_num_tickets != NULL) {
             (void)g_ossl.SSL_CTX_set_num_tickets(ssl_ctx, 0);
         }
-        if (is_server && g_ossl.SSL_CTX_ctrl != NULL) {
-            (void)g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_SET_SESS_CACHE_MODE, OSSL_SESS_CACHE_OFF, NULL);
+        if (is_server) {
+            ossl_ctx_set_cache_mode(ssl_ctx, OSSL_SESS_CACHE_OFF);
         }
     } else if (is_server) {
-        if (g_ossl.SSL_CTX_ctrl != NULL) {
-            (void)g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_SET_SESS_CACHE_MODE,
-                                      OSSL_SESS_CACHE_SERVER | OSSL_SESS_CACHE_NO_INTERNAL, NULL);
-        }
+        ossl_ctx_set_cache_mode(ssl_ctx, OSSL_SESS_CACHE_SERVER | OSSL_SESS_CACHE_NO_INTERNAL);
         if (g_ossl.SSL_CTX_set_num_tickets != NULL) {
             (void)g_ossl.SSL_CTX_set_num_tickets(ssl_ctx, 1);
         }
@@ -1925,7 +1988,13 @@ static int ossl_load_cert_key_pem(void *ssl_ctx, wing_tls_ro cert_pem, wing_tls_
             if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
             break;
         }
-        if (g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_EXTRA_CHAIN_CERT, 0, ca) != 1) {
+        int added = 0;
+        if (g_ossl.SSL_CTX_add_extra_chain_cert != NULL && (g_ossl.is_boringssl || g_ossl.SSL_CTX_ctrl == NULL)) {
+            added = (g_ossl.SSL_CTX_add_extra_chain_cert(ssl_ctx, ca) == 1);
+        } else if (g_ossl.SSL_CTX_ctrl != NULL) {
+            added = (g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_EXTRA_CHAIN_CERT, 0, ca) == 1);
+        }
+        if (!added) {
             g_ossl.X509_free(ca);
             g_ossl.BIO_free(cbio);
             if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
@@ -2504,7 +2573,7 @@ static int st_open_ep(wing_tls_ep_t *ep) {
     /* SecureTransport supports up to TLS 1.2 only: require explicit TlsMinVersion.Tls12 opt-in. */
     if (ep->is_server || ep->min_version != WING_TLS_MIN_TLS12) return WING_TLS_ST_UNAVAILABLE;
     if (!ep->insecure_skip_verify && !ep->use_system_roots) return WING_TLS_ST_VERIFY_ERR;
-    if (!ep->insecure_skip_verify && ep->sni[0] == '\0') return WING_TLS_ST_VERIFY_ERR;
+    if (!ep->insecure_skip_verify && (ep->sni[0] == '\0' || ep->server_is_ip_literal)) return WING_TLS_ST_VERIFY_ERR;
     ep->st_ctx = g_st.SSLCreateContext(NULL, ST_SSL_CLIENT_SIDE, ST_SSL_STREAM_TYPE);
     if (ep->st_ctx == NULL) return WING_TLS_ST_ERR;
     if (g_st.SSLSetIOFuncs(ep->st_ctx, st_io_read, st_io_write) != ST_ERR_SUCCESS ||
@@ -2565,6 +2634,9 @@ static int32_t st_step_hs(wing_tls_ep_t *ep) {
         st_osstatus_t st = g_st.SSLHandshake(ep->st_ctx);
         if (st == ST_ERR_PEER_AUTH_COMPLETED && ep->insecure_skip_verify) continue;
         if (st == ST_ERR_SUCCESS) {
+            if (!ep->insecure_skip_verify && (ep->sni[0] == '\0' || ep->server_is_ip_literal)) {
+                return WING_TLS_ST_VERIFY_ERR;
+            }
             ep->established = 1;
             if (g_st.SSLCopyALPNProtocols != NULL && g_st.CFArrayGetCount != NULL &&
                 g_st.CFArrayGetValueAtIndex != NULL && g_st.CFStringGetCString != NULL) {
@@ -4620,9 +4692,8 @@ int64_t wing_tls_client_ctx_create(int32_t min_version, int32_t flags, wing_tls_
         }
         g_ossl.SSL_CTX_set_verify(cctx->ssl_ctx, OSSL_SSL_VERIFY_PEER, NULL);
     }
-    if (cctx->enable_session_cache && g_ossl.SSL_CTX_ctrl != NULL && g_ossl.SSL_CTX_sess_set_new_cb != NULL) {
-        (void)g_ossl.SSL_CTX_ctrl(cctx->ssl_ctx, OSSL_CTRL_SET_SESS_CACHE_MODE,
-                                  OSSL_SESS_CACHE_CLIENT | OSSL_SESS_CACHE_NO_INTERNAL, NULL);
+    if (cctx->enable_session_cache && g_ossl.SSL_CTX_sess_set_new_cb != NULL) {
+        ossl_ctx_set_cache_mode(cctx->ssl_ctx, OSSL_SESS_CACHE_CLIENT | OSSL_SESS_CACHE_NO_INTERNAL);
         g_ossl.SSL_CTX_sess_set_new_cb(cctx->ssl_ctx, ossl_cli_new_sess_cb);
     }
     if (cctx->keylog_file != NULL && g_ossl.SSL_CTX_set_keylog_callback != NULL) {

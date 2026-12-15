@@ -629,6 +629,19 @@ fn release_rsa_key_slot(slot_idx: i32, generation: u32) {
     release_rsa_key_slot_locked(slot_idx, generation);
 }
 
+fn clone_rsa_key_slot(slot_idx: i32, generation: u32) -> i32, u32 {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_CIPHER_SLOTS);
+    let idx = slot_idx as i64;
+    guard generation != 0 && idx >= 0 && idx < g_tls_rsa_keys.len else { return -1, 0; }
+    let src .= g_tls_rsa_keys[idx];
+    guard src.in_use && src.generation == generation else { return -1, 0; }
+    let n = src.n;
+    let e = src.e;
+    let d = src.d;
+    return alloc_rsa_key_slot_locked(n[..], e[..], d[..]);
+}
+
 fn release_server_credentials_locked(cfg: ServerHandshakeConfig&) {
     core::secure_zeroize_32(cfg.priv_seed);
     release_rsa_key_slot_locked(cfg.rsa_key_slot, cfg.rsa_key_gen);

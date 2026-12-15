@@ -201,15 +201,7 @@ fn parse_crl_issuing_dp(ext_oct_raw: const u8[:], out_scope: CrlIdpScope&) -> bo
         return false;
     }
     if idp_seq.buf.len > 0 && idp_seq.buf[0] == 0xA0 {
-        var dp_ctx = core::cursor_from(idp_seq.buf[..0]);
-        var dp_tag: u8 = 0;
-        var dp_inner = core::cursor_from(idp_seq.buf[..0]);
-        guard tls::get_asn1_element(idp_seq, 0xA0, dp_ctx) &&
-            tls::get_any_asn1_element(dp_ctx, dp_tag, dp_inner) &&
-            (dp_tag == 0xA0 || dp_tag == 0xA1) &&
-            dp_ctx.cursor_len() == 0 else {
-            return false;
-        }
+        return false;
     }
     var indirect = false;
     var only_attr = false;
@@ -218,9 +210,7 @@ fn parse_crl_issuing_dp(ext_oct_raw: const u8[:], out_scope: CrlIdpScope&) -> bo
         return false;
     }
     if idp_seq.buf.len > 0 && idp_seq.buf[0] == 0x83 {
-        var reasons_el = core::cursor_from(idp_seq.buf[..0]);
-        guard tls::get_asn1_element(idp_seq, 0x83, reasons_el) else { return false; }
-        guard reasons_el.buf.len >= 2 && reasons_el.buf[0] <= 7 else { return false; }
+        return false;
     }
     guard crl_read_idp_opt_bool(idp_seq, 0x84, indirect) &&
         crl_read_idp_opt_bool(idp_seq, 0x85, only_attr) &&
@@ -569,6 +559,9 @@ fn crl_check_der_revocation_core(
         return tls::Alert.DecodeError;
     }
     if idp_scope.has_idp {
+        if (idp_scope.only_ca || idp_scope.only_user) && target_is_ca < 0 {
+            return tls::Alert.UnsupportedCertificate;
+        }
         if target_is_ca == 0 && idp_scope.only_ca { return tls::Alert.UnsupportedCertificate; }
         if target_is_ca == 1 && idp_scope.only_user { return tls::Alert.UnsupportedCertificate; }
     }

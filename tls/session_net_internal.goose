@@ -438,7 +438,6 @@ fn dispatch_post_handshake_record(
     let aux_i = ensure_cipher_slot_aux_locked(slot);
     guard aux_i >= 0 && aux_i < g_tls_cipher_aux_pool.len else { return tls::Alert.InternalError; }
     let aux .= g_tls_cipher_aux_pool[aux_i];
-    guard aux.post_hs_buf.len > 0 || hs_bytes.len >= 4 else { return tls::Alert.DecodeError; }
     guard aux.post_hs_buf.try_append(hs_bytes) else {
         core::secure_zeroize_slice(aux.post_hs_buf[..]);
         aux.post_hs_buf.clear();

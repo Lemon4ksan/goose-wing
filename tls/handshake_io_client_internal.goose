@@ -516,17 +516,21 @@ fn build_ech_sealed_client_hello(
     is_hrr_ch2:    bool,
     ech_state:     EchClientState&,
     out_ch_msg:    u8[..4096]&,
-    legacy_sid:    const u8[:] = "",
+    legacy_sid:    const u8[:]      = "",
+    share_sel:     ChShareSelection = ChShareSelection.Standard,
 ) -> bool {
     var ech_enc: u8[32] = [0; 32];
     if !is_hrr_ch2 {
         guard init_ech_sender_state(config, ech_state, ech_enc) else { return false; }
     }
-    let outer_exts: u16[3] = [
+    var outer_exts: u16[..4] = [
         rfc::TLS_EXT_SUPPORTED_GROUPS,
         rfc::TLS_EXT_SIGNATURE_ALGORITHMS,
         rfc::TLS_EXT_KEY_SHARE,
     ];
+    if hrr_cookie.len > 0 {
+        guard outer_exts.try_push(rfc::TLS_EXT_COOKIE) else { return false; }
+    }
     let inner_sni = if config.server_name.len > 0 { config.server_name[..] } else { ech_state.cfg.public_name[..] };
     var inner_padded: u8[..512] = [];
     defer core::secure_zeroize_slice(inner_padded[..]);
@@ -550,7 +554,7 @@ fn build_ech_sealed_client_hello(
         client_random, client_pub, ech_state.cfg.public_name[..], "",
         ch_outer_pay, "", 0, enable_pq, pq_pub, placeholder_ext[..],
         hrr_cookie, false, 32, nist_pub, false,
-        if is_hrr_ch2 { ChShareSelection.PqOnly } else { ChShareSelection.Standard },
+        share_sel,
         legacy_sid,
     );
     var ch_inner_pay: u8[..4096] = [];

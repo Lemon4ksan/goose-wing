@@ -57,10 +57,12 @@ typedef struct {
 
 typedef struct {
     // Metadata cache line (written only during create/destroy under g_spsc_lock)
-    WING_ALIGN_CACHE uint64_t handle;
-    wing_spsc_ring_t *ring;
+    WING_ALIGN_CACHE volatile uint64_t handle;
+    wing_spsc_ring_t *volatile ring;
     volatile uint32_t state; /* 0 = free, 1 = active, 2 = closing */
-    uint8_t pad_meta[WING_CACHE_LINE - sizeof(uint64_t) - sizeof(wing_spsc_ring_t *) - sizeof(uint32_t)];
+    uint64_t next_gen;
+    uint8_t
+        pad_meta[WING_CACHE_LINE - sizeof(uint64_t) - sizeof(wing_spsc_ring_t *) - sizeof(uint32_t) - sizeof(uint64_t)];
 
     // Producer cache line (written only by producer in push)
     WING_ALIGN_CACHE volatile uint32_t prod_busy;
@@ -72,10 +74,19 @@ typedef struct {
 } wing_spsc_slot_t;
 
 #define WING_SPSC_MAX_SLOTS 4096u
+#define WING_SPSC_MAX_GEN 0xFFFFFFFFFFFFULL
 static wing_spsc_slot_t g_spsc_slots[WING_SPSC_MAX_SLOTS];
 static wing_ht_lock_t g_spsc_lock = WING_HT_LOCK_INIT;
-static uint32_t g_spsc_next_gen = 1u;
 static uint32_t g_spsc_cursor = 0u;
+
+static inline uint32_t spsc_load32_seq_cst(const volatile uint32_t *p) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    MemoryBarrier();
+    return (uint32_t)ReadAcquire((const volatile LONG *)p);
+#else
+    return __atomic_load_n(p, __ATOMIC_SEQ_CST);
+#endif
+}
 
 static inline uint32_t spsc_load32_acquire(const volatile uint32_t *p) {
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -155,6 +166,23 @@ static inline void spsc_store_release(volatile uint64_t *p, uint64_t v) {
 #endif
 }
 
+static inline wing_spsc_ring_t *spsc_load_ring_acquire(wing_spsc_ring_t *const volatile *p) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    wing_spsc_ring_t *v = (wing_spsc_ring_t *)ReadPointerAcquire((PVOID const volatile *)p);
+    return v;
+#else
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#endif
+}
+
+static inline void spsc_store_ring_release(wing_spsc_ring_t *volatile *p, wing_spsc_ring_t *v) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    WritePointerRelease((PVOID volatile *)p, (PVOID)v);
+#else
+    __atomic_store_n(p, v, __ATOMIC_RELEASE);
+#endif
+}
+
 static uint32_t next_pow2_u32(uint32_t n) {
     if (n <= 2) return 2;
     n--;
@@ -212,15 +240,12 @@ int32_t wing_spsc_create(uint32_t min_capacity, uint64_t *out_handle, uint32_t *
         uint32_t idx = (g_spsc_cursor + step) % WING_SPSC_MAX_SLOTS;
         wing_spsc_slot_t *s = &g_spsc_slots[idx];
         if (spsc_load32_acquire(&s->state) == 0 && spsc_load32_acquire(&s->prod_busy) == 0 &&
-            spsc_load32_acquire(&s->cons_busy) == 0) {
-            uint32_t gen = g_spsc_next_gen++;
-            if (g_spsc_next_gen == 0 || g_spsc_next_gen > 0xFFFFU) {
-                g_spsc_next_gen = 1u;
-            }
-            if (gen == 0) gen = 1u;
-            h = ((uint64_t)gen << 16) | (uint64_t)(idx + 1u);
-            s->handle = h;
-            s->ring = ring;
+            spsc_load32_acquire(&s->cons_busy) == 0 && s->next_gen < WING_SPSC_MAX_GEN) {
+            uint64_t gen = s->next_gen + 1ULL;
+            s->next_gen = gen;
+            h = (gen << 16) | (uint64_t)(idx + 1u);
+            spsc_store_release(&s->handle, h);
+            spsc_store_ring_release(&s->ring, ring);
             spsc_store32_release(&s->state, 1u);
             g_spsc_cursor = (idx + 1u) % WING_SPSC_MAX_SLOTS;
             break;
@@ -249,14 +274,14 @@ void wing_spsc_destroy(uint64_t handle) {
     if (!slot) return;
     wing_spsc_ring_t *ring = NULL;
     wing_ht_lock(&g_spsc_lock);
-    if (slot->handle == handle && spsc_load32_acquire(&slot->state) == 1u) {
+    if (spsc_load_acquire(&slot->handle) == handle && spsc_load32_acquire(&slot->state) == 1u) {
         spsc_store32_seq_cst(&slot->state, 2u);
-        while (spsc_load32_acquire(&slot->prod_busy) != 0 || spsc_load32_acquire(&slot->cons_busy) != 0) {
+        while (spsc_load32_seq_cst(&slot->prod_busy) != 0 || spsc_load32_seq_cst(&slot->cons_busy) != 0) {
             wing_ht_cpu_yield();
         }
-        ring = slot->ring;
-        slot->ring = NULL;
-        slot->handle = 0;
+        ring = spsc_load_ring_acquire(&slot->ring);
+        spsc_store_ring_release(&slot->ring, NULL);
+        spsc_store_release(&slot->handle, 0);
         spsc_store32_release(&slot->state, 0u);
     }
     wing_ht_unlock(&g_spsc_lock);
@@ -268,9 +293,16 @@ void wing_spsc_destroy(uint64_t handle) {
 int32_t wing_spsc_push(uint64_t handle, uint64_t value) {
     wing_spsc_slot_t *slot = spsc_slot_from_handle(handle);
     if (!slot) return -1;
+    if (spsc_load32_acquire(&slot->state) != 1u || spsc_load_acquire(&slot->handle) != handle) {
+        return -2;
+    }
     spsc_store32_seq_cst(&slot->prod_busy, 1u);
-    wing_spsc_ring_t *ring = slot->ring;
-    if (spsc_load32_acquire(&slot->state) != 1u || slot->handle != handle || !ring || !ring->buffer) {
+    if (spsc_load32_seq_cst(&slot->state) != 1u || spsc_load_acquire(&slot->handle) != handle) {
+        spsc_store32_release(&slot->prod_busy, 0u);
+        return -2;
+    }
+    wing_spsc_ring_t *ring = spsc_load_ring_acquire(&slot->ring);
+    if (!ring || !ring->buffer) {
         spsc_store32_release(&slot->prod_busy, 0u);
         return -2;
     }
@@ -294,9 +326,16 @@ int32_t wing_spsc_pop(uint64_t handle, uint64_t *out_value) {
     if (!out_value) return -1;
     wing_spsc_slot_t *slot = spsc_slot_from_handle(handle);
     if (!slot) return -1;
+    if (spsc_load32_acquire(&slot->state) != 1u || spsc_load_acquire(&slot->handle) != handle) {
+        return -2;
+    }
     spsc_store32_seq_cst(&slot->cons_busy, 1u);
-    wing_spsc_ring_t *ring = slot->ring;
-    if (spsc_load32_acquire(&slot->state) != 1u || slot->handle != handle || !ring || !ring->buffer) {
+    if (spsc_load32_seq_cst(&slot->state) != 1u || spsc_load_acquire(&slot->handle) != handle) {
+        spsc_store32_release(&slot->cons_busy, 0u);
+        return -2;
+    }
+    wing_spsc_ring_t *ring = spsc_load_ring_acquire(&slot->ring);
+    if (!ring || !ring->buffer) {
         spsc_store32_release(&slot->cons_busy, 0u);
         return -2;
     }

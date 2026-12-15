@@ -246,6 +246,9 @@ int32_t wing_mmap_file_open(wing_bytes_ro path, uint64_t *out_handle, uint64_t *
 #else
     // Linux / macOS: use pread() instead of MAP_SHARED mmap to avoid SIGBUS on external truncation.
     int open_flags = O_RDONLY;
+#ifdef O_NONBLOCK
+    nofollow_file |= O_NONBLOCK;
+#endif
 #ifdef O_CLOEXEC
     open_flags |= O_CLOEXEC;
 #endif
@@ -358,6 +361,9 @@ int32_t wing_mmap_file_open_jailed(wing_bytes_ro root_dir, wing_bytes_ro rel_pat
 #ifdef O_DIRECTORY
     root_flags |= O_DIRECTORY;
 #endif
+#ifdef O_NONBLOCK
+    nofollow_file |= O_NONBLOCK;
+#endif
 #ifdef O_CLOEXEC
     root_flags |= O_CLOEXEC;
 #endif
@@ -374,6 +380,9 @@ int32_t wing_mmap_file_open_jailed(wing_bytes_ro root_dir, wing_bytes_ro rel_pat
 #ifdef O_NOFOLLOW
     nofollow_dir |= O_NOFOLLOW;
     nofollow_file |= O_NOFOLLOW;
+#endif
+#ifdef O_NONBLOCK
+    nofollow_file |= O_NONBLOCK;
 #endif
 #ifdef O_CLOEXEC
     nofollow_dir |= O_CLOEXEC;
@@ -489,36 +498,6 @@ static int32_t mmap_file_send_locked(const wing_mmap_file_t *mf, uint64_t offset
     wing_bytes_ro slice = {mf->base + offset, (int64_t)to_send};
     return wing_tcp_send(sock_fd, slice);
 #elif defined(_WIN32)
-    if (!mf->file_handle || mf->file_handle == INVALID_HANDLE_VALUE) return -1;
-    OVERLAPPED ov;
-    memset(&ov, 0, sizeof(ov));
-    ov.Offset = (DWORD)(offset & 0xFFFFFFFFULL);
-    ov.OffsetHigh = (DWORD)(offset >> 32);
-    ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (ov.hEvent != NULL) {
-        BOOL ok = TransmitFile((SOCKET)sock_fd, mf->file_handle, to_send, 0, &ov, NULL, 0);
-        if (ok) {
-            CloseHandle(ov.hEvent);
-            return (int32_t)to_send;
-        }
-        int err = WSAGetLastError();
-        if (err == WSA_IO_PENDING || err == ERROR_IO_PENDING) {
-            DWORD sent_bytes = 0;
-            DWORD flags = 0;
-            if (WSAGetOverlappedResult((SOCKET)sock_fd, &ov, &sent_bytes, TRUE, &flags)) {
-                CloseHandle(ov.hEvent);
-                return (int32_t)sent_bytes;
-            }
-            err = WSAGetLastError();
-        }
-        CloseHandle(ov.hEvent);
-        if (err == WSAEWOULDBLOCK) {
-            return -2;
-        }
-        if (err != WSAENOTSOCK && err != WSAEOPNOTSUPP && err != WSAEINVAL) {
-            return -1;
-        }
-    }
     if (!mf->base) return -1;
     int sent = -1;
 #if defined(_MSC_VER)
@@ -701,6 +680,9 @@ int32_t wing_write_file_nofollow(wing_bytes_ro path, wing_bytes_ro data, int32_t
     int flags = O_WRONLY | O_CREAT;
 #ifdef O_NOFOLLOW
     flags |= O_NOFOLLOW;
+#endif
+#ifdef O_NONBLOCK
+    nofollow_file |= O_NONBLOCK;
 #endif
 #ifdef O_CLOEXEC
     flags |= O_CLOEXEC;

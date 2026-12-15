@@ -280,6 +280,7 @@ enum ServerPskLookupMode {
 struct ServerPskMatchMeta {
     cipher_suite:   u16        = 0,
     max_early_data: u32        = 0,
+    alpn_hash:      u64        = 0,
     ticket_id:      u8[..1536] = [],
 }
 
@@ -307,16 +308,17 @@ fn try_match_single_psk_binder(
     var age_add:   u32 = 0;
     var issued_ms: i64 = 0;
     var max_early: u32 = 0;
+    var alpn_hash: u64 = 0;
     let cur_ms = core::unix_milli(core::now());
     let found_ticket = if lookup_mode == ServerPskLookupMode.StatelessOnly {
-        open_pure_server_stateless_ticket_full(
+        open_pure_server_stateless_ticket_with_alpn(
             ticket_id, require_client_cert, cur_ms, client_sni, ca_policy_hash,
-            full_psk, cs, age_add, issued_ms, max_early,
+            full_psk, cs, age_add, issued_ms, max_early, alpn_hash,
         )
     } else {
-        lookup_server_ticket_with_meta(
-            ticket_id, require_client_cert, full_psk, cs, age_add, issued_ms, max_early, cur_ms,
-            client_sni, ca_policy_hash,
+        lookup_server_ticket_with_alpn_meta(
+            ticket_id, require_client_cert, full_psk, cs, age_add, issued_ms, max_early, alpn_hash,
+            cur_ms, client_sni, ca_policy_hash,
         )
     };
     if !found_ticket || (full_psk.len != 32 && full_psk.len != 48) {
@@ -356,6 +358,7 @@ fn try_match_single_psk_binder(
     guard out_psk.try_set(full_psk[..]) else { return false, false; }
     out_meta.cipher_suite = suite;
     out_meta.max_early_data = max_early;
+    out_meta.alpn_hash = alpn_hash;
     let _ = out_meta.ticket_id.try_set(ticket_id);
     return true, true;
 }

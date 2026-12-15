@@ -27,6 +27,7 @@ const MAX_BACKEND_TRANSPORT_SLOTS: i64 = 4096;
 
 struct TlsBackendTransportSlot {
     in_use:     bool             = false,
+    generation: u64              = 0,
     ep:         tls::TlsEndpoint = tls::TlsEndpoint { .. },
     rx_pending: u8[..16640]      = [],
     rx_pos:     i64              = 0,
@@ -34,21 +35,29 @@ struct TlsBackendTransportSlot {
 
 var g_backend_transport_slots: TlsBackendTransportSlot[>..] = [];
 
-var g_backend_transport_active: i64 = 0;
+var g_backend_transport_active:   i64 = 0;
+var g_backend_transport_next_gen: u64 = 1;
+
+fn next_backend_transport_gen() -> u64 {
+    let gen = g_backend_transport_next_gen;
+    g_backend_transport_next_gen = if gen == 0xFFFFFFFFFFFFFFFF { 1 } else { gen + 1 };
+    return gen;
+}
 
 fn alloc_backend_transport_slot(ep: tls::TlsEndpoint) -> i64 {
     native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
+    let gen = next_backend_transport_gen();
     if g_backend_transport_active == g_backend_transport_slots.len {
         guard g_backend_transport_slots.len < MAX_BACKEND_TRANSPORT_SLOTS else { return -1; }
         let idx = g_backend_transport_slots.len;
-        g_backend_transport_slots.push(TlsBackendTransportSlot { in_use: true, ep: ep, .. });
+        g_backend_transport_slots.push(TlsBackendTransportSlot { in_use: true, generation: gen, ep: ep, .. });
         g_backend_transport_active = core::add_sat_i64(g_backend_transport_active, 1);
         return idx;
     }
     for &slot, i in g_backend_transport_slots {
         if !slot.in_use {
-            slot = TlsBackendTransportSlot { in_use: true, ep: ep, .. };
+            slot = TlsBackendTransportSlot { in_use: true, generation: gen, ep: ep, .. };
             g_backend_transport_active += 1;
             return i;
         }
@@ -56,19 +65,20 @@ fn alloc_backend_transport_slot(ep: tls::TlsEndpoint) -> i64 {
     return -1;
 }
 
-fn release_backend_transport_slot(slot_id: i64) -> bool {
+fn release_backend_transport_slot(slot_id: i64, expected_gen: u64 = 0) -> bool {
     var ep = tls::TlsEndpoint { closed: true, .. };
     var was_in_use = false;
     native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
     if slot_id >= 0 && slot_id < g_backend_transport_slots.len {
         let slot .= g_backend_transport_slots[slot_id];
-        if slot.in_use {
+        if slot.in_use && (expected_gen == 0 || slot.generation == expected_gen) {
             ep = slot.ep;
             was_in_use = true;
             core::secure_zeroize_slice(slot.rx_pending[..]);
             slot.rx_pending.clear();
             slot.rx_pos = 0;
             slot.ep = tls::TlsEndpoint { closed: true, .. };
+            slot.generation = 0;
             slot.in_use = false;
             g_backend_transport_active = core::sub_sat_i64(g_backend_transport_active, 1);
         }
@@ -80,23 +90,24 @@ fn release_backend_transport_slot(slot_id: i64) -> bool {
     return was_in_use;
 }
 
-fn get_backend_transport_ep(slot_id: i64) -> tls::TlsEndpoint, bool {
+fn get_backend_transport_ep(slot_id: i64) -> tls::TlsEndpoint, u64, bool {
     native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
     guard slot_id >= 0 && slot_id < g_backend_transport_slots.len else {
-        return tls::TlsEndpoint { closed: true, .. }, false;
+        return tls::TlsEndpoint { closed: true, .. }, 0, false;
     }
     let slot .= g_backend_transport_slots[slot_id];
-    guard slot.in_use else { return tls::TlsEndpoint { closed: true, .. }, false; }
-    return slot.ep, true;
+    guard slot.in_use && slot.generation != 0 else { return tls::TlsEndpoint { closed: true, .. }, 0, false; }
+    return slot.ep, slot.generation, true;
 }
 
-fn set_backend_transport_ep(slot_id: i64, ep: tls::TlsEndpoint) {
+fn set_backend_transport_ep(slot_id: i64, expected_gen: u64, ep: tls::TlsEndpoint) {
     native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
-    guard slot_id >= 0 && slot_id < g_backend_transport_slots.len else { return; }
-    if g_backend_transport_slots[slot_id].in_use {
-        g_backend_transport_slots[slot_id].ep = ep;
+    guard slot_id >= 0 && slot_id < g_backend_transport_slots.len && expected_gen != 0 else { return; }
+    let slot .= g_backend_transport_slots[slot_id];
+    if slot.in_use && slot.generation == expected_gen {
+        slot.ep = ep;
     }
 }
 
@@ -123,14 +134,15 @@ recursive fn endpoint_drain_to_fd(ep: tls::TlsEndpoint&, fd: i64) -> bool {
     return true;
 }
 
-fn take_backend_staged_rx(slot_id: i64, out_buf: u8[:]) -> i64 {
+fn take_backend_staged_rx(slot_id: i64, expected_gen: u64, out_buf: u8[:]) -> i64 {
     native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
-    guard slot_id >= 0 && slot_id < g_backend_transport_slots.len else { return 0; }
+    guard slot_id >= 0 && slot_id < g_backend_transport_slots.len && expected_gen != 0 else { return 0; }
     let slot .= g_backend_transport_slots[slot_id];
+    guard slot.in_use && slot.generation == expected_gen else { return 0; }
     let pos = slot.rx_pos;
     let total = slot.rx_pending.len;
-    guard slot.in_use && pos >= 0 && pos < total && total <= slot.rx_pending.cap else {
+    guard pos >= 0 && pos < total && total <= slot.rx_pending.cap else {
         slot.rx_pending.clear();
         slot.rx_pos = 0;
         return 0;
@@ -145,13 +157,13 @@ fn take_backend_staged_rx(slot_id: i64, out_buf: u8[:]) -> i64 {
     return take;
 }
 
-fn advance_backend_staged_rx(slot_id: i64, fed: i64) {
-    guard fed > 0 else { return; }
+fn advance_backend_staged_rx(slot_id: i64, expected_gen: u64, fed: i64) {
+    guard fed > 0 && expected_gen != 0 else { return; }
     native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
     guard slot_id >= 0 && slot_id < g_backend_transport_slots.len else { return; }
     let slot .= g_backend_transport_slots[slot_id];
-    guard slot.in_use else { return; }
+    guard slot.in_use && slot.generation == expected_gen else { return; }
     let next_pos = core::add_sat_i64(slot.rx_pos, fed);
     if next_pos >= slot.rx_pending.len {
         slot.rx_pending.clear();
@@ -161,34 +173,40 @@ fn advance_backend_staged_rx(slot_id: i64, fed: i64) {
     }
 }
 
-fn save_backend_staged_rx(slot_id: i64, leftover: const u8[:]) {
+fn save_backend_staged_rx(slot_id: i64, expected_gen: u64, leftover: const u8[:]) {
+    guard expected_gen != 0 else { return; }
     native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
     guard slot_id >= 0 && slot_id < g_backend_transport_slots.len else { return; }
     let slot .= g_backend_transport_slots[slot_id];
-    guard slot.in_use else { return; }
+    guard slot.in_use && slot.generation == expected_gen else { return; }
     let _ = slot.rx_pending.try_set(leftover);
     slot.rx_pos = 0;
 }
 
-fn endpoint_feed_staged_rx(slot_id: i64, ep: tls::TlsEndpoint&) -> i64, tls::TlsBackendStatus {
+fn endpoint_feed_staged_rx(
+    slot_id:      i64,
+    expected_gen: u64,
+    ep:           tls::TlsEndpoint&,
+) -> i64, tls::TlsBackendStatus {
     var tmp: u8[16640] = [0; 16640];
-    let staged_n = take_backend_staged_rx(slot_id, tmp[..]);
+    let staged_n = take_backend_staged_rx(slot_id, expected_gen, tmp[..]);
     guard staged_n > 0 && staged_n <= tmp.len else { return 0, tls::TlsBackendStatus.Ok; }
     let fed, fst = tls::tls_endpoint_feed_wire(ep, tmp[..staged_n]);
-    advance_backend_staged_rx(slot_id, fed);
+    advance_backend_staged_rx(slot_id, expected_gen, fed);
     return fed, fst;
 }
 
 recursive fn endpoint_feed_slot_rx(
-    slot_id:    i64,
-    ep:         tls::TlsEndpoint&,
-    fd:         i64,
-    timeout_ms: u32,
+    slot_id:      i64,
+    expected_gen: u64,
+    ep:           tls::TlsEndpoint&,
+    fd:           i64,
+    timeout_ms:   u32,
 ) -> i32 {
     var probe_buf: u8[1] = [0; 1];
-    if take_backend_staged_rx(slot_id, probe_buf[..]) > 0 {
-        let fed0, fst0 = endpoint_feed_staged_rx(slot_id, ep);
+    if take_backend_staged_rx(slot_id, expected_gen, probe_buf[..]) > 0 {
+        let fed0, fst0 = endpoint_feed_staged_rx(slot_id, expected_gen, ep);
         guard fst0 == tls::TlsBackendStatus.Ok || fst0 == tls::TlsBackendStatus.WantWrite else { return -1; }
         if fed0 > 0 || fst0 == tls::TlsBackendStatus.WantWrite { return 1; }
     }
@@ -200,28 +218,29 @@ recursive fn endpoint_feed_slot_rx(
     let fed, fst = tls::tls_endpoint_feed_wire(ep, rx[..recvd]);
     guard fst == tls::TlsBackendStatus.Ok || fst == tls::TlsBackendStatus.WantWrite else { return -1; }
     if fed >= 0 && fed < recvd {
-        save_backend_staged_rx(slot_id, rx[fed..recvd]);
+        save_backend_staged_rx(slot_id, expected_gen, rx[fed..recvd]);
     }
     return 1;
 }
 
 fn endpoint_try_read_buffered(
-    slot_id: i64,
-    ep:      tls::TlsEndpoint&,
-    fd:      i64,
-    dst:     u8[:],
+    slot_id:      i64,
+    expected_gen: u64,
+    ep:           tls::TlsEndpoint&,
+    fd:           i64,
+    dst:          u8[:],
 ) -> i64, tls::TlsBackendStatus {
     for _ in 4 {
         let nr, st = tls::tls_endpoint_read_app(ep, dst);
+        guard endpoint_drain_to_fd(ep, fd) else { return 0, tls::TlsBackendStatus.Error; }
         if nr > 0 { return nr, tls::TlsBackendStatus.Ok; }
         if st == tls::TlsBackendStatus.WantWrite {
-            guard endpoint_drain_to_fd(ep, fd) else { return 0, tls::TlsBackendStatus.Error; }
             continue;
         }
         if st != tls::TlsBackendStatus.WantRead { return 0, st; }
         var probe: u8[1] = [0; 1];
-        if take_backend_staged_rx(slot_id, probe[..]) > 0 {
-            let _, fst = endpoint_feed_staged_rx(slot_id, ep);
+        if take_backend_staged_rx(slot_id, expected_gen, probe[..]) > 0 {
+            let _, fst = endpoint_feed_staged_rx(slot_id, expected_gen, ep);
             guard fst == tls::TlsBackendStatus.Ok || fst == tls::TlsBackendStatus.WantWrite else {
                 return 0, fst;
             }
@@ -246,8 +265,13 @@ fn endpoint_run_handshake_fd(
         tls::tls_endpoint_close(ep);
         return -1, alpn, tls::TlsBackendStatus.Error;
     }
+    let _, slot_gen, ok_gen = get_backend_transport_ep(slot_id);
+    guard ok_gen else {
+        let _ = release_backend_transport_slot(slot_id);
+        return -1, alpn, tls::TlsBackendStatus.Error;
+    }
     var committed = false;
-    defer if !committed { let _ = release_backend_transport_slot(slot_id); };
+    defer if !committed { let _ = release_backend_transport_slot(slot_id, slot_gen); };
 
     let start_inst = core::monotonic_now();
     for _ in 32768 {
@@ -259,7 +283,7 @@ fn endpoint_run_handshake_fd(
             guard alpn.try_set(sel_alpn[..]) else {
                 return -1, alpn, tls::TlsBackendStatus.HandshakeError;
             }
-            set_backend_transport_ep(slot_id, ep);
+            set_backend_transport_ep(slot_id, slot_gen, ep);
             committed = true;
             return slot_id, alpn, tls::TlsBackendStatus.Ok;
         }
@@ -268,7 +292,7 @@ fn endpoint_run_handshake_fd(
         guard st == tls::TlsBackendStatus.WantRead else { return -1, alpn, st; }
         let rem_ms, ok_t = pure_remaining_timeout_ms(start_inst, timeout_ms);
         guard ok_t else { return -1, alpn, tls::TlsBackendStatus.HandshakeError; }
-        let fed = endpoint_feed_slot_rx(slot_id, ep, fd, rem_ms);
+        let fed = endpoint_feed_slot_rx(slot_id, slot_gen, ep, fd, rem_ms);
         guard fed > 0 else { return -1, alpn, tls::TlsBackendStatus.HandshakeError; }
     }
     return -1, alpn, tls::TlsBackendStatus.HandshakeError;
@@ -312,6 +336,7 @@ fn pure_open_blocking_client_endpoint(
     guard ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len else { return tls::TlsEndpoint { .. }, false; }
     let ext .= g_pure_tls_hs_ext_pool[ext_i];
     ext.client_cfg_set = true;
+    ext.owns_client_rsa_key_slot = false;
     ext.client_cfg = cfg;
     guard slot.server_name.try_set(cfg.server_name[..]) &&
         hs.alpn_csv.try_set(cfg.alpn[..]) &&

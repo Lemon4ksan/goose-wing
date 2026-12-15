@@ -455,7 +455,7 @@ fn build_precert_tbs_without_sct<B>(cert_der: const u8[:], out_tbs: B&) -> bool 
     return true;
 }
 
-fn ct_seen_log_ids_contains(seen: const u8[32][..8]&, log_id: const u8[32]&) -> bool {
+fn ct_seen_log_ids_contains(seen: const u8[32][..24]&, log_id: const u8[32]&) -> bool {
     for &id in seen {
         if core::ct_eq_tag32(id, log_id) { return true; }
     }
@@ -465,11 +465,12 @@ fn ct_seen_log_ids_contains(seen: const u8[32][..8]&, log_id: const u8[32]&) -> 
 fn record_verified_sct(
     log_id:       const u8[32]&,
     op_id:        u16,
-    seen_log_ids: u8[32][..8]&,
-    seen_ops:     u16[..8]&,
+    seen_log_ids: u8[32][..24]&,
+    seen_ops:     u16[..24]&,
     res:          CtVerifyResult&,
 ) {
-    let _ = seen_log_ids.try_push(log_id);
+    guard !ct_seen_log_ids_contains(seen_log_ids, log_id) else { return; }
+    guard seen_log_ids.try_push(log_id) else { return; }
     res.valid_sct_count = min(255, res.valid_sct_count as i64 + 1) as u8;
     if !seen_ops.contains(op_id) && seen_ops.try_push(op_id) {
         res.distinct_ops = min(255, res.distinct_ops as i64 + 1) as u8;
@@ -483,8 +484,8 @@ fn evaluate_sct_list_source(
     issuer_key_hash: const u8[:],
     config:          const ClientHandshakeConfig&,
     now_ms:          u64,
-    seen_log_ids:    u8[32][..8]&,
-    seen_ops:        u16[..8]&,
+    seen_log_ids:    u8[32][..24]&,
+    seen_ops:        u16[..24]&,
     res:             CtVerifyResult&,
 ) -> bool {
     var scts: ParsedSct[..8] = [];
@@ -544,8 +545,8 @@ fn evaluate_ocsp_sct_list_source(
     issuer_key_hash: const u8[:],
     config:          const ClientHandshakeConfig&,
     now_ms:          u64,
-    seen_log_ids:    u8[32][..8]&,
-    seen_ops:        u16[..8]&,
+    seen_log_ids:    u8[32][..24]&,
+    seen_ops:        u16[..24]&,
     res:             CtVerifyResult&,
 ) -> bool {
     var scts: ParsedSct[..8] = [];
@@ -584,8 +585,8 @@ fn verify_cert_ct_policy(
         return res;
     }
     let now_ms: u64 = if now_sec > 0 { core::mul_sat_u64(now_sec as u64, 1000) } else { 0 };
-    var seen_log_ids: u8[32][..8] = [];
-    var seen_ops:     u16[..8]    = [];
+    var seen_log_ids: u8[32][..24] = [];
+    var seen_ops:     u16[..24]    = [];
 
     if tls_sct_list.len > 0 {
         guard evaluate_sct_list_source(
@@ -595,11 +596,9 @@ fn verify_cert_ct_policy(
         }
     }
     if ocsp_sct_list.len > 0 {
-        guard evaluate_ocsp_sct_list_source(
+        let _ = evaluate_ocsp_sct_list_source(
             ocsp_sct_list, leaf_cert, leaf_der, issuer_key_hash, config, now_ms, seen_log_ids, seen_ops, res,
-        ) else {
-            return res;
-        }
+        );
     }
     if leaf_cert.has_sct_list && leaf_cert.sct_list_raw.length > 0 && issuer_key_hash.len == 32 {
         let emb_list = span_slice(leaf_der, leaf_cert.sct_list_raw);

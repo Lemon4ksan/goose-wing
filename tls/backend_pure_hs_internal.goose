@@ -106,6 +106,7 @@ fn pure_client_build_initial_ch(
     var grease_ech: u8[..640] = [];
     if ext.client_cfg.ech_grease {
         guard build_ech_grease_extension(grease_ech) else { return false; }
+        slot.ech_grease_sent = true;
     }
     // RFC 9113 Section 9.2.3: Post-Handshake Authentication - Suppress post_handshake_auth when "h2" is offered.
     slot.pha_offered = ext.client_cfg.client_cert_der.len > 0 && !alpn_csv_contains_proto(hs.alpn_csv[..], "h2");
@@ -249,6 +250,11 @@ fn pure_client_build_hrr_ch2(
     transcript_update(slot.transcript, hrr_raw_msg);
 
     let pq_pub_slice = if slot.offered_pq_ch { ext.pq_pub[..] } else { "" };
+    let share_sel = if sh.selected_group == 0 {
+        ChShareSelection.Standard
+    } else {
+        ChShareSelection.PqOnly
+    };
     if ext.ech_state.active {
         var exp_hrr: u8[8] = [0; 8];
         var ok_hc = true;
@@ -269,6 +275,7 @@ fn pure_client_build_hrr_ch2(
             return build_ech_sealed_client_hello(
                 ext.client_cfg, slot.client_random, slot.eph_pub, slot.offered_pq_ch,
                 pq_pub_slice, sh.hrr_cookie[..], nist_pub, true, ext.ech_state, out_ch2, slot.legacy_sid[..],
+                share_sel,
             );
         }
         var bypass_ch2: u8[..4096] = [];
@@ -276,7 +283,7 @@ fn pure_client_build_hrr_ch2(
             slot.client_random, slot.eph_pub, ext.ech_state.cfg.public_name[..], "",
             bypass_ch2, "", 0, slot.offered_pq_ch, pq_pub_slice,
             "", sh.hrr_cookie[..], false, 32, nist_pub, false,
-            ChShareSelection.PqOnly, slot.legacy_sid[..], false,
+            share_sel, slot.legacy_sid[..], false,
         );
         return frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, bypass_ch2[..], out_ch2);
     }
@@ -291,7 +298,7 @@ fn pure_client_build_hrr_ch2(
         slot.client_random, slot.eph_pub, ext.client_cfg.server_name[..], hs.alpn_csv[..],
         ch2_payload, psk_tkt, psk_age, slot.offered_pq_ch, pq_pub_slice,
         "", sh.hrr_cookie[..], offer_pha, slot.psk_hash_len, nist_pub, request_sct,
-        ChShareSelection.PqOnly, slot.legacy_sid[..], false,
+        share_sel, slot.legacy_sid[..], false,
     );
     guard frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch2_payload[..], out_ch2) else {
         return false;
@@ -312,7 +319,7 @@ fn pure_client_handle_hrr(
     guard !slot.hrr_sent else {
         return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
     }
-    if sh.psk_resumed || (sh.has_ech_ext && !ext.ech_state.active) {
+    if sh.psk_resumed || (sh.has_ech_ext && !ext.ech_state.active && !slot.ech_grease_sent) {
         return pure_fail_with_alert(slot, tls::Alert.UnsupportedExtension, tls::TlsBackendStatus.HandshakeError);
     }
     guard validate_live_client_sh(sh, slot.legacy_sid) &&
@@ -439,8 +446,9 @@ fn pure_client_step_ee(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHs
     } else {
         tls::SniOfferState.Omitted
     };
-    let allow_ech_retry = ext.ech_state.active && ext.ech_state.fsm.mode == tls::EchHandshakeMode.Bypassed;
-    let ee_alpn_csv = if allow_ech_retry { "" } else { hs.alpn_csv[..] };
+    let is_ech_bypass = ext.ech_state.active && ext.ech_state.fsm.mode == tls::EchHandshakeMode.Bypassed;
+    let allow_ech_retry = is_ech_bypass || slot.ech_grease_sent;
+    let ee_alpn_csv = if is_ech_bypass { "" } else { hs.alpn_csv[..] };
     let allow_early = slot.early_data.state == tls::EarlyDataState.Offered;
     let early_pol = if allow_early { EeEarlyDataPolicy.Allow } else { EeEarlyDataPolicy.Reject };
     guard parse_encrypted_extensions_alpn(
@@ -480,6 +488,11 @@ fn pure_client_step_ee(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHs
             return pure_fail_with_alert(slot, tls::Alert.UnsupportedExtension, tls::TlsBackendStatus.HandshakeError);
         }
         slot.ech_accepted = ext.ech_state.fsm.mode == tls::EchHandshakeMode.Accepted;
+        if has_ech_ext {
+            let _ = slot.ech_retry_configs_raw.try_set(ech_ext_data);
+        }
+    } else if slot.ech_grease_sent {
+        let ech_ext_data, has_ech_ext = tls::find_extension(entries, rfc::EXT_ENCRYPTED_CLIENT_HELLO);
         if has_ech_ext {
             let _ = slot.ech_retry_configs_raw.try_set(ech_ext_data);
         }
@@ -591,9 +604,9 @@ fn pure_client_emit_client_cert_flight(slot: PureTlsSlot&, ext: PureTlsHsExt&) -
     // RFC 8446 Section 4.4.3: Certificate Verify - Selected scheme must appear in CertificateRequest.signature_algorithms.
     guard ok_sig && ext.cert_req.sig_algorithms.contains(sig_scheme) else { return false; }
 
-    var cv_pay: u8[..512] = [];
+    var cv_pay: u8[..516] = [];
     guard tls::encode_client_certificate_verify(cv_pay, sig_scheme, sig_buf[..]) else { return false; }
-    var cv_msg: u8[..512] = [];
+    var cv_msg: u8[..520] = [];
     guard frame_handshake_msg_4k(rfc::TLS_HS_CERTIFICATE_VERIFY, cv_pay[..], cv_msg) &&
         pure_seal_hs_to_wire(slot, cv_msg[..]) else {
         return false;
@@ -1130,9 +1143,12 @@ fn pure_server_emit_sh_and_flight(
         slot.enable_early_data &&
         slot.max_early_data_size > 0 &&
         ch_choice.psk_max_early > 0 &&
+        ch_choice.psk_max_early <= slot.max_early_data_size &&
+        ch_choice.psk_alpn_hash == compute_alpn_scope_hash(ch_choice.negotiated_alpn[..]) &&
         validate_server_early_data_cipher(ch_choice.psk_suite, slot.cipher_suite) &&
         pure_check_zero_rtt_replay(ch_choice.matched_ticket[..]);
     if accept_early {
+        slot.max_early_data_size = min(slot.max_early_data_size, ch_choice.psk_max_early);
         guard pure_init_server_early_rx_keys(slot, sh_hid) else {
             return tls::TlsBackendStatus.HandshakeError;
         }
@@ -1219,8 +1235,9 @@ fn pure_server_handle_ech_ch(
 }
 
 fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBackendStatus {
+    let ext_i = hs.ext_idx as i64;
     if hs.pending_ch_msg.len == 0 {
-        let ext_i = hs.ext_idx as i64;
+        slot.ch_ech_processed = false;
         let st = if ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len {
             pure_pop_plaintext_hs_msg_buf(slot, g_pure_tls_hs_ext_pool[ext_i].hs_plain, hs.pending_ch_msg)
         } else {
@@ -1236,11 +1253,16 @@ fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBac
         guard plain_rem == 0 else { return tls::TlsBackendStatus.HandshakeError; }
     }
 
+    if !slot.ch_ech_processed && ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len {
+        let ech_st = pure_server_handle_ech_ch(slot, hs, g_pure_tls_hs_ext_pool[ext_i]);
+        guard ech_st == tls::TlsBackendStatus.Ok else { return ech_st; }
+        slot.ch_ech_processed = true;
+    }
+
     let hrr_mode = if slot.hrr_sent { ServerHrrMode.Reject } else { ServerHrrMode.Allow };
     if slot.defer_sni_credentials {
         return pure_server_stash_deferred_sni(slot, hs, hrr_mode);
     }
-    let ext_i = hs.ext_idx as i64;
     let has_ext_cert = ext_i >= 0 &&
         ext_i < g_pure_tls_hs_ext_pool.len &&
         g_pure_tls_hs_ext_pool[ext_i].cert_der.len > 0;
@@ -1249,10 +1271,6 @@ fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBac
     guard has_cred else {
         hs.pending_ch_msg.clear();
         return tls::TlsBackendStatus.HandshakeError;
-    }
-    if ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len {
-        let ech_st = pure_server_handle_ech_ch(slot, hs, g_pure_tls_hs_ext_pool[ext_i]);
-        guard ech_st == tls::TlsBackendStatus.Ok else { return ech_st; }
     }
 
     var ch_choice = ServerClientHelloChoice { .. };
@@ -1272,6 +1290,10 @@ fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBac
         let _ = hs.hrr_sni.try_set(ch_choice.client_sni[..]);
         let _ = slot.server_name.try_set(ch_choice.client_sni[..]);
         slot.client_hello_parsed = true;
+        if ch_choice.has_early_data {
+            slot.early_data.state = tls::EarlyDataState.Rejected;
+            slot.early_data_skip_budget = MAX_EARLY_DATA_SKIPPED;
+        }
         transcript_update(slot.transcript, hs.pending_ch_msg[..]);
         hs.pending_ch_msg.clear();
         return pure_server_emit_hrr(slot, ch_choice);
@@ -1648,6 +1670,7 @@ fn pure_init_client_credentials(
         ext.client_cfg.client_key_kind = pem_cfg.key_kind;
         ext.client_cfg.client_rsa_key_slot = pem_cfg.rsa_key_slot;
         ext.client_cfg.client_rsa_key_gen = pem_cfg.rsa_key_gen;
+        ext.owns_client_rsa_key_slot = pem_cfg.rsa_key_slot >= 0;
         pem_cfg.rsa_key_slot = -1;
         pem_cfg.rsa_key_gen = 0;
     } else if cfg.cert_der.len > 0 {
@@ -1682,7 +1705,11 @@ fn open_pure_endpoint_locked(
     slot.require_client_cert = cfg.require_client_cert;
     slot.require_alpn_match = cfg.require_alpn_match;
     slot.enable_early_data = is_server && cfg.enable_early_data;
-    slot.max_early_data_size = if slot.enable_early_data { cfg.max_early_data_size } else { 0 };
+    slot.max_early_data_size = if slot.enable_early_data {
+        min(cfg.max_early_data_size, 16384)
+    } else {
+        0
+    };
     slot.enable_cert_compression = cfg.enable_cert_compression;
     slot.compressed_cert_algo = if cfg.cert_compression_algo != 0 {
         cfg.cert_compression_algo

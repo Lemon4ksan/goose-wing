@@ -18,9 +18,10 @@ var g_tls13_client_tickets: tls::CachedSessionTicket[16] = [tls::CachedSessionTi
 var g_tls13_server_tickets: tls::CachedSessionTicket[16] = [tls::CachedSessionTicket { .. }; 16];
 
 // Process-wide stateless STEK key ring for PureGoose server session ticket resumption (RFC 8446 §4.6.1).
-// 1B psk_len + 48B psk + 2B suite + 8B issued_ms + 4B lifetime + 8B ca_hash + 1B flags + 4B age_add + 4B max_early
-const PURE_STEK_PT_LEN:   i64 = 80;
-const PURE_STEK_WIRE_LEN: i64 = 116; // 4B "WSTK" + 4B key_name + 12B iv + 80B ct + 16B tag
+// Layout (88B): 1B psk_len + 48B psk + 2B suite + 8B issued_ms + 4B lifetime
+//   + 8B ca_hash + 1B flags + 4B age_add + 4B max_early + 8B alpn_hash
+const PURE_STEK_PT_LEN:   i64 = 88;
+const PURE_STEK_WIRE_LEN: i64 = 124; // 4B "WSTK" + 4B key_name + 12B iv + 88B ct + 16B tag
 
 const PURE_STEK_ROTATE_SEC: i64 = 7200;
 
@@ -280,6 +281,7 @@ fn seal_pure_server_stateless_ticket<B>(
     out_ticket:           B&,
     out_lifetime:         u32&,
     max_early_data_size:  u32 = 0,
+    alpn_hash:            u64 = 0,
 ) -> bool {
     var committed = false;
     defer if !committed { out_ticket.clear(); out_lifetime = 0; };
@@ -297,7 +299,7 @@ fn seal_pure_server_stateless_ticket<B>(
     var eff_lifetime: u32 = 0;
     guard acquire_pure_stek_for_seal(now_ms, stek, eff_lifetime) else { return false; }
 
-    var pt: u8[..80] = [];
+    var pt: u8[..88] = [];
     defer core::secure_zeroize_slice(pt[..]);
     guard psk.len <= 48 else { return false; }
     pt.resize(49, 0);
@@ -310,10 +312,11 @@ fn seal_pure_server_stateless_ticket<B>(
     pt.push(if client_authenticated { 1 } else { 0 });
     pt.append_u32_be(age_add);
     pt.append_u32_be(max_early_data_size);
+    pt.append_u64_be(alpn_hash);
 
     var aad: u8[..280] = [];
     guard build_pure_stek_aad(stek.key_name, iv, server_name, aad) else { return false; }
-    var ct: u8[80] = [0; 80];
+    var ct: u8[88] = [0; 88];
     let tag, _, ok_s = core::aes256_gcm_seal(stek.aead_key, iv, pt[..], aad[..], ct[..]);
     guard ok_s else { return false; }
 
@@ -330,7 +333,7 @@ fn seal_pure_server_stateless_ticket<B>(
     return true;
 }
 
-fn open_pure_server_stateless_ticket_full(
+fn open_pure_server_stateless_ticket_with_alpn(
     ticket_id:           const u8[:],
     require_client_cert: bool,
     cur_ms:              i64,
@@ -341,6 +344,7 @@ fn open_pure_server_stateless_ticket_full(
     out_age_add:         u32&,
     out_issued_ms:       i64&,
     out_max_early:       u32&,
+    out_alpn_hash:       u64&,
 ) -> bool {
     guard ticket_id.len == PURE_STEK_WIRE_LEN &&
         ticket_id[0] == 'W' && ticket_id[1] == 'S' && ticket_id[2] == 'T' && ticket_id[3] == 'K' else {
@@ -353,13 +357,13 @@ fn open_pure_server_stateless_ticket_full(
     var iv:  u8[12] = [0; 12];
     var tag: u8[16] = [0; 16];
     core::ct_copy_bytes(iv[..], ticket_id[8..20]);
-    core::ct_copy_bytes(tag[..], ticket_id[100..116]);
+    core::ct_copy_bytes(tag[..], ticket_id[108..124]);
     var aad: u8[..280] = [];
     guard build_pure_stek_aad(stek.key_name, iv, server_name, aad) else { return false; }
 
-    var pt: u8[80] = [0; 80];
+    var pt: u8[88] = [0; 88];
     defer core::secure_zeroize_slice(pt[..]);
-    let dec_n, ok_o = core::aes256_gcm_open_into(stek.aead_key, iv, ticket_id[20..100], aad[..], tag, pt[..]);
+    let dec_n, ok_o = core::aes256_gcm_open_into(stek.aead_key, iv, ticket_id[20..108], aad[..], tag, pt[..]);
     guard ok_o && dec_n == PURE_STEK_PT_LEN else { return false; }
 
     let psk_len = pt[0] as i64;
@@ -370,6 +374,7 @@ fn open_pure_server_stateless_ticket_full(
     let cli_auth = (pt[71] & 1) != 0;
     let age_add = core::read_be_u32(pt[..], 72);
     let max_early = core::read_be_u32(pt[..], 76);
+    let alpn_hash = core::read_be_u64(pt[..], 80);
     guard rfc::is_supported_tls13_cipher_suite(cs) &&
         psk_len == rfc::tls13_cipher_suite_hash_len(cs) &&
         is_stateless_ticket_within_lifetime(issued_ms, cur_ms, lifetime) &&
@@ -383,7 +388,27 @@ fn open_pure_server_stateless_ticket_full(
     out_age_add = age_add;
     out_issued_ms = issued_ms;
     out_max_early = max_early;
+    out_alpn_hash = alpn_hash;
     return true;
+}
+
+fn open_pure_server_stateless_ticket_full(
+    ticket_id:           const u8[:],
+    require_client_cert: bool,
+    cur_ms:              i64,
+    server_name:         const u8[:],
+    ca_policy_hash:      u64,
+    out_psk:             u8[..48]&,
+    out_cipher_suite:    u16&,
+    out_age_add:         u32&,
+    out_issued_ms:       i64&,
+    out_max_early:       u32&,
+) -> bool {
+    var unused_alpn_hash: u64 = 0;
+    return open_pure_server_stateless_ticket_with_alpn(
+        ticket_id, require_client_cert, cur_ms, server_name, ca_policy_hash,
+        out_psk, out_cipher_suite, out_age_add, out_issued_ms, out_max_early, unused_alpn_hash,
+    );
 }
 
 fn select_matching_stek(ring: const tls::TicketKeyRing&, key_name: const u8[:]) -> tls::TicketStek, bool {
@@ -482,7 +507,8 @@ fn sha256_update_client_auth_ext(ctx: core::Sha256Ctx&, cfg: const tls::ClientHa
     core::write_le_u32_at(ext_hdr[..], 12, cfg.ech_config_list.len as u32);
     core::sha256_update(ctx, ext_hdr[..]);
 
-    if cfg.crl_der.len > 0 { core::sha256_update(ctx, cfg.crl_der[..]); }
+    let crl_bytes = if cfg.crl_der_large.len > 0 { cfg.crl_der_large[..] } else { cfg.crl_der[..] };
+    if crl_bytes.len > 0 { core::sha256_update(ctx, crl_bytes); }
     if cfg.client_cert_der.len > 0 { core::sha256_update(ctx, cfg.client_cert_der[..]); }
     for &chain_cert in cfg.client_chain_der {
         var clen_buf: u8[4] = [0; 4];
@@ -507,7 +533,8 @@ fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
     hdr[2] = if cfg.require_ocsp_stapling { 1 } else { 0 };
     hdr[3] = if cfg.enable_pq_hybrid { 1 } else { 0 };
     core::write_le_u64_at(hdr[..], 4, cfg.expired_leaf_grace_sec as u64);
-    core::write_le_u32_at(hdr[..], 12, cfg.crl_der.len as u32);
+    let crl_bytes = if cfg.crl_der_large.len > 0 { cfg.crl_der_large[..] } else { cfg.crl_der[..] };
+    core::write_le_u32_at(hdr[..], 12, crl_bytes.len as u32);
     core::write_le_u32_at(hdr[..], 16, cfg.client_cert_der.len as u32);
     core::write_le_u32_at(hdr[..], 20, cfg.trust_store.anchors.len as u32);
     hdr[24] = match cfg.ct_policy {
@@ -575,6 +602,7 @@ fn store_server_session_ticket(
     issued_at_ms:         i64  = 0,
     ca_policy_hash:       u64  = 0,
     max_early_data_size:  u32  = 0,
+    alpn_hash:            u64  = 0,
 ) {
     guard server_name.len > 0 && server_name.len <= 255 else { return; }
     guard ticket.len > 0 && ticket.len <= 1536 &&
@@ -592,7 +620,8 @@ fn store_server_session_ticket(
         if entry.in_use && core::ct_eq_bytes(entry.ticket[..], ticket) {
             populate_cached_ticket_slot(
                 entry, server_name, ticket, psk, age_add, lifetime,
-                cipher_suite, stamp_ms, client_authenticated, 0, 0, 0, 0, ca_policy_hash, max_early_data_size,
+                cipher_suite, stamp_ms, client_authenticated, 0, 0, alpn_hash, 0,
+                ca_policy_hash, max_early_data_size,
             );
             return;
         }
@@ -601,7 +630,8 @@ fn store_server_session_ticket(
         if !entry.in_use {
             populate_cached_ticket_slot(
                 entry, server_name, ticket, psk, age_add, lifetime,
-                cipher_suite, stamp_ms, client_authenticated, 0, 0, 0, 0, ca_policy_hash, max_early_data_size,
+                cipher_suite, stamp_ms, client_authenticated, 0, 0, alpn_hash, 0,
+                ca_policy_hash, max_early_data_size,
             );
             return;
         }
@@ -610,11 +640,12 @@ fn store_server_session_ticket(
     guard evict_idx >= 0 && evict_idx < g_tls13_server_tickets.len else { return; }
     populate_cached_ticket_slot(
         g_tls13_server_tickets[evict_idx], server_name, ticket, psk, age_add,
-        lifetime, cipher_suite, stamp_ms, client_authenticated, 0, 0, 0, 0, ca_policy_hash, max_early_data_size,
+        lifetime, cipher_suite, stamp_ms, client_authenticated, 0, 0, alpn_hash, 0,
+        ca_policy_hash, max_early_data_size,
     );
 }
 
-fn lookup_server_ticket_with_meta(
+fn lookup_server_ticket_with_alpn_meta(
     ticket_id:           const u8[:],
     require_client_cert: bool,
     out_psk:             u8[..48]&,
@@ -622,6 +653,7 @@ fn lookup_server_ticket_with_meta(
     out_age_add:         u32&,
     out_issued_ms:       i64&,
     out_max_early:       u32&,
+    out_alpn_hash:       u64&,
     now_ms:              i64         = 0,
     server_name:         const u8[:] = "",
     ca_policy_hash:      u64         = 0,
@@ -634,12 +666,13 @@ fn lookup_server_ticket_with_meta(
         out_age_add = 0;
         out_issued_ms = 0;
         out_max_early = 0;
+        out_alpn_hash = 0;
     };
     guard ticket_id.len > 0 else { return false; }
     let cur_ms = if now_ms > 0 { now_ms } else { core::unix_milli(core::now()) };
-    if open_pure_server_stateless_ticket_full(
+    if open_pure_server_stateless_ticket_with_alpn(
         ticket_id, require_client_cert, cur_ms, server_name, ca_policy_hash,
-        out_psk, out_cipher_suite, out_age_add, out_issued_ms, out_max_early,
+        out_psk, out_cipher_suite, out_age_add, out_issued_ms, out_max_early, out_alpn_hash,
     ) {
         committed = true;
         return true;
@@ -661,11 +694,31 @@ fn lookup_server_ticket_with_meta(
         out_age_add = entry.age_add;
         out_issued_ms = entry.issued_at_ms;
         out_max_early = entry.max_early_data_size;
+        out_alpn_hash = entry.alpn_hash;
         bump_ticket_lru(entry);
         committed = true;
         return true;
     }
     return false;
+}
+
+fn lookup_server_ticket_with_meta(
+    ticket_id:           const u8[:],
+    require_client_cert: bool,
+    out_psk:             u8[..48]&,
+    out_cipher_suite:    u16&,
+    out_age_add:         u32&,
+    out_issued_ms:       i64&,
+    out_max_early:       u32&,
+    now_ms:              i64         = 0,
+    server_name:         const u8[:] = "",
+    ca_policy_hash:      u64         = 0,
+) -> bool {
+    var alpn_hash: u64 = 0;
+    return lookup_server_ticket_with_alpn_meta(
+        ticket_id, require_client_cert, out_psk, out_cipher_suite,
+        out_age_add, out_issued_ms, out_max_early, alpn_hash, now_ms, server_name, ca_policy_hash,
+    );
 }
 
 // Looks up a server-issued TLS 1.3 session ticket by opaque ticket identity bytes.
