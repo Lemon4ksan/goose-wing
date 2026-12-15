@@ -556,7 +556,7 @@ jobs:
 
       - name: Run sharded LIT verification suites
         run: |
-          python scripts/test_lit.py --pattern "${{ needs.changes.outputs.lit_pattern }}" --shard "${{ matrix.shard }}/4" -j 4
+          python scripts/test_lit.py --pattern "${{ needs.changes.outputs.lit_pattern }}" --shard "${{ matrix.shard }}/4" -j 3
 
   differential-oracles:
     name: Differential oracle suites
