@@ -263,7 +263,12 @@ inline fn step_reactor_turn<Stage>(
     st:            ReactorTurnState&,
     stage:         Stage&,
 ) {
-    let wait_ms: i32 = if is_tls { 10 } else { 200 };
+    let ws_now_ns = if st.cached_now_ns > 0 { st.cached_now_ns } else { core::monotonic_now().as_nanos() };
+    server_internal::reactor_drain_pending_ws_slots(
+        wk, server, epfd, table, leftover_pool, slot_pool, ws_now_ns, wk.chunk, wk.wire_cork,
+        st.total_served, stage,
+    );
+    let wait_ms: i32 = if wk.ws_pending_slots.len > 0 { 0 } else if is_tls { 10 } else { 200 };
     let n_ready = net::reactor_wait_readiness_events(wk.accel, ready_udata[..], wait_ms);
     st.turn_counter = (st.turn_counter + 1) & 511;
     let poll_hint: i32 = if n_ready > 0 || st.prev_had_work { 1 } else { 0 };
@@ -369,29 +374,11 @@ fn serve_reactor_tls(
     return serve_reactor_tls_with_stage(server, listener_fd, tls_config, noop, max_connections);
 }
 
-// Processes an incoming HTTP/3 request stream payload through `H3Connection` and `server.pipeline` (RFC 9114).
-fn handle_h3_server_datagram<B>(
-    server:    HttpServer&,
-    h3_conn:   http3::Connection&,
+inline fn h3_build_legacy_request(
+    h3_conn:   const http3::Connection&,
     stream_id: u64,
-    client_ip: const u8[:],
-    rx_wire:   const u8[:],
-    now_ns:    u64,
-    tx_wire:   B&,
-    tls_sni:   const u8[:] = "",
-) -> bool {
-    tx_wire.clear();
-    if server.trust_proxy_headers {
-        server.pipeline.trust_proxy_headers = true;
-    }
-    let h_err = http3::handle_stream_data(h3_conn, stream_id, true, rx_wire, true);
-    guard h_err == rfc::H3_ERR_NO_ERROR else { return false; }
-
-    let s_idx, found = http3::find_stream_idx(h3_conn, stream_id);
-    guard found && s_idx >= 0 && s_idx < h3_conn.streams.len else { return false; }
-    let st .= h3_conn.streams[s_idx];
-    guard st.headers_received else { return false; }
-
+    st:        const http3::StreamEntry&,
+) -> http::Request {
     var req = http::new_request(
         if st.req_method.len > 0 { st.req_method[..] } else { "GET" },
         if st.req_path.len > 0 { st.req_path[..] } else { "/" },
@@ -405,16 +392,49 @@ fn handle_h3_server_datagram<B>(
         let known_id = http::identify_known_header(http::entry_name(req.headers, e));
         req.presence_mask |= http::header_id_to_bit(known_id);
     }
-    if tls_sni.len > 0 && server_internal::h2_stream_conflicts_with_sni(tls_sni, st.req_authority[..], req.headers) {
+    return req;
+}
+
+// Processes an incoming HTTP/3 request stream payload through `H3Connection` and `server.pipeline` (RFC 9114).
+fn handle_h3_server_datagram<B>(
+    server:    HttpServer&,
+    h3_conn:   http3::Connection&,
+    stream_id: u64,
+    client_ip: const u8[:],
+    rx_wire:   const u8[:],
+    now_ns:    u64,
+    tx_wire:   B&,
+    tls_sni:   const u8[:] = "",
+) -> bool {
+    tx_wire.clear();
+    if server.trust_proxy_headers { server.pipeline.trust_proxy_headers = true; }
+    let h_err = http3::handle_stream_data(h3_conn, stream_id, true, rx_wire, true);
+    guard h_err == rfc::H3_ERR_NO_ERROR else { return false; }
+
+    let s_idx, found = http3::find_stream_idx(h3_conn, stream_id);
+    guard found && s_idx >= 0 && s_idx < h3_conn.streams.len else { return false; }
+    let st .= h3_conn.streams[s_idx];
+    guard st.headers_received else { return false; }
+
+    var req = h3_build_legacy_request(h3_conn, stream_id, st);
+    let conflict_sni = if tls_sni.len > 0 {
+        server_internal::h2_stream_conflicts_with_sni(tls_sni, st.req_authority[..], req.headers)
+    } else if sni_registry_count(server.sni_registry) > 0 {
+        let raw_h = if st.req_authority.len > 0 { st.req_authority[..] } else { http::header(req, "host") };
+        let norm_h = server_internal::strip_authority_port_and_dot(raw_h);
+        let _, has_vhost = resolve_sni_credentials(server, norm_h);
+        has_vhost
+    } else {
+        false
+    };
+    if conflict_sni {
         let empty = http::HeaderMap { .. };
         return http3::send_response_headers_body_and_trailers(
             h3_conn, stream_id, rfc::STATUS_MISDIRECTED_REQUEST, empty, "", empty, tx_wire,
         );
     }
     let _ = http3::copy_stream_trailers(h3_conn, stream_id, req.trailers);
-    if st.received_body.len > 0 {
-        req.body.append(st.received_body[..]);
-    }
+    if st.received_body.len > 0 { req.body.append(st.received_body[..]); }
 
     var res = http::Response { .. };
     var future = server_internal::new_inline_handler_future(0);
@@ -424,11 +444,10 @@ fn handle_h3_server_datagram<B>(
     var extra_map = http::HeaderMap { .. };
     for &e in res.headers.entries {
         let hdr_name = http::entry_name(res.headers, e);
-        let hdr_val = http::entry_value(res.headers, e);
         var lname: u8[..256] = [];
         guard hdr_name.len <= lname.cap else { continue; }
         hdr_name.to_lower_ascii(lname);
-        let _ = extra_map.append_header(lname[..], hdr_val);
+        let _ = extra_map.append_header(lname[..], http::entry_value(res.headers, e));
     }
     return http3::send_response_headers_body_and_trailers(
         h3_conn, stream_id, res.status_code, extra_map, res.body[..], res.trailers, tx_wire,
@@ -465,6 +484,26 @@ inline fn h3_wait_udp_step(epfd: i64, has_poll: bool, poll_fds: i64[:], poll_uda
     }
 }
 
+inline fn h3_step_udp_timer_and_tx(
+    server:        HttpServer&,
+    udp_fd:        i64,
+    qep:           quic::QuicServerEndpoint&,
+    state:         server_internal::H3EdgeServerState&,
+    cert_pem:      const u8[:],
+    key_pem:       const u8[:],
+    now_ns:        u64,
+    got_any:       bool,
+    last_timer_ns: u64&,
+    served:        i64&,
+) {
+    let timer_due = !got_any || last_timer_ns == 0 || core::sub_sat_u64(now_ns, last_timer_ns) >= 10000000;
+    guard timer_due else { return; }
+    last_timer_ns = now_ns;
+    quic::quic_server_on_timeout(qep, now_ns);
+    server_internal::h3_step_quic_events(server, qep, state, cert_pem, key_pem, "", now_ns, served);
+    server_internal::h3_flush_quic_udp_tx(qep, udp_fd, now_ns);
+}
+
 // Serves encrypted HTTP/3 over UDP (RFC 9000 + RFC 9001 + RFC 9114) using TLS 1.3 QUIC
 // (`quic::QuicServerEndpoint` + `http3::H3EdgeSession`) and explicit PEM credentials.
 fn serve_h3_with_certs(
@@ -474,7 +513,8 @@ fn serve_h3_with_certs(
     key_pem:      const u8[:],
     max_requests: i64 = 1,
 ) -> i64 {
-    guard udp_fd > 0 else { return 0; }
+    guard udp_fd > 0 && !server.tls_require_client_cert else { return 0; }
+    guard net::tcp_set_nonblocking(udp_fd, true) else { return 0; }
     var cert_buf: u8[..16384] = [];
     var key_buf:  u8[..16384] = [];
     h3_load_server_pem_pair(server, cert_pem, key_pem, cert_buf, key_buf);
@@ -488,14 +528,15 @@ fn serve_h3_with_certs(
     let epfd = net::epoll_create();
     let has_poll = epfd >= 0 && net::epoll_add(epfd, udp_fd, net::EPOLL_READ, 1);
     defer if epfd >= 0 { net::epoll_close(epfd); };
-    var poll_fds:   i64[4]   = [0; 4];
-    var poll_udata: u64[4]   = [0; 4];
-    var rx_buf:     u8[2048] = [0; 2048];
-    var rip:        u8[64]   = [0; 64];
-    var ripl:       i32      = 0;
-    var rp:         u16      = 0;
-    var served:     i64      = 0;
-    var idle_spins: u32      = 0;
+    var poll_fds:      i64[4]   = [0; 4];
+    var poll_udata:    u64[4]   = [0; 4];
+    var rx_buf:        u8[2048] = [0; 2048];
+    var rip:           u8[64]   = [0; 64];
+    var ripl:          i32      = 0;
+    var rp:            u16      = 0;
+    var served:        i64      = 0;
+    var idle_spins:    u32      = 0;
+    var last_timer_ns: u64      = 0;
     init_run_state(server);
 
     while !should_stop(server) && (max_requests == 0 || served < max_requests) {
@@ -507,22 +548,16 @@ fn serve_h3_with_certs(
             got_any = true;
             let p_ip = if ripl > 0 && ripl <= rip.len { rip[..ripl] } else { "0.0.0.0" };
             let _ = quic::quic_server_feed_datagram(qep, rx_buf[..nr], p_ip, rp, now_ns);
-            server_internal::h3_step_quic_events(
-                server, qep, state, cert_buf[..], key_buf[..], p_ip, now_ns, served,
-            );
+            server_internal::h3_step_quic_events(server, qep, state, cert_buf[..], key_buf[..], p_ip, now_ns, served);
             if max_requests > 0 && served >= max_requests { break; }
         }
         server_internal::h3_flush_quic_udp_tx(qep, udp_fd, now_ns);
         if max_requests > 0 && served >= max_requests { break; }
-        if got_any {
-            idle_spins = 0;
-            continue;
-        }
-        quic::quic_server_on_timeout(qep, now_ns);
-        server_internal::h3_step_quic_events(
-            server, qep, state, cert_buf[..], key_buf[..], "", now_ns, served,
+        h3_step_udp_timer_and_tx(
+            server, udp_fd, qep, state, cert_buf[..], key_buf[..], now_ns, got_any, last_timer_ns, served,
         );
-        server_internal::h3_flush_quic_udp_tx(qep, udp_fd, now_ns);
+        if max_requests > 0 && served >= max_requests { break; }
+        if got_any { idle_spins = 0; continue; }
         guard max_requests == 0 || idle_spins < 50 else { break; }
         idle_spins += 1;
         h3_wait_udp_step(epfd, has_poll, poll_fds[..], poll_udata[..]);
@@ -574,6 +609,66 @@ fn close_h3_server_endpoint(ep: H3ServerEndpoint&) {
 }
 
 // Processes an incoming encrypted QUIC / HTTP/3 UDP datagram through `QuicServerEndpoint` and `H3EdgeSession`
+// (RFC 9000 Section 17.2, RFC 9001, RFC 9114), returning the destination `(out_dst_ip, out_dst_port)` emitted by QUIC.
+fn handle_h3_quic_datagram_peer<B>(
+    server:       HttpServer&,
+    ep:           H3ServerEndpoint&,
+    client_ip:    const u8[:],
+    client_port:  u16,
+    datagram:     const u8[:],
+    now_ns:       u64,
+    out_wire:     B&,
+    out_dst_ip:   u8[..64]&,
+    out_dst_port: u16&,
+) -> bool {
+    out_dst_ip.clear();
+    out_dst_port = 0;
+    guard datagram.len > 0 && !server.tls_require_client_cert else { return false; }
+    out_wire.clear();
+
+    if (datagram[0] & 0x80) != 0 {
+        let quic_hdr, ok_qhdr = quic::parse_header(datagram);
+        guard ok_qhdr else { return false; }
+        if quic_hdr.version != rfc::QUIC_VERSION_1 && quic_hdr.version != rfc::QUIC_VERSION_NEGOTIATION {
+            // RFC 9000 Section 6.1: Version Negotiation - Only respond to packets >= 1200 bytes.
+            guard datagram.len >= (rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN as i64) else {
+                return false;
+            }
+            server_internal::encode_quic_version_negotiation(quic_hdr, out_wire);
+            let _ = out_dst_ip.try_set(client_ip);
+            out_dst_port = client_port;
+            return out_wire.len > 0;
+        }
+    }
+
+    if ep.quic_ep.slot_idx < 0 {
+        ep.quic_ep = quic::quic_server_open("\x02h3", 64, 30000);
+        guard ep.quic_ep.slot_idx >= 0 else { return false; }
+    }
+    if ep.cert_pem.len == 0 && server.tls_cert_pem_file.len > 0 && server.tls_key_pem_file.len > 0 {
+        var cert_stage: u8[..8192] = [];
+        var key_stage:  u8[..4096] = [];
+        if server_internal::h3_read_pem_file_into(server.tls_cert_pem_file[..], cert_stage) &&
+            server_internal::h3_read_pem_file_into(server.tls_key_pem_file[..], key_stage) {
+            let _ = ep.cert_pem.try_set(cert_stage[..]);
+            let _ = ep.key_pem.try_set(key_stage[..]);
+        }
+        core::secure_zeroize_slice(key_stage[..]);
+    }
+
+    let _ = quic::quic_server_feed_datagram(ep.quic_ep, datagram, client_ip, client_port, now_ns);
+    server_internal::h3_step_small_quic_events(
+        server, ep.quic_ep, ep.edge_state, ep.cert_pem[..], ep.key_pem[..], client_ip, now_ns,
+    );
+    var out_pkt: u8[..1500] = [];
+    if quic::quic_server_poll_transmit(ep.quic_ep, now_ns, out_pkt, out_dst_ip, out_dst_port) {
+        let _ = out_wire.try_append(out_pkt[..]);
+        return out_wire.len > 0;
+    }
+    return false;
+}
+
+// Processes an incoming encrypted QUIC / HTTP/3 UDP datagram through `QuicServerEndpoint` and `H3EdgeSession`
 // (RFC 9000 Section 17.2, RFC 9001, RFC 9114). Emits QUIC Version Negotiation for unknown versions (>= 1200 bytes)
 // or the next encrypted QUIC reply packet into `out_wire`.
 fn handle_h3_quic_datagram<B>(
@@ -584,41 +679,11 @@ fn handle_h3_quic_datagram<B>(
     now_ns:    u64,
     out_wire:  B&,
 ) -> bool {
-    guard datagram.len > 0 else { return false; }
-    out_wire.clear();
-
-    let quic_hdr, ok_qhdr = quic::parse_header(datagram);
-    guard ok_qhdr else { return false; }
-    if quic_hdr.version != rfc::QUIC_VERSION_1 && quic_hdr.version != rfc::QUIC_VERSION_NEGOTIATION {
-        // RFC 9000 Section 6.1: Version Negotiation - Only respond to packets >= 1200 bytes.
-        guard datagram.len >= (rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN as i64) else {
-            return false;
-        }
-        server_internal::encode_quic_version_negotiation(quic_hdr, out_wire);
-        return out_wire.len > 0;
-    }
-
-    if ep.quic_ep.slot_idx < 0 {
-        ep.quic_ep = quic::quic_server_open("\x02h3", 64, 30000);
-        guard ep.quic_ep.slot_idx >= 0 else { return false; }
-    }
-    if ep.cert_pem.len == 0 && server.tls_cert_pem_file.len > 0 && server.tls_key_pem_file.len > 0 {
-        let _ = server_internal::h3_read_pem_file_into(server.tls_cert_pem_file[..], ep.cert_pem);
-        let _ = server_internal::h3_read_pem_file_into(server.tls_key_pem_file[..], ep.key_pem);
-    }
-
-    let _ = quic::quic_server_feed_datagram(ep.quic_ep, datagram, client_ip, 443, now_ns);
-    server_internal::h3_step_small_quic_events(
-        server, ep.quic_ep, ep.edge_state, ep.cert_pem[..], ep.key_pem[..], client_ip, now_ns,
+    var dst_ip:   u8[..64] = [];
+    var dst_port: u16      = 0;
+    return handle_h3_quic_datagram_peer(
+        server, ep, client_ip, 443, datagram, now_ns, out_wire, dst_ip, dst_port,
     );
-    var out_pkt: u8[..1500] = [];
-    var out_ip:  u8[..64]   = [];
-    var out_p:   u16        = 0;
-    if quic::quic_server_poll_transmit(ep.quic_ep, now_ns, out_pkt, out_ip, out_p) {
-        let _ = out_wire.try_append(out_pkt[..]);
-        return out_wire.len > 0;
-    }
-    return false;
 }
 
 // Kernel-bypass L2 datapath backend selection for `serve_h3_l2`.

@@ -2208,9 +2208,10 @@ inline fn try_reuse_h2_pool_entry(
     let existing = find_h2_pool_entry(h2p, conn_id);
     guard existing >= 0 && existing < h2p.entries.len else { return false; }
     let ent .= h2p.entries[existing];
-    if ent.created_at_ns == created_at_ns &&
-        !h2_upstream_is_draining(ent.sess) &&
-        h2_upstream_can_open_stream(ent.sess) {
+    if ent.created_at_ns == created_at_ns {
+        guard !h2_upstream_is_draining(ent.sess) && h2_upstream_can_open_stream(ent.sess) else {
+            return false;
+        }
         ent.active_streams = (core::add_sat_u64(ent.active_streams as u64, 1)) as i32;
         out_sess = ent.sess;
         return true;
@@ -2222,10 +2223,13 @@ inline fn try_reuse_h2_pool_entry(
     return false;
 }
 
-inline fn insert_h2_pool_entry(h2p: H2UpstreamPool&, rec: H2UpstreamPoolEntry) -> bool {
+inline fn insert_h2_pool_entry(
+    h2p:  H2UpstreamPool&,
+    pool: net::StreamPool&,
+    rec:  H2UpstreamPoolEntry,
+) -> bool {
     for &slot in h2p.entries {
-        if !slot.in_use || (slot.active_streams <= 0 && h2_upstream_is_draining(slot.sess)) {
-            if slot.in_use { h2_upstream_close(slot.sess); }
+        if !slot.in_use {
             slot = rec;
             return true;
         }
@@ -2236,8 +2240,12 @@ inline fn insert_h2_pool_entry(h2p: H2UpstreamPool&, rec: H2UpstreamPoolEntry) -
     }
     for &slot in h2p.entries {
         if slot.active_streams <= 0 {
+            let old_cid = slot.conn_id;
             h2_upstream_close(slot.sess);
             slot = rec;
+            if old_cid > 0 && old_cid != rec.conn_id {
+                pool.close_pooled_connection(old_cid);
+            }
             return true;
         }
     }
@@ -2246,6 +2254,7 @@ inline fn insert_h2_pool_entry(h2p: H2UpstreamPool&, rec: H2UpstreamPoolEntry) -
 
 fn h2_pool_bind_or_acquire(
     h2p:           H2UpstreamPool&,
+    pool:          net::StreamPool&,
     conn_id:       i32,
     created_at_ns: i64,
     target_idx:    i32,
@@ -2257,7 +2266,6 @@ fn h2_pool_bind_or_acquire(
     if existing >= 0 && existing < h2p.entries.len {
         let ent .= h2p.entries[existing];
         if ent.created_at_ns == created_at_ns &&
-            ent.active_streams > 0 &&
             (h2_upstream_is_draining(ent.sess) || !h2_upstream_can_open_stream(ent.sess)) {
             return H2UpstreamSession { .. }, false;
         }
@@ -2279,7 +2287,7 @@ fn h2_pool_bind_or_acquire(
         io_busy:        false,
         active_streams: 1,
     };
-    if insert_h2_pool_entry(h2p, rec) {
+    if insert_h2_pool_entry(h2p, pool, rec) {
         return sess, true;
     }
     h2_upstream_close(sess);
@@ -2537,6 +2545,39 @@ fn h2_consume_stream_event(
     return ev.kind == H2UpstreamEventKind.PingAck || ev.kind == H2UpstreamEventKind.None;
 }
 
+inline fn is_up_stream_closed_or_missing(sess: const H2UpstreamSession&, stream_id: u32) -> bool {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
+    let slot_idx = resolve_up_slot_idx(sess);
+    guard slot_idx >= 0 && slot_idx < g_h2_up_slots.len else { return true; }
+    let slot .= g_h2_up_slots[slot_idx];
+    let s_idx, found = http2::find_stream_idx(slot.conn, stream_id);
+    guard found && s_idx >= 0 && s_idx < slot.conn.streams.len else { return true; }
+    return slot.conn.streams[s_idx].state == http2::StreamState.Closed;
+}
+
+fn h2_cancel_stream_or_flush(
+    h2p:          H2UpstreamPool&,
+    conn_id:      i32,
+    sess:         H2UpstreamSession&,
+    sid:          u32,
+    trans:        net::Transport&,
+    scratch_wire: u8[>..]&,
+    deadline_ms:  i64,
+) -> bool {
+    if h2_upstream_reset_stream(sess, sid, rfc::H2_ERR_CANCEL) || is_up_stream_closed_or_missing(sess, sid) {
+        return true;
+    }
+    guard h2_pool_try_begin_io(h2p, conn_id) else { return false; }
+    scratch_wire.clear();
+    let drained = h2_upstream_drain_wire(sess, scratch_wire);
+    let ok_tx = drained == 0 || h2_send_all_transport(trans, scratch_wire[..], deadline_ms);
+    h2_pool_end_io(h2p, conn_id);
+    guard ok_tx else { return false; }
+    return h2_upstream_reset_stream(sess, sid, rfc::H2_ERR_CANCEL) ||
+        is_up_stream_closed_or_missing(sess, sid);
+}
+
 fn h2_receive_response_loop(
     h2p:          H2UpstreamPool&,
     conn_id:      i32,
@@ -2554,17 +2595,23 @@ fn h2_receive_response_loop(
     var ev = H2UpstreamEvent { .. };
     var ev_data_buf: u8[16384] = [0; 16384];
     while !got_end {
-        if h2_upstream_poll_stream_event(sess, sid, ev, ev_data_buf) {
-            guard h2_consume_stream_event(ev, proxy_cfg, target_host, out_upstream, got_head, got_end) else {
+        if !h2_upstream_poll_stream_event(sess, sid, ev, ev_data_buf) {
+            guard h2_pump_transport_step(h2p, conn_id, sess, trans, scratch_wire, deadline_ms) else {
                 let _ = h2_upstream_reset_stream(sess, sid, rfc::H2_ERR_CANCEL);
-                let reuse_err = if h2_upstream_is_draining(sess) { WireReuse.Close } else { WireReuse.KeepAlive };
-                return reuse_err, false;
+                return WireReuse.Close, false;
             }
             continue;
         }
-        guard h2_pump_transport_step(h2p, conn_id, sess, trans, scratch_wire, deadline_ms) else {
-            let _ = h2_upstream_reset_stream(sess, sid, rfc::H2_ERR_CANCEL);
-            return WireReuse.Close, false;
+        guard h2_consume_stream_event(ev, proxy_cfg, target_host, out_upstream, got_head, got_end) else {
+            let cancelled = h2_cancel_stream_or_flush(
+                h2p, conn_id, sess, sid, trans, scratch_wire, deadline_ms,
+            );
+            let reuse_err = if !cancelled || h2_upstream_is_draining(sess) {
+                WireReuse.Close
+            } else {
+                WireReuse.KeepAlive
+            };
+            return reuse_err, false;
         }
     }
     guard got_head else { return WireReuse.Close, false; }

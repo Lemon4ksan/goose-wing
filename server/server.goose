@@ -415,9 +415,11 @@ fn complete_ws_upgrade<Req, B>(
 
     server_internal::apply_ws_behavior_limits(sess, entry.behavior);
     server_internal::negotiate_ws_route_compression(req, ws_res, sess, entry.behavior.compression);
-    serialize_http1_response(
+    guard server_internal::try_serialize_http1_response(
         ws_res, server.server_name[..], wire_out, 0, server_internal::resolve_server_header_policy(server),
-    );
+    ) else {
+        return realtime::WebSocketSession { .. }, false;
+    }
     server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
     return sess, true;
 }
@@ -533,20 +535,23 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
     now_ns:           u64,
     wire_out:         B&,
     stage:            Stage&,
-    tls_sni:          const u8[:] = "",
-    already_sent_100: bool        = false,
-) -> i64, i64, bool, bool {
+    tls_sni:          const u8[:]                          = "",
+    already_sent_100: bool                                 = false,
+    transport:        server_internal::H1TransportSecurity = server_internal::H1TransportSecurity.Plaintext,
+) -> i64, i64, bool, bool, server_internal::H1WsUpgradeHandoff {
     let wire_in_len = raw_in.len;
     var total_handled:    i64  = 0;
     var total_consumed:   i64  = 0;
     var conn_wants_close: bool = false;
+    var ws_handoff = server_internal::H1WsUpgradeHandoff { .. };
 
-    if tls_sni.len == 0 && server_internal::can_try_fast_l0_static(server, stage) {
+    if tls_sni.len == 0 && transport == server_internal::H1TransportSecurity.Plaintext &&
+        server_internal::can_try_fast_l0_static(server, stage) {
         let _, fast_done = server_internal::drain_fast_l0_static_stream(
             server, raw_in, now_ns, wire_out, total_handled, total_consumed, conn_wants_close,
         );
         if fast_done {
-            return total_handled, total_consumed, true, conn_wants_close;
+            return total_handled, total_consumed, true, conn_wants_close, ws_handoff;
         }
     }
 
@@ -564,18 +569,19 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
         let ok = server_internal::drain_pipelined_stream_turns(
             server, local_ip[..], raw_in[rem_off..], wire_in_len, now_ns,
             req, res, wire_out,
-            total_handled, total_consumed, conn_wants_close, stage, tls_sni, already_sent_100,
+            total_handled, total_consumed, conn_wants_close, stage, ws_handoff,
+            tls_sni, already_sent_100, transport,
         );
-        return total_handled, total_consumed, ok, conn_wants_close;
+        return total_handled, total_consumed, ok, conn_wants_close, ws_handoff;
     }
     if has_fast_req {
         let ok_fast = server_internal::finish_single_pipeline_turn(
             server, local_ip[..], wire_in_len, saved_consumed, now_ns, req, res, wire_out,
-            total_handled, total_consumed, conn_wants_close, stage, tls_sni,
+            total_handled, total_consumed, conn_wants_close, stage, ws_handoff, tls_sni, transport,
         );
-        return total_handled, total_consumed, ok_fast, conn_wants_close;
+        return total_handled, total_consumed, ok_fast, conn_wants_close, ws_handoff;
     }
-    return total_handled, total_consumed, true, conn_wants_close;
+    return total_handled, total_consumed, true, conn_wants_close, ws_handoff;
 }
 
 // Processes an incoming connection stream that may contain multiple pipelined HTTP requests with `<Stage>`.
@@ -613,7 +619,7 @@ fn handle_connection_wire_pipelined_stream<Stage, B>(
         raw_in = stripped;
     }
 
-    let handled, consumed, ok, wants_close = handle_wire_pipelined_stream_inner(
+    let handled, consumed, ok, wants_close, _ = handle_wire_pipelined_stream_inner(
         server, eff_ip[..], raw_in, now_ns, wire_out, stage, tls_sni, already_sent_100,
     );
     return handled, core::add_sat_i64(proxy_prefix_len, consumed), ok, wants_close;
@@ -697,14 +703,31 @@ inline fn drain_pipelined_pipe_http1<Stage, B>(
     total_handled: i64&,
     wire_out:      B&,
     stage:         Stage&,
-    tls_sni:       const u8[:] = "",
+    ws_handoff:    server_internal::H1WsUpgradeHandoff&,
+    tls_sni:       const u8[:]                          = "",
+    transport:     server_internal::H1TransportSecurity = server_internal::H1TransportSecurity.Plaintext,
 ) -> bool {
     var req = http::new_request("GET", "");
     var res = http::Response { .. };
     while pipe.readable_len() > 0 {
-        let res_step = server_internal::process_pipelined_pipe_step(
-            server, eff_ip, pipe, req, res, now_ns, total_handled, wire_out, stage, tls_sni,
+        let stream = pipe.readable_slice();
+        reset_server_request_fast(req);
+        let parse_st, consumed = parse_http1_wire_request_with_limits(
+            stream, req, server.max_header_bytes, server.max_body_bytes,
         );
+        if parse_st != H1WireParseStatus.Ok || consumed <= 0 {
+            let fail_st = server_internal::classify_h1_pipe_parse_failure(
+                server, parse_st, stream, pipe, wire_out,
+            );
+            return fail_st != server_internal::PipeStepResult.Error;
+        }
+        let res_step, ws_h = server_internal::dispatch_parsed_pipe_step(
+            server, eff_ip, pipe, consumed, req, res, now_ns, total_handled, wire_out, stage,
+            tls_sni, transport,
+        );
+        if ws_h.upgraded {
+            ws_handoff = ws_h;
+        }
         if res_step == server_internal::PipeStepResult.Error {
             return false;
         } else if res_step == server_internal::PipeStepResult.Stop {
@@ -796,8 +819,15 @@ fn handle_connection_pipe<Stage, B>(
         return 0, false;
     }
 
+    h2_sess.ws_handoff = server_internal::H1WsUpgradeHandoff { .. };
+    let h1_sec = if h2_sess.is_tls_conn {
+        server_internal::H1TransportSecurity.Tls
+    } else {
+        server_internal::H1TransportSecurity.Plaintext
+    };
     let ok_pipe = drain_pipelined_pipe_http1(
-        server, eff_ip[..], pipe, now_ns, total_handled, wire_out, stage, h2_sess.tls_sni[..],
+        server, eff_ip[..], pipe, now_ns, total_handled, wire_out, stage, h2_sess.ws_handoff,
+        h2_sess.tls_sni[..], h1_sec,
     );
     return total_handled, ok_pipe;
 }
@@ -998,40 +1028,13 @@ fn serve_http_connection_on_listener_buf<Stage, InBuf, FragBuf, OutBuf>(
             server_internal::flush_http1_cork_buf(conn_fd, out_wire);
             break;
         }
-        inline fn try_server_prebody_100_continue<OutBuf>(
-            conn_fd:         i64,
-            server:          const HttpServer&,
-            raw:             const u8[:],
-            hdr_scan_cursor: i64,
-            out_wire:        OutBuf&,
-            sent_100:        bool&,
-        ) -> bool {
-            guard !sent_100 && hdr_scan_cursor == 0 else { return true; }
-            let hdr_end_100 = core::fast_find_crlfcrlf(raw);
-            guard hdr_end_100 >= 0 else { return true; }
-            let exp_st = server_internal::inspect_h1_expect_100_prebody(raw, hdr_end_100, server.max_header_bytes);
-            if exp_st == 1 {
-                let _ = net::tcp_send(conn_fd, "HTTP/1.1 100 Continue\r\n\r\n");
-                sent_100 = true;
-                return true;
-            }
-            if exp_st < 0 {
-                var res_417 = http::Response { status_code: rfc::STATUS_EXPECTATION_FAILED, .. };
-                http::set_header(res_417, "Connection", "close");
-                out_wire.clear();
-                serialize_http1_response(res_417, server.server_name[..], out_wire);
-                server_internal::flush_http1_cork_buf(conn_fd, out_wire);
-                return false;
-            }
-            return true;
-        }
-
-        if !try_server_prebody_100_continue(
+        if !server_internal::try_prebody_100_continue_buf(
             conn_fd, server, in_buf[..], hdr_scan_cursor, out_wire, sent_100,
         ) {
             break;
         }
         server_internal::flush_http1_cork_buf(conn_fd, out_wire);
+        if out_wire.len > 0 { break; }
         if !server_internal::poll_http_connection_ingress_buf(
             listener_fd, conn_fd, server, stage, in_buf, poll_ms, recv_timeout_ms, idle_ticks,
         ) {
@@ -1377,6 +1380,8 @@ inline fn serve_single_tls_conn(
     let max_streams = if server.max_h2_concurrent_streams > 0 { server.max_h2_concurrent_streams } else { 100 };
     h2_sess.conn.max_concurrent_streams = min(max_streams, h2_sess.streams.cap as u32);
     let _ = h2_sess.tls_sni.try_set(negotiated_sni[..]);
+    h2_sess.is_tls_conn = true;
+    h2_sess.sni_registry = server.sni_registry;
     if server.accept_proxy_protocol {
         h2_sess.proxy_done = true;
         let _ = h2_sess.proxy_ip.try_set(peer_ip[..]);
@@ -1413,16 +1418,6 @@ fn serve_tls(
     return total_served;
 }
 
-inline fn wire_has_ws_101(buf: const core::CorkBuffer&) -> bool {
-    let ok, _ = server_internal::is_ws_101_response_head(buf.cork_as_slice());
-    return ok;
-}
-
-inline fn wire_has_ws_101<B>(buf: const B&) -> bool {
-    let ok, _ = server_internal::is_ws_101_response_head(buf[..]);
-    return ok;
-}
-
 fn dispatch_page_ring_stripped<Stage, B>(
     server:    HttpServer&,
     eff_ip:    const u8[:],
@@ -1433,6 +1428,7 @@ fn dispatch_page_ring_stripped<Stage, B>(
     h2_sess:   server_internal::H2ServerSession&,
     stage:     Stage&,
 ) -> i64, bool {
+    h2_sess.ws_handoff = server_internal::H1WsUpgradeHandoff { .. };
     if h2_sess.preface_handled || is_partial_h2_client_preface(eff_slice) || is_h2_client_preface(eff_slice) {
         var h2_done = false;
         var h2_ok = true;
@@ -1442,9 +1438,15 @@ fn dispatch_page_ring_stripped<Stage, B>(
         return h2_cnt, h2_ok;
     }
 
-    let total_handled, total_consumed, ok_pipe, wants_close = handle_wire_pipelined_stream_inner(
-        server, eff_ip, eff_slice, now_ns, wire_out, stage,
+    let h1_sec = if h2_sess.is_tls_conn {
+        server_internal::H1TransportSecurity.Tls
+    } else {
+        server_internal::H1TransportSecurity.Plaintext
+    };
+    let total_handled, total_consumed, ok_pipe, wants_close, ws_handoff = handle_wire_pipelined_stream_inner(
+        server, eff_ip, eff_slice, now_ns, wire_out, stage, h2_sess.tls_sni[..], false, h1_sec,
     );
+    h2_sess.ws_handoff = ws_handoff;
     if !ok_pipe {
         ring.page_ring_clear();
         return total_handled, false;
@@ -1452,8 +1454,7 @@ fn dispatch_page_ring_stripped<Stage, B>(
     if total_consumed > 0 {
         ring.page_ring_discard(total_consumed);
     }
-    let is_ws_101 = wire_has_ws_101(wire_out);
-    if wants_close && !is_ws_101 {
+    if wants_close && !ws_handoff.upgraded {
         ring.page_ring_clear();
     }
     return total_handled, true;
@@ -1590,18 +1591,18 @@ inline fn build_mmap_ok_headers(content_type: const u8[:], size: u64, hdr_buf: u
     hdr_buf.append("\r\nConnection: keep-alive\r\n\r\n");
 }
 
-inline fn is_safe_relative_static_path(path: const u8[:]) -> bool {
-    guard path.len > 0 && path[0] != '/' && !path.contains_byte(0) &&
-        !path.contains_byte('\\') && !path.contains_byte(':') else {
-        return false;
-    }
+inline fn is_safe_trusted_static_path(path: const u8[:]) -> bool {
+    guard path.len > 0 && !path.contains_byte(0) else { return false; }
     var rem = path;
     while rem.len > 0 {
-        let seg, tail, has_slash = rem.split_once_byte('/');
-        if seg == ".." || seg.eq_ascii_fold("%2e%2e") || seg.starts_with_fold("%2e.") || seg.ends_with_fold(".%2e") {
+        let seg_s, tail_s, has_s = rem.split_once_byte('/');
+        let seg_b, tail_b, has_b = rem.split_once_byte('\\');
+        let use_b = has_b && (!has_s || seg_b.len < seg_s.len);
+        let seg = if use_b { seg_b } else { seg_s };
+        if seg == ".." || seg.eq_ascii_fold("%2e%2e") {
             return false;
         }
-        rem = if has_slash { tail } else { "" };
+        rem = if use_b { tail_b } else if has_s { tail_s } else { "" };
     }
     return true;
 }
@@ -1675,13 +1676,14 @@ fn open_jailed_static_mmap(
 
 fn compute_static_file_etag(mf: core::MmapFile&, out_etag: u8[..64]&) -> bool {
     out_etag.clear();
+    guard mf.size <= 0x7FFFFFFFFFFFFFFE else { return false; }
     var h: u64 = 14695981039346656037;
     h = (h ^ mf.size) * 1099511628211;
     var buf: u8[4096] = [0; 4096];
-    let sample_limit = min(mf.size as i64, 65536);
+    let total = mf.size as i64;
     var off: i64 = 0;
-    while off < sample_limit {
-        let ask = min(sample_limit - off, buf.len);
+    while off < total {
+        let ask = min(total - off, buf.len);
         guard ask > 0 && ask <= buf.len else { break; }
         let n, ok_r = mf.mmap_file_read(off as u64, buf[..ask]);
         guard ok_r && n > 0 && n <= buf.len else { return false; }
@@ -1690,6 +1692,7 @@ fn compute_static_file_etag(mf: core::MmapFile&, out_etag: u8[..64]&) -> bool {
         }
         off += n;
     }
+    guard off == total else { return false; }
     guard out_etag.try_push('"') else { return false; }
     mf.size.format_u64_hex(out_etag, false);
     guard out_etag.try_push('-') else { return false; }
@@ -1916,7 +1919,7 @@ fn serve_static_mmap_file<B>(
     content_type: const u8[:],
     wire_out:     B&,
 ) -> bool {
-    guard is_safe_relative_static_path(path) else { return false; }
+    guard is_safe_trusted_static_path(path) else { return false; }
     return write_static_mmap_wire_from_path(path, content_type, wire_out);
 }
 
@@ -1940,6 +1943,6 @@ fn send_static_mmap_file(
     path:         const u8[:],
     content_type: const u8[:],
 ) -> bool {
-    guard is_safe_relative_static_path(path) else { return false; }
+    guard is_safe_trusted_static_path(path) else { return false; }
     return send_static_mmap_fd_from_path(sock_fd, path, content_type);
 }

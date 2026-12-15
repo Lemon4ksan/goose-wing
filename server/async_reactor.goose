@@ -57,6 +57,8 @@ root struct AsyncServerReactor {
     h2_in_use:             bool[>..]                               = [],
     ws_sessions:           realtime::WebSocketSession[>..]         = [],
     ws_in_use:             bool[>..]                               = [],
+    free_ws:               i32[>..<]                               = [],
+    ws_pending_conns:      i32[>..]                                = [],
     parked:                server_internal::ParkedHttpRequest[>..] = [],
     free_parked:           i32[>..<]                               = [],
     tx_scratch:            u8[..65536]                             = [],
@@ -160,8 +162,10 @@ fn async_reactor_step<App>(
     server.pipeline.trust_proxy_headers = server.pipeline.trust_proxy_headers || server.trust_proxy_headers;
     reactor.cur_now_ns = now_ns;
     server_internal::sweep_async_reactor_timeouts(host, server, reactor, now_ns);
+    server_internal::drain_async_ws_continuations(host, server, reactor, app);
     server_internal::emit_app_pump(host, app);
-    return net::link_poll_dispatch_ctx(host, reactor, server, app, timeout_ms, now_ns);
+    let eff_tmo = if reactor.ws_pending_conns.len > 0 { 0 } else { timeout_ms };
+    return net::link_poll_dispatch_ctx(host, reactor, server, app, eff_tmo, now_ns);
 }
 
 // Runs an integrated event loop serving HTTP on `addr` using a mutable `<App>`

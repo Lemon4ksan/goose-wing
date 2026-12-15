@@ -610,12 +610,64 @@ fn negotiate_ws_route_compression(
     ws.client_max_window_bits = neg.client_max_window_bits;
 }
 
-// Flushes buffered HTTP/1.1 response frames in `out_wire` to `conn_fd` and resets the cork buffer.
-inline fn flush_http1_cork_buf<OutBuf>(conn_fd: i64, out_wire: OutBuf&) {
-    if out_wire.len > 0 {
-        let _ = net::tcp_send(conn_fd, out_wire[..]);
-        out_wire.clear();
+// Sends buffered HTTP/1.1 response frames in `out_wire` to `conn_fd`, retrying WouldBlock (`-2`)
+// and compacting any partial write without discarding unsent bytes. Clears `out_wire` only when empty.
+fn flush_http1_cork_buf<OutBuf>(conn_fd: i64, out_wire: OutBuf&) {
+    guard out_wire.len > 0 else { return; }
+    var last_progress = core::monotonic_now();
+    var off: i64 = 0;
+    while off < out_wire.len {
+        let sent = net::tcp_send(conn_fd, out_wire[off..]);
+        if sent > 0 && sent <= out_wire.len - off {
+            off += sent;
+            last_progress = core::monotonic_now();
+            continue;
+        }
+        if sent == -2 {
+            let stalled_ms = core::as_millis(core::duration_since(core::monotonic_now(), last_progress));
+            if stalled_ms < 2000 {
+                sleep_ms(1);
+                continue;
+            }
+        }
+        out_wire.compact_wire_buffer(off);
+        return;
     }
+    out_wire.clear();
+}
+
+fn try_prebody_100_continue_buf<OutBuf>(
+    conn_fd:         i64,
+    server:          const server::HttpServer&,
+    raw:             const u8[:],
+    hdr_scan_cursor: i64,
+    out_wire:        OutBuf&,
+    sent_100:        bool&,
+) -> bool {
+    guard !sent_100 && hdr_scan_cursor == 0 else { return true; }
+    let hdr_end_100 = core::fast_find_crlfcrlf(raw);
+    guard hdr_end_100 >= 0 else { return true; }
+    let exp_st = server_internal::inspect_h1_expect_100_prebody(raw, hdr_end_100, server.max_header_bytes);
+    if exp_st == 1 {
+        flush_http1_cork_buf(conn_fd, out_wire);
+        guard out_wire.len == 0 else { return false; }
+        guard out_wire.try_append("HTTP/1.1 100 Continue\r\n\r\n") else { return true; }
+        flush_http1_cork_buf(conn_fd, out_wire);
+        guard out_wire.len == 0 else { return false; }
+        sent_100 = true;
+        return true;
+    }
+    if exp_st < 0 {
+        var res_417 = http::Response { status_code: rfc::STATUS_EXPECTATION_FAILED, .. };
+        http::set_header(res_417, "Connection", "close");
+        out_wire.clear();
+        let _ = try_serialize_http1_response(
+            res_417, server.server_name[..], out_wire, 0, resolve_server_header_policy(server),
+        );
+        flush_http1_cork_buf(conn_fd, out_wire);
+        return false;
+    }
+    return true;
 }
 
 fn dispatch_http1_connection_turn<Stage, OutBuf>(
@@ -662,12 +714,59 @@ fn dispatch_http1_connection_turn<Stage, OutBuf>(
     }
     if out_wire.len >= 12288 {
         flush_http1_cork_buf(conn_fd, out_wire);
+        guard out_wire.len == 0 else { return false; }
     }
     let _ = try_emit_100_continue_prefix(sctx, res, already_sent_100, out_wire);
     server::serialize_http1_response(
         res, server.server_name[..], out_wire, 0, resolve_server_header_policy(server),
     );
     return wants_ka;
+}
+
+inline fn drain_ready_aux_h1_requests<Stage>(
+    aux_conn:        i64,
+    server:          server::HttpServer&,
+    aux_peer_ip:     const u8[:],
+    stage:           Stage&,
+    aux_in:          u8[..65536]&,
+    aux_frag:        u8[..65536]&,
+    aux_out:         u8[>..]&,
+    recv_timeout_ms: u32,
+    scan_cursor:     i64&,
+    sent_100:        bool&,
+) -> bool {
+    var aux_close = false;
+    for _ in 64 {
+        guard is_http1_ingress_ready_or_over_limit(server, aux_in[..], scan_cursor) else { break; }
+        let keep = process_ready_http1_connection_buf(
+            aux_conn, server, aux_peer_ip, stage, aux_in, aux_frag, aux_out, sent_100,
+        );
+        scan_cursor = 0;
+        sent_100 = false;
+        if !keep {
+            aux_close = true;
+            break;
+        }
+        if server::is_h2_client_preface(aux_in[..]) {
+            flush_http1_cork_buf(aux_conn, aux_out);
+            if aux_out.len == 0 {
+                let _ = serve_h2_connection_buf(server, aux_conn, aux_in, recv_timeout_ms);
+            }
+            aux_close = true;
+            break;
+        }
+        if is_invalid_connection_preface(aux_in[..]) {
+            flush_http1_cork_buf(aux_conn, aux_out);
+            send_h2_preface_protocol_error(aux_conn);
+            aux_close = true;
+            break;
+        }
+        if server::is_partial_h2_client_preface(aux_in[..]) {
+            break;
+        }
+    }
+    flush_http1_cork_buf(aux_conn, aux_out);
+    return !aux_close && aux_out.len == 0;
 }
 
 // Serves an auxiliary concurrent connection accepted while a primary connection is idle between requests.
@@ -707,9 +806,7 @@ fn serve_idle_aux_connection<Stage>(
         ) else {
             break;
         }
-        if server::is_partial_h2_client_preface(aux_in[..]) {
-            continue;
-        }
+        if server::is_partial_h2_client_preface(aux_in[..]) { continue; }
         if server::is_h2_client_preface(aux_in[..]) {
             let _ = serve_h2_connection_buf(server, aux_conn, aux_in, recv_timeout_ms);
             break;
@@ -718,13 +815,14 @@ fn serve_idle_aux_connection<Stage>(
             send_h2_preface_protocol_error(aux_conn);
             break;
         }
-        if is_http1_ingress_ready_or_over_limit(server, aux_in[..], scan_cursor) {
-            let keep = process_ready_http1_connection_buf(
-                aux_conn, server, aux_peer_ip[..], stage, aux_in, aux_frag, aux_out, sent_100,
-            );
-            scan_cursor = 0;
-            sent_100 = false;
-            guard keep else { break; }
+        guard drain_ready_aux_h1_requests(
+            aux_conn, server, aux_peer_ip[..], stage, aux_in, aux_frag, aux_out,
+            recv_timeout_ms, scan_cursor, sent_100,
+        ) else {
+            break;
+        }
+        if !try_prebody_100_continue_buf(aux_conn, server, aux_in[..], scan_cursor, aux_out, sent_100) {
+            break;
         }
     }
     flush_http1_cork_buf(aux_conn, aux_out);
@@ -749,6 +847,7 @@ fn process_ready_http1_connection_buf<Stage, InBuf, FragBuf, OutBuf>(
     );
     guard parse_st == server::H1WireParseStatus.Ok && consumed > 0 else {
         flush_http1_cork_buf(conn_fd, out_wire);
+        guard out_wire.len == 0 else { return false; }
         emit_h1_parse_status_error(server, parse_st, out_wire);
         flush_http1_cork_buf(conn_fd, out_wire);
         return false;
@@ -760,6 +859,7 @@ fn process_ready_http1_connection_buf<Stage, InBuf, FragBuf, OutBuf>(
     }
     if realtime::is_websocket_upgrade_request(req) {
         flush_http1_cork_buf(conn_fd, out_wire);
+        guard out_wire.len == 0 else { return false; }
         if serve_http1_upgraded_ws(conn_fd, server, req, consumed, stage, in_buf, ws_frag_buf, out_wire) {
             return false;
         }
@@ -778,6 +878,7 @@ fn process_ready_http1_connection_buf<Stage, InBuf, FragBuf, OutBuf>(
         peer_ip, req, now_ns, out_wire, stage,
     ) {
         flush_http1_cork_buf(conn_fd, out_wire);
+        guard out_wire.len == 0 else { return false; }
         in_buf.compact_wire_buffer(consumed);
         server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
         let _ = run_h2_session_loop(server, conn_fd, h2_sess, peer_ip, in_buf, stage, 500);
@@ -955,11 +1056,10 @@ inline fn is_ws_101_wire(wire: const u8[:]) -> bool {
 
 fn serve_pipe_ws_session<Stage>(
     conn:  i64,
-    pmd:   bool,
+    ws:    realtime::WebSocketSession&,
     pipe:  core::PipeBuffer&,
     stage: Stage&,
 ) {
-    var ws = realtime::WebSocketSession { is_client: false, permessage_deflate: pmd, .. };
     var ws_in:    u8[..65536] = [];
     var ws_frag:  u8[..65536] = [];
     var out_wire: u8[>..]     = [];
@@ -973,11 +1073,10 @@ fn serve_pipe_ws_session<Stage>(
 
 fn serve_page_ring_ws_session<Stage>(
     conn:  i64,
-    pmd:   bool,
+    ws:    realtime::WebSocketSession&,
     ring:  core::PageRingBuffer&,
     stage: Stage&,
 ) {
-    var ws = realtime::WebSocketSession { is_client: false, permessage_deflate: pmd, .. };
     var ws_in:    u8[..65536] = [];
     var ws_frag:  u8[..65536] = [];
     var out_wire: u8[>..]     = [];
@@ -997,10 +1096,11 @@ inline fn step_tls_ws_readable_pipe<Stage>(
     slot_idx:  u16,
     stage:     Stage&,
     ws:        realtime::WebSocketSession&,
+    pmd_state: realtime_internal::WsPmdSessionState&,
     pipe:      core::PipeBuffer&,
     frame_buf: u8[..65600]&,
     reply_buf: u8[..16384]&,
-    app_buf:   u8[..65536]&,
+    app_buf:   u8[>..]&,
     cork:      core::CorkBuffer&,
 ) -> i32 {
     let unread = pipe.readable_slice();
@@ -1019,13 +1119,8 @@ inline fn step_tls_ws_readable_pipe<Stage>(
     }
     guard handled else { return 0; }
     if realtime_internal::is_ws_data_message(view) {
-        app_buf.clear();
-        realtime_internal::on_ws_message(stage, ws, view, app_buf);
-        if app_buf.len > 0 {
-            cork.cork_reset();
-            let _ = cork.cork_write(app_buf[..]);
-            if server::tls_flush_cork(conn, slot_idx, cork) <= 0 { return -1; }
-        }
+        let tls_tr = net::Transport.Tls { fd: conn, record_seq_rx: 0, record_seq_tx: 0, cipher_slot: slot_idx };
+        realtime_internal::dispatch_ws_data_turn(tls_tr, ws, stage, view, pmd_state, app_buf, reply_buf);
     }
     if c > 0 { pipe.advance_to(c, c); }
     return if ws.is_closed { -1 } else { 1 };
@@ -1034,18 +1129,18 @@ inline fn step_tls_ws_readable_pipe<Stage>(
 fn serve_tls_pipe_ws_session(
     conn:     i64,
     slot_idx: u16,
-    pmd:      bool,
+    ws:       realtime::WebSocketSession&,
     pipe:     core::PipeBuffer&,
     cork:     core::CorkBuffer&,
 ) {
-    var ws = realtime::WebSocketSession { is_client: false, permessage_deflate: pmd, .. };
     var stage = wire::NoOpStage {};
+    var pmd_state = realtime_internal::WsPmdSessionState { .. };
     var frame_buf: u8[..65600] = [];
     var reply_buf: u8[..16384] = [];
-    var app_buf:   u8[..65536] = [];
+    var app_buf:   u8[>..]     = [];
     loop {
         let rc = step_tls_ws_readable_pipe(
-            conn, slot_idx, stage, ws, pipe, frame_buf, reply_buf, app_buf, cork,
+            conn, slot_idx, stage, ws, pmd_state, pipe, frame_buf, reply_buf, app_buf, cork,
         );
         if rc < 0 { break; }
         if rc > 0 { continue; }
@@ -1060,12 +1155,61 @@ fn finish_cork_tcp_step(conn: i64, cork: core::CorkBuffer&, ok: bool) -> bool {
     return ok && sent > 0 && !should_close;
 }
 
+enum WireFlushMode {
+    CheckClose,
+    ForceUpgrade,
+}
+
+fn flush_wire_cork_or_grow(
+    conn:    i64,
+    cork:    core::CorkBuffer&,
+    big_out: const u8[:],
+    ok:      bool,
+    mode:    WireFlushMode = WireFlushMode.CheckClose,
+) -> bool {
+    let force_tx = mode == WireFlushMode.ForceUpgrade;
+    if big_out.len <= core::CORK_BUFFER_CAP {
+        cork.cork_reset();
+        if big_out.len > 0 {
+            let _ = cork.cork_write(big_out);
+        }
+        if force_tx {
+            let sent = if cork.cork_pending() > 0 { net::tcp_flush_cork(conn, cork) } else { 1 };
+            return ok && sent > 0;
+        }
+        return finish_cork_tcp_step(conn, cork, ok);
+    }
+    let should_close = !force_tx && (!ok || server::response_wire_has_connection_close(big_out));
+    var sent_ok = true;
+    var off: i64 = 0;
+    var last_progress = core::monotonic_now();
+    while off < big_out.len {
+        let sent = net::tcp_send(conn, big_out[off..]);
+        if sent > 0 && sent <= big_out.len - off {
+            off += sent;
+            last_progress = core::monotonic_now();
+            continue;
+        }
+        if sent == -2 {
+            let stalled_ms = core::as_millis(core::duration_since(core::monotonic_now(), last_progress));
+            if stalled_ms < 2000 {
+                sleep_ms(1);
+                continue;
+            }
+        }
+        sent_ok = false;
+        break;
+    }
+    return ok && sent_ok && (force_tx || !should_close);
+}
+
 fn step_page_ring_conn<Stage>(
     server:     server::HttpServer&,
     conn:       i64,
     peer_ip:    const u8[:],
     ring:       core::PageRingBuffer&,
     cork:       core::CorkBuffer&,
+    big_out:    u8[>..]&,
     peek_chunk: ReactorIngressBuf&,
     h2_idx:     i64,
     stage:      Stage&,
@@ -1075,19 +1219,22 @@ fn step_page_ring_conn<Stage>(
     guard recvd > 0 else { return false; }
     guard h2_idx >= 0 && h2_idx < server::g_default_reactor.h2_sessions.len else { return false; }
     let now_ns = core::monotonic_now().as_nanos();
-    cork.cork_reset();
+    let h2_sess .= server::g_default_reactor.h2_sessions[h2_idx];
+    big_out.clear();
     let _, ok_handle = server::handle_connection_page_ring_scratch_h2(
-        server, peer_ip, ring, now_ns, cork, peek_chunk,
-        server::g_default_reactor.h2_sessions[h2_idx], stage,
+        server, peer_ip, ring, now_ns, big_out, peek_chunk, h2_sess, stage,
     );
-    if ok_handle && is_ws_101_wire(cork.cork_as_slice()) {
-        let pmd = core::contains_fold(cork.cork_as_slice(), "permessage-deflate");
-        let sent = if cork.cork_pending() > 0 { net::tcp_flush_cork(conn, cork) } else { 1 };
-        guard sent > 0 else { return false; }
-        serve_page_ring_ws_session(conn, pmd, ring, stage);
+    if ok_handle && h2_sess.ws_handoff.upgraded {
+        guard flush_wire_cork_or_grow(
+            conn, cork, big_out[..], true, WireFlushMode.ForceUpgrade,
+        ) else {
+            return false;
+        }
+        var ws_sess = materialize_ws_session(h2_sess.ws_handoff);
+        serve_page_ring_ws_session(conn, ws_sess, ring, stage);
         return false;
     }
-    return finish_cork_tcp_step(conn, cork, ok_handle);
+    return flush_wire_cork_or_grow(conn, cork, big_out[..], ok_handle);
 }
 
 fn drive_page_ring_conn<Stage>(
@@ -1095,6 +1242,7 @@ fn drive_page_ring_conn<Stage>(
     conn:       i64,
     ring:       core::PageRingBuffer&,
     cork:       core::CorkBuffer&,
+    big_out:    u8[>..]&,
     peek_chunk: ReactorIngressBuf&,
     peer_ip:    u8[..64]&,
     stage:      Stage&,
@@ -1115,7 +1263,7 @@ fn drive_page_ring_conn<Stage>(
     defer server::free_reactor_h2_session(h2_idx as i16, server.pipeline);
 
     while !server::should_stop(server) {
-        if !step_page_ring_conn(server, conn, peer_ip[..], ring, cork, peek_chunk, h2_idx, stage) {
+        if !step_page_ring_conn(server, conn, peer_ip[..], ring, cork, big_out, peek_chunk, h2_idx, stage) {
             break;
         }
     }
@@ -1130,6 +1278,7 @@ fn serve_page_ring_loop<Stage>(
     stage:           Stage&,
 ) -> i64 {
     var cork = core::new_cork_buffer();
+    var big_out: u8[>..] = [];
     var peek_chunk = ReactorIngressBuf { .. };
     var peer_ip:      u8[..64] = [];
     var total_served: i64      = 0;
@@ -1140,7 +1289,7 @@ fn serve_page_ring_loop<Stage>(
         if conn <= 0 {
             continue;
         }
-        drive_page_ring_conn(server, conn, ring, cork, peek_chunk, peer_ip, stage);
+        drive_page_ring_conn(server, conn, ring, cork, big_out, peek_chunk, peer_ip, stage);
         total_served = core::add_sat_i64(total_served, 1);
     }
     server.is_running = false;
@@ -1165,6 +1314,7 @@ fn step_pipe_loop_conn<Stage>(
     peer_ip: const u8[:],
     pipe:    core::PipeBuffer&,
     cork:    core::CorkBuffer&,
+    big_out: u8[>..]&,
     h2_sess: H2ServerSession&,
     stage:   Stage&,
 ) -> bool {
@@ -1173,18 +1323,21 @@ fn step_pipe_loop_conn<Stage>(
     let recvd = net::tcp_recv_pipe(conn, pipe, 4096, recv_ms);
     guard recvd > 0 else { return false; }
     let now_ns = core::monotonic_now().as_nanos();
-    cork.cork_reset();
+    big_out.clear();
     let _, ok = server::handle_connection_pipe(
-        server, peer_ip, pipe, now_ns, cork, h2_sess, stage,
+        server, peer_ip, pipe, now_ns, big_out, h2_sess, stage,
     );
-    if ok && is_ws_101_wire(cork.cork_as_slice()) {
-        let pmd = core::contains_fold(cork.cork_as_slice(), "permessage-deflate");
-        let sent = if cork.cork_pending() > 0 { net::tcp_flush_cork(conn, cork) } else { 1 };
-        guard sent > 0 else { return false; }
-        serve_pipe_ws_session(conn, pmd, pipe, stage);
+    if ok && h2_sess.ws_handoff.upgraded {
+        guard flush_wire_cork_or_grow(
+            conn, cork, big_out[..], true, WireFlushMode.ForceUpgrade,
+        ) else {
+            return false;
+        }
+        var ws_sess = materialize_ws_session(h2_sess.ws_handoff);
+        serve_pipe_ws_session(conn, ws_sess, pipe, stage);
         return false;
     }
-    return finish_cork_tcp_step(conn, cork, ok);
+    return flush_wire_cork_or_grow(conn, cork, big_out[..], ok);
 }
 
 // Executes a live TCP accept and dispatch loop using standard PipeBuffer and `<Stage>`.
@@ -1196,6 +1349,7 @@ fn serve_pipe_loop<Stage>(
 ) -> i64 {
     var pipe = core::new_pipe_buffer();
     var cork = core::new_cork_buffer();
+    var big_out:      u8[>..]  = [];
     var peer_ip:      u8[..64] = [];
     var total_served: i64      = 0;
     server::init_run_state(server);
@@ -1217,7 +1371,7 @@ fn serve_pipe_loop<Stage>(
         let max_streams = if server.max_h2_concurrent_streams > 0 { server.max_h2_concurrent_streams } else { 100 };
         h2_sess.conn.max_concurrent_streams = min(max_streams, h2_sess.streams.cap as u32);
 
-        while step_pipe_loop_conn(server, conn, peer_ip[..], pipe, cork, h2_sess, stage) {}
+        while step_pipe_loop_conn(server, conn, peer_ip[..], pipe, cork, big_out, h2_sess, stage) {}
         total_served += 1;
     }
     server.is_running = false;
@@ -1273,7 +1427,8 @@ fn server_accept_tls_handshake_with_sni(
     }
 
     var sni_host: u8[..255] = [];
-    if tls::extract_client_hello_sni(ch_msg[..], sni_host) {
+    let has_sni = tls::extract_client_hello_sni(ch_msg[..], sni_host);
+    if has_sni {
         let _ = out_sni.try_set(sni_host[..]);
         let creds, ok_sni = server::resolve_sni_credentials(server, sni_host[..]);
         if ok_sni {
@@ -1284,6 +1439,9 @@ fn server_accept_tls_handshake_with_sni(
             }
             return tls::server_handshake_with_ch(conn_fd, ch_msg[..], sni_cfg);
         }
+    }
+    if !has_sni && server::sni_registry_has_mtls_override(server.sni_registry) {
+        return 0xFFFF, false;
     }
 
     guard default_cfg.cert_der.len > 0 else { return 0xFFFF, false; }
@@ -1312,15 +1470,17 @@ fn step_tls_loop_conn_sess(
     let recvd = server::tls_recv_pipe(conn, slot_idx, pipe, 4096, recv_ms);
     guard recvd > 0 else { return false; }
 
+    h2_sess.is_tls_conn = true;
+    h2_sess.sni_registry = server.sni_registry;
     let now_ns = core::monotonic_now().as_nanos();
     let _, ok = server::handle_connection_pipe(
         server, peer_ip, pipe, now_ns, cork, h2_sess,
     );
-    if ok && is_ws_101_wire(cork.cork_as_slice()) {
-        let pmd = core::contains_fold(cork.cork_as_slice(), "permessage-deflate");
+    if ok && h2_sess.ws_handoff.upgraded {
         let sent = if cork.cork_pending() > 0 { server::tls_flush_cork(conn, slot_idx, cork) } else { 1 };
         guard sent > 0 else { return false; }
-        serve_tls_pipe_ws_session(conn, slot_idx, pmd, pipe, cork);
+        var ws_sess = materialize_ws_session(h2_sess.ws_handoff);
+        serve_tls_pipe_ws_session(conn, slot_idx, ws_sess, pipe, cork);
         return false;
     }
     let should_close = cork_should_close(cork, ok);

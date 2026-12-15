@@ -19,6 +19,7 @@ import .pool;
 import .pipeline;
 import .pipeline_internal;
 import .router_internal;
+import .sni;
 import .h2_mux_types_internal;
 import .h2_mux_frames_internal;
 
@@ -492,7 +493,21 @@ fn execute_h2_stream_async<Stage, B>(
     }
 
     var res = http::Response { .. };
-    if sess.tls_sni.len > 0 && h2_stream_conflicts_with_sni(sess.tls_sni[..], st.authority[..], out_req.headers) {
+    let sni_conflict = if sess.tls_sni.len > 0 {
+        h2_stream_conflicts_with_sni(sess.tls_sni[..], st.authority[..], out_req.headers)
+    } else if sess.is_tls_conn && server::sni_registry_count(sess.sni_registry) > 0 {
+        let raw_h = if st.authority.len > 0 {
+            st.authority[..]
+        } else {
+            http::find_header(out_req.headers, rfc::HEADER_HOST)
+        };
+        let norm_h = strip_authority_port_and_dot(raw_h);
+        let _, has_vhost = server::resolve_sni_registry(sess.sni_registry, norm_h);
+        has_vhost
+    } else {
+        false
+    };
+    if sni_conflict {
         res.status_code = rfc::STATUS_MISDIRECTED_REQUEST;
         emit_h2_stream_response(sess, pipeline, st, target_stream_id, res, out_wire);
         return server::PipelineOutcome.Handled;

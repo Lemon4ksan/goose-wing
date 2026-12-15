@@ -7,10 +7,26 @@ namespace wing_proxy;
 
 import std;
 import core;
+import tls.types;
+import tls.backend;
 import .internal;
 
 namespace core = wing_core;
 namespace proxy_internal = wing_proxy_internal;
+namespace tls = wing_tls;
+
+struct UpstreamTlsConfig {
+    backend:              tls::TlsBackendKind = tls::TlsBackendKind.Auto,
+    alpn:                 u8[..64]            = [],
+    use_system_roots:     bool                = true,
+    insecure_skip_verify: bool                = false,
+    ca_pem_file:          u8[..256]           = [],
+    client_cert_pem_file: u8[..256]           = [],
+    client_key_pem_file:  u8[..256]           = [],
+    client_cert_der:      u8[..4096]          = [],
+    client_priv_seed:     u8[32]              = [0; 32],
+    client_key_kind:      tls::PrivateKeyKind = tls::PrivateKeyKind.Unknown,
+}
 
 enum LbPolicy {
     RoundRobin,
@@ -53,6 +69,7 @@ struct UpstreamTarget {
     use_tls:                 bool                = false,
     use_h2:                  bool                = false,
     sni_host:                u8[..128]           = [],
+    resolved_ip:             u8[..64]            = [],
     wrr_current_weight:      i32                 = 0,
 }
 
@@ -124,6 +141,15 @@ fn add_upstream_target_tls(
 
 fn add_upstream_target(cluster: UpstreamCluster&, host: const u8[:], port: u16, weight: u16 = 1) -> bool {
     return add_upstream_target_tls(cluster, host, port, weight, false, "");
+}
+
+// Associates a pre-resolved numeric IP literal with `cluster.targets[target_idx]` so nonblocking
+// health probes can connect without calling synchronous DNS inside the probe tick.
+fn set_upstream_target_resolved_ip(cluster: UpstreamCluster&, target_idx: i32, ip: const u8[:]) -> bool {
+    guard target_idx >= 0 && target_idx < cluster.targets.len else { return false; }
+    let _, ok_ip = core::parse_ip_addr(ip);
+    guard ok_ip else { return false; }
+    return cluster.targets[target_idx].resolved_ip.try_set(ip);
 }
 
 // 64-bit LCG pseudo-random generator with Knuth MMIX multiplier.

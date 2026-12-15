@@ -299,6 +299,7 @@ root struct ReactorWorkerContext {
     tx_free:          PooledBufSpan[>..<]             = [],
     ws_sessions:      realtime::WebSocketSession[>..] = [],
     ws_in_use:        bool[>..]                       = [],
+    ws_pending_slots: i64[>..]                        = [],
     tls_active_eps:   tls::TlsEndpoint[>..]           = [],
     tls_ep_in_use:    bool[>..]                       = [],
     h1_parse_cache:   H1HeaderParseCache              = H1HeaderParseCache { .. },
@@ -666,15 +667,16 @@ inline fn sweep_expired_h2_slot_slabs(
 }
 
 inline fn sweep_slot_deadlines(
-    wk:            ReactorWorkerContext&,
-    server:        server::HttpServer&,
-    epfd:          i64,
-    table:         server::SoAConnTable&,
-    leftover_pool: slice_pool<u8>&,
-    slot_pool:     ReactorSlotPool&,
-    pipeline:      server::ServerPipelineConfig&,
-    now_ms:        i64,
-    total_served:  i64&,
+    wk:                 ReactorWorkerContext&,
+    server:             server::HttpServer&,
+    epfd:               i64,
+    table:              server::SoAConnTable&,
+    leftover_pool:      slice_pool<u8>&,
+    slot_pool:          ReactorSlotPool&,
+    pipeline:           server::ServerPipelineConfig&,
+    now_ms:             i64,
+    total_served:       i64&,
+    check_phase_limits: bool = true,
 ) {
     guard now_ms > 0 else { return; }
     let now_ns = core::mul_sat_u64(now_ms as u64, 1000000);
@@ -684,7 +686,7 @@ inline fn sweep_slot_deadlines(
             s < table.tx_stall_deadlines_ms.len && s < table.phase_deadlines_ms.len else { continue; }
         let expired = (table.half_close_deadlines_ms[s] > 0 && now_ms >= table.half_close_deadlines_ms[s]) ||
             (table.tx_stall_deadlines_ms[s] > 0 && now_ms >= table.tx_stall_deadlines_ms[s]) ||
-            (table.phase_deadlines_ms[s] > 0 && now_ms >= table.phase_deadlines_ms[s]);
+            (check_phase_limits && table.phase_deadlines_ms[s] > 0 && now_ms >= table.phase_deadlines_ms[s]);
         if expired {
             reactor_cleanup_slot(wk, epfd, table, leftover_pool, s, slot_pool, pipeline);
             total_served += 1;
@@ -710,7 +712,7 @@ fn reactor_sweep_timeouts(
     last_sweep_sec: i64&,
     total_served:   i64&,
 ) {
-    sweep_slot_deadlines(wk, server, epfd, table, leftover_pool, slot_pool, pipeline, now_ms, total_served);
+    sweep_slot_deadlines(wk, server, epfd, table, leftover_pool, slot_pool, pipeline, now_ms, total_served, true);
     guard now_sec > last_sweep_sec else { return; }
     let elapsed = if last_sweep_sec == 0 { 1 } else { core::sub_sat_i64(now_sec, last_sweep_sec) as u32 };
     last_sweep_sec = now_sec;
@@ -949,11 +951,16 @@ inline fn reactor_poll_sweep(
             wk, server, epfd, table, leftover_pool, slot_pool, pipeline, timer_wheel,
             cached_sec, now_ms, last_sweep_sec, total_served,
         );
+    } else {
+        sweep_slot_deadlines(
+            wk, server, epfd, table, leftover_pool, slot_pool, pipeline, now_ms, total_served, false,
+        );
     }
 }
 
 inline fn reset_reactor_worker(wk: ReactorWorkerContext&, enable_memo: bool) {
     wk.state.h2_in_use = [false; 128];
+    wk.ws_pending_slots.clear();
     for i in REACTOR_MAX_TLS_HANDSHAKES {
         if wk.state.tls_hs_in_use[i] {
             tls::tls_endpoint_close(wk.state.tls_hs_eps[i]);

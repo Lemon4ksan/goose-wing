@@ -691,7 +691,7 @@ inline fn reactor_request_slot_close(
         if slot >= 0 && slot < table.close_after_tx.len {
             table.close_after_tx[slot] = true;
         }
-        if has_accel_tx && slot >= 0 && slot < wk.accel.slot_close_after_tx.len {
+        if slot >= 0 && slot < wk.accel.slot_close_after_tx.len {
             wk.accel.slot_close_after_tx[slot] = true;
         }
         if slot >= 0 && slot < table.half_close_deadlines_ms.len &&
@@ -957,6 +957,7 @@ fn reactor_handle_ws_frames<Stage>(
     }
     let ws .= wk.ws_sessions[ws_i];
     var consumed_total: i64 = 0;
+    var frames_done:    i64 = 0;
     for _ in 64 {
         let clen = chunk.len;
         let rem_len = clen - consumed_total;
@@ -970,6 +971,7 @@ fn reactor_handle_ws_frames<Stage>(
         if rc < 0 { return; }
         guard rc > 0 && step_c > 0 && consumed_total + step_c <= chunk.len else { break; }
         consumed_total += step_c;
+        frames_done += 1;
         clear_slot_phase_deadline(table, slot);
     }
     if ws.is_closed {
@@ -977,14 +979,58 @@ fn reactor_handle_ws_frames<Stage>(
         return;
     }
     let rem_clen = chunk.len;
-    if consumed_total >= 0 && consumed_total < rem_clen && rem_clen <= chunk.bytes.len {
+    guard consumed_total >= 0 && consumed_total < rem_clen && rem_clen <= chunk.bytes.len else { return; }
+    let rem_slice = chunk.bytes[consumed_total..rem_clen];
+    let has_next_frame = frames_done == 64 && has_complete_ws_frame(rem_slice);
+    if !has_next_frame {
         let now_ms = (now_ns / 1000000) as i64;
         arm_slot_phase_deadline(table, slot, now_ms, server.read_header_timeout_ms);
-        if !reactor_save_leftover(wk, table, leftover_pool, slot, chunk.bytes[consumed_total..rem_clen]) {
-            reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
-            return;
+    }
+    guard reactor_save_leftover(wk, table, leftover_pool, slot, rem_slice) else {
+        reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
+        return;
+    }
+    reactor_sync_leftover_telemetry(wk, server);
+    if has_next_frame && !(slot < table.close_after_tx.len && table.close_after_tx[slot]) {
+        wk.ws_pending_slots.push(slot);
+    }
+}
+
+fn reactor_drain_pending_ws_slots<Stage>(
+    wk:            ReactorWorkerContext&,
+    server:        server::HttpServer&,
+    epfd:          i64,
+    table:         server::SoAConnTable&,
+    leftover_pool: slice_pool<u8>&,
+    slot_pool:     ReactorSlotPool&,
+    now_ns:        u64,
+    chunk:         ReactorIngressBuf&,
+    cork_wire:     u8[>..]&,
+    total_served:  i64&,
+    stage:         Stage&,
+) {
+    guard wk.ws_pending_slots.len > 0 else { return; }
+    var batch: i64[>..] = [];
+    for &s in wk.ws_pending_slots {
+        batch.push(s);
+    }
+    wk.ws_pending_slots.clear();
+    for s_ref in batch {
+        let s = s_ref;
+        guard s >= 0 && s < table.is_ws.len && s < table.fds.len else { continue; }
+        let is_ws_slot = table.is_ws[s];
+        let conn = table.fds[s];
+        guard is_ws_slot && is_active_slot(table, s) && !is_slot_closing_after_tx(wk, s) else {
+            continue;
         }
-        reactor_sync_leftover_telemetry(wk, server);
+        chunk.len = 0;
+        reactor_load_leftover(wk, table, leftover_pool, s, chunk);
+        if chunk.len > 0 {
+            reactor_handle_ws_frames(
+                wk, server, epfd, table, leftover_pool, s, conn, slot_pool,
+                now_ns, chunk, cork_wire, total_served, stage,
+            );
+        }
     }
 }
 
@@ -1144,9 +1190,17 @@ fn reactor_try_upgrade_h1_slot<Stage>(
     );
     guard parse_st == server::H1WireParseStatus.Ok && consumed > 0 else { return false; }
 
+    let is_tls_slot = (slot < table.has_tls.len && table.has_tls[slot]) || reactor_slot_is_tls(wk, table, slot);
+    let h1_sec = if is_tls_slot {
+        server_internal::H1TransportSecurity.Tls
+    } else {
+        server_internal::H1TransportSecurity.Plaintext
+    };
     let slot_sni = reactor_slot_sni_view(table, slot);
     cork_wire.clear();
-    let sni_mismatch, sni_ok = server_internal::try_reject_sni_host_mismatch(server, slot_sni, req, cork_wire);
+    let sni_mismatch, sni_ok = server_internal::try_reject_sni_host_mismatch(
+        server, slot_sni, req, cork_wire, h1_sec,
+    );
     if sni_mismatch {
         if sni_ok && cork_wire.len > 0 {
             let _ = reactor_send_slot_wire(wk, server, table, slot, conn, cork_wire[..]);
@@ -1206,15 +1260,22 @@ inline fn reactor_dispatch_plaintext_h1<Stage>(
     let client_ip_slice = reactor_select_slot_peer_ip(server, table, slot, conn);
     let slot_sni = reactor_slot_sni_view(table, slot);
     let sent_100 = slot < table.sent_100_continue.len && table.sent_100_continue[slot];
-    let skip_proxy = slot < table.proxy_verified.len && table.proxy_verified[slot] && server.accept_proxy_protocol;
+    let is_tls_slot = (slot < table.has_tls.len && table.has_tls[slot]) || reactor_slot_is_tls(wk, table, slot);
+    let h1_sec = if is_tls_slot {
+        server_internal::H1TransportSecurity.Tls
+    } else {
+        server_internal::H1TransportSecurity.Plaintext
+    };
+    let skip_proxy = !server.accept_proxy_protocol || (slot < table.proxy_verified.len && table.proxy_verified[slot]);
     cork_wire.clear();
     var handled:     i64  = 0;
     var consumed:    i64  = 0;
     var ok:          bool = false;
     var wants_close: bool = false;
+    var ws_handoff = server_internal::H1WsUpgradeHandoff { .. };
     if skip_proxy {
-        handled, consumed, ok, wants_close = server::handle_wire_pipelined_stream_inner(
-            server, client_ip_slice, raw, now_ns, cork_wire, stage, slot_sni, sent_100,
+        handled, consumed, ok, wants_close, ws_handoff = server::handle_wire_pipelined_stream_inner(
+            server, client_ip_slice, raw, now_ns, cork_wire, stage, slot_sni, sent_100, h1_sec,
         );
     } else {
         handled, consumed, ok, wants_close = server::handle_connection_wire_pipelined_stream(
@@ -1222,10 +1283,8 @@ inline fn reactor_dispatch_plaintext_h1<Stage>(
         );
     }
     if handled > 0 && slot < table.sent_100_continue.len { table.sent_100_continue[slot] = false; }
-    let is_ws_101, ws_head = server_internal::is_ws_101_response_head(cork_wire[..]);
-    if ok && wants_close && handled > 0 && is_ws_101 {
-        let pmd = core::contains_fold(ws_head, "permessage-deflate");
-        let ws_sess = realtime::WebSocketSession { is_client: false, permessage_deflate: pmd, .. };
+    if ok && wants_close && handled > 0 && ws_handoff.upgraded {
+        let ws_sess = server_internal::materialize_ws_session(ws_handoff);
         reactor_promote_ws_slot(
             wk, server, epfd, table, leftover_pool, slot, conn, slot_pool, now_ns, chunk, consumed, ws_sess,
             cork_wire, total_served, stage,
@@ -1242,8 +1301,15 @@ inline fn reactor_dispatch_plaintext_h1<Stage>(
     }
     if handled > 0 { clear_slot_phase_deadline(table, slot); }
     if consumed >= 0 && consumed < raw.len {
+        let rem_raw = raw[consumed..];
+        let rem_hdr_end = core::fast_find_crlfcrlf(rem_raw);
+        guard reactor_try_prebody_100_continue(
+            wk, server, epfd, table, leftover_pool, slot, conn, slot_pool, rem_raw, rem_hdr_end, total_served,
+        ) else {
+            return;
+        }
         arm_slot_phase_deadline(table, slot, now_ms, server.read_header_timeout_ms);
-        if !reactor_save_leftover(wk, table, leftover_pool, slot, raw[consumed..]) {
+        if !reactor_save_leftover(wk, table, leftover_pool, slot, rem_raw) {
             reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         }
         reactor_sync_leftover_telemetry(wk, server);
@@ -1961,6 +2027,9 @@ inline fn reactor_finish_async_tls_hs<Stage>(
     }
     clear_slot_phase_deadline(table, slot);
     guard alpn_ok && ok_fin && slot >= 0 && slot < table.has_tls.len && slot < table.tls_slots.len else {
+        if ok_fin && tls_slot != 0xFFFF {
+            tls::free_cipher_slot(tls_slot);
+        }
         wk.tls_seal_buf.clear();
         reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
@@ -2151,7 +2220,8 @@ fn reactor_open_sni_tls_hs_slot(
     var sni_host: u8[..255] = [];
     var creds = server::SniCredentials { .. };
     var ok_sni = false;
-    if tls::extract_client_hello_sni(ch_payload, sni_host) {
+    let has_sni = tls::extract_client_hello_sni(ch_payload, sni_host);
+    if has_sni {
         creds, ok_sni = server::resolve_sni_credentials(server, sni_host[..]);
     }
     if ok_sni {
@@ -2167,6 +2237,9 @@ fn reactor_open_sni_tls_hs_slot(
             sni_cfg.rsa_key_gen = 0;
         }
         return hs_idx;
+    }
+    if !has_sni && server::sni_registry_has_mtls_override(server.sni_registry) {
+        return -1;
     }
     return reactor_alloc_server_tls_hs(wk, server, tls_config);
 }
@@ -2505,7 +2578,8 @@ inline fn reactor_try_start_async_tls_hs(
     reactor_init_slot_record(wk, table, leftover_pool, client_fd, slot, timer_wheel, hdr_sec);
     guard reactor_init_accepted_tls_slot_state(wk, server, client_fd, table, slot, tls_config) else {
         reactor_cleanup_slot(wk, epfd, table, leftover_pool, slot, slot_pool, server.pipeline);
-        return false;
+        total_served += 1;
+        return true;
     }
     arm_slot_phase_deadline(table, slot, now_ms, server.tls_handshake_timeout_ms);
     if !net::reactor_bind_slot_backend(wk.accel, slot, client_fd) {

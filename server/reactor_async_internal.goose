@@ -240,8 +240,12 @@ fn close_async_http_conn<H>(
     if h2_idx >= 0 {
         free_async_h2_session(reactor, server, h2_idx);
     }
-    if ws_idx >= 0 && ws_idx < reactor.ws_in_use.len {
+    if ws_idx >= 0 && ws_idx < reactor.ws_in_use.len && reactor.ws_in_use[ws_idx] {
         reactor.ws_in_use[ws_idx] = false;
+        if ws_idx < reactor.ws_sessions.len {
+            reactor.ws_sessions[ws_idx] = realtime::WebSocketSession { .. };
+        }
+        reactor.free_ws.push(ws_idx as i32);
     }
     reactor.free_conns.push(conn_idx as i32);
     reactor.total_served = core::add_sat_i64(reactor.total_served, 1);
@@ -593,11 +597,12 @@ fn alloc_async_ws_session(
     reactor: server::AsyncServerReactor&,
     sess:    const realtime::WebSocketSession&,
 ) -> i32 {
-    for i in reactor.ws_in_use.len {
-        if !reactor.ws_in_use[i] && i < reactor.ws_sessions.len {
-            reactor.ws_sessions[i] = sess;
-            reactor.ws_in_use[i] = true;
-            return i as i32;
+    while reactor.free_ws.len > 0 {
+        let idx = reactor.free_ws.pop() as i64;
+        if idx >= 0 && idx < reactor.ws_sessions.len && idx < reactor.ws_in_use.len && !reactor.ws_in_use[idx] {
+            reactor.ws_sessions[idx] = sess;
+            reactor.ws_in_use[idx] = true;
+            return idx as i32;
         }
     }
     guard reactor.ws_sessions.len < server::ASYNC_REACTOR_MAX_CONNS else { return -1; }
@@ -605,6 +610,23 @@ fn alloc_async_ws_session(
     reactor.ws_sessions.push(sess);
     reactor.ws_in_use.push(true);
     return idx as i32;
+}
+
+inline fn has_complete_ws_frame(rem: const u8[:]) -> bool {
+    guard rem.len >= 2 else { return false; }
+    let hdr, ok_hdr = realtime::parse_ws_frame_header(rem);
+    guard ok_hdr else { return false; }
+    let hdr_len = hdr.header_len as u64;
+    let rem_len = rem.len as u64;
+    return hdr_len <= rem_len && hdr.payload_len <= (rem_len - hdr_len);
+}
+
+inline fn queue_async_ws_continuation(reactor: server::AsyncServerReactor&, conn_idx: i64) {
+    let target = conn_idx as i32;
+    for &c in reactor.ws_pending_conns {
+        if c == target { return; }
+    }
+    reactor.ws_pending_conns.push(target);
 }
 
 fn process_async_ws_conn<H, App>(
@@ -621,6 +643,7 @@ fn process_async_ws_conn<H, App>(
         close_async_http_conn(host, server, reactor, conn_idx);
         return;
     }
+    var frames_done: i64 = 0;
     for _ in 64 {
         let rx_len = reactor.conns[conn_idx].rx_len as i64;
         guard rx_len >= 2 && !reactor.ws_sessions[ws_idx].is_closed else { break; }
@@ -647,9 +670,42 @@ fn process_async_ws_conn<H, App>(
         guard c > 0 && c <= copy_n && conn_idx < reactor.conns.len else { break; }
         let conn .= reactor.conns[conn_idx];
         pooled_buf_consume(reactor.buf_items, reactor.buf_free, conn.rx_off, conn.rx_cap, conn.rx_len, c);
+        frames_done += 1;
     }
-    if conn_idx < reactor.conns.len && ws_idx < reactor.ws_sessions.len && reactor.ws_sessions[ws_idx].is_closed {
+    guard conn_idx < reactor.conns.len && reactor.conns[conn_idx].in_use &&
+        ws_idx < reactor.ws_sessions.len else { return; }
+    if reactor.ws_sessions[ws_idx].is_closed {
         mark_async_conn_close_after_tx(host, server, reactor, conn_idx);
+        return;
+    }
+    if frames_done == 64 && !reactor.conns[conn_idx].close_after_tx {
+        let rem_rx = pooled_buf_slice(
+            reactor.buf_items[..], reactor.conns[conn_idx].rx_off, reactor.conns[conn_idx].rx_len,
+        );
+        if has_complete_ws_frame(rem_rx) {
+            queue_async_ws_continuation(reactor, conn_idx);
+        }
+    }
+}
+
+fn drain_async_ws_continuations<H, App>(
+    host:    H&,
+    server:  server::HttpServer&,
+    reactor: server::AsyncServerReactor&,
+    app:     App&,
+) {
+    guard reactor.ws_pending_conns.len > 0 else { return; }
+    var batch: i32[>..] = [];
+    for &c in reactor.ws_pending_conns {
+        batch.push(c);
+    }
+    reactor.ws_pending_conns.clear();
+    for &c in batch {
+        let c_idx = c as i64;
+        if c_idx >= 0 && c_idx < reactor.conns.len &&
+            reactor.conns[c_idx].in_use && reactor.conns[c_idx].is_ws {
+            process_async_ws_conn(host, server, reactor, app, c_idx);
+        }
     }
 }
 
@@ -753,9 +809,15 @@ fn try_upgrade_async_h1_conn<H, App>(
     } else {
         "0.0.0.0"
     };
-    let now_ms, _ = core::div_rem_u64(reactor.cur_now_ns, 1000000);
-    let h2_idx = ensure_async_h2_idx(host, server, reactor, conn_idx, now_ms);
-    if h2_idx >= 0 && h2_idx < reactor.h2_sessions.len {
+    let is_h2c_candidate = !reactor.req_scratch.is_http10 &&
+        reactor.req_scratch.method[..] != "CONNECT" &&
+        server_internal::h2c_csv_has_token(reactor.req_scratch.header("upgrade"), "h2c") &&
+        server_internal::h2c_csv_has_token(reactor.req_scratch.header("connection"), "upgrade") &&
+        reactor.req_scratch.header("http2-settings").trim_lws().len > 0;
+    if is_h2c_candidate {
+        let now_ms, _ = core::div_rem_u64(reactor.cur_now_ns, 1000000);
+        let h2_idx = ensure_async_h2_idx(host, server, reactor, conn_idx, now_ms);
+        guard h2_idx >= 0 && h2_idx < reactor.h2_sessions.len else { return true; }
         reactor.tx_wire_buf.clear();
         if server_internal::try_upgrade_h1_to_h2c(
             reactor.h2_sessions[h2_idx], server.pipeline, server.timer, server.server_name[..],
@@ -805,10 +867,10 @@ fn try_upgrade_async_h1_conn<H, App>(
         close_async_http_conn(host, server, reactor, conn_idx);
         return true;
     }
+    reactor.conns[conn_idx].ws_session_idx = ws_slot;
     guard flush_async_tx_wire(host, server, reactor, conn_idx) else { return true; }
     guard conn_idx < reactor.conns.len else { return true; }
     reactor.conns[conn_idx].is_ws = true;
-    reactor.conns[conn_idx].ws_session_idx = ws_slot;
     reactor.conns[conn_idx].sent_100_continue = false;
     reactor.total_served = core::add_sat_i64(reactor.total_served, 1);
     if reactor.conns[conn_idx].rx_len > 0 {
@@ -842,6 +904,7 @@ fn step_async_h1_request<H, App>(
     pooled_buf_consume(reactor.buf_items, reactor.buf_free, conn.rx_off, conn.rx_cap, conn.rx_len, consumed);
     conn.header_deadline_ns = 0;
     conn.body_deadline_ns = 0;
+    conn.sent_100_continue = false;
     if conn.rx_len > 0 &&
         core::fast_find_crlfcrlf(pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len)) < 0 {
         arm_deadline_ns(conn.header_deadline_ns, server.read_header_timeout_ms, reactor.cur_now_ns);
@@ -874,6 +937,41 @@ fn step_async_h1_request<H, App>(
     return emit_h1_response_and_check_close(host, server, reactor, conn_idx, saved_sctx, wants_close);
 }
 
+fn maybe_send_async_prebody_100<H>(
+    host:     H&,
+    server:   server::HttpServer&,
+    reactor:  server::AsyncServerReactor&,
+    conn_idx: i64,
+) -> bool {
+    guard conn_idx >= 0 && conn_idx < reactor.conns.len else { return false; }
+    let conn .= reactor.conns[conn_idx];
+    guard conn.in_use && !conn.pending_h1_sync && !conn.close_after_tx else { return true; }
+    let rx = pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len);
+    guard rx.len > 0 else { return true; }
+    let hdr_end = core::fast_find_crlfcrlf(rx);
+    if hdr_end < 0 {
+        arm_deadline_ns(conn.header_deadline_ns, server.read_header_timeout_ms, reactor.cur_now_ns);
+        return true;
+    }
+    conn.header_deadline_ns = 0;
+    if conn.sent_100_continue || server::is_http1_request_ready(rx, hdr_end) {
+        return true;
+    }
+    let exp_rc = server_internal::inspect_h1_expect_100_prebody(rx, hdr_end, server.max_header_bytes);
+    if exp_rc == 1 {
+        guard send_async_http_bytes(host, server, reactor, conn_idx, "HTTP/1.1 100 Continue\r\n\r\n") else {
+            return false;
+        }
+        if conn_idx < reactor.conns.len {
+            reactor.conns[conn_idx].sent_100_continue = true;
+        }
+    } else if exp_rc < 0 {
+        send_async_h1_error(host, server, reactor, conn_idx, rfc::STATUS_EXPECTATION_FAILED);
+        return false;
+    }
+    return true;
+}
+
 fn drain_async_h1_requests<H, App>(
     host:     H&,
     server:   server::HttpServer&,
@@ -882,6 +980,7 @@ fn drain_async_h1_requests<H, App>(
     conn_idx: i64,
 ) {
     for _ in 16 {
+        guard maybe_send_async_prebody_100(host, server, reactor, conn_idx) else { break; }
         if !step_async_h1_request(host, server, reactor, app, conn_idx) {
             break;
         }
@@ -944,40 +1043,6 @@ fn handle_http_data_event<H, App>(
     }
     if conn.is_h2 {
         process_async_h2_conn(host, server, reactor, app, conn_idx);
-        return;
-    }
-    fn maybe_send_async_prebody_100<H>(
-        host:     H&,
-        server:   server::HttpServer&,
-        reactor:  server::AsyncServerReactor&,
-        conn_idx: i64,
-    ) -> bool {
-        let conn .= reactor.conns[conn_idx];
-        let rx = pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len);
-        guard rx.len > 0 else { return true; }
-        let hdr_end = core::fast_find_crlfcrlf(rx);
-        if hdr_end < 0 {
-            arm_deadline_ns(conn.header_deadline_ns, server.read_header_timeout_ms, reactor.cur_now_ns);
-            return true;
-        }
-        conn.header_deadline_ns = 0;
-        if conn.sent_100_continue || server::is_http1_request_ready(rx, hdr_end) {
-            return true;
-        }
-        let exp_rc = server_internal::inspect_h1_expect_100_prebody(rx, hdr_end, server.max_header_bytes);
-        if exp_rc == 1 {
-            guard send_async_http_bytes(host, server, reactor, conn_idx, "HTTP/1.1 100 Continue\r\n\r\n") else {
-                return false;
-            }
-            reactor.conns[conn_idx].sent_100_continue = true;
-        } else if exp_rc < 0 {
-            send_async_h1_error(host, server, reactor, conn_idx, rfc::STATUS_EXPECTATION_FAILED);
-            return false;
-        }
-        return true;
-    }
-
-    if !maybe_send_async_prebody_100(host, server, reactor, conn_idx) {
         return;
     }
     drain_async_h1_requests(host, server, reactor, app, conn_idx);

@@ -412,6 +412,23 @@ fn sni_registry_count(reg: const SniRegistry&) -> i32 {
     return regs[slot_i].count;
 }
 
+// Returns true if any active SNI entry in `reg` configures a per-SNI mTLS or custom-CA override.
+fn sni_registry_has_mtls_override(reg: const SniRegistry&) -> bool {
+    let regs = g_sni_regs[..];
+    let slot_i = reg.arena_slot;
+    guard sni_is_live_handle(reg) && slot_i >= 0 && slot_i < regs.len else { return false; }
+    let meta = &regs[slot_i];
+    let start = max(meta.slots_off, 0);
+    let end = min(core::add_sat_i64(meta.slots_off, meta.slots_cap), g_sni_slots.len);
+    guard start < end else { return false; }
+    for &ent in g_sni_slots[start..end] {
+        if ent.in_use && (ent.has_mtls_override || ent.require_client_cert) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Zeroizes every private key span belonging to `reg`, marks its arena slot inactive for reuse,
 // and resets `reg` to an unallocated empty state. Ignores stale handles whose generation no longer matches.
 fn clear_sni_registry(reg: SniRegistry&) {

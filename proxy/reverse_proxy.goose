@@ -48,19 +48,6 @@ enum UpgradePolicy {
     AllowWebSocket,
 }
 
-struct UpstreamTlsConfig {
-    backend:              tls::TlsBackendKind = tls::TlsBackendKind.Auto,
-    alpn:                 u8[..64]            = [],
-    use_system_roots:     bool                = true,
-    insecure_skip_verify: bool                = false,
-    ca_pem_file:          u8[..256]           = [],
-    client_cert_pem_file: u8[..256]           = [],
-    client_key_pem_file:  u8[..256]           = [],
-    client_cert_der:      u8[..4096]          = [],
-    client_priv_seed:     u8[32]              = [0; 32],
-    client_key_kind:      tls::PrivateKeyKind = tls::PrivateKeyKind.Unknown,
-}
-
 struct Config {
     strip_hop_by_hop:            bool              = true,
     append_forwarded:            bool              = true,
@@ -389,11 +376,7 @@ fn complete_upstream_exchange(
 ) {
     let ok = transport_ok && status_code >= 100 && status_code < 500;
     finish_proxy_request(rp, target_idx, ok);
-    if ok {
-        let _ = on_probe_success(rp.health_checker, rp.cluster, target_idx, rtt_us);
-    } else {
-        let _ = on_probe_failure(rp.health_checker, rp.cluster, target_idx);
-    }
+    let _ = record_passive_health_outcome(rp.health_checker, rp.cluster, target_idx, ok, rtt_us);
 }
 
 // Aborts an in-flight proxy request due to downstream stall, timeout, or network disconnect.
@@ -470,12 +453,15 @@ fn set_proxy_upstream_mtls_pem(
 fn step_proxy_health_probes(rp: ReverseProxy&, now_ms: u64 = 0) -> i32, i32 {
     let eff_now_ms = if now_ms > 0 { now_ms } else { proxy_internal::current_monotonic_ms() as u64 };
     let _ = sync_cluster_targets_with_health_checker(rp.health_checker, rp.cluster);
-    return step_async_health_probes(rp.health_checker, rp.cluster, eff_now_ms, rp.ca_store);
+    return step_async_health_probes(
+        rp.health_checker, rp.cluster, eff_now_ms, rp.ca_store, rp.config.upstream_tls,
+    );
 }
 
 // Drains H2/TCP upstream pools and zeroizes sensitive upstream mTLS key material.
 fn close_reverse_proxy(rp: ReverseProxy&, pool: net::StreamPool&) {
     h2_pool_drain(rp.h2_pool);
+    proxy_internal::drain_warm_upstream_pool(rp.warm_upstreams);
     net::drain_stream_pool(pool);
     core::secure_zeroize_32(rp.config.upstream_tls.client_priv_seed);
     rp.config.upstream_tls.client_cert_der.clear();
@@ -494,6 +480,11 @@ enum WirePrepareMode {
 enum HeaderSpillPolicy {
     StackOnly,
     AllowSpill,
+}
+
+enum RateLimitPolicy {
+    Enforce,
+    AlreadyChecked,
 }
 
 inline fn check_proxy_ingress_rate_limit(rp: ReverseProxy&, client_ip: const u8[:], effective_now: u64) -> bool {
@@ -583,6 +574,7 @@ fn prepare_proxy_wire_impl<B>(
     now_ns:        u64,
     mode:          WirePrepareMode,
     spill_policy:  HeaderSpillPolicy,
+    rate_policy:   RateLimitPolicy = RateLimitPolicy.Enforce,
 ) -> i32, ProxyPrepareStatus {
     if mode == WirePrepareMode.FullRequest &&
         rp.config.max_buffered_body_bytes > 0 &&
@@ -591,9 +583,11 @@ fn prepare_proxy_wire_impl<B>(
         out_wire.clear();
         return TARGET_NONE, ProxyPrepareStatus.BadRequest400;
     }
-    let effective_now = if now_ns > 0 { now_ns } else { core::as_nanos(core::monotonic_now()) };
-    guard check_proxy_ingress_rate_limit(rp, client_ip, effective_now) else {
-        return TARGET_NONE, ProxyPrepareStatus.RateLimited429;
+    if rate_policy == RateLimitPolicy.Enforce {
+        let effective_now = if now_ns > 0 { now_ns } else { core::as_nanos(core::monotonic_now()) };
+        guard check_proxy_ingress_rate_limit(rp, client_ip, effective_now) else {
+            return TARGET_NONE, ProxyPrepareStatus.RateLimited429;
+        }
     }
 
     let target_idx, ok = select_upstream_with_key(rp.cluster, hash_key);
@@ -1172,6 +1166,7 @@ inline fn resolve_h2_authority(
 
 fn run_h2_exchange_on_conn(
     rp:           ReverseProxy&,
+    pool:         net::StreamPool&,
     target:       const UpstreamTarget&,
     target_idx:   i32,
     conn_id:      i32,
@@ -1200,7 +1195,7 @@ fn run_h2_exchange_on_conn(
     var ok_ex = false;
     if conn_id > 0 {
         var sess, ok_sess = h2_pool_bind_or_acquire(
-            rp.h2_pool, conn_id, conn.created_at_ns, target_idx, h2_cfg,
+            rp.h2_pool, pool, conn_id, conn.created_at_ns, target_idx, h2_cfg,
         );
         guard ok_sess else { return false, false, 0; }
         reuse, ok_ex = h2_upstream_execute_exchange(
@@ -1233,6 +1228,7 @@ inline fn release_unpooled_conn(rp: ReverseProxy&, fallback: net::PooledConnecti
 
 fn execute_unpooled_attempt_on_conn(
     rp:           ReverseProxy&,
+    pool:         net::StreamPool&,
     target:       const UpstreamTarget&,
     target_idx:   i32,
     warm_fd:      i64,
@@ -1252,7 +1248,7 @@ fn execute_unpooled_attempt_on_conn(
     var rtt_us: u32 = 0;
     if fallback.protocol == net::NegotiatedProtocol.Http2 {
         valid, can_reuse, rtt_us = run_h2_exchange_on_conn(
-            rp, target, target_idx, 0, fallback, method, uri, in_headers, client_ip, proto,
+            rp, pool, target, target_idx, 0, fallback, method, uri, in_headers, client_ip, proto,
             body, out_upstream, timeout_ms,
         );
         release_unpooled_conn(rp, fallback, warm_fd, can_reuse);
@@ -1315,7 +1311,7 @@ fn execute_pooled_attempt_on_conn(
     var rtt_us: u32 = 0;
     if pool.conns[c_idx].protocol == net::NegotiatedProtocol.Http2 {
         valid, can_reuse, rtt_us = run_h2_exchange_on_conn(
-            rp, target, target_idx, conn_id, pool.conns[c_idx], method, uri, in_headers,
+            rp, pool, target, target_idx, conn_id, pool.conns[c_idx], method, uri, in_headers,
             client_ip, proto, body, out_upstream, timeout_ms,
         );
     } else {
@@ -1364,7 +1360,7 @@ inline fn run_acquired_attempt(
 ) -> bool, bool {
     if acq.conn_id == 0 {
         return execute_unpooled_attempt_on_conn(
-            rp, target, target_idx, acq.warm_fd, fallback, method, uri, in_headers,
+            rp, pool, target, target_idx, acq.warm_fd, fallback, method, uri, in_headers,
             client_ip, proto, body, wire_req, out_upstream, timeout_ms,
         );
     }
@@ -1671,6 +1667,8 @@ fn read_stream_upstream_head(
     rp:         const ReverseProxy&,
     method:     const u8[:],
     upstream_t: net::Transport&,
+    client_t:   net::Transport&,
+    st:         StreamRelayState&,
     head_rx:    u8[>..]&,
     head_res:   UpstreamHeadResult&,
     timeout_ms: u32,
@@ -1679,9 +1677,20 @@ fn read_stream_upstream_head(
     let start_inst = core::monotonic_now();
     let lim_ms = max(timeout_ms as i64, 1);
     var chunk: u8[4096] = [0; 4096];
+    var client_eof = false;
+    if !st.req_done {
+        configure_nonblocking_if_tcp(client_t);
+        configure_nonblocking_if_tcp(upstream_t);
+    }
 
     loop {
-        let st = parse_upstream_response_head_with_rewrite(
+        if !st.req_done {
+            var body_prog = false;
+            guard relay_drain_c2u_to_transport(st, upstream_t, body_prog) else { return false; }
+            guard relay_pull_client_into_ring(st, client_t, client_eof, body_prog) else { return false; }
+            guard relay_drain_c2u_to_transport(st, upstream_t, body_prog) else { return false; }
+        }
+        let st_p = parse_upstream_response_head_with_rewrite(
             head_rx[..],
             method,
             rp.config.backend_url_prefix[..],
@@ -1689,12 +1698,13 @@ fn read_stream_upstream_head(
             rp.config.forward_cache_groups,
             head_res,
         );
-        if st == 1 { return true; }
-        if st < 0 { return false; }
+        if st_p == 1 { return true; }
+        if st_p < 0 { return false; }
         let elapsed = core::as_millis(core::duration_since(core::monotonic_now(), start_inst));
         guard elapsed < lim_ms else { return false; }
         let rem = min(lim_ms - elapsed, 0xFFFFFFFF) as u32;
-        let n = upstream_t.recv_slice(chunk[..], min(rem, 50));
+        let wait_ms = if !st.req_done { min(rem, 1) } else { min(rem, 50) };
+        let n = upstream_t.recv_slice(chunk[..], wait_ms);
         if n == -2 { continue; }
         guard n > 0 && n <= chunk.len else { return false; }
         guard head_rx.len + n <= MAX_UPSTREAM_HEAD_BYTES else { return false; }
@@ -1828,7 +1838,7 @@ fn drive_stream_relay_on_conn(
     guard send_initial_stream_request(
         upstream_t, is_ws_req, req_head_wire, client_leftover, st, timeout_ms,
     ) else { return false, false; }
-    guard read_stream_upstream_head(rp, method, upstream_t, head_rx, head_res, timeout_ms) else {
+    guard read_stream_upstream_head(rp, method, upstream_t, client_t, st, head_rx, head_res, timeout_ms) else {
         return false, false;
     }
     if head_res.is_upgrade_101 && (!is_ws_req || rp.config.upgrade_policy != UpgradePolicy.AllowWebSocket) {
@@ -1883,16 +1893,25 @@ inline fn execute_stream_hop_once(
     effective_now:   u64,
 ) -> bool {
     req_head_wire.clear();
-    let target_idx, ok_prep = prepare_proxy_head_with_key_at(
-        rp, method, uri, in_headers, client_ip, proto, hash_key, req_head_wire, effective_now,
+    let target_idx, prep_st = prepare_proxy_wire_impl(
+        rp, method, uri, in_headers, in_headers.entries[..0], "",
+        client_ip, proto, hash_key, "", req_head_wire, effective_now,
+        WirePrepareMode.HeadOnly, HeaderSpillPolicy.StackOnly, RateLimitPolicy.AlreadyChecked,
     );
-    guard ok_prep && target_idx >= 0 && target_idx < rp.cluster.targets.len else { return false; }
+    guard prep_st == ProxyPrepareStatus.Ok && target_idx >= 0 && target_idx < rp.cluster.targets.len else {
+        return false;
+    }
 
     let target .= rp.cluster.targets[target_idx];
+    if !target.use_tls && (target.use_h2 || rp.config.enable_h2_upstream) {
+        complete_upstream_exchange(rp, target_idx, 0, false);
+        return false;
+    }
     var fallback_conn = net::PooledConnection { .. };
     let now_i64 = effective_now as i64;
     let acq = proxy_internal::acquire_or_dial_upstream_conn(
-        pool, rp.warm_upstreams, target, timeout_ms, now_i64, rp.ca_store, fallback_conn, rp.config,
+        pool, rp.warm_upstreams, target, timeout_ms, now_i64, rp.ca_store, fallback_conn,
+        rp.config, false, proxy_internal::UpstreamProtoMode.Http1Only,
     );
     guard acq.ok else {
         complete_upstream_exchange(rp, target_idx, 0, false);
@@ -1903,6 +1922,11 @@ inline fn execute_stream_hop_once(
     var ok_stream = false;
     var can_reuse = false;
     if acq.conn_id == 0 {
+        if fallback_conn.protocol == net::NegotiatedProtocol.Http2 {
+            release_unpooled_conn(rp, fallback_conn, acq.warm_fd, false);
+            complete_upstream_exchange(rp, target_idx, 0, false);
+            return false;
+        }
         ok_stream, can_reuse = drive_stream_relay_on_conn(
             rp, target, fallback_conn.transport, client_t, method, in_headers,
             req_head_wire[..], client_leftover, head_rx, resp_head_wire, head_res, timeout_ms,
@@ -1912,6 +1936,11 @@ inline fn execute_stream_hop_once(
         let c_idx = pool.find_connection_index(acq.conn_id);
         guard c_idx >= 0 && c_idx < pool.conns.len else {
             pool.close_pooled_connection(acq.conn_id);
+            complete_upstream_exchange(rp, target_idx, 0, false);
+            return false;
+        }
+        if pool.conns[c_idx].protocol == net::NegotiatedProtocol.Http2 {
+            proxy_internal::finalize_proxy_upstream_conn(rp, pool, acq.conn_id, c_idx, acq.warm_fd, true, now_i64);
             complete_upstream_exchange(rp, target_idx, 0, false);
             return false;
         }

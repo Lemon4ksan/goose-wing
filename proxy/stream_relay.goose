@@ -510,6 +510,31 @@ enum RelayStepStatus {
     Error,
 }
 
+inline fn calc_rate_limited_cap_for_elapsed(
+    total_sent:     u64,
+    limit_rate_bps: u64,
+    elapsed_ns:     u64,
+    slice_len:      i64,
+) -> i64 {
+    guard limit_rate_bps > 0 else { return slice_len; }
+    let eff_ns = max(elapsed_ns, 1);
+    let burst = max(limit_rate_bps / 10, 1);
+    let sec = eff_ns / 1000000000;
+    let rem_ns = eff_ns % 1000000000;
+    let bps_hi = limit_rate_bps / 1000000000;
+    let bps_lo = limit_rate_bps % 1000000000;
+    let whole_earned = core::mul_sat_u64(sec, limit_rate_bps);
+    let frac_earned = core::add_sat_u64(
+        core::mul_sat_u64(rem_ns, bps_hi),
+        core::mul_sat_u64(rem_ns, bps_lo) / 1000000000,
+    );
+    let earned = core::add_sat_u64(whole_earned, frac_earned);
+    let allowed_total = core::add_sat_u64(burst, earned);
+    guard total_sent < allowed_total else { return 0; }
+    let budget = core::sub_sat_u64(allowed_total, total_sent);
+    return min(slice_len, min(budget, 0x7FFFFFFF) as i64);
+}
+
 inline fn calc_rate_limited_send_cap(
     total_sent:     u64,
     limit_rate_bps: u64,
@@ -518,12 +543,7 @@ inline fn calc_rate_limited_send_cap(
 ) -> i64 {
     guard limit_rate_bps > 0 else { return slice_len; }
     let elapsed_ns = max(core::as_nanos(core::duration_since(core::monotonic_now(), start_inst)), 1) as u64;
-    let burst = max(limit_rate_bps / 10, 1);
-    let earned = core::mul_sat_u64(elapsed_ns, limit_rate_bps) / 1000000000;
-    let allowed_total = core::add_sat_u64(burst, earned);
-    guard total_sent < allowed_total else { return 0; }
-    let budget = core::sub_sat_u64(allowed_total, total_sent);
-    return min(slice_len, min(budget, 0x7FFFFFFF) as i64);
+    return calc_rate_limited_cap_for_elapsed(total_sent, limit_rate_bps, elapsed_ns, slice_len);
 }
 
 fn relay_drain_c2u_to_transport(

@@ -19,6 +19,7 @@ import .pool;
 import .pipeline;
 import .pipeline_internal;
 import .router_internal;
+import .sni;
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -60,6 +61,33 @@ struct H2ServerStream {
     body:                    u8[..8192]      = [],
 }
 
+enum H1TransportSecurity {
+    Plaintext,
+    Tls,
+}
+
+// Negotiated HTTP/1.1 -> WebSocket upgrade configuration carried explicitly across dispatch boundaries.
+struct H1WsUpgradeHandoff {
+    upgraded:                    bool      = false,
+    is_client:                   bool      = false,
+    subprotocol:                 u8[..64]  = [],
+    max_payload_length:          u64       = 65536,
+    max_backpressure:            u64       = 1048576,
+    close_on_backpressure_limit: bool      = false,
+    idle_timeout_s:              u32       = 120,
+    max_lifetime_s:              u32       = 0,
+    send_pings_automatically:    bool      = false,
+    reset_idle_timeout_on_send:  bool      = true,
+    compress_mode:               u16       = 0,
+    permessage_deflate:          bool      = false,
+    server_no_context_takeover:  bool      = true,
+    client_no_context_takeover:  bool      = true,
+    server_max_window_bits:      u8        = 15,
+    client_max_window_bits:      u8        = 15,
+    user_tag:                    u64       = 0,
+    user_data:                   u8[..128] = [],
+}
+
 // ---- Server Connection Session -------------------------------------------
 
 struct H2ServerSession {
@@ -81,6 +109,9 @@ struct H2ServerSession {
     header_accum_end_stream:      bool                  = false,
     header_accum_is_trailer:      bool                  = false,
     tls_sni:                      u8[..255]             = [],
+    is_tls_conn:                  bool                  = false,
+    sni_registry:                 server::SniRegistry   = server::SniRegistry { .. },
+    ws_handoff:                   H1WsUpgradeHandoff    = H1WsUpgradeHandoff { .. },
     proxy_done:                   bool                  = false,
     proxy_prefix_end:             i64                   = 0,
     proxy_ip:                     u8[..64]              = [],

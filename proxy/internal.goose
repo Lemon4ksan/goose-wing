@@ -384,6 +384,22 @@ inline fn is_valid_probe_reason_phrase(reason: const u8[:]) -> bool {
     return true;
 }
 
+fn drain_warm_upstream_pool(warm_pool: net::UpstreamPool&) {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
+    for &cur in warm_pool.entries {
+        if cur.in_use {
+            cur.epoll_events |= net::EPOLLRDHUP;
+        } else if cur.healthy || cur.fd > 0 {
+            if cur.fd > 0 {
+                net::fd_close(cur.fd);
+            }
+            cur.fd = -1;
+            cur.healthy = false;
+        }
+    }
+}
+
 fn find_probe_slot(checker: const proxy::ClusterHealthChecker&, target_idx: i32) -> i32 {
     guard target_idx >= 0 else { return HEALTH_SLOT_NONE; }
     for &slot, i in checker.slots {
@@ -544,6 +560,13 @@ inline fn build_upstream_pool_key(target: const proxy::UpstreamTarget&) -> net::
     );
 }
 
+inline fn is_ip_literal_or_localhost(host: const u8[:]) -> bool {
+    guard host.len > 0 else { return false; }
+    if host.eq_ascii_fold("localhost") { return true; }
+    let _, ok_ip = core::parse_ip_addr(host);
+    return ok_ip;
+}
+
 inline fn compute_upstream_tls_policy_hash(
     up_tls:   const proxy::UpstreamTlsConfig&,
     ca_store: const tls::TrustAnchorStore?,
@@ -563,39 +586,68 @@ inline fn compute_upstream_tls_policy_hash(
     }
     if ca_store {
         h = core::hash_combine_u64(h, ca_store.anchors.len as u64);
-        if ca_store.anchors.len > 0 {
-            h = core::hash_combine_u64(
-                h, core::wyhash64(ca_store.anchors[0].subject_dn_sha256[..], 0x524F4F54),
-            );
+        for &anc in ca_store.anchors {
+            h = core::hash_combine_u64(h, core::wyhash64(anc.subject_dn_sha256[..], 0x524F4F54));
+            h = core::hash_combine_u64(h, core::wyhash64(anc.spki_sha256[..], 0x53504B49));
+            if anc.has_cert_der_hash {
+                h = core::hash_combine_u64(h, core::wyhash64(anc.cert_der_sha256[..], 0x43444552));
+            }
+            let flags: u64 = (if anc.is_valid { 1 } else { 0 }) | (if anc.is_ca { 2 } else { 0 });
+            h = core::hash_combine_u64(h, flags);
         }
     }
     return h;
 }
 
+enum UpstreamProtoMode {
+    Any,
+    Http1Only,
+}
+
+inline fn resolve_alpn_csv_for_mode(
+    up_tls:     const proxy::UpstreamTlsConfig&,
+    allow_h2:   bool,
+    proto_mode: UpstreamProtoMode,
+) -> const u8[:], bool {
+    if proto_mode == UpstreamProtoMode.Http1Only {
+        if up_tls.alpn.len > 0 && !up_tls.alpn[..].contains_fold("http/1.1") {
+            return "", false;
+        }
+        return "http/1.1", true;
+    }
+    if up_tls.alpn.len > 0 {
+        return up_tls.alpn[..], true;
+    }
+    if allow_h2 {
+        return "h2,http/1.1", true;
+    }
+    return "http/1.1", true;
+}
+
 inline fn build_upstream_pool_key_with_cfg(
-    target:   const proxy::UpstreamTarget&,
-    cfg:      const proxy::Config&,
-    ca_store: const tls::TrustAnchorStore?,
+    target:     const proxy::UpstreamTarget&,
+    cfg:        const proxy::Config&,
+    ca_store:   const tls::TrustAnchorStore?,
+    proto_mode: UpstreamProtoMode = UpstreamProtoMode.Any,
 ) -> net::PoolKey {
     var pk = build_upstream_pool_key(target);
     if !target.use_tls {
-        if target.use_h2 || cfg.enable_h2_upstream {
+        if proto_mode == UpstreamProtoMode.Http1Only {
+            pk.scheme = net::PoolScheme.Http;
+        } else if target.use_h2 || cfg.enable_h2_upstream {
             pk.scheme = net::PoolScheme.H2c;
         }
         return pk;
     }
     let up_tls .= cfg.upstream_tls;
-    let alpn_csv = if up_tls.alpn.len > 0 {
-        up_tls.alpn[..]
-    } else if cfg.enable_h2_upstream || target.use_h2 {
-        "h2,http/1.1"
-    } else {
-        "http/1.1"
-    };
+    let alpn_csv, ok_alpn = resolve_alpn_csv_for_mode(
+        up_tls, cfg.enable_h2_upstream || target.use_h2, proto_mode,
+    );
+    let eff_alpn = if ok_alpn { alpn_csv } else { "http/1.1" };
     let has_custom_ca = ca_store != null || up_tls.ca_pem_file.len > 0;
     let has_mtls = up_tls.client_cert_der.len > 0 || up_tls.client_cert_pem_file.len > 0;
     pk.tls_and_dns_policy.has_mtls_or_custom_ca = has_custom_ca || has_mtls;
-    pk.tls_and_dns_policy.tls_policy_hash = compute_upstream_tls_policy_hash(up_tls, ca_store, alpn_csv);
+    pk.tls_and_dns_policy.tls_policy_hash = compute_upstream_tls_policy_hash(up_tls, ca_store, eff_alpn);
     return pk;
 }
 
@@ -646,7 +698,12 @@ inline fn dial_and_register_upstream_conn(
     ca_store:   const tls::TrustAnchorStore?,
     cfg:        const proxy::Config&,
     out_conn:   net::PooledConnection&,
+    proto_mode: UpstreamProtoMode = UpstreamProtoMode.Any,
 ) -> i32, i64, bool {
+    if proto_mode == UpstreamProtoMode.Http1Only && !target.use_tls &&
+        (target.use_h2 || cfg.enable_h2_upstream) {
+        return -1, -1, false;
+    }
     let sock = net::tcp_connect(target.host[..], target.port, timeout_ms);
     guard sock > 0 else { return -1, -1, false; }
     var trans: net::Transport = net::Transport.Tcp { fd: sock };
@@ -660,11 +717,14 @@ inline fn dial_and_register_upstream_conn(
     };
     if target.use_tls {
         let tls_trans, neg_alpn, ok_tls = setup_upstream_tls_transport(
-            sock, target, timeout_ms, ca_store, cfg.upstream_tls, cfg.enable_h2_upstream,
+            sock, target, timeout_ms, ca_store, cfg.upstream_tls, cfg.enable_h2_upstream, proto_mode,
         );
         guard ok_tls else { return -1, -1, false; }
         trans = tls_trans;
         if neg_alpn[..] == "h2" { neg_proto = net::NegotiatedProtocol.Http2; }
+    }
+    if proto_mode == UpstreamProtoMode.Http1Only && neg_proto == net::NegotiatedProtocol.Http2 {
+        return -1, -1, false;
     }
 
     let max_streams: i32 = if neg_proto == net::NegotiatedProtocol.Http2 { 128 } else { 1 };
@@ -690,13 +750,25 @@ fn acquire_or_dial_upstream_conn(
     out_conn:   net::PooledConnection&,
     cfg:        const proxy::Config& = proxy::Config { .. },
     skip_pool:  bool                 = false,
+    proto_mode: UpstreamProtoMode    = UpstreamProtoMode.Any,
 ) -> AcquiredUpstreamConn {
     out_conn = net::PooledConnection { .. };
-    let pool_key = build_upstream_pool_key_with_cfg(target, cfg, ca_store);
+    if proto_mode == UpstreamProtoMode.Http1Only && !target.use_tls &&
+        (target.use_h2 || cfg.enable_h2_upstream) {
+        return AcquiredUpstreamConn { .. };
+    }
+    let pool_key = build_upstream_pool_key_with_cfg(target, cfg, ca_store, proto_mode);
     if !skip_pool {
         let existing_cid, has_pooled = net::acquire_pooled_connection(pool, pool_key, "", now_ns);
         if has_pooled && existing_cid > 0 {
-            return AcquiredUpstreamConn { conn_id: existing_cid, warm_fd: -1, reused: true, ok: true };
+            let c_idx = pool.find_connection_index(existing_cid);
+            let is_h2_mismatch = proto_mode == UpstreamProtoMode.Http1Only &&
+                c_idx >= 0 && c_idx < pool.conns.len &&
+                pool.conns[c_idx].protocol == net::NegotiatedProtocol.Http2;
+            if !is_h2_mismatch {
+                return AcquiredUpstreamConn { conn_id: existing_cid, warm_fd: -1, reused: true, ok: true };
+            }
+            pool.release_connection(existing_cid, now_ns);
         }
         if !target.use_tls && !target.use_h2 && !cfg.enable_h2_upstream {
             let w_cid, w_fd, ok_warm = acquire_warm_upstream_conn(pool, warm_pool, pool_key, now_ns, out_conn);
@@ -707,7 +779,7 @@ fn acquire_or_dial_upstream_conn(
     }
 
     let cid, wfd, ok_dial = dial_and_register_upstream_conn(
-        pool, pool_key, target, timeout_ms, now_ns, ca_store, cfg, out_conn,
+        pool, pool_key, target, timeout_ms, now_ns, ca_store, cfg, out_conn, proto_mode,
     );
     return AcquiredUpstreamConn { conn_id: cid, warm_fd: wfd, reused: false, ok: ok_dial };
 }
@@ -930,15 +1002,14 @@ fn setup_upstream_tls_transport(
     ca_store:   const tls::TrustAnchorStore?,
     up_tls:     const proxy::UpstreamTlsConfig&,
     enable_h2:  bool,
+    proto_mode: UpstreamProtoMode = UpstreamProtoMode.Any,
 ) -> net::Transport, u8[..64], bool {
     let sni = if target.sni_host.len > 0 { target.sni_host[..] } else { target.host[..] };
-    let alpn_csv = if up_tls.alpn.len > 0 {
-        up_tls.alpn[..]
-    } else if enable_h2 || target.use_h2 {
-        "h2,http/1.1"
-    } else {
-        "http/1.1"
-    };
+    let alpn_csv, ok_alpn = resolve_alpn_csv_for_mode(up_tls, enable_h2 || target.use_h2, proto_mode);
+    guard ok_alpn else {
+        var empty_alpn: u8[..64] = [];
+        return net::Transport.Tcp { fd: fd }, empty_alpn, false;
+    }
     let has_pem_files = up_tls.ca_pem_file.len > 0 ||
         up_tls.client_cert_pem_file.len > 0 ||
         up_tls.client_key_pem_file.len > 0;
@@ -955,9 +1026,14 @@ fn setup_probe_tls_transport(
     target:     const proxy::UpstreamTarget&,
     timeout_ms: u32,
     ca_store:   const tls::TrustAnchorStore?,
+    up_tls:     const proxy::UpstreamTlsConfig& = proxy::UpstreamTlsConfig { .. },
 ) -> net::Transport, bool {
-    let up_tls = proxy::UpstreamTlsConfig { alpn: "http/1.1", .. };
-    let trans, _, ok = setup_upstream_tls_transport(fd, target, timeout_ms, ca_store, up_tls, false);
+    var probe_tls = up_tls;
+    defer core::secure_zeroize_32(probe_tls.client_priv_seed);
+    let _ = probe_tls.alpn.try_set("http/1.1");
+    let trans, _, ok = setup_upstream_tls_transport(
+        fd, target, timeout_ms, ca_store, probe_tls, false, UpstreamProtoMode.Http1Only,
+    );
     return trans, ok;
 }
 
@@ -988,6 +1064,7 @@ fn run_active_probe_io(
     expected_status: u16,
     timeout_ms:      u64,
     ca_store:        const tls::TrustAnchorStore?,
+    up_tls:          const proxy::UpstreamTlsConfig& = proxy::UpstreamTlsConfig { .. },
 ) -> u32, bool {
     let eff_timeout = min(max(timeout_ms, 1), 0xFFFFFFFF) as u32;
     let start_inst = core::monotonic_now();
@@ -998,7 +1075,7 @@ fn run_active_probe_io(
     defer trans.close();
 
     if target.use_tls {
-        let tls_trans, ok_tls = setup_probe_tls_transport(fd, target, eff_timeout, ca_store);
+        let tls_trans, ok_tls = setup_probe_tls_transport(fd, target, eff_timeout, ca_store, up_tls);
         guard ok_tls else { return 0, false; }
         trans = tls_trans;
     }
@@ -1052,18 +1129,38 @@ fn open_async_probe_tls(
     slot:     proxy::TargetProbeSlot&,
     target:   const proxy::UpstreamTarget&,
     ca_store: const tls::TrustAnchorStore?,
+    up_tls:   const proxy::UpstreamTlsConfig& = proxy::UpstreamTlsConfig { .. },
 ) -> bool {
     var bcfg = tls::TlsBackendConfig {
-        kind:      tls::TlsBackendKind.Auto,
-        is_server: false,
+        kind:                 up_tls.backend,
+        is_server:            false,
+        use_system_roots:     up_tls.use_system_roots,
+        insecure_skip_verify: up_tls.insecure_skip_verify,
         ..
     };
+    defer core::secure_zeroize_32(bcfg.priv_seed);
     let sni = if target.sni_host.len > 0 { target.sni_host[..] } else { target.host[..] };
     guard bcfg.server_name.try_set(sni) else { return false; }
     guard encode_alpn_csv_to_wire_64("http/1.1", bcfg.alpn_wire) else { return false; }
     if ca_store {
         bcfg.trust_store = ca_store;
         bcfg.use_system_roots = false;
+    }
+    if up_tls.ca_pem_file.len > 0 {
+        guard bcfg.ca_file.try_set(up_tls.ca_pem_file[..]) else { return false; }
+        bcfg.use_system_roots = false;
+    }
+    if up_tls.client_cert_pem_file.len > 0 || up_tls.client_key_pem_file.len > 0 {
+        guard up_tls.client_cert_pem_file.len > 0 && up_tls.client_key_pem_file.len > 0 &&
+            bcfg.cert_pem_file.try_set(up_tls.client_cert_pem_file[..]) &&
+            bcfg.key_pem_file.try_set(up_tls.client_key_pem_file[..]) else {
+            return false;
+        }
+    }
+    if up_tls.client_cert_der.len > 0 {
+        guard bcfg.cert_der.try_set(up_tls.client_cert_der[..]) else { return false; }
+        bcfg.priv_seed = up_tls.client_priv_seed;
+        bcfg.key_kind = up_tls.client_key_kind;
     }
     let ep, st = tls::tls_endpoint_open(bcfg);
     guard st == tls::TlsBackendStatus.Ok else { return false; }
@@ -1245,12 +1342,13 @@ inline fn step_async_probe_connect(
     slot:     proxy::TargetProbeSlot&,
     target:   const proxy::UpstreamTarget&,
     ca_store: const tls::TrustAnchorStore?,
+    up_tls:   const proxy::UpstreamTlsConfig& = proxy::UpstreamTlsConfig { .. },
 ) -> i32 {
     let p = net::tcp_connect_poll(slot.probe_fd);
     if p == 1 { return 0; }
     guard p == 0 && net_internal::tcp_connect_finish(slot.probe_fd) else { return -1; }
     if slot.use_tls_ep {
-        guard open_async_probe_tls(slot, target, ca_store) else { return -1; }
+        guard open_async_probe_tls(slot, target, ca_store, up_tls) else { return -1; }
         slot.stage = proxy::AsyncProbeStage.TlsHandshaking;
     } else {
         slot.stage = proxy::AsyncProbeStage.SendingRequest;
@@ -1263,9 +1361,10 @@ fn step_async_probe_state(
     target:          const proxy::UpstreamTarget&,
     expected_status: u16,
     ca_store:        const tls::TrustAnchorStore?,
+    up_tls:          const proxy::UpstreamTlsConfig& = proxy::UpstreamTlsConfig { .. },
 ) -> i32 {
     if slot.stage == proxy::AsyncProbeStage.Connecting {
-        let rc = step_async_probe_connect(slot, target, ca_store);
+        let rc = step_async_probe_connect(slot, target, ca_store, up_tls);
         if rc <= 0 { return rc; }
     }
     if slot.stage == proxy::AsyncProbeStage.TlsHandshaking {
