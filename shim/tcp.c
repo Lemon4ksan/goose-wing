@@ -2168,6 +2168,10 @@ int64_t wing_tcp_accept_nonblocking(int64_t listener_fd) {
     if (listener_fd < 0) return -1;
 #endif
     SOCKET l = (SOCKET)listener_fd;
+    int ready = wing_wait_fd(l, 0, 0);
+    if (ready <= 0) {
+        return ready == 0 ? 0 : -1;
+    }
 
 #if defined(__linux__) && defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
     int client_sock = accept4((int)l, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);

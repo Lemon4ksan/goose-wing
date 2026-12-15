@@ -105,6 +105,11 @@ struct PureTlsHsExt {
     ech_server_config_der: u8[..2048]                 = [],
     ech_server_priv_key:   u8[32]                     = [0; 32],
     ech_retry_configs:     u8[..512]                  = [],
+    ech_srv_hpke_active:   bool                       = false,
+    ech_srv_cfg_id:        u8                         = 0,
+    ech_srv_kdf_id:        u16                        = 0,
+    ech_srv_aead_id:       u16                        = 0,
+    ech_srv_hpke_ctx:      core::HpkeContext          = core::HpkeContext { .. },
     pq_priv:               u8[2400]                   = [0; 2400],
     pq_pub:                u8[1184]                   = [0; 1184],
     peer_cert_body:        u8[..65536]                = [],
@@ -414,6 +419,14 @@ fn reset_pure_hs_ext_light(ext: PureTlsHsExt&) {
     ext.ech_server_config_der.clear();
     core::secure_zeroize_32(ext.ech_server_priv_key);
     ext.ech_retry_configs.clear();
+    ext.ech_srv_hpke_active = false;
+    ext.ech_srv_cfg_id = 0;
+    ext.ech_srv_kdf_id = 0;
+    ext.ech_srv_aead_id = 0;
+    core::secure_zeroize_32(ext.ech_srv_hpke_ctx.key);
+    core::secure_zeroize_slice(ext.ech_srv_hpke_ctx.base_nonce[..]);
+    core::secure_zeroize_32(ext.ech_srv_hpke_ctx.exporter_secret);
+    ext.ech_srv_hpke_ctx.seq = 0;
     ext.cert_der.clear();
     ext.extra_certs_der.clear();
     ext.compressed_cert_data.clear();

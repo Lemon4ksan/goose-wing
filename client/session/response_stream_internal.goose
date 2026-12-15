@@ -565,22 +565,23 @@ fn try_pop_buffered_h2_frame(
 }
 
 fn read_h2_frame_abortable(
-    conn:       net::PooledConnection&,
-    stream:     client::ResponseStream&,
-    timeout_ms: u32,
-    signal:     const client::AbortSignal&,
-    out_hdr:    http2::FrameHeader&,
-    out_pay:    u8[..16384]&,
+    conn:        net::PooledConnection&,
+    stream:      client::ResponseStream&,
+    timeout_ms:  u32,
+    signal:      const client::AbortSignal&,
+    out_hdr:     http2::FrameHeader&,
+    out_pay:     u8[..16384]&,
+    deadline_ns: i64 = 0,
 ) -> bool, bool {
     out_pay.clear();
-    let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
+    let eff_deadline = if deadline_ns > 0 { deadline_ns } else { wing::calc_body_deadline_ns(timeout_ms) };
     var scratch: u8[4096] = [0; 4096];
     loop {
         let ready, ok_buf = try_pop_buffered_h2_frame(stream.rx_buf, out_hdr, out_pay);
         guard ok_buf else { return false, false; }
         if ready { return true, false; }
         guard !signal.aborted else { return false, true; }
-        let rem_ms, ok_t = wing::next_body_step_timeout_ms(deadline_ns, timeout_ms);
+        let rem_ms, ok_t = wing::next_body_step_timeout_ms(eff_deadline, timeout_ms);
         guard ok_t else { return false, false; }
         let n, aborted = stream_recv_abortable(conn.transport, scratch[..], rem_ms, signal);
         guard !aborted else { return false, true; }
@@ -589,13 +590,14 @@ fn read_h2_frame_abortable(
 }
 
 fn read_h2_header_block_abortable(
-    conn:       net::PooledConnection&,
-    stream:     client::ResponseStream&,
-    first_hdr:  const http2::FrameHeader&,
-    first_pay:  const u8[:],
-    timeout_ms: u32,
-    signal:     const client::AbortSignal&,
-    out_frag:   u8[..32768]&,
+    conn:        net::PooledConnection&,
+    stream:      client::ResponseStream&,
+    first_hdr:   const http2::FrameHeader&,
+    first_pay:   const u8[:],
+    timeout_ms:  u32,
+    signal:      const client::AbortSignal&,
+    out_frag:    u8[..32768]&,
+    deadline_ns: i64 = 0,
 ) -> bool, bool {
     out_frag.clear();
     let head_part, ok_strip = strip_h2_headers_fragment(first_hdr.flags, first_pay);
@@ -606,7 +608,9 @@ fn read_h2_header_block_abortable(
     var cont_hdr = http2::FrameHeader { .. };
     var cont_pay: u8[..16384] = [];
     loop {
-        let ok_f, aborted = read_h2_frame_abortable(conn, stream, timeout_ms, signal, cont_hdr, cont_pay);
+        let ok_f, aborted = read_h2_frame_abortable(
+            conn, stream, timeout_ms, signal, cont_hdr, cont_pay, deadline_ns,
+        );
         guard !aborted else { return false, true; }
         guard ok_f && cont_hdr.frame_type == rfc::H2_FRAME_CONTINUATION &&
             cont_hdr.stream_id == first_hdr.stream_id &&
@@ -621,13 +625,14 @@ fn read_h2_header_block_abortable(
 }
 
 fn process_h2_initial_headers_frame(
-    conn:       net::PooledConnection&,
-    hdr:        const http2::FrameHeader&,
-    pay:        const u8[:],
-    hpack_dec:  http2::DynamicTable&,
-    timeout_ms: u32,
-    signal:     const client::AbortSignal&,
-    out_stream: client::ResponseStream&,
+    conn:        net::PooledConnection&,
+    hdr:         const http2::FrameHeader&,
+    pay:         const u8[:],
+    hpack_dec:   http2::DynamicTable&,
+    timeout_ms:  u32,
+    signal:      const client::AbortSignal&,
+    out_stream:  client::ResponseStream&,
+    deadline_ns: i64 = 0,
 ) -> bool, http::Error {
     if hdr.frame_type == rfc::H2_FRAME_RST_STREAM {
         return false, http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 stream reset by peer");
@@ -637,7 +642,7 @@ fn process_h2_initial_headers_frame(
     }
     var frag: u8[..32768] = [];
     let ok_blk, ab_blk = read_h2_header_block_abortable(
-        conn, out_stream, hdr, pay, timeout_ms, signal, frag,
+        conn, out_stream, hdr, pay, timeout_ms, signal, frag, deadline_ns,
     );
     guard !ab_blk else { return false, make_abort_error(signal); }
     guard ok_blk else {
@@ -648,6 +653,20 @@ fn process_h2_initial_headers_frame(
         return false, http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "invalid HTTP/2 response headers");
     }
     return is_interim, http::Error { .. };
+}
+
+inline fn should_mux_queue_other_stream_frame(
+    conn: const net::PooledConnection&,
+    hdr:  const http2::FrameHeader&,
+) -> bool {
+    guard (hdr.stream_id & 1) == 1 && hdr.stream_id < conn.next_h2_stream_id else {
+        return false;
+    }
+    return hdr.frame_type == rfc::H2_FRAME_HEADERS ||
+        hdr.frame_type == rfc::H2_FRAME_PUSH_PROMISE ||
+        hdr.frame_type == rfc::H2_FRAME_CONTINUATION ||
+        hdr.frame_type == rfc::H2_FRAME_DATA ||
+        hdr.frame_type == rfc::H2_FRAME_RST_STREAM;
 }
 
 fn wait_h2_response_headers_abortable(
@@ -662,10 +681,14 @@ fn wait_h2_response_headers_abortable(
     }
     let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
     let hpack_dec .= http2::hpack_dec_slot(hpack_idx);
+    let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
+    var interim_count: i32 = 0;
     var hdr = http2::FrameHeader { .. };
     var pay: u8[..16384] = [];
     loop {
-        let ok_f, aborted = read_h2_frame_abortable(conn, out_stream, timeout_ms, signal, hdr, pay);
+        let ok_f, aborted = read_h2_frame_abortable(
+            conn, out_stream, timeout_ms, signal, hdr, pay, deadline_ns,
+        );
         guard !aborted else { return make_abort_error(signal); }
         guard ok_f else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed reading HTTP/2 response headers");
@@ -677,16 +700,22 @@ fn wait_h2_response_headers_abortable(
             continue;
         }
         if hdr.stream_id != out_stream.h2_stream_id {
-            guard mux_queue_other_stream_frame(hpack_idx, hdr, pay[..]) else {
+            let queued = !should_mux_queue_other_stream_frame(conn, hdr) ||
+                mux_queue_other_stream_frame(hpack_idx, hdr, pay[..]);
+            guard queued else {
                 return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 mux queue overflow");
             }
             continue;
         }
         let is_interim, hdr_err = process_h2_initial_headers_frame(
-            conn, hdr, pay[..], hpack_dec, timeout_ms, signal, out_stream,
+            conn, hdr, pay[..], hpack_dec, timeout_ms, signal, out_stream, deadline_ns,
         );
         guard http::ok(hdr_err) else { return hdr_err; }
         if !is_interim { return http::Error { .. }; }
+        interim_count += 1;
+        guard interim_count <= 5 else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "excessive HTTP/2 1xx interim responses");
+        }
     }
 }
 
@@ -708,7 +737,7 @@ fn pump_h2_stream_send_window_abortable(
         guard ok_t else {
             return http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "stream", "HTTP/2 send window timeout");
         }
-        let ok_f, aborted = read_h2_frame_abortable(conn, out_stream, rem_ms, signal, hdr, pay);
+        let ok_f, aborted = read_h2_frame_abortable(conn, out_stream, rem_ms, signal, hdr, pay, deadline_ns);
         guard !aborted else { return make_abort_error(signal); }
         guard ok_f else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 peer stalled send window");
@@ -727,7 +756,7 @@ fn pump_h2_stream_send_window_abortable(
             stream_win = core::add_sat_i64(stream_win, inc);
         } else if hdr.stream_id == out_stream.h2_stream_id && hdr.frame_type == rfc::H2_FRAME_RST_STREAM {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 stream reset during upload");
-        } else {
+        } else if should_mux_queue_other_stream_frame(conn, hdr) {
             guard mux_queue_other_stream_frame(hpack_idx, hdr, pay[..]) else {
                 return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 mux queue overflow");
             }
@@ -1091,10 +1120,13 @@ fn read_h2_body_chunk(
     }
     let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
     let hpack_dec .= http2::hpack_dec_slot(hpack_idx);
+    let deadline_ns = wing::calc_body_deadline_ns(stream.read_timeout_ms);
     var hdr = http2::FrameHeader { .. };
     var pay: u8[..16384] = [];
     loop {
-        let ok_f, aborted = read_h2_frame_abortable(conn, stream, stream.read_timeout_ms, signal, hdr, pay);
+        let ok_f, aborted = read_h2_frame_abortable(
+            conn, stream, stream.read_timeout_ms, signal, hdr, pay, deadline_ns,
+        );
         guard !aborted else { return 0, client::ResponseStreamReadStatus.Aborted; }
         guard ok_f else { return 0, client::ResponseStreamReadStatus.Error; }
         if hdr.stream_id == 0 {
@@ -1104,9 +1136,9 @@ fn read_h2_body_chunk(
             continue;
         }
         if hdr.stream_id != stream.h2_stream_id {
-            guard mux_queue_other_stream_frame(hpack_idx, hdr, pay[..]) else {
-                return 0, client::ResponseStreamReadStatus.Error;
-            }
+            let queued = !should_mux_queue_other_stream_frame(conn, hdr) ||
+                mux_queue_other_stream_frame(hpack_idx, hdr, pay[..]);
+            guard queued else { return 0, client::ResponseStreamReadStatus.Error; }
             continue;
         }
         let n, st, done = handle_h2_body_stream_frame(conn, hdr, pay[..], hpack_dec, stream, dst, signal);
@@ -1193,19 +1225,29 @@ fn read_h3_body_chunk(
     loop {
         guard !signal.aborted else { return 0, client::ResponseStreamReadStatus.Aborted; }
         let n, ok_rec = copy_h3_unread_slice(slot, stream, dst);
-        guard ok_rec else { return 0, client::ResponseStreamReadStatus.Error; }
+        guard ok_rec else {
+            h3_ep_close_slot(s_idx);
+            return 0, client::ResponseStreamReadStatus.Error;
+        }
         if n > 0 { return n, client::ResponseStreamReadStatus.Data; }
         let done, ok_lim = h3_ep_is_stream_complete(slot.h3_conn, stream.h3_stream_id, stream.h3_is_head, max_cap);
-        guard ok_lim else { return 0, client::ResponseStreamReadStatus.Error; }
+        guard ok_lim else {
+            h3_ep_close_slot(s_idx);
+            return 0, client::ResponseStreamReadStatus.Error;
+        }
         if done {
             let _ = http3::copy_stream_trailers(slot.h3_conn, stream.h3_stream_id, stream.trailers);
             stream.completed = true;
             return 0, client::ResponseStreamReadStatus.Eof;
         }
-        guard core::sim_now_ns() < deadline_ns else { return 0, client::ResponseStreamReadStatus.Error; }
+        guard core::sim_now_ns() < deadline_ns else {
+            h3_ep_close_slot(s_idx);
+            return 0, client::ResponseStreamReadStatus.Error;
+        }
         let slice_ns = (STREAM_ABORT_POLL_SLICE_MS as i64) * 1000000;
         let step_dl = min(deadline_ns, core::add_sat_i64(core::sim_now_ns(), slice_ns));
         guard h3_ep_step_io(slot, step_dl, stream.h3_stream_id, true) else {
+            h3_ep_close_slot(s_idx);
             return 0, client::ResponseStreamReadStatus.Error;
         }
     }
@@ -1268,11 +1310,13 @@ fn open_h3_response_stream(
     let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
     let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
     guard ok_qs && ok_hs && q_sid == h_sid else {
+        h3_ep_close_slot(slot_idx);
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to open HTTP/3 request stream");
     }
     let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
     guard !signal.aborted else { return make_abort_error(signal); }
     guard h3_ep_send_request_stream(slot, q_sid, ctx, url_val, deadline_ns) else {
+        h3_ep_close_slot(slot_idx);
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to send HTTP/3 request");
     }
     let is_head = ctx.current_method[..].eq_ascii_fold(rfc::METHOD_HEAD);
@@ -1280,14 +1324,18 @@ fn open_h3_response_stream(
         guard !signal.aborted else { return make_abort_error(signal); }
         let sc, has_sc = http3::get_status_code(slot.h3_conn, q_sid);
         if has_sc && (sc >= 200 || sc == rfc::STATUS_SWITCHING_PROTOCOLS) {
-            return populate_opened_h3_stream(session, slot_idx, slot, q_sid, is_head, sc, out_stream);
+            let pop_err = populate_opened_h3_stream(session, slot_idx, slot, q_sid, is_head, sc, out_stream);
+            if !http::ok(pop_err) { h3_ep_close_slot(slot_idx); }
+            return pop_err;
         }
         guard core::sim_now_ns() < deadline_ns else {
+            h3_ep_close_slot(slot_idx);
             return http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "http3", "HTTP/3 response header timeout");
         }
         let slice_ns = (STREAM_ABORT_POLL_SLICE_MS as i64) * 1000000;
         let step_dl = min(deadline_ns, core::add_sat_i64(core::sim_now_ns(), slice_ns));
         guard h3_ep_step_io(slot, step_dl, q_sid, true) else {
+            h3_ep_close_slot(slot_idx);
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 stream receive failed");
         }
     }
@@ -1381,12 +1429,8 @@ fn open_single_stream_hop(
         return http::Error { .. };
     }
 
-    var dummy_req = http::Request { .. };
-    let _ = dummy_req.method.try_set(ctx.current_method[..]);
-    dummy_req.url = copy(url_val.href);
-    http::copy_headers(ctx.headers, dummy_req.headers);
-    let conn_id, dial_err = acquire_stream_pooled_conn(
-        session, dummy_req, url_val, proxy_url, proxy_chain, now_sec, now_ms, now_ns, signal,
+    let conn_id, dial_err = acquire_stream_pooled_conn_with_ctx(
+        session, ctx, url_val, proxy_url, proxy_chain, now_sec, now_ms, now_ns, signal,
     );
     guard http::ok(dial_err) else { return dial_err; }
     var committed = false;
@@ -1539,9 +1583,9 @@ fn prepare_stream_url_and_proxy(
     return http::Error { .. };
 }
 
-fn acquire_stream_pooled_conn(
+fn acquire_stream_pooled_conn_with_ctx(
     session:     client::Session&,
-    req:         const http::Request&,
+    ctx:         const RequestExecutionContext&,
     url_val:     const core::Url&,
     proxy_url:   const u8[:],
     proxy_chain: const net::ProxyChain&,
@@ -1568,7 +1612,6 @@ fn acquire_stream_pooled_conn(
     }
     guard !signal.aborted else { return -1, make_abort_error(signal); }
 
-    let ctx = init_execution_context(session, req, url_val);
     let pool_key = build_live_hop_pool_key(session, ctx, host_str, port_num, is_https, proxy_chain, now_sec);
     var first_ip_buf: u8[..256] = [];
     for &dc in dns_candidates {
@@ -1590,6 +1633,23 @@ fn acquire_stream_pooled_conn(
     let conn_id, has_pooled = session.pool.acquire_pooled_connection(pool_key, first_ip_buf[..], now_ns);
     if has_pooled { return conn_id, http::Error { .. }; }
     return establish_pooled_connection(session, pool_key, proxy_chain, dns_candidates[..], dial_spec);
+}
+
+fn acquire_stream_pooled_conn(
+    session:     client::Session&,
+    req:         const http::Request&,
+    url_val:     const core::Url&,
+    proxy_url:   const u8[:],
+    proxy_chain: const net::ProxyChain&,
+    now_sec:     i64,
+    now_ms:      i64,
+    now_ns:      i64,
+    signal:      const client::AbortSignal&,
+) -> i32, http::Error {
+    let ctx = init_execution_context(session, req, url_val);
+    return acquire_stream_pooled_conn_with_ctx(
+        session, ctx, url_val, proxy_url, proxy_chain, now_sec, now_ms, now_ns, signal,
+    );
 }
 
 fn read_h1_mmap_response(
@@ -1972,6 +2032,7 @@ fn execute_file_upload_internal(
     if used_h3 {
         guard http::ok(h3_err) else { return resp, h3_err; }
         guard send_h3_mmap_upload(session, h3_slot, ctx, url_val, mf, resp) else {
+            h3_ep_close_slot(h3_slot);
             return resp, http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 file upload failed");
         }
         var empty_arena = http::OverflowArena { .. };
@@ -1979,12 +2040,8 @@ fn execute_file_upload_internal(
         return resp, http::Error { .. };
     }
 
-    var dummy_req = http::Request { .. };
-    let _ = dummy_req.method.try_set(ctx.current_method[..]);
-    dummy_req.url = copy(url_val.href);
-    http::copy_headers(ctx.headers, dummy_req.headers);
-    let conn_id, dial_err = acquire_stream_pooled_conn(
-        session, dummy_req, url_val, proxy_url[..], proxy_chain,
+    let conn_id, dial_err = acquire_stream_pooled_conn_with_ctx(
+        session, ctx, url_val, proxy_url[..], proxy_chain,
         div_euclid(now_us, 1000000), div_euclid(now_us, 1000), core::mul_sat_i64(now_us, 1000), empty_sig,
     );
     guard http::ok(dial_err) else { return resp, dial_err; }

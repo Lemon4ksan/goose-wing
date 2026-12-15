@@ -730,7 +730,12 @@ inline fn finalize_proxy_upstream_conn(
         let _ = net::release_upstream_conn(rp.warm_upstreams, warm_fd, ev);
         return;
     }
-    if can_reuse || proxy::h2_pool_has_active_streams(rp.h2_pool, conn_id) {
+    if can_reuse {
+        pool.release_connection(conn_id, now_ns);
+    } else if proxy::h2_pool_has_active_streams(rp.h2_pool, conn_id) {
+        if c_idx >= 0 && c_idx < pool.conns.len {
+            pool.conns[c_idx].no_new_exchanges = true;
+        }
         pool.release_connection(conn_id, now_ns);
     } else {
         proxy::h2_pool_close_conn(rp.h2_pool, conn_id);

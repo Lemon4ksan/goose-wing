@@ -881,14 +881,16 @@ inline fn mux_tx_slice_and_consume(
     let total_len = mux_slot_tx_len(mux, slot_idx);
     if slot.tx_head_slab < 0 {
         let cur = slot.out_cursor;
-        let chunk = min(slot.tx_body.len - cur, min(quota, max_f));
-        guard cur >= 0 && chunk > 0 && chunk <= slot.tx_body.len - cur else { return 0, false; }
+        let body = slot.tx_body[..];
+        guard cur >= 0 && cur < body.len else { return 0, false; }
+        let chunk = min(body.len - cur, min(quota, max_f));
+        guard chunk > 0 && chunk <= body.len - cur else { return 0, false; }
         let cur_end = cur + chunk;
-        guard cur >= 0 && cur <= cur_end && cur_end <= slot.tx_body.len else { return 0, false; }
+        guard cur <= cur_end && cur_end <= body.len else { return 0, false; }
         is_last = slot.request_dispatched && (cur_end >= total_len);
         end_data = is_last && !slot.has_pending_trailers;
         wire_chunk.clear();
-        guard wire::encode_data_frame(slot.stream_id, slot.tx_body[cur..cur_end], end_data, wire_chunk) else {
+        guard wire::encode_data_frame(slot.stream_id, body[cur..cur_end], end_data, wire_chunk) else {
             return -1, false;
         }
         return chunk, true;
@@ -1196,6 +1198,26 @@ inline fn handle_mux_headers_frame(
     return finish_mux_header_block(mux, d, trans, hdr.stream_id, kind, frag, now_ns);
 }
 
+fn fail_mux_data_overflow(
+    mux:      GrpcH2MuxState&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+    hdr:      const http2::FrameHeader&,
+    msg:      const u8[:],
+) -> bool {
+    mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
+    let _ = flush_mux_window_updates(mux, trans);
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
+    let was_end_recv = mux.slots[slot_idx].end_stream_recv;
+    mux.slots[slot_idx].end_stream_recv = true;
+    let ok_fail = fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.ResourceExhausted, msg);
+    if !was_end_recv && (hdr.flags & rfc::H2_FLAG_END_STREAM) == 0 &&
+        slot_idx < mux.slots.len && !mux.slots[slot_idx].active {
+        send_h2_rst_stream(mux, trans, hdr.stream_id, rfc::H2_ERR_CANCEL);
+    }
+    return ok_fail;
+}
+
 inline fn handle_mux_data_frame(
     mux:     GrpcH2MuxState&,
     d:       const grpc::ServerDispatcher&,
@@ -1226,18 +1248,10 @@ inline fn handle_mux_data_frame(
     let max_body = core::add_sat_u64(eff_max, rfc::GRPC_LPM_HEADER_LEN);
     let cur_rx_len = mux_slot_rx_bytes(mux, slot_idx).len;
     if core::add_sat_u64(cur_rx_len as u64, data_slice.len as u64) > max_body {
-        mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
-        let _ = flush_mux_window_updates(mux, trans);
-        slot.end_stream_recv = true;
-        send_h2_rst_stream(mux, trans, hdr.stream_id, rfc::H2_ERR_CANCEL);
-        return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.ResourceExhausted, "Message too large");
+        return fail_mux_data_overflow(mux, trans, slot_idx, hdr, "Message too large");
     }
     guard append_mux_stream_rx(mux, slot_idx, data_slice) else {
-        mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
-        let _ = flush_mux_window_updates(mux, trans);
-        slot.end_stream_recv = true;
-        send_h2_rst_stream(mux, trans, hdr.stream_id, rfc::H2_ERR_CANCEL);
-        return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.ResourceExhausted, "Buffer exceeded");
+        return fail_mux_data_overflow(mux, trans, slot_idx, hdr, "Buffer exceeded");
     }
     mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
     if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {

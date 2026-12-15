@@ -467,6 +467,7 @@ fn append_copied_outer_extensions(
 fn build_reconstructed_ch_inner_payload(
     inner_random:  const u8[32]&,
     client_random: const u8[32]&,
+    legacy_sid:    const u8[:],
     inner_sni:     const u8[:],
     inner_alpn:    const u8[:],
     outer_exts:    const u16[:],
@@ -486,11 +487,12 @@ fn build_reconstructed_ch_inner_payload(
     build_ech_inner_extension(ext_buf);
     guard append_copied_outer_extensions(ext_buf, outer_exts, ch_outer_pay) else { return false; }
 
+    let eff_sid = if legacy_sid.len == 32 { legacy_sid } else { client_random[..] };
     out_pay.clear();
     out_pay.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
     out_pay.append(inner_random[..]);
     out_pay.push(32);
-    out_pay.append(client_random[..]);
+    out_pay.append(eff_sid);
     out_pay.append_u16_be(6);
     out_pay.append_u16_be(rfc::TLS_CIPHER_AES_128_GCM_SHA256);
     out_pay.append_u16_be(rfc::TLS_CIPHER_AES_256_GCM_SHA384);
@@ -553,7 +555,7 @@ fn build_ech_sealed_client_hello(
     );
     var ch_inner_pay: u8[..4096] = [];
     guard build_reconstructed_ch_inner_payload(
-        ech_state.inner_random, client_random, inner_sni, config.alpn[..],
+        ech_state.inner_random, client_random, legacy_sid, inner_sni, config.alpn[..],
         outer_exts[..], ch_outer_pay[..], ch_inner_pay,
     ) && frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, ch_inner_pay[..], ech_state.ch_inner_msg) else {
         return false;

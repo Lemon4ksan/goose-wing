@@ -627,7 +627,7 @@ fn client_pump_tls(c: TestQuicClient&, htype: quic::QuicHeaderType) {
         client_install_pending_secrets(c);
         if st == tls::QuicTlsStatus.Established && !c.peer_tp_parsed {
             let raw_tp = tls::quic_tls_client_peer_tp(c.tls_cli);
-            let tp, ok_tp = quic::decode_transport_params(raw_tp, true);
+            let tp, ok_tp = quic::decode_transport_params(raw_tp[..], true);
             assert(ok_tp);
             assert(tp.original_destination_connection_id[..] == c.conn.original_dcid[..]);
             c.peer_tp = tp;

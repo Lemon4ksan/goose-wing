@@ -102,8 +102,7 @@ fn new_post<F: fn(Request&)>(url: const u8[:]) -> Request {
 fn set_request_body(req: Request&, raw: const u8[:]) {
     clear_request_body_buffers(req);
     req.body.append(raw);
-    let _ = req.rewind_buf.try_set(raw);
-    req.rewindable = true;
+    req.rewindable = req.rewind_buf.try_set(raw);
     req.body_consumed = false;
 }
 
@@ -251,8 +250,7 @@ fn json<T>(req: Request&, payload: const T&) {
     set_header(req, "Content-Type", "application/json");
     clear_request_body_buffers(req);
     encode_json_struct(payload, req.body);
-    let _ = req.rewind_buf.try_set(req.body[..]);
-    req.rewindable = true;
+    req.rewindable = req.rewind_buf.try_set(req.body[..]);
     req.body_consumed = false;
 }
 
@@ -308,10 +306,7 @@ fn json_secret<T>(req: Request&, dto: const T&) -> bool {
 fn set_stream_body(req: Request&, stream_bytes: const u8[:], rewindable: bool = false) {
     clear_request_body_buffers(req);
     req.body.append(stream_bytes);
-    if rewindable {
-        let _ = req.rewind_buf.try_set(stream_bytes);
-    }
-    req.rewindable = rewindable;
+    req.rewindable = rewindable && req.rewind_buf.try_set(stream_bytes);
     req.body_consumed = false;
 }
 

@@ -20,6 +20,7 @@ namespace grpc_internal = wing_grpc_internal;
 namespace http = wing_http;
 namespace http_internal = wing_http_internal;
 namespace http2 = wing_http2;
+namespace http3 = wing_http3;
 namespace net = wing_net;
 namespace proxy = wing_proxy;
 namespace quic = wing_quic;
@@ -328,12 +329,313 @@ fn test_round2_alerts(t: lit::T&) {
     };
 }
 
+fn make_pr36_ech_cfg(priv_sk: const u8[32]&, cfg_id: u8, pub_name: const u8[:], out_cfg: u8[..512]&) {
+    out_cfg.clear();
+    let pk = core::x25519_base_scalarmult(priv_sk);
+    var contents: u8[..256] = [];
+    contents.push(cfg_id);
+    contents.append_u16_be(rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256);
+    contents.append_u16_be(32);
+    contents.append(pk[..]);
+    contents.append_u16_be(4);
+    contents.append_u16_be(rfc::HPKE_KDF_HKDF_SHA256);
+    contents.append_u16_be(rfc::HPKE_AEAD_AES_128_GCM);
+    contents.push(64);
+    contents.push(pub_name.len as u8);
+    contents.append(pub_name);
+    contents.append_u16_be(0);
+    out_cfg.append_u16_be(rfc::ECH_VERSION_RFC9849);
+    out_cfg.append_u16_be(contents.len as u16);
+    out_cfg.append(contents[..]);
+}
+
+fn pump_pr36_pure_wire(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) {
+    var wire: u8[16384] = [0; 16384];
+    loop {
+        let n, st_d = tls::tls_endpoint_drain_wire(src, wire[..]);
+        assert(st_d == tls::TlsBackendStatus.Ok);
+        if n <= 0 { break; }
+        let fed, st_f = tls::tls_endpoint_feed_wire(dst, wire[..n]);
+        assert(st_f == tls::TlsBackendStatus.Ok && fed == n);
+    }
+}
+
+fn drive_pr36_pure_hs(cli: tls::TlsEndpoint&, srv: tls::TlsEndpoint&) {
+    for _ in 20 {
+        let _ = tls::tls_endpoint_step_handshake(cli);
+        pump_pr36_pure_wire(cli, srv);
+        let _ = tls::tls_endpoint_step_handshake(srv);
+        pump_pr36_pure_wire(srv, cli);
+        if tls::tls_endpoint_is_established(cli) && tls::tls_endpoint_is_established(srv) {
+            break;
+        }
+        if tls::tls_endpoint_last_alert(cli) != tls::Alert.CloseNotify ||
+            tls::tls_endpoint_last_alert(srv) != tls::Alert.CloseNotify {
+            break;
+        }
+    }
+}
+
+fn test_round3_client_alerts(t: lit::T&) {
+    t.run("#623/#624/#625/#626/#627 Client H3 policy, dead slot, DoT/DoH, NIK ctx, H2 mux cap") { sub =>
+        var sess = client::new_session(client::Config {
+            insecure_skip_verify: true,
+            enable_hsts:          true,
+            ..
+        });
+        defer sess.close();
+        let p_pre = client_internal::h3_hash_session_tls_policy(sess, "hsts.example", 1000);
+        let _ = http::hsts_cache_update(sess.hsts, "hsts.example", "max-age=300", 1000);
+        let p_hsts = client_internal::h3_hash_session_tls_policy(sess, "hsts.example", 1001);
+        sub.assert_true(p_pre != p_hsts, "#623 HSTS upgrade changes H3 pool policy hash");
+
+        sess.enable_ech = true;
+        let p_ech = client_internal::h3_hash_session_tls_policy(sess, "hsts.example", 1001);
+        sub.assert_true(p_ech != p_hsts, "#623 enable_ech changes H3 pool policy hash");
+        var ech_url = core::new_url("https://hsts.example:443/");
+        let alt_ep = http::AltSvcEndpoint { port: 443, .. };
+        let h3_slot_ech, st_ech = client_internal::h3_begin_pooled_or_race(
+            sess, ech_url, "https://hsts.example:443", alt_ep, 1001, 500, 0,
+        );
+        sub.assert_true(h3_slot_ech < 0 && st_ech < 0, "#623 H3 blocked by enable_ech before pool match");
+
+        client_internal::g_h3_ep_pool[0] = client_internal::H3PooledEndpointSlot {
+            active:      true,
+            established: true,
+            session_tag: 77,
+            policy_hash: 11,
+            peer_port:   443,
+            qep:         quic::QuicEndpoint { slot_idx: 0, .. },
+            h3_conn:     http3::Connection { state: http3::ConnState.Active, .. },
+            ..
+        };
+        let _ = client_internal::g_h3_ep_pool[0].origin_key.try_set("https://dead-h3.example:443");
+        sub.assert_eq(
+            client_internal::h3_ep_find_pooled_slot(77, "https://dead-h3.example:443", 11, 443),
+            0 as i64,
+            "active H3 slot matches pool",
+        );
+        client_internal::g_h3_ep_pool[0].established = false;
+        client_internal::g_h3_ep_pool[0].h3_conn.state = http3::ConnState.Closed;
+        sub.assert_lt(
+            client_internal::h3_ep_find_pooled_slot(77, "https://dead-h3.example:443", 11, 443),
+            0 as i64,
+            "#624 closed/unestablished H3 slot evicted from pool match",
+        );
+        client_internal::g_h3_ep_pool[0] = client_internal::H3PooledEndpointSlot { .. };
+
+        var ctx_a = client_internal::RequestExecutionContext {
+            had_cross_site_hop: false,
+            ..
+        };
+        let _ = ctx_a.top_frame_origin.host.try_set("top-a.example");
+        ctx_a.top_frame_origin.port = 443;
+        var ctx_b = client_internal::RequestExecutionContext {
+            had_cross_site_hop: true,
+            ..
+        };
+        let _ = ctx_b.top_frame_origin.host.try_set("top-b.example");
+        ctx_b.top_frame_origin.port = 443;
+        let pc = net::ProxyChain { is_direct: true, .. };
+        let pk_a = client_internal::build_live_hop_pool_key(sess, ctx_a, "api.example", 443, true, pc, 1000);
+        let pk_b = client_internal::build_live_hop_pool_key(sess, ctx_b, "api.example", 443, true, pc, 1000);
+        sub.assert_false(net::pool_key_equals(pk_a, pk_b), "#626 cross-site/initiator NIK preserved in pool key");
+
+        client_internal::mux_reset_slot(1);
+        client_internal::mux_reset_slot(2);
+        var big_pay: u8[>..] = [];
+        big_pay.resize(16384, 'Z');
+        let fh_s1 = http2::FrameHeader {
+            length:     16384,
+            frame_type: rfc::H2_FRAME_DATA,
+            flags:      0,
+            stream_id:  999,
+        };
+        var pushed: i64 = 0;
+        for _ in 70 {
+            if client_internal::mux_queue_other_stream_frame(1, fh_s1, big_pay[..]) {
+                pushed += 1;
+            }
+        }
+        sub.assert_true(pushed > 0 && pushed <= 64, "#627 per-slot H2 mux cap bounds unread stream bytes");
+        sub.assert_true(
+            client_internal::mux_queue_other_stream_frame(2, fh_s1, big_pay[..]),
+            "#627 slot 1 unread stream cannot starve slot 2",
+        );
+        client_internal::mux_reset_slot(1);
+        client_internal::mux_reset_slot(2);
+    };
+}
+
+fn test_round3_tls_quic_alerts(t: lit::T&) {
+    t.run("#628/#629/#630 QUIC TLS value getters, HRR PSK binder & early_data guards") { sub =>
+        let seed: u8[32] = [0x51; 32];
+        var cert_der: u8[..2048] = [];
+        assert(tls::build_test_ed25519_cert_der(seed, "q.example", "q.example", "127.0.0.1", cert_der));
+        var trust = tls::TrustAnchorStore { .. };
+        assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+
+        var cli_cfg = tls::ClientHandshakeConfig {
+            trust_store:      trust,
+            enable_pq_hybrid: false,
+            ..
+        };
+        assert(cli_cfg.server_name.try_set("q.example"));
+        let cli_tp: u8[3] = [0x01, 0x01, 0x11];
+        let srv_tp: u8[3] = [0x01, 0x01, 0x22];
+        var cli = tls::quic_tls_client_open_with_config(cli_cfg, "\x02h3", cli_tp[..]);
+        var srv = tls::quic_tls_server_open("\x02h3", srv_tp[..], true);
+        assert(tls::quic_tls_client_start(cli) == tls::QuicTlsStatus.Ok);
+        var ch: u8[>..] = [];
+        assert(tls::quic_tls_client_drain_crypto(cli, tls::QuicTlsLevel.Initial, ch) > 40);
+        assert(
+            tls::quic_tls_server_provide_crypto(srv, tls::QuicTlsLevel.Initial, ch[..]) ==
+            tls::QuicTlsStatus.NeedSniCredentials,
+        );
+        let got_cli_tp = tls::quic_tls_server_peer_tp(srv);
+        sub.assert_bytes_eq(got_cli_tp[..], cli_tp[..], "#628 value-returned peer TP");
+        tls::quic_tls_server_close(srv);
+        tls::quic_tls_client_close(cli);
+        sub.assert_bytes_eq(got_cli_tp[..], cli_tp[..], "#628 copied peer TP remains valid after slot close");
+
+        var q_cli_slot = tls::QuicTlsClientSlot {
+            active:             true,
+            early_data_offered: true,
+            psk_resumed:        false,
+            ..
+        };
+        var ee_bad: u8[..32] = [];
+        ee_bad.append_u16_be(12);
+        ee_bad.append_u16_be(rfc::TLS_EXT_QUIC_TRANSPORT_PARAMETERS);
+        ee_bad.append_u16_be(0);
+        ee_bad.append_u16_be(rfc::TLS_EXT_EARLY_DATA);
+        ee_bad.append_u16_be(0);
+        let ee_al, ee_ok = tls::parse_cli_ee_for_slot(q_cli_slot, ee_bad[..]);
+        sub.assert_false(ee_ok, "#630 rejects unsolicited early_data without PSK resumption");
+        sub.assert_eq(ee_al, tls::Alert.IllegalParameter, "#630 emits IllegalParameter");
+    };
+
+    t.run("#631/#632/#633 PureGoose ECH HRR, legacy_sid & PHA/Bypassed ALPN") { sub =>
+        let seed: u8[32] = [0x61; 32];
+        var cert_der: u8[..2048] = [];
+        assert(tls::build_test_ed25519_cert_der(seed, "ech-hrr.example", "ech-hrr.example", "127.0.0.1", cert_der));
+        var trust = tls::TrustAnchorStore { .. };
+        assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+
+        let sk_ech: u8[32] = [0x88; 32];
+        var single_ech: u8[..512] = [];
+        make_pr36_ech_cfg(sk_ech, 12, "public.example", single_ech);
+        var ech_list: u8[..512] = [];
+        ech_list.append_u16_be(single_ech.len as u16);
+        ech_list.append(single_ech[..]);
+
+        var cli_cfg = tls::TlsBackendConfig {
+            kind:               tls::TlsBackendKind.PureGoose,
+            is_server:          false,
+            enable_pq_hybrid:   true,
+            require_alpn_match: true,
+            ech_config_list:    ech_list,
+            trust_store:        trust,
+            ..
+        };
+        assert(cli_cfg.server_name.try_set("ech-hrr.example"));
+        assert(cli_cfg.alpn_wire.try_set("\x02h2"));
+        var srv_cfg = tls::TlsBackendConfig {
+            kind:                tls::TlsBackendKind.PureGoose,
+            is_server:           true,
+            priv_seed:           seed,
+            enable_pq_hybrid:    false,
+            ech_server_priv_key: sk_ech,
+            ..
+        };
+        assert(srv_cfg.cert_der.try_set(cert_der[..]));
+        assert(srv_cfg.alpn_wire.try_set("\x02h2"));
+        assert(srv_cfg.ech_server_config_der.try_set(single_ech[..]));
+
+        var c_ep, _ = tls::tls_endpoint_open(cli_cfg);
+        var s_ep, _ = tls::tls_endpoint_open(srv_cfg);
+        drive_pr36_pure_hs(c_ep, s_ep);
+        sub.assert_true(
+            tls::tls_endpoint_is_established(c_ep) && tls::tls_endpoint_is_established(s_ep),
+            "#631/#632 ECH + HRR handshake establishes",
+        );
+        sub.assert_true(
+            tls::tls_endpoint_ech_accepted(c_ep) && tls::tls_endpoint_ech_accepted(s_ep),
+            "#631/#632 ECH accepted across HRR with matched legacy_sid and HRR ECH confirm",
+        );
+        tls::tls_endpoint_close(c_ep);
+        tls::tls_endpoint_close(s_ep);
+
+        var bad_ech: u8[..512] = [];
+        make_pr36_ech_cfg(sk_ech, 77, "public.example", bad_ech);
+        var srv_rej_cfg = srv_cfg;
+        srv_rej_cfg.alpn_wire.clear();
+        assert(srv_rej_cfg.ech_server_config_der.try_set(bad_ech[..]));
+        assert(srv_rej_cfg.ech_retry_configs.try_set(ech_list[..]));
+        var c_byp, _ = tls::tls_endpoint_open(cli_cfg);
+        var s_byp, _ = tls::tls_endpoint_open(srv_rej_cfg);
+        drive_pr36_pure_hs(c_byp, s_byp);
+        sub.assert_true(tls::tls_endpoint_is_established(c_byp), "#633 bypassed ECH ignores inner ALPN mismatch");
+        sub.assert_false(tls::tls_endpoint_ech_accepted(c_byp), "#633 bypassed ECH reports ech_accepted = false");
+        tls::tls_endpoint_close(c_byp);
+        tls::tls_endpoint_close(s_byp);
+    };
+}
+
+fn test_round3_wire_and_h3_alerts(t: lit::T&) {
+    t.run("#638/#639/#644 H3 push incomplete fin, closed stream ignore & gRPC mux reset order") { sub =>
+        let h3_srv_cfg = rfc::H3Settings { .. };
+        var h3c = http3::new_server_connection(h3_srv_cfg);
+        let s_idx, _ = http3::get_or_create_bidi_stream(h3c, 0);
+        sub.assert_ge(s_idx, 0, "created H3 bidi stream");
+        h3c.streams[s_idx].state = http3::StreamState.Closed;
+        h3c.streams[s_idx].reset_pending = true;
+        let h_err = http3::handle_stream_data(h3c, 0, true, "junk", false);
+        sub.assert_eq(h_err, rfc::H3_ERR_NO_ERROR, "#638 ignores frames on reset_pending/Closed H3 stream");
+
+        let h3_cli_cfg = rfc::H3Settings { .. };
+        var push_c = http3::new_client_connection(h3_cli_cfg);
+        push_c.max_push_id_sent = true;
+        push_c.max_push_id_advertised = 10;
+        let push_chunk: u8[10] = [
+            0x01, 0x07,             // Uni Push Stream type=1, push_id=7
+            0x01, 0x03, 0x00, 0x00, 0xD9, // HEADERS (:status: 200)
+            0x00, 0x05, 0x41,       // Truncated DATA frame (len=5, only 1 byte)
+        ];
+        sub.assert_eq(
+            http3::handle_stream_data(push_c, 7, false, push_chunk[..], false),
+            rfc::H3_ERR_NO_ERROR,
+            "partial push stream frames accepted while fin=false",
+        );
+        let p_err = http3::handle_stream_data(push_c, 7, false, "", true);
+        sub.assert_eq(p_err, rfc::H3_ERR_FRAME_ERROR, "#639 empty fin chunk catches truncated push frame");
+
+        var mux = grpc_internal::GrpcH2MuxState { .. };
+        grpc_internal::init_grpc_h2_mux(mux, "127.0.0.1", 1000);
+        let m_idx = grpc_internal::alloc_mux_slot(mux, 1);
+        var disp = grpc::ServerDispatcher { max_message_size: 4, .. };
+        var sink = net::Transport.Disconnected;
+        let d_hdr = http2::FrameHeader {
+            length:     16,
+            frame_type: rfc::H2_FRAME_DATA,
+            flags:      0,
+            stream_id:  1,
+        };
+        let big_d: u8[16] = [0x41; 16];
+        let _ = grpc_internal::handle_mux_data_frame(mux, disp, sink, d_hdr, big_d[..]);
+        sub.assert_false(mux.slots[m_idx].active, "#644 oversize DATA fails and releases mux slot cleanly");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("PR #36 Security & CI Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Auth & TLS alerts (#513, #514, #516)", test_auth_and_tls_alerts);
     lit::run_case(runner, "2. QUIC, Server & WS alerts (#519-#525, 6.4.3/6.4.4)", test_quic_server_and_ws_alerts);
     lit::run_case(runner, "3. Proxy, gRPC & Client alerts (#526-#540)", test_proxy_grpc_and_client_alerts);
     lit::run_case(runner, "4. Round-2 PR #36 alerts (#542-#563)", test_round2_alerts);
+    lit::run_case(runner, "5. Round-3 Client alerts (#623-#627)", test_round3_client_alerts);
+    lit::run_case(runner, "6. Round-3 TLS & QUIC alerts (#628-#633)", test_round3_tls_quic_alerts);
+    lit::run_case(runner, "7. Round-3 H3 & gRPC alerts (#638, #639, #644)", test_round3_wire_and_h3_alerts);
     let ok = lit::finish(runner);
     assert(ok);
 }

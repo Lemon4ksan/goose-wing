@@ -783,7 +783,9 @@ fn emit_srv_full_flight(
     guard tls_internal::ks_init_early_secret(slot.ks, early_ikm) else {
         return quic_srv_fail(slot, Alert.InternalError);
     }
-    slot.early_data_accepted = choice.has_early_data &&
+    slot.early_data_accepted = slot.stage != QuicSrvStage.WaitClientHello2 &&
+        choice.selected_psk_id == 0 &&
+        choice.has_early_data &&
         slot.psk_resumed &&
         slot.enable_early_data &&
         slot.max_early_data_size > 0 &&
@@ -995,8 +997,8 @@ fn eval_srv_ch_choice(
         psk_pol,
         alpn_policy,
         QuicExtensionMode.Quic,
-        false,
-        Transcript { .. },
+        slot.stage == QuicSrvStage.WaitClientHello2,
+        slot.ts,
         0,
         pq_policy,
     );
@@ -1340,25 +1342,22 @@ fn quic_tls_server_client_sni(srv: const QuicTlsServer&) -> u8[..255] {
     return g_quic_tls_srv_slots[idx].client_sni;
 }
 
-// Returns the raw peer transport parameters received in TLS extension 0x0039.
 // Returns the verified peer Raw Public Key SubjectPublicKeyInfo (DER) captured on client auth.
-fn quic_tls_server_peer_spki(srv: const QuicTlsServer&) -> const u8[:] {
+fn quic_tls_server_peer_spki(srv: const QuicTlsServer&) -> u8[..512] {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
-    guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return ""; }
-    let slot .= g_quic_tls_srv_slots[idx];
-    return slot.peer_spki[..];
+    guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return []; }
+    return g_quic_tls_srv_slots[idx].peer_spki;
 }
 
 // Returns the client-advertised peer QUIC transport parameter bytes (`0x0039`).
-fn quic_tls_server_peer_tp(srv: const QuicTlsServer&) -> const u8[:] {
+fn quic_tls_server_peer_tp(srv: const QuicTlsServer&) -> u8[..2048] {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
-    guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return ""; }
-    let slot .= g_quic_tls_srv_slots[idx];
-    return slot.peer_tp[..];
+    guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return []; }
+    return g_quic_tls_srv_slots[idx].peer_tp;
 }
 
 // Returns the server-selected ALPN protocol name, if negotiated.
@@ -2122,7 +2121,12 @@ fn parse_cli_ee_for_slot(slot: QuicTlsClientSlot&, body: const u8[:]) -> Alert, 
         var entries: ExtensionEntry[..64] = [];
         guard parse_extensions_block(body, entries) else { return Alert.DecodeError, false; }
         let _, has_ed = find_extension(entries, rfc::TLS_EXT_EARLY_DATA);
-        slot.early_data_accepted = has_ed && slot.psk_resumed && slot.psk_suite == slot.ks.cipher_suite;
+        if has_ed {
+            guard !slot.hrr_received && slot.psk_resumed && slot.psk_suite == slot.ks.cipher_suite else {
+                return Alert.IllegalParameter, false;
+            }
+        }
+        slot.early_data_accepted = has_ed;
     }
     return Alert.CloseNotify, true;
 }
@@ -2774,25 +2778,22 @@ fn quic_tls_client_take_secrets(cli: QuicTlsClient&, out_sec: QuicTlsSecrets&) -
     return pop_quic_secret(g_quic_tls_cli_slots[idx].sec_queue, out_sec);
 }
 
-// Returns the server transport parameters received in EncryptedExtensions extension 0x0039.
 // Returns the verified server Raw Public Key SubjectPublicKeyInfo (DER) captured on RPK handshake.
-fn quic_tls_client_peer_spki(cli: const QuicTlsClient&) -> const u8[:] {
+fn quic_tls_client_peer_spki(cli: const QuicTlsClient&) -> u8[..512] {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
-    guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return ""; }
-    let slot .= g_quic_tls_cli_slots[idx];
-    return slot.peer_spki[..];
+    guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return []; }
+    return g_quic_tls_cli_slots[idx].peer_spki;
 }
 
 // Returns the server-advertised peer QUIC transport parameters (`0x0039`).
-fn quic_tls_client_peer_tp(cli: const QuicTlsClient&) -> const u8[:] {
+fn quic_tls_client_peer_tp(cli: const QuicTlsClient&) -> u8[..2048] {
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_cli_slot_idx(cli);
-    guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return ""; }
-    let slot .= g_quic_tls_cli_slots[idx];
-    return slot.peer_tp[..];
+    guard idx >= 0 && idx < g_quic_tls_cli_slots.len else { return []; }
+    return g_quic_tls_cli_slots[idx].peer_tp;
 }
 
 // Returns the server-negotiated ALPN protocol string from EncryptedExtensions.

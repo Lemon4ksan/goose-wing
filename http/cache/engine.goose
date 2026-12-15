@@ -700,7 +700,7 @@ fn on_response(
         init_scalable_cache(cache, cache.max_entries, cache.max_body_cap);
     }
     var canon_buf: u8[..2048] = [];
-    let has_canon = http_internal::canonicalize_cache_url(req.url[..], canon_buf);
+    let has_canon = http_internal::canonicalize_cache_key_for_request(cache.options, req, canon_buf);
     let writer_url = if has_canon { canon_buf[..] } else { req.url[..] };
     var writer_stored = false;
     defer http_internal::finalize_inflight_cache_writer(

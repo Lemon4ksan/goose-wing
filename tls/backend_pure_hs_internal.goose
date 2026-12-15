@@ -96,7 +96,8 @@ fn pure_client_build_initial_ch(
     };
     let pq_pub_slice = if slot.offered_pq_ch { ext.pq_pub[..] } else { "" };
     if use_ech {
-        slot.pha_offered = ext.client_cfg.client_cert_der.len > 0 && !alpn_csv_contains_proto(hs.alpn_csv[..], "h2");
+        // RFC 8446 Section 4.2.6 / RFC 9849: build_ech_sealed_client_hello omits post_handshake_auth.
+        slot.pha_offered = false;
         return build_ech_sealed_client_hello(
             ext.client_cfg, slot.client_random, slot.eph_pub, slot.offered_pq_ch,
             pq_pub_slice, "", "", false, ext.ech_state, out_ch, slot.legacy_sid[..],
@@ -249,21 +250,35 @@ fn pure_client_build_hrr_ch2(
 
     let pq_pub_slice = if slot.offered_pq_ch { ext.pq_pub[..] } else { "" };
     if ext.ech_state.active {
-        let exp_hrr, ok_hc = compute_ech_confirm_from_transcript(
-            ext.ech_state.inner_random, ext.ech_state.inner_tr, hrr_raw_msg, true, ks_hrr.hash_id,
-        );
+        var exp_hrr: u8[8] = [0; 8];
+        var ok_hc = true;
+        if sh.has_ech_ext {
+            exp_hrr, ok_hc = compute_ech_confirm_from_transcript(
+                ext.ech_state.inner_random, ext.ech_state.inner_tr, hrr_raw_msg, true, ks_hrr.hash_id,
+            );
+        }
         guard ok_hc && ech_fsm_on_server_hello(
             ext.ech_state.fsm, tls::EchServerHelloType.HelloRetryRequest,
             sh.has_ech_ext, sh.ech_ext_data[..], exp_hrr, ext.ech_state.retry_configs,
         ) else { return false; }
-        guard transcript_replace_with_message_hash(ext.ech_state.inner_tr, ks_hrr.hash_id, ks_hrr.hash_len) else {
-            return false;
+        if ext.ech_state.fsm.mode == tls::EchHandshakeMode.Offered {
+            guard transcript_replace_with_message_hash(ext.ech_state.inner_tr, ks_hrr.hash_id, ks_hrr.hash_len) else {
+                return false;
+            }
+            transcript_update(ext.ech_state.inner_tr, hrr_raw_msg);
+            return build_ech_sealed_client_hello(
+                ext.client_cfg, slot.client_random, slot.eph_pub, slot.offered_pq_ch,
+                pq_pub_slice, sh.hrr_cookie[..], nist_pub, true, ext.ech_state, out_ch2, slot.legacy_sid[..],
+            );
         }
-        transcript_update(ext.ech_state.inner_tr, hrr_raw_msg);
-        return build_ech_sealed_client_hello(
-            ext.client_cfg, slot.client_random, slot.eph_pub, slot.offered_pq_ch,
-            pq_pub_slice, sh.hrr_cookie[..], nist_pub, true, ext.ech_state, out_ch2, slot.legacy_sid[..],
+        var bypass_ch2: u8[..4096] = [];
+        build_client_hello_payload(
+            slot.client_random, slot.eph_pub, ext.ech_state.cfg.public_name[..], "",
+            bypass_ch2, "", 0, slot.offered_pq_ch, pq_pub_slice,
+            "", sh.hrr_cookie[..], false, 32, nist_pub, false,
+            ChShareSelection.PqOnly, slot.legacy_sid[..], false,
         );
+        return frame_handshake_msg_4k(rfc::TLS_HS_CLIENT_HELLO, bypass_ch2[..], out_ch2);
     }
 
     // RFC 9113 Section 9.2.3: Post-Handshake Authentication - Suppress post_handshake_auth when "h2" is offered.
@@ -425,15 +440,16 @@ fn pure_client_step_ee(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHs
         tls::SniOfferState.Omitted
     };
     let allow_ech_retry = ext.ech_state.active && ext.ech_state.fsm.mode == tls::EchHandshakeMode.Bypassed;
+    let ee_alpn_csv = if allow_ech_retry { "" } else { hs.alpn_csv[..] };
     let allow_early = slot.early_data.state == tls::EarlyDataState.Offered;
     let early_pol = if allow_early { EeEarlyDataPolicy.Allow } else { EeEarlyDataPolicy.Reject };
     guard parse_encrypted_extensions_alpn(
-        ext.hs_msg_body[..], slot.selected_alpn, hs.alpn_csv[..], sni_st, allow_ech_retry, early_pol,
+        ext.hs_msg_body[..], slot.selected_alpn, ee_alpn_csv, sni_st, allow_ech_retry, early_pol,
     ) else {
         let alert = classify_ee_failure_alert(ext.hs_msg_body[..]);
         return pure_fail_with_alert(slot, alert, tls::TlsBackendStatus.HandshakeError);
     }
-    if slot.require_alpn_match && slot.selected_alpn.len == 0 {
+    if slot.require_alpn_match && !allow_ech_retry && slot.selected_alpn.len == 0 {
         return pure_fail_with_alert(
             slot, tls::Alert.NoApplicationProtocol, tls::TlsBackendStatus.HandshakeError,
         );
@@ -860,10 +876,27 @@ fn pure_server_emit_hrr(
     ch_choice: const ServerClientHelloChoice&,
 ) -> tls::TlsBackendStatus {
     var hrr_pay: u8[..256] = [];
-    build_hrr_payload(ch_choice.session_id[..], ch_choice.cipher_suite, ch_choice.selected_group, hrr_pay);
+    build_hrr_payload(
+        ch_choice.session_id[..], ch_choice.cipher_suite, ch_choice.selected_group, hrr_pay, slot.ech_accepted,
+    );
     var hrr_msg: u8[..280] = [];
     guard frame_handshake_msg_4k(rfc::TLS_HS_SERVER_HELLO, hrr_pay[..], hrr_msg) else {
         return tls::TlsBackendStatus.Error;
+    }
+    var ks_hrr, ok_kshr = ks_init(ch_choice.cipher_suite);
+    defer ks_zeroize(ks_hrr);
+    guard ok_kshr else { return tls::TlsBackendStatus.HandshakeError; }
+    if slot.ech_accepted {
+        let hrr_conf, ok_hc = compute_ech_confirm_from_transcript(
+            ch_choice.client_random, slot.transcript, hrr_msg[..], true, ks_hrr.hash_id,
+        );
+        let conf_off, ok_off = find_hrr_ech_confirm_offset(hrr_msg[..]);
+        guard ok_hc && ok_off && conf_off >= 0 &&
+            conf_off <= hrr_msg.len - rfc::ECH_ACCEPT_CONFIRM_LEN else {
+            return tls::TlsBackendStatus.HandshakeError;
+        }
+        core::ct_copy_bytes(hrr_msg[conf_off..conf_off + rfc::ECH_ACCEPT_CONFIRM_LEN], hrr_conf[..]);
+        slot.client_random = ch_choice.client_random;
     }
     let ccs: u8[6] = [rfc::TLS_CONTENT_CHANGE_CIPHER_SPEC, 0x03, 0x03, 0x00, 0x01, 0x01];
     let io_i = ensure_pure_io_bufs(slot);
@@ -873,10 +906,7 @@ fn pure_server_emit_hrr(
         io.wire_out.try_append(ccs[..]) else {
         return tls::TlsBackendStatus.Error;
     }
-    var ks_hrr, ok_kshr = ks_init(ch_choice.cipher_suite);
-    defer ks_zeroize(ks_hrr);
-    guard ok_kshr &&
-        transcript_replace_with_message_hash(slot.transcript, ks_hrr.hash_id, ks_hrr.hash_len) else {
+    guard transcript_replace_with_message_hash(slot.transcript, ks_hrr.hash_id, ks_hrr.hash_len) else {
         return tls::TlsBackendStatus.HandshakeError;
     }
     transcript_update(slot.transcript, hrr_msg[..]);
@@ -1143,6 +1173,51 @@ inline fn pure_server_resolve_req_sig(slot: const PureTlsSlot&, hs: const PureTl
     return detect_cert_sig_scheme(ext.cert_der[..]);
 }
 
+fn pure_server_handle_ech_ch(
+    slot: PureTlsSlot&,
+    hs:   PureTlsHsScratch&,
+    ext:  PureTlsHsExt&,
+) -> tls::TlsBackendStatus {
+    var dec_ch: u8[..4096] = [];
+    if slot.hrr_sent {
+        guard slot.ech_accepted else { return tls::TlsBackendStatus.Ok; }
+        guard ext.ech_srv_hpke_active && try_decrypt_ech_ch2_with_ctx(
+            hs.pending_ch_msg[..], ext.ech_srv_hpke_ctx,
+            ext.ech_srv_cfg_id, ext.ech_srv_kdf_id, ext.ech_srv_aead_id, dec_ch,
+        ) && hs.pending_ch_msg.try_set(dec_ch[..]) else {
+            hs.pending_ch_msg.clear();
+            return pure_fail_with_alert(slot, tls::Alert.IllegalParameter, tls::TlsBackendStatus.HandshakeError);
+        }
+        return tls::TlsBackendStatus.Ok;
+    }
+    var offered_ech = false;
+    var hpke_ctx = core::HpkeContext { .. };
+    var cfg_id:  u8  = 0;
+    var kdf_id:  u16 = 0;
+    var aead_id: u16 = 0;
+    let dec_ok = try_decrypt_ech_ch1_with_ctx(
+        hs.pending_ch_msg[..], ext.ech_server_config_der[..], ext.ech_server_priv_key,
+        dec_ch, offered_ech, hpke_ctx, cfg_id, kdf_id, aead_id,
+    );
+    if dec_ok {
+        guard hs.pending_ch_msg.try_set(dec_ch[..]) else { return tls::TlsBackendStatus.Error; }
+        slot.ech_accepted = true;
+        slot.ech_retry_configs_raw.clear();
+        ext.ech_srv_hpke_active = true;
+        ext.ech_srv_hpke_ctx = hpke_ctx;
+        ext.ech_srv_cfg_id = cfg_id;
+        ext.ech_srv_kdf_id = kdf_id;
+        ext.ech_srv_aead_id = aead_id;
+    } else {
+        core::secure_zeroize_32(hpke_ctx.key);
+        core::secure_zeroize_slice(hpke_ctx.base_nonce[..]);
+        if offered_ech && ext.ech_retry_configs.len > 0 {
+            let _ = slot.ech_retry_configs_raw.try_set(ext.ech_retry_configs[..]);
+        }
+    }
+    return tls::TlsBackendStatus.Ok;
+}
+
 fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBackendStatus {
     if hs.pending_ch_msg.len == 0 {
         let ext_i = hs.ext_idx as i64;
@@ -1175,21 +1250,9 @@ fn pure_server_step_ch(slot: PureTlsSlot&, hs: PureTlsHsScratch&) -> tls::TlsBac
         hs.pending_ch_msg.clear();
         return tls::TlsBackendStatus.HandshakeError;
     }
-    if !slot.hrr_sent && ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len {
-        let ext .= g_pure_tls_hs_ext_pool[ext_i];
-        var dec_ch: u8[..4096] = [];
-        var offered_ech = false;
-        let dec_ok = try_decrypt_ech_client_hello_outer(
-            hs.pending_ch_msg[..], ext.ech_server_config_der[..], ext.ech_server_priv_key,
-            dec_ch, offered_ech,
-        );
-        if dec_ok {
-            guard hs.pending_ch_msg.try_set(dec_ch[..]) else { return tls::TlsBackendStatus.Error; }
-            slot.ech_accepted = true;
-            slot.ech_retry_configs_raw.clear();
-        } else if offered_ech && ext.ech_retry_configs.len > 0 {
-            let _ = slot.ech_retry_configs_raw.try_set(ext.ech_retry_configs[..]);
-        }
+    if ext_i >= 0 && ext_i < g_pure_tls_hs_ext_pool.len {
+        let ech_st = pure_server_handle_ech_ch(slot, hs, g_pure_tls_hs_ext_pool[ext_i]);
+        guard ech_st == tls::TlsBackendStatus.Ok else { return ech_st; }
     }
 
     var ch_choice = ServerClientHelloChoice { .. };

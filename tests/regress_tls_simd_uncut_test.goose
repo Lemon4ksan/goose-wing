@@ -655,7 +655,7 @@ fn test_quic_handshake_parity(t: lit::T&) {
         var rpk_cli = tls::quic_tls_client_open_with_config(cli_cfg, alpn_h3[..], tp[..]);
         sub.assert_true(tls::quic_tls_client_start(rpk_cli) == tls::QuicTlsStatus.Ok);
         drive_quic_handshake(rpk_cli, rpk_srv);
-        sub.assert_true(tls::quic_tls_client_peer_spki(rpk_cli) == spki[..]);
+        sub.assert_true(tls::quic_tls_client_peer_spki(rpk_cli)[..] == spki[..]);
         tls::quic_tls_client_close(rpk_cli);
         tls::quic_tls_server_close(rpk_srv);
     };

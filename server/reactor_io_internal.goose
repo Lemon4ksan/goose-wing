@@ -278,7 +278,11 @@ inline fn reactor_arm_slot_write(
     guard accel.epfd >= 0 else { return; }
     let ep_udata = net::reactor_readiness_udata(accel, slot);
     guard ep_udata != 0 else { return; }
-    let is_accel = slot < net::REACTOR_ACCEL_SLOTS && accel.slot_accel[slot];
+    let is_accel = slot >= 0 && slot < accel.slot_accel.len && accel.slot_accel[slot];
+    if is_accel {
+        if slot < accel.slot_tx_inflight.len && accel.slot_tx_inflight[slot] { return; }
+        if slot < accel.slot_tx_notif_pending.len && accel.slot_tx_notif_pending[slot] { return; }
+    }
     let want_ev = if is_accel { net::EPOLL_WRITE } else { net::EPOLL_READ | net::EPOLL_WRITE };
     var armed = net::epoll_mod(accel.epfd, conn, want_ev, ep_udata);
     if !armed && is_accel {
@@ -386,6 +390,7 @@ fn reactor_flush_slot_tx(
     }
     if slot < net::REACTOR_ACCEL_SLOTS && wk.accel.slot_accel[slot] {
         if wk.accel.slot_tx_inflight[slot] || wk.accel.slot_tx_notif_pending[slot] {
+            reactor_disarm_slot_write(wk.accel, table, slot, conn);
             return true;
         }
         let pend_a = pooled_buf_slice(wk.tx_items[..], table.tx_offs[slot], table.tx_lens[slot]);
@@ -472,6 +477,7 @@ inline fn reactor_send_slot_raw_wire(
             slot < table.tx_caps.len && slot < table.tx_lens.len else {
             return true;
         }
+        reactor_disarm_slot_write(accel, table, slot, conn);
         pooled_buf_consume(
             tx_items, tx_free, table.tx_offs[slot], table.tx_caps[slot], table.tx_lens[slot], max_async,
         );

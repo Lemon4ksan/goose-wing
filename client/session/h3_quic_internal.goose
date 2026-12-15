@@ -706,8 +706,15 @@ fn h3_quic_start_tls_handshake(
     return tls::quic_tls_client_drain_crypto(cli, tls::QuicTlsLevel.Initial, crypto_buf) > 0;
 }
 
-fn h3_hash_session_tls_policy(session: const client::Session&) -> u64 {
-    var h: u64 = if session.insecure_skip_verify { 1 } else { 0 };
+fn h3_hash_session_tls_policy(
+    session:  const client::Session&,
+    host_str: const u8[:] = "",
+    now_sec:  i64         = 0,
+) -> u64 {
+    let host_is_hsts = host_str.len > 0 && session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
+    let eff_insecure = session.insecure_skip_verify && !host_is_hsts;
+    var h: u64 = if !eff_insecure { 1 } else { 0 };
+    h = core::hash_combine_u64(h, if session.enable_ech { 1 } else { 0 });
     h = core::hash_combine_u64(h, if session.tls_use_system_roots { 1 } else { 0 });
     h = core::hash_combine_u64(h, if session.tls_enable_pq_hybrid { 1 } else { 0 });
     h = core::hash_combine_u64(h, if session.enable_early_data { 1 } else { 0 });
@@ -775,9 +782,20 @@ fn close_session_h3_endpoints(session: client::Session&) {
     }
 }
 
-fn has_pooled_h3_endpoint(session: const client::Session&, origin_buf: const u8[:]) -> bool {
-    guard session.h3_session_tag > 0 else { return false; }
-    let p_hash = h3_hash_session_tls_policy(session);
+fn has_pooled_h3_endpoint(
+    session:    const client::Session&,
+    origin_buf: const u8[:],
+    now_sec:    i64 = 0,
+) -> bool {
+    guard session.h3_session_tag > 0 && !session.enable_ech else { return false; }
+    let parsed_o, o_err = core::parse_url(origin_buf);
+    let host_str = if o_err == core::UrlParseError.None { parsed_o.hostname() } else { "" };
+    let eff_now_sec = if now_sec > 0 {
+        now_sec
+    } else {
+        div_euclid(client::effective_clock_us(session), 1000000)
+    };
+    let p_hash = h3_hash_session_tls_policy(session, host_str, eff_now_sec);
     for i in H3_QUIC_POOL_CAP {
         let s .= g_h3_ep_pool[i];
         if s.active && s.established && s.session_tag == session.h3_session_tag &&
@@ -902,6 +920,8 @@ fn h3_ep_drain_events(
         if ev.kind == quic::QuicEndpointEventKind.HandshakeComplete {
             slot.established = true;
         } else if ev.kind == quic::QuicEndpointEventKind.ConnectionClosed {
+            slot.established = false;
+            slot.h3_conn.state = http3::ConnState.Closed;
             return false;
         } else if ev.kind == quic::QuicEndpointEventKind.StreamReset {
             if has_req_sid && ev.stream_id == req_sid { return false; }
@@ -1044,7 +1064,7 @@ fn h3_ep_open_and_dial_slot(
     let _ = quic::quic_endpoint_set_cc(qep, conn_id, quic::QuicCcAlgorithm.Bbr);
 
     let s_tag = ensure_h3_session_tag(session);
-    let p_hash = h3_hash_session_tls_policy(session);
+    let p_hash = h3_hash_session_tls_policy(session, host_str, now_sec);
     let slot_idx = h3_ep_alloc_slot();
     guard slot_idx >= 0 && slot_idx < H3_QUIC_POOL_CAP else {
         net::epoll_close(ep_poll);
@@ -1296,11 +1316,13 @@ fn h3_begin_pooled_or_race(
     hs_tmo_ms:        u32,
     race_deadline_ns: i64,
 ) -> i64, i32 {
-    guard !current_url.is_secure_scheme() || session.tls_backend != tls::TlsBackendKind.SystemOnly else {
-        return -1, -1;
-    }
+    guard !current_url.is_secure_scheme() ||
+        (session.tls_backend != tls::TlsBackendKind.SystemOnly &&
+         !is_h3_quic_blocked_by_ech(session, current_url.hostname(), now_sec)) else {
+            return -1, -1;
+        }
     let s_tag = ensure_h3_session_tag(session);
-    let p_hash = h3_hash_session_tls_policy(session);
+    let p_hash = h3_hash_session_tls_policy(session, current_url.hostname(), now_sec);
     let def_port = if h3_ep.port > 0 { h3_ep.port } else { current_url.effective_port() as u16 };
     let pooled_idx = h3_ep_find_pooled_slot(s_tag, origin_buf, p_hash, def_port);
     if pooled_idx >= 0 {
@@ -1352,10 +1374,15 @@ fn execute_encrypted_h3_quic_hop(
     } else {
         guard format_url_origin(current_url, eff_origin) else { return false; }
     }
+    if current_url.is_secure_scheme() {
+        guard !is_h3_quic_blocked_by_ech(session, current_url.hostname(), now_sec) else {
+            return false;
+        }
+    }
     let eff_tmo = calc_effective_timeout_ms(session.timeout_ms, ctx.timeout_ms);
     let hs_tmo = calc_phase_timeout_ms(session.tls_handshake_timeout_ms, session.timeout_ms, ctx.timeout_ms);
     let s_tag = ensure_h3_session_tag(session);
-    let p_hash = h3_hash_session_tls_policy(session);
+    let p_hash = h3_hash_session_tls_policy(session, current_url.hostname(), now_sec);
 
     var slot_idx = h3_ep_find_pooled_slot(s_tag, eff_origin[..], p_hash, target_port);
     if slot_idx < 0 {

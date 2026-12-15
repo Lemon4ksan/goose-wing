@@ -698,18 +698,48 @@ inline fn ech_srv_cfg_allows_cipher(srv_cfg: const tls::EchConfig&, kdf_id: u16,
     return false;
 }
 
-// Attempts server-side RFC 9849 HPKE decryption of ClientHelloOuter into ClientHelloInner.
-// Sets `out_offered_ech = true` whenever the client sent an `ECH_CLIENT_OUTER` extension.
+// Zeroes the ECH outer ciphertext slice in `outer_aad` and decrypts via `hpke_ctx`.
+fn open_ech_inner_with_ctx(
+    outer_ch_msg:  const u8[:],
+    outer_sid:     const u8[:],
+    outer_entries: const tls::ExtensionEntry[..64]&,
+    payload:       const u8[:],
+    hpke_ctx:      core::HpkeContext&,
+    out_inner_ch:  u8[..4096]&,
+) -> bool {
+    var outer_aad: u8[..4096] = [];
+    guard outer_ch_msg.len > 4 && outer_aad.try_set(outer_ch_msg[4..]) else { return false; }
+    let pay_off, ok_off = find_ch_outer_ech_payload_offset(outer_aad[..], payload.len);
+    guard ok_off && pay_off >= 0 && pay_off <= outer_aad.len &&
+        payload.len <= outer_aad.len - pay_off else {
+        return false;
+    }
+    let pay_end = pay_off + payload.len;
+    guard pay_end >= pay_off && pay_end <= outer_aad.len else { return false; }
+    core::secure_zeroize_slice(outer_aad[pay_off..pay_end]);
+
+    var inner_padded: u8[..544] = [];
+    defer core::secure_zeroize_slice(inner_padded[..]);
+    guard core::hpke_open(hpke_ctx, outer_aad[..], payload, inner_padded) else { return false; }
+    return reconstruct_ch_inner_from_padded(inner_padded[..], outer_sid, outer_entries, out_inner_ch);
+}
+
+// Attempts server-side RFC 9849 HPKE decryption of ClientHelloOuter1 and outputs the live HPKE
+// context and selected suite/config metadata so CH2 after HRR can reuse the same HPKE sequence.
 //
 // Example:
 //   outer_ch_msg = [0x01, ...ECH outer extension...], ech_srv_cfg_der, ech_srv_sk
-//   returns: decrypted = true, out_offered_ech = true, out_inner_ch populated
-fn try_decrypt_ech_client_hello_outer(
+//   returns: decrypted = true, out_offered_ech = true, out_inner_ch and out_hpke_ctx populated
+fn try_decrypt_ech_ch1_with_ctx(
     outer_ch_msg:    const u8[:],
     ech_srv_cfg_der: const u8[:],
     ech_srv_sk:      const u8[32]&,
     out_inner_ch:    u8[..4096]&,
     out_offered_ech: bool&,
+    out_hpke_ctx:    core::HpkeContext&,
+    out_cfg_id:      u8&,
+    out_kdf_id:      u16&,
+    out_aead_id:     u16&,
 ) -> bool {
     out_inner_ch.clear();
     out_offered_ech = false;
@@ -739,17 +769,6 @@ fn try_decrypt_ech_client_hello_outer(
     guard cfg_id == srv_cfg.config_id && enc_bytes.len == 32 && payload.len >= 16 else { return false; }
     guard ech_srv_cfg_allows_cipher(srv_cfg, kdf_id, aead_id) else { return false; }
 
-    var outer_aad: u8[..4096] = [];
-    guard outer_ch_msg.len > 4 && outer_aad.try_set(outer_ch_msg[4..]) else { return false; }
-    let pay_off, ok_off = find_ch_outer_ech_payload_offset(outer_aad[..], payload.len);
-    guard ok_off && pay_off >= 0 && pay_off <= outer_aad.len &&
-        payload.len <= outer_aad.len - pay_off else {
-        return false;
-    }
-    let pay_end = pay_off + payload.len;
-    guard pay_end >= pay_off && pay_end <= outer_aad.len else { return false; }
-    core::secure_zeroize_slice(outer_aad[pay_off..pay_end]);
-
     var enc32: u8[32] = [0; 32];
     core::ct_copy_bytes(enc32[..], enc_bytes);
     var info: u8[..2064] = [];
@@ -757,15 +776,58 @@ fn try_decrypt_ech_client_hello_outer(
     info.push(0x00);
     guard info.try_append(srv_cfg.raw_bytes[..]) else { return false; }
 
-    var hpke_ctx = core::HpkeContext { .. };
-    defer core::secure_zeroize_32(hpke_ctx.key);
-    defer core::secure_zeroize_slice(hpke_ctx.base_nonce[..]);
     guard core::hpke_setup_base_r(
-        enc32, ech_srv_sk, info[..], rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256, kdf_id, aead_id, hpke_ctx,
+        enc32, ech_srv_sk, info[..], rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256, kdf_id, aead_id, out_hpke_ctx,
     ) else { return false; }
+    guard open_ech_inner_with_ctx(
+        outer_ch_msg, outer_sid[..], outer_entries, payload, out_hpke_ctx, out_inner_ch,
+    ) else {
+        return false;
+    }
+    out_cfg_id = cfg_id;
+    out_kdf_id = kdf_id;
+    out_aead_id = aead_id;
+    return true;
+}
 
-    var inner_padded: u8[..544] = [];
-    defer core::secure_zeroize_slice(inner_padded[..]);
-    guard core::hpke_open(hpke_ctx, outer_aad[..], payload, inner_padded) else { return false; }
-    return reconstruct_ch_inner_from_padded(inner_padded[..], outer_sid[..], outer_entries, out_inner_ch);
+// Attempts server-side RFC 9849 §7.1 HPKE decryption of ClientHelloOuter2 after HRR using
+// the established CH1 HPKE context (`enc` MUST be empty and cipher/config_id MUST match CH1).
+//
+// Example:
+//   outer_ch2_msg = [0x01, ...ECH outer ext with empty enc...], hpke_ctx from CH1
+//   returns: decrypted = true, out_inner_ch populated
+fn try_decrypt_ech_ch2_with_ctx(
+    outer_ch_msg:    const u8[:],
+    hpke_ctx:        core::HpkeContext&,
+    expected_cfg_id: u8,
+    expected_kdf_id: u16,
+    expected_aead:   u16,
+    out_inner_ch:    u8[..4096]&,
+) -> bool {
+    out_inner_ch.clear();
+    var outer_sid:     u8[..32]                  = [];
+    var outer_entries: tls::ExtensionEntry[..64] = [];
+    let _, ok_pre = decode_ch_server_preamble(outer_ch_msg, outer_sid, outer_entries);
+    guard ok_pre else { return false; }
+    let ech_ext, has_ech = tls::find_extension(outer_entries, rfc::EXT_ENCRYPTED_CLIENT_HELLO);
+    guard has_ech && ech_ext.len > 0 && ech_ext[0] == rfc::ECH_CLIENT_OUTER else { return false; }
+
+    var ec = core::cursor_from(ech_ext);
+    let _, _ = ec.read_u8();
+    let kdf_id, ok_k = ec.read_u16();
+    let aead_id, ok_a = ec.read_u16();
+    let cfg_id, ok_c = ec.read_u8();
+    let enc_bytes, ok_e = ec.read_u16_prefixed();
+    let payload, ok_p = ec.read_u16_prefixed();
+    guard ok_k && ok_a && ok_c && ok_e && ok_p && ec.buf.len == 0 else { return false; }
+    guard cfg_id == expected_cfg_id &&
+        kdf_id == expected_kdf_id &&
+        aead_id == expected_aead &&
+        enc_bytes.len == 0 &&
+        payload.len >= 16 else {
+        return false;
+    }
+    return open_ech_inner_with_ctx(
+        outer_ch_msg, outer_sid[..], outer_entries, payload, hpke_ctx, out_inner_ch,
+    );
 }

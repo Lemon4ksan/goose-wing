@@ -2187,7 +2187,8 @@ fn h2_edge_send_trailers_slices(
     guard found && s_idx >= 0 && s_idx < slot.conn.streams.len else { return false; }
     let st .= slot.conn.streams[s_idx];
     guard st.response_headers_sent &&
-          (st.state == StreamState.Open || st.state == StreamState.HalfClosedRemote) else {
+          (st.state == StreamState.Open || st.state == StreamState.HalfClosedRemote) &&
+          s_idx < 128 && slot.stream_tx_head[s_idx] < 0 && !slot.stream_tx_end[s_idx] else {
         return false;
     }
     if slot.has_peer_max_header_list_size {
@@ -2413,7 +2414,10 @@ fn h2_edge_send_data(
     let s_idx, found = find_stream_idx(slot.conn, stream_id);
     guard found && s_idx >= 0 && s_idx < slot.conn.streams.len else { return 0, false; }
     let st = slot.conn.streams[s_idx].state;
-    guard st == StreamState.Open || st == StreamState.HalfClosedRemote else { return 0, false; }
+    guard (st == StreamState.Open || st == StreamState.HalfClosedRemote) &&
+          s_idx < 128 && slot.stream_tx_head[s_idx] < 0 && !slot.stream_tx_end[s_idx] else {
+        return 0, false;
+    }
     guard data.len > 0 else { return send_edge_zero_data(slot, stream_id, end_stream); }
 
     let quota = compute_stream_send_quota(slot.conn, stream_id);

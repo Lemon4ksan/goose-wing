@@ -624,7 +624,7 @@ fn process_async_ws_conn<H, App>(
     for _ in 64 {
         let rx_len = reactor.conns[conn_idx].rx_len as i64;
         guard rx_len >= 2 && !reactor.ws_sessions[ws_idx].is_closed else { break; }
-        var rx_copy: u8[..65536] = [];
+        var rx_copy: u8[..65600] = [];
         let copy_n = min(rx_len, rx_copy.cap);
         let rx_slice = pooled_buf_slice(reactor.buf_items[..], reactor.conns[conn_idx].rx_off, copy_n as i32);
         guard rx_copy.try_append(rx_slice) else { break; }

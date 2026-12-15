@@ -524,14 +524,14 @@ fn ep_tls_last_alert(cslot: const QuicEpConnSlot&) -> tls::Alert {
     return tls::quic_tls_server_last_alert(cslot.tls_srv);
 }
 
-fn ep_tls_peer_tp(cslot: const QuicEpConnSlot&) -> const u8[:] {
+fn ep_tls_peer_tp(cslot: const QuicEpConnSlot&) -> u8[..2048] {
     if cslot.conn.role == QuicRole.Client {
         return tls::quic_tls_client_peer_tp(cslot.tls_cli);
     }
     return tls::quic_tls_server_peer_tp(cslot.tls_srv);
 }
 
-fn ep_tls_peer_spki(cslot: const QuicEpConnSlot&) -> const u8[:] {
+fn ep_tls_peer_spki(cslot: const QuicEpConnSlot&) -> u8[..512] {
     if cslot.conn.role == QuicRole.Client {
         return tls::quic_tls_client_peer_spki(cslot.tls_cli);
     }
@@ -842,7 +842,7 @@ fn apply_ep_peer_tp_once(
         return true;
     }
     let peer_is_server = cslot.conn.role == QuicRole.Client;
-    let tp, ok_tp = decode_transport_params(raw_tp, peer_is_server);
+    let tp, ok_tp = decode_transport_params(raw_tp[..], peer_is_server);
     guard ok_tp && validate_ep_peer_tp_cids(cslot, tp) else {
         close_ep_conn_with_error(
             eslot, cslot, rfc::QUIC_ERR_TRANSPORT_PARAMETER, "bad transport params", false, now_ns,
@@ -3425,6 +3425,7 @@ fn try_emit_ep_unvalidated_path_resp_packet(
     out_pkt:    u8[..1500]&,
     out_ack_el: bool&,
 ) -> bool {
+    guard out_pkt.len == 0 else { return false; }
     let pn = cslot.next_tx_pn_app;
     let pn_len = quic_internal::ep_calc_pn_len(cslot.conn, PnSpaceId.ApplicationData, pn);
     let hdr_overhead = core::add_sat_u64(17 + (pn_len as u64), cslot.conn.dcid.len as u64);
@@ -4733,9 +4734,9 @@ fn quic_endpoint_close_conn(
 }
 
 // Returns the authenticated peer DER SPKI (e.g., 44-byte Ed25519 SPKI) when negotiated via RPK.
-fn quic_endpoint_peer_spki(ep: const QuicEndpoint&, conn_id: u64) -> const u8[:] {
+fn quic_endpoint_peer_spki(ep: const QuicEndpoint&, conn_id: u64) -> u8[..512] {
     let c_idx = find_live_ep_conn(ep, conn_id);
-    guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return ""; }
+    guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return []; }
     return ep_tls_peer_spki(g_quic_ep_conns[c_idx]);
 }
 
@@ -4747,9 +4748,9 @@ fn quic_endpoint_negotiated_alpn(ep: const QuicEndpoint&, conn_id: u64) -> u8[..
 }
 
 // Returns the raw authenticated peer QUIC transport parameters extension payload (`0x0039`).
-fn quic_endpoint_peer_tp(ep: const QuicEndpoint&, conn_id: u64) -> const u8[:] {
+fn quic_endpoint_peer_tp(ep: const QuicEndpoint&, conn_id: u64) -> u8[..2048] {
     let c_idx = find_live_ep_conn(ep, conn_id);
-    guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return ""; }
+    guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return []; }
     return ep_tls_peer_tp(g_quic_ep_conns[c_idx]);
 }
 

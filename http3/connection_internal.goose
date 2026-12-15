@@ -210,7 +210,7 @@ fn process_peer_push_stream(
         return fail_h3_conn(conn, rfc::H3_ERR_INTERNAL);
     }
     let rem = data[start_offset..];
-    if rem.len > 0 {
+    if rem.len > 0 || fin {
         let f_err = handle_bidi_stream_frames(conn, s_idx, rem, fin);
         guard f_err == rfc::H3_ERR_NO_ERROR else { return f_err; }
     }

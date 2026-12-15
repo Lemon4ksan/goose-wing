@@ -327,7 +327,7 @@ fn test_task6_http_core_bhttp_sig_ohttp_dict(t: lit::T&) {
         var big_body: u8[>..] = [];
         for _ in 6000 { big_body.push('B'); }
         http::set_request_body(req, big_body[..]);
-        sub.assert_true(http::rewind_body(req) && req.body.len == 6000, "rewind_body >4KiB preserves body");
+        sub.assert_false(req.rewindable || http::rewind_body(req), "rewind_body >4KiB marks unrewindable");
 
         var hdr_big: u8[..4200] = [];
         for _ in 4200 { hdr_big.push('X'); }

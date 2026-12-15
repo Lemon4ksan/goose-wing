@@ -664,10 +664,11 @@ fn build_server_hello_payload<B>(
 
 // RFC 8446 Section 4.1.4: Hello Retry Request - Builds HRR payload with HRR_RANDOM and selected key_share group.
 fn build_hrr_payload<B>(
-    session_id:     const u8[:],
-    cipher_suite:   u16,
-    selected_group: u16,
-    out:            B&,
+    session_id:          const u8[:],
+    cipher_suite:        u16,
+    selected_group:      u16,
+    out:                 B&,
+    include_ech_confirm: bool = false,
 ) {
     out.clear();
     out.append_u16_be(rfc::TLS_LEGACY_VERSION_1_2);
@@ -684,6 +685,12 @@ fn build_hrr_payload<B>(
     ext_buf.append_u16_be(rfc::TLS_EXT_KEY_SHARE);
     ext_buf.append_u16_be(2);
     ext_buf.append_u16_be(selected_group);
+    if include_ech_confirm {
+        let zero8: u8[8] = [0; 8];
+        ext_buf.append_u16_be(rfc::EXT_ENCRYPTED_CLIENT_HELLO);
+        ext_buf.append_u16_be(rfc::ECH_ACCEPT_CONFIRM_LEN as u16);
+        ext_buf.append(zero8[..]);
+    }
 
     out.append_u16_be(ext_buf.len as u16);
     out.append(ext_buf[..]);

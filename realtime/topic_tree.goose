@@ -299,9 +299,8 @@ fn subscriber_buffered_amount(tree: const TopicTree&, sock_fd: i64) -> u64 {
 fn flush_subscriber(tree: TopicTree&, sock_fd: i64) -> i64 {
     guard sock_fd > 0 else { return 0; }
     let tr, _, _, _, found = realtime_internal::find_subscriber_endpoint_info(tree, sock_fd);
-    let eff_tr = if found && net::is_connected(tr) { tr } else { realtime_internal::transport_from_fd(sock_fd) };
-    guard net::is_connected(eff_tr) else { return 0; }
-    let flushed_bytes, _ = realtime_internal::flush_subscriber_backpressure_slot(tree, sock_fd, eff_tr);
+    guard found && net::is_connected(tr) else { return 0; }
+    let flushed_bytes, _ = realtime_internal::flush_subscriber_backpressure_slot(tree, sock_fd, tr);
     return flushed_bytes;
 }
 

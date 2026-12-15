@@ -768,11 +768,12 @@ inline fn process_client_h2_stream_frame(
         return apply_client_stream_headers_block(stream.cont_hdr.flags, stream.cont_buf[..], dec_dt, stream);
     }
     guard hdr.frame_type != rfc::H2_FRAME_CONTINUATION else { return false; }
-    if hdr.stream_id == 0 || hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
+    if hdr.stream_id == 0 ||
+        (hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && hdr.stream_id == stream.stream_id) {
         return handle_client_h2_ctrl_frame(hdr, payload, conn, enc_dt, stream);
     }
     if hdr.stream_id != stream.stream_id {
-        return true;
+        return client_internal::mux_queue_other_stream_frame(stream.hpack_idx, hdr, payload);
     }
     if hdr.frame_type == rfc::H2_FRAME_RST_STREAM {
         guard payload.len >= 4 else { return false; }
@@ -820,6 +821,9 @@ inline fn drain_buffered_client_h2_frames(
     dec_dt: http2::DynamicTable&,
     stream: ClientStream&,
 ) -> bool, bool {
+    guard client_internal::mux_pop_frames_for_stream(stream.hpack_idx, stream.stream_id, stream.rx_buf) else {
+        return false, true;
+    }
     var hdr = http2::FrameHeader { .. };
     var pay: u8[..16384] = [];
     for _ in 128 {

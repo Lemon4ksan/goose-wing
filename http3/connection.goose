@@ -553,7 +553,7 @@ fn get_or_create_bidi_stream(conn: Connection&, stream_id: u64) -> i32, u64 {
     }
     var reuse_slot: i32 = -1;
     for &s, i in conn.streams {
-        if s.state == StreamState.Closed {
+        if s.state == StreamState.Closed && !s.reset_pending {
             reuse_slot = i as i32;
             break;
         }
@@ -574,6 +574,10 @@ fn get_or_create_bidi_stream(conn: Connection&, stream_id: u64) -> i32, u64 {
     };
     apply_pending_priority(conn, ent);
     if reuse_slot >= 0 && reuse_slot < conn.streams.len {
+        h3_internal::release_stream_large_bufs(conn.streams[reuse_slot]);
+        guard reuse_slot < conn.streams.len else {
+            return -1, h3_internal::fail_h3_conn(conn, rfc::H3_ERR_INTERNAL);
+        }
         conn.streams[reuse_slot] = ent;
         return reuse_slot, rfc::H3_ERR_NO_ERROR;
     }
@@ -689,8 +693,12 @@ fn handle_stream_data(
         return err;
     }
 
-    guard !conn.streams[s_idx].fin_received else {
+    let st .= conn.streams[s_idx];
+    guard !st.fin_received else {
         return h3_internal::fail_h3_conn(conn, rfc::H3_ERR_FRAME_UNEXPECTED);
+    }
+    if st.reset_pending || st.state == StreamState.Closed {
+        return rfc::H3_ERR_NO_ERROR;
     }
 
     let f_err = h3_internal::handle_bidi_stream_frames(conn, s_idx, data, fin);

@@ -36,7 +36,8 @@ namespace net = wing_net;
 namespace rfc = wing_rfc;
 namespace wire = wing_wire;
 
-const MAX_H2_MUX_QUEUE_BYTES: i64 = 16777216;
+const MAX_H2_MUX_QUEUE_BYTES:      i64 = 16777216;
+const MAX_H2_MUX_SLOT_QUEUE_BYTES: i64 = 1048576;
 
 struct H2MuxWinEntry {
     slot:  i16 = -1,
@@ -56,6 +57,42 @@ var g_h2_mux_wins:           H2MuxWinEntry[>..]   = [];
 var g_h2_mux_frames:         H2MuxFrameEntry[>..] = [];
 var g_h2_mux_frame_bytes:    u8[>..]              = [];
 
+fn mux_compact_frame_storage() {
+    var active_cnt: i64 = 0;
+    for &f in g_h2_mux_frames {
+        if f.slot >= 0 && f.len > 0 { active_cnt += 1; }
+    }
+    if active_cnt == 0 {
+        g_h2_mux_frames.clear();
+        g_h2_mux_frame_bytes.clear();
+        return;
+    }
+    var next_frames: H2MuxFrameEntry[>..] = [];
+    var next_bytes:  u8[>..]              = [];
+    for &f in g_h2_mux_frames {
+        guard f.slot >= 0 && f.len > 0 else { continue; }
+        let start = f.off;
+        let end = core::add_sat_i64(start, f.len);
+        guard start >= 0 && end >= start && end <= g_h2_mux_frame_bytes.len else { continue; }
+        let new_off = next_bytes.len;
+        next_bytes.append(g_h2_mux_frame_bytes[start..end]);
+        next_frames.push(H2MuxFrameEntry { slot: f.slot, sid: f.sid, off: new_off, len: f.len });
+    }
+    g_h2_mux_frames = copy(next_frames);
+    g_h2_mux_frame_bytes = copy(next_bytes);
+}
+
+fn mux_slot_queued_bytes(hpack_idx: i32) -> i64 {
+    let slot16 = hpack_idx as i16;
+    var total: i64 = 0;
+    for &f in g_h2_mux_frames {
+        if f.slot == slot16 && f.len > 0 {
+            total = core::add_sat_i64(total, f.len);
+        }
+    }
+    return total;
+}
+
 fn mux_reset_slot(hpack_idx: i32) {
     guard hpack_idx >= 0 && hpack_idx < 64 else { return; }
     g_h2_mux_peer_max_frame[hpack_idx] = rfc::H2_DEFAULT_MAX_FRAME_SIZE;
@@ -68,8 +105,10 @@ fn mux_reset_slot(hpack_idx: i32) {
         }
     }
     var any_frame_left = false;
+    var freed_bytes: i64 = 0;
     for &f in g_h2_mux_frames {
         if f.slot == slot16 {
+            freed_bytes = core::add_sat_i64(freed_bytes, f.len);
             f.slot = -1;
             f.sid = 0;
             f.len = 0;
@@ -81,6 +120,8 @@ fn mux_reset_slot(hpack_idx: i32) {
         g_h2_mux_wins.clear();
         g_h2_mux_frames.clear();
         g_h2_mux_frame_bytes.clear();
+    } else if freed_bytes > 0 {
+        mux_compact_frame_storage();
     }
 }
 
@@ -115,7 +156,14 @@ fn mux_queue_other_stream_frame(
     payload:   const u8[:],
 ) -> bool {
     guard hpack_idx >= 0 && hpack_idx < 64 && hdr.stream_id > 0 else { return false; }
-    let total_need = core::add_sat_i64(g_h2_mux_frame_bytes.len, 9 + payload.len);
+    let frame_len = core::add_sat_i64(9, payload.len);
+    guard core::add_sat_i64(mux_slot_queued_bytes(hpack_idx), frame_len) <= MAX_H2_MUX_SLOT_QUEUE_BYTES else {
+        return false;
+    }
+    if core::add_sat_i64(g_h2_mux_frame_bytes.len, frame_len) > MAX_H2_MUX_QUEUE_BYTES {
+        mux_compact_frame_storage();
+    }
+    let total_need = core::add_sat_i64(g_h2_mux_frame_bytes.len, frame_len);
     guard total_need <= MAX_H2_MUX_QUEUE_BYTES else { return false; }
     let off = g_h2_mux_frame_bytes.len;
     let wf = wire::WireFrameHeader {
@@ -161,6 +209,8 @@ fn mux_pop_frames_for_stream<B>(hpack_idx: i32, stream_id: u32, dst: B&) -> bool
     if !any_left {
         g_h2_mux_frames.clear();
         g_h2_mux_frame_bytes.clear();
+    } else if g_h2_mux_frame_bytes.len > MAX_H2_MUX_SLOT_QUEUE_BYTES {
+        mux_compact_frame_storage();
     }
     return true;
 }

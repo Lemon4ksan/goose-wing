@@ -357,8 +357,7 @@ fn multipart(req: Request&, w: MultipartWriter&) -> bool {
     set_header(req, "Content-Type", ct[..]);
     req.body.clear();
     req.body.append(w.body[..]);
-    let _ = req.rewind_buf.try_set(req.body[..]);
-    req.rewindable = true;
+    req.rewindable = req.rewind_buf.try_set(req.body[..]);
     req.body_consumed = false;
     return true;
 }

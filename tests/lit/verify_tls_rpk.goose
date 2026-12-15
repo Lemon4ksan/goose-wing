@@ -384,8 +384,8 @@ fn test_mutual_rpk_handshake_fragmented() {
     assert(tls::quic_tls_server_negotiated_alpn(srv)[..] == "iroh/p2p");
     let got_srv_spki = tls::quic_tls_client_peer_spki(cli);
     let got_cli_spki = tls::quic_tls_server_peer_spki(srv);
-    assert(got_srv_spki.len == 44 && core::ct_eq_bytes(got_srv_spki, srv_spki[..]));
-    assert(got_cli_spki.len == 44 && core::ct_eq_bytes(got_cli_spki, cli_spki[..]));
+    assert(got_srv_spki.len == 44 && core::ct_eq_bytes(got_srv_spki[..], srv_spki[..]));
+    assert(got_cli_spki.len == 44 && core::ct_eq_bytes(got_cli_spki[..], cli_spki[..]));
 
     var c_hs = tls::QuicTlsSecrets { .. };
     var c_app = tls::QuicTlsSecrets { .. };

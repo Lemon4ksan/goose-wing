@@ -1399,6 +1399,8 @@ fn dial_live_tcp_or_proxy(
         return res, http::Error { .. };
     }
     if !session.ssrf_guard.enabled &&
+        !session.enable_dot &&
+        !session.enable_doh &&
         session.local_bind_addr.len == 0 &&
         session.ip_family == net::IpFamily.Auto &&
         session.resolve_overrides.len == 0 {

@@ -507,6 +507,7 @@ fn open_h3_extended_connect_stream(
     let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
     let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
     guard ok_qs && ok_hs && q_sid == h_sid else {
+        h3_ep_close_slot(h3_idx);
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to open HTTP/3 Extended CONNECT stream");
     }
     var path_buf: u8[..2048] = [];
@@ -524,6 +525,7 @@ fn open_h3_extended_connect_stream(
     }
     let dl = wing::calc_body_deadline_ns(calc_effective_timeout_ms(session.timeout_ms, 0));
     guard h3_ep_stream_write_all(slot, q_sid, hdr_wire[..], false, dl) else {
+        h3_ep_close_slot(h3_idx);
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to send HTTP/3 Extended CONNECT");
     }
     loop {
@@ -542,6 +544,7 @@ fn open_h3_extended_connect_stream(
             return http::Error { .. };
         }
         guard core::sim_now_ns() < dl && h3_ep_step_io(slot, dl, q_sid, true) else {
+            h3_ep_close_slot(h3_idx);
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 Extended CONNECT response timeout");
         }
     }

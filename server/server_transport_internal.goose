@@ -679,7 +679,7 @@ fn serve_idle_aux_connection<Stage>(
     recv_timeout_ms: u32,
 ) -> bool {
     guard listener_fd > 0 else { return false; }
-    let aux_conn = net::tcp_accept(listener_fd, 0);
+    let aux_conn = net::tcp_accept_nonblocking(listener_fd);
     guard aux_conn > 0 else { return false; }
     defer net::tcp_close(aux_conn);
     configure_accepted_tcp_conn(aux_conn, server);
@@ -998,7 +998,7 @@ inline fn step_tls_ws_readable_pipe<Stage>(
     stage:     Stage&,
     ws:        realtime::WebSocketSession&,
     pipe:      core::PipeBuffer&,
-    frame_buf: u8[..65536]&,
+    frame_buf: u8[..65600]&,
     reply_buf: u8[..16384]&,
     app_buf:   u8[..65536]&,
     cork:      core::CorkBuffer&,
@@ -1040,7 +1040,7 @@ fn serve_tls_pipe_ws_session(
 ) {
     var ws = realtime::WebSocketSession { is_client: false, permessage_deflate: pmd, .. };
     var stage = wire::NoOpStage {};
-    var frame_buf: u8[..65536] = [];
+    var frame_buf: u8[..65600] = [];
     var reply_buf: u8[..16384] = [];
     var app_buf:   u8[..65536] = [];
     loop {

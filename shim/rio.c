@@ -263,9 +263,9 @@ static uint64_t alloc_rio_inflight(uint64_t rq_id, uint64_t buf_id, uint64_t use
     for (uint32_t step = 0; step < WING_RIO_MAX_INFLIGHT; step++) {
         uint32_t idx = (g_rio_inflight_cursor + step) % WING_RIO_MAX_INFLIGHT;
         if (!g_rio_inflight[idx].in_use) {
-            g_rio_inflight_gen = (g_rio_inflight_gen + 1U) & 0xFFFFFU;
+            g_rio_inflight_gen = (g_rio_inflight_gen + 1U) & 0x7FFFFU;
             if (g_rio_inflight_gen == 0U) g_rio_inflight_gen = 1U;
-            wctx = ((uint64_t)g_rio_inflight_gen << 12) | (uint64_t)(idx + 1U);
+            wctx = ((uint64_t)g_rio_inflight_gen << 13) | (uint64_t)(idx + 1U);
             g_rio_inflight[idx].wrapper_ctx = wctx;
             g_rio_inflight[idx].user_req_ctx = user_req_ctx;
             g_rio_inflight[idx].buf_id = buf_id;
@@ -283,7 +283,7 @@ static uint64_t alloc_rio_inflight(uint64_t rq_id, uint64_t buf_id, uint64_t use
 }
 
 static int retire_rio_inflight(uint64_t wrapper_ctx, ULONGLONG *out_user_ctx, uint64_t *out_buf_id) {
-    uint32_t idx1 = (uint32_t)(wrapper_ctx & 0xFFFU);
+    uint32_t idx1 = (uint32_t)(wrapper_ctx & 0x1FFFU);
     if (idx1 == 0 || idx1 > WING_RIO_MAX_INFLIGHT) {
         return 0;
     }

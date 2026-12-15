@@ -561,9 +561,7 @@ fn disconnect_desynced_subscriber(
     tree:    realtime::TopicTree&,
     sock_fd: i64,
 ) {
-    if sock_fd > 0 {
-        net::tcp_close(sock_fd);
-    }
+    let tr, _, _, _, found = find_subscriber_endpoint_info(tree, sock_fd);
     let bp_idx = find_backpressure_slot(tree, sock_fd, false);
     if bp_idx >= 0 && bp_idx < tree.backpressure_slots.len {
         tree.backpressure_slots[bp_idx].in_use = false;
@@ -588,6 +586,10 @@ fn disconnect_desynced_subscriber(
             cur = tree.nodes[cur_i].next_sub;
         }
         reclaim_empty_bucket(tree, b);
+    }
+    if found && net::is_connected(tr) {
+        var tr_c = tr;
+        tr_c.close();
     }
 }
 

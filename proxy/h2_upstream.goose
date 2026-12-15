@@ -2253,6 +2253,15 @@ fn h2_pool_bind_or_acquire(
 ) -> H2UpstreamSession, bool {
     net_internal::native_net_pool_lock();
     defer net_internal::native_net_pool_unlock();
+    let existing = find_h2_pool_entry(h2p, conn_id);
+    if existing >= 0 && existing < h2p.entries.len {
+        let ent .= h2p.entries[existing];
+        if ent.created_at_ns == created_at_ns &&
+            ent.active_streams > 0 &&
+            (h2_upstream_is_draining(ent.sess) || !h2_upstream_can_open_stream(ent.sess)) {
+            return H2UpstreamSession { .. }, false;
+        }
+    }
     var reused = H2UpstreamSession { .. };
     if try_reuse_h2_pool_entry(h2p, conn_id, created_at_ns, reused) {
         return reused, true;
