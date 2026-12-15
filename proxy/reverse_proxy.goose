@@ -1335,7 +1335,8 @@ fn execute_pooled_attempt_on_conn(
         );
     }
     proxy_internal::finalize_proxy_upstream_conn(rp, pool, conn_id, c_idx, warm_fd, can_reuse, now_i64);
-    if allow_stale_retry && !valid && out_upstream.resp.status_code == 0 {
+    let can_retry_stale = allow_stale_retry && (is_idempotent_http_method(method) || rp.config.retry_non_idempotent);
+    if can_retry_stale && !valid && out_upstream.resp.status_code == 0 {
         return false, true;
     }
     let rec_st = if valid { out_upstream.resp.status_code } else { 0 };
@@ -1410,7 +1411,8 @@ inline fn try_single_upstream_target(
             client_ip, proto, body, wire_req, out_upstream, timeout_ms, now_i64,
         );
         guard prep_ok else { return false, false; }
-        if valid || out_upstream.resp.status_code > 0 || !acq.reused {
+        let allow_reused_retry = is_idempotent_http_method(method) || rp.config.retry_non_idempotent;
+        if valid || out_upstream.resp.status_code > 0 || !acq.reused || !allow_reused_retry {
             return valid, true;
         }
     }

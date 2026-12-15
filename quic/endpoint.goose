@@ -2674,13 +2674,19 @@ fn encode_ep_pending_nat_tx(
     }
 }
 
+inline fn is_ep_path_resp_unvalidated(cslot: const QuicEpConnSlot&) -> bool {
+    return cslot.path_resp_ip.len > 0 &&
+        !(cslot.conn.validated_address && ep_peer_addr_matches(cslot, cslot.path_resp_ip[..], cslot.path_resp_port));
+}
+
 fn encode_ep_path_frames(
     cslot:     QuicEpConnSlot&,
     plain:     u8[..1500]&,
     max_plain: u64,
     ack_el:    bool&,
 ) {
-    if cslot.has_path_resp && core::add_sat_u64(plain.len as u64, 10) <= max_plain {
+    if cslot.has_path_resp && !is_ep_path_resp_unvalidated(cslot) &&
+        core::add_sat_u64(plain.len as u64, 10) <= max_plain {
         if encode_path_response_frame(cslot.pending_path_resp, plain) {
             cslot.has_path_resp = false;
             ack_el = true;
@@ -2908,7 +2914,8 @@ fn encode_ep_app_control_frames(
                 cslot.handshake_done_queued = false;
             }
     }
-    if cslot.has_path_resp && core::add_sat_u64(plain.len as u64, 10) <= max_plain {
+    if cslot.has_path_resp && !is_ep_path_resp_unvalidated(cslot) &&
+        core::add_sat_u64(plain.len as u64, 10) <= max_plain {
         if encode_path_response_frame(cslot.pending_path_resp, plain) {
             cslot.has_path_resp = false;
             ack_el = true;
@@ -3478,9 +3485,7 @@ fn try_emit_ep_app_packet(
     guard cslot.conn.tx_app_space.keys_installed && cslot.conn.state == QuicConnState.Established else {
         return false;
     }
-    let path_resp_unvalidated = cslot.has_path_resp
-        && cslot.path_resp_ip.len > 0
-        && !(cslot.conn.validated_address && ep_peer_addr_matches(cslot, cslot.path_resp_ip[..], cslot.path_resp_port));
+    let path_resp_unvalidated = cslot.has_path_resp && is_ep_path_resp_unvalidated(cslot);
     if path_resp_unvalidated {
         if try_emit_ep_unvalidated_path_resp_packet(cslot, budget, now_us, out_pkt, out_ack_el) {
             return true;
@@ -3492,7 +3497,7 @@ fn try_emit_ep_app_packet(
     let ok_pace = check_ep_app_pacer(cslot, now_us);
     let has_exempt = (cslot.needs_ack_app && cslot.conn.app_space.recv_ranges.len > 0)
         || cslot.handshake_done_queued
-        || cslot.has_path_resp;
+        || (cslot.has_path_resp && !path_resp_unvalidated);
     guard ok_pace || has_exempt else { return false; }
     if ok_pace && cslot.has_path_challenge && cslot.probe_uses_probing_addr {
         if try_emit_ep_probe_packet(cslot, budget, now_us, out_pkt, out_ack_el) {

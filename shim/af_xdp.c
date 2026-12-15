@@ -278,21 +278,21 @@ static void release_new_xsk_ctx_locked(wing_xsk_ctx *ctx, int is_new) {
 
 static wing_xsk_ctx *acquire_xsk_ctx(int64_t xsk_fd, int require_mapped) {
     if (xsk_fd < 0 || xsk_fd >= WING_XSK_LOOPBACK_FD_BASE) return NULL;
+    pthread_mutex_lock(&g_xsk_lock);
+    wing_xsk_ctx *found = NULL;
     for (int i = 0; i < WING_XSK_MAX_SOCKETS; i++) {
         wing_xsk_ctx *ctx = &g_xsk_sockets[i];
-        if (__atomic_load_n(&ctx->state, __ATOMIC_ACQUIRE) != 1 ||
-            __atomic_load_n(&ctx->xsk_fd, __ATOMIC_RELAXED) != xsk_fd) {
-            continue;
+        if (ctx->in_use && ctx->state == 1 && ctx->xsk_fd == xsk_fd && (!require_mapped || ctx->mapped != 0)) {
+            uint32_t prev = __atomic_load_n(&ctx->refcount, __ATOMIC_RELAXED);
+            if (prev < UINT32_MAX - 1U) {
+                __atomic_fetch_add(&ctx->refcount, 1U, __ATOMIC_ACQ_REL);
+                found = ctx;
+            }
+            break;
         }
-        uint32_t prev = __atomic_fetch_add(&ctx->refcount, 1U, __ATOMIC_ACQ_REL);
-        if (prev < UINT32_MAX - 1U && __atomic_load_n(&ctx->state, __ATOMIC_ACQUIRE) == 1 &&
-            __atomic_load_n(&ctx->xsk_fd, __ATOMIC_RELAXED) == xsk_fd &&
-            (!require_mapped || __atomic_load_n(&ctx->mapped, __ATOMIC_ACQUIRE) != 0)) {
-            return ctx;
-        }
-        __atomic_sub_fetch(&ctx->refcount, 1U, __ATOMIC_RELEASE);
     }
-    return NULL;
+    pthread_mutex_unlock(&g_xsk_lock);
+    return found;
 }
 
 static void release_xsk_ctx(wing_xsk_ctx *ctx) {

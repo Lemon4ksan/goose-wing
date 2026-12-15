@@ -201,6 +201,8 @@ _Static_assert(sizeof(struct wing_uring_getevents_arg) == 24, "io_uring_getevent
 typedef struct {
     int32_t active;
     uint32_t refcount;
+    int32_t sq_lock_init;
+    pthread_mutex_t sq_lock;
     int32_t single_mmap;
     int64_t ring_fd;
     uint64_t ring_id;
@@ -375,6 +377,10 @@ int64_t wing_uring_create(uint32_t entries, uint32_t flags) {
     pthread_mutex_lock(&g_uring_lifecycle_lock);
     for (int i = 0; i < WING_URING_MAX_RINGS; i++) {
         if (__atomic_load_n(&g_uring_rings[i].active, __ATOMIC_ACQUIRE) == 0) {
+            if (!g_uring_rings[i].sq_lock_init) {
+                pthread_mutex_init(&g_uring_rings[i].sq_lock, NULL);
+                g_uring_rings[i].sq_lock_init = 1;
+            }
             __atomic_store_n(&g_uring_rings[i].active, 1, __ATOMIC_RELEASE);
             slot = i;
             break;
@@ -577,7 +583,9 @@ int32_t wing_uring_stage_sqes(int64_t ring_fd, wing_sqes_ro sqes) {
     if (!ctx) {
         return -EBADF;
     }
+    pthread_mutex_lock(&ctx->sq_lock);
     int32_t staged = stage_sqes_ctx(ctx, sqes, NULL);
+    pthread_mutex_unlock(&ctx->sq_lock);
     release_uring_ctx(ctx);
     return staged;
 }
@@ -591,6 +599,7 @@ int32_t wing_uring_submit_sqes(int64_t ring_fd, wing_sqes_ro sqes) {
         release_uring_ctx(ctx);
         return 0;
     }
+    pthread_mutex_lock(&ctx->sq_lock);
     uint32_t saved_tail = *ctx->sq_tail;
     uint32_t saved_head = load_sq_head(ctx);
     uint32_t pre_pending = saved_tail - saved_head;
@@ -601,6 +610,7 @@ int32_t wing_uring_submit_sqes(int64_t ring_fd, wing_sqes_ro sqes) {
     int32_t mid_flushed = 0;
     int32_t staged = stage_sqes_ctx(ctx, sqes, &mid_flushed);
     if (staged <= 0) {
+        pthread_mutex_unlock(&ctx->sq_lock);
         release_uring_ctx(ctx);
         return staged;
     }
@@ -608,17 +618,20 @@ int32_t wing_uring_submit_sqes(int64_t ring_fd, wing_sqes_ro sqes) {
     int32_t rc = flush_sq_ring(ctx);
     if (rc < 0) {
         if (mid_new > 0) {
+            pthread_mutex_unlock(&ctx->sq_lock);
             release_uring_ctx(ctx);
             return mid_new < (int64_t)staged ? (int32_t)mid_new : staged;
         }
         if (can_rollback && mid_flushed == 0) {
             __atomic_store_n(ctx->sq_tail, saved_tail, __ATOMIC_RELEASE);
         }
+        pthread_mutex_unlock(&ctx->sq_lock);
         release_uring_ctx(ctx);
         return rc;
     }
     int64_t total_flushed = (int64_t)mid_flushed + (int64_t)rc;
     int64_t new_submitted = total_flushed > (int64_t)pre_pending ? total_flushed - (int64_t)pre_pending : 0;
+    pthread_mutex_unlock(&ctx->sq_lock);
     release_uring_ctx(ctx);
     return new_submitted < (int64_t)staged ? (int32_t)new_submitted : staged;
 }
@@ -663,6 +676,7 @@ int32_t wing_uring_wait_cqes(int64_t ring_fd, wing_cqes_rw cqes, uint32_t min_co
     }
 
     int32_t got = drain_cqes_nonblocking(ctx, cqes.data, cqes.len);
+    pthread_mutex_lock(&ctx->sq_lock);
     uint32_t pending = *ctx->sq_tail - load_sq_head(ctx);
     if ((uint32_t)got >= min_complete || min_complete == 0 || timeout_ns == 0) {
         if (pending > 0) {
@@ -671,6 +685,7 @@ int32_t wing_uring_wait_cqes(int64_t ring_fd, wing_cqes_rw cqes, uint32_t min_co
                 got += drain_cqes_nonblocking(ctx, cqes.data, cqes.len);
             }
         }
+        pthread_mutex_unlock(&ctx->sq_lock);
         if (got > 0) {
             ctx->was_busy = 1;
         }
@@ -682,11 +697,14 @@ int32_t wing_uring_wait_cqes(int64_t ring_fd, wing_cqes_rw cqes, uint32_t min_co
         if (pending > 0) {
             (void)flush_sq_ring(ctx);
             pending = *ctx->sq_tail - load_sq_head(ctx);
+            pthread_mutex_unlock(&ctx->sq_lock);
             got = drain_cqes_nonblocking(ctx, cqes.data, cqes.len);
             if ((uint32_t)got >= min_complete) {
                 release_uring_ctx(ctx);
                 return got;
             }
+        } else {
+            pthread_mutex_unlock(&ctx->sq_lock);
         }
         if (got == 0 && pending == 0) {
             for (int spin = 0; spin < 1024; spin++) {
@@ -700,6 +718,8 @@ int32_t wing_uring_wait_cqes(int64_t ring_fd, wing_cqes_rw cqes, uint32_t min_co
                 wing_cpu_pause();
             }
         }
+    } else {
+        pthread_mutex_unlock(&ctx->sq_lock);
     }
 
     uint32_t need = min_complete - (uint32_t)got;
@@ -707,36 +727,15 @@ int32_t wing_uring_wait_cqes(int64_t ring_fd, wing_cqes_rw cqes, uint32_t min_co
         need = (uint32_t)(cqes.len - got);
     }
 
-    uint32_t to_submit = pending;
-    if ((ctx->setup_flags & IORING_SETUP_SQPOLL) != 0) {
-        if (pending > 0) {
-            (void)flush_sq_ring(ctx);
-        }
-        to_submit = 0;
+    pthread_mutex_lock(&ctx->sq_lock);
+    uint32_t cur_pending = *ctx->sq_tail - load_sq_head(ctx);
+    if (cur_pending > 0) {
+        (void)flush_sq_ring(ctx);
     }
-
-    int32_t rc;
-    if (timeout_ns < 0) {
-        rc = wing_uring_enter_ext(ring_fd, to_submit, need, IORING_ENTER_GETEVENTS, NULL, (size_t)(_NSIG / 8));
-    } else if (ctx->features & IORING_FEAT_EXT_ARG) {
-        wing_kernel_timespec ts;
-        ts.tv_sec = timeout_ns / 1000000000LL;
-        ts.tv_nsec = timeout_ns % 1000000000LL;
-        struct wing_uring_getevents_arg arg;
-        __builtin_memset(&arg, 0, sizeof(arg));
-        arg.sigmask_sz = _NSIG / 8;
-        arg.ts = (uint64_t)(uintptr_t)&ts;
-        rc = wing_uring_enter_ext(ring_fd, to_submit, need, IORING_ENTER_GETEVENTS | IORING_ENTER_EXT_ARG, &arg,
-                                  sizeof(arg));
-    } else {
+    if (timeout_ns >= 0 && !(ctx->features & IORING_FEAT_EXT_ARG)) {
         uint32_t tail = *ctx->sq_tail;
         uint32_t head = load_sq_head(ctx);
-        if ((tail - head) >= *ctx->sq_ring_entries) {
-            (void)flush_sq_ring(ctx);
-            head = load_sq_head(ctx);
-        }
-        uint32_t submit_cnt = tail - head;
-        if (submit_cnt < *ctx->sq_ring_entries) {
+        if ((tail - head) < *ctx->sq_ring_entries) {
             ctx->legacy_timeout_ts.tv_sec = timeout_ns / 1000000000LL;
             ctx->legacy_timeout_ts.tv_nsec = timeout_ns % 1000000000LL;
             uint32_t idx = tail & (*ctx->sq_ring_mask);
@@ -750,9 +749,23 @@ int32_t wing_uring_wait_cqes(int64_t ring_fd, wing_cqes_rw cqes, uint32_t min_co
             sqe->user_data = WING_URING_INTERNAL_SENTINEL;
             ctx->sq_array[idx] = idx;
             __atomic_store_n(ctx->sq_tail, tail + 1, __ATOMIC_RELEASE);
-            submit_cnt = (tail + 1) - head;
+            (void)flush_sq_ring(ctx);
         }
-        rc = wing_uring_enter_ext(ring_fd, submit_cnt, need, IORING_ENTER_GETEVENTS, NULL, (size_t)(_NSIG / 8));
+    }
+    pthread_mutex_unlock(&ctx->sq_lock);
+
+    int32_t rc;
+    if (timeout_ns >= 0 && (ctx->features & IORING_FEAT_EXT_ARG)) {
+        wing_kernel_timespec ts;
+        ts.tv_sec = timeout_ns / 1000000000LL;
+        ts.tv_nsec = timeout_ns % 1000000000LL;
+        struct wing_uring_getevents_arg arg;
+        __builtin_memset(&arg, 0, sizeof(arg));
+        arg.sigmask_sz = _NSIG / 8;
+        arg.ts = (uint64_t)(uintptr_t)&ts;
+        rc = wing_uring_enter_ext(ring_fd, 0, need, IORING_ENTER_GETEVENTS | IORING_ENTER_EXT_ARG, &arg, sizeof(arg));
+    } else {
+        rc = wing_uring_enter_ext(ring_fd, 0, need, IORING_ENTER_GETEVENTS, NULL, (size_t)(_NSIG / 8));
     }
 
     if (rc < 0 && rc != -ETIME && rc != -EINTR && rc != -EAGAIN) {
@@ -1055,6 +1068,7 @@ void wing_uring_close(int64_t ring_fd) {
         (void)__atomic_add_fetch(&g_uring_close_gen, 1, __ATOMIC_ACQ_REL);
         for (uint32_t wait_try = 0; __atomic_load_n(&closing_ctx->refcount, __ATOMIC_ACQUIRE) != 0; wait_try++) {
             if (wait_try == 64U && closing_ctx->sqes_ptr != NULL && closing_ctx->sqes_ptr != MAP_FAILED) {
+                pthread_mutex_lock(&closing_ctx->sq_lock);
                 uint32_t tail = *closing_ctx->sq_tail;
                 uint32_t head = load_sq_head(closing_ctx);
                 uint32_t ring_entries = *closing_ctx->sq_ring_entries;
@@ -1082,6 +1096,7 @@ void wing_uring_close(int64_t ring_fd) {
                     __atomic_store_n(closing_ctx->sq_tail, tail, __ATOMIC_RELEASE);
                     (void)flush_sq_ring(closing_ctx);
                 }
+                pthread_mutex_unlock(&closing_ctx->sq_lock);
             }
             sched_yield();
         }

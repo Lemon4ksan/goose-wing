@@ -15,6 +15,7 @@ namespace client = wing_client;
 namespace client_internal = wing_client_internal;
 namespace core = wing_core;
 namespace cookie = wing_cookie;
+namespace dns = wing_dns;
 namespace grpc = wing_grpc;
 namespace grpc_internal = wing_grpc_internal;
 namespace http = wing_http;
@@ -28,6 +29,7 @@ namespace quic_internal = wing_quic_internal;
 namespace realtime = wing_realtime;
 namespace realtime_internal = wing_realtime_internal;
 namespace rfc = wing_rfc;
+namespace security = wing_security;
 namespace server = wing_server;
 namespace server_internal = wing_server_internal;
 namespace tls = wing_tls;
@@ -723,6 +725,118 @@ fn test_round4_server_alerts(t: lit::T&) {
     };
 }
 
+struct PostDropCfg {
+    lfd: i64 = -1,
+}
+
+thread_fn post_stale_drop_worker(cfg: PostDropCfg) {
+    let fd1 = net::tcp_accept(cfg.lfd, 3000);
+    if fd1 <= 0 { return; }
+    defer net::tcp_close(fd1);
+    var rx: u8[..4096] = [];
+    let n1 = net::tcp_recv(fd1, rx, 2000);
+    if n1 <= 0 { return; }
+    let ok_resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let _ = net::tcp_send(fd1, ok_resp);
+    rx.clear();
+    let _ = net::tcp_recv(fd1, rx, 2000);
+}
+
+fn test_round5_security_alerts(t: lit::T&) {
+    t.run("#652/#653 QUIC endpoint/server_endpoint withhold unvalidated PATH_RESPONSE in coalesced frames") { sub =>
+        var ep_slot = quic::QuicEpConnSlot { has_path_resp: true, path_resp_port: 4444, .. };
+        sub.assert_true(ep_slot.path_resp_ip.try_set("198.51.100.2"), "set ep path_resp_ip");
+        var plain: u8[..1500] = [];
+        var ack_el = false;
+        var has_probe = false;
+        quic::encode_ep_app_control_frames(ep_slot, 1, 1000, plain, 1200, ack_el, has_probe, true);
+        sub.assert_true(ep_slot.has_path_resp, "#652 unvalidated ep PATH_RESPONSE stays deferred");
+        sub.assert_false(has_probe, "#652 unvalidated ep PATH_RESPONSE does not set has_probe");
+        sub.assert_eq(plain.len, 0, "#652 unvalidated ep PATH_RESPONSE omitted from coalesced control frame");
+
+        var srv_slot = quic::QuicSrvConnSlot { has_path_resp: true, path_resp_port: 4444, .. };
+        sub.assert_true(srv_slot.path_resp_ip.try_set("198.51.100.2"), "set srv path_resp_ip");
+        quic::encode_app_control_frames(srv_slot, 1, 1000, plain, 1200, ack_el, has_probe, true);
+        sub.assert_true(srv_slot.has_path_resp, "#653 unvalidated srv PATH_RESPONSE stays deferred");
+        sub.assert_false(has_probe, "#653 unvalidated srv PATH_RESPONSE does not set has_probe");
+        sub.assert_eq(plain.len, 0, "#653 unvalidated srv PATH_RESPONSE omitted from coalesced control frame");
+    };
+
+    t.run("#656/#657 DNS extended_rcode cache rejection & ProbabilisticGcra >5s window preservation") { sub =>
+        var cache = dns::Cache { .. };
+        var bad_resp = dns::Response {
+            is_response:      true,
+            rcode:            0,
+            extended_rcode:   16,
+            has_negative_ttl: true,
+            negative_ttl_sec: 60,
+            ..
+        };
+        sub.assert_true(bad_resp.qname.try_set("badvers.example"), "set qname");
+        sub.assert_false(dns::cache_response(cache, bad_resp, 1000), "#656 BADVERS (extended 16) not cached as NODATA");
+        bad_resp.rcode = 3;
+        bad_resp.extended_rcode = 19;
+        sub.assert_false(
+            dns::cache_response(cache, bad_resp, 1000),
+            "#656 BADMODE (extended 19) not cached as NXDOMAIN",
+        );
+
+        var pgcra = security::ProbabilisticGcra {
+            quota: security::GcraQuota {
+                emission_interval_ns: 500000000,
+                delay_tolerance_ns:   0,
+                burst:                0,
+            },
+            sample_rate: 20,
+            rng_state:   1,
+            ..
+        };
+        var saw_sampled = false;
+        let base_ns: u64 = 1000000000;
+        for _ in 100 {
+            let dec = security::check_rate_limit(pgcra, 1, base_ns);
+            if security::is_allowed(dec) && pgcra.cell.tat_ns > base_ns + 6000000000 {
+                saw_sampled = true;
+                break;
+            }
+        }
+        sub.assert_true(saw_sampled, "#657 sampled hit produced >5s future TAT");
+        let saved_tat = pgcra.cell.tat_ns;
+        let next_dec = security::check_rate_limit(pgcra, 1, base_ns + 100000000);
+        sub.assert_false(security::is_allowed(next_dec), "#657 subsequent call enforces >5s sampled window");
+        sub.assert_ge(pgcra.cell.tat_ns, saved_tat, "#657 >5s sampled TAT not wiped by clock-drift clamp");
+    };
+
+    t.run("#658 ReverseProxy does not retry POST on stale reused pooled connection") { sub =>
+        let lfd = net::tcp_listen("127.0.0.1", 0, 8);
+        sub.assert_gt(lfd, 0, "listen tcp socket");
+        defer net::tcp_close(lfd);
+        let port = net::tcp_getsockname_port(lfd);
+
+        var pool = net::new_stream_pool(8);
+        var rp = proxy::new_reverse_proxy(proxy::LbPolicy.RoundRobin);
+        defer proxy::close_reverse_proxy(rp, pool);
+        sub.assert_true(proxy::add_upstream_target_tls(rp.cluster, "127.0.0.1", port, 1, false, "", false), "target");
+
+        let th = thread_spawn(post_stale_drop_worker, PostDropCfg { lfd: lfd });
+        var hdrs = http::HeaderMap { .. };
+        var up_get = proxy::UpstreamResponse { .. };
+        sub.assert_true(
+            proxy::execute_proxy_exchange_with_key_full(rp, pool, "GET", "/warm", hdrs, "127.0.0.1", "http", "k", "", up_get, 2000),
+            "warm GET succeeds and pools connection",
+        );
+
+        var up_post = proxy::UpstreamResponse { .. };
+        let ok_post = proxy::execute_proxy_exchange_with_key_full(
+            rp, pool, "POST", "/submit", hdrs, "127.0.0.1", "http", "k", "x", up_post, 2000,
+        );
+        sub.assert_false(ok_post, "#658 POST fails when reused conn drops mid-exchange");
+        thread_wait(th);
+        let extra_fd = net::tcp_accept(lfd, 50);
+        sub.assert_lt(extra_fd, 0, "#658 non-idempotent POST did not dial fresh retry connection");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("PR #36 Security & CI Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Auth & TLS alerts (#513, #514, #516)", test_auth_and_tls_alerts);
@@ -733,6 +847,7 @@ fn main() {
     lit::run_case(runner, "6. Round-3 TLS & QUIC alerts (#628-#633)", test_round3_tls_quic_alerts);
     lit::run_case(runner, "7. Round-3 H3 & gRPC alerts (#638, #639, #644)", test_round3_wire_and_h3_alerts);
     lit::run_case(runner, "8. Round-4 Server alerts (#650, #651)", test_round4_server_alerts);
+    lit::run_case(runner, "9. Round-5 Security alerts (#652-#658)", test_round5_security_alerts);
     let ok = lit::finish(runner);
     assert(ok);
 }

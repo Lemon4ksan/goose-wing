@@ -275,7 +275,9 @@ fn check_rate_limit(pgcra: ProbabilisticGcra&, cost_n: u64, now_ns: u64) -> Rate
     let limit_window = core::add_sat_u64(tau, t);
     let max_cells = core::add_sat_u64(pgcra.quota.burst, 1);
     let delta = core::mul_sat_u64(cost_n, t);
-    let tat_curr = security_internal::clamp_clock_drift(pgcra.cell.tat_ns, now_ns, limit_window);
+    let tat_curr = security_internal::clamp_clock_drift(
+        pgcra.cell.tat_ns, now_ns, limit_window, pgcra.cell.penalty_until_ns,
+    );
 
     if cost_n > max_cells || delta > limit_window {
         let tat_base = core::ct_max_u64(now_ns, tat_curr);
@@ -297,6 +299,7 @@ fn check_rate_limit(pgcra: ProbabilisticGcra&, cost_n: u64, now_ns: u64) -> Rate
         let extra_delta = core::mul_sat_u64(core::mul_sat_u64(cost_n, core::sub_sat_u64(rate, 1)), t);
         let tat_new = core::add_sat_u64(pgcra.cell.tat_ns, extra_delta);
         pgcra.cell.tat_ns = tat_new;
+        pgcra.cell.penalty_until_ns = core::ct_max_u64(pgcra.cell.penalty_until_ns, tat_new);
         return RateLimitDecision.Allowed {
             remaining_burst: security_internal::calc_remaining_burst(tau, t, pgcra.quota.burst, tat_new, now_ns),
             new_tat_ns:      tat_new,

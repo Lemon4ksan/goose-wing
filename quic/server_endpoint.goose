@@ -1604,6 +1604,11 @@ fn emit_crypto_space_packet(
     return true;
 }
 
+inline fn is_srv_path_resp_unvalidated(cslot: const QuicSrvConnSlot&) -> bool {
+    return cslot.path_resp_ip.len > 0 &&
+        !(cslot.conn.validated_address && peer_addr_matches_conn(cslot, cslot.path_resp_ip[..], cslot.path_resp_port));
+}
+
 fn encode_app_path_frames(
     cslot:          QuicSrvConnSlot&,
     plain:          u8[..1500]&,
@@ -1611,11 +1616,7 @@ fn encode_app_path_frames(
     ack_el:         bool&,
     has_path_probe: bool&,
 ) {
-    let path_resp_unvalidated = cslot.path_resp_ip.len > 0
-        && !(
-            cslot.conn.validated_address
-            && peer_addr_matches_conn(cslot, cslot.path_resp_ip[..], cslot.path_resp_port)
-        );
+    let path_resp_unvalidated = is_srv_path_resp_unvalidated(cslot);
     if cslot.has_path_resp && !path_resp_unvalidated && core::add_sat_u64(plain.len as u64, 10) <= max_plain {
         if encode_path_response_frame(cslot.pending_path_resp, plain) {
             cslot.has_path_resp = false;
@@ -1708,7 +1709,8 @@ fn encode_app_control_frames(
                 cslot.handshake_done_queued = false;
             }
     }
-    if cslot.has_path_resp && core::add_sat_u64(plain.len as u64, 10) <= max_plain {
+    if cslot.has_path_resp && !is_srv_path_resp_unvalidated(cslot) &&
+        core::add_sat_u64(plain.len as u64, 10) <= max_plain {
         if encode_path_response_frame(cslot.pending_path_resp, plain) {
             cslot.has_path_resp = false;
             ack_el = true;
@@ -2021,12 +2023,7 @@ fn try_emit_app_packet(
     guard cslot.conn.tx_app_space.keys_installed && cslot.conn.state == QuicConnState.Established else {
         return false;
     }
-    let path_resp_unvalidated = cslot.has_path_resp
-        && cslot.path_resp_ip.len > 0
-        && !(
-            cslot.conn.validated_address
-            && peer_addr_matches_conn(cslot, cslot.path_resp_ip[..], cslot.path_resp_port)
-        );
+    let path_resp_unvalidated = cslot.has_path_resp && is_srv_path_resp_unvalidated(cslot);
     if path_resp_unvalidated {
         if try_emit_srv_unvalidated_path_resp_packet(cslot, budget, now_us, out_pkt, out_ack_el) {
             return true;
@@ -2040,7 +2037,7 @@ fn try_emit_app_packet(
     let _, ok_pace = pacer_probe.can_send(now_us, 0);
     let has_exempt = (cslot.needs_ack_app && cslot.conn.app_space.recv_ranges.len > 0)
         || cslot.handshake_done_queued
-        || cslot.has_path_resp;
+        || (cslot.has_path_resp && !path_resp_unvalidated);
     guard ok_pace || has_exempt else { return false; }
     if ok_pace && cslot.has_path_challenge && cslot.probe_uses_probing_addr {
         if try_emit_srv_probe_packet(cslot, budget, now_us, out_pkt, out_ack_el) {

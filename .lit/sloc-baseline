@@ -1,12 +1,12 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 457 223378 155934 1882390 16482 -1 228
+TOTAL 457 223386 155941 1882499 16482 -1 228
 DIR . 8 502 507 2668 48 0
 DIR auth 24 8187 6462 67630 772 4
 DIR cli 6 2934 2286 23696 124 6
 DIR client 30 17618 11372 137749 584 45
 DIR cookie 8 4044 2787 32193 406 1
 DIR core 73 26066 16500 313651 2320 1
-DIR dns 6 1648 1253 12742 246 2
+DIR dns 6 1651 1253 12750 246 2
 DIR fingerprint 8 2435 1558 18050 253 0
 DIR grpc 11 7619 5451 60405 463 26
 DIR h1 5 2069 1643 17080 268 14
@@ -14,11 +14,11 @@ DIR http 56 22340 17481 180164 2572 20
 DIR http2 9 5797 4110 44235 390 9
 DIR http3 10 7977 5476 60309 506 2
 DIR net 42 20049 14573 162654 1392 16
-DIR proxy 7 7795 5011 57652 299 24
-DIR quic 21 18292 11865 141136 1047 8
+DIR proxy 7 7797 5013 57687 299 24
+DIR quic 21 18292 11869 141176 1047 8
 DIR realtime 10 6062 4356 47542 591 9
 DIR rfc 11 2557 1528 25333 308 0
-DIR security 14 5527 4103 45135 464 1
+DIR security 14 5530 4104 45161 464 1
 DIR server 37 23966 15396 187915 1080 30
 DIR tls 50 25919 19543 214498 1961 7
 DIR wire 11 3975 2673 29953 388 3
@@ -91,7 +91,7 @@ FILE core/secret.goose 22 16 188 10 73 -1 0
 FILE core/time.goose 11 11 65 3 100 -1 0
 FILE core/ufcs.goose 132 156 2136 12 118 -1 0
 FILE core/url.goose 10 10 62 3 100 -1 0
-FILE dns/cache.goose 165 91 1106 12 55 -1 0
+FILE dns/cache.goose 168 91 1114 12 54 -1 0
 FILE dns/doh.goose 45 49 405 11 109 -1 0
 FILE dns/dot.goose 122 96 1031 25 79 -1 0
 FILE dns/internal.goose 1062 856 8203 136 81 -1 2
@@ -220,7 +220,7 @@ FILE proxy/headers_internal.goose 784 505 5961 41 64 -1 0
 FILE proxy/health_check.goose 471 327 3547 31 69 -1 1
 FILE proxy/internal.goose 1166 866 9595 20 74 -1 9
 FILE proxy/load_balancer.goose 497 329 3731 28 66 -1 1
-FILE proxy/reverse_proxy.goose 1818 932 13332 71 51 -1 10
+FILE proxy/reverse_proxy.goose 1820 934 13367 71 51 -1 10
 FILE proxy/stream_relay.goose 616 414 4273 57 67 -1 0
 FILE quic/AckFrame.goose 564 340 4004 71 60 -1 0
 FILE quic/bbr.goose 332 206 2432 26 62 -1 1
@@ -228,7 +228,7 @@ FILE quic/conn_crypto_internal.goose 1127 780 9412 51 69 -1 1
 FILE quic/conn_internal.goose 1179 803 9859 20 68 -1 0
 FILE quic/connection.goose 671 338 4771 39 50 -1 0
 FILE quic/dplpmtud.goose 116 90 815 29 78 -1 0
-FILE quic/endpoint.goose 4886 3018 38409 70 62 -1 1
+FILE quic/endpoint.goose 4890 3020 38446 70 62 -1 1
 FILE quic/endpoint_core_internal.goose 2173 1318 16804 27 61 -1 5
 FILE quic/flow_control.goose 212 125 1289 40 59 -1 0
 FILE quic/frames.goose 551 333 4007 89 60 -1 0
@@ -240,7 +240,7 @@ FILE quic/multipath.goose 679 430 4763 16 63 -1 0
 FILE quic/nat_discovery.goose 93 43 460 9 46 -1 0
 FILE quic/packet.goose 294 227 2446 39 77 -1 0
 FILE quic/packet_internal.goose 545 476 4666 79 87 -1 0
-FILE quic/server_endpoint.goose 2643 1647 20188 51 62 -1 0
+FILE quic/server_endpoint.goose 2639 1649 20191 51 62 -1 0
 FILE quic/stream.goose 374 217 2429 42 58 -1 0
 FILE quic/transport_params_internal.goose 427 375 3484 74 88 -1 0
 FILE realtime/internal.goose 574 415 4428 30 72 -1 2
@@ -276,7 +276,7 @@ FILE security/policy_internal.goose 623 547 5665 47 88 -1 0
 FILE security/privacypass.goose 602 443 5214 63 74 -1 0
 FILE security/privacypass_internal.goose 700 651 6669 76 93 -1 1
 FILE security/rate_limit_internal.goose 753 520 5661 12 69 -1 0
-FILE security/rate_limiter.goose 410 194 2825 23 47 -1 0
+FILE security/rate_limiter.goose 413 195 2851 23 47 -1 0
 FILE security/ssrf.goose 247 184 1882 21 74 -1 0
 FILE server/app.goose 418 234 3429 22 56 -1 0
 FILE server/async_reactor.goose 177 93 1304 12 53 -1 0
@@ -487,8 +487,8 @@ SCOPE Dynamic_Route_JSON_Serialize bench 48137 34411 153700 32 7398656900
 SCOPE Dynamic_Route_JSON_Serialize::http1.req_line stage 998 779 851 9 849298
 SCOPE Dynamic_Route_JSON_Serialize::http1.headers stage 5693 4049 24838 44 141402734
 SCOPE Dynamic_Route_JSON_Serialize::http1.host_val stage 750 545 969 13 726750
-SCOPE Full_Pipeline_Auth_Cache_Hit bench 51833 36980 181115 35 9387733795
-SCOPE Full_Pipeline_Auth_Cache_Miss bench 51833 36980 183168 35 9494146944
+SCOPE Full_Pipeline_Auth_Cache_Hit bench 51836 36981 181115 35 9388277140
+SCOPE Full_Pipeline_Auth_Cache_Miss bench 51836 36981 183168 35 9494696448
 SCOPE Full_Pipeline_Gzip_Compress bench 56997 39921 160473 28 9146479581
 SCOPE Full_Pipeline_Gzip_Compress::stage.compress stage 11279 7415 7961 7 89792119
 SCOPE HTTP1_Pipelined_16x bench 50281 35550 185169 37 9310482489
