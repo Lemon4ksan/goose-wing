@@ -331,7 +331,8 @@ fn test_task6_http_core_bhttp_sig_ohttp_dict(t: lit::T&) {
 
         var hdr_big: u8[..4200] = [];
         for _ in 4200 { hdr_big.push('X'); }
-        sub.assert_true(http::try_set_header(req, "Set-Cookie", hdr_big[..]), "4200B Set-Cookie set");
+        sub.assert_false(http::try_set_header(req, "Set-Cookie", hdr_big[..]), "try_set_header rejects >4096B value");
+        sub.assert_true(req.headers.append_header("Set-Cookie", hdr_big[..]), "4200B Set-Cookie seeded directly");
         var cookies: u8[..4096][>..] = [];
         sub.assert_false(req.headers.try_get_set_cookie(cookies), "Oversize >4096B Set-Cookie returns false");
 
@@ -435,23 +436,46 @@ fn test_task6_http_core_bhttp_sig_ohttp_dict(t: lit::T&) {
 
         var rc = http::OhttpReplayCache { ttl_sec: 10000, .. };
         var ok_cap = true;
-        var last_enc: u8[..256] = [];
-        var last_len: i32       = 0;
-        var open_out: u8[..256] = [];
-        var open_len: i32       = 0;
+        var last_enc:      u8[..256]     = [];
+        var last_len:      i32           = 0;
+        var open_out:      u8[..256]     = [];
+        var open_len:      i32           = 0;
+        var prev_encs:     u8[32][..256] = [];
+        var distinct_encs: i64           = 0;
         for idx in 256 {
             var eph: u8[32] = [0x11; 32];
-            eph[0] = (idx & 0xFF) as u8;
-            eph[1] = ((idx >> 8) & 0xFF) as u8;
+            eph[0] = ((idx << 3) & 0xF8) as u8;
+            eph[1] = ((idx >> 5) & 0xFF) as u8;
             var s_cli = http::OhttpSession { .. };
             var s_srv = http::OhttpSession { .. };
             last_enc.clear();
-            if !http::ohttp_seal_request(cfg, eph, "hi", last_enc, last_len, s_cli) ||
-               !http::ohttp_open_request_checked(rc, skR[..], last_enc[..last_len], 100 + idx, open_out, open_len, s_srv) {
+            if !http::ohttp_seal_request(cfg, eph, "hi", last_enc, last_len, s_cli) {
+                ok_cap = false;
+                break;
+            }
+            if last_len >= rfc::OHTTP_HDR_LEN + 32 {
+                let enc_pub = last_enc[rfc::OHTTP_HDR_LEN..rfc::OHTTP_HDR_LEN + 32];
+                var seen = false;
+                for &pe in prev_encs {
+                    if pe[..] == enc_pub {
+                        seen = true;
+                        break;
+                    }
+                }
+                if !seen {
+                    var copy_pub: u8[32] = [0; 32];
+                    copy_pub[..].copy_from(enc_pub);
+                    if prev_encs.try_push(copy_pub) {
+                        distinct_encs += 1;
+                    }
+                }
+            }
+            if !http::ohttp_open_request_checked(rc, skR[..], last_enc[..last_len], 100 + idx, open_out, open_len, s_srv) {
                 ok_cap = false;
                 break;
             }
         }
+        sub.assert_eq(distinct_encs, 256, "Fixture generated 256 distinct encapsulated keys");
         sub.assert_true(ok_cap, "Replay cache accepts 256 active entries past legacy 64 cap");
         var eph_extra: u8[32]    = [0x55; 32];
         var enc_extra: u8[..256] = [];

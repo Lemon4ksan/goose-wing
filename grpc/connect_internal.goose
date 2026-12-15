@@ -343,8 +343,10 @@ fn append_connect_error_details_json<B>(
         }
         b64_val.clear();
         core::base64_encode(d.value[..], b64_val);
+        let _, msg_name, has_slash = d.type_url[..].rsplit_once_byte('/');
+        let type_name = if has_slash && msg_name.len > 0 { msg_name } else { d.type_url[..] };
         guard json_buf.try_append("{\"type\":")
-            && append_connect_json_quoted(d.type_url[..], json_buf)
+            && append_connect_json_quoted(type_name, json_buf)
             && json_buf.try_append(",\"value\":")
             && append_connect_json_quoted(b64_val[..], json_buf)
             && json_buf.try_push('}') else {

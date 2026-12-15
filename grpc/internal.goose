@@ -141,7 +141,11 @@ fn parse_web_trailer_line<B, D>(
     if name.eq_ascii_fold(rfc::HEADER_GRPC_STATUS_DETAILS_BIN) {
         return out_details_b64.try_set(val);
     }
-    return out_trailers.append_header(name, val);
+    guard http::is_valid_header_name(name) && http::is_valid_header_value(val) else {
+        return false;
+    }
+    let _ = out_trailers.append_header(name, val);
+    return true;
 }
 
 // ---- Status & Protowire Internal Helpers --------------------------------
@@ -377,7 +381,8 @@ fn parse_status_proto_field<B>(
         let _ = out_msg.try_set(slice[..take_len]);
     } else {
         var detail = grpc::ErrorDetail { .. };
-        guard decode_any_detail(slice, detail) && out_details.try_push(detail) else { return false; }
+        guard decode_any_detail(slice, detail) else { return false; }
+        let _ = out_details.try_push(detail);
     }
     committed = true;
     return true;
@@ -453,11 +458,14 @@ inline fn append_pb_header_and_payload<B>(hdr: const u8[:], payload: const u8[:]
     return true;
 }
 
-// Sends all bytes in `buf` over `trans`, looping on partial writes.
-fn send_transport_all(trans: net::Transport&, buf: const u8[:]) -> bool {
+// Sends all bytes in `buf` over `trans`, looping on partial writes and enforcing `deadline_ns` if > 0.
+fn send_transport_all(trans: net::Transport&, buf: const u8[:], deadline_ns: u64 = 0) -> bool {
     var sent_total: i64 = 0;
     for _ in buf.len {
         guard sent_total >= 0 && sent_total < buf.len else { return true; }
+        if deadline_ns > 0 && core::as_nanos(core::monotonic_now()) > deadline_ns {
+            return false;
+        }
         let sent = trans.send(buf[sent_total..]);
         guard sent > 0 else { return false; }
         sent_total += sent;

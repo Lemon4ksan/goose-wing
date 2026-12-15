@@ -272,8 +272,8 @@ fn serve_tls_listener_stage<Stage>(listener_fd: i64, server: wing::HttpServer&, 
 32 `grpc.health.v1.Health` service entries (`HealthServiceEntry[..32]`), and
 16 protobuf descriptors (`ReflectionDescriptor[..16]`). It handles unary,
 server-streaming, client-streaming, and bidirectional streaming RPCs alongside
-built-in `Health/Check|List|Watch` and `ServerReflection/ServerReflectionInfo`
-(`v1`/`v1alpha`) over multiplexed HTTP/2 (h2c and TLS), Connect-RPC GET/POST
+built-in `Health/Check|List` (with `Health/Watch` returning `Unimplemented`) and
+`ServerReflection/ServerReflectionInfo` (`v1`/`v1alpha`) over multiplexed HTTP/2 (h2c and TLS), Connect-RPC GET/POST
 (unary and streaming), and gRPC-Web, with flow-control accounting,
 `CONTINUATION` frames, response compression (`gzip`, `deflate`, `zstd`), and
 per-call monotonic deadlines in `ServerContext`.

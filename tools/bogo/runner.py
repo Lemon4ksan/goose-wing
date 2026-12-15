@@ -1040,7 +1040,7 @@ def _run_state_machine_bogo_tests(
             "-trust-cert", str(pki.ca_cert),
             "-verify-peer",
             "-enable-ocsp-stapling",
-            "-expect-ocsp-response",
+            "-expect-ocsp-response", "MAMKAQA=",
         ],
         ["-cert-file", str(pki.srv_cert), "-key-file", str(pki.srv_key)],
     )

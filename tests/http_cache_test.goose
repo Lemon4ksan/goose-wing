@@ -2074,7 +2074,14 @@ fn test_f016_diagnostics_nvs_hints_cert(t: lit::T&) {
         let raw = "edge1; error=connection_refused; details=\"upstream \\\"backend-1\\\" rst\"";
         let count = http::parse_proxy_status_header(raw, entries);
         sub.assert_eq(count, 1, "Proxy-Status with escaped quotes in details must parse 1 entry");
-        sub.assert_bytes_eq(entries[0].details[..], "upstream \\\"backend-1\\\" rst", "Details must preserve escaped quotes");
+        sub.assert_bytes_eq(entries[0].details[..], "upstream \"backend-1\" rst", "Details must unescape quotes");
+        var ser: u8[..256] = [];
+        sub.assert_true(http::format_proxy_status(entries[0], ser), "format_proxy_status serializes entry");
+        sub.assert_bytes_eq(
+            ser[..],
+            "edge1; error=connection_refused; details=\"upstream \\\"backend-1\\\" rst\"",
+            "format_proxy_status escapes quotes exactly once",
+        );
     };
 
     t.run("parse_no_vary_search handles parens and escaped quotes inside inner list") { sub =>

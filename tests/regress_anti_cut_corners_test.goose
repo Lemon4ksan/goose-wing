@@ -45,8 +45,13 @@ fn test_driver_probes_return_enosys(t: lit::T&) {
             net_internal::TransportDriverKind.Dpdk,
             net_internal::TargetPlatform.Linux,
         );
-        sub.assert_false(dpdk_res.available, "DPDK driver unavailable without hardware/env opt-in");
-        sub.assert_eq(dpdk_res.error_code, net_internal::ERR_ENOSYS, "DPDK probe reports -ENOSYS");
+        if net_internal::detect_target_platform() == net_internal::TargetPlatform.Linux {
+            sub.assert_false(dpdk_res.available, "DPDK driver unavailable without hardware/env opt-in");
+            sub.assert_eq(dpdk_res.error_code, net_internal::ERR_ENOSYS, "DPDK probe reports -ENOSYS");
+        } else {
+            sub.assert_true(dpdk_res.available, "Synthetic Linux DPDK probe reports available on non-Linux host");
+            sub.assert_eq(dpdk_res.error_code, net_internal::ERR_SUCCESS, "Synthetic Linux DPDK probe reports ERR_SUCCESS");
+        }
 
         let snic_win = net_internal::probe_transport_driver_for_platform(
             net_internal::TransportDriverKind.SmartNicOffload,

@@ -110,29 +110,42 @@ inline fn append_connect_trailer_headers(
     }
 }
 
+inline fn accept_encoding_includes(acc: const u8[:], token: const u8[:]) -> bool {
+    guard acc.len > 0 && token.len > 0 else { return false; }
+    var tok = core::make_byte_tokenizer(acc, ',');
+    loop {
+        let item, more = core::token_next(tok);
+        guard more else { break; }
+        let coding, _, has_q = item.split_once_byte(';');
+        let clean = if has_q { coding.trim_lws() } else { item.trim_lws() };
+        if clean.eq_ascii_fold(token) { return true; }
+    }
+    return false;
+}
+
 inline fn resolve_response_encoding(
     d_enc: const u8[:],
     ctx:   const grpc::ServerContext&,
 ) -> const u8[:] {
+    let acc = ctx.accept_encoding[..];
     let ctx_enc = ctx.response_encoding[..].trim_lws();
     if ctx_enc.len > 0 {
         if ctx_enc.eq_ascii_fold("identity") { return ""; }
-        if is_compressed_grpc_encoding(ctx_enc) { return ctx_enc; }
+        if is_compressed_grpc_encoding(ctx_enc) && accept_encoding_includes(acc, ctx_enc) {
+            return ctx_enc;
+        }
         return "";
     }
     let srv_enc = d_enc.trim_lws();
     guard srv_enc.len > 0 && !srv_enc.eq_ascii_fold("identity") else { return ""; }
     if srv_enc.eq_ascii_fold("auto") {
-        let acc = ctx.accept_encoding[..];
-        if acc.contains_fold("zstd") { return "zstd"; }
-        if acc.contains_fold("gzip") { return "gzip"; }
-        if acc.contains_fold("deflate") { return "deflate"; }
+        if accept_encoding_includes(acc, "zstd") { return "zstd"; }
+        if accept_encoding_includes(acc, "gzip") { return "gzip"; }
+        if accept_encoding_includes(acc, "deflate") { return "deflate"; }
         return "";
     }
-    if is_compressed_grpc_encoding(srv_enc) {
-        if ctx.accept_encoding.len == 0 || ctx.accept_encoding[..].contains_fold(srv_enc) {
-            return srv_enc;
-        }
+    if is_compressed_grpc_encoding(srv_enc) && accept_encoding_includes(acc, srv_enc) {
+        return srv_enc;
     }
     return "";
 }
@@ -478,8 +491,14 @@ inline fn process_request_header(
     }
     let handled, sp_st = apply_special_request_header(n, v, ctx, now_mono_ns, req_start_mono_ns);
     if handled { return sp_st; }
-    if n.eq_ascii_fold(rfc::HEADER_GRPC_ACCEPT_ENCODING) ||
-        ((ctx.is_connect || ctx.is_connect_stream) && n.eq_ascii_fold("accept-encoding")) {
+    let is_acc_hdr = if ctx.is_connect_stream {
+        n.eq_ascii_fold("connect-accept-encoding")
+    } else if ctx.is_connect {
+        n.eq_ascii_fold("accept-encoding")
+    } else {
+        n.eq_ascii_fold(rfc::HEADER_GRPC_ACCEPT_ENCODING)
+    };
+    if is_acc_hdr {
         apply_accept_encoding_header(v, ctx);
     }
     if is_reserved_header(n) { return grpc::StatusCode.Ok; }

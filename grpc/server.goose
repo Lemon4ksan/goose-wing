@@ -480,20 +480,15 @@ fn handle_builtin_health_list(
 
 // Built-in handler for `/grpc.health.v1.Health/Watch` (server streaming, gRFC A66).
 fn handle_builtin_health_watch(
-    d:         const ServerDispatcher&,
+    _d:        const ServerDispatcher&,
     req_bytes: const u8[:],
-    writer:    ServerStreamWriter&,
+    _writer:   ServerStreamWriter&,
 ) -> Status {
-    let target_svc, ok_pb = grpc_internal::try_decode_health_check_request(req_bytes);
+    let _, ok_pb = grpc_internal::try_decode_health_check_request(req_bytes);
     guard ok_pb else {
         return error(StatusCode.InvalidArgument, "Malformed HealthCheckRequest protobuf");
     }
-    let serving_st, found = d.lookup_service_health(target_svc);
-    let out_st = if found { serving_st } else { ServingStatus.ServiceUnknown };
-    var res_pb: u8[..16] = [];
-    let _ = encode_health_check_payload(out_st, res_pb);
-    write_stream_message(writer, res_pb[..], false);
-    return ok();
+    return error(StatusCode.Unimplemented, "Health Watch streaming updates not implemented");
 }
 
 inline fn append_unique_service_name(
@@ -510,15 +505,190 @@ inline fn append_unique_service_name(
     }
 }
 
-inline fn find_reflection_descriptor_idx(d: const ServerDispatcher&, target: const u8[:]) -> i64 {
+inline fn qualified_symbol_eq(
+    pkg:    const u8[:],
+    name:   const u8[:],
+    target: const u8[:],
+) -> bool {
+    guard name.len > 0 else { return false; }
+    if pkg.len == 0 { return name == target; }
+    let exp_len = core::add_sat_i64(core::add_sat_i64(pkg.len, 1), name.len);
+    guard target.len == exp_len else { return false; }
+    return core::starts_with(target, pkg)
+        && target[pkg.len] == '.'
+        && core::ends_with(target, name);
+}
+
+inline fn qualified_method_eq(
+    pkg:    const u8[:],
+    svc:    const u8[:],
+    method: const u8[:],
+    target: const u8[:],
+) -> bool {
+    guard svc.len > 0 && method.len > 0 else { return false; }
+    let svc_dot_m_len = core::add_sat_i64(core::add_sat_i64(svc.len, 1), method.len);
+    if pkg.len == 0 {
+        guard target.len == svc_dot_m_len else { return false; }
+        return core::starts_with(target, svc)
+            && target[svc.len] == '.'
+            && core::ends_with(target, method);
+    }
+    let full_len = core::add_sat_i64(core::add_sat_i64(pkg.len, 1), svc_dot_m_len);
+    guard target.len == full_len else { return false; }
+    let p_end = pkg.len;
+    let s_start = p_end + 1;
+    let s_end = s_start + svc.len;
+    guard s_end < target.len else { return false; }
+    return target[..p_end] == pkg
+        && target[p_end] == '.'
+        && target[s_start..s_end] == svc
+        && target[s_end] == '.'
+        && core::ends_with(target, method);
+}
+
+// Reads field 1 (`name` string) from a protobuf descriptor message (`DescriptorProto`, etc.).
+//
+// Example:
+//   msg_wire = "\x0A\x04Echo"
+//   returns: "Echo", true
+fn read_pb_descriptor_name(msg_wire: const u8[:]) -> const u8[:], bool {
+    var pos: i64 = 0;
+    while pos < msg_wire.len {
+        let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(msg_wire, pos);
+        guard ok_tag else { return "", false; }
+        if fnum == 1 {
+            guard wtype == PB_WIRE_LEN else { return "", false; }
+            return grpc_internal::read_pb_len_bytes(msg_wire, pos);
+        }
+        guard pb_skip_field(msg_wire, pos, wtype) else { return "", false; }
+    }
+    return "", false;
+}
+
+// Checks whether a serialized `ServiceDescriptorProto` declares `target` (service or method).
+fn service_descriptor_matches_symbol(
+    svc_wire: const u8[:],
+    pkg:      const u8[:],
+    target:   const u8[:],
+) -> bool {
+    let svc_name, ok_name = read_pb_descriptor_name(svc_wire);
+    guard ok_name else { return false; }
+    if qualified_symbol_eq(pkg, svc_name, target) { return true; }
+    var pos: i64 = 0;
+    while pos < svc_wire.len {
+        let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(svc_wire, pos);
+        guard ok_tag else { return false; }
+        if fnum == 2 && wtype == PB_WIRE_LEN {
+            let m_wire, ok_m = grpc_internal::read_pb_len_bytes(svc_wire, pos);
+            guard ok_m else { return false; }
+            let m_name, ok_mn = read_pb_descriptor_name(m_wire);
+            if ok_mn && qualified_method_eq(pkg, svc_name, m_name, target) { return true; }
+        } else {
+            guard pb_skip_field(svc_wire, pos, wtype) else { return false; }
+        }
+    }
+    return false;
+}
+
+recursive fn msg_descriptor_matches_symbol(
+    msg_wire: const u8[:],
+    prefix:   const u8[:],
+    target:   const u8[:],
+    depth:    i32,
+) -> bool {
+    guard depth < 8 else { return false; }
+    let msg_name, ok_name = read_pb_descriptor_name(msg_wire);
+    guard ok_name else { return false; }
+    if qualified_symbol_eq(prefix, msg_name, target) { return true; }
+
+    var next_pfx: u8[..256] = [];
+    if prefix.len > 0 {
+        guard next_pfx.try_append(prefix) && next_pfx.try_push('.') else { return false; }
+    }
+    guard next_pfx.try_append(msg_name) else { return false; }
+
+    var pos: i64 = 0;
+    while pos < msg_wire.len {
+        let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(msg_wire, pos);
+        guard ok_tag else { return false; }
+        if (fnum == 3 || fnum == 4 || fnum == 6) && wtype == PB_WIRE_LEN {
+            let sub_wire, ok_s = grpc_internal::read_pb_len_bytes(msg_wire, pos);
+            guard ok_s else { return false; }
+            if fnum == 3 && msg_descriptor_matches_symbol(sub_wire, next_pfx[..], target, depth + 1) {
+                return true;
+            }
+            if fnum != 3 {
+                let sub_name, ok_sn = read_pb_descriptor_name(sub_wire);
+                if ok_sn && qualified_symbol_eq(next_pfx[..], sub_name, target) { return true; }
+            }
+        } else {
+            guard pb_skip_field(msg_wire, pos, wtype) else { return false; }
+        }
+    }
+    return false;
+}
+
+fn descriptor_contains_symbol(fd_wire: const u8[:], target_raw: const u8[:]) -> bool {
+    let target = target_raw.trim_start_byte('.');
+    guard target.len > 0 else { return false; }
+
+    var pkg = fd_wire[..0];
+    var p_pos: i64 = 0;
+    while p_pos < fd_wire.len {
+        let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(fd_wire, p_pos);
+        guard ok_tag else { return false; }
+        if fnum == 2 && wtype == PB_WIRE_LEN {
+            let p_slice, ok_p = grpc_internal::read_pb_len_bytes(fd_wire, p_pos);
+            guard ok_p else { return false; }
+            pkg = p_slice;
+        } else {
+            guard pb_skip_field(fd_wire, p_pos, wtype) else { return false; }
+        }
+    }
+
+    var pos: i64 = 0;
+    while pos < fd_wire.len {
+        let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(fd_wire, pos);
+        guard ok_tag else { return false; }
+        if (fnum == 4 || fnum == 5 || fnum == 6 || fnum == 7) && wtype == PB_WIRE_LEN {
+            let sub_wire, ok_s = grpc_internal::read_pb_len_bytes(fd_wire, pos);
+            guard ok_s else { return false; }
+            if fnum == 4 && msg_descriptor_matches_symbol(sub_wire, pkg, target, 0) { return true; }
+            if fnum == 6 && service_descriptor_matches_symbol(sub_wire, pkg, target) { return true; }
+            if fnum == 5 || fnum == 7 {
+                let sym_name, ok_sn = read_pb_descriptor_name(sub_wire);
+                if ok_sn && qualified_symbol_eq(pkg, sym_name, target) { return true; }
+            }
+        } else {
+            guard pb_skip_field(fd_wire, pos, wtype) else { return false; }
+        }
+    }
+    return false;
+}
+
+inline fn find_reflection_descriptor_by_filename(
+    d:        const ServerDispatcher&,
+    filename: const u8[:],
+) -> i64 {
     for &desc, i in d.descriptors {
-        if desc.filename[..] == target {
+        if desc.filename[..] == filename {
             return i;
         }
-        if core::ends_with(desc.filename[..], ".proto") && desc.filename.len >= 6 {
-            let stem = desc.filename[..desc.filename.len - 6];
-            if stem == target { return i; }
-            if target.len > stem.len + 1 && core::starts_with(target, stem) && target[stem.len] == '.' {
+    }
+    return -1;
+}
+
+inline fn find_reflection_descriptor_idx(
+    d:      const ServerDispatcher&,
+    kind:   ReflectionReqKind,
+    target: const u8[:],
+) -> i64 {
+    if kind == ReflectionReqKind.FileByFilename {
+        return find_reflection_descriptor_by_filename(d, target);
+    }
+    if kind == ReflectionReqKind.FileContainingSymbol {
+        for &desc, i in d.descriptors {
+            if descriptor_contains_symbol(desc.data[..], target) {
                 return i;
             }
         }
@@ -526,72 +696,39 @@ inline fn find_reflection_descriptor_idx(d: const ServerDispatcher&, target: con
     return -1;
 }
 
-inline fn resolve_reflection_service_match(
-    d:       const ServerDispatcher&,
-    target:  const u8[:],
-    out_svc: u8[..128]&,
-) -> bool {
-    out_svc.clear();
-    if target == "grpc.health.v1.Health" || core::starts_with(target, "grpc.health.v1.Health.")
-        || target == "grpc.health.v1.Health.proto" || target == "grpc/health/v1/health.proto" {
-        return out_svc.try_set("grpc.health.v1.Health");
-    }
-    if target == "grpc.reflection.v1.ServerReflection"
-        || core::starts_with(target, "grpc.reflection.v1.ServerReflection.")
-        || target == "grpc.reflection.v1.ServerReflection.proto" {
-        return out_svc.try_set("grpc.reflection.v1.ServerReflection");
-    }
-    if target == "grpc.reflection.v1alpha.ServerReflection"
-        || core::starts_with(target, "grpc.reflection.v1alpha.ServerReflection.")
-        || target == "grpc.reflection.v1alpha.ServerReflection.proto" {
-        return out_svc.try_set("grpc.reflection.v1alpha.ServerReflection");
-    }
-    for &entry in d.methods {
-        let svc = entry.service[..];
-        if svc == target || (target.len > svc.len + 1 && core::starts_with(target, svc) && target[svc.len] == '.') {
-            return out_svc.try_set(svc);
-        }
-        if core::ends_with(target, ".proto") && target.len >= 6 && svc == target[..target.len - 6] {
-            return out_svc.try_set(svc);
-        }
-    }
-    return false;
-}
-
-inline fn collect_synthetic_service_methods(
-    d:           const ServerDispatcher&,
-    matched_svc: const u8[:],
-    out_methods: u8[..64][..64]&,
-    out_cli:     bool[..64]&,
-    out_srv:     bool[..64]&,
+inline fn collect_reflection_descriptor_chain(
+    d:        const ServerDispatcher&,
+    root_idx: i64,
+    out_fds:  const u8[:][..16]&,
 ) {
-    for &entry in d.methods {
-        guard entry.service[..] == matched_svc else { continue; }
-        var mn: u8[..64] = [];
-        if mn.try_set(entry.method[..]) {
-            let cs = entry.method_type == MethodType.ClientStreaming || entry.method_type == MethodType.BidiStreaming;
-            let ss = entry.method_type == MethodType.ServerStreaming || entry.method_type == MethodType.BidiStreaming;
-            if out_methods.try_push(mn) {
-                let _ = out_cli.try_push(cs);
-                let _ = out_srv.try_push(ss);
+    out_fds.clear();
+    guard root_idx >= 0 && root_idx < d.descriptors.len && root_idx < 16 else { return; }
+    var visited: bool[16]  = [false; 16];
+    var queue:   i64[..16] = [];
+    visited[root_idx] = true;
+    let _ = queue.try_push(root_idx);
+    var q_pos: i64 = 0;
+    while q_pos < queue.len {
+        let cur_idx = queue[q_pos];
+        q_pos += 1;
+        guard cur_idx >= 0 && cur_idx < d.descriptors.len else { continue; }
+        let fd_data = d.descriptors[cur_idx].data[..];
+        let _ = out_fds.try_push(fd_data);
+        var pos: i64 = 0;
+        while pos < fd_data.len {
+            let fnum, wtype, ok_tag = grpc_internal::read_pb_tag(fd_data, pos);
+            guard ok_tag else { break; }
+            if fnum == 3 && wtype == PB_WIRE_LEN {
+                let dep_name, ok_dep = grpc_internal::read_pb_len_bytes(fd_data, pos);
+                guard ok_dep else { break; }
+                let dep_idx = find_reflection_descriptor_by_filename(d, dep_name);
+                if dep_idx >= 0 && dep_idx < 16 && !visited[dep_idx] {
+                    visited[dep_idx] = true;
+                    let _ = queue.try_push(dep_idx);
+                }
+            } else {
+                guard pb_skip_field(fd_data, pos, wtype) else { break; }
             }
-        }
-    }
-    if matched_svc == "grpc.health.v1.Health" && out_methods.len == 0 {
-        var m1: u8[..64] = [];
-        var m2: u8[..64] = [];
-        var m3: u8[..64] = [];
-        if m1.try_set("Check") && out_methods.try_push(m1) {
-            let _ = out_cli.try_push(false);
-            let _ = out_srv.try_push(false);
-        }
-        if m2.try_set("List") && out_methods.try_push(m2) {
-            let _ = out_cli.try_push(false);
-            let _ = out_srv.try_push(false);
-        }
-        if m3.try_set("Watch") && out_methods.try_push(m3) {
-            let _ = out_cli.try_push(false);
-            let _ = out_srv.try_push(true);
         }
     }
 }
@@ -603,30 +740,13 @@ inline fn handle_reflection_file_descriptor(
     writer:    ServerStreamWriter&,
 ) -> Status {
     var res_pb: u8[>..] = [];
-    let desc_idx = find_reflection_descriptor_idx(d, r_req.target[..]);
-    for &desc, i in d.descriptors {
-        guard i == desc_idx else { continue; }
-        guard encode_reflection_file_descriptor(
-            r_req.host[..], req_bytes, desc.data[..], res_pb,
+    let desc_idx = find_reflection_descriptor_idx(d, r_req.kind, r_req.target[..]);
+    if desc_idx >= 0 && desc_idx < d.descriptors.len {
+        var fd_chain: const u8[:][..16] = [];
+        collect_reflection_descriptor_chain(d, desc_idx, fd_chain);
+        guard encode_reflection_file_descriptors(
+            r_req.host[..], req_bytes, fd_chain[..], res_pb,
         ) else {
-            return error(StatusCode.ResourceExhausted, "Reflection response exceeds capacity");
-        }
-        write_stream_message(writer, res_pb[..], false);
-        return ok();
-    }
-    var matched_svc: u8[..128] = [];
-    if resolve_reflection_service_match(d, r_req.target[..], matched_svc) {
-        var synth_fd: u8[..512]      = [];
-        var m_names:  u8[..64][..64] = [];
-        var m_cli:    bool[..64]     = [];
-        var m_srv:    bool[..64]     = [];
-        collect_synthetic_service_methods(d, matched_svc[..], m_names, m_cli, m_srv);
-        var m_slices: const u8[:][..64] = [];
-        for &mn in m_names {
-            let _ = m_slices.try_push(mn[..]);
-        }
-        guard encode_synthetic_service_fd(matched_svc[..], m_slices[..], m_cli[..], m_srv[..], synth_fd)
-            && encode_reflection_file_descriptor(r_req.host[..], req_bytes, synth_fd[..], res_pb) else {
             return error(StatusCode.ResourceExhausted, "Reflection response exceeds capacity");
         }
         write_stream_message(writer, res_pb[..], false);
@@ -855,6 +975,22 @@ fn dispatch_unary_stage<Stage>(
 ) -> bool {
     guard grpc_internal::is_request(req) else { return false; }
     var ctx = ServerContext { .. };
+    if grpc_internal::is_connect_get_request(req) {
+        var entry_idx:   i64      = 0;
+        var get_payload: u8[>..]  = [];
+        var enc_buf:     u8[..16] = [];
+        guard grpc_internal::prepare_connect_unary_get_call(
+            d, req, now_mono_ns, req_start_mono_ns, ctx, res, entry_idx, get_payload, enc_buf,
+        ) else {
+            return true;
+        }
+        guard entry_idx >= 0 && entry_idx < d.methods.len else { return false; }
+        let handler_id = d.methods[entry_idx].handler_id;
+        var get_res: u8[>..] = [];
+        let st_get = on_unary(stage, handler_id, ctx, get_payload[..], get_res);
+        grpc_internal::build_connect_unary_get_response(st_get, get_res[..], enc_buf[..], ctx, res);
+        return true;
+    }
     let method_idx, ok_prep = grpc_internal::prepare_method_dispatch(
         d, req, MethodType.Unary, now_mono_ns, req_start_mono_ns, ctx, res,
     );

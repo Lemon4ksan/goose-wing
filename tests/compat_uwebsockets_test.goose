@@ -1336,19 +1336,32 @@ fn test_uweb_1933_topictree_trailing_wildcard(t: lit::T&) {
     let count = realtime::find_subscribers(tree, "test/topic", out_fds);
     t.assert_eq(count, 0, "Finding subscribers in empty tree must return 0");
 
-    // Batch publish deduplication across overlapping wildcard buckets
-    t.assert_true(realtime::subscribe(tree, 77, "chat/+"), "Sub 77 to chat/+");
-    t.assert_true(realtime::subscribe(tree, 77, "chat/#"), "Sub 77 to chat/#");
+    // Batch publish deduplication across overlapping wildcard buckets (use a real loopback
+    // socket so drain_subscriber at threshold 32 sends cleanly without disconnecting a fake FD).
+    let lfd = net::tcp_listen("127.0.0.1", 0, 4);
+    t.assert_gt(lfd, 0, "Listen socket for TopicTree subscriber");
+    defer net::tcp_close(lfd);
+    let port = net::tcp_getsockname_port(lfd);
+    let sub_fd = net::tcp_connect("127.0.0.1", port, 1000);
+    let peer_fd = net::tcp_accept(lfd, 1000);
+    t.assert_true(sub_fd > 0 && peer_fd > 0, "Connected loopback subscriber socket");
+    defer {
+        net::tcp_close(sub_fd);
+        net::tcp_close(peer_fd);
+    };
+
+    t.assert_true(realtime::subscribe(tree, sub_fd, "chat/+"), "Sub to chat/+");
+    t.assert_true(realtime::subscribe(tree, sub_fd, "chat/#"), "Sub to chat/#");
     let queued = realtime::publish_batch(tree, "chat/room1", "hello");
     t.assert_eq(queued, 1, "publish_batch must queue message once per distinct socket across overlapping buckets");
-    t.assert_true(realtime::subscriber_needs_drain(tree, 77), "Socket 77 needs drain");
-    t.assert_eq(realtime::subscriber_queued_messages(tree, 77), 1, "Socket 77 has exactly 1 queued message");
+    t.assert_true(realtime::subscriber_needs_drain(tree, sub_fd), "Subscriber needs drain");
+    t.assert_eq(realtime::subscriber_queued_messages(tree, sub_fd), 1, "Subscriber has exactly 1 queued message");
 
     // Queue up to 32 messages without resetting palette_len mid-broadcast
     for i in 31 {
         realtime::publish_batch(tree, "chat/room1", "msg");
     }
-    t.assert_eq(realtime::subscriber_queued_messages(tree, 77), 32, "Socket 77 has 32 queued messages");
+    t.assert_eq(realtime::subscriber_queued_messages(tree, sub_fd), 32, "Subscriber has 32 queued messages");
     t.assert_eq(tree.palette_len, 32, "Palette length is 32");
 
     // 33rd message triggers drain_subscriber inside publish_batch

@@ -22,8 +22,13 @@ fn test_task1_probes_and_l2(t: lit::T&) {
             net_internal::TransportDriverKind.Dpdk,
             net_internal::TargetPlatform.Linux,
         );
-        sub.assert_false(probe.available, "DPDK probe fails closed without WING_ENABLE_DPDK");
-        sub.assert_eq(probe.error_code, net_internal::ERR_ENOSYS, "DPDK probe returns -ENOSYS");
+        if net_internal::detect_target_platform() == net_internal::TargetPlatform.Linux {
+            sub.assert_false(probe.available, "DPDK probe fails closed without WING_ENABLE_DPDK");
+            sub.assert_eq(probe.error_code, net_internal::ERR_ENOSYS, "DPDK probe returns -ENOSYS");
+        } else {
+            sub.assert_true(probe.available, "Synthetic Linux DPDK probe reports available on non-Linux host");
+            sub.assert_eq(probe.error_code, net_internal::ERR_SUCCESS, "Synthetic Linux DPDK probe reports ERR_SUCCESS");
+        }
 
         var dev_denied = net_internal::DpdkDevice { .. };
         let cfg_denied = net_internal::DpdkPortConfig { .. };
@@ -353,9 +358,15 @@ fn test_task3_host_pool_he_proxy_dst(t: lit::T&) {
             net::tcp_close(good_tx);
             net::tcp_close(bad_tx);
         };
+        var lo_ip4:     u32 = 0;
+        var probe_port: u16 = 0;
+        let _ = net::udp_sendto_dual(good_tx, "probe", "127.0.0.1", rx_port);
+        var pbuf: u8[8] = [0; 8];
+        let p_rc = net::udp_recvfrom(rx_fd, pbuf[..], 200, lo_ip4, probe_port);
+        sub.assert_eq(p_rc, 5, "Derived native network-order 127.0.0.1 from recvfrom");
         let _ = net::udp_sendto_dual(bad_tx, "spoof", "127.0.0.1", rx_port);
         let _ = net::udp_sendto_dual(good_tx, "valid", "127.0.0.1", rx_port);
-        let t_udp: net::Transport = net::Transport.Udp { fd: rx_fd, peer_ip4: 0x7F000001, peer_port: good_port };
+        let t_udp: net::Transport = net::Transport.Udp { fd: rx_fd, peer_ip4: lo_ip4, peer_port: good_port };
         var ubuf: u8[16] = [0; 16];
         let ulen = t_udp.recv_slice(ubuf[..], 200);
         sub.assert_eq(ulen, 5, "Transport.Udp filtered spoofed datagram and received valid peer");

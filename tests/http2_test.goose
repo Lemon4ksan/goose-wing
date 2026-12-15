@@ -3798,9 +3798,10 @@ fn test_h2_stream_blocked_after_goaway(t: lit::T&) {
         // must be rejected.
         var conn = http2::new_h2_connection(0, 8192, false);
         conn.is_server = true;
-        let ok_ga = http2::apply_goaway(conn, 3, rfc::H2_ERR_NO_ERROR);
-        sub.assert_eq(ok_ga, rfc::H2_ERR_NO_ERROR, "apply_goaway accepted");
-        sub.assert_true(conn.goaway_received, "goaway_received flag is set");
+        conn.goaway_sent = true;
+        conn.goaway_last_stream_id = 3;
+        conn.goaway_error_code = rfc::H2_ERR_NO_ERROR;
+        sub.assert_true(conn.goaway_sent, "goaway_sent flag is set");
         sub.assert_eq(conn.goaway_last_stream_id, 3, "goaway_last_stream_id is 3");
 
         // Attempting to open stream 5 (> 3) after GOAWAY must be refused

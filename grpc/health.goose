@@ -208,8 +208,8 @@ fn encode_reflection_list_services<B>(
     defer if !committed { out_pb.resize(saved_len); };
     guard append_reflection_resp_prefix(valid_host, orig_req_wire, out_pb) else { return false; }
 
-    var list_pb:   u8[..4096] = [];
-    var svc_entry: u8[..160]  = [];
+    var list_pb:   u8[>..]   = [];
+    var svc_entry: u8[..160] = [];
     for svc in services {
         svc_entry.clear();
         guard pb_write_bytes_field(1, svc, svc_entry)
@@ -222,6 +222,29 @@ fn encode_reflection_list_services<B>(
     return true;
 }
 
+// Encodes `ServerReflectionResponse` carrying `FileDescriptorResponse` (`field 4`)
+// with one or more serialized `FileDescriptorProto` entries (root + transitive dependencies).
+fn encode_reflection_file_descriptors<B>(
+    valid_host:    const u8[:],
+    orig_req_wire: const u8[:],
+    fd_list:       const u8[:][:],
+    out_pb:        B&,
+) -> bool {
+    guard fd_list.len > 0 else { return false; }
+    let saved_len = out_pb.len;
+    var committed = false;
+    defer if !committed { out_pb.resize(saved_len); };
+    guard append_reflection_resp_prefix(valid_host, orig_req_wire, out_pb) else { return false; }
+
+    var fd_resp_pb: u8[>..] = [];
+    for fd_bytes in fd_list {
+        guard pb_write_bytes_field(1, fd_bytes, fd_resp_pb) else { return false; }
+    }
+    guard pb_write_bytes_field(4, fd_resp_pb[..], out_pb) else { return false; }
+    committed = true;
+    return true;
+}
+
 // Encodes `ServerReflectionResponse` carrying `FileDescriptorResponse` (`field 4`).
 fn encode_reflection_file_descriptor<B>(
     valid_host:    const u8[:],
@@ -229,18 +252,8 @@ fn encode_reflection_file_descriptor<B>(
     fd_bytes:      const u8[:],
     out_pb:        B&,
 ) -> bool {
-    let saved_len = out_pb.len;
-    var committed = false;
-    defer if !committed { out_pb.resize(saved_len); };
-    guard append_reflection_resp_prefix(valid_host, orig_req_wire, out_pb) else { return false; }
-
-    var fd_resp_pb: u8[..4200] = [];
-    guard pb_write_bytes_field(1, fd_bytes, fd_resp_pb)
-        && pb_write_bytes_field(4, fd_resp_pb[..], out_pb) else {
-        return false;
-    }
-    committed = true;
-    return true;
+    let single: const u8[:][1] = [fd_bytes];
+    return encode_reflection_file_descriptors(valid_host, orig_req_wire, single[..], out_pb);
 }
 
 // Encodes `ServerReflectionResponse` carrying `ErrorResponse` (`field 7`).
@@ -263,58 +276,6 @@ fn encode_reflection_error<B>(
         guard pb_write_bytes_field(2, err_msg, err_pb) else { return false; }
     }
     guard pb_write_bytes_field(7, err_pb[..], out_pb) else { return false; }
-    committed = true;
-    return true;
-}
-
-// Synthesizes a valid `google.protobuf.FileDescriptorProto` for a registered gRPC service.
-fn encode_synthetic_service_fd<B>(
-    service_name:     const u8[:],
-    method_names:     const u8[:][:],
-    client_streaming: const bool[:],
-    server_streaming: const bool[:],
-    out_fd:           B&,
-) -> bool {
-    guard service_name.len > 0 && method_names.len == client_streaming.len
-        && method_names.len == server_streaming.len else {
-        return false;
-    }
-    let saved_len = out_fd.len;
-    var committed = false;
-    defer if !committed { out_fd.resize(saved_len); };
-
-    var fname: u8[..140] = [];
-    guard fname.try_append(service_name) && fname.try_append(".proto") else { return false; }
-    guard pb_write_bytes_field(1, fname[..], out_fd) else { return false; }
-
-    let pkg, short_svc, has_pkg = service_name.rsplit_once_byte('.');
-    if has_pkg && pkg.len > 0 {
-        guard pb_write_bytes_field(2, pkg, out_fd) else { return false; }
-    }
-    let svc_label = if has_pkg { short_svc } else { service_name };
-
-    var svc_pb:    u8[..2048] = [];
-    var method_pb: u8[..256]  = [];
-    guard pb_write_bytes_field(1, svc_label, svc_pb) else { return false; }
-    for m_name, i in method_names {
-        method_pb.clear();
-        guard pb_write_bytes_field(1, m_name, method_pb)
-            && pb_write_bytes_field(2, ".google.protobuf.Empty", method_pb)
-            && pb_write_bytes_field(3, ".google.protobuf.Empty", method_pb) else {
-            return false;
-        }
-        if client_streaming[i] {
-            guard pb_write_varint_field(5, 1, method_pb) else { return false; }
-        }
-        if server_streaming[i] {
-            guard pb_write_varint_field(6, 1, method_pb) else { return false; }
-        }
-        guard pb_write_bytes_field(2, method_pb[..], svc_pb) else { return false; }
-    }
-    guard pb_write_bytes_field(6, svc_pb[..], out_fd)
-        && pb_write_bytes_field(12, "proto3", out_fd) else {
-        return false;
-    }
     committed = true;
     return true;
 }

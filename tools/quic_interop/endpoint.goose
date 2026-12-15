@@ -387,9 +387,6 @@ fn send_crypto_stream_packets(
         plain.clear();
         wire.clear();
         guard quic::encode_crypto_frame(off as u64, crypto_tx[off..end], plain) else { return false; }
-        if pad_init && htype == quic::QuicHeaderType.Initial && plain.len < 1160 {
-            guard quic::encode_padding_frame(plain, (1160 - plain.len) as u64) else { return false; }
-        }
         var hdr = quic::QuicHeader {
             header_type:   htype,
             version:       rfc::QUIC_VERSION_1,
@@ -400,6 +397,14 @@ fn send_crypto_stream_packets(
             return false;
         }
         guard quic::seal_packet(space, hdr, 2, plain[..], wire) else { return false; }
+        if pad_init && htype == quic::QuicHeaderType.Initial && wire.len < 1200 {
+            let need_pad = (1200 - wire.len) as u64;
+            guard quic::encode_padding_frame(plain, need_pad) else { return false; }
+            wire.clear();
+            guard quic::seal_packet(space, hdr, 2, plain[..], wire) && wire.len >= 1200 else {
+                return false;
+            }
+        }
         pn = core::add_sat_u64(pn, 1);
         guard net::send(udp_tr, wire[..]) > 0 else { return false; }
         off = end;
@@ -861,21 +866,49 @@ fn drain_srv_tls_secrets(
     return true;
 }
 
+fn build_retry_token_with_odcid(odcid: const u8[:], out_tok: u8[..128]&) -> bool {
+    out_tok.clear();
+    guard odcid.len <= 20 else { return false; }
+    return out_tok.try_append(INTEROP_RETRY_TOKEN)
+        && out_tok.try_push(odcid.len as u8)
+        && out_tok.try_append(odcid);
+}
+
+// Verifies a server Retry token and extracts the embedded original destination CID.
+//
+// Example:
+//   token = "WING-RETRY-TOKEN-V1\x08<8B odcid>"
+//   returns: true, out_odcid = <8B odcid>
+fn verify_retry_token_odcid(token: const u8[:], out_odcid: u8[..20]&) -> bool {
+    out_odcid.clear();
+    let pfx_len = INTEROP_RETRY_TOKEN.len;
+    guard token.len > pfx_len else { return false; }
+    guard core::ct_eq_bytes(token[..pfx_len], INTEROP_RETRY_TOKEN) else { return false; }
+    let cid_len = token[pfx_len] as i64;
+    let cid_start = pfx_len + 1;
+    let cid_end = cid_start + cid_len;
+    guard cid_len <= 20 && cid_end == token.len else { return false; }
+    return out_odcid.try_set(token[cid_start..cid_end]);
+}
+
 fn check_server_retry_gate(
-    udp_tr:   net::Transport,
-    pre_hdr:  const quic::QuicHeader&,
-    srv_cid:  const u8[:],
-    testcase: const u8[:],
+    udp_tr:    net::Transport,
+    pre_hdr:   const quic::QuicHeader&,
+    srv_cid:   const u8[:],
+    testcase:  const u8[:],
+    out_odcid: u8[..20]&,
 ) -> bool {
-    guard testcase == "retry" else { return true; }
+    guard testcase == "retry" else { return out_odcid.try_set(pre_hdr.dcid[..]); }
     if pre_hdr.token.len == 0 {
+        var tok:        u8[..128]  = [];
         var retry_wire: u8[..1024] = [];
-        if build_retry_packet(pre_hdr.dcid[..], pre_hdr.scid[..], srv_cid, INTEROP_RETRY_TOKEN, retry_wire) {
+        if build_retry_token_with_odcid(pre_hdr.dcid[..], tok) &&
+            build_retry_packet(pre_hdr.dcid[..], pre_hdr.scid[..], srv_cid, tok[..], retry_wire) {
             let _ = net::send(udp_tr, retry_wire[..]);
         }
         return false;
     }
-    return core::ct_eq_bytes(pre_hdr.token[..], INTEROP_RETRY_TOKEN);
+    return verify_retry_token_odcid(pre_hdr.token[..], out_odcid);
 }
 
 fn server_finish_tls_handshake(
@@ -969,6 +1002,46 @@ fn server_stream_1rtt_payload(
     return true;
 }
 
+fn read_next_srv_1rtt_stream_payload(
+    sock:      i64,
+    srv:       quic::QuicConnection&,
+    rx_buf:    u8[:],
+    plain_buf: u8[..16384]&,
+    out_pay:   u8[>..]&,
+) -> bool {
+    out_pay.clear();
+    var p_ip: u32 = 0;
+    var p_pt: u16 = 0;
+    var ack = quic::AckFrame { .. };
+    var htype = quic::QuicHeaderType.Initial;
+    for _ in 64 {
+        let n = net::udp_recvfrom(sock, rx_buf, 3000, p_ip, p_pt);
+        guard n > 0 && n <= rx_buf.len else {
+            write_stderr("SRV_ERR: req_timeout\n");
+            return false;
+        }
+        let consumed, res = quic::process_coalesced_packet(srv, rx_buf[..n], n, 2500, ack, plain_buf, htype);
+        guard consumed > 0 && res.handled && htype == quic::QuicHeaderType.OneRtt else {
+            write_stderr("SRV_ERR: req_decrypt_failed\n");
+            return false;
+        }
+        var fidx: i64 = 0;
+        while fidx < plain_buf.len {
+            let frame, ok_f = quic::decode_frame_cursor(plain_buf[..], fidx);
+            guard ok_f else {
+                write_stderr("SRV_ERR: req_frame_failed\n");
+                return false;
+            }
+            if frame.frame_type == quic::QuicFrameType.Stream {
+                out_pay.append(frame.payload);
+                return true;
+            }
+        }
+    }
+    write_stderr("SRV_ERR: req_frame_failed\n");
+    return false;
+}
+
 fn server_serve_1rtt_request(
     sock:      i64,
     udp_tr:    net::Transport,
@@ -982,25 +1055,8 @@ fn server_serve_1rtt_request(
     file_raw:  u8[>..]&,
     resp_buf:  u8[>..]&,
 ) {
-    var p_ip: u32 = 0;
-    var p_pt: u16 = 0;
-    var ack = quic::AckFrame { .. };
-    var htype = quic::QuicHeaderType.Initial;
-    let n = net::udp_recvfrom(sock, rx_buf, 3000, p_ip, p_pt);
-    guard n > 0 && n <= rx_buf.len else {
-        write_stderr("SRV_ERR: req_timeout\n");
-        return;
-    }
-
-    let consumed, res = quic::process_coalesced_packet(srv, rx_buf[..n], n, 2500, ack, plain_buf, htype);
-    guard consumed > 0 && res.handled && htype == quic::QuicHeaderType.OneRtt else {
-        write_stderr("SRV_ERR: req_decrypt_failed\n");
-        return;
-    }
-    var fidx: i64 = 0;
-    let frame, ok_f = quic::decode_frame_cursor(plain_buf[..], fidx);
-    guard ok_f && frame.frame_type == quic::QuicFrameType.Stream else {
-        write_stderr("SRV_ERR: req_frame_failed\n");
+    var req_payload: u8[>..] = [];
+    guard read_next_srv_1rtt_stream_payload(sock, srv, rx_buf, plain_buf, req_payload) else {
         return;
     }
 
@@ -1012,7 +1068,7 @@ fn server_serve_1rtt_request(
         return;
     }
     if testcase == "http3" {
-        guard prepare_h3_response_payload(www_dir, frame.payload, file_raw, resp_buf) else { return; }
+        guard prepare_h3_response_payload(www_dir, req_payload[..], file_raw, resp_buf) else { return; }
         let _ = server_stream_1rtt_payload(
             sock, udp_tr, srv, peer_cid, resp_buf[..], false, tx_pn, rx_buf, plain_buf,
         );
@@ -1020,7 +1076,7 @@ fn server_serve_1rtt_request(
     }
     var path_buf: u8[..512] = [];
     file_raw.clear();
-    guard join_dir_file(www_dir, frame.payload, path_buf) && read_file(path_buf[..], file_raw) else {
+    guard join_dir_file(www_dir, req_payload[..], path_buf) && read_file(path_buf[..], file_raw) else {
         return;
     }
     let _ = server_stream_1rtt_payload(
@@ -1029,20 +1085,20 @@ fn server_serve_1rtt_request(
 }
 
 fn server_decrypt_initial_ch(
-    udp_tr:   net::Transport,
-    srv:      quic::QuicConnection&,
-    srv_cid:  const u8[:],
-    dgram:    const u8[:],
-    testcase: const u8[:],
-    out_scid: u8[..20]&,
-    out_dcid: u8[..20]&,
-    audit:    InteropTlsAudit&,
+    udp_tr:    net::Transport,
+    srv:       quic::QuicConnection&,
+    srv_cid:   const u8[:],
+    dgram:     const u8[:],
+    testcase:  const u8[:],
+    out_scid:  u8[..20]&,
+    out_odcid: u8[..20]&,
+    audit:     InteropTlsAudit&,
 ) -> bool {
     guard dgram.len >= 1200 else { return false; }
     let pre_hdr, ok_pre = quic_internal::parse_quic_packet_pre_hp(srv, dgram, 8);
     guard ok_pre && pre_hdr.header_type == quic::QuicHeaderType.Initial else { return false; }
-    guard out_scid.try_set(pre_hdr.scid[..]) && out_dcid.try_set(pre_hdr.dcid[..]) else { return false; }
-    guard check_server_retry_gate(udp_tr, pre_hdr, srv_cid, testcase) else { return false; }
+    guard out_scid.try_set(pre_hdr.scid[..]) else { return false; }
+    guard check_server_retry_gate(udp_tr, pre_hdr, srv_cid, testcase, out_odcid) else { return false; }
     guard quic::install_initial_keys(srv, pre_hdr.dcid[..], rfc::QUIC_VERSION_1) else { return false; }
     var ack = quic::AckFrame { .. };
     let res = quic::process_datagram(srv, dgram, 1000, ack);
@@ -1065,7 +1121,7 @@ fn server_send_initial_hs_flight(
     let _ = tls::quic_tls_server_drain_crypto(tls_srv, tls::QuicTlsLevel.Handshake, tx_hs);
     return send_crypto_stream_packets(
         udp_tr, srv.tx_initial_space, quic::QuicHeaderType.Initial,
-        peer_scid, srv_cid, "", pns.tx_init_pn, tx_init[..], false,
+        peer_scid, srv_cid, "", pns.tx_init_pn, tx_init[..], true,
     ) && send_crypto_stream_packets(
         udp_tr, srv.tx_handshake_space, quic::QuicHeaderType.Handshake,
         peer_scid, srv_cid, "", pns.tx_hs_pn, tx_hs[..], false,
@@ -1279,11 +1335,34 @@ fn client_step_initial_sh(
         && drain_cli_tls_secrets(tls_cli, cli, audit);
 }
 
+fn verify_client_retry_tp(
+    tls_cli:    const tls::QuicTlsClient&,
+    testcase:   const u8[:],
+    first_dcid: const u8[:],
+    srv_cid:    const u8[:],
+) -> bool {
+    let raw_tp = tls::quic_tls_client_peer_tp(tls_cli);
+    let tp, ok_tp = quic::decode_transport_params(raw_tp[..], true);
+    guard ok_tp && tp.original_destination_connection_id[..] == first_dcid else {
+        write_stderr("CLI_ERR: odcid_mismatch\n");
+        return false;
+    }
+    if testcase == "retry" {
+        guard tp.retry_source_connection_id[..] == srv_cid else {
+            write_stderr("CLI_ERR: retry_scid_mismatch\n");
+            return false;
+        }
+    }
+    return true;
+}
+
 fn client_poll_standard_hs_flight(
     sock:         i64,
     cli:          quic::QuicConnection&,
     tls_cli:      tls::QuicTlsClient&,
+    testcase:     const u8[:],
     scid:         const u8[:],
+    first_dcid:   const u8[:],
     out_srv_cid:  const u8[:],
     out_srv_ip:   u32&,
     out_srv_port: u16&,
@@ -1302,6 +1381,7 @@ fn client_poll_standard_hs_flight(
         cli.handshake_crypto.buf.clear();
         guard drain_cli_tls_secrets(tls_cli, cli, audit) else { return false; }
         if st == tls::QuicTlsStatus.Established {
+            guard verify_client_retry_tp(tls_cli, testcase, first_dcid, out_srv_cid) else { return false; }
             var tx_hs: u8[>..] = [];
             let _ = tls::quic_tls_client_drain_crypto(tls_cli, tls::QuicTlsLevel.Handshake, tx_hs);
             return send_crypto_stream_packets(
@@ -1331,6 +1411,8 @@ fn client_drive_standard_tls(
     out_srv_port: u16&,
     audit:        InteropTlsAudit&,
 ) -> bool {
+    var first_dcid: u8[..20] = [];
+    guard first_dcid.try_set(cur_dcid[..]) else { return false; }
     var alpn_wire: u8[..32]  = [];
     var cli_tp:    u8[..512] = [];
     guard build_interop_alpn(testcase, alpn_wire)
@@ -1371,7 +1453,7 @@ fn client_drive_standard_tls(
         return false;
     }
     return client_poll_standard_hs_flight(
-        sock, cli, tls_cli, scid, out_srv_cid[..], out_srv_ip, out_srv_port, rx[..], audit,
+        sock, cli, tls_cli, testcase, scid, first_dcid[..], out_srv_cid[..], out_srv_ip, out_srv_port, rx[..], audit,
     );
 }
 
@@ -1550,21 +1632,24 @@ fn client_recv_1rtt_stream(
             return false;
         }
         var fidx: i64 = 0;
-        let frame, ok_f = quic::decode_frame_cursor(plain_buf[..], fidx);
-        guard ok_f else {
-            write_stderr("CLI_ERR: stream_frame_decode_failed\n");
-            return false;
+        var stream_fin = false;
+        var saw_stream = false;
+        while fidx < plain_buf.len {
+            let frame, ok_f = quic::decode_frame_cursor(plain_buf[..], fidx);
+            guard ok_f else {
+                write_stderr("CLI_ERR: stream_frame_decode_failed\n");
+                return false;
+            }
+            if frame.frame_type == quic::QuicFrameType.Stream {
+                saw_stream = true;
+                out_data.append(frame.payload);
+                if frame.fin { stream_fin = true; }
+            }
         }
-        if frame.frame_type == quic::QuicFrameType.HandshakeDone {
-            continue;
+        if saw_stream {
+            guard send_1rtt_ack_pkt(udp_tr, cli, srv_cid, tx_pn, ack.largest_acked) else { return false; }
         }
-        guard frame.frame_type == quic::QuicFrameType.Stream else {
-            write_stderr("CLI_ERR: unexpected_1rtt_frame\n");
-            return false;
-        }
-        out_data.append(frame.payload);
-        guard send_1rtt_ack_pkt(udp_tr, cli, srv_cid, tx_pn, ack.largest_acked) else { return false; }
-        if frame.fin { return true; }
+        if stream_fin { return true; }
     }
     return false;
 }

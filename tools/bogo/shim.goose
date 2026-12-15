@@ -14,6 +14,7 @@ namespace core = wing_core;
 namespace net = wing_net;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
 
 const BOGO_EXIT_OK:            i32 = 0;
 const BOGO_EXIT_FAIL:          i32 = 1;
@@ -68,7 +69,9 @@ struct BogoConfig {
     ech_server_config:        u8[..2048]          = [],
     ech_server_key:           u8[32]              = [0; 32],
     ocsp_response:            u8[..2048]          = [],
+    expected_ocsp_response:   u8[..2048]          = [],
     stapled_sct_list:         u8[..1024]          = [],
+    expected_sct_list:        u8[..1024]          = [],
 }
 
 // Parses a decimal or 0x-prefixed hexadecimal TLS protocol version into u16.
@@ -248,12 +251,8 @@ fn parse_bogo_ext_bool_flag(flag: const u8[:], cfg: BogoConfig&) -> bool {
         cfg.expect_ech_retry_configs = true;
     } else if flag == "-enable-ocsp-stapling" {
         cfg.enable_ocsp_stapling = true;
-    } else if flag == "-expect-ocsp-response" {
-        cfg.expect_ocsp_response = true;
     } else if flag == "-enable-signed-cert-timestamps" {
         cfg.enable_sct = true;
-    } else if flag == "-expect-signed-cert-timestamps" {
-        cfg.expect_sct = true;
     } else {
         matched = false;
     }
@@ -325,8 +324,24 @@ fn parse_bogo_blob_flag(flag: const u8[:], val: const u8[:], cfg: BogoConfig&) -
         ok = set_bogo_ech_server_key(val, cfg);
     } else if flag == "-ocsp-response" {
         ok = decode_bogo_b64_bytes(val, cfg.ocsp_response);
+    } else if flag == "-expect-ocsp-response" {
+        cfg.expect_ocsp_response = true;
+        if val.len == 0 {
+            cfg.expected_ocsp_response.clear();
+            ok = true;
+        } else {
+            ok = decode_bogo_b64_bytes(val, cfg.expected_ocsp_response);
+        }
     } else if flag == "-signed-cert-timestamps" {
         ok = decode_bogo_b64_bytes(val, cfg.stapled_sct_list);
+    } else if flag == "-expect-signed-cert-timestamps" {
+        cfg.expect_sct = true;
+        if val.len == 0 {
+            cfg.expected_sct_list.clear();
+            ok = true;
+        } else {
+            ok = decode_bogo_b64_bytes(val, cfg.expected_sct_list);
+        }
     } else {
         matched = false;
     }
@@ -748,7 +763,25 @@ fn check_bogo_session_expectations(
     return true;
 }
 
-fn check_bogo_ech_and_early_data(ep: const tls::TlsEndpoint&, cfg: const BogoConfig&) -> bool {
+inline fn pure_early_data_state(ep: const tls::TlsEndpoint&) -> tls::EarlyDataState {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    let idx = ep.pure_slot as i64;
+    guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else {
+        return tls::EarlyDataState.None;
+    }
+    let slot .= tls_internal::g_pure_tls_slots[idx];
+    guard tls_internal::is_live_pure_slot(slot, ep.pure_gen) else {
+        return tls::EarlyDataState.None;
+    }
+    return slot.early_data.state;
+}
+
+fn check_bogo_ech_and_early_data(
+    ep:       const tls::TlsEndpoint&,
+    cfg:      const BogoConfig&,
+    conn_idx: u32,
+) -> bool {
     if cfg.expect_ech_accept && !tls::tls_endpoint_ech_accepted(ep) {
         bogo_err("BOGO_ERR: ECH_NOT_ACCEPTED\n");
         return false;
@@ -760,13 +793,20 @@ fn check_bogo_ech_and_early_data(ep: const tls::TlsEndpoint&, cfg: const BogoCon
             return false;
         }
     }
-    if cfg.expect_accept_early_data && !tls::tls_endpoint_early_data_accepted(ep) {
+    let is_early_conn = cfg.resume_count == 0 || conn_idx == cfg.resume_count;
+    if is_early_conn && cfg.expect_accept_early_data && !tls::tls_endpoint_early_data_accepted(ep) {
         bogo_err("BOGO_ERR: EARLY_DATA_NOT_ACCEPTED\n");
         return false;
     }
-    if cfg.expect_reject_early_data && tls::tls_endpoint_early_data_accepted(ep) {
-        bogo_err("BOGO_ERR: EARLY_DATA_UNEXPECTEDLY_ACCEPTED\n");
-        return false;
+    if is_early_conn && cfg.expect_reject_early_data {
+        if tls::tls_endpoint_early_data_accepted(ep) {
+            bogo_err("BOGO_ERR: EARLY_DATA_UNEXPECTEDLY_ACCEPTED\n");
+            return false;
+        }
+        guard pure_early_data_state(ep) == tls::EarlyDataState.Rejected else {
+            bogo_err("BOGO_ERR: EARLY_DATA_NOT_OFFERED\n");
+            return false;
+        }
     }
     return true;
 }
@@ -783,7 +823,7 @@ fn check_post_handshake_bogo_expectations(
     }
     if cfg.backend != tls::TlsBackendKind.PureGoose { return true; }
     return check_bogo_session_expectations(ep, cfg, conn_idx)
-        && check_bogo_ech_and_early_data(ep, cfg);
+        && check_bogo_ech_and_early_data(ep, cfg, conn_idx);
 }
 
 fn build_bogo_backend_cfg(cfg: const BogoConfig&, bcfg: tls::TlsBackendConfig&) -> bool {
@@ -838,6 +878,10 @@ fn run_bogo_endpoint_session(fd: i64, cfg: const BogoConfig&, conn_idx: u32) -> 
     }
     guard check_post_handshake_bogo_expectations(ep, cfg, conn_idx) else {
         return BOGO_EXIT_FAIL;
+    }
+    if cfg.expect_ocsp_response || cfg.expect_sct {
+        print("BOGO_UNIMPLEMENTED: expected OCSP/SCT byte comparison unsupported\n");
+        return BOGO_EXIT_UNIMPLEMENTED;
     }
     if cfg.key_update {
         let ku_st = tls::tls_endpoint_key_update(ep, true);

@@ -876,8 +876,8 @@ fn test_realtime_and_cli_uncut(t: lit::T&) {
         sub.assert_true(realtime::unsubscribe_transport(tree, tr, "room/#"), "TopicTree unsubscribe_transport");
         let _ = realtime::unsubscribe_all_transport(tree, tr);
 
-        let loc_s = rfc::H3Settings { enable_connect_protocol: 1, enable_webtransport: 1, webtransport_max_sessions: 4, .. };
-        let peer_s = rfc::H3Settings { enable_connect_protocol: 1, enable_webtransport: 1, webtransport_max_sessions: 8, .. };
+        let loc_s = rfc::H3Settings { enable_connect_protocol: 1, enable_webtransport: 1, h3_datagram: 1, webtransport_max_sessions: 4, .. };
+        let peer_s = rfc::H3Settings { enable_connect_protocol: 1, enable_webtransport: 1, h3_datagram: 1, webtransport_max_sessions: 8, .. };
         sub.assert_eq(realtime::effective_webtransport_max_sessions(loc_s, peer_s), 4, "WT effective max sessions");
         var wt_s = realtime::WebTransportSession { session_id: 4, is_active: true, .. };
         var wt_buf1: u8[>..] = [];

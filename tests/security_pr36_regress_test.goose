@@ -507,7 +507,7 @@ fn test_round3_tls_quic_alerts(t: lit::T&) {
             ..
         };
         var ee_bad: u8[..32] = [];
-        ee_bad.append_u16_be(12);
+        ee_bad.append_u16_be(8);
         ee_bad.append_u16_be(rfc::TLS_EXT_QUIC_TRANSPORT_PARAMETERS);
         ee_bad.append_u16_be(0);
         ee_bad.append_u16_be(rfc::TLS_EXT_EARLY_DATA);
