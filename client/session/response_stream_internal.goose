@@ -8,6 +8,7 @@ import std;
 import core;
 import rfc.http;
 import rfc.h2;
+import rfc.h3_quic;
 import http.request;
 import http.response;
 import http.headers;
@@ -92,6 +93,23 @@ fn send_h2_rst_cancel(conn: net::PooledConnection&, stream_id: u32) {
     if wire::encode_rst_stream_frame(stream_id, rfc::H2_ERR_CANCEL, frame) {
         let _ = wing::send_all(conn.transport, frame[..]);
     }
+}
+
+fn retire_h3_ep_stream(slot_idx: i64, slot_gen: u64, stream_id: u64) {
+    guard stream_id > 0 && slot_idx >= 0 && slot_idx < g_h3_ep_pool.len &&
+        is_live_h3_ep_slot(slot_idx, slot_gen) else { return; }
+    let slot .= g_h3_ep_pool[slot_idx];
+    let _ = http3::cancel_request_stream(slot.h3_conn, stream_id);
+    var dec_bytes: u8[>..] = [];
+    let _ = http3::drain_qpack_decoder_stream(slot.h3_conn, dec_bytes);
+    if dec_bytes.len > 0 && slot.qdec_sid != 18446744073709551615 {
+        let _ = quic::quic_endpoint_stream_write(slot.qep, slot.conn_id, slot.qdec_sid, dec_bytes[..], false);
+    }
+    let _ = quic::quic_endpoint_stream_reset(slot.qep, slot.conn_id, stream_id, rfc::H3_ERR_REQUEST_CANCELLED);
+    let _ = quic::quic_endpoint_stream_stop_sending(
+        slot.qep, slot.conn_id, stream_id, rfc::H3_ERR_REQUEST_CANCELLED,
+    );
+    h3_ep_flush_tx(slot, max(core::sim_now_ns(), 0) as u64);
 }
 
 fn stream_drain_decoded_buf(stream: client::ResponseStream&, dst: u8[:]) -> i64 {
@@ -422,23 +440,35 @@ fn open_h1_response_stream(
     );
 }
 
+fn flush_h2_realtime_window_updates(
+    conn:         net::PooledConnection&,
+    stream_id:    u32,
+    pending_conn: u32&,
+    pending_strm: u32&,
+    stream_ended: bool,
+) -> bool {
+    var wu: u8[..32] = [];
+    if pending_conn >= H2_STREAM_WU_THRESHOLD {
+        guard wire::encode_window_update_frame(0, pending_conn, wu) else { return false; }
+        pending_conn = 0;
+    }
+    if !stream_ended && pending_strm >= H2_STREAM_WU_THRESHOLD {
+        guard wire::encode_window_update_frame(stream_id, pending_strm, wu) else {
+            return false;
+        }
+        pending_strm = 0;
+    }
+    guard wu.len > 0 else { return true; }
+    return wing::send_all(conn.transport, wu[..]);
+}
+
 fn flush_h2_stream_window_updates(
     conn:   net::PooledConnection&,
     stream: client::ResponseStream&,
 ) -> bool {
-    var wu: u8[..32] = [];
-    if stream.h2_pending_conn_wu >= H2_STREAM_WU_THRESHOLD {
-        guard wire::encode_window_update_frame(0, stream.h2_pending_conn_wu, wu) else { return false; }
-        stream.h2_pending_conn_wu = 0;
-    }
-    if !stream.completed && stream.h2_pending_strm_wu >= H2_STREAM_WU_THRESHOLD {
-        guard wire::encode_window_update_frame(stream.h2_stream_id, stream.h2_pending_strm_wu, wu) else {
-            return false;
-        }
-        stream.h2_pending_strm_wu = 0;
-    }
-    guard wu.len > 0 else { return true; }
-    return wing::send_all(conn.transport, wu[..]);
+    return flush_h2_realtime_window_updates(
+        conn, stream.h2_stream_id, stream.h2_pending_conn_wu, stream.h2_pending_strm_wu, stream.completed,
+    );
 }
 
 // Strips RFC 9113 Section 6.2 optional Pad Length and Priority fields from a HEADERS payload.
@@ -492,8 +522,11 @@ fn handle_h2_stream_control_frame(
     }
     if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
         guard payload.len == 4 else { return false; }
-        let inc = core::read_be_u32(payload, 0) & 0x7FFFFFFF;
-        return inc > 0;
+        let inc = (core::read_be_u32(payload, 0) & 0x7FFFFFFF) as i64;
+        let next_win = core::add_sat_i64(conn.h2_peer_conn_send_window, inc);
+        guard inc > 0 && next_win <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
+        conn.h2_peer_conn_send_window = next_win;
+        return true;
     }
     var dummy_state = H2RecvState { .. };
     var ctrl_out: u8[..64] = [];
@@ -719,6 +752,15 @@ fn wait_h2_response_headers_abortable(
     }
 }
 
+inline fn adjust_stream_window_for_settings(old_init: u32, new_init: u32, stream_win: i64&) -> bool {
+    guard new_init != old_init else { return true; }
+    let delta = (new_init as i64) - old_init;
+    let next_win = stream_win + delta;
+    guard next_win <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
+    stream_win = next_win;
+    return true;
+}
+
 fn pump_h2_stream_send_window_abortable(
     conn:       net::PooledConnection&,
     hpack_idx:  i32,
@@ -726,11 +768,13 @@ fn pump_h2_stream_send_window_abortable(
     signal:     const client::AbortSignal&,
     out_stream: client::ResponseStream&,
     stream_win: i64&,
+    wr_dl:      i64 = 0,
 ) -> http::Error {
     let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
     var hdr = http2::FrameHeader { .. };
     var pay: u8[..16384] = [];
-    let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
+    let read_dl = wing::calc_body_deadline_ns(timeout_ms);
+    let deadline_ns = if wr_dl > 0 { min(read_dl, wr_dl) } else { read_dl };
     while conn.h2_peer_conn_send_window <= 0 || stream_win <= 0 {
         guard !signal.aborted else { return make_abort_error(signal); }
         let rem_ms, ok_t = wing::next_body_step_timeout_ms(deadline_ns, timeout_ms);
@@ -743,8 +787,17 @@ fn pump_h2_stream_send_window_abortable(
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 peer stalled send window");
         }
         if hdr.stream_id == 0 {
+            let old_init = conn.h2_peer_initial_window_size;
             guard handle_h2_stream_control_frame(hdr, pay[..], conn, hpack_enc, out_stream) else {
                 return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 control frame error");
+            }
+            if out_stream.h2_saw_goaway {
+                return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 peer sent GOAWAY during upload");
+            }
+            let new_init = conn.h2_peer_initial_window_size;
+            guard hdr.frame_type != rfc::H2_FRAME_SETTINGS ||
+                adjust_stream_window_for_settings(old_init, new_init, stream_win) else {
+                return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 SETTINGS window overflow");
             }
             continue;
         }
@@ -788,7 +841,7 @@ fn send_h2_stream_body_abortable(
         guard !signal.aborted else { return make_abort_error(signal); }
         if conn.h2_peer_conn_send_window <= 0 || stream_win <= 0 {
             let w_err = pump_h2_stream_send_window_abortable(
-                conn, hpack_idx, timeout_ms, signal, out_stream, stream_win,
+                conn, hpack_idx, timeout_ms, signal, out_stream, stream_win, wr_dl,
             );
             guard http::ok(w_err) else { return w_err; }
         }
@@ -1152,14 +1205,11 @@ fn close_h3_response_stream(stream: client::ResponseStream&) {
         return;
     }
     let slot .= g_h3_ep_pool[s_idx];
+    if slot.in_use > 0 {
+        slot.in_use -= 1;
+    }
     if !stream.completed || stream.aborted {
-        let _ = http3::cancel_request_stream(slot.h3_conn, stream.h3_stream_id);
-        var dec_bytes: u8[>..] = [];
-        let _ = http3::drain_qpack_decoder_stream(slot.h3_conn, dec_bytes);
-        if dec_bytes.len > 0 && slot.qdec_sid != 18446744073709551615 {
-            let _ = quic::quic_endpoint_stream_write(slot.qep, slot.conn_id, slot.qdec_sid, dec_bytes[..], false);
-        }
-        h3_ep_flush_tx(slot, core::sim_now_ns() as u64);
+        retire_h3_ep_stream(s_idx, stream.h3_slot_gen, stream.h3_stream_id);
     }
 }
 
@@ -1175,7 +1225,17 @@ fn close_redirect_hop_stream(session: client::Session&, stream: client::Response
     guard conn_id >= 0 else { return; }
     let c_idx = session.pool.find_connection_index(conn_id);
     if c_idx >= 0 && c_idx < session.pool.conns.len && stream.proto == client::ResponseStreamProto.Http2 {
-        send_h2_rst_cancel(session.pool.conns[c_idx], stream.h2_stream_id);
+        let conn .= session.pool.conns[c_idx];
+        if !stream.completed || stream.aborted {
+            send_h2_rst_cancel(conn, stream.h2_stream_id);
+        }
+        let can_reuse = !stream.h2_saw_goaway && !stream.h2_retire_conn && !conn.no_new_exchanges &&
+            conn.rx_buf.try_set(stream.rx_buf[..]);
+        if can_reuse {
+            let now_ns = core::mul_sat_i64(client::effective_clock_us(session), 1000);
+            session.pool.release_connection(conn_id, now_ns);
+            return;
+        }
     }
     session.pool.close_pooled_connection(conn_id);
 }
@@ -1229,7 +1289,10 @@ fn read_h3_body_chunk(
             h3_ep_close_slot(s_idx);
             return 0, client::ResponseStreamReadStatus.Error;
         }
-        if n > 0 { return n, client::ResponseStreamReadStatus.Data; }
+        if n > 0 {
+            slot.last_used_ns = core::sim_now_ns();
+            return n, client::ResponseStreamReadStatus.Data;
+        }
         let done, ok_lim = h3_ep_is_stream_complete(slot.h3_conn, stream.h3_stream_id, stream.h3_is_head, max_cap);
         guard ok_lim else {
             h3_ep_close_slot(s_idx);
@@ -1291,6 +1354,8 @@ fn populate_opened_h3_stream(
     let _ = session.last_remote_ip.try_set(slot.peer_ip[..]);
     session.last_tls_used = true;
     let _ = session.last_tls_alpn.try_set("h3");
+    slot.last_used_ns = core::sim_now_ns();
+    slot.in_use = core::add_sat_i64(slot.in_use, 1) as i32;
     return http::Error { .. };
 }
 
@@ -1313,6 +1378,9 @@ fn open_h3_response_stream(
         h3_ep_close_slot(slot_idx);
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to open HTTP/3 request stream");
     }
+    let slot_gen = slot.generation;
+    var committed = false;
+    defer if !committed { retire_h3_ep_stream(slot_idx, slot_gen, q_sid); };
     let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
     guard !signal.aborted else { return make_abort_error(signal); }
     guard h3_ep_send_request_stream(slot, q_sid, ctx, url_val, deadline_ns) else {
@@ -1325,7 +1393,7 @@ fn open_h3_response_stream(
         let sc, has_sc = http3::get_status_code(slot.h3_conn, q_sid);
         if has_sc && (sc >= 200 || sc == rfc::STATUS_SWITCHING_PROTOCOLS) {
             let pop_err = populate_opened_h3_stream(session, slot_idx, slot, q_sid, is_head, sc, out_stream);
-            if !http::ok(pop_err) { h3_ep_close_slot(slot_idx); }
+            if !http::ok(pop_err) { h3_ep_close_slot(slot_idx); } else { committed = true; }
             return pop_err;
         }
         guard core::sim_now_ns() < deadline_ns else {
@@ -1398,7 +1466,7 @@ fn try_acquire_stream_h3_slot(
 
 fn open_single_stream_hop(
     session:     client::Session&,
-    ctx:         const RequestExecutionContext&,
+    ctx:         RequestExecutionContext&,
     url_val:     const core::Url&,
     proxy_url:   const u8[:],
     proxy_chain: const net::ProxyChain&,
@@ -1420,19 +1488,28 @@ fn open_single_stream_hop(
     };
     let _ = out_stream.effective_url.try_set(url_val.href[..]);
 
+    let h3_t0 = core::sim_now_ns();
     let h3_slot, used_h3, h3_err = try_acquire_stream_h3_slot(session, url_val, proxy_chain, now_sec, signal);
     if used_h3 {
         guard http::ok(h3_err) else { return h3_err; }
+        let h3_d_us = div_euclid(core::sub_sat_i64(core::sim_now_ns(), h3_t0), 1000);
+        ctx.timings.ssl_us = core::add_sat_i64(ctx.timings.ssl_us, h3_d_us);
+        let h3_w0 = core::sim_now_ns();
         let o_err = open_h3_response_stream(session, ctx, url_val, h3_slot, read_tmo, signal, out_stream);
         guard http::ok(o_err) else { return o_err; }
+        ctx.timings.wait_us = core::add_sat_i64(
+            ctx.timings.wait_us, div_euclid(core::sub_sat_i64(core::sim_now_ns(), h3_w0), 1000),
+        );
         out_stream.active = true;
         return http::Error { .. };
     }
 
+    let dial_t0 = core::sim_now_ns();
     let conn_id, dial_err = acquire_stream_pooled_conn_with_ctx(
         session, ctx, url_val, proxy_url, proxy_chain, now_sec, now_ms, now_ns, signal,
     );
     guard http::ok(dial_err) else { return dial_err; }
+    let dial_us = div_euclid(core::sub_sat_i64(core::sim_now_ns(), dial_t0), 1000);
     var committed = false;
     defer if !committed {
         session.pool.close_pooled_connection(conn_id);
@@ -1444,12 +1521,22 @@ fn open_single_stream_hop(
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "connection lost after dial");
     }
     let conn .= session.pool.conns[c_idx];
+    record_session_transport_meta(session, conn);
+    if session.last_tls_used {
+        ctx.timings.ssl_us = core::add_sat_i64(ctx.timings.ssl_us, dial_us);
+    } else {
+        ctx.timings.connect_us = core::add_sat_i64(ctx.timings.connect_us, dial_us);
+    }
+    let wait_t0 = core::sim_now_ns();
     let head_err = if conn.protocol == net::NegotiatedProtocol.Http2 {
         open_h2_response_stream(session, conn, ctx, url_val, url_val.is_secure_scheme(), read_tmo, signal, out_stream)
     } else {
         open_h1_response_stream(session, conn, ctx, url_val, read_tmo, signal, out_stream)
     };
     guard http::ok(head_err) else { return head_err; }
+    ctx.timings.wait_us = core::add_sat_i64(
+        ctx.timings.wait_us, div_euclid(core::sub_sat_i64(core::sim_now_ns(), wait_t0), 1000),
+    );
     out_stream.conn_id = conn_id;
     out_stream.active = true;
     committed = true;
@@ -1496,9 +1583,16 @@ fn step_stream_pipeline_hop(
     var empty_arena = http::OverflowArena { .. };
     ingest_hop_response_cookies(session, ctx, url_val, samesite_eval, out_stream.headers, empty_arena);
     let loc_hdr = http::get_header(out_stream.headers, "Location");
-    let can_redir = rfc::is_redirect_status(out_stream.status_code) &&
-        loc_hdr.len > 0 && ctx.redirect_mode == client::RedirectMode.Follow;
-    guard can_redir else { return true, http::Error { .. }; }
+    let is_redir = rfc::is_redirect_status(out_stream.status_code) && loc_hdr.len > 0;
+    guard is_redir else { return true, http::Error { .. }; }
+    if ctx.redirect_mode == client::RedirectMode.Manual {
+        return true, http::Error { .. };
+    }
+    if ctx.redirect_mode == client::RedirectMode.Error {
+        close_redirect_hop_stream(session, out_stream);
+        out_stream = client::ResponseStream { .. };
+        return false, http::make_error(rfc::STATUS_BAD_REQUEST, "redirect", "redirects disabled by mode");
+    }
 
     var tmp_resp = http::Response {
         status_code: out_stream.status_code, headers: copy(out_stream.headers), ..
@@ -1507,6 +1601,9 @@ fn step_stream_pipeline_hop(
     close_redirect_hop_stream(session, out_stream);
     out_stream = client::ResponseStream { .. };
     guard follow else { return false, redir_err; }
+    ctx.redirect_us = core::add_sat_i64(
+        ctx.redirect_us, core::sub_sat_i64(client::effective_clock_us(session), hop_us),
+    );
     guard ctx.url_chain.len > 0 else {
         return false, http::make_error(rfc::STATUS_BAD_REQUEST, "redirect", "redirect chain empty");
     }
@@ -1521,6 +1618,9 @@ fn open_stream_with_pipeline(
     out_stream: client::ResponseStream&,
 ) -> http::Error {
     out_stream = client::ResponseStream { .. };
+    session.last_timings = client::RequestTimings { .. };
+    session.last_redirect_us = 0;
+    session.last_total_us = 0;
     guard !signal.aborted else { return make_abort_error(signal); }
     let now_us = client::effective_clock_us(session);
     var url_val = core::Url { .. };
@@ -1539,7 +1639,12 @@ fn open_stream_with_pipeline(
             session, ctx, url_val, proxy_url, signal, noop, out_stream,
         );
         if !http::ok(err) { return err; }
-        if done { return http::Error { .. }; }
+        if done {
+            out_stream.redirect_count = ctx.redirect_count as i32;
+            session.last_timings = ctx.timings;
+            session.last_redirect_us = ctx.redirect_us;
+            return http::Error { .. };
+        }
     }
     return http::make_error(rfc::STATUS_BAD_REQUEST, "redirect", "maximum redirect hops exceeded");
 }
@@ -1672,27 +1777,45 @@ fn read_h1_mmap_response(
         hdr_buf.append(conn.rx_buf[..]);
         conn.rx_buf.clear();
     }
-    let hdr_end, ok_hdr = wing::read_response_headers_into(conn, hdr_buf, eff_tmo);
-    guard ok_hdr && hdr_end >= 0 && hdr_end <= hdr_buf.len else { return false; }
-    http::reset_response(out_resp);
-    guard wing::parse_response_headers(hdr_buf[..hdr_end], out_resp) else { return false; }
-    let left_start = hdr_end + 4;
-    guard left_start >= 0 && left_start <= hdr_buf.len else { return false; }
-    let leftover = hdr_buf[left_start..hdr_buf.len];
-    var hop_req = http::Request { .. };
-    let _ = hop_req.method.try_set(ctx.current_method[..]);
-    http::copy_headers(ctx.headers, hop_req.headers);
-    let ok_b, keep_alive = wing::pump_response_body(
-        conn, hop_req, out_resp, leftover, eff_tmo, max_b,
-    );
-    guard ok_b else { return false; }
-    out_resp.effective_url = copy(url_val.href);
-    http::copy_headers(ctx.headers, out_resp.sent_headers);
-    if keep_alive && !session.http1_0 && conn.rx_buf.len == 0 && !conn.source_exhausted {
-        session.pool.release_connection(conn_id, core::mul_sat_i64(client::effective_clock_us(session), 1000));
-        released = true;
+    let deadline_ns = wing::calc_body_deadline_ns(eff_tmo);
+    var interim_count: i32 = 0;
+    loop {
+        let rem_ms, ok_t = wing::next_body_step_timeout_ms(deadline_ns, eff_tmo);
+        guard ok_t else { return false; }
+        let hdr_end, ok_hdr = wing::read_response_headers_into(conn, hdr_buf, rem_ms);
+        guard ok_hdr && hdr_end >= 0 && hdr_end <= hdr_buf.len else { return false; }
+        http::reset_response(out_resp);
+        guard wing::parse_response_headers(hdr_buf[..hdr_end], out_resp) else { return false; }
+        let left_start = hdr_end + 4;
+        guard left_start >= 0 && left_start <= hdr_buf.len else { return false; }
+        let is_interim = out_resp.status_code >= 100 && out_resp.status_code < 200 &&
+            out_resp.status_code != rfc::STATUS_SWITCHING_PROTOCOLS;
+        if is_interim {
+            guard !out_resp.had_te_cl_conflict &&
+                !http::has_header(out_resp.headers, "Transfer-Encoding") &&
+                !http::has_header(out_resp.headers, "Content-Length") else {
+                return false;
+            }
+            interim_count += 1;
+            guard interim_count <= 5 else { return false; }
+            hdr_buf.compact_wire_buffer(left_start);
+            continue;
+        }
+        let leftover = hdr_buf[left_start..hdr_buf.len];
+        var hop_req = http::Request { .. };
+        let _ = hop_req.method.try_set(ctx.current_method[..]);
+        http::copy_headers(ctx.headers, hop_req.headers);
+        let ok_b, keep_alive = wing::pump_response_body(conn, hop_req, out_resp, leftover, eff_tmo, max_b);
+        guard ok_b else { return false; }
+        out_resp.effective_url = copy(url_val.href);
+        http::copy_headers(ctx.headers, out_resp.sent_headers);
+        if keep_alive && !session.http1_0 && conn.rx_buf.len == 0 && !conn.source_exhausted {
+            session.pool.release_connection(conn_id, core::mul_sat_i64(client::effective_clock_us(session), 1000));
+            released = true;
+        }
+        return true;
     }
-    return true;
+    return false;
 }
 
 fn send_h1_mmap_upload(
@@ -1768,7 +1891,7 @@ fn send_h2_mmap_upload_chunks(
     while off < mf.size {
         if conn.h2_peer_conn_send_window <= 0 || stream_win <= 0 {
             let w_err = pump_h2_stream_send_window_abortable(
-                conn, hpack_idx, eff_tmo, sig, out_stream, stream_win,
+                conn, hpack_idx, eff_tmo, sig, out_stream, stream_win, wr_dl,
             );
             guard http::ok(w_err) else { return false; }
         }
@@ -1894,6 +2017,8 @@ fn wait_h3_mmap_response(
     let is_head = ctx.current_method[..] == "HEAD";
     var out_body: u8[>..] = [];
     loop {
+        let _ = http3::drain_response_body(slot.h3_conn, q_sid, out_body);
+        guard out_body.len <= max_body else { return false; }
         let done, ok_lim = h3_ep_is_stream_complete(slot.h3_conn, q_sid, is_head, max_body);
         guard ok_lim else { return false; }
         if done { break; }
@@ -2014,7 +2139,11 @@ fn execute_file_upload_internal(
     } else {
         var cl_buf: u8[..32] = [];
         mf.size.format_u64_dec(cl_buf);
-        http::set_header(ctx.headers, "Content-Length", cl_buf[..]);
+        guard http::insert_header(ctx.headers, "Content-Length", cl_buf[..]) else {
+            return http::Response { .. }, http::make_error(
+                rfc::STATUS_BAD_REQUEST, "upload", "Content-Length header exceeds capacity",
+            );
+        }
     }
     let resolved_chain, ok_p = resolve_effective_hop_proxy(
         session, url_val.hostname(), url_val.is_secure_scheme(), proxy_url,

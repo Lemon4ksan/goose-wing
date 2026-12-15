@@ -431,6 +431,8 @@ fn none_profile() -> ClientProfile {
 }
 
 // Constructs a profile according to the specified Profile enum.
+// Governs headers, Akamai/p0f/JA4 export, and TLS shaping flags; PureGoose ClientHello
+// emits a fixed TLS 1.3 cipher suite list rather than the preset cipher order.
 fn new_client_profile(kind: Profile) -> ClientProfile {
     return match kind {
         Chrome => chrome_profile(),

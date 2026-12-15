@@ -20,6 +20,7 @@ import client.client;
 import client.session.exec;
 import .response_stream_internal;
 import .realtime_internal;
+import .stage_bricks_internal;
 
 namespace client_internal = wing_client_internal;
 namespace core = wing_core;
@@ -164,29 +165,37 @@ fn execute_file_upload(
     req:       const http::Request&,
     file_path: const u8[:],
 ) -> http::Response, http::Error {
-    if session.mock_routes.len > 0 {
-        let mf, ok_mf = core::mmap_file_open(file_path);
-        guard ok_mf else {
+    guard session.mock_routes.len > 0 else {
+        return client_internal::execute_file_upload_internal(session, req, file_path);
+    }
+    let mf, ok_mf = core::mmap_file_open(file_path);
+    guard ok_mf else {
+        return http::Response { .. }, http::make_error(
+            rfc::STATUS_BAD_REQUEST, "file", "failed to open upload file",
+        );
+    }
+    defer core::mmap_file_close(mf);
+    guard mf.size <= 16777216 else {
+        return http::Response { .. }, http::make_error(
+            rfc::STATUS_BAD_REQUEST, "file", "mock upload file exceeds 16 MiB limit",
+        );
+    }
+    var mreq = copy(req);
+    var buf: u8[32768] = [0; 32768];
+    var off: u64       = 0;
+    while off < mf.size {
+        let want = min(mf.size - off, 32768) as i64;
+        guard want > 0 && want <= buf.len else { break; }
+        let got, ok_r = core::mmap_file_read(mf, off, buf[..want]);
+        guard ok_r && got > 0 && got <= want else {
             return http::Response { .. }, http::make_error(
-                rfc::STATUS_BAD_REQUEST, "file", "failed to open upload file",
+                rfc::STATUS_BAD_REQUEST, "file", "failed reading mock upload file",
             );
         }
-        defer core::mmap_file_close(mf);
-        var mreq = copy(req);
-        var buf: u8[32768] = [0; 32768];
-        var off: u64       = 0;
-        let limit = min(mf.size, 16777216);
-        while off < limit {
-            let want = min(limit - off, 32768) as i64;
-            guard want > 0 && want <= buf.len else { break; }
-            let got, ok_r = core::mmap_file_read(mf, off, buf[..want]);
-            guard ok_r && got > 0 && got <= want else { break; }
-            mreq.body.append(buf[..got]);
-            off += got as! u64;
-        }
-        return do(session, mreq);
+        mreq.body.append(buf[..got]);
+        off += got as! u64;
     }
-    return client_internal::execute_file_upload_internal(session, req, file_path);
+    return do(session, mreq);
 }
 
 fn download_stream_mock<F: fn(const StreamProgress&)>(
@@ -221,6 +230,61 @@ fn download_stream_mock<F: fn(const StreamProgress&)>(
     return http::Error { .. };
 }
 
+fn download_stream_decoded_live<F: fn(const StreamProgress&)>(
+    session:   Session&,
+    req:       const http::Request&,
+    stream:    ResponseStream&,
+    sig:       const AbortSignal&,
+    eff_chunk: i64,
+    out_body:  u8[>..]&,
+    out_resp:  http::Response&,
+) -> http::Error {
+    var scratch: u8[..65536] = [];
+    scratch.resize(65536, 0);
+    out_resp.body.clear();
+    loop {
+        let n, st = read_response_stream_chunk(session, stream, scratch[..], sig);
+        if st == ResponseStreamReadStatus.Error || st == ResponseStreamReadStatus.Aborted {
+            out_resp.body.clear();
+            return http::make_error(
+                rfc::STATUS_BAD_GATEWAY, "stream", "live response stream read failure", http::ErrorKind.Stream,
+            );
+        }
+        if st == ResponseStreamReadStatus.Data && n > 0 && n <= scratch.len {
+            out_resp.body.append(scratch[..n]);
+        }
+        if st == ResponseStreamReadStatus.Eof { break; }
+    }
+    http::copy_headers(stream.trailers, out_resp.trailers);
+    var dec_err = http::Error { .. };
+    guard client_internal::decode_stream_egress_body(session, req, out_resp, dec_err) else {
+        out_resp.body.clear();
+        return if !http::ok(dec_err) {
+            dec_err
+        } else {
+            http::make_error(rfc::STATUS_BAD_GATEWAY, "protocol", "response egress decode failed")
+        };
+    }
+    out_body.clear();
+    let total = out_resp.body.len;
+    var off: i64 = 0;
+    while off < total {
+        let end_off = min(off + eff_chunk, total);
+        guard end_off > off && end_off <= total else { break; }
+        out_body.append(out_resp.body[off..end_off]);
+        off = end_off;
+        let p = StreamProgress {
+            bytes_processed: off as! u64,
+            total_bytes:     total,
+            percent:         min(100.0, ((off as f64) * 100.0) / (total as f64)),
+            is_finished:     off >= total,
+        };
+        F(&p);
+    }
+    out_resp.body.clear();
+    return http::Error { .. };
+}
+
 fn download_stream<F: fn(const StreamProgress&)>(
     session:    Session&,
     url:        const u8[:],
@@ -228,7 +292,7 @@ fn download_stream<F: fn(const StreamProgress&)>(
     out_body:   u8[>..]&,
 ) -> http::Response, http::Error {
     var resp = http::Response { .. };
-    if session.mock_routes.len > 0 {
+    if session.mock_routes.len > 0 || session.has_invalid_sig_config || session.sig_public_key.len > 0 {
         let m_err = download_stream_mock(session, url, chunk_size, out_body, resp) { p => F(&p); };
         return resp, m_err;
     }
@@ -244,8 +308,18 @@ fn download_stream<F: fn(const StreamProgress&)>(
     guard http::ok(open_err) else { return resp, open_err; }
     defer close_response_stream(session, stream);
 
-    out_body.clear();
     let eff_chunk = min(max(chunk_size, 1), 65536);
+    let ce = http::get_header(stream.headers, "Content-Encoding").trim_lws();
+    let needs_egress = (session.auto_decompress && ce.len > 0 && !ce.eq_ascii_fold("identity")) ||
+        session.strict_content_decoding || session.verify_content_digest;
+    if needs_egress {
+        let d_err = download_stream_decoded_live(session, req, stream, sig, eff_chunk, out_body, resp) { p =>
+            F(&p);
+        };
+        return resp, d_err;
+    }
+
+    out_body.clear();
     var scratch: u8[..65536] = [];
     scratch.resize(eff_chunk, 0);
     loop {
@@ -256,17 +330,19 @@ fn download_stream<F: fn(const StreamProgress&)>(
                 rfc::STATUS_BAD_GATEWAY, "stream", "live response stream read failure", http::ErrorKind.Stream,
             );
         }
-        let done = stream.completed ||
-            (stream.content_length >= 0 && (stream.bytes_read as i64) >= stream.content_length);
-        let pct = if stream.content_length > 0 {
-            min(100.0, ((stream.bytes_read as f64) * 100.0) / (stream.content_length as f64))
-        } else {
-            0.0
-        };
         if st == ResponseStreamReadStatus.Data && n > 0 && n <= scratch.len {
             out_body.append(scratch[..n]);
+            let delivered = out_body.len as! u64;
+            let has_pending = stream.decoded_pos >= 0 && stream.decoded_pos < stream.decoded_buf.len;
+            let done = !has_pending && (stream.completed ||
+                (stream.content_length >= 0 && (delivered as i64) >= stream.content_length));
+            let pct = if stream.content_length > 0 {
+                min(100.0, ((delivered as f64) * 100.0) / (stream.content_length as f64))
+            } else {
+                0.0
+            };
             let p = StreamProgress {
-                bytes_processed: stream.bytes_read,
+                bytes_processed: delivered,
                 total_bytes:     stream.content_length,
                 percent:         pct,
                 is_finished:     done,

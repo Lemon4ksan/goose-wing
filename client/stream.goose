@@ -529,6 +529,7 @@ struct ResponseStream {
     proto:              ResponseStreamProto  = ResponseStreamProto.Http1,
     framing:            ResponseBodyFraming  = ResponseBodyFraming.Empty,
     status_code:        i32                  = 0,
+    redirect_count:     i32                  = 0,
     protocol:           u8[..16]             = [],
     effective_url:      u8[..2048]           = [],
     headers:            http::HeaderMap      = http::HeaderMap { .. },

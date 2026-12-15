@@ -619,6 +619,24 @@ fn run_client_decompress_and_limit_stage(
     return dec_v;
 }
 
+// Applies `run_client_decompress_and_limit_stage` to a buffered live stream response.
+//
+// Example:
+//   out_resp = { headers: "Content-Encoding: gzip", body: <gz> }
+//   returns: true, out_resp.body = <plain>
+fn decode_stream_egress_body(
+    session:  client::Session&,
+    req:      const http::Request&,
+    out_resp: http::Response&,
+    out_err:  http::Error&,
+) -> bool {
+    var arena = http::OverflowArena { .. };
+    let cur_url, _ = core::parse_url(out_resp.effective_url[..]);
+    let ctx = RequestExecutionContext { .. };
+    let v = run_client_decompress_and_limit_stage(session, req, cur_url, ctx, out_resp, out_err, arena);
+    return match v { Abort _ => false, _ => true };
+}
+
 // Strips hop-by-hop `Transfer-Encoding` and decodes H1 chunked payloads + trailers for H2/H3 hops.
 fn prepare_unframed_h2_h3_request(
     headers:         const http::HeaderMap&,

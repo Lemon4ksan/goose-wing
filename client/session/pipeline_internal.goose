@@ -757,7 +757,9 @@ fn execute_single_client_hop_iteration<UserStage>(
 
     var hop_reval_idx = if ctx.redirect_count == 0 { cache_revalidate_idx } else { -1 };
     let cache_lookup_on = wire::is_ingress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_IN_CACHE_LOOKUP);
-    if ctx.redirect_count > 0 && cache_lookup_on {
+    let taint_blocks_cache = ctx.cache_taint.saw_no_store ||
+        (session.cache.options.shared && ctx.cache_taint.saw_private);
+    if ctx.redirect_count > 0 && cache_lookup_on && !taint_blocks_cache {
         let v_redir_cache, r_idx = stage_cache_lookup(
             req, current_url.href[..], cache_ts.now_sec, ctx.headers, resp,
             session.cache, session.enable_cache, ctx.current_method[..],

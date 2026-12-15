@@ -140,7 +140,7 @@ fn execute_serve_cmd(cfg: const CliConfig&) -> i64 {
     var server = server::new_http_server_with_quota(cfg.bind_host[..], actual_port, quota);
     let _ = server.server_name.try_set("goose-wing-cli/1.0");
     server.pipeline.enable_csrf_guard = false;
-    server.shutdown_grace_ns = 200000000;
+    server.shutdown_grace_ns = if cfg.max_reqs > 0 { 5000000000 } else { 2000000000 };
     server.handle_os_signals = true;
     server::init_run_state(server);
 

@@ -194,23 +194,29 @@ fn accept_webtransport_connect_request(
     return true;
 }
 
-// Checks whether both HTTP/3 endpoints negotiated Extended CONNECT and WebTransport (draft-16 §3.1).
+// Checks whether both HTTP/3 endpoints negotiated Extended CONNECT, H3 datagrams, and WebTransport (draft-16 §3.1).
+// Callers must also verify QUIC datagram transport-parameter support (`max_datagram_frame_size > 0`) on the connection.
 fn is_webtransport_negotiated(
-    local_settings: const rfc::H3Settings&,
-    peer_settings:  const rfc::H3Settings&,
+    local_settings:            const rfc::H3Settings&,
+    peer_settings:             const rfc::H3Settings&,
+    quic_datagrams_negotiated: bool = true,
 ) -> bool {
-    return local_settings.enable_connect_protocol > 0 &&
+    return quic_datagrams_negotiated &&
+        local_settings.enable_connect_protocol > 0 &&
         peer_settings.enable_connect_protocol > 0 &&
+        local_settings.h3_datagram > 0 &&
+        peer_settings.h3_datagram > 0 &&
         local_settings.enable_webtransport > 0 &&
         peer_settings.enable_webtransport > 0;
 }
 
 // Returns the negotiated concurrent WebTransport session cap across local and peer HTTP/3 settings.
 fn effective_webtransport_max_sessions(
-    local_settings: const rfc::H3Settings&,
-    peer_settings:  const rfc::H3Settings&,
+    local_settings:            const rfc::H3Settings&,
+    peer_settings:             const rfc::H3Settings&,
+    quic_datagrams_negotiated: bool = true,
 ) -> u64 {
-    guard is_webtransport_negotiated(local_settings, peer_settings) else { return 0; }
+    guard is_webtransport_negotiated(local_settings, peer_settings, quic_datagrams_negotiated) else { return 0; }
     let local_cap = if local_settings.webtransport_max_sessions > 0 {
         local_settings.webtransport_max_sessions
     } else {

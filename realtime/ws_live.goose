@@ -57,6 +57,26 @@ fn send_all_transport(t: net::Transport, data: const u8[:]) -> bool {
     return true;
 }
 
+// Writes a full WebSocket frame to `conn.tr`, invalidating `conn` if a partial frame write fails mid-frame.
+fn send_all_conn_transport(conn: WsConn&, data: const u8[:]) -> bool {
+    let n_total = data.len;
+    var off: i64 = 0;
+    while off < n_total {
+        let n = conn.tr.send(data[off..]);
+        if n <= 0 || n > n_total - off {
+            if off > 0 {
+                if net::is_connected(conn.tr) { conn.tr.close(); }
+                conn.tr = net::Transport.Disconnected;
+                conn.open = false;
+                conn.ws.is_closed = true;
+            }
+            return false;
+        }
+        off += n;
+    }
+    return true;
+}
+
 // Reads HTTP/1.1 headers up to `\r\n\r\n` into `out_head`, saving trailing bytes in `out_leftover`.
 //
 // Example:
@@ -238,7 +258,7 @@ fn ws_negotiate_client_pmd(
         return true;
     }
     guard ext_cnt == 1 && offered_extensions.len > 0 else { return false; }
-    let neg, ok_neg = negotiate_permessage_deflate(ext_val, cfg);
+    let neg, ok_neg = realtime_internal::validate_pmd_server_response(ext_val, offered_extensions, cfg);
     guard ok_neg else { return false; }
     apply_live_pmd_config(conn.ws, neg);
     return true;
@@ -370,7 +390,7 @@ fn ws_try_send_pmd_frame(conn: WsConn&, opcode: u8, payload: const u8[:]) -> boo
     guard ok_mask else { return false, true; }
     var wire_out: u8[>..] = [];
     encode_ws_frame_compressed(wire_out, opcode, comp_buf[..eff_len], conn.ws.is_client, mask, true);
-    guard wire_out.len > 0 && send_all_transport(conn.tr, wire_out[..]) else {
+    guard wire_out.len > 0 && send_all_conn_transport(conn, wire_out[..]) else {
         return false, true;
     }
     if reset_tx {
@@ -396,7 +416,7 @@ fn ws_encode_and_send_frame(
         ) else {
             return false;
         }
-        return send_all_transport(conn.tr, wire_stack[..]);
+        return send_all_conn_transport(conn, wire_stack[..]);
     }
     var wire_out: u8[>..] = [];
     guard realtime_internal::try_encode_ws_frame(
@@ -404,7 +424,7 @@ fn ws_encode_and_send_frame(
     ) else {
         return false;
     }
-    return send_all_transport(conn.tr, wire_out[..]);
+    return send_all_conn_transport(conn, wire_out[..]);
 }
 
 fn ws_send_data_frame(conn: WsConn&, opcode: u8, payload: const u8[:]) -> bool {
@@ -466,7 +486,7 @@ fn ws_send_ping(conn: WsConn&, payload: const u8[:]) -> bool {
     var wire_out: u8[..256] = [];
     send_ping(conn.ws, payload, wire_out);
     guard wire_out.len > 0 else { return false; }
-    return send_all_transport(conn.tr, wire_out[..]);
+    return send_all_conn_transport(conn, wire_out[..]);
 }
 
 fn ws_drain_peer_close(conn: WsConn&, drain_timeout_ms: u32) {
@@ -539,8 +559,11 @@ inline fn is_ws_data_message(view: const WsMessageView&) -> bool {
         (view.opcode == rfc::WS_OPCODE_TEXT || view.opcode == rfc::WS_OPCODE_BINARY);
 }
 
-fn inflate_live_ws_pmd(
-    conn:        WsConn&,
+// Inflates a compressed `permessage-deflate` WebSocket message view into `out_payload`,
+// updating `rx_history` or emitting a close frame into `reply` on RFC 7692 / UTF-8 errors.
+fn inflate_ws_pmd_payload(
+    ws:          WebSocketSession&,
+    rx_history:  u8[..32768]&,
     view:        const WsMessageView&,
     pmd_comp:    u8[>..]&,
     pmd_plain:   u8[>..]&,
@@ -549,16 +572,15 @@ fn inflate_live_ws_pmd(
 ) -> bool {
     pmd_comp.clear();
     pmd_plain.clear();
-    let raw_max = if conn.ws.max_payload_length > 0 {
-        min(conn.ws.max_payload_length, 0x7FFFFFFFFFFFFFFF) as i64
+    let raw_max = if ws.max_payload_length > 0 {
+        min(ws.max_payload_length, 0x7FFFFFFFFFFFFFFF) as i64
     } else {
         WS_LIVE_UNLIMITED_PMD_CAP
     };
     let ratio_cap = max(WS_LIVE_MIN_PMD_CAP, core::mul_sat_i64(view.payload.len, WS_LIVE_MAX_PMD_RATIO));
     let max_pay = min(raw_max, ratio_cap);
-    guard conn.ws.permessage_deflate && view.payload.len > 0 && max_pay > 0 else {
-        close(conn.ws, rfc::WS_STATUS_PROTOCOL_ERROR, "unexpected compressed frame", reply);
-        if reply.len > 0 { let _ = send_all_transport(conn.tr, reply[..]); }
+    guard ws.permessage_deflate && view.payload.len > 0 && max_pay > 0 else {
+        close(ws, rfc::WS_STATUS_PROTOCOL_ERROR, "unexpected compressed frame", reply);
         return false;
     }
 
@@ -566,10 +588,10 @@ fn inflate_live_ws_pmd(
     pmd_comp.append(view.payload);
     pmd_comp.append(tail[..]);
 
-    let rx_bits = if conn.ws.is_client { conn.ws.server_max_window_bits } else { conn.ws.client_max_window_bits };
+    let rx_bits = if ws.is_client { ws.server_max_window_bits } else { ws.client_max_window_bits };
     let rx_win = realtime_internal::pmd_window_bits_to_bytes(rx_bits);
-    let reset_rx = ws_should_reset_decompressor(conn.ws);
-    let dict = if reset_rx { "" } else { conn.rx_history[..] };
+    let reset_rx = ws_should_reset_decompressor(ws);
+    let dict = if reset_rx { "" } else { rx_history[..] };
 
     var inf_err, _ = core::inflate_ex(pmd_comp[..], pmd_plain, dict, max_pay, rx_win);
     if inf_err != core::CompressError.None && inf_err != core::CompressError.OutputBufferOverflow {
@@ -577,28 +599,40 @@ fn inflate_live_ws_pmd(
         inf_err, _ = core::inflate_ex(view.payload, pmd_plain, dict, max_pay, rx_win);
     }
     if inf_err == core::CompressError.OutputBufferOverflow {
-        close(conn.ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "compressed message exceeds max payload", reply);
-        if reply.len > 0 { let _ = send_all_transport(conn.tr, reply[..]); }
+        close(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "compressed message exceeds max payload", reply);
         return false;
     }
     if inf_err != core::CompressError.None {
-        close(conn.ws, rfc::WS_STATUS_PROTOCOL_ERROR, "invalid permessage-deflate stream", reply);
-        if reply.len > 0 { let _ = send_all_transport(conn.tr, reply[..]); }
+        close(ws, rfc::WS_STATUS_PROTOCOL_ERROR, "invalid permessage-deflate stream", reply);
         return false;
     }
     if view.opcode == rfc::WS_OPCODE_TEXT && !pmd_plain[..].validate_utf8() {
-        close(conn.ws, rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in compressed text frame", reply);
-        if reply.len > 0 { let _ = send_all_transport(conn.tr, reply[..]); }
+        close(ws, rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in compressed text frame", reply);
         return false;
     }
 
     if reset_rx {
-        conn.rx_history.clear();
+        rx_history.clear();
     } else {
-        realtime_internal::update_pmd_window_history(conn.rx_history, pmd_plain[..], rx_win);
+        realtime_internal::update_pmd_window_history(rx_history, pmd_plain[..], rx_win);
     }
     out_payload.append(pmd_plain[..]);
     return true;
+}
+
+fn inflate_live_ws_pmd(
+    conn:        WsConn&,
+    view:        const WsMessageView&,
+    pmd_comp:    u8[>..]&,
+    pmd_plain:   u8[>..]&,
+    out_payload: u8[>..]&,
+    reply:       u8[..256]&,
+) -> bool {
+    let ok = inflate_ws_pmd_payload(conn.ws, conn.rx_history, view, pmd_comp, pmd_plain, out_payload, reply);
+    if !ok && reply.len > 0 {
+        let _ = send_all_transport(conn.tr, reply[..]);
+    }
+    return ok;
 }
 
 // Attempts to consume one buffered RFC 6455 frame from `conn.rx_buf`.

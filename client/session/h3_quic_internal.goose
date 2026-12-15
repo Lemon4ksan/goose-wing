@@ -100,25 +100,27 @@ struct H3QuicHopState {
 }
 
 struct H3PooledEndpointSlot {
-    active:         bool               = false,
-    established:    bool               = false,
-    preambles_sent: bool               = false,
-    generation:     u64                = 0,
-    session_tag:    u64                = 0,
-    policy_hash:    u64                = 0,
-    origin_key:     u8[..280]          = [],
-    peer_ip:        u8[..128]          = [],
-    peer_port:      u16                = 0,
-    expected_addr:  core::IpAddr       = core::IpAddr { .. },
-    fd:             i64                = -1,
-    ep_poll:        i64                = -1,
-    qep:            quic::QuicEndpoint = quic::QuicEndpoint { .. },
-    conn_id:        u64                = 0,
-    h3_conn:        http3::Connection  = http3::Connection { .. },
-    ctrl_sid:       u64                = 0,
-    qenc_sid:       u64                = 0,
-    qdec_sid:       u64                = 0,
-    last_used_ns:   i64                = 0,
+    active:                     bool               = false,
+    established:                bool               = false,
+    preambles_sent:             bool               = false,
+    generation:                 u64                = 0,
+    session_tag:                u64                = 0,
+    policy_hash:                u64                = 0,
+    origin_key:                 u8[..280]          = [],
+    peer_ip:                    u8[..128]          = [],
+    peer_port:                  u16                = 0,
+    expected_addr:              core::IpAddr       = core::IpAddr { .. },
+    fd:                         i64                = -1,
+    ep_poll:                    i64                = -1,
+    qep:                        quic::QuicEndpoint = quic::QuicEndpoint { .. },
+    conn_id:                    u64                = 0,
+    h3_conn:                    http3::Connection  = http3::Connection { .. },
+    ctrl_sid:                   u64                = 0,
+    qenc_sid:                   u64                = 0,
+    qdec_sid:                   u64                = 0,
+    last_used_ns:               i64                = 0,
+    in_use:                     i32                = 0,
+    local_max_dgram_frame_size: u64                = 0,
 }
 
 var g_h3_ep_pool:          H3PooledEndpointSlot[16] = [H3PooledEndpointSlot { .. }; 16];
@@ -850,14 +852,16 @@ fn h3_ep_alloc_slot() -> i64 {
             return i;
         }
     }
-    var oldest_idx: i64 = 0;
-    var oldest_ns = g_h3_ep_pool[0].last_used_ns;
+    var oldest_idx: i64 = -1;
+    var oldest_ns:  i64 = 0;
     for i in H3_QUIC_POOL_CAP {
-        if g_h3_ep_pool[i].last_used_ns < oldest_ns {
+        guard g_h3_ep_pool[i].in_use <= 0 else { continue; }
+        if oldest_idx < 0 || g_h3_ep_pool[i].last_used_ns < oldest_ns {
             oldest_ns = g_h3_ep_pool[i].last_used_ns;
             oldest_idx = i;
         }
     }
+    guard oldest_idx >= 0 else { return -1; }
     h3_ep_close_slot(oldest_idx);
     return oldest_idx;
 }
@@ -1028,12 +1032,13 @@ fn h3_ep_open_and_dial_slot(
     guard http::ok(prep_err) else { return -1; }
 
     let ep_cfg = quic::QuicEndpointConfig {
-        accept_incoming:   false,
-        enable_retry:      true,
-        preferred_version: rfc::QUIC_VERSION_1,
-        max_conns:         8,
-        idle_timeout_ms:   30000,
-        alpn_wire:         "\x02h3",
+        accept_incoming:         false,
+        enable_retry:            true,
+        preferred_version:       rfc::QUIC_VERSION_1,
+        max_conns:               8,
+        idle_timeout_ms:         30000,
+        max_datagram_frame_size: 65535,
+        alpn_wire:               "\x02h3",
         ..
     };
     var qep, ok_q = quic::quic_endpoint_open(ep_cfg);
@@ -1082,18 +1087,19 @@ fn h3_ep_open_and_dial_slot(
         g_h3_next_slot_gen = 1;
     }
     g_h3_ep_pool[slot_idx] = H3PooledEndpointSlot {
-        active:        true,
-        generation:    g_h3_next_slot_gen,
-        session_tag:   s_tag,
-        policy_hash:   p_hash,
-        peer_port:     target_port,
-        expected_addr: exp_addr,
-        fd:            fd,
-        ep_poll:       ep_poll,
-        qep:           qep,
-        conn_id:       conn_id,
-        h3_conn:       http3::new_client_connection(h3_settings),
-        last_used_ns:  core::sim_now_ns(),
+        active:                     true,
+        generation:                 g_h3_next_slot_gen,
+        session_tag:                s_tag,
+        policy_hash:                p_hash,
+        peer_port:                  target_port,
+        expected_addr:              exp_addr,
+        fd:                         fd,
+        ep_poll:                    ep_poll,
+        qep:                        qep,
+        conn_id:                    conn_id,
+        h3_conn:                    http3::new_client_connection(h3_settings),
+        last_used_ns:               core::sim_now_ns(),
+        local_max_dgram_frame_size: ep_cfg.max_datagram_frame_size,
         ..
     };
     guard g_h3_ep_pool[slot_idx].origin_key.try_set(origin_buf) &&
@@ -1279,6 +1285,8 @@ fn h3_ep_exchange_on_slot(
     let is_head = ctx.current_method[..] == "HEAD";
     var out_body: u8[>..] = [];
     loop {
+        let _ = http3::drain_response_body(slot.h3_conn, q_sid, out_body);
+        guard out_body.len <= max_body else { return false; }
         let done, ok_lim = h3_ep_is_stream_complete(slot.h3_conn, q_sid, is_head, max_body);
         guard ok_lim else { return false; }
         if done { break; }

@@ -17,10 +17,16 @@ namespace http = wing_http;
 namespace realtime = wing_realtime;
 namespace rfc = wing_rfc;
 
-fn apply_resolve_overrides(sess: client::Client&, cfg: const CliConfig&) {
+fn apply_resolve_overrides(sess: client::Client&, cfg: const CliConfig&) -> bool {
     for &r in cfg.resolves {
-        let _ = sess.add_resolve_override(r.host[..], r.port, r.ip[..]);
+        guard sess.add_resolve_override(r.host[..], r.port, r.ip[..]) else {
+            if !cfg.silent || cfg.show_error {
+                write_stderr("wing: invalid or too many --resolve overrides\n");
+            }
+            return false;
+        }
     }
+    return true;
 }
 
 fn apply_cli_no_proxy_rules(sess: client::Client&, cfg: const CliConfig&) -> bool {
@@ -250,17 +256,26 @@ fn write_dump_headers_file(cfg: const CliConfig&, res: const http::Response&) ->
     return core::write_file_nofollow(cfg.dump_header_file[..], dump[..], false);
 }
 
-fn load_and_save_cookie_jars(sess: client::Client&, cfg: const CliConfig&, save_phase: bool) {
+fn load_and_save_cookie_jars(sess: client::Client&, cfg: const CliConfig&, save_phase: bool) -> bool {
     if save_phase {
-        guard cfg.cookie_jar_out.len > 0 else { return; }
+        guard cfg.cookie_jar_out.len > 0 else { return true; }
         var out_jar: u8[>..] = [];
         sess.jar.export_netscape(out_jar);
         if cfg.cookie_jar_out[..] == "-" {
             write_stdout(out_jar);
-        } else {
-            let _ = core::write_file_nofollow(cfg.cookie_jar_out[..], out_jar[..], false);
+            return true;
         }
-        return;
+        guard core::write_file_nofollow(cfg.cookie_jar_out[..], out_jar[..], false) else {
+            if !cfg.silent || cfg.show_error {
+                var err_out: u8[>..] = [];
+                err_out.append("wing: failed to save cookie jar: ");
+                sanitize_terminal_text(cfg.cookie_jar_out[..], err_out);
+                err_out.push('\n');
+                write_stderr(err_out);
+            }
+            return false;
+        }
+        return true;
     }
     let now_us = client::effective_clock_us(sess);
     if cfg.cookie_jar_in.len > 0 && file_exists(cfg.cookie_jar_in[..]) {
@@ -275,6 +290,7 @@ fn load_and_save_cookie_jars(sess: client::Client&, cfg: const CliConfig&, save_
             seed_inline_cookies_to_jar(sess.jar, cfg.url[..], h.value[..], now_us);
         }
     }
+    return true;
 }
 
 fn configure_cli_session(cfg: const CliConfig&, sess: client::Client&) -> i64 {
@@ -312,8 +328,8 @@ fn configure_cli_session(cfg: const CliConfig&, sess: client::Client&) -> i64 {
     if cfg.enable_dot { client::enable_dot(sess, cfg.dot_host[..], cfg.dot_host[..]); }
     if cfg.enable_ech { client::enable_ech(sess, true); }
 
-    apply_resolve_overrides(sess, cfg);
-    load_and_save_cookie_jars(sess, cfg, false);
+    guard apply_resolve_overrides(sess, cfg) else { return 2; }
+    let _ = load_and_save_cookie_jars(sess, cfg, false);
     if cfg.max_retries > 0 { let _ = sess.add_app_retry(cfg.max_retries, true); }
     if cfg.basic_user.len > 0 { sess.set_credentials(cfg.basic_user[..], cfg.basic_pass[..]); }
     return 0;
@@ -368,62 +384,46 @@ fn execute_ws_client_cmd(cfg: const CliConfig&, sess: client::Client&) -> i64 {
     var wrote_file = false;
     loop {
         let rc = realtime::ws_recv_frame(ws_conn, out_op, payload, wait_ms);
-        guard rc == 1 else { return if rc == -1 { 1 } else { 0 }; }
-        if cfg.output_file.len > 0 {
-            guard core::write_file_nofollow(cfg.output_file[..], payload[..], wrote_file) else {
-                return 1;
+        if rc == 0 { return 0; }
+        guard rc == 1 else {
+            if !cfg.silent || cfg.show_error {
+                write_stderr("wing: WebSocket receive failed\n");
             }
-            wrote_file = true;
-        } else {
+            return 1;
+        }
+        if cfg.output_file.len == 0 {
             out_buf.clear();
             append_cli_text(payload[..], cfg.raw_output, out_buf);
             if out_buf.len > 0 && out_buf[out_buf.len - 1] != '\n' { out_buf.push('\n'); }
             write_stdout(out_buf);
+            continue;
         }
+        guard core::write_file_nofollow(cfg.output_file[..], payload[..], wrote_file) else {
+            if !cfg.silent || cfg.show_error {
+                var err_out: u8[>..] = [];
+                err_out.append("wing: failed to write output file: ");
+                sanitize_terminal_text(cfg.output_file[..], err_out);
+                err_out.push('\n');
+                write_stderr(err_out);
+            }
+            return 1;
+        }
+        wrote_file = true;
     }
     return 0;
 }
 
-fn is_same_url_origin(a: const core::Url&, b: const core::Url&) -> bool {
-    return a.scheme() == b.scheme() &&
-        a.hostname().eq_ascii_fold(b.hostname()) &&
-        a.effective_port() == b.effective_port();
-}
-
 fn stream_open_final_response(
-    cfg:           const CliConfig&,
     sess:          client::Client&,
     req:           const http::Request&,
     stream:        client::ResponseStream&,
     out_redirects: i32&,
 ) -> http::Error {
     out_redirects = 0;
-    var cur_req = copy(req);
     let sig = client::AbortSignal { .. };
-    loop {
-        let err = client::open_response_stream(sess, cur_req, sig, stream);
-        guard err.ok() else { return err; }
-        let is_redir = cfg.follow_redirects && rfc::is_redirect_status(stream.status_code);
-        let loc = http::get_header(stream.headers, "Location").trim_lws();
-        guard is_redir && loc.len > 0 && out_redirects < cfg.max_redirects else {
-            return http::Error { .. };
-        }
-        let base_u, _ = core::parse_url(cur_req.url[..]);
-        let next_u, u_err = core::parse_url_with_base(loc, base_u);
-        guard u_err == core::UrlParseError.None && next_u.valid else { return http::Error { .. }; }
-        let code = stream.status_code;
-        client::close_response_stream(sess, stream);
-        if !is_same_url_origin(base_u, next_u) {
-            let _ = cur_req.headers.remove_header("Authorization");
-            let _ = cur_req.headers.remove_header("Cookie");
-        }
-        if code == 301 || code == 302 || code == 303 {
-            let _ = cur_req.method.try_set("GET");
-            cur_req.body.clear();
-        }
-        let _ = cur_req.url.try_set(next_u.href[..]);
-        out_redirects += 1;
-    }
+    let err = client::open_response_stream(sess, req, sig, stream);
+    guard err.ok() else { return err; }
+    out_redirects = stream.redirect_count;
     return http::Error { .. };
 }
 
@@ -478,7 +478,7 @@ fn try_streaming_output_download(
 
     var stream = client::ResponseStream { .. };
     var redirects: i32 = 0;
-    out_err = stream_open_final_response(cfg, sess, req, stream, redirects);
+    out_err = stream_open_final_response(sess, req, stream, redirects);
     guard out_err.ok() else { return true, false; }
 
     let has_ce = http::get_header(stream.headers, "Content-Encoding").len > 0;
@@ -556,6 +556,12 @@ fn execute_client_cmd(cfg: const CliConfig&) -> i64 {
     var req = http::Request { .. };
     var resume_off: i64 = 0;
     guard build_cli_request(cfg, req, resume_off) else { return 2; }
+    if cfg.fail_with_body && resume_off > 0 && cfg.output_file.len > 0 {
+        if !cfg.silent || cfg.show_error {
+            write_stderr("wing: --fail-with-body cannot be combined with nonzero resume offset\n");
+        }
+        return 2;
+    }
     if cfg.verbose && (!cfg.silent || cfg.show_error) {
         print_client_verbose_request(cfg, req);
     }
@@ -582,7 +588,7 @@ fn execute_client_cmd(cfg: const CliConfig&) -> i64 {
     let delta_ns = (core::sub_sat_u64(t1_ns, t0_ns) & 0x7FFFFFFFFFFFFFFF) as i64;
     let elapsed_ms = max(0, core::nanos(delta_ns).as_millis()) as u64;
 
-    load_and_save_cookie_jars(sess, cfg, true);
+    let ok_jar = load_and_save_cookie_jars(sess, cfg, true);
     if !write_dump_headers_file(cfg, res) && (!cfg.silent || cfg.show_error) {
         var err_out: u8[>..] = [];
         err_out.append("wing: failed to write dump header file: ");
@@ -595,5 +601,6 @@ fn execute_client_cmd(cfg: const CliConfig&) -> i64 {
     }
     let skip_fail_body = cfg.fail_on_error && !cfg.fail_with_body && res.status_code >= 400;
     print_client_response(cfg, sess, req, res, elapsed_ms, skip_fail_body, dl_bytes, ul_bytes);
+    if !ok_jar { return 1; }
     return if cfg.fail_on_error && res.status_code >= 400 { 22 } else { 0 };
 }

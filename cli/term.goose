@@ -418,7 +418,7 @@ fn append_client_response_headers(
     dl_bytes_override: i64,
     out:               u8[>..]&,
 ) {
-    if cfg.verbose {
+    if cfg.verbose && (!cfg.silent || cfg.show_error) {
         append_verbose_wire_summary(cfg, sess, res, out);
     }
     let nc = cfg.no_color;

@@ -757,12 +757,13 @@ fn enqueue_palette_msg_to_topic(
 
         var cur = b_entry.head_sub;
         while cur >= 0 {
+            let cur_i64: i64 = cur;
+            guard cur_i64 >= 0 && cur_i64 < tree.nodes.len else { break; }
+            let next = tree.nodes[cur_i64].next_sub;
             if realtime_internal::queue_subscriber_batch(tree, cur, msg_idx, sender_fd, seen_fds, seen_mask) {
                 queued += 1;
             }
-            let cur_i64: i64 = cur;
-            guard cur_i64 >= 0 && cur_i64 < tree.nodes.len else { break; }
-            cur = tree.nodes[cur_i64].next_sub;
+            cur = next;
         }
     }
 

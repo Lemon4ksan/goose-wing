@@ -538,13 +538,6 @@ fn handle_httpbin_sse(query: const u8[:], req: const http::Request&, res: http::
     realtime::init_response(res);
     res.body.clear();
 
-    var start_id: u64 = 1;
-    let last_hdr = req.header("Last-Event-ID").trim_lws();
-    if last_hdr.len > 0 {
-        let parsed_id, ok_id = last_hdr.parse_u64_dec();
-        if ok_id { start_id = core::add_sat_u64(parsed_id, 1); }
-    }
-
     var count:     u64      = 3;
     var count_buf: u8[..32] = [];
     if query.get_query_param_fast("count", count_buf) == core::QueryParamMatch.Value {
@@ -554,10 +547,26 @@ fn handle_httpbin_sse(query: const u8[:], req: const http::Request&, res: http::
         }
     }
 
+    var start_id: u64 = 1;
+    let last_hdr = req.header("Last-Event-ID").trim_lws();
+    if last_hdr.len > 0 {
+        let parsed_id, ok_id = last_hdr.parse_u64_dec();
+        if ok_id {
+            guard parsed_id <= 0xFFFFFFFFFFFFFFFF - count else {
+                res.status_code = 400;
+                res.set_header("Content-Type", "text/plain");
+                res.body.clear();
+                res.body.append("Last-Event-ID overflows SSE event ID range\n");
+                return true;
+            }
+            start_id = parsed_id + 1;
+        }
+    }
+
     var id_buf:   u8[..32]  = [];
     var data_buf: u8[..256] = [];
     for idx in count {
-        let ev_id = core::add_sat_u64(start_id, idx);
+        let ev_id = start_id + idx;
         id_buf.clear();
         ev_id.format_u64_dec(id_buf);
         let ev_name = if idx == 0 {

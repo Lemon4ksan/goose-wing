@@ -123,6 +123,9 @@ struct P0fSocketOpts {
 // ---- Client Persona & Settings Types ---------------------------------------
 
 // Client identity profile mode.
+// Presets configure HTTP headers, Akamai HTTP/2, p0f, JA4 calculation/export, and TLS
+// shaping flags (`grease_enabled`, `compress_certificate`, PQ groups). The PureGoose TLS
+// ClientHello emits a fixed TLS 1.3 cipher suite list rather than the preset cipher order.
 enum Profile {
     Wing,    // Authentic Wing Zero-Heap Systems Engine identity (Default)
     Chrome,  // Google Chrome 131 browser profile

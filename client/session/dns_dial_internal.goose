@@ -1349,19 +1349,19 @@ fn race_ssrf_candidates_happy_eyeballs(
     eff_timeout: u32,
     now_ms:      i64,
     out_res:     DialResult&,
-) -> bool {
-    guard candidates.len > 0 else { return false; }
+) -> bool, bool {
+    guard candidates.len > 0 else { return false, false; }
     if candidates.len == 1 {
         for &cand in candidates {
             let sock = dial_session_tcp_ip(session, cand.ip[..], cand.port, eff_timeout);
-            guard sock > 0 else { return false; }
+            guard sock > 0 else { return false, true; }
             out_res.sock = sock;
             let _ = out_res.ip.try_set(cand.ip[..]);
-            return true;
+            return true, true;
         }
     }
     let epfd = net::epoll_create();
-    guard epfd >= 0 else { return false; }
+    guard epfd >= 0 else { return false, false; }
     var fds: i64[16] = [-1; 16];
     defer {
         for &fd in fds {
@@ -1375,7 +1375,8 @@ fn race_ssrf_candidates_happy_eyeballs(
     };
     var mgr = net::new_attempt_manager();
     mgr.start_attempt_race(candidates, now_ms);
-    return run_he_race_epoll_loop(session, epfd, candidates, fds, mgr, eff_timeout, now_ms, out_res);
+    let won = run_he_race_epoll_loop(session, epfd, candidates, fds, mgr, eff_timeout, now_ms, out_res);
+    return won, true;
 }
 
 fn dial_live_tcp_or_proxy(
@@ -1395,8 +1396,12 @@ fn dial_live_tcp_or_proxy(
         );
     }
     var res = DialResult { .. };
-    if race_ssrf_candidates_happy_eyeballs(session, candidates, eff_timeout, now_ms, res) {
+    let won, attempted = race_ssrf_candidates_happy_eyeballs(session, candidates, eff_timeout, now_ms, res);
+    if won {
         return res, http::Error { .. };
+    }
+    if attempted {
+        return DialResult { .. }, http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "TCP connect failed");
     }
     if !session.ssrf_guard.enabled &&
         !session.enable_dot &&
@@ -1491,6 +1496,13 @@ fn establish_pooled_connection(
     dns_candidates: const net::DnsCandidate[:],
     spec:           const PooledDialSpec&,
 ) -> i32, http::Error {
+    let cap_connect_tls = spec.is_https && session.tls_handshake_timeout_ms <= 0 &&
+        session.connect_timeout_ms > 0 && spec.connect_timeout_ms > 0;
+    let conn_dl_ns = if cap_connect_tls {
+        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(spec.connect_timeout_ms, 1000000))
+    } else {
+        0
+    };
     let dial_res, dial_err = dial_live_tcp_or_proxy(
         session,
         spec.proxy_url,
@@ -1503,7 +1515,17 @@ fn establish_pooled_connection(
         spec.now_ms,
     );
     guard http::ok(dial_err) else { return -1, dial_err; }
+    var eff_spec = spec;
+    if cap_connect_tls {
+        let rem_ns = core::sub_sat_i64(conn_dl_ns, core::sim_now_ns());
+        guard rem_ns > 0 else {
+            net::fd_close(dial_res.sock);
+            return -1, http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "tls", "connect timeout exhausted before TLS");
+        }
+        let rem_ms = min(max(div_euclid(rem_ns, 1000000), 1), spec.connect_timeout_ms) as u32;
+        eff_spec.tls_timeout_ms = min(eff_spec.tls_timeout_ms, rem_ms);
+    }
     return register_dialed_socket_to_pool(
-        session, pool_key, proxy_chain, dial_res.sock, dial_res.ip[..], spec,
+        session, pool_key, proxy_chain, dial_res.sock, dial_res.ip[..], eff_spec,
     );
 }

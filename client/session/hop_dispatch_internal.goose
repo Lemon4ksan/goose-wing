@@ -385,10 +385,11 @@ fn poll_tcp_race_events(
     cand_ip:    const u8[:],
     active_tcp: bool&,
     win_ip:     u8[..64]&,
+    wait_ms:    i32 = 50,
 ) -> i64 {
     var fds:  i64[..4] = [];
     var tags: u64[..4] = [];
-    let n = net::epoll_wait(race_ep, fds, tags, 50);
+    let n = net::epoll_wait(race_ep, fds, tags, max(wait_ms, 1));
     guard n > 0 else { return -1; }
     let limit = min(n as i64, tags.len);
     var t_idx: i64 = 0;
@@ -457,8 +458,16 @@ fn race_h3_and_tcp_until_winner(
         }
         guard !h3_fail || active_tcp else { break; }
         guard active_tcp else { continue; }
-        let won_fd = poll_tcp_race_events(session, race_ep, tcp_fd, cand.ip[..], active_tcp, win_ip);
-        if won_fd > 0 { return false, won_fd, win_ip; }
+        let rem_ns = core::sub_sat_i64(deadline_ns, core::sim_now_ns());
+        guard rem_ns > 0 else { break; }
+        let poll_ms = min(max(div_euclid(rem_ns, 1000000), 1), 50) as i32;
+        let won_fd = poll_tcp_race_events(session, race_ep, tcp_fd, cand.ip[..], active_tcp, win_ip, poll_ms);
+        if won_fd > 0 {
+            if core::sim_now_ns() <= deadline_ns { return false, won_fd, win_ip; }
+            net::fd_close(won_fd);
+            active_tcp = false;
+            break;
+        }
     }
     if active_tcp && tcp_fd > 0 { net::fd_close(tcp_fd); }
     return false, -1, win_ip;
@@ -502,7 +511,6 @@ fn try_staggered_h3_race_hop(
         );
         if win_fd > 0 {
             h3_ep_close_slot(h3_slot);
-            session.altsvc.record_failure(origin_buf, now_sec);
             out_tcp_fd = win_fd;
             out_tcp_ip = win_ip;
             return false;

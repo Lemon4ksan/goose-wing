@@ -525,6 +525,13 @@ fn establish_https_transport(
                 rfc::STATUS_BAD_GATEWAY, "tls", "ECH required but no ECHConfigList available",
             );
     }
+    if session.enable_early_data && session.tls_min_version == tls::TlsMinVersion.Tls12 {
+        return net::Transport.Disconnected,
+            net::NegotiatedProtocol.Http11,
+            http::make_error(
+                rfc::STATUS_BAD_GATEWAY, "tls", "TLS 1.3 early data cannot be combined with tls_min_version = Tls12",
+            );
+    }
     let host_is_hsts = session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
     let effective_insecure_skip = session.insecure_skip_verify && !host_is_hsts;
     let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);

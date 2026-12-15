@@ -812,10 +812,16 @@ fn apply_cli_auth_or_serve_string_opt(arg: const u8[:], val: const u8[:], cfg: C
     }
     if arg == "--doh" {
         cfg.enable_doh = true;
+        guard val.len > 0 && val.len <= 256 else {
+            return true, set_cli_error(cfg, "DoH URL invalid or exceeds 256 bytes");
+        }
         return true, cfg.doh_url.try_set(val) || set_cli_error(cfg, "DoH URL too long");
     }
     if arg == "--dot" {
         cfg.enable_dot = true;
+        guard val.len > 0 && val.len <= 128 else {
+            return true, set_cli_error(cfg, "DoT host invalid or exceeds 128 bytes");
+        }
         return true, cfg.dot_host.try_set(val) || set_cli_error(cfg, "DoT host too long");
     }
     if arg == "--host" {
@@ -1018,6 +1024,20 @@ fn finalize_get_query_mode(cfg: CliConfig&) -> bool {
     if !cfg.has_explicit_m {
         let _ = cfg.method.try_set("GET");
     }
+    if cfg.upload_file.len > 0 {
+        if cfg.upload_file[..] != "-" {
+            var up_bytes: u8[>..] = [];
+            guard read_file(cfg.upload_file[..], up_bytes) else {
+                return set_cli_error(cfg, "cannot read upload file", cfg.upload_file[..]);
+            }
+            if cfg.has_body && cfg.body.len > 0 && up_bytes.len > 0 {
+                cfg.body.push('&');
+            }
+            cfg.body.append(up_bytes[..]);
+            cfg.has_body = true;
+        }
+        cfg.upload_file.clear();
+    }
     guard cfg.has_body && cfg.body.len > 0 else {
         cfg.has_body = false;
         return true;
@@ -1044,6 +1064,9 @@ fn finalize_cli_config(cfg: CliConfig&) -> bool {
         return set_cli_error(cfg, "missing target URL (try 'wing --help')");
     }
     guard finalize_get_query_mode(cfg) else { return false; }
+    if cfg.http2 && !cfg.http2_prior && cfg.url[..].starts_with_fold("http://") {
+        cfg.http2_prior = true;
+    }
 
     if cfg.remote_name && cfg.output_file.len == 0 && cfg.url.len > 0 {
         let fname = extract_remote_filename(cfg.url[..]);

@@ -289,6 +289,7 @@ fn dial_live_direct_fd(
     target_port: u16,
     timeout_ms:  u32,
 ) -> i64 {
+    let deadline_ns = core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(timeout_ms, 1000000));
     let now_us = effective_clock_us(sess);
     let now_sec = div_euclid(now_us, 1000000);
     let now_ms = div_euclid(now_us, 1000);
@@ -298,13 +299,22 @@ fn dial_live_direct_fd(
     );
     if http::ok(dns_err) && candidates.len > 0 {
         var d_res = client_internal::DialResult { .. };
-        if client_internal::race_ssrf_candidates_happy_eyeballs(sess, candidates[..], timeout_ms, now_ms, d_res) {
-            return d_res.sock;
-        }
+        let won, attempted = client_internal::race_ssrf_candidates_happy_eyeballs(
+            sess, candidates[..], timeout_ms, now_ms, d_res,
+        );
+        if won { return d_res.sock; }
+        if attempted { return -1; }
     }
-    guard !sess.ssrf_guard.enabled && !sess.enable_dot && !sess.enable_doh else { return -1; }
+    guard !sess.ssrf_guard.enabled && !sess.enable_dot && !sess.enable_doh &&
+        sess.ip_family == net::IpFamily.Auto && sess.resolve_overrides.len == 0 &&
+        sess.local_bind_addr.len == 0 else {
+        return -1;
+    }
+    let rem_ns = core::sub_sat_i64(deadline_ns, core::sim_now_ns());
+    guard rem_ns > 0 else { return -1; }
+    let rem_ms = min(max(div_euclid(rem_ns, 1000000), 1), timeout_ms) as u32;
     var win_ip: u8[..64] = [];
-    let he_fd = net::tcp_connect_happy_eyeballs(target_host, target_port, win_ip, timeout_ms);
+    let he_fd = net::tcp_connect_happy_eyeballs(target_host, target_port, win_ip, rem_ms);
     guard he_fd > 0 else { return -1; }
     let _ = net::tcp_set_nonblocking(he_fd, false);
     client_internal::apply_session_tcp_opts(sess, he_fd, win_ip[..].contains_byte(':'));
@@ -358,12 +368,23 @@ fn dial_live_transport(
         ech_list = resolved_ech;
     }
     let timeout_ms = resolve_live_connect_timeout_ms(sess);
+    let conn_dl_ns = if sess.tls_handshake_timeout_ms <= 0 && sess.connect_timeout_ms > 0 {
+        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(timeout_ms, 1000000))
+    } else {
+        0
+    };
     let fd = dial_live_hop_fd(sess, target_host, target_port, use_tls, timeout_ms);
     guard fd > 0 else { return net::Transport.Disconnected, false; }
     if !use_tls {
         return net::Transport.Tcp { fd: fd }, true;
     }
-    let tr, ok_t = upgrade_live_tls_fd(fd, sni, sess, timeout_ms, ech_list[..]);
+    var tls_tmo_ms = timeout_ms;
+    if conn_dl_ns > 0 {
+        let rem_ns = core::sub_sat_i64(conn_dl_ns, core::sim_now_ns());
+        guard rem_ns > 0 else { net::fd_close(fd); return net::Transport.Disconnected, false; }
+        tls_tmo_ms = min(max(div_euclid(rem_ns, 1000000), 1), timeout_ms) as u32;
+    }
+    let tr, ok_t = upgrade_live_tls_fd(fd, sni, sess, tls_tmo_ms, ech_list[..]);
     guard ok_t else { net::fd_close(fd); return net::Transport.Disconnected, false; }
     return tr, true;
 }
@@ -378,7 +399,7 @@ fn is_reserved_ws_upgrade_hdr(name: const u8[:]) -> bool {
         name.eq_ascii_fold("authorization");
 }
 
-fn append_valid_ws_extra_line(line: const u8[:], out: u8[..2048]&) -> bool {
+fn append_valid_ws_extra_line<B>(line: const u8[:], out: B&) -> bool {
     let k, v, ok_col = line.split_once_byte(':');
     guard ok_col && k.len > 0 else { return false; }
     for b in k { guard core::is_tchar(b) else { return false; } }
@@ -386,7 +407,7 @@ fn append_valid_ws_extra_line(line: const u8[:], out: u8[..2048]&) -> bool {
     return out.try_append("\r\n") && out.try_append(k) && out.try_push(':') && out.try_append(v);
 }
 
-fn append_valid_ws_extra_headers(extra_headers: const u8[:], out: u8[..2048]&) -> bool {
+fn append_valid_ws_extra_headers<B>(extra_headers: const u8[:], out: B&) -> bool {
     guard extra_headers.len > 0 else { return true; }
     var pos: i64 = 0;
     loop {
@@ -400,11 +421,11 @@ fn append_valid_ws_extra_headers(extra_headers: const u8[:], out: u8[..2048]&) -
     return true;
 }
 
-fn append_ws_optional_headers(
+fn append_ws_optional_headers<B>(
     subprotocol:   const u8[:],
     auth_header:   const u8[:],
     extra_headers: const u8[:],
-    out:           u8[..2048]&,
+    out:           B&,
 ) -> bool {
     if subprotocol.len > 0 {
         guard out.try_append("\r\nSec-WebSocket-Protocol: ") && out.try_append(subprotocol) else {
@@ -419,13 +440,13 @@ fn append_ws_optional_headers(
     return append_valid_ws_extra_headers(extra_headers, out);
 }
 
-fn build_ws_client_upgrade_wire(
+fn build_ws_client_upgrade_wire<B>(
     host:          const u8[:],
     target:        const u8[:],
     client_key:    const u8[:],
     auth_header:   const u8[:],
     subprotocol:   const u8[:],
-    out:           u8[..2048]&,
+    out:           B&,
     extra_headers: const u8[:] = "",
 ) -> bool {
     out.clear();
@@ -550,7 +571,7 @@ fn complete_ws_upgrade_on_transport(
 
     var client_key: u8[..64] = [];
     realtime::generate_websocket_key(nonce, client_key);
-    var req_wire: u8[..2048] = [];
+    var req_wire: u8[..8192] = [];
     defer core::secure_zeroize_slice(req_wire[..]);
     guard build_ws_client_upgrade_wire(
         host, target, client_key[..], auth_header, subprotocol, req_wire, extra_headers,

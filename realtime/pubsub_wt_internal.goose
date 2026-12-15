@@ -758,7 +758,7 @@ fn queue_subscriber_batch(
         tree.drain_subscriber(c_i64 as i32);
     }
 
-    guard c_i64 < tree.nodes.len else { return false; }
+    guard c_i64 < tree.nodes.len && tree.nodes[c_i64].in_use else { return false; }
     let cur_num: i64 = tree.nodes[c_i64].num_message_indices;
     guard cur_num >= 0 && cur_num < 32 else { return false; }
     tree.nodes[c_i64].message_indices[cur_num] = msg_idx as u16;
