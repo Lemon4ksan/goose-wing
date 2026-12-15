@@ -367,7 +367,7 @@ fn try_serve_route_cache_hit(
     req:    const http::Request&,
     now_ns: u64,
     res:    http::Response&,
-    f:      const RouteMatchFound&,
+    f:      const server::RouteMatchResult.Found&,
     e_idx:  i64,
 ) -> bool {
     guard e_idx >= 0 && e_idx < cfg.ext_pool.slots.len else { return false; }
@@ -390,7 +390,7 @@ fn execute_found_route_handler<UserStage>(
     now_ns:       u64,
     res:          http::Response&,
     out_future:   server_internal::InlineHandlerFuture&,
-    f:            const RouteMatchFound&,
+    f:            const server::RouteMatchResult.Found&,
     ext_slot_idx: i32,
     sctx:         server::ServerStageCtx&,
     user_stage:   UserStage&,
