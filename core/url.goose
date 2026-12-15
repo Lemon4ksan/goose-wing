@@ -8,6 +8,7 @@ import std;
 
 import core.url.types;
 import core.url.ip;
+import core.url.nfc;
 import core.url.idna;
 import core.url.path;
 import core.url.psl_dafsa;

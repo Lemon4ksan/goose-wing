@@ -213,7 +213,7 @@ fn wing_cookie_internal::psl_find_known_suffix(
     var dafsa_matched = false;
     var dafsa_icann = false;
     var dafsa_is_exc = false;
-    if db.use_dafsa {
+    if db.use_dafsa || db.rules.len == 0 {
         let ds, dm, di, de = rfc_internal::dafsa_find_public_suffix(norm);
         dafsa_suf = ds;
         dafsa_matched = dm;

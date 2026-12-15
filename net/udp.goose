@@ -238,9 +238,11 @@ fn udp_set_gso(fd: i64, segment_size: u16) -> i32 {
 }
 
 // Enables UDP Generic Receive Offload (Linux UDP_GRO).
+// Rejects `enable == true` because `udp_recvfrom_meta` does not expose `UDP_GRO` segment sizes.
 fn udp_set_gro(fd: i64, enable: bool = true) -> i32 {
     guard fd > 0 else { return -22; }
-    return net_internal::native_udp_set_gro(fd, if enable { 1 } else { 0 });
+    guard !enable else { return -95; }
+    return net_internal::native_udp_set_gro(fd, 0);
 }
 
 // Receives a UDP datagram together with peer address, ECN codepoint, and PKTINFO local IP.

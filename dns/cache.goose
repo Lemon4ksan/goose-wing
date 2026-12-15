@@ -33,7 +33,7 @@ struct CacheEntry {
     is_negative:      bool             = false,
     ipv4_hints:       u32[..8]         = [],
     ipv6_hints:       u8[16][..8]      = [],
-    https_records:    HttpsRecord[..2] = [],
+    https_records:    HttpsRecord[..4] = [],
     inserted_at_sec:  i64              = 0,
     ttl_sec:          u32              = 300,
     stale_ttl_sec:    u32              = 86400, // 24-hour max stale grace period
@@ -165,9 +165,17 @@ fn cache_response(cache: Cache&, resp: const Response&, now_sec: i64) -> bool {
         resp.extended_rcode == resp.rcode else {
         return false;
     }
-    let is_nodata = resp.rcode == rfc::DNS_RCODE_NOERROR && resp.answer_count == 0;
+    let has_positive_rr = resp.a_records.len > 0 || resp.aaaa_records.len > 0 ||
+        resp.https_records.len > 0 || resp.svcb_records.len > 0 ||
+        resp.txt_records.len > 0 || resp.srv_records.len > 0 ||
+        resp.mx_records.len > 0 || resp.ns_records.len > 0 ||
+        resp.ptr_records.len > 0 || resp.soa_records.len > 0;
+    let is_nodata = resp.rcode == rfc::DNS_RCODE_NOERROR &&
+        (resp.answer_count == 0 || (!resp.has_terminal_answer && !has_positive_rr));
     if resp.rcode == rfc::DNS_RCODE_NXDOMAIN || is_nodata {
-        guard resp.has_negative_ttl && resp.negative_ttl_sec > 0 else { return false; }
+        guard !resp.has_error_cname && resp.has_negative_ttl && resp.negative_ttl_sec > 0 else {
+            return false;
+        }
         return insert_negative(
             cache, resp.qname[..], resp.qtype, resp.rcode,
             resp.negative_ttl_sec, resp.negative_ttl_sec, now_sec,
@@ -185,13 +193,13 @@ fn cache_response(cache: Cache&, resp: const Response&, now_sec: i64) -> bool {
     };
     guard entry.domain.try_set(resp.qname[..]) else { return false; }
     for ip4 in resp.a_records {
-        let _ = entry.ipv4_hints.try_push(ip4);
+        guard entry.ipv4_hints.try_push(ip4) else { return false; }
     }
     for ip6 in resp.aaaa_records {
-        let _ = entry.ipv6_hints.try_push(ip6);
+        guard entry.ipv6_hints.try_push(ip6) else { return false; }
     }
     for &hr in resp.https_records {
-        let _ = entry.https_records.try_push(hr);
+        guard entry.https_records.try_push(hr) else { return false; }
     }
     insert(cache, entry);
     return true;

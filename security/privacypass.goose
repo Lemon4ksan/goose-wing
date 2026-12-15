@@ -413,14 +413,14 @@ fn parse_blind_rsa_public_key_spki(spki_der: const u8[:]) -> BlindRsaPublicKey, 
     return out, true;
 }
 
-// Constructs a `BlindRsaPublicKey` from big-endian `(n_be, e_be)` and optional raw `spki_der` for `token_key_id`.
+// Constructs a Type 0x0002 `BlindRsaPublicKey` from 2048-bit `(n_be, e_be)` and optional `id-RSASSA-PSS` `spki_der`.
 fn blind_rsa_public_key_from_ne(
     n_be:     const u8[:],
     e_be:     const u8[:],
     spki_der: const u8[:] = "",
 ) -> BlindRsaPublicKey, bool {
-    guard n_be.len >= security_internal::BLIND_RSA_MIN_MOD_BYTES &&
-        n_be.len <= security_internal::BLIND_RSA_MAX_MOD_BYTES &&
+    guard n_be.len == security_internal::BLIND_RSA_TYPE0002_MOD_BYTES &&
+        security_internal::blind_rsa_modulus_bits(n_be) == 2048 &&
         core::is_valid_rsa_public_exponent(e_be, n_be) else {
         return BlindRsaPublicKey { .. }, false;
     }
@@ -431,13 +431,17 @@ fn blind_rsa_public_key_from_ne(
         return BlindRsaPublicKey { .. }, false;
     }
     if spki_der.len > 0 {
-        out.token_key_id = core::sha256(spki_der);
-    } else {
-        var ne_buf: u8[..540] = [];
-        guard ne_buf.try_append(n_be) && ne_buf.try_append(e_be) else {
+        let spki_n, spki_e, ok_spki = security_internal::parse_blind_rsa_spki_der(spki_der);
+        guard ok_spki && core::ct_eq_bytes(spki_n, n_be) && core::ct_eq_bytes(spki_e, e_be) else {
             return BlindRsaPublicKey { .. }, false;
         }
-        out.token_key_id = core::sha256(ne_buf[..]);
+        out.token_key_id = core::sha256(spki_der);
+    } else {
+        var built_spki: u8[..512] = [];
+        guard security_internal::encode_blind_rsa_pss_spki_der(n_be, e_be, built_spki) else {
+            return BlindRsaPublicKey { .. }, false;
+        }
+        out.token_key_id = core::sha256(built_spki[..]);
     }
     return out, true;
 }
@@ -647,7 +651,9 @@ fn blind_rsa_create_token_request(
     pk:        const BlindRsaPublicKey&,
     challenge: const TokenChallenge&,
 ) -> BlindRsaBlindState, bool {
-    guard challenge.token_type == rfc::TOKEN_TYPE_BLIND_RSA else {
+    guard challenge.token_type == rfc::TOKEN_TYPE_BLIND_RSA &&
+        pk.n.len == security_internal::BLIND_RSA_TYPE0002_MOD_BYTES &&
+        security_internal::blind_rsa_modulus_bits(pk.n[..]) == 2048 else {
         return BlindRsaBlindState { .. }, false;
     }
     let chal_digest, ok_dig = try_compute_challenge_digest(challenge);
@@ -683,7 +689,10 @@ fn blind_rsa_finalize_token(
 ) -> Token, bool {
     defer core::secure_zeroize_slice(state.inv[..]);
     defer state.inv.clear();
-    guard core::ct_eq_tag32(state.token_key_id, pk.token_key_id) else {
+    guard pk.n.len == security_internal::BLIND_RSA_TYPE0002_MOD_BYTES &&
+        security_internal::blind_rsa_modulus_bits(pk.n[..]) == 2048 &&
+        blind_sig.len == security_internal::BLIND_RSA_TYPE0002_MOD_BYTES &&
+        core::ct_eq_tag32(state.token_key_id, pk.token_key_id) else {
         return Token { .. }, false;
     }
     var tok_input = security_internal::build_blind_rsa_token_input(
@@ -691,7 +700,7 @@ fn blind_rsa_finalize_token(
     );
     defer core::secure_zeroize_slice(tok_input[..]);
     let sig, ok_fin = blind_rsa_finalize(pk, tok_input[..], blind_sig, state.inv[..]);
-    guard ok_fin else { return Token { .. }, false; }
+    guard ok_fin && sig.len == security_internal::BLIND_RSA_TYPE0002_MOD_BYTES else { return Token { .. }, false; }
 
     var tok = Token {
         token_type:       rfc::TOKEN_TYPE_BLIND_RSA,
@@ -713,7 +722,9 @@ fn verify_blind_rsa_token(
     expected_challenge: const TokenChallenge&,
 ) -> bool {
     guard token.token_type == rfc::TOKEN_TYPE_BLIND_RSA &&
-        expected_challenge.token_type == rfc::TOKEN_TYPE_BLIND_RSA else {
+        expected_challenge.token_type == rfc::TOKEN_TYPE_BLIND_RSA &&
+        pk.n.len == security_internal::BLIND_RSA_TYPE0002_MOD_BYTES &&
+        security_internal::blind_rsa_modulus_bits(pk.n[..]) == 2048 else {
         return false;
     }
     let expected_digest, ok_dig = try_compute_challenge_digest(expected_challenge);
@@ -721,7 +732,7 @@ fn verify_blind_rsa_token(
         core::ct_eq_tag32(token.challenge_digest, expected_digest) &&
         token.token_key_id.len == 32 &&
         core::ct_eq_bytes(token.token_key_id[..], pk.token_key_id[..]) &&
-        token.authenticator.len == pk.n.len else {
+        token.authenticator.len == security_internal::BLIND_RSA_TYPE0002_MOD_BYTES else {
         return false;
     }
     let tok_input = security_internal::build_blind_rsa_token_input(

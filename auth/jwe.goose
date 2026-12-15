@@ -262,6 +262,15 @@ inline fn jwe_format_compact<B>(
     core::base64url_encode(ct, ct_b64);
     core::base64url_encode(tag[..], tag_b64);
 
+    let total_len = core::add_sat_i64(
+        protected_b64.len,
+        core::add_sat_i64(
+            enc_key_b64.len,
+            core::add_sat_i64(iv_b64.len, core::add_sat_i64(ct_b64.len, core::add_sat_i64(tag_b64.len, 4))),
+        ),
+    );
+    guard total_len <= MAX_JWT_TOKEN_LEN else { return false; }
+
     out.clear();
     guard out.try_append(protected_b64) && out.try_push('.' as u8) else { return false; }
     guard out.try_append(enc_key_b64) && out.try_push('.' as u8) else { return false; }
@@ -774,7 +783,7 @@ fn jwe_seal_ecdh_es_with_ephemeral<B>(
     out:           B&,
 ) -> bool {
     let cek_len = jwe_enc_key_len(enc_alg);
-    guard cek_len == 16 || cek_len == 32 else {
+    guard (cek_len == 16 || cek_len == 32) && !(apu.len > 0 && apv.len > 0 && apu == apv) else {
         out.resize(0);
         return false;
     }
@@ -809,6 +818,10 @@ fn jwe_seal_ecdh_es<B>(
     plaintext:     const u8[:],
     out:           B&,
 ) -> bool {
+    guard !(apu.len > 0 && apv.len > 0 && apu == apv) else {
+        out.resize(0);
+        return false;
+    }
     var priv_len: i64 = 0;
     if recipient_pub.len == 97 {
         priv_len = 48;
@@ -869,6 +882,7 @@ fn jwe_open_ecdh_es<B>(
             return false;
         }
     }
+    guard !(apu_dec.len > 0 && apv_dec.len > 0 && apu_dec[..] == apv_dec[..]) else { return false; }
 
     var z:   u8[..48] = [];
     var cek: u8[32]   = [0; 32];

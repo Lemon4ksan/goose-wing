@@ -114,9 +114,8 @@ fn add_symmetric_key(
     return jwks.keys.try_push(item);
 }
 
-// Finds the index of the first valid JWK in `jwks` matching non-empty `kid`.
+// Finds the index of the first valid JWK in `jwks` matching `kid` (exact match, including empty `kid`).
 fn find_key(jwks: const Jwks&, kid: const u8[:]) -> i64, bool {
-    guard kid.len > 0 else { return 0, false; }
     for i in jwks.keys.len {
         let k .= jwks.keys[i];
         if k.valid && k.kid[..] == kid {
@@ -142,6 +141,8 @@ fn serialize_jwks<B>(jwks: const Jwks&, out: B&) -> bool {
 }
 
 // Parses a JSON Web Key Set (`{"keys":[...]}`) into `out_jwks`, zeroizing on error (RFC 7517 §5).
+// For `x5c` chains, validates supplied links and terminal self-signatures when self-issued; does not
+// verify a terminal non-self-issued certificate against an omitted issuer or establish PKIX trust.
 //
 // Example:
 //   json_bytes = "{\"keys\":[{\"kty\":\"oct\",\"k\":\"...\"}]}"

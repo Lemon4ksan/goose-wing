@@ -199,25 +199,31 @@ fn verify_dpop_token_request<B>(
     return true;
 }
 
-// RFC 9449 Section 7.1: Attaches `DPoP: <proof>` and optional `Authorization: DPoP <access_token>` headers to `req`.
-fn attach_dpop<R>(req: R&, proof: const u8[:], access_token: const u8[:] = "") {
-    guard proof.len > 0 && proof.len <= auth_internal::MAX_DPOP_PROOF_LEN else { return; }
-    guard core::swar_find_ctl(proof) == proof.len && !proof.contains_byte(0x7F) else { return; }
+// RFC 9449 Section 7.1: Attaches `DPoP: <proof>` and optional `Authorization: DPoP <access_token>` headers to `req`
+// using checked header insertion so oversized values fail closed instead of storing truncated prefixes.
+fn try_attach_dpop<R>(req: R&, proof: const u8[:], access_token: const u8[:] = "") -> bool {
+    guard proof.len > 0 && proof.len <= 4096 else { return false; }
+    guard core::swar_find_ctl(proof) == proof.len && !proof.contains_byte(0x7F) else { return false; }
+    var auth_val: u8[..4096] = [];
+    defer core::secure_zeroize_slice(auth_val[..]);
     if access_token.len > 0 {
-        guard access_token.len <= 4096 &&
+        guard access_token.len <= 4091 &&
             core::swar_find_ctl(access_token) == access_token.len &&
             !access_token.contains_byte(0x7F) else {
-            return;
+            return false;
         }
+        guard auth_val.try_append("DPoP ") && auth_val.try_append(access_token) else { return false; }
     }
-    http::set_header(req, rfc::DPOP_HEADER, proof);
+    guard http::try_set_header(req, rfc::DPOP_HEADER, proof) else { return false; }
     if access_token.len > 0 {
-        var auth_val: u8[..4112] = [];
-        defer core::secure_zeroize_slice(auth_val[..]);
-        auth_val.append("DPoP ");
-        auth_val.append(access_token);
-        http::set_header(req, "Authorization", auth_val[..]);
+        return http::try_set_header(req, "Authorization", auth_val[..]);
     }
+    return true;
+}
+
+// RFC 9449 Section 7.1: Attaches `DPoP: <proof>` and optional `Authorization: DPoP <access_token>` headers to `req`.
+fn attach_dpop<R>(req: R&, proof: const u8[:], access_token: const u8[:] = "") {
+    let _ = try_attach_dpop(req, proof, access_token);
 }
 
 // RFC 9449 Section 8.1: Extracts a unique, syntactically valid `DPoP-Nonce` header from `headers`.
@@ -490,13 +496,13 @@ fn verify_dpop_token_request_with_replay_cache<B>(
         out_jkt.resize(0);
         return false;
     }
-    guard check_and_record_dpop_jti_for_jkt(
-        cache, jkt_buf[..], parsed_claims.jti[..], now_sec, max_age_sec, max_skew_sec, parsed_claims.iat,
-    ) else {
+    guard out_jkt.try_set(jkt_buf[..]) else {
         out_jkt.resize(0);
         return false;
     }
-    guard out_jkt.try_set(jkt_buf[..]) else {
+    guard check_and_record_dpop_jti_for_jkt(
+        cache, jkt_buf[..], parsed_claims.jti[..], now_sec, max_age_sec, max_skew_sec, parsed_claims.iat,
+    ) else {
         out_jkt.resize(0);
         return false;
     }

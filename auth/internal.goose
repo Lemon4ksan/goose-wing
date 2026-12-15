@@ -165,7 +165,16 @@ inline fn read_jwe_protected_member(
     }
     if key == "alg" { read_jwe_str_field(reader, hdr.alg, had_err); return; }
     if key == "enc" { read_jwe_str_field(reader, hdr.enc, had_err); return; }
-    if key == "kid" { read_jwe_str_field(reader, hdr.kid, had_err); return; }
+    if key == "kid" {
+        var tmp_kid: u8[..2048] = [];
+        read_jwe_str_field(reader, tmp_kid, had_err);
+        if !had_err && tmp_kid.len <= 64 {
+            let _ = hdr.kid.try_set(tmp_kid[..]);
+        } else {
+            hdr.kid.clear();
+        }
+        return;
+    }
     if key == "apu" { read_jwe_str_field(reader, hdr.apu, had_err); return; }
     if key == "apv" { read_jwe_str_field(reader, hdr.apv, had_err); return; }
     if key == "epk" { read_jwe_epk_member(reader, hdr, had_err); return; }

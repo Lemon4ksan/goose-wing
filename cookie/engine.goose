@@ -66,7 +66,8 @@ fn add(jar: CanonicalCookieJar&, name: const u8[:], val: const u8[:]) -> Canonic
         return jar.rejected_scratch;
     }
     if jar.max_cookies_global > 0 && jar.cookies.len >= jar.max_cookies_global {
-        let _ = jar.garbage_collect_global(0);
+        let now_us = core::mul_sat_i64(core::now().wall_sec, 1000000);
+        let _ = cookie_internal::reclaim_for_global_limit(jar, now_us);
         if jar.cookies.len >= jar.max_cookies_global {
             jar.rejected_security_count = core::add_sat_i64(jar.rejected_security_count, 1);
             jar.rejected_scratch = CanonicalCookie { .. };
@@ -327,6 +328,9 @@ fn wing_cookie_internal::assign_partition_key(
     let sch = if parsed_url.is_secure { "https" } else { "http" };
     var etld: u8[..256] = [];
     cookie::extract_etld_plus_one(parsed_url.host[..], etld);
+    if etld.len == 0 && parsed_cookie.host_only {
+        guard cookie::normalize_domain(parsed_url.host[..], etld) else { return false; }
+    }
     guard etld.len > 0 else { return false; }
 
     var committed = false;
@@ -689,6 +693,22 @@ fn wing_cookie_internal::garbage_collect_per_domain(
     }
 
     return total_evicted;
+}
+
+fn wing_cookie_internal::reclaim_for_global_limit(jar: cookie::CanonicalCookieJar&, now_us: i64) -> i64 {
+    guard jar.cookies.len >= jar.max_cookies_global else { return 0; }
+    var total_evicted = jar.purge_expired(now_us);
+    guard jar.cookies.len >= jar.max_cookies_global && jar.target_cookies_global < jar.max_cookies_global else {
+        return total_evicted;
+    }
+    guard jar.cookies.len > jar.target_cookies_global else { return total_evicted; }
+    let need_to_evict = core::sub_sat_i64(jar.cookies.len, jar.target_cookies_global);
+    var non_immune = cookie_internal::evict_global_non_immune_cookies(jar, need_to_evict, now_us);
+    if non_immune == 0 {
+        non_immune = cookie_internal::evict_global_lru_fallback_cookies(jar, need_to_evict);
+    }
+    jar.evicted_global_count = core::add_sat_i64(jar.evicted_global_count, non_immune);
+    return core::add_sat_i64(total_evicted, non_immune);
 }
 
 // Executes global garbage collection across jar when count exceeds max_cookies_global.

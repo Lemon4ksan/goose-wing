@@ -77,33 +77,35 @@ struct SoaRecord {
 }
 
 struct Response {
-    tx_id:            u16              = 0,
-    rcode:            u8               = rfc::DNS_RCODE_NOERROR,
-    extended_rcode:   u16              = 0,
-    is_response:      bool             = false,
-    truncated:        bool             = false,
-    has_edns:         bool             = false,
-    edns:             Edns0Options     = Edns0Options { udp_payload_size: 0, .. },
-    question_count:   u16              = 0,
-    answer_count:     u16              = 0,
-    authority_count:  u16              = 0,
-    additional_count: u16              = 0,
-    qtype:            u16              = 0,
-    qclass:           u16              = 0,
-    qname:            u8[..255]        = [],
-    a_records:        u32[..8]         = [],
-    aaaa_records:     u8[16][..8]      = [],
-    txt_records:      TxtRecord[..4]   = [],
-    srv_records:      SrvRecord[..4]   = [],
-    mx_records:       MxRecord[..4]    = [],
-    ns_records:       u8[..255][..4]   = [],
-    ptr_records:      u8[..255][..4]   = [],
-    soa_records:      SoaRecord[..2]   = [],
-    svcb_records:     HttpsRecord[..4] = [],
-    https_records:    HttpsRecord[..4] = [],
-    min_ttl_sec:      u32              = 0,
-    negative_ttl_sec: u32              = 0,
-    has_negative_ttl: bool             = false,
+    tx_id:               u16              = 0,
+    rcode:               u8               = rfc::DNS_RCODE_NOERROR,
+    extended_rcode:      u16              = 0,
+    is_response:         bool             = false,
+    truncated:           bool             = false,
+    has_edns:            bool             = false,
+    edns:                Edns0Options     = Edns0Options { udp_payload_size: 0, .. },
+    question_count:      u16              = 0,
+    answer_count:        u16              = 0,
+    authority_count:     u16              = 0,
+    additional_count:    u16              = 0,
+    qtype:               u16              = 0,
+    qclass:              u16              = 0,
+    qname:               u8[..255]        = [],
+    a_records:           u32[..8]         = [],
+    aaaa_records:        u8[16][..8]      = [],
+    txt_records:         TxtRecord[..4]   = [],
+    srv_records:         SrvRecord[..4]   = [],
+    mx_records:          MxRecord[..4]    = [],
+    ns_records:          u8[..255][..4]   = [],
+    ptr_records:         u8[..255][..4]   = [],
+    soa_records:         SoaRecord[..2]   = [],
+    svcb_records:        HttpsRecord[..4] = [],
+    https_records:       HttpsRecord[..4] = [],
+    min_ttl_sec:         u32              = 0,
+    negative_ttl_sec:    u32              = 0,
+    has_negative_ttl:    bool             = false,
+    has_terminal_answer: bool             = false,
+    has_error_cname:     bool             = false,
 }
 
 // ---- DNS Name Encoding and Compression Decoding (RFC 1035) --------------
@@ -245,7 +247,9 @@ checkfree fn parse_response(raw: const u8[:]) -> Response, bool {
             }
         }
         if resp.answer_count > 0 {
-            guard dns_internal::skip_records(raw, off, resp.answer_count, rem_jumps) else {
+            guard dns_internal::skip_records_detect_cname(
+                raw, off, resp.answer_count, rem_jumps, resp.has_error_cname,
+            ) else {
                 return Response { .. }, false;
             }
         }

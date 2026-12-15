@@ -778,6 +778,13 @@ inline fn is_all_zero_ip_bytes(ip: const u8[:]) -> bool {
     return true;
 }
 
+inline fn is_address_assign_rejection(a: const net::IpAddressAssign&) -> bool {
+    let expected_prefix: u8 = if a.ip_version == 4 { 32 } else { 128 };
+    return (a.ip_version == 4 || a.ip_version == 6) &&
+        a.prefix_len == expected_prefix &&
+        is_all_zero_ip_bytes(a.assigned_ip[..]);
+}
+
 // RFC 9484 Section 4.7.1: ADDRESS_ASSIGN Capsule - empty payload removes all assigned addresses
 fn apply_assigned_ip(tunnel: net::MasqueTunnelSession&, payload: const u8[:]) -> bool {
     if payload.len == 0 {
@@ -791,17 +798,24 @@ fn apply_assigned_ip(tunnel: net::MasqueTunnelSession&, payload: const u8[:]) ->
     }
     var entries: net::IpAddressAssign[..8] = [];
     guard net::decode_address_assign_entries(payload, entries) && entries.len > 0 else { return false; }
-    for &a in entries {
-        guard a.assigned_ip.len > 0 && !is_all_zero_ip_bytes(a.assigned_ip[..]) else {
-            return false;
+    var first_accepted_idx: i64 = -1;
+    for &a, idx in entries {
+        guard a.assigned_ip.len > 0 else { return false; }
+        if is_all_zero_ip_bytes(a.assigned_ip[..]) {
+            guard is_address_assign_rejection(a) else { return false; }
+            continue;
+        }
+        if first_accepted_idx < 0 {
+            first_accepted_idx = idx;
         }
     }
-    guard entries.len > 0 else { return false; }
-    let first .= entries[0];
+    guard first_accepted_idx >= 0 && first_accepted_idx < entries.len else { return false; }
+    let first .= entries[first_accepted_idx];
     let first_ip = first.assigned_ip[..];
     guard tunnel.assigned_ip.try_set(first_ip) else { return false; }
     tunnel.assigned_prefix_len = first.prefix_len;
     for &a in entries {
+        if is_all_zero_ip_bytes(a.assigned_ip[..]) { continue; }
         if a.ip_version == 4 {
             guard tunnel.assigned_ipv4.try_set(a.assigned_ip[..]) else { return false; }
             tunnel.assigned_ipv4_prefix = a.prefix_len;

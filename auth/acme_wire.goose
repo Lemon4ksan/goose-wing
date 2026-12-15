@@ -788,10 +788,20 @@ fn build_acme_dns01_record_name<B>(domain: const u8[:], out: B&) -> bool {
     if base.starts_with("*.") && base.len >= 2 {
         base = base[2..];
     }
-    guard base.len > 0 && base.len <= 253 else { return false; }
+    // "_acme-challenge." is 16 bytes; complete DNS name must be <= 253 bytes with 1..63-byte labels (RFC 1035).
+    guard base.len > 0 && base.len <= 237 else { return false; }
+    var label_len: i64 = 0;
     for b in base {
-        guard core::is_ascii_alphanumeric(b) || b == '.' || b == '-' || b == '_' else { return false; }
+        if b == '.' {
+            guard label_len > 0 && label_len <= 63 else { return false; }
+            label_len = 0;
+        } else {
+            guard core::is_ascii_alphanumeric(b) || b == '-' || b == '_' else { return false; }
+            label_len += 1;
+            guard label_len <= 63 else { return false; }
+        }
     }
+    guard label_len > 0 && label_len <= 63 else { return false; }
     var committed = false;
     defer if !committed { out.resize(0); };
     out.clear();

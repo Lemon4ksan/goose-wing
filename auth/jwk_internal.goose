@@ -136,14 +136,15 @@ fn parse_jwk_key_ident(
 }
 
 struct JwkRawMaterial {
-    raw_x:     u8[..128]        = [],
-    raw_y:     u8[..128]        = [],
-    raw_k:     u8[..128]        = [],
-    raw_n:     u8[..1024]       = [],
-    raw_e:     u8[..32]         = [],
-    x5c_buf:   u8[..16384]      = [],
-    x5c_spans: tls::Span16[..8] = [],
-    has_x5c:   bool             = false,
+    raw_x:        u8[..128]        = [],
+    raw_y:        u8[..128]        = [],
+    raw_k:        u8[..128]        = [],
+    raw_n:        u8[..1024]       = [],
+    raw_e:        u8[..32]         = [],
+    x5c_buf:      u8[..16384]      = [],
+    x5c_spans:    tls::Span16[..8] = [],
+    has_x5c:      bool             = false,
+    x5c_over_cap: bool             = false,
 }
 
 // RFC 7517 Section 4.7: "x5c" (X.509 Certificate Chain) Parameter - every chain entry must be valid PKIX DER.
@@ -156,9 +157,21 @@ inline fn append_valid_x5c_cert_b64(reader: json::Reader&, mat: JwkRawMaterial&)
     guard tls::parse_x509_certificate(der_buf[..], cert) else { return false; }
     let off = mat.x5c_buf.len;
     guard off >= 0 && off <= 0xFFFF && der_buf.len <= 0xFFFF else { return false; }
-    guard mat.x5c_buf.try_append(der_buf[..]) else { return false; }
+    if mat.x5c_spans.len >= mat.x5c_spans.cap ||
+        core::add_sat_i64(off, der_buf.len) > mat.x5c_buf.cap {
+        mat.x5c_over_cap = true;
+        return true;
+    }
+    guard mat.x5c_buf.try_append(der_buf[..]) else {
+        mat.x5c_over_cap = true;
+        return true;
+    }
     let sp = tls::Span16 { offset: off as u16, length: der_buf.len as u16 };
-    return mat.x5c_spans.try_push(sp);
+    guard mat.x5c_spans.try_push(sp) else {
+        mat.x5c_over_cap = true;
+        return true;
+    }
+    return true;
 }
 
 // Parses JWK "x5c" certificate chain array and stores decoded DER certs in `mat` (RFC 7517 §4.7).
@@ -335,6 +348,26 @@ inline fn validate_jwk_x5c_spki(leaf_der: const u8[:], key_item: const auth::Jwk
     return false;
 }
 
+const JWK_X5C_KU_NON_REPUDIATION:   u16 = 0x4000; // RFC 5280 Section 4.2.1.3
+const JWK_X5C_KU_DATA_ENCIPHERMENT: u16 = 0x1000; // RFC 5280 Section 4.2.1.3
+const JWK_X5C_KU_KEY_AGREEMENT:     u16 = 0x0800; // RFC 5280 Section 4.2.1.3
+
+inline fn leaf_key_usage_matches_jwk(cert: const tls::ParsedCert&, key_item: const auth::JwksKey&) -> bool {
+    guard cert.has_key_usage else { return true; }
+    let sig_mask = rfc::KEY_USAGE_DIGITAL_SIGNATURE | JWK_X5C_KU_NON_REPUDIATION;
+    let enc_mask = rfc::KEY_USAGE_KEY_ENCIPHERMENT | JWK_X5C_KU_DATA_ENCIPHERMENT | JWK_X5C_KU_KEY_AGREEMENT;
+    let wants_sig = key_item.use[..] == "sig" ||
+        (key_item.key_ops & (auth::JWK_OP_SIGN | auth::JWK_OP_VERIFY)) != 0;
+    let wants_enc = key_item.use[..] == "enc" || (key_item.key_ops & auth::JWK_OP_ENCRYPT) != 0;
+    if wants_sig && (cert.key_usage & sig_mask) == 0 {
+        return false;
+    }
+    if wants_enc && (cert.key_usage & enc_mask) == 0 {
+        return false;
+    }
+    return true;
+}
+
 inline fn validate_x5c_node_constraints(
     cert:                  const tls::ParsedCert&,
     raw_cert:              const u8[:],
@@ -342,6 +375,7 @@ inline fn validate_x5c_node_constraints(
     total_len:             i64,
     non_self_issued_below: i64,
     now_unix:              i64,
+    key_item:              const auth::JwksKey&,
 ) -> bool {
     guard !cert.has_unsupported_critical && !cert.has_malformed_policy_constraints else { return false; }
     guard tls_internal::x509_check_cert_spki_policy(cert, raw_cert) else { return false; }
@@ -350,6 +384,9 @@ inline fn validate_x5c_node_constraints(
     }
     let sig_oid = tls::span_slice(raw_cert, cert.sig_alg_oid);
     guard !rfc::is_forbidden_cert_signature_algorithm(sig_oid) else { return false; }
+    if idx == 0 {
+        guard leaf_key_usage_matches_jwk(cert, key_item) else { return false; }
+    }
     if total_len > 1 && idx == 0 {
         guard !cert.is_ca else { return false; }
         if cert.has_key_usage && (cert.key_usage & rfc::KEY_USAGE_KEY_CERT_SIGN) != 0 {
@@ -369,8 +406,14 @@ inline fn validate_x5c_node_constraints(
     return true;
 }
 
-inline fn verify_jwk_x5c_chain_entries(mat: const JwkRawMaterial&, now_unix: i64) -> bool {
-    guard mat.x5c_spans.len > 0 && mat.x5c_spans.len <= 8 else { return false; }
+// Verifies supplied `x5c` certificate links, constraints, and terminal self-signature when self-issued.
+// Does not verify a non-self-issued terminal certificate against an omitted issuer or establish PKIX trust.
+inline fn verify_jwk_x5c_chain_entries(
+    mat:      const JwkRawMaterial&,
+    now_unix: i64,
+    key_item: const auth::JwksKey&,
+) -> bool {
+    guard !mat.x5c_over_cap && mat.x5c_spans.len > 0 && mat.x5c_spans.len <= 8 else { return false; }
     var chain_certs: tls::ParsedCert[..8] = [];
     var raw_certs:   const u8[:][..8]     = [];
     for &sp in mat.x5c_spans {
@@ -386,7 +429,7 @@ inline fn verify_jwk_x5c_chain_entries(mat: const JwkRawMaterial&, now_unix: i64
     for i in n {
         let non_si = tls_internal::x509_count_non_self_issued_below(chain_certs, raw_certs, i);
         guard i < chain_certs.len && i < raw_certs.len &&
-            validate_x5c_node_constraints(chain_certs[i], raw_certs[i], i, n, non_si, now_unix) else {
+            validate_x5c_node_constraints(chain_certs[i], raw_certs[i], i, n, non_si, now_unix, key_item) else {
             return false;
         }
     }
@@ -420,10 +463,10 @@ inline fn validate_jwk_x5c_and_ops(mat: const JwkRawMaterial&, key_item: auth::J
         return false;
     }
     if mat.has_x5c {
-        guard mat.x5c_spans.len > 0 else { return false; }
+        guard !mat.x5c_over_cap && mat.x5c_spans.len > 0 else { return false; }
         let leaf_der = tls::span_slice(mat.x5c_buf[..], mat.x5c_spans[0]);
         guard leaf_der.len > 0 && validate_jwk_x5c_spki(leaf_der, key_item) else { return false; }
-        guard verify_jwk_x5c_chain_entries(mat, core::now().wall_sec) else { return false; }
+        guard verify_jwk_x5c_chain_entries(mat, core::now().wall_sec, key_item) else { return false; }
         let digest = core::sha256(leaf_der);
         var computed_x5t: u8[..44] = [];
         core::base64url_encode(digest[..], computed_x5t);

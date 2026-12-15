@@ -520,7 +520,76 @@ inline fn verify_pss_sha384_params(params: const u8[:]) -> bool {
     return idx == params.len && (seen_mask & 7) == 7;
 }
 
-// Parses a DER SubjectPublicKeyInfo (id-RSASSA-PSS with SHA-384 or rsaEncryption) into (n_be, e_be).
+const BLIND_RSA_TYPE0002_MOD_BYTES: i64 = 256;
+const BLIND_RSA_PSS_ALG_ID_DER: const u8[67] = [
+    0x30, 0x41,
+    0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0A,
+    0x30, 0x34,
+    0xA0, 0x0F, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00,
+    0xA1, 0x1C, 0x30, 0x1A, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x08,
+    0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00,
+    0xA2, 0x03, 0x02, 0x01, 0x30,
+];
+
+// Appends a DER TLV length prefix (short or 1/2-byte long form) to `out`.
+inline fn append_der_len<B>(len: i64, out: B&) -> bool {
+    guard len >= 0 && len <= 0xFFFF else { return false; }
+    if len < 0x80 {
+        return out.try_push(len as u8);
+    }
+    if len <= 0xFF {
+        return out.try_push(0x81 as u8) && out.try_push(len as u8);
+    }
+    return out.try_push(0x82 as u8) &&
+        out.try_push(((len >> 8) & 0xFF) as u8) &&
+        out.try_push((len & 0xFF) as u8);
+}
+
+inline fn append_der_pos_int<B>(val_be: const u8[:], out: B&) -> bool {
+    guard val_be.len > 0 else { return false; }
+    let needs_pad = (val_be[0] & 0x80) != 0;
+    let enc_len = core::add_sat_i64(val_be.len, if needs_pad { 1 } else { 0 });
+    guard out.try_push(ASN1_TAG_INTEGER) && append_der_len(enc_len, out) else { return false; }
+    if needs_pad {
+        guard out.try_push(0x00 as u8) else { return false; }
+    }
+    return out.try_append(val_be);
+}
+
+// Encodes canonical RFC 9578 §6.5 / §8.2.2 id-RSASSA-PSS SubjectPublicKeyInfo DER from `(n_be, e_be)`.
+fn encode_blind_rsa_pss_spki_der<B>(n_be: const u8[:], e_be: const u8[:], out: B&) -> bool {
+    var committed = false;
+    defer if !committed { out.clear(); };
+    out.clear();
+    var rsa_pub_body: u8[..320] = [];
+    guard append_der_pos_int(n_be, rsa_pub_body) && append_der_pos_int(e_be, rsa_pub_body) else {
+        return false;
+    }
+    var rsa_pub_seq: u8[..330] = [];
+    guard rsa_pub_seq.try_push(ASN1_TAG_SEQUENCE) &&
+        append_der_len(rsa_pub_body.len, rsa_pub_seq) &&
+        rsa_pub_seq.try_append(rsa_pub_body[..]) else {
+        return false;
+    }
+    let bs_len = core::add_sat_i64(1, rsa_pub_seq.len);
+    var spki_body: u8[..512] = [];
+    guard spki_body.try_append(BLIND_RSA_PSS_ALG_ID_DER[..]) &&
+        spki_body.try_push(ASN1_TAG_BIT_STRING) &&
+        append_der_len(bs_len, spki_body) &&
+        spki_body.try_push(0x00 as u8) &&
+        spki_body.try_append(rsa_pub_seq[..]) else {
+        return false;
+    }
+    guard out.try_push(ASN1_TAG_SEQUENCE) &&
+        append_der_len(spki_body.len, out) &&
+        out.try_append(spki_body[..]) else {
+        return false;
+    }
+    committed = true;
+    return true;
+}
+
+// Parses a Privacy Pass Type 0x0002 DER SubjectPublicKeyInfo (id-RSASSA-PSS with SHA-384) into (n_be, e_be).
 //
 // Example:
 //   spki_der = [0x30, ..., RSAPublicKey BIT STRING]
@@ -537,18 +606,9 @@ fn parse_blind_rsa_spki_der(spki_der: const u8[:]) -> const u8[:], const u8[:], 
         return spki_der[..0], spki_der[..0], false;
     }
     let oid, ok_oid = parse_der_oid_tlv(spki_der, idx);
-    guard ok_oid else { return spki_der[..0], spki_der[..0], false; }
-    if oid == OID_RSASSA_PSS[..] {
-        let cur = idx;
-        guard cur >= 0 && cur < alg_end && alg_end <= spki_der.len &&
-            verify_pss_sha384_params(spki_der[cur..alg_end]) else {
-            return spki_der[..0], spki_der[..0], false;
-        }
-    } else if oid == OID_RSA_ENCRYPTION[..] {
-        guard skip_optional_der_null(spki_der, idx, alg_end) else {
-            return spki_der[..0], spki_der[..0], false;
-        }
-    } else {
+    let cur = idx;
+    guard ok_oid && oid == OID_RSASSA_PSS[..] && cur >= 0 && cur < alg_end && alg_end <= spki_der.len &&
+        verify_pss_sha384_params(spki_der[cur..alg_end]) else {
         return spki_der[..0], spki_der[..0], false;
     }
     idx = alg_end;
@@ -559,7 +619,7 @@ fn parse_blind_rsa_spki_der(spki_der: const u8[:]) -> const u8[:], const u8[:], 
         return spki_der[..0], spki_der[..0], false;
     }
     let n_be, e_be, ok_rsa = core::parse_rsa_public_key_der(spki_der[bs_cur + 1..]);
-    guard ok_rsa && n_be.len >= BLIND_RSA_MIN_MOD_BYTES && n_be.len <= BLIND_RSA_MAX_MOD_BYTES else {
+    guard ok_rsa && n_be.len == BLIND_RSA_TYPE0002_MOD_BYTES && blind_rsa_modulus_bits(n_be) == 2048 else {
         return spki_der[..0], spki_der[..0], false;
     }
     return n_be, e_be, true;

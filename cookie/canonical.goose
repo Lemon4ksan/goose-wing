@@ -311,7 +311,7 @@ inline fn wing_cookie_internal::try_format_enum_attrs<B>(cookie_val: const cooki
         } else {
             var exp_buf: u8[..64] = [];
             let exp_time = core::Time {
-                wall_sec:  cookie_val.expires_utc / 1000000,
+                wall_sec:  min(cookie_val.expires_utc / 1000000, 253402300799),
                 nsec:      0,
                 tz_offset: 0,
             };
@@ -366,7 +366,7 @@ fn format_with_now<B>(cookie_val: const CanonicalCookie&, now_us: i64, out: B&) 
     guard cookie_internal::try_format_cookie(cookie_val, out) else { return false; }
     if cookie_val.persistent && cookie_val.expires_utc > 0 {
         let rem_us = core::sub_sat_i64(cookie_val.expires_utc, now_us);
-        let max_age_s = if rem_us > 0 { rem_us / 1000000 } else { 0 };
+        let max_age_s = if rem_us > 0 { max(rem_us / 1000000, 1) } else { 0 };
         var age_buf: u8[..32] = [];
         max_age_s.format_i64_dec(age_buf);
         guard out.try_append("; Max-Age=") && out.try_append(age_buf[..]) else {

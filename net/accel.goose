@@ -664,8 +664,24 @@ inline fn reactor_drain_cork_wire_nb(conn: i64, wire: const u8[:], sent_out: i64
 }
 
 inline fn reactor_drain_cork_wire(conn: i64, wire: const u8[:]) -> bool {
-    var sent_out: i64 = 0;
-    return reactor_drain_cork_wire_nb(conn, wire, sent_out) == 0;
+    var pos:           i64 = 0;
+    var stall_retries: i64 = 0;
+    for _ in 64 {
+        guard pos >= 0 && pos <= wire.len else { return false; }
+        if pos == wire.len { return true; }
+        var sent_out: i64 = 0;
+        let rc = reactor_drain_cork_wire_nb(conn, wire[pos..], sent_out);
+        if rc == 0 { return true; }
+        if rc != -2 { return false; }
+        if sent_out > 0 && sent_out <= wire.len - pos {
+            pos += sent_out;
+            stall_retries = 0;
+        } else {
+            stall_retries += 1;
+            guard stall_retries <= 8 else { return false; }
+        }
+    }
+    return pos == wire.len;
 }
 
 inline fn queue_rio_tx_close(accel: ReactorAccelRuntime&, s: i64) -> bool {

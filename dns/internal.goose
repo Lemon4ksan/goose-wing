@@ -997,6 +997,40 @@ checkfree fn skip_records(
     return true;
 }
 
+// Skips `count` DNS Resource Records, setting `saw_cname = true` if any RR is a CNAME.
+// Leaves `idx` unchanged on failure.
+//
+// Example:
+//   raw = cname_rr_bytes, idx = 0, count = 1, rem_jumps = 512
+//   returns: true, saw_cname = true
+checkfree fn skip_records_detect_cname(
+    raw:       const u8[:],
+    idx:       i64&,
+    count:     u32,
+    rem_jumps: i64&,
+    saw_cname: bool&,
+) -> bool {
+    let saved_idx = idx;
+    let saved_cname = saw_cname;
+    var committed = false;
+    defer if !committed { idx = saved_idx; saw_cname = saved_cname; };
+    var rname: u8[..255] = [];
+    for _ in count {
+        guard decode_name_core(raw, idx, rem_jumps, 10, rname) else { return false; }
+        guard idx + 10 <= raw.len else { return false; }
+        let rtype = read_dns_u16(raw, idx);
+        let rdlength = read_dns_u16(raw, idx + 8) as i64;
+        if rtype == rfc::DNS_QTYPE_CNAME {
+            saw_cname = true;
+        }
+        idx += 10;
+        guard idx + rdlength <= raw.len else { return false; }
+        idx += rdlength;
+    }
+    committed = true;
+    return true;
+}
+
 checkfree inline fn is_dns_name_in_list(name: const u8[:], list: const u8[..255][:]) -> bool {
     for &item in list {
         if dns_names_eq_fold(name, item[..]) {
@@ -1071,6 +1105,7 @@ checkfree inline fn process_answer_rr(
     cname_owners:   u8[..255][..8]&,
     saw_non_cname:  bool&,
     saw_alias:      bool&,
+    saw_terminal:   bool&,
     has_ttl:        bool&,
 ) -> bool {
     let rtype = read_dns_u16(raw, idx);
@@ -1096,8 +1131,10 @@ checkfree inline fn process_answer_rr(
         guard !saw_non_cname && advance_cname_chain(
             raw, idx, rdlength, rem_jumps, expected_owner, seen_owners, cname_owners,
         ) else { return false; }
+        if resp.qtype == rfc::DNS_QTYPE_CNAME { saw_terminal = true; }
     } else if rtype == resp.qtype {
         if is_supported_data_rr_type(rtype) { saw_non_cname = true; }
+        saw_terminal = true;
         guard resp.parse_answer_record(
             raw, expected_owner[..], rtype, rdlength, idx, rem_jumps, saw_alias,
         ) else { return false; }
@@ -1145,6 +1182,7 @@ checkfree fn parse_answers(
     guard seen_owners.try_push(copy(expected_owner)) else { return false; }
     var saw_non_cname = false;
     var saw_alias = false;
+    var saw_terminal = false;
     var has_ttl = false;
     var aname: u8[..255] = [];
     for _ in resp.answer_count {
@@ -1152,9 +1190,10 @@ checkfree fn parse_answers(
         guard idx + 10 <= raw.len else { return false; }
         guard process_answer_rr(
             resp, raw, idx, aname[..], rem_jumps, expected_owner,
-            seen_owners, cname_owners, saw_non_cname, saw_alias, has_ttl,
+            seen_owners, cname_owners, saw_non_cname, saw_alias, saw_terminal, has_ttl,
         ) else { return false; }
     }
+    resp.has_terminal_answer = saw_terminal;
     committed = true;
     return true;
 }
@@ -1217,7 +1256,7 @@ checkfree fn parse_trailing_sections(
     defer if !committed { idx = saved_idx; resp = saved_resp; };
 
     var rname: u8[..255] = [];
-    let capture_neg = resp.answer_count == 0 || resp.rcode != rfc::DNS_RCODE_NOERROR;
+    let capture_neg = resp.answer_count == 0 || !resp.has_terminal_answer || resp.rcode != rfc::DNS_RCODE_NOERROR;
     for _ in ns_count {
         guard decode_name_core(raw, idx, rem_jumps, 10, rname) else { return false; }
         guard idx + 10 <= raw.len else { return false; }

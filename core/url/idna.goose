@@ -5,6 +5,7 @@
 namespace wing_core;
 
 import std;
+import core.url.nfc;
 
 const PUNYCODE_BASE:         u32 = 36;
 const PUNYCODE_TMIN:         u32 = 1;
@@ -96,6 +97,9 @@ const UTS46_FOLD_RANGES: Uts46FoldRange[18] = [
 fn uts46_fold_codepoint(cp: u32) -> u32 {
     if cp == 0x1E9E { return 0x00DF; }
     if cp == 0x0178 { return 0x00FF; }
+    if cp == 0x2126 { return 0x03C9; }
+    if cp == 0x212A { return 'k'; }
+    if cp == 0x212B { return 0x00E5; }
     if cp == 0xFF0D { return '-'; }
     if cp >= 0xFF21 && cp <= 0xFF3A { return cp - 0xFF21 + 'a'; }
     if cp >= 0xFF41 && cp <= 0xFF5A { return cp - 0xFF41 + 'a'; }
@@ -293,15 +297,28 @@ fn uts46_to_ascii_domain(utf8_domain: const u8[:], out_ace: u8[..256]&) -> bool 
     out_ace.clear();
     guard utf8_domain.len > 0 && validate_utf8(utf8_domain) else { return false; }
 
-    var norm_utf8: u8[..512] = [];
+    var mapped_cps: u32[..256] = [];
     var rem = utf8_domain;
     while rem.len > 0 {
         let cp, sz, ok = decode_utf8(rem);
         guard ok && sz > 0 && sz <= rem.len else { return false; }
         let raw_cp = cp as u32;
-        let mapped_cp = if uts46_is_label_separator(raw_cp) { '.' as u32 } else { uts46_fold_codepoint(raw_cp) };
-        guard append_utf8_scalar(mapped_cp, norm_utf8) else { return false; }
+        if uts46_is_label_separator(raw_cp) {
+            guard mapped_cps.try_push('.' as u32) else { return false; }
+        } else {
+            let matched_multi, ok_multi = try_append_uts46_multi_map(raw_cp, mapped_cps);
+            guard ok_multi else { return false; }
+            if !matched_multi {
+                guard mapped_cps.try_push(uts46_fold_codepoint(raw_cp)) else { return false; }
+            }
+        }
         rem = rem[sz..];
+    }
+    var nfc_cps: u32[..256] = [];
+    guard nfc_normalize_scalars(mapped_cps[..], nfc_cps) else { return false; }
+    var norm_utf8: u8[..512] = [];
+    for cp in nfc_cps {
+        guard append_utf8_scalar(cp, norm_utf8) else { return false; }
     }
     let ok_enc = punycode_encode_domain(norm_utf8[..], out_ace);
     committed = ok_enc;

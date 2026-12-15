@@ -1916,8 +1916,11 @@ fn write_brotli_best_chunk<B>(
     let saved_w = w;
     let saved_ring = dist_ring;
     emit_brotli_huffman_chunk(w, chunk, base_offset, cmds, dist_ring, out);
-    let comp_bytes = out.len - saved_out;
-    if !w.overflow && comp_bytes < chunk.len + 3 {
+    let saved_bits = saved_out * 8 + (saved_w.bit_count as i64);
+    let comp_bits = out.len * 8 + (w.bit_count as i64) - saved_bits;
+    let uncomp_align = (8 - (((saved_w.bit_count as i64) + 20) & 7)) & 7;
+    let uncomp_bits = 20 + uncomp_align + chunk.len * 8;
+    if !w.overflow && comp_bits < uncomp_bits {
         return;
     }
     out.resize(saved_out);

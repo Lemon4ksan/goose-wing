@@ -124,7 +124,7 @@ fn compute_public_suffix<B>(clean_domain: const u8[:], out: B&) -> bool {
 
     var lower_buf: u8[..256] = [];
     if !is_pure_ascii(clean_domain) {
-        guard punycode_encode_domain(clean_domain, lower_buf) else { return false; }
+        guard uts46_to_ascii_domain(clean_domain, lower_buf) else { return false; }
     } else {
         guard lower_buf.try_append(clean_domain) else { return false; }
         to_lower(lower_buf[..]);
@@ -170,7 +170,7 @@ fn extract_etld_plus_one<B>(host: const u8[:], out: B&) {
 
     var norm_buf: u8[..256] = [];
     if !is_pure_ascii(clean_host) {
-        guard punycode_encode_domain(clean_host, norm_buf) else { return; }
+        guard uts46_to_ascii_domain(clean_host, norm_buf) else { return; }
     } else {
         guard norm_buf.try_append(clean_host) else { return; }
         to_lower(norm_buf[..]);

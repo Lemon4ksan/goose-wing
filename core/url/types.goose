@@ -171,7 +171,11 @@ fn new_origin_tuple(scheme: const u8[:], host: const u8[:], port: i32) -> Origin
     }
 
     if !is_pure_ascii(host) {
-        guard uts46_to_ascii_domain(host, orig.host) else { return new_opaque_origin(); }
+        let trimmed_host, had_dot = strip_suffix(host, ".");
+        guard uts46_to_ascii_domain(trimmed_host, orig.host) else { return new_opaque_origin(); }
+        if had_dot {
+            guard orig.host.try_push('.') else { return new_opaque_origin(); }
+        }
         return orig;
     }
     guard orig.host.try_set(host) else { return new_opaque_origin(); }

@@ -535,6 +535,7 @@ inline fn wing_cookie_internal::append_json_i64_field<B>(out: B&, key: const u8[
 }
 
 fn wing_cookie_internal::format_json_cookie_object<B>(cookie_val: const cookie::CanonicalCookie&, out: B&) -> bool {
+    guard cookie_val.value.len == 0 || cookie_val.encrypted_value.len == 0 else { return false; }
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };

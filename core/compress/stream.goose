@@ -34,8 +34,9 @@ enum ContainerFormat {
     Auto,
 }
 
-const ZSTREAM_MAX_IN_BUF_BYTES:  i64 = 16777216;
-const ZSTREAM_MAX_PENDING_BYTES: i64 = 4194304;
+const ZSTREAM_MAX_IN_BUF_BYTES:        i64 = 16777216;
+const ZSTREAM_MAX_PENDING_BYTES:       i64 = 4194304;
+const ZSTREAM_MAX_BROTLI_SOURCE_BYTES: i64 = 15728640; // Caps source so level-0 fits 16 MiB reader cap.
 
 // Auto-detects the container format of a compressed byte stream.
 fn detect_container_format(src: const u8[:]) -> ContainerFormat {
@@ -236,6 +237,7 @@ fn zstream_write_zstd<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, flu
 }
 
 fn zstream_write_brotli<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, flush: FlushMode) -> bool {
+    guard flush == FlushMode.NoFlush || flush == FlushMode.Finish else { return false; }
     let out_before = out.len;
     let pend_before = s.pending.len;
     let saved_in = s.total_in;
@@ -253,7 +255,9 @@ fn zstream_write_brotli<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, f
     };
 
     s.header_written = true;
-    guard chunk.len >= 0 && s.pending.try_append(chunk) else { return false; }
+    guard chunk.len >= 0 &&
+        add_sat_i64(s.pending.len, chunk.len) <= ZSTREAM_MAX_BROTLI_SOURCE_BYTES &&
+        s.pending.try_append(chunk) else { return false; }
     s.total_in += chunk.len as u64;
     if flush == FlushMode.Finish {
         guard brotli_compress(s.pending[..], out, s.level) else { return false; }
@@ -304,7 +308,7 @@ fn zstream_write_deflate<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, 
     }
 
     guard flush_zstream_output(s, out, flush) else { return false; }
-    if chunk.len > 0 {
+    if chunk.len > 0 && flush != FlushMode.FullFlush && flush != FlushMode.Finish {
         slide_window_32k(s.window, s.window_len, chunk);
     }
     s.total_out += (out.len - out_before) as u64;
@@ -504,7 +508,7 @@ fn zstream_decompress_zstd_step<B>(
     return CompressError.None;
 }
 
-// Incrementally decompresses a complete Brotli stream once buffered in `d.in_buf`.
+// Decompresses a bounded one-shot Brotli stream in `d.in_buf` without replaying incomplete input across writes.
 fn zstream_decompress_brotli_step<B>(
     d:                ZStreamDecompressor&,
     out:              B&,
@@ -514,11 +518,14 @@ fn zstream_decompress_brotli_step<B>(
     let b_limit, ok_lim = calc_stream_step_limit(d.total_out, max_output_bytes, comp_remaining_cap(out));
     guard ok_lim else { return CompressError.OutputBufferOverflow; }
     let err = brotli_decompress_with_limit_impl(d.in_buf[..], temp_out, b_limit, d.dict);
-    if err == CompressError.InputBufferTruncated {
-        return CompressError.None;
+    if err != CompressError.None {
+        d.in_buf.clear();
+        return err;
     }
-    guard err == CompressError.None else { return err; }
-    guard out.try_append(temp_out[..]) else { return CompressError.OutputBufferOverflow; }
+    guard out.try_append(temp_out[..]) else {
+        d.in_buf.clear();
+        return CompressError.OutputBufferOverflow;
+    }
 
     d.total_out = add_sat_u64(d.total_out, temp_out.len as u64);
     drain_in_buf(d, d.in_buf.len);
