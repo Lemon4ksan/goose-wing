@@ -539,11 +539,15 @@ fn wing_cookie_internal::format_json_cookie_object<B>(cookie_val: const cookie::
     var committed = false;
     defer if !committed { out.resize(saved_len); };
 
+    var enc_b64: u8[..6144] = [];
+    if cookie_val.encrypted_value.len > 0 {
+        guard core::try_base64_encode(cookie_val.encrypted_value[..], enc_b64) else { return false; }
+    }
     guard out.try_push('{')
         && cookie_internal::append_json_str_field(out, "name", cookie_val.name[..])
         && cookie_internal::append_json_str_field(out, "value", cookie_val.value[..])
-        && (cookie_val.encrypted_value.len == 0
-            || cookie_internal::append_json_str_field(out, "encrypted_value", cookie_val.encrypted_value[..]))
+        && (enc_b64.len == 0
+            || cookie_internal::append_json_str_field(out, "encrypted_value_b64", enc_b64[..]))
         && cookie_internal::append_json_str_field(out, "domain", cookie_val.domain[..])
         && cookie_internal::append_json_str_field(out, "path", cookie_val.path[..])
         && cookie_internal::append_json_i64_field(out, "creation_utc", cookie_val.creation_utc)
@@ -996,6 +1000,14 @@ fn wing_cookie_internal::read_json_cookie_string_member(
     }
     if key == "value" {
         if !core::read_json_string_into(json_reader, cookie_ref.value) { ok = false; }
+        return true;
+    }
+    if key == "encrypted_value_b64" {
+        var b64_tmp: u8[..6144] = [];
+        if !core::read_json_string_into(json_reader, b64_tmp) ||
+            !core::base64_decode(b64_tmp[..], cookie_ref.encrypted_value) {
+            ok = false;
+        }
         return true;
     }
     if key == "encrypted_value" {

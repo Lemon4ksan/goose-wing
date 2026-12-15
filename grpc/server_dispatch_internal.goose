@@ -524,19 +524,27 @@ inline fn append_to_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: cons
             let n_idx = core::intrusive_acquire(mux.tx_slabs, mux.tx_free_slab);
             guard n_idx >= 0 && n_idx < mux.tx_slabs.len else { return false; }
             mux.tx_slabs[n_idx] = GrpcTxSlab { .. };
-            if slot.tx_tail_slab >= 0 && slot.tx_tail_slab < mux.tx_slabs.len {
-                mux.tx_slabs[slot.tx_tail_slab].next_idx = n_idx;
+            let prev_tail = slot.tx_tail_slab;
+            if prev_tail >= 0 && prev_tail < mux.tx_slabs.len {
+                mux.tx_slabs[prev_tail].next_idx = n_idx;
             } else {
                 slot.tx_head_slab = n_idx;
             }
             slot.tx_tail_slab = n_idx;
             tail = n_idx;
         }
+        guard tail >= 0 && tail < mux.tx_slabs.len else { return false; }
         let s .= mux.tx_slabs[tail];
-        let space = core::sub_sat_i64(32768, s.len);
+        let s_len = s.len;
+        let space = core::sub_sat_i64(32768, s_len);
         let take = min(data.len - off, space);
-        guard take > 0 && s.len >= 0 && s.len + take <= 32768 && off + take <= data.len else { return false; }
-        s.data[s.len..s.len + take].copy_from(data[off..off + take]);
+        let s_end = s_len + take;
+        let d_end = off + take;
+        guard take > 0 && s_len >= 0 && s_len <= s_end && s_end <= s.data.len &&
+            off >= 0 && off <= d_end && d_end <= data.len else {
+            return false;
+        }
+        s.data[s_len..s_end].copy_from(data[off..d_end]);
         s.len += take;
         slot.tx_total_len = core::add_sat_i64(slot.tx_total_len, take);
         off += take;
@@ -591,13 +599,23 @@ inline fn append_mux_stream_tx(mux: GrpcH2MuxState&, slot_idx: i32, data: const 
     if slot.tx_body.try_append(data) {
         return true;
     }
-    var spill_first: u8[32768] = [0; 32768];
     let head_len = slot.tx_body.len;
-    guard head_len >= 0 && head_len <= 32768 else { return false; }
-    if head_len > 0 {
-        spill_first[..head_len].copy_from(slot.tx_body[..]);
+    let cur = clamp(slot.out_cursor, 0, head_len);
+    let unsent_len = head_len - cur;
+    guard head_len >= 0 && head_len <= slot.tx_body.len && cur >= 0 && cur <= head_len &&
+        unsent_len >= 0 && unsent_len <= 32768 else {
+        return false;
+    }
+    if unsent_len > 0 {
+        var spill_first: u8[32768] = [0; 32768];
+        guard unsent_len <= spill_first.len else { return false; }
+        spill_first[..unsent_len].copy_from(slot.tx_body[cur..head_len]);
         slot.tx_body.clear();
-        guard append_to_mux_tx_slabs(mux, slot_idx, spill_first[..head_len]) else { return false; }
+        slot.out_cursor = 0;
+        guard append_to_mux_tx_slabs(mux, slot_idx, spill_first[..unsent_len]) else { return false; }
+    } else {
+        slot.tx_body.clear();
+        slot.out_cursor = 0;
     }
     return append_to_mux_tx_slabs(mux, slot_idx, data);
 }
@@ -857,17 +875,20 @@ inline fn mux_tx_slice_and_consume(
     is_last:    bool&,
     end_data:   bool&,
 ) -> i64, bool {
+    guard slot_idx >= 0 && slot_idx < mux.slots.len else { return 0, false; }
     let slot .= mux.slots[slot_idx];
     let max_f = min(mux.peer_max_frame_size as i64, rfc::H2_DEFAULT_MAX_FRAME_SIZE);
     let total_len = mux_slot_tx_len(mux, slot_idx);
     if slot.tx_head_slab < 0 {
         let cur = slot.out_cursor;
         let chunk = min(slot.tx_body.len - cur, min(quota, max_f));
-        guard cur >= 0 && chunk > 0 && cur + chunk <= slot.tx_body.len else { return 0, false; }
-        is_last = slot.request_dispatched && (cur + chunk >= total_len);
+        guard cur >= 0 && chunk > 0 && chunk <= slot.tx_body.len - cur else { return 0, false; }
+        let cur_end = cur + chunk;
+        guard cur >= 0 && cur <= cur_end && cur_end <= slot.tx_body.len else { return 0, false; }
+        is_last = slot.request_dispatched && (cur_end >= total_len);
         end_data = is_last && !slot.has_pending_trailers;
         wire_chunk.clear();
-        guard wire::encode_data_frame(slot.stream_id, slot.tx_body[cur..cur + chunk], end_data, wire_chunk) else {
+        guard wire::encode_data_frame(slot.stream_id, slot.tx_body[cur..cur_end], end_data, wire_chunk) else {
             return -1, false;
         }
         return chunk, true;
@@ -878,11 +899,13 @@ inline fn mux_tx_slice_and_consume(
     let off = slot.tx_slab_off;
     guard off >= 0 && off < s.len && s.len <= 32768 else { return 0, false; }
     let chunk = min(s.len - off, min(quota, max_f));
-    guard chunk > 0 && off + chunk <= s.len else { return 0, false; }
+    guard chunk > 0 && chunk <= s.len - off else { return 0, false; }
+    let off_end = off + chunk;
+    guard off >= 0 && off <= off_end && off_end <= s.data.len else { return 0, false; }
     is_last = slot.request_dispatched && (slot.out_cursor + chunk >= total_len);
     end_data = is_last && !slot.has_pending_trailers;
     wire_chunk.clear();
-    guard wire::encode_data_frame(slot.stream_id, s.data[off..off + chunk], end_data, wire_chunk) else {
+    guard wire::encode_data_frame(slot.stream_id, s.data[off..off_end], end_data, wire_chunk) else {
         return -1, false;
     }
     return chunk, true;
@@ -914,7 +937,9 @@ inline fn drain_mux_outbound_data_chunks(
         if slot.tx_head_slab >= 0 && slot.tx_head_slab < mux.tx_slabs.len {
             let h_idx = slot.tx_head_slab;
             slot.tx_slab_off += chunk;
-            if slot.tx_slab_off >= mux.tx_slabs[h_idx].len {
+            guard h_idx >= 0 && h_idx < mux.tx_slabs.len else { break; }
+            let h_len = mux.tx_slabs[h_idx].len;
+            if slot.tx_slab_off >= h_len {
                 let nxt = mux.tx_slabs[h_idx].next_idx;
                 mux.tx_slabs[h_idx].len = 0;
                 core::intrusive_release(mux.tx_slabs, mux.tx_free_slab, h_idx);
@@ -1201,9 +1226,17 @@ inline fn handle_mux_data_frame(
     let max_body = core::add_sat_u64(eff_max, rfc::GRPC_LPM_HEADER_LEN);
     let cur_rx_len = mux_slot_rx_bytes(mux, slot_idx).len;
     if core::add_sat_u64(cur_rx_len as u64, data_slice.len as u64) > max_body {
+        mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
+        let _ = flush_mux_window_updates(mux, trans);
+        slot.end_stream_recv = true;
+        send_h2_rst_stream(mux, trans, hdr.stream_id, rfc::H2_ERR_CANCEL);
         return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.ResourceExhausted, "Message too large");
     }
     guard append_mux_stream_rx(mux, slot_idx, data_slice) else {
+        mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);
+        let _ = flush_mux_window_updates(mux, trans);
+        slot.end_stream_recv = true;
+        send_h2_rst_stream(mux, trans, hdr.stream_id, rfc::H2_ERR_CANCEL);
         return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.ResourceExhausted, "Buffer exceeded");
     }
     mux.pending_conn_wu = core::add_sat_u32(mux.pending_conn_wu, hdr.length);

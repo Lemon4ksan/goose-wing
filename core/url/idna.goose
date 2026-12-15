@@ -33,7 +33,7 @@ fn punycode_adapt(delta_in: u32, numpoints: u32, firsttime: bool) -> u32 {
 fn punycode_emit_delta(q_in: u32, bias: u32, out_ace: u8[..63]&) -> bool {
     var q = q_in;
     var k = PUNYCODE_BASE;
-    while true {
+    loop {
         let t = if k <= bias {
             PUNYCODE_TMIN
         } else if k >= bias + PUNYCODE_TMAX {
@@ -68,7 +68,7 @@ struct Uts46FoldRange {
     delta: i32,
 }
 
-const UTS46_FOLD_RANGES: Uts46FoldRange[14] = [
+const UTS46_FOLD_RANGES: Uts46FoldRange[18] = [
     Uts46FoldRange { lo: 'A', hi: 'Z', step: 1, delta: 32 },
     Uts46FoldRange { lo: 0x00C0, hi: 0x00D6, step: 1, delta: 32 },
     Uts46FoldRange { lo: 0x00D8, hi: 0x00DE, step: 1, delta: 32 },
@@ -81,7 +81,11 @@ const UTS46_FOLD_RANGES: Uts46FoldRange[14] = [
     Uts46FoldRange { lo: 0x03A3, hi: 0x03AB, step: 1, delta: 32 },
     Uts46FoldRange { lo: 0x0400, hi: 0x040F, step: 1, delta: 80 },
     Uts46FoldRange { lo: 0x0410, hi: 0x042F, step: 1, delta: 32 },
-    Uts46FoldRange { lo: 0x0460, hi: 0x04FE, step: 2, delta: 1 },
+    Uts46FoldRange { lo: 0x0460, hi: 0x0480, step: 2, delta: 1 },
+    Uts46FoldRange { lo: 0x048A, hi: 0x04BE, step: 2, delta: 1 },
+    Uts46FoldRange { lo: 0x04C0, hi: 0x04C0, step: 1, delta: 15 },
+    Uts46FoldRange { lo: 0x04C1, hi: 0x04CD, step: 2, delta: 1 },
+    Uts46FoldRange { lo: 0x04D0, hi: 0x04FE, step: 2, delta: 1 },
     Uts46FoldRange { lo: 0x0531, hi: 0x0556, step: 1, delta: 48 },
 ];
 
@@ -93,10 +97,8 @@ fn uts46_fold_codepoint(cp: u32) -> u32 {
     if cp == 0x1E9E { return 0x00DF; }
     if cp == 0x0178 { return 0x00FF; }
     if cp == 0xFF0D { return '-'; }
-    if cp >= 0xFF21 && cp <= 0xFF5A {
-        let base = if cp <= 0xFF3A { 0xFF21 as u32 } else { 0xFF41 as u32 };
-        return cp - base + 'a';
-    }
+    if cp >= 0xFF21 && cp <= 0xFF3A { return cp - 0xFF21 + 'a'; }
+    if cp >= 0xFF41 && cp <= 0xFF5A { return cp - 0xFF41 + 'a'; }
     if cp >= 0xFF10 && cp <= 0xFF19 { return cp - 0xFF10 + '0'; }
     for &r in UTS46_FOLD_RANGES {
         if cp >= r.lo && cp <= r.hi && (r.step == 1 || ((cp - r.lo) & 1) == 0) {
@@ -342,7 +344,7 @@ fn punycode_decode_delta(
     var k = PUNYCODE_BASE;
     let body_len = ace_body.len;
     var p = pos;
-    while true {
+    loop {
         guard p >= 0 && p < body_len else { return false; }
         let d_raw = punycode_base36_digit(ace_body[p]);
         guard d_raw >= 0 else { return false; }

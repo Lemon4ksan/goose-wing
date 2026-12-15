@@ -138,6 +138,16 @@ fn test_h1_pipeline_and_client(t: lit::T&) {
         let c_res, c_ok = h1::exchange_stream(ms, "GET", "/echo", "ex.test", "", "", rx_buf);
         sub.assert_true(c_ok && c_res.status_code == 200, "exchange_stream skipped 1xx interim responses");
         sub.assert_bytes_eq(c_res.body, "hello", "exchange_stream decoded chunked response body");
+
+        var rx_pipe: u8[>..] = [];
+        rx_pipe.append("HTTP/1.1 200 OK\r\n\r\n5\r\nhello\r\n0\r\n\r\nTAIL");
+        let bstart: i64 = 19;
+        let bend:   i64 = rx_pipe.len - 4;
+        let dec_end, st = h1::decode_chunked_in_place(rx_pipe, bstart, bend);
+        sub.assert_eq(st, h1::ParseStatus.Complete, "#557 chunked decode Complete");
+        sub.assert_eq(dec_end - bstart, 5, "#557 decoded body length == 5");
+        sub.assert_bytes_eq(rx_pipe[bstart..dec_end], "hello", "#557 body payload matches");
+        sub.assert_bytes_eq(rx_pipe[dec_end..], "TAIL", "#557 preserves pipelined tail");
     };
 }
 

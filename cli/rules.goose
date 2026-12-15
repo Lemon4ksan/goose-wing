@@ -208,7 +208,7 @@ fn parse_route_rule_line(line: const u8[:], out_rule: RouteRule&) -> bool {
 fn load_scenario_text(text: const u8[:], stage: ProgrammableServerStage&) -> i64 {
     var added: i64 = 0;
     var tok = core::make_byte_tokenizer(text, '\n');
-    while true {
+    loop {
         let line, has_more = core::token_next(tok);
         guard has_more else { break; }
         let trimmed = line.trim_end_byte('\r').trim_lws();
@@ -484,7 +484,15 @@ fn append_httpbin_cookie_pair(
     var name_buf: u8[..128] = [];
     var val_buf:  u8[..256] = [];
     guard core::percent_decode_query(raw_name, name_buf) && name_buf.len > 0 else { return false; }
+    for b in name_buf[..] {
+        guard core::is_tchar(b) else { return false; }
+    }
     guard core::percent_decode_query(raw_val, val_buf) else { return false; }
+    for b in val_buf[..] {
+        guard b >= 0x21 && b <= 0x7E && b != ';' && b != ',' && b != '"' && b != '\\' else {
+            return false;
+        }
+    }
     var ck_hdr: u8[..512] = [];
     guard ck_hdr.try_set(name_buf[..]) && ck_hdr.try_push('=') &&
         ck_hdr.try_append(val_buf[..]) && ck_hdr.try_append("; Path=/") else {
@@ -501,7 +509,7 @@ fn handle_httpbin_cookies_set(
     if path == "/cookies/set" && query.len > 0 {
         var added: u64 = 0;
         var tok = core::make_byte_tokenizer(query, '&');
-        while true {
+        loop {
             let pair, has_more = core::token_next(tok);
             guard has_more else { break; }
             let k, v, has_eq = pair.split_once_byte('=');
@@ -821,7 +829,7 @@ fn seed_inline_cookies_to_jar(
     guard cookie_hdr.len > 0 && req_url.len > 0 else { return; }
     var set_str: u8[..1024] = [];
     var tok = core::make_byte_tokenizer(cookie_hdr, ';');
-    while true {
+    loop {
         let raw_pair, has_more = core::token_next(tok);
         guard has_more else { break; }
         let pair = raw_pair.trim_lws();

@@ -698,7 +698,7 @@ fn record_redirect_hop_cache_spill(
     let cc_spill = http::header_spill(resp, arena, "Cache-Control");
     guard cc_spill.len > 0 else { return; }
     var cc_tok = core::make_byte_tokenizer(cc_spill, ',');
-    while true {
+    loop {
         let raw_dir, has_dir = core::token_next(cc_tok);
         guard has_dir else { break; }
         let d_name, _, _ = raw_dir.trim_lws().split_once_byte('=');

@@ -805,9 +805,10 @@ const H2_GOAWAY_PROTOCOL_ERROR_FRAME: u8[17] = [
 
 inline fn send_h2_preface_protocol_error(conn_fd: i64) {
     var off: i64 = 0;
-    while off < H2_GOAWAY_PROTOCOL_ERROR_FRAME.len {
+    while off >= 0 && off < H2_GOAWAY_PROTOCOL_ERROR_FRAME.len {
         let n = net::tcp_send(conn_fd, H2_GOAWAY_PROTOCOL_ERROR_FRAME[off..]);
-        guard n > 0 && n <= H2_GOAWAY_PROTOCOL_ERROR_FRAME.len - off else { break; }
+        let rem = H2_GOAWAY_PROTOCOL_ERROR_FRAME.len - off;
+        guard n > 0 && n <= rem else { break; }
         off += n;
     }
 }
@@ -1239,12 +1240,14 @@ inline fn build_sni_server_handshake_config(
     let override_active = has_pol && mtls_pol.has_mtls_override;
     let eff_req_cert = if override_active { mtls_pol.require_client_cert } else { default_cfg.require_client_cert };
     let eff_trust = if override_active { mtls_pol.client_trust_store } else { default_cfg.client_trust_store };
+    let eff_req_alpn = default_cfg.require_alpn_match || server.tls_alpn_wire.len > 0 || default_cfg.alpn.len > 0;
     return tls::ServerHandshakeConfig {
         alpn:                 default_cfg.alpn,
         handshake_timeout_ms: default_cfg.handshake_timeout_ms,
         keylog_file:          default_cfg.keylog_file,
         require_client_cert:  eff_req_cert,
         client_trust_store:   eff_trust,
+        require_alpn_match:   eff_req_alpn,
         ..
     };
 }

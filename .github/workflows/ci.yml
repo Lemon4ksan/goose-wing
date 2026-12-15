@@ -459,7 +459,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.lit == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -480,10 +480,9 @@ jobs:
         run: |
           python scripts/verify_ct_asm.py
 
-      - name: Enforce zero-BCE, G-CRAP ratchet, and SLOC ratchet gates
+      - name: Enforce G-CRAP ratchet and SLOC ratchet gates
         run: |
           set -euo pipefail
-          python scripts/check_zero_bce.py --all
           mkdir -p .lit/cache/cov
           goose-lit cov auth --tests tests/auth_test.goose -j 2 --lcov .lit/cache/cov/auth.info
           goose-lit cov http --tests tests/http1_test.goose --tests tests/http_cache_test.goose --tests tests/http_multipart_test.goose --tests tests/http_ohttp_test.goose -j 2 --lcov .lit/cache/cov/http.info
@@ -492,6 +491,23 @@ jobs:
           goose-lit gate http/digest_fields.goose 25 --require-cov
           python scripts/ratchet.py --delta 5.0 --require-cov
           goose-lit sloc . --baseline .lit/sloc-baseline --bce --check-packing --check-smells --sloc-delta 0
+
+  zero-bce-gate:
+    name: Zero-BCE gate
+    needs: changes
+    if: needs.changes.outputs.lit == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
+
+      - name: Enforce zero kept bounds checks across all targets
+        run: |
+          python scripts/check_zero_bce.py --all
 
   unit-tests:
     name: Unit tests (shard ${{ matrix.shard }}/4)

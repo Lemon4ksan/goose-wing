@@ -84,6 +84,7 @@ fn run_01_rfc_repro_framer_h2_minsize() {
 
     // Case 5: on_ingress_frame_header MUST reject undersized HEADERS and NOT open a new stream
     var conn = http2::new_h2_connection(0);
+    conn.is_server = true;
     let ingress_err = http2::on_ingress_frame_header(conn, hdr_prio, 0);
     assert(ingress_err == rfc::H2_ERR_FRAME_SIZE_ERROR);
     assert(conn.active_stream_count == 0);
@@ -268,6 +269,7 @@ fn run_03_verify_h2_continuation_fsm() {
 
     // 1. Initial HEADERS frame without END_HEADERS (flags = 0x00)
     var conn = http2::new_h2_connection(0);
+    conn.is_server = true;
     let h_hdr = http2::FrameHeader {
         length:     120,
         frame_type: rfc::H2_FRAME_HEADERS,
@@ -1633,6 +1635,7 @@ fn test_settings_enable_connect_proto_server() {
 
 fn test_headers_closed_stream_recycled_slot() {
     var conn = http2::new_h2_connection(0);
+    conn.is_server = true;
     // 1. Open stream 1 with END_STREAM so it transitions to HalfClosedRemote
     let hdr1 = http2::FrameHeader {
         length:     10,

@@ -128,7 +128,7 @@ fn main() {
     var cork = core::new_cork_buffer();
     var ticket_seq: u64 = 0;
 
-    while true {
+    loop {
         let conn = net::tcp_accept(listener, ACCEPT_POLL_MS);
         if conn <= 0 { continue; }
 

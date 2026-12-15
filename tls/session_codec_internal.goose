@@ -43,7 +43,7 @@ fn encode_alpn_extension_from_csv<B>(out: B&, alpn_csv: const u8[:]) {
     guard alpn_csv.len > 0 && alpn_csv.len <= 255 else { return; }
     var proto_list: u8[..256] = [];
     var tok = core::make_byte_tokenizer(alpn_csv, ',');
-    while true {
+    loop {
         let item, ok = core::token_next(tok);
         if !ok { break; }
         if item.len > 0 && item.len <= 255 {
@@ -122,7 +122,7 @@ inline fn alpn_csv_contains_proto(alpn_csv: const u8[:], target: const u8[:]) ->
     }
     guard alpn_csv.len > 0 && target.len > 0 else { return false; }
     var tok = core::make_byte_tokenizer(alpn_csv, ',');
-    while true {
+    loop {
         let item, ok = core::token_next(tok);
         if !ok { break; }
         if item == target { return true; }

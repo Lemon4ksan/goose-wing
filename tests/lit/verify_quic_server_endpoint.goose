@@ -926,7 +926,7 @@ fn drain_udp_into_server(srv_fd: i64, ep: quic::QuicServerEndpoint&, now_ns: u64
     var rip:    u8[64]   = [0; 64];
     var ripl:   i32      = 0;
     var rp:     u16      = 0;
-    while true {
+    loop {
         let nr = net::udp_recvfrom_dual(srv_fd, buf[..], rip[..], ripl, rp);
         if nr <= 0 { break; }
         assert(quic::quic_server_feed_datagram(ep, buf[..nr], rip[..ripl], rp, now_ns));

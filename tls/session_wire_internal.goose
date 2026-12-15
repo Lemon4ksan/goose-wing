@@ -519,7 +519,7 @@ fn alpn_wire_list_contains(list_bytes: const u8[:], target: const u8[:]) -> bool
 
 fn find_preferred_server_alpn(list_bytes: const u8[:], server_alpn_csv: const u8[:]) -> const u8[:] {
     var tok = core::make_byte_tokenizer(server_alpn_csv, ',');
-    while true {
+    loop {
         let srv_proto, has_tok = core::token_next(tok);
         if !has_tok { break; }
         if srv_proto.len >= 1 && srv_proto.len <= 255 && alpn_wire_list_contains(list_bytes, srv_proto) {

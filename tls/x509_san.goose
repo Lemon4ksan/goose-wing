@@ -127,7 +127,7 @@ fn validate_san_dns_name(dns: const u8[:]) -> bool {
 
     var tok = core::make_byte_tokenizer(dns, '.');
     var label_idx: i64 = 0;
-    while true {
+    loop {
         let label, ok = core::token_next(tok);
         if !ok { break; }
         guard tls_internal::x509_validate_dns_label(label, label_idx) else { return false; }

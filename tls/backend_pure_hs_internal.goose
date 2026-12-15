@@ -444,6 +444,9 @@ fn pure_client_step_ee(slot: PureTlsSlot&, hs: PureTlsHsScratch&, ext: PureTlsHs
     }
     if allow_early {
         let _, ee_has_ed = tls::find_extension(entries, rfc::TLS_EXT_EARLY_DATA);
+        guard !(ee_has_ed && !slot.psk_resumed) else {
+            return pure_fail_with_alert(slot, tls::Alert.IllegalParameter, tls::TlsBackendStatus.HandshakeError);
+        }
         guard early_data_on_encrypted_extensions(slot.early_data, ee_has_ed) else {
             return pure_fail_with_alert(slot, tls::Alert.IllegalParameter, tls::TlsBackendStatus.HandshakeError);
         }
@@ -1092,6 +1095,8 @@ fn pure_server_emit_sh_and_flight(
     }
     let accept_early = ch_choice.has_early_data &&
         slot.psk_resumed &&
+        !slot.hrr_sent &&
+        ch_choice.selected_psk_id == 0 &&
         slot.enable_early_data &&
         slot.max_early_data_size > 0 &&
         ch_choice.psk_max_early > 0 &&
@@ -1284,13 +1289,15 @@ fn pure_decrypt_eoed_one_record(slot: PureTlsSlot&, ext: PureTlsHsExt&, io: Pure
     let _ = tls::increment_record_seq_num(slot.early_rx_seq);
     let dec_end = 5 + dec_len;
     if inner_t == rfc::TLS_CONTENT_APPLICATION_DATA {
-        let max_allowed = min(ext.early_rx_buf.cap, slot.max_early_data_size);
+        let dec_u = dec_len as u64;
+        let next_total = core::add_sat_u64(ext.early_rx_total_bytes, dec_u);
         guard dec_len >= 0 && io.wire_in.len >= 5 && dec_len <= io.wire_in.len - 5 &&
             dec_end >= 5 && dec_end <= io.wire_in.len &&
-            ext.early_rx_buf.len + dec_len <= max_allowed &&
+            next_total <= slot.max_early_data_size &&
             ext.early_rx_buf.try_append(io.wire_in[5..dec_end]) else {
             return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
         }
+        ext.early_rx_total_bytes = next_total;
         io.wire_in.compact_wire_buffer(rec_total);
         return tls::TlsBackendStatus.Ok;
     }

@@ -978,7 +978,8 @@ fn eval_srv_ch_choice(
     } else {
         tls_internal::ServerPqPolicy.Disabled
     };
-    let psk_pol = if slot.enable_session_tickets {
+    let rpk_auth = slot.client_auth == QuicClientAuthMode.RequireRawPublicKey;
+    let psk_pol = if slot.enable_session_tickets && !rpk_auth {
         tls_internal::ServerPskPolicy.AllowStatelessOnly
     } else {
         tls_internal::ServerPskPolicy.DisableResumption
@@ -990,7 +991,7 @@ fn eval_srv_ch_choice(
         0,
         hrr_mode,
         out_choice,
-        false,
+        rpk_auth,
         psk_pol,
         alpn_policy,
         QuicExtensionMode.Quic,
@@ -1115,6 +1116,7 @@ fn verify_srv_client_finished(slot: QuicTlsServerSlot&, msg_slice: const u8[:]) 
 }
 
 fn emit_srv_nst_message(slot: QuicTlsServerSlot&) {
+    guard slot.client_auth != QuicClientAuthMode.RequireRawPublicKey else { return; }
     let hlen = slot.ks.hash_len as i64;
     guard (hlen == 32 || hlen == 48) && hlen >= 0 && hlen <= 48 else { return; }
     var nonce:     u8[8] = [0; 8];

@@ -1569,7 +1569,7 @@ fn acquire_stream_pooled_conn(
     guard !signal.aborted else { return -1, make_abort_error(signal); }
 
     let ctx = init_execution_context(session, req, url_val);
-    let pool_key = build_live_hop_pool_key(session, ctx, host_str, port_num, is_https, proxy_chain);
+    let pool_key = build_live_hop_pool_key(session, ctx, host_str, port_num, is_https, proxy_chain, now_sec);
     var first_ip_buf: u8[..256] = [];
     for &dc in dns_candidates {
         let _ = first_ip_buf.try_set(dc.ip[..]);

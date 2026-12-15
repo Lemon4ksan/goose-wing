@@ -74,7 +74,7 @@ fn read_h1_stream_response_head<Io>(
 ) -> i64, bool {
     let start = core::monotonic_now();
     let tmo_i64: i64 = timeout_ms;
-    while true {
+    loop {
         if rx_buf.len > 0 {
             let body_off, err = decode_h1_response_head(rx_buf[..], out_status, out_hdrs);
             if err == http::HeaderParseError.None {
@@ -241,7 +241,7 @@ fn read_h1_stream_body_chunked<Io>(
         guard st0 != http_internal::ChunkFsmStatus.Error else { return false; }
     }
     var buf: u8[4096] = [0; 4096];
-    while true {
+    loop {
         let n = core::stream_recv(io, buf[..], timeout_ms);
         guard n > 0 else { return false; }
         let st = feed_h1_chunked_slice(dec, buf[..n], out_body, trailer_buf, out_trailers);
@@ -262,7 +262,7 @@ fn read_h1_stream_body_eof<Io>(
         out_body.append(initial);
     }
     var buf: u8[4096] = [0; 4096];
-    while true {
+    loop {
         let n = core::stream_recv(io, buf[..], timeout_ms);
         if n == 0 { return true; }
         guard n > 0 && out_body.len + n <= H1_STREAM_MAX_BODY_BYTES else { return false; }

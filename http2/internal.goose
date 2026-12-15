@@ -136,9 +136,15 @@ fn validate_h2_continuation_state(s: http2::Connection&, hdr: const http2::Frame
         }
 
         if (hdr.flags & rfc::H2_FLAG_END_HEADERS) != 0 {
+            let fin_sid = s.continuation_stream_id;
             s.continuation_stream_id = 0;
             s.continuation_frames_cnt = 0;
             s.accumulated_header_size = 0;
+            let f_idx, f_found = http2::find_stream_idx(s, fin_sid);
+            if f_found && f_idx >= 0 && f_idx < s.streams.len &&
+                s.streams[f_idx].state == http2::StreamState.Closed {
+                http2::release_active_stream_slot(s, f_idx, fin_sid);
+            }
         } else {
             s.continuation_frames_cnt = next_cnt;
             s.accumulated_header_size = next_size;
@@ -225,7 +231,9 @@ fn handle_reserved_remote_headers(s: http2::Connection&, s_idx: i32, flags: u8) 
     st.headers_received = true;
     if (flags & rfc::H2_FLAG_END_STREAM) != 0 {
         st.state = http2::StreamState.Closed;
-        http2::release_active_stream_slot(s, s_idx, st.stream_id);
+        if (flags & rfc::H2_FLAG_END_HEADERS) != 0 {
+            http2::release_active_stream_slot(s, s_idx, st.stream_id);
+        }
     } else {
         st.state = http2::StreamState.HalfClosedLocal;
     }
@@ -316,7 +324,7 @@ fn handle_h2_headers_frame_header(s: http2::Connection&, hdr: const http2::Frame
     }
 
     let s_idx, found = http2::find_stream_idx(s, hdr.stream_id);
-    guard (hdr.stream_id & 1) == 1 || (!s.is_server && found) else {
+    guard ((hdr.stream_id & 1) == 1 && s.is_server) || (!s.is_server && found) else {
         return rfc::H2_ERR_PROTOCOL_ERROR;
     }
 

@@ -381,7 +381,7 @@ fn handle_tls_connection(
     var rem:      u8[>..]     = [];
     var chunk:    u8[..4096]  = [];
 
-    while true {
+    loop {
         let recvd = recv_initial_tls_chunk(conn, chunk, in_buf[..], hs_buf.len);
         if recvd == -2 { continue; }
         if recvd <= 0 { break; }

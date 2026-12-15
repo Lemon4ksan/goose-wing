@@ -551,7 +551,7 @@ fn is_connect_get_request(req: const http::Request&) -> bool {
     guard has_q else { return false; }
     var tok = core::make_byte_tokenizer(query, '&');
     var key_buf: u8[..16] = [];
-    while true {
+    loop {
         let item, ok_tok = core::token_next(tok);
         guard ok_tok else { return false; }
         let k, _, ok_eq = item.split_once_byte('=');

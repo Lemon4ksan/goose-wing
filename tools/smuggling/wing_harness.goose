@@ -94,7 +94,7 @@ fn process_vector_batch(srv: server::HttpServer&, batch_raw: const u8[:]) {
     var req = http::new_request("GET", "");
 
     var tok = core::make_byte_tokenizer(batch_raw, '\n');
-    while true {
+    loop {
         let raw_line, has_more = core::token_next(tok);
         guard has_more else { break; }
         let line = raw_line.trim_end_byte('\r');

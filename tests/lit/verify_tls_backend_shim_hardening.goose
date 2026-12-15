@@ -184,7 +184,7 @@ fn make_p256_pkcs8_der(priv_key: const u8[32]&, out_der: u8[..512]&) -> bool {
 fn pump_wire(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) -> i64 {
     var wire:  u8[16384] = [0; 16384];
     var total: i64       = 0;
-    while true {
+    loop {
         let n, st_d = tls::tls_endpoint_drain_wire(src, wire[..]);
         if st_d != tls::TlsBackendStatus.Ok || n <= 0 { break; }
         let fed, st_f = tls::tls_endpoint_feed_wire(dst, wire[..n]);

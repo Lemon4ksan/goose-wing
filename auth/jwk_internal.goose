@@ -398,6 +398,9 @@ inline fn verify_jwk_x5c_chain_entries(mat: const JwkRawMaterial&, now_unix: i64
         guard link == tls::Alert.CloseNotify else { return false; }
     }
     let top_idx = n - 1;
+    guard tls_internal::x509_enforce_chain_name_constraints(chain_certs, raw_certs) == tls::Alert.CloseNotify else {
+        return false;
+    }
     guard top_idx >= 0 && top_idx < chain_certs.len && top_idx < raw_certs.len else { return false; }
     if tls_internal::x509_is_self_issued(chain_certs[top_idx], raw_certs[top_idx]) {
         let self_sig = tls_internal::x509_verify_cert_sig_with_pss(

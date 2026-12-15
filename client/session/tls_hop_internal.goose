@@ -136,7 +136,7 @@ fn apply_client_config_knobs(c: client::Client&, cfg: const client::Config&) {
 fn encode_alpn_csv_to_wire(alpn_csv: const u8[:], out_wire: u8[..64]&) -> bool {
     var wire_buf: u8[..64] = [];
     var tokenizer = core::make_byte_tokenizer(alpn_csv, ',');
-    while true {
+    loop {
         let tok, has_tok = core::token_next(tokenizer);
         guard has_tok else { break; }
         let proto = tok.trim_lws();

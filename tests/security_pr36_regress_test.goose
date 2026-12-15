@@ -14,9 +14,11 @@ namespace auth = wing_auth;
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
 namespace core = wing_core;
+namespace cookie = wing_cookie;
 namespace grpc = wing_grpc;
 namespace grpc_internal = wing_grpc_internal;
 namespace http = wing_http;
+namespace http_internal = wing_http_internal;
 namespace http2 = wing_http2;
 namespace net = wing_net;
 namespace proxy = wing_proxy;
@@ -249,11 +251,89 @@ fn test_proxy_grpc_and_client_alerts(t: lit::T&) {
     };
 }
 
+fn test_round2_alerts(t: lit::T&) {
+    t.run("#542/#545/#562/#563 Policy, JWE cross-curve, IDNA UTS46 & cookie JSON b64") { sub =>
+        let pol_insec = net::TlsAndDnsPolicy { cert_valid: false, .. };
+        sub.assert_false(pol_insec.cert_valid, "#542 TlsAndDnsPolicy tracks cert_valid");
+
+        var r_priv: u8[32] = [0; 32];
+        r_priv[31] = 11;
+        let r_pub = core::ecdsa_p256_public_key(r_priv);
+        var jwe_tok: u8[..1024] = [];
+        var pt:      u8[..256]  = [];
+        sub.assert_true(
+            auth::jwe_seal_ecdh_es(r_pub[..], "A128GCM", "A", "B", "sec-msg", jwe_tok),
+            "jwe_seal_ecdh_es seals P-256",
+        );
+        sub.assert_false(
+            auth::jwe_open_ecdh_es(jwe_tok[..], r_priv[..], pt, auth::JweEcdhCurve.P384),
+            "#545 rejects P-384 expected curve against P-256 epk",
+        );
+        sub.assert_true(
+            auth::jwe_open_ecdh_es(jwe_tok[..], r_priv[..], pt, auth::JweEcdhCurve.P256)
+                && pt[..] == "sec-msg",
+            "#545 opens matching P-256 curve",
+        );
+
+        sub.assert_eq(core::uts46_fold_codepoint(0x0482), 0x0482 as u32, "#562 0x0482 not shifted");
+        sub.assert_eq(core::uts46_fold_codepoint(0x04C0), 0x04CF as u32, "#562 palochka folds");
+        sub.assert_eq(core::uts46_fold_codepoint(0x04C1), 0x04C2 as u32, "#562 Zhe with breve folds");
+        sub.assert_eq(core::uts46_fold_codepoint(0xFF3B), 0xFF3B as u32, "#562 fullwidth '[' unchanged");
+
+        var jar = cookie::CanonicalCookieJar { .. };
+        let j_in = "[{\"name\":\"enc\",\"value\":\"\",\"encrypted_value_b64\":\"AQID/w==\",\"domain\":\"example.com\",\"path\":\"/\",\"host_only\":true,\"expires_utc\":9999999999999999,\"creation_utc\":1}]";
+        let imported = cookie::import_json(jar, j_in, 100);
+        sub.assert_eq(imported, 1, "#563 imports encrypted_value_b64");
+        var j_out: u8[>..] = [];
+        sub.assert_true(cookie::export_json(jar, j_out), "#563 exports encrypted_value_b64");
+        sub.assert_true(core::contains(j_out[..], "\"encrypted_value_b64\":\"AQID/w==\""), "#563 preserves raw binary b64");
+    };
+
+    t.run("#561 HTTP Sig URL sanitization & query preservation") { sub =>
+        var req = http::new_request("GET", "https://example.com/p?");
+        var scheme: u8[..16]   = [];
+        var auth:   u8[..256]  = [];
+        var path:   u8[..2048] = [];
+        var query:  u8[..2048] = [];
+        var qout:   u8[..512]  = [];
+        let qspec = http_internal::parse_sig_component_spec("\"@query\"");
+        sub.assert_true(
+            http_internal::extract_req_derived_component(req, qspec, qout) && qout[..] == "?",
+            "#561 preserves empty trailing ?",
+        );
+        req.url.clear();
+        let _ = req.url.try_append("https://example.com/p");
+        sub.assert_true(
+            http_internal::extract_req_derived_component(req, qspec, qout) && qout[..] == "",
+            "#561 empty query omits ?",
+        );
+        http::set_header(req, "X-Forwarded-Proto", "javascript");
+        sub.assert_false(
+            http_internal::extract_req_url_parts(req, scheme, auth, path, query),
+            "#561 rejects non-http X-Forwarded-Proto",
+        );
+
+        var cli_h2 = http2::new_h2_connection(0);
+        let unsol_odd = http2::FrameHeader {
+            length:     8,
+            frame_type: rfc::H2_FRAME_HEADERS,
+            flags:      rfc::H2_FLAG_END_HEADERS,
+            stream_id:  1,
+        };
+        sub.assert_eq(
+            http2::on_ingress_frame_header(cli_h2, unsol_odd, 0),
+            rfc::H2_ERR_PROTOCOL_ERROR,
+            "#556 client H2 rejects unsolicited peer HEADERS on odd stream",
+        );
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("PR #36 Security & CI Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Auth & TLS alerts (#513, #514, #516)", test_auth_and_tls_alerts);
     lit::run_case(runner, "2. QUIC, Server & WS alerts (#519-#525, 6.4.3/6.4.4)", test_quic_server_and_ws_alerts);
     lit::run_case(runner, "3. Proxy, gRPC & Client alerts (#526-#540)", test_proxy_grpc_and_client_alerts);
+    lit::run_case(runner, "4. Round-2 PR #36 alerts (#542-#563)", test_round2_alerts);
     let ok = lit::finish(runner);
     assert(ok);
 }

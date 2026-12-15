@@ -130,7 +130,7 @@ fn decode_hex_csv_spans(
     };
 
     var tok = core::make_byte_tokenizer(csv, ',');
-    while true {
+    loop {
         let item, more = core::token_next(tok);
         guard more else { break; }
         let trimmed = item.trim_lws();
@@ -561,7 +561,7 @@ fn main() {
             exit(2);
         }
         var tok = core::make_byte_tokenizer(batch[..], '\n');
-        while true {
+        loop {
             let ln, more = core::token_next(tok);
             guard more else { break; }
             guard dispatch_line(ln, ctx) else { break; }

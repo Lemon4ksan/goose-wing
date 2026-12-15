@@ -144,7 +144,7 @@ fn parse_header_flag(raw: const u8[:], cfg: CliConfig&) -> bool {
 
 fn load_headers_from_text(content: const u8[:], cfg: CliConfig&) -> bool {
     var tok = core::make_byte_tokenizer(content, '\n');
-    while true {
+    loop {
         let line, has_more = core::token_next(tok);
         guard has_more else { break; }
         let trimmed = line.trim_end_byte('\r').trim_lws();

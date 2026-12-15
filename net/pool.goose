@@ -93,6 +93,7 @@ struct TlsAndDnsPolicy {
     socket_auth_binding:          u64             = 0,
     proxy_creds_hash:             u64             = 0,
     has_mtls_or_custom_ca:        bool            = false,
+    cert_valid:                   bool            = true,
 }
 
 fn tls_and_dns_policy_equals(a: const TlsAndDnsPolicy&, b: const TlsAndDnsPolicy&) -> bool {
@@ -104,7 +105,8 @@ fn tls_and_dns_policy_equals(a: const TlsAndDnsPolicy&, b: const TlsAndDnsPolicy
            a.tenant_id_hash == b.tenant_id_hash &&
            a.socket_auth_binding == b.socket_auth_binding &&
            a.proxy_creds_hash == b.proxy_creds_hash &&
-           a.has_mtls_or_custom_ca == b.has_mtls_or_custom_ca;
+           a.has_mtls_or_custom_ca == b.has_mtls_or_custom_ca &&
+           a.cert_valid == b.cert_valid;
 }
 
 // 5-dimensional composite key isolating sockets in the connection pool.
@@ -645,7 +647,7 @@ inline fn install_new_pooled_conn(
         idle_at_ns:             0,
         created_at_ns:          now_ns,
         use_count:              1,
-        cert_valid:             true,
+        cert_valid:             key.tls_and_dns_policy.cert_valid,
         ..
     };
     guard conn.resolved_ip.try_append(resolved_ip) else { return -1; }
@@ -719,10 +721,12 @@ fn register_transport(
         let conn .= pool.conns[idx];
         conn.transport = t;
         t = Transport.Disconnected;
-        match conn.transport {
-            Tls tl => tls::copy_slot_san_hosts(tl.cipher_slot, conn.san_hosts),
-            _ => {},
-        };
+        if conn.cert_valid {
+            match conn.transport {
+                Tls tl => tls::copy_slot_san_hosts(tl.cipher_slot, conn.san_hosts),
+                _ => {},
+            };
+        }
         return cid;
     }
     t.close();

@@ -189,7 +189,7 @@ fn build_p256_signed_cert(
 
 fn pump_pure_wire(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) {
     var wire: u8[16384] = [0; 16384];
-    while true {
+    loop {
         let n, st_d = tls::tls_endpoint_drain_wire(src, wire[..]);
         assert(st_d == tls::TlsBackendStatus.Ok);
         if n <= 0 { break; }

@@ -617,7 +617,7 @@ fn is_reset_bidi_stream(slot: const H3EdgeSlot&, stream_id: u64) -> bool {
 fn advance_reset_bidi_floor(slot: H3EdgeSlot&) {
     let min_active, has_active = lowest_active_h3_stream_id(slot);
     let max_floor = rfc::QUIC_VARINT_MAX - 4;
-    while true {
+    loop {
         if slot.has_reset_bidi_floor && slot.reset_bidi_floor > max_floor {
             return;
         }
@@ -2454,7 +2454,7 @@ fn replay_ready_qpack_streams(slot_idx: i64) -> bool {
     guard slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return false; }
     let slot .= g_h3_edge_slots[slot_idx];
     // RFC 9204 Section 2.2.1: Blocked Decoding - Unblock streams satisfied by new encoder instructions.
-    while true {
+    loop {
         let b_entry, has_ready = h3_internal::pop_ready_blocked_qpack_stream(slot.qpack_dec_table);
         if !has_ready {
             return true;

@@ -438,7 +438,9 @@ fn open_h2_extended_connect_stream(
     let w_err = wait_h2_response_headers_abortable(conn, hpack_idx, tmo, sig, tmp_stream);
     guard http::ok(w_err) else { return w_err; }
     if tmp_stream.rx_buf.len > 0 {
-        let _ = conn.rx_buf.try_set(tmp_stream.rx_buf[..]);
+        guard conn.rx_buf.try_set(tmp_stream.rx_buf[..]) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "realtime", "h2 rx buffer overflow");
+        }
     }
     http::reset_response(out_resp);
     out_resp.status_code = tmp_stream.status_code;
@@ -755,10 +757,11 @@ fn send_raw_on_live_ws(session: client::Session&, slot: LiveWsSlot&, data: const
         }
         return true;
     }
-    guard is_live_h3_ep_slot(slot.h3_slot_idx, slot.h3_slot_gen) else {
+    let h3i = slot.h3_slot_idx;
+    guard h3i >= 0 && h3i < g_h3_ep_pool.len && is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
         return false;
     }
-    let h3_slot .= g_h3_ep_pool[slot.h3_slot_idx];
+    let h3_slot .= g_h3_ep_pool[h3i];
     var wire_out: u8[>..] = [];
     let dl = wing::calc_body_deadline_ns(slot.timeout_ms);
     return http3::send_request_data(h3_slot.h3_conn, slot.h3_stream_id, data, false, wire_out) &&
@@ -789,7 +792,7 @@ fn recv_more_on_live_ws(session: client::Session&, slot: LiveWsSlot&) -> bool {
         var pay: u8[..16384] = [];
         let ok_f, _ = read_h2_frame_abortable(conn, tmp_s, slot.timeout_ms, sig, hdr, pay);
         if tmp_s.rx_buf.len > 0 {
-            let _ = conn.rx_buf.try_set(tmp_s.rx_buf[..]);
+            guard conn.rx_buf.try_set(tmp_s.rx_buf[..]) else { return false; }
         }
         guard ok_f else { return false; }
         if hdr.stream_id == slot.h2_stream_id && hdr.frame_type == rfc::H2_FRAME_DATA {
@@ -803,7 +806,7 @@ fn recv_more_on_live_ws(session: client::Session&, slot: LiveWsSlot&) -> bool {
         return true;
     }
     let h3i = slot.h3_slot_idx;
-    guard is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
+    guard h3i >= 0 && h3i < g_h3_ep_pool.len && is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
         return false;
     }
     let h3_slot .= g_h3_ep_pool[h3i];
@@ -903,7 +906,7 @@ fn ws_live_close_op(
         session.pool.close_pooled_connection(slot.conn_id);
     } else if slot.mode == LIVE_MODE_H3 {
         let h3i = slot.h3_slot_idx;
-        if is_live_h3_ep_slot(h3i, slot.h3_slot_gen) {
+        if h3i >= 0 && h3i < g_h3_ep_pool.len && is_live_h3_ep_slot(h3i, slot.h3_slot_gen) {
             let _ = http3::cancel_request_stream(g_h3_ep_pool[h3i].h3_conn, slot.h3_stream_id);
         }
     }
@@ -1235,7 +1238,7 @@ fn masque_live_send_capsule(
         return wing::send_all(conn.transport, frame[..]);
     }
     let h3i = slot.h3_slot_idx;
-    guard is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
+    guard h3i >= 0 && h3i < g_h3_ep_pool.len && is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
         return false;
     }
     let h3_slot .= g_h3_ep_pool[h3i];
@@ -1266,19 +1269,31 @@ fn masque_live_recv_capsule(
         var sig = client::AbortSignal { .. };
         var hdr = http2::FrameHeader { .. };
         var pay: u8[..16384] = [];
-        let ok_f, _ = read_h2_frame_abortable(conn, tmp_s, slot.timeout_ms, sig, hdr, pay);
-        if tmp_s.rx_buf.len > 0 { let _ = conn.rx_buf.try_set(tmp_s.rx_buf[..]); }
-        guard ok_f else { return false; }
-        if hdr.stream_id == slot.h2_stream_id && hdr.frame_type == rfc::H2_FRAME_DATA {
-            let d_slice, ok_d = strip_h2_data_payload(hdr.flags, pay[..]);
-            guard ok_d else { return false; }
-            out_buf.append(d_slice);
-            return true;
+        var ok_cap = false;
+        for _ in 64 {
+            let ok_f, _ = read_h2_frame_abortable(conn, tmp_s, slot.timeout_ms, sig, hdr, pay);
+            guard ok_f else { break; }
+            if hdr.stream_id == slot.h2_stream_id && hdr.frame_type == rfc::H2_FRAME_DATA {
+                let d_slice, ok_d = strip_h2_data_payload(hdr.flags, pay[..]);
+                guard ok_d else { break; }
+                out_buf.append(d_slice);
+                ok_cap = true;
+                break;
+            }
+            if hdr.frame_type == rfc::H2_FRAME_GOAWAY
+                || (hdr.stream_id == slot.h2_stream_id && hdr.frame_type == rfc::H2_FRAME_RST_STREAM)
+            {
+                break;
+            }
+            pay.clear();
         }
-        return false;
+        if tmp_s.rx_buf.len > 0 {
+            guard conn.rx_buf.try_set(tmp_s.rx_buf[..]) else { return false; }
+        }
+        return ok_cap;
     }
     let h3i = slot.h3_slot_idx;
-    guard is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
+    guard h3i >= 0 && h3i < g_h3_ep_pool.len && is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
         return false;
     }
     let h3_slot .= g_h3_ep_pool[h3i];
@@ -1295,7 +1310,7 @@ fn masque_live_close(session: client::Session&, tunnel: net::MasqueTunnelSession
         session.pool.close_pooled_connection(slot.conn_id);
     } else if slot.mode == LIVE_MODE_H3 {
         let h3i = slot.h3_slot_idx;
-        if is_live_h3_ep_slot(h3i, slot.h3_slot_gen) {
+        if h3i >= 0 && h3i < g_h3_ep_pool.len && is_live_h3_ep_slot(h3i, slot.h3_slot_gen) {
             let _ = http3::cancel_request_stream(g_h3_ep_pool[h3i].h3_conn, slot.h3_stream_id);
         }
     }
@@ -1336,7 +1351,7 @@ fn wt_live_connect(
     guard realtime::handle_webtransport_response(wt, resp) else {
         return wt, resp, http::make_error(resp.status_code, "webtransport", "WebTransport session rejected");
     }
-    guard is_live_h3_ep_slot(h3_slot, h3_gen) else {
+    guard h3_slot >= 0 && h3_slot < g_h3_ep_pool.len && is_live_h3_ep_slot(h3_slot, h3_gen) else {
         return wt, resp, http::make_error(rfc::STATUS_BAD_GATEWAY, "webtransport", "invalid HTTP/3 slot");
     }
     let slot .= g_h3_ep_pool[h3_slot];
@@ -1362,7 +1377,7 @@ fn wt_live_pump_capsules(wt: realtime::WebTransportSession&) -> bool {
     guard idx >= 0 && idx < g_live_wt_slots.len else { return false; }
     let slot .= g_live_wt_slots[idx];
     let h3i = slot.h3_slot_idx;
-    guard is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
+    guard h3i >= 0 && h3i < g_h3_ep_pool.len && is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
         return false;
     }
     let h3_slot .= g_h3_ep_pool[h3i];
@@ -1381,7 +1396,7 @@ fn wt_live_close(wt: realtime::WebTransportSession&) {
     guard idx >= 0 && idx < g_live_wt_slots.len else { return; }
     let slot .= g_live_wt_slots[idx];
     let h3i = slot.h3_slot_idx;
-    if is_live_h3_ep_slot(h3i, slot.h3_slot_gen) {
+    if h3i >= 0 && h3i < g_h3_ep_pool.len && is_live_h3_ep_slot(h3i, slot.h3_slot_gen) {
         let _ = http3::cancel_request_stream(g_h3_ep_pool[h3i].h3_conn, slot.h3_stream_id);
     }
     guard idx >= 0 && idx < g_live_wt_slots.len else { return; }

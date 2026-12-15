@@ -51,7 +51,7 @@ fn build_ed25519_pkcs8_pem(seed: const u8[32]&, out_pem: u8[>..]&) {
 
 fn drain_and_feed_tls(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) -> bool {
     var buf: u8[4096] = [0; 4096];
-    while true {
+    loop {
         let n, st = tls::tls_endpoint_drain_wire(src, buf[..]);
         guard st == tls::TlsBackendStatus.Ok else { return false; }
         if n <= 0 { return true; }

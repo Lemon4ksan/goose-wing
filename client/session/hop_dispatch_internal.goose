@@ -186,7 +186,7 @@ fn try_race_live_h3_hop(
     return false;
 }
 
-fn hash_tls_policy_for_pool(session: const client::Session&) -> u64 {
+fn hash_tls_policy_for_pool(session: const client::Session&, eff_insecure_skip: bool) -> u64 {
     let min_v: u64 = match session.tls_min_version {
         Tls12 => 12,
         Tls13 => 13,
@@ -199,19 +199,20 @@ fn hash_tls_policy_for_pool(session: const client::Session&) -> u64 {
         Auto => 5,
         SystemOnly => 6,
     };
-    let h0: u64 = if session.insecure_skip_verify { 1 } else { 0 };
+    let h0: u64 = if !eff_insecure_skip { 1 } else { 0 };
     let h1 = core::hash_combine_u64(h0, if session.tls_use_system_roots { 1 } else { 0 });
     let h2 = core::hash_combine_u64(h1, if session.tls_enable_pq_hybrid { 1 } else { 0 });
     let h3 = core::hash_combine_u64(h2, if session.tls_require_ocsp_stapling { 1 } else { 0 });
-    let h4 = core::hash_combine_u64(h3, session.tls_expired_leaf_grace_sec as! u64);
-    let h5 = core::hash_combine_u64(h4, min_v);
-    let h6 = core::hash_combine_u64(h5, bk);
-    let h7 = core::hash_combine_u64(h6, core::wyhash64(session.tls_client_cert_file[..], 0));
-    let h8 = core::hash_combine_u64(h7, core::wyhash64(session.tls_client_key_file[..], 0));
-    let h9 = core::hash_combine_u64(h8, core::wyhash64(session.tls_ca_file[..], 0));
-    let h10 = core::hash_combine_u64(h9, core::wyhash64(session.tls_crl_file[..], 0));
-    let h11 = core::hash_combine_u64(h10, core::wyhash64(session.tls_alpn[..], 0));
-    return core::hash_combine_u64(h11, session.trust_store.anchors.len as u64);
+    let h4 = core::hash_combine_u64(h3, if session.enable_ech { 1 } else { 0 });
+    let h5 = core::hash_combine_u64(h4, session.tls_expired_leaf_grace_sec as! u64);
+    let h6 = core::hash_combine_u64(h5, min_v);
+    let h7 = core::hash_combine_u64(h6, bk);
+    let h8 = core::hash_combine_u64(h7, core::wyhash64(session.tls_client_cert_file[..], 0));
+    let h9 = core::hash_combine_u64(h8, core::wyhash64(session.tls_client_key_file[..], 0));
+    let h10 = core::hash_combine_u64(h9, core::wyhash64(session.tls_ca_file[..], 0));
+    let h11 = core::hash_combine_u64(h10, core::wyhash64(session.tls_crl_file[..], 0));
+    let h12 = core::hash_combine_u64(h11, core::wyhash64(session.tls_alpn[..], 0));
+    return core::hash_combine_u64(h12, session.trust_store.anchors.len as u64);
 }
 
 fn hash_socket_auth_binding(session: const client::Session&, headers: const http::HeaderMap&) -> u64 {
@@ -251,6 +252,7 @@ fn build_live_hop_pool_key(
     port_num:    u16,
     is_https:    bool,
     proxy_chain: const net::ProxyChain&,
+    now_sec:     i64 = 0,
 ) -> net::PoolKey {
     let site_site = if ctx.top_frame_origin.host.len > 0 {
         ctx.top_frame_origin.host[..]
@@ -266,13 +268,16 @@ fn build_live_hop_pool_key(
         || session.tls_ca_file.len > 0
         || session.trust_store.anchors.len > 0
         || !session.tls_use_system_roots;
+    let host_is_hsts = is_https && session.enable_hsts && session.hsts.is_hsts_host(host_str, now_sec);
+    let eff_insecure_skip = is_https && session.insecure_skip_verify && !host_is_hsts;
     let proxy_creds_h = if proxy_chain.servers.len > 0 { proxy_chain.servers[0].proxy_creds_hash } else { 0 };
     let policy = net::TlsAndDnsPolicy {
-        tls_policy_hash:       if is_https { hash_tls_policy_for_pool(session) } else { 0 },
+        tls_policy_hash:       if is_https { hash_tls_policy_for_pool(session, eff_insecure_skip) } else { 0 },
         tenant_id_hash:        hash_tenant_id(ctx),
         socket_auth_binding:   hash_socket_auth_binding(session, ctx.headers),
         proxy_creds_hash:      proxy_creds_h,
         has_mtls_or_custom_ca: is_https && has_mtls_or_ca,
+        cert_valid:            !eff_insecure_skip,
         ..
     };
     return net::new_pool_key(
@@ -570,7 +575,7 @@ fn execute_live_network_hop(
         return http::Error { .. };
     }
 
-    let pool_key = build_live_hop_pool_key(session, ctx, host_str, port_num, is_https, proxy_chain);
+    let pool_key = build_live_hop_pool_key(session, ctx, host_str, port_num, is_https, proxy_chain, now_sec);
     let dial_spec = PooledDialSpec {
         proxy_url:          eff_proxy_url[..],
         host_str:           host_str,

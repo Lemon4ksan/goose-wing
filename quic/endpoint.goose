@@ -230,6 +230,7 @@ struct QuicEpConnSlot {
     needs_ack_hs:                  bool                       = false,
     needs_ack_app:                 bool                       = false,
     has_path_resp:                 bool                       = false,
+    vn_processed:                  bool                       = false,
     pending_path_resp:             u8[8]                      = [0; 8],
     path_resp_ip:                  u8[..64]                   = [],
     path_resp_port:                u16                        = 0,
@@ -1057,6 +1058,7 @@ fn discard_ep_initial_keys(cslot: QuicEpConnSlot&) {
     clear_space_keys(cslot.conn.tx_initial_space);
     core::secure_zeroize_slice(cslot.tx_init_crypto[..]);
     cslot.tx_init_crypto.clear();
+    cslot.vn_processed = true;
     cslot.tx_init_crypto_sent = 0;
     cslot.needs_ack_initial = false;
     quic_internal::ep_retire_space_chunks(cslot.sent_chunks, PnSpaceId.Initial);
@@ -1747,6 +1749,7 @@ fn handle_ep_post_packet_transition(
 ) -> bool {
     if cslot.conn.role == QuicRole.Client {
         if htype == QuicHeaderType.Retry {
+            cslot.vn_processed = true;
             cslot.tx_init_crypto_sent = 0;
             cslot.needs_ack_initial = false;
             if ok_rx_hdr {
@@ -2291,6 +2294,7 @@ fn handle_ep_client_vn(
     guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return false; }
     let cslot .= g_quic_ep_conns[c_idx];
     guard cslot.conn.role == QuicRole.Client
+        && !cslot.vn_processed
         && cslot.conn.packets_rx == 0
         && core::ct_eq_bytes(hdr.scid[..], cslot.conn.dcid[..]) else {
         return false;
@@ -2309,6 +2313,7 @@ fn handle_ep_client_vn(
     guard chosen != 0 else { return false; }
     let odcid = if cslot.conn.original_dcid.len > 0 { cslot.conn.original_dcid[..] } else { cslot.conn.dcid[..] };
     guard install_initial_keys(cslot.conn, odcid, chosen) else { return false; }
+    cslot.vn_processed = true;
     cslot.tx_init_crypto_sent = 0;
     cslot.next_tx_pn_init = 0;
     cslot.conn.initial_space.sent_packets.clear();
@@ -3428,6 +3433,8 @@ fn try_emit_ep_unvalidated_path_resp_packet(
     let eff_budget = min(budget, aa_rem);
     guard eff_budget >= core::add_sat_u64(hdr_overhead, 10) else {
         cslot.has_path_resp = false;
+        cslot.path_resp_ip.clear();
+        cslot.path_resp_port = 0;
         return false;
     }
 
@@ -4478,7 +4485,7 @@ fn try_poll_ep_conn_tx(
     var mode = QuicEpTxTargetMode.Primary;
     if cslot.tx_override_probing && cslot.conn.migration.has_probing_path {
         mode = QuicEpTxTargetMode.ProbePath;
-    } else if had_resp {
+    } else if had_resp && !cslot.has_path_resp && cslot.path_resp_ip.len > 0 {
         mode = QuicEpTxTargetMode.PathResp;
     }
     cslot.tx_override_probing = false;

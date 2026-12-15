@@ -52,7 +52,7 @@ fn sha256_hex_digest(data: const u8[:]) -> u8[..64] {
 //   returns: true, req has X-Req-Tag = "alpha-99"
 fn parse_header_lines_into_req(raw_hdrs: const u8[:], req: http::Request&) -> bool {
     var tok = core::make_byte_tokenizer(raw_hdrs, '\n');
-    while true {
+    loop {
         let raw_line, has_more = core::token_next(tok);
         guard has_more else { break; }
         let line = raw_line.trim_lws();
@@ -74,7 +74,7 @@ fn format_checked_headers(res: const http::Response&, hdr_csv: const u8[:], out:
     }
     var first = true;
     var tok = core::make_byte_tokenizer(hdr_csv, ',');
-    while true {
+    loop {
         let raw_name, has_more = core::token_next(tok);
         guard has_more else { break; }
         let name = raw_name.trim_lws();
@@ -209,7 +209,7 @@ fn main() {
     var hdr_out:  u8[..1024] = [];
 
     var line_tok = core::make_byte_tokenizer(cases_raw[..], '\n');
-    while true {
+    loop {
         let raw_line, has_more = core::token_next(line_tok);
         guard has_more else { break; }
         let line = raw_line.trim_end_byte('\r');

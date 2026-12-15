@@ -102,7 +102,7 @@ fn make_pure_client(
 
 fn drain_to_peer(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) -> bool {
     var buf: u8[32768] = [0; 32768];
-    while true {
+    loop {
         let n, st = tls::tls_endpoint_drain_wire(src, buf[..]);
         guard st == tls::TlsBackendStatus.Ok else { return false; }
         if n == 0 { return true; }

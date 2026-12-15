@@ -302,7 +302,7 @@ fn dial_live_direct_fd(
             return d_res.sock;
         }
     }
-    guard !sess.ssrf_guard.enabled && !sess.enable_dot else { return -1; }
+    guard !sess.ssrf_guard.enabled && !sess.enable_dot && !sess.enable_doh else { return -1; }
     var win_ip: u8[..64] = [];
     let he_fd = net::tcp_connect_happy_eyeballs(target_host, target_port, win_ip, timeout_ms);
     guard he_fd > 0 else { return -1; }

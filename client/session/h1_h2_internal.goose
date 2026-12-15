@@ -995,11 +995,6 @@ fn process_h2_non_stream_frame<B>(
             hdr.frame_type == rfc::H2_FRAME_RST_STREAM;
         if is_stateful_frame {
             guard is_valid_other && state.hpack_idx >= 0 else { return H2RecvStatus.Error, true; }
-            if hdr.frame_type == rfc::H2_FRAME_DATA && hdr.length > 0 {
-                let nc = core::add_sat_u64(state.pending_conn_wu as u64, hdr.length as u64);
-                guard nc <= (rfc::H2_MAX_WINDOW_SIZE as u64) else { return H2RecvStatus.Error, true; }
-                state.pending_conn_wu = nc as u32;
-            }
             guard mux_queue_other_stream_frame(state.hpack_idx, hdr, payload) else {
                 return H2RecvStatus.Error, true;
             }

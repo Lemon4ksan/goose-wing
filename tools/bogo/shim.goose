@@ -158,7 +158,7 @@ fn parse_alpn_protos_arg(
     guard raw.len > 0 else { return false; }
 
     var tok = core::make_byte_tokenizer(raw, ',');
-    while true {
+    loop {
         let item, more = core::token_next(tok);
         guard more else { break; }
         let p = item.trim_lws();

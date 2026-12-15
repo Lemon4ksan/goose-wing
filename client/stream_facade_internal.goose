@@ -501,7 +501,7 @@ fn execute_doh_live_request(
     let needs_dns = proxy_chain.is_direct ||
         (proxy_chain.servers.len > 0 && proxy_chain.servers[0].scheme == net::ProxyScheme.Socks5);
     if needs_dns {
-        let dns_err = resolve_live_host_candidates_no_ech(
+        let dns_err = resolve_doh_bootstrap_candidates(
             doh_client, host_str, port_num, now_sec, dns_candidates,
         );
         guard http::ok(dns_err) else { return resp, false; }

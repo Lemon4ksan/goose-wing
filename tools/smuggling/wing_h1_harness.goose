@@ -97,7 +97,7 @@ fn process_vector_batch(batch_raw: const u8[:]) {
     var body_hex:    u8[..260]   = [];
 
     var tok = core::make_byte_tokenizer(batch_raw, '\n');
-    while true {
+    loop {
         let raw_line, has_more = core::token_next(tok);
         guard has_more else { break; }
         let line = core::trim_end_byte(raw_line, '\r');

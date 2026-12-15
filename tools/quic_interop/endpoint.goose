@@ -1164,7 +1164,7 @@ fn run_interop_server(
     var p_ip:      u32         = 0;
     var p_pt:      u16         = 0;
 
-    while true {
+    loop {
         let n = net::udp_recvfrom(sock, rx_buf[..], 500, p_ip, p_pt);
         if n <= 0 || n > rx_buf.len { continue; }
         let udp_tr = net::Transport.Udp { fd: sock, peer_ip4: p_ip, peer_port: p_pt };

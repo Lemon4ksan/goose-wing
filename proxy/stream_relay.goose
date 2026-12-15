@@ -580,6 +580,7 @@ fn relay_pull_client_into_ring(
         }
         want = min(want, st.req_remaining);
     }
+    guard want >= 0 && want <= rx_tmp.len else { return false; }
     let n = client_t.recv_slice(rx_tmp[..want], 0);
     if n == -2 { return true; }
     if n == 0 {
@@ -618,6 +619,7 @@ fn relay_pull_upstream_into_ring(
         }
         want = min(want, st.resp_remaining);
     }
+    guard want >= 0 && want <= rx_tmp.len else { return false; }
     let n = upstream_t.recv_slice(rx_tmp[..want], 0);
     if n == -2 { return true; }
     if n == 0 {
@@ -685,6 +687,8 @@ fn relay_step_nonblocking(
 inline fn configure_nonblocking_if_tcp(t: const net::Transport&) {
     match t {
         Tcp tcp => { let _ = net::tcp_set_nonblocking(tcp.fd, true); },
+        Tls tl => { let _ = net::tcp_set_nonblocking(tl.fd, true); },
+        TlsBackend tb => { let _ = net::tcp_set_nonblocking(tb.fd, true); },
         _ => {},
     };
 }

@@ -238,6 +238,7 @@ fn test_reverse_proxy_hop_by_hop_sanitization() {
 
 fn test_h2_continuation_flood_and_interleaving() {
     var conn = http2::new_h2_connection(0);
+    conn.is_server = true;
 
     // 1. Initial HEADERS frame on stream 1 without END_HEADERS
     let h_hdr = http2::FrameHeader {
@@ -264,6 +265,7 @@ fn test_h2_continuation_flood_and_interleaving() {
 
     // 3. Reset connection: Interleaved DATA frame on stream 1 -> ProtocolError
     var conn_data = http2::new_h2_connection(0);
+    conn_data.is_server = true;
     let _ = http2::on_ingress_frame_header(conn_data, h_hdr, 0);
     let data_hdr = http2::FrameHeader {
         length:     64,
@@ -277,6 +279,7 @@ fn test_h2_continuation_flood_and_interleaving() {
 
     // 4. Reset connection: CONTINUATION on wrong stream ID (stream 3 instead of 1) -> ProtocolError
     var conn_mismatch = http2::new_h2_connection(0);
+    conn_mismatch.is_server = true;
     let _ = http2::on_ingress_frame_header(conn_mismatch, h_hdr, 0);
     let cont_bad_sid = http2::FrameHeader {
         length:     64,
@@ -302,6 +305,7 @@ fn test_h2_continuation_flood_and_interleaving() {
 
     // 6. CONTINUATION flood DoS (CVE-2024-27983): Send 16 allowed, 17th triggers EnhanceYourCalm
     var conn_flood = http2::new_h2_connection(0);
+    conn_flood.is_server = true;
     let _ = http2::on_ingress_frame_header(conn_flood, h_hdr, 0);
     for _ in 16 {
         let cont_ok = http2::FrameHeader {
@@ -325,6 +329,7 @@ fn test_h2_continuation_flood_and_interleaving() {
 
     // 7. Cumulative header block size DoS limit (> 8192 bytes)
     var conn_size = http2::new_h2_connection(0);
+    conn_size.is_server = true;
     let big_h_hdr = http2::FrameHeader {
         length:     8000,
         frame_type: rfc::H2_FRAME_HEADERS,
@@ -392,6 +397,7 @@ fn test_h2_dos_and_stream_parity() {
 
     // 3. Client stream parity: Client HEADERS on even stream ID (stream 2) -> ProtocolError
     var conn_parity = http2::new_h2_connection(0);
+    conn_parity.is_server = true;
     let even_hdr = http2::FrameHeader {
         length:     32,
         frame_type: rfc::H2_FRAME_HEADERS,

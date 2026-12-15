@@ -216,23 +216,6 @@ fn reactor_accept_rio_tls_fd(
     }
 }
 
-fn reactor_accept_rio_tls_fd(
-    server:        server::HttpServer&,
-    client_fd:     i64,
-    epfd:          i64,
-    table:         server::SoAConnTable&,
-    leftover_pool: slice_pool<u8>&,
-    slot_pool:     ReactorSlotPool&,
-    timer_wheel:   core::TickTimerWheel&,
-    tls_config:    const tls::ServerHandshakeConfig&,
-    total_served:  i64&,
-) {
-    reactor_accept_rio_tls_fd(
-        g_legacy_reactor_wk, server, client_fd, epfd, table, leftover_pool, slot_pool,
-        timer_wheel, tls_config, total_served,
-    );
-}
-
 fn reactor_poll_rio_listener(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,

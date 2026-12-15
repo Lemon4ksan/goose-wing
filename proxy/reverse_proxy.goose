@@ -1441,17 +1441,21 @@ fn execute_hop_with_failover(
         let target_idx, ok_sel = select_untried_upstream_with_key(rp.cluster, hash_key, tried_mask);
         guard ok_sel && target_idx >= 0 && target_idx < rp.cluster.targets.len else { break; }
         tried_mask |= (1 as u32) << (target_idx as u32);
+        var attempt_resp = UpstreamResponse { .. };
         let valid, prep_ok = try_single_upstream_target(
             rp, pool, target_idx, method, uri, in_headers, client_ip, proto, body,
-            wire_req, out_upstream, timeout_ms, now_i64, fallback_conn,
+            wire_req, attempt_resp, timeout_ms, now_i64, fallback_conn,
         );
         guard prep_ok else { return false; }
-        if valid && out_upstream.resp.status_code < 500 {
-            return true;
+        if valid {
+            out_upstream = copy(attempt_resp);
+            has_response = true;
+            if out_upstream.resp.status_code < 500 {
+                return true;
+            }
         }
-        if valid { has_response = true; }
         let can_retry = is_idempotent_http_method(method) || rp.config.retry_non_idempotent;
-        let retry_5xx = !valid || (rp.config.retry_on_5xx && out_upstream.resp.status_code >= 500);
+        let retry_5xx = !valid || (rp.config.retry_on_5xx && attempt_resp.resp.status_code >= 500);
         guard can_retry && retry_5xx && core::add_sat_i64(attempt, 1) < max_attempts else {
             return has_response;
         }

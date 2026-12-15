@@ -628,7 +628,8 @@ fn test_auth_jwe_and_dpop(t: lit::T&) {
             "jwe_seal_ecdh_es succeeds",
         );
         sub.assert_true(
-            auth::jwe_open_ecdh_es(jwe_tok[..], r_priv[..], pt) && pt[..] == "hello-ecdh-es",
+            auth::jwe_open_ecdh_es(jwe_tok[..], r_priv[..], pt, auth::JweEcdhCurve.P256)
+                && pt[..] == "hello-ecdh-es",
             "jwe_open_ecdh_es decrypts",
         );
     };

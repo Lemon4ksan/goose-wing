@@ -418,6 +418,9 @@ fn push_inactive_soa_slot(table: server::SoAConnTable&) {
     table.is_ws.push(false);
     table.ws_slot_map.push(-1);
     table.proxy_verified.push(false);
+    table.proxy_verified_gen.push(0);
+    table.proxy_verified_conn.push(-1);
+    table.proxy_verified_hash.push(0);
     table.sent_100_continue.push(false);
     table.tls_ep_map.push(-1);
     table.tls_alpn_is_h1.push(false);
@@ -460,6 +463,8 @@ inline fn reset_soa_slot_tls_and_peer(table: server::SoAConnTable&, slot: i64) {
     guard slot >= 0 && slot < table.is_h2.len && slot < table.h2_slot_map.len && slot < table.has_tls.len &&
         slot < table.tls_slots.len && slot < table.tls_hs_map.len && slot < table.tls_snis.len &&
         slot < table.is_ws.len && slot < table.ws_slot_map.len && slot < table.proxy_verified.len &&
+        slot < table.proxy_verified_gen.len && slot < table.proxy_verified_conn.len &&
+        slot < table.proxy_verified_hash.len &&
         slot < table.sent_100_continue.len && slot < table.tls_ep_map.len &&
         slot < table.tls_alpn_is_h1.len &&
         slot < table.has_peer_ip.len && slot < table.peer_ip_hashes.len &&
@@ -473,6 +478,9 @@ inline fn reset_soa_slot_tls_and_peer(table: server::SoAConnTable&, slot: i64) {
     table.is_ws[slot] = false;
     table.ws_slot_map[slot] = -1;
     table.proxy_verified[slot] = false;
+    table.proxy_verified_gen[slot] = 0;
+    table.proxy_verified_conn[slot] = -1;
+    table.proxy_verified_hash[slot] = 0;
     table.sent_100_continue[slot] = false;
     table.tls_ep_map[slot] = -1;
     table.tls_alpn_is_h1[slot] = false;

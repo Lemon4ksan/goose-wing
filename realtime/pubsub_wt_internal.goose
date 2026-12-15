@@ -560,10 +560,16 @@ fn queue_subscriber_tail(
 fn disconnect_desynced_subscriber(
     tree:    realtime::TopicTree&,
     sock_fd: i64,
-    eff_tr:  net::Transport,
 ) {
-    var tr_c = eff_tr;
-    tr_c.close();
+    if sock_fd > 0 {
+        net::tcp_close(sock_fd);
+    }
+    let bp_idx = find_backpressure_slot(tree, sock_fd, false);
+    if bp_idx >= 0 && bp_idx < tree.backpressure_slots.len {
+        tree.backpressure_slots[bp_idx].in_use = false;
+        tree.backpressure_slots[bp_idx].sock_fd = -1;
+        tree.backpressure_slots[bp_idx].pending.clear();
+    }
     tree.dropped_messages_count = core::add_sat_u64(tree.dropped_messages_count, 1);
     for b in tree.buckets.len {
         guard b >= 0 && b < tree.buckets.len else { break; }
@@ -592,13 +598,18 @@ fn deliver_subscriber_wire(
 ) -> bool {
     guard wire.len > 0 else { return false; }
     let tr, _, cur_buf_0, max_bp, found = find_subscriber_endpoint_info(tree, sock_fd);
-    let eff_tr = if found && net::is_connected(tr) { tr } else { transport_from_fd(sock_fd) };
-    guard net::is_connected(eff_tr) else { return false; }
+    guard found && net::is_connected(tr) else { return false; }
 
-    let _, flushed = flush_subscriber_backpressure_slot(tree, sock_fd, eff_tr);
+    let flushed_bytes, flushed = flush_subscriber_backpressure_slot(tree, sock_fd, tr);
     let _, _, cur_buf, _, _ = find_subscriber_endpoint_info(tree, sock_fd);
     if !flushed {
-        return queue_subscriber_tail(tree, sock_fd, wire, cur_buf, max_bp);
+        if queue_subscriber_tail(tree, sock_fd, wire, cur_buf, max_bp) {
+            return true;
+        }
+        if flushed_bytes > 0 {
+            disconnect_desynced_subscriber(tree, sock_fd);
+        }
+        return false;
     }
     let wire_u = wire.len as u64;
     if max_bp > 0 && (wire_u > max_bp || cur_buf > max_bp - wire_u) {
@@ -607,7 +618,7 @@ fn deliver_subscriber_wire(
     }
     var off: i64 = 0;
     while off >= 0 && off < wire.len {
-        let n = eff_tr.send(wire[off..]);
+        let n = tr.send(wire[off..]);
         if n > 0 {
             off += min(n as i64, wire.len - off);
             continue;
@@ -616,7 +627,7 @@ fn deliver_subscriber_wire(
             return true;
         }
         if off > 0 || n != -2 {
-            disconnect_desynced_subscriber(tree, sock_fd, eff_tr);
+            disconnect_desynced_subscriber(tree, sock_fd);
         }
         return false;
     }

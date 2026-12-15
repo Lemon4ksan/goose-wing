@@ -286,22 +286,23 @@ struct ReactorState {
 }
 
 root struct ReactorWorkerContext {
-    state:          ReactorState                    = ReactorState { .. },
-    accel:          net::ReactorAccelRuntime        = net::ReactorAccelRuntime { .. },
-    chunk:          ReactorIngressBuf               = ReactorIngressBuf { .. },
-    wire_cork:      u8[>..]                         = [],
-    tls_plain_buf:  u8[..65536]                     = [],
-    tls_seal_buf:   u8[..65536]                     = [],
-    tls_rx_buf:     u8[32768]                       = [0; 32768],
-    conn_pool:      ReactorConnectionPool           = ReactorConnectionPool { .. },
-    tx_items:       u8[>..]                         = [],
-    tx_free:        PooledBufSpan[>..<]             = [],
-    ws_sessions:    realtime::WebSocketSession[>..] = [],
-    ws_in_use:      bool[>..]                       = [],
-    tls_active_eps: tls::TlsEndpoint[>..]           = [],
-    tls_ep_in_use:  bool[>..]                       = [],
-    h1_parse_cache: H1HeaderParseCache              = H1HeaderParseCache { .. },
-    cached_date:    server::CachedHttpDate          = server::CachedHttpDate { .. },
+    state:            ReactorState                    = ReactorState { .. },
+    accel:            net::ReactorAccelRuntime        = net::ReactorAccelRuntime { .. },
+    chunk:            ReactorIngressBuf               = ReactorIngressBuf { .. },
+    wire_cork:        u8[>..]                         = [],
+    tls_plain_buf:    u8[..65536]                     = [],
+    tls_seal_buf:     u8[..65536]                     = [],
+    tls_hs_stage_buf: u8[65536]                       = [0; 65536],
+    tls_rx_buf:       u8[32768]                       = [0; 32768],
+    conn_pool:        ReactorConnectionPool           = ReactorConnectionPool { .. },
+    tx_items:         u8[>..]                         = [],
+    tx_free:          PooledBufSpan[>..<]             = [],
+    ws_sessions:      realtime::WebSocketSession[>..] = [],
+    ws_in_use:        bool[>..]                       = [],
+    tls_active_eps:   tls::TlsEndpoint[>..]           = [],
+    tls_ep_in_use:    bool[>..]                       = [],
+    h1_parse_cache:   H1HeaderParseCache              = H1HeaderParseCache { .. },
+    cached_date:      server::CachedHttpDate          = server::CachedHttpDate { .. },
 }
 
 const REACTOR_MAX_SLOT_TX_CAP: i64 = 16777216;
@@ -421,11 +422,6 @@ inline fn ensure_reactor_chunk_cap(chunk: ReactorIngressBuf&, need_cap: i64) -> 
         chunk.bytes.resize(new_cap, 0);
     }
     return chunk.bytes.len >= need_cap;
-}
-
-inline fn reactor_tls_hs_stage_scratch() -> u8[65536]& {
-    if server::g_reactor_tls_hs_bufs.len > 0 { return server::g_reactor_tls_hs_bufs[0]; }
-    return server::g_reactor_tls_hs_bufs.push([0; 65536]);
 }
 
 fn alloc_reactor_conn_slot(pool: ReactorSlotPool&, table: server::SoAConnTable&) -> i64 {

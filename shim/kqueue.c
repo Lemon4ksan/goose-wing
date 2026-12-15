@@ -72,7 +72,6 @@ int32_t wing_kqueue_kevent_slice(int64_t kq_fd, wing_kevents_ro changes, wing_ke
     if (changes.data != NULL && changes.len > 0) {
         struct kevent chg_buf[64];
         struct kevent rcpt_buf[64];
-        struct timespec zero_ts = {0, 0};
         int64_t off = 0;
         while (off < changes.len) {
             int chunk = (changes.len - off > 64) ? 64 : (int)(changes.len - off);
@@ -94,6 +93,7 @@ int32_t wing_kqueue_kevent_slice(int64_t kq_fd, wing_kevents_ro changes, wing_ke
 #ifdef EV_RECEIPT
             int rc = kevent((int)kq_fd, chg_buf, chunk, rcpt_buf, chunk, NULL);
 #else
+            struct timespec zero_ts = {0, 0};
             int rc = kevent((int)kq_fd, chg_buf, chunk, rcpt_buf, chunk, &zero_ts);
 #endif
             if (rc < 0) {

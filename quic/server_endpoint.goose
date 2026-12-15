@@ -1904,6 +1904,8 @@ fn try_emit_srv_unvalidated_path_resp_packet(
     let eff_budget = min(budget, aa_rem);
     guard eff_budget >= core::add_sat_u64(hdr_overhead, 10) else {
         cslot.has_path_resp = false;
+        cslot.path_resp_ip.clear();
+        cslot.path_resp_port = 0;
         return false;
     }
 

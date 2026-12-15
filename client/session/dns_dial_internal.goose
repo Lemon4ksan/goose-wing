@@ -553,6 +553,10 @@ fn resolve_direct_dns_candidates(
         guard try_resolve_dot_ips(session, host_str, resolved_ips) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoT DNS resolution failed (fail-closed)");
         }
+    } else if session.enable_doh && !is_ip_lit {
+        guard try_resolve_doh_ips(session, host_str, resolved_ips) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoH DNS resolution failed (fail-closed)");
+        }
     } else {
         guard net::resolve_host_ips(host_str, resolved_ips, session.ip_family) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "DNS resolution failed");
@@ -578,10 +582,8 @@ fn resolve_system_dns_candidates(
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoT DNS resolution failed (fail-closed)");
         }
     } else if session.enable_doh && !is_ip_lit {
-        if !try_resolve_doh_ips(session, host_str, resolved_ips) {
-            guard net::resolve_host_ips(host_str, resolved_ips, session.ip_family) else {
-                return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "DNS resolution failed");
-            }
+        guard try_resolve_doh_ips(session, host_str, resolved_ips) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoH DNS resolution failed (fail-closed)");
         }
     } else {
         guard net::resolve_host_ips(host_str, resolved_ips, session.ip_family) else {
@@ -659,24 +661,47 @@ fn ensure_ech_config_if_required<B>(
     return http::Error { .. };
 }
 
-fn resolve_live_host_candidates_no_ech(
+fn resolve_bootstrap_dns_candidates(
     session:        client::Session&,
     host_str:       const u8[:],
     port_num:       u16,
     now_sec:        i64,
+    task:           net::DnsRaceTask&,
     out_candidates: net::DnsCandidate[..32]&,
 ) -> http::Error {
+    var resolved_ips: u8[..64][..16] = [];
+    let _, is_ip_lit = core::parse_ip_addr(host_str);
+    if session.enable_dot && !is_ip_lit {
+        guard try_resolve_dot_ips(session, host_str, resolved_ips) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoT DNS resolution failed (fail-closed)");
+        }
+    } else {
+        guard net::resolve_host_ips(host_str, resolved_ips, session.ip_family) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "transport", "DNS resolution failed");
+        }
+    }
+    return finalize_dns_candidates_from_ips(
+        session, host_str, port_num, now_sec, resolved_ips[..], task, out_candidates,
+    );
+}
+
+fn prepare_live_host_candidates_no_ech(
+    session:        client::Session&,
+    host_str:       const u8[:],
+    port_num:       u16,
+    now_sec:        i64,
+    task:           net::DnsRaceTask&,
+    out_candidates: net::DnsCandidate[..32]&,
+) -> bool, http::Error {
     out_candidates.clear();
     let has_override, ov_err = try_resolve_override_candidate(session, host_str, port_num, out_candidates);
     if has_override {
-        return ov_err;
+        return true, ov_err;
     }
 
     let now_ms = core::mul_sat_i64(now_sec, 1000);
-    var task = net::new_dns_race_task(port_num);
-
     guard collect_cached_address_candidates(session, host_str, port_num, now_sec, task) else {
-        return http::make_error(rfc::STATUS_FORBIDDEN, "ssrf_guard", "SSRF: DNS rebinding to private IP blocked");
+        return true, http::make_error(rfc::STATUS_FORBIDDEN, "ssrf_guard", "SSRF: DNS rebinding to private IP blocked");
     }
     if session.ip_family == net::IpFamily.Ipv6Only { task.ipv4_candidates.clear(); }
     if session.ip_family == net::IpFamily.Ipv4Only { task.ipv6_candidates.clear(); }
@@ -686,12 +711,41 @@ fn resolve_live_host_candidates_no_ech(
     net::interleave_candidates_by_preference(
         task.ipv6_candidates[..], task.ipv4_candidates[..], pref_fam, out_candidates,
     );
-    if out_candidates.len == 0 {
-        return resolve_direct_dns_candidates(
-            session, host_str, port_num, now_sec, task, out_candidates,
-        );
-    }
-    return http::Error { .. };
+    return out_candidates.len > 0, http::Error { .. };
+}
+
+fn resolve_doh_bootstrap_candidates(
+    session:        client::Session&,
+    host_str:       const u8[:],
+    port_num:       u16,
+    now_sec:        i64,
+    out_candidates: net::DnsCandidate[..32]&,
+) -> http::Error {
+    var task = net::new_dns_race_task(port_num);
+    let done, err = prepare_live_host_candidates_no_ech(
+        session, host_str, port_num, now_sec, task, out_candidates,
+    );
+    if done { return err; }
+    return resolve_bootstrap_dns_candidates(
+        session, host_str, port_num, now_sec, task, out_candidates,
+    );
+}
+
+fn resolve_live_host_candidates_no_ech(
+    session:        client::Session&,
+    host_str:       const u8[:],
+    port_num:       u16,
+    now_sec:        i64,
+    out_candidates: net::DnsCandidate[..32]&,
+) -> http::Error {
+    var task = net::new_dns_race_task(port_num);
+    let done, err = prepare_live_host_candidates_no_ech(
+        session, host_str, port_num, now_sec, task, out_candidates,
+    );
+    if done { return err; }
+    return resolve_direct_dns_candidates(
+        session, host_str, port_num, now_sec, task, out_candidates,
+    );
 }
 
 fn resolve_and_validate_live_host<B>(
@@ -806,7 +860,7 @@ fn matches_env_no_proxy(norm_host: const u8[:]) -> bool {
         guard env("no_proxy", raw) && raw.len > 0 else { return false; }
     }
     var tokenizer = core::make_byte_tokenizer(raw[..], ',');
-    while true {
+    loop {
         let tok, has_tok = core::token_next(tokenizer);
         guard has_tok else { break; }
         if match_no_proxy_pattern(tok, norm_host) {

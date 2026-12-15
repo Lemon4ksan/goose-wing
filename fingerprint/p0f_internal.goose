@@ -233,7 +233,7 @@ fn parse_p0f_options_field(f5: const u8[:], sig: fingerprint::P0fSignature&) -> 
     defer if !committed { sig.options.resize(saved_len); };
 
     var tok = core::make_byte_tokenizer(f5, ',');
-    while true {
+    loop {
         let token, has_more = core::token_next(tok);
         guard has_more else { break; }
         guard push_parsed_option(sig, token) else { return false; }
@@ -254,7 +254,7 @@ fn parse_p0f_quirks_field(f6: const u8[:], sig: fingerprint::P0fSignature&) -> b
     defer if !committed { sig.quirks = saved_quirks; };
 
     var tok = core::make_byte_tokenizer(f6, ',');
-    while true {
+    loop {
         let token, has_more = core::token_next(tok);
         guard has_more else { break; }
         guard apply_quirk(sig.quirks, token, true) else { return false; }

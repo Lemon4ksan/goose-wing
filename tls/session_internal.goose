@@ -422,6 +422,26 @@ fn verify_ocsp_against_trust_store(
     return true, false;
 }
 
+inline fn cert_signed_by_ca(
+    target_cert: const tls::ParsedCert&,
+    target_raw:  const u8[:],
+    cand_cert:   const tls::ParsedCert&,
+    cand_raw:    const u8[:],
+) -> bool {
+    guard cand_cert.is_ca else { return false; }
+    let target_iss = tls::span_slice(target_raw, target_cert.issuer_raw);
+    let cand_subj = tls::span_slice(cand_raw, cand_cert.subject_raw);
+    guard x509_dn_equal_canonical(cand_subj, target_iss) else { return false; }
+    var iss_pk = tls::span_slice(cand_raw, cand_cert.spki_pubkey);
+    if iss_pk.len >= 2 && iss_pk[0] == 0 { iss_pk = iss_pk[1..]; }
+    let sig_oid = tls::span_slice(target_raw, target_cert.sig_alg_oid);
+    let tbs = tls::span_slice(target_raw, target_cert.tbs_cert);
+    let sig_b = tls::span_slice(target_raw, target_cert.signature_value);
+    return x509_verify_signature_by_oid(
+        sig_oid, tbs, sig_b, iss_pk, tls::Alert.BadCertificate, target_cert.pss_hash_id,
+    ) == tls::Alert.CloseNotify;
+}
+
 fn verify_single_cert_ocsp_in_chain(
     raw_ocsp:     const u8[:],
     cert_idx:     i64,
@@ -439,9 +459,7 @@ fn verify_single_cert_ocsp_in_chain(
     for j in certs.len {
         if j == cert_idx { continue; }
         guard j >= 0 && j < certs.len && j < slices.len else { break; }
-        let cand_subj = tls::span_slice(slices[j], certs[j].subject_raw);
-        let issuer_ok = x509_dn_equal_canonical(cand_subj, target_iss);
-        if issuer_ok &&
+        if cert_signed_by_ca(target_cert, target_raw, certs[j], slices[j]) &&
             tls::validate_ocsp_stapling(raw_ocsp, target_cert, target_raw, eff_clock, slices[j]) ==
             tls::Alert.CloseNotify {
             return true;
@@ -525,14 +543,16 @@ fn verify_crl_for_cert_streaming(
     for j in certs.len {
         if j == cert_idx { continue; }
         guard j >= 0 && j < certs.len && j < slices.len else { break; }
-        let cand_subj = tls::span_slice(slices[j], certs[j].subject_raw);
-        if x509_dn_equal_canonical(cand_subj, crl_issuer) {
-            guard j >= 0 && j < certs.len && j < slices.len else { break; }
-            var iss_pk = tls::span_slice(slices[j], certs[j].spki_pubkey);
+        let cand_cert .= certs[j];
+        let cand_slice = slices[j];
+        let cand_subj = tls::span_slice(cand_slice, cand_cert.subject_raw);
+        if x509_dn_equal_canonical(cand_subj, crl_issuer) &&
+            cert_signed_by_ca(self_cert, self_slice, cand_cert, cand_slice) {
+            var iss_pk = tls::span_slice(cand_slice, cand_cert.spki_pubkey);
             if iss_pk.len >= 2 && iss_pk[0] == 0 { iss_pk = iss_pk[1..]; }
             if check_crl_der_revocation_with_material(
                 crl_der, target_serial, cand_subj,
-                iss_pk, certs[j].has_key_usage, certs[j].key_usage, now_sec, target_is_ca,
+                iss_pk, cand_cert.has_key_usage, cand_cert.key_usage, now_sec, target_is_ca,
             ) == tls::Alert.CloseNotify {
                 return true;
             }
@@ -709,14 +729,19 @@ fn resolve_leaf_issuer_key_hash(
     out_hash:     u8[32]&,
 ) -> bool {
     guard chain_parsed.len > 0 && chain_slices.len == chain_parsed.len else { return false; }
-    if chain_parsed.len >= 2 {
-        let iss_spki = tls::span_slice(chain_slices[1], chain_parsed[1].spki_raw);
-        guard iss_spki.len > 0 else { return false; }
-        out_hash = core::sha256(iss_spki);
-        return true;
-    }
     let leaf .= chain_parsed[0];
     let leaf_raw = chain_slices[0];
+    for j in 1..chain_parsed.len {
+        guard j < chain_parsed.len && j < chain_slices.len else { break; }
+        let cand_p .= chain_parsed[j];
+        let cand_s = chain_slices[j];
+        if cert_signed_by_ca(leaf, leaf_raw, cand_p, cand_s) {
+            let iss_spki = tls::span_slice(cand_s, cand_p.spki_raw);
+            guard iss_spki.len > 0 else { return false; }
+            out_hash = core::sha256(iss_spki);
+            return true;
+        }
+    }
     let leaf_issuer_dn = tls::span_slice(leaf_raw, leaf.issuer_raw);
     let leaf_sig_oid = tls::span_slice(leaf_raw, leaf.sig_alg_oid);
     let leaf_tbs = tls::span_slice(leaf_raw, leaf.tbs_cert);

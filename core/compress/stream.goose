@@ -663,7 +663,7 @@ fn zstream_step_decompress_loop<B>(
     max_output_bytes: i64,
 ) -> CompressError {
     var empty_members: i64 = 0;
-    while true {
+    loop {
         var resume_next = false;
         var is_empty_member = false;
         let err = zstream_step_single_member(

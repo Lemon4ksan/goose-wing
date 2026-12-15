@@ -344,7 +344,7 @@ thread_fn tls_proxy_alpn_client_worker(cfg: TlsProxyClientCfg) {
     var cli_cfg = tls::ClientHandshakeConfig {
         server_name:          "localhost",
         insecure_skip_verify: true,
-        alpn:                 "\x08http/1.1",
+        alpn:                 "http/1.1",
         ..
     };
     let slot, ok_hs = tls::client_handshake(fd, cli_cfg);

@@ -722,21 +722,28 @@ inline fn jwe_ecdh_agree_open_p384(
     return ok_ss && z_out.try_set(ss[..]);
 }
 
+enum JweEcdhCurve {
+    P256,
+    P384,
+    X25519,
+}
+
 inline fn jwe_ecdh_agree_open(
     hdr:            const JweHeader&,
     recipient_priv: const u8[:],
+    expected_crv:   JweEcdhCurve,
     z_out:          u8[..48]&,
 ) -> bool {
     z_out.clear();
     guard hdr.has_epk else { return false; }
-    if hdr.epk_kty[..] == "EC" && hdr.epk_crv[..] == "P-256" {
+    if expected_crv == JweEcdhCurve.P256 && hdr.epk_kty[..] == "EC" && hdr.epk_crv[..] == "P-256" {
         return jwe_ecdh_agree_open_p256(hdr, recipient_priv, z_out);
     }
-    if hdr.epk_kty[..] == "EC" && hdr.epk_crv[..] == "P-384" {
+    if expected_crv == JweEcdhCurve.P384 && hdr.epk_kty[..] == "EC" && hdr.epk_crv[..] == "P-384" {
         return jwe_ecdh_agree_open_p384(hdr, recipient_priv, z_out);
     }
-    guard hdr.epk_kty[..] == "OKP" && hdr.epk_crv[..] == "X25519" && recipient_priv.len == 32 &&
-        hdr.epk_x.index_of_byte('=') == -1 && hdr.epk_y.len == 0 else {
+    guard expected_crv == JweEcdhCurve.X25519 && hdr.epk_kty[..] == "OKP" && hdr.epk_crv[..] == "X25519" &&
+        recipient_priv.len == 32 && hdr.epk_x.index_of_byte('=') == -1 && hdr.epk_y.len == 0 else {
         return false;
     }
     var dx: u8[..64] = [];
@@ -825,11 +832,12 @@ fn jwe_seal_ecdh_es<B>(
     );
 }
 
-// RFC 7518 §4.6: Opens an "ECDH-ES" compact JWE (P-256/P-384/X25519 + A128GCM/A256GCM) with `recipient_priv`.
+// RFC 7518 §4.6: Opens an "ECDH-ES" compact JWE (P-256/P-384/X25519 + A128GCM/A256GCM) with `recipient_priv` bound to `expected_crv`.
 fn jwe_open_ecdh_es<B>(
     compact_token:  const u8[:],
     recipient_priv: const u8[:],
     out:            B&,
+    expected_crv:   JweEcdhCurve = JweEcdhCurve.P256,
 ) -> bool {
     var committed = false;
     defer if !committed { out.resize(0); };
@@ -866,7 +874,7 @@ fn jwe_open_ecdh_es<B>(
     var cek: u8[32]   = [0; 32];
     defer core::secure_zeroize_slice(z[..]);
     defer core::secure_zeroize_32(cek);
-    guard jwe_ecdh_agree_open(hdr, recipient_priv, z) else { return false; }
+    guard jwe_ecdh_agree_open(hdr, recipient_priv, expected_crv, z) else { return false; }
     guard concat_kdf_sha256_bytes(
         z[..], hdr.enc[..], apu_dec[..], apv_dec[..], (cek_len * 8) as u32, cek[..cek_len],
     ) else {

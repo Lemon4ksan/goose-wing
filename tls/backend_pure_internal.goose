@@ -101,6 +101,7 @@ struct PureTlsHsExt {
     cert_req:              tls::CertificateRequestMsg = tls::CertificateRequestMsg { .. },
     psk_ticket:            u8[..1536]                 = [],
     early_rx_buf:          u8[..16384]                = [],
+    early_rx_total_bytes:  u64                        = 0,
     ech_server_config_der: u8[..2048]                 = [],
     ech_server_priv_key:   u8[32]                     = [0; 32],
     ech_retry_configs:     u8[..512]                  = [],
@@ -409,6 +410,7 @@ fn reset_pure_hs_ext_light(ext: PureTlsHsExt&) {
         core::secure_zeroize_slice(ext.early_rx_buf[..]);
         ext.early_rx_buf.clear();
     }
+    ext.early_rx_total_bytes = 0;
     ext.ech_server_config_der.clear();
     core::secure_zeroize_32(ext.ech_server_priv_key);
     ext.ech_retry_configs.clear();
@@ -942,7 +944,7 @@ fn pure_pop_plaintext_hs_msg_buf<P, O>(
 ) -> tls::TlsBackendStatus {
     out_msg.clear();
     let max_body = core::sub_sat_i64(out_msg.cap, 4);
-    while true {
+    loop {
         let _, total, read_st = pure_peek_hs_msg_frame(hs_plain[..], max_body, hs_plain.cap);
         let bad_synth = hs_plain.len >= 4 && hs_plain[0] == rfc::TLS_HS_MESSAGE_HASH;
         if read_st == PureHsMsgRead.Oversized || bad_synth {
@@ -1103,6 +1105,9 @@ fn pure_decrypt_one_hs_record_buf<P>(slot: PureTlsSlot&, hs_plain: P&) -> tls::T
     guard inner_t == rfc::TLS_CONTENT_HANDSHAKE && dec_len > 0 && dec_len <= io.wire_in.len - 5 else {
         return pure_fail_with_alert(slot, tls::Alert.UnexpectedMessage, tls::TlsBackendStatus.HandshakeError);
     }
+    if slot.is_server && slot.early_data_skip_budget > 0 {
+        slot.early_data_skip_budget = 0;
+    }
     let _ = tls::increment_record_seq_num(slot.hs_rx_seq);
     let dec_end = 5 + dec_len;
     guard hs_plain.try_append(io.wire_in[5..dec_end]) else {
@@ -1119,7 +1124,7 @@ fn pure_next_encrypted_hs_msg_buf<P, B>(
     out_body:     B&,
     max_body_len: i64 = 65536,
 ) -> tls::TlsBackendStatus {
-    while true {
+    loop {
         let read_st = pure_try_consume_hs_plain_msg(
             hs_plain, slot.hs_plain_pos, out_type, out_body, max_body_len,
         );

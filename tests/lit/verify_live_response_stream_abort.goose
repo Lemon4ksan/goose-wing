@@ -217,7 +217,7 @@ fn test_live_h1_streaming_and_abort() {
     var body1:  u8[..64] = [];
     var chunk:  u8[8]    = [0; 8];
     var reads1: i32      = 0;
-    while true {
+    loop {
         let n, st = client::read_response_stream_chunk(sess, s1, chunk[..], sig);
         if st == client::ResponseStreamReadStatus.Data {
             assert(body1.try_append(chunk[..n]));
@@ -244,7 +244,7 @@ fn test_live_h1_streaming_and_abort() {
             && s2.max_body_bytes == wing::DEFAULT_MAX_RESPONSE_BODY_BYTES,
     );
     var body2: u8[..64] = [];
-    while true {
+    loop {
         let n, st = client::read_response_stream_chunk(sess, s2, chunk[..], sig);
         if st == client::ResponseStreamReadStatus.Data {
             assert(body2.try_append(chunk[..n]));
@@ -306,7 +306,7 @@ fn test_live_h2_streaming_and_rst_abort() {
     assert(http::ok(err1) && s1.status_code == 200 && s1.protocol[..] == "HTTP/2");
     var body1: u8[..64] = [];
     var buf:   u8[16]   = [0; 16];
-    while true {
+    loop {
         let n, st = client::read_response_stream_chunk(sess, s1, buf[..], sig);
         if st == client::ResponseStreamReadStatus.Data {
             assert(body1.try_append(buf[..n]));

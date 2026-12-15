@@ -353,14 +353,22 @@ fn extract_req_url_parts(
     }
     guard raw_url.len > 0 && raw_url[0] == '/' else { return false; }
     let sch_hdr = req.headers.get_header(":scheme");
-    let xfp_hdr = req.headers.get_header("x-forwarded-proto");
-    let sch_src = if sch_hdr.len > 0 { sch_hdr } else if xfp_hdr.len > 0 { xfp_hdr } else { "http" };
+    let xfp_hdr = req.headers.get_header("x-forwarded-proto").trim_lws();
+    let xfp_ok = xfp_hdr.eq_ascii_fold("http") || xfp_hdr.eq_ascii_fold("https");
+    let sch_src = if sch_hdr.len > 0 { sch_hdr.trim_lws() } else if xfp_ok { xfp_hdr } else { "http" };
+    guard sch_src.eq_ascii_fold("http") || sch_src.eq_ascii_fold("https") else { return false; }
     guard out_scheme.try_set(sch_src) else { return false; }
     to_lower(out_scheme[..]);
     let host_hdr = req.headers.get_header("host");
     let auth_hdr = if host_hdr.len > 0 { host_hdr } else { req.headers.get_header(":authority") };
     if auth_hdr.len > 0 {
-        guard out_auth.try_set(auth_hdr.trim_lws()) else { return false; }
+        let auth_t = auth_hdr.trim_lws();
+        for b in auth_t {
+            guard b > 32 && b != 127 && b != '/' && b != '?' && b != '#' && b != '\\' && b != '@' else {
+                return false;
+            }
+        }
+        guard out_auth.try_set(auth_t) else { return false; }
         to_lower(out_auth[..]);
     }
     let before_frag, _, _ = raw_url.partition_byte('#');
@@ -405,12 +413,14 @@ fn extract_req_derived_component<B>(
         return extract_query_param_component(query[..], spec.name_val[..], out);
     }
     if spec.base == "@request-target" {
-        let has_q = req.url[..].contains_byte('?');
+        let before_frag, _, _ = req.url[..].partition_byte('#');
+        let has_q = before_frag.contains_byte('?');
         return out.try_append(path[..]) && (!has_q || out.try_append(query[..]));
     }
     if spec.base == "@target-uri" {
         guard auth.len > 0 else { return false; }
-        let has_q = req.url[..].contains_byte('?');
+        let before_frag, _, _ = req.url[..].partition_byte('#');
+        let has_q = before_frag.contains_byte('?');
         return out.try_append(scheme[..]) && out.try_append("://") && out.try_append(auth[..]) &&
                out.try_append(path[..]) && (!has_q || out.try_append(query[..]));
     }
@@ -903,7 +913,7 @@ fn merge_sig_dict_header(
         return http::try_set_header(headers, hdr_name, new_member, false);
     }
     guard headers.get_combined(hdr_name, existing, 4096) && existing.len > 0 else {
-        return http::try_set_header(headers, hdr_name, new_member, false);
+        return false;
     }
     var combined: u8[..4096] = [];
     guard combined.try_append(existing[..]) &&

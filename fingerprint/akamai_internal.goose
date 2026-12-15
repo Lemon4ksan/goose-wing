@@ -123,7 +123,7 @@ fn parse_akamai_settings(settings_part: const u8[:], fp: fingerprint::AkamaiFing
     defer if !committed { fp.settings.resize(saved_len); };
 
     var tok = core::make_byte_tokenizer(settings_part, ';');
-    while true {
+    loop {
         let item, has_more = core::token_next(tok);
         guard has_more else { break; }
         let setting, ok = parse_akamai_setting_token(item);
@@ -145,7 +145,7 @@ fn parse_akamai_priorities(prio_part: const u8[:], fp: fingerprint::AkamaiFinger
     defer if !committed { fp.priority_frames.resize(saved_len); };
 
     var tok = core::make_byte_tokenizer(prio_part, ',');
-    while true {
+    loop {
         let item, has_more = core::token_next(tok);
         guard has_more else { break; }
         let frame, ok = parse_priority_token(item);

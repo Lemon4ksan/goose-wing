@@ -857,7 +857,7 @@ fn pq_build_ed25519_pem_pair(
 
 fn pq_pump_wire(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) {
     var wire: u8[16384] = [0; 16384];
-    while true {
+    loop {
         let n, st_d = tls::tls_endpoint_drain_wire(src, wire[..]);
         assert(st_d == tls::TlsBackendStatus.Ok);
         if n <= 0 { break; }

@@ -93,7 +93,7 @@ fn send_h1_response_blocking(
         core::sha256_update(hasher, chunk_buf[..]);
         var off: i64 = 0;
         let is_last = (idx + 1) == num_chunks;
-        while true {
+        loop {
             let st = pump_unified_handler(stream, res, chunk_buf[..], off, is_last);
             if st == server::StreamWriteStatus.Ok { break; }
             assert(st == server::StreamWriteStatus.WouldBlock);
@@ -222,12 +222,12 @@ fn test_http1_unified_streaming() {
     var rx_tmp:    u8[8192]   = [0; 8192];
     var plain_tmp: u8[..8192] = [];
 
-    while true {
+    loop {
         let st = pump_unified_handler(nb_stream, nb_res, pbuf[..], nb_off, true);
         if st == server::StreamWriteStatus.WouldBlock {
             nb_would_block = core::add_sat_i64(nb_would_block, 1);
         }
-        while true {
+        loop {
             let rn = net::virtual_fd_recv(rx_fd, rx_tmp[..]);
             if rn <= 0 { break; }
             var slice = rx_tmp[..rn];
@@ -320,7 +320,7 @@ fn consume_h2_wire(c: H2WireConsumer&, incoming: const u8[:]) {
 
 fn drain_h2_stream(stream: server::ResponseStream&, consumer: H2WireConsumer&) {
     var wire: u8[16384] = [0; 16384];
-    while true {
+    loop {
         let n = server::stream_drain_wire(stream, wire[..]);
         if n <= 0 { break; }
         consume_h2_wire(consumer, wire[..n]);
@@ -364,7 +364,7 @@ fn test_http2_unified_streaming() {
         core::sha256_update(exp_h, chunk_buf[..]);
         var off: i64 = 0;
         let is_last = (idx + 1) == num_chunks;
-        while true {
+        loop {
             let st = pump_unified_handler(s_large, r_large, chunk_buf[..], off, is_last);
             drain_h2_stream(s_large, c_large);
             if st == server::StreamWriteStatus.Ok { break; }
@@ -432,7 +432,7 @@ fn consume_h3_wire(c: H3WireConsumer&, incoming: const u8[:]) {
 
 fn drain_h3_stream(stream: server::ResponseStream&, consumer: H3WireConsumer&) {
     var wire: u8[16384] = [0; 16384];
-    while true {
+    loop {
         let n = server::stream_drain_wire(stream, wire[..]);
         if n <= 0 { break; }
         consume_h3_wire(consumer, wire[..n]);
@@ -477,7 +477,7 @@ fn test_http3_unified_streaming() {
         core::sha256_update(exp_h, chunk_buf[..]);
         var off: i64 = 0;
         let is_last = (idx + 1) == num_chunks;
-        while true {
+        loop {
             let st = pump_unified_handler(s_large, r_large, chunk_buf[..], off, is_last);
             drain_h3_stream(s_large, c_large);
             if st == server::StreamWriteStatus.Ok { break; }
@@ -565,7 +565,7 @@ fn test_request_and_client_backpressure() {
 fn pump_tls_wire(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) -> i64 {
     var wire:  u8[16384] = [0; 16384];
     var total: i64       = 0;
-    while true {
+    loop {
         let n, st_d = tls::tls_endpoint_drain_wire(src, wire[..]);
         assert(st_d == tls::TlsBackendStatus.Ok);
         if n <= 0 { break; }
@@ -658,7 +658,7 @@ fn test_pluggable_tls_backends() {
             tx_off = core::add_sat_i64(tx_off, nw);
         }
         let _ = pump_tls_wire(srv_ep, cli_ep);
-        while true {
+        loop {
             let nr, str = tls::tls_endpoint_read_app(cli_ep, rx_chunk[..]);
             if nr <= 0 {
                 assert(str == tls::TlsBackendStatus.WantRead || str == tls::TlsBackendStatus.Ok);
