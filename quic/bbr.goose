@@ -102,6 +102,8 @@ struct BbrState {
     full_bw_count:           u32     = 0,
     full_bw_reached:         bool    = false,
     strict_draft:            bool    = false,
+    round_start_pn:          u64     = 0,
+    has_round_start_pn:      bool    = false,
 }
 
 // Computes Bandwidth-Delay Product (BDP) in bytes.

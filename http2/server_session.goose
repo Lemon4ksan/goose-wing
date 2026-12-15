@@ -104,47 +104,66 @@ struct H2EdgeEventNode {
     next_idx:    i64             = -1,
 }
 
+struct H2PendingSettingsEntry {
+    active:                   bool = false,
+    has_max_concurrent:       bool = false,
+    max_concurrent:           u32  = 128,
+    has_max_frame_size:       bool = false,
+    max_frame_size:           u32  = 16384,
+    has_max_header_list_size: bool = false,
+    max_header_list_size:     u32  = 8192,
+    has_initial_window:       bool = false,
+    initial_window:           i64  = 65535,
+    has_header_table_size:    bool = false,
+    header_table_size:        u64  = 4096,
+    has_enable_connect:       bool = false,
+    enable_connect:           u32  = 1,
+    has_no_rfc7540_prio:      bool = false,
+    no_rfc7540_prio:          bool = false,
+}
+
 struct H2EdgeSlot {
-    active:                        bool                     = false,
-    generation:                    u64                      = 0,
-    preface_done:                  bool                     = false,
-    first_settings_received:       bool                     = false,
-    conn_failed:                   bool                     = false,
-    hpack_enc_pending_size_update: bool                     = false,
-    hpack_enc_pending_min_size:    u64                      = rfc::HPACK_DEFAULT_MAX_DYN_SIZE,
-    has_peer_max_header_list_size: bool                     = false,
-    peer_max_concurrent_streams:   u32                      = 128,
-    peer_max_header_list_size:     u32                      = 0,
-    queued_control_acks:           u32                      = 0,
-    refused_cont_stream_id:        u32                      = 0,
-    refused_cont_frames_cnt:       u32                      = 0,
-    refused_cont_start_ms:         u64                      = 0,
-    hdr_stream_id:                 u32                      = 0,
-    hdr_end_stream:                bool                     = false,
-    hdr_is_trailer:                bool                     = false,
-    hdr_reject_err:                u32                      = 0,
-    ev_head:                       i64                      = -1,
-    ev_tail:                       i64                      = -1,
-    queued_events:                 i64                      = 0,
-    queued_data_chunks:            i64                      = 0,
-    pending_data_bytes:            i64                      = 0,
-    conn:                          Connection               = Connection { .. },
-    hpack_enc:                     DynamicTable             = DynamicTable { .. },
-    stream_unclaimed_id:           u32[128]                 = [0; 128],
-    stream_unclaimed_rx:           i64[128]                 = [0; 128],
-    wire_in:                       u8[..16393]              = [],
-    wire_out:                      u8[..147456]             = [],
-    header_accum:                  u8[..65536]              = [],
-    ev_hdr_entries:                http::HeaderEntry[..512] = [],
-    ev_hdr_raw:                    u8[..65536]              = [],
-    ev_data_chunk_idx:             i64                      = -1,
-    tls_sni:                       u8[..255]                = [],
-    shutdown_error_code:           u32                      = 0,
-    stream_tx_head:                i64[128]                 = [-1; 128],
-    stream_tx_tail:                i64[128]                 = [-1; 128],
-    stream_tx_off:                 i64[128]                 = [0; 128],
-    stream_tx_end:                 bool[128]                = [false; 128],
-    queued_tx_bytes:               i64                      = 0,
+    active:                        bool                        = false,
+    generation:                    u64                         = 0,
+    preface_done:                  bool                        = false,
+    first_settings_received:       bool                        = false,
+    conn_failed:                   bool                        = false,
+    hpack_enc_pending_size_update: bool                        = false,
+    hpack_enc_pending_min_size:    u64                         = rfc::HPACK_DEFAULT_MAX_DYN_SIZE,
+    has_peer_max_header_list_size: bool                        = false,
+    peer_max_concurrent_streams:   u32                         = 128,
+    peer_max_header_list_size:     u32                         = 0,
+    queued_control_acks:           u32                         = 0,
+    refused_cont_stream_id:        u32                         = 0,
+    refused_cont_frames_cnt:       u32                         = 0,
+    refused_cont_start_ms:         u64                         = 0,
+    hdr_stream_id:                 u32                         = 0,
+    hdr_end_stream:                bool                        = false,
+    hdr_is_trailer:                bool                        = false,
+    hdr_reject_err:                u32                         = 0,
+    ev_head:                       i64                         = -1,
+    ev_tail:                       i64                         = -1,
+    queued_events:                 i64                         = 0,
+    queued_data_chunks:            i64                         = 0,
+    pending_data_bytes:            i64                         = 0,
+    conn:                          Connection                  = Connection { .. },
+    hpack_enc:                     DynamicTable                = DynamicTable { .. },
+    stream_unclaimed_id:           u32[128]                    = [0; 128],
+    stream_unclaimed_rx:           i64[128]                    = [0; 128],
+    wire_in:                       u8[..16393]                 = [],
+    wire_out:                      u8[..147456]                = [],
+    header_accum:                  u8[..65536]                 = [],
+    ev_hdr_entries:                http::HeaderEntry[..512]    = [],
+    ev_hdr_raw:                    u8[..65536]                 = [],
+    ev_data_chunk_idx:             i64                         = -1,
+    tls_sni:                       u8[..255]                   = [],
+    shutdown_error_code:           u32                         = 0,
+    stream_tx_head:                i64[128]                    = [-1; 128],
+    stream_tx_tail:                i64[128]                    = [-1; 128],
+    stream_tx_off:                 i64[128]                    = [0; 128],
+    stream_tx_end:                 bool[128]                   = [false; 128],
+    queued_tx_bytes:               i64                         = 0,
+    pending_settings:              H2PendingSettingsEntry[..8] = [],
 }
 
 var g_h2_edge_op_active:    bool            = false;
@@ -513,6 +532,7 @@ fn emit_server_initial_settings(slot: H2EdgeSlot&) -> bool {
     guard append_edge_frame(slot.wire_out, rfc::H2_FRAME_SETTINGS, rfc::H2_FLAG_NONE, 0, payload[..]) else {
         return false;
     }
+    let _ = slot.pending_settings.try_push(H2PendingSettingsEntry { active: true, .. });
     emit_initial_conn_window_update(slot);
     return true;
 }
@@ -831,6 +851,11 @@ fn encode_and_emit_edge_trailers(
 }
 
 fn emit_edge_misdirected_response(slot: H2EdgeSlot&, stream_id: u32) -> bool {
+    let s_idx, found = find_stream_idx(slot.conn, stream_id);
+    if found && s_idx >= 0 && s_idx < 128 &&
+       (slot.stream_tx_head[s_idx] >= 0 || slot.stream_tx_end[s_idx]) {
+        return false;
+    }
     let empty_hdrs = http::HeaderMap { .. };
     return encode_and_emit_edge_headers(
         slot, stream_id, rfc::STATUS_MISDIRECTED_REQUEST, empty_hdrs, empty_hdrs.entries[..0], "", true,
@@ -1023,8 +1048,53 @@ fn apply_single_edge_setting(slot: H2EdgeSlot&, param_id: u16, val: u32) -> u32 
     return rfc::H2_ERR_NO_ERROR;
 }
 
+fn apply_local_initial_window_size(conn: Connection&, new_win: i64) {
+    let delta = new_win - conn.local_initial_window_size;
+    conn.local_initial_window_size = new_win;
+    if delta == 0 { return; }
+    for &st in conn.streams {
+        if st.active && (st.state == StreamState.Open || st.state == StreamState.HalfClosedLocal) {
+            st.recv_window = core::add_sat_i64(st.recv_window, delta);
+        }
+    }
+}
+
+fn apply_acked_edge_settings(slot: H2EdgeSlot&) {
+    guard slot.pending_settings.len > 0 else { return; }
+    let entry = slot.pending_settings[0];
+    let n = slot.pending_settings.len;
+    for i in 1..n {
+        let w = i - 1;
+        guard w >= 0 && i < slot.pending_settings.len else { break; }
+        slot.pending_settings[w] = slot.pending_settings[i];
+    }
+    slot.pending_settings.resize(n - 1);
+    if entry.has_max_concurrent {
+        slot.conn.max_concurrent_streams = entry.max_concurrent;
+    }
+    if entry.has_max_frame_size {
+        slot.conn.local_max_frame_size = entry.max_frame_size;
+    }
+    if entry.has_max_header_list_size {
+        slot.conn.max_header_list_size = entry.max_header_list_size;
+    }
+    if entry.has_initial_window {
+        apply_local_initial_window_size(slot.conn, entry.initial_window);
+    }
+    if entry.has_header_table_size {
+        slot.conn.hpack_dec.max_allowed_size = min(entry.header_table_size, HPACK_MAX_ARENA_BYTES);
+    }
+    if entry.has_enable_connect {
+        slot.conn.enable_connect_protocol = entry.enable_connect;
+    }
+    if entry.has_no_rfc7540_prio {
+        slot.conn.no_rfc7540_priorities = entry.no_rfc7540_prio;
+    }
+}
+
 fn ingest_edge_settings_frame(slot: H2EdgeSlot&, hdr: const FrameHeader&, payload: const u8[:]) -> bool {
     if (hdr.flags & rfc::H2_FLAG_ACK) != 0 {
+        apply_acked_edge_settings(slot);
         return true;
     }
     let plen = payload.len;
@@ -1380,7 +1450,18 @@ fn prepare_edge_stream_frame_ctx(slot: H2EdgeSlot&, hdr: const FrameHeader&) -> 
         slot.conn.streams[ex_idx].headers_received;
 }
 
+inline fn cleanup_inactive_stream_tx_queues(slot: H2EdgeSlot&) {
+    guard slot.queued_tx_bytes > 0 else { return; }
+    for s_idx in 128 {
+        let is_active = s_idx < slot.conn.streams.len && slot.conn.streams[s_idx].active;
+        if !is_active && (slot.stream_tx_head[s_idx] >= 0 || slot.stream_tx_end[s_idx]) {
+            clear_stream_tx_queue(slot, s_idx as i32);
+        }
+    }
+}
+
 fn dispatch_edge_frame(slot: H2EdgeSlot&, raw_frame: const u8[:], now_ms: u64) -> bool {
+    defer cleanup_inactive_stream_tx_queues(slot);
     guard raw_frame.len >= rfc::H2_FRAME_HEADER_LEN else {
         return fail_edge_connection(slot, rfc::H2_ERR_FRAME_SIZE_ERROR);
     }
@@ -2135,6 +2216,10 @@ fn validate_edge_send_headers_slices(
     guard found && s_idx >= 0 && s_idx < slot.conn.streams.len else { return false; }
     let st = slot.conn.streams[s_idx].state;
     guard st == StreamState.Open || st == StreamState.HalfClosedRemote else { return false; }
+    guard s_idx < 128 else { return false; }
+    guard !(end_stream && (slot.stream_tx_head[s_idx] >= 0 || slot.stream_tx_end[s_idx])) else {
+        return false;
+    }
     if slot.has_peer_max_header_list_size {
         let list_sz = calc_edge_resp_header_list_size_slices(headers, spill_entries, spill_raw);
         let max_sz: u64 = slot.peer_max_header_list_size;
@@ -2531,6 +2616,77 @@ fn h2_edge_send_ping(sess: H2EdgeSession&, opaque_data: u64, ack: bool = false) 
     return emit_edge_ping(slot, opaque_data, ack);
 }
 
+inline fn is_supported_edge_send_setting(st: const H2Setting&) -> bool {
+    if validate_settings_parameter(st.id, st.value, false) != rfc::H2_ERR_NO_ERROR {
+        return false;
+    }
+    if st.id == rfc::H2_SETTING_MAX_FRAME_SIZE &&
+       st.value > H2_EDGE_WIRE_IN_CAP - rfc::H2_FRAME_HEADER_LEN {
+        return false;
+    }
+    if st.id == rfc::H2_SETTING_HEADER_TABLE_SIZE && st.value > HPACK_MAX_ARENA_BYTES {
+        return false;
+    }
+    return true;
+}
+
+inline fn apply_or_defer_edge_setting(
+    slot:    H2EdgeSlot&,
+    st:      const H2Setting&,
+    pending: H2PendingSettingsEntry&,
+) {
+    if st.id == rfc::H2_SETTING_MAX_CONCURRENT_STREAMS {
+        let eff = min(st.value, H2_EDGE_MAX_STREAMS);
+        if eff >= slot.conn.max_concurrent_streams {
+            slot.conn.max_concurrent_streams = eff;
+        } else {
+            pending.has_max_concurrent = true;
+            pending.max_concurrent = eff;
+        }
+    } else if st.id == rfc::H2_SETTING_MAX_FRAME_SIZE {
+        if st.value >= slot.conn.local_max_frame_size {
+            slot.conn.local_max_frame_size = st.value;
+        } else {
+            pending.has_max_frame_size = true;
+            pending.max_frame_size = st.value;
+        }
+    } else if st.id == rfc::H2_SETTING_MAX_HEADER_LIST_SIZE {
+        let eff = min(st.value, H2_EDGE_MAX_HEADER_LIST);
+        if eff >= slot.conn.max_header_list_size {
+            slot.conn.max_header_list_size = eff;
+        } else {
+            pending.has_max_header_list_size = true;
+            pending.max_header_list_size = eff;
+        }
+    } else if st.id == rfc::H2_SETTING_INITIAL_WINDOW_SIZE {
+        let new_w = st.value as i64;
+        if new_w >= slot.conn.local_initial_window_size {
+            apply_local_initial_window_size(slot.conn, new_w);
+        } else {
+            pending.has_initial_window = true;
+            pending.initial_window = new_w;
+        }
+    } else if st.id == rfc::H2_SETTING_HEADER_TABLE_SIZE {
+        let new_sz = st.value as u64;
+        if new_sz >= slot.conn.hpack_dec.max_allowed_size {
+            slot.conn.hpack_dec.max_allowed_size = new_sz;
+        } else {
+            pending.has_header_table_size = true;
+            pending.header_table_size = new_sz;
+        }
+    } else if st.id == rfc::H2_SETTING_ENABLE_CONNECT_PROTO {
+        if st.value >= slot.conn.enable_connect_protocol {
+            slot.conn.enable_connect_protocol = st.value;
+        } else {
+            pending.has_enable_connect = true;
+            pending.enable_connect = st.value;
+        }
+    } else if st.id == rfc::H2_SETTING_NO_RFC7540_PRIORITIES {
+        pending.has_no_rfc7540_prio = true;
+        pending.no_rfc7540_prio = st.value != 0;
+    }
+}
+
 // Validates and emits a non-ACK SETTINGS frame, updating matching server-side connection limits (RFC 9113 Section 6.5).
 fn h2_edge_send_settings(sess: H2EdgeSession&, settings: const H2Setting[:]) -> bool {
     guard !g_h2_edge_op_active else { return false; }
@@ -2539,31 +2695,21 @@ fn h2_edge_send_settings(sess: H2EdgeSession&, settings: const H2Setting[:]) -> 
     let idx = lookup_live_edge_slot_idx(sess);
     guard idx >= 0 && idx < g_h2_edge_slots.len else { return false; }
     let slot .= g_h2_edge_slots[idx];
-    guard !slot.conn_failed else { return false; }
+    guard !slot.conn_failed && slot.pending_settings.len < slot.pending_settings.cap else { return false; }
     var p: u8[>..] = [];
     for &st in settings {
-        guard validate_settings_parameter(st.id, st.value, false) == rfc::H2_ERR_NO_ERROR else {
-            return false;
-        }
+        guard is_supported_edge_send_setting(st) else { return false; }
         p.append_u16_be(st.id);
         p.append_u32_be(st.value);
     }
     guard append_edge_frame(slot.wire_out, rfc::H2_FRAME_SETTINGS, rfc::H2_FLAG_NONE, 0, p[..]) else {
         return false;
     }
+    var pending = H2PendingSettingsEntry { active: true, .. };
     for &st in settings {
-        if st.id == rfc::H2_SETTING_MAX_CONCURRENT_STREAMS {
-            slot.conn.max_concurrent_streams = min(st.value, H2_EDGE_MAX_STREAMS);
-        } else if st.id == rfc::H2_SETTING_MAX_FRAME_SIZE {
-            slot.conn.local_max_frame_size = st.value;
-        } else if st.id == rfc::H2_SETTING_MAX_HEADER_LIST_SIZE {
-            slot.conn.max_header_list_size = min(st.value, H2_EDGE_MAX_HEADER_LIST);
-        } else if st.id == rfc::H2_SETTING_ENABLE_CONNECT_PROTO {
-            slot.conn.enable_connect_protocol = st.value;
-        } else if st.id == rfc::H2_SETTING_NO_RFC7540_PRIORITIES {
-            slot.conn.no_rfc7540_priorities = st.value != 0;
-        }
+        apply_or_defer_edge_setting(slot, st, pending);
     }
+    let _ = slot.pending_settings.try_push(pending);
     return true;
 }
 

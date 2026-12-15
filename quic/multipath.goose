@@ -118,6 +118,10 @@ struct QuicMpPathSlot {
     phase_highest_pn:        u64                  = 0,
     phase_lowest_pn:         u64                  = 0,
     has_phase_lowest_pn:     bool                 = false,
+    bounds_key_gen:          u64                  = 0,
+    tx_phase_lowest_pn:      u64                  = 0,
+    tx_has_phase_lowest_pn:  bool                 = false,
+    tx_key_phase_gen:        u64                  = 0,
 }
 
 struct QuicMpPathRange {
@@ -549,9 +553,15 @@ fn mp_record_path_tx_packet(
     size_bytes:    u64,
     ack_eliciting: bool,
     now_us:        u64,
+    tx_key_gen:    u64 = 0,
 ) {
     slot.bytes_tx = core::add_sat_u64(slot.bytes_tx, size_bytes);
     slot.tx_encrypted_packets = core::add_sat_u64(slot.tx_encrypted_packets, 1);
+    if !slot.tx_has_phase_lowest_pn || slot.tx_key_phase_gen != tx_key_gen {
+        slot.tx_key_phase_gen = tx_key_gen;
+        slot.tx_phase_lowest_pn = pn;
+        slot.tx_has_phase_lowest_pn = true;
+    }
     let was_empty = slot.tx_sent_packets.len == 0;
     slot.tx_has_sent = true;
     if pn > slot.tx_largest_sent_pn || was_empty {

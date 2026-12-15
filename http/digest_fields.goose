@@ -80,12 +80,23 @@ fn set_response_content_digest(res: Response&, alg: const u8[:] = "sha-256") -> 
     return true;
 }
 
-// Computes and attaches RFC 9530 Repr-Digest header to Response.
-fn set_response_repr_digest(res: Response&, alg: const u8[:] = "sha-256") -> bool {
+// Computes and attaches RFC 9530 Repr-Digest header to Response from the full selected representation.
+fn set_response_repr_digest_for(
+    res:       Response&,
+    full_repr: const u8[:],
+    alg:       const u8[:] = "sha-256",
+) -> bool {
     var field_val: u8[..128] = [];
-    guard format_digest_field_value(alg, res.body[..], field_val) else { return false; }
+    guard format_digest_field_value(alg, full_repr, field_val) else { return false; }
     res.set_header(rfc::HEADER_REPR_DIGEST, field_val[..]);
     return true;
+}
+
+// Computes and attaches RFC 9530 Repr-Digest header to Response.
+// Rejects 206 Partial Content where `res.body` is only a range (use `set_response_repr_digest_for`).
+fn set_response_repr_digest(res: Response&, alg: const u8[:] = "sha-256") -> bool {
+    guard res.status_code != 206 else { return false; }
+    return set_response_repr_digest_for(res, res.body[..], alg);
 }
 
 // ---- Verification Logic --------------------------------------------------
@@ -199,7 +210,7 @@ fn apply_response_digest_if_wanted(
             }
         }
     }
-    if req.has_header(rfc::HEADER_WANT_REPR_DIGEST) {
+    if req.has_header(rfc::HEADER_WANT_REPR_DIGEST) && res.status_code != 206 {
         var comb_rd: u8[..1024] = [];
         if req.headers.get_combined(rfc::HEADER_WANT_REPR_DIGEST, comb_rd, 1024) {
             let alg, ok = select_wanted_digest_alg(comb_rd[..], default_alg);

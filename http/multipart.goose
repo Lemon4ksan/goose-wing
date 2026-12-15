@@ -586,6 +586,26 @@ fn step_stream_preamble(p: MultipartStreamParser&) -> MultipartStreamEvent {
     return MultipartStreamEvent.NeedMore;
 }
 
+fn resolve_boundary_eol_skip(buf: const u8[:], max_pad: i64) -> i64, i32 {
+    var lws_pad: i64 = 0;
+    while lws_pad < buf.len && core::is_lws(buf[lws_pad]) {
+        lws_pad += 1;
+    }
+    if lws_pad > max_pad {
+        return 0, -1;
+    }
+    if lws_pad == buf.len || (lws_pad + 1 == buf.len && buf[lws_pad] == '\r') {
+        return 0, 1;
+    }
+    if lws_pad + 1 < buf.len && buf[lws_pad] == '\r' && buf[lws_pad + 1] == '\n' {
+        return lws_pad + 2, 0;
+    }
+    if lws_pad < buf.len && buf[lws_pad] == '\n' {
+        return lws_pad + 1, 0;
+    }
+    return 0, -1;
+}
+
 fn step_stream_headers(p: MultipartStreamParser&, out_part: MultipartPart&) -> MultipartStreamEvent {
     if p.buf.len < 2 {
         return MultipartStreamEvent.NeedMore;
@@ -598,14 +618,9 @@ fn step_stream_headers(p: MultipartStreamParser&, out_part: MultipartPart&) -> M
         p.state = MultipartStreamState.Done;
         return MultipartStreamEvent.Complete;
     }
-    var skip: i64 = 0;
-    if p.buf[0] == '\r' && p.buf[1] == '\n' {
-        skip = 2;
-    } else if p.buf[0] == '\n' {
-        skip = 1;
-    } else {
-        return stream_fail(p, MultipartError.PrematureEOF);
-    }
+    let skip, eol_st = resolve_boundary_eol_skip(p.buf[..], p.options.max_header_bytes);
+    if eol_st > 0 { return MultipartStreamEvent.NeedMore; }
+    if eol_st < 0 { return stream_fail(p, MultipartError.PrematureEOF); }
     guard p.parts_seen < p.options.max_parts else {
         return stream_fail(p, MultipartError.ExceededMaxParts);
     }
@@ -649,6 +664,21 @@ fn step_stream_headers(p: MultipartStreamParser&, out_part: MultipartPart&) -> M
     return MultipartStreamEvent.PartHeader;
 }
 
+inline fn flush_stream_body_prefix(
+    p:         MultipartStreamParser&,
+    flush_len: i64,
+    out_data:  u8[>..]&,
+) -> MultipartStreamEvent {
+    guard flush_len > 0 && flush_len <= p.buf.len else { return MultipartStreamEvent.NeedMore; }
+    p.cur_part_bytes = core::add_sat_i64(p.cur_part_bytes, flush_len);
+    if !p.cur_is_file && p.cur_part_bytes > p.options.max_non_file_field_bytes {
+        return stream_fail(p, MultipartError.ExceededMaxMemory);
+    }
+    out_data.append(p.buf[..flush_len]);
+    stream_consume_buf(p, flush_len);
+    return MultipartStreamEvent.PartData;
+}
+
 fn step_stream_body(p: MultipartStreamParser&, out_data: u8[>..]&) -> MultipartStreamEvent {
     out_data.clear();
     let delim_pos = http_internal::find_next_boundary_delim(
@@ -675,17 +705,16 @@ fn step_stream_body(p: MultipartStreamParser&, out_data: u8[>..]&) -> MultipartS
         p.pending_part_end = false;
         return MultipartStreamEvent.PartEnd;
     }
+    let cand = http_internal::find_pending_boundary_candidate(
+        p.buf[..], p.part_delim[..], p.shift_table, min(p.options.max_header_bytes, 4096),
+    );
+    if cand >= 0 && cand <= p.buf.len {
+        let hold_at = if cand > 0 && p.buf[cand - 1] == '\r' { cand - 1 } else { cand };
+        return flush_stream_body_prefix(p, hold_at, out_data);
+    }
     let guard_win = p.part_delim.len + 2;
     if p.buf.len > guard_win {
-        let flush_len = p.buf.len - guard_win;
-        guard flush_len > 0 && flush_len <= p.buf.len else { return MultipartStreamEvent.NeedMore; }
-        p.cur_part_bytes = core::add_sat_i64(p.cur_part_bytes, flush_len);
-        if !p.cur_is_file && p.cur_part_bytes > p.options.max_non_file_field_bytes {
-            return stream_fail(p, MultipartError.ExceededMaxMemory);
-        }
-        out_data.append(p.buf[..flush_len]);
-        stream_consume_buf(p, flush_len);
-        return MultipartStreamEvent.PartData;
+        return flush_stream_body_prefix(p, p.buf.len - guard_win, out_data);
     }
     return MultipartStreamEvent.NeedMore;
 }
@@ -709,6 +738,9 @@ fn next_multipart_stream_event(
     if p.state == MultipartStreamState.Preamble {
         let ev = step_stream_preamble(p);
         if ev != MultipartStreamEvent.NeedMore { return ev; }
+        if p.state == MultipartStreamState.Preamble {
+            return MultipartStreamEvent.NeedMore;
+        }
     }
     if p.state == MultipartStreamState.PartHeaders {
         return step_stream_headers(p, out_part);
@@ -1094,6 +1126,26 @@ fn serve_range_request<OpenFn: fn(i64, i64, u8[>..]&)>(
     };
 }
 
+inline fn has_range_boundary_collision(
+    all_parts:   const u8[:],
+    part_starts: const i64[:],
+    part_lens:   const i64[:],
+    boundary:    const u8[:],
+) -> bool {
+    guard part_lens.len >= part_starts.len else { return true; }
+    for i in part_starts.len {
+        guard i < part_lens.len else { return true; }
+        let s = part_starts[i];
+        let l = part_lens[i];
+        let e = s + l;
+        guard s >= 0 && e >= s && e <= all_parts.len else { return true; }
+        if core::contains(all_parts[s..e], boundary) {
+            return true;
+        }
+    }
+    return false;
+}
+
 inline fn build_collision_free_multipart_ranges<OpenFn: fn(i64, i64, u8[>..]&)>(
     rs:           const RangeSet&,
     resource_len: i64,
@@ -1101,38 +1153,44 @@ inline fn build_collision_free_multipart_ranges<OpenFn: fn(i64, i64, u8[>..]&)>(
     out_headers:  HeaderMap&,
     out_body:     u8[>..]&,
 ) -> bool {
+    guard is_valid_header_value(content_type) else { return false; }
+    var all_parts:   u8[>..]   = [];
+    var part_starts: i64[..32] = [];
+    var part_lens:   i64[..32] = [];
+    for &r in rs.ranges {
+        let s = all_parts.len;
+        let len = r.end_pos - r.start + 1;
+        OpenFn(r.start, len, all_parts);
+        let actual = all_parts.len - s;
+        guard part_starts.try_push(s) && part_lens.try_push(actual) else { return false; }
+    }
     var boundary: u8[..70] = [];
     var built = false;
-    var probe: u8[>..] = [];
     for _ in 4 {
         let gen, ok_gen = generate_multipart_boundary();
-        guard ok_gen else { break; }
-        out_body.clear();
-        let ok_mp = http_internal::serve_multipart_ranges(
-            rs.ranges, resource_len, content_type, gen[..], out_body,
-        ) { off, len, out =>
-            OpenFn(off, len, out);
-        };
-        guard ok_mp else {
-            out_body.clear();
-            return false;
-        }
-        var part_collision = false;
-        for &r in rs.ranges {
-            probe.clear();
-            OpenFn(r.start, r.end_pos - r.start + 1, probe);
-            if core::contains(probe[..], gen[..]) {
-                part_collision = true;
-                break;
-            }
-        }
-        if !part_collision {
+        guard ok_gen && is_valid_header_value(gen[..]) else { break; }
+        if !has_range_boundary_collision(all_parts[..], part_starts[..], part_lens[..], gen[..]) {
             boundary = gen;
             built = true;
             break;
         }
     }
-    if !built || (out_body.len as i64) >= resource_len {
+    guard built else { return false; }
+    out_body.clear();
+    for &r, i in rs.ranges {
+        guard i < part_starts.len && i < part_lens.len else { out_body.clear(); return false; }
+        let s = part_starts[i];
+        let e = s + part_lens[i];
+        guard s >= 0 && e >= s && e <= all_parts.len else { out_body.clear(); return false; }
+        http_internal::append_multipart_range_part(
+            r, resource_len, content_type, boundary[..], all_parts[s..e], out_body,
+        );
+    }
+    out_body.append("--");
+    out_body.append(boundary[..]);
+    out_body.append("--\r\n");
+    if (out_body.len as i64) >= resource_len {
+        out_body.clear();
         return false;
     }
     var ct_val: u8[..128] = [];

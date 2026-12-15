@@ -576,6 +576,7 @@ inline fn ep_is_matching_sibling_chunk(sib: const quic::QuicSentChunk&, ref_ch: 
         return sib.val <= ref_ch.val;
     }
     if ref_ch.kind == quic::QuicSentChunkKind.MaxStreamData
+        || ref_ch.kind == quic::QuicSentChunkKind.NewToken
         || ref_ch.kind == quic::QuicSentChunkKind.PathStatus
         || ref_ch.kind == quic::QuicSentChunkKind.PathNewConnectionId
         || ref_ch.kind == quic::QuicSentChunkKind.MaxPathId
@@ -1315,7 +1316,10 @@ fn ep_seal_and_track_packet(
     if space_id == quic::PnSpaceId.ApplicationData && path_id > 0 {
         let p_idx = quic::mp_find_path_slot(conn.mp, path_id);
         if p_idx >= 0 && p_idx < conn.mp.paths.len {
-            quic::mp_record_path_tx_packet(conn.mp.paths[p_idx], hdr.packet_number, pkt_sz, ack_eliciting, now_us);
+            quic::mp_record_path_tx_packet(
+                conn.mp.paths[p_idx], hdr.packet_number, pkt_sz, ack_eliciting, now_us,
+                conn.tx_app_space.key_update_count,
+            );
         }
         conn.bytes_sent = core::add_sat_u64(conn.bytes_sent, pkt_sz);
         conn.packets_tx = core::add_sat_u64(conn.packets_tx, 1);
@@ -1468,10 +1472,12 @@ fn ep_schedule_pto_probe(
 }
 
 fn ep_run_loss_detection(
-    conn:     quic::QuicConnection&,
-    chunks:   quic::QuicSentChunk[..256]&,
-    space_id: quic::PnSpaceId,
-    now_us:   u64,
+    conn:               quic::QuicConnection&,
+    chunks:             quic::QuicSentChunk[..256]&,
+    space_id:           quic::PnSpaceId,
+    now_us:             u64,
+    has_dplpmtud_probe: bool& = false,
+    dplpmtud_probe_pn:  u64   = 0,
 ) {
     var lost_pkts: quic::SentPacketMeta[..128] = [];
     var in_flight = 0 as u64;
@@ -1486,19 +1492,24 @@ fn ep_run_loss_detection(
         in_flight = ep_space_in_flight_bytes(conn.app_space);
     }
     var lost_bytes = 0 as u64;
+    var newest_lost_sent_us = 0 as u64;
     let now_ms = now_us / 1000;
     for &p in lost_pkts {
         if p.in_flight {
             lost_bytes = core::add_sat_u64(lost_bytes, p.size_bytes);
+            if p.time_sent_us > newest_lost_sent_us {
+                newest_lost_sent_us = p.time_sent_us;
+            }
         }
-        if space_id == quic::PnSpaceId.ApplicationData && conn.dplpmtud.probed_size > rfc::PMTU_BASE
-            && p.size_bytes == conn.dplpmtud.probed_size {
+        if space_id == quic::PnSpaceId.ApplicationData && has_dplpmtud_probe && p.pn == dplpmtud_probe_pn {
+            has_dplpmtud_probe = false;
             let _ = quic::on_probe_lost(conn.dplpmtud, p.size_bytes as u32, now_ms);
         }
     }
     if lost_bytes > 0 {
         if conn.cc_algo == quic::QuicCcAlgorithm.Cubic {
-            quic::on_loss(conn.cubic, now_us);
+            let sig_sent_us = if newest_lost_sent_us > 0 { newest_lost_sent_us } else { now_us };
+            quic::on_loss(conn.cubic, now_us, sig_sent_us);
             conn.bbr.cwnd_bytes = max(core::mul_sat_u64(conn.cubic.cwnd_segments, rfc::PMTU_BASE), 2400);
         } else {
             quic::on_congestion_signal(conn.bbr, in_flight, lost_bytes, lost_bytes, 0, 0);

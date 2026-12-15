@@ -547,6 +547,17 @@ fn record_or_verify_promised_push<F>(
     return rfc::H3_ERR_NO_ERROR;
 }
 
+inline fn emit_or_queue_qpack_section_ack(conn: http3::Connection&, sid: u64, ric: u64) -> bool {
+    guard ric > 0 else { return true; }
+    if http3::encode_qpack_section_ack(conn.decoder_stream_buf, sid) {
+        if ric > conn.qpack_enc_acked_count {
+            conn.qpack_enc_acked_count = ric;
+        }
+        return true;
+    }
+    return conn.pending_qpack_acks.try_push(sid) && conn.pending_qpack_ack_rics.try_push(ric);
+}
+
 // Decodes a QPACK field section from `qpack_data` into `decoded_fields` (RFC 9204 Section 4.5).
 //
 // Example:
@@ -567,14 +578,10 @@ fn decode_bidi_qpack_fields<F>(
         dec_tbl, sid, qpack_data, decoded_fields,
         conn.local_settings.max_field_section_size, is_push, push_id,
     );
-    if q_err == http3::QpackError.None {
-        let ric, ric_err = http3::decode_qpack_section_ric(dec_tbl, qpack_data);
-        if ric_err == http3::QpackError.None && ric > 0 {
-            let _ = http3::encode_qpack_section_ack(conn.decoder_stream_buf, sid);
-            if ric > conn.qpack_enc_acked_count {
-                conn.qpack_enc_acked_count = ric;
-            }
-        }
+    guard q_err == http3::QpackError.None else { return q_err; }
+    let ric, ric_err = http3::decode_qpack_section_ric(dec_tbl, qpack_data);
+    if ric_err == http3::QpackError.None && ric > 0 && !emit_or_queue_qpack_section_ack(conn, sid, ric) {
+        return http3::QpackError.HeaderListTooLarge;
     }
     return q_err;
 }
@@ -991,9 +998,11 @@ fn step_bidi_frame_or_blocked(
     guard s_idx >= 0 && s_idx < conn.streams.len else {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
     }
-    if fin && offset == buf.len && conn.streams[s_idx].rx_stage != http3::H3BidiRxStage.ReadHeader {
-        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
-    }
+    if fin && offset == buf.len &&
+       (conn.streams[s_idx].rx_stage != http3::H3BidiRxStage.ReadHeader ||
+        conn.streams[s_idx].rx_hdr_buf.len > 0) {
+           return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR), true;
+       }
     return rfc::H3_ERR_NO_ERROR, false;
 }
 
@@ -1011,7 +1020,8 @@ fn handle_bidi_stream_frames(conn: http3::Connection&, s_idx: i32, data: const u
     guard s_idx >= 0 && s_idx < conn.streams.len else {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
     }
-    if fin && conn.streams[s_idx].rx_stage != http3::H3BidiRxStage.ReadHeader {
+    if fin && (conn.streams[s_idx].rx_stage != http3::H3BidiRxStage.ReadHeader ||
+               conn.streams[s_idx].rx_hdr_buf.len > 0) {
         return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
     }
     return rfc::H3_ERR_NO_ERROR;

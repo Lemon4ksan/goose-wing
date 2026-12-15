@@ -24,6 +24,18 @@ namespace rfc = wing_rfc;
 
 const SIG_ALG_ECDSA_P384_SHA384: const u8[:] = "ecdsa-p384-sha384"; // RFC 9421 Section 3.3.5
 
+enum SigSfType {
+    Unknown,
+    Item,
+    List,
+    Dictionary,
+}
+
+struct SigSfDecl {
+    field: u8[..64]  = [],
+    kind:  SigSfType = SigSfType.Unknown,
+}
+
 struct SignatureParams {
     label:              u8[..32]       = "sig1",
     key_id:             u8[..64]       = [],
@@ -34,6 +46,7 @@ struct SignatureParams {
     components:         u8[..96][..16] = [],
     max_age_sec:        i64            = 0,
     require_timestamps: bool           = false,
+    sf_types:           SigSfDecl[..8] = [],
 }
 
 // ---- Helper Functions & Port Inspection -----------------------------------
@@ -48,7 +61,9 @@ fn build_signature_base<B>(
     var sp_line: u8[..2048] = [];
     guard http_internal::format_signature_params(params, sp_line) else { return false; }
     out.clear();
-    return http_internal::build_signature_base_from_params_line(req, params.components, sp_line[..], out);
+    return http_internal::build_signature_base_from_params_line(
+        req, params.components, sp_line[..], out, params.sf_types[..],
+    );
 }
 
 // ---- Cryptographic Engine (HMAC-SHA256, Ed25519, ECDSA-P256, RSA) --------
@@ -332,7 +347,7 @@ fn verify_signature_with<Verifier>(
     var sig_base: u8[..4096] = [];
     defer core::secure_zeroize_slice(sig_base[..]);
     guard http_internal::build_signature_base_from_params_line(
-        req, params.components, wire_sig_params[..], sig_base,
+        req, params.components, wire_sig_params[..], sig_base, params.sf_types[..],
     ) else {
         return false;
     }
@@ -428,6 +443,7 @@ fn verify_response_signature_with<Verifier>(
         params.components,
         wire_sig_params[..],
         sig_base,
+        params.sf_types[..],
     ) else {
         return false;
     }

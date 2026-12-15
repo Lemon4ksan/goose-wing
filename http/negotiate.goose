@@ -149,7 +149,7 @@ fn score_accept_candidate(accept_hdr: const u8[:], cand: const u8[:]) -> i32, u8
             cand_params,
         );
         if !ok { continue; }
-        let spec = min((base_spec as i64) + matched_params, 255) as u8;
+        let spec = min((base_spec as i64) * 32 + min(matched_params, 31), 255) as u8;
         if spec > cand_spec || (spec == cand_spec && q > cand_q) {
             cand_spec = spec;
             cand_q = q;

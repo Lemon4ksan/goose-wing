@@ -393,15 +393,15 @@ inline fn peek_response_action(
     wire:     const u8[:],
     is_head:  bool,
     end_mode: ResponseFramingEnd,
-) -> bool, bool, i64, i64, ParseStatus {
+) -> bool, bool, i64, i64, u16, ParseStatus {
     let res, consumed, st = parse_response_view_with_end(wire, is_head, end_mode);
-    guard st == ParseStatus.Complete else { return false, false, 0, 0, st; }
+    guard st == ParseStatus.Complete else { return false, false, 0, 0, 0, st; }
     let is_int = is_interim_status(res.status_code);
     let is_ch = (res.flags & H1_FLAG_HAS_TE) != 0 &&
         (res.flags & H1_FLAG_TE_CHUNKED) != 0 &&
         !is_head && !is_empty_body_status(res.status_code);
     let body_start = core::sub_sat_i64(consumed, res.body.len);
-    return is_int, is_ch, body_start, consumed, ParseStatus.Complete;
+    return is_int, is_ch, body_start, consumed, res.flags, ParseStatus.Complete;
 }
 
 fn consume_response_from_buf_counted<RxBuf>(
@@ -412,7 +412,7 @@ fn consume_response_from_buf_counted<RxBuf>(
 ) -> ResponseHeadView, ParseStatus {
     var empty = ResponseHeadView { .. };
     while remaining_1xx > 0 {
-        let is_int, is_ch, body_start, consumed, st = peek_response_action(rx_buf[..], is_head, end_mode);
+        let is_int, is_ch, body_start, consumed, flags, st = peek_response_action(rx_buf[..], is_head, end_mode);
         guard st == ParseStatus.Complete else { return empty, st; }
         if is_int {
             remaining_1xx -= 1;
@@ -422,6 +422,7 @@ fn consume_response_from_buf_counted<RxBuf>(
             }
             continue;
         }
+        guard (flags & H1_FLAG_TE_NON_CHUNKED) == 0 else { return empty, ParseStatus.BadRequest; }
         if is_ch {
             let dec_end, dec_st = decode_chunked_in_place(rx_buf, body_start, consumed);
             guard dec_st == ParseStatus.Complete else { return empty, dec_st; }

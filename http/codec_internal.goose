@@ -384,6 +384,7 @@ fn bhttp_decode_indet_field_section(
 ) -> bool {
     var scan = idx;
     var seen_regular = false;
+    var saw_item = false;
     while scan < raw.len {
         let name_len, ok_n = rfc::decode_varint_cursor(raw, scan);
         guard ok_n else { return false; }
@@ -391,10 +392,12 @@ fn bhttp_decode_indet_field_section(
             idx = scan;
             return true;
         }
+        saw_item = true;
         guard bhttp_decode_indet_field_pair(raw, scan, name_len, false, headers, seen_regular) else {
             return false;
         }
     }
+    guard !saw_item else { return false; }
     idx = scan;
     return true;
 }
@@ -411,6 +414,7 @@ fn bhttp_decode_indet_trailer_section(
 ) -> bool {
     var scan = idx;
     var seen_regular = true;
+    var saw_item = false;
     while scan < raw.len {
         let name_len, ok_n = rfc::decode_varint_cursor(raw, scan);
         guard ok_n else { return false; }
@@ -418,10 +422,12 @@ fn bhttp_decode_indet_trailer_section(
             idx = scan;
             return true;
         }
+        saw_item = true;
         guard bhttp_decode_indet_field_pair(raw, scan, name_len, true, trailers, seen_regular) else {
             return false;
         }
     }
+    guard !saw_item else { return false; }
     idx = scan;
     return true;
 }
@@ -500,18 +506,23 @@ fn bhttp_decode_indet_tail(
     guard scan >= 0 else { return false; }
     guard bhttp_decode_indet_field_section(raw, scan, headers) else { return false; }
 
+    var saw_content = false;
+    var saw_term = false;
     while scan < raw.len {
         let clen, ok_c = rfc::decode_varint_cursor(raw, scan);
         guard ok_c else { return false; }
         if clen == 0 {
+            saw_term = true;
             break;
         }
+        saw_content = true;
         guard scan >= 0 && scan <= raw.len && clen <= ((raw.len - scan) as u64) else { return false; }
         let cend = scan + (clen as i64);
         guard scan >= 0 && scan <= cend && cend <= raw.len else { return false; }
         guard body.try_append(raw[scan..cend]) else { return false; }
         scan = cend;
     }
+    guard !saw_content || saw_term else { return false; }
     body_len = body.len as i32;
     guard validate_bhttp_content_length(headers, body_len) else { return false; }
     guard bhttp_decode_indet_trailer_section(raw, scan, trailers) else { return false; }
@@ -935,7 +946,7 @@ fn compress_dcb_payload<B>(
     out_buf:            B&,
     level:              i32 = 1,
 ) -> bool {
-    if dictionary_content.len < 4 || raw_content.len < 4 || level <= 0 {
+    if dictionary_content.len < 4 || raw_content.len < 4 || raw_content.len > 65536 || level <= 0 {
         return core::brotli_compress(raw_content, out_buf, level);
     }
     var cmds: core::BrotliLz77Cmd[..2048] = [];

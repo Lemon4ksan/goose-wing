@@ -156,6 +156,13 @@ inline fn dispatch_one_wire_request<Stage, Handler, OutBuf>(
 ) -> bool, bool {
     var eff_req = req;
     if (req.flags & H1_FLAG_HAS_TE) != 0 {
+        // RFC 9112 Section 6.1: Reject unimplemented non-chunked transfer codings with 501.
+        if (req.flags & H1_FLAG_TE_NON_CHUNKED) != 0 {
+            var err_res = ResponseView { close_conn: true, .. };
+            set_text_view(err_res, 501, "Not Implemented");
+            let _ = serialize_response(err_res, false, wire_out);
+            return false, true;
+        }
         decoded_body.clear();
         let _, dec_st = decode_chunked_body(req.body, decoded_body);
         if dec_st != ParseStatus.Complete {

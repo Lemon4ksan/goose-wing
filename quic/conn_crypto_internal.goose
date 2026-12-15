@@ -714,6 +714,7 @@ fn try_peer_key_update_open(
             out_plaintext.clear();
             return rfc::QUIC_ERR_KEY_UPDATE_ERROR, false;
         }
+        conn.tx_phase_confirmed = false;
     }
     return 0, true;
 }
@@ -762,16 +763,28 @@ fn get_path_phase_lowest_pn(conn: const quic::QuicConnection&, path_id: u64) -> 
 }
 
 inline fn set_path_phase_lowest_pn(conn: quic::QuicConnection&, path_id: u64, full_pn: u64) {
+    let gen = conn.app_space.key_update_count;
     if path_id == 0 {
         conn.app_space.phase_lowest_pn = full_pn;
         conn.app_space.has_phase_lowest_pn = true;
+        conn.app_space.bounds_key_gen = gen;
         return;
     }
     let p_idx = quic::mp_find_path_slot(conn.mp, path_id);
     if p_idx >= 0 && p_idx < conn.mp.paths.len {
         conn.mp.paths[p_idx].phase_lowest_pn = full_pn;
         conn.mp.paths[p_idx].has_phase_lowest_pn = true;
+        conn.mp.paths[p_idx].bounds_key_gen = gen;
     }
+}
+
+inline fn get_path_bounds_key_gen(conn: const quic::QuicConnection&, path_id: u64) -> u64 {
+    if path_id == 0 {
+        return conn.app_space.bounds_key_gen;
+    }
+    let p_idx = quic::mp_find_path_slot(conn.mp, path_id);
+    guard p_idx >= 0 && p_idx < conn.mp.paths.len else { return 0; }
+    return conn.mp.paths[p_idx].bounds_key_gen;
 }
 
 fn validate_post_decrypt_one_rtt(
@@ -809,24 +822,27 @@ fn verify_and_decrypt_one_rtt_payload(
     let cs = conn.app_space.cipher_suite;
     let has_rx, phase_hi = get_path_phase_highest_pn(conn, path_id);
     let has_lo, phase_lo = get_path_phase_lowest_pn(conn, path_id);
+    let bounds_gen = get_path_bounds_key_gen(conn, path_id);
+    let cur_gen = conn.app_space.key_update_count;
     if hdr.key_phase == conn.app_space.key_phase {
         guard quic_aead_open_payload(conn.app_space, full_pn, aad, ciphertext, out_plaintext, path_id) else {
             return quic_record_aead_decrypt_failure(conn, cs), false;
         }
         let post_err, ok_post = validate_post_decrypt_one_rtt(conn, hdr, unmasked_b0, path_id, full_pn, out_plaintext);
         guard ok_post else { return post_err, false; }
-        if !has_rx || full_pn > phase_hi {
+        if bounds_gen != cur_gen || !has_rx || full_pn > phase_hi {
             set_path_phase_highest_pn(conn, path_id, full_pn);
         }
-        if !has_lo || full_pn < phase_lo {
+        if bounds_gen != cur_gen || !has_lo || full_pn < phase_lo {
             set_path_phase_lowest_pn(conn, path_id, full_pn);
         }
         return 0, true;
     }
 
-    // Delayed packet from the previous key phase (RFC 9001 Section 6.5): PN MUST be < lowest PN in current phase.
-    if conn.app_space.has_prev_keys && has_lo && full_pn < phase_lo {
-        guard quic_aead_open_raw(
+    // Delayed packet from the previous key phase (RFC 9001 Section 6.5): PN MUST be < lowest PN in current phase,
+    // or arrive on a path that has not yet seen any packet in the current phase (`bounds_gen < cur_gen`).
+    if conn.app_space.has_prev_keys && (bounds_gen < cur_gen || (has_lo && full_pn < phase_lo)) {
+        if quic_aead_open_raw(
             cs,
             conn.app_space.prev_aead_key[..],
             conn.app_space.prev_aead_iv[..],
@@ -835,10 +851,12 @@ fn verify_and_decrypt_one_rtt_payload(
             ciphertext,
             out_plaintext,
             path_id,
-        ) else {
+        ) {
+            return validate_post_decrypt_one_rtt(conn, hdr, unmasked_b0, path_id, full_pn, out_plaintext);
+        }
+        if bounds_gen == cur_gen {
             return quic_record_aead_decrypt_failure(conn, cs), false;
         }
-        return validate_post_decrypt_one_rtt(conn, hdr, unmasked_b0, path_id, full_pn, out_plaintext);
     }
 
     return try_peer_key_update_open(

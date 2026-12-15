@@ -157,9 +157,14 @@ fn open_request_stream(conn: Connection&) -> u64, bool {
         return 0, false;
     }
 
+    var dec_tbl .= conn.qpack_table;
+    if conn.local_qpack_enc_activated {
+        dec_tbl .= conn.qpack_dec_table;
+    }
     var slot_idx: i32 = -1;
     for &s, i in conn.streams {
-        if s.state == StreamState.Closed {
+        if s.state == StreamState.Closed && !s.reset_pending &&
+           !qpack_is_stream_blocked(dec_tbl, s.stream_id) {
             slot_idx = i as i32;
             break;
         }
@@ -458,7 +463,6 @@ fn handle_peer_control_frame(conn: Connection&, hdr: const FrameHeader&, payload
         }
         conn.peer_settings = parsed_settings;
         conn.peer_settings_received = true;
-        conn.qpack_table.max_blocked = min(parsed_settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
         conn.state = ConnState.Active;
         return rfc::H3_ERR_NO_ERROR;
     }
@@ -551,9 +555,14 @@ fn get_or_create_bidi_stream(conn: Connection&, stream_id: u64) -> i32, u64 {
     if conn.role == ConnRole.Client {
         return -1, h3_internal::fail_h3_conn(conn, rfc::H3_ERR_STREAM_CREATION);
     }
+    var dec_tbl .= conn.qpack_table;
+    if conn.local_qpack_enc_activated {
+        dec_tbl .= conn.qpack_dec_table;
+    }
     var reuse_slot: i32 = -1;
     for &s, i in conn.streams {
-        if s.state == StreamState.Closed && !s.reset_pending {
+        if s.state == StreamState.Closed && !s.reset_pending &&
+           !qpack_is_stream_blocked(dec_tbl, s.stream_id) {
             reuse_slot = i as i32;
             break;
         }
@@ -914,6 +923,15 @@ fn select_next_tx_stream(conn: Connection&) -> u64, bool {
     return conn.streams[best_idx].stream_id, true;
 }
 
+// Marks a reset-pending stream slot as fully retired so its slot can be reused.
+fn retire_reset_stream(conn: Connection&, stream_id: u64) {
+    let s_idx, found = find_stream_idx(conn, stream_id);
+    guard found && s_idx >= 0 && s_idx < conn.streams.len else { return; }
+    if conn.streams[s_idx].state == StreamState.Closed {
+        conn.streams[s_idx].reset_pending = false;
+    }
+}
+
 // Cancels `stream_id`, releases QPACK/body state, and emits QPACK Stream Cancellation onto `decoder_stream_buf`.
 fn cancel_request_stream(conn: Connection&, stream_id: u64) -> bool {
     let s_idx, found = find_stream_idx(conn, stream_id);
@@ -927,12 +945,34 @@ fn cancel_request_stream(conn: Connection&, stream_id: u64) -> bool {
     return encode_qpack_stream_cancel(conn.decoder_stream_buf, stream_id);
 }
 
+inline fn flush_pending_conn_qpack_acks(conn: Connection&) {
+    while conn.pending_qpack_acks.len > 0 && conn.pending_qpack_ack_rics.len == conn.pending_qpack_acks.len {
+        let sid = conn.pending_qpack_acks[0];
+        let ric = conn.pending_qpack_ack_rics[0];
+        guard encode_qpack_section_ack(conn.decoder_stream_buf, sid) else { break; }
+        if ric > conn.qpack_enc_acked_count {
+            conn.qpack_enc_acked_count = ric;
+        }
+        let n = conn.pending_qpack_acks.len;
+        for i in 1..n {
+            let w = i - 1;
+            guard w >= 0 && i < conn.pending_qpack_acks.len && i < conn.pending_qpack_ack_rics.len else { break; }
+            conn.pending_qpack_acks[w] = conn.pending_qpack_acks[i];
+            conn.pending_qpack_ack_rics[w] = conn.pending_qpack_ack_rics[i];
+        }
+        conn.pending_qpack_acks.resize(n - 1);
+        conn.pending_qpack_ack_rics.resize(n - 1);
+    }
+}
+
 // Drains queued outbound QPACK Decoder Stream instructions into `out`, returning bytes drained.
 fn drain_qpack_decoder_stream(conn: Connection&, out: u8[>..]&) -> i64 {
+    flush_pending_conn_qpack_acks(conn);
     let n = conn.decoder_stream_buf.len;
     if n > 0 {
         out.append(conn.decoder_stream_buf[..]);
         conn.decoder_stream_buf.clear();
+        flush_pending_conn_qpack_acks(conn);
     }
     return n;
 }

@@ -93,6 +93,7 @@ struct QuicConnection {
     tx_initial_space:              PnSpaceState          = PnSpaceState { space_id: PnSpaceId.Initial, .. },
     tx_handshake_space:            PnSpaceState          = PnSpaceState { space_id: PnSpaceId.Handshake, .. },
     tx_app_space:                  PnSpaceState          = PnSpaceState { space_id: PnSpaceId.ApplicationData, .. },
+    tx_phase_confirmed:            bool                  = false,
     zero_rtt_keys:                 QuicZeroRttKeys       = QuicZeroRttKeys { .. },
     initial_crypto:                tls::QuicCryptoStream = tls::QuicCryptoStream { .. },
     handshake_crypto:              tls::QuicCryptoStream = tls::QuicCryptoStream { .. },
@@ -499,6 +500,23 @@ fn zeroize_connection_secrets(conn: QuicConnection&) {
     conn.app_crypto = tls::QuicCryptoStream { .. };
 }
 
+inline fn is_valid_quic_cipher_key_lens(
+    cipher_suite: u16,
+    hp_len:       i64,
+    aead_len:     i64,
+    iv_len:       i64,
+) -> bool {
+    guard iv_len == 12 else { return false; }
+    if cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256 || cipher_suite == 0x1304 {
+        return hp_len == 16 && aead_len == 16;
+    }
+    if cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384 ||
+       cipher_suite == rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256 {
+        return hp_len == 32 && aead_len == 32;
+    }
+    return false;
+}
+
 // Installs separate 0-RTT receive keys on a server connection (RFC 9001 Section 5.3).
 fn install_zero_rtt_keys(
     conn:         QuicConnection&,
@@ -508,9 +526,7 @@ fn install_zero_rtt_keys(
     cipher_suite: u16 = 0x1301,
 ) -> bool {
     guard conn.role == QuicRole.Server else { return false; }
-    guard hp_key.len <= conn.zero_rtt_keys.hp_key.cap
-        && aead_key.len <= conn.zero_rtt_keys.aead_key.cap
-        && aead_iv.len == 12 else {
+    guard is_valid_quic_cipher_key_lens(cipher_suite, hp_key.len, aead_key.len, aead_iv.len) else {
         return false;
     }
     guard conn.zero_rtt_keys.hp_key.try_set(hp_key)
@@ -600,13 +616,16 @@ fn initiate_connection_key_update(conn: QuicConnection&) -> bool {
     }
     guard conn.tx_app_space.key_phase == conn.app_space.key_phase else { return false; }
     if conn.tx_app_space.key_update_count > 0 {
-        guard conn.tx_app_space.has_phase_lowest_pn
+        let path0_confirmed = conn.tx_app_space.has_phase_lowest_pn
             && conn.app_space.has_acked_packets
-            && conn.app_space.largest_acked_pn >= conn.tx_app_space.phase_lowest_pn else {
+            && conn.app_space.largest_acked_pn >= conn.tx_app_space.phase_lowest_pn;
+        guard path0_confirmed || conn.tx_phase_confirmed else {
             return false;
         }
     }
-    return initiate_key_update(conn.tx_app_space, conn.version);
+    guard initiate_key_update(conn.tx_app_space, conn.version) else { return false; }
+    conn.tx_phase_confirmed = false;
+    return true;
 }
 
 inline fn build_sealed_packet_bytes(
@@ -736,28 +755,29 @@ fn process_datagram(
     var rem = dgram;
     var any_handled = false;
     var final_needs_ack = false;
+    var handled_bytes: u64 = 0;
 
     while rem.len > 0 && !quic_internal::quic_conn_is_closing_or_closed(conn.state) {
         let consumed, res = quic_internal::process_single_coalesced_packet(
             conn, rem, dgram.len, now_us, ack,
         );
         guard consumed > 0 && consumed <= rem.len else {
-            return ProcessResult { handled: any_handled, needs_ack: final_needs_ack };
+            break;
         }
         if res.handled {
             any_handled = true;
+            handled_bytes = core::add_sat_u64(handled_bytes, consumed as u64);
             if res.needs_ack {
                 final_needs_ack = true;
             }
         }
         if quic_internal::quic_conn_is_closing_or_closed(conn.state) {
-            return ProcessResult { handled: any_handled, needs_ack: final_needs_ack };
+            break;
         }
         rem = rem[consumed..];
     }
 
-    if any_handled && rem.len <= dgram.len {
-        let handled_bytes = (dgram.len - rem.len) as u64;
+    if any_handled && handled_bytes > 0 {
         conn.bytes_received = core::add_sat_u64(conn.bytes_received, handled_bytes);
     }
 

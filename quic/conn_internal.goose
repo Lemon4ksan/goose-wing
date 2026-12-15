@@ -174,14 +174,18 @@ fn mark_acked_packets_in_space(
     return acked_bytes, latest_rtt_us, in_flight_bytes, new_acked_pkts, ecn_acked_pkts;
 }
 
-fn calc_lost_bytes(lost_pkts: const quic::SentPacketMeta[..128]&) -> u64 {
+fn calc_lost_bytes_and_newest_sent(lost_pkts: const quic::SentPacketMeta[..128]&) -> u64, u64 {
     var lost_bytes = 0 as u64;
+    var newest_sent_us = 0 as u64;
     for &p in lost_pkts {
         if p.in_flight {
-            lost_bytes += p.size_bytes;
+            lost_bytes = core::add_sat_u64(lost_bytes, p.size_bytes);
+            if p.time_sent_us > newest_sent_us {
+                newest_sent_us = p.time_sent_us;
+            }
         }
     }
-    return lost_bytes;
+    return lost_bytes, newest_sent_us;
 }
 
 inline fn update_bbr_sample_bw(
@@ -199,19 +203,21 @@ inline fn update_bbr_sample_bw(
 }
 
 inline fn update_bbr_on_ack(
-    conn:            quic::QuicConnection&,
-    in_flight_bytes: u64,
-    lost_bytes:      u64,
-    acked_bytes:     u64,
-    ecn_ce_count:    u64,
-    new_acked_pkts:  u64,
-    round_done:      bool,
-    now_us:          u64 = 0,
-    eff_rtt_us:      u64 = 0,
+    conn:                quic::QuicConnection&,
+    in_flight_bytes:     u64,
+    lost_bytes:          u64,
+    acked_bytes:         u64,
+    ecn_ce_count:        u64,
+    new_acked_pkts:      u64,
+    round_done:          bool,
+    now_us:              u64 = 0,
+    eff_rtt_us:          u64 = 0,
+    newest_lost_sent_us: u64 = 0,
 ) {
     if conn.cc_algo == quic::QuicCcAlgorithm.Cubic {
         if lost_bytes > 0 || ecn_ce_count > 0 {
-            quic::on_loss(conn.cubic, now_us);
+            let sig_sent_us = if newest_lost_sent_us > 0 { newest_lost_sent_us } else { now_us };
+            quic::on_loss(conn.cubic, now_us, sig_sent_us);
         } else if acked_bytes > 0 {
             let _ = quic::on_ack(
                 conn.cubic, now_us, max(eff_rtt_us, 1000), in_flight_bytes, rfc::PMTU_BASE, acked_bytes,
@@ -271,7 +277,19 @@ fn process_space_ack(
         quic::update_rtt(conn.rtt, latest_rtt_us, ack_delay_us, confirmed, now_us);
     }
 
-    let round_done = space.largest_acked_pn >= space.largest_sent_pn;
+    var round_done = false;
+    if is_app && space.has_acked_packets {
+        if !conn.bbr.has_round_start_pn {
+            conn.bbr.round_start_pn = space.largest_sent_pn;
+            conn.bbr.has_round_start_pn = true;
+        }
+        round_done = space.largest_acked_pn >= conn.bbr.round_start_pn;
+        if round_done {
+            conn.bbr.round_start_pn = core::add_sat_u64(space.largest_sent_pn, 1);
+        }
+    } else {
+        round_done = space.largest_acked_pn >= space.largest_sent_pn;
+    }
     let eff_rtt = if latest_rtt_us > 0 { latest_rtt_us } else { conn.rtt.smoothed_rtt_us };
     let app_lim = in_flight_bytes == 0 && acked_bytes < rfc::PMTU_BASE;
     conn.bbr.app_limited = app_lim;
@@ -281,7 +299,7 @@ fn process_space_ack(
 
     var lost_pkts: quic::SentPacketMeta[..128] = [];
     let _ = quic::detect_lost_packets(space, conn.rtt, now_us, lost_pkts);
-    let lost_bytes = calc_lost_bytes(lost_pkts);
+    let lost_bytes, newest_lost_sent_us = calc_lost_bytes_and_newest_sent(lost_pkts);
 
     let new_ecn_ce, ecn_ok = quic::validate_ecn(space, ack_frame, ecn_acked_pkts);
     let eff_ecn_ce = if ecn_ok { new_ecn_ce } else { 0 };
@@ -297,6 +315,7 @@ fn process_space_ack(
         round_done,
         now_us,
         eff_rtt,
+        newest_lost_sent_us,
     );
     return true;
 }
@@ -1270,6 +1289,11 @@ fn dispatch_inbound_path_ack_frame(
     guard slot.tx_has_sent && quic::mp_apply_path_ack(slot, ack_f, now_us, conn.peer_ack_delay_exponent) else {
         quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
         return false;
+    }
+    if slot.tx_has_acked && slot.tx_has_phase_lowest_pn
+        && slot.tx_key_phase_gen == conn.tx_app_space.key_update_count
+        && slot.tx_largest_acked_pn >= slot.tx_phase_lowest_pn {
+        conn.tx_phase_confirmed = true;
     }
     return true;
 }

@@ -208,6 +208,8 @@ struct Connection {
     peer_settings:             rfc::H3Settings                       = rfc::H3Settings { .. },
     encoder_stream_buf:        u8[..4096]                            = [],
     decoder_stream_buf:        u8[..1024]                            = [],
+    pending_qpack_acks:        u64[..16]                             = [],
+    pending_qpack_ack_rics:    u64[..16]                             = [],
     qpack_enc_acked_count:     u64                                   = 0,
     strict_stream_errors:      bool                                  = false,
     ctrl_stage:                H3CtrlRxStage                         = H3CtrlRxStage.ReadHeader,

@@ -35,19 +35,20 @@ namespace tls = wing_tls;
 
 // ---- Public Endpoint Limits & Types ----------------------------------------
 
-const QUIC_EP_CID_LEN:             i64 = 8;
-const QUIC_EP_SHORT_PKT_MIN_LEN:   i64 = 9;
-const QUIC_EP_MAX_ENDPOINTS:       i64 = 256;
-const QUIC_EP_MAX_CONNS_CAP:       i32 = 1024;
-const QUIC_EP_MAX_CONN_ADDR_EV:    u16 = 16;   // Bounded unpolled QAD/NAT events per connection
-const QUIC_EP_MAX_CONN_DGRAM_EV:   u16 = 32;   // Bounded unpolled DATAGRAM events per connection
-const QUIC_EP_MAX_CONN_DGRAM_TX:   i64 = 16;   // Bounded pending outbound DATAGRAM queue per connection
-const QUIC_EP_MAX_GLOBAL_EVENTS:   i64 = 4096; // Hard bound on global endpoint event pool growth
-const QUIC_EP_CRYPTO_ERROR_MAX:    u64 = 0x01FF; // RFC 9000 §20.1 TLS alert range 0x0100..0x01FF
-const QUIC_EP_RETRY_TOKEN_VERSION: u8  = 1;      // Stateless Retry token format version
-const QUIC_EP_NEW_TOKEN_VERSION:   u8  = 2;      // Address validation NEW_TOKEN format version
-const QUIC_EP_RETRY_MAX_AGE_NS:    u64 = 10000000000; // RFC 9000 §8.1.3 bounded Retry token lifetime
-const QUIC_EP_CLOSE_MIN_RETRY_NS:  u64 = 5000000;     // Min Closing CONNECTION_CLOSE retransmit interval (5ms)
+const QUIC_EP_CID_LEN:              i64 = 8;
+const QUIC_EP_SHORT_PKT_MIN_LEN:    i64 = 9;
+const QUIC_EP_MAX_ENDPOINTS:        i64 = 256;
+const QUIC_EP_MAX_CONNS_CAP:        i32 = 1024;
+const QUIC_EP_MAX_CONN_ADDR_EV:     u16 = 16;   // Bounded unpolled QAD/NAT events per connection
+const QUIC_EP_MAX_CONN_DGRAM_EV:    u16 = 32;   // Bounded unpolled DATAGRAM events per connection
+const QUIC_EP_MAX_CONN_DGRAM_TX:    i64 = 16;   // Bounded pending outbound DATAGRAM queue per connection
+const QUIC_EP_MAX_GLOBAL_EVENTS:    i64 = 4096; // Hard bound on global endpoint event pool growth
+const QUIC_EP_CRYPTO_ERROR_MAX:     u64 = 0x01FF; // RFC 9000 §20.1 TLS alert range 0x0100..0x01FF
+const QUIC_EP_RETRY_TOKEN_VERSION:  u8  = 1;      // Stateless Retry token format version
+const QUIC_EP_NEW_TOKEN_VERSION:    u8  = 2;      // Address validation NEW_TOKEN format version
+const QUIC_EP_RETRY_MAX_AGE_NS:     u64 = 10000000000;   // RFC 9000 §8.1.3 bounded Retry token lifetime
+const QUIC_EP_NEW_TOKEN_MAX_AGE_NS: u64 = 86400000000000; // 24h NEW_TOKEN lifetime
+const QUIC_EP_CLOSE_MIN_RETRY_NS:   u64 = 5000000;    // Min Closing CONNECTION_CLOSE retransmit interval (5ms)
 
 enum QuicEndpointCredsKind {
     None,
@@ -149,10 +150,21 @@ struct QuicEpPendingNatTx {
     in_flight:  bool     = false,
     retransmit: bool     = false,
     pn:         u64      = 0,
+    path_id:    u64      = 0,
     ftype:      u64      = 0,
     seq_val:    u64      = 0,
     ip_bytes:   u8[..16] = [],
     port:       u16      = 0,
+}
+
+struct QuicEpPendingNewToken {
+    active:    bool      = false,
+    queued:    bool      = false,
+    in_flight: bool      = false,
+    id:        u64       = 0,
+    pn:        u64       = 0,
+    path_id:   u64       = 0,
+    data:      u8[..128] = [],
 }
 
 struct QuicEpStatelessTx {
@@ -214,8 +226,8 @@ struct QuicEpConnSlot {
     tls_alert:                     tls::Alert                 = tls::Alert.InternalError,
     handshake_done_queued:         bool                       = false,
     new_cid_queued:                bool                       = false,
-    new_token_queued:              bool                       = false,
-    pending_new_token:             u8[..128]                  = [],
+    pending_new_tokens:            QuicEpPendingNewToken[..8] = [],
+    next_new_token_id:             u64                        = 0,
     scid_retired:                  bool                       = false,
     issued_cid_max_seq:            u64                        = 0,
     init_keys_discarded:           bool                       = false,
@@ -229,6 +241,8 @@ struct QuicEpConnSlot {
     needs_ack_initial:             bool                       = false,
     needs_ack_hs:                  bool                       = false,
     needs_ack_app:                 bool                       = false,
+    app_ack_el_rx_since_ack:       u64                        = 0,
+    app_ack_deadline_ns:           u64                        = 0,
     has_path_resp:                 bool                       = false,
     vn_processed:                  bool                       = false,
     pending_path_resp:             u8[8]                      = [0; 8],
@@ -1116,6 +1130,30 @@ fn reclaim_closed_ep_streams(cslot: QuicEpConnSlot&, c_idx: i64) {
     }
 }
 
+inline fn retire_ep_acked_tokens_and_nat(
+    cslot:       QuicEpConnSlot&,
+    ranges:      const AckInterval[..65]&,
+    ack_path_id: u64,
+) {
+    for i in cslot.pending_nat_tx.len {
+        let n .= cslot.pending_nat_tx[i];
+        if n.active && n.in_flight && n.path_id == ack_path_id &&
+           quic_internal::ep_is_pn_in_ack_ranges(ranges, n.pn) {
+            n.active = false;
+            n.in_flight = false;
+        }
+    }
+    for i in cslot.pending_new_tokens.len {
+        guard i < cslot.pending_new_tokens.len else { return; }
+        let tok .= cslot.pending_new_tokens[i];
+        if tok.active && tok.in_flight && tok.path_id == ack_path_id &&
+           quic_internal::ep_is_pn_in_ack_ranges(ranges, tok.pn) {
+            tok.active = false;
+            tok.in_flight = false;
+        }
+    }
+}
+
 fn handle_ep_inbound_ack(
     eslot:  QuicEpEndpointSlot&,
     cslot:  QuicEpConnSlot&,
@@ -1166,13 +1204,7 @@ fn handle_ep_inbound_ack(
             cslot.has_dplpmtud_probe = false;
             let _ = on_probe_acked(cslot.conn, cslot.dplpmtud_probe_size, now_ns / 1000000);
         }
-        for i in cslot.pending_nat_tx.len {
-            let n .= cslot.pending_nat_tx[i];
-            if n.active && n.in_flight && quic_internal::ep_is_pn_in_ack_ranges(ranges, n.pn) {
-                n.active = false;
-                n.in_flight = false;
-            }
-        }
+        retire_ep_acked_tokens_and_nat(cslot, ranges, 0);
     }
     cslot.pto_count = 0;
 }
@@ -1384,6 +1416,11 @@ fn handle_ep_inbound_path_ack(
             cslot.conn, cslot.sent_chunks, g_quic_ep_streams, g_quic_ep_slabs,
             g_quic_ep_free_slab, c_idx, cslot.conn_id, PnSpaceId.ApplicationData, ranges, 0,
         );
+        if cslot.has_dplpmtud_probe && quic_internal::ep_is_pn_in_ack_ranges(ranges, cslot.dplpmtud_probe_pn) {
+            cslot.has_dplpmtud_probe = false;
+            let _ = on_probe_acked(cslot.conn, cslot.dplpmtud_probe_size, now_ns / 1000000);
+        }
+        retire_ep_acked_tokens_and_nat(cslot, ranges, 0);
         cslot.pto_count = 0;
         return;
     }
@@ -1399,6 +1436,12 @@ fn handle_ep_inbound_path_ack(
         cslot.conn, cslot.sent_chunks, g_quic_ep_streams, g_quic_ep_slabs,
         g_quic_ep_free_slab, c_idx, cslot.conn_id, PnSpaceId.ApplicationData, ranges, frame.path_id,
     );
+    retire_ep_acked_tokens_and_nat(cslot, ranges, frame.path_id);
+    if slot.tx_has_acked && slot.tx_has_phase_lowest_pn
+        && slot.tx_key_phase_gen == cslot.conn.tx_app_space.key_update_count
+        && slot.tx_largest_acked_pn >= slot.tx_phase_lowest_pn {
+        cslot.conn.tx_phase_confirmed = true;
+    }
     cslot.pto_count = 0;
     let now_us, _ = core::div_rem_u64(now_ns, 1000);
     if mp_detect_lost_path_packets(slot, now_us) {
@@ -1582,13 +1625,27 @@ fn handle_ep_nat_or_path_frame(
         return true;
     }
     if frame.frame_type == QuicFrameType.ImmediateAck {
+        cslot.conn.immediate_ack_requested = true;
         cslot.needs_ack_app = true;
+        cslot.app_ack_deadline_ns = 0;
         return true;
     }
     if frame.frame_type == QuicFrameType.NewToken {
-        return true;
+        guard cslot.conn.role == QuicRole.Client && frame.payload.len > 0 &&
+              frame.payload.len <= cslot.conn.received_new_token.cap else {
+            return false;
+        }
+        return cslot.conn.received_new_token.try_set(frame.payload);
     }
     if frame.frame_type == QuicFrameType.AckFrequency {
+        guard frame.length >= 1 else { return false; }
+        if !cslot.conn.has_ack_freq || frame.stream_id > cslot.conn.ack_freq_seq {
+            cslot.conn.ack_freq_seq = frame.stream_id;
+            cslot.conn.has_ack_freq = true;
+            cslot.conn.peer_ack_eliciting_thresh = frame.length;
+            cslot.conn.peer_requested_max_ack_delay = max(frame.max_data, rfc::QUIC_TIMER_GRANULARITY_US);
+            cslot.conn.peer_reordering_threshold = frame.offset;
+        }
         return true;
     }
     if frame.frame_type == QuicFrameType.ObservedAddress
@@ -1694,12 +1751,25 @@ fn handle_ep_decrypted_plain_frames(
     }
 }
 
-fn mark_ep_space_ack_needed(cslot: QuicEpConnSlot&, htype: QuicHeaderType, rx_path_id: u64 = 0) {
+inline fn has_app_ack_reordering(cslot: const QuicEpConnSlot&) -> bool {
+    let thresh = cslot.conn.peer_reordering_threshold;
+    guard thresh > 0 else { return false; }
+    let ranges .= cslot.conn.app_space.recv_ranges;
+    if ranges.len > 1 { return true; }
+    return false;
+}
+
+fn mark_ep_space_ack_needed(
+    cslot:      QuicEpConnSlot&,
+    htype:      QuicHeaderType,
+    rx_path_id: u64 = 0,
+    now_ns:     u64 = 0,
+) {
     if htype == QuicHeaderType.Initial {
         cslot.needs_ack_initial = true;
     } else if htype == QuicHeaderType.Handshake {
         cslot.needs_ack_hs = true;
-    } else if htype == QuicHeaderType.OneRtt {
+    } else if htype == QuicHeaderType.OneRtt || htype == QuicHeaderType.ZeroRtt {
         if rx_path_id > 0 {
             let p_idx = mp_find_path_slot(cslot.conn.mp, rx_path_id);
             if p_idx >= 0 && p_idx < cslot.conn.mp.paths.len {
@@ -1707,7 +1777,21 @@ fn mark_ep_space_ack_needed(cslot: QuicEpConnSlot&, htype: QuicHeaderType, rx_pa
             }
             return;
         }
-        cslot.needs_ack_app = true;
+        if !cslot.conn.has_ack_freq || htype == QuicHeaderType.ZeroRtt {
+            cslot.needs_ack_app = true;
+            return;
+        }
+        cslot.app_ack_el_rx_since_ack = core::add_sat_u64(cslot.app_ack_el_rx_since_ack, 1);
+        let eff_thresh = max(1, cslot.conn.peer_ack_eliciting_thresh);
+        if cslot.conn.immediate_ack_requested ||
+           cslot.app_ack_el_rx_since_ack >= eff_thresh ||
+           has_app_ack_reordering(cslot) {
+            cslot.needs_ack_app = true;
+            cslot.app_ack_deadline_ns = 0;
+        } else if cslot.app_ack_deadline_ns == 0 && now_ns > 0 {
+            let delay_ns = core::mul_sat_u64(cslot.conn.peer_requested_max_ack_delay, 1000);
+            cslot.app_ack_deadline_ns = core::add_sat_u64(now_ns, delay_ns);
+        }
     }
 }
 
@@ -1880,7 +1964,7 @@ fn step_ep_coalesced_packet(
     record_ep_rx_one_rtt_path(
         cslot, htype, rx_path_id, peer_ip, peer_port, consumed, now_ns, saw_1rtt_path0, last_rx_path_id,
     );
-    if res.needs_ack { mark_ep_space_ack_needed(cslot, htype, rx_path_id); }
+    if res.needs_ack { mark_ep_space_ack_needed(cslot, htype, rx_path_id, now_ns); }
     var pkt_dcid: u8[..20] = [];
     resolve_ep_pkt_dcid(cslot, rx_path_id, rx_hdr, ok_rx_hdr, pkt_dcid);
     if plain.len > 0 {
@@ -2150,9 +2234,13 @@ fn open_ep_retry_token(
     let ver = plain[0];
     guard ver == QUIC_EP_RETRY_TOKEN_VERSION || ver == QUIC_EP_NEW_TOKEN_VERSION else { return false; }
     let issued_ns = core::read_be_u64(plain[..], 1);
+    let max_age_ns = if ver == QUIC_EP_NEW_TOKEN_VERSION {
+        QUIC_EP_NEW_TOKEN_MAX_AGE_NS
+    } else {
+        QUIC_EP_RETRY_MAX_AGE_NS
+    };
     if now_ns > 0 {
-        guard now_ns >= issued_ns
-            && core::sub_sat_u64(now_ns, issued_ns) <= QUIC_EP_RETRY_MAX_AGE_NS else {
+        guard now_ns >= issued_ns && core::sub_sat_u64(now_ns, issued_ns) <= max_age_ns else {
             return false;
         }
     }
@@ -2237,7 +2325,9 @@ fn accept_ep_new_initial(
             return maybe_queue_ep_retry(eslot, hdr, peer_ip, peer_port, now_ns);
         }
         var is_nt = false;
-        guard open_ep_retry_token(eslot, hdr, peer_ip, peer_port, now_ns, orig_dcid, is_nt) else { return false; }
+        if !open_ep_retry_token(eslot, hdr, peer_ip, peer_port, now_ns, orig_dcid, is_nt) {
+            return maybe_queue_ep_retry(eslot, hdr, peer_ip, peer_port, now_ns);
+        }
         if !is_nt {
             guard retry_scid.try_set(hdr.dcid[..]) else { return false; }
         }
@@ -2646,11 +2736,12 @@ fn encode_single_pending_nat_item(item: const QuicEpPendingNatTx&, out: u8[..150
 }
 
 fn encode_ep_pending_nat_tx(
-    cslot:     QuicEpConnSlot&,
-    pn:        u64,
-    plain:     u8[..1500]&,
-    max_plain: u64,
-    ack_el:    bool&,
+    cslot:      QuicEpConnSlot&,
+    pn:         u64,
+    plain:      u8[..1500]&,
+    max_plain:  u64,
+    ack_el:     bool&,
+    tx_path_id: u64 = 0,
 ) {
     for i in cslot.pending_nat_tx.len {
         guard core::add_sat_u64(plain.len as u64, 32) <= max_plain
@@ -2663,11 +2754,12 @@ fn encode_ep_pending_nat_tx(
         let mark = plain.len;
         if encode_single_pending_nat_item(n, plain)
             && quic_internal::ep_commit_tracked_ctrl_frame(
-                cslot.sent_chunks, pn, QuicSentChunkKind.NatFrame, i as u64, n.seq_val, mark, plain, ack_el,
+                cslot.sent_chunks, pn, QuicSentChunkKind.NatFrame, i as u64, n.seq_val, mark, plain, ack_el, tx_path_id,
             ) {
                 n.in_flight = true;
                 n.retransmit = false;
                 n.pn = pn;
+                n.path_id = tx_path_id;
             } else {
                 plain.resize(mark);
             }
@@ -2878,6 +2970,10 @@ fn encode_ep_path0_ack(cslot: QuicEpConnSlot&, now_us: u64, max_plain: u64, plai
         quic_internal::ep_encode_space_ack(
             cslot.conn.app_space, cslot.needs_ack_app, max_plain, plain, now_us, cslot.conn.local_ack_delay_exponent,
         );
+        if !cslot.needs_ack_app {
+            cslot.app_ack_el_rx_since_ack = 0;
+            cslot.app_ack_deadline_ns = 0;
+        }
         return;
     }
     guard cslot.needs_ack_app && cslot.conn.app_space.recv_ranges.len > 0 else { return; }
@@ -2888,8 +2984,42 @@ fn encode_ep_path0_ack(cslot: QuicEpConnSlot&, now_us: u64, max_plain: u64, plai
     let ack, ok_a = build_ack_frame(cslot.conn.app_space.recv_ranges, delay);
     if ok_a && encode_path_ack_frame(0, ack, plain) && (plain.len as u64) <= max_plain {
         cslot.needs_ack_app = false;
+        cslot.app_ack_el_rx_since_ack = 0;
+        cslot.app_ack_deadline_ns = 0;
     } else {
         plain.resize(mark);
+    }
+}
+
+inline fn encode_ep_pending_new_tokens(
+    cslot:      QuicEpConnSlot&,
+    pn:         u64,
+    plain:      u8[..1500]&,
+    max_plain:  u64,
+    ack_el:     bool&,
+    tx_path_id: u64 = 0,
+) {
+    for i in cslot.pending_new_tokens.len {
+        guard i < cslot.pending_new_tokens.len else { return; }
+        let tok .= cslot.pending_new_tokens[i];
+        guard tok.active && tok.queued && tok.data.len > 0 else { continue; }
+        let need = core::add_sat_u64(4, tok.data.len as u64);
+        guard core::add_sat_u64(plain.len as u64, need) <= max_plain
+            && quic_internal::ep_has_sent_chunk_room(cslot.sent_chunks, 1) else {
+            return;
+        }
+        let mark = plain.len;
+        if encode_new_token_frame(tok.data[..], plain)
+            && quic_internal::ep_commit_tracked_ctrl_frame(
+                cslot.sent_chunks, pn, QuicSentChunkKind.NewToken, tok.id, 0, mark, plain, ack_el, tx_path_id,
+            ) {
+                tok.queued = false;
+                tok.in_flight = true;
+                tok.pn = pn;
+                tok.path_id = tx_path_id;
+            } else {
+                plain.resize(mark);
+            }
     }
 }
 
@@ -2934,17 +3064,7 @@ fn encode_ep_app_control_frames(
                 cslot.new_cid_queued = false;
             }
     }
-    if cslot.new_token_queued && cslot.pending_new_token.len > 0
-        && core::add_sat_u64(plain.len as u64, core::add_sat_u64(4, cslot.pending_new_token.len as u64)) <= max_plain
-        && quic_internal::ep_has_sent_chunk_room(cslot.sent_chunks, 1) {
-        let mark = plain.len;
-        if encode_new_token_frame(cslot.pending_new_token[..], plain)
-            && quic_internal::ep_commit_tracked_ctrl_frame(
-                cslot.sent_chunks, pn, QuicSentChunkKind.NewToken, 0, 0, mark, plain, ack_el,
-            ) {
-                cslot.new_token_queued = false;
-            }
-    }
+    encode_ep_pending_new_tokens(cslot, pn, plain, max_plain, ack_el, 0);
     encode_ep_retire_cids(cslot, pn, plain, max_plain, ack_el);
     encode_ep_app_window_frames(cslot, pn, plain, max_plain, ack_el, 0);
     encode_ep_mp_ctrl_frames(cslot, pn, plain, max_plain, ack_el, 0);
@@ -3019,6 +3139,47 @@ fn try_retx_ep_mp_chunk(
         plain.resize(mark);
         return false;
     }
+    ack_el = true;
+    return true;
+}
+
+inline fn try_retx_ep_new_token_chunk(
+    cslot:      QuicEpConnSlot&,
+    ch_idx:     i64,
+    token_id:   u64,
+    pn:         u64,
+    plain:      u8[..1500]&,
+    max_plain:  u64,
+    ack_el:     bool&,
+    tx_path_id: u64,
+) -> bool {
+    var t_idx: i64 = -1;
+    for i in cslot.pending_new_tokens.len {
+        if cslot.pending_new_tokens[i].active && cslot.pending_new_tokens[i].id == token_id {
+            t_idx = i;
+            break;
+        }
+    }
+    guard ch_idx >= 0 && ch_idx < cslot.sent_chunks.len else { return false; }
+    if t_idx < 0 || t_idx >= cslot.pending_new_tokens.len {
+        cslot.sent_chunks[ch_idx].active = false;
+        return false;
+    }
+    let mark = plain.len;
+    let tok .= cslot.pending_new_tokens[t_idx];
+    let need = core::add_sat_u64(4, tok.data.len as u64);
+    guard tok.data.len > 0 && core::add_sat_u64(plain.len as u64, need) <= max_plain
+        && encode_new_token_frame(tok.data[..], plain) else {
+        return false;
+    }
+    guard quic_internal::ep_commit_retx_chunk(cslot.sent_chunks, ch_idx, pn, 0, tx_path_id) else {
+        plain.resize(mark);
+        return false;
+    }
+    tok.pn = pn;
+    tok.path_id = tx_path_id;
+    tok.in_flight = true;
+    tok.queued = false;
     ack_el = true;
     return true;
 }
@@ -3113,17 +3274,9 @@ fn try_retx_ep_single_app_chunk(
             );
         },
         NewToken => {
-            guard cslot.pending_new_token.len > 0
-                && core::add_sat_u64(plen, core::add_sat_u64(4, cslot.pending_new_token.len as u64)) <= max_plain
-                && encode_new_token_frame(cslot.pending_new_token[..], plain) else {
-                return false;
-            }
-            guard quic_internal::ep_commit_retx_chunk(cslot.sent_chunks, ch_idx, pn, 0, tx_path_id) else {
-                plain.resize(mark);
-                return false;
-            }
-            ack_el = true;
-            return true;
+            return try_retx_ep_new_token_chunk(
+                cslot, ch_idx, copy_ch.stream_id, pn, plain, max_plain, ack_el, tx_path_id,
+            );
         },
         NatFrame => {
             let n_idx = copy_ch.stream_id as i64;
@@ -3138,6 +3291,7 @@ fn try_retx_ep_single_app_chunk(
             }
             guard n_idx >= 0 && n_idx < cslot.pending_nat_tx.len else { return false; }
             cslot.pending_nat_tx[n_idx].pn = pn;
+            cslot.pending_nat_tx[n_idx].path_id = tx_path_id;
             ack_el = true;
             return true;
         },
@@ -3248,13 +3402,14 @@ inline fn try_encode_unframed_dgram(
 }
 
 fn try_encode_one_pending_dgram(
-    cslot:      QuicEpConnSlot&,
-    d_idx:      i64,
-    target_pid: u64,
-    pn:         u64,
-    plain:      u8[..1500]&,
-    max_plain:  u64,
-    ack_el:     bool&,
+    cslot:          QuicEpConnSlot&,
+    d_idx:          i64,
+    target_pid:     u64,
+    pn:             u64,
+    plain:          u8[..1500]&,
+    max_plain:      u64,
+    ack_el:         bool&,
+    allow_unframed: bool = true,
 ) -> i8 {
     guard d_idx >= 0 && d_idx < cslot.pending_dgram_tx.len else { return 0; }
     let item .= cslot.pending_dgram_tx[d_idx];
@@ -3284,38 +3439,42 @@ fn try_encode_one_pending_dgram(
         ack_el = true;
         return 1;
     }
-    if try_encode_unframed_dgram(cslot, d_idx, target_pid, pn, max_dgram, plain, max_plain, ack_el) {
+    if allow_unframed && try_encode_unframed_dgram(cslot, d_idx, target_pid, pn, max_dgram, plain, max_plain, ack_el) {
         return 2;
     }
     return 0;
 }
 
 fn encode_ep_pending_dgrams(
-    cslot:      QuicEpConnSlot&,
-    target_pid: u64,
-    pn:         u64,
-    plain:      u8[..1500]&,
-    max_plain:  u64,
-    ack_el:     bool&,
+    cslot:          QuicEpConnSlot&,
+    target_pid:     u64,
+    pn:             u64,
+    plain:          u8[..1500]&,
+    max_plain:      u64,
+    ack_el:         bool&,
+    allow_unframed: bool = true,
 ) {
     let max_iters = cslot.pending_dgram_tx.len;
     var i: i64 = 0;
     for _ in max_iters {
         guard i < cslot.pending_dgram_tx.len else { break; }
-        let rc = try_encode_one_pending_dgram(cslot, i, target_pid, pn, plain, max_plain, ack_el);
+        let rc = try_encode_one_pending_dgram(
+            cslot, i, target_pid, pn, plain, max_plain, ack_el, allow_unframed,
+        );
         if rc == 2 { break; }
         if rc == 0 { i += 1; }
     }
 }
 
 inline fn encode_ep_app_tail_frames(
-    cslot:      QuicEpConnSlot&,
-    c_idx:      i64,
-    pn:         u64,
-    sent_retx:  bool,
-    plain:      u8[..1500]&,
-    max_plain:  u64,
-    out_ack_el: bool&,
+    cslot:          QuicEpConnSlot&,
+    c_idx:          i64,
+    pn:             u64,
+    sent_retx:      bool,
+    plain:          u8[..1500]&,
+    max_plain:      u64,
+    out_ack_el:     bool&,
+    has_path_probe: bool = false,
 ) {
     let in_flight = quic_internal::ep_calc_total_in_flight_bytes(cslot.conn);
     if !sent_retx
@@ -3336,7 +3495,7 @@ inline fn encode_ep_app_tail_frames(
         }
     }
     if in_flight < cslot.conn.bbr.cwnd_bytes {
-        encode_ep_pending_dgrams(cslot, 0, pn, plain, max_plain, out_ack_el);
+        encode_ep_pending_dgrams(cslot, 0, pn, plain, max_plain, out_ack_el, !has_path_probe);
     }
 }
 
@@ -3348,6 +3507,7 @@ inline fn try_pad_ep_probe_packet(
     has_path_probe: bool,
     plain:          u8[..1500]&,
     out_ack_el:     bool&,
+    probe_budget:   u64 = 0,
 ) {
     if has_path_probe {
         let cur_wire = core::add_sat_u64(hdr_overhead, plain.len as u64);
@@ -3357,9 +3517,10 @@ inline fn try_pad_ep_probe_packet(
         }
         return;
     }
+    let eff_probe_cap = max(budget, probe_budget);
     if cslot.dplpmtud_probe_pending && plain.len == 0 {
         let target_pmtu = cslot.conn.dplpmtud.probed_size as u64;
-        if target_pmtu > hdr_overhead && target_pmtu <= budget {
+        if target_pmtu > hdr_overhead && target_pmtu <= eff_probe_cap {
             let need_plain = core::sub_sat_u64(target_pmtu, hdr_overhead);
             if generate_ping_probe(need_plain as u32, plain) {
                 cslot.dplpmtud_probe_pending = false;
@@ -3474,12 +3635,13 @@ fn try_emit_ep_unvalidated_path_resp_packet(
 }
 
 fn try_emit_ep_app_packet(
-    cslot:      QuicEpConnSlot&,
-    c_idx:      i64,
-    budget:     u64,
-    now_us:     u64,
-    out_pkt:    u8[..1500]&,
-    out_ack_el: bool&,
+    cslot:        QuicEpConnSlot&,
+    c_idx:        i64,
+    budget:       u64,
+    now_us:       u64,
+    out_pkt:      u8[..1500]&,
+    out_ack_el:   bool&,
+    probe_budget: u64 = 0,
 ) -> bool {
     out_ack_el = false;
     guard cslot.conn.tx_app_space.keys_installed && cslot.conn.state == QuicConnState.Established else {
@@ -3514,7 +3676,7 @@ fn try_emit_ep_app_packet(
     let saved_ack = cslot.needs_ack_app;
     let saved_hs = cslot.handshake_done_queued;
     let saved_cid = cslot.new_cid_queued;
-    let saved_nt = cslot.new_token_queued;
+    let saved_nt = copy(cslot.pending_new_tokens);
     let saved_resp = cslot.has_path_resp;
     let saved_chal = cslot.has_path_challenge;
     let saved_ovp = cslot.tx_override_probing;
@@ -3536,7 +3698,7 @@ fn try_emit_ep_app_packet(
         cslot.needs_ack_app = saved_ack;
         cslot.handshake_done_queued = saved_hs;
         cslot.new_cid_queued = saved_cid;
-        cslot.new_token_queued = saved_nt;
+        cslot.pending_new_tokens = saved_nt;
         cslot.has_path_resp = saved_resp;
         cslot.has_path_challenge = saved_chal;
         cslot.tx_override_probing = saved_ovp;
@@ -3568,12 +3730,24 @@ fn try_emit_ep_app_packet(
             cslot.sent_chunks, g_quic_ep_streams, c_idx, cslot.conn_id, pn, plain, max_plain, out_ack_el,
         );
         let sent_retx = encode_ep_app_retransmit_chunks(cslot, c_idx, pn, plain, max_plain, out_ack_el, 0);
-        encode_ep_app_tail_frames(cslot, c_idx, pn, sent_retx, plain, max_plain, out_ack_el);
-        try_pad_ep_probe_packet(cslot, pn, hdr_overhead, budget, has_path_probe, plain, out_ack_el);
+        encode_ep_app_tail_frames(cslot, c_idx, pn, sent_retx, plain, max_plain, out_ack_el, has_path_probe);
+        try_pad_ep_probe_packet(
+            cslot, pn, hdr_overhead, budget, has_path_probe, plain, out_ack_el, probe_budget,
+        );
     } else if has_path_probe {
-        try_pad_ep_probe_packet(cslot, pn, hdr_overhead, budget, true, plain, out_ack_el);
+        try_pad_ep_probe_packet(cslot, pn, hdr_overhead, budget, true, plain, out_ack_el, probe_budget);
     }
-    guard plain.len > 0 && (plain.len as u64) <= max_plain else { return false; }
+    let probe_max_plain = if probe_budget > hdr_overhead {
+        core::sub_sat_u64(probe_budget, hdr_overhead)
+    } else {
+        max_plain
+    };
+    let allowed_plain = if cslot.has_dplpmtud_probe && pn == cslot.dplpmtud_probe_pn {
+        max(max_plain, probe_max_plain)
+    } else {
+        max_plain
+    };
+    guard plain.len > 0 && (plain.len as u64) <= allowed_plain else { return false; }
 
     var hdr = QuicHeader { header_type: QuicHeaderType.OneRtt, packet_number: pn, .. };
     guard hdr.dcid.try_set(cslot.conn.dcid[..]) else { return false; }
@@ -3634,7 +3808,7 @@ fn populate_ep_mp_validated_frames(
         }
     }
     if slot.bytes_in_flight < slot.cwnd_bytes {
-        encode_ep_pending_dgrams(cslot, slot.path_id, pn, plain, max_plain, out_ack_el);
+        encode_ep_pending_dgrams(cslot, slot.path_id, pn, plain, max_plain, out_ack_el, !has_path_probe);
     }
 }
 
@@ -3816,24 +3990,25 @@ fn emit_ep_closing_datagram(cslot: QuicEpConnSlot&, now_ns: u64, now_us: u64, ou
 }
 
 fn emit_ep_app_or_mp_packet(
-    cslot:      QuicEpConnSlot&,
-    c_idx:      i64,
-    rem_budget: u64,
-    now_us:     u64,
-    out_pkt:    u8[..1500]&,
-    app_ack_el: bool&,
+    cslot:        QuicEpConnSlot&,
+    c_idx:        i64,
+    rem_budget:   u64,
+    now_us:       u64,
+    out_pkt:      u8[..1500]&,
+    app_ack_el:   bool&,
+    probe_budget: u64 = 0,
 ) -> bool {
     if !cslot.conn.mp.negotiated {
-        return try_emit_ep_app_packet(cslot, c_idx, rem_budget, now_us, out_pkt, app_ack_el);
+        return try_emit_ep_app_packet(cslot, c_idx, rem_budget, now_us, out_pkt, app_ack_el, probe_budget);
     }
     if cslot.conn.mp.tx_path_rr > 0 {
         if try_emit_ep_mp_path_packet(cslot, c_idx, rem_budget, now_us, out_pkt, app_ack_el) {
             return true;
         }
         cslot.conn.mp.tx_path_rr = 0;
-        return try_emit_ep_app_packet(cslot, c_idx, rem_budget, now_us, out_pkt, app_ack_el);
+        return try_emit_ep_app_packet(cslot, c_idx, rem_budget, now_us, out_pkt, app_ack_el, probe_budget);
     }
-    if try_emit_ep_app_packet(cslot, c_idx, rem_budget, now_us, out_pkt, app_ack_el) {
+    if try_emit_ep_app_packet(cslot, c_idx, rem_budget, now_us, out_pkt, app_ack_el, probe_budget) {
         cslot.conn.mp.tx_path_rr = 1;
         return true;
     }
@@ -3900,12 +4075,14 @@ fn emit_ep_zero_rtt_packet(
 
     let saved_rr = cslot.stream_tx_rr;
     let saved_chunks = cslot.sent_chunks;
+    let saved_fc = cslot.conn.flow_ctrl;
     let saved_streams = cslot.conn.stream_table;
     var committed = false;
     defer if !committed {
         quic_internal::ep_rollback_app_tx_pn_chunks(cslot.sent_chunks, g_quic_ep_streams, c_idx, cslot.conn_id, pn);
         cslot.stream_tx_rr = saved_rr;
         cslot.sent_chunks = saved_chunks;
+        cslot.conn.flow_ctrl = saved_fc;
         cslot.conn.stream_table = saved_streams;
     };
 
@@ -3941,6 +4118,10 @@ fn try_build_ep_conn_datagram(c_idx: i64, now_ns: u64, out_pkt: u8[..1500]&) -> 
         max(quic_internal::QUIC_EP_MAX_DGRAM_OUT, cslot.conn.dplpmtud.current_pmtu),
         cslot.peer_max_udp_payload,
     );
+    let probe_cap = min(
+        max(dgram_cap, cslot.conn.dplpmtud.probed_size),
+        min(cslot.peer_max_udp_payload, out_pkt.cap as u64),
+    );
     var rem_budget = quic_internal::ep_calc_remaining_aa_budget(cslot.conn, dgram_cap);
     guard rem_budget > 32 else { return false; }
 
@@ -3970,11 +4151,21 @@ fn try_build_ep_conn_datagram(c_idx: i64, now_ns: u64, out_pkt: u8[..1500]&) -> 
         discard_ep_initial_keys(cslot);
     }
 
+    if !cslot.needs_ack_app && cslot.app_ack_el_rx_since_ack > 0
+        && cslot.app_ack_deadline_ns > 0 && now_ns >= cslot.app_ack_deadline_ns {
+        cslot.needs_ack_app = true;
+        cslot.app_ack_deadline_ns = 0;
+    }
     rem_budget = quic_internal::ep_calc_remaining_aa_budget(
         cslot.conn, core::sub_sat_u64(dgram_cap, out_pkt.len as u64),
     );
+    let probe_budget = quic_internal::ep_calc_remaining_aa_budget(
+        cslot.conn, core::sub_sat_u64(probe_cap, out_pkt.len as u64),
+    );
     var app_ack_el = false;
-    let sent_app = emit_ep_app_or_mp_packet(cslot, c_idx, rem_budget, now_us, out_pkt, app_ack_el);
+    let sent_app = emit_ep_app_or_mp_packet(
+        cslot, c_idx, rem_budget, now_us, out_pkt, app_ack_el, probe_budget,
+    );
     if cslot.tx_override_probing && cslot.probe_deadline_ns == 0 && now_ns > 0 {
         let pto_ns = core::mul_sat_u64(compute_pto_duration(cslot.conn.rtt, 0, true), 1000);
         cslot.probe_deadline_ns = core::add_sat_u64(now_ns, max(pto_ns, 50000000));
@@ -4082,11 +4273,18 @@ fn process_ep_conn_timeout(eslot: QuicEpEndpointSlot&, c_idx: i64, now_ns: u64) 
             cslot.probe_deadline_ns = 0;
         }
     }
+    if !cslot.needs_ack_app && cslot.app_ack_el_rx_since_ack > 0
+        && cslot.app_ack_deadline_ns > 0 && now_ns >= cslot.app_ack_deadline_ns {
+        cslot.needs_ack_app = true;
+        cslot.app_ack_deadline_ns = 0;
+    }
     process_ep_mp_timeouts(eslot, cslot, now_ns, now_us);
     guard cslot.active && !quic_internal::quic_conn_is_closing_or_closed(cslot.conn.state) else { return; }
     let dec = quic_internal::ep_eval_role_pto(cslot.conn, cslot.sent_chunks, is_srv, cslot.pto_count, now_us);
     if dec.mode == PtoTimerMode.LossTime && dec.target_time_us > 0 && now_us >= dec.target_time_us {
-        quic_internal::ep_run_loss_detection(cslot.conn, cslot.sent_chunks, dec.space_id, now_us);
+        quic_internal::ep_run_loss_detection(
+            cslot.conn, cslot.sent_chunks, dec.space_id, now_us, cslot.has_dplpmtud_probe, cslot.dplpmtud_probe_pn,
+        );
         return;
     }
     if (dec.mode == PtoTimerMode.StandardPto || dec.mode == PtoTimerMode.AntiDeadlock)
@@ -4561,6 +4759,14 @@ inline fn calc_ep_single_deadline_ns(cslot: const QuicEpConnSlot&) -> u64 {
     if cslot.conn.mp.negotiated && cslot.conn.mp.no_path_grace_deadline_ns > 0 {
         let g = cslot.conn.mp.no_path_grace_deadline_ns;
         earliest = if earliest > 0 { min(earliest, g) } else { g };
+    }
+    if cslot.probe_deadline_ns > 0 {
+        let p = cslot.probe_deadline_ns;
+        earliest = if earliest > 0 { min(earliest, p) } else { p };
+    }
+    if !cslot.needs_ack_app && cslot.app_ack_el_rx_since_ack > 0 && cslot.app_ack_deadline_ns > 0 {
+        let a = cslot.app_ack_deadline_ns;
+        earliest = if earliest > 0 { min(earliest, a) } else { a };
     }
     return earliest;
 }
@@ -5093,6 +5299,7 @@ fn quic_endpoint_get_path_info(
 fn quic_endpoint_initiate_key_update(ep: QuicEndpoint&, conn_id: u64) -> bool {
     let c_idx = find_live_ep_conn(ep, conn_id);
     guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return false; }
+    guard g_quic_ep_conns[c_idx].handshake_confirmed else { return false; }
     return initiate_connection_key_update(g_quic_ep_conns[c_idx].conn);
 }
 
@@ -5104,6 +5311,29 @@ fn quic_endpoint_set_cc(ep: QuicEndpoint&, conn_id: u64, algo: QuicCcAlgorithm) 
     return true;
 }
 
+inline fn queue_ep_new_token(cslot: QuicEpConnSlot&, token: const u8[:]) -> bool {
+    guard token.len > 0 && token.len <= 128 else { return false; }
+    var slot_idx: i64 = -1;
+    for i in cslot.pending_new_tokens.len {
+        if !cslot.pending_new_tokens[i].active {
+            slot_idx = i;
+            break;
+        }
+    }
+    if slot_idx < 0 {
+        guard cslot.pending_new_tokens.len < cslot.pending_new_tokens.cap else { return false; }
+        let tok_id = core::next_generation(cslot.next_new_token_id);
+        var entry = QuicEpPendingNewToken { active: true, queued: true, id: tok_id, .. };
+        guard entry.data.try_set(token) else { return false; }
+        return cslot.pending_new_tokens.try_push(entry);
+    }
+    guard slot_idx >= 0 && slot_idx < cslot.pending_new_tokens.len else { return false; }
+    let tok_id = core::next_generation(cslot.next_new_token_id);
+    let slot .= cslot.pending_new_tokens[slot_idx];
+    slot = QuicEpPendingNewToken { active: true, queued: true, id: tok_id, .. };
+    return slot.data.try_set(token);
+}
+
 // Queues an RFC 9000 Section 19.7 `NEW_TOKEN` frame for transmission on server connection `conn_id`.
 fn quic_endpoint_send_new_token(ep: QuicEndpoint&, conn_id: u64, token: const u8[:]) -> bool {
     guard token.len > 0 && token.len <= 128 else { return false; }
@@ -5113,9 +5343,36 @@ fn quic_endpoint_send_new_token(ep: QuicEndpoint&, conn_id: u64, token: const u8
     guard cslot.conn.role == QuicRole.Server && cslot.conn.state == QuicConnState.Established else {
         return false;
     }
-    guard cslot.pending_new_token.try_set(token) else { return false; }
-    cslot.new_token_queued = true;
-    return true;
+    return queue_ep_new_token(cslot, token);
+}
+
+// Mints an authenticated `NEW_TOKEN` bound to `peer_ip` and queues it on server connection `conn_id`.
+fn quic_endpoint_issue_new_token(ep: QuicEndpoint&, conn_id: u64, now_ns: u64) -> bool {
+    let c_idx = find_live_ep_conn(ep, conn_id);
+    guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return false; }
+    let cslot .= g_quic_ep_conns[c_idx];
+    guard cslot.conn.role == QuicRole.Server && cslot.conn.state == QuicConnState.Established else {
+        return false;
+    }
+    guard cslot.ep_idx >= 0 && cslot.ep_idx < g_quic_ep_endpoints.len else { return false; }
+    let eslot .= g_quic_ep_endpoints[cslot.ep_idx];
+    guard eslot.active && eslot.generation == cslot.ep_gen else { return false; }
+    var tok: u8[..128] = [];
+    guard seal_ep_retry_token(
+        eslot, "", cslot.peer_ip[..], cslot.peer_port, now_ns, "", tok, QUIC_EP_NEW_TOKEN_VERSION,
+    ) else {
+        return false;
+    }
+    return queue_ep_new_token(cslot, tok[..]);
+}
+
+// Copies the most recently received client `NEW_TOKEN` payload on `conn_id` into `out_token`.
+fn quic_endpoint_get_new_token(ep: const QuicEndpoint&, conn_id: u64, out_token: u8[..128]&) -> bool {
+    let c_idx = find_live_ep_conn(ep, conn_id);
+    guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return false; }
+    let cslot .= g_quic_ep_conns[c_idx];
+    guard cslot.conn.received_new_token.len > 0 else { return false; }
+    return out_token.try_set(cslot.conn.received_new_token[..]);
 }
 
 // Schedules a DPLPMTUD probe packet on `conn_id` (RFC 8899).
@@ -5155,9 +5412,7 @@ fn quic_endpoint_install_tx_zero_rtt_keys(
     guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return false; }
     let cslot .= g_quic_ep_conns[c_idx];
     guard cslot.conn.role == QuicRole.Client
-        && hp_key.len <= cslot.tx_zero_rtt_keys.hp_key.cap
-        && aead_key.len <= cslot.tx_zero_rtt_keys.aead_key.cap
-        && aead_iv.len == 12 else {
+        && is_valid_quic_cipher_key_lens(cipher_suite, hp_key.len, aead_key.len, aead_iv.len) else {
         return false;
     }
     guard cslot.tx_zero_rtt_keys.hp_key.try_set(hp_key)

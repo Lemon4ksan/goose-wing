@@ -214,11 +214,13 @@ fn next_path_segment_bounds(s: const u8[:], pos: i64&) -> i64, i64 {
         cur += 1;
     }
     let start = cur;
-    for i in s.len {
-        if i >= start && s[i] == '/' {
-            pos = i;
-            return start, i;
-        }
+    guard start >= 0 && start <= s.len else { return s.len, s.len; }
+    let rel = core::index_of_byte(s[start..], '/');
+    if rel >= 0 {
+        let slash_i = start + rel;
+        guard slash_i >= start && slash_i <= s.len else { return start, s.len; }
+        pos = slash_i;
+        return start, slash_i;
     }
     pos = s.len;
     return start, s.len;

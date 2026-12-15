@@ -106,19 +106,30 @@ fn apply_sig_comp_param(spec: SigComponentSpec&, p: const http::SfParameter&) ->
     return false;
 }
 
-// Parses an RFC 9421 component spec (e.g. `@query-param;name="id";req`, `date;sf`, `x-t;tr`).
+// Parses an RFC 9421 component spec (e.g. `@query-param;name="id";req`, `"example-dict";sf`, `date;sf`).
 //
 // Example:
-//   comp = "@query-param;name=\"id\""
+//   comp = "\"@query-param\";name=\"id\""
 //   returns: valid = true, base = "@query-param", has_name = true, name_val = "id"
 fn parse_sig_component_spec(comp: const u8[:]) -> SigComponentSpec {
     var spec = SigComponentSpec { .. };
-    let semi_idx = comp.index_of_byte(';');
-    if semi_idx >= 0 && semi_idx <= comp.len {
-        spec.base = comp[..semi_idx];
-        spec.params_raw = comp[semi_idx..];
+    if comp.len > 0 && comp[0] == '"' {
+        var base_item = http::SfItem { .. };
+        var after_base: i64 = 0;
+        guard sf_parse_string(comp, 0, base_item, after_base) else { return spec; }
+        guard after_base >= 0 && (after_base == comp.len || (after_base < comp.len && comp[after_base] == ';')) else {
+            return spec;
+        }
+        spec.base = base_item.str_val;
+        spec.params_raw = if after_base >= 0 && after_base < comp.len { comp[after_base..] } else { "" };
     } else {
-        spec.base = comp;
+        let semi_idx = comp.index_of_byte(';');
+        if semi_idx >= 0 && semi_idx <= comp.len {
+            spec.base = comp[..semi_idx];
+            spec.params_raw = comp[semi_idx..];
+        } else {
+            spec.base = comp;
+        }
     }
     guard is_valid_component_base(spec.base) else { return spec; }
     if spec.params_raw.len > 0 {
@@ -227,15 +238,27 @@ inline fn is_valid_rsa_modulus_2048(n_be: const u8[:]) -> bool {
     return n_be.len >= 256 && n_be.len <= 512 && (n_be[0] & 0x80) != 0;
 }
 
+inline fn sig_component_specs_equal(a: const SigComponentSpec&, b: const SigComponentSpec&) -> bool {
+    return a.base == b.base &&
+        a.has_req == b.has_req &&
+        a.has_sf == b.has_sf &&
+        a.has_bs == b.has_bs &&
+        a.has_tr == b.has_tr &&
+        a.has_key == b.has_key &&
+        (!a.has_key || a.key_val[..] == b.key_val[..]) &&
+        a.has_name == b.has_name &&
+        (!a.has_name || a.name_val[..] == b.name_val[..]);
+}
+
 fn has_duplicate_component_before(
     components: const u8[..96][..16]&,
     limit:      i64,
-    comp:       const u8[:],
+    spec:       const SigComponentSpec&,
 ) -> bool {
-    for j in limit {
-        guard j >= 0 && j < components.len else { break; }
-        let existing .= components[j];
-        if existing[..] == comp {
+    for &prev, j in components {
+        if j >= limit { break; }
+        let ex_spec = parse_sig_component_spec(prev[..]);
+        if ex_spec.valid && sig_component_specs_equal(ex_spec, spec) {
             return true;
         }
     }
@@ -245,8 +268,8 @@ fn has_duplicate_component_before(
 // RFC 9421 Section 2.5: Creating the Signature Base - Component identifiers MUST be unique and lowercase.
 fn has_valid_unique_components(components: const u8[..96][..16]&) -> bool {
     for &item, i in components {
-        let comp = item[..];
-        guard is_valid_component_name(comp) && !has_duplicate_component_before(components, i, comp) else {
+        let spec = parse_sig_component_spec(item[..]);
+        guard spec.valid && !has_duplicate_component_before(components, i, spec) else {
             return false;
         }
     }
@@ -290,6 +313,16 @@ fn append_rfc9421_qparam_encoded<B>(raw_val: const u8[:], out: B&) -> bool {
     return true;
 }
 
+fn form_decode_query_part<B>(src: const u8[:], out: B&) -> bool {
+    out.clear();
+    var plus_fixed: u8[..2048] = [];
+    for b in src {
+        let ch = if b == '+' { ' ' as u8 } else { b };
+        guard plus_fixed.try_push(ch) else { return false; }
+    }
+    return core::percent_decode_query(plus_fixed[..], out);
+}
+
 // Extracts and canonicalizes a single @query-param value per RFC 9421 Section 2.2.8.
 // Rejects missing or duplicate query parameter names.
 //
@@ -310,12 +343,16 @@ fn extract_query_param_component<B>(raw_query: const u8[:], target_name: const u
         let k_raw, v_raw, has_eq = pair.split_once_byte('=');
         let name_src = if has_eq { k_raw } else { pair };
         var k_dec: u8[..256] = [];
-        guard core::percent_decode_query(name_src, k_dec) else { return false; }
-        if k_dec[..] == target_name {
+        var k_enc: u8[..512] = [];
+        guard form_decode_query_part(name_src, k_dec) &&
+              append_rfc9421_qparam_encoded(k_dec[..], k_enc) else {
+            return false;
+        }
+        if k_enc[..] == target_name {
             guard !found else { return false; }
             found = true;
             if has_eq && v_raw.len > 0 {
-                guard core::percent_decode_query(v_raw, decoded_val) else { return false; }
+                guard form_decode_query_part(v_raw, decoded_val) else { return false; }
             }
         }
     }
@@ -380,6 +417,23 @@ fn extract_req_url_parts(
     return true;
 }
 
+inline fn is_valid_sig_request_target(raw_target: const u8[:]) -> bool {
+    guard raw_target.len > 0 && core::swar_find_ctl(raw_target) == raw_target.len else { return false; }
+    if raw_target == "*" || raw_target[0] == '/' {
+        return true;
+    }
+    let view, _ = core::parse_url_view(raw_target);
+    if view.valid && view.host.len > 0 {
+        return true;
+    }
+    for b in raw_target {
+        guard b > 32 && b != 127 && b != '/' && b != '?' && b != '#' && b != '\\' && b != '@' else {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Extracts derived URL components (@authority, @path, @query, @query-param, @scheme, @request-target, @target-uri).
 //
 // Example:
@@ -391,6 +445,11 @@ fn extract_req_derived_component<B>(
     out:  B&,
 ) -> bool {
     out.clear();
+    if spec.base == "@request-target" {
+        let before_frag, _, _ = req.url[..].partition_byte('#');
+        guard is_valid_sig_request_target(before_frag) else { return false; }
+        return out.try_set(before_frag);
+    }
     var scheme: u8[..16]   = [];
     var auth:   u8[..256]  = [];
     var path:   u8[..2048] = [];
@@ -411,11 +470,6 @@ fn extract_req_derived_component<B>(
     }
     if spec.base == "@query-param" {
         return extract_query_param_component(query[..], spec.name_val[..], out);
-    }
-    if spec.base == "@request-target" {
-        let before_frag, _, _ = req.url[..].partition_byte('#');
-        let has_q = before_frag.contains_byte('?');
-        return out.try_append(path[..]) && (!has_q || out.try_append(query[..]));
     }
     if spec.base == "@target-uri" {
         guard auth.len > 0 else { return false; }
@@ -539,19 +593,58 @@ fn extract_bs_header_value<B>(headers: const http::HeaderMap&, name: const u8[:]
     return found;
 }
 
-fn serialize_sf_field_canonical<B>(raw_val: const u8[:], out: B&) -> bool {
+fn resolve_declared_sf_field_kind(
+    field_name: const u8[:],
+    sf_types:   const http::SigSfDecl[:],
+) -> http::SigSfType {
+    for &decl in sf_types {
+        if decl.field[..].eq_ascii_fold(field_name) {
+            return decl.kind;
+        }
+    }
+    if field_name.eq_ascii_fold("example-dict")
+        || field_name.eq_ascii_fold("signature")
+        || field_name.eq_ascii_fold("signature-input")
+        || field_name.eq_ascii_fold("priority")
+        || field_name.eq_ascii_fold("content-digest")
+        || field_name.eq_ascii_fold("repr-digest")
+        || field_name.eq_ascii_fold("want-content-digest")
+        || field_name.eq_ascii_fold("want-repr-digest")
+        || field_name.eq_ascii_fold("cache-status")
+        || field_name.eq_ascii_fold("proxy-status")
+        || field_name.eq_ascii_fold("use-as-dictionary")
+        || field_name.eq_ascii_fold("no-vary-search")
+        || field_name.eq_ascii_fold("dictionary-available") {
+        return http::SigSfType.Dictionary;
+    }
+    if field_name.eq_ascii_fold("example-list") || field_name.eq_ascii_fold("accept-ch") {
+        return http::SigSfType.List;
+    }
+    if field_name.eq_ascii_fold("example-item")
+        || field_name.eq_ascii_fold("available-dictionary")
+        || field_name.eq_ascii_fold("dictionary-id")
+        || field_name.eq_ascii_fold("capsule-protocol") {
+        return http::SigSfType.Item;
+    }
+    return http::SigSfType.Unknown;
+}
+
+fn serialize_sf_field_canonical<B>(raw_val: const u8[:], sf_kind: http::SigSfType, out: B&) -> bool {
     out.clear();
-    var dict = http::SfvDict { .. };
-    if raw_val.contains_byte('=') && http::parse_sfv_dict(raw_val, dict) && dict.entries.len > 0 {
-        return http::sfv_serialize_dict(dict, out);
+    if sf_kind == http::SigSfType.Dictionary {
+        var entries: http::SfDictEntry[..16] = [];
+        guard http::parse_sf_dict(raw_val, entries) && entries.len > 0 else { return false; }
+        return http::sf_serialize_dict(entries[..], out);
     }
-    var item = http::SfvItem { .. };
-    if http::parse_sfv_item(raw_val, item) {
-        return http::sfv_serialize_item(item, out);
+    if sf_kind == http::SigSfType.Item {
+        let item, ok_it = http::parse_sf_item(raw_val);
+        guard ok_it else { return false; }
+        return http::sf_serialize_item(item.item, out) && http::sf_serialize_parameters(item.params[..], out);
     }
-    var list = http::SfvList { .. };
-    if http::parse_sfv_list(raw_val, list) && list.members.len > 0 {
-        return http::sfv_serialize_list(list, out);
+    if sf_kind == http::SigSfType.List {
+        var items: http::SfParameterizedItem[..16] = [];
+        guard http::parse_sf_list(raw_val, items) && items.len > 0 else { return false; }
+        return http::sf_serialize_list(items[..], out);
     }
     return false;
 }
@@ -563,11 +656,20 @@ fn serialize_sf_field_canonical<B>(raw_val: const u8[:], out: B&) -> bool {
 //   returns: true, out = "(1 2)"
 fn extract_sf_dict_member_value<B>(raw_val: const u8[:], target_key: const u8[:], out: B&) -> bool {
     out.clear();
-    var dict = http::SfvDict { .. };
-    guard http::parse_sfv_dict(raw_val, dict) else { return false; }
-    for &e in dict.entries {
-        if e.key[..] == target_key {
-            return http::sfv_serialize_member(e.member, false, out);
+    var entries: http::SfDictEntry[..16] = [];
+    guard http::parse_sf_dict(raw_val, entries) else { return false; }
+    for &e in entries {
+        if e.key == target_key {
+            let ok_val = if e.is_inner_list {
+                http::sf_serialize_inner_list_body(e.inner_items[..], out)
+            } else {
+                http::sf_serialize_item(e.item, out)
+            };
+            guard ok_val && http::sf_serialize_parameters(e.params[..], out) else {
+                out.clear();
+                return false;
+            }
+            return true;
         }
     }
     return false;
@@ -583,6 +685,7 @@ fn extract_field_with_spec<B>(
     trailers: const http::HeaderMap&,
     spec:     const SigComponentSpec&,
     out:      B&,
+    sf_types: const http::SigSfDecl[:] = [],
 ) -> bool {
     out.clear();
     let src_map = if spec.has_tr { trailers } else { headers };
@@ -592,7 +695,8 @@ fn extract_field_with_spec<B>(
     var combined: u8[..4096] = [];
     guard extract_combined_header_value(src_map, spec.base, combined) else { return false; }
     if spec.has_sf {
-        return serialize_sf_field_canonical(combined[..], out);
+        let sf_kind = resolve_declared_sf_field_kind(spec.base, sf_types);
+        return serialize_sf_field_canonical(combined[..], sf_kind, out);
     }
     if spec.has_key {
         return extract_sf_dict_member_value(combined[..], spec.key_val[..], out);
@@ -605,7 +709,12 @@ fn extract_field_with_spec<B>(
 // Example:
 //   req has method "GET", comp = "@method"
 //   returns: true, out populated with "GET"
-fn extract_component_value<B>(req: const http::Request&, comp: const u8[:], out: B&) -> bool {
+fn extract_component_value<B>(
+    req:      const http::Request&,
+    comp:     const u8[:],
+    out:      B&,
+    sf_types: const http::SigSfDecl[:] = [],
+) -> bool {
     out.clear();
     let spec = parse_sig_component_spec(comp);
     guard spec.valid && !spec.has_req else { return false; }
@@ -621,7 +730,7 @@ fn extract_component_value<B>(req: const http::Request&, comp: const u8[:], out:
     if spec.base.len > 0 && spec.base[0] == '@' {
         return extract_req_derived_component(req, spec, out);
     }
-    return extract_field_with_spec(req.headers, req.trailers, spec, out);
+    return extract_field_with_spec(req.headers, req.trailers, spec, out, sf_types);
 }
 
 // Extracts component value from Response (RFC 9421 §2.2), supporting @status and ";req" parameters.
@@ -630,10 +739,11 @@ fn extract_component_value<B>(req: const http::Request&, comp: const u8[:], out:
 //   res has status 200, comp = "@status"
 //   returns: true, out populated with "200"
 fn extract_response_component_value<B>(
-    res:  const http::Response&,
-    req:  const http::Request&,
-    comp: const u8[:],
-    out:  B&,
+    res:      const http::Response&,
+    req:      const http::Request&,
+    comp:     const u8[:],
+    out:      B&,
+    sf_types: const http::SigSfDecl[:] = [],
 ) -> bool {
     out.clear();
     let spec = parse_sig_component_spec(comp);
@@ -651,9 +761,9 @@ fn extract_response_component_value<B>(
         if spec.base.len > 0 && spec.base[0] == '@' {
             return extract_req_derived_component(req, spec, out);
         }
-        return extract_field_with_spec(req.headers, req.trailers, spec, out);
+        return extract_field_with_spec(req.headers, req.trailers, spec, out, sf_types);
     }
-    return extract_field_with_spec(res.headers, res.trailers, spec, out);
+    return extract_field_with_spec(res.headers, res.trailers, spec, out, sf_types);
 }
 
 fn append_escaped_string_param<B>(s: const u8[:], out: B&) -> bool {
@@ -687,6 +797,25 @@ fn append_signature_meta_params<B>(params: const http::SignatureParams&, out: B&
     return true;
 }
 
+fn append_canonical_sig_component_id<B>(spec: const SigComponentSpec&, out: B&) -> bool {
+    guard spec.valid &&
+          out.try_push('"' as u8) &&
+          out.try_append(spec.base) &&
+          out.try_push('"' as u8) else {
+        return false;
+    }
+    if spec.params_raw.len == 0 {
+        return true;
+    }
+    var parsed: http::SfParameter[..8] = [];
+    var next_p: i64                    = 0;
+    guard sf_parse_parameters(spec.params_raw, 0, parsed, next_p) &&
+          next_p == spec.params_raw.len else {
+        return false;
+    }
+    return http::sf_serialize_parameters(parsed[..], out);
+}
+
 // Formats the "@signature-params" inner-list and parameters (RFC 9421 Section 2.5)
 fn format_signature_params<B>(params: const http::SignatureParams&, out: B&) -> bool {
     let saved_len = out.len;
@@ -696,11 +825,7 @@ fn format_signature_params<B>(params: const http::SignatureParams&, out: B&) -> 
     for &comp_buf, idx in params.components {
         if idx > 0 && !out.try_push(' ' as u8) { return false; }
         let spec = parse_sig_component_spec(comp_buf[..]);
-        guard spec.valid &&
-              out.try_push('"' as u8) &&
-              out.try_append(spec.base) &&
-              out.try_push('"' as u8) &&
-              out.try_append(spec.params_raw) else {
+        guard append_canonical_sig_component_id(spec, out) else {
             return false;
         }
     }
@@ -714,6 +839,7 @@ fn build_signature_base_from_params_line<B>(
     components:      const u8[..96][..16]&,
     sig_params_line: const u8[:],
     out:             B&,
+    sf_types:        const http::SigSfDecl[:] = [],
 ) -> bool {
     out.clear();
     guard has_valid_unique_components(components) else { return false; }
@@ -724,11 +850,8 @@ fn build_signature_base_from_params_line<B>(
         let spec = parse_sig_component_spec(comp);
         guard spec.valid && !spec.has_req else { return false; }
         var val: u8[..4096] = [];
-        guard extract_component_value(req, comp, val) else { return false; }
-        guard out.try_push('"' as u8) &&
-              out.try_append(spec.base) &&
-              out.try_push('"' as u8) &&
-              out.try_append(spec.params_raw) &&
+        guard extract_component_value(req, comp, val, sf_types) else { return false; }
+        guard append_canonical_sig_component_id(spec, out) &&
               out.try_append(": ") &&
               out.try_append(val[..]) &&
               out.try_push('\n' as u8) else {
@@ -746,6 +869,7 @@ fn build_response_signature_base_from_params_line<B>(
     components:      const u8[..96][..16]&,
     sig_params_line: const u8[:],
     out:             B&,
+    sf_types:        const http::SigSfDecl[:] = [],
 ) -> bool {
     out.clear();
     guard has_valid_unique_components(components) else { return false; }
@@ -756,11 +880,8 @@ fn build_response_signature_base_from_params_line<B>(
         let spec = parse_sig_component_spec(comp);
         guard spec.valid else { return false; }
         var val: u8[..4096] = [];
-        guard extract_response_component_value(res, req, comp, val) else { return false; }
-        guard out.try_push('"' as u8) &&
-              out.try_append(spec.base) &&
-              out.try_push('"' as u8) &&
-              out.try_append(spec.params_raw) &&
+        guard extract_response_component_value(res, req, comp, val, sf_types) else { return false; }
+        guard append_canonical_sig_component_id(spec, out) &&
               out.try_append(": ") &&
               out.try_append(val[..]) &&
               out.try_push('\n' as u8) else {
@@ -781,7 +902,9 @@ fn build_response_signature_base<B>(
     out.clear();
     var sp_line: u8[..2048] = [];
     guard format_signature_params(params, sp_line) else { return false; }
-    return build_response_signature_base_from_params_line(res, req, params.components, sp_line[..], out);
+    return build_response_signature_base_from_params_line(
+        res, req, params.components, sp_line[..], out, params.sf_types[..],
+    );
 }
 
 fn compute_rsa_raw_signature(
@@ -908,17 +1031,20 @@ fn merge_sig_dict_header(
     hdr_name:   const u8[:],
     new_member: const u8[:],
 ) -> bool {
-    var existing: u8[..4096] = [];
+    var existing: u8[..4096]              = [];
+    var combined: u8[..4096]              = [];
+    var entries:  http::SfDictEntry[..16] = [];
     if headers.get_header(hdr_name).len == 0 {
+        guard http::parse_sf_dict(new_member, entries) else { return false; }
         return http::try_set_header(headers, hdr_name, new_member, false);
     }
     guard headers.get_combined(hdr_name, existing, 4096) && existing.len > 0 else {
         return false;
     }
-    var combined: u8[..4096] = [];
     guard combined.try_append(existing[..]) &&
           combined.try_append(", ") &&
-          combined.try_append(new_member) else {
+          combined.try_append(new_member) &&
+          http::parse_sf_dict(combined[..], entries) else {
         return false;
     }
     return http::try_set_header(headers, hdr_name, combined[..], false);

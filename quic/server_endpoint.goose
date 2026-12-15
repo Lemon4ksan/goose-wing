@@ -87,10 +87,11 @@ struct QuicSrvStatelessTx {
     peer_port: u16       = 0,
 }
 
-const QUIC_SRV_RETRY_TOKEN_VERSION: u8  = 1;
-const QUIC_SRV_NEW_TOKEN_VERSION:   u8  = 2;
-const QUIC_SRV_RETRY_MAX_AGE_NS:    u64 = 10000000000;
-const QUIC_SRV_CLOSE_MIN_RETRY_NS:  u64 = 5000000;
+const QUIC_SRV_RETRY_TOKEN_VERSION:  u8  = 1;
+const QUIC_SRV_NEW_TOKEN_VERSION:    u8  = 2;
+const QUIC_SRV_RETRY_MAX_AGE_NS:     u64 = 10000000000;
+const QUIC_SRV_NEW_TOKEN_MAX_AGE_NS: u64 = 86400000000000;
+const QUIC_SRV_CLOSE_MIN_RETRY_NS:   u64 = 5000000;
 
 struct QuicSrvEndpointSlot {
     active:                    bool                    = false,
@@ -462,8 +463,13 @@ fn open_srv_retry_token(
     let ver = plain_r[0];
     guard ver == QUIC_SRV_RETRY_TOKEN_VERSION || ver == QUIC_SRV_NEW_TOKEN_VERSION else { return false; }
     let issued_ns = core::read_be_u64(plain_r[..], 1);
+    let max_age = if ver == QUIC_SRV_NEW_TOKEN_VERSION {
+        QUIC_SRV_NEW_TOKEN_MAX_AGE_NS
+    } else {
+        QUIC_SRV_RETRY_MAX_AGE_NS
+    };
     if now_ns > 0 {
-        guard now_ns >= issued_ns && core::sub_sat_u64(now_ns, issued_ns) <= QUIC_SRV_RETRY_MAX_AGE_NS else {
+        guard now_ns >= issued_ns && core::sub_sat_u64(now_ns, issued_ns) <= max_age else {
             return false;
         }
     }
@@ -606,7 +612,8 @@ fn accept_new_initial_conn(
             return -1;
         }
         var is_nt = false;
-        guard open_srv_retry_token(eslot, hdr, peer_ip, peer_port, now_ns, orig_dcid, is_nt) else {
+        if !open_srv_retry_token(eslot, hdr, peer_ip, peer_port, now_ns, orig_dcid, is_nt) {
+            let _ = maybe_queue_srv_retry(eslot, hdr, peer_ip, peer_port, now_ns);
             return -1;
         }
         if !is_nt {
@@ -2275,7 +2282,10 @@ fn process_conn_timeout(eslot: QuicSrvEndpointSlot&, c_idx: i64, now_ns: u64) {
     }
     let dec = eval_conn_pto(cslot, now_us);
     if dec.mode == PtoTimerMode.LossTime && dec.target_time_us > 0 && now_us >= dec.target_time_us {
-        quic_internal::ep_run_loss_detection(cslot.conn, cslot.sent_chunks, dec.space_id, now_us);
+        quic_internal::ep_run_loss_detection(
+            cslot.conn, cslot.sent_chunks, dec.space_id, now_us,
+            cslot.has_dplpmtud_probe, cslot.dplpmtud_probe_pn,
+        );
         return;
     }
     if (dec.mode == PtoTimerMode.StandardPto || dec.mode == PtoTimerMode.AntiDeadlock)

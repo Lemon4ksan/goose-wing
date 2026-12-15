@@ -318,12 +318,21 @@ fn parse_sf_dict(input: const u8[:], out_entries: SfDictEntry[..16]&) -> bool {
     defer if !committed { out_entries.clear(); };
     var p: i64 = 0;
     while p < limit {
-        var entry = SfDictEntry { .. };
+        let key, k_next, ok_k = http_internal::sf_parse_key(trimmed, p);
+        guard ok_k else { return false; }
+        let slot_idx = http_internal::find_or_alloc_sf_dict_slot(out_entries, key);
+        guard slot_idx >= 0 && slot_idx < out_entries.len else { return false; }
+        let slot .= out_entries[slot_idx];
+        slot = SfDictEntry {
+            key:  key,
+            item: SfItem { kind: SfType.Boolean, bool_val: true },
+            ..
+        };
         var entry_next: i64 = 0;
-        guard http_internal::sf_parse_single_dict_entry(trimmed, p, entry, entry_next) else { return false; }
+        guard http_internal::sf_parse_dict_entry_value(trimmed, k_next, slot, entry_next) else {
+            return false;
+        }
         p = entry_next;
-
-        guard http_internal::upsert_sf_dict_entry(out_entries, entry) else { return false; }
         guard sf_advance_member_comma(trimmed, p) else { return false; }
     }
     committed = true;

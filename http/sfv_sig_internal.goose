@@ -491,25 +491,16 @@ fn sf_parse_dict_entry_value(src: const u8[:], pos: i64, entry: http::SfDictEntr
     return sf_parse_parameters(src, p, entry.params, out_next);
 }
 
-// Parses a single dictionary entry (key[=val][;params])
-fn sf_parse_single_dict_entry(src: const u8[:], pos: i64, entry: http::SfDictEntry&, out_next: i64&) -> bool {
-    let key, k_next, ok_k = sf_parse_key(src, pos);
-    guard ok_k else { return false; }
-    entry.key = key;
-    entry.item = http::SfItem { kind: http::SfType.Boolean, bool_val: true };
-    return sf_parse_dict_entry_value(src, k_next, entry, out_next);
-}
-
-// RFC 8941 Section 3.2.2: Duplicate dictionary keys overwrite the existing member in place.
-fn upsert_sf_dict_entry(out_entries: http::SfDictEntry[..16]&, entry: http::SfDictEntry) -> bool {
+// RFC 8941 Section 3.2.2: Locates an existing dictionary slot for `key` or appends a fresh slot.
+fn find_or_alloc_sf_dict_slot(out_entries: http::SfDictEntry[..16]&, key: const u8[:]) -> i64 {
     for i in out_entries.len {
         guard i >= 0 && i < out_entries.len else { break; }
-        if out_entries[i].key == entry.key {
-            out_entries[i] = entry;
-            return true;
+        if out_entries[i].key == key {
+            return i;
         }
     }
-    return out_entries.try_push(entry);
+    guard out_entries.try_push(http::SfDictEntry { .. }) else { return -1; }
+    return out_entries.len - 1;
 }
 
 // Helper: parses a single list entry (bare item or inner list)

@@ -240,6 +240,14 @@ fn ohttp_seal_request<B>(
     return true;
 }
 
+inline fn ohttp_out_has_cap<B>(out: const B&, needed: i64) -> bool {
+    return needed >= 0 && needed <= out.cap;
+}
+
+inline fn ohttp_out_has_cap(out: const u8[>..]&, needed: i64) -> bool {
+    return needed >= 0;
+}
+
 // Opens an Encapsulated Request at the Oblivious Gateway Resource:
 // SetupBaseR + Open (RFC 9458 Section 4.3). Fills `session` with the
 // receiving context and `enc` so a response can be sealed afterwards.
@@ -270,7 +278,7 @@ fn ohttp_open_request<B>(
     var enc: u8[32] = [0; 32];
     for i in 32 { enc[i] = enc_request[rfc::OHTTP_HDR_LEN + i]; }
     let ct = enc_request[rfc::OHTTP_HDR_LEN + 32..];
-    guard core::crypto_buf_has_room(out, ct.len - rfc::OHTTP_AEAD_TAG_LEN) else { return false; }
+    guard ohttp_out_has_cap(out, ct.len - rfc::OHTTP_AEAD_TAG_LEN) else { return false; }
 
     var sk: u8[32] = [0; 32];
     for i in 32 { sk[i] = skR[i]; }
@@ -353,7 +361,7 @@ fn ohttp_seal_response<B>(
     out_len = 0;
     guard session.ctx.role == core::HpkeRole.Recipient && !session.response_sealed else { return false; }
     let need = response_nonce.len + response.len + rfc::OHTTP_AEAD_TAG_LEN;
-    guard core::crypto_buf_has_room(out, need) else { return false; }
+    guard ohttp_out_has_cap(out, need) else { return false; }
 
     var key:   u8[32] = [0; 32];
     var nonce: u8[12] = [0; 12];
@@ -429,7 +437,7 @@ fn ohttp_open_response<B>(
 
     let response_nonce = enc_response[..exp_len];
     let ct = enc_response[exp_len..];
-    guard core::crypto_buf_has_room(out, ct.len - rfc::OHTTP_AEAD_TAG_LEN) else { return false; }
+    guard ohttp_out_has_cap(out, ct.len - rfc::OHTTP_AEAD_TAG_LEN) else { return false; }
 
     var key:   u8[32] = [0; 32];
     var nonce: u8[12] = [0; 12];

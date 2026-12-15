@@ -32,6 +32,7 @@ const H1_FLAG_HAS_TE:          u16 = 1 << 3;
 const H1_FLAG_CONN_CLOSE:      u16 = 1 << 4;
 const H1_FLAG_CONN_KEEP_ALIVE: u16 = 1 << 5;
 const H1_FLAG_TE_CHUNKED:      u16 = 1 << 6;
+const H1_FLAG_TE_NON_CHUNKED:  u16 = 1 << 7;
 
 enum ParseStatus {
     Complete,
@@ -437,29 +438,31 @@ fn is_valid_h1_transfer_params(params: const u8[:]) -> bool {
     return true;
 }
 
-fn is_valid_h1_transfer_coding(coding: const u8[:]) -> bool, bool {
-    guard coding.len > 0 else { return false, false; }
+fn is_valid_h1_transfer_coding(coding: const u8[:]) -> bool, bool, bool {
+    guard coding.len > 0 else { return false, false, false; }
     let semi = core::find_unquoted_byte(coding, ';');
-    guard semi >= 0 && semi <= coding.len else { return false, false; }
+    guard semi >= 0 && semi <= coding.len else { return false, false, false; }
     let name = core::trim_lws(coding[..semi]);
-    guard is_valid_token(name) else { return false, false; }
+    guard is_valid_token(name) else { return false, false, false; }
     if core::eq_ascii_fold(name, "chunked") {
-        return semi == coding.len, true;
+        return semi == coding.len, true, false;
     }
-    guard is_known_non_chunked_coding(name) else { return false, false; }
+    guard is_known_non_chunked_coding(name) else { return false, false, false; }
+    let non_ident = !core::eq_ascii_fold(name, "identity");
     if semi < coding.len {
-        return is_valid_h1_transfer_params(coding[semi + 1..]), false;
+        return is_valid_h1_transfer_params(coding[semi + 1..]), false, non_ident;
     }
-    return true, false;
+    return true, false, non_ident;
 }
 
 inline fn record_te_coding_piece(
     head:            const u8[:],
     seen_chunked:    bool&,
     last_is_chunked: bool&,
+    has_non_ident:   bool&,
 ) -> bool {
     let piece = core::trim_lws(head);
-    let ok_c, is_ch = is_valid_h1_transfer_coding(piece);
+    let ok_c, is_ch, non_ident = is_valid_h1_transfer_coding(piece);
     guard ok_c else { return false; }
     if is_ch {
         guard !seen_chunked else { return false; }
@@ -467,6 +470,9 @@ inline fn record_te_coding_piece(
         last_is_chunked = true;
     } else {
         last_is_chunked = false;
+        if non_ident {
+            has_non_ident = true;
+        }
     }
     return true;
 }
@@ -484,9 +490,10 @@ fn apply_transfer_encoding_header(val: const u8[:], flags: u16&) -> ParseStatus 
     var rem = trimmed;
     var seen_chunked = false;
     var last_is_chunked = false;
+    var has_non_ident = false;
     while rem.len > 0 {
         let head, tail, has_comma = core::split_once_unquoted_byte(rem, ',');
-        guard record_te_coding_piece(head, seen_chunked, last_is_chunked) else {
+        guard record_te_coding_piece(head, seen_chunked, last_is_chunked, has_non_ident) else {
             return ParseStatus.BadRequest;
         }
         if !has_comma { break; }
@@ -496,6 +503,9 @@ fn apply_transfer_encoding_header(val: const u8[:], flags: u16&) -> ParseStatus 
     flags = flags | H1_FLAG_HAS_TE;
     if last_is_chunked {
         flags = flags | H1_FLAG_TE_CHUNKED;
+    }
+    if has_non_ident {
+        flags = flags | H1_FLAG_TE_NON_CHUNKED;
     }
     return ParseStatus.Complete;
 }

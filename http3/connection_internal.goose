@@ -165,9 +165,14 @@ fn handle_push_stream_open(
     guard conn.opened_push_ids.try_push(push_id) && conn.push_uni_streams.try_push(stream_id) else {
         return 0, fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
     }
+    var dec_tbl .= conn.qpack_table;
+    if conn.local_qpack_enc_activated {
+        dec_tbl .= conn.qpack_dec_table;
+    }
     var reuse_slot: i32 = -1;
     for &s, i in conn.streams {
-        if s.state == http3::StreamState.Closed {
+        if s.state == http3::StreamState.Closed && !s.reset_pending &&
+           !http3::qpack_is_stream_blocked(dec_tbl, s.stream_id) {
             reuse_slot = i as i32;
             break;
         }
@@ -446,11 +451,8 @@ fn resume_single_blocked_entry(conn: http3::Connection&, entry: const BlockedStr
         if q_err != http3::QpackError.None {
             return fail_h3_conn(conn, rfc::H3_ERR_QPACK_DECOMPRESSION_FAILED);
         }
-        if entry.req_insert_count > 0 {
-            let _ = http3::encode_qpack_section_ack(conn.decoder_stream_buf, entry.stream_id);
-            if entry.req_insert_count > conn.qpack_enc_acked_count {
-                conn.qpack_enc_acked_count = entry.req_insert_count;
-            }
+        guard emit_or_queue_qpack_section_ack(conn, entry.stream_id, entry.req_insert_count) else {
+            return fail_h3_conn(conn, rfc::H3_ERR_EXCESSIVE_LOAD);
         }
         let pp_err = validate_h3_push_promise_fields(conn, pp_fields);
         guard pp_err == rfc::H3_ERR_NO_ERROR else { return pp_err; }
@@ -477,6 +479,9 @@ fn resume_unblocked_qpack_streams(conn: http3::Connection&) -> u64 {
             return rfc::H3_ERR_NO_ERROR;
         }
         let r_err = resume_single_blocked_entry(conn, entry);
+        if r_err == rfc::H3_ERR_MESSAGE_ERROR && conn.strict_stream_errors {
+            continue;
+        }
         guard r_err == rfc::H3_ERR_NO_ERROR else {
             http3::qpack_release_all_blocked(conn.qpack_table);
             http3::qpack_release_all_blocked(conn.qpack_dec_table);

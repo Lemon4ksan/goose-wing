@@ -360,7 +360,13 @@ fn read_h1_stream_framed_body<Io>(
                 res.trailers.clear();
                 return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BODY_TRUNC };
             }
-            http::remove_header_by_name(res.headers, "transfer-encoding");
+            let head_te, _, has_comma = te_combined[..].rsplit_once_byte(',');
+            let rem_te = head_te.trim_lws();
+            if has_comma && rem_te.len > 0 && !rem_te.eq_ascii_fold("identity") {
+                http::set_header(res.headers, "Transfer-Encoding", rem_te);
+            } else {
+                http::remove_header_by_name(res.headers, "transfer-encoding");
+            }
             return core::LayerVerdict.Continue;
         }
     } else if has_cl {

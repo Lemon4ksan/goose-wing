@@ -168,6 +168,40 @@ fn find_next_boundary_delim(
     return -1;
 }
 
+// Finds a boundary prefix at the end of `body` whose suffix is incomplete transport padding or closing `-`.
+//
+// Example:
+//   body = "data\n--b   ", part_delim = "\n--b", max_pad = 64
+//   returns: 4
+fn find_pending_boundary_candidate(
+    body:        const u8[:],
+    part_delim:  const u8[:],
+    shift_table: const u16[256]&,
+    max_pad:     i64,
+) -> i64 {
+    var search_pos: i64 = 0;
+    while search_pos < body.len {
+        let found = http::bmh_find(body, part_delim[..], shift_table, search_pos);
+        if found < 0 { return -1; }
+        let post = found + part_delim.len;
+        if post <= body.len {
+            let tail = body[post..];
+            var lws_pad: i64 = 0;
+            while lws_pad < tail.len && core::is_lws(tail[lws_pad]) {
+                lws_pad += 1;
+            }
+            let only_lws = lws_pad == tail.len && lws_pad <= max_pad;
+            let partial_cr = lws_pad + 1 == tail.len && lws_pad <= max_pad && tail[lws_pad] == '\r';
+            let partial_close = lws_pad == 0 && tail.len == 1 && tail[0] == '-';
+            if only_lws || partial_cr || partial_close {
+                return found;
+            }
+        }
+        search_pos = found + 1;
+    }
+    return -1;
+}
+
 // Strips directory paths and rejects unsafe multipart filenames (`.`, `..`, empty, NUL, CTLs, `:`).
 //
 // Example:
@@ -567,4 +601,27 @@ fn serve_multipart_ranges<OpenFn: fn(i64, i64, u8[>..]&)>(
     out_body.append(boundary);
     out_body.append("--\r\n");
     return true;
+}
+
+fn append_multipart_range_part(
+    range:        const http::NormalizedRange&,
+    resource_len: i64,
+    content_type: const u8[:],
+    boundary:     const u8[:],
+    payload:      const u8[:],
+    out_body:     u8[>..]&,
+) {
+    out_body.append("--");
+    out_body.append(boundary);
+    out_body.append("\r\n");
+    out_body.append("Content-Type: ");
+    out_body.append(content_type);
+    out_body.append("\r\n");
+    out_body.append("Content-Range: ");
+    var cr_val: u8[..96] = [];
+    http::format_content_range(range.start, range.end_pos, resource_len, cr_val);
+    out_body.append(cr_val[..]);
+    out_body.append("\r\n\r\n");
+    out_body.append(payload);
+    out_body.append("\r\n");
 }
