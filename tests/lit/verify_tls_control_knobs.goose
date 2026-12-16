@@ -270,16 +270,19 @@ fn test_ocsp_requirement_and_pq_propagation() {
     assert(tls::parse_x509_certificate(cert_der[..], leaf));
     assert(!leaf.has_must_staple);
 
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    var unit_trust = tls::TrustAnchorStore { .. };
+    assert(tls::add_trust_anchor_cert_der(unit_trust, cert_der[..]));
+    let trust, ok_t = tls::trust_store_from(unit_trust);
+    assert(ok_t);
+    defer tls::trust_store_release(trust);
 
     var chain_p: tls::ParsedCert[..8] = [];
     assert(chain_p.try_push(leaf));
     var chain_s: const u8[:][..8] = [];
     assert(chain_s.try_push(cert_der[..]));
 
-    let unit_allow = tls_internal::verify_stapled_ocsp_for_chain("", chain_p, chain_s, 1750000000, trust, false);
-    let unit_deny = !tls_internal::verify_stapled_ocsp_for_chain("", chain_p, chain_s, 1750000000, trust, true);
+    let unit_allow = tls_internal::verify_stapled_ocsp_for_chain("", chain_p, chain_s, 1750000000, unit_trust, false);
+    let unit_deny = !tls_internal::verify_stapled_ocsp_for_chain("", chain_p, chain_s, 1750000000, unit_trust, true);
 
     var srv_cfg = tls::TlsBackendConfig {
         kind:      tls::TlsBackendKind.PureGoose,
@@ -293,8 +296,8 @@ fn test_ocsp_requirement_and_pq_propagation() {
         kind:                  tls::TlsBackendKind.PureGoose,
         is_server:             false,
         insecure_skip_verify:  false,
-        require_ocsp_stapling: false,
         trust_store:           trust,
+        require_ocsp_stapling: false,
         ..
     };
     assert(cli_allow_cfg.server_name.try_set("ocsp-knob.test"));
@@ -328,9 +331,12 @@ fn test_ocsp_requirement_and_pq_propagation() {
     let pq_group_offered = has_sg && sg_ext.len >= 4 &&
         core::read_be_u16(sg_ext, 2) == rfc::GROUP_X25519_MLKEM768;
 
-    // Verify non-empty malformed crl_der propagates into PureGoose verifier and fails closed.
+    // Verify non-empty malformed CRL handle propagates into PureGoose verifier and fails closed.
     var crl_cfg = cli_allow_cfg;
-    assert(crl_cfg.crl_der.try_set("\x30\x03\x02\x01\x00"));
+    let bad_crl_h, ok_bcrl = tls::crl_alloc("\x30\x03\x02\x01\x00");
+    assert(ok_bcrl);
+    defer tls::crl_release(bad_crl_h);
+    crl_cfg.crl = bad_crl_h;
     var cli3, _ = tls::tls_endpoint_open(crl_cfg);
     var srv3, _ = tls::tls_endpoint_open(srv_cfg);
     let crl_fail_closed = run_sans_io_handshake(cli3, srv3) == tls::TlsBackendStatus.VerifyError;
@@ -377,8 +383,9 @@ fn test_session_tickets_pure_goose() {
     let seed: u8[32] = [0x42; 32];
     var cert_der: u8[..2048] = [];
     assert(make_p256_cert_der(seed, "tickets.example", cert_der));
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+    defer tls::trust_store_release(trust);
 
     // 2a. Pre-seed global ticket cache and verify PureGoose backend skips lookup when disabled.
     tls::clear_session_tickets();
@@ -506,7 +513,7 @@ fn exchange_sans_io_app_msg(
     return false;
 }
 
-fn test_openssl_tickets_and_keylog(cpath: const u8[:], kpath: const u8[:], trust: const tls::TrustAnchorStore&) {
+fn test_openssl_tickets_and_keylog(cpath: const u8[:], kpath: const u8[:], trust: tls::TrustStoreHandle) {
     let ossl_avail = tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
     print("ossl_driver_active=", ossl_avail);
     if !ossl_avail {
@@ -660,8 +667,9 @@ fn test_pure_keylog_and_custom_timeout() {
     let seed: u8[32] = [0x43; 32];
     var cert_der: u8[..2048] = [];
     assert(make_p256_cert_der(seed, "keylog-live.test", cert_der));
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+    defer tls::trust_store_release(trust);
 
     // 3a. PureGoose backend keylog (non-empty writes valid NSS lines, empty writes nothing).
     var backend_log: u8[..256] = [];
@@ -769,8 +777,9 @@ thread_fn mtls_server_worker(listener_fd: i64) {
     assert(make_p256_cert_der(srv_seed, "mtls.test", srv_cert));
     assert(make_p256_cert_der(cli_seed, "client.mtls.test", cli_cert));
 
-    var cli_trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(cli_trust, cli_cert[..]));
+    let cli_trust, ok_ct = tls::trust_store_alloc();
+    assert(ok_ct && tls::trust_store_add_cert_der(cli_trust, cli_cert[..]));
+    defer tls::trust_store_release(cli_trust);
 
     var srv_cfg = tls::ServerHandshakeConfig {
         priv_seed:            srv_seed,
@@ -831,8 +840,9 @@ fn test_handshake_timeout_and_server_mtls() {
     var cli_cert: u8[..2048] = [];
     assert(make_p256_cert_der(srv_seed, "mtls.test", srv_cert));
     assert(make_p256_cert_der(cli_seed, "client.mtls.test", cli_cert));
-    var srv_trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(srv_trust, srv_cert[..]));
+    let srv_trust, ok_st = tls::trust_store_alloc();
+    assert(ok_st && tls::trust_store_add_cert_der(srv_trust, srv_cert[..]));
+    defer tls::trust_store_release(srv_trust);
 
     let lst_m = net::tcp_listen("127.0.0.1", 0, 8);
     assert(lst_m > 0);
@@ -886,8 +896,9 @@ fn main() {
     var ossl_key_der:  u8[..512]  = [];
     assert(make_p256_cert_der(ossl_seed, "ossl-no-tkt.test", ossl_cert_der));
     assert(make_p256_pkcs8_der(ossl_seed, ossl_key_der));
-    var ossl_trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(ossl_trust, ossl_cert_der[..]));
+    let ossl_trust, ok_ot = tls::trust_store_alloc();
+    assert(ok_ot && tls::trust_store_add_cert_der(ossl_trust, ossl_cert_der[..]));
+    defer tls::trust_store_release(ossl_trust);
 
     var cert_pem: u8[>..] = [];
     var key_pem:  u8[>..] = [];

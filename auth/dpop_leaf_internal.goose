@@ -346,7 +346,7 @@ inline fn verify_dpop_ec_sig_with_jwk(
     return bignum::ecdsa_verify(C_P521, pub_pt[..], signing_input, sig_bytes[..]);
 }
 
-inline fn dpop_rsa_alg_bits(alg: const u8[:]) -> i64, bool, bool {
+fn dpop_rsa_alg_bits(alg: const u8[:]) -> i64, bool, bool {
     if alg == "RS256" { return 256, false, true; }
     if alg == "RS384" { return 384, false, true; }
     if alg == "RS512" { return 512, false, true; }

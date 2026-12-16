@@ -297,12 +297,12 @@ fn match_route<B>(
     params.len = 0;
     guard canonicalize_path(raw_path, out_canon) else { return RouteMatch.NotFound; }
     let canon = out_canon[..];
-    var best_idx:        i64      = -1;
-    var best_handler_id: i32      = -1;
-    var best_stage_mask: u64      = 0;
-    var best_prio:       u8       = 0;
-    var best_head:       bool     = false;
-    var allow:           u8[..64] = [];
+    var best_idx:        i64 = -1;
+    var best_handler_id: i32 = -1;
+    var best_stage_mask = 0 as u64;
+    var best_prio: u8       = 0;
+    var best_head: bool     = false;
+    var allow:     u8[..64] = [];
     var tmp = RouteParams { .. };
 
     var i: i64 = 0;

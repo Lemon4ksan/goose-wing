@@ -29,6 +29,8 @@ import dns.wire;
 import dns.cache;
 import dns.doh;
 import dns.dot;
+import tls.types;
+import tls.x509;
 import tls.ech;
 import tls.pem;
 import tls.backend;
@@ -57,6 +59,7 @@ import .session.tls_hop_internal;
 import .session.dns_dial_internal;
 import .session.hop_context_internal;
 import .session.h3_quic_internal;
+import .session.h1_h2_internal;
 
 namespace auth = wing_auth;
 namespace client_internal = wing_client_internal;
@@ -240,7 +243,7 @@ struct Client {
     sig_key_id:                   u8[..64]                  = [],
     sig_private_key:              u8[..64]                  = [],
     sig_public_key:               u8[..64]                  = [],
-    trust_store:                  tls::TrustAnchorStore     = tls::TrustAnchorStore { .. },
+    trust_store:                  tls::TrustStoreHandle     = tls::TrustStoreHandle { .. },
     insecure_skip_verify:         bool                      = false,
     tls_expired_leaf_grace_sec:   i64                       = 0,
     tls_backend:                  tls::TlsBackendKind       = tls::TlsBackendKind.Auto,
@@ -548,7 +551,7 @@ fn set_proxy(session: Session&, proxy_url: const u8[:]) -> bool {
         core::secure_zeroize_slice(session.proxy_url[..]);
         session.proxy_url.clear();
         session.has_invalid_proxy_config = false;
-        close(session);
+        drain_session_connections(session);
         return true;
     }
     guard proxy_url.len <= session.proxy_url.cap else { return false; }
@@ -560,7 +563,7 @@ fn set_proxy(session: Session&, proxy_url: const u8[:]) -> bool {
     core::secure_zeroize_slice(session.proxy_url[..]);
     guard session.proxy_url.try_set(proxy_url) else { return false; }
     session.has_invalid_proxy_config = false;
-    close(session);
+    drain_session_connections(session);
     return true;
 }
 
@@ -568,10 +571,19 @@ fn set_timeout_ms(session: Session&, ms: i64) {
     session.timeout_ms = ms;
 }
 
-// Closes all idle and active connections in the session's TCP/H2 and QUIC/H3 pools.
-fn close(session: Session&) {
+// Closes all idle and active connections in the session's TCP/H2 and QUIC/H3 pools
+// without releasing session-owned configuration handles such as `trust_store`.
+inline fn drain_session_connections(session: Session&) {
     net::drain_stream_pool(session.pool);
     client_internal::close_session_h3_endpoints(session);
+}
+
+// Closes all idle and active connections in the session's TCP/H2 and QUIC/H3 pools
+// and releases any owned TLS trust-store handle (idempotent).
+fn close(session: Session&) {
+    drain_session_connections(session);
+    tls::trust_store_release(session.trust_store);
+    session.trust_store = tls::TrustStoreHandle { .. };
 }
 
 fn set_redirect_mode(session: Session&, mode: RedirectMode) {
@@ -803,6 +815,34 @@ fn trust_location_host(session: Session&, host_name: const u8[:]) -> bool {
     return session.trusted_location_hosts.try_push(host_buf);
 }
 
+// Ensures `sess.trust_store` holds a valid allocated handle, returning `(created, ok)`.
+fn ensure_session_trust_store(sess: Session&) -> bool, bool {
+    if tls::trust_store_is_valid(sess.trust_store) {
+        return false, true;
+    }
+    let h, ok = tls::trust_store_alloc();
+    guard ok else { return false, false; }
+    sess.trust_store = h;
+    return true, true;
+}
+
+// Adds a DER-encoded CA certificate to `sess.trust_store`, lazily allocating the
+// session trust-store handle on first use.
+fn add_trust_anchor_cert_der(sess: Session&, raw_cert_der: const u8[:]) -> bool {
+    guard raw_cert_der.len > 0 else { return false; }
+    let created, ok_alloc = ensure_session_trust_store(sess);
+    guard ok_alloc else { return false; }
+    let ok_add = tls::trust_store_add_cert_der(sess.trust_store, raw_cert_der);
+    guard ok_add else {
+        if created {
+            tls::trust_store_release(sess.trust_store);
+            sess.trust_store = tls::TrustStoreHandle { .. };
+        }
+        return false;
+    }
+    return true;
+}
+
 // Loads PEM-encoded CA trust anchors from `path` into `sess.trust_store` and
 // enforces peer certificate verification on the session.
 //
@@ -811,8 +851,16 @@ fn trust_location_host(session: Session&, host_name: const u8[:]) -> bool {
 //   returns: count >= 1, ok = true (or 0, false if unreadable/empty/invalid)
 fn load_trust_anchors_pem_file(sess: Session&, path: const u8[:]) -> i64, bool {
     guard path.len > 0 else { return 0, false; }
-    let count, ok = tls::load_trust_anchors_pem_file(sess.trust_store, path);
-    guard ok else { return 0, false; }
+    let created, ok_alloc = ensure_session_trust_store(sess);
+    guard ok_alloc else { return 0, false; }
+    let count, ok = tls::trust_store_load_pem_file(sess.trust_store, path);
+    guard ok else {
+        if created {
+            tls::trust_store_release(sess.trust_store);
+            sess.trust_store = tls::TrustStoreHandle { .. };
+        }
+        return 0, false;
+    }
     sess.insecure_skip_verify = false;
     return count, true;
 }
@@ -830,10 +878,14 @@ fn configure_session_tls_ca_pem(
     allow_loopback: bool = false,
 ) -> i64, bool {
     guard pem_bundle.len > 0 else { return 0, false; }
-    let saved_len = sess.trust_store.anchors.len;
-    let count, ok = tls::add_trust_anchors_pem(sess.trust_store, pem_bundle);
+    let created, ok_alloc = ensure_session_trust_store(sess);
+    guard ok_alloc else { return 0, false; }
+    let count, ok = tls::trust_store_add_pem(sess.trust_store, pem_bundle);
     guard ok && count > 0 else {
-        sess.trust_store.anchors.resize(saved_len);
+        if created {
+            tls::trust_store_release(sess.trust_store);
+            sess.trust_store = tls::TrustStoreHandle { .. };
+        }
         return 0, false;
     }
     sess.insecure_skip_verify = false;
@@ -847,7 +899,7 @@ fn configure_session_tls_ca_pem(
 fn set_tls_backend(session: Session&, kind: tls::TlsBackendKind) {
     if session.tls_backend != kind {
         session.tls_backend = kind;
-        close(session);
+        drain_session_connections(session);
     }
 }
 
@@ -855,7 +907,7 @@ fn set_tls_backend(session: Session&, kind: tls::TlsBackendKind) {
 fn set_tls_min_version(session: Session&, ver: tls::TlsMinVersion) {
     if session.tls_min_version != ver {
         session.tls_min_version = ver;
-        close(session);
+        drain_session_connections(session);
     }
 }
 
@@ -866,7 +918,7 @@ fn set_tls_ca_file(session: Session&, path: const u8[:]) -> bool {
     if path.len > 0 {
         session.insecure_skip_verify = false;
     }
-    close(session);
+    drain_session_connections(session);
     return true;
 }
 
@@ -876,7 +928,7 @@ fn set_tls_expired_leaf_grace_sec(session: Session&, grace_sec: i64) {
     let clamped = min(max(grace_sec, 0), tls::MAX_EXPIRED_LEAF_GRACE_SEC);
     if session.tls_expired_leaf_grace_sec != clamped {
         session.tls_expired_leaf_grace_sec = clamped;
-        close(session);
+        drain_session_connections(session);
     }
 }
 
@@ -884,7 +936,7 @@ fn set_tls_expired_leaf_grace_sec(session: Session&, grace_sec: i64) {
 fn set_tls_use_system_roots(session: Session&, enabled: bool) {
     if session.tls_use_system_roots != enabled {
         session.tls_use_system_roots = enabled;
-        close(session);
+        drain_session_connections(session);
     }
 }
 
@@ -900,7 +952,7 @@ fn set_tls_client_cert(session: Session&, cert_file: const u8[:], key_file: cons
     }
     let _ = session.tls_client_cert_file.try_set(cert_file);
     let _ = session.tls_client_key_file.try_set(key_file);
-    close(session);
+    drain_session_connections(session);
     return true;
 }
 
@@ -913,7 +965,7 @@ fn set_tls_alpn(session: Session&, alpn_csv: const u8[:]) -> bool {
         guard client_internal::encode_alpn_csv_to_wire(alpn_csv, check_wire) else { return false; }
     }
     let _ = session.tls_alpn.try_set(alpn_csv);
-    close(session);
+    drain_session_connections(session);
     return true;
 }
 
@@ -921,7 +973,7 @@ fn set_tls_alpn(session: Session&, alpn_csv: const u8[:]) -> bool {
 fn set_tls_enable_pq_hybrid(session: Session&, enabled: bool) {
     if session.tls_enable_pq_hybrid != enabled {
         session.tls_enable_pq_hybrid = enabled;
-        close(session);
+        drain_session_connections(session);
     }
 }
 
@@ -929,7 +981,7 @@ fn set_tls_enable_pq_hybrid(session: Session&, enabled: bool) {
 fn set_tls_enable_session_tickets(session: Session&, enabled: bool) {
     if session.tls_enable_session_tickets != enabled {
         session.tls_enable_session_tickets = enabled;
-        close(session);
+        drain_session_connections(session);
     }
 }
 
@@ -937,21 +989,21 @@ fn set_tls_enable_session_tickets(session: Session&, enabled: bool) {
 fn set_tls_require_ocsp_stapling(session: Session&, required: bool) {
     if session.tls_require_ocsp_stapling != required {
         session.tls_require_ocsp_stapling = required;
-        close(session);
+        drain_session_connections(session);
     }
 }
 
 // Configures an X.509 CRL file path (DER or PEM) for certificate revocation checks.
 fn set_tls_crl_file(session: Session&, path: const u8[:]) -> bool {
     guard session.tls_crl_file.try_set(path) else { return false; }
-    close(session);
+    drain_session_connections(session);
     return true;
 }
 
 // Configures an NSS SSLKEYLOGFILE path for TLS 1.3 traffic secret logging.
 fn set_tls_keylog_file(session: Session&, path: const u8[:]) -> bool {
     guard session.tls_keylog_file.try_set(path) else { return false; }
-    close(session);
+    drain_session_connections(session);
     return true;
 }
 
@@ -959,7 +1011,7 @@ fn set_tls_keylog_file(session: Session&, path: const u8[:]) -> bool {
 fn set_ip_family(session: Session&, family: net::IpFamily) {
     if session.ip_family != family {
         session.ip_family = family;
-        close(session);
+        drain_session_connections(session);
     }
 }
 
@@ -994,14 +1046,14 @@ fn add_resolve_override(
     for &ov in session.resolve_overrides {
         if ov.port == port && ov.host[..] == low_host[..] {
             guard ov.ip.try_set(ip_trim) else { return false; }
-            close(session);
+            drain_session_connections(session);
             return true;
         }
     }
     var entry = ResolveOverride { port: port, .. };
     guard entry.host.try_set(low_host[..]) && entry.ip.try_set(ip_trim) else { return false; }
     guard session.resolve_overrides.try_push(entry) else { return false; }
-    close(session);
+    drain_session_connections(session);
     return true;
 }
 
@@ -1308,4 +1360,74 @@ fn decode_json_or_problem<T>(resp: const http::Response&, err: const http::Error
     }
     let dec_err = http::json(resp, out);
     return out, dec_err;
+}
+
+// ---- 7. Concurrent HTTP/2 Batch Multiplexing -------------------------------
+
+// Fixed-size request descriptor for concurrent `send_batch` execution.
+struct BatchRequest {
+    method:     u8[..16]        = "GET",
+    url:        u8[..2048]      = [],
+    headers:    http::HeaderMap = http::HeaderMap { .. },
+    body:       const u8[:]     = "",
+    timeout_ms: i64             = 0,
+}
+
+// Per-request outcome populated by `send_batch`; response body bytes live in
+// `BatchResult.body_arena[body_off .. body_off + body_len]`.
+struct BatchResponse {
+    status_code:   i32             = 0,
+    protocol:      u8[..16]        = [],
+    effective_url: u8[..2048]      = [],
+    headers:       http::HeaderMap = http::HeaderMap { .. },
+    trailers:      http::HeaderMap = http::HeaderMap { .. },
+    body_off:      i64             = 0,
+    body_len:      i64             = 0,
+    err:           http::Error     = http::Error { .. },
+}
+
+// Root container holding all responses from `send_batch` plus one packed body arena.
+root struct BatchResult {
+    items:          BatchResponse[>..] = [],
+    body_arena:     u8[>..]            = [],
+    conn_count:     i32                = 0,
+    stream_count:   i32                = 0,
+    goaway_retries: i32                = 0,
+}
+
+// Constructs a `BatchRequest` with bounded method/URL buffers and zero-copy body view.
+fn new_batch_request(
+    method: const u8[:],
+    url:    const u8[:],
+    body:   const u8[:] = "",
+) -> BatchRequest {
+    var req = BatchRequest { body: body, .. };
+    let _ = req.method.try_set(method);
+    let _ = req.url.try_set(url);
+    return req;
+}
+
+// Returns a zero-copy view of the response body for item `idx` inside `result`.
+fn batch_body(result: const BatchResult&, idx: i64) -> const u8[:] {
+    guard idx >= 0 && idx < result.items.len else { return ""; }
+    let start = result.items[idx].body_off;
+    let blen = result.items[idx].body_len;
+    guard start >= 0 && blen > 0 && start <= result.body_arena.len && blen <= result.body_arena.len - start else {
+        return "";
+    }
+    let end = start + blen;
+    guard end >= start && end <= result.body_arena.len else { return ""; }
+    return result.body_arena[start..end];
+}
+
+// Dispatches a batch of requests concurrently over shared pooled HTTP/2 sockets (grouping
+// same-origin requests onto 1 socket up to `peer_max_concurrent_streams`), with per-stream
+// `RST_STREAM` isolation, `GOAWAY` retry for unprocessed stream IDs, and HTTP/1.1 fallback.
+// Returns `true` when every item succeeded without error; per-item errors remain in `out_result.items[i].err`.
+fn send_batch(
+    session:    Session&,
+    reqs:       const BatchRequest[:],
+    out_result: BatchResult&,
+) -> bool {
+    return client_internal::execute_h2_batch(session, reqs, out_result);
 }

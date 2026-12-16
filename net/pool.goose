@@ -227,15 +227,27 @@ fn acquire_hpack_slot_id(conn: PooledConnection&) -> i32, bool {
     return -1, false;
 }
 
-// Releases any protocol compression slot index bound to `conn` (idempotent).
-fn release_hpack_slot(conn: PooledConnection&) {
-    net_internal::native_net_pool_lock();
-    defer net_internal::native_net_pool_unlock();
+inline fn release_hpack_slot_locked(conn: PooledConnection&) {
     let idx: i64 = conn.hpack_slot;
     if idx >= 0 && idx < MAX_POOLED_HPACK_SLOTS {
         g_hpack_slot_used[idx] = false;
     }
     conn.hpack_slot = -1;
+}
+
+inline fn close_pooled_conn_fields_locked(c: PooledConnection&) {
+    c.transport.close();
+    release_hpack_slot_locked(c);
+    c.rx_buf.clear();
+    c.closed = true;
+    c.no_new_exchanges = true;
+}
+
+// Releases any protocol compression slot index bound to `conn` (idempotent).
+fn release_hpack_slot(conn: PooledConnection&) {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
+    release_hpack_slot_locked(conn);
 }
 
 const IDLE_CONNECTION_HEALTHY_NS:   i64 = 1000000000; // 1 second threshold for extensive checks
@@ -533,7 +545,7 @@ fn close_pooled_connection(pool: StreamPool&, conn_id: i32) -> bool {
     for &c in pool.conns {
         if c.conn_id == conn_id && !c.closed {
             net_internal::group_record_closed(pool, c.key, c.active_allocations > 0);
-            net_internal::close_pooled_conn_fields(c);
+            close_pooled_conn_fields_locked(c);
             c.active_allocations = 0;
             return true;
         }
@@ -564,7 +576,7 @@ fn drain_stream_pool(pool: StreamPool&) {
         let c .= pool.conns[i];
         if !c.closed {
             net_internal::group_record_closed(pool, c.key, c.active_allocations > 0);
-            net_internal::close_pooled_conn_fields(c);
+            close_pooled_conn_fields_locked(c);
             c.active_allocations = 0;
         }
     }
@@ -652,7 +664,7 @@ inline fn install_new_pooled_conn(
     };
     guard conn.resolved_ip.try_append(resolved_ip) else { return -1; }
     if slot_idx >= 0 && slot_idx < pool.conns.len {
-        release_hpack_slot(pool.conns[slot_idx]);
+        release_hpack_slot_locked(pool.conns[slot_idx]);
         pool.conns[slot_idx] = conn;
     } else {
         guard pool.conns.try_push(conn) else { return -1; }
@@ -663,7 +675,7 @@ inline fn install_new_pooled_conn(
     return cid;
 }
 
-fn register_connection(
+fn register_connection_locked(
     pool:           StreamPool&,
     key:            const PoolKey&,
     proto:          NegotiatedProtocol,
@@ -672,8 +684,6 @@ fn register_connection(
     now_ns:         i64,
     respect_limits: RespectLimits = RespectLimits.Enabled,
 ) -> i32 {
-    net_internal::native_net_pool_lock();
-    defer net_internal::native_net_pool_unlock();
     guard resolved_ip.len <= 64 && !net_internal::is_pool_key_overflowed(key) else { return -1; }
     guard can_allocate_group_socket(pool, key, respect_limits) else { return -1; }
     guard net_internal::ensure_group_table_capacity(pool, key, now_ns) else { return -1; }
@@ -688,6 +698,20 @@ fn register_connection(
     guard grp_idx >= 0 && grp_idx < pool.groups.len else { return -1; }
 
     return install_new_pooled_conn(pool, key, slot_idx, grp_idx, proto, resolved_ip, max_streams, now_ns);
+}
+
+fn register_connection(
+    pool:           StreamPool&,
+    key:            const PoolKey&,
+    proto:          NegotiatedProtocol,
+    resolved_ip:    const u8[:],
+    max_streams:    i32,
+    now_ns:         i64,
+    respect_limits: RespectLimits = RespectLimits.Enabled,
+) -> i32 {
+    net_internal::native_net_pool_lock();
+    defer net_internal::native_net_pool_unlock();
+    return register_connection_locked(pool, key, proto, resolved_ip, max_streams, now_ns, respect_limits);
 }
 
 // Finds the index of an active pooled connection by ID.
@@ -715,7 +739,7 @@ fn register_transport(
 ) -> i32 {
     net_internal::native_net_pool_lock();
     defer net_internal::native_net_pool_unlock();
-    let cid = register_connection(pool, key, proto, resolved_ip, max_streams, now_ns, respect_limits);
+    let cid = register_connection_locked(pool, key, proto, resolved_ip, max_streams, now_ns, respect_limits);
     let idx = if cid > 0 { pool.find_connection_index(cid) } else { -1 };
     if idx >= 0 && idx < pool.conns.len {
         let conn .= pool.conns[idx];

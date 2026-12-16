@@ -357,7 +357,9 @@ fn bind_json_object_members<T>(
             if require_req {
                 mark_json_body_field_seen(out, key_buf[..], seen_fields);
             }
-            if !(vp.abort_early && !all_ok) && !http_internal::bind_json_member(key_buf[..], reader, out, vp) {
+            if vp.abort_early && !all_ok {
+                skip_json_value_strict(reader);
+            } else if !http_internal::bind_json_member(key_buf[..], reader, out, vp) {
                 all_ok = false;
             }
         } else {

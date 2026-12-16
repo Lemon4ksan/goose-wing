@@ -179,19 +179,22 @@ fn find_pending_boundary_candidate(
     shift_table: const u16[256]&,
     max_pad:     i64,
 ) -> i64 {
+    let body_n = body.len;
     var search_pos: i64 = 0;
-    while search_pos < body.len {
+    while search_pos < body_n {
         let found = http::bmh_find(body, part_delim[..], shift_table, search_pos);
         if found < 0 { return -1; }
         let post = found + part_delim.len;
-        if post >= 0 && post <= body.len {
+        if post >= 0 && post <= body_n {
             let tail = body[post..];
             var lws_pad: i64 = 0;
-            while lws_pad < tail.len && core::is_lws(tail[lws_pad]) {
+            for b in tail {
+                guard core::is_lws(b) else { break; }
                 lws_pad += 1;
             }
             let only_lws = lws_pad == tail.len && lws_pad <= max_pad;
-            let partial_cr = lws_pad + 1 == tail.len && lws_pad <= max_pad && tail[lws_pad] == '\r';
+            let partial_cr = lws_pad >= 0 && lws_pad < tail.len
+                && lws_pad + 1 == tail.len && lws_pad <= max_pad && tail[lws_pad] == '\r';
             let partial_close = lws_pad == 0 && tail.len == 1 && tail[0] == '-';
             if only_lws || partial_cr || partial_close {
                 return found;
@@ -561,45 +564,6 @@ fn validate_range_set_bounds(
             return false;
         }
     }
-    return true;
-}
-
-fn serve_multipart_ranges<OpenFn: fn(i64, i64, u8[>..]&)>(
-    ranges:       const http::NormalizedRange[..32]&,
-    resource_len: i64,
-    content_type: const u8[:],
-    boundary:     const u8[:],
-    out_body:     u8[>..]&,
-) -> bool {
-    guard http::is_valid_header_value(content_type) &&
-          http::is_valid_header_value(boundary) else {
-        out_body.clear();
-        return false;
-    }
-    var cr_val: u8[..96] = [];
-    for &r in ranges {
-        out_body.append("--");
-        out_body.append(boundary);
-        out_body.append("\r\n");
-
-        out_body.append("Content-Type: ");
-        out_body.append(content_type);
-        out_body.append("\r\n");
-
-        out_body.append("Content-Range: ");
-        cr_val.clear();
-        http::format_content_range(r.start, r.end_pos, resource_len, cr_val);
-        out_body.append(cr_val[..]);
-        out_body.append("\r\n\r\n");
-
-        let part_len = r.end_pos - r.start + 1;
-        OpenFn(r.start, part_len, out_body);
-        out_body.append("\r\n");
-    }
-
-    out_body.append("--");
-    out_body.append(boundary);
-    out_body.append("--\r\n");
     return true;
 }
 

@@ -561,8 +561,8 @@ fn handle_sni_endpoint_connection(conn: i64, server: server::HttpServer&) -> boo
         kind:                   tls::TlsBackendKind.PureGoose,
         is_server:              true,
         defer_sni_credentials:  true,
-        enable_session_tickets: false,
         require_alpn_match:     true,
+        enable_session_tickets: false,
         ..
     };
     guard ep_cfg.alpn_wire.try_set("\x02h2\x08http/1.1") else { return true; }

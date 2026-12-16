@@ -57,7 +57,86 @@ namespace wire = wing_wire;
 
 const STREAM_ABORT_POLL_SLICE_MS: u32 = 50;
 
-const H2_STREAM_WU_THRESHOLD: u32 = 32768;
+const H2_STREAM_WU_THRESHOLD_FALLBACK: u32 = 32768;
+
+struct H2StreamDataSpill {
+    conn_id:   i32 = -1,
+    stream_id: u32 = 0,
+    pos:       i64 = 0,
+    off:       i64 = 0,
+    len:       i64 = 0,
+}
+
+var g_h2_stream_spill_entries: H2StreamDataSpill[>..] = [];
+var g_h2_stream_spill_bytes:   u8[>..]                = [];
+
+fn stream_push_h2_spill(conn_id: i32, stream_id: u32, data: const u8[:]) {
+    guard data.len > 0 else { return; }
+    let off = g_h2_stream_spill_bytes.len;
+    g_h2_stream_spill_bytes.append(data);
+    g_h2_stream_spill_entries.push(H2StreamDataSpill {
+        conn_id:   conn_id,
+        stream_id: stream_id,
+        pos:       0,
+        off:       off,
+        len:       data.len,
+    });
+}
+
+fn stream_clear_h2_spill(conn_id: i32, stream_id: u32) {
+    var any_left = false;
+    for &e in g_h2_stream_spill_entries {
+        if e.conn_id == conn_id && (stream_id == 0 || e.stream_id == stream_id) {
+            e.conn_id = -1;
+            e.len = 0;
+            e.pos = 0;
+        } else if e.conn_id >= 0 && e.pos < e.len {
+            any_left = true;
+        }
+    }
+    if !any_left {
+        g_h2_stream_spill_entries.clear();
+        g_h2_stream_spill_bytes.clear();
+    }
+}
+
+fn stream_drain_h2_spill(stream: const client::ResponseStream&, dst: u8[:]) -> i64 {
+    guard dst.len > 0 && g_h2_stream_spill_entries.len > 0 else { return 0; }
+    var copied: i64 = 0;
+    var any_left = false;
+    for &e in g_h2_stream_spill_entries {
+        guard e.conn_id >= 0 && e.pos < e.len else { continue; }
+        if e.conn_id == stream.conn_id && e.stream_id == stream.h2_stream_id && copied < dst.len {
+            let rem = e.len - e.pos;
+            let take = min(rem, dst.len - copied);
+            let spill_n = g_h2_stream_spill_bytes.len;
+            let s_ok = take > 0 && e.off >= 0 && e.pos >= 0 &&
+                e.off <= spill_n && e.pos <= spill_n - e.off && take <= spill_n - (e.off + e.pos);
+            if s_ok {
+                let s_start = e.off + e.pos;
+                let s_end = s_start + take;
+                guard s_start >= 0 && s_end >= s_start && s_end <= g_h2_stream_spill_bytes.len else { continue; }
+                core::copy_bytes_fast(dst, copied, g_h2_stream_spill_bytes[s_start..s_end]);
+                e.pos += take;
+                copied += take;
+            }
+            if e.pos >= e.len {
+                e.conn_id = -1;
+                e.len = 0;
+                e.pos = 0;
+            } else {
+                any_left = true;
+            }
+        } else {
+            any_left = true;
+        }
+    }
+    if !any_left {
+        g_h2_stream_spill_entries.clear();
+        g_h2_stream_spill_bytes.clear();
+    }
+    return copied;
+}
 
 fn make_abort_error(signal: const client::AbortSignal&) -> http::Error {
     let msg = if signal.reason.len > 0 { signal.reason[..] } else { "request aborted" };
@@ -113,19 +192,27 @@ fn retire_h3_ep_stream(slot_idx: i64, slot_gen: u64, stream_id: u64) {
 }
 
 fn stream_drain_decoded_buf(stream: client::ResponseStream&, dst: u8[:]) -> i64 {
+    guard dst.len > 0 else { return 0; }
+    var copied: i64 = 0;
     let pos = stream.decoded_pos;
-    guard pos >= 0 && pos < stream.decoded_buf.len && dst.len > 0 else { return 0; }
-    let avail = stream.decoded_buf.len - pos;
-    let take = min(avail, dst.len);
-    let end_pos = pos + take;
-    guard end_pos >= pos && end_pos <= stream.decoded_buf.len else { return 0; }
-    core::copy_bytes_fast(dst, 0, stream.decoded_buf[pos..end_pos]);
-    stream.decoded_pos = end_pos;
-    if stream.decoded_pos >= stream.decoded_buf.len {
-        stream.decoded_buf.clear();
-        stream.decoded_pos = 0;
+    if pos >= 0 && pos < stream.decoded_buf.len {
+        let avail = stream.decoded_buf.len - pos;
+        let take = min(avail, dst.len);
+        let end_pos = pos + take;
+        guard end_pos >= pos && end_pos <= stream.decoded_buf.len else { return 0; }
+        core::copy_bytes_fast(dst, 0, stream.decoded_buf[pos..end_pos]);
+        stream.decoded_pos = end_pos;
+        copied = take;
+        if stream.decoded_pos >= stream.decoded_buf.len {
+            stream.decoded_buf.clear();
+            stream.decoded_pos = 0;
+        }
     }
-    return take;
+    if copied >= 0 && copied < dst.len && g_h2_stream_spill_entries.len > 0 {
+        let extra = stream_drain_h2_spill(stream, dst[copied..]);
+        copied = core::add_sat_i64(copied, extra);
+    }
+    return copied;
 }
 
 fn stream_record_body_bytes(stream: client::ResponseStream&, added: i64) -> bool {
@@ -447,12 +534,26 @@ fn flush_h2_realtime_window_updates(
     pending_strm: u32&,
     stream_ended: bool,
 ) -> bool {
+    let hidx = conn.hpack_slot as i64;
+    let conn_thr = if hidx >= 0 && hidx < 64 {
+        calc_h2_wu_threshold(g_h2_mux_local_conn_win[hidx])
+    } else {
+        H2_STREAM_WU_THRESHOLD_FALLBACK
+    };
+    let strm_thr = if hidx >= 0 && hidx < 64 {
+        calc_h2_wu_threshold(g_h2_mux_local_init_win[hidx])
+    } else {
+        H2_STREAM_WU_THRESHOLD_FALLBACK
+    };
     var wu: u8[..32] = [];
-    if pending_conn >= H2_STREAM_WU_THRESHOLD {
+    if stream_ended {
+        pending_strm = 0;
+    }
+    if pending_conn > 0 && (stream_ended || pending_conn >= conn_thr) {
         guard wire::encode_window_update_frame(0, pending_conn, wu) else { return false; }
         pending_conn = 0;
     }
-    if !stream_ended && pending_strm >= H2_STREAM_WU_THRESHOLD {
+    if !stream_ended && pending_strm >= strm_thr {
         guard wire::encode_window_update_frame(stream_id, pending_strm, wu) else {
             return false;
         }
@@ -581,13 +682,15 @@ fn decode_h2_initial_headers_into_stream(
     return false, true;
 }
 
-fn try_pop_buffered_h2_frame(
-    rx_buf:  u8[..65536]&,
-    out_hdr: http2::FrameHeader&,
-    out_pay: u8[..16384]&,
+fn try_pop_buffered_h2_frame<B>(
+    rx_buf:         u8[..65536]&,
+    out_hdr:        http2::FrameHeader&,
+    out_pay:        B&,
+    max_frame_size: u32 = H2_DEFAULT_CLIENT_MAX_FRAME_SIZE,
 ) -> bool, bool {
     guard rx_buf.len >= rfc::H2_FRAME_HEADER_LEN else { return false, true; }
-    let hdr, h_err = http2::parse_frame_header(rx_buf[..], 16384);
+    let eff_max = min(max_frame_size, out_pay.cap as u32);
+    let hdr, h_err = http2::parse_frame_header(rx_buf[..], eff_max);
     guard h_err == rfc::H2_ERR_NO_ERROR else { return false, false; }
     let total = rfc::H2_FRAME_HEADER_LEN + hdr.length;
     guard total >= rfc::H2_FRAME_HEADER_LEN && rx_buf.len >= total else { return false, true; }
@@ -597,20 +700,29 @@ fn try_pop_buffered_h2_frame(
     return true, true;
 }
 
-fn read_h2_frame_abortable(
-    conn:        net::PooledConnection&,
-    stream:      client::ResponseStream&,
-    timeout_ms:  u32,
-    signal:      const client::AbortSignal&,
-    out_hdr:     http2::FrameHeader&,
-    out_pay:     u8[..16384]&,
-    deadline_ns: i64 = 0,
+enum H2FrameReadMode {
+    MuxWithQueued,
+    MuxRawOnly,
+    PrivateBufOnly,
+}
+
+fn read_h2_mux_raw_frame_abortable<B>(
+    conn:         net::PooledConnection&,
+    stream:       client::ResponseStream&,
+    hpack_idx:    i32,
+    timeout_ms:   u32,
+    signal:       const client::AbortSignal&,
+    out_hdr:      http2::FrameHeader&,
+    out_pay:      B&,
+    eff_deadline: i64,
 ) -> bool, bool {
-    out_pay.clear();
-    let eff_deadline = if deadline_ns > 0 { deadline_ns } else { wing::calc_body_deadline_ns(timeout_ms) };
-    var scratch: u8[4096] = [0; 4096];
+    if stream.rx_buf.len > 0 {
+        guard mux_raw_rx_append(hpack_idx, stream.rx_buf[..]) else { return false, false; }
+        stream.rx_buf.clear();
+    }
+    var scratch: u8[32768] = [0; 32768];
     loop {
-        let ready, ok_buf = try_pop_buffered_h2_frame(stream.rx_buf, out_hdr, out_pay);
+        let ready, ok_buf = mux_raw_rx_pop_frame(hpack_idx, out_hdr, out_pay);
         guard ok_buf else { return false, false; }
         if ready { return true, false; }
         guard !signal.aborted else { return false, true; }
@@ -618,7 +730,56 @@ fn read_h2_frame_abortable(
         guard ok_t else { return false, false; }
         let n, aborted = stream_recv_abortable(conn.transport, scratch[..], rem_ms, signal);
         guard !aborted else { return false, true; }
-        guard n > 0 && n <= scratch.len && stream.rx_buf.try_append(scratch[..n]) else { return false, false; }
+        guard n > 0 && n <= scratch.len && mux_raw_rx_append(hpack_idx, scratch[..n]) else {
+            return false, false;
+        }
+    }
+}
+
+fn read_h2_frame_abortable<B>(
+    conn:        net::PooledConnection&,
+    stream:      client::ResponseStream&,
+    timeout_ms:  u32,
+    signal:      const client::AbortSignal&,
+    out_hdr:     http2::FrameHeader&,
+    out_pay:     B&,
+    deadline_ns: i64             = 0,
+    read_mode:   H2FrameReadMode = H2FrameReadMode.MuxWithQueued,
+) -> bool, bool {
+    out_pay.clear();
+    let hpack_idx: i32 = conn.hpack_slot;
+    let local_mf = get_h2_local_max_frame(hpack_idx);
+    if read_mode == H2FrameReadMode.MuxWithQueued && stream.rx_buf.len > 0 {
+        let priv_ready, priv_ok = try_pop_buffered_h2_frame(stream.rx_buf, out_hdr, out_pay, local_mf);
+        guard priv_ok else { return false, false; }
+        if priv_ready { return true, false; }
+    }
+    if read_mode == H2FrameReadMode.MuxWithQueued &&
+        hpack_idx >= 0 && hpack_idx < 64 && stream.h2_stream_id > 0 {
+        let q_ready, q_ok = mux_pop_next_frame_for_stream(hpack_idx, stream.h2_stream_id, out_hdr, out_pay);
+        guard q_ok else { return false, false; }
+        if q_ready { return true, false; }
+    }
+    let eff_deadline = if deadline_ns > 0 { deadline_ns } else { wing::calc_body_deadline_ns(timeout_ms) };
+    if read_mode != H2FrameReadMode.PrivateBufOnly && hpack_idx >= 0 && hpack_idx < 64 {
+        return read_h2_mux_raw_frame_abortable(
+            conn, stream, hpack_idx, timeout_ms, signal, out_hdr, out_pay, eff_deadline,
+        );
+    }
+    var scratch: u8[32768] = [0; 32768];
+    loop {
+        let ready, ok_buf = try_pop_buffered_h2_frame(stream.rx_buf, out_hdr, out_pay, local_mf);
+        guard ok_buf else { return false, false; }
+        if ready { return true, false; }
+        guard !signal.aborted else { return false, true; }
+        let rem_ms, ok_t = wing::next_body_step_timeout_ms(eff_deadline, timeout_ms);
+        guard ok_t else { return false, false; }
+        let rx_free = if stream.rx_buf.len < stream.rx_buf.cap { stream.rx_buf.cap - stream.rx_buf.len } else { 0 };
+        let max_read = min(scratch.len, rx_free);
+        guard max_read > 0 && max_read <= scratch.len else { return false, false; }
+        let n, aborted = stream_recv_abortable(conn.transport, scratch[..max_read], rem_ms, signal);
+        guard !aborted else { return false, true; }
+        guard n > 0 && n <= max_read && stream.rx_buf.try_append(scratch[..n]) else { return false, false; }
     }
 }
 
@@ -639,7 +800,7 @@ fn read_h2_header_block_abortable(
         return true, false;
     }
     var cont_hdr = http2::FrameHeader { .. };
-    var cont_pay: u8[..16384] = [];
+    var cont_pay: u8[..32768] = [];
     loop {
         let ok_f, aborted = read_h2_frame_abortable(
             conn, stream, timeout_ms, signal, cont_hdr, cont_pay, deadline_ns,
@@ -709,15 +870,12 @@ fn wait_h2_response_headers_abortable(
     signal:     const client::AbortSignal&,
     out_stream: client::ResponseStream&,
 ) -> http::Error {
-    guard mux_pop_frames_for_stream(hpack_idx, out_stream.h2_stream_id, out_stream.rx_buf) else {
-        return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 mux queue overflow");
-    }
     let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
     let hpack_dec .= http2::hpack_dec_slot(hpack_idx);
     let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
     var interim_count: i32 = 0;
     var hdr = http2::FrameHeader { .. };
-    var pay: u8[..16384] = [];
+    var pay: u8[..32768] = [];
     loop {
         let ok_f, aborted = read_h2_frame_abortable(
             conn, out_stream, timeout_ms, signal, hdr, pay, deadline_ns,
@@ -772,7 +930,7 @@ fn pump_h2_stream_send_window_abortable(
 ) -> http::Error {
     let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
     var hdr = http2::FrameHeader { .. };
-    var pay: u8[..16384] = [];
+    var pay: u8[..32768] = [];
     let read_dl = wing::calc_body_deadline_ns(timeout_ms);
     let deadline_ns = if wr_dl > 0 { min(read_dl, wr_dl) } else { read_dl };
     while conn.h2_peer_conn_send_window <= 0 || stream_win <= 0 {
@@ -781,7 +939,9 @@ fn pump_h2_stream_send_window_abortable(
         guard ok_t else {
             return http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "stream", "HTTP/2 send window timeout");
         }
-        let ok_f, aborted = read_h2_frame_abortable(conn, out_stream, rem_ms, signal, hdr, pay, deadline_ns);
+        let ok_f, aborted = read_h2_frame_abortable(
+            conn, out_stream, rem_ms, signal, hdr, pay, deadline_ns, H2FrameReadMode.MuxRawOnly,
+        );
         guard !aborted else { return make_abort_error(signal); }
         guard ok_f else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 peer stalled send window");
@@ -803,10 +963,10 @@ fn pump_h2_stream_send_window_abortable(
         }
         if hdr.stream_id == out_stream.h2_stream_id && hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && pay.len == 4 {
             let inc = (core::read_be_u32(pay[..], 0) & 0x7FFFFFFF) as i64;
-            guard inc > 0 && core::add_sat_i64(stream_win, inc) <= 2147483647 else {
+            guard inc > 0 && stream_win <= 2147483647 - inc else {
                 return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 invalid stream WINDOW_UPDATE");
             }
-            stream_win = core::add_sat_i64(stream_win, inc);
+            stream_win += inc;
         } else if hdr.stream_id == out_stream.h2_stream_id && hdr.frame_type == rfc::H2_FRAME_RST_STREAM {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 stream reset during upload");
         } else if should_mux_queue_other_stream_frame(conn, hdr) {
@@ -835,9 +995,10 @@ fn send_h2_stream_body_abortable(
     var stream_win: i64 = core::add_sat_i64(
         conn.h2_peer_initial_window_size, mux_take_stream_window(hpack_idx, stream_id),
     );
+    let body_n = body.len;
     var data_frame: u8[..65536] = [];
     var sent_off:   i64         = 0;
-    while sent_off >= 0 && sent_off < body.len {
+    while sent_off >= 0 && sent_off < body_n {
         guard !signal.aborted else { return make_abort_error(signal); }
         if conn.h2_peer_conn_send_window <= 0 || stream_win <= 0 {
             let w_err = pump_h2_stream_send_window_abortable(
@@ -848,20 +1009,24 @@ fn send_h2_stream_body_abortable(
         let max_f = g_h2_mux_peer_max_frame[hpack_idx] as i64;
         let max_cap = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 65520);
         let avail_win = min(conn.h2_peer_conn_send_window, stream_win);
-        let chunk_len = min(body.len - sent_off, min(avail_win, max_cap));
+        let chunk_len = min(body_n - sent_off, min(avail_win, max_cap));
         let sent_end = sent_off + chunk_len;
         guard chunk_len > 0 && sent_end >= sent_off && sent_end <= body.len else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 flow control underflow");
         }
-        let send_fin = end_stream_at_eof && sent_end >= body.len;
+        let send_fin = end_stream_at_eof && sent_end >= body_n;
         data_frame.clear();
         let data_chunk = body[sent_off..sent_end];
         guard wire::encode_data_frame(stream_id, data_chunk, send_fin, data_frame) &&
             send_all_deadline(conn.transport, data_frame[..], wr_dl) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "failed to send HTTP/2 request data");
         }
-        conn.h2_peer_conn_send_window = core::sub_sat_i64(conn.h2_peer_conn_send_window, chunk_len);
-        stream_win = core::sub_sat_i64(stream_win, chunk_len);
+        conn.h2_peer_conn_send_window = if chunk_len < conn.h2_peer_conn_send_window {
+            conn.h2_peer_conn_send_window - chunk_len
+        } else {
+            0
+        };
+        stream_win = if chunk_len < stream_win { stream_win - chunk_len } else { 0 };
         sent_off = sent_end;
     }
     return http::Error { .. };
@@ -940,7 +1105,7 @@ fn open_h2_response_stream(
         conn.next_h2_stream_id = next_sid as u32;
     }
     if conn.rx_buf.len > 0 {
-        guard out_stream.rx_buf.try_append(conn.rx_buf[..]) else {
+        guard mux_raw_rx_append(hpack_idx, conn.rx_buf[..]) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "stream", "HTTP/2 rx buffer overflow");
         }
         conn.rx_buf.clear();
@@ -1107,7 +1272,17 @@ fn apply_h2_stream_data_frame(
         return false;
     }
     if data.len > 0 {
-        guard stream.decoded_buf.try_append(data) else { return false; }
+        let free_cap = core::sub_sat_i64(stream.decoded_buf.cap, stream.decoded_buf.len);
+        if data.len <= free_cap {
+            guard stream.decoded_buf.try_append(data) else { return false; }
+        } else {
+            if free_cap > 0 && free_cap < data.len {
+                guard stream.decoded_buf.try_append(data[..free_cap]) else { return false; }
+                stream_push_h2_spill(stream.conn_id, stream.h2_stream_id, data[free_cap..]);
+            } else {
+                stream_push_h2_spill(stream.conn_id, stream.h2_stream_id, data);
+            }
+        }
     }
     if hdr.length > 0 {
         stream.h2_pending_conn_wu = core::add_sat_u32(stream.h2_pending_conn_wu, hdr.length);
@@ -1168,14 +1343,11 @@ fn read_h2_body_chunk(
 ) -> i64, client::ResponseStreamReadStatus {
     let hpack_idx, _ = net::acquire_hpack_slot_id(conn);
     guard hpack_idx >= 0 else { return 0, client::ResponseStreamReadStatus.Error; }
-    guard mux_pop_frames_for_stream(hpack_idx, stream.h2_stream_id, stream.rx_buf) else {
-        return 0, client::ResponseStreamReadStatus.Error;
-    }
     let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
     let hpack_dec .= http2::hpack_dec_slot(hpack_idx);
     let deadline_ns = wing::calc_body_deadline_ns(stream.read_timeout_ms);
     var hdr = http2::FrameHeader { .. };
-    var pay: u8[..16384] = [];
+    var pay: u8[..32768] = [];
     loop {
         let ok_f, aborted = read_h2_frame_abortable(
             conn, stream, stream.read_timeout_ms, signal, hdr, pay, deadline_ns,
@@ -1222,6 +1394,7 @@ fn close_redirect_hop_stream(session: client::Session&, stream: client::Response
         close_h3_response_stream(stream);
         return;
     }
+    stream_clear_h2_spill(conn_id, stream.h2_stream_id);
     guard conn_id >= 0 else { return; }
     let c_idx = session.pool.find_connection_index(conn_id);
     if c_idx >= 0 && c_idx < session.pool.conns.len && stream.proto == client::ResponseStreamProto.Http2 {
@@ -1303,12 +1476,14 @@ fn read_h3_body_chunk(
             stream.completed = true;
             return 0, client::ResponseStreamReadStatus.Eof;
         }
-        guard core::sim_now_ns() < deadline_ns else {
+        let now_ns = core::sim_now_ns();
+        guard now_ns < deadline_ns else {
             h3_ep_close_slot(s_idx);
             return 0, client::ResponseStreamReadStatus.Error;
         }
         let slice_ns = (STREAM_ABORT_POLL_SLICE_MS as i64) * 1000000;
-        let step_dl = min(deadline_ns, core::add_sat_i64(core::sim_now_ns(), slice_ns));
+        let slice_dl = if now_ns <= core::I64_MAX - slice_ns { now_ns + slice_ns } else { core::I64_MAX };
+        let step_dl = min(deadline_ns, slice_dl);
         guard h3_ep_step_io(slot, step_dl, stream.h3_stream_id, true) else {
             h3_ep_close_slot(s_idx);
             return 0, client::ResponseStreamReadStatus.Error;
@@ -1368,7 +1543,7 @@ fn open_h3_response_stream(
     signal:     const client::AbortSignal&,
     out_stream: client::ResponseStream&,
 ) -> http::Error {
-    guard slot_idx >= 0 && slot_idx < 16 && g_h3_ep_pool[slot_idx].active else {
+    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len && g_h3_ep_pool[slot_idx].active else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 endpoint inactive");
     }
     let slot .= g_h3_ep_pool[slot_idx];
@@ -1396,12 +1571,14 @@ fn open_h3_response_stream(
             if !http::ok(pop_err) { h3_ep_close_slot(slot_idx); } else { committed = true; }
             return pop_err;
         }
-        guard core::sim_now_ns() < deadline_ns else {
+        let now_ns = core::sim_now_ns();
+        guard now_ns < deadline_ns else {
             h3_ep_close_slot(slot_idx);
             return http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "http3", "HTTP/3 response header timeout");
         }
         let slice_ns = (STREAM_ABORT_POLL_SLICE_MS as i64) * 1000000;
-        let step_dl = min(deadline_ns, core::add_sat_i64(core::sim_now_ns(), slice_ns));
+        let slice_dl = if now_ns <= core::I64_MAX - slice_ns { now_ns + slice_ns } else { core::I64_MAX };
+        let step_dl = min(deadline_ns, slice_dl);
         guard h3_ep_step_io(slot, step_dl, q_sid, true) else {
             h3_ep_close_slot(slot_idx);
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 stream receive failed");
@@ -1810,7 +1987,15 @@ fn read_h1_mmap_response(
         out_resp.effective_url = copy(url_val.href);
         http::copy_headers(ctx.headers, out_resp.sent_headers);
         if keep_alive && !session.http1_0 && conn.rx_buf.len == 0 && !conn.source_exhausted {
-            session.pool.release_connection(conn_id, core::mul_sat_i64(client::effective_clock_us(session), 1000));
+            let clk_us = client::effective_clock_us(session);
+            let rel_ns = if clk_us >= core::I64_MAX / 1000 {
+                core::I64_MAX
+            } else if clk_us <= 0 {
+                0
+            } else {
+                clk_us * 1000
+            };
+            session.pool.release_connection(conn_id, rel_ns);
             released = true;
         }
         return true;
@@ -1859,7 +2044,7 @@ fn send_h1_mmap_upload(
     guard send_all_deadline(conn.transport, head_wire[..], wr_dl) else { return false; }
 
     var chunk_buf: u8[32768] = [0; 32768];
-    var off:       u64       = 0;
+    var off = 0 as u64;
     while off < mf.size {
         let want = min(mf.size - off, 32768) as i64;
         guard want > 0 && want <= chunk_buf.len else { return false; }
@@ -1887,7 +2072,7 @@ fn send_h2_mmap_upload_chunks(
     var sig = client::AbortSignal { .. };
     var chunk_buf:  u8[32768]   = [0; 32768];
     var data_frame: u8[..65536] = [];
-    var off:        u64         = 0;
+    var off = 0 as u64;
     while off < mf.size {
         if conn.h2_peer_conn_send_window <= 0 || stream_win <= 0 {
             let w_err = pump_h2_stream_send_window_abortable(
@@ -1909,8 +2094,12 @@ fn send_h2_mmap_upload_chunks(
             send_all_deadline(conn.transport, data_frame[..], wr_dl) else {
             return false;
         }
-        conn.h2_peer_conn_send_window = core::sub_sat_i64(conn.h2_peer_conn_send_window, got);
-        stream_win = core::sub_sat_i64(stream_win, got);
+        conn.h2_peer_conn_send_window = if got < conn.h2_peer_conn_send_window {
+            conn.h2_peer_conn_send_window - got
+        } else {
+            0
+        };
+        stream_win = if got < stream_win { stream_win - got } else { 0 };
         off += got as! u64;
     }
     return true;
@@ -2047,7 +2236,7 @@ fn send_h3_mmap_upload(
     mf:       const core::MmapFile&,
     out_resp: http::Response&,
 ) -> bool {
-    guard slot_idx >= 0 && slot_idx < 16 && g_h3_ep_pool[slot_idx].active else { return false; }
+    guard slot_idx >= 0 && slot_idx < g_h3_ep_pool.len && g_h3_ep_pool[slot_idx].active else { return false; }
     let slot .= g_h3_ep_pool[slot_idx];
     let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
     let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
@@ -2071,7 +2260,7 @@ fn send_h3_mmap_upload(
     }
     var chunk_buf: u8[16384] = [0; 16384];
     var data_wire: u8[>..]   = [];
-    var off:       u64       = 0;
+    var off = 0 as u64;
     while off < mf.size {
         let want = min(mf.size - off, 16384) as i64;
         guard want > 0 && want <= chunk_buf.len else { return false; }

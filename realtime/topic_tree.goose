@@ -310,7 +310,10 @@ fn flush_backpressure(tree: TopicTree&) -> i64 {
     for i in tree.backpressure_slots.len {
         guard i >= 0 && i < tree.backpressure_slots.len else { break; }
         if tree.backpressure_slots[i].in_use && tree.backpressure_slots[i].sock_fd > 0 {
-            total = core::add_sat_i64(total, flush_subscriber(tree, tree.backpressure_slots[i].sock_fd));
+            let flushed = flush_subscriber(tree, tree.backpressure_slots[i].sock_fd);
+            if flushed > 0 {
+                total = if total <= core::I64_MAX - flushed { total + flushed } else { core::I64_MAX };
+            }
         }
     }
     return total;

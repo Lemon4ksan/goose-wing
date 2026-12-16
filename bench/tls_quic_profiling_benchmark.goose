@@ -201,8 +201,10 @@ fn bench_tls_pure_handshake_full(suite: lit::BenchSuite&) {
         let seed: u8[32] = [0x5A; 32];
         var cert_der: u8[..2048] = [];
         assert(tls::build_test_ed25519_cert_der(seed, "localhost", "localhost", "127.0.0.1", cert_der));
-        var trust = tls::TrustAnchorStore { .. };
-        assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+        let trust, ok_ts = tls::trust_store_alloc();
+        assert(ok_ts);
+        defer tls::trust_store_release(trust);
+        assert(tls::trust_store_add_cert_der(trust, cert_der[..]));
 
         let alpn_wire: u8[12] = [2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1'];
         var cli_cfg = tls::TlsBackendConfig {

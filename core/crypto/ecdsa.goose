@@ -197,8 +197,7 @@ fn p256_scalar_mul(pt: P256Point, scalar: U256) -> P256Point {
     return ec_to_p256_point(bignum::ec_mul(C_P256, scalar.v[..], ep));
 }
 
-fn p256_muladd_shamir(g: P256Point, u1: U256, q: P256Point, u2: U256) -> P256Point {
-    let _ = g;
+fn p256_muladd_shamir(_g: P256Point, u1: U256, q: P256Point, u2: U256) -> P256Point {
     let eq, okq = p256_point_to_ec(q);
     guard okq else { return P256Point { infinity: true, .. }; }
     return ec_to_p256_point(bignum::ec_mul2_vartime(C_P256, u1.v[..], eq, u2.v[..]));
@@ -441,8 +440,7 @@ fn p384_scalar_mul(pt: P384Point, scalar: U384) -> P384Point {
     return ec_to_p384_point(bignum::ec_mul(C_P384, scalar.v[..], ep));
 }
 
-fn p384_muladd_shamir(g: P384Point, u1: U384, q: P384Point, u2: U384) -> P384Point {
-    let _ = g;
+fn p384_muladd_shamir(_g: P384Point, u1: U384, q: P384Point, u2: U384) -> P384Point {
     let eq, okq = p384_point_to_ec(q);
     guard okq else { return P384Point { infinity: true, .. }; }
     return ec_to_p384_point(bignum::ec_mul2_vartime(C_P384, u1.v[..], eq, u2.v[..]));

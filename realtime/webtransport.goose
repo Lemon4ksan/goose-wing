@@ -737,9 +737,10 @@ fn process_webtransport_connect_capsules(
     session: WebTransportSession&,
     rx_buf:  u8[>..]&,
 ) -> bool {
+    let rx_n = rx_buf.len;
     var cursor: i64 = 0;
     var cap = WebTransportCapsule { .. };
-    while cursor < rx_buf.len {
+    while cursor < rx_n {
         let st = decode_webtransport_capsule(rx_buf[..], cursor, cap);
         if st == WebTransportCapsuleStatus.NeedMoreBytes {
             break;
@@ -760,9 +761,10 @@ fn process_webtransport_demuxer_capsules(
     session_id: u64,
     rx_buf:     u8[>..]&,
 ) -> bool {
+    let rx_n = rx_buf.len;
     var cursor: i64 = 0;
     var cap = WebTransportCapsule { .. };
-    while cursor < rx_buf.len {
+    while cursor < rx_n {
         let st = decode_webtransport_capsule(rx_buf[..], cursor, cap);
         if st == WebTransportCapsuleStatus.NeedMoreBytes {
             break;

@@ -16,6 +16,7 @@ namespace http = wing_http;
 namespace net = wing_net;
 namespace net_internal = wing_net_internal;
 namespace rfc = wing_rfc;
+namespace wingio = wing_io;
 
 // --- Component: net_transport_driver ---
 // Verification suite for Layer 4 Transport Driver Architecture (net/driver.goose):
@@ -2664,6 +2665,115 @@ fn test_wave4_host_accel_dst_regressions(t: lit::T&) {
     };
 }
 
+// ----------------------------------------------------------------------------
+// 41. v0.4.0 Net Hardening: link_send2, HostLoop.send2, Pool Lock Split, Uring Guard
+// ----------------------------------------------------------------------------
+fn test_v04_net_hardening_and_send2(t: lit::T&) {
+    t.run("link_send2 coalesces head+tail on Virtual and Loopback TCP") { sub =>
+        let std_cfg = net_internal::TransportDriverConfig {
+            active_kind: net_internal::TransportDriverKind.Standard,
+            is_probed:   true,
+            ..
+        };
+        var host = net::new_host(std_cfg);
+        defer net::close_host(host);
+        let la, lb, ok_pair = net::open_virtual_pair(host, 1, 2, 10, 20);
+        sub.assert_true(ok_pair, "open_virtual_pair ok");
+        let n1, e1 = net::link_send2(host, la, "HEAD:", "TAIL");
+        sub.assert_eq(n1, 9, "link_send2 sent 9 bytes");
+        sub.assert_eq(e1, core::IoError.None, "link_send2 IoError.None");
+        let n2, e2 = net::link_send2(host, la, "", "ONLY_TAIL");
+        sub.assert_eq(n2, 9, "link_send2 empty head sends tail");
+        sub.assert_eq(e2, core::IoError.None, "link_send2 empty head IoError.None");
+        let n3, e3 = net::link_send2(host, la, "ONLY_HEAD", "");
+        sub.assert_eq(n3, 9, "link_send2 empty tail sends head");
+        sub.assert_eq(e3, core::IoError.None, "link_send2 empty tail IoError.None");
+        let _ = net::link_close(host, la);
+        let _ = net::link_close(host, lb);
+    };
+
+    t.run("HostLoop.send2 atomic coalesced delivery over virtual pair") { sub =>
+        var io = wingio::HostLoop { .. };
+        defer wingio::close_host_loop(io);
+        let a, b, ok_vp = wingio::open_virtual_pair(io, 1, 2);
+        sub.assert_true(ok_vp, "HostLoop open_virtual_pair ok");
+        var rx_acc: u8[..64] = [];
+        var sent_ok = false;
+        io.serve() { loop_ref, ev =>
+            match ev {
+                Opened o => {
+                    if o.tag == 1 && !sent_ok {
+                        let st = loop_ref.send2(o.link, "HTTP/1.1 ", "200 OK");
+                        sent_ok = st == wingio::SendStatus.Sent;
+                    }
+                },
+                Data d => {
+                    if d.tag == 2 {
+                        let _ = rx_acc.try_append(d.bytes);
+                        if rx_acc.len >= 15 {
+                            loop_ref.close(a);
+                            loop_ref.close(b);
+                            loop_ref.stop(0);
+                        }
+                    }
+                },
+                _ => {},
+            };
+        };
+        sub.assert_true(sent_ok, "HostLoop.send2 returned Sent");
+        sub.assert_true(core::equal_short(rx_acc[..], "HTTP/1.1 200 OK"), "HostLoop.send2 delivered coalesced payload");
+    };
+
+    t.run("StreamPool non-recursive lock helpers & try_coalesce_staged_uring_tx rem_len guard") { sub =>
+        var pool = net::new_stream_pool();
+        let key = net::new_pool_key(
+            net::PoolScheme.Http, "127.0.0.1", 8080,
+            net::ProxyChain { .. }, net::NetworkAnonymizationKey { .. }, net::TlsAndDnsPolicy { .. },
+        );
+        var tr: net::Transport = net::Transport.Disconnected;
+        let cid1 = net::register_transport(pool, key, net::NegotiatedProtocol.Http2, tr, "127.0.0.1", 100, 1000);
+        sub.assert_gt(cid1, 0, "register_transport allocated conn without recursive relock");
+        let idx1 = net::find_connection_index(pool, cid1);
+        sub.assert_ge(idx1, 0, "find_connection_index found conn");
+        let hslot, fresh = net::acquire_hpack_slot_id(pool.conns[idx1]);
+        sub.assert_true(hslot >= 0 && fresh, "acquire_hpack_slot_id succeeded");
+        sub.assert_true(net::close_pooled_connection(pool, cid1), "close_pooled_connection succeeded");
+        sub.assert_eq(pool.conns[idx1].hpack_slot, -1, "close_pooled_connection released hpack slot");
+
+        var tr2: net::Transport = net::Transport.Disconnected;
+        let cid2 = net::register_transport(pool, key, net::NegotiatedProtocol.Http2, tr2, "127.0.0.1", 100, 2000);
+        sub.assert_gt(cid2, 0, "second register_transport succeeded");
+        let idx2 = net::find_connection_index(pool, cid2);
+        let _, _ = net::acquire_hpack_slot_id(pool.conns[idx2]);
+        net::drain_stream_pool(pool);
+        sub.assert_true(pool.conns[idx2].closed && pool.conns[idx2].hpack_slot == -1, "drain_stream_pool closed and released hpack");
+
+        var accel = net::ReactorAccelRuntime { .. };
+        net::init_uring_tx_pool(accel);
+        accel.slot_tx_inflight[0] = true;
+        accel.slot_tx_buf_id[0] = 0;
+        accel.slot_gen[0] = 1;
+        let tok = net::reactor_accel_slot_token(accel, 0);
+        var sqe = net_internal::UringSqe {
+            user_data: net::REACTOR_URING_TAG_SEND | tok,
+            len:       16,
+            ..
+        };
+        let _ = accel.uring_sqe_batch.try_push(sqe);
+        accel.slot_uring_tx_rem_len[0] = 8; // Intentional mismatch
+        sub.assert_false(
+            net::try_coalesce_staged_uring_tx(accel, 0, "abcd"),
+            "try_coalesce_staged_uring_tx rejects mismatched slot_uring_tx_rem_len",
+        );
+        accel.slot_uring_tx_rem_len[0] = 16;
+        sub.assert_true(
+            net::try_coalesce_staged_uring_tx(accel, 0, "abcd"),
+            "try_coalesce_staged_uring_tx coalesces when cur_len == rem_len",
+        );
+        sub.assert_eq(accel.slot_uring_tx_rem_len[0], 20, "slot_uring_tx_rem_len updated to 20");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("Network Transport Drivers, Connection Pool, and Poller Suite", lit::Verbosity.Verbose);
 
@@ -2707,6 +2817,7 @@ fn main() {
     lit::run_case(runner, "38. Live OS Loopback E2E & VirtualPipe Backpressure Parity", test_live_os_loopback_reactor_e2e);
     lit::run_case(runner, "39. OS Shim Regression Guards (URING-5, KQUEUE-5, RIO-3/6, ACCEL-ABBA)", test_os_shim_regression_guards);
     lit::run_case(runner, "40. Wave 4 Host, Accel, EventLoop, WASM, and DST Regressions", test_wave4_host_accel_dst_regressions);
+    lit::run_case(runner, "41. v0.4.0 Net Hardening: link_send2, HostLoop.send2, Pool Lock Split, Uring Guard", test_v04_net_hardening_and_send2);
 
     let ok = lit::finish(runner);
     assert(ok);

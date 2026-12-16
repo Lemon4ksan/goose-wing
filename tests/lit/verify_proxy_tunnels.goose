@@ -278,8 +278,8 @@ fn test_live_https_proxy_tls_in_tls() {
     let o_seed: u8[32] = [0x44; 32];
     assert(tls::build_test_ed25519_cert_der(p_seed, "127.0.0.1", "localhost", "127.0.0.1", p_cert));
     assert(tls::build_test_ed25519_cert_der(o_seed, "blocked.max.invalid", "blocked.max.invalid", "", o_cert));
-    assert(tls::add_trust_anchor_cert_der(sess.trust_store, p_cert[..]));
-    assert(tls::add_trust_anchor_cert_der(sess.trust_store, o_cert[..]));
+    assert(client::add_trust_anchor_cert_der(sess, p_cert[..]));
+    assert(client::add_trust_anchor_cert_der(sess, o_cert[..]));
 
     var purl: u8[..128] = [];
     format(purl, "https://relay:topsecret@127.0.0.1:", prox_port);

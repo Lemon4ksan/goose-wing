@@ -350,11 +350,8 @@ fn derive_hybrid_shared_secret_checked(
     out:          u8[:],
 ) -> bool {
     guard classical_ss.len == 32 && pq_ss.len == 32 && out.len >= 64 else { return false; }
-    var acc1: u8 = 0;
-    for b in classical_ss { acc1 |= b; }
-    var acc2: u8 = 0;
-    for b in pq_ss { acc2 |= b; }
-    guard acc1 != 0 && acc2 != 0 else { return false; }
+    let z = (core::ct_is_zero_bit(classical_ss) | core::ct_is_zero_bit(pq_ss)) & 1;
+    guard core::ct_declassify_u8(z) == 0 else { return false; }
     core::ct_copy_bytes(out[0..32], classical_ss[0..32]);
     core::ct_copy_bytes(out[32..64], pq_ss[0..32]);
     return true;

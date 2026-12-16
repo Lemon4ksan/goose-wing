@@ -127,8 +127,8 @@ struct QuicConnection {
     retry_received:                bool                  = false,
     retry_token:                   u8[..512]             = [],
     aead_failed_decrypts:          u64                   = 0,
-    peer_reset_tokens:             u8[16][..8]           = [],
-    peer_reset_token_seqs:         u64[..8]              = [],
+    peer_reset_tokens:             u8[16][..16]          = [],
+    peer_reset_token_seqs:         u64[..16]             = [],
     peer_cids:                     u8[..20][..8]         = [],
     peer_cid_seqs:                 u64[..8]              = [],
     active_peer_cid_seq:           u64                   = 0,
@@ -270,6 +270,7 @@ fn record_sent(
 
 // RFC 9000 Section 9.1: Initiates connection migration toward new remote endpoint
 fn migrate(conn: QuicConnection&, new_addr: const QuicEndpointAddr&, token: const u8[8]&) {
+    guard !conn.migration.migration_disabled else { return; }
     start_probing(conn.migration, new_addr, token);
 }
 
@@ -604,6 +605,10 @@ fn discard_expired_prev_keys(conn: QuicConnection&, now_us: u64) {
 // Advances a 1-RTT packet number space to the next RFC 9001 Section 6 Key Update phase.
 fn initiate_key_update(space: PnSpaceState&, version: u32 = rfc::QUIC_VERSION_1) -> bool {
     guard space.keys_installed && space.has_app_secret else { return false; }
+    // RFC 9001 Section 6.1: Receiving a Key Update - Wait for ACK of current phase before updating again.
+    if space.key_update_count > 0 {
+        guard space.phase_ack_confirmed else { return false; }
+    }
     return quic_internal::quic_ratchet_space_keys(space, version);
 }
 
@@ -622,6 +627,7 @@ fn initiate_connection_key_update(conn: QuicConnection&) -> bool {
         guard path0_confirmed || conn.tx_phase_confirmed else {
             return false;
         }
+        conn.tx_app_space.phase_ack_confirmed = true;
     }
     guard initiate_key_update(conn.tx_app_space, conn.version) else { return false; }
     conn.tx_phase_confirmed = false;
@@ -638,6 +644,7 @@ inline fn build_sealed_packet_bytes(
 ) -> bool {
     guard space.aead_iv.len == 12 else { return false; }
     var iv12: u8[12] = [0; 12];
+    defer core::secure_zeroize_slice(iv12[..]);
     iv12[..].copy_from(space.aead_iv[..]);
     let nonce, ok_nonce = compute_multipath_nonce(iv12, path_id, pn);
     guard ok_nonce else { return false; }
@@ -755,7 +762,7 @@ fn process_datagram(
     var rem = dgram;
     var any_handled = false;
     var final_needs_ack = false;
-    var handled_bytes: u64 = 0;
+    var handled_bytes = 0 as u64;
 
     while rem.len > 0 && !quic_internal::quic_conn_is_closing_or_closed(conn.state) {
         let consumed, res = quic_internal::process_single_coalesced_packet(
@@ -766,7 +773,7 @@ fn process_datagram(
         }
         if res.handled {
             any_handled = true;
-            handled_bytes = core::add_sat_u64(handled_bytes, consumed as u64);
+            handled_bytes += consumed as u64;
             if res.needs_ack {
                 final_needs_ack = true;
             }

@@ -413,6 +413,9 @@ inline fn is_csrf_safe_method(m: const u8[:]) -> bool {
 //   req with header "Sec-Fetch-Site: same-origin"
 //   returns: SecFetchSite.SameOrigin
 fn scan_request_sec_fetch_site<Req>(req: const Req&) -> security::SecFetchSite {
+    guard req.headers.has_header(rfc::HEADER_SEC_FETCH_SITE) else {
+        return security::SecFetchSite.Missing;
+    }
     var site = security::SecFetchSite.Missing;
     var seen_site = false;
     for &e in req.headers.entries {

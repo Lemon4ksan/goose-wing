@@ -67,7 +67,8 @@ fn intrusive_acquire<T, I>(items: T[>..]&, free_head: I&) -> I {
         return head as I;
     }
     let next_idx = items.len;
-    let idx = next_idx as I;
+    guard next_idx >= 0 else { return -1; }
+    let idx = next_idx as! I;
     guard (idx as i64) == next_idx && idx >= 0 else { return -1; }
     items.push(T { .. });
     return idx;

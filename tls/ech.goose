@@ -30,11 +30,11 @@ fn parse_ech_config(raw: const u8[:], out: EchConfig&) -> bool {
     }
     let declared_len = core::read_be_u16(raw, 2);
     let total_len = 4 + (declared_len as i64);
-    guard total_len <= raw.len else {
+    guard total_len == raw.len else {
         out = EchConfig { .. };
         return false;
     }
-    return tls_internal::parse_ech_config_entry(raw[..total_len], out) == tls_internal::EchEntryStatus.Accepted;
+    return tls_internal::parse_ech_config_entry(raw, out) == tls_internal::EchEntryStatus.Accepted;
 }
 
 // Parses an ECHConfigList: opaque<2..2^16-1> sequence of ECHConfig.
@@ -172,18 +172,20 @@ inline fn validate_ech_early_data_placement(ch_type: EchClientHelloType, has_ear
     return true;
 }
 
-// ECH Outer ALPN Separation (rule from OpenSSL #33428; ECH context per RFC 9849)
+// ECH Outer ALPN Separation (rule from OpenSSL #33428; ECH context per RFC 9849).
 // When ECH is accepted, the selected ALPN must match an inner ALPN offer.
 // When ECH is bypassed or rejected, the selected ALPN must match an outer ALPN offer.
+// Pass `require_alpn = false` for RFC 7301 Section 3.2 semantics where server ALPN omission is allowed.
 fn validate_ech_alpn_negotiation(
     is_ech_accepted: bool,
     selected_alpn:   const u8[:],
     inner_alpn:      const u8[:],
     outer_alpn:      const u8[:],
+    require_alpn:    bool = true,
 ) -> bool {
     let active_offer = if is_ech_accepted { inner_alpn } else { outer_alpn };
     if selected_alpn.len == 0 {
-        return active_offer.len == 0;
+        return !require_alpn || active_offer.len == 0;
     }
     return tls_internal::alpn_offer_contains(active_offer, selected_alpn);
 }

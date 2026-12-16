@@ -22,6 +22,8 @@ import net.pool;
 import net.transport;
 import net.happy_eyeballs;
 import net.tcp;
+import tls.types;
+import tls.x509;
 import wire.h1_exchange;
 import .stream;
 import .client;
@@ -37,6 +39,7 @@ namespace fingerprint = wing_fingerprint;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace rfc = wing_rfc;
+namespace tls = wing_tls;
 namespace wire = wing_wire;
 
 // ---- Stream Internal Helpers -----------------------------------------------
@@ -404,6 +407,11 @@ fn clone_isolated_transport_client(session: const client::Session&) -> client::C
     let def_hdrs = build_profile_headers(def_p);
     var proxy_buf: u8[..256] = [];
     let _ = proxy_buf.try_set(session.proxy_url[..]);
+    let retained_ts = if tls::trust_store_retain(session.trust_store) {
+        session.trust_store
+    } else {
+        tls::TrustStoreHandle { .. }
+    };
     return client::Client {
         profile:                    def_p.kind,
         profile_spec:               def_p,
@@ -428,7 +436,7 @@ fn clone_isolated_transport_client(session: const client::Session&) -> client::C
         enable_hsts:                session.enable_hsts,
         pool:                       net::new_stream_pool(),
         enable_cookie_jar:          true,
-        trust_store:                copy(session.trust_store),
+        trust_store:                retained_ts,
         insecure_skip_verify:       session.insecure_skip_verify,
         tls_backend:                session.tls_backend,
         tls_min_version:            session.tls_min_version,
@@ -574,6 +582,7 @@ fn doh_query(
     guard ok_req else { return dns::Response { .. }, false; }
 
     var doh_client = clone_isolated_transport_client(session);
+    defer client::close(doh_client);
     var res = http::Response { .. };
     var ok_http = false;
     if doh_client.mock_routes.len > 0 {

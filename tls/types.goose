@@ -128,6 +128,16 @@ struct TrustAnchorStore {
     anchors: TrustAnchor[..256] = [],
 }
 
+struct TrustStoreHandle {
+    slot_idx:   i32 = -1,
+    generation: u32 = 0,
+}
+
+struct CrlHandle {
+    slot_idx:   i32 = -1,
+    generation: u32 = 0,
+}
+
 enum SanType {
     Dns,
     Ip,
@@ -474,7 +484,7 @@ struct ClientHandshakeConfig {
     port:                          u16                  = 0,
     tenant_hash:                   u64                  = 0,
     alpn:                          u8[..255]            = [],
-    trust_store:                   TrustAnchorStore     = TrustAnchorStore { .. },
+    trust_store:                   TrustStoreHandle     = TrustStoreHandle { .. },
     use_system_roots:              bool                 = true,
     insecure_skip_verify:          bool                 = false,
     expired_leaf_grace_sec:        i64                  = 0,
@@ -490,7 +500,7 @@ struct ClientHandshakeConfig {
     enable_early_data:             bool                 = false,
     enable_cert_compression:       bool                 = false,
     ech_config_list:               u8[..512]            = [],
-    crl_der:                       u8[..4096]           = [],
+    crl:                           CrlHandle            = CrlHandle { .. },
     enable_session_tickets:        bool                 = true,
     require_ocsp_stapling:         bool                 = false,
     ct_policy:                     CtPolicy             = CtPolicy.Disabled,
@@ -505,7 +515,6 @@ struct ClientHandshakeConfig {
     client_cert_type:              CertificateType      = CertificateType.X509,
     verify_mode:                   QuicClientVerifyMode = QuicClientVerifyMode.VerifyTrustAndSan,
     expected_peer_spki:            u8[..512]            = [],
-    crl_der_large:                 u8[..65536]          = [],
 }
 
 const MAX_RSA_SERVER_KEYS: i64 = 256;
@@ -533,7 +542,7 @@ struct ServerHandshakeConfig {
     keylog_file:          u8[..256]        = [],
     require_client_cert:  bool             = false,
     require_alpn_match:   bool             = false,
-    client_trust_store:   TrustAnchorStore = TrustAnchorStore { .. },
+    client_trust_store:   TrustStoreHandle = TrustStoreHandle { .. },
 }
 
 enum SniOfferState {
@@ -704,7 +713,7 @@ struct TlsBackendConfig {
     cert_der:                      u8[..4096]       = [],
     priv_seed:                     u8[32]           = [0; 32],
     key_kind:                      PrivateKeyKind   = PrivateKeyKind.Unknown,
-    trust_store:                   TrustAnchorStore = TrustAnchorStore { .. },
+    trust_store:                   TrustStoreHandle = TrustStoreHandle { .. },
     require_client_cert:           bool             = false,
     enable_pq_hybrid:              bool             = false,
     enable_session_tickets:        bool             = true,
@@ -715,7 +724,7 @@ struct TlsBackendConfig {
     ct_use_default_logs:           bool             = true,
     ct_log_store:                  CtLogStore       = CtLogStore { .. },
     stapled_sct_list:              u8[..1024]       = [],
-    crl_der:                       u8[..4096]       = [],
+    crl:                           CrlHandle        = CrlHandle { .. },
     keylog_file:                   u8[..256]        = [],
     ech_config_list:               u8[..512]        = [],
     ech_grease:                    bool             = false,
@@ -726,7 +735,6 @@ struct TlsBackendConfig {
     enable_cert_compression:       bool             = false,
     enable_early_data:             bool             = false,
     max_early_data_size:           u32              = 0,
-    crl_der_large:                 u8[..65536]      = [],
 }
 
 struct TlsEndpoint {

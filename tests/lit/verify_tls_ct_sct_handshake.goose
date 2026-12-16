@@ -261,6 +261,9 @@ fn main() {
     var trust_store = tls::TrustAnchorStore { .. };
     assert(tls::add_trust_anchor_cert_der(trust_store, ca_der[..]));
     let issuer_key_hash = trust_store.anchors[0].spki_sha256;
+    let trust_h, ok_th = tls::trust_store_from(trust_store);
+    assert(ok_th);
+    defer tls::trust_store_release(trust_h);
 
     // Create 3 ECDSA P-256 CT logs: Log A (op 101), Log B (op 102), Log C (op 101 same operator as A)
     let log_a_priv: u8[32] = [0x11; 32];
@@ -300,7 +303,7 @@ fn main() {
         kind:                          tls::TlsBackendKind.Auto,
         is_server:                     false,
         use_system_roots:              false,
-        trust_store:                   trust_store,
+        trust_store:                   trust_h,
         ct_policy:                     tls::CtPolicy.RequireQuorum,
         ct_min_valid_scts:             2,
         ct_require_operator_diversity: true,

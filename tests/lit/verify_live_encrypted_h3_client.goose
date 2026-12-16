@@ -306,7 +306,7 @@ fn main() {
         enable_protocol_racing: true,
         ..
     });
-    assert(tls::add_trust_anchor_cert_der(sess.trust_store, cert_der[..]));
+    assert(client::add_trust_anchor_cert_der(sess, cert_der[..]));
     let now_sec = div_euclid(client::effective_clock_us(sess), 1000000);
     sess.altsvc.update(origin_buf[..], alt_hdr[..], now_sec);
 
@@ -392,7 +392,7 @@ fn main() {
         enable_protocol_racing:   true,
         ..
     });
-    assert(tls::add_trust_anchor_cert_der(fb_sess.trust_store, cert_der[..]));
+    assert(client::add_trust_anchor_cert_der(fb_sess, cert_der[..]));
 
     var fb_origin: u8[..128] = [];
     build_origin_url(tcp_port, "", fb_origin);

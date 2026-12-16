@@ -33,31 +33,39 @@ inline fn wymum(a: u64, b: u64) -> u64 {
     return hi ^ lo;
 }
 
+checkfree inline fn sat_mask_u32(bit: u32) -> u32 {
+    return 0 - (bit & 1);
+}
+
+checkfree inline fn sat_mask_u64(bit: u64) -> u64 {
+    return 0 - (bit & 1);
+}
+
 // Branchless unsigned saturating addition (32-bit).
 checkfree inline fn add_sat_u32(a: u32, b: u32) -> u32 {
     let sum = a + b;
-    let overflow_mask = ct_mask_u32(ct_lt_u32(sum, a));
+    let overflow_mask = sat_mask_u32(ct_lt_u32(sum, a));
     return sum | overflow_mask;
 }
 
 // Branchless unsigned saturating addition (64-bit).
 checkfree inline fn add_sat_u64(a: u64, b: u64) -> u64 {
     let sum = a + b;
-    let overflow_mask = ct_mask_u64(ct_lt_u64(sum, a));
+    let overflow_mask = sat_mask_u64(ct_lt_u64(sum, a));
     return sum | overflow_mask;
 }
 
 // Branchless unsigned saturating subtraction (32-bit).
 checkfree inline fn sub_sat_u32(a: u32, b: u32) -> u32 {
     let diff = a - b;
-    let borrow_mask = ct_mask_u32(ct_lt_u32(a, b));
+    let borrow_mask = sat_mask_u32(ct_lt_u32(a, b));
     return diff & (~borrow_mask);
 }
 
 // Branchless unsigned saturating subtraction (64-bit).
 checkfree inline fn sub_sat_u64(a: u64, b: u64) -> u64 {
     let diff = a - b;
-    let borrow_mask = ct_mask_u64(ct_lt_u64(a, b));
+    let borrow_mask = sat_mask_u64(ct_lt_u64(a, b));
     return diff & (~borrow_mask);
 }
 
@@ -66,14 +74,14 @@ inline fn mul_sat_u32(a: u32, b: u32) -> u32 {
     let prod = (a as u64) * b;
     let hi = (prod >> 32) as! u32;
     let lo = (prod & 0xFFFFFFFF) as! u32;
-    let overflow_mask = ct_mask_u32(1 ^ ct_is_zero_u32(hi));
+    let overflow_mask = sat_mask_u32(1 ^ ct_is_zero_u32(hi));
     return lo | overflow_mask;
 }
 
 // Branchless unsigned saturating multiplication (64-bit).
 inline fn mul_sat_u64(a: u64, b: u64) -> u64 {
     let lo, hi = mul_wide_u64(a, b);
-    let overflow_mask = ct_mask_u64(1 ^ ct_is_zero_u64(hi));
+    let overflow_mask = sat_mask_u64(1 ^ ct_is_zero_u64(hi));
     return lo | overflow_mask;
 }
 
@@ -98,8 +106,8 @@ checkfree inline fn add_sat_i64(a: i64, b: i64) -> i64 {
     let ub = b as! u64;
     let usum = ua + ub;
     let ovf_bit = (((ua ^ usum) & (ub ^ usum)) >> 63) & 1;
-    let ovf_mask = ct_mask_u64(ovf_bit);
-    let sat_val = ct_select_u64(ct_mask_u64((ua >> 63) & 1), I64_MIN as! u64, I64_MAX as! u64);
+    let ovf_mask = sat_mask_u64(ovf_bit);
+    let sat_val = ct_select_u64(sat_mask_u64((ua >> 63) & 1), I64_MIN as! u64, I64_MAX as! u64);
     return ct_select_u64(ovf_mask, sat_val, usum) as! i64;
 }
 
@@ -109,8 +117,8 @@ checkfree inline fn sub_sat_i64(a: i64, b: i64) -> i64 {
     let ub = b as! u64;
     let udiff = ua - ub;
     let ovf_bit = (((ua ^ ub) & (ua ^ udiff)) >> 63) & 1;
-    let ovf_mask = ct_mask_u64(ovf_bit);
-    let sat_val = ct_select_u64(ct_mask_u64((ua >> 63) & 1), I64_MIN as! u64, I64_MAX as! u64);
+    let ovf_mask = sat_mask_u64(ovf_bit);
+    let sat_val = ct_select_u64(sat_mask_u64((ua >> 63) & 1), I64_MIN as! u64, I64_MAX as! u64);
     return ct_select_u64(ovf_mask, sat_val, udiff) as! i64;
 }
 
@@ -133,7 +141,7 @@ fn mul_checked_i64(a: i64, b: i64) -> CheckedI64 {
     let lo, hi = mul_wide_u64(s_a, s_b);
 
     let sign_bit = (((a as! u64) ^ (b as! u64)) >> 63) & 1;
-    let limit_u64 = ct_select_u64(ct_mask_u64(sign_bit), 0x8000000000000000, 0x7FFFFFFFFFFFFFFF);
+    let limit_u64 = ct_select_u64(sat_mask_u64(sign_bit), 0x8000000000000000, 0x7FFFFFFFFFFFFFFF);
     if hi != 0 || lo > limit_u64 {
         return CheckedI64 { value: 0, overflow: true };
     }

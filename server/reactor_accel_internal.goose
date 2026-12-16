@@ -112,8 +112,18 @@ fn reactor_dispatch_single_rio_result<Stage>(
     guard ok_tok && slot >= 0 && slot < net::REACTOR_ACCEL_SLOTS else { return; }
     let epfd = wk.accel.epfd;
 
-    if res.request_context == net::REACTOR_REQ_TX_TAG {
-        wk.accel.slot_tx_inflight[slot] = false;
+    let req_tag = res.request_context & net::REACTOR_REQ_TAG_MASK;
+    if req_tag == net::REACTOR_REQ_TX_TAG {
+        if wk.accel.rio_tx_cq == 0 {
+            let bid = ((res.request_context >> net::REACTOR_REQ_TX_BID_SHIFT) & 0xFFFF) as i16;
+            net::release_rio_tx_buf(wk.accel, bid);
+            if wk.accel.slot_rio_tx_inflight[slot] > 0 {
+                wk.accel.slot_rio_tx_inflight[slot] -= 1;
+            }
+            wk.accel.slot_tx_inflight[slot] = wk.accel.slot_rio_tx_inflight[slot] > 0;
+        } else {
+            wk.accel.slot_tx_inflight[slot] = false;
+        }
         if is_quarantined {
             reactor_finalize_quarantined(wk, slot_pool, slot);
             return;
@@ -130,12 +140,13 @@ fn reactor_dispatch_single_rio_result<Stage>(
             let _ = reactor_flush_slot_tx(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
             return;
         }
-        if wk.accel.slot_close_after_tx[slot] || (slot < table.close_after_tx.len && table.close_after_tx[slot]) {
+        if !wk.accel.slot_tx_inflight[slot] &&
+            (wk.accel.slot_close_after_tx[slot] || (slot < table.close_after_tx.len && table.close_after_tx[slot])) {
             reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         }
         return;
     }
-    guard res.request_context == net::REACTOR_REQ_RX_TAG else { return; }
+    guard req_tag == net::REACTOR_REQ_RX_TAG else { return; }
     wk.accel.slot_rx_inflight[slot] = false;
     if is_quarantined {
         reactor_finalize_quarantined(wk, slot_pool, slot);
@@ -149,7 +160,7 @@ fn reactor_dispatch_single_rio_result<Stage>(
     }
 
     let rx_len = min(res.bytes_transferred as i64, net::REACTOR_ACCEL_BUF_SIZE);
-    let rx_off = slot << 13;
+    let rx_off = if wk.accel.rio_tx_cq == 0 { slot << 12 } else { slot << 13 };
     let rx_end = rx_off + rx_len;
     guard rx_off >= 0 && rx_len >= 0 && rx_end <= wk.accel.slab.len else { return; }
     reactor_handle_completed_rx(
@@ -196,8 +207,9 @@ fn reactor_accept_rio_tls_fd(
     );
     net::ensure_reactor_accel_slab(wk.accel);
     let tok = net::reactor_accel_slot_token(wk.accel, slot);
+    let tx_cq = if wk.accel.rio_tx_cq != 0 { wk.accel.rio_tx_cq } else { wk.accel.rio_cq };
     let rq = net_internal::native_rio_create_rq_ctx(
-        client_fd, 16, 16, wk.accel.rio_cq, wk.accel.rio_tx_cq, tok,
+        client_fd, 16, 16, wk.accel.rio_cq, tx_cq, tok,
     );
     guard rq != 0 else {
         reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
@@ -254,25 +266,6 @@ fn reactor_poll_rio_listener(
     }
 }
 
-fn reactor_flush_rio_tx_closes(
-    wk:            ReactorWorkerContext&,
-    server:        server::HttpServer&,
-    table:         server::SoAConnTable&,
-    leftover_pool: slice_pool<u8>&,
-    slot_pool:     ReactorSlotPool&,
-    total_served:  i64&,
-) {
-    let epfd = wk.accel.epfd;
-    for i in wk.accel.rio_tx_close_queue.len {
-        guard i < wk.accel.rio_tx_close_queue.len else { break; }
-        let s = wk.accel.rio_tx_close_queue[i];
-        if is_active_slot(table, s) {
-            reactor_close_and_inc(wk, server, epfd, table, leftover_pool, s, slot_pool, total_served);
-        }
-    }
-    wk.accel.rio_tx_close_queue.clear();
-}
-
 fn reactor_release_finished_rio_quarantine(wk: ReactorWorkerContext&, slot_pool: ReactorSlotPool&) {
     for q in net::REACTOR_RIO_SLOTS {
         if wk.accel.slot_quarantined[q] &&
@@ -295,12 +288,14 @@ fn reactor_handle_corrupt_rio_cq(
         if is_active_slot(table, s) && wk.accel.slot_rio_rq[s] != 0 {
             wk.accel.slot_rx_inflight[s] = false;
             wk.accel.slot_tx_inflight[s] = false;
+            wk.accel.slot_rio_tx_inflight[s] = 0;
             reactor_close_and_inc(wk, server, epfd, table, leftover_pool, s, slot_pool, total_served);
         } else if wk.accel.slot_quarantined[s] {
             net::reactor_reset_accel_slot(wk.accel, s);
             free_reactor_conn_slot(slot_pool, s);
         }
     }
+    wk.accel.rio_tx_pool_starved = false;
     if wk.accel.rio_buf_id != 0 {
         net_internal::native_rio_deregister_buffer(wk.accel.rio_buf_id);
         wk.accel.rio_buf_id = 0;
@@ -316,12 +311,60 @@ fn reactor_handle_corrupt_rio_cq(
 }
 
 inline fn reactor_has_quarantined_rio_slot(accel: const net::ReactorAccelRuntime&) -> bool {
-    for q in net::REACTOR_RIO_SLOTS {
-        if accel.slot_quarantined[q] {
-            return true;
+    return accel.quarantined_slots > 0;
+}
+
+inline fn reactor_dispatch_rio_batch<Stage>(
+    wk:            ReactorWorkerContext&,
+    server:        server::HttpServer&,
+    rio_results:   const net_internal::RioResult[:],
+    tls_config:    const tls::ServerHandshakeConfig&,
+    table:         server::SoAConnTable&,
+    leftover_pool: slice_pool<u8>&,
+    slot_pool:     ReactorSlotPool&,
+    timer_wheel:   core::TickTimerWheel&,
+    now_ns:        u64,
+    chunk:         ReactorIngressBuf&,
+    cork_wire:     u8[>..]&,
+    total_served:  i64&,
+    stage:         Stage&,
+) {
+    if rio_results.len <= 1 {
+        for &res in rio_results {
+            reactor_dispatch_single_rio_result(
+                wk, server, res, tls_config, table, leftover_pool, slot_pool,
+                timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
+            );
+        }
+        return;
+    }
+    for pass in 2 {
+        for &res in rio_results {
+            let is_tx = (res.request_context & net::REACTOR_REQ_TAG_MASK) == net::REACTOR_REQ_TX_TAG;
+            guard (pass == 0) == is_tx else { continue; }
+            reactor_dispatch_single_rio_result(
+                wk, server, res, tls_config, table, leftover_pool, slot_pool,
+                timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
+            );
         }
     }
-    return false;
+    if wk.accel.rio_tx_pool_starved && wk.accel.tx_small_free_len > 0 {
+        var still_starved = false;
+        let epfd = wk.accel.epfd;
+        for s in net::REACTOR_RIO_SLOTS {
+            guard s < table.tx_lens.len && table.tx_lens[s] > 0 && is_active_slot(table, s) &&
+                wk.accel.slot_accel[s] && wk.accel.slot_rio_tx_inflight[s] == 0 else {
+                continue;
+            }
+            if wk.accel.tx_small_free_len > 0 {
+                let _ = reactor_flush_slot_tx(wk, server, epfd, table, leftover_pool, s, slot_pool, total_served);
+            }
+            if s < table.tx_lens.len && table.tx_lens[s] > 0 && wk.accel.slot_rio_tx_inflight[s] == 0 {
+                still_starved = true;
+            }
+        }
+        wk.accel.rio_tx_pool_starved = still_starved;
+    }
 }
 
 fn reactor_step_rio_completions<Stage>(
@@ -352,40 +395,35 @@ fn reactor_step_rio_completions<Stage>(
     guard wk.accel.active_accel_slots > 0 || reactor_has_quarantined_rio_slot(wk.accel) else {
         return 0;
     }
-    let tx_n = net::reactor_drain_rio_tx_cq(wk.accel);
-    reactor_flush_rio_tx_closes(wk, server, table, leftover_pool, slot_pool, total_served);
-    reactor_release_finished_rio_quarantine(wk, slot_pool);
-    if tx_n < 0 {
-        reactor_handle_corrupt_rio_cq(wk, server, table, leftover_pool, slot_pool, total_served);
-        return 0;
-    }
-    var rio_results: net_internal::RioResult[..64] = [];
-    var n = net_internal::rio_drain_completions(wk.accel.rio_cq, rio_results);
-    if n == 0 && tx_n == 0 && timeout_ms > 0 && wk.accel.active_accel_slots > 0 {
-        let wait_rc = net_internal::rio_wait_cq(wk.accel.rio_cq, min(timeout_ms, 5));
-        if wait_rc < 0 {
-            n = -1;
+    var rio_results:      net_internal::RioResult[..64] = [];
+    var total_dispatched: u32                           = 0;
+    let eff_wait = if timeout_ms > 0 && wk.accel.active_accel_slots > 0 {
+        min(timeout_ms, 5)
+    } else {
+        0
+    };
+    for pass in 32 {
+        rio_results.clear();
+        let n = if pass == 0 {
+            net_internal::rio_drain_or_wait_completions(wk.accel.rio_cq, rio_results, eff_wait)
         } else {
-            n = net_internal::rio_drain_completions(wk.accel.rio_cq, rio_results);
+            net_internal::rio_drain_completions(wk.accel.rio_cq, rio_results)
+        };
+        if n < 0 {
+            reactor_handle_corrupt_rio_cq(wk, server, table, leftover_pool, slot_pool, total_served);
+            return total_dispatched;
         }
-    }
-    if n < 0 {
-        reactor_handle_corrupt_rio_cq(wk, server, table, leftover_pool, slot_pool, total_served);
-        return 0;
-    }
-    for &res in rio_results {
-        reactor_dispatch_single_rio_result(
-            wk, server, res, tls_config, table, leftover_pool, slot_pool,
+        if n == 0 { break; }
+        reactor_dispatch_rio_batch(
+            wk, server, rio_results[..], tls_config, table, leftover_pool, slot_pool,
             timer_wheel, now_ns, chunk, cork_wire, total_served, stage,
         );
+        total_dispatched += n as u32;
     }
-    if net::reactor_drain_rio_tx_cq(wk.accel) < 0 {
-        reactor_handle_corrupt_rio_cq(wk, server, table, leftover_pool, slot_pool, total_served);
-        return n as u32;
+    if wk.accel.quarantined_slots > 0 {
+        reactor_release_finished_rio_quarantine(wk, slot_pool);
     }
-    reactor_flush_rio_tx_closes(wk, server, table, leftover_pool, slot_pool, total_served);
-    reactor_release_finished_rio_quarantine(wk, slot_pool);
-    return n as u32;
+    return total_dispatched;
 }
 
 inline fn reactor_dispatch_uring_tls_recv_cqe<Stage>(
@@ -723,14 +761,13 @@ fn finish_uring_send_cqe_slot(
 }
 
 fn reactor_dispatch_uring_send_cqe(
-    server:        server::HttpServer&,
+    _server:       server::HttpServer&,
     cqe:           const net_internal::UringCqe&,
     table:         server::SoAConnTable&,
     leftover_pool: slice_pool<u8>&,
     slot_pool:     ReactorSlotPool&,
     total_served:  i64&,
 ) {
-    let _ = server;
     let slot, ok_tok, is_quarantined = net::reactor_accel_match_any_token(
         server::g_reactor_accel, cqe.user_data,
     );
@@ -1812,7 +1849,7 @@ inline fn h3_small_flush_pending_tx(qep: quic::QuicServerEndpoint&, state: H3Edg
         let rem = tx.buf[pos..];
         let written, ok_w = quic::quic_server_stream_write(qep, tx.conn_id, tx.stream_id, rem, tx.fin);
         if written > 0 && written <= rem.len {
-            tx.sent = core::add_sat_i64(pos, written) as i32;
+            tx.sent = (pos + written) as i32;
         }
         if ok_w && written == rem.len {
             tx = H3SmallPendingTx { .. };
@@ -2055,7 +2092,8 @@ inline fn h3_poll_small_edge_events(
             } else {
                 state.reqs[r_idx].body.cap
             };
-            if core::add_sat_i64(state.reqs[r_idx].body.len, hev.data.len) > eff_cap ||
+            let cur_blen = state.reqs[r_idx].body.len;
+            if cur_blen > eff_cap || hev.data.len > eff_cap - cur_blen ||
                 !state.reqs[r_idx].body.try_append(hev.data) {
                 state.reqs[r_idx].overflowed = true;
             }
@@ -2202,7 +2240,7 @@ inline fn record_l2_peer_route(
     }
 }
 
-inline fn resolve_l2_peer_route(
+fn resolve_l2_peer_route(
     state:    const H3EdgeSmallState&,
     ip:       const u8[:],
     port:     u16,

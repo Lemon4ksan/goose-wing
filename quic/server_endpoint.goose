@@ -404,6 +404,7 @@ fn seal_srv_address_token(
 ) -> bool {
     guard odcid.len <= rfc::QUIC_MAX_CID_LEN else { return false; }
     var nonce: u8[12] = [0; 12];
+    defer core::secure_zeroize_slice(nonce[..]);
     guard core::csprng_fill(nonce[..]) else { return false; }
     var aad: u8[..96] = [];
     if tok_ver == QUIC_SRV_RETRY_TOKEN_VERSION {
@@ -414,6 +415,7 @@ fn seal_srv_address_token(
     var ts8: u8[8] = [0; 8];
     core::write_be_u64_at(ts8[..], 0, now_ns);
     var plain: u8[..32] = [];
+    defer core::secure_zeroize_slice(plain[..]);
     guard plain.try_push(tok_ver)
         && plain.try_append(ts8[..])
         && plain.try_push(odcid.len as u8)
@@ -449,6 +451,7 @@ fn open_srv_retry_token(
     for i in 16 { tag[i] = tag_slice[i]; }
     let enc_plain = tok[12..tag_off];
     var plain_r: u8[..32] = [];
+    defer core::secure_zeroize_slice(plain_r[..]);
     guard plain_r.try_set(enc_plain) else { return false; }
 
     var aad: u8[..96] = [];
@@ -468,10 +471,8 @@ fn open_srv_retry_token(
     } else {
         QUIC_SRV_RETRY_MAX_AGE_NS
     };
-    if now_ns > 0 {
-        guard now_ns >= issued_ns && core::sub_sat_u64(now_ns, issued_ns) <= max_age else {
-            return false;
-        }
+    guard now_ns > 0 && now_ns >= issued_ns && core::sub_sat_u64(now_ns, issued_ns) <= max_age else {
+        return false;
     }
     let odcid_len = plain_r[9] as i64;
     guard odcid_len <= rfc::QUIC_MAX_CID_LEN && plain_r.len == 10 + odcid_len else { return false; }
@@ -524,6 +525,14 @@ fn maybe_queue_srv_retry(
     return eslot.stateless_tx.try_push(item);
 }
 
+inline fn derive_srv_reset_token(eslot: const QuicSrvEndpointSlot&, cid: const u8[:]) -> u8[16] {
+    var tok_hmac = core::hmac_sha256(eslot.reset_secret[..], cid);
+    defer core::secure_zeroize_32(tok_hmac);
+    var reset_tok: u8[16] = [0; 16];
+    for i in 16 { reset_tok[i] = tok_hmac[i]; }
+    return reset_tok;
+}
+
 fn reset_conn_slot_for_initial(
     c_idx:      i64,
     ep_idx:     i64,
@@ -539,14 +548,14 @@ fn reset_conn_slot_for_initial(
         return false;
     }
     let eslot .= g_quic_srv_endpoints[ep_idx];
-    var scid:      u8[..20] = [];
-    var reset_tok: u8[16]   = [0; 16];
+    var scid: u8[..20] = [];
     guard generate_unique_server_cid(ep_idx, eslot.generation, scid) else {
         return false;
     }
-    let tok_hmac = core::hmac_sha256(eslot.reset_secret[..], scid[..]);
-    for i in 16 { reset_tok[i] = tok_hmac[i]; }
+    var reset_tok = derive_srv_reset_token(eslot, scid[..]);
+    defer core::secure_zeroize_16(reset_tok);
     var skip_seed_bytes: u8[8] = [0; 8];
+    defer core::secure_zeroize_slice(skip_seed_bytes[..]);
     if !core::csprng_fill(skip_seed_bytes[..]) {
         skip_seed_bytes[0] = 1;
     }
@@ -1057,10 +1066,12 @@ fn drain_tls_secrets_and_crypto(cslot: QuicSrvConnSlot&) -> bool {
         }
     }
     var tmp_crypto: u8[>..] = [];
+    defer core::secure_zeroize_slice(tmp_crypto[..]);
     let n_init = tls::quic_tls_server_drain_crypto(cslot.tls_srv, tls::QuicTlsLevel.Initial, tmp_crypto);
     if n_init > 0 {
         guard cslot.tx_init_crypto.try_append(tmp_crypto[..]) else { return false; }
     }
+    core::secure_zeroize_slice(tmp_crypto[..]);
     tmp_crypto.clear();
     let n_hs = tls::quic_tls_server_drain_crypto(cslot.tls_srv, tls::QuicTlsLevel.Handshake, tmp_crypto);
     if n_hs > 0 {
@@ -1079,10 +1090,9 @@ fn on_tls_handshake_established(eslot: QuicSrvEndpointSlot&, cslot: QuicSrvConnS
     }
     if cslot.peer_active_cid_limit >= 2 && cslot.alt_cid.len == 0 {
         var new_cid: u8[..20] = [];
-        var new_tok: u8[16]   = [0; 16];
         if generate_unique_server_cid(cslot.ep_idx, cslot.ep_gen, new_cid) {
-            let tok_hmac = core::hmac_sha256(eslot.reset_secret[..], new_cid[..]);
-            for k in 16 { new_tok[k] = tok_hmac[k]; }
+            var new_tok = derive_srv_reset_token(eslot, new_cid[..]);
+            defer core::secure_zeroize_16(new_tok);
             if cslot.conn.alt_scids.try_push(new_cid) && cslot.alt_cid.try_set(new_cid[..]) {
                 cslot.alt_reset_token = new_tok;
                 cslot.issued_cid_max_seq = 1;
@@ -1218,24 +1228,29 @@ fn handle_post_packet_transition(
     return pump_conn_tls_crypto(eslot, cslot, now_ns);
 }
 
+struct QuicSrvDgramRxState {
+    any_handled:     bool = false,
+    saw_1rtt:        bool = false,
+    has_non_probing: bool = false,
+    is_new:          bool = false,
+}
+
 // Processes one coalesced packet at `offset`, advancing `offset` when handled or leaving it unchanged on false.
 //
 // Example:
 //   pkt = <Initial + Handshake>, offset = 0
 //   returns: true, offset = consumed Initial length
 fn step_coalesced_srv_packet(
-    eslot:           QuicSrvEndpointSlot&,
-    cslot:           QuicSrvConnSlot&,
-    c_idx:           i64,
-    pkt:             const u8[:],
-    now_ns:          u64,
-    plain:           u8[..16384]&,
-    offset:          i64&,
-    any_handled:     bool&,
-    saw_1rtt:        bool&,
-    peer_ip:         const u8[:] = "",
-    peer_port:       u16         = 0,
-    has_non_probing: bool&       = false,
+    eslot:     QuicSrvEndpointSlot&,
+    cslot:     QuicSrvConnSlot&,
+    c_idx:     i64,
+    pkt:       const u8[:],
+    now_ns:    u64,
+    plain:     u8[..16384]&,
+    offset:    i64&,
+    rx_st:     QuicSrvDgramRxState&,
+    peer_ip:   const u8[:] = "",
+    peer_port: u16         = 0,
 ) -> bool {
     let off = offset;
     guard off >= 0 && off <= pkt.len else { return false; }
@@ -1246,7 +1261,8 @@ fn step_coalesced_srv_packet(
     var htype = QuicHeaderType.Initial;
     let consumed, res = process_coalesced_packet(cslot.conn, tail, pkt.len, now_us, ack, plain, htype);
     if !res.handled {
-        if cslot.conn.state == QuicConnState.Closing || cslot.conn.state == QuicConnState.Closed {
+        if !(rx_st.is_new && !rx_st.any_handled)
+            && (cslot.conn.state == QuicConnState.Closing || cslot.conn.state == QuicConnState.Closed) {
             let reason = if cslot.conn.state == QuicConnState.Closing { "protocol error" } else { "" };
             close_conn_with_error(eslot, cslot, cslot.conn.close_code, reason, false, now_ns);
             return false;
@@ -1258,14 +1274,14 @@ fn step_coalesced_srv_packet(
         return false;
     }
     guard consumed > 0 else { return false; }
-    any_handled = true;
+    rx_st.any_handled = true;
     if htype == QuicHeaderType.OneRtt {
-        saw_1rtt = true;
+        rx_st.saw_1rtt = true;
     }
     if res.needs_ack { mark_space_ack_needed(cslot, htype); }
     let pkt_dcid = if ok_rx_hdr { rx_hdr.dcid[..] } else { "" };
     handle_decrypted_plain_frames(
-        eslot, cslot, c_idx, htype, plain[..], now_ns, pkt_dcid, peer_ip, peer_port, has_non_probing,
+        eslot, cslot, c_idx, htype, plain[..], now_ns, pkt_dcid, peer_ip, peer_port, rx_st.has_non_probing,
     );
     offset = core::add_sat_i64(offset, consumed);
     return handle_post_packet_transition(eslot, cslot, htype, now_ns);
@@ -1276,45 +1292,32 @@ inline fn peer_addr_matches_conn(cslot: const QuicSrvConnSlot&, peer_ip: const u
 }
 
 fn update_authenticated_peer_addr(
-    cslot:          QuicSrvConnSlot&,
-    peer_ip:        const u8[:],
-    peer_port:      u16,
-    dgram_len:      u64,
-    now_ns:         u64  = 0,
-    is_non_probing: bool = false,
+    cslot:     QuicSrvConnSlot&,
+    peer_ip:   const u8[:],
+    peer_port: u16,
+    dgram_len: u64,
+    now_ns:    u64 = 0,
 ) -> bool {
     if peer_addr_matches_conn(cslot, peer_ip, peer_port) {
         return true;
     }
     guard !cslot.conn.migration.migration_disabled else { return true; }
     let new_addr = new_endpoint_addr(peer_ip, peer_port);
-    if !is_non_probing && cslot.conn.migration.has_probing_path
+    if cslot.conn.migration.has_probing_path
         && addr_eq(cslot.conn.migration.probing_path.remote_addr, new_addr) {
         cslot.conn.migration.probing_path.bytes_received = core::add_sat_u64(
             cslot.conn.migration.probing_path.bytes_received, dgram_len,
         );
         return true;
     }
-    let tok, ok_tok = generate_path_challenge_token();
+    var tok, ok_tok = generate_path_challenge_token();
+    defer core::secure_zeroize_slice(tok[..]);
     guard ok_tok else { return false; }
-    if is_non_probing {
-        // RFC 9000 Section 9.3: Non-probing packet migrates active address under 3x AA until PATH_RESPONSE.
-        guard cslot.peer_ip.try_set(peer_ip) else { return false; }
-        cslot.peer_port = peer_port;
-        quic_internal::ep_rotate_active_peer_cid(cslot.conn);
-        cslot.conn.validated_address = false;
-        cslot.conn.bytes_received = dgram_len;
-        cslot.conn.bytes_sent = 0;
-        start_probing(cslot.conn.migration, new_addr, tok);
-        cslot.has_path_challenge = true;
-        cslot.probe_uses_probing_addr = false;
-    } else {
-        // RFC 9000 Section 9.3: Probing-only packet validates path before switching peer_ip:peer_port.
-        start_probing(cslot.conn.migration, new_addr, tok);
-        cslot.conn.migration.probing_path.bytes_received = dgram_len;
-        cslot.has_path_challenge = true;
-        cslot.probe_uses_probing_addr = true;
-    }
+    // RFC 9000 Section 9.3: Validate candidate path via PATH_CHALLENGE/PATH_RESPONSE before switching peer_ip:peer_port.
+    start_probing(cslot.conn.migration, new_addr, tok);
+    cslot.conn.migration.probing_path.bytes_received = dgram_len;
+    cslot.has_path_challenge = true;
+    cslot.probe_uses_probing_addr = true;
     if now_ns > 0 {
         let pto_ns = core::mul_sat_u64(compute_pto_duration(cslot.conn.rtt, 0, true), 1000);
         cslot.probe_deadline_ns = core::add_sat_u64(now_ns, max(pto_ns, 50000000));
@@ -1357,26 +1360,23 @@ fn process_conn_datagram_packets(
     }
 
     var offset: i64 = 0;
-    var any_handled = false;
-    var saw_1rtt = false;
-    var has_non_probing = false;
+    var rx_st = QuicSrvDgramRxState { is_new: is_new, .. };
     var plain: u8[..16384] = [];
     defer core::secure_zeroize_slice(plain[..]);
     let pkt_len = pkt.len;
     while offset < pkt_len {
         if !step_coalesced_srv_packet(
-            eslot, cslot, c_idx, pkt, now_ns, plain, offset, any_handled, saw_1rtt,
-            peer_ip, peer_port, has_non_probing,
+            eslot, cslot, c_idx, pkt, now_ns, plain, offset, rx_st, peer_ip, peer_port,
         ) {
             break;
         }
     }
 
-    if is_new && !any_handled {
+    if is_new && !rx_st.any_handled {
         zeroize_and_free_conn_slot(c_idx);
         return false;
     }
-    if any_handled {
+    if rx_st.any_handled {
         let same_peer = peer_addr_matches_conn(cslot, peer_ip, peer_port);
         if cslot.has_path_resp && cslot.path_resp_port == peer_port
             && core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip) {
@@ -1384,17 +1384,15 @@ fn process_conn_datagram_packets(
         }
         cslot.last_activity_ns = now_ns;
         cslot.ack_eliciting_sent_since_rx = false;
-        if saw_1rtt && !same_peer {
-            guard update_authenticated_peer_addr(
-                cslot, peer_ip, peer_port, pkt.len as u64, now_ns, has_non_probing,
-            ) else {
+        if rx_st.saw_1rtt && rx_st.has_non_probing && !same_peer && cslot.handshake_confirmed {
+            guard update_authenticated_peer_addr(cslot, peer_ip, peer_port, pkt.len as u64, now_ns) else {
                 return false;
             }
-        } else {
+        } else if same_peer {
             cslot.conn.bytes_received = core::add_sat_u64(cslot.conn.bytes_received, pkt.len as u64);
         }
     }
-    return any_handled;
+    return rx_st.any_handled;
 }
 
 // ---- Outbound Packet Assembly & Transmit Scheduler -------------------------
@@ -1449,6 +1447,7 @@ fn try_emit_close_packet(
         return false;
     }
     var plain: u8[..1500] = [];
+    defer core::secure_zeroize_slice(plain[..]);
     guard encode_srv_close_payload(cslot, space_id, plain) else {
         cslot.pending_close_tx = false;
         return false;
@@ -1596,6 +1595,7 @@ fn emit_crypto_space_packet(
         cslot.sent_chunks = saved_chunks;
     };
     var plain: u8[..1500] = [];
+    defer core::secure_zeroize_slice(plain[..]);
     populate_crypto_space_frames(
         cslot, is_initial, retx_idx, has_probe, pn, max_plain, plain, out_ack_el,
     );
@@ -1931,6 +1931,7 @@ fn try_emit_srv_unvalidated_path_resp_packet(
     }
 
     var plain: u8[..1500] = [];
+    defer core::secure_zeroize_slice(plain[..]);
     guard encode_path_response_frame(cslot.pending_path_resp, plain) else {
         return false;
     }
@@ -1983,6 +1984,7 @@ fn try_emit_srv_probe_packet(
         return false;
     }
     var plain: u8[..1500] = [];
+    defer core::secure_zeroize_slice(plain[..]);
     guard encode_path_challenge_frame(
         cslot.conn.migration.probing_path.challenge_data, plain,
     ) else {
@@ -2094,6 +2096,7 @@ fn try_emit_app_packet(
     };
 
     var plain: u8[..1500] = [];
+    defer core::secure_zeroize_slice(plain[..]);
     var has_path_probe = false;
     encode_app_control_frames(cslot, pn, now_us, plain, max_plain, out_ack_el, has_path_probe, ok_pace);
     if ok_pace {
@@ -2493,10 +2496,8 @@ fn maybe_queue_stateless_reset(
     rand_bytes.resize(rand_len, 0);
     guard core::csprng_fill(rand_bytes[..]) else { return false; }
 
-    let tok_hmac = core::hmac_sha256(eslot.reset_secret[..], dcid);
-    var reset_tok: u8[16] = [0; 16];
+    var reset_tok = derive_srv_reset_token(eslot, dcid);
     defer core::secure_zeroize_16(reset_tok);
-    for i in 16 { reset_tok[i] = tok_hmac[i]; }
 
     var item = QuicSrvStatelessTx { peer_port: peer_port, .. };
     guard item.peer_ip.try_set(peer_ip)

@@ -244,8 +244,9 @@ fn rsa_private_key_from_nd(
         guard is_valid_rsa_public_exponent(e_be, n_be) else { return empty, false; }
         return bignum::rsa_key_from_bytes_nd(n_be, e_be, d_be);
     }
-    let key65537, ok65537 = bignum::rsa_key_from_bytes_nd(n_be, RSA_DEFAULT_E_65537[..], d_be);
+    var key65537, ok65537 = bignum::rsa_key_from_bytes_nd(n_be, RSA_DEFAULT_E_65537[..], d_be);
     if ok65537 { return key65537, true; }
+    zeroize_rsa_private_key(key65537);
     return bignum::rsa_key_from_bytes_nd(n_be, RSA_DEFAULT_E_3[..], d_be);
 }
 

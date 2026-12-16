@@ -505,18 +505,34 @@ fn fragment_client_hello<B>(
     let rem_len = core::sub_sat_i64(raw_ch.len, first_record_len);
     guard rem_len > 0 && rem_len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else { return false; }
 
+    let saved_len = out_records.len;
+    var committed = false;
+    defer if !committed { out_records.resize(saved_len); };
+
     // Record 1: type 22 (handshake), legacy version 0x0301 (TLS 1.0)
-    out_records.push(22);
-    out_records.append_u16_be(0x0301);
-    out_records.append_u16_be(first_record_len as u16);
-    out_records.append(raw_ch[..first_record_len]);
-
+    let hdr1: u8[5] = [
+        22,
+        0x03,
+        0x01,
+        ((first_record_len >> 8) & 0xFF) as u8,
+        (first_record_len & 0xFF) as u8,
+    ];
     // Record 2: type 22 (handshake), legacy version 0x0301 (TLS 1.0)
-    out_records.push(22);
-    out_records.append_u16_be(0x0301);
-    out_records.append_u16_be(rem_len as u16);
-    out_records.append(raw_ch[first_record_len..]);
+    let hdr2: u8[5] = [
+        22,
+        0x03,
+        0x01,
+        ((rem_len >> 8) & 0xFF) as u8,
+        (rem_len & 0xFF) as u8,
+    ];
+    guard out_records.try_append(hdr1[..]) &&
+        out_records.try_append(raw_ch[..first_record_len]) &&
+        out_records.try_append(hdr2[..]) &&
+        out_records.try_append(raw_ch[first_record_len..]) else {
+        return false;
+    }
 
+    committed = true;
     return true;
 }
 

@@ -1100,6 +1100,10 @@ fn test_quic_stream_state_machine_recv(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_quic_stream_table(t: lit::T&) {
     var tbl = quic::new_stream_table(quic::QuicRole.Client);
+    tbl.has_remote_max_streams_bidi = true;
+    tbl.remote_max_streams_bidi = 100;
+    tbl.has_remote_max_streams_uni = true;
+    tbl.remote_max_streams_uni = 100;
 
     // Open first local client bidi stream (ID 0)
     let id0, idx0, ok0 = quic::open_local_stream(tbl, true);
@@ -2865,6 +2869,8 @@ fn test_ngtcp2_and_quinn_connection_dynamics(t: lit::T&) {
 
         // Case A: Server receives STREAM on Server-Initiated Uni stream (ID 3) -> STREAM_STATE_ERROR (cannot receive on send-only stream)
         var srv_a = quic::new_server_connection(scid[..]);
+        srv_a.stream_table.has_remote_max_streams_uni = true;
+        srv_a.stream_table.remote_max_streams_uni = 16;
         let sid_a, _, ok_open_s3 = quic::open_local_stream(srv_a.stream_table, false);
         sub.assert_true(ok_open_s3, "server opens its own Uni stream 3");
         sub.assert_eq(sid_a, 3, "server local Uni stream ID is 3");
@@ -2916,6 +2922,8 @@ fn test_ngtcp2_and_quinn_connection_dynamics(t: lit::T&) {
 
         // Case E: Server receives STREAM_DATA_BLOCKED on Server-Initiated Uni stream (ID 3) -> STREAM_STATE_ERROR
         var srv_e = quic::new_server_connection(scid[..]);
+        srv_e.stream_table.has_remote_max_streams_uni = true;
+        srv_e.stream_table.remote_max_streams_uni = 16;
         let _, _, _ = quic::open_local_stream(srv_e.stream_table, false);
         var d_sdb3: u8[..64] = [];
         d_sdb3.push(0x40);
@@ -2940,6 +2948,8 @@ fn test_ngtcp2_and_quinn_connection_dynamics(t: lit::T&) {
 
         // Case G: Client connection receives RESET_STREAM on Client-Initiated Uni stream (ID 2) -> STREAM_STATE_ERROR
         var cli_g = quic::new_client_connection(scid[..], scid[..]);
+        cli_g.stream_table.has_remote_max_streams_uni = true;
+        cli_g.stream_table.remote_max_streams_uni = 16;
         let _, _, _ = quic::open_local_stream(cli_g.stream_table, false);
         var d_rst2: u8[..64] = [];
         d_rst2.push(0x40);
@@ -3008,6 +3018,7 @@ fn test_ngtcp2_and_quinn_connection_dynamics(t: lit::T&) {
 
         // 3. ECN-CE congestion signal on PN 3 updates ecn_alpha_scaled and reduces cwnd without being overwritten
         let cwnd_before_ecn = conn.bbr.cwnd_bytes;
+        conn.app_space.tx_ect0_sent = 2;
         quic::record_sent(conn, quic::PnSpaceId.ApplicationData, 3, 12000, true, 40000);
         let ack_ecn = quic::AckFrame {
             is_ecn:          true,

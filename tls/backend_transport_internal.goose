@@ -8,6 +8,8 @@ import std;
 import .session_net_internal;
 import core;
 import .types;
+import .x509;
+import .crl;
 import .record;
 import .backend;
 import .backend_native_internal;
@@ -35,8 +37,8 @@ struct TlsBackendTransportSlot {
 
 var g_backend_transport_slots: TlsBackendTransportSlot[>..] = [];
 
-var g_backend_transport_active:   i64 = 0;
-var g_backend_transport_next_gen: u64 = 1;
+var g_backend_transport_active: i64 = 0;
+var g_backend_transport_next_gen = 1 as u64;
 
 fn next_backend_transport_gen() -> u64 {
     let gen = g_backend_transport_next_gen;
@@ -338,6 +340,16 @@ fn pure_open_blocking_client_endpoint(
     ext.client_cfg_set = true;
     ext.owns_client_rsa_key_slot = false;
     ext.client_cfg = cfg;
+    ext.client_cfg.trust_store = if tls::trust_store_retain(cfg.trust_store) {
+        cfg.trust_store
+    } else {
+        tls::TrustStoreHandle { .. }
+    };
+    ext.client_cfg.crl = if tls::crl_retain(cfg.crl) {
+        cfg.crl
+    } else {
+        tls::CrlHandle { .. }
+    };
     guard slot.server_name.try_set(cfg.server_name[..]) &&
         hs.alpn_csv.try_set(cfg.alpn[..]) &&
         hs.keylog_file.try_set(cfg.keylog_file[..]) else {
@@ -394,11 +406,11 @@ fn pure_open_blocking_server_endpoint(
     slot.rsa_key_gen = cfg.rsa_key_gen;
     slot.owns_rsa_key_slot = false;
     slot.compressed_cert_algo = cfg.compressed_cert_algo;
-    if cfg.client_trust_store.anchors.len > 0 {
+    if tls::trust_store_len(cfg.client_trust_store) > 0 && tls::trust_store_retain(cfg.client_trust_store) {
         ext.client_cfg_set = true;
         ext.client_cfg.trust_store = cfg.client_trust_store;
     }
-    slot.ca_policy_hash = compute_trust_store_policy_hash(ext.client_cfg.trust_store);
+    slot.ca_policy_hash = tls::trust_store_policy_hash(ext.client_cfg.trust_store);
     committed = true;
     return tls::TlsEndpoint { is_server: true, pure_slot: idx, pure_gen: gen, .. }, true;
 }

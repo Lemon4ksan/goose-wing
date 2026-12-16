@@ -160,8 +160,9 @@ fn test_live_https_active_probe_with_sni_and_ca_store() {
         "127.0.0.1",
         cert_der,
     ));
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+    defer tls::trust_store_release(trust);
 
     // Build an unrelated CA store so untrusted verification must fail closed.
     let other_seed: u8[32] = [0x99; 32];
@@ -173,8 +174,9 @@ fn test_live_https_active_probe_with_sni_and_ca_store() {
         "",
         other_cert,
     ));
-    var wrong_trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(wrong_trust, other_cert[..]));
+    let wrong_trust, ok_wt = tls::trust_store_alloc();
+    assert(ok_wt && tls::trust_store_add_cert_der(wrong_trust, other_cert[..]));
+    defer tls::trust_store_release(wrong_trust);
 
     let listener = net::tcp_listen("127.0.0.1", 0, 8);
     assert(listener > 0);

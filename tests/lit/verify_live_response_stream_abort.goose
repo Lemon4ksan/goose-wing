@@ -293,7 +293,7 @@ fn test_live_h2_streaming_and_rst_abort() {
     defer sess.close();
     sess.ssrf_guard.enabled = false;
     sess.insecure_skip_verify = false;
-    assert(tls::add_trust_anchor_cert_der(sess.trust_store, cert_der[..]));
+    assert(client::add_trust_anchor_cert_der(sess, cert_der[..]));
 
     var url: u8[..128] = [];
     format_url("https", "localhost", port, "/h2-stream", url);

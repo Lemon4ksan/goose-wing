@@ -192,8 +192,9 @@ fn decode_rfc5987_ext_value<B>(raw: const u8[:], out: B&) -> bool {
     guard is_utf8 || is_latin1 else { return false; }
 
     var decoded: u8[..256] = [];
-    var i:       i64       = 0;
-    while i < encoded.len {
+    let enc_n = encoded.len;
+    var i: i64 = 0;
+    while i < enc_n {
         var b = encoded[i];
         if b == '%' {
             guard i + 2 < encoded.len else { return false; }

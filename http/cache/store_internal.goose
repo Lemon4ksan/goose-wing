@@ -84,7 +84,7 @@ inline fn attach_cache_status_header(
     }
 }
 
-inline fn cached_last_modified_unix(entry: const http::CachedEntry&) -> i64, bool {
+fn cached_last_modified_unix(entry: const http::CachedEntry&) -> i64, bool {
     let lm_raw = entry.headers.get_header("last-modified");
     guard lm_raw.len > 0 else { return 0, false; }
     if entry.last_modified_sec > 0 {

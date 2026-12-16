@@ -1234,8 +1234,9 @@ fn test_h2_up_tls13_alpn_loopback() {
     var seed:     u8[32]     = [0x42; 32];
     var cert_der: u8[..2048] = [];
     assert(tls::build_test_ed25519_cert_der(seed, "h2.internal.test", "h2.internal.test", "127.0.0.1", cert_der));
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+    defer tls::trust_store_release(trust);
 
     var srv_cfg = tls::TlsBackendConfig {
         kind:               tls::TlsBackendKind.PureGoose,

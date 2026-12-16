@@ -250,16 +250,14 @@ inline fn apply_unsealed_slot_handshake_control_with_aux(
         aux.post_hs_buf.clear();
         return tls::SliceUnsealStatus.Error;
     }
+    let buf_n = aux.post_hs_buf.len;
     var pos: i64 = 0;
-    while pos < aux.post_hs_buf.len {
+    while pos < buf_n {
+        guard pos >= 0 && pos < aux.post_hs_buf.len else { break; }
         let rem = aux.post_hs_buf[pos..];
         if rem.len < 4 { break; }
-        let msg_type, msg_len, ok_m = tls::parse_handshake_header(rem);
-        guard ok_m else {
-            core::secure_zeroize_slice(aux.post_hs_buf[..]);
-            aux.post_hs_buf.clear();
-            return tls::SliceUnsealStatus.Error;
-        }
+        let msg_type = rem[0];
+        let msg_len = core::read_be_u24(rem, 1);
         let full_len = 4 + (msg_len as i64);
         guard full_len <= aux.post_hs_buf.cap else {
             core::secure_zeroize_slice(aux.post_hs_buf[..]);
@@ -517,7 +515,7 @@ fn seal_slot_handshake_bytes<B>(
         let chunk_len = min(rem.len, rfc::TLS_MAX_RECORD_PLAINTEXT_LEN);
         let rec_len = chunk_len + 22;
         let start = out_cipher.len;
-        guard core::sub_sat_i64(out_cipher.cap, start) >= rec_len else { return false; }
+        guard start >= 0 && start <= out_cipher.cap && out_cipher.cap - start >= rec_len else { return false; }
         let cap_end = start + rec_len;
         out_cipher.resize(cap_end, 0);
         let sealed_len, _, ok_s = record_seal_prepared_into(

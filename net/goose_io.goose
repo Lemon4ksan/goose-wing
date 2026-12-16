@@ -932,6 +932,37 @@ fn send_immediate_or_queue(io: HostLoop&, idx: i64, chunk: const u8[:]) -> SendS
     return SendStatus.Sent;
 }
 
+fn send2_immediate_or_queue(io: HostLoop&, idx: i64, head: const u8[:], tail: const u8[:]) -> SendStatus {
+    if head.len == 0 {
+        return send_immediate_or_queue(io, idx, tail);
+    }
+    if tail.len == 0 {
+        return send_immediate_or_queue(io, idx, head);
+    }
+    guard idx >= 0 && idx < io.slots.len else { return SendStatus.Sent; }
+    if slot_queued_bytes(io.slots[idx]) > 0 {
+        guard enqueue_slot_tx(io, idx, head) else { return SendStatus.Full; }
+        return if enqueue_slot_tx(io, idx, tail) { SendStatus.Sent } else { SendStatus.Full };
+    }
+    let sent, err = net::link_send2(io.host, io.slots[idx].host_link, head, tail);
+    if err == core::IoError.Closed || err == core::IoError.InvalidArgument {
+        io.last_os_error = io.host.last_errno;
+        mark_broken_pipe_close(io, idx);
+        return SendStatus.Closed;
+    }
+    let written = max(0, sent as i64);
+    if written < head.len {
+        guard enqueue_slot_tx(io, idx, head[written..]) else { return SendStatus.Full; }
+        return if enqueue_slot_tx(io, idx, tail) { SendStatus.Sent } else { SendStatus.Full };
+    }
+    let tail_off = core::sub_sat_i64(written, head.len);
+    if tail_off < tail.len {
+        guard tail_off >= 0 && tail_off <= tail.len else { return SendStatus.Full; }
+        return if enqueue_slot_tx(io, idx, tail[tail_off..]) { SendStatus.Sent } else { SendStatus.Full };
+    }
+    return SendStatus.Sent;
+}
+
 fn stash_paused_rx(io: HostLoop&, idx: i64, data: const u8[:]) -> bool {
     guard idx >= 0 && idx < io.slots.len && data.len > 0 else { return true; }
     let cur_len = io.slots[idx].rx.len;
@@ -1193,13 +1224,11 @@ fn send2(io: HostLoop&, link: Link, head: const u8[:], tail: const u8[:]) -> Sen
     let total = core::add_sat_i64(head.len, tail.len);
     let idx, status, proceed = precheck_send(io, link, total);
     guard proceed else { return status; }
-    let st_head = send_immediate_or_queue(io, idx, head);
-    guard st_head == SendStatus.Sent else { return st_head; }
-    let st_tail = send_immediate_or_queue(io, idx, tail);
-    if st_tail == SendStatus.Sent {
+    let tx_st = send2_immediate_or_queue(io, idx, head, tail);
+    if tx_st == SendStatus.Sent {
         finish_queued_tx(io, idx);
     }
-    return st_tail;
+    return tx_st;
 }
 
 fn pause_reading(io: HostLoop&, link: Link, paused: bool) {

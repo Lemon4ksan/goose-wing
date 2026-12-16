@@ -457,7 +457,7 @@ fn run_encrypted_h3_client_get(cfg: AccelH3ClientCfg) {
         enable_altsvc:        true,
         ..
     });
-    assert(tls::add_trust_anchor_cert_der(sess.trust_store, cert_der[..]));
+    assert(client::add_trust_anchor_cert_der(sess, cert_der[..]));
 
     var origin: u8[..64] = [];
     assert(origin.try_append("https://127.0.0.1:"));

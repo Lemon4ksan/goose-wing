@@ -115,8 +115,9 @@ fn test_tls_io_stream_in_memory() {
     let seed: u8[32] = [0x42; 32];
     assert(tls::build_test_ed25519_cert_der(seed, "solid.test", "solid.test", "", srv_cert));
 
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, srv_cert[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, srv_cert[..]));
+    defer tls::trust_store_release(trust);
 
     var cli_cfg = tls::TlsBackendConfig {
         kind:             tls::TlsBackendKind.PureGoose,

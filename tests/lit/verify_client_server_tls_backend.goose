@@ -309,8 +309,9 @@ fn test_loopback_tls_backend_transport_pure() {
     let seed: u8[32] = [0x33; 32];
     var cert_der: u8[..2048] = [];
     assert(build_test_p256_cert_der(seed, "localhost", "localhost", cert_der));
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+    defer tls::trust_store_release(trust);
 
     let listener = net::tcp_listen("127.0.0.1", 0, 8);
     assert(listener > 0);

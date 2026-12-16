@@ -166,7 +166,8 @@ fn compress_outbound_ws_wire_pmd<OutBuf>(
     guard total > 0 else { return; }
     pmd.tx_rebuilt_buf.clear();
     var off: i64 = 0;
-    while off >= 0 && off < total && total <= out_wire.len {
+    while off >= 0 && off < total {
+        guard total <= out_wire.len else { break; }
         let hdr, ok_h = realtime::parse_ws_frame_header(out_wire[off..]);
         guard ok_h && hdr.payload_len <= 0x7FFFFFFF else { break; }
         let frame_len = (hdr.header_len as i64) + (hdr.payload_len as i64);

@@ -211,10 +211,12 @@ fn json_decode_lenient(dst: u64&, r: json::Reader&) {
     }
     guard check_json_number_token_len(r) else { return; }
     var scan = at;
-    while scan < r.text.len && core::is_ascii_digit(r.text[scan]) {
+    guard at >= 0 && at <= r.text.len else { return; }
+    for b in r.text[at..] {
+        guard core::is_ascii_digit(b) else { break; }
         scan += 1;
     }
-    let is_flt = scan < r.text.len &&
+    let is_flt = scan >= 0 && scan < r.text.len &&
         (r.text[scan] == '.' || r.text[scan] == 'e' || r.text[scan] == 'E');
     if !is_flt {
         json_decode(dst, r);

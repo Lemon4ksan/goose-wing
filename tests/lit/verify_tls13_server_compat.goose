@@ -641,7 +641,7 @@ fn client_complete_with_ch1(
     ch1_msg:     const u8[:],
     cli_rand:    const u8[32]&,
     cli_priv:    const u8[32]&,
-    trust_store: const tls::TrustAnchorStore&,
+    trust_store: tls::TrustStoreHandle,
     expect_hrr:  bool,
     exp_group:   u16,
     ch2_empty:   bool,
@@ -920,13 +920,15 @@ fn test_live_handshakes() {
     var root_der: u8[..2048] = [];
     build_ed25519_cert_der(root_seed, root_seed, "Wing Root CA", "Wing Root CA", true, "", root_der);
 
-    var root_store = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(root_store, root_der[..]));
+    let root_store, ok_rs = tls::trust_store_alloc();
+    assert(ok_rs && tls::trust_store_add_cert_der(root_store, root_der[..]));
+    defer tls::trust_store_release(root_store);
 
     var rsa_der: u8[..4096] = [];
     build_rsa_leaf_cert_der("localhost", "localhost", rsa_der);
-    var rsa_store = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(rsa_store, rsa_der[..]));
+    let rsa_store, ok_rsa = tls::trust_store_alloc();
+    assert(ok_rsa && tls::trust_store_add_cert_der(rsa_store, rsa_der[..]));
+    defer tls::trust_store_release(rsa_store);
 
     let listener = net::tcp_listen("127.0.0.1", 0, 16);
     assert(listener > 0);
@@ -1256,8 +1258,9 @@ fn test_pure_endpoint_compat() {
     let ep_rsa_slot = tls_internal::g_pure_tls_slots[srv.pure_slot as i64].rsa_key_slot;
     assert(ep_rsa_slot >= 0 && tls::g_tls_rsa_keys[ep_rsa_slot as i64].in_use);
 
-    var store = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(store, rsa_der[..]));
+    let store, ok_st = tls::trust_store_alloc();
+    assert(ok_st && tls::trust_store_add_cert_der(store, rsa_der[..]));
+    defer tls::trust_store_release(store);
     var cli_cfg = tls::TlsBackendConfig {
         kind:                   tls::TlsBackendKind.PureGoose,
         is_server:              false,
@@ -1332,8 +1335,9 @@ fn test_pure_endpoint_compat() {
     assert(fc_sst == tls::TlsBackendStatus.Ok);
     defer tls::tls_endpoint_close(fc_srv);
 
-    var fc_store = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(fc_store, root_der[..]));
+    let fc_store, ok_fc = tls::trust_store_alloc();
+    assert(ok_fc && tls::trust_store_add_cert_der(fc_store, root_der[..]));
+    defer tls::trust_store_release(fc_store);
     var fc_cli_cfg = tls::TlsBackendConfig {
         kind:                   tls::TlsBackendKind.PureGoose,
         is_server:              false,
@@ -1589,7 +1593,7 @@ fn test_cumulative_handshake_timeout() {
 }
 
 fn drive_pure_client_with_big_cert(
-    root_store:    const tls::TrustAnchorStore&,
+    root_store:    tls::TrustStoreHandle,
     leaf_seed:     const u8[32]&,
     leaf_der:      const u8[:],
     cert_payload:  const u8[:],
@@ -1756,8 +1760,9 @@ fn test_large_cert_and_wide_alpn_pure_slot() {
     assert(tls_internal::encode_client_certificate_chain(big_cert_payload, "", leaf_der[..], extras[..]));
     assert(big_cert_payload.len > 20480);
 
-    var big_store = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(big_store, root_der[..]));
+    let big_store, ok_big = tls::trust_store_alloc();
+    assert(ok_big && tls::trust_store_add_cert_der(big_store, root_der[..]));
+    defer tls::trust_store_release(big_store);
 
     drive_pure_client_with_big_cert(big_store, s6, leaf_der[..], big_cert_payload[..], false);
     drive_pure_client_with_big_cert(big_store, s6, leaf_der[..], big_cert_payload[..], true);
@@ -1775,8 +1780,9 @@ fn test_large_cert_and_wide_alpn_pure_slot() {
     assert(ok_ws);
     defer tls::tls_endpoint_close(wsrv);
 
-    var wstore = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(wstore, ed_leaf[..]));
+    let wstore, ok_ws = tls::trust_store_alloc();
+    assert(ok_ws && tls::trust_store_add_cert_der(wstore, ed_leaf[..]));
+    defer tls::trust_store_release(wstore);
     var cli_cfg = tls::ClientHandshakeConfig {
         trust_store:            wstore,
         use_system_roots:       false,

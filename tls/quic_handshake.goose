@@ -15,6 +15,8 @@ import .key_schedule;
 import .handshake;
 import .handshake_internal;
 import .handshake_wire_internal;
+import .x509;
+import .crl;
 import .pem;
 import .pki_sig_internal;
 import .pki_x509_ext_internal;
@@ -223,6 +225,10 @@ fn zeroize_cli_slot(slot: QuicTlsClientSlot&) {
     core::secure_zeroize_slice(slot.eph_pub[..]);
     core::secure_zeroize_slice(slot.psk_secret[..]);
     core::secure_zeroize_slice(slot.client_cfg.client_priv_seed[..]);
+    trust_store_release(slot.client_cfg.trust_store);
+    slot.client_cfg.trust_store = TrustStoreHandle { .. };
+    crl_release(slot.client_cfg.crl);
+    slot.client_cfg.crl = CrlHandle { .. };
     if slot.owns_rsa_key_slot && slot.client_cfg.client_rsa_key_slot >= 0 {
         release_rsa_key_slot(slot.client_cfg.client_rsa_key_slot, slot.client_cfg.client_rsa_key_gen);
     }
@@ -1243,17 +1249,16 @@ fn quic_tls_server_open(
     }
     guard defer_sni || (cert_pem.len > 0 && key_pem.len > 0) else { return QuicTlsServer { .. }; }
     var srv_cfg = ServerHandshakeConfig { .. };
+    defer release_server_credentials(srv_cfg);
     if cert_pem.len > 0 || key_pem.len > 0 {
         guard cert_pem.len > 0 && key_pem.len > 0 &&
             load_server_credentials_pem(cert_pem, key_pem, srv_cfg) else {
-            release_server_credentials(srv_cfg);
             return QuicTlsServer { .. };
         }
     }
 
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
-    defer release_server_credentials(srv_cfg);
 
     let idx = alloc_quic_tls_srv_slot_idx();
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return QuicTlsServer { .. }; }
@@ -1282,12 +1287,20 @@ fn quic_tls_server_open(
 
 // Closes a `QuicTlsServer`, releasing RSA key slots and wiping all key material.
 fn quic_tls_server_close(srv: QuicTlsServer&) {
+    var old_rsa_slot: i32 = -1;
+    var old_rsa_gen:  u32 = 0;
+    defer if old_rsa_slot >= 0 { release_rsa_key_slot(old_rsa_slot, old_rsa_gen); };
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
     srv = QuicTlsServer { .. };
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return; }
-    zeroize_srv_slot(g_quic_tls_srv_slots[idx]);
+    let slot .= g_quic_tls_srv_slots[idx];
+    old_rsa_slot = slot.rsa_key_slot;
+    old_rsa_gen = slot.rsa_key_gen;
+    slot.rsa_key_slot = -1;
+    slot.rsa_key_gen = 0;
+    zeroize_srv_slot(slot);
 }
 
 fn is_srv_hs_stage(stage: QuicSrvStage) -> bool {
@@ -1405,18 +1418,27 @@ fn quic_tls_server_set_credentials_pem(
     key_pem:  const u8[:],
 ) -> QuicTlsStatus {
     var srv_cfg = ServerHandshakeConfig { .. };
+    defer release_server_credentials(srv_cfg);
+    var old_rsa_slot: i32 = -1;
+    var old_rsa_gen:  u32 = 0;
+    defer if old_rsa_slot >= 0 { release_rsa_key_slot(old_rsa_slot, old_rsa_gen); };
     let ok_pem = cert_pem.len > 0 && key_pem.len > 0 &&
         load_server_credentials_pem(cert_pem, key_pem, srv_cfg);
 
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
-    defer release_server_credentials(srv_cfg);
 
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return QuicTlsStatus.AlertError; }
     let slot .= g_quic_tls_srv_slots[idx];
     guard slot.stage == QuicSrvStage.WaitSniCredentials && slot.pending_ch_msg.len >= 4 else {
         return quic_srv_fail(slot, Alert.InternalError);
+    }
+    if ok_pem {
+        old_rsa_slot = slot.rsa_key_slot;
+        old_rsa_gen = slot.rsa_key_gen;
+        slot.rsa_key_slot = -1;
+        slot.rsa_key_gen = 0;
     }
     guard ok_pem && apply_srv_slot_creds_locked(slot, srv_cfg) else {
         core::secure_zeroize_slice(slot.pending_ch_msg[..]);
@@ -1433,6 +1455,9 @@ fn quic_tls_server_set_credentials_rpk(
     priv_seed:   const u8[32]&,
     client_auth: QuicClientAuthMode = QuicClientAuthMode.None,
 ) -> bool {
+    var old_rsa_slot: i32 = -1;
+    var old_rsa_gen:  u32 = 0;
+    defer if old_rsa_slot >= 0 { release_rsa_key_slot(old_rsa_slot, old_rsa_gen); };
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = lookup_live_srv_slot_idx(srv);
@@ -1457,6 +1482,10 @@ fn quic_tls_server_set_credentials_rpk(
         return false;
     }
 
+    old_rsa_slot = slot.rsa_key_slot;
+    old_rsa_gen = slot.rsa_key_gen;
+    slot.rsa_key_slot = -1;
+    slot.rsa_key_gen = 0;
     release_quic_srv_signing_creds(slot);
     guard slot.cert_der.try_set(spki_der) else { return false; }
     slot.priv_seed = priv_seed;
@@ -1494,6 +1523,7 @@ fn quic_tls_server_set_credentials_rpk_pem(
     };
     guard ok_oid else { return false; }
     var tmp_cfg = ServerHandshakeConfig { .. };
+    defer release_server_credentials(tmp_cfg);
     var key_label: u8[..64]   = [];
     var key_der:   u8[..4096] = [];
     var pem_cur = key_pem;
@@ -1501,20 +1531,25 @@ fn quic_tls_server_set_credentials_rpk_pem(
     guard pem_next_block(pem_cur, pem_idx, key_label, key_der) &&
         bind_server_pem_key(key_label[..], key_der[..], spki_oid[..], spki_pk[..], tmp_cfg) else {
         core::secure_zeroize_slice(key_der[..]);
-        release_server_credentials(tmp_cfg);
         return false;
     }
     core::secure_zeroize_slice(key_der[..]);
 
+    var old_rsa_slot: i32 = -1;
+    var old_rsa_gen:  u32 = 0;
+    defer if old_rsa_slot >= 0 { release_rsa_key_slot(old_rsa_slot, old_rsa_gen); };
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
-    defer release_server_credentials(tmp_cfg);
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return false; }
     let slot .= g_quic_tls_srv_slots[idx];
     guard slot.stage == QuicSrvStage.WaitClientHello1 || slot.stage == QuicSrvStage.WaitSniCredentials else {
         return false;
     }
+    old_rsa_slot = slot.rsa_key_slot;
+    old_rsa_gen = slot.rsa_key_gen;
+    slot.rsa_key_slot = -1;
+    slot.rsa_key_gen = 0;
     release_quic_srv_signing_creds(slot);
     guard slot.cert_der.try_set(spki_der) else { return false; }
     slot.priv_seed = tmp_cfg.priv_seed;
@@ -2209,6 +2244,10 @@ fn handle_cli_wait_cert(slot: QuicTlsClientSlot&, msg_type: u8, msg_slice: const
         return handle_cli_rpk_cert_msg(slot, body, msg_slice);
     }
     if msg_type == rfc::TLS_HS_COMPRESSED_CERTIFICATE {
+        // RFC 8879 Section 4: Receiving a CompressedCertificate Message - Reject unsolicited compressed cert.
+        guard slot.client_cfg.enable_cert_compression else {
+            return quic_cli_fail(slot, Alert.UnexpectedMessage);
+        }
         let offered_comp: u16[3] = [
             rfc::CERT_COMPRESSION_BROTLI,
             rfc::CERT_COMPRESSION_ZSTD,
@@ -2555,6 +2594,18 @@ fn quic_tls_client_open(
         return QuicTlsClient { .. };
     }
 
+    var pre_trust = TrustStoreHandle { .. };
+    var owns_trust = false;
+    defer if owns_trust { trust_store_release(pre_trust); };
+    if trust_pem.len > 0 {
+        let th, ok_alloc = trust_store_alloc();
+        guard ok_alloc else { return QuicTlsClient { .. }; }
+        pre_trust = th;
+        owns_trust = true;
+        let _, ok_t = trust_store_add_pem(pre_trust, trust_pem);
+        guard ok_t else { return QuicTlsClient { .. }; }
+    }
+
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx, gen = alloc_quic_cli_slot(preferred_group, key_share_mode);
@@ -2571,12 +2622,9 @@ fn quic_tls_client_open(
         zeroize_cli_slot(slot);
         return QuicTlsClient { .. };
     }
-    if trust_pem.len > 0 {
-        let _, ok_t = add_trust_anchors_pem(slot.client_cfg.trust_store, trust_pem);
-        guard ok_t else {
-            zeroize_cli_slot(slot);
-            return QuicTlsClient { .. };
-        }
+    if owns_trust {
+        slot.client_cfg.trust_store = pre_trust;
+        owns_trust = false;
     }
     slot.alpn_hash = tls_internal::compute_alpn_scope_hash(slot.alpn_csv[..]);
     slot.policy_hash = tls_internal::compute_client_policy_hash(slot.client_cfg);

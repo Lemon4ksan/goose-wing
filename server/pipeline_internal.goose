@@ -151,7 +151,9 @@ fn execute_bound_ingress_stage_verdict<UserStage>(
                 csrf_target_scheme(cfg.tls_enabled),
             );
         },
-        wire::STAGE_ID_SRV_IN_AUTH_COOKIE => { return stage_server_auth_cookie(cfg.private_jar, req, ext, now_ns); },
+        wire::STAGE_ID_SRV_IN_AUTH_COOKIE => {
+            return stage_server_auth_cookie(cfg.private_jar, req, ext, resolve_auth_wall_ns(now_ns));
+        },
         wire::STAGE_ID_SRV_IN_AUTH_JWT => {
             return stage_server_auth_jwt(cfg.jwks, cfg.jwt_options, req, ext, now_ns, res);
         },
@@ -215,7 +217,7 @@ fn evaluate_server_integrity_and_crypto(
         );
         return false;
     }
-    let now_sec = if now_ns > 0 { div_euclid(now_ns, 1000000000) as i64 } else { core::now().wall_sec };
+    let now_sec = resolve_auth_wall_sec(now_ns);
     if cfg.dpop_public_key.len > 0 {
         let dpop_jwt = http::header(req, "DPoP");
         let auth_hdr = http::header(req, rfc::HEADER_AUTHORIZATION).trim_lws();
@@ -308,7 +310,7 @@ fn dispatch_ingress_pipeline<UserStage>(
 
     // Stage: Authenticated session cookie decryption
     if (mask & server::STAGE_INGRESS_AUTH_COOKIE) != 0 {
-        let _ = stage_server_auth_cookie(cfg.private_jar, req, ext, now_ns);
+        let _ = stage_server_auth_cookie(cfg.private_jar, req, ext, resolve_auth_wall_ns(now_ns));
     }
 
     // Stage: JWT Bearer token verification
@@ -337,16 +339,21 @@ fn maybe_store_server_route_cache(
     egress_mask: u64,
     canon_url:   const u8[:] = "",
 ) {
-    let req_cc = http::parse_cache_control_headers(
-        req.headers,
-        http::CacheControlParseOptions { is_request: true, ignore_cargo_cult: true },
-    );
     guard (egress_mask & wire::STAGE_SRV_OUT_CACHE_STORE) != 0 &&
           handler_id >= 0 && req.method[..] == "GET" &&
-          !has_route_cache_blocking_request_headers(req) &&
-          !req_cc.is_no_store() else {
+          !has_route_cache_blocking_request_headers(req) else {
         cfg.route_cache.is_updating = false;
         return;
+    }
+    if http::get_inline(req.headers, http::WellKnownHeader.CacheControl).len > 0 {
+        let req_cc = http::parse_cache_control_headers(
+            req.headers,
+            http::CacheControlParseOptions { is_request: true, ignore_cargo_cult: true },
+        );
+        guard !req_cc.is_no_store() else {
+            cfg.route_cache.is_updating = false;
+            return;
+        }
     }
     let now_ms, _ = core::div_rem_u64(now_ns, 1000000);
     var cache_key: u8[..256] = [];
@@ -374,7 +381,7 @@ fn try_serve_route_cache_hit<F>(
     let wants_cookie = (f.entries_mask & server_internal::ENTRY_COOKIES) != 0;
     let cookie_unpopulated = (cfg.ext_pool.slots[e_idx].populated_entries & server_internal::ENTRY_COOKIES) == 0;
     if wants_cookie && cookie_unpopulated {
-        let _ = stage_server_auth_cookie(cfg.private_jar, req, cfg.ext_pool.slots[e_idx], now_ns);
+        let _ = stage_server_auth_cookie(cfg.private_jar, req, cfg.ext_pool.slots[e_idx], resolve_auth_wall_ns(now_ns));
     }
     guard e_idx < cfg.ext_pool.slots.len else { return false; }
     let slot .= cfg.ext_pool.slots[e_idx];
@@ -645,6 +652,7 @@ fn finalize_post_auth_and_egress<UserStage>(
     sctx:          server::ServerStageCtx&,
     user_stage:    UserStage&,
 ) -> server::PipelineOutcome {
+    defer handle_head_method_suppression(req.method[..], res);
     guard verify_pipeline_body_stream(cfg, req, sctx, res, user_stage) else {
         return server::PipelineOutcome.CsrfRejected;
     }

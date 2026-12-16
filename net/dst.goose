@@ -445,7 +445,7 @@ inline fn dst_tcp_is_dir_closed(link: const DstTcpLink&, dir: DstDir) -> bool {
     };
 }
 
-inline fn dst_tcp_short_result(world: DstWorld&, idx: i64, dir: DstDir, sent: i64) -> i64, core::IoError {
+fn dst_tcp_short_result(world: DstWorld&, idx: i64, dir: DstDir, sent: i64) -> i64, core::IoError {
     guard idx >= 0 && idx < world.tcp_links.len else { return sent, core::IoError.ShortWrite; }
     let rst_now = if dir == DstDir.BToA {
         world.tcp_links[idx].rst_sent_b_to_a

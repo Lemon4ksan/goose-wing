@@ -44,7 +44,7 @@ PACKAGES = [
 # // RFC 9113 Section 4.3: Header Compression and Decompression
 # // RFC 7616 Section 3.4.2.2: Calculation of the "response" Directive
 CITATION_RE = re.compile(
-    r"(?:(?:RFC|rfc)\s*(\d+))"
+    r"(?:\b(?:RFC|rfc)\s*(\d+))"
     r"(?:[,\s]+(?:(?:§|Section|sec\.?|part)\s*([\d\.]+)))?"
     r"(?:\s*:\s*([^\n\r]+))?",
     re.IGNORECASE,

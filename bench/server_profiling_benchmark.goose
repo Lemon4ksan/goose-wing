@@ -12,10 +12,45 @@ import crypto from "SorinS/goose-crypto@v0.9.8";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
+namespace http = wing_http;
 namespace net = wing_net;
 namespace security = wing_security;
 namespace server = wing_server;
 namespace wire = wing_wire;
+
+struct MetricsStage {
+    payload: u8[..2048] = [],
+}
+
+fn wing_server::on_server_stage(
+    stage: MetricsStage&,
+    phase: wire::ServerHookPhase,
+    _cfg:  server::ServerPipelineConfig&,
+    _req:  const http::Request&,
+    ctx:   server::ServerStageCtx&,
+    res:   http::Response&,
+) -> wire::StageVerdict {
+    guard phase == wire::ServerHookPhase.RouteHandler && ctx.handler_id == 1003 else {
+        return wire::StageVerdict.Continue;
+    }
+    http::set_header(res, "content-type", "application/json");
+    let _ = res.body.try_set(stage.payload[..]);
+    res.status_code = 200;
+    return wire::StageVerdict.ShortCircuit { status_code: 200 };
+}
+
+fn build_metrics_gzip_payload() -> u8[..2048] {
+    var out: u8[..2048] = [];
+    out.append("{\"service\":\"goose-wing\",\"metrics\":[");
+    for i in 24 {
+        if i > 0 { out.append(","); }
+        out.append("{\"node\":\"worker-");
+        (i as u64).format_u64_dec(out);
+        out.append("\",\"rps\":61420,\"p99_us\":710,\"allocs\":0,\"status\":\"healthy\"}");
+    }
+    out.append("]}");
+    return out;
+}
 
 fn wire_req_plaintext() -> u8[..256] {
     var out: u8[..256] = [];
@@ -180,14 +215,15 @@ fn main() {
 
     lit::bench(suite, "Full_Pipeline_Gzip_Compress") { b =>
         var server = setup_full_pipeline_server();
+        var metrics_stage = MetricsStage { payload: build_metrics_gzip_payload() };
         let req_buf = wire_req_gzip();
         let req_wire = req_buf[..];
-        var resp_wire: u8[..2048] = [];
-        lit::bench_set_bytes(b, req_wire.len);
+        var resp_wire: u8[..4096] = [];
+        lit::bench_set_bytes(b, metrics_stage.payload.len);
         lit::bench_reset_timer(b);
         for _ in b.n {
             let _, _, _, _ = server::handle_connection_wire_pipelined_stream(
-                server, "127.0.0.1", req_wire, 1000000000, resp_wire,
+                server, "127.0.0.1", req_wire, 1000000000, resp_wire, metrics_stage,
             );
         }
     };

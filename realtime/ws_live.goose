@@ -510,7 +510,8 @@ fn ws_drain_peer_close(conn: WsConn&, drain_timeout_ms: u32) {
         guard has_budget else { break; }
         let n = conn.tr.recv_slice(chunk[..], rem_ms);
         guard n > 0 && n <= chunk.len else { break; }
-        guard core::add_sat_i64(conn.rx_buf.len, n) <= WS_LIVE_MAX_RX_WIRE_BYTES else { break; }
+        guard conn.rx_buf.len <= WS_LIVE_MAX_RX_WIRE_BYTES &&
+              n <= WS_LIVE_MAX_RX_WIRE_BYTES - conn.rx_buf.len else { break; }
         conn.rx_buf.append(chunk[..n]);
     }
 }

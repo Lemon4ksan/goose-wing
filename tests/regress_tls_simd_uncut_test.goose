@@ -322,16 +322,17 @@ fn test_pure_kex_ku_comp_sid(t: lit::T&) {
     let seed: u8[32] = [0x47; 32];
     var cert_der: u8[..2048] = [];
     assert(tls::build_test_ed25519_cert_der(seed, "uncut.example", "uncut.example", "127.0.0.1", cert_der));
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+    defer tls::trust_store_release(trust);
 
     t.run("PureGoose secp384r1 KEX, KeyUpdate(1), compressed certs & CSPRNG legacy_sid") { sub =>
         var cli_cfg = tls::TlsBackendConfig {
             kind:                    tls::TlsBackendKind.PureGoose,
             is_server:               false,
-            enable_cert_compression: true,
-            enable_session_tickets:  true,
             trust_store:             trust,
+            enable_session_tickets:  true,
+            enable_cert_compression: true,
             ..
         };
         assert(cli_cfg.server_name.try_set("uncut.example"));
@@ -339,9 +340,9 @@ fn test_pure_kex_ku_comp_sid(t: lit::T&) {
             kind:                    tls::TlsBackendKind.PureGoose,
             is_server:               true,
             priv_seed:               seed,
-            enable_cert_compression: true,
-            cert_compression_algo:   rfc::CERT_COMPRESSION_ZLIB,
             enable_session_tickets:  true,
+            cert_compression_algo:   rfc::CERT_COMPRESSION_ZLIB,
+            enable_cert_compression: true,
             ..
         };
         assert(srv_cfg.cert_der.try_set(cert_der[..]));
@@ -406,16 +407,17 @@ fn test_pure_0rtt_and_replay(t: lit::T&) {
     let seed: u8[32] = [0x47; 32];
     var cert_der: u8[..2048] = [];
     assert(tls::build_test_ed25519_cert_der(seed, "uncut.example", "uncut.example", "127.0.0.1", cert_der));
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+    defer tls::trust_store_release(trust);
 
     t.run("PureGoose 0-RTT acceptance, EndOfEarlyData & strike-register replay rejection") { sub =>
         var cli_cfg = tls::TlsBackendConfig {
             kind:                   tls::TlsBackendKind.PureGoose,
             is_server:              false,
+            trust_store:            trust,
             enable_session_tickets: true,
             enable_early_data:      true,
-            trust_store:            trust,
             ..
         };
         assert(cli_cfg.server_name.try_set("uncut.example"));
@@ -470,8 +472,9 @@ fn test_pure_hrr_ech_and_mtls(t: lit::T&) {
     let seed: u8[32] = [0x47; 32];
     var cert_der: u8[..2048] = [];
     assert(tls::build_test_ed25519_cert_der(seed, "uncut.example", "uncut.example", "127.0.0.1", cert_der));
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+    defer tls::trust_store_release(trust);
 
     t.run("PureGoose HRR PQ CH2 share exclusion, ECH acceptance/retry & mTLS CertificateRequired") { sub =>
         let sk_ech: u8[32] = [0x77; 32];
@@ -484,8 +487,8 @@ fn test_pure_hrr_ech_and_mtls(t: lit::T&) {
         var cli_ech_cfg = tls::TlsBackendConfig {
             kind:            tls::TlsBackendKind.PureGoose,
             is_server:       false,
-            ech_config_list: ech_list,
             trust_store:     trust,
+            ech_config_list: ech_list,
             ..
         };
         assert(cli_ech_cfg.server_name.try_set("uncut.example"));
@@ -525,8 +528,8 @@ fn test_pure_hrr_ech_and_mtls(t: lit::T&) {
             kind:                tls::TlsBackendKind.PureGoose,
             is_server:           true,
             priv_seed:           seed,
-            require_client_cert: true,
             trust_store:         trust,
+            require_client_cert: true,
             ..
         };
         assert(mtls_srv_cfg.cert_der.try_set(cert_der[..]));
@@ -598,14 +601,18 @@ fn test_quic_handshake_parity(t: lit::T&) {
         sub.assert_true(tls::quic_tls_server_set_session_ticket_config(srv2, true, 4096));
         var ed_cli_cfg = tls::ClientHandshakeConfig {
             use_system_roots:       false,
-            enable_session_tickets: true,
             enable_early_data:      true,
+            enable_session_tickets: true,
             verify_mode:            tls::QuicClientVerifyMode.VerifyTrustAndSan,
             ..
         };
         assert(ed_cli_cfg.server_name.try_set("q.example"));
-        let _, ok_anc = tls::add_trust_anchors_pem(ed_cli_cfg.trust_store, cert_pem[..]);
+        let ed_trust, ok_edt = tls::trust_store_alloc();
+        assert(ok_edt);
+        defer tls::trust_store_release(ed_trust);
+        let _, ok_anc = tls::trust_store_add_pem(ed_trust, cert_pem[..]);
         assert(ok_anc);
+        ed_cli_cfg.trust_store = ed_trust;
         var cli2 = tls::quic_tls_client_open_with_config(
             ed_cli_cfg, alpn_h3[..], tp[..], rfc::GROUP_X25519_MLKEM768,
         );
@@ -772,7 +779,7 @@ fn test_x509_pki_and_revocation(t: lit::T&) {
         sub.assert_true(ok_h256 && ok_h512 && ok_p256_512 && dig256[16..48] == core::sha256(msg)[..]);
         sub.assert_true(dig512[..] == core::sha512(msg)[..48] && p256_h512[..] == core::sha512(msg)[..32]);
 
-        // Test > 4 KiB CRL in ClientHandshakeConfig.crl_der_large and parse_x509_crl.
+        // Test > 4 KiB CRL in ClientHandshakeConfig.crl (`CrlHandle`) and parse_x509_crl.
         var big_crl_cfg = tls::ClientHandshakeConfig { .. };
         var big_entries: u8[..6000] = [];
         for si in 260 {
@@ -813,7 +820,10 @@ fn test_x509_pki_and_revocation(t: lit::T&) {
         append_der_tlv(big_crl_in, rfc::ASN1_TAG_BIT_STRING, cbits[..]);
         var big_crl: u8[..7600] = [];
         append_der_tlv(big_crl, rfc::ASN1_TAG_SEQUENCE, big_crl_in[..]);
-        sub.assert_true(big_crl.len > 4096 && big_crl_cfg.crl_der_large.try_set(big_crl[..]));
+        let big_crl_h, ok_big_crl = tls::crl_alloc(big_crl[..]);
+        defer tls::crl_release(big_crl_h);
+        big_crl_cfg.crl = big_crl_h;
+        sub.assert_true(big_crl.len > 4096 && ok_big_crl && tls::crl_len(big_crl_cfg.crl) == big_crl.len);
         var parsed_big = tls::ParsedCrl { .. };
         sub.assert_true(tls::parse_x509_crl(big_crl[..], parsed_big));
 

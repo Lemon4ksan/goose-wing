@@ -454,6 +454,10 @@ fn record_prepare_seal(
     guard inner_type >= rfc::TLS_CONTENT_ALERT && inner_type <= rfc::TLS_CONTENT_APPLICATION_DATA else {
         return zero_nonce, 0, 0, Alert.UnexpectedMessage, false;
     }
+    // RFC 8446 Section 5.4: Record Padding - zero-length handshake and alert records MUST NOT be sent.
+    guard plen > 0 || inner_type == rfc::TLS_CONTENT_APPLICATION_DATA else {
+        return zero_nonce, 0, 0, Alert.UnexpectedMessage, false;
+    }
     let inner_len = plen + 1;
     let ct_body_len = inner_len + rfc::TLS_AEAD_TAG_LEN;
     let total_len = 5 + ct_body_len;

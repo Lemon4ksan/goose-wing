@@ -560,16 +560,16 @@ fn find_entry_in_entries(
     spill_raw: const u8[:],
     name:      const u8[:],
     hname:     u32,
-) -> const u8[:] {
+) -> const u8[:], bool {
     for &entry in entries {
         if entry.name_hash == hname {
             let entry_name = http::resolve_entry_name_buf(stack_raw, spill_raw, entry);
             if entry_name.eq_ascii_fold(name) {
-                return http::resolve_entry_value_buf(stack_raw, spill_raw, entry);
+                return http::resolve_entry_value_buf(stack_raw, spill_raw, entry), true;
             }
         }
     }
-    return "";
+    return "", false;
 }
 
 fn calc_entry_match_bytes(raw: const u8[:], e: const http::HeaderEntry&, name: const u8[:]) -> i64 {

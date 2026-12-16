@@ -55,9 +55,13 @@ fn run_verified_tls13_h2_and_reuse(port: u16) -> bool, bool {
     ) else {
         return false, false;
     }
-    guard tls::add_trust_anchor_cert_der(s.trust_store, cert_der[..]) else {
+    let ts, ok_ts = tls::trust_store_alloc();
+    guard ok_ts && tls::trust_store_add_cert_der(ts, cert_der[..]) else {
+        tls::trust_store_release(ts);
+        client::close(s);
         return false, false;
     }
+    s.trust_store = ts;
 
     let r1, err1 = client::get(s, "/secure-hello");
     let ok1 = http::ok(err1) &&
@@ -214,11 +218,21 @@ fn build_probe_config(
     }
     guard ca_path.len > 0 && ca_path != "-" else { return true; }
     if kind == tls::TlsBackendKind.PureGoose || kind == tls::TlsBackendKind.Auto {
-        let added, ok_pem = tls::load_trust_anchors_pem_file(cfg.trust_store, ca_path);
-        guard ok_pem && added > 0 else { return false; }
+        let th, ok_th = tls::trust_store_alloc();
+        guard ok_th else { return false; }
+        let added, ok_pem = tls::trust_store_load_pem_file(th, ca_path);
+        guard ok_pem && added > 0 else {
+            tls::trust_store_release(th);
+            return false;
+        }
+        cfg.trust_store = th;
     }
     if kind != tls::TlsBackendKind.PureGoose {
-        guard cfg.ca_file.try_set(ca_path) else { return false; }
+        guard cfg.ca_file.try_set(ca_path) else {
+            tls::trust_store_release(cfg.trust_store);
+            cfg.trust_store = tls::TrustStoreHandle { .. };
+            return false;
+        }
     }
     return true;
 }
@@ -270,6 +284,7 @@ fn run_probe_cmd(a: u8[:][>..]&) {
     }
 
     var cfg = tls::TlsBackendConfig { .. };
+    defer tls::trust_store_release(cfg.trust_store);
     guard build_probe_config(kind, min_ver, a[6], a[7], a[8], cfg) else {
         print("PROBE\tConfigError\t-\t0\n");
         return;
@@ -310,16 +325,20 @@ fn run_bad_record_mac_probe(host: const u8[:], port: u16) -> bool {
         seed, "goose-wing.local", "goose-wing.local", "127.0.0.1", cert_der,
     ) else { return false; }
 
+    let th, ok_th = tls::trust_store_alloc();
+    guard ok_th else { return false; }
+    defer tls::trust_store_release(th);
     var cfg = tls::TlsBackendConfig {
         kind:                 tls::TlsBackendKind.PureGoose,
         min_version:          tls::TlsMinVersion.Tls13,
         is_server:            false,
         insecure_skip_verify: false,
+        trust_store:          th,
         ..
     };
     guard cfg.server_name.try_set("goose-wing.local") &&
           encode_alpn_csv("http/1.1", cfg.alpn_wire) &&
-          tls::add_trust_anchor_cert_der(cfg.trust_store, cert_der[..]) else {
+          tls::trust_store_add_cert_der(th, cert_der[..]) else {
         return false;
     }
 

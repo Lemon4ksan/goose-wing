@@ -8,6 +8,7 @@ import std;
 import core;
 import .internal;
 import .types;
+import .pki_slot_internal;
 
 namespace core = wing_core;
 namespace rfc = wing_rfc;
@@ -34,7 +35,7 @@ extern fn native_pure_stek_rotate(key36: const u8[:]) -> i32 = "wing_pure_stek_r
 var g_pure_server_stek_ring:    tls::TicketKeyRing = tls::TicketKeyRing { .. };
 var g_pure_server_stek_ready:   bool               = false;
 var g_pure_server_stek_cleared: bool               = false;
-var g_ticket_lru_seq:           u64                = 0;
+var g_ticket_lru_seq = 0 as u64;
 
 inline fn bump_ticket_lru(entry: tls::CachedSessionTicket&) {
     g_ticket_lru_seq = core::add_sat_u64(g_ticket_lru_seq, 1);
@@ -43,7 +44,7 @@ inline fn bump_ticket_lru(entry: tls::CachedSessionTicket&) {
 
 inline fn select_lru_ticket_slot(table: const tls::CachedSessionTicket[16]&) -> i64 {
     var best_idx: i64 = 0;
-    var best_seq: u64 = table[0].lru_seq;
+    var best_seq = table[0].lru_seq;
     for i in 16 {
         if i == 0 { continue; }
         if !table[i].in_use { return i; }
@@ -404,7 +405,7 @@ fn open_pure_server_stateless_ticket_full(
     out_issued_ms:       i64&,
     out_max_early:       u32&,
 ) -> bool {
-    var unused_alpn_hash: u64 = 0;
+    var unused_alpn_hash = 0 as u64;
     return open_pure_server_stateless_ticket_with_alpn(
         ticket_id, require_client_cert, cur_ms, server_name, ca_policy_hash,
         out_psk, out_cipher_suite, out_age_add, out_issued_ms, out_max_early, unused_alpn_hash,
@@ -461,27 +462,6 @@ inline fn compute_alpn_scope_hash(alpn_csv: const u8[:]) -> u64 {
     return core::fnv1a_64(alpn_csv);
 }
 
-fn sha256_update_trust_store(ctx: core::Sha256Ctx&, store: const tls::TrustAnchorStore&) {
-    var hdr: u8[8] = [0; 8];
-    core::write_le_u64_at(hdr[..], 0, store.anchors.len as u64);
-    core::sha256_update(ctx, hdr[..]);
-    for &a in store.anchors {
-        let valid_b: u8[1] = [if a.is_valid { 1 } else { 0 }];
-        core::sha256_update(ctx, valid_b[..]);
-        core::sha256_update(ctx, a.subject_dn_sha256[..]);
-        core::sha256_update(ctx, a.spki_sha256[..]);
-        core::sha256_update(ctx, a.cert_der_sha256[..]);
-    }
-}
-
-fn compute_trust_store_policy_hash(store: const tls::TrustAnchorStore&) -> u64 {
-    guard store.anchors.len > 0 else { return 0; }
-    var ctx = core::Sha256Ctx { .. };
-    sha256_update_trust_store(ctx, store);
-    let dig = core::sha256_final(ctx);
-    return core::read_le_u64(dig[..], 0);
-}
-
 fn sha256_update_client_auth_ext(ctx: core::Sha256Ctx&, cfg: const tls::ClientHandshakeConfig&) {
     var ext_hdr: u8[16] = [0; 16];
     ext_hdr[0] = match cfg.server_cert_type {
@@ -507,8 +487,14 @@ fn sha256_update_client_auth_ext(ctx: core::Sha256Ctx&, cfg: const tls::ClientHa
     core::write_le_u32_at(ext_hdr[..], 12, cfg.ech_config_list.len as u32);
     core::sha256_update(ctx, ext_hdr[..]);
 
-    let crl_bytes = if cfg.crl_der_large.len > 0 { cfg.crl_der_large[..] } else { cfg.crl_der[..] };
-    if crl_bytes.len > 0 { core::sha256_update(ctx, crl_bytes); }
+    let crl_i, has_crl = pki_crl_retain_index(cfg.crl);
+    defer if has_crl { pki_crl_release(cfg.crl); };
+    if has_crl {
+        if crl_i >= 0 && crl_i < g_tls_crls.len {
+            let cslot .= g_tls_crls[crl_i];
+            if cslot.der.len > 0 { core::sha256_update(ctx, cslot.der[..]); }
+        }
+    }
     if cfg.client_cert_der.len > 0 { core::sha256_update(ctx, cfg.client_cert_der[..]); }
     for &chain_cert in cfg.client_chain_der {
         var clen_buf: u8[4] = [0; 4];
@@ -526,6 +512,23 @@ fn sha256_update_client_auth_ext(ctx: core::Sha256Ctx&, cfg: const tls::ClientHa
 }
 
 fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
+    let crl_i, has_crl = pki_crl_retain_index(cfg.crl);
+    defer if has_crl { pki_crl_release(cfg.crl); };
+    var crl_len: u32 = 0;
+    if has_crl {
+        if crl_i >= 0 && crl_i < g_tls_crls.len {
+            crl_len = g_tls_crls[crl_i].der.len as u32;
+        }
+    }
+    let ts_i, has_ts = pki_trust_store_retain_index(cfg.trust_store);
+    defer if has_ts { pki_trust_store_release(cfg.trust_store); };
+    var ts_len: u32 = 0;
+    if has_ts {
+        if ts_i >= 0 && ts_i < g_tls_trust_stores.len {
+            ts_len = g_tls_trust_stores[ts_i].store.anchors.len as u32;
+        }
+    }
+
     var ctx = core::Sha256Ctx { .. };
     var hdr: u8[32] = [0; 32];
     hdr[0] = if cfg.insecure_skip_verify { 1 } else { 0 };
@@ -533,10 +536,9 @@ fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
     hdr[2] = if cfg.require_ocsp_stapling { 1 } else { 0 };
     hdr[3] = if cfg.enable_pq_hybrid { 1 } else { 0 };
     core::write_le_u64_at(hdr[..], 4, cfg.expired_leaf_grace_sec as u64);
-    let crl_bytes = if cfg.crl_der_large.len > 0 { cfg.crl_der_large[..] } else { cfg.crl_der[..] };
-    core::write_le_u32_at(hdr[..], 12, crl_bytes.len as u32);
+    core::write_le_u32_at(hdr[..], 12, crl_len);
     core::write_le_u32_at(hdr[..], 16, cfg.client_cert_der.len as u32);
-    core::write_le_u32_at(hdr[..], 20, cfg.trust_store.anchors.len as u32);
+    core::write_le_u32_at(hdr[..], 20, ts_len);
     hdr[24] = match cfg.ct_policy {
         Disabled => 0,
         LogValid => 1,
@@ -549,7 +551,12 @@ fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
     core::sha256_update(ctx, hdr[..]);
 
     sha256_update_client_auth_ext(ctx, cfg);
-    sha256_update_trust_store(ctx, cfg.trust_store);
+    if has_ts && ts_i >= 0 && ts_i < g_tls_trust_stores.len {
+        sha256_update_trust_store(ctx, g_tls_trust_stores[ts_i].store);
+    } else {
+        let zero_cnt: u8[8] = [0; 8];
+        core::sha256_update(ctx, zero_cnt[..]);
+    }
     let dig = core::sha256_final(ctx);
     return core::read_le_u64(dig[..], 0);
 }
@@ -714,7 +721,7 @@ fn lookup_server_ticket_with_meta(
     server_name:         const u8[:] = "",
     ca_policy_hash:      u64         = 0,
 ) -> bool {
-    var alpn_hash: u64 = 0;
+    var alpn_hash = 0 as u64;
     return lookup_server_ticket_with_alpn_meta(
         ticket_id, require_client_cert, out_psk, out_cipher_suite,
         out_age_add, out_issued_ms, out_max_early, alpn_hash, now_ms, server_name, ca_policy_hash,

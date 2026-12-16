@@ -245,24 +245,44 @@ fn load_client_mtls_pem_files(
     return true;
 }
 
-fn load_crl_der_file(path: const u8[:], out_crl_der: u8[..65536]&) -> bool {
-    guard path.len > 0 && path.len <= 4096 else { return false; }
+fn load_crl_handle_from_file(path: const u8[:]) -> tls::CrlHandle, bool {
+    guard path.len > 0 && path.len <= 4096 else { return tls::CrlHandle { .. }, false; }
     var raw: u8[>..] = [];
     defer core::secure_zeroize_slice(raw[..]);
-    guard read_file(path, raw) && raw.len > 0 && raw.len <= 131072 else { return false; }
+    guard read_file(path, raw) && raw.len > 0 && raw.len <= 131072 else {
+        return tls::CrlHandle { .. }, false;
+    }
     var der_buf: u8[..65536] = [];
     if core::find(raw[..], "-----BEGIN ") >= 0 {
         var idx:   i64      = 0;
         var label: u8[..64] = [];
         guard tls::pem_next_block(raw[..], idx, label, der_buf) && label[..] == "X509 CRL" else {
-            return false;
+            return tls::CrlHandle { .. }, false;
         }
     } else {
-        guard der_buf.try_set(raw[..]) else { return false; }
+        guard der_buf.try_set(raw[..]) else { return tls::CrlHandle { .. }, false; }
     }
     var parsed = tls::ParsedCrl { .. };
-    guard tls::parse_x509_crl(der_buf[..], parsed) else { return false; }
-    return out_crl_der.try_set(der_buf[..]);
+    guard tls::parse_x509_crl(der_buf[..], parsed) else { return tls::CrlHandle { .. }, false; }
+    return tls::crl_alloc(der_buf[..]);
+}
+
+// Releases any temporary CRL or file-loaded trust-store handles allocated inside `tls_cfg`
+// without releasing the caller's `session_trust_store`.
+fn release_pure_tls_client_config_handles(
+    tls_cfg:             tls::ClientHandshakeConfig&,
+    session_trust_store: tls::TrustStoreHandle,
+) {
+    let owned_temp_ts = tls::trust_store_is_valid(tls_cfg.trust_store) && (
+        tls_cfg.trust_store.slot_idx != session_trust_store.slot_idx ||
+        tls_cfg.trust_store.generation != session_trust_store.generation
+    );
+    if owned_temp_ts {
+        tls::trust_store_release(tls_cfg.trust_store);
+    }
+    tls_cfg.trust_store = tls::TrustStoreHandle { .. };
+    tls::crl_release(tls_cfg.crl);
+    tls_cfg.crl = tls::CrlHandle { .. };
 }
 
 fn stage_client_url_hsts(
@@ -362,6 +382,7 @@ fn establish_https_proxy_transport(
 
     var tls_cfg = tls::ClientHandshakeConfig { .. };
     defer core::secure_zeroize_32(tls_cfg.client_priv_seed);
+    defer release_pure_tls_client_config_handles(tls_cfg, session.trust_store);
     let prep_err = prepare_pure_tls_client_config(
         session, proxy_host, "", effective_insecure_skip, eff_timeout, now_sec, tls_cfg, "http/1.1",
     );
@@ -411,6 +432,7 @@ fn establish_backend_tls_connection(
         enable_early_data:       session.enable_early_data,
         ..
     };
+    defer tls::crl_release(bcfg.crl);
     guard bcfg.server_name.try_set(host_str) else {
         return -1, [], http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS server_name exceeds capacity");
     }
@@ -439,9 +461,11 @@ fn establish_backend_tls_connection(
         }
     }
     if session.tls_crl_file.len > 0 {
-        guard load_crl_der_file(session.tls_crl_file[..], bcfg.crl_der_large) else {
+        let crl_h, ok_crl = load_crl_handle_from_file(session.tls_crl_file[..]);
+        guard ok_crl else {
             return -1, [], http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS CRL file load failed");
         }
+        bcfg.crl = crl_h;
     }
     if session.tls_keylog_file.len > 0 {
         guard bcfg.keylog_file.try_set(session.tls_keylog_file[..]) else {
@@ -486,11 +510,17 @@ fn prepare_pure_tls_client_config(
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS server_name or ALPN exceeds capacity");
     }
     tls_cfg.trust_store = session.trust_store;
-    if !effective_insecure_skip && tls_cfg.trust_store.anchors.len == 0 && session.tls_ca_file.len > 0 {
-        let _, ok_ca = tls::load_trust_anchors_pem_file(tls_cfg.trust_store, session.tls_ca_file[..]);
+    if !effective_insecure_skip && tls::trust_store_len(tls_cfg.trust_store) == 0 && session.tls_ca_file.len > 0 {
+        let ca_handle, ok_alloc = tls::trust_store_alloc();
+        guard ok_alloc else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS trust store pool exhausted");
+        }
+        let _, ok_ca = tls::trust_store_load_pem_file(ca_handle, session.tls_ca_file[..]);
         guard ok_ca else {
+            tls::trust_store_release(ca_handle);
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS CA bundle load failed");
         }
+        tls_cfg.trust_store = ca_handle;
     }
     let shaping = fingerprint::to_wire_shaping_config(session.profile_spec);
     tls_cfg.insecure_skip_verify = effective_insecure_skip;
@@ -523,9 +553,11 @@ fn prepare_pure_tls_client_config(
         }
     }
     if session.tls_crl_file.len > 0 {
-        guard load_crl_der_file(session.tls_crl_file[..], tls_cfg.crl_der_large) else {
+        let crl_h, ok_crl = load_crl_handle_from_file(session.tls_crl_file[..]);
+        guard ok_crl else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS CRL file load failed");
         }
+        tls_cfg.crl = crl_h;
     }
     return http::Error { .. };
 }
@@ -583,6 +615,7 @@ fn establish_https_transport(
 
     var tls_cfg = tls::ClientHandshakeConfig { .. };
     defer core::secure_zeroize_32(tls_cfg.client_priv_seed);
+    defer release_pure_tls_client_config_handles(tls_cfg, session.trust_store);
     let prep_err = prepare_pure_tls_client_config(
         session, host_str, ech_list, effective_insecure_skip, tls_timeout_ms, now_sec, tls_cfg,
         alpn_override,

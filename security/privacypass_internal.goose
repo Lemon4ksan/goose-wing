@@ -435,7 +435,7 @@ const OID_SHA384:         const u8[9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x0
 // Example:
 //   der = [0x06, 0x09, 0x60, 0x86, ...], idx = 0
 //   returns: oid_bytes, ok = true, idx = 11
-inline fn parse_der_oid_tlv(der: const u8[:], idx: i64&) -> const u8[:], bool {
+fn parse_der_oid_tlv(der: const u8[:], idx: i64&) -> const u8[:], bool {
     let saved = idx;
     let tag, len, ok = core::parse_der_tlv_header(der, idx);
     let cur = idx;

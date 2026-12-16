@@ -85,7 +85,7 @@ inline fn strip_ipv6_brackets_host(s: const u8[:]) -> const u8[:] {
     return s;
 }
 
-inline fn split_bracketed_no_proxy_host_port(entry: const u8[:]) -> const u8[:], u16, bool {
+fn split_bracketed_no_proxy_host_port(entry: const u8[:]) -> const u8[:], u16, bool {
     let close_idx = entry.index_of_byte(']');
     guard close_idx > 0 && close_idx < entry.len else { return entry, 0, false; }
     let host_part = entry[1..close_idx];
@@ -98,7 +98,7 @@ inline fn split_bracketed_no_proxy_host_port(entry: const u8[:]) -> const u8[:],
     return host_part, port_val as u16, true;
 }
 
-inline fn split_no_proxy_host_port(entry: const u8[:]) -> const u8[:], u16, bool {
+fn split_no_proxy_host_port(entry: const u8[:]) -> const u8[:], u16, bool {
     if entry.len >= 2 && entry[0] == '[' {
         return split_bracketed_no_proxy_host_port(entry);
     }

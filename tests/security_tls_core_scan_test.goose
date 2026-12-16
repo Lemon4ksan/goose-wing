@@ -83,10 +83,13 @@ fn make_pure_client(
     trust: const tls::TrustAnchorStore&,
     opts:  const PureClientTestOpts&,
 ) -> tls::TlsEndpoint {
+    let th, ok_th = tls::trust_store_from(trust);
+    assert(ok_th);
+    defer tls::trust_store_release(th);
     var cfg = tls::TlsBackendConfig {
         kind:                   tls::TlsBackendKind.PureGoose,
         is_server:              false,
-        trust_store:            trust,
+        trust_store:            th,
         use_system_roots:       false,
         enable_session_tickets: false,
         require_alpn_match:     opts.require_alpn_match,
@@ -1039,10 +1042,13 @@ fn test_alert_422_io_stream_no_31bit_wrap(t: lit::T&) {
         ..
     };
     t.require_true(srv_cfg.cert_der.try_set(srv_b.cert_der[..]));
+    let th, ok_th = tls::trust_store_from(srv_b.trust);
+    t.require_true(ok_th);
+    defer tls::trust_store_release(th);
     var cli_cfg = tls::TlsBackendConfig {
         kind:                   tls::TlsBackendKind.PureGoose,
         is_server:              false,
-        trust_store:            srv_b.trust,
+        trust_store:            th,
         use_system_roots:       false,
         enable_session_tickets: false,
         ..

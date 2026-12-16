@@ -715,7 +715,7 @@ fn rearm_uring_partial_tx(host: net::Host&, slot: i64) -> i32 {
     return 1;
 }
 
-inline fn submit_accel_uring_tx(
+fn submit_accel_uring_tx(
     host:   net::Host&,
     slot:   i64,
     tx_off: i64,

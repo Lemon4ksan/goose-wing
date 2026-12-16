@@ -371,7 +371,7 @@ fn record_request_header_line(
 // Example:
 //   head = " 1024 "
 //   returns: 1024, ParseStatus.Complete
-inline fn parse_cl_piece(head: const u8[:]) -> i64, ParseStatus {
+fn parse_cl_piece(head: const u8[:]) -> i64, ParseStatus {
     let piece = core::trim_lws(head);
     guard piece.len > 0 else { return 0, ParseStatus.BadRequest; }
     let cl_u, ok_u = core::parse_u64_dec(piece);
@@ -692,7 +692,7 @@ inline fn validate_chunk_trailer_line(t_line: const u8[:]) -> bool {
 // Example:
 //   rem = "5;ext=1\r\nhello"
 //   returns: "5;ext=1", 9, ParseStatus.Complete
-inline fn scan_strict_crlf_line(rem: const u8[:]) -> const u8[:], i64, ParseStatus {
+fn scan_strict_crlf_line(rem: const u8[:]) -> const u8[:], i64, ParseStatus {
     let crlf = core::find_crlf(rem);
     if crlf < 0 {
         let check_slice, _ = core::strip_suffix(rem, "\r");
@@ -717,17 +717,19 @@ fn parse_chunk_trailer_section(after_hdr: const u8[:]) -> i64, ParseStatus {
     if after_hdr.len >= 2 && after_hdr[0] == '\r' && after_hdr[1] == '\n' {
         return 2, ParseStatus.Complete;
     }
+    let hdr_n = after_hdr.len;
     var t_pos:   i64 = 0;
     var t_count: i64 = 0;
-    while t_pos >= 0 && t_pos < after_hdr.len {
+    while t_pos >= 0 && t_pos < hdr_n {
         let t_line, step, line_st = scan_strict_crlf_line(after_hdr[t_pos..]);
         guard line_st == ParseStatus.Complete else { return 0, line_st; }
-        t_pos = core::add_sat_i64(t_pos, step);
+        guard step > 0 && step <= hdr_n - t_pos else { return 0, ParseStatus.BadRequest; }
+        t_pos += step;
         if t_line.len == 0 {
             return t_pos, ParseStatus.Complete;
         }
         guard validate_chunk_trailer_line(t_line) else { return 0, ParseStatus.BadRequest; }
-        t_count = core::add_sat_i64(t_count, 1);
+        t_count += 1;
         guard t_count <= MAX_H1_HEADERS && t_pos <= MAX_H1_HEAD_BYTES else {
             return 0, ParseStatus.HeadersTooLarge;
         }

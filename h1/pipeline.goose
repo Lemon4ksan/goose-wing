@@ -146,7 +146,7 @@ inline fn write_parse_error_response<OutBuf>(status: ParseStatus, wire_out: OutB
     let _ = serialize_response(err_res, false, wire_out);
 }
 
-inline fn dispatch_one_wire_request<Stage, Handler, OutBuf>(
+fn dispatch_one_wire_request<Stage, Handler, OutBuf>(
     router:       const Router&,
     req:          const RequestView&,
     stage:        Stage&,
@@ -199,7 +199,7 @@ fn serve_wire_pipelined<Stage, Handler, OutBuf>(
 
     for _ in wire_in.len {
         guard consumed >= 0 && consumed < wire_in.len else { break; }
-        let rem = core::sub_sat_i64(wire_in.len, consumed);
+        let rem = wire_in.len - consumed;
         let req, step_len, st = parse_request_view(wire_in[consumed..]);
         if st == ParseStatus.Incomplete {
             break;
@@ -214,8 +214,8 @@ fn serve_wire_pipelined<Stage, Handler, OutBuf>(
         guard ok_disp else {
             return handled, consumed, false, true;
         }
-        consumed = core::add_sat_i64(consumed, step_len);
-        handled = core::add_sat_i64(handled, 1);
+        consumed += step_len;
+        handled += 1;
         if wants_end {
             should_close = true;
             break;
@@ -283,7 +283,7 @@ fn serve_stream<Io, Stage, Handler>(
             break;
         }
         let recvd_i = recvd as i64;
-        guard recvd_i <= chunk.len && core::add_sat_i64(rx_buf.len, recvd_i) <= max_rx else {
+        guard recvd_i <= chunk.len && rx_buf.len <= max_rx && recvd_i <= max_rx - rx_buf.len else {
             break;
         }
         rx_buf.append(chunk[..recvd_i]);
@@ -292,7 +292,11 @@ fn serve_stream<Io, Stage, Handler>(
         );
         compact_wire_buf(rx_buf, consumed);
         if handled > 0 {
-            total_handled = core::add_sat_i64(total_handled, handled);
+            total_handled = if total_handled <= core::I64_MAX - handled {
+                total_handled + handled
+            } else {
+                core::I64_MAX
+            };
         }
         if wire_out.len > 0 {
             guard send_all(io, wire_out[..]) else { break; }

@@ -239,7 +239,9 @@ fn select_untried_upstream_with_key(
         proxy_internal::record_target_dispatch(cluster.targets[cand]);
         if cand < cluster.dyn_balancer.entries.len {
             let inf = cluster.dyn_balancer.entries[cand].active_inflight;
-            cluster.dyn_balancer.entries[cand].active_inflight = (core::add_sat_u64(inf as u64, 1)) as i32;
+            if inf < 2147483647 {
+                cluster.dyn_balancer.entries[cand].active_inflight = inf + 1;
+            }
         }
         return cand as i32, true;
     }

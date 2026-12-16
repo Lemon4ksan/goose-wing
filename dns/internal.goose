@@ -683,8 +683,9 @@ checkfree fn parse_txt_rdata(resp: dns::Response&, rdata: const u8[:]) -> bool {
     var rec = dns::TxtRecord { .. };
     var txt_off: i64 = 0;
     var overflow = false;
-    while txt_off < rdata.len {
-        guard txt_off >= 0 else { return false; }
+    let rlen = rdata.len;
+    while txt_off < rlen {
+        guard txt_off >= 0 && txt_off < rdata.len else { return false; }
         let slen = rdata[txt_off] as i64;
         let start = txt_off + 1;
         let end = start + slen;
@@ -969,34 +970,6 @@ checkfree fn parse_questions(
     return first_qname, first_qtype, first_qcls, true;
 }
 
-// Skips `count` trailing DNS Resource Records while validating wire framing (RFC 1035 Section 4.1.3).
-// Rolls back `idx` on failure.
-//
-// Example:
-//   raw = "\x00\x00\x29\x10\x00\x00\x00\x00\x00\x00\x00", idx = 0, count = 1, rem_jumps = 512
-//   returns: true, idx = 11
-checkfree fn skip_records(
-    raw:       const u8[:],
-    idx:       i64&,
-    count:     u32,
-    rem_jumps: i64&,
-) -> bool {
-    let saved_idx = idx;
-    var committed = false;
-    defer if !committed { idx = saved_idx; };
-    var rname: u8[..255] = [];
-    for _ in count {
-        guard decode_name_core(raw, idx, rem_jumps, 10, rname) else { return false; }
-        guard idx + 10 <= raw.len else { return false; }
-        let rdlength = read_dns_u16(raw, idx + 8) as i64;
-        idx += 10;
-        guard idx + rdlength <= raw.len else { return false; }
-        idx += rdlength;
-    }
-    committed = true;
-    return true;
-}
-
 // Skips `count` DNS Resource Records, setting `saw_cname = true` if any RR is a CNAME.
 // Leaves `idx` unchanged on failure.
 //
@@ -1213,7 +1186,8 @@ checkfree fn parse_opt_rdata(
     // RFC 6891 Section 6.1.2: OPT owner name MUST be root (empty) and at most one OPT per message.
     guard rname.len == 0 && !resp.has_edns else { return false; }
     var opt_off: i64 = 0;
-    while opt_off < rdata.len {
+    let rlen = rdata.len;
+    while opt_off < rlen {
         guard opt_off + 4 <= rdata.len else { return false; }
         let opt_len = read_dns_u16(rdata, opt_off + 2) as i64;
         opt_off += 4;

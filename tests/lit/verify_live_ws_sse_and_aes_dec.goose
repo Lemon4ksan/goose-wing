@@ -250,7 +250,7 @@ fn verify_ws_tls_ekm_and_extra_header() {
     var cert: u8[..2048] = [];
     let seed: u8[32] = [0x33; 32];
     assert(tls::build_test_ed25519_cert_der(seed, "127.0.0.1", "localhost", "127.0.0.1", cert));
-    assert(tls::add_trust_anchor_cert_der(sess.trust_store, cert[..]));
+    assert(client::add_trust_anchor_cert_der(sess, cert[..]));
 
     var wss_url: u8[..128] = [];
     format(wss_url, "wss://127.0.0.1:", port, "/relay");

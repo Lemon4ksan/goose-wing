@@ -447,10 +447,11 @@ fn open_local_stream(
     default_recv_flow: u64 = 65536,
 ) -> u64, i32, bool {
     let next_id = if is_bidi { tbl.next_local_bidi_id } else { tbl.next_local_uni_id };
+    // RFC 9000 Section 4.6: Controlling Concurrency - Peer stream limits default to 0 until received.
     let limit = if is_bidi {
-        if tbl.has_remote_max_streams_bidi { tbl.remote_max_streams_bidi } else { tbl.max_streams_bidi }
+        if tbl.has_remote_max_streams_bidi { tbl.remote_max_streams_bidi } else { 0 }
     } else {
-        if tbl.has_remote_max_streams_uni { tbl.remote_max_streams_uni } else { tbl.max_streams_uni }
+        if tbl.has_remote_max_streams_uni { tbl.remote_max_streams_uni } else { 0 }
     };
     guard next_id <= rfc::QUIC_VARINT_MAX && (next_id >> 2) < limit else {
         return 0, 0, false;

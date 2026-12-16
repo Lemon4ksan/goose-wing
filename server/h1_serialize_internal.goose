@@ -21,8 +21,7 @@ namespace server = wing_server;
 namespace server_prof = wing_server_prof;
 
 // Returns available byte capacity for fixed buffers, or unbounded headroom for `u8[>..]`.
-inline fn wire_buf_avail(out: const u8[>..]&) -> i64 {
-    let _ = out;
+inline fn wire_buf_avail(_out: const u8[>..]&) -> i64 {
     return 0x7FFFFFFF;
 }
 
@@ -59,9 +58,7 @@ inline fn wire_buf_pipeline_can_continue<B>(out: const B&, total_handled: i64) -
 }
 
 // Grow-only `u8[>..]` never fails `wire_buf_try_append`; omitting `.resize` preserves Goose §5.1 slice aliasing.
-inline fn wire_buf_rollback(out: u8[>..]&, saved_len: i64) {
-    let _ = out;
-    let _ = saved_len;
+inline fn wire_buf_rollback(_out: u8[>..]&, _saved_len: i64) {
 }
 
 inline fn wire_buf_rollback<B>(out: B&, saved_len: i64) {
@@ -107,10 +104,6 @@ fn try_serialize_server_header<B>(server_name: const u8[:], out: B&) -> bool {
     }
     wire_buf_rollback(out, saved_len);
     return false;
-}
-
-fn serialize_server_header<B>(server_name: const u8[:], out: B&) {
-    let _ = try_serialize_server_header(server_name, out);
 }
 
 inline fn try_serialize_trailer_names_header<B>(trailers: const http::HeaderMap&, out_wire: B&) -> bool {
@@ -170,6 +163,22 @@ fn try_encode_chunked_payload_wire<B>(
     return true;
 }
 
+inline fn try_serialize_te_headers<B>(headers: const http::HeaderMap&, out: B&) -> bool {
+    let saved_len = out.len;
+    for &e in headers.entries {
+        let hname = http::entry_name(headers, e);
+        guard hname.eq_ascii_fold(rfc::HEADER_TRANSFER_ENCODING) else { continue; }
+        guard wire_buf_try_append(out, hname)
+            && wire_buf_try_append(out, ": ")
+            && wire_buf_try_append(out, http::entry_value(headers, e))
+            && wire_buf_try_append(out, "\r\n") else {
+            wire_buf_rollback(out, saved_len);
+            return false;
+        }
+    }
+    return true;
+}
+
 fn try_serialize_http1_chunked_response<Res, B>(
     res:           const Res&,
     server_name:   const u8[:],
@@ -177,8 +186,7 @@ fn try_serialize_http1_chunked_response<Res, B>(
     out_wire:      B&,
     header_policy: server::ServerHeaderPolicy = server::ServerHeaderPolicy.Standard,
 ) -> bool {
-    var local_date = server::CachedHttpDate { .. };
-    update_server_cached_date(local_date, 0, server_name);
+    update_server_cached_date(g_compat_date, 0);
     let saved_len = out_wire.len;
     var committed = false;
     defer if !committed { wire_buf_rollback(out_wire, saved_len); };
@@ -187,9 +195,14 @@ fn try_serialize_http1_chunked_response<Res, B>(
         guard try_serialize_server_header(server_name, out_wire) else { return false; }
     }
     if !policy_omits_date_header(header_policy) && !res.has_header("date") {
-        guard wire_buf_try_append(out_wire, local_date.header_str[..]) else { return false; }
+        guard wire_buf_try_append(out_wire, g_compat_date.header_str[..]) else { return false; }
     }
-    guard wire_buf_try_append(out_wire, "Transfer-Encoding: chunked\r\n")
+    let ok_te = if response_has_chunked_te(res) {
+        try_serialize_te_headers(res.headers, out_wire)
+    } else {
+        wire_buf_try_append(out_wire, "Transfer-Encoding: chunked\r\n")
+    };
+    guard ok_te
         && try_serialize_trailer_names_header(res.trailers, out_wire)
         && try_serialize_chunked_header_fields(res.headers, res.trailers.entries.len > 0, out_wire) else {
         return false;
@@ -210,9 +223,9 @@ const HTTP1_200_SERVER_GOOSE: const u8[:] = "HTTP/1.1 200 OK\r\nServer: goose-wi
 const HTTP1_200_SERVER_GOOSE_V1: const u8[:] = "HTTP/1.1 200 OK\r\nServer: goose-wing/1.0\r\n";
 
 fn update_server_cached_date(
-    date:        server::CachedHttpDate&,
-    now_sec:     i64,
-    server_name: const u8[:] = "goose-wing",
+    date:         server::CachedHttpDate&,
+    now_sec:      i64,
+    _server_name: const u8[:] = "goose-wing",
 ) {
     let tick_sec = if now_sec > 0 { now_sec } else { core::now().wall_sec };
     if date.header_str.len == 0 || date.last_sec != tick_sec {
@@ -225,8 +238,7 @@ fn update_server_cached_date(
         date.header_str.append("\r\n");
 
         date.fast_prefix.clear();
-        date.fast_prefix.append("HTTP/1.1 200 OK\r\n");
-        serialize_server_header(server_name, date.fast_prefix);
+        date.fast_prefix.append(HTTP1_200_SERVER_GOOSE);
         date.fast_prefix.append(date.header_str[..]);
 
         date.fast_prefix_v1.clear();
@@ -450,9 +462,8 @@ inline fn try_serialize_chunked_header_fields<B>(
 }
 
 fn format_local_http_date(out: u8[..64]&, now_sec: i64) {
-    var local_date = server::CachedHttpDate { .. };
-    update_server_cached_date(local_date, now_sec);
-    let _ = out.try_set(local_date.header_str[..]);
+    update_server_cached_date(g_compat_date, now_sec);
+    let _ = out.try_set(g_compat_date.header_str[..]);
 }
 
 inline fn response_has_te_header<Res>(res: const Res&) -> bool {
@@ -461,6 +472,29 @@ inline fn response_has_te_header<Res>(res: const Res&) -> bool {
     }
     return res.headers.entries.len > 0 &&
         (detect_response_presence_mask(res.headers) & http::RES_PRESENCE_TRANSFER_ENCODING) != 0;
+}
+
+// RFC 9112 Section 6.3: Message Body Length - Inspects every `Transfer-Encoding` header field
+// (including compound comma-separated values such as `gzip, chunked`) to determine whether
+// chunked transfer coding is specified on `res`.
+fn response_has_chunked_te<Res>(res: const Res&) -> bool {
+    guard response_has_te_header(res) else { return false; }
+    var has_chunked = false;
+    for &e in res.headers.entries {
+        guard http::entry_name(res.headers, e).eq_ascii_fold(rfc::HEADER_TRANSFER_ENCODING) else {
+            continue;
+        }
+        var tok = core::make_byte_tokenizer(http::entry_value(res.headers, e), ',');
+        loop {
+            let item, ok = core::token_next(tok);
+            guard ok else { break; }
+            let trimmed = item.trim_lws();
+            if trimmed.len > 0 {
+                has_chunked = trimmed.eq_ascii_fold("chunked");
+            }
+        }
+    }
+    return has_chunked;
 }
 
 fn try_serialize_http1_headers<Res, B>(
@@ -472,8 +506,7 @@ fn try_serialize_http1_headers<Res, B>(
     header_policy:     server::ServerHeaderPolicy = server::ServerHeaderPolicy.Standard,
 ) -> bool {
     let saved_len = out_wire.len;
-    var local_date = server::CachedHttpDate { .. };
-    update_server_cached_date(local_date, now_sec, server_name);
+    update_server_cached_date(g_compat_date, now_sec);
     let eff_body_len = if override_body_len >= 0 { override_body_len } else { res.body.len };
 
     var mask = res.presence_mask;
@@ -482,7 +515,7 @@ fn try_serialize_http1_headers<Res, B>(
     }
     if header_policy == server::ServerHeaderPolicy.Standard {
         let fast_res = try_serialize_http1_fast_single_ct(
-            res, server_name, eff_body_len, mask, local_date, out_wire,
+            res, server_name, eff_body_len, mask, g_compat_date, out_wire,
         );
         if fast_res != FastCtSerializeResult.NotHandled {
             return fast_res == FastCtSerializeResult.Ok;
@@ -492,7 +525,7 @@ fn try_serialize_http1_headers<Res, B>(
     var committed = false;
     defer if !committed { wire_buf_rollback(out_wire, saved_len); };
     guard try_serialize_http1_status_and_meta(
-        res.status_code, server_name, local_date, mask, header_policy, out_wire,
+        res.status_code, server_name, g_compat_date, mask, header_policy, out_wire,
     ) else { return false; }
 
     let is_empty_status = rfc::is_empty_body_status(res.status_code);
@@ -505,7 +538,14 @@ fn try_serialize_http1_headers<Res, B>(
 
     let has_conn = (mask & http::RES_PRESENCE_CONNECTION) != 0;
     let ok_end = if !has_conn {
-        wire_buf_try_append(out_wire, rfc::HTTP1_CONN_KEEP_ALIVE)
+        // RFC 9112 Section 6.3: A response with Transfer-Encoding whose final coding is not chunked
+        // is terminated by closing the connection rather than keep-alive.
+        let conn_line = if !is_empty_status && has_te {
+            "Connection: close\r\n\r\n"
+        } else {
+            rfc::HTTP1_CONN_KEEP_ALIVE
+        };
+        wire_buf_try_append(out_wire, conn_line)
     } else {
         wire_buf_try_append(out_wire, "\r\n")
     };
@@ -524,8 +564,7 @@ fn try_serialize_http1_response<Res, B>(
     let saved_len = out_wire.len;
     let is_empty_status = rfc::is_empty_body_status(res.status_code);
     if !is_empty_status {
-        if res.trailers.entries.len > 0 ||
-            (response_has_te_header(res) && http::header(res, "transfer-encoding").eq_ascii_fold("chunked")) {
+        if res.trailers.entries.len > 0 || response_has_chunked_te(res) {
             return try_serialize_http1_chunked_response(res, server_name, 4096, out_wire, header_policy);
         }
     }

@@ -67,7 +67,7 @@ fn run_trusted_h2_session(port: u16, cert_der: const u8[:]) {
     defer sess.close();
     sess.ssrf_guard.enabled = false;
     sess.insecure_skip_verify = false;
-    assert(tls::add_trust_anchor_cert_der(sess.trust_store, cert_der));
+    assert(client::add_trust_anchor_cert_der(sess, cert_der));
 
     var url_get: u8[..128] = [];
     format_loopback_url(port, "/hello", url_get);

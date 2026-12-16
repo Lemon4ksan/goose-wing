@@ -180,6 +180,7 @@ fn start_probing(
     new_addr: const QuicEndpointAddr&,
     token:    const u8[8]&,
 ) {
+    guard !mgr.migration_disabled else { return; }
     mgr.probing_path = QuicPath {
         remote_addr:    new_addr,
         state:          PathValidationState.Validating,
@@ -228,22 +229,22 @@ fn probe_preferred_address(
     guard has_v6 || has_v4 else { return false; }
 
     // RFC 9000 Section 9.6 / Section 21.5: Reject private, loopback, link-local, or reserved preferred addresses.
+    var v4_str: u8[..24] = [];
     if has_v4 {
-        var v4_str: u8[..24] = [];
         format_pref_ipv4_str(pref.ipv4, v4_str);
         guard !security::is_private_or_reserved_ip(v4_str[..]) else { return false; }
     }
+    var v6_str: u8[..64] = [];
     if has_v6 {
-        var v6_str: u8[..64] = [];
         format_pref_ipv6_str(pref.ipv6, v6_str);
         guard !security::is_private_or_reserved_ip(v6_str[..]) else { return false; }
     }
 
     let use_v6 = if prefer_ipv6 && has_v6 { true } else { !has_v4 };
     let target = if use_v6 {
-        new_endpoint_addr(pref.ipv6[..], pref.ipv6_port)
+        new_endpoint_addr(v6_str[..], pref.ipv6_port)
     } else {
-        new_endpoint_addr(pref.ipv4[..], pref.ipv4_port)
+        new_endpoint_addr(v4_str[..], pref.ipv4_port)
     };
     start_probing(mgr, target, token);
     return true;
@@ -261,15 +262,19 @@ fn on_path_response(
     guard matched else {
         return false;
     }
+    core::secure_zeroize_slice(mgr.probing_path.challenge_data[..]);
     mgr.probing_path.state = PathValidationState.Validated;
     return true;
 }
 
 // RFC 9000 Section 9.2: Initiating Connection Migration - Completes migration to validated path
 fn complete(mgr: QuicMigrationManager&) -> bool {
-    guard mgr.has_probing_path && mgr.probing_path.state == PathValidationState.Validated else {
+    guard !mgr.migration_disabled
+        && mgr.has_probing_path
+        && mgr.probing_path.state == PathValidationState.Validated else {
         return false;
     }
+    core::secure_zeroize_slice(mgr.probing_path.challenge_data[..]);
     mgr.active_path = mgr.probing_path;
     mgr.has_probing_path = false;
     return true;
@@ -278,6 +283,7 @@ fn complete(mgr: QuicMigrationManager&) -> bool {
 // RFC 9000 Section 8.2.4: Failed Path Handling - Aborts candidate path on validation failure
 fn fail_probing(mgr: QuicMigrationManager&) {
     if mgr.has_probing_path {
+        core::secure_zeroize_slice(mgr.probing_path.challenge_data[..]);
         mgr.probing_path.state = PathValidationState.Failed;
         mgr.has_probing_path = false;
     }
@@ -292,6 +298,7 @@ fn retry_probe(mgr: QuicMigrationManager&) -> bool {
         mgr.probing_path.retry_count += 1;
     }
     if mgr.probing_path.retry_count >= mgr.probing_path.max_retries {
+        core::secure_zeroize_slice(mgr.probing_path.challenge_data[..]);
         mgr.probing_path.state = PathValidationState.Failed;
         mgr.has_probing_path = false;
         return false;

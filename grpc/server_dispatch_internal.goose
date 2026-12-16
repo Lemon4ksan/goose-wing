@@ -549,8 +549,10 @@ inline fn alloc_mux_slot(mux: GrpcH2MuxState&, stream_id: u32) -> i32 {
 fn release_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return; }
     let slot .= mux.slots[slot_idx];
+    let slabs_n = mux.tx_slabs.len;
     var cur = slot.tx_head_slab;
-    while cur >= 0 && cur < mux.tx_slabs.len {
+    while cur >= 0 && cur < slabs_n {
+        guard cur < mux.tx_slabs.len else { break; }
         let nxt = mux.tx_slabs[cur].next_idx;
         mux.tx_slabs[cur].len = 0;
         core::intrusive_release(mux.tx_slabs, mux.tx_free_slab, cur);
@@ -565,8 +567,10 @@ fn release_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
 fn release_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return; }
     let slot .= mux.slots[slot_idx];
+    let slabs_n = mux.rx_slabs.len;
     var cur = slot.rx_head_slab;
-    while cur >= 0 && cur < mux.rx_slabs.len {
+    while cur >= 0 && cur < slabs_n {
+        guard cur < mux.rx_slabs.len else { break; }
         let nxt = mux.rx_slabs[cur].next_idx;
         mux.rx_slabs[cur].len = 0;
         core::intrusive_release(mux.rx_slabs, mux.rx_free_slab, cur);
@@ -603,9 +607,11 @@ fn mux_slot_rx_bytes(mux: GrpcH2MuxState&, slot_idx: i32) -> const u8[:] {
         return slot.rx_body[..];
     }
     mux.rx_scratch.clear();
+    let slabs_n = mux.rx_slabs.len;
     var cur = slot.rx_head_slab;
     var off = slot.rx_slab_off;
-    while cur >= 0 && cur < mux.rx_slabs.len {
+    while cur >= 0 && cur < slabs_n {
+        guard cur < mux.rx_slabs.len else { break; }
         let s .= mux.rx_slabs[cur];
         let s_len = s.len;
         if off >= 0 && off < s_len && s_len <= s.data.len {
@@ -626,8 +632,9 @@ inline fn mux_slot_tx_len(mux: const GrpcH2MuxState&, slot_idx: i32) -> i64 {
 fn append_to_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]) -> bool {
     guard slot_idx >= 0 && slot_idx < mux.slots.len else { return false; }
     let slot .= mux.slots[slot_idx];
+    let data_n = data.len;
     var off: i64 = 0;
-    while off >= 0 && off < data.len {
+    while off >= 0 && off < data_n {
         var tail = slot.tx_tail_slab;
         if tail < 0 || tail >= mux.tx_slabs.len || mux.tx_slabs[tail].len >= 32768 {
             let n_idx = core::intrusive_acquire(mux.tx_slabs, mux.tx_free_slab);
@@ -645,17 +652,22 @@ fn append_to_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]
         guard tail >= 0 && tail < mux.tx_slabs.len else { return false; }
         let s .= mux.tx_slabs[tail];
         let s_len = s.len;
-        let space = core::sub_sat_i64(32768, s_len);
-        let take = min(data.len - off, space);
+        guard s_len >= 0 && s_len < 32768 else { return false; }
+        let space = 32768 - s_len;
+        let take = min(data_n - off, space);
         let s_end = s_len + take;
         let d_end = off + take;
-        guard take > 0 && s_len >= 0 && s_len <= s_end && s_end <= s.data.len &&
-            off >= 0 && off <= d_end && d_end <= data.len else {
+        guard take > 0 && s_len <= s_end && s_end <= s.data.len &&
+            off <= d_end && d_end <= data.len else {
             return false;
         }
         s.data[s_len..s_end].copy_from(data[off..d_end]);
         s.len += take;
-        slot.tx_total_len = core::add_sat_i64(slot.tx_total_len, take);
+        slot.tx_total_len = if slot.tx_total_len <= core::I64_MAX - take {
+            slot.tx_total_len + take
+        } else {
+            core::I64_MAX
+        };
         off += take;
     }
     return true;
@@ -667,8 +679,9 @@ fn append_to_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]
         return false;
     }
     let slot .= mux.slots[slot_idx];
+    let data_n = data.len;
     var off: i64 = 0;
-    while off >= 0 && off < data.len {
+    while off >= 0 && off < data_n {
         var tail = slot.rx_tail_slab;
         if tail < 0 || tail >= mux.rx_slabs.len || mux.rx_slabs[tail].len >= 32768 {
             let n_idx = core::intrusive_acquire(mux.rx_slabs, mux.rx_free_slab);
@@ -686,18 +699,23 @@ fn append_to_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32, data: const u8[:]
         guard tail >= 0 && tail < mux.rx_slabs.len else { return false; }
         let s .= mux.rx_slabs[tail];
         let s_len = s.len;
-        let space = core::sub_sat_i64(32768, s_len);
-        let take = min(data.len - off, space);
+        guard s_len >= 0 && s_len < 32768 else { return false; }
+        let space = 32768 - s_len;
+        let take = min(data_n - off, space);
         let s_end = s_len + take;
         let d_end = off + take;
-        guard take > 0 && s_len >= 0 && s_len <= s_end && s_end <= s.data.len &&
-            off >= 0 && off <= d_end && d_end <= data.len else {
+        guard take > 0 && s_len <= s_end && s_end <= s.data.len &&
+            off <= d_end && d_end <= data.len else {
             return false;
         }
         s.data[s_len..s_end].copy_from(data[off..d_end]);
         s.len += take;
-        slot.rx_total_len = core::add_sat_i64(slot.rx_total_len, take);
-        mux.rx_active_bytes = core::add_sat_i64(mux.rx_active_bytes, take);
+        slot.rx_total_len = if slot.rx_total_len <= core::I64_MAX - take {
+            slot.rx_total_len + take
+        } else {
+            core::I64_MAX
+        };
+        mux.rx_active_bytes += take;
         off += take;
     }
     return true;
@@ -734,24 +752,25 @@ fn compact_mux_slot_rx_consumed(mux: GrpcH2MuxState&, slot_idx: i32) {
         slot.rx_body.compact_wire_buffer(rem);
         return;
     }
-    while rem > 0 && slot.rx_head_slab >= 0 && slot.rx_head_slab < mux.rx_slabs.len {
+    let slabs_n = mux.rx_slabs.len;
+    while rem > 0 && slot.rx_head_slab >= 0 && slot.rx_head_slab < slabs_n {
         let h_idx = slot.rx_head_slab;
         guard h_idx >= 0 && h_idx < mux.rx_slabs.len else { break; }
         let s .= mux.rx_slabs[h_idx];
-        let avail = core::sub_sat_i64(s.len, slot.rx_slab_off);
+        let avail = if slot.rx_slab_off >= 0 && slot.rx_slab_off < s.len { s.len - slot.rx_slab_off } else { 0 };
         if rem >= avail {
             let nxt = s.next_idx;
             s.len = 0;
             core::intrusive_release(mux.rx_slabs, mux.rx_free_slab, h_idx);
             slot.rx_head_slab = nxt;
             slot.rx_slab_off = 0;
-            slot.rx_total_len = core::sub_sat_i64(slot.rx_total_len, avail);
-            mux.rx_active_bytes = core::sub_sat_i64(mux.rx_active_bytes, avail);
+            slot.rx_total_len = if avail < slot.rx_total_len { slot.rx_total_len - avail } else { 0 };
+            mux.rx_active_bytes = if avail < mux.rx_active_bytes { mux.rx_active_bytes - avail } else { 0 };
             rem -= avail;
         } else {
             slot.rx_slab_off += rem;
-            slot.rx_total_len = core::sub_sat_i64(slot.rx_total_len, rem);
-            mux.rx_active_bytes = core::sub_sat_i64(mux.rx_active_bytes, rem);
+            slot.rx_total_len = if rem < slot.rx_total_len { slot.rx_total_len - rem } else { 0 };
+            mux.rx_active_bytes = if rem < mux.rx_active_bytes { mux.rx_active_bytes - rem } else { 0 };
             rem = 0;
         }
     }
@@ -811,9 +830,11 @@ fn build_http_req_from_slot(mux: const GrpcH2MuxState&, slot_idx: i32, out_req: 
         }
         return;
     }
+    let slabs_n = mux.rx_slabs.len;
     var cur = slot.rx_head_slab;
     var off = slot.rx_slab_off;
-    while cur >= 0 && cur < mux.rx_slabs.len {
+    while cur >= 0 && cur < slabs_n {
+        guard cur < mux.rx_slabs.len else { break; }
         let s .= mux.rx_slabs[cur];
         let s_len = s.len;
         if off >= 0 && off < s_len && s_len <= s.data.len {
@@ -873,7 +894,10 @@ fn flush_mux_window_updates(mux: GrpcH2MuxState&, trans: net::Transport&) -> boo
         guard wire::encode_window_update_frame(slot.stream_id, inc, out) else { return false; }
         let s_idx, found = http2::find_stream_idx(mux.conn, slot.stream_id);
         if found && s_idx >= 0 && s_idx < mux.conn.streams.len {
-            mux.conn.streams[s_idx].recv_window = core::add_sat_i64(mux.conn.streams[s_idx].recv_window, inc);
+            let inc_i64 = inc as i64;
+            let rw = mux.conn.streams[s_idx].recv_window;
+            let next_rw = if rw <= core::I64_MAX - inc_i64 { rw + inc_i64 } else { core::I64_MAX };
+            mux.conn.streams[s_idx].recv_window = next_rw;
         }
     }
     guard out.len > 0 else { return true; }
@@ -1168,10 +1192,15 @@ fn drain_mux_outbound_data_chunks(
         if chunk < 0 { return false, false; }
         guard ok_enc && chunk > 0 else { return true, false; }
         guard send_transport_all(trans, wire_chunk[..]) else { return false, false; }
-        mux.conn.conn_send_window = core::sub_sat_i64(mux.conn.conn_send_window, chunk);
+        mux.conn.conn_send_window = if chunk < mux.conn.conn_send_window {
+            mux.conn.conn_send_window - chunk
+        } else {
+            0
+        };
         let s_idx, found = http2::find_stream_idx(mux.conn, slot.stream_id);
         if found && s_idx >= 0 && s_idx < mux.conn.streams.len {
-            mux.conn.streams[s_idx].send_window = core::sub_sat_i64(mux.conn.streams[s_idx].send_window, chunk);
+            let sw = mux.conn.streams[s_idx].send_window;
+            mux.conn.streams[s_idx].send_window = if chunk < sw { sw - chunk } else { 0 };
         }
         slot.out_cursor += chunk;
         advance_mux_tx_slab_cursor(mux, slot_idx, chunk);

@@ -101,8 +101,10 @@ fn check_resolved_filter_and_explicit_sni(port: u16) -> bool {
     guard tls::build_test_ed25519_cert_der(
         EGRESS_SRV_SEED, "egress.wing.test", "egress.wing.test", "", cert_der,
     ) else { return false; }
-    var store = tls::TrustAnchorStore { .. };
-    guard tls::add_trust_anchor_cert_der(store, cert_der[..]) else { return false; }
+    let store, ok_st = tls::trust_store_alloc();
+    guard ok_st else { return false; }
+    defer tls::trust_store_release(store);
+    guard tls::trust_store_add_cert_der(store, cert_der[..]) else { return false; }
 
     // 3. Connect by resolved numeric IP ("127.0.0.1") while sending explicit TLS SNI "egress.wing.test".
     let fd_ok = net::tcp_connect_resolved("localhost", port, peer_ip, 1500, net::IpFamily.Ipv4Only) { ip, allowed =>
@@ -184,7 +186,7 @@ fn check_client_session_ssrf_and_ip_pin(port: u16) -> bool {
         disable_keepalive:    true,
         ..
     });
-    guard tls::add_trust_anchor_cert_der(allow_sess.trust_store, cert_der[..]) else { return false; }
+    guard client::add_trust_anchor_cert_der(allow_sess, cert_der[..]) else { return false; }
     assert(client::add_resolve_override(allow_sess, "egress.wing.test", port, "127.0.0.1"));
 
     let resp, err_ok = client::get(allow_sess, url_host[..]);

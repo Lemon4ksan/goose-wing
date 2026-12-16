@@ -343,8 +343,8 @@ thread_fn tls_proxy_alpn_client_worker(cfg: TlsProxyClientCfg) {
 
     var cli_cfg = tls::ClientHandshakeConfig {
         server_name:          "localhost",
-        insecure_skip_verify: true,
         alpn:                 "http/1.1",
+        insecure_skip_verify: true,
         ..
     };
     let slot, ok_hs = tls::client_handshake(fd, cli_cfg);
@@ -392,7 +392,7 @@ thread_fn h3_live_client_worker(cfg: H3ClientCfg) {
         ..
     });
     defer sess.close();
-    assert(tls::add_trust_anchor_cert_der(sess.trust_store, cert_der[..]));
+    assert(client::add_trust_anchor_cert_der(sess, cert_der[..]));
     let now_sec = div_euclid(client::effective_clock_us(sess), 1000000);
     sess.altsvc.update(origin_buf[..], alt_hdr[..], now_sec);
 

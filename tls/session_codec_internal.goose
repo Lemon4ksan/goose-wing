@@ -308,7 +308,7 @@ fn try_match_single_psk_binder(
     var age_add:   u32 = 0;
     var issued_ms: i64 = 0;
     var max_early: u32 = 0;
-    var alpn_hash: u64 = 0;
+    var alpn_hash = 0 as u64;
     let cur_ms = core::unix_milli(core::now());
     let found_ticket = if lookup_mode == ServerPskLookupMode.StatelessOnly {
         open_pure_server_stateless_ticket_with_alpn(

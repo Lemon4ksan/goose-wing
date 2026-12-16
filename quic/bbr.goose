@@ -178,8 +178,8 @@ fn on_congestion_signal(
     new_acked_packets: u64,
 ) {
     var has_loss_signal = false;
-    if total_acked_bytes > 0 && core::mul_sat_u64(loss_bytes, 100) > core::mul_sat_u64(total_acked_bytes, 2) {
-        has_loss_signal = true; // Loss rate exceeded 2% threshold
+    if core::mul_sat_u64(loss_bytes, 100) > core::mul_sat_u64(total_acked_bytes, 2) {
+        has_loss_signal = true; // Loss rate exceeded 2% threshold (including zero-ACK loss)
     }
 
     var has_ecn_signal = false;
@@ -196,8 +196,9 @@ fn on_congestion_signal(
     }
 
     if has_loss_signal {
-        bbr.inflight_hi_bytes = core::mul_sat_u64(bytes_in_flight, quic_internal::BBR_BETA_NUM)
+        let scaled_hi = core::mul_sat_u64(bytes_in_flight, quic_internal::BBR_BETA_NUM)
             / quic_internal::BBR_BETA_DENOM;
+        bbr.inflight_hi_bytes = max(scaled_hi, BBR_MIN_CWND_BYTES);
         bbr.bw_lo_bps = core::mul_sat_u64(bbr.bw_hi_bps, quic_internal::BBR_BETA_NUM)
             / quic_internal::BBR_BETA_DENOM;
         if bbr.mode == BbrMode.ProbeBwCruise || bbr.mode == BbrMode.ProbeBwUp {
@@ -220,7 +221,7 @@ fn record_bw_sample(bbr: BbrState&, bw_bps: u64, advance_round: bool = false) {
     if cur_idx >= 0 && cur_idx < bbr.bw_window_samples.len && bw_bps > bbr.bw_window_samples[cur_idx] {
         bbr.bw_window_samples[cur_idx] = bw_bps;
     }
-    var max_bw: u64 = 0;
+    var max_bw = 0 as u64;
     for s in bbr.bw_window_samples {
         if s > max_bw {
             max_bw = s;

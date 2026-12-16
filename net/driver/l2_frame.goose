@@ -584,7 +584,7 @@ inline fn compute_l2_icmp_checksum(
     payload:    const u8[:],
     icmp_total: i64,
 ) -> u16 {
-    var acc: u64 = 0;
+    var acc = 0 as u64;
     if src.is_ipv6 {
         let s1 = sum_be16_slice(0, src.ip[..16]);
         let s2 = sum_be16_slice(s1, dst.ip[..16]);
@@ -651,7 +651,7 @@ inline fn decode_icmp_tail(
           l4_off <= ip_end - ICMP_HDR_LEN && l4_off <= frame.len - ICMP_HDR_LEN else {
         return false;
     }
-    var acc: u64 = 0;
+    var acc = 0 as u64;
     if is_ipv6 {
         let s1 = sum_be16_slice(0, pkt.src.ip[..16]);
         let s2 = sum_be16_slice(s1, pkt.dst.ip[..16]);

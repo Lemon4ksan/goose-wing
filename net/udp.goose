@@ -105,6 +105,12 @@ fn udp_fallback_recv_batch(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
     return recvd, true;
 }
 
+var g_udp_batch_arena:   u8[47104]         = [0; 47104];
+var g_udp_batch_lengths: i32[32]           = [0; 32];
+var g_udp_batch_ips:     u32[32]           = [0; 32];
+var g_udp_batch_ports:   u16[32]           = [0; 32];
+var g_udp_batch_staged:  UdpDatagram[..32] = [];
+
 // Flushes all queued datagrams in `queue` via a single batched sendmmsg syscall transition.
 // Resets queue count to 0 on successful flush.
 fn batch_send_messages(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
@@ -117,21 +123,18 @@ fn batch_send_messages(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
         return 0, true;
     }
 
-    var arena:   u8[47104] = [0; 47104];
-    var lengths: i32[32]   = [0; 32];
-    var ips:     u32[32]   = [0; 32];
-    var ports:   u16[32]   = [0; 32];
-
     for i in queue.msgs.len {
-        net_internal::copy_datagram_to_arena(queue.msgs[i], i, arena, lengths, ips, ports);
+        net_internal::copy_datagram_to_arena(
+            queue.msgs[i], i, g_udp_batch_arena, g_udp_batch_lengths, g_udp_batch_ips, g_udp_batch_ports,
+        );
     }
 
     var sent = net_internal::native_udp_sendmmsg(
         fd,
-        arena[..],
-        lengths[..],
-        ips[..],
-        ports[..],
+        g_udp_batch_arena[..],
+        g_udp_batch_lengths[..],
+        g_udp_batch_ips[..],
+        g_udp_batch_ports[..],
         actual_count,
     );
     if sent == net_internal::ERR_ENOSYS {
@@ -152,17 +155,12 @@ fn batch_recv_messages(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
     queue.msgs.clear();
     queue.count = 0;
 
-    var arena:   u8[47104] = [0; 47104];
-    var lengths: i32[32]   = [0; 32];
-    var ips:     u32[32]   = [0; 32];
-    var ports:   u16[32]   = [0; 32];
-
     let recvd = net_internal::native_udp_recvmmsg(
         fd,
-        arena[..],
-        lengths[..],
-        ips[..],
-        ports[..],
+        g_udp_batch_arena[..],
+        g_udp_batch_lengths[..],
+        g_udp_batch_ips[..],
+        g_udp_batch_ports[..],
         UDP_BATCH_CAPACITY,
         10,
     );
@@ -176,20 +174,22 @@ fn batch_recv_messages(queue: UdpBatchQueue&, fd: i32) -> i32, bool {
         return 0, false;
     }
 
-    var staged: UdpDatagram[..32] = [];
+    g_udp_batch_staged.clear();
     let count_i64: i64 = recvd;
     guard count_i64 >= 0 && count_i64 <= 32 else {
         return 0, false;
     }
     for i in count_i64 {
-        let dgram, ok = net_internal::unpack_arena_to_datagram(i, arena[..], lengths[i], ips[i], ports[i]);
-        guard ok && staged.try_push(dgram) else {
+        let dgram, ok = net_internal::unpack_arena_to_datagram(
+            i, g_udp_batch_arena[..], g_udp_batch_lengths[i], g_udp_batch_ips[i], g_udp_batch_ports[i],
+        );
+        guard ok && g_udp_batch_staged.try_push(dgram) else {
             return 0, false;
         }
     }
-    for i in staged.len {
-        guard i >= 0 && i < staged.len else { break; }
-        guard queue.msgs.try_push(copy(staged[i])) else {
+    for i in g_udp_batch_staged.len {
+        guard i >= 0 && i < g_udp_batch_staged.len else { break; }
+        guard queue.msgs.try_push(copy(g_udp_batch_staged[i])) else {
             queue.msgs.clear();
             return 0, false;
         }

@@ -409,6 +409,31 @@ fn normalize_rate_limit_ip_key(ip: const u8[:], out: u8[..64]&) {
     let _ = out.try_append("/64");
 }
 
+inline fn is_canonical_ipv4_fast(ip: const u8[:]) -> bool {
+    guard ip.len >= 7 && ip.len <= 15 else { return false; }
+    var dots: i64 = 0;
+    var val:  i64 = 0;
+    var digs: i64 = 0;
+    var lead0 = false;
+    for b in ip {
+        if b == '.' {
+            guard digs > 0 && val <= 255 && dots < 3 else { return false; }
+            dots += 1;
+            val = 0;
+            digs = 0;
+            lead0 = false;
+            continue;
+        }
+        guard b >= '0' && b <= '9' && digs < 3 && !lead0 else { return false; }
+        if digs == 0 && b == '0' {
+            lead0 = true;
+        }
+        val = val * 10 + (b - '0');
+        digs += 1;
+    }
+    return dots == 3 && digs > 0 && val <= 255;
+}
+
 // Stage 3 (Server Ingress): Global GCRA IP rate limiting via UFCS `limiter.check_rate_limit(...)`.
 fn stage_server_ratelimit_ip<Limiter>(
     limiter: Limiter&,
@@ -420,6 +445,9 @@ fn stage_server_ratelimit_ip<Limiter>(
     guard enabled else { return wire::StageVerdict.Continue; }
     let _prof = server_prof::lit_prof_enter("stage.ratelimit_ip");
     defer server_prof::lit_prof_leave(_prof);
+    if is_canonical_ipv4_fast(peer_ip) {
+        return eval_ratelimit_key(limiter, peer_ip, now_ns, res);
+    }
     var rl_ip: u8[..64] = [];
     normalize_rate_limit_ip_key(peer_ip, rl_ip);
     return eval_ratelimit_key(limiter, rl_ip[..], now_ns, res);
@@ -475,10 +503,14 @@ fn stage_server_ratelimit_route<Limiter>(
     guard enabled else { return wire::StageVerdict.Continue; }
     let _prof = server_prof::lit_prof_enter("stage.ratelimit_route");
     defer server_prof::lit_prof_leave(_prof);
-    var rl_ip: u8[..64] = [];
-    normalize_rate_limit_ip_key(peer_ip, rl_ip);
     var composite_key: u8[..128] = [];
-    composite_key.append(truncate_bytes(rl_ip[..], 48));
+    if is_canonical_ipv4_fast(peer_ip) {
+        composite_key.append(peer_ip);
+    } else {
+        var rl_ip: u8[..64] = [];
+        normalize_rate_limit_ip_key(peer_ip, rl_ip);
+        composite_key.append(truncate_bytes(rl_ip[..], 48));
+    }
     composite_key.push(':');
     composite_key.append(truncate_bytes(route_path, 64));
     return eval_ratelimit_key(limiter, composite_key[..], now_ns, res);
@@ -598,6 +630,20 @@ inline fn reject_jwt_unauthorized(res: http::Response&, challenge: const u8[:]) 
     return wire::StageVerdict.ShortCircuit { status_code: rfc::STATUS_UNAUTHORIZED as u16 };
 }
 
+// Minimum Unix epoch threshold (2020-01-01T00:00:00Z) used to distinguish caller-supplied
+// wall-clock timestamps from monotonic uptime passed by server listeners and reactors.
+const MIN_AUTH_UNIX_WALL_SEC: i64 = 1577836800;
+
+inline fn resolve_auth_wall_sec(now_ns: u64) -> i64 {
+    let cand_sec = div_euclid(now_ns, 1000000000) as i64;
+    return if cand_sec >= MIN_AUTH_UNIX_WALL_SEC { cand_sec } else { core::now().wall_sec };
+}
+
+inline fn resolve_auth_wall_ns(now_ns: u64) -> u64 {
+    let cand_sec = div_euclid(now_ns, 1000000000) as i64;
+    return if cand_sec >= MIN_AUTH_UNIX_WALL_SEC { now_ns } else { 0 };
+}
+
 // Stage 9 (Server Ingress): RFC 7519 / RFC 8725 JWT Bearer token verification against `Jwks`.
 fn stage_server_auth_jwt(
     jwks:        const auth::Jwks&,
@@ -619,7 +665,7 @@ fn stage_server_auth_jwt(
     }
     var out_hdr = auth::JwtHeader { .. };
     var out_claims = auth::JwtClaims { .. };
-    let now_sec = if now_ns > 0 { div_euclid(now_ns, 1000000000) as i64 } else { core::now().wall_sec };
+    let now_sec = resolve_auth_wall_sec(now_ns);
     let err = auth::verify_jwt(jwks, token, jwt_options, now_sec, out_hdr, out_claims);
     guard err == auth::JwtError.None else {
         return reject_jwt_unauthorized(res, "Bearer error=\"invalid_token\"");

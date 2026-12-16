@@ -364,6 +364,6 @@ fn x509_verify_cert_signature(
     }
 
     return tls_internal::x509_verify_signature_by_oid(
-        sig_oid, tbs_data, sig_bytes, parent_pubkey, Alert.BadCertificate,
+        sig_oid, tbs_data, sig_bytes, parent_pubkey, Alert.BadCertificate, child_cert.pss_hash_id,
     );
 }

@@ -216,6 +216,8 @@ fn parse_generalized_time(time_bytes: const u8[:]) -> i64, bool {
 }
 
 // Parses UTCTime ("YYMMDDHHMMSSZ") or GeneralizedTime ("YYYYMMDDHHMMSSZ") to Unix timestamp seconds.
+// Intentionally accepts GeneralizedTime with year < 2050 for Go/OpenSSL X.509/CRL compatibility;
+// `parse_generalized_time` remains unconstrained for RFC 6960 OCSP responses.
 //
 // Example:
 //   time_tag = ASN1_TAG_UTC_TIME, time_bytes = "261028000000Z"

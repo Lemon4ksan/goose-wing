@@ -385,14 +385,18 @@ fn stage_server_cache_lookup(
     canon_url:  const u8[:] = "",
 ) -> wire::StageVerdict {
     // RFC 9111 Section 3.5: Bypass shared route cache on Authorization, Cookie, body, or no-store/no-cache.
-    let req_cc = http::parse_cache_control_headers(
-        req.headers,
-        http::CacheControlParseOptions { is_request: true, ignore_cargo_cult: true },
-    );
-    let bypass_cc = req_cc.is_no_store() || req_cc.is_no_cache();
-    guard !has_route_cache_blocking_request_headers(req) && !bypass_cc
+    guard !has_route_cache_blocking_request_headers(req)
         && (req.method[..] == "GET" || req.method[..] == "HEAD") else {
         return wire::StageVerdict.Continue;
+    }
+    if http::get_inline(req.headers, http::WellKnownHeader.CacheControl).len > 0 {
+        let req_cc = http::parse_cache_control_headers(
+            req.headers,
+            http::CacheControlParseOptions { is_request: true, ignore_cargo_cult: true },
+        );
+        guard !req_cc.is_no_store() && !req_cc.is_no_cache() else {
+            return wire::StageVerdict.Continue;
+        }
     }
     var cache_key: u8[..256] = [];
     guard build_route_cache_key(req, cache_key, canon_url) else {
@@ -527,13 +531,13 @@ fn stage_server_cache_store(
     let _prof = server_prof::lit_prof_enter("stage.cache_store");
     defer server_prof::lit_prof_leave(_prof);
     // RFC 9111 Section 3 / 4.1: Skip unkeyed Vary, Set-Cookie, and private/no-store/no-cache responses.
-    let res_cc = http::parse_cache_control_headers(res.headers);
-    let skip_priv = http::has_header(res.headers, rfc::HEADER_SET_COOKIE)
-        || res_cc.is_private()
-        || res_cc.is_no_store()
-        || res_cc.is_no_cache();
-    if !skip_priv && res.status_code == 200 && res.body.len > 0 && url_key.len > 0 &&
-        !http::has_header(res.headers, rfc::HEADER_VARY) {
+    var skip_priv = http::has_header(res.headers, rfc::HEADER_SET_COOKIE)
+        || http::has_header(res.headers, rfc::HEADER_VARY);
+    if !skip_priv && http::get_inline(res.headers, http::WellKnownHeader.CacheControl).len > 0 {
+        let res_cc = http::parse_cache_control_headers(res.headers);
+        skip_priv = res_cc.is_private() || res_cc.is_no_store() || res_cc.is_no_cache();
+    }
+    if !skip_priv && res.status_code == 200 && res.body.len > 0 && url_key.len > 0 {
         let ctype = http::get_inline(res.headers, http::WellKnownHeader.ContentType);
         let existing_etag = http::get_inline(res.headers, http::WellKnownHeader.ETag);
         if existing_etag.len > 0 {

@@ -673,7 +673,7 @@ fn test_arena_sni_registry(fx: const SniTestFixtures&) {
 fn run_deferred_sni_endpoint_case(
     srv_reg:      const server::HttpServer&,
     sni_host:     const u8[:],
-    trust:        const tls::TrustAnchorStore&,
+    trust:        tls::TrustStoreHandle,
     expected_der: const u8[:],
     payload:      const u8[:],
 ) {
@@ -735,15 +735,17 @@ fn test_sans_io_prehandshake_sni(fx: const SniTestFixtures&) {
     assert(server::add_server_name(srv_holder, "*.b.example.test", fx.rsa_cert_pem[..], fx.rsa_key_pem[..]));
 
     // 1. Wildcard RSA PEM via deferred SNI
-    var rsa_trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(rsa_trust, fx.rsa_leaf_der[..]));
+    let rsa_trust, ok_rt = tls::trust_store_alloc();
+    assert(ok_rt && tls::trust_store_add_cert_der(rsa_trust, fx.rsa_leaf_der[..]));
+    defer tls::trust_store_release(rsa_trust);
     run_deferred_sni_endpoint_case(
         srv_holder, "sub.b.example.test", rsa_trust, fx.rsa_leaf_der[..], "PING-RSA-SNI",
     );
 
     // 2. Exact >4 KiB 2-cert ECDSA P-256 fullchain trusting ONLY Root CA
-    var ec_trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(ec_trust, fx.ec_root_der[..]));
+    let ec_trust, ok_et = tls::trust_store_alloc();
+    assert(ok_et && tls::trust_store_add_cert_der(ec_trust, fx.ec_root_der[..]));
+    defer tls::trust_store_release(ec_trust);
     run_deferred_sni_endpoint_case(
         srv_holder, "a.example.test", ec_trust, fx.ec_leaf_der[..], "PING-EC-CHAIN",
     );
@@ -907,8 +909,9 @@ fn do_https_get_with_trust(
     assert(fd > 0);
     defer net::tcp_close(fd);
 
-    var trust = tls::TrustAnchorStore { .. };
-    assert(tls::add_trust_anchor_cert_der(trust, trust_der));
+    let trust, ok_t = tls::trust_store_alloc();
+    assert(ok_t && tls::trust_store_add_cert_der(trust, trust_der));
+    defer tls::trust_store_release(trust);
     var cli_cfg = tls::ClientHandshakeConfig {
         trust_store:            trust,
         use_system_roots:       false,

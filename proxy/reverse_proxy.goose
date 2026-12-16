@@ -336,7 +336,7 @@ struct ReverseProxy {
     warm_upstreams:     net::UpstreamPool            = net::UpstreamPool { .. },
     h2_pool:            H2UpstreamPool               = H2UpstreamPool { .. },
     config:             Config                       = Config { .. },
-    ca_store:           const tls::TrustAnchorStore? = null,
+    ca_store:           tls::TrustStoreHandle        = tls::TrustStoreHandle { .. },
     rate_limiter:       security::GatewayRateLimiter = security::GatewayRateLimiter { .. },
     health_checker:     ClusterHealthChecker         = ClusterHealthChecker { .. },
     total_forwarded:    u64                          = 0,
@@ -1150,7 +1150,7 @@ inline fn is_idempotent_http_method(method: const u8[:]) -> bool {
         method.eq_ascii_fold("TRACE");
 }
 
-inline fn resolve_h2_authority(
+fn resolve_h2_authority(
     rp:         const ReverseProxy&,
     target:     const UpstreamTarget&,
     in_headers: const http::HeaderMap&,
@@ -1340,7 +1340,7 @@ fn execute_pooled_attempt_on_conn(
     return valid, true;
 }
 
-inline fn run_acquired_attempt(
+fn run_acquired_attempt(
     rp:           ReverseProxy&,
     pool:         net::StreamPool&,
     target:       const UpstreamTarget&,
@@ -1370,7 +1370,7 @@ inline fn run_acquired_attempt(
     );
 }
 
-inline fn try_single_upstream_target(
+fn try_single_upstream_target(
     rp:           ReverseProxy&,
     pool:         net::StreamPool&,
     target_idx:   i32,
@@ -1401,7 +1401,9 @@ inline fn try_single_upstream_target(
             complete_upstream_exchange(rp, target_idx, 0, false);
             return false, true;
         }
-        rp.total_forwarded = core::add_sat_u64(rp.total_forwarded, 1);
+        if rp.total_forwarded < core::U64_MAX {
+            rp.total_forwarded += 1;
+        }
         let valid, prep_ok = run_acquired_attempt(
             rp, pool, target, target_idx, acq, fallback, method, uri, in_headers,
             client_ip, proto, body, wire_req, out_upstream, timeout_ms, now_i64,
@@ -1454,7 +1456,7 @@ fn execute_hop_with_failover(
         }
         let can_retry = is_idempotent_http_method(method) || rp.config.retry_non_idempotent;
         let retry_5xx = !valid || (rp.config.retry_on_5xx && attempt_resp.resp.status_code >= 500);
-        guard can_retry && retry_5xx && core::add_sat_i64(attempt, 1) < max_attempts else {
+        guard can_retry && retry_5xx && attempt < max_attempts - 1 else {
             return has_response;
         }
     }
@@ -1472,7 +1474,7 @@ inline fn copy_headers_without_framing(src: const http::HeaderMap&, dst: http::H
     }
 }
 
-inline fn advance_accel_redirect_hop(
+fn advance_accel_redirect_hop(
     accel_redirect: const u8[:],
     hop:            i64,
     max_redir:      i32,
@@ -1648,11 +1650,12 @@ fn serialize_stream_response_head(
 fn send_all_stream_transport(trans: net::Transport&, data: const u8[:], timeout_ms: u32) -> bool {
     let start_inst = core::monotonic_now();
     var off: i64 = 0;
+    let data_n = data.len;
     let lim_ms = max(timeout_ms as i64, 1);
-    while off >= 0 && off < data.len {
+    while off >= 0 && off < data_n {
         let n = trans.send(data[off..]);
         if n > 0 {
-            off = core::add_sat_i64(off, min(n as i64, data.len - off));
+            off += min(n as i64, data_n - off);
             continue;
         }
         guard n == -2 else { return false; }
@@ -1713,7 +1716,7 @@ fn read_stream_upstream_head(
     return false;
 }
 
-inline fn resolve_stream_req_body_mode(in_headers: const http::HeaderMap&, is_101: bool) -> StreamBodyMode, i64 {
+fn resolve_stream_req_body_mode(in_headers: const http::HeaderMap&, is_101: bool) -> StreamBodyMode, i64 {
     if is_101 {
         return StreamBodyMode.RawTunnel, 0;
     }
@@ -1730,7 +1733,7 @@ inline fn resolve_stream_req_body_mode(in_headers: const http::HeaderMap&, is_10
     return StreamBodyMode.FixedLength, 0;
 }
 
-inline fn resolve_stream_resp_body_mode(head_res: const UpstreamHeadResult&) -> StreamBodyMode, i64 {
+fn resolve_stream_resp_body_mode(head_res: const UpstreamHeadResult&) -> StreamBodyMode, i64 {
     if head_res.is_upgrade_101 {
         return StreamBodyMode.RawTunnel, 0;
     }

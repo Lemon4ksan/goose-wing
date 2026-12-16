@@ -151,8 +151,9 @@ fn test_tls_ch_ech_and_early_data(t: lit::T&) {
         let seed: u8[32] = [0x61; 32];
         var cert_der: u8[..2048] = [];
         assert(tls::build_test_ed25519_cert_der(seed, "alpn.example", "alpn.example", "127.0.0.1", cert_der));
-        var trust = tls::TrustAnchorStore { .. };
-        assert(tls::add_trust_anchor_cert_der(trust, cert_der[..]));
+        let trust, ok_th = tls::trust_store_alloc();
+        assert(ok_th && tls::trust_store_add_cert_der(trust, cert_der[..]));
+        defer tls::trust_store_release(trust);
 
         let h2_wire:   u8[3]  = [0x02, 'h', '2'];
         let h1_wire:   u8[9]  = [0x08, 'h', 't', 't', 'p', '/', '1', '.', '1'];
@@ -160,9 +161,9 @@ fn test_tls_ch_ech_and_early_data(t: lit::T&) {
         var cli_h2 = tls::TlsBackendConfig {
             kind:                   tls::TlsBackendKind.PureGoose,
             is_server:              false,
+            trust_store:            trust,
             enable_session_tickets: true,
             enable_early_data:      true,
-            trust_store:            trust,
             ..
         };
         assert(cli_h2.server_name.try_set("alpn.example") && cli_h2.alpn_wire.try_set(h2_wire[..]));
@@ -239,13 +240,16 @@ fn test_tls_ch_ech_and_early_data(t: lit::T&) {
         let _ = ech_enc;
     };
 
-    t.run("CR-224 & CR-229: client policy hash tracks crl_der_large") { sub =>
-        var cfg1 = tls::ClientHandshakeConfig { .. };
-        var cfg2 = tls::ClientHandshakeConfig { .. };
+    t.run("CR-224 & CR-229: client policy hash tracks crl handle") { sub =>
         let crl_a: u8[8] = [0x30, 0x06, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x01];
         let crl_b: u8[8] = [0x30, 0x06, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x02];
-        assert(cfg1.crl_der_large.try_set(crl_a[..]));
-        assert(cfg2.crl_der_large.try_set(crl_b[..]));
+        let h_a, ok_a = tls::crl_alloc(crl_a[..]);
+        let h_b, ok_b = tls::crl_alloc(crl_b[..]);
+        assert(ok_a && ok_b);
+        defer tls::crl_release(h_a);
+        defer tls::crl_release(h_b);
+        let cfg1 = tls::ClientHandshakeConfig { crl: h_a, .. };
+        let cfg2 = tls::ClientHandshakeConfig { crl: h_b, .. };
         let h1 = tls_internal::compute_client_policy_hash(cfg1);
         let h2 = tls_internal::compute_client_policy_hash(cfg2);
         let cfg_empty = tls::ClientHandshakeConfig { .. };

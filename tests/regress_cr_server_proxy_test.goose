@@ -25,8 +25,11 @@ namespace wire = wing_wire;
 
 fn test_proxy_cr_fixes(t: lit::T&) {
     t.run("CR-009 TLS pool policy hash distinguishes anchors past first entry") { sub =>
-        var s1 = tls::TrustAnchorStore { .. };
-        var s2 = tls::TrustAnchorStore { .. };
+        let s1, ok_s1 = tls::trust_store_alloc();
+        let s2, ok_s2 = tls::trust_store_alloc();
+        sub.assert_true(ok_s1 && ok_s2, "alloc trust stores");
+        defer tls::trust_store_release(s1);
+        defer tls::trust_store_release(s2);
         var a1 = tls::TrustAnchor {
             subject_dn_sha256: [0x11; 32],
             spki_sha256:       [0x22; 32],
@@ -41,10 +44,10 @@ fn test_proxy_cr_fixes(t: lit::T&) {
             is_valid:          true,
             ..
         };
-        s1.anchors.push(a1);
-        s1.anchors.push(a1);
-        s2.anchors.push(a1);
-        s2.anchors.push(a2_same_subj_diff_spki);
+        sub.assert_true(tls::trust_store_add_anchor(s1, a1), "add s1[0]");
+        sub.assert_true(tls::trust_store_add_anchor(s1, a1), "add s1[1]");
+        sub.assert_true(tls::trust_store_add_anchor(s2, a1), "add s2[0]");
+        sub.assert_true(tls::trust_store_add_anchor(s2, a2_same_subj_diff_spki), "add s2[1]");
 
         let up_tls = proxy::UpstreamTlsConfig { .. };
         let h1 = proxy_internal::compute_upstream_tls_policy_hash(up_tls, s1, "http/1.1");
@@ -155,7 +158,7 @@ fn test_proxy_cr_fixes(t: lit::T&) {
 fn test_server_and_sni_fixes(t: lit::T&) {
     t.run("#660 SNI registry mTLS override detection and empty-SNI TLS 421 rejection") { sub =>
         var reg = server::SniRegistry { .. };
-        let empty_store = tls::TrustAnchorStore { .. };
+        let empty_store = tls::TrustStoreHandle { .. };
         let dummy_cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
         let dummy_key = "-----BEGIN PRIVATE KEY-----\nMC4C\n-----END PRIVATE KEY-----\n";
         sub.assert_true(

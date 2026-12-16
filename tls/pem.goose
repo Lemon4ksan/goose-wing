@@ -17,6 +17,7 @@ import .pki_x509_ext_internal;
 import .pki_nc_san_internal;
 import .pki_ocsp_internal;
 import .pki_crl_internal;
+import .pki_slot_internal;
 
 namespace core = wing_core;
 namespace rfc = wing_rfc;
@@ -117,6 +118,36 @@ fn load_trust_anchors_pem_file(store: TrustAnchorStore&, path: const u8[:]) -> i
         return 0, false;
     }
     return added, true;
+}
+
+// Parses all "CERTIFICATE" PEM blocks in `pem_bundle` into a uniquely owned (`ref_count == 1`)
+// TrustStoreHandle. Rolls back on any parse error and marks cached policy hash dirty on success.
+fn trust_store_add_pem(h: TrustStoreHandle, pem_bundle: const u8[:]) -> i64, bool {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_PKI_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_PKI_SLOTS);
+    let idx, ok = tls_internal::trust_store_slot_index_locked(h);
+    guard ok && idx >= 0 && idx < tls_internal::g_tls_trust_stores.len else { return 0, false; }
+    let slot .= tls_internal::g_tls_trust_stores[idx];
+    guard slot.ref_count == 1 else { return 0, false; }
+    let saved_len = slot.store.anchors.len;
+    let added, ok_pem = add_trust_anchors_pem(slot.store, pem_bundle);
+    guard ok_pem else {
+        slot.store.anchors.resize(saved_len);
+        return 0, false;
+    }
+    slot.policy_hash_dirty = true;
+    return added, true;
+}
+
+// Loads a PEM CA bundle file into a uniquely owned (`ref_count == 1`) TrustStoreHandle.
+// Performs file I/O outside `TLS_LOCK_PKI_SLOTS` and rolls back on any read or parse error.
+fn trust_store_load_pem_file(h: TrustStoreHandle, path: const u8[:]) -> i64, bool {
+    guard path.len > 0 && path.len <= 4096 else { return 0, false; }
+    var raw_pem: u8[>..] = [];
+    defer core::secure_zeroize_slice(raw_pem[..]);
+    guard read_file(path, raw_pem) else { return 0, false; }
+    guard raw_pem.len > 0 && raw_pem.len <= tls_internal::PEM_MAX_BUNDLE_BYTES else { return 0, false; }
+    return trust_store_add_pem(h, raw_pem[..]);
 }
 
 // Parses a PEM-encoded unencrypted private key ("PRIVATE KEY" PKCS#8 or "EC PRIVATE KEY" SEC 1).

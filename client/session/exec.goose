@@ -118,8 +118,11 @@ fn run_retry_attempt_loop(
     final_err:    http::Error&,
 ) {
     var prev_sleep_ms: i64 = 0;
+    let max_us_to_ns = core::I64_MAX / 1000;
+    let max_ms_to_ns = core::I64_MAX / 1000000;
     for attempt_idx in max_attempts {
-        var now_ns = core::mul_sat_i64(effective_clock_us(session), 1000);
+        let clk_us = effective_clock_us(session);
+        var now_ns = if clk_us >= max_us_to_ns { core::I64_MAX } else if clk_us <= 0 { 0 } else { clk_us * 1000 };
         if attempt_idx > 0 {
             zeroize_secret_request_bufs(final_req, req.is_secret_body);
             var reset_req = copy(req);
@@ -130,7 +133,8 @@ fn run_retry_attempt_loop(
         let resp, err = run_request_attempt(session, eff_url, target_host, attempts, final_req, out_arena);
         final_resp = copy(resp);
         final_err = err;
-        now_ns = core::mul_sat_i64(effective_clock_us(session), 1000);
+        let clk_us2 = effective_clock_us(session);
+        now_ns = if clk_us2 >= max_us_to_ns { core::I64_MAX } else if clk_us2 <= 0 { 0 } else { clk_us2 * 1000 };
         guard target_host.len == 0 || !net::is_host_circuit_broken(session.circuit_breaker, target_host, now_ns) else {
             break;
         }
@@ -142,7 +146,14 @@ fn run_retry_attempt_loop(
         let sleep_ms = compute_effective_retry_delay_ms(
             session, final_resp, attempts, prev_sleep_ms, rng.state, now_ns,
         );
-        if deadline_ns > 0 && core::add_sat_i64(now_ns, core::mul_sat_i64(sleep_ms, 1000000)) >= deadline_ns {
+        let sleep_ns = if sleep_ms >= max_ms_to_ns {
+            core::I64_MAX
+        } else if sleep_ms <= 0 {
+            0
+        } else {
+            sleep_ms * 1000000
+        };
+        if deadline_ns > 0 && (now_ns >= deadline_ns || sleep_ns >= deadline_ns - now_ns) {
             break;
         }
         prev_sleep_ms = sleep_ms;

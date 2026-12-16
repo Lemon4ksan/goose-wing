@@ -552,7 +552,8 @@ fn he_launch_next_attempt(
     win_ip:     u8[..64]&,
 ) -> i64 {
     let cands = ordered[..];
-    while next_idx >= 0 && next_idx < cands.len && next_idx < 16 {
+    let limit = min(cands.len, 16);
+    while next_idx >= 0 && next_idx < limit {
         let slot = next_idx;
         next_idx += 1;
         guard slot >= 0 && slot < cands.len && slot < 16 else { break; }
@@ -600,14 +601,14 @@ fn he_poll_round(
         if !err_only && net_internal::tcp_connect_finish(fd) {
             let _ = poller_deregister_fd(poller, fd);
             fds[slot] = -1;
-            active_cnt = core::sub_sat_i64(active_cnt, 1);
+            if active_cnt > 0 { active_cnt -= 1; }
             let _ = win_ip.try_set(ip_slice);
             return fd;
         }
         let _ = poller_deregister_fd(poller, fd);
         tcp_close(fd);
         fds[slot] = -1;
-        active_cnt = core::sub_sat_i64(active_cnt, 1);
+        if active_cnt > 0 { active_cnt -= 1; }
     }
     return 0;
 }
@@ -638,9 +639,9 @@ inline fn he_run_race_loop(
     cad_ns:           u64,
     out_connected_ip: u8[..64]&,
 ) -> i64 {
-    var next_idx:       i64 = 0;
-    var active_cnt:     i64 = 0;
-    var next_launch_ns: u64 = max(clock_ns(), 0) as u64;
+    var next_idx:   i64 = 0;
+    var active_cnt: i64 = 0;
+    var next_launch_ns = max(clock_ns(), 0) as u64;
     let max_attempts = min(ordered.len, fds.len);
 
     loop {
@@ -649,7 +650,8 @@ inline fn he_run_race_loop(
         if next_idx < max_attempts && (active_cnt == 0 || now_ns >= next_launch_ns) {
             let imm_fd = he_launch_next_attempt(poller, ordered, port, fds, next_idx, active_cnt, out_connected_ip);
             if imm_fd > 0 { return imm_fd; }
-            next_launch_ns = core::add_sat_u64(max(clock_ns(), 0) as u64, cad_ns);
+            let launch_ns = max(clock_ns(), 0) as u64;
+            next_launch_ns = if launch_ns <= core::U64_MAX - cad_ns { launch_ns + cad_ns } else { core::U64_MAX };
         }
         guard active_cnt > 0 || next_idx < max_attempts else { break; }
         let wait_ms = he_compute_wait_ms(active_cnt, next_idx, max_attempts, next_launch_ns, deadline_ns);

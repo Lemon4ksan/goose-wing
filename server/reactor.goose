@@ -528,15 +528,15 @@ fn serve_h3_with_certs(
     let epfd = net::epoll_create();
     let has_poll = epfd >= 0 && net::epoll_add(epfd, udp_fd, net::EPOLL_READ, 1);
     defer if epfd >= 0 { net::epoll_close(epfd); };
-    var poll_fds:      i64[4]   = [0; 4];
-    var poll_udata:    u64[4]   = [0; 4];
-    var rx_buf:        u8[2048] = [0; 2048];
-    var rip:           u8[64]   = [0; 64];
-    var ripl:          i32      = 0;
-    var rp:            u16      = 0;
-    var served:        i64      = 0;
-    var idle_spins:    u32      = 0;
-    var last_timer_ns: u64      = 0;
+    var poll_fds:   i64[4]   = [0; 4];
+    var poll_udata: u64[4]   = [0; 4];
+    var rx_buf:     u8[2048] = [0; 2048];
+    var rip:        u8[64]   = [0; 64];
+    var ripl:       i32      = 0;
+    var rp:         u16      = 0;
+    var served:     i64      = 0;
+    var idle_spins: u32      = 0;
+    var last_timer_ns = 0 as u64;
     init_run_state(server);
 
     while !should_stop(server) && (max_requests == 0 || served < max_requests) {

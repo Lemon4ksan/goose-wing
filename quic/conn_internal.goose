@@ -42,10 +42,9 @@ inline fn is_within_amplification_budget(sent: u64, extra: u64, limit: u64) -> b
 }
 
 fn record_space_sent_packet(space: quic::PnSpaceState&, meta: const quic::SentPacketMeta&) {
-    let was_empty = space.sent_packets.len == 0;
-    guard space.sent_packets.try_push(meta) else { return; }
+    let first_sent = !space.has_sent_packets;
     space.has_sent_packets = true;
-    if meta.pn > space.largest_sent_pn || was_empty {
+    if meta.pn > space.largest_sent_pn || first_sent {
         space.largest_sent_pn = meta.pn;
     }
     if meta.ack_eliciting {
@@ -54,6 +53,7 @@ fn record_space_sent_packet(space: quic::PnSpaceState&, meta: const quic::SentPa
     if meta.ecn_marked {
         space.tx_ect0_sent = core::add_sat_u64(space.tx_ect0_sent, 1);
     }
+    let _ = space.sent_packets.try_push(meta);
 }
 
 fn record_space_recv_packet(space: quic::PnSpaceState&, pn: u64, now_us: u64 = 0) {
@@ -179,7 +179,8 @@ fn calc_lost_bytes_and_newest_sent(lost_pkts: const quic::SentPacketMeta[..128]&
     var newest_sent_us = 0 as u64;
     for &p in lost_pkts {
         if p.in_flight {
-            lost_bytes = core::add_sat_u64(lost_bytes, p.size_bytes);
+            let rem_cap = core::U64_MAX - lost_bytes;
+            lost_bytes = if p.size_bytes > rem_cap { core::U64_MAX } else { lost_bytes + p.size_bytes };
             if p.time_sent_us > newest_sent_us {
                 newest_sent_us = p.time_sent_us;
             }
@@ -279,6 +280,10 @@ fn process_space_ack(
 
     var round_done = false;
     if is_app && space.has_acked_packets {
+        if conn.tx_app_space.has_phase_lowest_pn && space.largest_acked_pn >= conn.tx_app_space.phase_lowest_pn {
+            conn.tx_phase_confirmed = true;
+            conn.tx_app_space.phase_ack_confirmed = true;
+        }
         if !conn.bbr.has_round_start_pn {
             conn.bbr.round_start_pn = space.largest_sent_pn;
             conn.bbr.has_round_start_pn = true;
@@ -681,25 +686,24 @@ inline fn register_peer_cid_and_token(
     cid_slice:   const u8[:],
     token_slice: const u8[:],
 ) -> bool {
-    var dup_tok = false;
-    for i in conn.peer_reset_tokens.len {
-        if core::ct_eq_bytes(conn.peer_reset_tokens[i][..], token_slice) {
-            dup_tok = true;
-        }
-    }
-    if !dup_tok {
-        guard token_slice.len >= 16 else { return false; }
-        if conn.peer_reset_tokens.len >= conn.peer_reset_tokens.cap {
-            quic_shift_remove_at(conn.peer_reset_tokens, 0);
-            if conn.peer_reset_token_seqs.len > 0 { quic_shift_remove_at(conn.peer_reset_token_seqs, 0); }
-        }
-        var tok: u8[16] = [0; 16];
-        for i in 16 { tok[i] = token_slice[i]; }
-        guard conn.peer_reset_tokens.try_push(tok) else { return false; }
-        guard conn.peer_reset_token_seqs.try_push(seq) else { return false; }
-    }
+    guard token_slice.len >= 16 else { return false; }
     var cid_copy: u8[..20] = [];
     guard cid_copy.try_set(cid_slice) else { return false; }
+    guard conn.peer_cids.len < conn.peer_cids.cap
+        && conn.peer_cid_seqs.len < conn.peer_cid_seqs.cap else {
+        return false;
+    }
+    var dup_pair = false;
+    for i in conn.peer_reset_tokens.len {
+        guard i < conn.peer_reset_token_seqs.len else { break; }
+        if conn.peer_reset_token_seqs[i] == seq
+            && core::ct_eq_bytes(conn.peer_reset_tokens[i][..], token_slice) {
+            dup_pair = true;
+        }
+    }
+    if !dup_pair {
+        guard push_peer_reset_token(conn, seq, token_slice) else { return false; }
+    }
     guard conn.peer_cids.try_push(cid_copy) else { return false; }
     guard conn.peer_cid_seqs.try_push(seq) else { return false; }
     return true;
@@ -993,7 +997,7 @@ fn apply_mp_peer_cid_update(
     if seq < slot.peer_retire_prior_to || (slot.has_peer_dcid && seq < slot.peer_dcid_seq) {
         return quic::ProcessResult { handled: true, needs_ack: true };
     }
-    guard tok_slice.len >= 16 && slot.peer_dcid.try_set(cid_slice) && push_peer_reset_token(conn, seq, tok_slice) else {
+    guard tok_slice.len >= 16 && slot.peer_dcid.try_set(cid_slice) else {
         quic::close(conn, rfc::QUIC_ERR_PROTOCOL_VIOLATION);
         return quic::ProcessResult { handled: false, needs_ack: false };
     }
@@ -1294,6 +1298,7 @@ fn dispatch_inbound_path_ack_frame(
         && slot.tx_key_phase_gen == conn.tx_app_space.key_update_count
         && slot.tx_largest_acked_pn >= slot.tx_phase_lowest_pn {
         conn.tx_phase_confirmed = true;
+        conn.tx_app_space.phase_ack_confirmed = true;
     }
     return true;
 }

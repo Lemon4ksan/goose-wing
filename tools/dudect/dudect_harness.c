@@ -212,17 +212,16 @@ typedef struct {
   uint8_t msg[32];
   uint8_t rsa_base[64];
   uint8_t rsa_exp[64];
+  uint8_t rsa_n2048[256];
   uint8_t rsa_d2048[256];
   uint8_t rsa_salt32[32];
   uint8_t mlkem_ct[1088];
 } ClassSlot;
 
 typedef struct {
-  ClassSlot c0[POOL_SLOTS];
-  ClassSlot c1[POOL_SLOTS];
+  ClassSlot slots[POOL_SLOTS][2];
   uint8_t rsa_mod[64];
-  uint8_t rsa_n2048[256];
-  uint8_t rsa_e3[1];
+  uint8_t rsa_e65537[3];
   uint8_t p256_peer_pub[65];
   uint8_t p384_peer_pub[97];
   uint8_t mlkem_ek[1184];
@@ -234,11 +233,9 @@ static int init_fixtures(DudectFixtures *f, uint64_t *rng) {
   memset(f, 0, sizeof(*f));
   memset(f->rsa_mod, 0xFF, sizeof(f->rsa_mod));
   f->rsa_mod[63] = 0xEF;
-  memset(f->rsa_n2048, 0xFF, sizeof(f->rsa_n2048));
-  f->rsa_n2048[253] = 0xE2;
-  f->rsa_n2048[254] = 0x5C;
-  f->rsa_n2048[255] = 0xEF;
-  f->rsa_e3[0] = 0x03;
+  f->rsa_e65537[0] = 0x01;
+  f->rsa_e65537[1] = 0x00;
+  f->rsa_e65537[2] = 0x01;
 
   uint8_t peer_priv[32];
   for (int i = 0; i < 32; i++) {
@@ -273,8 +270,8 @@ static int init_fixtures(DudectFixtures *f, uint64_t *rng) {
   }
 
   for (int i = 0; i < POOL_SLOTS; i++) {
-    ClassSlot *a = &f->c0[i];
-    ClassSlot *b = &f->c1[i];
+    ClassSlot *a = &f->slots[i][0];
+    ClassSlot *b = &f->slots[i][1];
     memset(a->eq_a, 0x5A, 64);
     memset(a->eq_b, 0x5A, 64);
     memset(b->eq_a, 0x5A, 64);
@@ -290,10 +287,19 @@ static int init_fixtures(DudectFixtures *f, uint64_t *rng) {
     a->rsa_base[63] = 0x34;
     a->rsa_exp[0] = 0x80;
     a->rsa_exp[63] = 0x01;
-    memset(a->rsa_d2048, 0xAA, 256);
-    a->rsa_d2048[253] = 0x96;
-    a->rsa_d2048[254] = 0xE8;
-    a->rsa_d2048[255] = 0x9F;
+    /* Class 0 valid 2048-bit RSA key (e=65537): n0 = 2^2048 - 1557,
+     * d0 = e^-1 mod (n0 - 1) has full 2048-bit length (MSB = 1). */
+    memset(a->rsa_n2048, 0xFF, 256);
+    a->rsa_n2048[254] = 0xF9u;
+    a->rsa_n2048[255] = 0xEBu;
+    for (int k = 0; k < 256; k += 4) {
+      a->rsa_d2048[k] = 0xEFu;
+      a->rsa_d2048[k + 1] = 0xE3u;
+      a->rsa_d2048[k + 2] = 0x10u;
+      a->rsa_d2048[k + 3] = 0x1Cu;
+    }
+    a->rsa_d2048[254] = 0x0Au;
+    a->rsa_d2048[255] = 0x69u;
     memset(a->rsa_salt32, 0x42, 32);
     memcpy(a->mlkem_ct, ct_valid, 1088);
 
@@ -318,13 +324,50 @@ static int init_fixtures(DudectFixtures *f, uint64_t *rng) {
     fill_random(rng, b->rsa_exp, 64);
     b->rsa_exp[0] |= 0x80u;
     b->rsa_exp[63] |= 0x01u;
-    fill_random(rng, b->rsa_d2048, 256);
-    memset(b->rsa_d2048, 0x00, 64);
-    b->rsa_d2048[64] |= 0x80u;
-    b->rsa_d2048[255] |= 0x01u;
+    /* Class 1 valid 2048-bit RSA key (e=65537): n1 = 2^2048 - 70288433,
+     * d1 = e^-1 mod (n1 - 1) has 15 leading zero bits (2033 bits) and
+     * 37.5% all-zero 4-bit windows so both classes execute full signing. */
+    memset(b->rsa_n2048, 0xFF, 256);
+    b->rsa_n2048[252] = 0xFBu;
+    b->rsa_n2048[253] = 0xCFu;
+    b->rsa_n2048[254] = 0x7Bu;
+    b->rsa_n2048[255] = 0xCFu;
+    for (int k = 0; k < 256; k += 4) {
+      b->rsa_d2048[k] = 0x00u;
+      b->rsa_d2048[k + 1] = 0x01u;
+      b->rsa_d2048[k + 2] = 0xFFu;
+      b->rsa_d2048[k + 3] = 0xFEu;
+    }
+    b->rsa_d2048[254] = 0xF7u;
+    b->rsa_d2048[255] = 0x9Du;
     fill_random(rng, b->rsa_salt32, 32);
     memcpy(b->mlkem_ct, ct_valid, 1088);
     b->mlkem_ct[(size_t)(i * 31) % 1088] ^= 0x80u;
+  }
+  /* Sanity-check that both RSA-2048 classes execute full signing cleanly. */
+  for (int cls = 0; cls < 2; cls++) {
+    uint8_t acc_p1 = 0, acc_pss = 0;
+    memset(f->out, 0, 256);
+    (void)wing_dudect_rsa_pkcs1_sha256_sign(
+        make_slice(f->slots[0][cls].rsa_n2048, 256),
+        make_slice(f->slots[0][cls].rsa_d2048, 256),
+        make_slice(f->slots[0][cls].msg, 32), make_slice(f->out, 256));
+    for (int j = 0; j < 256; j++) {
+      acc_p1 |= f->out[j];
+    }
+    memset(f->out, 0, 256);
+    (void)wing_dudect_rsa_pss_sign_blinded(
+        make_slice(f->slots[0][cls].rsa_n2048, 256),
+        make_slice(f->slots[0][cls].rsa_d2048, 256),
+        make_slice(f->rsa_e65537, 3),
+        make_slice(f->slots[0][cls].rsa_salt32, 32),
+        make_slice(f->slots[0][cls].msg, 32), make_slice(f->out, 256));
+    for (int j = 0; j < 256; j++) {
+      acc_pss |= f->out[j];
+    }
+    if (acc_p1 == 0u || acc_pss == 0u) {
+      return 0;
+    }
   }
   return 1;
 }
@@ -410,8 +453,8 @@ static uint8_t run_p256_ecdh(DudectFixtures *f, ClassSlot *s) {
 
 static uint8_t run_rsa_pss_sign_blinded(DudectFixtures *f, ClassSlot *s) {
   return wing_dudect_rsa_pss_sign_blinded(
-      make_slice(f->rsa_n2048, 256), make_slice(s->rsa_d2048, 256),
-      make_slice(f->rsa_e3, 1), make_slice(s->rsa_salt32, 32),
+      make_slice(s->rsa_n2048, 256), make_slice(s->rsa_d2048, 256),
+      make_slice(f->rsa_e65537, 3), make_slice(s->rsa_salt32, 32),
       make_slice(s->msg, 32), make_slice(f->out, 256));
 }
 
@@ -435,7 +478,7 @@ static uint8_t run_p384_ecdh(DudectFixtures *f, ClassSlot *s) {
 
 static uint8_t run_rsa_pkcs1_sha256_sign(DudectFixtures *f, ClassSlot *s) {
   return wing_dudect_rsa_pkcs1_sha256_sign(
-      make_slice(f->rsa_n2048, 256), make_slice(s->rsa_d2048, 256),
+      make_slice(s->rsa_n2048, 256), make_slice(s->rsa_d2048, 256),
       make_slice(s->msg, 32), make_slice(f->out, 256));
 }
 
@@ -504,15 +547,13 @@ static int measure_target(const TargetSpec *spec, DudectFixtures *f,
 
   for (attempt = 1; attempt <= max_retries; attempt++) {
     for (size_t i = 0; i < warmup; i++) {
-      ClassSlot *s = (i & 1u) ? &f->c1[i & (POOL_SLOTS - 1)]
-                              : &f->c0[i & (POOL_SLOTS - 1)];
+      ClassSlot *s = &f->slots[i & (POOL_SLOTS - 1)][i & 1u];
       g_sink ^= spec->fn(f, s);
     }
     for (size_t i = 0; i < samples; i++) {
       uint8_t cls = (uint8_t)(xorshift64(rng) & 1u);
       classes[i] = cls;
-      ClassSlot *s =
-          cls ? &f->c1[i & (POOL_SLOTS - 1)] : &f->c0[i & (POOL_SLOTS - 1)];
+      ClassSlot *s = &f->slots[i & (POOL_SLOTS - 1)][cls];
       uint64_t t0 = read_ticks_start();
       uint8_t v = spec->fn(f, s);
       uint64_t t1 = read_ticks_end();

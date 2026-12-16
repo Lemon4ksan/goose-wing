@@ -28,6 +28,9 @@ enum ReactorAccelMode {
 const REACTOR_ACCEL_SLOTS:          i64 = 2048;
 const REACTOR_RIO_SLOTS:            i64 = 256;
 const REACTOR_ACCEL_BUF_SIZE:       i64 = 4096;
+const REACTOR_RIO_TX_POOL_COUNT:    i64 = 256;
+const REACTOR_RIO_TX_BASE:          i64 = 1048576;
+const REACTOR_RIO_MAX_TX_INFLIGHT:  u8  = 16;
 const REACTOR_URING_TX_BUF_SIZE:    i64 = 32768;
 const REACTOR_URING_SMALL_TX_COUNT: i64 = 256;
 const REACTOR_URING_SMALL_TX_SIZE:  i64 = 4096;
@@ -38,8 +41,10 @@ const REACTOR_ACCEL_SLAB_BYTES:     i64 = 2097152;
 const REACTOR_URING_SLAB_BYTES:     i64 = 3145728;
 const REACTOR_TLS_CT_CAP:           i64 = 16648;
 
-const REACTOR_REQ_RX_TAG: u64 = 1;
-const REACTOR_REQ_TX_TAG: u64 = 2;
+const REACTOR_REQ_RX_TAG:       u64 = 1;
+const REACTOR_REQ_TX_TAG:       u64 = 2;
+const REACTOR_REQ_TAG_MASK:     u64 = 0xFF;
+const REACTOR_REQ_TX_BID_SHIFT: u32 = 8;
 
 const REACTOR_URING_TAG_ACCEPT:    u64 = 0x100000000;
 const REACTOR_URING_TAG_RECV:      u64 = 0x200000000;
@@ -63,6 +68,7 @@ struct ReactorAccelRuntime {
     kq_fd:                 i64                           = -1,
     kq_flush_err:          bool                          = false,
     rio_tx_close_overflow: bool                          = false,
+    rio_tx_pool_starved:   bool                          = false,
     kq_changes:            net_internal::Kevent[..16]    = [],
     uring_fd:              i64                           = -1,
     uring_pbuf:            u64                           = 0,
@@ -72,6 +78,7 @@ struct ReactorAccelRuntime {
     rio_buf_id:            u64                           = 0,
     rio_listener_fd:       i64                           = -1,
     active_accel_slots:    i64                           = 0,
+    quarantined_slots:     i32                           = 0,
     epfd_registered_count: i32                           = 0,
     slot_accel:            bool[2048]                    = [false; 2048],
     slot_ktls_rx:          bool[2048]                    = [false; 2048],
@@ -81,6 +88,7 @@ struct ReactorAccelRuntime {
     slot_rx_armed:         bool[2048]                    = [false; 2048],
     slot_rx_canceling:     bool[2048]                    = [false; 2048],
     slot_tx_inflight:      bool[2048]                    = [false; 2048],
+    slot_rio_tx_inflight:  u8[2048]                      = [0; 2048],
     slot_tx_notif_pending: bool[2048]                    = [false; 2048],
     slot_close_after_tx:   bool[2048]                    = [false; 2048],
     slot_quarantined:      bool[2048]                    = [false; 2048],
@@ -159,6 +167,38 @@ inline fn ensure_reactor_accel_slab(accel: ReactorAccelRuntime&) {
 inline fn ensure_uring_tx_slab(accel: ReactorAccelRuntime&) {
     if accel.slab.len < REACTOR_URING_SLAB_BYTES {
         accel.slab.resize(REACTOR_URING_SLAB_BYTES, 0);
+    }
+}
+
+fn init_rio_tx_pool(accel: ReactorAccelRuntime&) {
+    ensure_reactor_accel_slab(accel);
+    for i in REACTOR_RIO_TX_POOL_COUNT {
+        accel.tx_small_free[i] = (REACTOR_RIO_TX_POOL_COUNT - 1 - i) as i16;
+    }
+    accel.tx_small_free_len = REACTOR_RIO_TX_POOL_COUNT as i32;
+    accel.rio_tx_pool_starved = false;
+}
+
+fn alloc_rio_tx_buf(accel: ReactorAccelRuntime&) -> i16, u32 {
+    guard accel.tx_small_free_len > 0 && accel.tx_small_free_len <= REACTOR_RIO_TX_POOL_COUNT else {
+        return -1, 0;
+    }
+    let top = (accel.tx_small_free_len as i64) - 1;
+    guard top >= 0 && top < accel.tx_small_free.len else { return -1, 0; }
+    accel.tx_small_free_len = top as i32;
+    let bid = accel.tx_small_free[top];
+    guard bid >= 0 && bid < REACTOR_RIO_TX_POOL_COUNT else { return -1, 0; }
+    let off = core::add_sat_u64(REACTOR_RIO_TX_BASE as u64, core::shl_sat_u64(bid as u64, 12)) as u32;
+    return bid, off;
+}
+
+fn release_rio_tx_buf(accel: ReactorAccelRuntime&, bid: i16) {
+    let bid_i = bid as i64;
+    guard bid_i >= 0 && bid_i < REACTOR_RIO_TX_POOL_COUNT else { return; }
+    let idx = accel.tx_small_free_len as i64;
+    if idx >= 0 && idx < REACTOR_RIO_TX_POOL_COUNT && idx < accel.tx_small_free.len {
+        accel.tx_small_free[idx] = bid;
+        accel.tx_small_free_len = (idx + 1) as i32;
     }
 }
 
@@ -408,11 +448,12 @@ fn reactor_arm_uring_slot_rx(accel: ReactorAccelRuntime&, slot: i64, fd: i64) ->
 }
 
 fn reactor_post_rio_slot_rx(accel: ReactorAccelRuntime&, slot: i64) -> bool {
-    guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS && accel.slot_rio_rq[slot] != 0 &&
+    guard slot >= 0 && slot < REACTOR_RIO_SLOTS && accel.slot_rio_rq[slot] != 0 &&
         !accel.slot_quarantined[slot] && !accel.slot_rx_inflight[slot] else {
         return false;
     }
-    let rx_off = core::shl_sat_u64(slot as u64, 13) as u32;
+    let rx_shift: u32 = if accel.rio_tx_cq == 0 { 12 } else { 13 };
+    let rx_off = core::shl_sat_u64(slot as u64, rx_shift) as u32;
     let rc = net_internal::native_rio_post_recv(
         accel.slot_rio_rq[slot],
         accel.rio_buf_id,
@@ -442,8 +483,12 @@ inline fn reactor_clear_accel_slot_fields(accel: ReactorAccelRuntime&, slot: i64
     accel.slot_rx_armed[slot] = false;
     accel.slot_rx_canceling[slot] = false;
     accel.slot_tx_inflight[slot] = false;
+    accel.slot_rio_tx_inflight[slot] = 0;
     accel.slot_tx_notif_pending[slot] = false;
     accel.slot_close_after_tx[slot] = false;
+    if accel.slot_quarantined[slot] && accel.quarantined_slots > 0 {
+        accel.quarantined_slots -= 1;
+    }
     accel.slot_quarantined[slot] = false;
     accel.slot_gen[slot] = next_reactor_slot_gen(accel.slot_gen[slot]);
 }
@@ -459,7 +504,10 @@ fn reactor_quarantine_or_reset_slot(accel: ReactorAccelRuntime&, slot: i64) -> b
     let has_async_backend = slot_tracked &&
         (accel.mode == ReactorAccelMode.IoUring || accel.mode == ReactorAccelMode.Rio);
     if has_async_backend && reactor_slot_inflight_any(accel, slot) {
-        accel.slot_quarantined[slot] = true;
+        if !accel.slot_quarantined[slot] {
+            accel.slot_quarantined[slot] = true;
+            accel.quarantined_slots = core::add_sat_i64(accel.quarantined_slots, 1) as i32;
+        }
         if accel.mode == ReactorAccelMode.IoUring {
             net_internal::reactor_cancel_uring_slot(accel, slot);
             if accel.slot_rx_armed[slot] {
@@ -531,6 +579,7 @@ fn reactor_close_accel(accel: ReactorAccelRuntime&) {
     }
     accel.rio_tx_close_queue.clear();
     accel.rio_tx_close_overflow = false;
+    accel.rio_tx_pool_starved = false;
     accel.kq_flush_err = false;
     if accel.uring_pbuf != 0 {
         net_internal::uring_free_pbuf_ring(accel.uring_pbuf);
@@ -560,6 +609,7 @@ fn reactor_close_accel(accel: ReactorAccelRuntime&) {
         accel.slot_tx_buf_id[i] = -1;
     }
     accel.active_accel_slots = 0;
+    accel.quarantined_slots = 0;
     accel.epfd_registered_count = 0;
     accel.mode = ReactorAccelMode.PollFallback;
 }
@@ -606,7 +656,8 @@ fn reactor_init_accel(accel: ReactorAccelRuntime&, requested: ReactorAccelMode, 
 fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: i64) -> bool {
     if accel.mode == ReactorAccelMode.Rio && slot >= 0 && slot < REACTOR_RIO_SLOTS && !accel.slot_ktls_rx[slot] {
         let tok = reactor_accel_slot_token(accel, slot);
-        let rq = net_internal::native_rio_create_rq_ctx(client_fd, 16, 16, accel.rio_cq, accel.rio_tx_cq, tok);
+        let tx_cq = if accel.rio_tx_cq != 0 { accel.rio_tx_cq } else { accel.rio_cq };
+        let rq = net_internal::native_rio_create_rq_ctx(client_fd, 16, 16, accel.rio_cq, tx_cq, tok);
         if rq != 0 {
             accel.slot_rio_rq[slot] = rq;
             accel.slot_accel[slot] = true;
@@ -693,7 +744,7 @@ inline fn queue_rio_tx_close(accel: ReactorAccelRuntime&, s: i64) -> bool {
     return accel.rio_tx_close_queue.try_push(s);
 }
 
-fn reactor_drain_rio_tx_cq(accel: ReactorAccelRuntime&) -> i32 {
+fn reactor_drain_rio_tx_cq_slots(accel: ReactorAccelRuntime&, out_done_slots: i64[..64]&) -> i32 {
     guard accel.rio_tx_cq != 0 else { return 0; }
     var tx_results: net_internal::RioResult[..64] = [];
     let n = net_internal::rio_drain_completions(accel.rio_tx_cq, tx_results);
@@ -705,6 +756,8 @@ fn reactor_drain_rio_tx_cq(accel: ReactorAccelRuntime&) -> i32 {
         accel.slot_tx_inflight[s] = false;
         if tx_results[i].status != 0 {
             accel.slot_close_after_tx[s] = true;
+        } else if !accel.slot_close_after_tx[s] {
+            let _ = out_done_slots.try_push(s);
         }
         if accel.slot_close_after_tx[s] && !queue_rio_tx_close(accel, s) {
             overflow = true;
@@ -749,6 +802,7 @@ inline fn try_coalesce_staged_uring_tx(accel: ReactorAccelRuntime&, slot: i64, w
     }
     guard match_idx >= 0 && match_idx < accel.uring_sqe_batch.len else { return false; }
     let cur_len: i64 = accel.uring_sqe_batch[match_idx].len;
+    guard cur_len == accel.slot_uring_tx_rem_len[slot] else { return false; }
     let new_len = core::add_sat_i64(cur_len, wire.len);
     let dst_off = core::add_sat_i64(base_off, cur_len);
     let dst_end = core::add_sat_i64(base_off, new_len);

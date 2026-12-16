@@ -275,19 +275,20 @@ inline fn pem_decode_body<B>(body: const u8[:], out_der: B&) -> bool {
 
 inline fn is_valid_p256_scalar(scalar: const u8[:]) -> bool {
     guard scalar.len == 32 else { return false; }
-    var non_zero: u8 = 0;
-    var decided:  u8 = 0;
-    var is_less:  u8 = 0;
+    var non_zero: u32 = 0;
+    var decided:  u32 = 0;
+    var is_less:  u32 = 0;
     for i in 32 {
-        let s = scalar[i];
-        let n = P256_ORDER_BYTES[i];
-        non_zero = non_zero | s;
-        let lt: u8 = if s < n { 1 } else { 0 };
-        let ne: u8 = if s != n { 1 } else { 0 };
-        is_less = is_less | ((decided ^ 1) & lt);
-        decided = decided | ne;
+        let s: u32 = scalar[i];
+        let n: u32 = P256_ORDER_BYTES[i];
+        non_zero |= s;
+        let lt = core::ct_barrier_u32(core::ct_lt_u32(s, n));
+        let ne = core::ct_barrier_u32(core::ct_eq_u32(s, n) ^ 1);
+        is_less |= (decided ^ 1) & lt;
+        decided |= ne;
     }
-    return non_zero != 0 && is_less == 1;
+    let nz_bit = core::ct_barrier_u32(core::ct_is_zero_u32(non_zero) ^ 1);
+    return (core::ct_barrier_u32(nz_bit & is_less) & 1) == 1;
 }
 
 // Locates `serial` or its sorted insertion index in `serials` using O(log N) binary search.
@@ -317,6 +318,8 @@ const TLS_LOCK_ENTROPY_POOL: i32 = 1;
 const TLS_LOCK_TICKET_CACHE: i32 = 2;
 
 const TLS_LOCK_ENDPOINT_SLOTS: i32 = 3;
+
+const TLS_LOCK_PKI_SLOTS: i32 = 4;
 
 const SIG_SCHEME_RSA_PSS_RSAE_SHA512: u16 = 0x0806; // RFC 8446 Section 4.2.3
 

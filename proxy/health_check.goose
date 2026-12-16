@@ -388,8 +388,8 @@ fn execute_active_health_probe(
     cluster:      UpstreamCluster&,
     target_idx:   i32,
     now_ms:       u64,
-    ca_store:     const tls::TrustAnchorStore? = null,
-    upstream_tls: const UpstreamTlsConfig&     = DEFAULT_UPSTREAM_TLS,
+    ca_store:     tls::TrustStoreHandle    = tls::TrustStoreHandle { .. },
+    upstream_tls: const UpstreamTlsConfig& = DEFAULT_UPSTREAM_TLS,
 ) -> HealthState {
     guard target_idx >= 0 && target_idx < cluster.targets.len else { return HealthState.Down; }
     let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
@@ -428,8 +428,8 @@ fn step_due_health_probes(
     checker:      ClusterHealthChecker&,
     cluster:      UpstreamCluster&,
     now_ms:       u64,
-    ca_store:     const tls::TrustAnchorStore? = null,
-    upstream_tls: const UpstreamTlsConfig&     = DEFAULT_UPSTREAM_TLS,
+    ca_store:     tls::TrustStoreHandle    = tls::TrustStoreHandle { .. },
+    upstream_tls: const UpstreamTlsConfig& = DEFAULT_UPSTREAM_TLS,
 ) -> i32 {
     var executed: i32 = 0;
     for i in checker.slots.len {
@@ -496,7 +496,8 @@ fn sync_cluster_targets_with_health_checker(
 ) -> i32 {
     var matched_target: bool[16] = [false; 16];
     var s_idx:          i64      = 0;
-    while s_idx < checker.slots.len {
+    loop {
+        guard s_idx >= 0 && s_idx < checker.slots.len else { break; }
         guard checker.slots[s_idx].in_use else {
             remove_probe_slot_at(checker, s_idx);
             continue;
@@ -534,7 +535,7 @@ inline fn init_async_probe_slot(
     fd:         i64,
     conn_state: i32,
     now_ms:     u64,
-    ca_store:   const tls::TrustAnchorStore?,
+    ca_store:   tls::TrustStoreHandle,
     up_tls:     const UpstreamTlsConfig& = DEFAULT_UPSTREAM_TLS,
 ) -> bool {
     slot.health.last_probe_time_ms = now_ms;
@@ -558,7 +559,7 @@ inline fn init_async_probe_slot(
     return true;
 }
 
-inline fn select_probe_connect_host(
+fn select_probe_connect_host(
     slot:   const TargetProbeSlot&,
     target: const UpstreamTarget&,
 ) -> const u8[:], bool {
@@ -580,8 +581,8 @@ fn start_async_health_probe(
     cluster:      UpstreamCluster&,
     target_idx:   i32,
     now_ms:       u64,
-    ca_store:     const tls::TrustAnchorStore? = null,
-    upstream_tls: const UpstreamTlsConfig&     = DEFAULT_UPSTREAM_TLS,
+    ca_store:     tls::TrustStoreHandle    = tls::TrustStoreHandle { .. },
+    upstream_tls: const UpstreamTlsConfig& = DEFAULT_UPSTREAM_TLS,
 ) -> bool {
     guard target_idx >= 0 && target_idx < cluster.targets.len else { return false; }
     let slot_idx = proxy_internal::find_probe_slot(checker, target_idx);
@@ -628,8 +629,8 @@ fn poll_async_health_probe(
     cluster:      UpstreamCluster&,
     slot_idx:     i32,
     now_ms:       u64,
-    ca_store:     const tls::TrustAnchorStore? = null,
-    upstream_tls: const UpstreamTlsConfig&     = DEFAULT_UPSTREAM_TLS,
+    ca_store:     tls::TrustStoreHandle    = tls::TrustStoreHandle { .. },
+    upstream_tls: const UpstreamTlsConfig& = DEFAULT_UPSTREAM_TLS,
 ) -> bool {
     guard slot_idx >= 0 && slot_idx < checker.slots.len else { return false; }
     let slot .= checker.slots[slot_idx];
@@ -667,7 +668,7 @@ inline fn step_probe_slot_once(
     cluster:         UpstreamCluster&,
     slot_idx:        i32,
     now_ms:          u64,
-    ca_store:        const tls::TrustAnchorStore?,
+    ca_store:        tls::TrustStoreHandle,
     upstream_tls:    const UpstreamTlsConfig&,
     active_count:    i32&,
     completed_count: i32&,
@@ -698,8 +699,8 @@ fn step_async_health_probes(
     checker:      ClusterHealthChecker&,
     cluster:      UpstreamCluster&,
     now_ms:       u64,
-    ca_store:     const tls::TrustAnchorStore? = null,
-    upstream_tls: const UpstreamTlsConfig&     = DEFAULT_UPSTREAM_TLS,
+    ca_store:     tls::TrustStoreHandle    = tls::TrustStoreHandle { .. },
+    upstream_tls: const UpstreamTlsConfig& = DEFAULT_UPSTREAM_TLS,
 ) -> i32, i32 {
     var active_count:    i32 = 0;
     var completed_count: i32 = 0;

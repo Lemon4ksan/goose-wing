@@ -569,7 +569,7 @@ inline fn is_ip_literal_or_localhost(host: const u8[:]) -> bool {
 
 inline fn compute_upstream_tls_policy_hash(
     up_tls:   const proxy::UpstreamTlsConfig&,
-    ca_store: const tls::TrustAnchorStore?,
+    ca_store: tls::TrustStoreHandle,
     alpn_csv: const u8[:],
 ) -> u64 {
     var h = core::wyhash64(alpn_csv, 0x544C5350);
@@ -584,17 +584,9 @@ inline fn compute_upstream_tls_policy_hash(
     if up_tls.client_cert_der.len > 0 {
         h = core::hash_combine_u64(h, core::wyhash64(up_tls.client_cert_der[..], 0x44455231));
     }
-    if ca_store {
-        h = core::hash_combine_u64(h, ca_store.anchors.len as u64);
-        for &anc in ca_store.anchors {
-            h = core::hash_combine_u64(h, core::wyhash64(anc.subject_dn_sha256[..], 0x524F4F54));
-            h = core::hash_combine_u64(h, core::wyhash64(anc.spki_sha256[..], 0x53504B49));
-            if anc.has_cert_der_hash {
-                h = core::hash_combine_u64(h, core::wyhash64(anc.cert_der_sha256[..], 0x43444552));
-            }
-            let flags: u64 = (if anc.is_valid { 1 } else { 0 }) | (if anc.is_ca { 2 } else { 0 });
-            h = core::hash_combine_u64(h, flags);
-        }
+    if tls::trust_store_is_valid(ca_store) {
+        h = core::hash_combine_u64(h, tls::trust_store_len(ca_store) as u64);
+        h = core::hash_combine_u64(h, tls::trust_store_policy_hash(ca_store));
     }
     return h;
 }
@@ -604,7 +596,7 @@ enum UpstreamProtoMode {
     Http1Only,
 }
 
-inline fn resolve_alpn_csv_for_mode(
+fn resolve_alpn_csv_for_mode(
     up_tls:     const proxy::UpstreamTlsConfig&,
     allow_h2:   bool,
     proto_mode: UpstreamProtoMode,
@@ -627,7 +619,7 @@ inline fn resolve_alpn_csv_for_mode(
 inline fn build_upstream_pool_key_with_cfg(
     target:     const proxy::UpstreamTarget&,
     cfg:        const proxy::Config&,
-    ca_store:   const tls::TrustAnchorStore?,
+    ca_store:   tls::TrustStoreHandle,
     proto_mode: UpstreamProtoMode = UpstreamProtoMode.Any,
 ) -> net::PoolKey {
     var pk = build_upstream_pool_key(target);
@@ -644,14 +636,14 @@ inline fn build_upstream_pool_key_with_cfg(
         up_tls, cfg.enable_h2_upstream || target.use_h2, proto_mode,
     );
     let eff_alpn = if ok_alpn { alpn_csv } else { "http/1.1" };
-    let has_custom_ca = ca_store != null || up_tls.ca_pem_file.len > 0;
+    let has_custom_ca = tls::trust_store_is_valid(ca_store) || up_tls.ca_pem_file.len > 0;
     let has_mtls = up_tls.client_cert_der.len > 0 || up_tls.client_cert_pem_file.len > 0;
     pk.tls_and_dns_policy.has_mtls_or_custom_ca = has_custom_ca || has_mtls;
     pk.tls_and_dns_policy.tls_policy_hash = compute_upstream_tls_policy_hash(up_tls, ca_store, eff_alpn);
     return pk;
 }
 
-inline fn bind_or_fallback_upstream_conn(
+fn bind_or_fallback_upstream_conn(
     pool:                  net::StreamPool&,
     pool_key:              const net::PoolKey&,
     neg_proto:             net::NegotiatedProtocol,
@@ -689,13 +681,13 @@ inline fn bind_or_fallback_upstream_conn(
     return new_cid, -1, true;
 }
 
-inline fn dial_and_register_upstream_conn(
+fn dial_and_register_upstream_conn(
     pool:       net::StreamPool&,
     pool_key:   const net::PoolKey&,
     target:     const proxy::UpstreamTarget&,
     timeout_ms: u32,
     now_ns:     i64,
-    ca_store:   const tls::TrustAnchorStore?,
+    ca_store:   tls::TrustStoreHandle,
     cfg:        const proxy::Config&,
     out_conn:   net::PooledConnection&,
     proto_mode: UpstreamProtoMode = UpstreamProtoMode.Any,
@@ -746,7 +738,7 @@ fn acquire_or_dial_upstream_conn(
     target:     const proxy::UpstreamTarget&,
     timeout_ms: u32,
     now_ns:     i64,
-    ca_store:   const tls::TrustAnchorStore?,
+    ca_store:   tls::TrustStoreHandle,
     out_conn:   net::PooledConnection&,
     cfg:        const proxy::Config& = proxy::Config { .. },
     skip_pool:  bool                 = false,
@@ -908,7 +900,7 @@ fn setup_pure_upstream_tls_transport(
     sni:        const u8[:],
     alpn_csv:   const u8[:],
     timeout_ms: u32,
-    ca_store:   const tls::TrustAnchorStore?,
+    ca_store:   tls::TrustStoreHandle,
     up_tls:     const proxy::UpstreamTlsConfig&,
 ) -> net::Transport, u8[..64], bool {
     var neg_alpn: u8[..64] = [];
@@ -921,7 +913,7 @@ fn setup_pure_upstream_tls_transport(
     defer core::secure_zeroize_32(tls_cfg.client_priv_seed);
     guard tls_cfg.server_name.try_set(sni) else { return net::Transport.Tcp { fd: fd }, neg_alpn, false; }
     guard tls_cfg.alpn.try_set(alpn_csv) else { return net::Transport.Tcp { fd: fd }, neg_alpn, false; }
-    if ca_store {
+    if tls::trust_store_is_valid(ca_store) {
         tls_cfg.trust_store = ca_store;
         tls_cfg.use_system_roots = false;
     }
@@ -948,7 +940,7 @@ fn setup_backend_upstream_tls_transport(
     sni:        const u8[:],
     alpn_csv:   const u8[:],
     timeout_ms: u32,
-    ca_store:   const tls::TrustAnchorStore?,
+    ca_store:   tls::TrustStoreHandle,
     up_tls:     const proxy::UpstreamTlsConfig&,
 ) -> net::Transport, u8[..64], bool {
     var empty_alpn: u8[..64] = [];
@@ -964,7 +956,7 @@ fn setup_backend_upstream_tls_transport(
     guard encode_alpn_csv_to_wire_64(alpn_csv, bcfg.alpn_wire) else {
         return net::Transport.Tcp { fd: fd }, empty_alpn, false;
     }
-    if ca_store {
+    if tls::trust_store_is_valid(ca_store) {
         bcfg.trust_store = ca_store;
         bcfg.use_system_roots = false;
     }
@@ -999,7 +991,7 @@ fn setup_upstream_tls_transport(
     fd:         i64,
     target:     const proxy::UpstreamTarget&,
     timeout_ms: u32,
-    ca_store:   const tls::TrustAnchorStore?,
+    ca_store:   tls::TrustStoreHandle,
     up_tls:     const proxy::UpstreamTlsConfig&,
     enable_h2:  bool,
     proto_mode: UpstreamProtoMode = UpstreamProtoMode.Any,
@@ -1014,7 +1006,9 @@ fn setup_upstream_tls_transport(
         up_tls.client_cert_pem_file.len > 0 ||
         up_tls.client_key_pem_file.len > 0;
     let prefer_pure = !has_pem_files &&
-        (up_tls.backend == tls::TlsBackendKind.PureGoose || up_tls.client_cert_der.len > 0 || ca_store != null);
+        (up_tls.backend == tls::TlsBackendKind.PureGoose ||
+         up_tls.client_cert_der.len > 0 ||
+         tls::trust_store_is_valid(ca_store));
     if prefer_pure {
         return setup_pure_upstream_tls_transport(fd, sni, alpn_csv, timeout_ms, ca_store, up_tls);
     }
@@ -1025,7 +1019,7 @@ fn setup_probe_tls_transport(
     fd:         i64,
     target:     const proxy::UpstreamTarget&,
     timeout_ms: u32,
-    ca_store:   const tls::TrustAnchorStore?,
+    ca_store:   tls::TrustStoreHandle,
     up_tls:     const proxy::UpstreamTlsConfig& = proxy::DEFAULT_UPSTREAM_TLS,
 ) -> net::Transport, bool {
     var probe_tls = up_tls;
@@ -1063,7 +1057,7 @@ fn run_active_probe_io(
     req_wire:        const u8[:],
     expected_status: u16,
     timeout_ms:      u64,
-    ca_store:        const tls::TrustAnchorStore?,
+    ca_store:        tls::TrustStoreHandle,
     up_tls:          const proxy::UpstreamTlsConfig& = proxy::DEFAULT_UPSTREAM_TLS,
 ) -> u32, bool {
     let eff_timeout = min(max(timeout_ms, 1), 0xFFFFFFFF) as u32;
@@ -1128,7 +1122,7 @@ fn cleanup_async_probe_slot(slot: proxy::TargetProbeSlot&) {
 fn open_async_probe_tls(
     slot:     proxy::TargetProbeSlot&,
     target:   const proxy::UpstreamTarget&,
-    ca_store: const tls::TrustAnchorStore?,
+    ca_store: tls::TrustStoreHandle,
     up_tls:   const proxy::UpstreamTlsConfig& = proxy::DEFAULT_UPSTREAM_TLS,
 ) -> bool {
     var bcfg = tls::TlsBackendConfig {
@@ -1142,7 +1136,7 @@ fn open_async_probe_tls(
     let sni = if target.sni_host.len > 0 { target.sni_host[..] } else { target.host[..] };
     guard bcfg.server_name.try_set(sni) else { return false; }
     guard encode_alpn_csv_to_wire_64("http/1.1", bcfg.alpn_wire) else { return false; }
-    if ca_store {
+    if tls::trust_store_is_valid(ca_store) {
         bcfg.trust_store = ca_store;
         bcfg.use_system_roots = false;
     }
@@ -1180,14 +1174,15 @@ fn flush_async_probe_tls_tx(slot: proxy::TargetProbeSlot&) -> i32 {
             guard n <= tmp.len && slot.tls_tx_buf.try_set(tmp[..n]) else { return -1; }
         }
     }
-    while slot.tls_tx_sent >= 0 && slot.tls_tx_sent < slot.tls_tx_buf.len {
+    let tx_len = slot.tls_tx_buf.len;
+    while slot.tls_tx_sent >= 0 && slot.tls_tx_sent < tx_len {
         let tx_off = slot.tls_tx_sent;
         guard tx_off >= 0 && tx_off < slot.tls_tx_buf.len else { break; }
         let rem = slot.tls_tx_buf[tx_off..];
         let sent = net::fd_send(slot.probe_fd, rem);
         if sent == -2 { return 0; }
         guard sent > 0 && sent <= rem.len else { return -1; }
-        slot.tls_tx_sent = core::add_sat_i64(slot.tls_tx_sent, sent);
+        slot.tls_tx_sent += sent;
     }
     slot.tls_tx_buf.clear();
     slot.tls_tx_sent = 0;
@@ -1227,27 +1222,29 @@ fn step_async_probe_tls_hs(slot: proxy::TargetProbeSlot&) -> i32 {
 }
 
 inline fn step_async_probe_send_plain(slot: proxy::TargetProbeSlot&) -> i32 {
-    while slot.tx_sent >= 0 && slot.tx_sent < slot.tx_buf.len {
+    let tx_len = slot.tx_buf.len;
+    while slot.tx_sent >= 0 && slot.tx_sent < tx_len {
         let tx_off = slot.tx_sent;
         guard tx_off >= 0 && tx_off < slot.tx_buf.len else { break; }
         let rem = slot.tx_buf[tx_off..];
         let sent = net::fd_send(slot.probe_fd, rem);
         if sent == -2 { return 0; }
         guard sent > 0 && sent <= rem.len else { return -1; }
-        slot.tx_sent = core::add_sat_i64(slot.tx_sent, sent);
+        slot.tx_sent += sent;
     }
     return 1;
 }
 
 inline fn step_async_probe_send_tls(slot: proxy::TargetProbeSlot&) -> i32 {
-    while slot.tx_sent >= 0 && slot.tx_sent < slot.tx_buf.len {
+    let tx_len = slot.tx_buf.len;
+    while slot.tx_sent >= 0 && slot.tx_sent < tx_len {
         let tx_off = slot.tx_sent;
         guard tx_off >= 0 && tx_off < slot.tx_buf.len else { break; }
         let nw, st = tls::tls_endpoint_write_app(slot.tls_ep, slot.tx_buf[tx_off..]);
         let fl = flush_async_probe_tls_tx(slot);
         guard fl >= 0 else { return -1; }
         if nw > 0 {
-            slot.tx_sent = core::add_sat_i64(slot.tx_sent, nw);
+            slot.tx_sent += min(nw, tx_len - tx_off);
             if fl == 0 { return 0; }
             continue;
         }
@@ -1283,7 +1280,7 @@ fn step_async_probe_recv_plain(slot: proxy::TargetProbeSlot&, expected_status: u
     return 0;
 }
 
-inline fn feed_async_probe_tls_wire(slot: proxy::TargetProbeSlot&) -> i64, bool {
+fn feed_async_probe_tls_wire(slot: proxy::TargetProbeSlot&) -> i64, bool {
     var wire_in: u8[2048] = [0; 2048];
     let n_w = net::fd_recv(slot.probe_fd, wire_in[..], 0);
     guard n_w != -1 else { return -1, false; }
@@ -1341,7 +1338,7 @@ fn step_async_probe_recv(slot: proxy::TargetProbeSlot&, expected_status: u16) ->
 inline fn step_async_probe_connect(
     slot:     proxy::TargetProbeSlot&,
     target:   const proxy::UpstreamTarget&,
-    ca_store: const tls::TrustAnchorStore?,
+    ca_store: tls::TrustStoreHandle,
     up_tls:   const proxy::UpstreamTlsConfig& = proxy::DEFAULT_UPSTREAM_TLS,
 ) -> i32 {
     let p = net::tcp_connect_poll(slot.probe_fd);
@@ -1360,7 +1357,7 @@ fn step_async_probe_state(
     slot:            proxy::TargetProbeSlot&,
     target:          const proxy::UpstreamTarget&,
     expected_status: u16,
-    ca_store:        const tls::TrustAnchorStore?,
+    ca_store:        tls::TrustStoreHandle,
     up_tls:          const proxy::UpstreamTlsConfig& = proxy::DEFAULT_UPSTREAM_TLS,
 ) -> i32 {
     if slot.stage == proxy::AsyncProbeStage.Connecting {

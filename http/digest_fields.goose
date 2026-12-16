@@ -168,7 +168,7 @@ fn verify_response_repr_digest_spill(res: const Response&, arena: const Overflow
     return verify_digest_field(combined[..], res.body[..]);
 }
 
-inline fn select_wanted_digest_alg(
+fn select_wanted_digest_alg(
     want_hdr:    const u8[:],
     default_alg: const u8[:],
 ) -> const u8[:], bool {

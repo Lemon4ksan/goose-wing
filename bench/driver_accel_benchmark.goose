@@ -228,7 +228,13 @@ fn bench_dpdk_l2(
     iters:    i64,
 ) {
     var dpdk_dev = net_internal::new_dpdk_device(0);
-    let dpdk_cfg = net_internal::DpdkPortConfig { port_id: 0, rx_queues: 1, tx_queues: 1, .. };
+    let dpdk_cfg = net_internal::DpdkPortConfig {
+        port_id:        0,
+        rx_queues:      1,
+        tx_queues:      1,
+        allow_loopback: true,
+        ..
+    };
     assert(net_internal::dpdk_init_port(dpdk_dev, dpdk_cfg) == 0);
     assert(net_internal::dpdk_start_port(dpdk_dev) == 0);
     defer net_internal::dpdk_stop_port(dpdk_dev);
@@ -260,55 +266,88 @@ fn bench_dpdk_l2(
     emit_l2_metrics("dpdk", rounds * batch, core::elapsed(watch).as_nanos(), lats);
 }
 
-fn bench_udp_fallback_l2(h3_ep: server::H3ServerEndpoint&, xsk: net_internal::AfXdpSocket&, iters: i64) {
+fn run_udp_fallback_batch(
+    h3_ep:    server::H3ServerEndpoint&,
+    quic_pkt: const u8[:],
+    udp_srv:  i64,
+    udp_cli:  i64,
+    udp_port: u16,
+    batch:    i64,
+    rx_pkt:   u8[2048]&,
+    tx_reply: u8[..1500]&,
+    peer_ip:  u8[64]&,
+    peer_ipl: i32&,
+    peer_pt:  u16&,
+    dst_ip:   u8[..64]&,
+    dst_port: u16&,
+    rx_batch: net::UdpBatchQueue&,
+) {
+    for _ in batch {
+        assert(net_internal::native_udp_sendto(udp_cli, quic_pkt, "127.0.0.1", udp_port) > 0);
+    }
+    var served: i64 = 0;
+    let now_ns = core::monotonic_now().as_nanos();
+    while served < batch {
+        let nr = net::udp_recvfrom_dual(udp_srv, rx_pkt[..], peer_ip[..], peer_ipl, peer_pt);
+        if nr <= 0 || nr > rx_pkt.len { break; }
+        let pip = if peer_ipl > 0 && peer_ipl <= peer_ip.len { peer_ip[..peer_ipl] } else { "127.0.0.1" };
+        if server::handle_h3_quic_datagram_peer(
+            g_drv_app, h3_ep, pip, peer_pt, rx_pkt[..nr], now_ns, tx_reply, dst_ip, dst_port,
+        ) {
+            if net_internal::native_udp_sendto(udp_srv, tx_reply[..], dst_ip[..], dst_port) > 0 {
+                served += 1;
+            }
+        }
+    }
+    assert(served == batch);
+    var got_r: i32 = 0;
+    while got_r < batch {
+        let n_got, ok_g = net::batch_recv_messages(rx_batch, udp_cli as i32);
+        if !ok_g || n_got <= 0 { break; }
+        got_r += n_got;
+    }
+}
+
+fn bench_udp_fallback_l2(
+    h3_ep:    server::H3ServerEndpoint&,
+    quic_pkt: const u8[:],
+    iters:    i64,
+) {
     let udp_srv = net::udp_bind("127.0.0.1", 0);
     let udp_cli = net::udp_bind("127.0.0.1", 0);
     assert(udp_srv > 0 && udp_cli > 0);
+    assert(net::tcp_set_nonblocking(udp_srv, true));
+    assert(net::tcp_set_nonblocking(udp_cli, true));
     defer net::tcp_close(udp_srv);
     defer net::tcp_close(udp_cli);
     let udp_port = net::tcp_getsockname_port(udp_srv);
 
-    let h3_settings = rfc::H3Settings { .. };
-    var h3_cli = http3::new_client_connection(h3_settings);
-    let sid, ok_sid = http3::open_request_stream(h3_cli);
-    assert(ok_sid);
-    var extra = http::HeaderMap { .. };
-    var req_wire: u8[..1024] = [];
-    assert(http3::send_request_headers(h3_cli, sid, "GET", "https", "127.0.0.1", "/", extra, true, req_wire));
-
-    let cfg_fb = server::H3L2Config { backend: server::H3L2Backend.UdpFallback, udp_fd: udp_srv, .. };
+    var rx_pkt:   u8[2048]   = [0; 2048];
+    var tx_reply: u8[..1500] = [];
+    var peer_ip:  u8[64]     = [0; 64];
+    var peer_ipl: i32        = 0;
+    var peer_pt:  u16        = 0;
+    var dst_ip:   u8[..64]   = [];
+    var dst_port: u16        = 0;
     var rx_batch = net::UdpBatchQueue { .. };
     let batch: i64 = 16;
     let rounds = max(iters / batch, 1);
 
     for _ in 16 {
-        for _ in batch {
-            assert(net_internal::native_udp_sendto(udp_cli, req_wire[..], "127.0.0.1", udp_port) > 0);
-        }
-        assert(server::serve_h3_l2(g_drv_app, h3_ep, cfg_fb, xsk, batch) == batch);
-        var got_r: i32 = 0;
-        while got_r < batch {
-            let n_got, ok_g = net::batch_recv_messages(rx_batch, udp_cli as i32);
-            if !ok_g || n_got <= 0 { break; }
-            got_r += n_got;
-        }
+        run_udp_fallback_batch(
+            h3_ep, quic_pkt, udp_srv, udp_cli, udp_port, batch,
+            rx_pkt, tx_reply, peer_ip, peer_ipl, peer_pt, dst_ip, dst_port, rx_batch,
+        );
     }
 
     var lats: i64[>..] = [];
     let watch = core::stopwatch();
     for _ in rounds {
         let t0 = core::stopwatch();
-        for _ in batch {
-            let _ = net_internal::native_udp_sendto(udp_cli, req_wire[..], "127.0.0.1", udp_port);
-        }
-        let served = server::serve_h3_l2(g_drv_app, h3_ep, cfg_fb, xsk, batch);
-        assert(served == batch);
-        var got_r: i32 = 0;
-        while got_r < batch {
-            let n_got, ok_g = net::batch_recv_messages(rx_batch, udp_cli as i32);
-            if !ok_g || n_got <= 0 { break; }
-            got_r += n_got;
-        }
+        run_udp_fallback_batch(
+            h3_ep, quic_pkt, udp_srv, udp_cli, udp_port, batch,
+            rx_pkt, tx_reply, peer_ip, peer_ipl, peer_pt, dst_ip, dst_port, rx_batch,
+        );
         lats.push(core::div_euclid_i64(core::elapsed(t0).as_nanos(), batch));
     }
     emit_l2_metrics("udp_fallback", rounds * batch, core::elapsed(watch).as_nanos(), lats);
@@ -334,8 +373,25 @@ fn run_l2_bench(iters: i64) {
         is_ipv6: false,
         port:    443,
     };
+    var quic_pkt: u8[1200] = [0; 1200];
+    quic_pkt[0] = 0xC0;
+    quic_pkt[1] = 0x0A;
+    quic_pkt[2] = 0x0A;
+    quic_pkt[3] = 0x0A;
+    quic_pkt[4] = 0x0A;
+    quic_pkt[5] = 4;
+    quic_pkt[6] = 0x11;
+    quic_pkt[7] = 0x22;
+    quic_pkt[8] = 0x33;
+    quic_pkt[9] = 0x44;
+    quic_pkt[10] = 4;
+    quic_pkt[11] = 0x55;
+    quic_pkt[12] = 0x66;
+    quic_pkt[13] = 0x77;
+    quic_pkt[14] = 0x88;
+
     var l2_frame: u8[..2048] = [];
-    assert(net_internal::encode_l2_udp_frame(cli_ep, srv_ep, "\x04\x00", 2, l2_frame));
+    assert(net_internal::encode_l2_udp_frame(cli_ep, srv_ep, quic_pkt[..], 2, l2_frame));
 
     var h3_ep = server::new_h3_server_endpoint();
     var dummy_xsk = net_internal::new_af_xdp_socket();
@@ -350,7 +406,7 @@ fn run_l2_bench(iters: i64) {
 
     bench_af_xdp_l2(h3_ep, cfg_xdp, l2_frame[..], iters);
     bench_dpdk_l2(h3_ep, cfg_dpdk, dummy_xsk, l2_frame[..], iters);
-    bench_udp_fallback_l2(h3_ep, dummy_xsk, iters);
+    bench_udp_fallback_l2(h3_ep, quic_pkt[..], iters);
 }
 
 fn main() {
