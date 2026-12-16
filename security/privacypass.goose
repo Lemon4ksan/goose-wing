@@ -7,7 +7,7 @@ namespace wing_security;
 
 import std;
 import core;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import crypto.bignum.rsa;
 import rfc.http;
 import .crypto_internal;

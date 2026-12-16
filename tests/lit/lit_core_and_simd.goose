@@ -6,7 +6,7 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import wing from "../..";
 
 namespace client = wing_client;
@@ -695,7 +695,7 @@ fn test_h2_capacity_lifecycle() {
         );
         assert(ok);
         assert(consumed == req_wire.len);
-        assert(sess.streams.len <= 16);
+        assert(sess.stream_slots.len <= 16);
     }
 
     print("H2_CAPACITY_LIFECYCLE: OK");

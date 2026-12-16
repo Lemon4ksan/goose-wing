@@ -48,8 +48,8 @@ form the two-part rulebook for `goose-wing`. Both are loaded into
     AF_XDP, DPDK), connection pools, SoA timer wheels (`server/soa_timer.goose`),
     reverse proxy, SSE/WebSocket hubs, and gRPC framing.
   - Crypto primitives in `core/crypto/*` and `tls/pq_*` delegate to
-    `SorinS/goose-crypto@v0.9.8` (`bignum::*`); root files importing `wing` or
-    `core` declare `import crypto from "SorinS/goose-crypto@v0.9.8";`.
+    `SorinS/goose-crypto@v0.9.9` (`bignum::*`); root files importing `wing` or
+    `core` declare `import crypto from "SorinS/goose-crypto@v0.9.9";`.
 
 ## Canonical `core` and UFCS primitives catalog
 

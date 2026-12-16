@@ -6,7 +6,7 @@
 // RUN: %t.exe | %FileCheck %s
 
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import wing from "../..";
 import wire_kit from ".";
 import os;
@@ -1777,7 +1777,13 @@ fn test_graceful_shutdown_and_protocol_guards() {
     server_internal::replenish_ingress_data_windows(sess2, s_slot, 1, 1024, false, wu_wire);
     assert(wu_wire.len == 0 && sess2.conn.unclaimed_recv_window == 1024);
     server_internal::replenish_ingress_data_windows(sess2, s_slot, 1, 32768, false, wu_wire);
-    assert(wu_wire.len == 26 && sess2.conn.unclaimed_recv_window == 0 && sess2.streams[s_slot].unclaimed_local_window == 0);
+    let p_slot = server_internal::h2_stream_pool_idx(sess2, s_slot);
+    assert(
+        wu_wire.len == 26 &&
+            sess2.conn.unclaimed_recv_window == 0 &&
+            p_slot >= 0 &&
+            server_internal::g_h2_srv_streams[p_slot].unclaimed_local_window == 0,
+    );
 
     // Exercise HuffContext / huff_decode_step & has_lower_urgency_ready
     var hctx = rfc::new_huff_context();

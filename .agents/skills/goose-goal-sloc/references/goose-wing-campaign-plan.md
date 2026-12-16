@@ -1,7 +1,7 @@
 # `goose-wing` simplification campaign plan
 
 Run `just sloc-ratchet` to read the live `.lit/sloc-baseline` (updated after
-the `SorinS/goose-crypto@v0.9.8` migration and `wing_*` namespace split; do not
+the `SorinS/goose-crypto@v0.9.9` migration and `wing_*` namespace split; do not
 hardcode historical SLOC totals).
 
 ## Commands

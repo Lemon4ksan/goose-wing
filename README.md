@@ -80,7 +80,7 @@ primitives, or `wing_h1` for the modular zero-copy HTTP/1.1 pipeline without
 `SorinS/goose-crypto` in their root file:
 
 ```goose
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import wing from "github.com/Lemon4ksan/goose-wing@v0.4.0";
 import core from "github.com/Lemon4ksan/goose-wing@v0.4.0";
 import wing_h1 from "github.com/Lemon4ksan/goose-wing@v0.4.0";
@@ -104,7 +104,7 @@ Tested with Goose `v2026.5` on Linux `x86_64`, macOS `arm64`, and Windows
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import wing;
 
 namespace client = wing_client;
@@ -135,7 +135,7 @@ fn main() {
 
 ```goose
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import wing;
 
 namespace net = wing_net;
@@ -157,7 +157,7 @@ fn main() {
 ### 3. WebSocket frame encoding
 
 ```goose
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import wing;
 
 namespace realtime = wing_realtime;
@@ -242,7 +242,7 @@ application code:
   back to `PureGoose` (TLS 1.3 only) otherwise.
 
 ```goose
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import wing;
 
 namespace client = wing_client;

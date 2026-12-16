@@ -6,7 +6,7 @@
 // (including server mTLS, resumption, ECH, OCSP, SCT, early data, or opt-in TLS 1.2 on
 // OpenSSL), preserves distinct TLS alerts, and runs the BoGo XOR-0xFF application echo loop.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import os;
 import wing from "../..";
 
